@@ -143,6 +143,8 @@ export interface SceneryTierRule {
   readonly heightRange: readonly [min: number, max: number];
 }
 
+export type StageRockStyle = 'boulder' | 'spiky';
+
 export interface StageSceneryConfig {
   readonly offPisteTreeDensity: number;
   readonly rockDensity: number;
@@ -150,6 +152,7 @@ export interface StageSceneryConfig {
   readonly frostedPineChance: number;
   readonly groundMinRadius: number;
   readonly canopyMinRadius: number;
+  readonly rockStyle?: StageRockStyle;
   readonly tierRules?: readonly SceneryTierRule[];
 }
 

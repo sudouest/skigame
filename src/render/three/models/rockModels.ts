@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { StageRockStyle } from '../../../content/types';
 import { clamp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { computeSmoothNormals } from '../smoothNormals';
@@ -6,6 +7,7 @@ import { computeSmoothNormals } from '../smoothNormals';
 export type RockArchetype =
   | 'spiky_shard'
   | 'shard_cluster'
+  | 'low_shards'
   | 'large_boulder'
   | 'rounded_stones'
   | 'conical_cluster'
@@ -14,6 +16,7 @@ export type RockArchetype =
 export const ROCK_ARCHETYPES: readonly RockArchetype[] = [
   'spiky_shard',
   'shard_cluster',
+  'low_shards',
   'large_boulder',
   'rounded_stones',
   'conical_cluster',
@@ -39,6 +42,12 @@ export const ROCK_ARCHETYPE_METRICS: Readonly<Record<RockArchetype, RockArchetyp
     canonicalHeight: 2.0,
     baseDepth: 0.32,
     slopeTiltFactor: 0.25,
+  },
+  low_shards: {
+    canonicalRadius: 1.0,
+    canonicalHeight: 0.72,
+    baseDepth: 0.28,
+    slopeTiltFactor: 0.45,
   },
   large_boulder: {
     canonicalRadius: 1.0,
@@ -75,6 +84,19 @@ export interface RockModelAssets {
   readonly variants: Readonly<Record<RockArchetype, RockVariantGeometries>>;
 }
 
+export const BOULDER_ROCK_ARCHETYPES: readonly RockArchetype[] = [
+  'large_boulder',
+  'rounded_stones',
+  'conical_cluster',
+  'flat_ledge',
+];
+
+export const SPIKY_ROCK_ARCHETYPES: readonly RockArchetype[] = [
+  'spiky_shard',
+  'shard_cluster',
+  'low_shards',
+];
+
 export const SMALL_BOULDER_ARCHETYPES: readonly RockArchetype[] = [
   'rounded_stones',
   'flat_ledge',
@@ -83,41 +105,78 @@ export const SMALL_BOULDER_ARCHETYPES: readonly RockArchetype[] = [
 export const LARGE_BOULDER_ARCHETYPES: readonly RockArchetype[] = [
   'large_boulder',
   'conical_cluster',
-  'shard_cluster',
-  'spiky_shard',
 ];
 
-export const ALPINE_ROCK_ARCHETYPES: readonly RockArchetype[] = [
+export const SMALL_SPIKY_ARCHETYPES: readonly RockArchetype[] = ['low_shards'];
+
+export const LARGE_SPIKY_ARCHETYPES: readonly RockArchetype[] = [
+  'spiky_shard',
+  'shard_cluster',
+];
+
+export const ALPINE_BOULDER_ARCHETYPES: readonly RockArchetype[] = [
   'large_boulder',
   'rounded_stones',
   'flat_ledge',
   'conical_cluster',
 ];
 
-export const ROCK_CRAG_ARCHETYPES: readonly RockArchetype[] = [
-  'spiky_shard',
-  'shard_cluster',
+export const CRAG_BOULDER_ARCHETYPES: readonly RockArchetype[] = [
   'conical_cluster',
   'large_boulder',
 ];
 
+export const ALPINE_SPIKY_ARCHETYPES: readonly RockArchetype[] = [
+  'shard_cluster',
+  'low_shards',
+  'spiky_shard',
+];
+
+export const CRAG_SPIKY_ARCHETYPES: readonly RockArchetype[] = [
+  'spiky_shard',
+  'shard_cluster',
+];
+
 /**
- * Selects a rock archetype deterministically for on-piste hazard defs (`boulder_small`, `boulder_large`).
+ * Selects a rock archetype deterministically for on-piste hazard defs (`boulder_small`, `boulder_large`),
+ * kept strictly separated between boulder pistes (green/blue) and spiky pistes (black diamond).
  */
-export function pickHazardRockArchetype(defId: string, hashU32: number): RockArchetype {
-  const pool = defId === 'boulder_small' ? SMALL_BOULDER_ARCHETYPES : LARGE_BOULDER_ARCHETYPES;
+export function pickHazardRockArchetype(
+  defId: string,
+  hashU32: number,
+  rockStyle: StageRockStyle = 'boulder',
+): RockArchetype {
+  const isSmall = defId === 'boulder_small';
+  const pool =
+    rockStyle === 'spiky'
+      ? isSmall
+        ? SMALL_SPIKY_ARCHETYPES
+        : LARGE_SPIKY_ARCHETYPES
+      : isSmall
+        ? SMALL_BOULDER_ARCHETYPES
+        : LARGE_BOULDER_ARCHETYPES;
   const idx = (hashU32 >>> 0) % pool.length;
   return pool[idx]!;
 }
 
 /**
- * Selects an off-piste rock archetype deterministically from scenery species and a `[0, 1)` roll.
+ * Selects an off-piste rock archetype deterministically from scenery species, `[0, 1)` roll,
+ * and stage rock style (`boulder` vs `spiky`).
  */
 export function pickOffPisteRockArchetype(
   species: 'alpine_rock' | 'rock_crag',
   roll01: number,
+  rockStyle: StageRockStyle = 'boulder',
 ): RockArchetype {
-  const pool = species === 'rock_crag' ? ROCK_CRAG_ARCHETYPES : ALPINE_ROCK_ARCHETYPES;
+  const isCrag = species === 'rock_crag';
+  const pool =
+    rockStyle === 'spiky'
+      ? isCrag
+        ? CRAG_SPIKY_ARCHETYPES
+        : ALPINE_SPIKY_ARCHETYPES
+      : isCrag
+        ? CRAG_BOULDER_ARCHETYPES
+        : ALPINE_BOULDER_ARCHETYPES;
   const safeRoll = Number.isFinite(roll01) ? clamp(roll01, 0, 0.999999) : 0;
   const idx = Math.floor(safeRoll * pool.length);
   return pool[idx]!;
@@ -781,6 +840,91 @@ function buildShardCluster(builder: RockMeshBuilder, snowy: boolean): void {
   builder.normalizeRockFootprint(metrics.canonicalHeight, metrics.baseDepth);
 }
 
+function buildLowShards(builder: RockMeshBuilder, snowy: boolean): void {
+  const metrics = ROCK_ARCHETYPE_METRICS.low_shards;
+
+  interface LowShardSpec {
+    readonly tx: number;
+    readonly tz: number;
+    readonly rBase: number;
+    readonly height: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly rz: number;
+    readonly twist: number;
+  }
+
+  const shards: readonly LowShardSpec[] = [
+    // Central tallest angular fang (sets exact 0.72m jump-clearable height)
+    { tx: -0.02, tz: -0.05, rBase: 0.22, height: 0.72, rx: -0.02, ry: 0.25, rz: 0.03, twist: 0.14 },
+    // Outer left outward-leaning fang
+    { tx: -0.64, tz: 0.08, rBase: 0.19, height: 0.56, rx: 0.04, ry: 0.95, rz: 0.2, twist: 0.38 },
+    // Outer right outward-leaning fang
+    { tx: 0.62, tz: 0.1, rBase: 0.2, height: 0.58, rx: 0.03, ry: -0.75, rz: -0.21, twist: 0.32 },
+    // Back-left spike
+    { tx: -0.32, tz: -0.48, rBase: 0.18, height: 0.52, rx: -0.14, ry: 1.65, rz: 0.1, twist: 0.08 },
+    // Front-center fang
+    { tx: 0.05, tz: 0.52, rBase: 0.19, height: 0.46, rx: 0.16, ry: 2.35, rz: -0.04, twist: 0.24 },
+    // Back-right heel spike for 360-degree silhouette depth
+    { tx: 0.42, tz: -0.4, rBase: 0.17, height: 0.44, rx: -0.12, ry: -1.45, rz: -0.14, twist: 0.06 },
+  ];
+
+  for (let i = 0; i < shards.length; i++) {
+    const s = shards[i]!;
+    builder.emitFacetedLobe(
+      5,
+      [
+        { y: -0.28, rx: s.rBase * 0.82, rz: s.rBase * 0.74, twist: s.twist },
+        {
+          y: 0.0,
+          rx: s.rBase,
+          rz: s.rBase * 0.88,
+          twist: s.twist,
+          radialWeights: [1.05, 0.9, 1.06, 0.93, 1.0],
+        },
+        {
+          y: s.height * 0.56,
+          rx: s.rBase * 0.54,
+          rz: s.rBase * 0.46,
+          offsetX: 0.02,
+          twist: s.twist + 0.12,
+        },
+      ],
+      { x: 0.02, y: s.height, z: 0 },
+      { tx: s.tx, tz: s.tz, rx: s.rx, ry: s.ry, rz: s.rz },
+      'rock',
+      i === 0 ? 0.03 : -0.02,
+    );
+  }
+
+  if (snowy) {
+    // Snow drifts anchored into the central base saddle and outer shard flanks, staying below the 0.72m tip
+    builder.emitFacetedPolyhedron(
+      1,
+      (x, y, z) => [x * 0.26, (y < 0 ? y * 0.45 : y * 0.75) * 0.13, z * 0.24],
+      { tx: 0.0, ty: 0.18, tz: 0.04 },
+      'snow',
+      0.06,
+    );
+    builder.emitFacetedPolyhedron(
+      0,
+      (x, y, z) => [x * 0.16, (y < 0 ? y * 0.45 : y * 0.75) * 0.11, z * 0.15],
+      { tx: -0.66, ty: 0.24, tz: 0.09, rz: 0.24 },
+      'snow',
+      0.07,
+    );
+    builder.emitFacetedPolyhedron(
+      0,
+      (x, y, z) => [x * 0.16, (y < 0 ? y * 0.45 : y * 0.75) * 0.11, z * 0.15],
+      { tx: 0.64, ty: 0.25, tz: 0.11, rz: -0.24 },
+      'snow',
+      0.07,
+    );
+  }
+
+  builder.normalizeRockFootprint(metrics.canonicalHeight, metrics.baseDepth);
+}
+
 function buildLargeBoulder(builder: RockMeshBuilder, snowy: boolean): void {
   const metrics = ROCK_ARCHETYPE_METRICS.large_boulder;
 
@@ -1087,7 +1231,7 @@ function buildFlatLedge(builder: RockMeshBuilder, snowy: boolean): void {
 
 /**
  * Builds a watertight, flat-shaded low-poly BufferGeometry with `color` and `aSmoothNormal`
- * attributes for one of the 6 stylized snow-field rock archetypes (`bare` or `snowy`).
+ * attributes for one of the 7 stylized snow-field rock archetypes (`bare` or `snowy`).
  */
 export function buildRockGeometry(
   archetype: RockArchetype,
@@ -1101,6 +1245,9 @@ export function buildRockGeometry(
       break;
     case 'shard_cluster':
       buildShardCluster(builder, snowy);
+      break;
+    case 'low_shards':
+      buildLowShards(builder, snowy);
       break;
     case 'large_boulder':
       buildLargeBoulder(builder, snowy);
@@ -1123,7 +1270,7 @@ export function buildRockGeometry(
 }
 
 /**
- * Builds and caches all 12 rock geometries (6 archetypes x bare/snowy variants) under `GraphicsUtils`.
+ * Builds and caches all 14 rock geometries (7 archetypes x bare/snowy variants) under `GraphicsUtils`.
  */
 export function createRockModelAssets(gfx: GraphicsUtils): RockModelAssets {
   const variants = {} as Record<RockArchetype, RockVariantGeometries>;

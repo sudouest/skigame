@@ -1,4 +1,4 @@
-import type { StageDef, WeatherProfile } from './types';
+import type { StageDef, StageRockStyle, WeatherProfile } from './types';
 
 export const WEATHER_SUNNY: WeatherProfile = {
   id: 'weather_sunny',
@@ -163,6 +163,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
       frostedPineChance: 0.12,
       groundMinRadius: 2.2,
       canopyMinRadius: 4.4,
+      rockStyle: 'boulder',
     },
   },
   forkTargets: ['sunny-blue', 'granite-gorge', 'icy-black'],
@@ -301,6 +302,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
       frostedPineChance: 0.2,
       groundMinRadius: 2.2,
       canopyMinRadius: 4.5,
+      rockStyle: 'boulder',
     },
   },
   forkTargets: ['powder-bowl', 'granite-gorge', 'icy-black'],
@@ -439,6 +441,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
       frostedPineChance: 0.45,
       groundMinRadius: 2.0,
       canopyMinRadius: 4.2,
+      rockStyle: 'boulder',
     },
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'icy-black', 'blizzard-ridge'],
@@ -580,6 +583,7 @@ export const STAGE_ICY_BLACK: StageDef = {
       frostedPineChance: 0.65,
       groundMinRadius: 2.0,
       canopyMinRadius: 4.2,
+      rockStyle: 'spiky',
     },
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'blizzard-ridge'],
@@ -721,6 +725,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
       frostedPineChance: 0.85,
       groundMinRadius: 2.0,
       canopyMinRadius: 4.2,
+      rockStyle: 'spiky',
     },
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black'],
@@ -742,6 +747,11 @@ export const WEATHER_PROFILES: Readonly<Record<string, WeatherProfile>> = {
 
 export function getStageDef(id: string): StageDef | undefined {
   return STAGES[id];
+}
+
+export function resolveStageRockStyle(stage: StageDef | undefined): StageRockStyle {
+  if (!stage) return 'boulder';
+  return stage.layout.scenery.rockStyle ?? (stage.difficulty === 'black' ? 'spiky' : 'boulder');
 }
 
 export function getAllStages(): readonly StageDef[] {

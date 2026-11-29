@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
 import { getHazardDef, getRampDef } from '../../content/hazards';
-import { getStageDef } from '../../content/stages';
+import { getStageDef, resolveStageRockStyle } from '../../content/stages';
 import {
   CHARACTER_SCALE_TUNING,
   resolveChildScaleMultiplier,
@@ -13,7 +13,7 @@ import {
 import { FIXED_DT } from '../../core/fixedLoop';
 import { clamp, lerp, lerpAngle } from '../../core/math';
 import { hashCoords2DU32 } from '../../core/rng';
-import type { ReadonlySimState } from '../../sim/contracts';
+import type { ReadonlySimState, TrailWindowView } from '../../sim/contracts';
 import { MAX_RAMPS } from '../../sim/entityPools';
 import {
   CHARACTER_ATLAS_FRAMES,
@@ -173,6 +173,26 @@ interface RockPoolPair {
 interface RockPoolVariants {
   readonly bare: RockPoolPair;
   readonly snowy: RockPoolPair;
+}
+
+function resolveSegmentStageId(
+  trailWindow: TrailWindowView | undefined,
+  segmentId: number,
+  fallbackStageId: string,
+): string {
+  if (trailWindow) {
+    if (trailWindow.curr && trailWindow.curr.id === segmentId) return trailWindow.curr.stageId;
+    if (trailWindow.nextLeft && trailWindow.nextLeft.id === segmentId) {
+      return trailWindow.nextLeft.stageId;
+    }
+    if (trailWindow.nextRight && trailWindow.nextRight.id === segmentId) {
+      return trailWindow.nextRight.stageId;
+    }
+    if (trailWindow.prev && trailWindow.prev.id === segmentId) {
+      return trailWindow.prev.stageId;
+    }
+  }
+  return fallbackStageId;
 }
 
 function composeRockQuaternion(
@@ -454,7 +474,7 @@ export class InstancePools {
   sync(simState: ReadonlySimState, alpha: number, sceneryProvider: SceneryProvider): void {
     const t = clamp(alpha, 0, 1);
     const elapsed = simState.elapsedSec;
-    const frostedChance =
+    const activeFrostedChance =
       getStageDef(simState.activeStageId)?.layout.scenery.frostedPineChance ?? 0.2;
 
     // 1. Static Off-Trail Scenery FIRST so static 3D rocks occupy [0..staticCount) cleanly
@@ -493,6 +513,15 @@ export class InstancePools {
       const pz = hazards.posZ[i]!;
       const yaw = hazards.yawRad[i]!;
       const triggered = hazards.triggered[i]! !== 0;
+      const segId = hazards.segmentIds[i] ?? 0;
+      const hazardStageId = resolveSegmentStageId(
+        simState.trailWindow,
+        segId,
+        simState.activeStageId,
+      );
+      const hazardStage = getStageDef(hazardStageId);
+      const hazardFrostedChance =
+        hazardStage?.layout.scenery.frostedPineChance ?? activeFrostedChance;
 
       if (defId === 'pine_tree' || def?.visual.kind === 'billboard') {
         if (dynBbCount >= this.dynamicBillboards.capacity) continue;
@@ -500,8 +529,8 @@ export class InstancePools {
         const tilt = triggered ? 0.55 : 1.0;
         const absQx = Math.round((px + simState.rebase.offsetX) * 4);
         const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
-        const hHash = hashCoords2DU32(absQx, absQz, ((hazards.segmentIds[i] ?? 0) ^ 0x7f4a7c15) >>> 0);
-        const useFrosted = (hHash & 0xffff) / 65536 < frostedChance;
+        const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x7f4a7c15) >>> 0);
+        const useFrosted = (hHash & 0xffff) / 65536 < hazardFrostedChance;
         const pool = useFrosted ? FROSTED_TREE_FRAMES : GREEN_TREE_FRAMES;
         const frame = pool[(hHash >>> 16) % pool.length]!;
         const flipX = ((hHash >>> 24) & 1) === 1;
@@ -534,14 +563,11 @@ export class InstancePools {
 
       const absQx = Math.round((px + simState.rebase.offsetX) * 4);
       const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
-      const hHash = hashCoords2DU32(
-        absQx,
-        absQz,
-        ((hazards.segmentIds[i] ?? 0) ^ 0x5f3759df) >>> 0,
-      );
-      const archetype = pickHazardRockArchetype(defId, hHash);
+      const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x5f3759df) >>> 0);
+      const rockStyle = resolveStageRockStyle(hazardStage);
+      const archetype = pickHazardRockArchetype(defId, hHash, rockStyle);
       const snowy =
-        ((hHash >>> 16) & 0xffff) / 65536 < computeOnPisteRockSnowChance(frostedChance);
+        ((hHash >>> 16) & 0xffff) / 65536 < computeOnPisteRockSnowChance(hazardFrostedChance);
       const variants = this.rockPools[archetype];
       const pool = snowy ? variants.snowy : variants.bare;
 

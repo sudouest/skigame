@@ -54,7 +54,11 @@ import { GraphicsUtils } from '../graphicsUtils';
 import { InstancePools, MAX_STATIC_BILLBOARDS } from '../instancePools';
 import { LandmarkStreamer } from '../landmarkStreamer';
 import { createProceduralMeshAssets } from '../meshFactory';
-import { ROCK_ARCHETYPES } from '../models/rockModels';
+import {
+  BOULDER_ROCK_ARCHETYPES,
+  ROCK_ARCHETYPES,
+  SPIKY_ROCK_ARCHETYPES,
+} from '../models/rockModels';
 import { createTrailGateAssets, createTrailGateObject } from '../models/trailGateModel';
 import { createSmoothOutlineMaterial } from '../outlineShader';
 import { CAMERA_FAR_M, ThreeRenderer } from '../renderer';
@@ -1930,10 +1934,16 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
         if (item.frame === 'alpine_rock' || item.frame === 'rock_crag' || isFrostedTreeFrame(item.frame)) {
           leftRockOrFrostedCount++;
         }
+        if (item.kind === 'rock') {
+          expect(BOULDER_ROCK_ARCHETYPES).toContain(item.rockArchetype);
+        }
       } else if (wx > 16.5) {
         rightCount++;
         if (item.frame === 'alpine_rock' || item.frame === 'rock_crag' || isFrostedTreeFrame(item.frame)) {
           rightRockOrFrostedCount++;
+        }
+        if (item.kind === 'rock') {
+          expect(SPIKY_ROCK_ARCHETYPES).toContain(item.rockArchetype);
         }
       }
     });
@@ -2040,6 +2050,9 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     blizRenderer.sceneryStreamer.forEachActiveScenery((_ox, _oy, _oz, item) => {
       if (item.frame === 'alpine_rock' || item.frame === 'rock_crag') {
         sawRockScenery = true;
+      }
+      if (item.kind === 'rock') {
+        expect(SPIKY_ROCK_ARCHETYPES).toContain(item.rockArchetype);
       }
       if (isTreeBillboardFrame(item.frame)) {
         observedTreeFrames.add(item.frame);

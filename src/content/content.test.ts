@@ -33,6 +33,7 @@ import {
   resolveChildSlotSpreadMultiplier,
   resolveCreatureScaleMultiplier,
   resolveSkierVisualScale,
+  resolveStageRockStyle,
 } from './index';
 
 describe('content registries & invariants', () => {
@@ -97,6 +98,30 @@ describe('content registries & invariants', () => {
     expect(icy!.landscape.right.archetype).toBe('chasm');
     expect(blizzard!.landscape.left.archetype).toBe('chasm');
     expect(blizzard!.landscape.right.archetype).toBe('alpineBowl');
+
+    // Stage rock style routing: spiky exclusively on difficult black stages, boulder on easier green/blue stages
+    expect(resolveStageRockStyle(powder)).toBe('boulder');
+    expect(resolveStageRockStyle(sunny)).toBe('boulder');
+    expect(resolveStageRockStyle(gorge)).toBe('boulder');
+    expect(resolveStageRockStyle(icy)).toBe('spiky');
+    expect(resolveStageRockStyle(blizzard)).toBe('spiky');
+    expect(resolveStageRockStyle(undefined)).toBe('boulder');
+
+    const greenNoStyle = {
+      ...powder!,
+      layout: { ...powder!.layout, scenery: { ...powder!.layout.scenery, rockStyle: undefined } },
+    };
+    const blueNoStyle = {
+      ...sunny!,
+      layout: { ...sunny!.layout, scenery: { ...sunny!.layout.scenery, rockStyle: undefined } },
+    };
+    const blackNoStyle = {
+      ...icy!,
+      layout: { ...icy!.layout, scenery: { ...icy!.layout.scenery, rockStyle: undefined } },
+    };
+    expect(resolveStageRockStyle(greenNoStyle)).toBe('boulder');
+    expect(resolveStageRockStyle(blueNoStyle)).toBe('boulder');
+    expect(resolveStageRockStyle(blackNoStyle)).toBe('spiky');
   });
 
   it('satisfies terrain patch probabilities, landscape profiles, palette hex colors, and scenery tier rule invariants', () => {
@@ -124,6 +149,7 @@ describe('content registries & invariants', () => {
       }
 
       const sc = stage.layout.scenery;
+      expect(sc.rockStyle).toBe(stage.difficulty === 'black' ? 'spiky' : 'boulder');
       expect(sc.offPisteTreeDensity).toBeGreaterThanOrEqual(0);
       expect(sc.offPisteTreeDensity).toBeLessThanOrEqual(1);
       expect(sc.rockDensity).toBeGreaterThanOrEqual(0);

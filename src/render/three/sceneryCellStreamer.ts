@@ -1,5 +1,5 @@
 import { DEFAULT_SCENERY_TIER_RULES } from '../../content/sceneryRules';
-import { getStageDef, STAGE_SUNNY_BLUE } from '../../content/stages';
+import { getStageDef, resolveStageRockStyle, STAGE_SUNNY_BLUE } from '../../content/stages';
 import { clamp, lerp } from '../../core/math';
 import { fbm2D } from '../../core/noise';
 import { hashCoords2DU32, SeededRng } from '../../core/rng';
@@ -517,8 +517,9 @@ export class SceneryCellStreamer implements SceneryProvider {
       item.flipX = this.rngScratch.nextBool(0.5);
 
       if (winner.species === 'alpine_rock' || winner.species === 'rock_crag') {
+        const rockStyle = resolveStageRockStyle(localStage);
         item.kind = 'rock';
-        item.rockArchetype = pickOffPisteRockArchetype(winner.species, variantRoll);
+        item.rockArchetype = pickOffPisteRockArchetype(winner.species, variantRoll, rockStyle);
         item.rockSnowy =
           this.rngScratch.next() <
           computeOffPisteRockSnowChance(sceneryCfg.frostedPineChance, _sampleScratch.normalY);
