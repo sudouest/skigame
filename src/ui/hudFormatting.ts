@@ -1,7 +1,7 @@
 import { getCreatureDef } from '../content/creatures';
-import { getPresentDef } from '../content/presents';
+import { getPresentDef, resolvePresentTier } from '../content/presents';
 import { getStageDef } from '../content/stages';
-import type { SkierDef, StageBadge } from '../content/types';
+import type { PresentTier, SkierDef, StageBadge } from '../content/types';
 import type { TiltControlStatus } from '../core/input';
 import { clamp } from '../core/math';
 import type { SimEventMap } from '../sim/contracts';
@@ -28,7 +28,7 @@ export interface SkierCardDisplayInfo {
   readonly accentColor: string;
 }
 
-export type PopupTone = 'gift' | 'gold' | 'delivery' | 'fork' | 'warning' | 'stumble';
+export type PopupTone = 'gift' | 'rare' | 'gold' | 'delivery' | 'fork' | 'warning' | 'stumble';
 
 export interface PopupDescriptor {
   readonly title: string;
@@ -37,11 +37,14 @@ export interface PopupDescriptor {
   readonly durationSec: number;
 }
 
+export type PickupBurstTone = 'gift' | 'rare' | 'gold';
+
 export interface PickupBurstDisplay {
   readonly pointsText: string;
   readonly countText: string;
-  readonly hasGolden: boolean;
-  readonly tone: 'gift' | 'gold';
+  readonly highestTier: PresentTier;
+  readonly hasHighlight: boolean;
+  readonly tone: PickupBurstTone;
 }
 
 export interface DeliveryRibbonDisplay {
@@ -169,14 +172,22 @@ export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
 
 export function formatPickupPopup(ev: SimEventMap['PRESENT_PICKED_UP']): PopupDescriptor {
   const def = getPresentDef(ev.presentDefId);
-  const isGold = ev.presentDefId === 'gift_golden';
+  const tier = def?.tier ?? resolvePresentTier(ev.presentDefId);
   const full = ev.carriedCount >= ev.maxCapacity;
+  const tone: PopupTone =
+    tier === 'deluxe' ? 'gold' : tier === 'rare' ? 'rare' : 'gift';
+  const label =
+    tier === 'deluxe'
+      ? '★ DELUXE GIFT'
+      : tier === 'rare'
+        ? '◆ RARE GIFT'
+        : (def?.name ?? 'GIFT').toUpperCase();
   return {
-    title: `+${ev.pickupPoints} ${isGold ? '★ GOLDEN GIFT' : (def?.name ?? 'GIFT').toUpperCase()}`,
+    title: `+${ev.pickupPoints} ${label}`,
     subtitle: full
       ? `Pack Full (${ev.carriedCount}/${ev.maxCapacity}) — Find Children!`
       : `Pack ${ev.carriedCount}/${ev.maxCapacity}`,
-    tone: isGold ? 'gold' : 'gift',
+    tone,
     durationSec: 1.5,
   };
 }
@@ -242,15 +253,18 @@ export function formatWipeoutEventPopup(ev: SimEventMap['PLAYER_WIPEOUT']): Popu
 export function formatPickupBurstChip(
   totalPoints: number,
   count: number,
-  hasGolden: boolean,
+  highestTier: PresentTier = 'common',
 ): PickupBurstDisplay {
   const safePoints = Number.isFinite(totalPoints) ? Math.max(0, Math.round(totalPoints)) : 0;
   const safeCount = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0;
+  const tone: PickupBurstTone =
+    highestTier === 'deluxe' ? 'gold' : highestTier === 'rare' ? 'rare' : 'gift';
   return {
     pointsText: `+${formatScore(safePoints)}`,
     countText: safeCount > 1 ? `×${safeCount}` : '',
-    hasGolden,
-    tone: hasGolden ? 'gold' : 'gift',
+    highestTier,
+    hasHighlight: tone !== 'gift',
+    tone,
   };
 }
 

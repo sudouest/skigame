@@ -202,11 +202,34 @@ export {
 } from './models/trailGateModel';
 export {
   buildMergedColoredGeometry,
-  buildPresentGeometry,
   createProceduralMeshAssets,
   type ColoredGeometryPart,
   type ProceduralMeshAssets,
 } from './meshFactory';
+export {
+  buildBeveledBoxGeometry,
+  buildBeveledCylinderGeometry,
+  buildCurvedCylinderRibbonGeometry,
+  buildFivePointStarGeometry,
+  buildPresentTierGeometry,
+  buildRibbonLoopGeometry,
+  computePresentGlowDistanceFade,
+  createPresentHaloTexture,
+  createPresentModelAssets,
+  createPresentSparkleTexture,
+  DELUXE_HALOS_PER_PRESENT,
+  DELUXE_SPARKLES_PER_PRESENT,
+  drawPresentAtlas,
+  evaluatePresentWorldPose,
+  PRESENT_ATLAS_SIZE,
+  PRESENT_ATLAS_TILES,
+  PRESENT_GLOW_TEX_SIZE,
+  PRESENT_VISUAL_METRICS,
+  type PresentAtlasTile,
+  type PresentModelAssets,
+  type PresentTileName,
+  type PresentVisualMetrics,
+} from './models/presentModels';
 export {
   ALPINE_BOULDER_ARCHETYPES,
   ALPINE_SPIKY_ARCHETYPES,

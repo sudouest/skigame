@@ -297,9 +297,37 @@ export interface CreatureDef extends HazardDef {
   };
 }
 
+export type PresentTier = 'common' | 'uncommon' | 'classic' | 'rare' | 'deluxe';
+
+export interface PresentMotionSpec {
+  /** Base hover height above the snow surface in meters (0 = resting on snow). */
+  readonly hoverHeightM: number;
+  /** Vertical bobbing amplitude in meters (0 = stationary). */
+  readonly bobAmplitudeM: number;
+  /** Vertical bobbing angular frequency in rad/s (0 = stationary). */
+  readonly bobSpeedRad: number;
+  /** Y-axis spin angular velocity in rad/s (0 = no spin). */
+  readonly spinSpeedRad: number;
+  /** Whether the present tilts to match local snow slope normal when stationary. */
+  readonly alignToSlope: boolean;
+}
+
+export interface PresentEffectSpec {
+  /** Optional Fresnel rim glow hex color (Tier 4 icy-blue, Tier 5 subtle warm gold). */
+  readonly rimGlowColor?: string;
+  /** Fresnel rim glow intensity multiplier (0 = none). */
+  readonly rimGlowIntensity: number;
+  /** Camera-facing golden halo aura (Tier 5 Deluxe). */
+  readonly hasGoldenHalo: boolean;
+  /** Rising golden sparkle particles (Tier 5 Deluxe). */
+  readonly hasRisingSparkles: boolean;
+}
+
 export interface PresentDef {
   readonly id: string;
   readonly name: string;
+  readonly tier: PresentTier;
+  readonly tierRank: 1 | 2 | 3 | 4 | 5;
   readonly visual: VisualSpec;
   /** Points awarded upon delivery to a DeliveryZone. */
   readonly basePoints: number;
@@ -311,6 +339,10 @@ export interface PresentDef {
   readonly pickupRadius: number;
   /** Fog-piercing ribbon/aura tint. */
   readonly glowColor: string;
+  /** World-space bobbing, spinning, and slope-alignment behavior. */
+  readonly motion: PresentMotionSpec;
+  /** Visual rim-glow and particle effect flags. */
+  readonly effects: PresentEffectSpec;
 }
 
 export type LandmarkYawPolicy = 'none' | 'faceTrail' | number;

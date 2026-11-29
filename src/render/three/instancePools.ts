@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
 import { getHazardDef, getRampDef } from '../../content/hazards';
+import { getPresentDef, PRESENT_COMMON, PRESENT_TIERS } from '../../content/presents';
 import { getStageDef, resolveStageRockStyle } from '../../content/stages';
+import type { PresentTier } from '../../content/types';
 import {
   CHARACTER_SCALE_TUNING,
   resolveChildScaleMultiplier,
@@ -22,6 +24,14 @@ import {
 } from './characterSpriteAtlas';
 import type { GraphicsUtils } from './graphicsUtils';
 import type { ProceduralMeshAssets } from './meshFactory';
+import {
+  computePresentGlowDistanceFade,
+  createPresentModelAssets,
+  DELUXE_HALOS_PER_PRESENT,
+  DELUXE_SPARKLES_PER_PRESENT,
+  evaluatePresentWorldPose,
+  type PresentModelAssets,
+} from './models/presentModels';
 import {
   computeHazardRockScale,
   computeOffPisteRockScale,
@@ -62,21 +72,35 @@ import type { SharedToonMaterials } from './toonMaterials';
 
 export const MAX_ROCKS_PER_VARIANT = 384;
 export const MAX_STATIC_ROCKS_PER_VARIANT = 320;
-const MAX_PRESENTS_STD = 192;
-const MAX_PRESENTS_GOLD = 96;
+export const PRESENT_POOL_CAPACITIES: Readonly<Record<PresentTier, number>> = {
+  common: 192,
+  uncommon: 160,
+  classic: 128,
+  rare: 96,
+  deluxe: 48,
+};
+const MAX_DELUXE_HALOS = PRESENT_POOL_CAPACITIES.deluxe * DELUXE_HALOS_PER_PRESENT;
+const MAX_DELUXE_SPARKLES = PRESENT_POOL_CAPACITIES.deluxe * DELUXE_SPARKLES_PER_PRESENT;
 const MAX_DYNAMIC_BILLBOARDS = 256;
 export const MAX_CHARACTER_BILLBOARDS = 128;
 export const MAX_STATIC_BILLBOARDS = 4096;
 
 const _mat4 = new THREE.Matrix4();
+const _lookMat = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
+const _vfxPos = new THREE.Vector3();
+const _camPos = new THREE.Vector3();
+const _camTarget = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _camQuat = new THREE.Quaternion();
+const _rollQuat = new THREE.Quaternion();
 const _tiltQuat = new THREE.Quaternion();
 const _yawQuat = new THREE.Quaternion();
 const _hitQuat = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _yAxis = new THREE.Vector3(0, 1, 0);
+const _zAxis = new THREE.Vector3(0, 0, 1);
 const _normal = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _scale = new THREE.Vector3();
@@ -149,6 +173,53 @@ function writeUvRect(
     uvRectArray[base + 2] = rect.uScale;
     uvRectArray[base + 3] = rect.vScale;
   }
+}
+
+interface PresentPoolPair {
+  readonly body: THREE.InstancedMesh;
+  readonly outline: THREE.InstancedMesh;
+  readonly capacity: number;
+  count: number;
+}
+
+interface GlowBillboardPoolWrapper {
+  readonly mesh: THREE.InstancedMesh;
+  readonly alphaArray: Float32Array;
+  readonly alphaAttr: THREE.InstancedBufferAttribute;
+  readonly capacity: number;
+  count: number;
+}
+
+function createGlowBillboardPoolMesh(
+  gfx: GraphicsUtils,
+  quadGeo: THREE.BufferGeometry,
+  glowMat: THREE.Material,
+  capacity: number,
+  renderOrder: number,
+  label: string,
+): GlowBillboardPoolWrapper {
+  const instGeo = new THREE.BufferGeometry();
+  instGeo.name = `${label}_InstGeo`;
+  instGeo.index = quadGeo.index;
+  instGeo.setAttribute('position', quadGeo.attributes.position!);
+  instGeo.setAttribute('normal', quadGeo.attributes.normal!);
+  instGeo.setAttribute('uv', quadGeo.attributes.uv!);
+
+  const alphaArray = new Float32Array(capacity);
+  const alphaAttr = new THREE.InstancedBufferAttribute(alphaArray, 1);
+  alphaAttr.setUsage(THREE.DynamicDrawUsage);
+  instGeo.setAttribute('aGlowAlpha', alphaAttr);
+
+  gfx.markAsCache(instGeo, instGeo.name);
+
+  const mesh = gfx.createInstancedMesh(instGeo, glowMat, capacity, label);
+  mesh.frustumCulled = false;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.renderOrder = renderOrder;
+  mesh.count = 0;
+
+  return { mesh, alphaArray, alphaAttr, capacity, count: 0 };
 }
 
 interface RampPoolTriplet {
@@ -245,10 +316,11 @@ export class InstancePools {
 
   private readonly rockPools: Readonly<Record<RockArchetype, RockPoolVariants>>;
   private readonly rockPoolList: readonly RockPoolPair[];
-  private readonly presentStd: THREE.InstancedMesh;
-  private readonly presentStdOutline: THREE.InstancedMesh;
-  private readonly presentGold: THREE.InstancedMesh;
-  private readonly presentGoldOutline: THREE.InstancedMesh;
+  private readonly presentAssets: PresentModelAssets;
+  private readonly presentPools: Readonly<Record<PresentTier, PresentPoolPair>>;
+  private readonly presentPoolList: readonly PresentPoolPair[];
+  private readonly presentDeluxeHalos: GlowBillboardPoolWrapper;
+  private readonly presentDeluxeSparkles: GlowBillboardPoolWrapper;
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
 
@@ -317,6 +389,7 @@ export class InstancePools {
     characterBillboardMat?: THREE.Material,
     scaleTuning: CharacterScaleTuning = CHARACTER_SCALE_TUNING,
     rampAssets?: SkiRampAssets,
+    presentAssets?: PresentModelAssets,
   ) {
     this.scaleTuning = scaleTuning;
     this.rootGroup = new THREE.Group();
@@ -326,8 +399,9 @@ export class InstancePools {
       geo: THREE.BufferGeometry,
       cap: number,
       name: string,
+      bodyMaterial: THREE.Material = materials.propToonMaterial,
     ): [THREE.InstancedMesh, THREE.InstancedMesh] => {
-      const main = gfx.createInstancedMesh(geo, materials.propToonMaterial, cap, name);
+      const main = gfx.createInstancedMesh(geo, bodyMaterial, cap, name);
       main.frustumCulled = false;
       main.castShadow = true;
       main.receiveShadow = false;
@@ -373,16 +447,42 @@ export class InstancePools {
     this.rockPools = rockPoolsMap;
     this.rockPoolList = rockList;
 
-    [this.presentStd, this.presentStdOutline] = makeOutlinedPair(
-      assets.presentStdGeo,
-      MAX_PRESENTS_STD,
-      'PresentStdPool',
+    this.presentAssets = presentAssets ?? createPresentModelAssets(gfx, materials);
+    const presentPoolsMap = {} as Record<PresentTier, PresentPoolPair>;
+    const presentList: PresentPoolPair[] = [];
+    for (let i = 0; i < PRESENT_TIERS.length; i++) {
+      const tier = PRESENT_TIERS[i]!;
+      const cap = PRESENT_POOL_CAPACITIES[tier];
+      const [body, outline] = makeOutlinedPair(
+        this.presentAssets.geometries[tier],
+        cap,
+        `PresentPool_${tier}`,
+        this.presentAssets.materials[tier],
+      );
+      const pair: PresentPoolPair = { body, outline, capacity: cap, count: 0 };
+      presentPoolsMap[tier] = pair;
+      presentList.push(pair);
+    }
+    this.presentPools = presentPoolsMap;
+    this.presentPoolList = presentList;
+
+    this.presentDeluxeHalos = createGlowBillboardPoolMesh(
+      gfx,
+      this.presentAssets.haloQuadGeo,
+      this.presentAssets.haloMaterial,
+      MAX_DELUXE_HALOS,
+      2,
+      'PresentDeluxeHaloPool',
     );
-    [this.presentGold, this.presentGoldOutline] = makeOutlinedPair(
-      assets.presentGoldGeo,
-      MAX_PRESENTS_GOLD,
-      'PresentGoldPool',
+    this.presentDeluxeSparkles = createGlowBillboardPoolMesh(
+      gfx,
+      this.presentAssets.sparkleQuadGeo,
+      this.presentAssets.sparkleMaterial,
+      MAX_DELUXE_SPARKLES,
+      3,
+      'PresentDeluxeSparklePool',
     );
+    this.rootGroup.add(this.presentDeluxeHalos.mesh, this.presentDeluxeSparkles.mesh);
 
     const resolvedRampAssets = rampAssets ?? createSkiRampAssets(gfx, materials);
     const makeRampTriplet = (variant: SkiRampVariant, baseName: string): RampPoolTriplet => {
@@ -471,11 +571,37 @@ export class InstancePools {
     );
   }
 
-  sync(simState: ReadonlySimState, alpha: number, sceneryProvider: SceneryProvider): void {
+  sync(
+    simState: ReadonlySimState,
+    alpha: number,
+    sceneryProvider: SceneryProvider,
+    camera?: THREE.Camera,
+  ): void {
     const t = clamp(alpha, 0, 1);
     const elapsed = simState.elapsedSec;
+    this.presentAssets.uPresentTime.value = elapsed;
     const activeFrostedChance =
       getStageDef(simState.activeStageId)?.layout.scenery.frostedPineChance ?? 0.2;
+
+    const camPosX = lerp(simState.prevCamera.posX, simState.currCamera.posX, t);
+    const camPosY = lerp(simState.prevCamera.posY, simState.currCamera.posY, t);
+    const camPosZ = lerp(simState.prevCamera.posZ, simState.currCamera.posZ, t);
+    const camLookX = lerp(simState.prevCamera.lookAtX, simState.currCamera.lookAtX, t);
+    const camLookY = lerp(simState.prevCamera.lookAtY, simState.currCamera.lookAtY, t);
+    const camLookZ = lerp(simState.prevCamera.lookAtZ, simState.currCamera.lookAtZ, t);
+    if (camera) {
+      _camPos.copy(camera.position);
+      _camQuat.copy(camera.quaternion);
+    } else {
+      _camPos.set(camPosX, camPosY, camPosZ);
+      _camTarget.set(camLookX, camLookY, camLookZ);
+      if (_camPos.distanceToSquared(_camTarget) > 1e-6) {
+        _lookMat.lookAt(_camPos, _camTarget, _up);
+        _camQuat.setFromRotationMatrix(_lookMat);
+      } else {
+        _camQuat.identity();
+      }
+    }
 
     // 1. Static Off-Trail Scenery FIRST so static 3D rocks occupy [0..staticCount) cleanly
     const sceneryDirty =
@@ -609,50 +735,135 @@ export class InstancePools {
       }
     }
 
-    // 3. Presents (gift_standard, gift_golden)
+    // 3. Presents (5 tiered collectible boxes + Deluxe additive halo & rising sparkles)
+    for (let p = 0; p < this.presentPoolList.length; p++) {
+      this.presentPoolList[p]!.count = 0;
+    }
+    this.presentDeluxeHalos.count = 0;
+    this.presentDeluxeSparkles.count = 0;
+
+    const fogDistM = simState.activeWeather.fogDistanceM;
     const presents = simState.entities.presents;
-    let pStdCount = 0;
-    let pGoldCount = 0;
     for (let i = 0; i < presents.count; i++) {
       if (presents.collected[i]! !== 0) continue;
-      const defId = presents.defIds[i]!;
-      const phase = presents.bobPhase[i]!;
-      const bobY = 0.28 + Math.sin(elapsed * 3.2 + phase) * 0.16;
-      const spinY = elapsed * 1.9 + phase;
+      const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
+      const pool = this.presentPools[def.tier];
+      const bobPhase = presents.bobPhase[i]!;
 
-      _pos.set(presents.posX[i]!, presents.posY[i]! + bobY, presents.posZ[i]!);
-      _euler.set(0, spinY, 0, 'YXZ');
-      _quat.setFromEuler(_euler);
+      evaluatePresentWorldPose(
+        def,
+        presents.posX[i]!,
+        presents.posY[i]!,
+        presents.posZ[i]!,
+        presents.normalX[i] ?? 0,
+        presents.normalY[i] ?? 1,
+        presents.normalZ[i] ?? 0,
+        bobPhase,
+        elapsed,
+        _pos,
+        _quat,
+        _scale,
+      );
 
-      if (defId === 'gift_golden') {
-        if (pGoldCount < MAX_PRESENTS_GOLD) {
-          _scale.setScalar(1.22);
-          _mat4.compose(_pos, _quat, _scale);
-          this.presentGold.setMatrixAt(pGoldCount, _mat4);
-          this.presentGoldOutline.setMatrixAt(pGoldCount, _mat4);
-          pGoldCount++;
-        }
-      } else if (pStdCount < MAX_PRESENTS_STD) {
-        _scale.setScalar(1.0);
+      if (pool.count < pool.capacity) {
         _mat4.compose(_pos, _quat, _scale);
-        this.presentStd.setMatrixAt(pStdCount, _mat4);
-        this.presentStdOutline.setMatrixAt(pStdCount, _mat4);
-        pStdCount++;
+        const dst = pool.count++;
+        pool.body.setMatrixAt(dst, _mat4);
+        pool.outline.setMatrixAt(dst, _mat4);
+      }
+
+      if (def.effects.hasGoldenHalo || def.effects.hasRisingSparkles) {
+        const toCamX = _camPos.x - _pos.x;
+        const toCamY = _camPos.y - (_pos.y + 1.0);
+        const toCamZ = _camPos.z - _pos.z;
+        const camDist = Math.hypot(toCamX, toCamY, toCamZ);
+        const fogVis = computePresentGlowDistanceFade(camDist, fogDistM);
+        if (fogVis <= 0.01) continue;
+
+        const invDist = camDist > 1e-4 ? 1 / camDist : 0;
+        const dirX = camDist > 1e-4 ? toCamX * invDist : 0;
+        const dirY = camDist > 1e-4 ? toCamY * invDist : 0;
+        const dirZ = camDist > 1e-4 ? toCamZ * invDist : 1;
+
+        if (def.effects.hasGoldenHalo) {
+          // 1. Soft backlight tower aura behind the opaque box (-toCam) to eliminate Z-clipping seams
+          if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
+            const hIdx = this.presentDeluxeHalos.count++;
+            _vfxPos.set(
+              _pos.x - dirX * 0.68,
+              _pos.y + 0.88 - dirY * 0.68,
+              _pos.z - dirZ * 0.68,
+            );
+            const hScale = 2.25 * (0.94 + 0.06 * Math.sin(elapsed * 2.4 + bobPhase));
+            _scale.setScalar(hScale);
+            _mat4.compose(_vfxPos, _camQuat, _scale);
+            this.presentDeluxeHalos.mesh.setMatrixAt(hIdx, _mat4);
+            this.presentDeluxeHalos.alphaArray[hIdx] = 0.38 * fogVis;
+          }
+          // 2. Crown halo centered slightly forward of the upper star finial
+          if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
+            const hIdx = this.presentDeluxeHalos.count++;
+            _vfxPos.set(
+              _pos.x + dirX * 0.08,
+              _pos.y + 1.72 + dirY * 0.08,
+              _pos.z + dirZ * 0.08,
+            );
+            const cScale = 1.45 * (0.92 + 0.08 * Math.sin(elapsed * 3.6 + bobPhase + 1.1));
+            _scale.setScalar(cScale);
+            _mat4.compose(_vfxPos, _camQuat, _scale);
+            this.presentDeluxeHalos.mesh.setMatrixAt(hIdx, _mat4);
+            this.presentDeluxeHalos.alphaArray[hIdx] = 0.62 * fogVis;
+          }
+        }
+
+        if (def.effects.hasRisingSparkles) {
+          for (let k = 0; k < DELUXE_SPARKLES_PER_PRESENT; k++) {
+            if (this.presentDeluxeSparkles.count >= this.presentDeluxeSparkles.capacity) break;
+            const sIdx = this.presentDeluxeSparkles.count++;
+            const rawPhase = elapsed * (0.58 + (k & 3) * 0.07) + bobPhase * 0.159 + k * 0.125;
+            const u = ((rawPhase % 1) + 1) % 1;
+            const theta = u * Math.PI * 2.2 + k * 0.785398 + bobPhase;
+            const radius = 0.44 + 0.24 * Math.sin(k * 1.9 + u * Math.PI);
+            const sy = _pos.y + 0.25 + u * 2.15;
+            const sx = _pos.x + Math.cos(theta) * radius;
+            const sz = _pos.z + Math.sin(theta) * radius;
+            const fade = Math.sin(u * Math.PI);
+            const twinkle = 0.68 + 0.32 * Math.sin(elapsed * 9.0 + k * 2.1 + bobPhase);
+            const spSize = (0.18 + 0.16 * twinkle) * (0.45 + 0.55 * fade);
+
+            _vfxPos.set(sx, sy, sz);
+            _rollQuat.setFromAxisAngle(_zAxis, elapsed * 1.4 + k * 0.9);
+            _quat.copy(_camQuat).multiply(_rollQuat);
+            _scale.setScalar(spSize);
+            _mat4.compose(_vfxPos, _quat, _scale);
+
+            this.presentDeluxeSparkles.mesh.setMatrixAt(sIdx, _mat4);
+            this.presentDeluxeSparkles.alphaArray[sIdx] = fade * twinkle * 0.92 * fogVis;
+          }
+        }
       }
     }
 
-    this.presentStd.count = pStdCount;
-    this.presentStdOutline.count = pStdCount;
-    if (pStdCount > 0) {
-      this.presentStd.instanceMatrix.needsUpdate = true;
-      this.presentStdOutline.instanceMatrix.needsUpdate = true;
+    for (let p = 0; p < this.presentPoolList.length; p++) {
+      const pool = this.presentPoolList[p]!;
+      pool.body.count = pool.count;
+      pool.outline.count = pool.count;
+      if (pool.count > 0) {
+        pool.body.instanceMatrix.needsUpdate = true;
+        pool.outline.instanceMatrix.needsUpdate = true;
+      }
     }
 
-    this.presentGold.count = pGoldCount;
-    this.presentGoldOutline.count = pGoldCount;
-    if (pGoldCount > 0) {
-      this.presentGold.instanceMatrix.needsUpdate = true;
-      this.presentGoldOutline.instanceMatrix.needsUpdate = true;
+    this.presentDeluxeHalos.mesh.count = this.presentDeluxeHalos.count;
+    if (this.presentDeluxeHalos.count > 0) {
+      this.presentDeluxeHalos.mesh.instanceMatrix.needsUpdate = true;
+      this.presentDeluxeHalos.alphaAttr.needsUpdate = true;
+    }
+
+    this.presentDeluxeSparkles.mesh.count = this.presentDeluxeSparkles.count;
+    if (this.presentDeluxeSparkles.count > 0) {
+      this.presentDeluxeSparkles.mesh.instanceMatrix.needsUpdate = true;
+      this.presentDeluxeSparkles.alphaAttr.needsUpdate = true;
     }
 
     // 3. Ski Ramps (routed by preset variant with 1:1 canonical geometry & pitched in Euler 'YXZ')
@@ -712,10 +923,6 @@ export class InstancePools {
     }
 
     // 4. Waiting / Cheering Children at DeliveryZones (dedicated CharacterBillboardPool)
-    const camPosX = lerp(simState.prevCamera.posX, simState.currCamera.posX, t);
-    const camPosZ = lerp(simState.prevCamera.posZ, simState.currCamera.posZ, t);
-    const camLookX = lerp(simState.prevCamera.lookAtX, simState.currCamera.lookAtX, t);
-    const camLookZ = lerp(simState.prevCamera.lookAtZ, simState.currCamera.lookAtZ, t);
     const camDx = camLookX - camPosX;
     const camDz = camLookZ - camPosZ;
     const camLen = Math.hypot(camDx, camDz);

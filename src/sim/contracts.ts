@@ -726,6 +726,10 @@ export interface PresentPoolView {
   readonly posX: ReadonlyNumericBuffer;
   readonly posY: ReadonlyNumericBuffer;
   readonly posZ: ReadonlyNumericBuffer;
+  /** Local terrain surface normal at the present spawn point. */
+  readonly normalX: ReadonlyNumericBuffer;
+  readonly normalY: ReadonlyNumericBuffer;
+  readonly normalZ: ReadonlyNumericBuffer;
   readonly bobPhase: ReadonlyNumericBuffer;
   /** 0 = available in world, 1 = collected. */
   readonly collected: ReadonlyNumericBuffer;

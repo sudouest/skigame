@@ -217,9 +217,10 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     expect(tiltCalls).toEqual([true, false, true]);
 
     // Emit multiple events to saturate & recycle the 5-slot popup pool
+    const sampleGifts = ['gift_common', 'gift_uncommon', 'gift_classic', 'gift_rare', 'gift_deluxe'] as const;
     for (let i = 0; i < 8; i++) {
       eventBus.emit('PRESENT_PICKED_UP', {
-        presentDefId: i % 2 === 0 ? 'gift_standard' : 'gift_golden',
+        presentDefId: sampleGifts[i % sampleGifts.length]!,
         worldX: 0,
         worldY: 0,
         worldZ: -i * 5,
@@ -398,38 +399,79 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     const countEl = mountEl.findByClass('sg-pickup-count')[0]!;
 
     eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_standard',
+      presentDefId: 'gift_common',
       worldX: 0,
       worldY: 0,
       worldZ: -10,
-      pickupPoints: 25,
+      pickupPoints: 10,
       carriedCount: 1,
       maxCapacity: 12,
     });
     expect(chip.classList.contains('sg-hidden')).toBe(false);
     expect(chip.dataset.tone).toBe('gift');
-    expect(pointsEl.textContent).toBe('+25');
+    expect(pointsEl.textContent).toBe('+10');
     expect(starEl.classList.contains('sg-hidden')).toBe(true);
     expect(countEl.classList.contains('sg-hidden')).toBe(true);
 
     eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_golden',
+      presentDefId: 'gift_rare',
       worldX: 0,
       worldY: 0,
-      worldZ: -20,
-      pickupPoints: 75,
+      worldZ: -15,
+      pickupPoints: 100,
       carriedCount: 2,
       maxCapacity: 12,
     });
-    expect(chip.dataset.tone).toBe('gold');
-    expect(pointsEl.textContent).toBe('+100');
+    expect(chip.dataset.tone).toBe('rare');
+    expect(pointsEl.textContent).toBe('+110');
     expect(starEl.classList.contains('sg-hidden')).toBe(false);
     expect(countEl.classList.contains('sg-hidden')).toBe(false);
     expect(countEl.textContent).toBe('×2');
+
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_deluxe',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -20,
+      pickupPoints: 250,
+      carriedCount: 3,
+      maxCapacity: 12,
+    });
+    expect(chip.dataset.tone).toBe('gold');
+    expect(pointsEl.textContent).toBe('+360');
+    expect(starEl.classList.contains('sg-hidden')).toBe(false);
+    expect(countEl.classList.contains('sg-hidden')).toBe(false);
+    expect(countEl.textContent).toBe('×3');
     expect(doc.createdCount).toBe(createdAtInit);
 
     stepUi(1.5);
     expect(chip.classList.contains('sg-hidden')).toBe(true);
+
+    // Higher tier does not downgrade when a lower-tier gift follows inside the same burst window
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_rare',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -25,
+      pickupPoints: 100,
+      carriedCount: 4,
+      maxCapacity: 12,
+    });
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -30,
+      pickupPoints: 10,
+      carriedCount: 5,
+      maxCapacity: 12,
+    });
+    expect(chip.dataset.tone).toBe('rare');
+    expect(pointsEl.textContent).toBe('+110');
+    expect(starEl.classList.contains('sg-hidden')).toBe(false);
+    expect(countEl.textContent).toBe('×2');
+    expect(doc.createdCount).toBe(createdAtInit);
+
     dispose();
   });
 

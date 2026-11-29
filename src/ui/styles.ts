@@ -277,6 +277,11 @@ export const HUD_STYLES = `
   transform: translateX(0) scale(1);
 }
 
+.sg-pickup-chip[data-tone='rare'] {
+  border-color: rgba(96, 165, 250, 0.58);
+  box-shadow: 0 6px 20px rgba(59, 130, 246, 0.24), inset 0 1px 0 rgba(219, 234, 254, 0.36);
+}
+
 .sg-pickup-chip[data-tone='gold'] {
   border-color: rgba(251, 191, 36, 0.52);
   box-shadow: 0 6px 20px rgba(251, 191, 36, 0.2), inset 0 1px 0 rgba(254, 243, 199, 0.35);
@@ -294,6 +299,10 @@ export const HUD_STYLES = `
   width: 8px;
   transform: skewX(-14deg);
   background: var(--sg-accent-gift);
+}
+
+.sg-pickup-chip[data-tone='rare'] .sg-slant-bar {
+  background: linear-gradient(180deg, #bae6fd, #3b82f6);
 }
 
 .sg-pickup-chip[data-tone='gold'] .sg-slant-bar {
@@ -329,6 +338,10 @@ export const HUD_STYLES = `
   flex-shrink: 0;
 }
 
+.sg-pickup-chip[data-tone='rare'] .sg-pickup-star {
+  color: #7dd3fc;
+}
+
 .sg-pickup-star svg {
   width: 13px;
   height: 13px;
@@ -341,6 +354,10 @@ export const HUD_STYLES = `
   font-size: 14px;
   font-weight: 800;
   color: var(--sg-accent-gold);
+}
+
+.sg-pickup-chip[data-tone='rare'] .sg-pickup-count {
+  color: #93c5fd;
 }
 
 /* Top-Right Trail & Pause Capsule */

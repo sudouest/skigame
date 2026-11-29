@@ -111,17 +111,31 @@ describe('UI formatting & architectural isolation', () => {
     const carverCard = formatSkierCardInfo(SKIER_CARVER);
     expect(carverCard.perkLabel).toContain('Ice Grip');
 
-    const pickup = formatPickupPopup({
-      presentDefId: 'gift_golden',
+    const pickupRare = formatPickupPopup({
+      presentDefId: 'gift_rare',
       worldX: 0,
       worldY: 0,
       worldZ: 0,
-      pickupPoints: 75,
+      pickupPoints: 100,
+      carriedCount: 6,
+      maxCapacity: 12,
+    });
+    expect(pickupRare.tone).toBe('rare');
+    expect(pickupRare.title).toContain('+100');
+    expect(pickupRare.title).toContain('RARE GIFT');
+
+    const pickup = formatPickupPopup({
+      presentDefId: 'gift_deluxe',
+      worldX: 0,
+      worldY: 0,
+      worldZ: 0,
+      pickupPoints: 250,
       carriedCount: 12,
       maxCapacity: 12,
     });
     expect(pickup.tone).toBe('gold');
-    expect(pickup.title).toContain('+75');
+    expect(pickup.title).toContain('+250');
+    expect(pickup.title).toContain('DELUXE GIFT');
     expect(pickup.subtitle).toContain('Pack Full');
 
     const delivered = formatDeliveryPopup({
@@ -187,19 +201,30 @@ describe('UI formatting & architectural isolation', () => {
   });
 
   it('formats coalesced pickup chips, delivery ribbons, creature edge beacons, and stumble chips', () => {
-    const singleGift = formatPickupBurstChip(25, 1, false);
+    const singleGift = formatPickupBurstChip(10, 1, 'common');
     expect(singleGift).toEqual({
-      pointsText: '+25',
+      pointsText: '+10',
       countText: '',
-      hasGolden: false,
+      highestTier: 'common',
+      hasHighlight: false,
       tone: 'gift',
     });
 
-    const multiGold = formatPickupBurstChip(125.4, 3, true);
+    const rareBurst = formatPickupBurstChip(150, 2, 'rare');
+    expect(rareBurst).toEqual({
+      pointsText: '+150',
+      countText: '×2',
+      highestTier: 'rare',
+      hasHighlight: true,
+      tone: 'rare',
+    });
+
+    const multiGold = formatPickupBurstChip(350.4, 3, 'deluxe');
     expect(multiGold).toEqual({
-      pointsText: '+125',
+      pointsText: '+350',
       countText: '×3',
-      hasGolden: true,
+      highestTier: 'deluxe',
+      hasHighlight: true,
       tone: 'gold',
     });
 

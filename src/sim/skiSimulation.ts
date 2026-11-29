@@ -6,7 +6,7 @@ import { getSkierDef } from '../content/characters';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import { getHazardDef } from '../content/hazards';
-import { getPresentDef } from '../content/presents';
+import { DEFAULT_PRESENT_ID, getPresentDef, PRESENT_COMMON } from '../content/presents';
 import { WEATHER_BLIZZARD } from '../content/stages';
 import type { SkierDef, WeatherProfile } from '../content/types';
 import type { CameraFramingTuning } from '../content/visibilityTuning';
@@ -904,9 +904,9 @@ export class SkiSimulation {
         let baseSum = 0;
         for (let k = 0; k < deliverCount; k++) {
           const giftIdx = this.state.carriedCount - 1 - k;
-          const giftId = this.state.carriedPresentDefIds[giftIdx] ?? 'gift_standard';
+          const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
           const giftDef = getPresentDef(giftId);
-          baseSum += giftDef ? giftDef.basePoints : 100;
+          baseSum += giftDef ? giftDef.basePoints : PRESENT_COMMON.basePoints;
 
           this.pools.tossedPresents.spawnArc(
             giftId,
@@ -1117,7 +1117,7 @@ export class SkiSimulation {
 
     for (let k = 0; k < dropCount; k++) {
       const giftIdx = --this.state.carriedCount;
-      const giftId = this.state.carriedPresentDefIds[giftIdx] || 'gift_standard';
+      const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
       const angle = this.scatterRng.nextRange(0, Math.PI * 2);
       const dist = this.scatterRng.nextRange(2.4, 5.2);
       this.pools.tossedPresents.spawnArc(

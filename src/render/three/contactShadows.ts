@@ -4,6 +4,11 @@ import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
 import { getHazardDef } from '../../content/hazards';
 import {
+  evaluatePresentBobY,
+  getPresentDef,
+  PRESENT_COMMON,
+} from '../../content/presents';
+import {
   CHARACTER_SCALE_TUNING,
   extractVisualScale,
   resolveChildScaleMultiplier,
@@ -15,11 +20,11 @@ import {
 import { clamp, lerp } from '../../core/math';
 import {
   createMountainSampleOut,
-  type MountainFieldView,
   type ReadonlySimState,
 } from '../../sim/contracts';
 import { CHILD_SHADOW_RADIUS_M } from './characterSpriteAtlas';
 import type { GraphicsUtils } from './graphicsUtils';
+import { PRESENT_VISUAL_METRICS } from './models/presentModels';
 import {
   CHILD_SLOT_SPREAD_M,
   computeDeliveryChildPosition,
@@ -85,14 +90,7 @@ export class ContactShadows {
   readonly shadowTexture: THREE.DataTexture;
   private readonly shadowAlphas: Float32Array;
   private readonly shadowAlphaAttr: THREE.InstancedBufferAttribute;
-  private readonly presentCacheValid = new Uint8Array(MAX_SHADOWS);
-  private readonly presentCacheX = new Float32Array(MAX_SHADOWS);
-  private readonly presentCacheZ = new Float32Array(MAX_SHADOWS);
-  private readonly presentCacheNx = new Float32Array(MAX_SHADOWS);
-  private readonly presentCacheNy = new Float32Array(MAX_SHADOWS);
-  private readonly presentCacheNz = new Float32Array(MAX_SHADOWS);
   private readonly scaleTuning: CharacterScaleTuning;
-  private lastMountainField: MountainFieldView | null = null;
   private activeCount = 0;
 
   constructor(
@@ -336,11 +334,7 @@ diffuseColor.a *= vShadowAlpha;`,
       }
     }
 
-    // 5. Uncollected presents (terrain-normal aligned)
-    if (this.lastMountainField !== mountainField) {
-      this.presentCacheValid.fill(0);
-      this.lastMountainField = mountainField;
-    }
+    // 5. Uncollected presents (terrain-normal aligned with live per-tier bob clearance)
     const presents = simState.entities.presents;
     for (let i = 0; i < presents.count; i++) {
       if (this.activeCount >= MAX_SHADOWS) break;
@@ -348,32 +342,33 @@ diffuseColor.a *= vShadowAlpha;`,
       const px = presents.posX[i]!;
       const py = presents.posY[i]!;
       const pz = presents.posZ[i]!;
-      let nx = 0;
-      let ny = 1;
-      let nz = 0;
-      if (
-        i < MAX_SHADOWS &&
-        this.presentCacheValid[i] === 1 &&
-        this.presentCacheX[i] === px &&
-        this.presentCacheZ[i] === pz
-      ) {
-        nx = this.presentCacheNx[i]!;
-        ny = this.presentCacheNy[i]!;
-        nz = this.presentCacheNz[i]!;
-      } else if (mountainField) {
-        mountainField.evaluate(px, pz, _mountainScratch);
-        nx = _mountainScratch.normalX;
-        ny = _mountainScratch.normalY;
-        nz = _mountainScratch.normalZ;
-        if (i < MAX_SHADOWS) {
-          this.presentCacheValid[i] = 1;
-          this.presentCacheX[i] = px;
-          this.presentCacheZ[i] = pz;
-          this.presentCacheNx[i] = nx;
-          this.presentCacheNy[i] = ny;
-          this.presentCacheNz[i] = nz;
+
+      let nx = presents.normalX[i] ?? 0;
+      let ny = presents.normalY[i] ?? 0;
+      let nz = presents.normalZ[i] ?? 0;
+      const normalValid =
+        Number.isFinite(nx) &&
+        Number.isFinite(ny) &&
+        Number.isFinite(nz) &&
+        nx * nx + ny * ny + nz * nz > 1e-6;
+
+      if (!normalValid) {
+        if (mountainField) {
+          mountainField.evaluate(px, pz, _mountainScratch);
+          nx = _mountainScratch.normalX;
+          ny = _mountainScratch.normalY;
+          nz = _mountainScratch.normalZ;
+        } else {
+          nx = 0;
+          ny = 1;
+          nz = 0;
         }
       }
+
+      const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
+      const metrics = PRESENT_VISUAL_METRICS[def.tier];
+      const clearance = evaluatePresentBobY(def, presents.bobPhase[i]!, simState.elapsedSec);
+
       this.pushShadow(
         px,
         py,
@@ -381,9 +376,9 @@ diffuseColor.a *= vShadowAlpha;`,
         nx,
         ny,
         nz,
-        presents.defIds[i] === 'gift_golden' ? 0.78 : 0.65,
-        0.35,
-        0.44,
+        metrics.shadowRadiusM,
+        clearance,
+        clearance === 0 ? 0.48 : 0.44,
       );
     }
 

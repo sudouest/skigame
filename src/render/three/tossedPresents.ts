@@ -1,61 +1,78 @@
 import * as THREE from 'three';
+import { PRESENT_TIERS, resolvePresentTier } from '../../content/presents';
+import type { PresentTier } from '../../content/types';
 import { clamp, lerp } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
-import type { ProceduralMeshAssets } from './meshFactory';
+import {
+  createPresentModelAssets,
+  PRESENT_VISUAL_METRICS,
+  type PresentModelAssets,
+} from './models/presentModels';
 import type { SharedToonMaterials } from './toonMaterials';
 
 const MAX_TOSSED_PRESENTS = 64;
 
 const _mat4 = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
+const _pivotOffset = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _scale = new THREE.Vector3();
 
 /**
  * Pooled parabolic arc meshes for Delivery Zone gift tosses (`kind === 0`)
- * and wipeout gift scatters (`kind === 1`), interpolated with `alpha`.
+ * and wipeout gift scatters (`kind === 1`) across all 5 present tiers, interpolated with `alpha`
+ * and rotated cleanly around each tier's visual center of mass.
  */
 export class TossedPresents {
   readonly rootGroup: THREE.Group;
-  private readonly stdMesh: THREE.InstancedMesh;
-  private readonly goldMesh: THREE.InstancedMesh;
+  private readonly meshes: Readonly<Record<PresentTier, THREE.InstancedMesh>>;
+  private readonly counts: Record<PresentTier, number> = {
+    common: 0,
+    uncommon: 0,
+    classic: 0,
+    rare: 0,
+    deluxe: 0,
+  };
 
   constructor(
     gfx: GraphicsUtils,
     materials: SharedToonMaterials,
-    assets: ProceduralMeshAssets,
+    presentAssets?: PresentModelAssets,
   ) {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'TossedPresentsRoot';
 
-    this.stdMesh = gfx.createInstancedMesh(
-      assets.presentStdGeo,
-      materials.propToonMaterial,
-      MAX_TOSSED_PRESENTS,
-      'TossedPresentsStd',
-    );
-    this.stdMesh.frustumCulled = false;
-    this.stdMesh.count = 0;
+    const resolvedAssets = presentAssets ?? createPresentModelAssets(gfx, materials);
+    const meshMap = {} as Record<PresentTier, THREE.InstancedMesh>;
 
-    this.goldMesh = gfx.createInstancedMesh(
-      assets.presentGoldGeo,
-      materials.propToonMaterial,
-      MAX_TOSSED_PRESENTS,
-      'TossedPresentsGold',
-    );
-    this.goldMesh.frustumCulled = false;
-    this.goldMesh.count = 0;
+    for (let i = 0; i < PRESENT_TIERS.length; i++) {
+      const tier = PRESENT_TIERS[i]!;
+      const mesh = gfx.createInstancedMesh(
+        resolvedAssets.geometries[tier],
+        resolvedAssets.materials[tier],
+        MAX_TOSSED_PRESENTS,
+        `TossedPresents_${tier}`,
+      );
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.count = 0;
+      this.rootGroup.add(mesh);
+      meshMap[tier] = mesh;
+    }
 
-    this.rootGroup.add(this.stdMesh, this.goldMesh);
+    this.meshes = meshMap;
   }
 
   sync(simState: ReadonlySimState, alpha: number): void {
     const t = clamp(alpha, 0, 1);
     const tossed = simState.entities.tossedPresents;
-    let stdCount = 0;
-    let goldCount = 0;
+
+    for (let i = 0; i < PRESENT_TIERS.length; i++) {
+      this.counts[PRESENT_TIERS[i]!] = 0;
+    }
 
     for (let i = 0; i < tossed.count; i++) {
       const px = lerp(tossed.prevPosX[i]!, tossed.posX[i]!, t);
@@ -65,35 +82,38 @@ export class TossedPresents {
       const prog = clamp(tossed.progress[i]!, 0, 1);
       const isScatter = tossed.kind[i]! === 1;
 
+      const tier = resolvePresentTier(tossed.defIds[i]);
+      const metrics = PRESENT_VISUAL_METRICS[tier];
+
       // Pop-out & shrink cleanly at arc end
       const arcScale = isScatter
         ? lerp(0.85, 0.35, prog)
         : 0.65 + Math.sin(prog * Math.PI) * 0.45;
+      const finalScale = arcScale * metrics.tossedScale;
 
-      _pos.set(px, py, pz);
       _euler.set(spin * (isScatter ? 1.4 : 0.6), spin, isScatter ? spin * 0.8 : 0, 'YXZ');
       _quat.setFromEuler(_euler);
-      _scale.setScalar(arcScale);
+      // Offset local origin y = 0 around the rotated center of mass so tall tiers tumble cleanly
+      _pivotOffset.set(0, metrics.centerY * finalScale, 0).applyQuaternion(_quat);
+      _pos.set(px - _pivotOffset.x, py - _pivotOffset.y, pz - _pivotOffset.z);
+      _scale.setScalar(finalScale);
       _mat4.compose(_pos, _quat, _scale);
 
-      const defId = tossed.defIds[i];
-      if (defId === 'gift_golden') {
-        if (goldCount < MAX_TOSSED_PRESENTS) {
-          this.goldMesh.setMatrixAt(goldCount++, _mat4);
-        }
-      } else if (stdCount < MAX_TOSSED_PRESENTS) {
-        this.stdMesh.setMatrixAt(stdCount++, _mat4);
+      const dst = this.counts[tier];
+      if (dst < MAX_TOSSED_PRESENTS) {
+        this.meshes[tier].setMatrixAt(dst, _mat4);
+        this.counts[tier] = dst + 1;
       }
     }
 
-    this.stdMesh.count = stdCount;
-    if (stdCount > 0) {
-      this.stdMesh.instanceMatrix.needsUpdate = true;
-    }
-
-    this.goldMesh.count = goldCount;
-    if (goldCount > 0) {
-      this.goldMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < PRESENT_TIERS.length; i++) {
+      const tier = PRESENT_TIERS[i]!;
+      const mesh = this.meshes[tier];
+      const count = this.counts[tier];
+      mesh.count = count;
+      if (count > 0) {
+        mesh.instanceMatrix.needsUpdate = true;
+      }
     }
   }
 }

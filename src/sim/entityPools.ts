@@ -141,6 +141,9 @@ export class PresentPool implements PresentPoolView {
   readonly posX: Float32Array;
   readonly posY: Float32Array;
   readonly posZ: Float32Array;
+  readonly normalX: Float32Array;
+  readonly normalY: Float32Array;
+  readonly normalZ: Float32Array;
   readonly bobPhase: Float32Array;
   readonly collected: Uint8Array;
 
@@ -151,6 +154,9 @@ export class PresentPool implements PresentPoolView {
     this.posX = new Float32Array(capacity);
     this.posY = new Float32Array(capacity);
     this.posZ = new Float32Array(capacity);
+    this.normalX = new Float32Array(capacity);
+    this.normalY = new Float32Array(capacity).fill(1);
+    this.normalZ = new Float32Array(capacity);
     this.bobPhase = new Float32Array(capacity);
     this.collected = new Uint8Array(capacity);
   }
@@ -162,6 +168,9 @@ export class PresentPool implements PresentPoolView {
     posY: number,
     posZ: number,
     bobPhase: number,
+    normalX = 0,
+    normalY = 1,
+    normalZ = 0,
   ): number {
     if (this.count >= this.capacity) return -1;
     const i = this.count++;
@@ -170,6 +179,9 @@ export class PresentPool implements PresentPoolView {
     this.posX[i] = posX;
     this.posY[i] = posY;
     this.posZ[i] = posZ;
+    this.normalX[i] = normalX;
+    this.normalY[i] = normalY;
+    this.normalZ[i] = normalZ;
     this.bobPhase[i] = bobPhase;
     this.collected[i] = 0;
     return i;
@@ -186,6 +198,9 @@ export class PresentPool implements PresentPoolView {
           this.posX[i] = this.posX[last]!;
           this.posY[i] = this.posY[last]!;
           this.posZ[i] = this.posZ[last]!;
+          this.normalX[i] = this.normalX[last]!;
+          this.normalY[i] = this.normalY[last]!;
+          this.normalZ[i] = this.normalZ[last]!;
           this.bobPhase[i] = this.bobPhase[last]!;
           this.collected[i] = this.collected[last]!;
         }

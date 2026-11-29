@@ -491,7 +491,7 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
     comboDurationSec: 5.0,
     carriedCount: 2,
     maxCarryCapacity: 12,
-    carriedPresentDefIds: ['gift_standard', 'gift_golden'],
+    carriedPresentDefIds: ['gift_common', 'gift_deluxe'],
     deliveredTotal: 1,
     activeStageId: 'sunny-blue',
     activeWeather: {
@@ -535,18 +535,21 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
       presents: {
         count: 2,
         capacity: 16,
-        defIds: ['gift_standard', 'gift_golden'],
+        defIds: ['gift_common', 'gift_deluxe'],
         segmentIds: new Int32Array([1, 1]),
         posX: new Float32Array([0, 1]),
         posY: new Float32Array([-5, -7]),
         posZ: new Float32Array([-20, -28]),
+        normalX: new Float32Array([0, 0]),
+        normalY: new Float32Array([0.97, 0.97]),
+        normalZ: new Float32Array([0.24, 0.24]),
         bobPhase: new Float32Array([0, 1.5]),
         collected: new Uint8Array([0, 0]),
       },
       tossedPresents: {
         count: 1,
         capacity: 8,
-        defIds: ['gift_golden'],
+        defIds: ['gift_deluxe'],
         prevPosX: new Float32Array([0]),
         prevPosY: new Float32Array([-2]),
         prevPosZ: new Float32Array([-10]),
@@ -875,14 +878,18 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     }
     expect(totalRockPoolCount).toBe(2 + offPisteRockCount);
 
-    const presentStdPool = poolsRoot.getObjectByName('PresentStdPool') as THREE.InstancedMesh;
-    const presentGoldPool = poolsRoot.getObjectByName('PresentGoldPool') as THREE.InstancedMesh;
+    const presentCommonPool = poolsRoot.getObjectByName('PresentPool_common') as THREE.InstancedMesh;
+    const presentDeluxePool = poolsRoot.getObjectByName('PresentPool_deluxe') as THREE.InstancedMesh;
+    const presentHaloPool = poolsRoot.getObjectByName('PresentDeluxeHaloPool') as THREE.InstancedMesh;
+    const presentSparklePool = poolsRoot.getObjectByName('PresentDeluxeSparklePool') as THREE.InstancedMesh;
     const rampPool = poolsRoot.getObjectByName('RampPool') as THREE.InstancedMesh;
     const dynBbPool = poolsRoot.getObjectByName('DynamicBillboardPool') as THREE.InstancedMesh;
     const charBbPool = poolsRoot.getObjectByName('CharacterBillboardPool') as THREE.InstancedMesh;
     const staticBbPool = poolsRoot.getObjectByName('StaticSceneryBillboardPool') as THREE.InstancedMesh;
-    expect(presentStdPool.count).toBe(1);
-    expect(presentGoldPool.count).toBe(1);
+    expect(presentCommonPool.count).toBe(1);
+    expect(presentDeluxePool.count).toBe(1);
+    expect(presentHaloPool.count).toBe(2);
+    expect(presentSparklePool.count).toBe(8);
     expect(rampPool.count).toBe(1);
     expect(dynBbPool.count).toBe(1);
     expect(charBbPool.count).toBe(3);
@@ -907,10 +914,10 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     const skiTracks = renderer.scene.getObjectByName('SkiTracksMesh') as THREE.Mesh;
     expect(skiTracks.geometry.drawRange.count).toBe(24);
 
-    const backpackStd = renderer.scene.getObjectByName('BackpackStackStd') as THREE.InstancedMesh;
-    const backpackGold = renderer.scene.getObjectByName('BackpackStackGold') as THREE.InstancedMesh;
-    expect(backpackStd.count).toBe(1);
-    expect(backpackGold.count).toBe(1);
+    const backpackCommon = renderer.scene.getObjectByName('BackpackStack_common') as THREE.InstancedMesh;
+    const backpackDeluxe = renderer.scene.getObjectByName('BackpackStack_deluxe') as THREE.InstancedMesh;
+    expect(backpackCommon.count).toBe(1);
+    expect(backpackDeluxe.count).toBe(1);
 
     const debugRoot = renderer.scene.getObjectByName('DebugOverlay3DRoot')!;
     expect(debugRoot.visible).toBe(true);

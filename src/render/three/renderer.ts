@@ -26,6 +26,10 @@ import { GraphicsUtils } from './graphicsUtils';
 import { InstancePools } from './instancePools';
 import { LandmarkStreamer } from './landmarkStreamer';
 import { createProceduralMeshAssets } from './meshFactory';
+import {
+  createPresentModelAssets,
+  type PresentModelAssets,
+} from './models/presentModels';
 import { createSmoothOutlineMaterial, syncOutlineMaterialForAspect } from './outlineShader';
 import { SceneryCellStreamer } from './sceneryCellStreamer';
 import { SkierRig } from './skierRig';
@@ -139,6 +143,7 @@ export class ThreeRenderer {
   private readonly characterBillboardMaterial: THREE.MeshBasicMaterial;
 
   private readonly hemiLight: THREE.HemisphereLight;
+  private readonly presentAssets: PresentModelAssets;
   private readonly skierRig: SkierRig;
   private readonly backpackStack: BackpackStack;
   private readonly instancePools: InstancePools;
@@ -284,6 +289,7 @@ export class ThreeRenderer {
     );
 
     const meshAssets = createProceduralMeshAssets(this.gfx);
+    this.presentAssets = createPresentModelAssets(this.gfx, this.sharedMaterials);
     const billboardQuadGeo = createBillboardQuadGeometry(this.gfx);
 
     // 1-Draw-Call Instanced CDLOD Clipmap + Decoupled SceneryCellStreamer
@@ -313,6 +319,8 @@ export class ThreeRenderer {
       meshAssets,
       this.characterBillboardMaterial,
       this.visibilityTuning.characterScale,
+      undefined,
+      this.presentAssets,
     );
     this.scene.add(this.instancePools.rootGroup);
 
@@ -328,11 +336,15 @@ export class ThreeRenderer {
     this.backpackStack = new BackpackStack(
       this.gfx,
       this.sharedMaterials,
-      meshAssets,
+      this.presentAssets,
       this.skierRig.backpackAnchor,
     );
 
-    this.tossedPresents = new TossedPresents(this.gfx, this.sharedMaterials, meshAssets);
+    this.tossedPresents = new TossedPresents(
+      this.gfx,
+      this.sharedMaterials,
+      this.presentAssets,
+    );
     this.scene.add(this.tossedPresents.rootGroup);
 
     this.contactShadows = new ContactShadows(
@@ -510,6 +522,7 @@ export class ThreeRenderer {
       simState.prevSkier.posZ + (simState.currSkier.posZ - simState.prevSkier.posZ) * t;
     this.updateDirectionalShadowFrustum(interpSkierX, interpSkierY, interpSkierZ, camFwdX, camFwdZ);
 
+    this.presentAssets.uPresentTime.value = simState.elapsedSec;
     this.skierRig.sync(simState, alpha, simState.paused ? 0 : frameDtSec);
     this.backpackStack.sync(simState, frameDtSec);
 
@@ -593,7 +606,7 @@ export class ThreeRenderer {
       sceneryBudgetMs,
     );
 
-    this.instancePools.sync(simState, alpha, this.sceneryStreamer);
+    this.instancePools.sync(simState, alpha, this.sceneryStreamer, this.camera);
 
     if (this.renderer && !this.contextLost) {
       this.renderer.render(this.scene, this.camera);

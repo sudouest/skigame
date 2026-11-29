@@ -1,4 +1,6 @@
 import { SKIERS } from '../content/characters';
+import { getPresentDef, resolvePresentTier } from '../content/presents';
+import type { PresentTier } from '../content/types';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import type { TiltControlStatus } from '../core/input';
 import type { SimEventMap } from '../sim/contracts';
@@ -94,9 +96,10 @@ export class GameUI {
   private readonly pickupCountEl: HTMLSpanElement;
   private pickupAccumPoints = 0;
   private pickupAccumCount = 0;
-  private pickupHasGolden = false;
+  private pickupHighestTier: PresentTier = 'common';
+  private pickupHighestTierRank = 0;
   private pickupTimerSec = 0;
-  private pickupTone: '' | 'gift' | 'gold' | 'stumble' = '';
+  private pickupTone: '' | 'gift' | 'rare' | 'gold' | 'stumble' = '';
   private pickupBumpToggle = false;
 
   // Stage & Distance & Pause
@@ -716,7 +719,8 @@ export class GameUI {
 
     this.pickupAccumPoints = 0;
     this.pickupAccumCount = 0;
-    this.pickupHasGolden = false;
+    this.pickupHighestTier = 'common';
+    this.pickupHighestTierRank = 0;
     this.pickupTimerSec = 0;
     this.pickupTone = '';
     this.pickupChipEl.classList.remove('sg-chip-visible', 'sg-bump-a', 'sg-bump-b');
@@ -994,21 +998,28 @@ export class GameUI {
   }
 
   private pushPickupBurst(ev: SimEventMap['PRESENT_PICKED_UP']): void {
-    const isGold = ev.presentDefId === 'gift_golden';
+    const def = getPresentDef(ev.presentDefId);
+    const tier = def?.tier ?? resolvePresentTier(ev.presentDefId);
+    const rank = def?.tierRank ?? 1;
+
     if (this.pickupTimerSec > 0 && this.pickupTone !== 'stumble') {
       this.pickupAccumPoints += ev.pickupPoints;
       this.pickupAccumCount += 1;
-      this.pickupHasGolden = this.pickupHasGolden || isGold;
+      if (rank > this.pickupHighestTierRank) {
+        this.pickupHighestTierRank = rank;
+        this.pickupHighestTier = tier;
+      }
     } else {
       this.pickupAccumPoints = ev.pickupPoints;
       this.pickupAccumCount = 1;
-      this.pickupHasGolden = isGold;
+      this.pickupHighestTierRank = rank;
+      this.pickupHighestTier = tier;
     }
 
     const chip = formatPickupBurstChip(
       this.pickupAccumPoints,
       this.pickupAccumCount,
-      this.pickupHasGolden,
+      this.pickupHighestTier,
     );
     this.pickupTimerSec = PICKUP_CHIP_DURATION_SEC;
     if (this.pickupTone !== chip.tone) {
@@ -1016,7 +1027,7 @@ export class GameUI {
       this.pickupChipEl.dataset.tone = chip.tone;
     }
     this.pickupPointsEl.textContent = chip.pointsText;
-    this.pickupStarEl.classList.toggle('sg-hidden', !chip.hasGolden);
+    this.pickupStarEl.classList.toggle('sg-hidden', !chip.hasHighlight);
     this.pickupCountEl.textContent = chip.countText;
     this.pickupCountEl.classList.toggle('sg-hidden', chip.countText.length === 0);
 
@@ -1085,7 +1096,8 @@ export class GameUI {
 
     this.pickupAccumPoints = 0;
     this.pickupAccumCount = 0;
-    this.pickupHasGolden = false;
+    this.pickupHighestTier = 'common';
+    this.pickupHighestTierRank = 0;
     this.pickupTimerSec = stumble.durationSec;
     if (this.pickupTone !== 'stumble') {
       this.pickupTone = 'stumble';
@@ -1112,7 +1124,8 @@ export class GameUI {
         this.pickupTimerSec = 0;
         this.pickupAccumPoints = 0;
         this.pickupAccumCount = 0;
-        this.pickupHasGolden = false;
+        this.pickupHighestTier = 'common';
+        this.pickupHighestTierRank = 0;
         this.pickupTone = '';
         this.pickupChipEl.classList.add('sg-hidden');
       }

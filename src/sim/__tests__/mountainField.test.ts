@@ -1142,8 +1142,9 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const presents = st.entities.presents;
     expect(presents.count).toBeGreaterThan(0);
     for (let i = 0; i < presents.count; i++) {
-      const groundY = mf.evaluateHeight(presents.posX[i]!, presents.posZ[i]!);
-      expect(Math.abs(presents.posY[i]! - (groundY + 0.65))).toBeLessThan(0.02);
+      mf.evaluate(presents.posX[i]!, presents.posZ[i]!, sample);
+      expect(Math.abs(presents.posY[i]! - sample.heightY)).toBeLessThan(0.02);
+      expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
     }
 
     const ramps = st.entities.ramps;

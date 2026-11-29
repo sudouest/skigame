@@ -353,9 +353,12 @@ export class LayoutEngine {
             presentDef.id,
             segment.id,
             this.scratchPlacement.posX,
-            this.scratchPlacement.posY + 0.65,
+            this.scratchPlacement.posY,
             this.scratchPlacement.posZ,
             segRng.nextRange(0, Math.PI * 2),
+            this.scratchPlacement.normalX,
+            this.scratchPlacement.normalY,
+            this.scratchPlacement.normalZ,
           );
           if (idx >= 0) {
             presentCount++;

@@ -10,6 +10,8 @@ import {
   LEGACY_CAMERA_FRAMING_TUNING,
   OUTLINE_VISIBILITY_TUNING,
   PORTRAIT_FOV_TUNING,
+  PRESENT_COMMON,
+  PRESENT_TIERS,
   PRESENTS,
   RAMPS,
   RAMP_GENTLE,
@@ -19,7 +21,9 @@ import {
   STAGES,
   WEATHER_PROFILES,
   computePortraitAspectFactor,
+  evaluatePresentBobY,
   extractVisualScale,
+  getAllPresents,
   getAllStages,
   getCreatureDef,
   getDeliveryZoneDef,
@@ -32,6 +36,7 @@ import {
   resolveChildScaleMultiplier,
   resolveChildSlotSpreadMultiplier,
   resolveCreatureScaleMultiplier,
+  resolvePresentTier,
   resolveSkierVisualScale,
   resolveStageRockStyle,
 } from './index';
@@ -214,12 +219,63 @@ describe('content registries & invariants', () => {
     expect(bear!.behavior.type).toBe('bearPatrol');
     expect(Object.keys(CREATURES)).toContain('bear_patrol');
 
-    const standardGift = getPresentDef('gift_standard');
-    const goldenGift = getPresentDef('gift_golden');
-    expect(standardGift).toBeDefined();
-    expect(goldenGift).toBeDefined();
-    expect(goldenGift!.basePoints).toBeGreaterThan(standardGift!.basePoints);
-    expect(Object.keys(PRESENTS)).toHaveLength(2);
+    const allPresents = getAllPresents();
+    expect(allPresents).toHaveLength(5);
+    expect(Object.keys(PRESENTS)).toHaveLength(5);
+    expect(allPresents.map((p) => p.tier)).toEqual(PRESENT_TIERS);
+    expect(allPresents.map((p) => p.pickupPoints)).toEqual([10, 25, 50, 100, 250]);
+    expect(allPresents.map((p) => p.basePoints)).toEqual([40, 100, 200, 400, 1000]);
+
+    for (let i = 0; i < allPresents.length; i++) {
+      const p = allPresents[i]!;
+      expect(p.tierRank).toBe(i + 1);
+      expect(extractVisualScale(p.visual)).toBe(1.0);
+      if (i > 0) {
+        expect(p.basePoints).toBeGreaterThan(allPresents[i - 1]!.basePoints);
+        expect(p.pickupPoints).toBeGreaterThan(allPresents[i - 1]!.pickupPoints);
+      }
+    }
+
+    const commonGift = getPresentDef('gift_common')!;
+    const uncommonGift = getPresentDef('gift_uncommon')!;
+    const classicGift = getPresentDef('gift_classic')!;
+    const rareGift = getPresentDef('gift_rare')!;
+    const deluxeGift = getPresentDef('gift_deluxe')!;
+    expect(commonGift).toBe(PRESENT_COMMON);
+    expect(commonGift.motion.alignToSlope).toBe(true);
+    expect(evaluatePresentBobY(commonGift, 0.7, 10)).toBe(0);
+    expect(uncommonGift.motion.bobAmplitudeM).toBeGreaterThan(0);
+    expect(uncommonGift.motion.spinSpeedRad).toBe(0);
+    expect(classicGift.motion.spinSpeedRad).toBeGreaterThan(0);
+    expect(rareGift.effects.rimGlowIntensity).toBeGreaterThan(0);
+    expect(rareGift.effects.hasGoldenHalo).toBe(false);
+    expect(deluxeGift.effects.hasGoldenHalo).toBe(true);
+    expect(deluxeGift.effects.hasRisingSparkles).toBe(true);
+    expect(resolvePresentTier('gift_rare')).toBe('rare');
+    expect(resolvePresentTier('unknown')).toBe('common');
+
+    // Every stage includes all 5 tiers with strictly decreasing scarcity (weight & expected count)
+    for (const stage of getAllStages()) {
+      expect(stage.layout.presents).toHaveLength(5);
+      for (let i = 0; i < PRESENT_TIERS.length; i++) {
+        const rule = stage.layout.presents[i]!;
+        const def = getPresentDef(rule.targetId);
+        expect(def?.tier).toBe(PRESENT_TIERS[i]);
+        if (i > 0) {
+          const prev = stage.layout.presents[i - 1]!;
+          expect(rule.weight).toBeLessThan(prev.weight);
+          const avgCur = (rule.countRange[0] + rule.countRange[1]) * 0.5 * rule.weight;
+          const avgPrev = (prev.countRange[0] + prev.countRange[1]) * 0.5 * prev.weight;
+          expect(avgCur).toBeLessThan(avgPrev);
+        }
+      }
+    }
+
+    const powderRare = getStageDef('powder-bowl')!.layout.presents.find((r) => r.targetId === 'gift_rare')!;
+    const blizzardDeluxe = getStageDef('blizzard-ridge')!.layout.presents.find((r) => r.targetId === 'gift_deluxe')!;
+    const powderDeluxe = getStageDef('powder-bowl')!.layout.presents.find((r) => r.targetId === 'gift_deluxe')!;
+    expect(blizzardDeluxe.weight).toBeGreaterThan(powderDeluxe.weight);
+    expect(powderRare.weight).toBeGreaterThan(powderDeluxe.weight);
 
     expect(getDeliveryZoneDef('child_solo')).toBeDefined();
     expect(getDeliveryZoneDef('sled_duo')).toBeDefined();
@@ -316,7 +372,15 @@ describe('content registries & invariants', () => {
 
     expect(extractVisualScale(undefined)).toBe(1.0);
     expect(extractVisualScale(getSkierDef('skier_alpine')?.visual)).toBe(1.0);
-    expect(extractVisualScale(getPresentDef('gift_golden')?.visual)).toBe(1.2);
+    expect(extractVisualScale(getPresentDef('gift_deluxe')?.visual)).toBe(1.0);
+    expect(
+      extractVisualScale({
+        kind: 'procedural',
+        preset: 'present',
+        palette: [],
+        scale: 1.2,
+      }),
+    ).toBe(1.2);
     expect(
       extractVisualScale({
         kind: 'billboard',
