@@ -1,4 +1,4 @@
-import { clamp, degToRad } from '../core/math';
+import { clamp, degToRad, lerp } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
 import { getCreatureDef } from '../content/creatures';
@@ -158,7 +158,7 @@ interface PlacedRampRecord {
   rampDef: RampDef | null;
 }
 
-const MAX_PLACED_RAMPS_PER_SEG = 16;
+const MAX_PLACED_RAMPS_PER_SEG = 24;
 const MAX_ARC_STEPS = 160;
 const AERIAL_PRESENT_MIN_CLEARANCE_M = 2.25;
 const AERIAL_ARC_GENTLE = ['gift_uncommon', 'gift_classic', 'gift_uncommon'] as const;
@@ -340,9 +340,13 @@ export class LayoutEngine {
     }
 
     // 3. Static Hazards Track (enforcing safeX +/- 2.5m, post-brow, and 50m fork runway clearance)
+    const isProg = segment.spine.progressiveDifficulty;
+    const diffProg = isProg ? clamp(segment.startDistanceM / 13000, 0, 1) : 1.0;
+    const obstacleSpacingScale = isProg ? lerp(1.65, 1.0, diffProg) : 1.0;
+
     const obstacleRules = segment.stage.layout.obstacles;
     if (obstacleRules.length > 0 && maxHazardS > minContentS + 20) {
-      let cursorS = minContentS + 8;
+      let cursorS = minContentS + (isProg && segment.startDistanceM === 0 ? 28 : 8);
       while (cursorS < maxHazardS - 6) {
         const rule = this.pickWeightedSpawnRule(obstacleRules, segRng);
         if (!rule) break;
@@ -352,7 +356,7 @@ export class LayoutEngine {
           continue;
         }
         const count = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
-        const baseSpacing = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]);
+        const baseSpacing = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * obstacleSpacingScale;
         const placed = this.placeHazardPattern(
           segment,
           rule,
@@ -442,17 +446,22 @@ export class LayoutEngine {
       );
     }
 
-    // 5. World-Space Creature Spawns (Bear Patrol)
+    // 5. World-Space Creature Spawns (Bear Patrol — delayed past opening summit meadow)
     const creatureRules = segment.stage.layout.creatures;
     if (creatureRules.length > 0 && maxHazardS > minContentS + 45) {
       const rule = this.pickWeightedCreatureRule(creatureRules, segRng);
       const creatureDef = rule ? getCreatureDef(rule.creatureId) : undefined;
       if (rule && creatureDef) {
+        const maxSegCreatures =
+          segment.length > 420 && (!isProg || diffProg > 0.45)
+            ? Math.min(3, rule.maxPerSegment + 1)
+            : rule.maxPerSegment;
         let placedForSeg = 0;
         let cursorS = minContentS + 45;
-        while (cursorS < maxHazardS - 18 && placedForSeg < rule.maxPerSegment) {
+        while (cursorS < maxHazardS - 18 && placedForSeg < maxSegCreatures) {
           const s = clamp(cursorS, minContentS + 30, maxHazardS - 14);
-          if (!this.isInsideRampWindow(s)) {
+          const absDist = segment.startDistanceM + s;
+          if ((!isProg || absDist >= 650) && !this.isInsideRampWindow(s)) {
             segment.sampleSpineFrame(s, this.scratchFrame);
             const hw = this.scratchFrame.halfWidth;
             const side = segRng.nextBool(0.5) ? 1 : -1;

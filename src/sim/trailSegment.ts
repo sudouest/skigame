@@ -76,6 +76,8 @@ export interface TrailSegmentConfig {
   readonly allowIslandDivider?: boolean;
   readonly hasUpstreamParent?: boolean;
   readonly parentId?: number | null;
+  readonly startDistanceM?: number;
+  readonly progressiveDifficulty?: boolean;
   readonly avoidSpines?: readonly TrailSpine[];
   /** Optional pre-computed horizon spine adopted directly with zero geometry recomputation. */
   readonly existingSpine?: TrailSpine;
@@ -95,6 +97,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly landscape: LandscapeProfile;
   readonly seed: number;
   readonly length: number;
+  readonly startDistanceM: number;
   readonly skirtWidth: number;
   readonly chunkLength = DEFAULT_CHUNK_LENGTH_M;
   readonly chunkCount: number;
@@ -137,6 +140,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.landscape = this.spine.landscape;
     this.seed = this.spine.seed;
     this.length = this.spine.length;
+    this.startDistanceM = this.spine.startDistanceM;
     this.skirtWidth = this.spine.skirtWidth;
     this.chunkCount = Math.ceil(this.length / this.chunkLength);
     this.prevSegmentId = config.prevSegmentId;

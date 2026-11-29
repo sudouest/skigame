@@ -20,9 +20,12 @@ import {
   formatSkierCardInfo,
   formatStageDisplay,
   formatStumbleChip,
+  formatSunsetClock,
   formatTiltStatusText,
+  formatTimeBonusTag,
   formatTrianglesCount,
   formatWipeoutEventPopup,
+  getClockUrgency,
 } from '../hudFormatting';
 import { createLeakCheckStatus } from '../types';
 
@@ -336,6 +339,21 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatTiltStatusText(true, 'no-sensor')).toContain('touch drag');
     expect(formatControlsHint(false)).toContain('Drag');
     expect(formatControlsHint(true)).toContain('Tilt Device');
+
+    expect(formatSunsetClock(75)).toBe('1:15');
+    expect(formatSunsetClock(14.2)).toBe('0:15');
+    expect(formatSunsetClock(9.4)).toBe('9.4s');
+    expect(formatSunsetClock(0)).toBe('0.0s');
+
+    expect(formatTimeBonusTag(0)).toBe('');
+    expect(formatTimeBonusTag(3)).toBe('+3s');
+    expect(formatTimeBonusTag(4.5)).toBe('+4.5s');
+
+    expect(getClockUrgency(30, false)).toBe('normal');
+    expect(getClockUrgency(3, false)).toBe('normal');
+    expect(getClockUrgency(20, true)).toBe('normal');
+    expect(getClockUrgency(15, true)).toBe('warn');
+    expect(getClockUrgency(5, true)).toBe('critical');
   });
 
   it('prevents src/ui/ from importing three, render/three internals, or sim implementations', () => {

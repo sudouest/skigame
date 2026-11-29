@@ -32,6 +32,7 @@ import {
 } from './models/presentModels';
 import { createSmoothOutlineMaterial, syncOutlineMaterialForAspect } from './outlineShader';
 import { SceneryCellStreamer } from './sceneryCellStreamer';
+import { RescueHelicopter } from './rescueHelicopter';
 import { SkierRig } from './skierRig';
 import { SkiTracks } from './skiTracks';
 import { SkyDome } from './skyDome';
@@ -127,6 +128,7 @@ export class ThreeRenderer {
   readonly landmarkStreamer: LandmarkStreamer;
   readonly skyDome: SkyDome;
   readonly carveSprayVfx: CarveSprayVfx;
+  readonly rescueHelicopter: RescueHelicopter;
   readonly dirLight: THREE.DirectionalLight;
 
   private readonly nowMs: () => number;
@@ -365,6 +367,12 @@ export class ThreeRenderer {
     );
 
     this.skyDome = new SkyDome(this.gfx, this.scene);
+    this.rescueHelicopter = new RescueHelicopter(
+      this.gfx,
+      this.sharedMaterials,
+      this.outlineMaterial,
+    );
+    this.scene.add(this.rescueHelicopter.rootGroup, this.rescueHelicopter.fxMesh);
     this.carveSprayVfx = new CarveSprayVfx(
       this.gfx,
       this.scene,
@@ -392,6 +400,7 @@ export class ThreeRenderer {
           this.snowVfx.handleWorldRebased(dx, dy, dz);
           this.carveSprayVfx.shiftOrigin(dx, dy, dz);
           this.skierRig.handleWorldRebased(dx, dy, dz);
+          this.rescueHelicopter.handleWorldRebased(dx, dy, dz);
           this.dirLight.target.position.x -= dx;
           this.dirLight.target.position.y -= dy;
           this.dirLight.target.position.z -= dz;
@@ -471,6 +480,7 @@ export class ThreeRenderer {
       this.landmarkStreamer.clearAll();
       this.carveSprayVfx.reset();
       this.skierRig.reset();
+      this.rescueHelicopter.reset();
       this.smokeClockSec = simState.elapsedSec;
     } else if (simState.rebase.rebaseCount > this.lastRebaseCount) {
       const dx = simState.rebase.offsetX - this.lastOriginOffsetX;
@@ -486,6 +496,7 @@ export class ThreeRenderer {
       this.snowVfx.handleWorldRebased(dx, dy, dz);
       this.carveSprayVfx.shiftOrigin(dx, dy, dz);
       this.skierRig.handleWorldRebased(dx, dy, dz);
+      this.rescueHelicopter.handleWorldRebased(dx, dy, dz);
     } else if (
       simState.rebase.offsetX !== this.lastOriginOffsetX ||
       simState.rebase.offsetY !== this.lastOriginOffsetY ||
@@ -527,21 +538,26 @@ export class ThreeRenderer {
 
     this.presentAssets.uPresentTime.value = simState.elapsedSec;
     this.skierRig.sync(simState, alpha, simState.paused ? 0 : frameDtSec);
+    this.rescueHelicopter.sync(simState, alpha, simState.paused ? 0 : frameDtSec, this.camera);
     this.backpackStack.sync(simState, frameDtSec);
 
     this.tossedPresents.sync(simState, alpha);
     this.contactShadows.sync(simState, alpha);
     this.skiTracks.sync(simState);
     this.snowVfx.sync(simState, this.camera, frameDtSec);
+    const sunsetP = simState.sunsetProgress ?? 0;
+    const skySunX = LIGHT_BACK_X * (1 - sunsetP) + 0.22 * sunsetP;
+    const skySunY = LIGHT_BACK_Y * (1 - sunsetP) + 0.08 * sunsetP;
+    const skySunZ = LIGHT_BACK_Z * (1 - sunsetP) + -0.97 * sunsetP;
     this.skyDome.sync(
       this.camera,
       this.snowVfx.fog.color,
       this.snowVfx.skyBottomColor,
       this.snowVfx.skyTopColor,
       this.dirLight.color,
-      LIGHT_BACK_X,
-      LIGHT_BACK_Y,
-      LIGHT_BACK_Z,
+      skySunX,
+      skySunY,
+      skySunZ,
       this.sharedMaterials.sharedUniforms.uBlizzardDim.value,
     );
     this.carveSprayVfx.update(
@@ -665,6 +681,7 @@ export class ThreeRenderer {
     this.sceneryStreamer.clearAll();
     this.landmarkStreamer.clearAll();
     this.skierRig.dispose();
+    this.rescueHelicopter.dispose();
     this.skyDome.dispose();
     this.carveSprayVfx.dispose();
     this.tracker.disposeAll();

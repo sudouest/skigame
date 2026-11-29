@@ -35,7 +35,7 @@ import {
   resolveChildVisualScale,
 } from './spriteAnimation';
 
-const MAX_SHADOWS = 512;
+const MAX_SHADOWS = 1024;
 const SHADOW_TEX_SIZE = 64;
 
 const _mat4 = new THREE.Matrix4();

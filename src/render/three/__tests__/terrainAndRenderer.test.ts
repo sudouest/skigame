@@ -18,6 +18,7 @@ import { clamp } from '../../../core/math';
 import { Profiler } from '../../../core/profiler';
 import {
   CREATURE_PHASE_TELEGRAPH,
+  createInactiveAirliftState,
   createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
@@ -396,6 +397,11 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
     gameMode: 'endless',
     livesRemaining: 3,
     gameOver: false,
+    clockEnabled: false,
+    timeRemainingSec: 0,
+    maxTimeSec: 90,
+    sunsetProgress: 0,
+    airlift: createInactiveAirliftState(),
     skierId: 'skier_alpine',
     skierState: 'skiing',
     prevSkier: {

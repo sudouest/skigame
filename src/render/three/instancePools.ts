@@ -70,19 +70,19 @@ import {
 import type { SceneryProvider, TileSceneryItem } from './sceneryCellStreamer';
 import type { SharedToonMaterials } from './toonMaterials';
 
-export const MAX_ROCKS_PER_VARIANT = 384;
+export const MAX_ROCKS_PER_VARIANT = 512;
 export const MAX_STATIC_ROCKS_PER_VARIANT = 320;
 export const PRESENT_POOL_CAPACITIES: Readonly<Record<PresentTier, number>> = {
-  common: 192,
-  uncommon: 160,
-  classic: 128,
-  rare: 96,
-  deluxe: 48,
+  common: 320,
+  uncommon: 256,
+  classic: 192,
+  rare: 128,
+  deluxe: 64,
 };
 const MAX_DELUXE_HALOS = PRESENT_POOL_CAPACITIES.deluxe * DELUXE_HALOS_PER_PRESENT;
 const MAX_DELUXE_SPARKLES = PRESENT_POOL_CAPACITIES.deluxe * DELUXE_SPARKLES_PER_PRESENT;
-const MAX_DYNAMIC_BILLBOARDS = 256;
-export const MAX_CHARACTER_BILLBOARDS = 128;
+const MAX_DYNAMIC_BILLBOARDS = 512;
+export const MAX_CHARACTER_BILLBOARDS = 256;
 export const MAX_STATIC_BILLBOARDS = 4096;
 
 const _mat4 = new THREE.Matrix4();

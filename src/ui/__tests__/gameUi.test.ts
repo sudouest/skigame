@@ -172,8 +172,11 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
 
     const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
     const createdAtInit = doc.createdCount;
-    expect(eventBus.listenerCount()).toBe(5);
+    expect(eventBus.listenerCount()).toBe(4);
     expect(mountEl.children.length).toBe(1);
+    expect(mountEl.findByClass('sg-edge-pulse')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-edge-left')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-edge-right')).toHaveLength(0);
 
     const profiler: ProfilerSnapshot = {
       frameMs: 4.2,
@@ -475,11 +478,12 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     dispose();
   });
 
-  it('shows PRESENT_DELIVERED in the single-slot broadcast ribbon and replaces prior ribbon cleanly', () => {
+  it('shows PRESENT_DELIVERED in the single-slot broadcast ribbon with time bonus and replaces prior ribbon cleanly', () => {
     const { mountEl, eventBus, stepUi, dispose } = createHarness();
     const ribbon = mountEl.findByClass('sg-broadcast-ribbon')[0]!;
     const primary = mountEl.findByClass('sg-ribbon-primary')[0]!;
     const detail = mountEl.findByClass('sg-ribbon-detail')[0]!;
+    const timeTag = mountEl.findByClass('sg-ribbon-time')[0]!;
     const combo = mountEl.findByClass('sg-ribbon-combo')[0]!;
 
     eventBus.emit('PRESENT_DELIVERED', {
@@ -488,6 +492,7 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       pointsAwarded: 400,
       comboMultiplier: 1,
       totalScore: 400,
+      timeBonusSec: 3.2,
       worldX: 0,
       worldY: 0,
       worldZ: -50,
@@ -496,6 +501,8 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     expect(ribbon.dataset.tone).toBe('delivery');
     expect(primary.textContent).toBe('+400');
     expect(detail.textContent).toBe('2 DELIVERED');
+    expect(timeTag.classList.contains('sg-hidden')).toBe(false);
+    expect(timeTag.textContent).toBe('+3.2s');
     expect(combo.classList.contains('sg-hidden')).toBe(true);
 
     eventBus.emit('PRESENT_DELIVERED', {
@@ -511,6 +518,7 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     expect(mountEl.findByClass('sg-broadcast-ribbon').length).toBe(1);
     expect(primary.textContent).toBe('+1,400');
     expect(detail.textContent).toBe('4 DELIVERED');
+    expect(timeTag.classList.contains('sg-hidden')).toBe(true);
     expect(combo.classList.contains('sg-hidden')).toBe(false);
     expect(combo.textContent).toBe('×3');
 
@@ -519,62 +527,202 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     dispose();
   });
 
-  it('routes left/right creature telegraphs to edge beacons and center telegraphs to top ribbon', () => {
-    const { mountEl, eventBus, stepUi, dispose } = createHarness();
-    const leftBeacon = mountEl.findByClass('sg-edge-left')[0]!;
-    const rightBeacon = mountEl.findByClass('sg-edge-right')[0]!;
-    const ribbon = mountEl.findByClass('sg-broadcast-ribbon')[0]!;
+  it('keeps bear beacons removed, auto-fades points HUD unless score changes, and drives Sunset Clock urgency cues', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 77, gameMode: 'sunset', eventBus });
+    const callbacks: GameUICallbacks = {
+      onStart: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    };
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4.0,
+      simMs: 1.0,
+      renderMs: 2.5,
+      streamMs: 0.5,
+      avgFrameMs: 16.6,
+      avgSimMs: 1.0,
+      avgRenderMs: 2.5,
+      maxFrameMs: 8.0,
+      maxSimMs: 2.0,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
 
+    const pointsHud = mountEl.findByClass('sg-points-hud')[0]!;
+    const clockWrap = mountEl.findByClass('sg-clock-wrap')[0]!;
+    const clockPill = mountEl.findByClass('sg-clock-pill')[0]!;
+    const clockTime = mountEl.findByClass('sg-clock-time')[0]!;
+    const clockBonus = mountEl.findByClass('sg-clock-bonus')[0]!;
+    const countdown = mountEl.findByClass('sg-clock-countdown')[0]!;
+    const vignette = mountEl.findByClass('sg-sunset-vignette')[0]!;
+
+    // 1. Points start hidden/faded out; CREATURE_TELEGRAPH emits zero peripheral beacons
+    expect(pointsHud.classList.contains('sg-points-faded')).toBe(true);
+    expect(pointsHud.classList.contains('sg-points-visible')).toBe(false);
     eventBus.emit('CREATURE_TELEGRAPH', {
       creatureDefId: 'bear_patrol',
       soundId: 'bear_roar',
       worldX: -6,
       worldY: 0,
       worldZ: -30,
-      distanceToPlayerM: 34,
-      showEdgeIndicator: false,
+      distanceToPlayerM: 22,
+      showEdgeIndicator: true,
       edgeSide: 'left',
     });
-    expect(leftBeacon.classList.contains('sg-hidden')).toBe(false);
-    expect(leftBeacon.classList.contains('sg-edge-active')).toBe(true);
-    expect(leftBeacon.findByClass('sg-edge-dist')[0]!.textContent).toBe('34m');
-    expect(rightBeacon.classList.contains('sg-hidden')).toBe(true);
-    expect(ribbon.classList.contains('sg-hidden')).toBe(true);
+    expect(mountEl.findByClass('sg-edge-pulse')).toHaveLength(0);
 
-    eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear_patrol',
-      soundId: 'bear_roar',
-      worldX: 6,
-      worldY: 0,
-      worldZ: -25,
-      distanceToPlayerM: 21,
-      showEdgeIndicator: false,
-      edgeSide: 'right',
-    });
-    expect(rightBeacon.classList.contains('sg-hidden')).toBe(false);
-    expect(rightBeacon.findByClass('sg-edge-dist')[0]!.textContent).toBe('21m');
-    expect(ribbon.classList.contains('sg-hidden')).toBe(true);
-
-    eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear_patrol',
-      soundId: 'bear_roar',
+    // 2. Pickup reveals points + score delta keeps them visible, then fades out cleanly after 2.4s
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_rare',
       worldX: 0,
       worldY: 0,
-      worldZ: -18,
-      distanceToPlayerM: 18,
-      showEdgeIndicator: false,
-      edgeSide: 'center',
+      worldZ: -20,
+      pickupPoints: 100,
+      carriedCount: 1,
+      maxCapacity: 12,
     });
-    expect(ribbon.classList.contains('sg-hidden')).toBe(false);
-    expect(ribbon.dataset.tone).toBe('warning');
-    expect(ribbon.findByClass('sg-ribbon-primary')[0]!.textContent).toContain('MOUNTAIN BEAR');
-    expect(ribbon.findByClass('sg-ribbon-detail')[0]!.textContent).toBe('18m');
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'playing',
+      },
+      0.1,
+    );
+    expect(pointsHud.classList.contains('sg-points-visible')).toBe(true);
+    expect(clockWrap.classList.contains('sg-hidden')).toBe(false);
+    expect(clockTime.textContent).toBe('1:15');
+    expect(clockPill.dataset.urgency).toBe('normal');
 
-    stepUi(2.0);
-    expect(leftBeacon.classList.contains('sg-hidden')).toBe(true);
-    expect(rightBeacon.classList.contains('sg-hidden')).toBe(true);
-    expect(ribbon.classList.contains('sg-hidden')).toBe(true);
-    dispose();
+    for (let i = 0; i < 6; i++) {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'playing',
+        },
+        0.5,
+      );
+    }
+    expect(pointsHud.classList.contains('sg-points-faded')).toBe(true);
+    expect(pointsHud.classList.contains('sg-points-visible')).toBe(false);
+
+    // 3. Low-time warning & critical clock reminders + delivery bonus tag
+    const internal = sim.getState() as unknown as {
+      timeRemainingSec: number;
+      skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
+      airlift: {
+        active: boolean;
+        phase: 'approach' | 'hoist' | 'transit' | 'dropoff' | 'depart' | 'none';
+        progress: number;
+      };
+    };
+    internal.timeRemainingSec = 14.0;
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(clockPill.dataset.urgency).toBe('warn');
+    expect(vignette.dataset.urgency).toBe('warn');
+
+    internal.timeRemainingSec = 4.2;
+    internal.skierState = 'airlift';
+    internal.airlift.active = true;
+    internal.airlift.phase = 'transit';
+    internal.airlift.progress = 0.55;
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(clockTime.textContent).toBe('4.2s');
+    expect(clockPill.dataset.urgency).toBe('critical');
+    expect(vignette.dataset.urgency).toBe('critical');
+    expect(countdown.classList.contains('sg-hidden')).toBe(false);
+    expect(countdown.textContent).toBe('5s!');
+    expect(mountEl.findByClass('sg-wipeout-title')[0]!.textContent).toContain('Helicopter Rescue');
+
+    eventBus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'village_plaza',
+      countDelivered: 2,
+      pointsAwarded: 500,
+      comboMultiplier: 2,
+      totalScore: 600,
+      timeBonusSec: 5.5,
+      worldX: 0,
+      worldY: 0,
+      worldZ: -80,
+    });
+    expect(clockBonus.classList.contains('sg-hidden')).toBe(false);
+    expect(clockBonus.textContent).toBe('+5.5s');
+
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'gameover',
+      },
+      0.016,
+    );
+    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Sundown');
+    expect(mountEl.findByClass('sg-cta-primary')[0]!.textContent).toBe('Ski Again');
+
+    ui.dispose();
+    sim.dispose();
   });
 
   it('announces FORK_ENTERED inline on stage pill, handles stumble chip/flash, and resets cleanly', () => {
@@ -583,7 +731,6 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     const chip = mountEl.findByClass('sg-pickup-chip')[0]!;
     const flash = mountEl.findByClass('sg-stumble-flash')[0]!;
     const ribbon = mountEl.findByClass('sg-broadcast-ribbon')[0]!;
-    const leftBeacon = mountEl.findByClass('sg-edge-left')[0]!;
 
     eventBus.emit('FORK_ENTERED', {
       chosenSide: 'right',
@@ -592,7 +739,7 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       previousStageId: 'sunny-blue',
     });
     expect(stagePill.classList.contains('sg-stage-announce')).toBe(true);
-    stepUi(2.3);
+    stepUi(2.4);
     expect(stagePill.classList.contains('sg-stage-announce')).toBe(false);
 
     eventBus.emit('PLAYER_WIPEOUT', {
@@ -628,22 +775,11 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       worldY: 0,
       worldZ: -60,
     });
-    eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear_patrol',
-      soundId: 'bear_roar',
-      worldX: -4,
-      worldY: 0,
-      worldZ: -70,
-      distanceToPlayerM: 25,
-      showEdgeIndicator: false,
-      edgeSide: 'left',
-    });
 
     ui.resetRunState();
     expect(stagePill.classList.contains('sg-stage-announce')).toBe(false);
     expect(chip.classList.contains('sg-hidden')).toBe(true);
     expect(ribbon.classList.contains('sg-hidden')).toBe(true);
-    expect(leftBeacon.classList.contains('sg-hidden')).toBe(true);
     expect(flash.classList.contains('sg-stumble-active')).toBe(false);
     dispose();
   });

@@ -10,14 +10,14 @@ import type {
   TossedPresentPoolView,
 } from './contracts';
 
-export const MAX_HAZARDS = 256;
-export const MAX_PRESENTS = 256;
-export const MAX_TOSSED_PRESENTS = 48;
-export const MAX_DELIVERY_ZONES = 24;
-export const MAX_CREATURES = 24;
+export const MAX_HAZARDS = 512;
+export const MAX_PRESENTS = 640;
+export const MAX_TOSSED_PRESENTS = 64;
+export const MAX_DELIVERY_ZONES = 48;
+export const MAX_CREATURES = 48;
 export const MAX_SKI_TRACKS = 256;
-export const MAX_RAMPS = 32;
-export const MAX_STRUCTURES = 32;
+export const MAX_RAMPS = 64;
+export const MAX_STRUCTURES = 64;
 
 export class HazardPool implements HazardPoolView {
   count = 0;
@@ -345,11 +345,21 @@ export class TossedPresentPool implements TossedPresentPoolView {
       const tx = this.targetX[i]!;
       const ty = this.targetY[i]!;
       const tz = this.targetZ[i]!;
-      const lift = 4 * this.arcHeight[i]! * p * (1 - p);
+      const isScatter = this.kind[i] === 1;
+      let lift = 0;
+      if (isScatter && p > 0.68) {
+        const bp = (p - 0.68) / 0.32;
+        lift = 4 * (this.arcHeight[i]! * 0.28) * bp * (1 - bp);
+      } else if (isScatter) {
+        const sp = p / 0.68;
+        lift = 4 * this.arcHeight[i]! * sp * (1 - sp);
+      } else {
+        lift = 4 * this.arcHeight[i]! * p * (1 - p);
+      }
       this.posX[i] = sx + (tx - sx) * p;
       this.posY[i] = sy + (ty - sy) * p + lift;
       this.posZ[i] = sz + (tz - sz) * p;
-      this.spinRad[i] = this.spinRad[i]! + (this.kind[i] === 0 ? 7.5 : 12.0) * dt;
+      this.spinRad[i] = this.spinRad[i]! + (isScatter ? 12.0 : 7.5) * dt;
       i++;
     }
   }

@@ -674,6 +674,7 @@ export interface TerrainSegmentView {
   readonly stageId: string;
   readonly seed: number;
   readonly length: number;
+  readonly startDistanceM?: number;
   readonly chunkLength: number;
   readonly chunkCount: number;
   readonly prevSegmentId: number | null;
@@ -948,17 +949,68 @@ export interface ActiveWeatherState {
   readonly blizzardDim: number;
 }
 
+export type AirliftPhase = 'none' | 'approach' | 'hoist' | 'transit' | 'dropoff' | 'depart';
+
+export interface AirliftState {
+  readonly active: boolean;
+  readonly phase: AirliftPhase;
+  /** Normalized progress in [0, 1] across the skier-carry flight (hoist -> transit -> dropoff). */
+  readonly progress: number;
+  readonly phaseProgress: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly startZ: number;
+  readonly targetX: number;
+  readonly targetY: number;
+  readonly targetZ: number;
+  readonly heliX: number;
+  readonly heliY: number;
+  readonly heliZ: number;
+  readonly heliYawRad: number;
+  readonly heliPitchRad: number;
+  readonly heliBankRad: number;
+  readonly cableLengthM: number;
+  readonly flareActive: boolean;
+}
+
+export function createInactiveAirliftState(): AirliftState {
+  return {
+    active: false,
+    phase: 'none',
+    progress: 0,
+    phaseProgress: 0,
+    startX: 0,
+    startY: 0,
+    startZ: 0,
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
+    heliX: 0,
+    heliY: 0,
+    heliZ: 0,
+    heliYawRad: 0,
+    heliPitchRad: 0,
+    heliBankRad: 0,
+    cableLengthM: 0,
+    flareActive: false,
+  };
+}
+
 export interface ReadonlySimState {
   readonly tickCount: number;
   readonly elapsedSec: number;
   readonly distanceM: number;
   readonly paused: boolean;
-  readonly gameMode: 'endless' | 'scoreAttack';
+  readonly gameMode: 'endless' | 'scoreAttack' | 'sunset';
   readonly livesRemaining: number;
   readonly gameOver: boolean;
+  readonly clockEnabled: boolean;
+  readonly timeRemainingSec: number;
+  readonly maxTimeSec: number;
+  readonly sunsetProgress: number;
 
   readonly skierId: string;
-  readonly skierState: 'skiing' | 'wipeout' | 'recovering';
+  readonly skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
   readonly prevSkier: SkierPose;
   readonly currSkier: SkierPose;
   readonly surfaceSample: ReadonlySurfaceSample;
@@ -966,6 +1018,7 @@ export interface ReadonlySimState {
   readonly wipeoutDurationSec: number;
   readonly invulnerableTimerSec: number;
   readonly invulnerableDurationSec: number;
+  readonly airlift: AirliftState;
 
   readonly prevCamera: CameraPose;
   readonly currCamera: CameraPose;
@@ -1008,6 +1061,7 @@ export interface SimEventMap {
     readonly pointsAwarded: number;
     readonly comboMultiplier: number;
     readonly totalScore: number;
+    readonly timeBonusSec?: number;
     readonly worldX: number;
     readonly worldY: number;
     readonly worldZ: number;

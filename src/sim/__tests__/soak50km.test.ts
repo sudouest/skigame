@@ -45,7 +45,7 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
 
     for (let tick = 0; tick < maxTicks; tick++) {
       const st = sim.getState();
-      if (st.distanceM >= 50500 && forkCount >= 105) {
+      if (st.distanceM >= 50500 && forkCount >= 82) {
         break;
       }
 

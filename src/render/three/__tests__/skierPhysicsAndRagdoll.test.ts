@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../../../core/fixedLoop';
 import { EventBus } from '../../../core/eventBus';
 import {
+  createInactiveAirliftState,
   createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
   createSurfaceSample,
   TERRAIN_FLAG_ON_PISTE,
+  type AirliftState,
   type MountainColumnOut,
   type MountainSampleOut,
   type ReadonlySimState,
@@ -152,7 +154,8 @@ function createSimStateForRig(
   overrides: {
     tickCount?: number;
     elapsedSec?: number;
-    skierState?: 'skiing' | 'wipeout' | 'recovering';
+    skierState?: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
+    airlift?: AirliftState;
     wipeoutTimerSec?: number;
     wipeoutDurationSec?: number;
     invulnerableTimerSec?: number;
@@ -247,6 +250,11 @@ function createSimStateForRig(
     gameMode: 'endless',
     livesRemaining: 3,
     gameOver: false,
+    clockEnabled: false,
+    timeRemainingSec: 0,
+    maxTimeSec: 90,
+    sunsetProgress: 0,
+    airlift: overrides.airlift ?? createInactiveAirliftState(),
     skierId: 'skier_alpine',
     skierState: overrides.skierState ?? 'skiing',
     prevSkier: { ...pose },
@@ -695,24 +703,42 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
     expect(rig.rootGroup.visible).toBe(true);
     assertSkisAboveSurface(rig, recStartState, recStartState.currSkier.posY);
 
-    // Advance past 0.45s stand-up -> reaches steady upright skiing stance
-    for (let i = 0; i < 16; i++) {
+    // Advance past 0.45s stand-up -> reaches steady upright skiing stance while NEVER blinking at 22Hz
+    for (let i = 0; i < 20; i++) {
       rig.sync(
         createSimStateForRig(terrain, {
           tickCount: 39 + i,
-          elapsedSec: 1.35 + i * 0.035,
+          elapsedSec: 1.35 + i * 0.023,
           skierState: 'skiing',
-          invulnerableTimerSec: Math.max(0, 1.45 - i * 0.035),
+          invulnerableTimerSec: Math.max(0.1, 1.45 - i * 0.023),
           posX: 2.08,
           posZ: -15.6 - i * 0.35,
           velZ: -12,
         }),
         1.0,
-        0.035,
+        0.023,
       );
+      expect(rig.rootGroup.visible).toBe(true);
     }
     expect(rig.isStandingUp).toBe(false);
     expect(upperBody.position.y).toBeGreaterThan(0.32);
+
+    // 3B. Airlift dangling harness pose keeps skier visible, arms gripping overhead, finite transforms
+    rig.sync(
+      createSimStateForRig(terrain, {
+        tickCount: 59,
+        elapsedSec: 2.0,
+        skierState: 'airlift',
+        posX: 4,
+        posY: 12,
+        posZ: -20,
+      }),
+      1.0,
+      0.03,
+    );
+    expect(rig.rootGroup.visible).toBe(true);
+    expect(leftArm.rotation.x).toBeLessThan(-1.5);
+    expect(Number.isFinite(rig.rootGroup.position.y)).toBe(true);
 
     // 4. Far safeX rescue teleport also triggers canonical crouch-to-stand recovery
     rig.sync(

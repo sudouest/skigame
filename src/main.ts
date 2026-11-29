@@ -81,8 +81,9 @@ export function mountSkiGame(
   const sim = new SkiSimulation({
     seed: 1337,
     skierId: 'skier_alpine',
-    startStageId: 'sunny-blue',
-    gameMode: 'endless',
+    startStageId: 'powder-bowl',
+    gameMode: 'sunset',
+    progressiveDifficulty: true,
     eventBus,
     debugDrawEnabled: false,
     blizzardEnabled: false,

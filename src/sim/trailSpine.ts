@@ -82,6 +82,10 @@ export interface TrailSpineConfig {
   readonly hasUpstreamParent?: boolean;
   /** Optional parent spine ID for tracking downstream child lifecycle on ghost pruning. */
   readonly parentId?: number | null;
+  /** Cumulative trail distance (m) at `s = 0` for progressive summit-to-valley ramping. */
+  readonly startDistanceM?: number;
+  /** Enables gradual summit-to-valley width & pitch progression over ~10-14 km. */
+  readonly progressiveDifficulty?: boolean;
   /** Optional nested-shell max yaw envelope (rad) so inner tree shells never outrun outer shells (G2). */
   readonly maxBranchYawRad?: number;
   /** Optional umbrella-fan mid-segment target yaw (rad) for non-crossing planar tree layout (G2). */
@@ -141,6 +145,8 @@ export class TrailSpine implements SpineView {
   readonly landscape: LandscapeProfile;
   readonly seed: number;
   readonly length: number;
+  readonly startDistanceM: number;
+  readonly progressiveDifficulty: boolean;
   readonly skirtWidth: number;
   readonly divider: IslandDividerConfig | null;
 
@@ -220,9 +226,15 @@ export class TrailSpine implements SpineView {
     this.landscape = config.stage.landscape;
     this.seed = config.seed;
     this.length = Math.max(60, config.length);
+    this.startDistanceM = Math.max(0, config.startDistanceM ?? 0);
+    this.progressiveDifficulty = Boolean(config.progressiveDifficulty);
     this.skirtWidth = config.stage.terrain.skirtWidth;
+    const extraHalfWidthM = this.progressiveDifficulty
+      ? lerp(7.5, 0, smoothstep(0, 12500, this.startDistanceM))
+      : 0;
     const defaultHalfWidth =
-      0.5 * (config.stage.terrain.halfWidth[0] + config.stage.terrain.halfWidth[1]);
+      0.5 * (config.stage.terrain.halfWidth[0] + config.stage.terrain.halfWidth[1]) +
+      extraHalfWidthM;
     this.endHalfWidthValue = config.endHalfWidth ?? defaultHalfWidth;
 
     this._fork = {
@@ -249,10 +261,9 @@ export class TrailSpine implements SpineView {
     this.pisteWavePhaseB = waveRng.nextRange(0, Math.PI * 2);
     this.pisteWaveAmplitude = clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
 
-    const baseHalfWidth = rng.nextRange(
-      config.stage.terrain.halfWidth[0],
-      config.stage.terrain.halfWidth[1],
-    );
+    const baseHalfWidth =
+      rng.nextRange(config.stage.terrain.halfWidth[0], config.stage.terrain.halfWidth[1]) +
+      extraHalfWidthM;
 
     // Optional Model B inline IslandDivider (placed safely away from start & fork runway)
     let divider: IslandDividerConfig | null = null;
@@ -297,8 +308,12 @@ export class TrailSpine implements SpineView {
       lobes.push({ centerS, sigma, amplitude: amp });
     }
 
-    // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude for sculpted vertical variance)
-    const [pitchMinDeg, pitchMaxDeg] = config.stage.terrain.pitchDeg;
+    // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
+    const pitchScale = this.progressiveDifficulty
+      ? lerp(0.78, 1.0, smoothstep(0, 10000, this.startDistanceM))
+      : 1.0;
+    const pitchMinDeg = config.stage.terrain.pitchDeg[0] * pitchScale;
+    const pitchMaxDeg = config.stage.terrain.pitchDeg[1] * pitchScale;
     const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);
     const rollerBoostDeg = clamp(config.stage.terrain.rollerAmplitude * 1.15, 1.2, 4.2);
     const pitchSwingDeg = Math.max(2.5, (pitchMaxDeg - pitchMinDeg) * 0.5 + rollerBoostDeg);

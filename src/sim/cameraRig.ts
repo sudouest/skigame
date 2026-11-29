@@ -4,7 +4,13 @@ import {
   type CameraFramingTuning,
 } from '../content/visibilityTuning';
 import { clamp, damp, lerp, lerpAngle } from '../core/math';
-import type { CameraPose, SkierPose, SurfaceQueryView, SurfaceSample } from './contracts';
+import type {
+  AirliftState,
+  CameraPose,
+  SkierPose,
+  SurfaceQueryView,
+  SurfaceSample,
+} from './contracts';
 
 export interface MutableCameraPose {
   posX: number;
@@ -47,6 +53,7 @@ export class CameraRig {
   private crestLookDropM = 0;
   private airLiftM = 0;
   private walkCameraBlend = 0;
+  private airliftCamBlend = 0;
   private initialized = false;
 
   constructor(framingTuning: CameraFramingTuning = CAMERA_FRAMING_TUNING) {
@@ -60,6 +67,7 @@ export class CameraRig {
     this.crestLookDropM = 0;
     this.airLiftM = 0;
     this.walkCameraBlend = skier.walking ? 1 : 0;
+    this.airliftCamBlend = 0;
 
     const fwdX = -Math.sin(this.chaseHeadingRad);
     const fwdZ = -Math.cos(this.chaseHeadingRad);
@@ -143,11 +151,24 @@ export class CameraRig {
     this.currCamera.lookAtZ -= dz;
   }
 
-  update(dt: number, skier: SkierPose, surface: SurfaceSample, surfaceQuery: SurfaceQueryView): void {
+  update(
+    dt: number,
+    skier: SkierPose,
+    surface: SurfaceSample,
+    surfaceQuery: SurfaceQueryView,
+    airlift?: AirliftState,
+  ): void {
     if (!this.initialized) {
       this.reset(skier, surface, surfaceQuery);
       return;
     }
+
+    const airliftCarryActive = Boolean(
+      airlift &&
+        airlift.active &&
+        (airlift.phase === 'hoist' || airlift.phase === 'transit' || airlift.phase === 'dropoff'),
+    );
+    this.airliftCamBlend = damp(this.airliftCamBlend, airliftCarryActive ? 1 : 0, 5.5, dt);
 
     // Blend chase yaw smoothly between downhill tangent and skier carving heading
     // (tracks skier heading closely while walking so uphill/sideways recovery stays framed)
@@ -200,13 +221,15 @@ export class CameraRig {
     const speedRatio = clamp((skier.speed - 12) / 24, 0, 1);
     const trailDist =
       lerp(this.framing.trailDistMinM, this.framing.trailDistMaxM, speedRatio) +
-      lerp(0.3, 1.4, speedRatio);
+      lerp(0.3, 1.4, speedRatio) +
+      this.airliftCamBlend * 5.8;
     const speedHeightBoost = lerp(0.55, 1.85, speedRatio);
     const baseHeight =
       lerp(this.framing.baseHeightMinM, this.framing.baseHeightMaxM, speedRatio) +
       speedHeightBoost +
       this.crestLiftM +
-      this.airLiftM;
+      this.airLiftM +
+      this.airliftCamBlend * 3.4;
     const trailUphillSlope = surface.valid
       ? Math.max(
           0,
@@ -269,7 +292,14 @@ export class CameraRig {
       aheadLookY < linearLookY
         ? lerp(linearLookY, aheadLookY, 0.78)
         : Math.max(aheadLookY, linearLookY);
-    const desiredLookY = terrainLookY + 0.45 - this.crestLookDropM;
+    const desiredLookY =
+      airlift && this.airliftCamBlend > 0.01
+        ? lerp(
+            terrainLookY + 0.45 - this.crestLookDropM,
+            lerp(skier.posY + 1.1, airlift.heliY - 1.2, 0.38),
+            this.airliftCamBlend,
+          )
+        : terrainLookY + 0.45 - this.crestLookDropM;
 
     const lookLambda = 11.5;
     this.currCamera.lookAtX = damp(this.currCamera.lookAtX, desiredLookX, lookLambda, dt);

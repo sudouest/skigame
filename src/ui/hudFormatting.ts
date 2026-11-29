@@ -66,6 +66,40 @@ export interface StumbleChipDisplay {
   readonly durationSec: number;
 }
 
+export type ClockUrgency = 'normal' | 'warn' | 'critical';
+
+export function formatSunsetClock(seconds: number): string {
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  if (safe < 10) {
+    return `${safe.toFixed(1)}s`;
+  }
+  const totalSec = Math.ceil(safe);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+export function formatTimeBonusTag(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0.05) {
+    return '';
+  }
+  const rounded = Math.round(seconds * 10) / 10;
+  return Number.isInteger(rounded) ? `+${rounded}s` : `+${rounded.toFixed(1)}s`;
+}
+
+export function getClockUrgency(seconds: number, clockEnabled: boolean): ClockUrgency {
+  if (!clockEnabled || !Number.isFinite(seconds)) {
+    return 'normal';
+  }
+  if (seconds <= 5.0) {
+    return 'critical';
+  }
+  if (seconds <= 15.0) {
+    return 'warn';
+  }
+  return 'normal';
+}
+
 export function formatScore(score: number): string {
   const safe = Number.isFinite(score) ? Math.max(0, Math.round(score)) : 0;
   return safe.toLocaleString('en-US');

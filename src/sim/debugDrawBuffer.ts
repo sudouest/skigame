@@ -11,11 +11,11 @@ import type { EntityPools } from './entityPools';
 import type { TrailSegment } from './trailSegment';
 import type { TrailWindow } from './trailWindow';
 
-const MAX_SAFE_PATH_POINTS = 512;
-const MAX_COLLIDERS = 280;
-const MAX_DELIVERIES = 24;
+const MAX_SAFE_PATH_POINTS = 1024;
+const MAX_COLLIDERS = 560;
+const MAX_DELIVERIES = 48;
 const MAX_FORKS = 4;
-const MAX_CHUNK_BOUNDARIES = 64;
+const MAX_CHUNK_BOUNDARIES = 128;
 
 /**
  * Zero-allocation flat typed-array buffer backing DebugDrawView so debug geometry

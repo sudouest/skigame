@@ -18,6 +18,7 @@ import type {
   TerrainGridSampleOut,
 } from '../../../sim/contracts';
 import {
+  createInactiveAirliftState,
   createMountainColumnOut,
   createMountainSampleOut,
   createSurfaceSample,
@@ -362,6 +363,11 @@ function createPresentSimState(
     paused: false,
     gameMode: 'endless',
     gameOver: false,
+    clockEnabled: false,
+    timeRemainingSec: 0,
+    maxTimeSec: 90,
+    sunsetProgress: 0,
+    airlift: createInactiveAirliftState(),
     skierId: 'skier_alpine',
     skierState: 'skiing',
     wipeoutTimerSec: 0,

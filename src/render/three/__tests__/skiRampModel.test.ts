@@ -5,6 +5,7 @@ import { EventBus } from '../../../core/eventBus';
 import { MAX_RAMPS } from '../../../sim/entityPools';
 import {
   CREATURE_PHASE_IDLE,
+  createInactiveAirliftState,
   createMountainColumnOut,
   createMountainSampleOut,
   createSurfaceSample,
@@ -250,6 +251,11 @@ function createRampSimState(): ReadonlySimState {
     gameMode: 'endless',
     livesRemaining: 3,
     gameOver: false,
+    clockEnabled: false,
+    timeRemainingSec: 0,
+    maxTimeSec: 90,
+    sunsetProgress: 0,
+    airlift: createInactiveAirliftState(),
     skierId: 'skier_alpine',
     skierState: 'skiing',
     prevSkier: {

@@ -1,5 +1,5 @@
 import { EventBus } from '../core/eventBus';
-import { clamp, damp, lerp } from '../core/math';
+import { clamp, damp, lerp, lerpAngle, smoothstep, smootherstep } from '../core/math';
 import { normalizeSeedUint, SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
 import { getSkierDef } from '../content/characters';
@@ -12,9 +12,12 @@ import type { SkierDef, WeatherProfile } from '../content/types';
 import type { CameraFramingTuning } from '../content/visibilityTuning';
 import { CameraRig } from './cameraRig';
 import {
+  createInactiveAirliftState,
   createSpineFrameOut,
   createSurfaceSample,
   type ActiveWeatherState,
+  type AirliftPhase,
+  type AirliftState,
   type CameraPose,
   type DebugDrawView,
   type EntityPoolViews,
@@ -54,11 +57,28 @@ export const WORLD_REBASE_THRESHOLD_M = 128;
 const MAX_CARRY_CAPACITY = 16;
 const COMBO_DURATION_SEC = 8.0;
 
+const DEFAULT_SUNSET_INITIAL_CLOCK_SEC = 75;
+const DEFAULT_SUNSET_MAX_CLOCK_SEC = 90;
+const AIRLIFT_TUMBLE_SEC = 0.50;
+const AIRLIFT_HOIST_SEC = 0.25;
+const AIRLIFT_TRANSIT_SEC = 0.72;
+const AIRLIFT_DROPOFF_SEC = 0.28;
+const AIRLIFT_CARRY_TOTAL_SEC = AIRLIFT_HOIST_SEC + AIRLIFT_TRANSIT_SEC + AIRLIFT_DROPOFF_SEC;
+const AIRLIFT_DEPART_SEC = 1.25;
+const AIRLIFT_HELI_OFFSET_Y_M = 6.8;
+const AIRLIFT_CRUISE_CLEARANCE_M = 9.0;
+const OFF_PISTE_SOFT_RESCUE_M = 20;
+const OFF_PISTE_HARD_RESCUE_M = 30;
+const WIPEOUT_OFF_PISTE_RESCUE_M = 20;
+
 export interface SkiSimulationOptions {
   readonly seed?: number | string;
   readonly skierId?: string;
   readonly startStageId?: string;
-  readonly gameMode?: 'endless' | 'scoreAttack';
+  readonly gameMode?: 'endless' | 'scoreAttack' | 'sunset';
+  readonly progressiveDifficulty?: boolean;
+  readonly initialClockSec?: number;
+  readonly maxClockSec?: number;
   readonly eventBus?: EventBus<SimEventMap>;
   readonly debugDrawEnabled?: boolean;
   readonly blizzardEnabled?: boolean;
@@ -70,17 +90,42 @@ export interface SkiSimulationOptions {
   readonly cameraFraming?: CameraFramingTuning;
 }
 
+interface MutableAirliftState {
+  active: boolean;
+  phase: AirliftPhase;
+  progress: number;
+  phaseProgress: number;
+  startX: number;
+  startY: number;
+  startZ: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  heliX: number;
+  heliY: number;
+  heliZ: number;
+  heliYawRad: number;
+  heliPitchRad: number;
+  heliBankRad: number;
+  cableLengthM: number;
+  flareActive: boolean;
+}
+
 interface MutableSimState {
   tickCount: number;
   elapsedSec: number;
   distanceM: number;
   paused: boolean;
-  gameMode: 'endless' | 'scoreAttack';
+  gameMode: 'endless' | 'scoreAttack' | 'sunset';
   livesRemaining: number;
   gameOver: boolean;
+  clockEnabled: boolean;
+  timeRemainingSec: number;
+  maxTimeSec: number;
+  sunsetProgress: number;
 
   skierId: string;
-  skierState: 'skiing' | 'wipeout' | 'recovering';
+  skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
   readonly prevSkier: MutableSkierPose;
   readonly currSkier: MutableSkierPose;
   readonly surfaceSample: SurfaceSample;
@@ -88,6 +133,7 @@ interface MutableSimState {
   wipeoutDurationSec: number;
   invulnerableTimerSec: number;
   invulnerableDurationSec: number;
+  readonly airlift: MutableAirliftState;
 
   readonly prevCamera: CameraPose;
   readonly currCamera: CameraPose;
@@ -176,7 +222,21 @@ export class SkiSimulation {
   private scatterRng: SeededRng;
   private wipeoutRecoveryMode: 'local' | 'safeX' = 'local';
   private chasmTrapTimerSec = 0;
+  private offPisteTrapTimerSec = 0;
+  private readonly progressiveDifficulty: boolean;
+  private readonly initialClockSec: number;
+  private readonly maxClockSec: number;
+  private airliftPhaseTimerSec = 0;
+  private airliftTargetSegmentId = -1;
+  private airliftTargetS = 0;
+  private airliftApproachStartX = 0;
+  private airliftApproachStartY = 0;
+  private airliftApproachStartZ = 0;
+  private airliftDepartOriginX = 0;
+  private airliftDepartOriginY = 0;
+  private airliftDepartOriginZ = 0;
   private readonly recoverFrameScratch: SpineFrameOut = createSpineFrameOut();
+  private readonly structurePushScratch: { x: number; z: number } = { x: 0, z: 0 };
 
   // Pre-allocated synchronous EventBus payloads (zero hot-loop heap allocations)
   private readonly evPickup = {
@@ -194,6 +254,7 @@ export class SkiSimulation {
     pointsAwarded: 0,
     comboMultiplier: 1,
     totalScore: 0,
+    timeBonusSec: 0,
     worldX: 0,
     worldY: 0,
     worldZ: 0,
@@ -341,6 +402,14 @@ export class SkiSimulation {
   constructor(options: SkiSimulationOptions = {}) {
     this.seed = options.seed ?? 1337;
     this.startStageId = options.startStageId ?? 'sunny-blue';
+    const gameMode = options.gameMode ?? 'endless';
+    this.progressiveDifficulty = options.progressiveDifficulty ?? (gameMode === 'sunset');
+    this.maxClockSec = Math.max(20, options.maxClockSec ?? DEFAULT_SUNSET_MAX_CLOCK_SEC);
+    this.initialClockSec = clamp(
+      options.initialClockSec ?? DEFAULT_SUNSET_INITIAL_CLOCK_SEC,
+      5,
+      this.maxClockSec,
+    );
     this.eventBus = options.eventBus ?? new EventBus<SimEventMap>();
     this.scatterRng = new SeededRng(this.seed);
 
@@ -374,9 +443,15 @@ export class SkiSimulation {
     const currSkier = createMutableSkierPose();
     const surfaceSample = createSurfaceSample();
 
-    this.trailWindow = new TrailWindow(this.seed, this.startStageId, (segment) => {
-      this.onSegmentCreated(segment);
-    });
+    this.trailWindow = new TrailWindow(
+      this.seed,
+      this.startStageId,
+      (segment) => {
+        this.onSegmentCreated(segment);
+      },
+      undefined,
+      this.progressiveDifficulty,
+    );
     this.mountainField = new MountainField(this.trailWindow);
     this.surfaceSampler = new MountainSurfaceSampler(this.trailWindow, this.mountainField);
     this.physicsStepCtx = {
@@ -392,14 +467,19 @@ export class SkiSimulation {
       invulnerable: false,
     };
 
+    const clockEnabled = gameMode === 'sunset';
     this.state = {
       tickCount: 0,
       elapsedSec: 0,
       distanceM: 0,
       paused: false,
-      gameMode: options.gameMode ?? 'endless',
+      gameMode,
       livesRemaining: 3,
       gameOver: false,
+      clockEnabled,
+      timeRemainingSec: clockEnabled ? this.initialClockSec : 0,
+      maxTimeSec: this.maxClockSec,
+      sunsetProgress: 0,
 
       skierId: this.skierDef.id,
       skierState: 'skiing',
@@ -410,6 +490,7 @@ export class SkiSimulation {
       wipeoutDurationSec: this.skierDef.stats.wipeoutRecoverySec,
       invulnerableTimerSec: 0,
       invulnerableDurationSec: this.skierDef.stats.invulnerableSec,
+      airlift: { ...createInactiveAirliftState() },
 
       prevCamera: this.cameraRig.getReadonlyPrev(),
       currCamera: this.cameraRig.getReadonlyCurr(),
@@ -538,9 +619,18 @@ export class SkiSimulation {
     this.state.paused = false;
     this.state.livesRemaining = 3;
     this.state.gameOver = false;
+    this.state.clockEnabled = this.state.gameMode === 'sunset';
+    this.state.maxTimeSec = this.maxClockSec;
+    this.state.timeRemainingSec = this.state.clockEnabled ? this.initialClockSec : 0;
+    this.state.sunsetProgress = 0;
     this.state.skierState = 'skiing';
     this.wipeoutRecoveryMode = 'local';
     this.chasmTrapTimerSec = 0;
+    this.offPisteTrapTimerSec = 0;
+    this.airliftPhaseTimerSec = 0;
+    this.airliftTargetSegmentId = -1;
+    this.airliftTargetS = 0;
+    this.resetAirliftState();
     this.state.wipeoutTimerSec = 0;
     this.state.invulnerableTimerSec = 0;
     this.state.score = 0;
@@ -627,6 +717,19 @@ export class SkiSimulation {
     this.state.tickCount++;
     this.state.elapsedSec += dt;
 
+    if (this.state.clockEnabled) {
+      const drainRate = lerp(1.0, 1.38, clamp(this.state.distanceM / 14000, 0, 1));
+      this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt * drainRate);
+      const clockUrgency = 1 - clamp((this.state.timeRemainingSec - 4) / 62, 0, 1);
+      const journeyWarmth = clamp(this.state.distanceM / 14000, 0, 0.52);
+      const targetSunset = clamp(Math.max(clockUrgency, journeyWarmth), 0, 1);
+      this.state.sunsetProgress = damp(this.state.sunsetProgress, targetSunset, 1.8, dt);
+      if (this.state.timeRemainingSec <= 0) {
+        this.state.gameOver = true;
+        return;
+      }
+    }
+
     if (this.state.invulnerableTimerSec > 0) {
       this.state.invulnerableTimerSec = Math.max(0, this.state.invulnerableTimerSec - dt);
     }
@@ -701,18 +804,59 @@ export class SkiSimulation {
         this.chasmTrapTimerSec = 0;
         this.wipeoutRecoveryMode = 'safeX';
         this.triggerImpact('chasm_fall', 'wipeout', 2, 0.0);
+        triggeredWipeout = true;
+      }
+
+      // Off-piste boundary rescue check: triggers helicopter airlift if far off-trail or bogged down off-piste
+      if (this.state.invulnerableTimerSec <= 0) {
+        const edgeOvershoot = surf.valid ? Math.abs(surf.x) - surf.halfWidth : 0;
+        if (
+          !triggeredWipeout &&
+          edgeOvershoot > OFF_PISTE_SOFT_RESCUE_M &&
+          (curr.speed < 4.5 || curr.walking)
+        ) {
+          this.offPisteTrapTimerSec += dt;
+        } else {
+          this.offPisteTrapTimerSec = 0;
+        }
+        if (
+          !triggeredWipeout &&
+          (edgeOvershoot > OFF_PISTE_HARD_RESCUE_M || this.offPisteTrapTimerSec >= 0.75)
+        ) {
+          this.offPisteTrapTimerSec = 0;
+          this.wipeoutRecoveryMode = 'safeX';
+          this.triggerImpact('off_piste', 'wipeout', 2, 0.08);
+          triggeredWipeout = true;
+        }
+      } else {
+        this.offPisteTrapTimerSec = 0;
       }
     } else if (this.state.skierState === 'wipeout') {
       // Solid 3D wipeout tumble through Jolt (3D tangential gravity + tumble friction + solid deflection)
       this.physics.stepWipeout(dt, curr, this.physicsStepCtx);
+      if (this.state.airlift.active && this.state.airlift.phase === 'approach') {
+        this.stepAirliftApproach(dt, curr);
+      }
 
       this.state.wipeoutTimerSec = Math.max(0, this.state.wipeoutTimerSec - dt);
       if (this.state.wipeoutTimerSec <= 0) {
         this.recoverFromWipeout();
       }
+    } else if (this.state.skierState === 'airlift') {
+      this.stepAirliftCarry(dt);
     }
 
-    this.state.distanceM += Math.hypot(curr.posX - prevX, curr.posZ - prevZ);
+    if (
+      this.state.skierState !== 'airlift' &&
+      this.state.airlift.active &&
+      this.state.airlift.phase === 'depart'
+    ) {
+      this.stepAirliftDepart(dt);
+    }
+
+    if (this.state.skierState !== 'airlift') {
+      this.state.distanceM += Math.hypot(curr.posX - prevX, curr.posZ - prevZ);
+    }
 
     // 2. Advance creatures, tossed presents, ski tracks, delivery celebration timers
     this.creatureSystem.step(
@@ -728,8 +872,8 @@ export class SkiSimulation {
     this.pools.skiTracks.stepAges(dt);
     this.pools.deliveryZones.stepTimers(dt);
 
-    // 3. Collisions, magnetic pickups & auto-toss delivery zones (when active)
-    if (this.state.skierState !== 'wipeout') {
+    // 3. Collisions, magnetic pickups & auto-toss delivery zones (when active on snow/air)
+    if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
       this.checkPresentPickups();
       this.checkDeliveryZones();
       if (this.state.invulnerableTimerSec <= 0) {
@@ -780,8 +924,14 @@ export class SkiSimulation {
     // 5. Weather transition
     this.updateWeather(dt, activeSeg ?? this.trailWindow.curr);
 
-    // 6. Chase camera with 25m crest elevation look-ahead
-    this.cameraRig.update(dt, curr, this.state.surfaceSample, this.surfaceSampler);
+    // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift framing
+    this.cameraRig.update(
+      dt,
+      curr,
+      this.state.surfaceSample,
+      this.surfaceSampler,
+      this.state.airlift,
+    );
 
     // 7. Translation-only 128m World Floating Origin Rebase
     if (
@@ -938,13 +1088,15 @@ export class SkiSimulation {
         const deliverCount = Math.min(this.state.carriedCount, maxAccept);
         if (deliverCount <= 0) continue;
 
-        // Calculate score & escalating combo multiplier
+        // Calculate score, escalating combo multiplier, and Sunset Clock time extension
         let baseSum = 0;
+        let timeBonusRawSec = 0;
         for (let k = 0; k < deliverCount; k++) {
           const giftIdx = this.state.carriedCount - 1 - k;
           const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
           const giftDef = getPresentDef(giftId);
           baseSum += giftDef ? giftDef.basePoints : PRESENT_COMMON.basePoints;
+          timeBonusRawSec += this.resolvePresentTimeBonusSec(giftDef?.tier);
 
           this.pools.tossedPresents.spawnArc(
             giftId,
@@ -981,6 +1133,15 @@ export class SkiSimulation {
         const pointsAwarded = Math.round(baseSum * this.state.comboMultiplier * stageMult);
         this.state.score += pointsAwarded;
 
+        let appliedTimeBonus = 0;
+        if (this.state.clockEnabled && !this.state.gameOver) {
+          appliedTimeBonus = Math.min(18.0, timeBonusRawSec);
+          this.state.timeRemainingSec = Math.min(
+            this.state.maxTimeSec,
+            this.state.timeRemainingSec + appliedTimeBonus,
+          );
+        }
+
         zones.deliveredCount[i] = deliverCount;
         zones.active[i] = 0;
         zones.celebratingTimer[i] = 2.5;
@@ -990,6 +1151,7 @@ export class SkiSimulation {
         this.evDelivered.pointsAwarded = pointsAwarded;
         this.evDelivered.comboMultiplier = this.state.comboMultiplier;
         this.evDelivered.totalScore = this.state.score;
+        this.evDelivered.timeBonusSec = Math.round(appliedTimeBonus * 10) / 10;
         this.evDelivered.worldX = zx;
         this.evDelivered.worldY = zy;
         this.evDelivered.worldZ = zz;
@@ -1157,18 +1319,18 @@ export class SkiSimulation {
       const giftIdx = --this.state.carriedCount;
       const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
       const angle = this.scatterRng.nextRange(0, Math.PI * 2);
-      const dist = this.scatterRng.nextRange(2.4, 5.2);
+      const dist = this.scatterRng.nextRange(2.8, 6.2);
       this.pools.tossedPresents.spawnArc(
         giftId,
         1,
         curr.posX,
-        curr.posY + 1.0,
+        curr.posY + 1.05,
         curr.posZ,
         curr.posX + Math.cos(angle) * dist,
         curr.groundY + 0.35,
         curr.posZ + Math.sin(angle) * dist,
-        2.1,
-        0.58,
+        2.45,
+        0.92,
         0,
       );
     }
@@ -1200,13 +1362,20 @@ export class SkiSimulation {
       return;
     }
 
-    // Full cartoon wipeout
+    // Full cartoon wipeout (local tumble or off-trail helicopter rescue tumble)
     this.state.comboCount = 0;
     this.state.comboMultiplier = 1;
     this.state.comboTimerSec = 0;
     this.state.skierState = 'wipeout';
-    this.state.wipeoutDurationSec = this.skierDef.stats.wipeoutRecoverySec;
+    const isAirliftRescue = this.wipeoutRecoveryMode === 'safeX';
+    this.state.wipeoutDurationSec = isAirliftRescue
+      ? AIRLIFT_TUMBLE_SEC
+      : this.skierDef.stats.wipeoutRecoverySec;
     this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;
+
+    if (isAirliftRescue) {
+      this.beginAirliftApproach(curr);
+    }
 
     if (this.state.gameMode === 'scoreAttack') {
       this.state.livesRemaining = Math.max(0, this.state.livesRemaining - 1);
@@ -1256,8 +1425,418 @@ export class SkiSimulation {
     }
   }
 
+  private resolvePresentTimeBonusSec(tier: string | undefined): number {
+    switch (tier) {
+      case 'uncommon':
+        return 2.2;
+      case 'classic':
+        return 3.0;
+      case 'rare':
+        return 4.5;
+      case 'deluxe':
+        return 7.0;
+      case 'common':
+      default:
+        return 1.6;
+    }
+  }
+
+  private resetAirliftState(): void {
+    const a = this.state.airlift;
+    a.active = false;
+    a.phase = 'none';
+    a.progress = 0;
+    a.phaseProgress = 0;
+    a.startX = 0;
+    a.startY = 0;
+    a.startZ = 0;
+    a.targetX = 0;
+    a.targetY = 0;
+    a.targetZ = 0;
+    a.heliX = 0;
+    a.heliY = 0;
+    a.heliZ = 0;
+    a.heliYawRad = 0;
+    a.heliPitchRad = 0;
+    a.heliBankRad = 0;
+    a.cableLengthM = 0;
+    a.flareActive = false;
+  }
+
+  private beginAirliftApproach(curr: MutableSkierPose): void {
+    const surf = this.state.surfaceSample;
+    const rightX = Math.cos(curr.headingRad);
+    const rightZ = -Math.sin(curr.headingRad);
+    const fwdX = surf.valid ? surf.tangentX : -Math.sin(curr.headingRad);
+    const fwdZ = surf.valid ? surf.tangentZ : -Math.cos(curr.headingRad);
+    const side = surf.x >= 0 ? 1 : -1;
+
+    this.airliftApproachStartX = curr.posX + rightX * side * 18 - fwdX * 14;
+    this.airliftApproachStartY = curr.posY + 24;
+    this.airliftApproachStartZ = curr.posZ + rightZ * side * 18 - fwdZ * 14;
+
+    const a = this.state.airlift;
+    a.active = true;
+    a.phase = 'approach';
+    a.progress = 0;
+    a.phaseProgress = 0;
+    a.startX = curr.posX;
+    a.startY = curr.posY;
+    a.startZ = curr.posZ;
+    a.targetX = curr.posX;
+    a.targetY = curr.posY;
+    a.targetZ = curr.posZ;
+    a.heliX = this.airliftApproachStartX;
+    a.heliY = this.airliftApproachStartY;
+    a.heliZ = this.airliftApproachStartZ;
+    a.heliYawRad = Math.atan2(-(curr.posX - a.heliX), -(curr.posZ - a.heliZ));
+    a.heliPitchRad = -0.22;
+    a.heliBankRad = 0.16 * -side;
+    a.cableLengthM = 0;
+    a.flareActive = true;
+  }
+
+  private stepAirliftApproach(dt: number, curr: MutableSkierPose): void {
+    const a = this.state.airlift;
+    const dur = Math.max(0.1, this.state.wipeoutDurationSec);
+    const u = clamp(1 - this.state.wipeoutTimerSec / dur, 0, 1);
+    const s = smootherstep(0, 1, u);
+
+    a.startX = curr.posX;
+    a.startY = curr.posY;
+    a.startZ = curr.posZ;
+    a.phase = 'approach';
+    a.progress = 0;
+    a.phaseProgress = u;
+    a.heliX = lerp(this.airliftApproachStartX, curr.posX, s);
+    a.heliY = lerp(this.airliftApproachStartY, curr.posY + AIRLIFT_HELI_OFFSET_Y_M + 2.5, s);
+    a.heliZ = lerp(this.airliftApproachStartZ, curr.posZ, s);
+
+    const dirX = curr.posX - a.heliX;
+    const dirZ = curr.posZ - a.heliZ;
+    if (dirX * dirX + dirZ * dirZ > 0.25) {
+      const targetYaw = Math.atan2(-dirX, -dirZ);
+      a.heliYawRad = lerpAngle(a.heliYawRad, targetYaw, clamp(dt * 6, 0, 1));
+    }
+    a.heliPitchRad = lerp(-0.24, 0.04, s);
+    a.heliBankRad = lerp(a.heliBankRad, 0, clamp(dt * 5, 0, 1));
+    a.cableLengthM = lerp(0, AIRLIFT_HELI_OFFSET_Y_M * 0.75, smoothstep(0.55, 1, u));
+    a.flareActive = true;
+  }
+
+  private pushOutOfNearbyStructures(
+    x: number,
+    z: number,
+    clearanceM: number,
+    out: { x: number; z: number },
+  ): void {
+    let curX = x;
+    let curZ = z;
+    const structures = this.pools.structures;
+    for (let i = 0; i < structures.count; i++) {
+      const sx = structures.posX[i]!;
+      const sz = structures.posZ[i]!;
+      const maxR = structures.boundingRadius[i]! + clearanceM + 1.0;
+      const dx = curX - sx;
+      const dz = curZ - sz;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const yaw = structures.yawRad[i]!;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const lx = dx * cosY - dz * sinY;
+      const lz = dx * sinY + dz * cosY;
+      const limX = structures.halfWidth[i]! + clearanceM;
+      const limZ = structures.halfDepth[i]! + clearanceM;
+      if (Math.abs(lx) < limX && Math.abs(lz) < limZ) {
+        const penX = limX - Math.abs(lx);
+        const penZ = limZ - Math.abs(lz);
+        let nextLX = lx;
+        let nextLZ = lz;
+        if (penX <= penZ) {
+          nextLX = lx >= 0 ? limX : -limX;
+        } else {
+          nextLZ = lz >= 0 ? limZ : -limZ;
+        }
+        curX = sx + nextLX * cosY + nextLZ * sinY;
+        curZ = sz - nextLX * sinY + nextLZ * cosY;
+      }
+    }
+    out.x = curX;
+    out.z = curZ;
+  }
+
+  private startAirliftCarry(
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    targetSegmentId: number,
+    targetS: number,
+  ): void {
+    const curr = this.state.currSkier;
+    const a = this.state.airlift;
+    this.state.skierState = 'airlift';
+    this.state.wipeoutTimerSec = 0;
+    this.airliftPhaseTimerSec = 0;
+    this.airliftTargetSegmentId = targetSegmentId;
+    this.airliftTargetS = targetS;
+
+    a.active = true;
+    a.phase = 'hoist';
+    a.progress = 0;
+    a.phaseProgress = 0;
+    a.startX = curr.posX;
+    a.startY = curr.posY;
+    a.startZ = curr.posZ;
+    a.targetX = targetX;
+    a.targetY = targetY;
+    a.targetZ = targetZ;
+    if (a.heliY < curr.posY + 2.0) {
+      a.heliX = curr.posX;
+      a.heliY = curr.posY + AIRLIFT_HELI_OFFSET_Y_M + 1.5;
+      a.heliZ = curr.posZ;
+    }
+    a.cableLengthM = Math.max(1.5, a.heliY - (curr.posY + 1.1));
+    a.flareActive = true;
+
+    curr.grounded = false;
+    curr.walking = false;
+    curr.braking = false;
+    curr.velX = 0;
+    curr.velY = 0;
+    curr.velZ = 0;
+    curr.speed = 0;
+    this.physics.reset();
+  }
+
+  private stepAirliftCarry(dt: number): void {
+    const curr = this.state.currSkier;
+    const a = this.state.airlift;
+
+    this.airliftPhaseTimerSec += dt;
+    const t = this.airliftPhaseTimerSec;
+    const cruiseY = Math.max(a.startY, a.targetY) + AIRLIFT_CRUISE_CLEARANCE_M;
+    const hoistEnd = AIRLIFT_HOIST_SEC;
+    const transitEnd = hoistEnd + AIRLIFT_TRANSIT_SEC;
+
+    let nx = a.startX;
+    let ny = a.startY;
+    let nz = a.startZ;
+    let targetHeliPitch = 0;
+    let targetHeliBank = 0;
+    let cableM = AIRLIFT_HELI_OFFSET_Y_M;
+
+    if (t < hoistEnd) {
+      const u = clamp(t / AIRLIFT_HOIST_SEC, 0, 1);
+      const s = smootherstep(0, 1, u);
+      a.phase = 'hoist';
+      a.phaseProgress = u;
+      nx = a.startX;
+      ny = lerp(a.startY, cruiseY, s);
+      nz = a.startZ;
+      targetHeliPitch = -0.04;
+      targetHeliBank = 0;
+      cableM = lerp(AIRLIFT_HELI_OFFSET_Y_M + 1.0, AIRLIFT_HELI_OFFSET_Y_M, s);
+      a.flareActive = true;
+    } else if (t < transitEnd) {
+      const u = clamp((t - hoistEnd) / AIRLIFT_TRANSIT_SEC, 0, 1);
+      const s = smootherstep(0, 1, u);
+      a.phase = 'transit';
+      a.phaseProgress = u;
+      const rawX = lerp(a.startX, a.targetX, s);
+      const rawZ = lerp(a.startZ, a.targetZ, s);
+      this.pushOutOfNearbyStructures(
+        rawX,
+        rawZ,
+        this.skierDef.stats.collisionRadius + 0.5,
+        this.structurePushScratch,
+      );
+      nx = this.structurePushScratch.x;
+      nz = this.structurePushScratch.z;
+      ny = cruiseY + Math.sin(u * Math.PI) * 1.4;
+      targetHeliPitch = -0.22 * Math.sin(u * Math.PI);
+      const dirX = a.targetX - a.startX;
+      const dirZ = a.targetZ - a.startZ;
+      if (dirX * dirX + dirZ * dirZ > 1.0) {
+        const flyYaw = Math.atan2(-dirX, -dirZ);
+        a.heliYawRad = lerpAngle(a.heliYawRad, flyYaw, clamp(dt * 8, 0, 1));
+      }
+      targetHeliBank = clamp((a.startX - a.targetX) * 0.015, -0.28, 0.28) * Math.sin(u * Math.PI);
+      cableM = AIRLIFT_HELI_OFFSET_Y_M;
+      a.flareActive = false;
+    } else {
+      const u = clamp((t - transitEnd) / AIRLIFT_DROPOFF_SEC, 0, 1);
+      const s = smootherstep(0, 1, u);
+      a.phase = 'dropoff';
+      a.phaseProgress = u;
+      nx = a.targetX;
+      nz = a.targetZ;
+      ny = lerp(cruiseY, a.targetY, s);
+      targetHeliPitch = 0.06;
+      targetHeliBank = 0;
+      cableM = lerp(AIRLIFT_HELI_OFFSET_Y_M, AIRLIFT_HELI_OFFSET_Y_M + 1.2, s);
+      a.flareActive = false;
+    }
+
+    a.progress = clamp(t / AIRLIFT_CARRY_TOTAL_SEC, 0, 1);
+    a.heliX = nx;
+    a.heliZ = nz;
+    a.heliY = ny + cableM + 0.9;
+    a.heliPitchRad = lerp(a.heliPitchRad, targetHeliPitch, clamp(dt * 8, 0, 1));
+    a.heliBankRad = lerp(a.heliBankRad, targetHeliBank, clamp(dt * 8, 0, 1));
+    a.cableLengthM = cableM;
+
+    curr.posX = nx;
+    curr.posY = ny;
+    curr.posZ = nz;
+    curr.velX = 0;
+    curr.velY = 0;
+    curr.velZ = 0;
+    curr.speed = 0;
+    curr.grounded = false;
+    curr.walking = false;
+    curr.braking = false;
+
+    this.surfaceSampler.sampleSurface(
+      curr.posX,
+      curr.posZ,
+      this.airliftTargetSegmentId >= 0 ? this.airliftTargetSegmentId : this.trailWindow.curr.id,
+      this.airliftTargetS,
+      this.state.surfaceSample,
+    );
+    curr.groundY = this.state.surfaceSample.groundY;
+    curr.normalX = this.state.surfaceSample.normalX;
+    curr.normalY = this.state.surfaceSample.normalY;
+    curr.normalZ = this.state.surfaceSample.normalZ;
+
+    const downhillYaw = Math.atan2(
+      -this.state.surfaceSample.tangentX,
+      -this.state.surfaceSample.tangentZ,
+    );
+    curr.headingRad = lerpAngle(curr.headingRad, downhillYaw, clamp(dt * 6, 0, 1));
+    curr.carveAngleRad = 0;
+    curr.pitchRad = 0;
+
+    this.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, 0, 0, 0);
+
+    if (this.airliftPhaseTimerSec >= AIRLIFT_CARRY_TOTAL_SEC) {
+      this.finishAirlift();
+    }
+  }
+
+  private finishAirlift(): void {
+    const curr = this.state.currSkier;
+    const a = this.state.airlift;
+
+    this.surfaceSampler.sampleSurface(
+      a.targetX,
+      a.targetZ,
+      this.airliftTargetSegmentId >= 0 ? this.airliftTargetSegmentId : this.trailWindow.curr.id,
+      this.airliftTargetS,
+      this.state.surfaceSample,
+    );
+
+    curr.posX = a.targetX;
+    curr.posZ = a.targetZ;
+    curr.posY = this.state.surfaceSample.groundY;
+    curr.groundY = this.state.surfaceSample.groundY;
+    curr.normalX = this.state.surfaceSample.normalX;
+    curr.normalY = this.state.surfaceSample.normalY;
+    curr.normalZ = this.state.surfaceSample.normalZ;
+    curr.headingRad = Math.atan2(
+      -this.state.surfaceSample.tangentX,
+      -this.state.surfaceSample.tangentZ,
+    );
+    const recoverSpeed = 11.0;
+    curr.velX = this.state.surfaceSample.tangentX * recoverSpeed;
+    curr.velY = this.state.surfaceSample.tangentY * recoverSpeed;
+    curr.velZ = this.state.surfaceSample.tangentZ * recoverSpeed;
+    curr.speed = recoverSpeed;
+    curr.carveAngleRad = 0;
+    curr.pitchRad = Math.asin(clamp(this.state.surfaceSample.tangentY, -0.9, 0.9));
+    curr.grounded = true;
+    curr.braking = false;
+    curr.walking = false;
+    curr.walkPhaseRad = 0;
+
+    this.physics.reset();
+    this.contactSolver.syncWorld(
+      curr.posX,
+      curr.posY,
+      curr.posZ,
+      1 / 60,
+      this.mountainField,
+      this.pools,
+      this.selectNearestForkBumper(curr.posX, curr.posZ),
+      false,
+    );
+    this.contactSolver.teleportCharacter(
+      curr.posX,
+      curr.posY,
+      curr.posZ,
+      curr.velX,
+      curr.velY,
+      curr.velZ,
+    );
+    this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
+    copySkierPose(curr, this.state.prevSkier);
+    this.wipeoutRecoveryMode = 'local';
+
+    this.state.skierState = 'skiing';
+    this.state.wipeoutTimerSec = 0;
+    this.state.invulnerableDurationSec = this.skierDef.stats.invulnerableSec;
+    this.state.invulnerableTimerSec = this.state.invulnerableDurationSec;
+
+    // Transition helicopter into graceful banked climb-out while player is free to ski
+    this.airliftPhaseTimerSec = 0;
+    this.airliftDepartOriginX = a.heliX;
+    this.airliftDepartOriginY = a.heliY;
+    this.airliftDepartOriginZ = a.heliZ;
+    a.active = true;
+    a.phase = 'depart';
+    a.progress = 1;
+    a.phaseProgress = 0;
+    a.cableLengthM = 0;
+    a.flareActive = false;
+
+    this.evRecovered.worldX = curr.posX;
+    this.evRecovered.worldY = curr.posY;
+    this.evRecovered.worldZ = curr.posZ;
+    this.evRecovered.invulnerableSec = this.state.invulnerableTimerSec;
+    this.eventBus.emit('PLAYER_RECOVERED', this.evRecovered);
+  }
+
+  private stepAirliftDepart(dt: number): void {
+    const a = this.state.airlift;
+    this.airliftPhaseTimerSec += dt;
+    const u = clamp(this.airliftPhaseTimerSec / AIRLIFT_DEPART_SEC, 0, 1);
+    const s = smootherstep(0, 1, u);
+
+    const side = this.state.surfaceSample.x >= 0 ? -1 : 1;
+    const fwdX = -Math.sin(this.state.currSkier.headingRad);
+    const fwdZ = -Math.cos(this.state.currSkier.headingRad);
+    const rightX = Math.cos(this.state.currSkier.headingRad);
+    const rightZ = -Math.sin(this.state.currSkier.headingRad);
+
+    a.phaseProgress = u;
+    a.heliX = this.airliftDepartOriginX + (fwdX * 36 + rightX * side * 32) * s;
+    a.heliY = this.airliftDepartOriginY + 26 * s;
+    a.heliZ = this.airliftDepartOriginZ + (fwdZ * 36 + rightZ * side * 32) * s;
+    a.heliPitchRad = -0.26 * s;
+    a.heliBankRad = side * 0.34 * s;
+    const targetYaw = Math.atan2(-(fwdX + rightX * side), -(fwdZ + rightZ * side));
+    a.heliYawRad = lerpAngle(a.heliYawRad, targetYaw, clamp(dt * 6, 0, 1));
+    a.cableLengthM = 0;
+    a.flareActive = false;
+
+    if (this.airliftPhaseTimerSec >= AIRLIFT_DEPART_SEC) {
+      this.resetAirliftState();
+    }
+  }
+
   private recoverFromWipeout(): void {
     this.chasmTrapTimerSec = 0;
+    this.offPisteTrapTimerSec = 0;
     const curr = this.state.currSkier;
     const oldX = curr.posX;
     const oldY = curr.posY;
@@ -1299,26 +1878,33 @@ export class SkiSimulation {
         this.skierDef.stats.collisionRadius + 1.0,
       ) >= 0;
 
+    const farOffPiste =
+      this.state.surfaceSample.valid &&
+      Math.abs(this.state.surfaceSample.x) >
+        this.state.surfaceSample.halfWidth + WIPEOUT_OFF_PISTE_RESCUE_M;
+
     if (
       forceSafeX ||
       this.state.surfaceSample.inChasmZone ||
       this.state.surfaceSample.normalY < 0.72 ||
-      postLocalNearStructure
+      postLocalNearStructure ||
+      farOffPiste
     ) {
       let seg = this.trailWindow.getActiveSegmentById(surface.segmentId);
       if (!seg || seg.id === this.trailWindow.prev?.id) {
         seg = this.trailWindow.curr;
       }
-      const targetS = seg.id === surface.segmentId ? clamp(surface.s, 0, seg.length) : 0;
+      const targetS =
+        seg.id === surface.segmentId ? clamp(surface.s + 6, 0, Math.max(0, seg.length - 8)) : 8;
       const safeX = seg.sampleSafeX(targetS);
       seg.sampleSpineFrame(targetS, this.recoverFrameScratch);
       const wx = this.recoverFrameScratch.posX + safeX * this.recoverFrameScratch.rightX;
       const wz = this.recoverFrameScratch.posZ + safeX * this.recoverFrameScratch.rightZ;
 
       this.surfaceSampler.sampleSurface(wx, wz, seg.id, targetS, this.state.surfaceSample);
-      curr.posX = wx;
-      curr.posZ = wz;
-      curr.posY = this.state.surfaceSample.groundY;
+      const wy = this.state.surfaceSample.groundY;
+      this.startAirliftCarry(wx, wy, wz, seg.id, targetS);
+      return;
     }
 
     curr.groundY = this.state.surfaceSample.groundY;
@@ -1393,6 +1979,25 @@ export class SkiSimulation {
     prev.posY -= dy;
     prev.posZ -= dz;
     prev.groundY -= dy;
+
+    if (this.state.airlift.active) {
+      const a = this.state.airlift;
+      a.startX -= dx;
+      a.startY -= dy;
+      a.startZ -= dz;
+      a.targetX -= dx;
+      a.targetY -= dy;
+      a.targetZ -= dz;
+      a.heliX -= dx;
+      a.heliY -= dy;
+      a.heliZ -= dz;
+      this.airliftApproachStartX -= dx;
+      this.airliftApproachStartY -= dy;
+      this.airliftApproachStartZ -= dz;
+      this.airliftDepartOriginX -= dx;
+      this.airliftDepartOriginY -= dy;
+      this.airliftDepartOriginZ -= dz;
+    }
 
     this.trailWindow.rebaseOrigin(dx, dy, dz);
     this.pools.shiftOrigin(dx, dy, dz);

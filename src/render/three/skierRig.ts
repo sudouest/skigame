@@ -106,6 +106,7 @@ export class SkierRig {
   private walkBlend = 0;
   private groundConformBlend = 1;
   private wasWipeout = false;
+  private wasAirlift = false;
   private lastTickCount = -1;
   private hasLastWorldPos = false;
   private readonly lastWorldPos = new THREE.Vector3();
@@ -226,6 +227,7 @@ export class SkierRig {
   reset(): void {
     this.ragdoll.reset();
     this.wasWipeout = false;
+    this.wasAirlift = false;
     this.standUpTimerSec = 0;
     this.hasLastWorldPos = false;
     this.lastTickCount = -1;
@@ -483,14 +485,8 @@ export class SkierRig {
     this.rootGroup.position.set(posX, posY, posZ);
     this.rootGroup.rotation.set(0, headingRad, 0, 'YXZ');
 
-    // Suppress 22Hz invulnerability flicker briefly while standing back up so recovery motion reads clearly
-    const recoveringStandUp =
-      simState.skierState !== 'wipeout' && (this.wasWipeout || this.standUpTimerSec > 0.05);
-    if (simState.invulnerableTimerSec > 0 && !recoveringStandUp) {
-      this.rootGroup.visible = Math.floor(simState.elapsedSec * 22) % 2 === 0;
-    } else {
-      this.rootGroup.visible = true;
-    }
+    // Keep skier continuously visible after recovery (no distracting flicker)
+    this.rootGroup.visible = true;
 
     // 1. Wipeout articulated Verlet ragdoll + gather/push-up phase
     if (simState.skierState === 'wipeout') {
@@ -543,14 +539,62 @@ export class SkierRig {
       return;
     }
 
-    // Detect recovery transition out of wipeout and capture seamless stand-up start pose
-    if (this.wasWipeout) {
+    // 1B. Helicopter winch airlift dangling harness pose
+    if (simState.skierState === 'airlift') {
+      if (this.wasWipeout) {
+        this.wasWipeout = false;
+        this.ragdoll.reset();
+      }
+      this.wasAirlift = true;
+      this.standUpTimerSec = 0;
+      this.skiBankRad = 0;
+      this.walkBlend = 0;
+      this.groundConformBlend = 0;
+
+      const sway = Math.sin(simState.elapsedSec * 4.5) * 0.12;
+      const dangleKick = Math.sin(simState.elapsedSec * 6.2) * 0.14;
+
+      this.leanGroup.position.set(0, 0, 0);
+      this.leanGroup.rotation.set(-0.16, 0, sway, 'YXZ');
+      this.bodyGroup.position.set(0, 0, 0);
+      this.bodyGroup.rotation.set(0, 0, 0);
+
+      this.upperBodyGroup.position.set(0, 0.36, 0);
+      this.upperBodyGroup.rotation.set(-0.18, 0, sway * 0.35, 'YXZ');
+      this.headGroup.position.set(0, 0.72, 0);
+      this.headGroup.rotation.set(0.18, 0, -sway * 0.25, 'YXZ');
+
+      this.leftLegGroup.position.set(-0.15, 0.4, 0);
+      this.rightLegGroup.position.set(0.15, 0.4, 0);
+      this.leftLegGroup.rotation.set(0.16 + dangleKick, 0, -0.06, 'YXZ');
+      this.rightLegGroup.rotation.set(0.16 - dangleKick, 0, 0.06, 'YXZ');
+
+      // Raise both arms overhead gripping the rescue hoist sling
+      this.leftArmGroup.position.set(-0.32, 0.62, 0);
+      this.rightArmGroup.position.set(0.32, 0.62, 0);
+      this.leftArmGroup.rotation.set(-2.35, 0, 0.22, 'YXZ');
+      this.rightArmGroup.rotation.set(-2.35, 0, -0.22, 'YXZ');
+
+      this.leftSkiGroup.position.set(-0.22, -0.04, 0);
+      this.leftSkiGroup.rotation.set(-0.34 + dangleKick * 0.5, 0, -0.05, 'YXZ');
+      this.rightSkiGroup.position.set(0.22, -0.04, 0);
+      this.rightSkiGroup.rotation.set(-0.34 - dangleKick * 0.5, 0, 0.05, 'YXZ');
+
+      this.lastWorldPos.set(posX, posY, posZ);
+      this.hasLastWorldPos = true;
+      return;
+    }
+
+    // Detect recovery transition out of wipeout or airlift and capture seamless stand-up start pose
+    if (this.wasWipeout || this.wasAirlift) {
+      const cameFromAirlift = this.wasAirlift;
       this.wasWipeout = false;
+      this.wasAirlift = false;
       const jumpDist = this.hasLastWorldPos
         ? Math.hypot(posX - this.lastWorldPos.x, posY - this.lastWorldPos.y, posZ - this.lastWorldPos.z)
         : 999;
-      this.captureStandStart(jumpDist > LOCAL_RECOVERY_TELEPORT_THRESH_M);
-      this.standUpTimerSec = STAND_UP_DURATION_SEC;
+      this.captureStandStart(cameFromAirlift || jumpDist > LOCAL_RECOVERY_TELEPORT_THRESH_M);
+      this.standUpTimerSec = cameFromAirlift ? STAND_UP_DURATION_SEC * 0.5 : STAND_UP_DURATION_SEC;
       this.ragdoll.reset();
     }
 

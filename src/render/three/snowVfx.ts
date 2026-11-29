@@ -31,6 +31,20 @@ const _stormSkyTint = new THREE.Color('#647b94');
 const _stormSkyTopTint = new THREE.Color('#354861');
 const _stormShadowSnowTint = new THREE.Color('#7a95b3');
 const _biomeTarget = new THREE.Color();
+// Vibrant storybook folk-tale sunset palette waypoints (golden apricot -> coral-plum dusk)
+const _goldFog = new THREE.Color('#ffd3a6');
+const _goldSkyBottom = new THREE.Color('#ffbe85');
+const _goldSkyTop = new THREE.Color('#3b5998');
+const _goldShadowSnow = new THREE.Color('#b69fd1');
+const _goldSun = new THREE.Color('#ffcf78');
+const _goldAmbient = new THREE.Color('#f2a680');
+
+const _duskFog = new THREE.Color('#f78c6b');
+const _duskSkyBottom = new THREE.Color('#ff7b54');
+const _duskSkyTop = new THREE.Color('#271c4a');
+const _duskShadowSnow = new THREE.Color('#8e6fa6');
+const _duskSun = new THREE.Color('#ff7440');
+const _duskAmbient = new THREE.Color('#c7708f');
 
 function wrapModulo(val: number, span: number): number {
   const half = span * 0.5;
@@ -147,6 +161,24 @@ export class SnowVfx {
     _stageSkyTop.set(palette.skyTop).lerp(_stormSkyTopTint, blizzardDim * 0.72);
     _stageShadowSnow.set(palette.shadowSnowTint).lerp(_stormShadowSnowTint, blizzardDim * 0.45);
     _stageCliff.set(palette.cliffColor);
+
+    const sunsetP = clamp(simState.sunsetProgress ?? 0, 0, 1);
+    if (sunsetP > 0.001) {
+      if (sunsetP <= 0.55) {
+        const u = sunsetP / 0.55;
+        _stageFog.lerp(_goldFog, u * 0.85);
+        _stageSky.lerp(_goldSkyBottom, u * 0.9);
+        _stageSkyTop.lerp(_goldSkyTop, u * 0.75);
+        _stageShadowSnow.lerp(_goldShadowSnow, u * 0.7);
+      } else {
+        const u = (sunsetP - 0.55) / 0.45;
+        _stageFog.lerp(_goldFog, 0.85).lerp(_duskFog, u);
+        _stageSky.lerp(_goldSkyBottom, 0.9).lerp(_duskSkyBottom, u);
+        _stageSkyTop.lerp(_goldSkyTop, 0.75).lerp(_duskSkyTop, u);
+        _stageShadowSnow.lerp(_goldShadowSnow, 0.7).lerp(_duskShadowSnow, u);
+      }
+    }
+
     this.fog.color.lerp(_stageFog, 0.15);
     this.backgroundColor.lerp(_stageSky, 0.15);
     this.sharedUniforms.uSkyTopColor.value.lerp(_stageSkyTop, 0.15);
@@ -155,8 +187,19 @@ export class SnowVfx {
 
     _stageSun.set(palette.sunColor);
     _stageAmbient.set(palette.ambientColor);
+    if (sunsetP > 0.001) {
+      if (sunsetP <= 0.55) {
+        const u = sunsetP / 0.55;
+        _stageSun.lerp(_goldSun, u);
+        _stageAmbient.lerp(_goldAmbient, u * 0.85);
+      } else {
+        const u = (sunsetP - 0.55) / 0.45;
+        _stageSun.lerp(_goldSun, 1.0).lerp(_duskSun, u);
+        _stageAmbient.lerp(_goldAmbient, 0.85).lerp(_duskAmbient, u);
+      }
+    }
     this.dirLight.color.lerp(_stageSun, 0.15);
-    this.dirLight.intensity = 1.15 * (1 - blizzardDim * 0.32);
+    this.dirLight.intensity = 1.15 * (1 - blizzardDim * 0.32) * (1 - sunsetP * 0.12);
     this.hemiLight.color.lerp(_stageSky, 0.15);
     this.hemiLight.groundColor.lerp(_stageAmbient, 0.15);
     this.hemiLight.intensity = 0.85 * (1 - blizzardDim * 0.25);
