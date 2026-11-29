@@ -17,6 +17,7 @@ import {
   type LandmarkColliderSpec,
   type LandmarkYawPolicy,
   type PlacementBand,
+  type RampDef,
   type StageCreatureRule,
   type StageDeliveryRule,
   type StageRampRule,
@@ -26,13 +27,21 @@ import {
   createMountainSampleOut,
   createPisteHeightOut,
   createSpineFrameOut,
+  createSpineProjectionOut,
   type MountainFieldView,
   type MountainSampleOut,
   type PisteHeightOut,
   type SegmentLandmarkRequirement,
   type SpineFrameOut,
+  type SpineProjectionOut,
 } from './contracts';
 import type { EntityPools } from './entityPools';
+import {
+  AIR_DRAG_LINEAR,
+  AIR_DRAG_QUADRATIC,
+  computeRampLaunchPitchRad,
+  SKI_GRAVITY,
+} from './skiPhysics';
 import type { TrailSegment } from './trailSegment';
 
 export interface LayoutBakeResult {
@@ -140,6 +149,29 @@ interface RampWindow {
   readonly endS: number;
 }
 
+interface PlacedRampRecord {
+  posX: number;
+  posY: number;
+  posZ: number;
+  yawRad: number;
+  pitchRad: number;
+  rampDef: RampDef | null;
+}
+
+const MAX_PLACED_RAMPS_PER_SEG = 16;
+const MAX_ARC_STEPS = 160;
+const AERIAL_PRESENT_MIN_CLEARANCE_M = 2.25;
+const AERIAL_ARC_GENTLE = ['gift_uncommon', 'gift_classic', 'gift_uncommon'] as const;
+const AERIAL_ARC_GENTLE_HIGH = ['gift_uncommon', 'gift_rare', 'gift_uncommon'] as const;
+const AERIAL_ARC_STANDARD = ['gift_uncommon', 'gift_classic', 'gift_rare', 'gift_classic'] as const;
+const AERIAL_ARC_STEEP = [
+  'gift_classic',
+  'gift_rare',
+  'gift_deluxe',
+  'gift_rare',
+  'gift_classic',
+] as const;
+
 /**
  * Multi-track declarative layout engine baking placements once via trackToWorld(s, x)
  * into authoritative World Space (X, Y, Z) while enforcing safeX, post-brow, and fork runway invariants.
@@ -152,6 +184,7 @@ export class LayoutEngine {
   private readonly scratchFrame: SpineFrameOut = createSpineFrameOut();
   private readonly scratchMountain: MountainSampleOut = createMountainSampleOut();
   private readonly scratchPiste: PisteHeightOut = createPisteHeightOut();
+  private readonly arcProjScratch: SpineProjectionOut = createSpineProjectionOut();
   private readonly scratchPlacement = {
     posX: 0,
     posY: 0,
@@ -162,6 +195,25 @@ export class LayoutEngine {
   };
   private readonly deliverySBuffer: number[] = [];
   private readonly rampWindows: RampWindow[] = [];
+  private readonly placedRamps: PlacedRampRecord[] = Array.from(
+    { length: MAX_PLACED_RAMPS_PER_SEG },
+    () => ({
+      posX: 0,
+      posY: 0,
+      posZ: 0,
+      yawRad: 0,
+      pitchRad: 0,
+      rampDef: null,
+    }),
+  );
+  private placedRampCount = 0;
+  private readonly arcX = new Float64Array(MAX_ARC_STEPS);
+  private readonly arcY = new Float64Array(MAX_ARC_STEPS);
+  private readonly arcZ = new Float64Array(MAX_ARC_STEPS);
+  private readonly arcGroundY = new Float64Array(MAX_ARC_STEPS);
+  private readonly arcNormalX = new Float32Array(MAX_ARC_STEPS);
+  private readonly arcNormalY = new Float32Array(MAX_ARC_STEPS);
+  private readonly arcNormalZ = new Float32Array(MAX_ARC_STEPS);
 
   constructor(seed: number | string = 1, pacing?: PacingDirector) {
     this.rng = new SeededRng(seed);
@@ -187,6 +239,7 @@ export class LayoutEngine {
     const segRng = this.rng.fork(segment.id * 97 + 13);
     this.segmentOccupationGrid.clear();
     this.rampWindows.length = 0;
+    this.placedRampCount = 0;
 
     let deliveryZoneCount = 0;
     let hazardCount = 0;
@@ -272,6 +325,15 @@ export class LayoutEngine {
             8,
           );
           this.rampWindows.push({ startS: s - 4, endS: s + clearAfterM });
+          if (this.placedRampCount < this.placedRamps.length) {
+            const rec = this.placedRamps[this.placedRampCount++]!;
+            rec.posX = this.scratchPlacement.posX;
+            rec.posY = this.scratchPlacement.posY;
+            rec.posZ = this.scratchPlacement.posZ;
+            rec.yawRad = this.scratchFrame.yawRad;
+            rec.pitchRad = this.scratchFrame.pitchRad;
+            rec.rampDef = rampDef;
+          }
           rampCount++;
         }
       }
@@ -328,6 +390,7 @@ export class LayoutEngine {
         for (let i = 0; i < count; i++) {
           const s = cursorS + i * stepS;
           if (s >= maxPresentS) break;
+          if (this.isInsideRampWindow(s)) continue;
           segment.sampleSpineFrame(s, this.scratchFrame);
           const hw = this.scratchFrame.halfWidth;
           const x = this.sampleBandX(
@@ -366,6 +429,17 @@ export class LayoutEngine {
         }
         cursorS += count * stepS + segRng.nextRange(28, 46);
       }
+    }
+
+    // 4B. Floating Aerial Present Arcs along ballistic kicker trajectories
+    for (let i = 0; i < this.placedRampCount; i++) {
+      presentCount += this.placeRampAerialPresents(
+        segment,
+        this.placedRamps[i]!,
+        segRng,
+        pools,
+        mountainField,
+      );
     }
 
     // 5. World-Space Creature Spawns (Bear Patrol)
@@ -752,6 +826,150 @@ export class LayoutEngine {
         );
         placed++;
       }
+    }
+    return placed;
+  }
+
+  private placeRampAerialPresents(
+    segment: TrailSegment,
+    ramp: PlacedRampRecord,
+    rng: SeededRng,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+  ): number {
+    const rampDef = ramp.rampDef;
+    if (!rampDef) return 0;
+
+    const cosY = Math.cos(ramp.yawRad);
+    const sinY = Math.sin(ramp.yawRad);
+    const cosP = Math.cos(ramp.pitchRad);
+    const sinP = Math.sin(ramp.pitchRad);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+    const halfL = rampDef.length * 0.5;
+    const pitchedHalfL = halfL * cosP - rampDef.height * sinP;
+    const lipX = ramp.posX + fwdX * pitchedHalfL;
+    const lipZ = ramp.posZ + fwdZ * pitchedHalfL;
+    const lipY = ramp.posY + rampDef.height * cosP + halfL * sinP;
+
+    const avgPitchDeg =
+      0.5 * (segment.stage.terrain.pitchDeg[0] + segment.stage.terrain.pitchDeg[1]);
+    const stageCruise = clamp(15.5 + avgPitchDeg * 0.65, 20, 35);
+    const speedMult =
+      rampDef.id === 'ski_ramp_steep'
+        ? 1.04
+        : rampDef.id === 'ski_ramp_gentle'
+          ? 0.90
+          : 0.97;
+    const vTarget = stageCruise * speedMult;
+    const launchPitch = computeRampLaunchPitchRad(
+      vTarget,
+      ramp.pitchRad,
+      rampDef.height,
+      rampDef.length,
+      rampDef.lipPitchBoostDeg,
+    );
+
+    const cosLP = Math.cos(launchPitch);
+    let vx = fwdX * vTarget * cosLP;
+    let vy = vTarget * Math.sin(launchPitch);
+    let vz = fwdZ * vTarget * cosLP;
+    let x = lipX;
+    let y = lipY;
+    let z = lipZ;
+
+    const dt = 1 / 60;
+    const maxClearanceM = (rampDef.landingClearanceM ?? 32) + 8;
+    let sampleCount = 0;
+    let landStep = -1;
+
+    for (let k = 0; k < MAX_ARC_STEPS; k++) {
+      let gy = y - 1;
+      let gnx = 0;
+      let gny = 1;
+      let gnz = 0;
+      if (mountainField !== undefined) {
+        const m = mountainField.evaluate(x, z, this.scratchMountain);
+        gy = m.heightY;
+        gnx = m.normalX;
+        gny = m.normalY;
+        gnz = m.normalZ;
+      } else {
+        segment.projectXZ(x, z, this.arcProjScratch);
+        segment.evaluatePisteHeight(
+          this.arcProjScratch.s,
+          this.arcProjScratch.signedX,
+          this.scratchPiste,
+        );
+        gy =
+          this.scratchPiste.heightY +
+          this.arcProjScratch.longExt *
+            Math.tan(clamp(this.arcProjScratch.pitchRad, -1.0, 1.0));
+      }
+
+      this.arcX[k] = x;
+      this.arcY[k] = y;
+      this.arcZ[k] = z;
+      this.arcGroundY[k] = gy;
+      this.arcNormalX[k] = gnx;
+      this.arcNormalY[k] = gny;
+      this.arcNormalZ[k] = gnz;
+      sampleCount = k + 1;
+
+      const horizDist = Math.hypot(x - lipX, z - lipZ);
+      if (k > 8 && (y <= gy + 0.45 || horizDist >= maxClearanceM)) {
+        landStep = k;
+        break;
+      }
+
+      vy -= SKI_GRAVITY * dt;
+      const airSpd = Math.hypot(vx, vy, vz);
+      const airDragFactor = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * dt);
+      vx *= airDragFactor;
+      vy *= airDragFactor;
+      vz *= airDragFactor;
+      x += vx * dt;
+      y += vy * dt;
+      z += vz * dt;
+    }
+
+    const totalSteps = landStep > 0 ? landStep : sampleCount - 1;
+    if (totalSteps < 14) return 0;
+
+    const tiers =
+      rampDef.id === 'ski_ramp_steep'
+        ? AERIAL_ARC_STEEP
+        : rampDef.id === 'ski_ramp_gentle'
+          ? avgPitchDeg >= 22
+            ? AERIAL_ARC_GENTLE_HIGH
+            : AERIAL_ARC_GENTLE
+          : AERIAL_ARC_STANDARD;
+
+    const startIdx = Math.max(4, Math.round(totalSteps * 0.22));
+    const endIdx = Math.min(totalSteps - 3, Math.round(totalSteps * 0.78));
+    if (endIdx <= startIdx) return 0;
+
+    let placed = 0;
+    const n = tiers.length;
+    for (let i = 0; i < n; i++) {
+      const t = n > 1 ? i / (n - 1) : 0.5;
+      const stepIdx = Math.round(startIdx + (endIdx - startIdx) * t);
+      const presentY = this.arcY[stepIdx]! + 0.5;
+      const groundY = this.arcGroundY[stepIdx]!;
+      if (presentY < groundY + AERIAL_PRESENT_MIN_CLEARANCE_M) continue;
+
+      const addedIdx = pools.presents.add(
+        tiers[i]!,
+        segment.id,
+        this.arcX[stepIdx]!,
+        presentY,
+        this.arcZ[stepIdx]!,
+        rng.nextRange(0, Math.PI * 2),
+        this.arcNormalX[stepIdx]!,
+        this.arcNormalY[stepIdx]!,
+        this.arcNormalZ[stepIdx]!,
+      );
+      if (addedIdx >= 0) placed++;
     }
     return placed;
   }

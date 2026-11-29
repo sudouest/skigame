@@ -29,6 +29,8 @@ import {
 } from './physics/worldContactSolver';
 
 export const SKI_GRAVITY = 22.0;
+export const AIR_DRAG_LINEAR = 0.04;
+export const AIR_DRAG_QUADRATIC = 0.0055;
 const POINTER_STEER_GAIN = 8.0;
 const MAX_CARVE_ANGLE_RAD = 0.55;
 const SKI_TRACK_SAMPLE_DIST_M = 0.85;
@@ -173,6 +175,25 @@ export interface PhysicsStepContext {
   readonly ramps: RampPool;
   readonly skiTracks: SkiTrackPool;
   readonly invulnerable: boolean;
+}
+
+/**
+ * Computes directional ramp lip launch pitch (rad) with smooth speed saturation above 28 m/s
+ * so faster speeds yield noticeably bigger hang time while preserving ramp tier separation.
+ */
+export function computeRampLaunchPitchRad(
+  speed3d: number,
+  rampPitchRad: number,
+  rampHeight: number,
+  rampLength: number,
+  rawBoostDeg: number,
+): number {
+  const geometricDeckDeg =
+    (Math.atan2(Math.max(0, rampHeight), Math.max(1e-4, rampLength)) * 180) / Math.PI;
+  const highSpeedFloorDeg = Math.min(rawBoostDeg, geometricDeckDeg + 1.0);
+  const highSpeedBoostDeg = clamp(rawBoostDeg * 0.78, highSpeedFloorDeg, rawBoostDeg);
+  const satBoostDeg = lerp(rawBoostDeg, highSpeedBoostDeg, smoothstep(28, 42, speed3d));
+  return clamp(rampPitchRad * 0.55 + degToRad(satBoostDeg), -0.35, 0.62);
 }
 
 interface SurfaceDynamicsParams {
@@ -417,10 +438,10 @@ export class SkiPhysics {
     }
 
     // 2. Steering & continuous angular restoring torque (replaces hard +/-80 deg union-clamp snaps)
-    const airTurnScale = effectiveGrounded ? 1.0 : 0.42;
+    const airTurnScale = effectiveGrounded ? 1.0 : 0.58;
     const gripTurnScale = 0.55 + 0.45 * clamp(params.grip, 0.25, 1.3);
     const walkGripScale = this.walkingActive ? Math.max(gripTurnScale, 0.85) : gripTurnScale;
-    const turnRateRad = 2.4 * airTurnScale * walkGripScale;
+    const turnRateRad = 2.95 * airTurnScale * walkGripScale;
     skier.headingRad = wrapAngle(skier.headingRad - steerInput * turnRateRad * dt);
 
     const trailYaw = Math.atan2(-surface.tangentX, -surface.tangentZ);
@@ -538,7 +559,7 @@ export class SkiPhysics {
 
         // Anisotropic edge-bite saturation + strictly energy-conserving carve redirection
         // (vFwd_new^2 + vLat_new^2 <= vFwd^2 + vLat^2 ALWAYS)
-        const lateralDamp = Math.exp(-9.5 * params.grip * dt);
+        const lateralDamp = Math.exp(-13.5 * params.grip * dt);
         const desiredLatDelta = vLat * (lateralDamp - 1);
         const maxLatImpulse = params.maxLatEdgeAccel * (0.45 + 0.55 * ny) * dt;
         const latDelta = clamp(desiredLatDelta, -maxLatImpulse, maxLatImpulse);
@@ -559,13 +580,13 @@ export class SkiPhysics {
         // Snowplow braking (never boosts speed uphill or from slow speeds)
         if (braking) {
           if (vFwd > 4.5 && fHatY <= 0.05) {
-            vFwd = Math.max(4.5, vFwd - 18.0 * dt);
+            vFwd = Math.max(4.5, vFwd - 27.0 * dt);
           } else if (vFwd > 0) {
-            vFwd = Math.max(0, vFwd - 18.0 * dt);
+            vFwd = Math.max(0, vFwd - 27.0 * dt);
           } else if (vFwd < 0) {
-            vFwd = Math.min(0, vFwd + 18.0 * dt);
+            vFwd = Math.min(0, vFwd + 27.0 * dt);
           }
-          vLat *= Math.exp(-6.0 * dt);
+          vLat *= Math.exp(-10.0 * dt);
         }
 
         // Signed Coulomb + viscous plough + aerodynamic drag (strictly dissipative)
@@ -664,7 +685,7 @@ export class SkiPhysics {
       // True 3D ballistic airtime with physical quadratic aerodynamic drag (bounds deep chasm freefall!)
       skier.velY -= SKI_GRAVITY * dt;
       const airSpd = Math.hypot(skier.velX, skier.velY, skier.velZ);
-      const airDragFactor = Math.exp(-(0.04 + 0.0055 * airSpd) * dt);
+      const airDragFactor = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * dt);
       skier.velX *= airDragFactor;
       skier.velY *= airDragFactor;
       skier.velZ *= airDragFactor;
@@ -681,13 +702,13 @@ export class SkiPhysics {
         const preSpeed3d = Math.hypot(skier.velX, skier.velY, skier.velZ);
         const onRamp = this.activeRampIndex >= 0;
         const rampBonus = onRamp
-          ? lerp(2.2, 0.0, smoothstep(22, 32, preSpeed3d))
+          ? lerp(2.6, 0.4, smoothstep(26, 40, preSpeed3d))
           : 0;
         const impulse = (skierDef.stats.jumpImpulse + rampBonus) * jumpScale;
 
         if (onRamp) {
           // Saturate high-speed ramp + jump combined upward velocity so icy-black kickers reward cleanly
-          const maxUpBoost = lerp(11.5, 7.5, smoothstep(24, 34, preSpeed3d));
+          const maxUpBoost = lerp(11.8, 8.2, smoothstep(26, 40, preSpeed3d));
           const cappedImpulse = Math.min(impulse, maxUpBoost);
           skier.velY += cappedImpulse;
         } else if (skier.velY <= 0) {
@@ -1265,29 +1286,29 @@ export class SkiPhysics {
 
     switch (surfaceType) {
       case 'packed':
-        out.muK = 0.03 + 0.045 * offPiste;
-        out.cAero = 0.0055;
-        out.cPlough = 0.018 + 0.045 * offPiste;
+        out.muK = 0.024 + 0.045 * offPiste;
+        out.cAero = 0.0044;
+        out.cPlough = 0.014 + 0.045 * offPiste;
         out.grip = 1.0 * carveMult;
-        out.maxLatEdgeAccel = 34.0 * out.grip;
-        out.carveEfficiency = clamp(0.45 * out.grip, 0, 0.55);
+        out.maxLatEdgeAccel = 50.0 * out.grip;
+        out.carveEfficiency = clamp(0.48 * out.grip, 0, 0.58);
         break;
       case 'powder':
-        out.muK = 0.048 + 0.04 * offPiste;
-        out.cAero = 0.0072;
-        out.cPlough = 0.055 + 0.04 * offPiste;
+        out.muK = 0.040 + 0.04 * offPiste;
+        out.cAero = 0.0058;
+        out.cPlough = 0.045 + 0.04 * offPiste;
         out.grip = 0.72 * carveMult;
-        out.maxLatEdgeAccel = 24.0 * out.grip;
-        out.carveEfficiency = clamp(0.35 * out.grip, 0, 0.45);
+        out.maxLatEdgeAccel = 36.0 * out.grip;
+        out.carveEfficiency = clamp(0.38 * out.grip, 0, 0.48);
         break;
       case 'ice': {
         const icePerk = skierDef.perk?.type === 'iceGrip' ? skierDef.perk.value : 1.0;
-        out.muK = 0.018 + 0.04 * offPiste;
-        out.cAero = 0.0046;
-        out.cPlough = 0.008 + 0.03 * offPiste;
+        out.muK = 0.015 + 0.04 * offPiste;
+        out.cAero = 0.0038;
+        out.cPlough = 0.006 + 0.03 * offPiste;
         out.grip = 0.25 * icePerk * carveMult;
-        out.maxLatEdgeAccel = 14.0 * out.grip;
-        out.carveEfficiency = clamp(0.25 * out.grip, 0, 0.4);
+        out.maxLatEdgeAccel = 21.0 * out.grip;
+        out.carveEfficiency = clamp(0.28 * out.grip, 0, 0.42);
         break;
       }
       case 'rock':
@@ -1370,16 +1391,13 @@ export class SkiPhysics {
 
     const rawBoostDeg = ramps.lipPitchBoostDeg[rampIdx]!;
     const speed3d = Math.hypot(skier.velX, skier.velY, skier.velZ);
-
-    // Smoothly saturate ramp-lip boost proportionally above 24 m/s while staying above each
-    // ramp's own geometric wedge slope so gentle/standard/steep kickers preserve distinct airtime.
-    const geometricDeckDeg =
-      (Math.atan2(Math.max(0, rampHeight), Math.max(1e-4, ramps.length[rampIdx]!)) * 180) /
-      Math.PI;
-    const highSpeedFloorDeg = Math.min(rawBoostDeg, geometricDeckDeg + 0.75);
-    const highSpeedBoostDeg = clamp(rawBoostDeg * (2 / 3), highSpeedFloorDeg, rawBoostDeg);
-    const satBoostDeg = lerp(rawBoostDeg, highSpeedBoostDeg, smoothstep(24, 34, speed3d));
-    const launchPitch = clamp(rampPitch + degToRad(satBoostDeg), -0.45, 0.55);
+    const launchPitch = computeRampLaunchPitchRad(
+      speed3d,
+      rampPitch,
+      rampHeight,
+      ramps.length[rampIdx]!,
+      rawBoostDeg,
+    );
 
     const launchSpeed = Math.max(14, speed3d);
     const desiredVelY = launchSpeed * Math.sin(launchPitch);

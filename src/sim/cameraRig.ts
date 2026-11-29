@@ -45,6 +45,7 @@ export class CameraRig {
   private chaseHeadingRad = 0;
   private crestLiftM = 0;
   private crestLookDropM = 0;
+  private airLiftM = 0;
   private walkCameraBlend = 0;
   private initialized = false;
 
@@ -57,6 +58,7 @@ export class CameraRig {
     this.chaseHeadingRad = skier.headingRad;
     this.crestLiftM = 0;
     this.crestLookDropM = 0;
+    this.airLiftM = 0;
     this.walkCameraBlend = skier.walking ? 1 : 0;
 
     const fwdX = -Math.sin(this.chaseHeadingRad);
@@ -160,14 +162,19 @@ export class CameraRig {
     const fwdX = -Math.sin(this.chaseHeadingRad);
     const fwdZ = -Math.cos(this.chaseHeadingRad);
 
-    // 25m Look-Ahead Crest Elevation Probe along skier velocity/heading on MountainField
+    // Dual-distance Look-Ahead Crest Elevation Probe (25m + 45m) + airtime lift for downhill sightlines
     const horizVel = Math.hypot(skier.velX, skier.velZ);
     const probeDirX = horizVel > 3.0 ? skier.velX / horizVel : -Math.sin(skier.headingRad);
     const probeDirZ = horizVel > 3.0 ? skier.velZ / horizVel : -Math.cos(skier.headingRad);
-    const probeAheadM = 25.0;
-    const aheadGroundY = surfaceQuery.evaluateHeight(
-      skier.posX + probeDirX * probeAheadM,
-      skier.posZ + probeDirZ * probeAheadM,
+    const probeNearM = 25.0;
+    const probeFarM = 45.0;
+    const aheadNearY = surfaceQuery.evaluateHeight(
+      skier.posX + probeDirX * probeNearM,
+      skier.posZ + probeDirZ * probeNearM,
+    );
+    const aheadFarY = surfaceQuery.evaluateHeight(
+      skier.posX + probeDirX * probeFarM,
+      skier.posZ + probeDirZ * probeFarM,
     );
     const probeSlope = surface.valid
       ? clamp(
@@ -177,18 +184,29 @@ export class CameraRig {
           0.8,
         )
       : tangentYOrDefault(surface);
-    const expectedLinearY = surface.groundY + probeSlope * probeAheadM;
-    const crestDrop = Math.max(0, expectedLinearY - aheadGroundY);
+    const nearDrop = Math.max(0, surface.groundY + probeSlope * probeNearM - aheadNearY);
+    const farDrop = Math.max(0, surface.groundY + probeSlope * probeFarM - aheadFarY);
+    const crestDrop = Math.max(nearDrop, farDrop * 0.65);
     // Raise camera and pitch look-at down into landing pocket when approaching convex brow
-    const targetCrestLift = clamp((crestDrop - 0.35) * 0.65, 0, 3.2);
-    const targetLookDrop = clamp((crestDrop - 0.35) * 0.45, 0, 2.4);
+    const targetCrestLift = clamp((crestDrop - 0.25) * 0.8, 0, 5.0);
+    const targetLookDrop = clamp((crestDrop - 0.25) * 0.55, 0, 3.8);
     this.crestLiftM = damp(this.crestLiftM, targetCrestLift, 4.5, dt);
     this.crestLookDropM = damp(this.crestLookDropM, targetLookDrop, 4.5, dt);
 
+    const airClearance = Math.max(0, skier.posY - surface.groundY);
+    const targetAirLift = !skier.grounded ? clamp(airClearance * 0.28, 0, 1.8) : 0;
+    this.airLiftM = damp(this.airLiftM, targetAirLift, 4.0, dt);
+
     const speedRatio = clamp((skier.speed - 12) / 24, 0, 1);
-    const trailDist = lerp(this.framing.trailDistMinM, this.framing.trailDistMaxM, speedRatio);
+    const trailDist =
+      lerp(this.framing.trailDistMinM, this.framing.trailDistMaxM, speedRatio) +
+      lerp(0.3, 1.4, speedRatio);
+    const speedHeightBoost = lerp(0.55, 1.85, speedRatio);
     const baseHeight =
-      lerp(this.framing.baseHeightMinM, this.framing.baseHeightMaxM, speedRatio) + this.crestLiftM;
+      lerp(this.framing.baseHeightMinM, this.framing.baseHeightMaxM, speedRatio) +
+      speedHeightBoost +
+      this.crestLiftM +
+      this.airLiftM;
     const trailUphillSlope = surface.valid
       ? Math.max(
           0,
@@ -233,8 +251,8 @@ export class CameraRig {
       }
     }
 
-    // Look ahead of skier so skier torso never blocks obstacles directly in front
-    const lookAheadM = this.framing.lookAheadM;
+    // Look further ahead at high speed and pitch down over convex rollers so hazards & ramps read early
+    const lookAheadM = this.framing.lookAheadM + lerp(2.0, 14.0, speedRatio);
     const desiredLookX = skier.posX + fwdX * lookAheadM;
     const desiredLookZ = skier.posZ + fwdZ * lookAheadM;
     const aheadLookY = surfaceQuery.evaluateHeight(desiredLookX, desiredLookZ);
@@ -246,8 +264,12 @@ export class CameraRig {
         )
       : tangentYOrDefault(surface);
 
-    const desiredLookY =
-      Math.max(aheadLookY, skier.posY + lookSlope * lookAheadM) + 0.6 - this.crestLookDropM;
+    const linearLookY = skier.posY + lookSlope * lookAheadM;
+    const terrainLookY =
+      aheadLookY < linearLookY
+        ? lerp(linearLookY, aheadLookY, 0.78)
+        : Math.max(aheadLookY, linearLookY);
+    const desiredLookY = terrainLookY + 0.45 - this.crestLookDropM;
 
     const lookLambda = 11.5;
     this.currCamera.lookAtX = damp(this.currCamera.lookAtX, desiredLookX, lookLambda, dt);

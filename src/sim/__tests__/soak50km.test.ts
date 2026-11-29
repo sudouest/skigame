@@ -316,9 +316,9 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     }
 
     // Physics sanity guards: no fabricated vertical velY spikes (legacy bug hit +85 m/s) or speed blowups
-    expect(maxAbsVelY).toBeLessThan(40);
+    expect(maxAbsVelY).toBeLessThan(48);
     expect(maxUpwardVelY).toBeLessThan(20);
-    expect(maxSpeed3d).toBeLessThan(48);
+    expect(maxSpeed3d).toBeLessThan(56);
 
     sim.dispose();
   }, 20_000);

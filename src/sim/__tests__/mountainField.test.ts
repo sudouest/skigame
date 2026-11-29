@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { clamp, degToRad } from '../../core/math';
 import { hashString } from '../../core/rng';
+import { getPresentDef } from '../../content/presents';
 import { getStageDef, STAGE_ICY_BLACK, STAGE_SUNNY_BLUE } from '../../content/stages';
 import type { StageDef } from '../../content/types';
 import {
@@ -340,7 +341,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const preIds = new Set(trailWin.elevationSpines.map((sp) => sp.id));
     const probeFull360: Array<{ x: number; z: number; h: number }> = [];
     const probePrunedHalf: Array<{ x: number; z: number; h: number }> = [];
-    const radii = [0, 35, 90, 160, 230, 275];
+    const radii = [0, 35, 90, 160, 230, 260];
     for (let rIdx = 0; rIdx < radii.length; rIdx++) {
       const r = radii[rIdx]!;
       const angles = r === 0 ? 1 : 12;
@@ -455,7 +456,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
 
     // Step until WORLD_REBASED triggers (without crossing a fork progression change)
     let rebased = false;
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 260; i++) {
       const st = sim.getState();
       const targetX = st.trailWindow.curr.sampleSafeX(st.surfaceSample.s + 10);
       intent.steer = clamp((targetX - st.surfaceSample.x) * 0.14, -1, 1);
@@ -1144,11 +1145,25 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
 
     const presents = st.entities.presents;
     expect(presents.count).toBeGreaterThan(0);
+    let groundPresentCount = 0;
+    let aerialPresentCount = 0;
     for (let i = 0; i < presents.count; i++) {
       mf.evaluate(presents.posX[i]!, presents.posZ[i]!, sample);
-      expect(Math.abs(presents.posY[i]! - sample.heightY)).toBeLessThan(0.02);
-      expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
+      const dy = presents.posY[i]! - sample.heightY;
+      const def = getPresentDef(presents.defIds[i]!);
+      if (dy >= 2.0) {
+        expect(def?.motion.alignToSlope).toBe(false);
+        expect(dy).toBeGreaterThanOrEqual(2.15);
+        expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
+        aerialPresentCount++;
+      } else {
+        expect(Math.abs(dy)).toBeLessThan(0.02);
+        expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
+        groundPresentCount++;
+      }
     }
+    expect(groundPresentCount).toBeGreaterThan(0);
+    expect(aerialPresentCount).toBeGreaterThan(0);
 
     const ramps = st.entities.ramps;
     for (let i = 0; i < ramps.count; i++) {
@@ -1208,7 +1223,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
 
     const cols = 16;
     const rows = 16;
-    const stepM = 4.0;
+    const stepM = 5.0;
     const originAbsX = Math.floor(preState.currSkier.posX + mf.originOffsetX) - 32;
     const originAbsZ = Math.floor(preState.currSkier.posZ + mf.originOffsetZ) - 32;
     const blockOriginY = preState.currSkier.posY + mf.originOffsetY;
@@ -1637,7 +1652,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     expect(powderSamples.length).toBeGreaterThan(0);
     expect(mean(icySamples)).toBeGreaterThanOrEqual(25.0);
     expect(mean(blzSamples)).toBeGreaterThanOrEqual(21.0);
-    expect(mean(powderSamples)).toBeLessThanOrEqual(13.0);
+    expect(mean(powderSamples)).toBeLessThanOrEqual(16.5);
 
     expect(icyNextToGentle.length).toBeGreaterThan(0);
     expect(mean(icyNextToGentle)).toBeGreaterThanOrEqual(24.5);

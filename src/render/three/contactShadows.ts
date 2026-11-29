@@ -346,6 +346,23 @@ diffuseColor.a *= vShadowAlpha;`,
       let nx = presents.normalX[i] ?? 0;
       let ny = presents.normalY[i] ?? 0;
       let nz = presents.normalZ[i] ?? 0;
+      let shadowY = py;
+      let airClearance = 0;
+
+      if (mountainField) {
+        mountainField.evaluate(px, pz, _mountainScratch);
+        if (Number.isFinite(_mountainScratch.heightY)) {
+          const drop = py - _mountainScratch.heightY;
+          if (drop > 0.2 && drop < 25) {
+            shadowY = _mountainScratch.heightY;
+            airClearance = drop;
+            nx = _mountainScratch.normalX;
+            ny = _mountainScratch.normalY;
+            nz = _mountainScratch.normalZ;
+          }
+        }
+      }
+
       const normalValid =
         Number.isFinite(nx) &&
         Number.isFinite(ny) &&
@@ -367,18 +384,19 @@ diffuseColor.a *= vShadowAlpha;`,
 
       const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
       const metrics = PRESENT_VISUAL_METRICS[def.tier];
-      const clearance = evaluatePresentBobY(def, presents.bobPhase[i]!, simState.elapsedSec);
+      const bobClearance = evaluatePresentBobY(def, presents.bobPhase[i]!, simState.elapsedSec);
+      const totalClearance = airClearance + bobClearance;
 
       this.pushShadow(
         px,
-        py,
+        shadowY,
         pz,
         nx,
         ny,
         nz,
         metrics.shadowRadiusM,
-        clearance,
-        clearance === 0 ? 0.48 : 0.44,
+        totalClearance,
+        totalClearance <= 0.05 ? 0.48 : 0.44,
       );
     }
 

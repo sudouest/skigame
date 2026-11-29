@@ -318,7 +318,9 @@ export class SkiSimulation {
       this.skierDef.perk?.type === 'pickupMagnet' ? this.skierDef.perk.value : 1.0;
     const r = def.pickupRadius * magnet;
 
-    if (dx * dx + dz * dz <= r * r && Math.abs(this.state.currSkier.posY - py) <= 3.0) {
+    const skierCenterY = this.state.currSkier.posY + 0.85;
+    const presentCenterY = py + 0.35;
+    if (dx * dx + dz * dz <= r * r && Math.abs(skierCenterY - presentCenterY) <= 1.45) {
       this.pools.presents.collected[idx] = 1;
       this.state.score += def.pickupPoints;
       if (this.state.carriedCount < this.state.maxCarryCapacity) {

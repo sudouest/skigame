@@ -18,6 +18,7 @@ import {
 } from '../../../sim';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import { createBillboardQuadGeometry } from '../billboardMaterial';
+import { ContactShadows } from '../contactShadows';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { InstancePools } from '../instancePools';
@@ -900,5 +901,61 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
     expect(distFromHazard).toBeLessThan(8.0);
 
     sim.dispose();
+  });
+
+  it('projects floating aerial present contact shadows onto snow groundY rather than mid-air', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const shadows = new ContactShadows(gfx);
+    const scene = new THREE.Scene();
+    scene.add(shadows.instancedMesh);
+
+    const groundY = -12.4;
+    const terrain = createContinuousTerrainField(() => groundY);
+    const presentElevation = groundY + 4.2;
+
+    const baseState = createSimStateForRig(terrain, { posX: 0, posZ: 0 });
+    const simState: ReadonlySimState = {
+      ...baseState,
+      entities: {
+        ...baseState.entities,
+        presents: {
+          count: 1,
+          capacity: 4,
+          segmentIds: new Int32Array([1]),
+          defIds: ['gift_deluxe'],
+          posX: new Float32Array([2]),
+          posY: new Float32Array([presentElevation]),
+          posZ: new Float32Array([-18]),
+          normalX: new Float32Array([0]),
+          normalY: new Float32Array([1]),
+          normalZ: new Float32Array([0]),
+          bobPhase: new Float32Array([0]),
+          collected: new Uint8Array([0]),
+        },
+      },
+    };
+
+    shadows.sync(simState, 1.0);
+    expect(shadows.instancedMesh.count).toBe(2); // skier shadow + aerial present shadow
+
+    const m = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    shadows.instancedMesh.getMatrixAt(1, m);
+    m.decompose(pos, quat, scl);
+
+    expect(pos.x).toBeCloseTo(2, 4);
+    expect(pos.z).toBeCloseTo(-18, 4);
+    expect(Math.abs(pos.y - groundY)).toBeLessThan(0.15);
+    expect(pos.y).toBeLessThan(presentElevation - 3.0);
+
+    expect(tracker.checkLeaks(0, true, scene).totalLeaks).toBe(0);
+    gfx.disposeObject(shadows.instancedMesh);
+    tracker.disposeAll();
+    const stats = tracker.getStats();
+    expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
+    expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
   });
 });

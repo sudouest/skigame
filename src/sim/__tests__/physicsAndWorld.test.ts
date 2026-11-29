@@ -716,7 +716,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
         const sample = sim.sampleSurface(cx, cz, curr.id, s);
         if (
           sample.inChasmZone &&
-          sample.nearestSpineY - sample.groundY >= sample.chasmWipeoutDepth + 3.0
+          sample.macroY - sample.groundY >= sample.chasmWipeoutDepth + 3.0
         ) {
           chasmX = cx;
           chasmZ = cz;
@@ -754,7 +754,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     internal.invulnerableTimerSec = 2.0;
     internal.currSkier.posX = chasmX;
     internal.currSkier.posZ = chasmZ;
-    internal.currSkier.posY = chasmSample.nearestSpineY - (chasmSample.chasmWipeoutDepth + 0.5);
+    internal.currSkier.posY =
+      Math.min(chasmSample.macroY, chasmSample.nearestSpineY) - (chasmSample.chasmWipeoutDepth + 0.5);
     expect(internal.currSkier.posY - chasmSample.groundY).toBeGreaterThan(2.0);
     internal.currSkier.velX = 0;
     internal.currSkier.velY = -4;
@@ -1054,6 +1055,39 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       LEGACY_CAMERA_FRAMING_TUNING.maxSpeedFovBoostDeg,
       1,
     );
+
+    // 1b-ext. High-speed sightline extends downhill lookAhead > 28m, raises vantage, and tracks convex drops
+    const slowRig = new CameraRig(CAMERA_FRAMING_TUNING);
+    slowRig.reset(zeroSkier, surface, surfaceQuery);
+    for (let i = 0; i < 120; i++) {
+      slowRig.capturePrevious();
+      slowRig.update(FIXED_DT, zeroSkier, surface, surfaceQuery);
+    }
+    const slowLookDist = Math.hypot(
+      slowRig.currCamera.lookAtX - zeroSkier.posX,
+      slowRig.currCamera.lookAtZ - zeroSkier.posZ,
+    );
+    const fastLookDist = Math.hypot(
+      tightRig.currCamera.lookAtX - fastSkier.posX,
+      tightRig.currCamera.lookAtZ - fastSkier.posZ,
+    );
+    expect(fastLookDist).toBeGreaterThan(28);
+    expect(fastLookDist).toBeGreaterThan(slowLookDist + 8);
+    expect(tightRig.currCamera.posY).toBeGreaterThan(slowRig.currCamera.posY + 1.5);
+
+    const dropRig = new CameraRig(CAMERA_FRAMING_TUNING);
+    const dropQuery = {
+      ...surfaceQuery,
+      evaluateHeight: (wx: number, wz: number) =>
+        wz < -10 ? surface.groundY + (wz + 10) * 0.75 : surfaceQuery.evaluateHeight(wx, wz),
+    };
+    dropRig.reset(fastSkier, surface, dropQuery);
+    for (let i = 0; i < 90; i++) {
+      dropRig.capturePrevious();
+      dropRig.update(FIXED_DT, fastSkier, surface, dropQuery);
+    }
+    expect(dropRig.currCamera.posY).toBeGreaterThan(tightRig.currCamera.posY + 1.0);
+    expect(dropRig.currCamera.lookAtY).toBeLessThan(tightRig.currCamera.lookAtY - 2.0);
 
     // 1c. SkiSimulationOptions.cameraFraming forwards DI framing cleanly
     const legacySim = new SkiSimulation({
@@ -1446,5 +1480,105 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(fallbackCounts.ski_ramp_standard!).toBeGreaterThan(0);
     expect(fallbackCounts.ski_ramp_gentle!).toBe(0);
     expect(fallbackCounts.ski_ramp_steep!).toBe(0);
+  });
+
+  it('spawns floating aerial presents on ramp arcs that cannot be collected from the ground but are collected mid-air', () => {
+    let sim: SkiSimulation | null = null;
+    let rIdx = -1;
+    for (let seed = 100; seed <= 300; seed++) {
+      const candidate = new SkiSimulation({ seed, startStageId: 'icy-black', skierId: 'skier_alpine' });
+      const cst = candidate.getState();
+      const currId = cst.trailWindow.curr.id;
+      for (let r = 0; r < cst.entities.ramps.count; r++) {
+        if (cst.entities.ramps.segmentIds[r] === currId) {
+          sim = candidate;
+          rIdx = r;
+          break;
+        }
+      }
+      if (sim) break;
+      candidate.dispose();
+    }
+    expect(sim).not.toBeNull();
+    expect(rIdx).toBeGreaterThanOrEqual(0);
+    const s = sim!;
+    const st = s.getState();
+    const mf = st.mountainField;
+    const ramps = st.entities.ramps;
+    const presents = st.entities.presents;
+
+    const rx = ramps.posX[rIdx]!;
+    const rz = ramps.posZ[rIdx]!;
+    const ryaw = ramps.yawRad[rIdx]!;
+    const rpitch = ramps.pitchRad[rIdx]!;
+    const segId = ramps.segmentIds[rIdx]!;
+
+    // Locate aerial presents floating cleanly downhill of the selected ramp
+    const fwdX = -Math.sin(ryaw);
+    const fwdZ = -Math.cos(ryaw);
+    const aerialIndices: number[] = [];
+    for (let i = 0; i < presents.count; i++) {
+      if (presents.segmentIds[i] !== segId) continue;
+      const gy = mf.evaluateHeight(presents.posX[i]!, presents.posZ[i]!);
+      const along = (presents.posX[i]! - rx) * fwdX + (presents.posZ[i]! - rz) * fwdZ;
+      if (presents.posY[i]! - gy >= 2.2 && along > 3 && along < 68) {
+        aerialIndices.push(i);
+      }
+    }
+    expect(aerialIndices.length).toBeGreaterThan(0);
+
+    // 1. Passing directly underneath on the ground must NOT collect the floating gift
+    const p0 = aerialIndices[0]!;
+    const px = presents.posX[p0]!;
+    const pz = presents.posZ[p0]!;
+    const groundUnderY = mf.evaluateHeight(px, pz);
+    const internal = st as unknown as {
+      currSkier: {
+        posX: number;
+        posY: number;
+        posZ: number;
+        velX: number;
+        velY: number;
+        velZ: number;
+        headingRad: number;
+        grounded: boolean;
+      };
+    };
+    internal.currSkier.posX = px;
+    internal.currSkier.posY = groundUnderY;
+    internal.currSkier.posZ = pz;
+    internal.currSkier.velX = fwdX * 12;
+    internal.currSkier.velY = 0;
+    internal.currSkier.velZ = fwdZ * 12;
+    internal.currSkier.headingRad = ryaw;
+    internal.currSkier.grounded = true;
+    const intent = createMutablePlayerIntent();
+    s.savePreviousPoses();
+    s.step(FIXED_DT, intent);
+    expect(presents.collected[p0]).toBe(0);
+
+    // 2. Re-read ramp position in case step 1 triggered WORLD_REBASED, then launch off the ramp!
+    const rx2 = ramps.posX[rIdx]!;
+    const rz2 = ramps.posZ[rIdx]!;
+    const entryX = rx2 - fwdX * 8;
+    const entryZ = rz2 - fwdZ * 8;
+    const entryY = mf.evaluateHeight(entryX, entryZ);
+    const launchSpd = 34;
+    internal.currSkier.posX = entryX;
+    internal.currSkier.posY = entryY;
+    internal.currSkier.posZ = entryZ;
+    internal.currSkier.headingRad = ryaw;
+    internal.currSkier.velX = fwdX * launchSpd * Math.cos(rpitch);
+    internal.currSkier.velY = launchSpd * Math.sin(rpitch);
+    internal.currSkier.velZ = fwdZ * launchSpd * Math.cos(rpitch);
+    internal.currSkier.grounded = true;
+
+    for (let t = 0; t < 180; t++) {
+      s.savePreviousPoses();
+      s.step(FIXED_DT, intent);
+      if (aerialIndices.some((idx) => presents.collected[idx] === 1)) break;
+    }
+    expect(aerialIndices.some((idx) => presents.collected[idx] === 1)).toBe(true);
+    s.dispose();
   });
 });

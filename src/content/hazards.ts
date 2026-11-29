@@ -88,8 +88,8 @@ export const RAMP_GENTLE: RampDef = {
   width: 4.4,
   length: 6.8,
   height: 0.95,
-  lipPitchBoostDeg: 12,
-  landingClearanceM: 24,
+  lipPitchBoostDeg: 16,
+  landingClearanceM: 28,
 };
 
 export const DEFAULT_RAMP: RampDef = {
@@ -106,8 +106,8 @@ export const DEFAULT_RAMP: RampDef = {
   width: 4.2,
   length: 6.5,
   height: 1.35,
-  lipPitchBoostDeg: 18,
-  landingClearanceM: 28,
+  lipPitchBoostDeg: 22,
+  landingClearanceM: 38,
 };
 
 export const RAMP_STANDARD: RampDef = DEFAULT_RAMP;
@@ -126,8 +126,8 @@ export const RAMP_STEEP: RampDef = {
   width: 4.0,
   length: 6.0,
   height: 2.25,
-  lipPitchBoostDeg: 25,
-  landingClearanceM: 48,
+  lipPitchBoostDeg: 30,
+  landingClearanceM: 58,
 };
 
 export const HAZARDS: Readonly<Record<string, HazardDef>> = {

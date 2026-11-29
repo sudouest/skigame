@@ -12,9 +12,9 @@ export const SKIER_ALPINE: SkierDef = {
     outline: true,
   },
   stats: {
-    maxSpeed: 34,
+    maxSpeed: 39,
     carveGrip: 1.0,
-    jumpImpulse: 8.6,
+    jumpImpulse: 9.2,
     presentCapacity: 12,
     wipeoutRecoverySec: 1.2,
     invulnerableSec: 1.5,
@@ -39,9 +39,9 @@ export const SKIER_CARVER: SkierDef = {
     outline: true,
   },
   stats: {
-    maxSpeed: 36,
+    maxSpeed: 42,
     carveGrip: 1.15,
-    jumpImpulse: 8.4,
+    jumpImpulse: 9.0,
     presentCapacity: 10,
     wipeoutRecoverySec: 1.1,
     invulnerableSec: 1.5,

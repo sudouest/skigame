@@ -193,6 +193,9 @@ export class TrailSpine implements SpineView {
   private readonly mogulPhaseA: number;
   private readonly mogulPhaseB: number;
   private readonly mogulAmplitude: number;
+  private readonly pisteWavePhaseA: number;
+  private readonly pisteWavePhaseB: number;
+  private readonly pisteWaveAmplitude: number;
   private readonly endYawRad: number;
   private readonly endPitchRad: number;
   private readonly endHalfWidthValue: number;
@@ -238,9 +241,13 @@ export class TrailSpine implements SpineView {
 
     // Derive spine RNG strictly from '.fork("spine")' so gameplay promotion RNG is independent
     const rng = new SeededRng(config.seed).fork('spine');
+    const waveRng = rng.fork('slope_waves');
     this.mogulPhaseA = rng.nextRange(0, Math.PI * 2);
     this.mogulPhaseB = rng.nextRange(0, Math.PI * 2);
     this.mogulAmplitude = config.stage.terrain.mogulDensity * 0.52;
+    this.pisteWavePhaseA = waveRng.nextRange(0, Math.PI * 2);
+    this.pisteWavePhaseB = waveRng.nextRange(0, Math.PI * 2);
+    this.pisteWaveAmplitude = clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
 
     const baseHalfWidth = rng.nextRange(
       config.stage.terrain.halfWidth[0],
@@ -290,15 +297,17 @@ export class TrailSpine implements SpineView {
       lobes.push({ centerS, sigma, amplitude: amp });
     }
 
-    // Generate pitch roller/crest harmonics
+    // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude for sculpted vertical variance)
     const [pitchMinDeg, pitchMaxDeg] = config.stage.terrain.pitchDeg;
     const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);
-    const pitchSwingDeg = Math.max(1.5, (pitchMaxDeg - pitchMinDeg) * 0.45);
+    const rollerBoostDeg = clamp(config.stage.terrain.rollerAmplitude * 1.15, 1.2, 4.2);
+    const pitchSwingDeg = Math.max(2.5, (pitchMaxDeg - pitchMinDeg) * 0.5 + rollerBoostDeg);
     const endPitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.45);
     const endPitchTargetRad = -degToRad(endPitchDeg);
     const rollerFreq = config.stage.terrain.rollerFrequency;
     const pitchPhaseA = rng.nextRange(0, Math.PI * 2);
     const pitchPhaseB = rng.nextRange(0, Math.PI * 2);
+    const pitchPhaseC = waveRng.nextRange(0, Math.PI * 2);
 
     // Pre-integrate spine LUT
     this.lutStep = SPINE_LUT_STEP_M;
@@ -850,9 +859,10 @@ export class TrailSpine implements SpineView {
     let smoothPitchBiasRad = 0;
     const evalPitch = (s: number, pitchBiasRad: number): number => {
       const wave =
-        Math.sin(s * rollerFreq * Math.PI * 2 + pitchPhaseA) * 0.65 +
-        Math.sin(s * rollerFreq * 1.85 * Math.PI * 2 + pitchPhaseB) * 0.35;
-      const rawPitchRad = -degToRad(clamp(basePitchDeg + pitchSwingDeg * wave, 6, 38));
+        Math.sin(s * rollerFreq * Math.PI * 2 + pitchPhaseA) * 0.5 +
+        Math.sin(s * rollerFreq * 1.9 * Math.PI * 2 + pitchPhaseB) * 0.32 +
+        Math.sin(s * rollerFreq * 2.9 * Math.PI * 2 + pitchPhaseC) * 0.18;
+      const rawPitchRad = -degToRad(clamp(basePitchDeg + pitchSwingDeg * wave, 4, 41));
       // G1: Delayed fork pitch divergence over smootherstep(18, 56, s) for smooth V-wedge slope
       const startBlend = config.isForkChild ? smootherstep(18, 56, s) : smoothstep(0, 22, s);
       const endBlend = smoothstep(this.length - 26, this.length - 2, s);
@@ -860,7 +870,7 @@ export class TrailSpine implements SpineView {
       p = lerp(p, endPitchTargetRad, endBlend);
       // Apply smooth mountain-coherent neighbor elevation bias strictly after G1 lock (s > 18m)
       p += pitchBiasRad * startBlend;
-      return clamp(p, -degToRad(36), -degToRad(7));
+      return clamp(p, -degToRad(40), -degToRad(4.5));
     };
 
     let curX = config.startPosX;
@@ -909,7 +919,7 @@ export class TrailSpine implements SpineView {
         avoidRepelScratch.twinUrgent,
       );
       const pitch = evalPitch(s, smoothPitchBiasRad);
-      const targetBank = clamp(config.stage.terrain.bankingFactor * k * 18.0, -0.28, 0.28);
+      const targetBank = clamp(config.stage.terrain.bankingFactor * k * 20.0, -0.34, 0.34);
       smoothBank = i === 0 ? targetBank : smoothBank + (targetBank - smoothBank) * 0.12;
       const bankSeamEnv =
         smoothstep(0, 10, s) * (1 - smoothstep(this.length - 18, this.length - 2, s));
@@ -1421,7 +1431,7 @@ export class TrailSpine implements SpineView {
       const pBefore = this.lutPitch[i - 6]!;
       const pAfter = this.lutPitch[i + 6]!;
       const dropSlope = (pAfter - pBefore) / (12 * this.lutStep);
-      if (dropSlope < -0.0045) {
+      if (dropSlope < -0.0075) {
         const browS = i * this.lutStep;
         if (outBrows.length === 0 || browS - outBrows[outBrows.length - 1]! > 22) {
           outBrows.push(browS);
@@ -1821,12 +1831,6 @@ export class TrailSpine implements SpineView {
     const corridorFade = 1 - smoothstep(hw * 0.72, hw, absX);
 
     let h = 0;
-    if (this.mogulAmplitude > 0.001 && corridorFade > 0) {
-      const m =
-        Math.sin(s * 0.31 + this.mogulPhaseA) * Math.cos(x * 0.42 + this.mogulPhaseB);
-      h += this.mogulAmplitude * m * corridorFade * seamEnv;
-    }
-
     let inDivider = false;
     let dividerMask = 0;
     if (divHw > 0.001 && absX < divHw && this.divider) {
@@ -1836,6 +1840,18 @@ export class TrailSpine implements SpineView {
       const hermite = tDiv * tDiv * (3 - 2 * tDiv);
       dividerMask = clamp(heightScale * hermite, 0, 1);
       h += this.divider.maxHeight * dividerMask;
+    }
+
+    if (this.mogulAmplitude > 0.001 && corridorFade > 0) {
+      const m =
+        Math.sin(s * 0.31 + this.mogulPhaseA) * Math.cos(x * 0.42 + this.mogulPhaseB);
+      h += this.mogulAmplitude * m * corridorFade * seamEnv;
+    }
+    if (this.pisteWaveAmplitude > 0.001 && corridorFade > 0 && seamEnv > 0) {
+      const rollWave =
+        Math.sin(s * 0.11 + this.pisteWavePhaseA + x * 0.07) * 0.55 +
+        Math.cos(s * 0.075 + this.pisteWavePhaseB) * Math.sin(x * 0.095 + this.pisteWavePhaseA) * 0.45;
+      h += this.pisteWaveAmplitude * rollWave * corridorFade * seamEnv * (1 - dividerMask);
     }
 
     this.localHeightScratch.h = h;
