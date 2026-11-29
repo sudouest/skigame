@@ -6,7 +6,7 @@ export const HAZARD_BOULDER_SMALL: HazardDef = {
   visual: {
     kind: 'procedural',
     preset: 'boulder',
-    palette: ['#64748b', '#94a3b8', '#e2e8f0'],
+    palette: ['#4b5059', '#747b87', '#f4f8ff'],
     scale: 0.85,
     variant: 'small',
     outline: true,
@@ -30,7 +30,7 @@ export const HAZARD_BOULDER_LARGE: HazardDef = {
   visual: {
     kind: 'procedural',
     preset: 'boulder',
-    palette: ['#475569', '#64748b', '#cbd5e1'],
+    palette: ['#4b5059', '#747b87', '#f4f8ff'],
     scale: 1.85,
     variant: 'large',
     outline: true,

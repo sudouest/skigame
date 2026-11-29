@@ -23,6 +23,15 @@ import {
 import type { GraphicsUtils } from './graphicsUtils';
 import type { ProceduralMeshAssets } from './meshFactory';
 import {
+  computeHazardRockScale,
+  computeOffPisteRockScale,
+  computeOnPisteRockSnowChance,
+  pickHazardRockArchetype,
+  ROCK_ARCHETYPE_METRICS,
+  ROCK_ARCHETYPES,
+  type RockArchetype,
+} from './models/rockModels';
+import {
   createSkiRampAssets,
   resolveSkiRampVariant,
   SKI_RAMP_VARIANT_DIMS,
@@ -48,11 +57,11 @@ import {
   type AtlasFrameRect,
   type BillboardFrameName,
 } from './spriteAtlas';
-import type { SceneryProvider } from './sceneryCellStreamer';
+import type { SceneryProvider, TileSceneryItem } from './sceneryCellStreamer';
 import type { SharedToonMaterials } from './toonMaterials';
 
-const MAX_BOULDERS_SMALL = 128;
-const MAX_BOULDERS_LARGE = 96;
+export const MAX_ROCKS_PER_VARIANT = 384;
+export const MAX_STATIC_ROCKS_PER_VARIANT = 320;
 const MAX_PRESENTS_STD = 192;
 const MAX_PRESENTS_GOLD = 96;
 const MAX_DYNAMIC_BILLBOARDS = 256;
@@ -62,6 +71,13 @@ export const MAX_STATIC_BILLBOARDS = 4096;
 const _mat4 = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _tiltQuat = new THREE.Quaternion();
+const _yawQuat = new THREE.Quaternion();
+const _hitQuat = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
+const _xAxis = new THREE.Vector3(1, 0, 0);
+const _yAxis = new THREE.Vector3(0, 1, 0);
+const _normal = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _scale = new THREE.Vector3();
 const _childPosScratch = { x: 0, y: 0, z: 0 };
@@ -145,6 +161,60 @@ interface RampPoolTriplet {
   count: number;
 }
 
+interface RockPoolPair {
+  readonly body: THREE.InstancedMesh;
+  readonly outline: THREE.InstancedMesh;
+  readonly capacity: number;
+  readonly staticCapacity: number;
+  staticCount: number;
+  dynamicCount: number;
+}
+
+interface RockPoolVariants {
+  readonly bare: RockPoolPair;
+  readonly snowy: RockPoolPair;
+}
+
+function composeRockQuaternion(
+  nx: number,
+  ny: number,
+  nz: number,
+  slopeTiltFactor: number,
+  yawRad: number,
+  triggered: boolean,
+  outQuat: THREE.Quaternion,
+): number {
+  let unitNy = 1;
+  if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
+    _normal.set(nx, ny, nz);
+    const lenSq = _normal.lengthSq();
+    if (Number.isFinite(lenSq) && lenSq > 1e-6) {
+      _normal.multiplyScalar(1 / Math.sqrt(lenSq));
+      unitNy = _normal.y;
+    } else {
+      _normal.set(0, 1, 0);
+    }
+  } else {
+    _normal.set(0, 1, 0);
+  }
+
+  if (_normal.y < -0.999) {
+    _tiltQuat.set(1, 0, 0, 0);
+  } else {
+    _tiltQuat.setFromUnitVectors(_up, _normal);
+  }
+
+  const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
+  outQuat.identity().slerp(_tiltQuat, slopeTiltFactor);
+  _yawQuat.setFromAxisAngle(_yAxis, safeYaw);
+  outQuat.multiply(_yawQuat);
+  if (triggered) {
+    _hitQuat.setFromAxisAngle(_xAxis, 0.35);
+    outQuat.multiply(_hitQuat);
+  }
+  return unitNy;
+}
+
 /**
  * Contiguously packed GPU InstancedMesh pools (`frustumCulled = false`) for 3D props,
  * selective smooth-normal inverted-hull outlines, and 2.5D cylindrical billboards.
@@ -153,10 +223,8 @@ interface RampPoolTriplet {
 export class InstancePools {
   readonly rootGroup: THREE.Group;
 
-  private readonly boulderSmall: THREE.InstancedMesh;
-  private readonly boulderSmallOutline: THREE.InstancedMesh;
-  private readonly boulderLarge: THREE.InstancedMesh;
-  private readonly boulderLargeOutline: THREE.InstancedMesh;
+  private readonly rockPools: Readonly<Record<RockArchetype, RockPoolVariants>>;
+  private readonly rockPoolList: readonly RockPoolPair[];
   private readonly presentStd: THREE.InstancedMesh;
   private readonly presentStdOutline: THREE.InstancedMesh;
   private readonly presentGold: THREE.InstancedMesh;
@@ -170,14 +238,38 @@ export class InstancePools {
   private readonly scaleTuning: CharacterScaleTuning;
   private staticPackCount = 0;
   private lastSceneryRevision = -1;
+  private lastSceneryProvider: SceneryProvider | null = null;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
     oy: number,
     oz: number,
-    item: { localX: number; localY: number; localZ: number; width: number; height: number; frame: BillboardFrameName; flipX: boolean },
+    item: TileSceneryItem,
   ): boolean => {
-    if (this.staticPackCount >= this.staticBillboards.capacity) return false;
+    if (item.kind === 'rock') {
+      const variants = this.rockPools[item.rockArchetype];
+      const pool = item.rockSnowy ? variants.snowy : variants.bare;
+      if (pool.staticCount < pool.staticCapacity) {
+        _pos.set(ox + item.localX, oy + item.localY, oz + item.localZ);
+        composeRockQuaternion(
+          item.normalX,
+          item.normalY,
+          item.normalZ,
+          ROCK_ARCHETYPE_METRICS[item.rockArchetype].slopeTiltFactor,
+          item.yawRad,
+          false,
+          _quat,
+        );
+        computeOffPisteRockScale(item.rockArchetype, item.width, item.height, _scale);
+        _mat4.compose(_pos, _quat, _scale);
+        pool.body.setMatrixAt(pool.staticCount, _mat4);
+        pool.outline.setMatrixAt(pool.staticCount, _mat4);
+        pool.staticCount++;
+      }
+      return true;
+    }
+
+    if (this.staticPackCount >= this.staticBillboards.capacity) return true;
     _pos.set(ox + item.localX, oy + item.localY, oz + item.localZ);
     _quat.identity();
     _scale.set(item.width, item.height, 1);
@@ -218,25 +310,49 @@ export class InstancePools {
       const main = gfx.createInstancedMesh(geo, materials.propToonMaterial, cap, name);
       main.frustumCulled = false;
       main.castShadow = true;
+      main.receiveShadow = false;
       main.count = 0;
       const outline = gfx.createInstancedMesh(geo, outlineMat, cap, `${name}_Outline`);
       outline.frustumCulled = false;
       outline.castShadow = false;
+      outline.receiveShadow = false;
       outline.count = 0;
       this.rootGroup.add(main, outline);
       return [main, outline];
     };
 
-    [this.boulderSmall, this.boulderSmallOutline] = makeOutlinedPair(
-      assets.boulderSmallGeo,
-      MAX_BOULDERS_SMALL,
-      'BoulderSmallPool',
-    );
-    [this.boulderLarge, this.boulderLargeOutline] = makeOutlinedPair(
-      assets.boulderLargeGeo,
-      MAX_BOULDERS_LARGE,
-      'BoulderLargePool',
-    );
+    const rockPoolsMap = {} as Record<RockArchetype, RockPoolVariants>;
+    const rockList: RockPoolPair[] = [];
+    for (let i = 0; i < ROCK_ARCHETYPES.length; i++) {
+      const archetype = ROCK_ARCHETYPES[i]!;
+      const geos = assets.rockModels.variants[archetype];
+      const makeRockPool = (snowy: boolean): RockPoolPair => {
+        const snowState = snowy ? 'snowy' : 'bare';
+        const geo = snowy ? geos.snowy : geos.bare;
+        const [body, outline] = makeOutlinedPair(
+          geo,
+          MAX_ROCKS_PER_VARIANT,
+          `RockPool_${archetype}_${snowState}`,
+        );
+        const pair: RockPoolPair = {
+          body,
+          outline,
+          capacity: MAX_ROCKS_PER_VARIANT,
+          staticCapacity: MAX_STATIC_ROCKS_PER_VARIANT,
+          staticCount: 0,
+          dynamicCount: 0,
+        };
+        rockList.push(pair);
+        return pair;
+      };
+      rockPoolsMap[archetype] = {
+        bare: makeRockPool(false),
+        snowy: makeRockPool(true),
+      };
+    }
+    this.rockPools = rockPoolsMap;
+    this.rockPoolList = rockList;
+
     [this.presentStd, this.presentStdOutline] = makeOutlinedPair(
       assets.presentStdGeo,
       MAX_PRESENTS_STD,
@@ -341,11 +457,33 @@ export class InstancePools {
     const frostedChance =
       getStageDef(simState.activeStageId)?.layout.scenery.frostedPineChance ?? 0.2;
 
-    let bSmallCount = 0;
-    let bLargeCount = 0;
+    // 1. Static Off-Trail Scenery FIRST so static 3D rocks occupy [0..staticCount) cleanly
+    const sceneryDirty =
+      sceneryProvider !== this.lastSceneryProvider ||
+      sceneryProvider.sceneryRevision !== this.lastSceneryRevision;
+    if (sceneryDirty) {
+      this.lastSceneryProvider = sceneryProvider;
+      this.lastSceneryRevision = sceneryProvider.sceneryRevision;
+      this.staticPackCount = 0;
+      for (let p = 0; p < this.rockPoolList.length; p++) {
+        this.rockPoolList[p]!.staticCount = 0;
+      }
+      sceneryProvider.forEachActiveScenery(this.packStaticSceneryVisitor);
+
+      this.staticBillboards.mesh.count = this.staticPackCount;
+      if (this.staticPackCount > 0) {
+        this.staticBillboards.mesh.instanceMatrix.needsUpdate = true;
+        this.staticBillboards.uvRectAttr.needsUpdate = true;
+        this.staticBillboards.tiltAttr.needsUpdate = true;
+      }
+    }
+
+    // 2. Hazards (on-piste 3D rock variants packed at [staticCount..staticCount+dynamicCount), pine_tree billboards)
+    for (let p = 0; p < this.rockPoolList.length; p++) {
+      this.rockPoolList[p]!.dynamicCount = 0;
+    }
     let dynBbCount = 0;
 
-    // 1. Hazards (boulder_small, boulder_large, pine_tree)
     const hazards = simState.entities.hazards;
     for (let i = 0; i < hazards.count; i++) {
       const defId = hazards.defIds[i]!;
@@ -394,44 +532,58 @@ export class InstancePools {
         continue;
       }
 
+      const absQx = Math.round((px + simState.rebase.offsetX) * 4);
+      const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
+      const hHash = hashCoords2DU32(
+        absQx,
+        absQz,
+        ((hazards.segmentIds[i] ?? 0) ^ 0x5f3759df) >>> 0,
+      );
+      const archetype = pickHazardRockArchetype(defId, hHash);
+      const snowy =
+        ((hHash >>> 16) & 0xffff) / 65536 < computeOnPisteRockSnowChance(frostedChance);
+      const variants = this.rockPools[archetype];
+      const pool = snowy ? variants.snowy : variants.bare;
+
       const r = hazards.radius[i]! > 0 ? hazards.radius[i]! : (def?.collider.radius ?? 1);
       const h = hazards.height[i]! > 0 ? hazards.height[i]! : (def?.collider.height ?? 1);
       const shrink = triggered ? 0.65 : 1.0;
+      computeHazardRockScale(archetype, r, h, shrink, _scale);
 
-      _pos.set(px, py, pz);
-      _euler.set(triggered ? 0.35 : 0, yaw, 0, 'YXZ');
-      _quat.setFromEuler(_euler);
-      _scale.set(r * shrink, h * shrink, r * shrink);
+      const unitNy = composeRockQuaternion(
+        hazards.normalX[i]!,
+        hazards.normalY[i]!,
+        hazards.normalZ[i]!,
+        ROCK_ARCHETYPE_METRICS[archetype].slopeTiltFactor,
+        yaw,
+        triggered,
+        _quat,
+      );
+      // Match off-piste computeScenerySlopeSinkY diameter factor (2 * radius * 0.45) so steep bases seat flush.
+      const sinkY = Math.max(0, 1 - unitNy) * _scale.x * 0.9;
+      _pos.set(px, py - sinkY, pz);
       _mat4.compose(_pos, _quat, _scale);
 
-      if (defId === 'boulder_small') {
-        if (bSmallCount < MAX_BOULDERS_SMALL) {
-          this.boulderSmall.setMatrixAt(bSmallCount, _mat4);
-          this.boulderSmallOutline.setMatrixAt(bSmallCount, _mat4);
-          bSmallCount++;
-        }
-      } else if (bLargeCount < MAX_BOULDERS_LARGE) {
-        this.boulderLarge.setMatrixAt(bLargeCount, _mat4);
-        this.boulderLargeOutline.setMatrixAt(bLargeCount, _mat4);
-        bLargeCount++;
+      const dst = pool.staticCount + pool.dynamicCount;
+      if (dst < pool.capacity) {
+        pool.body.setMatrixAt(dst, _mat4);
+        pool.outline.setMatrixAt(dst, _mat4);
+        pool.dynamicCount++;
       }
     }
 
-    this.boulderSmall.count = bSmallCount;
-    this.boulderSmallOutline.count = bSmallCount;
-    if (bSmallCount > 0) {
-      this.boulderSmall.instanceMatrix.needsUpdate = true;
-      this.boulderSmallOutline.instanceMatrix.needsUpdate = true;
+    for (let p = 0; p < this.rockPoolList.length; p++) {
+      const pool = this.rockPoolList[p]!;
+      const total = pool.staticCount + pool.dynamicCount;
+      pool.body.count = total;
+      pool.outline.count = total;
+      if (total > 0 && (sceneryDirty || pool.dynamicCount > 0)) {
+        pool.body.instanceMatrix.needsUpdate = true;
+        pool.outline.instanceMatrix.needsUpdate = true;
+      }
     }
 
-    this.boulderLarge.count = bLargeCount;
-    this.boulderLargeOutline.count = bLargeCount;
-    if (bLargeCount > 0) {
-      this.boulderLarge.instanceMatrix.needsUpdate = true;
-      this.boulderLargeOutline.instanceMatrix.needsUpdate = true;
-    }
-
-    // 2. Presents (gift_standard, gift_golden)
+    // 3. Presents (gift_standard, gift_golden)
     const presents = simState.entities.presents;
     let pStdCount = 0;
     let pGoldCount = 0;
@@ -668,20 +820,6 @@ export class InstancePools {
       this.characterBillboards.mesh.instanceMatrix.needsUpdate = true;
       this.characterBillboards.uvRectAttr.needsUpdate = true;
       this.characterBillboards.tiltAttr.needsUpdate = true;
-    }
-
-    // 6. Static Off-Trail Scenery (repacked ONLY when sceneryRevision changes!)
-    if (sceneryProvider.sceneryRevision !== this.lastSceneryRevision) {
-      this.lastSceneryRevision = sceneryProvider.sceneryRevision;
-      this.staticPackCount = 0;
-      sceneryProvider.forEachActiveScenery(this.packStaticSceneryVisitor);
-
-      this.staticBillboards.mesh.count = this.staticPackCount;
-      if (this.staticPackCount > 0) {
-        this.staticBillboards.mesh.instanceMatrix.needsUpdate = true;
-        this.staticBillboards.uvRectAttr.needsUpdate = true;
-        this.staticBillboards.tiltAttr.needsUpdate = true;
-      }
     }
   }
 }

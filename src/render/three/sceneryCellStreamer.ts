@@ -15,6 +15,11 @@ import {
   type TrailWindowView,
 } from '../../sim/contracts';
 import {
+  computeOffPisteRockSnowChance,
+  pickOffPisteRockArchetype,
+  type RockArchetype,
+} from './models/rockModels';
+import {
   applyTreeBillboardProportions,
   computeScenerySlopeSinkY,
   computeStageSceneryDensity,
@@ -46,6 +51,7 @@ export function packSceneryCellKey(absCellX: number, absCellZ: number): number {
 }
 
 export interface TileSceneryItem {
+  kind: 'billboard' | 'rock';
   localX: number;
   localY: number;
   localZ: number;
@@ -53,6 +59,12 @@ export interface TileSceneryItem {
   height: number;
   frame: BillboardFrameName;
   flipX: boolean;
+  rockArchetype: RockArchetype;
+  rockSnowy: boolean;
+  yawRad: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
 }
 
 export interface SceneryProvider {
@@ -503,6 +515,26 @@ export class SceneryCellStreamer implements SceneryProvider {
       item.localZ = localZ;
       item.frame = frame;
       item.flipX = this.rngScratch.nextBool(0.5);
+
+      if (winner.species === 'alpine_rock' || winner.species === 'rock_crag') {
+        item.kind = 'rock';
+        item.rockArchetype = pickOffPisteRockArchetype(winner.species, variantRoll);
+        item.rockSnowy =
+          this.rngScratch.next() <
+          computeOffPisteRockSnowChance(sceneryCfg.frostedPineChance, _sampleScratch.normalY);
+        item.yawRad = this.rngScratch.nextRange(0, Math.PI * 2);
+        item.normalX = _sampleScratch.normalX;
+        item.normalY = _sampleScratch.normalY;
+        item.normalZ = _sampleScratch.normalZ;
+      } else {
+        item.kind = 'billboard';
+        item.rockArchetype = 'large_boulder';
+        item.rockSnowy = false;
+        item.yawRad = 0;
+        item.normalX = 0;
+        item.normalY = 1;
+        item.normalZ = 0;
+      }
     }
   }
 
@@ -541,6 +573,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     const items: TileSceneryItem[] = [];
     for (let i = 0; i < MAX_SCENERY_PER_CELL; i++) {
       items.push({
+        kind: 'billboard',
         localX: 0,
         localY: 0,
         localZ: 0,
@@ -548,6 +581,12 @@ export class SceneryCellStreamer implements SceneryProvider {
         height: 6,
         frame: 'pine_green',
         flipX: false,
+        rockArchetype: 'large_boulder',
+        rockSnowy: false,
+        yawRad: 0,
+        normalX: 0,
+        normalY: 1,
+        normalZ: 0,
       });
     }
     return {

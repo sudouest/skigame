@@ -54,6 +54,7 @@ import { GraphicsUtils } from '../graphicsUtils';
 import { InstancePools, MAX_STATIC_BILLBOARDS } from '../instancePools';
 import { LandmarkStreamer } from '../landmarkStreamer';
 import { createProceduralMeshAssets } from '../meshFactory';
+import { ROCK_ARCHETYPES } from '../models/rockModels';
 import { createTrailGateAssets, createTrailGateObject } from '../models/trailGateModel';
 import { createSmoothOutlineMaterial } from '../outlineShader';
 import { CAMERA_FAR_M, ThreeRenderer } from '../renderer';
@@ -845,16 +846,37 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(fog.density).toBeLessThanOrEqual(1.6 / 65 + 1e-4);
 
     const poolsRoot = renderer.scene.getObjectByName('InstancePoolsRoot')!;
-    const boulderSmallPool = poolsRoot.getObjectByName('BoulderSmallPool') as THREE.InstancedMesh;
-    const boulderLargePool = poolsRoot.getObjectByName('BoulderLargePool') as THREE.InstancedMesh;
+    let offPisteRockCount = 0;
+    renderer.sceneryStreamer.forEachActiveScenery((_ox, _oy, _oz, scItem) => {
+      if (scItem.kind === 'rock') offPisteRockCount++;
+    });
+    let totalRockPoolCount = 0;
+    for (const archetype of ROCK_ARCHETYPES) {
+      for (const snowState of ['bare', 'snowy'] as const) {
+        const rockPool = poolsRoot.getObjectByName(
+          `RockPool_${archetype}_${snowState}`,
+        ) as THREE.InstancedMesh;
+        const rockOutline = poolsRoot.getObjectByName(
+          `RockPool_${archetype}_${snowState}_Outline`,
+        ) as THREE.InstancedMesh;
+        expect(rockPool).toBeDefined();
+        expect(rockOutline).toBeDefined();
+        expect(rockPool.frustumCulled).toBe(false);
+        expect(rockPool.castShadow).toBe(true);
+        expect(rockOutline.frustumCulled).toBe(false);
+        expect(rockOutline.castShadow).toBe(false);
+        expect(rockOutline.count).toBe(rockPool.count);
+        totalRockPoolCount += rockPool.count;
+      }
+    }
+    expect(totalRockPoolCount).toBe(2 + offPisteRockCount);
+
     const presentStdPool = poolsRoot.getObjectByName('PresentStdPool') as THREE.InstancedMesh;
     const presentGoldPool = poolsRoot.getObjectByName('PresentGoldPool') as THREE.InstancedMesh;
     const rampPool = poolsRoot.getObjectByName('RampPool') as THREE.InstancedMesh;
     const dynBbPool = poolsRoot.getObjectByName('DynamicBillboardPool') as THREE.InstancedMesh;
     const charBbPool = poolsRoot.getObjectByName('CharacterBillboardPool') as THREE.InstancedMesh;
     const staticBbPool = poolsRoot.getObjectByName('StaticSceneryBillboardPool') as THREE.InstancedMesh;
-    expect(boulderSmallPool.count).toBe(1);
-    expect(boulderLargePool.count).toBe(1);
     expect(presentStdPool.count).toBe(1);
     expect(presentGoldPool.count).toBe(1);
     expect(rampPool.count).toBe(1);
@@ -862,7 +884,6 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(charBbPool.count).toBe(3);
     expect(staticBbPool.count).toBeGreaterThan(0);
     expect(staticBbPool.count).toBeLessThanOrEqual(MAX_STATIC_BILLBOARDS);
-    expect(boulderSmallPool.frustumCulled).toBe(false);
     expect(dynBbPool.frustumCulled).toBe(false);
     expect(charBbPool.frustumCulled).toBe(false);
     expect(charBbPool.castShadow).toBe(false);
@@ -1644,9 +1665,16 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     const sampleOut = createMountainSampleOut();
     const snapshotBeforeMove = new Map<string, { x: number; y: number; z: number; frame: string }>();
     let totalItems = 0;
+    let billboardItems = 0;
+    let rockItems = 0;
 
     scenery.forEachActiveScenery((ox, oy, oz, item) => {
       totalItems++;
+      if (item.kind === 'rock') {
+        rockItems++;
+      } else {
+        billboardItems++;
+      }
       const wx = ox + item.localX;
       const wy = oy + item.localY;
       const wz = oz + item.localZ;
@@ -1672,12 +1700,30 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
 
     expect(totalItems).toBeGreaterThan(20);
     expect(totalItems).toBeLessThanOrEqual(MAX_STATIC_BILLBOARDS);
+    expect(rockItems).toBeGreaterThan(0);
 
     pools.sync(simState, 0.5, scenery);
     const staticMesh = pools.rootGroup.getObjectByName(
       'StaticSceneryBillboardPool',
     ) as THREE.InstancedMesh;
-    expect(staticMesh.count).toBe(totalItems);
+    expect(staticMesh.count).toBe(billboardItems);
+
+    let dynamicRockHazards = 0;
+    for (let i = 0; i < simState.entities.hazards.count; i++) {
+      if (simState.entities.hazards.defIds[i] !== 'pine_tree') {
+        dynamicRockHazards++;
+      }
+    }
+    let packedRockCount = 0;
+    for (const archetype of ROCK_ARCHETYPES) {
+      for (const snowState of ['bare', 'snowy'] as const) {
+        const rockPool = pools.rootGroup.getObjectByName(
+          `RockPool_${archetype}_${snowState}`,
+        ) as THREE.InstancedMesh;
+        packedRockCount += rockPool.count;
+      }
+    }
+    expect(packedRockCount).toBe(rockItems + dynamicRockHazards);
 
     // Moving skier slightly (crossing CDLOD L0 morph rings!) MUST NOT alter any surviving scenery item's height/position
     scenery.step(
@@ -2117,10 +2163,19 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     const poolsRoot = renderer.scene.getObjectByName('InstancePoolsRoot')!;
     const staticBbPool = poolsRoot.getObjectByName('StaticSceneryBillboardPool') as THREE.InstancedMesh;
     const dynBbPool = poolsRoot.getObjectByName('DynamicBillboardPool') as THREE.InstancedMesh;
-    const boulderSmallPool = poolsRoot.getObjectByName('BoulderSmallPool') as THREE.InstancedMesh;
     expect(staticBbPool.castShadow).toBe(false);
     expect(dynBbPool.castShadow).toBe(false);
-    expect(boulderSmallPool.castShadow).toBe(true);
+    let activeRockInstances = 0;
+    for (const archetype of ROCK_ARCHETYPES) {
+      for (const snowState of ['bare', 'snowy'] as const) {
+        const rockPool = poolsRoot.getObjectByName(
+          `RockPool_${archetype}_${snowState}`,
+        ) as THREE.InstancedMesh;
+        expect(rockPool.castShadow).toBe(true);
+        activeRockInstances += rockPool.count;
+      }
+    }
+    expect(activeRockInstances).toBeGreaterThanOrEqual(2);
 
     const skyMesh = renderer.scene.getObjectByName('SkyDomeMesh') as THREE.Mesh;
     expect(skyMesh).toBe(renderer.skyDome.mesh);

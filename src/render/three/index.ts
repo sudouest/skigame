@@ -203,11 +203,30 @@ export {
 export {
   buildMergedColoredGeometry,
   buildPresentGeometry,
-  buildUnitBoulderGeometry,
   createProceduralMeshAssets,
   type ColoredGeometryPart,
   type ProceduralMeshAssets,
 } from './meshFactory';
+export {
+  ALPINE_ROCK_ARCHETYPES,
+  buildRockGeometry,
+  computeHazardRockScale,
+  computeOffPisteRockScale,
+  computeOffPisteRockSnowChance,
+  computeOnPisteRockSnowChance,
+  createRockModelAssets,
+  LARGE_BOULDER_ARCHETYPES,
+  pickHazardRockArchetype,
+  pickOffPisteRockArchetype,
+  ROCK_ARCHETYPE_METRICS,
+  ROCK_ARCHETYPES,
+  ROCK_CRAG_ARCHETYPES,
+  SMALL_BOULDER_ARCHETYPES,
+  type RockArchetype,
+  type RockArchetypeMetrics,
+  type RockModelAssets,
+  type RockVariantGeometries,
+} from './models/rockModels';
 export {
   buildSkiRampGeometries,
   createSkiRampAssets,
@@ -287,7 +306,9 @@ export {
 export {
   InstancePools,
   MAX_CHARACTER_BILLBOARDS,
+  MAX_ROCKS_PER_VARIANT,
   MAX_STATIC_BILLBOARDS,
+  MAX_STATIC_ROCKS_PER_VARIANT,
 } from './instancePools';
 export { ContactShadows } from './contactShadows';
 export { BackpackStack } from './backpackStack';
