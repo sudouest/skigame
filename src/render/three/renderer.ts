@@ -391,6 +391,7 @@ export class ThreeRenderer {
           this.landmarkStreamer.handleWorldRebased(dx, dy, dz);
           this.snowVfx.handleWorldRebased(dx, dy, dz);
           this.carveSprayVfx.shiftOrigin(dx, dy, dz);
+          this.skierRig.handleWorldRebased(dx, dy, dz);
           this.dirLight.target.position.x -= dx;
           this.dirLight.target.position.y -= dy;
           this.dirLight.target.position.z -= dz;
@@ -469,6 +470,7 @@ export class ThreeRenderer {
       this.sceneryStreamer.clearAll();
       this.landmarkStreamer.clearAll();
       this.carveSprayVfx.reset();
+      this.skierRig.reset();
       this.smokeClockSec = simState.elapsedSec;
     } else if (simState.rebase.rebaseCount > this.lastRebaseCount) {
       const dx = simState.rebase.offsetX - this.lastOriginOffsetX;
@@ -483,6 +485,7 @@ export class ThreeRenderer {
       this.landmarkStreamer.handleWorldRebased(dx, dy, dz);
       this.snowVfx.handleWorldRebased(dx, dy, dz);
       this.carveSprayVfx.shiftOrigin(dx, dy, dz);
+      this.skierRig.handleWorldRebased(dx, dy, dz);
     } else if (
       simState.rebase.offsetX !== this.lastOriginOffsetX ||
       simState.rebase.offsetY !== this.lastOriginOffsetY ||

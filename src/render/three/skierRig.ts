@@ -6,17 +6,84 @@ import {
   resolveSkierVisualScale,
   type CharacterScaleTuning,
 } from '../../content/visibilityTuning';
-import { clamp, lerp, lerpAngle } from '../../core/math';
+import { clamp, lerp, lerpAngle, smoothstep } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
 import { buildMergedColoredGeometry } from './meshFactory';
+import {
+  createSkiConformedPoseOut,
+  SkierRagdoll,
+  solveConformedSkiPose,
+  type RagdollInitialWorldPoints,
+} from './skierRagdoll';
 import type { SharedToonMaterials } from './toonMaterials';
+
+const STAND_UP_DURATION_SEC = 0.45;
+const LOCAL_RECOVERY_TELEPORT_THRESH_M = 2.5;
+
+const _leftSkiOut = createSkiConformedPoseOut();
+const _rightSkiOut = createSkiConformedPoseOut();
+const _targetQuat = new THREE.Quaternion();
+const _targetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+const _initPelvis = new THREE.Vector3();
+const _initChest = new THREE.Vector3();
+const _initHead = new THREE.Vector3();
+const _initLeftFoot = new THREE.Vector3();
+const _initRightFoot = new THREE.Vector3();
+const _initLeftHand = new THREE.Vector3();
+const _initRightHand = new THREE.Vector3();
+const _initLeftSkiQuat = new THREE.Quaternion();
+const _initRightSkiQuat = new THREE.Quaternion();
+
+const _initWorldPoints: RagdollInitialWorldPoints = {
+  pelvis: _initPelvis,
+  chest: _initChest,
+  head: _initHead,
+  leftFoot: _initLeftFoot,
+  rightFoot: _initRightFoot,
+  leftHand: _initLeftHand,
+  rightHand: _initRightHand,
+  leftSkiQuat: _initLeftSkiQuat,
+  rightSkiQuat: _initRightSkiQuat,
+};
+
+interface StandPoseSnapshot {
+  readonly leanPos: THREE.Vector3;
+  readonly leanQuat: THREE.Quaternion;
+  readonly upperPos: THREE.Vector3;
+  readonly upperQuat: THREE.Quaternion;
+  readonly headQuat: THREE.Quaternion;
+  readonly leftLegPos: THREE.Vector3;
+  readonly rightLegPos: THREE.Vector3;
+  readonly leftLegQuat: THREE.Quaternion;
+  readonly rightLegQuat: THREE.Quaternion;
+  readonly leftArmQuat: THREE.Quaternion;
+  readonly rightArmQuat: THREE.Quaternion;
+}
+
+function createStandPoseSnapshot(): StandPoseSnapshot {
+  return {
+    leanPos: new THREE.Vector3(),
+    leanQuat: new THREE.Quaternion(),
+    upperPos: new THREE.Vector3(),
+    upperQuat: new THREE.Quaternion(),
+    headQuat: new THREE.Quaternion(),
+    leftLegPos: new THREE.Vector3(),
+    rightLegPos: new THREE.Vector3(),
+    leftLegQuat: new THREE.Quaternion(),
+    rightLegQuat: new THREE.Quaternion(),
+    leftArmQuat: new THREE.Quaternion(),
+    rightArmQuat: new THREE.Quaternion(),
+  };
+}
 
 /**
  * Stylized low-poly 3D skier character rig respecting right-handed `+Y`-up, `-Z`-forward
- * Euler `'YXZ'` conventions. Includes skis (snowplow wedge on brake), poles, torso crouch/carve lean,
- * wipeout tumble animation, invulnerability blink, smooth-normal inverted-hull outlines,
- * and a `backpackAnchor` Group for `BackpackStack`.
+ * Euler `'YXZ'` conventions. Features per-ski 7-point surface conforming (zero terrain clipping),
+ * articulated 7-particle Verlet ragdoll tumbles on wipeout with smooth stand-up recovery,
+ * snowplow wedge on brake, diagonal stride/herringbone walking, smooth-normal inverted-hull
+ * outlines, and a `backpackAnchor` Group for `BackpackStack`.
  */
 export class SkierRig {
   readonly rootGroup: THREE.Group;
@@ -25,6 +92,7 @@ export class SkierRig {
   private readonly leanGroup: THREE.Group;
   private readonly bodyGroup: THREE.Group;
   private readonly upperBodyGroup: THREE.Group;
+  private readonly headGroup: THREE.Group;
   private readonly leftLegGroup: THREE.Group;
   private readonly rightLegGroup: THREE.Group;
   private readonly leftSkiGroup: THREE.Group;
@@ -36,6 +104,16 @@ export class SkierRig {
   private currentVisualScale = 1.0;
   private skiBankRad = 0;
   private walkBlend = 0;
+  private groundConformBlend = 1;
+  private wasWipeout = false;
+  private lastTickCount = -1;
+  private hasLastWorldPos = false;
+  private readonly lastWorldPos = new THREE.Vector3();
+  private readonly lastPreCrashVel = new THREE.Vector3(0, 0, -10);
+  private standUpTimerSec = 0;
+  private readonly standStart: StandPoseSnapshot = createStandPoseSnapshot();
+  private readonly ragdoll = new SkierRagdoll();
+
   private readonly gfx: GraphicsUtils;
   private readonly materials: SharedToonMaterials;
   private readonly outlineMat: THREE.Material;
@@ -57,14 +135,7 @@ export class SkierRig {
     this.rootGroup.name = 'SkierRoot';
     this.rootGroup.rotation.order = 'YXZ';
 
-    this.leanGroup = new THREE.Group();
-    this.leanGroup.name = 'SkierLeanGroup';
-    this.rootGroup.add(this.leanGroup);
-
-    this.bodyGroup = new THREE.Group();
-    this.bodyGroup.name = 'SkierBodyGroup';
-    this.leanGroup.add(this.bodyGroup);
-
+    // Skis attach directly to rootGroup (outside leanGroup) so carve leans never plunge edges underground
     this.leftSkiGroup = new THREE.Group();
     this.leftSkiGroup.name = 'SkierLeftSkiGroup';
     this.leftSkiGroup.rotation.order = 'YXZ';
@@ -73,7 +144,17 @@ export class SkierRig {
     this.rightSkiGroup.name = 'SkierRightSkiGroup';
     this.rightSkiGroup.rotation.order = 'YXZ';
     this.rightSkiGroup.position.set(0.22, 0.04, 0);
-    this.bodyGroup.add(this.leftSkiGroup, this.rightSkiGroup);
+    this.rootGroup.add(this.leftSkiGroup, this.rightSkiGroup);
+
+    this.leanGroup = new THREE.Group();
+    this.leanGroup.name = 'SkierLeanGroup';
+    this.leanGroup.rotation.order = 'YXZ';
+    this.rootGroup.add(this.leanGroup);
+
+    this.bodyGroup = new THREE.Group();
+    this.bodyGroup.name = 'SkierBodyGroup';
+    this.bodyGroup.rotation.order = 'YXZ';
+    this.leanGroup.add(this.bodyGroup);
 
     this.leftLegGroup = new THREE.Group();
     this.leftLegGroup.name = 'SkierLeftLegGroup';
@@ -87,14 +168,23 @@ export class SkierRig {
 
     this.upperBodyGroup = new THREE.Group();
     this.upperBodyGroup.name = 'SkierUpperBodyGroup';
+    this.upperBodyGroup.rotation.order = 'YXZ';
     this.upperBodyGroup.position.set(0, 0.42, 0);
     this.bodyGroup.add(this.upperBodyGroup);
 
+    this.headGroup = new THREE.Group();
+    this.headGroup.name = 'SkierHeadGroup';
+    this.headGroup.rotation.order = 'YXZ';
+    this.headGroup.position.set(0, 0.72, 0);
+    this.upperBodyGroup.add(this.headGroup);
+
     this.leftArmGroup = new THREE.Group();
     this.leftArmGroup.name = 'SkierLeftArmGroup';
+    this.leftArmGroup.rotation.order = 'YXZ';
     this.leftArmGroup.position.set(-0.34, 0.62, 0);
     this.rightArmGroup = new THREE.Group();
     this.rightArmGroup.name = 'SkierRightArmGroup';
+    this.rightArmGroup.rotation.order = 'YXZ';
     this.rightArmGroup.position.set(0.34, 0.62, 0);
     this.upperBodyGroup.add(this.leftArmGroup, this.rightArmGroup);
 
@@ -110,6 +200,39 @@ export class SkierRig {
 
   get visualScale(): number {
     return this.currentVisualScale;
+  }
+
+  get isRagdollActive(): boolean {
+    return this.ragdoll.isActive && this.wasWipeout;
+  }
+
+  get isStandingUp(): boolean {
+    return this.standUpTimerSec > 0;
+  }
+
+  getRagdollParticleWorldPosition(idx: number, out: THREE.Vector3): THREE.Vector3 {
+    return this.ragdoll.getParticleWorldPosition(idx, out);
+  }
+
+  handleWorldRebased(dx: number, dy: number, dz: number): void {
+    this.ragdoll.shiftOrigin(dx, dy, dz);
+    if (this.hasLastWorldPos) {
+      this.lastWorldPos.x -= dx;
+      this.lastWorldPos.y -= dy;
+      this.lastWorldPos.z -= dz;
+    }
+  }
+
+  reset(): void {
+    this.ragdoll.reset();
+    this.wasWipeout = false;
+    this.standUpTimerSec = 0;
+    this.hasLastWorldPos = false;
+    this.lastTickCount = -1;
+    this.skiBankRad = 0;
+    this.walkBlend = 0;
+    this.groundConformBlend = 1;
+    this.lastPreCrashVel.set(0, 0, -10);
   }
 
   private buildMeshes(skierId: string): void {
@@ -136,11 +259,17 @@ export class SkierRig {
     this.clearChildren(this.rightLegGroup);
     this.clearChildren(this.leftArmGroup);
     this.clearChildren(this.rightArmGroup);
+    this.clearChildren(this.headGroup);
 
-    // Remove previous torso/head meshes in upperBodyGroup except arm/backpack anchors
+    // Remove previous torso meshes in upperBodyGroup except arm, head, and backpack anchors
     for (let i = this.upperBodyGroup.children.length - 1; i >= 0; i--) {
       const child = this.upperBodyGroup.children[i]!;
-      if (child !== this.leftArmGroup && child !== this.rightArmGroup && child !== this.backpackAnchor) {
+      if (
+        child !== this.leftArmGroup &&
+        child !== this.rightArmGroup &&
+        child !== this.headGroup &&
+        child !== this.backpackAnchor
+      ) {
         this.gfx.disposeObject(child);
       }
     }
@@ -188,21 +317,11 @@ export class SkierRig {
     this.leftLegGroup.add(makeLeg('L'));
     this.rightLegGroup.add(makeLeg('R'));
 
-    // Torso, scarf, helmet, goggles
+    // Jacket torso & scarf collar
     const bodyGeo = buildMergedColoredGeometry(
       [
-        // Jacket torso
         { geometry: new THREE.BoxGeometry(0.56, 0.62, 0.36), color: jacketColor, ty: 0.36 },
-        // Scarf collar
         { geometry: new THREE.BoxGeometry(0.46, 0.14, 0.4), color: accentColor, ty: 0.7 },
-        // Head + cheeks
-        { geometry: new THREE.IcosahedronGeometry(0.22, 1), color: '#ffd7ba', ty: 0.94 },
-        // Helmet / Beanie
-        { geometry: new THREE.SphereGeometry(0.245, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), color: jacketColor, ty: 0.96 },
-        { geometry: new THREE.OctahedronGeometry(0.09, 0), color: skiColor, ty: 1.24 },
-        // Goggles facing -Z forward
-        { geometry: new THREE.BoxGeometry(0.32, 0.12, 0.12), color: '#0f172a', ty: 0.97, tz: -0.19 },
-        { geometry: new THREE.BoxGeometry(0.26, 0.08, 0.04), color: '#38bdf8', ty: 0.97, tz: -0.24 },
       ],
       `SkierBodyGeo_${skierId}`,
       true,
@@ -214,15 +333,63 @@ export class SkierRig {
     bodyMesh.add(bodyOutline);
     this.upperBodyGroup.add(bodyMesh);
 
+    // Articulated head, helmet, pom-pom, goggles (mounted at upperBodyGroup y = 0.72)
+    const headGeo = buildMergedColoredGeometry(
+      [
+        { geometry: new THREE.IcosahedronGeometry(0.22, 1), color: '#ffd7ba', ty: 0.22 },
+        {
+          geometry: new THREE.SphereGeometry(0.245, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
+          color: jacketColor,
+          ty: 0.24,
+        },
+        { geometry: new THREE.OctahedronGeometry(0.09, 0), color: skiColor, ty: 0.52 },
+        { geometry: new THREE.BoxGeometry(0.32, 0.12, 0.12), color: '#0f172a', ty: 0.25, tz: -0.19 },
+        { geometry: new THREE.BoxGeometry(0.26, 0.08, 0.04), color: '#38bdf8', ty: 0.25, tz: -0.24 },
+      ],
+      `SkierHeadGeo_${skierId}`,
+      true,
+    );
+    const headMesh = this.gfx.createMesh(headGeo, this.materials.propToonMaterial, 'SkierHead');
+    headMesh.castShadow = true;
+    const headOutline = this.gfx.createMesh(headGeo, this.outlineMat, 'SkierHeadOutline');
+    headOutline.castShadow = false;
+    headMesh.add(headOutline);
+    this.headGroup.add(headMesh);
+
     // Arms + ski poles angled backward
     const makeArmAndPole = (side: string, sign: number): THREE.Mesh => {
       const geo = buildMergedColoredGeometry(
         [
-          { geometry: new THREE.BoxGeometry(0.15, 0.42, 0.16), color: jacketColor, tx: sign * 0.06, ty: -0.18, rz: sign * 0.25 },
-          { geometry: new THREE.OctahedronGeometry(0.09, 0), color: accentColor, tx: sign * 0.12, ty: -0.38, tz: -0.05 },
-          // Ski pole angled backward (+Z)
-          { geometry: new THREE.CylinderGeometry(0.018, 0.018, 1.05, 6), color: '#cbd5e1', tx: sign * 0.14, ty: -0.48, tz: 0.38, rx: -0.78 },
-          { geometry: new THREE.CylinderGeometry(0.06, 0.06, 0.03, 8), color: accentColor, tx: sign * 0.14, ty: -0.78, tz: 0.72, rx: -0.78 },
+          {
+            geometry: new THREE.BoxGeometry(0.15, 0.42, 0.16),
+            color: jacketColor,
+            tx: sign * 0.06,
+            ty: -0.18,
+            rz: sign * 0.25,
+          },
+          {
+            geometry: new THREE.OctahedronGeometry(0.09, 0),
+            color: accentColor,
+            tx: sign * 0.12,
+            ty: -0.38,
+            tz: -0.05,
+          },
+          {
+            geometry: new THREE.CylinderGeometry(0.018, 0.018, 1.05, 6),
+            color: '#cbd5e1',
+            tx: sign * 0.14,
+            ty: -0.48,
+            tz: 0.38,
+            rx: -0.78,
+          },
+          {
+            geometry: new THREE.CylinderGeometry(0.06, 0.06, 0.03, 8),
+            color: accentColor,
+            tx: sign * 0.14,
+            ty: -0.78,
+            tz: 0.72,
+            rx: -0.78,
+          },
         ],
         `SkierArmGeo_${side}`,
         true,
@@ -245,10 +412,59 @@ export class SkierRig {
     }
   }
 
+  private captureStandStart(teleportRescued: boolean): void {
+    const s = this.standStart;
+    if (teleportRescued) {
+      // Canonical low push-up recovery crouch when rescued across long chasm/wall teleport
+      s.leanPos.set(0, 0, 0);
+      s.leanQuat.setFromEuler(_targetEuler.set(-0.22, 0, 0, 'YXZ'));
+      s.upperPos.set(0, 0.27, 0.04);
+      s.upperQuat.setFromEuler(_targetEuler.set(-0.52, 0, 0, 'YXZ'));
+      s.headQuat.setFromEuler(_targetEuler.set(0.35, 0, 0, 'YXZ'));
+      s.leftLegPos.set(-0.15, 0.34, 0);
+      s.rightLegPos.set(0.15, 0.34, 0);
+      s.leftLegQuat.setFromEuler(_targetEuler.set(0.28, 0, -0.14, 'YXZ'));
+      s.rightLegQuat.setFromEuler(_targetEuler.set(0.28, 0, 0.14, 'YXZ'));
+      s.leftArmQuat.setFromEuler(_targetEuler.set(-0.55, 0, -0.45, 'YXZ'));
+      s.rightArmQuat.setFromEuler(_targetEuler.set(-0.55, 0, 0.45, 'YXZ'));
+      return;
+    }
+
+    s.leanPos.copy(this.leanGroup.position);
+    s.leanQuat.copy(this.leanGroup.quaternion);
+    s.upperPos.copy(this.upperBodyGroup.position);
+    s.upperQuat.copy(this.upperBodyGroup.quaternion);
+    s.headQuat.copy(this.headGroup.quaternion);
+    s.leftLegPos.copy(this.leftLegGroup.position);
+    s.rightLegPos.copy(this.rightLegGroup.position);
+    s.leftLegQuat.copy(this.leftLegGroup.quaternion);
+    s.rightLegQuat.copy(this.rightLegGroup.quaternion);
+    s.leftArmQuat.copy(this.leftArmGroup.quaternion);
+    s.rightArmQuat.copy(this.rightArmGroup.quaternion);
+  }
+
+  private extractLiveCrashPoints(): void {
+    this.rootGroup.updateMatrixWorld(true);
+    _initPelvis.set(0, 0, 0).applyMatrix4(this.upperBodyGroup.matrixWorld);
+    _initChest.set(0, 0, 0).applyMatrix4(this.headGroup.matrixWorld);
+    _initHead.set(0, 0.24, 0).applyMatrix4(this.headGroup.matrixWorld);
+    _initLeftFoot.set(0, 0.04, 0).applyMatrix4(this.leftSkiGroup.matrixWorld);
+    _initRightFoot.set(0, 0.04, 0).applyMatrix4(this.rightSkiGroup.matrixWorld);
+    _initLeftHand.set(-0.12, -0.38, -0.05).applyMatrix4(this.leftArmGroup.matrixWorld);
+    _initRightHand.set(0.12, -0.38, -0.05).applyMatrix4(this.rightArmGroup.matrixWorld);
+    this.leftSkiGroup.getWorldQuaternion(_initLeftSkiQuat);
+    this.rightSkiGroup.getWorldQuaternion(_initRightSkiQuat);
+  }
+
   sync(simState: ReadonlySimState, alpha: number, frameDtSec = 1 / 60): void {
     if (simState.skierId !== this.activeSkierId) {
       this.buildMeshes(simState.skierId);
     }
+
+    if (this.lastTickCount >= 0 && simState.tickCount < this.lastTickCount) {
+      this.reset();
+    }
+    this.lastTickCount = simState.tickCount;
 
     const t = clamp(alpha, 0, 1);
     const prev = simState.prevSkier;
@@ -261,43 +477,95 @@ export class SkierRig {
     const pitchRad = lerp(prev.pitchRad, curr.pitchRad, t);
     const carveAngleRad = lerp(prev.carveAngleRad, curr.carveAngleRad, t);
     const speed = lerp(prev.speed, curr.speed, t);
+    const safeDt = simState.paused ? 0 : clamp(frameDtSec, 0, 0.1);
+    const s = this.currentVisualScale;
 
     this.rootGroup.position.set(posX, posY, posZ);
-    this.rootGroup.rotation.set(pitchRad, headingRad, 0, 'YXZ');
+    this.rootGroup.rotation.set(0, headingRad, 0, 'YXZ');
 
-    // Positive carveAngleRad leans right (+X): clockwise around +Z is negative Z rotation.
-    this.leanGroup.rotation.z = -carveAngleRad * 0.9;
-
-    // Invulnerability blink during recovery
-    if (simState.invulnerableTimerSec > 0) {
+    // Suppress 22Hz invulnerability flicker briefly while standing back up so recovery motion reads clearly
+    const recoveringStandUp =
+      simState.skierState !== 'wipeout' && (this.wasWipeout || this.standUpTimerSec > 0.05);
+    if (simState.invulnerableTimerSec > 0 && !recoveringStandUp) {
       this.rootGroup.visible = Math.floor(simState.elapsedSec * 22) % 2 === 0;
     } else {
       this.rootGroup.visible = true;
     }
 
-    // Wipeout tumble vs normal skiing / braking / walking / airborne pose
+    // 1. Wipeout articulated Verlet ragdoll + gather/push-up phase
     if (simState.skierState === 'wipeout') {
+      if (!this.wasWipeout || !this.ragdoll.isActive) {
+        this.extractLiveCrashPoints();
+        const useVel = curr.speed > 1.2 ? curr : prev;
+        const preVx = useVel.speed > 1.0 ? useVel.velX : this.lastPreCrashVel.x;
+        const preVy = useVel.speed > 1.0 ? useVel.velY : this.lastPreCrashVel.y;
+        const preVz = useVel.speed > 1.0 ? useVel.velZ : this.lastPreCrashVel.z;
+        this.ragdoll.activate(simState, s, preVx, preVy, preVz, _initWorldPoints, headingRad);
+        this.wasWipeout = true;
+        this.standUpTimerSec = 0;
+      }
+
       const duration = Math.max(0.1, simState.wipeoutDurationSec);
       const progress = clamp(1 - simState.wipeoutTimerSec / duration, 0, 1);
-      const tumbleSpin = progress * Math.PI * 4;
       this.skiBankRad = 0;
       this.walkBlend = 0;
-      this.bodyGroup.position.set(0, Math.sin(progress * Math.PI) * 0.45 + 0.25, 0);
-      this.bodyGroup.rotation.set(tumbleSpin, progress * Math.PI * 2.5, Math.sin(progress * Math.PI * 3) * 0.9);
-      this.leftLegGroup.position.set(-0.15, 0.47, 0);
-      this.rightLegGroup.position.set(0.15, 0.47, 0);
-      this.leftLegGroup.rotation.set(0.35, 0, -0.2);
-      this.rightLegGroup.rotation.set(-0.25, 0, 0.2);
-      this.leftSkiGroup.position.set(-0.22, 0.04, 0);
-      this.rightSkiGroup.position.set(0.22, 0.04, 0);
-      this.leftSkiGroup.rotation.set(0, -0.5, 0);
-      this.rightSkiGroup.rotation.set(0, 0.5, 0);
-      this.upperBodyGroup.position.y = 0.42;
-      this.upperBodyGroup.rotation.set(0, 0, 0);
-      this.leftArmGroup.rotation.set(-0.4, 0, -0.45);
-      this.rightArmGroup.rotation.set(-0.4, 0, 0.45);
+      this.groundConformBlend = 1;
+
+      const out = this.ragdoll.step(safeDt, simState, s, posX, posY, posZ, headingRad, progress);
+
+      this.leanGroup.position.set(0, 0, 0);
+      this.leanGroup.rotation.set(0, 0, 0);
+      this.bodyGroup.position.set(0, 0, 0);
+      this.bodyGroup.rotation.set(0, 0, 0);
+
+      this.upperBodyGroup.position.copy(out.pelvisLocal);
+      this.upperBodyGroup.quaternion.copy(out.upperBodyLocalQuat);
+      this.headGroup.position.set(0, 0.72, 0);
+      this.headGroup.quaternion.copy(out.headRelQuat);
+
+      this.leftLegGroup.position.copy(out.leftHipLocal);
+      this.leftLegGroup.quaternion.copy(out.leftLegLocalQuat);
+      this.rightLegGroup.position.copy(out.rightHipLocal);
+      this.rightLegGroup.quaternion.copy(out.rightLegLocalQuat);
+
+      this.leftArmGroup.position.set(-0.34, 0.62, 0);
+      this.leftArmGroup.quaternion.copy(out.leftArmRelQuat);
+      this.rightArmGroup.position.set(0.34, 0.62, 0);
+      this.rightArmGroup.quaternion.copy(out.rightArmRelQuat);
+
+      this.leftSkiGroup.position.copy(out.leftSkiLocal);
+      this.leftSkiGroup.quaternion.copy(out.leftSkiLocalQuat);
+      this.rightSkiGroup.position.copy(out.rightSkiLocal);
+      this.rightSkiGroup.quaternion.copy(out.rightSkiLocalQuat);
+
+      this.lastWorldPos.set(posX, posY, posZ);
+      this.hasLastWorldPos = true;
       return;
     }
+
+    // Detect recovery transition out of wipeout and capture seamless stand-up start pose
+    if (this.wasWipeout) {
+      this.wasWipeout = false;
+      const jumpDist = this.hasLastWorldPos
+        ? Math.hypot(posX - this.lastWorldPos.x, posY - this.lastWorldPos.y, posZ - this.lastWorldPos.z)
+        : 999;
+      this.captureStandStart(jumpDist > LOCAL_RECOVERY_TELEPORT_THRESH_M);
+      this.standUpTimerSec = STAND_UP_DURATION_SEC;
+      this.ragdoll.reset();
+    }
+
+    // Track pre-crash velocity for subsequent wipeouts
+    if (curr.speed > 0.5 && Number.isFinite(curr.velX)) {
+      this.lastPreCrashVel.set(curr.velX, curr.velY, curr.velZ);
+    } else if (this.hasLastWorldPos && safeDt > 1e-4) {
+      this.lastPreCrashVel.set(
+        (posX - this.lastWorldPos.x) / safeDt,
+        (posY - this.lastWorldPos.y) / safeDt,
+        (posZ - this.lastWorldPos.z) / safeDt,
+      );
+    }
+    this.lastWorldPos.set(posX, posY, posZ);
+    this.hasLastWorldPos = true;
 
     this.bodyGroup.position.set(0, 0, 0);
     this.bodyGroup.rotation.set(0, 0, 0);
@@ -305,12 +573,18 @@ export class SkierRig {
     const braking = curr.braking;
     const grounded = curr.grounded;
     const speedNorm = clamp(speed / 35, 0, 1);
-    const safeDt = clamp(frameDtSec, 0, 0.1);
     const targetWalk = curr.walking && grounded ? 1 : 0;
     if (simState.tickCount === 0) {
       this.walkBlend = targetWalk;
+      this.groundConformBlend = grounded ? 1 : 0;
     } else if (safeDt > 0) {
       this.walkBlend = lerp(this.walkBlend, targetWalk, 1 - Math.exp(-12 * safeDt));
+      const conformRate = grounded ? 28 : 10;
+      this.groundConformBlend = lerp(
+        this.groundConformBlend,
+        grounded ? 1 : 0,
+        1 - Math.exp(-conformRate * safeDt),
+      );
     }
 
     const walkPhase = lerp(prev.walkPhaseRad, curr.walkPhaseRad, t);
@@ -320,7 +594,7 @@ export class SkierRig {
     const rightLift = Math.max(0, -legCos);
     const wb = this.walkBlend;
 
-    // Align grounded skis smoothly to cross-slope terrain bank (normal projected onto right axis)
+    // Align fallback cross-slope terrain bank
     let targetBankRad = 0;
     if (grounded) {
       const nx = lerp(prev.normalX, curr.normalX, t);
@@ -333,57 +607,155 @@ export class SkierRig {
     }
     this.skiBankRad = lerp(this.skiBankRad, targetBankRad, grounded ? 0.28 : 0.14);
 
-    // Snowplow V-wedge on brake (`yaw = -0.34` toes left ski inward), blended to diagonal stride /
-    // uphill herringbone V-splay when walking (`+yaw` toes left ski outward).
+    // Snowplow V-wedge on brake, blended to diagonal stride / uphill herringbone V-splay when walking
     const wedgeYaw = braking ? 0.34 : 0;
     const uphillRatio = clamp((pitchRad - 0.03) / 0.35, 0, 1);
     const herringboneYaw = lerp(0.06, 0.34, uphillRatio);
-    const skiYOffset = 0.22 * Math.sin(this.skiBankRad);
-    this.leftSkiGroup.position.set(
-      -0.22,
-      0.04 - skiYOffset + wb * leftLift * 0.13,
-      -wb * legSin * 0.24,
+    const leftSkiYaw = lerp(-wedgeYaw, herringboneYaw, wb);
+    const rightSkiYaw = lerp(wedgeYaw, -herringboneYaw, wb);
+    const leftWalkZ = -wb * legSin * 0.24;
+    const rightWalkZ = wb * legSin * 0.24;
+
+    // 2. Per-ski 7-point terrain + ramp surface conforming (keeps planted skis flush without clipping)
+    const cosH = Math.cos(headingRad);
+    const sinH = Math.sin(headingRad);
+    const lBindWx = posX + (-0.22 * cosH + leftWalkZ * sinH) * s;
+    const lBindWz = posZ + (0.22 * sinH + leftWalkZ * cosH) * s;
+    const rBindWx = posX + (0.22 * cosH + rightWalkZ * sinH) * s;
+    const rBindWz = posZ + (-0.22 * sinH + rightWalkZ * cosH) * s;
+    const skiCarveRoll = -carveAngleRad * 0.35;
+
+    solveConformedSkiPose(
+      lBindWx,
+      lBindWz,
+      headingRad + leftSkiYaw,
+      s,
+      skiCarveRoll,
+      posY,
+      simState,
+      _leftSkiOut,
     );
-    this.rightSkiGroup.position.set(
-      0.22,
-      0.04 + skiYOffset + wb * rightLift * 0.13,
-      wb * legSin * 0.24,
-    );
-    this.leftSkiGroup.rotation.set(
-      wb * leftLift * 0.16,
-      lerp(-wedgeYaw, herringboneYaw, wb),
-      this.skiBankRad - carveAngleRad * 0.25,
-    );
-    this.rightSkiGroup.rotation.set(
-      wb * rightLift * 0.16,
-      lerp(wedgeYaw, -herringboneYaw, wb),
-      this.skiBankRad - carveAngleRad * 0.25,
+    solveConformedSkiPose(
+      rBindWx,
+      rBindWz,
+      headingRad + rightSkiYaw,
+      s,
+      skiCarveRoll,
+      posY,
+      simState,
+      _rightSkiOut,
     );
 
-    // Torso crouch / upright walking posture + weight shift & stride bob
+    const skiYOffset = 0.22 * Math.sin(this.skiBankRad);
+    const lAirLocalY = 0.04 - skiYOffset + wb * leftLift * 0.13;
+    const rAirLocalY = 0.04 + skiYOffset + wb * rightLift * 0.13;
+    const lAirPitch = pitchRad + wb * leftLift * 0.16;
+    const rAirPitch = pitchRad + wb * rightLift * 0.16;
+    const fallbackRoll = this.skiBankRad - carveAngleRad * 0.25;
+
+    let lLocalY = lAirLocalY;
+    let lPitch = lAirPitch;
+    let lRoll = fallbackRoll;
+    if (_leftSkiOut.valid) {
+      const conformL = this.groundConformBlend * (1 - wb * leftLift);
+      const conformedLocalY = (_leftSkiOut.worldY - posY) / s;
+      lLocalY = lerp(lAirLocalY, conformedLocalY, conformL);
+      lPitch = lerp(lAirPitch, _leftSkiOut.pitchRad, conformL);
+      lRoll = lerp(fallbackRoll, _leftSkiOut.rollRad, conformL);
+    }
+
+    let rLocalY = rAirLocalY;
+    let rPitch = rAirPitch;
+    let rRoll = fallbackRoll;
+    if (_rightSkiOut.valid) {
+      const conformR = this.groundConformBlend * (1 - wb * rightLift);
+      const conformedLocalY = (_rightSkiOut.worldY - posY) / s;
+      rLocalY = lerp(rAirLocalY, conformedLocalY, conformR);
+      rPitch = lerp(rAirPitch, _rightSkiOut.pitchRad, conformR);
+      rRoll = lerp(fallbackRoll, _rightSkiOut.rollRad, conformR);
+    }
+
+    this.leftSkiGroup.position.set(-0.22, lLocalY, leftWalkZ);
+    this.leftSkiGroup.rotation.set(lPitch, leftSkiYaw, lRoll, 'YXZ');
+    this.rightSkiGroup.position.set(0.22, rLocalY, rightWalkZ);
+    this.rightSkiGroup.rotation.set(rPitch, rightSkiYaw, rRoll, 'YXZ');
+
+    // 3. Body, torso, head, legs & arms target pose (seated onto average binding height)
+    const avgSkiLocalY = 0.5 * (lLocalY + rLocalY);
+    const avgSkiPitch = 0.5 * (lPitch + rPitch);
+    const leanBaseY = _leftSkiOut.valid || _rightSkiOut.valid ? avgSkiLocalY - 0.04 : 0;
+
+    this.leanGroup.position.set(0, leanBaseY, 0);
+    this.leanGroup.rotation.set(avgSkiPitch * 0.85, 0, -carveAngleRad * 0.85, 'YXZ');
+
     const skiCrouchY = !grounded ? 0.31 : braking ? 0.28 : 0.42 - speedNorm * 0.08;
     const skiLeanX = !grounded ? -0.35 : braking ? 0.12 : -0.18 - speedNorm * 0.16;
     const walkTorsoY = 0.44 + Math.abs(legSin) * 0.045;
     const walkLeanX = -0.06 - uphillRatio * 0.16;
     const upperY = lerp(skiCrouchY, walkTorsoY, wb);
-    this.upperBodyGroup.position.y = upperY;
-    this.upperBodyGroup.rotation.x = lerp(skiLeanX, walkLeanX, wb);
-    this.upperBodyGroup.rotation.z = wb * legSin * 0.065;
 
-    // Articulated hip-pivoted legs synced to stride (+rx swings downward leg forward toward -Z)
+    this.upperBodyGroup.position.set(0, upperY, 0);
+    this.upperBodyGroup.rotation.set(
+      lerp(skiLeanX, walkLeanX, wb),
+      0,
+      wb * legSin * 0.065,
+      'YXZ',
+    );
+
+    this.headGroup.position.set(0, 0.72, 0);
+    this.headGroup.rotation.set(
+      clamp(-pitchRad * 0.3, -0.25, 0.25),
+      -carveAngleRad * 0.35,
+      carveAngleRad * 0.15,
+      'YXZ',
+    );
+
     const hipY = upperY + 0.05;
-    this.leftLegGroup.position.set(-0.15, hipY, 0);
-    this.rightLegGroup.position.set(0.15, hipY, 0);
-    this.leftLegGroup.rotation.set(wb * legSin * 0.50, lerp(0, herringboneYaw * 0.4, wb), 0);
-    this.rightLegGroup.rotation.set(-wb * legSin * 0.50, lerp(0, -herringboneYaw * 0.4, wb), 0);
+    const lLegStepY = clamp((lLocalY - avgSkiLocalY) * 0.7, -0.08, 0.14);
+    const rLegStepY = clamp((rLocalY - avgSkiLocalY) * 0.7, -0.08, 0.14);
+    this.leftLegGroup.position.set(-0.15, hipY + lLegStepY, 0);
+    this.rightLegGroup.position.set(0.15, hipY + rLegStepY, 0);
+    this.leftLegGroup.rotation.set(wb * legSin * 0.5, lerp(0, herringboneYaw * 0.4, wb), 0);
+    this.rightLegGroup.rotation.set(-wb * legSin * 0.5, lerp(0, -herringboneYaw * 0.4, wb), 0);
 
-    // Rhythmic pole/arm motion (diagonal stride opposite to leg swing when walking)
     const skiArmSwing = grounded ? Math.sin(simState.elapsedSec * 7.5) * 0.12 * speedNorm : -0.35;
     const skiArmZ = !grounded ? -0.45 : -0.15;
-    this.leftArmGroup.rotation.x = lerp(skiArmSwing, -legSin * 0.45 + 0.15, wb);
-    this.rightArmGroup.rotation.x = lerp(-skiArmSwing, legSin * 0.45 + 0.15, wb);
-    this.leftArmGroup.rotation.z = lerp(skiArmZ, -0.18, wb);
-    this.rightArmGroup.rotation.z = lerp(-skiArmZ, 0.18, wb);
+    this.leftArmGroup.position.set(-0.34, 0.62, 0);
+    this.rightArmGroup.position.set(0.34, 0.62, 0);
+    this.leftArmGroup.rotation.set(lerp(skiArmSwing, -legSin * 0.45 + 0.15, wb), 0, lerp(skiArmZ, -0.18, wb), 'YXZ');
+    this.rightArmGroup.rotation.set(lerp(-skiArmSwing, legSin * 0.45 + 0.15, wb), 0, lerp(-skiArmZ, 0.18, wb), 'YXZ');
+
+    // 4. Smooth post-wipeout stand-up blend onto conformed skis
+    if (this.standUpTimerSec > 0) {
+      const standProgress = clamp(1 - this.standUpTimerSec / STAND_UP_DURATION_SEC, 0, 1);
+      const blend = smoothstep(0, 1, standProgress);
+      const st = this.standStart;
+
+      this.leanGroup.position.lerpVectors(st.leanPos, this.leanGroup.position, blend);
+      _targetQuat.copy(this.leanGroup.quaternion);
+      this.leanGroup.quaternion.copy(st.leanQuat).slerp(_targetQuat, blend);
+
+      this.upperBodyGroup.position.lerpVectors(st.upperPos, this.upperBodyGroup.position, blend);
+      _targetQuat.copy(this.upperBodyGroup.quaternion);
+      this.upperBodyGroup.quaternion.copy(st.upperQuat).slerp(_targetQuat, blend);
+
+      _targetQuat.copy(this.headGroup.quaternion);
+      this.headGroup.quaternion.copy(st.headQuat).slerp(_targetQuat, blend);
+
+      this.leftLegGroup.position.lerpVectors(st.leftLegPos, this.leftLegGroup.position, blend);
+      this.rightLegGroup.position.lerpVectors(st.rightLegPos, this.rightLegGroup.position, blend);
+      _targetQuat.copy(this.leftLegGroup.quaternion);
+      this.leftLegGroup.quaternion.copy(st.leftLegQuat).slerp(_targetQuat, blend);
+      _targetQuat.copy(this.rightLegGroup.quaternion);
+      this.rightLegGroup.quaternion.copy(st.rightLegQuat).slerp(_targetQuat, blend);
+
+      _targetQuat.copy(this.leftArmGroup.quaternion);
+      this.leftArmGroup.quaternion.copy(st.leftArmQuat).slerp(_targetQuat, blend);
+      _targetQuat.copy(this.rightArmGroup.quaternion);
+      this.rightArmGroup.quaternion.copy(st.rightArmQuat).slerp(_targetQuat, blend);
+
+      this.standUpTimerSec = Math.max(0, this.standUpTimerSec - safeDt);
+    }
   }
 
   dispose(): void {

@@ -2616,11 +2616,11 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(leftSki.rotation.y).toBeGreaterThan(0.2);
     expect(rightSki.rotation.y).toBeLessThan(-0.2);
 
-    // Wipeout resets walking offsets cleanly
+    // Wipeout engages articulated ragdoll cleanly with finite ski transforms
     rig.sync({ ...walkState(Math.PI * 0.5, 0.3), skierState: 'wipeout' }, 1, 1 / 30);
-    expect(leftSki.position.z).toBe(0);
-    expect(rightSki.position.z).toBe(0);
-    expect(leftSki.rotation.x).toBe(0);
+    expect(rig.isRagdollActive).toBe(true);
+    expect(Number.isFinite(leftSki.position.z)).toBe(true);
+    expect(Number.isFinite(rightSki.position.z)).toBe(true);
 
     // CarveSprayVfx suppresses continuous spray emission while walking
     const walkingPose = {

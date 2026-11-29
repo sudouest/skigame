@@ -96,9 +96,7 @@ const _camQuat = new THREE.Quaternion();
 const _rollQuat = new THREE.Quaternion();
 const _tiltQuat = new THREE.Quaternion();
 const _yawQuat = new THREE.Quaternion();
-const _hitQuat = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
-const _xAxis = new THREE.Vector3(1, 0, 0);
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _zAxis = new THREE.Vector3(0, 0, 1);
 const _normal = new THREE.Vector3();
@@ -272,7 +270,6 @@ function composeRockQuaternion(
   nz: number,
   slopeTiltFactor: number,
   yawRad: number,
-  triggered: boolean,
   outQuat: THREE.Quaternion,
 ): number {
   let unitNy = 1;
@@ -299,10 +296,6 @@ function composeRockQuaternion(
   outQuat.identity().slerp(_tiltQuat, slopeTiltFactor);
   _yawQuat.setFromAxisAngle(_yAxis, safeYaw);
   outQuat.multiply(_yawQuat);
-  if (triggered) {
-    _hitQuat.setFromAxisAngle(_xAxis, 0.35);
-    outQuat.multiply(_hitQuat);
-  }
   return unitNy;
 }
 
@@ -349,7 +342,6 @@ export class InstancePools {
           item.normalZ,
           ROCK_ARCHETYPE_METRICS[item.rockArchetype].slopeTiltFactor,
           item.yawRad,
-          false,
           _quat,
         );
         computeOffPisteRockScale(item.rockArchetype, item.width, item.height, _scale);
@@ -638,7 +630,6 @@ export class InstancePools {
       const py = hazards.posY[i]!;
       const pz = hazards.posZ[i]!;
       const yaw = hazards.yawRad[i]!;
-      const triggered = hazards.triggered[i]! !== 0;
       const segId = hazards.segmentIds[i] ?? 0;
       const hazardStageId = resolveSegmentStageId(
         simState.trailWindow,
@@ -652,7 +643,6 @@ export class InstancePools {
       if (defId === 'pine_tree' || def?.visual.kind === 'billboard') {
         if (dynBbCount >= this.dynamicBillboards.capacity) continue;
         const hScale = hazards.scale[i] || 1;
-        const tilt = triggered ? 0.55 : 1.0;
         const absQx = Math.round((px + simState.rebase.offsetX) * 4);
         const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
         const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x7f4a7c15) >>> 0);
@@ -666,10 +656,10 @@ export class InstancePools {
         if (prop) {
           const baseH = 6.8 * hScale * prop.heightScale;
           w = baseH * prop.aspect;
-          h = baseH * tilt;
+          h = baseH;
         } else {
           w = 4.6 * hScale;
-          h = 6.8 * hScale * tilt;
+          h = 6.8 * hScale;
         }
         _pos.set(px, py, pz);
         _quat.identity();
@@ -699,8 +689,7 @@ export class InstancePools {
 
       const r = hazards.radius[i]! > 0 ? hazards.radius[i]! : (def?.collider.radius ?? 1);
       const h = hazards.height[i]! > 0 ? hazards.height[i]! : (def?.collider.height ?? 1);
-      const shrink = triggered ? 0.65 : 1.0;
-      computeHazardRockScale(archetype, r, h, shrink, _scale);
+      computeHazardRockScale(archetype, r, h, 1.0, _scale);
 
       const unitNy = composeRockQuaternion(
         hazards.normalX[i]!,
@@ -708,7 +697,6 @@ export class InstancePools {
         hazards.normalZ[i]!,
         ROCK_ARCHETYPE_METRICS[archetype].slopeTiltFactor,
         yaw,
-        triggered,
         _quat,
       );
       // Match off-piste computeScenerySlopeSinkY diameter factor (2 * radius * 0.45) so steep bases seat flush.

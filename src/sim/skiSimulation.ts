@@ -266,6 +266,42 @@ export class SkiSimulation {
     }
   };
 
+  private readonly visitHazardRecoveryPush = (idx: number, _distSq: number): void => {
+    const curr = this.state.currSkier;
+    const hx = this.pools.hazards.posX[idx]!;
+    const hy = this.pools.hazards.posY[idx]!;
+    const hz = this.pools.hazards.posZ[idx]!;
+    const hr = this.pools.hazards.radius[idx]!;
+    const hh = this.pools.hazards.height[idx]!;
+    const clearance = curr.posY - Math.max(hy, this.state.surfaceSample.groundY);
+    if (clearance > hh + 0.5) return;
+
+    const dx = curr.posX - hx;
+    const dz = curr.posZ - hz;
+    const minClear = hr + this.skierDef.stats.collisionRadius + 0.65;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minClear * minClear) return;
+
+    // Push cross-slope laterally beside the hazard so standing up clears its downhill path
+    const rawTx = this.state.surfaceSample.tangentX;
+    const rawTz = this.state.surfaceSample.tangentZ;
+    const tLen = Math.hypot(rawTx, rawTz);
+    const tx = tLen > 1e-4 ? rawTx / tLen : 0;
+    const tz = tLen > 1e-4 ? rawTz / tLen : -1;
+    const rx = -tz;
+    const rz = tx;
+
+    const along = dx * tx + dz * tz;
+    const lat = dx * rx + dz * rz;
+    const side = Math.abs(lat) > 0.15 ? (lat >= 0 ? 1 : -1) : this.state.surfaceSample.x >= 0 ? -1 : 1;
+    const targetClear = hr + this.skierDef.stats.collisionRadius + 0.85;
+    const neededLat = Math.sqrt(Math.max(0, targetClear * targetClear - Math.min(along * along, targetClear * targetClear * 0.5)));
+    const finalLat = Math.max(Math.abs(lat), neededLat) * side;
+
+    curr.posX = hx + along * tx + finalLat * rx;
+    curr.posZ = hz + along * tz + finalLat * rz;
+  };
+
   private readonly visitPresentPickup = (idx: number, _distSq: number): void => {
     if (this.pools.presents.collected[idx] !== 0) return;
     const defId = this.pools.presents.defIds[idx];
@@ -1207,6 +1243,17 @@ export class SkiSimulation {
     return best;
   }
 
+  private nudgeClearOfNearbyHazards(curr: { posX: number; posZ: number }): void {
+    for (let pass = 0; pass < 2; pass++) {
+      this.hazardGrid.forEachInRadius(
+        curr.posX,
+        curr.posZ,
+        3.8,
+        this.visitHazardRecoveryPush,
+      );
+    }
+  }
+
   private recoverFromWipeout(): void {
     this.chasmTrapTimerSec = 0;
     const curr = this.state.currSkier;
@@ -1225,12 +1272,37 @@ export class SkiSimulation {
 
     const forceSafeX =
       this.wipeoutRecoveryMode === 'safeX' ||
-      surface.onPiste ||
       surface.inChasmZone ||
       surface.normalY < 0.72 ||
       nearStructure;
 
-    if (forceSafeX) {
+    if (!forceSafeX) {
+      this.nudgeClearOfNearbyHazards(curr);
+      this.surfaceSampler.sampleSurface(
+        curr.posX,
+        curr.posZ,
+        surface.segmentId,
+        surface.s,
+        this.state.surfaceSample,
+      );
+      curr.posY = this.state.surfaceSample.groundY;
+    }
+
+    const postLocalNearStructure =
+      !forceSafeX &&
+      this.findOverlappingStructure(
+        curr.posX,
+        curr.posY,
+        curr.posZ,
+        this.skierDef.stats.collisionRadius + 1.0,
+      ) >= 0;
+
+    if (
+      forceSafeX ||
+      this.state.surfaceSample.inChasmZone ||
+      this.state.surfaceSample.normalY < 0.72 ||
+      postLocalNearStructure
+    ) {
       let seg = this.trailWindow.getActiveSegmentById(surface.segmentId);
       if (!seg || seg.id === this.trailWindow.prev?.id) {
         seg = this.trailWindow.curr;
@@ -1244,15 +1316,6 @@ export class SkiSimulation {
       this.surfaceSampler.sampleSurface(wx, wz, seg.id, targetS, this.state.surfaceSample);
       curr.posX = wx;
       curr.posZ = wz;
-      curr.posY = this.state.surfaceSample.groundY;
-    } else {
-      this.surfaceSampler.sampleSurface(
-        curr.posX,
-        curr.posZ,
-        surface.segmentId,
-        surface.s,
-        this.state.surfaceSample,
-      );
       curr.posY = this.state.surfaceSample.groundY;
     }
 

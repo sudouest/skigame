@@ -420,7 +420,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const intent = createMutablePlayerIntent();
 
     // Advance along safeX until right before the first rebase triggers
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 1200; i++) {
       const st = sim.getState();
       if (
         Math.abs(st.currSkier.posX) >= 122 ||
@@ -455,7 +455,10 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
 
     // Step until WORLD_REBASED triggers (without crossing a fork progression change)
     let rebased = false;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 180; i++) {
+      const st = sim.getState();
+      const targetX = st.trailWindow.curr.sampleSafeX(st.surfaceSample.s + 10);
+      intent.steer = clamp((targetX - st.surfaceSample.x) * 0.14, -1, 1);
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
       if (sim.getState().rebase.rebaseCount > baseRebaseCount) {

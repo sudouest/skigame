@@ -282,6 +282,26 @@ export {
 } from './models/skiRampModel';
 export { SkierRig } from './skierRig';
 export {
+  createSkiConformedPoseOut,
+  createSkierSurfaceEvalOut,
+  evaluateSkierSurface,
+  evaluateSkierSurfaceY,
+  RAGDOLL_PARTICLE_COUNT,
+  RP_CHEST,
+  RP_HEAD,
+  RP_LEFT_FOOT,
+  RP_LEFT_HAND,
+  RP_PELVIS,
+  RP_RIGHT_FOOT,
+  RP_RIGHT_HAND,
+  SkierRagdoll,
+  solveConformedSkiPose,
+  type RagdollInitialWorldPoints,
+  type RagdollPoseOutput,
+  type SkiConformedPoseOut,
+  type SkierSurfaceEvalOut,
+} from './skierRagdoll';
+export {
   CLIPMAP_ANCHOR_RECENTER_THRESHOLD_M,
   CLIPMAP_COMMITTED_SIZE,
   CLIPMAP_GUARD_HALF,
