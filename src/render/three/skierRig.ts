@@ -19,6 +19,7 @@ import {
 import type { SharedToonMaterials } from './toonMaterials';
 
 const STAND_UP_DURATION_SEC = 0.45;
+const STUMBLE_POSE_DURATION_SEC = 0.34;
 const LOCAL_RECOVERY_TELEPORT_THRESH_M = 2.5;
 
 const _leftSkiOut = createSkiConformedPoseOut();
@@ -107,6 +108,8 @@ export class SkierRig {
   private groundConformBlend = 1;
   private wasWipeout = false;
   private wasAirlift = false;
+  private stumbleTimerSec = 0;
+  private stumbleSide = 1;
   private lastTickCount = -1;
   private hasLastWorldPos = false;
   private readonly lastWorldPos = new THREE.Vector3();
@@ -229,12 +232,18 @@ export class SkierRig {
     this.wasWipeout = false;
     this.wasAirlift = false;
     this.standUpTimerSec = 0;
+    this.stumbleTimerSec = 0;
     this.hasLastWorldPos = false;
     this.lastTickCount = -1;
     this.skiBankRad = 0;
     this.walkBlend = 0;
     this.groundConformBlend = 1;
     this.lastPreCrashVel.set(0, 0, -10);
+  }
+
+  triggerStumble(): void {
+    this.stumbleTimerSec = STUMBLE_POSE_DURATION_SEC;
+    this.stumbleSide = -this.stumbleSide;
   }
 
   private buildMeshes(skierId: string): void {
@@ -614,7 +623,9 @@ export class SkierRig {
     this.bodyGroup.position.set(0, 0, 0);
     this.bodyGroup.rotation.set(0, 0, 0);
 
-    const braking = curr.braking;
+    const prevBrake = prev.brakeAmount ?? (prev.braking ? 1 : 0);
+    const currBrake = curr.brakeAmount ?? (curr.braking ? 1 : 0);
+    const brakeAmount = clamp(lerp(prevBrake, currBrake, t), 0, 1);
     const grounded = curr.grounded;
     const speedNorm = clamp(speed / 35, 0, 1);
     const targetWalk = curr.walking && grounded ? 1 : 0;
@@ -651,8 +662,8 @@ export class SkierRig {
     }
     this.skiBankRad = lerp(this.skiBankRad, targetBankRad, grounded ? 0.28 : 0.14);
 
-    // Snowplow V-wedge on brake, blended to diagonal stride / uphill herringbone V-splay when walking
-    const wedgeYaw = braking ? 0.34 : 0;
+    // Snowplow V-wedge on brake (continuous 0..1 parallel -> wedge), or herringbone when walking
+    const wedgeYaw = 0.36 * brakeAmount;
     const uphillRatio = clamp((pitchRad - 0.03) / 0.35, 0, 1);
     const herringboneYaw = lerp(0.06, 0.34, uphillRatio);
     const leftSkiYaw = lerp(-wedgeYaw, herringboneYaw, wb);
@@ -719,6 +730,19 @@ export class SkierRig {
       rRoll = lerp(fallbackRoll, _rightSkiOut.rollRad, conformR);
     }
 
+    const stumbleU = this.stumbleTimerSec > 0 ? clamp(this.stumbleTimerSec / STUMBLE_POSE_DURATION_SEC, 0, 1) : 0;
+    const stumbleEnv =
+      stumbleU > 0 ? Math.sin(((1 - stumbleU) * 0.7 + 0.3) * Math.PI) : 0;
+    if (stumbleEnv > 0) {
+      if (this.stumbleSide < 0) {
+        lLocalY += 0.18 * stumbleEnv;
+        lPitch += 0.26 * stumbleEnv;
+      } else {
+        rLocalY += 0.18 * stumbleEnv;
+        rPitch += 0.26 * stumbleEnv;
+      }
+    }
+
     this.leftSkiGroup.position.set(-0.22, lLocalY, leftWalkZ);
     this.leftSkiGroup.rotation.set(lPitch, leftSkiYaw, lRoll, 'YXZ');
     this.rightSkiGroup.position.set(0.22, rLocalY, rightWalkZ);
@@ -732,8 +756,8 @@ export class SkierRig {
     this.leanGroup.position.set(0, leanBaseY, 0);
     this.leanGroup.rotation.set(avgSkiPitch * 0.85, 0, -carveAngleRad * 0.85, 'YXZ');
 
-    const skiCrouchY = !grounded ? 0.31 : braking ? 0.28 : 0.42 - speedNorm * 0.08;
-    const skiLeanX = !grounded ? -0.35 : braking ? 0.12 : -0.18 - speedNorm * 0.16;
+    const skiCrouchY = !grounded ? 0.31 : lerp(0.42 - speedNorm * 0.08, 0.28, brakeAmount);
+    const skiLeanX = !grounded ? -0.35 : lerp(-0.18 - speedNorm * 0.16, 0.12, brakeAmount);
     const walkTorsoY = 0.44 + Math.abs(legSin) * 0.045;
     const walkLeanX = -0.06 - uphillRatio * 0.16;
     const upperY = lerp(skiCrouchY, walkTorsoY, wb);
@@ -742,7 +766,7 @@ export class SkierRig {
     this.upperBodyGroup.rotation.set(
       lerp(skiLeanX, walkLeanX, wb),
       0,
-      wb * legSin * 0.065,
+      wb * legSin * 0.065 + this.stumbleSide * 0.16 * stumbleEnv,
       'YXZ',
     );
 
@@ -766,8 +790,18 @@ export class SkierRig {
     const skiArmZ = !grounded ? -0.45 : -0.15;
     this.leftArmGroup.position.set(-0.34, 0.62, 0);
     this.rightArmGroup.position.set(0.34, 0.62, 0);
-    this.leftArmGroup.rotation.set(lerp(skiArmSwing, -legSin * 0.45 + 0.15, wb), 0, lerp(skiArmZ, -0.18, wb), 'YXZ');
-    this.rightArmGroup.rotation.set(lerp(-skiArmSwing, legSin * 0.45 + 0.15, wb), 0, lerp(-skiArmZ, 0.18, wb), 'YXZ');
+    this.leftArmGroup.rotation.set(
+      lerp(skiArmSwing, -legSin * 0.45 + 0.15, wb),
+      0,
+      lerp(skiArmZ, -0.18, wb) - 0.45 * stumbleEnv,
+      'YXZ',
+    );
+    this.rightArmGroup.rotation.set(
+      lerp(-skiArmSwing, legSin * 0.45 + 0.15, wb),
+      0,
+      lerp(-skiArmZ, 0.18, wb) + 0.45 * stumbleEnv,
+      'YXZ',
+    );
 
     // 4. Smooth post-wipeout stand-up blend onto conformed skis
     if (this.standUpTimerSec > 0) {
@@ -799,6 +833,9 @@ export class SkierRig {
       this.rightArmGroup.quaternion.copy(st.rightArmQuat).slerp(_targetQuat, blend);
 
       this.standUpTimerSec = Math.max(0, this.standUpTimerSec - safeDt);
+    }
+    if (this.stumbleTimerSec > 0) {
+      this.stumbleTimerSec = Math.max(0, this.stumbleTimerSec - safeDt);
     }
   }
 

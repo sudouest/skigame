@@ -87,24 +87,6 @@ export const HUD_STYLES = `
   }
 }
 
-.sg-stumble-flash {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  background: radial-gradient(
-    ellipse at center,
-    rgba(217, 72, 59, 0) 52%,
-    rgba(217, 72, 59, 0.52) 100%
-  );
-  transition: opacity 0.22s ease-out;
-  z-index: 2;
-}
-
-.sg-stumble-flash.sg-stumble-active {
-  opacity: 1;
-}
-
 /* Top HUD Row: Auto-fading Points (left), Sunset Clock Dial (center), Minimal Pause + Stage Toast (right) */
 .sg-topbar {
   position: absolute;

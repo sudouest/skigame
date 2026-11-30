@@ -313,6 +313,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     sim.savePreviousPoses();
     sim.step(FIXED_DT, intent);
     expect(sim.getState().carriedCount).toBeGreaterThanOrEqual(1);
+    expect(sim.getState().score).toBe(0);
     expect(events).toContain('pickup');
 
     // Move directly into first active Delivery Zone
@@ -332,6 +333,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     sim.step(FIXED_DT, intent);
     expect(sim.getState().carriedCount).toBe(0);
     expect(sim.getState().deliveredTotal).toBeGreaterThanOrEqual(1);
+    expect(sim.getState().score).toBeGreaterThan(0);
     expect(sim.getState().comboMultiplier).toBeGreaterThan(1);
     expect(sim.getState().comboDurationSec).toBeGreaterThan(0);
     expect(sim.getState().entities.tossedPresents.count).toBeGreaterThanOrEqual(1);
@@ -1580,5 +1582,45 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     }
     expect(aerialIndices.some((idx) => presents.collected[idx] === 1)).toBe(true);
     s.dispose();
+  });
+
+  it('applies continuous brakeAmount proportionally from parallel glide (0) to full snowplow wedge (1)', () => {
+    const runWithBrakeAmount = (brakeAmount: number): { endSpeed: number; brakeAmount: number } => {
+      const sim = new SkiSimulation({ seed: 21, startStageId: 'powder-bowl' });
+      const st = sim.getState();
+      const internal = st as unknown as {
+        currSkier: { velX: number; velY: number; velZ: number; speed: number };
+      };
+      // Start at 22 m/s downhill on powder-bowl
+      const surf = st.surfaceSample;
+      internal.currSkier.velX = surf.tangentX * 22;
+      internal.currSkier.velY = surf.tangentY * 22;
+      internal.currSkier.velZ = surf.tangentZ * 22;
+      internal.currSkier.speed = 22;
+
+      const intent = createMutablePlayerIntent();
+      intent.brake = brakeAmount > 0.08;
+      intent.brakeAmount = brakeAmount;
+      for (let i = 0; i < 30; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      const res = {
+        endSpeed: st.currSkier.speed,
+        brakeAmount: st.currSkier.brakeAmount ?? 0,
+      };
+      sim.dispose();
+      return res;
+    };
+
+    const parallel = runWithBrakeAmount(0);
+    const half = runWithBrakeAmount(0.5);
+    const full = runWithBrakeAmount(1.0);
+
+    expect(parallel.brakeAmount).toBe(0);
+    expect(half.brakeAmount).toBeCloseTo(0.5, 4);
+    expect(full.brakeAmount).toBe(1);
+    expect(parallel.endSpeed).toBeGreaterThan(half.endSpeed + 2.0);
+    expect(half.endSpeed).toBeGreaterThan(full.endSpeed + 2.0);
   });
 });

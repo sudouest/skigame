@@ -170,6 +170,7 @@ function createSimStateForRig(
     pitchRad?: number;
     grounded?: boolean;
     braking?: boolean;
+    brakeAmount?: number;
     walking?: boolean;
     walkPhaseRad?: number;
     rampCount?: number;
@@ -235,6 +236,7 @@ function createSimStateForRig(
     normalZ: evalOut.normalZ,
     grounded: overrides.grounded ?? true,
     braking: overrides.braking ?? false,
+    brakeAmount: overrides.brakeAmount,
     walking: overrides.walking ?? false,
     walkPhaseRad: overrides.walkPhaseRad ?? 0,
   };
@@ -983,5 +985,38 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
     const stats = tracker.getStats();
     expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
     expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
+  });
+
+  it('angles skis proportionally from parallel (0) to wedge (1) via brakeAmount and kicks pose cleanly on stumble', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const shared = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_alpine');
+    const terrain = createContinuousTerrainField((_x, z) => z * 0.2);
+
+    const leftSki = rig.rootGroup.getObjectByName('SkierLeftSkiGroup') as THREE.Group;
+    const rightSki = rig.rootGroup.getObjectByName('SkierRightSkiGroup') as THREE.Group;
+
+    rig.sync(createSimStateForRig(terrain, { posZ: -10, braking: false, brakeAmount: 0 }), 1.0, 1 / 60);
+    expect(leftSki.rotation.y).toBeCloseTo(0, 5);
+    expect(rightSki.rotation.y).toBeCloseTo(0, 5);
+
+    rig.sync(createSimStateForRig(terrain, { posZ: -12, braking: true, brakeAmount: 0.5 }), 1.0, 1 / 60);
+    expect(leftSki.rotation.y).toBeCloseTo(-0.18, 4);
+    expect(rightSki.rotation.y).toBeCloseTo(0.18, 4);
+
+    const fullState = createSimStateForRig(terrain, { posZ: -14, braking: true, brakeAmount: 1.0 });
+    rig.sync(fullState, 1.0, 1 / 60);
+    expect(leftSki.rotation.y).toBeCloseTo(-0.36, 4);
+    expect(rightSki.rotation.y).toBeCloseTo(0.36, 4);
+
+    // Triggering stumble kicks pose upward cleanly without sinking skis below terrain
+    rig.triggerStumble();
+    rig.sync(fullState, 1.0, 1 / 60);
+    assertSkisAboveSurface(rig, fullState, fullState.currSkier.posY);
+
+    rig.dispose();
+    tracker.disposeAll();
   });
 });

@@ -90,6 +90,7 @@ export interface MutableSkierPose {
   normalZ: number;
   grounded: boolean;
   braking: boolean;
+  brakeAmount: number;
   walking: boolean;
   walkPhaseRad: number;
 }
@@ -112,6 +113,7 @@ export function createMutableSkierPose(): MutableSkierPose {
     normalZ: 0,
     grounded: true,
     braking: false,
+    brakeAmount: 0,
     walking: false,
     walkPhaseRad: 0,
   };
@@ -134,6 +136,7 @@ export function copySkierPose(src: SkierPose, dst: MutableSkierPose): void {
   dst.normalZ = src.normalZ;
   dst.grounded = src.grounded;
   dst.braking = src.braking;
+  dst.brakeAmount = src.brakeAmount ?? (src.braking ? 1 : 0);
   dst.walking = src.walking;
   dst.walkPhaseRad = src.walkPhaseRad;
 }
@@ -417,8 +420,15 @@ export class SkiPhysics {
     const surfaceType: SurfaceType = this.activeRampIndex >= 0 ? 'packed' : surface.surfaceType;
     const params = this.computeSurfaceDynamics(surfaceType, surface.pisteWeight, skierDef);
     const steerInput = clamp(intent.steer + intent.pointerSteerDelta * POINTER_STEER_GAIN, -1, 1);
-    const braking = intent.brake && effectiveGrounded;
+    const rawBrake = clamp(
+      intent.brakeAmount !== undefined ? intent.brakeAmount : intent.brake ? 1 : 0,
+      0,
+      1,
+    );
+    const brakeAmount = effectiveGrounded ? rawBrake : 0;
+    const braking = brakeAmount > 0.08;
     skier.braking = braking;
+    skier.brakeAmount = brakeAmount;
 
     const rockWalkable = surfaceType !== 'rock' || ny >= WALK_COS_MAX_ROCK_SLOPE;
     const inDeepChasm =
@@ -429,7 +439,7 @@ export class SkiPhysics {
       this.physicallyGrounded &&
       climbableHere &&
       this.activeRampIndex < 0 &&
-      !braking &&
+      brakeAmount < 0.25 &&
       rockWalkable &&
       !inDeepChasm;
     if (!canWalkHere) {
@@ -548,7 +558,7 @@ export class SkiPhysics {
         if (
           vFwd < 6.0 &&
           vFwd >= -0.5 &&
-          !braking &&
+          brakeAmount < 0.2 &&
           surfaceType !== 'rock' &&
           fHatY < 0.02 &&
           netGravFwdAccel > WALK_ENTER_GRAV_MARGIN_MPS2
@@ -570,23 +580,26 @@ export class SkiPhysics {
         if (
           latEnergyRemoved > 0 &&
           vFwd >= 0 &&
-          !braking &&
+          brakeAmount < 0.99 &&
           params.carveEfficiency > 0 &&
           fHatY <= 0.02
         ) {
-          vFwd = Math.sqrt(vFwd * vFwd + params.carveEfficiency * latEnergyRemoved);
+          vFwd = Math.sqrt(
+            vFwd * vFwd + params.carveEfficiency * (1 - brakeAmount) * latEnergyRemoved,
+          );
         }
 
-        // Snowplow braking (never boosts speed uphill or from slow speeds)
-        if (braking) {
+        // Proportional snowplow braking (0 = parallel glide, 1 = full wedge; never boosts uphill)
+        if (brakeAmount > 0.01) {
+          const brakeDecel = 27.0 * brakeAmount * dt;
           if (vFwd > 4.5 && fHatY <= 0.05) {
-            vFwd = Math.max(4.5, vFwd - 27.0 * dt);
+            vFwd = Math.max(4.5, vFwd - brakeDecel);
           } else if (vFwd > 0) {
-            vFwd = Math.max(0, vFwd - 27.0 * dt);
+            vFwd = Math.max(0, vFwd - brakeDecel);
           } else if (vFwd < 0) {
-            vFwd = Math.min(0, vFwd + 27.0 * dt);
+            vFwd = Math.min(0, vFwd + brakeDecel);
           }
-          vLat *= Math.exp(-10.0 * dt);
+          vLat *= Math.exp(-10.0 * brakeAmount * dt);
         }
 
         // Signed Coulomb + viscous plough + aerodynamic drag (strictly dissipative)
@@ -1196,6 +1209,7 @@ export class SkiPhysics {
     this.physicallyGrounded = res.isSupported && res.groundNormalY >= COS_MAX_CLIMBABLE_SLOPE;
     skier.grounded = this.physicallyGrounded;
     skier.braking = false;
+    skier.brakeAmount = 0;
     this.walkingActive = false;
     this.walkStallTimerSec = 0;
     skier.walking = false;

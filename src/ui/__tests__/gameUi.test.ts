@@ -583,13 +583,13 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     });
     expect(mountEl.findByClass('sg-edge-pulse')).toHaveLength(0);
 
-    // 2. Pickup reveals points + score delta keeps them visible, then fades out cleanly after 2.4s
+    // 2. Pickup loads backpack without revealing score HUD; delivery updates score & reveals points HUD for 2.4s
     eventBus.emit('PRESENT_PICKED_UP', {
       presentDefId: 'gift_rare',
       worldX: 0,
       worldY: 0,
       worldZ: -20,
-      pickupPoints: 100,
+      pickupPoints: 0,
       carriedCount: 1,
       maxCapacity: 12,
     });
@@ -608,10 +608,40 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       },
       0.1,
     );
-    expect(pointsHud.classList.contains('sg-points-visible')).toBe(true);
+    expect(pointsHud.classList.contains('sg-points-faded')).toBe(true);
+    expect(pointsHud.classList.contains('sg-points-visible')).toBe(false);
     expect(clockWrap.classList.contains('sg-hidden')).toBe(false);
     expect(clockTime.textContent).toBe('1:15');
     expect(clockPill.dataset.urgency).toBe('normal');
+
+    (sim.getState() as unknown as { score: number }).score = 240;
+    eventBus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'child_solo',
+      countDelivered: 1,
+      pointsAwarded: 240,
+      comboMultiplier: 1.5,
+      totalScore: 240,
+      timeBonusSec: 4.5,
+      worldX: 0,
+      worldY: 0,
+      worldZ: -35,
+    });
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(pointsHud.classList.contains('sg-points-visible')).toBe(true);
 
     for (let i = 0; i < 6; i++) {
       ui.update(
@@ -725,12 +755,12 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     sim.dispose();
   });
 
-  it('announces FORK_ENTERED inline on stage pill, handles stumble chip/flash, and resets cleanly', () => {
+  it('announces FORK_ENTERED inline on stage pill, shows stumble chip without screen flash, and resets cleanly', () => {
     const { mountEl, eventBus, ui, stepUi, dispose } = createHarness();
     const stagePill = mountEl.findByClass('sg-stage-pill')[0]!;
     const chip = mountEl.findByClass('sg-pickup-chip')[0]!;
-    const flash = mountEl.findByClass('sg-stumble-flash')[0]!;
     const ribbon = mountEl.findByClass('sg-broadcast-ribbon')[0]!;
+    expect(mountEl.findByClass('sg-stumble-flash')).toHaveLength(0);
 
     eventBus.emit('FORK_ENTERED', {
       chosenSide: 'right',
@@ -754,10 +784,9 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     expect(chip.classList.contains('sg-hidden')).toBe(false);
     expect(chip.dataset.tone).toBe('stumble');
     expect(chip.findByClass('sg-pickup-points')[0]!.textContent).toBe('STUMBLE · -1');
-    expect(flash.classList.contains('sg-stumble-active')).toBe(true);
+    expect(mountEl.findByClass('sg-stumble-flash')).toHaveLength(0);
 
     stepUi(0.35);
-    expect(flash.classList.contains('sg-stumble-active')).toBe(false);
 
     eventBus.emit('FORK_ENTERED', {
       chosenSide: 'left',
@@ -780,7 +809,6 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     expect(stagePill.classList.contains('sg-stage-announce')).toBe(false);
     expect(chip.classList.contains('sg-hidden')).toBe(true);
     expect(ribbon.classList.contains('sg-hidden')).toBe(true);
-    expect(flash.classList.contains('sg-stumble-active')).toBe(false);
     dispose();
   });
 });

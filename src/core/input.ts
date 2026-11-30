@@ -63,6 +63,7 @@ export interface InputFrameState {
   readonly jumpHeld: boolean;
   readonly jumpPressed: boolean;
   readonly brakeHeld: boolean;
+  readonly brakeAmount: number;
   readonly toggleBlizzardPressed: boolean;
   readonly toggleDebugPressed: boolean;
   readonly toggleProfilerPressed: boolean;
@@ -77,6 +78,7 @@ export interface MutableInputFrameState {
   jumpHeld: boolean;
   jumpPressed: boolean;
   brakeHeld: boolean;
+  brakeAmount: number;
   toggleBlizzardPressed: boolean;
   toggleDebugPressed: boolean;
   toggleProfilerPressed: boolean;
@@ -92,6 +94,7 @@ export function createInputFrameState(): MutableInputFrameState {
     jumpHeld: false,
     jumpPressed: false,
     brakeHeld: false,
+    brakeAmount: 0,
     toggleBlizzardPressed: false,
     toggleDebugPressed: false,
     toggleProfilerPressed: false,
@@ -564,15 +567,20 @@ export class InputManager {
   sampleFrameInto(out: MutableInputFrameState, recordTiltSteer = true): InputFrameState {
     const keySteer = (this.rightHeld ? 1 : 0) - (this.leftHeld ? 1 : 0);
     const tiltSteer = this.tilt.sampleSteer();
+    const tiltBrake = this.tilt.sampleBrake();
     const tiltActive = this.tilt.isActivelySteering;
     const steer = keySteer !== 0 ? keySteer : tiltActive ? tiltSteer : 0;
     if (recordTiltSteer && tiltActive && Math.abs(tiltSteer) >= 0.12) {
       this._hasSteered = true;
     }
 
+    const allowTouchBrake = !tiltActive;
+    const digitalBrake = this.brakeHeld || (allowTouchBrake && this.touchBrakeHeld);
+    const brakeAmount = digitalBrake ? 1 : tiltActive ? tiltBrake : 0;
+
     const width = this.getViewportWidth();
     // Suppress accidental horizontal touch-drag jitter while live tilt steering is active;
-    // tap-jump, swipe-up-jump, and 2-finger brake remain active.
+    // pitch tilt replaces 2-finger screen brake while tilt control is active.
     const dragPx = tiltActive ? 0 : this.accumulatedDragPx;
     const dragNorm = (dragPx / Math.max(1, width)) * this.dragSensitivity;
 
@@ -581,7 +589,8 @@ export class InputManager {
     out.dragDeltaPx = dragPx;
     out.jumpHeld = this.jumpHeld;
     out.jumpPressed = this.pendingJumpPressed;
-    out.brakeHeld = this.brakeHeld || this.touchBrakeHeld;
+    out.brakeAmount = brakeAmount;
+    out.brakeHeld = brakeAmount > 0.08;
     out.toggleBlizzardPressed = this.pendingBlizzardToggle;
     out.toggleDebugPressed = this.pendingDebugToggle;
     out.toggleProfilerPressed = this.pendingProfilerToggle;

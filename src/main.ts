@@ -122,6 +122,7 @@ export function mountSkiGame(
     intent.pointerSteerDelta = 0;
     intent.jumpPressed = false;
     intent.brake = false;
+    intent.brakeAmount = undefined;
   };
 
   const refreshRenderStats = (): void => {
@@ -322,6 +323,7 @@ export function mountSkiGame(
       // Accumulate edge/delta actions so 120/144 Hz zero-step frames never drop taps or drags
       intent.steer = inputFrame.steer;
       intent.brake = inputFrame.brakeHeld;
+      intent.brakeAmount = inputFrame.brakeAmount;
       intent.pointerSteerDelta += inputFrame.dragDelta * POINTER_DRAG_STEER_SCALE;
       if (inputFrame.jumpPressed) {
         intent.jumpPressed = true;

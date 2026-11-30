@@ -196,12 +196,12 @@ describe('InputManager', () => {
     expect(state.dragDeltaPx).toBe(50);
     pointerTarget.dispatch('pointerup', { pointerId: 1, clientX: 450, clientY: 500 });
 
-    // Deliver initial neutral sample -> active, then tilt right
+    // Deliver initial neutral sample -> active, then tilt right while pitched forward (beta=30 <= 36 deg -> 0 brake)
     sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 30, gamma: 0 });
     now += 200;
     sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 30, gamma: 24 });
 
-    // Accidental drag is suppressed while tilt is active, but tap-jump & 2-finger brake still work
+    // Accidental drag and 2-finger screen hold are suppressed while tilt steering & pitch braking are active
     pointerTarget.dispatch('pointerdown', { pointerId: 2, clientX: 300, clientY: 300, isPrimary: true });
     pointerTarget.dispatch('pointermove', { pointerId: 2, clientX: 380, clientY: 300 });
     pointerTarget.dispatch('pointerdown', { pointerId: 3, clientX: 200, clientY: 300 });
@@ -210,9 +210,28 @@ describe('InputManager', () => {
     expect(state.steer).toBeGreaterThan(0.5);
     expect(state.hasSteered).toBe(true);
     expect(state.dragDeltaPx).toBe(0);
-    expect(state.brakeHeld).toBe(true);
+    expect(state.brakeAmount).toBe(0);
+    expect(state.brakeHeld).toBe(false);
     pointerTarget.dispatch('pointerup', { pointerId: 3, clientX: 200, clientY: 300 });
     pointerTarget.dispatch('pointerup', { pointerId: 2, clientX: 380, clientY: 300 });
+
+    // Pitching phone toward upright increases brakeAmount proportionally -> full brake near upright
+    for (let i = 0; i < 6; i++) {
+      now += 60;
+      sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 56, gamma: 0 });
+    }
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBeGreaterThan(0.2);
+    expect(state.brakeAmount).toBeLessThan(0.8);
+    expect(state.brakeHeld).toBe(true);
+
+    for (let i = 0; i < 6; i++) {
+      now += 60;
+      sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 78, gamma: 0 });
+    }
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBeCloseTo(1, 3);
+    expect(state.brakeHeld).toBe(true);
 
     // Quick tap still triggers jump while tilt is active
     pointerTarget.dispatch('pointerdown', { pointerId: 4, clientX: 300, clientY: 300, isPrimary: true });
@@ -240,7 +259,7 @@ describe('InputManager', () => {
     input.sampleFrameInto(state, false);
     expect(state.hasSteered).toBe(false);
 
-    // Timeout to no-sensor restores touch drag fallback
+    // Timeout to no-sensor restores touch drag AND 2-finger screen brake fallback
     input.disableTilt();
     await input.enableTilt();
     now += 1500;
@@ -248,8 +267,12 @@ describe('InputManager', () => {
     expect(input.tiltStatus).toBe('no-sensor');
     pointerTarget.dispatch('pointerdown', { pointerId: 5, clientX: 300, clientY: 500, isPrimary: true });
     pointerTarget.dispatch('pointermove', { pointerId: 5, clientX: 345, clientY: 500 });
+    pointerTarget.dispatch('pointerdown', { pointerId: 6, clientX: 200, clientY: 500 });
     input.sampleFrameInto(state);
     expect(state.dragDeltaPx).toBe(45);
+    expect(state.brakeHeld).toBe(true);
+    expect(state.brakeAmount).toBe(1);
+    pointerTarget.dispatch('pointerup', { pointerId: 6, clientX: 200, clientY: 500 });
     pointerTarget.dispatch('pointerup', { pointerId: 5, clientX: 345, clientY: 500 });
 
     input.detach();

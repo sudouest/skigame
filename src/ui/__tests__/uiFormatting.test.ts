@@ -335,10 +335,10 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatTiltStatusText(false, 'unsupported')).toContain('unavailable');
     expect(formatTiltStatusText(false, 'waiting')).toBe('');
     expect(formatTiltStatusText(true, 'waiting')).toContain('Waiting');
-    expect(formatTiltStatusText(true, 'active')).toContain('Tilt device');
+    expect(formatTiltStatusText(true, 'active')).toContain('upright to brake');
     expect(formatTiltStatusText(true, 'no-sensor')).toContain('touch drag');
     expect(formatControlsHint(false)).toContain('Drag');
-    expect(formatControlsHint(true)).toContain('Tilt Device');
+    expect(formatControlsHint(true)).toContain('Tilt Upright');
 
     expect(formatSunsetClock(75)).toBe('1:15');
     expect(formatSunsetClock(14.2)).toBe('0:15');

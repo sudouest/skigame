@@ -38,6 +38,8 @@ export interface PlayerIntent {
   readonly jumpPressed: boolean;
   /** Continuous snowplow brake held state. */
   readonly brake: boolean;
+  /** Optional proportional brake intensity in [0, 1] (0 = parallel, 1 = full wedge). */
+  readonly brakeAmount?: number;
 }
 
 export interface MutablePlayerIntent {
@@ -45,6 +47,7 @@ export interface MutablePlayerIntent {
   pointerSteerDelta: number;
   jumpPressed: boolean;
   brake: boolean;
+  brakeAmount?: number;
 }
 
 export function createMutablePlayerIntent(): MutablePlayerIntent {
@@ -935,6 +938,7 @@ export interface SkierPose {
   readonly normalZ: number;
   readonly grounded: boolean;
   readonly braking: boolean;
+  readonly brakeAmount?: number;
   readonly walking: boolean;
   readonly walkPhaseRad: number;
 }

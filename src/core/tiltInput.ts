@@ -61,6 +61,9 @@ export interface TiltInputOptions {
   readonly deadzoneDeg?: number;
   readonly maxTiltDeg?: number;
   readonly curveExponent?: number;
+  readonly parallelPitchDeg?: number;
+  readonly fullBrakePitchDeg?: number;
+  readonly brakeCurveExponent?: number;
   readonly orientationSmoothTauSec?: number;
   readonly motionSmoothTauSec?: number;
   readonly noSensorTimeoutMs?: number;
@@ -187,6 +190,29 @@ export function projectGravityToLateralTiltRad(
   return Math.asin(clamp(lateralG, -1, 1));
 }
 
+const _orientGravOut = { gx: 0, gy: 0, gz: 0 };
+
+function fillGravityFromOrientation(
+  betaDeg: number,
+  gammaDeg: number,
+  out: { gx: number; gy: number; gz: number },
+): boolean {
+  if (!Number.isFinite(betaDeg) || !Number.isFinite(gammaDeg)) {
+    return false;
+  }
+  const b = betaDeg * DEG_TO_RAD;
+  const g = gammaDeg * DEG_TO_RAD;
+  const cosB = Math.cos(b);
+  const sinB = Math.sin(b);
+  const cosG = Math.cos(g);
+  const sinG = Math.sin(g);
+
+  out.gx = cosB * sinG;
+  out.gy = -sinB;
+  out.gz = -cosB * cosG;
+  return true;
+}
+
 /**
  * Computes lateral tilt angle from W3C `DeviceOrientationEvent` (`beta`, `gamma` in degrees).
  * Reconstructs the downward unit gravity vector `g_dev = (cos(b)*sin(g), -sin(b), -cos(b)*cos(g))`
@@ -197,21 +223,78 @@ export function computeTiltFromOrientation(
   gammaDeg: number,
   screenAngle: ScreenOrientationDeg,
 ): number | null {
-  if (!Number.isFinite(betaDeg) || !Number.isFinite(gammaDeg)) {
+  if (!fillGravityFromOrientation(betaDeg, gammaDeg, _orientGravOut)) {
     return null;
   }
-  const b = betaDeg * DEG_TO_RAD;
-  const g = gammaDeg * DEG_TO_RAD;
-  const cosB = Math.cos(b);
-  const sinB = Math.sin(b);
-  const cosG = Math.cos(g);
-  const sinG = Math.sin(g);
+  return projectGravityToLateralTiltRad(
+    _orientGravOut.gx,
+    _orientGravOut.gy,
+    _orientGravOut.gz,
+    screenAngle,
+  );
+}
 
-  const gx = cosB * sinG;
-  const gy = -sinB;
-  const gz = -cosB * cosG;
+/**
+ * Projects a device-local downward gravity vector `(gx, gy, gz)` onto the current
+ * screen-upward / forward-back pitch axis, returning a signed angle in `[-PI, +PI]` radians
+ * where `0` is flat face-up and `+PI/2` is vertical upright facing the user.
+ */
+export function projectGravityToPitchRad(
+  gx: number,
+  gy: number,
+  gz: number,
+  screenAngle: ScreenOrientationDeg,
+): number | null {
+  if (!Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(gz)) {
+    return null;
+  }
+  const mag = Math.hypot(gx, gy, gz);
+  if (mag < 1e-4) {
+    return null;
+  }
 
-  return projectGravityToLateralTiltRad(gx, gy, gz, screenAngle);
+  const invMag = 1 / mag;
+  const ux = gx * invMag;
+  const uy = gy * invMag;
+  const uz = gz * invMag;
+
+  let downG: number;
+  switch (screenAngle) {
+    case 90:
+      downG = -ux;
+      break;
+    case 180:
+      downG = uy;
+      break;
+    case 270:
+      downG = ux;
+      break;
+    case 0:
+    default:
+      downG = -uy;
+      break;
+  }
+
+  return Math.atan2(downG, -uz);
+}
+
+/**
+ * Computes forward-back device pitch angle from W3C `DeviceOrientationEvent` (`beta`, `gamma`).
+ */
+export function computePitchFromOrientation(
+  betaDeg: number,
+  gammaDeg: number,
+  screenAngle: ScreenOrientationDeg,
+): number | null {
+  if (!fillGravityFromOrientation(betaDeg, gammaDeg, _orientGravOut)) {
+    return null;
+  }
+  return projectGravityToPitchRad(
+    _orientGravOut.gx,
+    _orientGravOut.gy,
+    _orientGravOut.gz,
+    screenAngle,
+  );
 }
 
 /**
@@ -241,6 +324,31 @@ export function computeTiltFromAcceleration(
 }
 
 /**
+ * Computes forward-back pitch angle from `DeviceMotionEvent.accelerationIncludingGravity` (`m/s^2`).
+ */
+export function computePitchFromAcceleration(
+  ax: number,
+  ay: number,
+  az: number,
+  screenAngle: ScreenOrientationDeg,
+  gravitySign: 1 | -1,
+): number | null {
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)) {
+    return null;
+  }
+  const mag = Math.hypot(ax, ay, az);
+  if (mag < MIN_GRAVITY_MAG_MPS2 || mag > MAX_GRAVITY_MAG_MPS2) {
+    return null;
+  }
+  return projectGravityToPitchRad(
+    ax * gravitySign,
+    ay * gravitySign,
+    az * gravitySign,
+    screenAngle,
+  );
+}
+
+/**
  * Maps a signed lateral tilt angle (relative to level horizon 0 rad) into normalized
  * steering `[-1, 1]` with deadzone rejection and a gentle non-linear response curve.
  */
@@ -261,6 +369,24 @@ export function mapTiltRadToSteer(
 }
 
 /**
+ * Maps longitudinal pitch angle (0 rad = flat/forward parallel glide, +PI/2 = vertical upright)
+ * into normalized snowplow braking intensity `[0, 1]`.
+ */
+export function mapPitchRadToBrake(
+  pitchRad: number,
+  parallelPitchRad: number,
+  fullBrakePitchRad: number,
+  curveExponent: number,
+): number {
+  if (!Number.isFinite(pitchRad) || pitchRad <= parallelPitchRad) {
+    return 0;
+  }
+  const span = Math.max(1e-4, fullBrakePitchRad - parallelPitchRad);
+  const norm = clamp((pitchRad - parallelPitchRad) / span, 0, 1);
+  return Math.pow(norm, curveExponent);
+}
+
+/**
  * Cross-platform mobile accelerometer & tilt steering controller.
  * Supports iOS/iPadOS 13+ permission flow, Android/W3C sign normalization,
  * automatic screen-orientation axis remapping, level-horizon neutral, and zero-allocation sampling.
@@ -269,6 +395,9 @@ export class TiltInputController {
   private readonly deadzoneRad: number;
   private readonly maxTiltRad: number;
   private readonly curveExponent: number;
+  private readonly parallelPitchRad: number;
+  private readonly fullBrakePitchRad: number;
+  private readonly brakeCurveExponent: number;
   private readonly orientationSmoothTauSec: number;
   private readonly motionSmoothTauSec: number;
   private readonly noSensorTimeoutMs: number;
@@ -290,7 +419,9 @@ export class TiltInputController {
 
   private hasFilteredTilt = false;
   private filteredTiltRad = 0;
+  private filteredPitchRad = 0;
   private steerValue = 0;
+  private brakeValue = 0;
 
   private readonly onDeviceOrientationListener = (ev: unknown): void => {
     this.handleDeviceOrientation(ev as DeviceOrientationInputEvent);
@@ -306,6 +437,9 @@ export class TiltInputController {
     this.deadzoneRad = (options.deadzoneDeg ?? 3.0) * DEG_TO_RAD;
     this.maxTiltRad = (options.maxTiltDeg ?? 26.0) * DEG_TO_RAD;
     this.curveExponent = options.curveExponent ?? 1.35;
+    this.parallelPitchRad = (options.parallelPitchDeg ?? 36.0) * DEG_TO_RAD;
+    this.fullBrakePitchRad = (options.fullBrakePitchDeg ?? 74.0) * DEG_TO_RAD;
+    this.brakeCurveExponent = options.brakeCurveExponent ?? 1.6;
     this.orientationSmoothTauSec = options.orientationSmoothTauSec ?? 0.045;
     this.motionSmoothTauSec = options.motionSmoothTauSec ?? 0.085;
     this.noSensorTimeoutMs = options.noSensorTimeoutMs ?? 1800;
@@ -427,7 +561,9 @@ export class TiltInputController {
     this.lastSampleMs = -Infinity;
     this.hasFilteredTilt = false;
     this.filteredTiltRad = 0;
+    this.filteredPitchRad = 0;
     this.steerValue = 0;
+    this.brakeValue = 0;
 
     this.attachSensorListeners(host);
     return this._status;
@@ -440,18 +576,21 @@ export class TiltInputController {
     this._enabled = false;
     this.hasFilteredTilt = false;
     this.filteredTiltRad = 0;
+    this.filteredPitchRad = 0;
     this.lastOrientationEventMs = -Infinity;
     this.lastSampleMs = -Infinity;
     this.steerValue = 0;
+    this.brakeValue = 0;
     this._status = this.computeBaseStatus();
   }
 
   /**
-   * Zeroes transient steering across start/pause/restart transitions while keeping
+   * Zeroes transient steering and braking across start/pause/restart transitions while keeping
    * tilt mode enabled.
    */
   resetForTransition(): void {
     this.steerValue = 0;
+    this.brakeValue = 0;
     this.lastSampleMs = -Infinity;
     if (!this._enabled) return;
 
@@ -468,8 +607,10 @@ export class TiltInputController {
 
   handleOrientationChange(): void {
     this.hasFilteredTilt = false;
+    this.filteredPitchRad = 0;
     this.lastSampleMs = -Infinity;
     this.steerValue = 0;
+    this.brakeValue = 0;
     if (this._enabled && this.listenersAttached && this._status !== 'no-sensor') {
       this._status = 'waiting';
       this.enabledAtMs = this.nowMs();
@@ -491,11 +632,12 @@ export class TiltInputController {
 
     const screenAngle = readScreenOrientationDeg(this.host);
     const tiltRad = computeTiltFromOrientation(beta, gamma, screenAngle);
-    if (tiltRad === null) return;
+    const pitchRad = computePitchFromOrientation(beta, gamma, screenAngle);
+    if (tiltRad === null || pitchRad === null) return;
 
     const now = this.nowMs();
     this.lastOrientationEventMs = now;
-    this.ingestTiltRad(tiltRad, now, this.orientationSmoothTauSec);
+    this.ingestTiltSample(tiltRad, pitchRad, now, this.orientationSmoothTauSec);
   }
 
   handleDeviceMotion(event: DeviceMotionInputEvent): void {
@@ -521,33 +663,46 @@ export class TiltInputController {
 
     const screenAngle = readScreenOrientationDeg(this.host);
     const tiltRad = computeTiltFromAcceleration(ax, ay, az, screenAngle, this.gravitySign);
-    if (tiltRad === null) return;
+    const pitchRad = computePitchFromAcceleration(ax, ay, az, screenAngle, this.gravitySign);
+    if (tiltRad === null || pitchRad === null) return;
 
-    this.ingestTiltRad(tiltRad, now, this.motionSmoothTauSec);
+    this.ingestTiltSample(tiltRad, pitchRad, now, this.motionSmoothTauSec);
   }
 
-  sampleSteer(): number {
-    if (!this._enabled) return 0;
+  private canReadActiveTilt(): boolean {
+    if (!this._enabled) return false;
     if (this._status === 'waiting') {
       if (this.nowMs() - this.enabledAtMs >= this.noSensorTimeoutMs) {
         this._status = 'no-sensor';
       }
-      return 0;
+      return false;
     }
-    if (this._status !== 'active') {
-      return 0;
-    }
-    return this.steerValue;
+    return this._status === 'active';
   }
 
-  private ingestTiltRad(rawTiltRad: number, nowMs: number, tauSec: number): void {
+  sampleSteer(): number {
+    return this.canReadActiveTilt() ? this.steerValue : 0;
+  }
+
+  sampleBrake(): number {
+    return this.canReadActiveTilt() ? this.brakeValue : 0;
+  }
+
+  private ingestTiltSample(
+    rawTiltRad: number,
+    rawPitchRad: number,
+    nowMs: number,
+    tauSec: number,
+  ): void {
     if (!this.hasFilteredTilt || !Number.isFinite(this.lastSampleMs)) {
       this.filteredTiltRad = rawTiltRad;
+      this.filteredPitchRad = rawPitchRad;
       this.hasFilteredTilt = true;
     } else {
       const dtSec = clamp((nowMs - this.lastSampleMs) * 0.001, 0, 0.25);
       const alpha = dtSec > 0 ? 1 - Math.exp(-dtSec / Math.max(1e-4, tauSec)) : 0;
       this.filteredTiltRad += (rawTiltRad - this.filteredTiltRad) * alpha;
+      this.filteredPitchRad += (rawPitchRad - this.filteredPitchRad) * alpha;
     }
     this.lastSampleMs = nowMs;
 
@@ -557,6 +712,12 @@ export class TiltInputController {
       this.deadzoneRad,
       this.maxTiltRad,
       this.curveExponent,
+    );
+    this.brakeValue = mapPitchRadToBrake(
+      this.filteredPitchRad,
+      this.parallelPitchRad,
+      this.fullBrakePitchRad,
+      this.brakeCurveExponent,
     );
   }
 

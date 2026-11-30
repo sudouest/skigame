@@ -31,7 +31,6 @@ const LAZY_HINT_DELAY_SEC = 8.0;
 const POINTS_FADE_DELAY_SEC = 2.4;
 const PICKUP_CHIP_DURATION_SEC = 1.45;
 const STAGE_ANNOUNCE_DURATION_SEC = 2.3;
-const STUMBLE_FLASH_DURATION_SEC = 0.28;
 const CLOCK_BONUS_DURATION_SEC = 1.65;
 
 const GIFT_ICON_SVG =
@@ -79,10 +78,8 @@ export class GameUI {
   private readonly unsubscribers: Unsubscribe[] = [];
   private readonly skierClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
 
-  // Visual reminders & flashes
+  // Sunset Edge Reminder Vignette
   private readonly sunsetVignetteEl: HTMLDivElement;
-  private readonly stumbleFlashEl: HTMLDivElement;
-  private stumbleFlashTimerSec = 0;
 
   // Auto-Fading Score, Combo & Gift Pack (Top-Left, hidden by default)
   private readonly pointsHudEl: HTMLDivElement;
@@ -287,13 +284,10 @@ export class GameUI {
     styleEl.textContent = HUD_STYLES;
     this.rootEl.appendChild(styleEl);
 
-    // 0. Sunset Edge Reminder Vignette & Stumble Vignette Flash
+    // 0. Sunset Edge Reminder Vignette
     this.sunsetVignetteEl = doc.createElement('div');
     this.sunsetVignetteEl.className = 'sg-sunset-vignette';
     this.sunsetVignetteEl.dataset.urgency = 'normal';
-
-    this.stumbleFlashEl = doc.createElement('div');
-    this.stumbleFlashEl.className = 'sg-stumble-flash';
 
     // 1. Minimal Top Bar
     const topBar = doc.createElement('div');
@@ -637,7 +631,7 @@ export class GameUI {
     controlsBox.className = 'sg-controls-box';
     controlsBox.innerHTML =
       '<div class="sg-controls-line"><strong>Desktop:</strong> <span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">Space</span> jump · <span class="sg-kbd">S</span> brake</div>' +
-      '<div class="sg-controls-line"><strong>Mobile:</strong> Drag or Tilt carve · Tap jump · 2-finger brake · <span class="sg-kbd">Esc</span> Pause</div>';
+      '<div class="sg-controls-line"><strong>Mobile:</strong> Drag (+ 2-finger brake) or Tilt (left/right carve, upright brake) · Tap jump · <span class="sg-kbd">Esc</span> Pause</div>';
 
     const actionsRow = doc.createElement('div');
     actionsRow.className = 'sg-modal-actions';
@@ -669,7 +663,6 @@ export class GameUI {
 
     this.rootEl.append(
       this.sunsetVignetteEl,
-      this.stumbleFlashEl,
       topBar,
       topRail,
       this.wipeoutBannerEl,
@@ -728,8 +721,6 @@ export class GameUI {
     this.ribbonEl.classList.remove('sg-ribbon-visible', 'sg-bump-a', 'sg-bump-b');
     this.ribbonEl.classList.add('sg-hidden');
 
-    this.stumbleFlashTimerSec = 0;
-    this.stumbleFlashEl.classList.remove('sg-stumble-active');
     this.tiltFeedbackPending = false;
   }
 
@@ -1087,6 +1078,9 @@ export class GameUI {
   }
 
   private pushPickupBurst(ev: SimEventMap['PRESENT_PICKED_UP']): void {
+    if (ev.pickupPoints <= 0) {
+      return;
+    }
     this.revealPointsCluster();
     const def = getPresentDef(ev.presentDefId);
     const tier = def?.tier ?? resolvePresentTier(ev.presentDefId);
@@ -1177,9 +1171,6 @@ export class GameUI {
     this.pickupChipEl.classList.remove('sg-hidden');
     this.pickupChipEl.classList.add('sg-chip-visible');
     this.pickupBumpToggle = this.triggerBump(this.pickupChipEl, this.pickupBumpToggle);
-
-    this.stumbleFlashTimerSec = STUMBLE_FLASH_DURATION_SEC;
-    this.stumbleFlashEl.classList.add('sg-stumble-active');
   }
 
   private stepNotifications(dt: number): void {
@@ -1225,13 +1216,6 @@ export class GameUI {
       this.stageAnnounceTimerSec = Math.max(0, this.stageAnnounceTimerSec - dt);
       if (this.stageAnnounceTimerSec === 0) {
         this.stagePillEl.classList.remove('sg-stage-announce');
-      }
-    }
-
-    if (this.stumbleFlashTimerSec > 0) {
-      this.stumbleFlashTimerSec = Math.max(0, this.stumbleFlashTimerSec - dt);
-      if (this.stumbleFlashTimerSec === 0) {
-        this.stumbleFlashEl.classList.remove('sg-stumble-active');
       }
     }
   }

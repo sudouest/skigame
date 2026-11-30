@@ -37,6 +37,7 @@ import { SkierRig } from './skierRig';
 import { SkiTracks } from './skiTracks';
 import { SkyDome } from './skyDome';
 import { SnowVfx } from './snowVfx';
+import { StumbleBurstVfx } from './stumbleBurstVfx';
 import { createCartoonSpriteAtlasTexture } from './spriteAtlas';
 import { createCharacterSpriteAtlasTexture } from './characterSpriteAtlas';
 import { TerrainClipmap } from './terrainClipmap';
@@ -128,6 +129,7 @@ export class ThreeRenderer {
   readonly landmarkStreamer: LandmarkStreamer;
   readonly skyDome: SkyDome;
   readonly carveSprayVfx: CarveSprayVfx;
+  readonly stumbleBurstVfx: StumbleBurstVfx;
   readonly rescueHelicopter: RescueHelicopter;
   readonly dirLight: THREE.DirectionalLight;
 
@@ -378,6 +380,8 @@ export class ThreeRenderer {
       this.scene,
       this.visibilityTuning.characterScale,
     );
+    this.stumbleBurstVfx = new StumbleBurstVfx(this.gfx);
+    this.scene.add(this.stumbleBurstVfx.rootGroup);
 
     this.debugOverlay = new DebugOverlay3D(this.gfx);
     this.scene.add(this.debugOverlay.rootGroup);
@@ -412,6 +416,12 @@ export class ThreeRenderer {
       }),
       eventBus.on('PRESENT_PICKED_UP', (ev) => {
         this.backpackStack.triggerPickupPop(ev.carriedCount - 1);
+      }),
+      eventBus.on('PLAYER_WIPEOUT', (ev) => {
+        if (ev.effect === 'stumble') {
+          this.stumbleBurstVfx.trigger();
+          this.skierRig.triggerStumble();
+        }
       }),
     );
   }
@@ -479,6 +489,7 @@ export class ThreeRenderer {
       this.sceneryStreamer.clearAll();
       this.landmarkStreamer.clearAll();
       this.carveSprayVfx.reset();
+      this.stumbleBurstVfx.reset();
       this.skierRig.reset();
       this.rescueHelicopter.reset();
       this.smokeClockSec = simState.elapsedSec;
@@ -567,6 +578,14 @@ export class ThreeRenderer {
       this.sharedMaterials.sharedUniforms.uBlizzardDim.value,
       this.camera,
       this.skierRig.visualScale,
+    );
+    this.stumbleBurstVfx.sync(
+      interpSkierX,
+      interpSkierY,
+      interpSkierZ,
+      this.skierRig.visualScale,
+      this.camera,
+      simState.paused ? 0 : frameDtSec,
     );
     this.debugOverlay.sync(simState);
 
@@ -684,6 +703,7 @@ export class ThreeRenderer {
     this.rescueHelicopter.dispose();
     this.skyDome.dispose();
     this.carveSprayVfx.dispose();
+    this.stumbleBurstVfx.dispose();
     this.tracker.disposeAll();
   }
 

@@ -383,7 +383,6 @@ export class SkiSimulation {
     const presentCenterY = py + 0.35;
     if (dx * dx + dz * dz <= r * r && Math.abs(skierCenterY - presentCenterY) <= 1.45) {
       this.pools.presents.collected[idx] = 1;
-      this.state.score += def.pickupPoints;
       if (this.state.carriedCount < this.state.maxCarryCapacity) {
         this.state.carriedPresentDefIds[this.state.carriedCount++] = def.id;
       }
@@ -392,7 +391,7 @@ export class SkiSimulation {
       this.evPickup.worldX = px;
       this.evPickup.worldY = py;
       this.evPickup.worldZ = pz;
-      this.evPickup.pickupPoints = def.pickupPoints;
+      this.evPickup.pickupPoints = 0;
       this.evPickup.carriedCount = this.state.carriedCount;
       this.evPickup.maxCapacity = this.state.maxCarryCapacity;
       this.eventBus.emit('PRESENT_PICKED_UP', this.evPickup);
@@ -679,6 +678,7 @@ export class SkiSimulation {
     curr.normalZ = this.state.surfaceSample.normalZ;
     curr.grounded = true;
     curr.braking = false;
+    curr.brakeAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
     copySkierPose(curr, this.state.prevSkier);
@@ -1602,6 +1602,7 @@ export class SkiSimulation {
     curr.grounded = false;
     curr.walking = false;
     curr.braking = false;
+    curr.brakeAmount = 0;
     curr.velX = 0;
     curr.velY = 0;
     curr.velZ = 0;
@@ -1696,6 +1697,7 @@ export class SkiSimulation {
     curr.grounded = false;
     curr.walking = false;
     curr.braking = false;
+    curr.brakeAmount = 0;
 
     this.surfaceSampler.sampleSurface(
       curr.posX,
@@ -1756,6 +1758,7 @@ export class SkiSimulation {
     curr.pitchRad = Math.asin(clamp(this.state.surfaceSample.tangentY, -0.9, 0.9));
     curr.grounded = true;
     curr.braking = false;
+    curr.brakeAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
 
@@ -1924,6 +1927,7 @@ export class SkiSimulation {
     curr.pitchRad = Math.asin(clamp(this.state.surfaceSample.tangentY, -0.9, 0.9));
     curr.grounded = true;
     curr.braking = false;
+    curr.brakeAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
     this.physics.reset();

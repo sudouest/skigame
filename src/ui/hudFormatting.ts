@@ -358,7 +358,7 @@ export function formatTiltStatusText(enabled: boolean, status: TiltControlStatus
     case 'waiting':
       return enabled ? 'Waiting for motion sensors…' : '';
     case 'active':
-      return 'Tilt device left/right to carve · Tap to jump';
+      return 'Tilt device to carve · Tilt upright to brake · Tap to jump';
     case 'no-sensor':
       return 'No accelerometer detected — using touch drag';
     case 'unsupported':
@@ -371,7 +371,7 @@ export function formatTiltStatusText(enabled: boolean, status: TiltControlStatus
 
 export function formatControlsHint(tiltActive: boolean): string {
   if (tiltActive) {
-    return 'Carve: Tilt Device (or A/D) · Jump: Tap or Space · Brake: 2-Finger Hold or S';
+    return 'Carve: Tilt Device (or A/D) · Brake: Tilt Upright (or S) · Jump: Tap or Space';
   }
   return 'Carve: A/D, Arrows, or Drag · Jump: Space or Tap · Brake: S or 2-Finger Hold';
 }

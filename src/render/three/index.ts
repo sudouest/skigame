@@ -366,6 +366,7 @@ export { SkiTracks } from './skiTracks';
 export { MAX_SNOW_PARTICLES, SnowVfx } from './snowVfx';
 export { SkyDome, type SkyDomeUniforms } from './skyDome';
 export { CarveSprayVfx, MAX_CARVE_SPRAY_PARTICLES } from './carveSprayVfx';
+export { StumbleBurstVfx } from './stumbleBurstVfx';
 export { DebugOverlay3D } from './debugOverlay';
 export {
   CAMERA_FAR_M,

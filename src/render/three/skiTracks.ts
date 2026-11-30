@@ -179,8 +179,9 @@ diffuseColor.a = ageFade * feather * clamp((trough * 0.54 + lip * 0.38) * intens
     );
     const halfStance = TRACK_HALF_STANCE * skierScale;
     const baseHalfWidth = SKI_TRACK_HALF_WIDTH * skierScale;
+    const brakeAmt = simState.currSkier.brakeAmount ?? (simState.currSkier.braking ? 1 : 0);
     const liveCarve = clamp(
-      Math.abs(simState.currSkier.carveAngleRad) * 1.4 + (simState.currSkier.braking ? 0.6 : 0),
+      Math.abs(simState.currSkier.carveAngleRad) * 1.4 + brakeAmt * 0.6,
       0,
       1,
     );
