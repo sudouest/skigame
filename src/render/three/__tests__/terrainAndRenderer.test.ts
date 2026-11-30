@@ -2141,7 +2141,8 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + M2 snow-toon hybrid shading + zero legacy dFdx faceting
+    // Fragment morph-band seam blending + high-craft storybook cel snow v6 shading + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v6');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
@@ -2149,14 +2150,32 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(expandedFrag).toContain('uniform vec3 uShadowSnowTint;');
     expect(expandedFrag).toContain('uniform vec3 uSkyTopColor;');
     expect(expandedFrag).toContain('uniform vec3 uCliffColor;');
+    expect(expandedFrag).toContain('uniform float uNightProgress;');
     expect(expandedFrag).toContain('uniform vec2 uNoiseOriginModXZ;');
     expect(expandedFrag).toContain('uniform float uNoiseOriginModY;');
+    expect(expandedFrag).toContain('vec3 terrainHash23Wide(vec2 cell)');
+    expect(expandedFrag).toContain('float snowSpec;');
+    expect(expandedFrag).toContain('float snowRoughness;');
+    expect(expandedFrag).toContain('float snowMidBand =');
     expect(expandedFrag).toContain('float snowSunlit = 0.84 + 0.16 * saturate(ndl);');
+    expect(expandedFrag).toContain('float sssGlow =');
+    expect(expandedFrag).toContain('float dGgxSnow =');
+    expect(expandedFrag).toContain('float celSnowSpec =');
+    expect(expandedFrag).toContain('float skySpecFresnel =');
+    expect(expandedFrag).toContain('float bankCoolMix =');
+    expect(expandedFrag).toContain('float windGlaze =');
+    expect(expandedFrag).toContain('vec2 wpMacro =');
+    expect(expandedFrag).toContain('float bermBand =');
     expect(expandedFrag).toContain('float cordK = 11.78097245;');
     expect(expandedFrag).toContain('float sastrugiFade =');
-    expect(expandedFrag).toContain('float sparkleGate = smoothstep(0.45, 0.62, ndl)');
+    expect(expandedFrag).toContain('float microFade =');
+    expect(expandedFrag).toContain('float windContourMask =');
+    expect(expandedFrag).toContain('vec2 iceParallaxXZ =');
+    expect(expandedFrag).toContain('float sparkleGate = smoothstep(0.10, 0.38, ndl)');
     expect(expandedFrag).toContain('vec3 iceSpecColor =');
+    expect(expandedFrag).toContain('vec3 snowEx =');
     expect(expandedFrag).toContain('outgoingLight += reflectedLight.directSpecular;');
+    expect(expandedFrag).not.toContain('microGradXZ');
     const expandedFragNoComments = expandedFrag.replace(/\/\/[^\n]*/g, '');
     expect(expandedFragNoComments).not.toContain('dFdx(vViewPosition)');
     expect(expandedFragNoComments).not.toMatch(/\bpow\s*\(\s*0/);
@@ -2167,19 +2186,20 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(mockShader.uniforms.uFlowElevTex).toBe(mats.clipmapUniforms.uFlowElevTex);
     expect(mockShader.uniforms.uShadowSnowTint).toBe(mats.sharedUniforms.uShadowSnowTint);
     expect(mockShader.uniforms.uCliffColor).toBe(mats.sharedUniforms.uCliffColor);
+    expect(mockShader.uniforms.uNightProgress).toBe(mats.sharedUniforms.uNightProgress);
     expect(mockShader.uniforms.uNoiseOriginModXZ).toBe(mats.sharedUniforms.uNoiseOriginModXZ);
     expect(mockShader.uniforms.uNoiseOriginModY).toBe(mats.sharedUniforms.uNoiseOriginModY);
     tracker.disposeAll();
 
-    // 2. Verify ThreeRenderer wires SkyDome, texel-snapped directional shadows, CarveSprayVfx, and WORLD_REBASED
+    // 2. Verify ThreeRenderer wires SkyDome, high-res texel-snapped directional shadows, CarveSprayVfx, and WORLD_REBASED
     const eventBus = new EventBus<SimEvents>();
     const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });
     const simState = createMockSimState();
     renderer.sync(simState, 0.5, 1 / 60, 50);
 
     expect(renderer.dirLight.castShadow).toBe(true);
-    expect(renderer.dirLight.shadow.mapSize.x).toBe(1024);
-    expect(renderer.dirLight.shadow.mapSize.y).toBe(1024);
+    expect(renderer.dirLight.shadow.mapSize.x).toBe(2048);
+    expect(renderer.dirLight.shadow.mapSize.y).toBe(2048);
     expect(renderer.dirLight.shadow.camera.left).toBe(-48);
     expect(renderer.dirLight.shadow.camera.right).toBe(48);
     expect(renderer.dirLight.shadow.camera.top).toBe(56);
@@ -2220,6 +2240,13 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     }
     expect(renderer.skyDome.uniforms.uSkyTop.value.b).toBeLessThan(sunnyTopBefore.b);
     expect(renderer.skyDome.uniforms.uBlizzardDim.value).toBeCloseTo(0.35, 3);
+
+    const sharedUniforms = renderer.getSharedLightingUniforms();
+    expect(sharedUniforms.uNightProgress.value).toBeCloseTo(0, 5);
+    renderer.sync({ ...simState, sunsetProgress: 0.75 }, 1, 1 / 60, 50);
+    expect(sharedUniforms.uNightProgress.value).toBeCloseTo(0.75, 5);
+    renderer.sync(blizState, 1, 1 / 60, 50);
+    expect(sharedUniforms.uNightProgress.value).toBeCloseTo(0, 5);
 
     const targetBeforeNudge = renderer.dirLight.target.position.clone();
     const tinyNudgeState: ReadonlySimState = {
@@ -2679,11 +2706,34 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(legacyRig.visualScale).toBeCloseTo(1.0, 5);
     expect(legacyRig.rootGroup.scale.x).toBeCloseTo(1.0, 5);
 
-    const scaledTracks = new SkiTracks(gfx, 64, CHARACTER_SCALE_TUNING);
+    const scaledTracks = new SkiTracks(gfx, 64, CHARACTER_SCALE_TUNING, shared.sharedUniforms);
     const legacyTracks = new SkiTracks(gfx, 64, {
       ...CHARACTER_SCALE_TUNING,
       enabled: false,
     });
+    const tracksMat = scaledTracks.mesh.material as THREE.MeshBasicMaterial;
+    expect(tracksMat.customProgramCacheKey()).toBe('ski-tracks-carved-groove-v2');
+    const basicShader = THREE.ShaderLib.basic!;
+    const mockTrackShader = {
+      uniforms: {} as Record<string, THREE.IUniform>,
+      vertexShader: basicShader.vertexShader,
+      fragmentShader: basicShader.fragmentShader,
+    };
+    tracksMat.onBeforeCompile(
+      mockTrackShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+      {} as THREE.WebGLRenderer,
+    );
+    const expandedTrackVert = expandThreeShaderIncludes(mockTrackShader.vertexShader);
+    const expandedTrackFrag = expandThreeShaderIncludes(mockTrackShader.fragmentShader);
+    expect(expandedTrackVert).not.toMatch(/#include\s+</);
+    expect(expandedTrackFrag).not.toMatch(/#include\s+</);
+    const countTrackChar = (s: string, ch: string): number => s.split(ch).length - 1;
+    expect(countTrackChar(expandedTrackVert, '{')).toBe(countTrackChar(expandedTrackVert, '}'));
+    expect(countTrackChar(expandedTrackFrag, '{')).toBe(countTrackChar(expandedTrackFrag, '}'));
+    expect(expandedTrackFrag).toContain('uniform float uNightProgress;');
+    expect(mockTrackShader.uniforms.uNightProgress).toBe(shared.sharedUniforms.uNightProgress);
+    expect(mockTrackShader.uniforms.uShadowSnowTint).toBe(shared.sharedUniforms.uShadowSnowTint);
+    expect(mockTrackShader.uniforms.uBlizzardDim).toBe(shared.sharedUniforms.uBlizzardDim);
     const simState = createMockSimState();
     scaledTracks.sync(simState);
     legacyTracks.sync(simState);

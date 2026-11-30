@@ -31,20 +31,95 @@ const _stormSkyTint = new THREE.Color('#647b94');
 const _stormSkyTopTint = new THREE.Color('#354861');
 const _stormShadowSnowTint = new THREE.Color('#7a95b3');
 const _biomeTarget = new THREE.Color();
-// Vibrant storybook folk-tale sunset palette waypoints (golden apricot -> coral-plum dusk)
-const _goldFog = new THREE.Color('#ffd3a6');
-const _goldSkyBottom = new THREE.Color('#ffbe85');
-const _goldSkyTop = new THREE.Color('#3b5998');
-const _goldShadowSnow = new THREE.Color('#b69fd1');
-const _goldSun = new THREE.Color('#ffcf78');
-const _goldAmbient = new THREE.Color('#f2a680');
+interface NightSkyWaypoint {
+  readonly progress: number;
+  readonly fog: THREE.Color;
+  readonly skyBottom: THREE.Color;
+  readonly skyTop: THREE.Color;
+  readonly shadowSnow: THREE.Color;
+  readonly sun: THREE.Color;
+  readonly ambient: THREE.Color;
+}
 
-const _duskFog = new THREE.Color('#f78c6b');
-const _duskSkyBottom = new THREE.Color('#ff7b54');
-const _duskSkyTop = new THREE.Color('#271c4a');
-const _duskShadowSnow = new THREE.Color('#8e6fa6');
-const _duskSun = new THREE.Color('#ff7440');
-const _duskAmbient = new THREE.Color('#c7708f');
+// 5-panel storybook folk-tale day -> violet twilight -> starry midnight progression (Concept Art Image 2)
+const NIGHT_SKY_WAYPOINTS: readonly NightSkyWaypoint[] = [
+  {
+    progress: 0.22,
+    fog: new THREE.Color('#bcc0dc'),
+    skyBottom: new THREE.Color('#a99ac7'),
+    skyTop: new THREE.Color('#5a84aa'),
+    shadowSnow: new THREE.Color('#98a4cc'),
+    sun: new THREE.Color('#f4e5e8'),
+    ambient: new THREE.Color('#8ea1c9'),
+  },
+  {
+    progress: 0.44,
+    fog: new THREE.Color('#8e8db9'),
+    skyBottom: new THREE.Color('#9286bf'),
+    skyTop: new THREE.Color('#384c80'),
+    shadowSnow: new THREE.Color('#7c82b4'),
+    sun: new THREE.Color('#d6cff0'),
+    ambient: new THREE.Color('#737db0'),
+  },
+  {
+    progress: 0.68,
+    fog: new THREE.Color('#3a628e'),
+    skyBottom: new THREE.Color('#4474a6'),
+    skyTop: new THREE.Color('#193c70'),
+    shadowSnow: new THREE.Color('#5477a6'),
+    sun: new THREE.Color('#b7d4f2'),
+    ambient: new THREE.Color('#52729e'),
+  },
+  {
+    progress: 0.85,
+    fog: new THREE.Color('#1d3f66'),
+    skyBottom: new THREE.Color('#204a76'),
+    skyTop: new THREE.Color('#0d274a'),
+    shadowSnow: new THREE.Color('#446590'),
+    sun: new THREE.Color('#a8caee'),
+    ambient: new THREE.Color('#44638c'),
+  },
+  {
+    progress: 1.0,
+    fog: new THREE.Color('#183559'),
+    skyBottom: new THREE.Color('#16365e'),
+    skyTop: new THREE.Color('#081936'),
+    shadowSnow: new THREE.Color('#3b5982'),
+    sun: new THREE.Color('#9fc4eb'),
+    ambient: new THREE.Color('#3c5a82'),
+  },
+];
+
+function applyDayToNightProgression(sunsetP: number): void {
+  const p = clamp(sunsetP, 0, 1);
+  if (p <= NIGHT_SKY_WAYPOINTS[0]!.progress) {
+    const first = NIGHT_SKY_WAYPOINTS[0]!;
+    const u = p / first.progress;
+    _stageFog.lerp(first.fog, u);
+    _stageSky.lerp(first.skyBottom, u);
+    _stageSkyTop.lerp(first.skyTop, u);
+    _stageShadowSnow.lerp(first.shadowSnow, u);
+    _stageSun.lerp(first.sun, u);
+    _stageAmbient.lerp(first.ambient, u);
+    return;
+  }
+
+  for (let i = 1; i < NIGHT_SKY_WAYPOINTS.length; i++) {
+    const prev = NIGHT_SKY_WAYPOINTS[i - 1]!;
+    const next = NIGHT_SKY_WAYPOINTS[i]!;
+    if (p <= next.progress || i === NIGHT_SKY_WAYPOINTS.length - 1) {
+      const span = Math.max(1e-4, next.progress - prev.progress);
+      const u = clamp((p - prev.progress) / span, 0, 1);
+      _stageFog.copy(prev.fog).lerp(next.fog, u);
+      _stageSky.copy(prev.skyBottom).lerp(next.skyBottom, u);
+      _stageSkyTop.copy(prev.skyTop).lerp(next.skyTop, u);
+      _stageShadowSnow.copy(prev.shadowSnow).lerp(next.shadowSnow, u);
+      _stageSun.copy(prev.sun).lerp(next.sun, u);
+      _stageAmbient.copy(prev.ambient).lerp(next.ambient, u);
+      return;
+    }
+  }
+}
 
 function wrapModulo(val: number, span: number): number {
   const half = span * 0.5;
@@ -156,27 +231,26 @@ export class SnowVfx {
     const targetDensity = 1.6 / clampedFogDist;
     this.fog.density += (targetDensity - this.fog.density) * Math.min(1, Math.max(0.08, frameDtSec * 6));
 
-    _stageFog.set(palette.fogColor).lerp(_stormFogTint, blizzardDim * 0.65);
-    _stageSky.set(palette.skyBottom).lerp(_stormSkyTint, blizzardDim * 0.7);
-    _stageSkyTop.set(palette.skyTop).lerp(_stormSkyTopTint, blizzardDim * 0.72);
-    _stageShadowSnow.set(palette.shadowSnowTint).lerp(_stormShadowSnowTint, blizzardDim * 0.45);
+    _stageFog.set(palette.fogColor);
+    _stageSky.set(palette.skyBottom);
+    _stageSkyTop.set(palette.skyTop);
+    _stageShadowSnow.set(palette.shadowSnowTint);
     _stageCliff.set(palette.cliffColor);
+    _stageSun.set(palette.sunColor);
+    _stageAmbient.set(palette.ambientColor);
 
     const sunsetP = clamp(simState.sunsetProgress ?? 0, 0, 1);
+    this.sharedUniforms.uNightProgress.value = sunsetP;
     if (sunsetP > 0.001) {
-      if (sunsetP <= 0.55) {
-        const u = sunsetP / 0.55;
-        _stageFog.lerp(_goldFog, u * 0.85);
-        _stageSky.lerp(_goldSkyBottom, u * 0.9);
-        _stageSkyTop.lerp(_goldSkyTop, u * 0.75);
-        _stageShadowSnow.lerp(_goldShadowSnow, u * 0.7);
-      } else {
-        const u = (sunsetP - 0.55) / 0.45;
-        _stageFog.lerp(_goldFog, 0.85).lerp(_duskFog, u);
-        _stageSky.lerp(_goldSkyBottom, 0.9).lerp(_duskSkyBottom, u);
-        _stageSkyTop.lerp(_goldSkyTop, 0.75).lerp(_duskSkyTop, u);
-        _stageShadowSnow.lerp(_goldShadowSnow, 0.7).lerp(_duskShadowSnow, u);
-      }
+      applyDayToNightProgression(sunsetP);
+    }
+
+    if (blizzardDim > 0.001) {
+      const dayWeight = 1 - sunsetP * 0.42;
+      _stageFog.lerp(_stormFogTint, blizzardDim * 0.65 * dayWeight);
+      _stageSky.lerp(_stormSkyTint, blizzardDim * 0.7 * dayWeight);
+      _stageSkyTop.lerp(_stormSkyTopTint, blizzardDim * 0.72 * dayWeight);
+      _stageShadowSnow.lerp(_stormShadowSnowTint, blizzardDim * 0.45);
     }
 
     this.fog.color.lerp(_stageFog, 0.15);
@@ -185,24 +259,11 @@ export class SnowVfx {
     this.sharedUniforms.uShadowSnowTint.value.lerp(_stageShadowSnow, 0.15);
     this.sharedUniforms.uCliffColor.value.lerp(_stageCliff, 0.15);
 
-    _stageSun.set(palette.sunColor);
-    _stageAmbient.set(palette.ambientColor);
-    if (sunsetP > 0.001) {
-      if (sunsetP <= 0.55) {
-        const u = sunsetP / 0.55;
-        _stageSun.lerp(_goldSun, u);
-        _stageAmbient.lerp(_goldAmbient, u * 0.85);
-      } else {
-        const u = (sunsetP - 0.55) / 0.45;
-        _stageSun.lerp(_goldSun, 1.0).lerp(_duskSun, u);
-        _stageAmbient.lerp(_goldAmbient, 0.85).lerp(_duskAmbient, u);
-      }
-    }
     this.dirLight.color.lerp(_stageSun, 0.15);
-    this.dirLight.intensity = 1.15 * (1 - blizzardDim * 0.32) * (1 - sunsetP * 0.12);
+    this.dirLight.intensity = 1.15 * (1 - blizzardDim * 0.32) * (1 - sunsetP * 0.24);
     this.hemiLight.color.lerp(_stageSky, 0.15);
     this.hemiLight.groundColor.lerp(_stageAmbient, 0.15);
-    this.hemiLight.intensity = 0.85 * (1 - blizzardDim * 0.25);
+    this.hemiLight.intensity = 0.85 * (1 - blizzardDim * 0.25) * (1 - sunsetP * 0.18);
 
     // 2. Update camera-local snow-streak particles
     const targetCount = Math.min(

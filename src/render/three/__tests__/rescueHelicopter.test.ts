@@ -196,30 +196,34 @@ describe('RescueHelicopter & Sunset Lighting Renderers', () => {
     expect(stats.activeTextures + stats.cachedTextures).toBe(0);
   });
 
-  it('warms fog/sky/sun colors smoothly and lowers SkyDome sun elevation across sunsetProgress 0 -> 1', () => {
+  it('transitions fog/sky/sun from cerulean day to deep night and syncs SkyDome night & clock uniforms across sunsetProgress 0 -> 1', () => {
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const shared = createSharedToonMaterials(gfx);
     const scene = new THREE.Scene();
     const dirLight = new THREE.DirectionalLight('#fff6d6', 1.15);
-    const hemiLight = new THREE.HemisphereLight('#bce0fd', '#72a3d4', 0.85);
+    const hemiLight = new THREE.HemisphereLight('#b0e1f8', '#72a3d4', 0.85);
     const snowVfx = new SnowVfx(gfx, scene, dirLight, hemiLight, shared.sharedUniforms);
     const skyDome = new SkyDome(gfx, scene);
     const camera = new THREE.PerspectiveCamera(60, 1.6, 0.2, 500);
 
     const dayState = makeSimState(0, false);
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 35; i++) {
       snowVfx.sync(dayState, camera, 1 / 30);
     }
-    const daySkyR = snowVfx.skyBottomColor.r;
+    const daySkyLum =
+      snowVfx.skyBottomColor.r + snowVfx.skyBottomColor.g + snowVfx.skyBottomColor.b;
     const daySkyB = snowVfx.skyBottomColor.b;
 
-    const duskState = makeSimState(1, false);
-    for (let i = 0; i < 40; i++) {
-      snowVfx.sync(duskState, camera, 1 / 30);
+    const nightState = makeSimState(1, false);
+    for (let i = 0; i < 45; i++) {
+      snowVfx.sync(nightState, camera, 1 / 30);
     }
-    expect(snowVfx.skyBottomColor.r).toBeGreaterThan(daySkyR + 0.08);
+    const nightSkyLum =
+      snowVfx.skyBottomColor.r + snowVfx.skyBottomColor.g + snowVfx.skyBottomColor.b;
+    expect(nightSkyLum).toBeLessThan(daySkyLum * 0.25);
     expect(snowVfx.skyBottomColor.b).toBeLessThan(daySkyB - 0.3);
+    expect(snowVfx.skyTopColor.b).toBeGreaterThan(snowVfx.skyTopColor.r);
 
     skyDome.sync(
       camera,
@@ -231,9 +235,14 @@ describe('RescueHelicopter & Sunset Lighting Renderers', () => {
       0.08,
       -0.97,
       0,
+      0.88,
+      12.5,
     );
-    const sunDir = (skyDome.mesh.material as THREE.ShaderMaterial).uniforms.uSunDir!.value as THREE.Vector3;
+    const uniforms = (skyDome.mesh.material as THREE.ShaderMaterial).uniforms;
+    const sunDir = uniforms.uSunDir!.value as THREE.Vector3;
     expect(sunDir.y).toBeCloseTo(0.08, 1);
+    expect(uniforms.uNightProgress!.value).toBeCloseTo(0.88, 3);
+    expect(uniforms.uSkyTime!.value).toBeCloseTo(12.5, 3);
 
     skyDome.dispose();
     tracker.disposeAll();

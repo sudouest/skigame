@@ -365,6 +365,29 @@ export { TossedPresents } from './tossedPresents';
 export { SkiTracks } from './skiTracks';
 export { MAX_SNOW_PARTICLES, SnowVfx } from './snowVfx';
 export { SkyDome, type SkyDomeUniforms } from './skyDome';
+export {
+  buildFolkHelicopterGeometries,
+  createFolkHelicopterMaterials,
+  drawFolkHelicopterAtlas,
+  drawFolkMainRotorDisc,
+  drawFolkTailRotorDisc,
+  FOLK_HELI_ATLAS_SIZE,
+  FOLK_HELI_ATLAS_TILES,
+  FOLK_MAIN_DISC_TEX_SIZE,
+  FOLK_TAIL_DISC_TEX_SIZE,
+  type FolkHelicopterGeometries,
+  type FolkHelicopterMaterials,
+  type FolkHeliAtlasTile,
+  type FolkHeliTileName,
+} from './models/folkHelicopterModel';
+export {
+  createFolkSkyTextures,
+  drawFolkSkyClouds,
+  drawFolkSkySwirls,
+  FOLK_SKY_TEX_HEIGHT,
+  FOLK_SKY_TEX_WIDTH,
+  type FolkSkyTextures,
+} from './models/folkSkyTextures';
 export { CarveSprayVfx, MAX_CARVE_SPRAY_PARTICLES } from './carveSprayVfx';
 export { StumbleBurstVfx } from './stumbleBurstVfx';
 export { DebugOverlay3D } from './debugOverlay';

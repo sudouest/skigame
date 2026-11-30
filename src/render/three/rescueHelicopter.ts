@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { clamp } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
-import { buildMergedColoredGeometry } from './meshFactory';
+import {
+  buildFolkHelicopterGeometries,
+  createFolkHelicopterMaterials,
+} from './models/folkHelicopterModel';
 import type { SharedToonMaterials } from './toonMaterials';
 
 const MAX_HELI_FX_PARTICLES = 72;
@@ -55,11 +58,15 @@ export class RescueHelicopter {
   private readonly gfx: GraphicsUtils;
   private readonly bodyTiltGroup: THREE.Group;
   private readonly mainRotorGroup: THREE.Group;
+  private readonly mainRotorDiscMesh: THREE.Mesh;
   private readonly tailRotorGroup: THREE.Group;
+  private readonly tailRotorDiscMesh: THREE.Mesh;
   private readonly winchCableMesh: THREE.Mesh;
 
   private mainRotorAngleRad = 0;
   private tailRotorAngleRad = 0;
+  private mainDiscAngleRad = 0;
+  private tailDiscAngleRad = 0;
   private flareAccum = 0;
   private downwashAccum = 0;
   private rngState = 0x51a7f011;
@@ -93,129 +100,86 @@ export class RescueHelicopter {
     this.bodyTiltGroup.name = 'RescueHeliTiltBody';
     this.rootGroup.add(this.bodyTiltGroup);
 
-    // 1. Storybook Vermilion & Cream Alpine Rescue Fuselage (-Z forward)
-    const fuselageGeo = buildMergedColoredGeometry(
-      [
-        // Main cabin body (Vermilion red)
-        { geometry: new THREE.BoxGeometry(1.75, 1.38, 3.25), color: '#d9483b', ty: 0.45, tz: 0.05 },
-        // Rounded upper dome
-        { geometry: new THREE.BoxGeometry(1.5, 0.36, 2.55), color: '#d9483b', ty: 1.24, tz: 0.12 },
-        // Rounded nose prow
-        { geometry: new THREE.BoxGeometry(1.52, 0.92, 0.95), color: '#d9483b', ty: 0.25, tz: -1.78, rx: 0.18 },
-        // Cream belly stripe & door lower panel
-        { geometry: new THREE.BoxGeometry(1.82, 0.42, 2.85), color: '#fdf6e3', ty: -0.06, tz: 0.02 },
-        // White rescue cross emblem badges (L & R doors)
-        { geometry: new THREE.BoxGeometry(1.86, 0.48, 0.16), color: '#ffffff', ty: 0.56, tz: 0.22 },
-        { geometry: new THREE.BoxGeometry(1.86, 0.16, 0.48), color: '#ffffff', ty: 0.56, tz: 0.22 },
-        // Cobalt panoramic cockpit bubble
-        { geometry: new THREE.BoxGeometry(1.42, 0.72, 1.15), color: '#2c63b5', ty: 0.66, tz: -1.35, rx: 0.24 },
-        // Twin charcoal landing skids & struts
-        { geometry: new THREE.BoxGeometry(0.14, 0.12, 3.3), color: '#22332d', tx: -0.96, ty: -0.78, tz: -0.1 },
-        { geometry: new THREE.BoxGeometry(0.14, 0.12, 3.3), color: '#22332d', tx: 0.96, ty: -0.78, tz: -0.1 },
-        { geometry: new THREE.CylinderGeometry(0.06, 0.06, 0.65, 6), color: '#22332d', tx: -0.82, ty: -0.48, tz: -0.9, rz: 0.35 },
-        { geometry: new THREE.CylinderGeometry(0.06, 0.06, 0.65, 6), color: '#22332d', tx: 0.82, ty: -0.48, tz: -0.9, rz: -0.35 },
-        { geometry: new THREE.CylinderGeometry(0.06, 0.06, 0.65, 6), color: '#22332d', tx: -0.82, ty: -0.48, tz: 0.85, rz: 0.35 },
-        { geometry: new THREE.CylinderGeometry(0.06, 0.06, 0.65, 6), color: '#22332d', tx: 0.82, ty: -0.48, tz: 0.85, rz: -0.35 },
-        // Tail boom & cream Alpine vertical tail fin
-        { geometry: new THREE.BoxGeometry(0.46, 0.46, 2.75), color: '#d9483b', ty: 0.58, tz: 2.85, rx: 0.05 },
-        { geometry: new THREE.BoxGeometry(0.18, 1.15, 0.68), color: '#fdf6e3', ty: 1.08, tz: 3.98, rx: -0.22 },
-        { geometry: new THREE.BoxGeometry(1.18, 0.1, 0.38), color: '#fdf6e3', ty: 0.62, tz: 3.55 },
-        // Rotor mast & belly winch pod
-        { geometry: new THREE.CylinderGeometry(0.14, 0.18, 0.42, 8), color: '#22332d', ty: 1.54, tz: 0.05 },
-        { geometry: new THREE.BoxGeometry(0.38, 0.24, 0.42), color: '#f2a922', ty: -0.32, tz: 0.05 },
-      ],
-      'RescueHeliFuselageGeo',
-      true,
-    );
+    // 1. Folk-Art Painted Alpine Rescue Helicopter (Concept Art Image 3)
+    const heliMats = createFolkHelicopterMaterials(this.gfx, materials);
+    const heliGeos = buildFolkHelicopterGeometries();
+
     const fuselageMesh = this.gfx.createMesh(
-      fuselageGeo,
-      materials.propToonMaterial,
+      heliGeos.fuselageGeo,
+      heliMats.heliToonMaterial,
       'RescueHeliFuselage',
     );
     fuselageMesh.castShadow = true;
     const fuselageOutline = this.gfx.createMesh(
-      fuselageGeo,
+      heliGeos.fuselageGeo,
       outlineMaterial,
       'RescueHeliFuselageOutline',
     );
+    fuselageOutline.castShadow = false;
     fuselageMesh.add(fuselageOutline);
     this.bodyTiltGroup.add(fuselageMesh);
 
-    // 2. Spinning Main Rotor + Storybook Blur Disc
+    // 2. 4-Blade Folk-Art Main Rotor + Translucent Swirling Cerulean Disc
     this.mainRotorGroup = new THREE.Group();
     this.mainRotorGroup.name = 'RescueHeliMainRotor';
-    this.mainRotorGroup.position.set(0, 1.74, 0.05);
+    this.mainRotorGroup.position.set(0, 1.92, -0.02);
 
-    const bladeGeo = buildMergedColoredGeometry(
-      [
-        { geometry: new THREE.BoxGeometry(5.6, 0.05, 0.22), color: '#22332d' },
-        { geometry: new THREE.BoxGeometry(0.22, 0.05, 5.6), color: '#22332d' },
-        { geometry: new THREE.BoxGeometry(0.45, 0.055, 0.23), color: '#f2a922', tx: -2.65 },
-        { geometry: new THREE.BoxGeometry(0.45, 0.055, 0.23), color: '#f2a922', tx: 2.65 },
-        { geometry: new THREE.BoxGeometry(0.23, 0.055, 0.45), color: '#f2a922', tz: -2.65 },
-        { geometry: new THREE.BoxGeometry(0.23, 0.055, 0.45), color: '#f2a922', tz: 2.65 },
-      ],
-      'RescueHeliMainBladesGeo',
-      true,
-    );
     const mainBlades = this.gfx.createMesh(
-      bladeGeo,
-      materials.propToonMaterial,
+      heliGeos.mainBladesGeo,
+      heliMats.heliToonMaterial,
       'RescueHeliMainBlades',
     );
     this.mainRotorGroup.add(mainBlades);
 
-    const blurDiscGeo = new THREE.CylinderGeometry(2.85, 2.85, 0.02, 24);
+    const blurDiscGeo = new THREE.CircleGeometry(2.92, 32);
+    blurDiscGeo.rotateX(-Math.PI * 0.5);
     blurDiscGeo.name = 'RescueHeliRotorBlurGeo';
-    const blurDiscMat = new THREE.MeshBasicMaterial({
-      color: '#fff6df',
-      transparent: true,
-      opacity: 0.2,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    blurDiscMat.name = 'RescueHeliRotorBlurMat';
-    const blurDiscMesh = this.gfx.createMesh(
+    this.mainRotorDiscMesh = this.gfx.createMesh(
       blurDiscGeo,
-      blurDiscMat,
+      heliMats.mainRotorDiscMat,
       'RescueHeliRotorBlurDisc',
     );
-    this.mainRotorGroup.add(blurDiscMesh);
-    this.bodyTiltGroup.add(this.mainRotorGroup);
+    this.mainRotorDiscMesh.position.set(0, 1.91, -0.02);
+    this.mainRotorDiscMesh.castShadow = false;
+    this.mainRotorDiscMesh.renderOrder = 3;
+    this.bodyTiltGroup.add(this.mainRotorGroup, this.mainRotorDiscMesh);
 
-    // 3. Spinning Tail Rotor
+    // 3. 4-Blade Folk-Art Tail Rotor + Pale Cerulean Wash Halo
     this.tailRotorGroup = new THREE.Group();
     this.tailRotorGroup.name = 'RescueHeliTailRotor';
-    this.tailRotorGroup.position.set(0.2, 1.24, 4.02);
-    const tailBladeGeo = buildMergedColoredGeometry(
-      [
-        { geometry: new THREE.BoxGeometry(0.05, 1.05, 0.14), color: '#22332d' },
-        { geometry: new THREE.BoxGeometry(0.055, 0.2, 0.15), color: '#f2a922', ty: 0.46 },
-        { geometry: new THREE.BoxGeometry(0.055, 0.2, 0.15), color: '#f2a922', ty: -0.46 },
-      ],
-      'RescueHeliTailBladesGeo',
-      true,
-    );
+    this.tailRotorGroup.position.set(0.18, 1.28, 4.1);
     const tailBlades = this.gfx.createMesh(
-      tailBladeGeo,
-      materials.propToonMaterial,
+      heliGeos.tailBladesGeo,
+      heliMats.heliToonMaterial,
       'RescueHeliTailBlades',
     );
     this.tailRotorGroup.add(tailBlades);
-    this.bodyTiltGroup.add(this.tailRotorGroup);
 
-    // 4. Telescoping Steel Winch Cable (unit-height cylinder stretched downward from belly pod)
+    const tailBlurGeo = new THREE.CircleGeometry(0.64, 24);
+    tailBlurGeo.rotateY(Math.PI * 0.5);
+    tailBlurGeo.name = 'RescueHeliTailBlurGeo';
+    this.tailRotorDiscMesh = this.gfx.createMesh(
+      tailBlurGeo,
+      heliMats.tailRotorDiscMat,
+      'RescueHeliTailBlurDisc',
+    );
+    this.tailRotorDiscMesh.position.set(0.17, 1.28, 4.1);
+    this.tailRotorDiscMesh.castShadow = false;
+    this.tailRotorDiscMesh.renderOrder = 3;
+    this.bodyTiltGroup.add(this.tailRotorGroup, this.tailRotorDiscMesh);
+
+    // 4. Telescoping Steel Winch Cable (unit-height cylinder stretched downward from belly)
     const cableGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.0, 6);
     cableGeo.translate(0, -0.5, 0);
     cableGeo.name = 'RescueHeliWinchCableGeo';
-    const cableMat = new THREE.MeshBasicMaterial({ color: '#1f2937' });
+    const cableMat = new THREE.MeshBasicMaterial({ color: '#1d4566' });
     cableMat.name = 'RescueHeliWinchCableMat';
     this.winchCableMesh = this.gfx.createMesh(
       cableGeo,
       cableMat,
       'RescueHeliWinchCable',
     );
-    this.winchCableMesh.position.set(0, -0.3, 0.05);
+    this.winchCableMesh.position.set(0, -0.34, 0.02);
     this.winchCableMesh.visible = false;
     this.rootGroup.add(this.winchCableMesh);
 
@@ -277,10 +241,14 @@ export class RescueHelicopter {
       this.rootGroup.rotation.set(0, a.heliYawRad, 0, 'YXZ');
       this.bodyTiltGroup.rotation.set(a.heliPitchRad, 0, a.heliBankRad, 'YXZ');
 
-      this.mainRotorAngleRad = (this.mainRotorAngleRad + dt * 28.0) % (Math.PI * 2);
-      this.tailRotorAngleRad = (this.tailRotorAngleRad + dt * 44.0) % (Math.PI * 2);
+      this.mainRotorAngleRad = (this.mainRotorAngleRad + dt * 24.0) % (Math.PI * 2);
+      this.tailRotorAngleRad = (this.tailRotorAngleRad + dt * 38.0) % (Math.PI * 2);
+      this.mainDiscAngleRad = (this.mainDiscAngleRad + dt * 8.0) % (Math.PI * 2);
+      this.tailDiscAngleRad = (this.tailDiscAngleRad + dt * 10.0) % (Math.PI * 2);
       this.mainRotorGroup.rotation.y = this.mainRotorAngleRad;
       this.tailRotorGroup.rotation.x = this.tailRotorAngleRad;
+      this.mainRotorDiscMesh.rotation.y = this.mainDiscAngleRad;
+      this.tailRotorDiscMesh.rotation.x = this.tailDiscAngleRad;
 
       if (a.cableLengthM > 0.15) {
         this.winchCableMesh.visible = true;

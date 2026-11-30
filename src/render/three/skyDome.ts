@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { STAGE_SUNNY_BLUE } from '../../content/stages';
+import { clamp } from '../../core/math';
 import type { GraphicsUtils } from './graphicsUtils';
+import { createFolkSkyTextures } from './models/folkSkyTextures';
 
 const SKY_DOME_RADIUS_M = 200;
+const DEFAULT_CLOUD_DRIFT_SPEED = 0.012;
 
 const SKY_DOME_VERTEX_SHADER = /* glsl */ `
 varying vec3 vLocalDir;
@@ -21,36 +24,183 @@ uniform vec3 uSkyTop;
 uniform vec3 uSunColor;
 uniform vec3 uSunDir;
 uniform float uBlizzardDim;
+uniform sampler2D uCloudTex;
+uniform sampler2D uSwirlTex;
+uniform float uSkyTime;
+uniform float uNightProgress;
+uniform float uCloudDriftSpeed;
 
 varying vec3 vLocalDir;
+
+vec4 skyHash24(vec2 p) {
+  vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
+  p4 += dot(p4, p4.wzxy + 33.33);
+  return fract((p4.xxyz + p4.yzzw) * p4.zywx);
+}
+
+float evalFolkStarShape(vec2 d, float radiusRad, float diagStrength) {
+  vec2 ad = abs(d) / max(1e-5, radiusRad);
+  float core = exp(-dot(ad, ad) * 14.0);
+  float axisX = exp(-ad.y * 12.0) * smoothstep(1.0, 0.06, ad.x);
+  float axisY = exp(-ad.x * 12.0) * smoothstep(1.0, 0.06, ad.y);
+  float invRDiag = 1.0 / max(1e-5, radiusRad * 0.62);
+  float dRotX = abs(d.x + d.y) * 0.70710678 * invRDiag;
+  float dRotY = abs(d.x - d.y) * 0.70710678 * invRDiag;
+  float diagA = exp(-dRotY * 11.0) * smoothstep(1.0, 0.08, dRotX);
+  float diagB = exp(-dRotX * 11.0) * smoothstep(1.0, 0.08, dRotY);
+  return clamp(core + max(axisX, axisY) * 0.92 + max(diagA, diagB) * diagStrength, 0.0, 1.35);
+}
+
+vec3 evalStarTier(
+  float uAz,
+  float lat,
+  float rows,
+  float tierSeed,
+  float minThresh,
+  float maxThresh,
+  float nightP,
+  float elevAdvantage,
+  float baseRadiusRad,
+  float tierMode,
+  float skyTime
+) {
+  float rowHeightRad = 3.14159265 / rows;
+  float cellV = (lat + 1.57079633) / rowHeightRad;
+  float row = floor(cellV);
+  float fV = fract(cellV);
+
+  float rowCenterLat = -1.57079633 + (row + 0.5) * rowHeightRad;
+  float cosLat = max(0.18, cos(rowCenterLat));
+  float cols = max(8.0, floor(rows * 6.2831853 * cosLat + 0.5));
+  float cellWidthRad = (6.2831853 * cosLat) / cols;
+
+  float cellU = uAz * cols;
+  float col = mod(floor(cellU), cols);
+  float fU = fract(cellU);
+
+  vec4 h = skyHash24(vec2(col + tierSeed * 17.0, row + tierSeed * 31.0));
+  vec2 jitter = vec2(0.24 + h.x * 0.52, 0.24 + h.y * 0.52);
+  vec2 d = vec2((fU - jitter.x) * cellWidthRad, (fV - jitter.y) * rowHeightRad);
+
+  float threshold = mix(minThresh, maxThresh, h.z);
+  float reveal = smoothstep(threshold - 0.10, threshold + 0.08, nightP + elevAdvantage);
+  if (reveal <= 0.001) {
+    return vec3(0.0);
+  }
+
+  float twinkle = 0.78 + 0.22 * sin(skyTime * (1.7 + h.w * 2.4) + h.z * 43.0 + h.x * 19.0);
+  float intensity = 0.0;
+  vec3 starColor = vec3(0.94, 0.97, 1.0);
+
+  if (tierMode < 0.5) {
+    // Tier 1: Hero 4-point & 8-point folk-art stars in warm storybook gold & crisp white (linear RGB)
+    float gate = step(0.32, h.w);
+    float diag = h.w > 0.68 ? 0.58 : 0.0;
+    float radius = baseRadiusRad * (0.82 + 0.42 * h.w);
+    intensity = evalFolkStarShape(d, radius, diag) * gate * 1.05;
+    starColor = mix(vec3(0.89, 0.94, 1.0), vec3(1.0, 0.68, 0.18), step(0.55, fract(h.w * 7.13)));
+  } else if (tierMode < 1.5) {
+    // Tier 2: Crisp 4-point & 6-point sparkle / snowflake bursts
+    float gate = step(0.24, h.w);
+    float diag = h.w > 0.62 ? 0.44 : 0.0;
+    float radius = baseRadiusRad * (0.78 + 0.45 * h.w);
+    intensity = evalFolkStarShape(d, radius, diag) * gate * 0.85;
+    starColor = mix(vec3(0.30, 0.58, 0.95), vec3(0.96, 0.78, 0.34), step(0.45, fract(h.w * 11.7)));
+  } else {
+    // Tier 3: Fine pinpoint star dots forming the deep night sky canopy
+    float gate = step(0.18, h.w);
+    float pinRad = baseRadiusRad * (0.68 + 0.55 * h.w);
+    float dist = length(d);
+    intensity = smoothstep(pinRad, pinRad * 0.22, dist) * gate * 0.72;
+    starColor = mix(vec3(0.44, 0.68, 0.98), vec3(0.98, 0.84, 0.48), step(0.72, fract(h.w * 5.9)));
+  }
+
+  return starColor * (intensity * reveal * twinkle);
+}
 
 void main() {
   vec3 dir = normalize(vLocalDir);
   float elev = dir.y;
+  float nightP = clamp(uNightProgress, 0.0, 1.0);
+  float clearSky = clamp(1.0 - uBlizzardDim * 1.35, 0.0, 1.0);
 
-  // Seamless blend: fogColor (below/at horizon) -> skyBottom -> skyTop (zenith)
-  float horizonToBottom = smoothstep(-0.04, 0.14, elev);
-  float bottomToTop = smoothstep(0.08, 0.68, elev);
+  // Calibrated vertical sky gradient: pale horizon blending smoothly into vibrant cerulean / twilight / midnight
+  float horizonToBottom = smoothstep(-0.28, -0.15, elev);
+  float bottomToTop = smoothstep(-0.16, 0.07, elev);
+  float zenithDeepen = smoothstep(0.14, 0.62, elev);
 
   vec3 skyCol = mix(uFogColor, uSkyBottom, horizonToBottom);
   skyCol = mix(skyCol, uSkyTop, bottomToTop);
+  skyCol *= mix(1.0, 0.84, zenithDeepen);
 
-  // Warm stylized sun halo + disc aligned with directional sun light, dimmed in blizzards
+  // Subtle daytime sun halo + disc aligned with directional sun light (fades smoothly into night)
   vec3 sunDir = normalize(uSunDir);
   float sunDot = max(dot(dir, sunDir), 0.0);
-  float clearSky = clamp(1.0 - uBlizzardDim * 1.35, 0.0, 1.0);
-  float aboveHorizon = smoothstep(-0.02, 0.08, elev);
+  float sunFade = clamp(1.0 - nightP * 1.9, 0.0, 1.0);
+  float aboveHorizon = smoothstep(-0.16, -0.02, elev);
 
   float sd2 = sunDot * sunDot;
   float sd4 = sd2 * sd2;
   float sd8 = sd4 * sd4;
   float sd16 = sd8 * sd8;
   float sd32 = sd16 * sd16;
-  float outerHalo = sd8 * sd2 * 0.28; // sunDot^10 without pow(0, y)
-  float innerHalo = sd32 * sd32 * 0.48; // sunDot^64
-  float sunDisc = smoothstep(0.9965, 0.9988, sunDot) * 0.85;
+  float outerHalo = sd8 * sd2 * 0.16;
+  float innerHalo = sd32 * sd32 * 0.28;
+  float sunDisc = smoothstep(0.9968, 0.9989, sunDot) * 0.58;
   vec3 sunWarm = mix(uSunColor, vec3(1.0, 0.98, 0.90), 0.45);
-  skyCol += sunWarm * (outerHalo + innerHalo + sunDisc) * clearSky * aboveHorizon;
+  skyCol += sunWarm * (outerHalo + innerHalo + sunDisc) * clearSky * sunFade * aboveHorizon;
+
+  // Panoramic 1:1 isotropic spherical projection (180 deg across 2048px == 45 deg across 512px -> zero circular squash!)
+  float horizLen = length(vec2(dir.x, dir.z));
+  float az = horizLen > 1e-4 ? atan(dir.x, -dir.z) : 0.0;
+  float baseU = az * 0.159154943 + 0.5;
+  float lat = asin(clamp(elev, -1.0, 1.0));
+  float vSkyBand = (lat + 0.2443461) / 0.78539816;
+  float bandMask = smoothstep(-0.24, -0.15, lat) * (1.0 - smoothstep(0.42, 0.54, lat));
+
+  // Layer 1: Slender stylized folk-art wind swirls drifting gently right-to-left
+  float uSwirl = fract(baseU * 2.0 + 0.5 + uSkyTime * uCloudDriftSpeed * 1.32 + 0.13);
+  vec4 swirlSample = texture2D(uSwirlTex, vec2(uSwirl, clamp(vSkyBand, 0.0, 1.0)));
+
+  vec3 swirlDay = vec3(0.90, 0.96, 1.0);
+  vec3 swirlDusk = vec3(0.28, 0.26, 0.55);
+  vec3 swirlNight = vec3(0.025, 0.11, 0.27);
+  vec3 swirlTint = nightP < 0.46
+    ? mix(swirlDay, swirlDusk, nightP / 0.46)
+    : mix(swirlDusk, swirlNight, (nightP - 0.46) / 0.54);
+  float swirlAlpha = swirlSample.a * bandMask * mix(0.68, 0.52, nightP) * (1.0 - uBlizzardDim * 0.72);
+  skyCol = mix(skyCol, swirlTint, swirlAlpha);
+
+  // Layer 2: Plump scalloped folk clouds with delicate cerulean curls floating right-to-left
+  float uCloud = fract(baseU * 2.0 + 0.5 + uSkyTime * uCloudDriftSpeed);
+  vec4 cloudSample = texture2D(uCloudTex, vec2(uCloud, clamp(vSkyBand, 0.0, 1.0)));
+
+  vec3 cloudModDay = vec3(1.0);
+  vec3 cloudModDusk = vec3(0.46, 0.46, 0.72);
+  vec3 cloudModNight = vec3(0.024, 0.082, 0.205);
+  vec3 cloudMod = nightP < 0.46
+    ? mix(cloudModDay, cloudModDusk, nightP / 0.46)
+    : mix(cloudModDusk, cloudModNight, (nightP - 0.46) / 0.54);
+  vec3 cloudSrgb = cloudSample.a > 0.002 ? clamp(cloudSample.rgb / cloudSample.a, 0.0, 1.0) : vec3(1.0);
+  vec3 cloudLinear = pow(max(cloudSrgb, vec3(1e-5)), vec3(2.2));
+  vec3 cloudCol = cloudLinear * cloudMod;
+  float cloudAlpha = cloudSample.a * bandMask * mix(0.96, 0.48, smoothstep(0.32, 1.0, nightP)) * (1.0 - uBlizzardDim * 0.62);
+
+  // Layer 3: Progressive 3-tier Folk-Art Starfield (appears gradually & thickens as night deepens)
+  vec3 starAccum = vec3(0.0);
+  if (nightP > 0.08 && elev > -0.29) {
+    float elevAdvantage = clamp((elev + 0.16) * 0.22, 0.0, 0.15);
+    starAccum += evalStarTier(baseU, lat, 30.0, 1.0, 0.14, 0.68, nightP, elevAdvantage, 0.0135, 0.0, uSkyTime);
+    starAccum += evalStarTier(baseU, lat, 52.0, 2.0, 0.24, 0.84, nightP, elevAdvantage, 0.0085, 1.0, uSkyTime);
+    starAccum += evalStarTier(baseU, lat, 96.0, 3.0, 0.32, 0.96, nightP, elevAdvantage, 0.0028, 2.0, uSkyTime);
+
+    float starElevMask = smoothstep(-0.26, -0.12, elev);
+    float starOcc = (1.0 - cloudAlpha * 0.88) * (1.0 - uBlizzardDim * 0.88);
+    starAccum *= starElevMask * starOcc;
+  }
+
+  skyCol = mix(skyCol, cloudCol, cloudAlpha);
+  skyCol += starAccum;
 
   // Softly veil sky toward overcast fog haze during blizzards
   skyCol = mix(skyCol, uFogColor * 0.96, clamp(uBlizzardDim * 0.42, 0.0, 0.45));
@@ -67,13 +217,17 @@ export interface SkyDomeUniforms {
   readonly uSunColor: { value: THREE.Color };
   readonly uSunDir: { value: THREE.Vector3 };
   readonly uBlizzardDim: { value: number };
+  readonly uCloudTex: { value: THREE.Texture };
+  readonly uSwirlTex: { value: THREE.Texture };
+  readonly uSkyTime: { value: number };
+  readonly uNightProgress: { value: number };
+  readonly uCloudDriftSpeed: { value: number };
 }
 
 /**
- * Camera-centered gradient sky dome blending `fogColor` -> `StagePalette.skyBottom` ->
- * `StagePalette.skyTop` with a warm stylized sun halo aligned to the scene's directional light.
- * Created via `GraphicsUtils.createMesh` with cached geometry/material for zero GPU leaks
- * and zero per-frame allocations.
+ * Camera-centered storybook gradient sky dome blending `fogColor` -> `StagePalette.skyBottom` ->
+ * `StagePalette.skyTop` with seamlessly wrapping stylized clouds, wind swirls drifting gently
+ * right-to-left, and a progressive multi-tier folk-art starfield across day -> twilight -> night.
  */
 export class SkyDome {
   readonly mesh: THREE.Mesh;
@@ -86,6 +240,8 @@ export class SkyDome {
     this.gfx = gfx;
 
     const palette = STAGE_SUNNY_BLUE.palette;
+    const { cloudTex, swirlTex } = createFolkSkyTextures(gfx);
+
     this.uniforms = {
       uFogColor: { value: new THREE.Color(palette.fogColor) },
       uSkyBottom: { value: new THREE.Color(palette.skyBottom) },
@@ -93,9 +249,14 @@ export class SkyDome {
       uSunColor: { value: new THREE.Color(palette.sunColor) },
       uSunDir: { value: new THREE.Vector3(35, 65, 40).normalize() },
       uBlizzardDim: { value: 0 },
+      uCloudTex: { value: cloudTex },
+      uSwirlTex: { value: swirlTex },
+      uSkyTime: { value: 0 },
+      uNightProgress: { value: 0 },
+      uCloudDriftSpeed: { value: DEFAULT_CLOUD_DRIFT_SPEED },
     };
 
-    const geometry = new THREE.SphereGeometry(SKY_DOME_RADIUS_M, 24, 14);
+    const geometry = new THREE.SphereGeometry(SKY_DOME_RADIUS_M, 32, 18);
     geometry.name = 'SkyDomeGeometry';
     gfx.markAsCache(geometry, 'SkyDomeGeometry');
 
@@ -122,7 +283,7 @@ export class SkyDome {
 
   /**
    * Centers the sky dome on `camera.position` and copies smoothly transitioned palette
-   * colors + directional sun vector with zero heap allocations.
+   * colors, sun vector, day->night progress `[0, 1]`, and drift clock with zero heap allocations.
    */
   sync(
     camera: THREE.Camera,
@@ -134,6 +295,8 @@ export class SkyDome {
     sunDirY: number,
     sunDirZ: number,
     blizzardDim: number,
+    nightProgress = 0,
+    skyTimeSec = 0,
   ): void {
     this.mesh.position.copy(camera.position);
     this.uniforms.uFogColor.value.copy(fogColor);
@@ -142,6 +305,8 @@ export class SkyDome {
     this.uniforms.uSunColor.value.copy(sunColor);
     this.uniforms.uSunDir.value.set(sunDirX, sunDirY, sunDirZ);
     this.uniforms.uBlizzardDim.value = blizzardDim;
+    this.uniforms.uNightProgress.value = clamp(nightProgress, 0, 1);
+    this.uniforms.uSkyTime.value = Number.isFinite(skyTimeSec) ? skyTimeSec : 0;
   }
 
   dispose(): void {

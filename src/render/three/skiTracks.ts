@@ -9,6 +9,7 @@ import {
 import { clamp } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
+import type { SharedLightingUniforms } from './toonMaterials';
 
 const TRACK_HALF_STANCE = 0.22;
 const SKI_TRACK_HALF_WIDTH = 0.095;
@@ -36,6 +37,7 @@ export class SkiTracks {
     gfx: GraphicsUtils,
     maxCapacity = 512,
     scaleTuning: CharacterScaleTuning = CHARACTER_SCALE_TUNING,
+    sharedUniforms?: SharedLightingUniforms,
   ) {
     this.scaleTuning = scaleTuning;
     this.maxSamples = Math.max(2, maxCapacity);
@@ -110,7 +112,14 @@ export class SkiTracks {
       fog: true,
     });
     material.name = 'SkiTracksMaterial';
+    const fallbackShadowTint = sharedUniforms?.uShadowSnowTint ?? { value: new THREE.Color('#b8d4f2') };
+    const fallbackNightProgress = sharedUniforms?.uNightProgress ?? { value: 0 };
+    const fallbackBlizzardDim = sharedUniforms?.uBlizzardDim ?? { value: 0 };
     material.onBeforeCompile = (shader) => {
+      shader.uniforms.uShadowSnowTint = fallbackShadowTint;
+      shader.uniforms.uNightProgress = fallbackNightProgress;
+      shader.uniforms.uBlizzardDim = fallbackBlizzardDim;
+
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -130,6 +139,9 @@ vTrackData = aTrackData;`,
         .replace(
           '#include <common>',
           `#include <common>
+uniform vec3 uShadowSnowTint;
+uniform float uNightProgress;
+uniform float uBlizzardDim;
 varying vec2 vTrackUv;
 varying vec2 vTrackData;`,
         )
@@ -144,8 +156,9 @@ float feather = 1.0 - smoothstep(0.68, 1.0, absAcross);
 float trough = 1.0 - smoothstep(0.08, 0.62, absAcross);
 float lip = smoothstep(0.36, 0.64, absAcross) * (1.0 - smoothstep(0.68, 0.96, absAcross));
 float sunBias = 0.86 + 0.28 * across;
-vec3 troughCol = vec3(0.34, 0.52, 0.75);
-vec3 lipCol = vec3(0.97, 0.99, 1.0);
+vec3 dayTroughCol = mix(uShadowSnowTint * 0.56, vec3(0.20, 0.42, 0.70), 0.45);
+vec3 troughCol = mix(dayTroughCol, vec3(0.10, 0.20, 0.38), uNightProgress * 0.72);
+vec3 lipCol = mix(vec3(0.98, 0.995, 1.0), vec3(0.56, 0.72, 0.90), uNightProgress) * (1.0 - uBlizzardDim * 0.25);
 float lipMix = lip / max(0.001, trough + lip);
 diffuseColor.rgb = mix(troughCol, lipCol * sunBias, clamp(lipMix, 0.0, 1.0));
 float ageFade = freshness * freshness * (3.0 - 2.0 * freshness);
@@ -153,7 +166,7 @@ float intensity = mix(0.75, 1.18, carve);
 diffuseColor.a = ageFade * feather * clamp((trough * 0.54 + lip * 0.38) * intensity, 0.0, 0.78);`,
         );
     };
-    material.customProgramCacheKey = () => 'ski-tracks-carved-groove-v1';
+    material.customProgramCacheKey = () => 'ski-tracks-carved-groove-v2';
     gfx.markAsCache(material, 'SkiTracksMaterial');
 
     this.mesh = gfx.createMesh(this.geometry, material, 'SkiTracksMesh');

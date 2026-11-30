@@ -55,7 +55,7 @@ export const CAMERA_NEAR_M = 0.25;
 export const CAMERA_FAR_M = 750;
 export const DEFAULT_TERRAIN_STREAM_BUDGET_MS = 5;
 
-const SHADOW_MAP_SIZE = 1024;
+const SHADOW_MAP_SIZE = 2048;
 const SHADOW_HALF_WIDTH_M = 48;
 const SHADOW_HALF_HEIGHT_M = 56;
 const SHADOW_FORWARD_BIAS_M = 28;
@@ -67,10 +67,10 @@ const SHADOW_TEXEL_WORLD_X = (SHADOW_HALF_WIDTH_M * 2) / SHADOW_MAP_SIZE;
 const SHADOW_TEXEL_WORLD_Y = (SHADOW_HALF_HEIGHT_M * 2) / SHADOW_MAP_SIZE;
 
 // Fixed orthonormal light-camera basis matching THREE.Object3D.lookAt with up = (0, 1, 0)
-const _sunLen = Math.hypot(35, 65, 40);
-const LIGHT_BACK_X = 35 / _sunLen;
-const LIGHT_BACK_Y = 65 / _sunLen;
-const LIGHT_BACK_Z = 40 / _sunLen;
+const _sunLen = Math.hypot(64, 54, -36);
+const LIGHT_BACK_X = 64 / _sunLen;
+const LIGHT_BACK_Y = 54 / _sunLen;
+const LIGHT_BACK_Z = -36 / _sunLen;
 // lightRight = normalize(cross((0, 1, 0), lightBack)) = normalize(lightBack.z, 0, -lightBack.x)
 const _rightLen = Math.hypot(LIGHT_BACK_Z, LIGHT_BACK_X);
 const LIGHT_RIGHT_X = LIGHT_BACK_Z / _rightLen;
@@ -227,9 +227,9 @@ export class ThreeRenderer {
       this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.NoToneMapping;
-      // 1-tap BasicShadowMap avoids the 17-tap PCFShadowMap mobile bottleneck in three@0.181.0.
+      // 9-tap bilinear 3x3 PCFSoftShadowMap eliminates staircase shadows cleanly on modern GPUs.
       this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.type = THREE.BasicShadowMap;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.shadowMap.autoUpdate = true;
 
       const canvas = this.renderer.domElement;
@@ -246,7 +246,7 @@ export class ThreeRenderer {
 
     const antialiasEnabled = Boolean(this.renderer?.getContextAttributes()?.antialias === true);
 
-    // Lighting + mobile-friendly 1024x1024 texel-snapped directional shadow camera
+    // Lighting + high-res 2048x2048 texel-snapped soft directional shadow camera
     this.hemiLight = new THREE.HemisphereLight('#bce0fd', '#72a3d4', 0.85);
     this.dirLight = new THREE.DirectionalLight('#fff6d6', 1.15);
     this.dirLight.position.set(
@@ -256,9 +256,9 @@ export class ThreeRenderer {
     );
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    this.dirLight.shadow.intensity = 0.72;
-    this.dirLight.shadow.bias = -0.0008;
-    this.dirLight.shadow.normalBias = 0.08;
+    this.dirLight.shadow.intensity = 0.78;
+    this.dirLight.shadow.bias = -0.0005;
+    this.dirLight.shadow.normalBias = 0.06;
     this.dirLight.shadow.camera.left = -SHADOW_HALF_WIDTH_M;
     this.dirLight.shadow.camera.right = SHADOW_HALF_WIDTH_M;
     this.dirLight.shadow.camera.top = SHADOW_HALF_HEIGHT_M;
@@ -357,7 +357,12 @@ export class ThreeRenderer {
     );
     this.scene.add(this.contactShadows.instancedMesh);
 
-    this.skiTracks = new SkiTracks(this.gfx, 512, this.visibilityTuning.characterScale);
+    this.skiTracks = new SkiTracks(
+      this.gfx,
+      512,
+      this.visibilityTuning.characterScale,
+      this.sharedMaterials.sharedUniforms,
+    );
     this.scene.add(this.skiTracks.mesh);
 
     this.snowVfx = new SnowVfx(
@@ -556,6 +561,9 @@ export class ThreeRenderer {
     this.contactShadows.sync(simState, alpha);
     this.skiTracks.sync(simState);
     this.snowVfx.sync(simState, this.camera, frameDtSec);
+    if (!simState.paused || simState.tickCount === 0) {
+      this.smokeClockSec += Math.min(0.1, Math.max(0, frameDtSec));
+    }
     const sunsetP = simState.sunsetProgress ?? 0;
     const skySunX = LIGHT_BACK_X * (1 - sunsetP) + 0.22 * sunsetP;
     const skySunY = LIGHT_BACK_Y * (1 - sunsetP) + 0.08 * sunsetP;
@@ -570,6 +578,8 @@ export class ThreeRenderer {
       skySunY,
       skySunZ,
       this.sharedMaterials.sharedUniforms.uBlizzardDim.value,
+      sunsetP,
+      this.smokeClockSec,
     );
     this.carveSprayVfx.update(
       simState.paused ? 0 : frameDtSec,
@@ -594,9 +604,6 @@ export class ThreeRenderer {
         ? Math.max(1, budgetMs)
         : Math.max(DEFAULT_TERRAIN_STREAM_BUDGET_MS - Math.max(0, this.nowMs() - syncStartMs), 1);
 
-    if (!simState.paused || simState.tickCount === 0) {
-      this.smokeClockSec += Math.min(0.1, Math.max(0, frameDtSec));
-    }
     this.landmarkStreamer.sync(
       simState.trailWindow,
       this.smokeClockSec,
@@ -777,7 +784,7 @@ export class ThreeRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.BasicShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.needsUpdate = true;
 
     this.tracker.markAllForContextRestore();
