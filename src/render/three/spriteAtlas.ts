@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import * as THREE from 'three';
+import bushSpritesUrl from './assets/bushSprites.png';
 import treeSpritesUrl from './assets/treeSprites.png';
 import type { GraphicsUtils } from './graphicsUtils';
 
@@ -19,6 +20,10 @@ export type BillboardFrameName =
   | 'bear_telegraph'
   | 'child_blue'
   | 'snow_shrub'
+  | 'bush_red_berry'
+  | 'bush_spiky_tuft'
+  | 'bush_dwarf_pine'
+  | 'bush_mossy_mound'
   | 'alpine_rock'
   | 'rock_crag'
   | 'tree_swirling_evergreen'
@@ -76,6 +81,24 @@ function makePixelFrameRect(
   };
 }
 
+function makeLocalPixelFrameRect(
+  col: number,
+  row: number,
+  localX: number,
+  localY: number,
+  pxW: number,
+  pxH: number,
+): AtlasFrameRect {
+  return makePixelFrameRect(
+    col,
+    row,
+    col * CELL_SIZE + localX,
+    row * CELL_SIZE + localY,
+    pxW,
+    pxH,
+  );
+}
+
 export const ATLAS_FRAMES: Readonly<Record<BillboardFrameName, AtlasFrameRect>> = {
   pine_green: makeFrameRect(0, 0),
   pine_frosted: makeFrameRect(1, 0),
@@ -84,7 +107,11 @@ export const ATLAS_FRAMES: Readonly<Record<BillboardFrameName, AtlasFrameRect>> 
   bear_walk: makeFrameRect(0, 1),
   bear_telegraph: makeFrameRect(1, 1),
   child_blue: makeFrameRect(2, 1),
-  snow_shrub: makeFrameRect(3, 1),
+  snow_shrub: makeLocalPixelFrameRect(3, 1, 8, 90, 240, 158),
+  bush_red_berry: makeLocalPixelFrameRect(4, 1, 8, 84, 240, 164),
+  bush_spiky_tuft: makeLocalPixelFrameRect(5, 1, 30, 8, 195, 240),
+  bush_dwarf_pine: makeLocalPixelFrameRect(6, 1, 8, 40, 240, 208),
+  bush_mossy_mound: makeLocalPixelFrameRect(7, 1, 8, 124, 240, 124),
   alpine_rock: makeFrameRect(4, 0),
   rock_crag: makeFrameRect(5, 0),
   tree_swirling_evergreen: makePixelFrameRect(0, 2, 28, 520, 200, 496),
@@ -118,6 +145,14 @@ export const ALL_TREE_FRAMES: readonly BillboardFrameName[] = [
   ...FROSTED_TREE_FRAMES,
 ];
 
+export const SHRUB_FRAMES: readonly BillboardFrameName[] = [
+  'snow_shrub',
+  'bush_red_berry',
+  'bush_spiky_tuft',
+  'bush_dwarf_pine',
+  'bush_mossy_mound',
+];
+
 export const TREE_FRAME_PROPORTIONS: Readonly<Partial<Record<BillboardFrameName, TreeFrameProportion>>> = {
   tree_swirling_evergreen: { aspect: 200 / 496, heightScale: 1.08 },
   tree_scalloped_pine: { aspect: 240 / 359, heightScale: 0.93 },
@@ -129,9 +164,18 @@ export const TREE_FRAME_PROPORTIONS: Readonly<Partial<Record<BillboardFrameName,
   tree_slender_fir: { aspect: 207 / 496, heightScale: 1.03 },
 };
 
+export const SHRUB_FRAME_PROPORTIONS: Readonly<Partial<Record<BillboardFrameName, TreeFrameProportion>>> = {
+  snow_shrub: { aspect: 240 / 158, heightScale: 0.94 },
+  bush_red_berry: { aspect: 240 / 164, heightScale: 0.96 },
+  bush_spiky_tuft: { aspect: 195 / 240, heightScale: 1.15 },
+  bush_dwarf_pine: { aspect: 240 / 208, heightScale: 1.08 },
+  bush_mossy_mound: { aspect: 240 / 124, heightScale: 0.8 },
+};
+
 const GREEN_TREE_SET = new Set<string>(GREEN_TREE_FRAMES);
 const FROSTED_TREE_SET = new Set<string>(FROSTED_TREE_FRAMES);
 const ALL_TREE_SET = new Set<string>(ALL_TREE_FRAMES);
+const SHRUB_FRAME_SET = new Set<string>(SHRUB_FRAMES);
 
 export function isGreenTreeFrame(frame: string): boolean {
   return GREEN_TREE_SET.has(frame);
@@ -143,6 +187,10 @@ export function isFrostedTreeFrame(frame: string): boolean {
 
 export function isTreeBillboardFrame(frame: string): boolean {
   return ALL_TREE_SET.has(frame);
+}
+
+export function isShrubBillboardFrame(frame: string): boolean {
+  return SHRUB_FRAME_SET.has(frame);
 }
 
 /**
@@ -522,28 +570,173 @@ function drawBearSprite(
   ctx.restore();
 }
 
-function drawSnowShrubSprite(ctx: CanvasRenderingContext2D, ox: number, oy: number): void {
-  const cx = ox + CELL_SIZE * 0.5;
-  const bottom = oy + CELL_SIZE - 16;
+function getAtlasFramePixelRect(frame: BillboardFrameName): {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+} {
+  const rect = ATLAS_FRAMES[frame];
+  return {
+    x: Math.round(rect.uOffset * ATLAS_WIDTH),
+    y: Math.round((1 - rect.vOffset - rect.vScale) * ATLAS_HEIGHT),
+    w: Math.round(rect.uScale * ATLAS_WIDTH),
+    h: Math.round(rect.vScale * ATLAS_HEIGHT),
+  };
+}
+
+function drawBerryShrubFallback(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  pw: number,
+  ph: number,
+  leafColor: string,
+  strokeColor: string,
+  berryColor: string,
+): void {
+  const cx = px + pw * 0.5;
+  const bottom = py + ph - 4;
+  const uw = pw - 8;
+  const uh = ph - 8;
+  const sideR = Math.min(uw * 0.22, uh * 0.34);
+  const topR = Math.min(uw * 0.28, uh * 0.44);
 
   ctx.save();
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = '#1b3a2e';
-  ctx.lineWidth = 6;
-
-  ctx.fillStyle = '#2d6a4f';
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 4;
+  ctx.fillStyle = leafColor;
   ctx.beginPath();
-  ctx.arc(cx - 34, bottom - 34, 34, 0, Math.PI * 2);
-  ctx.arc(cx + 34, bottom - 34, 34, 0, Math.PI * 2);
-  ctx.arc(cx, bottom - 56, 44, 0, Math.PI * 2);
+  ctx.arc(cx - uw * 0.22, bottom - sideR, sideR, 0, Math.PI * 2);
+  ctx.arc(cx + uw * 0.22, bottom - sideR, sideR, 0, Math.PI * 2);
+  ctx.arc(cx, bottom - uh * 0.48, topR, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // Snow dusting
   ctx.fillStyle = '#f0f9ff';
   ctx.beginPath();
-  ctx.ellipse(cx, bottom - 82, 34, 14, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, bottom - uh * 0.48 - topR * 0.55, topR * 0.72, topR * 0.28, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  ctx.fillStyle = berryColor;
+  const berries: readonly [number, number][] = [
+    [-0.22, 0.34],
+    [0.2, 0.38],
+    [-0.08, 0.54],
+    [0.09, 0.46],
+    [0, 0.28],
+  ];
+  for (const [bx, by] of berries) {
+    ctx.beginPath();
+    ctx.arc(cx + bx * uw, bottom - by * uh, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawShrubFallbackSprite(
+  ctx: CanvasRenderingContext2D,
+  frame: BillboardFrameName,
+  px: number,
+  py: number,
+  pw: number,
+  ph: number,
+): void {
+  const cx = px + pw * 0.5;
+  const bottom = py + ph - 4;
+  const uw = pw - 8;
+  const uh = ph - 8;
+
+  if (frame === 'snow_shrub') {
+    drawBerryShrubFallback(ctx, px, py, pw, ph, '#2d6a4f', '#1b3a2e', '#3b82f6');
+    return;
+  }
+  if (frame === 'bush_red_berry') {
+    drawBerryShrubFallback(ctx, px, py, pw, ph, '#356940', '#1c2d1f', '#ef4444');
+    return;
+  }
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4;
+
+  if (frame === 'bush_spiky_tuft') {
+    ctx.strokeStyle = '#1f3319';
+    ctx.fillStyle = '#5a8f49';
+    const blades: readonly [number, number, number][] = [
+      [-0.36, 0.7, -0.06],
+      [-0.18, 0.88, -0.02],
+      [0, 0.94, 0],
+      [0.18, 0.86, 0.02],
+      [0.36, 0.68, 0.06],
+    ];
+    for (const [tipX, tipH, baseOff] of blades) {
+      ctx.beginPath();
+      ctx.moveTo(cx + (baseOff - 0.09) * uw, bottom - 4);
+      ctx.lineTo(cx + tipX * uw, bottom - tipH * uh);
+      ctx.lineTo(cx + (baseOff + 0.09) * uw, bottom - 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#e6f4ff';
+    ctx.beginPath();
+    ctx.ellipse(cx, bottom - 10, uw * 0.34, Math.min(14, uh * 0.08), 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (frame === 'bush_dwarf_pine') {
+    ctx.strokeStyle = '#1b3327';
+    ctx.fillStyle = '#6b4226';
+    ctx.beginPath();
+    ctx.rect(cx - uw * 0.07, bottom - uh * 0.18, uw * 0.14, uh * 0.16);
+    ctx.fill();
+    ctx.stroke();
+
+    const tiers = [
+      { top: 0.72, bot: 0.14, halfW: 0.44 },
+      { top: 0.92, bot: 0.42, halfW: 0.32 },
+    ];
+    for (const t of tiers) {
+      ctx.fillStyle = '#24664a';
+      ctx.beginPath();
+      ctx.moveTo(cx, bottom - uh * t.top);
+      ctx.lineTo(cx + uw * t.halfW, bottom - uh * t.bot);
+      ctx.lineTo(cx - uw * t.halfW, bottom - uh * t.bot);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f0f9ff';
+      ctx.beginPath();
+      ctx.moveTo(cx, bottom - uh * t.top + 3);
+      ctx.lineTo(cx + uw * t.halfW * 0.48, bottom - uh * (t.top - (t.top - t.bot) * 0.42));
+      ctx.lineTo(cx - uw * t.halfW * 0.48, bottom - uh * (t.top - (t.top - t.bot) * 0.42));
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else {
+    // 'bush_mossy_mound' and fallback
+    ctx.strokeStyle = '#1b3822';
+    const mounds = [
+      { dx: -0.24, rx: 0.22, ry: 0.46, color: '#3a7d44' },
+      { dx: 0.24, rx: 0.22, ry: 0.44, color: '#3a7d44' },
+      { dx: 0, rx: 0.29, ry: 0.72, color: '#4f9a56' },
+    ];
+    for (const m of mounds) {
+      ctx.fillStyle = m.color;
+      ctx.beginPath();
+      ctx.ellipse(cx + m.dx * uw, bottom - 2, m.rx * uw, m.ry * uh, 0, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#eef8ff';
+    ctx.beginPath();
+    ctx.ellipse(cx, bottom - uh * 0.58, uw * 0.18, uh * 0.14, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   ctx.restore();
 }
 
@@ -662,11 +855,51 @@ function drawRockCragSprite(ctx: CanvasRenderingContext2D, ox: number, oy: numbe
   ctx.restore();
 }
 
+function dilateCanvasSubRect(
+  ctx: CanvasRenderingContext2D,
+  startX: number,
+  startY: number,
+  width: number,
+  height: number,
+  passes = 6,
+): void {
+  const subData = ctx.getImageData(startX, startY, width, height);
+  dilateAtlasEdges(subData.data, width, height, passes);
+  ctx.putImageData(subData, startX, startY);
+}
+
+function loadAtlasSubRect(
+  ctx: CanvasRenderingContext2D,
+  texture: THREE.Texture,
+  url: string,
+  startX: number,
+  startY: number,
+  width: number,
+  height: number,
+  isDisposed: () => boolean,
+): void {
+  const img = new Image();
+  img.decoding = 'async';
+  img.onload = () => {
+    if (isDisposed()) return;
+    ctx.clearRect(startX, startY, width, height);
+    ctx.drawImage(img, startX, startY, width, height);
+    // Re-dilate strip after drawImage because 2D canvas premultiplied alpha zeroes transparent RGBs.
+    dilateCanvasSubRect(ctx, startX, startY, width, height, 6);
+    texture.needsUpdate = true;
+  };
+  img.onerror = () => {
+    // Keep procedural fallback silhouettes silently if image decode fails.
+  };
+  img.src = url;
+}
+
 /**
  * Generates the cartoon 2.5D sprite atlas texture (`2048x1024`) via offscreen canvas with RGB edge
- * dilation, draws immediate procedural pine fallbacks for the 8 bottom-half tree slots, and upgrades
- * those slots asynchronously when `treeSprites.png` finishes decoding (or falls back safely to a tiny
- * headless DataTexture when `document` is absent in Node Vitest).
+ * dilation, draws immediate procedural fallbacks for the 8 bottom-half tree slots and 5 row-1
+ * shrub slots, and upgrades those disjoint regions asynchronously when `treeSprites.png` and
+ * `bushSprites.png` finish decoding (or falls back safely to a tiny headless DataTexture when
+ * `document` is absent in Node Vitest).
  */
 export function createCartoonSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -707,21 +940,22 @@ export function createCartoonSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Textu
   drawBearSprite(ctx, 0 * CELL_SIZE, 1 * CELL_SIZE, false);
   drawBearSprite(ctx, 1 * CELL_SIZE, 1 * CELL_SIZE, true);
   drawChildSprite(ctx, 2 * CELL_SIZE, 1 * CELL_SIZE, '#06d6a0', '#ffbe0b', false);
-  drawSnowShrubSprite(ctx, 3 * CELL_SIZE, 1 * CELL_SIZE);
   drawAlpineRockSprite(ctx, 4 * CELL_SIZE, 0 * CELL_SIZE);
   drawRockCragSprite(ctx, 5 * CELL_SIZE, 0 * CELL_SIZE);
+
+  // Immediate procedural bush fallbacks inside Row 1 cols 3..7 until bushSprites.png loads.
+  for (const frame of SHRUB_FRAMES) {
+    const { x, y, w, h } = getAtlasFramePixelRect(frame);
+    drawShrubFallbackSprite(ctx, frame, x, y, w, h);
+  }
 
   // Immediate procedural pine fallback inside each of the 8 bottom-half tree rects until treeSprites.png loads.
   for (const frame of ALL_TREE_FRAMES) {
     if (frame === 'pine_green' || frame === 'pine_frosted') continue;
-    const rect = ATLAS_FRAMES[frame];
-    const pxX = Math.round(rect.uOffset * ATLAS_WIDTH);
-    const pxW = Math.round(rect.uScale * ATLAS_WIDTH);
-    const pxH = Math.round(rect.vScale * ATLAS_HEIGHT);
-    const pxY = Math.round((1 - rect.vOffset - rect.vScale) * ATLAS_HEIGHT);
+    const { x, y, w, h } = getAtlasFramePixelRect(frame);
     ctx.save();
-    ctx.translate(pxX, pxY);
-    ctx.scale(pxW / CELL_SIZE, pxH / CELL_SIZE);
+    ctx.translate(x, y);
+    ctx.scale(w / CELL_SIZE, h / CELL_SIZE);
     drawPineSprite(ctx, 0, 0, isFrostedTreeFrame(frame));
     ctx.restore();
   }
@@ -745,22 +979,18 @@ export function createCartoonSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Textu
   });
 
   if (typeof Image !== 'undefined') {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => {
-      if (disposed) return;
-      ctx.clearRect(0, 512, ATLAS_WIDTH, 512);
-      ctx.drawImage(img, 0, 512, ATLAS_WIDTH, 512);
-      // Re-dilate bottom strip after drawImage because 2D canvas premultiplied alpha zeroes transparent RGBs.
-      const bottomData = ctx.getImageData(0, 512, ATLAS_WIDTH, 512);
-      dilateAtlasEdges(bottomData.data, ATLAS_WIDTH, 512, 6);
-      ctx.putImageData(bottomData, 0, 512);
-      texture.needsUpdate = true;
-    };
-    img.onerror = () => {
-      // Keep procedural fallback silhouettes silently if image decode fails.
-    };
-    img.src = treeSpritesUrl;
+    const isDisposed = (): boolean => disposed;
+    loadAtlasSubRect(ctx, texture, treeSpritesUrl, 0, 512, ATLAS_WIDTH, 512, isDisposed);
+    loadAtlasSubRect(
+      ctx,
+      texture,
+      bushSpritesUrl,
+      3 * CELL_SIZE,
+      1 * CELL_SIZE,
+      ATLAS_WIDTH - 3 * CELL_SIZE,
+      CELL_SIZE,
+      isDisposed,
+    );
   }
 
   return texture;

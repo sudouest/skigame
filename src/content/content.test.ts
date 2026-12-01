@@ -4,6 +4,7 @@ import {
   CHARACTER_SCALE_TUNING,
   CREATURES,
   DEFAULT_SCENERY_TIER_RULES,
+  DEFAULT_SKIER_ID,
   DEFAULT_VISIBILITY_TUNING,
   DELIVERY_ZONES,
   HAZARDS,
@@ -17,6 +18,7 @@ import {
   RAMP_GENTLE,
   RAMP_STANDARD,
   RAMP_STEEP,
+  SKIER_ORDER,
   SKIERS,
   STAGES,
   WEATHER_PROFILES,
@@ -24,6 +26,7 @@ import {
   evaluatePresentBobY,
   extractVisualScale,
   getAllPresents,
+  getAllSkiers,
   getAllStages,
   getCreatureDef,
   getDeliveryZoneDef,
@@ -282,9 +285,29 @@ describe('content registries & invariants', () => {
     expect(getDeliveryZoneDef('village_plaza')).toBeDefined();
     expect(Object.keys(DELIVERY_ZONES)).toHaveLength(3);
 
-    expect(getSkierDef('skier_alpine')).toBeDefined();
-    expect(getSkierDef('skier_carver')).toBeDefined();
-    expect(Object.keys(SKIERS)).toHaveLength(2);
+    expect(DEFAULT_SKIER_ID).toBe('skier_fox');
+    expect(Object.keys(SKIERS)).toHaveLength(6);
+    expect(SKIER_ORDER).toEqual([
+      'skier_fox',
+      'skier_badger',
+      'skier_jackalope',
+      'skier_gnome',
+      'skier_nutcracker',
+      'skier_clockwork',
+    ]);
+    const allSkiers = getAllSkiers();
+    expect(allSkiers.map((s) => s.id)).toEqual(SKIER_ORDER);
+    expect(allSkiers.map((s) => s.name)).toEqual([
+      'Fox',
+      'Badger',
+      'Jackalope',
+      'Gnome',
+      'Nutcracker',
+      'Clockwork Man',
+    ]);
+    for (const id of SKIER_ORDER) {
+      expect(getSkierDef(id)).toBeDefined();
+    }
   });
 
   it('registers 3 ramp presets with increasing incline angles and difficulty-weighted stage distributions', () => {
@@ -371,7 +394,7 @@ describe('content registries & invariants', () => {
     );
 
     expect(extractVisualScale(undefined)).toBe(1.0);
-    expect(extractVisualScale(getSkierDef('skier_alpine')?.visual)).toBe(1.0);
+    expect(extractVisualScale(getSkierDef('skier_fox')?.visual)).toBe(1.0);
     expect(extractVisualScale(getPresentDef('gift_deluxe')?.visual)).toBe(1.0);
     expect(
       extractVisualScale({

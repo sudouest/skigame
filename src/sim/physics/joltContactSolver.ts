@@ -54,8 +54,8 @@ const FOOT_EXACT_RADIUS_CELLS = 1; // +/-0.5m exact 0.5m under feet; <=3.1m alwa
 //   <=4.5m ring uses tight 0.08m/0.06m curvature, outer corridor uses 0.22m/0.18m so 50km soak stays fast.
 const ADAPTIVE_CURV_2M_CORE_M = 0.08;
 const ADAPTIVE_CURV_1M_CORE_M = 0.06;
-const ADAPTIVE_CURV_2M_IN_M = 0.22;
-const ADAPTIVE_CURV_1M_IN_M = 0.18;
+const ADAPTIVE_CURV_2M_IN_M = 0.14;
+const ADAPTIVE_CURV_1M_IN_M = 0.10;
 // 2D gradient magnitude threshold on fine 0.5m grid for steep-slope listener activation (> 40 deg at ANY angle)
 const STEEP_GRAD_SQ_05M = 0.176; // (0.5 * tan(40 deg))^2
 const MIN_WALL_IMPACT_SPEED_MPS = 0.25;

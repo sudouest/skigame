@@ -1,12 +1,36 @@
 import * as THREE from 'three';
+import { clamp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { createProceduralCanvasTexture } from './proceduralModelUtils';
 
 export const FOLK_SKY_TEX_WIDTH = 4096;
 export const FOLK_SKY_TEX_HEIGHT = 1024;
 const DESIGN_WIDTH = 2048;
+const PHI_CONJUGATE = 0.6180339887498949;
+const CLOUD_BAND_MIN_Y = 150;
+const CLOUD_BAND_MAX_Y = 420;
+const SWIRL_BAND_MIN_Y = 110;
+const SWIRL_BAND_MAX_Y = 440;
 
-interface CloudLobeSpec {
+export type CloudType = 'backBank' | 'heroBank' | 'smallPuff';
+
+export interface CloudTypeProportions {
+  readonly backBank: number;
+  readonly heroBank: number;
+  readonly smallPuff: number;
+}
+
+export const CLOUD_TOTAL_DENSITY = 1.0;
+
+export const CLOUD_TYPE_PROPORTIONS: CloudTypeProportions = {
+  backBank: 2 / 9,
+  heroBank: 3 / 9,
+  smallPuff: 4 / 9,
+};
+
+export const WIND_SWIRL_DENSITY = 1.0;
+
+export interface CloudLobeSpec {
   readonly dx: number;
   readonly dy: number;
   readonly rx: number;
@@ -16,7 +40,8 @@ interface CloudLobeSpec {
   readonly spiralStartAngle: number;
 }
 
-interface CloudClusterSpec {
+export interface CloudClusterSpec {
+  readonly cloudType: CloudType;
   readonly cx: number;
   readonly baseY: number;
   readonly halfWidth: number;
@@ -46,6 +71,7 @@ interface SwirlRibbonSpec {
 const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
   // Shaded pale-cerulean back silhouettes painted first for Concept Art Image 1 layered cloud depth
   {
+    cloudType: 'backBank',
     cx: 268,
     baseY: 360,
     halfWidth: 88,
@@ -59,6 +85,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
     stippleSeeds: [[-36, -10, 1.5], [10, -11, 1.6], [42, -8, 1.4]],
   },
   {
+    cloudType: 'backBank',
     cx: 992,
     baseY: 348,
     halfWidth: 96,
@@ -73,6 +100,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
   },
   // Foreground snow-white plump scalloped folk-art clouds (1:1 circular proportions, ~65% open blue sky)
   {
+    cloudType: 'heroBank',
     cx: 308,
     baseY: 374,
     halfWidth: 106,
@@ -89,6 +117,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
   },
   {
     // Cute compact floating 3-lobe puff
+    cloudType: 'smallPuff',
     cx: 645,
     baseY: 408,
     halfWidth: 54,
@@ -104,6 +133,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
   },
   {
     // Hero double-bank alpine cumulus dead ahead of skier (u ~ 0.51)
+    cloudType: 'heroBank',
     cx: 1048,
     baseY: 364,
     halfWidth: 126,
@@ -121,6 +151,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
   },
   {
     // Mid-upper floating cloudlet on right side of desktop horizon
+    cloudType: 'smallPuff',
     cx: 1425,
     baseY: 282,
     halfWidth: 66,
@@ -136,6 +167,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
   },
   {
     // Asymmetric 4-lobe ridge cloud bank
+    cloudType: 'heroBank',
     cx: 1745,
     baseY: 386,
     halfWidth: 98,
@@ -152,6 +184,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
   },
   // Two airy upper-sky portrait cloudlets (visible in portrait mobile view)
   {
+    cloudType: 'smallPuff',
     cx: 500,
     baseY: 172,
     halfWidth: 60,
@@ -166,6 +199,7 @@ const CLOUD_CLUSTERS: readonly CloudClusterSpec[] = [
     ],
   },
   {
+    cloudType: 'smallPuff',
     cx: 1860,
     baseY: 180,
     halfWidth: 58,
@@ -565,19 +599,161 @@ function paintCloudClusterAt(
   ctx.restore();
 }
 
+function wrapDesignX(x: number): number {
+  return ((x % DESIGN_WIDTH) + DESIGN_WIDTH) % DESIGN_WIDTH;
+}
+
+function cloneCloudClusterExtra(
+  template: CloudClusterSpec,
+  extraIndex: number,
+  typeIndex: number,
+): CloudClusterSpec {
+  const shiftStep = extraIndex + 1;
+  const cx = wrapDesignX(template.cx + (shiftStep + typeIndex * 0.31) * DESIGN_WIDTH * PHI_CONJUGATE);
+  const yWave = Math.sin(shiftStep * 2.39996 + typeIndex * 1.7) * 26;
+  const baseY = clamp(Math.round(template.baseY + yWave), CLOUD_BAND_MIN_Y, CLOUD_BAND_MAX_Y);
+  const scale = 0.84 + 0.16 * ((extraIndex * PHI_CONJUGATE + typeIndex * 0.27) % 1);
+
+  return {
+    cloudType: template.cloudType,
+    cx,
+    baseY,
+    halfWidth: Math.max(24, template.halfWidth * scale),
+    bottomHeight: Math.max(8, template.bottomHeight * scale),
+    variant: template.variant,
+    lobes: template.lobes.map((lobe) => ({
+      dx: lobe.dx * scale,
+      dy: lobe.dy * scale,
+      rx: Math.max(4, lobe.rx * scale),
+      ry: Math.max(4, lobe.ry * scale),
+      spiralRadius: Math.max(2, lobe.spiralRadius * scale),
+      spiralDir: lobe.spiralDir,
+      spiralStartAngle: lobe.spiralStartAngle,
+    })),
+    stippleSeeds: template.stippleSeeds.map(
+      ([sx, sy, sr]) => [sx * scale, sy * scale, Math.max(0.8, sr * scale)] as const,
+    ),
+  };
+}
+
+/**
+ * Selects cloud clusters matching `density` (`1.0` = all 9 curated clusters) and normalized
+ * `proportions` via largest-remainder apportionment, deterministically cloning extra wrap-safe
+ * clouds when a type count exceeds its curated pool and ensuring `'back'` clouds precede `'front'`.
+ */
+export function selectCloudClustersForSky(
+  density = CLOUD_TOTAL_DENSITY,
+  proportions: CloudTypeProportions = CLOUD_TYPE_PROPORTIONS,
+): CloudClusterSpec[] {
+  if (!Number.isFinite(density) || density <= 0) {
+    return [];
+  }
+
+  const targetTotal = Math.round(CLOUD_CLUSTERS.length * density);
+  if (targetTotal <= 0) {
+    return [];
+  }
+
+  const rawWeights: readonly [number, number, number] = [
+    Number.isFinite(proportions.backBank) ? Math.max(0, proportions.backBank) : 0,
+    Number.isFinite(proportions.heroBank) ? Math.max(0, proportions.heroBank) : 0,
+    Number.isFinite(proportions.smallPuff) ? Math.max(0, proportions.smallPuff) : 0,
+  ];
+  const weightSum = rawWeights[0] + rawWeights[1] + rawWeights[2];
+  if (weightSum <= 0) {
+    return [];
+  }
+
+  const types: readonly CloudType[] = ['backBank', 'heroBank', 'smallPuff'];
+  const counts: [number, number, number] = [0, 0, 0];
+  const remainders: { idx: number; rem: number }[] = [];
+  let allocated = 0;
+
+  for (let i = 0; i < types.length; i++) {
+    const w = rawWeights[i]!;
+    if (w <= 0) {
+      continue;
+    }
+    const quota = (targetTotal * w) / weightSum;
+    const floored = Math.floor(quota);
+    counts[i] = floored;
+    allocated += floored;
+    remainders.push({ idx: i, rem: quota - floored });
+  }
+
+  remainders.sort((a, b) => b.rem - a.rem || a.idx - b.idx);
+  let remaining = targetTotal - allocated;
+  for (let i = 0; i < remainders.length && remaining > 0; i++) {
+    counts[remainders[i]!.idx]! += 1;
+    remaining -= 1;
+  }
+
+  const countByType: Record<CloudType, number> = {
+    backBank: counts[0],
+    heroBank: counts[1],
+    smallPuff: counts[2],
+  };
+
+  // Slice curated pools in original CLOUD_CLUSTERS order so default (1.0) preserves curated layout exactly
+  const pickedByType: Record<CloudType, number> = { backBank: 0, heroBank: 0, smallPuff: 0 };
+  const poolsByType: Record<CloudType, CloudClusterSpec[]> = {
+    backBank: [],
+    heroBank: [],
+    smallPuff: [],
+  };
+  const backSelected: CloudClusterSpec[] = [];
+  const frontSelected: CloudClusterSpec[] = [];
+
+  for (let i = 0; i < CLOUD_CLUSTERS.length; i++) {
+    const cluster = CLOUD_CLUSTERS[i]!;
+    poolsByType[cluster.cloudType].push(cluster);
+    if (pickedByType[cluster.cloudType] < countByType[cluster.cloudType]) {
+      pickedByType[cluster.cloudType] += 1;
+      if (cluster.variant === 'back') {
+        backSelected.push(cluster);
+      } else {
+        frontSelected.push(cluster);
+      }
+    }
+  }
+
+  for (let typeIdx = 0; typeIdx < types.length; typeIdx++) {
+    const cloudType = types[typeIdx]!;
+    const desired = countByType[cloudType];
+    const pool = poolsByType[cloudType];
+    for (let idx = pool.length; idx < desired; idx++) {
+      const template = pool[idx % pool.length]!;
+      const extra = cloneCloudClusterExtra(template, idx - pool.length, typeIdx);
+      if (extra.variant === 'back') {
+        backSelected.push(extra);
+      } else {
+        frontSelected.push(extra);
+      }
+    }
+  }
+
+  return [...backSelected, ...frontSelected];
+}
+
 /**
  * Paints the seamless 4096x1024 panoramic stylized folk-art cloud layer (Concept Art Image 1).
  * Clusters near the horizontal edges are drawn wrapped modulo 2048px logical space for zero azimuth seams.
  */
-export function drawFolkSkyClouds(ctx: CanvasRenderingContext2D): void {
+export function drawFolkSkyClouds(
+  ctx: CanvasRenderingContext2D,
+  density = CLOUD_TOTAL_DENSITY,
+  proportions: CloudTypeProportions = CLOUD_TYPE_PROPORTIONS,
+): void {
+  const clusters = selectCloudClustersForSky(density, proportions);
+
   ctx.save();
   ctx.clearRect(0, 0, FOLK_SKY_TEX_WIDTH, FOLK_SKY_TEX_HEIGHT);
   ctx.scale(2, 2);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  for (let i = 0; i < CLOUD_CLUSTERS.length; i++) {
-    const cluster = CLOUD_CLUSTERS[i]!;
+  for (let i = 0; i < clusters.length; i++) {
+    const cluster = clusters[i]!;
     for (const shift of [0, -DESIGN_WIDTH, DESIGN_WIDTH]) {
       const cx = cluster.cx + shift;
       if (cx + cluster.halfWidth + 24 < 0 || cx - cluster.halfWidth - 24 > DESIGN_WIDTH) {
@@ -664,19 +840,65 @@ function paintTaperedSwirlRibbonAt(
   ctx.restore();
 }
 
+function selectSwirlRibbonsForSky(density: number): SwirlRibbonSpec[] {
+  if (!Number.isFinite(density) || density <= 0) {
+    return [];
+  }
+
+  const targetCount = Math.round(SWIRL_RIBBONS.length * density);
+  if (targetCount <= 0) {
+    return [];
+  }
+
+  if (targetCount <= SWIRL_RIBBONS.length) {
+    return SWIRL_RIBBONS.slice(0, targetCount);
+  }
+
+  const selected: SwirlRibbonSpec[] = [...SWIRL_RIBBONS];
+  for (let i = SWIRL_RIBBONS.length; i < targetCount; i++) {
+    const template = SWIRL_RIBBONS[i % SWIRL_RIBBONS.length]!;
+    const extraIdx = i - SWIRL_RIBBONS.length;
+    const shiftedX0 = wrapDesignX(template.x0 + (extraIdx + 1) * DESIGN_WIDTH * PHI_CONJUGATE);
+    const dx = shiftedX0 - template.x0;
+    const minY = Math.min(template.y0, template.c1y, template.c2y, template.y1);
+    const maxY = Math.max(template.y0, template.c1y, template.c2y, template.y1);
+    const yWave = Math.sin((extraIdx + 1) * 2.39996) * 24;
+    const dy = clamp(yWave, SWIRL_BAND_MIN_Y - minY, SWIRL_BAND_MAX_Y - maxY);
+
+    selected.push({
+      ...template,
+      x0: template.x0 + dx,
+      y0: template.y0 + dy,
+      c1x: template.c1x + dx,
+      c1y: template.c1y + dy,
+      c2x: template.c2x + dx,
+      c2y: template.c2y + dy,
+      x1: template.x1 + dx,
+      y1: template.y1 + dy,
+    });
+  }
+
+  return selected;
+}
+
 /**
  * Paints the seamless 4096x1024 panoramic stylized wind-swirl mask (Concept Art Images 1 & 2).
  * Painted in crisp alpha-modulated white so `SkyDome` shaders can tint it smoothly across day -> twilight -> night.
  */
-export function drawFolkSkySwirls(ctx: CanvasRenderingContext2D): void {
+export function drawFolkSkySwirls(
+  ctx: CanvasRenderingContext2D,
+  density = WIND_SWIRL_DENSITY,
+): void {
+  const ribbons = selectSwirlRibbonsForSky(density);
+
   ctx.save();
   ctx.clearRect(0, 0, FOLK_SKY_TEX_WIDTH, FOLK_SKY_TEX_HEIGHT);
   ctx.scale(2, 2);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  for (let i = 0; i < SWIRL_RIBBONS.length; i++) {
-    const spec = SWIRL_RIBBONS[i]!;
+  for (let i = 0; i < ribbons.length; i++) {
+    const spec = ribbons[i]!;
     const minX = Math.min(spec.x0, spec.c1x, spec.c2x, spec.x1) - spec.spiralRadius * 2 - 20;
     const maxX = Math.max(spec.x0, spec.c1x, spec.c2x, spec.x1) + spec.spiralRadius * 2 + 20;
     for (const shift of [0, -DESIGN_WIDTH, DESIGN_WIDTH]) {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { SKIER_ALPINE, SKIER_CARVER } from '../../content/characters';
+import { getAllSkiers } from '../../content/characters';
 import {
   computeRatio01,
   formatControlsHint,
@@ -109,10 +109,44 @@ describe('UI formatting & architectural isolation', () => {
     expect(blizzard.badgeSymbol).toBe('◆');
     expect(blizzard.multiplierLabel).toBe('2.5x');
 
-    const alpineCard = formatSkierCardInfo(SKIER_ALPINE);
-    expect(alpineCard.perkLabel).toContain('Gift Magnet');
-    const carverCard = formatSkierCardInfo(SKIER_CARVER);
-    expect(carverCard.perkLabel).toContain('Ice Grip');
+    const allSkiers = getAllSkiers();
+    expect(allSkiers.map((s) => s.id)).toEqual([
+      'skier_fox',
+      'skier_badger',
+      'skier_jackalope',
+      'skier_gnome',
+      'skier_nutcracker',
+      'skier_clockwork',
+    ]);
+    const cards = allSkiers.map((s) => formatSkierCardInfo(s));
+    expect(cards.map((c) => c.name)).toEqual([
+      'Fox',
+      'Badger',
+      'Jackalope',
+      'Gnome',
+      'Nutcracker',
+      'Clockwork Man',
+    ]);
+    expect(cards.map((c) => c.variant)).toEqual([
+      'fox',
+      'badger',
+      'jackalope',
+      'gnome',
+      'nutcracker',
+      'clockwork',
+    ]);
+    expect(cards.map((c) => c.perkLabel)).toEqual([
+      '+55% Gift Magnet',
+      'Stumble Guard',
+      '+24% Jump Boost',
+      '-31% Powder Drag',
+      '+65% Ice Grip',
+      '+35% Delivery Time',
+    ]);
+    for (const card of cards) {
+      expect(card.portraitSvg).toContain('<svg');
+      expect(card.portraitSvg).toContain('viewBox="0 0 40 40"');
+    }
 
     const pickupRare = formatPickupPopup({
       presentDefId: 'gift_rare',

@@ -257,7 +257,7 @@ function createSimStateForRig(
     maxTimeSec: 90,
     sunsetProgress: 0,
     airlift: overrides.airlift ?? createInactiveAirliftState(),
-    skierId: 'skier_alpine',
+    skierId: 'skier_fox',
     skierState: overrides.skierState ?? 'skiing',
     prevSkier: { ...pose },
     currSkier: { ...pose },
@@ -523,7 +523,7 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
     const gfx = new GraphicsUtils(tracker);
     const shared = createSharedToonMaterials(gfx);
     const outlineMat = createSmoothOutlineMaterial(gfx);
-    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_alpine');
+    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_fox');
 
     // Terrain featuring concave trough, sharp convex crest, and steep cross-slope tilt
     const terrain = createContinuousTerrainField((ax, az) => {
@@ -582,7 +582,7 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
     const scene = new THREE.Scene();
     const shared = createSharedToonMaterials(gfx);
     const outlineMat = createSmoothOutlineMaterial(gfx);
-    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_alpine');
+    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_fox');
     scene.add(rig.rootGroup);
 
     const terrain = createContinuousTerrainField((ax, az) => az * 0.22 - ax * 0.12);
@@ -788,7 +788,7 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
 
     // 5. Skin swap & dispose leak check
     rig.sync(
-      { ...createSimStateForRig(terrain, { tickCount: 80 }), skierId: 'skier_carver' },
+      { ...createSimStateForRig(terrain, { tickCount: 80 }), skierId: 'skier_nutcracker' },
       1.0,
       1 / 30,
     );
@@ -992,7 +992,7 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
     const gfx = new GraphicsUtils(tracker);
     const shared = createSharedToonMaterials(gfx);
     const outlineMat = createSmoothOutlineMaterial(gfx);
-    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_alpine');
+    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_fox');
     const terrain = createContinuousTerrainField((_x, z) => z * 0.2);
 
     const leftSki = rig.rootGroup.getObjectByName('SkierLeftSkiGroup') as THREE.Group;

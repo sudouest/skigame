@@ -2,7 +2,7 @@ import { EventBus } from '../core/eventBus';
 import { clamp, damp, lerp, lerpAngle, smoothstep, smootherstep } from '../core/math';
 import { normalizeSeedUint, SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
-import { getSkierDef } from '../content/characters';
+import { DEFAULT_SKIER_ID, getSkierDef } from '../content/characters';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import { getHazardDef } from '../content/hazards';
@@ -412,7 +412,7 @@ export class SkiSimulation {
     this.eventBus = options.eventBus ?? new EventBus<SimEventMap>();
     this.scatterRng = new SeededRng(this.seed);
 
-    this.skierDef = getSkierDef(options.skierId ?? 'skier_alpine') ?? this.requireDefaultSkier();
+    this.skierDef = getSkierDef(options.skierId ?? DEFAULT_SKIER_ID) ?? this.requireDefaultSkier();
     this.pacingDirector = new PacingDirector(this.seed);
     this.layoutEngine = new LayoutEngine(this.seed, this.pacingDirector);
     this.pools = new EntityPools();
@@ -1135,7 +1135,9 @@ export class SkiSimulation {
 
         let appliedTimeBonus = 0;
         if (this.state.clockEnabled && !this.state.gameOver) {
-          appliedTimeBonus = Math.min(18.0, timeBonusRawSec);
+          const clockMult =
+            this.skierDef.perk?.type === 'daylightClock' ? this.skierDef.perk.value : 1.0;
+          appliedTimeBonus = Math.min(18.0 * clockMult, timeBonusRawSec * clockMult);
           this.state.timeRemainingSec = Math.min(
             this.state.maxTimeSec,
             this.state.timeRemainingSec + appliedTimeBonus,
@@ -1313,7 +1315,20 @@ export class SkiSimulation {
     speedRetention: number,
   ): void {
     const curr = this.state.currSkier;
-    const dropCount = Math.min(this.state.carriedCount, presentsDropped);
+    const hasStumbleGuard = this.skierDef.perk?.type === 'stumbleGuard';
+    const guardVal = hasStumbleGuard ? Math.round(this.skierDef.perk!.value) : 0;
+    const adjustedDrop = hasStumbleGuard
+      ? effect === 'stumble'
+        ? Math.max(0, presentsDropped - guardVal)
+        : this.state.carriedCount > 1
+          ? Math.max(1, presentsDropped - guardVal)
+          : presentsDropped
+      : presentsDropped;
+    const dropCount = Math.min(this.state.carriedCount, adjustedDrop);
+    const effectiveRetention =
+      hasStumbleGuard && effect === 'stumble'
+        ? speedRetention + (0.94 - speedRetention) * 0.45
+        : speedRetention;
 
     for (let k = 0; k < dropCount; k++) {
       const giftIdx = --this.state.carriedCount;
@@ -1336,9 +1351,9 @@ export class SkiSimulation {
     }
 
     // Scale ALL THREE 3D velocity components together (#23 M2: prevents unscaled velY slams after stumble)
-    curr.velX *= speedRetention;
-    curr.velY *= speedRetention;
-    curr.velZ *= speedRetention;
+    curr.velX *= effectiveRetention;
+    curr.velY *= effectiveRetention;
+    curr.velZ *= effectiveRetention;
     curr.speed = Math.hypot(curr.velX, curr.velY, curr.velZ);
     this.contactSolver.teleportCharacter(
       curr.posX,
@@ -1368,9 +1383,12 @@ export class SkiSimulation {
     this.state.comboTimerSec = 0;
     this.state.skierState = 'wipeout';
     const isAirliftRescue = this.wipeoutRecoveryMode === 'safeX';
-    this.state.wipeoutDurationSec = isAirliftRescue
+    const baseWipeoutDurationSec = isAirliftRescue
       ? AIRLIFT_TUMBLE_SEC
       : this.skierDef.stats.wipeoutRecoverySec;
+    this.state.wipeoutDurationSec = hasStumbleGuard
+      ? baseWipeoutDurationSec * 0.85
+      : baseWipeoutDurationSec;
     this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;
 
     if (isAirliftRescue) {
@@ -2066,9 +2084,9 @@ export class SkiSimulation {
   }
 
   private requireDefaultSkier(): SkierDef {
-    const skier = getSkierDef('skier_alpine');
+    const skier = getSkierDef(DEFAULT_SKIER_ID);
     if (!skier) {
-      throw new Error("Missing default skier definition 'skier_alpine'");
+      throw new Error(`Missing default skier definition '${DEFAULT_SKIER_ID}'`);
     }
     return skier;
   }

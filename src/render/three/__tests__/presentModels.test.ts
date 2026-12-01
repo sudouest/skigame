@@ -368,7 +368,7 @@ function createPresentSimState(
     maxTimeSec: 90,
     sunsetProgress: 0,
     airlift: createInactiveAirliftState(),
-    skierId: 'skier_alpine',
+    skierId: 'skier_fox',
     skierState: 'skiing',
     wipeoutTimerSec: 0,
     wipeoutDurationSec: 1.2,

@@ -21,22 +21,22 @@ import { TrailWindow } from '../trailWindow';
 
 describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
   it('simulates carving, continuous downhill restoring torque without heading teleports, and ski track ring buffer', () => {
-    const simAlpine = new SkiSimulation({ seed: 55, skierId: 'skier_alpine' });
+    const simFox = new SkiSimulation({ seed: 55, skierId: 'skier_fox' });
     const intent = createMutablePlayerIntent();
     intent.steer = 1; // hard right carve for 60 ticks checking smooth restoring torque
     let maxStepHeadingJump = 0;
     for (let i = 0; i < 60; i++) {
-      const preYaw = simAlpine.getState().currSkier.headingRad;
-      simAlpine.savePreviousPoses();
-      simAlpine.step(FIXED_DT, intent);
-      const postYaw = simAlpine.getState().currSkier.headingRad;
+      const preYaw = simFox.getState().currSkier.headingRad;
+      simFox.savePreviousPoses();
+      simFox.step(FIXED_DT, intent);
+      const postYaw = simFox.getState().currSkier.headingRad;
       const stepDelta = Math.abs(
         Math.atan2(Math.sin(postYaw - preYaw), Math.cos(postYaw - preYaw)),
       );
       if (stepDelta > maxStepHeadingJump) maxStepHeadingJump = stepDelta;
     }
 
-    const s1 = simAlpine.getState();
+    const s1 = simFox.getState();
     const downhillYaw = Math.atan2(-s1.surfaceSample.tangentX, -s1.surfaceSample.tangentZ);
     const delta = Math.abs(
       Math.atan2(
@@ -49,26 +49,14 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(maxStepHeadingJump).toBeLessThan((15 * Math.PI) / 180);
     expect(s1.currSkier.speed).toBeGreaterThan(10);
     expect(s1.entities.skiTracks.count).toBeGreaterThan(5);
-    simAlpine.dispose();
+    simFox.dispose();
   });
 
-  it('reduces lateral ice drift with skier_carver iceGrip perk vs skier_alpine and handles V-wedge bumper deflection', () => {
-    const simAlpine = new SkiSimulation({ seed: 10, skierId: 'skier_alpine' });
-    const simCarver = new SkiSimulation({ seed: 10, skierId: 'skier_carver' });
+  it('reduces lateral ice drift with skier_nutcracker iceGrip perk vs skier_fox and handles V-wedge bumper deflection', () => {
+    const simFox = new SkiSimulation({ seed: 10, skierId: 'skier_fox' });
+    const simNutcracker = new SkiSimulation({ seed: 10, skierId: 'skier_nutcracker' });
 
     const setIceAndSteer = (sim: SkiSimulation): number => {
-      const st = sim.getState() as unknown as {
-        currSkier: {
-          posX: number;
-          posY: number;
-          posZ: number;
-          velX: number;
-          velY: number;
-          velZ: number;
-          headingRad: number;
-        };
-        surfaceSample: ReturnType<typeof createSurfaceSample>;
-      };
       // Set an ice patch directly on the segment so sampleSurface evaluates 'ice'
       const seg = sim.getState().trailWindow.curr as unknown as {
         patches: { s: number; x: number; radiusS: number; radiusX: number; surfaceType: 'ice' }[];
@@ -87,11 +75,11 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       return Math.abs(post.velX * rightX + post.velZ * rightZ);
     };
 
-    const latAlpine = setIceAndSteer(simAlpine);
-    const latCarver = setIceAndSteer(simCarver);
-    expect(latCarver).toBeLessThan(latAlpine);
-    simAlpine.dispose();
-    simCarver.dispose();
+    const latFox = setIceAndSteer(simFox);
+    const latNutcracker = setIceAndSteer(simNutcracker);
+    expect(latNutcracker).toBeLessThan(latFox);
+    simFox.dispose();
+    simNutcracker.dispose();
 
     // Test V-wedge soft bumper nose deflection near fork seam
     const simBumper = new SkiSimulation({ seed: 10 });
@@ -695,7 +683,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
   });
 
   it('triggers chasm_fall even while invulnerable, falls continuously with gravity, and recovers onto safeX without prevSkier ghosting', () => {
-    const sim = new SkiSimulation({ seed: 100, startStageId: 'icy-black', skierId: 'skier_alpine' });
+    const sim = new SkiSimulation({ seed: 100, startStageId: 'icy-black', skierId: 'skier_fox' });
     const state = sim.getState();
     const curr = state.trailWindow.curr;
     const frame = createSpineFrameOut();
@@ -1488,7 +1476,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     let sim: SkiSimulation | null = null;
     let rIdx = -1;
     for (let seed = 100; seed <= 300; seed++) {
-      const candidate = new SkiSimulation({ seed, startStageId: 'icy-black', skierId: 'skier_alpine' });
+      const candidate = new SkiSimulation({ seed, startStageId: 'icy-black', skierId: 'skier_fox' });
       const cst = candidate.getState();
       const currId = cst.trailWindow.curr.id;
       for (let r = 0; r < cst.entities.ramps.count; r++) {
@@ -1622,5 +1610,369 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(full.brakeAmount).toBe(1);
     expect(parallel.endSpeed).toBeGreaterThan(half.endSpeed + 2.0);
     expect(half.endSpeed).toBeGreaterThan(full.endSpeed + 2.0);
+  });
+
+  it('exercises distinct perks for Fox, Badger, Jackalope, Gnome, Nutcracker, and Clockwork Man', () => {
+    // 1. Fox (pickupMagnet: 1.55) collects common parcel at 2.85m lateral range where Nutcracker cannot
+    const probePickupMagnet = (skierId: string): number => {
+      const sim = new SkiSimulation({ seed: 31, startStageId: 'powder-bowl', skierId });
+      const st = sim.getState();
+      const presents = st.entities.presents;
+      let targetIdx = -1;
+      for (let i = 0; i < presents.count; i++) {
+        if (presents.defIds[i] === 'gift_common' && presents.collected[i] === 0) {
+          targetIdx = i;
+          break;
+        }
+      }
+      expect(targetIdx).toBeGreaterThanOrEqual(0);
+      const px = presents.posX[targetIdx]!;
+      const py = presents.posY[targetIdx]!;
+      const pz = presents.posZ[targetIdx]!;
+      const surf = sim.sampleSurface(px + 2.85, pz);
+      const internal = st as unknown as {
+        currSkier: {
+          posX: number;
+          posY: number;
+          posZ: number;
+          velX: number;
+          velY: number;
+          velZ: number;
+          grounded: boolean;
+        };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      internal.currSkier.posX = px + 2.85;
+      internal.currSkier.posY = Math.abs(surf.groundY - py) <= 0.8 ? surf.groundY : py;
+      internal.currSkier.posZ = pz;
+      internal.currSkier.velX = 0;
+      internal.currSkier.velY = 0;
+      internal.currSkier.velZ = 0;
+      internal.currSkier.grounded = true;
+      internal.surfaceSample.segmentId = surf.segmentId;
+      internal.surfaceSample.s = surf.s;
+
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, createMutablePlayerIntent());
+      const carried = sim.getState().carriedCount;
+      sim.dispose();
+      return carried;
+    };
+    expect(probePickupMagnet('skier_fox')).toBe(1);
+    expect(probePickupMagnet('skier_nutcracker')).toBe(0);
+
+    // 2. Badger (stumbleGuard: 1) drops fewer gifts & keeps more speed on stumble, and reduces wipeout loss & duration
+    const probeHazardImpact = (
+      skierId: string,
+      hazardDefId: 'boulder_small' | 'boulder_large',
+      initialGifts: number,
+    ): { dropped: number; postSpeed: number; wipeoutDurationSec: number; effect: string } => {
+      let foundSeed = -1;
+      for (let seed = 10; seed <= 120; seed++) {
+        const probe = new SkiSimulation({ seed, startStageId: 'sunny-blue', skierId });
+        const haz = probe.getState().entities.hazards;
+        let hasTarget = false;
+        for (let i = 0; i < haz.count; i++) {
+          if (haz.defIds[i] === hazardDefId) {
+            hasTarget = true;
+            break;
+          }
+        }
+        probe.dispose();
+        if (hasTarget) {
+          foundSeed = seed;
+          break;
+        }
+      }
+      expect(foundSeed).toBeGreaterThanOrEqual(0);
+
+      const sim = new SkiSimulation({ seed: foundSeed, startStageId: 'sunny-blue', skierId });
+      const st = sim.getState();
+      const hazards = st.entities.hazards;
+      let idx = -1;
+      for (let i = 0; i < hazards.count; i++) {
+        if (hazards.defIds[i] === hazardDefId) {
+          idx = i;
+          break;
+        }
+      }
+      expect(idx).toBeGreaterThanOrEqual(0);
+
+      let impactEvent: { effect: string; presentsDropped: number } | null = null;
+      sim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+        impactEvent = { effect: ev.effect, presentsDropped: ev.presentsDropped };
+      });
+
+      const internal = st as unknown as {
+        carriedCount: number;
+        carriedPresentDefIds: string[];
+        currSkier: {
+          posX: number;
+          posY: number;
+          posZ: number;
+          velX: number;
+          velY: number;
+          velZ: number;
+          speed: number;
+          grounded: boolean;
+        };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      internal.carriedCount = initialGifts;
+      for (let k = 0; k < initialGifts; k++) {
+        internal.carriedPresentDefIds[k] = 'gift_common';
+      }
+
+      const hx = hazards.posX[idx]!;
+      const hy = hazards.posY[idx]!;
+      const hz = hazards.posZ[idx]!;
+      const hSurf = sim.sampleSurface(hx, hz);
+      internal.currSkier.posX = hx;
+      internal.currSkier.posY = hy;
+      internal.currSkier.posZ = hz;
+      internal.currSkier.velX = hSurf.tangentX * 20;
+      internal.currSkier.velY = hSurf.tangentY * 20;
+      internal.currSkier.velZ = hSurf.tangentZ * 20;
+      internal.currSkier.speed = 20;
+      internal.currSkier.grounded = true;
+      internal.surfaceSample.segmentId = hSurf.segmentId;
+      internal.surfaceSample.s = hSurf.s;
+
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, createMutablePlayerIntent());
+      const result = {
+        dropped: impactEvent!.presentsDropped,
+        postSpeed: st.currSkier.speed,
+        wipeoutDurationSec: st.wipeoutDurationSec,
+        effect: impactEvent!.effect,
+      };
+      sim.dispose();
+      return result;
+    };
+
+    const badgerStumble = probeHazardImpact('skier_badger', 'boulder_small', 2);
+    const jackalopeStumble = probeHazardImpact('skier_jackalope', 'boulder_small', 2);
+    expect(badgerStumble.effect).toBe('stumble');
+    expect(badgerStumble.dropped).toBe(0);
+    expect(jackalopeStumble.dropped).toBe(1);
+    expect(badgerStumble.postSpeed).toBeGreaterThan(jackalopeStumble.postSpeed + 2.5);
+
+    const badgerWipeout = probeHazardImpact('skier_badger', 'boulder_large', 3);
+    const jackalopeWipeout = probeHazardImpact('skier_jackalope', 'boulder_large', 3);
+    expect(badgerWipeout.effect).toBe('wipeout');
+    expect(badgerWipeout.dropped).toBe(2);
+    expect(jackalopeWipeout.dropped).toBe(3);
+    expect(badgerWipeout.wipeoutDurationSec).toBeCloseTo(0.85, 4);
+    expect(jackalopeWipeout.wipeoutDurationSec).toBeCloseTo(1.1, 4);
+
+    // 3. Jackalope (airBoost: 1.24) achieves higher ramp jump/lip launch velY & airtime + sharper mid-air steering than Badger
+    let rampSeed = -1;
+    for (let seed = 100; seed <= 300; seed++) {
+      const candidate = new SkiSimulation({ seed, startStageId: 'icy-black', skierId: 'skier_jackalope' });
+      const cst = candidate.getState();
+      const currId = cst.trailWindow.curr.id;
+      for (let r = 0; r < cst.entities.ramps.count; r++) {
+        if (cst.entities.ramps.segmentIds[r] === currId) {
+          rampSeed = seed;
+          break;
+        }
+      }
+      candidate.dispose();
+      if (rampSeed >= 0) break;
+    }
+    expect(rampSeed).toBeGreaterThanOrEqual(0);
+
+    const runRampLaunch = (skierId: string, pressJumpOnRamp: boolean): { peakVelY: number; peakClearance: number } => {
+      const sim = new SkiSimulation({ seed: rampSeed, startStageId: 'icy-black', skierId });
+      const st = sim.getState();
+      const ramps = st.entities.ramps;
+      const mf = st.mountainField;
+      let rIdx = -1;
+      for (let r = 0; r < ramps.count; r++) {
+        if (ramps.segmentIds[r] === st.trailWindow.curr.id) {
+          rIdx = r;
+          break;
+        }
+      }
+      expect(rIdx).toBeGreaterThanOrEqual(0);
+
+      const rx = ramps.posX[rIdx]!;
+      const rz = ramps.posZ[rIdx]!;
+      const ryaw = ramps.yawRad[rIdx]!;
+      const rpitch = ramps.pitchRad[rIdx]!;
+      const fwdX = -Math.sin(ryaw);
+      const fwdZ = -Math.cos(ryaw);
+      const entryX = rx - fwdX * 7.5;
+      const entryZ = rz - fwdZ * 7.5;
+      const entryY = mf.evaluateHeight(entryX, entryZ);
+      const entrySurf = sim.sampleSurface(entryX, entryZ);
+
+      const internal = st as unknown as {
+        currSkier: {
+          posX: number;
+          posY: number;
+          posZ: number;
+          velX: number;
+          velY: number;
+          velZ: number;
+          headingRad: number;
+          grounded: boolean;
+        };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      internal.currSkier.posX = entryX;
+      internal.currSkier.posY = entryY;
+      internal.currSkier.posZ = entryZ;
+      internal.currSkier.headingRad = ryaw;
+      internal.currSkier.velX = fwdX * 32 * Math.cos(rpitch);
+      internal.currSkier.velY = 32 * Math.sin(rpitch);
+      internal.currSkier.velZ = fwdZ * 32 * Math.cos(rpitch);
+      internal.currSkier.grounded = true;
+      internal.surfaceSample.segmentId = entrySurf.segmentId;
+      internal.surfaceSample.s = entrySurf.s;
+
+      let peakVelY = -Infinity;
+      let peakClearance = 0;
+      let jumped = false;
+      const intent = createMutablePlayerIntent();
+      for (let t = 0; t < 120; t++) {
+        const curRx = ramps.posX[rIdx]!;
+        const curRz = ramps.posZ[rIdx]!;
+        const along = (st.currSkier.posX - curRx) * fwdX + (st.currSkier.posZ - curRz) * fwdZ;
+        intent.jumpPressed = pressJumpOnRamp && !jumped && along >= -1.0 && along <= 1.2;
+        if (intent.jumpPressed) jumped = true;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        const groundUnder = mf.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
+        peakVelY = Math.max(peakVelY, st.currSkier.velY);
+        peakClearance = Math.max(peakClearance, st.currSkier.posY - groundUnder);
+      }
+      sim.dispose();
+      return { peakVelY, peakClearance };
+    };
+
+    const jackalopeLip = runRampLaunch('skier_jackalope', false);
+    const badgerLip = runRampLaunch('skier_badger', false);
+    expect(jackalopeLip.peakVelY).toBeGreaterThan(badgerLip.peakVelY + 0.5);
+    expect(jackalopeLip.peakClearance).toBeGreaterThan(badgerLip.peakClearance + 0.3);
+
+    const jackalopeJump = runRampLaunch('skier_jackalope', true);
+    const badgerJump = runRampLaunch('skier_badger', true);
+    expect(jackalopeJump.peakVelY).toBeGreaterThan(badgerJump.peakVelY + 1.5);
+    expect(jackalopeJump.peakClearance).toBeGreaterThan(badgerJump.peakClearance + 0.6);
+
+    const measureAirTurn = (skierId: string): number => {
+      const sim = new SkiSimulation({ seed: 14, startStageId: 'powder-bowl', skierId });
+      const st = sim.getState();
+      const internal = st as unknown as {
+        currSkier: { posY: number; velY: number; grounded: boolean; headingRad: number };
+      };
+      const startHeading = st.currSkier.headingRad;
+      internal.currSkier.posY += 5.0;
+      internal.currSkier.velY = 8.0;
+      internal.currSkier.grounded = false;
+      const intent = createMutablePlayerIntent();
+      intent.steer = 1;
+      for (let i = 0; i < 20; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      const endHeading = st.currSkier.headingRad;
+      sim.dispose();
+      return Math.abs(Math.atan2(Math.sin(endHeading - startHeading), Math.cos(endHeading - startHeading)));
+    };
+    expect(measureAirTurn('skier_jackalope')).toBeGreaterThan(measureAirTurn('skier_badger') + 0.08);
+
+    // 4. Gnome (powderFloat: 1.45) loses less speed to deep powder drag than Nutcracker
+    const runPowderGlide = (skierId: string): number => {
+      const sim = new SkiSimulation({ seed: 25, startStageId: 'powder-bowl', skierId });
+      const st = sim.getState();
+      const seg = st.trailWindow.curr as unknown as {
+        patches: { s: number; x: number; radiusS: number; radiusX: number; surfaceType: 'powder' }[];
+      };
+      seg.patches.push({ s: 35, x: 0, radiusS: 60, radiusX: 30, surfaceType: 'powder' });
+      const internal = st as unknown as {
+        currSkier: { velX: number; velY: number; velZ: number; speed: number };
+      };
+      const surf = st.surfaceSample;
+      internal.currSkier.velX = surf.tangentX * 26;
+      internal.currSkier.velY = surf.tangentY * 26;
+      internal.currSkier.velZ = surf.tangentZ * 26;
+      internal.currSkier.speed = 26;
+
+      const intent = createMutablePlayerIntent();
+      for (let i = 0; i < 60; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      const endSpeed = st.currSkier.speed;
+      sim.dispose();
+      return endSpeed;
+    };
+    expect(runPowderGlide('skier_gnome')).toBeGreaterThan(runPowderGlide('skier_nutcracker') + 0.5);
+
+    // 5. Clockwork Man (daylightClock: 1.35) earns +35% more delivery clock seconds & scaled cap than Fox
+    const runClockDelivery = (skierId: string, giftIds: readonly string[]): number => {
+      const sim = new SkiSimulation({
+        seed: 101,
+        startStageId: 'powder-bowl',
+        gameMode: 'sunset',
+        initialClockSec: 30,
+        maxClockSec: 90,
+        skierId,
+      });
+      let bonus = 0;
+      sim.eventBus.on('PRESENT_DELIVERED', (ev) => {
+        bonus = ev.timeBonusSec ?? 0;
+      });
+      const st = sim.getState();
+      const zones = st.entities.deliveryZones;
+      expect(zones.count).toBeGreaterThan(0);
+      const internal = st as unknown as {
+        carriedCount: number;
+        carriedPresentDefIds: string[];
+        currSkier: { posX: number; posY: number; posZ: number };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      internal.carriedCount = giftIds.length;
+      for (let k = 0; k < giftIds.length; k++) {
+        internal.carriedPresentDefIds[k] = giftIds[k]!;
+      }
+      internal.currSkier.posX = zones.posX[0]!;
+      internal.currSkier.posY = zones.posY[0]!;
+      internal.currSkier.posZ = zones.posZ[0]!;
+      const zSurf = sim.sampleSurface(zones.posX[0]!, zones.posZ[0]!);
+      internal.surfaceSample.segmentId = zSurf.segmentId;
+      internal.surfaceSample.s = zSurf.s;
+
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, createMutablePlayerIntent());
+      sim.dispose();
+      return bonus;
+    };
+
+    const foxNormalDelivery = runClockDelivery('skier_fox', ['gift_common', 'gift_rare', 'gift_deluxe']);
+    const clockworkNormalDelivery = runClockDelivery('skier_clockwork', [
+      'gift_common',
+      'gift_rare',
+      'gift_deluxe',
+    ]);
+    expect(foxNormalDelivery).toBeCloseTo(13.1, 1);
+    expect(clockworkNormalDelivery).toBeCloseTo(17.7, 1);
+
+    const foxCapDelivery = runClockDelivery('skier_fox', [
+      'gift_deluxe',
+      'gift_deluxe',
+      'gift_deluxe',
+      'gift_deluxe',
+    ]);
+    const clockworkCapDelivery = runClockDelivery('skier_clockwork', [
+      'gift_deluxe',
+      'gift_deluxe',
+      'gift_deluxe',
+      'gift_deluxe',
+    ]);
+    expect(foxCapDelivery).toBeCloseTo(18.0, 1);
+    expect(clockworkCapDelivery).toBeCloseTo(24.3, 1);
   });
 });

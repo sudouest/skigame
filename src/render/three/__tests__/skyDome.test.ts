@@ -8,12 +8,21 @@ import {
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import {
+  CLOUD_TOTAL_DENSITY,
+  CLOUD_TYPE_PROPORTIONS,
   drawFolkSkyClouds,
   drawFolkSkySwirls,
   FOLK_SKY_TEX_HEIGHT,
   FOLK_SKY_TEX_WIDTH,
+  selectCloudClustersForSky,
+  WIND_SWIRL_DENSITY,
 } from '../models/folkSkyTextures';
-import { SkyDome } from '../skyDome';
+import {
+  computeStarTierOccupancies,
+  SkyDome,
+  STAR_TOTAL_DENSITY,
+  STAR_TYPE_PROPORTIONS,
+} from '../skyDome';
 import { SnowVfx } from '../snowVfx';
 import { createSharedToonMaterials } from '../toonMaterials';
 
@@ -47,6 +56,34 @@ function createRecordingCanvas2DContext(): CanvasRenderingContext2D {
   }) as unknown as CanvasRenderingContext2D;
 }
 
+function createCloudArcRecordingContext(): {
+  ctx: CanvasRenderingContext2D;
+  arcCcwCalls: boolean[];
+  getFillCount: () => number;
+} {
+  const arcCcwCalls: boolean[] = [];
+  let fillCount = 0;
+  const baseCtx = createRecordingCanvas2DContext();
+  const ctx = new Proxy(baseCtx, {
+    get(target, prop, receiver) {
+      if (prop === 'arc') {
+        return (x: number, y: number, r: number, a0: number, a1: number, ccw?: boolean) => {
+          expect(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(r)).toBe(true);
+          expect(Number.isFinite(a0) && Number.isFinite(a1)).toBe(true);
+          arcCcwCalls.push(Boolean(ccw));
+        };
+      }
+      if (prop === 'fill') {
+        return () => {
+          fillCount += 1;
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as CanvasRenderingContext2D;
+  return { ctx, arcCcwCalls, getFillCount: () => fillCount };
+}
+
 function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder-bowl' = 'sunny-blue'): ReadonlySimState {
   return {
     tickCount: 120,
@@ -60,7 +97,7 @@ function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder
     timeRemainingSec: 40,
     maxTimeSec: 90,
     sunsetProgress,
-    skierId: 'skier_alpine',
+    skierId: 'skier_fox',
     skierState: 'skiing',
     prevSkier: {
       posX: 0,
@@ -207,6 +244,12 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(u.uSwirlTex.value.minFilter).toBe(THREE.LinearFilter);
 
     expect(u.uCloudDriftSpeed.value).toBeGreaterThan(0);
+    const [expectedOcc0, expectedOcc1, expectedOcc2] = computeStarTierOccupancies();
+    expect(u.uStarTierOccupancy.value.x).toBeCloseTo(expectedOcc0, 6);
+    expect(u.uStarTierOccupancy.value.y).toBeCloseTo(expectedOcc1, 6);
+    expect(u.uStarTierOccupancy.value.z).toBeCloseTo(expectedOcc2, 6);
+    expect(skyDome.material.fragmentShader).toContain('uniform vec3 uStarTierOccupancy;');
+    expect(skyDome.material.fragmentShader).toContain('occRoll');
     expect(skyDome.material.fragmentShader).toContain(
       'fract(baseU * 2.0 + 0.5 + uSkyTime * uCloudDriftSpeed)',
     );
@@ -287,5 +330,145 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(snowVfx.skyTopColor.b).toBeGreaterThan(snowVfx.skyTopColor.r);
 
     tracker.disposeAll();
+  });
+
+  it('reduces default star density by 50% and scales per-tier star occupancies cleanly from tuning constants', () => {
+    expect(STAR_TOTAL_DENSITY).toBe(0.5);
+
+    const tierCells = [3600, 10816, 36864] as const;
+    const estimateTotalStars = (occ: readonly [number, number, number]): number =>
+      occ[0] * tierCells[0] + occ[1] * tierCells[1] + occ[2] * tierCells[2];
+
+    const fullOcc = computeStarTierOccupancies(1.0);
+    const halfOcc = computeStarTierOccupancies(0.5);
+    const defaultOcc = computeStarTierOccupancies();
+
+    expect(defaultOcc).toEqual(halfOcc);
+    expect(estimateTotalStars(halfOcc)).toBeCloseTo(estimateTotalStars(fullOcc) * 0.5, 4);
+
+    const noHero = computeStarTierOccupancies(STAR_TOTAL_DENSITY, {
+      ...STAR_TYPE_PROPORTIONS,
+      heroFolk: 0,
+    });
+    expect(noHero[0]).toBe(0);
+    expect(noHero[1]).toBeGreaterThan(0);
+    expect(noHero[2]).toBeGreaterThan(0);
+
+    const noSparkle = computeStarTierOccupancies(STAR_TOTAL_DENSITY, {
+      ...STAR_TYPE_PROPORTIONS,
+      sparkleBurst: 0,
+    });
+    expect(noSparkle[0]).toBeGreaterThan(0);
+    expect(noSparkle[1]).toBe(0);
+    expect(noSparkle[2]).toBeGreaterThan(0);
+
+    const noPinpoint = computeStarTierOccupancies(STAR_TOTAL_DENSITY, {
+      ...STAR_TYPE_PROPORTIONS,
+      pinpointDot: 0,
+    });
+    expect(noPinpoint[0]).toBeGreaterThan(0);
+    expect(noPinpoint[1]).toBeGreaterThan(0);
+    expect(noPinpoint[2]).toBe(0);
+
+    expect(computeStarTierOccupancies(0)).toEqual([0, 0, 0]);
+    expect(
+      computeStarTierOccupancies(1.0, { heroFolk: 0, sparkleBurst: 0, pinpointDot: 0 }),
+    ).toEqual([0, 0, 0]);
+  });
+
+  it('apportions clouds and wind swirls from density and proportion constants while preserving clockwise winding and painter order', () => {
+    expect(CLOUD_TOTAL_DENSITY).toBe(1.0);
+    expect(WIND_SWIRL_DENSITY).toBe(1.0);
+
+    const defaultClouds = selectCloudClustersForSky();
+    expect(defaultClouds).toHaveLength(9);
+    expect(defaultClouds.filter((c) => c.cloudType === 'backBank')).toHaveLength(2);
+    expect(defaultClouds.filter((c) => c.cloudType === 'heroBank')).toHaveLength(3);
+    expect(defaultClouds.filter((c) => c.cloudType === 'smallPuff')).toHaveLength(4);
+
+    const verifyPainterOrder = (clusters: ReturnType<typeof selectCloudClustersForSky>): void => {
+      let seenFront = false;
+      for (const c of clusters) {
+        if (c.variant === 'back') {
+          expect(seenFront).toBe(false);
+        } else {
+          seenFront = true;
+        }
+      }
+    };
+    verifyPainterOrder(defaultClouds);
+
+    const sparseClouds = selectCloudClustersForSky(0.5);
+    expect(sparseClouds.length).toBeLessThan(defaultClouds.length);
+    expect(sparseClouds).toHaveLength(5);
+    verifyPainterOrder(sparseClouds);
+
+    const denseClouds = selectCloudClustersForSky(1.6);
+    expect(denseClouds.length).toBeGreaterThan(defaultClouds.length);
+    expect(denseClouds).toHaveLength(14);
+    verifyPainterOrder(denseClouds);
+    for (const cluster of denseClouds) {
+      expect(Number.isFinite(cluster.cx) && cluster.cx >= 0 && cluster.cx < 2048).toBe(true);
+      expect(Number.isFinite(cluster.baseY) && cluster.baseY >= 150 && cluster.baseY <= 420).toBe(
+        true,
+      );
+      expect(Number.isFinite(cluster.halfWidth) && cluster.halfWidth > 0).toBe(true);
+      expect(Number.isFinite(cluster.bottomHeight) && cluster.bottomHeight > 0).toBe(true);
+      for (const lobe of cluster.lobes) {
+        expect(Number.isFinite(lobe.dx) && Number.isFinite(lobe.dy)).toBe(true);
+        expect(Number.isFinite(lobe.rx) && lobe.rx > 0).toBe(true);
+        expect(Number.isFinite(lobe.ry) && lobe.ry > 0).toBe(true);
+        expect(Number.isFinite(lobe.spiralRadius) && lobe.spiralRadius > 0).toBe(true);
+      }
+    }
+
+    expect(
+      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, backBank: 0 }).filter(
+        (c) => c.cloudType === 'backBank',
+      ),
+    ).toHaveLength(0);
+    expect(
+      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, heroBank: 0 }).filter(
+        (c) => c.cloudType === 'heroBank',
+      ),
+    ).toHaveLength(0);
+    expect(
+      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, smallPuff: 0 }).filter(
+        (c) => c.cloudType === 'smallPuff',
+      ),
+    ).toHaveLength(0);
+    expect(selectCloudClustersForSky(0)).toEqual([]);
+    expect(
+      selectCloudClustersForSky(1.0, { backBank: 0, heroBank: 0, smallPuff: 0 }),
+    ).toEqual([]);
+
+    const cloudCounts: number[] = [];
+    for (const density of [0, 0.5, 1.0, 1.6]) {
+      const rec = createCloudArcRecordingContext();
+      expect(() => drawFolkSkyClouds(rec.ctx, density)).not.toThrow();
+      expect(rec.arcCcwCalls.every((ccw) => ccw === false)).toBe(true);
+      cloudCounts.push(rec.getFillCount());
+    }
+    expect(cloudCounts[0]).toBe(0);
+    expect(cloudCounts[1]!).toBeLessThan(cloudCounts[2]!);
+    expect(cloudCounts[2]!).toBeLessThan(cloudCounts[3]!);
+
+    const customCloudRec = createCloudArcRecordingContext();
+    expect(() =>
+      drawFolkSkyClouds(customCloudRec.ctx, 0.75, { ...CLOUD_TYPE_PROPORTIONS, backBank: 0 }),
+    ).not.toThrow();
+    expect(customCloudRec.arcCcwCalls.length).toBeGreaterThan(0);
+    expect(customCloudRec.arcCcwCalls.every((ccw) => ccw === false)).toBe(true);
+
+    const swirlCounts: number[] = [];
+    for (const density of [0, 0.5, 1.0, 1.6]) {
+      const rec = createCloudArcRecordingContext();
+      expect(() => drawFolkSkySwirls(rec.ctx, density)).not.toThrow();
+      expect(rec.arcCcwCalls.every((ccw) => ccw === false)).toBe(true);
+      swirlCounts.push(rec.getFillCount());
+    }
+    expect(swirlCounts[0]).toBe(0);
+    expect(swirlCounts[1]!).toBeLessThan(swirlCounts[2]!);
+    expect(swirlCounts[2]!).toBeLessThan(swirlCounts[3]!);
   });
 });

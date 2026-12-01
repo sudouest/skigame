@@ -889,7 +889,7 @@ export const HUD_STYLES = `
 
 .sg-modal {
   position: relative;
-  width: min(468px, 100%);
+  width: min(600px, 100%);
   max-height: 92vh;
   max-height: 92dvh;
   overflow-y: auto;
@@ -900,7 +900,7 @@ export const HUD_STYLES = `
   border: var(--sg-border-heavy);
   border-radius: 20px;
   box-shadow: var(--sg-shadow-modal);
-  padding: 20px 22px;
+  padding: 16px 20px;
   box-sizing: border-box;
   color: var(--sg-ink);
 }
@@ -1001,22 +1001,25 @@ export const HUD_STYLES = `
 
 .sg-skier-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 9px;
-  margin-bottom: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
 }
 
 .sg-skier-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   cursor: pointer;
   appearance: none;
   text-align: left;
   font-family: var(--sg-font-ui);
   background: var(--sg-paper-bright);
   border: var(--sg-border);
-  border-radius: 14px;
+  border-radius: 13px;
   box-shadow: 2px 2px 0 var(--sg-ink);
-  padding: 10px 12px;
+  padding: 8px 9px;
   color: var(--sg-ink);
   transition: transform 0.08s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
@@ -1039,41 +1042,55 @@ export const HUD_STYLES = `
 .sg-skier-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  width: 100%;
   margin-bottom: 4px;
 }
 
-.sg-skier-swatch {
-  width: 15px;
-  height: 15px;
-  border-radius: 999px;
-  border: 1.5px solid var(--sg-ink);
-  flex-shrink: 0;
+.sg-skier-portrait {
+  width: 34px;
+  height: 34px;
+  border: 2px solid var(--sg-ink);
+  border-radius: 9px;
+  background: radial-gradient(circle at 35% 30%, #fffaf0 0%, #f5e2b8 100%);
+  box-shadow: 1.5px 1.5px 0 var(--sg-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.sg-skier-portrait svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .sg-skier-name {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 800;
-  line-height: 1.2;
+  line-height: 1.15;
   color: var(--sg-ink);
 }
 
 .sg-skier-meta {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--sg-ink-soft);
 }
 
 .sg-skier-perk {
-  margin-top: 6px;
+  margin-top: 5px;
   display: inline-block;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
   background: var(--sg-paper-warm);
   border: 1.5px solid var(--sg-ink);
   color: var(--sg-ink);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
+  line-height: 1.25;
 }
 
 .sg-steer-section {
@@ -1279,8 +1296,38 @@ export const HUD_STYLES = `
     top: max(66px, calc(env(safe-area-inset-top) + 56px));
   }
 
+  .sg-modal {
+    padding: 14px 14px;
+  }
+
+  .sg-modal-title {
+    font-size: 26px;
+  }
+
+  .sg-modal-sub {
+    margin: 4px 0 10px;
+    font-size: 12px;
+  }
+
   .sg-skier-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .sg-skier-card {
+    padding: 7px 8px;
+  }
+
+  .sg-skier-portrait {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+
+  .sg-controls-box {
+    margin-bottom: 11px;
+    padding: 7px 10px;
   }
 
   .sg-summary-strip {

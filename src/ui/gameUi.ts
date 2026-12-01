@@ -1,4 +1,4 @@
-import { SKIERS } from '../content/characters';
+import { getAllSkiers } from '../content/characters';
 import { getPresentDef, resolvePresentTier } from '../content/presents';
 import type { PresentTier } from '../content/types';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
@@ -546,7 +546,7 @@ export class GameUI {
 
     const skierGrid = doc.createElement('div');
     skierGrid.className = 'sg-skier-grid';
-    for (const skier of Object.values(SKIERS)) {
+    for (const skier of getAllSkiers()) {
       const info = formatSkierCardInfo(skier);
       const btn = doc.createElement('button');
       btn.type = 'button';
@@ -555,13 +555,14 @@ export class GameUI {
 
       const top = doc.createElement('div');
       top.className = 'sg-skier-top';
-      const swatch = doc.createElement('span');
-      swatch.className = 'sg-skier-swatch';
-      swatch.style.background = `linear-gradient(135deg, ${info.primaryColor} 50%, ${info.accentColor} 50%)`;
+      const portrait = doc.createElement('span');
+      portrait.className = 'sg-skier-portrait';
+      portrait.dataset.variant = info.variant;
+      portrait.innerHTML = info.portraitSvg;
       const nameEl = doc.createElement('span');
       nameEl.className = 'sg-skier-name';
       nameEl.textContent = info.name;
-      top.append(swatch, nameEl);
+      top.append(portrait, nameEl);
 
       const meta = doc.createElement('div');
       meta.className = 'sg-skier-meta';

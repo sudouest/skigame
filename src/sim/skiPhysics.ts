@@ -448,7 +448,9 @@ export class SkiPhysics {
     }
 
     // 2. Steering & continuous angular restoring torque (replaces hard +/-80 deg union-clamp snaps)
-    const airTurnScale = effectiveGrounded ? 1.0 : 0.58;
+    const airTurnScale = effectiveGrounded
+      ? 1.0
+      : 0.58 * (skierDef.perk?.type === 'airBoost' ? 1.25 : 1.0);
     const gripTurnScale = 0.55 + 0.45 * clamp(params.grip, 0.25, 1.3);
     const walkGripScale = this.walkingActive ? Math.max(gripTurnScale, 0.85) : gripTurnScale;
     const turnRateRad = 2.95 * airTurnScale * walkGripScale;
@@ -721,7 +723,8 @@ export class SkiPhysics {
 
         if (onRamp) {
           // Saturate high-speed ramp + jump combined upward velocity so icy-black kickers reward cleanly
-          const maxUpBoost = lerp(11.8, 8.2, smoothstep(26, 40, preSpeed3d));
+          const airBoostScale = skierDef.perk?.type === 'airBoost' ? skierDef.perk.value : 1.0;
+          const maxUpBoost = lerp(11.8, 8.2, smoothstep(26, 40, preSpeed3d)) * airBoostScale;
           const cappedImpulse = Math.min(impulse, maxUpBoost);
           skier.velY += cappedImpulse;
         } else if (skier.velY <= 0) {
@@ -933,7 +936,7 @@ export class SkiPhysics {
           : -1;
 
     if (exitedRampIdx >= 0 && exitedRampIdx < ramps.count) {
-      if (this.tryApplyRampLipLaunch(skier, dt, ramps, exitedRampIdx, contactSolver)) {
+      if (this.tryApplyRampLipLaunch(skier, dt, ramps, exitedRampIdx, contactSolver, skierDef)) {
         appliedRampLaunch = true;
         nowSupported = false;
         this.activeRampIndex = -1;
@@ -1307,14 +1310,17 @@ export class SkiPhysics {
         out.maxLatEdgeAccel = 50.0 * out.grip;
         out.carveEfficiency = clamp(0.48 * out.grip, 0, 0.58);
         break;
-      case 'powder':
-        out.muK = 0.040 + 0.04 * offPiste;
+      case 'powder': {
+        const floatPerk =
+          skierDef.perk?.type === 'powderFloat' ? Math.max(1, skierDef.perk.value) : 1.0;
+        out.muK = (0.040 + 0.04 * offPiste) / floatPerk;
         out.cAero = 0.0058;
-        out.cPlough = 0.045 + 0.04 * offPiste;
-        out.grip = 0.72 * carveMult;
+        out.cPlough = (0.045 + 0.04 * offPiste) / floatPerk;
+        out.grip = 0.72 * carveMult * (1 + (floatPerk - 1) * 0.45);
         out.maxLatEdgeAccel = 36.0 * out.grip;
         out.carveEfficiency = clamp(0.38 * out.grip, 0, 0.48);
         break;
+      }
       case 'ice': {
         const icePerk = skierDef.perk?.type === 'iceGrip' ? skierDef.perk.value : 1.0;
         out.muK = 0.015 + 0.04 * offPiste;
@@ -1379,6 +1385,7 @@ export class SkiPhysics {
     ramps: RampPool,
     rampIdx: number,
     contactSolver: WorldContactSolver,
+    skierDef: SkierDef,
   ): boolean {
     const yaw = ramps.yawRad[rampIdx]!;
     const fwdX = -Math.sin(yaw);
@@ -1414,7 +1421,9 @@ export class SkiPhysics {
     );
 
     const launchSpeed = Math.max(14, speed3d);
-    const desiredVelY = launchSpeed * Math.sin(launchPitch);
+    const lipBoost =
+      skierDef.perk?.type === 'airBoost' ? lerp(1, skierDef.perk.value, 0.65) : 1.0;
+    const desiredVelY = launchSpeed * Math.sin(launchPitch) * lipBoost;
     const finalVelY = Math.max(skier.velY, desiredVelY);
     const desiredHoriz = Math.sqrt(Math.max(0, launchSpeed * launchSpeed - finalVelY * finalVelY));
     const curHoriz = Math.max(1e-4, Math.hypot(skier.velX, skier.velZ));

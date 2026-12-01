@@ -41,7 +41,10 @@ export {
   GREEN_TREE_FRAMES,
   isFrostedTreeFrame,
   isGreenTreeFrame,
+  isShrubBillboardFrame,
   isTreeBillboardFrame,
+  SHRUB_FRAME_PROPORTIONS,
+  SHRUB_FRAMES,
   TREE_FRAME_PROPORTIONS,
   type AtlasFrameRect,
   type BillboardFrameName,
@@ -282,6 +285,13 @@ export {
 } from './models/skiRampModel';
 export { SkierRig } from './skierRig';
 export {
+  buildSkierCharacterGeometries,
+  resolveSkierVariant,
+  SKIER_VARIANTS,
+  type SkierCharacterGeometries,
+  type SkierVariant,
+} from './models/skierModels';
+export {
   createSkiConformedPoseOut,
   createSkierSurfaceEvalOut,
   evaluateSkierSurface,
@@ -364,7 +374,14 @@ export { BackpackStack } from './backpackStack';
 export { TossedPresents } from './tossedPresents';
 export { SkiTracks } from './skiTracks';
 export { MAX_SNOW_PARTICLES, SnowVfx } from './snowVfx';
-export { SkyDome, type SkyDomeUniforms } from './skyDome';
+export {
+  computeStarTierOccupancies,
+  SkyDome,
+  STAR_TOTAL_DENSITY,
+  STAR_TYPE_PROPORTIONS,
+  type SkyDomeUniforms,
+  type StarTypeProportions,
+} from './skyDome';
 export {
   buildFolkHelicopterGeometries,
   createFolkHelicopterMaterials,
@@ -381,11 +398,19 @@ export {
   type FolkHeliTileName,
 } from './models/folkHelicopterModel';
 export {
+  CLOUD_TOTAL_DENSITY,
+  CLOUD_TYPE_PROPORTIONS,
   createFolkSkyTextures,
   drawFolkSkyClouds,
   drawFolkSkySwirls,
   FOLK_SKY_TEX_HEIGHT,
   FOLK_SKY_TEX_WIDTH,
+  selectCloudClustersForSky,
+  WIND_SWIRL_DENSITY,
+  type CloudClusterSpec,
+  type CloudLobeSpec,
+  type CloudType,
+  type CloudTypeProportions,
   type FolkSkyTextures,
 } from './models/folkSkyTextures';
 export { CarveSprayVfx, MAX_CARVE_SPRAY_PARTICLES } from './carveSprayVfx';

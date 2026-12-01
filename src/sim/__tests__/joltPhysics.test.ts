@@ -240,7 +240,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('rejects >52 deg cliff wall-climbing at 30 m/s, conserves energy, and gates wall impact tiers', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
     // Flat floor for z >= -6, then a steep 65 deg rock cliff rising toward -Z
     const wallSlope = Math.tan(degToRad(65)); // ~2.1445 -> ny = cos(65 deg) = 0.4226 < 0.6157
     const { terrain, surfaceQuery } = createAnalyticHarness({
@@ -495,7 +495,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('enforces energy-conserving carving, zero uphill poling, high rock drag, and blocks 48 deg rock bunny-hop climbs', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
 
     // 1. 20 deg uphill snow slope (rising along -Z): carving uphill & poling NEVER gain speed
     const upSlope = Math.tan(degToRad(20));
@@ -613,7 +613,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('simulates 3D ConvexHull ramp wedge: clean launch, airborne mid-ramp landing, side/back deflection, and safe high-speed icy-black jump', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
     const slopePitchRad = -degToRad(14);
     const slopeTan = Math.tan(degToRad(14));
     const { terrain, surfaceQuery } = createAnalyticHarness({
@@ -958,7 +958,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('detaches unconditionally over steep convex crests at slow speed (< 13 m/s) and deflects solid 3D wipeout tumbles off boulders', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
 
     // 1. Sharp convex crest: 5 deg mild lead-in (z >= -6), dropping to 48 deg steep slope (z < -6)
     const leadTan = Math.tan(degToRad(5));
@@ -1135,7 +1135,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('keeps hard sideways carving within <= 6 cm of MountainField.evaluateHeight across sharp shoulders', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
     const out = { valid: false, normalX: 0, normalY: 1, normalZ: 0, heightY: 0 };
 
     // 1. Analytic sharp lateral shoulder peaking at x = +3.0m (off 2m lattice!) after initial -Z travel
@@ -1224,7 +1224,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('recovers skier onto terrain via defense-in-depth floor safety clamp when forced 1.2 m below groundY', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
     const slopeTan = Math.tan(degToRad(18));
     const { terrain, surfaceQuery } = createAnalyticHarness({
       heightAt: (_x, z) => z * slopeTan,
@@ -1291,7 +1291,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('walks uphill over a crest when stalled anywhere (off-piste and on-piste), respects gentle vs steep rock, brake, and jump exits', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
 
     // 1. Off-piste ridge profile: rises 10 deg uphill from z=0 to z=-8, then drops 14 deg downhill past z=-8
     const upTan = Math.tan(degToRad(10));
@@ -1520,7 +1520,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
   it('blocks skier movement, downhill undercutting, and wipeout tumbles with solid rotated building OBBs (0 B WASM leak)', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
-    const skierDef = getSkierDef('skier_alpine')!;
+    const skierDef = getSkierDef('skier_fox')!;
     const slopeTan = Math.tan(degToRad(25));
     const harness = createAnalyticHarness({
       heightAt: (_x, z) => z * slopeTan,

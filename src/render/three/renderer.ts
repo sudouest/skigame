@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DEFAULT_SKIER_ID } from '../../content/characters';
 import {
   DEFAULT_VISIBILITY_TUNING,
   resolveActiveCameraFraming,
@@ -332,7 +333,7 @@ export class ThreeRenderer {
       this.gfx,
       this.sharedMaterials,
       this.outlineMaterial,
-      'skier_alpine',
+      DEFAULT_SKIER_ID,
       this.visibilityTuning.characterScale,
     );
     this.scene.add(this.skierRig.rootGroup);

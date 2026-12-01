@@ -256,7 +256,7 @@ function createRampSimState(): ReadonlySimState {
     maxTimeSec: 90,
     sunsetProgress: 0,
     airlift: createInactiveAirliftState(),
-    skierId: 'skier_alpine',
+    skierId: 'skier_fox',
     skierState: 'skiing',
     prevSkier: {
       posX: 0,

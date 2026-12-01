@@ -207,15 +207,33 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       totalLeaks: 0,
     };
 
-    // Click Start + Skier card + Snow toggle + Tilt steering buttons (modal & HUD)
+    // Verify all 6 storybook skier cards render in exact roster order with portrait medallions
+    const skierCards = mountEl.findByClass('sg-skier-card');
+    expect(skierCards.map((c) => c.dataset.skierId)).toEqual([
+      'skier_fox',
+      'skier_badger',
+      'skier_jackalope',
+      'skier_gnome',
+      'skier_nutcracker',
+      'skier_clockwork',
+    ]);
+    const portraits = mountEl.findByClass('sg-skier-portrait');
+    expect(portraits).toHaveLength(6);
+    for (const portrait of portraits) {
+      expect(portrait.innerHTML).toContain('<svg');
+    }
+
+    // Click Start + Skier cards + Snow toggle + Tilt steering buttons (modal & HUD)
     mountEl.findByClass('sg-cta-primary')[0]!.click();
-    mountEl.findByClass('sg-skier-card')[1]!.click();
+    skierCards[1]!.click();
+    expect(selectedSkier).toBe('skier_badger');
+    skierCards[5]!.click();
+    expect(selectedSkier).toBe('skier_clockwork');
     mountEl.findByClass('sg-btn-snow')[0]!.click();
     mountEl.findByClass('sg-btn-steer-tilt')[0]!.click();
     mountEl.findByClass('sg-btn-steer-drag')[0]!.click();
     mountEl.findByClass('sg-btn-tilt')[0]!.click();
     expect(startCalls).toBe(1);
-    expect(selectedSkier).toBe('skier_carver');
     expect(blizzardCalls).toBe(1);
     expect(tiltCalls).toEqual([true, false, true]);
 

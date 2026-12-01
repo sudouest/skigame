@@ -414,7 +414,11 @@ export interface DeliveryZoneDef {
 
 export type SkierPerk =
   | { readonly type: 'pickupMagnet'; readonly value: number }
+  | { readonly type: 'stumbleGuard'; readonly value: number }
+  | { readonly type: 'airBoost'; readonly value: number }
+  | { readonly type: 'powderFloat'; readonly value: number }
   | { readonly type: 'iceGrip'; readonly value: number }
+  | { readonly type: 'daylightClock'; readonly value: number }
   | { readonly type: 'yetiRepellent'; readonly value: number };
 
 export interface SkierDef {

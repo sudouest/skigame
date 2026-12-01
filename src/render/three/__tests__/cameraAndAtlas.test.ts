@@ -13,6 +13,10 @@ import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { createSmoothOutlineMaterial, syncOutlineMaterialForAspect } from '../outlineShader';
 import {
+  applyTreeBillboardProportions,
+  speciesToBillboardFrame,
+} from '../scenerySelector';
+import {
   ALL_TREE_FRAMES,
   ATLAS_COLS,
   ATLAS_FRAMES,
@@ -23,6 +27,9 @@ import {
   dilateAtlasEdges,
   FROSTED_TREE_FRAMES,
   GREEN_TREE_FRAMES,
+  isShrubBillboardFrame,
+  SHRUB_FRAME_PROPORTIONS,
+  SHRUB_FRAMES,
   TREE_FRAME_PROPORTIONS,
   type BillboardFrameName,
 } from '../spriteAtlas';
@@ -222,7 +229,7 @@ describe('Responsive Camera Sync, Toon Materials, and 2.5D Atlas Dilation', () =
     expect(ATLAS_COLS).toBe(8);
     expect(ATLAS_ROWS).toBe(4);
     const frames = Object.entries(ATLAS_FRAMES) as [BillboardFrameName, (typeof ATLAS_FRAMES)['pine_green']][];
-    expect(frames.length).toBe(18);
+    expect(frames.length).toBe(22);
     const seenCells = new Set<string>();
     for (const [name, rect] of frames) {
       expect(rect.uOffset).toBeGreaterThanOrEqual(0);
@@ -271,6 +278,180 @@ describe('Responsive Camera Sync, Toon Materials, and 2.5D Atlas Dilation', () =
     expect(pngBytes[24]).toBe(8);
     expect(pngBytes[25]).toBe(6);
 
+    // Shrub billboard frames, proportions, deterministic species selection, and bushSprites.png validation
+    expect(SHRUB_FRAMES).toHaveLength(5);
+    expect(new Set(SHRUB_FRAMES).size).toBe(5);
+    expect(isShrubBillboardFrame('pine_green')).toBe(false);
+    expect(isShrubBillboardFrame('alpine_rock')).toBe(false);
+    expect(isShrubBillboardFrame('not_a_frame')).toBe(false);
+
+    const outBox = { width: 0, height: 0 };
+    for (const frame of SHRUB_FRAMES) {
+      expect(isShrubBillboardFrame(frame)).toBe(true);
+      const rect = ATLAS_FRAMES[frame];
+      expect(rect.row).toBe(1);
+      expect(rect.col).toBeGreaterThanOrEqual(3);
+      expect(rect.col).toBeLessThanOrEqual(7);
+      const prop = SHRUB_FRAME_PROPORTIONS[frame];
+      expect(prop, `missing proportions for ${frame}`).toBeDefined();
+      const pixelAspect = (rect.uScale * ATLAS_WIDTH) / (rect.vScale * ATLAS_HEIGHT);
+      expect(prop!.aspect).toBeCloseTo(pixelAspect, 5);
+
+      applyTreeBillboardProportions(frame, 2.2, 1.8, outBox);
+      expect(outBox.height).toBeCloseTo(1.8 * prop!.heightScale, 5);
+      expect(outBox.width / outBox.height).toBeCloseTo(prop!.aspect, 5);
+    }
+
+    expect(speciesToBillboardFrame('snow_shrub')).toBe('snow_shrub');
+    const observedShrubs = new Set<BillboardFrameName>();
+    for (const roll of [0, 0.2, 0.4, 0.6, 0.8, 0.999999]) {
+      const picked = speciesToBillboardFrame('snow_shrub', roll);
+      expect(isShrubBillboardFrame(picked)).toBe(true);
+      observedShrubs.add(picked);
+    }
+    expect(observedShrubs.size).toBe(5);
+    for (const expectedShrub of SHRUB_FRAMES) {
+      expect(observedShrubs.has(expectedShrub)).toBe(true);
+    }
+    expect(isShrubBillboardFrame(speciesToBillboardFrame('snow_shrub', -0.2))).toBe(true);
+    expect(isShrubBillboardFrame(speciesToBillboardFrame('snow_shrub', 1.2))).toBe(true);
+    expect(speciesToBillboardFrame('snow_shrub', Number.NaN)).toBe('snow_shrub');
+
+    const bushPngPath = path.resolve(__dirname, '..', 'assets', 'bushSprites.png');
+    expect(fs.existsSync(bushPngPath)).toBe(true);
+    const bushPngBytes = fs.readFileSync(bushPngPath);
+    expect(bushPngBytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(bushPngBytes.subarray(12, 16).toString('ascii')).toBe('IHDR');
+    expect(bushPngBytes.readUInt32BE(16)).toBe(1280);
+    expect(bushPngBytes.readUInt32BE(20)).toBe(256);
+    expect(bushPngBytes[24]).toBe(8);
+    expect(bushPngBytes[25]).toBe(6);
+
     tracker.disposeAll();
+  });
+
+  it('upgrades tree and bush atlas sub-rects asynchronously without overlapping regions', () => {
+    const clearCalls: Array<[number, number, number, number]> = [];
+    const drawCalls: Array<[number, number, number, number]> = [];
+    const getDataCalls: Array<[number, number, number, number]> = [];
+    const putDataCalls: Array<[number, number, number, number]> = [];
+
+    const mockCtx = new Proxy(
+      {
+        clearRect(x: number, y: number, w: number, h: number) {
+          clearCalls.push([x, y, w, h]);
+        },
+        drawImage(_img: unknown, x: number, y: number, w: number, h: number) {
+          drawCalls.push([x, y, w, h]);
+        },
+        getImageData(x: number, y: number, w: number, h: number) {
+          getDataCalls.push([x, y, w, h]);
+          return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h };
+        },
+        putImageData(imgData: { width: number; height: number }, x: number, y: number) {
+          putDataCalls.push([x, y, imgData.width, imgData.height]);
+        },
+      } as Record<string, unknown>,
+      {
+        get(target, prop: string) {
+          if (prop in target) return target[prop];
+          return () => undefined;
+        },
+      },
+    );
+
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      getContext: (kind: string) => (kind === '2d' ? mockCtx : null),
+    };
+
+    interface MockImageInstance {
+      decoding: string;
+      src: string;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }
+    const createdImages: MockImageInstance[] = [];
+    class MockImage implements MockImageInstance {
+      decoding = '';
+      src = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        createdImages.push(this);
+      }
+    }
+
+    const hadDocument = 'document' in globalThis;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    const hadImage = 'Image' in globalThis;
+    const prevImage = (globalThis as Record<string, unknown>).Image;
+
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => (tag === 'canvas' ? mockCanvas : {}),
+    };
+    (globalThis as Record<string, unknown>).Image = MockImage;
+
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    try {
+      const atlas = createCartoonSpriteAtlasTexture(gfx);
+      expect(atlas.name).toBe('CartoonBillboardAtlas');
+      expect(mockCanvas.width).toBe(ATLAS_WIDTH);
+      expect(mockCanvas.height).toBe(ATLAS_HEIGHT);
+      expect(createdImages).toHaveLength(2);
+
+      // Clear initial synchronous atlas setup calls so we inspect only async onload sub-rects.
+      clearCalls.length = 0;
+      drawCalls.length = 0;
+      getDataCalls.length = 0;
+      putDataCalls.length = 0;
+
+      const bushImg = createdImages.find((img) => img.src.includes('bushSprites'));
+      const treeImg = createdImages.find((img) => img.src.includes('treeSprites'));
+      expect(bushImg).toBeDefined();
+      expect(treeImg).toBeDefined();
+
+      const versionBeforeBush = atlas.version;
+      bushImg!.onload?.();
+      expect(clearCalls).toEqual([[768, 256, 1280, 256]]);
+      expect(drawCalls).toEqual([[768, 256, 1280, 256]]);
+      expect(getDataCalls).toEqual([[768, 256, 1280, 256]]);
+      expect(putDataCalls).toEqual([[768, 256, 1280, 256]]);
+      expect(atlas.version).toBeGreaterThan(versionBeforeBush);
+
+      clearCalls.length = 0;
+      drawCalls.length = 0;
+      getDataCalls.length = 0;
+      putDataCalls.length = 0;
+
+      const versionBeforeTree = atlas.version;
+      treeImg!.onload?.();
+      expect(clearCalls).toEqual([[0, 512, 2048, 512]]);
+      expect(drawCalls).toEqual([[0, 512, 2048, 512]]);
+      expect(getDataCalls).toEqual([[0, 512, 2048, 512]]);
+      expect(putDataCalls).toEqual([[0, 512, 2048, 512]]);
+      expect(atlas.version).toBeGreaterThan(versionBeforeTree);
+
+      // Disposed texture ignores late onload callbacks.
+      tracker.disposeAll();
+      clearCalls.length = 0;
+      bushImg!.onload?.();
+      treeImg!.onload?.();
+      expect(clearCalls).toEqual([]);
+    } finally {
+      tracker.disposeAll();
+      if (hadDocument) {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      } else {
+        Reflect.deleteProperty(globalThis, 'document');
+      }
+      if (hadImage) {
+        (globalThis as Record<string, unknown>).Image = prevImage;
+      } else {
+        Reflect.deleteProperty(globalThis, 'Image');
+      }
+    }
   });
 });

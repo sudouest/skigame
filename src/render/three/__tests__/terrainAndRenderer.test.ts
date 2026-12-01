@@ -79,7 +79,10 @@ import {
   ALL_TREE_FRAMES,
   isFrostedTreeFrame,
   isGreenTreeFrame,
+  isShrubBillboardFrame,
   isTreeBillboardFrame,
+  SHRUB_FRAME_PROPORTIONS,
+  SHRUB_FRAMES,
   TREE_FRAME_PROPORTIONS,
 } from '../spriteAtlas';
 import {
@@ -402,7 +405,7 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
     maxTimeSec: 90,
     sunsetProgress: 0,
     airlift: createInactiveAirliftState(),
-    skierId: 'skier_alpine',
+    skierId: 'skier_fox',
     skierState: 'skiing',
     prevSkier: {
       posX: 0,
@@ -1943,7 +1946,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
       if (wx < 0 || wx >= 32 || wz < 0 || wz >= 32) return;
       if (wx < 15.5) {
         leftCount++;
-        if (isGreenTreeFrame(item.frame) || item.frame === 'snow_shrub') leftGreenCount++;
+        if (isGreenTreeFrame(item.frame) || isShrubBillboardFrame(item.frame)) leftGreenCount++;
         if (item.frame === 'alpine_rock' || item.frame === 'rock_crag' || isFrostedTreeFrame(item.frame)) {
           leftRockOrFrostedCount++;
         }
@@ -1998,11 +2001,18 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     let minItemDist = Infinity;
     let sawUnderstoryTucked = false;
     const observedTreeFrames = new Set<string>();
+    const observedShrubFrames = new Set<string>();
     for (const cellItems of itemsByCell.values()) {
       for (const entry of cellItems) {
         if (isTreeBillboardFrame(entry.item.frame)) {
           observedTreeFrames.add(entry.item.frame);
           const prop = TREE_FRAME_PROPORTIONS[entry.item.frame];
+          if (prop) {
+            expect(entry.item.width / entry.item.height).toBeCloseTo(prop.aspect, 4);
+          }
+        } else if (isShrubBillboardFrame(entry.item.frame)) {
+          observedShrubFrames.add(entry.item.frame);
+          const prop = SHRUB_FRAME_PROPORTIONS[entry.item.frame];
           if (prop) {
             expect(entry.item.width / entry.item.height).toBeCloseTo(prop.aspect, 4);
           }
@@ -2080,6 +2090,12 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
       expect(
         observedTreeFrames.has(expectedTreeFrame),
         `expected scenery to emit tree variant ${expectedTreeFrame}`,
+      ).toBe(true);
+    }
+    for (const expectedShrubFrame of SHRUB_FRAMES) {
+      expect(
+        observedShrubFrames.has(expectedShrubFrame),
+        `expected scenery to emit bush variant ${expectedShrubFrame}`,
       ).toBe(true);
     }
 
@@ -2588,7 +2604,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     const scene = new THREE.Scene();
     const shared = createSharedToonMaterials(gfx);
     const outlineMat = createSmoothOutlineMaterial(gfx);
-    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_alpine');
+    const rig = new SkierRig(gfx, shared, outlineMat, 'skier_fox');
     const sprayVfx = new CarveSprayVfx(gfx, scene);
     scene.add(rig.rootGroup);
 
@@ -2675,7 +2691,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(sprayVfx.instancedMesh.count).toBe(0);
 
     // Skin swap disposes previous leg/body/ski geometries cleanly with zero GPU leaks
-    rig.sync({ ...walkState(0, 0), skierId: 'skier_carver' }, 1, 1 / 30);
+    rig.sync({ ...walkState(0, 0), skierId: 'skier_nutcracker' }, 1, 1 / 30);
     expect(tracker.checkLeaks(0, true, scene).totalLeaks).toBe(0);
 
     rig.dispose();
@@ -2694,8 +2710,8 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     const shared = createSharedToonMaterials(gfx);
     const outlineMat = createSmoothOutlineMaterial(gfx);
 
-    const scaledRig = new SkierRig(gfx, shared, outlineMat, 'skier_alpine', CHARACTER_SCALE_TUNING);
-    const legacyRig = new SkierRig(gfx, shared, outlineMat, 'skier_alpine', {
+    const scaledRig = new SkierRig(gfx, shared, outlineMat, 'skier_fox', CHARACTER_SCALE_TUNING);
+    const legacyRig = new SkierRig(gfx, shared, outlineMat, 'skier_fox', {
       ...CHARACTER_SCALE_TUNING,
       enabled: false,
     });

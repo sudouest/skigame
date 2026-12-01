@@ -11,7 +11,7 @@ import { SkiSimulation } from '../skiSimulation';
 
 describe('50 km Headless PCG & Simulation Soak Test', () => {
   it('simulates 50+ km across 100+ forks with zero safeX lethal overlaps, zero NaNs, O(1) counts, and Delivery Zone cadence', () => {
-    const sim = new SkiSimulation({ seed: 2026, skierId: 'skier_alpine' });
+    const sim = new SkiSimulation({ seed: 2026, skierId: 'skier_fox' });
     const intent = createMutablePlayerIntent();
 
     let forkCount = 0;

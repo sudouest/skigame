@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import initJolt from 'jolt-physics/wasm';
 import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url';
+import { DEFAULT_SKIER_ID } from './content/characters';
 import { EventBus } from './core/eventBus';
 import { FIXED_DT, FixedLoop } from './core/fixedLoop';
 import {
@@ -80,7 +81,7 @@ export function mountSkiGame(
   });
   const sim = new SkiSimulation({
     seed: 1337,
-    skierId: 'skier_alpine',
+    skierId: DEFAULT_SKIER_ID,
     startStageId: 'powder-bowl',
     gameMode: 'sunset',
     progressiveDifficulty: true,

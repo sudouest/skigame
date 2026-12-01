@@ -7,6 +7,60 @@ import { createFolkSkyTextures } from './models/folkSkyTextures';
 const SKY_DOME_RADIUS_M = 200;
 const DEFAULT_CLOUD_DRIFT_SPEED = 0.012;
 
+export const STAR_TOTAL_DENSITY = 0.5;
+
+export interface StarTypeProportions {
+  readonly heroFolk: number;
+  readonly sparkleBurst: number;
+  readonly pinpointDot: number;
+}
+
+export const STAR_TYPE_PROPORTIONS: StarTypeProportions = {
+  heroFolk: 0.06,
+  sparkleBurst: 0.20,
+  pinpointDot: 0.74,
+};
+
+// Baseline tier cell counts (~4 * rows^2 for rows = 30, 52, 96) and legacy occupancy rates (1 - 0.32/0.24/0.18)
+const STAR_BASELINE_CELLS: readonly [number, number, number] = [3600, 10816, 36864];
+const STAR_BASELINE_OCCUPANCY: readonly [number, number, number] = [0.68, 0.76, 0.82];
+const BASELINE_TOTAL_STARS =
+  STAR_BASELINE_CELLS[0] * STAR_BASELINE_OCCUPANCY[0] +
+  STAR_BASELINE_CELLS[1] * STAR_BASELINE_OCCUPANCY[1] +
+  STAR_BASELINE_CELLS[2] * STAR_BASELINE_OCCUPANCY[2];
+
+/**
+ * Computes per-tier `[0, 1]` star occupancy probabilities for `(heroFolk, sparkleBurst, pinpointDot)`
+ * given a total density multiplier (`1.0` = legacy full sky, `0.5` = 50% fewer stars) and relative tier weights.
+ */
+export function computeStarTierOccupancies(
+  totalDensity = STAR_TOTAL_DENSITY,
+  proportions: StarTypeProportions = STAR_TYPE_PROPORTIONS,
+): [number, number, number] {
+  if (!Number.isFinite(totalDensity) || totalDensity <= 0) {
+    return [0, 0, 0];
+  }
+
+  const w0 = Number.isFinite(proportions.heroFolk) ? Math.max(0, proportions.heroFolk) : 0;
+  const w1 = Number.isFinite(proportions.sparkleBurst) ? Math.max(0, proportions.sparkleBurst) : 0;
+  const w2 = Number.isFinite(proportions.pinpointDot) ? Math.max(0, proportions.pinpointDot) : 0;
+  const weightSum = w0 + w1 + w2;
+  if (weightSum <= 0) {
+    return [0, 0, 0];
+  }
+
+  const p0 = w0 / weightSum;
+  const p1 = w1 / weightSum;
+  const p2 = w2 / weightSum;
+  const targetTotal = BASELINE_TOTAL_STARS * totalDensity;
+
+  return [
+    clamp((targetTotal * p0) / STAR_BASELINE_CELLS[0], 0, 1),
+    clamp((targetTotal * p1) / STAR_BASELINE_CELLS[1], 0, 1),
+    clamp((targetTotal * p2) / STAR_BASELINE_CELLS[2], 0, 1),
+  ];
+}
+
 const SKY_DOME_VERTEX_SHADER = /* glsl */ `
 varying vec3 vLocalDir;
 
@@ -29,6 +83,7 @@ uniform sampler2D uSwirlTex;
 uniform float uSkyTime;
 uniform float uNightProgress;
 uniform float uCloudDriftSpeed;
+uniform vec3 uStarTierOccupancy;
 
 varying vec3 vLocalDir;
 
@@ -62,7 +117,8 @@ vec3 evalStarTier(
   float elevAdvantage,
   float baseRadiusRad,
   float tierMode,
-  float skyTime
+  float skyTime,
+  float occupancy
 ) {
   float rowHeightRad = 3.14159265 / rows;
   float cellV = (lat + 1.57079633) / rowHeightRad;
@@ -84,7 +140,14 @@ vec3 evalStarTier(
 
   float threshold = mix(minThresh, maxThresh, h.z);
   float reveal = smoothstep(threshold - 0.10, threshold + 0.08, nightP + elevAdvantage);
-  if (reveal <= 0.001) {
+  if (reveal <= 0.001 || occupancy <= 0.0) {
+    return vec3(0.0);
+  }
+
+  // Decorrelate occupancy gate from h.w so changing density never skews size/color/subtype distributions
+  float occRoll = fract(h.x * 13.37 + h.y * 7.91 + h.z * 3.13);
+  float occGate = step(1.0 - clamp(occupancy, 0.0, 1.0), occRoll);
+  if (occGate <= 0.0) {
     return vec3(0.0);
   }
 
@@ -94,24 +157,21 @@ vec3 evalStarTier(
 
   if (tierMode < 0.5) {
     // Tier 1: Hero 4-point & 8-point folk-art stars in warm storybook gold & crisp white (linear RGB)
-    float gate = step(0.32, h.w);
     float diag = h.w > 0.68 ? 0.58 : 0.0;
     float radius = baseRadiusRad * (0.82 + 0.42 * h.w);
-    intensity = evalFolkStarShape(d, radius, diag) * gate * 1.05;
+    intensity = evalFolkStarShape(d, radius, diag) * occGate * 1.05;
     starColor = mix(vec3(0.89, 0.94, 1.0), vec3(1.0, 0.68, 0.18), step(0.55, fract(h.w * 7.13)));
   } else if (tierMode < 1.5) {
     // Tier 2: Crisp 4-point & 6-point sparkle / snowflake bursts
-    float gate = step(0.24, h.w);
     float diag = h.w > 0.62 ? 0.44 : 0.0;
     float radius = baseRadiusRad * (0.78 + 0.45 * h.w);
-    intensity = evalFolkStarShape(d, radius, diag) * gate * 0.85;
+    intensity = evalFolkStarShape(d, radius, diag) * occGate * 0.85;
     starColor = mix(vec3(0.30, 0.58, 0.95), vec3(0.96, 0.78, 0.34), step(0.45, fract(h.w * 11.7)));
   } else {
     // Tier 3: Fine pinpoint star dots forming the deep night sky canopy
-    float gate = step(0.18, h.w);
     float pinRad = baseRadiusRad * (0.68 + 0.55 * h.w);
     float dist = length(d);
-    intensity = smoothstep(pinRad, pinRad * 0.22, dist) * gate * 0.72;
+    intensity = smoothstep(pinRad, pinRad * 0.22, dist) * occGate * 0.72;
     starColor = mix(vec3(0.44, 0.68, 0.98), vec3(0.98, 0.84, 0.48), step(0.72, fract(h.w * 5.9)));
   }
 
@@ -190,9 +250,9 @@ void main() {
   vec3 starAccum = vec3(0.0);
   if (nightP > 0.08 && elev > -0.29) {
     float elevAdvantage = clamp((elev + 0.16) * 0.22, 0.0, 0.15);
-    starAccum += evalStarTier(baseU, lat, 30.0, 1.0, 0.14, 0.68, nightP, elevAdvantage, 0.0135, 0.0, uSkyTime);
-    starAccum += evalStarTier(baseU, lat, 52.0, 2.0, 0.24, 0.84, nightP, elevAdvantage, 0.0085, 1.0, uSkyTime);
-    starAccum += evalStarTier(baseU, lat, 96.0, 3.0, 0.32, 0.96, nightP, elevAdvantage, 0.0028, 2.0, uSkyTime);
+    starAccum += evalStarTier(baseU, lat, 30.0, 1.0, 0.14, 0.68, nightP, elevAdvantage, 0.0135, 0.0, uSkyTime, uStarTierOccupancy.x);
+    starAccum += evalStarTier(baseU, lat, 52.0, 2.0, 0.24, 0.84, nightP, elevAdvantage, 0.0085, 1.0, uSkyTime, uStarTierOccupancy.y);
+    starAccum += evalStarTier(baseU, lat, 96.0, 3.0, 0.32, 0.96, nightP, elevAdvantage, 0.0028, 2.0, uSkyTime, uStarTierOccupancy.z);
 
     float starElevMask = smoothstep(-0.26, -0.12, elev);
     float starOcc = (1.0 - cloudAlpha * 0.88) * (1.0 - uBlizzardDim * 0.88);
@@ -222,6 +282,7 @@ export interface SkyDomeUniforms {
   readonly uSkyTime: { value: number };
   readonly uNightProgress: { value: number };
   readonly uCloudDriftSpeed: { value: number };
+  readonly uStarTierOccupancy: { value: THREE.Vector3 };
 }
 
 /**
@@ -241,6 +302,7 @@ export class SkyDome {
 
     const palette = STAGE_SUNNY_BLUE.palette;
     const { cloudTex, swirlTex } = createFolkSkyTextures(gfx);
+    const [o0, o1, o2] = computeStarTierOccupancies(STAR_TOTAL_DENSITY, STAR_TYPE_PROPORTIONS);
 
     this.uniforms = {
       uFogColor: { value: new THREE.Color(palette.fogColor) },
@@ -254,6 +316,7 @@ export class SkyDome {
       uSkyTime: { value: 0 },
       uNightProgress: { value: 0 },
       uCloudDriftSpeed: { value: DEFAULT_CLOUD_DRIFT_SPEED },
+      uStarTierOccupancy: { value: new THREE.Vector3(o0, o1, o2) },
     };
 
     const geometry = new THREE.SphereGeometry(SKY_DOME_RADIUS_M, 32, 18);
