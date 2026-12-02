@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { decodeRgbaPng } from '../../../../scripts/importSpriteStrip';
 import {
   createInactiveAirliftState,
   createSurfaceSample,
@@ -8,14 +11,16 @@ import {
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import {
+  CLOUD_SPRITE_RECTS,
+  CLOUD_SPRITE_SHEET_HEIGHT,
+  CLOUD_SPRITE_SHEET_WIDTH,
   CLOUD_TOTAL_DENSITY,
   CLOUD_TYPE_PROPORTIONS,
+  createFolkSkyTextures,
   drawFolkSkyClouds,
-  drawFolkSkySwirls,
   FOLK_SKY_TEX_HEIGHT,
   FOLK_SKY_TEX_WIDTH,
   selectCloudClustersForSky,
-  WIND_SWIRL_DENSITY,
 } from '../models/folkSkyTextures';
 import {
   computeStarTierOccupancies,
@@ -196,7 +201,7 @@ function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder
 }
 
 describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
-  it('paints procedural cloud and swirl panoramas with strictly finite coordinates and consistent clockwise union winding', () => {
+  it('paints procedural cloud panoramas with strictly finite coordinates and consistent clockwise union winding', () => {
     expect(FOLK_SKY_TEX_WIDTH).toBe(4096);
     expect(FOLK_SKY_TEX_HEIGHT).toBe(1024);
 
@@ -218,12 +223,9 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(() => drawFolkSkyClouds(recordingCloudCtx)).not.toThrow();
     expect(cloudArcCcwCalls.length).toBeGreaterThan(0);
     expect(cloudArcCcwCalls.every((ccw) => ccw === false)).toBe(true);
-
-    const swirlCtx = createRecordingCanvas2DContext();
-    expect(() => drawFolkSkySwirls(swirlCtx)).not.toThrow();
   });
 
-  it('wires panoramic RepeatWrapping sky textures, downhill cloud/swirl coverage, right-to-left breeze drift, and dense starfield uniforms with 0 leaks', () => {
+  it('wires panoramic RepeatWrapping sky cloud texture, right-to-left drift, and dense starfield uniforms with 0 leaks (no separate wind-swirl ribbons)', () => {
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const scene = new THREE.Scene();
@@ -237,17 +239,14 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(u.uCloudTex.value.minFilter).toBe(THREE.LinearFilter);
     expect(u.uCloudTex.value.premultiplyAlpha).toBe(true);
     expect(u.uCloudTex.value.colorSpace).toBe(THREE.NoColorSpace);
-
-    expect(u.uSwirlTex.value.wrapS).toBe(THREE.RepeatWrapping);
-    expect(u.uSwirlTex.value.wrapT).toBe(THREE.ClampToEdgeWrapping);
-    expect(u.uSwirlTex.value.generateMipmaps).toBe(false);
-    expect(u.uSwirlTex.value.minFilter).toBe(THREE.LinearFilter);
+    expect('uSwirlTex' in u).toBe(false);
 
     expect(u.uCloudDriftSpeed.value).toBeGreaterThan(0);
     const [expectedOcc0, expectedOcc1, expectedOcc2] = computeStarTierOccupancies();
     expect(u.uStarTierOccupancy.value.x).toBeCloseTo(expectedOcc0, 6);
     expect(u.uStarTierOccupancy.value.y).toBeCloseTo(expectedOcc1, 6);
     expect(u.uStarTierOccupancy.value.z).toBeCloseTo(expectedOcc2, 6);
+    expect(skyDome.material.fragmentShader).not.toContain('uSwirlTex');
     expect(skyDome.material.fragmentShader).toContain('uniform vec3 uStarTierOccupancy;');
     expect(skyDome.material.fragmentShader).toContain('occRoll');
     expect(skyDome.material.fragmentShader).toContain(
@@ -376,15 +375,14 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     ).toEqual([0, 0, 0]);
   });
 
-  it('apportions clouds and wind swirls from density and proportion constants while preserving clockwise winding and painter order', () => {
+  it('apportions extracted cloud types from density and proportion constants while preserving clockwise winding and painter order', () => {
     expect(CLOUD_TOTAL_DENSITY).toBe(1.0);
-    expect(WIND_SWIRL_DENSITY).toBe(1.0);
 
     const defaultClouds = selectCloudClustersForSky();
     expect(defaultClouds).toHaveLength(9);
-    expect(defaultClouds.filter((c) => c.cloudType === 'backBank')).toHaveLength(2);
-    expect(defaultClouds.filter((c) => c.cloudType === 'heroBank')).toHaveLength(3);
-    expect(defaultClouds.filter((c) => c.cloudType === 'smallPuff')).toHaveLength(4);
+    expect(defaultClouds.filter((c) => c.cloudType === 'wispyCurl')).toHaveLength(3);
+    expect(defaultClouds.filter((c) => c.cloudType === 'puffyCumulus')).toHaveLength(3);
+    expect(defaultClouds.filter((c) => c.cloudType === 'layeredWave')).toHaveLength(3);
 
     const verifyPainterOrder = (clusters: ReturnType<typeof selectCloudClustersForSky>): void => {
       let seenFront = false;
@@ -396,52 +394,56 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
         }
       }
     };
+    const verifyClusterBounds = (clusters: ReturnType<typeof selectCloudClustersForSky>): void => {
+      for (const cluster of clusters) {
+        expect(Number.isFinite(cluster.cx) && cluster.cx >= 0 && cluster.cx < 2048).toBe(true);
+        expect(Number.isFinite(cluster.baseY) && cluster.baseY >= 150 && cluster.baseY <= 420).toBe(
+          true,
+        );
+        expect(Number.isFinite(cluster.halfWidth) && cluster.halfWidth > 0).toBe(true);
+        expect(Number.isFinite(cluster.height) && cluster.height > 0).toBe(true);
+        expect(cluster.baseY - cluster.height).toBeGreaterThanOrEqual(80);
+        const expectedAspect = CLOUD_SPRITE_RECTS[cluster.cloudType].aspect;
+        expect((cluster.halfWidth * 2) / cluster.height).toBeCloseTo(expectedAspect, 5);
+      }
+    };
+
     verifyPainterOrder(defaultClouds);
+    verifyClusterBounds(defaultClouds);
 
     const sparseClouds = selectCloudClustersForSky(0.5);
     expect(sparseClouds.length).toBeLessThan(defaultClouds.length);
     expect(sparseClouds).toHaveLength(5);
     verifyPainterOrder(sparseClouds);
+    verifyClusterBounds(sparseClouds);
 
     const denseClouds = selectCloudClustersForSky(1.6);
     expect(denseClouds.length).toBeGreaterThan(defaultClouds.length);
     expect(denseClouds).toHaveLength(14);
     verifyPainterOrder(denseClouds);
-    for (const cluster of denseClouds) {
-      expect(Number.isFinite(cluster.cx) && cluster.cx >= 0 && cluster.cx < 2048).toBe(true);
-      expect(Number.isFinite(cluster.baseY) && cluster.baseY >= 150 && cluster.baseY <= 420).toBe(
-        true,
-      );
-      expect(Number.isFinite(cluster.halfWidth) && cluster.halfWidth > 0).toBe(true);
-      expect(Number.isFinite(cluster.bottomHeight) && cluster.bottomHeight > 0).toBe(true);
-      for (const lobe of cluster.lobes) {
-        expect(Number.isFinite(lobe.dx) && Number.isFinite(lobe.dy)).toBe(true);
-        expect(Number.isFinite(lobe.rx) && lobe.rx > 0).toBe(true);
-        expect(Number.isFinite(lobe.ry) && lobe.ry > 0).toBe(true);
-        expect(Number.isFinite(lobe.spiralRadius) && lobe.spiralRadius > 0).toBe(true);
-      }
-    }
+    verifyClusterBounds(denseClouds);
 
     expect(
-      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, backBank: 0 }).filter(
-        (c) => c.cloudType === 'backBank',
+      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, wispyCurl: 0 }).filter(
+        (c) => c.cloudType === 'wispyCurl',
       ),
     ).toHaveLength(0);
     expect(
-      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, heroBank: 0 }).filter(
-        (c) => c.cloudType === 'heroBank',
+      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, puffyCumulus: 0 }).filter(
+        (c) => c.cloudType === 'puffyCumulus',
       ),
     ).toHaveLength(0);
     expect(
-      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, smallPuff: 0 }).filter(
-        (c) => c.cloudType === 'smallPuff',
+      selectCloudClustersForSky(1.0, { ...CLOUD_TYPE_PROPORTIONS, layeredWave: 0 }).filter(
+        (c) => c.cloudType === 'layeredWave',
       ),
     ).toHaveLength(0);
     expect(selectCloudClustersForSky(0)).toEqual([]);
     expect(
-      selectCloudClustersForSky(1.0, { backBank: 0, heroBank: 0, smallPuff: 0 }),
+      selectCloudClustersForSky(1.0, { wispyCurl: 0, puffyCumulus: 0, layeredWave: 0 }),
     ).toEqual([]);
 
+    // Procedural fallback mode across densities
     const cloudCounts: number[] = [];
     for (const density of [0, 0.5, 1.0, 1.6]) {
       const rec = createCloudArcRecordingContext();
@@ -455,20 +457,259 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
 
     const customCloudRec = createCloudArcRecordingContext();
     expect(() =>
-      drawFolkSkyClouds(customCloudRec.ctx, 0.75, { ...CLOUD_TYPE_PROPORTIONS, backBank: 0 }),
+      drawFolkSkyClouds(customCloudRec.ctx, 0.75, { ...CLOUD_TYPE_PROPORTIONS, wispyCurl: 0 }),
     ).not.toThrow();
     expect(customCloudRec.arcCcwCalls.length).toBeGreaterThan(0);
     expect(customCloudRec.arcCcwCalls.every((ccw) => ccw === false)).toBe(true);
 
-    const swirlCounts: number[] = [];
+    // Sprite mode across densities (including horizontal wrap-seam duplication)
+    const fakeSprite = {} as CanvasImageSource;
+    const validRectKeys = new Set(
+      Object.values(CLOUD_SPRITE_RECTS).map((r) => `${r.sx},${r.sy},${r.sw},${r.sh}`),
+    );
+    const spriteDrawCounts: number[] = [];
     for (const density of [0, 0.5, 1.0, 1.6]) {
-      const rec = createCloudArcRecordingContext();
-      expect(() => drawFolkSkySwirls(rec.ctx, density)).not.toThrow();
-      expect(rec.arcCcwCalls.every((ccw) => ccw === false)).toBe(true);
-      swirlCounts.push(rec.getFillCount());
+      const drawImageCalls: Array<[number, number, number, number, number, number, number, number]> = [];
+      const baseCtx = createRecordingCanvas2DContext();
+      const spriteCtx = new Proxy(baseCtx, {
+        get(target, prop, receiver) {
+          if (prop === 'drawImage') {
+            return (
+              _img: unknown,
+              sx: number,
+              sy: number,
+              sw: number,
+              sh: number,
+              dx: number,
+              dy: number,
+              dw: number,
+              dh: number,
+            ) => {
+              drawImageCalls.push([sx, sy, sw, sh, dx, dy, dw, dh]);
+              expect(validRectKeys.has(`${sx},${sy},${sw},${sh}`)).toBe(true);
+              expect(dw).toBeGreaterThan(0);
+              expect(dh).toBeGreaterThan(0);
+              expect(Math.abs(dw / dh - sw / sh)).toBeLessThan(1e-5);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }) as CanvasRenderingContext2D;
+
+      expect(() =>
+        drawFolkSkyClouds(spriteCtx, density, CLOUD_TYPE_PROPORTIONS, fakeSprite),
+      ).not.toThrow();
+      spriteDrawCounts.push(drawImageCalls.length);
+      if (density === 1.0) {
+        // 9 clouds + wrap-edge duplicate for cx=1985 across x=0/2048 seam
+        expect(drawImageCalls.length).toBeGreaterThanOrEqual(10);
+      }
     }
-    expect(swirlCounts[0]).toBe(0);
-    expect(swirlCounts[1]!).toBeLessThan(swirlCounts[2]!);
-    expect(swirlCounts[2]!).toBeLessThan(swirlCounts[3]!);
+    expect(spriteDrawCounts[0]).toBe(0);
+    expect(spriteDrawCounts[1]!).toBeLessThan(spriteDrawCounts[2]!);
+    expect(spriteDrawCounts[2]!).toBeLessThan(spriteDrawCounts[3]!);
+  });
+
+  it('validates cloudSprites.png dimensions, disjoint CLOUD_SPRITE_RECTS, clean transparent margins, and transparent gutters', () => {
+    const pngPath = path.resolve(__dirname, '..', 'assets', 'cloudSprites.png');
+    expect(fs.existsSync(pngPath)).toBe(true);
+    const pngBytes = fs.readFileSync(pngPath);
+    expect(pngBytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(pngBytes.subarray(12, 16).toString('ascii')).toBe('IHDR');
+    expect(pngBytes.readUInt32BE(16)).toBe(CLOUD_SPRITE_SHEET_WIDTH);
+    expect(pngBytes.readUInt32BE(20)).toBe(CLOUD_SPRITE_SHEET_HEIGHT);
+    expect(pngBytes[24]).toBe(8);
+    expect(pngBytes[25]).toBe(6);
+
+    const rectList = Object.entries(CLOUD_SPRITE_RECTS);
+    expect(rectList).toHaveLength(3);
+    for (const [name, rect] of rectList) {
+      expect(rect.sx, `${name} sx`).toBeGreaterThanOrEqual(0);
+      expect(rect.sy, `${name} sy`).toBeGreaterThanOrEqual(0);
+      expect(rect.sw, `${name} sw`).toBeGreaterThan(0);
+      expect(rect.sh, `${name} sh`).toBeGreaterThan(0);
+      expect(rect.sx + rect.sw, `${name} right bound`).toBeLessThanOrEqual(CLOUD_SPRITE_SHEET_WIDTH);
+      expect(rect.sy + rect.sh, `${name} bottom bound`).toBeLessThanOrEqual(CLOUD_SPRITE_SHEET_HEIGHT);
+      expect(rect.aspect).toBe(rect.sw / rect.sh);
+    }
+
+    for (let i = 0; i < rectList.length; i++) {
+      const [nameA, a] = rectList[i]!;
+      for (let j = i + 1; j < rectList.length; j++) {
+        const [nameB, b] = rectList[j]!;
+        const xGap = Math.max(b.sx - (a.sx + a.sw), a.sx - (b.sx + b.sw));
+        expect(xGap, `horizontal gutter between ${nameA} and ${nameB}`).toBeGreaterThanOrEqual(20);
+      }
+    }
+
+    const decoded = decodeRgbaPng(pngBytes);
+    expect(decoded.width).toBe(CLOUD_SPRITE_SHEET_WIDTH);
+    expect(decoded.height).toBe(CLOUD_SPRITE_SHEET_HEIGHT);
+
+    for (const [name, rect] of rectList) {
+      let opaqueCount = 0;
+      for (let y = rect.sy; y < rect.sy + rect.sh; y++) {
+        for (let x = rect.sx; x < rect.sx + rect.sw; x++) {
+          const alpha = decoded.rgba[(y * decoded.width + x) * 4 + 3]!;
+          if (alpha >= 240) {
+            opaqueCount++;
+          }
+          const inOuterMargin =
+            x < rect.sx + 2 ||
+            x >= rect.sx + rect.sw - 2 ||
+            y < rect.sy + 2 ||
+            y >= rect.sy + rect.sh - 2;
+          if (inOuterMargin) {
+            expect(alpha, `${name} outer 2px margin pixel (${x},${y}) must be transparent`).toBe(0);
+          }
+        }
+      }
+      expect(opaqueCount, `${name} opaque pixel count`).toBeGreaterThan(5000);
+    }
+
+    const insideAnyRect = (x: number, y: number): boolean => {
+      for (const [, r] of rectList) {
+        if (x >= r.sx && x < r.sx + r.sw && y >= r.sy && y < r.sy + r.sh) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    let nonZeroGutterPixels = 0;
+    for (let y = 0; y < decoded.height; y++) {
+      for (let x = 0; x < decoded.width; x++) {
+        if (insideAnyRect(x, y)) continue;
+        const alpha = decoded.rgba[(y * decoded.width + x) * 4 + 3]!;
+        if (alpha !== 0) {
+          nonZeroGutterPixels++;
+        }
+      }
+    }
+    expect(nonZeroGutterPixels).toBe(0);
+  });
+
+  it('draws procedural fallback sky textures synchronously and upgrades cloudTex asynchronously once cloudSprites.png decodes', () => {
+    const drawImageCalls: Array<[number, number, number, number, number, number, number, number]> = [];
+    const createdCanvases: Array<{ width: number; height: number; getContext: (kind: string) => unknown }> = [];
+
+    const baseCtx = createRecordingCanvas2DContext();
+    const mockCtx = new Proxy(baseCtx, {
+      get(target, prop, receiver) {
+        if (prop === 'drawImage') {
+          return (
+            _img: unknown,
+            sx: number,
+            sy: number,
+            sw: number,
+            sh: number,
+            dx: number,
+            dy: number,
+            dw: number,
+            dh: number,
+          ) => {
+            drawImageCalls.push([sx, sy, sw, sh, dx, dy, dw, dh]);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    interface MockImageInstance {
+      decoding: string;
+      src: string;
+      naturalWidth: number;
+      naturalHeight: number;
+      width: number;
+      height: number;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }
+    const createdImages: MockImageInstance[] = [];
+    class MockImage implements MockImageInstance {
+      decoding = '';
+      src = '';
+      naturalWidth = 0;
+      naturalHeight = 0;
+      width = 0;
+      height = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        createdImages.push(this);
+      }
+    }
+
+    const hadDocument = 'document' in globalThis;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    const hadImage = 'Image' in globalThis;
+    const prevImage = (globalThis as Record<string, unknown>).Image;
+
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') return {};
+        const c = {
+          width: 0,
+          height: 0,
+          getContext: (kind: string) => (kind === '2d' ? mockCtx : null),
+        };
+        createdCanvases.push(c);
+        return c;
+      },
+    };
+    (globalThis as Record<string, unknown>).Image = MockImage;
+
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    try {
+      const { cloudTex } = createFolkSkyTextures(gfx);
+      expect(cloudTex.name).toBe('FolkSkyCloudsTex');
+      expect(cloudTex.wrapS).toBe(THREE.RepeatWrapping);
+      expect(cloudTex.wrapT).toBe(THREE.ClampToEdgeWrapping);
+      expect(cloudTex.premultiplyAlpha).toBe(true);
+      expect(cloudTex.colorSpace).toBe(THREE.NoColorSpace);
+      expect(cloudTex.generateMipmaps).toBe(false);
+      expect(createdCanvases).toHaveLength(1);
+      expect(createdCanvases[0]!.width).toBe(FOLK_SKY_TEX_WIDTH);
+      expect(createdCanvases[0]!.height).toBe(FOLK_SKY_TEX_HEIGHT);
+
+      expect(createdImages).toHaveLength(1);
+      const cloudImg = createdImages[0]!;
+      expect(cloudImg.src).toContain('cloudSprites');
+      expect(drawImageCalls).toHaveLength(0);
+
+      // Mismatched dimensions must be ignored cleanly
+      const versionBeforeMismatch = cloudTex.version;
+      cloudImg.naturalWidth = 512;
+      cloudImg.naturalHeight = 128;
+      cloudImg.onload?.();
+      expect(drawImageCalls).toHaveLength(0);
+      expect(cloudTex.version).toBe(versionBeforeMismatch);
+
+      // Valid 1024x256 sheet triggers sprite redraw and bumps cloudTex.version
+      cloudImg.naturalWidth = CLOUD_SPRITE_SHEET_WIDTH;
+      cloudImg.naturalHeight = CLOUD_SPRITE_SHEET_HEIGHT;
+      cloudImg.onload?.();
+      expect(drawImageCalls.length).toBeGreaterThanOrEqual(10);
+      expect(cloudTex.version).toBeGreaterThan(versionBeforeMismatch);
+
+      // Disposed texture ignores late onload callbacks
+      tracker.disposeAll();
+      drawImageCalls.length = 0;
+      cloudImg.onload?.();
+      expect(drawImageCalls).toHaveLength(0);
+    } finally {
+      tracker.disposeAll();
+      if (hadDocument) {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      } else {
+        Reflect.deleteProperty(globalThis, 'document');
+      }
+      if (hadImage) {
+        (globalThis as Record<string, unknown>).Image = prevImage;
+      } else {
+        Reflect.deleteProperty(globalThis, 'Image');
+      }
+    }
   });
 });

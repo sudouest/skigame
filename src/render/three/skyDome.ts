@@ -79,7 +79,6 @@ uniform vec3 uSunColor;
 uniform vec3 uSunDir;
 uniform float uBlizzardDim;
 uniform sampler2D uCloudTex;
-uniform sampler2D uSwirlTex;
 uniform float uSkyTime;
 uniform float uNightProgress;
 uniform float uCloudDriftSpeed;
@@ -218,20 +217,7 @@ void main() {
   float vSkyBand = (lat + 0.2443461) / 0.78539816;
   float bandMask = smoothstep(-0.24, -0.15, lat) * (1.0 - smoothstep(0.42, 0.54, lat));
 
-  // Layer 1: Slender stylized folk-art wind swirls drifting gently right-to-left
-  float uSwirl = fract(baseU * 2.0 + 0.5 + uSkyTime * uCloudDriftSpeed * 1.32 + 0.13);
-  vec4 swirlSample = texture2D(uSwirlTex, vec2(uSwirl, clamp(vSkyBand, 0.0, 1.0)));
-
-  vec3 swirlDay = vec3(0.90, 0.96, 1.0);
-  vec3 swirlDusk = vec3(0.28, 0.26, 0.55);
-  vec3 swirlNight = vec3(0.025, 0.11, 0.27);
-  vec3 swirlTint = nightP < 0.46
-    ? mix(swirlDay, swirlDusk, nightP / 0.46)
-    : mix(swirlDusk, swirlNight, (nightP - 0.46) / 0.54);
-  float swirlAlpha = swirlSample.a * bandMask * mix(0.68, 0.52, nightP) * (1.0 - uBlizzardDim * 0.72);
-  skyCol = mix(skyCol, swirlTint, swirlAlpha);
-
-  // Layer 2: Plump scalloped folk clouds with delicate cerulean curls floating right-to-left
+  // Stylized folk-art clouds floating right-to-left
   float uCloud = fract(baseU * 2.0 + 0.5 + uSkyTime * uCloudDriftSpeed);
   vec4 cloudSample = texture2D(uCloudTex, vec2(uCloud, clamp(vSkyBand, 0.0, 1.0)));
 
@@ -278,7 +264,6 @@ export interface SkyDomeUniforms {
   readonly uSunDir: { value: THREE.Vector3 };
   readonly uBlizzardDim: { value: number };
   readonly uCloudTex: { value: THREE.Texture };
-  readonly uSwirlTex: { value: THREE.Texture };
   readonly uSkyTime: { value: number };
   readonly uNightProgress: { value: number };
   readonly uCloudDriftSpeed: { value: number };
@@ -287,7 +272,7 @@ export interface SkyDomeUniforms {
 
 /**
  * Camera-centered storybook gradient sky dome blending `fogColor` -> `StagePalette.skyBottom` ->
- * `StagePalette.skyTop` with seamlessly wrapping stylized clouds, wind swirls drifting gently
+ * `StagePalette.skyTop` with seamlessly wrapping stylized clouds drifting gently
  * right-to-left, and a progressive multi-tier folk-art starfield across day -> twilight -> night.
  */
 export class SkyDome {
@@ -301,7 +286,7 @@ export class SkyDome {
     this.gfx = gfx;
 
     const palette = STAGE_SUNNY_BLUE.palette;
-    const { cloudTex, swirlTex } = createFolkSkyTextures(gfx);
+    const { cloudTex } = createFolkSkyTextures(gfx);
     const [o0, o1, o2] = computeStarTierOccupancies(STAR_TOTAL_DENSITY, STAR_TYPE_PROPORTIONS);
 
     this.uniforms = {
@@ -312,7 +297,6 @@ export class SkyDome {
       uSunDir: { value: new THREE.Vector3(35, 65, 40).normalize() },
       uBlizzardDim: { value: 0 },
       uCloudTex: { value: cloudTex },
-      uSwirlTex: { value: swirlTex },
       uSkyTime: { value: 0 },
       uNightProgress: { value: 0 },
       uCloudDriftSpeed: { value: DEFAULT_CLOUD_DRIFT_SPEED },
