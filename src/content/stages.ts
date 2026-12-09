@@ -36,7 +36,6 @@ export const STAGE_POWDER_BOWL: StageDef = {
   subtitle: 'Broad alpine powder basin with gentle curves and pine glades',
   difficulty: 'green',
   pacingRole: 'breather',
-  scoreMultiplier: 1.0,
   badge: {
     shape: 'circle',
     color: '#16a34a',
@@ -54,6 +53,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
     rollerFrequency: 0.014,
     rollerAmplitude: 1.8,
     rampChance: 0.45,
+    slalomGateChance: 0.45,
   },
   landscape: {
     left: {
@@ -202,7 +202,6 @@ export const STAGE_SUNNY_BLUE: StageDef = {
   subtitle: 'Wide packed-snow cruiser with gentle rollers and steady gifts',
   difficulty: 'blue',
   pacingRole: 'breather',
-  scoreMultiplier: 1.0,
   badge: {
     shape: 'square',
     color: '#2563eb',
@@ -220,6 +219,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
     rollerFrequency: 0.016,
     rollerAmplitude: 2.3,
     rampChance: 0.5,
+    slalomGateChance: 0.58,
   },
   landscape: {
     left: {
@@ -368,7 +368,6 @@ export const STAGE_GRANITE_GORGE: StageDef = {
   subtitle: 'Towering alpine canyon walls with rocky slalom gates and brisk cruisers',
   difficulty: 'blue',
   pacingRole: 'intense',
-  scoreMultiplier: 1.5,
   badge: {
     shape: 'square',
     color: '#2563eb',
@@ -386,6 +385,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
     rollerFrequency: 0.019,
     rollerAmplitude: 2.9,
     rampChance: 0.58,
+    slalomGateChance: 0.68,
   },
   landscape: {
     left: {
@@ -534,7 +534,6 @@ export const STAGE_ICY_BLACK: StageDef = {
   subtitle: 'Narrow glacial chute with steep crest drops, jump ramps, and rare & deluxe gifts',
   difficulty: 'black',
   pacingRole: 'intense',
-  scoreMultiplier: 2.0,
   badge: {
     shape: 'diamond',
     color: '#111827',
@@ -552,6 +551,7 @@ export const STAGE_ICY_BLACK: StageDef = {
     rollerFrequency: 0.022,
     rollerAmplitude: 3.6,
     rampChance: 0.68,
+    slalomGateChance: 0.78,
   },
   landscape: {
     left: {
@@ -703,7 +703,6 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
   subtitle: 'Wind-scoured high peak pairing a left-side abyss with a banked alpine bowl',
   difficulty: 'black',
   pacingRole: 'intense',
-  scoreMultiplier: 2.5,
   badge: {
     shape: 'diamond',
     color: '#111827',
@@ -721,6 +720,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
     rollerFrequency: 0.021,
     rollerAmplitude: 3.3,
     rampChance: 0.62,
+    slalomGateChance: 0.85,
   },
   landscape: {
     left: {

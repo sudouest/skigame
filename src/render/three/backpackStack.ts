@@ -49,7 +49,7 @@ export class BackpackStack {
       const tier = PRESENT_TIERS[i]!;
       const mesh = gfx.createInstancedMesh(
         resolvedAssets.geometries[tier],
-        resolvedAssets.materials[tier],
+        resolvedAssets.carriedMaterials[tier],
         MAX_STACK_SLOTS,
         `BackpackStack_${tier}`,
       );

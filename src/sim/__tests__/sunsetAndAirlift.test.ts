@@ -29,17 +29,17 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     const deliveries: Array<SimEventMap['PRESENT_DELIVERED']> = [];
     sim.eventBus.on('PRESENT_DELIVERED', (ev) => deliveries.push(ev));
 
-    // Step 2 seconds skiing -> clock decrements monotonically and sunsetProgress advances
+    // Step 2 seconds skiing -> clock decrements monotonically at steady 1.0x rate and sunsetProgress advances
     for (let i = 0; i < 120; i++) {
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
     }
-    expect(st.timeRemainingSec).toBeLessThan(28.5);
-    expect(st.timeRemainingSec).toBeGreaterThan(26.0);
+    expect(st.timeRemainingSec).toBeCloseTo(28.0, 2);
     expect(st.sunsetProgress).toBeGreaterThan(0.15);
 
-    // Triggering a delivery awards tier-weighted time bonus capped at maxTimeSec
+    // Steady 1.0x rate holds even at 14km+ distance (zero hidden escalation)
     const internal = st as unknown as {
+      distanceM: number;
       carriedCount: number;
       carriedPresentDefIds: string[];
       timeRemainingSec: number;
@@ -47,6 +47,17 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
       currSkier: { posX: number; posY: number; posZ: number };
       surfaceSample: { segmentId: number; s: number };
     };
+    const prevDist = st.distanceM;
+    internal.distanceM = 16000;
+    const preHighDistClock = st.timeRemainingSec;
+    for (let i = 0; i < 60; i++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+    }
+    expect(preHighDistClock - st.timeRemainingSec).toBeCloseTo(1.0, 2);
+    internal.distanceM = prevDist;
+
+    // Triggering a delivery awards exact base whole-second time bonus capped at maxTimeSec
     const zones = st.entities.deliveryZones;
     expect(zones.count).toBeGreaterThan(0);
     internal.carriedCount = 3;
@@ -64,8 +75,8 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     sim.savePreviousPoses();
     sim.step(FIXED_DT, intent);
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
-    expect(deliveries[0]!.timeBonusSec).toBeCloseTo(13.1, 1);
-    expect(st.timeRemainingSec).toBeGreaterThan(preDeliveryTime + 12.0);
+    expect(deliveries[0]!.timeBonusSec).toBe(10);
+    expect(st.timeRemainingSec).toBeGreaterThan(preDeliveryTime + 9.0);
     expect(st.timeRemainingSec).toBeLessThanOrEqual(45);
 
     // Exhaust clock during wipeout/normal play -> gameOver triggers cleanly at 0

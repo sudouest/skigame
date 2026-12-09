@@ -92,6 +92,19 @@ export interface GameUICallbacks {
   onSetTiltEnabled(enabled: boolean): void;
 }
 
+export interface ProjectedScreenPoint {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
+export type WorldToScreenProjector = (
+  worldX: number,
+  worldY: number,
+  worldZ: number,
+  out: ProjectedScreenPoint,
+) => boolean;
+
 export interface GameUIUpdateData {
   readonly simState: ReadonlySimState;
   readonly profiler: Readonly<ProfilerSnapshot>;
@@ -103,4 +116,5 @@ export interface GameUIUpdateData {
   readonly tiltEnabled: boolean;
   readonly tiltStatus: TiltControlStatus;
   readonly overlayMode: OverlayMode;
+  readonly projectWorldToScreen?: WorldToScreenProjector;
 }

@@ -160,7 +160,7 @@ export const SKIER_CLOCKWORK: SkierDef = {
   },
   perk: {
     type: 'daylightClock',
-    value: 1.35,
+    value: 1,
   },
 };
 

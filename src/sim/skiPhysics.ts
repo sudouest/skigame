@@ -739,6 +739,9 @@ export class SkiPhysics {
         }
 
         didJump = true;
+        if (onRamp) {
+          outcome.rampLaunched = true;
+        }
         this.physicallyGrounded = false;
         this.airborneTimeSec = AIRBORNE_HYSTERESIS_SEC;
         this.coyoteTimerSec = 0;

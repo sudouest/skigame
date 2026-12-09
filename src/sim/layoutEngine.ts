@@ -50,11 +50,12 @@ export interface LayoutBakeResult {
   readonly presentCount: number;
   readonly creatureCount: number;
   readonly rampCount: number;
+  readonly slalomGateCount: number;
 }
 
 /**
- * Coordinates delivery cadence across fork boundaries and accelerates Delivery Zone spawns
- * when the skier's backpack is >= 75% full.
+ * Coordinates delivery cadence across fork boundaries without pack-capacity acceleration
+ * so pack limits (10-16 gifts) remain a clear strategic trade-off.
  */
 export class PacingDirector {
   private readonly endDeliveryGapBySegment = new Map<number, number>();
@@ -75,11 +76,10 @@ export class PacingDirector {
 
   /**
    * Computes local s-positions along `segment` where guaranteed Delivery Zones spawn,
-   * preserving 150-220m cadence across forks and accelerating when backpack fill >= 75%.
+   * preserving steady 150-220m cadence across forks.
    */
   planDeliveryPositions(
     segment: TrailSegment,
-    backpackFillRatio: number,
     outPositions: number[],
   ): void {
     outPositions.length = 0;
@@ -90,9 +90,8 @@ export class PacingDirector {
         : 35;
 
     const [baseMin, baseMax] = segment.stage.layout.deliveryCadenceM;
-    const accelerated = backpackFillRatio >= 0.75;
-    const minCadence = accelerated ? Math.max(95, baseMin * 0.65) : Math.max(150, baseMin);
-    const maxCadence = accelerated ? Math.max(135, baseMax * 0.68) : Math.min(220, baseMax);
+    const minCadence = Math.max(150, baseMin);
+    const maxCadence = Math.min(220, baseMax);
 
     const segRng = this.rng.fork(`deliv_${segment.id}`);
     const minStartS = segment.fork.isForkChild ? 28 : 26;
@@ -108,7 +107,6 @@ export class PacingDirector {
       let clampedS = clamp(candidateS, minStartS, maxEndS);
       // If no second zone will fit after clampedS, nudge forward if needed so endGap <= 188m
       if (
-        !accelerated &&
         segment.length - clampedS > 188 &&
         maxEndS - clampedS < minCadence
       ) {
@@ -118,7 +116,7 @@ export class PacingDirector {
         }
       }
 
-      if (clampedS - lastPlacedS >= (accelerated ? 70 : 145)) {
+      if (clampedS - lastPlacedS >= 145) {
         outPositions.push(clampedS);
         lastPlacedS = clampedS;
       }
@@ -159,6 +157,7 @@ interface PlacedRampRecord {
 }
 
 const MAX_PLACED_RAMPS_PER_SEG = 24;
+const MAX_PLACED_SLALOM_PER_SEG = 24;
 const MAX_ARC_STEPS = 160;
 const AERIAL_PRESENT_MIN_CLEARANCE_M = 2.25;
 const AERIAL_ARC_GENTLE = ['gift_uncommon', 'gift_classic', 'gift_uncommon'] as const;
@@ -207,6 +206,10 @@ export class LayoutEngine {
     }),
   );
   private placedRampCount = 0;
+  private slalomClearanceCount = 0;
+  private readonly slalomClearX = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
+  private readonly slalomClearZ = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
+  private readonly slalomClearR = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
   private readonly arcX = new Float64Array(MAX_ARC_STEPS);
   private readonly arcY = new Float64Array(MAX_ARC_STEPS);
   private readonly arcZ = new Float64Array(MAX_ARC_STEPS);
@@ -233,19 +236,20 @@ export class LayoutEngine {
   bakeSegment(
     segment: TrailSegment,
     pools: EntityPools,
-    backpackFillRatio: number,
     mountainField?: MountainFieldView,
   ): LayoutBakeResult {
     const segRng = this.rng.fork(segment.id * 97 + 13);
     this.segmentOccupationGrid.clear();
     this.rampWindows.length = 0;
     this.placedRampCount = 0;
+    this.slalomClearanceCount = 0;
 
     let deliveryZoneCount = 0;
     let hazardCount = 0;
     let presentCount = 0;
     let creatureCount = 0;
     let rampCount = 0;
+    let slalomGateCount = 0;
 
     const minContentS = segment.fork.isForkChild ? 20 : 22;
     const maxHazardS = segment.fork.hasFork
@@ -253,7 +257,7 @@ export class LayoutEngine {
       : segment.length - 12;
 
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
-    this.pacing.planDeliveryPositions(segment, backpackFillRatio, this.deliverySBuffer);
+    this.pacing.planDeliveryPositions(segment, this.deliverySBuffer);
     for (let i = 0; i < this.deliverySBuffer.length; i++) {
       const s = this.deliverySBuffer[i]!;
       const rule = this.pickWeightedDeliveryRule(segment.stage.layout.deliveryZones, segRng);
@@ -335,6 +339,69 @@ export class LayoutEngine {
             rec.rampDef = rampDef;
           }
           rampCount++;
+        }
+      }
+    }
+
+    // 2b. Mid-trail Slalom Flag Gates (trigger 6s Golden Glow on clean passage)
+    if (maxHazardS > minContentS + 32) {
+      const gateSlotSpan = 58;
+      const gateHalfWidth = 3.4;
+      for (let slotS = minContentS + 18; slotS < maxHazardS - 18; slotS += gateSlotSpan) {
+        const forceOpening = segment.startDistanceM === 0 && slalomGateCount === 0 && slotS >= 36;
+        if (!segRng.nextBool(segment.stage.terrain.slalomGateChance) && !forceOpening) {
+          continue;
+        }
+        const s = clamp(slotS + segRng.nextRange(-8, 8), minContentS + 8, maxHazardS - 14);
+        if (this.isInsideRampWindow(s)) continue;
+        if (this.overlapsDeliveryWindow(s - 12, s + 12)) continue;
+
+        segment.sampleSpineFrame(s, this.scratchFrame);
+        const hw = this.scratchFrame.halfWidth;
+        const divHw = this.scratchFrame.dividerHalfWidth;
+        if (divHw > 0.1 && hw - divHw < gateHalfWidth * 2 + 2.5) continue;
+
+        const maxCenterX = hw - gateHalfWidth - 1.5;
+        if (maxCenterX <= 0.5) continue;
+
+        const safeX = segment.sampleSafeX(s);
+        const sideSign = (slalomGateCount & 1) === 0 ? -1 : 1;
+        let x = clamp(safeX + sideSign * segRng.nextRange(0.4, 2.2), -maxCenterX, maxCenterX);
+        if (divHw > 0.1 && Math.abs(x) < divHw + gateHalfWidth + 1.0) {
+          x = clamp(sideSign * (divHw + gateHalfWidth + 1.2), -maxCenterX, maxCenterX);
+          if (Math.abs(x) < divHw + gateHalfWidth + 0.8) continue;
+        }
+
+        this.samplePlacementSurface(segment, s, x, mountainField);
+        const gx = this.scratchPlacement.posX;
+        const gy = this.scratchPlacement.posY;
+        const gz = this.scratchPlacement.posZ;
+        if (this.segmentOccupationGrid.hasOverlap(gx, gz, gateHalfWidth + 1.5)) {
+          continue;
+        }
+
+        const colorCode = slalomGateCount & 1;
+        const idx = pools.slalomGates.add(
+          segment.id,
+          gx,
+          gy,
+          gz,
+          this.scratchFrame.yawRad,
+          gateHalfWidth,
+          colorCode,
+        );
+        if (idx >= 0) {
+          const rx = this.scratchFrame.rightX;
+          const rz = this.scratchFrame.rightZ;
+          this.segmentOccupationGrid.insert(idx, gx - rx * gateHalfWidth, gz - rz * gateHalfWidth, 1.6);
+          this.segmentOccupationGrid.insert(idx, gx + rx * gateHalfWidth, gz + rz * gateHalfWidth, 1.6);
+          if (this.slalomClearanceCount < MAX_PLACED_SLALOM_PER_SEG) {
+            const c = this.slalomClearanceCount++;
+            this.slalomClearX[c] = gx;
+            this.slalomClearZ[c] = gz;
+            this.slalomClearR[c] = gateHalfWidth + 2.5;
+          }
+          slalomGateCount++;
         }
       }
     }
@@ -476,6 +543,11 @@ export class LayoutEngine {
                 this.scratchPlacement.posX,
                 this.scratchPlacement.posZ,
                 6.0,
+              ) &&
+              !this.isInsideSlalomClearance(
+                this.scratchPlacement.posX,
+                this.scratchPlacement.posZ,
+                2.5,
               )
             ) {
               const heading = this.scratchFrame.yawRad + (side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
@@ -511,6 +583,7 @@ export class LayoutEngine {
       presentCount,
       creatureCount,
       rampCount,
+      slalomGateCount,
     };
   }
 
@@ -796,6 +869,11 @@ export class LayoutEngine {
           this.scratchPlacement.posX,
           this.scratchPlacement.posZ,
           minGap,
+        ) ||
+        this.isInsideSlalomClearance(
+          this.scratchPlacement.posX,
+          this.scratchPlacement.posZ,
+          hazardDef.collider.radius + 1.5,
         )
       ) {
         continue;
@@ -1024,6 +1102,16 @@ export class LayoutEngine {
     for (let i = 0; i < this.rampWindows.length; i++) {
       const rw = this.rampWindows[i]!;
       if (s >= rw.startS && s <= rw.endS) return true;
+    }
+    return false;
+  }
+
+  private isInsideSlalomClearance(wx: number, wz: number, extraRadius: number): boolean {
+    for (let i = 0; i < this.slalomClearanceCount; i++) {
+      const dx = wx - this.slalomClearX[i]!;
+      const dz = wz - this.slalomClearZ[i]!;
+      const r = this.slalomClearR[i]! + extraRadius;
+      if (dx * dx + dz * dz <= r * r) return true;
     }
     return false;
   }

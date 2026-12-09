@@ -1,75 +1,177 @@
 import { getAllSkiers } from '../content/characters';
-import { getPresentDef, resolvePresentTier } from '../content/presents';
-import type { PresentTier } from '../content/types';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import type { TiltControlStatus } from '../core/input';
-import { clamp } from '../core/math';
+import { clamp, damp } from '../core/math';
 import type { SimEventMap } from '../sim/contracts';
 import {
+  computeDaylightElapsedRatio,
   computeRatio01,
+  createSunsetBarVisualState,
+  evaluateSunsetBarVisualState,
+  evaluateSunsetColorPalette,
   formatControlsHint,
-  formatDeliveryRibbon,
+  formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
-  formatMultiplier,
-  formatPickupBurstChip,
   formatScore,
   formatSkierCardInfo,
-  formatStageDisplay,
-  formatStumbleChip,
-  formatSunsetClock,
   formatTiltStatusText,
-  formatTimeBonusTag,
   formatTrianglesCount,
   getClockUrgency,
+  getSunsetHeatTier,
   type ClockUrgency,
+  type SunsetBarVisualState,
+  type SunsetHeatTier,
 } from './hudFormatting';
 import { HUD_STYLES } from './styles';
-import type { GameUICallbacks, GameUIUpdateData, OverlayMode } from './types';
+import type {
+  GameUICallbacks,
+  GameUIUpdateData,
+  OverlayMode,
+  ProjectedScreenPoint,
+  WorldToScreenProjector,
+} from './types';
 
 const LAZY_HINT_DELAY_SEC = 8.0;
-const POINTS_FADE_DELAY_SEC = 2.4;
-const PICKUP_CHIP_DURATION_SEC = 1.45;
-const STAGE_ANNOUNCE_DURATION_SEC = 2.3;
-const CLOCK_BONUS_DURATION_SEC = 1.65;
+const DELIVERY_POPUP_POOL_SIZE = 4;
 
-const GIFT_ICON_SVG =
-  '<svg class="sg-bag-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-  '<rect x="3" y="9" width="18" height="12" rx="2.5" fill="#d9483b" stroke="#1c312b" stroke-width="1.8"/>' +
-  '<rect x="2" y="5.5" width="20" height="4.2" rx="1.6" fill="#f2a922" stroke="#1c312b" stroke-width="1.8"/>' +
-  '<rect x="10.4" y="5.5" width="3.2" height="15.5" fill="#fffaf0"/>' +
+const CORNER_VINE_LEFT_SVG =
+  '<svg viewBox="0 0 24 44" aria-hidden="true">' +
+  '<path d="M18 6C12 6 8 9 5 15C10 13.5 14.5 11 18 6Z" fill="#4A7560" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M9 12C6 8.5 5 5 5 3.5C8 5 10.5 8 9 12Z" fill="#5D8C73" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<circle cx="4.5" cy="14" r="2" fill="#BF4637" stroke="#543620" stroke-width="1"/>' +
+  '<path d="M18 38C12 38 8 35 5 29C10 30.5 14.5 33 18 38Z" fill="#4A7560" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M9 32C6 35.5 5 39 5 40.5C8 39 10.5 36 9 32Z" fill="#5D8C73" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<circle cx="4.5" cy="30" r="2" fill="#BF4637" stroke="#543620" stroke-width="1"/>' +
   '</svg>';
 
-const STAR_ICON_SVG =
-  '<svg viewBox="0 0 16 16" aria-hidden="true">' +
-  '<path fill="currentColor" d="M8 1.2L9.9 5.3L14.4 5.9L11.1 9L11.9 13.5L8 11.3L4.1 13.5L4.9 9L1.6 5.9L6.1 5.3Z"/>' +
+const CORNER_VINE_RIGHT_SVG =
+  '<svg viewBox="0 0 24 44" aria-hidden="true">' +
+  '<path d="M6 6C12 6 16 9 19 15C14 13.5 9.5 11 6 6Z" fill="#4A7560" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M15 12C18 8.5 19 5 19 3.5C16 5 13.5 8 15 12Z" fill="#5D8C73" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<circle cx="19.5" cy="14" r="2" fill="#BF4637" stroke="#543620" stroke-width="1"/>' +
+  '<path d="M6 38C12 38 16 35 19 29C14 30.5 9.5 33 6 38Z" fill="#4A7560" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M15 32C18 35.5 19 39 19 40.5C16 39 13.5 36 15 32Z" fill="#5D8C73" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<circle cx="19.5" cy="30" r="2" fill="#BF4637" stroke="#543620" stroke-width="1"/>' +
   '</svg>';
 
-const SUNSET_DIAL_ICON_SVG =
-  '<svg viewBox="0 0 28 20" aria-hidden="true">' +
-  '<circle class="sg-clock-sun-disc" cx="14" cy="7.5" r="5" fill="#f2a922" stroke="#1c312b" stroke-width="1.6"/>' +
-  '<path d="M1 16L8.5 8.5L13.8 14L19 7.8L27 16Z" fill="#2d7a53" stroke="#1c312b" stroke-width="1.6" stroke-linejoin="round"/>' +
-  '<line x1="1" y1="16" x2="27" y2="16" stroke="#1c312b" stroke-width="1.8" stroke-linecap="round"/>' +
+const GIFT_PILL_ICON_SVG =
+  '<svg viewBox="0 0 26 26" aria-hidden="true">' +
+  '<rect x="3.5" y="9.5" width="19" height="13" rx="2.5" fill="#C94534" stroke="#543620" stroke-width="1.8"/>' +
+  '<rect x="2.2" y="6" width="21.6" height="4.4" rx="1.6" fill="#D95744" stroke="#543620" stroke-width="1.8"/>' +
+  '<rect x="11.2" y="6" width="3.6" height="16.5" fill="#F2AD26" stroke="#543620" stroke-width="1.2"/>' +
+  '<path d="M13 6C10 2.5 6 3.5 7.5 6.2M13 6C16 2.5 20 3.5 18.5 6.2" fill="none" stroke="#F2AD26" stroke-width="2.2" stroke-linecap="round"/>' +
+  '</svg>';
+
+const BAR_DIVIDER_SVG =
+  '<svg viewBox="0 0 14 34" aria-hidden="true">' +
+  '<circle cx="7" cy="4.5" r="1.4" fill="#9E734B"/>' +
+  '<path d="M7 9.5L9.2 12L7 14.5L4.8 12Z" fill="#4A7560" stroke="#543620" stroke-width="0.9"/>' +
+  '<path d="M7 15.5L9.8 18.5L7 21.5L4.2 18.5Z" fill="#D99B38" stroke="#543620" stroke-width="1"/>' +
+  '<path d="M7 22.5L9.2 25L7 27.5L4.8 25Z" fill="#4A7560" stroke="#543620" stroke-width="0.9"/>' +
+  '<circle cx="7" cy="30.5" r="1.4" fill="#9E734B"/>' +
+  '</svg>';
+
+const SUNSET_MORNING_ART_SVG =
+  '<svg viewBox="0 0 90 26" aria-hidden="true">' +
+  '<circle cx="21" cy="11.5" r="8.5" fill="#FFF7D0" opacity="0.28"/>' +
+  '<circle cx="21" cy="11.5" r="5.2" fill="#FFF4C6"/>' +
+  '<path d="M8 22.5H33C32.4 20.4 30.2 19.6 28.4 20.1C27.2 17.5 23.6 16.8 21.2 18.2C19.2 16.4 15.2 17.1 14 19.6C11.8 19.2 9.2 20.4 8 22.5Z" fill="#EFF7FD" opacity="0.9"/>' +
+  '<path d="M48 19.5H75C74.2 17.4 72 16.6 70 17.1C68.6 14.8 65 14.2 62.6 15.5C60.6 13.9 56.6 14.3 55 16.6C52.6 16.1 49.4 17.3 48 19.5Z" fill="#DAEAF9" opacity="0.84"/>' +
+  '</svg>';
+
+const SUNSET_RIDGE_ART_SVG =
+  '<svg viewBox="0 0 132 26" aria-hidden="true">' +
+  '<g fill="#F8FBFF">' +
+  '<circle cx="9" cy="6.5" r="0.75" opacity="0.82"/><circle cx="13" cy="9.2" r="0.55" opacity="0.7"/>' +
+  '<circle cx="29" cy="6" r="0.7" opacity="0.8"/><circle cx="42" cy="19.5" r="0.65" opacity="0.75"/>' +
+  '<circle cx="52" cy="8.5" r="0.7" opacity="0.8"/><circle cx="78" cy="6.2" r="0.75" opacity="0.85"/>' +
+  '<circle cx="88" cy="8" r="0.6" opacity="0.75"/><circle cx="97" cy="5" r="0.8" opacity="0.85"/>' +
+  '<circle cx="113" cy="5.5" r="0.65" opacity="0.8"/><circle cx="127" cy="6.5" r="0.7" opacity="0.8"/>' +
+  '<path d="M18 14.5L18.8 16.4L20.7 17.2L18.8 18L18 19.9L17.2 18L15.3 17.2L17.2 16.4Z" opacity="0.92"/>' +
+  '<path d="M120 7.2L120.7 8.9L122.4 9.6L120.7 10.3L120 12L119.3 10.3L117.6 9.6L119.3 8.9Z" opacity="0.95"/>' +
+  '</g>' +
+  '<path d="M69 6.4A6.2 6.2 0 1 0 71.9 17.3A5.8 5.8 0 0 1 69 6.4Z" fill="#F9ECAC"/>' +
+  '<path d="M74 26L92 12.5L97.5 16.5L108 6.5L122 17.5L132 11.5V26Z" fill="#46558B" stroke="#182046" stroke-width="1.05" stroke-linejoin="round"/>' +
+  '<path d="M92 12.5L96.2 15.6L93.8 14.9L92.2 16.3L90.4 14.8L88.3 15.4Z" fill="#F1F5FF"/>' +
+  '<path d="M108 6.5L114.6 11.7L111.5 10.9L109.2 12.9L106.8 10.6L103.2 11.5Z" fill="#F1F5FF"/>' +
+  '<path d="M76 26L91 15.5L105 22L121 13.5L132 19.5V26Z" fill="#5E70A6" stroke="#182046" stroke-width="1.05" stroke-linejoin="round"/>' +
+  '</svg>';
+
+const SUN_RAY_TICKS_SVG =
+  '<svg viewBox="0 0 52 52" aria-hidden="true">' +
+  '<g stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+  '<line x1="26" y1="2" x2="26" y2="6.5"/>' +
+  '<line x1="26" y1="45.5" x2="26" y2="50"/>' +
+  '<line x1="2" y1="26" x2="6.5" y2="26"/>' +
+  '<line x1="45.5" y1="26" x2="50" y2="26"/>' +
+  '<line x1="9" y1="9" x2="12.4" y2="12.4"/>' +
+  '<line x1="39.6" y1="39.6" x2="43" y2="43"/>' +
+  '<line x1="43" y1="9" x2="39.6" y2="12.4"/>' +
+  '<line x1="12.4" y1="39.6" x2="9" y2="43"/>' +
+  '</g>' +
+  '</svg>';
+
+const SUN_EMBLEM_SVG =
+  '<svg viewBox="0 0 40 40" aria-hidden="true">' +
+  '<path class="sg-sun-rays-outer" stroke-width="1.1" stroke-linejoin="round" d="M20 2L22.6 8.3L29.1 4.5L27.9 11.2L35.5 11L30.9 16.2L37.8 20L30.9 23.8L35.5 29L27.9 28.8L29.1 35.5L22.6 31.7L20 38L17.4 31.7L10.9 35.5L12.1 28.8L4.5 29L9.1 23.8L2.2 20L9.1 16.2L4.5 11L12.1 11.2L10.9 4.5L17.4 8.3Z"/>' +
+  '<path class="sg-sun-rays-inner" stroke-width="0.95" stroke-linejoin="round" d="M20 5.5L22.2 10L26.8 7.8L26.2 12.6L31.4 13.3L28.8 17.5L33.5 20L28.8 22.5L31.4 26.7L26.2 27.4L26.8 32.2L22.2 30L20 34.5L17.8 30L13.2 32.2L13.8 27.4L8.6 26.7L11.2 22.5L6.5 20L11.2 17.5L8.6 13.3L13.8 12.6L13.2 7.8L17.8 10Z"/>' +
+  '<circle class="sg-sun-face" cx="20" cy="20" r="9.4" stroke-width="1.35"/>' +
+  '<circle class="sg-sun-cheek" cx="15" cy="21.5" r="1.45" opacity="0.65"/>' +
+  '<circle class="sg-sun-cheek" cx="25" cy="21.5" r="1.45" opacity="0.65"/>' +
+  '<path class="sg-sun-detail" d="M15.4 18.8C16.2 17.6 17.5 17.6 18.2 18.8" fill="none" stroke-width="1.3" stroke-linecap="round"/>' +
+  '<path class="sg-sun-detail" d="M21.8 18.8C22.5 17.6 23.8 17.6 24.6 18.8" fill="none" stroke-width="1.3" stroke-linecap="round"/>' +
+  '<path class="sg-sun-detail" d="M17.2 22.8C18.5 24.2 21.5 24.2 22.8 22.8" fill="none" stroke-width="1.3" stroke-linecap="round"/>' +
+  '</svg>';
+
+const DELIVERY_RIBBON_BG_SVG =
+  '<svg viewBox="0 0 224 76" aria-hidden="true">' +
+  '<path d="M20 26C10 26 5 30 3 34L12 39L4 46C8 48 16 49 26 47Z" fill="#E3D0A8" stroke="#7D5436" stroke-width="2" stroke-linejoin="round"/>' +
+  '<path d="M204 26C214 26 219 30 221 34L212 39L220 46C216 48 208 49 198 47Z" fill="#E3D0A8" stroke="#7D5436" stroke-width="2" stroke-linejoin="round"/>' +
+  '<path d="M22 22C68 13 156 13 202 22C206 23 207 48 202 51C156 42 68 42 22 51C17 48 18 23 22 22Z" fill="#F7EEDB" stroke="#7D5436" stroke-width="2.5" stroke-linejoin="round"/>' +
+  '<path d="M28 26C72 18 152 18 196 26" fill="none" stroke="#C49A63" stroke-width="1.3" stroke-linecap="round"/>' +
+  '<path d="M40 9L41.8 13.2L46 15L41.8 16.8L40 21L38.2 16.8L34 15L38.2 13.2Z" fill="#FFE066" stroke="#7D5436" stroke-width="1"/>' +
+  '<path d="M186 7L187.5 10.6L191 12L187.5 13.4L186 17L184.5 13.4L181 12L184.5 10.6Z" fill="#FFE066" stroke="#7D5436" stroke-width="1"/>' +
+  '<circle cx="164" cy="59" r="2.2" fill="#FFE066" stroke="#7D5436" stroke-width="1"/>' +
   '</svg>';
 
 const STORYBOOK_CREST_SVG =
   '<svg viewBox="0 0 68 48" aria-hidden="true">' +
-  '<rect x="2" y="2" width="64" height="44" rx="10" fill="#ffe7b3" stroke="#1c312b" stroke-width="2.4"/>' +
-  '<circle cx="46" cy="17" r="8" fill="#d9483b" stroke="#1c312b" stroke-width="2"/>' +
-  '<path d="M6 42L22 17L34 33L44 21L62 42Z" fill="#2d7a53" stroke="#1c312b" stroke-width="2.2" stroke-linejoin="round"/>' +
-  '<path d="M18 23.2L22 17L26 22.4L23.5 23.8L22 22.1L20 24.1Z" fill="#fffaf0"/>' +
-  '<path d="M40.5 25L44 21L47.5 25.2L45.3 26.2L44 25.1L42.2 26.2Z" fill="#fffaf0"/>' +
+  '<rect x="2" y="2" width="64" height="44" rx="10" fill="#FDE8BE" stroke="#543620" stroke-width="2.4"/>' +
+  '<circle cx="46" cy="17" r="8" fill="#C94534" stroke="#543620" stroke-width="2"/>' +
+  '<path d="M6 42L22 17L34 33L44 21L62 42Z" fill="#3F735B" stroke="#543620" stroke-width="2.2" stroke-linejoin="round"/>' +
+  '<path d="M18 23.2L22 17L26 22.4L23.5 23.8L22 22.1L20 24.1Z" fill="#FDF8EC"/>' +
+  '<path d="M40.5 25L44 21L47.5 25.2L45.3 26.2L44 25.1L42.2 26.2Z" fill="#FDF8EC"/>' +
   '</svg>';
 
 const PAUSE_PLAY_ICON_SVG =
   '<span class="sg-icon-pause"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/></svg></span>' +
   '<span class="sg-icon-play"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.2 2.6L13 8L4.2 13.4Z"/></svg></span>';
 
+interface PooledDeliverySlot {
+  readonly el: HTMLDivElement;
+  readonly textEl: HTMLSpanElement;
+  active: boolean;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  elapsedSec: number;
+  durationSec: number;
+  lastScreenX: number;
+  lastScreenY: number;
+  lastU: number;
+  hasProjected: boolean;
+}
+
+type SvgAttrEl = { setAttribute?: (name: string, val: string) => void };
+
 /**
- * Minimal Vibrant Storybook Flat Folk-Tale HTML/CSS overlay HUD.
- * - Keeps active play screen serene: Sunset Clock Dial + quiet corner pause button.
- * - Fades points HUD in only when points change, then fades smoothly back out.
- * - Zero bear peripheral alerts, zero frosted-glass blur, zero per-frame DOM allocations.
+ * Warm Parchment & Carved-Wood Storybook Folk-Tale HTML/CSS HUD.
+ * - Top Bar: Unified parchment/wood plaque with fixed-width score slot, stylized
+ *   morning-to-mountain-ridge sunset progress bar with smooth continuous sun glide/halo/color/pulse,
+ *   and integrated pause control.
+ * - World-Space Pop-ups: Fixed pooled floating delivery scroll ribbons above children.
+ * - Zero per-frame DOM node creation and zero imports from Three.js or renderer modules.
  */
 export class GameUI {
   private readonly mountEl: HTMLElement;
@@ -81,68 +183,50 @@ export class GameUI {
   // Sunset Edge Reminder Vignette
   private readonly sunsetVignetteEl: HTMLDivElement;
 
-  // Auto-Fading Score, Combo & Gift Pack (Top-Left, hidden by default)
-  private readonly pointsHudEl: HTMLDivElement;
+  // Single Unified Top Carved-Wood Parchment HUD Bar (Score | Sunset Progress Bar | Pause)
+  private readonly hudBarEl: HTMLDivElement;
   private readonly scoreValueEl: HTMLSpanElement;
-  private readonly comboBadgeEl: HTMLSpanElement;
-  private readonly comboFillEl: HTMLDivElement;
-  private readonly bagCardEl: HTMLDivElement;
-  private readonly bagCountEl: HTMLSpanElement;
-  private readonly bagFullTagEl: HTMLSpanElement;
-  private readonly deliveredSubEl: HTMLSpanElement;
-  private pointsVisibleTimerSec = 0;
-  private lastTrackedScore = 0;
-  private lastPointsVisible = false;
-
-  // Coalesced Pickup / Stumble Micro-Chip
-  private readonly pickupChipEl: HTMLDivElement;
-  private readonly pickupPointsEl: HTMLSpanElement;
-  private readonly pickupStarEl: HTMLSpanElement;
-  private readonly pickupCountEl: HTMLSpanElement;
-  private pickupAccumPoints = 0;
-  private pickupAccumCount = 0;
-  private pickupHighestTier: PresentTier = 'common';
-  private pickupHighestTierRank = 0;
-  private pickupTimerSec = 0;
-  private pickupTone: '' | 'gift' | 'rare' | 'gold' | 'stumble' = '';
-  private pickupBumpToggle = false;
-
-  // Sunset Delivery Clock Dial (Top-Center)
-  private readonly clockWrapEl: HTMLDivElement;
-  private readonly clockPillEl: HTMLDivElement;
-  private readonly clockIconWrapEl: HTMLSpanElement;
-  private readonly clockTimeEl: HTMLSpanElement;
-  private readonly clockBonusEl: HTMLSpanElement;
-  private readonly clockFillEl: HTMLDivElement;
-  private readonly clockCountdownEl: HTMLDivElement;
-  private clockBonusTimerSec = 0;
-  private clockBonusBumpToggle = false;
-  private countdownBumpToggle = false;
-
-  // Top-Right Subtle Pause & Transient Fork Toast
-  private readonly stagePillEl: HTMLDivElement;
-  private readonly stageBadgeEl: HTMLSpanElement;
-  private readonly stageGlyphEl: HTMLSpanElement;
-  private readonly stageNameEl: HTMLSpanElement;
-  private readonly stageMultEl: HTMLSpanElement;
+  private readonly barDividerEl: HTMLSpanElement;
+  private readonly sunsetTrackWrapEl: HTMLDivElement;
+  private readonly sunsetTrackEl: HTMLDivElement;
+  private readonly sunsetWarmthEl: HTMLDivElement;
+  private readonly sunMarkerEl: HTMLDivElement;
+  private readonly sunHaloEl: HTMLSpanElement;
+  private readonly sunRaysEl: HTMLSpanElement;
+  private readonly sunEmblemEl: HTMLSpanElement;
+  private readonly sunOuterRaysEl: SvgAttrEl | null;
+  private readonly sunInnerRaysEl: SvgAttrEl | null;
+  private readonly sunFaceEl: SvgAttrEl | null;
+  private readonly sunCheekEls: SvgAttrEl[] = [];
+  private readonly sunDetailEls: SvgAttrEl[] = [];
   private readonly pauseBtn: HTMLButtonElement;
-  private stageAnnounceTimerSec = 0;
+  private readonly prefersReducedMotion: boolean;
+  private scoreBumpToggle = false;
+  private lastTrackedScore = 0;
+
+  // Smooth continuous Sunset Progress Bar state
+  private displayedSunProgress = -1;
+  private displayedActiveBlend = 0;
+  private sunPulsePhaseRad = 0;
+  private readonly sunsetVisualScratch: SunsetBarVisualState = createSunsetBarVisualState();
+
+  // Pooled World-Space Pop-ups (delivery scroll ribbons)
+  private readonly worldPopupsEl: HTMLDivElement;
+  private readonly deliverySlots: PooledDeliverySlot[] = [];
+  private readonly projScratch: ProjectedScreenPoint = { x: 0, y: 0, visible: false };
+  private viewportW = 1280;
+  private viewportH = 720;
+  private deliveryCursor = 0;
+
+  // Rare Warning Toast Pill (e.g., Tilt unavailable; stays hidden during normal play)
+  private readonly toastEl: HTMLDivElement;
+  private toastTimerSec = 0;
 
   // Modal Utility Toggle Buttons
   private readonly tiltBtn: HTMLButtonElement;
   private readonly snowBtn: HTMLButtonElement;
   private readonly debugBtn: HTMLButtonElement;
   private readonly statsBtn: HTMLButtonElement;
-
-  // Top Broadcast Rail (Single-Slot Ribbon)
-  private readonly ribbonEl: HTMLDivElement;
-  private readonly ribbonPrimaryEl: HTMLSpanElement;
-  private readonly ribbonSepEl: HTMLSpanElement;
-  private readonly ribbonDetailEl: HTMLSpanElement;
-  private readonly ribbonTimeEl: HTMLSpanElement;
-  private readonly ribbonComboEl: HTMLSpanElement;
-  private ribbonTimerSec = 0;
-  private ribbonBumpToggle = false;
 
   // Wipeout / Airlift Banner
   private readonly wipeoutBannerEl: HTMLDivElement;
@@ -176,7 +260,7 @@ export class GameUI {
   private readonly summaryScoreEl: HTMLDivElement;
   private readonly summaryDistEl: HTMLDivElement;
   private readonly summaryDeliveredEl: HTMLDivElement;
-  private readonly summaryComboEl: HTMLDivElement;
+  private readonly summaryGoldenEl: HTMLDivElement;
   private readonly skierButtons = new Map<string, HTMLButtonElement>();
   private readonly dragModeBtn: HTMLButtonElement;
   private readonly tiltModeBtn: HTMLButtonElement;
@@ -185,21 +269,29 @@ export class GameUI {
   private readonly primaryActionBtn: HTMLButtonElement;
   private readonly restartActionBtn: HTMLButtonElement;
 
-  // Dirty-checking cache
+  // Dirty-checking cache & rebase tracking
   private lastScoreText = '';
-  private lastComboText = '';
-  private lastComboIdle = true;
-  private lastComboWidth = '';
-  private lastBagText = '';
-  private lastBagFull = false;
-  private lastDeliveredText = '';
+  private lastGoldenActive = false;
   private lastClockEnabled: boolean | null = null;
-  private lastClockText = '';
   private lastClockUrgency: ClockUrgency = 'normal';
-  private lastClockWidth = '';
-  private lastCountdownSec = 0;
-  private lastSunCy = '';
-  private lastStageId = '';
+  private lastHeatTier: SunsetHeatTier = 'cool';
+  private lastColorKey = '';
+  private lastRimRgb = '245, 166, 62';
+  private lastSunLeftPct = '';
+  private lastWarmthOpacity = '';
+  private lastHaloOpacity = '';
+  private lastRaysOpacity = '';
+  private lastSunTransform = '';
+  private lastHaloTransform = '';
+  private lastRaysTransform = '';
+  private lastTrackBoxShadow = '';
+  private lastVignetteOpacity = '';
+  private lastProgressAria = '';
+  private lastWorldPopupsVisible = false;
+  private lastRebaseCount = 0;
+  private lastOriginOffsetX = 0;
+  private lastOriginOffsetY = 0;
+  private lastOriginOffsetZ = 0;
   private lastSnowActive = false;
   private lastDebugActive = false;
   private lastStatsActive = false;
@@ -289,136 +381,113 @@ export class GameUI {
     this.sunsetVignetteEl.className = 'sg-sunset-vignette';
     this.sunsetVignetteEl.dataset.urgency = 'normal';
 
-    // 1. Minimal Top Bar
+    // 1. Single Unified Carved-Wood Parchment Top HUD Bar
     const topBar = doc.createElement('div');
     topBar.className = 'sg-topbar';
 
-    // 1A. Top-Left Auto-Fading Points & Gift Pack Cluster (starts faded out)
-    this.pointsHudEl = doc.createElement('div');
-    this.pointsHudEl.className = 'sg-points-hud sg-points-faded';
+    this.hudBarEl = doc.createElement('div');
+    this.hudBarEl.className = 'sg-hud-bar';
 
-    const scorePackCard = doc.createElement('div');
-    scorePackCard.className = 'sg-hud-card sg-score-pack-card';
+    const flourishLeft = doc.createElement('span');
+    flourishLeft.className = 'sg-bar-flourish sg-bar-flourish-left';
+    flourishLeft.innerHTML = CORNER_VINE_LEFT_SVG;
 
-    const scoreBlock = doc.createElement('div');
-    scoreBlock.className = 'sg-score-block';
-    const scoreMain = doc.createElement('div');
-    scoreMain.className = 'sg-score-main';
+    const flourishRight = doc.createElement('span');
+    flourishRight.className = 'sg-bar-flourish sg-bar-flourish-right';
+    flourishRight.innerHTML = CORNER_VINE_RIGHT_SVG;
+
+    const scoreSeg = doc.createElement('div');
+    scoreSeg.className = 'sg-score-seg';
+    const giftIcon = doc.createElement('span');
+    giftIcon.className = 'sg-gift-icon';
+    giftIcon.innerHTML = GIFT_PILL_ICON_SVG;
     this.scoreValueEl = doc.createElement('span');
     this.scoreValueEl.className = 'sg-score-value';
     this.scoreValueEl.textContent = '0';
-    this.comboBadgeEl = doc.createElement('span');
-    this.comboBadgeEl.className = 'sg-combo-badge sg-combo-idle';
-    this.comboBadgeEl.textContent = '×1';
-    scoreMain.append(this.scoreValueEl, this.comboBadgeEl);
+    scoreSeg.append(giftIcon, this.scoreValueEl);
 
-    const comboTrack = doc.createElement('div');
-    comboTrack.className = 'sg-bar-track';
-    this.comboFillEl = doc.createElement('div');
-    this.comboFillEl.className = 'sg-bar-fill';
-    comboTrack.appendChild(this.comboFillEl);
-    scoreBlock.append(scoreMain, comboTrack);
+    this.barDividerEl = doc.createElement('span');
+    this.barDividerEl.className = 'sg-bar-divider';
+    this.barDividerEl.innerHTML = BAR_DIVIDER_SVG;
 
-    const leftDivider = doc.createElement('div');
-    leftDivider.className = 'sg-capsule-divider';
+    // Stylized Sunset Progress Bar (Morning Sky -> Fiery Mountain Ridge)
+    this.sunsetTrackWrapEl = doc.createElement('div');
+    this.sunsetTrackWrapEl.className = 'sg-sunset-track-wrap';
+    this.sunsetTrackWrapEl.dataset.urgency = 'normal';
+    this.sunsetTrackWrapEl.dataset.heat = 'cool';
+    this.setAttr(this.sunsetTrackWrapEl, 'role', 'progressbar');
+    this.setAttr(this.sunsetTrackWrapEl, 'aria-label', 'Daylight remaining until sunset');
+    this.setAttr(this.sunsetTrackWrapEl, 'aria-valuemin', '0');
+    this.setAttr(this.sunsetTrackWrapEl, 'aria-valuemax', '100');
+    this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
-    this.bagCardEl = doc.createElement('div');
-    this.bagCardEl.className = 'sg-bag-card';
-    const bagIconWrap = doc.createElement('span');
-    bagIconWrap.className = 'sg-bag-icon-wrap';
-    bagIconWrap.innerHTML = GIFT_ICON_SVG;
+    this.sunsetTrackEl = doc.createElement('div');
+    this.sunsetTrackEl.className = 'sg-sunset-track';
 
-    const bagNumbers = doc.createElement('div');
-    bagNumbers.className = 'sg-bag-numbers';
-    const bagCountRow = doc.createElement('div');
-    bagCountRow.className = 'sg-bag-count-row';
-    this.bagCountEl = doc.createElement('span');
-    this.bagCountEl.className = 'sg-bag-count';
-    this.bagCountEl.textContent = '0/12';
-    this.bagFullTagEl = doc.createElement('span');
-    this.bagFullTagEl.className = 'sg-bag-full-tag sg-hidden';
-    this.bagFullTagEl.textContent = 'FULL';
-    bagCountRow.append(this.bagCountEl, this.bagFullTagEl);
+    this.sunsetWarmthEl = doc.createElement('div');
+    this.sunsetWarmthEl.className = 'sg-sunset-sky-warmth';
 
-    this.deliveredSubEl = doc.createElement('span');
-    this.deliveredSubEl.className = 'sg-delivered-sub';
-    this.deliveredSubEl.textContent = '0 Delivered';
-    bagNumbers.append(bagCountRow, this.deliveredSubEl);
-    this.bagCardEl.append(bagIconWrap, bagNumbers);
+    const morningArt = doc.createElement('div');
+    morningArt.className = 'sg-sunset-morning-art';
+    morningArt.innerHTML = SUNSET_MORNING_ART_SVG;
 
-    scorePackCard.append(scoreBlock, leftDivider, this.bagCardEl);
+    const ridgeArt = doc.createElement('div');
+    ridgeArt.className = 'sg-sunset-ridge-art';
+    ridgeArt.innerHTML = SUNSET_RIDGE_ART_SVG;
 
-    this.pickupChipEl = doc.createElement('div');
-    this.pickupChipEl.className = 'sg-pickup-chip sg-hidden';
-    this.pickupChipEl.dataset.tone = 'gift';
-    this.pickupPointsEl = doc.createElement('span');
-    this.pickupPointsEl.className = 'sg-pickup-points';
-    this.pickupStarEl = doc.createElement('span');
-    this.pickupStarEl.className = 'sg-pickup-star sg-hidden';
-    this.pickupStarEl.innerHTML = STAR_ICON_SVG;
-    this.pickupCountEl = doc.createElement('span');
-    this.pickupCountEl.className = 'sg-pickup-count sg-hidden';
-    this.pickupChipEl.append(this.pickupPointsEl, this.pickupStarEl, this.pickupCountEl);
+    this.sunsetTrackEl.append(this.sunsetWarmthEl, morningArt, ridgeArt);
 
-    this.pointsHudEl.append(scorePackCard, this.pickupChipEl);
+    const sunLane = doc.createElement('div');
+    sunLane.className = 'sg-sunset-sun-lane';
 
-    // 1B. Top-Center Sunset Delivery Clock Dial
-    this.clockWrapEl = doc.createElement('div');
-    this.clockWrapEl.className = 'sg-clock-wrap';
+    this.sunMarkerEl = doc.createElement('div');
+    this.sunMarkerEl.className = 'sg-sunset-sun-marker';
 
-    this.clockPillEl = doc.createElement('div');
-    this.clockPillEl.className = 'sg-clock-pill';
-    this.clockPillEl.dataset.urgency = 'normal';
+    this.sunHaloEl = doc.createElement('span');
+    this.sunHaloEl.className = 'sg-sunset-sun-halo';
 
-    const clockRow = doc.createElement('div');
-    clockRow.className = 'sg-clock-row';
-    this.clockIconWrapEl = doc.createElement('span');
-    this.clockIconWrapEl.className = 'sg-clock-icon';
-    this.clockIconWrapEl.innerHTML = SUNSET_DIAL_ICON_SVG;
+    this.sunRaysEl = doc.createElement('span');
+    this.sunRaysEl.className = 'sg-sunset-sun-rays';
+    this.sunRaysEl.innerHTML = SUN_RAY_TICKS_SVG;
 
-    this.clockTimeEl = doc.createElement('span');
-    this.clockTimeEl.className = 'sg-clock-time';
-    this.clockTimeEl.textContent = '1:15';
+    this.sunEmblemEl = doc.createElement('span');
+    this.sunEmblemEl.className = 'sg-sunset-sun-emblem';
+    this.sunEmblemEl.innerHTML = SUN_EMBLEM_SVG;
 
-    this.clockBonusEl = doc.createElement('span');
-    this.clockBonusEl.className = 'sg-clock-bonus sg-hidden';
-    this.clockBonusEl.textContent = '+3s';
-    clockRow.append(this.clockIconWrapEl, this.clockTimeEl, this.clockBonusEl);
+    const sunQuery = (this.sunEmblemEl as unknown as { querySelector?: (sel: string) => unknown })
+      .querySelector;
+    const sunQueryAll = (
+      this.sunEmblemEl as unknown as { querySelectorAll?: (sel: string) => Iterable<unknown> }
+    ).querySelectorAll;
+    this.sunOuterRaysEl =
+      typeof sunQuery === 'function'
+        ? ((sunQuery.call(this.sunEmblemEl, '.sg-sun-rays-outer') as SvgAttrEl | null) ?? null)
+        : null;
+    this.sunInnerRaysEl =
+      typeof sunQuery === 'function'
+        ? ((sunQuery.call(this.sunEmblemEl, '.sg-sun-rays-inner') as SvgAttrEl | null) ?? null)
+        : null;
+    this.sunFaceEl =
+      typeof sunQuery === 'function'
+        ? ((sunQuery.call(this.sunEmblemEl, '.sg-sun-face') as SvgAttrEl | null) ?? null)
+        : null;
+    if (typeof sunQueryAll === 'function') {
+      for (const el of sunQueryAll.call(this.sunEmblemEl, '.sg-sun-cheek')) {
+        this.sunCheekEls.push(el as SvgAttrEl);
+      }
+      for (const el of sunQueryAll.call(this.sunEmblemEl, '.sg-sun-detail')) {
+        this.sunDetailEls.push(el as SvgAttrEl);
+      }
+    }
 
-    const clockTrack = doc.createElement('div');
-    clockTrack.className = 'sg-clock-track';
-    this.clockFillEl = doc.createElement('div');
-    this.clockFillEl.className = 'sg-clock-fill';
-    clockTrack.appendChild(this.clockFillEl);
-    this.clockPillEl.append(clockRow, clockTrack);
+    this.prefersReducedMotion =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false;
 
-    this.clockCountdownEl = doc.createElement('div');
-    this.clockCountdownEl.className = 'sg-clock-countdown sg-hidden';
-    this.clockCountdownEl.textContent = '5s!';
-
-    this.clockWrapEl.append(this.clockPillEl, this.clockCountdownEl);
-
-    // 1C. Top-Right Quiet Pause Button + Transient Fork Toast
-    const topRight = doc.createElement('div');
-    topRight.className = 'sg-cluster-right';
-
-    this.stagePillEl = doc.createElement('div');
-    this.stagePillEl.className = 'sg-stage-pill';
-    this.stageBadgeEl = doc.createElement('span');
-    this.stageBadgeEl.className = 'sg-stage-badge';
-    this.stageBadgeEl.dataset.shape = 'circle';
-    this.stageGlyphEl = doc.createElement('span');
-    this.stageGlyphEl.className = 'sg-stage-glyph';
-    this.stageBadgeEl.appendChild(this.stageGlyphEl);
-
-    const stageMeta = doc.createElement('span');
-    stageMeta.className = 'sg-stage-meta';
-    this.stageNameEl = doc.createElement('span');
-    this.stageNameEl.className = 'sg-stage-name';
-    this.stageMultEl = doc.createElement('span');
-    this.stageMultEl.className = 'sg-stage-mult sg-hidden';
-    stageMeta.append(this.stageNameEl, this.stageMultEl);
-    this.stagePillEl.append(this.stageBadgeEl, stageMeta);
+    this.sunMarkerEl.append(this.sunHaloEl, this.sunRaysEl, this.sunEmblemEl);
+    sunLane.appendChild(this.sunMarkerEl);
+    this.sunsetTrackWrapEl.append(this.sunsetTrackEl, sunLane);
 
     this.pauseBtn = doc.createElement('button');
     this.pauseBtn.type = 'button';
@@ -429,38 +498,49 @@ export class GameUI {
     this.pauseBtn.innerHTML = PAUSE_PLAY_ICON_SVG;
     this.pauseBtn.addEventListener('click', this.onPauseClick);
 
-    topRight.append(this.stagePillEl, this.pauseBtn);
-    topBar.append(this.pointsHudEl, this.clockWrapEl, topRight);
-
-    // 2. Single-Slot Top Broadcast Rail
-    const topRail = doc.createElement('div');
-    topRail.className = 'sg-top-rail';
-
-    this.ribbonEl = doc.createElement('div');
-    this.ribbonEl.className = 'sg-broadcast-ribbon sg-hidden';
-    this.ribbonEl.dataset.tone = 'delivery';
-    const ribbonContent = doc.createElement('div');
-    ribbonContent.className = 'sg-ribbon-content';
-    this.ribbonPrimaryEl = doc.createElement('span');
-    this.ribbonPrimaryEl.className = 'sg-ribbon-primary';
-    this.ribbonSepEl = doc.createElement('span');
-    this.ribbonSepEl.className = 'sg-ribbon-sep';
-    this.ribbonSepEl.textContent = '·';
-    this.ribbonDetailEl = doc.createElement('span');
-    this.ribbonDetailEl.className = 'sg-ribbon-detail';
-    this.ribbonTimeEl = doc.createElement('span');
-    this.ribbonTimeEl.className = 'sg-ribbon-time sg-hidden';
-    this.ribbonComboEl = doc.createElement('span');
-    this.ribbonComboEl.className = 'sg-ribbon-combo sg-hidden';
-    ribbonContent.append(
-      this.ribbonPrimaryEl,
-      this.ribbonSepEl,
-      this.ribbonDetailEl,
-      this.ribbonTimeEl,
-      this.ribbonComboEl,
+    this.hudBarEl.append(
+      flourishLeft,
+      scoreSeg,
+      this.barDividerEl,
+      this.sunsetTrackWrapEl,
+      this.pauseBtn,
+      flourishRight,
     );
-    this.ribbonEl.appendChild(ribbonContent);
-    topRail.appendChild(this.ribbonEl);
+    topBar.appendChild(this.hudBarEl);
+
+    // 2. Pooled World-Space Pop-up Layer (delivery scroll ribbons; zero per-frame DOM allocations)
+    this.worldPopupsEl = doc.createElement('div');
+    this.worldPopupsEl.className = 'sg-world-popups sg-hidden';
+
+    for (let i = 0; i < DELIVERY_POPUP_POOL_SIZE; i++) {
+      const el = doc.createElement('div');
+      el.className = 'sg-world-delivery sg-hidden';
+      const bg = doc.createElement('div');
+      bg.className = 'sg-world-delivery-bg';
+      bg.innerHTML = DELIVERY_RIBBON_BG_SVG;
+      const textEl = doc.createElement('span');
+      textEl.className = 'sg-world-delivery-text';
+      el.append(bg, textEl);
+      this.worldPopupsEl.appendChild(el);
+      this.deliverySlots.push({
+        el,
+        textEl,
+        active: false,
+        worldX: 0,
+        worldY: 0,
+        worldZ: 0,
+        elapsedSec: 0,
+        durationSec: 2.1,
+        lastScreenX: 0,
+        lastScreenY: 0,
+        lastU: 0,
+        hasProjected: false,
+      });
+    }
+
+    // Minimal rare toast pill (tilt permission error only)
+    this.toastEl = doc.createElement('div');
+    this.toastEl.className = 'sg-toast-pill sg-hidden';
 
     // 3. Wipeout / Helicopter Airlift Banner
     this.wipeoutBannerEl = doc.createElement('div');
@@ -504,7 +584,7 @@ export class GameUI {
     this.teleGeoTexEl = this.addTelemetryRow(doc, this.telemetryEl, 'Geos / Textures');
     this.teleLeakEl = this.addTelemetryRow(doc, this.telemetryEl, 'Leak Check');
 
-    // 6. Vibrant Storybook Flat Folk-Tale Start / Pause / Sundown Modal
+    // 6. Warm Parchment & Carved-Wood Start / Pause / Sundown Modal
     this.overlayEl = doc.createElement('div');
     this.overlayEl.className = 'sg-overlay';
 
@@ -531,14 +611,14 @@ export class GameUI {
     this.overlaySubEl = doc.createElement('p');
     this.overlaySubEl.className = 'sg-modal-sub';
     this.overlaySubEl.textContent =
-      'Gather parcels down the mountain and toss them to villages before sundown to buy extra daylight!';
+      'Ski through slalom gates for a 6s Golden Glow (2× points!), then deliver parcels before sundown!';
 
     this.summaryStripEl = doc.createElement('div');
     this.summaryStripEl.className = 'sg-summary-strip sg-hidden';
     this.summaryScoreEl = this.addSummaryBox(doc, this.summaryStripEl, 'Score');
     this.summaryDistEl = this.addSummaryBox(doc, this.summaryStripEl, 'Distance');
     this.summaryDeliveredEl = this.addSummaryBox(doc, this.summaryStripEl, 'Delivered');
-    this.summaryComboEl = this.addSummaryBox(doc, this.summaryStripEl, 'Best Combo');
+    this.summaryGoldenEl = this.addSummaryBox(doc, this.summaryStripEl, 'Golden Gifts');
 
     const skierLabel = doc.createElement('div');
     skierLabel.className = 'sg-section-label';
@@ -664,8 +744,9 @@ export class GameUI {
 
     this.rootEl.append(
       this.sunsetVignetteEl,
+      this.worldPopupsEl,
       topBar,
-      topRail,
+      this.toastEl,
       this.wipeoutBannerEl,
       this.hintPillEl,
       this.telemetryEl,
@@ -673,54 +754,79 @@ export class GameUI {
     );
     this.mountEl.appendChild(this.rootEl);
 
-    // Subscribe cleanly (4 EventBus channels; bear peripheral beacon removed)
+    // Subscribe cleanly to delivery callouts & floating-origin rebasing
     this.unsubscribers.push(
-      eventBus.on('PRESENT_PICKED_UP', (ev) => {
-        this.pushPickupBurst(ev);
-      }),
       eventBus.on('PRESENT_DELIVERED', (ev) => {
-        this.showDeliveryRibbon(ev);
+        this.spawnDeliveryCallout(ev);
       }),
-      eventBus.on('FORK_ENTERED', () => {
-        this.stageAnnounceTimerSec = STAGE_ANNOUNCE_DURATION_SEC;
-        this.stagePillEl.classList.add('sg-stage-announce');
-      }),
-      eventBus.on('PLAYER_WIPEOUT', (ev) => {
-        this.showStumbleChip(ev);
+      eventBus.on('WORLD_REBASED', (ev) => {
+        if (ev.rebaseCount > this.lastRebaseCount) {
+          const dx = ev.totalOffsetX - this.lastOriginOffsetX;
+          const dy = ev.totalOffsetY - this.lastOriginOffsetY;
+          const dz = ev.totalOffsetZ - this.lastOriginOffsetZ;
+          this.lastRebaseCount = ev.rebaseCount;
+          this.lastOriginOffsetX = ev.totalOffsetX;
+          this.lastOriginOffsetY = ev.totalOffsetY;
+          this.lastOriginOffsetZ = ev.totalOffsetZ;
+          this.shiftWorldPopupAnchors(dx, dy, dz);
+        }
       }),
     );
   }
 
   resetRunState(): void {
     this.activePlaySec = 0;
-    this.stageAnnounceTimerSec = 0;
-    this.stagePillEl.classList.remove('sg-stage-announce');
-
-    this.pointsVisibleTimerSec = 0;
     this.lastTrackedScore = 0;
-    this.lastPointsVisible = false;
-    this.pointsHudEl.classList.remove('sg-points-visible');
-    this.pointsHudEl.classList.add('sg-points-faded');
+    this.lastGoldenActive = false;
+    this.hudBarEl.classList.remove('sg-golden-active');
+    this.scoreValueEl.classList.remove('sg-bump-a', 'sg-bump-b');
 
-    this.clockBonusTimerSec = 0;
-    this.clockBonusEl.classList.add('sg-hidden');
-    this.clockCountdownEl.classList.add('sg-hidden');
     this.sunsetVignetteEl.dataset.urgency = 'normal';
+    this.sunsetVignetteEl.style.opacity = '0';
+    this.sunsetTrackWrapEl.dataset.urgency = 'normal';
+    this.sunsetTrackWrapEl.dataset.heat = 'cool';
+    this.sunsetWarmthEl.style.opacity = '0';
+    this.sunMarkerEl.style.left = '0%';
+    this.sunHaloEl.style.opacity = '0';
+    this.sunHaloEl.style.transform = 'scale(0.84)';
+    this.sunRaysEl.style.opacity = '0';
+    this.sunRaysEl.style.transform = 'scale(0.92)';
+    this.sunEmblemEl.style.transform = 'scale(1)';
+    this.sunsetTrackEl.style.boxShadow = '';
+    this.displayedSunProgress = -1;
+    this.displayedActiveBlend = 0;
+    this.sunPulsePhaseRad = 0;
     this.lastClockUrgency = 'normal';
-    this.lastCountdownSec = 0;
+    this.lastHeatTier = 'cool';
+    this.lastColorKey = '';
+    this.applySunsetColorPalette(0, 0);
+    this.lastSunLeftPct = '0%';
+    this.lastWarmthOpacity = '0';
+    this.lastHaloOpacity = '0';
+    this.lastRaysOpacity = '0';
+    this.lastSunTransform = 'scale(1)';
+    this.lastHaloTransform = 'scale(0.84)';
+    this.lastRaysTransform = 'scale(0.92)';
+    this.lastTrackBoxShadow = '';
+    this.lastVignetteOpacity = '0';
+    this.lastProgressAria = '100';
+    this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
-    this.pickupAccumPoints = 0;
-    this.pickupAccumCount = 0;
-    this.pickupHighestTier = 'common';
-    this.pickupHighestTierRank = 0;
-    this.pickupTimerSec = 0;
-    this.pickupTone = '';
-    this.pickupChipEl.classList.remove('sg-chip-visible', 'sg-bump-a', 'sg-bump-b');
-    this.pickupChipEl.classList.add('sg-hidden');
+    this.toastTimerSec = 0;
+    this.toastEl.classList.add('sg-hidden');
 
-    this.ribbonTimerSec = 0;
-    this.ribbonEl.classList.remove('sg-ribbon-visible', 'sg-bump-a', 'sg-bump-b');
-    this.ribbonEl.classList.add('sg-hidden');
+    this.lastRebaseCount = 0;
+    this.lastOriginOffsetX = 0;
+    this.lastOriginOffsetY = 0;
+    this.lastOriginOffsetZ = 0;
+    this.deliveryCursor = 0;
+    for (let i = 0; i < this.deliverySlots.length; i++) {
+      const slot = this.deliverySlots[i]!;
+      slot.active = false;
+      slot.hasProjected = false;
+      slot.lastU = 0;
+      slot.el.classList.add('sg-hidden');
+    }
 
     this.tiltFeedbackPending = false;
   }
@@ -736,16 +842,22 @@ export class GameUI {
       telemetryVisible,
       tiltEnabled,
       tiltStatus,
+      projectWorldToScreen,
     } = data;
     const dt = Number.isFinite(frameDtSec) && frameDtSec > 0 ? frameDtSec : 0;
 
-    // 1. Auto-Fading Score & Pack (only visible when points change, fades out otherwise)
-    if (simState.score !== this.lastTrackedScore) {
-      if (simState.score > 0 || this.lastTrackedScore > 0) {
-        this.pointsVisibleTimerSec = POINTS_FADE_DELAY_SEC;
-      }
-      this.lastTrackedScore = simState.score;
+    if (simState.rebase.rebaseCount < this.lastRebaseCount) {
+      this.lastRebaseCount = simState.rebase.rebaseCount;
+      this.lastOriginOffsetX = simState.rebase.offsetX;
+      this.lastOriginOffsetY = simState.rebase.offsetY;
+      this.lastOriginOffsetZ = simState.rebase.offsetZ;
     }
+
+    // 1. Unified Top Bar: Score + Golden Glow highlight + Sunset Progress Bar
+    if (simState.score > this.lastTrackedScore) {
+      this.scoreBumpToggle = this.triggerBump(this.scoreValueEl, this.scoreBumpToggle);
+    }
+    this.lastTrackedScore = simState.score;
 
     const scoreText = formatScore(simState.score);
     if (scoreText !== this.lastScoreText) {
@@ -753,120 +865,165 @@ export class GameUI {
       this.scoreValueEl.textContent = scoreText;
     }
 
-    const comboActive = simState.comboTimerSec > 0 || simState.comboMultiplier > 1;
-    const comboText = formatMultiplier(simState.comboMultiplier).replace(/^x/, '×');
-    if (comboText !== this.lastComboText) {
-      this.lastComboText = comboText;
-      this.comboBadgeEl.textContent = comboText;
-    }
-    if (!comboActive !== this.lastComboIdle) {
-      this.lastComboIdle = !comboActive;
-      this.comboBadgeEl.classList.toggle('sg-combo-idle', this.lastComboIdle);
+    const goldenActive = simState.goldenGlowRemainingSec > 0;
+    if (goldenActive !== this.lastGoldenActive) {
+      this.lastGoldenActive = goldenActive;
+      this.hudBarEl.classList.toggle('sg-golden-active', goldenActive);
     }
 
-    const comboRatio = computeRatio01(simState.comboTimerSec, simState.comboDurationSec);
-    const comboWidth = `${Math.round(comboRatio * 1000) / 10}%`;
-    if (comboWidth !== this.lastComboWidth) {
-      this.lastComboWidth = comboWidth;
-      this.comboFillEl.style.width = comboWidth;
-    }
-
-    const bagText = `${simState.carriedCount}/${simState.maxCarryCapacity}`;
-    if (bagText !== this.lastBagText) {
-      this.lastBagText = bagText;
-      this.bagCountEl.textContent = bagText;
-    }
-    const bagFull = simState.maxCarryCapacity > 0 && simState.carriedCount >= simState.maxCarryCapacity;
-    if (bagFull !== this.lastBagFull) {
-      this.lastBagFull = bagFull;
-      this.bagCardEl.classList.toggle('sg-bag-full', bagFull);
-      this.bagFullTagEl.classList.toggle('sg-hidden', !bagFull);
-    }
-    const deliveredText = `${simState.deliveredTotal} Delivered`;
-    if (deliveredText !== this.lastDeliveredText) {
-      this.lastDeliveredText = deliveredText;
-      this.deliveredSubEl.textContent = deliveredText;
-    }
-
-    // 2. Sunset Delivery Clock Dial & Low-Time Reminders
+    // 2. Stylized Sunset Progress Bar (Morning Left -> Fiery Mountain Ridge Right)
     const clockEnabled = Boolean(simState.clockEnabled);
     if (clockEnabled !== this.lastClockEnabled) {
       this.lastClockEnabled = clockEnabled;
-      this.clockWrapEl.classList.toggle('sg-hidden', !clockEnabled);
+      this.barDividerEl.classList.toggle('sg-hidden', !clockEnabled);
+      this.sunsetTrackWrapEl.classList.toggle('sg-hidden', !clockEnabled);
     }
 
     if (clockEnabled) {
-      const timeSec = simState.timeRemainingSec;
-      const clockText = formatSunsetClock(timeSec);
-      if (clockText !== this.lastClockText) {
-        this.lastClockText = clockText;
-        this.clockTimeEl.textContent = clockText;
+      const targetElapsed = computeDaylightElapsedRatio(simState.timeRemainingSec, simState.maxTimeSec);
+      const isActive = overlayMode === 'playing' && !simState.paused;
+
+      if (this.displayedSunProgress < 0) {
+        this.displayedSunProgress = targetElapsed;
+      } else if (!simState.paused && dt > 0) {
+        // Adding time glides smoothly leftward while natural drain tracks smoothly rightward
+        const lambda = targetElapsed < this.displayedSunProgress ? 5.5 : 10.0;
+        this.displayedSunProgress = damp(this.displayedSunProgress, targetElapsed, lambda, dt);
+        if (Math.abs(targetElapsed - this.displayedSunProgress) < 1e-4) {
+          this.displayedSunProgress = targetElapsed;
+        }
       }
 
-      const urgency = getClockUrgency(timeSec, overlayMode === 'playing' && !simState.paused);
+      const targetActive = isActive ? 1 : 0;
+      this.displayedActiveBlend =
+        dt > 0 ? damp(this.displayedActiveBlend, targetActive, 8.0, dt) : targetActive;
+      if (Math.abs(targetActive - this.displayedActiveBlend) < 1e-3) {
+        this.displayedActiveBlend = targetActive;
+      }
+
+      const vis = evaluateSunsetBarVisualState(
+        this.displayedSunProgress,
+        this.sunPulsePhaseRad,
+        this.displayedActiveBlend,
+        this.prefersReducedMotion,
+        this.sunsetVisualScratch,
+      );
+      if (isActive && dt > 0 && vis.pulseStrength > 0.001) {
+        this.sunPulsePhaseRad =
+          (this.sunPulsePhaseRad + dt * vis.pulseFreqHz * Math.PI * 2) % (Math.PI * 2);
+        evaluateSunsetBarVisualState(
+          this.displayedSunProgress,
+          this.sunPulsePhaseRad,
+          this.displayedActiveBlend,
+          this.prefersReducedMotion,
+          vis,
+        );
+      }
+
+      const safeMaxTime = simState.maxTimeSec > 0 ? simState.maxTimeSec : 90;
+      const displayedTimeSec = (1 - this.displayedSunProgress) * safeMaxTime;
+
+      const leftPct = `${(this.displayedSunProgress * 100).toFixed(2)}%`;
+      if (leftPct !== this.lastSunLeftPct) {
+        this.lastSunLeftPct = leftPct;
+        this.sunMarkerEl.style.left = leftPct;
+      }
+
+      const warmthOpacity = vis.skyWarmthOpacity.toFixed(3);
+      if (warmthOpacity !== this.lastWarmthOpacity) {
+        this.lastWarmthOpacity = warmthOpacity;
+        this.sunsetWarmthEl.style.opacity = warmthOpacity;
+      }
+
+      const haloOpacity = vis.haloOpacity.toFixed(3);
+      if (haloOpacity !== this.lastHaloOpacity) {
+        this.lastHaloOpacity = haloOpacity;
+        this.sunHaloEl.style.opacity = haloOpacity;
+      }
+
+      const raysOpacity = vis.raysOpacity.toFixed(3);
+      if (raysOpacity !== this.lastRaysOpacity) {
+        this.lastRaysOpacity = raysOpacity;
+        this.sunRaysEl.style.opacity = raysOpacity;
+      }
+
+      const sunTransform = `scale(${vis.sunScale.toFixed(4)})`;
+      if (sunTransform !== this.lastSunTransform) {
+        this.lastSunTransform = sunTransform;
+        this.sunEmblemEl.style.transform = sunTransform;
+      }
+
+      const haloTransform = `scale(${vis.haloScale.toFixed(4)})`;
+      if (haloTransform !== this.lastHaloTransform) {
+        this.lastHaloTransform = haloTransform;
+        this.sunHaloEl.style.transform = haloTransform;
+      }
+
+      const raysTransform = `scale(${vis.raysScale.toFixed(4)}) rotate(${vis.raysAngleDeg.toFixed(1)}deg)`;
+      if (raysTransform !== this.lastRaysTransform) {
+        this.lastRaysTransform = raysTransform;
+        this.sunRaysEl.style.transform = raysTransform;
+      }
+
+      const journeyStep = Math.round(vis.sunJourney * 60);
+      const blueStep = Math.round(vis.bluePulseMix * 50);
+      const colorKey = `${journeyStep}|${blueStep}`;
+      if (colorKey !== this.lastColorKey) {
+        this.lastColorKey = colorKey;
+        this.applySunsetColorPalette(journeyStep / 60, blueStep / 50);
+      }
+
+      const trackBoxShadow =
+        vis.rimGlowAlpha > 0.005
+          ? `inset 0 1.5px 3px rgba(59, 35, 19, 0.34), 0 1px 0 rgba(255, 250, 238, 0.75), 0 0 ${vis.rimGlowBlurPx.toFixed(1)}px rgba(${this.lastRimRgb}, ${vis.rimGlowAlpha.toFixed(3)})`
+          : '';
+      if (trackBoxShadow !== this.lastTrackBoxShadow) {
+        this.lastTrackBoxShadow = trackBoxShadow;
+        this.sunsetTrackEl.style.boxShadow = trackBoxShadow;
+      }
+
+      const vignetteOpacity = vis.vignetteOpacity.toFixed(3);
+      if (vignetteOpacity !== this.lastVignetteOpacity) {
+        this.lastVignetteOpacity = vignetteOpacity;
+        this.sunsetVignetteEl.style.opacity = vignetteOpacity;
+      }
+
+      const ariaPct = `${Math.round((1 - this.displayedSunProgress) * 100)}`;
+      if (ariaPct !== this.lastProgressAria) {
+        this.lastProgressAria = ariaPct;
+        this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', ariaPct);
+      }
+
+      const heatTier = getSunsetHeatTier(displayedTimeSec, safeMaxTime, isActive);
+      if (heatTier !== this.lastHeatTier) {
+        this.lastHeatTier = heatTier;
+        this.sunsetTrackWrapEl.dataset.heat = heatTier;
+      }
+
+      const urgency = getClockUrgency(displayedTimeSec, isActive);
       if (urgency !== this.lastClockUrgency) {
         this.lastClockUrgency = urgency;
-        this.clockPillEl.dataset.urgency = urgency;
+        this.sunsetTrackWrapEl.dataset.urgency = urgency;
         this.sunsetVignetteEl.dataset.urgency = urgency;
       }
-
-      const clockRatio = computeRatio01(timeSec, simState.maxTimeSec);
-      const clockWidth = `${Math.round(clockRatio * 1000) / 10}%`;
-      if (clockWidth !== this.lastClockWidth) {
-        this.lastClockWidth = clockWidth;
-        this.clockFillEl.style.width = clockWidth;
+    } else {
+      this.displayedActiveBlend = 0;
+      if (this.lastVignetteOpacity !== '0') {
+        this.lastVignetteOpacity = '0';
+        this.sunsetVignetteEl.style.opacity = '0';
       }
-
-      // Sink the dial sun icon cleanly as sunset progresses
-      const sunDisc = this.clockIconWrapEl.children?.[0]?.children?.[0] as SVGElement | undefined;
-      if (sunDisc && typeof sunDisc.setAttribute === 'function') {
-        const sunCy = (7.2 + clamp(simState.sunsetProgress, 0, 1) * 7.8).toFixed(2);
-        if (sunCy !== this.lastSunCy) {
-          this.lastSunCy = sunCy;
-          sunDisc.setAttribute('cy', sunCy);
-        }
+      if (this.lastClockUrgency !== 'normal') {
+        this.lastClockUrgency = 'normal';
+        this.sunsetTrackWrapEl.dataset.urgency = 'normal';
+        this.sunsetVignetteEl.dataset.urgency = 'normal';
       }
-
-      const showCountdown =
-        overlayMode === 'playing' && !simState.paused && timeSec > 0 && timeSec <= 5.0;
-      const ceilSec = showCountdown ? Math.ceil(timeSec) : 0;
-      if (ceilSec !== this.lastCountdownSec) {
-        this.lastCountdownSec = ceilSec;
-        if (ceilSec > 0) {
-          this.clockCountdownEl.textContent = `${ceilSec}s!`;
-          this.clockCountdownEl.classList.remove('sg-hidden');
-          this.countdownBumpToggle = this.triggerBump(
-            this.clockCountdownEl,
-            this.countdownBumpToggle,
-          );
-        } else {
-          this.clockCountdownEl.classList.add('sg-hidden');
-        }
-      }
-    } else if (this.lastClockUrgency !== 'normal') {
-      this.lastClockUrgency = 'normal';
-      this.sunsetVignetteEl.dataset.urgency = 'normal';
-      this.clockCountdownEl.classList.add('sg-hidden');
-    }
-
-    // 3. Stage Display Info (revealed transiently only on FORK_ENTERED)
-    if (simState.activeStageId !== this.lastStageId) {
-      this.lastStageId = simState.activeStageId;
-      const stage = formatStageDisplay(simState.activeStageId);
-      this.stagePillEl.dataset.stage = stage.id;
-      this.stageBadgeEl.dataset.shape = stage.badgeShape;
-      this.stageGlyphEl.style.backgroundColor = stage.badgeColor;
-      this.stageNameEl.textContent = stage.name;
-      if (stage.multiplier > 1) {
-        this.stageMultEl.textContent = stage.multiplierLabel.replace(/x$/i, '×');
-        this.stageMultEl.classList.remove('sg-hidden');
-      } else {
-        this.stageMultEl.textContent = '';
-        this.stageMultEl.classList.add('sg-hidden');
+      if (this.lastHeatTier !== 'cool') {
+        this.lastHeatTier = 'cool';
+        this.sunsetTrackWrapEl.dataset.heat = 'cool';
       }
     }
 
-    // 4. Modal Utility Toggles
+    // 3. Modal Utility Toggles & Tilt Status
     const blizzardOn = simState.activeWeather.blizzardEnabled;
     if (blizzardOn !== this.lastSnowActive) {
       this.lastSnowActive = blizzardOn;
@@ -937,12 +1094,12 @@ export class GameUI {
         this.tiltFeedbackPending = false;
         const msg = formatTiltStatusText(tiltEnabled, tiltStatus);
         if (overlayMode === 'playing' && msg.length > 0) {
-          this.showTiltWarningRibbon(msg);
+          this.showToastWarning(msg);
         }
       }
     }
 
-    // 5. Wipeout / Helicopter Airlift Banner
+    // 4. Wipeout / Helicopter Airlift Banner
     const bannerMode: 'none' | 'wipeout' | 'airlift' =
       simState.skierState === 'airlift'
         ? 'airlift'
@@ -981,27 +1138,28 @@ export class GameUI {
       }
     }
 
-    // 6. Advance HUD fade & notification timers during active play
-    if (overlayMode === 'playing' && !simState.paused) {
-      this.activePlaySec += dt;
-      this.stepNotifications(dt);
+    // 5. Advance Pooled World-Space Pop-ups, Warnings & Lazy Hint
+    const isActivelyPlaying = overlayMode === 'playing' && !simState.paused;
+    const showWorldPopups = overlayMode === 'playing' || overlayMode === 'paused';
+    if (showWorldPopups !== this.lastWorldPopupsVisible) {
+      this.lastWorldPopupsVisible = showWorldPopups;
+      this.worldPopupsEl.classList.toggle('sg-hidden', !showWorldPopups);
     }
 
-    const pointsVisible =
-      overlayMode === 'playing' &&
-      !simState.paused &&
-      (this.pointsVisibleTimerSec > 0 || this.pickupTimerSec > 0);
-    if (pointsVisible !== this.lastPointsVisible) {
-      this.lastPointsVisible = pointsVisible;
-      this.pointsHudEl.classList.toggle('sg-points-visible', pointsVisible);
-      this.pointsHudEl.classList.toggle('sg-points-faded', !pointsVisible);
+    if (isActivelyPlaying) {
+      this.activePlaySec += dt;
+      if (this.toastTimerSec > 0) {
+        this.toastTimerSec = Math.max(0, this.toastTimerSec - dt);
+        if (this.toastTimerSec === 0) {
+          this.toastEl.classList.add('sg-hidden');
+        }
+      }
     }
+
+    this.stepWorldPopups(isActivelyPlaying ? dt : 0, projectWorldToScreen);
 
     const hintVisible =
-      overlayMode === 'playing' &&
-      !simState.paused &&
-      !hasSteered &&
-      this.activePlaySec >= LAZY_HINT_DELAY_SEC;
+      isActivelyPlaying && !hasSteered && this.activePlaySec >= LAZY_HINT_DELAY_SEC;
     if (hintVisible !== this.lastHintVisible) {
       this.lastHintVisible = hintVisible;
       this.hintPillEl.classList.toggle('sg-hidden', !hintVisible);
@@ -1014,7 +1172,7 @@ export class GameUI {
       }
     }
 
-    // 7. Telemetry Panel
+    // 6. Telemetry Panel
     if (telemetryVisible !== this.lastTelemetryVisible) {
       this.lastTelemetryVisible = telemetryVisible;
       this.telemetryEl.classList.toggle('sg-hidden', !telemetryVisible);
@@ -1023,7 +1181,7 @@ export class GameUI {
       this.updateTelemetryPanel(data);
     }
 
-    // 8. Overlay Modal
+    // 7. Overlay Modal
     this.updateOverlay(data);
   }
 
@@ -1057,167 +1215,145 @@ export class GameUI {
     }
   }
 
-  private revealPointsCluster(): void {
-    this.pointsVisibleTimerSec = POINTS_FADE_DELAY_SEC;
-    if (!this.lastPointsVisible) {
-      this.lastPointsVisible = true;
-      this.pointsHudEl.classList.add('sg-points-visible');
-      this.pointsHudEl.classList.remove('sg-points-faded');
+  private refreshViewportSize(): void {
+    const rawW = (this.mountEl as { clientWidth?: number }).clientWidth;
+    const rawH = (this.mountEl as { clientHeight?: number }).clientHeight;
+    const winW = typeof window !== 'undefined' ? window.innerWidth : 0;
+    const winH = typeof window !== 'undefined' ? window.innerHeight : 0;
+    this.viewportW = rawW !== undefined && rawW > 0 ? rawW : winW > 0 ? winW : 1280;
+    this.viewportH = rawH !== undefined && rawH > 0 ? rawH : winH > 0 ? winH : 720;
+  }
+
+  private showToastWarning(message: string): void {
+    this.toastTimerSec = 2.4;
+    this.toastEl.textContent = message;
+    this.toastEl.classList.remove('sg-hidden');
+  }
+
+  private claimDeliverySlot(): PooledDeliverySlot {
+    for (let i = 0; i < this.deliverySlots.length; i++) {
+      const s = this.deliverySlots[i]!;
+      if (!s.active) return s;
+    }
+    const idx = this.deliveryCursor++ % this.deliverySlots.length;
+    return this.deliverySlots[idx]!;
+  }
+
+  private spawnDeliveryCallout(ev: SimEventMap['PRESENT_DELIVERED']): void {
+    const ribbon = formatDeliveryScrollCallout(ev);
+    const slot = this.claimDeliverySlot();
+    slot.active = true;
+    slot.worldX = ev.worldX;
+    slot.worldY = ev.worldY + 2.6;
+    slot.worldZ = ev.worldZ;
+    slot.elapsedSec = 0;
+    slot.durationSec = ribbon.durationSec;
+    slot.lastU = 0;
+    slot.hasProjected = false;
+
+    slot.textEl.textContent = ribbon.text;
+    slot.el.classList.remove('sg-hidden');
+    this.positionSlotInitial(slot, 180, 140);
+  }
+
+  private positionSlotInitial(
+    slot: { el: HTMLDivElement; lastScreenX: number; lastScreenY: number },
+    x: number,
+    y: number,
+  ): void {
+    slot.lastScreenX = x;
+    slot.lastScreenY = y;
+    slot.el.style.opacity = '1';
+    slot.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%) scale(1.12)`;
+  }
+
+  private shiftWorldPopupAnchors(dx: number, dy: number, dz: number): void {
+    for (let i = 0; i < this.deliverySlots.length; i++) {
+      const slot = this.deliverySlots[i]!;
+      if (!slot.active) continue;
+      slot.worldX -= dx;
+      slot.worldY -= dy;
+      slot.worldZ -= dz;
     }
   }
 
-  private showTiltWarningRibbon(message: string): void {
-    this.ribbonTimerSec = 2.4;
-    this.ribbonEl.dataset.tone = 'warning';
-    this.ribbonPrimaryEl.textContent = 'TILT UNAVAILABLE';
-    this.ribbonDetailEl.textContent = message;
-    this.ribbonTimeEl.classList.add('sg-hidden');
-    this.ribbonComboEl.classList.add('sg-hidden');
-    this.ribbonEl.classList.remove('sg-hidden');
-    this.ribbonEl.classList.add('sg-ribbon-visible');
-    this.ribbonBumpToggle = this.triggerBump(this.ribbonEl, this.ribbonBumpToggle);
+  private stepWorldPopups(
+    dt: number,
+    projectWorldToScreen: WorldToScreenProjector | undefined,
+  ): void {
+    this.refreshViewportSize();
+    const vw = this.viewportW;
+    const vh = this.viewportH;
+    const minX = 76;
+    const maxX = Math.max(minX, vw - 76);
+    const minY = 92;
+    const maxY = Math.max(minY, vh - 48);
+
+    for (let i = 0; i < this.deliverySlots.length; i++) {
+      const slot = this.deliverySlots[i]!;
+      if (!slot.active) continue;
+      slot.elapsedSec += dt;
+      if (slot.elapsedSec >= slot.durationSec) {
+        slot.active = false;
+        slot.hasProjected = false;
+        slot.lastU = 0;
+        slot.el.classList.add('sg-hidden');
+        continue;
+      }
+
+      const u = clamp(slot.elapsedSec / slot.durationSec, 0, 1);
+      const fadeIn = u < 0.14 ? u / 0.14 : 1;
+      const fadeOut = u > 0.72 ? 1 - (u - 0.72) / 0.28 : 1;
+      const alpha = clamp(fadeIn * fadeOut, 0, 1);
+      const scale = u < 0.2 ? 0.92 + 0.08 * (u / 0.2) : 1.0;
+
+      let sx = vw * 0.5;
+      let sy = 140 - u * 28;
+      let visibleAlpha = alpha;
+
+      if (projectWorldToScreen) {
+        const worldY = slot.worldY + u * 2.2;
+        const ok =
+          projectWorldToScreen(slot.worldX, worldY, slot.worldZ, this.projScratch) &&
+          this.projScratch.visible;
+        if (ok) {
+          sx = clamp(this.projScratch.x, minX + 36, Math.max(minX + 36, maxX - 36));
+          sy = clamp(this.projScratch.y - u * 16, minY, maxY);
+          slot.lastScreenX = sx;
+          slot.lastScreenY = sy;
+          slot.lastU = u;
+          slot.hasProjected = true;
+        } else if (slot.hasProjected) {
+          sx = slot.lastScreenX;
+          const du = Math.max(0, u - slot.lastU);
+          sy = Math.max(minY, slot.lastScreenY - du * 24);
+        } else {
+          visibleAlpha = 0;
+        }
+      }
+
+      slot.el.style.opacity = visibleAlpha.toFixed(3);
+      slot.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%) scale(${scale.toFixed(3)})`;
+    }
   }
 
-  private pushPickupBurst(ev: SimEventMap['PRESENT_PICKED_UP']): void {
-    if (ev.pickupPoints <= 0) {
-      return;
+  private applySunsetColorPalette(journey01: number, blueMix01: number): void {
+    const palette = evaluateSunsetColorPalette(journey01, blueMix01);
+    this.lastRimRgb = palette.rimRgb;
+    this.sunRaysEl.style.color = palette.raysTint;
+    this.sunHaloEl.style.background = palette.haloBackground;
+
+    this.sunOuterRaysEl?.setAttribute?.('fill', palette.outerRays);
+    this.sunOuterRaysEl?.setAttribute?.('stroke', palette.stroke);
+    this.sunInnerRaysEl?.setAttribute?.('fill', palette.innerRays);
+    this.sunInnerRaysEl?.setAttribute?.('stroke', palette.stroke);
+    this.sunFaceEl?.setAttribute?.('fill', palette.face);
+    this.sunFaceEl?.setAttribute?.('stroke', palette.stroke);
+    for (let i = 0; i < this.sunCheekEls.length; i++) {
+      this.sunCheekEls[i]!.setAttribute?.('fill', palette.cheek);
     }
-    this.revealPointsCluster();
-    const def = getPresentDef(ev.presentDefId);
-    const tier = def?.tier ?? resolvePresentTier(ev.presentDefId);
-    const rank = def?.tierRank ?? 1;
-
-    if (this.pickupTimerSec > 0 && this.pickupTone !== 'stumble') {
-      this.pickupAccumPoints += ev.pickupPoints;
-      this.pickupAccumCount += 1;
-      if (rank > this.pickupHighestTierRank) {
-        this.pickupHighestTierRank = rank;
-        this.pickupHighestTier = tier;
-      }
-    } else {
-      this.pickupAccumPoints = ev.pickupPoints;
-      this.pickupAccumCount = 1;
-      this.pickupHighestTierRank = rank;
-      this.pickupHighestTier = tier;
-    }
-
-    const chip = formatPickupBurstChip(
-      this.pickupAccumPoints,
-      this.pickupAccumCount,
-      this.pickupHighestTier,
-    );
-    this.pickupTimerSec = PICKUP_CHIP_DURATION_SEC;
-    if (this.pickupTone !== chip.tone) {
-      this.pickupTone = chip.tone;
-      this.pickupChipEl.dataset.tone = chip.tone;
-    }
-    this.pickupPointsEl.textContent = chip.pointsText;
-    this.pickupStarEl.classList.toggle('sg-hidden', !chip.hasHighlight);
-    this.pickupCountEl.textContent = chip.countText;
-    this.pickupCountEl.classList.toggle('sg-hidden', chip.countText.length === 0);
-
-    this.pickupChipEl.classList.remove('sg-hidden');
-    this.pickupChipEl.classList.add('sg-chip-visible');
-    this.pickupBumpToggle = this.triggerBump(this.pickupChipEl, this.pickupBumpToggle);
-  }
-
-  private showDeliveryRibbon(ev: SimEventMap['PRESENT_DELIVERED']): void {
-    this.revealPointsCluster();
-    const ribbon = formatDeliveryRibbon(ev);
-    this.ribbonTimerSec = ribbon.durationSec;
-    this.ribbonEl.dataset.tone = 'delivery';
-    this.ribbonPrimaryEl.textContent = ribbon.pointsText;
-    this.ribbonDetailEl.textContent = ribbon.detailText;
-
-    const bonusText = formatTimeBonusTag(ev.timeBonusSec ?? 0);
-    if (bonusText.length > 0) {
-      this.ribbonTimeEl.textContent = bonusText;
-      this.ribbonTimeEl.classList.remove('sg-hidden');
-      this.clockBonusTimerSec = CLOCK_BONUS_DURATION_SEC;
-      this.clockBonusEl.textContent = bonusText;
-      this.clockBonusEl.classList.remove('sg-hidden');
-      this.clockBonusBumpToggle = this.triggerBump(
-        this.clockBonusEl,
-        this.clockBonusBumpToggle,
-      );
-    } else {
-      this.ribbonTimeEl.classList.add('sg-hidden');
-    }
-
-    this.ribbonComboEl.textContent = ribbon.comboText;
-    this.ribbonComboEl.classList.toggle('sg-hidden', ribbon.comboText.length === 0);
-
-    this.ribbonEl.classList.remove('sg-hidden');
-    this.ribbonEl.classList.add('sg-ribbon-visible');
-    this.ribbonBumpToggle = this.triggerBump(this.ribbonEl, this.ribbonBumpToggle);
-  }
-
-  private showStumbleChip(ev: SimEventMap['PLAYER_WIPEOUT']): void {
-    const stumble = formatStumbleChip(ev);
-    if (!stumble) return;
-
-    this.revealPointsCluster();
-    this.pickupAccumPoints = 0;
-    this.pickupAccumCount = 0;
-    this.pickupHighestTier = 'common';
-    this.pickupHighestTierRank = 0;
-    this.pickupTimerSec = stumble.durationSec;
-    if (this.pickupTone !== 'stumble') {
-      this.pickupTone = 'stumble';
-      this.pickupChipEl.dataset.tone = 'stumble';
-    }
-    this.pickupPointsEl.textContent = stumble.text;
-    this.pickupStarEl.classList.add('sg-hidden');
-    this.pickupCountEl.classList.add('sg-hidden');
-    this.pickupChipEl.classList.remove('sg-hidden');
-    this.pickupChipEl.classList.add('sg-chip-visible');
-    this.pickupBumpToggle = this.triggerBump(this.pickupChipEl, this.pickupBumpToggle);
-  }
-
-  private stepNotifications(dt: number): void {
-    if (this.pointsVisibleTimerSec > 0) {
-      this.pointsVisibleTimerSec = Math.max(0, this.pointsVisibleTimerSec - dt);
-    }
-
-    if (this.clockBonusTimerSec > 0) {
-      this.clockBonusTimerSec = Math.max(0, this.clockBonusTimerSec - dt);
-      if (this.clockBonusTimerSec === 0) {
-        this.clockBonusEl.classList.add('sg-hidden');
-      }
-    }
-
-    if (this.pickupTimerSec > 0) {
-      this.pickupTimerSec -= dt;
-      if (this.pickupTimerSec <= 0.16 && this.pickupChipEl.classList.contains('sg-chip-visible')) {
-        this.pickupChipEl.classList.remove('sg-chip-visible');
-      }
-      if (this.pickupTimerSec <= 0) {
-        this.pickupTimerSec = 0;
-        this.pickupAccumPoints = 0;
-        this.pickupAccumCount = 0;
-        this.pickupHighestTier = 'common';
-        this.pickupHighestTierRank = 0;
-        this.pickupTone = '';
-        this.pickupChipEl.classList.add('sg-hidden');
-      }
-    }
-
-    if (this.ribbonTimerSec > 0) {
-      this.ribbonTimerSec -= dt;
-      if (this.ribbonTimerSec <= 0.18 && this.ribbonEl.classList.contains('sg-ribbon-visible')) {
-        this.ribbonEl.classList.remove('sg-ribbon-visible');
-      }
-      if (this.ribbonTimerSec <= 0) {
-        this.ribbonTimerSec = 0;
-        this.ribbonEl.classList.add('sg-hidden');
-      }
-    }
-
-    if (this.stageAnnounceTimerSec > 0) {
-      this.stageAnnounceTimerSec = Math.max(0, this.stageAnnounceTimerSec - dt);
-      if (this.stageAnnounceTimerSec === 0) {
-        this.stagePillEl.classList.remove('sg-stage-announce');
-      }
+    for (let i = 0; i < this.sunDetailEls.length; i++) {
+      this.sunDetailEls[i]!.setAttribute?.('stroke', palette.stroke);
     }
   }
 
@@ -1279,7 +1415,7 @@ export class GameUI {
         this.overlayKickerEl.textContent = 'Alpine Gift Post';
         this.overlayTitleEl.textContent = 'Before Sunset';
         this.overlaySubEl.textContent =
-          'Gather parcels down the mountain and toss them to villages before sundown to buy extra daylight!';
+          'Ski through slalom gates for a 6s Golden Glow (2× points!), then deliver parcels before sundown!';
         this.summaryStripEl.classList.add('sg-hidden');
         this.primaryActionBtn.textContent = 'Hit the Slopes';
         this.restartActionBtn.classList.add('sg-hidden');
@@ -1303,13 +1439,13 @@ export class GameUI {
     }
 
     if (overlayMode === 'paused' || overlayMode === 'gameover') {
-      const summaryKey = `${simState.score}|${Math.floor(simState.distanceM)}|${simState.deliveredTotal}|${simState.highCombo}`;
+      const summaryKey = `${simState.score}|${Math.floor(simState.distanceM)}|${simState.deliveredTotal}|${simState.goldenPickupsTotal}`;
       if (summaryKey !== this.lastSummaryKey) {
         this.lastSummaryKey = summaryKey;
         this.summaryScoreEl.textContent = formatScore(simState.score);
         this.summaryDistEl.textContent = formatDistanceM(simState.distanceM);
         this.summaryDeliveredEl.textContent = `${simState.deliveredTotal}`;
-        this.summaryComboEl.textContent = `${simState.highCombo}`;
+        this.summaryGoldenEl.textContent = `${simState.goldenPickupsTotal}`;
       }
     }
   }

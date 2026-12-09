@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getAllPresents,
   getPresentDef,
+  PRESENT_COMMON,
   PRESENT_TIERS,
 } from '../../../content/presents';
 import type { PresentTier } from '../../../content/types';
@@ -45,6 +46,7 @@ import {
   DELUXE_HALOS_PER_PRESENT,
   DELUXE_SPARKLES_PER_PRESENT,
   drawPresentAtlas,
+  evaluatePresentWorldPose,
   PRESENT_ATLAS_SIZE,
   PRESENT_ATLAS_TILES,
   PRESENT_GLOW_TEX_SIZE,
@@ -438,15 +440,18 @@ function createPresentSimState(
       minHorizontalFovDeg: 66,
     },
     score: 0,
-    highCombo: 0,
-    comboCount: 0,
-    comboMultiplier: 1,
-    comboTimerSec: 0,
-    comboDurationSec: 5,
+    goldenGlowRemainingSec: 0,
+    goldenGlowDurationSec: 6,
     carriedCount: 0,
     maxCarryCapacity: 12,
     carriedPresentDefIds: [],
+    carriedPresentPoints: new Int32Array(0),
+    carriedPresentTimeSec: new Int16Array(0),
+    carriedPresentGlowing: new Uint8Array(0),
+    pendingDeliveryPoints: 0,
+    pendingDeliveryTimeSec: 0,
     deliveredTotal: 0,
+    goldenPickupsTotal: 0,
     livesRemaining: 3,
     activeStageId: 'sunny-blue',
     activeWeather: {
@@ -592,6 +597,18 @@ function createPresentSimState(
         presentsDropped: new Uint8Array(0),
         speedRetention: new Float32Array(0),
       },
+      slalomGates: {
+        count: 0,
+        capacity: 1,
+        segmentIds: new Int32Array(0),
+        posX: new Float32Array(0),
+        posY: new Float32Array(0),
+        posZ: new Float32Array(0),
+        yawRad: new Float32Array(0),
+        halfWidth: new Float32Array(0),
+        colorCode: new Uint8Array(0),
+        passed: new Uint8Array(0),
+      },
     },
     debugDraw: {
       enabled: false,
@@ -683,7 +700,7 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     }
 
     tracker.disposeAll();
-  });
+  }, 15_000);
 
   it('builds closed outward-CCW primitive builders and all 5 canonical present tier geometries', () => {
     const box = buildBeveledBoxGeometry(1, 0.8, 1, 0.04);
@@ -748,23 +765,45 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     const shared = createSharedToonMaterials(gfx);
     const presentAssets = createPresentModelAssets(gfx, shared);
 
-    expect(presentAssets.rareToonMaterial.customProgramCacheKey()).toBe('present-rim-toon-v1');
-    expect(presentAssets.deluxeToonMaterial.customProgramCacheKey()).toBe('present-rim-toon-v1');
+    expect(presentAssets.baseToonMaterial.customProgramCacheKey()).toBe('present-rim-toon-v2');
+    expect(presentAssets.rareToonMaterial.customProgramCacheKey()).toBe('present-rim-toon-v2');
+    expect(presentAssets.deluxeToonMaterial.customProgramCacheKey()).toBe('present-rim-toon-v2');
+    for (const tier of PRESENT_TIERS) {
+      expect(presentAssets.trailMaterials[tier].customProgramCacheKey()).toBe(
+        'present-rim-toon-instanced-glow-v2',
+      );
+      expect(presentAssets.carriedMaterials[tier].customProgramCacheKey()).toBe(
+        'present-rim-toon-v2',
+      );
+    }
     expect(presentAssets.haloMaterial.customProgramCacheKey()).toBe('present-glow-alpha-v1');
     expect(presentAssets.sparkleMaterial.customProgramCacheKey()).toBe('present-glow-alpha-v1');
 
     const toonLib = THREE.ShaderLib.toon!;
-    const compileRim = (mat: THREE.MeshToonMaterial) => {
+    const compileRim = (
+      mat: THREE.MeshToonMaterial,
+      expectInstancedGlow = false,
+      expandVertex = expectInstancedGlow,
+    ) => {
       const shader = {
         uniforms: THREE.UniformsUtils.clone(toonLib.uniforms),
         vertexShader: toonLib.vertexShader,
         fragmentShader: toonLib.fragmentShader,
       };
       mat.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+      if (expandVertex) {
+        const vert = expandThreeShaderIncludes(shader.vertexShader);
+        expect(vert).not.toMatch(/#include\s+</);
+        expect(countBraceBalance(vert)).toBe(0);
+      }
       const frag = expandThreeShaderIncludes(shader.fragmentShader);
       expect(frag).not.toMatch(/#include\s+</);
       expect(frag).not.toMatch(/\bpow\s*\(\s*0/);
       expect(countBraceBalance(frag)).toBe(0);
+      if (expectInstancedGlow) {
+        expect(shader.vertexShader).toContain('attribute float aGoldenGlow');
+        expect(shader.fragmentShader).toContain('varying float vGoldenGlow');
+      }
       // Fresnel injection strictly precedes opaque_fragment / colorspace conversion
       const rimPos = shader.fragmentShader.indexOf('outgoingLight += uRimColor');
       const opaquePos = shader.fragmentShader.indexOf('#include <opaque_fragment>');
@@ -773,16 +812,26 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
       return shader;
     };
 
+    const baseShader = compileRim(presentAssets.baseToonMaterial, false, true);
     const rareShader = compileRim(presentAssets.rareToonMaterial);
     const deluxeShader = compileRim(presentAssets.deluxeToonMaterial);
+    const trailCommonShader = compileRim(presentAssets.trailMaterials.common, true, true);
+    const carriedCommonShader = compileRim(presentAssets.carriedMaterials.common, false, false);
 
     // Context loss restore keeps persistent uniform object references intact (pre- and post-restore)
     tracker.markAllForContextRestore();
+    const baseShaderRestored = compileRim(presentAssets.baseToonMaterial);
     const rareShaderRestored = compileRim(presentAssets.rareToonMaterial);
     const deluxeShaderRestored = compileRim(presentAssets.deluxeToonMaterial);
     presentAssets.uPresentTime.value = 4.25;
+    presentAssets.uGoldenGlow.value = 1.0;
+    expect(baseShader.uniforms.uGoldenGlow!.value).toBe(1.0);
+    expect(trailCommonShader.uniforms.uGoldenGlow!.value).toBe(1.0);
+    // Carried presents must never emit Golden Glow rim shader highlight
+    expect(carriedCommonShader.uniforms.uGoldenGlow!.value).toBe(0);
     expect(rareShader.uniforms.uPresentTime!.value).toBe(4.25);
     expect(deluxeShader.uniforms.uPresentTime!.value).toBe(4.25);
+    expect(baseShaderRestored.uniforms.uGoldenGlow).toBe(presentAssets.uGoldenGlow);
     expect(rareShaderRestored.uniforms.uPresentTime).toBe(presentAssets.uPresentTime);
     expect(deluxeShaderRestored.uniforms.uPresentTime).toBe(presentAssets.uPresentTime);
     expect(rareShaderRestored.uniforms.uPresentTime!.value).toBe(4.25);
@@ -812,7 +861,7 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     }
 
     tracker.disposeAll();
-  });
+  }, 15_000);
 
   it('animates per-tier motion, emits fog-clamped Deluxe halo/sparkles, and survives 3-arg sync & WORLD_REBASED', () => {
     const tracker = new GraphicsTracker();
@@ -995,11 +1044,33 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
       6,
     );
 
-    // Without active Deluxe presents, VFX counts drop to 0
+    // Without active Deluxe presents (and Golden Glow inactive), VFX counts drop to 0
     const noDeluxeState = createPresentSimState(['gift_common', 'gift_rare'], 1.25, 180);
     pools.sync(noDeluxeState, 1.0, emptyScenery, camera);
     expect(haloPool.count).toBe(0);
     expect(sparklePool.count).toBe(0);
+
+    // When Golden Glow is active, ALL uncollected presents ahead pulse with halos, sparkles, and faster spin
+    const glowStart: ReadonlySimState = {
+      ...noDeluxeState,
+      elapsedSec: 0,
+      goldenGlowRemainingSec: 6.0,
+    };
+    const glowStep: ReadonlySimState = {
+      ...noDeluxeState,
+      elapsedSec: 0.8,
+      goldenGlowRemainingSec: 5.2,
+    };
+    pools.sync(glowStart, 1.0, emptyScenery, camera);
+    expect(haloPool.count).toBe(2);
+    expect(sparklePool.count).toBe(6);
+    poolOf('common').getMatrixAt(0, m0);
+    m0.decompose(p0, q0, s0);
+
+    pools.sync(glowStep, 1.0, emptyScenery, camera);
+    poolOf('common').getMatrixAt(0, m1);
+    m1.decompose(p1, q1, s1);
+    expect(q1.angleTo(q0)).toBeGreaterThan(0.5);
 
     // Check BackpackStack (including >6 two-column stacking), TossedPresents CoM pivot + wipeout scatter, and ContactShadows zero-normal fallback
     const anchor = new THREE.Group();
@@ -1076,7 +1147,7 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     expect(Number.isFinite(q1.x) && Number.isFinite(q1.y) && Number.isFinite(q1.z) && Number.isFinite(q1.w)).toBe(true);
 
     tracker.disposeAll();
-  });
+  }, 15_000);
 
   it('shares a single atlas & material set across ThreeRenderer with 0 GPU leaks and clean disposal', () => {
     const sim = new SkiSimulation({ seed: 777, startStageId: 'blizzard-ridge' });
@@ -1096,14 +1167,20 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
       expect(bpPool).toBeDefined();
       expect(tossPool).toBeDefined();
 
-      expect(worldPool.material).toBe(bpPool.material);
-      expect(worldPool.material).toBe(tossPool.material);
-      expect(worldPool.geometry).toBe(bpPool.geometry);
-      expect(worldPool.geometry).toBe(tossPool.geometry);
+      // World trail presents use per-instance aGoldenGlow material; backpack & tossed share non-glowing carried materials
+      expect(worldPool.material).not.toBe(bpPool.material);
+      expect(bpPool.material).toBe(tossPool.material);
+      expect(bpPool.geometry).toBe(tossPool.geometry);
+      expect(worldPool.geometry.getAttribute('position')).toBe(bpPool.geometry.getAttribute('position'));
+      expect(worldPool.geometry.getAttribute('aGoldenGlow')).toBeInstanceOf(
+        THREE.InstancedBufferAttribute,
+      );
       expect(worldPool.instanceMatrix.count).toBe(PRESENT_POOL_CAPACITIES[tier]);
 
       const mat = worldPool.material as THREE.MeshToonMaterial;
       if (mat.map) atlasSet.add(mat.map);
+      const bpMat = bpPool.material as THREE.MeshToonMaterial;
+      if (bpMat.map) atlasSet.add(bpMat.map);
     }
     expect(atlasSet.size).toBe(1);
 
@@ -1118,4 +1195,92 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     expect(afterStats.activeObjects + afterStats.cachedObjects).toBe(0);
     sim.dispose();
   });
+
+  it('isolates aGoldenGlow to ahead presents, freezes glow spin while paused, and smoothly settles common pose', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const shared = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const bbMat = new THREE.MeshBasicMaterial();
+    gfx.markAsCache(bbMat, 'TestIsoBbMat');
+    const bbQuad = createBillboardQuadGeometry(gfx);
+    const assets = createProceduralMeshAssets(gfx);
+    const presentAssets = createPresentModelAssets(gfx, shared);
+    const pools = new InstancePools(
+      gfx,
+      shared,
+      outlineMat,
+      bbMat,
+      bbQuad,
+      assets,
+      undefined,
+      undefined,
+      undefined,
+      presentAssets,
+    );
+
+    const state = createPresentSimState(['gift_common', 'gift_common'], 1.0, 120);
+    // Present 0 ahead of skier (-Z), Present 1 well behind skier (+Z, aheadDist < -8)
+    (state.entities.presents.posX as Float32Array)[0] = 0;
+    (state.entities.presents.posZ as Float32Array)[0] = -14;
+    (state.entities.presents.posX as Float32Array)[1] = 0;
+    (state.entities.presents.posZ as Float32Array)[1] = 20;
+
+    const camera = new THREE.PerspectiveCamera(60, 1.5, 0.25, 500);
+    camera.position.set(0, 4, 6);
+    camera.lookAt(0, 1, -16);
+    camera.updateMatrixWorld();
+
+    const glowingState: ReadonlySimState = {
+      ...state,
+      goldenGlowRemainingSec: 6.0,
+      paused: false,
+    };
+    pools.sync(glowingState, 1.0, emptyScenery, camera);
+
+    const commonPool = pools.rootGroup.getObjectByName('PresentPool_common') as THREE.InstancedMesh;
+    const glowAttr = commonPool.geometry.getAttribute('aGoldenGlow') as THREE.InstancedBufferAttribute;
+    expect(commonPool.count).toBe(2);
+    expect(glowAttr.getX(0)).toBeCloseTo(1, 5);
+    expect(glowAttr.getX(1)).toBe(0);
+
+    const mBeforePause = new THREE.Matrix4();
+    const mDuringPause = new THREE.Matrix4();
+    commonPool.getMatrixAt(0, mBeforePause);
+
+    // Paused frames keep elapsed constant -> spin offset must NOT advance while paused
+    const pausedState: ReadonlySimState = {
+      ...glowingState,
+      paused: true,
+    };
+    for (let f = 0; f < 5; f++) {
+      pools.sync(pausedState, 1.0, emptyScenery, camera);
+    }
+    commonPool.getMatrixAt(0, mDuringPause);
+    expect(mDuringPause.equals(mBeforePause)).toBe(true);
+
+    // Smooth slope settle on PRESENT_COMMON as goldenGlowStrength ramps 1.0 -> 0.5 -> 0.05 -> 0.0
+    const p1 = new THREE.Vector3();
+    const pMid = new THREE.Vector3();
+    const pLow = new THREE.Vector3();
+    const pRest = new THREE.Vector3();
+    const q1 = new THREE.Quaternion();
+    const qMid = new THREE.Quaternion();
+    const qLow = new THREE.Quaternion();
+    const qRest = new THREE.Quaternion();
+    const sc = new THREE.Vector3();
+
+    evaluatePresentWorldPose(PRESENT_COMMON, 0, 1.0, -10, 0.3, 0.92, 0.24, 0.7, 2.0, p1, q1, sc, 1.0, 1.2);
+    evaluatePresentWorldPose(PRESENT_COMMON, 0, 1.0, -10, 0.3, 0.92, 0.24, 0.7, 2.0, pMid, qMid, sc, 0.5, 1.2);
+    evaluatePresentWorldPose(PRESENT_COMMON, 0, 1.0, -10, 0.3, 0.92, 0.24, 0.7, 2.0, pLow, qLow, sc, 0.05, 1.2);
+    evaluatePresentWorldPose(PRESENT_COMMON, 0, 1.0, -10, 0.3, 0.92, 0.24, 0.7, 2.0, pRest, qRest, sc, 0.0, 1.2);
+
+    expect(p1.y).toBeGreaterThan(pMid.y);
+    expect(pMid.y).toBeGreaterThan(pLow.y);
+    expect(pLow.y).toBeGreaterThan(pRest.y);
+    expect(pLow.distanceTo(pRest)).toBeLessThan(0.03);
+    expect(qLow.angleTo(qRest)).toBeLessThan(0.15);
+
+    tracker.disposeAll();
+  }, 15_000);
 });

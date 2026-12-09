@@ -859,6 +859,21 @@ export interface StructurePoolView {
   readonly speedRetention: ReadonlyNumericBuffer;
 }
 
+export interface SlalomGatePoolView {
+  readonly count: number;
+  readonly capacity: number;
+  readonly segmentIds: Int32Array;
+  readonly posX: Float32Array;
+  readonly posY: Float32Array;
+  readonly posZ: Float32Array;
+  readonly yawRad: Float32Array;
+  readonly halfWidth: Float32Array;
+  /** 0 = folk red, 1 = alpine blue. */
+  readonly colorCode: Uint8Array;
+  /** 0 = unpassed, 1 = passed. */
+  readonly passed: Uint8Array;
+}
+
 export interface EntityPoolViews {
   readonly hazards: HazardPoolView;
   readonly presents: PresentPoolView;
@@ -868,6 +883,7 @@ export interface EntityPoolViews {
   readonly skiTracks: SkiTrackPoolView;
   readonly ramps: RampPoolView;
   readonly structures: StructurePoolView;
+  readonly slalomGates: SlalomGatePoolView;
 }
 
 export interface DebugDrawView {
@@ -1028,16 +1044,22 @@ export interface ReadonlySimState {
   readonly currCamera: CameraPose;
 
   readonly score: number;
-  readonly highCombo: number;
-  readonly comboCount: number;
-  readonly comboMultiplier: number;
-  readonly comboTimerSec: number;
-  readonly comboDurationSec: number;
+  readonly goldenGlowRemainingSec: number;
+  readonly goldenGlowDurationSec: number;
   readonly carriedCount: number;
   readonly maxCarryCapacity: number;
   /** Fixed-capacity array; valid entries occupy [0, carriedCount). */
   readonly carriedPresentDefIds: readonly string[];
+  /** Locked point value per carried slot ([0, carriedCount)); 2x when glowing on pickup. */
+  readonly carriedPresentPoints: Int32Array;
+  /** Locked base whole-second daylight bonus per carried slot ([0, carriedCount)). */
+  readonly carriedPresentTimeSec: Int16Array;
+  /** 1 if carried gift was collected during Golden Glow, 0 otherwise ([0, carriedCount)). */
+  readonly carriedPresentGlowing: Uint8Array;
+  readonly pendingDeliveryPoints: number;
+  readonly pendingDeliveryTimeSec: number;
   readonly deliveredTotal: number;
+  readonly goldenPickupsTotal: number;
 
   readonly activeStageId: string;
   readonly activeWeather: ActiveWeatherState;
@@ -1055,7 +1077,9 @@ export interface SimEventMap {
     readonly worldX: number;
     readonly worldY: number;
     readonly worldZ: number;
-    readonly pickupPoints: number;
+    readonly lockedPoints: number;
+    readonly timeBonusSec: number;
+    readonly isGlowing: boolean;
     readonly carriedCount: number;
     readonly maxCapacity: number;
   };
@@ -1063,9 +1087,15 @@ export interface SimEventMap {
     readonly deliveryZoneId: string;
     readonly countDelivered: number;
     readonly pointsAwarded: number;
-    readonly comboMultiplier: number;
     readonly totalScore: number;
-    readonly timeBonusSec?: number;
+    readonly timeBonusSec: number;
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldZ: number;
+  };
+  GOLDEN_GLOW_ACTIVATED: {
+    readonly source: 'slalom_gate';
+    readonly durationSec: number;
     readonly worldX: number;
     readonly worldY: number;
     readonly worldZ: number;

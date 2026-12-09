@@ -589,7 +589,7 @@ describe('Single & Double Hanging Wooden Lantern Post 3D Models', () => {
         seamWorldZ: -220,
         seamYawRad: 0,
       });
-      engine.bakeSegment(tSeg, pools, 0.2);
+      engine.bakeSegment(tSeg, pools);
       for (const lm of tSeg.landmarks) {
         if (lm.visual.kind === 'procedural' && lm.visual.preset === 'lantern') {
           if (lm.visual.variant === 'single') sawSingle = true;

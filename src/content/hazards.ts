@@ -42,7 +42,7 @@ export const HAZARD_BOULDER_LARGE: HazardDef = {
   },
   impact: {
     effect: 'wipeout',
-    presentsDropped: 3,
+    presentsDropped: 2,
     speedRetention: 0,
   },
   lethal: true,
@@ -66,7 +66,7 @@ export const HAZARD_PINE_TREE: HazardDef = {
   },
   impact: {
     effect: 'wipeout',
-    presentsDropped: 3,
+    presentsDropped: 2,
     speedRetention: 0,
   },
   lethal: true,

@@ -493,15 +493,18 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
       speedFovBoostDeg: 5,
     },
     score: 250,
-    highCombo: 3,
-    comboCount: 2,
-    comboMultiplier: 1.5,
-    comboTimerSec: 3.0,
-    comboDurationSec: 5.0,
+    goldenGlowRemainingSec: 0,
+    goldenGlowDurationSec: 6.0,
     carriedCount: 2,
     maxCarryCapacity: 12,
     carriedPresentDefIds: ['gift_common', 'gift_deluxe'],
+    carriedPresentPoints: new Int32Array([50, 500]),
+    carriedPresentTimeSec: new Int16Array([1, 5]),
+    carriedPresentGlowing: new Uint8Array([0, 0]),
+    pendingDeliveryPoints: 550,
+    pendingDeliveryTimeSec: 6,
     deliveredTotal: 1,
+    goldenPickupsTotal: 0,
     activeStageId: 'sunny-blue',
     activeWeather: {
       profileId: 'weather_blizzard',
@@ -653,6 +656,18 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
         lethalFlags: new Uint8Array(0),
         presentsDropped: new Uint8Array(0),
         speedRetention: new Float32Array(0),
+      },
+      slalomGates: {
+        count: 0,
+        capacity: 1,
+        segmentIds: new Int32Array(0),
+        posX: new Float32Array(0),
+        posY: new Float32Array(0),
+        posZ: new Float32Array(0),
+        yawRad: new Float32Array(0),
+        halfWidth: new Float32Array(0),
+        colorCode: new Uint8Array(0),
+        passed: new Uint8Array(0),
       },
     },
     debugDraw: {
@@ -2838,6 +2853,30 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     pSprayS.setFromMatrixPosition(mSprayS);
     pSprayL.setFromMatrixPosition(mSprayL);
     expect(Math.abs(pSprayS.x)).toBeGreaterThan(Math.abs(pSprayL.x));
+
+    // ThreeRenderer.projectWorldToScreen projects forward targets to viewport pixels and rejects behind-camera points
+    const projOut = { x: 0, y: 0, visible: false };
+    renderer.resize(1000, 600);
+    renderer.sync(simState, 1.0, 1 / 60, 50);
+    const frontOk = renderer.projectWorldToScreen(
+      simState.currCamera.lookAtX,
+      simState.currCamera.lookAtY,
+      simState.currCamera.lookAtZ,
+      projOut,
+    );
+    expect(frontOk).toBe(true);
+    expect(projOut.visible).toBe(true);
+    expect(projOut.x).toBeCloseTo(500, 0);
+    expect(projOut.y).toBeCloseTo(300, 0);
+
+    const backOk = renderer.projectWorldToScreen(
+      simState.currCamera.posX,
+      simState.currCamera.posY,
+      simState.currCamera.posZ + 25,
+      projOut,
+    );
+    expect(backOk).toBe(false);
+    expect(projOut.visible).toBe(false);
 
     scaledSpray.dispose();
     legacySpray.dispose();

@@ -306,14 +306,17 @@ describe('TrailSegment & TrailWindow invariants', () => {
       }
     }
 
-    // Verify PacingDirector accelerates Delivery Zone spawns when backpack fill >= 75%
-    const normalDelivs: number[] = [];
-    const accelDelivs: number[] = [];
-    const pacingNormal = new PacingDirector(77);
-    const pacingAccel = new PacingDirector(77);
-    pacingNormal.planDeliveryPositions(curr as TrailSegment, 0.2, normalDelivs);
-    pacingAccel.planDeliveryPositions(curr as TrailSegment, 0.85, accelDelivs);
-    expect(accelDelivs[0]!).toBeLessThan(normalDelivs[0]!);
+    // Verify PacingDirector maintains steady cadence without pack-capacity acceleration
+    const delivsRunA: number[] = [];
+    const delivsRunB: number[] = [];
+    const pacingA = new PacingDirector(77);
+    const pacingB = new PacingDirector(77);
+    pacingA.planDeliveryPositions(curr as TrailSegment, delivsRunA);
+    pacingB.planDeliveryPositions(curr as TrailSegment, delivsRunB);
+    expect(delivsRunA).toEqual(delivsRunB);
+    if (delivsRunA.length > 0) {
+      expect(delivsRunA[0]!).toBeGreaterThanOrEqual(115);
+    }
 
     // Also verify zero-allocation intent path runs cleanly
     const intent = createMutablePlayerIntent();

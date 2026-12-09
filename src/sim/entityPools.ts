@@ -6,6 +6,7 @@ import type {
   PresentPoolView,
   RampPoolView,
   SkiTrackPoolView,
+  SlalomGatePoolView,
   StructurePoolView,
   TossedPresentPoolView,
 } from './contracts';
@@ -18,6 +19,7 @@ export const MAX_CREATURES = 48;
 export const MAX_SKI_TRACKS = 256;
 export const MAX_RAMPS = 64;
 export const MAX_STRUCTURES = 64;
+export const MAX_SLALOM_GATES = 64;
 
 export class HazardPool implements HazardPoolView {
   count = 0;
@@ -985,6 +987,86 @@ export class StructurePool implements StructurePoolView {
   }
 }
 
+export class SlalomGatePool implements SlalomGatePoolView {
+  count = 0;
+  readonly capacity: number;
+  readonly segmentIds: Int32Array;
+  readonly posX: Float32Array;
+  readonly posY: Float32Array;
+  readonly posZ: Float32Array;
+  readonly yawRad: Float32Array;
+  readonly halfWidth: Float32Array;
+  readonly colorCode: Uint8Array;
+  readonly passed: Uint8Array;
+
+  constructor(capacity = MAX_SLALOM_GATES) {
+    this.capacity = capacity;
+    this.segmentIds = new Int32Array(capacity);
+    this.posX = new Float32Array(capacity);
+    this.posY = new Float32Array(capacity);
+    this.posZ = new Float32Array(capacity);
+    this.yawRad = new Float32Array(capacity);
+    this.halfWidth = new Float32Array(capacity);
+    this.colorCode = new Uint8Array(capacity);
+    this.passed = new Uint8Array(capacity);
+  }
+
+  add(
+    segmentId: number,
+    posX: number,
+    posY: number,
+    posZ: number,
+    yawRad: number,
+    halfWidth: number,
+    colorCode: number,
+  ): number {
+    if (this.count >= this.capacity) return -1;
+    const i = this.count++;
+    this.segmentIds[i] = segmentId;
+    this.posX[i] = posX;
+    this.posY[i] = posY;
+    this.posZ[i] = posZ;
+    this.yawRad[i] = yawRad;
+    this.halfWidth[i] = halfWidth;
+    this.colorCode[i] = colorCode;
+    this.passed[i] = 0;
+    return i;
+  }
+
+  pruneBySegment(segmentId: number): void {
+    let i = 0;
+    while (i < this.count) {
+      if (this.segmentIds[i] === segmentId) {
+        const last = --this.count;
+        if (i !== last) {
+          this.segmentIds[i] = this.segmentIds[last]!;
+          this.posX[i] = this.posX[last]!;
+          this.posY[i] = this.posY[last]!;
+          this.posZ[i] = this.posZ[last]!;
+          this.yawRad[i] = this.yawRad[last]!;
+          this.halfWidth[i] = this.halfWidth[last]!;
+          this.colorCode[i] = this.colorCode[last]!;
+          this.passed[i] = this.passed[last]!;
+        }
+      } else {
+        i++;
+      }
+    }
+  }
+
+  shiftOrigin(dx: number, dy: number, dz: number): void {
+    for (let i = 0; i < this.count; i++) {
+      this.posX[i] = this.posX[i]! - dx;
+      this.posY[i] = this.posY[i]! - dy;
+      this.posZ[i] = this.posZ[i]! - dz;
+    }
+  }
+
+  clear(): void {
+    this.count = 0;
+  }
+}
+
 export class EntityPools implements EntityPoolViews {
   readonly hazards = new HazardPool();
   readonly presents = new PresentPool();
@@ -994,6 +1076,7 @@ export class EntityPools implements EntityPoolViews {
   readonly skiTracks = new SkiTrackPool();
   readonly ramps = new RampPool();
   readonly structures = new StructurePool();
+  readonly slalomGates = new SlalomGatePool();
 
   capturePreviousPoses(): void {
     this.tossedPresents.capturePrevious();
@@ -1007,6 +1090,7 @@ export class EntityPools implements EntityPoolViews {
     this.creatures.pruneBySegment(segmentId);
     this.ramps.pruneBySegment(segmentId);
     this.structures.pruneBySegment(segmentId);
+    this.slalomGates.pruneBySegment(segmentId);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
@@ -1018,6 +1102,7 @@ export class EntityPools implements EntityPoolViews {
     this.skiTracks.shiftOrigin(dx, dy, dz);
     this.ramps.shiftOrigin(dx, dy, dz);
     this.structures.shiftOrigin(dx, dy, dz);
+    this.slalomGates.shiftOrigin(dx, dy, dz);
   }
 
   clear(): void {
@@ -1029,5 +1114,6 @@ export class EntityPools implements EntityPoolViews {
     this.skiTracks.clear();
     this.ramps.clear();
     this.structures.clear();
+    this.slalomGates.clear();
   }
 }

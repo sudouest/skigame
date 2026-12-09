@@ -1,9 +1,8 @@
 import { getCreatureDef } from '../content/creatures';
-import { getPresentDef, resolvePresentTier } from '../content/presents';
 import { getStageDef } from '../content/stages';
-import type { PresentTier, SkierDef, StageBadge } from '../content/types';
+import type { SkierDef, StageBadge } from '../content/types';
 import type { TiltControlStatus } from '../core/input';
-import { clamp } from '../core/math';
+import { clamp, lerp, smoothstep } from '../core/math';
 import type { SimEventMap } from '../sim/contracts';
 import type { LeakCheckStatus } from './types';
 
@@ -14,8 +13,6 @@ export interface StageDisplayInfo {
   readonly badgeShape: StageBadge['shape'];
   readonly badgeSymbol: string;
   readonly badgeColor: string;
-  readonly multiplier: number;
-  readonly multiplierLabel: string;
 }
 
 export interface SkierCardDisplayInfo {
@@ -129,29 +126,10 @@ const SKIER_PORTRAIT_SVGS: Readonly<Record<string, string>> = {
     '</svg>',
 };
 
-export type PopupTone = 'gift' | 'rare' | 'gold' | 'delivery' | 'fork' | 'warning' | 'stumble';
-
-export interface PopupDescriptor {
-  readonly title: string;
-  readonly subtitle: string;
-  readonly tone: PopupTone;
-  readonly durationSec: number;
-}
-
-export type PickupBurstTone = 'gift' | 'rare' | 'gold';
-
-export interface PickupBurstDisplay {
+export interface DeliveryScrollDisplay {
+  readonly text: string;
   readonly pointsText: string;
-  readonly countText: string;
-  readonly highestTier: PresentTier;
-  readonly hasHighlight: boolean;
-  readonly tone: PickupBurstTone;
-}
-
-export interface DeliveryRibbonDisplay {
-  readonly pointsText: string;
-  readonly detailText: string;
-  readonly comboText: string;
+  readonly timeText: string;
   readonly durationSec: number;
 }
 
@@ -162,12 +140,8 @@ export interface CreatureBeaconDisplay {
   readonly durationSec: number;
 }
 
-export interface StumbleChipDisplay {
-  readonly text: string;
-  readonly durationSec: number;
-}
-
 export type ClockUrgency = 'normal' | 'warn' | 'critical';
+export type SunsetHeatTier = 'cool' | 'warm' | 'hot' | 'critical';
 
 export function formatSunsetClock(seconds: number): string {
   const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
@@ -188,6 +162,282 @@ export function formatTimeBonusTag(seconds: number): string {
   return Number.isInteger(rounded) ? `+${rounded}s` : `+${rounded.toFixed(1)}s`;
 }
 
+export function computeDaylightElapsedRatio(timeRemainingSec: number, maxTimeSec: number): number {
+  if (!Number.isFinite(timeRemainingSec) || !Number.isFinite(maxTimeSec) || maxTimeSec <= 0) {
+    return 0;
+  }
+  return clamp(1 - timeRemainingSec / maxTimeSec, 0, 1);
+}
+
+export function computeSunsetWarmth(timeRemainingSec: number, maxTimeSec: number): number {
+  const elapsed = computeDaylightElapsedRatio(timeRemainingSec, maxTimeSec);
+  return smoothstep(0.45, 0.96, elapsed);
+}
+
+export interface SunsetBarVisualState {
+  sunJourney: number;
+  warmth: number;
+  criticalFactor: number;
+  bluePulseMix: number;
+  skyWarmthOpacity: number;
+  haloOpacity: number;
+  raysOpacity: number;
+  pulseStrength: number;
+  pulseFreqHz: number;
+  sunScale: number;
+  haloScale: number;
+  raysScale: number;
+  raysAngleDeg: number;
+  rimGlowAlpha: number;
+  rimGlowBlurPx: number;
+  vignetteOpacity: number;
+}
+
+export function createSunsetBarVisualState(): SunsetBarVisualState {
+  return {
+    sunJourney: 0,
+    warmth: 0,
+    criticalFactor: 0,
+    bluePulseMix: 0,
+    skyWarmthOpacity: 0,
+    haloOpacity: 0,
+    raysOpacity: 0,
+    pulseStrength: 0,
+    pulseFreqHz: 0.55,
+    sunScale: 1,
+    haloScale: 0.78,
+    raysScale: 0.9,
+    raysAngleDeg: 0,
+    rimGlowAlpha: 0,
+    rimGlowBlurPx: 7,
+    vignetteOpacity: 0,
+  };
+}
+
+/**
+ * Evaluates smooth C1 curves for full-bar yellow->orange->red solar progression, halo fade-in,
+ * stronger pulse amplitude/frequency, deepening twilight-blue pulse mix, and rim glow. Zero allocations.
+ */
+export function evaluateSunsetBarVisualState(
+  elapsedRatio: number,
+  pulsePhaseRad: number,
+  activeBlend: number,
+  prefersReducedMotion: boolean,
+  out: SunsetBarVisualState,
+): SunsetBarVisualState {
+  const elapsed = Number.isFinite(elapsedRatio) ? clamp(elapsedRatio, 0, 1) : 0;
+  const active = Number.isFinite(activeBlend) ? clamp(activeBlend, 0, 1) : 0;
+  const sunJourney = smoothstep(0.05, 0.96, elapsed);
+  const warmth = smoothstep(0.45, 0.96, elapsed);
+  // Pulse timeline for the 90s track: begins in the last 45s (elapsed 0.5), stays inconspicuous
+  // until the last 15s (elapsed ~0.833), then ramps to full intensity by the last 5s (~0.944).
+  const pulseOnset = smoothstep(0.5, 0.8333, elapsed);
+  const criticalFactor = smoothstep(0.8333, 0.9444, elapsed);
+  const pulseLevel = 0.15 * pulseOnset + 0.85 * criticalFactor;
+
+  const haloBase = smoothstep(0.2, 0.92, elapsed);
+  const raysBase = smoothstep(0.32, 0.92, elapsed);
+  const pulseStrength = pulseLevel * active;
+  const pulseFreqHz = 0.5 + 0.25 * pulseOnset + 0.7 * criticalFactor;
+  const pulseWave = prefersReducedMotion ? 0 : 0.5 - 0.5 * Math.cos(pulsePhaseRad);
+
+  const rimEnvelope = smoothstep(0.8333, 0.9444, elapsed);
+  const rimPulse = rimEnvelope * (0.45 + 0.5 * pulseWave) * active;
+
+  out.sunJourney = sunJourney;
+  out.warmth = warmth;
+  out.criticalFactor = criticalFactor;
+  out.bluePulseMix = pulseWave * pulseStrength * lerp(0.42, 0.9, criticalFactor);
+  out.skyWarmthOpacity = warmth * 0.85;
+  out.haloOpacity = haloBase * (1 - 0.36 * (1 - pulseWave) * pulseStrength);
+  out.raysOpacity = raysBase * (1 - 0.48 * (1 - pulseWave) * pulseStrength);
+  out.pulseStrength = pulseStrength;
+  out.pulseFreqHz = pulseFreqHz;
+  out.sunScale = 1 + pulseWave * lerp(0.1, 0.28, criticalFactor) * pulseStrength;
+  out.haloScale =
+    0.78 + 0.24 * haloBase + pulseWave * lerp(0.24, 0.5, criticalFactor) * pulseStrength;
+  out.raysScale =
+    0.9 + 0.14 * raysBase + pulseWave * lerp(0.18, 0.38, criticalFactor) * pulseStrength;
+  out.raysAngleDeg = prefersReducedMotion ? 0 : ((pulsePhaseRad * 180) / Math.PI) * 0.25;
+  out.rimGlowAlpha = rimPulse;
+  out.rimGlowBlurPx = 7 + rimEnvelope * (8 + 10 * pulseWave);
+  out.vignetteOpacity =
+    smoothstep(0.8333, 0.96, elapsed) * (0.58 + 0.28 * criticalFactor * pulseWave) * active;
+  return out;
+}
+
+export interface SunsetColorPalette {
+  readonly outerRays: string;
+  readonly innerRays: string;
+  readonly face: string;
+  readonly cheek: string;
+  readonly stroke: string;
+  readonly raysTint: string;
+  readonly haloBackground: string;
+  readonly rimRgb: string;
+}
+
+function sampleTripletChannel(c0: number, c1: number, c2: number, t: number): number {
+  if (t <= 0.5) {
+    return lerp(c0, c1, clamp(t * 2, 0, 1));
+  }
+  return lerp(c1, c2, clamp((t - 0.5) * 2, 0, 1));
+}
+
+function rgbToHsv(
+  r: number,
+  g: number,
+  b: number,
+): { h: number; s: number; v: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const delta = max - min;
+
+  let h = 0;
+  if (delta > 1e-6) {
+    if (max === rn) {
+      h = 60 * (((gn - bn) / delta) % 6);
+    } else if (max === gn) {
+      h = 60 * ((bn - rn) / delta + 2);
+    } else {
+      h = 60 * ((rn - gn) / delta + 4);
+    }
+  }
+  if (h < 0) h += 360;
+  const s = max > 1e-6 ? delta / max : 0;
+  return { h, s, v: max };
+}
+
+function hsvToRgbTuple(h: number, s: number, v: number): string {
+  const c = v * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = v - c;
+  let rn = 0;
+  let gn = 0;
+  let bn = 0;
+  if (h < 60) {
+    rn = c;
+    gn = x;
+  } else if (h < 120) {
+    rn = x;
+    gn = c;
+  } else if (h < 180) {
+    gn = c;
+    bn = x;
+  } else if (h < 240) {
+    gn = x;
+    bn = c;
+  } else if (h < 300) {
+    rn = x;
+    bn = c;
+  } else {
+    rn = c;
+    bn = x;
+  }
+  const r = Math.round(clamp((rn + m) * 255, 0, 255));
+  const g = Math.round(clamp((gn + m) * 255, 0, 255));
+  const b = Math.round(clamp((bn + m) * 255, 0, 255));
+  return `${r}, ${g}, ${b}`;
+}
+
+/**
+ * Blends warm gold/orange/red solar RGB into a deepening blue via the crimson->violet twilight arc
+ * so the color pulse never passes through murky green or desaturated gray.
+ */
+function mixWarmToBlueRgb(
+  warmR: number,
+  warmG: number,
+  warmB: number,
+  blueR: number,
+  blueG: number,
+  blueB: number,
+  mix: number,
+): string {
+  if (mix <= 1e-4) {
+    return `${Math.round(warmR)}, ${Math.round(warmG)}, ${Math.round(warmB)}`;
+  }
+  if (mix >= 1 - 1e-4) {
+    return `${Math.round(blueR)}, ${Math.round(blueG)}, ${Math.round(blueB)}`;
+  }
+  const w = rgbToHsv(warmR, warmG, warmB);
+  const b = rgbToHsv(blueR, blueG, blueB);
+  const deltaH = b.h > w.h ? b.h - 360 - w.h : b.h - w.h;
+  const h = (((w.h + deltaH * mix) % 360) + 360) % 360;
+  const s = lerp(w.s, b.s, mix);
+  const v = lerp(w.v, b.v, mix);
+  return hsvToRgbTuple(h, s, v);
+}
+
+function sampleWarmVsBlueRgb(
+  warmStops: readonly [number, number, number, number, number, number, number, number, number],
+  blueStops: readonly [number, number, number, number, number, number, number, number, number],
+  journey: number,
+  blueMix: number,
+): string {
+  const wr = sampleTripletChannel(warmStops[0], warmStops[3], warmStops[6], journey);
+  const wg = sampleTripletChannel(warmStops[1], warmStops[4], warmStops[7], journey);
+  const wb = sampleTripletChannel(warmStops[2], warmStops[5], warmStops[8], journey);
+  const br = sampleTripletChannel(blueStops[0], blueStops[3], blueStops[6], journey);
+  const bg = sampleTripletChannel(blueStops[1], blueStops[4], blueStops[7], journey);
+  const bb = sampleTripletChannel(blueStops[2], blueStops[5], blueStops[8], journey);
+  return mixWarmToBlueRgb(wr, wg, wb, br, bg, bb, blueMix);
+}
+
+const SUN_OUTER_WARM = [255, 224, 92, 255, 146, 36, 235, 36, 30] as const;
+const SUN_OUTER_BLUE = [52, 78, 178, 26, 44, 126, 14, 26, 84] as const;
+const SUN_INNER_WARM = [248, 186, 44, 236, 102, 24, 188, 22, 26] as const;
+const SUN_INNER_BLUE = [36, 58, 152, 18, 32, 104, 10, 18, 68] as const;
+const SUN_FACE_WARM = [255, 240, 134, 255, 178, 56, 255, 68, 42] as const;
+const SUN_FACE_BLUE = [86, 114, 206, 46, 66, 154, 22, 38, 108] as const;
+const SUN_CHEEK_WARM = [245, 166, 74, 238, 98, 44, 196, 28, 34] as const;
+const SUN_CHEEK_BLUE = [58, 82, 180, 32, 48, 130, 16, 28, 88] as const;
+const SUN_STROKE_WARM = [141, 82, 24, 120, 44, 18, 76, 15, 12] as const;
+const SUN_STROKE_BLUE = [18, 30, 84, 10, 18, 56, 6, 10, 36] as const;
+const HALO_CORE_WARM = [255, 226, 104, 255, 150, 42, 255, 58, 38] as const;
+const HALO_CORE_BLUE = [72, 104, 206, 36, 58, 154, 18, 36, 112] as const;
+const HALO_MID_WARM = [255, 186, 56, 242, 96, 28, 214, 26, 28] as const;
+const HALO_MID_BLUE = [36, 60, 162, 18, 34, 114, 9, 18, 76] as const;
+const RAYS_WARM = [255, 204, 72, 255, 136, 36, 255, 58, 36] as const;
+const RAYS_BLUE = [80, 112, 212, 44, 68, 164, 28, 48, 128] as const;
+const RIM_WARM = [255, 182, 62, 248, 114, 38, 238, 46, 34] as const;
+
+export function evaluateSunsetColorPalette(
+  sunJourney: number,
+  bluePulseMix = 0,
+): SunsetColorPalette {
+  const t = Number.isFinite(sunJourney) ? clamp(sunJourney, 0, 1) : 0;
+  const mix = Number.isFinite(bluePulseMix) ? clamp(bluePulseMix, 0, 1) : 0;
+
+  const outerRgb = sampleWarmVsBlueRgb(SUN_OUTER_WARM, SUN_OUTER_BLUE, t, mix);
+  const innerRgb = sampleWarmVsBlueRgb(SUN_INNER_WARM, SUN_INNER_BLUE, t, mix);
+  const faceRgb = sampleWarmVsBlueRgb(SUN_FACE_WARM, SUN_FACE_BLUE, t, mix);
+  const cheekRgb = sampleWarmVsBlueRgb(SUN_CHEEK_WARM, SUN_CHEEK_BLUE, t, mix);
+  const strokeRgb = sampleWarmVsBlueRgb(SUN_STROKE_WARM, SUN_STROKE_BLUE, t, mix);
+  const raysRgb = sampleWarmVsBlueRgb(RAYS_WARM, RAYS_BLUE, t, mix);
+  const haloCoreRgb = sampleWarmVsBlueRgb(HALO_CORE_WARM, HALO_CORE_BLUE, t, mix);
+  const haloMidRgb = sampleWarmVsBlueRgb(HALO_MID_WARM, HALO_MID_BLUE, t, mix);
+  // Track rim glow stays warm-only so it never reads as a dark border
+  const rimRgb = sampleWarmVsBlueRgb(RIM_WARM, RIM_WARM, t, 0);
+
+  const richFactor = Math.max(t, mix);
+  const coreAlpha = lerp(0.68, 0.96, richFactor).toFixed(2);
+  const midAlpha = lerp(0.36, 0.62, richFactor).toFixed(2);
+
+  return {
+    outerRays: `rgb(${outerRgb})`,
+    innerRays: `rgb(${innerRgb})`,
+    face: `rgb(${faceRgb})`,
+    cheek: `rgb(${cheekRgb})`,
+    stroke: `rgb(${strokeRgb})`,
+    raysTint: `rgb(${raysRgb})`,
+    haloBackground: `radial-gradient(circle, rgba(${haloCoreRgb}, ${coreAlpha}) 0%, rgba(${haloMidRgb}, ${midAlpha}) 54%, rgba(${haloMidRgb}, 0) 80%)`,
+    rimRgb,
+  };
+}
+
 export function getClockUrgency(seconds: number, clockEnabled: boolean): ClockUrgency {
   if (!clockEnabled || !Number.isFinite(seconds)) {
     return 'normal';
@@ -201,6 +451,26 @@ export function getClockUrgency(seconds: number, clockEnabled: boolean): ClockUr
   return 'normal';
 }
 
+export function getSunsetHeatTier(
+  timeRemainingSec: number,
+  maxTimeSec: number,
+  active: boolean,
+): SunsetHeatTier {
+  if (!active || !Number.isFinite(timeRemainingSec)) {
+    return 'cool';
+  }
+  if (timeRemainingSec <= 5.0) {
+    return 'critical';
+  }
+  if (timeRemainingSec <= 15.0) {
+    return 'hot';
+  }
+  if (computeSunsetWarmth(timeRemainingSec, maxTimeSec) >= 0.2) {
+    return 'warm';
+  }
+  return 'cool';
+}
+
 export function formatScore(score: number): string {
   const safe = Number.isFinite(score) ? Math.max(0, Math.round(score)) : 0;
   return safe.toLocaleString('en-US');
@@ -212,12 +482,6 @@ export function formatDistanceM(distanceM: number): string {
     return `${(safe / 1000).toFixed(2)} km`;
   }
   return `${Math.floor(safe)} m`;
-}
-
-export function formatMultiplier(multiplier: number): string {
-  const safe = Number.isFinite(multiplier) ? Math.max(1, multiplier) : 1;
-  const rounded = Math.round(safe * 10) / 10;
-  return Number.isInteger(rounded) ? `x${rounded}` : `x${rounded.toFixed(1)}`;
 }
 
 export function computeRatio01(current: number, duration: number): number {
@@ -267,8 +531,6 @@ export function formatStageDisplay(stageId: string | null): StageDisplayInfo {
       badgeShape: 'square',
       badgeSymbol: '■',
       badgeColor: '#2563eb',
-      multiplier: 1,
-      multiplierLabel: '1x',
     };
   }
   return {
@@ -278,8 +540,6 @@ export function formatStageDisplay(stageId: string | null): StageDisplayInfo {
     badgeShape: def.badge.shape,
     badgeSymbol: getBadgeSymbol(def.badge.shape),
     badgeColor: def.badge.color,
-    multiplier: def.scoreMultiplier,
-    multiplierLabel: `${def.scoreMultiplier}x`,
   };
 }
 
@@ -303,9 +563,11 @@ export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
       case 'iceGrip':
         perkLabel = `+${Math.round((perk.value - 1) * 100)}% Ice Grip`;
         break;
-      case 'daylightClock':
-        perkLabel = `+${Math.round((perk.value - 1) * 100)}% Delivery Time`;
+      case 'daylightClock': {
+        const sec = Math.max(1, Math.round(perk.value));
+        perkLabel = `+${sec}s / Gift`;
         break;
+      }
       case 'yetiRepellent':
         perkLabel = 'Yeti Deterrent';
         break;
@@ -328,116 +590,15 @@ export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
   };
 }
 
-export function formatPickupPopup(ev: SimEventMap['PRESENT_PICKED_UP']): PopupDescriptor {
-  const def = getPresentDef(ev.presentDefId);
-  const tier = def?.tier ?? resolvePresentTier(ev.presentDefId);
-  const full = ev.carriedCount >= ev.maxCapacity;
-  const tone: PopupTone =
-    tier === 'deluxe' ? 'gold' : tier === 'rare' ? 'rare' : 'gift';
-  const label =
-    tier === 'deluxe'
-      ? '★ DELUXE GIFT'
-      : tier === 'rare'
-        ? '◆ RARE GIFT'
-        : (def?.name ?? 'GIFT').toUpperCase();
+export function formatDeliveryScrollCallout(
+  ev: Pick<SimEventMap['PRESENT_DELIVERED'], 'pointsAwarded' | 'timeBonusSec'>,
+): DeliveryScrollDisplay {
+  const pointsText = `+${formatScore(ev.pointsAwarded)}`;
+  const timeText = formatTimeBonusTag(ev.timeBonusSec);
   return {
-    title: `+${ev.pickupPoints} ${label}`,
-    subtitle: full
-      ? `Pack Full (${ev.carriedCount}/${ev.maxCapacity}) — Find Children!`
-      : `Pack ${ev.carriedCount}/${ev.maxCapacity}`,
-    tone,
-    durationSec: 1.5,
-  };
-}
-
-export function formatDeliveryPopup(ev: SimEventMap['PRESENT_DELIVERED']): PopupDescriptor {
-  const multNote = ev.comboMultiplier > 1 ? ` · ${formatMultiplier(ev.comboMultiplier)} COMBO` : '';
-  return {
-    title: `+${formatScore(ev.pointsAwarded)} DELIVERED!`,
-    subtitle: `${ev.countDelivered} ${ev.countDelivered === 1 ? 'Gift' : 'Gifts'}${multNote}`,
-    tone: 'delivery',
-    durationSec: 2.1,
-  };
-}
-
-export function formatForkEnteredPopup(ev: SimEventMap['FORK_ENTERED']): PopupDescriptor {
-  const stage = formatStageDisplay(ev.newStageId);
-  const sideLabel = ev.chosenSide === 'left' ? 'Left Fork' : 'Right Fork';
-  const multText = stage.multiplier > 1 ? ` · ${stage.multiplierLabel} Score` : '';
-  return {
-    title: `${stage.badgeSymbol} ${stage.name.toUpperCase()}`,
-    subtitle: `${sideLabel}${multText}`,
-    tone: 'fork',
-    durationSec: 2.2,
-  };
-}
-
-export function formatCreatureTelegraphPopup(
-  ev: SimEventMap['CREATURE_TELEGRAPH'],
-): PopupDescriptor {
-  const creature = getCreatureDef(ev.creatureDefId);
-  const creatureName = (creature?.name ?? 'CREATURE').toUpperCase();
-  const distText = `${Math.max(1, Math.round(ev.distanceToPlayerM))} m`;
-  const title =
-    ev.edgeSide === 'left'
-      ? `◀ ${creatureName} LEFT!`
-      : ev.edgeSide === 'right'
-        ? `${creatureName} RIGHT! ▶`
-        : `⚠ ${creatureName} AHEAD!`;
-  return {
-    title,
-    subtitle: `${distText} away — Carve clear!`,
-    tone: 'warning',
-    durationSec: 1.85,
-  };
-}
-
-export function formatWipeoutEventPopup(ev: SimEventMap['PLAYER_WIPEOUT']): PopupDescriptor | null {
-  if (ev.effect !== 'stumble') {
-    return null;
-  }
-  const dropped =
-    ev.presentsDropped > 0
-      ? `Dropped ${ev.presentsDropped} ${ev.presentsDropped === 1 ? 'gift' : 'gifts'}`
-      : 'Keep carving!';
-  return {
-    title: 'STUMBLE!',
-    subtitle: dropped,
-    tone: 'stumble',
-    durationSec: 1.4,
-  };
-}
-
-export function formatPickupBurstChip(
-  totalPoints: number,
-  count: number,
-  highestTier: PresentTier = 'common',
-): PickupBurstDisplay {
-  const safePoints = Number.isFinite(totalPoints) ? Math.max(0, Math.round(totalPoints)) : 0;
-  const safeCount = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0;
-  const tone: PickupBurstTone =
-    highestTier === 'deluxe' ? 'gold' : highestTier === 'rare' ? 'rare' : 'gift';
-  return {
-    pointsText: `+${formatScore(safePoints)}`,
-    countText: safeCount > 1 ? `×${safeCount}` : '',
-    highestTier,
-    hasHighlight: tone !== 'gift',
-    tone,
-  };
-}
-
-export function formatDeliveryRibbon(
-  ev: SimEventMap['PRESENT_DELIVERED'],
-): DeliveryRibbonDisplay {
-  const safeCount = Number.isFinite(ev.countDelivered)
-    ? Math.max(0, Math.round(ev.countDelivered))
-    : 0;
-  const comboText =
-    ev.comboMultiplier > 1 ? formatMultiplier(ev.comboMultiplier).replace(/^x/, '×') : '';
-  return {
-    pointsText: `+${formatScore(ev.pointsAwarded)}`,
-    detailText: `${safeCount} DELIVERED`,
-    comboText,
+    text: timeText.length > 0 ? `${pointsText} · ${timeText}` : pointsText,
+    pointsText,
+    timeText,
     durationSec: 2.1,
   };
 }
@@ -455,19 +616,6 @@ export function formatCreatureEdgeBeacon(
     distanceText: `${safeDist}m`,
     creatureName,
     durationSec: 1.85,
-  };
-}
-
-export function formatStumbleChip(ev: SimEventMap['PLAYER_WIPEOUT']): StumbleChipDisplay | null {
-  if (ev.effect !== 'stumble') {
-    return null;
-  }
-  const safeDropped = Number.isFinite(ev.presentsDropped)
-    ? Math.max(0, Math.round(ev.presentsDropped))
-    : 0;
-  return {
-    text: safeDropped > 0 ? `STUMBLE · -${safeDropped}` : 'STUMBLE',
-    durationSec: 1.35,
   };
 }
 

@@ -4,7 +4,12 @@ import type { ProfilerSnapshot } from '../../core/profiler';
 import type { SimEventMap } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
 import { GameUI } from '../gameUi';
-import { createLeakCheckStatus, createRenderTelemetryStats, type GameUICallbacks } from '../types';
+import {
+  createLeakCheckStatus,
+  createRenderTelemetryStats,
+  type GameUICallbacks,
+  type WorldToScreenProjector,
+} from '../types';
 
 class MockClassList {
   private readonly classes = new Set<string>();
@@ -47,6 +52,8 @@ class MockElement {
   readonly style: Record<string, string> = {};
   readonly classList: MockClassList;
   parentElement: MockElement | null = null;
+  clientWidth = 1000;
+  clientHeight = 700;
   textContent = '';
   innerHTML = '';
   type = '';
@@ -139,12 +146,12 @@ class MockDocument {
   }
 }
 
-describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
-  it('updates HUD without per-frame DOM node creation, fires pooled event popups, and cleans up on dispose()', () => {
+describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, and dispose', () => {
+  it('mounts parchment & carved-wood pills with zero per-frame DOM node creation and clean dispose()', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);
     const eventBus = new EventBus<SimEventMap>();
-    const sim = new SkiSimulation({ seed: 42, eventBus });
+    const sim = new SkiSimulation({ seed: 42, gameMode: 'sunset', eventBus });
 
     let startCalls = 0;
     let blizzardCalls = 0;
@@ -172,11 +179,25 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
 
     const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
     const createdAtInit = doc.createdCount;
-    expect(eventBus.listenerCount()).toBe(4);
+    expect(eventBus.listenerCount()).toBe(2);
     expect(mountEl.children.length).toBe(1);
-    expect(mountEl.findByClass('sg-edge-pulse')).toHaveLength(0);
-    expect(mountEl.findByClass('sg-edge-left')).toHaveLength(0);
-    expect(mountEl.findByClass('sg-edge-right')).toHaveLength(0);
+
+    // Unified carved-wood parchment HUD bar (score | sunset progress bar | pause); zero carry/numeric-clock/legacy chrome
+    expect(mountEl.findByClass('sg-hud-bar')).toHaveLength(1);
+    expect(mountEl.findByClass('sg-bar-flourish')).toHaveLength(2);
+    expect(mountEl.findByClass('sg-sunset-track-wrap')).toHaveLength(1);
+    expect(mountEl.findByClass('sg-sunset-sun-marker')).toHaveLength(1);
+    expect(mountEl.findByClass('sg-btn-pause')).toHaveLength(1);
+    expect(mountEl.findByClass('sg-bag-count')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-bag-seg')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-clock-time')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-hud-pill-left')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-hud-pill-right')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-combo-badge')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-broadcast-ribbon')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-stage-pill')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-world-pickup')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-world-delivery')).toHaveLength(4);
 
     const profiler: ProfilerSnapshot = {
       frameMs: 4.2,
@@ -207,7 +228,7 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       totalLeaks: 0,
     };
 
-    // Verify all 6 storybook skier cards render in exact roster order with portrait medallions
+    // All 6 skier cards render in exact roster order with portrait medallions & updated Clockwork perk label
     const skierCards = mountEl.findByClass('sg-skier-card');
     expect(skierCards.map((c) => c.dataset.skierId)).toEqual([
       'skier_fox',
@@ -217,13 +238,14 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       'skier_nutcracker',
       'skier_clockwork',
     ]);
+    expect(skierCards[5]!.findByClass('sg-skier-perk')[0]!.textContent).toBe('+1s / Gift');
     const portraits = mountEl.findByClass('sg-skier-portrait');
     expect(portraits).toHaveLength(6);
     for (const portrait of portraits) {
       expect(portrait.innerHTML).toContain('<svg');
     }
 
-    // Click Start + Skier cards + Snow toggle + Tilt steering buttons (modal & HUD)
+    // Start + Skier selection + utility controls
     mountEl.findByClass('sg-cta-primary')[0]!.click();
     skierCards[1]!.click();
     expect(selectedSkier).toBe('skier_badger');
@@ -237,29 +259,21 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     expect(blizzardCalls).toBe(1);
     expect(tiltCalls).toEqual([true, false, true]);
 
-    // Emit multiple events to saturate & recycle the 5-slot popup pool
+    // Burst pickups above pool size recycle cleanly with 0 DOM allocations
     const sampleGifts = ['gift_common', 'gift_uncommon', 'gift_classic', 'gift_rare', 'gift_deluxe'] as const;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 14; i++) {
       eventBus.emit('PRESENT_PICKED_UP', {
         presentDefId: sampleGifts[i % sampleGifts.length]!,
         worldX: 0,
         worldY: 0,
         worldZ: -i * 5,
-        pickupPoints: 25,
-        carriedCount: i + 1,
+        lockedPoints: i % 2 === 0 ? 200 : 50,
+        timeBonusSec: 2,
+        isGlowing: i % 2 === 0,
+        carriedCount: (i % 12) + 1,
         maxCapacity: 12,
       });
     }
-    eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear_patrol',
-      soundId: 'bear_roar',
-      worldX: -4,
-      worldY: 0,
-      worldZ: -25,
-      distanceToPlayerM: 24,
-      showEdgeIndicator: true,
-      edgeSide: 'left',
-    });
 
     // Advance 9 seconds without steering -> lazy hint appears
     for (let s = 0; s < 9; s++) {
@@ -280,20 +294,15 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       );
     }
 
-    // Zero additional DOM elements created during updates or event bursts!
     expect(doc.createdCount).toBe(createdAtInit);
-    expect(mountEl.findByClass('sg-fork-banner')).toHaveLength(0);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.textContent).toContain('Tilt Device');
-    expect(mountEl.findByClass('sg-steer-status')[0]!.textContent).toContain('Tilt device');
     expect(mountEl.findByClass('sg-steer-status')[0]!.dataset.tone).toBe('ok');
-    expect(mountEl.findByClass('sg-btn-steer-recenter')).toHaveLength(0);
-    expect(mountEl.findByClass('sg-btn-hud-recenter')).toHaveLength(0);
     expect(mountEl.findByClass('sg-btn-tilt')[0]!.attributes['aria-pressed']).toBe('true');
     expect(mountEl.findByClass('sg-telemetry')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-overlay')[0]!.classList.contains('sg-hidden')).toBe(true);
 
-    // Warning ribbon triggers if HUD Tilt fails while playing, and unsupported hides HUD Tilt button
+    // Warning toast triggers if tilt fails while playing, and unsupported hides tilt button
     ui.update(
       {
         simState: sim.getState(),
@@ -325,8 +334,7 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       },
       0.016,
     );
-    expect(mountEl.findByClass('sg-broadcast-ribbon')[0]!.dataset.tone).toBe('warning');
-    expect(mountEl.findByClass('sg-steer-status')[0]!.dataset.tone).toBe('warn');
+    expect(mountEl.findByClass('sg-toast-pill')[0]!.classList.contains('sg-hidden')).toBe(false);
 
     ui.update(
       {
@@ -345,10 +353,8 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     );
     expect(mountEl.findByClass('sg-btn-tilt')[0]!.classList.contains('sg-hidden')).toBe(true);
     expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.dataset.disabled).toBe('true');
-    expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.attributes['aria-disabled']).toBe('true');
     expect(doc.createdCount).toBe(createdAtInit);
 
-    // Dispose unsubscribes every EventBus listener and unmounts cleanly
     ui.dispose();
     sim.dispose();
     expect(eventBus.listenerCount()).toBe(0);
@@ -359,7 +365,7 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);
     const eventBus = new EventBus<SimEventMap>();
-    const sim = new SkiSimulation({ seed: 99, eventBus });
+    const sim = new SkiSimulation({ seed: 99, gameMode: 'sunset', eventBus });
     const callbacks: GameUICallbacks = {
       onStart: () => {},
       onResume: () => {},
@@ -388,7 +394,11 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
     };
     const renderStats = createRenderTelemetryStats();
     const leakStatus = createLeakCheckStatus();
-    const stepUi = (dtSec: number): void => {
+    const stepUi = (
+      dtSec: number,
+      projectWorldToScreen?: WorldToScreenProjector,
+      overlayMode: 'start' | 'playing' | 'paused' | 'gameover' = 'playing',
+    ): void => {
       ui.update(
         {
           simState: sim.getState(),
@@ -400,7 +410,8 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
           telemetryVisible: false,
           tiltEnabled: false,
           tiltStatus: 'inactive',
-          overlayMode: 'playing',
+          overlayMode,
+          projectWorldToScreen,
         },
         dtSec,
       );
@@ -409,387 +420,297 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       ui.dispose();
       sim.dispose();
     };
-    return { doc, mountEl, eventBus, ui, createdAtInit, stepUi, dispose };
+    return { doc, mountEl, eventBus, sim, ui, createdAtInit, stepUi, dispose };
   }
 
-  it('coalesces rapid PRESENT_PICKED_UP events into a single pickup chip with zero DOM allocation', () => {
-    const { doc, mountEl, eventBus, createdAtInit, stepUi, dispose } = createHarness();
-    const chip = mountEl.findByClass('sg-pickup-chip')[0]!;
-    const pointsEl = mountEl.findByClass('sg-pickup-points')[0]!;
-    const starEl = mountEl.findByClass('sg-pickup-star')[0]!;
-    const countEl = mountEl.findByClass('sg-pickup-count')[0]!;
+  it('keeps the unified Score & Sunset Progress Bar visible, highlights Golden Glow, and smoothly animates sun travel, halo fade-in, color, and pulse', () => {
+    const { doc, mountEl, sim, createdAtInit, stepUi, dispose } = createHarness();
+    const hudBar = mountEl.findByClass('sg-hud-bar')[0]!;
+    const scoreVal = mountEl.findByClass('sg-score-value')[0]!;
+    const divider = mountEl.findByClass('sg-bar-divider')[0]!;
+    const sunsetWrap = mountEl.findByClass('sg-sunset-track-wrap')[0]!;
+    const sunsetTrack = mountEl.findByClass('sg-sunset-track')[0]!;
+    const skyWarmth = mountEl.findByClass('sg-sunset-sky-warmth')[0]!;
+    const sunMarker = mountEl.findByClass('sg-sunset-sun-marker')[0]!;
+    const sunHalo = mountEl.findByClass('sg-sunset-sun-halo')[0]!;
+    const sunEmblem = mountEl.findByClass('sg-sunset-sun-emblem')[0]!;
+    const vignette = mountEl.findByClass('sg-sunset-vignette')[0]!;
 
-    eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_common',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -10,
-      pickupPoints: 10,
-      carriedCount: 1,
-      maxCapacity: 12,
-    });
-    expect(chip.classList.contains('sg-hidden')).toBe(false);
-    expect(chip.dataset.tone).toBe('gift');
-    expect(pointsEl.textContent).toBe('+10');
-    expect(starEl.classList.contains('sg-hidden')).toBe(true);
-    expect(countEl.classList.contains('sg-hidden')).toBe(true);
+    const internal = sim.getState() as unknown as {
+      score: number;
+      clockEnabled: boolean;
+      goldenGlowRemainingSec: number;
+      goldenPickupsTotal: number;
+      timeRemainingSec: number;
+      maxTimeSec: number;
+    };
+    internal.score = 2550;
+    internal.timeRemainingSec = 75;
+    internal.maxTimeSec = 90;
+    stepUi(0.016);
 
-    eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_rare',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -15,
-      pickupPoints: 100,
-      carriedCount: 2,
-      maxCapacity: 12,
-    });
-    expect(chip.dataset.tone).toBe('rare');
-    expect(pointsEl.textContent).toBe('+110');
-    expect(starEl.classList.contains('sg-hidden')).toBe(false);
-    expect(countEl.classList.contains('sg-hidden')).toBe(false);
-    expect(countEl.textContent).toBe('×2');
+    expect(scoreVal.textContent).toBe('2,550');
+    expect(hudBar.classList.contains('sg-golden-active')).toBe(false);
+    expect(parseFloat(sunMarker.style.left ?? '-1')).toBeCloseTo(16.67, 1);
+    expect(parseFloat(skyWarmth.style.opacity ?? '-1')).toBe(0);
+    expect(parseFloat(sunHalo.style.opacity ?? '-1')).toBe(0);
+    expect(sunsetWrap.dataset.heat).toBe('cool');
+    expect(sunsetWrap.dataset.urgency).toBe('normal');
+    const initialHudBorder = hudBar.style.borderColor;
+    const initialTrackBorder = sunsetTrack.style.borderColor;
+    const coolHaloBg = sunHalo.style.background;
 
-    eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_deluxe',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -20,
-      pickupPoints: 250,
-      carriedCount: 3,
-      maxCapacity: 12,
-    });
-    expect(chip.dataset.tone).toBe('gold');
-    expect(pointsEl.textContent).toBe('+360');
-    expect(starEl.classList.contains('sg-hidden')).toBe(false);
-    expect(countEl.classList.contains('sg-hidden')).toBe(false);
-    expect(countEl.textContent).toBe('×3');
-    expect(doc.createdCount).toBe(createdAtInit);
+    // Golden Glow highlights unified bar without changing border colors
+    internal.goldenGlowRemainingSec = 5.4;
+    stepUi(0.016);
+    expect(hudBar.classList.contains('sg-golden-active')).toBe(true);
+    expect(hudBar.style.borderColor).toBe(initialHudBorder);
 
-    stepUi(1.5);
-    expect(chip.classList.contains('sg-hidden')).toBe(true);
+    // Sun moves smoothly into warm zone -> halo fades in gradually and colors begin shifting
+    internal.timeRemainingSec = 24.0;
+    for (let f = 0; f < 45; f++) stepUi(0.016);
+    expect(parseFloat(sunMarker.style.left ?? '0')).toBeGreaterThan(70);
+    expect(parseFloat(skyWarmth.style.opacity ?? '0')).toBeGreaterThan(0.35);
+    const warmHaloOpacity = parseFloat(sunHalo.style.opacity ?? '0');
+    expect(warmHaloOpacity).toBeGreaterThan(0.15);
+    expect(warmHaloOpacity).toBeLessThan(0.9);
+    expect(sunHalo.style.background).not.toBe(coolHaloBg);
+    expect(sunsetTrack.style.borderColor).toBe(initialTrackBorder);
+    expect(sunsetWrap.dataset.heat).toBe('warm');
 
-    // Higher tier does not downgrade when a lower-tier gift follows inside the same burst window
-    eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_rare',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -25,
-      pickupPoints: 100,
-      carriedCount: 4,
-      maxCapacity: 12,
-    });
-    eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_common',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -30,
-      pickupPoints: 10,
-      carriedCount: 5,
-      maxCapacity: 12,
-    });
-    expect(chip.dataset.tone).toBe('rare');
-    expect(pointsEl.textContent).toBe('+110');
-    expect(starEl.classList.contains('sg-hidden')).toBe(false);
-    expect(countEl.textContent).toBe('×2');
+    // Nearing ridge (<= 15s) -> hotter halo, continuous warn state, unchanging border colors
+    internal.timeRemainingSec = 14.0;
+    for (let f = 0; f < 45; f++) stepUi(0.016);
+    expect(parseFloat(sunHalo.style.opacity ?? '0')).toBeGreaterThan(warmHaloOpacity);
+    expect(sunsetTrack.style.borderColor).toBe(initialTrackBorder);
+    expect(sunsetWrap.dataset.heat).toBe('hot');
+    expect(sunsetWrap.dataset.urgency).toBe('warn');
+
+    // Last 5 seconds -> stronger rhythmic pulse scale, live halo red<->inky-blue color pulse, soft rim glow (no dark spread ring)
+    internal.timeRemainingSec = 4.2;
+    let maxCritScale = 1;
+    let minCritScale = 2;
+    const seenHaloBgs = new Set<string>();
+    for (let f = 0; f < 60; f++) {
+      stepUi(0.016);
+      const m = /scale\(([^)]+)\)/.exec(sunEmblem.style.transform ?? '');
+      if (m) {
+        const s = parseFloat(m[1]!);
+        if (s > maxCritScale) maxCritScale = s;
+        if (s < minCritScale) minCritScale = s;
+      }
+      if (sunHalo.style.background) {
+        seenHaloBgs.add(sunHalo.style.background);
+      }
+    }
+    const criticalLeft = parseFloat(sunMarker.style.left ?? '0');
+    expect(criticalLeft).toBeGreaterThan(93);
+    expect(parseFloat(skyWarmth.style.opacity ?? '0')).toBeGreaterThan(0.75);
+    expect(maxCritScale - minCritScale).toBeGreaterThan(0.18);
+    expect(seenHaloBgs.size).toBeGreaterThan(6);
+    expect(sunsetTrack.style.boxShadow).toContain('rgba(');
+    expect(sunsetTrack.style.boxShadow).not.toContain('0 0 0 ');
+    expect(hudBar.style.borderColor).toBe(initialHudBorder);
+    expect(sunsetTrack.style.borderColor).toBe(initialTrackBorder);
+    expect(sunsetWrap.dataset.heat).toBe('critical');
+    expect(sunsetWrap.dataset.urgency).toBe('critical');
+    expect(parseFloat(vignette.style.opacity ?? '0')).toBeGreaterThan(0.4);
+
+    // Adding delivery time glides smoothly toward 50% rather than jumping in 1 frame
+    internal.timeRemainingSec = 45.0;
+    stepUi(0.016);
+    const afterOneFrameLeft = parseFloat(sunMarker.style.left ?? '0');
+    expect(afterOneFrameLeft).toBeLessThan(criticalLeft);
+    expect(afterOneFrameLeft).toBeGreaterThan(85);
+    for (let f = 0; f < 75; f++) stepUi(0.016);
+    expect(parseFloat(sunMarker.style.left ?? '0')).toBeCloseTo(50, 0);
+    expect(parseFloat(sunHalo.style.opacity ?? '1')).toBeLessThan(0.4);
+    expect(sunsetWrap.dataset.heat).toBe('cool');
+    expect(sunsetWrap.dataset.urgency).toBe('normal');
+
+    internal.timeRemainingSec = 75.0;
+    for (let f = 0; f < 75; f++) stepUi(0.016);
+    expect(parseFloat(sunHalo.style.opacity ?? '1')).toBeLessThan(0.05);
+    expect(sunsetTrack.style.boxShadow).toBe('');
+
+    // Disabling sunset clock hides progress bar + divider while preserving score bar
+    internal.clockEnabled = false;
+    stepUi(0.016);
+    expect(sunsetWrap.classList.contains('sg-hidden')).toBe(true);
+    expect(divider.classList.contains('sg-hidden')).toBe(true);
+
+    // Summary strip shows Golden Gifts on Sundown modal
+    internal.goldenPickupsTotal = 7;
+    stepUi(0.016, undefined, 'gameover');
+    const summaryVals = mountEl.findByClass('sg-summary-stat-val');
+    expect(summaryVals[3]!.textContent).toBe('7');
     expect(doc.createdCount).toBe(createdAtInit);
 
     dispose();
   });
 
-  it('shows PRESENT_DELIVERED in the single-slot broadcast ribbon with time bonus and replaces prior ribbon cleanly', () => {
-    const { mountEl, eventBus, stepUi, dispose } = createHarness();
-    const ribbon = mountEl.findByClass('sg-broadcast-ribbon')[0]!;
-    const primary = mountEl.findByClass('sg-ribbon-primary')[0]!;
-    const detail = mountEl.findByClass('sg-ribbon-detail')[0]!;
-    const timeTag = mountEl.findByClass('sg-ribbon-time')[0]!;
-    const combo = mountEl.findByClass('sg-ribbon-combo')[0]!;
+  it('projects pooled delivery scroll popups, hides pickup/stumble popups, shifts across WORLD_REBASED, and resets cleanly', () => {
+    const { doc, mountEl, eventBus, ui, createdAtInit, stepUi, dispose } = createHarness();
+    const worldPopupsEl = mountEl.findByClass('sg-world-popups')[0]!;
+    const deliveries = mountEl.findByClass('sg-world-delivery');
 
-    eventBus.emit('PRESENT_DELIVERED', {
-      deliveryZoneId: 'child_solo',
-      countDelivered: 2,
-      pointsAwarded: 400,
-      comboMultiplier: 1,
-      totalScore: 400,
-      timeBonusSec: 3.2,
-      worldX: 0,
+    // World-to-screen projector simulating camera at z = 6 looking forward along -Z
+    let camZ = 6;
+    let allowBehind = false;
+    const projector: WorldToScreenProjector = (wx, _wy, wz, out) => {
+      if (wz > camZ - 0.5 && !allowBehind) {
+        out.visible = false;
+        return false;
+      }
+      out.x = 500 + wx * 20;
+      out.y = 350;
+      out.visible = true;
+      return true;
+    };
+
+    // 1. Package pickups emit NO floating value callouts
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: -1,
       worldY: 0,
-      worldZ: -50,
+      worldZ: -14,
+      lockedPoints: 50,
+      timeBonusSec: 1,
+      isGlowing: false,
+      carriedCount: 1,
+      maxCapacity: 12,
     });
-    expect(ribbon.classList.contains('sg-hidden')).toBe(false);
-    expect(ribbon.dataset.tone).toBe('delivery');
-    expect(primary.textContent).toBe('+400');
-    expect(detail.textContent).toBe('2 DELIVERED');
-    expect(timeTag.classList.contains('sg-hidden')).toBe(false);
-    expect(timeTag.textContent).toBe('+3.2s');
-    expect(combo.classList.contains('sg-hidden')).toBe(true);
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_uncommon',
+      worldX: 2,
+      worldY: 0,
+      worldZ: -20,
+      lockedPoints: 200,
+      timeBonusSec: 2,
+      isGlowing: true,
+      carriedCount: 2,
+      maxCapacity: 12,
+    });
+    expect(worldPopupsEl.findByClass('sg-world-pickup')).toHaveLength(0);
+    for (const d of deliveries) {
+      expect(d.classList.contains('sg-hidden')).toBe(true);
+    }
 
+    // 2. Delivery scroll callout (+1,400 · +9s)
     eventBus.emit('PRESENT_DELIVERED', {
       deliveryZoneId: 'village_plaza',
       countDelivered: 4,
       pointsAwarded: 1400,
-      comboMultiplier: 3,
-      totalScore: 1800,
-      worldX: 0,
-      worldY: 0,
-      worldZ: -90,
-    });
-    expect(mountEl.findByClass('sg-broadcast-ribbon').length).toBe(1);
-    expect(primary.textContent).toBe('+1,400');
-    expect(detail.textContent).toBe('4 DELIVERED');
-    expect(timeTag.classList.contains('sg-hidden')).toBe(true);
-    expect(combo.classList.contains('sg-hidden')).toBe(false);
-    expect(combo.textContent).toBe('×3');
-
-    stepUi(2.2);
-    expect(ribbon.classList.contains('sg-hidden')).toBe(true);
-    dispose();
-  });
-
-  it('keeps bear beacons removed, auto-fades points HUD unless score changes, and drives Sunset Clock urgency cues', () => {
-    const doc = new MockDocument();
-    const mountEl = new MockElement('div', doc);
-    const eventBus = new EventBus<SimEventMap>();
-    const sim = new SkiSimulation({ seed: 77, gameMode: 'sunset', eventBus });
-    const callbacks: GameUICallbacks = {
-      onStart: () => {},
-      onResume: () => {},
-      onRestart: () => {},
-      onSelectSkier: () => {},
-      onTogglePause: () => {},
-      onToggleBlizzard: () => {},
-      onToggleDebugDraw: () => {},
-      onToggleTelemetry: () => {},
-      onSetTiltEnabled: () => {},
-    };
-    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
-    const profiler: ProfilerSnapshot = {
-      frameMs: 4.0,
-      simMs: 1.0,
-      renderMs: 2.5,
-      streamMs: 0.5,
-      avgFrameMs: 16.6,
-      avgSimMs: 1.0,
-      avgRenderMs: 2.5,
-      maxFrameMs: 8.0,
-      maxSimMs: 2.0,
-      fps: 60,
-      simSteps: 1,
-    };
-    const renderStats = createRenderTelemetryStats();
-    const leakStatus = createLeakCheckStatus();
-
-    const pointsHud = mountEl.findByClass('sg-points-hud')[0]!;
-    const clockWrap = mountEl.findByClass('sg-clock-wrap')[0]!;
-    const clockPill = mountEl.findByClass('sg-clock-pill')[0]!;
-    const clockTime = mountEl.findByClass('sg-clock-time')[0]!;
-    const clockBonus = mountEl.findByClass('sg-clock-bonus')[0]!;
-    const countdown = mountEl.findByClass('sg-clock-countdown')[0]!;
-    const vignette = mountEl.findByClass('sg-sunset-vignette')[0]!;
-
-    // 1. Points start hidden/faded out; CREATURE_TELEGRAPH emits zero peripheral beacons
-    expect(pointsHud.classList.contains('sg-points-faded')).toBe(true);
-    expect(pointsHud.classList.contains('sg-points-visible')).toBe(false);
-    eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear_patrol',
-      soundId: 'bear_roar',
-      worldX: -6,
+      totalScore: 2550,
+      timeBonusSec: 9,
+      worldX: 5,
       worldY: 0,
       worldZ: -30,
-      distanceToPlayerM: 22,
-      showEdgeIndicator: true,
-      edgeSide: 'left',
     });
-    expect(mountEl.findByClass('sg-edge-pulse')).toHaveLength(0);
+    const d0 = deliveries[0]!;
+    expect(d0.classList.contains('sg-hidden')).toBe(false);
+    expect(d0.findByClass('sg-world-delivery-text')[0]!.textContent).toBe('+1,400 · +9s');
 
-    // 2. Pickup loads backpack without revealing score HUD; delivery updates score & reveals points HUD for 2.4s
-    eventBus.emit('PRESENT_PICKED_UP', {
-      presentDefId: 'gift_rare',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -20,
-      pickupPoints: 0,
-      carriedCount: 1,
-      maxCapacity: 12,
+    stepUi(0.2, projector);
+    expect(d0.style.transform).toContain('600.0px');
+
+    // Rebase shifts active world anchors identically so projected positions stay accurate
+    camZ = 6 - (-128);
+    allowBehind = false;
+    eventBus.emit('WORLD_REBASED', {
+      rebaseCount: 1,
+      deltaX: 0,
+      deltaY: 0,
+      deltaZ: -128,
+      totalOffsetX: 0,
+      totalOffsetY: 0,
+      totalOffsetZ: -128,
     });
-    ui.update(
-      {
-        simState: sim.getState(),
-        profiler,
-        renderStats,
-        leakStatus,
-        hasSteered: true,
-        debugDrawEnabled: false,
-        telemetryVisible: false,
-        tiltEnabled: false,
-        tiltStatus: 'inactive',
-        overlayMode: 'playing',
-      },
-      0.1,
-    );
-    expect(pointsHud.classList.contains('sg-points-faded')).toBe(true);
-    expect(pointsHud.classList.contains('sg-points-visible')).toBe(false);
-    expect(clockWrap.classList.contains('sg-hidden')).toBe(false);
-    expect(clockTime.textContent).toBe('1:15');
-    expect(clockPill.dataset.urgency).toBe('normal');
+    stepUi(0.2, projector);
+    expect(d0.style.transform).toContain('600.0px');
+    expect(parseFloat(d0.style.opacity ?? '0')).toBeGreaterThan(0.5);
 
-    (sim.getState() as unknown as { score: number }).score = 240;
-    eventBus.emit('PRESENT_DELIVERED', {
-      deliveryZoneId: 'child_solo',
-      countDelivered: 1,
-      pointsAwarded: 240,
-      comboMultiplier: 1.5,
-      totalScore: 240,
-      timeBonusSec: 4.5,
-      worldX: 0,
-      worldY: 0,
-      worldZ: -35,
-    });
-    ui.update(
-      {
-        simState: sim.getState(),
-        profiler,
-        renderStats,
-        leakStatus,
-        hasSteered: true,
-        debugDrawEnabled: false,
-        telemetryVisible: false,
-        tiltEnabled: false,
-        tiltStatus: 'inactive',
-        overlayMode: 'playing',
-      },
-      0.016,
-    );
-    expect(pointsHud.classList.contains('sg-points-visible')).toBe(true);
+    // Even if camera passes behind already-projected delivery popup, it coasts smoothly instead of popping or jumping
+    const beforeBehindYMatch = /translate3d\([^,]+,\s*([^p]+)px/.exec(d0.style.transform ?? '');
+    expect(beforeBehindYMatch).not.toBeNull();
+    const beforeBehindY = parseFloat(beforeBehindYMatch![1]!);
+    camZ = -200;
+    stepUi(0.05, projector);
+    const afterBehindYMatch = /translate3d\([^,]+,\s*([^p]+)px/.exec(d0.style.transform ?? '');
+    expect(afterBehindYMatch).not.toBeNull();
+    const afterBehindY = parseFloat(afterBehindYMatch![1]!);
+    expect(parseFloat(d0.style.opacity ?? '0')).toBeGreaterThan(0.5);
+    expect(Math.abs(beforeBehindY - afterBehindY)).toBeLessThan(2.5);
 
-    for (let i = 0; i < 6; i++) {
-      ui.update(
-        {
-          simState: sim.getState(),
-          profiler,
-          renderStats,
-          leakStatus,
-          hasSteered: true,
-          debugDrawEnabled: false,
-          telemetryVisible: false,
-          tiltEnabled: false,
-          tiltStatus: 'inactive',
-          overlayMode: 'playing',
-        },
-        0.5,
-      );
-    }
-    expect(pointsHud.classList.contains('sg-points-faded')).toBe(true);
-    expect(pointsHud.classList.contains('sg-points-visible')).toBe(false);
-
-    // 3. Low-time warning & critical clock reminders + delivery bonus tag
-    const internal = sim.getState() as unknown as {
-      timeRemainingSec: number;
-      skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
-      airlift: {
-        active: boolean;
-        phase: 'approach' | 'hoist' | 'transit' | 'dropoff' | 'depart' | 'none';
-        progress: number;
+    // Defensive rebase regression check: new run rebaseCount 0 -> 1 works even without explicit resetRunState
+    const { sim } = { sim: new SkiSimulation({ seed: 2 }) };
+    const mutState = sim.getState() as unknown as {
+      rebase: {
+        rebaseCount: number;
+        offsetX: number;
+        offsetY: number;
+        offsetZ: number;
+        lastDeltaX: number;
+        lastDeltaY: number;
+        lastDeltaZ: number;
       };
     };
-    internal.timeRemainingSec = 14.0;
+    mutState.rebase.rebaseCount = 0;
     ui.update(
       {
         simState: sim.getState(),
-        profiler,
-        renderStats,
-        leakStatus,
+        profiler: {
+          frameMs: 4.2,
+          simMs: 1.1,
+          renderMs: 2.8,
+          streamMs: 0.3,
+          avgFrameMs: 16.6,
+          avgSimMs: 1.0,
+          avgRenderMs: 2.5,
+          maxFrameMs: 8.0,
+          maxSimMs: 2.0,
+          fps: 60.2,
+          simSteps: 1,
+        },
+        renderStats: createRenderTelemetryStats(),
+        leakStatus: createLeakCheckStatus(),
         hasSteered: true,
         debugDrawEnabled: false,
         telemetryVisible: false,
         tiltEnabled: false,
         tiltStatus: 'inactive',
         overlayMode: 'playing',
+        projectWorldToScreen: projector,
       },
       0.016,
     );
-    expect(clockPill.dataset.urgency).toBe('warn');
-    expect(vignette.dataset.urgency).toBe('warn');
-
-    internal.timeRemainingSec = 4.2;
-    internal.skierState = 'airlift';
-    internal.airlift.active = true;
-    internal.airlift.phase = 'transit';
-    internal.airlift.progress = 0.55;
-    ui.update(
-      {
-        simState: sim.getState(),
-        profiler,
-        renderStats,
-        leakStatus,
-        hasSteered: true,
-        debugDrawEnabled: false,
-        telemetryVisible: false,
-        tiltEnabled: false,
-        tiltStatus: 'inactive',
-        overlayMode: 'playing',
-      },
-      0.016,
-    );
-    expect(clockTime.textContent).toBe('4.2s');
-    expect(clockPill.dataset.urgency).toBe('critical');
-    expect(vignette.dataset.urgency).toBe('critical');
-    expect(countdown.classList.contains('sg-hidden')).toBe(false);
-    expect(countdown.textContent).toBe('5s!');
-    expect(mountEl.findByClass('sg-wipeout-title')[0]!.textContent).toContain('Helicopter Rescue');
-
+    camZ = 6;
     eventBus.emit('PRESENT_DELIVERED', {
       deliveryZoneId: 'village_plaza',
       countDelivered: 2,
       pointsAwarded: 500,
-      comboMultiplier: 2,
-      totalScore: 600,
-      timeBonusSec: 5.5,
-      worldX: 0,
+      totalScore: 3050,
+      timeBonusSec: 4,
+      worldX: 5,
       worldY: 0,
-      worldZ: -80,
+      worldZ: -30,
     });
-    expect(clockBonus.classList.contains('sg-hidden')).toBe(false);
-    expect(clockBonus.textContent).toBe('+5.5s');
-
-    ui.update(
-      {
-        simState: sim.getState(),
-        profiler,
-        renderStats,
-        leakStatus,
-        hasSteered: true,
-        debugDrawEnabled: false,
-        telemetryVisible: false,
-        tiltEnabled: false,
-        tiltStatus: 'inactive',
-        overlayMode: 'gameover',
-      },
-      0.016,
-    );
-    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Sundown');
-    expect(mountEl.findByClass('sg-cta-primary')[0]!.textContent).toBe('Ski Again');
-
-    ui.dispose();
+    camZ = 6 - (-128);
+    eventBus.emit('WORLD_REBASED', {
+      rebaseCount: 1,
+      deltaX: 0,
+      deltaY: 0,
+      deltaZ: -128,
+      totalOffsetX: 0,
+      totalOffsetY: 0,
+      totalOffsetZ: -128,
+    });
+    const d1 = deliveries.find((el) => !el.classList.contains('sg-hidden') && el !== d0) ?? d0;
+    stepUi(0.05, projector);
+    expect(d1.style.transform).toContain('600.0px');
     sim.dispose();
-  });
 
-  it('announces FORK_ENTERED inline on stage pill, shows stumble chip without screen flash, and resets cleanly', () => {
-    const { mountEl, eventBus, ui, stepUi, dispose } = createHarness();
-    const stagePill = mountEl.findByClass('sg-stage-pill')[0]!;
-    const chip = mountEl.findByClass('sg-pickup-chip')[0]!;
-    const ribbon = mountEl.findByClass('sg-broadcast-ribbon')[0]!;
-    expect(mountEl.findByClass('sg-stumble-flash')).toHaveLength(0);
-
-    eventBus.emit('FORK_ENTERED', {
-      chosenSide: 'right',
-      newSegmentId: 2,
-      newStageId: 'icy-black',
-      previousStageId: 'sunny-blue',
-    });
-    expect(stagePill.classList.contains('sg-stage-announce')).toBe(true);
-    stepUi(2.4);
-    expect(stagePill.classList.contains('sg-stage-announce')).toBe(false);
-
+    // 3. Stumbling over a rock emits NO stumble text
     eventBus.emit('PLAYER_WIPEOUT', {
       hazardId: 'boulder_small',
       effect: 'stumble',
@@ -799,34 +720,17 @@ describe('GameUI lifecycle, pooled popups, banners, and dispose', () => {
       worldZ: -40,
       recoverySec: 0,
     });
-    expect(chip.classList.contains('sg-hidden')).toBe(false);
-    expect(chip.dataset.tone).toBe('stumble');
-    expect(chip.findByClass('sg-pickup-points')[0]!.textContent).toBe('STUMBLE · -1');
-    expect(mountEl.findByClass('sg-stumble-flash')).toHaveLength(0);
-
-    stepUi(0.35);
-
-    eventBus.emit('FORK_ENTERED', {
-      chosenSide: 'left',
-      newSegmentId: 3,
-      newStageId: 'sunny-blue',
-      previousStageId: 'icy-black',
-    });
-    eventBus.emit('PRESENT_DELIVERED', {
-      deliveryZoneId: 'child_solo',
-      countDelivered: 1,
-      pointsAwarded: 100,
-      comboMultiplier: 1,
-      totalScore: 100,
-      worldX: 0,
-      worldY: 0,
-      worldZ: -60,
-    });
+    expect(worldPopupsEl.findByClass('sg-world-pickup')).toHaveLength(0);
+    for (const d of deliveries) {
+      expect(d.findByClass('sg-world-delivery-text')[0]!.textContent).not.toContain('STUMBLE');
+    }
 
     ui.resetRunState();
-    expect(stagePill.classList.contains('sg-stage-announce')).toBe(false);
-    expect(chip.classList.contains('sg-hidden')).toBe(true);
-    expect(ribbon.classList.contains('sg-hidden')).toBe(true);
+    for (const d of deliveries) {
+      expect(d.classList.contains('sg-hidden')).toBe(true);
+    }
+    expect(doc.createdCount).toBe(createdAtInit);
+
     dispose();
   });
 });

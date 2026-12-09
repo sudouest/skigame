@@ -354,7 +354,7 @@ describe('Folk A-Frame Chalet, LandmarkModelRegistry & Deterministic Building Va
           seamWorldZ: -220,
           seamYawRad: 0,
         });
-        engine.bakeSegment(seg, pools, 0.25);
+        engine.bakeSegment(seg, pools);
         for (const lm of seg.landmarks) {
           if (lm.kind === 'deliveryLandmark' && lm.visual.kind === 'procedural' && lm.visual.preset === 'cabin') {
             out.push(lm.visual.variant ?? 'default');
@@ -416,7 +416,7 @@ describe('Folk A-Frame Chalet, LandmarkModelRegistry & Deterministic Building Va
         seamWorldZ: -220,
         seamYawRad: 0.28,
       });
-      engine.bakeSegment(seg, pools, 0.25);
+      engine.bakeSegment(seg, pools);
 
       const buildingLms = seg.landmarks.filter(
         (lm) =>

@@ -272,6 +272,7 @@ export function mountSkiGame(
     tiltEnabled: false,
     tiltStatus: input.tiltStatus,
     overlayMode: 'start' as OverlayMode,
+    projectWorldToScreen: renderer.projectWorldToScreen,
   };
 
   let lastObservedTiltStatus = input.tiltStatus;

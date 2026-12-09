@@ -163,6 +163,7 @@ export class ThreeRenderer {
   private viewportWidth: number;
   private viewportHeight: number;
   private aspect: number;
+  private readonly _projScratch = new THREE.Vector3();
   private lastMinHFovDeg: number;
   private lastSpeedFovBoostDeg = 0;
   private lastRebaseCount = 0;
@@ -444,6 +445,49 @@ export class ThreeRenderer {
     return this.sharedMaterials.sharedUniforms;
   }
 
+  /**
+   * Projects a current world-space coordinate into CSS viewport pixels without allocating.
+   * Returns false when behind the camera near plane or outside finite clip range.
+   */
+  readonly projectWorldToScreen = (
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    out: { x: number; y: number; visible: boolean },
+  ): boolean => {
+    if (
+      this.disposed ||
+      !Number.isFinite(worldX) ||
+      !Number.isFinite(worldY) ||
+      !Number.isFinite(worldZ)
+    ) {
+      out.visible = false;
+      return false;
+    }
+
+    this._projScratch.set(worldX, worldY, worldZ).applyMatrix4(this.camera.matrixWorldInverse);
+    if (this._projScratch.z >= -this.camera.near) {
+      out.visible = false;
+      return false;
+    }
+
+    this._projScratch.applyMatrix4(this.camera.projectionMatrix);
+    if (
+      !Number.isFinite(this._projScratch.x) ||
+      !Number.isFinite(this._projScratch.y) ||
+      !Number.isFinite(this._projScratch.z) ||
+      this._projScratch.z > 1.0
+    ) {
+      out.visible = false;
+      return false;
+    }
+
+    out.x = (this._projScratch.x * 0.5 + 0.5) * this.viewportWidth;
+    out.y = (-this._projScratch.y * 0.5 + 0.5) * this.viewportHeight;
+    out.visible = true;
+    return true;
+  };
+
   resize(width: number, height: number): void {
     if (this.disposed) return;
     this.viewportWidth = sanitizeViewportDim(width, this.viewportWidth);
@@ -537,6 +581,7 @@ export class ThreeRenderer {
       this.aspect,
       this.visibilityTuning.portraitFov,
     );
+    this.camera.updateMatrixWorld();
 
     const camDx = simState.currCamera.lookAtX - simState.currCamera.posX;
     const camDz = simState.currCamera.lookAtZ - simState.currCamera.posZ;

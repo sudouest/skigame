@@ -69,6 +69,8 @@ export interface StageTerrainProfile {
   readonly rollerAmplitude: number;
   /** Probability (0..1) of spawning authored ski jump ramps per candidate slot. */
   readonly rampChance: number;
+  /** Probability (0..1) of spawning mid-trail slalom flag gates per candidate slot. */
+  readonly slalomGateChance: number;
 }
 
 export interface WeatherProfile {
@@ -224,7 +226,6 @@ export interface StageDef {
   readonly subtitle: string;
   readonly difficulty: 'green' | 'blue' | 'black';
   readonly pacingRole: 'breather' | 'intense';
-  readonly scoreMultiplier: number;
   readonly badge: StageBadge;
   readonly terrain: StageTerrainProfile;
   readonly landscape: LandscapeProfile;
@@ -329,10 +330,10 @@ export interface PresentDef {
   readonly tier: PresentTier;
   readonly tierRank: 1 | 2 | 3 | 4 | 5;
   readonly visual: VisualSpec;
-  /** Points awarded upon delivery to a DeliveryZone. */
+  /** Base points locked on pickup (doubled to 2x while Golden Glow is active). */
   readonly basePoints: number;
-  /** Small immediate grab feedback points. */
-  readonly pickupPoints: number;
+  /** Whole-second base daylight bonus locked on pickup and awarded on delivery. */
+  readonly timeBonusSec: number;
   /** Slots occupied on the skier's backpack stack. */
   readonly bagWeight: number;
   /** Generous magnetic pickup radius in meters. */
@@ -402,8 +403,6 @@ export interface DeliveryZoneDef {
   readonly deliveryRadius: number;
   /** Elongated trigger length along the trail in meters (~16m). */
   readonly deliveryLength: number;
-  /** Multiplier bonus added per simultaneous delivered gift. */
-  readonly comboBonusPerGift: number;
   readonly childVisuals: readonly VisualSpec[];
   readonly landmarkVisual: VisualSpec;
   readonly landmarkYawPolicy?: LandmarkYawPolicy;
@@ -418,6 +417,7 @@ export type SkierPerk =
   | { readonly type: 'airBoost'; readonly value: number }
   | { readonly type: 'powderFloat'; readonly value: number }
   | { readonly type: 'iceGrip'; readonly value: number }
+  /** Flat whole seconds added to the sunset clock per delivered gift. */
   | { readonly type: 'daylightClock'; readonly value: number }
   | { readonly type: 'yetiRepellent'; readonly value: number };
 

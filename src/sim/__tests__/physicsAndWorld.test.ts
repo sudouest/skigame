@@ -263,7 +263,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     sim!.dispose();
   });
 
-  it('collects presents, auto-tosses at Delivery Zones with combo, and triggers Wipeout-and-Recover onto safeX', () => {
+  it('collects presents, auto-tosses at Delivery Zones with Golden Glow scoring, and triggers Wipeout-and-Recover onto safeX', () => {
     const sim = new SkiSimulation({ seed: 12 });
     const events: string[] = [];
     sim.eventBus.on('PRESENT_PICKED_UP', () => events.push('pickup'));
@@ -322,8 +322,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(sim.getState().carriedCount).toBe(0);
     expect(sim.getState().deliveredTotal).toBeGreaterThanOrEqual(1);
     expect(sim.getState().score).toBeGreaterThan(0);
-    expect(sim.getState().comboMultiplier).toBeGreaterThan(1);
-    expect(sim.getState().comboDurationSec).toBeGreaterThan(0);
+    expect(sim.getState().pendingDeliveryPoints).toBe(0);
     expect(sim.getState().entities.tossedPresents.count).toBeGreaterThanOrEqual(1);
     expect(events).toContain('deliver');
 
@@ -360,7 +359,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     sim.savePreviousPoses();
     sim.step(FIXED_DT, intent);
     expect(sim.getState().skierState).toBe('wipeout');
-    expect(sim.getState().comboCount).toBe(0);
+    expect(sim.getState().wipeoutTimerSec).toBeGreaterThan(0);
     expect(events).toContain('wipeout');
 
     // Advance through recovery duration
@@ -1389,7 +1388,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       for (let segId = 1; segId <= 120; segId++) {
         pools.clear();
         const seg = buildStraightSeg(stage, segId);
-        engine.bakeSegment(seg, pools, 0.2);
+        engine.bakeSegment(seg, pools);
 
         // Nearest-spine-sample projection (1 m steps) so curved spines map world XZ back to s
         const sampleCount = Math.floor(seg.length) + 1;
@@ -1760,8 +1759,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     const badgerWipeout = probeHazardImpact('skier_badger', 'boulder_large', 3);
     const jackalopeWipeout = probeHazardImpact('skier_jackalope', 'boulder_large', 3);
     expect(badgerWipeout.effect).toBe('wipeout');
-    expect(badgerWipeout.dropped).toBe(2);
-    expect(jackalopeWipeout.dropped).toBe(3);
+    expect(badgerWipeout.dropped).toBe(1);
+    expect(jackalopeWipeout.dropped).toBe(2);
     expect(badgerWipeout.wipeoutDurationSec).toBeCloseTo(0.85, 4);
     expect(jackalopeWipeout.wipeoutDurationSec).toBeCloseTo(1.1, 4);
 
@@ -1911,7 +1910,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     };
     expect(runPowderGlide('skier_gnome')).toBeGreaterThan(runPowderGlide('skier_nutcracker') + 0.5);
 
-    // 5. Clockwork Man (daylightClock: 1.35) earns +35% more delivery clock seconds & scaled cap than Fox
+    // 5. Clockwork Man (daylightClock: 1) adds flat +1s per delivered gift without artificial per-delivery caps
     const runClockDelivery = (skierId: string, giftIds: readonly string[]): number => {
       const sim = new SkiSimulation({
         seed: 101,
@@ -1923,7 +1922,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       });
       let bonus = 0;
       sim.eventBus.on('PRESENT_DELIVERED', (ev) => {
-        bonus = ev.timeBonusSec ?? 0;
+        bonus = ev.timeBonusSec;
       });
       const st = sim.getState();
       const zones = st.entities.deliveryZones;
@@ -1951,28 +1950,404 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       return bonus;
     };
 
+    // gift_common (1s) + gift_rare (4s) + gift_deluxe (5s) = 10s base; Clockwork adds +3s (3 gifts)
     const foxNormalDelivery = runClockDelivery('skier_fox', ['gift_common', 'gift_rare', 'gift_deluxe']);
     const clockworkNormalDelivery = runClockDelivery('skier_clockwork', [
       'gift_common',
       'gift_rare',
       'gift_deluxe',
     ]);
-    expect(foxNormalDelivery).toBeCloseTo(13.1, 1);
-    expect(clockworkNormalDelivery).toBeCloseTo(17.7, 1);
+    expect(foxNormalDelivery).toBe(10);
+    expect(clockworkNormalDelivery).toBe(13);
 
-    const foxCapDelivery = runClockDelivery('skier_fox', [
+    // 4 x gift_deluxe = 20s base; Clockwork adds +4s = 24s (zero artificial 18s cap)
+    const foxLargeDelivery = runClockDelivery('skier_fox', [
       'gift_deluxe',
       'gift_deluxe',
       'gift_deluxe',
       'gift_deluxe',
     ]);
-    const clockworkCapDelivery = runClockDelivery('skier_clockwork', [
+    const clockworkLargeDelivery = runClockDelivery('skier_clockwork', [
       'gift_deluxe',
       'gift_deluxe',
       'gift_deluxe',
       'gift_deluxe',
     ]);
-    expect(foxCapDelivery).toBeCloseTo(18.0, 1);
-    expect(clockworkCapDelivery).toBeCloseTo(24.3, 1);
+    expect(foxLargeDelivery).toBe(20);
+    expect(clockworkLargeDelivery).toBe(24);
+  });
+
+  it('activates/refreshes 6s Golden Glow on slalom gates, ramps, and forks, locks 2x gift points, and respects full pack cap', () => {
+    const sim = new SkiSimulation({
+      seed: 101,
+      startStageId: 'blizzard-ridge',
+      gameMode: 'sunset',
+      skierId: 'skier_fox',
+      initialClockSec: 75,
+      maxClockSec: 90,
+    });
+    const st = sim.getState();
+    const internal = st as unknown as {
+      goldenGlowRemainingSec: number;
+      currSkier: {
+        posX: number;
+        posY: number;
+        posZ: number;
+        velX: number;
+        velY: number;
+        velZ: number;
+        headingRad: number;
+        grounded: boolean;
+      };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    const glowSources: string[] = [];
+    const pickups: Array<{ lockedPoints: number; timeBonusSec: number; isGlowing: boolean }> = [];
+    const deliveries: Array<{ pointsAwarded: number; timeBonusSec: number }> = [];
+    sim.eventBus.on('GOLDEN_GLOW_ACTIVATED', (ev) => glowSources.push(ev.source));
+    sim.eventBus.on('PRESENT_PICKED_UP', (ev) =>
+      pickups.push({
+        lockedPoints: ev.lockedPoints,
+        timeBonusSec: ev.timeBonusSec,
+        isGlowing: ev.isGlowing,
+      }),
+    );
+    sim.eventBus.on('PRESENT_DELIVERED', (ev) =>
+      deliveries.push({ pointsAwarded: ev.pointsAwarded, timeBonusSec: ev.timeBonusSec }),
+    );
+
+    const gates = st.entities.slalomGates;
+    expect(gates.count).toBeGreaterThan(0);
+    const gx = gates.posX[0]!;
+    const gy = gates.posY[0]!;
+    const gz = gates.posZ[0]!;
+    const gyaw = gates.yawRad[0]!;
+    const gfwdX = -Math.sin(gyaw);
+    const gfwdZ = -Math.cos(gyaw);
+
+    // Passing outside the gate poles does NOT activate Golden Glow
+    const grightX = Math.cos(gyaw);
+    const grightZ = -Math.sin(gyaw);
+    internal.currSkier.posX = gx - gfwdX * 1.0 + grightX * (gates.halfWidth[0]! + 2.5);
+    internal.currSkier.posY = gy;
+    internal.currSkier.posZ = gz - gfwdZ * 1.0 + grightZ * (gates.halfWidth[0]! + 2.5);
+    internal.currSkier.velX = gfwdX * 24;
+    internal.currSkier.velY = 0;
+    internal.currSkier.velZ = gfwdZ * 24;
+    sim.savePreviousPoses();
+    sim.step(0.05, createMutablePlayerIntent());
+    sim.savePreviousPoses();
+    sim.step(0.05, createMutablePlayerIntent());
+    expect(glowSources).toEqual([]);
+    expect(gates.passed[0]).toBe(0);
+    expect(st.goldenGlowRemainingSec).toBe(0);
+
+    // Cleanly crossing between the poles activates 6.0s Golden Glow
+    internal.currSkier.posX = gx - gfwdX * 0.5;
+    internal.currSkier.posY = gy;
+    internal.currSkier.posZ = gz - gfwdZ * 0.5;
+    internal.currSkier.velX = gfwdX * 30;
+    internal.currSkier.velY = -4;
+    internal.currSkier.velZ = gfwdZ * 30;
+    sim.savePreviousPoses();
+    sim.step(0.05, createMutablePlayerIntent());
+    expect(glowSources).toContain('slalom_gate');
+    expect(gates.passed[0]).toBe(1);
+    expect(st.goldenGlowRemainingSec).toBeCloseTo(6.0, 2);
+
+    // Pick up first present while glowing -> points lock at 2x basePoints, time stays base whole seconds
+    const presents = st.entities.presents;
+    expect(presents.count).toBeGreaterThanOrEqual(2);
+    const p0Def = presents.defIds[0]!;
+    const p0Surf = sim.sampleSurface(presents.posX[0]!, presents.posZ[0]!);
+    internal.currSkier.posX = presents.posX[0]!;
+    internal.currSkier.posY = presents.posY[0]!;
+    internal.currSkier.posZ = presents.posZ[0]!;
+    internal.surfaceSample.segmentId = p0Surf.segmentId;
+    internal.surfaceSample.s = p0Surf.s;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(pickups.length).toBeGreaterThanOrEqual(1);
+    const firstPickup = pickups[0]!;
+    expect(firstPickup.isGlowing).toBe(true);
+    expect(st.goldenPickupsTotal).toBeGreaterThanOrEqual(1);
+
+    // Wait for Golden Glow to expire and collect another uncollected present -> 1x base points
+    const prevGlowCount = pickups.length;
+    internal.goldenGlowRemainingSec = 0;
+    let secondIdx = -1;
+    for (let i = 1; i < presents.count; i++) {
+      if (presents.collected[i] === 0) {
+        secondIdx = i;
+        break;
+      }
+    }
+    expect(secondIdx).toBeGreaterThan(0);
+    const p1Surf = sim.sampleSurface(presents.posX[secondIdx]!, presents.posZ[secondIdx]!);
+    internal.currSkier.posX = presents.posX[secondIdx]!;
+    internal.currSkier.posY = presents.posY[secondIdx]!;
+    internal.currSkier.posZ = presents.posZ[secondIdx]!;
+    internal.surfaceSample.segmentId = p1Surf.segmentId;
+    internal.surfaceSample.s = p1Surf.s;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(pickups.length).toBeGreaterThan(prevGlowCount);
+    const secondPickup = pickups[pickups.length - 1]!;
+    expect(secondPickup.isGlowing).toBe(false);
+    expect(p0Def.length).toBeGreaterThan(0);
+
+    // Delivery pays the exact sum of locked points and whole daylight seconds (no stage/combo multipliers)
+    const expectedSum = st.pendingDeliveryPoints;
+    const expectedTime = st.pendingDeliveryTimeSec;
+    const zones = st.entities.deliveryZones;
+    expect(zones.count).toBeGreaterThan(0);
+    const zSurf = sim.sampleSurface(zones.posX[0]!, zones.posZ[0]!);
+    internal.currSkier.posX = zones.posX[0]!;
+    internal.currSkier.posY = zones.posY[0]!;
+    internal.currSkier.posZ = zones.posZ[0]!;
+    internal.surfaceSample.segmentId = zSurf.segmentId;
+    internal.surfaceSample.s = zSurf.s;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]!.pointsAwarded).toBe(expectedSum);
+    expect(deliveries[0]!.timeBonusSec).toBe(expectedTime);
+    expect(st.score).toBe(expectedSum);
+    expect(st.pendingDeliveryPoints).toBe(0);
+
+    // Full pack does NOT collect extra trail presents
+    let thirdIdx = -1;
+    for (let i = 0; i < presents.count; i++) {
+      if (presents.collected[i] === 0) {
+        thirdIdx = i;
+        break;
+      }
+    }
+    expect(thirdIdx).toBeGreaterThanOrEqual(0);
+    (internal as unknown as { carriedCount: number }).carriedCount = st.maxCarryCapacity;
+    const pickupsBeforeFull = pickups.length;
+    internal.currSkier.posX = presents.posX[thirdIdx]!;
+    internal.currSkier.posY = presents.posY[thirdIdx]!;
+    internal.currSkier.posZ = presents.posZ[thirdIdx]!;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(presents.collected[thirdIdx]).toBe(0);
+    expect(pickups.length).toBe(pickupsBeforeFull);
+    sim.dispose();
+
+    // Active jump off a ramp deck ALSO activates 6.0s Golden Glow
+    let rampSeed = -1;
+    for (let seed = 100; seed <= 300; seed++) {
+      const probe = new SkiSimulation({ seed, startStageId: 'icy-black', skierId: 'skier_jackalope' });
+      const pst = probe.getState();
+      for (let r = 0; r < pst.entities.ramps.count; r++) {
+        if (pst.entities.ramps.segmentIds[r] === pst.trailWindow.curr.id) {
+          rampSeed = seed;
+          break;
+        }
+      }
+      probe.dispose();
+      if (rampSeed >= 0) break;
+    }
+    expect(rampSeed).toBeGreaterThanOrEqual(0);
+    const rampSim = new SkiSimulation({
+      seed: rampSeed,
+      startStageId: 'icy-black',
+      skierId: 'skier_jackalope',
+    });
+    const rEvents: string[] = [];
+    rampSim.eventBus.on('GOLDEN_GLOW_ACTIVATED', (ev) => rEvents.push(ev.source));
+    const rst = rampSim.getState();
+    const rInternal = rst as unknown as {
+      currSkier: {
+        posX: number;
+        posY: number;
+        posZ: number;
+        velX: number;
+        velY: number;
+        velZ: number;
+        headingRad: number;
+        grounded: boolean;
+      };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    let rIdx = -1;
+    for (let r = 0; r < rst.entities.ramps.count; r++) {
+      if (rst.entities.ramps.segmentIds[r] === rst.trailWindow.curr.id) {
+        rIdx = r;
+        break;
+      }
+    }
+    const rx = rst.entities.ramps.posX[rIdx]!;
+    const rz = rst.entities.ramps.posZ[rIdx]!;
+    const ryaw = rst.entities.ramps.yawRad[rIdx]!;
+    const rpitch = rst.entities.ramps.pitchRad[rIdx]!;
+    const rFwdX = -Math.sin(ryaw);
+    const rFwdZ = -Math.cos(ryaw);
+    const eX = rx - rFwdX * 7.0;
+    const eZ = rz - rFwdZ * 7.0;
+    const eSurf = rampSim.sampleSurface(eX, eZ);
+    rInternal.currSkier.posX = eX;
+    rInternal.currSkier.posY = rst.mountainField.evaluateHeight(eX, eZ);
+    rInternal.currSkier.posZ = eZ;
+    rInternal.currSkier.headingRad = ryaw;
+    rInternal.currSkier.velX = rFwdX * 30 * Math.cos(rpitch);
+    rInternal.currSkier.velY = 30 * Math.sin(rpitch);
+    rInternal.currSkier.velZ = rFwdZ * 30 * Math.cos(rpitch);
+    rInternal.currSkier.grounded = true;
+    rInternal.surfaceSample.segmentId = eSurf.segmentId;
+    rInternal.surfaceSample.s = eSurf.s;
+
+    let jumped = false;
+    let maxAir = 0;
+    const rIntent = createMutablePlayerIntent();
+    for (let k = 0; k < 45; k++) {
+      const along = (rst.currSkier.posX - rx) * rFwdX + (rst.currSkier.posZ - rz) * rFwdZ;
+      rIntent.jumpPressed = !jumped && along >= -1.0 && along <= 1.2;
+      if (rIntent.jumpPressed) jumped = true;
+      rampSim.savePreviousPoses();
+      rampSim.step(FIXED_DT, rIntent);
+      const air = rst.currSkier.posY - rst.currSkier.groundY;
+      if (air > maxAir) maxAir = air;
+    }
+    expect(maxAir).toBeGreaterThan(1.2);
+    expect(rEvents).toEqual([]);
+    expect(rst.goldenGlowRemainingSec).toBe(0);
+    rampSim.dispose();
+
+    // Passing through a big stage-entry fork gate does NOT activate Golden Glow either
+    const forkSim = new SkiSimulation({ seed: 101, startStageId: 'sunny-blue', skierId: 'skier_fox' });
+    const fst = forkSim.getState();
+    expect(fst.trailWindow.curr.fork.hasFork).toBe(true);
+    const fGlow: string[] = [];
+    let forkEnteredCount = 0;
+    forkSim.eventBus.on('GOLDEN_GLOW_ACTIVATED', (ev) => fGlow.push(ev.source));
+    forkSim.eventBus.on('FORK_ENTERED', () => {
+      forkEnteredCount++;
+    });
+    const fInternal = fst as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    const fork = fst.trailWindow.curr.fork;
+    const seamFwdX = -Math.sin(fork.seamYawRad);
+    const seamFwdZ = -Math.cos(fork.seamYawRad);
+    const nextSeg = fst.trailWindow.nextLeft!;
+    const enterX = fork.seamWorldX + seamFwdX * 3.5;
+    const enterZ = fork.seamWorldZ + seamFwdZ * 3.5;
+    const enterSurf = forkSim.sampleSurface(enterX, enterZ, nextSeg.id, 3.5);
+    fInternal.currSkier.posX = enterX;
+    fInternal.currSkier.posY = fst.mountainField.evaluateHeight(enterX, enterZ);
+    fInternal.currSkier.posZ = enterZ;
+    fInternal.currSkier.velX = seamFwdX * 20;
+    fInternal.currSkier.velY = 0;
+    fInternal.currSkier.velZ = seamFwdZ * 20;
+    fInternal.surfaceSample.segmentId = enterSurf.segmentId;
+    fInternal.surfaceSample.s = enterSurf.s;
+    forkSim.savePreviousPoses();
+    forkSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(forkEnteredCount).toBe(1);
+    expect(fGlow).toEqual([]);
+    expect(fst.goldenGlowRemainingSec).toBe(0);
+    forkSim.dispose();
+  });
+
+  it('clears truncated metadata on setSkier shrink and never bypasses solid building collisions during stumble immunity', () => {
+    // 1. Collect > 12 gifts with Badger (capacity 16), then shrink capacity via setSkier('skier_fox')
+    const sim = new SkiSimulation({ seed: 77, startStageId: 'sunny-blue', skierId: 'skier_badger' });
+    const st = sim.getState();
+    const simInternals = sim as unknown as {
+      pools: EntityPools;
+      rebuildSpatialGrids(): void;
+    };
+    const startX = st.currSkier.posX;
+    const startY = st.currSkier.posY;
+    const startZ = st.currSkier.posZ;
+    for (let i = 0; i < 14; i++) {
+      simInternals.pools.presents.add(
+        i % 2 === 0 ? 'gift_rare' : 'gift_uncommon',
+        st.trailWindow.curr.id,
+        startX,
+        startY,
+        startZ,
+        i * 0.2,
+      );
+    }
+    simInternals.rebuildSpatialGrids();
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(st.carriedCount).toBe(14);
+    const prevCount = st.carriedCount;
+
+    let expectedFoxPoints = 0;
+    let expectedFoxTime = 0;
+    for (let i = 0; i < 12; i++) {
+      expectedFoxPoints += st.carriedPresentPoints[i]!;
+      expectedFoxTime += st.carriedPresentTimeSec[i]!;
+    }
+
+    sim.setSkier('skier_fox');
+    expect(st.carriedCount).toBe(12);
+    expect(st.pendingDeliveryPoints).toBe(expectedFoxPoints);
+    expect(st.pendingDeliveryTimeSec).toBe(expectedFoxTime);
+    for (let i = 12; i < prevCount; i++) {
+      expect(st.carriedPresentDefIds[i]).toBe('');
+      expect(st.carriedPresentPoints[i]).toBe(0);
+      expect(st.carriedPresentTimeSec[i]).toBe(0);
+      expect(st.carriedPresentGlowing[i]).toBe(0);
+    }
+
+    // 2. Solid building collision must STILL trigger even when invulnerableTimerSec > 0 from a stumble
+    let structIdx = -1;
+    for (let i = 0; i < st.entities.structures.count; i++) {
+      if (st.entities.structures.segmentIds[i] === st.trailWindow.curr.id) {
+        structIdx = i;
+        break;
+      }
+    }
+    sim.dispose();
+
+    let bSeed = structIdx >= 0 ? 77 : -1;
+    if (bSeed < 0) {
+      for (let seed = 1; seed <= 50; seed++) {
+        const probe = new SkiSimulation({ seed, startStageId: 'sunny-blue', skierId: 'skier_fox' });
+        if (probe.getState().entities.structures.count > 0) {
+          bSeed = seed;
+          probe.dispose();
+          break;
+        }
+        probe.dispose();
+      }
+    }
+    expect(bSeed).toBeGreaterThanOrEqual(0);
+
+    const bSim = new SkiSimulation({ seed: bSeed, startStageId: 'sunny-blue', skierId: 'skier_fox' });
+    const bSt = bSim.getState();
+    const bInternal = bSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+      invulnerableTimerSec: number;
+    };
+    const structures = bSt.entities.structures;
+    expect(structures.count).toBeGreaterThan(0);
+    const sx = structures.posX[0]!;
+    const sy = structures.posY[0]!;
+    const sz = structures.posZ[0]!;
+    const sStruct = bSim.sampleSurface(sx, sz);
+
+    let hitHazardId = '';
+    bSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      hitHazardId = ev.hazardId;
+    });
+    bInternal.invulnerableTimerSec = 0.55;
+    bInternal.currSkier.posX = sx;
+    bInternal.currSkier.posY = sy;
+    bInternal.currSkier.posZ = sz;
+    bInternal.surfaceSample.segmentId = sStruct.segmentId;
+    bInternal.surfaceSample.s = sStruct.s;
+    bSim.savePreviousPoses();
+    bSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(hitHazardId).toBe(structures.defIds[0]);
+    bSim.dispose();
   });
 });

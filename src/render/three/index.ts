@@ -186,6 +186,19 @@ export {
   type FolkCabinTileName,
 } from './models/folkCabinModel';
 export {
+  buildSlalomPennantGeometry,
+  buildSlalomPoleGeometry,
+  createSlalomGateAssets,
+  drawSlalomGateAtlas,
+  SLALOM_GATE_ATLAS_SIZE,
+  SLALOM_GATE_ATLAS_TILES,
+  SLALOM_POLE_BASE_Y,
+  SLALOM_POLE_TOP_Y,
+  type SlalomGateAssets,
+  type SlalomGateAtlasTile,
+  type SlalomGateTileName,
+} from './models/slalomGateModel';
+export {
   buildTrailGateGeometries,
   createTrailGateAssets,
   createTrailGateLandmarkDef,
@@ -216,6 +229,7 @@ export {
   buildFivePointStarGeometry,
   buildPresentTierGeometry,
   buildRibbonLoopGeometry,
+  computeGoldenGlowStrength,
   computePresentGlowDistanceFade,
   createPresentHaloTexture,
   createPresentModelAssets,
@@ -223,6 +237,7 @@ export {
   DELUXE_HALOS_PER_PRESENT,
   DELUXE_SPARKLES_PER_PRESENT,
   drawPresentAtlas,
+  evaluatePresentHoverClearance,
   evaluatePresentWorldPose,
   PRESENT_ATLAS_SIZE,
   PRESENT_ATLAS_TILES,

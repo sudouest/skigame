@@ -12,7 +12,7 @@ export const DEFAULT_PRESENT_ID = 'gift_common';
 
 export const PRESENT_COMMON: PresentDef = {
   id: 'gift_common',
-  name: 'Common Parcel',
+  name: 'Parcel',
   tier: 'common',
   tierRank: 1,
   visual: {
@@ -23,8 +23,8 @@ export const PRESENT_COMMON: PresentDef = {
     variant: 'common',
     outline: true,
   },
-  basePoints: 40,
-  pickupPoints: 10,
+  basePoints: 50,
+  timeBonusSec: 1,
   bagWeight: 1,
   pickupRadius: 2.2,
   glowColor: '#c89f76',
@@ -44,7 +44,7 @@ export const PRESENT_COMMON: PresentDef = {
 
 export const PRESENT_UNCOMMON: PresentDef = {
   id: 'gift_uncommon',
-  name: 'Uncommon Gift',
+  name: 'Ribbon Gift',
   tier: 'uncommon',
   tierRank: 2,
   visual: {
@@ -56,7 +56,7 @@ export const PRESENT_UNCOMMON: PresentDef = {
     outline: true,
   },
   basePoints: 100,
-  pickupPoints: 25,
+  timeBonusSec: 2,
   bagWeight: 1,
   pickupRadius: 2.3,
   glowColor: '#67a170',
@@ -76,7 +76,7 @@ export const PRESENT_UNCOMMON: PresentDef = {
 
 export const PRESENT_CLASSIC: PresentDef = {
   id: 'gift_classic',
-  name: 'Classic Gift',
+  name: 'Golden Gift',
   tier: 'classic',
   tierRank: 3,
   visual: {
@@ -88,7 +88,7 @@ export const PRESENT_CLASSIC: PresentDef = {
     outline: true,
   },
   basePoints: 200,
-  pickupPoints: 50,
+  timeBonusSec: 3,
   bagWeight: 1,
   pickupRadius: 2.4,
   glowColor: '#e03e52',
@@ -108,7 +108,7 @@ export const PRESENT_CLASSIC: PresentDef = {
 
 export const PRESENT_RARE: PresentDef = {
   id: 'gift_rare',
-  name: 'Rare Gift',
+  name: 'Frost Gift',
   tier: 'rare',
   tierRank: 4,
   visual: {
@@ -119,8 +119,8 @@ export const PRESENT_RARE: PresentDef = {
     variant: 'rare',
     outline: true,
   },
-  basePoints: 400,
-  pickupPoints: 100,
+  basePoints: 300,
+  timeBonusSec: 4,
   bagWeight: 1,
   pickupRadius: 2.5,
   glowColor: '#6cb8ff',
@@ -141,7 +141,7 @@ export const PRESENT_RARE: PresentDef = {
 
 export const PRESENT_DELUXE: PresentDef = {
   id: 'gift_deluxe',
-  name: 'Deluxe Gift',
+  name: 'Royal Gift',
   tier: 'deluxe',
   tierRank: 5,
   visual: {
@@ -152,8 +152,8 @@ export const PRESENT_DELUXE: PresentDef = {
     variant: 'deluxe',
     outline: true,
   },
-  basePoints: 1000,
-  pickupPoints: 250,
+  basePoints: 500,
+  timeBonusSec: 5,
   bagWeight: 1,
   pickupRadius: 2.7,
   glowColor: '#ffd859',

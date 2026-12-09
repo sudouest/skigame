@@ -55,7 +55,7 @@ import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from './trailWindow';
 
 export const WORLD_REBASE_THRESHOLD_M = 128;
 const MAX_CARRY_CAPACITY = 16;
-const COMBO_DURATION_SEC = 8.0;
+export const GOLDEN_GLOW_DURATION_SEC = 6.0;
 
 const DEFAULT_SUNSET_INITIAL_CLOCK_SEC = 75;
 const DEFAULT_SUNSET_MAX_CLOCK_SEC = 90;
@@ -139,15 +139,18 @@ interface MutableSimState {
   readonly currCamera: CameraPose;
 
   score: number;
-  highCombo: number;
-  comboCount: number;
-  comboMultiplier: number;
-  comboTimerSec: number;
-  comboDurationSec: number;
+  goldenGlowRemainingSec: number;
+  goldenGlowDurationSec: number;
   carriedCount: number;
   maxCarryCapacity: number;
   readonly carriedPresentDefIds: string[];
+  readonly carriedPresentPoints: Int32Array;
+  readonly carriedPresentTimeSec: Int16Array;
+  readonly carriedPresentGlowing: Uint8Array;
+  pendingDeliveryPoints: number;
+  pendingDeliveryTimeSec: number;
   deliveredTotal: number;
+  goldenPickupsTotal: number;
 
   activeStageId: string;
   readonly activeWeather: {
@@ -244,7 +247,9 @@ export class SkiSimulation {
     worldX: 0,
     worldY: 0,
     worldZ: 0,
-    pickupPoints: 0,
+    lockedPoints: 0,
+    timeBonusSec: 0,
+    isGlowing: false,
     carriedCount: 0,
     maxCapacity: 0,
   };
@@ -252,9 +257,21 @@ export class SkiSimulation {
     deliveryZoneId: '',
     countDelivered: 0,
     pointsAwarded: 0,
-    comboMultiplier: 1,
     totalScore: 0,
     timeBonusSec: 0,
+    worldX: 0,
+    worldY: 0,
+    worldZ: 0,
+  };
+  private readonly evGoldenGlow: {
+    source: 'slalom_gate';
+    durationSec: number;
+    worldX: number;
+    worldY: number;
+    worldZ: number;
+  } = {
+    source: 'slalom_gate',
+    durationSec: GOLDEN_GLOW_DURATION_SEC,
     worldX: 0,
     worldY: 0,
     worldZ: 0,
@@ -365,6 +382,7 @@ export class SkiSimulation {
 
   private readonly visitPresentPickup = (idx: number, _distSq: number): void => {
     if (this.pools.presents.collected[idx] !== 0) return;
+    if (this.state.carriedCount >= this.state.maxCarryCapacity) return;
     const defId = this.pools.presents.defIds[idx];
     if (!defId) return;
     const def = getPresentDef(defId);
@@ -383,15 +401,27 @@ export class SkiSimulation {
     const presentCenterY = py + 0.35;
     if (dx * dx + dz * dz <= r * r && Math.abs(skierCenterY - presentCenterY) <= 1.45) {
       this.pools.presents.collected[idx] = 1;
-      if (this.state.carriedCount < this.state.maxCarryCapacity) {
-        this.state.carriedPresentDefIds[this.state.carriedCount++] = def.id;
+      const isGlowing = this.state.goldenGlowRemainingSec > 0;
+      const lockedPoints = isGlowing ? def.basePoints * 2 : def.basePoints;
+      const timeBonusSec = def.timeBonusSec;
+      const slot = this.state.carriedCount++;
+      this.state.carriedPresentDefIds[slot] = def.id;
+      this.state.carriedPresentPoints[slot] = lockedPoints;
+      this.state.carriedPresentTimeSec[slot] = timeBonusSec;
+      this.state.carriedPresentGlowing[slot] = isGlowing ? 1 : 0;
+      this.state.pendingDeliveryPoints += lockedPoints;
+      this.state.pendingDeliveryTimeSec += timeBonusSec;
+      if (isGlowing) {
+        this.state.goldenPickupsTotal++;
       }
 
       this.evPickup.presentDefId = def.id;
       this.evPickup.worldX = px;
       this.evPickup.worldY = py;
       this.evPickup.worldZ = pz;
-      this.evPickup.pickupPoints = 0;
+      this.evPickup.lockedPoints = lockedPoints;
+      this.evPickup.timeBonusSec = timeBonusSec;
+      this.evPickup.isGlowing = isGlowing;
       this.evPickup.carriedCount = this.state.carriedCount;
       this.evPickup.maxCapacity = this.state.maxCarryCapacity;
       this.eventBus.emit('PRESENT_PICKED_UP', this.evPickup);
@@ -495,15 +525,18 @@ export class SkiSimulation {
       currCamera: this.cameraRig.getReadonlyCurr(),
 
       score: 0,
-      highCombo: 0,
-      comboCount: 0,
-      comboMultiplier: 1,
-      comboTimerSec: 0,
-      comboDurationSec: COMBO_DURATION_SEC,
+      goldenGlowRemainingSec: 0,
+      goldenGlowDurationSec: GOLDEN_GLOW_DURATION_SEC,
       carriedCount: 0,
       maxCarryCapacity: Math.min(MAX_CARRY_CAPACITY, this.skierDef.stats.presentCapacity),
       carriedPresentDefIds: new Array<string>(MAX_CARRY_CAPACITY).fill(''),
+      carriedPresentPoints: new Int32Array(MAX_CARRY_CAPACITY),
+      carriedPresentTimeSec: new Int16Array(MAX_CARRY_CAPACITY),
+      carriedPresentGlowing: new Uint8Array(MAX_CARRY_CAPACITY),
+      pendingDeliveryPoints: 0,
+      pendingDeliveryTimeSec: 0,
       deliveredTotal: 0,
+      goldenPickupsTotal: 0,
 
       activeStageId: this.startStageId,
       activeWeather: {
@@ -576,8 +609,16 @@ export class SkiSimulation {
     this.state.maxCarryCapacity = Math.min(MAX_CARRY_CAPACITY, def.stats.presentCapacity);
     this.state.wipeoutDurationSec = def.stats.wipeoutRecoverySec;
     this.state.invulnerableDurationSec = def.stats.invulnerableSec;
-    if (this.state.carriedCount > this.state.maxCarryCapacity) {
+    const prevCarried = this.state.carriedCount;
+    if (prevCarried > this.state.maxCarryCapacity) {
+      for (let i = this.state.maxCarryCapacity; i < prevCarried; i++) {
+        this.state.carriedPresentDefIds[i] = '';
+        this.state.carriedPresentPoints[i] = 0;
+        this.state.carriedPresentTimeSec[i] = 0;
+        this.state.carriedPresentGlowing[i] = 0;
+      }
       this.state.carriedCount = this.state.maxCarryCapacity;
+      this.recomputePendingTotals();
     }
   }
 
@@ -633,13 +674,17 @@ export class SkiSimulation {
     this.state.wipeoutTimerSec = 0;
     this.state.invulnerableTimerSec = 0;
     this.state.score = 0;
-    this.state.highCombo = 0;
-    this.state.comboCount = 0;
-    this.state.comboMultiplier = 1;
-    this.state.comboTimerSec = 0;
+    this.state.goldenGlowRemainingSec = 0;
+    this.state.goldenGlowDurationSec = GOLDEN_GLOW_DURATION_SEC;
     this.state.carriedCount = 0;
     this.state.carriedPresentDefIds.fill('');
+    this.state.carriedPresentPoints.fill(0);
+    this.state.carriedPresentTimeSec.fill(0);
+    this.state.carriedPresentGlowing.fill(0);
+    this.state.pendingDeliveryPoints = 0;
+    this.state.pendingDeliveryTimeSec = 0;
     this.state.deliveredTotal = 0;
+    this.state.goldenPickupsTotal = 0;
 
     this.state.rebase.rebaseCount = 0;
     this.state.rebase.offsetX = 0;
@@ -718,8 +763,7 @@ export class SkiSimulation {
     this.state.elapsedSec += dt;
 
     if (this.state.clockEnabled) {
-      const drainRate = lerp(1.0, 1.38, clamp(this.state.distanceM / 14000, 0, 1));
-      this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt * drainRate);
+      this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt);
       const clockUrgency = 1 - clamp((this.state.timeRemainingSec - 4) / 62, 0, 1);
       const journeyWarmth = clamp(this.state.distanceM / 14000, 0, 0.52);
       const targetSunset = clamp(Math.max(clockUrgency, journeyWarmth), 0, 1);
@@ -733,16 +777,13 @@ export class SkiSimulation {
     if (this.state.invulnerableTimerSec > 0) {
       this.state.invulnerableTimerSec = Math.max(0, this.state.invulnerableTimerSec - dt);
     }
-    if (this.state.comboTimerSec > 0) {
-      this.state.comboTimerSec = Math.max(0, this.state.comboTimerSec - dt);
-      if (this.state.comboTimerSec === 0) {
-        this.state.comboCount = 0;
-        this.state.comboMultiplier = 1;
-      }
+    if (this.state.goldenGlowRemainingSec > 0) {
+      this.state.goldenGlowRemainingSec = Math.max(0, this.state.goldenGlowRemainingSec - dt);
     }
 
     const curr = this.state.currSkier;
     const prevX = curr.posX;
+    const prevY = curr.posY;
     const prevZ = curr.posZ;
     this.resetStepOutcome();
 
@@ -757,7 +798,6 @@ export class SkiSimulation {
         this.state.skierState = 'skiing';
       }
 
-      // Apply physical wall-crash / wall-scrape / hard-landing impacts (gated by invulnerability)
       const outcome = this.stepOutcomeScratch;
       let triggeredWipeout = false;
       if (this.state.invulnerableTimerSec <= 0) {
@@ -872,11 +912,13 @@ export class SkiSimulation {
     this.pools.skiTracks.stepAges(dt);
     this.pools.deliveryZones.stepTimers(dt);
 
-    // 3. Collisions, magnetic pickups & auto-toss delivery zones (when active on snow/air)
+    // 3. Slalom gates, magnetic pickups, auto-toss delivery zones & obstacle collisions
     if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
+      this.processSlalomGates(prevX, prevY, prevZ);
       this.checkPresentPickups();
       this.checkDeliveryZones();
-      if (this.state.invulnerableTimerSec <= 0) {
+      const hitStructure = this.checkSolidStructureCollisions();
+      if (!hitStructure && this.state.invulnerableTimerSec <= 0) {
         this.checkObstacleAndCreatureCollisions();
       }
     }
@@ -969,11 +1011,7 @@ export class SkiSimulation {
     const startPresent = this.pools.presents.count;
     const startDelivery = this.pools.deliveryZones.count;
 
-    const fillRatio =
-      this.state.maxCarryCapacity > 0
-        ? this.state.carriedCount / this.state.maxCarryCapacity
-        : 0;
-    this.layoutEngine.bakeSegment(segment, this.pools, fillRatio, this.mountainField);
+    this.layoutEngine.bakeSegment(segment, this.pools, this.mountainField);
 
     for (let i = startHazard; i < this.pools.hazards.count; i++) {
       this.hazardGrid.insert(
@@ -1088,15 +1126,22 @@ export class SkiSimulation {
         const deliverCount = Math.min(this.state.carriedCount, maxAccept);
         if (deliverCount <= 0) continue;
 
-        // Calculate score, escalating combo multiplier, and Sunset Clock time extension
-        let baseSum = 0;
-        let timeBonusRawSec = 0;
+        // Sum exact locked gift points & base whole-second daylight bonuses
+        let lockedPointsSum = 0;
+        let baseTimeSumSec = 0;
         for (let k = 0; k < deliverCount; k++) {
           const giftIdx = this.state.carriedCount - 1 - k;
           const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
-          const giftDef = getPresentDef(giftId);
-          baseSum += giftDef ? giftDef.basePoints : PRESENT_COMMON.basePoints;
-          timeBonusRawSec += this.resolvePresentTimeBonusSec(giftDef?.tier);
+          const giftDef = getPresentDef(giftId) ?? PRESENT_COMMON;
+          const lockedPts = this.state.carriedPresentPoints[giftIdx] ?? 0;
+          const lockedTime = this.state.carriedPresentTimeSec[giftIdx] ?? 0;
+          lockedPointsSum += lockedPts > 0 ? lockedPts : giftDef.basePoints;
+          baseTimeSumSec += lockedTime > 0 ? lockedTime : giftDef.timeBonusSec;
+
+          this.state.carriedPresentDefIds[giftIdx] = '';
+          this.state.carriedPresentPoints[giftIdx] = 0;
+          this.state.carriedPresentTimeSec[giftIdx] = 0;
+          this.state.carriedPresentGlowing[giftIdx] = 0;
 
           this.pools.tossedPresents.spawnArc(
             giftId,
@@ -1115,29 +1160,18 @@ export class SkiSimulation {
 
         this.state.carriedCount -= deliverCount;
         this.state.deliveredTotal += deliverCount;
+        this.recomputePendingTotals();
 
-        if (this.state.comboTimerSec > 0) {
-          this.state.comboCount += deliverCount;
-        } else {
-          this.state.comboCount = deliverCount;
-        }
-        const stage = this.trailWindow.getActiveSegmentById(zones.segmentIds[i]!)?.stage;
-        const stageMult = stage ? stage.scoreMultiplier : 1.0;
-        this.state.comboMultiplier =
-          1.0 +
-          Math.floor(this.state.comboCount * 0.5) * 0.5 +
-          deliverCount * def.comboBonusPerGift;
-        this.state.comboTimerSec = this.state.comboDurationSec;
-        this.state.highCombo = Math.max(this.state.highCombo, this.state.comboCount);
-
-        const pointsAwarded = Math.round(baseSum * this.state.comboMultiplier * stageMult);
+        const pointsAwarded = lockedPointsSum;
         this.state.score += pointsAwarded;
 
+        const clockBonusPerGift =
+          this.skierDef.perk?.type === 'daylightClock'
+            ? Math.round(this.skierDef.perk.value)
+            : 0;
         let appliedTimeBonus = 0;
         if (this.state.clockEnabled && !this.state.gameOver) {
-          const clockMult =
-            this.skierDef.perk?.type === 'daylightClock' ? this.skierDef.perk.value : 1.0;
-          appliedTimeBonus = Math.min(18.0 * clockMult, timeBonusRawSec * clockMult);
+          appliedTimeBonus = baseTimeSumSec + deliverCount * clockBonusPerGift;
           this.state.timeRemainingSec = Math.min(
             this.state.maxTimeSec,
             this.state.timeRemainingSec + appliedTimeBonus,
@@ -1151,9 +1185,8 @@ export class SkiSimulation {
         this.evDelivered.deliveryZoneId = def.id;
         this.evDelivered.countDelivered = deliverCount;
         this.evDelivered.pointsAwarded = pointsAwarded;
-        this.evDelivered.comboMultiplier = this.state.comboMultiplier;
         this.evDelivered.totalScore = this.state.score;
-        this.evDelivered.timeBonusSec = Math.round(appliedTimeBonus * 10) / 10;
+        this.evDelivered.timeBonusSec = appliedTimeBonus;
         this.evDelivered.worldX = zx;
         this.evDelivered.worldY = zy;
         this.evDelivered.worldZ = zz;
@@ -1202,10 +1235,9 @@ export class SkiSimulation {
     return -1;
   }
 
-  private checkObstacleAndCreatureCollisions(): void {
+  private checkSolidStructureCollisions(): boolean {
     const curr = this.state.currSkier;
-
-    // 0. Solid Landmark Structures (buildings: swept Jolt contact + OBB overlap fallback; never disabled)
+    // Solid Landmark Structures (buildings: swept Jolt contact + OBB overlap fallback; never disabled)
     const structures = this.pools.structures;
     let hitStructIdx = this.stepOutcomeScratch.hitStructureIndex;
     if (hitStructIdx < 0 || hitStructIdx >= structures.count) {
@@ -1219,12 +1251,17 @@ export class SkiSimulation {
     if (hitStructIdx >= 0) {
       const defId = structures.defIds[hitStructIdx] || 'building';
       const effect = structures.lethalFlags[hitStructIdx] !== 0 ? 'wipeout' : 'stumble';
-      const dropped = structures.presentsDropped[hitStructIdx] ?? 3;
+      const dropped = structures.presentsDropped[hitStructIdx] ?? 2;
       const retain = structures.speedRetention[hitStructIdx] ?? 0;
       this.wipeoutRecoveryMode = 'safeX';
       this.triggerImpact(defId, effect, dropped, retain);
-      return;
+      return true;
     }
+    return false;
+  }
+
+  private checkObstacleAndCreatureCollisions(): void {
+    const curr = this.state.currSkier;
 
     // 1. Prefer swept Jolt CharacterVirtual hazard contact (anti-tunneling at 36 m/s),
     // falling back to SpatialGrid overlap for direct test teleports
@@ -1333,6 +1370,10 @@ export class SkiSimulation {
     for (let k = 0; k < dropCount; k++) {
       const giftIdx = --this.state.carriedCount;
       const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
+      this.state.carriedPresentDefIds[giftIdx] = '';
+      this.state.carriedPresentPoints[giftIdx] = 0;
+      this.state.carriedPresentTimeSec[giftIdx] = 0;
+      this.state.carriedPresentGlowing[giftIdx] = 0;
       const angle = this.scatterRng.nextRange(0, Math.PI * 2);
       const dist = this.scatterRng.nextRange(2.8, 6.2);
       this.pools.tossedPresents.spawnArc(
@@ -1348,6 +1389,9 @@ export class SkiSimulation {
         0.92,
         0,
       );
+    }
+    if (dropCount > 0) {
+      this.recomputePendingTotals();
     }
 
     // Scale ALL THREE 3D velocity components together (#23 M2: prevents unscaled velY slams after stumble)
@@ -1378,9 +1422,6 @@ export class SkiSimulation {
     }
 
     // Full cartoon wipeout (local tumble or off-trail helicopter rescue tumble)
-    this.state.comboCount = 0;
-    this.state.comboMultiplier = 1;
-    this.state.comboTimerSec = 0;
     this.state.skierState = 'wipeout';
     const isAirliftRescue = this.wipeoutRecoveryMode === 'safeX';
     const baseWipeoutDurationSec = isAirliftRescue
@@ -1443,20 +1484,77 @@ export class SkiSimulation {
     }
   }
 
-  private resolvePresentTimeBonusSec(tier: string | undefined): number {
-    switch (tier) {
-      case 'uncommon':
-        return 2.2;
-      case 'classic':
-        return 3.0;
-      case 'rare':
-        return 4.5;
-      case 'deluxe':
-        return 7.0;
-      case 'common':
-      default:
-        return 1.6;
+  private activateGoldenGlow(
+    source: 'slalom_gate',
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+  ): void {
+    this.state.goldenGlowRemainingSec = GOLDEN_GLOW_DURATION_SEC;
+    this.evGoldenGlow.source = source;
+    this.evGoldenGlow.durationSec = GOLDEN_GLOW_DURATION_SEC;
+    this.evGoldenGlow.worldX = worldX;
+    this.evGoldenGlow.worldY = worldY;
+    this.evGoldenGlow.worldZ = worldZ;
+    this.eventBus.emit('GOLDEN_GLOW_ACTIVATED', this.evGoldenGlow);
+  }
+
+  private processSlalomGates(prevX: number, _prevY: number, prevZ: number): void {
+    const gates = this.pools.slalomGates;
+    const curr = this.state.currSkier;
+    const sx = curr.posX;
+    const sy = curr.posY;
+    const sz = curr.posZ;
+    for (let i = 0; i < gates.count; i++) {
+      if (gates.passed[i] !== 0) continue;
+      const gx = gates.posX[i]!;
+      const gy = gates.posY[i]!;
+      const gz = gates.posZ[i]!;
+      const halfW = gates.halfWidth[i]!;
+      const maxR = halfW + 6.0;
+      const cdx = sx - gx;
+      const cdz = sz - gz;
+      if (cdx * cdx + cdz * cdz > maxR * maxR) continue;
+      if (Math.abs(sy - gy) > 7.5) continue;
+
+      const yaw = gates.yawRad[i]!;
+      const fwdX = -Math.sin(yaw);
+      const fwdZ = -Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+
+      const prevLong = (prevX - gx) * fwdX + (prevZ - gz) * fwdZ;
+      const currLong = cdx * fwdX + cdz * fwdZ;
+      if (prevLong <= 0.25 && currLong >= 0 && currLong > prevLong) {
+        const t = clamp(-prevLong / Math.max(1e-4, currLong - prevLong), 0, 1);
+        const prevLat = (prevX - gx) * rightX + (prevZ - gz) * rightZ;
+        const currLat = cdx * rightX + cdz * rightZ;
+        const crossLat = lerp(prevLat, currLat, t);
+        if (Math.abs(crossLat) <= halfW + 0.55) {
+          gates.passed[i] = 1;
+          this.activateGoldenGlow('slalom_gate', gx, gy, gz);
+        }
+      }
     }
+  }
+
+  private recomputePendingTotals(): void {
+    let pts = 0;
+    let timeSec = 0;
+    for (let i = 0; i < this.state.carriedCount; i++) {
+      const p = this.state.carriedPresentPoints[i] ?? 0;
+      const t = this.state.carriedPresentTimeSec[i] ?? 0;
+      if (p > 0 || t > 0) {
+        pts += p;
+        timeSec += t;
+      } else {
+        const def = getPresentDef(this.state.carriedPresentDefIds[i] || DEFAULT_PRESENT_ID) ?? PRESENT_COMMON;
+        pts += def.basePoints;
+        timeSec += def.timeBonusSec;
+      }
+    }
+    this.state.pendingDeliveryPoints = pts;
+    this.state.pendingDeliveryTimeSec = timeSec;
   }
 
   private resetAirliftState(): void {

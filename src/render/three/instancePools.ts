@@ -16,7 +16,7 @@ import { FIXED_DT } from '../../core/fixedLoop';
 import { clamp, lerp, lerpAngle } from '../../core/math';
 import { hashCoords2DU32 } from '../../core/rng';
 import type { ReadonlySimState, TrailWindowView } from '../../sim/contracts';
-import { MAX_RAMPS } from '../../sim/entityPools';
+import { MAX_RAMPS, MAX_SLALOM_GATES } from '../../sim/entityPools';
 import {
   CHARACTER_ATLAS_FRAMES,
   CHILD_SPRITE_BASE_HEIGHT_M,
@@ -25,11 +25,13 @@ import {
 import type { GraphicsUtils } from './graphicsUtils';
 import type { ProceduralMeshAssets } from './meshFactory';
 import {
+  computeGoldenGlowStrength,
   computePresentGlowDistanceFade,
   createPresentModelAssets,
   DELUXE_HALOS_PER_PRESENT,
   DELUXE_SPARKLES_PER_PRESENT,
   evaluatePresentWorldPose,
+  PRESENT_VISUAL_METRICS,
   type PresentModelAssets,
 } from './models/presentModels';
 import {
@@ -48,6 +50,10 @@ import {
   type SkiRampAssets,
   type SkiRampVariant,
 } from './models/skiRampModel';
+import {
+  createSlalomGateAssets,
+  type SlalomGateAssets,
+} from './models/slalomGateModel';
 import {
   CHILD_SLOT_SPREAD_M,
   computeDeliveryChildPosition,
@@ -79,8 +85,9 @@ export const PRESENT_POOL_CAPACITIES: Readonly<Record<PresentTier, number>> = {
   rare: 128,
   deluxe: 64,
 };
-const MAX_DELUXE_HALOS = PRESENT_POOL_CAPACITIES.deluxe * DELUXE_HALOS_PER_PRESENT;
-const MAX_DELUXE_SPARKLES = PRESENT_POOL_CAPACITIES.deluxe * DELUXE_SPARKLES_PER_PRESENT;
+const MAX_DELUXE_HALOS = 512;
+const MAX_DELUXE_SPARKLES = 1280;
+const GLOW_SPARKLES_STANDARD_COUNT = 3;
 const MAX_DYNAMIC_BILLBOARDS = 512;
 export const MAX_CHARACTER_BILLBOARDS = 256;
 export const MAX_STATIC_BILLBOARDS = 4096;
@@ -176,6 +183,8 @@ function writeUvRect(
 interface PresentPoolPair {
   readonly body: THREE.InstancedMesh;
   readonly outline: THREE.InstancedMesh;
+  readonly glowArray: Float32Array;
+  readonly glowAttr: THREE.InstancedBufferAttribute;
   readonly capacity: number;
   count: number;
 }
@@ -218,6 +227,13 @@ function createGlowBillboardPoolMesh(
   mesh.count = 0;
 
   return { mesh, alphaArray, alphaAttr, capacity, count: 0 };
+}
+
+interface SlalomPolePoolPair {
+  readonly body: THREE.InstancedMesh;
+  readonly outline: THREE.InstancedMesh;
+  readonly capacity: number;
+  count: number;
 }
 
 interface RampPoolTriplet {
@@ -316,6 +332,8 @@ export class InstancePools {
   private readonly presentDeluxeSparkles: GlowBillboardPoolWrapper;
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
+  private readonly slalomPoleRed: SlalomPolePoolPair;
+  private readonly slalomPoleBlue: SlalomPolePoolPair;
 
   private readonly dynamicBillboards: BillboardMeshWrapper;
   private readonly characterBillboards: BillboardMeshWrapper;
@@ -324,6 +342,8 @@ export class InstancePools {
   private staticPackCount = 0;
   private lastSceneryRevision = -1;
   private lastSceneryProvider: SceneryProvider | null = null;
+  private lastPresentElapsedSec = -1;
+  private glowSpinOffsetRad = 0;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
@@ -445,13 +465,51 @@ export class InstancePools {
     for (let i = 0; i < PRESENT_TIERS.length; i++) {
       const tier = PRESENT_TIERS[i]!;
       const cap = PRESENT_POOL_CAPACITIES[tier];
-      const [body, outline] = makeOutlinedPair(
-        this.presentAssets.geometries[tier],
+      const baseGeo = this.presentAssets.geometries[tier];
+      const instGeo = new THREE.BufferGeometry();
+      instGeo.name = `PresentPool_${tier}_InstGeo`;
+      instGeo.index = baseGeo.index;
+      instGeo.setAttribute('position', baseGeo.attributes.position!);
+      instGeo.setAttribute('normal', baseGeo.attributes.normal!);
+      instGeo.setAttribute('uv', baseGeo.attributes.uv!);
+
+      const glowArray = new Float32Array(cap);
+      const glowAttr = new THREE.InstancedBufferAttribute(glowArray, 1);
+      glowAttr.setUsage(THREE.DynamicDrawUsage);
+      instGeo.setAttribute('aGoldenGlow', glowAttr);
+      gfx.markAsCache(instGeo, instGeo.name);
+
+      const body = gfx.createInstancedMesh(
+        instGeo,
+        this.presentAssets.trailMaterials[tier],
         cap,
         `PresentPool_${tier}`,
-        this.presentAssets.materials[tier],
       );
-      const pair: PresentPoolPair = { body, outline, capacity: cap, count: 0 };
+      body.frustumCulled = false;
+      body.castShadow = true;
+      body.receiveShadow = false;
+      body.count = 0;
+
+      const outline = gfx.createInstancedMesh(
+        baseGeo,
+        outlineMat,
+        cap,
+        `PresentPool_${tier}_Outline`,
+      );
+      outline.frustumCulled = false;
+      outline.castShadow = false;
+      outline.receiveShadow = false;
+      outline.count = 0;
+      this.rootGroup.add(body, outline);
+
+      const pair: PresentPoolPair = {
+        body,
+        outline,
+        glowArray,
+        glowAttr,
+        capacity: cap,
+        count: 0,
+      };
       presentPoolsMap[tier] = pair;
       presentList.push(pair);
     }
@@ -531,6 +589,23 @@ export class InstancePools {
       steep: makeRampTriplet('steep', 'RampSteepPool'),
     };
     this.rampPoolList = [this.rampPools.gentle, this.rampPools.standard, this.rampPools.steep];
+
+    const slalomAssets: SlalomGateAssets = createSlalomGateAssets(gfx, materials);
+    const maxSlalomPoles = MAX_SLALOM_GATES * 2;
+    const [redBody, redOutline] = makeOutlinedPair(
+      slalomAssets.redPoleGeo,
+      maxSlalomPoles,
+      'SlalomPolePool_red',
+      slalomAssets.toonMaterial,
+    );
+    this.slalomPoleRed = { body: redBody, outline: redOutline, capacity: maxSlalomPoles, count: 0 };
+    const [blueBody, blueOutline] = makeOutlinedPair(
+      slalomAssets.bluePoleGeo,
+      maxSlalomPoles,
+      'SlalomPolePool_blue',
+      slalomAssets.toonMaterial,
+    );
+    this.slalomPoleBlue = { body: blueBody, outline: blueOutline, capacity: maxSlalomPoles, count: 0 };
 
     this.dynamicBillboards = createBillboardPoolMesh(
       gfx,
@@ -723,12 +798,39 @@ export class InstancePools {
       }
     }
 
-    // 3. Presents (5 tiered collectible boxes + Deluxe additive halo & rising sparkles)
+    // 3. Presents (5 tiered collectible boxes + Golden Glow / Deluxe additive halo & rising sparkles)
     for (let p = 0; p < this.presentPoolList.length; p++) {
       this.presentPoolList[p]!.count = 0;
     }
     this.presentDeluxeHalos.count = 0;
     this.presentDeluxeSparkles.count = 0;
+
+    const isInitialOrReset =
+      this.lastPresentElapsedSec < 0 || elapsed < this.lastPresentElapsedSec;
+    if (elapsed < this.lastPresentElapsedSec) {
+      this.glowSpinOffsetRad = 0;
+    }
+    const glowDt = !isInitialOrReset
+      ? clamp(elapsed - this.lastPresentElapsedSec, 0, 2.0)
+      : 0;
+    this.lastPresentElapsedSec = elapsed;
+
+    const glowStrength = computeGoldenGlowStrength(simState.goldenGlowRemainingSec);
+    this.presentAssets.uGoldenGlow.value = glowStrength;
+    if (glowStrength > 0 && !simState.paused) {
+      const spinDt = isInitialOrReset ? clamp(elapsed, 0, 2.0) : glowDt;
+      if (spinDt > 0) {
+        this.glowSpinOffsetRad = (this.glowSpinOffsetRad + spinDt * 3.2) % (Math.PI * 2);
+      }
+    }
+
+    const refFwdX = camLookX - camPosX;
+    const refFwdZ = camLookZ - camPosZ;
+    const refFwdLen = Math.hypot(refFwdX, refFwdZ);
+    const trailFwdX = refFwdLen > 1e-4 ? refFwdX / refFwdLen : 0;
+    const trailFwdZ = refFwdLen > 1e-4 ? refFwdZ / refFwdLen : -1;
+    const skierPosX = lerp(simState.prevSkier.posX, simState.currSkier.posX, t);
+    const skierPosZ = lerp(simState.prevSkier.posZ, simState.currSkier.posZ, t);
 
     const fogDistM = simState.activeWeather.fogDistanceM;
     const presents = simState.entities.presents;
@@ -737,12 +839,17 @@ export class InstancePools {
       const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
       const pool = this.presentPools[def.tier];
       const bobPhase = presents.bobPhase[i]!;
+      const px = presents.posX[i]!;
+      const py = presents.posY[i]!;
+      const pz = presents.posZ[i]!;
+      const aheadDist = (px - skierPosX) * trailFwdX + (pz - skierPosZ) * trailFwdZ;
+      const presentGlowStrength = glowStrength > 0 && aheadDist >= -8.0 ? glowStrength : 0;
 
       evaluatePresentWorldPose(
         def,
-        presents.posX[i]!,
-        presents.posY[i]!,
-        presents.posZ[i]!,
+        px,
+        py,
+        pz,
         presents.normalX[i] ?? 0,
         presents.normalY[i] ?? 1,
         presents.normalZ[i] ?? 0,
@@ -751,6 +858,8 @@ export class InstancePools {
         _pos,
         _quat,
         _scale,
+        presentGlowStrength,
+        this.glowSpinOffsetRad,
       );
 
       if (pool.count < pool.capacity) {
@@ -758,11 +867,14 @@ export class InstancePools {
         const dst = pool.count++;
         pool.body.setMatrixAt(dst, _mat4);
         pool.outline.setMatrixAt(dst, _mat4);
+        pool.glowArray[dst] = presentGlowStrength;
       }
 
-      if (def.effects.hasGoldenHalo || def.effects.hasRisingSparkles) {
+      const showGoldenAura = presentGlowStrength > 0.01;
+      if (def.effects.hasGoldenHalo || def.effects.hasRisingSparkles || showGoldenAura) {
+        const metrics = PRESENT_VISUAL_METRICS[def.tier];
         const toCamX = _camPos.x - _pos.x;
-        const toCamY = _camPos.y - (_pos.y + 1.0);
+        const toCamY = _camPos.y - (_pos.y + metrics.centerY);
         const toCamZ = _camPos.z - _pos.z;
         const camDist = Math.hypot(toCamX, toCamY, toCamZ);
         const fogVis = computePresentGlowDistanceFade(camDist, fogDistM);
@@ -774,7 +886,7 @@ export class InstancePools {
         const dirZ = camDist > 1e-4 ? toCamZ * invDist : 1;
 
         if (def.effects.hasGoldenHalo) {
-          // 1. Soft backlight tower aura behind the opaque box (-toCam) to eliminate Z-clipping seams
+          const boost = showGoldenAura ? 1 + 0.28 * presentGlowStrength : 1.0;
           if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
             const hIdx = this.presentDeluxeHalos.count++;
             _vfxPos.set(
@@ -782,13 +894,12 @@ export class InstancePools {
               _pos.y + 0.88 - dirY * 0.68,
               _pos.z - dirZ * 0.68,
             );
-            const hScale = 2.25 * (0.94 + 0.06 * Math.sin(elapsed * 2.4 + bobPhase));
+            const hScale = 2.25 * boost * (0.94 + 0.06 * Math.sin(elapsed * 2.4 + bobPhase));
             _scale.setScalar(hScale);
             _mat4.compose(_vfxPos, _camQuat, _scale);
             this.presentDeluxeHalos.mesh.setMatrixAt(hIdx, _mat4);
-            this.presentDeluxeHalos.alphaArray[hIdx] = 0.38 * fogVis;
+            this.presentDeluxeHalos.alphaArray[hIdx] = Math.min(1, 0.38 * boost) * fogVis;
           }
-          // 2. Crown halo centered slightly forward of the upper star finial
           if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
             const hIdx = this.presentDeluxeHalos.count++;
             _vfxPos.set(
@@ -796,28 +907,51 @@ export class InstancePools {
               _pos.y + 1.72 + dirY * 0.08,
               _pos.z + dirZ * 0.08,
             );
-            const cScale = 1.45 * (0.92 + 0.08 * Math.sin(elapsed * 3.6 + bobPhase + 1.1));
+            const cScale = 1.45 * boost * (0.92 + 0.08 * Math.sin(elapsed * 3.6 + bobPhase + 1.1));
             _scale.setScalar(cScale);
             _mat4.compose(_vfxPos, _camQuat, _scale);
             this.presentDeluxeHalos.mesh.setMatrixAt(hIdx, _mat4);
-            this.presentDeluxeHalos.alphaArray[hIdx] = 0.62 * fogVis;
+            this.presentDeluxeHalos.alphaArray[hIdx] = Math.min(1, 0.62 * boost) * fogVis;
+          }
+        } else if (showGoldenAura) {
+          if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
+            const hIdx = this.presentDeluxeHalos.count++;
+            _vfxPos.set(
+              _pos.x - dirX * 0.48,
+              _pos.y + metrics.centerY - dirY * 0.48,
+              _pos.z - dirZ * 0.48,
+            );
+            const baseScale = 1.35 + metrics.centerY * 0.9;
+            const pulse = 0.88 + 0.14 * Math.sin(elapsed * 5.2 + bobPhase);
+            _scale.setScalar(baseScale * pulse);
+            _mat4.compose(_vfxPos, _camQuat, _scale);
+            this.presentDeluxeHalos.mesh.setMatrixAt(hIdx, _mat4);
+            this.presentDeluxeHalos.alphaArray[hIdx] = 0.62 * presentGlowStrength * fogVis;
           }
         }
 
-        if (def.effects.hasRisingSparkles) {
-          for (let k = 0; k < DELUXE_SPARKLES_PER_PRESENT; k++) {
+        const sparkleCount = def.effects.hasRisingSparkles
+          ? DELUXE_SPARKLES_PER_PRESENT
+          : showGoldenAura
+            ? GLOW_SPARKLES_STANDARD_COUNT
+            : 0;
+        if (sparkleCount > 0) {
+          const riseHeight = def.effects.hasRisingSparkles ? 2.15 : 0.75 + metrics.centerY;
+          const baseRadius = def.effects.hasRisingSparkles ? 0.44 : 0.42;
+          const alphaMul = def.effects.hasRisingSparkles ? 0.92 : 0.78 * presentGlowStrength;
+          for (let k = 0; k < sparkleCount; k++) {
             if (this.presentDeluxeSparkles.count >= this.presentDeluxeSparkles.capacity) break;
             const sIdx = this.presentDeluxeSparkles.count++;
-            const rawPhase = elapsed * (0.58 + (k & 3) * 0.07) + bobPhase * 0.159 + k * 0.125;
+            const rawPhase = elapsed * (0.58 + (k & 3) * 0.07) + bobPhase * 0.159 + k / sparkleCount;
             const u = ((rawPhase % 1) + 1) % 1;
-            const theta = u * Math.PI * 2.2 + k * 0.785398 + bobPhase;
-            const radius = 0.44 + 0.24 * Math.sin(k * 1.9 + u * Math.PI);
-            const sy = _pos.y + 0.25 + u * 2.15;
+            const theta = u * Math.PI * 2.2 + k * ((Math.PI * 2) / sparkleCount) + bobPhase;
+            const radius = baseRadius + 0.22 * Math.sin(k * 1.9 + u * Math.PI);
+            const sy = _pos.y + 0.18 + u * riseHeight;
             const sx = _pos.x + Math.cos(theta) * radius;
             const sz = _pos.z + Math.sin(theta) * radius;
             const fade = Math.sin(u * Math.PI);
             const twinkle = 0.68 + 0.32 * Math.sin(elapsed * 9.0 + k * 2.1 + bobPhase);
-            const spSize = (0.18 + 0.16 * twinkle) * (0.45 + 0.55 * fade);
+            const spSize = (0.16 + 0.14 * twinkle) * (0.45 + 0.55 * fade);
 
             _vfxPos.set(sx, sy, sz);
             _rollQuat.setFromAxisAngle(_zAxis, elapsed * 1.4 + k * 0.9);
@@ -826,7 +960,7 @@ export class InstancePools {
             _mat4.compose(_vfxPos, _quat, _scale);
 
             this.presentDeluxeSparkles.mesh.setMatrixAt(sIdx, _mat4);
-            this.presentDeluxeSparkles.alphaArray[sIdx] = fade * twinkle * 0.92 * fogVis;
+            this.presentDeluxeSparkles.alphaArray[sIdx] = fade * twinkle * alphaMul * fogVis;
           }
         }
       }
@@ -839,6 +973,7 @@ export class InstancePools {
       if (pool.count > 0) {
         pool.body.instanceMatrix.needsUpdate = true;
         pool.outline.instanceMatrix.needsUpdate = true;
+        pool.glowAttr.needsUpdate = true;
       }
     }
 
@@ -901,6 +1036,60 @@ export class InstancePools {
         pool.outline.instanceMatrix.needsUpdate = true;
         pool.glow.instanceMatrix.needsUpdate = true;
       }
+    }
+
+    // 3b. Slalom Gate Poles (twin carved timber + inward red/blue folk pennants)
+    this.slalomPoleRed.count = 0;
+    this.slalomPoleBlue.count = 0;
+    const slalomGates = simState.entities.slalomGates;
+    const gateLimit = Math.min(slalomGates.count, MAX_SLALOM_GATES);
+    for (let i = 0; i < gateLimit; i++) {
+      const gx = slalomGates.posX[i]!;
+      const gy = slalomGates.posY[i]!;
+      const gz = slalomGates.posZ[i]!;
+      const yaw = slalomGates.yawRad[i]!;
+      const halfW = slalomGates.halfWidth[i]!;
+      const isBlue = slalomGates.colorCode[i] === 1;
+      const isPassed = slalomGates.passed[i] === 1;
+      const pool = isBlue ? this.slalomPoleBlue : this.slalomPoleRed;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const tiltPitch = isPassed ? -0.14 : 0;
+
+      // Left post (+X pennant points inward toward gate center)
+      if (pool.count < pool.capacity) {
+        _pos.set(gx - rightX * halfW, gy, gz - rightZ * halfW);
+        _euler.set(tiltPitch, yaw, 0, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.setScalar(1);
+        _mat4.compose(_pos, _quat, _scale);
+        const dst = pool.count++;
+        pool.body.setMatrixAt(dst, _mat4);
+        pool.outline.setMatrixAt(dst, _mat4);
+      }
+      // Right post (rotated PI so +X pennant mirrors inward toward gate center)
+      if (pool.count < pool.capacity) {
+        _pos.set(gx + rightX * halfW, gy, gz + rightZ * halfW);
+        _euler.set(-tiltPitch, yaw + Math.PI, 0, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.setScalar(1);
+        _mat4.compose(_pos, _quat, _scale);
+        const dst = pool.count++;
+        pool.body.setMatrixAt(dst, _mat4);
+        pool.outline.setMatrixAt(dst, _mat4);
+      }
+    }
+    this.slalomPoleRed.body.count = this.slalomPoleRed.count;
+    this.slalomPoleRed.outline.count = this.slalomPoleRed.count;
+    if (this.slalomPoleRed.count > 0) {
+      this.slalomPoleRed.body.instanceMatrix.needsUpdate = true;
+      this.slalomPoleRed.outline.instanceMatrix.needsUpdate = true;
+    }
+    this.slalomPoleBlue.body.count = this.slalomPoleBlue.count;
+    this.slalomPoleBlue.outline.count = this.slalomPoleBlue.count;
+    if (this.slalomPoleBlue.count > 0) {
+      this.slalomPoleBlue.body.instanceMatrix.needsUpdate = true;
+      this.slalomPoleBlue.outline.instanceMatrix.needsUpdate = true;
     }
 
     this.dynamicBillboards.mesh.count = dynBbCount;

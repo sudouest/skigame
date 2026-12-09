@@ -4,29 +4,28 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { getAllSkiers } from '../../content/characters';
 import {
+  computeDaylightElapsedRatio,
   computeRatio01,
+  computeSunsetWarmth,
+  createSunsetBarVisualState,
+  evaluateSunsetBarVisualState,
+  evaluateSunsetColorPalette,
   formatControlsHint,
   formatCreatureEdgeBeacon,
-  formatCreatureTelegraphPopup,
-  formatDeliveryPopup,
-  formatDeliveryRibbon,
+  formatDeliveryScrollCallout,
   formatDistanceM,
-  formatForkEnteredPopup,
   formatLeakCheckSummary,
-  formatMultiplier,
-  formatPickupBurstChip,
-  formatPickupPopup,
   formatScore,
   formatSkierCardInfo,
   formatStageDisplay,
-  formatStumbleChip,
   formatSunsetClock,
   formatTiltStatusText,
   formatTimeBonusTag,
   formatTrianglesCount,
-  formatWipeoutEventPopup,
   getClockUrgency,
+  getSunsetHeatTier,
 } from '../hudFormatting';
+import { HUD_STYLES } from '../styles';
 import { createLeakCheckStatus } from '../types';
 
 function collectTsFiles(dir: string): string[] {
@@ -44,7 +43,7 @@ function collectTsFiles(dir: string): string[] {
 }
 
 describe('UI formatting & architectural isolation', () => {
-  it('formats scores, distances, multipliers, ratios, triangles, and leak summaries accurately', () => {
+  it('formats scores, distances, ratios, triangles, and leak summaries accurately', () => {
     expect(formatScore(0)).toBe('0');
     expect(formatScore(1254.6)).toBe('1,255');
     expect(formatScore(-10)).toBe('0');
@@ -52,10 +51,6 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatDistanceM(0)).toBe('0 m');
     expect(formatDistanceM(428.9)).toBe('428 m');
     expect(formatDistanceM(1250)).toBe('1.25 km');
-
-    expect(formatMultiplier(1)).toBe('x1');
-    expect(formatMultiplier(2)).toBe('x2');
-    expect(formatMultiplier(2.5)).toBe('x2.5');
 
     expect(computeRatio01(4, 8)).toBeCloseTo(0.5, 6);
     expect(computeRatio01(12, 8)).toBe(1);
@@ -87,27 +82,22 @@ describe('UI formatting & architectural isolation', () => {
     expect(powder.name).toBe('Powder Bowl Meadow');
     expect(powder.badgeSymbol).toBe('●');
     expect(powder.badgeColor).toBe('#16a34a');
-    expect(powder.multiplier).toBe(1);
 
     const blue = formatStageDisplay('sunny-blue');
     expect(blue.name).toBe('Sunny Blue Run');
     expect(blue.badgeSymbol).toBe('■');
-    expect(blue.multiplier).toBe(1);
 
     const gorge = formatStageDisplay('granite-gorge');
     expect(gorge.name).toBe('Granite Gorge');
     expect(gorge.badgeSymbol).toBe('■');
-    expect(gorge.multiplierLabel).toBe('1.5x');
 
     const black = formatStageDisplay('icy-black');
     expect(black.name).toBe('Icy Black Diamond');
     expect(black.badgeSymbol).toBe('◆');
-    expect(black.multiplierLabel).toBe('2x');
 
     const blizzard = formatStageDisplay('blizzard-ridge');
     expect(blizzard.name).toBe('Blizzard Ridge');
     expect(blizzard.badgeSymbol).toBe('◆');
-    expect(blizzard.multiplierLabel).toBe('2.5x');
 
     const allSkiers = getAllSkiers();
     expect(allSkiers.map((s) => s.id)).toEqual([
@@ -141,159 +131,32 @@ describe('UI formatting & architectural isolation', () => {
       '+24% Jump Boost',
       '-31% Powder Drag',
       '+65% Ice Grip',
-      '+35% Delivery Time',
+      '+1s / Gift',
     ]);
     for (const card of cards) {
       expect(card.portraitSvg).toContain('<svg');
       expect(card.portraitSvg).toContain('viewBox="0 0 40 40"');
     }
-
-    const pickupRare = formatPickupPopup({
-      presentDefId: 'gift_rare',
-      worldX: 0,
-      worldY: 0,
-      worldZ: 0,
-      pickupPoints: 100,
-      carriedCount: 6,
-      maxCapacity: 12,
-    });
-    expect(pickupRare.tone).toBe('rare');
-    expect(pickupRare.title).toContain('+100');
-    expect(pickupRare.title).toContain('RARE GIFT');
-
-    const pickup = formatPickupPopup({
-      presentDefId: 'gift_deluxe',
-      worldX: 0,
-      worldY: 0,
-      worldZ: 0,
-      pickupPoints: 250,
-      carriedCount: 12,
-      maxCapacity: 12,
-    });
-    expect(pickup.tone).toBe('gold');
-    expect(pickup.title).toContain('+250');
-    expect(pickup.title).toContain('DELUXE GIFT');
-    expect(pickup.subtitle).toContain('Pack Full');
-
-    const delivered = formatDeliveryPopup({
-      deliveryZoneId: 'village_plaza',
-      countDelivered: 4,
-      pointsAwarded: 1200,
-      comboMultiplier: 2.5,
-      totalScore: 2500,
-      worldX: 0,
-      worldY: 0,
-      worldZ: 0,
-    });
-    expect(delivered.tone).toBe('delivery');
-    expect(delivered.title).toContain('1,200');
-    expect(delivered.subtitle).toContain('x2.5 COMBO');
-
-    const fork = formatForkEnteredPopup({
-      chosenSide: 'right',
-      newSegmentId: 3,
-      newStageId: 'icy-black',
-      previousStageId: 'sunny-blue',
-    });
-    expect(fork.tone).toBe('fork');
-    expect(fork.title).toContain('ICY BLACK DIAMOND');
-    expect(fork.subtitle).toContain('Right Fork');
-
-    const bear = formatCreatureTelegraphPopup({
-      creatureDefId: 'bear_patrol',
-      soundId: 'bear_roar',
-      worldX: -5,
-      worldY: 0,
-      worldZ: -20,
-      distanceToPlayerM: 22.4,
-      showEdgeIndicator: true,
-      edgeSide: 'left',
-    });
-    expect(bear.tone).toBe('warning');
-    expect(bear.title).toContain('◀');
-    expect(bear.subtitle).toContain('22 m');
-
-    expect(
-      formatWipeoutEventPopup({
-        hazardId: 'boulder_small',
-        effect: 'stumble',
-        presentsDropped: 1,
-        worldX: 0,
-        worldY: 0,
-        worldZ: 0,
-        recoverySec: 0,
-      })?.tone,
-    ).toBe('stumble');
-    expect(
-      formatWipeoutEventPopup({
-        hazardId: 'pine_tree',
-        effect: 'wipeout',
-        presentsDropped: 3,
-        worldX: 0,
-        worldY: 0,
-        worldZ: 0,
-        recoverySec: 1.2,
-      }),
-    ).toBeNull();
   });
 
-  it('formats coalesced pickup chips, delivery ribbons, creature edge beacons, and stumble chips', () => {
-    const singleGift = formatPickupBurstChip(10, 1, 'common');
-    expect(singleGift).toEqual({
-      pointsText: '+10',
-      countText: '',
-      highestTier: 'common',
-      hasHighlight: false,
-      tone: 'gift',
-    });
-
-    const rareBurst = formatPickupBurstChip(150, 2, 'rare');
-    expect(rareBurst).toEqual({
-      pointsText: '+150',
-      countText: '×2',
-      highestTier: 'rare',
-      hasHighlight: true,
-      tone: 'rare',
-    });
-
-    const multiGold = formatPickupBurstChip(350.4, 3, 'deluxe');
-    expect(multiGold).toEqual({
-      pointsText: '+350',
-      countText: '×3',
-      highestTier: 'deluxe',
-      hasHighlight: true,
-      tone: 'gold',
-    });
-
-    const deliveryWithCombo = formatDeliveryRibbon({
-      deliveryZoneId: 'village_plaza',
-      countDelivered: 4,
+  it('formats delivery parchment scrolls, creature edge beacons, tilt statuses, and sunset clock', () => {
+    const deliveryWithTime = formatDeliveryScrollCallout({
       pointsAwarded: 1400,
-      comboMultiplier: 3,
-      totalScore: 4250,
-      worldX: 0,
-      worldY: 0,
-      worldZ: 0,
+      timeBonusSec: 9,
     });
-    expect(deliveryWithCombo).toEqual({
+    expect(deliveryWithTime).toEqual({
+      text: '+1,400 · +9s',
       pointsText: '+1,400',
-      detailText: '4 DELIVERED',
-      comboText: '×3',
+      timeText: '+9s',
       durationSec: 2.1,
     });
 
-    const deliveryNoCombo = formatDeliveryRibbon({
-      deliveryZoneId: 'child_solo',
-      countDelivered: 1,
-      pointsAwarded: 100,
-      comboMultiplier: 1,
-      totalScore: 100,
-      worldX: 0,
-      worldY: 0,
-      worldZ: 0,
+    const deliveryNoTime = formatDeliveryScrollCallout({
+      pointsAwarded: 200,
+      timeBonusSec: 0,
     });
-    expect(deliveryNoCombo.comboText).toBe('');
-    expect(deliveryNoCombo.detailText).toBe('1 DELIVERED');
+    expect(deliveryNoTime.text).toBe('+200');
+    expect(deliveryNoTime.timeText).toBe('');
 
     const bearLeft = formatCreatureEdgeBeacon({
       creatureDefId: 'bear_patrol',
@@ -326,42 +189,6 @@ describe('UI formatting & architectural isolation', () => {
     expect(bearCenter.distanceText).toBe('1m');
     expect(bearCenter.creatureName).toBe('CREATURE');
 
-    expect(
-      formatStumbleChip({
-        hazardId: 'boulder_small',
-        effect: 'stumble',
-        presentsDropped: 2,
-        worldX: 0,
-        worldY: 0,
-        worldZ: 0,
-        recoverySec: 0,
-      }),
-    ).toEqual({ text: 'STUMBLE · -2', durationSec: 1.35 });
-
-    expect(
-      formatStumbleChip({
-        hazardId: 'boulder_small',
-        effect: 'stumble',
-        presentsDropped: 0,
-        worldX: 0,
-        worldY: 0,
-        worldZ: 0,
-        recoverySec: 0,
-      }),
-    ).toEqual({ text: 'STUMBLE', durationSec: 1.35 });
-
-    expect(
-      formatStumbleChip({
-        hazardId: 'pine_tree',
-        effect: 'wipeout',
-        presentsDropped: 3,
-        worldX: 0,
-        worldY: 0,
-        worldZ: 0,
-        recoverySec: 1.2,
-      }),
-    ).toBeNull();
-
     expect(formatTiltStatusText(false, 'inactive')).toBe('');
     expect(formatTiltStatusText(false, 'insecure')).toContain('HTTPS');
     expect(formatTiltStatusText(false, 'denied')).toContain('denied');
@@ -388,6 +215,111 @@ describe('UI formatting & architectural isolation', () => {
     expect(getClockUrgency(20, true)).toBe('normal');
     expect(getClockUrgency(15, true)).toBe('warn');
     expect(getClockUrgency(5, true)).toBe('critical');
+
+    // Sunset progress & warmth progression
+    expect(computeDaylightElapsedRatio(90, 90)).toBe(0);
+    expect(computeDaylightElapsedRatio(45, 90)).toBeCloseTo(0.5, 5);
+    expect(computeDaylightElapsedRatio(0, 90)).toBe(1);
+    expect(computeDaylightElapsedRatio(10, 0)).toBe(0);
+
+    expect(computeSunsetWarmth(75, 90)).toBe(0);
+    expect(computeSunsetWarmth(25, 90)).toBeGreaterThan(0.5);
+    expect(computeSunsetWarmth(3, 90)).toBe(1);
+
+    expect(getSunsetHeatTier(3, 90, false)).toBe('cool');
+    expect(getSunsetHeatTier(75, 90, true)).toBe('cool');
+    expect(getSunsetHeatTier(25, 90, true)).toBe('warm');
+    expect(getSunsetHeatTier(15, 90, true)).toBe('hot');
+    expect(getSunsetHeatTier(5, 90, true)).toBe('critical');
+
+    // Continuous sunset curve: halo fade-in, monotonic frequency escalation, stronger pulse, blue oscillation
+    const vis0 = createSunsetBarVisualState();
+    const visMid = createSunsetBarVisualState();
+    const visWarn = createSunsetBarVisualState();
+    const visCrit = createSunsetBarVisualState();
+    evaluateSunsetBarVisualState(0.18, Math.PI, 1, false, vis0);
+    evaluateSunsetBarVisualState(0.55, Math.PI, 1, false, visMid);
+    evaluateSunsetBarVisualState(0.8, Math.PI, 1, false, visWarn);
+    evaluateSunsetBarVisualState(0.95, Math.PI, 1, false, visCrit);
+    expect(vis0.haloOpacity).toBe(0);
+    expect(visMid.haloOpacity).toBeGreaterThan(0.15);
+    expect(visWarn.haloOpacity).toBeGreaterThan(visMid.haloOpacity);
+    expect(visCrit.haloOpacity).toBeGreaterThan(visWarn.haloOpacity);
+    expect(visCrit.pulseFreqHz).toBeGreaterThan(visWarn.pulseFreqHz);
+    expect(visWarn.pulseFreqHz).toBeGreaterThan(visMid.pulseFreqHz);
+    expect(visCrit.sunScale).toBeGreaterThan(1.2);
+    expect(visCrit.bluePulseMix).toBeGreaterThan(0.7);
+
+    // Pulse timeline on a 90s track: none before last 45s, subtle until last 15s, intense by last 5s
+    const pulseAt = (remainingSec: number) => {
+      const v = createSunsetBarVisualState();
+      evaluateSunsetBarVisualState(1 - remainingSec / 90, Math.PI, 1, false, v);
+      return v;
+    };
+    expect(pulseAt(50).sunScale).toBe(1);
+    expect(pulseAt(50).bluePulseMix).toBe(0);
+    expect(pulseAt(30).sunScale - 1).toBeGreaterThan(0);
+    expect(pulseAt(30).sunScale - 1).toBeLessThan(0.03);
+    expect(pulseAt(16).sunScale - 1).toBeLessThan(0.05);
+    expect(pulseAt(10).sunScale - 1).toBeGreaterThan(pulseAt(16).sunScale - 1);
+    expect(pulseAt(10).sunScale - 1).toBeLessThan(0.2);
+    expect(pulseAt(4).sunScale - 1).toBeGreaterThan(0.26);
+    expect(pulseAt(30).bluePulseMix).toBeLessThan(0.05);
+    expect(pulseAt(4).bluePulseMix).toBeGreaterThan(0.8);
+
+    const visReduced = createSunsetBarVisualState();
+    evaluateSunsetBarVisualState(0.95, Math.PI, 1, true, visReduced);
+    expect(visReduced.sunScale).toBe(1);
+    expect(visReduced.bluePulseMix).toBe(0);
+
+    // Sun & halo shift golden yellow -> orange -> crimson red, and pulse toward deepening blue
+    const parseRgb = (css: string): [number, number, number] => {
+      const m = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(css)!;
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    };
+    const palGold = evaluateSunsetColorPalette(0, 0);
+    const palOrange = evaluateSunsetColorPalette(0.5, 0);
+    const palRed = evaluateSunsetColorPalette(1, 0);
+    const [gR, gG] = parseRgb(palGold.face);
+    const [oR, oG] = parseRgb(palOrange.face);
+    const [rR, rG, rB] = parseRgb(palRed.face);
+    expect(gR).toBeGreaterThan(240);
+    expect(gG).toBeGreaterThan(220);
+    expect(oR).toBeGreaterThan(240);
+    expect(oG).toBeGreaterThan(130);
+    expect(oG).toBeLessThan(200);
+    expect(rR).toBeGreaterThan(240);
+    expect(rG).toBeLessThan(90);
+    expect(rB).toBeLessThan(70);
+    expect(palRed.haloBackground).toContain('255, 58, 38');
+
+    // Deepening inky night-sky blue pulse target gets darker/deeper over time
+    const palEarlyBlue = evaluateSunsetColorPalette(0.3, 1);
+    const palLateBlue = evaluateSunsetColorPalette(1.0, 1);
+    const palTwilightMid = evaluateSunsetColorPalette(0.9, 0.5);
+    const [ebR, ebG, ebB] = parseRgb(palEarlyBlue.face);
+    const [lbR, lbG, lbB] = parseRgb(palLateBlue.face);
+    const [twR, twG, twB] = parseRgb(palTwilightMid.face);
+    expect(ebB).toBeGreaterThan(ebR);
+    expect(lbB).toBeGreaterThan(lbR);
+    expect(lbR).toBeLessThan(35);
+    expect(lbG).toBeLessThan(50);
+    expect(lbB).toBeLessThan(130);
+    expect(lbG).toBeLessThan(ebG);
+    expect(lbB).toBeLessThan(ebB);
+    // Twilight magenta-violet arc avoids green spike when pulsing red <-> inky blue
+    expect(twG).toBeLessThan(twR);
+    expect(twG).toBeLessThan(twB);
+    expect(palLateBlue.haloBackground).toContain('18, 36, 112');
+
+    // Fixed score slot width in HUD_STYLES prevents progress bar shifting on digit changes
+    expect(HUD_STYLES).toContain('flex: 0 0 132px;');
+    // Fixed russet track border, starry night sky gradient, and static border color on .sg-hud-bar.sg-golden-active
+    expect(HUD_STYLES).toContain('border: 2px solid #9B4A30;');
+    expect(HUD_STYLES).toContain('#0E123C 100%');
+    const goldenRuleMatch = /\.sg-hud-bar\.sg-golden-active\s*\{([^}]*)\}/.exec(HUD_STYLES);
+    expect(goldenRuleMatch).not.toBeNull();
+    expect(goldenRuleMatch![1]).not.toContain('border-color');
   });
 
   it('prevents src/ui/ from importing three, render/three internals, or sim implementations', () => {

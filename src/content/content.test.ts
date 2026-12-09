@@ -97,7 +97,7 @@ describe('content registries & invariants', () => {
     expect(icy!.terrain.pitchDeg[0]).toBeGreaterThan(sunny!.terrain.pitchDeg[1]);
     expect(icy!.terrain.icePatchChance).toBeGreaterThan(sunny!.terrain.icePatchChance);
     expect(icy!.terrain.rampChance).toBeGreaterThan(sunny!.terrain.rampChance);
-    expect(icy!.scoreMultiplier).toBeGreaterThan(sunny!.scoreMultiplier);
+    expect(icy!.terrain.slalomGateChance).toBeGreaterThan(sunny!.terrain.slalomGateChance);
     expect(powder!.landscape.left.archetype).toBe('alpineBowl');
     expect(powder!.landscape.right.archetype).toBe('alpineBowl');
     expect(gorge!.landscape.left.archetype).toBe('canyonWalls');
@@ -225,9 +225,16 @@ describe('content registries & invariants', () => {
     const allPresents = getAllPresents();
     expect(allPresents).toHaveLength(5);
     expect(Object.keys(PRESENTS)).toHaveLength(5);
+    expect(allPresents.map((p) => p.name)).toEqual([
+      'Parcel',
+      'Ribbon Gift',
+      'Golden Gift',
+      'Frost Gift',
+      'Royal Gift',
+    ]);
     expect(allPresents.map((p) => p.tier)).toEqual(PRESENT_TIERS);
-    expect(allPresents.map((p) => p.pickupPoints)).toEqual([10, 25, 50, 100, 250]);
-    expect(allPresents.map((p) => p.basePoints)).toEqual([40, 100, 200, 400, 1000]);
+    expect(allPresents.map((p) => p.basePoints)).toEqual([50, 100, 200, 300, 500]);
+    expect(allPresents.map((p) => p.timeBonusSec)).toEqual([1, 2, 3, 4, 5]);
 
     for (let i = 0; i < allPresents.length; i++) {
       const p = allPresents[i]!;
@@ -235,9 +242,15 @@ describe('content registries & invariants', () => {
       expect(extractVisualScale(p.visual)).toBe(1.0);
       if (i > 0) {
         expect(p.basePoints).toBeGreaterThan(allPresents[i - 1]!.basePoints);
-        expect(p.pickupPoints).toBeGreaterThan(allPresents[i - 1]!.pickupPoints);
+        expect(p.timeBonusSec).toBeGreaterThan(allPresents[i - 1]!.timeBonusSec);
       }
     }
+
+    expect(smallBoulder!.impact.presentsDropped).toBe(1);
+    expect(largeBoulder!.impact.presentsDropped).toBe(2);
+    expect(pine!.impact.presentsDropped).toBe(2);
+    expect(bear!.impact.presentsDropped).toBe(2);
+    expect(getSkierDef('skier_clockwork')?.perk).toEqual({ type: 'daylightClock', value: 1 });
 
     const commonGift = getPresentDef('gift_common')!;
     const uncommonGift = getPresentDef('gift_uncommon')!;

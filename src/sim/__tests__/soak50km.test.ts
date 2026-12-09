@@ -29,6 +29,7 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     let maxActiveZones = 0;
     let maxActiveCreatures = 0;
     let maxActiveStructures = 0;
+    let maxActiveSlalomGates = 0;
     let checkedStructureCount = 0;
     let maxAbsVelY = 0;
     let maxUpwardVelY = 0;
@@ -289,6 +290,9 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
       if (post.entities.structures.count > maxActiveStructures) {
         maxActiveStructures = post.entities.structures.count;
       }
+      if (post.entities.slalomGates.count > maxActiveSlalomGates) {
+        maxActiveSlalomGates = post.entities.slalomGates.count;
+      }
     }
 
     const finalState = sim.getState();
@@ -307,6 +311,8 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     expect(maxActiveCreatures).toBeLessThan(finalState.entities.creatures.capacity);
     expect(checkedStructureCount).toBeGreaterThan(10);
     expect(maxActiveStructures).toBeLessThan(finalState.entities.structures.capacity);
+    expect(maxActiveSlalomGates).toBeGreaterThan(0);
+    expect(maxActiveSlalomGates).toBeLessThan(finalState.entities.slalomGates.capacity);
 
     // Verify Delivery Zone cadence across 50 km stays strictly bounded
     expect(deliveryCadences.length).toBeGreaterThan(150);

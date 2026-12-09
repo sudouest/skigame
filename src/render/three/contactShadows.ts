@@ -4,7 +4,6 @@ import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
 import { getHazardDef } from '../../content/hazards';
 import {
-  evaluatePresentBobY,
   getPresentDef,
   PRESENT_COMMON,
 } from '../../content/presents';
@@ -24,7 +23,11 @@ import {
 } from '../../sim/contracts';
 import { CHILD_SHADOW_RADIUS_M } from './characterSpriteAtlas';
 import type { GraphicsUtils } from './graphicsUtils';
-import { PRESENT_VISUAL_METRICS } from './models/presentModels';
+import {
+  computeGoldenGlowStrength,
+  evaluatePresentHoverClearance,
+  PRESENT_VISUAL_METRICS,
+} from './models/presentModels';
 import {
   CHILD_SLOT_SPREAD_M,
   computeDeliveryChildPosition,
@@ -334,7 +337,23 @@ diffuseColor.a *= vShadowAlpha;`,
       }
     }
 
-    // 5. Uncollected presents (terrain-normal aligned with live per-tier bob clearance)
+    // 5. Uncollected presents (terrain-normal aligned with live per-tier & Golden Glow hover clearance)
+    const glowStrength = computeGoldenGlowStrength(simState.goldenGlowRemainingSec);
+    let trailFwdX = 0;
+    let trailFwdZ = -1;
+    if (glowStrength > 0) {
+      const camPosX = lerp(simState.prevCamera.posX, simState.currCamera.posX, t);
+      const camPosZ = lerp(simState.prevCamera.posZ, simState.currCamera.posZ, t);
+      const camLookX = lerp(simState.prevCamera.lookAtX, simState.currCamera.lookAtX, t);
+      const camLookZ = lerp(simState.prevCamera.lookAtZ, simState.currCamera.lookAtZ, t);
+      const refFwdX = camLookX - camPosX;
+      const refFwdZ = camLookZ - camPosZ;
+      const refFwdLen = Math.hypot(refFwdX, refFwdZ);
+      if (refFwdLen > 1e-4) {
+        trailFwdX = refFwdX / refFwdLen;
+        trailFwdZ = refFwdZ / refFwdLen;
+      }
+    }
     const presents = simState.entities.presents;
     for (let i = 0; i < presents.count; i++) {
       if (this.activeCount >= MAX_SHADOWS) break;
@@ -384,7 +403,14 @@ diffuseColor.a *= vShadowAlpha;`,
 
       const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
       const metrics = PRESENT_VISUAL_METRICS[def.tier];
-      const bobClearance = evaluatePresentBobY(def, presents.bobPhase[i]!, simState.elapsedSec);
+      const aheadDist = glowStrength > 0 ? (px - skX) * trailFwdX + (pz - skZ) * trailFwdZ : 0;
+      const presentGlowStrength = glowStrength > 0 && aheadDist >= -8.0 ? glowStrength : 0;
+      const bobClearance = evaluatePresentHoverClearance(
+        def,
+        presents.bobPhase[i]!,
+        simState.elapsedSec,
+        presentGlowStrength,
+      );
       const totalClearance = airClearance + bobClearance;
 
       this.pushShadow(

@@ -7,7 +7,6 @@ import type { PresentDef, PresentTier } from '../../../content/types';
 import { clamp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
 import {
-  createTexturedToonMaterial,
   type SharedLightingUniforms,
   type SharedToonMaterials,
 } from '../toonMaterials';
@@ -1330,7 +1329,9 @@ function createPresentRimToonMaterial(
   rimColorHex: string,
   rimIntensity: number,
   uPresentTime: { value: number },
+  uGoldenGlow: { value: number },
   label: string,
+  enablePerInstanceGlow = false,
 ): THREE.MeshToonMaterial {
   // Allocate persistent uniform wrappers outside onBeforeCompile so context-restore preserves live bindings.
   const uRimColor = { value: new THREE.Color(rimColorHex) };
@@ -1349,16 +1350,47 @@ function createPresentRimToonMaterial(
     shader.uniforms.uRimColor = uRimColor;
     shader.uniforms.uRimIntensity = uRimIntensity;
     shader.uniforms.uPresentTime = uPresentTime;
+    shader.uniforms.uGoldenGlow = uGoldenGlow;
+
+    if (enablePerInstanceGlow) {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float aGoldenGlow;
+varying float vGoldenGlow;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vGoldenGlow = aGoldenGlow;`,
+        );
+    }
+
+    const goldenGlowCommon = enablePerInstanceGlow
+      ? `uniform vec3 uBiomeTint;
+uniform float uBlizzardDim;
+uniform vec3 uRimColor;
+uniform float uRimIntensity;
+uniform float uPresentTime;
+uniform float uGoldenGlow;
+varying float vGoldenGlow;`
+      : `uniform vec3 uBiomeTint;
+uniform float uBlizzardDim;
+uniform vec3 uRimColor;
+uniform float uRimIntensity;
+uniform float uPresentTime;
+uniform float uGoldenGlow;`;
+
+    const goldenGlowEval = enablePerInstanceGlow
+      ? `float goldenGlow = uGoldenGlow * clamp(vGoldenGlow, 0.0, 1.0);`
+      : `float goldenGlow = uGoldenGlow;`;
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-uniform vec3 uBiomeTint;
-uniform float uBlizzardDim;
-uniform vec3 uRimColor;
-uniform float uRimIntensity;
-uniform float uPresentTime;`,
+${goldenGlowCommon}`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -1369,10 +1401,16 @@ float rimInvNdv = clamp(1.0 - clamp(dot(normalize(normal), rimViewDir), 0.0, 1.0
 float rimFresnel = rimInvNdv * rimInvNdv * rimInvNdv;
 float rimPulse = 0.88 + 0.12 * sin(uPresentTime * 2.8);
 outgoingLight += uRimColor * (rimFresnel * uRimIntensity * rimPulse);
+${goldenGlowEval}
+if (goldenGlow > 0.001) {
+  float goldenPulse = 0.84 + 0.16 * sin(uPresentTime * 6.5);
+  outgoingLight += vec3(1.0, 0.84, 0.28) * ((rimFresnel * 0.95 + 0.14) * goldenGlow * goldenPulse);
+}
 #include <opaque_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => 'present-rim-toon-v1';
+  mat.customProgramCacheKey = () =>
+    enablePerInstanceGlow ? 'present-rim-toon-instanced-glow-v2' : 'present-rim-toon-v2';
   gfx.markAsCache(mat, label);
   return mat;
 }
@@ -1427,6 +1465,7 @@ export interface PresentModelAssets {
   readonly haloTexture: THREE.DataTexture;
   readonly sparkleTexture: THREE.DataTexture;
   readonly uPresentTime: { value: number };
+  readonly uGoldenGlow: { value: number };
   readonly baseToonMaterial: THREE.MeshToonMaterial;
   readonly rareToonMaterial: THREE.MeshToonMaterial;
   readonly deluxeToonMaterial: THREE.MeshToonMaterial;
@@ -1436,11 +1475,41 @@ export interface PresentModelAssets {
   readonly sparkleQuadGeo: THREE.BufferGeometry;
   readonly geometries: Readonly<Record<PresentTier, THREE.BufferGeometry>>;
   readonly materials: Readonly<Record<PresentTier, THREE.MeshToonMaterial>>;
+  /** Per-instance Golden Glow materials for uncollected trail presents (`aGoldenGlow` attr). */
+  readonly trailMaterials: Readonly<Record<PresentTier, THREE.MeshToonMaterial>>;
+  /** Non-glowing materials reserved for backpack stack and tossed/scattered presents. */
+  readonly carriedMaterials: Readonly<Record<PresentTier, THREE.MeshToonMaterial>>;
+}
+
+export function computeGoldenGlowStrength(goldenGlowRemainingSec: number): number {
+  return goldenGlowRemainingSec > 0 ? clamp(goldenGlowRemainingSec / 0.6, 0, 1) : 0;
+}
+
+/**
+ * Evaluates live vertical hover clearance above snow for both world present poses and contact
+ * shadows, including Golden Glow uplift so shadow size/opacity stays synced.
+ */
+export function evaluatePresentHoverClearance(
+  def: PresentDef,
+  bobPhase: number,
+  elapsedSec: number,
+  goldenGlowStrength = 0,
+): number {
+  const safeGlow = Number.isFinite(goldenGlowStrength) ? clamp(goldenGlowStrength, 0, 1) : 0;
+  const safeTime = Number.isFinite(elapsedSec) ? elapsedSec : 0;
+  const safePhase = Number.isFinite(bobPhase) ? bobPhase : 0;
+  const baseBobY = def.motion.alignToSlope ? 0 : evaluatePresentBobY(def, safePhase, safeTime);
+  const glowBobY =
+    safeGlow > 0.001
+      ? safeGlow *
+        ((def.motion.alignToSlope ? 0.2 : 0.1) + 0.05 * Math.sin(safeTime * 5.2 + safePhase))
+      : 0;
+  return baseBobY + glowBobY;
 }
 
 /**
  * Builds and caches the shared 1024x1024 present texture atlas, 5 canonical tier geometries,
- * shared toon & Fresnel rim-glow materials, and Deluxe additive halo/sparkle VFX assets.
+ * shared toon & Fresnel rim-glow materials, and additive Golden Glow / Deluxe halo/sparkle VFX assets.
  */
 export function createPresentModelAssets(
   gfx: GraphicsUtils,
@@ -1457,34 +1526,75 @@ export function createPresentModelAssets(
   const haloTexture = createPresentHaloTexture(gfx);
   const sparkleTexture = createPresentSparkleTexture(gfx);
   const uPresentTime = { value: 0 };
+  const uGoldenGlow = { value: 0 };
 
-  const baseToonMaterial = createTexturedToonMaterial(
-    gfx,
-    atlasTexture,
-    materials.gradientMap,
-    materials.sharedUniforms,
-    'PresentBaseToonMaterial',
-  );
-  const rareToonMaterial = createPresentRimToonMaterial(
-    gfx,
-    atlasTexture,
-    materials.gradientMap,
-    materials.sharedUniforms,
-    '#7cc4ff',
-    0.62,
-    uPresentTime,
-    'PresentRareRimToonMaterial',
-  );
-  const deluxeToonMaterial = createPresentRimToonMaterial(
-    gfx,
-    atlasTexture,
-    materials.gradientMap,
-    materials.sharedUniforms,
-    '#ffd45c',
-    0.45,
-    uPresentTime,
-    'PresentDeluxeRimToonMaterial',
-  );
+  const uNoGlow = { value: 0 };
+  const makeTierGroup = (
+    prefix: string,
+    glowUniform: { value: number },
+    perInstanceGlow: boolean,
+  ): {
+    base: THREE.MeshToonMaterial;
+    rare: THREE.MeshToonMaterial;
+    deluxe: THREE.MeshToonMaterial;
+    map: Record<PresentTier, THREE.MeshToonMaterial>;
+  } => {
+    const base = createPresentRimToonMaterial(
+      gfx,
+      atlasTexture,
+      materials.gradientMap,
+      materials.sharedUniforms,
+      '#ffd45c',
+      0.0,
+      uPresentTime,
+      glowUniform,
+      `Present${prefix}BaseToonMaterial`,
+      perInstanceGlow,
+    );
+    const rare = createPresentRimToonMaterial(
+      gfx,
+      atlasTexture,
+      materials.gradientMap,
+      materials.sharedUniforms,
+      '#7cc4ff',
+      0.62,
+      uPresentTime,
+      glowUniform,
+      `Present${prefix}RareRimToonMaterial`,
+      perInstanceGlow,
+    );
+    const deluxe = createPresentRimToonMaterial(
+      gfx,
+      atlasTexture,
+      materials.gradientMap,
+      materials.sharedUniforms,
+      '#ffd45c',
+      0.45,
+      uPresentTime,
+      glowUniform,
+      `Present${prefix}DeluxeRimToonMaterial`,
+      perInstanceGlow,
+    );
+    return {
+      base,
+      rare,
+      deluxe,
+      map: {
+        common: base,
+        uncommon: base,
+        classic: base,
+        rare,
+        deluxe,
+      },
+    };
+  };
+
+  const sharedMats = makeTierGroup('', uGoldenGlow, false);
+  const trailMats = makeTierGroup('Trail', uGoldenGlow, true);
+  const carriedMats = makeTierGroup('Carried', uNoGlow, false);
+  const baseToonMaterial = sharedMats.base;
+  const rareToonMaterial = sharedMats.rare;
+  const deluxeToonMaterial = sharedMats.deluxe;
 
   const haloMaterial = createPresentGlowMaterial(gfx, haloTexture, 'PresentDeluxeHaloMaterial');
   const sparkleMaterial = createPresentGlowMaterial(
@@ -1514,6 +1624,7 @@ export function createPresentModelAssets(
     haloTexture,
     sparkleTexture,
     uPresentTime,
+    uGoldenGlow,
     baseToonMaterial,
     rareToonMaterial,
     deluxeToonMaterial,
@@ -1522,13 +1633,9 @@ export function createPresentModelAssets(
     haloQuadGeo,
     sparkleQuadGeo,
     geometries: geoMap,
-    materials: {
-      common: baseToonMaterial,
-      uncommon: baseToonMaterial,
-      classic: baseToonMaterial,
-      rare: rareToonMaterial,
-      deluxe: deluxeToonMaterial,
-    },
+    materials: sharedMats.map,
+    trailMaterials: trailMats.map,
+    carriedMaterials: carriedMats.map,
   };
 }
 
@@ -1549,6 +1656,8 @@ const _poseYAxis = new THREE.Vector3(0, 1, 0);
 const _poseNormal = new THREE.Vector3();
 const _poseTiltQuat = new THREE.Quaternion();
 const _poseYawQuat = new THREE.Quaternion();
+const _poseRestQuat = new THREE.Quaternion();
+const _poseGlowQuat = new THREE.Quaternion();
 const _poseEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
 /**
@@ -1568,9 +1677,18 @@ export function evaluatePresentWorldPose(
   outPos: THREE.Vector3,
   outQuat: THREE.Quaternion,
   outScale: THREE.Vector3,
+  goldenGlowStrength = 0,
+  glowSpinOffsetRad = 0,
 ): number {
   const scale = def.visual.kind === 'procedural' && def.visual.scale ? def.visual.scale : 1.0;
-  outScale.setScalar(scale);
+  const safeGlow = Number.isFinite(goldenGlowStrength) ? clamp(goldenGlowStrength, 0, 1) : 0;
+  const safeSpinOffset = Number.isFinite(glowSpinOffsetRad) ? glowSpinOffsetRad : 0;
+  const safeTime = Number.isFinite(elapsedSec) ? elapsedSec : 0;
+  const safePhase = Number.isFinite(bobPhase) ? bobPhase : 0;
+
+  const pulseFactor =
+    safeGlow > 0.001 ? 1 + 0.055 * safeGlow * Math.sin(safeTime * 6.0 + safePhase) : 1.0;
+  outScale.setScalar(scale * pulseFactor);
 
   if (def.motion.alignToSlope) {
     if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
@@ -1590,26 +1708,38 @@ export function evaluatePresentWorldPose(
     } else {
       _poseTiltQuat.setFromUnitVectors(_poseUp, _poseNormal);
     }
-    const safeYaw = Number.isFinite(bobPhase) ? bobPhase : 0;
-    _poseYawQuat.setFromAxisAngle(_poseYAxis, safeYaw);
-    outQuat.copy(_poseTiltQuat).multiply(_poseYawQuat);
+    _poseYawQuat.setFromAxisAngle(_poseYAxis, safePhase);
+    _poseRestQuat.copy(_poseTiltQuat).multiply(_poseYawQuat);
 
-    const sink = PRESENT_VISUAL_METRICS[def.tier].slopeSinkM * scale;
+    const sink = PRESENT_VISUAL_METRICS[def.tier].slopeSinkM * scale * (1 - safeGlow);
+    if (safeGlow <= 0.001) {
+      outQuat.copy(_poseRestQuat);
+      outPos.set(
+        px - _poseNormal.x * sink,
+        py - _poseNormal.y * sink,
+        pz - _poseNormal.z * sink,
+      );
+      return 0;
+    }
+
+    const glowBobY = evaluatePresentHoverClearance(def, safePhase, safeTime, safeGlow);
+    _poseEuler.set(0, safePhase + safeSpinOffset, 0, 'YXZ');
+    _poseGlowQuat.setFromEuler(_poseEuler);
+    outQuat.slerpQuaternions(_poseRestQuat, _poseGlowQuat, safeGlow);
     outPos.set(
       px - _poseNormal.x * sink,
-      py - _poseNormal.y * sink,
+      py - _poseNormal.y * sink + glowBobY,
       pz - _poseNormal.z * sink,
     );
-    return 0;
+    return glowBobY;
   }
 
-  const safePhase = Number.isFinite(bobPhase) ? bobPhase : 0;
-  const safeTime = Number.isFinite(elapsedSec) ? elapsedSec : 0;
-  const bobY = evaluatePresentBobY(def, safePhase, safeTime);
-  const yaw =
+  const bobY = evaluatePresentHoverClearance(def, safePhase, safeTime, safeGlow);
+  const baseYaw =
     def.motion.spinSpeedRad === 0
       ? safePhase
       : safeTime * def.motion.spinSpeedRad + safePhase;
+  const yaw = baseYaw + safeSpinOffset;
 
   _poseEuler.set(0, yaw, 0, 'YXZ');
   outQuat.setFromEuler(_poseEuler);

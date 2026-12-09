@@ -11,7 +11,7 @@ export const FOLK_LOG_COLLIDER: LandmarkColliderSpec = {
   offsetZ: -0.4,
   impact: {
     effect: 'wipeout',
-    presentsDropped: 3,
+    presentsDropped: 2,
     speedRetention: 0,
   },
 };
@@ -27,7 +27,7 @@ export const FOLK_AFRAME_COLLIDER: LandmarkColliderSpec = {
   offsetZ: 0,
   impact: {
     effect: 'wipeout',
-    presentsDropped: 3,
+    presentsDropped: 2,
     speedRetention: 0,
   },
 };
@@ -38,7 +38,6 @@ export const DELIVERY_CHILD_SOLO: DeliveryZoneDef = {
   maxAcceptCount: 'all',
   deliveryRadius: 7.5,
   deliveryLength: 16,
-  comboBonusPerGift: 0.25,
   childVisuals: [
     {
       kind: 'procedural',
@@ -66,7 +65,6 @@ export const DELIVERY_SLED_DUO: DeliveryZoneDef = {
   maxAcceptCount: 'all',
   deliveryRadius: 8.0,
   deliveryLength: 18,
-  comboBonusPerGift: 0.35,
   childVisuals: [
     {
       kind: 'procedural',
@@ -102,7 +100,6 @@ export const DELIVERY_VILLAGE_PLAZA: DeliveryZoneDef = {
   maxAcceptCount: 'all',
   deliveryRadius: 9.0,
   deliveryLength: 20,
-  comboBonusPerGift: 0.5,
   childVisuals: [
     {
       kind: 'procedural',

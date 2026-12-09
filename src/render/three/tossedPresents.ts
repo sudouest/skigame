@@ -51,7 +51,7 @@ export class TossedPresents {
       const tier = PRESENT_TIERS[i]!;
       const mesh = gfx.createInstancedMesh(
         resolvedAssets.geometries[tier],
-        resolvedAssets.materials[tier],
+        resolvedAssets.carriedMaterials[tier],
         MAX_TOSSED_PRESENTS,
         `TossedPresents_${tier}`,
       );
