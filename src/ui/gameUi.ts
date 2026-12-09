@@ -4,9 +4,11 @@ import type { TiltControlStatus } from '../core/input';
 import { clamp, damp, smoothstep } from '../core/math';
 import type { SimEventMap } from '../sim/contracts';
 import {
+  buildControlsHelpModel,
   computeDaylightElapsedRatio,
   computeRatio01,
   createSunsetBarVisualState,
+  detectDeviceInputCapabilities,
   evaluateSunsetBarVisualState,
   evaluateSunsetColorPalette,
   formatControlsHint,
@@ -20,6 +22,7 @@ import {
   getClockUrgency,
   getSunsetHeatTier,
   type ClockUrgency,
+  type DeviceInputCapabilities,
   type SunsetBarVisualState,
   type SunsetHeatTier,
 } from './hudFormatting';
@@ -145,13 +148,105 @@ const DELIVERY_SUN_ICON_SVG =
   '<circle cx="12" cy="12" r="5.1" fill="#FFE169" stroke="#9C5C16" stroke-width="0.95"/>' +
   '</svg>';
 
-const STORYBOOK_CREST_SVG =
-  '<svg viewBox="0 0 68 48" aria-hidden="true">' +
-  '<rect x="2" y="2" width="64" height="44" rx="10" fill="#FDE8BE" stroke="#543620" stroke-width="2.4"/>' +
-  '<circle cx="46" cy="17" r="8" fill="#C94534" stroke="#543620" stroke-width="2"/>' +
-  '<path d="M6 42L22 17L34 33L44 21L62 42Z" fill="#3F735B" stroke="#543620" stroke-width="2.2" stroke-linejoin="round"/>' +
-  '<path d="M18 23.2L22 17L26 22.4L23.5 23.8L22 22.1L20 24.1Z" fill="#FDF8EC"/>' +
-  '<path d="M40.5 25L44 21L47.5 25.2L45.3 26.2L44 25.1L42.2 26.2Z" fill="#FDF8EC"/>' +
+const TITLE_BANNER_SVG =
+  '<svg viewBox="0 0 340 112" aria-hidden="true">' +
+  // Symmetrical botanical sprigs fanning behind the peaks
+  '<g stroke="#543620" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M122 36C106 31 94 25 83 18" fill="none"/>' +
+  '<path d="M107 31C101 24 94 21 88 22C93 27 100 30 107 31Z" fill="#3A6B4C"/>' +
+  '<path d="M97 26C95 19 91 14 85 12C86 18 90 23 97 26Z" fill="#4F8462"/>' +
+  '<path d="M114 34C108 37 101 37 96 34C101 31 108 31 114 34Z" fill="#3A6B4C"/>' +
+  '<circle cx="80" cy="17" r="2.7" fill="#C43E32"/>' +
+  '<circle cx="91" cy="14" r="2.1" fill="#D98A3C"/>' +
+  '<path d="M218 36C234 31 246 25 257 18" fill="none"/>' +
+  '<path d="M233 31C239 24 246 21 252 22C247 27 240 30 233 31Z" fill="#3A6B4C"/>' +
+  '<path d="M243 26C245 19 249 14 255 12C254 18 250 23 243 26Z" fill="#4F8462"/>' +
+  '<path d="M226 34C232 37 239 37 244 34C239 31 232 31 226 34Z" fill="#3A6B4C"/>' +
+  '<circle cx="260" cy="17" r="2.7" fill="#C43E32"/>' +
+  '<circle cx="249" cy="14" r="2.1" fill="#D98A3C"/>' +
+  '</g>' +
+  // Warm orange setting sun behind the right peak
+  '<circle cx="203" cy="24" r="16" fill="#E9833A" stroke="#543620" stroke-width="1.6"/>' +
+  '<circle cx="203" cy="24" r="11.2" fill="#F2AD44"/>' +
+  // Stylized snowy alpine mountain peaks
+  '<path d="M108 42L135 16L154 32L173 6L197 30L212 18L234 42Z" fill="#708E9F" stroke="#3B2618" stroke-width="2" stroke-linejoin="round"/>' +
+  '<path d="M173 6L173 42H197L186 24Z" fill="#526E80"/>' +
+  '<path d="M135 16L135 42H154Z" fill="#526E80"/>' +
+  '<path d="M212 18L212 42H234Z" fill="#526E80"/>' +
+  '<path d="M161 21L173 6L185 21L179 18L173 23L167 18Z" fill="#FBF4E4" stroke="#3B2618" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M127 24L135 16L143 24L139 22L135 25L131 22Z" fill="#FBF4E4" stroke="#3B2618" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<path d="M205 24L212 18L219 24L215.5 22.5L212 25L208.5 22.5Z" fill="#FBF4E4" stroke="#3B2618" stroke-width="1.1" stroke-linejoin="round"/>' +
+  // Scroll curl back-folds
+  '<path d="M18 46C10 46 6 52 10 58L28 58V46Z" fill="#DFC8A0" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
+  '<path d="M322 46C330 46 334 52 330 58L312 58V46Z" fill="#DFC8A0" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
+  '<path d="M26 78V92C26 96 16 96 14 91C12 86 16 80 26 78Z" fill="#D5BA8D" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
+  '<path d="M314 78V92C314 96 324 96 326 91C328 86 324 80 314 78Z" fill="#D5BA8D" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
+  // Main curled parchment scroll face
+  '<path d="M24 38C64 34 276 34 316 38C323 39 327 44 326 51C324 58 318 62 316 70C315 77 316 86 309 89C268 94 72 94 31 89C24 86 25 77 24 70C22 62 16 58 14 51C13 44 17 39 24 38Z" fill="#FBF3E0" stroke="#6D472B" stroke-width="2.4" stroke-linejoin="round"/>' +
+  '<path d="M33 43C86 39.5 254 39.5 307 43" fill="none" stroke="#D5B88C" stroke-width="1.4" stroke-linecap="round"/>' +
+  '<path d="M34 84C86 87.5 254 87.5 306 84" fill="none" stroke="#D5B88C" stroke-width="1.4" stroke-linecap="round"/>' +
+  // Center folk berry & leaf flourish beneath scroll bottom
+  '<g stroke="#543620" stroke-width="1.2" stroke-linejoin="round">' +
+  '<path d="M170 94L166 101L170 106L174 101Z" fill="#C43E32"/>' +
+  '<path d="M164 98C156 98 151 95 148 99C153 103 159 102 164 98Z" fill="#3A6B4C"/>' +
+  '<path d="M176 98C184 98 189 95 192 99C187 103 181 102 176 98Z" fill="#3A6B4C"/>' +
+  '<circle cx="158" cy="105" r="2" fill="#D98A3C"/>' +
+  '<circle cx="182" cy="105" r="2" fill="#D98A3C"/>' +
+  '</g>' +
+  '</svg>';
+
+const SUB_RIBBON_SPRIG_LEFT_SVG =
+  '<svg viewBox="0 0 36 22" aria-hidden="true">' +
+  '<path d="M33 13C23 13 14 10 5 5" fill="none" stroke="#543620" stroke-width="1.4" stroke-linecap="round"/>' +
+  '<path d="M24 12C20 6 15 4 11 5C14 10 19 12 24 12Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<path d="M17 16C12 18 7 17 4 14C9 12 13 13 17 16Z" fill="#528463" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<circle cx="29" cy="9" r="2.2" fill="#C43E32" stroke="#543620" stroke-width="1"/>' +
+  '<circle cx="5" cy="5.5" r="2" fill="#D98A3C" stroke="#543620" stroke-width="1"/>' +
+  '</svg>';
+
+const SUB_RIBBON_SPRIG_RIGHT_SVG =
+  '<svg viewBox="0 0 36 22" aria-hidden="true">' +
+  '<path d="M3 13C13 13 22 10 31 5" fill="none" stroke="#543620" stroke-width="1.4" stroke-linecap="round"/>' +
+  '<path d="M12 12C16 6 21 4 25 5C22 10 17 12 12 12Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<path d="M19 16C24 18 29 17 32 14C27 12 23 13 19 16Z" fill="#528463" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
+  '<circle cx="7" cy="9" r="2.2" fill="#C43E32" stroke="#543620" stroke-width="1"/>' +
+  '<circle cx="31" cy="5.5" r="2" fill="#D98A3C" stroke="#543620" stroke-width="1"/>' +
+  '</svg>';
+
+const MODAL_CORNER_FLOURISH_SVG =
+  '<svg viewBox="0 0 56 56" aria-hidden="true">' +
+  '<path d="M11 45C12 28 24 14 45 10" fill="none" stroke="#6D472B" stroke-width="1.5" stroke-linecap="round"/>' +
+  '<path d="M13 33C6 27 5 18 11 12C15 18 16 26 13 33Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M24 21C22 13 26 6 34 5C34 13 30 19 24 21Z" fill="#528463" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M22 25C29 22 36 24 41 29C34 31 27 30 22 25Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<path d="M12 12L19 9L17 17L10 19Z" fill="#C43E32" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  '<circle cx="43" cy="11" r="2.6" fill="#D98A3C" stroke="#543620" stroke-width="1.1"/>' +
+  '<circle cx="11" cy="43" r="2.4" fill="#C43E32" stroke="#543620" stroke-width="1.1"/>' +
+  '<circle cx="29" cy="14" r="1.8" fill="#D98A3C" stroke="#543620" stroke-width="1"/>' +
+  '</svg>';
+
+const MODAL_SIDE_ORNAMENT_SVG =
+  '<svg viewBox="0 0 12 44" aria-hidden="true">' +
+  '<path d="M6 2L9 6L6 10L3 6Z" fill="#D98A3C" stroke="#7D5436" stroke-width="1"/>' +
+  '<path d="M3.5 14L6 18L8.5 14M3.5 28L6 24L8.5 28" fill="none" stroke="#9B7048" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<path d="M6 19.5L8.5 22L6 24.5L3.5 22Z" fill="#C43E32"/>' +
+  '<path d="M6 34L9 38L6 42L3 38Z" fill="#D98A3C" stroke="#7D5436" stroke-width="1"/>' +
+  '</svg>';
+
+const CTA_FLOURISH_LEFT_SVG =
+  '<svg viewBox="0 0 28 24" aria-hidden="true">' +
+  '<path d="M25 12H11" stroke="#F8D88E" stroke-width="1.3" stroke-linecap="round"/>' +
+  '<path d="M17 12C14 7 9 5 5 7C8 11 12 13 17 12Z" fill="#F8D88E"/>' +
+  '<path d="M17 12C14 17 9 19 5 17C8 13 12 11 17 12Z" fill="#E8BA66"/>' +
+  '<circle cx="23" cy="12" r="2" fill="#FBEBC2"/>' +
+  '</svg>';
+
+const CTA_FLOURISH_RIGHT_SVG =
+  '<svg viewBox="0 0 28 24" aria-hidden="true">' +
+  '<path d="M3 12H17" stroke="#F8D88E" stroke-width="1.3" stroke-linecap="round"/>' +
+  '<path d="M11 12C14 7 19 5 23 7C20 11 16 13 11 12Z" fill="#F8D88E"/>' +
+  '<path d="M11 12C14 17 19 19 23 17C20 13 16 11 11 12Z" fill="#E8BA66"/>' +
+  '<circle cx="5" cy="12" r="2" fill="#FBEBC2"/>' +
   '</svg>';
 
 const PAUSE_PLAY_ICON_SVG =
@@ -226,6 +321,7 @@ export function isFullscreenSupported(doc: Document): boolean {
 export class GameUI {
   private readonly mountEl: HTMLElement;
   private readonly callbacks: GameUICallbacks;
+  private readonly capabilities: DeviceInputCapabilities;
   private readonly rootEl: HTMLDivElement;
   private readonly unsubscribers: Unsubscribe[] = [];
   private readonly skierClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
@@ -234,6 +330,7 @@ export class GameUI {
   private readonly sunsetVignetteEl: HTMLDivElement;
 
   // Single Unified Top Carved-Wood Parchment HUD Bar (Score | Sunset Progress Bar | Pause)
+  private readonly topBarEl: HTMLDivElement;
   private readonly hudBarEl: HTMLDivElement;
   private readonly scoreValueEl: HTMLSpanElement;
   private readonly barDividerEl: HTMLSpanElement;
@@ -271,12 +368,7 @@ export class GameUI {
   // Rare Warning Toast Pill (e.g., Tilt unavailable; stays hidden during normal play)
   private readonly toastEl: HTMLDivElement;
   private toastTimerSec = 0;
-
-  // Modal Utility Toggle Buttons
-  private readonly tiltBtn: HTMLButtonElement;
-  private readonly snowBtn: HTMLButtonElement;
-  private readonly debugBtn: HTMLButtonElement;
-  private readonly statsBtn: HTMLButtonElement;
+  private toastShownAtMs = 0;
 
   // Wipeout / Airlift Banner
   private readonly wipeoutBannerEl: HTMLDivElement;
@@ -313,11 +405,22 @@ export class GameUI {
   private readonly summaryDeliveredEl: HTMLDivElement;
   private readonly summaryGoldenEl: HTMLDivElement;
   private readonly skierButtons = new Map<string, HTMLButtonElement>();
+  private readonly steerSegmentEl: HTMLDivElement;
   private readonly dragModeBtn: HTMLButtonElement;
   private readonly tiltModeBtn: HTMLButtonElement;
-  private readonly tiltStatusEl: HTMLDivElement;
-  private readonly modalTogglesEl: HTMLDivElement;
+  private readonly helpBtn: HTMLButtonElement;
+  private readonly helpBackdropEl: HTMLDivElement;
+  private readonly helpCloseBtn: HTMLButtonElement;
+  private readonly helpStatusEl: HTMLDivElement;
+  private readonly helpPrimaryGroupEl: HTMLDivElement;
+  private readonly helpPrimaryHeadingEl: HTMLDivElement;
+  private readonly helpPrimaryBodyEl: HTMLDivElement;
+  private readonly helpSecondaryGroupEl: HTMLDivElement;
+  private readonly helpSecondaryHeadingEl: HTMLDivElement;
+  private readonly helpSecondaryBodyEl: HTMLDivElement;
   private readonly primaryActionBtn: HTMLButtonElement;
+  private readonly primaryActionLabelEl: HTMLSpanElement;
+  private readonly secondaryActionsEl: HTMLDivElement;
   private readonly restartActionBtn: HTMLButtonElement;
   private readonly menuActionBtn: HTMLButtonElement;
   private readonly fullscreenBtn: HTMLButtonElement;
@@ -347,13 +450,14 @@ export class GameUI {
   private lastOriginOffsetX = 0;
   private lastOriginOffsetY = 0;
   private lastOriginOffsetZ = 0;
-  private lastSnowActive = false;
-  private lastDebugActive = false;
-  private lastStatsActive = false;
   private lastTiltEnabled = false;
   private lastTiltStatus: TiltControlStatus | '' = '';
   private lastHintText = '';
   private tiltFeedbackPending = false;
+  private steerToggleVisibilityLocked = false;
+  private steerToggleHidden = false;
+  private lastHelpKey = '';
+  private helpOpen = false;
   private lastOverlayMode: OverlayMode | '' = '';
   private lastSelectedSkierId = '';
   private lastBannerMode: 'none' | 'wipeout' | 'airlift' = 'none';
@@ -365,36 +469,34 @@ export class GameUI {
   private disposed = false;
 
   // Bound event listeners
-  private readonly onTiltToggleClick = (): void => {
-    const currentlyActive =
-      this.lastTiltEnabled &&
-      (this.lastTiltStatus === 'active' || this.lastTiltStatus === 'waiting');
-    const shouldEnable = !currentlyActive;
-    this.tiltFeedbackPending = shouldEnable;
-    this.callbacks.onSetTiltEnabled(shouldEnable);
-    this.tiltBtn.blur();
-  };
   private readonly onDragModeClick = (): void => {
     this.tiltFeedbackPending = false;
+    this.hideToast();
     this.callbacks.onSetTiltEnabled(false);
     this.dragModeBtn.blur();
   };
   private readonly onTiltModeClick = (): void => {
-    this.tiltFeedbackPending = false;
+    this.tiltFeedbackPending = true;
     this.callbacks.onSetTiltEnabled(true);
     this.tiltModeBtn.blur();
   };
-  private readonly onSnowClick = (): void => {
-    this.snowBtn.blur();
-    this.callbacks.onToggleBlizzard();
+  private readonly onHelpBtnClick = (): void => {
+    this.helpBtn.blur();
+    this.setHelpOpen(!this.helpOpen);
   };
-  private readonly onDebugClick = (): void => {
-    this.debugBtn.blur();
-    this.callbacks.onToggleDebugDraw();
+  private readonly onHelpCloseClick = (): void => {
+    this.helpCloseBtn.blur();
+    this.setHelpOpen(false);
   };
-  private readonly onStatsClick = (): void => {
-    this.statsBtn.blur();
-    this.callbacks.onToggleTelemetry();
+  private readonly onHelpBackdropClick = (ev?: { target?: unknown }): void => {
+    if (!ev || ev.target === this.helpBackdropEl) {
+      this.setHelpOpen(false);
+    }
+  };
+  private readonly onDocKeyDown = (ev?: { key?: string }): void => {
+    if (this.helpOpen && ev?.key === 'Escape') {
+      this.setHelpOpen(false);
+    }
   };
   private readonly onPauseClick = (): void => {
     this.pauseBtn.blur();
@@ -402,6 +504,7 @@ export class GameUI {
   };
   private readonly onPrimaryActionClick = (): void => {
     this.primaryActionBtn.blur();
+    this.setHelpOpen(false);
     if (this.lastOverlayMode === 'paused') {
       this.callbacks.onResume();
     } else if (this.lastOverlayMode === 'gameover') {
@@ -412,10 +515,12 @@ export class GameUI {
   };
   private readonly onRestartActionClick = (): void => {
     this.restartActionBtn.blur();
+    this.setHelpOpen(false);
     this.callbacks.onRestart();
   };
   private readonly onMenuActionClick = (): void => {
     this.menuActionBtn.blur();
+    this.setHelpOpen(false);
     this.callbacks.onReturnToMenu?.();
   };
   private readonly onFullscreenClick = (): void => {
@@ -444,9 +549,11 @@ export class GameUI {
     mountEl: HTMLElement,
     eventBus: EventBus<SimEventMap>,
     callbacks: GameUICallbacks,
+    capabilities: DeviceInputCapabilities = detectDeviceInputCapabilities(),
   ) {
     this.mountEl = mountEl;
     this.callbacks = callbacks;
+    this.capabilities = capabilities;
 
     const doc = mountEl.ownerDocument;
     this.ownerDoc = doc;
@@ -463,9 +570,9 @@ export class GameUI {
     this.sunsetVignetteEl.className = 'sg-sunset-vignette';
     this.sunsetVignetteEl.dataset.urgency = 'normal';
 
-    // 1. Single Unified Carved-Wood Parchment Top HUD Bar
-    const topBar = doc.createElement('div');
-    topBar.className = 'sg-topbar';
+    // 1. Single Unified Carved-Wood Parchment Top HUD Bar (hidden while start/pause/gameover overlay is open)
+    this.topBarEl = doc.createElement('div');
+    this.topBarEl.className = 'sg-topbar sg-hidden';
 
     this.hudBarEl = doc.createElement('div');
     this.hudBarEl.className = 'sg-hud-bar';
@@ -588,7 +695,7 @@ export class GameUI {
       this.pauseBtn,
       flourishRight,
     );
-    topBar.appendChild(this.hudBarEl);
+    this.topBarEl.appendChild(this.hudBarEl);
 
     // 2. Pooled World-Space Pop-up Layer (lightweight delivery callouts; zero per-frame DOM allocations)
     this.worldPopupsEl = doc.createElement('div');
@@ -631,9 +738,10 @@ export class GameUI {
       });
     }
 
-    // Minimal rare toast pill (tilt permission error only)
+    // Minimal rare toast pill (tilt permission/sensor warning)
     this.toastEl = doc.createElement('div');
     this.toastEl.className = 'sg-toast-pill sg-hidden';
+    this.toastEl.dataset.overlay = 'true';
 
     // 3. Wipeout / Helicopter Airlift Banner
     this.wipeoutBannerEl = doc.createElement('div');
@@ -687,30 +795,73 @@ export class GameUI {
     this.overlayEl = doc.createElement('div');
     this.overlayEl.className = 'sg-overlay';
 
+    const modalStage = doc.createElement('div');
+    modalStage.className = 'sg-modal-stage';
+
     const modal = doc.createElement('div');
     modal.className = 'sg-modal';
 
-    const headerRow = doc.createElement('div');
-    headerRow.className = 'sg-modal-header-row';
-    const headerLeft = doc.createElement('div');
-    this.overlayKickerEl = doc.createElement('span');
-    this.overlayKickerEl.className = 'sg-modal-kicker';
-    this.overlayKickerEl.textContent = 'Alpine Gift Post';
+    const bannerEl = doc.createElement('div');
+    bannerEl.className = 'sg-modal-banner';
+
+    const bannerArtWrap = doc.createElement('div');
+    bannerArtWrap.className = 'sg-banner-art-wrap';
+
+    const bannerBackdrop = doc.createElement('div');
+    bannerBackdrop.className = 'sg-banner-backdrop';
+    bannerBackdrop.innerHTML = TITLE_BANNER_SVG;
 
     this.overlayTitleEl = doc.createElement('h1');
     this.overlayTitleEl.className = 'sg-modal-title';
     this.overlayTitleEl.textContent = 'Before Sunset';
-    headerLeft.append(this.overlayKickerEl, this.overlayTitleEl);
+    bannerArtWrap.append(bannerBackdrop, this.overlayTitleEl);
 
-    const crestEl = doc.createElement('div');
-    crestEl.className = 'sg-modal-crest';
-    crestEl.innerHTML = STORYBOOK_CREST_SVG;
-    headerRow.append(headerLeft, crestEl);
+    const bannerSubWrap = doc.createElement('div');
+    bannerSubWrap.className = 'sg-banner-sub-wrap';
+
+    const subSprigLeft = doc.createElement('span');
+    subSprigLeft.className = 'sg-sub-sprig sg-sub-sprig-left';
+    subSprigLeft.innerHTML = SUB_RIBBON_SPRIG_LEFT_SVG;
+    this.setAttr(subSprigLeft, 'aria-hidden', 'true');
+
+    this.overlayKickerEl = doc.createElement('span');
+    this.overlayKickerEl.className = 'sg-modal-kicker';
+    this.overlayKickerEl.textContent = 'Alpine Gift Post';
+
+    const subSprigRight = doc.createElement('span');
+    subSprigRight.className = 'sg-sub-sprig sg-sub-sprig-right';
+    subSprigRight.innerHTML = SUB_RIBBON_SPRIG_RIGHT_SVG;
+    this.setAttr(subSprigRight, 'aria-hidden', 'true');
+
+    bannerSubWrap.append(subSprigLeft, this.overlayKickerEl, subSprigRight);
+    bannerEl.append(bannerArtWrap, bannerSubWrap);
+
+    const parchment = doc.createElement('div');
+    parchment.className = 'sg-modal-parchment';
+
+    for (const posClass of ['sg-corner-tl', 'sg-corner-tr', 'sg-corner-bl', 'sg-corner-br']) {
+      const corner = doc.createElement('span');
+      corner.className = `sg-corner-flourish ${posClass}`;
+      corner.innerHTML = MODAL_CORNER_FLOURISH_SVG;
+      this.setAttr(corner, 'aria-hidden', 'true');
+      parchment.appendChild(corner);
+    }
+
+    for (const sideClass of ['sg-side-left', 'sg-side-right']) {
+      const side = doc.createElement('span');
+      side.className = `sg-side-ornament ${sideClass}`;
+      side.innerHTML = MODAL_SIDE_ORNAMENT_SVG;
+      this.setAttr(side, 'aria-hidden', 'true');
+      parchment.appendChild(side);
+    }
+
+    const modalBody = doc.createElement('div');
+    modalBody.className = 'sg-modal-body';
 
     this.overlaySubEl = doc.createElement('p');
     this.overlaySubEl.className = 'sg-modal-sub';
     this.overlaySubEl.textContent =
-      'Ski through slalom gates for a 6s Golden Glow (2× points!), then deliver parcels before sundown!';
+      'Gather parcels down the mountain and toss them to the children before sundown!';
 
     this.summaryStripEl = doc.createElement('div');
     this.summaryStripEl.className = 'sg-summary-strip sg-hidden';
@@ -719,9 +870,16 @@ export class GameUI {
     this.summaryDeliveredEl = this.addSummaryBox(doc, this.summaryStripEl, 'Delivered');
     this.summaryGoldenEl = this.addSummaryBox(doc, this.summaryStripEl, 'Golden Gifts');
 
-    const skierLabel = doc.createElement('div');
+    const sectionHeader = doc.createElement('div');
+    sectionHeader.className = 'sg-section-header';
+    const ruleLeft = doc.createElement('span');
+    ruleLeft.className = 'sg-section-rule';
+    const skierLabel = doc.createElement('span');
     skierLabel.className = 'sg-section-label';
     skierLabel.textContent = 'Choose Courier';
+    const ruleRight = doc.createElement('span');
+    ruleRight.className = 'sg-section-rule';
+    sectionHeader.append(ruleLeft, skierLabel, ruleRight);
 
     const skierGrid = doc.createElement('div');
     skierGrid.className = 'sg-skier-grid';
@@ -743,15 +901,12 @@ export class GameUI {
       nameEl.textContent = info.name;
       top.append(portrait, nameEl);
 
-      const meta = doc.createElement('div');
-      meta.className = 'sg-skier-meta';
-      meta.textContent = `${info.maxSpeedLabel} · ${info.capacityLabel}`;
-
       const perk = doc.createElement('span');
       perk.className = 'sg-skier-perk';
       perk.textContent = info.perkLabel;
+      perk.style.backgroundColor = info.ribbonColor;
 
-      btn.append(top, meta, perk);
+      btn.append(top, perk);
       const handler = (): void => {
         btn.blur();
         this.callbacks.onSelectSkier(info.id);
@@ -764,21 +919,18 @@ export class GameUI {
 
     const steerSection = doc.createElement('div');
     steerSection.className = 'sg-steer-section';
-    const steerLabel = doc.createElement('div');
-    steerLabel.className = 'sg-section-label';
-    steerLabel.textContent = 'Steering';
 
     const steerRow = doc.createElement('div');
     steerRow.className = 'sg-steer-row';
-    const steerSeg = doc.createElement('div');
-    steerSeg.className = 'sg-steer-segment';
+    this.steerSegmentEl = doc.createElement('div');
+    this.steerSegmentEl.className = 'sg-steer-segment';
 
     this.dragModeBtn = doc.createElement('button');
     this.dragModeBtn.type = 'button';
     this.dragModeBtn.className = 'sg-steer-btn sg-btn-steer-drag';
     this.dragModeBtn.dataset.active = 'true';
     this.setAttr(this.dragModeBtn, 'aria-pressed', 'true');
-    this.dragModeBtn.textContent = 'Touch / Drag';
+    this.dragModeBtn.textContent = 'Standard';
     this.dragModeBtn.addEventListener('click', this.onDragModeClick);
 
     this.tiltModeBtn = doc.createElement('button');
@@ -789,49 +941,50 @@ export class GameUI {
     this.tiltModeBtn.textContent = 'Tilt';
     this.tiltModeBtn.addEventListener('click', this.onTiltModeClick);
 
-    steerSeg.append(this.dragModeBtn, this.tiltModeBtn);
-    steerRow.appendChild(steerSeg);
-
-    this.tiltStatusEl = doc.createElement('div');
-    this.tiltStatusEl.className = 'sg-steer-status sg-hidden';
-    this.tiltStatusEl.dataset.tone = '';
-    this.setAttr(this.tiltStatusEl, 'aria-live', 'polite');
-
-    steerSection.append(steerLabel, steerRow, this.tiltStatusEl);
-
-    this.modalTogglesEl = doc.createElement('div');
-    this.modalTogglesEl.className = 'sg-modal-toggles';
-    this.tiltBtn = this.makeToggleButton(doc, 'Tilt', 'sg-modal-toggle-btn sg-btn-tilt', this.onTiltToggleClick);
-    this.snowBtn = this.makeToggleButton(doc, 'Snow [B]', 'sg-modal-toggle-btn sg-btn-snow', this.onSnowClick);
-    this.debugBtn = this.makeToggleButton(doc, 'Debug [G]', 'sg-modal-toggle-btn sg-btn-debug', this.onDebugClick);
-    this.statsBtn = this.makeToggleButton(doc, 'Stats [P]', 'sg-modal-toggle-btn sg-btn-stats', this.onStatsClick);
-    this.fullscreenBtn = this.makeToggleButton(
-      doc,
-      'Fullscreen',
-      'sg-modal-toggle-btn sg-btn-fullscreen',
-      this.onFullscreenClick,
-    );
-    if (!this.fullscreenSupported) {
-      this.fullscreenBtn.classList.add('sg-hidden');
-    } else if (typeof doc.addEventListener === 'function') {
-      doc.addEventListener('fullscreenchange', this.onFullscreenChange);
-      this.syncFullscreenButtonState();
+    this.steerSegmentEl.append(this.dragModeBtn, this.tiltModeBtn);
+    if (this.capabilities.definitivelyNoTilt) {
+      this.steerToggleHidden = true;
+      this.steerSegmentEl.classList.add('sg-hidden');
     }
-    this.modalTogglesEl.append(this.tiltBtn, this.snowBtn, this.debugBtn, this.statsBtn, this.fullscreenBtn);
 
-    const controlsBox = doc.createElement('div');
-    controlsBox.className = 'sg-controls-box';
-    controlsBox.innerHTML =
-      '<div class="sg-controls-line"><strong>Desktop:</strong> <span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">Space</span> jump · <span class="sg-kbd">S</span> brake</div>' +
-      '<div class="sg-controls-line"><strong>Mobile:</strong> Drag (+ 2-finger brake) or Tilt (left/right carve, upright brake) · Tap jump · <span class="sg-kbd">Esc</span> Pause</div>';
+    this.helpBtn = doc.createElement('button');
+    this.helpBtn.type = 'button';
+    this.helpBtn.className = 'sg-help-btn sg-btn-help';
+    this.helpBtn.textContent = '?';
+    this.helpBtn.dataset.alert = 'false';
+    this.setAttr(this.helpBtn, 'aria-label', 'Controls & Help');
+    this.setAttr(this.helpBtn, 'aria-haspopup', 'dialog');
+    this.setAttr(this.helpBtn, 'aria-expanded', 'false');
+    this.helpBtn.addEventListener('click', this.onHelpBtnClick);
+
+    steerRow.append(this.steerSegmentEl, this.helpBtn);
+    steerSection.appendChild(steerRow);
 
     const actionsRow = doc.createElement('div');
     actionsRow.className = 'sg-modal-actions';
     this.primaryActionBtn = doc.createElement('button');
     this.primaryActionBtn.type = 'button';
     this.primaryActionBtn.className = 'sg-cta-btn sg-cta-primary';
-    this.primaryActionBtn.textContent = 'Hit the Slopes';
+
+    const ctaFlourishLeft = doc.createElement('span');
+    ctaFlourishLeft.className = 'sg-cta-flourish sg-cta-flourish-left';
+    ctaFlourishLeft.innerHTML = CTA_FLOURISH_LEFT_SVG;
+    this.setAttr(ctaFlourishLeft, 'aria-hidden', 'true');
+
+    this.primaryActionLabelEl = doc.createElement('span');
+    this.primaryActionLabelEl.className = 'sg-cta-label';
+    this.primaryActionLabelEl.textContent = 'Hit the Slopes';
+
+    const ctaFlourishRight = doc.createElement('span');
+    ctaFlourishRight.className = 'sg-cta-flourish sg-cta-flourish-right';
+    ctaFlourishRight.innerHTML = CTA_FLOURISH_RIGHT_SVG;
+    this.setAttr(ctaFlourishRight, 'aria-hidden', 'true');
+
+    this.primaryActionBtn.append(ctaFlourishLeft, this.primaryActionLabelEl, ctaFlourishRight);
     this.primaryActionBtn.addEventListener('click', this.onPrimaryActionClick);
+
+    this.secondaryActionsEl = doc.createElement('div');
+    this.secondaryActionsEl.className = 'sg-secondary-actions sg-hidden';
 
     this.restartActionBtn = doc.createElement('button');
     this.restartActionBtn.type = 'button';
@@ -845,24 +998,111 @@ export class GameUI {
     this.menuActionBtn.textContent = 'Main Menu';
     this.menuActionBtn.addEventListener('click', this.onMenuActionClick);
 
-    actionsRow.append(this.primaryActionBtn, this.restartActionBtn, this.menuActionBtn);
-    modal.append(
-      headerRow,
+    this.secondaryActionsEl.append(this.restartActionBtn, this.menuActionBtn);
+    actionsRow.append(this.primaryActionBtn, this.secondaryActionsEl);
+
+    modalBody.append(
       this.overlaySubEl,
       this.summaryStripEl,
-      skierLabel,
+      sectionHeader,
       skierGrid,
       steerSection,
-      this.modalTogglesEl,
-      controlsBox,
       actionsRow,
     );
-    this.overlayEl.appendChild(modal);
+    parchment.appendChild(modalBody);
+    modal.append(bannerEl, parchment);
+    modalStage.appendChild(modal);
+
+    // Pre-built Controls Help Modal (zero runtime allocations when opened)
+    this.helpBackdropEl = doc.createElement('div');
+    this.helpBackdropEl.className = 'sg-help-backdrop sg-hidden';
+    this.helpBackdropEl.addEventListener('click', this.onHelpBackdropClick as EventListener);
+
+    const helpModal = doc.createElement('div');
+    helpModal.className = 'sg-help-modal';
+    this.setAttr(helpModal, 'role', 'dialog');
+    this.setAttr(helpModal, 'aria-modal', 'true');
+    this.setAttr(helpModal, 'aria-label', 'Controls');
+
+    const helpHeader = doc.createElement('div');
+    helpHeader.className = 'sg-help-header';
+    const helpTitle = doc.createElement('h2');
+    helpTitle.className = 'sg-help-title';
+    helpTitle.textContent = 'Controls';
+    this.helpCloseBtn = doc.createElement('button');
+    this.helpCloseBtn.type = 'button';
+    this.helpCloseBtn.className = 'sg-help-close';
+    this.helpCloseBtn.textContent = '×';
+    this.setAttr(this.helpCloseBtn, 'aria-label', 'Close controls');
+    this.helpCloseBtn.addEventListener('click', this.onHelpCloseClick);
+    helpHeader.append(helpTitle, this.helpCloseBtn);
+
+    const helpBody = doc.createElement('div');
+    helpBody.className = 'sg-help-body';
+
+    this.helpStatusEl = doc.createElement('div');
+    this.helpStatusEl.className = 'sg-help-status sg-hidden';
+    this.helpStatusEl.dataset.tone = '';
+    this.setAttr(this.helpStatusEl, 'aria-live', 'polite');
+
+    this.helpPrimaryGroupEl = doc.createElement('div');
+    this.helpPrimaryGroupEl.className = 'sg-help-group';
+    this.helpPrimaryHeadingEl = doc.createElement('div');
+    this.helpPrimaryHeadingEl.className = 'sg-help-heading';
+    this.helpPrimaryBodyEl = doc.createElement('div');
+    this.helpPrimaryBodyEl.className = 'sg-help-lines';
+    this.helpPrimaryGroupEl.append(this.helpPrimaryHeadingEl, this.helpPrimaryBodyEl);
+
+    this.helpSecondaryGroupEl = doc.createElement('div');
+    this.helpSecondaryGroupEl.className = 'sg-help-group sg-hidden';
+    this.helpSecondaryHeadingEl = doc.createElement('div');
+    this.helpSecondaryHeadingEl.className = 'sg-help-heading';
+    this.helpSecondaryBodyEl = doc.createElement('div');
+    this.helpSecondaryBodyEl.className = 'sg-help-lines';
+    this.helpSecondaryGroupEl.append(this.helpSecondaryHeadingEl, this.helpSecondaryBodyEl);
+
+    const helpTip = doc.createElement('div');
+    helpTip.className = 'sg-help-tip';
+    helpTip.textContent = 'Ski through slalom gates for a 6s Golden Glow (2× points)!';
+
+    helpBody.append(
+      this.helpStatusEl,
+      this.helpPrimaryGroupEl,
+      this.helpSecondaryGroupEl,
+      helpTip,
+    );
+
+    const helpFooter = doc.createElement('div');
+    helpFooter.className = 'sg-help-footer';
+    this.fullscreenBtn = doc.createElement('button');
+    this.fullscreenBtn.type = 'button';
+    this.fullscreenBtn.className = 'sg-help-fs-btn sg-btn-fullscreen';
+    this.fullscreenBtn.textContent = 'Fullscreen';
+    this.fullscreenBtn.dataset.active = 'false';
+    this.setAttr(this.fullscreenBtn, 'aria-pressed', 'false');
+    this.fullscreenBtn.addEventListener('click', this.onFullscreenClick);
+    if (!this.fullscreenSupported) {
+      this.fullscreenBtn.classList.add('sg-hidden');
+      helpFooter.classList.add('sg-hidden');
+    } else if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('fullscreenchange', this.onFullscreenChange);
+      this.syncFullscreenButtonState();
+    }
+    helpFooter.appendChild(this.fullscreenBtn);
+
+    helpModal.append(helpHeader, helpBody, helpFooter);
+    this.helpBackdropEl.appendChild(helpModal);
+
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('keydown', this.onDocKeyDown as EventListener);
+    }
+
+    this.overlayEl.append(modalStage, this.helpBackdropEl);
 
     this.rootEl.append(
       this.sunsetVignetteEl,
       this.worldPopupsEl,
-      topBar,
+      this.topBarEl,
       this.toastEl,
       this.wipeoutBannerEl,
       this.hintPillEl,
@@ -870,6 +1110,8 @@ export class GameUI {
       this.overlayEl,
     );
     this.mountEl.appendChild(this.rootEl);
+
+    this.syncControlsHelp(false, false, 'inactive');
 
     // Subscribe cleanly to delivery callouts & floating-origin rebasing
     this.unsubscribers.push(
@@ -929,8 +1171,7 @@ export class GameUI {
     this.lastProgressAria = '100';
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
-    this.toastTimerSec = 0;
-    this.toastEl.classList.add('sg-hidden');
+    this.hideToast();
 
     this.lastRebaseCount = 0;
     this.lastOriginOffsetX = 0;
@@ -955,7 +1196,6 @@ export class GameUI {
       simState,
       overlayMode,
       hasSteered,
-      debugDrawEnabled,
       telemetryVisible,
       tiltEnabled,
       tiltStatus,
@@ -1140,28 +1380,19 @@ export class GameUI {
       }
     }
 
-    // 3. Modal Utility Toggles & Tilt Status
-    const blizzardOn = simState.activeWeather.blizzardEnabled;
-    if (blizzardOn !== this.lastSnowActive) {
-      this.lastSnowActive = blizzardOn;
-      const val = String(blizzardOn);
-      this.snowBtn.dataset.active = val;
-      this.setAttr(this.snowBtn, 'aria-pressed', val);
-    }
-    if (debugDrawEnabled !== this.lastDebugActive) {
-      this.lastDebugActive = debugDrawEnabled;
-      const val = String(debugDrawEnabled);
-      this.debugBtn.dataset.active = val;
-      this.setAttr(this.debugBtn, 'aria-pressed', val);
-    }
-    if (telemetryVisible !== this.lastStatsActive) {
-      this.lastStatsActive = telemetryVisible;
-      const val = String(telemetryVisible);
-      this.statsBtn.dataset.active = val;
-      this.setAttr(this.statsBtn, 'aria-pressed', val);
-    }
+    // 3. Steering Mode & Tilt Status
     const overlayChanged = overlayMode !== this.lastOverlayMode;
+    const lockingInitialToggle = !this.steerToggleVisibilityLocked;
+    if (lockingInitialToggle) {
+      this.steerToggleVisibilityLocked = true;
+      if (!this.steerToggleHidden && tiltStatus === 'unsupported') {
+        this.steerToggleHidden = true;
+        this.steerSegmentEl.classList.add('sg-hidden');
+      }
+    }
+
     if (
+      lockingInitialToggle ||
       tiltEnabled !== this.lastTiltEnabled ||
       tiltStatus !== this.lastTiltStatus ||
       overlayChanged
@@ -1174,11 +1405,6 @@ export class GameUI {
       const tiltSupported = tiltStatus !== 'unsupported';
       const tiltUnavailable = !tiltSupported || tiltStatus === 'insecure';
 
-      this.tiltBtn.classList.toggle('sg-hidden', !tiltSupported);
-      const tiltBtnActiveStr = String(tiltActiveOrWaiting);
-      this.tiltBtn.dataset.active = tiltBtnActiveStr;
-      this.setAttr(this.tiltBtn, 'aria-pressed', tiltBtnActiveStr);
-
       const dragSelectedStr = String(!tiltSelected);
       const tiltSelectedStr = String(tiltSelected);
       this.dragModeBtn.dataset.active = dragSelectedStr;
@@ -1188,15 +1414,7 @@ export class GameUI {
       this.tiltModeBtn.dataset.disabled = String(tiltUnavailable);
       this.setAttr(this.tiltModeBtn, 'aria-disabled', String(tiltUnavailable));
 
-      const statusText = formatTiltStatusText(tiltEnabled, tiltStatus);
-      this.tiltStatusEl.textContent = statusText;
-      this.tiltStatusEl.classList.toggle('sg-hidden', statusText.length === 0);
-      const isWarn =
-        tiltStatus === 'denied' ||
-        tiltStatus === 'insecure' ||
-        tiltStatus === 'no-sensor' ||
-        tiltStatus === 'unsupported';
-      this.tiltStatusEl.dataset.tone = tiltStatus === 'active' ? 'ok' : isWarn ? 'warn' : '';
+      this.syncControlsHelp(tiltSelected, tiltEnabled, tiltStatus);
     }
 
     if (this.tiltFeedbackPending) {
@@ -1210,19 +1428,21 @@ export class GameUI {
       ) {
         this.tiltFeedbackPending = false;
         const msg = formatTiltStatusText(tiltEnabled, tiltStatus);
-        if (overlayMode === 'playing' && msg.length > 0) {
+        if (msg.length > 0) {
           this.showToastWarning(msg);
         }
       }
     }
 
-    // 4. Wipeout / Helicopter Airlift Banner
+    // 4. Wipeout / Helicopter Airlift Banner (suppressed behind pause/gameover overlay)
     const bannerMode: 'none' | 'wipeout' | 'airlift' =
-      simState.skierState === 'airlift'
-        ? 'airlift'
-        : simState.skierState === 'wipeout'
-          ? 'wipeout'
-          : 'none';
+      overlayMode !== 'playing'
+        ? 'none'
+        : simState.skierState === 'airlift'
+          ? 'airlift'
+          : simState.skierState === 'wipeout'
+            ? 'wipeout'
+            : 'none';
 
     if (bannerMode !== this.lastBannerMode) {
       this.lastBannerMode = bannerMode;
@@ -1266,11 +1486,16 @@ export class GameUI {
 
     if (isActivelyPlaying) {
       this.activePlaySec += dt;
-      if (this.toastTimerSec > 0) {
+    }
+
+    if (this.toastTimerSec > 0) {
+      if (dt > 0) {
         this.toastTimerSec = Math.max(0, this.toastTimerSec - dt);
-        if (this.toastTimerSec === 0) {
-          this.toastEl.classList.add('sg-hidden');
-        }
+      } else if (this.nowMs() - this.toastShownAtMs >= 2800) {
+        this.toastTimerSec = 0;
+      }
+      if (this.toastTimerSec === 0) {
+        this.toastEl.classList.add('sg-hidden');
       }
     }
 
@@ -1318,12 +1543,14 @@ export class GameUI {
     }
     this.skierClickHandlers.length = 0;
 
-    this.tiltBtn.removeEventListener('click', this.onTiltToggleClick);
     this.dragModeBtn.removeEventListener('click', this.onDragModeClick);
     this.tiltModeBtn.removeEventListener('click', this.onTiltModeClick);
-    this.snowBtn.removeEventListener('click', this.onSnowClick);
-    this.debugBtn.removeEventListener('click', this.onDebugClick);
-    this.statsBtn.removeEventListener('click', this.onStatsClick);
+    this.helpBtn.removeEventListener('click', this.onHelpBtnClick);
+    this.helpCloseBtn.removeEventListener('click', this.onHelpCloseClick);
+    this.helpBackdropEl.removeEventListener('click', this.onHelpBackdropClick as EventListener);
+    if (typeof this.ownerDoc.removeEventListener === 'function') {
+      this.ownerDoc.removeEventListener('keydown', this.onDocKeyDown as EventListener);
+    }
     this.fullscreenBtn.removeEventListener('click', this.onFullscreenClick);
     if (this.fullscreenSupported && typeof this.ownerDoc.removeEventListener === 'function') {
       this.ownerDoc.removeEventListener('fullscreenchange', this.onFullscreenChange);
@@ -1347,10 +1574,22 @@ export class GameUI {
     this.viewportH = rawH !== undefined && rawH > 0 ? rawH : winH > 0 ? winH : 720;
   }
 
+  private nowMs(): number {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
   private showToastWarning(message: string): void {
-    this.toastTimerSec = 2.4;
+    this.toastTimerSec = 2.8;
+    this.toastShownAtMs = this.nowMs();
     this.toastEl.textContent = message;
     this.toastEl.classList.remove('sg-hidden');
+  }
+
+  private hideToast(): void {
+    this.toastTimerSec = 0;
+    this.toastEl.classList.add('sg-hidden');
   }
 
   private claimDeliverySlot(): PooledDeliverySlot {
@@ -1521,6 +1760,11 @@ export class GameUI {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== 'playing';
       this.overlayEl.classList.toggle('sg-hidden', !showOverlay);
+      this.topBarEl.classList.toggle('sg-hidden', showOverlay);
+      this.toastEl.dataset.overlay = String(showOverlay);
+      if (overlayMode === 'playing') {
+        this.setHelpOpen(false);
+      }
       this.pauseBtn.dataset.paused = String(overlayMode === 'paused');
       this.setAttr(this.pauseBtn, 'aria-label', overlayMode === 'paused' ? 'Resume' : 'Pause');
 
@@ -1528,18 +1772,20 @@ export class GameUI {
         this.overlayKickerEl.textContent = 'Alpine Gift Post';
         this.overlayTitleEl.textContent = 'Before Sunset';
         this.overlaySubEl.textContent =
-          'Ski through slalom gates for a 6s Golden Glow (2× points!), then deliver parcels before sundown!';
+          'Gather parcels down the mountain and toss them to the children before sundown!';
         this.summaryStripEl.classList.add('sg-hidden');
-        this.primaryActionBtn.textContent = 'Hit the Slopes';
+        this.primaryActionLabelEl.textContent = 'Hit the Slopes';
+        this.secondaryActionsEl.classList.add('sg-hidden');
         this.restartActionBtn.classList.add('sg-hidden');
         this.menuActionBtn.classList.add('sg-hidden');
       } else if (overlayMode === 'paused') {
         this.overlayKickerEl.textContent = 'Resting by the Fire';
         this.overlayTitleEl.textContent = 'Run Paused';
         this.overlaySubEl.textContent =
-          'Switch couriers, toggle mountain weather, or drop right back into your descent.';
+          'Switch couriers, adjust your steering, or drop right back into your descent.';
         this.summaryStripEl.classList.remove('sg-hidden');
-        this.primaryActionBtn.textContent = 'Resume Run';
+        this.primaryActionLabelEl.textContent = 'Resume Run';
+        this.secondaryActionsEl.classList.remove('sg-hidden');
         this.restartActionBtn.classList.remove('sg-hidden');
         this.menuActionBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
       } else if (overlayMode === 'gameover') {
@@ -1548,7 +1794,8 @@ export class GameUI {
         this.overlaySubEl.textContent =
           'The alpine sun slipped behind the peaks — splendid delivery run!';
         this.summaryStripEl.classList.remove('sg-hidden');
-        this.primaryActionBtn.textContent = 'Ski Again';
+        this.primaryActionLabelEl.textContent = 'Ski Again';
+        this.secondaryActionsEl.classList.add('sg-hidden');
         this.restartActionBtn.classList.add('sg-hidden');
         this.menuActionBtn.classList.add('sg-hidden');
       }
@@ -1566,6 +1813,71 @@ export class GameUI {
     }
   }
 
+  private setHelpOpen(open: boolean): void {
+    if (this.helpOpen === open) return;
+    this.helpOpen = open;
+    this.helpBackdropEl.classList.toggle('sg-hidden', !open);
+    this.setAttr(this.helpBtn, 'aria-expanded', String(open));
+  }
+
+  private syncControlsHelp(
+    tiltSelected: boolean,
+    tiltEnabled: boolean,
+    tiltStatus: TiltControlStatus,
+  ): void {
+    const key = `${this.capabilities.hasTouch ? 1 : 0}|${this.capabilities.hasKeyboard ? 1 : 0}|${this.steerToggleHidden ? 1 : 0}|${tiltSelected ? 1 : 0}|${tiltEnabled ? 1 : 0}|${tiltStatus}`;
+    if (key === this.lastHelpKey) return;
+    this.lastHelpKey = key;
+
+    const model = buildControlsHelpModel(
+      this.capabilities,
+      tiltSelected,
+      tiltEnabled,
+      tiltStatus,
+      this.steerToggleHidden,
+    );
+
+    if (model.statusText.length > 0) {
+      this.helpStatusEl.textContent = model.statusText;
+      this.helpStatusEl.dataset.tone = model.statusTone;
+      this.helpStatusEl.classList.remove('sg-hidden');
+    } else {
+      this.helpStatusEl.textContent = '';
+      this.helpStatusEl.dataset.tone = '';
+      this.helpStatusEl.classList.add('sg-hidden');
+    }
+
+    this.helpBtn.dataset.alert = String(model.hasAlert);
+
+    const primary = model.sections[0];
+    if (primary) {
+      this.helpPrimaryHeadingEl.textContent = primary.heading;
+      this.helpPrimaryBodyEl.innerHTML = this.renderHelpLinesHtml(primary.linesHtml);
+      this.helpPrimaryGroupEl.classList.remove('sg-hidden');
+    } else {
+      this.helpPrimaryGroupEl.classList.add('sg-hidden');
+    }
+
+    const secondary = model.sections[1];
+    if (secondary) {
+      this.helpSecondaryHeadingEl.textContent = secondary.heading;
+      this.helpSecondaryBodyEl.innerHTML = this.renderHelpLinesHtml(secondary.linesHtml);
+      this.helpSecondaryGroupEl.classList.remove('sg-hidden');
+    } else {
+      this.helpSecondaryHeadingEl.textContent = '';
+      this.helpSecondaryBodyEl.innerHTML = '';
+      this.helpSecondaryGroupEl.classList.add('sg-hidden');
+    }
+  }
+
+  private renderHelpLinesHtml(lines: readonly string[]): string {
+    let html = '';
+    for (let i = 0; i < lines.length; i++) {
+      html += `<div class="sg-help-line">${lines[i]!}</div>`;
+    }
+    return html;
+  }
+
   private syncFullscreenButtonState(): void {
     const isFs = Boolean((this.ownerDoc as { fullscreenElement?: Element | null }).fullscreenElement);
     this.fullscreenBtn.dataset.active = String(isFs);
@@ -1576,22 +1888,6 @@ export class GameUI {
     if (typeof el.setAttribute === 'function') {
       el.setAttribute(name, value);
     }
-  }
-
-  private makeToggleButton(
-    doc: Document,
-    label: string,
-    className: string,
-    onClick: () => void,
-  ): HTMLButtonElement {
-    const btn = doc.createElement('button');
-    btn.type = 'button';
-    btn.className = className;
-    btn.textContent = label;
-    btn.dataset.active = 'false';
-    this.setAttr(btn, 'aria-pressed', 'false');
-    btn.addEventListener('click', onClick);
-    return btn;
   }
 
   private addTelemetryRow(doc: Document, parent: HTMLElement, label: string): HTMLSpanElement {

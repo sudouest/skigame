@@ -4,10 +4,12 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { getAllSkiers } from '../../content/characters';
 import {
+  buildControlsHelpModel,
   computeDaylightElapsedRatio,
   computeRatio01,
   computeSunsetWarmth,
   createSunsetBarVisualState,
+  detectDeviceInputCapabilities,
   evaluateSunsetBarVisualState,
   evaluateSunsetColorPalette,
   formatControlsHint,
@@ -126,12 +128,20 @@ describe('UI formatting & architectural isolation', () => {
       'clockwork',
     ]);
     expect(cards.map((c) => c.perkLabel)).toEqual([
-      '+55% Gift Magnet',
-      'Stumble Guard',
-      '+24% Jump Boost',
-      '-31% Powder Drag',
-      '+65% Ice Grip',
-      '+1s / Gift',
+      'Gift Magnet',
+      'Sure-Footed',
+      'High Leaper',
+      'Powder Glider',
+      'Ice Carver',
+      'Extra Daylight',
+    ]);
+    expect(cards.map((c) => c.ribbonColor)).toEqual([
+      '#C43E32',
+      '#48767A',
+      '#4D7C4E',
+      '#4E748B',
+      '#5B8FA3',
+      '#D68A38',
     ]);
     for (const card of cards) {
       expect(card.portraitSvg).toContain('<svg');
@@ -197,7 +207,7 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatTiltStatusText(false, 'waiting')).toBe('');
     expect(formatTiltStatusText(true, 'waiting')).toContain('Waiting');
     expect(formatTiltStatusText(true, 'active')).toContain('upright to brake');
-    expect(formatTiltStatusText(true, 'no-sensor')).toContain('touch drag');
+    expect(formatTiltStatusText(true, 'no-sensor')).toContain('standard controls');
     expect(formatControlsHint(false)).toContain('Drag');
     expect(formatControlsHint(true)).toContain('Tilt Upright');
 
@@ -320,6 +330,121 @@ describe('UI formatting & architectural isolation', () => {
     const goldenRuleMatch = /\.sg-hud-bar\.sg-golden-active\s*\{([^}]*)\}/.exec(HUD_STYLES);
     expect(goldenRuleMatch).not.toBeNull();
     expect(goldenRuleMatch![1]).not.toContain('border-color');
+    // Storybook folk-tale modal & refinement rules
+    expect(HUD_STYLES).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
+    expect(HUD_STYLES).toContain('#F7EEDB');
+    expect(HUD_STYLES).toContain('#F8E5B5');
+    expect(HUD_STYLES).toContain('#356347');
+    expect(HUD_STYLES).toContain('#C23B2B');
+    expect(HUD_STYLES).toContain('backdrop-filter: blur(4px);');
+    expect(HUD_STYLES).toContain(".sg-toast-pill[data-overlay='true']");
+    expect(HUD_STYLES).toContain(".sg-help-btn[data-alert='true']::after");
+    expect(HUD_STYLES).not.toContain('.sg-steer-status');
+  });
+
+  it('detects device input capabilities and builds targeted controls help models', () => {
+    const phone = detectDeviceInputCapabilities({
+      hasDeviceOrientation: true,
+      hasDeviceMotion: true,
+      coarsePointer: true,
+      finePointer: false,
+      maxTouchPoints: 5,
+      platform: 'iPhone',
+    });
+    expect(phone).toEqual({
+      hasTouch: true,
+      hasKeyboard: false,
+      definitivelyNoTilt: false,
+    });
+
+    const macLaptop = detectDeviceInputCapabilities({
+      hasDeviceOrientation: true,
+      hasDeviceMotion: true,
+      coarsePointer: false,
+      finePointer: true,
+      maxTouchPoints: 0,
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    });
+    expect(macLaptop).toEqual({
+      hasTouch: false,
+      hasKeyboard: true,
+      definitivelyNoTilt: true,
+    });
+
+    // iPadOS Desktop Mode uses MacIntel platform but reports maxTouchPoints > 1
+    const ipadDesktopMode = detectDeviceInputCapabilities({
+      hasDeviceOrientation: true,
+      hasDeviceMotion: true,
+      coarsePointer: false,
+      finePointer: true,
+      maxTouchPoints: 5,
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    });
+    expect(ipadDesktopMode).toEqual({
+      hasTouch: true,
+      hasKeyboard: true,
+      definitivelyNoTilt: false,
+    });
+
+    // Windows non-touch laptop with motion APIs present -> do not guess definitivelyNoTilt
+    const windowsLaptop = detectDeviceInputCapabilities({
+      hasDeviceOrientation: true,
+      hasDeviceMotion: true,
+      coarsePointer: false,
+      finePointer: true,
+      maxTouchPoints: 0,
+      platform: 'Win32',
+    });
+    expect(windowsLaptop.definitivelyNoTilt).toBe(false);
+
+    // Browser missing motion APIs completely -> definitivelyNoTilt: true
+    const noMotionApi = detectDeviceInputCapabilities({
+      hasDeviceOrientation: false,
+      hasDeviceMotion: false,
+      coarsePointer: false,
+      finePointer: true,
+      maxTouchPoints: 0,
+      platform: 'Linux x86_64',
+    });
+    expect(noMotionApi.definitivelyNoTilt).toBe(true);
+
+    // Help model: phone + Standard -> Touch Controls only (no keyboard / tilt)
+    const phoneStandard = buildControlsHelpModel(phone, false, false, 'inactive', false);
+    expect(phoneStandard.sections.map((s) => s.heading)).toEqual(['Touch Controls']);
+    expect(phoneStandard.sections[0]!.linesHtml.join(' ')).toContain('Drag');
+    expect(phoneStandard.sections[0]!.linesHtml.join(' ')).not.toContain('Space');
+    expect(phoneStandard.hasAlert).toBe(false);
+
+    // Help model: phone + Tilt active -> Tilt Controls only, no extra alert banner
+    const phoneTilt = buildControlsHelpModel(phone, true, true, 'active', false);
+    expect(phoneTilt.sections.map((s) => s.heading)).toEqual(['Tilt Controls']);
+    expect(phoneTilt.sections[0]!.linesHtml.join(' ')).toContain('Tilt device upright');
+    expect(phoneTilt.statusText).toBe('');
+    expect(phoneTilt.hasAlert).toBe(false);
+
+    // Help model: non-touch desktop -> Keyboard Controls only
+    const desktopModel = buildControlsHelpModel(macLaptop, false, false, 'unsupported', true);
+    expect(desktopModel.sections.map((s) => s.heading)).toEqual(['Keyboard Controls']);
+    expect(desktopModel.sections[0]!.linesHtml.join(' ')).toContain('Space');
+    expect(desktopModel.sections[0]!.linesHtml.join(' ')).not.toContain('2-finger');
+    expect(desktopModel.statusText).toBe('');
+    expect(desktopModel.hasAlert).toBe(false);
+
+    // Help model: hybrid touchscreen laptop in Standard vs Tilt
+    const hybridStandard = buildControlsHelpModel(ipadDesktopMode, false, false, 'inactive', false);
+    expect(hybridStandard.sections.map((s) => s.heading)).toEqual(['Keyboard', 'Touch']);
+    const hybridTilt = buildControlsHelpModel(ipadDesktopMode, true, true, 'waiting', false);
+    expect(hybridTilt.sections.map((s) => s.heading)).toEqual(['Tilt Controls', 'Keyboard']);
+    expect(hybridTilt.statusTone).toBe('info');
+    expect(hybridTilt.hasAlert).toBe(false);
+
+    // Help model: error status when toggle is visible sets warn tone + alert
+    const deniedModel = buildControlsHelpModel(phone, false, false, 'denied', false);
+    expect(deniedModel.statusTone).toBe('warn');
+    expect(deniedModel.statusText).toContain('denied');
+    expect(deniedModel.hasAlert).toBe(true);
   });
 
   it('prevents src/ui/ from importing three, render/three internals, or sim implementations', () => {

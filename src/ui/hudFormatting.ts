@@ -22,6 +22,7 @@ export interface SkierCardDisplayInfo {
   readonly maxSpeedLabel: string;
   readonly capacityLabel: string;
   readonly perkLabel: string;
+  readonly ribbonColor: string;
   readonly primaryColor: string;
   readonly accentColor: string;
   readonly portraitSvg: string;
@@ -30,99 +31,117 @@ export interface SkierCardDisplayInfo {
 const SKIER_PORTRAIT_SVGS: Readonly<Record<string, string>> = {
   fox:
     '<svg viewBox="0 0 40 40" aria-hidden="true">' +
-    '<path d="M7 39C8.5 32 13 29 20 29C27 29 31.5 32 33 39Z" fill="#2b6b84" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M11 28.5C14 31.5 26 31.5 29 28.5L28 33.5C24 35.5 16 35.5 12 33.5Z" fill="#d9a63d" stroke="#1c312b" stroke-width="1.7" stroke-linejoin="round"/>' +
-    '<path d="M9.5 18L7.5 6.5L16.5 12.5Z" fill="#cc5c2c" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M8.6 11.4L7.5 6.5L12 9.5Z" fill="#1c312b"/>' +
-    '<path d="M30.5 18L32.5 6.5L23.5 12.5Z" fill="#cc5c2c" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M31.4 11.4L32.5 6.5L28 9.5Z" fill="#1c312b"/>' +
-    '<path d="M9.5 19C9.5 13.5 14 10.5 20 10.5C26 10.5 30.5 13.5 30.5 19C30.5 24.5 24.5 29.5 20 30C15.5 29.5 9.5 24.5 9.5 19Z" fill="#cc5c2c" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M10.2 21.2C13 21.8 15.5 24.5 20 29.5C24.5 24.5 27 21.8 29.8 21.2C28.5 25.8 23.8 29.6 20 30C16.2 29.6 11.5 25.8 10.2 21.2Z" fill="#f7ead3" stroke="#1c312b" stroke-width="1.4" stroke-linejoin="round"/>' +
-    '<rect x="9" y="14.5" width="22" height="7" rx="3.2" fill="#323b44" stroke="#1c312b" stroke-width="1.7"/>' +
-    '<rect x="11" y="16" width="7.4" height="4" rx="1.6" fill="#7fc3e0"/>' +
-    '<rect x="21.6" y="16" width="7.4" height="4" rx="1.6" fill="#7fc3e0"/>' +
-    '<circle cx="20" cy="26.2" r="1.7" fill="#1c312b"/>' +
+    '<circle cx="20" cy="21" r="16.5" fill="#F2E2BF" stroke="#CBB389" stroke-width="1"/>' +
+    '<path d="M8.5 37.5C10 31.5 14 29 20 29C26 29 30 31.5 31.5 37.5Z" fill="#3B6E7D" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M12.5 29.2C15 31.8 25 31.8 27.5 29.2L26.8 34C23.6 35.8 16.4 35.8 13.2 34Z" fill="#D89238" stroke="#3B2618" stroke-width="1.5" stroke-linejoin="round"/>' +
+    '<path d="M15.5 30.8V34.6M20 31.2V35.1M24.5 30.8V34.6" stroke="#3B6E7D" stroke-width="1.4" stroke-linecap="round"/>' +
+    '<path d="M10.5 18.2L8.4 6.5L16.5 12.2Z" fill="#D16434" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M9.6 11.4L8.6 7L12.6 9.8Z" fill="#3B2618"/>' +
+    '<path d="M29.5 18.2L31.6 6.5L23.5 12.2Z" fill="#D16434" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M30.4 11.4L31.4 7L27.4 9.8Z" fill="#3B2618"/>' +
+    '<path d="M10 19.5C10 13.8 14.4 10.6 20 10.6C25.6 10.6 30 13.8 30 19.5C30 25 24.5 29.2 20 29.8C15.5 29.2 10 25 10 19.5Z" fill="#D46634" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M10.6 21.4C13.2 21.8 15.8 24.4 20 29.3C24.2 24.4 26.8 21.8 29.4 21.4C28.2 25.6 23.6 29.2 20 29.7C16.4 29.2 11.8 25.6 10.6 21.4Z" fill="#FAF0DC" stroke="#3B2618" stroke-width="1.3" stroke-linejoin="round"/>' +
+    '<rect x="10.2" y="11.2" width="19.6" height="5.4" rx="2.6" fill="#46505A" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<rect x="12" y="12.2" width="6.6" height="3.4" rx="1.4" fill="#89C6DE" stroke="#3B2618" stroke-width="1"/>' +
+    '<rect x="21.4" y="12.2" width="6.6" height="3.4" rx="1.4" fill="#89C6DE" stroke="#3B2618" stroke-width="1"/>' +
+    '<circle cx="15.4" cy="20.4" r="1.4" fill="#3B2618"/>' +
+    '<circle cx="24.6" cy="20.4" r="1.4" fill="#3B2618"/>' +
+    '<circle cx="15.8" cy="19.9" r="0.45" fill="#FFFDF7"/>' +
+    '<circle cx="25" cy="19.9" r="0.45" fill="#FFFDF7"/>' +
+    '<ellipse cx="20" cy="25.6" rx="1.9" ry="1.4" fill="#3B2618"/>' +
     '</svg>',
   badger:
     '<svg viewBox="0 0 40 40" aria-hidden="true">' +
-    '<path d="M7 39C8.5 32 13 29 20 29C27 29 31.5 32 33 39Z" fill="#ece0cb" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M12.5 31.5C15.5 33.5 24.5 33.5 27.5 31.5" fill="none" stroke="#a83834" stroke-width="2.2" stroke-linecap="round"/>' +
-    '<circle cx="10.5" cy="14" r="3" fill="#6a5f4d" stroke="#1c312b" stroke-width="1.7"/>' +
-    '<circle cx="29.5" cy="14" r="3" fill="#6a5f4d" stroke="#1c312b" stroke-width="1.7"/>' +
-    '<ellipse cx="20" cy="22" rx="10.5" ry="9" fill="#f4ebd9" stroke="#1c312b" stroke-width="1.8"/>' +
-    '<path d="M13 15.5C12.2 19 13 23 15.2 25.5L17.4 24.2C16.2 21.8 16 18.8 16.8 15.5Z" fill="#2c2724"/>' +
-    '<path d="M27 15.5C27.8 19 27 23 24.8 25.5L22.6 24.2C23.8 21.8 24 18.8 23.2 15.5Z" fill="#2c2724"/>' +
-    '<circle cx="15" cy="20.2" r="1.2" fill="#fffaf0"/>' +
-    '<circle cx="25" cy="20.2" r="1.2" fill="#fffaf0"/>' +
-    '<ellipse cx="20" cy="26.2" rx="2.3" ry="1.6" fill="#1c312b"/>' +
-    '<path d="M9.5 16.5C10.5 9.5 14.5 6.8 20 6.8C25.5 6.8 29.5 9.5 30.5 16.5Z" fill="#a83834" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M10.8 13.8H29.2" stroke="#ece0cb" stroke-width="2.3"/>' +
-    '<rect x="9" y="14.5" width="22" height="3.6" rx="1.6" fill="#ece0cb" stroke="#1c312b" stroke-width="1.6"/>' +
-    '<circle cx="20" cy="5.2" r="2.8" fill="#ece0cb" stroke="#1c312b" stroke-width="1.7"/>' +
+    '<circle cx="20" cy="21" r="16.5" fill="#F2E7D0" stroke="#CBB389" stroke-width="1"/>' +
+    '<path d="M8.5 37.5C10 31.2 14 29 20 29C26 29 30 31.2 31.5 37.5Z" fill="#6F5B48" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M11 32.5H29M10 35.2H30" stroke="#E8DAC1" stroke-width="1.7" stroke-linecap="round"/>' +
+    '<path d="M13 30.2C15.8 32 24.2 32 27 30.2" fill="none" stroke="#B64738" stroke-width="1.8" stroke-linecap="round"/>' +
+    '<circle cx="10.8" cy="15.5" r="2.8" fill="#6A5A4A" stroke="#3B2618" stroke-width="1.5"/>' +
+    '<circle cx="29.2" cy="15.5" r="2.8" fill="#6A5A4A" stroke="#3B2618" stroke-width="1.5"/>' +
+    '<ellipse cx="20" cy="22.4" rx="10.2" ry="8.4" fill="#F7EFE0" stroke="#3B2618" stroke-width="1.6"/>' +
+    '<path d="M13.2 16.4C12.3 19.6 13.1 23.4 15.2 25.8L17.4 24.5C16.2 22.2 16.1 19.2 16.9 16.4Z" fill="#332B26"/>' +
+    '<path d="M26.8 16.4C27.7 19.6 26.9 23.4 24.8 25.8L22.6 24.5C23.8 22.2 23.9 19.2 23.1 16.4Z" fill="#332B26"/>' +
+    '<circle cx="15.2" cy="20.6" r="1.2" fill="#FFFDF7"/>' +
+    '<circle cx="24.8" cy="20.6" r="1.2" fill="#FFFDF7"/>' +
+    '<ellipse cx="20" cy="26.2" rx="2.2" ry="1.5" fill="#3B2618"/>' +
+    '<path d="M10.4 16.5C11.2 10 14.8 7.2 20 7.2C25.2 7.2 28.8 10 29.6 16.5Z" fill="#C46B3C" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M11.6 13.4H28.4" stroke="#F0E2C8" stroke-width="2.2"/>' +
+    '<rect x="9.8" y="14.8" width="20.4" height="3.6" rx="1.7" fill="#E8DAC1" stroke="#3B2618" stroke-width="1.5"/>' +
+    '<circle cx="20" cy="5.6" r="2.7" fill="#F5EBDA" stroke="#3B2618" stroke-width="1.5"/>' +
     '</svg>',
   jackalope:
     '<svg viewBox="0 0 40 40" aria-hidden="true">' +
-    '<path d="M8 39C9.5 32.5 14 29.5 20 29.5C26 29.5 30.5 32.5 32 39Z" fill="#725941" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M25 28.5L36 27L34.5 31.8L25.5 31.5Z" fill="#b63842" stroke="#1c312b" stroke-width="1.5" stroke-linejoin="round"/>' +
-    '<path d="M14 16L9.5 4.8C9 3.6 11.2 3.2 12.2 4.4L17 14Z" fill="#8f7356" stroke="#1c312b" stroke-width="1.7" stroke-linejoin="round"/>' +
-    '<path d="M26 16L30.5 4.8C31 3.6 28.8 3.2 27.8 4.4L23 14Z" fill="#8f7356" stroke="#1c312b" stroke-width="1.7" stroke-linejoin="round"/>' +
-    '<path d="M17.5 14.5L15 7.5M16 10.5L13 9M16.6 11.8L18.5 9.2" fill="none" stroke="#5b402a" stroke-width="2.1" stroke-linecap="round"/>' +
-    '<path d="M22.5 14.5L25 7.5M24 10.5L27 9M23.4 11.8L21.5 9.2" fill="none" stroke="#5b402a" stroke-width="2.1" stroke-linecap="round"/>' +
-    '<ellipse cx="20" cy="22.5" rx="8.6" ry="8" fill="#8f7356" stroke="#1c312b" stroke-width="1.8"/>' +
-    '<ellipse cx="20" cy="25.5" rx="5.2" ry="3.6" fill="#d8c5ad"/>' +
-    '<rect x="12.2" y="15.2" width="15.6" height="4.8" rx="2.2" fill="#46505b" stroke="#1c312b" stroke-width="1.5"/>' +
-    '<circle cx="16.2" cy="17.6" r="1.7" fill="#cfd8e3"/>' +
-    '<circle cx="23.8" cy="17.6" r="1.7" fill="#cfd8e3"/>' +
-    '<circle cx="16.2" cy="22.4" r="1.3" fill="#1c312b"/>' +
-    '<circle cx="23.8" cy="22.4" r="1.3" fill="#1c312b"/>' +
-    '<ellipse cx="20" cy="25.2" rx="1.6" ry="1.1" fill="#5e3937"/>' +
-    '<path d="M12 28.5C15 31 25 31 28 28.5L27 33C23.5 34.8 16.5 34.8 13 33Z" fill="#b63842" stroke="#1c312b" stroke-width="1.7" stroke-linejoin="round"/>' +
+    '<circle cx="20" cy="21" r="16.5" fill="#EEF2E3" stroke="#BCC6A8" stroke-width="1"/>' +
+    '<path d="M9 37.5C10.5 31.8 14.5 29.2 20 29.2C25.5 29.2 29.5 31.8 31 37.5Z" fill="#637E61" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M12.5 29.2C15.2 31.6 24.8 31.6 27.5 29.2L26.8 33.8C23.6 35.4 16.4 35.4 13.2 33.8Z" fill="#B83E35" stroke="#3B2618" stroke-width="1.5" stroke-linejoin="round"/>' +
+    '<path d="M13.8 16.2L9.8 5.4C9.4 4.1 11.6 3.7 12.6 5L17 14.4Z" fill="#9A7C5C" stroke="#3B2618" stroke-width="1.5" stroke-linejoin="round"/>' +
+    '<path d="M26.2 16.2L30.2 5.4C30.6 4.1 28.4 3.7 27.4 5L23 14.4Z" fill="#9A7C5C" stroke="#3B2618" stroke-width="1.5" stroke-linejoin="round"/>' +
+    '<path d="M17.5 14.8L15.4 7.8M16.2 10.8L13.5 9.2M16.8 12.1L18.6 9.5" fill="none" stroke="#6E4E33" stroke-width="1.9" stroke-linecap="round"/>' +
+    '<path d="M22.5 14.8L24.6 7.8M23.8 10.8L26.5 9.2M23.2 12.1L21.4 9.5" fill="none" stroke="#6E4E33" stroke-width="1.9" stroke-linecap="round"/>' +
+    '<ellipse cx="20" cy="22.8" rx="8.6" ry="7.8" fill="#9B7E5E" stroke="#3B2618" stroke-width="1.6"/>' +
+    '<ellipse cx="20" cy="25.6" rx="5.2" ry="3.4" fill="#E3D2BA"/>' +
+    '<rect x="12.2" y="15.2" width="15.6" height="4.8" rx="2.3" fill="#46505B" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<rect x="13.6" y="16.1" width="5.2" height="3" rx="1.2" fill="#97C9D9"/>' +
+    '<rect x="21.2" y="16.1" width="5.2" height="3" rx="1.2" fill="#97C9D9"/>' +
+    '<circle cx="16.2" cy="22.4" r="1.25" fill="#3B2618"/>' +
+    '<circle cx="23.8" cy="22.4" r="1.25" fill="#3B2618"/>' +
+    '<ellipse cx="20" cy="25.2" rx="1.6" ry="1.1" fill="#633D36"/>' +
     '</svg>',
   gnome:
     '<svg viewBox="0 0 40 40" aria-hidden="true">' +
-    '<path d="M7.5 39C9 32 13.5 29.5 20 29.5C26.5 29.5 31 32 32.5 39Z" fill="#3b6987" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M10.5 20.5C10.5 29 14.5 35.5 20 36C25.5 35.5 29.5 29 29.5 20.5Z" fill="#f7f3ea" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<rect x="13" y="17.5" width="14" height="5" rx="2.5" fill="#f0c1a8"/>' +
-    '<circle cx="20" cy="21" r="2.7" fill="#df8c78" stroke="#1c312b" stroke-width="1.5"/>' +
-    '<path d="M13.5 23.8C15.5 22 18.2 22.8 20 24.4C21.8 22.8 24.5 22 26.5 23.8C24.5 26 21.8 26.2 20 25C18.2 26.2 15.5 26 13.5 23.8Z" fill="#fffaf0" stroke="#1c312b" stroke-width="1.4" stroke-linejoin="round"/>' +
-    '<path d="M9.5 18.5L20 3.2L30.5 18.5Z" fill="#9b2c2a" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M13 13.5L16.5 11.5L20 13.8L23.5 11.5L27 13.5" fill="none" stroke="#f4ead5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<rect x="9" y="16.5" width="22" height="3" rx="1.4" fill="#f4ead5" stroke="#1c312b" stroke-width="1.5"/>' +
+    '<circle cx="20" cy="21" r="16.5" fill="#EAF1F4" stroke="#B7C8D2" stroke-width="1"/>' +
+    '<path d="M8.5 37.5C10 31.4 14 29 20 29C26 29 30 31.4 31.5 37.5Z" fill="#4B748B" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M11 20.6C11 28.8 14.8 34.8 20 35.4C25.2 34.8 29 28.8 29 20.6Z" fill="#FAF6ED" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<rect x="13.2" y="17.8" width="13.6" height="4.8" rx="2.4" fill="#F2C6AE"/>' +
+    '<circle cx="16.2" cy="19.6" r="1.1" fill="#3B2618"/>' +
+    '<circle cx="23.8" cy="19.6" r="1.1" fill="#3B2618"/>' +
+    '<circle cx="14.5" cy="21.4" r="1.4" fill="#E69A8A" opacity="0.75"/>' +
+    '<circle cx="25.5" cy="21.4" r="1.4" fill="#E69A8A" opacity="0.75"/>' +
+    '<circle cx="20" cy="21.4" r="2.5" fill="#E28D78" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<path d="M13.8 24C15.6 22.3 18.2 23 20 24.5C21.8 23 24.4 22.3 26.2 24C24.4 26 21.8 26.2 20 25C18.2 26.2 15.6 26 13.8 24Z" fill="#FFFDF7" stroke="#3B2618" stroke-width="1.3" stroke-linejoin="round"/>' +
+    '<path d="M10 18.4L20 3.8L30 18.4Z" fill="#BE3F32" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M13.2 13.6L16.6 11.8L20 13.8L23.4 11.8L26.8 13.6" fill="none" stroke="#F7EEDB" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<rect x="9.6" y="16.4" width="20.8" height="2.9" rx="1.4" fill="#F7EEDB" stroke="#3B2618" stroke-width="1.4"/>' +
     '</svg>',
   nutcracker:
     '<svg viewBox="0 0 40 40" aria-hidden="true">' +
-    '<path d="M7.5 39C9 32 13.5 29.5 20 29.5C26.5 29.5 31 32 32.5 39Z" fill="#246a5a" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M13 31.5H27" stroke="#e3b64c" stroke-width="2.4" stroke-linecap="round"/>' +
-    '<rect x="8.8" y="16" width="4.4" height="10" rx="2" fill="#d5dce3" stroke="#1c312b" stroke-width="1.5"/>' +
-    '<rect x="26.8" y="16" width="4.4" height="10" rx="2" fill="#d5dce3" stroke="#1c312b" stroke-width="1.5"/>' +
-    '<rect x="12.2" y="15" width="15.6" height="14.5" rx="3.2" fill="#f4d7b7" stroke="#1c312b" stroke-width="1.8"/>' +
-    '<circle cx="15.5" cy="21.8" r="1.7" fill="#df7a6f"/>' +
-    '<circle cx="24.5" cy="21.8" r="1.7" fill="#df7a6f"/>' +
-    '<circle cx="16.4" cy="19" r="1.2" fill="#1c312b"/>' +
-    '<circle cx="23.6" cy="19" r="1.2" fill="#1c312b"/>' +
-    '<rect x="17.2" y="24.2" width="5.6" height="6.2" rx="1" fill="#f7f3ea" stroke="#1c312b" stroke-width="1.5"/>' +
-    '<line x1="17.5" y1="26.4" x2="22.5" y2="26.4" stroke="#1c312b" stroke-width="1.1"/>' +
-    '<path d="M13.2 22.8C15.5 21.8 18 22.4 20 23.6C22 22.4 24.5 21.8 26.8 22.8C25.2 24.6 22.4 24.8 20 23.8C17.6 24.8 14.8 24.6 13.2 22.8Z" fill="#1c312b"/>' +
-    '<path d="M11.8 15.2L10.8 4.2H29.2L28.2 15.2Z" fill="#232830" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<rect x="11.4" y="12.8" width="17.2" height="2.4" fill="#e3b64c" stroke="#1c312b" stroke-width="1.2"/>' +
-    '<circle cx="20" cy="8.6" r="2" fill="#e3b64c"/>' +
+    '<path d="M7.5 8.5H32.5V22.5C32.5 30.8 25.8 35.6 20 37.5C14.2 35.6 7.5 30.8 7.5 22.5Z" fill="#E7F1F6" stroke="#A8C4D4" stroke-width="1.3" stroke-linejoin="round"/>' +
+    '<path d="M9.5 35.8C11 30.8 14.8 28.8 20 28.8C25.2 28.8 29 30.8 30.5 35.8C27.2 37 23.4 37.6 20 37.6C16.6 37.6 12.8 37 9.5 35.8Z" fill="#C44133" stroke="#3B2618" stroke-width="1.5" stroke-linejoin="round"/>' +
+    '<path d="M14 31.8H26" stroke="#E5B74E" stroke-width="2.2" stroke-linecap="round"/>' +
+    '<circle cx="11.5" cy="30.2" r="2.2" fill="#E5B74E" stroke="#3B2618" stroke-width="1.2"/>' +
+    '<circle cx="28.5" cy="30.2" r="2.2" fill="#E5B74E" stroke="#3B2618" stroke-width="1.2"/>' +
+    '<rect x="9.6" y="16.2" width="4" height="9.2" rx="1.8" fill="#E8EDF2" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<rect x="26.4" y="16.2" width="4" height="9.2" rx="1.8" fill="#E8EDF2" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<rect x="12.6" y="15.2" width="14.8" height="14" rx="3" fill="#F4D7B7" stroke="#3B2618" stroke-width="1.6"/>' +
+    '<circle cx="15.6" cy="21.6" r="1.6" fill="#E07C6E"/>' +
+    '<circle cx="24.4" cy="21.6" r="1.6" fill="#E07C6E"/>' +
+    '<circle cx="16.5" cy="19" r="1.15" fill="#3B2618"/>' +
+    '<circle cx="23.5" cy="19" r="1.15" fill="#3B2618"/>' +
+    '<rect x="17.4" y="24.2" width="5.2" height="5.6" rx="1" fill="#FAF5EA" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<line x1="17.8" y1="26.3" x2="22.2" y2="26.3" stroke="#3B2618" stroke-width="1.1"/>' +
+    '<path d="M13.5 22.8C15.6 21.8 18 22.4 20 23.6C22 22.4 24.4 21.8 26.5 22.8C25 24.5 22.4 24.7 20 23.7C17.6 24.7 15 24.5 13.5 22.8Z" fill="#FAF5EA" stroke="#3B2618" stroke-width="1.2" stroke-linejoin="round"/>' +
+    '<path d="M12.2 15.4L11.2 4.8H28.8L27.8 15.4Z" fill="#2E3B4A" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<rect x="11.8" y="13" width="16.4" height="2.4" fill="#E5B74E" stroke="#3B2618" stroke-width="1.2"/>' +
+    '<circle cx="20" cy="9" r="1.9" fill="#E5B74E"/>' +
     '</svg>',
   clockwork:
     '<svg viewBox="0 0 40 40" aria-hidden="true">' +
-    '<path d="M7.5 39C9 32 13.5 29.5 20 29.5C26.5 29.5 31 32 32.5 39Z" fill="#b78e59" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M13.5 33.5H26.5" stroke="#8f6530" stroke-width="2" stroke-linecap="round"/>' +
-    '<rect x="8.2" y="19" width="3.2" height="5.2" rx="1" fill="#8f6530" stroke="#1c312b" stroke-width="1.5"/>' +
-    '<rect x="28.6" y="19" width="3.2" height="5.2" rx="1" fill="#8f6530" stroke="#1c312b" stroke-width="1.5"/>' +
-    '<circle cx="20" cy="21.5" r="9.4" fill="#c99c52" stroke="#1c312b" stroke-width="1.8"/>' +
-    '<circle cx="20" cy="22" r="6.8" fill="#f4efe2" stroke="#1c312b" stroke-width="1.6"/>' +
-    '<line x1="20" y1="16.5" x2="20" y2="17.8" stroke="#1c312b" stroke-width="1.4" stroke-linecap="round"/>' +
-    '<line x1="20" y1="26.2" x2="20" y2="27.5" stroke="#1c312b" stroke-width="1.4" stroke-linecap="round"/>' +
-    '<line x1="14.5" y1="22" x2="15.8" y2="22" stroke="#1c312b" stroke-width="1.4" stroke-linecap="round"/>' +
-    '<line x1="24.2" y1="22" x2="25.5" y2="22" stroke="#1c312b" stroke-width="1.4" stroke-linecap="round"/>' +
-    '<path d="M17.2 19.4L20 22L23.5 19.8" fill="none" stroke="#1c312b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<circle cx="20" cy="22" r="1.2" fill="#8f6530"/>' +
-    '<path d="M10.5 16.5C11.2 9.8 14.8 6.8 20 6.8C25.2 6.8 28.8 9.8 29.5 16.5Z" fill="#c99c52" stroke="#1c312b" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M9.5 15.8C13 14.2 27 14.2 30.5 15.8L29.5 17.6C25.5 16.2 14.5 16.2 10.5 17.6Z" fill="#8f6530" stroke="#1c312b" stroke-width="1.5" stroke-linejoin="round"/>' +
+    '<circle cx="20" cy="21" r="16.5" fill="#F8E9C8" stroke="#D7BA84" stroke-width="1"/>' +
+    '<path d="M8.5 37.5C10 31.4 14 29 20 29C26 29 30 31.4 31.5 37.5Z" fill="#B88E56" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<circle cx="20" cy="34" r="3" fill="#E6B24E" stroke="#3B2618" stroke-width="1.3"/>' +
+    '<circle cx="20" cy="34" r="1.1" fill="#3B2618"/>' +
+    '<rect x="8.6" y="19.2" width="3" height="5" rx="1" fill="#9A6E36" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<rect x="28.4" y="19.2" width="3" height="5" rx="1" fill="#9A6E36" stroke="#3B2618" stroke-width="1.4"/>' +
+    '<circle cx="20" cy="21.6" r="9.1" fill="#D5A65A" stroke="#3B2618" stroke-width="1.6"/>' +
+    '<circle cx="20" cy="22" r="6.6" fill="#F8F1DE" stroke="#3B2618" stroke-width="1.5"/>' +
+    '<circle cx="17.2" cy="20.6" r="1.5" fill="#E9B84A" stroke="#3B2618" stroke-width="1.1"/>' +
+    '<circle cx="22.8" cy="20.6" r="1.5" fill="#E9B84A" stroke="#3B2618" stroke-width="1.1"/>' +
+    '<line x1="17.4" y1="24.5" x2="22.6" y2="24.5" stroke="#3B2618" stroke-width="1.3" stroke-linecap="round"/>' +
+    '<line x1="19" y1="23.6" x2="19" y2="25.4" stroke="#3B2618" stroke-width="1"/>' +
+    '<line x1="21" y1="23.6" x2="21" y2="25.4" stroke="#3B2618" stroke-width="1"/>' +
+    '<path d="M11.2 16.5C11.8 10.2 15.2 7.2 20 7.2C24.8 7.2 28.2 10.2 28.8 16.5Z" fill="#B88E56" stroke="#3B2618" stroke-width="1.6" stroke-linejoin="round"/>' +
+    '<path d="M10.2 15.8C13.6 14.3 26.4 14.3 29.8 15.8L28.8 17.5C25 16.2 15 16.2 11.2 17.5Z" fill="#8C6232" stroke="#3B2618" stroke-width="1.4" stroke-linejoin="round"/>' +
+    '<circle cx="20" cy="6.2" r="1.5" fill="#E6B24E" stroke="#3B2618" stroke-width="1.2"/>' +
     '</svg>',
 };
 
@@ -544,32 +563,38 @@ export function formatStageDisplay(stageId: string | null): StageDisplayInfo {
 }
 
 export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
-  let perkLabel = 'Balanced All-Rounder';
+  let perkLabel = 'Balanced';
+  let ribbonColor = '#7D5436';
   const perk = skier.perk;
   if (perk) {
     switch (perk.type) {
       case 'pickupMagnet':
-        perkLabel = `+${Math.round((perk.value - 1) * 100)}% Gift Magnet`;
+        perkLabel = 'Gift Magnet';
+        ribbonColor = '#C43E32';
         break;
       case 'stumbleGuard':
-        perkLabel = 'Stumble Guard';
+        perkLabel = 'Sure-Footed';
+        ribbonColor = '#48767A';
         break;
       case 'airBoost':
-        perkLabel = `+${Math.round((perk.value - 1) * 100)}% Jump Boost`;
+        perkLabel = 'High Leaper';
+        ribbonColor = '#4D7C4E';
         break;
       case 'powderFloat':
-        perkLabel = `-${Math.round((1 - 1 / Math.max(1, perk.value)) * 100)}% Powder Drag`;
+        perkLabel = 'Powder Glider';
+        ribbonColor = '#4E748B';
         break;
       case 'iceGrip':
-        perkLabel = `+${Math.round((perk.value - 1) * 100)}% Ice Grip`;
+        perkLabel = 'Ice Carver';
+        ribbonColor = '#5B8FA3';
         break;
-      case 'daylightClock': {
-        const sec = Math.max(1, Math.round(perk.value));
-        perkLabel = `+${sec}s / Gift`;
+      case 'daylightClock':
+        perkLabel = 'Extra Daylight';
+        ribbonColor = '#D68A38';
         break;
-      }
       case 'yetiRepellent':
         perkLabel = 'Yeti Deterrent';
+        ribbonColor = '#5E6B5C';
         break;
     }
   }
@@ -584,6 +609,7 @@ export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
     maxSpeedLabel: `${skier.stats.maxSpeed} m/s`,
     capacityLabel: `${skier.stats.presentCapacity} Gifts`,
     perkLabel,
+    ribbonColor,
     primaryColor: palette[0] ?? '#e63946',
     accentColor: palette[2] ?? '#ffd166',
     portraitSvg: SKIER_PORTRAIT_SVGS[variant] ?? SKIER_PORTRAIT_SVGS.fox!,
@@ -632,13 +658,198 @@ export function formatTiltStatusText(enabled: boolean, status: TiltControlStatus
     case 'active':
       return 'Tilt device to carve · Tilt upright to brake · Tap to jump';
     case 'no-sensor':
-      return 'No accelerometer detected — using touch drag';
+      return 'No accelerometer detected — using standard controls';
     case 'unsupported':
       return 'Motion sensors unavailable in this browser';
     case 'inactive':
     default:
       return '';
   }
+}
+
+export interface DeviceInputCapabilities {
+  readonly hasTouch: boolean;
+  readonly hasKeyboard: boolean;
+  readonly definitivelyNoTilt: boolean;
+}
+
+export interface DeviceCapabilityEnv {
+  readonly hasDeviceOrientation?: boolean;
+  readonly hasDeviceMotion?: boolean;
+  readonly coarsePointer?: boolean;
+  readonly finePointer?: boolean;
+  readonly maxTouchPoints?: number;
+  readonly userAgent?: string;
+  readonly platform?: string;
+}
+
+export function detectDeviceInputCapabilities(
+  env?: DeviceCapabilityEnv,
+): DeviceInputCapabilities {
+  const hasWin = typeof window !== 'undefined';
+  const hasMatchMedia = hasWin && typeof window.matchMedia === 'function';
+  const hasNav = typeof navigator !== 'undefined';
+
+  const hasDeviceOrientation =
+    env?.hasDeviceOrientation !== undefined
+      ? env.hasDeviceOrientation
+      : hasWin
+        ? 'DeviceOrientationEvent' in window
+        : undefined;
+  const hasDeviceMotion =
+    env?.hasDeviceMotion !== undefined
+      ? env.hasDeviceMotion
+      : hasWin
+        ? 'DeviceMotionEvent' in window
+        : undefined;
+
+  const coarsePointer =
+    env?.coarsePointer !== undefined
+      ? env.coarsePointer
+      : hasMatchMedia
+        ? window.matchMedia('(any-pointer: coarse)').matches ||
+          window.matchMedia('(pointer: coarse)').matches
+        : false;
+  const finePointer =
+    env?.finePointer !== undefined
+      ? env.finePointer
+      : hasMatchMedia
+        ? window.matchMedia('(any-pointer: fine)').matches ||
+          window.matchMedia('(pointer: fine)').matches
+        : undefined;
+
+  const maxTouchPoints =
+    env?.maxTouchPoints !== undefined
+      ? env.maxTouchPoints
+      : hasNav && typeof navigator.maxTouchPoints === 'number'
+        ? navigator.maxTouchPoints
+        : 0;
+  const userAgent =
+    env?.userAgent !== undefined ? env.userAgent : hasNav ? (navigator.userAgent ?? '') : '';
+  const platform =
+    env?.platform !== undefined ? env.platform : hasNav ? (navigator.platform ?? '') : '';
+
+  const hasTouch = Boolean(coarsePointer || maxTouchPoints > 0);
+  let hasKeyboard = finePointer !== undefined ? finePointer : !hasTouch;
+  if (!hasTouch && !hasKeyboard) {
+    hasKeyboard = true;
+  }
+
+  const missingMotionApis =
+    (hasDeviceOrientation !== undefined || hasDeviceMotion !== undefined) &&
+    !hasDeviceOrientation &&
+    !hasDeviceMotion;
+  const isDesktopMacWithoutTouch =
+    (platform === 'MacIntel' || /\bMacintosh\b/i.test(userAgent)) &&
+    maxTouchPoints === 0 &&
+    !coarsePointer;
+
+  return {
+    hasTouch,
+    hasKeyboard,
+    definitivelyNoTilt: Boolean(missingMotionApis || isDesktopMacWithoutTouch),
+  };
+}
+
+export interface ControlsHelpSection {
+  readonly heading: string;
+  readonly linesHtml: readonly string[];
+}
+
+export interface ControlsHelpModel {
+  readonly sections: readonly ControlsHelpSection[];
+  readonly statusText: string;
+  readonly statusTone: '' | 'info' | 'warn';
+  readonly hasAlert: boolean;
+}
+
+export function buildControlsHelpModel(
+  capabilities: DeviceInputCapabilities,
+  tiltSelected: boolean,
+  tiltEnabled: boolean,
+  tiltStatus: TiltControlStatus,
+  tiltToggleHidden: boolean,
+): ControlsHelpModel {
+  const sections: ControlsHelpSection[] = [];
+
+  if (tiltSelected && !tiltToggleHidden) {
+    sections.push({
+      heading: 'Tilt Controls',
+      linesHtml: [
+        '<strong>Carve:</strong> Tilt device left / right',
+        '<strong>Brake:</strong> Tilt device upright',
+        capabilities.hasKeyboard
+          ? '<strong>Jump:</strong> Tap screen or <span class="sg-kbd">Space</span>'
+          : '<strong>Jump:</strong> Tap screen',
+      ],
+    });
+    if (capabilities.hasKeyboard) {
+      sections.push({
+        heading: 'Keyboard',
+        linesHtml: [
+          '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">Space</span> jump · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Esc</span> pause',
+        ],
+      });
+    }
+  } else if (capabilities.hasTouch && !capabilities.hasKeyboard) {
+    sections.push({
+      heading: 'Touch Controls',
+      linesHtml: [
+        '<strong>Carve:</strong> Drag left / right',
+        '<strong>Brake:</strong> 2-finger hold',
+        '<strong>Jump:</strong> Tap or swipe up',
+      ],
+    });
+  } else if (capabilities.hasKeyboard && !capabilities.hasTouch) {
+    sections.push({
+      heading: 'Keyboard Controls',
+      linesHtml: [
+        '<strong>Carve:</strong> <span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows',
+        '<strong>Jump:</strong> <span class="sg-kbd">Space</span> (or <span class="sg-kbd">W</span> / <span class="sg-kbd">↑</span>)',
+        '<strong>Brake:</strong> <span class="sg-kbd">S</span> (or <span class="sg-kbd">↓</span>) · <strong>Pause:</strong> <span class="sg-kbd">Esc</span>',
+      ],
+    });
+  } else {
+    sections.push(
+      {
+        heading: 'Keyboard',
+        linesHtml: [
+          '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">Space</span> jump · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Esc</span> pause',
+        ],
+      },
+      {
+        heading: 'Touch',
+        linesHtml: ['<strong>Drag</strong> carve · <strong>2-finger hold</strong> brake · <strong>Tap</strong> jump'],
+      },
+    );
+  }
+
+  let statusText = '';
+  let statusTone: '' | 'info' | 'warn' = '';
+  let hasAlert = false;
+
+  if (!tiltToggleHidden) {
+    if (
+      tiltStatus === 'denied' ||
+      tiltStatus === 'insecure' ||
+      tiltStatus === 'no-sensor' ||
+      tiltStatus === 'unsupported'
+    ) {
+      statusText = formatTiltStatusText(tiltEnabled, tiltStatus);
+      statusTone = 'warn';
+      hasAlert = statusText.length > 0;
+    } else if (tiltStatus === 'requesting' || (tiltStatus === 'waiting' && tiltEnabled)) {
+      statusText = formatTiltStatusText(tiltEnabled, tiltStatus);
+      statusTone = 'info';
+    }
+  }
+
+  return {
+    sections,
+    statusText,
+    statusTone,
+    hasAlert,
+  };
 }
 
 export function formatControlsHint(tiltActive: boolean): string {

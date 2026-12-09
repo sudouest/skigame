@@ -4,6 +4,7 @@ import type { ProfilerSnapshot } from '../../core/profiler';
 import type { SimEventMap } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
 import { GameUI } from '../gameUi';
+import type { DeviceInputCapabilities } from '../hudFormatting';
 import {
   createLeakCheckStatus,
   createRenderTelemetryStats,
@@ -154,7 +155,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     const sim = new SkiSimulation({ seed: 42, gameMode: 'sunset', eventBus });
 
     let startCalls = 0;
-    let blizzardCalls = 0;
     let selectedSkier = '';
     const tiltCalls: boolean[] = [];
     const callbacks: GameUICallbacks = {
@@ -167,9 +167,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
         selectedSkier = id;
       },
       onTogglePause: () => {},
-      onToggleBlizzard: () => {
-        blizzardCalls++;
-      },
+      onToggleBlizzard: () => {},
       onToggleDebugDraw: () => {},
       onToggleTelemetry: () => {},
       onSetTiltEnabled: (enabled) => {
@@ -198,6 +196,23 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-stage-pill')).toHaveLength(0);
     expect(mountEl.findByClass('sg-world-pickup')).toHaveLength(0);
     expect(mountEl.findByClass('sg-world-delivery')).toHaveLength(4);
+
+    // Decluttered modal: no standalone tilt, snow, debug, stats buttons, inline controls box, or shifting steer status text
+    expect(mountEl.findByClass('sg-btn-tilt')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-btn-snow')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-btn-debug')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-btn-stats')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-controls-box')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-steer-status')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-btn-steer-drag')[0]!.textContent).toBe('Standard');
+    expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
+
+    // Title scroll banner & intro copy
+    expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe('Before Sunset');
+    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Alpine Gift Post');
+    expect(mountEl.findByClass('sg-modal-sub')[0]!.textContent).toBe(
+      'Gather parcels down the mountain and toss them to the children before sundown!',
+    );
 
     const profiler: ProfilerSnapshot = {
       frameMs: 4.2,
@@ -228,7 +243,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       totalLeaks: 0,
     };
 
-    // All 6 skier cards render in exact roster order with portrait medallions & updated Clockwork perk label
+    // All 6 skier cards render in exact roster order with portrait medallions, plain-English trait ribbons, and zero stat clutter
     const skierCards = mountEl.findByClass('sg-skier-card');
     expect(skierCards.map((c) => c.dataset.skierId)).toEqual([
       'skier_fox',
@@ -238,26 +253,66 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       'skier_nutcracker',
       'skier_clockwork',
     ]);
-    expect(skierCards[5]!.findByClass('sg-skier-perk')[0]!.textContent).toBe('+1s / Gift');
+    expect(mountEl.findByClass('sg-skier-meta')).toHaveLength(0);
+    expect(skierCards.map((c) => c.findByClass('sg-skier-perk')[0]!.textContent)).toEqual([
+      'Gift Magnet',
+      'Sure-Footed',
+      'High Leaper',
+      'Powder Glider',
+      'Ice Carver',
+      'Extra Daylight',
+    ]);
+    expect(skierCards.map((c) => c.findByClass('sg-skier-perk')[0]!.style.backgroundColor)).toEqual([
+      '#C43E32',
+      '#48767A',
+      '#4D7C4E',
+      '#4E748B',
+      '#5B8FA3',
+      '#D68A38',
+    ]);
     const portraits = mountEl.findByClass('sg-skier-portrait');
     expect(portraits).toHaveLength(6);
     for (const portrait of portraits) {
       expect(portrait.innerHTML).toContain('<svg');
     }
 
-    // Start + Skier selection + utility controls
+    // Circular '?' help modal toggles cleanly with zero DOM allocations and adapts to capabilities/mode
+    const helpBtn = mountEl.findByClass('sg-btn-help')[0]!;
+    const helpBackdrop = mountEl.findByClass('sg-help-backdrop')[0]!;
+    const helpModal = mountEl.findByClass('sg-help-modal')[0]!;
+    const helpCloseBtn = mountEl.findByClass('sg-help-close')[0]!;
+    const helpGroups = helpModal.findByClass('sg-help-group');
+    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
+    expect(helpBtn.attributes['aria-expanded']).toBe('false');
+    helpBtn.click();
+    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(false);
+    expect(helpBtn.attributes['aria-expanded']).toBe('true');
+    const initialPrimaryHeading = helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent;
+    const initialPrimaryHtml = helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML;
+    expect(initialPrimaryHeading).toBe('Keyboard Controls');
+    expect(initialPrimaryHtml).toContain('A');
+    expect(initialPrimaryHtml).toContain('D');
+    expect(initialPrimaryHtml).toContain('Space');
+    expect(initialPrimaryHtml).toContain('S');
+    expect(initialPrimaryHtml).not.toContain('2-finger');
+    expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
+    helpCloseBtn.click();
+    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
+    expect(helpBtn.attributes['aria-expanded']).toBe('false');
+    helpBtn.click();
+    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(false);
+
+    // Start + Skier selection + steering toggle controls
     mountEl.findByClass('sg-cta-primary')[0]!.click();
+    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
     skierCards[1]!.click();
     expect(selectedSkier).toBe('skier_badger');
     skierCards[5]!.click();
     expect(selectedSkier).toBe('skier_clockwork');
-    mountEl.findByClass('sg-btn-snow')[0]!.click();
     mountEl.findByClass('sg-btn-steer-tilt')[0]!.click();
     mountEl.findByClass('sg-btn-steer-drag')[0]!.click();
-    mountEl.findByClass('sg-btn-tilt')[0]!.click();
     expect(startCalls).toBe(1);
-    expect(blizzardCalls).toBe(1);
-    expect(tiltCalls).toEqual([true, false, true]);
+    expect(tiltCalls).toEqual([true, false]);
 
     // Burst pickups above pool size recycle cleanly with 0 DOM allocations
     const sampleGifts = ['gift_common', 'gift_uncommon', 'gift_classic', 'gift_rare', 'gift_deluxe'] as const;
@@ -274,6 +329,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
         maxCapacity: 12,
       });
     }
+
+    // Re-open help momentarily to verify transition to 'playing' auto-closes it
+    helpBtn.click();
+    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(false);
 
     // Advance 9 seconds without steering -> lazy hint appears
     for (let s = 0; s < 9; s++) {
@@ -295,14 +354,18 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     }
 
     expect(doc.createdCount).toBe(createdAtInit);
+    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
+    expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.textContent).toContain('Tilt Device');
-    expect(mountEl.findByClass('sg-steer-status')[0]!.dataset.tone).toBe('ok');
-    expect(mountEl.findByClass('sg-btn-tilt')[0]!.attributes['aria-pressed']).toBe('true');
+    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
+    expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(false);
+    expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.attributes['aria-pressed']).toBe('true');
+    expect(mountEl.findByClass('sg-btn-steer-drag')[0]!.attributes['aria-pressed']).toBe('false');
     expect(mountEl.findByClass('sg-telemetry')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-overlay')[0]!.classList.contains('sg-hidden')).toBe(true);
 
-    // Warning toast triggers if tilt fails while playing, and unsupported hides tilt button
+    // Warning toast triggers if tilt fails while playing, and unsupported disables tilt segment
     ui.update(
       {
         simState: sim.getState(),
@@ -318,7 +381,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0.016,
     );
-    mountEl.findByClass('sg-btn-tilt')[0]!.click();
+    mountEl.findByClass('sg-btn-steer-tilt')[0]!.click();
     ui.update(
       {
         simState: sim.getState(),
@@ -336,9 +399,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     expect(mountEl.findByClass('sg-toast-pill')[0]!.classList.contains('sg-hidden')).toBe(false);
 
+    // Paused & Gameover overlay transitions hide topbar and update banner, summary strip, CTA label, and secondary actions
     ui.update(
       {
-        simState: sim.getState(),
+        simState: { ...sim.getState(), paused: true },
         profiler,
         renderStats,
         leakStatus,
@@ -347,12 +411,40 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
         telemetryVisible: false,
         tiltEnabled: false,
         tiltStatus: 'unsupported',
-        overlayMode: 'start',
+        overlayMode: 'paused',
       },
       0.016,
     );
-    expect(mountEl.findByClass('sg-btn-tilt')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(mountEl.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.dataset.disabled).toBe('true');
+    expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe('Run Paused');
+    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Resting by the Fire');
+    expect(mountEl.findByClass('sg-summary-strip')[0]!.classList.contains('sg-hidden')).toBe(false);
+    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Resume Run');
+    expect(mountEl.findByClass('sg-secondary-actions')[0]!.classList.contains('sg-hidden')).toBe(false);
+
+    ui.update(
+      {
+        simState: { ...sim.getState(), gameOver: true, paused: true },
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'gameover',
+      },
+      0.016,
+    );
+    expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe("Time's Up!");
+    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Sundown');
+    expect(mountEl.findByClass('sg-summary-strip')[0]!.classList.contains('sg-hidden')).toBe(false);
+    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Ski Again');
+    expect(mountEl.findByClass('sg-secondary-actions')[0]!.classList.contains('sg-hidden')).toBe(true);
     expect(doc.createdCount).toBe(createdAtInit);
 
     ui.dispose();
@@ -814,6 +906,29 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(sub.textContent).toBe('Airlifting back to trail — clock ticking!');
     expect(fill.style.width).toBe('65%');
     expect(heli.style.left).toBe('65%');
+
+    // Opening pause overlay suppresses wipeout/airlift banner so it does not compete behind the card
+    ui.update(
+      {
+        simState: {
+          ...baseState,
+          paused: true,
+          skierState: 'airlift',
+          airlift: { ...baseState.airlift, active: true, progress: 0.65 },
+        },
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'paused',
+      },
+      0.016,
+    );
+    expect(banner.classList.contains('sg-hidden')).toBe(true);
     expect(doc.createdCount).toBe(createdAtInit);
 
     ui.dispose();
@@ -940,5 +1055,266 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(exitCalls).toBe(1);
 
     ui.dispose();
+  });
+
+  it('hides steering toggle only when tilt is known unavailable initially, handles Tilt errors via toast + ?, and scopes ? help to device capabilities', () => {
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.5,
+      avgFrameMs: 16.6,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+    const noopCallbacks: GameUICallbacks = {
+      onStart: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    };
+
+    // 1. Definitively no tilt at startup -> hides steering toggle immediately & desktop help hides tilt/touch
+    const docMac = new MockDocument();
+    const mountMac = docMac.createElement('div');
+    const busMac = new EventBus<SimEventMap>();
+    const simMac = new SkiSimulation({ seed: 11, eventBus: busMac });
+    const macCaps: DeviceInputCapabilities = {
+      hasTouch: false,
+      hasKeyboard: true,
+      definitivelyNoTilt: true,
+    };
+    const uiMac = new GameUI(
+      mountMac as unknown as HTMLElement,
+      busMac,
+      noopCallbacks,
+      macCaps,
+    );
+    expect(mountMac.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(mountMac.findByClass('sg-help-btn')[0]!.dataset.alert).toBe('false');
+    expect(mountMac.findByClass('sg-help-heading')[0]!.textContent).toBe('Keyboard Controls');
+    expect(mountMac.findByClass('sg-help-group')[1]!.classList.contains('sg-hidden')).toBe(true);
+    uiMac.dispose();
+    simMac.dispose();
+
+    // 2. First update reports tiltStatus === 'unsupported' -> hides toggle initially
+    const docUnsup = new MockDocument();
+    const mountUnsup = docUnsup.createElement('div');
+    const busUnsup = new EventBus<SimEventMap>();
+    const simUnsup = new SkiSimulation({ seed: 12, eventBus: busUnsup });
+    const phoneCaps: DeviceInputCapabilities = {
+      hasTouch: true,
+      hasKeyboard: false,
+      definitivelyNoTilt: false,
+    };
+    const uiUnsup = new GameUI(
+      mountUnsup as unknown as HTMLElement,
+      busUnsup,
+      noopCallbacks,
+      phoneCaps,
+    );
+    uiUnsup.update(
+      {
+        simState: simUnsup.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'start',
+      },
+      0,
+    );
+    expect(mountUnsup.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(mountUnsup.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch Controls');
+    expect(mountUnsup.findByClass('sg-help-btn')[0]!.dataset.alert).toBe('false');
+    uiUnsup.dispose();
+    simUnsup.dispose();
+
+    // 3. Uncertain initially (inactive), later fails with no-sensor/denied -> NEVER retroactively hides toggle, shows toast + ? status
+    const docPhone = new MockDocument();
+    const mountPhone = docPhone.createElement('div');
+    const busPhone = new EventBus<SimEventMap>();
+    const simPhone = new SkiSimulation({ seed: 13, eventBus: busPhone });
+    const uiPhone = new GameUI(
+      mountPhone as unknown as HTMLElement,
+      busPhone,
+      noopCallbacks,
+      phoneCaps,
+    );
+    const createdPhone = docPhone.createdCount;
+    const seg = mountPhone.findByClass('sg-steer-segment')[0]!;
+    const tiltBtn = mountPhone.findByClass('sg-btn-steer-tilt')[0]!;
+    const standardBtn = mountPhone.findByClass('sg-btn-steer-drag')[0]!;
+    const toast = mountPhone.findByClass('sg-toast-pill')[0]!;
+    const helpBtn = mountPhone.findByClass('sg-btn-help')[0]!;
+    const helpStatus = mountPhone.findByClass('sg-help-status')[0]!;
+    const helpGroups = mountPhone.findByClass('sg-help-group');
+
+    uiPhone.update(
+      {
+        simState: simPhone.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'start',
+      },
+      0,
+    );
+    expect(seg.classList.contains('sg-hidden')).toBe(false);
+    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch Controls');
+    expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
+
+    // Click Tilt on start menu -> fails with 'no-sensor' while paused (dt = 0)
+    tiltBtn.click();
+    uiPhone.update(
+      {
+        simState: simPhone.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: true,
+        tiltStatus: 'no-sensor',
+        overlayMode: 'start',
+      },
+      0,
+    );
+    expect(seg.classList.contains('sg-hidden')).toBe(false);
+    expect(toast.classList.contains('sg-hidden')).toBe(false);
+    expect(toast.dataset.overlay).toBe('true');
+    expect(toast.textContent).toContain('standard controls');
+    expect(helpStatus.classList.contains('sg-hidden')).toBe(false);
+    expect(helpStatus.dataset.tone).toBe('warn');
+    expect(helpStatus.textContent).toContain('standard controls');
+    expect(helpBtn.dataset.alert).toBe('true');
+
+    // Auto-dismisses via dt timer even on overlay
+    uiPhone.update(
+      {
+        simState: simPhone.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: true,
+        tiltStatus: 'no-sensor',
+        overlayMode: 'start',
+      },
+      3.0,
+    );
+    expect(toast.classList.contains('sg-hidden')).toBe(true);
+
+    // Clicking Tilt again with denied shows toast, and clicking Standard immediately clears it
+    tiltBtn.click();
+    uiPhone.update(
+      {
+        simState: simPhone.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'denied',
+        overlayMode: 'start',
+      },
+      0,
+    );
+    expect(toast.classList.contains('sg-hidden')).toBe(false);
+    standardBtn.click();
+    expect(toast.classList.contains('sg-hidden')).toBe(true);
+
+    // Switching to active Tilt on phone shows Tilt Controls without keyboard section
+    uiPhone.update(
+      {
+        simState: simPhone.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: true,
+        tiltStatus: 'active',
+        overlayMode: 'start',
+      },
+      0,
+    );
+    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
+    expect(helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toContain('Space');
+    expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
+    expect(helpStatus.classList.contains('sg-hidden')).toBe(true);
+    expect(helpBtn.dataset.alert).toBe('false');
+    expect(docPhone.createdCount).toBe(createdPhone);
+
+    uiPhone.dispose();
+    simPhone.dispose();
+
+    // 4. Hybrid touchscreen laptop shows both Keyboard and Touch/Tilt appropriately
+    const docHybrid = new MockDocument();
+    const mountHybrid = docHybrid.createElement('div');
+    const busHybrid = new EventBus<SimEventMap>();
+    const simHybrid = new SkiSimulation({ seed: 14, eventBus: busHybrid });
+    const hybridCaps: DeviceInputCapabilities = {
+      hasTouch: true,
+      hasKeyboard: true,
+      definitivelyNoTilt: false,
+    };
+    const uiHybrid = new GameUI(
+      mountHybrid as unknown as HTMLElement,
+      busHybrid,
+      noopCallbacks,
+      hybridCaps,
+    );
+    const hybridGroups = mountHybrid.findByClass('sg-help-group');
+    expect(hybridGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Keyboard');
+    expect(hybridGroups[1]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch');
+    expect(hybridGroups[1]!.classList.contains('sg-hidden')).toBe(false);
+
+    uiHybrid.update(
+      {
+        simState: simHybrid.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: true,
+        tiltStatus: 'active',
+        overlayMode: 'start',
+      },
+      0,
+    );
+    expect(hybridGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
+    expect(hybridGroups[1]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Keyboard');
+
+    uiHybrid.dispose();
+    simHybrid.dispose();
   });
 });
