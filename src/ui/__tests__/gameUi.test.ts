@@ -207,9 +207,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-btn-steer-drag')[0]!.textContent).toBe('Standard');
     expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
 
-    // Title scroll banner & intro copy
+    // Title scroll banner & intro copy (no redundant kicker subtitle or surrounding sprigs)
     expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe('Before Sunset');
-    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Alpine Gift Post');
+    expect(mountEl.findByClass('sg-modal-kicker')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-sub-sprig')).toHaveLength(0);
     expect(mountEl.findByClass('sg-modal-sub')[0]!.textContent).toBe(
       'Gather parcels down the mountain and toss them to the children before sundown!',
     );
@@ -419,7 +420,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.dataset.disabled).toBe('true');
     expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe('Run Paused');
-    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Resting by the Fire');
     expect(mountEl.findByClass('sg-summary-strip')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Resume Run');
     expect(mountEl.findByClass('sg-secondary-actions')[0]!.classList.contains('sg-hidden')).toBe(false);
@@ -441,7 +441,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
     expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe("Time's Up!");
-    expect(mountEl.findByClass('sg-modal-kicker')[0]!.textContent).toBe('Sundown');
     expect(mountEl.findByClass('sg-summary-strip')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Ski Again');
     expect(mountEl.findByClass('sg-secondary-actions')[0]!.classList.contains('sg-hidden')).toBe(true);

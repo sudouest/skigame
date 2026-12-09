@@ -149,7 +149,7 @@ const DELIVERY_SUN_ICON_SVG =
   '</svg>';
 
 const TITLE_BANNER_SVG =
-  '<svg viewBox="0 0 340 112" aria-hidden="true">' +
+  '<svg viewBox="0 0 340 98" aria-hidden="true">' +
   // Symmetrical botanical sprigs fanning behind the peaks
   '<g stroke="#543620" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M122 36C106 31 94 25 83 18" fill="none"/>' +
@@ -185,32 +185,6 @@ const TITLE_BANNER_SVG =
   '<path d="M24 38C64 34 276 34 316 38C323 39 327 44 326 51C324 58 318 62 316 70C315 77 316 86 309 89C268 94 72 94 31 89C24 86 25 77 24 70C22 62 16 58 14 51C13 44 17 39 24 38Z" fill="#FBF3E0" stroke="#6D472B" stroke-width="2.4" stroke-linejoin="round"/>' +
   '<path d="M33 43C86 39.5 254 39.5 307 43" fill="none" stroke="#D5B88C" stroke-width="1.4" stroke-linecap="round"/>' +
   '<path d="M34 84C86 87.5 254 87.5 306 84" fill="none" stroke="#D5B88C" stroke-width="1.4" stroke-linecap="round"/>' +
-  // Center folk berry & leaf flourish beneath scroll bottom
-  '<g stroke="#543620" stroke-width="1.2" stroke-linejoin="round">' +
-  '<path d="M170 94L166 101L170 106L174 101Z" fill="#C43E32"/>' +
-  '<path d="M164 98C156 98 151 95 148 99C153 103 159 102 164 98Z" fill="#3A6B4C"/>' +
-  '<path d="M176 98C184 98 189 95 192 99C187 103 181 102 176 98Z" fill="#3A6B4C"/>' +
-  '<circle cx="158" cy="105" r="2" fill="#D98A3C"/>' +
-  '<circle cx="182" cy="105" r="2" fill="#D98A3C"/>' +
-  '</g>' +
-  '</svg>';
-
-const SUB_RIBBON_SPRIG_LEFT_SVG =
-  '<svg viewBox="0 0 36 22" aria-hidden="true">' +
-  '<path d="M33 13C23 13 14 10 5 5" fill="none" stroke="#543620" stroke-width="1.4" stroke-linecap="round"/>' +
-  '<path d="M24 12C20 6 15 4 11 5C14 10 19 12 24 12Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
-  '<path d="M17 16C12 18 7 17 4 14C9 12 13 13 17 16Z" fill="#528463" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
-  '<circle cx="29" cy="9" r="2.2" fill="#C43E32" stroke="#543620" stroke-width="1"/>' +
-  '<circle cx="5" cy="5.5" r="2" fill="#D98A3C" stroke="#543620" stroke-width="1"/>' +
-  '</svg>';
-
-const SUB_RIBBON_SPRIG_RIGHT_SVG =
-  '<svg viewBox="0 0 36 22" aria-hidden="true">' +
-  '<path d="M3 13C13 13 22 10 31 5" fill="none" stroke="#543620" stroke-width="1.4" stroke-linecap="round"/>' +
-  '<path d="M12 12C16 6 21 4 25 5C22 10 17 12 12 12Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
-  '<path d="M19 16C24 18 29 17 32 14C27 12 23 13 19 16Z" fill="#528463" stroke="#543620" stroke-width="1.1" stroke-linejoin="round"/>' +
-  '<circle cx="7" cy="9" r="2.2" fill="#C43E32" stroke="#543620" stroke-width="1"/>' +
-  '<circle cx="31" cy="5.5" r="2" fill="#D98A3C" stroke="#543620" stroke-width="1"/>' +
   '</svg>';
 
 const MODAL_CORNER_FLOURISH_SVG =
@@ -396,7 +370,6 @@ export class GameUI {
 
   // Overlay Modal
   private readonly overlayEl: HTMLDivElement;
-  private readonly overlayKickerEl: HTMLSpanElement;
   private readonly overlayTitleEl: HTMLHeadingElement;
   private readonly overlaySubEl: HTMLParagraphElement;
   private readonly summaryStripEl: HTMLDivElement;
@@ -816,25 +789,7 @@ export class GameUI {
     this.overlayTitleEl.textContent = 'Before Sunset';
     bannerArtWrap.append(bannerBackdrop, this.overlayTitleEl);
 
-    const bannerSubWrap = doc.createElement('div');
-    bannerSubWrap.className = 'sg-banner-sub-wrap';
-
-    const subSprigLeft = doc.createElement('span');
-    subSprigLeft.className = 'sg-sub-sprig sg-sub-sprig-left';
-    subSprigLeft.innerHTML = SUB_RIBBON_SPRIG_LEFT_SVG;
-    this.setAttr(subSprigLeft, 'aria-hidden', 'true');
-
-    this.overlayKickerEl = doc.createElement('span');
-    this.overlayKickerEl.className = 'sg-modal-kicker';
-    this.overlayKickerEl.textContent = 'Alpine Gift Post';
-
-    const subSprigRight = doc.createElement('span');
-    subSprigRight.className = 'sg-sub-sprig sg-sub-sprig-right';
-    subSprigRight.innerHTML = SUB_RIBBON_SPRIG_RIGHT_SVG;
-    this.setAttr(subSprigRight, 'aria-hidden', 'true');
-
-    bannerSubWrap.append(subSprigLeft, this.overlayKickerEl, subSprigRight);
-    bannerEl.append(bannerArtWrap, bannerSubWrap);
+    bannerEl.appendChild(bannerArtWrap);
 
     const parchment = doc.createElement('div');
     parchment.className = 'sg-modal-parchment';
@@ -1769,7 +1724,6 @@ export class GameUI {
       this.setAttr(this.pauseBtn, 'aria-label', overlayMode === 'paused' ? 'Resume' : 'Pause');
 
       if (overlayMode === 'start') {
-        this.overlayKickerEl.textContent = 'Alpine Gift Post';
         this.overlayTitleEl.textContent = 'Before Sunset';
         this.overlaySubEl.textContent =
           'Gather parcels down the mountain and toss them to the children before sundown!';
@@ -1779,7 +1733,6 @@ export class GameUI {
         this.restartActionBtn.classList.add('sg-hidden');
         this.menuActionBtn.classList.add('sg-hidden');
       } else if (overlayMode === 'paused') {
-        this.overlayKickerEl.textContent = 'Resting by the Fire';
         this.overlayTitleEl.textContent = 'Run Paused';
         this.overlaySubEl.textContent =
           'Switch couriers, adjust your steering, or drop right back into your descent.';
@@ -1789,7 +1742,6 @@ export class GameUI {
         this.restartActionBtn.classList.remove('sg-hidden');
         this.menuActionBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
       } else if (overlayMode === 'gameover') {
-        this.overlayKickerEl.textContent = 'Sundown';
         this.overlayTitleEl.textContent = "Time's Up!";
         this.overlaySubEl.textContent =
           'The alpine sun slipped behind the peaks — splendid delivery run!';

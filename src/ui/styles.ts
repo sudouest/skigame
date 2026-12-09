@@ -790,7 +790,7 @@ export const HUD_STYLES = `
   box-shadow:
     inset 0 0 0 1.5px rgba(255, 250, 238, 0.72),
     inset 0 2px 6px rgba(84, 54, 32, 0.14);
-  padding: 68px 24px 22px;
+  padding: 48px 24px 22px;
   overflow: hidden;
   box-sizing: border-box;
 }
@@ -894,7 +894,7 @@ export const HUD_STYLES = `
   position: absolute;
   left: 10%;
   right: 10%;
-  top: 56%;
+  top: 64.5%;
   transform: translateY(-50%);
   margin: 0;
   font-family: var(--sg-font-display);
@@ -904,47 +904,6 @@ export const HUD_STYLES = `
   letter-spacing: -0.01em;
   color: var(--sg-title-navy);
   text-shadow: 0 1px 0 rgba(255, 252, 245, 0.72);
-  white-space: nowrap;
-}
-
-.sg-banner-sub-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  margin-top: -12px;
-}
-
-.sg-sub-sprig {
-  width: 30px;
-  height: 18px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sg-sub-sprig svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.sg-modal-kicker {
-  display: inline-block;
-  padding: 3px 14px;
-  border-radius: 999px;
-  border: 1.5px solid var(--sg-wood);
-  background: linear-gradient(180deg, #FBF2DE 0%, #EFE0BE 100%);
-  box-shadow:
-    0 2px 0 rgba(84, 54, 32, 0.3),
-    inset 0 1px 0 rgba(255, 253, 247, 0.8);
-  color: var(--sg-ink);
-  font-family: var(--sg-font-display);
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
@@ -1637,7 +1596,7 @@ export const HUD_STYLES = `
   }
 
   .sg-modal-parchment {
-    padding: 56px 15px 16px;
+    padding: 46px 15px 16px;
   }
 
   .sg-modal-banner {
@@ -1674,7 +1633,7 @@ export const HUD_STYLES = `
   }
 
   .sg-modal-parchment {
-    padding: 50px 12px 14px;
+    padding: 46px 12px 14px;
   }
 
   .sg-corner-flourish {
@@ -1690,16 +1649,6 @@ export const HUD_STYLES = `
   .sg-modal-banner {
     top: -48px;
     width: min(286px, 92%);
-  }
-
-  .sg-modal-kicker {
-    padding: 2.5px 11px;
-    font-size: 10.5px;
-  }
-
-  .sg-sub-sprig {
-    width: 24px;
-    height: 15px;
   }
 
   .sg-skier-grid {
