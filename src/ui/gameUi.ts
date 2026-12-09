@@ -203,6 +203,19 @@ interface PooledDeliverySlot {
 type SvgAttrEl = { setAttribute?: (name: string, val: string) => void };
 
 /**
+ * Returns true when the current browser/document supports element fullscreen
+ * (e.g. desktop/Android browsers, returning false on iOS Safari).
+ */
+export function isFullscreenSupported(doc: Document): boolean {
+  const root = (doc as { documentElement?: { requestFullscreen?: unknown } }).documentElement;
+  return Boolean(
+    (doc as { fullscreenEnabled?: boolean }).fullscreenEnabled &&
+      root &&
+      typeof root.requestFullscreen === 'function',
+  );
+}
+
+/**
  * Warm Parchment & Carved-Wood Storybook Folk-Tale HTML/CSS HUD.
  * - Top Bar: Unified parchment/wood plaque with fixed-width score slot, stylized
  *   morning-to-mountain-ridge sunset progress bar with smooth continuous sun glide/halo/color/pulse,
@@ -306,6 +319,10 @@ export class GameUI {
   private readonly modalTogglesEl: HTMLDivElement;
   private readonly primaryActionBtn: HTMLButtonElement;
   private readonly restartActionBtn: HTMLButtonElement;
+  private readonly menuActionBtn: HTMLButtonElement;
+  private readonly fullscreenBtn: HTMLButtonElement;
+  private readonly ownerDoc: Document;
+  private readonly fullscreenSupported: boolean;
 
   // Dirty-checking cache & rebase tracking
   private lastScoreText = '';
@@ -397,6 +414,31 @@ export class GameUI {
     this.restartActionBtn.blur();
     this.callbacks.onRestart();
   };
+  private readonly onMenuActionClick = (): void => {
+    this.menuActionBtn.blur();
+    this.callbacks.onReturnToMenu?.();
+  };
+  private readonly onFullscreenClick = (): void => {
+    this.fullscreenBtn.blur();
+    if (!this.fullscreenSupported) return;
+    const doc = this.ownerDoc as Document & {
+      fullscreenElement?: Element | null;
+      exitFullscreen?: () => Promise<void>;
+    };
+    const root = doc.documentElement as (HTMLElement & {
+      requestFullscreen?: () => Promise<void>;
+    }) | null;
+    if (doc.fullscreenElement) {
+      if (typeof doc.exitFullscreen === 'function') {
+        void Promise.resolve(doc.exitFullscreen()).catch(() => {});
+      }
+    } else if (root && typeof root.requestFullscreen === 'function') {
+      void Promise.resolve(root.requestFullscreen()).catch(() => {});
+    }
+  };
+  private readonly onFullscreenChange = (): void => {
+    this.syncFullscreenButtonState();
+  };
 
   constructor(
     mountEl: HTMLElement,
@@ -407,6 +449,8 @@ export class GameUI {
     this.callbacks = callbacks;
 
     const doc = mountEl.ownerDocument;
+    this.ownerDoc = doc;
+    this.fullscreenSupported = isFullscreenSupported(doc);
     this.rootEl = doc.createElement('div');
     this.rootEl.className = 'sg-root';
 
@@ -761,7 +805,19 @@ export class GameUI {
     this.snowBtn = this.makeToggleButton(doc, 'Snow [B]', 'sg-modal-toggle-btn sg-btn-snow', this.onSnowClick);
     this.debugBtn = this.makeToggleButton(doc, 'Debug [G]', 'sg-modal-toggle-btn sg-btn-debug', this.onDebugClick);
     this.statsBtn = this.makeToggleButton(doc, 'Stats [P]', 'sg-modal-toggle-btn sg-btn-stats', this.onStatsClick);
-    this.modalTogglesEl.append(this.tiltBtn, this.snowBtn, this.debugBtn, this.statsBtn);
+    this.fullscreenBtn = this.makeToggleButton(
+      doc,
+      'Fullscreen',
+      'sg-modal-toggle-btn sg-btn-fullscreen',
+      this.onFullscreenClick,
+    );
+    if (!this.fullscreenSupported) {
+      this.fullscreenBtn.classList.add('sg-hidden');
+    } else if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('fullscreenchange', this.onFullscreenChange);
+      this.syncFullscreenButtonState();
+    }
+    this.modalTogglesEl.append(this.tiltBtn, this.snowBtn, this.debugBtn, this.statsBtn, this.fullscreenBtn);
 
     const controlsBox = doc.createElement('div');
     controlsBox.className = 'sg-controls-box';
@@ -783,7 +839,13 @@ export class GameUI {
     this.restartActionBtn.textContent = 'Restart';
     this.restartActionBtn.addEventListener('click', this.onRestartActionClick);
 
-    actionsRow.append(this.primaryActionBtn, this.restartActionBtn);
+    this.menuActionBtn = doc.createElement('button');
+    this.menuActionBtn.type = 'button';
+    this.menuActionBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
+    this.menuActionBtn.textContent = 'Main Menu';
+    this.menuActionBtn.addEventListener('click', this.onMenuActionClick);
+
+    actionsRow.append(this.primaryActionBtn, this.restartActionBtn, this.menuActionBtn);
     modal.append(
       headerRow,
       this.overlaySubEl,
@@ -1262,9 +1324,14 @@ export class GameUI {
     this.snowBtn.removeEventListener('click', this.onSnowClick);
     this.debugBtn.removeEventListener('click', this.onDebugClick);
     this.statsBtn.removeEventListener('click', this.onStatsClick);
+    this.fullscreenBtn.removeEventListener('click', this.onFullscreenClick);
+    if (this.fullscreenSupported && typeof this.ownerDoc.removeEventListener === 'function') {
+      this.ownerDoc.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    }
     this.pauseBtn.removeEventListener('click', this.onPauseClick);
     this.primaryActionBtn.removeEventListener('click', this.onPrimaryActionClick);
     this.restartActionBtn.removeEventListener('click', this.onRestartActionClick);
+    this.menuActionBtn.removeEventListener('click', this.onMenuActionClick);
 
     if (this.rootEl.parentElement === this.mountEl) {
       this.mountEl.removeChild(this.rootEl);
@@ -1465,6 +1532,7 @@ export class GameUI {
         this.summaryStripEl.classList.add('sg-hidden');
         this.primaryActionBtn.textContent = 'Hit the Slopes';
         this.restartActionBtn.classList.add('sg-hidden');
+        this.menuActionBtn.classList.add('sg-hidden');
       } else if (overlayMode === 'paused') {
         this.overlayKickerEl.textContent = 'Resting by the Fire';
         this.overlayTitleEl.textContent = 'Run Paused';
@@ -1473,6 +1541,7 @@ export class GameUI {
         this.summaryStripEl.classList.remove('sg-hidden');
         this.primaryActionBtn.textContent = 'Resume Run';
         this.restartActionBtn.classList.remove('sg-hidden');
+        this.menuActionBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
       } else if (overlayMode === 'gameover') {
         this.overlayKickerEl.textContent = 'Sundown';
         this.overlayTitleEl.textContent = "Time's Up!";
@@ -1481,6 +1550,7 @@ export class GameUI {
         this.summaryStripEl.classList.remove('sg-hidden');
         this.primaryActionBtn.textContent = 'Ski Again';
         this.restartActionBtn.classList.add('sg-hidden');
+        this.menuActionBtn.classList.add('sg-hidden');
       }
     }
 
@@ -1494,6 +1564,12 @@ export class GameUI {
         this.summaryGoldenEl.textContent = `${simState.goldenPickupsTotal}`;
       }
     }
+  }
+
+  private syncFullscreenButtonState(): void {
+    const isFs = Boolean((this.ownerDoc as { fullscreenElement?: Element | null }).fullscreenElement);
+    this.fullscreenBtn.dataset.active = String(isFs);
+    this.setAttr(this.fullscreenBtn, 'aria-pressed', String(isFs));
   }
 
   private setAttr(el: HTMLElement, name: string, value: string): void {

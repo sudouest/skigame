@@ -6,7 +6,15 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
+    <meta name="theme-color" content="#387de0" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Alpine Post" />
     <title>Alpine Post — Sunset Ski Delivery</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -22,6 +30,7 @@
         padding: 0;
         width: 100%;
         height: 100%;
+        height: 100dvh;
         overflow: hidden;
         background: linear-gradient(180deg, #387de0 0%, #cbe8ff 100%);
         background-color: #82bff0;
@@ -34,6 +43,13 @@
       #viewport {
         position: absolute;
         inset: 0;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+
+      #viewport canvas {
+        display: block;
         width: 100%;
         height: 100%;
         touch-action: none;

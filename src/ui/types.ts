@@ -84,6 +84,7 @@ export interface GameUICallbacks {
   onStart(): void;
   onResume(): void;
   onRestart(): void;
+  onReturnToMenu?(): void;
   onSelectSkier(skierId: string): void;
   onTogglePause(): void;
   onToggleBlizzard(): void;

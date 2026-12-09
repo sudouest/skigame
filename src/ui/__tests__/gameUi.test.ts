@@ -819,4 +819,126 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     ui.dispose();
     sim.dispose();
   });
+
+  it('shows Main Menu escape hatch in paused mode and hides Fullscreen toggle when unsupported', () => {
+    const doc = new MockDocument();
+    const mountEl = doc.createElement('div');
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 21, eventBus });
+    const baseState = sim.getState();
+
+    let menuCalls = 0;
+    const callbacks: GameUICallbacks = {
+      onStart: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onReturnToMenu: () => {
+        menuCalls++;
+      },
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    };
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.5,
+      avgFrameMs: 16.6,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const fsBtn = mountEl.findByClass('sg-btn-fullscreen')[0]!;
+    expect(fsBtn.classList.contains('sg-hidden')).toBe(true);
+
+    const buttons = mountEl.findByClass('sg-cta-secondary');
+    const menuBtn = buttons.find((b) => b.textContent === 'Main Menu')!;
+    expect(menuBtn.classList.contains('sg-hidden')).toBe(true);
+
+    ui.update(
+      {
+        simState: { ...baseState, paused: true },
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'paused',
+      },
+      0.016,
+    );
+
+    expect(menuBtn.classList.contains('sg-hidden')).toBe(false);
+    menuBtn.click();
+    expect(menuCalls).toBe(1);
+
+    ui.dispose();
+    sim.dispose();
+  });
+
+  it('wires Fullscreen toggle when document.fullscreenEnabled and requestFullscreen are supported', () => {
+    const doc = new MockDocument() as MockDocument & {
+      fullscreenEnabled: boolean;
+      fullscreenElement: unknown;
+      documentElement: { requestFullscreen: () => Promise<void> };
+      exitFullscreen: () => Promise<void>;
+    };
+    let reqCalls = 0;
+    let exitCalls = 0;
+    doc.fullscreenEnabled = true;
+    doc.fullscreenElement = null;
+    doc.documentElement = {
+      requestFullscreen: () => {
+        reqCalls++;
+        doc.fullscreenElement = doc.documentElement;
+        return Promise.resolve();
+      },
+    };
+    doc.exitFullscreen = () => {
+      exitCalls++;
+      doc.fullscreenElement = null;
+      return Promise.resolve();
+    };
+
+    const mountEl = doc.createElement('div');
+    const eventBus = new EventBus<SimEventMap>();
+    const callbacks: GameUICallbacks = {
+      onStart: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    };
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
+    const fsBtn = mountEl.findByClass('sg-btn-fullscreen')[0]!;
+    expect(fsBtn.classList.contains('sg-hidden')).toBe(false);
+
+    fsBtn.click();
+    expect(reqCalls).toBe(1);
+
+    fsBtn.click();
+    expect(exitCalls).toBe(1);
+
+    ui.dispose();
+  });
 });

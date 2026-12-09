@@ -199,6 +199,19 @@ export function mountSkiGame(
     loop.resume();
   };
 
+  const returnToMenu = (): void => {
+    clearIntent();
+    input.resetAll();
+    input.resetHasSteered();
+    sim.reset(currentSeed, sim.getState().skierId);
+    sim.setPaused(true);
+    sim.setDebugDrawEnabled(debugDrawEnabled);
+    overlayMode = 'start';
+    ui.resetRunState();
+    profiler.resetPeaks();
+    loop.pause();
+  };
+
   const togglePause = (): void => {
     if (overlayMode === 'playing') {
       pauseRun();
@@ -248,6 +261,7 @@ export function mountSkiGame(
     onStart: startRun,
     onResume: resumeRun,
     onRestart: restartRun,
+    onReturnToMenu: returnToMenu,
     onSelectSkier: (skierId: string) => {
       sim.setSkier(skierId);
     },

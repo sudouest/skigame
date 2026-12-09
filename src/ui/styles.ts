@@ -71,9 +71,9 @@ export const HUD_STYLES = `
 /* Top HUD Row: Single Unified Carved-Wood Parchment Plaque (Score | Sunset Bar | Pause) */
 .sg-topbar {
   position: absolute;
-  top: max(10px, env(safe-area-inset-top));
-  left: max(10px, env(safe-area-inset-left));
-  right: max(10px, env(safe-area-inset-right));
+  top: max(10px, calc(env(safe-area-inset-top) + 4px));
+  left: max(10px, calc(env(safe-area-inset-left) + 4px));
+  right: max(10px, calc(env(safe-area-inset-right) + 4px));
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -1054,11 +1054,13 @@ export const HUD_STYLES = `
 
 .sg-modal-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
 .sg-cta-btn {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 112px;
   cursor: pointer;
   appearance: none;
   font-family: var(--sg-font-display);
