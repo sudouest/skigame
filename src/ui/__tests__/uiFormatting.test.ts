@@ -148,7 +148,7 @@ describe('UI formatting & architectural isolation', () => {
       text: '+1,400 · +9s',
       pointsText: '+1,400',
       timeText: '+9s',
-      durationSec: 2.1,
+      durationSec: 1.35,
     });
 
     const deliveryNoTime = formatDeliveryScrollCallout({

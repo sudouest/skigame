@@ -549,13 +549,14 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     dispose();
   });
 
-  it('projects pooled delivery scroll popups, hides pickup/stumble popups, shifts across WORLD_REBASED, and resets cleanly', () => {
+  it('projects lightweight borderless delivery callouts anchored above children, hides pickup/stumble popups, rebases cleanly, and fades out', () => {
     const { doc, mountEl, eventBus, ui, createdAtInit, stepUi, dispose } = createHarness();
     const worldPopupsEl = mountEl.findByClass('sg-world-popups')[0]!;
     const deliveries = mountEl.findByClass('sg-world-delivery');
 
     // World-to-screen projector simulating camera at z = 6 looking forward along -Z
     let camZ = 6;
+    let projY = 350;
     let allowBehind = false;
     const projector: WorldToScreenProjector = (wx, _wy, wz, out) => {
       if (wz > camZ - 0.5 && !allowBehind) {
@@ -563,7 +564,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
         return false;
       }
       out.x = 500 + wx * 20;
-      out.y = 350;
+      out.y = projY;
       out.visible = true;
       return true;
     };
@@ -592,11 +593,12 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       maxCapacity: 12,
     });
     expect(worldPopupsEl.findByClass('sg-world-pickup')).toHaveLength(0);
+    expect(worldPopupsEl.findByClass('sg-world-delivery-bg')).toHaveLength(0);
     for (const d of deliveries) {
       expect(d.classList.contains('sg-hidden')).toBe(true);
     }
 
-    // 2. Delivery scroll callout (+1,400 · +9s)
+    // 2. Borderless stacked delivery callout (+1,400 over sun +9s) pops in and locks screen anchor
     eventBus.emit('PRESENT_DELIVERED', {
       deliveryZoneId: 'village_plaza',
       countDelivered: 4,
@@ -609,40 +611,49 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     });
     const d0 = deliveries[0]!;
     expect(d0.classList.contains('sg-hidden')).toBe(false);
-    expect(d0.findByClass('sg-world-delivery-text')[0]!.textContent).toBe('+1,400 · +9s');
+    expect(d0.findByClass('sg-world-delivery-points')[0]!.textContent).toBe('+1,400');
+    expect(d0.findByClass('sg-world-delivery-time')[0]!.textContent).toBe('+9s');
+    expect(d0.findByClass('sg-world-delivery-time-row')[0]!.classList.contains('sg-hidden')).toBe(
+      false,
+    );
 
-    stepUi(0.2, projector);
-    expect(d0.style.transform).toContain('600.0px');
+    stepUi(0.14, projector);
+    expect(d0.style.transform).toContain('translate3d(600.0px, 350.0px, 0)');
+    expect(parseFloat(d0.style.opacity ?? '0')).toBeGreaterThan(0.9);
 
-    // Rebase shifts active world anchors identically so projected positions stay accurate
-    camZ = 6 - (-128);
-    allowBehind = false;
-    eventBus.emit('WORLD_REBASED', {
-      rebaseCount: 1,
-      deltaX: 0,
-      deltaY: 0,
-      deltaZ: -128,
-      totalOffsetX: 0,
-      totalOffsetY: 0,
-      totalOffsetZ: -128,
-    });
-    stepUi(0.2, projector);
-    expect(d0.style.transform).toContain('600.0px');
-    expect(parseFloat(d0.style.opacity ?? '0')).toBeGreaterThan(0.5);
-
-    // Even if camera passes behind already-projected delivery popup, it coasts smoothly instead of popping or jumping
-    const beforeBehindYMatch = /translate3d\([^,]+,\s*([^p]+)px/.exec(d0.style.transform ?? '');
-    expect(beforeBehindYMatch).not.toBeNull();
-    const beforeBehindY = parseFloat(beforeBehindYMatch![1]!);
+    // Even as the skier passes and projector moves down/behind camera, callout stays anchored at (600, 350) without sliding down
+    projY = 680;
     camZ = -200;
-    stepUi(0.05, projector);
-    const afterBehindYMatch = /translate3d\([^,]+,\s*([^p]+)px/.exec(d0.style.transform ?? '');
-    expect(afterBehindYMatch).not.toBeNull();
-    const afterBehindY = parseFloat(afterBehindYMatch![1]!);
+    allowBehind = false;
+    stepUi(0.55, projector);
+    expect(d0.style.transform).toContain('translate3d(600.0px, 350.0px, 0)');
     expect(parseFloat(d0.style.opacity ?? '0')).toBeGreaterThan(0.5);
-    expect(Math.abs(beforeBehindY - afterBehindY)).toBeLessThan(2.5);
 
-    // Defensive rebase regression check: new run rebaseCount 0 -> 1 works even without explicit resetRunState
+    // Fades smoothly to hidden after durationSec (1.35s)
+    stepUi(0.75, projector);
+    expect(d0.classList.contains('sg-hidden')).toBe(true);
+
+    // Zero time bonus hides the sun + seconds row cleanly
+    projY = 350;
+    camZ = 6;
+    eventBus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'child_solo',
+      countDelivered: 1,
+      pointsAwarded: 200,
+      totalScore: 2750,
+      timeBonusSec: 0,
+      worldX: 2,
+      worldY: 0,
+      worldZ: -20,
+    });
+    const dNoTime = deliveries.find((el) => !el.classList.contains('sg-hidden'))!;
+    expect(dNoTime.findByClass('sg-world-delivery-points')[0]!.textContent).toBe('+200');
+    expect(
+      dNoTime.findByClass('sg-world-delivery-time-row')[0]!.classList.contains('sg-hidden'),
+    ).toBe(true);
+    stepUi(1.4, projector);
+
+    // WORLD_REBASED before first projection shifts unprojected world anchor accurately
     const { sim } = { sim: new SkiSimulation({ seed: 2 }) };
     const mutState = sim.getState() as unknown as {
       rebase: {
@@ -705,9 +716,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       totalOffsetY: 0,
       totalOffsetZ: -128,
     });
-    const d1 = deliveries.find((el) => !el.classList.contains('sg-hidden') && el !== d0) ?? d0;
+    const d1 = deliveries.find((el) => !el.classList.contains('sg-hidden'))!;
     stepUi(0.05, projector);
-    expect(d1.style.transform).toContain('600.0px');
+    expect(d1.style.transform).toContain('translate3d(600.0px, 350.0px, 0)');
     sim.dispose();
 
     // 3. Stumbling over a rock emits NO stumble text
@@ -722,7 +733,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     });
     expect(worldPopupsEl.findByClass('sg-world-pickup')).toHaveLength(0);
     for (const d of deliveries) {
-      expect(d.findByClass('sg-world-delivery-text')[0]!.textContent).not.toContain('STUMBLE');
+      expect(d.findByClass('sg-world-delivery-points')[0]!.textContent).not.toContain('STUMBLE');
     }
 
     ui.resetRunState();

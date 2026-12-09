@@ -599,7 +599,7 @@ export function formatDeliveryScrollCallout(
     text: timeText.length > 0 ? `${pointsText} · ${timeText}` : pointsText,
     pointsText,
     timeText,
-    durationSec: 2.1,
+    durationSec: 1.35,
   };
 }
 

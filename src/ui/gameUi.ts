@@ -1,7 +1,7 @@
 import { getAllSkiers } from '../content/characters';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import type { TiltControlStatus } from '../core/input';
-import { clamp, damp } from '../core/math';
+import { clamp, damp, smoothstep } from '../core/math';
 import type { SimEventMap } from '../sim/contracts';
 import {
   computeDaylightElapsedRatio,
@@ -124,15 +124,25 @@ const SUN_EMBLEM_SVG =
   '<path class="sg-sun-detail" d="M17.2 22.8C18.5 24.2 21.5 24.2 22.8 22.8" fill="none" stroke-width="1.3" stroke-linecap="round"/>' +
   '</svg>';
 
-const DELIVERY_RIBBON_BG_SVG =
-  '<svg viewBox="0 0 224 76" aria-hidden="true">' +
-  '<path d="M20 26C10 26 5 30 3 34L12 39L4 46C8 48 16 49 26 47Z" fill="#E3D0A8" stroke="#7D5436" stroke-width="2" stroke-linejoin="round"/>' +
-  '<path d="M204 26C214 26 219 30 221 34L212 39L220 46C216 48 208 49 198 47Z" fill="#E3D0A8" stroke="#7D5436" stroke-width="2" stroke-linejoin="round"/>' +
-  '<path d="M22 22C68 13 156 13 202 22C206 23 207 48 202 51C156 42 68 42 22 51C17 48 18 23 22 22Z" fill="#F7EEDB" stroke="#7D5436" stroke-width="2.5" stroke-linejoin="round"/>' +
-  '<path d="M28 26C72 18 152 18 196 26" fill="none" stroke="#C49A63" stroke-width="1.3" stroke-linecap="round"/>' +
-  '<path d="M40 9L41.8 13.2L46 15L41.8 16.8L40 21L38.2 16.8L34 15L38.2 13.2Z" fill="#FFE066" stroke="#7D5436" stroke-width="1"/>' +
-  '<path d="M186 7L187.5 10.6L191 12L187.5 13.4L186 17L184.5 13.4L181 12L184.5 10.6Z" fill="#FFE066" stroke="#7D5436" stroke-width="1"/>' +
-  '<circle cx="164" cy="59" r="2.2" fill="#FFE066" stroke="#7D5436" stroke-width="1"/>' +
+const DELIVERY_SPARKLES_SVG =
+  '<svg viewBox="0 0 64 42" aria-hidden="true">' +
+  '<g fill="#FFF8DC">' +
+  '<circle cx="14" cy="30" r="1.4" opacity="0.68"/>' +
+  '<circle cx="24" cy="22" r="1.1" opacity="0.58"/>' +
+  '<circle cx="33" cy="14" r="1.5" opacity="0.72"/>' +
+  '<circle cx="42" cy="9" r="1.1" opacity="0.55"/>' +
+  '<circle cx="51" cy="24" r="1.3" opacity="0.65"/>' +
+  '<circle cx="27" cy="35" r="1.2" opacity="0.62"/>' +
+  '<path d="M40 16L41.1 18.6L43.7 19.7L41.1 20.8L40 23.4L38.9 20.8L36.3 19.7L38.9 18.6Z" opacity="0.88"/>' +
+  '<path d="M21 10L21.9 12L23.9 12.9L21.9 13.8L21 15.8L20.1 13.8L18.1 12.9L20.1 12Z" opacity="0.75"/>' +
+  '<path d="M48 31L48.8 32.8L50.6 33.6L48.8 34.4L48 36.2L47.2 34.4L45.4 33.6L47.2 32.8Z" opacity="0.78"/>' +
+  '</g>' +
+  '</svg>';
+
+const DELIVERY_SUN_ICON_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M12 1.6L13.8 5.2L17.6 3.1L16.9 7L21.1 7.2L18.4 10.2L22.4 12L18.4 13.8L21.1 16.8L16.9 17L17.6 20.9L13.8 18.8L12 22.4L10.2 18.8L6.4 20.9L7.1 17L2.9 16.8L5.6 13.8L1.6 12L5.6 10.2L2.9 7.2L7.1 7L6.4 3.1L10.2 5.2Z" fill="#F4B02A" stroke="#9C5C16" stroke-width="0.9" stroke-linejoin="round"/>' +
+  '<circle cx="12" cy="12" r="5.1" fill="#FFE169" stroke="#9C5C16" stroke-width="0.95"/>' +
   '</svg>';
 
 const STORYBOOK_CREST_SVG =
@@ -150,16 +160,17 @@ const PAUSE_PLAY_ICON_SVG =
 
 interface PooledDeliverySlot {
   readonly el: HTMLDivElement;
-  readonly textEl: HTMLSpanElement;
+  readonly pointsEl: HTMLSpanElement;
+  readonly timeRowEl: HTMLDivElement;
+  readonly timeEl: HTMLSpanElement;
   active: boolean;
   worldX: number;
   worldY: number;
   worldZ: number;
   elapsedSec: number;
   durationSec: number;
-  lastScreenX: number;
-  lastScreenY: number;
-  lastU: number;
+  anchorScreenX: number;
+  anchorScreenY: number;
   hasProjected: boolean;
 }
 
@@ -508,32 +519,43 @@ export class GameUI {
     );
     topBar.appendChild(this.hudBarEl);
 
-    // 2. Pooled World-Space Pop-up Layer (delivery scroll ribbons; zero per-frame DOM allocations)
+    // 2. Pooled World-Space Pop-up Layer (lightweight delivery callouts; zero per-frame DOM allocations)
     this.worldPopupsEl = doc.createElement('div');
     this.worldPopupsEl.className = 'sg-world-popups sg-hidden';
 
     for (let i = 0; i < DELIVERY_POPUP_POOL_SIZE; i++) {
       const el = doc.createElement('div');
       el.className = 'sg-world-delivery sg-hidden';
-      const bg = doc.createElement('div');
-      bg.className = 'sg-world-delivery-bg';
-      bg.innerHTML = DELIVERY_RIBBON_BG_SVG;
-      const textEl = doc.createElement('span');
-      textEl.className = 'sg-world-delivery-text';
-      el.append(bg, textEl);
+      const glow = doc.createElement('div');
+      glow.className = 'sg-world-delivery-glow';
+      const sparkles = doc.createElement('div');
+      sparkles.className = 'sg-world-delivery-sparkles';
+      sparkles.innerHTML = DELIVERY_SPARKLES_SVG;
+      const pointsEl = doc.createElement('span');
+      pointsEl.className = 'sg-world-delivery-points';
+      const timeRowEl = doc.createElement('div');
+      timeRowEl.className = 'sg-world-delivery-time-row';
+      const sunIcon = doc.createElement('span');
+      sunIcon.className = 'sg-world-delivery-sun';
+      sunIcon.innerHTML = DELIVERY_SUN_ICON_SVG;
+      const timeEl = doc.createElement('span');
+      timeEl.className = 'sg-world-delivery-time';
+      timeRowEl.append(sunIcon, timeEl);
+      el.append(glow, sparkles, pointsEl, timeRowEl);
       this.worldPopupsEl.appendChild(el);
       this.deliverySlots.push({
         el,
-        textEl,
+        pointsEl,
+        timeRowEl,
+        timeEl,
         active: false,
         worldX: 0,
         worldY: 0,
         worldZ: 0,
         elapsedSec: 0,
-        durationSec: 2.1,
-        lastScreenX: 0,
-        lastScreenY: 0,
-        lastU: 0,
+        durationSec: 1.35,
+        anchorScreenX: 0,
+        anchorScreenY: 0,
         hasProjected: false,
       });
     }
@@ -824,7 +846,7 @@ export class GameUI {
       const slot = this.deliverySlots[i]!;
       slot.active = false;
       slot.hasProjected = false;
-      slot.lastU = 0;
+      slot.el.style.opacity = '0';
       slot.el.classList.add('sg-hidden');
     }
 
@@ -1240,37 +1262,27 @@ export class GameUI {
   }
 
   private spawnDeliveryCallout(ev: SimEventMap['PRESENT_DELIVERED']): void {
-    const ribbon = formatDeliveryScrollCallout(ev);
+    const callout = formatDeliveryScrollCallout(ev);
     const slot = this.claimDeliverySlot();
     slot.active = true;
     slot.worldX = ev.worldX;
-    slot.worldY = ev.worldY + 2.6;
+    slot.worldY = ev.worldY + 2.5;
     slot.worldZ = ev.worldZ;
     slot.elapsedSec = 0;
-    slot.durationSec = ribbon.durationSec;
-    slot.lastU = 0;
+    slot.durationSec = callout.durationSec;
     slot.hasProjected = false;
 
-    slot.textEl.textContent = ribbon.text;
+    slot.pointsEl.textContent = callout.pointsText;
+    slot.timeEl.textContent = callout.timeText;
+    slot.timeRowEl.classList.toggle('sg-hidden', callout.timeText.length === 0);
+    slot.el.style.opacity = '0';
     slot.el.classList.remove('sg-hidden');
-    this.positionSlotInitial(slot, 180, 140);
-  }
-
-  private positionSlotInitial(
-    slot: { el: HTMLDivElement; lastScreenX: number; lastScreenY: number },
-    x: number,
-    y: number,
-  ): void {
-    slot.lastScreenX = x;
-    slot.lastScreenY = y;
-    slot.el.style.opacity = '1';
-    slot.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%) scale(1.12)`;
   }
 
   private shiftWorldPopupAnchors(dx: number, dy: number, dz: number): void {
     for (let i = 0; i < this.deliverySlots.length; i++) {
       const slot = this.deliverySlots[i]!;
-      if (!slot.active) continue;
+      if (!slot.active || slot.hasProjected) continue;
       slot.worldX -= dx;
       slot.worldY -= dy;
       slot.worldZ -= dz;
@@ -1284,10 +1296,10 @@ export class GameUI {
     this.refreshViewportSize();
     const vw = this.viewportW;
     const vh = this.viewportH;
-    const minX = 76;
-    const maxX = Math.max(minX, vw - 76);
-    const minY = 92;
-    const maxY = Math.max(minY, vh - 48);
+    const minX = 64;
+    const maxX = Math.max(minX, vw - 64);
+    const minY = 96;
+    const maxY = Math.max(minY, vh - 120);
 
     for (let i = 0; i < this.deliverySlots.length; i++) {
       const slot = this.deliverySlots[i]!;
@@ -1296,44 +1308,44 @@ export class GameUI {
       if (slot.elapsedSec >= slot.durationSec) {
         slot.active = false;
         slot.hasProjected = false;
-        slot.lastU = 0;
+        slot.el.style.opacity = '0';
         slot.el.classList.add('sg-hidden');
         continue;
       }
 
-      const u = clamp(slot.elapsedSec / slot.durationSec, 0, 1);
-      const fadeIn = u < 0.14 ? u / 0.14 : 1;
-      const fadeOut = u > 0.72 ? 1 - (u - 0.72) / 0.28 : 1;
-      const alpha = clamp(fadeIn * fadeOut, 0, 1);
-      const scale = u < 0.2 ? 0.92 + 0.08 * (u / 0.2) : 1.0;
-
-      let sx = vw * 0.5;
-      let sy = 140 - u * 28;
-      let visibleAlpha = alpha;
-
-      if (projectWorldToScreen) {
-        const worldY = slot.worldY + u * 2.2;
-        const ok =
-          projectWorldToScreen(slot.worldX, worldY, slot.worldZ, this.projScratch) &&
-          this.projScratch.visible;
-        if (ok) {
-          sx = clamp(this.projScratch.x, minX + 36, Math.max(minX + 36, maxX - 36));
-          sy = clamp(this.projScratch.y - u * 16, minY, maxY);
-          slot.lastScreenX = sx;
-          slot.lastScreenY = sy;
-          slot.lastU = u;
+      if (!slot.hasProjected) {
+        if (projectWorldToScreen) {
+          const ok =
+            projectWorldToScreen(slot.worldX, slot.worldY, slot.worldZ, this.projScratch) &&
+            this.projScratch.visible;
+          if (!ok) {
+            slot.el.style.opacity = '0';
+            continue;
+          }
+          slot.anchorScreenX = clamp(this.projScratch.x, minX, maxX);
+          slot.anchorScreenY = clamp(this.projScratch.y, minY, maxY);
           slot.hasProjected = true;
-        } else if (slot.hasProjected) {
-          sx = slot.lastScreenX;
-          const du = Math.max(0, u - slot.lastU);
-          sy = Math.max(minY, slot.lastScreenY - du * 24);
         } else {
-          visibleAlpha = 0;
+          slot.anchorScreenX = vw * 0.5;
+          slot.anchorScreenY = clamp(vh * 0.42, minY, maxY);
+          slot.hasProjected = true;
         }
       }
 
-      slot.el.style.opacity = visibleAlpha.toFixed(3);
-      slot.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%) scale(${scale.toFixed(3)})`;
+      const u = clamp(slot.elapsedSec / slot.durationSec, 0, 1);
+      const fadeIn = smoothstep(0, 0.1, u);
+      const fadeOut = 1 - smoothstep(0.58, 1.0, u);
+      const alpha = clamp(fadeIn * fadeOut, 0, 1);
+      const scale = this.prefersReducedMotion
+        ? 1
+        : u < 0.1
+          ? 0.72 + 0.36 * (u / 0.1)
+          : u < 0.22
+            ? 1.08 - 0.08 * ((u - 0.1) / 0.12)
+            : 1.0;
+
+      slot.el.style.opacity = alpha.toFixed(3);
+      slot.el.style.transform = `translate3d(${slot.anchorScreenX.toFixed(1)}px, ${slot.anchorScreenY.toFixed(1)}px, 0) translate(-50%, -100%) scale(${scale.toFixed(3)})`;
     }
   }
 

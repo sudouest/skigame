@@ -391,7 +391,7 @@ export const HUD_STYLES = `
   display: inline-flex;
 }
 
-/* World-Space Pop-up Layer (pooled delivery scroll ribbons positioned in 2D via 3D camera projection) */
+/* World-Space Pop-up Layer (pooled delivery value callouts positioned in 2D via 3D camera projection) */
 .sg-world-popups {
   position: absolute;
   inset: 0;
@@ -400,45 +400,102 @@ export const HUD_STYLES = `
   z-index: 3;
 }
 
-/* Floating Parchment Scroll Callout Above Children on Delivery */
+/* Lightweight Floating Value Callout Above Children on Delivery */
 .sg-world-delivery {
   position: absolute;
   top: 0;
   left: 0;
-  width: 224px;
-  height: 76px;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
+  gap: 1px;
+  padding: 16px 14px 4px;
   pointer-events: none;
   will-change: transform, opacity;
-  filter: drop-shadow(0 3px 4px rgba(59, 35, 19, 0.36));
 }
 
-.sg-world-delivery-bg {
+.sg-world-delivery-glow {
   position: absolute;
-  inset: 0;
-  width: 224px;
-  height: 76px;
+  inset: -14px -18px -10px;
   pointer-events: none;
+  background: radial-gradient(
+    circle at 50% 58%,
+    rgba(255, 245, 202, 0.72) 0%,
+    rgba(255, 224, 138, 0.34) 44%,
+    rgba(255, 210, 110, 0) 74%
+  );
 }
 
-.sg-world-delivery-bg svg {
-  width: 224px;
-  height: 76px;
+.sg-world-delivery-sparkles {
+  position: absolute;
+  left: 50%;
+  top: -22px;
+  width: 64px;
+  height: 42px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+.sg-world-delivery-sparkles svg {
+  width: 100%;
+  height: 100%;
   display: block;
 }
 
-.sg-world-delivery-text {
+.sg-world-delivery-points {
   position: relative;
   font-family: var(--sg-font-display);
+  font-size: 23px;
+  font-weight: 800;
+  line-height: 1.04;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #9F5F18;
+  text-shadow:
+    0 1px 0 rgba(255, 252, 242, 0.96),
+    0 0 9px rgba(255, 244, 198, 0.92),
+    0 1.5px 4px rgba(112, 68, 22, 0.24);
+}
+
+.sg-world-delivery-time-row {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.sg-world-delivery-sun {
+  width: 19px;
+  height: 19px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 4px rgba(255, 232, 132, 0.85));
+}
+
+.sg-world-delivery-sun svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sg-world-delivery-time {
+  font-family: var(--sg-font-display);
   font-size: 19px;
-  font-weight: 900;
+  font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  color: var(--sg-ink);
-  transform: translateY(-2px);
+  color: #9F5F18;
+  text-shadow:
+    0 1px 0 rgba(255, 252, 242, 0.96),
+    0 0 8px rgba(255, 244, 198, 0.9),
+    0 1.5px 4px rgba(112, 68, 22, 0.22);
 }
 
 /* Minimal Rare Toast Pill (e.g. Tilt permission warning; hidden during normal play) */
@@ -1067,19 +1124,17 @@ export const HUD_STYLES = `
     border-radius: 8px;
   }
 
-  .sg-world-delivery {
-    width: 192px;
-    height: 66px;
+  .sg-world-delivery-points {
+    font-size: 20px;
   }
 
-  .sg-world-delivery-bg,
-  .sg-world-delivery-bg svg {
-    width: 192px;
-    height: 66px;
+  .sg-world-delivery-sun {
+    width: 16px;
+    height: 16px;
   }
 
-  .sg-world-delivery-text {
-    font-size: 16.5px;
+  .sg-world-delivery-time {
+    font-size: 17px;
   }
 
   .sg-modal {
