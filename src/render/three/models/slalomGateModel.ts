@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { clamp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
-import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
+import type { SharedToonMaterials } from '../toonMaterials';
 import {
   buildMergedTexturedGeometry,
   createProceduralCanvasTexture,
@@ -50,6 +51,78 @@ export function evalSlalomPennantBounds(
     botTy: midTy - halfH,
   };
 }
+
+/**
+ * Maps signed lateral weather wind speed (m/s) into a normalized `[0, 1]` flutter boost
+ * (`0` in sunny 1.5 m/s, `~0.27` in crisp mountain 4.5 m/s, `1` in blizzard 12.5 m/s).
+ */
+export function computeSlalomWindStrength(windLateral: number): number {
+  if (!Number.isFinite(windLateral)) return 0;
+  return clamp((Math.abs(windLateral) - 1.5) / 11.0, 0, 1);
+}
+
+/**
+ * Evaluates the lively travelling wind-flutter offset `(dx, dy, dz)` and longitudinal
+ * slope `dZdx` for a pennant vertex `(u, ty)`. Strictly pinned (`0`) for `u <= 0.05`.
+ */
+export function evaluateSlalomFlagOffset(
+  u: number,
+  ty: number,
+  phase: number,
+  windPhase: number,
+  windStrength: number,
+  speedScale = 1,
+): { readonly dx: number; readonly dy: number; readonly dz: number; readonly dZdx: number } {
+  const fw = clamp((u - 0.05) / 0.95, 0, 1);
+  const fMask = fw * (0.35 + 0.65 * fw);
+  if (fMask <= 1e-4) {
+    return { dx: 0, dy: 0, dz: 0, dZdx: 0 };
+  }
+  const safeSpeed = Number.isFinite(speedScale) && speedScale > 0 ? speedScale : 1;
+  const localWindPhase = windPhase * safeSpeed;
+  const ampScale = 1 + 0.55 * clamp(windStrength, 0, 1);
+  const p1 = localWindPhase + phase - fw * 5.8;
+  const p2 = localWindPhase * 1.75 + phase * 1.37 - fw * 10.2 + (ty - 0.5) * 1.6;
+  const p3 = localWindPhase + phase * 0.85 - fw * 4.6 + 0.7;
+  const s1 = Math.sin(p1);
+  const s2 = Math.sin(p2);
+  const dz = (0.19 * s1 + 0.065 * s2) * fMask * ampScale;
+  const dy = (0.155 * Math.sin(p3) + 0.048 * s2) * fMask * ampScale;
+  const dx = (-0.075 * (0.5 + 0.5 * s1) + 0.024 * Math.cos(p2)) * fMask * ampScale;
+  const dZdx =
+    ((-5.8 * 0.19 * Math.cos(p1) - 10.2 * 0.065 * Math.cos(p2)) * fMask * ampScale) / 1.54;
+  return { dx, dy, dz, dZdx };
+}
+
+export const SLALOM_FLAG_FLUTTER_PARS_GLSL = /* glsl */ `
+attribute vec2 aFlagWave;
+#ifdef USE_INSTANCING
+  attribute vec2 aFlagPhase;
+#endif
+uniform float uFlagWindPhase;
+uniform float uFlagWindStrength;
+
+vec3 computeSlalomFlagOffset(vec2 flagWave, vec2 flagAnim, out float dZdx) {
+  float fw = clamp((flagWave.x - 0.05) / 0.95, 0.0, 1.0);
+  float fMask = fw * (0.35 + 0.65 * fw);
+  if (fMask <= 1e-4) {
+    dZdx = 0.0;
+    return vec3(0.0);
+  }
+  float localWindPhase = uFlagWindPhase * flagAnim.y;
+  float ampScale = 1.0 + 0.55 * clamp(uFlagWindStrength, 0.0, 1.0);
+  float p1 = localWindPhase + flagAnim.x - fw * 5.8;
+  float p2 = localWindPhase * 1.75 + flagAnim.x * 1.37 - fw * 10.2 + (flagWave.y - 0.5) * 1.6;
+  float p3 = localWindPhase + flagAnim.x * 0.85 - fw * 4.6 + 0.7;
+  float s1 = sin(p1);
+  float s2 = sin(p2);
+  float dz = (0.19 * s1 + 0.065 * s2) * fMask * ampScale;
+  float dy = (0.155 * sin(p3) + 0.048 * s2) * fMask * ampScale;
+  float dx = (-0.075 * (0.5 + 0.5 * s1) + 0.024 * cos(p2)) * fMask * ampScale;
+  dZdx = ((-5.8 * 0.19 * cos(p1) - 10.2 * 0.065 * cos(p2)) * fMask * ampScale) / 1.54;
+  return vec3(dx, dy, dz);
+}
+`;
 
 function paintTile(
   ctx: CanvasRenderingContext2D,
@@ -690,7 +763,7 @@ export function buildSlalomPennantGeometry(
   for (let i = 0; i <= uSegs; i++) {
     const u = i / uSegs;
     const { topTy, botTy } = evalSlalomPennantBounds(u);
-    const zCenter = 0.075 * Math.sin(u * Math.PI * 1.45) * (0.35 + 0.65 * u);
+    const zCenter = 0.032 * Math.sin(u * Math.PI * 1.35) * (0.35 + 0.65 * u);
     const halfT = thicknessM * 0.5 * (1 - 0.44 * u);
 
     for (let j = 0; j <= vSegs; j++) {
@@ -719,6 +792,7 @@ export function buildSlalomPennantGeometry(
 
   const positions: number[] = [];
   const uvs: number[] = [];
+  const flagWaves: number[] = [];
 
   const pushTri = (
     pArrA: Float32Array,
@@ -746,6 +820,15 @@ export function buildSlalomPennantGeometry(
       pArrC[c3 + 2]!,
     );
     uvs.push(uvA[0], uvA[1], uvB[0], uvB[1], uvC[0], uvC[1]);
+    // Record true grid [u, ty] for both Group 0 faces and Group 1 perimeter edges so rims stay locked during flutter
+    flagWaves.push(
+      uvCoords[idxA * 2]!,
+      uvCoords[idxA * 2 + 1]!,
+      uvCoords[idxB * 2]!,
+      uvCoords[idxB * 2 + 1]!,
+      uvCoords[idxC * 2]!,
+      uvCoords[idxC * 2 + 1]!,
+    );
   };
 
   const getUv = (idx: number): readonly [number, number] => [
@@ -823,6 +906,7 @@ export function buildSlalomPennantGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aFlagWave', new THREE.Float32BufferAttribute(flagWaves, 2));
   geo.computeVertexNormals();
   geo.addGroup(0, faceVertexCount, 0);
   geo.addGroup(faceVertexCount, edgeVertexCount, 1);
@@ -877,6 +961,16 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
   const snowInnerCheekPos = poleAxisPos(3.26, 0.088, 0);
   const snowFrontCheekPos = poleAxisPos(3.27, -0.02, 0.082);
   const snowBackCheekPos = poleAxisPos(3.27, -0.02, -0.082);
+
+  const pennantGeo = buildSlalomPennantGeometry(
+    SLALOM_PENNANT_LENGTH_M,
+    SLALOM_PENNANT_BOX_HEIGHT_M,
+    0.064,
+    lean,
+  );
+  const pennantWaveCopy = new Float32Array(
+    (pennantGeo.getAttribute('aFlagWave') as THREE.BufferAttribute).array as Float32Array,
+  );
 
   const parts: TexturedGeometryPart<SlalomGateTileName>[] = [
     // 1. Main tapered round wooden pole shaft grounded below snowline
@@ -990,21 +1084,7 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
       sy: 0.64,
       sz: 0.88,
     },
-    // 8. Wavy triangular crimson-and-gold smiling-sun pennant extending inward (+X)
-    {
-      geometry: buildSlalomPennantGeometry(
-        SLALOM_PENNANT_LENGTH_M,
-        SLALOM_PENNANT_BOX_HEIGHT_M,
-        0.064,
-        lean,
-      ),
-      tile: 'sunBanner',
-      groupTiles: { 0: 'sunBanner', 1: 'bannerEdge' },
-      tx: -0.102,
-      ty: 2.31,
-      tz: 0,
-    },
-    // 9. Sculpted organic base snowdrift mound (level on ground at y = 0, symmetric in Z)
+    // 8. Sculpted organic base snowdrift mound (level on ground at y = 0, symmetric in Z)
     {
       geometry: new THREE.CylinderGeometry(0.38, 0.44, 0.34, 10),
       tile: 'snowCap',
@@ -1082,22 +1162,242 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
       sy: 0.52,
       sz: 0.92,
     },
+    // 9. Wavy triangular crimson-and-gold smiling-sun pennant LAST so its vertices occupy the exact tail for aFlagWave
+    {
+      geometry: pennantGeo,
+      tile: 'sunBanner',
+      groupTiles: { 0: 'sunBanner', 1: 'bannerEdge' },
+      tx: -0.102,
+      ty: 2.31,
+      tz: 0,
+    },
   ];
-  return buildMergedTexturedGeometry(parts, SLALOM_GATE_ATLAS_TILES, label, true);
+  const merged = buildMergedTexturedGeometry(parts, SLALOM_GATE_ATLAS_TILES, label, true);
+  const totalVerts = (merged.getAttribute('position') as THREE.BufferAttribute).count;
+  const pennantVerts = pennantWaveCopy.length / 2;
+  const rigidVerts = Math.max(0, totalVerts - pennantVerts);
+  const mergedWave = new Float32Array(totalVerts * 2);
+  for (let i = 0; i < rigidVerts; i++) {
+    mergedWave[i * 2] = 0;
+    mergedWave[i * 2 + 1] = 0.5;
+  }
+  mergedWave.set(pennantWaveCopy, rigidVerts * 2);
+  merged.setAttribute('aFlagWave', new THREE.Float32BufferAttribute(mergedWave, 2));
+  return merged;
+}
+
+function createSlalomGateToonMaterial(
+  gfx: GraphicsUtils,
+  atlasTexture: THREE.Texture,
+  materials: SharedToonMaterials,
+  uFlagWindPhase: { value: number },
+  uFlagWindStrength: { value: number },
+): THREE.MeshToonMaterial {
+  const mat = new THREE.MeshToonMaterial({
+    color: 0xffffff,
+    map: atlasTexture,
+    vertexColors: false,
+    gradientMap: materials.gradientMap,
+  });
+  mat.name = 'SlalomGateToonMaterial';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBiomeTint = materials.sharedUniforms.uBiomeTint;
+    shader.uniforms.uBlizzardDim = materials.sharedUniforms.uBlizzardDim;
+    shader.uniforms.uFlagWindPhase = uFlagWindPhase;
+    shader.uniforms.uFlagWindStrength = uFlagWindStrength;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying float vFlagFoldShade;
+${SLALOM_FLAG_FLUTTER_PARS_GLSL}`,
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+#ifdef USE_INSTANCING
+  vec2 slalomFlagAnim = aFlagPhase;
+#else
+  vec2 slalomFlagAnim = vec2(0.0, 1.0);
+#endif
+float slalomFlagDzDx = 0.0;
+vec3 slalomFlagDisp = computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);
+vFlagFoldShade = 0.0;
+if (abs(slalomFlagDzDx) > 1e-4 && abs(objectNormal.z) > 0.5) {
+  float faceSign = sign(objectNormal.z);
+  objectNormal.x -= slalomFlagDzDx * faceSign * 0.95;
+  objectNormal = normalize(objectNormal);
+  vFlagFoldShade = clamp(slalomFlagDzDx * faceSign * 0.30, -0.22, 0.22);
+}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+transformed += slalomFlagDisp;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform vec3 uBiomeTint;
+uniform float uBlizzardDim;
+varying float vFlagFoldShade;`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `outgoingLight *= (1.0 + vFlagFoldShade) * mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
+#include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'slalom-gate-toon-flutter-v3';
+  gfx.markAsCache(mat, mat.name);
+  return mat;
+}
+
+function createSlalomGateOutlineMaterial(
+  gfx: GraphicsUtils,
+  uFlagWindPhase: { value: number },
+  uFlagWindStrength: { value: number },
+  baseOutlineMaterial?: THREE.Material,
+): THREE.ShaderMaterial {
+  // Merge fog first, then assign shared uniform objects directly so UniformsUtils.merge never clones them
+  const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog]);
+  const baseUniforms =
+    baseOutlineMaterial instanceof THREE.ShaderMaterial ? baseOutlineMaterial.uniforms : undefined;
+  uniforms.uOutlineColor = baseUniforms?.uOutlineColor ?? { value: new THREE.Color('#182235') };
+  uniforms.uOutlineWidth = baseUniforms?.uOutlineWidth ?? { value: 0.045 };
+  uniforms.uMinClipOffset = baseUniforms?.uMinClipOffset ?? { value: 0.0025 };
+  uniforms.uMaxClipOffset = baseUniforms?.uMaxClipOffset ?? { value: 0.016 };
+  uniforms.uFlagWindPhase = uFlagWindPhase;
+  uniforms.uFlagWindStrength = uFlagWindStrength;
+
+  const mat = new THREE.ShaderMaterial({
+    name: 'SlalomGateOutlineMaterial',
+    uniforms,
+    side: THREE.BackSide,
+    depthWrite: true,
+    transparent: false,
+    fog: true,
+    vertexShader: /* glsl */ `
+attribute vec3 aSmoothNormal;
+
+uniform float uOutlineWidth;
+uniform float uMinClipOffset;
+uniform float uMaxClipOffset;
+
+#include <common>
+#include <fog_pars_vertex>
+${SLALOM_FLAG_FLUTTER_PARS_GLSL}
+
+void main() {
+  vec3 smoothDir = length(aSmoothNormal) > 1e-5 ? normalize(aSmoothNormal) : normalize(normal);
+
+  #ifdef USE_INSTANCING
+    vec2 slalomFlagAnim = aFlagPhase;
+  #else
+    vec2 slalomFlagAnim = vec2(0.0, 1.0);
+  #endif
+  float slalomFlagDzDx = 0.0;
+  vec3 slalomFlagDisp = computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);
+
+  vec4 localPos = vec4(position + slalomFlagDisp, 1.0);
+  vec4 localNorm = vec4(smoothDir, 0.0);
+
+  #ifdef USE_INSTANCING
+    localPos = instanceMatrix * localPos;
+    localNorm = instanceMatrix * localNorm;
+  #endif
+
+  vec4 mvPosition = modelViewMatrix * localPos;
+  vec3 viewNormal = normalize((modelViewMatrix * localNorm).xyz);
+  vec4 clipPos = projectionMatrix * mvPosition;
+  vec3 clipNormal = mat3(projectionMatrix) * viewNormal;
+
+  vec2 offsetDir = length(clipNormal.xy) > 1e-5 ? normalize(clipNormal.xy) : vec2(0.0, 1.0);
+  float dist = max(1.5, -mvPosition.z);
+  float clipThickness = clamp(uOutlineWidth / dist, uMinClipOffset, uMaxClipOffset);
+
+  clipPos.xy += offsetDir * clipThickness * clipPos.w;
+  clipPos.z += 0.0004 * clipPos.w;
+  gl_Position = clipPos;
+
+  #include <fog_vertex>
+}
+`,
+    fragmentShader: /* glsl */ `
+uniform vec3 uOutlineColor;
+
+#include <common>
+#include <fog_pars_fragment>
+
+void main() {
+  gl_FragColor = vec4(uOutlineColor, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}
+`,
+  });
+  gfx.markAsCache(mat, mat.name);
+  return mat;
+}
+
+function createSlalomGateDepthMaterial(
+  gfx: GraphicsUtils,
+  uFlagWindPhase: { value: number },
+  uFlagWindStrength: { value: number },
+): THREE.MeshDepthMaterial {
+  const mat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+  });
+  mat.name = 'SlalomGateDepthMaterial';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFlagWindPhase = uFlagWindPhase;
+    shader.uniforms.uFlagWindStrength = uFlagWindStrength;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+${SLALOM_FLAG_FLUTTER_PARS_GLSL}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  vec2 slalomFlagAnim = aFlagPhase;
+#else
+  vec2 slalomFlagAnim = vec2(0.0, 1.0);
+#endif
+float slalomFlagDzDx = 0.0;
+transformed += computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'slalom-gate-depth-flutter-v2';
+  gfx.markAsCache(mat, mat.name);
+  return mat;
 }
 
 export interface SlalomGateAssets {
   readonly atlasTexture: THREE.Texture;
   readonly toonMaterial: THREE.MeshToonMaterial;
+  readonly outlineMaterial: THREE.ShaderMaterial;
+  readonly depthMaterial: THREE.MeshDepthMaterial;
+  readonly uFlagWindPhase: { value: number };
+  readonly uFlagWindStrength: { value: number };
   readonly poleGeo: THREE.BufferGeometry;
 }
 
 /**
- * Builds and caches shared storybook slalom gate pole geometry, canvas atlas, and toon material.
+ * Builds and caches shared storybook slalom gate pole geometry, canvas atlas,
+ * and synchronized wind-fluttering toon, outline, and shadow-depth materials.
  */
 export function createSlalomGateAssets(
   gfx: GraphicsUtils,
   materials: SharedToonMaterials,
+  baseOutlineMaterial?: THREE.Material,
 ): SlalomGateAssets {
   const atlasTexture = createProceduralCanvasTexture(
     gfx,
@@ -1107,12 +1407,25 @@ export function createSlalomGateAssets(
     'SlalomGateAtlasTex',
     [164, 101, 48, 255],
   );
-  const toonMaterial = createTexturedToonMaterial(
+  const uFlagWindPhase = { value: 0 };
+  const uFlagWindStrength = { value: 0 };
+  const toonMaterial = createSlalomGateToonMaterial(
     gfx,
     atlasTexture,
-    materials.gradientMap,
-    materials.sharedUniforms,
-    'SlalomGateToonMaterial',
+    materials,
+    uFlagWindPhase,
+    uFlagWindStrength,
+  );
+  const outlineMaterial = createSlalomGateOutlineMaterial(
+    gfx,
+    uFlagWindPhase,
+    uFlagWindStrength,
+    baseOutlineMaterial,
+  );
+  const depthMaterial = createSlalomGateDepthMaterial(
+    gfx,
+    uFlagWindPhase,
+    uFlagWindStrength,
   );
   const poleGeo = buildSlalomPoleGeometry('SlalomPole_Geo');
   gfx.markAsCache(poleGeo, poleGeo.name);
@@ -1120,6 +1433,10 @@ export function createSlalomGateAssets(
   return {
     atlasTexture,
     toonMaterial,
+    outlineMaterial,
+    depthMaterial,
+    uFlagWindPhase,
+    uFlagWindStrength,
     poleGeo,
   };
 }

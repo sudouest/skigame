@@ -188,9 +188,12 @@ export {
 export {
   buildSlalomPennantGeometry,
   buildSlalomPoleGeometry,
+  computeSlalomWindStrength,
   createSlalomGateAssets,
   drawSlalomGateAtlas,
   evalSlalomPennantBounds,
+  evaluateSlalomFlagOffset,
+  SLALOM_FLAG_FLUTTER_PARS_GLSL,
   SLALOM_GATE_ATLAS_SIZE,
   SLALOM_GATE_ATLAS_TILES,
   SLALOM_PENNANT_BOX_HEIGHT_M,

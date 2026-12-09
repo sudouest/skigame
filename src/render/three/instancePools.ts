@@ -53,6 +53,7 @@ import {
   type SkiRampVariant,
 } from './models/skiRampModel';
 import {
+  computeSlalomWindStrength,
   createSlalomGateAssets,
   type SlalomGateAssets,
 } from './models/slalomGateModel';
@@ -235,6 +236,8 @@ function createGlowBillboardPoolMesh(
 interface SlalomPolePoolPair {
   readonly body: THREE.InstancedMesh;
   readonly outline: THREE.InstancedMesh;
+  readonly phaseArray: Float32Array;
+  readonly phaseAttr: THREE.InstancedBufferAttribute;
   readonly capacity: number;
   count: number;
 }
@@ -336,6 +339,7 @@ export class InstancePools {
   private readonly presentGlowRings: GlowBillboardPoolWrapper;
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
+  private readonly slalomAssets: SlalomGateAssets;
   private readonly slalomPole: SlalomPolePoolPair;
 
   private readonly dynamicBillboards: BillboardMeshWrapper;
@@ -348,6 +352,8 @@ export class InstancePools {
   private lastPresentElapsedSec = -1;
   private glowSpinOffsetRad = 0;
   private glowRingSpinRad = 0;
+  private slalomWindPhaseRad = 0;
+  private slalomWindStrength = 0;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
@@ -606,17 +612,53 @@ export class InstancePools {
     };
     this.rampPoolList = [this.rampPools.gentle, this.rampPools.standard, this.rampPools.steep];
 
-    const slalomAssets: SlalomGateAssets = createSlalomGateAssets(gfx, materials);
+    this.slalomAssets = createSlalomGateAssets(gfx, materials, outlineMat);
     const maxSlalomPoles = MAX_SLALOM_GATES * 2;
-    const [slalomBody, slalomOutline] = makeOutlinedPair(
-      slalomAssets.poleGeo,
+    const baseSlalomGeo = this.slalomAssets.poleGeo;
+    const slalomInstGeo = new THREE.BufferGeometry();
+    slalomInstGeo.name = 'SlalomPolePool_InstGeo';
+    slalomInstGeo.index = baseSlalomGeo.index;
+    slalomInstGeo.setAttribute('position', baseSlalomGeo.attributes.position!);
+    slalomInstGeo.setAttribute('normal', baseSlalomGeo.attributes.normal!);
+    slalomInstGeo.setAttribute('uv', baseSlalomGeo.attributes.uv!);
+    slalomInstGeo.setAttribute('aSmoothNormal', baseSlalomGeo.attributes.aSmoothNormal!);
+    slalomInstGeo.setAttribute('aFlagWave', baseSlalomGeo.attributes.aFlagWave!);
+
+    const phaseArray = new Float32Array(maxSlalomPoles * 2);
+    const phaseAttr = new THREE.InstancedBufferAttribute(phaseArray, 2);
+    phaseAttr.setUsage(THREE.DynamicDrawUsage);
+    slalomInstGeo.setAttribute('aFlagPhase', phaseAttr);
+    gfx.markAsCache(slalomInstGeo, slalomInstGeo.name);
+
+    const slalomBody = gfx.createInstancedMesh(
+      slalomInstGeo,
+      this.slalomAssets.toonMaterial,
       maxSlalomPoles,
       'SlalomPolePool',
-      slalomAssets.toonMaterial,
     );
+    slalomBody.frustumCulled = false;
+    slalomBody.castShadow = true;
+    slalomBody.receiveShadow = false;
+    slalomBody.count = 0;
+    slalomBody.customDepthMaterial = this.slalomAssets.depthMaterial;
+
+    const slalomOutline = gfx.createInstancedMesh(
+      slalomInstGeo,
+      this.slalomAssets.outlineMaterial,
+      maxSlalomPoles,
+      'SlalomPolePool_Outline',
+    );
+    slalomOutline.frustumCulled = false;
+    slalomOutline.castShadow = false;
+    slalomOutline.receiveShadow = false;
+    slalomOutline.count = 0;
+    this.rootGroup.add(slalomBody, slalomOutline);
+
     this.slalomPole = {
       body: slalomBody,
       outline: slalomOutline,
+      phaseArray,
+      phaseAttr,
       capacity: maxSlalomPoles,
       count: 0,
     };
@@ -657,6 +699,7 @@ export class InstancePools {
     alpha: number,
     sceneryProvider: SceneryProvider,
     camera?: THREE.Camera,
+    frameDtSec?: number,
   ): void {
     const t = clamp(alpha, 0, 1);
     const elapsed = simState.elapsedSec;
@@ -825,11 +868,36 @@ export class InstancePools {
     if (elapsed < this.lastPresentElapsedSec) {
       this.glowSpinOffsetRad = 0;
       this.glowRingSpinRad = 0;
+      this.slalomWindPhaseRad = 0;
+      this.slalomWindStrength = 0;
     }
     const glowDt = !isInitialOrReset
       ? clamp(elapsed - this.lastPresentElapsedSec, 0, 2.0)
       : 0;
     this.lastPresentElapsedSec = elapsed;
+
+    const targetWind = computeSlalomWindStrength(simState.activeWeather.windLateral);
+    const rawDt =
+      frameDtSec !== undefined && Number.isFinite(frameDtSec) && frameDtSec > 0
+        ? clamp(frameDtSec, 0, 0.1)
+        : isInitialOrReset
+          ? clamp(elapsed, 0, 2.0)
+          : glowDt;
+    if (isInitialOrReset) {
+      this.slalomWindStrength = targetWind;
+    } else if (rawDt > 0) {
+      this.slalomWindStrength = lerp(
+        this.slalomWindStrength,
+        targetWind,
+        clamp(rawDt * 2.5, 0, 1),
+      );
+    }
+    if ((!simState.paused || simState.tickCount === 0) && rawDt > 0) {
+      const omega = 10.8 + this.slalomWindStrength * 8.4;
+      this.slalomWindPhaseRad = (this.slalomWindPhaseRad + rawDt * omega) % (Math.PI * 400);
+    }
+    this.slalomAssets.uFlagWindPhase.value = this.slalomWindPhaseRad;
+    this.slalomAssets.uFlagWindStrength.value = this.slalomWindStrength;
 
     const glowStrength = computeGoldenGlowStrength(simState.goldenGlowRemainingSec);
     this.presentAssets.uGoldenGlow.value = glowStrength;
@@ -1104,6 +1172,22 @@ export class InstancePools {
       const rightZ = -Math.sin(yaw);
       const tiltPitch = isPassed ? -0.14 : 0;
 
+      const absQx = Math.round((gx + simState.rebase.offsetX) * 2);
+      const absQz = Math.round((gz + simState.rebase.offsetZ) * 2);
+      const segId = slalomGates.segmentIds[i] ?? 0;
+      const leftHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x3c6ef372) >>> 0);
+      const rightHash = hashCoords2DU32(absQx + 17, absQz - 31, (segId ^ 0x9e3779b1) >>> 0);
+
+      const leftPhase = ((leftHash & 0xffff) / 65536) * Math.PI * 2;
+      const leftSpeedStep = (leftHash >>> 16) % 11;
+      const leftSpeed = 0.8 + leftSpeedStep * 0.04;
+
+      const rightPhaseOffset = 2.1 + ((rightHash & 0xffff) / 65536) * 2.1;
+      const rightPhase = (leftPhase + rightPhaseOffset) % (Math.PI * 2);
+      const rightSpeedDelta = 2 + ((rightHash >>> 16) % 4);
+      const rightSpeedStep = (leftSpeedStep + rightSpeedDelta) % 11;
+      const rightSpeed = 0.8 + rightSpeedStep * 0.04;
+
       // Left post (+X pennant points inward toward gate center)
       if (pool.count < pool.capacity) {
         _pos.set(gx - rightX * halfW, gy, gz - rightZ * halfW);
@@ -1114,6 +1198,8 @@ export class InstancePools {
         const dst = pool.count++;
         pool.body.setMatrixAt(dst, _mat4);
         pool.outline.setMatrixAt(dst, _mat4);
+        pool.phaseArray[dst * 2] = leftPhase;
+        pool.phaseArray[dst * 2 + 1] = leftSpeed;
       }
       // Right post (rotated PI so +X pennant mirrors inward toward gate center)
       if (pool.count < pool.capacity) {
@@ -1125,6 +1211,8 @@ export class InstancePools {
         const dst = pool.count++;
         pool.body.setMatrixAt(dst, _mat4);
         pool.outline.setMatrixAt(dst, _mat4);
+        pool.phaseArray[dst * 2] = rightPhase;
+        pool.phaseArray[dst * 2 + 1] = rightSpeed;
       }
     }
     pool.body.count = pool.count;
@@ -1132,6 +1220,7 @@ export class InstancePools {
     if (pool.count > 0) {
       pool.body.instanceMatrix.needsUpdate = true;
       pool.outline.instanceMatrix.needsUpdate = true;
+      pool.phaseAttr.needsUpdate = true;
     }
 
     this.dynamicBillboards.mesh.count = dynBbCount;

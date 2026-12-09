@@ -714,7 +714,7 @@ export class ThreeRenderer {
       sceneryBudgetMs,
     );
 
-    this.instancePools.sync(simState, alpha, this.sceneryStreamer, this.camera);
+    this.instancePools.sync(simState, alpha, this.sceneryStreamer, this.camera, frameDtSec);
 
     if (this.renderer && !this.contextLost) {
       this.renderer.render(this.scene, this.camera);

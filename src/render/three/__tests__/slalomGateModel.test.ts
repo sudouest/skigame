@@ -1,24 +1,27 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { EventBus } from '../../../core/eventBus';
+import { createMutablePlayerIntent, type SimEventMap } from '../../../sim/contracts';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import {
   buildSlalomPennantGeometry,
   buildSlalomPoleGeometry,
+  computeSlalomWindStrength,
   createSlalomGateAssets,
   drawSlalomGateAtlas,
   evalSlalomPennantBounds,
+  evaluateSlalomFlagOffset,
   SLALOM_GATE_ATLAS_SIZE,
   SLALOM_GATE_ATLAS_TILES,
   SLALOM_POLE_BASE_Y,
   SLALOM_POLE_TOP_Y,
   type SlalomGateTileName,
 } from '../models/slalomGateModel';
+import { createSmoothOutlineMaterial, syncOutlineMaterialForAspect } from '../outlineShader';
 import { createSharedToonMaterials } from '../toonMaterials';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { ThreeRenderer } from '../renderer';
-import type { SimEventMap } from '../../../sim/contracts';
 
 function createRecordingCanvas2DContext(): CanvasRenderingContext2D {
   const noopGradient = { addColorStop: () => undefined };
@@ -99,7 +102,7 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(tipBounds.topTy - tipBounds.botTy).toBeLessThan(0.06);
   });
 
-  it('builds watertight outward-wound wavy pennant and smooth-normal leaned pole geometry', () => {
+  it('builds watertight pennant & pole geometry with pinned rigid aFlagWave weights', () => {
     const pennant = buildSlalomPennantGeometry();
     const pole = buildSlalomPoleGeometry('TestSlalomPole');
 
@@ -107,7 +110,12 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
       const pos = g.getAttribute('position') as THREE.BufferAttribute;
       const norm = g.getAttribute('normal') as THREE.BufferAttribute;
       const uv = g.getAttribute('uv') as THREE.BufferAttribute;
+      const flagWave = g.getAttribute('aFlagWave') as THREE.BufferAttribute;
       expect(pos.count).toBeGreaterThan(0);
+      expect(flagWave).toBeDefined();
+      expect(flagWave.itemSize).toBe(2);
+      expect(flagWave.count).toBe(pos.count);
+
       for (let i = 0; i < pos.count; i++) {
         expect(Number.isFinite(pos.getX(i))).toBe(true);
         expect(Number.isFinite(pos.getY(i))).toBe(true);
@@ -117,10 +125,42 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
         expect(uv.getX(i)).toBeLessThanOrEqual(1);
         expect(uv.getY(i)).toBeGreaterThanOrEqual(0);
         expect(uv.getY(i)).toBeLessThanOrEqual(1);
+        expect(flagWave.getX(i)).toBeGreaterThanOrEqual(0);
+        expect(flagWave.getX(i)).toBeLessThanOrEqual(1);
+        expect(flagWave.getY(i)).toBeGreaterThan(0);
+        expect(flagWave.getY(i)).toBeLessThan(1);
       }
     }
 
+    const pennantWave = pennant.getAttribute('aFlagWave') as THREE.BufferAttribute;
+    let minPennantU = Infinity;
+    let maxPennantU = -Infinity;
+    for (let i = 0; i < pennantWave.count; i++) {
+      const u = pennantWave.getX(i);
+      if (u < minPennantU) minPennantU = u;
+      if (u > maxPennantU) maxPennantU = u;
+    }
+    expect(minPennantU).toBeCloseTo(0, 5);
+    expect(maxPennantU).toBeCloseTo(1, 5);
     expect(computeSignedVolume(pennant)).toBeGreaterThan(0);
+
+    // Every rigid pole, base snowdrift, collar, and finial vertex must stay strictly pinned (aFlagWave.x === 0)
+    const polePos = pole.getAttribute('position') as THREE.BufferAttribute;
+    const poleWave = pole.getAttribute('aFlagWave') as THREE.BufferAttribute;
+    let rigidChecked = 0;
+    let bannerVerts = 0;
+    for (let i = 0; i < polePos.count; i++) {
+      const y = polePos.getY(i);
+      const u = poleWave.getX(i);
+      if (y < 1.5 || y > 2.95) {
+        expect(u).toBe(0);
+        rigidChecked++;
+      } else if (u > 0.05) {
+        bannerVerts++;
+      }
+    }
+    expect(rigidChecked).toBeGreaterThan(0);
+    expect(bannerVerts).toBeGreaterThan(0);
 
     pole.computeBoundingBox();
     expect(pole.boundingBox!.min.y).toBeCloseTo(SLALOM_POLE_BASE_Y, 2);
@@ -133,12 +173,138 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     pole.dispose();
   });
 
-  it('mounts SlalomPolePool and SlalomPolePool_Outline cleanly inside ThreeRenderer with 0 GPU leaks', () => {
+  it('evaluates gentle weather-scaled flag flutter pinned cleanly at the pole root', () => {
+    expect(computeSlalomWindStrength(Number.NaN)).toBe(0);
+    expect(computeSlalomWindStrength(1.5)).toBe(0);
+    expect(computeSlalomWindStrength(4.5)).toBeCloseTo(3 / 11, 5);
+    expect(computeSlalomWindStrength(12.5)).toBe(1);
+    expect(computeSlalomWindStrength(-12.5)).toBe(1);
+
+    // Pole & buried root (u <= 0.05) remain completely stationary across any phase or storm speed
+    for (const u of [0, 0.02, 0.05]) {
+      for (const windPhase of [0, 1.3, 4.7]) {
+        const off = evaluateSlalomFlagOffset(u, 0.5, 0.9, windPhase, 1.0);
+        expect(off).toEqual({ dx: 0, dy: 0, dz: 0, dZdx: 0 });
+      }
+    }
+
+    // Mid-flag and tip oscillate smoothly, boundedly, and scale up with storm wind
+    let maxCalmDz = 0;
+    let maxCalmDy = 0;
+    let maxStormDz = 0;
+    let maxStormDy = 0;
+    let minStormDx = 0;
+    for (let s = 0; s < 32; s++) {
+      const wp = (s / 32) * Math.PI * 2;
+      const midCalm = evaluateSlalomFlagOffset(0.55, 0.6, 0.4, wp, 0);
+      const tipCalm = evaluateSlalomFlagOffset(1.0, 0.47, 0.4, wp, 0);
+      const tipStorm = evaluateSlalomFlagOffset(1.0, 0.47, 0.4, wp, 1);
+
+      expect(Number.isFinite(midCalm.dz)).toBe(true);
+      expect(Number.isFinite(tipStorm.dZdx)).toBe(true);
+      maxCalmDz = Math.max(maxCalmDz, Math.abs(tipCalm.dz));
+      maxCalmDy = Math.max(maxCalmDy, Math.abs(tipCalm.dy));
+      maxStormDz = Math.max(maxStormDz, Math.abs(tipStorm.dz));
+      maxStormDy = Math.max(maxStormDy, Math.abs(tipStorm.dy));
+      minStormDx = Math.min(minStormDx, tipStorm.dx);
+    }
+    expect(maxCalmDz).toBeGreaterThan(0.18);
+    expect(maxCalmDz).toBeLessThan(0.28);
+    expect(maxCalmDy).toBeGreaterThan(0.14);
+    expect(maxCalmDy).toBeLessThan(0.24);
+    expect(maxStormDz).toBeGreaterThan(maxCalmDz * 1.4);
+    expect(maxStormDz).toBeLessThan(0.45);
+    expect(maxStormDy).toBeGreaterThan(0.22);
+    expect(maxStormDy).toBeLessThan(0.35);
+    expect(minStormDx).toBeLessThan(-0.08);
+    expect(minStormDx).toBeGreaterThan(-0.18);
+
+    // Per-flag speedScale causes diverging waves over time while wrapping seamlessly at Math.PI * 400
+    let maxSpeedDiff = 0;
+    for (let s = 1; s <= 12; s++) {
+      const wp = (s / 12) * Math.PI * 2;
+      const slow = evaluateSlalomFlagOffset(0.85, 0.52, 0.4, wp, 0.3, 0.8);
+      const fast = evaluateSlalomFlagOffset(0.85, 0.52, 0.4, wp, 0.3, 1.2);
+      maxSpeedDiff = Math.max(maxSpeedDiff, Math.hypot(fast.dz - slow.dz, fast.dy - slow.dy));
+    }
+    expect(maxSpeedDiff).toBeGreaterThan(0.1);
+
+    for (let k = 0; k <= 10; k++) {
+      const speed = 0.8 + k * 0.04;
+      const atZero = evaluateSlalomFlagOffset(0.9, 0.6, 1.23, 0, 0.5, speed);
+      const atWrap = evaluateSlalomFlagOffset(0.9, 0.6, 1.23, Math.PI * 400, 0.5, speed);
+      expect(atWrap.dx).toBeCloseTo(atZero.dx, 5);
+      expect(atWrap.dy).toBeCloseTo(atZero.dy, 5);
+      expect(atWrap.dz).toBeCloseTo(atZero.dz, 5);
+    }
+  });
+
+  it('injects synchronized wind flutter shaders into toon, outline, and shadow-depth materials', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const shared = createSharedToonMaterials(gfx);
+    const baseOutline = createSmoothOutlineMaterial(gfx);
+    const assets = createSlalomGateAssets(gfx, shared, baseOutline);
+
+    const toonLib = THREE.ShaderLib.toon!;
+    const toonShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: toonLib.vertexShader,
+      fragmentShader: toonLib.fragmentShader,
+    };
+    assets.toonMaterial.onBeforeCompile(
+      toonShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+      {} as THREE.WebGLRenderer,
+    );
+    expect(toonShader.vertexShader).toContain('computeSlalomFlagOffset');
+    expect(toonShader.vertexShader).toContain('attribute vec2 aFlagWave');
+    expect(toonShader.vertexShader).toContain('attribute vec2 aFlagPhase');
+    expect(toonShader.vertexShader).toContain('transformed += slalomFlagDisp;');
+    expect(toonShader.vertexShader).toContain('vFlagFoldShade');
+    expect(toonShader.fragmentShader).toContain('uniform vec3 uBiomeTint;');
+    expect(toonShader.fragmentShader).toContain('vFlagFoldShade');
+    expect(toonShader.uniforms.uFlagWindPhase).toBe(assets.uFlagWindPhase);
+    expect(toonShader.uniforms.uFlagWindStrength).toBe(assets.uFlagWindStrength);
+
+    const depthLib = THREE.ShaderLib.depth!;
+    const depthShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: depthLib.vertexShader,
+      fragmentShader: depthLib.fragmentShader,
+    };
+    assets.depthMaterial.onBeforeCompile(
+      depthShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+      {} as THREE.WebGLRenderer,
+    );
+    expect(depthShader.vertexShader).toContain('computeSlalomFlagOffset');
+    expect(depthShader.vertexShader).toContain('transformed += computeSlalomFlagOffset(');
+    expect(depthShader.uniforms.uFlagWindPhase).toBe(assets.uFlagWindPhase);
+    expect(depthShader.uniforms.uFlagWindStrength).toBe(assets.uFlagWindStrength);
+
+    expect(assets.outlineMaterial.vertexShader).toContain('computeSlalomFlagOffset');
+    expect(assets.outlineMaterial.vertexShader).toContain('vec4(position + slalomFlagDisp, 1.0)');
+    expect(assets.outlineMaterial.uniforms.uFlagWindPhase).toBe(assets.uFlagWindPhase);
+    expect(assets.outlineMaterial.uniforms.uFlagWindStrength).toBe(assets.uFlagWindStrength);
+
+    // Outline width updates via baseOutline must reflect live on SlalomGateOutlineMaterial
+    expect(assets.outlineMaterial.uniforms.uOutlineWidth).toBe(baseOutline.uniforms.uOutlineWidth);
+    syncOutlineMaterialForAspect(baseOutline, 9 / 16);
+    expect(assets.outlineMaterial.uniforms.uOutlineWidth!.value).toBe(
+      baseOutline.uniforms.uOutlineWidth!.value,
+    );
+
+    tracker.markAllForContextRestore();
+    tracker.disposeAll();
+  });
+
+  it('mounts SlalomPolePool with flutter phase clock, depth material, and 0 GPU leaks', () => {
     const sim = new SkiSimulation({ seed: 101, startStageId: 'sunny-blue' });
     const eventBus = new EventBus<SimEventMap>();
     const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });
 
     expect(sim.getState().entities.slalomGates.count).toBeGreaterThan(0);
+
+    // Start screen (paused === true, tickCount === 0): flags still flutter gently
     renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
 
     const pool = renderer.scene.getObjectByName('SlalomPolePool') as THREE.InstancedMesh;
@@ -152,12 +318,51 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(pool.count).toBe(sim.getState().entities.slalomGates.count * 2);
     expect(outlinePool.count).toBe(pool.count);
 
-    const tracker = new GraphicsTracker();
-    const gfx = new GraphicsUtils(tracker);
-    const shared = createSharedToonMaterials(gfx);
-    createSlalomGateAssets(gfx, shared);
-    tracker.markAllForContextRestore();
-    tracker.disposeAll();
+    expect(pool.customDepthMaterial).toBeDefined();
+    expect(pool.customDepthMaterial!.name).toBe('SlalomGateDepthMaterial');
+    const outlineMat = outlinePool.material as THREE.ShaderMaterial;
+    expect(outlineMat.name).toBe('SlalomGateOutlineMaterial');
+
+    const phaseAttr = pool.geometry.getAttribute('aFlagPhase') as THREE.InstancedBufferAttribute;
+    expect(phaseAttr).toBeDefined();
+    expect(phaseAttr.itemSize).toBe(2);
+
+    const p0 = phaseAttr.getX(0);
+    const p1 = phaseAttr.getX(1);
+    const wrappedDiff = Math.min(
+      Math.abs(p0 - p1),
+      Math.PI * 2 - Math.abs(p0 - p1),
+    );
+    expect(wrappedDiff).toBeGreaterThanOrEqual(2.0);
+
+    const s0 = phaseAttr.getY(0);
+    const s1 = phaseAttr.getY(1);
+    expect(s0).toBeGreaterThanOrEqual(0.8);
+    expect(s0).toBeLessThanOrEqual(1.2);
+    expect(s1).toBeGreaterThanOrEqual(0.8);
+    expect(s1).toBeLessThanOrEqual(1.2);
+    expect(Math.abs(s0 - s1)).toBeGreaterThanOrEqual(0.075);
+
+    const uPhase = outlineMat.uniforms.uFlagWindPhase as { value: number };
+    const startPhase0 = uPhase.value;
+    expect(startPhase0).toBeGreaterThan(0);
+
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    const startPhase1 = uPhase.value;
+    expect(startPhase1 - startPhase0).toBeGreaterThanOrEqual((10.8 / 60) * 0.95);
+
+    // Active play advances wind phase
+    const intent = createMutablePlayerIntent();
+    sim.setPaused(false);
+    sim.step(1 / 60, intent);
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    const playPhase = uPhase.value;
+    expect(playPhase).toBeGreaterThan(startPhase1);
+
+    // Pausing mid-run (tickCount > 0) freezes wind phase cleanly
+    sim.setPaused(true);
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    expect(uPhase.value).toBe(playPhase);
 
     expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
     renderer.dispose();
