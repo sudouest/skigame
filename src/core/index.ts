@@ -8,3 +8,4 @@ export * from './profiler';
 export * from './fixedLoop';
 export * from './input';
 export * from './tiltInput';
+export * from './screenWakeLock';

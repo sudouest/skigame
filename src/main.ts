@@ -10,6 +10,7 @@ import {
   type MutableInputFrameState,
 } from './core/input';
 import { Profiler, type ProfilerSnapshot } from './core/profiler';
+import { ScreenWakeLock } from './core/screenWakeLock';
 import { ThreeRenderer } from './render/three';
 import {
   createMutablePlayerIntent,
@@ -78,6 +79,10 @@ export function mountSkiGame(
   const input = new InputManager({
     dragSensitivity: 1.0,
     nowMs: () => performance.now(),
+  });
+  const wakeLock = new ScreenWakeLock({
+    navigator: typeof navigator !== 'undefined' ? navigator : null,
+    document: typeof document !== 'undefined' ? document : null,
   });
   const sim = new SkiSimulation({
     seed: 1337,
@@ -163,6 +168,7 @@ export function mountSkiGame(
     sim.setPaused(false);
     loop.resetAccumulator();
     loop.resume();
+    wakeLock.acquire();
   };
 
   const pauseRun = (): void => {
@@ -172,6 +178,7 @@ export function mountSkiGame(
     input.resetHeldInputs();
     sim.setPaused(true);
     loop.pause();
+    wakeLock.release();
   };
 
   const resumeRun = (): void => {
@@ -182,6 +189,7 @@ export function mountSkiGame(
     sim.setPaused(false);
     loop.resetAccumulator();
     loop.resume();
+    wakeLock.acquire();
   };
 
   const restartRun = (): void => {
@@ -197,6 +205,7 @@ export function mountSkiGame(
     profiler.resetPeaks();
     loop.resetAccumulator();
     loop.resume();
+    wakeLock.acquire();
   };
 
   const returnToMenu = (): void => {
@@ -210,6 +219,7 @@ export function mountSkiGame(
     ui.resetRunState();
     profiler.resetPeaks();
     loop.pause();
+    wakeLock.release();
   };
 
   const togglePause = (): void => {
@@ -329,6 +339,7 @@ export function mountSkiGame(
         input.resetHeldInputs();
         sim.setPaused(true);
         loop.pause();
+        wakeLock.release();
       }
 
       if (overlayMode !== 'playing' || simState.paused) {
@@ -417,6 +428,7 @@ export function mountSkiGame(
     if (document.hidden) {
       input.resetHeldInputs();
       clearIntent();
+      wakeLock.release();
       if (overlayMode === 'playing') {
         pauseRun();
       }
@@ -439,6 +451,7 @@ export function mountSkiGame(
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('blur', handleBlur);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      wakeLock.dispose();
       input.detach();
       ui.dispose();
       renderer.dispose();
