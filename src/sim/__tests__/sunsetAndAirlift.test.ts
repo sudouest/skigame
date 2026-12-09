@@ -29,33 +29,68 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     const deliveries: Array<SimEventMap['PRESENT_DELIVERED']> = [];
     sim.eventBus.on('PRESENT_DELIVERED', (ev) => deliveries.push(ev));
 
-    // Step 2 seconds skiing -> clock decrements monotonically at steady 1.0x rate and sunsetProgress advances
+    // Step 2 seconds skiing -> clock decrements monotonically near 1.0x at run start and sunsetProgress advances
     for (let i = 0; i < 120; i++) {
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
     }
-    expect(st.timeRemainingSec).toBeCloseTo(28.0, 2);
+    expect(st.timeRemainingSec).toBeCloseTo(27.98, 1);
+    expect(st.clockDrainRate).toBeGreaterThan(1.0);
     expect(st.sunsetProgress).toBeGreaterThan(0.15);
 
-    // Steady 1.0x rate holds even at 14km+ distance (zero hidden escalation)
+    // Distance jumps alone do NOT alter clockDrainRate; elapsed run time drives acceleration (2.0x after 2 minutes)
     const internal = st as unknown as {
+      elapsedSec: number;
       distanceM: number;
       carriedCount: number;
       carriedPresentDefIds: string[];
+      carriedPresentPoints: Int32Array;
+      carriedPresentTimeSec: Int16Array;
+      carriedPresentGlowing: Uint8Array;
       timeRemainingSec: number;
       skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
       currSkier: { posX: number; posY: number; posZ: number };
       surfaceSample: { segmentId: number; s: number };
     };
     const prevDist = st.distanceM;
+    const rateBeforeDistJump = st.clockDrainRate;
     internal.distanceM = 16000;
     const preHighDistClock = st.timeRemainingSec;
     for (let i = 0; i < 60; i++) {
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
     }
-    expect(preHighDistClock - st.timeRemainingSec).toBeCloseTo(1.0, 2);
+    expect(preHighDistClock - st.timeRemainingSec).toBeCloseTo(1.02, 1);
+    expect(st.clockDrainRate - rateBeforeDistJump).toBeLessThan(0.02);
     internal.distanceM = prevDist;
+
+    // 1 minute elapsed -> ~1.5x drain rate
+    internal.elapsedSec = 60;
+    const pre60Clock = st.timeRemainingSec;
+    for (let i = 0; i < 60; i++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+    }
+    expect(pre60Clock - st.timeRemainingSec).toBeCloseTo(1.5, 1);
+    expect(st.clockDrainRate).toBeCloseTo(1.51, 2);
+
+    // 2 minutes elapsed -> 2.0x drain rate
+    internal.elapsedSec = 120;
+    const pre120Clock = st.timeRemainingSec;
+    for (let i = 0; i < 60; i++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+    }
+    expect(pre120Clock - st.timeRemainingSec).toBeCloseTo(2.0, 1);
+    expect(st.clockDrainRate).toBeCloseTo(2.01, 2);
+
+    // Extreme late elapsed time respects the 4.0x cap
+    internal.elapsedSec = 600;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, intent);
+    expect(st.clockDrainRate).toBe(4.0);
+    internal.elapsedSec = 0;
+    internal.timeRemainingSec = 25;
 
     // Triggering a delivery awards exact base whole-second time bonus capped at maxTimeSec
     const zones = st.entities.deliveryZones;
@@ -64,6 +99,15 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     internal.carriedPresentDefIds[0] = 'gift_common';
     internal.carriedPresentDefIds[1] = 'gift_rare';
     internal.carriedPresentDefIds[2] = 'gift_deluxe';
+    internal.carriedPresentPoints[0] = 0;
+    internal.carriedPresentPoints[1] = 0;
+    internal.carriedPresentPoints[2] = 0;
+    internal.carriedPresentTimeSec[0] = 0;
+    internal.carriedPresentTimeSec[1] = 0;
+    internal.carriedPresentTimeSec[2] = 0;
+    internal.carriedPresentGlowing[0] = 0;
+    internal.carriedPresentGlowing[1] = 0;
+    internal.carriedPresentGlowing[2] = 0;
     const preDeliveryTime = st.timeRemainingSec;
     internal.currSkier.posX = zones.posX[0]!;
     internal.currSkier.posY = zones.posY[0]!;
@@ -90,6 +134,19 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     expect(st.timeRemainingSec).toBe(0);
 
     sim.dispose();
+
+    // Custom gameplayTuning override accelerates clock twice as fast (2.0x by 60s)
+    const fastSim = new SkiSimulation({
+      seed: 101,
+      gameMode: 'sunset',
+      gameplayTuning: { sunsetClock: { doubleRateElapsedSec: 60 } },
+    });
+    const fastState = fastSim.getState() as unknown as { elapsedSec: number; clockDrainRate: number };
+    fastState.elapsedSec = 60;
+    fastSim.savePreviousPoses();
+    fastSim.step(FIXED_DT, intent);
+    expect(fastState.clockDrainRate).toBeCloseTo(2.0, 2);
+    fastSim.dispose();
   });
 
   it('rescues off-trail and chasm wipeouts via Helicopter Airlift across approach -> hoist -> transit -> dropoff -> depart & rebases safely', () => {
@@ -177,8 +234,8 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
       startStageId: 'powder-bowl',
       gameMode: 'sunset',
       progressiveDifficulty: true,
-      initialClockSec: 600,
-      maxClockSec: 600,
+      initialClockSec: 2500,
+      maxClockSec: 2500,
     });
     const st = sim.getState();
     const intent = createMutablePlayerIntent();

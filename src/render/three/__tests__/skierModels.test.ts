@@ -213,6 +213,7 @@ function createMockSimState(skierId: string, tickCount: number): ReadonlySimStat
     clockEnabled: false,
     timeRemainingSec: 0,
     maxTimeSec: 90,
+    clockDrainRate: 1,
     sunsetProgress: 0,
     airlift: createInactiveAirliftState(),
     skierId,

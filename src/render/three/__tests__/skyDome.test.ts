@@ -101,6 +101,7 @@ function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder
     clockEnabled: true,
     timeRemainingSec: 40,
     maxTimeSec: 90,
+    clockDrainRate: 1,
     sunsetProgress,
     skierId: 'skier_fox',
     skierState: 'skiing',

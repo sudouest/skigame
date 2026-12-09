@@ -1,5 +1,6 @@
 import { clamp, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
+import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
 import type { LandscapeProfile, PisteSurfaceType, StageDef } from '../content/types';
 import {
   createSpineFrameOut,
@@ -78,6 +79,7 @@ export interface TrailSegmentConfig {
   readonly parentId?: number | null;
   readonly startDistanceM?: number;
   readonly progressiveDifficulty?: boolean;
+  readonly difficultyTuning?: ProgressiveDifficultyTuning;
   readonly avoidSpines?: readonly TrailSpine[];
   /** Optional pre-computed horizon spine adopted directly with zero geometry recomputation. */
   readonly existingSpine?: TrailSpine;

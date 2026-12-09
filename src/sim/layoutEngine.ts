@@ -4,6 +4,12 @@ import { SpatialGrid } from '../core/spatialGrid';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import { getHazardDef, getRampDef } from '../content/hazards';
+import {
+  computeProgressiveObstacleSpacingScale,
+  PROGRESSIVE_DIFFICULTY_TUNING,
+  SKI_FEEL_TUNING,
+  type ProgressiveDifficultyTuning,
+} from '../content/gameplayTuning';
 import { getPresentDef } from '../content/presents';
 import {
   BASE_CHILD_SLOT_SPREAD_M,
@@ -40,7 +46,6 @@ import {
   AIR_DRAG_LINEAR,
   AIR_DRAG_QUADRATIC,
   computeRampLaunchPitchRad,
-  SKI_GRAVITY,
 } from './skiPhysics';
 import type { TrailSegment } from './trailSegment';
 
@@ -177,6 +182,8 @@ const AERIAL_ARC_STEEP = [
  */
 export class LayoutEngine {
   private readonly pacing: PacingDirector;
+  private readonly difficultyTuning: ProgressiveDifficultyTuning;
+  private readonly gravityMps2: number;
   private rng: SeededRng;
 
   private readonly segmentOccupationGrid = new SpatialGrid<number>(12);
@@ -218,9 +225,16 @@ export class LayoutEngine {
   private readonly arcNormalY = new Float32Array(MAX_ARC_STEPS);
   private readonly arcNormalZ = new Float32Array(MAX_ARC_STEPS);
 
-  constructor(seed: number | string = 1, pacing?: PacingDirector) {
+  constructor(
+    seed: number | string = 1,
+    pacing?: PacingDirector,
+    difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
+    gravityMps2 = SKI_FEEL_TUNING.gravityMps2,
+  ) {
     this.rng = new SeededRng(seed);
     this.pacing = pacing ?? new PacingDirector(seed);
+    this.difficultyTuning = difficultyTuning;
+    this.gravityMps2 = gravityMps2;
   }
 
   reset(seed: number | string): void {
@@ -408,8 +422,14 @@ export class LayoutEngine {
 
     // 3. Static Hazards Track (enforcing safeX +/- 2.5m, post-brow, and 50m fork runway clearance)
     const isProg = segment.spine.progressiveDifficulty;
-    const diffProg = isProg ? clamp(segment.startDistanceM / 13000, 0, 1) : 1.0;
-    const obstacleSpacingScale = isProg ? lerp(1.65, 1.0, diffProg) : 1.0;
+    const diffProg = isProg
+      ? clamp(segment.startDistanceM / this.difficultyTuning.obstacleRampDistanceM, 0, 1)
+      : 1.0;
+    const obstacleSpacingScale = computeProgressiveObstacleSpacingScale(
+      segment.startDistanceM,
+      isProg,
+      this.difficultyTuning,
+    );
 
     const obstacleRules = segment.stage.layout.obstacles;
     if (obstacleRules.length > 0 && maxHazardS > minContentS + 20) {
@@ -1009,7 +1029,7 @@ export class LayoutEngine {
         break;
       }
 
-      vy -= SKI_GRAVITY * dt;
+      vy -= this.gravityMps2 * dt;
       const airSpd = Math.hypot(vx, vy, vz);
       const airDragFactor = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * dt);
       vx *= airDragFactor;

@@ -1,5 +1,11 @@
 import { clamp, degToRad, lerp, smoothstep, smootherstep, wrapAngle } from '../core/math';
 import { SeededRng } from '../core/rng';
+import {
+  computeProgressiveExtraHalfWidthM,
+  computeProgressivePitchScale,
+  PROGRESSIVE_DIFFICULTY_TUNING,
+  type ProgressiveDifficultyTuning,
+} from '../content/gameplayTuning';
 import type {
   LandscapeProfile,
   PisteSurfaceType,
@@ -86,6 +92,8 @@ export interface TrailSpineConfig {
   readonly startDistanceM?: number;
   /** Enables gradual summit-to-valley width & pitch progression over ~10-14 km. */
   readonly progressiveDifficulty?: boolean;
+  /** Optional progressive difficulty curve overrides. */
+  readonly difficultyTuning?: ProgressiveDifficultyTuning;
   /** Optional nested-shell max yaw envelope (rad) so inner tree shells never outrun outer shells (G2). */
   readonly maxBranchYawRad?: number;
   /** Optional umbrella-fan mid-segment target yaw (rad) for non-crossing planar tree layout (G2). */
@@ -228,10 +236,13 @@ export class TrailSpine implements SpineView {
     this.length = Math.max(60, config.length);
     this.startDistanceM = Math.max(0, config.startDistanceM ?? 0);
     this.progressiveDifficulty = Boolean(config.progressiveDifficulty);
+    const difficultyTuning = config.difficultyTuning ?? PROGRESSIVE_DIFFICULTY_TUNING;
     this.skirtWidth = config.stage.terrain.skirtWidth;
-    const extraHalfWidthM = this.progressiveDifficulty
-      ? lerp(7.5, 0, smoothstep(0, 12500, this.startDistanceM))
-      : 0;
+    const extraHalfWidthM = computeProgressiveExtraHalfWidthM(
+      this.startDistanceM,
+      this.progressiveDifficulty,
+      difficultyTuning,
+    );
     const defaultHalfWidth =
       0.5 * (config.stage.terrain.halfWidth[0] + config.stage.terrain.halfWidth[1]) +
       extraHalfWidthM;
@@ -309,9 +320,11 @@ export class TrailSpine implements SpineView {
     }
 
     // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
-    const pitchScale = this.progressiveDifficulty
-      ? lerp(0.78, 1.0, smoothstep(0, 10000, this.startDistanceM))
-      : 1.0;
+    const pitchScale = computeProgressivePitchScale(
+      this.startDistanceM,
+      this.progressiveDifficulty,
+      difficultyTuning,
+    );
     const pitchMinDeg = config.stage.terrain.pitchDeg[0] * pitchScale;
     const pitchMaxDeg = config.stage.terrain.pitchDeg[1] * pitchScale;
     const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);

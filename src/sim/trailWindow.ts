@@ -1,5 +1,11 @@
 import { clamp, degToRad, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
+import {
+  computeProgressiveExtraHalfWidthM,
+  getProgressiveStageUnlockDistanceM,
+  PROGRESSIVE_DIFFICULTY_TUNING,
+  type ProgressiveDifficultyTuning,
+} from '../content/gameplayTuning';
 import { getAllStages, getStageDef } from '../content/stages';
 import type { StageDef } from '../content/types';
 import {
@@ -88,6 +94,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   private readonly onSegmentCreated: ((segment: TrailSegment) => void) | undefined;
   private readonly stageResolver: ((id: string) => StageDef | undefined) | undefined;
   private readonly progressiveDifficulty: boolean;
+  private readonly difficultyTuning: ProgressiveDifficultyTuning;
 
   // Pre-allocated query scratch structs (zero hot-loop heap allocations)
   private readonly queryScratchA: PolyQueryOut = { s: 0, x: 0, distSq: Infinity, hitInteriorBound: false };
@@ -123,12 +130,14 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     onSegmentCreated?: (segment: TrailSegment) => void,
     stageResolver?: (id: string) => StageDef | undefined,
     progressiveDifficulty = false,
+    difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
   ) {
     this.rng = new SeededRng(seed);
     this.initialStageId = initialStageId;
     this.onSegmentCreated = onSegmentCreated;
     this.stageResolver = stageResolver;
     this.progressiveDifficulty = progressiveDifficulty;
+    this.difficultyTuning = difficultyTuning;
     this.reset(seed, initialStageId);
   }
 
@@ -1344,6 +1353,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       length,
       startDistanceM,
       progressiveDifficulty: this.progressiveDifficulty,
+      difficultyTuning: this.difficultyTuning,
       startPosX: params.startPosX,
       startPosY: params.startPosY,
       startPosZ: params.startPosZ,
@@ -1435,24 +1445,15 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   }
 
   private computeExtraHalfWidth(distanceM: number): number {
-    if (!this.progressiveDifficulty) return 0;
-    return lerp(7.5, 0, smoothstep(0, 12500, distanceM));
+    return computeProgressiveExtraHalfWidthM(
+      distanceM,
+      this.progressiveDifficulty,
+      this.difficultyTuning,
+    );
   }
 
   private getStageUnlockDistanceM(stageId: string): number {
-    switch (stageId) {
-      case 'powder-bowl':
-      case 'sunny-blue':
-        return 0;
-      case 'granite-gorge':
-        return 2500;
-      case 'icy-black':
-        return 6500;
-      case 'blizzard-ridge':
-        return 10500;
-      default:
-        return 0;
-    }
+    return getProgressiveStageUnlockDistanceM(stageId, this.difficultyTuning);
   }
 
   private pickForkTargets(

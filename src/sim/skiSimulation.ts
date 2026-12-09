@@ -5,6 +5,13 @@ import { SpatialGrid } from '../core/spatialGrid';
 import { DEFAULT_SKIER_ID, getSkierDef } from '../content/characters';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
+import {
+  computeSunsetClockDrainRate,
+  GOLDEN_GLOW_TUNING,
+  resolveGameplayTuning,
+  type GameplayTuning,
+  type PartialGameplayTuning,
+} from '../content/gameplayTuning';
 import { getHazardDef } from '../content/hazards';
 import { DEFAULT_PRESENT_ID, getPresentDef, PRESENT_COMMON } from '../content/presents';
 import { WEATHER_BLIZZARD } from '../content/stages';
@@ -55,21 +62,11 @@ import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from './trailWindow';
 
 export const WORLD_REBASE_THRESHOLD_M = 128;
 const MAX_CARRY_CAPACITY = 16;
-export const GOLDEN_GLOW_DURATION_SEC = 6.0;
+export const GOLDEN_GLOW_DURATION_SEC = GOLDEN_GLOW_TUNING.durationSec;
 
-const DEFAULT_SUNSET_INITIAL_CLOCK_SEC = 75;
-const DEFAULT_SUNSET_MAX_CLOCK_SEC = 90;
-const AIRLIFT_TUMBLE_SEC = 0.50;
-const AIRLIFT_HOIST_SEC = 0.25;
-const AIRLIFT_TRANSIT_SEC = 0.72;
-const AIRLIFT_DROPOFF_SEC = 0.28;
-const AIRLIFT_CARRY_TOTAL_SEC = AIRLIFT_HOIST_SEC + AIRLIFT_TRANSIT_SEC + AIRLIFT_DROPOFF_SEC;
 const AIRLIFT_DEPART_SEC = 1.25;
 const AIRLIFT_HELI_OFFSET_Y_M = 6.8;
 const AIRLIFT_CRUISE_CLEARANCE_M = 9.0;
-const OFF_PISTE_SOFT_RESCUE_M = 20;
-const OFF_PISTE_HARD_RESCUE_M = 30;
-const WIPEOUT_OFF_PISTE_RESCUE_M = 20;
 
 export interface SkiSimulationOptions {
   readonly seed?: number | string;
@@ -88,6 +85,8 @@ export interface SkiSimulationOptions {
   readonly contactSolver?: WorldContactSolver;
   /** Optional chase camera framing tuning override. */
   readonly cameraFraming?: CameraFramingTuning;
+  /** Optional gameplay balance & clock progression tuning overrides. */
+  readonly gameplayTuning?: PartialGameplayTuning;
 }
 
 interface MutableAirliftState {
@@ -122,6 +121,7 @@ interface MutableSimState {
   clockEnabled: boolean;
   timeRemainingSec: number;
   maxTimeSec: number;
+  clockDrainRate: number;
   sunsetProgress: number;
 
   skierId: string;
@@ -226,6 +226,7 @@ export class SkiSimulation {
   private wipeoutRecoveryMode: 'local' | 'safeX' = 'local';
   private chasmTrapTimerSec = 0;
   private offPisteTrapTimerSec = 0;
+  private readonly gameplayTuning: GameplayTuning;
   private readonly progressiveDifficulty: boolean;
   private readonly initialClockSec: number;
   private readonly maxClockSec: number;
@@ -402,7 +403,9 @@ export class SkiSimulation {
     if (dx * dx + dz * dz <= r * r && Math.abs(skierCenterY - presentCenterY) <= 1.45) {
       this.pools.presents.collected[idx] = 1;
       const isGlowing = this.state.goldenGlowRemainingSec > 0;
-      const lockedPoints = isGlowing ? def.basePoints * 2 : def.basePoints;
+      const lockedPoints = isGlowing
+        ? Math.round(def.basePoints * this.gameplayTuning.goldenGlow.pointMultiplier)
+        : def.basePoints;
       const timeBonusSec = def.timeBonusSec;
       const slot = this.state.carriedCount++;
       this.state.carriedPresentDefIds[slot] = def.id;
@@ -432,10 +435,11 @@ export class SkiSimulation {
     this.seed = options.seed ?? 1337;
     this.startStageId = options.startStageId ?? 'sunny-blue';
     const gameMode = options.gameMode ?? 'endless';
+    this.gameplayTuning = resolveGameplayTuning(options.gameplayTuning);
     this.progressiveDifficulty = options.progressiveDifficulty ?? (gameMode === 'sunset');
-    this.maxClockSec = Math.max(20, options.maxClockSec ?? DEFAULT_SUNSET_MAX_CLOCK_SEC);
+    this.maxClockSec = Math.max(20, options.maxClockSec ?? this.gameplayTuning.sunsetClock.maxClockSec);
     this.initialClockSec = clamp(
-      options.initialClockSec ?? DEFAULT_SUNSET_INITIAL_CLOCK_SEC,
+      options.initialClockSec ?? this.gameplayTuning.sunsetClock.initialClockSec,
       5,
       this.maxClockSec,
     );
@@ -444,9 +448,14 @@ export class SkiSimulation {
 
     this.skierDef = getSkierDef(options.skierId ?? DEFAULT_SKIER_ID) ?? this.requireDefaultSkier();
     this.pacingDirector = new PacingDirector(this.seed);
-    this.layoutEngine = new LayoutEngine(this.seed, this.pacingDirector);
+    this.layoutEngine = new LayoutEngine(
+      this.seed,
+      this.pacingDirector,
+      this.gameplayTuning.progressiveDifficulty,
+      this.gameplayTuning.skiFeel.gravityMps2,
+    );
     this.pools = new EntityPools();
-    this.physics = new SkiPhysics();
+    this.physics = new SkiPhysics(this.gameplayTuning.skiFeel);
     if (options.contactSolver) {
       this.contactSolver = options.contactSolver;
       this.ownsContactSolver = false;
@@ -480,6 +489,7 @@ export class SkiSimulation {
       },
       undefined,
       this.progressiveDifficulty,
+      this.gameplayTuning.progressiveDifficulty,
     );
     this.mountainField = new MountainField(this.trailWindow);
     this.surfaceSampler = new MountainSurfaceSampler(this.trailWindow, this.mountainField);
@@ -508,6 +518,7 @@ export class SkiSimulation {
       clockEnabled,
       timeRemainingSec: clockEnabled ? this.initialClockSec : 0,
       maxTimeSec: this.maxClockSec,
+      clockDrainRate: clockEnabled ? this.gameplayTuning.sunsetClock.baseDrainRate : 1,
       sunsetProgress: 0,
 
       skierId: this.skierDef.id,
@@ -526,7 +537,7 @@ export class SkiSimulation {
 
       score: 0,
       goldenGlowRemainingSec: 0,
-      goldenGlowDurationSec: GOLDEN_GLOW_DURATION_SEC,
+      goldenGlowDurationSec: this.gameplayTuning.goldenGlow.durationSec,
       carriedCount: 0,
       maxCarryCapacity: Math.min(MAX_CARRY_CAPACITY, this.skierDef.stats.presentCapacity),
       carriedPresentDefIds: new Array<string>(MAX_CARRY_CAPACITY).fill(''),
@@ -662,6 +673,9 @@ export class SkiSimulation {
     this.state.clockEnabled = this.state.gameMode === 'sunset';
     this.state.maxTimeSec = this.maxClockSec;
     this.state.timeRemainingSec = this.state.clockEnabled ? this.initialClockSec : 0;
+    this.state.clockDrainRate = this.state.clockEnabled
+      ? this.gameplayTuning.sunsetClock.baseDrainRate
+      : 1;
     this.state.sunsetProgress = 0;
     this.state.skierState = 'skiing';
     this.wipeoutRecoveryMode = 'local';
@@ -675,7 +689,7 @@ export class SkiSimulation {
     this.state.invulnerableTimerSec = 0;
     this.state.score = 0;
     this.state.goldenGlowRemainingSec = 0;
-    this.state.goldenGlowDurationSec = GOLDEN_GLOW_DURATION_SEC;
+    this.state.goldenGlowDurationSec = this.gameplayTuning.goldenGlow.durationSec;
     this.state.carriedCount = 0;
     this.state.carriedPresentDefIds.fill('');
     this.state.carriedPresentPoints.fill(0);
@@ -710,7 +724,7 @@ export class SkiSimulation {
       -this.state.surfaceSample.tangentX,
       -this.state.surfaceSample.tangentZ,
     );
-    const initSpeed = 14;
+    const initSpeed = this.gameplayTuning.recoveryAndRescue.initialRunSpeedMps;
     curr.velX = this.state.surfaceSample.tangentX * initSpeed;
     curr.velY = this.state.surfaceSample.tangentY * initSpeed;
     curr.velZ = this.state.surfaceSample.tangentZ * initSpeed;
@@ -763,7 +777,12 @@ export class SkiSimulation {
     this.state.elapsedSec += dt;
 
     if (this.state.clockEnabled) {
-      this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt);
+      const clockDrainRate = computeSunsetClockDrainRate(
+        this.state.elapsedSec,
+        this.gameplayTuning.sunsetClock,
+      );
+      this.state.clockDrainRate = clockDrainRate;
+      this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt * clockDrainRate);
       const clockUrgency = 1 - clamp((this.state.timeRemainingSec - 4) / 62, 0, 1);
       const journeyWarmth = clamp(this.state.distanceM / 14000, 0, 0.52);
       const targetSunset = clamp(Math.max(clockUrgency, journeyWarmth), 0, 1);
@@ -772,6 +791,8 @@ export class SkiSimulation {
         this.state.gameOver = true;
         return;
       }
+    } else {
+      this.state.clockDrainRate = 1;
     }
 
     if (this.state.invulnerableTimerSec > 0) {
@@ -849,10 +870,11 @@ export class SkiSimulation {
 
       // Off-piste boundary rescue check: triggers helicopter airlift if far off-trail or bogged down off-piste
       if (this.state.invulnerableTimerSec <= 0) {
+        const rr = this.gameplayTuning.recoveryAndRescue;
         const edgeOvershoot = surf.valid ? Math.abs(surf.x) - surf.halfWidth : 0;
         if (
           !triggeredWipeout &&
-          edgeOvershoot > OFF_PISTE_SOFT_RESCUE_M &&
+          edgeOvershoot > rr.offPisteSoftRescueM &&
           (curr.speed < 4.5 || curr.walking)
         ) {
           this.offPisteTrapTimerSec += dt;
@@ -861,7 +883,7 @@ export class SkiSimulation {
         }
         if (
           !triggeredWipeout &&
-          (edgeOvershoot > OFF_PISTE_HARD_RESCUE_M || this.offPisteTrapTimerSec >= 0.75)
+          (edgeOvershoot > rr.offPisteHardRescueM || this.offPisteTrapTimerSec >= rr.offPisteStallDelaySec)
         ) {
           this.offPisteTrapTimerSec = 0;
           this.wipeoutRecoveryMode = 'safeX';
@@ -1409,7 +1431,7 @@ export class SkiSimulation {
     );
 
     if (effect === 'stumble') {
-      this.state.invulnerableTimerSec = 0.55;
+      this.state.invulnerableTimerSec = this.gameplayTuning.recoveryAndRescue.stumbleInvulnerableSec;
       this.evWipeout.hazardId = hazardId;
       this.evWipeout.effect = 'stumble';
       this.evWipeout.presentsDropped = dropCount;
@@ -1423,12 +1445,13 @@ export class SkiSimulation {
 
     // Full cartoon wipeout (local tumble or off-trail helicopter rescue tumble)
     this.state.skierState = 'wipeout';
+    const rr = this.gameplayTuning.recoveryAndRescue;
     const isAirliftRescue = this.wipeoutRecoveryMode === 'safeX';
     const baseWipeoutDurationSec = isAirliftRescue
-      ? AIRLIFT_TUMBLE_SEC
+      ? rr.airliftTumbleSec
       : this.skierDef.stats.wipeoutRecoverySec;
     this.state.wipeoutDurationSec = hasStumbleGuard
-      ? baseWipeoutDurationSec * 0.85
+      ? baseWipeoutDurationSec * rr.stumbleGuardWipeoutRecoveryScale
       : baseWipeoutDurationSec;
     this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;
 
@@ -1490,9 +1513,10 @@ export class SkiSimulation {
     worldY: number,
     worldZ: number,
   ): void {
-    this.state.goldenGlowRemainingSec = GOLDEN_GLOW_DURATION_SEC;
+    const durationSec = this.gameplayTuning.goldenGlow.durationSec;
+    this.state.goldenGlowRemainingSec = durationSec;
     this.evGoldenGlow.source = source;
-    this.evGoldenGlow.durationSec = GOLDEN_GLOW_DURATION_SEC;
+    this.evGoldenGlow.durationSec = durationSec;
     this.evGoldenGlow.worldX = worldX;
     this.evGoldenGlow.worldY = worldY;
     this.evGoldenGlow.worldZ = worldZ;
@@ -1729,12 +1753,17 @@ export class SkiSimulation {
   private stepAirliftCarry(dt: number): void {
     const curr = this.state.currSkier;
     const a = this.state.airlift;
+    const rr = this.gameplayTuning.recoveryAndRescue;
+    const hoistSec = rr.airliftHoistSec;
+    const transitSec = rr.airliftTransitSec;
+    const dropoffSec = rr.airliftDropoffSec;
+    const carryTotalSec = hoistSec + transitSec + dropoffSec;
 
     this.airliftPhaseTimerSec += dt;
     const t = this.airliftPhaseTimerSec;
     const cruiseY = Math.max(a.startY, a.targetY) + AIRLIFT_CRUISE_CLEARANCE_M;
-    const hoistEnd = AIRLIFT_HOIST_SEC;
-    const transitEnd = hoistEnd + AIRLIFT_TRANSIT_SEC;
+    const hoistEnd = hoistSec;
+    const transitEnd = hoistEnd + transitSec;
 
     let nx = a.startX;
     let ny = a.startY;
@@ -1744,7 +1773,7 @@ export class SkiSimulation {
     let cableM = AIRLIFT_HELI_OFFSET_Y_M;
 
     if (t < hoistEnd) {
-      const u = clamp(t / AIRLIFT_HOIST_SEC, 0, 1);
+      const u = clamp(t / hoistSec, 0, 1);
       const s = smootherstep(0, 1, u);
       a.phase = 'hoist';
       a.phaseProgress = u;
@@ -1756,7 +1785,7 @@ export class SkiSimulation {
       cableM = lerp(AIRLIFT_HELI_OFFSET_Y_M + 1.0, AIRLIFT_HELI_OFFSET_Y_M, s);
       a.flareActive = true;
     } else if (t < transitEnd) {
-      const u = clamp((t - hoistEnd) / AIRLIFT_TRANSIT_SEC, 0, 1);
+      const u = clamp((t - hoistEnd) / transitSec, 0, 1);
       const s = smootherstep(0, 1, u);
       a.phase = 'transit';
       a.phaseProgress = u;
@@ -1782,7 +1811,7 @@ export class SkiSimulation {
       cableM = AIRLIFT_HELI_OFFSET_Y_M;
       a.flareActive = false;
     } else {
-      const u = clamp((t - transitEnd) / AIRLIFT_DROPOFF_SEC, 0, 1);
+      const u = clamp((t - transitEnd) / dropoffSec, 0, 1);
       const s = smootherstep(0, 1, u);
       a.phase = 'dropoff';
       a.phaseProgress = u;
@@ -1795,7 +1824,7 @@ export class SkiSimulation {
       a.flareActive = false;
     }
 
-    a.progress = clamp(t / AIRLIFT_CARRY_TOTAL_SEC, 0, 1);
+    a.progress = clamp(t / carryTotalSec, 0, 1);
     a.heliX = nx;
     a.heliZ = nz;
     a.heliY = ny + cableM + 0.9;
@@ -1837,7 +1866,7 @@ export class SkiSimulation {
 
     this.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, 0, 0, 0);
 
-    if (this.airliftPhaseTimerSec >= AIRLIFT_CARRY_TOTAL_SEC) {
+    if (this.airliftPhaseTimerSec >= carryTotalSec) {
       this.finishAirlift();
     }
   }
@@ -1865,7 +1894,7 @@ export class SkiSimulation {
       -this.state.surfaceSample.tangentX,
       -this.state.surfaceSample.tangentZ,
     );
-    const recoverSpeed = 11.0;
+    const recoverSpeed = this.gameplayTuning.recoveryAndRescue.airliftRecoverSpeedMps;
     curr.velX = this.state.surfaceSample.tangentX * recoverSpeed;
     curr.velY = this.state.surfaceSample.tangentY * recoverSpeed;
     curr.velZ = this.state.surfaceSample.tangentZ * recoverSpeed;
@@ -2000,7 +2029,7 @@ export class SkiSimulation {
     const farOffPiste =
       this.state.surfaceSample.valid &&
       Math.abs(this.state.surfaceSample.x) >
-        this.state.surfaceSample.halfWidth + WIPEOUT_OFF_PISTE_RESCUE_M;
+        this.state.surfaceSample.halfWidth + this.gameplayTuning.recoveryAndRescue.wipeoutOffPisteRescueM;
 
     if (
       forceSafeX ||
@@ -2034,7 +2063,7 @@ export class SkiSimulation {
       -this.state.surfaceSample.tangentX,
       -this.state.surfaceSample.tangentZ,
     );
-    const recoverSpeed = 10.0;
+    const recoverSpeed = this.gameplayTuning.recoveryAndRescue.localRecoverSpeedMps;
     curr.velX = this.state.surfaceSample.tangentX * recoverSpeed;
     curr.velY = this.state.surfaceSample.tangentY * recoverSpeed;
     curr.velZ = this.state.surfaceSample.tangentZ * recoverSpeed;

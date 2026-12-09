@@ -403,6 +403,7 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
     clockEnabled: false,
     timeRemainingSec: 0,
     maxTimeSec: 90,
+    clockDrainRate: 1,
     sunsetProgress: 0,
     airlift: createInactiveAirliftState(),
     skierId: 'skier_fox',

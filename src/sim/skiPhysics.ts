@@ -7,6 +7,7 @@ import {
   smoothstep,
   wrapAngle,
 } from '../core/math';
+import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
 import type { SkierDef, SurfaceType } from '../content/types';
 import type {
   PlayerIntent,
@@ -28,7 +29,7 @@ import {
   type WorldMoveResult,
 } from './physics/worldContactSolver';
 
-export const SKI_GRAVITY = 22.0;
+export const SKI_GRAVITY = SKI_FEEL_TUNING.gravityMps2;
 export const AIR_DRAG_LINEAR = 0.04;
 export const AIR_DRAG_QUADRATIC = 0.0055;
 const POINTER_STEER_GAIN = 8.0;
@@ -52,12 +53,6 @@ const STICK_TO_FLOOR_STEP_DOWN_M = 0.35;
 const FLOOR_SEAT_BIAS_MPS = 0.65;
 const FLOOR_SAFETY_PENETRATION_M = 0.60;
 
-const WALL_SCRAPE_SPEED_MPS = 13.0;
-const WALL_CRASH_SPEED_MPS = 20.0;
-const LANDING_PISTE_STUMBLE_MPS = 27.0;
-const LANDING_PISTE_WIPEOUT_MPS = 36.0;
-const LANDING_HARD_STUMBLE_MPS = 16.0;
-const LANDING_HARD_WIPEOUT_MPS = 24.0;
 const WIPEOUT_TUMBLE_MU = 0.65;
 
 const WALK_ENTER_FWD_SPEED_MPS = 0.25;
@@ -222,6 +217,7 @@ interface SurfaceDynamicsParams {
  * - Solid 3D wipeout tumble with 3D tangential gravity, tumble friction (`mu = 0.65`), and solid obstacle deflection.
  */
 export class SkiPhysics {
+  private readonly feelTuning: SkiFeelTuning;
   private coyoteTimerSec = 0;
   private coyoteSlopeVelY = 0;
   private coyoteNormalY = 1;
@@ -256,6 +252,10 @@ export class SkiPhysics {
     carveEfficiency: 0.45,
     grip: 1.0,
   };
+
+  constructor(feelTuning: SkiFeelTuning = SKI_FEEL_TUNING) {
+    this.feelTuning = feelTuning;
+  }
 
   reset(): void {
     this.coyoteTimerSec = 0;
@@ -453,7 +453,7 @@ export class SkiPhysics {
       : 0.58 * (skierDef.perk?.type === 'airBoost' ? 1.25 : 1.0);
     const gripTurnScale = 0.55 + 0.45 * clamp(params.grip, 0.25, 1.3);
     const walkGripScale = this.walkingActive ? Math.max(gripTurnScale, 0.85) : gripTurnScale;
-    const turnRateRad = 2.95 * airTurnScale * walkGripScale;
+    const turnRateRad = this.feelTuning.baseTurnRateRadPerSec * airTurnScale * walkGripScale;
     skier.headingRad = wrapAngle(skier.headingRad - steerInput * turnRateRad * dt);
 
     const trailYaw = Math.atan2(-surface.tangentX, -surface.tangentZ);
@@ -544,8 +544,9 @@ export class SkiPhysics {
       let vLat = skier.velX * rHatX + skier.velY * rHatY + skier.velZ * rHatZ;
       this.coyoteSlopeVelY = vFwd * fHatY + vLat * rHatY;
 
-      const normalLoad = SKI_GRAVITY * ny;
-      const netGravFwdAccel = -SKI_GRAVITY * fHatY - params.muK * normalLoad;
+      const gravity = this.feelTuning.gravityMps2;
+      const normalLoad = gravity * ny;
+      const netGravFwdAccel = -gravity * fHatY - params.muK * normalLoad;
       if (this.walkingActive && netGravFwdAccel > WALK_EXIT_GRAV_ACCEL_MPS2) {
         this.walkingActive = false;
         this.walkStallTimerSec = 0;
@@ -553,8 +554,8 @@ export class SkiPhysics {
 
       if (!this.walkingActive) {
         // Exact 3D tangential gravity components: g . f_hat = -g * fHatY, g . r_hat = -g * rHatY
-        vFwd += -SKI_GRAVITY * fHatY * dt;
-        vLat += -SKI_GRAVITY * rHatY * dt;
+        vFwd += -gravity * fHatY * dt;
+        vLat += -gravity * rHatY * dt;
 
         // Zero-uphill poling start assist (yields when flat/uphill gravity cannot overcome friction)
         if (
@@ -593,9 +594,10 @@ export class SkiPhysics {
 
         // Proportional snowplow braking (0 = parallel glide, 1 = full wedge; never boosts uphill)
         if (brakeAmount > 0.01) {
-          const brakeDecel = 27.0 * brakeAmount * dt;
-          if (vFwd > 4.5 && fHatY <= 0.05) {
-            vFwd = Math.max(4.5, vFwd - brakeDecel);
+          const brakeDecel = this.feelTuning.brakeDecelMps2 * brakeAmount * dt;
+          const brakeFloor = this.feelTuning.brakeFloorSpeedMps;
+          if (vFwd > brakeFloor && fHatY <= 0.05) {
+            vFwd = Math.max(brakeFloor, vFwd - brakeDecel);
           } else if (vFwd > 0) {
             vFwd = Math.max(0, vFwd - brakeDecel);
           } else if (vFwd < 0) {
@@ -698,7 +700,7 @@ export class SkiPhysics {
       this.walkStallTimerSec = 0;
       this.coyoteTimerSec = Math.max(0, this.coyoteTimerSec - dt);
       // True 3D ballistic airtime with physical quadratic aerodynamic drag (bounds deep chasm freefall!)
-      skier.velY -= SKI_GRAVITY * dt;
+      skier.velY -= this.feelTuning.gravityMps2 * dt;
       const airSpd = Math.hypot(skier.velX, skier.velY, skier.velZ);
       const airDragFactor = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * dt);
       skier.velX *= airDragFactor;
@@ -779,7 +781,7 @@ export class SkiPhysics {
             skier.velZ * ahead.normalZ;
           const detachThreshold = Math.max(
             CREST_DETACH_MIN_SPEED_MPS,
-            SKI_GRAVITY * Math.max(0.45, ahead.normalY) * CREST_LOOKAHEAD_SEC,
+            this.feelTuning.gravityMps2 * Math.max(0.45, ahead.normalY) * CREST_LOOKAHEAD_SEC,
           );
           if (ahead.normalY < COS_MAX_CLIMBABLE_SLOPE || vDotNAhead > detachThreshold) {
             detaching = true;
@@ -803,7 +805,7 @@ export class SkiPhysics {
     req.velX = skier.velX;
     req.velY = skier.velY;
     req.velZ = skier.velZ;
-    req.gravityY = -SKI_GRAVITY;
+    req.gravityY = -this.feelTuning.gravityMps2;
     req.stickToFloorStepDownM = stickStepDownM;
     req.seatBiasMps = stickStepDownM > 0 && this.activeRampIndex < 0 ? FLOOR_SEAT_BIAS_MPS : 0;
     req.seatNormalX = nx;
@@ -908,10 +910,10 @@ export class SkiPhysics {
       }
 
       if (!ctx.invulnerable) {
-        if (res.wallImpactSpeed >= WALL_CRASH_SPEED_MPS) {
+        if (res.wallImpactSpeed >= this.feelTuning.wallCrashSpeedMps) {
           outcome.wallImpactKind = 'wall_crash';
           outcome.wallImpactSpeed = res.wallImpactSpeed;
-        } else if (res.wallImpactSpeed >= WALL_SCRAPE_SPEED_MPS) {
+        } else if (res.wallImpactSpeed >= this.feelTuning.wallScrapeSpeedMps) {
           outcome.wallImpactKind = 'wall_scrape';
           outcome.wallImpactSpeed = res.wallImpactSpeed;
         }
@@ -960,8 +962,12 @@ export class SkiPhysics {
         );
         const onSoftSnow =
           res.groundKind === 'ramp' || (surface.onPiste && surface.surfaceType !== 'rock');
-        const stumbleThresh = onSoftSnow ? LANDING_PISTE_STUMBLE_MPS : LANDING_HARD_STUMBLE_MPS;
-        const wipeoutThresh = onSoftSnow ? LANDING_PISTE_WIPEOUT_MPS : LANDING_HARD_WIPEOUT_MPS;
+        const stumbleThresh = onSoftSnow
+          ? this.feelTuning.landingPisteStumbleMps
+          : this.feelTuning.landingHardStumbleMps;
+        const wipeoutThresh = onSoftSnow
+          ? this.feelTuning.landingPisteWipeoutMps
+          : this.feelTuning.landingHardWipeoutMps;
 
         if (!ctx.invulnerable) {
           if (normalImpact >= wipeoutThresh) {
@@ -1145,11 +1151,12 @@ export class SkiPhysics {
     const nz = surface.normalZ;
     const airborne = !this.physicallyGrounded || skier.posY > surface.groundY + 0.15;
 
+    const gravity = this.feelTuning.gravityMps2;
     if (!airborne && ny >= COS_MAX_CLIMBABLE_SLOPE) {
       // Exact 3D tangential gravity: g_t = g - (g . n) n
-      const gx = SKI_GRAVITY * ny * nx;
-      const gy = -SKI_GRAVITY * (1 - ny * ny);
-      const gz = SKI_GRAVITY * ny * nz;
+      const gx = gravity * ny * nx;
+      const gy = -gravity * (1 - ny * ny);
+      const gz = gravity * ny * nz;
 
       let vx = skier.velX + gx * dt;
       let vy = skier.velY + gy * dt;
@@ -1163,7 +1170,7 @@ export class SkiPhysics {
 
       // High isotropic tumble friction (mu = 0.65) + snow viscous damping
       const speed = Math.hypot(vx, vy, vz);
-      const decel = (WIPEOUT_TUMBLE_MU * SKI_GRAVITY * ny + 2.2 * speed) * dt;
+      const decel = (WIPEOUT_TUMBLE_MU * gravity * ny + 2.2 * speed) * dt;
       if (speed > 1e-5) {
         const newSpeed = Math.max(0, speed - decel);
         const scale = newSpeed / speed;
@@ -1181,7 +1188,7 @@ export class SkiPhysics {
       skier.velZ = vz;
     } else {
       // Ballistic tumble fall (e.g. chasm drop or airborne knockback)
-      skier.velY -= SKI_GRAVITY * dt;
+      skier.velY -= gravity * dt;
       const damp = Math.exp(-0.25 * dt);
       skier.velX *= damp;
       skier.velZ *= damp;
@@ -1195,7 +1202,7 @@ export class SkiPhysics {
     req.velX = skier.velX;
     req.velY = skier.velY;
     req.velZ = skier.velZ;
-    req.gravityY = -SKI_GRAVITY;
+    req.gravityY = -this.feelTuning.gravityMps2;
     req.stickToFloorStepDownM = airborne ? 0 : 0.25;
     req.seatBiasMps = 0;
     req.collideHazards = true;

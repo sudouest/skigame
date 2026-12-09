@@ -25,6 +25,7 @@ function makeSimState(sunsetProgress: number, airliftActive: boolean): ReadonlyS
     clockEnabled: true,
     timeRemainingSec: 20,
     maxTimeSec: 90,
+    clockDrainRate: 1,
     sunsetProgress,
     skierId: 'skier_fox',
     skierState: airliftActive ? 'airlift' : 'skiing',

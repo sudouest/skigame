@@ -3,10 +3,12 @@ import {
   CAMERA_FRAMING_TUNING,
   CHARACTER_SCALE_TUNING,
   CREATURES,
+  DEFAULT_GAMEPLAY_TUNING,
   DEFAULT_SCENERY_TIER_RULES,
   DEFAULT_SKIER_ID,
   DEFAULT_VISIBILITY_TUNING,
   DELIVERY_ZONES,
+  GOLDEN_GLOW_TUNING,
   HAZARDS,
   LEGACY_CAMERA_FRAMING_TUNING,
   OUTLINE_VISIBILITY_TUNING,
@@ -14,15 +16,23 @@ import {
   PRESENT_COMMON,
   PRESENT_TIERS,
   PRESENTS,
+  PROGRESSIVE_DIFFICULTY_TUNING,
   RAMPS,
   RAMP_GENTLE,
   RAMP_STANDARD,
   RAMP_STEEP,
+  RECOVERY_AND_RESCUE_TUNING,
   SKIER_ORDER,
   SKIERS,
+  SKI_FEEL_TUNING,
   STAGES,
+  SUNSET_CLOCK_TUNING,
   WEATHER_PROFILES,
   computePortraitAspectFactor,
+  computeProgressiveExtraHalfWidthM,
+  computeProgressiveObstacleSpacingScale,
+  computeProgressivePitchScale,
+  computeSunsetClockDrainRate,
   evaluatePresentBobY,
   extractVisualScale,
   getAllPresents,
@@ -32,6 +42,7 @@ import {
   getDeliveryZoneDef,
   getHazardDef,
   getPresentDef,
+  getProgressiveStageUnlockDistanceM,
   getRampDef,
   getSkierDef,
   getStageDef,
@@ -39,6 +50,7 @@ import {
   resolveChildScaleMultiplier,
   resolveChildSlotSpreadMultiplier,
   resolveCreatureScaleMultiplier,
+  resolveGameplayTuning,
   resolvePresentTier,
   resolveSkierVisualScale,
   resolveStageRockStyle,
@@ -460,5 +472,98 @@ describe('content registries & invariants', () => {
     expect(computePortraitAspectFactor(9 / 16)).toBeGreaterThan(0.7);
     expect(computePortraitAspectFactor(9 / 20)).toBe(1.0);
     expect(computePortraitAspectFactor(Number.NaN)).toBe(0);
+  });
+
+  it('exposes documented gameplay tuning defaults, sunset clock acceleration, and sanitized partial overrides', () => {
+    expect(DEFAULT_GAMEPLAY_TUNING.sunsetClock).toBe(SUNSET_CLOCK_TUNING);
+    expect(DEFAULT_GAMEPLAY_TUNING.goldenGlow).toBe(GOLDEN_GLOW_TUNING);
+    expect(DEFAULT_GAMEPLAY_TUNING.progressiveDifficulty).toBe(PROGRESSIVE_DIFFICULTY_TUNING);
+    expect(DEFAULT_GAMEPLAY_TUNING.recoveryAndRescue).toBe(RECOVERY_AND_RESCUE_TUNING);
+    expect(DEFAULT_GAMEPLAY_TUNING.skiFeel).toBe(SKI_FEEL_TUNING);
+
+    // Default Sunset clock hits 2.0x after 2 minutes (120s) and caps at 4.0x
+    expect(computeSunsetClockDrainRate(0)).toBeCloseTo(1.0, 6);
+    expect(computeSunsetClockDrainRate(60)).toBeCloseTo(1.5, 6);
+    expect(computeSunsetClockDrainRate(120)).toBeCloseTo(2.0, 6);
+    expect(computeSunsetClockDrainRate(240)).toBeCloseTo(3.0, 6);
+    expect(computeSunsetClockDrainRate(360)).toBeCloseTo(4.0, 6);
+    expect(computeSunsetClockDrainRate(600)).toBeCloseTo(4.0, 6);
+    expect(computeSunsetClockDrainRate(-15)).toBeCloseTo(1.0, 6);
+    expect(computeSunsetClockDrainRate(Number.NaN)).toBeCloseTo(1.0, 6);
+    expect(
+      computeSunsetClockDrainRate(180, { ...SUNSET_CLOCK_TUNING, doubleRateElapsedSec: 0 }),
+    ).toBe(SUNSET_CLOCK_TUNING.baseDrainRate);
+    expect(
+      computeSunsetClockDrainRate(600, { ...SUNSET_CLOCK_TUNING, maxDrainRate: Infinity }),
+    ).toBeCloseTo(6.0, 6);
+
+    // Progressive difficulty helpers respect toggle & ramp bounds
+    expect(computeProgressiveExtraHalfWidthM(0, true)).toBeCloseTo(
+      PROGRESSIVE_DIFFICULTY_TUNING.openingExtraHalfWidthM,
+      6,
+    );
+    expect(
+      computeProgressiveExtraHalfWidthM(PROGRESSIVE_DIFFICULTY_TUNING.widthRampDistanceM, true),
+    ).toBe(0);
+    expect(computeProgressiveExtraHalfWidthM(0, false)).toBe(0);
+    expect(computeProgressivePitchScale(0, true)).toBeCloseTo(
+      PROGRESSIVE_DIFFICULTY_TUNING.openingPitchScale,
+      6,
+    );
+    expect(
+      computeProgressivePitchScale(PROGRESSIVE_DIFFICULTY_TUNING.pitchRampDistanceM, true),
+    ).toBeCloseTo(1.0, 6);
+    expect(computeProgressivePitchScale(0, false)).toBe(1.0);
+    expect(computeProgressiveObstacleSpacingScale(0, true)).toBeCloseTo(
+      PROGRESSIVE_DIFFICULTY_TUNING.openingObstacleSpacingScale,
+      6,
+    );
+    expect(
+      computeProgressiveObstacleSpacingScale(
+        PROGRESSIVE_DIFFICULTY_TUNING.obstacleRampDistanceM,
+        true,
+      ),
+    ).toBeCloseTo(1.0, 6);
+    expect(computeProgressiveObstacleSpacingScale(0, false)).toBe(1.0);
+    expect(getProgressiveStageUnlockDistanceM('blizzard-ridge')).toBe(10500);
+    expect(getProgressiveStageUnlockDistanceM('unknown-stage')).toBe(0);
+
+    // Partial overrides merge cleanly and sanitize out-of-range inputs
+    expect(resolveGameplayTuning()).toBe(DEFAULT_GAMEPLAY_TUNING);
+    const custom = resolveGameplayTuning({
+      sunsetClock: {
+        initialClockSec: 120,
+        maxClockSec: 60,
+        baseDrainRate: -2,
+        doubleRateElapsedSec: 90,
+        maxDrainRate: Infinity,
+      },
+      progressiveDifficulty: {
+        stageUnlockDistanceM: { 'granite-gorge': 1800 },
+      },
+      recoveryAndRescue: {
+        offPisteSoftRescueM: 25,
+        offPisteHardRescueM: 10,
+      },
+      skiFeel: {
+        wallScrapeSpeedMps: 18,
+        wallCrashSpeedMps: 12,
+        landingPisteStumbleMps: 30,
+        landingPisteWipeoutMps: 20,
+        landingHardStumbleMps: 20,
+        landingHardWipeoutMps: 14,
+      },
+    });
+    expect(custom.sunsetClock.maxClockSec).toBe(60);
+    expect(custom.sunsetClock.initialClockSec).toBe(60);
+    expect(custom.sunsetClock.baseDrainRate).toBe(SUNSET_CLOCK_TUNING.baseDrainRate);
+    expect(custom.sunsetClock.doubleRateElapsedSec).toBe(90);
+    expect(custom.sunsetClock.maxDrainRate).toBe(Infinity);
+    expect(custom.progressiveDifficulty.stageUnlockDistanceM['granite-gorge']).toBe(1800);
+    expect(custom.progressiveDifficulty.stageUnlockDistanceM['icy-black']).toBe(6500);
+    expect(custom.recoveryAndRescue.offPisteHardRescueM).toBe(25);
+    expect(custom.skiFeel.wallCrashSpeedMps).toBe(18);
+    expect(custom.skiFeel.landingPisteWipeoutMps).toBe(30);
+    expect(custom.skiFeel.landingHardWipeoutMps).toBe(20);
   });
 });

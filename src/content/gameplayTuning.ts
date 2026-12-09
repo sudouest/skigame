@@ -1,0 +1,529 @@
+import { clamp, lerp, smoothstep } from '../core/math';
+
+/**
+ * Controls Sunset mode's daylight budget and elapsed-time acceleration.
+ *
+ * The clock begins at `initialClockSec` (capped at `maxClockSec`) and drains at
+ * `baseDrainRate * (1 + elapsedSec / doubleRateElapsedSec)` sunset-seconds per real second:
+ * - At 0:00 elapsed: 1.0x speed
+ * - At 1:00 elapsed: 1.5x speed
+ * - At 2:00 elapsed (`doubleRateElapsedSec`): 2.0x speed
+ * - Capped at `maxDrainRate` (4.0x by 6:00)
+ *
+ * Physics `dt`, animation timers, and `Golden Glow` duration stay in real time.
+ */
+export interface SunsetClockTuning {
+  /** Starting sunset daylight budget in sunset-seconds at the beginning of a run. */
+  readonly initialClockSec: number;
+  /** Maximum sunset daylight cap (sunset-seconds) when delivery time bonuses are awarded. */
+  readonly maxClockSec: number;
+  /** Initial clock drain multiplier at run start (`elapsedSec = 0`). */
+  readonly baseDrainRate: number;
+  /** Active run seconds until clock drain reaches `2 * baseDrainRate`. Set `<= 0` or `Infinity` for constant rate. */
+  readonly doubleRateElapsedSec: number;
+  /** Upper bound on the clock drain multiplier so late runs stay legible. Set `Infinity` to uncap. */
+  readonly maxDrainRate: number;
+}
+
+export const SUNSET_CLOCK_TUNING: SunsetClockTuning = {
+  initialClockSec: 75,
+  maxClockSec: 90,
+  baseDrainRate: 1.0,
+  doubleRateElapsedSec: 120,
+  maxDrainRate: 4.0,
+};
+
+/**
+ * Tuning for the slalom-gate Golden Glow bonus window.
+ */
+export interface GoldenGlowTuning {
+  /** Real-time duration (seconds) granted or refreshed when skiing through a slalom gate. */
+  readonly durationSec: number;
+  /** Point multiplier locked onto gifts collected while Golden Glow is active (time bonus stays 1x). */
+  readonly pointMultiplier: number;
+}
+
+export const GOLDEN_GLOW_TUNING: GoldenGlowTuning = {
+  durationSec: 6.0,
+  pointMultiplier: 2,
+};
+
+/**
+ * Distance-driven summit-to-valley progression curves used when `progressiveDifficulty` is enabled.
+ */
+export interface ProgressiveDifficultyTuning {
+  /** Extra piste half-width (meters) added at 0 m that narrows smoothly toward `0`. */
+  readonly openingExtraHalfWidthM: number;
+  /** Downhill distance (meters) over which `openingExtraHalfWidthM` eases down to `0`. */
+  readonly widthRampDistanceM: number;
+  /** Slope pitch multiplier at 0 m (`< 1` keeps opening runs gentler before easing to `1.0`). */
+  readonly openingPitchScale: number;
+  /** Downhill distance (meters) over which slope pitch reaches `1.0`x stage steepness. */
+  readonly pitchRampDistanceM: number;
+  /** Static obstacle spacing multiplier at 0 m (`> 1` makes the opening meadow sparser). */
+  readonly openingObstacleSpacingScale: number;
+  /** Downhill distance (meters) over which obstacle spacing tightens linearly to `1.0`x. */
+  readonly obstacleRampDistanceM: number;
+  /** Minimum cumulative run distance (meters) before each stage ID can appear at a fork. */
+  readonly stageUnlockDistanceM: Readonly<Record<string, number>>;
+}
+
+export const PROGRESSIVE_DIFFICULTY_TUNING: ProgressiveDifficultyTuning = {
+  openingExtraHalfWidthM: 7.5,
+  widthRampDistanceM: 12500,
+  openingPitchScale: 0.78,
+  pitchRampDistanceM: 10000,
+  openingObstacleSpacingScale: 1.65,
+  obstacleRampDistanceM: 13000,
+  stageUnlockDistanceM: {
+    'powder-bowl': 0,
+    'sunny-blue': 0,
+    'granite-gorge': 2500,
+    'icy-black': 6500,
+    'blizzard-ridge': 10500,
+  },
+};
+
+/**
+ * Crash recovery speeds, off-piste rescue thresholds, and helicopter airlift phase timings.
+ */
+export interface RecoveryAndRescueTuning {
+  /** Brief post-stumble invulnerability grace period (real seconds). */
+  readonly stumbleInvulnerableSec: number;
+  /** Wipeout tumble duration multiplier for `stumbleGuard` couriers (e.g. Badger). */
+  readonly stumbleGuardWipeoutRecoveryScale: number;
+  /** Meters beyond the piste edge where slowing/walking triggers delayed helicopter rescue. */
+  readonly offPisteSoftRescueM: number;
+  /** Real seconds spent stalled beyond `offPisteSoftRescueM` before airlift triggers. */
+  readonly offPisteStallDelaySec: number;
+  /** Meters beyond the piste edge that immediately triggers off-piste helicopter rescue. */
+  readonly offPisteHardRescueM: number;
+  /** Meters beyond the piste edge after a wipeout tumble that escalates local recovery to airlift. */
+  readonly wipeoutOffPisteRescueM: number;
+  /** Initial tumble seconds while the distress flare burns before helicopter hoist. */
+  readonly airliftTumbleSec: number;
+  /** Duration (seconds) to hoist the skier up to cruise height. */
+  readonly airliftHoistSec: number;
+  /** Duration (seconds) of the helicopter flight back to the safe trail spine. */
+  readonly airliftTransitSec: number;
+  /** Duration (seconds) to lower the skier onto the groomed trail. */
+  readonly airliftDropoffSec: number;
+  /** Initial downhill launch speed (m/s) when starting or resetting a run. */
+  readonly initialRunSpeedMps: number;
+  /** Forward speed (m/s) restored after standing up from a local wipeout. */
+  readonly localRecoverSpeedMps: number;
+  /** Forward speed (m/s) restored when dropped off by the rescue helicopter. */
+  readonly airliftRecoverSpeedMps: number;
+}
+
+export const RECOVERY_AND_RESCUE_TUNING: RecoveryAndRescueTuning = {
+  stumbleInvulnerableSec: 0.55,
+  stumbleGuardWipeoutRecoveryScale: 0.85,
+  offPisteSoftRescueM: 20,
+  offPisteStallDelaySec: 0.75,
+  offPisteHardRescueM: 30,
+  wipeoutOffPisteRescueM: 20,
+  airliftTumbleSec: 0.5,
+  airliftHoistSec: 0.25,
+  airliftTransitSec: 0.72,
+  airliftDropoffSec: 0.28,
+  initialRunSpeedMps: 14.0,
+  localRecoverSpeedMps: 10.0,
+  airliftRecoverSpeedMps: 11.0,
+};
+
+/**
+ * Core feel and forgivingness knobs for skiing gravity, turning, braking, and impact thresholds.
+ * Low-level solver/numerical tolerances remain inside `skiPhysics.ts` and `joltContactSolver.ts`.
+ */
+export interface SkiFeelTuning {
+  /** Downhill and ballistic gravity acceleration (m/s^2), shared with aerial gift arc generation. */
+  readonly gravityMps2: number;
+  /** Baseline carving yaw rate (rad/s) before surface grip and airborne multipliers. */
+  readonly baseTurnRateRadPerSec: number;
+  /** Full-wedge snowplow deceleration (m/s^2). */
+  readonly brakeDecelMps2: number;
+  /** Minimum downhill speed (m/s) preserved while snowplow braking so braking never halts mid-run. */
+  readonly brakeFloorSpeedMps: number;
+  /** Normal impact speed (m/s) against >52 deg cliffs/walls that causes a stumble. */
+  readonly wallScrapeSpeedMps: number;
+  /** Normal impact speed (m/s) against >52 deg cliffs/walls that causes a full wipeout. */
+  readonly wallCrashSpeedMps: number;
+  /** Soft-snow landing normal impact speed (m/s) that causes a stumble. */
+  readonly landingPisteStumbleMps: number;
+  /** Soft-snow landing normal impact speed (m/s) that causes a full wipeout. */
+  readonly landingPisteWipeoutMps: number;
+  /** Hard-surface/rock landing normal impact speed (m/s) that causes a stumble. */
+  readonly landingHardStumbleMps: number;
+  /** Hard-surface/rock landing normal impact speed (m/s) that causes a full wipeout. */
+  readonly landingHardWipeoutMps: number;
+}
+
+export const SKI_FEEL_TUNING: SkiFeelTuning = {
+  gravityMps2: 22.0,
+  baseTurnRateRadPerSec: 2.95,
+  brakeDecelMps2: 27.0,
+  brakeFloorSpeedMps: 4.5,
+  wallScrapeSpeedMps: 13.0,
+  wallCrashSpeedMps: 20.0,
+  landingPisteStumbleMps: 27.0,
+  landingPisteWipeoutMps: 36.0,
+  landingHardStumbleMps: 16.0,
+  landingHardWipeoutMps: 24.0,
+};
+
+/**
+ * Cross-cutting gameplay tuning configuration injected into `SkiSimulation`.
+ * Individual character/present/hazard/stage parameters intentionally stay on their content defs.
+ */
+export interface GameplayTuning {
+  readonly sunsetClock: SunsetClockTuning;
+  readonly goldenGlow: GoldenGlowTuning;
+  readonly progressiveDifficulty: ProgressiveDifficultyTuning;
+  readonly recoveryAndRescue: RecoveryAndRescueTuning;
+  readonly skiFeel: SkiFeelTuning;
+}
+
+export interface PartialGameplayTuning {
+  readonly sunsetClock?: Partial<SunsetClockTuning>;
+  readonly goldenGlow?: Partial<GoldenGlowTuning>;
+  readonly progressiveDifficulty?: Partial<ProgressiveDifficultyTuning>;
+  readonly recoveryAndRescue?: Partial<RecoveryAndRescueTuning>;
+  readonly skiFeel?: Partial<SkiFeelTuning>;
+}
+
+export const DEFAULT_GAMEPLAY_TUNING: GameplayTuning = {
+  sunsetClock: SUNSET_CLOCK_TUNING,
+  goldenGlow: GOLDEN_GLOW_TUNING,
+  progressiveDifficulty: PROGRESSIVE_DIFFICULTY_TUNING,
+  recoveryAndRescue: RECOVERY_AND_RESCUE_TUNING,
+  skiFeel: SKI_FEEL_TUNING,
+};
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+function positiveFiniteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function nonNegativeFiniteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function sanitizeDoubleRateElapsedSec(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (value === Infinity) return Infinity;
+  if (Number.isFinite(value) && value >= 0) return value;
+  return fallback;
+}
+
+function sanitizeMaxDrainRate(
+  value: number | undefined,
+  baseRate: number,
+  fallback: number,
+): number {
+  if (value === undefined) return Math.max(baseRate, fallback);
+  if (value === Infinity) return Infinity;
+  if (Number.isFinite(value)) return Math.max(baseRate, value);
+  return Math.max(baseRate, fallback);
+}
+
+/**
+ * Computes the active Sunset clock drain multiplier at `elapsedSec` active play seconds.
+ * Scales linearly from `baseDrainRate` at `0s` to `2 * baseDrainRate` at `doubleRateElapsedSec`,
+ * clamped to `maxDrainRate` when finite.
+ */
+export function computeSunsetClockDrainRate(
+  elapsedSec: number,
+  tuning: SunsetClockTuning = SUNSET_CLOCK_TUNING,
+): number {
+  const baseRate = positiveFiniteOr(tuning.baseDrainRate, SUNSET_CLOCK_TUNING.baseDrainRate);
+  const safeElapsed = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+  const doubleSec = tuning.doubleRateElapsedSec;
+  if (doubleSec === Infinity || !Number.isFinite(doubleSec) || doubleSec <= 0) {
+    return baseRate;
+  }
+  const rawRate = baseRate * (1 + safeElapsed / doubleSec);
+  if (tuning.maxDrainRate === Infinity || !Number.isFinite(tuning.maxDrainRate)) {
+    return rawRate;
+  }
+  const cap = Math.max(baseRate, tuning.maxDrainRate);
+  return Math.min(rawRate, cap);
+}
+
+/**
+ * Returns extra piste half-width (meters) granted early in progressive runs before tapering to `0`.
+ */
+export function computeProgressiveExtraHalfWidthM(
+  distanceM: number,
+  progressiveDifficulty: boolean,
+  tuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
+): number {
+  if (!progressiveDifficulty) return 0;
+  const safeDist = Number.isFinite(distanceM) ? Math.max(0, distanceM) : 0;
+  const extraHw = nonNegativeFiniteOr(
+    tuning.openingExtraHalfWidthM,
+    PROGRESSIVE_DIFFICULTY_TUNING.openingExtraHalfWidthM,
+  );
+  const rampDist = positiveFiniteOr(
+    tuning.widthRampDistanceM,
+    PROGRESSIVE_DIFFICULTY_TUNING.widthRampDistanceM,
+  );
+  return lerp(extraHw, 0, smoothstep(0, rampDist, safeDist));
+}
+
+/**
+ * Returns the distance-scaled slope pitch multiplier (`openingPitchScale` -> `1.0`) for a segment start.
+ */
+export function computeProgressivePitchScale(
+  distanceM: number,
+  progressiveDifficulty: boolean,
+  tuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
+): number {
+  if (!progressiveDifficulty) return 1.0;
+  const safeDist = Number.isFinite(distanceM) ? Math.max(0, distanceM) : 0;
+  const openingPitch = clamp(
+    positiveFiniteOr(tuning.openingPitchScale, PROGRESSIVE_DIFFICULTY_TUNING.openingPitchScale),
+    0.1,
+    2.0,
+  );
+  const rampDist = positiveFiniteOr(
+    tuning.pitchRampDistanceM,
+    PROGRESSIVE_DIFFICULTY_TUNING.pitchRampDistanceM,
+  );
+  return lerp(openingPitch, 1.0, smoothstep(0, rampDist, safeDist));
+}
+
+/**
+ * Returns the distance-scaled obstacle spacing multiplier (`openingObstacleSpacingScale` -> `1.0`).
+ */
+export function computeProgressiveObstacleSpacingScale(
+  distanceM: number,
+  progressiveDifficulty: boolean,
+  tuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
+): number {
+  if (!progressiveDifficulty) return 1.0;
+  const safeDist = Number.isFinite(distanceM) ? Math.max(0, distanceM) : 0;
+  const openingSpacing = clamp(
+    positiveFiniteOr(
+      tuning.openingObstacleSpacingScale,
+      PROGRESSIVE_DIFFICULTY_TUNING.openingObstacleSpacingScale,
+    ),
+    0.2,
+    5.0,
+  );
+  const rampDist = positiveFiniteOr(
+    tuning.obstacleRampDistanceM,
+    PROGRESSIVE_DIFFICULTY_TUNING.obstacleRampDistanceM,
+  );
+  return lerp(openingSpacing, 1.0, clamp(safeDist / rampDist, 0, 1));
+}
+
+/**
+ * Looks up the minimum cumulative distance (meters) before a fork can offer `stageId`.
+ */
+export function getProgressiveStageUnlockDistanceM(
+  stageId: string,
+  tuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
+): number {
+  const val = tuning.stageUnlockDistanceM[stageId];
+  return val !== undefined && Number.isFinite(val) ? Math.max(0, val) : 0;
+}
+
+/**
+ * Merges optional partial tuning overrides onto `DEFAULT_GAMEPLAY_TUNING` with full bounds sanitization.
+ */
+export function resolveGameplayTuning(overrides?: PartialGameplayTuning): GameplayTuning {
+  if (!overrides) {
+    return DEFAULT_GAMEPLAY_TUNING;
+  }
+
+  const sc = overrides.sunsetClock;
+  const maxClockSec = Math.max(20, finiteOr(sc?.maxClockSec, SUNSET_CLOCK_TUNING.maxClockSec));
+  const initialClockSec = clamp(
+    finiteOr(sc?.initialClockSec, SUNSET_CLOCK_TUNING.initialClockSec),
+    5,
+    maxClockSec,
+  );
+  const baseDrainRate = positiveFiniteOr(sc?.baseDrainRate, SUNSET_CLOCK_TUNING.baseDrainRate);
+  const sunsetClock: SunsetClockTuning = {
+    initialClockSec,
+    maxClockSec,
+    baseDrainRate,
+    doubleRateElapsedSec: sanitizeDoubleRateElapsedSec(
+      sc?.doubleRateElapsedSec,
+      SUNSET_CLOCK_TUNING.doubleRateElapsedSec,
+    ),
+    maxDrainRate: sanitizeMaxDrainRate(
+      sc?.maxDrainRate,
+      baseDrainRate,
+      SUNSET_CLOCK_TUNING.maxDrainRate,
+    ),
+  };
+
+  const gg = overrides.goldenGlow;
+  const goldenGlow: GoldenGlowTuning = {
+    durationSec: positiveFiniteOr(gg?.durationSec, GOLDEN_GLOW_TUNING.durationSec),
+    pointMultiplier: positiveFiniteOr(gg?.pointMultiplier, GOLDEN_GLOW_TUNING.pointMultiplier),
+  };
+
+  const pd = overrides.progressiveDifficulty;
+  const mergedUnlocks: Record<string, number> = {
+    ...PROGRESSIVE_DIFFICULTY_TUNING.stageUnlockDistanceM,
+  };
+  if (pd?.stageUnlockDistanceM) {
+    for (const [id, dist] of Object.entries(pd.stageUnlockDistanceM)) {
+      if (Number.isFinite(dist)) {
+        mergedUnlocks[id] = Math.max(0, dist);
+      }
+    }
+  }
+  const progressiveDifficulty: ProgressiveDifficultyTuning = {
+    openingExtraHalfWidthM: nonNegativeFiniteOr(
+      pd?.openingExtraHalfWidthM,
+      PROGRESSIVE_DIFFICULTY_TUNING.openingExtraHalfWidthM,
+    ),
+    widthRampDistanceM: positiveFiniteOr(
+      pd?.widthRampDistanceM,
+      PROGRESSIVE_DIFFICULTY_TUNING.widthRampDistanceM,
+    ),
+    openingPitchScale: clamp(
+      positiveFiniteOr(pd?.openingPitchScale, PROGRESSIVE_DIFFICULTY_TUNING.openingPitchScale),
+      0.1,
+      2.0,
+    ),
+    pitchRampDistanceM: positiveFiniteOr(
+      pd?.pitchRampDistanceM,
+      PROGRESSIVE_DIFFICULTY_TUNING.pitchRampDistanceM,
+    ),
+    openingObstacleSpacingScale: clamp(
+      positiveFiniteOr(
+        pd?.openingObstacleSpacingScale,
+        PROGRESSIVE_DIFFICULTY_TUNING.openingObstacleSpacingScale,
+      ),
+      0.2,
+      5.0,
+    ),
+    obstacleRampDistanceM: positiveFiniteOr(
+      pd?.obstacleRampDistanceM,
+      PROGRESSIVE_DIFFICULTY_TUNING.obstacleRampDistanceM,
+    ),
+    stageUnlockDistanceM: mergedUnlocks,
+  };
+
+  const rr = overrides.recoveryAndRescue;
+  const offPisteSoftRescueM = positiveFiniteOr(
+    rr?.offPisteSoftRescueM,
+    RECOVERY_AND_RESCUE_TUNING.offPisteSoftRescueM,
+  );
+  const offPisteHardRescueM = Math.max(
+    offPisteSoftRescueM,
+    positiveFiniteOr(rr?.offPisteHardRescueM, RECOVERY_AND_RESCUE_TUNING.offPisteHardRescueM),
+  );
+  const recoveryAndRescue: RecoveryAndRescueTuning = {
+    stumbleInvulnerableSec: nonNegativeFiniteOr(
+      rr?.stumbleInvulnerableSec,
+      RECOVERY_AND_RESCUE_TUNING.stumbleInvulnerableSec,
+    ),
+    stumbleGuardWipeoutRecoveryScale: clamp(
+      positiveFiniteOr(
+        rr?.stumbleGuardWipeoutRecoveryScale,
+        RECOVERY_AND_RESCUE_TUNING.stumbleGuardWipeoutRecoveryScale,
+      ),
+      0.1,
+      2.0,
+    ),
+    offPisteSoftRescueM,
+    offPisteStallDelaySec: positiveFiniteOr(
+      rr?.offPisteStallDelaySec,
+      RECOVERY_AND_RESCUE_TUNING.offPisteStallDelaySec,
+    ),
+    offPisteHardRescueM,
+    wipeoutOffPisteRescueM: positiveFiniteOr(
+      rr?.wipeoutOffPisteRescueM,
+      RECOVERY_AND_RESCUE_TUNING.wipeoutOffPisteRescueM,
+    ),
+    airliftTumbleSec: positiveFiniteOr(
+      rr?.airliftTumbleSec,
+      RECOVERY_AND_RESCUE_TUNING.airliftTumbleSec,
+    ),
+    airliftHoistSec: positiveFiniteOr(
+      rr?.airliftHoistSec,
+      RECOVERY_AND_RESCUE_TUNING.airliftHoistSec,
+    ),
+    airliftTransitSec: positiveFiniteOr(
+      rr?.airliftTransitSec,
+      RECOVERY_AND_RESCUE_TUNING.airliftTransitSec,
+    ),
+    airliftDropoffSec: positiveFiniteOr(
+      rr?.airliftDropoffSec,
+      RECOVERY_AND_RESCUE_TUNING.airliftDropoffSec,
+    ),
+    initialRunSpeedMps: positiveFiniteOr(
+      rr?.initialRunSpeedMps,
+      RECOVERY_AND_RESCUE_TUNING.initialRunSpeedMps,
+    ),
+    localRecoverSpeedMps: positiveFiniteOr(
+      rr?.localRecoverSpeedMps,
+      RECOVERY_AND_RESCUE_TUNING.localRecoverSpeedMps,
+    ),
+    airliftRecoverSpeedMps: positiveFiniteOr(
+      rr?.airliftRecoverSpeedMps,
+      RECOVERY_AND_RESCUE_TUNING.airliftRecoverSpeedMps,
+    ),
+  };
+
+  const sf = overrides.skiFeel;
+  const wallScrapeSpeedMps = positiveFiniteOr(
+    sf?.wallScrapeSpeedMps,
+    SKI_FEEL_TUNING.wallScrapeSpeedMps,
+  );
+  const wallCrashSpeedMps = Math.max(
+    wallScrapeSpeedMps,
+    positiveFiniteOr(sf?.wallCrashSpeedMps, SKI_FEEL_TUNING.wallCrashSpeedMps),
+  );
+  const landingPisteStumbleMps = positiveFiniteOr(
+    sf?.landingPisteStumbleMps,
+    SKI_FEEL_TUNING.landingPisteStumbleMps,
+  );
+  const landingPisteWipeoutMps = Math.max(
+    landingPisteStumbleMps,
+    positiveFiniteOr(sf?.landingPisteWipeoutMps, SKI_FEEL_TUNING.landingPisteWipeoutMps),
+  );
+  const landingHardStumbleMps = positiveFiniteOr(
+    sf?.landingHardStumbleMps,
+    SKI_FEEL_TUNING.landingHardStumbleMps,
+  );
+  const landingHardWipeoutMps = Math.max(
+    landingHardStumbleMps,
+    positiveFiniteOr(sf?.landingHardWipeoutMps, SKI_FEEL_TUNING.landingHardWipeoutMps),
+  );
+  const skiFeel: SkiFeelTuning = {
+    gravityMps2: positiveFiniteOr(sf?.gravityMps2, SKI_FEEL_TUNING.gravityMps2),
+    baseTurnRateRadPerSec: positiveFiniteOr(
+      sf?.baseTurnRateRadPerSec,
+      SKI_FEEL_TUNING.baseTurnRateRadPerSec,
+    ),
+    brakeDecelMps2: positiveFiniteOr(sf?.brakeDecelMps2, SKI_FEEL_TUNING.brakeDecelMps2),
+    brakeFloorSpeedMps: nonNegativeFiniteOr(
+      sf?.brakeFloorSpeedMps,
+      SKI_FEEL_TUNING.brakeFloorSpeedMps,
+    ),
+    wallScrapeSpeedMps,
+    wallCrashSpeedMps,
+    landingPisteStumbleMps,
+    landingPisteWipeoutMps,
+    landingHardStumbleMps,
+    landingHardWipeoutMps,
+  };
+
+  return {
+    sunsetClock,
+    goldenGlow,
+    progressiveDifficulty,
+    recoveryAndRescue,
+    skiFeel,
+  };
+}

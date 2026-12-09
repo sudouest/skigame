@@ -1027,6 +1027,8 @@ export interface ReadonlySimState {
   readonly clockEnabled: boolean;
   readonly timeRemainingSec: number;
   readonly maxTimeSec: number;
+  /** Active Sunset clock drain multiplier (1.0x at start, 2.0x after 2 minutes of play). */
+  readonly clockDrainRate: number;
   readonly sunsetProgress: number;
 
   readonly skierId: string;
