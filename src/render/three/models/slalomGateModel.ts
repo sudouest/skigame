@@ -3,27 +3,53 @@ import type { GraphicsUtils } from '../graphicsUtils';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {
   buildMergedTexturedGeometry,
-  buildTaperedPostGeometry,
   createProceduralCanvasTexture,
-  drawFolkStar,
   makeAtlasTile,
   type AtlasTileRect,
   type TexturedGeometryPart,
 } from './proceduralModelUtils';
 
-export const SLALOM_GATE_ATLAS_SIZE = 512;
+export const SLALOM_GATE_ATLAS_SIZE = 1024;
 export const SLALOM_POLE_BASE_Y = -1.1;
 export const SLALOM_POLE_TOP_Y = 2.95;
+export const SLALOM_POLE_OUTWARD_LEAN_RAD = 0.068;
+export const SLALOM_PENNANT_LENGTH_M = 1.62;
+export const SLALOM_PENNANT_BOX_HEIGHT_M = 1.08;
 
-export type SlalomGateTileName = 'woodPost' | 'snowCuff' | 'redFlag' | 'blueFlag';
+export type SlalomGateTileName =
+  | 'woodPost'
+  | 'woodTrim'
+  | 'woodFinial'
+  | 'snowCap'
+  | 'sunBanner'
+  | 'bannerEdge';
 export type SlalomGateAtlasTile = AtlasTileRect;
 
 export const SLALOM_GATE_ATLAS_TILES: Readonly<Record<SlalomGateTileName, SlalomGateAtlasTile>> = {
-  woodPost: makeAtlasTile(0, 0, 256, 256, SLALOM_GATE_ATLAS_SIZE, 4),
-  snowCuff: makeAtlasTile(256, 0, 256, 256, SLALOM_GATE_ATLAS_SIZE, 4),
-  redFlag: makeAtlasTile(0, 256, 256, 256, SLALOM_GATE_ATLAS_SIZE, 4),
-  blueFlag: makeAtlasTile(256, 256, 256, 256, SLALOM_GATE_ATLAS_SIZE, 4),
+  woodPost: makeAtlasTile(0, 0, 512, 512, SLALOM_GATE_ATLAS_SIZE, 4),
+  woodTrim: makeAtlasTile(512, 0, 256, 256, SLALOM_GATE_ATLAS_SIZE, 4),
+  woodFinial: makeAtlasTile(768, 0, 256, 256, SLALOM_GATE_ATLAS_SIZE, 4),
+  snowCap: makeAtlasTile(512, 256, 512, 256, SLALOM_GATE_ATLAS_SIZE, 4),
+  sunBanner: makeAtlasTile(0, 512, 768, 512, SLALOM_GATE_ATLAS_SIZE, 4),
+  bannerEdge: makeAtlasTile(768, 512, 256, 512, SLALOM_GATE_ATLAS_SIZE, 4),
 };
+
+/**
+ * Evaluates the normalized vertical bounds `[botTy, topTy]` in `[0, 1]` along the
+ * wavy tapered smiling-sun pennant silhouette for `u` in `[0, 1]`.
+ */
+export function evalSlalomPennantBounds(
+  u: number,
+): { readonly topTy: number; readonly botTy: number } {
+  const t = u < 0 ? 0 : u > 1 ? 1 : u;
+  const taper = 1 - t * t * (1.8 - 0.8 * t);
+  const halfH = 0.016 + 0.424 * taper;
+  const midTy = 0.5 + 0.028 * Math.sin(t * Math.PI * 1.6 - 0.35) * t;
+  return {
+    topTy: midTy + halfH,
+    botTy: midTy - halfH,
+  };
+}
 
 function paintTile(
   ctx: CanvasRenderingContext2D,
@@ -38,205 +64,1023 @@ function paintTile(
   ctx.restore();
 }
 
-function paintFlagTile(
+function drawWoodKnot(
   ctx: CanvasRenderingContext2D,
-  t: AtlasTileRect,
-  topHex: string,
-  midHex: string,
-  bottomHex: string,
-  trimHex: string,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
 ): void {
+  ctx.save();
+  ctx.strokeStyle = '#3c1b09';
+  ctx.lineWidth = 3;
+  for (const scale of [1.0, 0.65, 0.34]) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * scale, ry * scale, 0.04, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function paintWoodPostTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
   paintTile(ctx, t, (tile) => {
-    const grad = ctx.createLinearGradient(tile.px, tile.py, tile.px + tile.pw, tile.py + tile.ph);
-    grad.addColorStop(0, topHex);
-    grad.addColorStop(0.55, midHex);
-    grad.addColorStop(1, bottomHex);
+    // Periodic horizontal gradient so u=0 and u=1 cylinder seams match smoothly
+    const grad = ctx.createLinearGradient(tile.px, tile.py, tile.px + tile.pw, tile.py);
+    grad.addColorStop(0, '#8d5123');
+    grad.addColorStop(0.22, '#b8763e');
+    grad.addColorStop(0.5, '#965726');
+    grad.addColorStop(0.78, '#b5733b');
+    grad.addColorStop(1, '#8d5123');
     ctx.fillStyle = grad;
     ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
 
-    // Cream & gold folk border trim
-    ctx.strokeStyle = trimHex;
-    ctx.lineWidth = 10;
-    ctx.strokeRect(tile.px + 10, tile.py + 10, tile.pw - 20, tile.ph - 20);
+    // Subtle warm cinnamon highlight streaks
+    ctx.strokeStyle = 'rgba(205, 141, 80, 0.42)';
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 9; i++) {
+      const x = tile.px + 28 + i * 54;
+      const bow = i % 2 === 0 ? 11 : -11;
+      ctx.beginPath();
+      ctx.moveTo(x, tile.py);
+      ctx.bezierCurveTo(
+        x + bow,
+        tile.py + tile.ph * 0.33,
+        x - bow,
+        tile.py + tile.ph * 0.66,
+        x,
+        tile.py + tile.ph,
+      );
+      ctx.stroke();
+    }
 
-    // Warm cream inner diamond & folk star emblem
-    const cx = tile.px + tile.pw * 0.42;
-    const cy = tile.py + tile.ph * 0.5;
-    drawFolkStar(ctx, cx, cy, 42, 22, '#f7eedb');
+    // Hand-drawn dark walnut woodgrain curves staying away from x=0/pw edges
+    ctx.strokeStyle = '#401e0a';
+    ctx.lineWidth = 3.2;
+    for (let i = 0; i < 11; i++) {
+      const x = tile.px + 20 + i * 47;
+      const bow = (i % 3 === 0 ? 13 : -9) * (i % 2 === 0 ? 1 : -1);
+      ctx.beginPath();
+      ctx.moveTo(x, tile.py);
+      ctx.bezierCurveTo(
+        x + bow,
+        tile.py + tile.ph * 0.34,
+        x - bow * 0.85,
+        tile.py + tile.ph * 0.68,
+        x,
+        tile.py + tile.ph,
+      );
+      ctx.stroke();
+    }
 
-    ctx.fillStyle = trimHex;
+    // Concentric wood knots placed away from the u=0/1 seam
+    drawWoodKnot(ctx, tile.px + tile.pw * 0.16, tile.py + tile.ph * 0.38, 12, 30);
+    drawWoodKnot(ctx, tile.px + tile.pw * 0.52, tile.py + tile.ph * 0.64, 13, 34);
+    drawWoodKnot(ctx, tile.px + tile.pw * 0.84, tile.py + tile.ph * 0.34, 11, 28);
+
+    // Fine vertical bark check splits
+    ctx.strokeStyle = '#2f1506';
+    ctx.lineWidth = 2.4;
+    for (const [fx, fy0, fy1] of [
+      [0.29, 0.14, 0.36],
+      [0.68, 0.18, 0.44],
+      [0.39, 0.58, 0.84],
+    ] as const) {
+      const x = tile.px + tile.pw * fx;
+      ctx.beginPath();
+      ctx.moveTo(x, tile.py + tile.ph * fy0);
+      ctx.lineTo(x + 3, tile.py + tile.ph * fy1);
+      ctx.stroke();
+    }
+  });
+}
+
+function paintWoodTrimTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+  paintTile(ctx, t, (tile) => {
+    const woodGrad = ctx.createLinearGradient(tile.px, tile.py, tile.px + tile.pw, tile.py);
+    woodGrad.addColorStop(0, '#874c20');
+    woodGrad.addColorStop(0.25, '#b2703a');
+    woodGrad.addColorStop(0.5, '#915424');
+    woodGrad.addColorStop(0.75, '#af6e38');
+    woodGrad.addColorStop(1, '#874c20');
+    ctx.fillStyle = woodGrad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    // Subtle vertical grain under the decorative bands
+    ctx.strokeStyle = 'rgba(62, 30, 10, 0.45)';
+    ctx.lineWidth = 2.5;
+    for (let i = 0; i < 6; i++) {
+      const x = tile.px + 22 + i * 42;
+      ctx.beginPath();
+      ctx.moveTo(x, tile.py);
+      ctx.lineTo(x + (i % 2 === 0 ? 4 : -4), tile.py + tile.ph);
+      ctx.stroke();
+    }
+
+    // Top and bottom carved ink grooves
+    ctx.strokeStyle = '#361909';
+    ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.arc(tile.px + tile.pw * 0.78, cy, 12, 0, Math.PI * 2);
+    ctx.moveTo(tile.px, tile.py + 12);
+    ctx.lineTo(tile.px + tile.pw, tile.py + 12);
+    ctx.moveTo(tile.px, tile.py + tile.ph - 12);
+    ctx.lineTo(tile.px + tile.pw, tile.py + tile.ph - 12);
+    ctx.stroke();
+
+    // Two bold horizontal golden-ochre decorative bands matching concept art
+    for (const [yStartFrac, yEndFrac] of [
+      [0.24, 0.41],
+      [0.59, 0.76],
+    ] as const) {
+      const by = tile.py + tile.ph * yStartFrac;
+      const bh = tile.ph * (yEndFrac - yStartFrac);
+      const bandGrad = ctx.createLinearGradient(tile.px, by, tile.px, by + bh);
+      bandGrad.addColorStop(0, '#f4c55b');
+      bandGrad.addColorStop(0.5, '#dc9b2d');
+      bandGrad.addColorStop(1, '#b6741a');
+      ctx.fillStyle = bandGrad;
+      ctx.fillRect(tile.px, by, tile.pw, bh);
+
+      ctx.strokeStyle = '#3b1c0a';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(tile.px, by);
+      ctx.lineTo(tile.px + tile.pw, by);
+      ctx.moveTo(tile.px, by + bh);
+      ctx.lineTo(tile.px + tile.pw, by + bh);
+      ctx.stroke();
+    }
+  });
+}
+
+function paintWoodFinialTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+  paintTile(ctx, t, (tile) => {
+    const cx = tile.px + tile.pw * 0.5;
+    const cy = tile.py + tile.ph * 0.44;
+    const rad = ctx.createRadialGradient(cx, cy, 12, cx, cy, tile.pw * 0.64);
+    rad.addColorStop(0, '#c68446');
+    rad.addColorStop(0.55, '#9f602c');
+    rad.addColorStop(1, '#663615');
+    ctx.fillStyle = rad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    ctx.strokeStyle = '#47220c';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 6; i++) {
+      const y = tile.py + 28 + i * 38;
+      ctx.beginPath();
+      ctx.moveTo(tile.px, y);
+      ctx.quadraticCurveTo(cx, y + (i % 2 === 0 ? 14 : -12), tile.px + tile.pw, y);
+      ctx.stroke();
+    }
+  });
+}
+
+function paintSnowCapTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+  paintTile(ctx, t, (tile) => {
+    // CanvasTexture flipY = true: top of tile maps to v = 1 (snow dome), bottom to v = 0 (underside)
+    const grad = ctx.createLinearGradient(tile.px, tile.py, tile.px, tile.py + tile.ph);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.48, '#ffffff');
+    grad.addColorStop(0.72, '#eef6fc');
+    grad.addColorStop(0.88, '#cfe3f5');
+    grad.addColorStop(1, '#b2cde6');
+    ctx.fillStyle = grad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    ctx.strokeStyle = '#c2daf0';
+    ctx.lineWidth = 5;
+    for (const [sx, sy, sw] of [
+      [0.1, 0.72, 0.34],
+      [0.52, 0.76, 0.38],
+      [0.24, 0.88, 0.44],
+    ] as const) {
+      const x0 = tile.px + tile.pw * sx;
+      const y0 = tile.py + tile.ph * sy;
+      const w = tile.pw * sw;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(x0 + w * 0.5, y0 - 12, x0 + w, y0 + 2);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#9ebcd9';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(tile.px, tile.py + tile.ph * 0.9);
+    for (let i = 1; i <= 16; i++) {
+      const f = i / 16;
+      const x = tile.px + f * tile.pw;
+      const y = tile.py + tile.ph * 0.9 + Math.sin(f * Math.PI * 6) * 7;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  });
+}
+
+interface Pt2D {
+  readonly x: number;
+  readonly y: number;
+}
+
+function segmentIntersect2D(a: Pt2D, b: Pt2D, c: Pt2D, d: Pt2D): Pt2D | null {
+  const rX = b.x - a.x;
+  const rY = b.y - a.y;
+  const sX = d.x - c.x;
+  const sY = d.y - c.y;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-6) return null;
+  const qpx = c.x - a.x;
+  const qpy = c.y - a.y;
+  const t = (qpx * sY - qpy * sX) / denom;
+  const u = (qpx * rY - qpy * rX) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+    return { x: a.x + t * rX, y: a.y + t * rY };
+  }
+  return null;
+}
+
+function drawSmilingSunEmblem(
+  ctx: CanvasRenderingContext2D,
+  sunCx: number,
+  sunCy: number,
+): void {
+  const ink = '#54200d';
+  const baseR = 50;
+  const faceR = 54;
+
+  // 16 alternating sinuous flame-shaped rays
+  for (let i = 0; i < 16; i++) {
+    const angle = (i / 16) * Math.PI * 2 - Math.PI * 0.5;
+    const isLong = i % 2 === 0;
+    const tipR = isLong ? 112 : 90;
+    const baseHalfAng = 0.145;
+    const sway = (isLong ? 12 : -9) * (i % 4 < 2 ? 1 : -1);
+
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    const perpX = -dirY;
+    const perpY = dirX;
+
+    const bLx = sunCx + Math.cos(angle - baseHalfAng) * baseR;
+    const bLy = sunCy + Math.sin(angle - baseHalfAng) * baseR;
+    const bRx = sunCx + Math.cos(angle + baseHalfAng) * baseR;
+    const bRy = sunCy + Math.sin(angle + baseHalfAng) * baseR;
+    const tipX = sunCx + dirX * tipR + perpX * (sway * 0.45);
+    const tipY = sunCy + dirY * tipR + perpY * (sway * 0.45);
+
+    const raySpan = tipR - baseR;
+    const mid1R = baseR + raySpan * 0.38;
+    const mid2R = baseR + raySpan * 0.72;
+
+    ctx.beginPath();
+    ctx.moveTo(bLx, bLy);
+    ctx.bezierCurveTo(
+      sunCx + dirX * mid1R - perpX * (7.5 - sway * 0.4),
+      sunCy + dirY * mid1R - perpY * (7.5 - sway * 0.4),
+      sunCx + dirX * mid2R + perpX * (sway * 0.7 - 2),
+      sunCy + dirY * mid2R + perpY * (sway * 0.7 - 2),
+      tipX,
+      tipY,
+    );
+    ctx.bezierCurveTo(
+      sunCx + dirX * mid2R + perpX * (sway * 0.7 + 2),
+      sunCy + dirY * mid2R + perpY * (sway * 0.7 + 2),
+      sunCx + dirX * mid1R + perpX * (7.5 + sway * 0.4),
+      sunCy + dirY * mid1R + perpY * (7.5 + sway * 0.4),
+      bRx,
+      bRy,
+    );
+    ctx.closePath();
+
+    const rayGrad = ctx.createRadialGradient(sunCx, sunCy, baseR * 0.85, sunCx, sunCy, tipR);
+    rayGrad.addColorStop(0, '#ea8d17');
+    rayGrad.addColorStop(0.55, '#f9be2e');
+    rayGrad.addColorStop(1, '#ffd445');
+    ctx.fillStyle = rayGrad;
     ctx.fill();
+
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 4.2;
+    ctx.stroke();
+  }
+
+  // Sun disc face
+  const faceGrad = ctx.createRadialGradient(
+    sunCx,
+    sunCy - faceR * 0.18,
+    faceR * 0.14,
+    sunCx,
+    sunCy,
+    faceR,
+  );
+  faceGrad.addColorStop(0, '#ffef8f');
+  faceGrad.addColorStop(0.62, '#ffd347');
+  faceGrad.addColorStop(1, '#eda122');
+
+  ctx.fillStyle = faceGrad;
+  ctx.beginPath();
+  ctx.arc(sunCx, sunCy, faceR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 4.8;
+  ctx.stroke();
+
+  // Warm symmetric cheek blushes
+  ctx.fillStyle = 'rgba(235, 114, 42, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(sunCx - 26, sunCy + 9, 9.5, 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(sunCx + 26, sunCy + 9, 9.5, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Symmetric joyful facial features (mirrors identically on left & right gate poles)
+  const featureInk = '#4a1b0a';
+  ctx.strokeStyle = featureInk;
+  ctx.fillStyle = featureInk;
+  ctx.lineCap = 'round';
+
+  // Delicate symmetric arched eyebrows
+  ctx.lineWidth = 2.8;
+  for (const side of [-1, 1] as const) {
+    const ex = sunCx + side * 18;
+    ctx.beginPath();
+    ctx.moveTo(ex - side * 8, sunCy - 14);
+    ctx.quadraticCurveTo(ex, sunCy - 19, ex + side * 8, sunCy - 14);
+    ctx.stroke();
+  }
+
+  // Happy closed crescent-arch eyes
+  ctx.lineWidth = 3.8;
+  for (const side of [-1, 1] as const) {
+    const ex = sunCx + side * 18;
+    ctx.beginPath();
+    ctx.arc(ex, sunCy - 1, 9.2, Math.PI * 1.16, Math.PI * 1.84);
+    ctx.stroke();
+  }
+
+  // Small symmetric nose bridge
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(sunCx, sunCy + 3, 3.6, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.stroke();
+
+  // Warm joyful smile with subtle corner dimple ticks
+  ctx.lineWidth = 3.8;
+  ctx.beginPath();
+  ctx.arc(sunCx, sunCy + 7, 15.5, Math.PI * 0.18, Math.PI * 0.82);
+  ctx.stroke();
+
+  ctx.lineWidth = 2.6;
+  for (const side of [-1, 1] as const) {
+    const dx = sunCx + side * 13.5;
+    const dy = sunCy + 15.5;
+    ctx.beginPath();
+    ctx.moveTo(dx - side * 2, dy + 2.5);
+    ctx.lineTo(dx + side * 2.5, dy - 1.5);
+    ctx.stroke();
+  }
+}
+
+function paintSunBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+  paintTile(ctx, t, (tile) => {
+    const pad = 4;
+    const innerX = tile.px + pad;
+    const innerW = tile.pw - pad * 2;
+    const innerY = tile.py + pad;
+    const innerH = tile.ph - pad * 2;
+    const toX = (tx: number): number => innerX + tx * innerW;
+    const toY = (ty: number): number => innerY + (1 - ty) * innerH;
+
+    // Base fill in golden trim hue for clean mipmap bleed at edges
+    const goldGrad = ctx.createLinearGradient(tile.px, tile.py, tile.px, tile.py + tile.ph);
+    goldGrad.addColorStop(0, '#f6be32');
+    goldGrad.addColorStop(0.55, '#eaab25');
+    goldGrad.addColorStop(1, '#dd951b');
+    ctx.fillStyle = goldGrad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    const steps = 40;
+    const topOuter: Pt2D[] = [];
+    const botOuter: Pt2D[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const b = evalSlalomPennantBounds(u);
+      topOuter.push({ x: toX(u), y: toY(b.topTy) });
+      botOuter.push({ x: toX(u), y: toY(b.botTy) });
+    }
+
+    // Inward normal-offset crimson contour (flush at u=0 pole edge, meeting cleanly at sharp tip)
+    const insetPx = 23;
+    const topInnerRaw: Pt2D[] = [];
+    const botInnerRaw: Pt2D[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const i0 = Math.max(0, i - 1);
+      const i1 = Math.min(steps, i + 1);
+
+      const tdx = topOuter[i1]!.x - topOuter[i0]!.x;
+      const tdy = topOuter[i1]!.y - topOuter[i0]!.y;
+      const tLen = Math.hypot(tdx, tdy) || 1;
+      const tnx = -tdy / tLen;
+      const tny = tdx / tLen;
+
+      const bdx = botOuter[i1]!.x - botOuter[i0]!.x;
+      const bdy = botOuter[i1]!.y - botOuter[i0]!.y;
+      const bLen = Math.hypot(bdx, bdy) || 1;
+      const bnx = bdy / bLen;
+      const bny = -bdx / bLen;
+
+      topInnerRaw.push({
+        x: i === 0 ? toX(0) : Math.max(toX(0), topOuter[i]!.x + tnx * insetPx),
+        y: topOuter[i]!.y + tny * insetPx,
+      });
+      botInnerRaw.push({
+        x: i === 0 ? toX(0) : Math.max(toX(0), botOuter[i]!.x + bnx * insetPx),
+        y: botOuter[i]!.y + bny * insetPx,
+      });
+    }
+
+    let tipCutoffIdx = steps;
+    let tipInnerPt: Pt2D = {
+      x: topInnerRaw[steps]!.x,
+      y: (topInnerRaw[steps]!.y + botInnerRaw[steps]!.y) * 0.5,
+    };
+    for (let i = 0; i < steps; i++) {
+      const hit = segmentIntersect2D(
+        topInnerRaw[i]!,
+        topInnerRaw[i + 1]!,
+        botInnerRaw[i]!,
+        botInnerRaw[i + 1]!,
+      );
+      if (hit) {
+        tipCutoffIdx = i;
+        tipInnerPt = hit;
+        break;
+      }
+      if (topInnerRaw[i + 1]!.y >= botInnerRaw[i + 1]!.y) {
+        tipCutoffIdx = i;
+        tipInnerPt = {
+          x: (topInnerRaw[i]!.x + topInnerRaw[i + 1]!.x) * 0.5,
+          y: (topInnerRaw[i]!.y + botInnerRaw[i]!.y) * 0.5,
+        };
+        break;
+      }
+    }
+
+    const traceInnerCrimsonPath = (): void => {
+      ctx.beginPath();
+      ctx.moveTo(topInnerRaw[0]!.x, topInnerRaw[0]!.y);
+      for (let i = 1; i <= tipCutoffIdx; i++) {
+        ctx.lineTo(topInnerRaw[i]!.x, topInnerRaw[i]!.y);
+      }
+      ctx.lineTo(tipInnerPt.x, tipInnerPt.y);
+      for (let i = tipCutoffIdx; i >= 0; i--) {
+        ctx.lineTo(botInnerRaw[i]!.x, botInnerRaw[i]!.y);
+      }
+      ctx.closePath();
+    };
+
+    // Clip to inner crimson cloth and paint rich scarlet-crimson fill & soft cloth folds
+    ctx.save();
+    traceInnerCrimsonPath();
+    ctx.clip();
+
+    const redGrad = ctx.createLinearGradient(
+      toX(0),
+      toY(0.95),
+      toX(0.92),
+      toY(0.1),
+    );
+    redGrad.addColorStop(0, '#da3329');
+    redGrad.addColorStop(0.55, '#c4231d');
+    redGrad.addColorStop(1, '#9e1714');
+    ctx.fillStyle = redGrad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    // Soft painterly diagonal cloth-fold shadow & highlight ribbons
+    ctx.fillStyle = 'rgba(115, 16, 14, 0.34)';
+    for (const [x0, y0, x1, y1, w] of [
+      [0.14, 0.92, 0.34, 0.14, 34],
+      [0.44, 0.88, 0.66, 0.22, 30],
+    ] as const) {
+      ctx.beginPath();
+      ctx.moveTo(toX(x0), toY(y0));
+      ctx.lineTo(toX(x0) + w, toY(y0));
+      ctx.lineTo(toX(x1) + w * 0.7, toY(y1));
+      ctx.lineTo(toX(x1), toY(y1));
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.fillStyle = 'rgba(242, 82, 58, 0.24)';
+    for (const [x0, y0, x1, y1, w] of [
+      [0.24, 0.9, 0.45, 0.18, 28],
+      [0.56, 0.82, 0.78, 0.34, 22],
+    ] as const) {
+      ctx.beginPath();
+      ctx.moveTo(toX(x0), toY(y0));
+      ctx.lineTo(toX(x0) + w, toY(y0));
+      ctx.lineTo(toX(x1) + w * 0.65, toY(y1));
+      ctx.lineTo(toX(x1), toY(y1));
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Pole-edge contact shadow (u in [0, 0.08])
+    const poleAo = ctx.createLinearGradient(toX(0), 0, toX(0.09), 0);
+    poleAo.addColorStop(0, 'rgba(84, 14, 10, 0.55)');
+    poleAo.addColorStop(1, 'rgba(84, 14, 10, 0)');
+    ctx.fillStyle = poleAo;
+    ctx.fillRect(tile.px, tile.py, toX(0.1) - tile.px, tile.ph);
+
+    // Smiling 16-ray golden sun emblem centered in left-mid field
+    const sunTx = 0.33;
+    const sunBounds = evalSlalomPennantBounds(sunTx);
+    const sunTy = (sunBounds.topTy + sunBounds.botTy) * 0.5;
+    drawSmilingSunEmblem(ctx, toX(sunTx), toY(sunTy));
+    ctx.restore();
+
+    // Crisp inner maroon ink line along gold/crimson border (open at u=0 pole edge)
+    ctx.strokeStyle = '#591910';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(topInnerRaw[0]!.x, topInnerRaw[0]!.y);
+    for (let i = 1; i <= tipCutoffIdx; i++) {
+      ctx.lineTo(topInnerRaw[i]!.x, topInnerRaw[i]!.y);
+    }
+    ctx.lineTo(tipInnerPt.x, tipInnerPt.y);
+    for (let i = tipCutoffIdx; i >= 0; i--) {
+      ctx.lineTo(botInnerRaw[i]!.x, botInnerRaw[i]!.y);
+    }
+    ctx.stroke();
+
+    // Crisp dark chestnut outer ink border along outer top, tip, and bottom edges
+    ctx.strokeStyle = '#4d1c0c';
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(topOuter[0]!.x, topOuter[0]!.y + 2);
+    for (let i = 1; i <= steps; i++) {
+      ctx.lineTo(topOuter[i]!.x, topOuter[i]!.y + 2);
+    }
+    for (let i = steps; i >= 0; i--) {
+      ctx.lineTo(botOuter[i]!.x, botOuter[i]!.y - 2);
+    }
+    ctx.stroke();
+  });
+}
+
+function paintBannerEdgeTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+  paintTile(ctx, t, (tile) => {
+    const grad = ctx.createLinearGradient(tile.px, tile.py, tile.px, tile.py + tile.ph);
+    grad.addColorStop(0, '#f6be32');
+    grad.addColorStop(0.5, '#eaab25');
+    grad.addColorStop(1, '#df951b');
+    ctx.fillStyle = grad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    ctx.strokeStyle = '#4d1c0c';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(tile.px, tile.py + 5);
+    ctx.lineTo(tile.px + tile.pw, tile.py + 5);
+    ctx.moveTo(tile.px, tile.py + tile.ph - 5);
+    ctx.lineTo(tile.px + tile.pw, tile.py + tile.ph - 5);
+    ctx.stroke();
   });
 }
 
 /**
- * Paints the shared 512x512 procedural storybook slalom gate atlas (carved wood,
- * snow cuff, folk crimson pennant, and alpine blue pennant).
+ * Paints the shared 1024x1024 procedural storybook slalom gate atlas (carved wood shaft,
+ * double gold trim bands, wood finial, snow cap/drift, and crimson-and-gold smiling sun pennant).
  */
 export function drawSlalomGateAtlas(ctx: CanvasRenderingContext2D): void {
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  paintTile(ctx, SLALOM_GATE_ATLAS_TILES.woodPost, (t) => {
-    const grad = ctx.createLinearGradient(t.px, t.py, t.px + t.pw, t.py);
-    grad.addColorStop(0, '#5e3b22');
-    grad.addColorStop(0.35, '#8a5d3b');
-    grad.addColorStop(0.65, '#784e2f');
-    grad.addColorStop(1, '#52321b');
-    ctx.fillStyle = grad;
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-
-    ctx.strokeStyle = 'rgba(54, 30, 14, 0.45)';
-    ctx.lineWidth = 5;
-    for (let i = 0; i < 6; i++) {
-      const gx = t.px + 22 + i * 38;
-      ctx.beginPath();
-      ctx.moveTo(gx, t.py);
-      ctx.lineTo(gx + (i % 2 === 0 ? 8 : -8), t.py + t.ph);
-      ctx.stroke();
-    }
-
-    // Carved gold/cream decorative band near pole top
-    ctx.fillStyle = '#e5be6b';
-    ctx.fillRect(t.px, t.py + 28, t.pw, 16);
-  });
-
-  paintTile(ctx, SLALOM_GATE_ATLAS_TILES.snowCuff, (t) => {
-    const grad = ctx.createLinearGradient(t.px, t.py, t.px, t.py + t.ph);
-    grad.addColorStop(0, '#ffffff');
-    grad.addColorStop(0.65, '#eef6ff');
-    grad.addColorStop(1, '#c9ddf2');
-    ctx.fillStyle = grad;
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-  });
-
-  paintFlagTile(
-    ctx,
-    SLALOM_GATE_ATLAS_TILES.redFlag,
-    '#cf4934',
-    '#b53324',
-    '#871f17',
-    '#e8bd63',
-  );
-
-  paintFlagTile(
-    ctx,
-    SLALOM_GATE_ATLAS_TILES.blueFlag,
-    '#3f82a8',
-    '#2a6287',
-    '#1c4461',
-    '#e8bd63',
-  );
+  paintWoodPostTile(ctx, SLALOM_GATE_ATLAS_TILES.woodPost);
+  paintWoodTrimTile(ctx, SLALOM_GATE_ATLAS_TILES.woodTrim);
+  paintWoodFinialTile(ctx, SLALOM_GATE_ATLAS_TILES.woodFinial);
+  paintSnowCapTile(ctx, SLALOM_GATE_ATLAS_TILES.snowCap);
+  paintSunBannerTile(ctx, SLALOM_GATE_ATLAS_TILES.sunBanner);
+  paintBannerEdgeTile(ctx, SLALOM_GATE_ATLAS_TILES.bannerEdge);
 
   ctx.restore();
 }
 
 /**
- * Builds a watertight, outward-wound tapered pennant prism extending along +X from 0 to `lengthM`.
+ * Builds a watertight, outward-wound wavy triangular pennant mesh extending along `+X`
+ * with group `0` (`sunBanner`) on front/back faces and group `1` (`bannerEdge`) on rim edges.
  */
 export function buildSlalomPennantGeometry(
-  lengthM = 1.05,
-  rootHeightM = 0.66,
-  tipHeightM = 0.2,
-  thicknessM = 0.055,
+  lengthM = SLALOM_PENNANT_LENGTH_M,
+  boxHeightM = SLALOM_PENNANT_BOX_HEIGHT_M,
+  thicknessM = 0.064,
+  rootLeanRad = 0,
 ): THREE.BufferGeometry {
-  const halfT = thicknessM * 0.5;
-  const rY = rootHeightM * 0.5;
-  const tY = tipHeightM * 0.5;
+  const uSegs = 20;
+  const vSegs = 4;
+  const stride = vSegs + 1;
+  const vertCount = (uSegs + 1) * stride;
 
-  const blF: readonly [number, number, number] = [0, -rY, halfT];
-  const brF: readonly [number, number, number] = [lengthM, -tY, halfT];
-  const trF: readonly [number, number, number] = [lengthM, tY, halfT];
-  const tlF: readonly [number, number, number] = [0, rY, halfT];
+  const frontPos = new Float32Array(vertCount * 3);
+  const backPos = new Float32Array(vertCount * 3);
+  const uvCoords = new Float32Array(vertCount * 2);
 
-  const blB: readonly [number, number, number] = [0, -rY, -halfT];
-  const brB: readonly [number, number, number] = [lengthM, -tY, -halfT];
-  const trB: readonly [number, number, number] = [lengthM, tY, -halfT];
-  const tlB: readonly [number, number, number] = [0, rY, -halfT];
+  const tanLean = Math.tan(rootLeanRad);
+  for (let i = 0; i <= uSegs; i++) {
+    const u = i / uSegs;
+    const { topTy, botTy } = evalSlalomPennantBounds(u);
+    const zCenter = 0.075 * Math.sin(u * Math.PI * 1.45) * (0.35 + 0.65 * u);
+    const halfT = thicknessM * 0.5 * (1 - 0.44 * u);
+
+    for (let j = 0; j <= vSegs; j++) {
+      const s = j / vSegs;
+      const ty = botTy + s * (topTy - botTy);
+      const y = (ty - 0.5) * boxHeightM;
+      const xRoot = -y * tanLean;
+      const x = xRoot * (1 - u) + lengthM * u;
+
+      const idx = i * stride + j;
+      const i3 = idx * 3;
+      const i2 = idx * 2;
+
+      frontPos[i3] = x;
+      frontPos[i3 + 1] = y;
+      frontPos[i3 + 2] = zCenter + halfT;
+
+      backPos[i3] = x;
+      backPos[i3 + 1] = y;
+      backPos[i3 + 2] = zCenter - halfT;
+
+      uvCoords[i2] = u;
+      uvCoords[i2 + 1] = ty;
+    }
+  }
 
   const positions: number[] = [];
   const uvs: number[] = [];
 
   const pushTri = (
-    a: readonly [number, number, number],
-    ua: readonly [number, number],
-    b: readonly [number, number, number],
-    ub: readonly [number, number],
-    c: readonly [number, number, number],
-    uc: readonly [number, number],
+    pArrA: Float32Array,
+    idxA: number,
+    uvA: readonly [number, number],
+    pArrB: Float32Array,
+    idxB: number,
+    uvB: readonly [number, number],
+    pArrC: Float32Array,
+    idxC: number,
+    uvC: readonly [number, number],
   ): void => {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    uvs.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
+    const a3 = idxA * 3;
+    const b3 = idxB * 3;
+    const c3 = idxC * 3;
+    positions.push(
+      pArrA[a3]!,
+      pArrA[a3 + 1]!,
+      pArrA[a3 + 2]!,
+      pArrB[b3]!,
+      pArrB[b3 + 1]!,
+      pArrB[b3 + 2]!,
+      pArrC[c3]!,
+      pArrC[c3 + 1]!,
+      pArrC[c3 + 2]!,
+    );
+    uvs.push(uvA[0], uvA[1], uvB[0], uvB[1], uvC[0], uvC[1]);
   };
 
-  const pushQuad = (
-    a: readonly [number, number, number],
-    ua: readonly [number, number],
-    b: readonly [number, number, number],
-    ub: readonly [number, number],
-    c: readonly [number, number, number],
-    uc: readonly [number, number],
-    d: readonly [number, number, number],
-    ud: readonly [number, number],
-  ): void => {
-    pushTri(a, ua, b, ub, c, uc);
-    pushTri(a, ua, c, uc, d, ud);
-  };
+  const getUv = (idx: number): readonly [number, number] => [
+    uvCoords[idx * 2]!,
+    uvCoords[idx * 2 + 1]!,
+  ];
 
-  // Front (+Z) & Back (-Z) faces map cleanly onto full [0, 1] flag tile
-  pushQuad(blF, [0, 0], brF, [1, 0], trF, [1, 1], tlF, [0, 1]);
-  pushQuad(brB, [1, 0], blB, [0, 0], tlB, [0, 1], trB, [1, 1]);
-  // Edges
-  pushQuad(tlF, [0, 1], trF, [1, 1], trB, [1, 0.9], tlB, [0, 0.9]);
-  pushQuad(blB, [0, 0.1], brB, [1, 0.1], brF, [1, 0], blF, [0, 0]);
-  pushQuad(blB, [0, 0], blF, [0.1, 0], tlF, [0.1, 1], tlB, [0, 1]);
-  pushQuad(brF, [0.9, 0], brB, [1, 0], trB, [1, 1], trF, [0.9, 1]);
+  // Group 0: Front (+Z) & Back (-Z) banner faces mapped onto full [u, ty] coordinates
+  for (let i = 0; i < uSegs; i++) {
+    for (let j = 0; j < vSegs; j++) {
+      const i00 = i * stride + j;
+      const i10 = (i + 1) * stride + j;
+      const i11 = (i + 1) * stride + (j + 1);
+      const i01 = i * stride + (j + 1);
+
+      const uv00 = getUv(i00);
+      const uv10 = getUv(i10);
+      const uv11 = getUv(i11);
+      const uv01 = getUv(i01);
+
+      // Front (+Z)
+      pushTri(frontPos, i00, uv00, frontPos, i10, uv10, frontPos, i11, uv11);
+      pushTri(frontPos, i00, uv00, frontPos, i11, uv11, frontPos, i01, uv01);
+
+      // Back (-Z)
+      pushTri(backPos, i10, uv10, backPos, i00, uv00, backPos, i01, uv01);
+      pushTri(backPos, i10, uv10, backPos, i01, uv01, backPos, i11, uv11);
+    }
+  }
+  const faceVertexCount = positions.length / 3;
+
+  // Group 1: Watertight outward-wound edge rims (top, bottom, root, tip)
+  // Top edge (j = vSegs, outward +Y)
+  for (let i = 0; i < uSegs; i++) {
+    const i0 = i * stride + vSegs;
+    const i1 = (i + 1) * stride + vSegs;
+    const u0 = i / uSegs;
+    const u1 = (i + 1) / uSegs;
+    pushTri(frontPos, i0, [u0, 0.95], frontPos, i1, [u1, 0.95], backPos, i1, [u1, 0.05]);
+    pushTri(frontPos, i0, [u0, 0.95], backPos, i1, [u1, 0.05], backPos, i0, [u0, 0.05]);
+  }
+
+  // Bottom edge (j = 0, outward -Y)
+  for (let i = 0; i < uSegs; i++) {
+    const i0 = i * stride;
+    const i1 = (i + 1) * stride;
+    const u0 = i / uSegs;
+    const u1 = (i + 1) / uSegs;
+    pushTri(backPos, i0, [u0, 0.05], backPos, i1, [u1, 0.05], frontPos, i1, [u1, 0.95]);
+    pushTri(backPos, i0, [u0, 0.05], frontPos, i1, [u1, 0.95], frontPos, i0, [u0, 0.95]);
+  }
+
+  // Root edge (i = 0, outward -X)
+  for (let j = 0; j < vSegs; j++) {
+    const j0 = j;
+    const j1 = j + 1;
+    const v0 = j / vSegs;
+    const v1 = (j + 1) / vSegs;
+    pushTri(backPos, j0, [0.1, v0], frontPos, j0, [0.9, v0], frontPos, j1, [0.9, v1]);
+    pushTri(backPos, j0, [0.1, v0], frontPos, j1, [0.9, v1], backPos, j1, [0.1, v1]);
+  }
+
+  // Tip edge (i = uSegs, outward +X)
+  for (let j = 0; j < vSegs; j++) {
+    const j0 = uSegs * stride + j;
+    const j1 = uSegs * stride + j + 1;
+    const v0 = j / vSegs;
+    const v1 = (j + 1) / vSegs;
+    pushTri(frontPos, j0, [0.9, v0], backPos, j0, [0.1, v0], backPos, j1, [0.1, v1]);
+    pushTri(frontPos, j0, [0.9, v0], backPos, j1, [0.1, v1], frontPos, j1, [0.9, v1]);
+  }
+
+  const edgeVertexCount = positions.length / 3 - faceVertexCount;
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
+  geo.addGroup(0, faceVertexCount, 0);
+  geo.addGroup(faceVertexCount, edgeVertexCount, 1);
   return geo;
 }
 
-export function buildSlalomPoleGeometry(
-  flagTile: 'redFlag' | 'blueFlag',
-  label: string,
-): THREE.BufferGeometry {
+function poleAxisPos(
+  s: number,
+  localX = 0,
+  localZ = 0,
+): { readonly tx: number; readonly ty: number; readonly tz: number } {
+  const cos = Math.cos(SLALOM_POLE_OUTWARD_LEAN_RAD);
+  const sin = Math.sin(SLALOM_POLE_OUTWARD_LEAN_RAD);
+  return {
+    tx: localX * cos - s * sin,
+    ty: localX * sin + s * cos,
+    tz: localZ,
+  };
+}
+
+function makePoleRingGeometry(radius: number, tube: number): THREE.BufferGeometry {
+  const geo = new THREE.TorusGeometry(radius, tube, 8, 14);
+  geo.rotateX(Math.PI * 0.5);
+  return geo;
+}
+
+/**
+ * Builds the carved timber slalom pole assembly with decorative double gold trim bands,
+ * turned ball finial with snow cap, organic base snowdrift, and inward smiling-sun pennant.
+ */
+export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferGeometry {
+  const lean = SLALOM_POLE_OUTWARD_LEAN_RAD;
+  const rBot = 0.156;
+  const rTop = 0.126;
+  const sBot = (SLALOM_POLE_BASE_Y + rBot * Math.sin(lean)) / Math.cos(lean);
+  const sTop = SLALOM_POLE_TOP_Y;
+  const shaftLen = sTop - sBot;
+  const shaftMidS = (sBot + sTop) * 0.5;
+  const shaftCenter = poleAxisPos(shaftMidS);
+
+  const lowerTrimPos = poleAxisPos(0.44);
+  const midTrimPos = poleAxisPos(1.6);
+  const midCollarPos = poleAxisPos(1.75);
+  const upperCollarLowPos = poleAxisPos(2.86);
+  const upperTrimPos = poleAxisPos(2.92);
+  const upperCollarHighPos = poleAxisPos(2.98);
+  const finialNeckPos = poleAxisPos(3.04);
+  const finialBallPos = poleAxisPos(3.19);
+
+  const snowCrownPos = poleAxisPos(3.31, -0.015, 0);
+  const snowOuterLipPos = poleAxisPos(3.25, -0.108, 0);
+  const snowInnerCheekPos = poleAxisPos(3.26, 0.088, 0);
+  const snowFrontCheekPos = poleAxisPos(3.27, -0.02, 0.082);
+  const snowBackCheekPos = poleAxisPos(3.27, -0.02, -0.082);
+
   const parts: TexturedGeometryPart<SlalomGateTileName>[] = [
-    // Carved vertical timber pole extending into the snow
+    // 1. Main tapered round wooden pole shaft grounded below snowline
     {
-      geometry: buildTaperedPostGeometry(0.18, 0.18, 0.14, 0.14, SLALOM_POLE_BASE_Y, SLALOM_POLE_TOP_Y),
+      geometry: new THREE.CylinderGeometry(rTop, rBot, shaftLen, 12, 1, false),
       tile: 'woodPost',
+      groupTiles: { 0: 'woodPost', 1: 'woodFinial', 2: 'woodFinial' },
+      ...shaftCenter,
+      rz: lean,
     },
-    // Rounded timber cap finial
+    // 2. Lower decorative double gold-band sleeve
     {
-      geometry: new THREE.CylinderGeometry(0.095, 0.11, 0.16, 8),
-      tile: 'woodPost',
-      ty: SLALOM_POLE_TOP_Y + 0.07,
+      geometry: new THREE.CylinderGeometry(0.15, 0.152, 0.2, 12, 1, false),
+      tile: 'woodTrim',
+      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      ...lowerTrimPos,
+      rz: lean,
     },
-    // Snow mound collar at y = 0
+    // 3. Mid decorative double gold-band sleeve
     {
-      geometry: new THREE.CylinderGeometry(0.14, 0.28, 0.24, 8),
-      tile: 'snowCuff',
+      geometry: new THREE.CylinderGeometry(0.141, 0.143, 0.22, 12, 1, false),
+      tile: 'woodTrim',
+      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      ...midTrimPos,
+      rz: lean,
+    },
+    // 4. Mid protruding carved wooden collar ring
+    {
+      geometry: makePoleRingGeometry(0.142, 0.026),
+      tile: 'woodFinial',
+      ...midCollarPos,
+      rz: lean,
+    },
+    // 5. Upper double carved collar rings & sleeve above pennant
+    {
+      geometry: makePoleRingGeometry(0.132, 0.024),
+      tile: 'woodFinial',
+      ...upperCollarLowPos,
+      rz: lean,
+    },
+    {
+      geometry: new THREE.CylinderGeometry(0.133, 0.134, 0.1, 12, 1, false),
+      tile: 'woodTrim',
+      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      ...upperTrimPos,
+      rz: lean,
+    },
+    {
+      geometry: makePoleRingGeometry(0.13, 0.023),
+      tile: 'woodFinial',
+      ...upperCollarHighPos,
+      rz: lean,
+    },
+    // 6. Turned finial neck & plump ball finial
+    {
+      geometry: new THREE.CylinderGeometry(0.088, 0.104, 0.1, 10, 1, false),
+      tile: 'woodFinial',
+      ...finialNeckPos,
+      rz: lean,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.156, 12, 10),
+      tile: 'woodFinial',
+      ...finialBallPos,
+      rz: lean,
+      sy: 0.96,
+    },
+    // 7. Sculpted puffy snow cap draped on finial ball (symmetric in Z)
+    {
+      geometry: new THREE.SphereGeometry(0.136, 10, 8),
+      tile: 'snowCap',
+      ...snowCrownPos,
+      rz: lean,
+      sx: 1.08,
+      sy: 0.62,
+      sz: 0.96,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.088, 8, 6),
+      tile: 'snowCap',
+      ...snowOuterLipPos,
+      rz: lean,
+      sx: 0.95,
+      sy: 0.72,
+      sz: 0.88,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.08, 8, 6),
+      tile: 'snowCap',
+      ...snowInnerCheekPos,
+      rz: lean,
+      sx: 0.92,
+      sy: 0.68,
+      sz: 0.86,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.084, 8, 6),
+      tile: 'snowCap',
+      ...snowFrontCheekPos,
+      rz: lean,
+      sx: 0.96,
+      sy: 0.64,
+      sz: 0.88,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.084, 8, 6),
+      tile: 'snowCap',
+      ...snowBackCheekPos,
+      rz: lean,
+      sx: 0.96,
+      sy: 0.64,
+      sz: 0.88,
+    },
+    // 8. Wavy triangular crimson-and-gold smiling-sun pennant extending inward (+X)
+    {
+      geometry: buildSlalomPennantGeometry(
+        SLALOM_PENNANT_LENGTH_M,
+        SLALOM_PENNANT_BOX_HEIGHT_M,
+        0.064,
+        lean,
+      ),
+      tile: 'sunBanner',
+      groupTiles: { 0: 'sunBanner', 1: 'bannerEdge' },
+      tx: -0.102,
+      ty: 2.31,
+      tz: 0,
+    },
+    // 9. Sculpted organic base snowdrift mound (level on ground at y = 0, symmetric in Z)
+    {
+      geometry: new THREE.CylinderGeometry(0.38, 0.44, 0.34, 10),
+      tile: 'snowCap',
+      tx: 0,
+      ty: -0.15,
+      tz: 0,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.29, 10, 7),
+      tile: 'snowCap',
+      tx: 0.02,
       ty: 0.08,
+      tz: 0,
+      sx: 1.25,
+      sy: 0.68,
+      sz: 1.15,
     },
-    // Horizontal carved crossbar arm holding the pennant
     {
-      geometry: new THREE.BoxGeometry(1.12, 0.065, 0.075),
-      tile: 'woodPost',
-      tx: 0.56,
-      ty: 2.74,
+      geometry: new THREE.SphereGeometry(0.24, 9, 6),
+      tile: 'snowCap',
+      tx: -0.26,
+      ty: 0.05,
+      tz: 0,
+      sx: 1.15,
+      sy: 0.56,
+      sz: 1.0,
     },
-    // Tapered folk pennant hanging inward (+X toward gate center)
     {
-      geometry: buildSlalomPennantGeometry(1.06, 0.68, 0.22, 0.055),
-      tile: flagTile,
-      tx: 0.07,
-      ty: 2.36,
+      geometry: new THREE.SphereGeometry(0.23, 9, 6),
+      tile: 'snowCap',
+      tx: 0.25,
+      ty: 0.04,
+      tz: 0,
+      sx: 1.12,
+      sy: 0.54,
+      sz: 0.96,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.18, 8, 6),
+      tile: 'snowCap',
+      tx: -0.44,
+      ty: 0.0,
+      tz: 0,
+      sx: 1.0,
+      sy: 0.42,
+      sz: 0.88,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.17, 8, 6),
+      tile: 'snowCap',
+      tx: 0.41,
+      ty: -0.01,
+      tz: 0,
+      sx: 0.98,
+      sy: 0.4,
+      sz: 0.86,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.22, 9, 6),
+      tile: 'snowCap',
+      tx: -0.04,
+      ty: 0.04,
+      tz: 0.22,
+      sx: 1.18,
+      sy: 0.52,
+      sz: 0.92,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.22, 9, 6),
+      tile: 'snowCap',
+      tx: -0.04,
+      ty: 0.04,
+      tz: -0.22,
+      sx: 1.18,
+      sy: 0.52,
+      sz: 0.92,
     },
   ];
   return buildMergedTexturedGeometry(parts, SLALOM_GATE_ATLAS_TILES, label, true);
@@ -245,12 +1089,11 @@ export function buildSlalomPoleGeometry(
 export interface SlalomGateAssets {
   readonly atlasTexture: THREE.Texture;
   readonly toonMaterial: THREE.MeshToonMaterial;
-  readonly redPoleGeo: THREE.BufferGeometry;
-  readonly bluePoleGeo: THREE.BufferGeometry;
+  readonly poleGeo: THREE.BufferGeometry;
 }
 
 /**
- * Builds and caches shared storybook slalom gate pole geometries, canvas atlas, and toon material.
+ * Builds and caches shared storybook slalom gate pole geometry, canvas atlas, and toon material.
  */
 export function createSlalomGateAssets(
   gfx: GraphicsUtils,
@@ -262,7 +1105,7 @@ export function createSlalomGateAssets(
     SLALOM_GATE_ATLAS_SIZE,
     drawSlalomGateAtlas,
     'SlalomGateAtlasTex',
-    [138, 93, 59, 255],
+    [164, 101, 48, 255],
   );
   const toonMaterial = createTexturedToonMaterial(
     gfx,
@@ -271,15 +1114,12 @@ export function createSlalomGateAssets(
     materials.sharedUniforms,
     'SlalomGateToonMaterial',
   );
-  const redPoleGeo = buildSlalomPoleGeometry('redFlag', 'SlalomPole_red_Geo');
-  const bluePoleGeo = buildSlalomPoleGeometry('blueFlag', 'SlalomPole_blue_Geo');
-  gfx.markAsCache(redPoleGeo, redPoleGeo.name);
-  gfx.markAsCache(bluePoleGeo, bluePoleGeo.name);
+  const poleGeo = buildSlalomPoleGeometry('SlalomPole_Geo');
+  gfx.markAsCache(poleGeo, poleGeo.name);
 
   return {
     atlasTexture,
     toonMaterial,
-    redPoleGeo,
-    bluePoleGeo,
+    poleGeo,
   };
 }

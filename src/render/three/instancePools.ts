@@ -336,8 +336,7 @@ export class InstancePools {
   private readonly presentGlowRings: GlowBillboardPoolWrapper;
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
-  private readonly slalomPoleRed: SlalomPolePoolPair;
-  private readonly slalomPoleBlue: SlalomPolePoolPair;
+  private readonly slalomPole: SlalomPolePoolPair;
 
   private readonly dynamicBillboards: BillboardMeshWrapper;
   private readonly characterBillboards: BillboardMeshWrapper;
@@ -609,20 +608,18 @@ export class InstancePools {
 
     const slalomAssets: SlalomGateAssets = createSlalomGateAssets(gfx, materials);
     const maxSlalomPoles = MAX_SLALOM_GATES * 2;
-    const [redBody, redOutline] = makeOutlinedPair(
-      slalomAssets.redPoleGeo,
+    const [slalomBody, slalomOutline] = makeOutlinedPair(
+      slalomAssets.poleGeo,
       maxSlalomPoles,
-      'SlalomPolePool_red',
+      'SlalomPolePool',
       slalomAssets.toonMaterial,
     );
-    this.slalomPoleRed = { body: redBody, outline: redOutline, capacity: maxSlalomPoles, count: 0 };
-    const [blueBody, blueOutline] = makeOutlinedPair(
-      slalomAssets.bluePoleGeo,
-      maxSlalomPoles,
-      'SlalomPolePool_blue',
-      slalomAssets.toonMaterial,
-    );
-    this.slalomPoleBlue = { body: blueBody, outline: blueOutline, capacity: maxSlalomPoles, count: 0 };
+    this.slalomPole = {
+      body: slalomBody,
+      outline: slalomOutline,
+      capacity: maxSlalomPoles,
+      count: 0,
+    };
 
     this.dynamicBillboards = createBillboardPoolMesh(
       gfx,
@@ -1091,9 +1088,9 @@ export class InstancePools {
       }
     }
 
-    // 3b. Slalom Gate Poles (twin carved timber + inward red/blue folk pennants)
-    this.slalomPoleRed.count = 0;
-    this.slalomPoleBlue.count = 0;
+    // 3b. Slalom Gate Poles (twin carved timber posts + inward crimson/gold smiling-sun pennants)
+    const pool = this.slalomPole;
+    pool.count = 0;
     const slalomGates = simState.entities.slalomGates;
     const gateLimit = Math.min(slalomGates.count, MAX_SLALOM_GATES);
     for (let i = 0; i < gateLimit; i++) {
@@ -1102,9 +1099,7 @@ export class InstancePools {
       const gz = slalomGates.posZ[i]!;
       const yaw = slalomGates.yawRad[i]!;
       const halfW = slalomGates.halfWidth[i]!;
-      const isBlue = slalomGates.colorCode[i] === 1;
       const isPassed = slalomGates.passed[i] === 1;
-      const pool = isBlue ? this.slalomPoleBlue : this.slalomPoleRed;
       const rightX = Math.cos(yaw);
       const rightZ = -Math.sin(yaw);
       const tiltPitch = isPassed ? -0.14 : 0;
@@ -1132,17 +1127,11 @@ export class InstancePools {
         pool.outline.setMatrixAt(dst, _mat4);
       }
     }
-    this.slalomPoleRed.body.count = this.slalomPoleRed.count;
-    this.slalomPoleRed.outline.count = this.slalomPoleRed.count;
-    if (this.slalomPoleRed.count > 0) {
-      this.slalomPoleRed.body.instanceMatrix.needsUpdate = true;
-      this.slalomPoleRed.outline.instanceMatrix.needsUpdate = true;
-    }
-    this.slalomPoleBlue.body.count = this.slalomPoleBlue.count;
-    this.slalomPoleBlue.outline.count = this.slalomPoleBlue.count;
-    if (this.slalomPoleBlue.count > 0) {
-      this.slalomPoleBlue.body.instanceMatrix.needsUpdate = true;
-      this.slalomPoleBlue.outline.instanceMatrix.needsUpdate = true;
+    pool.body.count = pool.count;
+    pool.outline.count = pool.count;
+    if (pool.count > 0) {
+      pool.body.instanceMatrix.needsUpdate = true;
+      pool.outline.instanceMatrix.needsUpdate = true;
     }
 
     this.dynamicBillboards.mesh.count = dynBbCount;
