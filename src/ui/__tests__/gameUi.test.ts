@@ -744,4 +744,79 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     dispose();
   });
+
+  it('renders the wipeout/airlift banner with helicopter progress marker tracking airlift progress', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 42, gameMode: 'sunset', eventBus });
+    const callbacks: GameUICallbacks = {
+      onStart: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    };
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
+    const createdAtInit = doc.createdCount;
+
+    const banner = mountEl.findByClass('sg-wipeout-banner')[0]!;
+    const title = mountEl.findByClass('sg-wipeout-title')[0]!;
+    const sub = mountEl.findByClass('sg-wipeout-sub')[0]!;
+    const fill = mountEl.findByClass('sg-wipeout-fill')[0]!;
+    const heli = mountEl.findByClass('sg-wipeout-heli')[0]!;
+    expect(heli.innerHTML).toContain('<svg');
+
+    const baseState = sim.getState();
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16.6,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    ui.update(
+      {
+        simState: {
+          ...baseState,
+          skierState: 'airlift',
+          airlift: { ...baseState.airlift, active: true, progress: 0.65 },
+        },
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+
+    expect(banner.classList.contains('sg-hidden')).toBe(false);
+    expect(banner.dataset.mode).toBe('airlift');
+    expect(title.textContent).toBe('Helicopter Rescue!');
+    expect(sub.textContent).toBe('Airlifting back to trail — clock ticking!');
+    expect(fill.style.width).toBe('65%');
+    expect(heli.style.left).toBe('65%');
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    ui.dispose();
+    sim.dispose();
+  });
 });

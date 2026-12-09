@@ -158,6 +158,32 @@ const PAUSE_PLAY_ICON_SVG =
   '<span class="sg-icon-pause"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/></svg></span>' +
   '<span class="sg-icon-play"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.2 2.6L13 8L4.2 13.4Z"/></svg></span>';
 
+const AIRLIFT_HELI_ICON_SVG =
+  '<svg viewBox="0 0 56 42" aria-hidden="true">' +
+  // Landing skids & struts
+  '<path d="M23 30L21 36M37 30L39 36M16 36.5H44C45.5 36.5 46.5 35.5 47 34.2" fill="none" stroke="#543620" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<path d="M16 36.5H44" fill="none" stroke="#F4BE42" stroke-width="0.9" stroke-linecap="round"/>' +
+  // Tail boom & tail fin
+  '<path d="M22 20L8 17.5L5.5 13.5L9.5 13.8L12 17L22 17.5Z" fill="#EBA62B" stroke="#543620" stroke-width="1.5" stroke-linejoin="round"/>' +
+  '<circle cx="7.5" cy="17.5" r="2.2" fill="#FFF8E6" stroke="#543620" stroke-width="1.2"/>' +
+  // Main rotor mast & blades
+  '<line x1="31" y1="7" x2="31" y2="13" stroke="#543620" stroke-width="2" stroke-linecap="round"/>' +
+  '<rect x="12" y="5.5" width="38" height="2.4" rx="1.2" fill="#FFE07D" stroke="#543620" stroke-width="1.2"/>' +
+  '<circle cx="31" cy="6.7" r="1.8" fill="#EBA62B" stroke="#543620" stroke-width="1.1"/>' +
+  // Fuselage cabin
+  '<path d="M19 20.5C19 14.5 24 12 31.5 12C39 12 44.5 16 44.5 22.5C44.5 27.8 40 31 32 31H24.5C20.8 31 19 26.5 19 20.5Z" fill="#F5BE40" stroke="#543620" stroke-width="1.7" stroke-linejoin="round"/>' +
+  // Highlight arc on top of cabin
+  '<path d="M23.5 15C26.5 13.4 33 13.2 37.5 14.8" fill="none" stroke="#FFE99A" stroke-width="1.8" stroke-linecap="round"/>' +
+  // Nose windshield accent
+  '<path d="M40.5 17.2C42.2 18.6 43 20.5 43 22.5H39.8C39.8 20.5 39.8 18.6 40.5 17.2Z" fill="#FFF8E6" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
+  // Clock face porthole window
+  '<circle cx="31.5" cy="21.5" r="5.6" fill="#FFF8E6" stroke="#543620" stroke-width="1.4"/>' +
+  '<path d="M31.5 18V21.5L34 22.8" fill="none" stroke="#543620" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<circle cx="31.5" cy="21.5" r="0.9" fill="#543620"/>' +
+  // Sparkle near nose
+  '<path d="M46.5 12.5L47.3 14.4L49.2 15.2L47.3 16L46.5 17.9L45.7 16L43.8 15.2L45.7 14.4Z" fill="#FFFDF4" stroke="#E5A228" stroke-width="0.6" stroke-linejoin="round"/>' +
+  '</svg>';
+
 interface PooledDeliverySlot {
   readonly el: HTMLDivElement;
   readonly pointsEl: HTMLSpanElement;
@@ -244,6 +270,7 @@ export class GameUI {
   private readonly wipeoutTitleEl: HTMLDivElement;
   private readonly wipeoutSubEl: HTMLDivElement;
   private readonly wipeoutFillEl: HTMLDivElement;
+  private readonly wipeoutHeliEl: HTMLDivElement;
 
   // Lazy onboarding hint
   private readonly hintPillEl: HTMLDivElement;
@@ -574,12 +601,18 @@ export class GameUI {
     this.wipeoutSubEl = doc.createElement('div');
     this.wipeoutSubEl.className = 'sg-wipeout-sub';
     this.wipeoutSubEl.textContent = 'Back on your skis soon...';
+    const wipeoutBarWrap = doc.createElement('div');
+    wipeoutBarWrap.className = 'sg-wipeout-bar-wrap';
     const wipeoutBar = doc.createElement('div');
     wipeoutBar.className = 'sg-wipeout-bar';
     this.wipeoutFillEl = doc.createElement('div');
     this.wipeoutFillEl.className = 'sg-wipeout-fill';
     wipeoutBar.appendChild(this.wipeoutFillEl);
-    this.wipeoutBannerEl.append(this.wipeoutTitleEl, this.wipeoutSubEl, wipeoutBar);
+    this.wipeoutHeliEl = doc.createElement('div');
+    this.wipeoutHeliEl.className = 'sg-wipeout-heli';
+    this.wipeoutHeliEl.innerHTML = AIRLIFT_HELI_ICON_SVG;
+    wipeoutBarWrap.append(wipeoutBar, this.wipeoutHeliEl);
+    this.wipeoutBannerEl.append(this.wipeoutTitleEl, this.wipeoutSubEl, wipeoutBarWrap);
 
     // 4. Lazy Onboarding Hint
     this.hintPillEl = doc.createElement('div');
@@ -1150,6 +1183,7 @@ export class GameUI {
       if (wStr !== this.lastWipeoutWidth) {
         this.lastWipeoutWidth = wStr;
         this.wipeoutFillEl.style.width = wStr;
+        this.wipeoutHeliEl.style.left = wStr;
       }
     } else if (bannerMode === 'wipeout') {
       const prog = 1 - computeRatio01(simState.wipeoutTimerSec, simState.wipeoutDurationSec);

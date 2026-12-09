@@ -544,53 +544,90 @@ export const HUD_STYLES = `
   top: max(84px, calc(env(safe-area-inset-top) + 72px));
   left: 50%;
   transform: translateX(-50%);
-  width: min(312px, calc(100% - 36px));
-  background: var(--sg-paper);
-  border: var(--sg-border-heavy);
+  width: min(380px, calc(100% - 44px));
+  background: linear-gradient(180deg, #FBF4E4 0%, #F7EEDB 100%);
+  border: 2.5px solid var(--sg-wood);
   border-radius: 16px;
-  box-shadow: var(--sg-shadow-modal);
-  padding: 10px 16px 11px;
+  box-shadow:
+    0 5px 14px rgba(59, 35, 19, 0.24),
+    0 2px 0 rgba(84, 54, 32, 0.85),
+    inset 0 0 0 3px #FBF4E4,
+    inset 0 0 0 4.5px rgba(125, 84, 54, 0.36);
+  padding: 18px 24px 20px;
   text-align: center;
   box-sizing: border-box;
   z-index: 4;
 }
 
-.sg-wipeout-banner[data-mode='airlift'] {
-  background: #FFF2DC;
-}
-
 .sg-wipeout-title {
-  font-family: var(--sg-font-display);
-  font-size: 21px;
+  font-family: var(--sg-font-ui);
+  font-size: 24px;
   font-weight: 800;
-  letter-spacing: 0.02em;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
   color: var(--sg-vermilion);
 }
 
 .sg-wipeout-sub {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--sg-ink-soft);
-  margin: 2px 0 8px;
+  font-family: var(--sg-font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sg-ink);
+  margin: 4px 0 18px;
+}
+
+.sg-wipeout-bar-wrap {
+  position: relative;
+  width: 92%;
+  margin: 0 auto;
 }
 
 .sg-wipeout-bar {
-  height: 6px;
-  background: var(--sg-paper-warm);
-  border: 1.5px solid var(--sg-wood);
+  position: relative;
+  height: 14px;
+  background: #E5D4B7;
   border-radius: 999px;
+  box-shadow: inset 0 1px 2px rgba(84, 54, 32, 0.16);
   overflow: hidden;
 }
 
 .sg-wipeout-fill {
   height: 100%;
   width: 0%;
-  background: var(--sg-vermilion);
+  background: linear-gradient(90deg, #E56F4A 0%, #C94534 100%);
+  border: 1.5px solid #8C2D20;
+  box-sizing: border-box;
   border-radius: 999px;
+  box-shadow: inset 0 2px 2px rgba(255, 255, 255, 0.35);
 }
 
 .sg-wipeout-banner[data-mode='airlift'] .sg-wipeout-fill {
-  background: var(--sg-marigold);
+  background: linear-gradient(90deg, #EC9025 0%, #F4AF32 55%, #FBD458 100%);
+  border: 1.5px solid #B5691A;
+  box-shadow: inset 0 2px 2px rgba(255, 252, 224, 0.55);
+}
+
+.sg-wipeout-heli {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 46px;
+  height: 36px;
+  transform: translate(-45%, -62%);
+  pointer-events: none;
+  z-index: 2;
+  display: none;
+}
+
+.sg-wipeout-banner[data-mode='airlift'] .sg-wipeout-heli {
+  display: block;
+}
+
+.sg-wipeout-heli svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 1px 2px rgba(84, 54, 32, 0.3));
 }
 
 /* Bottom Lazy Onboarding Hint */
