@@ -436,6 +436,7 @@ export {
 export { CarveSprayVfx, MAX_CARVE_SPRAY_PARTICLES } from './carveSprayVfx';
 export { StumbleBurstVfx } from './stumbleBurstVfx';
 export {
+  drawGoldenGlow2xBadge,
   GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC,
   GoldenGlowShockwaveVfx,
 } from './goldenGlowShockwaveVfx';

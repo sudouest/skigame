@@ -9,6 +9,7 @@ import {
 import { SkiTrackPool } from '../../../sim/entityPools';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import {
+  drawGoldenGlow2xBadge,
   GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC,
   GoldenGlowShockwaveVfx,
 } from '../goldenGlowShockwaveVfx';
@@ -76,6 +77,7 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
     expect(vfx.ringMesh.visible).toBe(false);
     expect(vfx.sunburstMesh.visible).toBe(false);
     expect(vfx.sparklesMesh.visible).toBe(false);
+    expect(vfx.labelMesh.visible).toBe(false);
 
     for (const mesh of [vfx.ringMesh, vfx.sunburstMesh, vfx.sparklesMesh]) {
       expect(countBracesBalanced(mesh.material.vertexShader)).toBe(true);
@@ -83,6 +85,8 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
       expect(mesh.castShadow).toBe(false);
       expect(mesh.frustumCulled).toBe(false);
     }
+    expect(vfx.labelMesh.castShadow).toBe(false);
+    expect(vfx.labelMesh.frustumCulled).toBe(false);
     expect(vfx.sunburstMesh.position.z).toBeLessThan(0);
 
     vfx.trigger();
@@ -91,6 +95,7 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
     expect(vfx.ringMesh.visible).toBe(true);
     expect(vfx.sunburstMesh.visible).toBe(true);
     expect(vfx.sparklesMesh.visible).toBe(true);
+    expect(vfx.labelMesh.visible).toBe(true);
 
     // First sync frames skier facing camera and keeps bright punch-in luminance
     vfx.sync(0, 0, -22, 1.1, camera, 0.05);
@@ -99,6 +104,8 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
     const scale0 = vfx.ringMesh.scale.x;
     const opacity0 = (vfx.ringMesh.material.uniforms.uOpacity as { value: number }).value;
     expect(opacity0).toBeGreaterThan(0.4);
+    const labelY0 = vfx.labelMesh.position.y;
+    expect(labelY0).toBeGreaterThan(1.2);
 
     // Subsequent step expands ring monotonically and reaches full intensity
     vfx.sync(0, 0, -22, 1.1, camera, 0.08);
@@ -106,25 +113,38 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
     const opacity1 = (vfx.ringMesh.material.uniforms.uOpacity as { value: number }).value;
     expect(scale1).toBeGreaterThan(scale0);
     expect(opacity1).toBeGreaterThan(0.9);
+    expect(vfx.labelMesh.position.y).toBeGreaterThan(labelY0);
+    expect(vfx.labelMesh.material.opacity).toBeCloseTo(1, 5);
 
     // Expand further through peak (evaluates t=0.13s, advances to t=0.50s)
     vfx.sync(0, 0, -22, 1.1, camera, 0.37);
     const scale2 = vfx.ringMesh.scale.x;
     expect(scale2).toBeGreaterThan(scale1);
 
-    // At t=0.50s (normT ~= 0.694 >= 0.68): sunburst turns off before ring finishes fading
-    vfx.sync(0, 0, -22, 1.1, camera, 0.05);
+    // At t=0.50s (>= 0.48s sunburst, < 0.72s ring): sunburst turns off while ring and "2x" stay visible
+    vfx.sync(0, 0, -22, 1.1, camera, 0.25);
     expect(vfx.isActive).toBe(true);
     expect(vfx.sunburstMesh.visible).toBe(false);
     expect(vfx.ringMesh.visible).toBe(true);
+    expect(vfx.labelMesh.visible).toBe(true);
     const lateOpacity = (vfx.ringMesh.material.uniforms.uOpacity as { value: number }).value;
     expect(lateOpacity).toBeLessThan(opacity1);
+
+    // At t=0.75s (> 0.72s ring, < 0.90s total): ring finishes while "2x" stays visible and fades out
+    vfx.sync(0, 0, -22, 1.1, camera, 0.05);
+    expect(vfx.isActive).toBe(true);
+    expect(vfx.ringMesh.visible).toBe(false);
+    expect(vfx.labelMesh.visible).toBe(true);
+    expect(vfx.labelMesh.material.opacity).toBeLessThan(1);
+    expect(vfx.labelMesh.material.opacity).toBeGreaterThan(0);
 
     // Advance beyond total duration: hides cleanly
     vfx.sync(0, 0, -22, 1.1, camera, GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC);
     expect(vfx.isActive).toBe(false);
     expect(vfx.rootGroup.visible).toBe(false);
     expect(vfx.ringMesh.visible).toBe(false);
+    expect(vfx.labelMesh.visible).toBe(false);
+    expect(vfx.labelMesh.material.opacity).toBe(0);
     expect((vfx.ringMesh.material.uniforms.uOpacity as { value: number }).value).toBe(0);
 
     // Immediate reset hides cleanly
@@ -133,6 +153,7 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
     vfx.reset();
     expect(vfx.isActive).toBe(false);
     expect(vfx.rootGroup.visible).toBe(false);
+    expect(vfx.labelMesh.visible).toBe(false);
 
     scene.remove(vfx.rootGroup);
     vfx.dispose();
@@ -142,7 +163,75 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
     const stats = tracker.getStats();
     expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
     expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
+    expect(stats.activeTextures + stats.cachedTextures).toBe(0);
     expect(stats.activeObjects + stats.cachedObjects).toBe(0);
+  });
+
+  it('draws the crisp storybook "2x" callout onto Canvas2D with balanced save/restore and finite coords', () => {
+    const noopGrad = { addColorStop: () => undefined };
+    let saveDepth = 0;
+    const strokeCalls: Array<[string, number, number]> = [];
+    const fillCalls: Array<[string, number, number]> = [];
+
+    const checkFinite = (args: unknown[]): void => {
+      for (const arg of args) {
+        if (typeof arg === 'number') {
+          expect(Number.isFinite(arg)).toBe(true);
+        }
+      }
+    };
+
+    const target: Record<string, unknown> = {
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      lineJoin: 'miter',
+      lineCap: 'butt',
+      lineWidth: 1,
+      save: () => {
+        saveDepth++;
+      },
+      restore: () => {
+        saveDepth--;
+        expect(saveDepth).toBeGreaterThanOrEqual(0);
+      },
+      createRadialGradient: (...args: unknown[]) => {
+        checkFinite(args);
+        return noopGrad;
+      },
+      createLinearGradient: (...args: unknown[]) => {
+        checkFinite(args);
+        return noopGrad;
+      },
+      strokeText: (text: string, x: number, y: number) => {
+        checkFinite([x, y]);
+        strokeCalls.push([text, x, y]);
+      },
+      fillText: (text: string, x: number, y: number) => {
+        checkFinite([x, y]);
+        fillCalls.push([text, x, y]);
+      },
+    };
+    const ctx = new Proxy(target, {
+      get(obj, prop) {
+        if (prop in obj) return obj[prop as string];
+        return (...args: unknown[]) => {
+          checkFinite(args);
+          return undefined;
+        };
+      },
+    }) as unknown as CanvasRenderingContext2D;
+
+    drawGoldenGlow2xBadge(ctx);
+    expect(saveDepth).toBe(0);
+    expect(strokeCalls).toHaveLength(2);
+    expect(fillCalls).toHaveLength(1);
+    expect(strokeCalls.every((c) => c[0] === '2x')).toBe(true);
+    expect(fillCalls[0]?.[0]).toBe('2x');
   });
 
   it('activates shockwave on GOLDEN_GLOW_ACTIVATED inside ThreeRenderer, resets cleanly, and leaks 0 GPU resources', () => {

@@ -2,8 +2,12 @@ import * as THREE from 'three';
 import { clamp } from '../../core/math';
 import type { GraphicsUtils } from './graphicsUtils';
 
-export const GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC = 0.72;
+export const GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC = 0.9;
 
+const RING_DURATION_SEC = 0.72;
+const SUNBURST_DURATION_SEC = 0.48;
+const BADGE_TEX_WIDTH = 512;
+const BADGE_TEX_HEIGHT = 320;
 const SPARKLE_COUNT = 10;
 const _toCam = new THREE.Vector3();
 
@@ -193,16 +197,142 @@ function buildShockwaveSparklesGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+function drawBadgeSparkle(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  arm: number,
+): void {
+  const inner = arm * 0.28;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - arm);
+  ctx.lineTo(cx + inner, cy - inner);
+  ctx.lineTo(cx + arm, cy);
+  ctx.lineTo(cx + inner, cy + inner);
+  ctx.lineTo(cx, cy + arm);
+  ctx.lineTo(cx - inner, cy + inner);
+  ctx.lineTo(cx - arm, cy);
+  ctx.lineTo(cx - inner, cy - inner);
+  ctx.closePath();
+  ctx.fill();
+}
+
 /**
- * Expanding golden shockwave ring, warm backlight sunburst halo, and outward star glints
- * triggered around the skier when passing through a slalom gate into Golden Glow.
- * Zero per-frame heap allocations; 0 draw calls when inactive.
+ * Paints a high-contrast storybook "2x" golden callout badge onto a Canvas2D surface
+ * with warm radial aura and transparent outer margins.
+ */
+export function drawGoldenGlow2xBadge(
+  ctx: CanvasRenderingContext2D,
+  width = BADGE_TEX_WIDTH,
+  height = BADGE_TEX_HEIGHT,
+): void {
+  ctx.save();
+  ctx.clearRect(0, 0, width, height);
+
+  const logicalW = 256;
+  const logicalH = 160;
+  ctx.scale(width / logicalW, height / logicalH);
+
+  const cx = logicalW * 0.5;
+  const cy = logicalH * 0.53;
+
+  const haloGrad = ctx.createRadialGradient(
+    cx,
+    logicalH * 0.52,
+    4,
+    cx,
+    logicalH * 0.52,
+    logicalH * 0.45,
+  );
+  haloGrad.addColorStop(0, 'rgba(255, 248, 204, 0.82)');
+  haloGrad.addColorStop(0.45, 'rgba(255, 224, 118, 0.48)');
+  haloGrad.addColorStop(1, 'rgba(255, 212, 72, 0)');
+  ctx.fillStyle = haloGrad;
+  ctx.fillRect(0, 0, logicalW, logicalH);
+
+  ctx.font = '900 106px Fraunces, Georgia, "Times New Roman", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Outer carved-wood outline with warm golden glow
+  ctx.shadowColor = 'rgba(255, 198, 46, 0.78)';
+  ctx.shadowBlur = 16;
+  ctx.strokeStyle = '#5C3110';
+  ctx.lineWidth = 18;
+  ctx.strokeText('2x', cx, cy);
+
+  // Inner warm amber bevel stroke
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#9C5714';
+  ctx.lineWidth = 10;
+  ctx.strokeText('2x', cx, cy);
+
+  // Sunlit vertical gold fill gradient
+  const textGrad = ctx.createLinearGradient(0, cy - 52, 0, cy + 52);
+  textGrad.addColorStop(0, '#FFFCE0');
+  textGrad.addColorStop(0.38, '#FFE36E');
+  textGrad.addColorStop(0.72, '#F6AE28');
+  textGrad.addColorStop(1, '#D47D12');
+  ctx.fillStyle = textGrad;
+  ctx.fillText('2x', cx, cy);
+
+  ctx.fillStyle = '#FFF8D6';
+  drawBadgeSparkle(ctx, logicalW * 0.78, logicalH * 0.25, 10);
+  drawBadgeSparkle(ctx, logicalW * 0.22, logicalH * 0.76, 7);
+
+  ctx.restore();
+}
+
+function createGoldenGlow2xTexture(): THREE.Texture {
+  const canvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+  const ctx = canvas ? canvas.getContext('2d') : null;
+  let tex: THREE.Texture;
+
+  if (canvas && ctx) {
+    canvas.width = BADGE_TEX_WIDTH;
+    canvas.height = BADGE_TEX_HEIGHT;
+    drawGoldenGlow2xBadge(ctx, BADGE_TEX_WIDTH, BADGE_TEX_HEIGHT);
+    tex = new THREE.CanvasTexture(canvas);
+  } else {
+    const size = 8;
+    const data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const idx = (y * size + x) * 4;
+        const isBorder = x === 0 || x === size - 1 || y === 0 || y === size - 1;
+        data[idx] = 255;
+        data[idx + 1] = 214;
+        data[idx + 2] = 72;
+        data[idx + 3] = isBorder ? 0 : 255;
+      }
+    }
+    tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  }
+
+  tex.name = 'GoldenGlow2xTex';
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Expanding golden shockwave ring, warm backlight sunburst halo, outward star glints,
+ * and bold "2x" bonus callout triggered around the skier when passing through a slalom gate
+ * into Golden Glow. Zero per-frame heap allocations; 0 draw calls when inactive.
  */
 export class GoldenGlowShockwaveVfx {
   readonly rootGroup: THREE.Group;
   readonly ringMesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   readonly sunburstMesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   readonly sparklesMesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  readonly labelMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 
   private readonly gfx: GraphicsUtils;
   private readonly ringUniforms: {
@@ -313,7 +443,30 @@ export class GoldenGlowShockwaveVfx {
     this.sparklesMesh.renderOrder = 13;
     this.sparklesMesh.visible = false;
 
-    this.rootGroup.add(this.sunburstMesh, this.ringMesh, this.sparklesMesh);
+    const labelTex = createGoldenGlow2xTexture();
+    const labelGeo = new THREE.PlaneGeometry(2.9, 1.8);
+    labelGeo.name = 'GoldenGlow2xLabelGeo';
+    const labelMat = new THREE.MeshBasicMaterial({
+      name: 'GoldenGlow2xLabelMat',
+      map: labelTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      depthTest: false,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending,
+      fog: false,
+      toneMapped: false,
+    });
+    this.labelMesh = this.gfx.createMesh(labelGeo, labelMat, 'GoldenGlow2xLabelMesh');
+    this.labelMesh.position.set(0, 1.65, 0.05);
+    this.labelMesh.frustumCulled = false;
+    this.labelMesh.castShadow = false;
+    this.labelMesh.receiveShadow = false;
+    this.labelMesh.renderOrder = 14;
+    this.labelMesh.visible = false;
+
+    this.rootGroup.add(this.sunburstMesh, this.ringMesh, this.sparklesMesh, this.labelMesh);
   }
 
   get isActive(): boolean {
@@ -347,10 +500,15 @@ export class GoldenGlowShockwaveVfx {
     this.sparklesUniforms.uOpacity.value = 0.45;
     this.sparklesUniforms.uSeed.value = seed;
 
+    this.labelMesh.material.opacity = 0.55;
+    this.labelMesh.position.set(0, 1.65, 0.05);
+    this.labelMesh.scale.setScalar(0.55);
+
     this.rootGroup.visible = true;
     this.ringMesh.visible = true;
     this.sunburstMesh.visible = true;
     this.sparklesMesh.visible = true;
+    this.labelMesh.visible = true;
   }
 
   reset(): void {
@@ -361,12 +519,16 @@ export class GoldenGlowShockwaveVfx {
     this.sunburstUniforms.uOpacity.value = 0;
     this.sparklesUniforms.uProgress.value = 0;
     this.sparklesUniforms.uOpacity.value = 0;
+    this.labelMesh.material.opacity = 0;
+    this.labelMesh.position.set(0, 1.65, 0.05);
+    this.labelMesh.scale.setScalar(1);
     this.ringMesh.scale.setScalar(1);
     this.sunburstMesh.scale.setScalar(1);
     this.rootGroup.scale.setScalar(1);
     this.ringMesh.visible = false;
     this.sunburstMesh.visible = false;
     this.sparklesMesh.visible = false;
+    this.labelMesh.visible = false;
     this.rootGroup.visible = false;
   }
 
@@ -391,7 +553,6 @@ export class GoldenGlowShockwaveVfx {
       0,
       GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC,
     );
-    const normT = elapsed / GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC;
     const safeScale = Number.isFinite(skierScale) && skierScale > 0 ? skierScale : 1;
 
     const anchorY = skierY + 1.15 * safeScale;
@@ -411,43 +572,84 @@ export class GoldenGlowShockwaveVfx {
     this.rootGroup.quaternion.copy(camera.quaternion);
     this.rootGroup.scale.setScalar(safeScale);
 
-    const punchSplit = 0.045 / GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC;
-    let fadeEnvelope: number;
-    if (normT < punchSplit) {
-      fadeEnvelope = 0.45 + 0.55 * clamp(normT / punchSplit, 0, 1);
-    } else if (normT <= 0.28) {
-      fadeEnvelope = 1;
+    if (elapsed < RING_DURATION_SEC) {
+      const ringT = clamp(elapsed / RING_DURATION_SEC, 0, 1);
+      const punchSplit = 0.045 / RING_DURATION_SEC;
+      let fadeEnvelope: number;
+      if (ringT < punchSplit) {
+        fadeEnvelope = 0.45 + 0.55 * clamp(ringT / punchSplit, 0, 1);
+      } else if (ringT <= 0.28) {
+        fadeEnvelope = 1;
+      } else {
+        const fadeU = clamp((ringT - 0.28) / 0.72, 0, 1);
+        fadeEnvelope = (1 - fadeU) * (1 - fadeU);
+      }
+
+      const invRing = 1 - ringT;
+      const easeOut = 1 - invRing * invRing * invRing;
+      const ringScale = 1.25 + (4.6 - 1.25) * easeOut;
+
+      this.ringMesh.scale.setScalar(ringScale);
+      this.ringUniforms.uProgress.value = ringT;
+      this.ringUniforms.uOpacity.value = 0.96 * fadeEnvelope;
+      this.ringMesh.visible = true;
+
+      this.sparklesUniforms.uProgress.value = ringT;
+      this.sparklesUniforms.uOpacity.value = 0.95 * fadeEnvelope;
+      this.sparklesMesh.visible = true;
+
+      if (elapsed < SUNBURST_DURATION_SEC) {
+        const sunT = clamp(elapsed / SUNBURST_DURATION_SEC, 0, 1);
+        const invSun = 1 - sunT;
+        const sunEase = 1 - invSun * invSun * invSun;
+        const sunScale = 1.45 + (2.75 - 1.45) * sunEase;
+        this.sunburstMesh.scale.setScalar(sunScale);
+        this.sunburstUniforms.uProgress.value = sunT;
+        this.sunburstUniforms.uOpacity.value = fadeEnvelope * (1 - sunT * sunT);
+        this.sunburstMesh.visible = true;
+      } else {
+        this.sunburstUniforms.uOpacity.value = 0;
+        this.sunburstMesh.visible = false;
+      }
     } else {
-      const fadeU = clamp((normT - 0.28) / 0.72, 0, 1);
-      fadeEnvelope = (1 - fadeU) * (1 - fadeU);
-    }
-
-    const invNorm = 1 - normT;
-    const easeOut = 1 - invNorm * invNorm * invNorm;
-    const ringScale = 1.25 + (4.6 - 1.25) * easeOut;
-
-    this.ringMesh.scale.setScalar(ringScale);
-    this.ringUniforms.uProgress.value = normT;
-    this.ringUniforms.uOpacity.value = 0.96 * fadeEnvelope;
-    this.ringMesh.visible = true;
-
-    this.sparklesUniforms.uProgress.value = normT;
-    this.sparklesUniforms.uOpacity.value = 0.95 * fadeEnvelope;
-    this.sparklesMesh.visible = true;
-
-    if (normT < 0.68) {
-      const sunT = clamp(normT / 0.68, 0, 1);
-      const invSun = 1 - sunT;
-      const sunEase = 1 - invSun * invSun * invSun;
-      const sunScale = 1.45 + (2.75 - 1.45) * sunEase;
-      this.sunburstMesh.scale.setScalar(sunScale);
-      this.sunburstUniforms.uProgress.value = sunT;
-      this.sunburstUniforms.uOpacity.value = fadeEnvelope * (1 - sunT * sunT);
-      this.sunburstMesh.visible = true;
-    } else {
+      this.ringUniforms.uOpacity.value = 0;
+      this.sparklesUniforms.uOpacity.value = 0;
       this.sunburstUniforms.uOpacity.value = 0;
+      this.ringMesh.visible = false;
+      this.sparklesMesh.visible = false;
       this.sunburstMesh.visible = false;
     }
+
+    const labelT = clamp(elapsed / GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC, 0, 1);
+    const invLabel = 1 - labelT;
+    const labelEase = 1 - invLabel * invLabel * invLabel;
+    this.labelMesh.position.set(0, 1.65 + 0.75 * labelEase, 0.05);
+
+    let labelScale: number;
+    if (labelT < 0.16) {
+      const u = labelT / 0.16;
+      const ease = 1 - (1 - u) * (1 - u);
+      labelScale = 0.55 + (1.16 - 0.55) * ease;
+    } else if (labelT < 0.34) {
+      const u = (labelT - 0.16) / 0.18;
+      labelScale = 1.16 + (1.04 - 1.16) * u;
+    } else {
+      const u = (labelT - 0.34) / 0.66;
+      labelScale = 1.04 + (1.12 - 1.04) * u;
+    }
+    this.labelMesh.scale.setScalar(labelScale);
+
+    let labelOpacity: number;
+    if (elapsed < 0.05) {
+      labelOpacity = 0.55 + 0.45 * clamp(elapsed / 0.05, 0, 1);
+    } else if (labelT <= 0.6) {
+      labelOpacity = 1;
+    } else {
+      const fadeU = clamp((labelT - 0.6) / 0.4, 0, 1);
+      labelOpacity = (1 - fadeU) * (1 - fadeU);
+    }
+    this.labelMesh.material.opacity = labelOpacity;
+    this.labelMesh.visible = true;
 
     this.rootGroup.visible = true;
 
