@@ -227,10 +227,12 @@ export {
   buildBeveledCylinderGeometry,
   buildCurvedCylinderRibbonGeometry,
   buildFivePointStarGeometry,
+  buildPresentGlowRingGeometry,
   buildPresentTierGeometry,
   buildRibbonLoopGeometry,
   computeGoldenGlowStrength,
   computePresentGlowDistanceFade,
+  createPresentGlowRingTexture,
   createPresentHaloTexture,
   createPresentModelAssets,
   createPresentSparkleTexture,
@@ -239,9 +241,11 @@ export {
   drawPresentAtlas,
   evaluatePresentHoverClearance,
   evaluatePresentWorldPose,
+  GOLDEN_GLOW_RINGS_PER_PRESENT,
   PRESENT_ATLAS_SIZE,
   PRESENT_ATLAS_TILES,
   PRESENT_GLOW_TEX_SIZE,
+  PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC,
   PRESENT_VISUAL_METRICS,
   type PresentAtlasTile,
   type PresentModelAssets,
@@ -431,6 +435,10 @@ export {
 } from './models/folkSkyTextures';
 export { CarveSprayVfx, MAX_CARVE_SPRAY_PARTICLES } from './carveSprayVfx';
 export { StumbleBurstVfx } from './stumbleBurstVfx';
+export {
+  GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC,
+  GoldenGlowShockwaveVfx,
+} from './goldenGlowShockwaveVfx';
 export { DebugOverlay3D } from './debugOverlay';
 export {
   CAMERA_FAR_M,

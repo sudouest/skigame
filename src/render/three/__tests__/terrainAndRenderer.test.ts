@@ -2744,7 +2744,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
       enabled: false,
     });
     const tracksMat = scaledTracks.mesh.material as THREE.MeshBasicMaterial;
-    expect(tracksMat.customProgramCacheKey()).toBe('ski-tracks-carved-groove-v2');
+    expect(tracksMat.customProgramCacheKey()).toBe('ski-tracks-carved-groove-v3');
     const basicShader = THREE.ShaderLib.basic!;
     const mockTrackShader = {
       uniforms: {} as Record<string, THREE.IUniform>,
@@ -2763,9 +2763,12 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(countTrackChar(expandedTrackVert, '{')).toBe(countTrackChar(expandedTrackVert, '}'));
     expect(countTrackChar(expandedTrackFrag, '{')).toBe(countTrackChar(expandedTrackFrag, '}'));
     expect(expandedTrackFrag).toContain('uniform float uNightProgress;');
+    expect(expandedTrackFrag).toContain('uniform float uTrackTime;');
+    expect(expandedTrackFrag).toContain('uniform vec2 uNoiseOriginModXZ;');
     expect(mockTrackShader.uniforms.uNightProgress).toBe(shared.sharedUniforms.uNightProgress);
     expect(mockTrackShader.uniforms.uShadowSnowTint).toBe(shared.sharedUniforms.uShadowSnowTint);
     expect(mockTrackShader.uniforms.uBlizzardDim).toBe(shared.sharedUniforms.uBlizzardDim);
+    expect(mockTrackShader.uniforms.uNoiseOriginModXZ).toBe(shared.sharedUniforms.uNoiseOriginModXZ);
     const simState = createMockSimState();
     scaledTracks.sync(simState);
     legacyTracks.sync(simState);

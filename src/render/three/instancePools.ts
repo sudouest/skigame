@@ -31,6 +31,8 @@ import {
   DELUXE_HALOS_PER_PRESENT,
   DELUXE_SPARKLES_PER_PRESENT,
   evaluatePresentWorldPose,
+  GOLDEN_GLOW_RINGS_PER_PRESENT,
+  PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC,
   PRESENT_VISUAL_METRICS,
   type PresentModelAssets,
 } from './models/presentModels';
@@ -87,6 +89,7 @@ export const PRESENT_POOL_CAPACITIES: Readonly<Record<PresentTier, number>> = {
 };
 const MAX_DELUXE_HALOS = 512;
 const MAX_DELUXE_SPARKLES = 1280;
+const MAX_GLOW_RINGS = 1024;
 const GLOW_SPARKLES_STANDARD_COUNT = 3;
 const MAX_DYNAMIC_BILLBOARDS = 512;
 export const MAX_CHARACTER_BILLBOARDS = 256;
@@ -330,6 +333,7 @@ export class InstancePools {
   private readonly presentPoolList: readonly PresentPoolPair[];
   private readonly presentDeluxeHalos: GlowBillboardPoolWrapper;
   private readonly presentDeluxeSparkles: GlowBillboardPoolWrapper;
+  private readonly presentGlowRings: GlowBillboardPoolWrapper;
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
   private readonly slalomPoleRed: SlalomPolePoolPair;
@@ -344,6 +348,7 @@ export class InstancePools {
   private lastSceneryProvider: SceneryProvider | null = null;
   private lastPresentElapsedSec = -1;
   private glowSpinOffsetRad = 0;
+  private glowRingSpinRad = 0;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
@@ -532,7 +537,19 @@ export class InstancePools {
       3,
       'PresentDeluxeSparklePool',
     );
-    this.rootGroup.add(this.presentDeluxeHalos.mesh, this.presentDeluxeSparkles.mesh);
+    this.presentGlowRings = createGlowBillboardPoolMesh(
+      gfx,
+      this.presentAssets.glowRingGeo,
+      this.presentAssets.glowRingMaterial,
+      MAX_GLOW_RINGS,
+      2,
+      'PresentGlowRingPool',
+    );
+    this.rootGroup.add(
+      this.presentDeluxeHalos.mesh,
+      this.presentDeluxeSparkles.mesh,
+      this.presentGlowRings.mesh,
+    );
 
     const resolvedRampAssets = rampAssets ?? createSkiRampAssets(gfx, materials);
     const makeRampTriplet = (variant: SkiRampVariant, baseName: string): RampPoolTriplet => {
@@ -804,11 +821,13 @@ export class InstancePools {
     }
     this.presentDeluxeHalos.count = 0;
     this.presentDeluxeSparkles.count = 0;
+    this.presentGlowRings.count = 0;
 
     const isInitialOrReset =
       this.lastPresentElapsedSec < 0 || elapsed < this.lastPresentElapsedSec;
     if (elapsed < this.lastPresentElapsedSec) {
       this.glowSpinOffsetRad = 0;
+      this.glowRingSpinRad = 0;
     }
     const glowDt = !isInitialOrReset
       ? clamp(elapsed - this.lastPresentElapsedSec, 0, 2.0)
@@ -820,7 +839,9 @@ export class InstancePools {
     if (glowStrength > 0 && !simState.paused) {
       const spinDt = isInitialOrReset ? clamp(elapsed, 0, 2.0) : glowDt;
       if (spinDt > 0) {
-        this.glowSpinOffsetRad = (this.glowSpinOffsetRad + spinDt * 3.2) % (Math.PI * 2);
+        this.glowSpinOffsetRad =
+          (this.glowSpinOffsetRad + spinDt * PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC) % (Math.PI * 2);
+        this.glowRingSpinRad = (this.glowRingSpinRad + spinDt * 6.4) % (Math.PI * 2);
       }
     }
 
@@ -930,6 +951,32 @@ export class InstancePools {
           }
         }
 
+        if (showGoldenAura) {
+          const baseRingR = (metrics.shadowRadiusM * 1.42 + 0.14) * (0.74 + 0.26 * presentGlowStrength);
+          for (let r = 0; r < GOLDEN_GLOW_RINGS_PER_PRESENT; r++) {
+            if (this.presentGlowRings.count >= this.presentGlowRings.capacity) break;
+            const rIdx = this.presentGlowRings.count++;
+            const isPrimary = r === 0;
+            const pitch = isPrimary
+              ? 0.24 + 0.06 * Math.sin(elapsed * 4.2 + bobPhase)
+              : -0.34;
+            const yaw = isPrimary
+              ? this.glowRingSpinRad + bobPhase
+              : -this.glowRingSpinRad + bobPhase * 1.7 + 1.4;
+            const roll = isPrimary ? 0.08 * Math.cos(elapsed * 3.8 + bobPhase) : 0.22;
+            const ringScale = isPrimary ? baseRingR : baseRingR * 1.12;
+            const ringAlpha = (isPrimary ? 0.92 : 0.68) * presentGlowStrength * fogVis;
+
+            _vfxPos.set(_pos.x, _pos.y + metrics.centerY + (isPrimary ? 0 : 0.08), _pos.z);
+            _euler.set(pitch, yaw, roll, 'YXZ');
+            _quat.setFromEuler(_euler);
+            _scale.set(ringScale, ringScale, ringScale);
+            _mat4.compose(_vfxPos, _quat, _scale);
+            this.presentGlowRings.mesh.setMatrixAt(rIdx, _mat4);
+            this.presentGlowRings.alphaArray[rIdx] = ringAlpha;
+          }
+        }
+
         const sparkleCount = def.effects.hasRisingSparkles
           ? DELUXE_SPARKLES_PER_PRESENT
           : showGoldenAura
@@ -987,6 +1034,12 @@ export class InstancePools {
     if (this.presentDeluxeSparkles.count > 0) {
       this.presentDeluxeSparkles.mesh.instanceMatrix.needsUpdate = true;
       this.presentDeluxeSparkles.alphaAttr.needsUpdate = true;
+    }
+
+    this.presentGlowRings.mesh.count = this.presentGlowRings.count;
+    if (this.presentGlowRings.count > 0) {
+      this.presentGlowRings.mesh.instanceMatrix.needsUpdate = true;
+      this.presentGlowRings.alphaAttr.needsUpdate = true;
     }
 
     // 3. Ski Ramps (routed by preset variant with 1:1 canonical geometry & pitched in Euler 'YXZ')

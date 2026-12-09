@@ -37,9 +37,11 @@ import {
   buildBeveledCylinderGeometry,
   buildCurvedCylinderRibbonGeometry,
   buildFivePointStarGeometry,
+  buildPresentGlowRingGeometry,
   buildPresentTierGeometry,
   buildRibbonLoopGeometry,
   computePresentGlowDistanceFade,
+  createPresentGlowRingTexture,
   createPresentHaloTexture,
   createPresentModelAssets,
   createPresentSparkleTexture,
@@ -47,9 +49,11 @@ import {
   DELUXE_SPARKLES_PER_PRESENT,
   drawPresentAtlas,
   evaluatePresentWorldPose,
+  GOLDEN_GLOW_RINGS_PER_PRESENT,
   PRESENT_ATLAS_SIZE,
   PRESENT_ATLAS_TILES,
   PRESENT_GLOW_TEX_SIZE,
+  PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC,
   PRESENT_VISUAL_METRICS,
 } from '../models/presentModels';
 import { createSmoothOutlineMaterial } from '../outlineShader';
@@ -700,6 +704,38 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
       expect(data[mid * 4 + 3]!).toBeGreaterThan(200);
     }
 
+    const glowRingTex = createPresentGlowRingTexture(gfx);
+    expect(glowRingTex.wrapS).toBe(THREE.RepeatWrapping);
+    expect(glowRingTex.wrapT).toBe(THREE.ClampToEdgeWrapping);
+    expect(glowRingTex.generateMipmaps).toBe(false);
+    const ringData = glowRingTex.image.data as Uint8Array;
+    const ringSize = PRESENT_GLOW_TEX_SIZE;
+    expect(ringData.length).toBe(ringSize * ringSize * 4);
+    for (let x = 0; x < ringSize; x++) {
+      expect(ringData[(0 * ringSize + x) * 4 + 3]).toBe(0);
+      expect(ringData[((ringSize - 1) * ringSize + x) * 4 + 3]).toBe(0);
+    }
+    const ringMidRow = ringSize >> 1;
+    let ringPeakAlpha = 0;
+    for (let x = 0; x < ringSize; x++) {
+      ringPeakAlpha = Math.max(ringPeakAlpha, ringData[(ringMidRow * ringSize + x) * 4 + 3]!);
+    }
+    expect(ringPeakAlpha).toBeGreaterThan(180);
+
+    const ringGeo = buildPresentGlowRingGeometry();
+    const ringPos = ringGeo.getAttribute('position') as THREE.BufferAttribute;
+    const ringNorm = ringGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const ringUv = ringGeo.getAttribute('uv') as THREE.BufferAttribute;
+    expect(ringPos.count).toBeGreaterThan(16);
+    expect(ringNorm.count).toBe(ringPos.count);
+    expect(ringUv.count).toBe(ringPos.count);
+    for (let i = 0; i < ringPos.count; i++) {
+      expect(Number.isFinite(ringPos.getX(i))).toBe(true);
+      expect(Number.isFinite(ringPos.getY(i))).toBe(true);
+      expect(Number.isFinite(ringPos.getZ(i))).toBe(true);
+    }
+    ringGeo.dispose();
+
     tracker.disposeAll();
   }, 15_000);
 
@@ -843,9 +879,15 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     expect(deluxeShaderRestored.uniforms.uBlizzardDim).toBe(shared.sharedUniforms.uBlizzardDim);
 
     const basicLib = THREE.ShaderLib.basic!;
-    for (const glowMat of [presentAssets.haloMaterial, presentAssets.sparkleMaterial]) {
+    expect(presentAssets.glowRingMaterial.blending).toBe(THREE.NormalBlending);
+    expect(presentAssets.haloMaterial.blending).toBe(THREE.AdditiveBlending);
+    expect(presentAssets.sparkleMaterial.blending).toBe(THREE.AdditiveBlending);
+    for (const glowMat of [
+      presentAssets.haloMaterial,
+      presentAssets.sparkleMaterial,
+      presentAssets.glowRingMaterial,
+    ]) {
       expect(glowMat.fog).toBe(false);
-      expect(glowMat.blending).toBe(THREE.AdditiveBlending);
       expect(glowMat.depthWrite).toBe(false);
       const shader = {
         uniforms: THREE.UniformsUtils.clone(basicLib.uniforms),
@@ -907,12 +949,16 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
       pools.rootGroup.getObjectByName(`PresentPool_${tier}`) as THREE.InstancedMesh;
     const haloPool = pools.rootGroup.getObjectByName('PresentDeluxeHaloPool') as THREE.InstancedMesh;
     const sparklePool = pools.rootGroup.getObjectByName('PresentDeluxeSparklePool') as THREE.InstancedMesh;
+    const glowRingPool = pools.rootGroup.getObjectByName('PresentGlowRingPool') as THREE.InstancedMesh;
 
     for (const tier of PRESENT_TIERS) {
       expect(poolOf(tier).count).toBe(1);
     }
     expect(haloPool.count).toBe(DELUXE_HALOS_PER_PRESENT);
     expect(sparklePool.count).toBe(DELUXE_SPARKLES_PER_PRESENT);
+    expect(glowRingPool.count).toBe(0);
+    expect(glowRingPool.castShadow).toBe(false);
+    expect(glowRingPool.frustumCulled).toBe(false);
     expect(haloPool.castShadow).toBe(false);
     expect(sparklePool.castShadow).toBe(false);
     expect(haloPool.frustumCulled).toBe(false);
@@ -1050,12 +1096,19 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     pools.sync(noDeluxeState, 1.0, emptyScenery, camera);
     expect(haloPool.count).toBe(0);
     expect(sparklePool.count).toBe(0);
+    expect(glowRingPool.count).toBe(0);
 
-    // When Golden Glow is active, ALL uncollected presents ahead pulse with halos, sparkles, and faster spin
+    // When Golden Glow is active, ALL uncollected presents ahead pulse with halos, spinning rings, sparkles, and ~50% faster spin
+    expect(PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC).toBeCloseTo(5.0, 4);
     const glowStart: ReadonlySimState = {
       ...noDeluxeState,
       elapsedSec: 0,
       goldenGlowRemainingSec: 6.0,
+    };
+    const glowQuarterSec: ReadonlySimState = {
+      ...noDeluxeState,
+      elapsedSec: 0.25,
+      goldenGlowRemainingSec: 5.75,
     };
     const glowStep: ReadonlySimState = {
       ...noDeluxeState,
@@ -1065,13 +1118,29 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     pools.sync(glowStart, 1.0, emptyScenery, camera);
     expect(haloPool.count).toBe(2);
     expect(sparklePool.count).toBe(6);
+    expect(glowRingPool.count).toBe(2 * GOLDEN_GLOW_RINGS_PER_PRESENT);
+    const rMat0 = new THREE.Matrix4();
+    const rMat1 = new THREE.Matrix4();
+    const rq0 = new THREE.Quaternion();
+    const rq1 = new THREE.Quaternion();
+    glowRingPool.getMatrixAt(0, rMat0);
+    rMat0.decompose(p0, rq0, s0);
+
     poolOf('common').getMatrixAt(0, m0);
     m0.decompose(p0, q0, s0);
+
+    pools.sync(glowQuarterSec, 1.0, emptyScenery, camera);
+    poolOf('common').getMatrixAt(0, m1);
+    m1.decompose(p1, q1, s1);
+    expect(q1.angleTo(q0)).toBeCloseTo(PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC * 0.25, 2);
 
     pools.sync(glowStep, 1.0, emptyScenery, camera);
     poolOf('common').getMatrixAt(0, m1);
     m1.decompose(p1, q1, s1);
     expect(q1.angleTo(q0)).toBeGreaterThan(0.5);
+    glowRingPool.getMatrixAt(0, rMat1);
+    rMat1.decompose(p1, rq1, s1);
+    expect(rq1.angleTo(rq0)).toBeGreaterThan(0.5);
 
     // Check BackpackStack (including >6 two-column stacking), TossedPresents CoM pivot + wipeout scatter, and ContactShadows zero-normal fallback
     const anchor = new THREE.Group();
@@ -1240,16 +1309,22 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     pools.sync(glowingState, 1.0, emptyScenery, camera);
 
     const commonPool = pools.rootGroup.getObjectByName('PresentPool_common') as THREE.InstancedMesh;
+    const ringPool = pools.rootGroup.getObjectByName('PresentGlowRingPool') as THREE.InstancedMesh;
     const glowAttr = commonPool.geometry.getAttribute('aGoldenGlow') as THREE.InstancedBufferAttribute;
     expect(commonPool.count).toBe(2);
     expect(glowAttr.getX(0)).toBeCloseTo(1, 5);
     expect(glowAttr.getX(1)).toBe(0);
+    // Only the ahead present gets spinning Golden Glow rings; behind present stays unadorned
+    expect(ringPool.count).toBe(GOLDEN_GLOW_RINGS_PER_PRESENT);
 
     const mBeforePause = new THREE.Matrix4();
     const mDuringPause = new THREE.Matrix4();
+    const rBeforePause = new THREE.Matrix4();
+    const rDuringPause = new THREE.Matrix4();
     commonPool.getMatrixAt(0, mBeforePause);
+    ringPool.getMatrixAt(0, rBeforePause);
 
-    // Paused frames keep elapsed constant -> spin offset must NOT advance while paused
+    // Paused frames keep elapsed constant -> spin offset and ring spin must NOT advance while paused
     const pausedState: ReadonlySimState = {
       ...glowingState,
       paused: true,
@@ -1258,7 +1333,9 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
       pools.sync(pausedState, 1.0, emptyScenery, camera);
     }
     commonPool.getMatrixAt(0, mDuringPause);
+    ringPool.getMatrixAt(0, rDuringPause);
     expect(mDuringPause.equals(mBeforePause)).toBe(true);
+    expect(rDuringPause.equals(rBeforePause)).toBe(true);
 
     // Smooth slope settle on PRESENT_COMMON as goldenGlowStrength ramps 1.0 -> 0.5 -> 0.05 -> 0.0
     const p1 = new THREE.Vector3();

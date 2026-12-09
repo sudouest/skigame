@@ -4,7 +4,7 @@ import {
   PRESENT_TIERS,
 } from '../../../content/presents';
 import type { PresentDef, PresentTier } from '../../../content/types';
-import { clamp } from '../../../core/math';
+import { clamp, lerp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
 import {
   type SharedLightingUniforms,
@@ -24,6 +24,8 @@ export const PRESENT_ATLAS_SIZE = 1024;
 export const PRESENT_GLOW_TEX_SIZE = 64;
 export const DELUXE_HALOS_PER_PRESENT = 2;
 export const DELUXE_SPARKLES_PER_PRESENT = 8;
+export const GOLDEN_GLOW_RINGS_PER_PRESENT = 2;
+export const PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC = 5.0;
 
 export interface PresentVisualMetrics {
   readonly shadowRadiusM: number;
@@ -497,6 +499,123 @@ export function createPresentSparkleTexture(gfx: GraphicsUtils): THREE.DataTextu
 function smoothBorderFade(r: number): number {
   const edge = clamp01((1 - r) / 0.16);
   return edge * edge * (3 - 2 * edge);
+}
+
+/**
+ * Generates a 64x64 periodic golden spinning-ring DataTexture with comet-arc sweeps,
+ * `RepeatWrapping` along the circumference (`u`), and strictly zero alpha along inner/outer edges (`v`).
+ */
+export function createPresentGlowRingTexture(gfx: GraphicsUtils): THREE.DataTexture {
+  const size = PRESENT_GLOW_TEX_SIZE;
+  const data = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    const radialEdgeFade = smoothBorderFade(Math.abs(v * 2 - 1));
+    const dv = (v - 0.5) / 0.16;
+    const dw = (v - 0.5) / 0.34;
+    const coreBand = Math.exp(-(dv * dv));
+    const auraBand = Math.exp(-(dw * dw)) * 0.52;
+
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      if (y === 0 || y === size - 1) {
+        data[idx] = 255;
+        data[idx + 1] = 206;
+        data[idx + 2] = 58;
+        data[idx + 3] = 0;
+        continue;
+      }
+
+      const u = x / size;
+      const phase = (u * 2) % 1;
+      const trail = (phase - 0.08 + 1) % 1;
+      const dCrest = Math.min(trail, 1 - trail) / 0.05;
+      const lead = Math.exp(-(dCrest * dCrest));
+      const tail = Math.exp(-trail * 3.2) * clamp01(1 - trail / 0.92);
+      const sweep = Math.max(lead, tail);
+      const angularMod = 0.30 + 0.70 * sweep;
+
+      const alphaFloat = clamp01((coreBand * 0.78 + auraBand) * angularMod * radialEdgeFade);
+      const hot = clamp01(coreBand * (0.45 + 0.55 * sweep));
+
+      data[idx] = Math.round(lerp(238, 255, clamp01(hot * 1.4)));
+      data[idx + 1] = Math.round(lerp(152, 248, hot));
+      data[idx + 2] = Math.round(lerp(22, 204, hot * hot));
+      data[idx + 3] = Math.round(alphaFloat * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.name = 'PresentGlowRingTex';
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  gfx.markAsCache(tex, tex.name);
+  return tex;
+}
+
+/**
+ * Builds an annular slightly dished ring ribbon geometry in the XZ plane for Golden Glow
+ * spinning halos around world presents.
+ */
+export function buildPresentGlowRingGeometry(
+  innerRadius = 0.68,
+  outerRadius = 1.18,
+  segments = 32,
+  dishHeight = 0.09,
+): THREE.BufferGeometry {
+  const segCount = Math.max(8, Math.floor(segments));
+  const ringVerts = segCount + 1;
+  const positions = new Float32Array(ringVerts * 2 * 3);
+  const uvs = new Float32Array(ringVerts * 2 * 2);
+  const indices: number[] = [];
+
+  const innerY = -dishHeight * 0.5;
+  const outerY = dishHeight * 0.5;
+
+  for (let s = 0; s <= segCount; s++) {
+    const u = s / segCount;
+    const theta = u * Math.PI * 2;
+    const cos = Math.cos(theta);
+    const sin = Math.sin(theta);
+
+    const vBase = s * 2;
+    const pBase = vBase * 3;
+    positions[pBase] = cos * innerRadius;
+    positions[pBase + 1] = innerY;
+    positions[pBase + 2] = sin * innerRadius;
+
+    positions[pBase + 3] = cos * outerRadius;
+    positions[pBase + 4] = outerY;
+    positions[pBase + 5] = sin * outerRadius;
+
+    const uvBase = vBase * 2;
+    uvs[uvBase] = u;
+    uvs[uvBase + 1] = 0;
+    uvs[uvBase + 2] = u;
+    uvs[uvBase + 3] = 1;
+
+    if (s < segCount) {
+      const i0 = vBase;
+      const o0 = vBase + 1;
+      const i1 = vBase + 2;
+      const o1 = vBase + 3;
+      indices.push(i0, o1, o0, i0, i1, o1);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 type Vec3Tuple = readonly [number, number, number];
@@ -1404,7 +1523,7 @@ outgoingLight += uRimColor * (rimFresnel * uRimIntensity * rimPulse);
 ${goldenGlowEval}
 if (goldenGlow > 0.001) {
   float goldenPulse = 0.84 + 0.16 * sin(uPresentTime * 6.5);
-  outgoingLight += vec3(1.0, 0.84, 0.28) * ((rimFresnel * 0.95 + 0.14) * goldenGlow * goldenPulse);
+  outgoingLight += vec3(1.0, 0.84, 0.28) * ((rimFresnel * 1.15 + 0.18) * goldenGlow * goldenPulse);
 }
 #include <opaque_fragment>`,
       );
@@ -1419,13 +1538,14 @@ function createPresentGlowMaterial(
   gfx: GraphicsUtils,
   map: THREE.Texture,
   label: string,
+  blending: THREE.Blending = THREE.AdditiveBlending,
 ): THREE.MeshBasicMaterial {
   const mat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
     map,
     transparent: true,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
+    blending,
     side: THREE.DoubleSide,
     fog: false,
   });
@@ -1464,6 +1584,7 @@ export interface PresentModelAssets {
   readonly atlasTexture: THREE.Texture;
   readonly haloTexture: THREE.DataTexture;
   readonly sparkleTexture: THREE.DataTexture;
+  readonly glowRingTexture: THREE.DataTexture;
   readonly uPresentTime: { value: number };
   readonly uGoldenGlow: { value: number };
   readonly baseToonMaterial: THREE.MeshToonMaterial;
@@ -1471,8 +1592,10 @@ export interface PresentModelAssets {
   readonly deluxeToonMaterial: THREE.MeshToonMaterial;
   readonly haloMaterial: THREE.MeshBasicMaterial;
   readonly sparkleMaterial: THREE.MeshBasicMaterial;
+  readonly glowRingMaterial: THREE.MeshBasicMaterial;
   readonly haloQuadGeo: THREE.BufferGeometry;
   readonly sparkleQuadGeo: THREE.BufferGeometry;
+  readonly glowRingGeo: THREE.BufferGeometry;
   readonly geometries: Readonly<Record<PresentTier, THREE.BufferGeometry>>;
   readonly materials: Readonly<Record<PresentTier, THREE.MeshToonMaterial>>;
   /** Per-instance Golden Glow materials for uncollected trail presents (`aGoldenGlow` attr). */
@@ -1525,6 +1648,7 @@ export function createPresentModelAssets(
   );
   const haloTexture = createPresentHaloTexture(gfx);
   const sparkleTexture = createPresentSparkleTexture(gfx);
+  const glowRingTexture = createPresentGlowRingTexture(gfx);
   const uPresentTime = { value: 0 };
   const uGoldenGlow = { value: 0 };
 
@@ -1602,6 +1726,12 @@ export function createPresentModelAssets(
     sparkleTexture,
     'PresentDeluxeSparkleMaterial',
   );
+  const glowRingMaterial = createPresentGlowMaterial(
+    gfx,
+    glowRingTexture,
+    'PresentGlowRingMaterial',
+    THREE.NormalBlending,
+  );
 
   const haloQuadGeo = new THREE.PlaneGeometry(1, 1);
   haloQuadGeo.name = 'PresentDeluxeHaloQuadGeo';
@@ -1610,6 +1740,10 @@ export function createPresentModelAssets(
   const sparkleQuadGeo = new THREE.PlaneGeometry(1, 1);
   sparkleQuadGeo.name = 'PresentDeluxeSparkleQuadGeo';
   gfx.markAsCache(sparkleQuadGeo, sparkleQuadGeo.name);
+
+  const glowRingGeo = buildPresentGlowRingGeometry();
+  glowRingGeo.name = 'PresentGlowRingGeo';
+  gfx.markAsCache(glowRingGeo, glowRingGeo.name);
 
   const geoMap = {} as Record<PresentTier, THREE.BufferGeometry>;
   for (let i = 0; i < PRESENT_TIERS.length; i++) {
@@ -1623,6 +1757,7 @@ export function createPresentModelAssets(
     atlasTexture,
     haloTexture,
     sparkleTexture,
+    glowRingTexture,
     uPresentTime,
     uGoldenGlow,
     baseToonMaterial,
@@ -1630,8 +1765,10 @@ export function createPresentModelAssets(
     deluxeToonMaterial,
     haloMaterial,
     sparkleMaterial,
+    glowRingMaterial,
     haloQuadGeo,
     sparkleQuadGeo,
+    glowRingGeo,
     geometries: geoMap,
     materials: sharedMats.map,
     trailMaterials: trailMats.map,

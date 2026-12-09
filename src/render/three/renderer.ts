@@ -18,6 +18,7 @@ import {
 } from './clipmapDataStore';
 import { ContactShadows } from './contactShadows';
 import { DebugOverlay3D } from './debugOverlay';
+import { GoldenGlowShockwaveVfx } from './goldenGlowShockwaveVfx';
 import {
   GraphicsTracker,
   type GraphicsTrackerStats,
@@ -131,6 +132,7 @@ export class ThreeRenderer {
   readonly skyDome: SkyDome;
   readonly carveSprayVfx: CarveSprayVfx;
   readonly stumbleBurstVfx: StumbleBurstVfx;
+  readonly goldenGlowShockwaveVfx: GoldenGlowShockwaveVfx;
   readonly rescueHelicopter: RescueHelicopter;
   readonly dirLight: THREE.DirectionalLight;
 
@@ -389,6 +391,8 @@ export class ThreeRenderer {
     );
     this.stumbleBurstVfx = new StumbleBurstVfx(this.gfx);
     this.scene.add(this.stumbleBurstVfx.rootGroup);
+    this.goldenGlowShockwaveVfx = new GoldenGlowShockwaveVfx(this.gfx);
+    this.scene.add(this.goldenGlowShockwaveVfx.rootGroup);
 
     this.debugOverlay = new DebugOverlay3D(this.gfx);
     this.scene.add(this.debugOverlay.rootGroup);
@@ -429,6 +433,9 @@ export class ThreeRenderer {
           this.stumbleBurstVfx.trigger();
           this.skierRig.triggerStumble();
         }
+      }),
+      eventBus.on('GOLDEN_GLOW_ACTIVATED', () => {
+        this.goldenGlowShockwaveVfx.trigger();
       }),
     );
   }
@@ -540,6 +547,8 @@ export class ThreeRenderer {
       this.landmarkStreamer.clearAll();
       this.carveSprayVfx.reset();
       this.stumbleBurstVfx.reset();
+      this.goldenGlowShockwaveVfx.reset();
+      this.skiTracks.reset();
       this.skierRig.reset();
       this.rescueHelicopter.reset();
       this.smokeClockSec = simState.elapsedSec;
@@ -605,7 +614,7 @@ export class ThreeRenderer {
 
     this.tossedPresents.sync(simState, alpha);
     this.contactShadows.sync(simState, alpha);
-    this.skiTracks.sync(simState);
+    this.skiTracks.sync(simState, simState.paused ? 0 : frameDtSec);
     this.snowVfx.sync(simState, this.camera, frameDtSec);
     if (!simState.paused || simState.tickCount === 0) {
       this.smokeClockSec += Math.min(0.1, Math.max(0, frameDtSec));
@@ -636,6 +645,14 @@ export class ThreeRenderer {
       this.skierRig.visualScale,
     );
     this.stumbleBurstVfx.sync(
+      interpSkierX,
+      interpSkierY,
+      interpSkierZ,
+      this.skierRig.visualScale,
+      this.camera,
+      simState.paused ? 0 : frameDtSec,
+    );
+    this.goldenGlowShockwaveVfx.sync(
       interpSkierX,
       interpSkierY,
       interpSkierZ,
@@ -757,6 +774,7 @@ export class ThreeRenderer {
     this.skyDome.dispose();
     this.carveSprayVfx.dispose();
     this.stumbleBurstVfx.dispose();
+    this.goldenGlowShockwaveVfx.dispose();
     this.tracker.disposeAll();
   }
 
