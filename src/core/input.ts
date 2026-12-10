@@ -24,11 +24,28 @@ export interface InputEventTarget {
   readonly innerWidth?: number;
 }
 
+export interface KeyboardInputTargetLike {
+  readonly tagName?: string;
+  readonly isContentEditable?: boolean;
+}
+
 export interface KeyboardInputEvent {
   readonly code?: string;
   readonly key?: string;
   readonly repeat?: boolean;
+  readonly target?: KeyboardInputTargetLike | null;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly altKey?: boolean;
   preventDefault?: () => void;
+}
+
+export function isEditableKeyboardTarget(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const candidate = target as KeyboardInputTargetLike;
+  if (candidate.isContentEditable === true) return true;
+  const tag = typeof candidate.tagName === 'string' ? candidate.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
 }
 
 export interface PointerInputEvent {
@@ -297,6 +314,9 @@ export class InputManager {
   }
 
   handleKeyDown(event: KeyboardInputEvent): void {
+    if (isEditableKeyboardTarget(event.target)) {
+      return;
+    }
     const id = this.normalizeKeyIdentifier(event);
     switch (id) {
       case 'left':

@@ -1,0 +1,615 @@
+import { describe, expect, it, vi } from 'vitest';
+import { EventBus } from '../core/eventBus';
+import type { InputEventTarget } from '../core/input';
+import type { ProfilerSnapshot } from '../core/profiler';
+import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
+import { DevPanel, DEV_TIME_SCALES, resolveDevModeEnabled } from './devPanel';
+import { GameUI } from './gameUi';
+import { HUD_STYLES } from './styles';
+import { createLeakCheckStatus, createRenderTelemetryStats } from './types';
+
+class MockClassList {
+  private readonly classes = new Set<string>();
+  constructor(private readonly owner: MockElement) {}
+
+  syncFromString(value: string): void {
+    this.classes.clear();
+    for (const part of value.split(/\s+/)) {
+      if (part) this.classes.add(part);
+    }
+  }
+
+  private flush(): void {
+    this.owner._setClassNameRaw(Array.from(this.classes).join(' '));
+  }
+
+  add(...tokens: string[]): void {
+    for (const t of tokens) {
+      if (t) this.classes.add(t);
+    }
+    this.flush();
+  }
+
+  remove(...tokens: string[]): void {
+    for (const t of tokens) {
+      this.classes.delete(t);
+    }
+    this.flush();
+  }
+
+  toggle(token: string, force?: boolean): boolean {
+    const shouldAdd = force !== undefined ? force : !this.classes.has(token);
+    if (shouldAdd) {
+      this.classes.add(token);
+    } else {
+      this.classes.delete(token);
+    }
+    this.flush();
+    return shouldAdd;
+  }
+
+  contains(token: string): boolean {
+    return this.classes.has(token);
+  }
+}
+
+class MockElement {
+  readonly tagName: string;
+  readonly style: Record<string, string> = {};
+  readonly dataset: Record<string, string> = {};
+  readonly children: MockElement[] = [];
+  readonly classList: MockClassList;
+  parentElement: MockElement | null = null;
+  type = '';
+  disabled = false;
+  value = '';
+  textContent = '';
+  innerHTML = '';
+  clientWidth = 1280;
+  clientHeight = 720;
+
+  private _className = '';
+  private readonly attrs = new Map<string, string>();
+  private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+  rectProvider: (() => { left: number; width: number; top: number; height: number }) | null = null;
+
+  constructor(
+    tagName: string,
+    readonly ownerDocument: MockDocument,
+  ) {
+    this.tagName = tagName.toUpperCase();
+    this.classList = new MockClassList(this);
+  }
+
+  get className(): string {
+    return this._className;
+  }
+
+  set className(val: string) {
+    this._className = val;
+    this.classList.syncFromString(val);
+  }
+
+  _setClassNameRaw(val: string): void {
+    this._className = val;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, String(value));
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  append(...nodes: MockElement[]): void {
+    for (const n of nodes) {
+      this.appendChild(n);
+    }
+  }
+
+  appendChild(node: MockElement): MockElement {
+    node.parentElement = this;
+    this.children.push(node);
+    if (this.tagName === 'SELECT' && node.tagName === 'OPTION' && this.value === '') {
+      this.value = node.value;
+    }
+    return node;
+  }
+
+  removeChild(node: MockElement): MockElement {
+    const idx = this.children.indexOf(node);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      node.parentElement = null;
+    }
+    return node;
+  }
+
+  addEventListener(type: string, listener: (ev: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (ev: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatch(type: string, ev: Record<string, unknown> = {}): void {
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(ev);
+    }
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+
+  blur(): void {}
+
+  setPointerCapture(_id: number): void {}
+
+  releasePointerCapture(_id: number): void {}
+
+  getBoundingClientRect(): { left: number; width: number; top: number; height: number } {
+    if (this.rectProvider) {
+      return this.rectProvider();
+    }
+    return { left: 0, width: 0, top: 0, height: 0 };
+  }
+
+  findByClass(cls: string): MockElement | null {
+    if (this.classList.contains(cls)) return this;
+    for (const child of this.children) {
+      const hit = child.findByClass(cls);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  findAllByClass(cls: string, out: MockElement[] = []): MockElement[] {
+    if (this.classList.contains(cls)) out.push(this);
+    for (const child of this.children) {
+      child.findAllByClass(cls, out);
+    }
+    return out;
+  }
+}
+
+class MockDocument {
+  readonly documentElement = {};
+  readonly fullscreenEnabled = false;
+  private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+
+  createElement(tag: string): MockElement {
+    return new MockElement(tag, this);
+  }
+
+  addEventListener(type: string, listener: (ev: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (ev: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+}
+
+class MockKeyboardTarget implements InputEventTarget {
+  private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatch(type: string, ev: unknown): void {
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(ev);
+    }
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+}
+
+function makeMockSimState(overrides?: {
+  activeStageId?: string;
+  hasFork?: boolean;
+  leftStageId?: string | null;
+  rightStageId?: string | null;
+  nextLeftStageId?: string | null;
+  timeRemainingSec?: number;
+  maxTimeSec?: number;
+}): ReadonlySimState {
+  const activeStageId = overrides?.activeStageId ?? 'powder-bowl';
+  const hasFork = overrides?.hasFork ?? true;
+  const leftStageId = overrides?.leftStageId !== undefined ? overrides.leftStageId : 'sunny-blue';
+  const rightStageId = overrides?.rightStageId !== undefined ? overrides.rightStageId : 'icy-black';
+  const nextLeftStageId = overrides?.nextLeftStageId ?? 'powder-bowl';
+
+  return {
+    tickCount: 0,
+    elapsedSec: 0,
+    distanceM: 0,
+    paused: false,
+    gameMode: 'sunset',
+    livesRemaining: 3,
+    gameOver: false,
+    clockEnabled: true,
+    timeRemainingSec: overrides?.timeRemainingSec ?? 90,
+    maxTimeSec: overrides?.maxTimeSec ?? 90,
+    clockDrainRate: 1,
+    sunsetProgress: 0,
+    skierId: 'skier_fox',
+    skierState: 'skiing',
+    prevSkier: {} as ReadonlySimState['prevSkier'],
+    currSkier: {} as ReadonlySimState['currSkier'],
+    surfaceSample: {} as ReadonlySimState['surfaceSample'],
+    wipeoutTimerSec: 0,
+    wipeoutDurationSec: 1.15,
+    invulnerableTimerSec: 0,
+    invulnerableDurationSec: 1.5,
+    airlift: {
+      active: false,
+      phase: 'none',
+      progress: 0,
+      phaseProgress: 0,
+      startX: 0,
+      startY: 0,
+      startZ: 0,
+      targetX: 0,
+      targetY: 0,
+      targetZ: 0,
+      heliX: 0,
+      heliY: 0,
+      heliZ: 0,
+      heliYawRad: 0,
+      heliPitchRad: 0,
+      heliBankRad: 0,
+      cableLengthM: 0,
+      flareActive: false,
+    },
+    prevCamera: {} as ReadonlySimState['prevCamera'],
+    currCamera: {} as ReadonlySimState['currCamera'],
+    score: 0,
+    goldenGlowRemainingSec: 0,
+    goldenGlowDurationSec: 6,
+    carriedCount: 0,
+    maxCarryCapacity: 12,
+    carriedPresentDefIds: [],
+    carriedPresentPoints: new Int32Array(0),
+    carriedPresentTimeSec: new Int16Array(0),
+    carriedPresentGlowing: new Uint8Array(0),
+    pendingDeliveryPoints: 0,
+    pendingDeliveryTimeSec: 0,
+    deliveredTotal: 0,
+    goldenPickupsTotal: 0,
+    activeStageId,
+    activeWeather: {
+      profileId: 'weather_sunny',
+      blizzardEnabled: false,
+      blizzardIntensity: 0,
+      snowParticleCount: 24,
+      windLateral: 1.5,
+      fogDistanceM: 210,
+      blizzardDim: 0,
+    },
+    trailWindow: {
+      prev: null,
+      curr: {
+        stageId: activeStageId,
+        fork: {
+          hasFork,
+          leftStageId,
+          rightStageId,
+        },
+      },
+      nextLeft: nextLeftStageId ? { stageId: nextLeftStageId } : null,
+      nextRight: null,
+    } as unknown as ReadonlySimState['trailWindow'],
+    mountainField: {} as ReadonlySimState['mountainField'],
+    rebase: {
+      rebaseCount: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+      lastDeltaX: 0,
+      lastDeltaY: 0,
+      lastDeltaZ: 0,
+    },
+    entities: {} as ReadonlySimState['entities'],
+    debugDraw: {} as ReadonlySimState['debugDraw'],
+  };
+}
+
+const ZERO_PROFILER: ProfilerSnapshot = {
+  frameMs: 0,
+  simMs: 0,
+  renderMs: 0,
+  streamMs: 0,
+  avgFrameMs: 0,
+  avgSimMs: 0,
+  avgRenderMs: 0,
+  maxFrameMs: 0,
+  maxSimMs: 0,
+  fps: 60,
+  simSteps: 0,
+};
+
+describe('resolveDevModeEnabled', () => {
+  it('enables in dev builds by default and obeys ?dev=1 / ?dev=0 overrides', () => {
+    expect(resolveDevModeEnabled(true)).toBe(true);
+    expect(resolveDevModeEnabled(false)).toBe(false);
+    expect(resolveDevModeEnabled(false, '?dev=1')).toBe(true);
+    expect(resolveDevModeEnabled(false, '?foo=bar&dev=true')).toBe(true);
+    expect(resolveDevModeEnabled(true, '?dev=0')).toBe(false);
+    expect(resolveDevModeEnabled(true, '?dev=false')).toBe(false);
+  });
+});
+
+describe('DevPanel', () => {
+  it('supports expand/collapse, controls, live readout, speed hotkeys, propagation isolation, and dispose', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const kb = new MockKeyboardTarget();
+
+    const onSelectStage = vi.fn();
+    const onSelectStageFlow = vi.fn();
+    const onSetAutoTimerEnabled = vi.fn();
+    const onSetTimeScale = vi.fn();
+    const onStepSingleTick = vi.fn();
+
+    const panel = new DevPanel(
+      mount as unknown as HTMLElement,
+      {
+        onSelectStage,
+        onSelectStageFlow,
+        onSetAutoTimerEnabled,
+        onSetTimeScale,
+        onStepSingleTick,
+      },
+      kb,
+    );
+
+    const dock = mount.findByClass('sg-dev-dock')!;
+    const toggleBtn = mount.findByClass('sg-dev-toggle')!;
+    const card = mount.findByClass('sg-dev-card')!;
+    const closeBtn = mount.findByClass('sg-dev-close')!;
+    const meta = mount.findByClass('sg-dev-meta')!;
+    const select = mount.findByClass('sg-dev-select')!;
+    const stepBtn = mount.findByClass('sg-dev-step-btn')!;
+
+    expect(panel.isOpen).toBe(false);
+    expect(card.classList.contains('sg-hidden')).toBe(true);
+    expect(toggleBtn.classList.contains('sg-hidden')).toBe(false);
+
+    // Toggle open via QA button & close via X button
+    toggleBtn.dispatch('click');
+    expect(panel.isOpen).toBe(true);
+    expect(card.classList.contains('sg-hidden')).toBe(false);
+    expect(toggleBtn.classList.contains('sg-hidden')).toBe(true);
+
+    closeBtn.dispatch('click');
+    expect(panel.isOpen).toBe(false);
+
+    // Backtick toggles open/close
+    kb.dispatch('keydown', { code: 'Backquote', key: '`' });
+    expect(panel.isOpen).toBe(true);
+
+    // Pointer/touch events on dock stop propagation so they don't steer the skier
+    const stopProp = vi.fn();
+    dock.dispatch('pointerdown', { stopPropagation: stopProp });
+    dock.dispatch('touchstart', { stopPropagation: stopProp });
+    expect(stopProp).toHaveBeenCalledTimes(2);
+
+    // Stage select callback
+    select.value = 'blizzard-ridge';
+    select.dispatch('change');
+    expect(onSelectStage).toHaveBeenCalledWith('blizzard-ridge');
+
+    // Flow, Auto Timer switch, and Sim Speed buttons
+    const allBtns = mount.findAllByClass('sg-dev-btn');
+    const timerSwitch = mount.findByClass('sg-dev-switch')!;
+    expect(timerSwitch.getAttribute('role')).toBe('switch');
+    expect(timerSwitch.dataset.checked).toBe('true');
+    expect(timerSwitch.getAttribute('aria-checked')).toBe('true');
+
+    allBtns.find((b) => b.dataset.flow === 'tour')!.dispatch('click');
+    expect(onSelectStageFlow).toHaveBeenCalledWith('tour');
+
+    timerSwitch.dispatch('click');
+    expect(onSetAutoTimerEnabled).toHaveBeenCalledWith(false);
+
+    allBtns.find((b) => b.dataset.scale === '0.25')!.dispatch('click');
+    expect(onSetTimeScale).toHaveBeenCalledWith(0.25);
+
+    // Update reflects active state, live fork readout, and +1 Step enabled state
+    panel.update({
+      simState: makeMockSimState({
+        activeStageId: 'granite-gorge',
+        hasFork: true,
+        leftStageId: 'icy-black',
+        rightStageId: 'blizzard-ridge',
+      }),
+      overlayMode: 'playing',
+      selectedStageId: 'granite-gorge',
+      stageFlow: 'tour',
+      autoTimerEnabled: false,
+      timeScale: 0,
+    });
+
+    expect(select.value).toBe('granite-gorge');
+    expect(meta.textContent).toBe('Granite Gorge · Next: L Icy Black Diamond · R Blizzard Ridge');
+    expect(stepBtn.disabled).toBe(false);
+    expect(allBtns.find((b) => b.dataset.flow === 'tour')!.dataset.active).toBe('true');
+    expect(timerSwitch.dataset.checked).toBe('false');
+    expect(timerSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(allBtns.find((b) => b.dataset.scale === '0')!.dataset.active).toBe('true');
+
+    timerSwitch.dispatch('click');
+    expect(onSetAutoTimerEnabled).toHaveBeenLastCalledWith(true);
+
+    // Non-forking readout & +1 Step click
+    stepBtn.dispatch('click');
+    expect(onStepSingleTick).toHaveBeenCalledTimes(1);
+
+    // '.' steps when frozen & playing, '[' / ']' / '\' adjust speed
+    kb.dispatch('keydown', { code: 'Period', key: '.' });
+    expect(onStepSingleTick).toHaveBeenCalledTimes(2);
+
+    kb.dispatch('keydown', { code: 'BracketRight', key: ']' });
+    expect(onSetTimeScale).toHaveBeenLastCalledWith(DEV_TIME_SCALES[1]); // 0 -> 0.25
+
+    panel.update({
+      simState: makeMockSimState({
+        activeStageId: 'powder-bowl',
+        hasFork: false,
+        nextLeftStageId: 'sunny-blue',
+      }),
+      overlayMode: 'paused',
+      selectedStageId: 'powder-bowl',
+      stageFlow: 'normal',
+      autoTimerEnabled: true,
+      timeScale: 0.5,
+    });
+    expect(meta.textContent).toBe('Powder Bowl Meadow · Next: Sunny Blue Run');
+    expect(stepBtn.disabled).toBe(true);
+    expect(timerSwitch.dataset.checked).toBe('true');
+    expect(timerSwitch.getAttribute('aria-checked')).toBe('true');
+
+    kb.dispatch('keydown', { code: 'BracketLeft', key: '[' });
+    expect(onSetTimeScale).toHaveBeenLastCalledWith(0.25);
+
+    kb.dispatch('keydown', { code: 'Backslash', key: '\\' });
+    expect(onSetTimeScale).toHaveBeenLastCalledWith(0);
+
+    // Editable target & modifier combos are ignored
+    const prevCalls = onSetTimeScale.mock.calls.length;
+    kb.dispatch('keydown', { code: 'Backslash', key: '\\', target: { tagName: 'SELECT' } });
+    kb.dispatch('keydown', { code: 'BracketLeft', key: '[', ctrlKey: true });
+    expect(onSetTimeScale.mock.calls.length).toBe(prevCalls);
+
+    panel.dispose();
+    expect(mount.children.length).toBe(0);
+    expect(kb.listenerCount('keydown')).toBe(0);
+  });
+
+  it('scopes dev button hover styling to inactive buttons on hover-capable devices', () => {
+    expect(HUD_STYLES).toContain('@media (hover: hover)');
+    expect(HUD_STYLES).toContain(".sg-dev-btn:not([data-active='true']):not(:disabled):hover");
+    expect(HUD_STYLES).not.toContain('.sg-dev-btn:hover:not(:disabled)');
+  });
+});
+
+describe('GameUI sunset timer scrubbing', () => {
+  function makeBaseCallbacks() {
+    return {
+      onStart: vi.fn(),
+      onResume: vi.fn(),
+      onRestart: vi.fn(),
+      onSelectSkier: vi.fn(),
+      onTogglePause: vi.fn(),
+      onToggleBlizzard: vi.fn(),
+      onToggleDebugDraw: vi.fn(),
+      onToggleTelemetry: vi.fn(),
+      onSetTiltEnabled: vi.fn(),
+    };
+  }
+
+  it('keeps the sunset bar non-scrubbable unless onScrubClockRatio is provided', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const bus = new EventBus<SimEventMap>();
+
+    const ui = new GameUI(mount as unknown as HTMLElement, bus, makeBaseCallbacks());
+    const wrap = mount.findByClass('sg-sunset-track-wrap')!;
+    expect(wrap.classList.contains('sg-sunset-scrubbable')).toBe(false);
+    expect(wrap.listenerCount('pointerdown')).toBe(0);
+    ui.dispose();
+  });
+
+  it('scrubs time of day via sunLaneEl bounds, isolates pointer/touch events, and snaps sun marker at dt=0', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const bus = new EventBus<SimEventMap>();
+    const onScrubClockRatio = vi.fn();
+
+    const ui = new GameUI(mount as unknown as HTMLElement, bus, {
+      ...makeBaseCallbacks(),
+      onScrubClockRatio,
+    });
+
+    const wrap = mount.findByClass('sg-sunset-track-wrap')!;
+    const sunLane = mount.findByClass('sg-sunset-sun-lane')!;
+    const sunMarker = mount.findByClass('sg-sunset-sun-marker')!;
+
+    expect(wrap.classList.contains('sg-sunset-scrubbable')).toBe(true);
+    sunLane.rectProvider = () => ({ left: 100, width: 200, top: 10, height: 0 });
+
+    const stopPropagation = vi.fn();
+    const preventDefault = vi.fn();
+
+    // Pointer down at 25% of lane (x=150)
+    wrap.dispatch('pointerdown', {
+      pointerId: 1,
+      button: 0,
+      clientX: 150,
+      stopPropagation,
+      preventDefault,
+    });
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(onScrubClockRatio).toHaveBeenLastCalledWith(0.25);
+    expect(wrap.classList.contains('sg-sunset-scrubbing')).toBe(true);
+
+    // Even with dt=0 (frozen simulation), update snaps sun marker immediately
+    ui.update(
+      {
+        simState: makeMockSimState({ timeRemainingSec: 90 * 0.75, maxTimeSec: 90 }),
+        profiler: ZERO_PROFILER,
+        renderStats: createRenderTelemetryStats(),
+        leakStatus: createLeakCheckStatus(),
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'inactive',
+        overlayMode: 'playing',
+      },
+      0,
+    );
+    expect(sunMarker.style.left).toBe('25.00%');
+
+    // Drag past right edge clamps to 1.0
+    wrap.dispatch('pointermove', { pointerId: 1, clientX: 380, stopPropagation });
+    expect(onScrubClockRatio).toHaveBeenLastCalledWith(1);
+
+    wrap.dispatch('pointerup', { pointerId: 1, stopPropagation });
+    expect(wrap.classList.contains('sg-sunset-scrubbing')).toBe(false);
+
+    // Touch events stop propagation
+    wrap.dispatch('touchstart', { stopPropagation });
+    expect(stopPropagation).toHaveBeenCalledTimes(4);
+
+    ui.dispose();
+    expect(wrap.listenerCount('pointerdown')).toBe(0);
+  });
+});

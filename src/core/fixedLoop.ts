@@ -65,6 +65,8 @@ export class FixedLoop {
 
   private accumulator = 0;
   private alpha = 0;
+  private _timeScale = 1;
+  private pendingManualSteps = 0;
   private running = false;
   private paused = false;
   private rafHandle: number | null = null;
@@ -107,8 +109,37 @@ export class FixedLoop {
     return this.accumulator;
   }
 
+  get timeScale(): number {
+    return this._timeScale;
+  }
+
+  /**
+   * Scales simulation time progression relative to wall-clock frames (`0` = frozen, `1` = realtime).
+   */
+  setTimeScale(scale: number): void {
+    if (!Number.isFinite(scale)) return;
+    const clamped = Math.min(2, Math.max(0, scale));
+    this._timeScale = clamped;
+    if (clamped > 0) {
+      this.pendingManualSteps = 0;
+    }
+  }
+
+  /**
+   * Queues fixed simulation steps while running at `timeScale === 0` (ignored while paused).
+   */
+  requestStep(steps = 1): void {
+    if (this.paused || this._timeScale !== 0 || !Number.isFinite(steps) || steps <= 0) {
+      return;
+    }
+    const count = Math.floor(steps);
+    if (count <= 0) return;
+    this.pendingManualSteps = Math.min(this.maxSubSteps, this.pendingManualSteps + count);
+  }
+
   pause(): void {
     this.paused = true;
+    this.pendingManualSteps = 0;
   }
 
   resume(): void {
@@ -121,6 +152,7 @@ export class FixedLoop {
   resetAccumulator(): void {
     this.accumulator = 0;
     this.alpha = 0;
+    this.pendingManualSteps = 0;
   }
 
   /**
@@ -139,25 +171,43 @@ export class FixedLoop {
     this.onBeforeFrame?.(clampedDt);
 
     let steps = 0;
+    let renderDt = 0;
     if (!this.paused) {
-      this.accumulator += clampedDt;
-      this.profiler?.beginSim();
-      while (this.accumulator >= this.fixedDt && steps < this.maxSubSteps) {
-        this.onCapturePreviousPose?.();
-        this.onFixedStep(this.fixedDt);
-        this.accumulator -= this.fixedDt;
-        steps++;
+      if (this._timeScale > 0) {
+        const scaledDt = clampedDt * this._timeScale;
+        this.accumulator += scaledDt;
+        this.profiler?.beginSim();
+        while (this.accumulator >= this.fixedDt && steps < this.maxSubSteps) {
+          this.onCapturePreviousPose?.();
+          this.onFixedStep(this.fixedDt);
+          this.accumulator -= this.fixedDt;
+          steps++;
+        }
+        if (steps >= this.maxSubSteps && this.accumulator >= this.fixedDt) {
+          this.accumulator = this.accumulator % this.fixedDt;
+        }
+        this.profiler?.endSim(steps);
+        this.alpha = Math.min(1, Math.max(0, this.accumulator / this.fixedDt));
+        renderDt = scaledDt;
+      } else if (this.pendingManualSteps > 0) {
+        const toRun = Math.min(this.pendingManualSteps, this.maxSubSteps);
+        this.profiler?.beginSim();
+        for (let i = 0; i < toRun && !this.paused; i++) {
+          this.onCapturePreviousPose?.();
+          this.onFixedStep(this.fixedDt);
+          steps++;
+        }
+        this.profiler?.endSim(steps);
+        this.pendingManualSteps = Math.max(0, this.pendingManualSteps - steps);
+        this.accumulator = 0;
+        this.alpha = 1;
+        renderDt = steps * this.fixedDt;
       }
-      if (steps >= this.maxSubSteps && this.accumulator >= this.fixedDt) {
-        this.accumulator = this.accumulator % this.fixedDt;
-      }
-      this.profiler?.endSim(steps);
-      this.alpha = Math.min(1, Math.max(0, this.accumulator / this.fixedDt));
     }
 
     if (this.onRender) {
       this.profiler?.beginRender();
-      this.onRender(this.alpha, this.paused ? 0 : clampedDt);
+      this.onRender(this.alpha, renderDt);
       this.profiler?.endRender();
     }
 

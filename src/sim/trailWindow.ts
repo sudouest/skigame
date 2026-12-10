@@ -18,6 +18,7 @@ import {
   type SpineProjectionOut,
   type SpineView,
   type TopologyChangeListener,
+  type TrailForkMode,
   type TrailSlotRole,
   type TrailWindowView,
   type WorldDirtyRect,
@@ -29,6 +30,13 @@ export const DEFAULT_FORK_PRUNE_DISTANCE_M = 40;
 export const MAX_GHOST_SPINES = 44;
 export const GHOST_SPINE_PRUNE_DISTANCE_M = 960;
 const TOPOLOGY_DIRTY_PAD_M = 300;
+
+export type { TrailForkMode };
+
+export interface TrailWindowResetOptions {
+  readonly progressiveDifficulty?: boolean;
+  readonly forkMode?: TrailForkMode;
+}
 
 export interface SegmentInitData {
   readonly segment: TrailSegment;
@@ -90,10 +98,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
   private nextSegmentId = 1;
   private rng: SeededRng;
-  private readonly initialStageId: string;
+  private initialStageId: string;
   private readonly onSegmentCreated: ((segment: TrailSegment) => void) | undefined;
   private readonly stageResolver: ((id: string) => StageDef | undefined) | undefined;
-  private readonly progressiveDifficulty: boolean;
+  private progressiveDifficulty: boolean;
+  private forkMode: TrailForkMode = 'normal';
   private readonly difficultyTuning: ProgressiveDifficultyTuning;
 
   // Pre-allocated query scratch structs (zero hot-loop heap allocations)
@@ -131,6 +140,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     stageResolver?: (id: string) => StageDef | undefined,
     progressiveDifficulty = false,
     difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
+    forkMode: TrailForkMode = 'normal',
   ) {
     this.rng = new SeededRng(seed);
     this.initialStageId = initialStageId;
@@ -138,6 +148,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.stageResolver = stageResolver;
     this.progressiveDifficulty = progressiveDifficulty;
     this.difficultyTuning = difficultyTuning;
+    this.forkMode = forkMode;
     this.reset(seed, initialStageId);
   }
 
@@ -157,13 +168,32 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     return this._ghostSpines;
   }
 
+  get currentForkMode(): TrailForkMode {
+    return this.forkMode;
+  }
+
+  get isProgressiveDifficulty(): boolean {
+    return this.progressiveDifficulty;
+  }
+
   addTopologyListener(listener: TopologyChangeListener): void {
     if (!this.topologyListeners.includes(listener)) {
       this.topologyListeners.push(listener);
     }
   }
 
-  reset(seed: number | string, startStageId = this.initialStageId): void {
+  reset(
+    seed: number | string,
+    startStageId = this.initialStageId,
+    options?: TrailWindowResetOptions,
+  ): void {
+    this.initialStageId = startStageId;
+    if (options?.progressiveDifficulty !== undefined) {
+      this.progressiveDifficulty = options.progressiveDifficulty;
+    }
+    if (options?.forkMode !== undefined) {
+      this.forkMode = options.forkMode;
+    }
     this.rng = new SeededRng(seed);
     this.nextSegmentId = 1;
     this.prev = null;
@@ -1462,8 +1492,30 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     out: { left: string; right: string },
     nextDistanceM = 0,
   ): void {
+    if (this.forkMode === 'lock') {
+      out.left = stage.id;
+      out.right = stage.id;
+      return;
+    }
+
     const valid = this.validForkTargetsScratch;
     valid.length = 0;
+
+    if (this.forkMode === 'tour') {
+      const allStages = getAllStages();
+      for (let i = 0; i < allStages.length; i++) {
+        const id = allStages[i]!.id;
+        if (this.lookupStage(id) !== undefined) {
+          valid.push(id);
+        }
+      }
+      const idx = valid.indexOf(stage.id);
+      const nextId =
+        valid.length > 0 ? valid[(idx >= 0 ? idx + 1 : 0) % valid.length]! : stage.id;
+      out.left = nextId;
+      out.right = nextId;
+      return;
+    }
 
     const effectiveDistM = this.progressiveDifficulty
       ? Math.max(nextDistanceM, this.getStageUnlockDistanceM(this.initialStageId))

@@ -58,7 +58,9 @@ import {
 } from './skiPhysics';
 import { MountainSurfaceSampler } from './surfaceSampler';
 import type { TrailSegment } from './trailSegment';
-import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from './trailWindow';
+import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow, type TrailForkMode } from './trailWindow';
+
+export type { TrailForkMode } from './trailWindow';
 
 export const WORLD_REBASE_THRESHOLD_M = 128;
 const MAX_CARRY_CAPACITY = 16;
@@ -68,12 +70,24 @@ const AIRLIFT_DEPART_SEC = 1.25;
 const AIRLIFT_HELI_OFFSET_Y_M = 6.8;
 const AIRLIFT_CRUISE_CLEARANCE_M = 9.0;
 
+function computeClockUrgencySunsetProgress(timeRemainingSec: number): number {
+  return 1 - clamp((timeRemainingSec - 4) / 62, 0, 1);
+}
+
+export interface SkiSimulationResetOptions {
+  readonly startStageId?: string;
+  readonly forkMode?: TrailForkMode;
+  readonly progressiveDifficulty?: boolean;
+}
+
 export interface SkiSimulationOptions {
   readonly seed?: number | string;
   readonly skierId?: string;
   readonly startStageId?: string;
   readonly gameMode?: 'endless' | 'scoreAttack' | 'sunset';
   readonly progressiveDifficulty?: boolean;
+  readonly forkMode?: TrailForkMode;
+  readonly autoTimerEnabled?: boolean;
   readonly initialClockSec?: number;
   readonly maxClockSec?: number;
   readonly eventBus?: EventBus<SimEventMap>;
@@ -227,7 +241,9 @@ export class SkiSimulation {
   private chasmTrapTimerSec = 0;
   private offPisteTrapTimerSec = 0;
   private readonly gameplayTuning: GameplayTuning;
-  private readonly progressiveDifficulty: boolean;
+  private progressiveDifficulty: boolean;
+  private forkMode: TrailForkMode;
+  private autoTimerEnabled: boolean;
   private readonly initialClockSec: number;
   private readonly maxClockSec: number;
   private airliftPhaseTimerSec = 0;
@@ -437,6 +453,8 @@ export class SkiSimulation {
     const gameMode = options.gameMode ?? 'endless';
     this.gameplayTuning = resolveGameplayTuning(options.gameplayTuning);
     this.progressiveDifficulty = options.progressiveDifficulty ?? (gameMode === 'sunset');
+    this.forkMode = options.forkMode ?? 'normal';
+    this.autoTimerEnabled = options.autoTimerEnabled ?? true;
     this.maxClockSec = Math.max(20, options.maxClockSec ?? this.gameplayTuning.sunsetClock.maxClockSec);
     this.initialClockSec = clamp(
       options.initialClockSec ?? this.gameplayTuning.sunsetClock.initialClockSec,
@@ -490,6 +508,7 @@ export class SkiSimulation {
       undefined,
       this.progressiveDifficulty,
       this.gameplayTuning.progressiveDifficulty,
+      this.forkMode,
     );
     this.mountainField = new MountainField(this.trailWindow);
     this.surfaceSampler = new MountainSurfaceSampler(this.trailWindow, this.mountainField);
@@ -518,7 +537,12 @@ export class SkiSimulation {
       clockEnabled,
       timeRemainingSec: clockEnabled ? this.initialClockSec : 0,
       maxTimeSec: this.maxClockSec,
-      clockDrainRate: clockEnabled ? this.gameplayTuning.sunsetClock.baseDrainRate : 1,
+      clockDrainRate:
+        clockEnabled && this.autoTimerEnabled
+          ? this.gameplayTuning.sunsetClock.baseDrainRate
+          : clockEnabled
+            ? 0
+            : 1,
       sunsetProgress: 0,
 
       skierId: this.skierDef.id,
@@ -594,6 +618,46 @@ export class SkiSimulation {
     this.state.paused = paused;
   }
 
+  getAutoTimerEnabled(): boolean {
+    return this.autoTimerEnabled;
+  }
+
+  setAutoTimerEnabled(enabled: boolean): void {
+    this.autoTimerEnabled = enabled;
+    if (!this.state.clockEnabled) return;
+    if (!enabled) {
+      this.state.clockDrainRate = 0;
+    } else {
+      this.state.clockDrainRate = computeSunsetClockDrainRate(
+        this.state.elapsedSec,
+        this.gameplayTuning.sunsetClock,
+      );
+    }
+  }
+
+  getForkMode(): TrailForkMode {
+    return this.forkMode;
+  }
+
+  getStartStageId(): string {
+    return this.startStageId;
+  }
+
+  getProgressiveDifficulty(): boolean {
+    return this.progressiveDifficulty;
+  }
+
+  /**
+   * Immediately sets the Sunset clock elapsed ratio `[0, 1]` and snaps `sunsetProgress`
+   * so QA scrubbing previews day-to-night lighting 1:1 without damping lag.
+   */
+  setClockElapsedRatio(elapsedRatio01: number): void {
+    if (this.disposed || !this.state.clockEnabled) return;
+    const ratio = clamp(Number.isFinite(elapsedRatio01) ? elapsedRatio01 : 0, 0, 1);
+    this.state.timeRemainingSec = (1 - ratio) * this.state.maxTimeSec;
+    this.state.sunsetProgress = computeClockUrgencySunsetProgress(this.state.timeRemainingSec);
+  }
+
   setBlizzardEnabled(enabled: boolean): void {
     this.state.activeWeather.blizzardEnabled = enabled;
   }
@@ -649,8 +713,21 @@ export class SkiSimulation {
     this.pools.capturePreviousPoses();
   }
 
-  reset(seed: number | string = this.seed, skierId?: string): void {
+  reset(
+    seed: number | string = this.seed,
+    skierId?: string,
+    options?: SkiSimulationResetOptions,
+  ): void {
     this.seed = seed;
+    if (options?.startStageId) {
+      this.startStageId = options.startStageId;
+    }
+    if (options?.forkMode) {
+      this.forkMode = options.forkMode;
+    }
+    if (options?.progressiveDifficulty !== undefined) {
+      this.progressiveDifficulty = options.progressiveDifficulty;
+    }
     this.scatterRng = new SeededRng(seed);
     if (skierId) {
       this.setSkier(skierId);
@@ -673,9 +750,12 @@ export class SkiSimulation {
     this.state.clockEnabled = this.state.gameMode === 'sunset';
     this.state.maxTimeSec = this.maxClockSec;
     this.state.timeRemainingSec = this.state.clockEnabled ? this.initialClockSec : 0;
-    this.state.clockDrainRate = this.state.clockEnabled
-      ? this.gameplayTuning.sunsetClock.baseDrainRate
-      : 1;
+    this.state.clockDrainRate =
+      this.state.clockEnabled && this.autoTimerEnabled
+        ? this.gameplayTuning.sunsetClock.baseDrainRate
+        : this.state.clockEnabled
+          ? 0
+          : 1;
     this.state.sunsetProgress = 0;
     this.state.skierState = 'skiing';
     this.wipeoutRecoveryMode = 'local';
@@ -711,7 +791,10 @@ export class SkiSimulation {
     this.mountainField.setOriginOffset(0, 0, 0);
 
     // Reset trail window after clearing pools so segment creation bakes cleanly into empty pools
-    this.trailWindow.reset(seed, this.startStageId);
+    this.trailWindow.reset(seed, this.startStageId, {
+      forkMode: this.forkMode,
+      progressiveDifficulty: this.progressiveDifficulty,
+    });
     this.rebuildSpatialGrids();
 
     // Place skier cleanly on start of segment 1
@@ -777,19 +860,23 @@ export class SkiSimulation {
     this.state.elapsedSec += dt;
 
     if (this.state.clockEnabled) {
-      const clockDrainRate = computeSunsetClockDrainRate(
-        this.state.elapsedSec,
-        this.gameplayTuning.sunsetClock,
-      );
-      this.state.clockDrainRate = clockDrainRate;
-      this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt * clockDrainRate);
-      const clockUrgency = 1 - clamp((this.state.timeRemainingSec - 4) / 62, 0, 1);
-      const journeyWarmth = clamp(this.state.distanceM / 14000, 0, 0.52);
-      const targetSunset = clamp(Math.max(clockUrgency, journeyWarmth), 0, 1);
-      this.state.sunsetProgress = damp(this.state.sunsetProgress, targetSunset, 1.8, dt);
-      if (this.state.timeRemainingSec <= 0) {
-        this.state.gameOver = true;
-        return;
+      if (this.autoTimerEnabled) {
+        const clockDrainRate = computeSunsetClockDrainRate(
+          this.state.elapsedSec,
+          this.gameplayTuning.sunsetClock,
+        );
+        this.state.clockDrainRate = clockDrainRate;
+        this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt * clockDrainRate);
+        const clockUrgency = computeClockUrgencySunsetProgress(this.state.timeRemainingSec);
+        const journeyWarmth = clamp(this.state.distanceM / 14000, 0, 0.52);
+        const targetSunset = clamp(Math.max(clockUrgency, journeyWarmth), 0, 1);
+        this.state.sunsetProgress = damp(this.state.sunsetProgress, targetSunset, 1.8, dt);
+        if (this.state.timeRemainingSec <= 0) {
+          this.state.gameOver = true;
+          return;
+        }
+      } else {
+        this.state.clockDrainRate = 0;
       }
     } else {
       this.state.clockDrainRate = 1;
@@ -1192,7 +1279,7 @@ export class SkiSimulation {
             ? Math.round(this.skierDef.perk.value)
             : 0;
         let appliedTimeBonus = 0;
-        if (this.state.clockEnabled && !this.state.gameOver) {
+        if (this.state.clockEnabled && this.autoTimerEnabled && !this.state.gameOver) {
           appliedTimeBonus = baseTimeSumSec + deliverCount * clockBonusPerGift;
           this.state.timeRemainingSec = Math.min(
             this.state.maxTimeSec,

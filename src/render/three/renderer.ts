@@ -173,6 +173,8 @@ export class ThreeRenderer {
   private lastOriginOffsetY = 0;
   private lastOriginOffsetZ = 0;
   private lastTickCount = -1;
+  private lastActiveStageId = '';
+  private lastRootSegmentSeed = -1;
   private smokeClockSec = 0;
   private contextLost = false;
   private disposed = false;
@@ -523,6 +525,40 @@ export class ThreeRenderer {
   }
 
   /**
+   * Clears cached terrain clipmap textures, scenery cells, landmarks, and transient VFX
+   * so stage switches or run resets (including tick-0 menu previews) rebuild cleanly.
+   */
+  resetForNewRun(simState?: ReadonlySimState): void {
+    if (this.disposed) return;
+    if (simState) {
+      this.lastRebaseCount = simState.rebase.rebaseCount;
+      this.lastOriginOffsetX = simState.rebase.offsetX;
+      this.lastOriginOffsetY = simState.rebase.offsetY;
+      this.lastOriginOffsetZ = simState.rebase.offsetZ;
+      this.smokeClockSec = simState.elapsedSec;
+    } else {
+      this.lastRebaseCount = 0;
+      this.lastOriginOffsetX = 0;
+      this.lastOriginOffsetY = 0;
+      this.lastOriginOffsetZ = 0;
+      this.smokeClockSec = 0;
+    }
+    this.syncNoiseOriginUniforms();
+    this.clipmapStore.reset();
+    this.sceneryStreamer.clearAll();
+    this.landmarkStreamer.clearAll();
+    this.carveSprayVfx.reset();
+    this.stumbleBurstVfx.reset();
+    this.goldenGlowShockwaveVfx.reset();
+    this.skiTracks.reset();
+    this.skierRig.reset();
+    this.rescueHelicopter.reset();
+    this.lastTickCount = -1;
+    this.lastActiveStageId = '';
+    this.lastRootSegmentSeed = -1;
+  }
+
+  /**
    * Synchronizes all Three.js scene objects, CDLOD clipmap textures & quadtree instances,
    * decoupled scenery cells, instanced pools, and VFX with `ReadonlySimState` (zero allocations).
    */
@@ -535,23 +571,19 @@ export class ThreeRenderer {
     if (this.disposed) return;
     const syncStartMs = this.nowMs();
 
+    const sameTickRunReset =
+      this.lastTickCount >= 0 &&
+      simState.tickCount === 0 &&
+      (simState.activeStageId !== this.lastActiveStageId ||
+        simState.trailWindow.curr.seed !== this.lastRootSegmentSeed);
+
     // Safeguard in case state reset or rebased before event listener attachment
-    if (simState.tickCount < this.lastTickCount || simState.rebase.rebaseCount < this.lastRebaseCount) {
-      this.lastRebaseCount = simState.rebase.rebaseCount;
-      this.lastOriginOffsetX = simState.rebase.offsetX;
-      this.lastOriginOffsetY = simState.rebase.offsetY;
-      this.lastOriginOffsetZ = simState.rebase.offsetZ;
-      this.syncNoiseOriginUniforms();
-      this.clipmapStore.reset();
-      this.sceneryStreamer.clearAll();
-      this.landmarkStreamer.clearAll();
-      this.carveSprayVfx.reset();
-      this.stumbleBurstVfx.reset();
-      this.goldenGlowShockwaveVfx.reset();
-      this.skiTracks.reset();
-      this.skierRig.reset();
-      this.rescueHelicopter.reset();
-      this.smokeClockSec = simState.elapsedSec;
+    if (
+      simState.tickCount < this.lastTickCount ||
+      simState.rebase.rebaseCount < this.lastRebaseCount ||
+      sameTickRunReset
+    ) {
+      this.resetForNewRun(simState);
     } else if (simState.rebase.rebaseCount > this.lastRebaseCount) {
       const dx = simState.rebase.offsetX - this.lastOriginOffsetX;
       const dy = simState.rebase.offsetY - this.lastOriginOffsetY;
@@ -578,6 +610,8 @@ export class ThreeRenderer {
       this.syncNoiseOriginUniforms();
     }
     this.lastTickCount = simState.tickCount;
+    this.lastActiveStageId = simState.activeStageId;
+    this.lastRootSegmentSeed = simState.trailWindow.curr.seed;
 
     this.lastMinHFovDeg = simState.currCamera.minHorizontalFovDeg;
     this.lastSpeedFovBoostDeg = simState.currCamera.speedFovBoostDeg;

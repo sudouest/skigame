@@ -285,4 +285,32 @@ describe('InputManager', () => {
     expect(input.tiltEnabled).toBe(false);
     expect(sensorWindow.listenerCount('deviceorientation')).toBe(0);
   });
+
+  it('ignores keydown shortcuts when focus target is an editable form control', () => {
+    const input = new InputManager();
+    const state = createInputFrameState();
+
+    for (const target of [
+      { tagName: 'INPUT' },
+      { tagName: 'select' },
+      { tagName: 'TEXTAREA' },
+      { tagName: 'DIV', isContentEditable: true },
+    ]) {
+      input.handleKeyDown({ code: 'KeyA', target });
+      input.handleKeyDown({ code: 'KeyS', target });
+      input.handleKeyDown({ code: 'KeyB', target });
+      input.handleKeyDown({ code: 'KeyG', target });
+      input.handleKeyDown({ code: 'KeyP', target });
+      input.handleKeyDown({ code: 'Escape', target });
+    }
+
+    input.sampleFrameInto(state);
+    expect(state.steer).toBe(0);
+    expect(state.brakeHeld).toBe(false);
+    expect(state.hasSteered).toBe(false);
+    expect(state.toggleBlizzardPressed).toBe(false);
+    expect(state.toggleDebugPressed).toBe(false);
+    expect(state.toggleProfilerPressed).toBe(false);
+    expect(state.togglePausePressed).toBe(false);
+  });
 });

@@ -92,4 +92,74 @@ describe('FixedLoop', () => {
     expect(loop.isRunning).toBe(false);
     expect(cancelled).toBe(true);
   });
+
+  it('supports timeScale slow motion, 0x freeze preserving alpha, and single-tick stepping', () => {
+    let steps = 0;
+    const stepDts: number[] = [];
+    const renderArgs: Array<{ alpha: number; dt: number }> = [];
+
+    const loop = new FixedLoop({
+      onFixedStep: (dt) => {
+        steps++;
+        stepDts.push(dt);
+      },
+      onRender: (alpha, frameDtSec) => {
+        renderArgs.push({ alpha, dt: frameDtSec });
+      },
+    });
+
+    // Clamps bounds and ignores non-finite values
+    loop.setTimeScale(Number.NaN);
+    expect(loop.timeScale).toBe(1);
+    loop.setTimeScale(-5);
+    expect(loop.timeScale).toBe(0);
+    loop.setTimeScale(5);
+    expect(loop.timeScale).toBe(2);
+
+    // Slow-motion at 0.25x scales accumulator & renderDt proportionally while keeping FIXED_DT steps
+    loop.setTimeScale(0.25);
+    const rSlow = loop.stepFrame(FIXED_DT * 4);
+    expect(rSlow.stepsExecuted).toBe(1);
+    expect(stepDts[0]).toBe(FIXED_DT);
+    expect(renderArgs[0]!.dt).toBeCloseTo(FIXED_DT, 6);
+
+    // 0.5x over 1.5 * FIXED_DT -> 0.75 * FIXED_DT => 0 steps, alpha = 0.75
+    loop.resetAccumulator();
+    loop.setTimeScale(0.5);
+    const rHalf = loop.stepFrame(FIXED_DT * 1.5);
+    expect(rHalf.stepsExecuted).toBe(0);
+    expect(rHalf.alpha).toBeCloseTo(0.75, 6);
+    expect(renderArgs[1]!.dt).toBeCloseTo(FIXED_DT * 0.75, 6);
+
+    // Freeze at 0x: 0 steps executed, renderDt = 0, holds alpha = 0.75
+    loop.setTimeScale(0);
+    const stepsBeforeFreeze = steps;
+    const rFrozen = loop.stepFrame(FIXED_DT * 3);
+    expect(rFrozen.stepsExecuted).toBe(0);
+    expect(steps).toBe(stepsBeforeFreeze);
+    expect(rFrozen.alpha).toBeCloseTo(0.75, 6);
+    expect(renderArgs[2]!.alpha).toBeCloseTo(0.75, 6);
+    expect(renderArgs[2]!.dt).toBe(0);
+
+    // requestStep(1) advances exactly 1 FIXED_DT step with alpha = 1 and renderDt = FIXED_DT
+    loop.requestStep(1);
+    const rStepped = loop.stepFrame(FIXED_DT * 3);
+    expect(rStepped.stepsExecuted).toBe(1);
+    expect(steps).toBe(stepsBeforeFreeze + 1);
+    expect(rStepped.alpha).toBe(1);
+    expect(renderArgs[3]!.alpha).toBe(1);
+    expect(renderArgs[3]!.dt).toBeCloseTo(FIXED_DT, 6);
+
+    // Next frozen frame without requestStep stays at 0 steps
+    const rAfterStep = loop.stepFrame(FIXED_DT);
+    expect(rAfterStep.stepsExecuted).toBe(0);
+    expect(renderArgs[4]!.dt).toBe(0);
+
+    // Ignored while paused
+    loop.pause();
+    loop.requestStep(1);
+    const rPaused = loop.stepFrame(FIXED_DT);
+    expect(rPaused.stepsExecuted).toBe(0);
+    expect(steps).toBe(stepsBeforeFreeze + 1);
+  });
 });

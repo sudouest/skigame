@@ -311,6 +311,7 @@ export class GameUI {
   private readonly sunsetTrackWrapEl: HTMLDivElement;
   private readonly sunsetTrackEl: HTMLDivElement;
   private readonly sunsetWarmthEl: HTMLDivElement;
+  private readonly sunLaneEl: HTMLDivElement;
   private readonly sunMarkerEl: HTMLDivElement;
   private readonly sunHaloEl: HTMLSpanElement;
   private readonly sunRaysEl: HTMLSpanElement;
@@ -330,6 +331,10 @@ export class GameUI {
   private displayedActiveBlend = 0;
   private sunPulsePhaseRad = 0;
   private readonly sunsetVisualScratch: SunsetBarVisualState = createSunsetBarVisualState();
+  private readonly scrubEnabled: boolean;
+  private isScrubbingClock = false;
+  private activeScrubPointerId: number | null = null;
+  private snapSunProgressOnce = false;
 
   // Pooled World-Space Pop-ups (delivery scroll ribbons)
   private readonly worldPopupsEl: HTMLDivElement;
@@ -517,6 +522,65 @@ export class GameUI {
   private readonly onFullscreenChange = (): void => {
     this.syncFullscreenButtonState();
   };
+  private readonly onSunPointerDown = (ev: unknown): void => {
+    const e = ev as {
+      readonly clientX?: unknown;
+      readonly pointerId?: unknown;
+      readonly button?: unknown;
+      stopPropagation?: () => void;
+      preventDefault?: () => void;
+    } | undefined;
+    if (!e || typeof e.clientX !== 'number') return;
+    if (typeof e.button === 'number' && e.button !== 0) return;
+    e.stopPropagation?.();
+    e.preventDefault?.();
+
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
+    this.isScrubbingClock = true;
+    this.activeScrubPointerId = pid;
+    this.sunsetTrackWrapEl.classList.add('sg-sunset-scrubbing');
+
+    const capEl = this.sunsetTrackWrapEl as unknown as {
+      setPointerCapture?: (pointerId: number) => void;
+    };
+    if (typeof capEl.setPointerCapture === 'function' && typeof e.pointerId === 'number') {
+      try {
+        capEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic pointer capture errors
+      }
+    }
+
+    this.applySunScrubClientX(e.clientX);
+  };
+  private readonly onSunPointerMove = (ev: unknown): void => {
+    if (!this.isScrubbingClock) return;
+    const e = ev as {
+      readonly clientX?: unknown;
+      readonly pointerId?: unknown;
+      stopPropagation?: () => void;
+    } | undefined;
+    if (!e || typeof e.clientX !== 'number') return;
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
+    if (this.activeScrubPointerId !== null && pid !== this.activeScrubPointerId) return;
+    e.stopPropagation?.();
+    this.applySunScrubClientX(e.clientX);
+  };
+  private readonly onSunPointerUp = (ev: unknown): void => {
+    if (!this.isScrubbingClock) return;
+    const e = ev as {
+      readonly pointerId?: unknown;
+      stopPropagation?: () => void;
+    } | undefined;
+    const pid = typeof e?.pointerId === 'number' ? e.pointerId : 0;
+    if (this.activeScrubPointerId !== null && pid !== this.activeScrubPointerId) return;
+    e?.stopPropagation?.();
+    this.endSunScrub(typeof e?.pointerId === 'number' ? e.pointerId : undefined);
+  };
+  private readonly onSunTouchStopPropagation = (ev: unknown): void => {
+    const e = ev as { stopPropagation?: () => void } | undefined;
+    e?.stopPropagation?.();
+  };
 
   constructor(
     mountEl: HTMLElement,
@@ -599,8 +663,8 @@ export class GameUI {
 
     this.sunsetTrackEl.append(this.sunsetWarmthEl, morningArt, ridgeArt);
 
-    const sunLane = doc.createElement('div');
-    sunLane.className = 'sg-sunset-sun-lane';
+    this.sunLaneEl = doc.createElement('div');
+    this.sunLaneEl.className = 'sg-sunset-sun-lane';
 
     this.sunMarkerEl = doc.createElement('div');
     this.sunMarkerEl.className = 'sg-sunset-sun-marker';
@@ -648,8 +712,28 @@ export class GameUI {
         : false;
 
     this.sunMarkerEl.append(this.sunHaloEl, this.sunRaysEl, this.sunEmblemEl);
-    sunLane.appendChild(this.sunMarkerEl);
-    this.sunsetTrackWrapEl.append(this.sunsetTrackEl, sunLane);
+    this.sunLaneEl.appendChild(this.sunMarkerEl);
+    this.sunsetTrackWrapEl.append(this.sunsetTrackEl, this.sunLaneEl);
+
+    this.scrubEnabled = typeof callbacks.onScrubClockRatio === 'function';
+    if (this.scrubEnabled) {
+      this.sunsetTrackWrapEl.classList.add('sg-sunset-scrubbable');
+      this.setAttr(this.sunsetTrackWrapEl, 'title', 'Drag sun to scrub time of day');
+      this.sunsetTrackWrapEl.addEventListener('pointerdown', this.onSunPointerDown as EventListener);
+      this.sunsetTrackWrapEl.addEventListener('pointermove', this.onSunPointerMove as EventListener);
+      this.sunsetTrackWrapEl.addEventListener('pointerup', this.onSunPointerUp as EventListener);
+      this.sunsetTrackWrapEl.addEventListener('pointercancel', this.onSunPointerUp as EventListener);
+      this.sunsetTrackWrapEl.addEventListener(
+        'touchstart',
+        this.onSunTouchStopPropagation as EventListener,
+        { passive: true },
+      );
+      this.sunsetTrackWrapEl.addEventListener(
+        'touchmove',
+        this.onSunTouchStopPropagation as EventListener,
+        { passive: true },
+      );
+    }
 
     this.pauseBtn = doc.createElement('button');
     this.pauseBtn.type = 'button';
@@ -1110,6 +1194,10 @@ export class GameUI {
     this.displayedSunProgress = -1;
     this.displayedActiveBlend = 0;
     this.sunPulsePhaseRad = 0;
+    this.isScrubbingClock = false;
+    this.activeScrubPointerId = null;
+    this.snapSunProgressOnce = false;
+    this.sunsetTrackWrapEl.classList.remove('sg-sunset-scrubbing');
     this.lastClockUrgency = 'normal';
     this.lastHeatTier = 'cool';
     this.lastColorKey = '';
@@ -1195,8 +1283,9 @@ export class GameUI {
       const targetElapsed = computeDaylightElapsedRatio(simState.timeRemainingSec, simState.maxTimeSec);
       const isActive = overlayMode === 'playing' && !simState.paused;
 
-      if (this.displayedSunProgress < 0) {
+      if (this.displayedSunProgress < 0 || this.isScrubbingClock || this.snapSunProgressOnce) {
         this.displayedSunProgress = targetElapsed;
+        this.snapSunProgressOnce = false;
       } else if (!simState.paused && dt > 0) {
         // Adding time glides smoothly leftward while natural drain tracks smoothly rightward
         const lambda = targetElapsed < this.displayedSunProgress ? 5.5 : 10.0;
@@ -1514,9 +1603,59 @@ export class GameUI {
     this.primaryActionBtn.removeEventListener('click', this.onPrimaryActionClick);
     this.restartActionBtn.removeEventListener('click', this.onRestartActionClick);
     this.menuActionBtn.removeEventListener('click', this.onMenuActionClick);
+    if (this.scrubEnabled) {
+      this.sunsetTrackWrapEl.removeEventListener('pointerdown', this.onSunPointerDown as EventListener);
+      this.sunsetTrackWrapEl.removeEventListener('pointermove', this.onSunPointerMove as EventListener);
+      this.sunsetTrackWrapEl.removeEventListener('pointerup', this.onSunPointerUp as EventListener);
+      this.sunsetTrackWrapEl.removeEventListener('pointercancel', this.onSunPointerUp as EventListener);
+      this.sunsetTrackWrapEl.removeEventListener(
+        'touchstart',
+        this.onSunTouchStopPropagation as EventListener,
+      );
+      this.sunsetTrackWrapEl.removeEventListener(
+        'touchmove',
+        this.onSunTouchStopPropagation as EventListener,
+      );
+    }
 
     if (this.rootEl.parentElement === this.mountEl) {
       this.mountEl.removeChild(this.rootEl);
+    }
+  }
+
+  private applySunScrubClientX(clientX: number): void {
+    const lane = this.sunLaneEl as unknown as {
+      getBoundingClientRect?: () => { left: number; width: number };
+    };
+    const wrap = this.sunsetTrackWrapEl as unknown as {
+      getBoundingClientRect?: () => { left: number; width: number };
+    };
+    const laneRect =
+      typeof lane.getBoundingClientRect === 'function' ? lane.getBoundingClientRect() : null;
+    const wrapRect =
+      typeof wrap.getBoundingClientRect === 'function' ? wrap.getBoundingClientRect() : null;
+    const rect = laneRect && laneRect.width > 0 ? laneRect : wrapRect;
+    if (!rect || !Number.isFinite(rect.width) || rect.width <= 0) return;
+
+    const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
+    this.displayedSunProgress = ratio;
+    this.snapSunProgressOnce = true;
+    this.callbacks.onScrubClockRatio?.(ratio);
+  }
+
+  private endSunScrub(pointerId?: number): void {
+    this.isScrubbingClock = false;
+    this.activeScrubPointerId = null;
+    this.sunsetTrackWrapEl.classList.remove('sg-sunset-scrubbing');
+    const capEl = this.sunsetTrackWrapEl as unknown as {
+      releasePointerCapture?: (id: number) => void;
+    };
+    if (typeof capEl.releasePointerCapture === 'function' && pointerId !== undefined) {
+      try {
+        capEl.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore if capture was already released
+      }
     }
   }
 

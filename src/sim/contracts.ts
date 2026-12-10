@@ -187,6 +187,7 @@ export interface RebaseInfo {
 }
 
 export type TrailSlotRole = 'prev' | 'curr' | 'nextLeft' | 'nextRight';
+export type TrailForkMode = 'normal' | 'lock' | 'tour';
 
 export interface ChunkRangeOut {
   startS: number;
