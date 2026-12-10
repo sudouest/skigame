@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { getAllStages } from '../../../content/stages';
 import { EventBus } from '../../../core/eventBus';
 import type {
   SegmentLandmarkRequirement,
@@ -13,23 +14,34 @@ import { LandmarkStreamer } from '../landmarkStreamer';
 import { createProceduralMeshAssets } from '../meshFactory';
 import {
   buildTrailGateGeometries,
+  computeHangingSignScale,
+  computeMountedSignScale,
   createTrailGateAssets,
   createTrailGateObject,
   drawTrailGateAtlas,
+  drawTrailGateSignSheet,
+  resolveForkGateSignStyle,
+  resolveTrailGateSignSpec,
   TRAIL_GATE_ATLAS_SIZE,
   TRAIL_GATE_ATLAS_TILES,
   TRAIL_GATE_BEAM_Y,
   TRAIL_GATE_DEFAULT_HALF_SPAN,
+  TRAIL_GATE_HANGING_ANCHOR_X,
+  TRAIL_GATE_HANGING_PIVOT_Y,
   TRAIL_GATE_LOG_RADIUS,
   TRAIL_GATE_MAX_HALF_SPAN,
   TRAIL_GATE_MIN_HALF_SPAN,
+  TRAIL_GATE_MOUNTED_Z,
+  TRAIL_GATE_SIGN_TEX_SIZE,
+  TRAIL_GATE_SIGN_TILES,
+  type TrailGateSignTileName,
   type TrailGateTileName,
 } from '../models/trailGateModel';
 import { createSmoothOutlineMaterial } from '../outlineShader';
 import { ThreeRenderer } from '../renderer';
 import { createSharedToonMaterials } from '../toonMaterials';
 
-function createRecordingCanvas2DContext(): CanvasRenderingContext2D {
+function createRecordingCanvas2DContext(drawnTexts?: string[]): CanvasRenderingContext2D {
   const noopGradient = { addColorStop: () => undefined };
   const target: Record<string, unknown> = {
     fillStyle: '#000000',
@@ -37,6 +49,23 @@ function createRecordingCanvas2DContext(): CanvasRenderingContext2D {
     lineWidth: 1,
     lineJoin: 'round',
     lineCap: 'round',
+    font: '800 64px Outfit',
+    textAlign: 'left',
+    textBaseline: 'middle',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetY: 0,
+    globalAlpha: 1,
+    measureText: (text: string) => {
+      const match = /(\d+(?:\.\d+)?)px/.exec(String(target.font));
+      const px = match ? Number(match[1]) : 48;
+      return { width: text.length * px * 0.62 };
+    },
+    fillText: (text: string, x: number, y: number) => {
+      expect(Number.isFinite(x)).toBe(true);
+      expect(Number.isFinite(y)).toBe(true);
+      drawnTexts?.push(text);
+    },
     createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => {
       for (const n of [x0, y0, x1, y1]) {
         expect(Number.isFinite(n)).toBe(true);
@@ -137,9 +166,9 @@ function assertFiniteTexturedGeo(geo: THREE.BufferGeometry): void {
 }
 
 describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
-  it('defines 11 non-overlapping atlas tiles within 1024x1024 and paints finite Canvas2D folk artwork', () => {
+  it('defines 9 non-overlapping frame atlas tiles within 1024x1024 and paints finite Canvas2D folk artwork', () => {
     const keys = Object.keys(TRAIL_GATE_ATLAS_TILES) as TrailGateTileName[];
-    expect(keys).toHaveLength(11);
+    expect(keys).toHaveLength(9);
 
     for (let i = 0; i < keys.length; i++) {
       const a = TRAIL_GATE_ATLAS_TILES[keys[i]!];
@@ -166,16 +195,63 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     expect(() => drawTrailGateAtlas(ctx)).not.toThrow();
   });
 
-  it('builds finite smooth-normal gate geometries with grounded posts and outward normals on left & right assemblies', () => {
+  it('defines non-overlapping signage sheet tiles and paints every trail name onto both mounted and hanging signs', () => {
+    const signKeys = Object.keys(TRAIL_GATE_SIGN_TILES) as TrailGateSignTileName[];
+    expect(signKeys).toHaveLength(3);
+
+    for (let i = 0; i < signKeys.length; i++) {
+      const a = TRAIL_GATE_SIGN_TILES[signKeys[i]!];
+      expect(a.px).toBeGreaterThanOrEqual(0);
+      expect(a.py).toBeGreaterThanOrEqual(0);
+      expect(a.px + a.pw).toBeLessThanOrEqual(TRAIL_GATE_SIGN_TEX_SIZE);
+      expect(a.py + a.ph).toBeLessThanOrEqual(TRAIL_GATE_SIGN_TEX_SIZE);
+      expect(a.u1).toBeGreaterThan(a.u0);
+      expect(a.v1).toBeGreaterThan(a.v0);
+
+      for (let j = i + 1; j < signKeys.length; j++) {
+        const b = TRAIL_GATE_SIGN_TILES[signKeys[j]!];
+        const overlapX = a.px < b.px + b.pw && a.px + a.pw > b.px;
+        const overlapY = a.py < b.py + b.ph && a.py + a.ph > b.py;
+        expect(overlapX && overlapY, `sign tiles ${signKeys[i]} and ${signKeys[j]} must not overlap`).toBe(
+          false,
+        );
+      }
+    }
+
+    const expectedGateLabels: Record<string, string> = {
+      'powder-bowl': 'Powder Bowl',
+      'sunny-blue': 'Sunny Blue',
+      'granite-gorge': 'Granite Gorge',
+      'icy-black': 'Icy Black',
+      'blizzard-ridge': 'Blizzard Ridge',
+    };
+
+    for (const stage of getAllStages()) {
+      const drawnTexts: string[] = [];
+      const ctx = createRecordingCanvas2DContext(drawnTexts);
+      const spec = resolveTrailGateSignSpec(stage.id);
+      expect(spec.trailName).toBe(expectedGateLabels[stage.id]);
+      expect(spec.badgeShape).toBe(stage.badge.shape);
+      expect(() => drawTrailGateSignSheet(ctx, spec)).not.toThrow();
+
+      // Tracked per-glyph rendering paints drop shadow + fill on both mounted and hanging faces (>= 4 occurrences)
+      const compactName = spec.trailName.toUpperCase().replace(/\s+/g, '');
+      const occurrences = drawnTexts.join('').split(compactName).length - 1;
+      expect(occurrences).toBeGreaterThanOrEqual(4);
+      expect(ctx.font).toContain('Outfit');
+    }
+  });
+
+  it('builds finite smooth-normal gate & signage geometries with grounded posts, clear sightlines, and brace clearances', () => {
     const geos = buildTrailGateGeometries();
     const all = [
       geos.beamCenterGeo,
       geos.leftPostGeo,
       geos.rightPostGeo,
-      geos.badgeCircleGeo,
-      geos.badgeSquareGeo,
-      geos.badgeDiamondGeo,
-      geos.badgeSnowCapGeo,
+      geos.mountedPlaqueGeo,
+      geos.mountedSnowCapGeo,
+      geos.hangingPlaqueGeo,
+      geos.hangingHardwareGeo,
     ];
     for (const g of all) {
       assertFiniteTexturedGeo(g);
@@ -187,17 +263,54 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     geos.leftPostGeo.computeBoundingBox();
     geos.rightPostGeo.computeBoundingBox();
     geos.beamCenterGeo.computeBoundingBox();
-    geos.badgeSquareGeo.computeBoundingBox();
-    geos.badgeSnowCapGeo.computeBoundingBox();
+    geos.mountedPlaqueGeo.computeBoundingBox();
+    geos.mountedSnowCapGeo.computeBoundingBox();
+    geos.hangingPlaqueGeo.computeBoundingBox();
+    geos.hangingHardwareGeo.computeBoundingBox();
+
     expect(geos.leftPostGeo.boundingBox!.min.y).toBeLessThanOrEqual(-1.4);
     expect(geos.rightPostGeo.boundingBox!.min.y).toBeLessThanOrEqual(-1.4);
 
-    // Zero beam-snow clipping through central signboard front face
-    const signWorldFrontZ = 1.18 + geos.badgeSquareGeo.boundingBox!.max.z;
+    // Zero beam-snow clipping through mounted signboard front face
+    const signWorldFrontZ = TRAIL_GATE_MOUNTED_Z + geos.mountedPlaqueGeo.boundingBox!.max.z;
     expect(geos.beamCenterGeo.boundingBox!.max.z).toBeLessThanOrEqual(signWorldFrontZ - 0.25);
-    expect(geos.badgeSnowCapGeo.boundingBox!.max.z).toBeLessThanOrEqual(
-      geos.badgeSquareGeo.boundingBox!.max.z,
+    expect(geos.mountedSnowCapGeo.boundingBox!.max.z).toBeLessThanOrEqual(
+      geos.mountedPlaqueGeo.boundingBox!.max.z,
     );
+
+    // Mounted snow crest top catches upward sunlight cleanly (upper crown skin above cheeks/core)
+    const mountedSnowPos = geos.mountedSnowCapGeo.getAttribute('position') as THREE.BufferAttribute;
+    const mountedSnowNorm = geos.mountedSnowCapGeo.getAttribute('normal') as THREE.BufferAttribute;
+    let upperMountedSnowCount = 0;
+    for (let v = 0; v < mountedSnowPos.count; v++) {
+      if (mountedSnowPos.getY(v) > 2.8 && Math.abs(mountedSnowNorm.getX(v)) < 0.9) {
+        expect(mountedSnowNorm.getY(v)).toBeGreaterThan(0.25);
+        upperMountedSnowCount++;
+      }
+    }
+    expect(upperMountedSnowCount).toBeGreaterThan(40);
+
+    // Hanging plaque clears skier headroom (>= 6.3m at scale=1) & stays strictly beneath beam bottom without touching narrow braces
+    const hangWorldMinY = TRAIL_GATE_HANGING_PIVOT_Y + geos.hangingPlaqueGeo.boundingBox!.min.y;
+    const hangWorldMaxY = TRAIL_GATE_HANGING_PIVOT_Y + geos.hangingPlaqueGeo.boundingBox!.max.y;
+    expect(hangWorldMinY).toBeGreaterThanOrEqual(6.3);
+    expect(hangWorldMaxY).toBeLessThan(TRAIL_GATE_BEAM_Y - TRAIL_GATE_LOG_RADIUS - 0.5);
+    expect(TRAIL_GATE_HANGING_ANCHOR_X).toBeLessThan(TRAIL_GATE_MIN_HALF_SPAN - 3.25);
+    expect(geos.hangingHardwareGeo.boundingBox!.max.y).toBeGreaterThanOrEqual(0);
+    expect(geos.hangingHardwareGeo.boundingBox!.min.y).toBeLessThanOrEqual(
+      geos.hangingPlaqueGeo.boundingBox!.max.y,
+    );
+
+    // Verify hanging sign width never intersects left/right post corner braces even at minimum half-span
+    const hangMinX = geos.hangingPlaqueGeo.boundingBox!.min.x;
+    const leftPosAttr = geos.leftPostGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let v = 0; v < leftPosAttr.count; v++) {
+      const py = leftPosAttr.getY(v);
+      if (py >= hangWorldMinY && py <= hangWorldMaxY) {
+        const worldXAtMinSpan = -TRAIL_GATE_MIN_HALF_SPAN + leftPosAttr.getX(v);
+        expect(worldXAtMinSpan).toBeLessThan(hangMinX);
+      }
+    }
 
     // Swept wavy beam snow crest catches upward sunlight brightly (ny > 0.25 along upper ridge skin; skip +/-X end caps)
     const beamPos = geos.beamCenterGeo.getAttribute('position') as THREE.BufferAttribute;
@@ -246,7 +359,29 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     }
   });
 
-  it('swaps stage badges cleanly and scales beam width without distorting posts or badge', () => {
+  it('assigns opposite signage styles to left and right branches per fork with balanced deterministic randomness', () => {
+    let leftMountedCount = 0;
+    let leftHangingCount = 0;
+
+    for (let i = 1; i <= 100; i++) {
+      const seed = i * 7919 + 13;
+      const left = resolveForkGateSignStyle(i, seed, 'left');
+      const right = resolveForkGateSignStyle(i, seed, 'right');
+
+      expect(left).not.toBe(right);
+      expect(new Set([left, right])).toEqual(new Set(['mounted', 'hanging']));
+      expect(resolveForkGateSignStyle(i, seed, 'left')).toBe(left);
+      expect(resolveForkGateSignStyle(i, seed, 'right')).toBe(right);
+
+      if (left === 'mounted') leftMountedCount++;
+      else leftHangingCount++;
+    }
+
+    expect(leftMountedCount).toBeGreaterThanOrEqual(30);
+    expect(leftHangingCount).toBeGreaterThanOrEqual(30);
+  });
+
+  it('swaps stage signage materials and mounted/hanging designs cleanly while scaling width distortion-free', () => {
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const mats = createSharedToonMaterials(gfx);
@@ -257,46 +392,74 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     const beamHolder = gate.group.getObjectByName('TrailGateBeamHolder')!;
     const leftPost = gate.group.getObjectByName('TrailGateLeftPost')!;
     const rightPost = gate.group.getObjectByName('TrailGateRightPost')!;
-    const badgeHolder = gate.group.getObjectByName('ForkArchBadgeHolder')!;
-    const circle = gate.group.getObjectByName('ForkBadgeCircle')!;
-    const square = gate.group.getObjectByName('ForkBadgeSquare')!;
-    const diamond = gate.group.getObjectByName('ForkBadgeDiamond')!;
+    const mountedHolder = gate.group.getObjectByName('ForkArchMountedSign')!;
+    const hangingHolder = gate.group.getObjectByName('ForkArchHangingSign')!;
+    const mountedPlaque = gate.group.getObjectByName('TrailGateMountedPlaque') as THREE.Mesh;
+    const hangingPlaque = gate.group.getObjectByName('TrailGateHangingPlaque') as THREE.Mesh;
 
-    expect(badgeHolder.position.y).toBeGreaterThanOrEqual(TRAIL_GATE_BEAM_Y - 0.25);
-    expect(badgeHolder.position.z).toBeGreaterThanOrEqual(1.1);
+    expect(mountedHolder.position.y).toBeGreaterThanOrEqual(TRAIL_GATE_BEAM_Y);
+    expect(mountedHolder.position.z).toBeGreaterThanOrEqual(1.1);
 
-    // Narrow gate: gateHalfWidth = 8.5 -> halfSpan clamped to min (6.2)
-    gate.setBadge('powder-bowl', 8.5);
-    expect(circle.visible).toBe(true);
-    expect(square.visible).toBe(false);
-    expect(diamond.visible).toBe(false);
+    // Narrow gate: powder-bowl mounted (scale stays 1.0)
+    gate.setBadge('powder-bowl', 8.5, 'mounted');
+    expect(mountedHolder.visible).toBe(true);
+    expect(hangingHolder.visible).toBe(false);
+    expect(gate.group.userData.trailName).toBe('Powder Bowl');
+    expect(gate.group.userData.badgeShape).toBe('circle');
+    expect(gate.group.userData.signStyle).toBe('mounted');
+    expect(mountedPlaque.material).toBe(gateAssets.stageSignMaterials.get('powder-bowl'));
+    expect(hangingPlaque.material).toBe(gateAssets.stageSignMaterials.get('powder-bowl'));
+    expect((mountedPlaque.material as THREE.MeshBasicMaterial).customProgramCacheKey()).toBe(
+      'trail-gate-sign-fog-v1',
+    );
     expect(leftPost.position.x).toBeCloseTo(-TRAIL_GATE_MIN_HALF_SPAN, 5);
     expect(rightPost.position.x).toBeCloseTo(TRAIL_GATE_MIN_HALF_SPAN, 5);
     expect(beamHolder.scale.x).toBeCloseTo(TRAIL_GATE_MIN_HALF_SPAN / TRAIL_GATE_DEFAULT_HALF_SPAN, 5);
     expect(leftPost.scale.x).toBe(1);
     expect(rightPost.scale.x).toBe(1);
-    expect(badgeHolder.scale.x).toBe(1);
+    expect(mountedHolder.scale.x).toBeCloseTo(computeMountedSignScale(TRAIL_GATE_MIN_HALF_SPAN), 5);
+    expect(mountedHolder.scale.y).toBeCloseTo(mountedHolder.scale.x, 5);
+    expect(mountedHolder.scale.z).toBe(1);
+    expect(hangingHolder.scale.x).toBeCloseTo(computeHangingSignScale(TRAIL_GATE_MIN_HALF_SPAN), 5);
+    expect(hangingHolder.scale.y).toBeCloseTo(hangingHolder.scale.x, 5);
+    expect(hangingHolder.scale.z).toBe(1);
 
-    // Standard gate: gateHalfWidth = 12.8 -> halfSpan = 10.0
-    gate.setBadge('sunny-blue', 12.8);
-    expect(circle.visible).toBe(false);
-    expect(square.visible).toBe(true);
-    expect(diamond.visible).toBe(false);
+    // Standard gate: sunny-blue hanging (scales uniformly > 1.3 with gate width)
+    gate.setBadge('sunny-blue', 12.8, 'hanging');
+    expect(mountedHolder.visible).toBe(false);
+    expect(hangingHolder.visible).toBe(true);
+    expect(gate.group.userData.trailName).toBe('Sunny Blue');
+    expect(gate.group.userData.badgeShape).toBe('square');
+    expect(gate.group.userData.signStyle).toBe('hanging');
+    expect(mountedPlaque.material).toBe(gateAssets.stageSignMaterials.get('sunny-blue'));
+    expect(hangingPlaque.material).toBe(gateAssets.stageSignMaterials.get('sunny-blue'));
     expect(leftPost.position.x).toBeCloseTo(-TRAIL_GATE_DEFAULT_HALF_SPAN, 5);
     expect(rightPost.position.x).toBeCloseTo(TRAIL_GATE_DEFAULT_HALF_SPAN, 5);
     expect(beamHolder.scale.x).toBeCloseTo(1, 5);
+    expect(mountedHolder.scale.x).toBeGreaterThan(1.3);
+    expect(mountedHolder.scale.y).toBeCloseTo(mountedHolder.scale.x, 5);
+    expect(hangingHolder.scale.x).toBeGreaterThan(1.3);
+    expect(hangingHolder.scale.y).toBeCloseTo(hangingHolder.scale.x, 5);
 
-    // Wide gate: gateHalfWidth = 17.0 -> halfSpan clamped to max (13.2)
-    gate.setBadge('icy-black', 17.0);
-    expect(circle.visible).toBe(false);
-    expect(square.visible).toBe(false);
-    expect(diamond.visible).toBe(true);
+    // Wide gate: icy-black mounted
+    gate.setBadge('icy-black', 17.0, 'mounted');
+    expect(mountedHolder.visible).toBe(true);
+    expect(hangingHolder.visible).toBe(false);
+    expect(gate.group.userData.trailName).toBe('Icy Black');
+    expect(gate.group.userData.badgeShape).toBe('diamond');
+    expect(gate.group.userData.signStyle).toBe('mounted');
+    expect(mountedPlaque.material).toBe(gateAssets.stageSignMaterials.get('icy-black'));
     expect(leftPost.position.x).toBeCloseTo(-TRAIL_GATE_MAX_HALF_SPAN, 5);
     expect(rightPost.position.x).toBeCloseTo(TRAIL_GATE_MAX_HALF_SPAN, 5);
     expect(beamHolder.scale.x).toBeCloseTo(TRAIL_GATE_MAX_HALF_SPAN / TRAIL_GATE_DEFAULT_HALF_SPAN, 5);
     expect(leftPost.scale.x).toBe(1);
     expect(rightPost.scale.x).toBe(1);
-    expect(badgeHolder.scale.x).toBe(1);
+    expect(mountedHolder.scale.x).toBeCloseTo(computeMountedSignScale(TRAIL_GATE_MAX_HALF_SPAN), 5);
+    expect(mountedHolder.scale.y).toBeCloseTo(mountedHolder.scale.x, 5);
+    expect(mountedHolder.scale.z).toBe(1);
+    expect(hangingHolder.scale.x).toBeCloseTo(computeHangingSignScale(TRAIL_GATE_MAX_HALF_SPAN), 5);
+    expect(hangingHolder.scale.y).toBeCloseTo(hangingHolder.scale.x, 5);
+    expect(hangingHolder.scale.z).toBe(1);
 
     gfx.disposeObject(gate.group);
     tracker.disposeAll();
@@ -307,7 +470,7 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     expect(stats.cachedTextures).toBe(0);
   });
 
-  it('mounts pooled Trail Gates with outlines, context restore support, and 0 GPU leaks inside LandmarkStreamer & ThreeRenderer', () => {
+  it('mounts pooled Trail Gates with opposite fork signage styles, outlines, context restore support, and 0 GPU leaks inside LandmarkStreamer & ThreeRenderer', () => {
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const scene = new THREE.Scene();
@@ -365,8 +528,13 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       if (n.name === 'ForkArchLandmark') gates.push(n);
     });
     expect(gates).toHaveLength(2);
-    expect(gates.some((g) => g.getObjectByName('ForkBadgeCircle')?.visible === true)).toBe(true);
-    expect(gates.some((g) => g.getObjectByName('ForkBadgeDiamond')?.visible === true)).toBe(true);
+    expect(gates.some((g) => g.userData.trailName === 'Powder Bowl')).toBe(true);
+    expect(gates.some((g) => g.userData.trailName === 'Icy Black')).toBe(true);
+    expect(gates.some((g) => g.userData.badgeShape === 'circle')).toBe(true);
+    expect(gates.some((g) => g.userData.badgeShape === 'diamond')).toBe(true);
+    expect(gates.some((g) => g.getObjectByName('ForkArchMountedSign')?.visible === true)).toBe(true);
+    expect(gates.some((g) => g.getObjectByName('ForkArchHangingSign')?.visible === true)).toBe(true);
+    expect(gates[0]!.userData.signStyle).not.toBe(gates[1]!.userData.signStyle);
 
     expect(() => tracker.markAllForContextRestore()).not.toThrow();
     expect(tracker.checkLeaks(0, true, scene).totalLeaks).toBe(0);

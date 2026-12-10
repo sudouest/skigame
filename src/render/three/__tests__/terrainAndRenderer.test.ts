@@ -930,8 +930,14 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
       if (obj.name === 'ForkArchLandmark') forkArches.push(obj);
     });
     expect(forkArches).toHaveLength(2);
-    expect(forkArches.some((a) => a.getObjectByName('ForkBadgeSquare')?.visible === true)).toBe(true);
-    expect(forkArches.some((a) => a.getObjectByName('ForkBadgeDiamond')?.visible === true)).toBe(true);
+    expect(forkArches.some((a) => a.userData.badgeShape === 'square')).toBe(true);
+    expect(forkArches.some((a) => a.userData.badgeShape === 'diamond')).toBe(true);
+    expect(forkArches.some((a) => a.getObjectByName('ForkArchMountedSign')?.visible === true)).toBe(
+      true,
+    );
+    expect(forkArches.some((a) => a.getObjectByName('ForkArchHangingSign')?.visible === true)).toBe(
+      true,
+    );
 
     const shadowsPool = renderer.scene.getObjectByName('ContactShadowsPool') as THREE.InstancedMesh;
     expect(shadowsPool.count).toBe(9);
@@ -1646,8 +1652,11 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(updatedArch.position.y).toBeCloseTo(-12, 5);
     expect(updatedArch.position.z).toBeCloseTo(-110, 5);
     expect(updatedArch.rotation.y).toBeCloseTo(0.35, 5);
-    expect(updatedArch.getObjectByName('ForkBadgeDiamond')?.visible).toBe(true);
-    expect(updatedArch.getObjectByName('ForkBadgeSquare')?.visible).toBe(false);
+    expect(updatedArch.userData.badgeShape).toBe('diamond');
+    expect(updatedArch.userData.trailName).toBe('Icy Black');
+    const isMounted = updatedArch.userData.signStyle === 'mounted';
+    expect(updatedArch.getObjectByName('ForkArchMountedSign')?.visible).toBe(isMounted);
+    expect(updatedArch.getObjectByName('ForkArchHangingSign')?.visible).toBe(!isMounted);
 
     landmarkStreamer.sync({ prev: null, curr: seg2, nextLeft: null, nextRight: null });
     expect(landmarkStreamer.activeCount).toBe(0);
@@ -2062,15 +2071,19 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(minTreeDist).toBeGreaterThanOrEqual(4.19);
     expect(sawUnderstoryTucked).toBe(true);
 
-    // Explicitly verify green circle badge on 'powder-bowl' trail gate
+    // Explicitly verify green circle badge & trail name on 'powder-bowl' trail gate
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const mats = createSharedToonMaterials(gfx);
     const gateAssets = createTrailGateAssets(gfx, mats);
     const powderArch = createTrailGateObject(gfx, gateAssets, 'powder-bowl');
-    expect(powderArch.group.getObjectByName('ForkBadgeCircle')?.visible).toBe(true);
-    expect(powderArch.group.getObjectByName('ForkBadgeSquare')?.visible).toBe(false);
-    expect(powderArch.group.getObjectByName('ForkBadgeDiamond')?.visible).toBe(false);
+    expect(powderArch.group.userData.badgeShape).toBe('circle');
+    expect(powderArch.group.userData.trailName).toBe('Powder Bowl');
+    expect(powderArch.group.getObjectByName('ForkArchMountedSign')?.visible).toBe(true);
+    expect(powderArch.group.getObjectByName('ForkArchHangingSign')?.visible).toBe(false);
+    powderArch.setBadge('powder-bowl', undefined, 'hanging');
+    expect(powderArch.group.getObjectByName('ForkArchMountedSign')?.visible).toBe(false);
+    expect(powderArch.group.getObjectByName('ForkArchHangingSign')?.visible).toBe(true);
     expect(powderArch.group.getObjectByName('TrailGateLeftPost')).toBeDefined();
     expect(powderArch.group.getObjectByName('TrailGateRightPost')).toBeDefined();
     gfx.disposeObject(powderArch.group);

@@ -30,6 +30,7 @@ interface ActiveLandmarkRecord {
   obj: THREE.Object3D | null;
   segmentSeed: number;
   badgeStageId: string | undefined;
+  forkSide: 'left' | 'right' | undefined;
   gateHalfWidth: number | undefined;
   worldX: number;
   worldY: number;
@@ -135,6 +136,7 @@ export class LandmarkStreamer {
         obj: null,
         segmentSeed: 0,
         badgeStageId: undefined,
+        forkSide: undefined,
         gateHalfWidth: undefined,
         worldX: 0,
         worldY: 0,
@@ -400,6 +402,7 @@ export class LandmarkStreamer {
     const badgeChanged =
       rec.segmentSeed !== segmentSeed ||
       rec.badgeStageId !== lm.badgeStageId ||
+      rec.forkSide !== lm.forkSide ||
       rec.gateHalfWidth !== lm.gateHalfWidth ||
       rec.x !== lm.x;
 
@@ -425,6 +428,7 @@ export class LandmarkStreamer {
 
     rec.segmentSeed = segmentSeed;
     rec.badgeStageId = lm.badgeStageId;
+    rec.forkSide = lm.forkSide;
     rec.gateHalfWidth = lm.gateHalfWidth;
     rec.worldX = lm.worldX;
     rec.worldY = lm.worldY;
@@ -449,6 +453,7 @@ export class LandmarkStreamer {
       obj: null,
       segmentSeed: 0,
       badgeStageId: undefined,
+      forkSide: undefined,
       gateHalfWidth: undefined,
       worldX: 0,
       worldY: 0,
@@ -468,6 +473,7 @@ export class LandmarkStreamer {
     rec.obj = null;
     rec.segmentSeed = segmentSeed;
     rec.badgeStageId = lm.badgeStageId;
+    rec.forkSide = lm.forkSide;
     rec.gateHalfWidth = lm.gateHalfWidth;
     rec.worldX = lm.worldX;
     rec.worldY = lm.worldY;
@@ -535,6 +541,7 @@ export class LandmarkStreamer {
     rec.obj = handle.group;
     rec.segmentSeed = segmentSeed;
     rec.badgeStageId = lm.badgeStageId;
+    rec.forkSide = lm.forkSide;
     rec.gateHalfWidth = lm.gateHalfWidth;
     rec.worldX = lm.worldX;
     rec.worldY = lm.worldY;
@@ -559,6 +566,7 @@ export class LandmarkStreamer {
     rec.handle = null;
     rec.obj = null;
     rec.badgeStageId = undefined;
+    rec.forkSide = undefined;
     rec.gateHalfWidth = undefined;
     rec.visualSignature = '';
     rec.assetState = 'ready';
