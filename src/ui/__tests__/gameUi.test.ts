@@ -293,8 +293,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(initialPrimaryHeading).toBe('Keyboard Controls');
     expect(initialPrimaryHtml).toContain('A');
     expect(initialPrimaryHtml).toContain('D');
-    expect(initialPrimaryHtml).toContain('Space');
     expect(initialPrimaryHtml).toContain('S');
+    expect(initialPrimaryHtml).toContain('Esc');
+    expect(initialPrimaryHtml).not.toContain('Space');
+    expect(initialPrimaryHtml).not.toMatch(/jump/i);
     expect(initialPrimaryHtml).not.toContain('2-finger');
     expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
     helpCloseBtn.click();
@@ -359,8 +361,11 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.textContent).toContain('Tilt Device');
+    expect(mountEl.findByClass('sg-hint-pill')[0]!.textContent).not.toMatch(/jump|tap|space/i);
     expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
+    expect(helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toMatch(/jump|tap|space/i);
     expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(false);
+    expect(helpGroups[1]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toMatch(/jump|space/i);
     expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.attributes['aria-pressed']).toBe('true');
     expect(mountEl.findByClass('sg-btn-steer-drag')[0]!.attributes['aria-pressed']).toBe('false');
     expect(mountEl.findByClass('sg-telemetry')[0]!.classList.contains('sg-hidden')).toBe(false);
@@ -1265,7 +1270,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0,
     );
     expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
-    expect(helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toContain('Space');
+    expect(helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toMatch(/jump|tap|space/i);
     expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
     expect(helpStatus.classList.contains('sg-hidden')).toBe(true);
     expect(helpBtn.dataset.alert).toBe('false');

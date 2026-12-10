@@ -40,11 +40,6 @@ const RESTORE_TORQUE_START_RAD = degToRad(80);
 const RESTORE_TORQUE_FULL_RAD = degToRad(115);
 const RESTORE_TORQUE_MAX_RAD_PER_SEC = 5.8;
 
-const JUMP_ROCK_ATTEN_START_RAD = degToRad(36);
-const JUMP_ROCK_ATTEN_END_RAD = degToRad(46);
-const JUMP_SNOW_ATTEN_START_RAD = degToRad(38);
-const JUMP_SNOW_ATTEN_END_RAD = degToRad(50);
-
 const AIRBORNE_HYSTERESIS_SEC = 0.07;
 const AIRBORNE_MICROHOP_CLEARANCE_M = 0.12;
 const CREST_LOOKAHEAD_SEC = 0.08;
@@ -218,10 +213,6 @@ interface SurfaceDynamicsParams {
  */
 export class SkiPhysics {
   private readonly feelTuning: SkiFeelTuning;
-  private coyoteTimerSec = 0;
-  private coyoteSlopeVelY = 0;
-  private coyoteNormalY = 1;
-  private coyoteSurfaceType: SurfaceType = 'packed';
   private activeRampIndex = -1;
   private trackAccumDist = 0;
   private wasTrackGrounded = true;
@@ -258,10 +249,6 @@ export class SkiPhysics {
   }
 
   reset(): void {
-    this.coyoteTimerSec = 0;
-    this.coyoteSlopeVelY = 0;
-    this.coyoteNormalY = 1;
-    this.coyoteSurfaceType = 'packed';
     this.activeRampIndex = -1;
     this.trackAccumDist = 0;
     this.wasTrackGrounded = true;
@@ -513,17 +500,12 @@ export class SkiPhysics {
     }
 
     // 3. Apply Layer A 3D forces (strictly in 3D tangent plane when grounded; ballistic in air)
-    let didJump = false;
     let appliedRampLaunch = false;
     const wasOnRampIndex = this.activeRampIndex;
     const wasPhysicallyGrounded = this.physicallyGrounded;
     const preForceVelY = skier.velY;
 
     if (this.physicallyGrounded && climbableHere) {
-      this.coyoteTimerSec = 0.1;
-      this.coyoteNormalY = ny;
-      this.coyoteSurfaceType = surfaceType;
-
       // Exact 3D orthonormal tangent-plane basis (f_hat, r_hat perpendicular to n_hat)
       const fDotN = fwdX * nx + fwdZ * nz;
       const rawFx = fwdX - fDotN * nx;
@@ -542,7 +524,6 @@ export class SkiPhysics {
       // Project current 3D velocity into tangent plane (strictly energy-conserving: ||v_t|| <= ||v||)
       let vFwd = skier.velX * fHatX + skier.velY * fHatY + skier.velZ * fHatZ;
       let vLat = skier.velX * rHatX + skier.velY * rHatY + skier.velZ * rHatZ;
-      this.coyoteSlopeVelY = vFwd * fHatY + vLat * rHatY;
 
       const gravity = this.feelTuning.gravityMps2;
       const normalLoad = gravity * ny;
@@ -698,7 +679,6 @@ export class SkiPhysics {
     } else {
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
-      this.coyoteTimerSec = Math.max(0, this.coyoteTimerSec - dt);
       // True 3D ballistic airtime with physical quadratic aerodynamic drag (bounds deep chasm freefall!)
       skier.velY -= this.feelTuning.gravityMps2 * dt;
       const airSpd = Math.hypot(skier.velX, skier.velY, skier.velZ);
@@ -708,56 +688,11 @@ export class SkiPhysics {
       skier.velZ *= airDragFactor;
     }
 
-    // 4. Jump impulse (gated/attenuated on rock & >38 deg slopes; saturated on high-speed ramps)
-    const canJump = this.physicallyGrounded || this.coyoteTimerSec > 0;
-    if (intent.jumpPressed && canJump) {
-      const jumpNy = this.physicallyGrounded ? ny : this.coyoteNormalY;
-      const jumpSurfaceType = this.physicallyGrounded ? surfaceType : this.coyoteSurfaceType;
-      const jumpScale = this.computeJumpScale(jumpSurfaceType, jumpNy, this.activeRampIndex >= 0);
-
-      if (jumpScale > 0.05) {
-        const preSpeed3d = Math.hypot(skier.velX, skier.velY, skier.velZ);
-        const onRamp = this.activeRampIndex >= 0;
-        const rampBonus = onRamp
-          ? lerp(2.6, 0.4, smoothstep(26, 40, preSpeed3d))
-          : 0;
-        const impulse = (skierDef.stats.jumpImpulse + rampBonus) * jumpScale;
-
-        if (onRamp) {
-          // Saturate high-speed ramp + jump combined upward velocity so icy-black kickers reward cleanly
-          const airBoostScale = skierDef.perk?.type === 'airBoost' ? skierDef.perk.value : 1.0;
-          const maxUpBoost = lerp(11.8, 8.2, smoothstep(26, 40, preSpeed3d)) * airBoostScale;
-          const cappedImpulse = Math.min(impulse, maxUpBoost);
-          skier.velY += cappedImpulse;
-        } else if (skier.velY <= 0) {
-          // Downhill or flat: preserve coyote-time vertical jump base (clears boulder_small 0.72m!)
-          const baseY = this.physicallyGrounded
-            ? skier.velY
-            : Math.max(skier.velY, this.coyoteSlopeVelY);
-          skier.velY = baseY + impulse;
-        } else {
-          // Moving uphill: cap upward velocity so jumping uphill never stacks climb height
-          skier.velY = Math.max(skier.velY, impulse);
-        }
-
-        didJump = true;
-        if (onRamp) {
-          outcome.rampLaunched = true;
-        }
-        this.physicallyGrounded = false;
-        this.airborneTimeSec = AIRBORNE_HYSTERESIS_SEC;
-        this.coyoteTimerSec = 0;
-        this.activeRampIndex = -1;
-        this.walkingActive = false;
-        this.walkStallTimerSec = 0;
-      }
-    }
-
-    // 5. dt-invariant convex crest detachment & ramp lip check -> control Jolt StickToFloor!
+    // 4. dt-invariant convex crest detachment & ramp lip check -> control Jolt StickToFloor!
     let stickStepDownM = 0;
     let pendingLipLaunchRampIdx = -1;
 
-    if (!didJump && this.physicallyGrounded && !cliffImmediatelyAhead) {
+    if (this.physicallyGrounded && !cliffImmediatelyAhead) {
       if (this.activeRampIndex >= 0) {
         // Check if moving past the ramp's forward lip this step -> release StickToFloor for clean lip launch
         const rIdx = this.activeRampIndex;
@@ -891,7 +826,7 @@ export class SkiPhysics {
 
     // 9. Enforce energy conservation & anti-climb on steep (> 52 deg) wall deflections
     const postSpeed = Math.hypot(skier.velX, skier.velY, skier.velZ);
-    if (!didJump && res.wallHit) {
+    if (res.wallHit) {
       // Strictly prevent climbing steep cliffs or gaining upward KE from wall impact
       const maxAllowedUpY = Math.max(0, preStepVelY);
       if (skier.velY > maxAllowedUpY) {
@@ -918,7 +853,7 @@ export class SkiPhysics {
           outcome.wallImpactSpeed = res.wallImpactSpeed;
         }
       }
-    } else if (!didJump && res.isSupported && postSpeed > preStepSpeed + 0.05 && preStepSpeed > 1e-4) {
+    } else if (res.isSupported && postSpeed > preStepSpeed + 0.05 && preStepSpeed > 1e-4) {
       // Strictly energy-conserving concave transition / landing projection (||v+|| <= ||v-||)
       const s = preStepSpeed / postSpeed;
       skier.velX *= s;
@@ -927,7 +862,7 @@ export class SkiPhysics {
     }
 
     // 10. Resolve grounded state, ramp deck latching, directional ramp lip launch & landing severity
-    let nowSupported = res.isSupported && !didJump;
+    let nowSupported = res.isSupported;
     if (nowSupported && res.groundKind === 'terrain' && surface.normalY < COS_MAX_CLIMBABLE_SLOPE) {
       nowSupported = false;
     }
@@ -936,7 +871,7 @@ export class SkiPhysics {
     const exitedRampIdx =
       pendingLipLaunchRampIdx >= 0
         ? pendingLipLaunchRampIdx
-        : wasOnRampIndex >= 0 && (!nowSupported || res.groundKind !== 'ramp') && !didJump
+        : wasOnRampIndex >= 0 && (!nowSupported || res.groundKind !== 'ramp')
           ? wasOnRampIndex
           : -1;
 
@@ -993,7 +928,7 @@ export class SkiPhysics {
       this.activeRampIndex = -1;
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
-      if (!didJump && !appliedRampLaunch) {
+      if (!appliedRampLaunch) {
         this.airborneTimeSec += dt;
       }
     }
@@ -1002,8 +937,7 @@ export class SkiPhysics {
     const postClearance = skier.posY - surface.groundY;
     const displayGrounded =
       this.physicallyGrounded ||
-      (!didJump &&
-        !appliedRampLaunch &&
+      (!appliedRampLaunch &&
         this.airborneTimeSec < AIRBORNE_HYSTERESIS_SEC &&
         postClearance < AIRBORNE_MICROHOP_CLEARANCE_M &&
         surface.normalY >= COS_MAX_CLIMBABLE_SLOPE);
@@ -1356,15 +1290,6 @@ export class SkiPhysics {
       }
     }
     return out;
-  }
-
-  private computeJumpScale(surfaceType: SurfaceType, normalY: number, onRamp: boolean): number {
-    if (onRamp) return 1.0;
-    const slopeRad = Math.acos(clamp(normalY, -1, 1));
-    if (surfaceType === 'rock') {
-      return 0.25 * (1 - smoothstep(JUMP_ROCK_ATTEN_START_RAD, JUMP_ROCK_ATTEN_END_RAD, slopeRad));
-    }
-    return lerp(1.0, 0.2, smoothstep(JUMP_SNOW_ATTEN_START_RAD, JUMP_SNOW_ATTEN_END_RAD, slopeRad));
   }
 
   private isExitingRampLip(

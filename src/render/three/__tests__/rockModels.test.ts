@@ -791,7 +791,7 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
     const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });
     for (let step = 0; step < 5; step++) {
       sim.savePreviousPoses();
-      sim.step(FIXED_DT, { steer: 0, pointerSteerDelta: 0, jumpPressed: false, brake: false });
+      sim.step(FIXED_DT, { steer: 0, pointerSteerDelta: 0, brake: false });
       renderer.sync(sim.getState(), 1, FIXED_DT, 50);
     }
     expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);

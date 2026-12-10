@@ -207,9 +207,12 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatTiltStatusText(false, 'waiting')).toBe('');
     expect(formatTiltStatusText(true, 'waiting')).toContain('Waiting');
     expect(formatTiltStatusText(true, 'active')).toContain('upright to brake');
+    expect(formatTiltStatusText(true, 'active')).not.toMatch(/jump|tap|space/i);
     expect(formatTiltStatusText(true, 'no-sensor')).toContain('standard controls');
     expect(formatControlsHint(false)).toContain('Drag');
+    expect(formatControlsHint(false)).not.toMatch(/jump|tap|space/i);
     expect(formatControlsHint(true)).toContain('Tilt Upright');
+    expect(formatControlsHint(true)).not.toMatch(/jump|tap|space/i);
 
     expect(formatSunsetClock(75)).toBe('1:15');
     expect(formatSunsetClock(14.2)).toBe('0:15');
@@ -413,30 +416,42 @@ describe('UI formatting & architectural isolation', () => {
     // Help model: phone + Standard -> Touch Controls only (no keyboard / tilt)
     const phoneStandard = buildControlsHelpModel(phone, false, false, 'inactive', false);
     expect(phoneStandard.sections.map((s) => s.heading)).toEqual(['Touch Controls']);
-    expect(phoneStandard.sections[0]!.linesHtml.join(' ')).toContain('Drag');
-    expect(phoneStandard.sections[0]!.linesHtml.join(' ')).not.toContain('Space');
+    const phoneStandardText = phoneStandard.sections[0]!.linesHtml.join(' ');
+    expect(phoneStandardText).toContain('Drag');
+    expect(phoneStandardText).toContain('2-finger');
+    expect(phoneStandardText).not.toContain('Space');
+    expect(phoneStandardText).not.toMatch(/jump|tap/i);
     expect(phoneStandard.hasAlert).toBe(false);
 
     // Help model: phone + Tilt active -> Tilt Controls only, no extra alert banner
     const phoneTilt = buildControlsHelpModel(phone, true, true, 'active', false);
     expect(phoneTilt.sections.map((s) => s.heading)).toEqual(['Tilt Controls']);
-    expect(phoneTilt.sections[0]!.linesHtml.join(' ')).toContain('Tilt device upright');
+    const phoneTiltText = phoneTilt.sections[0]!.linesHtml.join(' ');
+    expect(phoneTiltText).toContain('Tilt device upright');
+    expect(phoneTiltText).not.toMatch(/jump|tap|space/i);
     expect(phoneTilt.statusText).toBe('');
     expect(phoneTilt.hasAlert).toBe(false);
 
     // Help model: non-touch desktop -> Keyboard Controls only
     const desktopModel = buildControlsHelpModel(macLaptop, false, false, 'unsupported', true);
     expect(desktopModel.sections.map((s) => s.heading)).toEqual(['Keyboard Controls']);
-    expect(desktopModel.sections[0]!.linesHtml.join(' ')).toContain('Space');
-    expect(desktopModel.sections[0]!.linesHtml.join(' ')).not.toContain('2-finger');
+    const desktopText = desktopModel.sections[0]!.linesHtml.join(' ');
+    expect(desktopText).toContain('Carve');
+    expect(desktopText).toContain('Brake');
+    expect(desktopText).toContain('Esc');
+    expect(desktopText).not.toContain('Space');
+    expect(desktopText).not.toMatch(/jump/i);
+    expect(desktopText).not.toContain('2-finger');
     expect(desktopModel.statusText).toBe('');
     expect(desktopModel.hasAlert).toBe(false);
 
     // Help model: hybrid touchscreen laptop in Standard vs Tilt
     const hybridStandard = buildControlsHelpModel(ipadDesktopMode, false, false, 'inactive', false);
     expect(hybridStandard.sections.map((s) => s.heading)).toEqual(['Keyboard', 'Touch']);
+    expect(hybridStandard.sections.flatMap((s) => s.linesHtml).join(' ')).not.toMatch(/jump|tap|space/i);
     const hybridTilt = buildControlsHelpModel(ipadDesktopMode, true, true, 'waiting', false);
     expect(hybridTilt.sections.map((s) => s.heading)).toEqual(['Tilt Controls', 'Keyboard']);
+    expect(hybridTilt.sections.flatMap((s) => s.linesHtml).join(' ')).not.toMatch(/jump|tap|space/i);
     expect(hybridTilt.statusTone).toBe('info');
     expect(hybridTilt.hasAlert).toBe(false);
 

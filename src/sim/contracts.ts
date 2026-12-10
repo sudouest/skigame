@@ -34,8 +34,6 @@ export interface PlayerIntent {
   readonly steer: number;
   /** Relative horizontal pointer/touch drag delta accumulated for this step (normalized). */
   readonly pointerSteerDelta: number;
-  /** Edge-triggered jump intent. */
-  readonly jumpPressed: boolean;
   /** Continuous snowplow brake held state. */
   readonly brake: boolean;
   /** Optional proportional brake intensity in [0, 1] (0 = parallel, 1 = full wedge). */
@@ -45,7 +43,6 @@ export interface PlayerIntent {
 export interface MutablePlayerIntent {
   steer: number;
   pointerSteerDelta: number;
-  jumpPressed: boolean;
   brake: boolean;
   brakeAmount?: number;
 }
@@ -54,7 +51,6 @@ export function createMutablePlayerIntent(): MutablePlayerIntent {
   return {
     steer: 0,
     pointerSteerDelta: 0,
-    jumpPressed: false,
     brake: false,
   };
 }

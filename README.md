@@ -7,7 +7,7 @@ An endless 3rd-person downhill skiing game built with **TypeScript**, **Three.js
 - **Endless Procedural Mountain Trails:** Up-locked Yaw-Pitch-Bank spline segments with rollers, icy Black Diamond chutes, and branching Model A trail forks (`Sunny Blue Run`, `Icy Black Diamond`).
 - **Headless World-Space Simulation (`src/sim/`):** Fixed-timestep 60 Hz physics, `O(1)` warm-started surface sampling, 4-slot sliding `TrailWindow`, and 128 m floating-origin rebasing—completely decoupled from Three.js and DOM globals.
 - **Pooled Cartoon Renderer (`src/render/three/`):** Mixed 3D cel-shaded toon meshes with smooth-normal inverted-hull outlines, 2.5D cylindrical billboards, time-budgeted chunk streaming, and zero-allocation GPU pooling tracked via `GraphicsTracker`.
-- **Responsive HUD & Controls (`src/ui/`):** Keyboard (`A`/`D` or `←`/`→` to carve, `Space` to jump, `S`/`↓` to brake, `B` blizzard, `G` debug draw, `P` telemetry, `Esc` pause), touch/pointer drag controls, and mobile accelerometer/tilt steering (iOS/iPadOS Safari permission flow + Android orientation/motion sensors).
+- **Responsive HUD & Controls (`src/ui/`):** Keyboard (`A`/`D` or `←`/`→` to carve, `S`/`↓` to brake, `B` blizzard, `G` debug draw, `P` telemetry, `Esc` pause), touch/pointer drag controls, and mobile accelerometer/tilt steering (iOS/iPadOS Safari permission flow + Android orientation/motion sensors).
 
 ## Getting Started
 

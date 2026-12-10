@@ -39,12 +39,27 @@ class MockSensorWindow extends MockDomTarget implements TiltPermissionHost {
 }
 
 describe('InputManager', () => {
-  it('handles keyboard steering, jump, brake, edge toggles, repeat guard, and blur reset', () => {
+  it('handles keyboard steering, brake, edge toggles, repeat guard, blur reset, and ignores jump keys', () => {
     const input = new InputManager();
     const state = createInputFrameState();
 
-    input.handleKeyDown({ code: 'KeyA' });
+    // Space, KeyW, and ArrowUp have no effect (no manual jumping)
     input.handleKeyDown({ code: 'Space' });
+    input.handleKeyDown({ code: 'KeyW' });
+    input.handleKeyDown({ code: 'ArrowUp' });
+    input.sampleFrameInto(state);
+    expect(state.steer).toBe(0);
+    expect(state.brakeHeld).toBe(false);
+    expect(state.hasSteered).toBe(false);
+    expect(state.toggleBlizzardPressed).toBe(false);
+    expect(state.toggleDebugPressed).toBe(false);
+    expect(state.toggleProfilerPressed).toBe(false);
+    expect(state.togglePausePressed).toBe(false);
+    input.handleKeyUp({ code: 'Space' });
+    input.handleKeyUp({ code: 'KeyW' });
+    input.handleKeyUp({ code: 'ArrowUp' });
+
+    input.handleKeyDown({ code: 'KeyA' });
     input.handleKeyDown({ code: 'KeyB' });
     input.handleKeyDown({ code: 'KeyG' });
     input.handleKeyDown({ code: 'KeyP' });
@@ -53,8 +68,6 @@ describe('InputManager', () => {
 
     input.sampleFrameInto(state);
     expect(state.steer).toBe(-1);
-    expect(state.jumpHeld).toBe(true);
-    expect(state.jumpPressed).toBe(true);
     expect(state.brakeHeld).toBe(true);
     expect(state.toggleBlizzardPressed).toBe(true);
     expect(state.toggleDebugPressed).toBe(true);
@@ -64,9 +77,7 @@ describe('InputManager', () => {
 
     // Repeat presses should not re-trigger edge toggles
     input.handleKeyDown({ code: 'KeyB', repeat: true });
-    input.handleKeyDown({ code: 'Space', repeat: true });
     input.sampleFrameInto(state);
-    expect(state.jumpPressed).toBe(false);
     expect(state.toggleBlizzardPressed).toBe(false);
     expect(state.steer).toBe(-1);
 
@@ -79,16 +90,13 @@ describe('InputManager', () => {
     input.sampleFrameInto(state);
     expect(state.steer).toBe(0);
     expect(state.brakeHeld).toBe(false);
-    expect(state.jumpHeld).toBe(false);
   });
 
-  it('supports injectable DOM attachment, relative horizontal drag, tap jump, and 2-finger brake', () => {
-    let now = 1000;
+  it('supports injectable DOM attachment, relative horizontal drag, 2-finger brake, and clean tap/swipe release', () => {
     const keyboardTarget = new MockDomTarget();
     const pointerTarget = new MockDomTarget();
     const input = new InputManager({
       dragSensitivity: 1.0,
-      nowMs: () => now,
     });
     const state = createInputFrameState();
 
@@ -97,9 +105,24 @@ describe('InputManager', () => {
     expect(keyboardTarget.listenerCount('keydown')).toBe(1);
     expect(pointerTarget.listenerCount('pointerdown')).toBe(1);
 
+    // Quick tap and quick vertical swipe-up produce no steering/brake side effects and release tracking cleanly
+    pointerTarget.dispatch('pointerdown', { pointerId: 10, clientX: 300, clientY: 300, isPrimary: true });
+    pointerTarget.dispatch('pointerup', { pointerId: 10, clientX: 302, clientY: 301 });
+    input.sampleFrameInto(state);
+    expect(state.dragDeltaPx).toBe(0);
+    expect(state.brakeHeld).toBe(false);
+    expect(state.hasSteered).toBe(false);
+
+    pointerTarget.dispatch('pointerdown', { pointerId: 11, clientX: 300, clientY: 300, isPrimary: true });
+    pointerTarget.dispatch('pointermove', { pointerId: 11, clientX: 302, clientY: 250 });
+    pointerTarget.dispatch('pointerup', { pointerId: 11, clientX: 302, clientY: 250 });
+    input.sampleFrameInto(state);
+    expect(state.dragDeltaPx).toBe(2);
+    expect(state.brakeHeld).toBe(false);
+    expect(state.hasSteered).toBe(false);
+
     // Relative drag of +100px on 1000px viewport -> dragDelta = 0.1
     pointerTarget.dispatch('pointerdown', { pointerId: 1, clientX: 400, clientY: 500, isPrimary: true });
-    now += 30;
     pointerTarget.dispatch('pointermove', { pointerId: 1, clientX: 500, clientY: 502 });
     input.sampleFrameInto(state);
     expect(state.dragDeltaPx).toBe(100);
@@ -119,35 +142,18 @@ describe('InputManager', () => {
     pointerTarget.dispatch('pointerup', { pointerId: 1, clientX: 500, clientY: 502 });
     input.sampleFrameInto(state);
     expect(state.brakeHeld).toBe(false);
-    expect(state.jumpPressed).toBe(false); // moved 100px so not a tap
 
-    // Quick tap triggers jumpPressed
-    pointerTarget.dispatch('pointerdown', { pointerId: 3, clientX: 300, clientY: 300, isPrimary: true });
-    now += 80;
-    pointerTarget.dispatch('pointerup', { pointerId: 3, clientX: 302, clientY: 301 });
-    input.sampleFrameInto(state);
-    expect(state.jumpPressed).toBe(true);
-
-    // Quick swipe-up triggers jumpPressed
-    pointerTarget.dispatch('pointerdown', { pointerId: 4, clientX: 300, clientY: 300, isPrimary: true });
-    now += 50;
-    pointerTarget.dispatch('pointermove', { pointerId: 4, clientX: 302, clientY: 250 });
-    pointerTarget.dispatch('pointerup', { pointerId: 4, clientX: 302, clientY: 250 });
-    input.sampleFrameInto(state);
-    expect(state.jumpPressed).toBe(true);
-
-    // Touch cancel must not trigger tap jump
+    // Touch cancel releases touch tracking cleanly
     input.handleTouchStart({
       touches: [{ identifier: 1, clientX: 200, clientY: 200 }],
       changedTouches: [{ identifier: 1, clientX: 200, clientY: 200 }],
     });
-    now += 30;
     input.handleTouchCancel({
       touches: [],
       changedTouches: [{ identifier: 1, clientX: 200, clientY: 200 }],
     });
     input.sampleFrameInto(state);
-    expect(state.jumpPressed).toBe(false);
+    expect(state.brakeHeld).toBe(false);
 
     // High pointerId (>= 100000) works cleanly and suppresses duplicate touch events
     pointerTarget.dispatch('pointerdown', { pointerId: 150000, clientX: 400, clientY: 400, isPrimary: true });
@@ -171,7 +177,7 @@ describe('InputManager', () => {
     expect(pointerTarget.listenerCount('pointerdown')).toBe(0);
   });
 
-  it('integrates tilt steering with keyboard override, drag suppression during active tilt, and tap/brake retention', async () => {
+  it('integrates tilt steering with keyboard override, drag suppression during active tilt, and pitch brake fallback', async () => {
     let now = 2000;
     const sensorWindow = new MockSensorWindow();
     const pointerTarget = new MockDomTarget();
@@ -233,12 +239,12 @@ describe('InputManager', () => {
     expect(state.brakeAmount).toBeCloseTo(1, 3);
     expect(state.brakeHeld).toBe(true);
 
-    // Quick tap still triggers jump while tilt is active
+    // Quick screen tap while tilt is active is ignored cleanly
     pointerTarget.dispatch('pointerdown', { pointerId: 4, clientX: 300, clientY: 300, isPrimary: true });
     now += 60;
     pointerTarget.dispatch('pointerup', { pointerId: 4, clientX: 301, clientY: 300 });
     input.sampleFrameInto(state);
-    expect(state.jumpPressed).toBe(true);
+    expect(state.dragDeltaPx).toBe(0);
 
     // Keyboard input overrides tilt cleanly
     input.handleKeyDown({ code: 'KeyA' });

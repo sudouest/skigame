@@ -152,46 +152,81 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     sim.dispose();
   });
 
-  it('launches into true 3D ballistic airtime on jumps and clears low hazards when airborne', () => {
-    const sim = new SkiSimulation({ seed: 88 });
-    const intent = createMutablePlayerIntent();
-
-    // Build downhill speed first
-    for (let i = 0; i < 40; i++) {
-      sim.savePreviousPoses();
-      sim.step(FIXED_DT, intent);
+  it('launches into true 3D ballistic airtime from terrain/ramps and breaks ski tracks when airborne', () => {
+    let sim: SkiSimulation | null = null;
+    let rampIdx = -1;
+    for (let seed = 1; seed < 40; seed++) {
+      const candidate = new SkiSimulation({ seed, startStageId: 'icy-black' });
+      const ramps = candidate.getState().entities.ramps;
+      if (ramps.count > 0) {
+        sim = candidate;
+        rampIdx = 0;
+        break;
+      }
+      candidate.dispose();
     }
+    expect(sim).not.toBeNull();
+    const state = sim!.getState();
+    const ramps = state.entities.ramps;
+    const rx = ramps.posX[rampIdx]!;
+    const rz = ramps.posZ[rampIdx]!;
+    const ryaw = ramps.yawRad[rampIdx]!;
+    const fwdX = -Math.sin(ryaw);
+    const fwdZ = -Math.cos(ryaw);
 
-    // Trigger jump
-    intent.jumpPressed = true;
-    sim.savePreviousPoses();
-    sim.step(FIXED_DT, intent);
-    intent.jumpPressed = false;
+    const internal = state as unknown as {
+      currSkier: {
+        posX: number;
+        posY: number;
+        posZ: number;
+        velX: number;
+        velY: number;
+        velZ: number;
+        headingRad: number;
+        grounded: boolean;
+      };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
 
+    const startX = rx - fwdX * 7;
+    const startZ = rz - fwdZ * 7;
+    const s = sim!.sampleSurface(startX, startZ);
+    internal.currSkier.posX = startX;
+    internal.currSkier.posY = s.groundY;
+    internal.currSkier.posZ = startZ;
+    internal.currSkier.headingRad = ryaw;
+    internal.currSkier.velX = fwdX * 26;
+    internal.currSkier.velZ = fwdZ * 26;
+    internal.currSkier.velY = s.tangentY * 26;
+    internal.currSkier.grounded = true;
+    internal.surfaceSample.segmentId = s.segmentId;
+    internal.surfaceSample.s = s.s;
+
+    const intent = createMutablePlayerIntent();
     let peakClearance = 0;
-    for (let i = 0; i < 45; i++) {
-      sim.savePreviousPoses();
-      sim.step(FIXED_DT, intent);
-      const st = sim.getState();
+    for (let i = 0; i < 80; i++) {
+      sim!.savePreviousPoses();
+      sim!.step(FIXED_DT, intent);
+      const st = sim!.getState();
       const clearance = st.currSkier.posY - st.currSkier.groundY;
       if (clearance > peakClearance) peakClearance = clearance;
     }
 
-    // Standard ollie clears boulder_small (height = 0.72m) cleanly
+    // Physics-driven ramp launch clears low obstacles cleanly
     expect(peakClearance).toBeGreaterThan(0.8);
 
-    // Verify ski tracks contain an airborne break (grounded === 0)
-    const tracks = sim.getState().entities.skiTracks;
+    // Verify ski tracks contain both grounded snow samples and an airborne break (grounded === 0)
+    const tracks = sim!.getState().entities.skiTracks;
+    let sawGrounded = false;
     let sawBreak = false;
     for (let i = 0; i < tracks.count; i++) {
       const slot = (tracks.head - tracks.count + i + tracks.capacity) % tracks.capacity;
-      if (tracks.grounded[slot] === 0) {
-        sawBreak = true;
-        break;
-      }
+      if (tracks.grounded[slot] === 1) sawGrounded = true;
+      if (tracks.grounded[slot] === 0) sawBreak = true;
     }
+    expect(sawGrounded).toBe(true);
     expect(sawBreak).toBe(true);
-    sim.dispose();
+    sim!.dispose();
   });
 
   it('launches off explicit ski ramps in RampPoolView and populates pitchRad & defIds', () => {
@@ -1764,7 +1799,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(badgerWipeout.wipeoutDurationSec).toBeCloseTo(0.85, 4);
     expect(jackalopeWipeout.wipeoutDurationSec).toBeCloseTo(1.1, 4);
 
-    // 3. Jackalope (airBoost: 1.24) achieves higher ramp jump/lip launch velY & airtime + sharper mid-air steering than Badger
+    // 3. Jackalope (airBoost: 1.24) achieves higher ramp lip launch velY & airtime + sharper mid-air steering than Badger
     let rampSeed = -1;
     for (let seed = 100; seed <= 300; seed++) {
       const candidate = new SkiSimulation({ seed, startStageId: 'icy-black', skierId: 'skier_jackalope' });
@@ -1781,7 +1816,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     }
     expect(rampSeed).toBeGreaterThanOrEqual(0);
 
-    const runRampLaunch = (skierId: string, pressJumpOnRamp: boolean): { peakVelY: number; peakClearance: number } => {
+    const runRampLaunch = (skierId: string): { peakVelY: number; peakClearance: number } => {
       const sim = new SkiSimulation({ seed: rampSeed, startStageId: 'icy-black', skierId });
       const st = sim.getState();
       const ramps = st.entities.ramps;
@@ -1832,14 +1867,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
 
       let peakVelY = -Infinity;
       let peakClearance = 0;
-      let jumped = false;
       const intent = createMutablePlayerIntent();
       for (let t = 0; t < 120; t++) {
-        const curRx = ramps.posX[rIdx]!;
-        const curRz = ramps.posZ[rIdx]!;
-        const along = (st.currSkier.posX - curRx) * fwdX + (st.currSkier.posZ - curRz) * fwdZ;
-        intent.jumpPressed = pressJumpOnRamp && !jumped && along >= -1.0 && along <= 1.2;
-        if (intent.jumpPressed) jumped = true;
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
         const groundUnder = mf.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
@@ -1850,15 +1879,10 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       return { peakVelY, peakClearance };
     };
 
-    const jackalopeLip = runRampLaunch('skier_jackalope', false);
-    const badgerLip = runRampLaunch('skier_badger', false);
+    const jackalopeLip = runRampLaunch('skier_jackalope');
+    const badgerLip = runRampLaunch('skier_badger');
     expect(jackalopeLip.peakVelY).toBeGreaterThan(badgerLip.peakVelY + 0.5);
     expect(jackalopeLip.peakClearance).toBeGreaterThan(badgerLip.peakClearance + 0.3);
-
-    const jackalopeJump = runRampLaunch('skier_jackalope', true);
-    const badgerJump = runRampLaunch('skier_badger', true);
-    expect(jackalopeJump.peakVelY).toBeGreaterThan(badgerJump.peakVelY + 1.5);
-    expect(jackalopeJump.peakClearance).toBeGreaterThan(badgerJump.peakClearance + 0.6);
 
     const measureAirTurn = (skierId: string): number => {
       const sim = new SkiSimulation({ seed: 14, startStageId: 'powder-bowl', skierId });
@@ -2135,7 +2159,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(pickups.length).toBe(pickupsBeforeFull);
     sim.dispose();
 
-    // Active jump off a ramp deck ALSO activates 6.0s Golden Glow
+    // Launching off a ramp deck does NOT activate Golden Glow
     let rampSeed = -1;
     for (let seed = 100; seed <= 300; seed++) {
       const probe = new SkiSimulation({ seed, startStageId: 'icy-black', skierId: 'skier_jackalope' });
@@ -2198,13 +2222,9 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     rInternal.surfaceSample.segmentId = eSurf.segmentId;
     rInternal.surfaceSample.s = eSurf.s;
 
-    let jumped = false;
     let maxAir = 0;
     const rIntent = createMutablePlayerIntent();
     for (let k = 0; k < 45; k++) {
-      const along = (rst.currSkier.posX - rx) * rFwdX + (rst.currSkier.posZ - rz) * rFwdZ;
-      rIntent.jumpPressed = !jumped && along >= -1.0 && along <= 1.2;
-      if (rIntent.jumpPressed) jumped = true;
       rampSim.savePreviousPoses();
       rampSim.step(FIXED_DT, rIntent);
       const air = rst.currSkier.posY - rst.currSkier.groundY;

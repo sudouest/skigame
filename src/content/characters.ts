@@ -16,7 +16,6 @@ export const SKIER_FOX: SkierDef = {
   stats: {
     maxSpeed: 39.5,
     carveGrip: 1.05,
-    jumpImpulse: 9.4,
     presentCapacity: 12,
     wipeoutRecoverySec: 1.15,
     invulnerableSec: 1.5,
@@ -43,7 +42,6 @@ export const SKIER_BADGER: SkierDef = {
   stats: {
     maxSpeed: 37.5,
     carveGrip: 1.04,
-    jumpImpulse: 8.6,
     presentCapacity: 16,
     wipeoutRecoverySec: 1.0,
     invulnerableSec: 1.85,
@@ -70,7 +68,6 @@ export const SKIER_JACKALOPE: SkierDef = {
   stats: {
     maxSpeed: 43,
     carveGrip: 1.06,
-    jumpImpulse: 10.8,
     presentCapacity: 10,
     wipeoutRecoverySec: 1.1,
     invulnerableSec: 1.4,
@@ -97,7 +94,6 @@ export const SKIER_GNOME: SkierDef = {
   stats: {
     maxSpeed: 38.5,
     carveGrip: 1.08,
-    jumpImpulse: 9.0,
     presentCapacity: 14,
     wipeoutRecoverySec: 1.15,
     invulnerableSec: 1.65,
@@ -124,7 +120,6 @@ export const SKIER_NUTCRACKER: SkierDef = {
   stats: {
     maxSpeed: 41.5,
     carveGrip: 1.2,
-    jumpImpulse: 9.0,
     presentCapacity: 11,
     wipeoutRecoverySec: 1.1,
     invulnerableSec: 1.5,
@@ -151,7 +146,6 @@ export const SKIER_CLOCKWORK: SkierDef = {
   stats: {
     maxSpeed: 40,
     carveGrip: 1.1,
-    jumpImpulse: 9.2,
     presentCapacity: 13,
     wipeoutRecoverySec: 1.05,
     invulnerableSec: 1.6,

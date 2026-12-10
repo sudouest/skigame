@@ -428,7 +428,6 @@ export interface SkierDef {
   readonly stats: {
     readonly maxSpeed: number;
     readonly carveGrip: number;
-    readonly jumpImpulse: number;
     readonly presentCapacity: number;
     readonly wipeoutRecoverySec: number;
     readonly invulnerableSec: number;

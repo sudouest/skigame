@@ -126,7 +126,6 @@ export function mountSkiGame(
   const clearIntent = (): void => {
     intent.steer = 0;
     intent.pointerSteerDelta = 0;
-    intent.jumpPressed = false;
     intent.brake = false;
     intent.brakeAmount = undefined;
   };
@@ -347,22 +346,18 @@ export function mountSkiGame(
         return;
       }
 
-      // Accumulate edge/delta actions so 120/144 Hz zero-step frames never drop taps or drags
+      // Accumulate drag delta so 120/144 Hz zero-step frames never drop drags
       intent.steer = inputFrame.steer;
       intent.brake = inputFrame.brakeHeld;
       intent.brakeAmount = inputFrame.brakeAmount;
       intent.pointerSteerDelta += inputFrame.dragDelta * POINTER_DRAG_STEER_SCALE;
-      if (inputFrame.jumpPressed) {
-        intent.jumpPressed = true;
-      }
     },
     onCapturePreviousPose: () => {
       sim.savePreviousPoses();
     },
     onFixedStep: (dt: number) => {
       sim.step(dt, intent);
-      // Consume single-frame edge/delta inputs immediately after the first substep
-      intent.jumpPressed = false;
+      // Consume single-frame drag delta immediately after the first substep
       intent.pointerSteerDelta = 0;
     },
     onRender: (alpha: number, frameDtSec: number) => {

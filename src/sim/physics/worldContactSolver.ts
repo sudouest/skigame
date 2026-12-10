@@ -35,7 +35,7 @@ export interface WorldMoveRequest {
   velY: number;
   velZ: number;
   gravityY: number;
-  /** Downward step distance for floor adhesion; set 0 when detaching over crests or jumping. */
+  /** Downward step distance for floor adhesion; set 0 when detaching over crests or launching off ramps. */
   stickToFloorStepDownM: number;
   /** Optional tiny inward normal seating speed (m/s) when adhering to gentle convex snow slopes. */
   seatBiasMps: number;

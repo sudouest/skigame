@@ -60,8 +60,6 @@ export interface InputFrameState {
   readonly steer: number;
   readonly dragDelta: number;
   readonly dragDeltaPx: number;
-  readonly jumpHeld: boolean;
-  readonly jumpPressed: boolean;
   readonly brakeHeld: boolean;
   readonly brakeAmount: number;
   readonly toggleBlizzardPressed: boolean;
@@ -75,8 +73,6 @@ export interface MutableInputFrameState {
   steer: number;
   dragDelta: number;
   dragDeltaPx: number;
-  jumpHeld: boolean;
-  jumpPressed: boolean;
   brakeHeld: boolean;
   brakeAmount: number;
   toggleBlizzardPressed: boolean;
@@ -91,8 +87,6 @@ export function createInputFrameState(): MutableInputFrameState {
     steer: 0,
     dragDelta: 0,
     dragDeltaPx: 0,
-    jumpHeld: false,
-    jumpPressed: false,
     brakeHeld: false,
     brakeAmount: 0,
     toggleBlizzardPressed: false,
@@ -105,10 +99,6 @@ export function createInputFrameState(): MutableInputFrameState {
 
 export interface InputManagerOptions {
   readonly dragSensitivity?: number;
-  readonly tapMaxDurationMs?: number;
-  readonly tapMaxMovePx?: number;
-  readonly swipeJumpThresholdPx?: number;
-  readonly swipeJumpMaxDurationMs?: number;
   readonly defaultViewportWidthPx?: number;
   readonly nowMs?: () => number;
   readonly tilt?: TiltInputOptions;
@@ -116,12 +106,7 @@ export interface InputManagerOptions {
 
 interface ActivePointerTrack {
   startX: number;
-  startY: number;
   lastX: number;
-  lastY: number;
-  startTimeMs: number;
-  movedDistPx: number;
-  swipeJumped: boolean;
 }
 
 /**
@@ -130,10 +115,6 @@ interface ActivePointerTrack {
  */
 export class InputManager {
   private readonly dragSensitivity: number;
-  private readonly tapMaxDurationMs: number;
-  private readonly tapMaxMovePx: number;
-  private readonly swipeJumpThresholdPx: number;
-  private readonly swipeJumpMaxDurationMs: number;
   private readonly defaultViewportWidthPx: number;
   private readonly nowMs: () => number;
 
@@ -142,11 +123,9 @@ export class InputManager {
 
   private leftHeld = false;
   private rightHeld = false;
-  private jumpHeld = false;
   private brakeHeld = false;
   private touchBrakeHeld = false;
 
-  private pendingJumpPressed = false;
   private pendingBlizzardToggle = false;
   private pendingDebugToggle = false;
   private pendingProfilerToggle = false;
@@ -196,10 +175,6 @@ export class InputManager {
 
   constructor(options: InputManagerOptions = {}) {
     this.dragSensitivity = options.dragSensitivity ?? 1.0;
-    this.tapMaxDurationMs = options.tapMaxDurationMs ?? 240;
-    this.tapMaxMovePx = options.tapMaxMovePx ?? 12;
-    this.swipeJumpThresholdPx = options.swipeJumpThresholdPx ?? 36;
-    this.swipeJumpMaxDurationMs = options.swipeJumpMaxDurationMs ?? 220;
     this.defaultViewportWidthPx = options.defaultViewportWidthPx ?? 800;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.tilt = new TiltInputController({
@@ -301,7 +276,6 @@ export class InputManager {
   resetHeldInputs(): void {
     this.leftHeld = false;
     this.rightHeld = false;
-    this.jumpHeld = false;
     this.brakeHeld = false;
     this.touchBrakeHeld = false;
     this.activeInputMode = 'none';
@@ -315,7 +289,6 @@ export class InputManager {
 
   resetAll(): void {
     this.resetHeldInputs();
-    this.pendingJumpPressed = false;
     this.pendingBlizzardToggle = false;
     this.pendingDebugToggle = false;
     this.pendingProfilerToggle = false;
@@ -334,13 +307,6 @@ export class InputManager {
       case 'right':
         this.rightHeld = true;
         this._hasSteered = true;
-        event.preventDefault?.();
-        break;
-      case 'jump':
-        if (!event.repeat && !this.jumpHeld) {
-          this.pendingJumpPressed = true;
-        }
-        this.jumpHeld = true;
         event.preventDefault?.();
         break;
       case 'brake':
@@ -373,9 +339,6 @@ export class InputManager {
       case 'right':
         this.rightHeld = false;
         break;
-      case 'jump':
-        this.jumpHeld = false;
-        break;
       case 'brake':
         this.brakeHeld = false;
         break;
@@ -390,24 +353,23 @@ export class InputManager {
     this.beginTrack(
       event.pointerId ?? 0,
       event.clientX,
-      event.clientY,
       Boolean(event.isPrimary),
     );
   }
 
   handlePointerMove(event: PointerInputEvent): void {
     if (this.activeInputMode !== 'pointer') return;
-    this.moveTrack(event.pointerId ?? 0, event.clientX, event.clientY);
+    this.moveTrack(event.pointerId ?? 0, event.clientX);
   }
 
   handlePointerUp(event: PointerInputEvent): void {
     if (this.activeInputMode !== 'pointer') return;
-    this.endTrack(event.pointerId ?? 0);
+    this.releaseTrack(event.pointerId ?? 0);
   }
 
   handlePointerCancel(event: PointerInputEvent): void {
     if (this.activeInputMode !== 'pointer') return;
-    this.cancelTrack(event.pointerId ?? 0);
+    this.releaseTrack(event.pointerId ?? 0);
   }
 
   handleTouchStart(event: TouchInputEvent): void {
@@ -421,7 +383,6 @@ export class InputManager {
       this.beginTrack(
         t.identifier,
         t.clientX,
-        t.clientY,
         i === 0 && this.primaryPointerId === null,
       );
     }
@@ -433,7 +394,7 @@ export class InputManager {
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
       if (!t) continue;
-      this.moveTrack(t.identifier, t.clientX, t.clientY);
+      this.moveTrack(t.identifier, t.clientX);
     }
   }
 
@@ -443,7 +404,7 @@ export class InputManager {
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
       if (!t) continue;
-      this.endTrack(t.identifier);
+      this.releaseTrack(t.identifier);
     }
   }
 
@@ -453,33 +414,22 @@ export class InputManager {
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
       if (!t) continue;
-      this.cancelTrack(t.identifier);
+      this.releaseTrack(t.identifier);
     }
   }
 
-  private beginTrack(trackId: number, clientX: number, clientY: number, isPrimary: boolean): void {
-    const now = this.nowMs();
+  private beginTrack(trackId: number, clientX: number, isPrimary: boolean): void {
     let track = this.activePointers.get(trackId);
     if (!track) {
       track = this.pointerTrackPool.pop() ?? {
         startX: 0,
-        startY: 0,
         lastX: 0,
-        lastY: 0,
-        startTimeMs: 0,
-        movedDistPx: 0,
-        swipeJumped: false,
       };
       this.activePointers.set(trackId, track);
     }
 
     track.startX = clientX;
-    track.startY = clientY;
     track.lastX = clientX;
-    track.lastY = clientY;
-    track.startTimeMs = now;
-    track.movedDistPx = 0;
-    track.swipeJumped = false;
 
     if (this.primaryPointerId === null || isPrimary) {
       this.primaryPointerId = trackId;
@@ -487,62 +437,22 @@ export class InputManager {
     this.touchBrakeHeld = this.activePointers.size >= 2;
   }
 
-  private moveTrack(trackId: number, clientX: number, clientY: number): void {
+  private moveTrack(trackId: number, clientX: number): void {
     const track = this.activePointers.get(trackId);
     if (!track) return;
 
     const dx = clientX - track.lastX;
-    const dy = clientY - track.lastY;
     track.lastX = clientX;
-    track.lastY = clientY;
-    track.movedDistPx += Math.hypot(dx, dy);
 
     if (trackId === this.primaryPointerId) {
       this.accumulatedDragPx += dx;
       if (Math.abs(clientX - track.startX) >= 4) {
         this._hasSteered = true;
       }
-
-      const elapsed = this.nowMs() - track.startTimeMs;
-      const totalDy = clientY - track.startY;
-      if (
-        !track.swipeJumped &&
-        totalDy <= -this.swipeJumpThresholdPx &&
-        elapsed <= this.swipeJumpMaxDurationMs
-      ) {
-        track.swipeJumped = true;
-        this.pendingJumpPressed = true;
-      }
     }
   }
 
-  private endTrack(trackId: number): void {
-    const track = this.activePointers.get(trackId);
-    if (track) {
-      const elapsed = this.nowMs() - track.startTimeMs;
-      if (
-        trackId === this.primaryPointerId &&
-        !track.swipeJumped &&
-        elapsed <= this.tapMaxDurationMs &&
-        track.movedDistPx <= this.tapMaxMovePx
-      ) {
-        this.pendingJumpPressed = true;
-      }
-      this.activePointers.delete(trackId);
-      this.pointerTrackPool.push(track);
-    }
-
-    if (trackId === this.primaryPointerId) {
-      const next = this.activePointers.keys().next();
-      this.primaryPointerId = next.done ? null : next.value;
-    }
-    this.touchBrakeHeld = this.activePointers.size >= 2;
-    if (this.activePointers.size === 0) {
-      this.activeInputMode = 'none';
-    }
-  }
-
-  private cancelTrack(trackId: number): void {
+  private releaseTrack(trackId: number): void {
     const track = this.activePointers.get(trackId);
     if (track) {
       this.activePointers.delete(trackId);
@@ -587,8 +497,6 @@ export class InputManager {
     out.steer = steer;
     out.dragDelta = dragNorm;
     out.dragDeltaPx = dragPx;
-    out.jumpHeld = this.jumpHeld;
-    out.jumpPressed = this.pendingJumpPressed;
     out.brakeAmount = brakeAmount;
     out.brakeHeld = brakeAmount > 0.08;
     out.toggleBlizzardPressed = this.pendingBlizzardToggle;
@@ -598,7 +506,6 @@ export class InputManager {
     out.hasSteered = this._hasSteered;
 
     this.accumulatedDragPx = 0;
-    this.pendingJumpPressed = false;
     this.pendingBlizzardToggle = false;
     this.pendingDebugToggle = false;
     this.pendingProfilerToggle = false;
@@ -625,7 +532,7 @@ export class InputManager {
 
   private normalizeKeyIdentifier(
     event: KeyboardInputEvent,
-  ): 'left' | 'right' | 'jump' | 'brake' | 'blizzard' | 'debug' | 'profiler' | 'pause' | null {
+  ): 'left' | 'right' | 'brake' | 'blizzard' | 'debug' | 'profiler' | 'pause' | null {
     const code = event.code;
     if (code) {
       switch (code) {
@@ -635,10 +542,6 @@ export class InputManager {
         case 'KeyD':
         case 'ArrowRight':
           return 'right';
-        case 'Space':
-        case 'KeyW':
-        case 'ArrowUp':
-          return 'jump';
         case 'KeyS':
         case 'ArrowDown':
           return 'brake';
@@ -663,11 +566,6 @@ export class InputManager {
       case 'd':
       case 'arrowright':
         return 'right';
-      case ' ':
-      case 'spacebar':
-      case 'w':
-      case 'arrowup':
-        return 'jump';
       case 's':
       case 'arrowdown':
         return 'brake';

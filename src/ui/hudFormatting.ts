@@ -656,7 +656,7 @@ export function formatTiltStatusText(enabled: boolean, status: TiltControlStatus
     case 'waiting':
       return enabled ? 'Waiting for motion sensors…' : '';
     case 'active':
-      return 'Tilt device to carve · Tilt upright to brake · Tap to jump';
+      return 'Tilt device to carve · Tilt upright to brake';
     case 'no-sensor':
       return 'No accelerometer detected — using standard controls';
     case 'unsupported':
@@ -778,16 +778,13 @@ export function buildControlsHelpModel(
       linesHtml: [
         '<strong>Carve:</strong> Tilt device left / right',
         '<strong>Brake:</strong> Tilt device upright',
-        capabilities.hasKeyboard
-          ? '<strong>Jump:</strong> Tap screen or <span class="sg-kbd">Space</span>'
-          : '<strong>Jump:</strong> Tap screen',
       ],
     });
     if (capabilities.hasKeyboard) {
       sections.push({
         heading: 'Keyboard',
         linesHtml: [
-          '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">Space</span> jump · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Esc</span> pause',
+          '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Esc</span> pause',
         ],
       });
     }
@@ -797,7 +794,6 @@ export function buildControlsHelpModel(
       linesHtml: [
         '<strong>Carve:</strong> Drag left / right',
         '<strong>Brake:</strong> 2-finger hold',
-        '<strong>Jump:</strong> Tap or swipe up',
       ],
     });
   } else if (capabilities.hasKeyboard && !capabilities.hasTouch) {
@@ -805,7 +801,6 @@ export function buildControlsHelpModel(
       heading: 'Keyboard Controls',
       linesHtml: [
         '<strong>Carve:</strong> <span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows',
-        '<strong>Jump:</strong> <span class="sg-kbd">Space</span> (or <span class="sg-kbd">W</span> / <span class="sg-kbd">↑</span>)',
         '<strong>Brake:</strong> <span class="sg-kbd">S</span> (or <span class="sg-kbd">↓</span>) · <strong>Pause:</strong> <span class="sg-kbd">Esc</span>',
       ],
     });
@@ -814,12 +809,12 @@ export function buildControlsHelpModel(
       {
         heading: 'Keyboard',
         linesHtml: [
-          '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">Space</span> jump · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Esc</span> pause',
+          '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Esc</span> pause',
         ],
       },
       {
         heading: 'Touch',
-        linesHtml: ['<strong>Drag</strong> carve · <strong>2-finger hold</strong> brake · <strong>Tap</strong> jump'],
+        linesHtml: ['<strong>Drag</strong> carve · <strong>2-finger hold</strong> brake'],
       },
     );
   }
@@ -854,7 +849,7 @@ export function buildControlsHelpModel(
 
 export function formatControlsHint(tiltActive: boolean): string {
   if (tiltActive) {
-    return 'Carve: Tilt Device (or A/D) · Brake: Tilt Upright (or S) · Jump: Tap or Space';
+    return 'Carve: Tilt Device (or A/D) · Brake: Tilt Upright (or S)';
   }
-  return 'Carve: A/D, Arrows, or Drag · Jump: Space or Tap · Brake: S or 2-Finger Hold';
+  return 'Carve: A/D, Arrows, or Drag · Brake: S or 2-Finger Hold';
 }

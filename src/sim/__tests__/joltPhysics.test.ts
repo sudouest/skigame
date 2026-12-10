@@ -493,7 +493,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     }
   });
 
-  it('enforces energy-conserving carving, zero uphill poling, high rock drag, and blocks 48 deg rock bunny-hop climbs', () => {
+  it('enforces energy-conserving carving, zero uphill poling, and high rock drag on 48 deg rock slopes', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
     const skierDef = getSkierDef('skier_fox')!;
 
@@ -551,7 +551,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       solverUp.dispose();
     }
 
-    // 2. 48 deg rock slope: high rock drag AND jumping cannot bunny-hop climb
+    // 2. 48 deg rock slope: high rock drag slows uphill climb cleanly
     const rockSlope = Math.tan(degToRad(48)); // ny = cos(48 deg) = 0.669 < 0.72 -> 'rock'
     const rockHarness = createAnalyticHarness({
       heightAt: (_x, z) => -z * rockSlope,
@@ -585,15 +585,15 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       poseRock.velZ = -8 * Math.cos(degToRad(48));
       poseRock.grounded = true;
 
-      const jumpIntent = createMutablePlayerIntent();
+      const neutralIntent = createMutablePlayerIntent();
       let maxClearanceOnRock = 0;
       for (let t = 0; t < 20; t++) {
-        jumpIntent.jumpPressed = t === 1;
-        physicsRock.stepSkiing(FIXED_DT, jumpIntent, poseRock, ctxRock, outcome);
+        physicsRock.stepSkiing(FIXED_DT, neutralIntent, poseRock, ctxRock, outcome);
         const clr = poseRock.posY - poseRock.groundY;
         if (clr > maxClearanceOnRock) maxClearanceOnRock = clr;
       }
-      // 48 deg rock jump is attenuated to zero -> no bunny-hop launch!
+      // High rock friction + uphill gravity slows climb and stays grounded
+      expect(-poseRock.velZ).toBeLessThan(2.0);
       expect(maxClearanceOnRock).toBeLessThan(0.25);
     } finally {
       solverRock.dispose();
@@ -611,7 +611,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     simPowder.dispose();
   });
 
-  it('simulates 3D ConvexHull ramp wedge: clean launch, airborne mid-ramp landing, side/back deflection, and safe high-speed icy-black jump', () => {
+  it('simulates 3D ConvexHull ramp wedge: clean launch, airborne mid-ramp landing, side/back deflection, and safe high-speed icy-black lip launch', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
     const skierDef = getSkierDef('skier_fox')!;
     const slopePitchRad = -degToRad(14);
@@ -733,7 +733,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       solver.dispose();
     }
 
-    // 5. High-speed icy-black ramp + player jump survives on-piste landing without self-wipeout!
+    // 5. High-speed icy-black ramp lip launch survives on-piste landing without self-wipeout!
     const steepPitch = -degToRad(28);
     const steepTan = Math.tan(degToRad(28));
     const icyHarness = createAnalyticHarness({
@@ -773,10 +773,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       let peakAir = 0;
       let sawSelfWipeout = false;
       let landedAgain = false;
-      let jumpedOnRamp = false;
       for (let t = 0; t < 160; t++) {
-        intent.jumpPressed = !jumpedOnRamp && icyPose.posZ < -10.5 && icyPose.posZ > -13.0;
-        if (intent.jumpPressed) jumpedOnRamp = true;
         icyPhysics.stepSkiing(FIXED_DT, intent, icyPose, icyCtx, outcome);
         const clr = icyPose.posY - icyPose.groundY;
         if (clr > peakAir) peakAir = clr;
@@ -796,12 +793,11 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     }
 
     // 6. Variable ramp angles: Gentle < Standard < Steep peak airtime at 22 m/s,
-    //    plus high-speed (33 m/s) icy-black Steep ramp + player jump lands without self-wipeout!
+    //    plus high-speed (33 m/s) icy-black Steep ramp lip launch lands without self-wipeout!
     const runRampPreset = (
       rampDef: { id: string; width: number; length: number; height: number; lipPitchBoostDeg: number },
       speedMps: number,
       slopeDeg: number,
-      jumpOnLip: boolean,
       startX = 0,
       headingOffsetRad = 0,
     ): { maxAir: number; launched: boolean; wipeout: boolean; landed: boolean } => {
@@ -860,17 +856,14 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         let launched = false;
         let wipeout = false;
         let landed = false;
-        let didJump = false;
         let postLaunchAirTicks = 0;
         for (let t = 0; t < 240; t++) {
-          rIntent.jumpPressed = jumpOnLip && !didJump && rPose.posZ < -10.5 && rPose.posZ > -12.8;
-          if (rIntent.jumpPressed) didJump = true;
           rPhysics.stepSkiing(FIXED_DT, rIntent, rPose, rCtx, rOutcome);
           if (rOutcome.rampLaunched) launched = true;
           if (rOutcome.landingImpactKind === 'hard_landing_wipeout') wipeout = true;
           const clr = rPose.posY - rPose.groundY;
           if (clr > maxAir) maxAir = clr;
-          if ((launched || didJump) && !rPose.grounded) {
+          if (launched && !rPose.grounded) {
             postLaunchAirTicks++;
           } else if (postLaunchAirTicks >= 3 && rPose.grounded) {
             landed = true;
@@ -887,19 +880,16 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       { id: 'ski_ramp_gentle', width: 4.4, length: 6.8, height: 0.95, lipPitchBoostDeg: 12 },
       22,
       14,
-      false,
     );
     const standardRun = runRampPreset(
       { id: 'ski_ramp_standard', width: 4.2, length: 6.5, height: 1.35, lipPitchBoostDeg: 18 },
       22,
       14,
-      false,
     );
     const steepRun = runRampPreset(
       { id: 'ski_ramp_steep', width: 4.0, length: 6.0, height: 2.25, lipPitchBoostDeg: 25 },
       22,
       14,
-      false,
     );
     expect(gentleRun.launched).toBe(true);
     expect(standardRun.launched).toBe(true);
@@ -907,30 +897,28 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     expect(gentleRun.maxAir).toBeLessThan(standardRun.maxAir);
     expect(standardRun.maxAir).toBeLessThan(steepRun.maxAir);
 
-    // Natural high-speed (33 m/s, 28 deg, no jump) lip launches preserve hierarchy without self-wipeout
+    // Natural high-speed (33 m/s, 28 deg) lip launches preserve hierarchy without self-wipeout
     const gentleHigh = runRampPreset(
       { id: 'ski_ramp_gentle', width: 4.4, length: 6.8, height: 0.95, lipPitchBoostDeg: 12 },
       33,
       28,
-      false,
     );
     const standardHigh = runRampPreset(
       { id: 'ski_ramp_standard', width: 4.2, length: 6.5, height: 1.35, lipPitchBoostDeg: 18 },
       33,
       28,
-      false,
     );
     const steepHigh = runRampPreset(
       { id: 'ski_ramp_steep', width: 4.0, length: 6.0, height: 2.25, lipPitchBoostDeg: 25 },
       33,
       28,
-      false,
     );
     expect(gentleHigh.launched).toBe(true);
     expect(standardHigh.launched).toBe(true);
     expect(steepHigh.launched).toBe(true);
     expect(gentleHigh.maxAir).toBeLessThan(standardHigh.maxAir);
     expect(standardHigh.maxAir).toBeLessThan(steepHigh.maxAir);
+    expect(steepHigh.maxAir).toBeGreaterThan(3.0);
     expect(steepHigh.landed).toBe(true);
     expect(steepHigh.wipeout).toBe(false);
 
@@ -939,21 +927,10 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       { id: 'ski_ramp_steep', width: 4.0, length: 6.0, height: 2.25, lipPitchBoostDeg: 25 },
       18,
       14,
-      false,
       1.0,
       -0.35,
     );
     expect(sideExit.launched).toBe(false);
-
-    const icySteepJump = runRampPreset(
-      { id: 'ski_ramp_steep', width: 4.0, length: 6.0, height: 2.25, lipPitchBoostDeg: 25 },
-      33,
-      28,
-      true,
-    );
-    expect(icySteepJump.maxAir).toBeGreaterThan(3.0);
-    expect(icySteepJump.landed).toBe(true);
-    expect(icySteepJump.wipeout).toBe(false);
   });
 
   it('detaches unconditionally over steep convex crests at slow speed (< 13 m/s) and deflects solid 3D wipeout tumbles off boulders', () => {
@@ -1289,7 +1266,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     }
   });
 
-  it('walks uphill over a crest when stalled anywhere (off-piste and on-piste), respects gentle vs steep rock, brake, and jump exits', () => {
+  it('walks uphill over a crest when stalled anywhere (off-piste and on-piste), and respects gentle vs steep rock and brake', () => {
     const runtime = resolveDefaultPhysicsRuntime()!;
     const skierDef = getSkierDef('skier_fox')!;
 
@@ -1365,7 +1342,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       // Only at most the clean track-break sample pushed when walk starts
       expect(trackCountDuringWalkEnd - trackCountDuringWalkStart).toBeLessThanOrEqual(1);
 
-      // 2. Trigger anywhere: flat on-piste stall enters walking, brake cancels walking, jump exits walking
+      // 2. Trigger anywhere: flat on-piste stall enters walking, and brake cancels walking
       onPisteMode = true;
       const flatHarness = createAnalyticHarness({
         heightAt: () => 0,
@@ -1396,7 +1373,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       expect(pose.walking).toBe(true);
       expect(pose.speed).toBeGreaterThan(2.5);
 
-      // Brake stops walking and brings skier to a halt -> releasing brake re-enters walking -> jump exits walking into air
+      // Brake stops walking and brings skier to a halt -> releasing brake re-enters walking
       const brakeIntent = createMutablePlayerIntent();
       brakeIntent.brake = true;
       for (let t = 0; t < 15; t++) {
@@ -1409,11 +1386,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         physics.stepSkiing(FIXED_DT, intent, pose, flatCtx, outcome);
       }
       expect(pose.walking).toBe(true);
-      const jumpIntent = createMutablePlayerIntent();
-      jumpIntent.jumpPressed = true;
-      physics.stepSkiing(FIXED_DT, jumpIntent, pose, flatCtx, outcome);
-      expect(pose.walking).toBe(false);
-      expect(pose.grounded).toBe(false);
     } finally {
       solver.dispose();
     }
