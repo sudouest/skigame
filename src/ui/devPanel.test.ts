@@ -3,7 +3,14 @@ import { EventBus } from '../core/eventBus';
 import type { InputEventTarget } from '../core/input';
 import type { ProfilerSnapshot } from '../core/profiler';
 import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
-import { DevPanel, DEV_TIME_SCALES, resolveDevModeEnabled } from './devPanel';
+import {
+  DevPanel,
+  DEV_MODE_STORAGE_KEY,
+  DEV_TIME_SCALES,
+  readSavedDevModePref,
+  resolveDevModeEnabled,
+  writeSavedDevModePref,
+} from './devPanel';
 import { GameUI } from './gameUi';
 import { HUD_STYLES } from './styles';
 import { createLeakCheckStatus, createRenderTelemetryStats } from './types';
@@ -100,6 +107,10 @@ class MockElement {
 
   getAttribute(name: string): string | null {
     return this.attrs.get(name) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
   }
 
   append(...nodes: MockElement[]): void {
@@ -355,13 +366,51 @@ const ZERO_PROFILER: ProfilerSnapshot = {
 };
 
 describe('resolveDevModeEnabled', () => {
-  it('enables in dev builds by default and obeys ?dev=1 / ?dev=0 overrides', () => {
+  it('enables in dev builds by default, obeys saved preferences, and gives ?dev=1/?dev=0 highest precedence', () => {
     expect(resolveDevModeEnabled(true)).toBe(true);
     expect(resolveDevModeEnabled(false)).toBe(false);
-    expect(resolveDevModeEnabled(false, '?dev=1')).toBe(true);
-    expect(resolveDevModeEnabled(false, '?foo=bar&dev=true')).toBe(true);
-    expect(resolveDevModeEnabled(true, '?dev=0')).toBe(false);
-    expect(resolveDevModeEnabled(true, '?dev=false')).toBe(false);
+    expect(resolveDevModeEnabled(false, '', true)).toBe(true);
+    expect(resolveDevModeEnabled(true, '', false)).toBe(false);
+    expect(resolveDevModeEnabled(false, '', null)).toBe(false);
+    expect(resolveDevModeEnabled(true, '', null)).toBe(true);
+    expect(resolveDevModeEnabled(false, '?dev=1', false)).toBe(true);
+    expect(resolveDevModeEnabled(false, '?foo=bar&dev=true', false)).toBe(true);
+    expect(resolveDevModeEnabled(true, '?dev=0', true)).toBe(false);
+    expect(resolveDevModeEnabled(true, '?dev=false', true)).toBe(false);
+  });
+
+  it('reads and writes saved dev mode preferences defensively', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string): string | null => store.get(key) ?? null,
+      setItem: (key: string, value: string): void => {
+        store.set(key, value);
+      },
+    };
+
+    expect(readSavedDevModePref(storage)).toBeNull();
+
+    writeSavedDevModePref(true, storage);
+    expect(store.get(DEV_MODE_STORAGE_KEY)).toBe('true');
+    expect(readSavedDevModePref(storage)).toBe(true);
+
+    writeSavedDevModePref(false, storage);
+    expect(store.get(DEV_MODE_STORAGE_KEY)).toBe('false');
+    expect(readSavedDevModePref(storage)).toBe(false);
+
+    store.set(DEV_MODE_STORAGE_KEY, 'unexpected');
+    expect(readSavedDevModePref(storage)).toBeNull();
+
+    const throwingStorage = {
+      getItem: (): string | null => {
+        throw new Error('blocked');
+      },
+      setItem: (): void => {
+        throw new Error('blocked');
+      },
+    };
+    expect(readSavedDevModePref(throwingStorage)).toBeNull();
+    expect(() => writeSavedDevModePref(true, throwingStorage)).not.toThrow();
   });
 });
 
@@ -507,15 +556,51 @@ describe('DevPanel', () => {
     kb.dispatch('keydown', { code: 'BracketLeft', key: '[', ctrlKey: true });
     expect(onSetTimeScale.mock.calls.length).toBe(prevCalls);
 
+    expect(mount.findByClass('sg-dev-disable-btn')).toBeNull();
+
     panel.dispose();
     expect(mount.children.length).toBe(0);
     expect(kb.listenerCount('keydown')).toBe(0);
   });
 
-  it('scopes dev button hover styling to inactive buttons on hover-capable devices', () => {
+  it('renders and disposes the Disable QA Mode button when onDisableDevMode is provided', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const kb = new MockKeyboardTarget();
+    const onDisableDevMode = vi.fn();
+
+    const panel = new DevPanel(
+      mount as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+        onDisableDevMode,
+      },
+      kb,
+    );
+
+    const disableBtn = mount.findByClass('sg-dev-disable-btn')!;
+    expect(disableBtn).not.toBeNull();
+    expect(disableBtn.textContent).toBe('Disable QA Mode');
+    expect(disableBtn.listenerCount('click')).toBe(1);
+
+    disableBtn.dispatch('click');
+    expect(onDisableDevMode).toHaveBeenCalledTimes(1);
+
+    panel.dispose();
+    expect(disableBtn.listenerCount('click')).toBe(0);
+  });
+
+  it('scopes dev button and footer disable hover styling on hover-capable devices and enables banner taps', () => {
     expect(HUD_STYLES).toContain('@media (hover: hover)');
     expect(HUD_STYLES).toContain(".sg-dev-btn:not([data-active='true']):not(:disabled):hover");
     expect(HUD_STYLES).not.toContain('.sg-dev-btn:hover:not(:disabled)');
+    expect(HUD_STYLES).toContain('.sg-dev-disable-btn:hover');
+    expect(HUD_STYLES).toMatch(/\.sg-modal-banner\s*\{[^}]*pointer-events:\s*auto/);
+    expect(HUD_STYLES).toMatch(/\.sg-modal-banner\s*\{[^}]*touch-action:\s*manipulation/);
   });
 });
 
@@ -611,5 +696,100 @@ describe('GameUI sunset timer scrubbing', () => {
 
     ui.dispose();
     expect(wrap.listenerCount('pointerdown')).toBe(0);
+  });
+
+  it('dynamically toggles sunset clock scrubbing cleanly and cancels in-progress drags', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const bus = new EventBus<SimEventMap>();
+    const onScrubClockRatio = vi.fn();
+
+    const ui = new GameUI(mount as unknown as HTMLElement, bus, {
+      ...makeBaseCallbacks(),
+      onScrubClockRatio,
+    });
+
+    const wrap = mount.findByClass('sg-sunset-track-wrap')!;
+    const sunLane = mount.findByClass('sg-sunset-sun-lane')!;
+    sunLane.rectProvider = () => ({ left: 0, width: 100, top: 0, height: 0 });
+
+    expect(wrap.classList.contains('sg-sunset-scrubbable')).toBe(true);
+    expect(wrap.getAttribute('title')).toBe('Drag sun to scrub time of day');
+    expect(wrap.listenerCount('pointerdown')).toBe(1);
+
+    // Start dragging then disable scrubbing dynamically
+    wrap.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 40 });
+    expect(wrap.classList.contains('sg-sunset-scrubbing')).toBe(true);
+
+    ui.setClockScrubEnabled(false);
+    expect(wrap.classList.contains('sg-sunset-scrubbable')).toBe(false);
+    expect(wrap.classList.contains('sg-sunset-scrubbing')).toBe(false);
+    expect(wrap.getAttribute('title')).toBeNull();
+    expect(wrap.listenerCount('pointerdown')).toBe(0);
+    expect(wrap.listenerCount('touchstart')).toBe(0);
+
+    // Re-enable scrubbing dynamically
+    ui.setClockScrubEnabled(true);
+    expect(wrap.classList.contains('sg-sunset-scrubbable')).toBe(true);
+    expect(wrap.getAttribute('title')).toBe('Drag sun to scrub time of day');
+    expect(wrap.listenerCount('pointerdown')).toBe(1);
+    expect(wrap.listenerCount('touchstart')).toBe(1);
+
+    ui.dispose();
+    expect(wrap.listenerCount('pointerdown')).toBe(0);
+  });
+
+  it('unlocks/toggles dev mode via 5 quick taps on the modal title banner and shows toast feedback', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      const doc = new MockDocument();
+      const mount = doc.createElement('div');
+      const bus = new EventBus<SimEventMap>();
+      const onToggleDevMode = vi.fn();
+
+      const ui = new GameUI(mount as unknown as HTMLElement, bus, {
+        ...makeBaseCallbacks(),
+        onToggleDevMode,
+      });
+
+      const banner = mount.findByClass('sg-modal-banner')!;
+      const toast = mount.findByClass('sg-toast-pill')!;
+      expect(banner.listenerCount('click')).toBe(1);
+
+      // 4 quick taps do not trigger
+      for (let i = 0; i < 4; i++) {
+        banner.dispatch('click');
+        vi.advanceTimersByTime(150);
+      }
+      expect(onToggleDevMode).not.toHaveBeenCalled();
+
+      // Gap > 800 ms resets counter, so next 4 taps still do not trigger
+      vi.advanceTimersByTime(900);
+      for (let i = 0; i < 4; i++) {
+        banner.dispatch('click');
+        vi.advanceTimersByTime(150);
+      }
+      expect(onToggleDevMode).not.toHaveBeenCalled();
+
+      // 5th quick tap within 800 ms triggers once and resets counter
+      banner.dispatch('click');
+      expect(onToggleDevMode).toHaveBeenCalledTimes(1);
+
+      // Next single tap does not immediately re-trigger
+      vi.advanceTimersByTime(100);
+      banner.dispatch('click');
+      expect(onToggleDevMode).toHaveBeenCalledTimes(1);
+
+      // showToast displays confirmation toast
+      ui.showToast('QA mode enabled');
+      expect(toast.textContent).toBe('QA mode enabled');
+      expect(toast.classList.contains('sg-hidden')).toBe(false);
+
+      ui.dispose();
+      expect(banner.listenerCount('click')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

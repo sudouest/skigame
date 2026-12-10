@@ -8,6 +8,7 @@ import type { ReadonlySimState, TrailForkMode } from '../sim/contracts';
 import type { OverlayMode } from './types';
 
 export const DEV_TIME_SCALES = [0, 0.25, 0.5, 1] as const;
+export const DEV_MODE_STORAGE_KEY = 'skigame:devMode';
 
 const STAGE_FLOW_OPTIONS: ReadonlyArray<{ readonly flow: TrailForkMode; readonly label: string }> = [
   { flow: 'normal', label: 'Normal' },
@@ -16,15 +17,53 @@ const STAGE_FLOW_OPTIONS: ReadonlyArray<{ readonly flow: TrailForkMode; readonly
 ];
 
 /**
- * Enables the QA walkthrough drawer in dev builds by default, or in any build via `?dev=1`
- * (`?dev=0` / `?dev=false` suppresses it explicitly).
+ * Reads persisted QA mode preference (`true` / `false`) or `null` when unset / unavailable.
  */
-export function resolveDevModeEnabled(isDevBuild: boolean, search?: string): boolean {
+export function readSavedDevModePref(
+  storage: Pick<Storage, 'getItem'> | null = typeof localStorage !== 'undefined' ? localStorage : null,
+): boolean | null {
+  try {
+    if (!storage) return null;
+    const raw = storage.getItem(DEV_MODE_STORAGE_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists QA mode preference cleanly (ignoring restricted-storage exceptions).
+ */
+export function writeSavedDevModePref(
+  enabled: boolean,
+  storage: Pick<Storage, 'setItem'> | null = typeof localStorage !== 'undefined' ? localStorage : null,
+): void {
+  try {
+    storage?.setItem(DEV_MODE_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage failures in private browsing / restricted WebViews
+  }
+}
+
+/**
+ * Enables the QA walkthrough drawer via explicit `?dev=` override first, then persisted
+ * preference, falling back to `isDevBuild` by default.
+ */
+export function resolveDevModeEnabled(
+  isDevBuild: boolean,
+  search?: string,
+  savedPref?: boolean | null,
+): boolean {
   if (search) {
     const query = search.startsWith('?') ? search.slice(1) : search;
     const raw = new URLSearchParams(query).get('dev');
     if (raw === '0' || raw === 'false') return false;
     if (raw === '1' || raw === 'true') return true;
+  }
+  if (typeof savedPref === 'boolean') {
+    return savedPref;
   }
   return isDevBuild;
 }
@@ -35,6 +74,7 @@ export interface DevPanelCallbacks {
   onSetAutoTimerEnabled(enabled: boolean): void;
   onSetTimeScale(scale: number): void;
   onStepSingleTick(): void;
+  onDisableDevMode?(): void;
 }
 
 export interface DevPanelUpdateData {
@@ -73,6 +113,7 @@ export class DevPanel {
     readonly handler: () => void;
   }> = [];
   private readonly stepBtn: HTMLButtonElement;
+  private readonly disableBtn: HTMLButtonElement | null = null;
 
   private open = false;
   private disposed = false;
@@ -111,6 +152,11 @@ export class DevPanel {
   private readonly onStepClick = (): void => {
     this.stepBtn.blur?.();
     this.callbacks.onStepSingleTick();
+  };
+
+  private readonly onDisableClick = (): void => {
+    this.disableBtn?.blur?.();
+    this.callbacks.onDisableDevMode?.();
   };
 
   private readonly stopDockPropagation = (ev: unknown): void => {
@@ -332,6 +378,20 @@ export class DevPanel {
     speedRow.append(speedLabel, speedControls);
 
     this.cardEl.append(headerEl, this.metaEl, stageRow, flowRow, timerRow, speedRow);
+
+    if (typeof callbacks.onDisableDevMode === 'function') {
+      const footerEl = doc.createElement('div');
+      footerEl.className = 'sg-dev-footer';
+      const disableBtn = doc.createElement('button');
+      disableBtn.type = 'button';
+      disableBtn.className = 'sg-dev-disable-btn';
+      disableBtn.textContent = 'Disable QA Mode';
+      disableBtn.addEventListener('click', this.onDisableClick);
+      footerEl.appendChild(disableBtn);
+      this.cardEl.appendChild(footerEl);
+      this.disableBtn = disableBtn;
+    }
+
     this.dockEl.append(this.cardEl, this.toggleBtn);
     this.mountEl.appendChild(this.dockEl);
 
@@ -439,6 +499,7 @@ export class DevPanel {
     this.stageSelect.removeEventListener('change', this.onStageChange);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
     this.stepBtn.removeEventListener('click', this.onStepClick);
+    this.disableBtn?.removeEventListener('click', this.onDisableClick);
 
     for (let i = 0; i < this.flowButtons.length; i++) {
       const entry = this.flowButtons[i]!;

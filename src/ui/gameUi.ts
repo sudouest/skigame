@@ -37,6 +37,8 @@ import type {
 
 const LAZY_HINT_DELAY_SEC = 8.0;
 const DELIVERY_POPUP_POOL_SIZE = 4;
+const DEV_UNLOCK_TAP_COUNT = 5;
+const DEV_UNLOCK_TAP_MAX_GAP_MS = 800;
 
 const CORNER_VINE_LEFT_SVG =
   '<svg viewBox="0 0 24 44" aria-hidden="true">' +
@@ -331,7 +333,7 @@ export class GameUI {
   private displayedActiveBlend = 0;
   private sunPulsePhaseRad = 0;
   private readonly sunsetVisualScratch: SunsetBarVisualState = createSunsetBarVisualState();
-  private readonly scrubEnabled: boolean;
+  private scrubEnabled = false;
   private isScrubbingClock = false;
   private activeScrubPointerId: number | null = null;
   private snapSunProgressOnce = false;
@@ -375,7 +377,10 @@ export class GameUI {
 
   // Overlay Modal
   private readonly overlayEl: HTMLDivElement;
+  private readonly modalBannerEl: HTMLDivElement;
   private readonly overlayTitleEl: HTMLHeadingElement;
+  private bannerTapCount = 0;
+  private lastBannerTapMs = 0;
   private readonly overlaySubEl: HTMLParagraphElement;
   private readonly summaryStripEl: HTMLDivElement;
   private readonly summaryScoreEl: HTMLDivElement;
@@ -581,6 +586,21 @@ export class GameUI {
     const e = ev as { stopPropagation?: () => void } | undefined;
     e?.stopPropagation?.();
   };
+  private readonly onBannerClick = (): void => {
+    if (this.disposed || typeof this.callbacks.onToggleDevMode !== 'function') return;
+    const now = this.nowMs();
+    if (this.bannerTapCount > 0 && now - this.lastBannerTapMs <= DEV_UNLOCK_TAP_MAX_GAP_MS) {
+      this.bannerTapCount += 1;
+    } else {
+      this.bannerTapCount = 1;
+    }
+    this.lastBannerTapMs = now;
+    if (this.bannerTapCount >= DEV_UNLOCK_TAP_COUNT) {
+      this.bannerTapCount = 0;
+      this.lastBannerTapMs = 0;
+      this.callbacks.onToggleDevMode();
+    }
+  };
 
   constructor(
     mountEl: HTMLElement,
@@ -715,25 +735,7 @@ export class GameUI {
     this.sunLaneEl.appendChild(this.sunMarkerEl);
     this.sunsetTrackWrapEl.append(this.sunsetTrackEl, this.sunLaneEl);
 
-    this.scrubEnabled = typeof callbacks.onScrubClockRatio === 'function';
-    if (this.scrubEnabled) {
-      this.sunsetTrackWrapEl.classList.add('sg-sunset-scrubbable');
-      this.setAttr(this.sunsetTrackWrapEl, 'title', 'Drag sun to scrub time of day');
-      this.sunsetTrackWrapEl.addEventListener('pointerdown', this.onSunPointerDown as EventListener);
-      this.sunsetTrackWrapEl.addEventListener('pointermove', this.onSunPointerMove as EventListener);
-      this.sunsetTrackWrapEl.addEventListener('pointerup', this.onSunPointerUp as EventListener);
-      this.sunsetTrackWrapEl.addEventListener('pointercancel', this.onSunPointerUp as EventListener);
-      this.sunsetTrackWrapEl.addEventListener(
-        'touchstart',
-        this.onSunTouchStopPropagation as EventListener,
-        { passive: true },
-      );
-      this.sunsetTrackWrapEl.addEventListener(
-        'touchmove',
-        this.onSunTouchStopPropagation as EventListener,
-        { passive: true },
-      );
-    }
+    this.setClockScrubEnabled(typeof callbacks.onScrubClockRatio === 'function');
 
     this.pauseBtn = doc.createElement('button');
     this.pauseBtn.type = 'button';
@@ -858,8 +860,11 @@ export class GameUI {
     const modal = doc.createElement('div');
     modal.className = 'sg-modal';
 
-    const bannerEl = doc.createElement('div');
-    bannerEl.className = 'sg-modal-banner';
+    this.modalBannerEl = doc.createElement('div');
+    this.modalBannerEl.className = 'sg-modal-banner';
+    if (typeof callbacks.onToggleDevMode === 'function') {
+      this.modalBannerEl.addEventListener('click', this.onBannerClick);
+    }
 
     const bannerArtWrap = doc.createElement('div');
     bannerArtWrap.className = 'sg-banner-art-wrap';
@@ -873,7 +878,7 @@ export class GameUI {
     this.overlayTitleEl.textContent = 'Before Sunset';
     bannerArtWrap.append(bannerBackdrop, this.overlayTitleEl);
 
-    bannerEl.appendChild(bannerArtWrap);
+    this.modalBannerEl.appendChild(bannerArtWrap);
 
     const parchment = doc.createElement('div');
     parchment.className = 'sg-modal-parchment';
@@ -1049,7 +1054,7 @@ export class GameUI {
       actionsRow,
     );
     parchment.appendChild(modalBody);
-    modal.append(bannerEl, parchment);
+    modal.append(this.modalBannerEl, parchment);
     modalStage.appendChild(modal);
 
     // Pre-built Controls Help Modal (zero runtime allocations when opened)
@@ -1174,6 +1179,8 @@ export class GameUI {
 
   resetRunState(): void {
     this.activePlaySec = 0;
+    this.bannerTapCount = 0;
+    this.lastBannerTapMs = 0;
     this.lastTrackedScore = 0;
     this.lastGoldenActive = false;
     this.hudBarEl.classList.remove('sg-golden-active');
@@ -1572,8 +1579,59 @@ export class GameUI {
     this.updateOverlay(data);
   }
 
+  setClockScrubEnabled(enabled: boolean): void {
+    if (this.disposed) return;
+    const next = enabled && typeof this.callbacks.onScrubClockRatio === 'function';
+    if (next === this.scrubEnabled) return;
+    this.scrubEnabled = next;
+
+    if (next) {
+      this.sunsetTrackWrapEl.classList.add('sg-sunset-scrubbable');
+      this.setAttr(this.sunsetTrackWrapEl, 'title', 'Drag sun to scrub time of day');
+      this.sunsetTrackWrapEl.addEventListener('pointerdown', this.onSunPointerDown as EventListener);
+      this.sunsetTrackWrapEl.addEventListener('pointermove', this.onSunPointerMove as EventListener);
+      this.sunsetTrackWrapEl.addEventListener('pointerup', this.onSunPointerUp as EventListener);
+      this.sunsetTrackWrapEl.addEventListener('pointercancel', this.onSunPointerUp as EventListener);
+      this.sunsetTrackWrapEl.addEventListener(
+        'touchstart',
+        this.onSunTouchStopPropagation as EventListener,
+        { passive: true },
+      );
+      this.sunsetTrackWrapEl.addEventListener(
+        'touchmove',
+        this.onSunTouchStopPropagation as EventListener,
+        { passive: true },
+      );
+      return;
+    }
+
+    if (this.isScrubbingClock) {
+      this.endSunScrub(this.activeScrubPointerId ?? undefined);
+    }
+    this.sunsetTrackWrapEl.classList.remove('sg-sunset-scrubbable');
+    this.removeAttr(this.sunsetTrackWrapEl, 'title');
+    this.sunsetTrackWrapEl.removeEventListener('pointerdown', this.onSunPointerDown as EventListener);
+    this.sunsetTrackWrapEl.removeEventListener('pointermove', this.onSunPointerMove as EventListener);
+    this.sunsetTrackWrapEl.removeEventListener('pointerup', this.onSunPointerUp as EventListener);
+    this.sunsetTrackWrapEl.removeEventListener('pointercancel', this.onSunPointerUp as EventListener);
+    this.sunsetTrackWrapEl.removeEventListener(
+      'touchstart',
+      this.onSunTouchStopPropagation as EventListener,
+    );
+    this.sunsetTrackWrapEl.removeEventListener(
+      'touchmove',
+      this.onSunTouchStopPropagation as EventListener,
+    );
+  }
+
+  showToast(message: string): void {
+    if (this.disposed || message.length === 0) return;
+    this.showToastWarning(message);
+  }
+
   dispose(): void {
     if (this.disposed) return;
+    this.setClockScrubEnabled(false);
     this.disposed = true;
 
     for (let i = 0; i < this.unsubscribers.length; i++) {
@@ -1603,19 +1661,8 @@ export class GameUI {
     this.primaryActionBtn.removeEventListener('click', this.onPrimaryActionClick);
     this.restartActionBtn.removeEventListener('click', this.onRestartActionClick);
     this.menuActionBtn.removeEventListener('click', this.onMenuActionClick);
-    if (this.scrubEnabled) {
-      this.sunsetTrackWrapEl.removeEventListener('pointerdown', this.onSunPointerDown as EventListener);
-      this.sunsetTrackWrapEl.removeEventListener('pointermove', this.onSunPointerMove as EventListener);
-      this.sunsetTrackWrapEl.removeEventListener('pointerup', this.onSunPointerUp as EventListener);
-      this.sunsetTrackWrapEl.removeEventListener('pointercancel', this.onSunPointerUp as EventListener);
-      this.sunsetTrackWrapEl.removeEventListener(
-        'touchstart',
-        this.onSunTouchStopPropagation as EventListener,
-      );
-      this.sunsetTrackWrapEl.removeEventListener(
-        'touchmove',
-        this.onSunTouchStopPropagation as EventListener,
-      );
+    if (typeof this.callbacks.onToggleDevMode === 'function') {
+      this.modalBannerEl.removeEventListener('click', this.onBannerClick);
     }
 
     if (this.rootEl.parentElement === this.mountEl) {
@@ -1857,6 +1904,8 @@ export class GameUI {
       this.topBarEl.classList.toggle('sg-hidden', showOverlay);
       this.toastEl.dataset.overlay = String(showOverlay);
       if (overlayMode === 'playing') {
+        this.bannerTapCount = 0;
+        this.lastBannerTapMs = 0;
         this.setHelpOpen(false);
       }
       this.pauseBtn.dataset.paused = String(overlayMode === 'paused');
@@ -1978,6 +2027,12 @@ export class GameUI {
   private setAttr(el: HTMLElement, name: string, value: string): void {
     if (typeof el.setAttribute === 'function') {
       el.setAttribute(name, value);
+    }
+  }
+
+  private removeAttr(el: HTMLElement, name: string): void {
+    if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute(name);
     }
   }
 

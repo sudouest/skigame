@@ -880,7 +880,11 @@ export const HUD_STYLES = `
   transform: translateX(-50%);
   width: min(326px, 88%);
   z-index: 5;
-  pointer-events: none;
+  pointer-events: auto;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
   text-align: center;
 }
 
@@ -1753,6 +1757,35 @@ export const HUD_STYLES = `
   color: var(--sg-ink-muted);
 }
 
+.sg-dev-footer {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(125, 84, 54, 0.22);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.sg-dev-disable-btn {
+  cursor: pointer;
+  appearance: none;
+  font-family: var(--sg-font-ui);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(125, 84, 54, 0.35);
+  background: transparent;
+  color: var(--sg-ink-muted);
+  touch-action: manipulation;
+}
+
+@media (hover: hover) {
+  .sg-dev-disable-btn:hover {
+    background: rgba(125, 84, 54, 0.08);
+    color: var(--sg-ink);
+  }
+}
+
 .sg-icon-btn:focus-visible,
 .sg-steer-btn:focus-visible,
 .sg-help-btn:focus-visible,
@@ -1764,7 +1797,8 @@ export const HUD_STYLES = `
 .sg-dev-close:focus-visible,
 .sg-dev-select:focus-visible,
 .sg-dev-btn:focus-visible,
-.sg-dev-switch:focus-visible {
+.sg-dev-switch:focus-visible,
+.sg-dev-disable-btn:focus-visible {
   outline: 2.5px solid var(--sg-cobalt);
   outline-offset: 2px;
 }

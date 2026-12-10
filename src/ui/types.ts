@@ -92,6 +92,7 @@ export interface GameUICallbacks {
   onToggleTelemetry(): void;
   onSetTiltEnabled(enabled: boolean): void;
   onScrubClockRatio?(elapsedRatio01: number): void;
+  onToggleDevMode?(): void;
 }
 
 export interface ProjectedScreenPoint {

@@ -24,7 +24,9 @@ import {
   GameUI,
   createLeakCheckStatus,
   createRenderTelemetryStats,
+  readSavedDevModePref,
   resolveDevModeEnabled,
+  writeSavedDevModePref,
   type GameUICallbacks,
   type MutableLeakCheckStatus,
   type MutableRenderTelemetryStats,
@@ -75,9 +77,10 @@ export function mountSkiGame(
   physicsRuntime?: JoltRuntime,
 ): SkiGameAppHandle {
   const isDevBuild = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
-  const devModeEnabled = resolveDevModeEnabled(
+  let devModeEnabled = resolveDevModeEnabled(
     isDevBuild,
     typeof window !== 'undefined' ? window.location.search : '',
+    readSavedDevModePref(),
   );
 
   const eventBus = new EventBus<SimEventMap>();
@@ -206,7 +209,11 @@ export function mountSkiGame(
     clearIntent();
     input.resetAll();
     input.resetHasSteered();
-    sim.reset(currentSeed, sim.getState().skierId);
+    sim.reset(currentSeed, sim.getState().skierId, {
+      startStageId: selectedStageId,
+      forkMode: stageFlow,
+      progressiveDifficulty: stageFlow === 'normal',
+    });
     sim.setPaused(false);
     sim.setAutoTimerEnabled(autoTimerEnabled);
     sim.setDebugDrawEnabled(debugDrawEnabled);
@@ -223,7 +230,11 @@ export function mountSkiGame(
     clearIntent();
     input.resetAll();
     input.resetHasSteered();
-    sim.reset(currentSeed, sim.getState().skierId);
+    sim.reset(currentSeed, sim.getState().skierId, {
+      startStageId: selectedStageId,
+      forkMode: stageFlow,
+      progressiveDifficulty: stageFlow === 'normal',
+    });
     sim.setPaused(true);
     sim.setAutoTimerEnabled(autoTimerEnabled);
     sim.setDebugDrawEnabled(debugDrawEnabled);
@@ -306,6 +317,8 @@ export function mountSkiGame(
     }
   };
 
+  let devPanel: DevPanel | null = null;
+
   const uiCallbacks: GameUICallbacks = {
     onStart: startRun,
     onResume: resumeRun,
@@ -319,46 +332,87 @@ export function mountSkiGame(
     onToggleDebugDraw: toggleDebugDraw,
     onToggleTelemetry: toggleTelemetry,
     onSetTiltEnabled: setTiltEnabled,
-    ...(devModeEnabled
-      ? {
-          onScrubClockRatio: (ratio: number) => {
-            sim.setClockElapsedRatio(ratio);
-          },
-        }
-      : {}),
+    onScrubClockRatio: (ratio: number) => {
+      sim.setClockElapsedRatio(ratio);
+    },
+    onToggleDevMode: () => {
+      setDevModeEnabled(!devModeEnabled, true);
+    },
   };
 
   const ui = new GameUI(hudRootEl, eventBus, uiCallbacks);
-  const devPanel = devModeEnabled
-    ? new DevPanel(
-        hudRootEl,
-        {
-          onSelectStage: (stageId: string) => {
-            selectedStageId = stageId;
-            applyStageWalkthroughReset();
+
+  const syncDevPanel = (enabled: boolean): void => {
+    if (enabled) {
+      if (!devPanel) {
+        devPanel = new DevPanel(
+          hudRootEl,
+          {
+            onSelectStage: (stageId: string) => {
+              selectedStageId = stageId;
+              applyStageWalkthroughReset();
+            },
+            onSelectStageFlow: (flow: TrailForkMode) => {
+              stageFlow = flow;
+              autoTimerEnabled = flow === 'normal';
+              applyStageWalkthroughReset();
+            },
+            onSetAutoTimerEnabled: (autoEnabled: boolean) => {
+              autoTimerEnabled = autoEnabled;
+              sim.setAutoTimerEnabled(autoEnabled);
+            },
+            onSetTimeScale: (scale: number) => {
+              timeScale = scale;
+              loop.setTimeScale(scale);
+            },
+            onStepSingleTick: () => {
+              if (overlayMode === 'playing' && !sim.getState().paused) {
+                loop.requestStep(1);
+              }
+            },
+            onDisableDevMode: () => {
+              setDevModeEnabled(false, true);
+            },
           },
-          onSelectStageFlow: (flow: TrailForkMode) => {
-            stageFlow = flow;
-            autoTimerEnabled = flow === 'normal';
-            applyStageWalkthroughReset();
-          },
-          onSetAutoTimerEnabled: (enabled: boolean) => {
-            autoTimerEnabled = enabled;
-            sim.setAutoTimerEnabled(enabled);
-          },
-          onSetTimeScale: (scale: number) => {
-            timeScale = scale;
-            loop.setTimeScale(scale);
-          },
-          onStepSingleTick: () => {
-            if (overlayMode === 'playing' && !sim.getState().paused) {
-              loop.requestStep(1);
-            }
-          },
-        },
-        typeof window !== 'undefined' ? window : null,
-      )
-    : null;
+          typeof window !== 'undefined' ? window : null,
+        );
+      }
+      ui.setClockScrubEnabled(true);
+      return;
+    }
+
+    devPanel?.dispose();
+    devPanel = null;
+    ui.setClockScrubEnabled(false);
+
+    if (timeScale !== 1) {
+      timeScale = 1;
+      loop.setTimeScale(1);
+    }
+    if (!autoTimerEnabled) {
+      autoTimerEnabled = true;
+      sim.setAutoTimerEnabled(true);
+    }
+    if (stageFlow !== 'normal' || selectedStageId !== 'powder-bowl') {
+      selectedStageId = 'powder-bowl';
+      stageFlow = 'normal';
+      if (overlayMode === 'start') {
+        applyStageWalkthroughReset();
+      }
+    }
+  };
+
+  const setDevModeEnabled = (enabled: boolean, persist: boolean): void => {
+    const changed = enabled !== devModeEnabled;
+    devModeEnabled = enabled;
+    if (persist) {
+      writeSavedDevModePref(enabled);
+    }
+    syncDevPanel(enabled);
+    if (changed && persist) {
+      ui.showToast(enabled ? 'QA mode enabled' : 'QA mode disabled');
+    }
+  };
 
   // Pre-allocated UI update payloads (zero per-frame heap allocations)
   const uiUpdateData = {
@@ -374,16 +428,14 @@ export function mountSkiGame(
     overlayMode: 'start' as OverlayMode,
     projectWorldToScreen: renderer.projectWorldToScreen,
   };
-  const devPanelUpdateData = devModeEnabled
-    ? {
-        simState: sim.getState(),
-        overlayMode: 'start' as OverlayMode,
-        selectedStageId,
-        stageFlow: 'normal' as TrailForkMode,
-        autoTimerEnabled,
-        timeScale,
-      }
-    : null;
+  const devPanelUpdateData = {
+    simState: sim.getState(),
+    overlayMode: 'start' as OverlayMode,
+    selectedStageId,
+    stageFlow: 'normal' as TrailForkMode,
+    autoTimerEnabled,
+    timeScale,
+  };
 
   let lastObservedTiltStatus = input.tiltStatus;
 
@@ -476,7 +528,7 @@ export function mountSkiGame(
       uiUpdateData.tiltStatus = input.tiltStatus;
       uiUpdateData.overlayMode = overlayMode;
       ui.update(uiUpdateData, frameDtSec);
-      if (devPanel && devPanelUpdateData) {
+      if (devPanel) {
         devPanelUpdateData.simState = simState;
         devPanelUpdateData.overlayMode = overlayMode;
         devPanelUpdateData.selectedStageId = selectedStageId;
@@ -491,6 +543,7 @@ export function mountSkiGame(
   // Start paused on the Start / Skier Select card while streaming the 3D scene behind it
   sim.setPaused(true);
   loop.pause();
+  syncDevPanel(devModeEnabled);
 
   input.attach(window, viewportEl);
   if (
@@ -545,6 +598,7 @@ export function mountSkiGame(
       wakeLock.dispose();
       input.detach();
       devPanel?.dispose();
+      devPanel = null;
       ui.dispose();
       renderer.dispose();
       sim.dispose();
