@@ -18,7 +18,7 @@ export const CREATURE_BEAR_PATROL: CreatureDef = {
   },
   impact: {
     effect: 'wipeout',
-    presentsDropped: 2,
+    presentsDropped: 'all',
     speedRetention: 0,
   },
   lethal: false,

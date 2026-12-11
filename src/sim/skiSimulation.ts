@@ -22,6 +22,7 @@ import {
   createInactiveAirliftState,
   createSpineFrameOut,
   createSurfaceSample,
+  STRUCTURE_DROPS_ALL,
   type ActiveWeatherState,
   type AirliftPhase,
   type AirliftState,
@@ -910,13 +911,13 @@ export class SkiSimulation {
       if (this.state.invulnerableTimerSec <= 0) {
         if (outcome.wallImpactKind === 'wall_crash') {
           this.wipeoutRecoveryMode = 'safeX';
-          this.triggerImpact('wall_crash', 'wipeout', 2, 0.15);
+          this.triggerImpact('wall_crash', 'wipeout', 'all', 0.15);
           triggeredWipeout = true;
         } else if (outcome.wallImpactKind === 'wall_scrape' && outcome.hitStructureIndex < 0) {
           this.triggerImpact('wall_scrape', 'stumble', 1, 0.6);
         } else if (outcome.landingImpactKind === 'hard_landing_wipeout') {
           this.wipeoutRecoveryMode = 'local';
-          this.triggerImpact('hard_landing', 'wipeout', 2, 0.15);
+          this.triggerImpact('hard_landing', 'wipeout', 'all', 0.15);
           triggeredWipeout = true;
         } else if (
           outcome.landingImpactKind === 'hard_landing_stumble' &&
@@ -950,7 +951,7 @@ export class SkiSimulation {
       ) {
         this.chasmTrapTimerSec = 0;
         this.wipeoutRecoveryMode = 'safeX';
-        this.triggerImpact('chasm_fall', 'wipeout', 2, 0.0);
+        this.triggerImpact('chasm_fall', 'wipeout', 'all', 0.0);
         triggeredWipeout = true;
       }
 
@@ -973,7 +974,7 @@ export class SkiSimulation {
         ) {
           this.offPisteTrapTimerSec = 0;
           this.wipeoutRecoveryMode = 'safeX';
-          this.triggerImpact('off_piste', 'wipeout', 2, 0.08);
+          this.triggerImpact('off_piste', 'wipeout', 'all', 0.08);
           triggeredWipeout = true;
         }
       } else {
@@ -1381,7 +1382,9 @@ export class SkiSimulation {
     if (hitStructIdx >= 0) {
       const defId = structures.defIds[hitStructIdx] || 'building';
       const effect = structures.lethalFlags[hitStructIdx] !== 0 ? 'wipeout' : 'stumble';
-      const dropped = structures.presentsDropped[hitStructIdx] ?? 2;
+      const rawDropped = structures.presentsDropped[hitStructIdx];
+      const dropped: number | 'all' =
+        rawDropped === undefined || rawDropped === STRUCTURE_DROPS_ALL ? 'all' : rawDropped;
       const retain = structures.speedRetention[hitStructIdx] ?? 0;
       this.wipeoutRecoveryMode = 'safeX';
       this.triggerImpact(defId, effect, dropped, retain);
@@ -1478,20 +1481,19 @@ export class SkiSimulation {
   private triggerImpact(
     hazardId: string,
     effect: 'wipeout' | 'stumble',
-    presentsDropped: number,
+    presentsDropped: number | 'all',
     speedRetention: number,
   ): void {
     const curr = this.state.currSkier;
     const hasStumbleGuard = this.skierDef.perk?.type === 'stumbleGuard';
     const guardVal = hasStumbleGuard ? Math.round(this.skierDef.perk!.value) : 0;
-    const adjustedDrop = hasStumbleGuard
-      ? effect === 'stumble'
-        ? Math.max(0, presentsDropped - guardVal)
-        : this.state.carriedCount > 1
-          ? Math.max(1, presentsDropped - guardVal)
-          : presentsDropped
-      : presentsDropped;
-    const dropCount = Math.min(this.state.carriedCount, adjustedDrop);
+    const dropCount =
+      effect === 'wipeout' || presentsDropped === 'all'
+        ? this.state.carriedCount
+        : Math.min(
+            this.state.carriedCount,
+            hasStumbleGuard ? Math.max(0, presentsDropped - guardVal) : presentsDropped,
+          );
     const effectiveRetention =
       hasStumbleGuard && effect === 'stumble'
         ? speedRetention + (0.94 - speedRetention) * 0.45

@@ -11,7 +11,7 @@ export const FOLK_LOG_COLLIDER: LandmarkColliderSpec = {
   offsetZ: -0.4,
   impact: {
     effect: 'wipeout',
-    presentsDropped: 2,
+    presentsDropped: 'all',
     speedRetention: 0,
   },
 };
@@ -27,7 +27,7 @@ export const FOLK_AFRAME_COLLIDER: LandmarkColliderSpec = {
   offsetZ: 0,
   impact: {
     effect: 'wipeout',
-    presentsDropped: 2,
+    presentsDropped: 'all',
     speedRetention: 0,
   },
 };

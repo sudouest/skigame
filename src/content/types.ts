@@ -249,7 +249,7 @@ export interface HazardDef {
   };
   readonly impact: {
     readonly effect: HazardImpactEffect;
-    readonly presentsDropped: number;
+    readonly presentsDropped: number | 'all';
     readonly speedRetention: number;
   };
   /** True for static wipeout hazards that must respect safeX +/- 2.5m and post-brow clearance. */
@@ -381,7 +381,7 @@ export interface LandmarkColliderSpec {
   readonly offsetZ?: number;
   readonly impact: {
     readonly effect: 'wipeout' | 'stumble';
-    readonly presentsDropped: number;
+    readonly presentsDropped: number | 'all';
     readonly speedRetention: number;
   };
 }

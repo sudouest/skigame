@@ -1755,7 +1755,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(probeWideDelivery('skier_badger')).toBe(1);
     expect(probeWideDelivery('skier_fox')).toBe(0);
 
-    // 2. Badger (stumbleGuard: 1) drops fewer gifts & keeps more speed on stumble, and reduces wipeout loss & duration
+    // 2. Badger (stumbleGuard: 1) drops fewer gifts & keeps more speed on stumble, and reduces wipeout duration,
+    //    while wipeouts always drop all carried gifts for every courier
     const probeHazardImpact = (
       skierId: string,
       hazardDefId: 'boulder_small' | 'boulder_large',
@@ -1854,8 +1855,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     const badgerWipeout = probeHazardImpact('skier_badger', 'boulder_large', 3);
     const jackalopeWipeout = probeHazardImpact('skier_jackalope', 'boulder_large', 3);
     expect(badgerWipeout.effect).toBe('wipeout');
-    expect(badgerWipeout.dropped).toBe(1);
-    expect(jackalopeWipeout.dropped).toBe(2);
+    expect(badgerWipeout.dropped).toBe(3);
+    expect(jackalopeWipeout.dropped).toBe(3);
     expect(badgerWipeout.wipeoutDurationSec).toBeCloseTo(0.7225, 4);
     expect(jackalopeWipeout.wipeoutDurationSec).toBeCloseTo(1.25, 4);
 
@@ -2824,5 +2825,385 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     };
     expect(probeJackalopeDeliveryAtSpeed(16, 0.92)).toBe(1);
     expect(probeJackalopeDeliveryAtSpeed(42, 0.92)).toBe(0);
+  });
+
+  it('loses all carried packages on every wipeout collision (bear, pine, building, chasm, off-piste) while stumbles drop 1 (or 0 for Badger)', () => {
+    const loadPackages = (sim: SkiSimulation, count: number): void => {
+      const st = sim.getState();
+      const internal = st as unknown as {
+        carriedCount: number;
+        carriedPresentDefIds: string[];
+        carriedPresentPoints: Int32Array;
+        carriedPresentTimeSec: Int16Array;
+        carriedPresentGlowing: Uint8Array;
+        pendingDeliveryPoints: number;
+        pendingDeliveryTimeSec: number;
+      };
+      const ids = ['gift_common', 'gift_uncommon', 'gift_classic', 'gift_rare', 'gift_deluxe'] as const;
+      const pts = [50, 100, 200, 300, 500] as const;
+      const secs = [1, 2, 3, 4, 5] as const;
+      let totalPts = 0;
+      let totalSecs = 0;
+      internal.carriedCount = count;
+      for (let i = 0; i < count; i++) {
+        const k = i % ids.length;
+        internal.carriedPresentDefIds[i] = ids[k]!;
+        internal.carriedPresentPoints[i] = pts[k]!;
+        internal.carriedPresentTimeSec[i] = secs[k]!;
+        internal.carriedPresentGlowing[i] = k === 2 ? 1 : 0;
+        totalPts += pts[k]!;
+        totalSecs += secs[k]!;
+      }
+      internal.pendingDeliveryPoints = totalPts;
+      internal.pendingDeliveryTimeSec = totalSecs;
+    };
+
+    const assertAllPackagesCleared = (sim: SkiSimulation, capacityToCheck: number): void => {
+      const st = sim.getState();
+      expect(st.carriedCount).toBe(0);
+      expect(st.pendingDeliveryPoints).toBe(0);
+      expect(st.pendingDeliveryTimeSec).toBe(0);
+      for (let i = 0; i < capacityToCheck; i++) {
+        expect(st.carriedPresentDefIds[i]).toBe('');
+        expect(st.carriedPresentPoints[i]).toBe(0);
+        expect(st.carriedPresentTimeSec[i]).toBe(0);
+        expect(st.carriedPresentGlowing[i]).toBe(0);
+      }
+    };
+
+    // 1. Bear collision drops all carried packages for both standard couriers and Badger (stumbleGuard)
+    let bearSeed = -1;
+    for (let seed = 1; seed <= 40; seed++) {
+      const probe = new SkiSimulation({ seed, startStageId: 'icy-black' });
+      if (probe.getState().entities.creatures.count > 0) {
+        bearSeed = seed;
+        probe.dispose();
+        break;
+      }
+      probe.dispose();
+    }
+    expect(bearSeed).toBeGreaterThanOrEqual(0);
+
+    for (const skierId of ['skier_fox', 'skier_badger'] as const) {
+      const bearSim = new SkiSimulation({ seed: bearSeed, startStageId: 'icy-black', skierId });
+      const bSt = bearSim.getState();
+      (bSt.entities.deliveryZones.active as Uint8Array).fill(0);
+      (bSt.entities.presents.collected as Uint8Array).fill(1);
+      loadPackages(bearSim, 5);
+      expect(bSt.pendingDeliveryPoints).toBe(1150);
+      expect(bSt.pendingDeliveryTimeSec).toBe(15);
+
+      const bx = bSt.entities.creatures.posX[0]!;
+      const by = bSt.entities.creatures.posY[0]!;
+      const bz = bSt.entities.creatures.posZ[0]!;
+      const bSurf = bearSim.sampleSurface(bx, bz);
+      const bInternal = bSt as unknown as {
+        currSkier: {
+          posX: number;
+          posY: number;
+          posZ: number;
+          velX: number;
+          velY: number;
+          velZ: number;
+          speed: number;
+          grounded: boolean;
+        };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      bInternal.currSkier.posX = bx;
+      bInternal.currSkier.posY = by;
+      bInternal.currSkier.posZ = bz;
+      bInternal.currSkier.velX = bSurf.tangentX * 18;
+      bInternal.currSkier.velY = bSurf.tangentY * 18;
+      bInternal.currSkier.velZ = bSurf.tangentZ * 18;
+      bInternal.currSkier.speed = 18;
+      bInternal.currSkier.grounded = true;
+      bInternal.surfaceSample.segmentId = bSurf.segmentId;
+      bInternal.surfaceSample.s = bSurf.s;
+
+      const bearEvents: Array<{ hazardId: string; effect: string; presentsDropped: number }> = [];
+      bearSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+        bearEvents.push({
+          hazardId: ev.hazardId,
+          effect: ev.effect,
+          presentsDropped: ev.presentsDropped,
+        });
+      });
+
+      bearSim.savePreviousPoses();
+      bearSim.step(FIXED_DT, createMutablePlayerIntent());
+
+      expect(bearEvents).toEqual([{ hazardId: 'bear_patrol', effect: 'wipeout', presentsDropped: 5 }]);
+      expect(bSt.skierState).toBe('wipeout');
+      expect(bSt.entities.tossedPresents.count).toBeGreaterThanOrEqual(5);
+      assertAllPackagesCleared(bearSim, 5);
+      bearSim.dispose();
+    }
+
+    // 2. Pine tree collision drops all carried packages
+    let pineSeed = -1;
+    for (let seed = 1; seed <= 40; seed++) {
+      const probe = new SkiSimulation({ seed, startStageId: 'sunny-blue' });
+      const haz = probe.getState().entities.hazards;
+      for (let i = 0; i < haz.count; i++) {
+        if (haz.defIds[i] === 'pine_tree') {
+          pineSeed = seed;
+          break;
+        }
+      }
+      probe.dispose();
+      if (pineSeed >= 0) break;
+    }
+    expect(pineSeed).toBeGreaterThanOrEqual(0);
+
+    const pineSim = new SkiSimulation({ seed: pineSeed, startStageId: 'sunny-blue', skierId: 'skier_fox' });
+    const pSt = pineSim.getState();
+    (pSt.entities.deliveryZones.active as Uint8Array).fill(0);
+    (pSt.entities.presents.collected as Uint8Array).fill(1);
+    loadPackages(pineSim, 5);
+
+    let pineIdx = -1;
+    for (let i = 0; i < pSt.entities.hazards.count; i++) {
+      if (pSt.entities.hazards.defIds[i] === 'pine_tree') {
+        pineIdx = i;
+        break;
+      }
+    }
+    expect(pineIdx).toBeGreaterThanOrEqual(0);
+    const px = pSt.entities.hazards.posX[pineIdx]!;
+    const py = pSt.entities.hazards.posY[pineIdx]!;
+    const pz = pSt.entities.hazards.posZ[pineIdx]!;
+    const pSurf = pineSim.sampleSurface(px, pz);
+    const pInternal = pSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    pInternal.currSkier.posX = px;
+    pInternal.currSkier.posY = py;
+    pInternal.currSkier.posZ = pz;
+    pInternal.currSkier.velX = 0;
+    pInternal.currSkier.velY = 0;
+    pInternal.currSkier.velZ = 0;
+    pInternal.surfaceSample.segmentId = pSurf.segmentId;
+    pInternal.surfaceSample.s = pSurf.s;
+
+    let pineDropEv: { hazardId: string; effect: string; presentsDropped: number } | null = null;
+    pineSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      pineDropEv = { hazardId: ev.hazardId, effect: ev.effect, presentsDropped: ev.presentsDropped };
+    });
+    pineSim.savePreviousPoses();
+    pineSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(pineDropEv).toEqual({ hazardId: 'pine_tree', effect: 'wipeout', presentsDropped: 5 });
+    assertAllPackagesCleared(pineSim, 5);
+    pineSim.dispose();
+
+    // 3. Solid building collision drops all carried packages
+    let bldgSeed = -1;
+    for (let seed = 1; seed <= 50; seed++) {
+      const probe = new SkiSimulation({ seed, startStageId: 'powder-bowl' });
+      if (probe.getState().entities.structures.count > 0) {
+        bldgSeed = seed;
+        probe.dispose();
+        break;
+      }
+      probe.dispose();
+    }
+    expect(bldgSeed).toBeGreaterThanOrEqual(0);
+
+    const bldgSim = new SkiSimulation({ seed: bldgSeed, startStageId: 'powder-bowl', skierId: 'skier_fox' });
+    const sSt = bldgSim.getState();
+    (sSt.entities.deliveryZones.active as Uint8Array).fill(0);
+    (sSt.entities.presents.collected as Uint8Array).fill(1);
+    loadPackages(bldgSim, 5);
+
+    const sx = sSt.entities.structures.posX[0]!;
+    const sy = sSt.entities.structures.posY[0]!;
+    const sz = sSt.entities.structures.posZ[0]!;
+    const sSurf = bldgSim.sampleSurface(sx, sz);
+    const sInternal = sSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    sInternal.currSkier.posX = sx;
+    sInternal.currSkier.posY = sy;
+    sInternal.currSkier.posZ = sz;
+    sInternal.currSkier.velX = 0;
+    sInternal.currSkier.velY = 0;
+    sInternal.currSkier.velZ = 0;
+    sInternal.surfaceSample.segmentId = sSurf.segmentId;
+    sInternal.surfaceSample.s = sSurf.s;
+
+    let bldgDropEv: { hazardId: string; effect: string; presentsDropped: number } | null = null;
+    bldgSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      bldgDropEv = { hazardId: ev.hazardId, effect: ev.effect, presentsDropped: ev.presentsDropped };
+    });
+    bldgSim.savePreviousPoses();
+    bldgSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(bldgDropEv).toEqual({
+      hazardId: sSt.entities.structures.defIds[0]!,
+      effect: 'wipeout',
+      presentsDropped: 5,
+    });
+    assertAllPackagesCleared(bldgSim, 5);
+    bldgSim.dispose();
+
+    // 4. Chasm fall wipeout drops all carried packages
+    const chasmSim = new SkiSimulation({ seed: 100, startStageId: 'icy-black', skierId: 'skier_fox' });
+    const cSt = chasmSim.getState();
+    (cSt.entities.deliveryZones.active as Uint8Array).fill(0);
+    (cSt.entities.presents.collected as Uint8Array).fill(1);
+    loadPackages(chasmSim, 5);
+
+    const cFrame = createSpineFrameOut();
+    let chasmX = 0;
+    let chasmZ = 0;
+    let chasmSamp = createSurfaceSample();
+    let foundChasm = false;
+    for (let s = 40; s <= 220 && !foundChasm; s += 20) {
+      cSt.trailWindow.curr.sampleSpineFrame(s, cFrame);
+      const rightX = Math.cos(cFrame.yawRad);
+      const rightZ = -Math.sin(cFrame.yawRad);
+      for (let off = 24; off <= 56; off += 8) {
+        const cx = cFrame.posX + rightX * (cFrame.halfWidth + off);
+        const cz = cFrame.posZ + rightZ * (cFrame.halfWidth + off);
+        const samp = chasmSim.sampleSurface(cx, cz, cSt.trailWindow.curr.id, s);
+        if (samp.inChasmZone && samp.macroY - samp.groundY >= samp.chasmWipeoutDepth + 3.0) {
+          chasmX = cx;
+          chasmZ = cz;
+          chasmSamp = samp;
+          foundChasm = true;
+          break;
+        }
+      }
+    }
+    expect(foundChasm).toBe(true);
+    const cInternal = cSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number; grounded: boolean };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    cInternal.currSkier.posX = chasmX;
+    cInternal.currSkier.posZ = chasmZ;
+    cInternal.currSkier.posY =
+      Math.min(chasmSamp.macroY, chasmSamp.nearestSpineY) - (chasmSamp.chasmWipeoutDepth + 1.0);
+    cInternal.currSkier.velX = 0;
+    cInternal.currSkier.velY = -4;
+    cInternal.currSkier.velZ = -4;
+    cInternal.currSkier.grounded = false;
+    cInternal.surfaceSample.segmentId = chasmSamp.segmentId;
+    cInternal.surfaceSample.s = chasmSamp.s;
+
+    let chasmDropEv: { hazardId: string; effect: string; presentsDropped: number } | null = null;
+    chasmSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      chasmDropEv = { hazardId: ev.hazardId, effect: ev.effect, presentsDropped: ev.presentsDropped };
+    });
+    chasmSim.savePreviousPoses();
+    chasmSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(chasmDropEv).toEqual({ hazardId: 'chasm_fall', effect: 'wipeout', presentsDropped: 5 });
+    assertAllPackagesCleared(chasmSim, 5);
+    chasmSim.dispose();
+
+    // 5. Off-piste rescue wipeout drops all carried packages
+    const offSim = new SkiSimulation({ seed: 12, startStageId: 'sunny-blue', skierId: 'skier_fox' });
+    const oSt = offSim.getState();
+    (oSt.entities.deliveryZones.active as Uint8Array).fill(0);
+    (oSt.entities.presents.collected as Uint8Array).fill(1);
+    loadPackages(offSim, 5);
+
+    const oFrame = createSpineFrameOut();
+    oSt.trailWindow.curr.sampleSpineFrame(80, oFrame);
+    const oRightX = Math.cos(oFrame.yawRad);
+    const oRightZ = -Math.sin(oFrame.yawRad);
+    const offX = oFrame.posX + oRightX * (oFrame.halfWidth + 36);
+    const offZ = oFrame.posZ + oRightZ * (oFrame.halfWidth + 36);
+    const offSamp = offSim.sampleSurface(offX, offZ, oSt.trailWindow.curr.id, 80);
+    const oInternal = oSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    oInternal.currSkier.posX = offX;
+    oInternal.currSkier.posY = offSamp.groundY;
+    oInternal.currSkier.posZ = offZ;
+    oInternal.currSkier.velX = 0;
+    oInternal.currSkier.velY = 0;
+    oInternal.currSkier.velZ = 0;
+    oInternal.surfaceSample.segmentId = offSamp.segmentId;
+    oInternal.surfaceSample.s = offSamp.s;
+
+    let offDropEv: { hazardId: string; effect: string; presentsDropped: number } | null = null;
+    offSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      offDropEv = { hazardId: ev.hazardId, effect: ev.effect, presentsDropped: ev.presentsDropped };
+    });
+    offSim.savePreviousPoses();
+    offSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(offDropEv).toEqual({ hazardId: 'off_piste', effect: 'wipeout', presentsDropped: 5 });
+    assertAllPackagesCleared(offSim, 5);
+    offSim.dispose();
+
+    // 6. Stumble collisions (boulder_small) still only drop 1 for Fox and 0 for Badger
+    let smallSeed = -1;
+    for (let seed = 10; seed <= 120; seed++) {
+      const probe = new SkiSimulation({ seed, startStageId: 'sunny-blue' });
+      const haz = probe.getState().entities.hazards;
+      for (let i = 0; i < haz.count; i++) {
+        if (haz.defIds[i] === 'boulder_small') {
+          smallSeed = seed;
+          break;
+        }
+      }
+      probe.dispose();
+      if (smallSeed >= 0) break;
+    }
+    expect(smallSeed).toBeGreaterThanOrEqual(0);
+
+    for (const [skierId, expectedDropped, expectedRemaining] of [
+      ['skier_fox', 1, 3],
+      ['skier_badger', 0, 4],
+    ] as const) {
+      const stumSim = new SkiSimulation({ seed: smallSeed, startStageId: 'sunny-blue', skierId });
+      const stumSt = stumSim.getState();
+      (stumSt.entities.deliveryZones.active as Uint8Array).fill(0);
+      (stumSt.entities.presents.collected as Uint8Array).fill(1);
+      loadPackages(stumSim, 4);
+
+      let smallIdx = -1;
+      for (let i = 0; i < stumSt.entities.hazards.count; i++) {
+        if (stumSt.entities.hazards.defIds[i] === 'boulder_small') {
+          smallIdx = i;
+          break;
+        }
+      }
+      expect(smallIdx).toBeGreaterThanOrEqual(0);
+      const hx = stumSt.entities.hazards.posX[smallIdx]!;
+      const hy = stumSt.entities.hazards.posY[smallIdx]!;
+      const hz = stumSt.entities.hazards.posZ[smallIdx]!;
+      const hSurf = stumSim.sampleSurface(hx, hz);
+      const stumInternal = stumSt as unknown as {
+        currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      stumInternal.currSkier.posX = hx;
+      stumInternal.currSkier.posY = hy;
+      stumInternal.currSkier.posZ = hz;
+      stumInternal.currSkier.velX = hSurf.tangentX * 18;
+      stumInternal.currSkier.velY = hSurf.tangentY * 18;
+      stumInternal.currSkier.velZ = hSurf.tangentZ * 18;
+      stumInternal.surfaceSample.segmentId = hSurf.segmentId;
+      stumInternal.surfaceSample.s = hSurf.s;
+
+      let stumEv: { hazardId: string; effect: string; presentsDropped: number } | null = null;
+      stumSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+        stumEv = { hazardId: ev.hazardId, effect: ev.effect, presentsDropped: ev.presentsDropped };
+      });
+      stumSim.savePreviousPoses();
+      stumSim.step(FIXED_DT, createMutablePlayerIntent());
+
+      expect(stumEv).toEqual({
+        hazardId: 'boulder_small',
+        effect: 'stumble',
+        presentsDropped: expectedDropped,
+      });
+      expect(stumSt.carriedCount).toBe(expectedRemaining);
+      stumSim.dispose();
+    }
   });
 });

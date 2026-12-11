@@ -34,6 +34,7 @@ import {
   createPisteHeightOut,
   createSpineFrameOut,
   createSpineProjectionOut,
+  STRUCTURE_DROPS_ALL,
   type MountainFieldView,
   type MountainSampleOut,
   type PisteHeightOut,
@@ -796,7 +797,9 @@ export class LayoutEngine {
         skirtDepth,
         boundingRadius,
         chosenCollider.impact.effect !== 'stumble',
-        chosenCollider.impact.presentsDropped,
+        chosenCollider.impact.presentsDropped === 'all'
+          ? STRUCTURE_DROPS_ALL
+          : chosenCollider.impact.presentsDropped,
         chosenCollider.impact.speedRetention,
       );
     }

@@ -836,6 +836,8 @@ export interface RampPoolView {
   readonly height: ReadonlyNumericBuffer;
 }
 
+export const STRUCTURE_DROPS_ALL = 255;
+
 export interface StructurePoolView {
   readonly count: number;
   readonly capacity: number;
@@ -852,6 +854,7 @@ export interface StructurePoolView {
   readonly boundingRadius: ReadonlyNumericBuffer;
   /** 0 = stumble, 1 = wipeout. */
   readonly lethalFlags: ReadonlyNumericBuffer;
+  /** Present drop count on impact (`STRUCTURE_DROPS_ALL` = 255 means drop all carried presents). */
   readonly presentsDropped: ReadonlyNumericBuffer;
   readonly speedRetention: ReadonlyNumericBuffer;
 }

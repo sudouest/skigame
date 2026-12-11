@@ -8,6 +8,8 @@ import {
   DEFAULT_SKIER_ID,
   DEFAULT_VISIBILITY_TUNING,
   DELIVERY_ZONES,
+  FOLK_AFRAME_COLLIDER,
+  FOLK_LOG_COLLIDER,
   GOLDEN_GLOW_TUNING,
   HAZARDS,
   LEGACY_CAMERA_FRAMING_TUNING,
@@ -260,9 +262,16 @@ describe('content registries & invariants', () => {
     }
 
     expect(smallBoulder!.impact.presentsDropped).toBe(1);
-    expect(largeBoulder!.impact.presentsDropped).toBe(2);
-    expect(pine!.impact.presentsDropped).toBe(2);
-    expect(bear!.impact.presentsDropped).toBe(2);
+    expect(largeBoulder!.impact.presentsDropped).toBe('all');
+    expect(pine!.impact.presentsDropped).toBe('all');
+    expect(bear!.impact.presentsDropped).toBe('all');
+    expect(FOLK_LOG_COLLIDER.impact.presentsDropped).toBe('all');
+    expect(FOLK_AFRAME_COLLIDER.impact.presentsDropped).toBe('all');
+    for (const def of [...Object.values(HAZARDS), ...Object.values(CREATURES)]) {
+      if (def.impact.effect === 'wipeout') {
+        expect(def.impact.presentsDropped).toBe('all');
+      }
+    }
     expect(getSkierDef('skier_clockwork')?.perk).toEqual({ type: 'daylightClock', value: 1 });
 
     const commonGift = getPresentDef('gift_common')!;
