@@ -421,9 +421,33 @@ export type SkierPerk =
   | { readonly type: 'daylightClock'; readonly value: number }
   | { readonly type: 'yetiRepellent'; readonly value: number };
 
+export type SkierSkillTier = 'Novice' | 'Balanced' | 'Intermediate' | 'Expert';
+
+export interface SkierHandlingProfile {
+  readonly snowDragScale: number;
+  readonly airDragScale: number;
+  readonly steepAccelScale: number;
+  readonly turnResponsiveness: number;
+  readonly shallowTurnScrub: number;
+  readonly wideCarveScrub: number;
+  readonly wideCarveThresholdSin: number;
+  readonly carveEfficiencyScale: number;
+  readonly tuckDragScale: number;
+  readonly tuckSpeedBonusMps: number;
+  readonly tuckAccelScale: number;
+  readonly pickupRadiusScale: number;
+  readonly deliveryRadiusScale: number;
+  readonly highSpeedRadiusScale?: number;
+  readonly highSpeedRadiusStartMps?: number;
+  readonly highSpeedRadiusFullMps?: number;
+}
+
 export interface SkierDef {
   readonly id: string;
   readonly name: string;
+  readonly selectable: boolean;
+  readonly skillTier: SkierSkillTier;
+  readonly tagline: string;
   readonly visual: VisualSpec;
   readonly stats: {
     readonly maxSpeed: number;
@@ -434,5 +458,6 @@ export interface SkierDef {
     readonly collisionRadius: number;
     readonly skierHeight: number;
   };
+  readonly handling: SkierHandlingProfile;
   readonly perk?: SkierPerk;
 }

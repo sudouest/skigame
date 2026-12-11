@@ -1,6 +1,6 @@
 import { getCreatureDef } from '../content/creatures';
 import { getStageDef } from '../content/stages';
-import type { SkierDef, StageBadge } from '../content/types';
+import type { SkierDef, SkierSkillTier, StageBadge } from '../content/types';
 import type { TiltControlStatus } from '../core/input';
 import { clamp, lerp, smoothstep } from '../core/math';
 import type { SimEventMap } from '../sim/contracts';
@@ -19,10 +19,9 @@ export interface SkierCardDisplayInfo {
   readonly id: string;
   readonly name: string;
   readonly variant: string;
-  readonly maxSpeedLabel: string;
-  readonly capacityLabel: string;
-  readonly perkLabel: string;
-  readonly ribbonColor: string;
+  readonly skillTier: SkierSkillTier;
+  readonly tierColor: string;
+  readonly tagline: string;
   readonly primaryColor: string;
   readonly accentColor: string;
   readonly portraitSvg: string;
@@ -562,43 +561,14 @@ export function formatStageDisplay(stageId: string | null): StageDisplayInfo {
   };
 }
 
-export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
-  let perkLabel = 'Balanced';
-  let ribbonColor = '#7D5436';
-  const perk = skier.perk;
-  if (perk) {
-    switch (perk.type) {
-      case 'pickupMagnet':
-        perkLabel = 'Gift Magnet';
-        ribbonColor = '#C43E32';
-        break;
-      case 'stumbleGuard':
-        perkLabel = 'Sure-Footed';
-        ribbonColor = '#48767A';
-        break;
-      case 'airBoost':
-        perkLabel = 'High Leaper';
-        ribbonColor = '#4D7C4E';
-        break;
-      case 'powderFloat':
-        perkLabel = 'Powder Glider';
-        ribbonColor = '#4E748B';
-        break;
-      case 'iceGrip':
-        perkLabel = 'Ice Carver';
-        ribbonColor = '#5B8FA3';
-        break;
-      case 'daylightClock':
-        perkLabel = 'Extra Daylight';
-        ribbonColor = '#D68A38';
-        break;
-      case 'yetiRepellent':
-        perkLabel = 'Yeti Deterrent';
-        ribbonColor = '#5E6B5C';
-        break;
-    }
-  }
+const SKIER_TIER_COLORS: Readonly<Record<SkierSkillTier, string>> = {
+  Novice: '#3F735B',
+  Balanced: '#3E6E8C',
+  Intermediate: '#B55820',
+  Expert: '#B83A2D',
+};
 
+export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
   const palette = skier.visual.kind === 'procedural' ? skier.visual.palette : [];
   const variant =
     skier.visual.kind === 'procedural' && skier.visual.variant ? skier.visual.variant : 'fox';
@@ -606,10 +576,9 @@ export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
     id: skier.id,
     name: skier.name,
     variant,
-    maxSpeedLabel: `${skier.stats.maxSpeed} m/s`,
-    capacityLabel: `${skier.stats.presentCapacity} Gifts`,
-    perkLabel,
-    ribbonColor,
+    skillTier: skier.skillTier,
+    tierColor: SKIER_TIER_COLORS[skier.skillTier],
+    tagline: skier.tagline,
     primaryColor: palette[0] ?? '#e63946',
     accentColor: palette[2] ?? '#ffd166',
     portraitSvg: SKIER_PORTRAIT_SVGS[variant] ?? SKIER_PORTRAIT_SVGS.fox!,
@@ -656,7 +625,7 @@ export function formatTiltStatusText(enabled: boolean, status: TiltControlStatus
     case 'waiting':
       return enabled ? 'Waiting for motion sensors…' : '';
     case 'active':
-      return 'Tilt device to carve · Tilt upright to brake';
+      return 'Tilt device to carve · Touch & hold to brake';
     case 'no-sensor':
       return 'No accelerometer detected — using standard controls';
     case 'unsupported':
@@ -777,7 +746,7 @@ export function buildControlsHelpModel(
       heading: 'Tilt Controls',
       linesHtml: [
         '<strong>Carve:</strong> Tilt device left / right',
-        '<strong>Brake:</strong> Tilt device upright',
+        '<strong>Brake:</strong> Touch & hold screen',
       ],
     });
     if (capabilities.hasKeyboard) {
@@ -849,7 +818,7 @@ export function buildControlsHelpModel(
 
 export function formatControlsHint(tiltActive: boolean): string {
   if (tiltActive) {
-    return 'Carve: Tilt Device (or A/D) · Brake: Tilt Upright (or S)';
+    return 'Carve: Tilt Device (or A/D) · Brake: Touch & Hold (or S)';
   }
   return 'Carve: A/D, Arrows, or Drag · Brake: S or 2-Finger Hold';
 }

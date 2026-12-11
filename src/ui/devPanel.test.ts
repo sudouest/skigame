@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../core/eventBus';
-import type { InputEventTarget } from '../core/input';
+import {
+  InputManager,
+  createInputFrameState,
+  type InputEventTarget,
+  type TiltPermissionHost,
+} from '../core/input';
 import type { ProfilerSnapshot } from '../core/profiler';
 import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
 import {
@@ -791,5 +796,102 @@ describe('GameUI sunset timer scrubbing', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps QA button and daylight slider unobstructed and free of screen-hold braking during active tilt mode', async () => {
+    expect(HUD_STYLES).toMatch(
+      /\.sg-sunset-track-wrap\.sg-sunset-scrubbable\s+\.sg-sunset-sun-marker\s*\{[^}]*pointer-events:\s*auto/,
+    );
+
+    class MockSensorHost extends MockKeyboardTarget implements TiltPermissionHost {
+      isSecureContext = true;
+      orientation = 0;
+      navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9)' };
+      DeviceOrientationEvent = {};
+      DeviceMotionEvent = {};
+    }
+
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const bus = new EventBus<SimEventMap>();
+    const onScrubClockRatio = vi.fn();
+    const sensorHost = new MockSensorHost();
+
+    const viewportTarget = new MockKeyboardTarget();
+    const input = new InputManager();
+    const frameState = createInputFrameState();
+    input.attach(sensorHost, viewportTarget, sensorHost);
+    await input.enableTilt();
+    sensorHost.dispatch('deviceorientation', { alpha: 0, beta: 30, gamma: 0 });
+    expect(input.tiltStatus).toBe('active');
+
+    const ui = new GameUI(mount as unknown as HTMLElement, bus, {
+      ...makeBaseCallbacks(),
+      onScrubClockRatio,
+    });
+    const panel = new DevPanel(
+      mount as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+      },
+      sensorHost,
+    );
+
+    const wrap = mount.findByClass('sg-sunset-track-wrap')!;
+    const sunLane = mount.findByClass('sg-sunset-sun-lane')!;
+    const sunMarker = mount.findByClass('sg-sunset-sun-marker')!;
+    const toggleBtn = mount.findByClass('sg-dev-toggle')!;
+    sunLane.rectProvider = () => ({ left: 100, width: 200, top: 10, height: 0 });
+
+    // 1. Interacting with the QA button opens the QA drawer and never triggers tilt screen-hold brake
+    toggleBtn.dispatch('click');
+    expect(panel.isOpen).toBe(true);
+    viewportTarget.dispatch('pointerdown', {
+      pointerId: 1,
+      button: 0,
+      clientX: 300,
+      clientY: 600,
+      isPrimary: true,
+      target: toggleBtn,
+    });
+    input.sampleFrameInto(frameState);
+    expect(frameState.brakeHeld).toBe(false);
+    expect(frameState.brakeAmount).toBe(0);
+
+    // 2. Scrubbing the daylight slider (including via the sun marker) updates clock ratio cleanly with zero braking
+    const scrubStop = vi.fn();
+    wrap.dispatch('pointerdown', {
+      pointerId: 2,
+      button: 0,
+      clientX: 200,
+      clientY: 20,
+      stopPropagation: scrubStop,
+      preventDefault: vi.fn(),
+    });
+    expect(scrubStop).toHaveBeenCalledTimes(1);
+    expect(onScrubClockRatio).toHaveBeenLastCalledWith(0.5);
+
+    viewportTarget.dispatch('pointerdown', {
+      pointerId: 2,
+      button: 0,
+      clientX: 200,
+      clientY: 20,
+      isPrimary: true,
+      target: sunMarker,
+    });
+    input.sampleFrameInto(frameState);
+    expect(frameState.brakeHeld).toBe(false);
+    expect(frameState.brakeAmount).toBe(0);
+
+    wrap.dispatch('pointerup', { pointerId: 2, stopPropagation: scrubStop });
+    expect(wrap.classList.contains('sg-sunset-scrubbing')).toBe(false);
+
+    panel.dispose();
+    ui.dispose();
+    input.detach();
   });
 });

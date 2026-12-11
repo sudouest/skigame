@@ -244,35 +244,42 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       totalLeaks: 0,
     };
 
-    // All 6 skier cards render in exact roster order with portrait medallions, plain-English trait ribbons, and zero stat clutter
+    // Trimmed 4-tier skier roster renders in progression order with portrait, name, tier badge, and tagline (no stat bars/numbers)
     const skierCards = mountEl.findByClass('sg-skier-card');
     expect(skierCards.map((c) => c.dataset.skierId)).toEqual([
-      'skier_fox',
       'skier_badger',
-      'skier_jackalope',
       'skier_gnome',
-      'skier_nutcracker',
-      'skier_clockwork',
+      'skier_fox',
+      'skier_jackalope',
     ]);
     expect(mountEl.findByClass('sg-skier-meta')).toHaveLength(0);
-    expect(skierCards.map((c) => c.findByClass('sg-skier-perk')[0]!.textContent)).toEqual([
-      'Gift Magnet',
-      'Sure-Footed',
-      'High Leaper',
-      'Powder Glider',
-      'Ice Carver',
-      'Extra Daylight',
+    expect(mountEl.findByClass('sg-skier-perk')).toHaveLength(0);
+    expect(skierCards.map((c) => c.findByClass('sg-skier-name')[0]!.textContent)).toEqual([
+      'Badger',
+      'Gnome',
+      'Fox',
+      'Jackalope',
     ]);
-    expect(skierCards.map((c) => c.findByClass('sg-skier-perk')[0]!.style.backgroundColor)).toEqual([
-      '#C43E32',
-      '#48767A',
-      '#4D7C4E',
-      '#4E748B',
-      '#5B8FA3',
-      '#D68A38',
+    expect(skierCards.map((c) => c.findByClass('sg-skier-tier')[0]!.textContent)).toEqual([
+      'Novice',
+      'Balanced',
+      'Intermediate',
+      'Expert',
+    ]);
+    expect(skierCards.map((c) => c.findByClass('sg-skier-tier')[0]!.style.backgroundColor)).toEqual([
+      '#3F735B',
+      '#3E6E8C',
+      '#B55820',
+      '#B83A2D',
+    ]);
+    expect(skierCards.map((c) => c.findByClass('sg-skier-tagline')[0]!.textContent)).toEqual([
+      'Steady grip on steep slopes.',
+      'Smooth, nimble carving.',
+      'Fast, sharp, and agile.',
+      'Blistering speed on the edge.',
     ]);
     const portraits = mountEl.findByClass('sg-skier-portrait');
-    expect(portraits).toHaveLength(6);
+    expect(portraits).toHaveLength(4);
     for (const portrait of portraits) {
       expect(portrait.innerHTML).toContain('<svg');
     }
@@ -308,10 +315,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     // Start + Skier selection + steering toggle controls
     mountEl.findByClass('sg-cta-primary')[0]!.click();
     expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
-    skierCards[1]!.click();
+    skierCards[0]!.click();
     expect(selectedSkier).toBe('skier_badger');
-    skierCards[5]!.click();
-    expect(selectedSkier).toBe('skier_clockwork');
+    skierCards[3]!.click();
+    expect(selectedSkier).toBe('skier_jackalope');
     mountEl.findByClass('sg-btn-steer-tilt')[0]!.click();
     mountEl.findByClass('sg-btn-steer-drag')[0]!.click();
     expect(startCalls).toBe(1);

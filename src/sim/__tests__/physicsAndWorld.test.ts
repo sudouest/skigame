@@ -7,14 +7,33 @@ import {
   resolveChildSlotSpreadMultiplier,
 } from '../../content/visibilityTuning';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
+import { getSkierDef } from '../../content/characters';
 import { getHazardDef, getRampDef } from '../../content/hazards';
 import { getStageDef } from '../../content/stages';
 import type { StageDef } from '../../content/types';
 import { FIXED_DT } from '../../core/fixedLoop';
+import { degToRad } from '../../core/math';
 import { CameraRig } from '../cameraRig';
-import { createMutablePlayerIntent, createSpineFrameOut, createSurfaceSample } from '../contracts';
+import {
+  createMountainColumnOut,
+  createMountainSampleOut,
+  createMutablePlayerIntent,
+  createSpineFrameOut,
+  createSurfaceSample,
+  type MountainColumnOut,
+  type MountainSampleOut,
+  type SpineView,
+  type SurfaceQueryView,
+  type SurfaceSample,
+  type TerrainDirtyRect,
+  type TerrainFieldView,
+  type TerrainGridSampleOut,
+} from '../contracts';
 import { EntityPools } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
+import { JoltContactSolver } from '../physics/joltContactSolver';
+import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
+import { createMutableSkierPose, createPhysicsStepOutcome, SkiPhysics, type PhysicsStepContext } from '../skiPhysics';
 import { SkiSimulation } from '../skiSimulation';
 import { TrailSegment } from '../trailSegment';
 import { TrailWindow } from '../trailWindow';
@@ -1646,9 +1665,9 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(half.endSpeed).toBeGreaterThan(full.endSpeed + 2.0);
   });
 
-  it('exercises distinct perks for Fox, Badger, Jackalope, Gnome, Nutcracker, and Clockwork Man', () => {
-    // 1. Fox (pickupMagnet: 1.55) collects common parcel at 2.85m lateral range where Nutcracker cannot
-    const probePickupMagnet = (skierId: string): number => {
+  it('exercises distinct perks & handling abilities across Fox, Badger, Jackalope, Gnome, Nutcracker, and Clockwork Man', () => {
+    // 1. Badger (pickupRadiusScale: 1.45, deliveryRadiusScale: 1.30) collects parcel at 2.85m and delivers wider than Nutcracker/Fox
+    const probePickupRadius = (skierId: string): number => {
       const sim = new SkiSimulation({ seed: 31, startStageId: 'powder-bowl', skierId });
       const st = sim.getState();
       const presents = st.entities.presents;
@@ -1692,8 +1711,49 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       sim.dispose();
       return carried;
     };
-    expect(probePickupMagnet('skier_fox')).toBe(1);
-    expect(probePickupMagnet('skier_nutcracker')).toBe(0);
+    expect(probePickupRadius('skier_badger')).toBe(1);
+    expect(probePickupRadius('skier_fox')).toBe(0);
+    expect(probePickupRadius('skier_nutcracker')).toBe(0);
+
+    const probeWideDelivery = (skierId: string): number => {
+      const sim = new SkiSimulation({ seed: 101, startStageId: 'powder-bowl', skierId });
+      const st = sim.getState();
+      const zones = st.entities.deliveryZones;
+      expect(zones.count).toBeGreaterThan(0);
+      const zx = zones.posX[0]!;
+      const zz = zones.posZ[0]!;
+      const yaw = zones.yawRad[0]!;
+      const rad = zones.radius[0]!;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const offsetX = zx + rightX * (rad * 1.15);
+      const offsetZ = zz + rightZ * (rad * 1.15);
+      const zSurf = sim.sampleSurface(offsetX, offsetZ);
+      const internal = st as unknown as {
+        carriedCount: number;
+        carriedPresentDefIds: string[];
+        currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      internal.carriedCount = 1;
+      internal.carriedPresentDefIds[0] = 'gift_common';
+      internal.currSkier.posX = offsetX;
+      internal.currSkier.posY = zSurf.groundY;
+      internal.currSkier.posZ = offsetZ;
+      internal.currSkier.velX = 0;
+      internal.currSkier.velY = 0;
+      internal.currSkier.velZ = 0;
+      internal.surfaceSample.segmentId = zSurf.segmentId;
+      internal.surfaceSample.s = zSurf.s;
+
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, createMutablePlayerIntent());
+      const delivered = sim.getState().deliveredTotal;
+      sim.dispose();
+      return delivered;
+    };
+    expect(probeWideDelivery('skier_badger')).toBe(1);
+    expect(probeWideDelivery('skier_fox')).toBe(0);
 
     // 2. Badger (stumbleGuard: 1) drops fewer gifts & keeps more speed on stumble, and reduces wipeout loss & duration
     const probeHazardImpact = (
@@ -1796,8 +1856,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(badgerWipeout.effect).toBe('wipeout');
     expect(badgerWipeout.dropped).toBe(1);
     expect(jackalopeWipeout.dropped).toBe(2);
-    expect(badgerWipeout.wipeoutDurationSec).toBeCloseTo(0.85, 4);
-    expect(jackalopeWipeout.wipeoutDurationSec).toBeCloseTo(1.1, 4);
+    expect(badgerWipeout.wipeoutDurationSec).toBeCloseTo(0.7225, 4);
+    expect(jackalopeWipeout.wipeoutDurationSec).toBeCloseTo(1.25, 4);
 
     // 3. Jackalope (airBoost: 1.24) achieves higher ramp lip launch velY & airtime + sharper mid-air steering than Badger
     let rampSeed = -1;
@@ -2369,5 +2429,400 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     bSim.step(FIXED_DT, createMutablePlayerIntent());
     expect(hitHazardId).toBe(structures.defIds[0]);
     bSim.dispose();
+  });
+
+  it('enforces 4-tier handling physics progression across Badger, Gnome, Fox, and Jackalope', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const slopeAngleDeg = 26;
+    const slopeTan = Math.tan(degToRad(slopeAngleDeg));
+    const slopeSin = Math.sin(degToRad(slopeAngleDeg));
+    const slopeCos = Math.cos(degToRad(slopeAngleDeg));
+    const heightAt = (_x: number, z: number): number => z * slopeTan;
+
+    const evalNormal = (): [number, number, number] => [0, slopeCos, -slopeSin];
+    const [nx, ny, nz] = evalNormal();
+
+    const terrain: TerrainFieldView = {
+      worldSeed: 1,
+      originOffsetX: 0,
+      originOffsetY: 0,
+      originOffsetZ: 0,
+      fieldRevision: 1,
+      dirtyRects: [],
+      stageIdTable: ['sunny-blue'],
+      collectSpinesInBounds(_minX, _maxX, _minZ, _maxZ, _padM, outSpines: SpineView[]) {
+        outSpines.length = 0;
+      },
+      evaluateHeight: (wx, wz) => heightAt(wx, wz),
+      evaluateColumn(wx, wz, out: MountainColumnOut): MountainColumnOut {
+        const s = this.evaluateSample(wx, wz, createMountainSampleOut());
+        Object.assign(out, s);
+        return out;
+      },
+      evaluate(wx, wz, out: MountainSampleOut): MountainSampleOut {
+        return this.evaluateSample(wx, wz, out);
+      },
+      evaluateSample(wx, wz, out: MountainSampleOut): MountainSampleOut {
+        const h = heightAt(wx, wz);
+        out.heightY = h;
+        out.macroY = h;
+        out.pisteWeight = 1;
+        out.onPiste = true;
+        out.pisteSurfaceType = 'packed';
+        out.inDivider = false;
+        out.dividerMask = 0;
+        out.inChasmZone = false;
+        out.chasmWipeoutDepth = 0;
+        out.chasmRelief = 0;
+        out.chasmDepthBelowSpine = 0;
+        out.nearestSpineY = h;
+        out.nearestSegmentId = 1;
+        out.nearestStageId = 'sunny-blue';
+        out.secondaryStageId = null;
+        out.secondaryStageWeight = 0;
+        out.nearestS = Math.max(0, -wz);
+        out.nearestSignedX = wx;
+        out.nearestHalfWidth = 30;
+        out.downhillX = 0;
+        out.downhillY = -slopeSin;
+        out.downhillZ = -slopeCos;
+        out.normalX = nx;
+        out.normalY = ny;
+        out.normalZ = nz;
+        out.surfaceType = 'packed';
+        return out;
+      },
+      sampleColumnGrid(
+        originAbsX: number,
+        originAbsZ: number,
+        cols: number,
+        rows: number,
+        stepM: number,
+        blockOriginY: number,
+        out: TerrainGridSampleOut,
+      ): void {
+        for (let r = 0; r < rows; r++) {
+          const wz = originAbsZ + r * stepM;
+          const rowOff = r * cols;
+          for (let c = 0; c < cols; c++) {
+            const wx = originAbsX + c * stepM;
+            const idx = rowOff + c;
+            const h = heightAt(wx, wz);
+            out.heights[idx] = h - blockOriginY;
+            out.macroY[idx] = h - blockOriginY;
+            out.normals[idx * 3] = nx;
+            out.normals[idx * 3 + 1] = ny;
+            out.normals[idx * 3 + 2] = nz;
+            out.pisteWeight[idx] = 1;
+          }
+        }
+      },
+    };
+
+    const surfaceQuery: SurfaceQueryView = {
+      evaluateHeight: (wx, wz) => heightAt(wx, wz),
+      sampleSurface(posX, posZ, _hSeg, _hS, out: SurfaceSample): SurfaceSample {
+        const h = heightAt(posX, posZ);
+        out.segmentId = 1;
+        out.s = Math.max(0, -posZ);
+        out.x = posX;
+        out.groundY = h;
+        out.macroY = h;
+        out.normalX = nx;
+        out.normalY = ny;
+        out.normalZ = nz;
+        out.tangentX = 0;
+        out.tangentY = -slopeSin;
+        out.tangentZ = -slopeCos;
+        out.fallLineX = 0;
+        out.fallLineY = -slopeSin;
+        out.fallLineZ = -slopeCos;
+        out.halfWidth = 30;
+        out.surfaceType = 'packed';
+        out.onPiste = true;
+        out.pisteWeight = 1;
+        out.inDivider = false;
+        out.inChasmZone = false;
+        out.chasmWipeoutDepth = 0;
+        out.chasmRelief = 0;
+        out.nearestSpineY = h;
+        out.valid = true;
+        return out;
+      },
+    };
+
+    const runSlopeProbe = (
+      skierId: string,
+      opts: {
+        initSpeed: number;
+        initHeadingRad?: number;
+        ticks: number;
+        steerAtTick?: (t: number) => number;
+        brakeAtTick?: (t: number) => boolean;
+      },
+    ): { endSpeed: number; endHeadingRad: number; endTuck: number } => {
+      const skierDef = getSkierDef(skierId)!;
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime, {
+        skierRadius: skierDef.stats.collisionRadius,
+        skierHeight: skierDef.stats.skierHeight,
+      });
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const surface = createSurfaceSample();
+      const intent = createMutablePlayerIntent();
+      const outcome = createPhysicsStepOutcome();
+
+      const heading = opts.initHeadingRad ?? 0;
+      const fwdX = -Math.sin(heading);
+      const fwdZ = -Math.cos(heading);
+      const fDotN = fwdX * nx + fwdZ * nz;
+      const rawFx = fwdX - fDotN * nx;
+      const rawFy = -fDotN * ny;
+      const rawFz = fwdZ - fDotN * nz;
+      const fLen = Math.hypot(rawFx, rawFy, rawFz);
+
+      pose.posX = 0;
+      pose.posY = 0;
+      pose.posZ = 0;
+      pose.headingRad = heading;
+      pose.velX = (rawFx / fLen) * opts.initSpeed;
+      pose.velY = (rawFy / fLen) * opts.initSpeed;
+      pose.velZ = (rawFz / fLen) * opts.initSpeed;
+      pose.speed = opts.initSpeed;
+      pose.grounded = true;
+
+      const ctx: PhysicsStepContext = {
+        skierDef,
+        surfaceQuery,
+        terrain,
+        pools,
+        contactSolver: solver,
+        forkBumper: null,
+        surface,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+
+      try {
+        for (let t = 0; t < opts.ticks; t++) {
+          intent.steer = opts.steerAtTick ? opts.steerAtTick(t) : 0;
+          intent.brake = opts.brakeAtTick ? opts.brakeAtTick(t) : false;
+          physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+        }
+        return {
+          endSpeed: pose.speed,
+          endHeadingRad: pose.headingRad,
+          endTuck: pose.tuckAmount,
+        };
+      } finally {
+        solver.dispose();
+      }
+    };
+
+    // 1. Passive cruise / terminal velocity ordering (subtle weave keeps tuck inactive): Badger < Gnome < Fox < Jackalope
+    const passiveWeave = (t: number) => Math.sin(t * 0.45) * 0.14;
+    const badgerPassive = runSlopeProbe('skier_badger', { initSpeed: 18, ticks: 360, steerAtTick: passiveWeave });
+    const gnomePassive = runSlopeProbe('skier_gnome', { initSpeed: 18, ticks: 360, steerAtTick: passiveWeave });
+    const foxPassive = runSlopeProbe('skier_fox', { initSpeed: 18, ticks: 360, steerAtTick: passiveWeave });
+    const jackalopePassive = runSlopeProbe('skier_jackalope', { initSpeed: 18, ticks: 360, steerAtTick: passiveWeave });
+    expect(badgerPassive.endTuck).toBe(0);
+    expect(badgerPassive.endSpeed).toBeLessThan(gnomePassive.endSpeed - 2.0);
+    expect(gnomePassive.endSpeed).toBeLessThan(foxPassive.endSpeed - 2.0);
+    expect(foxPassive.endSpeed).toBeLessThan(jackalopePassive.endSpeed - 2.0);
+
+    // 2. Steep-slope acceleration ordering from 14 m/s (before tuck dwell finishes): Badger < Gnome < Fox < Jackalope
+    const badgerAccel = runSlopeProbe('skier_badger', { initSpeed: 14, ticks: 18 });
+    const gnomeAccel = runSlopeProbe('skier_gnome', { initSpeed: 14, ticks: 18 });
+    const foxAccel = runSlopeProbe('skier_fox', { initSpeed: 14, ticks: 18 });
+    const jackalopeAccel = runSlopeProbe('skier_jackalope', { initSpeed: 14, ticks: 18 });
+    expect(badgerAccel.endSpeed).toBeLessThan(gnomeAccel.endSpeed);
+    expect(gnomeAccel.endSpeed).toBeLessThan(foxAccel.endSpeed);
+    expect(foxAccel.endSpeed).toBeLessThan(jackalopeAccel.endSpeed);
+
+    // 3. Turn speed-scrubbing:
+    //    - Badger scrubs noticeably more on moderate carves than Gnome/Fox/Jackalope
+    //    - Gnome preserves momentum in shallow carves while scrubbing meaningfully on wide across-fall-line carves
+    //    - Jackalope scrubs least on wide carves
+    const badgerShallow = runSlopeProbe('skier_badger', { initSpeed: 28, ticks: 25, steerAtTick: () => 0.35 });
+    const gnomeShallow = runSlopeProbe('skier_gnome', { initSpeed: 28, ticks: 25, steerAtTick: () => 0.35 });
+    const foxShallow = runSlopeProbe('skier_fox', { initSpeed: 28, ticks: 25, steerAtTick: () => 0.35 });
+    const jackalopeShallow = runSlopeProbe('skier_jackalope', { initSpeed: 28, ticks: 25, steerAtTick: () => 0.35 });
+    expect(badgerShallow.endSpeed).toBeLessThan(gnomeShallow.endSpeed - 1.0);
+    expect(gnomeShallow.endSpeed).toBeGreaterThan(26.5);
+    expect(foxShallow.endSpeed).toBeGreaterThan(gnomeShallow.endSpeed);
+    expect(jackalopeShallow.endSpeed).toBeGreaterThan(foxShallow.endSpeed);
+
+    const gnomeWide = runSlopeProbe('skier_gnome', {
+      initSpeed: 28,
+      initHeadingRad: degToRad(40),
+      ticks: 40,
+      steerAtTick: () => 0.85,
+    });
+    const jackalopeWide = runSlopeProbe('skier_jackalope', {
+      initSpeed: 28,
+      initHeadingRad: degToRad(40),
+      ticks: 40,
+      steerAtTick: () => 0.85,
+    });
+    expect(gnomeWide.endSpeed).toBeLessThan(gnomeShallow.endSpeed - 3.5);
+    expect(jackalopeWide.endSpeed).toBeGreaterThan(gnomeWide.endSpeed + 3.0);
+
+    // 4. Straight-line tuck: engages automatically on straight descent, cancels on steer/brake, and Fox surges hardest
+    const badgerTuck = runSlopeProbe('skier_badger', { initSpeed: 24, ticks: 240 });
+    const gnomeTuck = runSlopeProbe('skier_gnome', { initSpeed: 24, ticks: 240 });
+    const foxTuck = runSlopeProbe('skier_fox', { initSpeed: 24, ticks: 240 });
+    expect(foxTuck.endTuck).toBeCloseTo(1, 3);
+    const foxTuckGain = foxTuck.endSpeed - foxPassive.endSpeed;
+    const gnomeTuckGain = gnomeTuck.endSpeed - gnomePassive.endSpeed;
+    const badgerTuckGain = badgerTuck.endSpeed - badgerPassive.endSpeed;
+    expect(foxTuckGain).toBeGreaterThan(gnomeTuckGain + 1.5);
+    expect(foxTuckGain).toBeGreaterThan(badgerTuckGain + 2.0);
+
+    const foxSteerBreak = runSlopeProbe('skier_fox', {
+      initSpeed: 24,
+      ticks: 180,
+      steerAtTick: (t) => (t >= 120 ? 0.7 : 0),
+    });
+    expect(foxSteerBreak.endTuck).toBeLessThan(0.01);
+
+    const foxBrakeBreak = runSlopeProbe('skier_fox', {
+      initSpeed: 24,
+      ticks: 180,
+      brakeAtTick: (t) => t >= 120,
+    });
+    expect(foxBrakeBreak.endTuck).toBeLessThan(0.01);
+
+    // 5. Turn responsiveness: Badger turns tighter on packed snow than Jackalope
+    const badgerTurn = runSlopeProbe('skier_badger', { initSpeed: 20, ticks: 20, steerAtTick: () => 1.0 });
+    const jackalopeTurn = runSlopeProbe('skier_jackalope', { initSpeed: 20, ticks: 20, steerAtTick: () => 1.0 });
+    expect(Math.abs(badgerTurn.endHeadingRad)).toBeGreaterThan(Math.abs(jackalopeTurn.endHeadingRad) + 0.12);
+
+    // 6. High-velocity pickup & delivery radius tightening on Jackalope (42 m/s vs 16 m/s)
+    const probeJackalopePickupAtSpeed = (speed: number, lateralDistM: number): number => {
+      const sim = new SkiSimulation({ seed: 31, startStageId: 'powder-bowl', skierId: 'skier_jackalope' });
+      const st = sim.getState();
+      const presents = st.entities.presents;
+      let targetIdx = -1;
+      for (let i = 0; i < presents.count; i++) {
+        if (presents.defIds[i] === 'gift_common' && presents.collected[i] === 0) {
+          targetIdx = i;
+          break;
+        }
+      }
+      expect(targetIdx).toBeGreaterThanOrEqual(0);
+      const px = presents.posX[targetIdx]!;
+      const py = presents.posY[targetIdx]!;
+      const pz = presents.posZ[targetIdx]!;
+      const pSurf = sim.sampleSurface(px, pz);
+      const tLen = Math.hypot(pSurf.tangentX, pSurf.tangentZ);
+      const tx = tLen > 1e-4 ? pSurf.tangentX / tLen : 0;
+      const tz = tLen > 1e-4 ? pSurf.tangentZ / tLen : -1;
+      const rx = -tz;
+      const rz = tx;
+      const startX = px + rx * lateralDistM - tx * (speed * FIXED_DT);
+      const startZ = pz + rz * lateralDistM - tz * (speed * FIXED_DT);
+      const surf = sim.sampleSurface(startX, startZ);
+      const fDotN = tx * surf.normalX + tz * surf.normalZ;
+      const rawFx = tx - fDotN * surf.normalX;
+      const rawFy = -fDotN * surf.normalY;
+      const rawFz = tz - fDotN * surf.normalZ;
+      const fLen = Math.hypot(rawFx, rawFy, rawFz) || 1;
+      const internal = st as unknown as {
+        currSkier: {
+          posX: number;
+          posY: number;
+          posZ: number;
+          velX: number;
+          velY: number;
+          velZ: number;
+          headingRad: number;
+          speed: number;
+          grounded: boolean;
+        };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      internal.currSkier.posX = startX;
+      internal.currSkier.posY = Math.abs(surf.groundY - py) <= 0.8 ? surf.groundY : py;
+      internal.currSkier.posZ = startZ;
+      internal.currSkier.headingRad = Math.atan2(-tx, -tz);
+      internal.currSkier.velX = (rawFx / fLen) * speed;
+      internal.currSkier.velY = (rawFy / fLen) * speed;
+      internal.currSkier.velZ = (rawFz / fLen) * speed;
+      internal.currSkier.speed = speed;
+      internal.currSkier.grounded = true;
+      internal.surfaceSample.segmentId = surf.segmentId;
+      internal.surfaceSample.s = surf.s;
+
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, createMutablePlayerIntent());
+      const carried = sim.getState().carriedCount;
+      sim.dispose();
+      return carried;
+    };
+    // gift_common pickupRadius is 2.2m; at 42 m/s Jackalope's 0.84x scale tightens it to 1.848m (< 2.02m)
+    expect(probeJackalopePickupAtSpeed(16, 2.02)).toBe(1);
+    expect(probeJackalopePickupAtSpeed(42, 2.02)).toBe(0);
+
+    const probeJackalopeDeliveryAtSpeed = (speed: number, latFraction: number): number => {
+      const sim = new SkiSimulation({ seed: 101, startStageId: 'powder-bowl', skierId: 'skier_jackalope' });
+      const st = sim.getState();
+      const zones = st.entities.deliveryZones;
+      expect(zones.count).toBeGreaterThan(0);
+      const zx = zones.posX[0]!;
+      const zz = zones.posZ[0]!;
+      const yaw = zones.yawRad[0]!;
+      const rad = zones.radius[0]!;
+      const fwdX = -Math.sin(yaw);
+      const fwdZ = -Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const ox = zx + rightX * (rad * latFraction) - fwdX * (speed * FIXED_DT);
+      const oz = zz + rightZ * (rad * latFraction) - fwdZ * (speed * FIXED_DT);
+      const zSurf = sim.sampleSurface(ox, oz);
+      const fDotN = fwdX * zSurf.normalX + fwdZ * zSurf.normalZ;
+      const rawFx = fwdX - fDotN * zSurf.normalX;
+      const rawFy = -fDotN * zSurf.normalY;
+      const rawFz = fwdZ - fDotN * zSurf.normalZ;
+      const fLen = Math.hypot(rawFx, rawFy, rawFz) || 1;
+      const internal = st as unknown as {
+        carriedCount: number;
+        carriedPresentDefIds: string[];
+        currSkier: {
+          posX: number;
+          posY: number;
+          posZ: number;
+          velX: number;
+          velY: number;
+          velZ: number;
+          headingRad: number;
+          speed: number;
+          grounded: boolean;
+        };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+      };
+      internal.carriedCount = 1;
+      internal.carriedPresentDefIds[0] = 'gift_common';
+      internal.currSkier.posX = ox;
+      internal.currSkier.posY = zSurf.groundY;
+      internal.currSkier.posZ = oz;
+      internal.currSkier.headingRad = yaw;
+      internal.currSkier.velX = (rawFx / fLen) * speed;
+      internal.currSkier.velY = (rawFy / fLen) * speed;
+      internal.currSkier.velZ = (rawFz / fLen) * speed;
+      internal.currSkier.speed = speed;
+      internal.currSkier.grounded = true;
+      internal.surfaceSample.segmentId = zSurf.segmentId;
+      internal.surfaceSample.s = zSurf.s;
+
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, createMutablePlayerIntent());
+      const delivered = sim.getState().deliveredTotal;
+      sim.dispose();
+      return delivered;
+    };
+    expect(probeJackalopeDeliveryAtSpeed(16, 0.92)).toBe(1);
+    expect(probeJackalopeDeliveryAtSpeed(42, 0.92)).toBe(0);
   });
 });

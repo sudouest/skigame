@@ -226,6 +226,10 @@ export const HUD_STYLES = `
   cursor: grabbing;
 }
 
+.sg-sunset-track-wrap.sg-sunset-scrubbable .sg-sunset-sun-marker {
+  pointer-events: auto;
+}
+
 .sg-sunset-track {
   position: relative;
   width: 100%;
@@ -1006,8 +1010,8 @@ export const HUD_STYLES = `
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 6px;
   cursor: pointer;
   appearance: none;
@@ -1075,8 +1079,8 @@ export const HUD_STYLES = `
 }
 
 .sg-skier-portrait {
-  width: 52px;
-  height: 52px;
+  width: 48px;
+  height: 48px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1089,31 +1093,49 @@ export const HUD_STYLES = `
   display: block;
 }
 
+.sg-skier-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
 .sg-skier-name {
   font-family: var(--sg-font-ui);
   font-size: 14px;
   font-weight: 800;
-  line-height: 1.12;
+  line-height: 1.1;
   color: var(--sg-body-charcoal);
-  width: min-content;
+  white-space: nowrap;
   text-align: left;
 }
 
-.sg-skier-perk {
+.sg-skier-tier {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 112px;
-  max-width: 100%;
-  padding: 3px 13px;
+  padding: 2px 8px;
+  border-radius: 999px;
   color: #FFFDF7;
   font-family: var(--sg-font-ui);
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 10px;
+  font-weight: 800;
   line-height: 1.2;
-  text-align: center;
-  clip-path: polygon(0 0, 100% 0, calc(100% - 6px) 50%, 100% 100%, 0 100%, 6px 50%);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  max-width: 100%;
   box-sizing: border-box;
+}
+
+.sg-skier-tagline {
+  font-family: var(--sg-font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--sg-ink-soft);
+  text-align: left;
 }
 
 .sg-steer-section {
@@ -1955,18 +1977,21 @@ export const HUD_STYLES = `
   }
 
   .sg-skier-portrait {
-    width: 44px;
-    height: 44px;
+    width: 42px;
+    height: 42px;
   }
 
   .sg-skier-name {
-    font-size: 12.5px;
+    font-size: 13px;
   }
 
-  .sg-skier-perk {
-    min-width: 98px;
-    padding: 3px 10px;
-    font-size: 10px;
+  .sg-skier-tier {
+    padding: 1.5px 6px;
+    font-size: 9px;
+  }
+
+  .sg-skier-tagline {
+    font-size: 10.5px;
   }
 
   .sg-steer-segment {

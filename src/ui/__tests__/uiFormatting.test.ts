@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { getAllSkiers } from '../../content/characters';
+import { getAllSkiers, getSelectableSkiers } from '../../content/characters';
 import {
   buildControlsHelpModel,
   computeDaylightElapsedRatio,
@@ -103,49 +103,56 @@ describe('UI formatting & architectural isolation', () => {
 
     const allSkiers = getAllSkiers();
     expect(allSkiers.map((s) => s.id)).toEqual([
-      'skier_fox',
       'skier_badger',
-      'skier_jackalope',
       'skier_gnome',
+      'skier_fox',
+      'skier_jackalope',
       'skier_nutcracker',
       'skier_clockwork',
     ]);
-    const cards = allSkiers.map((s) => formatSkierCardInfo(s));
-    expect(cards.map((c) => c.name)).toEqual([
-      'Fox',
-      'Badger',
-      'Jackalope',
-      'Gnome',
-      'Nutcracker',
-      'Clockwork Man',
+
+    const selectableSkiers = getSelectableSkiers();
+    expect(selectableSkiers.map((s) => s.id)).toEqual([
+      'skier_badger',
+      'skier_gnome',
+      'skier_fox',
+      'skier_jackalope',
     ]);
-    expect(cards.map((c) => c.variant)).toEqual([
-      'fox',
-      'badger',
-      'jackalope',
-      'gnome',
-      'nutcracker',
-      'clockwork',
+
+    const cards = selectableSkiers.map((s) => formatSkierCardInfo(s));
+    expect(cards.map((c) => c.name)).toEqual(['Badger', 'Gnome', 'Fox', 'Jackalope']);
+    expect(cards.map((c) => c.variant)).toEqual(['badger', 'gnome', 'fox', 'jackalope']);
+    expect(cards.map((c) => c.skillTier)).toEqual([
+      'Novice',
+      'Balanced',
+      'Intermediate',
+      'Expert',
     ]);
-    expect(cards.map((c) => c.perkLabel)).toEqual([
-      'Gift Magnet',
-      'Sure-Footed',
-      'High Leaper',
-      'Powder Glider',
-      'Ice Carver',
-      'Extra Daylight',
+    expect(cards.map((c) => c.tagline)).toEqual([
+      'Steady grip on steep slopes.',
+      'Smooth, nimble carving.',
+      'Fast, sharp, and agile.',
+      'Blistering speed on the edge.',
     ]);
-    expect(cards.map((c) => c.ribbonColor)).toEqual([
-      '#C43E32',
-      '#48767A',
-      '#4D7C4E',
-      '#4E748B',
-      '#5B8FA3',
-      '#D68A38',
+    expect(cards.map((c) => c.tierColor)).toEqual([
+      '#3F735B',
+      '#3E6E8C',
+      '#B55820',
+      '#B83A2D',
     ]);
     for (const card of cards) {
       expect(card.portraitSvg).toContain('<svg');
       expect(card.portraitSvg).toContain('viewBox="0 0 40 40"');
+      expect('maxSpeedLabel' in card).toBe(false);
+      expect('capacityLabel' in card).toBe(false);
+      expect('perkLabel' in card).toBe(false);
+    }
+
+    // Preserved unused characters still format cleanly with portraits intact
+    const hiddenCards = allSkiers.filter((s) => !s.selectable).map((s) => formatSkierCardInfo(s));
+    expect(hiddenCards.map((c) => c.name)).toEqual(['Nutcracker', 'Clockwork Man']);
+    for (const card of hiddenCards) {
+      expect(card.portraitSvg).toContain('<svg');
     }
   });
 
@@ -206,12 +213,12 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatTiltStatusText(false, 'unsupported')).toContain('unavailable');
     expect(formatTiltStatusText(false, 'waiting')).toBe('');
     expect(formatTiltStatusText(true, 'waiting')).toContain('Waiting');
-    expect(formatTiltStatusText(true, 'active')).toContain('upright to brake');
+    expect(formatTiltStatusText(true, 'active')).toContain('Touch & hold to brake');
     expect(formatTiltStatusText(true, 'active')).not.toMatch(/jump|tap|space/i);
     expect(formatTiltStatusText(true, 'no-sensor')).toContain('standard controls');
     expect(formatControlsHint(false)).toContain('Drag');
     expect(formatControlsHint(false)).not.toMatch(/jump|tap|space/i);
-    expect(formatControlsHint(true)).toContain('Tilt Upright');
+    expect(formatControlsHint(true)).toContain('Touch & Hold');
     expect(formatControlsHint(true)).not.toMatch(/jump|tap|space/i);
 
     expect(formatSunsetClock(75)).toBe('1:15');
@@ -427,7 +434,7 @@ describe('UI formatting & architectural isolation', () => {
     const phoneTilt = buildControlsHelpModel(phone, true, true, 'active', false);
     expect(phoneTilt.sections.map((s) => s.heading)).toEqual(['Tilt Controls']);
     const phoneTiltText = phoneTilt.sections[0]!.linesHtml.join(' ');
-    expect(phoneTiltText).toContain('Tilt device upright');
+    expect(phoneTiltText).toContain('Touch & hold screen');
     expect(phoneTiltText).not.toMatch(/jump|tap|space/i);
     expect(phoneTilt.statusText).toBe('');
     expect(phoneTilt.hasAlert).toBe(false);

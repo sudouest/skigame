@@ -410,9 +410,7 @@ export class SkiSimulation {
     const pz = this.pools.presents.posZ[idx]!;
     const dx = this.state.currSkier.posX - px;
     const dz = this.state.currSkier.posZ - pz;
-    const magnet =
-      this.skierDef.perk?.type === 'pickupMagnet' ? this.skierDef.perk.value : 1.0;
-    const r = def.pickupRadius * magnet;
+    const r = def.pickupRadius * this.computeEffectivePickupRadiusScale();
 
     const skierCenterY = this.state.currSkier.posY + 0.85;
     const presentCenterY = py + 0.35;
@@ -821,6 +819,7 @@ export class SkiSimulation {
     curr.grounded = true;
     curr.braking = false;
     curr.brakeAmount = 0;
+    curr.tuckAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
     copySkierPose(curr, this.state.prevSkier);
@@ -1186,10 +1185,31 @@ export class SkiSimulation {
     }
   }
 
-  private checkPresentPickups(): void {
-    const magnet =
+  private computeHighSpeedRadiusFactor(): number {
+    const h = this.skierDef.handling;
+    const highScale = h.highSpeedRadiusScale ?? 1.0;
+    if (Math.abs(highScale - 1.0) < 1e-4) return 1.0;
+    const startSpd = h.highSpeedRadiusStartMps ?? 28;
+    const fullSpd = h.highSpeedRadiusFullMps ?? 44;
+    return lerp(1.0, highScale, smoothstep(startSpd, fullSpd, this.state.currSkier.speed));
+  }
+
+  private computeEffectivePickupRadiusScale(): number {
+    const perkScale =
       this.skierDef.perk?.type === 'pickupMagnet' ? this.skierDef.perk.value : 1.0;
-    const queryR = 3.2 * magnet;
+    return (
+      this.skierDef.handling.pickupRadiusScale *
+      perkScale *
+      this.computeHighSpeedRadiusFactor()
+    );
+  }
+
+  private computeEffectiveDeliveryRadiusScale(): number {
+    return this.skierDef.handling.deliveryRadiusScale * this.computeHighSpeedRadiusFactor();
+  }
+
+  private checkPresentPickups(): void {
+    const queryR = 3.2 * Math.max(1.0, this.computeEffectivePickupRadiusScale());
     this.presentGrid.forEachInRadius(
       this.state.currSkier.posX,
       this.state.currSkier.posZ,
@@ -1205,6 +1225,7 @@ export class SkiSimulation {
     const sy = this.state.currSkier.posY;
     const sz = this.state.currSkier.posZ;
     const zones = this.pools.deliveryZones;
+    const delScale = this.computeEffectiveDeliveryRadiusScale();
 
     for (let i = 0; i < zones.count; i++) {
       if (zones.active[i] === 0) continue;
@@ -1213,8 +1234,8 @@ export class SkiSimulation {
       const zz = zones.posZ[i]!;
       const dx = sx - zx;
       const dz = sz - zz;
-      const rad = zones.radius[i]!;
-      const halfLen = Math.max(rad, zones.lengthM[i]! * 0.5);
+      const rad = zones.radius[i]! * delScale;
+      const halfLen = Math.max(rad, zones.lengthM[i]! * 0.5 * delScale);
       if (dx * dx + dz * dz > (rad + halfLen) * (rad + halfLen)) continue;
 
       const yaw = zones.yawRad[i]!;
@@ -1531,6 +1552,7 @@ export class SkiSimulation {
     }
 
     // Full cartoon wipeout (local tumble or off-trail helicopter rescue tumble)
+    curr.tuckAmount = 0;
     this.state.skierState = 'wipeout';
     const rr = this.gameplayTuning.recoveryAndRescue;
     const isAirliftRescue = this.wipeoutRecoveryMode === 'safeX';
@@ -1830,6 +1852,7 @@ export class SkiSimulation {
     curr.walking = false;
     curr.braking = false;
     curr.brakeAmount = 0;
+    curr.tuckAmount = 0;
     curr.velX = 0;
     curr.velY = 0;
     curr.velZ = 0;
@@ -1930,6 +1953,7 @@ export class SkiSimulation {
     curr.walking = false;
     curr.braking = false;
     curr.brakeAmount = 0;
+    curr.tuckAmount = 0;
 
     this.surfaceSampler.sampleSurface(
       curr.posX,
@@ -1991,6 +2015,7 @@ export class SkiSimulation {
     curr.grounded = true;
     curr.braking = false;
     curr.brakeAmount = 0;
+    curr.tuckAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
 
@@ -2160,6 +2185,7 @@ export class SkiSimulation {
     curr.grounded = true;
     curr.braking = false;
     curr.brakeAmount = 0;
+    curr.tuckAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
     this.physics.reset();

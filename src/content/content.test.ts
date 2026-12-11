@@ -44,6 +44,7 @@ import {
   getPresentDef,
   getProgressiveStageUnlockDistanceM,
   getRampDef,
+  getSelectableSkiers,
   getSkierDef,
   getStageDef,
   resolveActiveCameraFraming,
@@ -313,26 +314,79 @@ describe('content registries & invariants', () => {
     expect(DEFAULT_SKIER_ID).toBe('skier_fox');
     expect(Object.keys(SKIERS)).toHaveLength(6);
     expect(SKIER_ORDER).toEqual([
-      'skier_fox',
       'skier_badger',
-      'skier_jackalope',
       'skier_gnome',
+      'skier_fox',
+      'skier_jackalope',
       'skier_nutcracker',
       'skier_clockwork',
     ]);
     const allSkiers = getAllSkiers();
     expect(allSkiers.map((s) => s.id)).toEqual(SKIER_ORDER);
     expect(allSkiers.map((s) => s.name)).toEqual([
-      'Fox',
       'Badger',
-      'Jackalope',
       'Gnome',
+      'Fox',
+      'Jackalope',
       'Nutcracker',
       'Clockwork Man',
     ]);
     for (const id of SKIER_ORDER) {
       expect(getSkierDef(id)).toBeDefined();
     }
+
+    // Preserved unused characters stay defined & hidden from active UI selection
+    expect(getSkierDef('skier_nutcracker')?.selectable).toBe(false);
+    expect(getSkierDef('skier_clockwork')?.selectable).toBe(false);
+
+    const selectable = getSelectableSkiers();
+    expect(selectable.map((s) => s.id)).toEqual([
+      'skier_badger',
+      'skier_gnome',
+      'skier_fox',
+      'skier_jackalope',
+    ]);
+    expect(selectable.map((s) => ({ name: s.name, tier: s.skillTier, tagline: s.tagline }))).toEqual([
+      { name: 'Badger', tier: 'Novice', tagline: 'Steady grip on steep slopes.' },
+      { name: 'Gnome', tier: 'Balanced', tagline: 'Smooth, nimble carving.' },
+      { name: 'Fox', tier: 'Intermediate', tagline: 'Fast, sharp, and agile.' },
+      { name: 'Jackalope', tier: 'Expert', tagline: 'Blistering speed on the edge.' },
+    ]);
+
+    // 4-tier handling physics progression invariants
+    const [badger, gnome, fox, jackalope] = selectable as [
+      NonNullable<(typeof selectable)[number]>,
+      NonNullable<(typeof selectable)[number]>,
+      NonNullable<(typeof selectable)[number]>,
+      NonNullable<(typeof selectable)[number]>,
+    ];
+    expect(badger.handling.snowDragScale).toBeGreaterThan(gnome.handling.snowDragScale);
+    expect(gnome.handling.snowDragScale).toBeGreaterThan(fox.handling.snowDragScale);
+    expect(fox.handling.snowDragScale).toBeGreaterThan(jackalope.handling.snowDragScale);
+
+    expect(badger.handling.airDragScale).toBeGreaterThan(gnome.handling.airDragScale);
+    expect(gnome.handling.airDragScale).toBeGreaterThan(fox.handling.airDragScale);
+    expect(fox.handling.airDragScale).toBeGreaterThan(jackalope.handling.airDragScale);
+
+    expect(badger.stats.maxSpeed).toBeLessThan(gnome.stats.maxSpeed);
+    expect(gnome.stats.maxSpeed).toBeLessThan(fox.stats.maxSpeed);
+    expect(fox.stats.maxSpeed).toBeLessThan(jackalope.stats.maxSpeed);
+
+    expect(badger.handling.steepAccelScale).toBeLessThan(gnome.handling.steepAccelScale);
+    expect(gnome.handling.steepAccelScale).toBeLessThan(fox.handling.steepAccelScale);
+    expect(fox.handling.steepAccelScale).toBeLessThan(jackalope.handling.steepAccelScale);
+
+    expect(badger.handling.shallowTurnScrub).toBeGreaterThan(gnome.handling.shallowTurnScrub);
+    expect(gnome.handling.shallowTurnScrub).toBeGreaterThan(fox.handling.shallowTurnScrub);
+    expect(fox.handling.shallowTurnScrub).toBeGreaterThan(jackalope.handling.shallowTurnScrub);
+
+    expect(badger.handling.pickupRadiusScale).toBeGreaterThan(1);
+    expect(badger.handling.deliveryRadiusScale).toBeGreaterThan(1);
+    expect(badger.stats.wipeoutRecoverySec).toBeLessThan(gnome.stats.wipeoutRecoverySec);
+    expect(fox.handling.tuckSpeedBonusMps).toBeGreaterThan(jackalope.handling.tuckSpeedBonusMps);
+    expect(fox.handling.tuckAccelScale).toBeGreaterThan(jackalope.handling.tuckAccelScale);
+    expect(fox.handling.tuckDragScale).toBeLessThan(jackalope.handling.tuckDragScale);
+    expect(jackalope.handling.highSpeedRadiusScale).toBeLessThan(1);
   });
 
   it('registers 3 ramp presets with increasing incline angles and difficulty-weighted stage distributions', () => {

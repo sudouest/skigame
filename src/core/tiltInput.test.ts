@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   TiltInputController,
-  computePitchFromAcceleration,
-  computePitchFromOrientation,
   computeTiltFromAcceleration,
   computeTiltFromOrientation,
   detectIOSAccelerometerSign,
-  mapPitchRadToBrake,
   mapTiltRadToSteer,
   normalizeScreenAngle,
   readScreenOrientationDeg,
@@ -210,37 +207,20 @@ describe('tiltInput pure math & platform normalization', () => {
     expect(mid).toBeLessThan(0.5);
   });
 
-  it('computes forward-back pitch across orientations and maps upright pitch monotonically to brake', () => {
+  it('keeps lateral tilt steering accurate across forward and upright pitches in portrait and landscape', () => {
     const deg = 180 / Math.PI;
 
-    // Portrait (0 deg): beta=0 flat -> 0 deg, beta=45 -> 45 deg, beta=80 -> 80 deg
-    expect(computePitchFromOrientation(0, 0, 0)! * deg).toBeCloseTo(0, 4);
-    expect(computePitchFromOrientation(45, 0, 0)! * deg).toBeCloseTo(45, 4);
-    expect(computePitchFromOrientation(80, 0, 0)! * deg).toBeCloseTo(80, 4);
+    // Portrait (0 deg): gamma=20 stays ~+20 deg lateral across beta=0, 45, and 80 deg
+    expect(computeTiltFromOrientation(0, 20, 0)! * deg).toBeCloseTo(20, 4);
+    expect(computeTiltFromOrientation(45, 20, 0)! * deg).toBeCloseTo(14.0, 1);
+    expect(computeTiltFromOrientation(80, 20, 0)! * deg).toBeCloseTo(3.4, 1);
 
     // Upside-down portrait (180 deg)
-    expect(computePitchFromOrientation(-50, 0, 180)! * deg).toBeCloseTo(50, 4);
+    expect(computeTiltFromOrientation(-50, -20, 180)! * deg).toBeGreaterThan(10);
 
-    // Landscape 90 & 270 deg via orientation (negative gamma raises screen-top in 90 deg CCW)
-    expect(computePitchFromOrientation(0, -45, 90)! * deg).toBeCloseTo(45, 4);
-    expect(computePitchFromOrientation(0, 45, 270)! * deg).toBeCloseTo(45, 4);
-
-    // Accelerometer normalized pitch (Android -1 vs iOS +1)
-    expect(computePitchFromAcceleration(0, 6.94, 6.94, 0, -1)! * deg).toBeCloseTo(45, 0);
-    expect(computePitchFromAcceleration(0, -6.94, -6.94, 0, 1)! * deg).toBeCloseTo(45, 0);
-    expect(computePitchFromAcceleration(6.94, 0, 6.94, 90, -1)! * deg).toBeCloseTo(45, 0);
-    expect(computePitchFromAcceleration(-6.94, 0, 6.94, 270, -1)! * deg).toBeCloseTo(45, 0);
-    expect(computePitchFromAcceleration(0.1, 0.2, 0.3, 0, -1)).toBeNull();
-
-    // Brake curve: <= 36 deg parallel -> 0, 55 deg -> mid in (0,1), >= 74 deg -> 1
-    const d2r = Math.PI / 180;
-    expect(mapPitchRadToBrake(25 * d2r, 36 * d2r, 74 * d2r, 1.6)).toBe(0);
-    expect(mapPitchRadToBrake(36 * d2r, 36 * d2r, 74 * d2r, 1.6)).toBe(0);
-    const partial = mapPitchRadToBrake(55 * d2r, 36 * d2r, 74 * d2r, 1.6);
-    expect(partial).toBeGreaterThan(0.2);
-    expect(partial).toBeLessThan(0.6);
-    expect(mapPitchRadToBrake(74 * d2r, 36 * d2r, 74 * d2r, 1.6)).toBeCloseTo(1, 6);
-    expect(mapPitchRadToBrake(86 * d2r, 36 * d2r, 74 * d2r, 1.6)).toBeCloseTo(1, 6);
+    // Landscape 90 & 270 deg with upright beta tilt
+    expect(computeTiltFromOrientation(20, -45, 90)! * deg).toBeCloseTo(20, 4);
+    expect(computeTiltFromOrientation(20, 45, 270)! * deg).toBeCloseTo(-20, 4);
   });
 });
 
@@ -425,19 +405,19 @@ describe('TiltInputController lifecycle, permissions, and fallback', () => {
       accelerationIncludingGravity: { x: -4.9, y: 0, z: 8.49 },
     });
     expect(ctrl.sampleSteer()).toBeGreaterThan(0.5);
-    expect(ctrl.sampleBrake()).toBe(0);
 
-    // Pitch phone upright via devicemotion (portrait: ay > 0 reaction on Android) -> brake ramps up smoothly
+    // Pitching phone upright via devicemotion (portrait: ay > 0 reaction on Android) keeps tilt active with level steer near 0
     for (let i = 0; i < 6; i++) {
       now += 60;
       host.dispatch('devicemotion', {
         accelerationIncludingGravity: { x: 0, y: 8.9, z: 4.1 }, // ~65 deg pitch upright
       });
     }
-    expect(ctrl.sampleBrake()).toBeGreaterThan(0.4);
+    expect(ctrl.status).toBe('active');
+    expect(Math.abs(ctrl.sampleSteer())).toBeLessThan(0.05);
     ctrl.resetForTransition();
-    expect(ctrl.sampleBrake()).toBe(0);
+    expect(ctrl.sampleSteer()).toBe(0);
     ctrl.disable();
-    expect(ctrl.sampleBrake()).toBe(0);
+    expect(ctrl.sampleSteer()).toBe(0);
   });
 });

@@ -177,7 +177,7 @@ describe('InputManager', () => {
     expect(pointerTarget.listenerCount('pointerdown')).toBe(0);
   });
 
-  it('integrates tilt steering with keyboard override, drag suppression during active tilt, and pitch brake fallback', async () => {
+  it('integrates tilt steering with touch-and-hold brake, keyboard override, drag suppression, and UI isolation', async () => {
     let now = 2000;
     const sensorWindow = new MockSensorWindow();
     const pointerTarget = new MockDomTarget();
@@ -201,43 +201,108 @@ describe('InputManager', () => {
     input.sampleFrameInto(state);
     expect(state.dragDeltaPx).toBe(50);
     pointerTarget.dispatch('pointerup', { pointerId: 1, clientX: 450, clientY: 500 });
+    input.resetHasSteered();
 
-    // Deliver initial neutral sample -> active, then tilt right while pitched forward (beta=30 <= 36 deg -> 0 brake)
+    // Deliver initial neutral sample -> active, then pitch phone steeply upright: NEVER triggers braking
     sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 30, gamma: 0 });
-    now += 200;
-    sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 30, gamma: 24 });
-
-    // Accidental drag and 2-finger screen hold are suppressed while tilt steering & pitch braking are active
-    pointerTarget.dispatch('pointerdown', { pointerId: 2, clientX: 300, clientY: 300, isPrimary: true });
-    pointerTarget.dispatch('pointermove', { pointerId: 2, clientX: 380, clientY: 300 });
-    pointerTarget.dispatch('pointerdown', { pointerId: 3, clientX: 200, clientY: 300 });
+    for (const beta of [56, 78, 86]) {
+      now += 60;
+      sensorWindow.dispatch('deviceorientation', { alpha: 0, beta, gamma: 0 });
+    }
+    now += 60;
+    sensorWindow.dispatch('devicemotion', { accelerationIncludingGravity: { x: 0, y: 8.9, z: 4.1 } });
     input.sampleFrameInto(state);
     expect(input.tiltStatus).toBe('active');
-    expect(state.steer).toBeGreaterThan(0.5);
-    expect(state.hasSteered).toBe(true);
-    expect(state.dragDeltaPx).toBe(0);
     expect(state.brakeAmount).toBe(0);
     expect(state.brakeHeld).toBe(false);
-    pointerTarget.dispatch('pointerup', { pointerId: 3, clientX: 200, clientY: 300 });
+    expect(state.hasSteered).toBe(false);
+
+    // 1-finger touch-and-hold on screen brakes immediately, suppresses drag steering jitter,
+    // and moving the braking finger alone does NOT falsely latch hasSteered before tilting
+    pointerTarget.dispatch('pointerdown', { pointerId: 2, clientX: 300, clientY: 300, isPrimary: true });
+    pointerTarget.dispatch('pointermove', { pointerId: 2, clientX: 380, clientY: 300 });
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBe(1);
+    expect(state.brakeHeld).toBe(true);
+    expect(state.dragDeltaPx).toBe(0);
+    expect(state.hasSteered).toBe(false);
+
+    // Adding a 2nd finger keeps brake held until ALL fingers lift
+    pointerTarget.dispatch('pointerdown', { pointerId: 3, clientX: 200, clientY: 300 });
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBe(1);
+    expect(state.brakeHeld).toBe(true);
+
     pointerTarget.dispatch('pointerup', { pointerId: 2, clientX: 380, clientY: 300 });
-
-    // Pitching phone toward upright increases brakeAmount proportionally -> full brake near upright
-    for (let i = 0; i < 6; i++) {
-      now += 60;
-      sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 56, gamma: 0 });
-    }
     input.sampleFrameInto(state);
-    expect(state.brakeAmount).toBeGreaterThan(0.2);
-    expect(state.brakeAmount).toBeLessThan(0.8);
+    expect(state.brakeAmount).toBe(1);
     expect(state.brakeHeld).toBe(true);
 
-    for (let i = 0; i < 6; i++) {
-      now += 60;
-      sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 78, gamma: 0 });
+    // Releasing the remaining finger cleanly on window (keyboardTarget) ends screen brake without getting stuck
+    sensorWindow.dispatch('pointerup', { pointerId: 3, clientX: 200, clientY: 300 });
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBe(0);
+    expect(state.brakeHeld).toBe(false);
+
+    // Touch event fallback path also brakes on 1-finger hold in tilt mode and releases cleanly
+    pointerTarget.dispatch('touchstart', {
+      touches: [{ identifier: 21, clientX: 300, clientY: 400 }],
+      changedTouches: [{ identifier: 21, clientX: 300, clientY: 400 }],
+    });
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBe(1);
+    expect(state.brakeHeld).toBe(true);
+    pointerTarget.dispatch('touchcancel', {
+      touches: [],
+      changedTouches: [{ identifier: 21, clientX: 300, clientY: 400 }],
+    });
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBe(0);
+    expect(state.brakeHeld).toBe(false);
+
+    // Interactive QA UI / HUD slider / modal targets must NEVER trigger braking or disturb active playfield holds
+    const qaToggleTarget = { tagName: 'BUTTON', className: 'sg-dev-toggle', parentElement: { className: 'sg-dev-dock' } };
+    const qaSelectTarget = { tagName: 'SELECT', className: 'sg-dev-select', parentElement: { className: 'sg-dev-dock' } };
+    const sunMarkerTarget = {
+      tagName: 'DIV',
+      className: 'sg-sunset-sun-marker',
+      parentElement: { className: 'sg-sunset-sun-lane', parentElement: { className: 'sg-sunset-track-wrap sg-sunset-scrubbable' } },
+    };
+    for (const uiTarget of [qaToggleTarget, qaSelectTarget, sunMarkerTarget]) {
+      pointerTarget.dispatch('pointerdown', {
+        pointerId: 91,
+        button: 0,
+        clientX: 150,
+        clientY: 24,
+        isPrimary: true,
+        target: uiTarget,
+      });
+      pointerTarget.dispatch('touchstart', {
+        touches: [{ identifier: 92, clientX: 150, clientY: 24 }],
+        changedTouches: [{ identifier: 92, clientX: 150, clientY: 24 }],
+        target: uiTarget,
+      });
     }
     input.sampleFrameInto(state);
-    expect(state.brakeAmount).toBeCloseTo(1, 3);
+    expect(state.brakeAmount).toBe(0);
+    expect(state.brakeHeld).toBe(false);
+
+    // Unrelated pointerup bubbling on window must not cancel an active playfield touch brake
+    pointerTarget.dispatch('pointerdown', { pointerId: 40, clientX: 300, clientY: 300, isPrimary: true });
+    sensorWindow.dispatch('pointerup', { pointerId: 999, clientX: 150, clientY: 24 });
+    input.sampleFrameInto(state);
+    expect(state.brakeAmount).toBe(1);
     expect(state.brakeHeld).toBe(true);
+    pointerTarget.dispatch('pointerup', { pointerId: 40, clientX: 300, clientY: 300 });
+    input.sampleFrameInto(state);
+    expect(state.brakeHeld).toBe(false);
+
+    // Tilt right still steers cleanly and latches hasSteered
+    now += 200;
+    sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 30, gamma: 24 });
+    input.sampleFrameInto(state);
+    expect(state.steer).toBeGreaterThan(0.5);
+    expect(state.hasSteered).toBe(true);
 
     // Quick screen tap while tilt is active is ignored cleanly
     pointerTarget.dispatch('pointerdown', { pointerId: 4, clientX: 300, clientY: 300, isPrimary: true });
@@ -245,12 +310,16 @@ describe('InputManager', () => {
     pointerTarget.dispatch('pointerup', { pointerId: 4, clientX: 301, clientY: 300 });
     input.sampleFrameInto(state);
     expect(state.dragDeltaPx).toBe(0);
+    expect(state.brakeHeld).toBe(false);
 
-    // Keyboard input overrides tilt cleanly
+    // Keyboard input overrides tilt cleanly & S still brakes
     input.handleKeyDown({ code: 'KeyA' });
+    input.handleKeyDown({ code: 'KeyS' });
     input.sampleFrameInto(state);
     expect(state.steer).toBe(-1);
+    expect(state.brakeHeld).toBe(true);
     input.handleKeyUp({ code: 'KeyA' });
+    input.handleKeyUp({ code: 'KeyS' });
 
     // DeviceMotion fallback & resetAll() keep tilt enabled, and menu sampling does not latch hasSteered
     input.handleDeviceMotion({ accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 } });
@@ -265,7 +334,7 @@ describe('InputManager', () => {
     input.sampleFrameInto(state, false);
     expect(state.hasSteered).toBe(false);
 
-    // Timeout to no-sensor restores touch drag AND 2-finger screen brake fallback
+    // Timeout to no-sensor restores touch drag AND 2-finger screen brake fallback (1-finger does NOT brake)
     input.disableTilt();
     await input.enableTilt();
     now += 1500;
@@ -273,9 +342,12 @@ describe('InputManager', () => {
     expect(input.tiltStatus).toBe('no-sensor');
     pointerTarget.dispatch('pointerdown', { pointerId: 5, clientX: 300, clientY: 500, isPrimary: true });
     pointerTarget.dispatch('pointermove', { pointerId: 5, clientX: 345, clientY: 500 });
-    pointerTarget.dispatch('pointerdown', { pointerId: 6, clientX: 200, clientY: 500 });
     input.sampleFrameInto(state);
     expect(state.dragDeltaPx).toBe(45);
+    expect(state.brakeHeld).toBe(false);
+
+    pointerTarget.dispatch('pointerdown', { pointerId: 6, clientX: 200, clientY: 500 });
+    input.sampleFrameInto(state);
     expect(state.brakeHeld).toBe(true);
     expect(state.brakeAmount).toBe(1);
     pointerTarget.dispatch('pointerup', { pointerId: 6, clientX: 200, clientY: 500 });
@@ -284,6 +356,9 @@ describe('InputManager', () => {
     input.detach();
     expect(input.tiltEnabled).toBe(false);
     expect(sensorWindow.listenerCount('deviceorientation')).toBe(0);
+    expect(sensorWindow.listenerCount('pointerup')).toBe(0);
+    expect(sensorWindow.listenerCount('touchend')).toBe(0);
+    expect(pointerTarget.listenerCount('pointerup')).toBe(0);
   });
 
   it('ignores keydown shortcuts when focus target is an editable form control', () => {

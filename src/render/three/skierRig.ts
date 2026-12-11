@@ -536,6 +536,9 @@ export class SkierRig {
     const prevBrake = prev.brakeAmount ?? (prev.braking ? 1 : 0);
     const currBrake = curr.brakeAmount ?? (curr.braking ? 1 : 0);
     const brakeAmount = clamp(lerp(prevBrake, currBrake, t), 0, 1);
+    const prevTuck = prev.tuckAmount ?? 0;
+    const currTuck = curr.tuckAmount ?? 0;
+    const tuckAmount = clamp(lerp(prevTuck, currTuck, t), 0, 1);
     const grounded = curr.grounded;
     const speedNorm = clamp(speed / 35, 0, 1);
     const targetWalk = curr.walking && grounded ? 1 : 0;
@@ -666,8 +669,12 @@ export class SkierRig {
     this.leanGroup.position.set(0, leanBaseY, 0);
     this.leanGroup.rotation.set(avgSkiPitch * 0.85, 0, -carveAngleRad * 0.85, 'YXZ');
 
-    const skiCrouchY = !grounded ? 0.31 : lerp(0.42 - speedNorm * 0.08, 0.28, brakeAmount);
-    const skiLeanX = !grounded ? -0.35 : lerp(-0.18 - speedNorm * 0.16, 0.12, brakeAmount);
+    const skiCrouchY = !grounded
+      ? 0.31
+      : lerp(0.42 - speedNorm * 0.08 - tuckAmount * 0.11, 0.28, brakeAmount);
+    const skiLeanX = !grounded
+      ? -0.35
+      : lerp(-0.18 - speedNorm * 0.16 - tuckAmount * 0.34, 0.12, brakeAmount);
     const walkTorsoY = 0.44 + Math.abs(legSin) * 0.045;
     const walkLeanX = -0.06 - uphillRatio * 0.16;
     const upperY = lerp(skiCrouchY, walkTorsoY, wb);
@@ -682,7 +689,7 @@ export class SkierRig {
 
     this.headGroup.position.set(0, 0.72, 0);
     this.headGroup.rotation.set(
-      clamp(-pitchRad * 0.3, -0.25, 0.25),
+      clamp(-pitchRad * 0.3 + tuckAmount * 0.24, -0.25, 0.35),
       -carveAngleRad * 0.35,
       carveAngleRad * 0.15,
       'YXZ',
@@ -697,17 +704,20 @@ export class SkierRig {
     this.rightLegGroup.rotation.set(-wb * legSin * 0.5, lerp(0, -herringboneYaw * 0.4, wb), 0);
 
     const skiArmSwing = grounded ? Math.sin(simState.elapsedSec * 7.5) * 0.12 * speedNorm : -0.35;
-    const skiArmZ = !grounded ? -0.45 : -0.15;
+    const tuckArmBlend = grounded ? tuckAmount : 0;
+    const leftSkiArmX = lerp(skiArmSwing, 0.34, tuckArmBlend);
+    const rightSkiArmX = lerp(-skiArmSwing, 0.34, tuckArmBlend);
+    const skiArmZ = !grounded ? -0.45 : lerp(-0.15, -0.05, tuckAmount);
     this.leftArmGroup.position.set(-0.34, 0.62, 0);
     this.rightArmGroup.position.set(0.34, 0.62, 0);
     this.leftArmGroup.rotation.set(
-      lerp(skiArmSwing, -legSin * 0.45 + 0.15, wb),
+      lerp(leftSkiArmX, -legSin * 0.45 + 0.15, wb),
       0,
       lerp(skiArmZ, -0.18, wb) - 0.45 * stumbleEnv,
       'YXZ',
     );
     this.rightArmGroup.rotation.set(
-      lerp(-skiArmSwing, legSin * 0.45 + 0.15, wb),
+      lerp(rightSkiArmX, legSin * 0.45 + 0.15, wb),
       0,
       lerp(-skiArmZ, 0.18, wb) + 0.45 * stumbleEnv,
       'YXZ',

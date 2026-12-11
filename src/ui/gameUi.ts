@@ -1,4 +1,4 @@
-import { getAllSkiers } from '../content/characters';
+import { getSelectableSkiers } from '../content/characters';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import type { TiltControlStatus } from '../core/input';
 import { clamp, damp, smoothstep } from '../core/math';
@@ -927,12 +927,13 @@ export class GameUI {
 
     const skierGrid = doc.createElement('div');
     skierGrid.className = 'sg-skier-grid';
-    for (const skier of getAllSkiers()) {
+    for (const skier of getSelectableSkiers()) {
       const info = formatSkierCardInfo(skier);
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = 'sg-skier-card';
       btn.dataset.skierId = info.id;
+      btn.dataset.tier = info.skillTier.toLowerCase();
 
       const top = doc.createElement('div');
       top.className = 'sg-skier-top';
@@ -940,17 +941,25 @@ export class GameUI {
       portrait.className = 'sg-skier-portrait';
       portrait.dataset.variant = info.variant;
       portrait.innerHTML = info.portraitSvg;
+
+      const heading = doc.createElement('div');
+      heading.className = 'sg-skier-heading';
       const nameEl = doc.createElement('span');
       nameEl.className = 'sg-skier-name';
       nameEl.textContent = info.name;
-      top.append(portrait, nameEl);
+      const tierEl = doc.createElement('span');
+      tierEl.className = 'sg-skier-tier';
+      tierEl.textContent = info.skillTier;
+      tierEl.style.backgroundColor = info.tierColor;
+      heading.append(nameEl, tierEl);
 
-      const perk = doc.createElement('span');
-      perk.className = 'sg-skier-perk';
-      perk.textContent = info.perkLabel;
-      perk.style.backgroundColor = info.ribbonColor;
+      top.append(portrait, heading);
 
-      btn.append(top, perk);
+      const taglineEl = doc.createElement('span');
+      taglineEl.className = 'sg-skier-tagline';
+      taglineEl.textContent = info.tagline;
+
+      btn.append(top, taglineEl);
       const handler = (): void => {
         btn.blur();
         this.callbacks.onSelectSkier(info.id);

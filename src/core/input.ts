@@ -51,9 +51,11 @@ export function isEditableKeyboardTarget(target: unknown): boolean {
 export interface PointerInputEvent {
   readonly pointerId?: number;
   readonly pointerType?: string;
+  readonly button?: number;
   readonly clientX: number;
   readonly clientY: number;
   readonly isPrimary?: boolean;
+  readonly target?: unknown;
 }
 
 export interface TouchPointLike {
@@ -71,6 +73,80 @@ export interface TouchInputEvent {
     readonly length: number;
     [index: number]: TouchPointLike | undefined;
   };
+  readonly target?: unknown;
+}
+
+const INTERACTIVE_UI_SELECTOR =
+  '.sg-dev-dock, .sg-sunset-track-wrap.sg-sunset-scrubbable, .sg-overlay, .sg-help-backdrop, button, a, input, select, textarea, label, [role="button"], [role="switch"], [role="slider"]';
+
+const INTERACTIVE_UI_CLASSES = [
+  'sg-dev-dock',
+  'sg-dev-toggle',
+  'sg-sunset-scrubbable',
+  'sg-overlay',
+  'sg-help-backdrop',
+] as const;
+
+interface TargetLike {
+  readonly tagName?: unknown;
+  readonly className?: unknown;
+  readonly classList?: { contains?(token: string): boolean } | null;
+  readonly parentElement?: unknown;
+  getAttribute?(name: string): string | null;
+  closest?(selector: string): unknown;
+}
+
+function hasAnyInteractiveClass(el: TargetLike): boolean {
+  if (el.classList && typeof el.classList.contains === 'function') {
+    for (let i = 0; i < INTERACTIVE_UI_CLASSES.length; i++) {
+      if (el.classList.contains(INTERACTIVE_UI_CLASSES[i]!)) {
+        return true;
+      }
+    }
+  }
+  if (typeof el.className === 'string' && el.className.length > 0) {
+    const tokens = el.className.trim().split(/\s+/);
+    for (let i = 0; i < INTERACTIVE_UI_CLASSES.length; i++) {
+      if (tokens.includes(INTERACTIVE_UI_CLASSES[i]!)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isInteractiveUiTarget(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const candidate = target as TargetLike;
+  if (typeof candidate.closest === 'function') {
+    return Boolean(candidate.closest(INTERACTIVE_UI_SELECTOR));
+  }
+
+  let current: unknown = candidate;
+  for (let hop = 0; hop < 12 && current && typeof current === 'object'; hop++) {
+    const el = current as TargetLike;
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    if (
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      tag === 'INPUT' ||
+      tag === 'SELECT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'LABEL'
+    ) {
+      return true;
+    }
+    const role = typeof el.getAttribute === 'function' ? el.getAttribute('role') : null;
+    if (role === 'button' || role === 'switch' || role === 'slider') {
+      return true;
+    }
+    if (hasAnyInteractiveClass(el)) {
+      return true;
+    }
+    current = el.parentElement;
+  }
+
+  return false;
 }
 
 export interface InputFrameState {
@@ -266,25 +342,40 @@ export class InputManager {
     pointerTarget.addEventListener('touchmove', this.onTouchMoveListener, { passive: true });
     pointerTarget.addEventListener('touchend', this.onTouchEndListener, { passive: true });
     pointerTarget.addEventListener('touchcancel', this.onTouchCancelListener, { passive: true });
+
+    if (keyboardTarget !== pointerTarget) {
+      keyboardTarget.addEventListener('pointerup', this.onPointerUpListener);
+      keyboardTarget.addEventListener('pointercancel', this.onPointerCancelListener);
+      keyboardTarget.addEventListener('touchend', this.onTouchEndListener, { passive: true });
+      keyboardTarget.addEventListener('touchcancel', this.onTouchCancelListener, { passive: true });
+    }
   }
 
   detach(): void {
+    const prevKeyboardTarget = this.keyboardTarget;
+    const prevPointerTarget = this.pointerTarget;
     this.tilt.detach();
-    if (this.keyboardTarget) {
-      this.keyboardTarget.removeEventListener('keydown', this.onKeyDownListener);
-      this.keyboardTarget.removeEventListener('keyup', this.onKeyUpListener);
-      this.keyboardTarget.removeEventListener('blur', this.onBlurListener);
+    if (prevKeyboardTarget) {
+      prevKeyboardTarget.removeEventListener('keydown', this.onKeyDownListener);
+      prevKeyboardTarget.removeEventListener('keyup', this.onKeyUpListener);
+      prevKeyboardTarget.removeEventListener('blur', this.onBlurListener);
+      if (prevKeyboardTarget !== prevPointerTarget) {
+        prevKeyboardTarget.removeEventListener('pointerup', this.onPointerUpListener);
+        prevKeyboardTarget.removeEventListener('pointercancel', this.onPointerCancelListener);
+        prevKeyboardTarget.removeEventListener('touchend', this.onTouchEndListener);
+        prevKeyboardTarget.removeEventListener('touchcancel', this.onTouchCancelListener);
+      }
       this.keyboardTarget = null;
     }
-    if (this.pointerTarget) {
-      this.pointerTarget.removeEventListener('pointerdown', this.onPointerDownListener);
-      this.pointerTarget.removeEventListener('pointermove', this.onPointerMoveListener);
-      this.pointerTarget.removeEventListener('pointerup', this.onPointerUpListener);
-      this.pointerTarget.removeEventListener('pointercancel', this.onPointerCancelListener);
-      this.pointerTarget.removeEventListener('touchstart', this.onTouchStartListener);
-      this.pointerTarget.removeEventListener('touchmove', this.onTouchMoveListener);
-      this.pointerTarget.removeEventListener('touchend', this.onTouchEndListener);
-      this.pointerTarget.removeEventListener('touchcancel', this.onTouchCancelListener);
+    if (prevPointerTarget) {
+      prevPointerTarget.removeEventListener('pointerdown', this.onPointerDownListener);
+      prevPointerTarget.removeEventListener('pointermove', this.onPointerMoveListener);
+      prevPointerTarget.removeEventListener('pointerup', this.onPointerUpListener);
+      prevPointerTarget.removeEventListener('pointercancel', this.onPointerCancelListener);
+      prevPointerTarget.removeEventListener('touchstart', this.onTouchStartListener);
+      prevPointerTarget.removeEventListener('touchmove', this.onTouchMoveListener);
+      prevPointerTarget.removeEventListener('touchend', this.onTouchEndListener);
+      prevPointerTarget.removeEventListener('touchcancel', this.onTouchCancelListener);
       this.pointerTarget = null;
     }
     this.resetAll();
@@ -368,6 +459,8 @@ export class InputManager {
   }
 
   handlePointerDown(event: PointerInputEvent): void {
+    if (typeof event.button === 'number' && event.button !== 0) return;
+    if (isInteractiveUiTarget(event.target)) return;
     if (this.activeInputMode === 'touch') return;
     this.activeInputMode = 'pointer';
     this.beginTrack(
@@ -393,6 +486,7 @@ export class InputManager {
   }
 
   handleTouchStart(event: TouchInputEvent): void {
+    if (isInteractiveUiTarget(event.target)) return;
     if (this.activeInputMode === 'pointer') return;
     const list = event.changedTouches ?? event.touches;
     if (list.length === 0) return;
@@ -466,7 +560,7 @@ export class InputManager {
 
     if (trackId === this.primaryPointerId) {
       this.accumulatedDragPx += dx;
-      if (Math.abs(clientX - track.startX) >= 4) {
+      if (!this.tilt.isActivelySteering && Math.abs(clientX - track.startX) >= 4) {
         this._hasSteered = true;
       }
     }
@@ -474,10 +568,9 @@ export class InputManager {
 
   private releaseTrack(trackId: number): void {
     const track = this.activePointers.get(trackId);
-    if (track) {
-      this.activePointers.delete(trackId);
-      this.pointerTrackPool.push(track);
-    }
+    if (!track) return;
+    this.activePointers.delete(trackId);
+    this.pointerTrackPool.push(track);
     if (trackId === this.primaryPointerId) {
       const next = this.activePointers.keys().next();
       this.primaryPointerId = next.done ? null : next.value;
@@ -497,20 +590,21 @@ export class InputManager {
   sampleFrameInto(out: MutableInputFrameState, recordTiltSteer = true): InputFrameState {
     const keySteer = (this.rightHeld ? 1 : 0) - (this.leftHeld ? 1 : 0);
     const tiltSteer = this.tilt.sampleSteer();
-    const tiltBrake = this.tilt.sampleBrake();
     const tiltActive = this.tilt.isActivelySteering;
     const steer = keySteer !== 0 ? keySteer : tiltActive ? tiltSteer : 0;
     if (recordTiltSteer && tiltActive && Math.abs(tiltSteer) >= 0.12) {
       this._hasSteered = true;
     }
 
-    const allowTouchBrake = !tiltActive;
-    const digitalBrake = this.brakeHeld || (allowTouchBrake && this.touchBrakeHeld);
-    const brakeAmount = digitalBrake ? 1 : tiltActive ? tiltBrake : 0;
+    const screenBrakeHeld = tiltActive
+      ? this.activePointers.size >= 1
+      : this.touchBrakeHeld;
+    const digitalBrake = this.brakeHeld || screenBrakeHeld;
+    const brakeAmount = digitalBrake ? 1 : 0;
 
     const width = this.getViewportWidth();
     // Suppress accidental horizontal touch-drag jitter while live tilt steering is active;
-    // pitch tilt replaces 2-finger screen brake while tilt control is active.
+    // touching and holding anywhere on the playfield brakes in tilt mode.
     const dragPx = tiltActive ? 0 : this.accumulatedDragPx;
     const dragNorm = (dragPx / Math.max(1, width)) * this.dragSensitivity;
 

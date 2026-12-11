@@ -952,6 +952,7 @@ export interface SkierPose {
   readonly grounded: boolean;
   readonly braking: boolean;
   readonly brakeAmount?: number;
+  readonly tuckAmount?: number;
   readonly walking: boolean;
   readonly walkPhaseRad: number;
 }
