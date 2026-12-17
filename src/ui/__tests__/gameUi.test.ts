@@ -177,7 +177,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
     const createdAtInit = doc.createdCount;
-    expect(eventBus.listenerCount()).toBe(2);
+    expect(eventBus.listenerCount()).toBe(4);
     expect(mountEl.children.length).toBe(1);
 
     // Unified carved-wood parchment HUD bar (score | sunset progress bar | pause); zero carry/numeric-clock/legacy chrome
@@ -212,7 +212,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-modal-kicker')).toHaveLength(0);
     expect(mountEl.findByClass('sg-sub-sprig')).toHaveLength(0);
     expect(mountEl.findByClass('sg-modal-sub')[0]!.textContent).toBe(
-      'Gather parcels down the mountain and toss them to the children before sundown!',
+      'Deliver gifts down 12 alpine trails before sundown, or ski freely in Endless Slopes!',
     );
 
     const profiler: ProfilerSnapshot = {
@@ -1327,5 +1327,216 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     uiHybrid.dispose();
     simHybrid.dispose();
+  });
+
+  it('handles Alpine Journey / Endless Slopes menu buttons, Retry Level, compact Endless HUD, and Goal Stage landing card', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 77, gameMode: 'campaign', campaignLevel: 1, eventBus });
+
+    let startCount = 0;
+    let endlessCount = 0;
+    let retryCount = 0;
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onStart: () => {
+        startCount++;
+      },
+      onStartEndless: () => {
+        endlessCount++;
+      },
+      onResume: () => {},
+      onRestart: () => {},
+      onRetryLevel: () => {
+        retryCount++;
+      },
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    });
+    const createdAtInit = doc.createdCount;
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const startBtn = mountEl.findByClass('sg-cta-primary')[0]!;
+    const endlessBtn = mountEl.findByClass('sg-cta-endless')[0]!;
+    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Alpine Journey');
+    expect(endlessBtn.textContent).toContain('Endless Slopes');
+
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'start',
+      },
+      0.016,
+    );
+    expect(endlessBtn.classList.contains('sg-hidden')).toBe(false);
+
+    startBtn.click();
+    endlessBtn.click();
+    expect(startCount).toBe(1);
+    expect(endlessCount).toBe(1);
+
+    // Pause during active campaign reveals Retry Level button
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'paused',
+      },
+      0.016,
+    );
+    const retryBtn = mountEl
+      .findByClass('sg-cta-secondary')
+      .find((b) => b.dataset.action === 'retry-level')!;
+    expect(retryBtn.classList.contains('sg-hidden')).toBe(false);
+    retryBtn.click();
+    expect(retryCount).toBe(1);
+
+    // Goal Stage card renders stats cleanly & displays finale celebration on Level 12
+    sim.startCampaignLevel(12, 'qa');
+    expect(sim.jumpToGoalStageForQA()).toBe(true);
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    const goalPanel = mountEl.findByClass('sg-goal-panel')[0]!;
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
+    expect(goalPanel.dataset.finale).toBe('true');
+    expect(mountEl.findByClass('sg-goal-heading')[0]!.textContent).toContain('Campaign Complete');
+    expect(mountEl.findByClass('sg-goal-gate-center')[0]!.textContent).toContain('Endless Slopes');
+    expect(mountEl.findByClass('sg-level-badge')[0]!.textContent).toContain('Lv 12/12');
+
+    // Endless mode compacts the HUD bar cleanly when clock is hidden
+    sim.startEndlessMode(88);
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(mountEl.findByClass('sg-hud-bar')[0]!.dataset.clockHidden).toBe('true');
+    expect(mountEl.findByClass('sg-sunset-track-wrap')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(true);
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    // In-step worldGeneration transition (nightfall timeout) snaps sunset bar and clears popups while preserving toast
+    sim.startCampaignLevel(2, 'start');
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    eventBus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'dz_1',
+      countDelivered: 1,
+      pointsAwarded: 100,
+      totalScore: 100,
+      timeBonusSec: 2,
+      worldX: 0,
+      worldY: 0,
+      worldZ: -10,
+    });
+    const activePopups = mountEl
+      .findByClass('sg-world-delivery')
+      .filter((el) => !el.classList.contains('sg-hidden'));
+    expect(activePopups).toHaveLength(1);
+
+    sim.setClockElapsedRatio(0.99);
+    for (let i = 0; i < 60 && sim.getState().campaign.attemptNumber === 1; i++) {
+      sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
+    }
+    expect(sim.getState().campaign.attemptNumber).toBe(2);
+
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    const toast = mountEl.findByClass('sg-toast-pill')[0]!;
+    expect(toast.classList.contains('sg-hidden')).toBe(false);
+    expect(toast.textContent).toContain('Night fell on Level 2');
+    expect(mountEl.findByClass('sg-sunset-sun-marker')[0]!.style.left).toBe('0.00%');
+    const postResetPopups = mountEl
+      .findByClass('sg-world-delivery')
+      .filter((el) => !el.classList.contains('sg-hidden'));
+    expect(postResetPopups).toHaveLength(0);
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    ui.dispose();
+    sim.dispose();
+    expect(eventBus.listenerCount()).toBe(0);
   });
 });

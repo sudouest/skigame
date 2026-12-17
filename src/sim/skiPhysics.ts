@@ -1,12 +1,14 @@
 import {
   angleDelta,
   clamp,
+  clampAngleAround,
   degToRad,
   lerp,
   lerpAngle,
   smoothstep,
   wrapAngle,
 } from '../core/math';
+import { GOAL_STAGE_MOTION_TUNING, GOAL_STOP_TARGET_S } from '../content/campaignLevels';
 import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
 import type { SkierDef, SurfaceType } from '../content/types';
 import type {
@@ -177,6 +179,7 @@ export interface PhysicsStepContext {
   readonly ramps: RampPool;
   readonly skiTracks: SkiTrackPool;
   readonly invulnerable: boolean;
+  readonly inGoalStage?: boolean;
 }
 
 /**
@@ -241,6 +244,9 @@ export class SkiPhysics {
   private walkStallTimerSec = 0;
   private tuckDwellSec = 0;
   private tuckAmount = 0;
+  private goalDwellSec = 0;
+  private goalGliding = false;
+  private goalSteerHoldSec = 0;
 
   private readonly moveReq: WorldMoveRequest = createWorldMoveRequest();
   private readonly moveRes: WorldMoveResult = createWorldMoveResult();
@@ -273,6 +279,9 @@ export class SkiPhysics {
     this.walkStallTimerSec = 0;
     this.tuckDwellSec = 0;
     this.tuckAmount = 0;
+    this.goalDwellSec = 0;
+    this.goalGliding = false;
+    this.goalSteerHoldSec = 0;
     this.invalidateSurfaceCache();
     this.invalidateSolverPose();
   }
@@ -338,15 +347,25 @@ export class SkiPhysics {
       Math.abs(skier.posY - this.lastSolverY) > 1e-4 ||
       Math.abs(skier.posZ - this.lastSolverZ) > 1e-4;
 
+    const inGoalStage = Boolean(ctx.inGoalStage);
+    if (!inGoalStage) {
+      this.goalDwellSec = 0;
+      this.goalGliding = false;
+      this.goalSteerHoldSec = 0;
+    }
+
     if (teleported) {
       this.physicallyGrounded = skier.grounded;
       this.airborneTimeSec = skier.grounded ? 0 : AIRBORNE_HYSTERESIS_SEC;
       this.activeRampIndex = -1;
       this.hasJoltContactNormal = false;
-      this.walkingActive = skier.walking;
+      this.walkingActive = inGoalStage ? false : skier.walking;
       this.walkStallTimerSec = 0;
       this.tuckDwellSec = 0;
       this.tuckAmount = 0;
+      this.goalDwellSec = 0;
+      this.goalGliding = false;
+      this.goalSteerHoldSec = 0;
       this.invalidateSurfaceCache();
     }
 
@@ -438,6 +457,7 @@ export class SkiPhysics {
       surface.chasmWipeoutDepth > 0 &&
       surface.macroY - skier.posY >= surface.chasmWipeoutDepth * CHASM_TRAP_DEPTH_FRACTION;
     const canWalkHere =
+      !inGoalStage &&
       this.physicallyGrounded &&
       climbableHere &&
       this.activeRampIndex < 0 &&
@@ -456,7 +476,19 @@ export class SkiPhysics {
     const gripTurnScale = 0.55 + 0.45 * clamp(params.grip, 0.25, 1.3);
     const walkGripScale = this.walkingActive ? Math.max(gripTurnScale, 0.85) : gripTurnScale;
     const responsiveness = effectiveGrounded && !this.walkingActive ? skierDef.handling.turnResponsiveness : 1.0;
-    const turnRateRad = this.feelTuning.baseTurnRateRadPerSec * airTurnScale * walkGripScale * responsiveness;
+    const baseTurnRateRad = this.feelTuning.baseTurnRateRadPerSec * airTurnScale * walkGripScale * responsiveness;
+    const turnRateRad = inGoalStage
+      ? baseTurnRateRad *
+        lerp(
+          GOAL_STAGE_MOTION_TUNING.lowSpeedTurnScale,
+          1.0,
+          smoothstep(
+            0.5,
+            GOAL_STAGE_MOTION_TUNING.lowSpeedTurnThresholdMps,
+            Math.hypot(skier.velX, skier.velZ),
+          ),
+        )
+      : baseTurnRateRad;
     skier.headingRad = wrapAngle(skier.headingRad - steerInput * turnRateRad * dt);
 
     const trailYaw = Math.atan2(-surface.tangentX, -surface.tangentZ);
@@ -464,7 +496,15 @@ export class SkiPhysics {
     const deltaTrail = angleDelta(trailYaw, skier.headingRad);
     const absDeltaTrail = Math.abs(deltaTrail);
 
-    if (!this.walkingActive && absDeltaTrail > RESTORE_TORQUE_START_RAD) {
+    if (inGoalStage) {
+      this.tuckDwellSec = 0;
+      this.tuckAmount = 0;
+      skier.headingRad = clampAngleAround(
+        skier.headingRad,
+        trailYaw,
+        GOAL_STAGE_MOTION_TUNING.maxGoalYawRad,
+      );
+    } else if (!this.walkingActive && absDeltaTrail > RESTORE_TORQUE_START_RAD) {
       const safeFallWeight =
         (1 - clamp(surface.pisteWeight, 0, 1)) * (surface.inChasmZone ? 0 : 1);
       const deltaFall = angleDelta(fallLineYaw, skier.headingRad);
@@ -538,7 +578,24 @@ export class SkiPhysics {
       const rHatY = fHatZ * nx - fHatX * nz;
       const rHatZ = fHatX * ny - fHatY * nx;
 
-      // Project current 3D velocity into tangent plane (strictly energy-conserving: ||v_t|| <= ||v||)
+      if (inGoalStage) {
+        this.stepGoalStageMotion(
+          dt,
+          steerInput,
+          intent.pointerSteerDelta,
+          brakeAmount,
+          surface,
+          trailYaw,
+          fHatX,
+          fHatY,
+          fHatZ,
+          rHatX,
+          rHatY,
+          rHatZ,
+          skier,
+        );
+      } else {
+        // Project current 3D velocity into tangent plane (strictly energy-conserving: ||v_t|| <= ||v||)
       let vFwd = skier.velX * fHatX + skier.velY * fHatY + skier.velZ * fHatZ;
       let vLat = skier.velX * rHatX + skier.velY * rHatY + skier.velZ * rHatZ;
 
@@ -733,16 +790,17 @@ export class SkiPhysics {
         }
       }
 
-      // Safe local fall-line stall pivot when stalling nose-up (disabled while walking or about to walk, in chasms, or steering)
-      if (
-        !this.walkingActive &&
-        this.walkStallTimerSec <= 0 &&
-        vFwd < 1.5 &&
-        fHatY > 0.05 &&
-        !surface.inChasmZone &&
-        Math.abs(steerInput) <= 0.2
-      ) {
-        skier.headingRad = lerpAngle(skier.headingRad, fallLineYaw, 1 - Math.exp(-3.2 * dt));
+        // Safe local fall-line stall pivot when stalling nose-up (disabled while walking or about to walk, in chasms, or steering)
+        if (
+          !this.walkingActive &&
+          this.walkStallTimerSec <= 0 &&
+          vFwd < 1.5 &&
+          fHatY > 0.05 &&
+          !surface.inChasmZone &&
+          Math.abs(steerInput) <= 0.2
+        ) {
+          skier.headingRad = lerpAngle(skier.headingRad, fallLineYaw, 1 - Math.exp(-3.2 * dt));
+        }
       }
     } else {
       this.walkingActive = false;
@@ -818,8 +876,8 @@ export class SkiPhysics {
     req.seatNormalX = nx;
     req.seatNormalY = ny;
     req.seatNormalZ = nz;
-    req.collideHazards = true;
-    req.collideCreatures = true;
+    req.collideHazards = !inGoalStage;
+    req.collideCreatures = !inGoalStage;
     req.isWipeoutTumble = false;
     req.syncPositionFirst = teleported || preClamped;
 
@@ -916,7 +974,7 @@ export class SkiPhysics {
         skier.velZ *= s;
       }
 
-      if (!ctx.invulnerable) {
+      if (!ctx.invulnerable && !inGoalStage) {
         if (res.wallImpactSpeed >= this.feelTuning.wallCrashSpeedMps) {
           outcome.wallImpactKind = 'wall_crash';
           outcome.wallImpactSpeed = res.wallImpactSpeed;
@@ -976,7 +1034,7 @@ export class SkiPhysics {
           ? this.feelTuning.landingPisteWipeoutMps
           : this.feelTuning.landingHardWipeoutMps;
 
-        if (!ctx.invulnerable) {
+        if (!ctx.invulnerable && !inGoalStage) {
           if (normalImpact >= wipeoutThresh) {
             outcome.landingImpactKind = 'hard_landing_wipeout';
             outcome.landingImpactSpeed = normalImpact;
@@ -1280,6 +1338,109 @@ export class SkiPhysics {
     this.lastSampleZ = skier.posZ;
     this.lastSampleSegId = surface.segmentId;
     this.syncSolverPose(skier.posX, skier.posY, skier.posZ);
+  }
+
+  private stepGoalStageMotion(
+    dt: number,
+    steerInput: number,
+    pointerSteerDelta: number,
+    brakeAmount: number,
+    surface: SurfaceSample,
+    trailYaw: number,
+    fHatX: number,
+    fHatY: number,
+    fHatZ: number,
+    rHatX: number,
+    rHatY: number,
+    rHatZ: number,
+    skier: MutableSkierPose,
+  ): void {
+    const tuning = GOAL_STAGE_MOTION_TUNING;
+    this.tuckDwellSec = 0;
+    this.tuckAmount = 0;
+    this.walkingActive = false;
+    this.walkStallTimerSec = 0;
+
+    let vFwd = skier.velX * fHatX + skier.velY * fHatY + skier.velZ * fHatZ;
+    let vLat = skier.velX * rHatX + skier.velY * rHatY + skier.velZ * rHatZ;
+
+    this.goalDwellSec += dt;
+    const absDragDelta = Math.abs(pointerSteerDelta);
+    if (Math.abs(steerInput) >= tuning.reGlideSteerThreshold) {
+      this.goalSteerHoldSec += dt;
+    } else if (absDragDelta >= 0.0025) {
+      this.goalSteerHoldSec += Math.min(0.06, absDragDelta * 2.4);
+    } else {
+      this.goalSteerHoldSec = Math.max(0, this.goalSteerHoldSec - dt * 0.65);
+    }
+
+    if (brakeAmount > 0.08) {
+      this.goalGliding = false;
+    } else if (
+      !this.goalGliding &&
+      this.goalSteerHoldSec >= tuning.reGlideDwellSec &&
+      (this.goalDwellSec >= 0.45 || vFwd <= tuning.reGlideSpeedThresholdMps)
+    ) {
+      this.goalGliding = true;
+    }
+
+    if (brakeAmount > 0.01) {
+      const brakeDecel = this.feelTuning.brakeDecelMps2 * brakeAmount * dt;
+      if (vFwd > 0) {
+        vFwd = Math.max(0, vFwd - brakeDecel);
+      } else if (vFwd < 0) {
+        vFwd = Math.min(0, vFwd + brakeDecel);
+      }
+      vLat *= Math.exp(-12.0 * brakeAmount * dt);
+    } else if (!this.goalGliding) {
+      if (Math.abs(vFwd) <= tuning.stopSnapSpeedMps) {
+        vFwd = 0;
+        vLat = 0;
+      } else {
+        const remDist = GOAL_STOP_TARGET_S - surface.s;
+        const decel =
+          remDist > 2.0
+            ? clamp((vFwd * vFwd) / (2 * remDist), tuning.minCoastDecelMps2, tuning.maxCoastDecelMps2)
+            : tuning.postTargetDecelMps2;
+        vFwd = vFwd > 0 ? Math.max(0, vFwd - decel * dt) : Math.min(0, vFwd + decel * dt);
+        vLat *= Math.exp(-10.0 * dt);
+      }
+    } else {
+      if (vFwd < tuning.glideTargetSpeedMps) {
+        vFwd = Math.min(tuning.glideTargetSpeedMps, Math.max(0, vFwd) + tuning.glideAccelMps2 * dt);
+      } else {
+        vFwd = Math.max(tuning.glideTargetSpeedMps, vFwd - tuning.minCoastDecelMps2 * dt);
+      }
+      vLat *= Math.exp(-14.0 * dt);
+    }
+
+    if (surface.s <= 4.0 && vFwd < 0) {
+      vFwd = 0;
+    }
+
+    skier.velX = fHatX * vFwd + rHatX * vLat;
+    skier.velY = fHatY * vFwd + rHatY * vLat;
+    skier.velZ = fHatZ * vFwd + rHatZ * vLat;
+
+    const lateralLimitM = Math.min(
+      tuning.lateralSoftLimitM,
+      Math.max(6.0, surface.halfWidth - 2.0),
+    );
+    if (Math.abs(surface.x) > lateralLimitM) {
+      const tRightX = -surface.tangentZ;
+      const tRightZ = surface.tangentX;
+      const rLen = Math.hypot(tRightX, tRightZ);
+      if (rLen > 1e-4) {
+        const rx = tRightX / rLen;
+        const rz = tRightZ / rLen;
+        const outVel = skier.velX * rx + skier.velZ * rz;
+        if (surface.x * outVel > 0) {
+          skier.velX -= rx * outVel;
+          skier.velZ -= rz * outVel;
+          skier.headingRad = lerpAngle(skier.headingRad, trailYaw, 1 - Math.exp(-6.0 * dt));
+        }
+      }
+    }
   }
 
   private enforceFloorSafetyClamp(

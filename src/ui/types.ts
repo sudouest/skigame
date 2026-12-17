@@ -82,8 +82,10 @@ export function createLeakCheckStatus(): MutableLeakCheckStatus {
 
 export interface GameUICallbacks {
   onStart(): void;
+  onStartEndless?(): void;
   onResume(): void;
   onRestart(): void;
+  onRetryLevel?(): void;
   onReturnToMenu?(): void;
   onSelectSkier(skierId: string): void;
   onTogglePause(): void;

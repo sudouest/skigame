@@ -57,6 +57,14 @@ import {
   resolvePresentTier,
   resolveSkierVisualScale,
   resolveStageRockStyle,
+  CAMPAIGN_LEVELS,
+  CAMPAIGN_LEVEL_COUNT,
+  CAMPAIGN_MODE_NAME,
+  ENDLESS_MODE_NAME,
+  getAllCampaignLevels,
+  getCampaignLevelDef,
+  GOAL_STAGE_ID,
+  resolveGoalGateChoice,
 } from './index';
 
 describe('content registries & invariants', () => {
@@ -628,5 +636,68 @@ describe('content registries & invariants', () => {
     expect(custom.skiFeel.wallCrashSpeedMps).toBe(18);
     expect(custom.skiFeel.landingPisteWipeoutMps).toBe(30);
     expect(custom.skiFeel.landingHardWipeoutMps).toBe(20);
+  });
+
+  it('defines 12 progressive campaign levels across 4 character bands and keeps Goal Stage separate from forkable stages', () => {
+    expect(CAMPAIGN_MODE_NAME).toBe('Alpine Journey');
+    expect(ENDLESS_MODE_NAME).toBe('Endless Slopes');
+    expect(CAMPAIGN_LEVEL_COUNT).toBe(12);
+
+    const levels = getAllCampaignLevels();
+    expect(levels).toHaveLength(12);
+    expect(getAllStages()).toHaveLength(5);
+    const goalStage = getStageDef(GOAL_STAGE_ID);
+    expect(goalStage?.id).toBe(GOAL_STAGE_ID);
+
+    const expectedBands = [
+      'badger',
+      'badger',
+      'badger',
+      'gnome',
+      'gnome',
+      'gnome',
+      'fox',
+      'fox',
+      'fox',
+      'jackalope',
+      'jackalope',
+      'jackalope',
+    ] as const;
+    const expectedSkiers = {
+      badger: 'skier_badger',
+      gnome: 'skier_gnome',
+      fox: 'skier_fox',
+      jackalope: 'skier_jackalope',
+    } as const;
+
+    for (let i = 0; i < levels.length; i++) {
+      const lvl = levels[i]!;
+      expect(lvl.levelNumber).toBe(i + 1);
+      expect(getCampaignLevelDef(i + 1)).toBe(lvl);
+      expect(lvl.band).toBe(expectedBands[i]);
+      expect(lvl.recommendedSkierId).toBe(expectedSkiers[lvl.band]);
+      expect(getStageDef(lvl.startStageId)).toBeDefined();
+      expect(lvl.allowedStageIds.length).toBeGreaterThanOrEqual(2);
+      for (const sid of lvl.allowedStageIds) {
+        expect(getStageDef(sid)).toBeDefined();
+      }
+      if (i > 0) {
+        const prev = levels[i - 1]!;
+        expect(lvl.treeDepth).toBeGreaterThanOrEqual(prev.treeDepth);
+        expect(lvl.modifiers.extraHalfWidthM).toBeLessThanOrEqual(prev.modifiers.extraHalfWidthM);
+        expect(lvl.modifiers.pitchScale).toBeGreaterThanOrEqual(prev.modifiers.pitchScale);
+        expect(lvl.modifiers.obstacleSpacingScale).toBeLessThanOrEqual(
+          prev.modifiers.obstacleSpacingScale,
+        );
+      }
+    }
+
+    expect(getCampaignLevelDef(0)).toBeUndefined();
+    expect(getCampaignLevelDef(13)).toBeUndefined();
+    expect(resolveGoalGateChoice(-18.5)).toBe('replay');
+    expect(resolveGoalGateChoice(-9.25)).toBe('next');
+    expect(resolveGoalGateChoice(0)).toBe('next');
+    expect(resolveGoalGateChoice(9.25)).toBe('next');
+    expect(resolveGoalGateChoice(18.5)).toBe('restart');
   });
 });

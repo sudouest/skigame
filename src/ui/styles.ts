@@ -1825,6 +1825,132 @@ export const HUD_STYLES = `
   outline-offset: 2px;
 }
 
+.sg-hud-bar[data-clock-hidden='true'] {
+  width: auto;
+  padding-right: 18px;
+}
+
+.sg-level-badge {
+  margin-top: 4px;
+  padding: 2px 11px;
+  border-radius: 999px;
+  border: 1.5px solid #7c3f1d;
+  background: linear-gradient(180deg, #fbf1da, #ebd8b0);
+  color: #3b2010;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  box-shadow: 0 2px 6px rgba(32, 16, 6, 0.25);
+  pointer-events: none;
+}
+
+.sg-cta-endless {
+  min-width: 224px;
+}
+
+.sg-goal-panel {
+  position: fixed;
+  left: 50%;
+  top: 84px;
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 24px));
+  padding: 14px 18px 13px;
+  border-radius: 16px;
+  border: 2.5px solid #6b3819;
+  background: linear-gradient(180deg, rgba(251, 241, 218, 0.96), rgba(238, 221, 186, 0.96));
+  box-shadow:
+    0 12px 28px rgba(24, 12, 5, 0.34),
+    inset 0 1px 0 rgba(255, 252, 242, 0.85);
+  color: #3b2010;
+  text-align: center;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.sg-goal-panel[data-finale='true'] {
+  border-color: #d97706;
+  box-shadow:
+    0 14px 32px rgba(24, 12, 5, 0.38),
+    0 0 20px rgba(251, 191, 36, 0.42),
+    inset 0 1px 0 rgba(255, 252, 242, 0.95);
+}
+
+.sg-goal-heading {
+  font-size: 16px;
+  font-weight: 900;
+  color: #3b2010;
+  margin-bottom: 3px;
+}
+
+.sg-goal-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6b4426;
+  margin-bottom: 10px;
+}
+
+.sg-goal-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sg-goal-stat-box {
+  padding: 6px 6px 5px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(124, 63, 29, 0.25);
+  background: rgba(255, 250, 238, 0.72);
+}
+
+.sg-goal-stat-label {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #7c4d2b;
+}
+
+.sg-goal-stat-val {
+  display: block;
+  font-size: 14px;
+  font-weight: 900;
+  color: #2f190b;
+}
+
+.sg-goal-gates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.sg-goal-gate-pill {
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(107, 56, 25, 0.3);
+  background: rgba(255, 248, 230, 0.85);
+  color: #4a2813;
+}
+
+.sg-goal-gate-center {
+  border-color: #2f7d44;
+  background: rgba(224, 247, 231, 0.9);
+  color: #164e27;
+}
+
+.sg-dev-campaign-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sg-dev-campaign-row .sg-dev-select {
+  flex: 1;
+}
+
 @media (max-width: 640px) {
   .sg-hud-bar {
     padding: 5px 20px;

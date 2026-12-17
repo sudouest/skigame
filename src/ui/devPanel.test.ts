@@ -7,7 +7,7 @@ import {
   type TiltPermissionHost,
 } from '../core/input';
 import type { ProfilerSnapshot } from '../core/profiler';
-import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
+import { createInactiveCampaignState, type ReadonlySimState, type SimEventMap } from '../sim/contracts';
 import {
   DevPanel,
   DEV_MODE_STORAGE_KEY,
@@ -263,6 +263,7 @@ function makeMockSimState(overrides?: {
 
   return {
     tickCount: 0,
+    worldGeneration: 0,
     elapsedSec: 0,
     distanceM: 0,
     paused: false,
@@ -274,6 +275,7 @@ function makeMockSimState(overrides?: {
     maxTimeSec: overrides?.maxTimeSec ?? 90,
     clockDrainRate: 1,
     sunsetProgress: 0,
+    campaign: createInactiveCampaignState(),
     skierId: 'skier_fox',
     skierState: 'skiing',
     prevSkier: {} as ReadonlySimState['prevSkier'],
@@ -893,5 +895,71 @@ describe('GameUI sunset timer scrubbing', () => {
     panel.dispose();
     ui.dispose();
     input.detach();
+  });
+
+  it('mounts optional Campaign level selector and Goal jump button cleanly when callbacks are provided', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const keyboardTarget = new MockKeyboardTarget();
+    const onSelectCampaignLevel = vi.fn();
+    const onJumpToGoal = vi.fn();
+
+    const panel = new DevPanel(
+      mount as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+        onSelectCampaignLevel,
+        onJumpToGoal,
+      },
+      keyboardTarget,
+    );
+
+    const selects = mount.findAllByClass('sg-dev-select');
+    expect(selects).toHaveLength(2);
+    const campSelect = selects[0]!;
+    expect(campSelect.getAttribute('aria-label')).toBe('Campaign Level');
+    expect(campSelect.children).toHaveLength(12);
+    expect(campSelect.children[0]!.textContent).toContain('Morning Meadow');
+    expect(campSelect.children[11]!.textContent).toContain('Sunset Summit');
+
+    campSelect.value = '6';
+    campSelect.dispatch('change');
+    expect(onSelectCampaignLevel).toHaveBeenCalledWith(6);
+
+    const campRow = mount.findByClass('sg-dev-campaign-row')!;
+    const goalBtn = campRow.children.find((el) => el.textContent === 'Goal')!;
+    goalBtn.dispatch('click');
+    expect(onJumpToGoal).toHaveBeenCalledTimes(1);
+
+    panel.update({
+      simState: makeMockSimState(),
+      overlayMode: 'playing',
+      selectedStageId: 'powder-bowl',
+      stageFlow: 'normal',
+      autoTimerEnabled: true,
+      timeScale: 1,
+      campaignLevel: 8,
+    });
+    expect(campSelect.value).toBe('8');
+    expect(goalBtn.disabled).toBe(false);
+
+    panel.update({
+      simState: makeMockSimState(),
+      overlayMode: 'gameover',
+      selectedStageId: 'powder-bowl',
+      stageFlow: 'normal',
+      autoTimerEnabled: true,
+      timeScale: 1,
+      campaignLevel: 8,
+    });
+    expect(goalBtn.disabled).toBe(true);
+
+    panel.dispose();
+    expect(keyboardTarget.listenerCount('keydown')).toBe(0);
+    expect(mount.children).toHaveLength(0);
   });
 });

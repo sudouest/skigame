@@ -8,6 +8,7 @@ import {
 } from '../../../content/characters';
 import {
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createMountainSampleOut,
   createSurfaceSample,
   type MountainSampleOut,
@@ -204,6 +205,7 @@ function createMockSimState(skierId: string, tickCount: number): ReadonlySimStat
 
   return {
     tickCount,
+    worldGeneration: 0,
     elapsedSec: tickCount * 0.05,
     distanceM: 10,
     paused: false,
@@ -215,6 +217,7 @@ function createMockSimState(skierId: string, tickCount: number): ReadonlySimStat
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress: 0,
+    campaign: createInactiveCampaignState(),
     airlift: createInactiveAirliftState(),
     skierId,
     skierState: 'skiing',

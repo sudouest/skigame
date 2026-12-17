@@ -173,6 +173,7 @@ export class ThreeRenderer {
   private lastOriginOffsetY = 0;
   private lastOriginOffsetZ = 0;
   private lastTickCount = -1;
+  private lastWorldGeneration = -1;
   private lastActiveStageId = '';
   private lastRootSegmentSeed = -1;
   private smokeClockSec = 0;
@@ -551,9 +552,11 @@ export class ThreeRenderer {
     this.stumbleBurstVfx.reset();
     this.goldenGlowShockwaveVfx.reset();
     this.skiTracks.reset();
+    this.snowVfx.reset();
     this.skierRig.reset();
     this.rescueHelicopter.reset();
     this.lastTickCount = -1;
+    this.lastWorldGeneration = simState ? simState.worldGeneration : -1;
     this.lastActiveStageId = '';
     this.lastRootSegmentSeed = -1;
   }
@@ -579,6 +582,7 @@ export class ThreeRenderer {
 
     // Safeguard in case state reset or rebased before event listener attachment
     if (
+      simState.worldGeneration !== this.lastWorldGeneration ||
       simState.tickCount < this.lastTickCount ||
       simState.rebase.rebaseCount < this.lastRebaseCount ||
       sameTickRunReset
@@ -610,6 +614,7 @@ export class ThreeRenderer {
       this.syncNoiseOriginUniforms();
     }
     this.lastTickCount = simState.tickCount;
+    this.lastWorldGeneration = simState.worldGeneration;
     this.lastActiveStageId = simState.activeStageId;
     this.lastRootSegmentSeed = simState.trailWindow.curr.seed;
 

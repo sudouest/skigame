@@ -253,6 +253,18 @@ export class LayoutEngine {
     pools: EntityPools,
     mountainField?: MountainFieldView,
   ): LayoutBakeResult {
+    if (segment.isGoalStage) {
+      return {
+        deliveryZoneCount: 0,
+        hazardCount: 0,
+        presentCount: 0,
+        creatureCount: 0,
+        rampCount: 0,
+        slalomGateCount: 0,
+      };
+    }
+
+    const overrides = segment.spine.difficultyOverrides;
     const segRng = this.rng.fork(segment.id * 97 + 13);
     this.segmentOccupationGrid.clear();
     this.rampWindows.length = 0;
@@ -426,11 +438,14 @@ export class LayoutEngine {
     const diffProg = isProg
       ? clamp(segment.startDistanceM / this.difficultyTuning.obstacleRampDistanceM, 0, 1)
       : 1.0;
-    const obstacleSpacingScale = computeProgressiveObstacleSpacingScale(
-      segment.startDistanceM,
-      isProg,
-      this.difficultyTuning,
-    );
+    const obstacleSpacingScale =
+      overrides !== null
+        ? overrides.obstacleSpacingScale
+        : computeProgressiveObstacleSpacingScale(
+            segment.startDistanceM,
+            isProg,
+            this.difficultyTuning,
+          );
 
     const obstacleRules = segment.stage.layout.obstacles;
     if (obstacleRules.length > 0 && maxHazardS > minContentS + 20) {
@@ -536,7 +551,11 @@ export class LayoutEngine {
 
     // 5. World-Space Creature Spawns (Bear Patrol — delayed past opening summit meadow)
     const creatureRules = segment.stage.layout.creatures;
-    if (creatureRules.length > 0 && maxHazardS > minContentS + 45) {
+    if (
+      (overrides === null || overrides.creaturesEnabled) &&
+      creatureRules.length > 0 &&
+      maxHazardS > minContentS + 45
+    ) {
       const rule = this.pickWeightedCreatureRule(creatureRules, segRng);
       const creatureDef = rule ? getCreatureDef(rule.creatureId) : undefined;
       if (rule && creatureDef) {
@@ -549,7 +568,7 @@ export class LayoutEngine {
         while (cursorS < maxHazardS - 18 && placedForSeg < maxSegCreatures) {
           const s = clamp(cursorS, minContentS + 30, maxHazardS - 14);
           const absDist = segment.startDistanceM + s;
-          if ((!isProg || absDist >= 650) && !this.isInsideRampWindow(s)) {
+          if ((!isProg || overrides !== null || absDist >= 650) && !this.isInsideRampWindow(s)) {
             segment.sampleSpineFrame(s, this.scratchFrame);
             const hw = this.scratchFrame.halfWidth;
             const side = segRng.nextBool(0.5) ? 1 : -1;

@@ -19,6 +19,7 @@ import { Profiler } from '../../../core/profiler';
 import {
   CREATURE_PHASE_TELEGRAPH,
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
@@ -394,6 +395,7 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
 
   return {
     tickCount: 120,
+    worldGeneration: 0,
     elapsedSec: 2.0,
     distanceM: 50,
     paused: false,
@@ -405,6 +407,7 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress: 0,
+    campaign: createInactiveCampaignState(),
     airlift: createInactiveAirliftState(),
     skierId: 'skier_fox',
     skierState: 'skiing',

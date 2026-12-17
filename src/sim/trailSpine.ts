@@ -1,6 +1,11 @@
 import { clamp, degToRad, lerp, smoothstep, smootherstep, wrapAngle } from '../core/math';
 import { SeededRng } from '../core/rng';
 import {
+  GOAL_STAGE_HALF_WIDTH_M,
+  GOAL_WIDEN_RAMP_M,
+  type LevelDifficultyModifiers,
+} from '../content/campaignLevels';
+import {
   computeProgressiveExtraHalfWidthM,
   computeProgressivePitchScale,
   PROGRESSIVE_DIFFICULTY_TUNING,
@@ -100,8 +105,13 @@ export interface TrailSpineConfig {
   readonly targetBranchYawRad?: number;
   /** Optional bisector yaw (rad) between this fork child and its twin for the signed divergence floor (G2). */
   readonly bisectorYawRad?: number;
-  /** Deterministic list of already-integrated sibling/cousin spines to repel laterally during LUT integration (G2). */
+  /** Optional deterministic list of already-integrated sibling/cousin spines to repel laterally during LUT integration (G2). */
   readonly avoidSpines?: readonly TrailSpine[];
+  /** Depth inside a campaign stage tree (1-indexed for playable segments; treeDepth+1 for Goal Stage). */
+  readonly treeDepth?: number;
+  readonly isGoalStage?: boolean;
+  readonly isFinaleGoalStage?: boolean;
+  readonly difficultyOverrides?: LevelDifficultyModifiers | null;
 }
 
 interface MutableMacroNodes extends SpineMacroNodesView {
@@ -155,6 +165,12 @@ export class TrailSpine implements SpineView {
   readonly length: number;
   readonly startDistanceM: number;
   readonly progressiveDifficulty: boolean;
+  readonly treeDepth: number;
+  readonly isGoalStage: boolean;
+  readonly isFinaleGoalStage: boolean;
+  readonly difficultyOverrides: LevelDifficultyModifiers | null;
+  readonly maxHalfWidth: number;
+  readonly maxHalfWidthSlope: number;
   readonly skirtWidth: number;
   readonly divider: IslandDividerConfig | null;
 
@@ -236,16 +252,25 @@ export class TrailSpine implements SpineView {
     this.length = Math.max(60, config.length);
     this.startDistanceM = Math.max(0, config.startDistanceM ?? 0);
     this.progressiveDifficulty = Boolean(config.progressiveDifficulty);
+    this.treeDepth = config.treeDepth ?? 0;
+    this.isGoalStage = Boolean(config.isGoalStage);
+    this.isFinaleGoalStage = Boolean(config.isFinaleGoalStage);
+    this.difficultyOverrides = config.difficultyOverrides ?? null;
     const difficultyTuning = config.difficultyTuning ?? PROGRESSIVE_DIFFICULTY_TUNING;
     this.skirtWidth = config.stage.terrain.skirtWidth;
-    const extraHalfWidthM = computeProgressiveExtraHalfWidthM(
-      this.startDistanceM,
-      this.progressiveDifficulty,
-      difficultyTuning,
-    );
-    const defaultHalfWidth =
-      0.5 * (config.stage.terrain.halfWidth[0] + config.stage.terrain.halfWidth[1]) +
-      extraHalfWidthM;
+    const extraHalfWidthM = this.isGoalStage
+      ? 0
+      : this.difficultyOverrides !== null
+        ? Math.max(0, this.difficultyOverrides.extraHalfWidthM)
+        : computeProgressiveExtraHalfWidthM(
+            this.startDistanceM,
+            this.progressiveDifficulty,
+            difficultyTuning,
+          );
+    const defaultHalfWidth = this.isGoalStage
+      ? GOAL_STAGE_HALF_WIDTH_M
+      : 0.5 * (config.stage.terrain.halfWidth[0] + config.stage.terrain.halfWidth[1]) +
+        extraHalfWidthM;
     this.endHalfWidthValue = config.endHalfWidth ?? defaultHalfWidth;
 
     this._fork = {
@@ -267,18 +292,22 @@ export class TrailSpine implements SpineView {
     const waveRng = rng.fork('slope_waves');
     this.mogulPhaseA = rng.nextRange(0, Math.PI * 2);
     this.mogulPhaseB = rng.nextRange(0, Math.PI * 2);
-    this.mogulAmplitude = config.stage.terrain.mogulDensity * 0.52;
+    this.mogulAmplitude = this.isGoalStage ? 0 : config.stage.terrain.mogulDensity * 0.52;
     this.pisteWavePhaseA = waveRng.nextRange(0, Math.PI * 2);
     this.pisteWavePhaseB = waveRng.nextRange(0, Math.PI * 2);
-    this.pisteWaveAmplitude = clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
+    this.pisteWaveAmplitude = this.isGoalStage
+      ? 0
+      : clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
 
-    const baseHalfWidth =
-      rng.nextRange(config.stage.terrain.halfWidth[0], config.stage.terrain.halfWidth[1]) +
-      extraHalfWidthM;
+    const baseHalfWidth = this.isGoalStage
+      ? GOAL_STAGE_HALF_WIDTH_M
+      : rng.nextRange(config.stage.terrain.halfWidth[0], config.stage.terrain.halfWidth[1]) +
+        extraHalfWidthM;
 
     // Optional Model B inline IslandDivider (placed safely away from start & fork runway)
     let divider: IslandDividerConfig | null = null;
     if (
+      !this.isGoalStage &&
       (config.allowIslandDivider ?? true) &&
       this.length >= 220 &&
       rng.nextBool(config.stage.layout.islandDividerChance)
@@ -305,7 +334,7 @@ export class TrailSpine implements SpineView {
 
     // Generate smooth S-curve curvature lobes
     const lobes: CurvatureLobe[] = [];
-    const lobeCount = 3;
+    const lobeCount = this.isGoalStage ? 0 : 3;
     const minK = config.stage.terrain.curveStrength[0];
     const maxK = config.stage.terrain.curveStrength[1];
     const startSign =
@@ -320,11 +349,15 @@ export class TrailSpine implements SpineView {
     }
 
     // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
-    const pitchScale = computeProgressivePitchScale(
-      this.startDistanceM,
-      this.progressiveDifficulty,
-      difficultyTuning,
-    );
+    const pitchScale = this.isGoalStage
+      ? 1.0
+      : this.difficultyOverrides !== null
+        ? clamp(this.difficultyOverrides.pitchScale, 0.5, 1.35)
+        : computeProgressivePitchScale(
+            this.startDistanceM,
+            this.progressiveDifficulty,
+            difficultyTuning,
+          );
     const pitchMinDeg = config.stage.terrain.pitchDeg[0] * pitchScale;
     const pitchMaxDeg = config.stage.terrain.pitchDeg[1] * pitchScale;
     const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);
@@ -359,6 +392,13 @@ export class TrailSpine implements SpineView {
     };
 
     const evalHalfWidth = (s: number): number => {
+      if (this.isGoalStage) {
+        return lerp(
+          config.startHalfWidth,
+          GOAL_STAGE_HALF_WIDTH_M,
+          smootherstep(0, GOAL_WIDEN_RAMP_M, s),
+        );
+      }
       let hw = baseHalfWidth;
       if (config.isForkChild) {
         const blend = smoothstep(0, 38, s);
@@ -762,6 +802,9 @@ export class TrailSpine implements SpineView {
       repelUrgentStrength: number,
       repelTwinUrgent: boolean,
     ): number => {
+      if (this.isGoalStage) {
+        return 0;
+      }
       const startEnv = smoothstep(0, 10, s);
       const endEnv = 1 - smoothstep(this.length - 58, this.length - 16, s);
       let k = 0;
@@ -886,6 +929,11 @@ export class TrailSpine implements SpineView {
 
     let smoothPitchBiasRad = 0;
     const evalPitch = (s: number, pitchBiasRad: number): number => {
+      if (this.isGoalStage) {
+        const goalPitchRad = -degToRad(1.0);
+        const blend = smootherstep(0, GOAL_WIDEN_RAMP_M, s);
+        return clamp(lerp(config.startPitchRad, goalPitchRad, blend), -degToRad(40), -degToRad(0.8));
+      }
       const wave =
         Math.sin(s * rollerFreq * Math.PI * 2 + pitchPhaseA) * 0.5 +
         Math.sin(s * rollerFreq * 1.9 * Math.PI * 2 + pitchPhaseB) * 0.32 +
@@ -947,7 +995,9 @@ export class TrailSpine implements SpineView {
         avoidRepelScratch.twinUrgent,
       );
       const pitch = evalPitch(s, smoothPitchBiasRad);
-      const targetBank = clamp(config.stage.terrain.bankingFactor * k * 20.0, -0.34, 0.34);
+      const targetBank = this.isGoalStage
+        ? 0
+        : clamp(config.stage.terrain.bankingFactor * k * 20.0, -0.34, 0.34);
       smoothBank = i === 0 ? targetBank : smoothBank + (targetBank - smoothBank) * 0.12;
       const bankSeamEnv =
         smoothstep(0, 10, s) * (1 - smoothstep(this.length - 18, this.length - 2, s));
@@ -1005,6 +1055,17 @@ export class TrailSpine implements SpineView {
         curYaw = wrapAngle(curYaw + midK * stepDs);
       }
     }
+
+    let maxHalfWidthSlope = 0;
+    for (let i = 1; i < this.lutCount; i++) {
+      const prevS = (i - 1) * this.lutStep;
+      const curS = i === this.lutCount - 1 ? this.length : i * this.lutStep;
+      const ds = Math.max(1e-4, curS - prevS);
+      const hwSlope = Math.abs(this.lutHalfWidth[i]! - this.lutHalfWidth[i - 1]!) / ds;
+      if (hwSlope > maxHalfWidthSlope) maxHalfWidthSlope = hwSlope;
+    }
+    this.maxHalfWidth = maxHalfWidth;
+    this.maxHalfWidthSlope = maxHalfWidthSlope;
 
     const boundsPad = maxHalfWidth + this.skirtWidth + 2;
     this._boundsMinX = minX - boundsPad;

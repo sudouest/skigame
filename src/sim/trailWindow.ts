@@ -6,13 +6,15 @@ import {
   PROGRESSIVE_DIFFICULTY_TUNING,
   type ProgressiveDifficultyTuning,
 } from '../content/gameplayTuning';
-import { getAllStages, getStageDef } from '../content/stages';
+import { GOAL_STAGE_HALF_WIDTH_M, GOAL_STAGE_LENGTH_M } from '../content/campaignLevels';
+import { getAllStages, getStageDef, GOAL_STAGE_ID } from '../content/stages';
 import type { StageDef } from '../content/types';
 import {
   createSpineFrameOut,
   createSpineProjectionOut,
   type ActiveTrackProjectionOut,
   type ActiveTrackProjector,
+  type CampaignTreeConfig,
   type MountainSpineSource,
   type SpineFrameOut,
   type SpineProjectionOut,
@@ -36,6 +38,7 @@ export type { TrailForkMode };
 export interface TrailWindowResetOptions {
   readonly progressiveDifficulty?: boolean;
   readonly forkMode?: TrailForkMode;
+  readonly campaignTree?: CampaignTreeConfig | null;
 }
 
 export interface SegmentInitData {
@@ -103,6 +106,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   private readonly stageResolver: ((id: string) => StageDef | undefined) | undefined;
   private progressiveDifficulty: boolean;
   private forkMode: TrailForkMode = 'normal';
+  private campaignTree: CampaignTreeConfig | null = null;
   private readonly difficultyTuning: ProgressiveDifficultyTuning;
 
   // Pre-allocated query scratch structs (zero hot-loop heap allocations)
@@ -141,6 +145,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     progressiveDifficulty = false,
     difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
     forkMode: TrailForkMode = 'normal',
+    campaignTree: CampaignTreeConfig | null = null,
   ) {
     this.rng = new SeededRng(seed);
     this.initialStageId = initialStageId;
@@ -149,6 +154,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.progressiveDifficulty = progressiveDifficulty;
     this.difficultyTuning = difficultyTuning;
     this.forkMode = forkMode;
+    this.campaignTree = campaignTree;
     this.reset(seed, initialStageId);
   }
 
@@ -194,6 +200,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     if (options?.forkMode !== undefined) {
       this.forkMode = options.forkMode;
     }
+    if (options?.campaignTree !== undefined) {
+      this.campaignTree = options.campaignTree;
+    }
     this.rng = new SeededRng(seed);
     this.nextSegmentId = 1;
     this.prev = null;
@@ -222,7 +231,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const startHalfWidth =
       0.5 * (stage.terrain.halfWidth[0] + stage.terrain.halfWidth[1]) +
       this.computeExtraHalfWidth(0);
-    const startPitch = -degToRad(0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1]));
+    const pitchScale = this.campaignTree ? this.campaignTree.modifiers.pitchScale : 1.0;
+    const startPitch =
+      -degToRad(0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1])) * pitchScale;
+    const rootDepth = this.campaignTree ? 1 : 0;
 
     const curr = this.createSegment({
       slot: 'curr',
@@ -236,7 +248,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       startPitchRad: startPitch,
       startHalfWidth,
       prevSegmentId: null,
-      hasFork: !this.progressiveDifficulty,
+      hasFork: this.campaignTree ? this.shouldSegmentFork(rootDepth, false) : !this.progressiveDifficulty,
       isForkChild: false,
       forkSide: 'none',
       seamWorldX: 0,
@@ -245,6 +257,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       seamYawRad: 0,
       allowIslandDivider: true,
       hasUpstreamParent: false,
+      treeDepth: rootDepth,
+      isGoalStage: false,
+      isFinaleGoalStage: false,
     });
     this.curr = curr;
     // S6 ordering fix: build lookahead & rebuild elevationSpines + notify MountainField BEFORE firing onSegmentCreated
@@ -461,7 +476,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       const seamFwdZ = -Math.cos(seamYaw);
       const alongSeam = (posX - seamX) * seamFwdX + (posZ - seamZ) * seamFwdZ;
 
-      if (alongSeam <= 0) {
+      if (alongSeam <= 0 && !bestSeg.isGoalStage) {
         this.projectFullSegment(this.curr, posX, posZ, this.queryScratchB);
         bestSeg = this.curr;
         bestS = this.queryScratchB.s;
@@ -665,12 +680,21 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     promotedLeft: TrailSpine | null,
     promotedRight: TrailSpine | null,
   ): void {
+    this._horizonSpines.length = 0;
+    this._horizon2Spines.length = 0;
+    if (this.curr.isGoalStage) {
+      this.curr.spine.setHasDownstreamChildren(false);
+      return;
+    }
+
     const endPose = this.curr.getEndPose();
+    const currChildDepth = this.campaignTree ? this.curr.treeDepth + 1 : 0;
     if (this.curr.fork.hasFork) {
       const leftId = this.curr.fork.leftStageId ?? this.curr.stageId;
       const rightId = this.curr.fork.rightStageId ?? this.curr.stageId;
       const leftStage = this.requireStage(leftId);
       const rightStage = this.requireStage(rightId);
+      const childForks = this.shouldSegmentFork(currChildDepth, false);
 
       const branchHalfWidth = 0.5 * endPose.halfWidth;
       const r0X = Math.cos(endPose.yawRad);
@@ -693,7 +717,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
               startPitchRad: endPose.pitchRad,
               startHalfWidth: branchHalfWidth,
               prevSegmentId: this.curr.id,
-              hasFork: !this.progressiveDifficulty,
+              hasFork: childForks,
               isForkChild: true,
               forkSide: 'left',
               seamWorldX: endPose.posX,
@@ -703,6 +727,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
               hasUpstreamParent: true,
               targetBranchYawRad: clamp(endPose.yawRad * 0.5 + degToRad(22), -degToRad(44), degToRad(44)),
               bisectorYawRad: endPose.yawRad * 0.5,
+              treeDepth: currChildDepth,
+              isGoalStage: false,
+              isFinaleGoalStage: false,
             });
         this.nextLeft = segL;
         this.curr.nextLeftId = segL.id;
@@ -728,7 +755,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
               startPitchRad: endPose.pitchRad,
               startHalfWidth: branchHalfWidth,
               prevSegmentId: this.curr.id,
-              hasFork: !this.progressiveDifficulty,
+              hasFork: childForks,
               isForkChild: true,
               forkSide: 'right',
               seamWorldX: endPose.posX,
@@ -739,6 +766,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
               targetBranchYawRad: clamp(endPose.yawRad * 0.5 - degToRad(22), -degToRad(44), degToRad(44)),
               bisectorYawRad: endPose.yawRad * 0.5,
               avoidSpines: this.avoidSpinesScratch,
+              treeDepth: currChildDepth,
+              isGoalStage: false,
+              isFinaleGoalStage: false,
             });
         this.nextRight = segR;
         this.curr.nextRightId = segR.id;
@@ -746,6 +776,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       }
       this.curr.spine.setHasDownstreamChildren(true);
     } else if (!this.nextLeft) {
+      const childIsGoal = this.isNextChildGoalStage(this.curr.treeDepth, this.curr.isGoalStage);
       const segNext = promotedLeft
         ? new TrailSegment(
             this.segmentConfigFromSpine(
@@ -757,7 +788,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           )
         : this.createSegment({
             slot: 'nextLeft',
-            stage: this.curr.stage,
+            stage: childIsGoal
+              ? (this.lookupStage(GOAL_STAGE_ID) ?? getStageDef(GOAL_STAGE_ID) ?? this.curr.stage)
+              : this.curr.stage,
             parentSeed: this.curr.seed,
             startDistanceM: this.curr.startDistanceM + this.curr.length,
             startPosX: endPose.posX,
@@ -767,15 +800,22 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
             startPitchRad: endPose.pitchRad,
             startHalfWidth: endPose.halfWidth,
             prevSegmentId: this.curr.id,
-            hasFork: true,
+            hasFork: childIsGoal
+              ? false
+              : this.campaignTree
+                ? this.shouldSegmentFork(currChildDepth, false)
+                : true,
             isForkChild: false,
             forkSide: 'none',
             seamWorldX: endPose.posX,
             seamWorldY: endPose.posY,
             seamWorldZ: endPose.posZ,
             seamYawRad: endPose.yawRad,
-            initialSafeX: this.curr.sampleSafeX(this.curr.length),
+            initialSafeX: childIsGoal ? 0 : this.curr.sampleSafeX(this.curr.length),
             hasUpstreamParent: true,
+            treeDepth: currChildDepth,
+            isGoalStage: childIsGoal,
+            isFinaleGoalStage: childIsGoal && (this.campaignTree?.isFinaleLevel ?? false),
           });
       this.nextLeft = segNext;
       this.curr.nextLeftId = segNext.id;
@@ -786,7 +826,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     // Tier 1: Build 1-level deeper horizon TrailSpines fresh in symmetric CENTER-OUTWARD order
     // (LR -> RL -> LL -> RR) so left wings fan left and right wings fan right with wide twin divergence!
     // Stored in _horizonSpines in canonical [LL, LR, RL, RR] order.
-    this._horizonSpines.length = 0;
     const spawnTier1Child = (
       parent: TrailSegment,
       side: 'left' | 'right',
@@ -805,6 +844,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           ? (parent.fork.leftStageId ?? parent.stageId)
           : (parent.fork.rightStageId ?? parent.stageId);
       const stage = this.requireStage(stageId);
+      const childDepth = this.campaignTree ? parent.treeDepth + 1 : 0;
       const sp = this.createHorizonSpine({
         stage,
         parentSeed: parent.seed,
@@ -816,7 +856,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         startYawRad: nEnd.yawRad,
         startPitchRad: nEnd.pitchRad,
         startHalfWidth: bhw,
-        hasFork: !this.progressiveDifficulty,
+        hasFork: this.shouldSegmentFork(childDepth, false),
         isForkChild: true,
         forkSide: side,
         seamWorldX: nEnd.posX,
@@ -828,6 +868,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         targetBranchYawRad,
         bisectorYawRad,
         avoidSpines: avoid,
+        treeDepth: childDepth,
+        isGoalStage: false,
+        isFinaleGoalStage: false,
       });
       this.recordSpineDirtyRect(sp);
       return sp;
@@ -841,8 +884,13 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       bisectorYawRad: number,
     ): TrailSpine => {
       const nEnd = parent.getEndPose();
+      const childIsGoal = this.isNextChildGoalStage(parent.treeDepth, parent.isGoalStage);
+      const childDepth = this.campaignTree ? parent.treeDepth + 1 : 0;
+      const stage = childIsGoal
+        ? (this.lookupStage(GOAL_STAGE_ID) ?? getStageDef(GOAL_STAGE_ID) ?? parent.stage)
+        : parent.stage;
       const sp = this.createHorizonSpine({
-        stage: parent.stage,
+        stage,
         parentSeed: parent.seed,
         parentId: parent.id,
         startDistanceM: parent.startDistanceM + parent.length,
@@ -852,7 +900,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         startYawRad: nEnd.yawRad,
         startPitchRad: nEnd.pitchRad,
         startHalfWidth: nEnd.halfWidth,
-        hasFork: true,
+        hasFork: childIsGoal
+          ? false
+          : this.campaignTree
+            ? this.shouldSegmentFork(childDepth, false)
+            : true,
         isForkChild: false,
         forkSide: 'none',
         seamWorldX: nEnd.posX,
@@ -864,13 +916,18 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         targetBranchYawRad,
         bisectorYawRad,
         avoidSpines: avoid,
+        treeDepth: childDepth,
+        isGoalStage: childIsGoal,
+        isFinaleGoalStage: childIsGoal && (this.campaignTree?.isFinaleLevel ?? false),
       });
       this.recordSpineDirtyRect(sp);
       return sp;
     };
 
-    const hasNextLFork = this.nextLeft !== null && this.nextLeft.fork.hasFork;
-    const hasNextRFork = this.nextRight !== null && this.nextRight.fork.hasFork;
+    const hasNextLFork =
+      this.nextLeft !== null && !this.nextLeft.isGoalStage && this.nextLeft.fork.hasFork;
+    const hasNextRFork =
+      this.nextRight !== null && !this.nextRight.isGoalStage && this.nextRight.fork.hasFork;
     const t1CenterYaw = clamp(
       0.25 *
         ((this.nextLeft ? this.nextLeft.getEndPose().yawRad : 0) +
@@ -953,7 +1010,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       this.horizonRR = createdRR;
     }
 
-    if (this.nextLeft !== null && !hasNextLFork && !this.horizonLL) {
+    if (this.nextLeft !== null && !this.nextLeft.isGoalStage && !hasNextLFork && !this.horizonLL) {
       this.avoidSpinesScratch.length = 0;
       if (this.horizonRL) this.avoidSpinesScratch.push(this.horizonRL);
       if (this.nextRight) this.avoidSpinesScratch.push(this.nextRight.spine);
@@ -968,7 +1025,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       this.horizonLL = createdLL;
       this.horizonLR = null;
     }
-    if (this.nextRight !== null && !hasNextRFork && !this.horizonRL) {
+    if (this.nextRight !== null && !this.nextRight.isGoalStage && !hasNextRFork && !this.horizonRL) {
       this.avoidSpinesScratch.length = 0;
       if (this.horizonLL) this.avoidSpinesScratch.push(this.horizonLL);
       if (this.nextLeft) this.avoidSpinesScratch.push(this.nextLeft.spine);
@@ -984,14 +1041,18 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       this.horizonRR = null;
     }
 
-    if (hasNextLFork && this.horizonLL && this.horizonLR) {
+    if (this.nextLeft?.isGoalStage) {
+      this.nextLeft.spine.setHasDownstreamChildren(false);
+    } else if (hasNextLFork && this.horizonLL && this.horizonLR) {
       this.nextLeft!.spine.setHasDownstreamChildren(true);
       this._horizonSpines.push(this.horizonLL, this.horizonLR);
     } else if (this.nextLeft && !hasNextLFork && this.horizonLL) {
       this.nextLeft.spine.setHasDownstreamChildren(true);
       this._horizonSpines.push(this.horizonLL);
     }
-    if (hasNextRFork && this.horizonRL && this.horizonRR) {
+    if (this.nextRight?.isGoalStage) {
+      this.nextRight.spine.setHasDownstreamChildren(false);
+    } else if (hasNextRFork && this.horizonRL && this.horizonRR) {
       this.nextRight!.spine.setHasDownstreamChildren(true);
       this._horizonSpines.push(this.horizonRL, this.horizonRR);
     } else if (this.nextRight && !hasNextRFork && this.horizonRL) {
@@ -1031,7 +1092,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       targetBranchYawRad: number,
       bisectorYawRad: number,
     ): TrailSpine | null => {
-      if (!parent || !parent.fork.hasFork) return null;
+      if (!parent || parent.isGoalStage || !parent.fork.hasFork) return null;
       if (existing) {
         builtH2.push(existing);
         return existing;
@@ -1048,6 +1109,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           ? (parent.fork.leftStageId ?? parent.stageId)
           : (parent.fork.rightStageId ?? parent.stageId);
       const stage = this.requireStage(stageId);
+      const childDepth = this.campaignTree ? parent.treeDepth + 1 : 0;
 
       const child = this.createHorizonSpine({
         stage,
@@ -1060,7 +1122,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         startYawRad: pEnd.yawRad,
         startPitchRad: pEnd.pitchRad,
         startHalfWidth: bhw,
-        hasFork: !this.progressiveDifficulty,
+        hasFork: this.shouldSegmentFork(childDepth, false),
         isForkChild: true,
         forkSide: side,
         seamWorldX: pEnd.posX,
@@ -1072,6 +1134,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         targetBranchYawRad,
         bisectorYawRad,
         avoidSpines: this.avoidSpinesScratch,
+        treeDepth: childDepth,
+        isGoalStage: false,
+        isFinaleGoalStage: false,
       });
       this.recordSpineDirtyRect(child);
       builtH2.push(child);
@@ -1085,7 +1150,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       targetBranchYawRad: number,
       bisectorYawRad: number,
     ): TrailSpine | null => {
-      if (!parent || parent.fork.hasFork) return null;
+      if (!parent || parent.isGoalStage || parent.fork.hasFork) return null;
       if (existing) {
         builtH2.push(existing);
         return existing;
@@ -1093,8 +1158,13 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       populateTier2AvoidSpines(parent, null);
 
       const pEnd = parent.getEndPose();
+      const childIsGoal = this.isNextChildGoalStage(parent.treeDepth, parent.isGoalStage);
+      const childDepth = this.campaignTree ? parent.treeDepth + 1 : 0;
+      const stage = childIsGoal
+        ? (this.lookupStage(GOAL_STAGE_ID) ?? getStageDef(GOAL_STAGE_ID) ?? parent.stage)
+        : parent.stage;
       const child = this.createHorizonSpine({
-        stage: parent.stage,
+        stage,
         parentSeed: parent.seed,
         parentId: parent.id,
         startDistanceM: parent.startDistanceM + parent.length,
@@ -1104,7 +1174,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         startYawRad: pEnd.yawRad,
         startPitchRad: pEnd.pitchRad,
         startHalfWidth: pEnd.halfWidth,
-        hasFork: true,
+        hasFork: childIsGoal
+          ? false
+          : this.campaignTree
+            ? this.shouldSegmentFork(childDepth, false)
+            : true,
         isForkChild: false,
         forkSide: 'none',
         seamWorldX: pEnd.posX,
@@ -1116,6 +1190,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         targetBranchYawRad,
         bisectorYawRad,
         avoidSpines: this.avoidSpinesScratch,
+        treeDepth: childDepth,
+        isGoalStage: childIsGoal,
+        isFinaleGoalStage: childIsGoal && (this.campaignTree?.isFinaleLevel ?? false),
       });
       this.recordSpineDirtyRect(child);
       builtH2.push(child);
@@ -1144,11 +1221,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       parentYawCount > 0 ? clamp((parentYawSum / parentYawCount) * 0.22, -degToRad(4), degToRad(4)) : 0;
 
     if (
-      this.progressiveDifficulty &&
       this.horizonRL === null &&
       this.horizonRR === null &&
       this.horizonLL &&
       this.horizonLR &&
+      !this.horizonLL.isGoalStage &&
+      !this.horizonLR.isGoalStage &&
       !this.horizonLL.fork.hasFork &&
       !this.horizonLR.fork.hasFork
     ) {
@@ -1168,11 +1246,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         t2Shift,
       );
     } else if (
-      this.progressiveDifficulty &&
       this.horizonLR === null &&
       this.horizonRR === null &&
       this.horizonLL &&
       this.horizonRL &&
+      !this.horizonLL.isGoalStage &&
+      !this.horizonRL.isGoalStage &&
       this.horizonLL.fork.hasFork &&
       this.horizonRL.fork.hasFork
     ) {
@@ -1229,17 +1308,39 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       const rrlT = clamp(t2Shift - degToRad(34), -degToRad(38), degToRad(38));
       const rrrT = clamp(t2Shift - degToRad(47), -degToRad(49), degToRad(49));
 
-      // Strictly center-outward build order: LRR -> RLL -> LRL -> RLR -> LLR -> RRL -> LLL -> RRR.
-      // Every inner cousin (LRR, RLL, LLR, RRL) avoids its adjacent already-built cousin freely,
-      // and every outer twin (LRL, RLR, LLL, RRR) sees its exact twin in avoidSpines and fans outward!
-      this.horizon2LRR = spawnTier2Child(this.horizonLR, 'right', this.horizon2LRR, null, degToRad(36), lrrT, 0.5 * (lrlT + lrrT));
-      this.horizon2RLL = spawnTier2Child(this.horizonRL, 'left', this.horizon2RLL, null, degToRad(36), rllT, 0.5 * (rllT + rlrT));
-      this.horizon2LRL = spawnTier2Child(this.horizonLR, 'left', this.horizon2LRL, this.horizon2LRR, degToRad(42), lrlT, 0.5 * (lrlT + lrrT));
-      this.horizon2RLR = spawnTier2Child(this.horizonRL, 'right', this.horizon2RLR, this.horizon2RLL, degToRad(42), rlrT, 0.5 * (rllT + rlrT));
-      this.horizon2LLR = spawnTier2Child(this.horizonLL, 'right', this.horizon2LLR, null, degToRad(46), llrT, 0.5 * (lllT + llrT));
-      this.horizon2RRL = spawnTier2Child(this.horizonRR, 'left', this.horizon2RRL, null, degToRad(46), rrlT, 0.5 * (rrlT + rrrT));
-      this.horizon2LLL = spawnTier2Child(this.horizonLL, 'left', this.horizon2LLL, this.horizon2LLR, degToRad(55), lllT, 0.5 * (lllT + llrT));
-      this.horizon2RRR = spawnTier2Child(this.horizonRR, 'right', this.horizon2RRR, this.horizon2RRL, degToRad(55), rrrT, 0.5 * (rrlT + rrrT));
+      // Strictly center-outward build order: LR -> RL -> LL -> RR.
+      if (this.horizonLR && !this.horizonLR.isGoalStage) {
+        if (this.horizonLR.fork.hasFork) {
+          this.horizon2LRR = spawnTier2Child(this.horizonLR, 'right', this.horizon2LRR, null, degToRad(36), lrrT, 0.5 * (lrlT + lrrT));
+          this.horizon2LRL = spawnTier2Child(this.horizonLR, 'left', this.horizon2LRL, this.horizon2LRR, degToRad(42), lrlT, 0.5 * (lrlT + lrrT));
+        } else {
+          this.horizon2LRL = spawnTier2Straight(this.horizonLR, this.horizon2LRL, degToRad(42), 0.5 * (lrlT + lrrT), 0.5 * (lrlT + lrrT));
+        }
+      }
+      if (this.horizonRL && !this.horizonRL.isGoalStage) {
+        if (this.horizonRL.fork.hasFork) {
+          this.horizon2RLL = spawnTier2Child(this.horizonRL, 'left', this.horizon2RLL, null, degToRad(36), rllT, 0.5 * (rllT + rlrT));
+          this.horizon2RLR = spawnTier2Child(this.horizonRL, 'right', this.horizon2RLR, this.horizon2RLL, degToRad(42), rlrT, 0.5 * (rllT + rlrT));
+        } else {
+          this.horizon2RLL = spawnTier2Straight(this.horizonRL, this.horizon2RLL, degToRad(42), 0.5 * (rllT + rlrT), 0.5 * (rllT + rlrT));
+        }
+      }
+      if (this.horizonLL && !this.horizonLL.isGoalStage) {
+        if (this.horizonLL.fork.hasFork) {
+          this.horizon2LLR = spawnTier2Child(this.horizonLL, 'right', this.horizon2LLR, null, degToRad(46), llrT, 0.5 * (lllT + llrT));
+          this.horizon2LLL = spawnTier2Child(this.horizonLL, 'left', this.horizon2LLL, this.horizon2LLR, degToRad(55), lllT, 0.5 * (lllT + llrT));
+        } else {
+          this.horizon2LLL = spawnTier2Straight(this.horizonLL, this.horizon2LLL, degToRad(50), 0.5 * (lllT + llrT), 0.5 * (lllT + llrT));
+        }
+      }
+      if (this.horizonRR && !this.horizonRR.isGoalStage) {
+        if (this.horizonRR.fork.hasFork) {
+          this.horizon2RRL = spawnTier2Child(this.horizonRR, 'left', this.horizon2RRL, null, degToRad(46), rrlT, 0.5 * (rrlT + rrrT));
+          this.horizon2RRR = spawnTier2Child(this.horizonRR, 'right', this.horizon2RRR, this.horizon2RRL, degToRad(55), rrrT, 0.5 * (rrlT + rrrT));
+        } else {
+          this.horizon2RRR = spawnTier2Straight(this.horizonRR, this.horizon2RRR, degToRad(50), 0.5 * (rrlT + rrrT), 0.5 * (rrlT + rrrT));
+        }
+      }
     }
 
     for (let i = 0; i < this._horizonSpines.length; i++) {
@@ -1312,6 +1413,22 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     };
   }
 
+  private shouldSegmentFork(treeDepth: number, isGoalStage: boolean): boolean {
+    if (isGoalStage) return false;
+    if (this.campaignTree !== null) {
+      return treeDepth < this.campaignTree.treeDepth;
+    }
+    return !this.progressiveDifficulty;
+  }
+
+  private isNextChildGoalStage(parentDepth: number, parentIsGoal: boolean): boolean {
+    return (
+      this.campaignTree !== null &&
+      !parentIsGoal &&
+      parentDepth >= this.campaignTree.treeDepth
+    );
+  }
+
   private buildSpineConfig(params: {
     stage: StageDef;
     parentSeed: number | null;
@@ -1336,6 +1453,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     targetBranchYawRad?: number;
     bisectorYawRad?: number;
     avoidSpines?: readonly TrailSpine[];
+    treeDepth?: number;
+    isGoalStage?: boolean;
+    isFinaleGoalStage?: boolean;
   }): TrailSpineConfig & { readonly endHalfWidth: number } {
     const id = this.nextSegmentId++;
     let segRng: SeededRng;
@@ -1351,29 +1471,42 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       segRng = this.rng.fork(id);
     }
 
-    // Each trail segment matches proven 250-320m geometry; progressiveDifficulty stretches runs by chaining 2 segments per stage
     const startDistanceM = Math.max(0, params.startDistanceM ?? 0);
-    const minLen = Math.max(250, params.stage.layout.forkIntervalM[0]);
-    const maxLen = Math.min(320, params.stage.layout.forkIntervalM[1]);
-    const length = Math.round(segRng.nextRange(minLen, Math.max(minLen + 10, maxLen)));
-    const nextDistM = startDistanceM + length;
-    const nextExtraHw = this.computeExtraHalfWidth(nextDistM);
+    const isGoalStage = params.isGoalStage ?? false;
+    const isFinaleGoalStage = params.isFinaleGoalStage ?? false;
+    const treeDepth = params.treeDepth ?? 0;
 
+    let length: number;
     let leftStageId: string | null = null;
     let rightStageId: string | null = null;
-    let endHalfWidth =
-      0.5 * (params.stage.terrain.halfWidth[0] + params.stage.terrain.halfWidth[1]) +
-      nextExtraHw;
+    let endHalfWidth: number;
 
-    if (params.hasFork) {
-      this.pickForkTargets(params.stage, segRng, this.forkPairScratch, nextDistM);
-      leftStageId = this.forkPairScratch.left;
-      rightStageId = this.forkPairScratch.right;
-      const leftStage = this.requireStage(leftStageId);
-      const rightStage = this.requireStage(rightStageId);
-      const wL = 0.5 * (leftStage.terrain.halfWidth[0] + leftStage.terrain.halfWidth[1]) + nextExtraHw;
-      const wR = 0.5 * (rightStage.terrain.halfWidth[0] + rightStage.terrain.halfWidth[1]) + nextExtraHw;
-      endHalfWidth = wL + wR;
+    if (isGoalStage) {
+      length = GOAL_STAGE_LENGTH_M;
+      endHalfWidth = GOAL_STAGE_HALF_WIDTH_M;
+    } else {
+      // Each trail segment matches proven 250-320m geometry (or campaign override range)
+      const range = this.campaignTree?.segmentLengthRangeM;
+      const minLen = range ? range[0] : Math.max(250, params.stage.layout.forkIntervalM[0]);
+      const maxLen = range ? range[1] : Math.min(320, params.stage.layout.forkIntervalM[1]);
+      length = Math.round(segRng.nextRange(minLen, Math.max(minLen + 10, maxLen)));
+      const nextDistM = startDistanceM + length;
+      const nextExtraHw = this.computeExtraHalfWidth(nextDistM);
+
+      endHalfWidth =
+        0.5 * (params.stage.terrain.halfWidth[0] + params.stage.terrain.halfWidth[1]) +
+        nextExtraHw;
+
+      if (params.hasFork) {
+        this.pickForkTargets(params.stage, segRng, this.forkPairScratch, nextDistM);
+        leftStageId = this.forkPairScratch.left;
+        rightStageId = this.forkPairScratch.right;
+        const leftStage = this.requireStage(leftStageId);
+        const rightStage = this.requireStage(rightStageId);
+        const wL = 0.5 * (leftStage.terrain.halfWidth[0] + leftStage.terrain.halfWidth[1]) + nextExtraHw;
+        const wR = 0.5 * (rightStage.terrain.halfWidth[0] + rightStage.terrain.halfWidth[1]) + nextExtraHw;
+        endHalfWidth = wL + wR;
+      }
     }
 
     return {
@@ -1391,7 +1524,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       startPitchRad: params.startPitchRad,
       startHalfWidth: params.startHalfWidth,
       endHalfWidth,
-      hasFork: params.hasFork,
+      hasFork: isGoalStage ? false : params.hasFork,
       leftStageId,
       rightStageId,
       isForkChild: params.isForkChild,
@@ -1407,6 +1540,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       targetBranchYawRad: params.targetBranchYawRad,
       bisectorYawRad: params.bisectorYawRad,
       avoidSpines: params.avoidSpines,
+      treeDepth,
+      isGoalStage,
+      isFinaleGoalStage,
+      difficultyOverrides: !isGoalStage && this.campaignTree ? this.campaignTree.modifiers : null,
     };
   }
 
@@ -1433,6 +1570,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     targetBranchYawRad?: number;
     bisectorYawRad?: number;
     avoidSpines?: readonly TrailSpine[];
+    treeDepth?: number;
+    isGoalStage?: boolean;
+    isFinaleGoalStage?: boolean;
   }): TrailSpine {
     const cfg = this.buildSpineConfig(params);
     return new TrailSpine(cfg);
@@ -1463,6 +1603,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     targetBranchYawRad?: number;
     bisectorYawRad?: number;
     avoidSpines?: readonly TrailSpine[];
+    treeDepth?: number;
+    isGoalStage?: boolean;
+    isFinaleGoalStage?: boolean;
   }): TrailSegment {
     const cfg = this.buildSpineConfig({ ...params, parentId: params.prevSegmentId });
     const segConfig: TrailSegmentConfig = {
@@ -1475,6 +1618,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   }
 
   private computeExtraHalfWidth(distanceM: number): number {
+    if (this.campaignTree !== null) {
+      return this.campaignTree.modifiers.extraHalfWidthM;
+    }
     return computeProgressiveExtraHalfWidthM(
       distanceM,
       this.progressiveDifficulty,
@@ -1517,36 +1663,65 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       return;
     }
 
-    const effectiveDistM = this.progressiveDifficulty
-      ? Math.max(nextDistanceM, this.getStageUnlockDistanceM(this.initialStageId))
-      : Infinity;
-
-    for (let i = 0; i < stage.forkTargets.length; i++) {
-      const targetId = stage.forkTargets[i]!;
-      if (this.lookupStage(targetId) === undefined) continue;
-      if (this.progressiveDifficulty && this.getStageUnlockDistanceM(targetId) > effectiveDistM) {
-        continue;
-      }
-      let duplicate = false;
-      for (let j = 0; j < valid.length; j++) {
-        if (valid[j] === targetId) {
-          duplicate = true;
-          break;
+    if (this.campaignTree !== null) {
+      const allowed = this.campaignTree.allowedStageIds;
+      for (let i = 0; i < stage.forkTargets.length; i++) {
+        const targetId = stage.forkTargets[i]!;
+        if (!allowed.includes(targetId)) continue;
+        if (this.lookupStage(targetId) === undefined) continue;
+        if (!valid.includes(targetId)) {
+          valid.push(targetId);
         }
       }
-      if (!duplicate) {
-        valid.push(targetId);
+      if (valid.length < 2) {
+        for (let i = 0; i < allowed.length && valid.length < 2; i++) {
+          const aid = allowed[i]!;
+          if (aid === stage.id) continue;
+          if (this.lookupStage(aid) === undefined) continue;
+          if (!valid.includes(aid)) {
+            valid.push(aid);
+          }
+        }
+        for (let i = 0; i < allowed.length && valid.length < 2; i++) {
+          const aid = allowed[i]!;
+          if (this.lookupStage(aid) === undefined) continue;
+          if (!valid.includes(aid)) {
+            valid.push(aid);
+          }
+        }
       }
-    }
+    } else {
+      const effectiveDistM = this.progressiveDifficulty
+        ? Math.max(nextDistanceM, this.getStageUnlockDistanceM(this.initialStageId))
+        : Infinity;
 
-    if (this.progressiveDifficulty && valid.length < 2) {
-      const fallbacks = ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black', 'blizzard-ridge'];
-      for (let i = 0; i < fallbacks.length && valid.length < 2; i++) {
-        const fid = fallbacks[i]!;
-        if (this.lookupStage(fid) === undefined) continue;
-        if (this.getStageUnlockDistanceM(fid) > effectiveDistM) continue;
-        if (!valid.includes(fid)) {
-          valid.push(fid);
+      for (let i = 0; i < stage.forkTargets.length; i++) {
+        const targetId = stage.forkTargets[i]!;
+        if (this.lookupStage(targetId) === undefined) continue;
+        if (this.progressiveDifficulty && this.getStageUnlockDistanceM(targetId) > effectiveDistM) {
+          continue;
+        }
+        let duplicate = false;
+        for (let j = 0; j < valid.length; j++) {
+          if (valid[j] === targetId) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          valid.push(targetId);
+        }
+      }
+
+      if (this.progressiveDifficulty && valid.length < 2) {
+        const fallbacks = ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black', 'blizzard-ridge'];
+        for (let i = 0; i < fallbacks.length && valid.length < 2; i++) {
+          const fid = fallbacks[i]!;
+          if (this.lookupStage(fid) === undefined) continue;
+          if (this.getStageUnlockDistanceM(fid) > effectiveDistM) continue;
+          if (!valid.includes(fid)) {
+            valid.push(fid);
+          }
         }
       }
     }

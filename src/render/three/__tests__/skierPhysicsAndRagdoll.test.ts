@@ -4,6 +4,7 @@ import { FIXED_DT } from '../../../core/fixedLoop';
 import { EventBus } from '../../../core/eventBus';
 import {
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
@@ -246,6 +247,7 @@ function createSimStateForRig(
 
   return {
     tickCount: overrides.tickCount ?? 20,
+    worldGeneration: 0,
     elapsedSec: overrides.elapsedSec ?? 1.5,
     distanceM: 40,
     paused: false,
@@ -257,6 +259,7 @@ function createSimStateForRig(
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress: 0,
+    campaign: createInactiveCampaignState(),
     airlift: overrides.airlift ?? createInactiveAirliftState(),
     skierId: 'skier_fox',
     skierState: overrides.skierState ?? 'skiing',

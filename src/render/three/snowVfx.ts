@@ -142,6 +142,7 @@ export class SnowVfx {
   private readonly pz = new Float32Array(MAX_SNOW_PARTICLES);
   private readonly fallSpeed = new Float32Array(MAX_SNOW_PARTICLES);
   private readonly sizeScale = new Float32Array(MAX_SNOW_PARTICLES);
+  private snapNextSync = true;
 
   private readonly sharedUniforms: SharedLightingUniforms;
   private readonly scene: THREE.Scene;
@@ -204,6 +205,10 @@ export class SnowVfx {
     }
   }
 
+  reset(): void {
+    this.snapNextSync = true;
+  }
+
   /**
    * Keeps camera-local snow particle offsets continuous on floating-origin rebases.
    */
@@ -220,16 +225,19 @@ export class SnowVfx {
     const stageDef = getStageDef(simState.activeStageId) ?? STAGE_SUNNY_BLUE;
     const palette = stageDef.palette;
     const blizzardDim = clamp(weather.blizzardDim, 0, 1);
+    const lerpAlpha = this.snapNextSync ? 1 : 0.15;
+    this.snapNextSync = false;
 
     // 1. Update shared biome + blizzard dimming uniforms & FogExp2 (clamped >= 65m)
     _biomeTarget.set(palette.biomeTint);
-    this.sharedUniforms.uBiomeTint.value.lerp(_biomeTarget, 0.15);
+    this.sharedUniforms.uBiomeTint.value.lerp(_biomeTarget, lerpAlpha);
     this.sharedUniforms.uBlizzardDim.value = blizzardDim;
 
     const clampedFogDist = Math.max(MIN_FOG_DISTANCE_M, weather.fogDistanceM);
     // density = 1.6 / d yields ~92% fog at d meters while preserving 25m+ crisp hazard silhouettes
     const targetDensity = 1.6 / clampedFogDist;
-    this.fog.density += (targetDensity - this.fog.density) * Math.min(1, Math.max(0.08, frameDtSec * 6));
+    const fogAlpha = lerpAlpha >= 1 ? 1 : Math.min(1, Math.max(0.08, frameDtSec * 6));
+    this.fog.density += (targetDensity - this.fog.density) * fogAlpha;
 
     _stageFog.set(palette.fogColor);
     _stageSky.set(palette.skyBottom);
@@ -253,16 +261,16 @@ export class SnowVfx {
       _stageShadowSnow.lerp(_stormShadowSnowTint, blizzardDim * 0.45);
     }
 
-    this.fog.color.lerp(_stageFog, 0.15);
-    this.backgroundColor.lerp(_stageSky, 0.15);
-    this.sharedUniforms.uSkyTopColor.value.lerp(_stageSkyTop, 0.15);
-    this.sharedUniforms.uShadowSnowTint.value.lerp(_stageShadowSnow, 0.15);
-    this.sharedUniforms.uCliffColor.value.lerp(_stageCliff, 0.15);
+    this.fog.color.lerp(_stageFog, lerpAlpha);
+    this.backgroundColor.lerp(_stageSky, lerpAlpha);
+    this.sharedUniforms.uSkyTopColor.value.lerp(_stageSkyTop, lerpAlpha);
+    this.sharedUniforms.uShadowSnowTint.value.lerp(_stageShadowSnow, lerpAlpha);
+    this.sharedUniforms.uCliffColor.value.lerp(_stageCliff, lerpAlpha);
 
-    this.dirLight.color.lerp(_stageSun, 0.15);
+    this.dirLight.color.lerp(_stageSun, lerpAlpha);
     this.dirLight.intensity = 1.15 * (1 - blizzardDim * 0.32) * (1 - sunsetP * 0.24);
-    this.hemiLight.color.lerp(_stageSky, 0.15);
-    this.hemiLight.groundColor.lerp(_stageAmbient, 0.15);
+    this.hemiLight.color.lerp(_stageSky, lerpAlpha);
+    this.hemiLight.groundColor.lerp(_stageAmbient, lerpAlpha);
     this.hemiLight.intensity = 0.85 * (1 - blizzardDim * 0.25) * (1 - sunsetP * 0.18);
 
     // 2. Update camera-local snow-streak particles

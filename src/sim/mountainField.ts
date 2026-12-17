@@ -1,6 +1,6 @@
 import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
 import { fbm2D, smoothRidgedNoise2D } from '../core/noise';
-import { getAllStages, getStageDef, STAGE_SUNNY_BLUE } from '../content/stages';
+import { getAllStages, getStageDef, GOAL_STAGE_ID, STAGE_SUNNY_BLUE } from '../content/stages';
 import type {
   LandscapeProfile,
   PisteSurfaceType,
@@ -275,6 +275,7 @@ export class MountainField implements TerrainFieldView {
     for (let i = 0; i < stages.length; i++) {
       this.internStageId(stages[i]!.id);
     }
+    this.internStageId(GOAL_STAGE_ID);
     this.spineSource.addTopologyListener?.((isReset, worldDirtyRects) => {
       this.handleTopologyChange(isReset, worldDirtyRects);
     });
@@ -1265,6 +1266,12 @@ export class MountainField implements TerrainFieldView {
 
       const landscape = this.resolveLandscape(sp);
       const blendW = 14.5;
+      const sphereSkipM = Math.max(
+        PISTE_SPHERE_SKIP_M,
+        Math.hypot(PISTE_LONG_HANDOFF_M + 1.0, (sp.maxHalfWidth ?? 22) + blendW + 2.0),
+      );
+      const sphereSkipSq = sphereSkipM * sphereSkipM;
+      const latSlopeFactor = Math.max(1.18, 1.03 + (sp.maxHalfWidthSlope ?? 0.15));
 
       for (let t = t0; t <= t1; t++) {
         const wx = isRow ? baseWx + t * stepM : baseWx;
@@ -1272,9 +1279,9 @@ export class MountainField implements TerrainFieldView {
         sp.projectXZ(wx, wz, proj);
 
         const dSq = proj.distSq;
-        if (dSq > PISTE_SPHERE_SKIP_M * PISTE_SPHERE_SKIP_M) {
+        if (dSq > sphereSkipSq) {
           // Exact triangle-inequality skip along the strip axis!
-          const skipSteps = Math.floor((Math.sqrt(dSq) - PISTE_SPHERE_SKIP_M) * invStep);
+          const skipSteps = Math.floor((Math.sqrt(dSq) - sphereSkipM) * invStep);
           if (skipSteps > 0) t += skipSteps;
           continue;
         }
@@ -1289,8 +1296,8 @@ export class MountainField implements TerrainFieldView {
         const absSignedX = Math.abs(proj.signedX);
         const maxSupportX = proj.halfWidth + blendW + 1.0;
         if (absSignedX >= maxSupportX) {
-          // Safe lateral triangle-inequality skip (accounts for max |d(halfWidth)/ds| <= 0.15)
-          const skipLat = Math.floor((absSignedX - maxSupportX - 1.0) / (1.18 * stepM));
+          // Safe lateral triangle-inequality skip (accounts for max |d(halfWidth)/ds|)
+          const skipLat = Math.floor((absSignedX - maxSupportX - 1.0) / (latSlopeFactor * stepM));
           if (skipLat > 0) t += skipLat;
           continue;
         }

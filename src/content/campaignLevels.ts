@@ -1,0 +1,341 @@
+import { degToRad } from '../core/math';
+
+export type CampaignBand = 'badger' | 'gnome' | 'fox' | 'jackalope';
+export type GoalGateChoice = 'next' | 'replay' | 'restart';
+
+export const CAMPAIGN_MODE_NAME = 'Alpine Journey';
+export const ENDLESS_MODE_NAME = 'Endless Slopes';
+
+export const CAMPAIGN_LEVEL_COUNT = 12;
+
+export interface LevelDifficultyModifiers {
+  readonly extraHalfWidthM: number;
+  readonly pitchScale: number;
+  readonly obstacleSpacingScale: number;
+  readonly creaturesEnabled: boolean;
+}
+
+export interface CampaignLevelDef {
+  readonly levelNumber: number;
+  readonly id: string;
+  readonly name: string;
+  readonly band: CampaignBand;
+  readonly recommendedSkierId: string;
+  /** Number of playable trail segments traversed before reaching the Goal Stage. */
+  readonly treeDepth: number;
+  readonly startStageId: string;
+  readonly allowedStageIds: readonly string[];
+  /** Level-wide daylight countdown budget (seconds). */
+  readonly clockLimitSec: number;
+  readonly segmentLengthRangeM?: readonly [min: number, max: number];
+  readonly modifiers: LevelDifficultyModifiers;
+}
+
+export interface GoalChoiceGateSpec {
+  readonly choice: GoalGateChoice;
+  readonly lateralX: number;
+  readonly signId: string;
+  readonly label: string;
+  readonly finaleSignId?: string;
+  readonly finaleLabel?: string;
+}
+
+export interface GoalStageMotionTuning {
+  readonly minCoastDecelMps2: number;
+  readonly maxCoastDecelMps2: number;
+  readonly postTargetDecelMps2: number;
+  readonly stopSnapSpeedMps: number;
+  readonly glideTargetSpeedMps: number;
+  readonly glideAccelMps2: number;
+  readonly reGlideSpeedThresholdMps: number;
+  readonly reGlideSteerThreshold: number;
+  readonly reGlideDwellSec: number;
+  readonly lowSpeedTurnScale: number;
+  readonly lowSpeedTurnThresholdMps: number;
+  readonly maxGoalYawRad: number;
+  readonly lateralSoftLimitM: number;
+}
+
+export const GOAL_STAGE_LENGTH_M = 200;
+export const GOAL_STAGE_HALF_WIDTH_M = 30;
+export const GOAL_WIDEN_RAMP_M = 56;
+export const GOAL_FINISH_ARCH_S = 4;
+export const GOAL_STOP_TARGET_S = 68;
+export const GOAL_CHOICE_GATE_S = 125;
+export const GOAL_CHOICE_GATE_HALF_WIDTH_M = 9.0;
+export const GOAL_LANE_BOUNDARY_X = 9.25;
+export const GOAL_FINISH_SIGN_ID = 'goal:finish';
+
+export const GOAL_CHOICE_GATES: readonly GoalChoiceGateSpec[] = [
+  {
+    choice: 'replay',
+    lateralX: -18.5,
+    signId: 'goal:replay',
+    label: 'Replay Level',
+  },
+  {
+    choice: 'next',
+    lateralX: 0.0,
+    signId: 'goal:next',
+    label: 'Next Level',
+    finaleSignId: 'goal:endless',
+    finaleLabel: 'Endless Slopes',
+  },
+  {
+    choice: 'restart',
+    lateralX: 18.5,
+    signId: 'goal:restart',
+    label: 'Restart Lv 1',
+  },
+];
+
+export const GOAL_STAGE_MOTION_TUNING: GoalStageMotionTuning = {
+  minCoastDecelMps2: 2.2,
+  maxCoastDecelMps2: 12.5,
+  postTargetDecelMps2: 6.5,
+  stopSnapSpeedMps: 0.08,
+  glideTargetSpeedMps: 11.5,
+  glideAccelMps2: 10.0,
+  reGlideSpeedThresholdMps: 2.5,
+  reGlideSteerThreshold: 0.32,
+  reGlideDwellSec: 0.18,
+  lowSpeedTurnScale: 0.35,
+  lowSpeedTurnThresholdMps: 3.0,
+  maxGoalYawRad: degToRad(65),
+  lateralSoftLimitM: 27.5,
+};
+
+export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
+  // Band 1: Badger (Levels 1-3)
+  {
+    levelNumber: 1,
+    id: 'level-1',
+    name: 'Morning Meadow',
+    band: 'badger',
+    recommendedSkierId: 'skier_badger',
+    treeDepth: 2,
+    startStageId: 'powder-bowl',
+    allowedStageIds: ['powder-bowl', 'sunny-blue'],
+    clockLimitSec: 58,
+    modifiers: {
+      extraHalfWidthM: 6.0,
+      pitchScale: 0.78,
+      obstacleSpacingScale: 1.75,
+      creaturesEnabled: false,
+    },
+  },
+  {
+    levelNumber: 2,
+    id: 'level-2',
+    name: 'Pinecrest Trail',
+    band: 'badger',
+    recommendedSkierId: 'skier_badger',
+    treeDepth: 3,
+    startStageId: 'powder-bowl',
+    allowedStageIds: ['powder-bowl', 'sunny-blue'],
+    clockLimitSec: 72,
+    modifiers: {
+      extraHalfWidthM: 4.8,
+      pitchScale: 0.84,
+      obstacleSpacingScale: 1.55,
+      creaturesEnabled: false,
+    },
+  },
+  {
+    levelNumber: 3,
+    id: 'level-3',
+    name: 'Sunlit Valley',
+    band: 'badger',
+    recommendedSkierId: 'skier_badger',
+    treeDepth: 3,
+    startStageId: 'sunny-blue',
+    allowedStageIds: ['powder-bowl', 'sunny-blue', 'granite-gorge'],
+    clockLimitSec: 64,
+    modifiers: {
+      extraHalfWidthM: 3.8,
+      pitchScale: 0.90,
+      obstacleSpacingScale: 1.38,
+      creaturesEnabled: true,
+    },
+  },
+  // Band 2: Gnome (Levels 4-6)
+  {
+    levelNumber: 4,
+    id: 'level-4',
+    name: 'Cedar Ridge',
+    band: 'gnome',
+    recommendedSkierId: 'skier_gnome',
+    treeDepth: 3,
+    startStageId: 'sunny-blue',
+    allowedStageIds: ['powder-bowl', 'sunny-blue', 'granite-gorge'],
+    clockLimitSec: 56,
+    modifiers: {
+      extraHalfWidthM: 3.0,
+      pitchScale: 0.95,
+      obstacleSpacingScale: 1.24,
+      creaturesEnabled: true,
+    },
+  },
+  {
+    levelNumber: 5,
+    id: 'level-5',
+    name: 'Granite Switchback',
+    band: 'gnome',
+    recommendedSkierId: 'skier_gnome',
+    treeDepth: 4,
+    startStageId: 'granite-gorge',
+    allowedStageIds: ['sunny-blue', 'granite-gorge', 'icy-black'],
+    clockLimitSec: 68,
+    modifiers: {
+      extraHalfWidthM: 2.2,
+      pitchScale: 0.98,
+      obstacleSpacingScale: 1.12,
+      creaturesEnabled: true,
+    },
+  },
+  {
+    levelNumber: 6,
+    id: 'level-6',
+    name: 'Gorge Descent',
+    band: 'gnome',
+    recommendedSkierId: 'skier_gnome',
+    treeDepth: 4,
+    startStageId: 'granite-gorge',
+    allowedStageIds: ['sunny-blue', 'granite-gorge', 'icy-black'],
+    clockLimitSec: 62,
+    modifiers: {
+      extraHalfWidthM: 1.5,
+      pitchScale: 1.00,
+      obstacleSpacingScale: 1.04,
+      creaturesEnabled: true,
+    },
+  },
+  // Band 3: Fox (Levels 7-9)
+  {
+    levelNumber: 7,
+    id: 'level-7',
+    name: 'Alpine Spire',
+    band: 'fox',
+    recommendedSkierId: 'skier_fox',
+    treeDepth: 4,
+    startStageId: 'granite-gorge',
+    allowedStageIds: ['sunny-blue', 'granite-gorge', 'icy-black'],
+    clockLimitSec: 56,
+    modifiers: {
+      extraHalfWidthM: 1.0,
+      pitchScale: 1.02,
+      obstacleSpacingScale: 0.96,
+      creaturesEnabled: true,
+    },
+  },
+  {
+    levelNumber: 8,
+    id: 'level-8',
+    name: 'Glacier Chute',
+    band: 'fox',
+    recommendedSkierId: 'skier_fox',
+    treeDepth: 5,
+    startStageId: 'icy-black',
+    allowedStageIds: ['granite-gorge', 'icy-black', 'blizzard-ridge'],
+    clockLimitSec: 66,
+    modifiers: {
+      extraHalfWidthM: 0.6,
+      pitchScale: 1.05,
+      obstacleSpacingScale: 0.91,
+      creaturesEnabled: true,
+    },
+  },
+  {
+    levelNumber: 9,
+    id: 'level-9',
+    name: 'Frostbite Run',
+    band: 'fox',
+    recommendedSkierId: 'skier_fox',
+    treeDepth: 5,
+    startStageId: 'icy-black',
+    allowedStageIds: ['granite-gorge', 'icy-black', 'blizzard-ridge'],
+    clockLimitSec: 60,
+    modifiers: {
+      extraHalfWidthM: 0.3,
+      pitchScale: 1.08,
+      obstacleSpacingScale: 0.86,
+      creaturesEnabled: true,
+    },
+  },
+  // Band 4: Jackalope (Levels 10-12)
+  {
+    levelNumber: 10,
+    id: 'level-10',
+    name: 'Razorback Pass',
+    band: 'jackalope',
+    recommendedSkierId: 'skier_jackalope',
+    treeDepth: 5,
+    startStageId: 'icy-black',
+    allowedStageIds: ['granite-gorge', 'icy-black', 'blizzard-ridge'],
+    clockLimitSec: 56,
+    modifiers: {
+      extraHalfWidthM: 0.0,
+      pitchScale: 1.10,
+      obstacleSpacingScale: 0.82,
+      creaturesEnabled: true,
+    },
+  },
+  {
+    levelNumber: 11,
+    id: 'level-11',
+    name: 'Whiteout Wall',
+    band: 'jackalope',
+    recommendedSkierId: 'skier_jackalope',
+    treeDepth: 6,
+    startStageId: 'blizzard-ridge',
+    allowedStageIds: ['icy-black', 'blizzard-ridge'],
+    clockLimitSec: 66,
+    modifiers: {
+      extraHalfWidthM: 0.0,
+      pitchScale: 1.13,
+      obstacleSpacingScale: 0.78,
+      creaturesEnabled: true,
+    },
+  },
+  {
+    levelNumber: 12,
+    id: 'level-12',
+    name: 'Sunset Summit',
+    band: 'jackalope',
+    recommendedSkierId: 'skier_jackalope',
+    treeDepth: 6,
+    startStageId: 'blizzard-ridge',
+    allowedStageIds: ['icy-black', 'blizzard-ridge'],
+    clockLimitSec: 60,
+    modifiers: {
+      extraHalfWidthM: 0.0,
+      pitchScale: 1.16,
+      obstacleSpacingScale: 0.74,
+      creaturesEnabled: true,
+    },
+  },
+];
+
+export function getCampaignLevelDef(levelNumber: number): CampaignLevelDef | undefined {
+  if (!Number.isInteger(levelNumber) || levelNumber < 1 || levelNumber > CAMPAIGN_LEVELS.length) {
+    return undefined;
+  }
+  return CAMPAIGN_LEVELS[levelNumber - 1];
+}
+
+export function getAllCampaignLevels(): readonly CampaignLevelDef[] {
+  return CAMPAIGN_LEVELS;
+}
+
+/**
+ * Resolves lateral position across the Goal Stage choice lane plane (s >= GOAL_CHOICE_GATE_S):
+ * - Left lane (< -9.25 m) -> Replay Level
+ * - Center lane ([-9.25 m, +9.25 m]) -> Next Level (or Endless Slopes on Level 12)
+ * - Right lane (> +9.25 m) -> Restart from Level 1
+ */
+export function resolveGoalGateChoice(lateralX: number): GoalGateChoice {
+  if (!Number.isFinite(lateralX)) return 'next';
+  if (lateralX < -GOAL_LANE_BOUNDARY_X) return 'replay';
+  if (lateralX > GOAL_LANE_BOUNDARY_X) return 'restart';
+  return 'next';
+}

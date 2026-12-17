@@ -1,6 +1,14 @@
+import {
+  GOAL_CHOICE_GATE_HALF_WIDTH_M,
+  GOAL_CHOICE_GATE_S,
+  GOAL_CHOICE_GATES,
+  GOAL_FINISH_ARCH_S,
+  GOAL_FINISH_SIGN_ID,
+} from '../content/campaignLevels';
 import { clamp, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
+import type { LevelDifficultyModifiers } from '../content/campaignLevels';
 import type { LandscapeProfile, PisteSurfaceType, StageDef } from '../content/types';
 import {
   createSpineFrameOut,
@@ -81,6 +89,10 @@ export interface TrailSegmentConfig {
   readonly progressiveDifficulty?: boolean;
   readonly difficultyTuning?: ProgressiveDifficultyTuning;
   readonly avoidSpines?: readonly TrailSpine[];
+  readonly treeDepth?: number;
+  readonly isGoalStage?: boolean;
+  readonly isFinaleGoalStage?: boolean;
+  readonly difficultyOverrides?: LevelDifficultyModifiers | null;
   /** Optional pre-computed horizon spine adopted directly with zero geometry recomputation. */
   readonly existingSpine?: TrailSpine;
 }
@@ -100,6 +112,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly seed: number;
   readonly length: number;
   readonly startDistanceM: number;
+  readonly treeDepth: number;
+  readonly isGoalStage: boolean;
+  readonly isFinaleGoalStage: boolean;
   readonly skirtWidth: number;
   readonly chunkLength = DEFAULT_CHUNK_LENGTH_M;
   readonly chunkCount: number;
@@ -143,6 +158,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.seed = this.spine.seed;
     this.length = this.spine.length;
     this.startDistanceM = this.spine.startDistanceM;
+    this.treeDepth = this.spine.treeDepth;
+    this.isGoalStage = this.spine.isGoalStage;
+    this.isFinaleGoalStage = this.spine.isFinaleGoalStage;
     this.skirtWidth = this.spine.skirtWidth;
     this.chunkCount = Math.ceil(this.length / this.chunkLength);
     this.prevSegmentId = config.prevSegmentId;
@@ -177,30 +195,32 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
 
     // Generate elliptical surface patches (ice / powder) avoiding immediate seam edges
     const patches: SurfacePatch[] = [];
-    const patchCandidateCount = Math.floor(this.length / 28);
-    for (let i = 1; i < patchCandidateCount; i++) {
-      const sCenter = i * 28 + rng.nextRange(-6, 6);
-      if (sCenter < 14 || sCenter > this.length - 16) continue;
-      const roll = rng.next();
-      let surfaceType: PisteSurfaceType | null = null;
-      if (roll < this.stage.terrain.icePatchChance) {
-        surfaceType = 'ice';
-      } else if (
-        roll <
-        this.stage.terrain.icePatchChance + this.stage.terrain.powderPatchChance
-      ) {
-        surfaceType = 'powder';
-      }
-      if (surfaceType) {
-        this.spine.sampleSpineFrame(sCenter, this.scratchFrameA);
-        const hw = this.scratchFrameA.halfWidth;
-        patches.push({
-          s: sCenter,
-          x: rng.nextRange(-hw * 0.65, hw * 0.65),
-          radiusS: rng.nextRange(7.5, 13.5),
-          radiusX: rng.nextRange(3.2, Math.min(7.5, hw * 0.55)),
-          surfaceType,
-        });
+    if (!this.isGoalStage) {
+      const patchCandidateCount = Math.floor(this.length / 28);
+      for (let i = 1; i < patchCandidateCount; i++) {
+        const sCenter = i * 28 + rng.nextRange(-6, 6);
+        if (sCenter < 14 || sCenter > this.length - 16) continue;
+        const roll = rng.next();
+        let surfaceType: PisteSurfaceType | null = null;
+        if (roll < this.stage.terrain.icePatchChance) {
+          surfaceType = 'ice';
+        } else if (
+          roll <
+          this.stage.terrain.icePatchChance + this.stage.terrain.powderPatchChance
+        ) {
+          surfaceType = 'powder';
+        }
+        if (surfaceType) {
+          this.spine.sampleSpineFrame(sCenter, this.scratchFrameA);
+          const hw = this.scratchFrameA.halfWidth;
+          patches.push({
+            s: sCenter,
+            x: rng.nextRange(-hw * 0.65, hw * 0.65),
+            radiusS: rng.nextRange(7.5, 13.5),
+            radiusX: rng.nextRange(3.2, Math.min(7.5, hw * 0.55)),
+            surfaceType,
+          });
+        }
       }
     }
     this.patches = patches;
@@ -208,56 +228,111 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     // Pass 1: Carve smooth reachable safeX(s) spline respecting carve rate & IslandDivider
     this.safeCount = Math.ceil(this.length / this.safeStep) + 1;
     this.safeXs = new Float32Array(this.safeCount);
-    let sx = config.initialSafeX ?? 0;
-    let svx = 0;
-    const laneSign = rng.nextBool(0.5) ? 1 : -1;
-    const targetNodes = [
-      rng.nextRange(-0.45, 0.45),
-      rng.nextRange(-0.55, 0.55),
-      rng.nextRange(-0.55, 0.55),
-      rng.nextRange(-0.45, 0.45),
-    ];
+    if (!this.isGoalStage) {
+      let sx = config.initialSafeX ?? 0;
+      let svx = 0;
+      const laneSign = rng.nextBool(0.5) ? 1 : -1;
+      const targetNodes = [
+        rng.nextRange(-0.45, 0.45),
+        rng.nextRange(-0.55, 0.55),
+        rng.nextRange(-0.55, 0.55),
+        rng.nextRange(-0.45, 0.45),
+      ];
 
-    for (let i = 0; i < this.safeCount; i++) {
-      const s = Math.min(this.length, i * this.safeStep);
-      this.spine.sampleSpineFrame(s, this.scratchFrameA);
-      const hw = this.scratchFrameA.halfWidth;
-      const divHw = this.scratchFrameA.dividerHalfWidth;
-      const margin = Math.min(3.5, hw * 0.25);
-      const maxX = Math.max(1.0, hw - margin);
+      for (let i = 0; i < this.safeCount; i++) {
+        const s = Math.min(this.length, i * this.safeStep);
+        this.spine.sampleSpineFrame(s, this.scratchFrameA);
+        const hw = this.scratchFrameA.halfWidth;
+        const divHw = this.scratchFrameA.dividerHalfWidth;
+        const margin = Math.min(3.5, hw * 0.25);
+        const maxX = Math.max(1.0, hw - margin);
 
-      const uSeg = (s / this.length) * (targetNodes.length - 1);
-      const idx0 = Math.min(targetNodes.length - 2, Math.floor(uSeg));
-      const frac = smoothstep(0, 1, uSeg - idx0);
-      let desiredX = lerp(targetNodes[idx0]!, targetNodes[idx0 + 1]!, frac) * maxX;
+        const uSeg = (s / this.length) * (targetNodes.length - 1);
+        const idx0 = Math.min(targetNodes.length - 2, Math.floor(uSeg));
+        const frac = smoothstep(0, 1, uSeg - idx0);
+        let desiredX = lerp(targetNodes[idx0]!, targetNodes[idx0 + 1]!, frac) * maxX;
 
-      if (spineFork.isForkChild && s < 24) {
-        desiredX *= smoothstep(4, 24, s);
+        if (spineFork.isForkChild && s < 24) {
+          desiredX *= smoothstep(4, 24, s);
+        }
+        if (spineFork.hasFork && s > this.length - 60) {
+          const forkApproach = smoothstep(this.length - 60, this.length - 12, s);
+          desiredX = lerp(desiredX, laneSign * Math.min(8, maxX * 0.32), forkApproach);
+        }
+
+        if (divHw > 0.1) {
+          const minLaneX = divHw + 2.8;
+          const laneCenter = laneSign * clamp((minLaneX + maxX) * 0.5, minLaneX, maxX);
+          desiredX = laneCenter;
+        }
+
+        desiredX = clamp(desiredX, -maxX, maxX);
+        const accel = (desiredX - sx) * 0.045 - svx * 0.38;
+        svx = clamp(svx + accel * this.safeStep, -0.32, 0.32);
+        sx = clamp(sx + svx * this.safeStep, -maxX, maxX);
+
+        if (divHw > 0.1 && Math.abs(sx) < divHw + 2.6) {
+          sx = laneSign * Math.min(maxX, divHw + 2.8);
+        }
+        this.safeXs[i] = sx;
       }
-      if (spineFork.hasFork && s > this.length - 60) {
-        const forkApproach = smoothstep(this.length - 60, this.length - 12, s);
-        desiredX = lerp(desiredX, laneSign * Math.min(8, maxX * 0.32), forkApproach);
-      }
-
-      if (divHw > 0.1) {
-        const minLaneX = divHw + 2.8;
-        const laneCenter = laneSign * clamp((minLaneX + maxX) * 0.5, minLaneX, maxX);
-        desiredX = laneCenter;
-      }
-
-      desiredX = clamp(desiredX, -maxX, maxX);
-      const accel = (desiredX - sx) * 0.045 - svx * 0.38;
-      svx = clamp(svx + accel * this.safeStep, -0.32, 0.32);
-      sx = clamp(sx + svx * this.safeStep, -maxX, maxX);
-
-      if (divHw > 0.1 && Math.abs(sx) < divHw + 2.6) {
-        sx = laneSign * Math.min(maxX, divHw + 2.8);
-      }
-      this.safeXs[i] = sx;
     }
 
-    // Emit two 'forkArch' entrance gates right at the fork seam (s = length), one per branch
-    if (spineFork.hasFork && spineFork.leftStageId && spineFork.rightStageId) {
+    // Emit Finish Arch + 3 Choice Gates on Goal Stage, or twin 'forkArch' entrance gates on forks
+    if (this.isGoalStage) {
+      this.spine.sampleSpineFrame(GOAL_FINISH_ARCH_S, this.scratchFrameA);
+      this.landmarks.push({
+        id: `goal_finish_${this.id}`,
+        kind: 'forkArch',
+        segmentId: this.id,
+        s: GOAL_FINISH_ARCH_S,
+        x: 0,
+        worldX: this.scratchFrameA.posX,
+        worldY: this.scratchFrameA.posY,
+        worldZ: this.scratchFrameA.posZ,
+        yawRad: this.scratchFrameA.yawRad,
+        clearanceRadius: 5.0,
+        visual: {
+          kind: 'procedural',
+          preset: 'arch',
+          palette: ['#78350f', '#fbbf24', '#fef3c7'],
+          scale: 1.0,
+          variant: 'fork_arch',
+          outline: true,
+        },
+        badgeStageId: GOAL_FINISH_SIGN_ID,
+        gateHalfWidth: clamp(this.scratchFrameA.halfWidth, 9.0, 16.0),
+      });
+
+      this.spine.sampleSpineFrame(GOAL_CHOICE_GATE_S, this.scratchFrameA);
+      for (let i = 0; i < GOAL_CHOICE_GATES.length; i++) {
+        const gate = GOAL_CHOICE_GATES[i]!;
+        const signId =
+          this.isFinaleGoalStage && gate.finaleSignId ? gate.finaleSignId : gate.signId;
+        this.landmarks.push({
+          id: `goal_gate_${this.id}_${gate.choice}`,
+          kind: 'forkArch',
+          segmentId: this.id,
+          s: GOAL_CHOICE_GATE_S,
+          x: gate.lateralX,
+          worldX: this.scratchFrameA.posX + gate.lateralX * this.scratchFrameA.rightX,
+          worldY: this.scratchFrameA.posY + gate.lateralX * this.scratchFrameA.rightY,
+          worldZ: this.scratchFrameA.posZ + gate.lateralX * this.scratchFrameA.rightZ,
+          yawRad: this.scratchFrameA.yawRad,
+          clearanceRadius: 4.5,
+          visual: {
+            kind: 'procedural',
+            preset: 'arch',
+            palette: ['#78350f', '#fbbf24', '#fef3c7'],
+            scale: 1.0,
+            variant: 'fork_arch',
+            outline: true,
+          },
+          badgeStageId: signId,
+          gateHalfWidth: GOAL_CHOICE_GATE_HALF_WIDTH_M,
+        });
+      }
+    } else if (spineFork.hasFork && spineFork.leftStageId && spineFork.rightStageId) {
       this.spine.sampleSpineFrame(this.length, this.scratchFrameA);
       const branchHalfWidth = 0.5 * this.spine.getEndPose().halfWidth;
       const branchDefs: ReadonlyArray<{ side: 'left' | 'right'; sign: -1 | 1; stageId: string }> = [

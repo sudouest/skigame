@@ -11,6 +11,7 @@ import {
   CREATURE_PHASE_IDLE,
   CREATURE_PHASE_TELEGRAPH,
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createSurfaceSample,
   type ChunkRangeOut,
   type ReadonlySimState,
@@ -219,6 +220,7 @@ function createMinimalSimState(
 
   return {
     tickCount: 10,
+    worldGeneration: 0,
     elapsedSec,
     distanceM: 10,
     paused: false,
@@ -230,6 +232,7 @@ function createMinimalSimState(
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress: 0,
+    campaign: createInactiveCampaignState(),
     airlift: createInactiveAirliftState(),
     skierId: 'skier_fox',
     skierState: 'skiing',

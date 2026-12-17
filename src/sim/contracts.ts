@@ -1,4 +1,9 @@
 import type {
+  CampaignBand,
+  GoalGateChoice,
+  LevelDifficultyModifiers,
+} from '../content/campaignLevels';
+import type {
   LandmarkYawPolicy,
   LandscapeProfile,
   PisteSurfaceType,
@@ -414,6 +419,11 @@ export interface SpineView {
   readonly seed: number;
   readonly length: number;
   readonly skirtWidth: number;
+  readonly maxHalfWidth?: number;
+  readonly maxHalfWidthSlope?: number;
+  readonly treeDepth?: number;
+  readonly isGoalStage?: boolean;
+  readonly isFinaleGoalStage?: boolean;
   readonly fork: SpineForkMeta;
   readonly landscape?: LandscapeProfile;
   readonly boundsMinX: number;
@@ -675,6 +685,9 @@ export interface TerrainSegmentView {
   readonly seed: number;
   readonly length: number;
   readonly startDistanceM?: number;
+  readonly treeDepth?: number;
+  readonly isGoalStage?: boolean;
+  readonly isFinaleGoalStage?: boolean;
   readonly chunkLength: number;
   readonly chunkCount: number;
   readonly prevSegmentId: number | null;
@@ -1017,12 +1030,70 @@ export function createInactiveAirliftState(): AirliftState {
   };
 }
 
+export type GameMode = 'campaign' | 'endless' | 'scoreAttack' | 'sunset';
+export type LevelStartReason = 'start' | 'next' | 'replay' | 'restart' | 'timeout' | 'qa';
+
+export interface CampaignTreeConfig {
+  readonly levelNumber: number;
+  readonly treeDepth: number;
+  readonly startStageId: string;
+  readonly allowedStageIds: readonly string[];
+  readonly modifiers: LevelDifficultyModifiers;
+  readonly segmentLengthRangeM?: readonly [min: number, max: number];
+  readonly isFinaleLevel: boolean;
+}
+
+export interface CampaignState {
+  readonly active: boolean;
+  readonly levelNumber: number;
+  readonly totalLevels: number;
+  readonly levelName: string;
+  readonly band: CampaignBand;
+  readonly currentDepth: number;
+  readonly treeDepth: number;
+  readonly attemptNumber: number;
+  readonly inGoalStage: boolean;
+  readonly campaignCompleted: boolean;
+  readonly endlessUnlockedFromFinale: boolean;
+  readonly levelStartScore: number;
+  readonly levelScore: number;
+  readonly levelDelivered: number;
+  readonly levelGoldenPickups: number;
+  readonly levelDistanceM: number;
+  readonly levelElapsedSec: number;
+  readonly goalTimeRemainingSec: number;
+}
+
+export function createInactiveCampaignState(): CampaignState {
+  return {
+    active: false,
+    levelNumber: 0,
+    totalLevels: 12,
+    levelName: '',
+    band: 'badger',
+    currentDepth: 0,
+    treeDepth: 0,
+    attemptNumber: 0,
+    inGoalStage: false,
+    campaignCompleted: false,
+    endlessUnlockedFromFinale: false,
+    levelStartScore: 0,
+    levelScore: 0,
+    levelDelivered: 0,
+    levelGoldenPickups: 0,
+    levelDistanceM: 0,
+    levelElapsedSec: 0,
+    goalTimeRemainingSec: 0,
+  };
+}
+
 export interface ReadonlySimState {
   readonly tickCount: number;
+  readonly worldGeneration: number;
   readonly elapsedSec: number;
   readonly distanceM: number;
   readonly paused: boolean;
-  readonly gameMode: 'endless' | 'scoreAttack' | 'sunset';
+  readonly gameMode: GameMode;
   readonly livesRemaining: number;
   readonly gameOver: boolean;
   readonly clockEnabled: boolean;
@@ -1031,6 +1102,7 @@ export interface ReadonlySimState {
   /** Active Sunset clock drain multiplier (1.0x at start, 2.0x after 2 minutes of play). */
   readonly clockDrainRate: number;
   readonly sunsetProgress: number;
+  readonly campaign: CampaignState;
 
   readonly skierId: string;
   readonly skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
@@ -1142,6 +1214,32 @@ export interface SimEventMap {
     readonly distanceToPlayerM: number;
     readonly showEdgeIndicator: boolean;
     readonly edgeSide: 'left' | 'right' | 'center';
+  };
+  LEVEL_STARTED: {
+    readonly levelNumber: number;
+    readonly levelName: string;
+    readonly attemptNumber: number;
+    readonly reason: LevelStartReason;
+  };
+  GOAL_REACHED: {
+    readonly levelNumber: number;
+    readonly levelName: string;
+    readonly isCampaignFinale: boolean;
+    readonly levelScore: number;
+    readonly totalScore: number;
+    readonly levelDelivered: number;
+    readonly timeRemainingSec: number;
+  };
+  GOAL_GATE_ENTERED: {
+    readonly choice: GoalGateChoice;
+    readonly fromLevel: number;
+    readonly toLevel: number | null;
+    readonly enteredEndless: boolean;
+  };
+  LEVEL_TIMED_OUT: {
+    readonly levelNumber: number;
+    readonly attemptNumber: number;
+    readonly revertedScore: number;
   };
 }
 

@@ -1,0 +1,352 @@
+import {
+  CAMPAIGN_LEVEL_COUNT,
+  getCampaignLevelDef,
+  resolveGoalGateChoice,
+  type CampaignBand,
+  type CampaignLevelDef,
+  type GoalGateChoice,
+} from '../content/campaignLevels';
+import { clamp } from '../core/math';
+import { SeededRng } from '../core/rng';
+import {
+  createInactiveCampaignState,
+  type CampaignTreeConfig,
+  type LevelStartReason,
+} from './contracts';
+
+export interface LevelStartSnapshot {
+  score: number;
+  deliveredTotal: number;
+  goldenPickupsTotal: number;
+}
+
+export interface MutableCampaignState {
+  active: boolean;
+  levelNumber: number;
+  totalLevels: number;
+  levelName: string;
+  band: CampaignBand;
+  currentDepth: number;
+  treeDepth: number;
+  attemptNumber: number;
+  inGoalStage: boolean;
+  campaignCompleted: boolean;
+  endlessUnlockedFromFinale: boolean;
+  levelStartScore: number;
+  levelScore: number;
+  levelDelivered: number;
+  levelGoldenPickups: number;
+  levelDistanceM: number;
+  levelElapsedSec: number;
+  goalTimeRemainingSec: number;
+}
+
+export interface CampaignStartResult {
+  readonly levelDef: CampaignLevelDef;
+  readonly levelSeed: number;
+  readonly snapshot: Readonly<LevelStartSnapshot>;
+  readonly reason: LevelStartReason;
+}
+
+export type GoalGateTransition =
+  | {
+      readonly kind: 'advance';
+      readonly choice: 'next';
+      readonly fromLevel: number;
+      readonly toLevel: number;
+      readonly levelDef: CampaignLevelDef;
+      readonly levelSeed: number;
+      readonly snapshot: Readonly<LevelStartSnapshot>;
+    }
+  | {
+      readonly kind: 'enter_endless';
+      readonly choice: 'next';
+      readonly fromLevel: number;
+      readonly levelSeed: number;
+      readonly snapshot: Readonly<LevelStartSnapshot>;
+    }
+  | {
+      readonly kind: 'replay';
+      readonly choice: 'replay';
+      readonly fromLevel: number;
+      readonly toLevel: number;
+      readonly attemptNumber: number;
+      readonly levelDef: CampaignLevelDef;
+      readonly levelSeed: number;
+      readonly snapshot: Readonly<LevelStartSnapshot>;
+    }
+  | {
+      readonly kind: 'restart';
+      readonly choice: 'restart';
+      readonly fromLevel: number;
+      readonly toLevel: number;
+      readonly levelDef: CampaignLevelDef;
+      readonly levelSeed: number;
+      readonly snapshot: Readonly<LevelStartSnapshot>;
+    };
+
+export function deriveCampaignLevelSeed(
+  baseSeed: number | string,
+  levelNumber: number,
+  attemptNumber: number,
+): number {
+  return new SeededRng(baseSeed)
+    .fork(`campaign_l${levelNumber}_a${attemptNumber}`)
+    .getState();
+}
+
+/**
+ * Pure headless campaign progression & snapshot manager owned by `SkiSimulation`.
+ * Handles 12-level band progression, score/stat rollback on timeout or replay,
+ * monotonic Goal Stage latching, and Goal Choice Gate routing without Three.js/DOM/WASM coupling.
+ */
+export class CampaignController {
+  readonly state: MutableCampaignState = {
+    ...createInactiveCampaignState(),
+  };
+
+  private baseSeed: number | string = 1337;
+  private activeLevelDef: CampaignLevelDef = getCampaignLevelDef(1)!;
+  private readonly snapshot: LevelStartSnapshot = {
+    score: 0,
+    deliveredTotal: 0,
+    goldenPickupsTotal: 0,
+  };
+  private treeConfigCache: CampaignTreeConfig | null = null;
+
+  get levelDef(): CampaignLevelDef {
+    return this.activeLevelDef;
+  }
+
+  getSnapshot(): Readonly<LevelStartSnapshot> {
+    return this.snapshot;
+  }
+
+  configureInactive(endlessUnlockedFromFinale = false): void {
+    this.state.active = false;
+    this.state.levelNumber = 0;
+    this.state.totalLevels = CAMPAIGN_LEVEL_COUNT;
+    this.state.levelName = '';
+    this.state.band = 'badger';
+    this.state.currentDepth = 0;
+    this.state.treeDepth = 0;
+    this.state.attemptNumber = 0;
+    this.state.inGoalStage = false;
+    this.state.campaignCompleted = endlessUnlockedFromFinale;
+    this.state.endlessUnlockedFromFinale = endlessUnlockedFromFinale;
+    this.state.levelStartScore = 0;
+    this.state.levelScore = 0;
+    this.state.levelDelivered = 0;
+    this.state.levelGoldenPickups = 0;
+    this.state.levelDistanceM = 0;
+    this.state.levelElapsedSec = 0;
+    this.state.goalTimeRemainingSec = 0;
+    this.treeConfigCache = null;
+  }
+
+  startLevel(
+    baseSeed: number | string,
+    levelNumber: number,
+    reason: LevelStartReason,
+    carryTotals?: Readonly<LevelStartSnapshot>,
+    attemptNumber = 1,
+  ): CampaignStartResult {
+    this.baseSeed = baseSeed;
+    const clampedLevel = clamp(Math.round(levelNumber), 1, CAMPAIGN_LEVEL_COUNT);
+    const def = getCampaignLevelDef(clampedLevel) ?? getCampaignLevelDef(1)!;
+    this.activeLevelDef = def;
+
+    this.snapshot.score = carryTotals ? Math.max(0, Math.round(carryTotals.score)) : 0;
+    this.snapshot.deliveredTotal = carryTotals ? Math.max(0, Math.round(carryTotals.deliveredTotal)) : 0;
+    this.snapshot.goldenPickupsTotal = carryTotals
+      ? Math.max(0, Math.round(carryTotals.goldenPickupsTotal))
+      : 0;
+
+    const safeAttempt = Math.max(1, Math.round(attemptNumber));
+    this.state.active = true;
+    this.state.levelNumber = def.levelNumber;
+    this.state.totalLevels = CAMPAIGN_LEVEL_COUNT;
+    this.state.levelName = def.name;
+    this.state.band = def.band;
+    this.state.currentDepth = 1;
+    this.state.treeDepth = def.treeDepth;
+    this.state.attemptNumber = safeAttempt;
+    this.state.inGoalStage = false;
+    this.state.campaignCompleted = false;
+    this.state.endlessUnlockedFromFinale = false;
+    this.state.levelStartScore = this.snapshot.score;
+    this.state.levelScore = 0;
+    this.state.levelDelivered = 0;
+    this.state.levelGoldenPickups = 0;
+    this.state.levelDistanceM = 0;
+    this.state.levelElapsedSec = 0;
+    this.state.goalTimeRemainingSec = 0;
+
+    this.treeConfigCache = {
+      levelNumber: def.levelNumber,
+      treeDepth: def.treeDepth,
+      startStageId: def.startStageId,
+      allowedStageIds: def.allowedStageIds,
+      modifiers: def.modifiers,
+      segmentLengthRangeM: def.segmentLengthRangeM,
+      isFinaleLevel: def.levelNumber === CAMPAIGN_LEVEL_COUNT,
+    };
+
+    const levelSeed = deriveCampaignLevelSeed(this.baseSeed, def.levelNumber, safeAttempt);
+    return {
+      levelDef: def,
+      levelSeed,
+      snapshot: this.snapshot,
+      reason,
+    };
+  }
+
+  buildTreeConfig(): CampaignTreeConfig | null {
+    return this.state.active ? this.treeConfigCache : null;
+  }
+
+  computeCampaignSunsetProgress(timeRemainingSec: number, maxTimeSec: number): number {
+    if (!Number.isFinite(timeRemainingSec) || !Number.isFinite(maxTimeSec) || maxTimeSec <= 0) {
+      return 0;
+    }
+    return clamp(1 - timeRemainingSec / maxTimeSec, 0, 1);
+  }
+
+  syncTotals(totalScore: number, deliveredTotal: number, goldenPickupsTotal: number): void {
+    if (!this.state.active) return;
+    this.state.levelScore = Math.max(0, totalScore - this.snapshot.score);
+    this.state.levelDelivered = Math.max(0, deliveredTotal - this.snapshot.deliveredTotal);
+    this.state.levelGoldenPickups = Math.max(0, goldenPickupsTotal - this.snapshot.goldenPickupsTotal);
+  }
+
+  stepActiveMetrics(dt: number, deltaDistM: number, activeDepth?: number): void {
+    if (!this.state.active) return;
+    if (activeDepth !== undefined && activeDepth > 0) {
+      this.state.currentDepth = Math.min(this.state.treeDepth + 1, activeDepth);
+    }
+    if (!this.state.inGoalStage) {
+      this.state.levelElapsedSec += dt;
+      this.state.levelDistanceM += deltaDistM;
+    }
+  }
+
+  /**
+   * Monotonically latches Goal Stage arrival for the current level attempt.
+   * Returns true only on the first tick entering the Goal Stage.
+   */
+  latchGoalReached(
+    timeRemainingSec: number,
+    totalScore: number,
+    deliveredTotal: number,
+    goldenPickupsTotal: number,
+  ): boolean {
+    if (!this.state.active || this.state.inGoalStage) {
+      return false;
+    }
+    this.state.inGoalStage = true;
+    this.state.currentDepth = this.state.treeDepth + 1;
+    this.state.goalTimeRemainingSec = Math.max(0, timeRemainingSec);
+    this.state.campaignCompleted = this.state.levelNumber >= CAMPAIGN_LEVEL_COUNT;
+    this.syncTotals(totalScore, deliveredTotal, goldenPickupsTotal);
+    return true;
+  }
+
+  prepareTimeoutRetry(): CampaignStartResult {
+    const nextAttempt = Math.max(1, this.state.attemptNumber) + 1;
+    const carried: LevelStartSnapshot = {
+      score: this.snapshot.score,
+      deliveredTotal: this.snapshot.deliveredTotal,
+      goldenPickupsTotal: this.snapshot.goldenPickupsTotal,
+    };
+    return this.startLevel(
+      this.baseSeed,
+      this.state.levelNumber || 1,
+      'timeout',
+      carried,
+      nextAttempt,
+    );
+  }
+
+  prepareReplay(): CampaignStartResult {
+    const nextAttempt = Math.max(1, this.state.attemptNumber) + 1;
+    const carried: LevelStartSnapshot = {
+      score: this.snapshot.score,
+      deliveredTotal: this.snapshot.deliveredTotal,
+      goldenPickupsTotal: this.snapshot.goldenPickupsTotal,
+    };
+    return this.startLevel(
+      this.baseSeed,
+      this.state.levelNumber || 1,
+      'replay',
+      carried,
+      nextAttempt,
+    );
+  }
+
+  resolveGateTransition(
+    lateralX: number,
+    totalScore: number,
+    deliveredTotal: number,
+    goldenPickupsTotal: number,
+  ): GoalGateTransition {
+    const fromLevel = this.state.levelNumber || 1;
+    const choice: GoalGateChoice = resolveGoalGateChoice(lateralX);
+
+    if (choice === 'replay') {
+      const next = this.prepareReplay();
+      return {
+        kind: 'replay',
+        choice: 'replay',
+        fromLevel,
+        toLevel: next.levelDef.levelNumber,
+        attemptNumber: next.levelDef.levelNumber === fromLevel ? this.state.attemptNumber : 1,
+        levelDef: next.levelDef,
+        levelSeed: next.levelSeed,
+        snapshot: next.snapshot,
+      };
+    }
+
+    if (choice === 'restart') {
+      const next = this.startLevel(this.baseSeed, 1, 'restart', undefined, 1);
+      return {
+        kind: 'restart',
+        choice: 'restart',
+        fromLevel,
+        toLevel: 1,
+        levelDef: next.levelDef,
+        levelSeed: next.levelSeed,
+        snapshot: next.snapshot,
+      };
+    }
+
+    // 'next'
+    const carry: LevelStartSnapshot = {
+      score: Math.max(0, Math.round(totalScore)),
+      deliveredTotal: Math.max(0, Math.round(deliveredTotal)),
+      goldenPickupsTotal: Math.max(0, Math.round(goldenPickupsTotal)),
+    };
+
+    if (fromLevel >= CAMPAIGN_LEVEL_COUNT) {
+      const endlessSeed = deriveCampaignLevelSeed(this.baseSeed, CAMPAIGN_LEVEL_COUNT + 1, 1);
+      this.configureInactive(true);
+      return {
+        kind: 'enter_endless',
+        choice: 'next',
+        fromLevel,
+        levelSeed: endlessSeed,
+        snapshot: carry,
+      };
+    }
+
+    const next = this.startLevel(this.baseSeed, fromLevel + 1, 'next', carry, 1);
+    return {
+      kind: 'advance',
+      choice: 'next',
+      fromLevel,
+      toLevel: next.levelDef.levelNumber,
+      levelDef: next.levelDef,
+      levelSeed: next.levelSeed,
+      snapshot: next.snapshot,
+    };
+  }
+}

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createSurfaceSample,
   type ReadonlySimState,
 } from '../../../sim/contracts';
@@ -16,6 +17,7 @@ import { createSharedToonMaterials } from '../toonMaterials';
 function makeSimState(sunsetProgress: number, airliftActive: boolean): ReadonlySimState {
   return {
     tickCount: 200,
+    worldGeneration: 0,
     elapsedSec: 4.5,
     distanceM: 500,
     paused: false,
@@ -27,6 +29,7 @@ function makeSimState(sunsetProgress: number, airliftActive: boolean): ReadonlyS
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress,
+    campaign: createInactiveCampaignState(),
     skierId: 'skier_fox',
     skierState: airliftActive ? 'airlift' : 'skiing',
     prevSkier: {

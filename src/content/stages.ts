@@ -866,12 +866,94 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black'],
 };
 
+export const GOAL_STAGE_ID = 'goal-basin';
+
+export const STAGE_GOAL_BASIN: StageDef = {
+  id: GOAL_STAGE_ID,
+  name: 'Finish Basin',
+  subtitle: 'Wide alpine landing plaza with three route gates',
+  difficulty: 'green',
+  pacingRole: 'breather',
+  badge: {
+    shape: 'circle',
+    color: '#d97706',
+    label: 'FINISH',
+  },
+  terrain: {
+    pitchDeg: [1.0, 1.5],
+    curveStrength: [0, 0],
+    halfWidth: [30, 30],
+    skirtWidth: 12,
+    bankingFactor: 0,
+    mogulDensity: 0,
+    icePatchChance: 0,
+    powderPatchChance: 0,
+    rollerFrequency: 0,
+    rollerAmplitude: 0,
+    rampChance: 0,
+    slalomGateChance: 0,
+  },
+  landscape: {
+    left: {
+      archetype: 'alpineBowl',
+      reliefScale: 18,
+      transitionWidth: 28,
+      noiseFrequency: 0.012,
+    },
+    right: {
+      archetype: 'alpineBowl',
+      reliefScale: 18,
+      transitionWidth: 28,
+      noiseFrequency: 0.012,
+    },
+  },
+  weather: WEATHER_SUNNY,
+  palette: {
+    skyTop: '#3da3e3',
+    skyBottom: '#93d5f5',
+    fogColor: '#bfe6fa',
+    snowColor: '#ffffff',
+    shadowSnowTint: '#c3ddf5',
+    bankTint: '#eaf5ff',
+    iceTint: '#9be7f2',
+    powderTint: '#ffffff',
+    cliffColor: '#5a5e66',
+    sunColor: '#fff9df',
+    ambientColor: '#9ecbfa',
+    biomeTint: '#ffffff',
+  },
+  layout: {
+    forkIntervalM: [200, 200],
+    islandDividerChance: 0,
+    deliveryCadenceM: [200, 200],
+    obstacles: [],
+    presents: [],
+    deliveryZones: [],
+    creatures: [],
+    ramps: [],
+    scenery: {
+      offPisteTreeDensity: 0.45,
+      rockDensity: 0.08,
+      shrubDensity: 0.16,
+      frostedPineChance: 0.1,
+      groundMinRadius: 2.2,
+      canopyMinRadius: 4.4,
+      rockStyle: 'boulder',
+    },
+  },
+  forkTargets: [],
+};
+
 export const STAGES: Readonly<Record<string, StageDef>> = {
   [STAGE_POWDER_BOWL.id]: STAGE_POWDER_BOWL,
   [STAGE_SUNNY_BLUE.id]: STAGE_SUNNY_BLUE,
   [STAGE_GRANITE_GORGE.id]: STAGE_GRANITE_GORGE,
   [STAGE_ICY_BLACK.id]: STAGE_ICY_BLACK,
   [STAGE_BLIZZARD_RIDGE.id]: STAGE_BLIZZARD_RIDGE,
+};
+
+const SPECIAL_STAGES: Readonly<Record<string, StageDef>> = {
+  [GOAL_STAGE_ID]: STAGE_GOAL_BASIN,
 };
 
 export const WEATHER_PROFILES: Readonly<Record<string, WeatherProfile>> = {
@@ -881,7 +963,7 @@ export const WEATHER_PROFILES: Readonly<Record<string, WeatherProfile>> = {
 };
 
 export function getStageDef(id: string): StageDef | undefined {
-  return STAGES[id];
+  return STAGES[id] ?? SPECIAL_STAGES[id];
 }
 
 export function resolveStageRockStyle(stage: StageDef | undefined): StageRockStyle {

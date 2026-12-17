@@ -72,13 +72,46 @@ const STAGE_GATE_LABELS: Readonly<Record<string, string>> = {
   'blizzard-ridge': 'Blizzard Ridge',
 };
 
+export type TrailGateBadgeShape = 'circle' | 'square' | 'diamond' | 'star' | 'none';
+
 export interface TrailGateSignSpec {
   readonly stageId: string;
   readonly trailName: string;
-  readonly badgeShape: 'circle' | 'square' | 'diamond';
+  readonly badgeShape: TrailGateBadgeShape;
 }
 
+const GOAL_SIGN_SPECS: Readonly<Record<string, TrailGateSignSpec>> = {
+  'goal:finish': {
+    stageId: 'goal:finish',
+    trailName: 'Finish',
+    badgeShape: 'star',
+  },
+  'goal:next': {
+    stageId: 'goal:next',
+    trailName: 'Next Level',
+    badgeShape: 'circle',
+  },
+  'goal:endless': {
+    stageId: 'goal:endless',
+    trailName: 'Endless Slopes',
+    badgeShape: 'star',
+  },
+  'goal:replay': {
+    stageId: 'goal:replay',
+    trailName: 'Replay Level',
+    badgeShape: 'square',
+  },
+  'goal:restart': {
+    stageId: 'goal:restart',
+    trailName: 'Restart Lv 1',
+    badgeShape: 'diamond',
+  },
+};
+
 export function resolveTrailGateSignSpec(stageId?: string | null): TrailGateSignSpec {
+  if (stageId && GOAL_SIGN_SPECS[stageId]) {
+    return GOAL_SIGN_SPECS[stageId]!;
+  }
   const def = stageId ? getStageDef(stageId) : undefined;
   if (def) {
     return {
@@ -1463,11 +1496,12 @@ function drawHangingEarFlourishes(ctx: CanvasRenderingContext2D, tile: AtlasTile
 
 function drawTrailBadgeIcon(
   ctx: CanvasRenderingContext2D,
-  shape: 'circle' | 'square' | 'diamond',
+  shape: TrailGateBadgeShape,
   cx: number,
   cy: number,
   size: number,
 ): void {
+  if (shape === 'none') return;
   const crispWhite = '#ffffff';
   const darkEdge = '#1a0a03';
   ctx.save();
@@ -1533,6 +1567,39 @@ function drawTrailBadgeIcon(
     ctx.strokeStyle = '#10357a';
     ctx.lineWidth = 2.5;
     drawRoundedRectPath(ctx, cx - half + 0.5, cy - half + 0.5, (half - 0.5) * 2, (half - 0.5) * 2, rad);
+    ctx.fill();
+    ctx.stroke();
+  } else if (shape === 'star') {
+    const outerR = size * 0.48;
+    const innerR = outerR * 0.45;
+    const traceStar = (rScale: number, dy = 0): void => {
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const angle = -Math.PI * 0.5 + (i * Math.PI) / 5;
+        const r = (i % 2 === 0 ? outerR : innerR) * rScale;
+        const sx = cx + Math.cos(angle) * r;
+        const sy = cy + dy + Math.sin(angle) * r;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+    };
+
+    ctx.fillStyle = darkEdge;
+    traceStar(1.22, 2.5);
+    ctx.fill();
+
+    ctx.fillStyle = crispWhite;
+    traceStar(1.16, 0);
+    ctx.fill();
+
+    const grad = ctx.createLinearGradient(cx, cy - outerR, cx, cy + outerR);
+    grad.addColorStop(0, '#fef08a');
+    grad.addColorStop(1, '#d97706');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 2.4;
+    traceStar(1.0, 0);
     ctx.fill();
     ctx.stroke();
   } else {
@@ -1658,16 +1725,17 @@ function drawBadgeAndTrailTitle(
   flankStars: boolean,
 ): void {
   const displayText = spec.trailName.toUpperCase();
+  const hasBadge = spec.badgeShape !== 'none';
   let fontPx = initialFontPx;
-  let badgeD = Math.min(maxBadgeD, Math.round(fontPx * 0.96));
-  let gap = Math.round(fontPx * 0.32);
+  let badgeD = hasBadge ? Math.min(maxBadgeD, Math.round(fontPx * 0.96)) : 0;
+  let gap = hasBadge ? Math.round(fontPx * 0.32) : 0;
   let textW = 0;
 
   while (fontPx >= minFontPx) {
     ctx.font = `800 ${fontPx}px ${TRAIL_GATE_SIGN_FONT_FAMILY}`;
     textW = measureTrackedTitleWidth(ctx, displayText, fontPx);
-    badgeD = Math.min(maxBadgeD, Math.round(fontPx * 0.96));
-    gap = Math.round(fontPx * 0.32);
+    badgeD = hasBadge ? Math.min(maxBadgeD, Math.round(fontPx * 0.96)) : 0;
+    gap = hasBadge ? Math.round(fontPx * 0.32) : 0;
     if (badgeD + gap + textW <= maxContentW || fontPx <= minFontPx) {
       break;
     }
@@ -1680,7 +1748,9 @@ function drawBadgeAndTrailTitle(
   const textStartX = x0 + badgeD + gap;
   const textY = centerY + fontPx * 0.03;
 
-  drawTrailBadgeIcon(ctx, spec.badgeShape, badgeCx, centerY, badgeD);
+  if (hasBadge) {
+    drawTrailBadgeIcon(ctx, spec.badgeShape, badgeCx, centerY, badgeD);
+  }
 
   ctx.save();
   ctx.font = `800 ${fontPx}px ${TRAIL_GATE_SIGN_FONT_FAMILY}`;
@@ -2026,6 +2096,10 @@ export function createTrailGateAssets(
     const spec = resolveTrailGateSignSpec(stage.id);
     stageSignMaterials.set(stage.id, createSignMaterial(spec));
   }
+  for (const goalId of Object.keys(GOAL_SIGN_SPECS)) {
+    const spec = GOAL_SIGN_SPECS[goalId]!;
+    stageSignMaterials.set(spec.stageId, createSignMaterial(spec));
+  }
   const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null));
 
   // Repaint cached Canvas2D trail names once Google WebFont 'Outfit' finishes loading
@@ -2286,7 +2360,9 @@ export function createTrailGateLandmarkDef(
           gate.setBadge(
             lm.badgeStageId,
             lm.gateHalfWidth,
-            resolveForkGateSignStyle(lm.segmentId, segmentSeed, lm.forkSide),
+            lm.badgeStageId?.startsWith('goal:')
+              ? 'mounted'
+              : resolveForkGateSignStyle(lm.segmentId, segmentSeed, lm.forkSide),
           ),
       };
     },

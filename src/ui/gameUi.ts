@@ -1,8 +1,9 @@
+import { CAMPAIGN_MODE_NAME, ENDLESS_MODE_NAME } from '../content/campaignLevels';
 import { getSelectableSkiers } from '../content/characters';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import type { TiltControlStatus } from '../core/input';
 import { clamp, damp, smoothstep } from '../core/math';
-import type { SimEventMap } from '../sim/contracts';
+import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
 import {
   buildControlsHelpModel,
   computeDaylightElapsedRatio,
@@ -11,6 +12,7 @@ import {
   detectDeviceInputCapabilities,
   evaluateSunsetBarVisualState,
   evaluateSunsetColorPalette,
+  formatCampaignGoalDisplay,
   formatControlsHint,
   formatDeliveryScrollCallout,
   formatDistanceM,
@@ -308,6 +310,7 @@ export class GameUI {
   // Single Unified Top Carved-Wood Parchment HUD Bar (Score | Sunset Progress Bar | Pause)
   private readonly topBarEl: HTMLDivElement;
   private readonly hudBarEl: HTMLDivElement;
+  private readonly levelBadgeEl: HTMLDivElement;
   private readonly scoreValueEl: HTMLSpanElement;
   private readonly barDividerEl: HTMLSpanElement;
   private readonly sunsetTrackWrapEl: HTMLDivElement;
@@ -358,6 +361,16 @@ export class GameUI {
   private readonly wipeoutFillEl: HTMLDivElement;
   private readonly wipeoutHeliEl: HTMLDivElement;
 
+  // Goal Stage Landing Card
+  private readonly goalPanelEl: HTMLDivElement;
+  private readonly goalHeadingEl: HTMLDivElement;
+  private readonly goalSubEl: HTMLDivElement;
+  private readonly goalLevelScoreEl: HTMLSpanElement;
+  private readonly goalTotalScoreEl: HTMLSpanElement;
+  private readonly goalDeliveredEl: HTMLSpanElement;
+  private readonly goalTimeLeftEl: HTMLSpanElement;
+  private readonly goalGateCenterEl: HTMLDivElement;
+
   // Lazy onboarding hint
   private readonly hintPillEl: HTMLDivElement;
   private activePlaySec = 0;
@@ -403,7 +416,9 @@ export class GameUI {
   private readonly helpSecondaryBodyEl: HTMLDivElement;
   private readonly primaryActionBtn: HTMLButtonElement;
   private readonly primaryActionLabelEl: HTMLSpanElement;
+  private readonly endlessStartBtn: HTMLButtonElement;
   private readonly secondaryActionsEl: HTMLDivElement;
+  private readonly retryLevelBtn: HTMLButtonElement;
   private readonly restartActionBtn: HTMLButtonElement;
   private readonly menuActionBtn: HTMLButtonElement;
   private readonly fullscreenBtn: HTMLButtonElement;
@@ -414,6 +429,19 @@ export class GameUI {
   private lastScoreText = '';
   private lastGoldenActive = false;
   private lastClockEnabled: boolean | null = null;
+  private lastClockHidden: boolean | null = null;
+  private lastWorldGeneration = -1;
+  private lastBadgeActive: boolean | null = null;
+  private lastBadgeLevel = -1;
+  private lastBadgeEndless: boolean | null = null;
+  private lastBadgeOverlay: OverlayMode | '' = '';
+  private lastGoalVisible = false;
+  private lastGoalLevel = -1;
+  private lastGoalScore = -1;
+  private lastGoalTotalScore = -1;
+  private lastGoalDelivered = -1;
+  private lastGoalTimeTenths = -1;
+  private lastPausedCampaign: boolean | null = null;
   private lastClockUrgency: ClockUrgency = 'normal';
   private lastHeatTier: SunsetHeatTier = 'cool';
   private lastColorKey = '';
@@ -495,6 +523,16 @@ export class GameUI {
     } else {
       this.callbacks.onStart();
     }
+  };
+  private readonly onEndlessStartClick = (): void => {
+    this.endlessStartBtn.blur();
+    this.setHelpOpen(false);
+    this.callbacks.onStartEndless?.();
+  };
+  private readonly onRetryLevelClick = (): void => {
+    this.retryLevelBtn.blur();
+    this.setHelpOpen(false);
+    this.callbacks.onRetryLevel?.();
   };
   private readonly onRestartActionClick = (): void => {
     this.restartActionBtn.blur();
@@ -754,7 +792,9 @@ export class GameUI {
       this.pauseBtn,
       flourishRight,
     );
-    this.topBarEl.appendChild(this.hudBarEl);
+    this.levelBadgeEl = doc.createElement('div');
+    this.levelBadgeEl.className = 'sg-level-badge sg-hidden';
+    this.topBarEl.append(this.hudBarEl, this.levelBadgeEl);
 
     // 2. Pooled World-Space Pop-up Layer (lightweight delivery callouts; zero per-frame DOM allocations)
     this.worldPopupsEl = doc.createElement('div');
@@ -824,6 +864,53 @@ export class GameUI {
     this.wipeoutHeliEl.innerHTML = AIRLIFT_HELI_ICON_SVG;
     wipeoutBarWrap.append(wipeoutBar, this.wipeoutHeliEl);
     this.wipeoutBannerEl.append(this.wipeoutTitleEl, this.wipeoutSubEl, wipeoutBarWrap);
+
+    // 3b. Non-blocking Goal Stage Landing Card
+    this.goalPanelEl = doc.createElement('div');
+    this.goalPanelEl.className = 'sg-goal-panel sg-hidden';
+    this.goalPanelEl.dataset.finale = 'false';
+    this.setAttr(this.goalPanelEl, 'role', 'status');
+    this.setAttr(this.goalPanelEl, 'aria-live', 'polite');
+
+    this.goalHeadingEl = doc.createElement('div');
+    this.goalHeadingEl.className = 'sg-goal-heading';
+    this.goalSubEl = doc.createElement('div');
+    this.goalSubEl.className = 'sg-goal-sub';
+
+    const goalStatsRow = doc.createElement('div');
+    goalStatsRow.className = 'sg-goal-stats';
+    const addGoalStat = (label: string): HTMLSpanElement => {
+      const box = doc.createElement('div');
+      box.className = 'sg-goal-stat-box';
+      const lbl = doc.createElement('span');
+      lbl.className = 'sg-goal-stat-label';
+      lbl.textContent = label;
+      const val = doc.createElement('span');
+      val.className = 'sg-goal-stat-val';
+      val.textContent = '0';
+      box.append(lbl, val);
+      goalStatsRow.appendChild(box);
+      return val;
+    };
+    this.goalLevelScoreEl = addGoalStat('Level Score');
+    this.goalTotalScoreEl = addGoalStat('Total Score');
+    this.goalDeliveredEl = addGoalStat('Delivered');
+    this.goalTimeLeftEl = addGoalStat('Time Left');
+
+    const goalGatesRow = doc.createElement('div');
+    goalGatesRow.className = 'sg-goal-gates';
+    const goalGateLeftEl = doc.createElement('div');
+    goalGateLeftEl.className = 'sg-goal-gate-pill';
+    goalGateLeftEl.textContent = '← Left: Replay Level';
+    this.goalGateCenterEl = doc.createElement('div');
+    this.goalGateCenterEl.className = 'sg-goal-gate-pill sg-goal-gate-center';
+    this.goalGateCenterEl.textContent = 'Center: Next Level';
+    const goalGateRightEl = doc.createElement('div');
+    goalGateRightEl.className = 'sg-goal-gate-pill';
+    goalGateRightEl.textContent = 'Right →: Restart Lv 1';
+    goalGatesRow.append(goalGateLeftEl, this.goalGateCenterEl, goalGateRightEl);
+
+    this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow, goalGatesRow);
 
     // 4. Lazy Onboarding Hint
     this.hintPillEl = doc.createElement('div');
@@ -905,7 +992,7 @@ export class GameUI {
     this.overlaySubEl = doc.createElement('p');
     this.overlaySubEl.className = 'sg-modal-sub';
     this.overlaySubEl.textContent =
-      'Gather parcels down the mountain and toss them to the children before sundown!';
+      'Deliver gifts down 12 alpine trails before sundown, or ski freely in Endless Slopes!';
 
     this.summaryStripEl = doc.createElement('div');
     this.summaryStripEl.className = 'sg-summary-strip sg-hidden';
@@ -1026,7 +1113,7 @@ export class GameUI {
 
     this.primaryActionLabelEl = doc.createElement('span');
     this.primaryActionLabelEl.className = 'sg-cta-label';
-    this.primaryActionLabelEl.textContent = 'Hit the Slopes';
+    this.primaryActionLabelEl.textContent = CAMPAIGN_MODE_NAME;
 
     const ctaFlourishRight = doc.createElement('span');
     ctaFlourishRight.className = 'sg-cta-flourish sg-cta-flourish-right';
@@ -1034,25 +1121,46 @@ export class GameUI {
     this.setAttr(ctaFlourishRight, 'aria-hidden', 'true');
 
     this.primaryActionBtn.append(ctaFlourishLeft, this.primaryActionLabelEl, ctaFlourishRight);
+    this.primaryActionBtn.dataset.action = 'start';
     this.primaryActionBtn.addEventListener('click', this.onPrimaryActionClick);
+
+    this.endlessStartBtn = doc.createElement('button');
+    this.endlessStartBtn.type = 'button';
+    this.endlessStartBtn.className = 'sg-cta-btn sg-cta-secondary sg-cta-endless sg-hidden';
+    this.endlessStartBtn.dataset.action = 'start-endless';
+    this.endlessStartBtn.textContent = `${ENDLESS_MODE_NAME} · Free Ski`;
+    this.endlessStartBtn.addEventListener('click', this.onEndlessStartClick);
 
     this.secondaryActionsEl = doc.createElement('div');
     this.secondaryActionsEl.className = 'sg-secondary-actions sg-hidden';
 
+    this.retryLevelBtn = doc.createElement('button');
+    this.retryLevelBtn.type = 'button';
+    this.retryLevelBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
+    this.retryLevelBtn.dataset.action = 'retry-level';
+    this.retryLevelBtn.textContent = 'Retry Level';
+    this.retryLevelBtn.addEventListener('click', this.onRetryLevelClick);
+
     this.restartActionBtn = doc.createElement('button');
     this.restartActionBtn.type = 'button';
     this.restartActionBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
+    this.restartActionBtn.dataset.action = 'restart';
     this.restartActionBtn.textContent = 'Restart';
     this.restartActionBtn.addEventListener('click', this.onRestartActionClick);
 
     this.menuActionBtn = doc.createElement('button');
     this.menuActionBtn.type = 'button';
     this.menuActionBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
+    this.menuActionBtn.dataset.action = 'menu';
     this.menuActionBtn.textContent = 'Main Menu';
     this.menuActionBtn.addEventListener('click', this.onMenuActionClick);
 
-    this.secondaryActionsEl.append(this.restartActionBtn, this.menuActionBtn);
-    actionsRow.append(this.primaryActionBtn, this.secondaryActionsEl);
+    this.secondaryActionsEl.append(
+      this.retryLevelBtn,
+      this.restartActionBtn,
+      this.menuActionBtn,
+    );
+    actionsRow.append(this.primaryActionBtn, this.endlessStartBtn, this.secondaryActionsEl);
 
     modalBody.append(
       this.overlaySubEl,
@@ -1158,6 +1266,7 @@ export class GameUI {
       this.topBarEl,
       this.toastEl,
       this.wipeoutBannerEl,
+      this.goalPanelEl,
       this.hintPillEl,
       this.telemetryEl,
       this.overlayEl,
@@ -1166,7 +1275,7 @@ export class GameUI {
 
     this.syncControlsHelp(false, false, 'inactive');
 
-    // Subscribe cleanly to delivery callouts & floating-origin rebasing
+    // Subscribe cleanly to delivery callouts, floating-origin rebasing & campaign events
     this.unsubscribers.push(
       eventBus.on('PRESENT_DELIVERED', (ev) => {
         this.spawnDeliveryCallout(ev);
@@ -1183,14 +1292,39 @@ export class GameUI {
           this.shiftWorldPopupAnchors(dx, dy, dz);
         }
       }),
+      eventBus.on('LEVEL_TIMED_OUT', (ev) => {
+        this.showToastWarning(
+          `Night fell on Level ${ev.levelNumber} — retrying (score ${formatScore(ev.revertedScore)})`,
+        );
+      }),
+      eventBus.on('GOAL_GATE_ENTERED', (ev) => {
+        if (ev.enteredEndless) {
+          this.showToastWarning(`Campaign Complete! Entered ${ENDLESS_MODE_NAME}`);
+        } else if (ev.choice === 'replay') {
+          this.showToastWarning(`Replaying Level ${ev.fromLevel}`);
+        } else if (ev.choice === 'restart') {
+          this.showToastWarning('Starting fresh run from Level 1');
+        }
+      }),
     );
   }
 
   resetRunState(): void {
-    this.activePlaySec = 0;
     this.bannerTapCount = 0;
     this.lastBannerTapMs = 0;
-    this.lastTrackedScore = 0;
+    this.resetTransientRunVisuals(-1, 0);
+    this.hideToast();
+    this.tiltFeedbackPending = false;
+  }
+
+  private resetTransientRunVisuals(
+    worldGeneration: number,
+    initialScore: number,
+    rebase?: ReadonlySimState['rebase'],
+  ): void {
+    this.lastWorldGeneration = worldGeneration;
+    this.activePlaySec = 0;
+    this.lastTrackedScore = initialScore;
     this.lastGoldenActive = false;
     this.hudBarEl.classList.remove('sg-golden-active');
     this.scoreValueEl.classList.remove('sg-bump-a', 'sg-bump-b');
@@ -1230,12 +1364,24 @@ export class GameUI {
     this.lastProgressAria = '100';
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
-    this.hideToast();
+    this.lastBadgeActive = null;
+    this.lastBadgeLevel = -1;
+    this.lastBadgeEndless = null;
+    this.lastBadgeOverlay = '';
+    this.levelBadgeEl.classList.add('sg-hidden');
+    this.lastGoalVisible = false;
+    this.lastGoalLevel = -1;
+    this.lastGoalScore = -1;
+    this.lastGoalTotalScore = -1;
+    this.lastGoalDelivered = -1;
+    this.lastGoalTimeTenths = -1;
+    this.goalPanelEl.classList.add('sg-hidden');
+    this.goalPanelEl.dataset.finale = 'false';
 
-    this.lastRebaseCount = 0;
-    this.lastOriginOffsetX = 0;
-    this.lastOriginOffsetY = 0;
-    this.lastOriginOffsetZ = 0;
+    this.lastRebaseCount = rebase ? rebase.rebaseCount : 0;
+    this.lastOriginOffsetX = rebase ? rebase.offsetX : 0;
+    this.lastOriginOffsetY = rebase ? rebase.offsetY : 0;
+    this.lastOriginOffsetZ = rebase ? rebase.offsetZ : 0;
     this.deliveryCursor = 0;
     for (let i = 0; i < this.deliverySlots.length; i++) {
       const slot = this.deliverySlots[i]!;
@@ -1244,8 +1390,6 @@ export class GameUI {
       slot.el.style.opacity = '0';
       slot.el.classList.add('sg-hidden');
     }
-
-    this.tiltFeedbackPending = false;
   }
 
   update(data: GameUIUpdateData, frameDtSec: number): void {
@@ -1261,6 +1405,12 @@ export class GameUI {
       projectWorldToScreen,
     } = data;
     const dt = Number.isFinite(frameDtSec) && frameDtSec > 0 ? frameDtSec : 0;
+
+    if (this.lastWorldGeneration < 0) {
+      this.lastWorldGeneration = simState.worldGeneration;
+    } else if (simState.worldGeneration !== this.lastWorldGeneration) {
+      this.resetTransientRunVisuals(simState.worldGeneration, simState.score, simState.rebase);
+    }
 
     if (simState.rebase.rebaseCount < this.lastRebaseCount) {
       this.lastRebaseCount = simState.rebase.rebaseCount;
@@ -1294,15 +1444,41 @@ export class GameUI {
       this.barDividerEl.classList.toggle('sg-hidden', !clockEnabled);
       this.sunsetTrackWrapEl.classList.toggle('sg-hidden', !clockEnabled);
     }
+    const clockHidden = !clockEnabled;
+    if (clockHidden !== this.lastClockHidden) {
+      this.lastClockHidden = clockHidden;
+      this.hudBarEl.dataset.clockHidden = String(clockHidden);
+    }
+
+    const campaign = simState.campaign;
+    const inGoalStage = Boolean(campaign.active && campaign.inGoalStage);
+    if (
+      overlayMode !== this.lastBadgeOverlay ||
+      campaign.active !== this.lastBadgeActive ||
+      campaign.levelNumber !== this.lastBadgeLevel ||
+      campaign.endlessUnlockedFromFinale !== this.lastBadgeEndless
+    ) {
+      this.lastBadgeOverlay = overlayMode;
+      this.lastBadgeActive = campaign.active;
+      this.lastBadgeLevel = campaign.levelNumber;
+      this.lastBadgeEndless = campaign.endlessUnlockedFromFinale;
+      if (overlayMode !== 'playing') {
+        this.levelBadgeEl.classList.add('sg-hidden');
+      } else {
+        const info = formatCampaignGoalDisplay(campaign);
+        this.levelBadgeEl.textContent = info.pillText;
+        this.levelBadgeEl.classList.toggle('sg-hidden', info.pillText.length === 0);
+      }
+    }
 
     if (clockEnabled) {
       const targetElapsed = computeDaylightElapsedRatio(simState.timeRemainingSec, simState.maxTimeSec);
-      const isActive = overlayMode === 'playing' && !simState.paused;
+      const isActive = overlayMode === 'playing' && !simState.paused && !inGoalStage;
 
       if (this.displayedSunProgress < 0 || this.isScrubbingClock || this.snapSunProgressOnce) {
         this.displayedSunProgress = targetElapsed;
         this.snapSunProgressOnce = false;
-      } else if (!simState.paused && dt > 0) {
+      } else if (!simState.paused && !inGoalStage && dt > 0) {
         // Adding time glides smoothly leftward while natural drain tracks smoothly rightward
         const lambda = targetElapsed < this.displayedSunProgress ? 5.5 : 10.0;
         this.displayedSunProgress = damp(this.displayedSunProgress, targetElapsed, lambda, dt);
@@ -1536,6 +1712,38 @@ export class GameUI {
       }
     }
 
+    const showGoalPanel = overlayMode === 'playing' && !simState.paused && inGoalStage;
+    if (showGoalPanel !== this.lastGoalVisible) {
+      this.lastGoalVisible = showGoalPanel;
+      this.goalPanelEl.classList.toggle('sg-hidden', !showGoalPanel);
+    }
+    if (showGoalPanel) {
+      const timeTenths = Math.max(0, Math.round(campaign.goalTimeRemainingSec * 10));
+      if (
+        campaign.levelNumber !== this.lastGoalLevel ||
+        campaign.levelScore !== this.lastGoalScore ||
+        simState.score !== this.lastGoalTotalScore ||
+        campaign.levelDelivered !== this.lastGoalDelivered ||
+        timeTenths !== this.lastGoalTimeTenths
+      ) {
+        this.lastGoalLevel = campaign.levelNumber;
+        this.lastGoalScore = campaign.levelScore;
+        this.lastGoalTotalScore = simState.score;
+        this.lastGoalDelivered = campaign.levelDelivered;
+        this.lastGoalTimeTenths = timeTenths;
+        const info = formatCampaignGoalDisplay(campaign);
+        const isFinale = campaign.levelNumber >= campaign.totalLevels;
+        this.goalPanelEl.dataset.finale = String(isFinale);
+        this.goalHeadingEl.textContent = info.goalHeading;
+        this.goalSubEl.textContent = info.goalSubtext;
+        this.goalLevelScoreEl.textContent = formatScore(campaign.levelScore);
+        this.goalTotalScoreEl.textContent = formatScore(simState.score);
+        this.goalDeliveredEl.textContent = `${campaign.levelDelivered}`;
+        this.goalTimeLeftEl.textContent = `${(timeTenths / 10).toFixed(1)}s`;
+        this.goalGateCenterEl.textContent = `Center: ${info.gateNextLabel}`;
+      }
+    }
+
     // 5. Advance Pooled World-Space Pop-ups, Warnings & Lazy Hint
     const isActivelyPlaying = overlayMode === 'playing' && !simState.paused;
     const showWorldPopups = overlayMode === 'playing' || overlayMode === 'paused';
@@ -1668,6 +1876,8 @@ export class GameUI {
     }
     this.pauseBtn.removeEventListener('click', this.onPauseClick);
     this.primaryActionBtn.removeEventListener('click', this.onPrimaryActionClick);
+    this.endlessStartBtn.removeEventListener('click', this.onEndlessStartClick);
+    this.retryLevelBtn.removeEventListener('click', this.onRetryLevelClick);
     this.restartActionBtn.removeEventListener('click', this.onRestartActionClick);
     this.menuActionBtn.removeEventListener('click', this.onMenuActionClick);
     if (typeof this.callbacks.onToggleDevMode === 'function') {
@@ -1923,10 +2133,13 @@ export class GameUI {
       if (overlayMode === 'start') {
         this.overlayTitleEl.textContent = 'Before Sunset';
         this.overlaySubEl.textContent =
-          'Gather parcels down the mountain and toss them to the children before sundown!';
+          'Deliver gifts down 12 alpine trails before sundown, or ski freely in Endless Slopes!';
         this.summaryStripEl.classList.add('sg-hidden');
-        this.primaryActionLabelEl.textContent = 'Hit the Slopes';
+        this.primaryActionBtn.dataset.action = 'start';
+        this.primaryActionLabelEl.textContent = CAMPAIGN_MODE_NAME;
+        this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
         this.secondaryActionsEl.classList.add('sg-hidden');
+        this.retryLevelBtn.classList.add('sg-hidden');
         this.restartActionBtn.classList.add('sg-hidden');
         this.menuActionBtn.classList.add('sg-hidden');
       } else if (overlayMode === 'paused') {
@@ -1934,8 +2147,14 @@ export class GameUI {
         this.overlaySubEl.textContent =
           'Switch couriers, adjust your steering, or drop right back into your descent.';
         this.summaryStripEl.classList.remove('sg-hidden');
+        this.primaryActionBtn.dataset.action = 'resume';
         this.primaryActionLabelEl.textContent = 'Resume Run';
+        this.endlessStartBtn.classList.add('sg-hidden');
         this.secondaryActionsEl.classList.remove('sg-hidden');
+        this.retryLevelBtn.classList.toggle(
+          'sg-hidden',
+          !(simState.campaign.active && typeof this.callbacks.onRetryLevel === 'function'),
+        );
         this.restartActionBtn.classList.remove('sg-hidden');
         this.menuActionBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
       } else if (overlayMode === 'gameover') {
@@ -1943,11 +2162,24 @@ export class GameUI {
         this.overlaySubEl.textContent =
           'The alpine sun slipped behind the peaks — splendid delivery run!';
         this.summaryStripEl.classList.remove('sg-hidden');
+        this.primaryActionBtn.dataset.action = 'restart';
         this.primaryActionLabelEl.textContent = 'Ski Again';
+        this.endlessStartBtn.classList.add('sg-hidden');
         this.secondaryActionsEl.classList.add('sg-hidden');
+        this.retryLevelBtn.classList.add('sg-hidden');
         this.restartActionBtn.classList.add('sg-hidden');
         this.menuActionBtn.classList.add('sg-hidden');
+      } else {
+        this.endlessStartBtn.classList.add('sg-hidden');
       }
+    }
+
+    if (overlayMode === 'paused' && simState.campaign.active !== this.lastPausedCampaign) {
+      this.lastPausedCampaign = simState.campaign.active;
+      this.retryLevelBtn.classList.toggle(
+        'sg-hidden',
+        !(simState.campaign.active && typeof this.callbacks.onRetryLevel === 'function'),
+      );
     }
 
     if (overlayMode === 'paused' || overlayMode === 'gameover') {

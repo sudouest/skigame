@@ -1,0 +1,459 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CAMPAIGN_LEVEL_COUNT,
+  GOAL_CHOICE_GATE_S,
+  GOAL_STAGE_HALF_WIDTH_M,
+  GOAL_STAGE_LENGTH_M,
+  GOAL_STOP_TARGET_S,
+  getCampaignLevelDef,
+} from '../../content/campaignLevels';
+import { GOAL_STAGE_ID } from '../../content/stages';
+import { FIXED_DT } from '../../core/fixedLoop';
+import {
+  CampaignController,
+  deriveCampaignLevelSeed,
+} from '../campaignController';
+import {
+  createMountainSampleOut,
+  createMutablePlayerIntent,
+  createSpineFrameOut,
+  createTerrainGridSampleOut,
+  type SimEventMap,
+} from '../contracts';
+import { MountainField } from '../mountainField';
+import { SkiSimulation } from '../skiSimulation';
+import { TrailWindow } from '../trailWindow';
+
+function advanceWindowToGoalStage(win: TrailWindow): void {
+  const frame = createSpineFrameOut();
+  for (let hop = 0; hop < 12 && !win.curr.isGoalStage; hop++) {
+    const next = win.nextLeft;
+    if (!next) break;
+    const advS = Math.max(45, next.length * 0.45);
+    next.sampleSpineFrame(advS, frame);
+    win.updateProgression(next.id, advS, 40, frame.posX, frame.posZ);
+  }
+}
+
+describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless Transition', () => {
+  it('manages level progression, level-start snapshots, timeout/replay rollback, and L12 finale unlock in CampaignController', () => {
+    const ctrl = new CampaignController();
+    const l1 = ctrl.startLevel(1337, 1, 'start');
+    expect(ctrl.state.active).toBe(true);
+    expect(ctrl.state.levelNumber).toBe(1);
+    expect(ctrl.state.band).toBe('badger');
+    expect(ctrl.state.treeDepth).toBe(2);
+    expect(l1.snapshot.score).toBe(0);
+
+    ctrl.syncTotals(420, 3, 1);
+    expect(ctrl.state.levelScore).toBe(420);
+    expect(ctrl.state.levelDelivered).toBe(3);
+    expect(ctrl.state.levelGoldenPickups).toBe(1);
+
+    // Timeout reverts totals back to snapshot at start of Level 1 and bumps attempt seed
+    const timeoutRetry = ctrl.prepareTimeoutRetry();
+    expect(timeoutRetry.reason).toBe('timeout');
+    expect(timeoutRetry.levelDef.levelNumber).toBe(1);
+    expect(timeoutRetry.snapshot.score).toBe(0);
+    expect(ctrl.state.attemptNumber).toBe(2);
+    expect(timeoutRetry.levelSeed).not.toBe(l1.levelSeed);
+    expect(timeoutRetry.levelSeed).toBe(deriveCampaignLevelSeed(1337, 1, 2));
+
+    // Completing Level 1 and choosing Center advances with carried score
+    expect(ctrl.latchGoalReached(19.5, 500, 4, 1)).toBe(true);
+    expect(ctrl.latchGoalReached(18.0, 500, 4, 1)).toBe(false);
+    expect(ctrl.state.goalTimeRemainingSec).toBeCloseTo(19.5, 4);
+
+    const adv = ctrl.resolveGateTransition(0, 500, 4, 1);
+    expect(adv.kind).toBe('advance');
+    if (adv.kind !== 'advance') throw new Error('expected advance');
+    expect(adv.toLevel).toBe(2);
+    expect(ctrl.state.levelNumber).toBe(2);
+    expect(ctrl.state.levelStartScore).toBe(500);
+
+    // Earn points on L2, then hit Left (Replay) -> reverts score back to L2 start snapshot (500)
+    ctrl.syncTotals(880, 7, 2);
+    const replay = ctrl.resolveGateTransition(-17, 880, 7, 2);
+    expect(replay.kind).toBe('replay');
+    expect(replay.snapshot.score).toBe(500);
+    expect(replay.snapshot.deliveredTotal).toBe(4);
+    expect(ctrl.state.levelScore).toBe(0);
+    expect(ctrl.state.attemptNumber).toBe(2);
+
+    // Hit Right (Restart) -> resets to Level 1 with score 0
+    const restart = ctrl.resolveGateTransition(17, 900, 8, 2);
+    expect(restart.kind).toBe('restart');
+    if (restart.kind !== 'restart') throw new Error('expected restart');
+    expect(restart.toLevel).toBe(1);
+    expect(restart.snapshot.score).toBe(0);
+    expect(ctrl.state.levelNumber).toBe(1);
+
+    // Level 12 Finale -> marks campaignCompleted and unlocks Endless Slopes with carried totals
+    ctrl.startLevel(1337, CAMPAIGN_LEVEL_COUNT, 'qa', {
+      score: 4200,
+      deliveredTotal: 25,
+      goldenPickupsTotal: 6,
+    });
+    expect(ctrl.latchGoalReached(11.2, 4650, 28, 7)).toBe(true);
+    expect(ctrl.state.campaignCompleted).toBe(true);
+    const endless = ctrl.resolveGateTransition(0, 4650, 28, 7);
+    expect(endless.kind).toBe('enter_endless');
+    expect(endless.snapshot.score).toBe(4650);
+    expect(ctrl.state.active).toBe(false);
+    expect(ctrl.state.campaignCompleted).toBe(true);
+    expect(ctrl.state.endlessUnlockedFromFinale).toBe(true);
+  });
+
+  it('lazily generates depth-bounded campaign stage trees terminating in a Goal Stage leaf', () => {
+    const frame = createSpineFrameOut();
+    const checkedLevels = [1, 5, 12];
+
+    for (const lvlNum of checkedLevels) {
+      const ctrl = new CampaignController();
+      const started = ctrl.startLevel(9001, lvlNum, 'start');
+      const def = started.levelDef;
+      const treeCfg = ctrl.buildTreeConfig()!;
+
+      const win = new TrailWindow(started.levelSeed, def.startStageId, undefined, undefined, false, undefined, 'normal', treeCfg);
+      expect(win.curr.treeDepth).toBe(1);
+      expect(win.curr.isGoalStage).toBe(false);
+      expect(win.curr.fork.hasFork).toBe(true);
+      expect(def.allowedStageIds).toContain(win.curr.stageId);
+
+      // Walk alternating Left / Right forks lazily down to depth == treeDepth
+      let depthSteps = 1;
+      for (let hop = 0; hop < def.treeDepth + 2 && !win.curr.isGoalStage; hop++) {
+        const useRight = hop % 2 === 1 && win.nextRight !== null;
+        const nextSeg = useRight ? win.nextRight! : win.nextLeft!;
+        expect(nextSeg).toBeDefined();
+        if (!nextSeg.isGoalStage) {
+          expect(def.allowedStageIds).toContain(nextSeg.stageId);
+          expect(nextSeg.treeDepth).toBe(depthSteps + 1);
+          expect(nextSeg.fork.hasFork).toBe(nextSeg.treeDepth < def.treeDepth);
+        }
+        const advS = Math.max(45, nextSeg.length * 0.45);
+        nextSeg.sampleSpineFrame(advS, frame);
+        win.updateProgression(nextSeg.id, advS, 40, frame.posX, frame.posZ);
+        if (!win.curr.isGoalStage) {
+          depthSteps++;
+          if (win.curr.treeDepth === def.treeDepth) {
+            expect(win.curr.fork.hasFork).toBe(false);
+            expect(win.nextLeft).not.toBeNull();
+            expect(win.nextLeft!.isGoalStage).toBe(true);
+            expect(win.nextLeft!.stageId).toBe(GOAL_STAGE_ID);
+            expect(win.nextRight).toBeNull();
+          }
+        }
+      }
+
+      expect(win.curr.isGoalStage).toBe(true);
+      expect(win.curr.stageId).toBe(GOAL_STAGE_ID);
+      expect(win.curr.length).toBe(GOAL_STAGE_LENGTH_M);
+      expect(win.curr.fork.hasFork).toBe(false);
+      expect(win.nextLeft).toBeNull();
+      expect(win.nextRight).toBeNull();
+      expect(win.curr.isFinaleGoalStage).toBe(lvlNum === CAMPAIGN_LEVEL_COUNT);
+      expect(win.curr.landmarks.some((lm) => lm.badgeStageId === 'goal:finish')).toBe(true);
+      expect(
+        win.curr.landmarks.some(
+          (lm) => lm.badgeStageId === (lvlNum === 12 ? 'goal:endless' : 'goal:next'),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('maintains MountainField sampleColumnGrid 1D strip fast-path parity across the +/-30m Goal Stage widening ramp', () => {
+    const ctrl = new CampaignController();
+    const started = ctrl.startLevel(4242, 1, 'start');
+    const win = new TrailWindow(
+      started.levelSeed,
+      started.levelDef.startStageId,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'normal',
+      ctrl.buildTreeConfig(),
+    );
+    advanceWindowToGoalStage(win);
+    expect(win.curr.isGoalStage).toBe(true);
+    expect(win.curr.spine.maxHalfWidth).toBeGreaterThanOrEqual(GOAL_STAGE_HALF_WIDTH_M - 0.1);
+
+    const field = new MountainField(win);
+    const frame = createSpineFrameOut();
+    const ptOut = createMountainSampleOut();
+    const stripOut = createTerrainGridSampleOut(256, 1);
+
+    for (const sSample of [28, 120]) {
+      win.curr.sampleSpineFrame(sSample, frame);
+      const stepM = 0.5;
+      const cols = 256;
+      const originAbsX = Math.round(frame.posX - (cols * stepM) * 0.5);
+      const originAbsZ = Math.round(frame.posZ);
+
+      field.sampleColumnGrid(originAbsX, originAbsZ, cols, 1, stepM, 0, stripOut, true);
+
+      let maxErr = 0;
+      let pisteMatches = 0;
+      for (let c = 0; c < cols; c++) {
+        const wx = originAbsX + c * stepM;
+        const wz = originAbsZ;
+        field.evaluate(wx, wz, ptOut);
+        const err = Math.abs(stripOut.heights[c]! - ptOut.heightY);
+        if (err > maxErr) maxErr = err;
+        if (ptOut.pisteWeight >= 0.99 && stripOut.pisteWeight[c]! >= 0.99) {
+          pisteMatches++;
+        }
+      }
+      expect(maxErr).toBeLessThan(0.05);
+      expect(pisteMatches).toBeGreaterThan(Math.floor((GOAL_STAGE_HALF_WIDTH_M * 1.4) / stepM));
+    }
+  });
+
+  it('tracks daylight-to-night countdown linearly, extends on deliveries, and resets current level on timeout with reverted score', () => {
+    const sim = new SkiSimulation({
+      seed: 2026,
+      gameMode: 'campaign',
+      campaignLevel: 2,
+    });
+    try {
+      const intent = createMutablePlayerIntent();
+      const st = sim.getState();
+
+      const timeOutEvents: Array<SimEventMap['LEVEL_TIMED_OUT']> = [];
+      const levelStartEvents: Array<SimEventMap['LEVEL_STARTED']> = [];
+      sim.eventBus.on('LEVEL_TIMED_OUT', (ev) => timeOutEvents.push(ev));
+      sim.eventBus.on('LEVEL_STARTED', (ev) => levelStartEvents.push(ev));
+
+      expect(st.gameMode).toBe('campaign');
+      expect(st.clockEnabled).toBe(true);
+      expect(st.sunsetProgress).toBe(0);
+      expect(st.clockDrainRate).toBe(1.0);
+      const level2Def = getCampaignLevelDef(2)!;
+      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+
+      // Carry 300 baseline points into Level 2
+      sim.startCampaignLevel(2, 'next', {
+        score: 300,
+        deliveredTotal: 2,
+        goldenPickupsTotal: 0,
+      });
+      levelStartEvents.length = 0;
+
+      const genBeforeTimeout = st.worldGeneration;
+      const seedBeforeTimeout = st.trailWindow.curr.seed;
+
+      // Scrub close to sunset and earn temporary level score before night falls
+      sim.setClockElapsedRatio(0.99);
+      (st as { score: number }).score = 480;
+      (st as { deliveredTotal: number }).deliveredTotal = 3;
+      expect(st.sunsetProgress).toBeCloseTo(0.99, 2);
+
+      // Step past timeRemainingSec -> triggers automatic rollback retry on Level 2
+      for (let i = 0; i < 120 && timeOutEvents.length === 0; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+
+      expect(timeOutEvents).toHaveLength(1);
+      expect(timeOutEvents[0]!.levelNumber).toBe(2);
+      expect(timeOutEvents[0]!.revertedScore).toBe(300);
+
+      expect(levelStartEvents).toHaveLength(1);
+      expect(levelStartEvents[0]!.reason).toBe('timeout');
+      expect(levelStartEvents[0]!.attemptNumber).toBe(2);
+
+      expect(st.gameOver).toBe(false);
+      expect(st.worldGeneration).toBe(genBeforeTimeout + 1);
+      expect(st.campaign.levelNumber).toBe(2);
+      expect(st.campaign.attemptNumber).toBe(2);
+      expect(st.score).toBe(300);
+      expect(st.deliveredTotal).toBe(2);
+      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.sunsetProgress).toBe(0);
+      expect(st.trailWindow.curr.seed).not.toBe(seedBeforeTimeout);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('coasts to a stop on Goal Stage plaza, allows deliberate re-glide, and routes all 3 Choice Gates + L12 Finale to Endless', () => {
+    const sim = new SkiSimulation({
+      seed: 303,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const st = sim.getState();
+      const goalEvents: Array<SimEventMap['GOAL_REACHED']> = [];
+      const gateEvents: Array<SimEventMap['GOAL_GATE_ENTERED']> = [];
+      sim.eventBus.on('GOAL_REACHED', (ev) => goalEvents.push(ev));
+      sim.eventBus.on('GOAL_GATE_ENTERED', (ev) => gateEvents.push(ev));
+
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      expect(st.campaign.inGoalStage).toBe(true);
+      expect(st.clockDrainRate).toBe(0);
+      expect(goalEvents).toHaveLength(1);
+      expect(goalEvents[0]!.isCampaignFinale).toBe(false);
+
+      const frozenTime = st.timeRemainingSec;
+      const neutralIntent = createMutablePlayerIntent();
+      for (let i = 0; i < 480; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutralIntent);
+      }
+
+      // Clock stayed frozen, skier came smoothly to rest well ahead of the gates
+      expect(st.timeRemainingSec).toBe(frozenTime);
+      expect(st.currSkier.walking).toBe(false);
+      expect(st.currSkier.speed).toBeLessThanOrEqual(0.15);
+      expect(st.surfaceSample.s).toBeLessThan(GOAL_CHOICE_GATE_S - 10);
+      expect(st.surfaceSample.s).toBeGreaterThan(20);
+      expect(st.surfaceSample.s).toBeLessThanOrEqual(GOAL_STOP_TARGET_S + 8);
+
+      // Give bonus score before choosing Center gate -> should carry into Level 2
+      (st as { score: number }).score = 450;
+      const genL1 = st.worldGeneration;
+
+      // Deliberate steer dwell engages glide toward the Center gate (Next Level)
+      const steerHoldIntent = createMutablePlayerIntent();
+      steerHoldIntent.steer = 0.6;
+      for (let i = 0; i < 18; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, steerHoldIntent);
+      }
+      expect(st.currSkier.speed).toBeGreaterThan(1.0);
+
+      // Steer gently back toward x = 0 center lane and advance past s >= 125m
+      for (let i = 0; i < 600 && gateEvents.length === 0; i++) {
+        const alignIntent = createMutablePlayerIntent();
+        alignIntent.steer = Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, alignIntent);
+      }
+
+      expect(gateEvents).toHaveLength(1);
+      expect(gateEvents[0]!.choice).toBe('next');
+      expect(gateEvents[0]!.fromLevel).toBe(1);
+      expect(gateEvents[0]!.toLevel).toBe(2);
+      expect(st.campaign.levelNumber).toBe(2);
+      expect(st.worldGeneration).toBe(genL1 + 1);
+      expect(st.score).toBe(450);
+
+      // Test Left Gate (Replay) -> reverts score earned during L2 back to 450
+      (st as { score: number }).score = 790;
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      const seedL2Attempt1 = st.trailWindow.curr.seed;
+      const steerLeft = createMutablePlayerIntent();
+      steerLeft.steer = -1.0;
+      for (let i = 0; i < 900 && gateEvents.length < 2; i++) {
+        steerLeft.steer = st.surfaceSample.x > -18.0 ? -0.9 : 0;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, steerLeft);
+      }
+      expect(gateEvents[1]!.choice).toBe('replay');
+      expect(st.campaign.levelNumber).toBe(2);
+      expect(st.score).toBe(450);
+      expect(st.trailWindow.curr.seed).not.toBe(seedL2Attempt1);
+
+      // Test Right Gate (Restart from Level 1) -> resets level to 1 and score to 0
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      const steerRight = createMutablePlayerIntent();
+      for (let i = 0; i < 900 && gateEvents.length < 3; i++) {
+        steerRight.steer = st.surfaceSample.x < 18.0 ? 0.9 : 0;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, steerRight);
+      }
+      expect(gateEvents[2]!.choice).toBe('restart');
+      expect(gateEvents[2]!.toLevel).toBe(1);
+      expect(st.campaign.levelNumber).toBe(1);
+      expect(st.score).toBe(0);
+
+      // Test Level 12 Finale -> Center Gate enters Endless Slopes with preserved score & no timeout
+      sim.startCampaignLevel(CAMPAIGN_LEVEL_COUNT, 'qa', {
+        score: 2100,
+        deliveredTotal: 14,
+        goldenPickupsTotal: 3,
+      });
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      expect(goalEvents[goalEvents.length - 1]!.isCampaignFinale).toBe(true);
+      for (let i = 0; i < 900 && gateEvents.length < 4; i++) {
+        const centerIntent = createMutablePlayerIntent();
+        if (i < 16) {
+          centerIntent.steer = 0.6;
+        } else {
+          centerIntent.steer = Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
+        }
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, centerIntent);
+      }
+
+      expect(gateEvents[3]!.choice).toBe('next');
+      expect(gateEvents[3]!.fromLevel).toBe(12);
+      expect(gateEvents[3]!.toLevel).toBeNull();
+      expect(gateEvents[3]!.enteredEndless).toBe(true);
+      expect(st.gameMode).toBe('endless');
+      expect(st.clockEnabled).toBe(false);
+      expect(st.campaign.active).toBe(false);
+      expect(st.campaign.campaignCompleted).toBe(true);
+      expect(st.campaign.endlessUnlockedFromFinale).toBe(true);
+      expect(st.score).toBe(2100);
+
+      // Endless mode runs smoothly with zero countdown fail state
+      for (let i = 0; i < 400; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutralIntent);
+      }
+      expect(st.gameOver).toBe(false);
+      expect(st.gameMode).toBe('endless');
+      expect(st.distanceM).toBeGreaterThan(100);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('re-glides from standstill on Goal Stage with touch/mouse drag deltas across multi-substep frames', () => {
+    const sim = new SkiSimulation({
+      seed: 404,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const st = sim.getState();
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      const neutral = createMutablePlayerIntent();
+      for (let i = 0; i < 480; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.currSkier.speed).toBeLessThanOrEqual(0.15);
+
+      // Tiny 1-tick micro-jitter stays stopped
+      const jitter = createMutablePlayerIntent();
+      jitter.pointerSteerDelta = 0.008;
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, jitter);
+      expect(st.currSkier.speed).toBeLessThanOrEqual(0.2);
+
+      // Deliberate drag across multi-substep frames (substep 1 carries drag, substep 2 clears to 0) triggers glide
+      for (let frame = 0; frame < 6; frame++) {
+        const dragStep = createMutablePlayerIntent();
+        dragStep.pointerSteerDelta = 0.025;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, dragStep);
+
+        const clearSubstep = createMutablePlayerIntent();
+        clearSubstep.pointerSteerDelta = 0;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, clearSubstep);
+      }
+      for (let i = 0; i < 20; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.currSkier.speed).toBeGreaterThan(2.5);
+    } finally {
+      sim.dispose();
+    }
+  });
+});

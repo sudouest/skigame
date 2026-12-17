@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { decodeRgbaPng } from '../../../../scripts/importSpriteStrip';
 import {
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createSurfaceSample,
   type ReadonlySimState,
 } from '../../../sim/contracts';
@@ -92,6 +93,7 @@ function createCloudArcRecordingContext(): {
 function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder-bowl' = 'sunny-blue'): ReadonlySimState {
   return {
     tickCount: 120,
+    worldGeneration: 0,
     elapsedSec: 3.5,
     distanceM: 400,
     paused: false,
@@ -103,6 +105,7 @@ function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress,
+    campaign: createInactiveCampaignState(),
     skierId: 'skier_fox',
     skierState: 'skiing',
     prevSkier: {

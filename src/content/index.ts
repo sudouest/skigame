@@ -1,6 +1,7 @@
 export * from './types';
 export * from './sceneryRules';
 export * from './stages';
+export * from './campaignLevels';
 export * from './hazards';
 export * from './creatures';
 export * from './presents';

@@ -8,6 +8,7 @@ import type {
   TerrainSegmentView,
   TrailWindowView,
 } from '../../../sim/contracts';
+import { SkiSimulation } from '../../../sim/skiSimulation';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { LandmarkStreamer } from '../landmarkStreamer';
@@ -556,5 +557,118 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     expect(rStats.cachedGeometries).toBe(0);
     expect(rStats.cachedMaterials).toBe(0);
     expect(rStats.cachedTextures).toBe(0);
+  });
+
+  it('resolves, paints, and caches all 5 Goal Stage sign materials with star/choice badges and zero GPU leaks', () => {
+    const goalIds = ['goal:finish', 'goal:next', 'goal:endless', 'goal:replay', 'goal:restart'];
+    for (const id of goalIds) {
+      const spec = resolveTrailGateSignSpec(id);
+      expect(spec.stageId).toBe(id);
+      const drawn: string[] = [];
+      const ctx = createRecordingCanvas2DContext(drawn);
+      expect(() => drawTrailGateSignSheet(ctx, spec)).not.toThrow();
+      const compactName = spec.trailName.toUpperCase().replace(/\s+/g, '');
+      expect(drawn.join('').split(compactName).length - 1).toBeGreaterThanOrEqual(4);
+    }
+    expect(resolveTrailGateSignSpec('goal:finish').badgeShape).toBe('star');
+    expect(resolveTrailGateSignSpec('goal:endless').badgeShape).toBe('star');
+
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const mats = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const assets = createProceduralMeshAssets(gfx);
+    const landmarkStreamer = new LandmarkStreamer(gfx, mats, assets, { outlineMaterial: outlineMat });
+    scene.add(landmarkStreamer.rootGroup);
+
+    const goalReqs: SegmentLandmarkRequirement[] = [
+      {
+        id: 'goal_finish',
+        kind: 'forkArch',
+        segmentId: 9,
+        s: 4,
+        x: 0,
+        worldX: 0,
+        worldY: 0,
+        worldZ: -4,
+        yawRad: 0,
+        clearanceRadius: 5,
+        visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+        badgeStageId: 'goal:finish',
+        gateHalfWidth: 14,
+      },
+      {
+        id: 'goal_next',
+        kind: 'forkArch',
+        segmentId: 9,
+        s: 125,
+        x: 0,
+        worldX: 0,
+        worldY: -2,
+        worldZ: -125,
+        yawRad: 0,
+        clearanceRadius: 4.5,
+        visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+        badgeStageId: 'goal:endless',
+        gateHalfWidth: 10.6,
+      },
+    ];
+    const seg = createMockGateSegment(9, 123, goalReqs);
+    landmarkStreamer.sync({ prev: null, curr: seg, nextLeft: null, nextRight: null });
+
+    const mountedSigns: THREE.Object3D[] = [];
+    landmarkStreamer.rootGroup.traverse((n) => {
+      if (n.name === 'ForkArchLandmark') mountedSigns.push(n);
+    });
+    expect(mountedSigns).toHaveLength(2);
+    for (const g of mountedSigns) {
+      expect(g.userData.signStyle).toBe('mounted');
+    }
+    expect(tracker.checkLeaks(0, false, scene).totalLeaks).toBe(0);
+
+    landmarkStreamer.clearAll();
+    tracker.disposeAll();
+    expect(tracker.getStats().activeObjects).toBe(0);
+    expect(tracker.getStats().cachedGeometries).toBe(0);
+    expect(tracker.getStats().cachedMaterials).toBe(0);
+    expect(tracker.getStats().cachedTextures).toBe(0);
+  });
+
+  it('snaps SnowVfx and scene sky/fog immediately on worldGeneration increment with 0 GPU leaks', () => {
+    const sim = new SkiSimulation({
+      seed: 111,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    const renderer = new ThreeRenderer(null, sim.eventBus, undefined, { headless: true });
+    try {
+      renderer.sync(sim.getState(), 1, 0.016);
+      const morningBg = (renderer.scene.background as THREE.Color).clone();
+      const morningFog = (renderer.scene.fog as THREE.FogExp2).color.clone();
+
+      // Scrub near nightfall and damp several frames into dusk
+      sim.setClockElapsedRatio(0.95);
+      for (let i = 0; i < 30; i++) {
+        renderer.sync(sim.getState(), 1, 0.016);
+      }
+      const duskBg = (renderer.scene.background as THREE.Color).clone();
+      expect(duskBg.r).not.toBeCloseTo(morningBg.r, 2);
+
+      // Replay increments worldGeneration -> single sync snaps back immediately to morning sky/fog
+      sim.retryCurrentLevel();
+      renderer.sync(sim.getState(), 1, 0.016);
+      const resetBg = renderer.scene.background as THREE.Color;
+      const resetFog = (renderer.scene.fog as THREE.FogExp2).color;
+      expect(resetBg.r).toBeCloseTo(morningBg.r, 3);
+      expect(resetBg.g).toBeCloseTo(morningBg.g, 3);
+      expect(resetBg.b).toBeCloseTo(morningBg.b, 3);
+      expect(resetFog.r).toBeCloseTo(morningFog.r, 3);
+      expect(resetFog.b).toBeCloseTo(morningFog.b, 3);
+      expect(renderer.runLeakCheck(0, false).totalLeaks).toBe(0);
+    } finally {
+      renderer.dispose();
+      sim.dispose();
+    }
   });
 });

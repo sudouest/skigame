@@ -1,3 +1,4 @@
+import { getAllCampaignLevels } from '../content/campaignLevels';
 import { getAllStages, getStageDef } from '../content/stages';
 import {
   isEditableKeyboardTarget,
@@ -75,6 +76,8 @@ export interface DevPanelCallbacks {
   onSetTimeScale(scale: number): void;
   onStepSingleTick(): void;
   onDisableDevMode?(): void;
+  onSelectCampaignLevel?(levelNumber: number): void;
+  onJumpToGoal?(): void;
 }
 
 export interface DevPanelUpdateData {
@@ -84,6 +87,7 @@ export interface DevPanelUpdateData {
   readonly stageFlow: TrailForkMode;
   readonly autoTimerEnabled: boolean;
   readonly timeScale: number;
+  readonly campaignLevel?: number;
 }
 
 /**
@@ -114,10 +118,14 @@ export class DevPanel {
   }> = [];
   private readonly stepBtn: HTMLButtonElement;
   private readonly disableBtn: HTMLButtonElement | null = null;
+  private readonly campaignSelect: HTMLSelectElement | null = null;
+  private readonly jumpGoalBtn: HTMLButtonElement | null = null;
 
   private open = false;
   private disposed = false;
   private lastSelectedStageId = '';
+  private lastCampaignLevel = -1;
+  private lastJumpGoalDisabled: boolean | null = null;
   private lastStageFlow: TrailForkMode | '' = '';
   private autoTimerChecked = true;
   private lastAutoTimerEnabled: boolean | null = null;
@@ -142,6 +150,20 @@ export class DevPanel {
     const nextStageId = this.stageSelect.value;
     this.stageSelect.blur?.();
     this.callbacks.onSelectStage(nextStageId);
+  };
+
+  private readonly onCampaignChange = (): void => {
+    if (!this.campaignSelect) return;
+    const lvl = Number.parseInt(this.campaignSelect.value, 10);
+    this.campaignSelect.blur?.();
+    if (Number.isFinite(lvl) && lvl >= 1) {
+      this.callbacks.onSelectCampaignLevel?.(lvl);
+    }
+  };
+
+  private readonly onJumpGoalClick = (): void => {
+    this.jumpGoalBtn?.blur?.();
+    this.callbacks.onJumpToGoal?.();
   };
 
   private readonly onTimerSwitchClick = (): void => {
@@ -266,6 +288,47 @@ export class DevPanel {
     this.metaEl.className = 'sg-dev-meta';
     this.metaEl.textContent = '—';
 
+    let campaignRow: HTMLDivElement | null = null;
+    if (
+      typeof callbacks.onSelectCampaignLevel === 'function' ||
+      typeof callbacks.onJumpToGoal === 'function'
+    ) {
+      campaignRow = doc.createElement('div');
+      campaignRow.className = 'sg-dev-row';
+      const campLabel = doc.createElement('span');
+      campLabel.className = 'sg-dev-label';
+      campLabel.textContent = 'Campaign';
+      const campControls = doc.createElement('div');
+      campControls.className = 'sg-dev-campaign-row';
+      if (typeof callbacks.onSelectCampaignLevel === 'function') {
+        const selectEl = doc.createElement('select');
+        selectEl.className = 'sg-dev-select';
+        this.setAttr(selectEl, 'aria-label', 'Campaign Level');
+        const levels = getAllCampaignLevels();
+        for (let i = 0; i < levels.length; i++) {
+          const lvl = levels[i]!;
+          const opt = doc.createElement('option');
+          opt.value = String(lvl.levelNumber);
+          opt.textContent = `Lv ${lvl.levelNumber}: ${lvl.name}`;
+          selectEl.appendChild(opt);
+        }
+        selectEl.addEventListener('change', this.onCampaignChange);
+        campControls.appendChild(selectEl);
+        this.campaignSelect = selectEl;
+      }
+      if (typeof callbacks.onJumpToGoal === 'function') {
+        const goalBtn = doc.createElement('button');
+        goalBtn.type = 'button';
+        goalBtn.className = 'sg-dev-btn';
+        goalBtn.textContent = 'Goal';
+        this.setAttr(goalBtn, 'title', 'Jump to Goal Stage');
+        goalBtn.addEventListener('click', this.onJumpGoalClick);
+        campControls.appendChild(goalBtn);
+        this.jumpGoalBtn = goalBtn;
+      }
+      campaignRow.append(campLabel, campControls);
+    }
+
     // 1. Stage selector
     const stageRow = doc.createElement('div');
     stageRow.className = 'sg-dev-row';
@@ -377,7 +440,11 @@ export class DevPanel {
     speedControls.append(speedSeg, this.stepBtn);
     speedRow.append(speedLabel, speedControls);
 
-    this.cardEl.append(headerEl, this.metaEl, stageRow, flowRow, timerRow, speedRow);
+    this.cardEl.append(headerEl, this.metaEl);
+    if (campaignRow) {
+      this.cardEl.appendChild(campaignRow);
+    }
+    this.cardEl.append(stageRow, flowRow, timerRow, speedRow);
 
     if (typeof callbacks.onDisableDevMode === 'function') {
       const footerEl = doc.createElement('div');
@@ -425,6 +492,20 @@ export class DevPanel {
     if (selectedStageId !== this.lastSelectedStageId) {
       this.lastSelectedStageId = selectedStageId;
       this.stageSelect.value = selectedStageId;
+    }
+
+    const activeLvl =
+      data.campaignLevel ?? (simState.campaign.active ? simState.campaign.levelNumber : 0);
+    if (this.campaignSelect && activeLvl > 0 && activeLvl !== this.lastCampaignLevel) {
+      this.lastCampaignLevel = activeLvl;
+      this.campaignSelect.value = String(activeLvl);
+    }
+    if (this.jumpGoalBtn) {
+      const jumpDisabled = overlayMode === 'gameover';
+      if (jumpDisabled !== this.lastJumpGoalDisabled) {
+        this.lastJumpGoalDisabled = jumpDisabled;
+        this.jumpGoalBtn.disabled = jumpDisabled;
+      }
     }
 
     if (stageFlow !== this.lastStageFlow) {
@@ -497,6 +578,8 @@ export class DevPanel {
     this.toggleBtn.removeEventListener('click', this.onToggleClick);
     this.closeBtn.removeEventListener('click', this.onCloseClick);
     this.stageSelect.removeEventListener('change', this.onStageChange);
+    this.campaignSelect?.removeEventListener('change', this.onCampaignChange);
+    this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
     this.stepBtn.removeEventListener('click', this.onStepClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);

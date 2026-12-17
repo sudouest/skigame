@@ -6,6 +6,7 @@ import { MAX_RAMPS } from '../../../sim/entityPools';
 import {
   CREATURE_PHASE_IDLE,
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createMountainColumnOut,
   createMountainSampleOut,
   createSurfaceSample,
@@ -245,6 +246,7 @@ function createRampSimState(): ReadonlySimState {
 
   return {
     tickCount: 150,
+    worldGeneration: 0,
     elapsedSec: 2.5,
     distanceM: 40,
     paused: false,
@@ -256,6 +258,7 @@ function createRampSimState(): ReadonlySimState {
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress: 0,
+    campaign: createInactiveCampaignState(),
     airlift: createInactiveAirliftState(),
     skierId: 'skier_fox',
     skierState: 'skiing',

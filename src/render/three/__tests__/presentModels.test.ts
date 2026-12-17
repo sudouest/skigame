@@ -20,6 +20,7 @@ import type {
 } from '../../../sim/contracts';
 import {
   createInactiveAirliftState,
+  createInactiveCampaignState,
   createMountainColumnOut,
   createMountainSampleOut,
   createSurfaceSample,
@@ -364,6 +365,7 @@ function createPresentSimState(
 
   return {
     tickCount: 1,
+    worldGeneration: 0,
     elapsedSec,
     distanceM: 100,
     paused: false,
@@ -374,6 +376,7 @@ function createPresentSimState(
     maxTimeSec: 90,
     clockDrainRate: 1,
     sunsetProgress: 0,
+    campaign: createInactiveCampaignState(),
     airlift: createInactiveAirliftState(),
     skierId: 'skier_fox',
     skierState: 'skiing',
