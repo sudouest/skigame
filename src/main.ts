@@ -16,7 +16,6 @@ import { ScreenWakeLock } from './core/screenWakeLock';
 import { ThreeRenderer } from './render/three';
 import {
   createMutablePlayerIntent,
-  type GameMode,
   type MutablePlayerIntent,
   type SimEventMap,
 } from './sim/contracts';
@@ -112,14 +111,7 @@ export function mountSkiGame(
   const renderer = new ThreeRenderer(viewportEl, eventBus, profiler);
 
   let currentSeed = 1337;
-  let activeMode: GameMode = 'campaign';
-  let activeCampaignLevel = 1;
-  let selectedStageId: string = DEFAULT_ENTRY_STAGE_ID;
-  let stageFlow: TrailForkMode = 'normal';
-  let autoTimerEnabled = true;
-  let timeScale = 1;
   let overlayMode: OverlayMode = 'start';
-  let debugDrawEnabled = false;
   let telemetryVisible = false;
   let lastObservedWorldGeneration = sim.getState().worldGeneration;
   let lastRawDtSec = FIXED_DT;
@@ -185,156 +177,136 @@ export function mountSkiGame(
   let loop!: FixedLoop;
 
   const syncPostResetPresentation = (): void => {
-    sim.setAutoTimerEnabled(autoTimerEnabled);
-    sim.setDebugDrawEnabled(debugDrawEnabled);
-    lastObservedWorldGeneration = sim.getState().worldGeneration;
-    renderer.resetForNewRun(sim.getState());
+    const state = sim.getState();
+    lastObservedWorldGeneration = state.worldGeneration;
+    renderer.resetForNewRun(state);
     ui.resetRunState();
     profiler.resetPeaks();
   };
 
-  const startRun = (): void => {
-    activeMode = 'campaign';
-    activeCampaignLevel = 1;
-    const st = sim.getState();
-    if (
-      !st.campaign.active ||
-      st.campaign.levelNumber !== 1 ||
-      st.tickCount > 0 ||
-      st.timeRemainingSec !== st.maxTimeSec
-    ) {
-      sim.startCampaignLevel(1, 'start');
+  type RunPlaybackTarget = 'play' | 'start' | 'paused' | 'gameover' | 'preserveStartOrPlay';
+
+  const setPlaybackState = (
+    target: 'play' | 'start' | 'paused' | 'gameover',
+    options?: { resetSteerHint?: boolean; fullInputReset?: boolean },
+  ): void => {
+    clearIntent();
+    if (options?.fullInputReset) {
+      input.resetAll();
+    } else {
+      input.resetHeldInputs();
+    }
+    if (options?.resetSteerHint) {
+      input.resetHasSteered();
+    }
+    if (target === 'play') {
+      overlayMode = 'playing';
+      sim.setPaused(false);
+      loop.resetAccumulator();
+      loop.resume();
+      wakeLock.acquire();
+    } else {
+      overlayMode = target;
+      sim.setPaused(true);
+      loop.pause();
+      wakeLock.release();
+    }
+  };
+
+  const transitionRun = (
+    mutateSim: () => boolean | void,
+    target: RunPlaybackTarget = 'play',
+    options?: { resetSteerHint?: boolean },
+  ): void => {
+    const shouldSync = mutateSim() !== false;
+    if (shouldSync) {
       syncPostResetPresentation();
     }
-    overlayMode = 'playing';
-    clearIntent();
-    input.resetAll();
-    input.resetHasSteered();
-    sim.setPaused(false);
-    loop.resetAccumulator();
-    loop.resume();
-    wakeLock.acquire();
+    const resolvedTarget =
+      target === 'preserveStartOrPlay' ? (overlayMode === 'start' ? 'start' : 'play') : target;
+    if (resolvedTarget === 'start') {
+      loop.resetAccumulator();
+    }
+    setPlaybackState(resolvedTarget, {
+      fullInputReset: true,
+      resetSteerHint: options?.resetSteerHint ?? true,
+    });
+  };
+
+  const startRun = (): void => {
+    transitionRun(() => {
+      const st = sim.getState();
+      if (
+        !st.campaign.active ||
+        st.campaign.levelNumber !== 1 ||
+        st.tickCount > 0 ||
+        st.timeRemainingSec !== st.maxTimeSec
+      ) {
+        sim.startCampaignLevel(1, 'start');
+        return true;
+      }
+      return false;
+    }, 'play');
   };
 
   const startEndlessRun = (): void => {
-    activeMode = 'endless';
-    currentSeed += 1;
-    clearIntent();
-    input.resetAll();
-    input.resetHasSteered();
-    sim.startEndlessMode(currentSeed);
-    syncPostResetPresentation();
-    sim.setPaused(false);
-    overlayMode = 'playing';
-    loop.resetAccumulator();
-    loop.resume();
-    wakeLock.acquire();
+    transitionRun(() => {
+      currentSeed += 1;
+      sim.startEndlessMode(currentSeed);
+    }, 'play');
   };
 
   const retryCampaignLevel = (): void => {
     if (!sim.getState().campaign.active) return;
-    clearIntent();
-    input.resetAll();
-    input.resetHasSteered();
-    sim.retryCurrentLevel();
-    syncPostResetPresentation();
-    sim.setPaused(false);
-    overlayMode = 'playing';
-    loop.resetAccumulator();
-    loop.resume();
-    wakeLock.acquire();
+    transitionRun(() => {
+      sim.retryCurrentLevel();
+    }, 'play');
   };
 
   const pauseRun = (): void => {
     if (overlayMode !== 'playing') return;
-    overlayMode = 'paused';
-    clearIntent();
-    input.resetHeldInputs();
-    sim.setPaused(true);
-    loop.pause();
-    wakeLock.release();
+    setPlaybackState('paused');
   };
 
   const resumeRun = (): void => {
     if (overlayMode !== 'paused') return;
-    overlayMode = 'playing';
-    clearIntent();
-    input.resetAll();
-    sim.setPaused(false);
-    loop.resetAccumulator();
-    loop.resume();
-    wakeLock.acquire();
+    setPlaybackState('play', { fullInputReset: true });
   };
 
   const restartRun = (): void => {
-    currentSeed += 1;
-    clearIntent();
-    input.resetAll();
-    input.resetHasSteered();
-    if (activeMode === 'campaign' || sim.getState().gameMode === 'campaign') {
-      activeMode = 'campaign';
-      activeCampaignLevel = 1;
-      sim.reset(currentSeed, sim.getState().skierId, {
-        gameMode: 'campaign',
-        campaignLevel: 1,
-        forkMode: devModeEnabled ? stageFlow : 'normal',
-      });
-    } else {
-      activeMode = 'endless';
-      sim.startEndlessMode(currentSeed);
-    }
-    syncPostResetPresentation();
-    sim.setPaused(false);
-    overlayMode = 'playing';
-    loop.resetAccumulator();
-    loop.resume();
-    wakeLock.acquire();
+    transitionRun(() => {
+      currentSeed += 1;
+      if (sim.getState().gameMode === 'campaign') {
+        sim.reset(currentSeed, sim.getState().skierId, {
+          gameMode: 'campaign',
+          campaignLevel: 1,
+          forkMode: devModeEnabled ? sim.getForkMode() : 'normal',
+        });
+      } else {
+        sim.startEndlessMode(currentSeed);
+      }
+    }, 'play');
   };
 
   const returnToMenu = (): void => {
-    activeMode = 'campaign';
-    activeCampaignLevel = 1;
-    if (!devModeEnabled) {
-      stageFlow = 'normal';
-      selectedStageId = DEFAULT_ENTRY_STAGE_ID;
-    }
-    clearIntent();
-    input.resetAll();
-    input.resetHasSteered();
-    sim.reset(currentSeed, sim.getState().skierId, {
-      gameMode: 'campaign',
-      campaignLevel: 1,
-      forkMode: devModeEnabled ? stageFlow : 'normal',
-    });
-    syncPostResetPresentation();
-    sim.setPaused(true);
-    overlayMode = 'start';
-    loop.pause();
-    wakeLock.release();
+    transitionRun(() => {
+      sim.reset(currentSeed, sim.getState().skierId, {
+        gameMode: 'campaign',
+        campaignLevel: 1,
+        forkMode: devModeEnabled ? sim.getForkMode() : 'normal',
+      });
+    }, 'start');
   };
 
-  const applyStageWalkthroughReset = (): void => {
-    activeMode = 'endless';
-    clearIntent();
-    input.resetAll();
-    input.resetHasSteered();
-    sim.reset(currentSeed, sim.getState().skierId, {
-      startStageId: selectedStageId,
-      gameMode: 'endless',
-      forkMode: stageFlow,
-      progressiveDifficulty: stageFlow === 'normal',
-    });
-    syncPostResetPresentation();
-    loop.resetAccumulator();
-    if (overlayMode === 'start') {
-      sim.setPaused(true);
-      loop.pause();
-    } else {
-      overlayMode = 'playing';
-      sim.setPaused(false);
-      loop.resume();
-      wakeLock.acquire();
-    }
+  const applyStageWalkthroughReset = (stageId: string, forkMode: TrailForkMode): void => {
+    transitionRun(() => {
+      sim.reset(currentSeed, sim.getState().skierId, {
+        startStageId: stageId,
+        gameMode: 'endless',
+        forkMode,
+        progressiveDifficulty: forkMode === 'normal',
+      });
+    }, 'preserveStartOrPlay');
   };
 
   const togglePause = (): void => {
@@ -351,8 +323,7 @@ export function mountSkiGame(
   };
 
   const toggleDebugDraw = (): void => {
-    debugDrawEnabled = !debugDrawEnabled;
-    sim.setDebugDrawEnabled(debugDrawEnabled);
+    sim.setDebugDrawEnabled(!sim.getState().debugDraw.enabled);
   };
 
   const toggleTelemetry = (): void => {
@@ -416,55 +387,29 @@ export function mountSkiGame(
           hudRootEl,
           {
             onSelectCampaignLevel: (levelNumber: number) => {
-              activeMode = 'campaign';
-              activeCampaignLevel = levelNumber;
-              clearIntent();
-              input.resetAll();
-              input.resetHasSteered();
-              sim.startCampaignLevel(levelNumber, 'qa');
-              syncPostResetPresentation();
-              loop.resetAccumulator();
-              if (overlayMode === 'start') {
-                sim.setPaused(true);
-                loop.pause();
-              } else {
-                overlayMode = 'playing';
-                sim.setPaused(false);
-                loop.resume();
-                wakeLock.acquire();
-              }
+              transitionRun(() => {
+                sim.startCampaignLevel(levelNumber, 'qa');
+              }, 'preserveStartOrPlay');
             },
             onJumpToGoal: () => {
-              clearIntent();
-              input.resetAll();
               if (!sim.getState().campaign.active) {
-                activeMode = 'campaign';
-                sim.startCampaignLevel(activeCampaignLevel, 'qa');
+                sim.startCampaignLevel(sim.getCurrentCampaignLevel(), 'qa');
               }
               if (sim.jumpToGoalStageForQA()) {
-                syncPostResetPresentation();
-                overlayMode = 'playing';
-                sim.setPaused(false);
-                loop.resetAccumulator();
-                loop.resume();
-                wakeLock.acquire();
+                transitionRun(() => true, 'play', { resetSteerHint: false });
               }
             },
             onSelectStage: (stageId: string) => {
-              selectedStageId = stageId;
-              applyStageWalkthroughReset();
+              applyStageWalkthroughReset(stageId, sim.getForkMode());
             },
             onSelectStageFlow: (flow: TrailForkMode) => {
-              stageFlow = flow;
-              autoTimerEnabled = flow === 'normal';
-              applyStageWalkthroughReset();
+              sim.setAutoTimerEnabled(flow === 'normal');
+              applyStageWalkthroughReset(sim.getStartStageId(), flow);
             },
             onSetAutoTimerEnabled: (autoEnabled: boolean) => {
-              autoTimerEnabled = autoEnabled;
               sim.setAutoTimerEnabled(autoEnabled);
             },
             onSetTimeScale: (scale: number) => {
-              timeScale = scale;
               loop.setTimeScale(scale);
             },
             onStepSingleTick: () => {
@@ -479,8 +424,6 @@ export function mountSkiGame(
           typeof window !== 'undefined' ? window : null,
         );
       }
-      selectedStageId = sim.getStartStageId();
-      stageFlow = sim.getForkMode();
       ui.setClockScrubEnabled(true);
       return;
     }
@@ -489,17 +432,16 @@ export function mountSkiGame(
     devPanel = null;
     ui.setClockScrubEnabled(false);
 
-    if (timeScale !== 1) {
-      timeScale = 1;
+    if (loop.timeScale !== 1) {
       loop.setTimeScale(1);
     }
-    if (!autoTimerEnabled) {
-      autoTimerEnabled = true;
+    if (!sim.getAutoTimerEnabled()) {
       sim.setAutoTimerEnabled(true);
     }
-    if (overlayMode === 'start' && (stageFlow !== 'normal' || selectedStageId !== DEFAULT_ENTRY_STAGE_ID)) {
-      selectedStageId = DEFAULT_ENTRY_STAGE_ID;
-      stageFlow = 'normal';
+    if (
+      overlayMode === 'start' &&
+      (sim.getForkMode() !== 'normal' || sim.getStartStageId() !== DEFAULT_ENTRY_STAGE_ID)
+    ) {
       returnToMenu();
     }
   };
@@ -534,11 +476,11 @@ export function mountSkiGame(
   const devPanelUpdateData = {
     simState: sim.getState(),
     overlayMode: 'start' as OverlayMode,
-    selectedStageId,
-    stageFlow: 'normal' as TrailForkMode,
-    autoTimerEnabled,
-    timeScale,
-    campaignLevel: 1,
+    selectedStageId: sim.getStartStageId(),
+    stageFlow: sim.getForkMode(),
+    autoTimerEnabled: sim.getAutoTimerEnabled(),
+    timeScale: 1,
+    campaignLevel: sim.getCurrentCampaignLevel(),
   };
 
   let lastObservedTiltStatus = input.tiltStatus;
@@ -579,12 +521,7 @@ export function mountSkiGame(
 
       const simState = sim.getState();
       if (simState.gameOver && overlayMode === 'playing') {
-        overlayMode = 'gameover';
-        clearIntent();
-        input.resetHeldInputs();
-        sim.setPaused(true);
-        loop.pause();
-        wakeLock.release();
+        setPlaybackState('gameover');
       }
 
       if (overlayMode !== 'playing' || simState.paused) {
@@ -623,12 +560,6 @@ export function mountSkiGame(
     },
     onRender: (alpha: number, frameDtSec: number) => {
       const simState = sim.getState();
-      if (simState.campaign.active) {
-        activeMode = 'campaign';
-        activeCampaignLevel = simState.campaign.levelNumber;
-      } else if (simState.gameMode !== 'campaign') {
-        activeMode = simState.gameMode;
-      }
       renderer.sync(simState, alpha, frameDtSec);
 
       if (isDevBuild || telemetryVisible) {
@@ -650,7 +581,7 @@ export function mountSkiGame(
       profiler.getSnapshot(profilerSnapshot);
       uiUpdateData.simState = simState;
       uiUpdateData.hasSteered = input.hasSteered;
-      uiUpdateData.debugDrawEnabled = debugDrawEnabled;
+      uiUpdateData.debugDrawEnabled = simState.debugDraw.enabled;
       uiUpdateData.telemetryVisible = telemetryVisible;
       uiUpdateData.tiltEnabled = input.tiltEnabled;
       uiUpdateData.tiltStatus = input.tiltStatus;
@@ -662,11 +593,9 @@ export function mountSkiGame(
         devPanelUpdateData.overlayMode = overlayMode;
         devPanelUpdateData.selectedStageId = sim.getStartStageId();
         devPanelUpdateData.stageFlow = sim.getForkMode();
-        devPanelUpdateData.autoTimerEnabled = autoTimerEnabled;
-        devPanelUpdateData.timeScale = timeScale;
-        devPanelUpdateData.campaignLevel = simState.campaign.active
-          ? simState.campaign.levelNumber
-          : activeCampaignLevel;
+        devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
+        devPanelUpdateData.timeScale = loop.timeScale;
+        devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
         devPanel.update(devPanelUpdateData);
       }
     },
@@ -739,6 +668,44 @@ export function mountSkiGame(
   };
 }
 
+function renderBootErrorCard(hudRootEl: HTMLElement): void {
+  const card = document.createElement('div');
+  card.setAttribute('role', 'alert');
+  card.style.position = 'fixed';
+  card.style.inset = '0';
+  card.style.display = 'flex';
+  card.style.alignItems = 'center';
+  card.style.justifyContent = 'center';
+  card.style.padding = '24px';
+  card.style.pointerEvents = 'auto';
+  card.style.fontFamily = 'system-ui, -apple-system, sans-serif';
+
+  const box = document.createElement('div');
+  box.style.maxWidth = '420px';
+  box.style.padding = '20px 24px';
+  box.style.borderRadius = '14px';
+  box.style.background = '#f7eedb';
+  box.style.color = '#3b2618';
+  box.style.border = '2px solid #9b4a30';
+  box.style.boxShadow = '0 12px 32px rgba(24, 32, 70, 0.25)';
+  box.style.textAlign = 'center';
+
+  const title = document.createElement('h2');
+  title.textContent = 'Unable to Start Game';
+  title.style.margin = '0 0 8px';
+  title.style.fontSize = '20px';
+
+  const msg = document.createElement('p');
+  msg.textContent = 'The physics engine failed to load. Please reload the page to try again.';
+  msg.style.margin = '0';
+  msg.style.fontSize = '15px';
+  msg.style.lineHeight = '1.45';
+
+  box.append(title, msg);
+  card.appendChild(box);
+  hudRootEl.appendChild(card);
+}
+
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const viewportEl = document.getElementById('viewport');
   const hudRootEl = document.getElementById('hud-root');
@@ -757,42 +724,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       })
       .catch((err) => {
         console.error('Failed to initialize physics runtime:', err);
-        const card = document.createElement('div');
-        card.setAttribute('role', 'alert');
-        card.style.position = 'fixed';
-        card.style.inset = '0';
-        card.style.display = 'flex';
-        card.style.alignItems = 'center';
-        card.style.justifyContent = 'center';
-        card.style.padding = '24px';
-        card.style.pointerEvents = 'auto';
-        card.style.fontFamily = 'system-ui, -apple-system, sans-serif';
-
-        const box = document.createElement('div');
-        box.style.maxWidth = '420px';
-        box.style.padding = '20px 24px';
-        box.style.borderRadius = '14px';
-        box.style.background = '#f7eedb';
-        box.style.color = '#3b2618';
-        box.style.border = '2px solid #9b4a30';
-        box.style.boxShadow = '0 12px 32px rgba(24, 32, 70, 0.25)';
-        box.style.textAlign = 'center';
-
-        const title = document.createElement('h2');
-        title.textContent = 'Unable to Start Game';
-        title.style.margin = '0 0 8px';
-        title.style.fontSize = '20px';
-
-        const msg = document.createElement('p');
-        msg.textContent =
-          'The physics engine failed to load. Please reload the page to try again.';
-        msg.style.margin = '0';
-        msg.style.fontSize = '15px';
-        msg.style.lineHeight = '1.45';
-
-        box.append(title, msg);
-        card.appendChild(box);
-        hudRootEl.appendChild(card);
+        renderBootErrorCard(hudRootEl);
       });
   }
 }

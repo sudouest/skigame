@@ -233,4 +233,64 @@ describe('QA walkthrough simulation controls', () => {
 
     sim.dispose();
   });
+
+  it('acts as single source of truth for campaign level, fork mode, start stage, auto-timer, and debugDraw across transitions', () => {
+    const sim = new SkiSimulation({
+      seed: 1337,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+
+    expect(sim.getCurrentCampaignLevel()).toBe(1);
+    expect(sim.getAutoTimerEnabled()).toBe(true);
+    expect(sim.getState().debugDraw.enabled).toBe(false);
+    expect(sim.getForkMode()).toBe('normal');
+
+    sim.setDebugDrawEnabled(true);
+    sim.setAutoTimerEnabled(false);
+
+    sim.startCampaignLevel(4, 'qa');
+    expect(sim.getCurrentCampaignLevel()).toBe(4);
+    expect(sim.getAutoTimerEnabled()).toBe(false);
+    expect(sim.getState().debugDraw.enabled).toBe(true);
+
+    sim.retryCurrentLevel();
+    expect(sim.getCurrentCampaignLevel()).toBe(4);
+    expect(sim.getAutoTimerEnabled()).toBe(false);
+    expect(sim.getState().debugDraw.enabled).toBe(true);
+
+    expect(sim.jumpToGoalStageForQA()).toBe(true);
+    expect(sim.getCurrentCampaignLevel()).toBe(4);
+    expect(sim.getAutoTimerEnabled()).toBe(false);
+    expect(sim.getState().debugDraw.enabled).toBe(true);
+
+    sim.startEndlessMode(2000);
+    expect(sim.getState().gameMode).toBe('endless');
+    expect(sim.getCurrentCampaignLevel()).toBe(4);
+    expect(sim.getAutoTimerEnabled()).toBe(false);
+    expect(sim.getState().debugDraw.enabled).toBe(true);
+
+    sim.reset(2001, undefined, {
+      startStageId: 'icy-black',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    expect(sim.getStartStageId()).toBe('icy-black');
+    expect(sim.getForkMode()).toBe('lock');
+    expect(sim.getAutoTimerEnabled()).toBe(false);
+    expect(sim.getState().debugDraw.enabled).toBe(true);
+
+    sim.reset(2002, undefined, {
+      gameMode: 'campaign',
+      campaignLevel: 1,
+      forkMode: 'normal',
+    });
+    expect(sim.getCurrentCampaignLevel()).toBe(1);
+    expect(sim.getForkMode()).toBe('normal');
+    expect(sim.getAutoTimerEnabled()).toBe(false);
+    expect(sim.getState().debugDraw.enabled).toBe(true);
+
+    sim.dispose();
+  });
 });

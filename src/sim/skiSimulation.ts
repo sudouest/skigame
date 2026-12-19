@@ -776,6 +776,12 @@ export class SkiSimulation {
     return this.startStageId;
   }
 
+  getCurrentCampaignLevel(): number {
+    return this.campaignController.state.active
+      ? this.campaignController.state.levelNumber
+      : this.campaignController.levelDef.levelNumber;
+  }
+
   getProgressiveDifficulty(): boolean {
     return this.progressiveDifficulty;
   }
