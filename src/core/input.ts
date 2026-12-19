@@ -21,7 +21,9 @@ export interface InputEventTarget {
   addEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
   removeEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
   readonly clientWidth?: number;
+  readonly clientHeight?: number;
   readonly innerWidth?: number;
+  readonly innerHeight?: number;
 }
 
 export interface KeyboardInputTargetLike {
@@ -155,6 +157,10 @@ export interface InputFrameState {
   readonly dragDeltaPx: number;
   readonly brakeHeld: boolean;
   readonly brakeAmount: number;
+  readonly pushOffPressed: boolean;
+  readonly pushOffDir: number;
+  readonly pushOffPower: number;
+  readonly lastInputSource: 'none' | 'keyboard' | 'touch';
   readonly toggleBlizzardPressed: boolean;
   readonly toggleDebugPressed: boolean;
   readonly toggleProfilerPressed: boolean;
@@ -168,6 +174,10 @@ export interface MutableInputFrameState {
   dragDeltaPx: number;
   brakeHeld: boolean;
   brakeAmount: number;
+  pushOffPressed: boolean;
+  pushOffDir: number;
+  pushOffPower: number;
+  lastInputSource: 'none' | 'keyboard' | 'touch';
   toggleBlizzardPressed: boolean;
   toggleDebugPressed: boolean;
   toggleProfilerPressed: boolean;
@@ -182,6 +192,10 @@ export function createInputFrameState(): MutableInputFrameState {
     dragDeltaPx: 0,
     brakeHeld: false,
     brakeAmount: 0,
+    pushOffPressed: false,
+    pushOffDir: 0,
+    pushOffPower: 0.5,
+    lastInputSource: 'none',
     toggleBlizzardPressed: false,
     toggleDebugPressed: false,
     toggleProfilerPressed: false,
@@ -193,13 +207,26 @@ export function createInputFrameState(): MutableInputFrameState {
 export interface InputManagerOptions {
   readonly dragSensitivity?: number;
   readonly defaultViewportWidthPx?: number;
+  readonly defaultViewportHeightPx?: number;
   readonly nowMs?: () => number;
   readonly tilt?: TiltInputOptions;
 }
 
+const MAX_SWIPE_CONE_RAD = (35 * Math.PI) / 180;
+const MIN_PUSH_OFF_SWIPE_PX = 28;
+const MAX_PUSH_OFF_SWIPE_MS = 650;
+const MIN_SWIPE_FORWARD_RATIO = -0.25;
+const MIN_SWIPE_NORM_SPEED = 0.45;
+const MAX_SWIPE_NORM_SPEED = 4.2;
+
 interface ActivePointerTrack {
   startX: number;
+  startY: number;
   lastX: number;
+  lastY: number;
+  startTimeMs: number;
+  wasMultiTouch: boolean;
+  pointerType: string;
 }
 
 /**
@@ -209,6 +236,7 @@ interface ActivePointerTrack {
 export class InputManager {
   private readonly dragSensitivity: number;
   private readonly defaultViewportWidthPx: number;
+  private readonly defaultViewportHeightPx: number;
   private readonly nowMs: () => number;
 
   private keyboardTarget: InputEventTarget | null = null;
@@ -219,6 +247,10 @@ export class InputManager {
   private brakeHeld = false;
   private touchBrakeHeld = false;
 
+  private pendingPushOff = false;
+  private pendingPushOffDir = 0;
+  private pendingPushOffPower = 0.5;
+  private lastInputSource: 'none' | 'keyboard' | 'touch' = 'none';
   private pendingBlizzardToggle = false;
   private pendingDebugToggle = false;
   private pendingProfilerToggle = false;
@@ -269,6 +301,7 @@ export class InputManager {
   constructor(options: InputManagerOptions = {}) {
     this.dragSensitivity = options.dragSensitivity ?? 1.0;
     this.defaultViewportWidthPx = options.defaultViewportWidthPx ?? 800;
+    this.defaultViewportHeightPx = options.defaultViewportHeightPx ?? 800;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.tilt = new TiltInputController({
       ...options.tilt,
@@ -397,6 +430,9 @@ export class InputManager {
 
   resetAll(): void {
     this.resetHeldInputs();
+    this.pendingPushOff = false;
+    this.pendingPushOffDir = 0;
+    this.pendingPushOffPower = 0.5;
     this.pendingBlizzardToggle = false;
     this.pendingDebugToggle = false;
     this.pendingProfilerToggle = false;
@@ -410,17 +446,32 @@ export class InputManager {
     }
     const id = this.normalizeKeyIdentifier(event);
     switch (id) {
+      case 'pushOff':
+        if (isInteractiveUiTarget(event.target)) {
+          return;
+        }
+        this.lastInputSource = 'keyboard';
+        if (!event.repeat) {
+          this.pendingPushOff = true;
+          this.pendingPushOffDir = 0;
+          this.pendingPushOffPower = 0.5;
+        }
+        event.preventDefault?.();
+        break;
       case 'left':
+        this.lastInputSource = 'keyboard';
         this.leftHeld = true;
         this._hasSteered = true;
         event.preventDefault?.();
         break;
       case 'right':
+        this.lastInputSource = 'keyboard';
         this.rightHeld = true;
         this._hasSteered = true;
         event.preventDefault?.();
         break;
       case 'brake':
+        this.lastInputSource = 'keyboard';
         this.brakeHeld = true;
         event.preventDefault?.();
         break;
@@ -466,23 +517,25 @@ export class InputManager {
     this.beginTrack(
       event.pointerId ?? 0,
       event.clientX,
+      event.clientY,
       Boolean(event.isPrimary),
+      event.pointerType ?? 'touch',
     );
   }
 
   handlePointerMove(event: PointerInputEvent): void {
     if (this.activeInputMode !== 'pointer') return;
-    this.moveTrack(event.pointerId ?? 0, event.clientX);
+    this.moveTrack(event.pointerId ?? 0, event.clientX, event.clientY);
   }
 
   handlePointerUp(event: PointerInputEvent): void {
     if (this.activeInputMode !== 'pointer') return;
-    this.releaseTrack(event.pointerId ?? 0);
+    this.releaseTrack(event.pointerId ?? 0, false);
   }
 
   handlePointerCancel(event: PointerInputEvent): void {
     if (this.activeInputMode !== 'pointer') return;
-    this.releaseTrack(event.pointerId ?? 0);
+    this.releaseTrack(event.pointerId ?? 0, true);
   }
 
   handleTouchStart(event: TouchInputEvent): void {
@@ -497,7 +550,9 @@ export class InputManager {
       this.beginTrack(
         t.identifier,
         t.clientX,
+        t.clientY,
         i === 0 && this.primaryPointerId === null,
+        'touch',
       );
     }
   }
@@ -508,7 +563,7 @@ export class InputManager {
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
       if (!t) continue;
-      this.moveTrack(t.identifier, t.clientX);
+      this.moveTrack(t.identifier, t.clientX, t.clientY);
     }
   }
 
@@ -518,7 +573,7 @@ export class InputManager {
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
       if (!t) continue;
-      this.releaseTrack(t.identifier);
+      this.releaseTrack(t.identifier, false);
     }
   }
 
@@ -528,22 +583,48 @@ export class InputManager {
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
       if (!t) continue;
-      this.releaseTrack(t.identifier);
+      this.releaseTrack(t.identifier, true);
     }
   }
 
-  private beginTrack(trackId: number, clientX: number, isPrimary: boolean): void {
+  private beginTrack(
+    trackId: number,
+    clientX: number,
+    clientY: number,
+    isPrimary: boolean,
+    pointerType: string,
+  ): void {
     let track = this.activePointers.get(trackId);
     if (!track) {
       track = this.pointerTrackPool.pop() ?? {
         startX: 0,
+        startY: 0,
         lastX: 0,
+        lastY: 0,
+        startTimeMs: 0,
+        wasMultiTouch: false,
+        pointerType: 'touch',
       };
       this.activePointers.set(trackId, track);
     }
 
+    const isMulti = this.activePointers.size >= 2;
     track.startX = clientX;
+    track.startY = clientY;
     track.lastX = clientX;
+    track.lastY = clientY;
+    track.startTimeMs = this.nowMs();
+    track.wasMultiTouch = isMulti;
+    track.pointerType = pointerType;
+
+    if (isMulti) {
+      for (const existing of this.activePointers.values()) {
+        existing.wasMultiTouch = true;
+      }
+    }
+    if (pointerType === 'touch') {
+      this.lastInputSource = 'touch';
+    }
 
     if (this.primaryPointerId === null || isPrimary) {
       this.primaryPointerId = trackId;
@@ -551,12 +632,13 @@ export class InputManager {
     this.touchBrakeHeld = this.activePointers.size >= 2;
   }
 
-  private moveTrack(trackId: number, clientX: number): void {
+  private moveTrack(trackId: number, clientX: number, clientY: number): void {
     const track = this.activePointers.get(trackId);
     if (!track) return;
 
     const dx = clientX - track.lastX;
     track.lastX = clientX;
+    track.lastY = clientY;
 
     if (trackId === this.primaryPointerId) {
       this.accumulatedDragPx += dx;
@@ -566,9 +648,45 @@ export class InputManager {
     }
   }
 
-  private releaseTrack(trackId: number): void {
+  private releaseTrack(trackId: number, cancelled: boolean): void {
     const track = this.activePointers.get(trackId);
     if (!track) return;
+
+    if (!cancelled && !track.wasMultiTouch && trackId === this.primaryPointerId) {
+      const totalDx = track.lastX - track.startX;
+      const totalDy = track.lastY - track.startY;
+      const distPx = Math.hypot(totalDx, totalDy);
+      const elapsedMs = this.nowMs() - track.startTimeMs;
+      const forwardDy = -totalDy;
+
+      if (
+        distPx >= MIN_PUSH_OFF_SWIPE_PX &&
+        elapsedMs <= MAX_PUSH_OFF_SWIPE_MS &&
+        forwardDy >= MIN_SWIPE_FORWARD_RATIO * distPx
+      ) {
+        const rawAngleRad =
+          forwardDy > 0
+            ? Math.atan2(totalDx, forwardDy)
+            : totalDx >= 0
+              ? Math.PI * 0.5
+              : -Math.PI * 0.5;
+        const dir = Math.max(-1, Math.min(1, rawAngleRad / MAX_SWIPE_CONE_RAD));
+        const refSpan = Math.max(320, Math.min(this.getViewportWidth(), this.getViewportHeight()));
+        const effectiveSec = Math.max(0.04, elapsedMs / 1000);
+        const normSpeed = distPx / refSpan / effectiveSec;
+        const power = Math.max(
+          0,
+          Math.min(
+            1,
+            (normSpeed - MIN_SWIPE_NORM_SPEED) / (MAX_SWIPE_NORM_SPEED - MIN_SWIPE_NORM_SPEED),
+          ),
+        );
+        this.pendingPushOff = true;
+        this.pendingPushOffDir = dir;
+        this.pendingPushOffPower = power;
+      }
+    }
+
     this.activePointers.delete(trackId);
     this.pointerTrackPool.push(track);
     if (trackId === this.primaryPointerId) {
@@ -613,6 +731,10 @@ export class InputManager {
     out.dragDeltaPx = dragPx;
     out.brakeAmount = brakeAmount;
     out.brakeHeld = brakeAmount > 0.08;
+    out.pushOffPressed = this.pendingPushOff;
+    out.pushOffDir = this.pendingPushOffDir;
+    out.pushOffPower = this.pendingPushOffPower;
+    out.lastInputSource = this.lastInputSource;
     out.toggleBlizzardPressed = this.pendingBlizzardToggle;
     out.toggleDebugPressed = this.pendingDebugToggle;
     out.toggleProfilerPressed = this.pendingProfilerToggle;
@@ -620,6 +742,9 @@ export class InputManager {
     out.hasSteered = this._hasSteered;
 
     this.accumulatedDragPx = 0;
+    this.pendingPushOff = false;
+    this.pendingPushOffDir = 0;
+    this.pendingPushOffPower = 0.5;
     this.pendingBlizzardToggle = false;
     this.pendingDebugToggle = false;
     this.pendingProfilerToggle = false;
@@ -644,12 +769,33 @@ export class InputManager {
     return this.defaultViewportWidthPx;
   }
 
+  private getViewportHeight(): number {
+    if (this.pointerTarget?.clientHeight && this.pointerTarget.clientHeight > 0) {
+      return this.pointerTarget.clientHeight;
+    }
+    if (this.pointerTarget?.innerHeight && this.pointerTarget.innerHeight > 0) {
+      return this.pointerTarget.innerHeight;
+    }
+    if (this.keyboardTarget?.clientHeight && this.keyboardTarget.clientHeight > 0) {
+      return this.keyboardTarget.clientHeight;
+    }
+    if (this.keyboardTarget?.innerHeight && this.keyboardTarget.innerHeight > 0) {
+      return this.keyboardTarget.innerHeight;
+    }
+    return this.defaultViewportHeightPx;
+  }
+
   private normalizeKeyIdentifier(
     event: KeyboardInputEvent,
-  ): 'left' | 'right' | 'brake' | 'blizzard' | 'debug' | 'profiler' | 'pause' | null {
+  ): 'pushOff' | 'left' | 'right' | 'brake' | 'blizzard' | 'debug' | 'profiler' | 'pause' | null {
     const code = event.code;
     if (code) {
       switch (code) {
+        case 'Space':
+        case 'Enter':
+        case 'KeyW':
+        case 'ArrowUp':
+          return 'pushOff';
         case 'KeyA':
         case 'ArrowLeft':
           return 'left';
@@ -674,6 +820,11 @@ export class InputManager {
 
     const key = event.key?.toLowerCase();
     switch (key) {
+      case ' ':
+      case 'enter':
+      case 'w':
+      case 'arrowup':
+        return 'pushOff';
       case 'a':
       case 'arrowleft':
         return 'left';

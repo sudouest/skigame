@@ -43,6 +43,12 @@ export interface PlayerIntent {
   readonly brake: boolean;
   /** Optional proportional brake intensity in [0, 1] (0 = parallel, 1 = full wedge). */
   readonly brakeAmount?: number;
+  /** Edge-triggered explicit Push Off launch request (from stationary ready state). */
+  readonly pushOff?: boolean;
+  /** Clamped launch cone direction in [-1, 1] (-1 = max left, 0 = straight, +1 = max right). */
+  readonly pushOffDir?: number;
+  /** Clamped launch speed power in [0, 1] (0 = min speed, 1 = max speed). */
+  readonly pushOffPower?: number;
 }
 
 export interface MutablePlayerIntent {
@@ -50,6 +56,9 @@ export interface MutablePlayerIntent {
   pointerSteerDelta: number;
   brake: boolean;
   brakeAmount?: number;
+  pushOff?: boolean;
+  pushOffDir?: number;
+  pushOffPower?: number;
 }
 
 export function createMutablePlayerIntent(): MutablePlayerIntent {
@@ -57,6 +66,9 @@ export function createMutablePlayerIntent(): MutablePlayerIntent {
     steer: 0,
     pointerSteerDelta: 0,
     brake: false,
+    pushOff: false,
+    pushOffDir: 0,
+    pushOffPower: 0.5,
   };
 }
 
@@ -1134,6 +1146,18 @@ export function createInactiveCampaignState(): CampaignState {
   };
 }
 
+export type PushOffContext = 'none' | 'start' | 'goal';
+
+export interface PushOffState {
+  readonly ready: boolean;
+  readonly context: PushOffContext;
+  readonly goalPushedOff: boolean;
+}
+
+export function createInactivePushOffState(): PushOffState {
+  return { ready: false, context: 'none', goalPushedOff: false };
+}
+
 export interface ReadonlySimState {
   readonly tickCount: number;
   readonly worldGeneration: number;
@@ -1150,6 +1174,7 @@ export interface ReadonlySimState {
   readonly clockDrainRate: number;
   readonly sunsetProgress: number;
   readonly campaign: CampaignState;
+  readonly pushOff?: PushOffState;
 
   readonly skierId: string;
   readonly skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';

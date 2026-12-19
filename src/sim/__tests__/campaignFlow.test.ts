@@ -6,6 +6,7 @@ import {
   GOAL_STAGE_LENGTH_M,
   GOAL_STOP_TARGET_S,
   LEVEL_ENTRY_LENGTH_M,
+  PUSH_OFF_TUNING,
   getCampaignLevelDef,
 } from '../../content/campaignLevels';
 import { GOAL_STAGE_ID } from '../../content/stages';
@@ -247,9 +248,16 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.gameMode).toBe('campaign');
       expect(st.clockEnabled).toBe(true);
       expect(st.sunsetProgress).toBe(0);
-      expect(st.clockDrainRate).toBe(1.0);
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.clockDrainRate).toBe(0);
       const level2Def = getCampaignLevelDef(2)!;
       expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+
+      // Push off explicitly before countdown runs
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...intent, pushOff: true });
+      expect(st.pushOff?.ready).toBe(false);
+      expect(st.clockDrainRate).toBe(1.0);
 
       // Carry 300 baseline points into Level 2
       sim.startCampaignLevel(2, 'next', {
@@ -258,6 +266,8 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         goldenPickupsTotal: 0,
       });
       levelStartEvents.length = 0;
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...intent, pushOff: true });
 
       const genBeforeTimeout = st.worldGeneration;
       const seedBeforeTimeout = st.trailWindow.curr.seed;
@@ -324,6 +334,17 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       }
       expect(st.campaign.transition.active).toBe(false);
       expect(st.campaign.transition.phase).toBe('none');
+      // After timeout retry lands at dawn, clock remains paused until the player pushes off
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.clockDrainRate).toBe(0);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...intent, pushOff: true });
+      expect(st.pushOff?.ready).toBe(false);
+      for (let i = 0; i < 10; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
       expect(st.timeRemainingSec).toBeLessThan(level2Def.clockLimitSec);
       expect(st.clockDrainRate).toBeGreaterThan(0);
     } finally {
@@ -379,26 +400,27 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         sim.step(FIXED_DT, neutralIntent);
       }
 
-      // Clock stayed frozen, skier came smoothly to rest well ahead of the gates
+      // Clock stayed frozen, skier came smoothly to rest well ahead of the gates awaiting Push Off
       expect(st.timeRemainingSec).toBe(frozenTime);
       expect(st.currSkier.walking).toBe(false);
       expect(st.currSkier.speed).toBeLessThanOrEqual(0.15);
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.pushOff?.context).toBe('goal');
+      expect(st.pushOff?.goalPushedOff).toBe(false);
       expect(st.surfaceSample.s).toBeLessThan(GOAL_CHOICE_GATE_S - 10);
       expect(st.surfaceSample.s).toBeGreaterThan(20);
       expect(st.surfaceSample.s).toBeLessThanOrEqual(GOAL_STOP_TARGET_S + 8);
 
-      // Scrub near twilight & give bonus score before skiing through the Center gate -> seamless L1 -> L2 + dawn sweep
+      // Scrub near twilight & give bonus score before pushing off through the Center gate -> seamless L1 -> L2 + dawn sweep
       sim.setClockElapsedRatio(0.8);
       expect(st.sunsetProgress).toBeGreaterThan(0.7);
       (st as { score: number }).score = 450;
       const genL1 = st.worldGeneration;
 
-      const steerHoldIntent = createMutablePlayerIntent();
-      steerHoldIntent.steer = 0.6;
-      for (let i = 0; i < 18; i++) {
-        sim.savePreviousPoses();
-        sim.step(FIXED_DT, steerHoldIntent);
-      }
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutralIntent, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      expect(st.pushOff?.goalPushedOff).toBe(true);
+      expect(st.pushOff?.ready).toBe(false);
       expect(st.currSkier.speed).toBeGreaterThan(1.0);
 
       for (let i = 0; i < 600 && gateEvents.length === 0; i++) {
@@ -450,7 +472,11 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       const genBeforeReplay = st.worldGeneration;
       const steerLeft = createMutablePlayerIntent();
       for (let i = 0; i < 900 && gateEvents.length < 2; i++) {
-        steerLeft.steer = st.surfaceSample.x > -18.0 ? -0.9 : 0;
+        const pushNow = Boolean(st.pushOff?.ready);
+        steerLeft.pushOff = pushNow;
+        steerLeft.pushOffDir = pushNow ? -0.45 : 0;
+        steerLeft.pushOffPower = 0.6;
+        steerLeft.steer = !pushNow && st.surfaceSample.x > -18.0 ? -0.9 : 0;
         sim.savePreviousPoses();
         sim.step(FIXED_DT, steerLeft);
       }
@@ -472,7 +498,11 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       const genBeforeRestart = st.worldGeneration;
       const steerRight = createMutablePlayerIntent();
       for (let i = 0; i < 900 && gateEvents.length < 3; i++) {
-        steerRight.steer = st.surfaceSample.x < 18.0 ? 0.9 : 0;
+        const pushNow = Boolean(st.pushOff?.ready);
+        steerRight.pushOff = pushNow;
+        steerRight.pushOffDir = pushNow ? 0.45 : 0;
+        steerRight.pushOffPower = 0.6;
+        steerRight.steer = !pushNow && st.surfaceSample.x < 18.0 ? 0.9 : 0;
         sim.savePreviousPoses();
         sim.step(FIXED_DT, steerRight);
       }
@@ -495,11 +525,13 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
 
       for (let i = 0; i < 900 && gateEvents.length < 4; i++) {
         const centerIntent = createMutablePlayerIntent();
-        if (i < 16) {
-          centerIntent.steer = 0.6;
-        } else {
-          centerIntent.steer = Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
-        }
+        const pushNow = Boolean(st.pushOff?.ready);
+        centerIntent.pushOff = pushNow;
+        centerIntent.pushOffDir = 0;
+        centerIntent.pushOffPower = 0.5;
+        centerIntent.steer = pushNow
+          ? 0
+          : Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
         sim.savePreviousPoses();
         sim.step(FIXED_DT, centerIntent);
       }
@@ -533,7 +565,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     }
   });
 
-  it('re-glides from standstill on Goal Stage with touch/mouse drag deltas across multi-substep frames', () => {
+  it('holds stationary ready state at start and Goal Stage, ignores carve/brake until push-off, and clamps swipe launch angle/speed', () => {
     const sim = new SkiSimulation({
       seed: 404,
       gameMode: 'campaign',
@@ -541,38 +573,184 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     });
     try {
       const st = sim.getState();
-      expect(sim.jumpToGoalStageForQA()).toBe(true);
       const neutral = createMutablePlayerIntent();
+      const steerDragBrake = createMutablePlayerIntent();
+      steerDragBrake.steer = 1;
+      steerDragBrake.pointerSteerDelta = 0.25;
+      steerDragBrake.brake = true;
+
+      // 1. Campaign Lv1 start stays at rest ignoring steer/drag/brake until explicit push-off
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.pushOff?.context).toBe('start');
+      expect(st.clockDrainRate).toBe(0);
+      for (let i = 0; i < 30; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, steerDragBrake);
+      }
+      expect(st.currSkier.speed).toBe(0);
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.timeRemainingSec).toBe(st.maxTimeSec);
+
+      // Endless Slopes start also waits at rest until push-off
+      sim.startEndlessMode(405);
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.pushOff?.context).toBe('start');
+      expect(st.currSkier.speed).toBe(0);
+      for (let i = 0; i < 20; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, steerDragBrake);
+      }
+      expect(st.currSkier.speed).toBe(0);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      expect(st.pushOff?.ready).toBe(false);
+      expect(st.currSkier.speed).toBeGreaterThan(4);
+
+      // 2. Goal Stage standstill ignores steer/drag/brake until explicit push-off
+      sim.startCampaignLevel(1, 'start');
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
       for (let i = 0; i < 480; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, neutral);
       }
-      expect(st.currSkier.speed).toBeLessThanOrEqual(0.15);
+      expect(st.currSkier.speed).toBe(0);
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.pushOff?.context).toBe('goal');
+      expect(st.pushOff?.goalPushedOff).toBe(false);
 
-      // Tiny 1-tick micro-jitter stays stopped
-      const jitter = createMutablePlayerIntent();
-      jitter.pointerSteerDelta = 0.008;
-      sim.savePreviousPoses();
-      sim.step(FIXED_DT, jitter);
-      expect(st.currSkier.speed).toBeLessThanOrEqual(0.2);
-
-      // Deliberate drag across multi-substep frames (substep 1 carries drag, substep 2 clears to 0) triggers glide
-      for (let frame = 0; frame < 6; frame++) {
-        const dragStep = createMutablePlayerIntent();
-        dragStep.pointerSteerDelta = 0.025;
+      const restHeading = st.currSkier.headingRad;
+      for (let i = 0; i < 30; i++) {
         sim.savePreviousPoses();
-        sim.step(FIXED_DT, dragStep);
-
-        const clearSubstep = createMutablePlayerIntent();
-        clearSubstep.pointerSteerDelta = 0;
-        sim.savePreviousPoses();
-        sim.step(FIXED_DT, clearSubstep);
+        sim.step(FIXED_DT, steerDragBrake);
       }
-      for (let i = 0; i < 20; i++) {
+      expect(st.currSkier.speed).toBe(0);
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.currSkier.headingRad).toBeCloseTo(restHeading, 5);
+
+      // 3. Directional swipe push-off launches straight without jumping, then carves smoothly to +35 deg
+      const goalTrailYaw = Math.atan2(-st.surfaceSample.tangentX, -st.surfaceSample.tangentZ);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 2.5, pushOffPower: 2.0 });
+      expect(st.pushOff?.ready).toBe(false);
+      expect(st.pushOff?.goalPushedOff).toBe(true);
+      expect(st.currSkier.speed).toBeGreaterThan(4);
+      const goalTick0Delta = Math.atan2(
+        Math.sin(st.currSkier.headingRad - restHeading),
+        Math.cos(st.currSkier.headingRad - restHeading),
+      );
+      expect(Math.abs(goalTick0Delta)).toBeLessThan((5 * Math.PI) / 180);
+
+      let goalPeakCarve = 0;
+      let goalMaxYaw = 0;
+      for (let i = 0; i < 45; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, neutral);
+        if (st.currSkier.carveAngleRad > goalPeakCarve) {
+          goalPeakCarve = st.currSkier.carveAngleRad;
+        }
+        const curYawDelta = Math.atan2(
+          Math.sin(goalTrailYaw - st.currSkier.headingRad),
+          Math.cos(goalTrailYaw - st.currSkier.headingRad),
+        );
+        if (curYawDelta > goalMaxYaw) goalMaxYaw = curYawDelta;
       }
-      expect(st.currSkier.speed).toBeGreaterThan(2.5);
+      const yawDelta = Math.atan2(
+        Math.sin(goalTrailYaw - st.currSkier.headingRad),
+        Math.cos(goalTrailYaw - st.currSkier.headingRad),
+      );
+      expect(goalPeakCarve).toBeGreaterThan(0.05);
+      expect(goalMaxYaw).toBeLessThanOrEqual(PUSH_OFF_TUNING.maxLaunchAngleRad + 0.01);
+      expect(yawDelta).toBeCloseTo(PUSH_OFF_TUNING.maxLaunchAngleRad, 1);
+      expect(Math.abs(yawDelta - PUSH_OFF_TUNING.maxLaunchAngleRad)).toBeLessThanOrEqual(0.03);
+      expect(st.currSkier.speed).toBeGreaterThanOrEqual(PUSH_OFF_TUNING.minGoalSpeedMps);
+      expect(st.currSkier.speed).toBeLessThanOrEqual(PUSH_OFF_TUNING.maxGoalSpeedMps + 0.5);
+
+      // 4. Braking back to standstill inside Goal Stage cleanly re-arms pushOff.ready once released
+      const brakeOnly = createMutablePlayerIntent();
+      brakeOnly.brake = true;
+      for (let i = 0; i < 180 && st.currSkier.speed > 0.05; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, brakeOnly);
+      }
+      expect(st.currSkier.speed).toBeLessThanOrEqual(0.05);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, neutral);
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.pushOff?.context).toBe('goal');
+      expect(st.currSkier.speed).toBe(0);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('launches forward along current heading and smoothly carves into swipe direction on push-off', () => {
+    const sim = new SkiSimulation({
+      seed: 406,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const st = sim.getState();
+      const neutral = createMutablePlayerIntent();
+      const angleDiff = (a: number, b: number): number =>
+        Math.atan2(Math.sin(a - b), Math.cos(a - b));
+
+      // 1. Start left swipe: moves forward on tick 0 without heading jump, then carves left smoothly
+      const startHeading = st.currSkier.headingRad;
+      const startTrailYaw = Math.atan2(-st.surfaceSample.tangentX, -st.surfaceSample.tangentZ);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: -2.0, pushOffPower: 0.7 });
+      expect(st.pushOff?.ready).toBe(false);
+      expect(st.currSkier.speed).toBeGreaterThan(4);
+      expect(Math.abs(angleDiff(st.currSkier.headingRad, startHeading))).toBeLessThan(
+        (5 * Math.PI) / 180,
+      );
+
+      let minCarveLeft = 0;
+      let minYawDelta = 0;
+      for (let i = 0; i < 45; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+        if (st.currSkier.carveAngleRad < minCarveLeft) {
+          minCarveLeft = st.currSkier.carveAngleRad;
+        }
+        const curYawDelta = angleDiff(startTrailYaw, st.currSkier.headingRad);
+        if (curYawDelta < minYawDelta) minYawDelta = curYawDelta;
+      }
+      const startFinalYawDelta = angleDiff(startTrailYaw, st.currSkier.headingRad);
+      expect(minCarveLeft).toBeLessThan(-0.05);
+      expect(minYawDelta).toBeGreaterThanOrEqual(-PUSH_OFF_TUNING.maxLaunchAngleRad - 0.01);
+      expect(Math.abs(startFinalYawDelta + PUSH_OFF_TUNING.maxLaunchAngleRad)).toBeLessThanOrEqual(
+        0.03,
+      );
+
+      // 2. Strong opposite manual steer cancels a right push-off turn immediately
+      sim.startCampaignLevel(1, 'start');
+      const oppTrailYaw = Math.atan2(-st.surfaceSample.tangentX, -st.surfaceSample.tangentZ);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 1.0, pushOffPower: 0.6 });
+      const steerLeftHard = createMutablePlayerIntent();
+      steerLeftHard.steer = -1;
+      for (let i = 0; i < 15; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, steerLeftHard);
+      }
+      expect(angleDiff(oppTrailYaw, st.currSkier.headingRad)).toBeLessThan(0);
+
+      // 3. Mild ambient tilt does not cancel a left push-off turn
+      sim.startCampaignLevel(1, 'start');
+      const tiltTrailYaw = Math.atan2(-st.surfaceSample.tangentX, -st.surfaceSample.tangentZ);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: -1.0, pushOffPower: 0.6 });
+      const mildTiltRight = createMutablePlayerIntent();
+      mildTiltRight.steer = 0.2;
+      for (let i = 0; i < 35; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, mildTiltRight);
+      }
+      expect(angleDiff(tiltTrailYaw, st.currSkier.headingRad)).toBeLessThan(
+        -PUSH_OFF_TUNING.maxLaunchAngleRad * 0.5,
+      );
     } finally {
       sim.dispose();
     }
@@ -589,8 +767,10 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       const timeoutEvents: Array<SimEventMap['LEVEL_TIMED_OUT']> = [];
       sim.eventBus.on('LEVEL_TIMED_OUT', (ev) => timeoutEvents.push(ev));
 
-      sim.setClockElapsedRatio(0.99);
       const neutral = createMutablePlayerIntent();
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true });
+      sim.setClockElapsedRatio(0.99);
       for (let i = 0; i < 120 && timeoutEvents.length === 0; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, neutral);

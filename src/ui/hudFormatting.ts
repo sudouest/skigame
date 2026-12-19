@@ -832,13 +832,28 @@ export function formatCampaignGoalDisplay(campaign: CampaignState): CampaignGoal
   if (isFinale) {
     return {
       goalHeading: `Campaign Complete! · Level ${campaign.levelNumber} Cleared`,
-      goalSubtext: 'All 12 alpine challenges mastered — carve center for Endless Slopes!',
+      goalSubtext: 'All 12 alpine challenges mastered — push off and carve center for Endless Slopes!',
     };
   }
   return {
     goalHeading: `Level ${campaign.levelNumber} Complete · ${campaign.levelName}`,
-    goalSubtext: 'Coast to check your stats, then steer through one of the three gates ahead.',
+    goalSubtext: 'Push off when ready, then steer through one of the three gates ahead.',
   };
+}
+
+export function formatPushOffPrompt(
+  capabilities: DeviceInputCapabilities,
+  tiltEnabled: boolean,
+  lastInputSource?: 'none' | 'keyboard' | 'touch',
+): string {
+  if (
+    tiltEnabled ||
+    lastInputSource === 'touch' ||
+    (lastInputSource !== 'keyboard' && capabilities.hasTouch && !capabilities.hasKeyboard)
+  ) {
+    return 'Swipe forward to push off';
+  }
+  return 'Space to push off';
 }
 
 export function formatControlsHint(tiltActive: boolean): string {

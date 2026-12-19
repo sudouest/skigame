@@ -1834,12 +1834,38 @@ export const HUD_STYLES = `
   min-width: 224px;
 }
 
-.sg-goal-panel {
+.sg-bottom-stack {
   position: fixed;
   left: 50%;
   bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
   transform: translateX(-50%);
   width: min(520px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.sg-pushoff-prompt {
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 2px solid #6b3819;
+  background: linear-gradient(180deg, rgba(251, 241, 218, 0.96), rgba(238, 221, 186, 0.96));
+  box-shadow:
+    0 6px 16px rgba(24, 12, 5, 0.28),
+    inset 0 1px 0 rgba(255, 252, 242, 0.85);
+  color: #3b2010;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-align: center;
+  pointer-events: none;
+}
+
+.sg-goal-panel {
+  width: 100%;
   padding: 14px 18px 14px;
   border-radius: 16px;
   border: 2.5px solid #6b3819;
@@ -1850,7 +1876,6 @@ export const HUD_STYLES = `
   color: #3b2010;
   text-align: center;
   pointer-events: none;
-  z-index: 6;
 }
 
 .sg-goal-panel[data-finale='true'] {

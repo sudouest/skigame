@@ -90,6 +90,54 @@ export const GOAL_CHOICE_GATES: readonly GoalChoiceGateSpec[] = [
   },
 ];
 
+export interface PushOffTuning {
+  /** Max launch angle off trail forward axis (+/-35 deg stays inside Goal gate cone). */
+  readonly maxLaunchAngleRad: number;
+  readonly minStartSpeedMps: number;
+  readonly maxStartSpeedMps: number;
+  readonly keyboardStartPower: number;
+  readonly minGoalSpeedMps: number;
+  readonly maxGoalSpeedMps: number;
+  readonly keyboardGoalPower: number;
+  /** Initial velocity fraction applied immediately on launch before smooth pole-push boost. */
+  readonly initialImpulseFraction: number;
+  /** Duration of smooth forward acceleration from initial impulse to target launch speed. */
+  readonly boostDurationSec: number;
+  /** Goal Stage post-launch acceleration rate (m/s^2) up to the chosen launch speed. */
+  readonly goalBoostAccelMps2: number;
+  /** Maximum auto-steer magnitude while curving into the swipe launch heading. */
+  readonly turnMaxSteer: number;
+  /** Proportional steering gain from heading error (rad) to steer input. */
+  readonly turnProportionalGain: number;
+  /** Ease-in duration (seconds) so the turn ramps in naturally from straight launch. */
+  readonly turnEaseInSec: number;
+  /** Heading error threshold (rad) below which the push-off turn completes. */
+  readonly turnCompleteThresholdRad: number;
+  /** Safety timeout (seconds) ending the push-off auto-turn. */
+  readonly maxTurnDurationSec: number;
+  /** Manual steer magnitude above which the player immediately overrides the push-off turn. */
+  readonly manualSteerOverrideThreshold: number;
+}
+
+export const PUSH_OFF_TUNING: PushOffTuning = {
+  maxLaunchAngleRad: degToRad(35),
+  minStartSpeedMps: 8.5,
+  maxStartSpeedMps: 18.0,
+  keyboardStartPower: 0.5,
+  minGoalSpeedMps: 7.5,
+  maxGoalSpeedMps: 16.0,
+  keyboardGoalPower: 0.5,
+  initialImpulseFraction: 0.62,
+  boostDurationSec: 0.16,
+  goalBoostAccelMps2: 24.0,
+  turnMaxSteer: 0.78,
+  turnProportionalGain: 2.6,
+  turnEaseInSec: 0.08,
+  turnCompleteThresholdRad: degToRad(0.75),
+  maxTurnDurationSec: 0.9,
+  manualSteerOverrideThreshold: 0.45,
+};
+
 export const GOAL_STAGE_MOTION_TUNING: GoalStageMotionTuning = {
   minCoastDecelMps2: 2.2,
   maxCoastDecelMps2: 12.5,

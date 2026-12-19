@@ -388,4 +388,187 @@ describe('InputManager', () => {
     expect(state.toggleProfilerPressed).toBe(false);
     expect(state.togglePausePressed).toBe(false);
   });
+
+  it('supports keyboard push-off keys with repeat & interactive-UI guards', () => {
+    const input = new InputManager();
+    const state = createInputFrameState();
+
+    for (const ev of [
+      { code: 'Space' },
+      { code: 'Enter' },
+      { code: 'KeyW' },
+      { code: 'ArrowUp' },
+    ]) {
+      input.handleKeyDown(ev);
+      input.sampleFrameInto(state);
+      expect(state.pushOffPressed).toBe(true);
+      expect(state.pushOffDir).toBe(0);
+      expect(state.pushOffPower).toBe(0.5);
+      expect(state.lastInputSource).toBe('keyboard');
+      expect(state.steer).toBe(0);
+      expect(state.brakeHeld).toBe(false);
+
+      // Edge-triggered: clears next frame and ignores key repeat
+      input.handleKeyDown({ ...ev, repeat: true });
+      input.sampleFrameInto(state);
+      expect(state.pushOffPressed).toBe(false);
+      input.handleKeyUp(ev);
+    }
+
+    // Focused button must still receive Space/Enter without triggering push-off
+    let prevented = false;
+    input.handleKeyDown({
+      code: 'Space',
+      target: { tagName: 'BUTTON' },
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    input.handleKeyDown({
+      code: 'Enter',
+      target: { tagName: 'BUTTON' },
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    input.sampleFrameInto(state);
+    expect(state.pushOffPressed).toBe(false);
+    expect(prevented).toBe(false);
+  });
+
+  it('decodes directional touch/pointer swipes for push-off with angle/speed clamping and tilt safety', async () => {
+    let now = 1000;
+    const sensorWindow = new MockSensorWindow();
+    const pointerTarget = new MockDomTarget();
+    const input = new InputManager({
+      nowMs: () => now,
+      defaultViewportHeightPx: 800,
+    });
+    const state = createInputFrameState();
+    input.attach(sensorWindow, pointerTarget, sensorWindow);
+
+    const swipe = (
+      id: number,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      dtMs: number,
+      pointerType = 'touch',
+    ): void => {
+      pointerTarget.dispatch('pointerdown', {
+        pointerId: id,
+        pointerType,
+        clientX: x0,
+        clientY: y0,
+        isPrimary: true,
+      });
+      now += dtMs;
+      pointerTarget.dispatch('pointermove', {
+        pointerId: id,
+        pointerType,
+        clientX: x1,
+        clientY: y1,
+      });
+      pointerTarget.dispatch('pointerup', {
+        pointerId: id,
+        pointerType,
+        clientX: x1,
+        clientY: y1,
+      });
+      input.sampleFrameInto(state);
+    };
+
+    // Straight upward swipe -> dir ~ 0
+    swipe(1, 500, 500, 500, 320, 180);
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffDir).toBeCloseTo(0, 4);
+    expect(state.lastInputSource).toBe('touch');
+
+    // Diagonal up-left & up-right -> negative & positive dir
+    swipe(2, 500, 500, 440, 340, 180);
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffDir).toBeLessThan(-0.3);
+    expect(state.pushOffDir).toBeGreaterThan(-1);
+
+    swipe(3, 500, 500, 560, 340, 180);
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffDir).toBeGreaterThan(0.3);
+    expect(state.pushOffDir).toBeLessThan(1);
+
+    // Shallow/sideways swipe clamps strictly to +/-1
+    swipe(4, 500, 500, 740, 470, 150);
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffDir).toBe(1);
+
+    swipe(5, 500, 500, 260, 470, 150);
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffDir).toBe(-1);
+
+    // Downward swipe rejected
+    swipe(6, 500, 300, 500, 500, 180);
+    expect(state.pushOffPressed).toBe(false);
+
+    // Short tap (< 28 px) rejected
+    swipe(7, 500, 500, 504, 480, 120);
+    expect(state.pushOffPressed).toBe(false);
+
+    // 2-finger gesture rejected
+    pointerTarget.dispatch('pointerdown', {
+      pointerId: 8,
+      pointerType: 'touch',
+      clientX: 400,
+      clientY: 500,
+      isPrimary: true,
+    });
+    pointerTarget.dispatch('pointerdown', {
+      pointerId: 9,
+      pointerType: 'touch',
+      clientX: 600,
+      clientY: 500,
+    });
+    now += 150;
+    pointerTarget.dispatch('pointermove', {
+      pointerId: 8,
+      pointerType: 'touch',
+      clientX: 400,
+      clientY: 320,
+    });
+    pointerTarget.dispatch('pointerup', {
+      pointerId: 9,
+      pointerType: 'touch',
+      clientX: 600,
+      clientY: 500,
+    });
+    pointerTarget.dispatch('pointerup', {
+      pointerId: 8,
+      pointerType: 'touch',
+      clientX: 400,
+      clientY: 320,
+    });
+    input.sampleFrameInto(state);
+    expect(state.pushOffPressed).toBe(false);
+
+    // Speed power clamping [0, 1]
+    swipe(10, 500, 500, 500, 460, 400); // slow short -> clamps to 0
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffPower).toBe(0);
+    swipe(11, 500, 600, 500, 100, 60); // fast long -> clamps to 1
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffPower).toBe(1);
+
+    // Tilt mode: tilting alone never launches, explicit swipe launches cleanly
+    await input.enableTilt();
+    now += 200;
+    sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 0, gamma: 25 });
+    input.sampleFrameInto(state);
+    expect(input.tiltStatus).toBe('active');
+    expect(state.pushOffPressed).toBe(false);
+
+    swipe(12, 500, 500, 520, 320, 160);
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffDir).toBeGreaterThan(0);
+
+    input.detach();
+  });
 });

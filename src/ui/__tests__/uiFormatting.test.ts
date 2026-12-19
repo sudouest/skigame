@@ -17,6 +17,7 @@ import {
   formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
+  formatPushOffPrompt,
   formatScore,
   formatSkierCardInfo,
   formatStageDisplay,
@@ -467,6 +468,13 @@ describe('UI formatting & architectural isolation', () => {
     expect(deniedModel.statusTone).toBe('warn');
     expect(deniedModel.statusText).toContain('denied');
     expect(deniedModel.hasAlert).toBe(true);
+
+    // Push-off prompt matches active input method cleanly
+    expect(formatPushOffPrompt(macLaptop, false, 'none')).toBe('Space to push off');
+    expect(formatPushOffPrompt(phone, false, 'none')).toBe('Swipe forward to push off');
+    expect(formatPushOffPrompt(macLaptop, true, 'keyboard')).toBe('Swipe forward to push off');
+    expect(formatPushOffPrompt(ipadDesktopMode, false, 'touch')).toBe('Swipe forward to push off');
+    expect(formatPushOffPrompt(ipadDesktopMode, false, 'keyboard')).toBe('Space to push off');
   });
 
   it('prevents src/ui/ from importing three, render/three internals, or sim implementations', () => {

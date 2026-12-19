@@ -1452,7 +1452,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-goal-gates')).toHaveLength(0);
     expect(mountEl.findByClass('sg-goal-gate-pill')).toHaveLength(0);
 
-    const goalPanelBlock = HUD_STYLES.match(/\.sg-goal-panel\s*\{[^}]*\}/)?.[0] ?? '';
+    const goalPanelBlock = HUD_STYLES.match(/\.sg-bottom-stack\s*\{[^}]*\}/)?.[0] ?? '';
     expect(goalPanelBlock).toContain('bottom:');
     expect(goalPanelBlock).not.toMatch(/\btop\s*:/);
     expect(HUD_STYLES).not.toContain('.sg-level-badge');
@@ -1477,12 +1477,104 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(true);
 
+    // Start-of-run push-off prompt switches cleanly between keyboard and tilt/touch wording
+    sim.startCampaignLevel(1, 'start');
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        lastInputSource: 'keyboard',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    const pushPrompt = mountEl.findByClass('sg-pushoff-prompt')[0]!;
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
+    expect(pushPrompt.textContent).toBe('Space to push off');
+    expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(true);
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: true,
+        tiltStatus: 'active',
+        lastInputSource: 'touch',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(pushPrompt.textContent).toBe('Swipe forward to push off');
+
     // Seamless L12 Center Goal Gate commits Endless Slopes immediately, hides Goal Stage panel & shows dawn_banner ribbon
+    sim.startCampaignLevel(12, 'qa');
     expect(sim.jumpToGoalStageForQA()).toBe(true);
+    for (let i = 0; i < 480; i++) {
+      sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
+    }
+    expect(sim.getState().pushOff?.ready).toBe(true);
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        lastInputSource: 'keyboard',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
+
+    // Explicit push-off immediately dismisses both the Goal Stage stats panel and the push-off prompt
+    sim.step(1 / 60, {
+      steer: 0,
+      pointerSteerDelta: 0,
+      brake: false,
+      pushOff: true,
+      pushOffDir: 0,
+      pushOffPower: 0.5,
+    });
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        lastInputSource: 'keyboard',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(true);
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
+
     const genL12 = sim.getState().worldGeneration;
     for (let i = 0; i < 900 && sim.getState().gameMode !== 'endless'; i++) {
       sim.step(1 / 60, {
-        steer: i < 18 ? 0.6 : Math.max(-0.35, Math.min(0.35, -sim.getState().surfaceSample.x * 0.08)),
+        steer: Math.max(-0.35, Math.min(0.35, -sim.getState().surfaceSample.x * 0.08)),
         pointerSteerDelta: 0,
         brake: false,
       });
@@ -1630,6 +1722,14 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(activePopups).toHaveLength(1);
 
     ui.showToast('Preserve through sunset wipe');
+    sim.step(1 / 60, {
+      steer: 0,
+      pointerSteerDelta: 0,
+      brake: false,
+      pushOff: true,
+      pushOffDir: 0,
+      pushOffPower: 0.5,
+    });
     sim.setClockElapsedRatio(0.99);
     for (let i = 0; i < 60 && !sim.getState().campaign.transition.active; i++) {
       sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });

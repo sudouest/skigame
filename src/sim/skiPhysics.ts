@@ -13,11 +13,13 @@ import {
   GOAL_STAGE_MOTION_TUNING,
   GOAL_STOP_TARGET_S,
   LEVEL_TRANSITION_TUNING,
+  PUSH_OFF_TUNING,
 } from '../content/campaignLevels';
 import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
 import type { SkierDef, SurfaceType } from '../content/types';
 import type {
   PlayerIntent,
+  ReadonlySurfaceSample,
   SkierPose,
   SpineForkMeta,
   SurfaceQueryView,
@@ -249,9 +251,14 @@ export class SkiPhysics {
   private walkStallTimerSec = 0;
   private tuckDwellSec = 0;
   private tuckAmount = 0;
-  private goalDwellSec = 0;
+  private goalAtRest = false;
   private goalGliding = false;
-  private goalSteerHoldSec = 0;
+  private goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
+  private pushBoostTimerSec = 0;
+  private pushBoostTargetSpeedMps = 0;
+  private pushTurnActive = false;
+  private pushTurnTargetHeadingRad = 0;
+  private pushTurnElapsedSec = 0;
 
   private readonly moveReq: WorldMoveRequest = createWorldMoveRequest();
   private readonly moveRes: WorldMoveResult = createWorldMoveResult();
@@ -284,11 +291,98 @@ export class SkiPhysics {
     this.walkStallTimerSec = 0;
     this.tuckDwellSec = 0;
     this.tuckAmount = 0;
-    this.goalDwellSec = 0;
+    this.goalAtRest = false;
     this.goalGliding = false;
-    this.goalSteerHoldSec = 0;
+    this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
+    this.pushBoostTimerSec = 0;
+    this.pushBoostTargetSpeedMps = 0;
+    this.pushTurnActive = false;
+    this.pushTurnTargetHeadingRad = 0;
+    this.pushTurnElapsedSec = 0;
     this.invalidateSurfaceCache();
     this.invalidateSolverPose();
+  }
+
+  isGoalAtRest(): boolean {
+    return this.goalAtRest;
+  }
+
+  isGoalGliding(): boolean {
+    return this.goalGliding;
+  }
+
+  triggerStartPushOff(
+    targetHeadingRad: number,
+    launchSpeedMps: number,
+    surface: ReadonlySurfaceSample,
+    skier: MutableSkierPose,
+  ): void {
+    this.applyForwardLaunchImpulse(launchSpeedMps, surface, skier);
+    this.pushBoostTargetSpeedMps = Math.max(0, launchSpeedMps);
+    this.pushBoostTimerSec = PUSH_OFF_TUNING.boostDurationSec;
+    this.beginPushOffTurn(targetHeadingRad, skier.headingRad);
+  }
+
+  triggerGoalPushOff(
+    targetHeadingRad: number,
+    launchSpeedMps: number,
+    surface: ReadonlySurfaceSample,
+    skier: MutableSkierPose,
+  ): void {
+    this.goalAtRest = false;
+    this.goalGliding = true;
+    this.goalTargetSpeedMps = launchSpeedMps;
+    this.applyForwardLaunchImpulse(launchSpeedMps, surface, skier);
+    this.beginPushOffTurn(targetHeadingRad, skier.headingRad);
+  }
+
+  private applyForwardLaunchImpulse(
+    launchSpeedMps: number,
+    surface: ReadonlySurfaceSample,
+    skier: MutableSkierPose,
+  ): void {
+    skier.carveAngleRad = 0;
+    skier.braking = false;
+    skier.brakeAmount = 0;
+
+    let nx = surface.normalX;
+    let ny = surface.normalY;
+    let nz = surface.normalZ;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen > 1e-5) {
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+    } else {
+      nx = 0;
+      ny = 1;
+      nz = 0;
+    }
+
+    const fwdX = -Math.sin(skier.headingRad);
+    const fwdZ = -Math.cos(skier.headingRad);
+    const fDotN = fwdX * nx + fwdZ * nz;
+    const rawFx = fwdX - fDotN * nx;
+    const rawFy = -fDotN * ny;
+    const rawFz = fwdZ - fDotN * nz;
+    const fInvLen = 1 / Math.max(1e-5, Math.hypot(rawFx, rawFy, rawFz));
+    const impulseSpeed = launchSpeedMps * PUSH_OFF_TUNING.initialImpulseFraction;
+    skier.velX = rawFx * fInvLen * impulseSpeed;
+    skier.velY = rawFy * fInvLen * impulseSpeed;
+    skier.velZ = rawFz * fInvLen * impulseSpeed;
+    skier.speed = impulseSpeed;
+  }
+
+  private beginPushOffTurn(targetHeadingRad: number, currentHeadingRad: number): void {
+    const wrappedTarget = wrapAngle(targetHeadingRad);
+    if (Math.abs(angleDelta(currentHeadingRad, wrappedTarget)) > PUSH_OFF_TUNING.turnCompleteThresholdRad) {
+      this.pushTurnActive = true;
+      this.pushTurnTargetHeadingRad = wrappedTarget;
+      this.pushTurnElapsedSec = 0;
+    } else {
+      this.pushTurnActive = false;
+      this.pushTurnElapsedSec = 0;
+    }
   }
 
   invalidateSurfaceCache(): void {
@@ -354,9 +448,9 @@ export class SkiPhysics {
 
     const inGoalStage = Boolean(ctx.inGoalStage);
     if (!inGoalStage) {
-      this.goalDwellSec = 0;
+      this.goalAtRest = false;
       this.goalGliding = false;
-      this.goalSteerHoldSec = 0;
+      this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
     }
 
     if (teleported) {
@@ -368,9 +462,14 @@ export class SkiPhysics {
       this.walkStallTimerSec = 0;
       this.tuckDwellSec = 0;
       this.tuckAmount = 0;
-      this.goalDwellSec = 0;
+      this.goalAtRest = false;
       this.goalGliding = false;
-      this.goalSteerHoldSec = 0;
+      this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
+      this.pushBoostTimerSec = 0;
+      this.pushBoostTargetSpeedMps = 0;
+      this.pushTurnActive = false;
+      this.pushTurnTargetHeadingRad = 0;
+      this.pushTurnElapsedSec = 0;
       this.invalidateSurfaceCache();
     }
 
@@ -410,6 +509,30 @@ export class SkiPhysics {
       false,
     );
 
+    if (inGoalStage && this.goalAtRest) {
+      skier.velX = 0;
+      skier.velY = 0;
+      skier.velZ = 0;
+      skier.speed = 0;
+      skier.braking = false;
+      skier.brakeAmount = 0;
+      skier.carveAngleRad = 0;
+      skier.walking = false;
+      this.walkingActive = false;
+      this.walkStallTimerSec = 0;
+      this.tuckDwellSec = 0;
+      this.tuckAmount = 0;
+      this.pushTurnActive = false;
+      this.pushTurnTargetHeadingRad = 0;
+      this.pushTurnElapsedSec = 0;
+      contactSolver.teleportCharacter(skier.posX, skier.posY, skier.posZ, 0, 0, 0);
+      this.lastSampleX = skier.posX;
+      this.lastSampleZ = skier.posZ;
+      this.lastSampleSegId = surface.segmentId;
+      this.syncSolverPose(skier.posX, skier.posY, skier.posZ);
+      return;
+    }
+
     // Use Jolt's actual supporting triangle normal when grounded (avoids smeared 1m central-diff
     // crease normals projecting horizontal speed upward into a >52 deg cliff!).
     const useJoltNormal = this.hasJoltContactNormal && (this.physicallyGrounded || this.activeRampIndex >= 0);
@@ -446,7 +569,7 @@ export class SkiPhysics {
     const surfaceType: SurfaceType = this.activeRampIndex >= 0 ? 'packed' : surface.surfaceType;
     const params = this.computeSurfaceDynamics(surfaceType, surface.pisteWeight, skierDef);
     const effectivePointerDelta = intent.pointerSteerDelta;
-    const steerInput = clamp(intent.steer + intent.pointerSteerDelta * POINTER_STEER_GAIN, -1, 1);
+    const manualSteer = clamp(intent.steer + intent.pointerSteerDelta * POINTER_STEER_GAIN, -1, 1);
     const rawBrake = clamp(
       intent.brakeAmount !== undefined ? intent.brakeAmount : intent.brake ? 1 : 0,
       0,
@@ -498,6 +621,57 @@ export class SkiPhysics {
 
     const trailYaw = Math.atan2(-surface.tangentX, -surface.tangentZ);
     const fallLineYaw = Math.atan2(-surface.fallLineX, -surface.fallLineZ);
+
+    let steerInput = manualSteer;
+    if (this.pushTurnActive) {
+      this.pushTurnElapsedSec += dt;
+      const err = angleDelta(skier.headingRad, this.pushTurnTargetHeadingRad);
+      const absErr = Math.abs(err);
+      const playerOverrode =
+        braking ||
+        !effectiveGrounded ||
+        this.walkingActive ||
+        Math.abs(effectivePointerDelta) > 0.01 ||
+        Math.abs(intent.steer) >= PUSH_OFF_TUNING.manualSteerOverrideThreshold;
+
+      if (
+        playerOverrode ||
+        absErr <= PUSH_OFF_TUNING.turnCompleteThresholdRad ||
+        this.pushTurnElapsedSec >= PUSH_OFF_TUNING.maxTurnDurationSec
+      ) {
+        this.pushTurnActive = false;
+        this.pushTurnElapsedSec = 0;
+      } else {
+        const easeIn = lerp(
+          0.18,
+          1.0,
+          smoothstep(0, PUSH_OFF_TUNING.turnEaseInSec, this.pushTurnElapsedSec),
+        );
+        const maxSteer = PUSH_OFF_TUNING.turnMaxSteer * easeIn;
+        const desiredSteer = clamp(
+          -err * PUSH_OFF_TUNING.turnProportionalGain,
+          -maxSteer,
+          maxSteer,
+        );
+        const maxStepRad = Math.max(1e-4, turnRateRad * dt);
+        const maxNoOvershootSteer = absErr / maxStepRad;
+        const autoSteer =
+          desiredSteer >= 0
+            ? Math.min(desiredSteer, maxNoOvershootSteer)
+            : Math.max(desiredSteer, -maxNoOvershootSteer);
+        if (Math.abs(manualSteer) <= 0.01) {
+          steerInput = autoSteer;
+        } else {
+          const handoffWeight = smoothstep(
+            PUSH_OFF_TUNING.turnCompleteThresholdRad,
+            degToRad(6),
+            absErr,
+          );
+          steerInput = lerp(manualSteer, autoSteer, handoffWeight);
+        }
+      }
+    }
+
     skier.headingRad = wrapAngle(skier.headingRad - steerInput * turnRateRad * dt);
 
     const deltaTrail = angleDelta(trailYaw, skier.headingRad);
@@ -635,6 +809,18 @@ export class SkiPhysics {
         } else {
           this.tuckDwellSec = 0;
           this.tuckAmount = Math.max(0, this.tuckAmount - dt / 0.18);
+        }
+
+        if (this.pushBoostTimerSec > 0) {
+          this.pushBoostTimerSec = Math.max(0, this.pushBoostTimerSec - dt);
+          if (brakeAmount > 0.08) {
+            this.pushBoostTimerSec = 0;
+          } else if (vFwd < this.pushBoostTargetSpeedMps) {
+            const boostAccel =
+              (this.pushBoostTargetSpeedMps * (1 - PUSH_OFF_TUNING.initialImpulseFraction)) /
+              Math.max(0.05, PUSH_OFF_TUNING.boostDurationSec);
+            vFwd = Math.min(this.pushBoostTargetSpeedMps, vFwd + boostAccel * dt);
+          }
         }
 
         // Exact 3D tangential gravity components with character steep-pitch acceleration and straight-line tuck drive
@@ -1104,7 +1290,14 @@ export class SkiPhysics {
     skier.normalX = this.activeRampIndex >= 0 ? this.contactNormalX : surface.normalX;
     skier.normalY = this.activeRampIndex >= 0 ? this.contactNormalY : surface.normalY;
     skier.normalZ = this.activeRampIndex >= 0 ? this.contactNormalZ : surface.normalZ;
-    skier.speed = Math.hypot(skier.velX, skier.velY, skier.velZ);
+    if (inGoalStage && this.goalAtRest) {
+      skier.velX = 0;
+      skier.velY = 0;
+      skier.velZ = 0;
+      skier.speed = 0;
+    } else {
+      skier.speed = Math.hypot(skier.velX, skier.velY, skier.velZ);
+    }
 
     const horizSpeed = Math.max(0.5, Math.hypot(skier.velX, skier.velZ));
     if (skier.grounded) {
@@ -1180,6 +1373,10 @@ export class SkiPhysics {
     ctx: PhysicsStepContext,
   ): void {
     const { surfaceQuery, terrain, pools, contactSolver, forkBumper, surface } = ctx;
+    this.pushBoostTimerSec = 0;
+    this.pushTurnActive = false;
+    this.pushTurnTargetHeadingRad = 0;
+    this.pushTurnElapsedSec = 0;
 
     const teleported =
       Number.isNaN(this.lastSolverX) ||
@@ -1371,26 +1568,6 @@ export class SkiPhysics {
     let vFwd = skier.velX * fHatX + skier.velY * fHatY + skier.velZ * fHatZ;
     let vLat = skier.velX * rHatX + skier.velY * rHatY + skier.velZ * rHatZ;
 
-    this.goalDwellSec += dt;
-    const absDragDelta = Math.abs(pointerSteerDelta);
-    if (Math.abs(steerInput) >= tuning.reGlideSteerThreshold) {
-      this.goalSteerHoldSec += dt;
-    } else if (absDragDelta >= 0.0025) {
-      this.goalSteerHoldSec += Math.min(0.06, absDragDelta * 2.4);
-    } else {
-      this.goalSteerHoldSec = Math.max(0, this.goalSteerHoldSec - dt * 0.65);
-    }
-
-    if (brakeAmount > 0.08) {
-      this.goalGliding = false;
-    } else if (
-      !this.goalGliding &&
-      this.goalSteerHoldSec >= tuning.reGlideDwellSec &&
-      (this.goalDwellSec >= 0.45 || vFwd <= tuning.reGlideSpeedThresholdMps)
-    ) {
-      this.goalGliding = true;
-    }
-
     if (brakeAmount > 0.01) {
       const brakeDecel = this.feelTuning.brakeDecelMps2 * brakeAmount * dt;
       if (vFwd > 0) {
@@ -1399,10 +1576,16 @@ export class SkiPhysics {
         vFwd = Math.min(0, vFwd + brakeDecel);
       }
       vLat *= Math.exp(-12.0 * brakeAmount * dt);
+      if (Math.abs(vFwd) <= tuning.stopSnapSpeedMps) {
+        vFwd = 0;
+        vLat = 0;
+        this.goalGliding = false;
+      }
     } else if (!this.goalGliding) {
       if (Math.abs(vFwd) <= tuning.stopSnapSpeedMps) {
         vFwd = 0;
         vLat = 0;
+        this.goalAtRest = true;
       } else {
         const remDist = GOAL_STOP_TARGET_S - surface.s;
         const decel =
@@ -1413,10 +1596,13 @@ export class SkiPhysics {
         vLat *= Math.exp(-10.0 * dt);
       }
     } else {
-      if (vFwd < tuning.glideTargetSpeedMps) {
-        vFwd = Math.min(tuning.glideTargetSpeedMps, Math.max(0, vFwd) + tuning.glideAccelMps2 * dt);
+      if (vFwd < this.goalTargetSpeedMps) {
+        vFwd = Math.min(
+          this.goalTargetSpeedMps,
+          Math.max(0, vFwd) + PUSH_OFF_TUNING.goalBoostAccelMps2 * dt,
+        );
       } else {
-        vFwd = Math.max(tuning.glideTargetSpeedMps, vFwd - tuning.minCoastDecelMps2 * dt);
+        vFwd = Math.max(this.goalTargetSpeedMps, vFwd - tuning.minCoastDecelMps2 * dt);
       }
       vLat *= Math.exp(-14.0 * dt);
     }

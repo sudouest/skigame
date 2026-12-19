@@ -120,6 +120,7 @@ export interface GameUIUpdateData {
   readonly telemetryVisible: boolean;
   readonly tiltEnabled: boolean;
   readonly tiltStatus: TiltControlStatus;
+  readonly lastInputSource?: 'none' | 'keyboard' | 'touch';
   readonly overlayMode: OverlayMode;
   readonly projectWorldToScreen?: WorldToScreenProjector;
 }

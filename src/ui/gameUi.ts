@@ -17,6 +17,7 @@ import {
   formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
+  formatPushOffPrompt,
   formatScore,
   formatSkierCardInfo,
   formatTiltStatusText,
@@ -360,7 +361,9 @@ export class GameUI {
   private readonly wipeoutFillEl: HTMLDivElement;
   private readonly wipeoutHeliEl: HTMLDivElement;
 
-  // Goal Stage Landing Card
+  // Bottom Stack: Push-Off Prompt & Goal Stage Landing Card
+  private readonly bottomStackEl: HTMLDivElement;
+  private readonly pushOffPromptEl: HTMLDivElement;
   private readonly goalPanelEl: HTMLDivElement;
 
   // Fullscreen Scenic Snow-Mist / Twilight Wipe Overlay (pre-built once in constructor)
@@ -437,6 +440,8 @@ export class GameUI {
   private lastClockHidden: boolean | null = null;
   private lastWorldGeneration = -1;
   private lastGoalVisible = false;
+  private lastPushOffVisible = false;
+  private lastPushOffText = '';
   private lastTransitionVisible = false;
   private lastTransitionTheme = '';
   private lastTransitionStage = '';
@@ -873,7 +878,15 @@ export class GameUI {
     wipeoutBarWrap.append(wipeoutBar, this.wipeoutHeliEl);
     this.wipeoutBannerEl.append(this.wipeoutTitleEl, this.wipeoutSubEl, wipeoutBarWrap);
 
-    // 3b. Non-blocking Goal Stage Landing Card
+    // 3b. Bottom Stack: Push-Off Prompt & Non-blocking Goal Stage Landing Card
+    this.bottomStackEl = doc.createElement('div');
+    this.bottomStackEl.className = 'sg-bottom-stack';
+
+    this.pushOffPromptEl = doc.createElement('div');
+    this.pushOffPromptEl.className = 'sg-pushoff-prompt sg-hidden';
+    this.setAttr(this.pushOffPromptEl, 'role', 'status');
+    this.setAttr(this.pushOffPromptEl, 'aria-live', 'polite');
+
     this.goalPanelEl = doc.createElement('div');
     this.goalPanelEl.className = 'sg-goal-panel sg-hidden';
     this.goalPanelEl.dataset.finale = 'false';
@@ -906,6 +919,7 @@ export class GameUI {
     this.goalTimeLeftEl = addGoalStat('Time Left');
 
     this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow);
+    this.bottomStackEl.append(this.pushOffPromptEl, this.goalPanelEl);
 
     // 3c. Nightfall Twilight Transition Overlay & Light Arrival Banner
     this.transitionVeilEl = doc.createElement('div');
@@ -1288,7 +1302,7 @@ export class GameUI {
       this.topBarEl,
       this.toastEl,
       this.wipeoutBannerEl,
-      this.goalPanelEl,
+      this.bottomStackEl,
       this.transitionVeilEl,
       this.hintPillEl,
       this.telemetryEl,
@@ -1373,6 +1387,9 @@ export class GameUI {
     this.lastProgressAria = '100';
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
+    this.lastPushOffVisible = false;
+    this.lastPushOffText = '';
+    this.pushOffPromptEl.classList.add('sg-hidden');
     this.lastGoalVisible = false;
     this.lastGoalLevel = -1;
     this.lastGoalScore = -1;
@@ -1701,7 +1718,9 @@ export class GameUI {
 
     this.syncTransitionOverlay(campaign.transition, overlayMode, Boolean(simState.paused));
 
-    const showGoalPanel = overlayMode === 'playing' && !simState.paused && inGoalStage;
+    const goalPushedOff = Boolean(simState.pushOff?.goalPushedOff);
+    const showGoalPanel =
+      overlayMode === 'playing' && !simState.paused && inGoalStage && !goalPushedOff;
     if (showGoalPanel !== this.lastGoalVisible) {
       this.lastGoalVisible = showGoalPanel;
       this.goalPanelEl.classList.toggle('sg-hidden', !showGoalPanel);
@@ -1729,6 +1748,24 @@ export class GameUI {
         this.goalTotalScoreEl.textContent = formatScore(simState.score);
         this.goalDeliveredEl.textContent = `${campaign.levelDelivered}`;
         this.goalTimeLeftEl.textContent = `${(timeTenths / 10).toFixed(1)}s`;
+      }
+    }
+
+    const pushOffReady = Boolean(simState.pushOff?.ready);
+    const showPushOffPrompt =
+      overlayMode === 'playing' &&
+      !simState.paused &&
+      pushOffReady &&
+      (!campaign.transition.active || campaign.transition.theme === 'dawn_banner');
+    if (showPushOffPrompt !== this.lastPushOffVisible) {
+      this.lastPushOffVisible = showPushOffPrompt;
+      this.pushOffPromptEl.classList.toggle('sg-hidden', !showPushOffPrompt);
+    }
+    if (showPushOffPrompt) {
+      const promptText = formatPushOffPrompt(this.capabilities, tiltEnabled, data.lastInputSource);
+      if (promptText !== this.lastPushOffText) {
+        this.lastPushOffText = promptText;
+        this.pushOffPromptEl.textContent = promptText;
       }
     }
 
@@ -1764,6 +1801,7 @@ export class GameUI {
     const hintVisible =
       isActivelyPlaying &&
       !showGoalPanel &&
+      !showPushOffPrompt &&
       !showTransitionBanner &&
       !hasSteered &&
       this.activePlaySec >= LAZY_HINT_DELAY_SEC;

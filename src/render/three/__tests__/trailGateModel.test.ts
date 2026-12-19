@@ -697,10 +697,19 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
 
       // Ski seamlessly through Center gate -> no worldGeneration cut, twilight starts sweeping to dawn
       for (let i = 0; i < 900 && st.campaign.levelNumber === 1; i++) {
-        const steer =
-          i < 18 ? 0.6 : Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
+        const pushNow = Boolean(st.pushOff?.ready);
+        const steer = pushNow
+          ? 0
+          : Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
         sim.savePreviousPoses();
-        sim.step(1 / 60, { steer, pointerSteerDelta: 0, brake: false });
+        sim.step(1 / 60, {
+          steer,
+          pointerSteerDelta: 0,
+          brake: false,
+          pushOff: pushNow,
+          pushOffDir: 0,
+          pushOffPower: 0.5,
+        });
         renderer.sync(st, 1, 1 / 60);
       }
       expect(st.campaign.levelNumber).toBe(2);

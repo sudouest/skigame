@@ -1,5 +1,13 @@
 import { EventBus } from '../core/eventBus';
-import { clamp, damp, lerp, lerpAngle, smoothstep, smootherstep } from '../core/math';
+import {
+  clamp,
+  damp,
+  lerp,
+  lerpAngle,
+  smoothstep,
+  smootherstep,
+  wrapAngle,
+} from '../core/math';
 import { normalizeSeedUint, SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
 import {
@@ -7,6 +15,7 @@ import {
   ENDLESS_MODE_NAME,
   GOAL_LANE_BOUNDARY_X,
   LEVEL_TRANSITION_TUNING,
+  PUSH_OFF_TUNING,
   type CampaignBand,
   type GoalGateChoice,
 } from '../content/campaignLevels';
@@ -43,6 +52,8 @@ import {
   type GameMode,
   type LevelStartReason,
   type LevelTransitionKind,
+  type PushOffContext,
+  type PushOffState,
   type LevelTransitionPhase,
   type LevelTransitionStage,
   type LevelTransitionTheme,
@@ -213,6 +224,7 @@ interface MutableSimState {
   readonly entities: EntityPoolViews;
   readonly debugDraw: DebugDrawView;
   readonly campaign: CampaignController['state'];
+  readonly pushOff: PushOffState;
 }
 
 /**
@@ -294,6 +306,18 @@ export class SkiSimulation {
   private dawnSweepElapsedSec = 0;
   private dawnSweepDurationSec = 0;
   private dawnClockGraceSec = 0;
+  private awaitingStartPushOff = false;
+  private goalPushedOff = false;
+  private readonly mutablePushOffState: {
+    ready: boolean;
+    context: PushOffContext;
+    goalPushedOff: boolean;
+  } = {
+    ready: false,
+    context: 'none',
+    goalPushedOff: false,
+  };
+  private readonly neutralLaunchIntentScratch = createMutablePlayerIntent();
   private readonly goalBumperScratch: {
     hasFork: boolean;
     leftStageId: string | null;
@@ -700,6 +724,7 @@ export class SkiSimulation {
       entities: this.pools,
       debugDraw: this.debugDrawBuffer,
       campaign: this.campaignController.state,
+      pushOff: this.mutablePushOffState,
     };
 
     this.reset(this.baseSeed, this.skierDef.id, {
@@ -912,6 +937,8 @@ export class SkiSimulation {
     }
     this.cancelTransition();
     this.dawnSweepActive = false;
+    this.awaitingStartPushOff = false;
+    this.goalPushedOff = false;
 
     // If the skier just crossed a Goal gate onto one of the 3 exit segments before pruneDistanceM,
     // promote that exit segment cleanly so we hop along the newly committed level's tree.
@@ -1050,6 +1077,7 @@ export class SkiSimulation {
     }
 
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
+    this.syncPushOffState();
     return true;
   }
 
@@ -1130,9 +1158,12 @@ export class SkiSimulation {
     this.state.clockEnabled = clockEnabled;
     this.state.maxTimeSec = params.maxTimeSec;
     this.state.timeRemainingSec = clockEnabled ? params.initialClockSec : 0;
+    const startStationary = Boolean(params.startWithLevelEntry);
+    this.awaitingStartPushOff = startStationary;
+    this.goalPushedOff = false;
     this.state.clockDrainRate = !clockEnabled
       ? 1
-      : !this.autoTimerEnabled
+      : !this.autoTimerEnabled || startStationary
         ? 0
         : params.gameMode === 'campaign'
           ? 1.0
@@ -1195,7 +1226,7 @@ export class SkiSimulation {
       -this.state.surfaceSample.tangentX,
       -this.state.surfaceSample.tangentZ,
     );
-    const initSpeed = this.gameplayTuning.recoveryAndRescue.initialRunSpeedMps;
+    const initSpeed = startStationary ? 0 : this.gameplayTuning.recoveryAndRescue.initialRunSpeedMps;
     curr.velX = this.state.surfaceSample.tangentX * initSpeed;
     curr.velY = this.state.surfaceSample.tangentY * initSpeed;
     curr.velZ = this.state.surfaceSample.tangentZ * initSpeed;
@@ -1238,6 +1269,27 @@ export class SkiSimulation {
     this.syncWeatherImmediate(this.trailWindow.curr.stage.weather);
     this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler);
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
+    this.syncPushOffState();
+  }
+
+  private syncPushOffState(): void {
+    if (this.awaitingStartPushOff) {
+      this.mutablePushOffState.ready = true;
+      this.mutablePushOffState.context = 'start';
+      this.mutablePushOffState.goalPushedOff = false;
+    } else if (
+      this.state.gameMode === 'campaign' &&
+      this.campaignController.state.inGoalStage &&
+      this.physics.isGoalAtRest()
+    ) {
+      this.mutablePushOffState.ready = true;
+      this.mutablePushOffState.context = 'goal';
+      this.mutablePushOffState.goalPushedOff = this.goalPushedOff;
+    } else {
+      this.mutablePushOffState.ready = false;
+      this.mutablePushOffState.context = 'none';
+      this.mutablePushOffState.goalPushedOff = this.goalPushedOff;
+    }
   }
 
   private emitLevelStarted(
@@ -1358,6 +1410,8 @@ export class SkiSimulation {
     this.state.goldenPickupsTotal = transition.snapshot.goldenPickupsTotal;
 
     this.physicsStepCtx.inGoalStage = false;
+    this.awaitingStartPushOff = false;
+    this.goalPushedOff = false;
     this.chasmTrapTimerSec = 0;
     this.offPisteTrapTimerSec = 0;
     this.seed = transition.levelSeed;
@@ -1560,6 +1614,75 @@ export class SkiSimulation {
 
     const inGoalAtStart =
       this.state.gameMode === 'campaign' && this.campaignController.state.inGoalStage;
+    const curr = this.state.currSkier;
+    let launchedThisStep = false;
+
+    if (this.awaitingStartPushOff) {
+      this.state.clockDrainRate = 0;
+      const canLaunchStart = this.transitionPhase !== 'closing';
+      if (canLaunchStart && intent.pushOff) {
+        this.awaitingStartPushOff = false;
+        launchedThisStep = true;
+        const surf = this.state.surfaceSample;
+        const trailYaw = Math.atan2(-surf.tangentX, -surf.tangentZ);
+        const dir = clamp(intent.pushOffDir ?? 0, -1, 1);
+        const power = clamp(intent.pushOffPower ?? PUSH_OFF_TUNING.keyboardStartPower, 0, 1);
+        const launchHeadingRad = wrapAngle(trailYaw - dir * PUSH_OFF_TUNING.maxLaunchAngleRad);
+        const launchSpeed = lerp(
+          PUSH_OFF_TUNING.minStartSpeedMps,
+          PUSH_OFF_TUNING.maxStartSpeedMps,
+          power,
+        );
+        this.physics.triggerStartPushOff(launchHeadingRad, launchSpeed, surf, curr);
+        this.contactSolver.teleportCharacter(
+          curr.posX,
+          curr.posY,
+          curr.posZ,
+          curr.velX,
+          curr.velY,
+          curr.velZ,
+        );
+        this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
+      } else {
+        curr.velX = 0;
+        curr.velY = 0;
+        curr.velZ = 0;
+        curr.speed = 0;
+        curr.carveAngleRad = 0;
+        curr.braking = false;
+        curr.brakeAmount = 0;
+        curr.walking = false;
+        this.contactSolver.syncWorld(
+          curr.posX,
+          curr.posY,
+          curr.posZ,
+          dt,
+          this.mountainField,
+          this.pools,
+          this.selectNearestForkBumper(curr.posX, curr.posZ),
+          false,
+        );
+        this.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, 0, 0, 0);
+        this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
+        this.updateWeather(dt, this.trailWindow.curr);
+        this.cameraRig.update(
+          dt,
+          curr,
+          this.state.surfaceSample,
+          this.surfaceSampler,
+          this.state.airlift,
+        );
+        this.debugDrawBuffer.update(
+          this.trailWindow,
+          this.pools,
+          curr,
+          this.state.surfaceSample,
+        );
+        this.syncPushOffState();
+        return;
+      }
+    }
+
     if (this.state.clockEnabled) {
       if (
         (this.state.gameMode === 'campaign' &&
@@ -1660,17 +1783,45 @@ export class SkiSimulation {
       this.state.goldenGlowRemainingSec = Math.max(0, this.state.goldenGlowRemainingSec - dt);
     }
 
-    const curr = this.state.currSkier;
     const prevX = curr.posX;
     const prevY = curr.posY;
     const prevZ = curr.posZ;
     this.resetStepOutcome();
 
     const inGoal = inGoalAtStart;
+    if (inGoal && this.physics.isGoalAtRest() && intent.pushOff) {
+      const surf = this.state.surfaceSample;
+      const trailYaw = Math.atan2(-surf.tangentX, -surf.tangentZ);
+      const dir = clamp(intent.pushOffDir ?? 0, -1, 1);
+      const power = clamp(intent.pushOffPower ?? PUSH_OFF_TUNING.keyboardGoalPower, 0, 1);
+      const launchHeadingRad = wrapAngle(trailYaw - dir * PUSH_OFF_TUNING.maxLaunchAngleRad);
+      const launchSpeed = lerp(
+        PUSH_OFF_TUNING.minGoalSpeedMps,
+        PUSH_OFF_TUNING.maxGoalSpeedMps,
+        power,
+      );
+      this.physics.triggerGoalPushOff(launchHeadingRad, launchSpeed, surf, curr);
+      this.contactSolver.teleportCharacter(
+        curr.posX,
+        curr.posY,
+        curr.posZ,
+        curr.velX,
+        curr.velY,
+        curr.velZ,
+      );
+      this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
+      this.goalPushedOff = true;
+      launchedThisStep = true;
+    }
+
     const isClosing = this.transitionPhase === 'closing';
     const suppressHazards = inGoal || isClosing;
     const activeIntent =
-      isClosing && this.transitionKind === 'timeout' ? this.transitionIntentScratch : intent;
+      isClosing && this.transitionKind === 'timeout'
+        ? this.transitionIntentScratch
+        : launchedThisStep
+          ? this.neutralLaunchIntentScratch
+          : intent;
     this.physicsStepCtx.skierDef = this.skierDef;
     this.physicsStepCtx.forkBumper = this.selectNearestForkBumper(curr.posX, curr.posZ);
     this.physicsStepCtx.invulnerable = this.state.invulnerableTimerSec > 0;
@@ -1860,6 +2011,7 @@ export class SkiSimulation {
           this.resetAirliftState();
           this.state.clockDrainRate = 0;
           this.physicsStepCtx.inGoalStage = true;
+          this.goalPushedOff = false;
           this.emitGoalReached();
         }
       }
@@ -1941,6 +2093,7 @@ export class SkiSimulation {
       curr,
       this.state.surfaceSample,
     );
+    this.syncPushOffState();
   }
 
   private resetStepOutcome(): void {

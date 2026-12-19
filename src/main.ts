@@ -120,6 +120,7 @@ export function mountSkiGame(
   let telemetryVisible = false;
   let lastObservedWorldGeneration = sim.getState().worldGeneration;
   let lastRawDtSec = FIXED_DT;
+  let lastInputSource: 'none' | 'keyboard' | 'touch' = 'none';
   let leakCheckAccumSec = 0;
   let telemetrySampleAccumSec = TELEMETRY_SAMPLE_INTERVAL_SEC;
 
@@ -146,6 +147,9 @@ export function mountSkiGame(
     intent.pointerSteerDelta = 0;
     intent.brake = false;
     intent.brakeAmount = undefined;
+    intent.pushOff = false;
+    intent.pushOffDir = 0;
+    intent.pushOffPower = 0.5;
   };
 
   const refreshRenderStats = (): void => {
@@ -516,6 +520,7 @@ export function mountSkiGame(
     telemetryVisible: false,
     tiltEnabled: false,
     tiltStatus: input.tiltStatus,
+    lastInputSource: 'none' as 'none' | 'keyboard' | 'touch',
     overlayMode: 'start' as OverlayMode,
     projectWorldToScreen: renderer.projectWorldToScreen,
   };
@@ -539,6 +544,9 @@ export function mountSkiGame(
       const simStateBeforeInput = sim.getState();
       const isActivelyPlaying = overlayMode === 'playing' && !simStateBeforeInput.paused;
       input.sampleFrameInto(inputFrame, isActivelyPlaying);
+      if (inputFrame.lastInputSource !== 'none') {
+        lastInputSource = inputFrame.lastInputSource;
+      }
 
       const curTiltStatus = input.tiltStatus;
       if (curTiltStatus !== lastObservedTiltStatus) {
@@ -577,11 +585,16 @@ export function mountSkiGame(
         return;
       }
 
-      // Accumulate drag delta so 120/144 Hz zero-step frames never drop drags
+      // Accumulate drag delta & edge-triggered push-off so 120/144 Hz zero-step frames never drop input
       intent.steer = inputFrame.steer;
       intent.brake = inputFrame.brakeHeld;
       intent.brakeAmount = inputFrame.brakeAmount;
       intent.pointerSteerDelta += inputFrame.dragDelta * POINTER_DRAG_STEER_SCALE;
+      if (inputFrame.pushOffPressed) {
+        intent.pushOff = true;
+        intent.pushOffDir = inputFrame.pushOffDir;
+        intent.pushOffPower = inputFrame.pushOffPower;
+      }
     },
     onCapturePreviousPose: () => {
       sim.savePreviousPoses();
@@ -594,8 +607,11 @@ export function mountSkiGame(
         lastObservedWorldGeneration = nextGen;
         clearIntent();
       } else {
-        // Consume single-frame drag delta immediately after the first substep
+        // Consume single-frame drag delta & edge-triggered push-off immediately after the first substep
         intent.pointerSteerDelta = 0;
+        intent.pushOff = false;
+        intent.pushOffDir = 0;
+        intent.pushOffPower = 0.5;
       }
     },
     onRender: (alpha: number, frameDtSec: number) => {
@@ -631,6 +647,7 @@ export function mountSkiGame(
       uiUpdateData.telemetryVisible = telemetryVisible;
       uiUpdateData.tiltEnabled = input.tiltEnabled;
       uiUpdateData.tiltStatus = input.tiltStatus;
+      uiUpdateData.lastInputSource = lastInputSource;
       uiUpdateData.overlayMode = overlayMode;
       ui.update(uiUpdateData, frameDtSec);
       if (devPanel) {
