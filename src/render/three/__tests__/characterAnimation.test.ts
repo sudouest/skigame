@@ -10,16 +10,14 @@ import {
   CREATURE_PHASE_ATTACK,
   CREATURE_PHASE_IDLE,
   CREATURE_PHASE_TELEGRAPH,
-  createInactiveAirliftState,
-  createInactiveCampaignState,
-  createSurfaceSample,
-  type ChunkRangeOut,
   type ReadonlySimState,
-  type RibbonPointOut,
-  type SpineFrameOut,
-  type TerrainFieldView,
-  type TerrainSegmentView,
 } from '../../../sim/contracts';
+import {
+  createStubEntityPools,
+  createStubSegmentView,
+  createStubSimState,
+  createStubTerrainField,
+} from '../../../test/simTestFixtures';
 import { createBillboardQuadGeometry, createCylindricalBillboardMaterial } from '../billboardMaterial';
 import {
   CHARACTER_ATLAS_COLS,
@@ -117,273 +115,34 @@ function createMinimalSimState(
   celebratingTimerSec: number,
   withBear = false,
 ): ReadonlySimState {
-  const seg: TerrainSegmentView = {
-    id: 1,
-    slot: 'curr',
-    stageId: 'sunny-blue',
-    seed: 1,
+  const seg = createStubSegmentView({
     length: 100,
     chunkLength: 50,
     chunkCount: 2,
-    prevSegmentId: null,
-    nextLeftId: null,
-    nextRightId: null,
-    fork: {
-      hasFork: false,
-      obstacleFreeStartS: 50,
-      leftStageId: null,
-      rightStageId: null,
-      isForkChild: false,
-      forkSide: 'none',
-      innerWallRampLength: 25,
-      seamNoseRadius: 1.5,
-      seamWorldX: 0,
-      seamWorldY: 0,
-      seamWorldZ: -100,
-      seamYawRad: 0,
-    },
-    landmarks: [],
-    getChunkBounds(_i: number, out: ChunkRangeOut): void {
-      out.startS = 0;
-      out.endS = 50;
-    },
-    sampleSpineFrame(s: number, out: SpineFrameOut): void {
-      out.posX = 0;
-      out.posY = 0;
-      out.posZ = -s;
-      out.forwardX = 0;
-      out.forwardY = 0;
-      out.forwardZ = -1;
-      out.rightX = 1;
-      out.rightY = 0;
-      out.rightZ = 0;
-      out.yawRad = 0;
-      out.pitchRad = 0;
-      out.bankRad = 0;
-      out.curvature = 0;
-      out.halfWidth = 14;
-      out.skirtWidth = 12;
-      out.dividerHalfWidth = 0;
-    },
-    evaluateSurfaceAtX(s: number, x: number, out: RibbonPointOut): void {
-      out.posX = x;
-      out.posY = 0;
-      out.posZ = -s;
-      out.normalX = 0;
-      out.normalY = 1;
-      out.normalZ = 0;
-      out.lateralX = x;
-      out.halfWidth = 14;
-      out.skirtWidth = 12;
-      out.slopeDeg = 0;
-      out.localHeight = 0;
-      out.surfaceType = 'packed';
-      out.inPlayableCorridor = true;
-      out.inDivider = false;
-      out.isInnerForkSlope = false;
-    },
-    sampleSafeX(): number {
-      return 0;
-    },
-  };
-
-  const emptyField: TerrainFieldView = {
-    worldSeed: 1,
-    originOffsetX: 0,
-    originOffsetY: 0,
-    originOffsetZ: 0,
-    fieldRevision: 1,
-    dirtyRects: [],
+    fork: { obstacleFreeStartS: 50, seamWorldZ: -100 },
+  });
+  const emptyField = createStubTerrainField({
     stageIdTable: ['sunny-blue'],
-    collectSpinesInBounds(_minX, _maxX, _minZ, _maxZ, _padM, out) {
-      out.length = 0;
-    },
-    evaluateHeight() {
-      return 0;
-    },
     evaluateColumn(_wx, _wz, out) {
       return out;
     },
-    evaluate(_wx, _wz, out) {
-      out.normalX = 0;
-      out.normalY = 1;
-      out.normalZ = 0;
-      return out;
-    },
-    evaluateSample(_wx, _wz, out) {
-      return out;
-    },
-    sampleColumnGrid() {
-      // Unused
-    },
-  };
+  });
+  const skierPose = { velZ: -10, speed: 10 };
+  const cameraPose = { posY: 4, posZ: 10, lookAtY: 0, lookAtZ: -10 };
 
-  return {
+  return createStubSimState({
     tickCount: 10,
-    worldGeneration: 0,
     elapsedSec,
     distanceM: 10,
-    paused: false,
-    gameMode: 'endless',
-    livesRemaining: 3,
-    gameOver: false,
-    clockEnabled: false,
-    timeRemainingSec: 0,
-    maxTimeSec: 90,
-    clockDrainRate: 1,
-    sunsetProgress: 0,
-    campaign: createInactiveCampaignState(),
-    airlift: createInactiveAirliftState(),
-    skierId: 'skier_fox',
-    skierState: 'skiing',
-    prevSkier: {
-      posX: 0,
-      posY: 0,
-      posZ: 0,
-      velX: 0,
-      velY: 0,
-      velZ: -10,
-      headingRad: 0,
-      carveAngleRad: 0,
-      pitchRad: 0,
-      speed: 10,
-      groundY: 0,
-      normalX: 0,
-      normalY: 1,
-      normalZ: 0,
-      grounded: true,
-      braking: false,
-      walking: false,
-      walkPhaseRad: 0,
-    },
-    currSkier: {
-      posX: 0,
-      posY: 0,
-      posZ: 0,
-      velX: 0,
-      velY: 0,
-      velZ: -10,
-      headingRad: 0,
-      carveAngleRad: 0,
-      pitchRad: 0,
-      speed: 10,
-      groundY: 0,
-      normalX: 0,
-      normalY: 1,
-      normalZ: 0,
-      grounded: true,
-      braking: false,
-      walking: false,
-      walkPhaseRad: 0,
-    },
-    surfaceSample: { ...createSurfaceSample(), valid: true },
-    wipeoutTimerSec: 0,
-    wipeoutDurationSec: 1.2,
-    invulnerableTimerSec: 0,
-    invulnerableDurationSec: 1.5,
-    prevCamera: {
-      posX: 0,
-      posY: 4,
-      posZ: 10,
-      lookAtX: 0,
-      lookAtY: 0,
-      lookAtZ: -10,
-      rollRad: 0,
-      minHorizontalFovDeg: 66,
-      speedFovBoostDeg: 0,
-    },
-    currCamera: {
-      posX: 0,
-      posY: 4,
-      posZ: 10,
-      lookAtX: 0,
-      lookAtY: 0,
-      lookAtZ: -10,
-      rollRad: 0,
-      minHorizontalFovDeg: 66,
-      speedFovBoostDeg: 0,
-    },
-    score: 0,
-    goldenGlowRemainingSec: 0,
-    goldenGlowDurationSec: 6,
-    carriedCount: 0,
-    maxCarryCapacity: 12,
-    carriedPresentDefIds: [],
-    carriedPresentPoints: new Int32Array(0),
-    carriedPresentTimeSec: new Int16Array(0),
-    carriedPresentGlowing: new Uint8Array(0),
-    pendingDeliveryPoints: 0,
-    pendingDeliveryTimeSec: 0,
     deliveredTotal: 1,
-    goldenPickupsTotal: 0,
-    activeStageId: 'sunny-blue',
-    activeWeather: {
-      profileId: 'clear',
-      blizzardEnabled: false,
-      blizzardIntensity: 0,
-      snowParticleCount: 0,
-      windLateral: 0,
-      fogDistanceM: 180,
-      blizzardDim: 0,
-    },
-    trailWindow: { prev: null, curr: seg, nextLeft: null, nextRight: null },
+    prevSkier: skierPose,
+    currSkier: skierPose,
+    prevCamera: cameraPose,
+    currCamera: cameraPose,
+    activeWeather: { profileId: 'clear' },
+    trailWindow: { curr: seg },
     mountainField: emptyField,
-    rebase: {
-      rebaseCount: 0,
-      offsetX: 0,
-      offsetY: 0,
-      offsetZ: 0,
-      lastDeltaX: 0,
-      lastDeltaY: 0,
-      lastDeltaZ: 0,
-    },
-    entities: {
-      hazards: {
-        count: 0,
-        capacity: 1,
-        defIds: [],
-        segmentIds: new Int32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        normalX: new Float32Array(0),
-        normalY: new Float32Array(0),
-        normalZ: new Float32Array(0),
-        yawRad: new Float32Array(0),
-        scale: new Float32Array(0),
-        radius: new Float32Array(0),
-        height: new Float32Array(0),
-        triggered: new Uint8Array(0),
-      },
-      presents: {
-        count: 0,
-        capacity: 1,
-        defIds: [],
-        segmentIds: new Int32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        normalX: new Float32Array(0),
-        normalY: new Float32Array(0),
-        normalZ: new Float32Array(0),
-        bobPhase: new Float32Array(0),
-        collected: new Uint8Array(0),
-      },
-      tossedPresents: {
-        count: 0,
-        capacity: 1,
-        defIds: [],
-        prevPosX: new Float32Array(0),
-        prevPosY: new Float32Array(0),
-        prevPosZ: new Float32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        prevSpinRad: new Float32Array(0),
-        spinRad: new Float32Array(0),
-        progress: new Float32Array(0),
-        kind: new Uint8Array(0),
-      },
+    entities: createStubEntityPools({
       deliveryZones: {
         count: 1,
         capacity: 1,
@@ -398,138 +157,34 @@ function createMinimalSimState(
         active: new Uint8Array([celebratingTimerSec > 0 ? 0 : 1]),
         celebratingTimer: new Float32Array([celebratingTimerSec]),
       },
-      creatures: withBear
+      ...(withBear
         ? {
-            count: 2,
-            capacity: 2,
-            defIds: ['bear_patrol', 'bear_patrol'],
-            segmentIds: new Int32Array([1, 1]),
-            prevPosX: new Float32Array([2, -2]),
-            prevPosY: new Float32Array([0, 0]),
-            prevPosZ: new Float32Array([-30, -35]),
-            posX: new Float32Array([4, -4]),
-            posY: new Float32Array([0, 0]),
-            posZ: new Float32Array([-30, -35]),
-            normalX: new Float32Array([0, 0]),
-            normalY: new Float32Array([1, 1]),
-            normalZ: new Float32Array([0, 0]),
-            prevHeadingRad: new Float32Array([-Math.PI * 0.5, Math.PI * 0.5]),
-            headingRad: new Float32Array([-Math.PI * 0.5, Math.PI * 0.5]),
-            groundY: new Float32Array([0, 0]),
-            stateCode: new Uint8Array([CREATURE_PHASE_TELEGRAPH, CREATURE_PHASE_IDLE]),
-            stateTimer: new Float32Array([0.5, 1.0]),
-            telegraphProgress: new Float32Array([0.75, 0]),
-            radius: new Float32Array([1.2, 1.2]),
+            creatures: {
+              count: 2,
+              capacity: 2,
+              defIds: ['bear_patrol', 'bear_patrol'],
+              segmentIds: new Int32Array([1, 1]),
+              prevPosX: new Float32Array([2, -2]),
+              prevPosY: new Float32Array([0, 0]),
+              prevPosZ: new Float32Array([-30, -35]),
+              posX: new Float32Array([4, -4]),
+              posY: new Float32Array([0, 0]),
+              posZ: new Float32Array([-30, -35]),
+              normalX: new Float32Array([0, 0]),
+              normalY: new Float32Array([1, 1]),
+              normalZ: new Float32Array([0, 0]),
+              prevHeadingRad: new Float32Array([-Math.PI * 0.5, Math.PI * 0.5]),
+              headingRad: new Float32Array([-Math.PI * 0.5, Math.PI * 0.5]),
+              groundY: new Float32Array([0, 0]),
+              stateCode: new Uint8Array([CREATURE_PHASE_TELEGRAPH, CREATURE_PHASE_IDLE]),
+              stateTimer: new Float32Array([0.5, 1.0]),
+              telegraphProgress: new Float32Array([0.75, 0]),
+              radius: new Float32Array([1.2, 1.2]),
+            },
           }
-        : {
-            count: 0,
-            capacity: 1,
-            defIds: [],
-            segmentIds: new Int32Array(0),
-            prevPosX: new Float32Array(0),
-            prevPosY: new Float32Array(0),
-            prevPosZ: new Float32Array(0),
-            posX: new Float32Array(0),
-            posY: new Float32Array(0),
-            posZ: new Float32Array(0),
-            normalX: new Float32Array(0),
-            normalY: new Float32Array(0),
-            normalZ: new Float32Array(0),
-            prevHeadingRad: new Float32Array(0),
-            headingRad: new Float32Array(0),
-            groundY: new Float32Array(0),
-            stateCode: new Uint8Array(0),
-            stateTimer: new Float32Array(0),
-            telegraphProgress: new Float32Array(0),
-            radius: new Float32Array(0),
-          },
-      skiTracks: {
-        count: 0,
-        capacity: 1,
-        head: 0,
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        normalX: new Float32Array(0),
-        normalY: new Float32Array(0),
-        normalZ: new Float32Array(0),
-        rightX: new Float32Array(0),
-        rightY: new Float32Array(0),
-        rightZ: new Float32Array(0),
-        ageSec: new Float32Array(0),
-        grounded: new Uint8Array(0),
-      },
-      ramps: {
-        count: 0,
-        capacity: 1,
-        defIds: [],
-        segmentIds: new Int32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        yawRad: new Float32Array(0),
-        pitchRad: new Float32Array(0),
-        width: new Float32Array(0),
-        length: new Float32Array(0),
-        height: new Float32Array(0),
-      },
-      structures: {
-        count: 0,
-        capacity: 1,
-        defIds: [],
-        segmentIds: new Int32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        yawRad: new Float32Array(0),
-        halfWidth: new Float32Array(0),
-        halfDepth: new Float32Array(0),
-        height: new Float32Array(0),
-        skirtDepth: new Float32Array(0),
-        boundingRadius: new Float32Array(0),
-        lethalFlags: new Uint8Array(0),
-        presentsDropped: new Uint8Array(0),
-        speedRetention: new Float32Array(0),
-      },
-      slalomGates: {
-        count: 0,
-        capacity: 1,
-        segmentIds: new Int32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        yawRad: new Float32Array(0),
-        halfWidth: new Float32Array(0),
-        colorCode: new Uint8Array(0),
-        passed: new Uint8Array(0),
-      },
-    },
-    debugDraw: {
-      enabled: false,
-      safePathPointCount: 0,
-      safePathPoints: new Float32Array(0),
-      safePathSegmentIds: new Int32Array(0),
-      colliderCount: 0,
-      colliderPositions: new Float32Array(0),
-      colliderRadii: new Float32Array(0),
-      colliderHeights: new Float32Array(0),
-      colliderKinds: new Uint8Array(0),
-      deliveryZoneCount: 0,
-      deliveryPositions: new Float32Array(0),
-      deliveryRadii: new Float32Array(0),
-      forkCount: 0,
-      forkApexPositions: new Float32Array(0),
-      forkLeftTargets: new Float32Array(0),
-      forkRightTargets: new Float32Array(0),
-      forkNoseRadii: new Float32Array(0),
-      chunkBoundaryCount: 0,
-      chunkBoundaryLines: new Float32Array(0),
-      skierPos: new Float32Array(3),
-      skierNormal: new Float32Array([0, 1, 0]),
-      skierDownhill: new Float32Array([0, 0, -1]),
-      skierVelocity: new Float32Array(3),
-    },
-  };
+        : {}),
+    }),
+  });
 }
 
 describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', () => {

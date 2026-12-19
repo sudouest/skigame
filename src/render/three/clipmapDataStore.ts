@@ -557,7 +557,7 @@ export class ClipmapDataStore {
    *   16-texel cell (including across fractional `WORLD_REBASED`!).
    * - Re-anchors ONE global `clipmapAnchorAbsY` across all 5 layers if `|focusAbsY - anchor| > 2048 m`.
    * - Invalidates only clipped dirty rects on `fieldRevision` bumps (preserving non-booted layers on
-   *   partial teleports) and calls `ackDirtyRects?.()`.
+   *   partial teleports) and calls `ackDirtyRects()`.
    * - Streams newly revealed 1-row/1-col strips and center-outward bitmask refinement within `budgetMs`.
    */
   update(
@@ -638,7 +638,7 @@ export class ClipmapDataStore {
         this.ingestDirtyRects(terrainField, this.bootedLayersScratch);
       }
       this.lastFieldRevision = terrainField.fieldRevision;
-      terrainField.ackDirtyRects?.();
+      terrainField.ackDirtyRects();
 
       if (renderer) {
         if (!this.gpuInitialized) {
@@ -671,7 +671,7 @@ export class ClipmapDataStore {
     if (terrainField.fieldRevision !== this.lastFieldRevision) {
       this.ingestDirtyRects(terrainField, null);
       this.lastFieldRevision = terrainField.fieldRevision;
-      terrainField.ackDirtyRects?.();
+      terrainField.ackDirtyRects();
     }
 
     let didAnyWork = false;

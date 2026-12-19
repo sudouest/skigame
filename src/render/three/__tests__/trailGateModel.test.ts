@@ -8,6 +8,7 @@ import type {
   TerrainSegmentView,
   TrailWindowView,
 } from '../../../sim/contracts';
+import { createStubSegmentView, createStubTrailWindow } from '../../../test/simTestFixtures';
 import { createMutablePlayerIntent } from '../../../sim/contracts';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import { GraphicsTracker } from '../graphicsTracker';
@@ -108,37 +109,21 @@ function createMockGateSegment(
   seed: number,
   landmarks: readonly SegmentLandmarkRequirement[],
 ): TerrainSegmentView {
-  return {
+  return createStubSegmentView({
     id,
-    slot: 'curr',
-    stageId: 'sunny-blue',
     seed,
     length: 140,
     chunkLength: 35,
-    chunkCount: 4,
-    prevSegmentId: null,
-    nextLeftId: null,
-    nextRightId: null,
     fork: {
       hasFork: true,
       leftStageId: 'powder-bowl',
       rightStageId: 'icy-black',
       obstacleFreeStartS: 90,
-      innerWallRampLength: 25,
-      seamWorldX: 0,
       seamWorldY: -35,
       seamWorldZ: -140,
-      seamYawRad: 0,
-      seamNoseRadius: 1.5,
-      isForkChild: false,
-      forkSide: 'none',
     },
     landmarks,
-    getChunkBounds() {},
-    sampleSpineFrame() {},
-    evaluateSurfaceAtX() {},
-    sampleSafeX: () => 0,
-  };
+  });
 }
 
 function assertFiniteTexturedGeo(geo: THREE.BufferGeometry): void {
@@ -520,7 +505,7 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       },
     ];
     const seg = createMockGateSegment(1, 77, reqs);
-    const window: TrailWindowView = { prev: null, curr: seg, nextLeft: null, nextRight: null };
+    const window: TrailWindowView = createStubTrailWindow({ curr: seg });
 
     landmarkStreamer.sync(window);
     expect(landmarkStreamer.activeCount).toBe(2);
@@ -616,7 +601,7 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       },
     ];
     const seg = createMockGateSegment(9, 123, goalReqs);
-    landmarkStreamer.sync({ prev: null, curr: seg, nextLeft: null, nextRight: null });
+    landmarkStreamer.sync(createStubTrailWindow({ curr: seg }));
 
     const mountedSigns: THREE.Object3D[] = [];
     landmarkStreamer.rootGroup.traverse((n) => {

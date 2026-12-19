@@ -311,7 +311,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     );
     const halfStance = TRACK_HALF_STANCE * skierScale;
     const baseHalfWidth = SKI_TRACK_HALF_WIDTH * skierScale;
-    const brakeAmt = simState.currSkier.brakeAmount ?? (simState.currSkier.braking ? 1 : 0);
+    const brakeAmt = simState.currSkier.brakeAmount;
     const liveCarve = clamp(
       Math.abs(simState.currSkier.carveAngleRad) * 1.4 + brakeAmt * 0.6,
       0,

@@ -7,7 +7,12 @@ import {
   type TiltPermissionHost,
 } from '../core/input';
 import type { ProfilerSnapshot } from '../core/profiler';
-import { createInactiveCampaignState, type ReadonlySimState, type SimEventMap } from '../sim/contracts';
+import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
+import {
+  createStubSegmentView,
+  createStubSimState,
+  createStubTrailWindow,
+} from '../test/simTestFixtures';
 import {
   DevPanel,
   DEV_MODE_STORAGE_KEY,
@@ -261,101 +266,33 @@ function makeMockSimState(overrides?: {
   const rightStageId = overrides?.rightStageId !== undefined ? overrides.rightStageId : 'icy-black';
   const nextLeftStageId = overrides?.nextLeftStageId ?? 'powder-bowl';
 
-  return {
+  return createStubSimState({
     tickCount: 0,
-    worldGeneration: 0,
-    elapsedSec: 0,
-    distanceM: 0,
-    paused: false,
     gameMode: 'sunset',
-    livesRemaining: 3,
-    gameOver: false,
     clockEnabled: true,
     timeRemainingSec: overrides?.timeRemainingSec ?? 90,
     maxTimeSec: overrides?.maxTimeSec ?? 90,
-    clockDrainRate: 1,
-    sunsetProgress: 0,
-    campaign: createInactiveCampaignState(),
-    skierId: 'skier_fox',
-    skierState: 'skiing',
-    prevSkier: {} as ReadonlySimState['prevSkier'],
-    currSkier: {} as ReadonlySimState['currSkier'],
-    surfaceSample: {} as ReadonlySimState['surfaceSample'],
-    wipeoutTimerSec: 0,
     wipeoutDurationSec: 1.15,
-    invulnerableTimerSec: 0,
-    invulnerableDurationSec: 1.5,
-    airlift: {
-      active: false,
-      phase: 'none',
-      progress: 0,
-      phaseProgress: 0,
-      startX: 0,
-      startY: 0,
-      startZ: 0,
-      targetX: 0,
-      targetY: 0,
-      targetZ: 0,
-      heliX: 0,
-      heliY: 0,
-      heliZ: 0,
-      heliYawRad: 0,
-      heliPitchRad: 0,
-      heliBankRad: 0,
-      cableLengthM: 0,
-      flareActive: false,
-    },
-    prevCamera: {} as ReadonlySimState['prevCamera'],
-    currCamera: {} as ReadonlySimState['currCamera'],
-    score: 0,
-    goldenGlowRemainingSec: 0,
-    goldenGlowDurationSec: 6,
-    carriedCount: 0,
-    maxCarryCapacity: 12,
-    carriedPresentDefIds: [],
-    carriedPresentPoints: new Int32Array(0),
-    carriedPresentTimeSec: new Int16Array(0),
-    carriedPresentGlowing: new Uint8Array(0),
-    pendingDeliveryPoints: 0,
-    pendingDeliveryTimeSec: 0,
-    deliveredTotal: 0,
-    goldenPickupsTotal: 0,
     activeStageId,
     activeWeather: {
-      profileId: 'weather_sunny',
-      blizzardEnabled: false,
-      blizzardIntensity: 0,
       snowParticleCount: 24,
       windLateral: 1.5,
       fogDistanceM: 210,
-      blizzardDim: 0,
     },
-    trailWindow: {
-      prev: null,
-      curr: {
+    trailWindow: createStubTrailWindow({
+      curr: createStubSegmentView({
         stageId: activeStageId,
         fork: {
           hasFork,
           leftStageId,
           rightStageId,
         },
-      },
-      nextLeft: nextLeftStageId ? { stageId: nextLeftStageId } : null,
-      nextRight: null,
-    } as unknown as ReadonlySimState['trailWindow'],
-    mountainField: {} as ReadonlySimState['mountainField'],
-    rebase: {
-      rebaseCount: 0,
-      offsetX: 0,
-      offsetY: 0,
-      offsetZ: 0,
-      lastDeltaX: 0,
-      lastDeltaY: 0,
-      lastDeltaZ: 0,
-    },
-    entities: {} as ReadonlySimState['entities'],
-    debugDraw: {} as ReadonlySimState['debugDraw'],
-  };
+      }),
+      nextLeft: nextLeftStageId
+        ? createStubSegmentView({ id: 2, slot: 'nextLeft', stageId: nextLeftStageId })
+        : null,
+    }),
+  });
 }
 
 const ZERO_PROFILER: ProfilerSnapshot = {

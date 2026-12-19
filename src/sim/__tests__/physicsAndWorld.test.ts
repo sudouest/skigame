@@ -2445,6 +2445,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       fieldRevision: 1,
       dirtyRects: [],
       stageIdTable: ['sunny-blue'],
+      ackDirtyRects() {},
       collectSpinesInBounds(_minX, _maxX, _minZ, _maxZ, _padM, outSpines: SpineView[]) {
         outSpines.length = 0;
       },

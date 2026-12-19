@@ -3,12 +3,8 @@ import path from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { decodeRgbaPng } from '../../../../scripts/importSpriteStrip';
-import {
-  createInactiveAirliftState,
-  createInactiveCampaignState,
-  createSurfaceSample,
-  type ReadonlySimState,
-} from '../../../sim/contracts';
+import type { ReadonlySimState } from '../../../sim/contracts';
+import { createStubSimState } from '../../../test/simTestFixtures';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import {
@@ -91,120 +87,35 @@ function createCloudArcRecordingContext(): {
 }
 
 function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder-bowl' = 'sunny-blue'): ReadonlySimState {
-  return {
+  const skierPose = { posY: 10, posZ: -30, groundY: 10 };
+  const cameraPose = {
+    posY: 16,
+    posZ: -16,
+    lookAtY: 10,
+    lookAtZ: -38,
+    minHorizontalFovDeg: 72,
+  };
+
+  return createStubSimState({
     tickCount: 120,
-    worldGeneration: 0,
     elapsedSec: 3.5,
     distanceM: 400,
-    paused: false,
     gameMode: 'sunset',
-    livesRemaining: 3,
-    gameOver: false,
     clockEnabled: true,
     timeRemainingSec: 40,
-    maxTimeSec: 90,
-    clockDrainRate: 1,
     sunsetProgress,
-    campaign: createInactiveCampaignState(),
-    skierId: 'skier_fox',
-    skierState: 'skiing',
-    prevSkier: {
-      posX: 0,
-      posY: 10,
-      posZ: -30,
-      velX: 0,
-      velY: 0,
-      velZ: -12,
-      headingRad: 0,
-      carveAngleRad: 0,
-      pitchRad: 0,
-      speed: 12,
-      groundY: 10,
-      normalX: 0,
-      normalY: 1,
-      normalZ: 0,
-      grounded: true,
-      braking: false,
-      walking: false,
-      walkPhaseRad: 0,
-    },
-    currSkier: {
-      posX: 0,
-      posY: 10,
-      posZ: -30,
-      velX: 0,
-      velY: 0,
-      velZ: -12,
-      headingRad: 0,
-      carveAngleRad: 0,
-      pitchRad: 0,
-      speed: 12,
-      groundY: 10,
-      normalX: 0,
-      normalY: 1,
-      normalZ: 0,
-      grounded: true,
-      braking: false,
-      walking: false,
-      walkPhaseRad: 0,
-    },
-    surfaceSample: { ...createSurfaceSample(), groundY: 10, valid: true },
-    wipeoutTimerSec: 0,
-    wipeoutDurationSec: 1.2,
-    invulnerableTimerSec: 0,
-    invulnerableDurationSec: 1.5,
-    airlift: createInactiveAirliftState(),
-    prevCamera: {
-      posX: 0,
-      posY: 16,
-      posZ: -16,
-      lookAtX: 0,
-      lookAtY: 10,
-      lookAtZ: -38,
-      rollRad: 0,
-      minHorizontalFovDeg: 72,
-      speedFovBoostDeg: 0,
-    },
-    currCamera: {
-      posX: 0,
-      posY: 16,
-      posZ: -16,
-      lookAtX: 0,
-      lookAtY: 10,
-      lookAtZ: -38,
-      rollRad: 0,
-      minHorizontalFovDeg: 72,
-      speedFovBoostDeg: 0,
-    },
-    score: 0,
-    goldenGlowRemainingSec: 0,
-    goldenGlowDurationSec: 6,
-    carriedCount: 0,
-    maxCarryCapacity: 12,
-    carriedPresentDefIds: [],
-    carriedPresentPoints: new Int32Array(0),
-    carriedPresentTimeSec: new Int16Array(0),
-    carriedPresentGlowing: new Uint8Array(0),
-    pendingDeliveryPoints: 0,
-    pendingDeliveryTimeSec: 0,
-    deliveredTotal: 0,
-    goldenPickupsTotal: 0,
+    prevSkier: skierPose,
+    currSkier: skierPose,
+    surfaceSample: { groundY: 10, valid: true },
+    prevCamera: cameraPose,
+    currCamera: cameraPose,
     activeStageId: stageId,
     activeWeather: {
-      profileId: 'weather_sunny',
-      blizzardEnabled: false,
-      blizzardIntensity: 0,
       snowParticleCount: 24,
       windLateral: 1,
       fogDistanceM: 145,
-      blizzardDim: 0,
     },
-    trailWindow: {} as ReadonlySimState['trailWindow'],
-    mountainField: {} as ReadonlySimState['mountainField'],
-    rebase: { rebaseCount: 0, offsetX: 0, offsetY: 0, offsetZ: 0, lastDeltaX: 0, lastDeltaY: 0, lastDeltaZ: 0 },
-    entities: {} as ReadonlySimState['entities'],
-    debugDraw: {} as ReadonlySimState['debugDraw'],
-  };
+  });
 }
 
 describe('Folk-Art SkyDome & Day-to-Night Progression', () => {

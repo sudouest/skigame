@@ -1757,7 +1757,7 @@ export class GameUI {
 
     this.syncTransitionOverlay(campaign.transition, overlayMode, Boolean(simState.paused));
 
-    const goalPushedOff = Boolean(simState.pushOff?.goalPushedOff);
+    const goalPushedOff = simState.pushOff.goalPushedOff;
     const showGoalPanel =
       overlayMode === 'playing' && !simState.paused && inGoalStage && !goalPushedOff;
     if (showGoalPanel !== this.lastGoalVisible) {
@@ -1790,7 +1790,7 @@ export class GameUI {
       }
     }
 
-    const pushOffReady = Boolean(simState.pushOff?.ready);
+    const pushOffReady = simState.pushOff.ready;
     const showPushOffPrompt =
       overlayMode === 'playing' &&
       !simState.paused &&

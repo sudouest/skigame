@@ -141,8 +141,8 @@ export function copySkierPose(src: SkierPose, dst: MutableSkierPose): void {
   dst.normalZ = src.normalZ;
   dst.grounded = src.grounded;
   dst.braking = src.braking;
-  dst.brakeAmount = src.brakeAmount ?? (src.braking ? 1 : 0);
-  dst.tuckAmount = src.tuckAmount ?? 0;
+  dst.brakeAmount = src.brakeAmount;
+  dst.tuckAmount = src.tuckAmount;
   dst.walking = src.walking;
   dst.walkPhaseRad = src.walkPhaseRad;
 }

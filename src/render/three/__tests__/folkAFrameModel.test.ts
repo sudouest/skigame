@@ -10,6 +10,7 @@ import type {
   TerrainSegmentView,
   TrailWindowView,
 } from '../../../sim/contracts';
+import { createStubSegmentView, createStubTrailWindow } from '../../../test/simTestFixtures';
 import { EntityPools } from '../../../sim/entityPools';
 import { LayoutEngine } from '../../../sim/layoutEngine';
 import { TrailSegment } from '../../../sim/trailSegment';
@@ -66,37 +67,21 @@ function createMockLandmarkSegment(
   seed: number,
   landmarks: readonly SegmentLandmarkRequirement[],
 ): TerrainSegmentView {
-  return {
+  return createStubSegmentView({
     id,
-    slot: 'curr',
     stageId: 'powder-bowl',
     seed,
     length: 140,
     chunkLength: 35,
-    chunkCount: 4,
-    prevSegmentId: null,
-    nextLeftId: null,
-    nextRightId: null,
     fork: {
-      hasFork: false,
       obstacleFreeStartS: 90,
       leftStageId: 'sunny-blue',
       rightStageId: 'icy-black',
-      isForkChild: false,
-      forkSide: 'none',
-      innerWallRampLength: 25,
-      seamNoseRadius: 1.5,
-      seamWorldX: 0,
       seamWorldY: -35,
       seamWorldZ: -140,
-      seamYawRad: 0,
     },
     landmarks,
-    getChunkBounds() {},
-    sampleSpineFrame() {},
-    evaluateSurfaceAtX() {},
-    sampleSafeX: () => 0,
-  };
+  });
 }
 
 describe('Folk A-Frame Chalet, LandmarkModelRegistry & Deterministic Building Variety', () => {
@@ -249,7 +234,7 @@ describe('Folk A-Frame Chalet, LandmarkModelRegistry & Deterministic Building Va
     ];
 
     const seg = createMockLandmarkSegment(1, 29, landmarks);
-    const window: TrailWindowView = { prev: null, curr: seg, nextLeft: null, nextRight: null };
+    const window: TrailWindowView = createStubTrailWindow({ curr: seg });
 
     const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.25, 400);
     camera.position.set(0, -4, -10);
@@ -426,7 +411,7 @@ describe('Folk A-Frame Chalet, LandmarkModelRegistry & Deterministic Building Va
       );
       if (buildingLms.length === 0) continue;
 
-      const window: TrailWindowView = { prev: null, curr: seg, nextLeft: null, nextRight: null };
+      const window: TrailWindowView = createStubTrailWindow({ curr: seg });
       landmarkStreamer.sync(window, 0.2, undefined, 0);
 
       for (const lm of buildingLms) {

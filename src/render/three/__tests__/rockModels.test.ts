@@ -941,6 +941,7 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
       prev: null,
       curr: segCurr,
       nextLeft: segNextLeft,
+      nextCenter: null,
       nextRight: segNextRight,
     };
 
@@ -1005,6 +1006,7 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
       prev: makeSegStub(10, 'prev', 'sunny-blue'),
       curr: makeSegStub(12, 'curr', 'icy-black'),
       nextLeft: null,
+      nextCenter: null,
       nextRight: null,
     };
     const sameSegsHazards = {

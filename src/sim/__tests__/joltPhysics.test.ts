@@ -106,6 +106,7 @@ function createAnalyticHarness(spec: AnalyticTerrainSpec): {
     fieldRevision: 1,
     dirtyRects,
     stageIdTable,
+    ackDirtyRects() {},
     collectSpinesInBounds(_minX: number, _maxX: number, _minZ: number, _maxZ: number, _padM: number, outSpines: SpineView[]) {
       outSpines.length = 0;
     },
@@ -1092,7 +1093,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       solver.syncWorld(0, 0, 0, FIXED_DT, terrain, pools, null);
 
       // 3. Renderer acknowledges dirty rects -> dirtyRects.length drops 1 -> 0
-      terrain.ackDirtyRects?.();
+      terrain.ackDirtyRects();
       expect(dirtyRects.length).toBe(0);
 
       // 4. Next topology change mutates height at (0, 0) and pushes 1 overlapping rect

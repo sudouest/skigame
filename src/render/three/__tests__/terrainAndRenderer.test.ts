@@ -17,14 +17,10 @@ import { clamp } from '../../../core/math';
 import { Profiler } from '../../../core/profiler';
 import {
   CREATURE_PHASE_TELEGRAPH,
-  createInactiveAirliftState,
-  createInactiveCampaignState,
   createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
-  createSurfaceSample,
   TERRAIN_FLAG_ON_PISTE,
-  type ChunkRangeOut,
   type MountainColumnOut,
   type MountainSampleOut,
   type ReadonlySimState,
@@ -40,6 +36,13 @@ import {
   type TrailSlotRole,
   type TrailWindowView,
 } from '../../../sim/contracts';
+import {
+  createStubEntityPools,
+  createStubSegmentView,
+  createStubSimState,
+  createStubTerrainField,
+  createStubTrailWindow,
+} from '../../../test/simTestFixtures';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import {
   CLIPMAP_LAYERS,
@@ -111,37 +114,22 @@ function createMockSegment(
   landmarks: SegmentLandmarkRequirement[] = [],
   seed = 100 + id,
 ): TerrainSegmentView {
-  const chunkCount = Math.ceil(length / chunkLength);
-  return {
+  return createStubSegmentView({
     id,
     slot,
     stageId,
     seed,
     length,
     chunkLength,
-    chunkCount,
-    prevSegmentId: null,
-    nextLeftId: null,
-    nextRightId: null,
     fork: {
       hasFork: slot === 'curr',
       obstacleFreeStartS: length - 50,
       leftStageId: 'sunny-blue',
       rightStageId: 'icy-black',
-      isForkChild: false,
-      forkSide: 'none',
-      innerWallRampLength: 25,
-      seamNoseRadius: 1.5,
-      seamWorldX: 0,
       seamWorldY: -length * 0.25,
       seamWorldZ: startZ - length,
-      seamYawRad: 0,
     },
     landmarks,
-    getChunkBounds(chunkIndex: number, out: ChunkRangeOut): void {
-      out.startS = chunkIndex * chunkLength;
-      out.endS = Math.min(length, (chunkIndex + 1) * chunkLength);
-    },
     sampleSpineFrame(s: number, out: SpineFrameOut): void {
       out.posX = 0;
       out.posY = -s * 0.25;
@@ -181,10 +169,7 @@ function createMockSegment(
       out.inDivider = false;
       out.isInnerForkSlope = false;
     },
-    sampleSafeX(): number {
-      return 0;
-    },
-  };
+  });
 }
 
 interface MutableMockField extends TerrainFieldView {
@@ -393,43 +378,21 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
   const nextLeft = createMockSegment(2, 'nextLeft', 'sunny-blue', -140, 105, 35);
   const nextRight = createMockSegment(3, 'nextRight', 'icy-black', -140, 105, 35);
 
-  return {
+  return createStubSimState({
     tickCount: 120,
-    worldGeneration: 0,
     elapsedSec: 2.0,
     distanceM: 50,
-    paused: false,
-    gameMode: 'endless',
-    livesRemaining: 3,
-    gameOver: false,
-    clockEnabled: false,
-    timeRemainingSec: 0,
-    maxTimeSec: 90,
-    clockDrainRate: 1,
-    sunsetProgress: 0,
-    campaign: createInactiveCampaignState(),
-    airlift: createInactiveAirliftState(),
-    skierId: 'skier_fox',
-    skierState: 'skiing',
     prevSkier: {
-      posX: 0,
       posY: -2,
       posZ: -8,
-      velX: 0,
       velY: -3,
       velZ: -20,
-      headingRad: 0,
       carveAngleRad: 0.1,
       pitchRad: -0.24,
       speed: 20,
       groundY: -2,
-      normalX: 0,
       normalY: 0.97,
       normalZ: 0.24,
-      grounded: true,
-      braking: false,
-      walking: false,
-      walkPhaseRad: 0,
     },
     currSkier: {
       posX: 0.4,
@@ -443,16 +406,10 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
       pitchRad: -0.24,
       speed: 20.5,
       groundY: -2.5,
-      normalX: 0,
       normalY: 0.97,
       normalZ: 0.24,
-      grounded: true,
-      braking: false,
-      walking: false,
-      walkPhaseRad: 0,
     },
     surfaceSample: {
-      ...createSurfaceSample(),
       segmentId: 1,
       s: 10,
       x: 0.4,
@@ -470,19 +427,11 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
       inDivider: false,
       valid: true,
     },
-    wipeoutTimerSec: 0,
-    wipeoutDurationSec: 1.2,
-    invulnerableTimerSec: 0,
-    invulnerableDurationSec: 1.5,
     prevCamera: {
-      posX: 0,
       posY: 2,
       posZ: 2,
-      lookAtX: 0,
       lookAtY: -6,
       lookAtZ: -26,
-      rollRad: 0,
-      minHorizontalFovDeg: 66,
       speedFovBoostDeg: 4,
     },
     currCamera: {
@@ -493,14 +442,10 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
       lookAtY: -6.5,
       lookAtZ: -28,
       rollRad: 0.03,
-      minHorizontalFovDeg: 66,
       speedFovBoostDeg: 5,
     },
     score: 250,
-    goldenGlowRemainingSec: 0,
-    goldenGlowDurationSec: 6.0,
     carriedCount: 2,
-    maxCarryCapacity: 12,
     carriedPresentDefIds: ['gift_common', 'gift_deluxe'],
     carriedPresentPoints: new Int32Array([50, 500]),
     carriedPresentTimeSec: new Int16Array([1, 5]),
@@ -508,8 +453,6 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
     pendingDeliveryPoints: 550,
     pendingDeliveryTimeSec: 6,
     deliveredTotal: 1,
-    goldenPickupsTotal: 0,
-    activeStageId: 'sunny-blue',
     activeWeather: {
       profileId: 'weather_blizzard',
       blizzardEnabled: true,
@@ -519,18 +462,9 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
       fogDistanceM: 40, // Intentionally < 65m to verify renderer clamps density >= 65m
       blizzardDim: 0.35,
     },
-    trailWindow: { prev: null, curr, nextLeft, nextRight },
+    trailWindow: createStubTrailWindow({ curr, nextLeft, nextRight }),
     mountainField: fieldOverride ?? createMockMountainField(1337),
-    rebase: {
-      rebaseCount: 0,
-      offsetX: 0,
-      offsetY: 0,
-      offsetZ: 0,
-      lastDeltaX: 0,
-      lastDeltaY: 0,
-      lastDeltaZ: 0,
-    },
-    entities: {
+    entities: createStubEntityPools({
       hazards: {
         count: 3,
         capacity: 16,
@@ -643,37 +577,7 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
         length: new Float32Array([6.5]),
         height: new Float32Array([1.35]),
       },
-      structures: {
-        count: 0,
-        capacity: 32,
-        defIds: [],
-        segmentIds: new Int32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        yawRad: new Float32Array(0),
-        halfWidth: new Float32Array(0),
-        halfDepth: new Float32Array(0),
-        height: new Float32Array(0),
-        skirtDepth: new Float32Array(0),
-        boundingRadius: new Float32Array(0),
-        lethalFlags: new Uint8Array(0),
-        presentsDropped: new Uint8Array(0),
-        speedRetention: new Float32Array(0),
-      },
-      slalomGates: {
-        count: 0,
-        capacity: 1,
-        segmentIds: new Int32Array(0),
-        posX: new Float32Array(0),
-        posY: new Float32Array(0),
-        posZ: new Float32Array(0),
-        yawRad: new Float32Array(0),
-        halfWidth: new Float32Array(0),
-        colorCode: new Uint8Array(0),
-        passed: new Uint8Array(0),
-      },
-    },
+    }),
     debugDraw: {
       enabled: true,
       safePathPointCount: 3,
@@ -699,7 +603,7 @@ function createMockSimState(fieldOverride?: TerrainFieldView): ReadonlySimState 
       skierDownhill: new Float32Array([0, -0.24, -0.97]),
       skierVelocity: new Float32Array([1, -3, -20]),
     },
-  };
+  });
 }
 
 function expandThreeShaderIncludes(source: string): string {
@@ -1509,7 +1413,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
 
     const seg1 = createMockSegment(1, 'curr', 'sunny-blue', 0, 140, 35, landmarks1, 100);
     const seg2 = createMockSegment(2, 'nextLeft', 'icy-black', -140, 105, 35, [], 101);
-    const window1: TrailWindowView = { prev: null, curr: seg1, nextLeft: seg2, nextRight: null };
+    const window1: TrailWindowView = createStubTrailWindow({ curr: seg1, nextLeft: seg2 });
 
     landmarkStreamer.sync(window1);
     expect(landmarkStreamer.activeCount).toBe(2);
@@ -1546,7 +1450,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
       },
     ];
     const resetSeg = createMockSegment(1, 'curr', 'icy-black', 0, 140, 35, resetLandmarks, 999);
-    landmarkStreamer.sync({ prev: null, curr: resetSeg, nextLeft: null, nextRight: null });
+    landmarkStreamer.sync(createStubTrailWindow({ curr: resetSeg }));
 
     expect(landmarkStreamer.activeCount).toBe(1);
     const updatedArch = landmarkStreamer.rootGroup.getObjectByName('ForkArchLandmark')!;
@@ -1560,7 +1464,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(updatedArch.getObjectByName('ForkArchMountedSign')?.visible).toBe(isMounted);
     expect(updatedArch.getObjectByName('ForkArchHangingSign')?.visible).toBe(!isMounted);
 
-    landmarkStreamer.sync({ prev: null, curr: seg2, nextLeft: null, nextRight: null });
+    landmarkStreamer.sync(createStubTrailWindow({ curr: seg2 }));
     expect(landmarkStreamer.activeCount).toBe(0);
 
     landmarkStreamer.clearAll();
@@ -1807,24 +1711,15 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     // Cross-fork straddling 32m cell (powder-bowl left vs blizzard-ridge right)
     const scenery = new SceneryCellStreamer({ halfExtentCells: 2 });
     const mockSeg = createMockSegment(1, 'curr', 'powder-bowl', 0, 140, 35);
-    const mockWindow: TrailWindowView = { prev: null, curr: mockSeg, nextLeft: null, nextRight: null };
-    const splitField: TerrainFieldView = {
+    const mockWindow: TrailWindowView = createStubTrailWindow({ curr: mockSeg });
+    const splitField: TerrainFieldView = createStubTerrainField({
       worldSeed: 901,
-      originOffsetX: 0,
-      originOffsetY: 0,
-      originOffsetZ: 0,
-      fieldRevision: 1,
-      dirtyRects: [],
       stageIdTable: ['powder-bowl', 'blizzard-ridge'],
-      collectSpinesInBounds(_minX, _maxX, _minZ, _maxZ, _padM, outSpines) {
-        outSpines.length = 0;
-      },
       evaluateHeight(wx, wz) {
         return wz * 0.1 + wx * 0.02;
       },
       evaluateColumn(wx, wz, out) {
-        const base = createMountainColumnOut();
-        Object.assign(out, base);
+        Object.assign(out, createMountainColumnOut());
         out.heightY = wz * 0.1 + wx * 0.02;
         out.macroY = out.heightY;
         out.onPiste = false;
@@ -1835,8 +1730,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
         return out;
       },
       evaluate(wx, wz, out) {
-        const base = createMountainSampleOut();
-        Object.assign(out, base);
+        Object.assign(out, createMountainSampleOut());
         out.heightY = wz * 0.1 + wx * 0.02;
         out.macroY = out.heightY;
         out.onPiste = false;
@@ -1849,13 +1743,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
         out.normalZ = -0.1;
         return out;
       },
-      evaluateSample(wx, wz, out) {
-        return this.evaluate(wx, wz, out);
-      },
-      sampleColumnGrid() {
-        // Unused by SceneryCellStreamer
-      },
-    };
+    });
 
     for (let f = 0; f < 20 && (f === 0 || scenery.queuedCellCount > 0); f++) {
       scenery.step(mockWindow, splitField, 16, 16, 0, -1, 50);

@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { EventBus } from '../../../core/eventBus';
 import {
-  createChunkRangeOut,
   createRibbonPointOut,
   createSpineFrameOut,
   type SegmentLandmarkRequirement,
@@ -10,6 +9,7 @@ import {
   type TerrainSegmentView,
   type TrailWindowView,
 } from '../../../sim/contracts';
+import { createStubSegmentView, createStubTrailWindow } from '../../../test/simTestFixtures';
 import {
   CABIN_SMOKE_PUFFS_PER_CABIN,
   drawFolkSmokeSprite,
@@ -67,36 +67,19 @@ function createMockCabinSegment(
 ): TerrainSegmentView {
   const length = 140;
   const chunkLength = 35;
-  return {
+  return createStubSegmentView({
     id,
-    slot: 'curr',
-    stageId: 'sunny-blue',
     seed,
     length,
     chunkLength,
-    chunkCount: 4,
-    prevSegmentId: null,
-    nextLeftId: null,
-    nextRightId: null,
     fork: {
-      hasFork: false,
       obstacleFreeStartS: 90,
       leftStageId: 'sunny-blue',
       rightStageId: 'icy-black',
-      isForkChild: false,
-      forkSide: 'none',
-      innerWallRampLength: 25,
-      seamNoseRadius: 1.5,
-      seamWorldX: 0,
       seamWorldY: -35,
       seamWorldZ: -length,
-      seamYawRad: 0,
     },
     landmarks,
-    getChunkBounds(chunkIndex, out = createChunkRangeOut()) {
-      out.startS = chunkIndex * chunkLength;
-      out.endS = Math.min(length, (chunkIndex + 1) * chunkLength);
-    },
     sampleSpineFrame(s, out = createSpineFrameOut()) {
       out.posX = 0;
       out.posY = -s * 0.25;
@@ -132,10 +115,7 @@ function createMockCabinSegment(
       out.inDivider = false;
       out.isInnerForkSlope = false;
     },
-    sampleSafeX(): number {
-      return 0;
-    },
-  };
+  });
 }
 
 describe('Folk Log Cabin Model & LandmarkStreamer Integration', () => {
@@ -319,7 +299,7 @@ describe('Folk Log Cabin Model & LandmarkStreamer Integration', () => {
       visual: { kind: 'procedural', preset: 'cabin', palette: ['#c48636'] },
     };
     const seg = createMockCabinSegment(1, 17, [cabinReq]);
-    const window: TrailWindowView = { prev: null, curr: seg, nextLeft: null, nextRight: null };
+    const window: TrailWindowView = createStubTrailWindow({ curr: seg });
 
     const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.25, 400);
     camera.position.set(0, -6, -15);

@@ -601,7 +601,7 @@ export interface MountainFieldView {
   readonly worldSeed: number;
   readonly originOffsetX: number;
   readonly originOffsetZ: number;
-  readonly fieldRevision?: number;
+  readonly fieldRevision: number;
   collectSpinesInBounds(
     minX: number,
     maxX: number,
@@ -637,7 +637,7 @@ export interface TerrainFieldView extends MountainFieldView {
   readonly dirtyRects: readonly TerrainDirtyRect[];
   readonly stageIdTable: readonly string[];
 
-  ackDirtyRects?(): void;
+  ackDirtyRects(): void;
 
   evaluateSample(
     wx: number,
@@ -687,8 +687,8 @@ export interface SegmentLandmarkRequirement {
 }
 
 /**
- * Read-only view of a trail segment in the 4-slot sliding window.
- * Used by TerrainTilePool, LandmarkStreamer, and DebugDrawBuffer with zero allocation.
+ * Read-only view of a trail segment in the sliding trail window.
+ * Used by LandmarkStreamer, SceneryCellStreamer, InstancePools, and DebugDrawBuffer with zero allocation.
  */
 export interface TerrainSegmentView {
   readonly id: number;
@@ -696,17 +696,17 @@ export interface TerrainSegmentView {
   readonly stageId: string;
   readonly seed: number;
   readonly length: number;
-  readonly startDistanceM?: number;
-  readonly treeDepth?: number;
-  readonly isGoalStage?: boolean;
-  readonly isFinaleGoalStage?: boolean;
-  readonly isLevelEntry?: boolean;
-  readonly goalBranchChoice?: GoalGateChoice | null;
+  readonly startDistanceM: number;
+  readonly treeDepth: number;
+  readonly isGoalStage: boolean;
+  readonly isFinaleGoalStage: boolean;
+  readonly isLevelEntry: boolean;
+  readonly goalBranchChoice: GoalGateChoice | null;
   readonly chunkLength: number;
   readonly chunkCount: number;
   readonly prevSegmentId: number | null;
   readonly nextLeftId: number | null;
-  readonly nextCenterId?: number | null;
+  readonly nextCenterId: number | null;
   readonly nextRightId: number | null;
   readonly fork: SegmentForkMeta;
   readonly landmarks: readonly SegmentLandmarkRequirement[];
@@ -723,7 +723,7 @@ export interface TrailWindowView {
   readonly prev: TerrainSegmentView | null;
   readonly curr: TerrainSegmentView;
   readonly nextLeft: TerrainSegmentView | null;
-  readonly nextCenter?: TerrainSegmentView | null;
+  readonly nextCenter: TerrainSegmentView | null;
   readonly nextRight: TerrainSegmentView | null;
 }
 
@@ -895,16 +895,16 @@ export const MAX_SLALOM_GATES = 64;
 export interface SlalomGatePoolView {
   readonly count: number;
   readonly capacity: number;
-  readonly segmentIds: Int32Array;
-  readonly posX: Float32Array;
-  readonly posY: Float32Array;
-  readonly posZ: Float32Array;
-  readonly yawRad: Float32Array;
-  readonly halfWidth: Float32Array;
+  readonly segmentIds: ReadonlyNumericBuffer;
+  readonly posX: ReadonlyNumericBuffer;
+  readonly posY: ReadonlyNumericBuffer;
+  readonly posZ: ReadonlyNumericBuffer;
+  readonly yawRad: ReadonlyNumericBuffer;
+  readonly halfWidth: ReadonlyNumericBuffer;
   /** 0 = folk red, 1 = alpine blue. */
-  readonly colorCode: Uint8Array;
+  readonly colorCode: ReadonlyNumericBuffer;
   /** 0 = unpassed, 1 = passed. */
-  readonly passed: Uint8Array;
+  readonly passed: ReadonlyNumericBuffer;
 }
 
 export interface EntityPoolViews {
@@ -987,8 +987,8 @@ export interface SkierPose {
   readonly normalZ: number;
   readonly grounded: boolean;
   readonly braking: boolean;
-  readonly brakeAmount?: number;
-  readonly tuckAmount?: number;
+  readonly brakeAmount: number;
+  readonly tuckAmount: number;
   readonly walking: boolean;
   readonly walkPhaseRad: number;
 }
@@ -1178,7 +1178,7 @@ export interface ReadonlySimState {
   readonly clockDrainRate: number;
   readonly sunsetProgress: number;
   readonly campaign: CampaignState;
-  readonly pushOff?: PushOffState;
+  readonly pushOff: PushOffState;
 
   readonly skierId: string;
   readonly skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
@@ -1202,11 +1202,11 @@ export interface ReadonlySimState {
   /** Fixed-capacity array; valid entries occupy [0, carriedCount). */
   readonly carriedPresentDefIds: readonly string[];
   /** Locked point value per carried slot ([0, carriedCount)); 2x when glowing on pickup. */
-  readonly carriedPresentPoints: Int32Array;
+  readonly carriedPresentPoints: ReadonlyNumericBuffer;
   /** Locked base whole-second daylight bonus per carried slot ([0, carriedCount)). */
-  readonly carriedPresentTimeSec: Int16Array;
+  readonly carriedPresentTimeSec: ReadonlyNumericBuffer;
   /** 1 if carried gift was collected during Golden Glow, 0 otherwise ([0, carriedCount)). */
-  readonly carriedPresentGlowing: Uint8Array;
+  readonly carriedPresentGlowing: ReadonlyNumericBuffer;
   readonly pendingDeliveryPoints: number;
   readonly pendingDeliveryTimeSec: number;
   readonly deliveredTotal: number;

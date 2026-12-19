@@ -390,7 +390,7 @@ diffuseColor.a *= vParticleAlpha;`,
     // 2. Continuous outside-ski carve & snowplow spray while grounded (suppressed while walking)
     if (skierPose.grounded && !skierPose.walking && skierPose.speed > 2.2 && safeDt > 0) {
       const absCarve = Math.abs(skierPose.carveAngleRad);
-      const brakeAmt = skierPose.brakeAmount ?? (skierPose.braking ? 1 : 0);
+      const brakeAmt = skierPose.brakeAmount;
       const brakeTerm = brakeAmt * 0.8;
       const intensity = skierPose.speed * (absCarve + brakeTerm);
 

@@ -56,39 +56,35 @@ export class MountainSurfaceSampler implements SurfaceQueryView {
       this.activeTrackScratch,
     );
 
-    let candidateSpines: readonly SpineView[] | undefined;
     const rev = this.mountainField.fieldRevision;
-    if (typeof rev === 'number') {
-      const ox = this.mountainField.originOffsetX;
-      const oz = this.mountainField.originOffsetZ;
-      if (
-        !this.spinesCacheValid ||
-        rev !== this.spinesCacheRev ||
-        ox !== this.spinesCacheOx ||
-        oz !== this.spinesCacheOz ||
-        Math.abs(posX - this.spinesCacheX) > SPINE_CACHE_RADIUS_M ||
-        Math.abs(posZ - this.spinesCacheZ) > SPINE_CACHE_RADIUS_M
-      ) {
-        this.spinesCache.length = 0;
-        this.mountainField.collectSpinesInBounds(
-          posX - 1,
-          posX + 1,
-          posZ - 1,
-          posZ + 1,
-          SPINE_CACHE_PAD_M,
-          this.spinesCache,
-        );
-        this.spinesCacheValid = true;
-        this.spinesCacheX = posX;
-        this.spinesCacheZ = posZ;
-        this.spinesCacheOx = ox;
-        this.spinesCacheOz = oz;
-        this.spinesCacheRev = rev;
-      }
-      if (this.spinesCache.length > 0) {
-        candidateSpines = this.spinesCache;
-      }
+    const ox = this.mountainField.originOffsetX;
+    const oz = this.mountainField.originOffsetZ;
+    if (
+      !this.spinesCacheValid ||
+      rev !== this.spinesCacheRev ||
+      ox !== this.spinesCacheOx ||
+      oz !== this.spinesCacheOz ||
+      Math.abs(posX - this.spinesCacheX) > SPINE_CACHE_RADIUS_M ||
+      Math.abs(posZ - this.spinesCacheZ) > SPINE_CACHE_RADIUS_M
+    ) {
+      this.spinesCache.length = 0;
+      this.mountainField.collectSpinesInBounds(
+        posX - 1,
+        posX + 1,
+        posZ - 1,
+        posZ + 1,
+        SPINE_CACHE_PAD_M,
+        this.spinesCache,
+      );
+      this.spinesCacheValid = true;
+      this.spinesCacheX = posX;
+      this.spinesCacheZ = posZ;
+      this.spinesCacheOx = ox;
+      this.spinesCacheOz = oz;
+      this.spinesCacheRev = rev;
     }
+    const candidateSpines: readonly SpineView[] | undefined =
+      this.spinesCache.length > 0 ? this.spinesCache : undefined;
 
     const m = this.mountainField.evaluate(posX, posZ, this.mountainScratch, candidateSpines);
 

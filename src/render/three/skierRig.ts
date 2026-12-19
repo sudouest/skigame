@@ -533,12 +533,8 @@ export class SkierRig {
     this.bodyGroup.position.set(0, 0, 0);
     this.bodyGroup.rotation.set(0, 0, 0);
 
-    const prevBrake = prev.brakeAmount ?? (prev.braking ? 1 : 0);
-    const currBrake = curr.brakeAmount ?? (curr.braking ? 1 : 0);
-    const brakeAmount = clamp(lerp(prevBrake, currBrake, t), 0, 1);
-    const prevTuck = prev.tuckAmount ?? 0;
-    const currTuck = curr.tuckAmount ?? 0;
-    const tuckAmount = clamp(lerp(prevTuck, currTuck, t), 0, 1);
+    const brakeAmount = clamp(lerp(prev.brakeAmount, curr.brakeAmount, t), 0, 1);
+    const tuckAmount = clamp(lerp(prev.tuckAmount, curr.tuckAmount, t), 0, 1);
     const grounded = curr.grounded;
     const speedNorm = clamp(speed / 35, 0, 1);
     const targetWalk = curr.walking && grounded ? 1 : 0;

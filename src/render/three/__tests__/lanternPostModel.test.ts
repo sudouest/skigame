@@ -12,6 +12,7 @@ import type {
   TerrainSegmentView,
   TrailWindowView,
 } from '../../../sim/contracts';
+import { createStubSegmentView, createStubTrailWindow } from '../../../test/simTestFixtures';
 import { EntityPools } from '../../../sim/entityPools';
 import { LayoutEngine } from '../../../sim/layoutEngine';
 import { TrailSegment } from '../../../sim/trailSegment';
@@ -71,37 +72,20 @@ function createMockLanternSegment(
   seed: number,
   landmarks: readonly SegmentLandmarkRequirement[],
 ): TerrainSegmentView {
-  return {
+  return createStubSegmentView({
     id,
-    slot: 'curr',
-    stageId: 'sunny-blue',
     seed,
     length: 140,
     chunkLength: 35,
-    chunkCount: 4,
-    prevSegmentId: null,
-    nextLeftId: null,
-    nextRightId: null,
     fork: {
-      hasFork: false,
       obstacleFreeStartS: 90,
       leftStageId: 'powder-bowl',
       rightStageId: 'icy-black',
-      isForkChild: false,
-      forkSide: 'none',
-      innerWallRampLength: 25,
-      seamNoseRadius: 1.5,
-      seamWorldX: 0,
       seamWorldY: -35,
       seamWorldZ: -140,
-      seamYawRad: 0,
     },
     landmarks,
-    getChunkBounds() {},
-    sampleSpineFrame() {},
-    evaluateSurfaceAtX() {},
-    sampleSafeX: () => 0,
-  };
+  });
 }
 
 function assertFiniteGeometry(geo: THREE.BufferGeometry, requireUvAndSmooth: boolean): void {
@@ -448,7 +432,7 @@ describe('Single & Double Hanging Wooden Lantern Post 3D Models', () => {
       },
     ];
     const seg = createMockLanternSegment(1, 51, reqs);
-    const window: TrailWindowView = { prev: null, curr: seg, nextLeft: null, nextRight: null };
+    const window: TrailWindowView = createStubTrailWindow({ curr: seg });
 
     landmarkStreamer.sync(window);
     expect(landmarkStreamer.activeCount).toBe(3);
@@ -508,12 +492,11 @@ describe('Single & Double Hanging Wooden Lantern Post 3D Models', () => {
     const flippedReqs: SegmentLandmarkRequirement[] = [
       { ...reqs[0]!, x: 10, worldX: 10 },
     ];
-    landmarkStreamer.sync({
-      prev: null,
-      curr: createMockLanternSegment(1, 51, flippedReqs),
-      nextLeft: null,
-      nextRight: null,
-    });
+    landmarkStreamer.sync(
+      createStubTrailWindow({
+        curr: createMockLanternSegment(1, 51, flippedReqs),
+      }),
+    );
     const flippedObj = landmarkStreamer.rootGroup.children.find((c) =>
       c.name.startsWith('PooledDeliveryLanternSingle_'),
     );
@@ -522,12 +505,11 @@ describe('Single & Double Hanging Wooden Lantern Post 3D Models', () => {
     // Pool recycling check: release right-side single lantern to pool, then acquire on left side
     landmarkStreamer.clearAll();
     expect(landmarkStreamer.activeCount).toBe(0);
-    landmarkStreamer.sync({
-      prev: null,
-      curr: createMockLanternSegment(2, 52, [{ ...reqs[0]!, id: 'recycled_left', x: -10, worldX: -10 }]),
-      nextLeft: null,
-      nextRight: null,
-    });
+    landmarkStreamer.sync(
+      createStubTrailWindow({
+        curr: createMockLanternSegment(2, 52, [{ ...reqs[0]!, id: 'recycled_left', x: -10, worldX: -10 }]),
+      }),
+    );
     const recycledObj = landmarkStreamer.rootGroup.children.find((c) =>
       c.name.startsWith('PooledDeliveryLanternSingle_'),
     );
