@@ -27,6 +27,12 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Fast tests
+        run: npm run test:fast
+      - name: Soak tests
+        run: npm run test:soak
       - name: Build
         run: npm run build
       - name: Upload artifact
