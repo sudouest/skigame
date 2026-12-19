@@ -15,7 +15,7 @@ import { LayoutEngine } from '../../../sim/layoutEngine';
 import { TrailSegment } from '../../../sim/trailSegment';
 import { getStageDef } from '../../../content/stages';
 import { CABIN_SMOKE_PUFFS_PER_CABIN } from '../chimneySmoke';
-import { FOLK_CABIN_SMOKE_ORIGIN } from '../folkCabinModel';
+import { FOLK_CABIN_SMOKE_ORIGIN } from '../models/folkCabinModel';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { createDefaultLandmarkRegistry } from '../landmarkRegistry';

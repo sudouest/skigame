@@ -9,10 +9,8 @@ import {
   wrapAngle,
 } from '../core/math';
 import {
-  GOAL_STAGE_LENGTH_M,
   GOAL_STAGE_MOTION_TUNING,
   GOAL_STOP_TARGET_S,
-  LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
 } from '../content/campaignLevels';
 import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
@@ -762,8 +760,6 @@ export class SkiPhysics {
       if (inGoalStage) {
         this.stepGoalStageMotion(
           dt,
-          steerInput,
-          effectivePointerDelta,
           brakeAmount,
           surface,
           trailYaw,
@@ -1546,8 +1542,6 @@ export class SkiPhysics {
 
   private stepGoalStageMotion(
     dt: number,
-    steerInput: number,
-    pointerSteerDelta: number,
     brakeAmount: number,
     surface: SurfaceSample,
     trailYaw: number,

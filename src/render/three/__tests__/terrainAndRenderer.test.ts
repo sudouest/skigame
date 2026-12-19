@@ -40,7 +40,6 @@ import {
   type TrailSlotRole,
   type TrailWindowView,
 } from '../../../sim/contracts';
-import { MountainField } from '../../../sim/mountainField';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import {
   CLIPMAP_LAYERS,

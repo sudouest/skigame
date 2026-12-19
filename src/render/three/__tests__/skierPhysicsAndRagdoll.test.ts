@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../../../core/fixedLoop';
-import { EventBus } from '../../../core/eventBus';
 import {
   createInactiveAirliftState,
   createInactiveCampaignState,
@@ -14,7 +13,6 @@ import {
   type MountainColumnOut,
   type MountainSampleOut,
   type ReadonlySimState,
-  type SimEventMap,
   type SpineView,
   type TerrainFieldView,
   type TerrainGridSampleOut,

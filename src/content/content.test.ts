@@ -57,7 +57,6 @@ import {
   resolvePresentTier,
   resolveSkierVisualScale,
   resolveStageRockStyle,
-  CAMPAIGN_LEVELS,
   CAMPAIGN_LEVEL_COUNT,
   CAMPAIGN_MODE_NAME,
   ENDLESS_MODE_NAME,

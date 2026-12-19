@@ -1,4 +1,4 @@
-import { clamp, degToRad, lerp, smoothstep } from '../core/math';
+import { clamp, degToRad } from '../core/math';
 import { SeededRng } from '../core/rng';
 import {
   computeProgressiveExtraHalfWidthM,
@@ -9,7 +9,6 @@ import {
 import {
   CAMPAIGN_LEVEL_COUNT,
   getCampaignLevelDef,
-  GOAL_CHOICE_GATES,
   GOAL_LANE_BOUNDARY_X,
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,

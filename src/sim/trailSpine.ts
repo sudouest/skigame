@@ -552,7 +552,6 @@ export class TrailSpine implements SpineView {
         dampNeg: number;
         urgentSign: number;
         urgentStrength: number;
-        twinUrgent: boolean;
         pitchBiasRad: number;
       },
     ): void => {
@@ -561,7 +560,6 @@ export class TrailSpine implements SpineView {
       out.dampNeg = 0;
       out.urgentSign = 0;
       out.urgentStrength = 0;
-      out.twinUrgent = false;
       out.pitchBiasRad = 0;
       if (!avoidSpines || !avoidProjScratch || !avoidLookProjScratch) {
         return;
@@ -788,7 +786,6 @@ export class TrailSpine implements SpineView {
       // Twin separation overrides opposite-side push AND damping when twin clearance is tight (< hw1+hw2+28m),
       // so distant ghosts on the outside never cancel a fork child's opening away from its own twin!
       if (twinImminent && twinPushAmp > 0) {
-        out.twinUrgent = true;
         if (twinPushSign > 0) {
           if (negPushMax > twinPushAmp * 0.25) negPushMax = twinPushAmp * 0.25;
           out.dampPos *= 0.2;
@@ -813,7 +810,6 @@ export class TrailSpine implements SpineView {
       dampNeg: 0,
       urgentSign: 0,
       urgentStrength: 0,
-      twinUrgent: false,
       pitchBiasRad: 0,
     };
 
@@ -828,7 +824,6 @@ export class TrailSpine implements SpineView {
       repelDampNeg: number,
       repelUrgentSign: number,
       repelUrgentStrength: number,
-      repelTwinUrgent: boolean,
     ): number => {
       if (this.isGoalStage) {
         return 0;
@@ -1067,7 +1062,6 @@ export class TrailSpine implements SpineView {
         smoothDampNeg,
         avoidRepelScratch.urgentSign,
         smoothUrgentStrength,
-        avoidRepelScratch.twinUrgent,
       );
       const pitch = evalPitch(s, smoothPitchBiasRad);
       const targetBank = this.isGoalStage
@@ -1114,7 +1108,6 @@ export class TrailSpine implements SpineView {
           avoidRepelScratch.dampNeg,
           avoidRepelScratch.urgentSign,
           avoidRepelScratch.urgentStrength,
-          avoidRepelScratch.twinUrgent,
         );
         const midYaw = wrapAngle(curYaw + 0.5 * midK * stepDs);
         const midPitch = evalPitch(midS, smoothPitchBiasRad);

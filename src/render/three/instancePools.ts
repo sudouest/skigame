@@ -28,7 +28,6 @@ import {
   computeGoldenGlowStrength,
   computePresentGlowDistanceFade,
   createPresentModelAssets,
-  DELUXE_HALOS_PER_PRESENT,
   DELUXE_SPARKLES_PER_PRESENT,
   evaluatePresentWorldPose,
   GOLDEN_GLOW_RINGS_PER_PRESENT,
@@ -74,7 +73,6 @@ import {
   GREEN_TREE_FRAMES,
   TREE_FRAME_PROPORTIONS,
   type AtlasFrameRect,
-  type BillboardFrameName,
 } from './spriteAtlas';
 import type { SceneryProvider, TileSceneryItem } from './sceneryCellStreamer';
 import type { SharedToonMaterials } from './toonMaterials';

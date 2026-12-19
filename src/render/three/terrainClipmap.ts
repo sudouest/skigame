@@ -133,7 +133,6 @@ export class TerrainClipmap {
   private curAbsFocusX = 0;
   private curAbsFocusZ = 0;
   private curOriginOffsetX = 0;
-  private curOriginOffsetY = 0;
   private curOriginOffsetZ = 0;
   private curRingYOffset = 0;
   private curUseFrustum = false;
@@ -204,7 +203,6 @@ export class TerrainClipmap {
   ): void {
     this.curStore = store;
     this.curOriginOffsetX = originOffsetX;
-    this.curOriginOffsetY = originOffsetY;
     this.curOriginOffsetZ = originOffsetZ;
     this.curAbsFocusX = focusX + originOffsetX;
     this.curAbsFocusZ = focusZ + originOffsetZ;

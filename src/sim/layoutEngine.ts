@@ -1,4 +1,4 @@
-import { clamp, degToRad, lerp } from '../core/math';
+import { clamp, degToRad } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
 import { getCreatureDef } from '../content/creatures';

@@ -274,7 +274,7 @@ export function mountSkiGame(
       sim.reset(currentSeed, sim.getState().skierId, {
         gameMode: 'campaign',
         campaignLevel: 1,
-        forkMode: stageFlow,
+        forkMode: devModeEnabled ? stageFlow : 'normal',
       });
     } else {
       activeMode = 'endless';
@@ -291,13 +291,17 @@ export function mountSkiGame(
   const returnToMenu = (): void => {
     activeMode = 'campaign';
     activeCampaignLevel = 1;
+    if (!devModeEnabled) {
+      stageFlow = 'normal';
+      selectedStageId = 'powder-bowl';
+    }
     clearIntent();
     input.resetAll();
     input.resetHasSteered();
     sim.reset(currentSeed, sim.getState().skierId, {
       gameMode: 'campaign',
       campaignLevel: 1,
-      forkMode: stageFlow,
+      forkMode: devModeEnabled ? stageFlow : 'normal',
     });
     syncPostResetPresentation();
     sim.setPaused(true);
@@ -472,6 +476,8 @@ export function mountSkiGame(
           typeof window !== 'undefined' ? window : null,
         );
       }
+      selectedStageId = sim.getStartStageId();
+      stageFlow = sim.getForkMode();
       ui.setClockScrubEnabled(true);
       return;
     }
@@ -488,12 +494,10 @@ export function mountSkiGame(
       autoTimerEnabled = true;
       sim.setAutoTimerEnabled(true);
     }
-    if (stageFlow !== 'normal' || selectedStageId !== 'powder-bowl') {
+    if (overlayMode === 'start' && (stageFlow !== 'normal' || selectedStageId !== 'powder-bowl')) {
       selectedStageId = 'powder-bowl';
       stageFlow = 'normal';
-      if (overlayMode === 'start') {
-        returnToMenu();
-      }
+      returnToMenu();
     }
   };
 
@@ -653,8 +657,8 @@ export function mountSkiGame(
       if (devPanel) {
         devPanelUpdateData.simState = simState;
         devPanelUpdateData.overlayMode = overlayMode;
-        devPanelUpdateData.selectedStageId = selectedStageId;
-        devPanelUpdateData.stageFlow = stageFlow;
+        devPanelUpdateData.selectedStageId = sim.getStartStageId();
+        devPanelUpdateData.stageFlow = sim.getForkMode();
         devPanelUpdateData.autoTimerEnabled = autoTimerEnabled;
         devPanelUpdateData.timeScale = timeScale;
         devPanelUpdateData.campaignLevel = simState.campaign.active
@@ -736,16 +740,56 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const viewportEl = document.getElementById('viewport');
   const hudRootEl = document.getElementById('hud-root');
   if (viewportEl && hudRootEl) {
-    void bootPhysicsRuntime().then((physicsRuntime) => {
-      const app = mountSkiGame(viewportEl, hudRootEl, physicsRuntime);
-      window.addEventListener(
-        'pagehide',
-        () => {
-          app.dispose();
-          physicsRuntime.dispose();
-        },
-        { once: true },
-      );
-    });
+    void bootPhysicsRuntime()
+      .then((physicsRuntime) => {
+        const app = mountSkiGame(viewportEl, hudRootEl, physicsRuntime);
+        window.addEventListener(
+          'pagehide',
+          () => {
+            app.dispose();
+            physicsRuntime.dispose();
+          },
+          { once: true },
+        );
+      })
+      .catch((err) => {
+        console.error('Failed to initialize physics runtime:', err);
+        const card = document.createElement('div');
+        card.setAttribute('role', 'alert');
+        card.style.position = 'fixed';
+        card.style.inset = '0';
+        card.style.display = 'flex';
+        card.style.alignItems = 'center';
+        card.style.justifyContent = 'center';
+        card.style.padding = '24px';
+        card.style.pointerEvents = 'auto';
+        card.style.fontFamily = 'system-ui, -apple-system, sans-serif';
+
+        const box = document.createElement('div');
+        box.style.maxWidth = '420px';
+        box.style.padding = '20px 24px';
+        box.style.borderRadius = '14px';
+        box.style.background = '#f7eedb';
+        box.style.color = '#3b2618';
+        box.style.border = '2px solid #9b4a30';
+        box.style.boxShadow = '0 12px 32px rgba(24, 32, 70, 0.25)';
+        box.style.textAlign = 'center';
+
+        const title = document.createElement('h2');
+        title.textContent = 'Unable to Start Game';
+        title.style.margin = '0 0 8px';
+        title.style.fontSize = '20px';
+
+        const msg = document.createElement('p');
+        msg.textContent =
+          'The physics engine failed to load. Please reload the page to try again.';
+        msg.style.margin = '0';
+        msg.style.fontSize = '15px';
+        msg.style.lineHeight = '1.45';
+
+        box.append(title, msg);
+        card.appendChild(box);
+        hudRootEl.appendChild(card);
+      });
   }
 }

@@ -15,7 +15,6 @@ import { FIXED_DT } from '../../core/fixedLoop';
 import { degToRad } from '../../core/math';
 import { CameraRig } from '../cameraRig';
 import {
-  createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
   createSpineFrameOut,
@@ -25,7 +24,6 @@ import {
   type SpineView,
   type SurfaceQueryView,
   type SurfaceSample,
-  type TerrainDirtyRect,
   type TerrainFieldView,
   type TerrainGridSampleOut,
 } from '../contracts';
@@ -741,8 +739,6 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     const curr = state.trailWindow.curr;
     const frame = createSpineFrameOut();
     curr.sampleSpineFrame(120, frame);
-    const rightX = Math.cos(frame.yawRad);
-    const rightZ = -Math.sin(frame.yawRad);
 
     // Right side on icy-black is 'chasm' (chasmWipeoutDepth = 22m, reliefScale = 34m)
     let chasmX = 0;
@@ -1288,7 +1284,6 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     const structures = st.entities.structures;
     const targetDefId = structures.defIds[0]!;
     const sx = structures.posX[0]!;
-    const sy = structures.posY[0]!;
     const sz = structures.posZ[0]!;
     const sYaw = structures.yawRad[0]!;
     const hw = structures.halfWidth[0]!;
@@ -1437,7 +1432,6 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
         ski_ramp_steep: 0,
       };
       const frameStart = createSpineFrameOut();
-      const frameEnd = createSpineFrameOut();
 
       for (let segId = 1; segId <= 120; segId++) {
         pools.clear();

@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   getAllPresents,
-  getPresentDef,
   PRESENT_COMMON,
   PRESENT_TIERS,
 } from '../../../content/presents';
@@ -27,7 +26,7 @@ import {
   TERRAIN_FLAG_ON_PISTE,
 } from '../../../sim/contracts';
 import { BackpackStack } from '../backpackStack';
-import { createBillboardQuadGeometry, createCylindricalBillboardMaterial } from '../billboardMaterial';
+import { createBillboardQuadGeometry } from '../billboardMaterial';
 import { ContactShadows } from '../contactShadows';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
@@ -51,7 +50,6 @@ import {
   drawPresentAtlas,
   evaluatePresentWorldPose,
   GOLDEN_GLOW_RINGS_PER_PRESENT,
-  PRESENT_ATLAS_SIZE,
   PRESENT_ATLAS_TILES,
   PRESENT_GLOW_TEX_SIZE,
   PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC,
@@ -60,7 +58,6 @@ import {
 import { createSmoothOutlineMaterial } from '../outlineShader';
 import { ThreeRenderer } from '../renderer';
 import type { SceneryProvider } from '../sceneryCellStreamer';
-import { createCartoonSpriteAtlasTexture } from '../spriteAtlas';
 import { createSharedToonMaterials } from '../toonMaterials';
 import { TossedPresents } from '../tossedPresents';
 

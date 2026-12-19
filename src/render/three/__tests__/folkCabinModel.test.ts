@@ -11,15 +11,17 @@ import {
   type TrailWindowView,
 } from '../../../sim/contracts';
 import {
-  buildFolkCabinGeometries,
   CABIN_SMOKE_PUFFS_PER_CABIN,
-  drawFolkCabinAtlas,
   drawFolkSmokeSprite,
+  FOLK_SMOKE_FRAMES,
+} from '../chimneySmoke';
+import {
+  buildFolkCabinGeometries,
+  drawFolkCabinAtlas,
   FOLK_CABIN_ATLAS_TILES,
   FOLK_CABIN_SMOKE_ORIGIN,
-  FOLK_SMOKE_FRAMES,
   type FolkCabinTileName,
-} from '../folkCabinModel';
+} from '../models/folkCabinModel';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { LandmarkStreamer } from '../landmarkStreamer';

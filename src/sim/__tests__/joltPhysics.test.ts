@@ -3,7 +3,6 @@ import { getSkierDef } from '../../content/characters';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { degToRad } from '../../core/math';
 import {
-  createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
   createSpineFrameOut,

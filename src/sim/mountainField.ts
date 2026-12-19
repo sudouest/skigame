@@ -114,8 +114,6 @@ export class MountainField implements TerrainFieldView {
   private readonly stageIdsScratch: string[] = [];
   private readonly stageWeightsScratch: number[] = [];
   private readonly evalSpinesScratch: SpineView[] = [];
-  private readonly gridSpinesScratch: SpineView[] = [];
-  private readonly singleSpineScratch: SpineView[] = [];
   private readonly stripPisteSpinesScratch: SpineView[] = [];
   private readonly stripNearSpinesScratch: SpineView[] = [];
   private readonly stripNearSpineIdxScratch: number[] = [];
@@ -205,13 +203,6 @@ export class MountainField implements TerrainFieldView {
   private readonly stripDomFwdZ = new Float32Array(256);
   private readonly stripDomInDiv = new Uint8Array(256);
   private readonly stripDomDivMask = new Float32Array(256);
-  private readonly stripBestProjSpine: (SpineView | null)[] = new Array(256).fill(null);
-  private readonly stripBestProjDistSq = new Float64Array(256);
-  private readonly stripBestProjSignedX = new Float64Array(256);
-  private readonly stripBestProjHalfW = new Float32Array(256);
-  private readonly stripBestProjFwdX = new Float32Array(256);
-  private readonly stripBestProjFwdZ = new Float32Array(256);
-  private readonly stripHasPisteCand = new Uint8Array(256);
 
   // Vectorized Pass 2B (corridor kernel) strip accumulators
   private readonly stripPosD = new Float64Array(256);

@@ -44,9 +44,7 @@ import {
   createSpineFrameOut,
   createSurfaceSample,
   STRUCTURE_DROPS_ALL,
-  type ActiveWeatherState,
   type AirliftPhase,
-  type AirliftState,
   type CampaignTreeConfig,
   type CameraPose,
   type DebugDrawView,
@@ -61,9 +59,7 @@ import {
   type LevelTransitionTheme,
   type PlayerIntent,
   type ReadonlySimState,
-  type RebaseInfo,
   type SimEventMap,
-  type SkierPose,
   type SpineForkMeta,
   type SpineFrameOut,
   type SurfaceSample,
@@ -269,7 +265,6 @@ export class SkiSimulation {
 
   private readonly hazardGrid = new SpatialGrid<number>(16);
   private readonly presentGrid = new SpatialGrid<number>(16);
-  private readonly deliveryGrid = new SpatialGrid<number>(24);
 
   private readonly state: MutableSimState;
   private skierDef: SkierDef;
@@ -1145,7 +1140,6 @@ export class SkiSimulation {
     this.pools.clear();
     this.hazardGrid.clear();
     this.presentGrid.clear();
-    this.deliveryGrid.clear();
     this.physics.reset();
     this.contactSolver.reset();
     this.layoutEngine.reset(params.runSeed);
@@ -2124,7 +2118,6 @@ export class SkiSimulation {
     if (!this.state) return;
     const startHazard = this.pools.hazards.count;
     const startPresent = this.pools.presents.count;
-    const startDelivery = this.pools.deliveryZones.count;
 
     this.layoutEngine.bakeSegment(segment, this.pools, this.mountainField);
 
@@ -2142,17 +2135,6 @@ export class SkiSimulation {
         this.pools.presents.posX[i]!,
         this.pools.presents.posZ[i]!,
         2.8,
-      );
-    }
-    for (let i = startDelivery; i < this.pools.deliveryZones.count; i++) {
-      this.deliveryGrid.insert(
-        i,
-        this.pools.deliveryZones.posX[i]!,
-        this.pools.deliveryZones.posZ[i]!,
-        Math.max(
-          this.pools.deliveryZones.radius[i]!,
-          this.pools.deliveryZones.lengthM[i]! * 0.5,
-        ),
       );
     }
   }
@@ -2175,19 +2157,6 @@ export class SkiSimulation {
         this.pools.presents.posX[i]!,
         this.pools.presents.posZ[i]!,
         2.8,
-      );
-    }
-    this.deliveryGrid.clear();
-    for (let i = 0; i < this.pools.deliveryZones.count; i++) {
-      if (this.pools.deliveryZones.active[i] === 0) continue;
-      this.deliveryGrid.insert(
-        i,
-        this.pools.deliveryZones.posX[i]!,
-        this.pools.deliveryZones.posZ[i]!,
-        Math.max(
-          this.pools.deliveryZones.radius[i]!,
-          this.pools.deliveryZones.lengthM[i]! * 0.5,
-        ),
       );
     }
   }
@@ -3305,7 +3274,6 @@ export class SkiSimulation {
     this.pools.shiftOrigin(dx, dy, dz);
     this.hazardGrid.shiftOrigin(dx, dz);
     this.presentGrid.shiftOrigin(dx, dz);
-    this.deliveryGrid.shiftOrigin(dx, dz);
     this.cameraRig.shiftOrigin(dx, dy, dz);
 
     // Refresh surfaceSample elevation references so they match the shifted coordinate frame

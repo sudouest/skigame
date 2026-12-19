@@ -404,28 +404,12 @@ export class ThreeRenderer {
     this.unsubscribers.push(
       eventBus.on('WORLD_REBASED', (ev) => {
         if (ev.rebaseCount > this.lastRebaseCount) {
-          const dx = ev.totalOffsetX - this.lastOriginOffsetX;
-          const dy = ev.totalOffsetY - this.lastOriginOffsetY;
-          const dz = ev.totalOffsetZ - this.lastOriginOffsetZ;
-          this.lastRebaseCount = ev.rebaseCount;
-          this.lastOriginOffsetX = ev.totalOffsetX;
-          this.lastOriginOffsetY = ev.totalOffsetY;
-          this.lastOriginOffsetZ = ev.totalOffsetZ;
-          this.syncNoiseOriginUniforms();
-          // ClipmapDataStore needs ZERO work/uploads on WORLD_REBASED; only scenery cell origins shift
-          this.sceneryStreamer.handleWorldRebased(dx, dy, dz);
-          this.landmarkStreamer.handleWorldRebased(dx, dy, dz);
-          this.snowVfx.handleWorldRebased(dx, dy, dz);
-          this.carveSprayVfx.shiftOrigin(dx, dy, dz);
-          this.skierRig.handleWorldRebased(dx, dy, dz);
-          this.rescueHelicopter.handleWorldRebased(dx, dy, dz);
-          this.dirLight.target.position.x -= dx;
-          this.dirLight.target.position.y -= dy;
-          this.dirLight.target.position.z -= dz;
-          this.dirLight.position.x -= dx;
-          this.dirLight.position.y -= dy;
-          this.dirLight.position.z -= dz;
-          this.dirLight.target.updateMatrixWorld();
+          this.applyWorldRebase(
+            ev.rebaseCount,
+            ev.totalOffsetX,
+            ev.totalOffsetY,
+            ev.totalOffsetZ,
+          );
         }
       }),
       eventBus.on('PRESENT_PICKED_UP', (ev) => {
@@ -589,20 +573,12 @@ export class ThreeRenderer {
     ) {
       this.resetForNewRun(simState);
     } else if (simState.rebase.rebaseCount > this.lastRebaseCount) {
-      const dx = simState.rebase.offsetX - this.lastOriginOffsetX;
-      const dy = simState.rebase.offsetY - this.lastOriginOffsetY;
-      const dz = simState.rebase.offsetZ - this.lastOriginOffsetZ;
-      this.lastRebaseCount = simState.rebase.rebaseCount;
-      this.lastOriginOffsetX = simState.rebase.offsetX;
-      this.lastOriginOffsetY = simState.rebase.offsetY;
-      this.lastOriginOffsetZ = simState.rebase.offsetZ;
-      this.syncNoiseOriginUniforms();
-      this.sceneryStreamer.handleWorldRebased(dx, dy, dz);
-      this.landmarkStreamer.handleWorldRebased(dx, dy, dz);
-      this.snowVfx.handleWorldRebased(dx, dy, dz);
-      this.carveSprayVfx.shiftOrigin(dx, dy, dz);
-      this.skierRig.handleWorldRebased(dx, dy, dz);
-      this.rescueHelicopter.handleWorldRebased(dx, dy, dz);
+      this.applyWorldRebase(
+        simState.rebase.rebaseCount,
+        simState.rebase.offsetX,
+        simState.rebase.offsetY,
+        simState.rebase.offsetZ,
+      );
     } else if (
       simState.rebase.offsetX !== this.lastOriginOffsetX ||
       simState.rebase.offsetY !== this.lastOriginOffsetY ||
@@ -816,6 +792,36 @@ export class ThreeRenderer {
     this.stumbleBurstVfx.dispose();
     this.goldenGlowShockwaveVfx.dispose();
     this.tracker.disposeAll();
+  }
+
+  private applyWorldRebase(
+    rebaseCount: number,
+    totalOffsetX: number,
+    totalOffsetY: number,
+    totalOffsetZ: number,
+  ): void {
+    const dx = totalOffsetX - this.lastOriginOffsetX;
+    const dy = totalOffsetY - this.lastOriginOffsetY;
+    const dz = totalOffsetZ - this.lastOriginOffsetZ;
+    this.lastRebaseCount = rebaseCount;
+    this.lastOriginOffsetX = totalOffsetX;
+    this.lastOriginOffsetY = totalOffsetY;
+    this.lastOriginOffsetZ = totalOffsetZ;
+    this.syncNoiseOriginUniforms();
+    // ClipmapDataStore needs ZERO work/uploads on WORLD_REBASED; only scenery cell origins shift
+    this.sceneryStreamer.handleWorldRebased(dx, dy, dz);
+    this.landmarkStreamer.handleWorldRebased(dx, dy, dz);
+    this.snowVfx.handleWorldRebased(dx, dy, dz);
+    this.carveSprayVfx.shiftOrigin(dx, dy, dz);
+    this.skierRig.handleWorldRebased(dx, dy, dz);
+    this.rescueHelicopter.handleWorldRebased(dx, dy, dz);
+    this.dirLight.target.position.x -= dx;
+    this.dirLight.target.position.y -= dy;
+    this.dirLight.target.position.z -= dz;
+    this.dirLight.position.x -= dx;
+    this.dirLight.position.y -= dy;
+    this.dirLight.position.z -= dz;
+    this.dirLight.target.updateMatrixWorld();
   }
 
   private syncNoiseOriginUniforms(): void {
