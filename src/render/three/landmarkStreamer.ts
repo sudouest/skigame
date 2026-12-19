@@ -30,7 +30,7 @@ interface ActiveLandmarkRecord {
   obj: THREE.Object3D | null;
   segmentSeed: number;
   badgeStageId: string | undefined;
-  forkSide: 'left' | 'right' | undefined;
+  forkSide: 'left' | 'center' | 'right' | undefined;
   gateHalfWidth: number | undefined;
   worldX: number;
   worldY: number;
@@ -217,6 +217,7 @@ export class LandmarkStreamer {
     if (trailWindow.prev) this.activeSegmentsScratch.push(trailWindow.prev);
     this.activeSegmentsScratch.push(trailWindow.curr);
     if (trailWindow.nextLeft) this.activeSegmentsScratch.push(trailWindow.nextLeft);
+    if (trailWindow.nextCenter) this.activeSegmentsScratch.push(trailWindow.nextCenter);
     if (trailWindow.nextRight) this.activeSegmentsScratch.push(trailWindow.nextRight);
 
     this.seenIdsScratch.clear();

@@ -3,7 +3,7 @@ import { getSelectableSkiers } from '../content/characters';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import type { TiltControlStatus } from '../core/input';
 import { clamp, damp, smoothstep } from '../core/math';
-import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
+import type { LevelTransitionState, ReadonlySimState, SimEventMap } from '../sim/contracts';
 import {
   buildControlsHelpModel,
   computeDaylightElapsedRatio,
@@ -363,6 +363,13 @@ export class GameUI {
 
   // Goal Stage Landing Card
   private readonly goalPanelEl: HTMLDivElement;
+
+  // Fullscreen Scenic Snow-Mist / Twilight Wipe Overlay (pre-built once in constructor)
+  private readonly transitionVeilEl: HTMLDivElement;
+  private readonly transitionCardEl: HTMLDivElement;
+  private readonly transitionKickerEl: HTMLDivElement;
+  private readonly transitionTitleEl: HTMLDivElement;
+  private readonly transitionSubEl: HTMLDivElement;
   private readonly goalHeadingEl: HTMLDivElement;
   private readonly goalSubEl: HTMLDivElement;
   private readonly goalLevelScoreEl: HTMLSpanElement;
@@ -436,6 +443,15 @@ export class GameUI {
   private lastBadgeEndless: boolean | null = null;
   private lastBadgeOverlay: OverlayMode | '' = '';
   private lastGoalVisible = false;
+  private lastTransitionVisible = false;
+  private lastTransitionTheme = '';
+  private lastTransitionStage = '';
+  private lastTransitionKind = '';
+  private lastTransitionKicker = '';
+  private lastTransitionTitle = '';
+  private lastTransitionSub = '';
+  private lastVeilOpacityQ = -1;
+  private lastCardOpacityQ = -1;
   private lastGoalLevel = -1;
   private lastGoalScore = -1;
   private lastGoalTotalScore = -1;
@@ -912,6 +928,33 @@ export class GameUI {
 
     this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow, goalGatesRow);
 
+    // 3c. Nightfall Twilight Transition Overlay & Light Arrival Banner
+    this.transitionVeilEl = doc.createElement('div');
+    this.transitionVeilEl.className = 'sg-transition-veil sg-hidden';
+    this.transitionVeilEl.dataset.theme = 'dusk_dawn';
+    this.transitionVeilEl.dataset.stage = 'dusk';
+    this.transitionVeilEl.style.opacity = '0';
+    this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
+
+    this.transitionCardEl = doc.createElement('div');
+    this.transitionCardEl.className = 'sg-transition-card';
+    this.transitionCardEl.dataset.stage = 'dusk';
+    this.transitionCardEl.dataset.kind = 'none';
+    this.transitionCardEl.style.opacity = '0';
+
+    this.transitionKickerEl = doc.createElement('div');
+    this.transitionKickerEl.className = 'sg-transition-kicker';
+    this.transitionTitleEl = doc.createElement('div');
+    this.transitionTitleEl.className = 'sg-transition-title';
+    this.transitionSubEl = doc.createElement('div');
+    this.transitionSubEl.className = 'sg-transition-sub';
+    this.transitionCardEl.append(
+      this.transitionKickerEl,
+      this.transitionTitleEl,
+      this.transitionSubEl,
+    );
+    this.transitionVeilEl.appendChild(this.transitionCardEl);
+
     // 4. Lazy Onboarding Hint
     this.hintPillEl = doc.createElement('div');
     this.hintPillEl.className = 'sg-hint-pill sg-hidden';
@@ -1267,6 +1310,7 @@ export class GameUI {
       this.toastEl,
       this.wipeoutBannerEl,
       this.goalPanelEl,
+      this.transitionVeilEl,
       this.hintPillEl,
       this.telemetryEl,
       this.overlayEl,
@@ -1275,7 +1319,7 @@ export class GameUI {
 
     this.syncControlsHelp(false, false, 'inactive');
 
-    // Subscribe cleanly to delivery callouts, floating-origin rebasing & campaign events
+    // Subscribe cleanly to delivery callouts & floating-origin rebasing
     this.unsubscribers.push(
       eventBus.on('PRESENT_DELIVERED', (ev) => {
         this.spawnDeliveryCallout(ev);
@@ -1290,20 +1334,6 @@ export class GameUI {
           this.lastOriginOffsetY = ev.totalOffsetY;
           this.lastOriginOffsetZ = ev.totalOffsetZ;
           this.shiftWorldPopupAnchors(dx, dy, dz);
-        }
-      }),
-      eventBus.on('LEVEL_TIMED_OUT', (ev) => {
-        this.showToastWarning(
-          `Night fell on Level ${ev.levelNumber} — retrying (score ${formatScore(ev.revertedScore)})`,
-        );
-      }),
-      eventBus.on('GOAL_GATE_ENTERED', (ev) => {
-        if (ev.enteredEndless) {
-          this.showToastWarning(`Campaign Complete! Entered ${ENDLESS_MODE_NAME}`);
-        } else if (ev.choice === 'replay') {
-          this.showToastWarning(`Replaying Level ${ev.fromLevel}`);
-        } else if (ev.choice === 'restart') {
-          this.showToastWarning('Starting fresh run from Level 1');
         }
       }),
     );
@@ -1377,6 +1407,7 @@ export class GameUI {
     this.lastGoalTimeTenths = -1;
     this.goalPanelEl.classList.add('sg-hidden');
     this.goalPanelEl.dataset.finale = 'false';
+    this.resetTransitionOverlay();
 
     this.lastRebaseCount = rebase ? rebase.rebaseCount : 0;
     this.lastOriginOffsetX = rebase ? rebase.offsetX : 0;
@@ -1711,6 +1742,8 @@ export class GameUI {
         this.wipeoutFillEl.style.width = wStr;
       }
     }
+
+    this.syncTransitionOverlay(campaign.transition, overlayMode, Boolean(simState.paused));
 
     const showGoalPanel = overlayMode === 'playing' && !simState.paused && inGoalStage;
     if (showGoalPanel !== this.lastGoalVisible) {
@@ -2303,5 +2336,84 @@ export class GameUI {
     box.append(lbl, val);
     parent.appendChild(box);
     return val;
+  }
+
+  private resetTransitionOverlay(): void {
+    this.lastTransitionVisible = false;
+    this.lastTransitionTheme = '';
+    this.lastTransitionStage = '';
+    this.lastTransitionKind = '';
+    this.lastTransitionKicker = '';
+    this.lastTransitionTitle = '';
+    this.lastTransitionSub = '';
+    this.lastVeilOpacityQ = -1;
+    this.lastCardOpacityQ = -1;
+    this.transitionVeilEl.classList.add('sg-hidden');
+    this.transitionVeilEl.style.opacity = '0';
+    this.transitionCardEl.style.opacity = '0';
+  }
+
+  private syncTransitionOverlay(
+    tr: LevelTransitionState,
+    overlayMode: OverlayMode,
+    paused: boolean,
+  ): void {
+    const show = overlayMode === 'playing' && !paused && tr.active;
+    if (show !== this.lastTransitionVisible) {
+      this.lastTransitionVisible = show;
+      this.transitionVeilEl.classList.toggle('sg-hidden', !show);
+      this.setAttr(this.transitionVeilEl, 'aria-hidden', String(!show));
+    }
+
+    if (!show) {
+      if (this.lastVeilOpacityQ !== 0) {
+        this.lastVeilOpacityQ = 0;
+        this.transitionVeilEl.style.opacity = '0';
+      }
+      if (this.lastCardOpacityQ !== 0) {
+        this.lastCardOpacityQ = 0;
+        this.transitionCardEl.style.opacity = '0';
+      }
+      return;
+    }
+
+    if (tr.theme !== this.lastTransitionTheme) {
+      this.lastTransitionTheme = tr.theme;
+      this.transitionVeilEl.dataset.theme = tr.theme;
+    }
+    if (tr.stage !== this.lastTransitionStage) {
+      this.lastTransitionStage = tr.stage;
+      this.transitionVeilEl.dataset.stage = tr.stage;
+      this.transitionCardEl.dataset.stage = tr.stage;
+    }
+    if (tr.kind !== this.lastTransitionKind) {
+      this.lastTransitionKind = tr.kind;
+      this.transitionCardEl.dataset.kind = tr.kind;
+    }
+    if (tr.kicker !== this.lastTransitionKicker) {
+      this.lastTransitionKicker = tr.kicker;
+      this.transitionKickerEl.textContent = tr.kicker;
+    }
+    if (tr.title !== this.lastTransitionTitle) {
+      this.lastTransitionTitle = tr.title;
+      this.transitionTitleEl.textContent = tr.title;
+    }
+    if (tr.subtitle !== this.lastTransitionSub) {
+      this.lastTransitionSub = tr.subtitle;
+      this.transitionSubEl.textContent = tr.subtitle;
+    }
+
+    const effectiveVeilOpacity = tr.theme === 'dawn_banner' ? 1 : clamp(tr.veilOpacity, 0, 1);
+    const veilQ = Math.round(effectiveVeilOpacity * 1000);
+    if (veilQ !== this.lastVeilOpacityQ) {
+      this.lastVeilOpacityQ = veilQ;
+      this.transitionVeilEl.style.opacity = String(veilQ / 1000);
+    }
+
+    const cardQ = Math.round(clamp(tr.cardOpacity, 0, 1) * 1000);
+    if (cardQ !== this.lastCardOpacityQ) {
+      this.lastCardOpacityQ = cardQ;
+      this.transitionCardEl.style.opacity = String(cardQ / 1000);
+    }
   }
 }

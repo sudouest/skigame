@@ -56,8 +56,9 @@ export interface GoalStageMotionTuning {
   readonly lateralSoftLimitM: number;
 }
 
-export const GOAL_STAGE_LENGTH_M = 200;
+export const GOAL_STAGE_LENGTH_M = 125;
 export const GOAL_STAGE_HALF_WIDTH_M = 30;
+export const LEVEL_ENTRY_LENGTH_M = 175;
 export const GOAL_WIDEN_RAMP_M = 56;
 export const GOAL_FINISH_ARCH_S = 4;
 export const GOAL_STOP_TARGET_S = 68;
@@ -103,6 +104,26 @@ export const GOAL_STAGE_MOTION_TUNING: GoalStageMotionTuning = {
   lowSpeedTurnThresholdMps: 3.0,
   maxGoalYawRad: degToRad(65),
   lateralSoftLimitM: 27.5,
+};
+
+export interface LevelTransitionTuning {
+  readonly timeoutClosingSec: number;
+  readonly timeoutHoldSec: number;
+  readonly timeoutOpeningSec: number;
+  readonly openingClockGraceRatio: number;
+  readonly dawnSweepDurationSec: number;
+  readonly dawnSweepClockGraceSec: number;
+  readonly arrivalBannerDurationSec: number;
+}
+
+export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
+  timeoutClosingSec: 0.55,
+  timeoutHoldSec: 0.45,
+  timeoutOpeningSec: 0.65,
+  openingClockGraceRatio: 0.5,
+  dawnSweepDurationSec: 2.6,
+  dawnSweepClockGraceSec: 1.4,
+  arrivalBannerDurationSec: 2.3,
 };
 
 export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [

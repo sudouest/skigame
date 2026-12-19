@@ -10,14 +10,33 @@ import { clamp } from '../core/math';
 import { SeededRng } from '../core/rng';
 import {
   createInactiveCampaignState,
+  createInactiveLevelTransitionState,
   type CampaignTreeConfig,
   type LevelStartReason,
+  type LevelTransitionKind,
+  type LevelTransitionPhase,
+  type LevelTransitionStage,
+  type LevelTransitionTheme,
 } from './contracts';
 
 export interface LevelStartSnapshot {
   score: number;
   deliveredTotal: number;
   goldenPickupsTotal: number;
+}
+
+export interface MutableLevelTransitionState {
+  active: boolean;
+  phase: LevelTransitionPhase;
+  kind: LevelTransitionKind;
+  theme: LevelTransitionTheme;
+  stage: LevelTransitionStage;
+  phaseProgress: number;
+  veilOpacity: number;
+  cardOpacity: number;
+  kicker: string;
+  title: string;
+  subtitle: string;
 }
 
 export interface MutableCampaignState {
@@ -39,6 +58,7 @@ export interface MutableCampaignState {
   levelDistanceM: number;
   levelElapsedSec: number;
   goalTimeRemainingSec: number;
+  readonly transition: MutableLevelTransitionState;
 }
 
 export interface CampaignStartResult {
@@ -103,6 +123,9 @@ export function deriveCampaignLevelSeed(
 export class CampaignController {
   readonly state: MutableCampaignState = {
     ...createInactiveCampaignState(),
+    transition: {
+      ...createInactiveLevelTransitionState(),
+    },
   };
 
   private baseSeed: number | string = 1337;
@@ -122,7 +145,55 @@ export class CampaignController {
     return this.snapshot;
   }
 
-  configureInactive(endlessUnlockedFromFinale = false): void {
+  clearTransition(): void {
+    const t = this.state.transition;
+    t.active = false;
+    t.phase = 'none';
+    t.kind = 'none';
+    t.theme = 'dusk_dawn';
+    t.stage = 'dusk';
+    t.phaseProgress = 0;
+    t.veilOpacity = 0;
+    t.cardOpacity = 0;
+    t.kicker = '';
+    t.title = '';
+    t.subtitle = '';
+  }
+
+  populateTransitionCopy(
+    kind: LevelTransitionKind,
+    theme: LevelTransitionTheme,
+    stage: LevelTransitionStage,
+    kicker: string,
+    title: string,
+    subtitle: string,
+  ): void {
+    const t = this.state.transition;
+    t.kind = kind;
+    t.theme = theme;
+    t.stage = stage;
+    t.kicker = kicker;
+    t.title = title;
+    t.subtitle = subtitle;
+  }
+
+  setTransitionFrame(
+    phase: LevelTransitionPhase,
+    stage: LevelTransitionStage,
+    phaseProgress: number,
+    veilOpacity: number,
+    cardOpacity: number,
+  ): void {
+    const t = this.state.transition;
+    t.active = phase !== 'none';
+    t.phase = phase;
+    t.stage = stage;
+    t.phaseProgress = clamp(phaseProgress, 0, 1);
+    t.veilOpacity = clamp(veilOpacity, 0, 1);
+    t.cardOpacity = clamp(cardOpacity, 0, 1);
+  }
+
+  configureInactive(endlessUnlockedFromFinale = false, preserveTransition = false): void {
     this.state.active = false;
     this.state.levelNumber = 0;
     this.state.totalLevels = CAMPAIGN_LEVEL_COUNT;
@@ -142,6 +213,9 @@ export class CampaignController {
     this.state.levelElapsedSec = 0;
     this.state.goalTimeRemainingSec = 0;
     this.treeConfigCache = null;
+    if (!preserveTransition) {
+      this.clearTransition();
+    }
   }
 
   startLevel(
@@ -150,6 +224,7 @@ export class CampaignController {
     reason: LevelStartReason,
     carryTotals?: Readonly<LevelStartSnapshot>,
     attemptNumber = 1,
+    preserveTransition = false,
   ): CampaignStartResult {
     this.baseSeed = baseSeed;
     const clampedLevel = clamp(Math.round(levelNumber), 1, CAMPAIGN_LEVEL_COUNT);
@@ -181,6 +256,9 @@ export class CampaignController {
     this.state.levelDistanceM = 0;
     this.state.levelElapsedSec = 0;
     this.state.goalTimeRemainingSec = 0;
+    if (!preserveTransition) {
+      this.clearTransition();
+    }
 
     this.treeConfigCache = {
       levelNumber: def.levelNumber,
@@ -251,7 +329,7 @@ export class CampaignController {
     return true;
   }
 
-  prepareTimeoutRetry(): CampaignStartResult {
+  prepareTimeoutRetry(preserveTransition = false): CampaignStartResult {
     const nextAttempt = Math.max(1, this.state.attemptNumber) + 1;
     const carried: LevelStartSnapshot = {
       score: this.snapshot.score,
@@ -264,10 +342,11 @@ export class CampaignController {
       'timeout',
       carried,
       nextAttempt,
+      preserveTransition,
     );
   }
 
-  prepareReplay(): CampaignStartResult {
+  prepareReplay(preserveTransition = false): CampaignStartResult {
     const nextAttempt = Math.max(1, this.state.attemptNumber) + 1;
     const carried: LevelStartSnapshot = {
       score: this.snapshot.score,
@@ -280,20 +359,21 @@ export class CampaignController {
       'replay',
       carried,
       nextAttempt,
+      preserveTransition,
     );
   }
 
-  resolveGateTransition(
-    lateralX: number,
+  resolveGateChoice(
+    choice: GoalGateChoice,
     totalScore: number,
     deliveredTotal: number,
     goldenPickupsTotal: number,
+    preserveTransition = false,
   ): GoalGateTransition {
     const fromLevel = this.state.levelNumber || 1;
-    const choice: GoalGateChoice = resolveGoalGateChoice(lateralX);
 
     if (choice === 'replay') {
-      const next = this.prepareReplay();
+      const next = this.prepareReplay(preserveTransition);
       return {
         kind: 'replay',
         choice: 'replay',
@@ -307,7 +387,7 @@ export class CampaignController {
     }
 
     if (choice === 'restart') {
-      const next = this.startLevel(this.baseSeed, 1, 'restart', undefined, 1);
+      const next = this.startLevel(this.baseSeed, 1, 'restart', undefined, 1, preserveTransition);
       return {
         kind: 'restart',
         choice: 'restart',
@@ -328,7 +408,7 @@ export class CampaignController {
 
     if (fromLevel >= CAMPAIGN_LEVEL_COUNT) {
       const endlessSeed = deriveCampaignLevelSeed(this.baseSeed, CAMPAIGN_LEVEL_COUNT + 1, 1);
-      this.configureInactive(true);
+      this.configureInactive(true, preserveTransition);
       return {
         kind: 'enter_endless',
         choice: 'next',
@@ -338,7 +418,14 @@ export class CampaignController {
       };
     }
 
-    const next = this.startLevel(this.baseSeed, fromLevel + 1, 'next', carry, 1);
+    const next = this.startLevel(
+      this.baseSeed,
+      fromLevel + 1,
+      'next',
+      carry,
+      1,
+      preserveTransition,
+    );
     return {
       kind: 'advance',
       choice: 'next',
@@ -348,5 +435,21 @@ export class CampaignController {
       levelSeed: next.levelSeed,
       snapshot: next.snapshot,
     };
+  }
+
+  resolveGateTransition(
+    lateralX: number,
+    totalScore: number,
+    deliveredTotal: number,
+    goldenPickupsTotal: number,
+    preserveTransition = false,
+  ): GoalGateTransition {
+    return this.resolveGateChoice(
+      resolveGoalGateChoice(lateralX),
+      totalScore,
+      deliveredTotal,
+      goldenPickupsTotal,
+      preserveTransition,
+    );
   }
 }

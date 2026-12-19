@@ -4,7 +4,11 @@ import { normalizeSeedUint, SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
 import {
   CAMPAIGN_LEVEL_COUNT,
-  GOAL_CHOICE_GATE_S,
+  ENDLESS_MODE_NAME,
+  GOAL_LANE_BOUNDARY_X,
+  LEVEL_TRANSITION_TUNING,
+  type CampaignBand,
+  type GoalGateChoice,
 } from '../content/campaignLevels';
 import { DEFAULT_SKIER_ID, getSkierDef } from '../content/characters';
 import { getCreatureDef } from '../content/creatures';
@@ -25,6 +29,7 @@ import { CameraRig } from './cameraRig';
 import { CampaignController, type LevelStartSnapshot } from './campaignController';
 import {
   createInactiveAirliftState,
+  createMutablePlayerIntent,
   createSpineFrameOut,
   createSurfaceSample,
   STRUCTURE_DROPS_ALL,
@@ -37,6 +42,10 @@ import {
   type EntityPoolViews,
   type GameMode,
   type LevelStartReason,
+  type LevelTransitionKind,
+  type LevelTransitionPhase,
+  type LevelTransitionStage,
+  type LevelTransitionTheme,
   type PlayerIntent,
   type ReadonlySimState,
   type RebaseInfo,
@@ -272,6 +281,45 @@ export class SkiSimulation {
   private airliftDepartOriginX = 0;
   private airliftDepartOriginY = 0;
   private airliftDepartOriginZ = 0;
+  private transitionPhase: LevelTransitionPhase = 'none';
+  private transitionKind: LevelTransitionKind = 'none';
+  private transitionTheme: LevelTransitionTheme = 'dusk_dawn';
+  private transitionElapsedSec = 0;
+  private transitionClosingSec = 0;
+  private transitionHoldSec = 0;
+  private transitionOpeningSec = 0;
+  private lastCommittedGoalSegmentId = -1;
+  private dawnSweepActive = false;
+  private dawnSweepStartSunset = 0;
+  private dawnSweepElapsedSec = 0;
+  private dawnSweepDurationSec = 0;
+  private dawnClockGraceSec = 0;
+  private readonly goalBumperScratch: {
+    hasFork: boolean;
+    leftStageId: string | null;
+    rightStageId: string | null;
+    isForkChild: boolean;
+    forkSide: 'none' | 'left' | 'center' | 'right';
+    innerWallRampLength: number;
+    seamNoseRadius: number;
+    seamWorldX: number;
+    seamWorldY: number;
+    seamWorldZ: number;
+    seamYawRad: number;
+  } = {
+    hasFork: true,
+    leftStageId: null,
+    rightStageId: null,
+    isForkChild: false,
+    forkSide: 'none',
+    innerWallRampLength: 30,
+    seamNoseRadius: 1.4,
+    seamWorldX: 0,
+    seamWorldY: 0,
+    seamWorldZ: 0,
+    seamYawRad: 0,
+  };
+  private readonly transitionIntentScratch = createMutablePlayerIntent();
   private readonly recoverFrameScratch: SpineFrameOut = createSpineFrameOut();
   private readonly structurePushScratch: { x: number; z: number } = { x: 0, z: 0 };
 
@@ -334,7 +382,7 @@ export class SkiSimulation {
     invulnerableSec: 0,
   };
   private readonly evForkEntered: {
-    chosenSide: 'left' | 'right';
+    chosenSide: 'left' | 'center' | 'right';
     newSegmentId: number;
     newStageId: string;
     previousStageId: string;
@@ -713,6 +761,7 @@ export class SkiSimulation {
    */
   setClockElapsedRatio(elapsedRatio01: number): void {
     if (this.disposed || !this.state.clockEnabled) return;
+    this.dawnSweepActive = false;
     const ratio = clamp(Number.isFinite(elapsedRatio01) ? elapsedRatio01 : 0, 0, 1);
     this.state.timeRemainingSec = (1 - ratio) * this.state.maxTimeSec;
     this.state.sunsetProgress =
@@ -858,8 +907,31 @@ export class SkiSimulation {
     if (this.disposed || this.state.gameMode !== 'campaign' || !this.campaignController.state.active) {
       return false;
     }
+    this.cancelTransition();
+    this.dawnSweepActive = false;
+
+    // If the skier just crossed a Goal gate onto one of the 3 exit segments before pruneDistanceM,
+    // promote that exit segment cleanly so we hop along the newly committed level's tree.
+    if (this.trailWindow.curr.isGoalStage && !this.campaignController.state.inGoalStage) {
+      const activeExit = this.trailWindow.getActiveSegmentById(this.state.surfaceSample.segmentId);
+      if (activeExit && activeExit.goalBranchChoice !== null) {
+        const advS = Math.max(45, activeExit.length * 0.45);
+        activeExit.sampleSpineFrame(advS, this.recoverFrameScratch);
+        const res = this.trailWindow.updateProgression(
+          activeExit.id,
+          advS,
+          DEFAULT_FORK_PRUNE_DISTANCE_M,
+          this.recoverFrameScratch.posX,
+          this.recoverFrameScratch.posZ,
+        );
+        if (res.prunedIds.length > 0) {
+          this.pruneAndSyncPools(res.prunedIds);
+        }
+      }
+    }
+
     for (let hop = 0; hop < 16 && !this.trailWindow.curr.isGoalStage; hop++) {
-      const target = this.trailWindow.nextLeft;
+      const target = this.trailWindow.nextCenter ?? this.trailWindow.nextLeft;
       if (!target) break;
       const advS = Math.max(45, target.length * 0.45);
       target.sampleSpineFrame(advS, this.recoverFrameScratch);
@@ -1024,7 +1096,11 @@ export class SkiSimulation {
     carriedTotals?: Readonly<LevelStartSnapshot>;
     maxTimeSec: number;
     initialClockSec: number;
+    preserveTransition?: boolean;
   }): void {
+    if (!params.preserveTransition) {
+      this.cancelTransition();
+    }
     this.seed = params.runSeed;
     this.startStageId = params.startStageId;
     this.state.gameMode = params.gameMode;
@@ -1067,6 +1143,8 @@ export class SkiSimulation {
     this.airliftTargetS = 0;
     this.resetAirliftState();
     this.physicsStepCtx.inGoalStage = false;
+    this.lastCommittedGoalSegmentId = -1;
+    this.dawnSweepActive = false;
     this.state.wipeoutTimerSec = 0;
     this.state.invulnerableTimerSec = 0;
     this.state.score = params.carriedTotals ? params.carriedTotals.score : 0;
@@ -1182,15 +1260,182 @@ export class SkiSimulation {
     this.eventBus.emit('GOAL_REACHED', this.evGoalReached);
   }
 
-  private handleCampaignTimeout(): void {
+  private cancelTransition(): void {
+    this.transitionPhase = 'none';
+    this.transitionKind = 'none';
+    this.transitionTheme = 'dusk_dawn';
+    this.transitionElapsedSec = 0;
+    this.transitionClosingSec = 0;
+    this.transitionHoldSec = 0;
+    this.transitionOpeningSec = 0;
+    this.campaignController.clearTransition();
+  }
+
+  private getTransitionStage(phase: 'closing' | 'hold' | 'opening'): LevelTransitionStage {
+    if (this.transitionTheme === 'dawn_banner') return 'banner';
+    return phase === 'closing' ? 'dusk' : 'dawn';
+  }
+
+  private formatBandSubtitle(band: CampaignBand): string {
+    switch (band) {
+      case 'badger':
+        return 'Badger Band';
+      case 'gnome':
+        return 'Gnome Band';
+      case 'fox':
+        return 'Fox Band';
+      case 'jackalope':
+        return 'Jackalope Band';
+    }
+  }
+
+  private beginTimeoutTransition(): void {
     const c = this.campaignController.state;
     const snap = this.campaignController.getSnapshot();
+    const scoreStr = Math.max(0, Math.round(snap.score)).toLocaleString('en-US');
+
     this.evLevelTimedOut.levelNumber = c.levelNumber;
     this.evLevelTimedOut.attemptNumber = c.attemptNumber;
     this.evLevelTimedOut.revertedScore = snap.score;
     this.eventBus.emit('LEVEL_TIMED_OUT', this.evLevelTimedOut);
 
-    const retry = this.campaignController.prepareTimeoutRetry();
+    this.transitionPhase = 'closing';
+    this.transitionKind = 'timeout';
+    this.transitionTheme = 'dusk_dawn';
+    this.transitionElapsedSec = 0;
+    this.transitionClosingSec = LEVEL_TRANSITION_TUNING.timeoutClosingSec;
+    this.transitionHoldSec = LEVEL_TRANSITION_TUNING.timeoutHoldSec;
+    this.transitionOpeningSec = LEVEL_TRANSITION_TUNING.timeoutOpeningSec;
+    this.transitionIntentScratch.steer = 0;
+    this.transitionIntentScratch.pointerSteerDelta = 0;
+    this.transitionIntentScratch.brake = true;
+    this.transitionIntentScratch.brakeAmount = 0.55;
+
+    this.campaignController.populateTransitionCopy(
+      'timeout',
+      'dusk_dawn',
+      'dusk',
+      'NIGHT FELL',
+      `Nightfall · Level ${c.levelNumber}`,
+      `${c.levelName} · Rewinding to Dawn · Score ${scoreStr}`,
+    );
+    this.campaignController.setTransitionFrame('closing', 'dusk', 0, 0, 0);
+  }
+
+  private commitSeamlessGoalGate(goalSegmentId: number, choice: GoalGateChoice): void {
+    const fromLevel = this.campaignController.state.levelNumber || 1;
+    const transition = this.campaignController.resolveGateChoice(
+      choice,
+      this.state.score,
+      this.state.deliveredTotal,
+      this.state.goldenPickupsTotal,
+      true,
+    );
+
+    this.lastCommittedGoalSegmentId = goalSegmentId;
+    this.evGoalGateEntered.choice = choice;
+    this.evGoalGateEntered.fromLevel = fromLevel;
+    this.evGoalGateEntered.toLevel =
+      transition.kind === 'enter_endless' ? null : transition.levelDef.levelNumber;
+    this.evGoalGateEntered.enteredEndless = transition.kind === 'enter_endless';
+    this.eventBus.emit('GOAL_GATE_ENTERED', this.evGoalGateEntered);
+
+    this.state.carriedCount = 0;
+    this.state.carriedPresentDefIds.fill('');
+    this.state.carriedPresentPoints.fill(0);
+    this.state.carriedPresentTimeSec.fill(0);
+    this.state.carriedPresentGlowing.fill(0);
+    this.state.pendingDeliveryPoints = 0;
+    this.state.pendingDeliveryTimeSec = 0;
+    this.state.goldenGlowRemainingSec = 0;
+    this.state.score = transition.snapshot.score;
+    this.state.deliveredTotal = transition.snapshot.deliveredTotal;
+    this.state.goldenPickupsTotal = transition.snapshot.goldenPickupsTotal;
+
+    this.physicsStepCtx.inGoalStage = false;
+    this.chasmTrapTimerSec = 0;
+    this.offPisteTrapTimerSec = 0;
+    this.seed = transition.levelSeed;
+
+    if (transition.kind === 'enter_endless') {
+      this.state.gameMode = 'endless';
+      this.progressiveDifficulty = true;
+      this.state.clockEnabled = false;
+      this.state.maxTimeSec = this.maxClockSec;
+      this.state.timeRemainingSec = 0;
+      this.state.clockDrainRate = 1;
+    } else {
+      this.state.gameMode = 'campaign';
+      this.progressiveDifficulty = false;
+      this.state.clockEnabled = true;
+      this.state.maxTimeSec = transition.levelDef.clockLimitSec;
+      this.state.timeRemainingSec = transition.levelDef.clockLimitSec;
+      this.state.clockDrainRate = 0;
+      this.emitLevelStarted(
+        transition.levelDef.levelNumber,
+        transition.levelDef.name,
+        this.campaignController.state.attemptNumber,
+        transition.kind === 'advance' ? 'next' : transition.kind,
+      );
+    }
+
+    this.dawnSweepStartSunset = this.state.sunsetProgress;
+    this.dawnSweepElapsedSec = 0;
+    this.dawnSweepDurationSec = LEVEL_TRANSITION_TUNING.dawnSweepDurationSec;
+    this.dawnClockGraceSec = LEVEL_TRANSITION_TUNING.dawnSweepClockGraceSec;
+    this.dawnSweepActive = true;
+
+    this.transitionPhase = 'opening';
+    this.transitionKind = transition.kind === 'enter_endless' ? 'endless' : choice;
+    this.transitionTheme = 'dawn_banner';
+    this.transitionElapsedSec = 0;
+    this.transitionClosingSec = 0;
+    this.transitionHoldSec = 0;
+    this.transitionOpeningSec = LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
+
+    if (transition.kind === 'enter_endless') {
+      this.campaignController.populateTransitionCopy(
+        'endless',
+        'dawn_banner',
+        'banner',
+        'CAMPAIGN COMPLETE',
+        ENDLESS_MODE_NAME,
+        'Free Ski · No Timer',
+      );
+    } else if (choice === 'next') {
+      this.campaignController.populateTransitionCopy(
+        'next',
+        'dawn_banner',
+        'banner',
+        `LEVEL ${transition.levelDef.levelNumber} OF ${CAMPAIGN_LEVEL_COUNT}`,
+        transition.levelDef.name,
+        this.formatBandSubtitle(transition.levelDef.band),
+      );
+    } else if (choice === 'replay') {
+      const scoreStr = Math.max(0, Math.round(transition.snapshot.score)).toLocaleString('en-US');
+      this.campaignController.populateTransitionCopy(
+        'replay',
+        'dawn_banner',
+        'banner',
+        `REPLAYING LEVEL ${fromLevel}`,
+        transition.levelDef.name,
+        `Attempt ${this.campaignController.state.attemptNumber} · Score ${scoreStr}`,
+      );
+    } else {
+      this.campaignController.populateTransitionCopy(
+        'restart',
+        'dawn_banner',
+        'banner',
+        'FRESH JOURNEY · LEVEL 1',
+        transition.levelDef.name,
+        'Starting from Level 1',
+      );
+    }
+    this.campaignController.setTransitionFrame('opening', 'banner', 0, 0, 0);
+  }
+
+  private executePendingWorldSwap(): void {
+    const retry = this.campaignController.prepareTimeoutRetry(true);
     this.rebuildWorldInPlace({
       runSeed: retry.levelSeed,
       startStageId: retry.levelDef.startStageId,
@@ -1200,7 +1445,18 @@ export class SkiSimulation {
       carriedTotals: retry.snapshot,
       maxTimeSec: retry.levelDef.clockLimitSec,
       initialClockSec: retry.levelDef.clockLimitSec,
+      preserveTransition: true,
     });
+    const scoreStr = Math.max(0, Math.round(retry.snapshot.score)).toLocaleString('en-US');
+    this.campaignController.populateTransitionCopy(
+      'timeout',
+      'dusk_dawn',
+      'dawn',
+      'DAWN RETRY',
+      `Level ${retry.levelDef.levelNumber} · ${retry.levelDef.name}`,
+      `Attempt ${this.campaignController.state.attemptNumber} · Score ${scoreStr}`,
+    );
+    this.state.clockDrainRate = 0;
     this.emitLevelStarted(
       retry.levelDef.levelNumber,
       retry.levelDef.name,
@@ -1235,43 +1491,160 @@ export class SkiSimulation {
     this.state.tickCount++;
     this.state.elapsedSec += dt;
 
+    if (this.transitionPhase === 'hold') {
+      this.state.clockDrainRate = 0;
+      copySkierPose(this.state.currSkier, this.state.prevSkier);
+      this.transitionElapsedSec += dt;
+      const holdStage = this.getTransitionStage('hold');
+      if (this.transitionElapsedSec >= this.transitionHoldSec) {
+        this.transitionPhase = 'opening';
+        this.transitionElapsedSec = 0;
+        this.campaignController.setTransitionFrame('opening', holdStage, 0, 1, 1);
+      } else {
+        const holdP = clamp(
+          this.transitionElapsedSec / Math.max(1e-4, this.transitionHoldSec),
+          0,
+          1,
+        );
+        this.campaignController.setTransitionFrame('hold', holdStage, holdP, 1, 1);
+      }
+      this.debugDrawBuffer.update(
+        this.trailWindow,
+        this.pools,
+        this.state.currSkier,
+        this.state.surfaceSample,
+      );
+      return;
+    }
+
+    let openingClockFrozen = false;
+    if (this.transitionPhase === 'opening') {
+      this.transitionElapsedSec += dt;
+      const openP = clamp(
+        this.transitionElapsedSec / Math.max(1e-4, this.transitionOpeningSec),
+        0,
+        1,
+      );
+      const openStage = this.getTransitionStage('opening');
+      if (this.transitionElapsedSec >= this.transitionOpeningSec) {
+        this.cancelTransition();
+      } else if (this.transitionTheme === 'dawn_banner') {
+        const cardOpacity =
+          smootherstep(0.0, 0.16, openP) * (1 - smootherstep(0.68, 1.0, openP));
+        this.campaignController.setTransitionFrame('opening', 'banner', openP, 0, cardOpacity);
+      } else {
+        openingClockFrozen = openP < LEVEL_TRANSITION_TUNING.openingClockGraceRatio;
+        const veilOpacity = 1 - smootherstep(0.0, 1.0, openP);
+        const cardOpacity = 1 - smootherstep(0.0, 0.45, openP);
+        this.campaignController.setTransitionFrame(
+          'opening',
+          openStage,
+          openP,
+          veilOpacity,
+          cardOpacity,
+        );
+      }
+    }
+
+    let dawnClockGrace = false;
+    if (this.dawnSweepActive) {
+      this.dawnSweepElapsedSec += dt;
+      dawnClockGrace = this.dawnSweepElapsedSec < this.dawnClockGraceSec;
+    }
+
+    const inGoalAtStart =
+      this.state.gameMode === 'campaign' && this.campaignController.state.inGoalStage;
     if (this.state.clockEnabled) {
-      if (this.state.gameMode === 'campaign' && this.campaignController.state.inGoalStage) {
+      if (
+        (this.state.gameMode === 'campaign' &&
+          (inGoalAtStart ||
+            this.transitionPhase === 'closing' ||
+            openingClockFrozen ||
+            dawnClockGrace)) ||
+        !this.autoTimerEnabled
+      ) {
         this.state.clockDrainRate = 0;
-      } else if (this.autoTimerEnabled) {
-        if (this.state.gameMode === 'campaign') {
-          this.state.clockDrainRate = 1.0;
-          this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt);
-          const targetSunset = this.campaignController.computeCampaignSunsetProgress(
+        if (this.state.gameMode === 'campaign' && this.dawnSweepActive) {
+          const dawnP = clamp(
+            this.dawnSweepElapsedSec / Math.max(1e-4, this.dawnSweepDurationSec),
+            0,
+            1,
+          );
+          const sweepEnd = this.campaignController.computeCampaignSunsetProgress(
             this.state.timeRemainingSec,
             this.state.maxTimeSec,
           );
-          this.state.sunsetProgress = damp(this.state.sunsetProgress, targetSunset, 3.5, dt);
-          if (this.state.timeRemainingSec <= 0) {
-            this.handleCampaignTimeout();
-            return;
-          }
-        } else {
-          const clockDrainRate = computeSunsetClockDrainRate(
-            this.state.elapsedSec,
-            this.gameplayTuning.sunsetClock,
+          this.state.sunsetProgress = lerp(
+            this.dawnSweepStartSunset,
+            sweepEnd,
+            smootherstep(0, 1, dawnP),
           );
-          this.state.clockDrainRate = clockDrainRate;
-          this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt * clockDrainRate);
-          const clockUrgency = computeClockUrgencySunsetProgress(this.state.timeRemainingSec);
-          const journeyWarmth = clamp(this.state.distanceM / 14000, 0, 0.52);
-          const targetSunset = clamp(Math.max(clockUrgency, journeyWarmth), 0, 1);
-          this.state.sunsetProgress = damp(this.state.sunsetProgress, targetSunset, 1.8, dt);
-          if (this.state.timeRemainingSec <= 0) {
-            this.state.gameOver = true;
-            return;
+          if (dawnP >= 1) {
+            this.dawnSweepActive = false;
           }
         }
+      } else if (this.state.gameMode === 'campaign') {
+        this.state.clockDrainRate = 1.0;
+        this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt);
+        const targetSunset = this.campaignController.computeCampaignSunsetProgress(
+          this.state.timeRemainingSec,
+          this.state.maxTimeSec,
+        );
+        if (this.dawnSweepActive) {
+          const dawnP = clamp(
+            this.dawnSweepElapsedSec / Math.max(1e-4, this.dawnSweepDurationSec),
+            0,
+            1,
+          );
+          this.state.sunsetProgress = lerp(
+            this.dawnSweepStartSunset,
+            targetSunset,
+            smootherstep(0, 1, dawnP),
+          );
+          if (dawnP >= 1) {
+            this.dawnSweepActive = false;
+          }
+        } else {
+          this.state.sunsetProgress = damp(this.state.sunsetProgress, targetSunset, 3.5, dt);
+        }
+        if (this.state.timeRemainingSec <= 0 && this.transitionPhase === 'none') {
+          this.beginTimeoutTransition();
+        }
       } else {
-        this.state.clockDrainRate = 0;
+        const clockDrainRate = computeSunsetClockDrainRate(
+          this.state.elapsedSec,
+          this.gameplayTuning.sunsetClock,
+        );
+        this.state.clockDrainRate = clockDrainRate;
+        this.state.timeRemainingSec = Math.max(0, this.state.timeRemainingSec - dt * clockDrainRate);
+        const clockUrgency = computeClockUrgencySunsetProgress(this.state.timeRemainingSec);
+        const journeyWarmth = clamp(this.state.distanceM / 14000, 0, 0.52);
+        const targetSunset = clamp(Math.max(clockUrgency, journeyWarmth), 0, 1);
+        this.state.sunsetProgress = damp(this.state.sunsetProgress, targetSunset, 1.8, dt);
+        if (this.state.timeRemainingSec <= 0) {
+          this.state.gameOver = true;
+          return;
+        }
       }
     } else {
       this.state.clockDrainRate = 1;
+      if (this.dawnSweepActive) {
+        const dawnP = clamp(
+          this.dawnSweepElapsedSec / Math.max(1e-4, this.dawnSweepDurationSec),
+          0,
+          1,
+        );
+        this.state.sunsetProgress = lerp(
+          this.dawnSweepStartSunset,
+          0,
+          smootherstep(0, 1, dawnP),
+        );
+        if (dawnP >= 1) {
+          this.dawnSweepActive = false;
+        }
+      } else if (this.state.sunsetProgress > 0.0001) {
+        this.state.sunsetProgress = damp(this.state.sunsetProgress, 0, 3.5, dt);
+      }
     }
 
     if (this.state.invulnerableTimerSec > 0) {
@@ -1287,7 +1660,11 @@ export class SkiSimulation {
     const prevZ = curr.posZ;
     this.resetStepOutcome();
 
-    const inGoal = this.state.gameMode === 'campaign' && this.campaignController.state.inGoalStage;
+    const inGoal = inGoalAtStart;
+    const isClosing = this.transitionPhase === 'closing';
+    const suppressHazards = inGoal || isClosing;
+    const activeIntent =
+      isClosing && this.transitionKind === 'timeout' ? this.transitionIntentScratch : intent;
     this.physicsStepCtx.skierDef = this.skierDef;
     this.physicsStepCtx.forkBumper = this.selectNearestForkBumper(curr.posX, curr.posZ);
     this.physicsStepCtx.invulnerable = this.state.invulnerableTimerSec > 0;
@@ -1295,14 +1672,20 @@ export class SkiSimulation {
 
     // 1. Skier physics / wipeout state machine
     if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
-      this.physics.stepSkiing(dt, intent, curr, this.physicsStepCtx, this.stepOutcomeScratch);
+      this.physics.stepSkiing(
+        dt,
+        activeIntent,
+        curr,
+        this.physicsStepCtx,
+        this.stepOutcomeScratch,
+      );
       if (this.state.skierState === 'recovering' && this.state.invulnerableTimerSec <= 1.2) {
         this.state.skierState = 'skiing';
       }
 
       const outcome = this.stepOutcomeScratch;
       let triggeredWipeout = false;
-      if (!inGoal && this.state.invulnerableTimerSec <= 0) {
+      if (!suppressHazards && this.state.invulnerableTimerSec <= 0) {
         if (outcome.wallImpactKind === 'wall_crash') {
           this.wipeoutRecoveryMode = 'safeX';
           this.triggerImpact('wall_crash', 'wipeout', 'all', 0.15);
@@ -1326,7 +1709,7 @@ export class SkiSimulation {
       const surf = this.state.surfaceSample;
       const chasmDrop = surf.macroY - curr.posY;
       if (
-        !inGoal &&
+        !suppressHazards &&
         !triggeredWipeout &&
         surf.inChasmZone &&
         surf.chasmWipeoutDepth > 0 &&
@@ -1339,7 +1722,7 @@ export class SkiSimulation {
       }
 
       if (
-        !inGoal &&
+        !suppressHazards &&
         !triggeredWipeout &&
         surf.inChasmZone &&
         surf.chasmWipeoutDepth > 0 &&
@@ -1352,7 +1735,7 @@ export class SkiSimulation {
       }
 
       // Off-piste boundary rescue check: triggers helicopter airlift if far off-trail or bogged down off-piste
-      if (!inGoal && this.state.invulnerableTimerSec <= 0) {
+      if (!suppressHazards && this.state.invulnerableTimerSec <= 0) {
         const rr = this.gameplayTuning.recoveryAndRescue;
         const edgeOvershoot = surf.valid ? Math.abs(surf.x) - surf.halfWidth : 0;
         if (
@@ -1418,7 +1801,7 @@ export class SkiSimulation {
     this.pools.deliveryZones.stepTimers(dt);
 
     // 3. Slalom gates, magnetic pickups, auto-toss delivery zones & obstacle collisions
-    if (!inGoal && (this.state.skierState === 'skiing' || this.state.skierState === 'recovering')) {
+    if (!suppressHazards && (this.state.skierState === 'skiing' || this.state.skierState === 'recovering')) {
       this.processSlalomGates(prevX, prevY, prevZ);
       this.checkPresentPickups();
       this.checkDeliveryZones();
@@ -1454,78 +1837,74 @@ export class SkiSimulation {
       this.state.activeStageId = activeSeg.stageId;
     }
 
-    this.campaignController.stepActiveMetrics(dt, stepDistXZ, activeSeg?.treeDepth);
-    this.campaignController.syncTotals(
-      this.state.score,
-      this.state.deliveredTotal,
-      this.state.goldenPickupsTotal,
-    );
-
-    if (this.state.gameMode === 'campaign' && activeSeg?.isGoalStage) {
-      if (
-        this.campaignController.latchGoalReached(
-          this.state.timeRemainingSec,
-          this.state.score,
-          this.state.deliveredTotal,
-          this.state.goldenPickupsTotal,
-        )
-      ) {
-        this.state.skierState = 'skiing';
-        this.state.wipeoutTimerSec = 0;
-        this.chasmTrapTimerSec = 0;
-        this.offPisteTrapTimerSec = 0;
-        this.resetAirliftState();
-        this.state.clockDrainRate = 0;
-        this.physicsStepCtx.inGoalStage = true;
-        this.emitGoalReached();
+    if (this.transitionPhase !== 'closing') {
+      if (this.state.gameMode === 'campaign' && activeSeg?.isGoalStage) {
+        if (
+          this.campaignController.latchGoalReached(
+            this.state.timeRemainingSec,
+            this.state.score,
+            this.state.deliveredTotal,
+            this.state.goldenPickupsTotal,
+          )
+        ) {
+          this.state.skierState = 'skiing';
+          this.state.wipeoutTimerSec = 0;
+          this.chasmTrapTimerSec = 0;
+          this.offPisteTrapTimerSec = 0;
+          this.resetAirliftState();
+          this.state.clockDrainRate = 0;
+          this.physicsStepCtx.inGoalStage = true;
+          this.emitGoalReached();
+        }
       }
 
-      if (this.state.surfaceSample.s >= GOAL_CHOICE_GATE_S) {
-        const transition = this.campaignController.resolveGateTransition(
-          this.state.surfaceSample.x,
-          this.state.score,
-          this.state.deliveredTotal,
-          this.state.goldenPickupsTotal,
-        );
-        this.evGoalGateEntered.choice = transition.choice;
-        this.evGoalGateEntered.fromLevel = transition.fromLevel;
-        this.evGoalGateEntered.toLevel =
-          transition.kind === 'enter_endless' ? null : transition.toLevel;
-        this.evGoalGateEntered.enteredEndless = transition.kind === 'enter_endless';
-        this.eventBus.emit('GOAL_GATE_ENTERED', this.evGoalGateEntered);
-
-        if (transition.kind === 'enter_endless') {
-          this.rebuildWorldInPlace({
-            runSeed: transition.levelSeed,
-            startStageId: 'powder-bowl',
-            gameMode: 'endless',
-            progressiveDifficulty: true,
-            campaignTree: null,
-            carriedTotals: transition.snapshot,
-            maxTimeSec: this.maxClockSec,
-            initialClockSec: 0,
-          });
-          return;
+      if (
+        this.state.gameMode === 'campaign' &&
+        this.campaignController.state.inGoalStage &&
+        activeSeg &&
+        activeSeg.goalBranchChoice !== null
+      ) {
+        const goalSegId = this.trailWindow.curr.isGoalStage
+          ? this.trailWindow.curr.id
+          : this.trailWindow.prev?.isGoalStage
+            ? this.trailWindow.prev.id
+            : -1;
+        if (goalSegId >= 0 && this.lastCommittedGoalSegmentId !== goalSegId) {
+          this.commitSeamlessGoalGate(goalSegId, activeSeg.goalBranchChoice);
         }
+      }
 
-        this.rebuildWorldInPlace({
-          runSeed: transition.levelSeed,
-          startStageId: transition.levelDef.startStageId,
-          gameMode: 'campaign',
-          progressiveDifficulty: false,
-          campaignTree: this.campaignController.buildTreeConfig(),
-          carriedTotals: transition.snapshot,
-          maxTimeSec: transition.levelDef.clockLimitSec,
-          initialClockSec: transition.levelDef.clockLimitSec,
-        });
-        this.emitLevelStarted(
-          transition.levelDef.levelNumber,
-          transition.levelDef.name,
-          this.campaignController.state.attemptNumber,
-          transition.kind === 'advance' ? 'next' : transition.kind,
-        );
+      this.campaignController.stepActiveMetrics(dt, stepDistXZ, activeSeg?.treeDepth);
+      this.campaignController.syncTotals(
+        this.state.score,
+        this.state.deliveredTotal,
+        this.state.goldenPickupsTotal,
+      );
+    }
+
+    if (this.transitionPhase === 'closing') {
+      this.transitionElapsedSec += dt;
+      const closeP = clamp(
+        this.transitionElapsedSec / Math.max(1e-4, this.transitionClosingSec),
+        0,
+        1,
+      );
+      if (this.transitionElapsedSec >= this.transitionClosingSec) {
+        this.executePendingWorldSwap();
+        this.transitionPhase = 'hold';
+        this.transitionElapsedSec = 0;
+        this.campaignController.setTransitionFrame('hold', 'dawn', 0, 1, 1);
         return;
       }
+      const veilOpacity = smootherstep(0.0, 1.0, closeP);
+      const cardOpacity = smootherstep(0.6, 1.0, closeP);
+      this.campaignController.setTransitionFrame(
+        'closing',
+        'dusk',
+        closeP,
+        veilOpacity,
+        cardOpacity,
+      );
     }
 
     // 5. Weather transition
@@ -2044,8 +2423,10 @@ export class SkiSimulation {
   }
 
   private selectNearestForkBumper(wx: number, wz: number): SpineForkMeta | null {
-    const currFork = this.trailWindow.curr.fork;
-    const prevFork = this.trailWindow.prev?.fork ?? null;
+    const currSeg = this.trailWindow.curr;
+    const prevSeg = this.trailWindow.prev;
+    const currFork = currSeg.fork;
+    const prevFork = prevSeg?.fork ?? null;
     let best: SpineForkMeta | null = currFork.hasFork ? currFork : null;
     let bestDistSq = best
       ? (wx - best.seamWorldX) * (wx - best.seamWorldX) +
@@ -2058,8 +2439,38 @@ export class SkiSimulation {
         (wz - prevFork.seamWorldZ) * (wz - prevFork.seamWorldZ);
       if (dSq < bestDistSq) {
         best = prevFork;
+        bestDistSq = dSq;
       }
     }
+
+    const checkGoalSegment = (
+      seg: {
+        readonly isGoalStage: boolean;
+        readonly length: number;
+        sampleSpineFrame(s: number, out: SpineFrameOut): void;
+      } | null,
+    ): void => {
+      if (!seg || !seg.isGoalStage) return;
+      seg.sampleSpineFrame(seg.length, this.recoverFrameScratch);
+      const endPose = this.recoverFrameScratch;
+      for (let sign = -1; sign <= 1; sign += 2) {
+        const bx = endPose.posX + sign * GOAL_LANE_BOUNDARY_X * endPose.rightX;
+        const by = endPose.posY + sign * GOAL_LANE_BOUNDARY_X * endPose.rightY;
+        const bz = endPose.posZ + sign * GOAL_LANE_BOUNDARY_X * endPose.rightZ;
+        const dSq = (wx - bx) * (wx - bx) + (wz - bz) * (wz - bz);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          this.goalBumperScratch.seamWorldX = bx;
+          this.goalBumperScratch.seamWorldY = by;
+          this.goalBumperScratch.seamWorldZ = bz;
+          this.goalBumperScratch.seamYawRad = endPose.yawRad;
+          best = this.goalBumperScratch;
+        }
+      }
+    };
+
+    checkGoalSegment(currSeg);
+    checkGoalSegment(prevSeg);
     return best;
   }
 

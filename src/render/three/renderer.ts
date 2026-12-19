@@ -811,6 +811,7 @@ export class ThreeRenderer {
     this.skierRig.dispose();
     this.rescueHelicopter.dispose();
     this.skyDome.dispose();
+    this.snowVfx.dispose();
     this.carveSprayVfx.dispose();
     this.stumbleBurstVfx.dispose();
     this.goldenGlowShockwaveVfx.dispose();

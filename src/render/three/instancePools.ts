@@ -276,6 +276,9 @@ function resolveSegmentStageId(
     if (trailWindow.nextLeft && trailWindow.nextLeft.id === segmentId) {
       return trailWindow.nextLeft.stageId;
     }
+    if (trailWindow.nextCenter && trailWindow.nextCenter.id === segmentId) {
+      return trailWindow.nextCenter.stageId;
+    }
     if (trailWindow.nextRight && trailWindow.nextRight.id === segmentId) {
       return trailWindow.nextRight.stageId;
     }

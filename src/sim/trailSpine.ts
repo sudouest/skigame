@@ -3,6 +3,7 @@ import { SeededRng } from '../core/rng';
 import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_WIDEN_RAMP_M,
+  type GoalGateChoice,
   type LevelDifficultyModifiers,
 } from '../content/campaignLevels';
 import {
@@ -20,6 +21,7 @@ import type {
 import {
   createSpineFrameOut,
   createSpineProjectionOut,
+  type CampaignTreeConfig,
   type PisteHeightOut,
   type RibbonPointOut,
   type SpineCorridorSideView,
@@ -83,7 +85,7 @@ export interface TrailSpineConfig {
   readonly leftStageId: string | null;
   readonly rightStageId: string | null;
   readonly isForkChild: boolean;
-  readonly forkSide: 'none' | 'left' | 'right';
+  readonly forkSide: 'none' | 'left' | 'center' | 'right';
   readonly seamWorldX: number;
   readonly seamWorldY: number;
   readonly seamWorldZ: number;
@@ -111,6 +113,10 @@ export interface TrailSpineConfig {
   readonly treeDepth?: number;
   readonly isGoalStage?: boolean;
   readonly isFinaleGoalStage?: boolean;
+  readonly isLevelEntry?: boolean;
+  readonly goalBranchChoice?: GoalGateChoice | null;
+  readonly branchCampaignTree?: CampaignTreeConfig | null;
+  readonly branchProgressiveDifficulty?: boolean;
   readonly difficultyOverrides?: LevelDifficultyModifiers | null;
 }
 
@@ -168,6 +174,10 @@ export class TrailSpine implements SpineView {
   readonly treeDepth: number;
   readonly isGoalStage: boolean;
   readonly isFinaleGoalStage: boolean;
+  readonly isLevelEntry: boolean;
+  readonly goalBranchChoice: GoalGateChoice | null;
+  readonly branchCampaignTree: CampaignTreeConfig | null;
+  readonly branchProgressiveDifficulty: boolean;
   readonly difficultyOverrides: LevelDifficultyModifiers | null;
   readonly maxHalfWidth: number;
   readonly maxHalfWidthSlope: number;
@@ -179,7 +189,7 @@ export class TrailSpine implements SpineView {
     leftStageId: string | null;
     rightStageId: string | null;
     isForkChild: boolean;
-    forkSide: 'none' | 'left' | 'right';
+    forkSide: 'none' | 'left' | 'center' | 'right';
     innerWallRampLength: number;
     seamNoseRadius: number;
     seamWorldX: number;
@@ -255,6 +265,10 @@ export class TrailSpine implements SpineView {
     this.treeDepth = config.treeDepth ?? 0;
     this.isGoalStage = Boolean(config.isGoalStage);
     this.isFinaleGoalStage = Boolean(config.isFinaleGoalStage);
+    this.isLevelEntry = Boolean(config.isLevelEntry);
+    this.goalBranchChoice = config.goalBranchChoice ?? null;
+    this.branchCampaignTree = config.branchCampaignTree ?? null;
+    this.branchProgressiveDifficulty = Boolean(config.branchProgressiveDifficulty);
     this.difficultyOverrides = config.difficultyOverrides ?? null;
     const difficultyTuning = config.difficultyTuning ?? PROGRESSIVE_DIFFICULTY_TUNING;
     this.skirtWidth = config.stage.terrain.skirtWidth;
@@ -279,7 +293,7 @@ export class TrailSpine implements SpineView {
       rightStageId: config.rightStageId,
       isForkChild: config.isForkChild,
       forkSide: config.forkSide,
-      innerWallRampLength: INNER_WALL_RAMP_LENGTH_M,
+      innerWallRampLength: config.isLevelEntry ? 30 : INNER_WALL_RAMP_LENGTH_M,
       seamNoseRadius: SEAM_NOSE_RADIUS_M,
       seamWorldX: config.seamWorldX,
       seamWorldY: config.seamWorldY,
@@ -292,12 +306,15 @@ export class TrailSpine implements SpineView {
     const waveRng = rng.fork('slope_waves');
     this.mogulPhaseA = rng.nextRange(0, Math.PI * 2);
     this.mogulPhaseB = rng.nextRange(0, Math.PI * 2);
-    this.mogulAmplitude = this.isGoalStage ? 0 : config.stage.terrain.mogulDensity * 0.52;
+    this.mogulAmplitude =
+      this.isGoalStage || this.isLevelEntry ? 0 : config.stage.terrain.mogulDensity * 0.52;
     this.pisteWavePhaseA = waveRng.nextRange(0, Math.PI * 2);
     this.pisteWavePhaseB = waveRng.nextRange(0, Math.PI * 2);
     this.pisteWaveAmplitude = this.isGoalStage
       ? 0
-      : clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
+      : this.isLevelEntry
+        ? 0.2
+        : clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
 
     const baseHalfWidth = this.isGoalStage
       ? GOAL_STAGE_HALF_WIDTH_M
@@ -308,6 +325,7 @@ export class TrailSpine implements SpineView {
     let divider: IslandDividerConfig | null = null;
     if (
       !this.isGoalStage &&
+      !this.isLevelEntry &&
       (config.allowIslandDivider ?? true) &&
       this.length >= 220 &&
       rng.nextBool(config.stage.layout.islandDividerChance)
@@ -334,7 +352,7 @@ export class TrailSpine implements SpineView {
 
     // Generate smooth S-curve curvature lobes
     const lobes: CurvatureLobe[] = [];
-    const lobeCount = this.isGoalStage ? 0 : 3;
+    const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
     const minK = config.stage.terrain.curveStrength[0];
     const maxK = config.stage.terrain.curveStrength[1];
     const startSign =
@@ -400,7 +418,9 @@ export class TrailSpine implements SpineView {
         );
       }
       let hw = baseHalfWidth;
-      if (config.isForkChild) {
+      if (this.isLevelEntry) {
+        hw = lerp(config.startHalfWidth, baseHalfWidth, smootherstep(20, 95, s));
+      } else if (config.isForkChild) {
         const blend = smoothstep(0, 38, s);
         hw = lerp(config.startHalfWidth, baseHalfWidth, blend);
       } else if (s < 28) {
@@ -805,6 +825,20 @@ export class TrailSpine implements SpineView {
       if (this.isGoalStage) {
         return 0;
       }
+      if (this.isLevelEntry) {
+        const yawErr = wrapAngle(midBranchYawRad - curYaw);
+        const guideEnv = smootherstep(10, 34, s);
+        let entryK = clamp(yawErr * 0.024, -0.014, 0.014) * guideEnv;
+        if (entryK > 0 && repelDampPos > 0) {
+          entryK *= 1 - repelDampPos;
+        } else if (entryK < 0 && repelDampNeg > 0) {
+          entryK *= 1 - repelDampNeg;
+        }
+        entryK += repelPushK;
+        entryK *= smoothstep(0, 12, s) * (1 - smoothstep(this.length - 36, this.length - 8, s));
+        const maxEntryK = SAFE_CURVATURE_RATIO / Math.max(1, hw + this.skirtWidth);
+        return clamp(entryK, -maxEntryK, maxEntryK);
+      }
       const startEnv = smoothstep(0, 10, s);
       const endEnv = 1 - smoothstep(this.length - 58, this.length - 16, s);
       let k = 0;
@@ -933,6 +967,15 @@ export class TrailSpine implements SpineView {
         const goalPitchRad = -degToRad(1.0);
         const blend = smootherstep(0, GOAL_WIDEN_RAMP_M, s);
         return clamp(lerp(config.startPitchRad, goalPitchRad, blend), -degToRad(40), -degToRad(0.8));
+      }
+      if (this.isLevelEntry) {
+        const entryCruisePitchRad = -degToRad(clamp(basePitchDeg * 0.65, 7.5, 10.5));
+        const startBlend = smootherstep(0, 28, s);
+        const endBlend = smootherstep(this.length - 38, this.length - 2, s);
+        let entryPitch = lerp(config.startPitchRad, entryCruisePitchRad, startBlend);
+        entryPitch = lerp(entryPitch, endPitchTargetRad, endBlend);
+        entryPitch += pitchBiasRad * smootherstep(18, 56, s);
+        return clamp(entryPitch, -degToRad(40), -degToRad(0.8));
       }
       const wave =
         Math.sin(s * rollerFreq * Math.PI * 2 + pitchPhaseA) * 0.5 +
@@ -1296,7 +1339,8 @@ export class TrailSpine implements SpineView {
 
     const isInnerForkSide =
       this._fork.isForkChild &&
-      ((this._fork.forkSide === 'left' && sideSign === 1) ||
+      (this._fork.forkSide === 'center' ||
+        (this._fork.forkSide === 'left' && sideSign === 1) ||
         (this._fork.forkSide === 'right' && sideSign === -1));
 
     const lastIdx = this.lutCount - 1;
@@ -1892,8 +1936,10 @@ export class TrailSpine implements SpineView {
     this.sampleSpineFrame(clampedS, this.scratchFrameA);
     const hw = this.scratchFrameA.halfWidth;
     const isInnerFork =
-      (this._fork.forkSide === 'left' && clampedU > 0) ||
-      (this._fork.forkSide === 'right' && clampedU < 0);
+      this._fork.isForkChild &&
+      (this._fork.forkSide === 'center' ||
+        (this._fork.forkSide === 'left' && clampedU > 0) ||
+        (this._fork.forkSide === 'right' && clampedU < 0));
     const effSkirt = isInnerFork ? this.computeInnerForkSkirtWidth(clampedS) : this.skirtWidth;
     const x = mapRibbonUtoX(clampedU, hw + effSkirt);
     this.evaluateSurfaceAtXInternal(clampedS, x, effSkirt, out);
@@ -1902,7 +1948,10 @@ export class TrailSpine implements SpineView {
   evaluateSurfaceAtX(s: number, x: number, out: RibbonPointOut): void {
     const clampedS = clamp(s, 0, this.length);
     const isInnerFork =
-      (this._fork.forkSide === 'left' && x > 0) || (this._fork.forkSide === 'right' && x < 0);
+      this._fork.isForkChild &&
+      (this._fork.forkSide === 'center' ||
+        (this._fork.forkSide === 'left' && x > 0) ||
+        (this._fork.forkSide === 'right' && x < 0));
     const effSkirt = isInnerFork ? this.computeInnerForkSkirtWidth(clampedS) : this.skirtWidth;
     this.evaluateSurfaceAtXInternal(clampedS, x, effSkirt, out);
   }
@@ -1959,7 +2008,8 @@ export class TrailSpine implements SpineView {
   ): number {
     const absX = Math.abs(x);
     const isInnerFork =
-      ((this._fork.forkSide === 'left' && x > hw) ||
+      (this._fork.forkSide === 'center' ||
+        (this._fork.forkSide === 'left' && x > hw) ||
         (this._fork.forkSide === 'right' && x < -hw)) &&
       this._fork.isForkChild;
 

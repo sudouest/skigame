@@ -551,6 +551,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     if (trailWindow.prev) this.activeSegmentsScratch.push(trailWindow.prev);
     this.activeSegmentsScratch.push(trailWindow.curr);
     if (trailWindow.nextLeft) this.activeSegmentsScratch.push(trailWindow.nextLeft);
+    if (trailWindow.nextCenter) this.activeSegmentsScratch.push(trailWindow.nextCenter);
     if (trailWindow.nextRight) this.activeSegmentsScratch.push(trailWindow.nextRight);
 
     const maxReach = cellSize * 0.75 + 16;

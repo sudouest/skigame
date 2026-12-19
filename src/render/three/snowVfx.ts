@@ -31,6 +31,7 @@ const _stormSkyTint = new THREE.Color('#647b94');
 const _stormSkyTopTint = new THREE.Color('#354861');
 const _stormShadowSnowTint = new THREE.Color('#7a95b3');
 const _biomeTarget = new THREE.Color();
+
 interface NightSkyWaypoint {
   readonly progress: number;
   readonly fog: THREE.Color;
@@ -127,7 +128,7 @@ function wrapModulo(val: number, span: number): number {
 }
 
 /**
- * Camera-local wrapping snow-streak volume (~250 instanced elongated quads) paired with
+ * Camera-local wrapping snow-streak volume (up to 250 instanced elongated quads) paired with
  * `FogExp2` (clamped >= 65m) and shared `uBiomeTint` / `uBlizzardDim` atmospheric sync.
  * Zero per-frame heap allocations inside `sync()`.
  */
@@ -144,6 +145,7 @@ export class SnowVfx {
   private readonly sizeScale = new Float32Array(MAX_SNOW_PARTICLES);
   private snapNextSync = true;
 
+  private readonly gfx: GraphicsUtils;
   private readonly sharedUniforms: SharedLightingUniforms;
   private readonly scene: THREE.Scene;
   private readonly dirLight: THREE.DirectionalLight;
@@ -157,6 +159,7 @@ export class SnowVfx {
     hemiLight: THREE.HemisphereLight,
     sharedUniforms: SharedLightingUniforms,
   ) {
+    this.gfx = gfx;
     this.scene = scene;
     this.dirLight = dirLight;
     this.hemiLight = hemiLight;
@@ -234,7 +237,6 @@ export class SnowVfx {
     this.sharedUniforms.uBlizzardDim.value = blizzardDim;
 
     const clampedFogDist = Math.max(MIN_FOG_DISTANCE_M, weather.fogDistanceM);
-    // density = 1.6 / d yields ~92% fog at d meters while preserving 25m+ crisp hazard silhouettes
     const targetDensity = 1.6 / clampedFogDist;
     const fogAlpha = lerpAlpha >= 1 ? 1 : Math.min(1, Math.max(0.08, frameDtSec * 6));
     this.fog.density += (targetDensity - this.fog.density) * fogAlpha;
@@ -274,9 +276,14 @@ export class SnowVfx {
     this.hemiLight.intensity = 0.85 * (1 - blizzardDim * 0.25) * (1 - sunsetP * 0.18);
 
     // 2. Update camera-local snow-streak particles
+    const tr = simState.campaign.transition;
+    const flurryWave =
+      tr.active && tr.theme === 'dusk_dawn' && (tr.phase === 'closing' || tr.phase === 'opening')
+        ? Math.sin(clamp(tr.veilOpacity, 0, 1) * Math.PI)
+        : 0;
     const targetCount = Math.min(
       MAX_SNOW_PARTICLES,
-      Math.max(0, Math.round(weather.snowParticleCount)),
+      Math.max(0, Math.round(weather.snowParticleCount + 95 * flurryWave)),
     );
     if (targetCount <= 0) {
       this.instancedMesh.count = 0;
@@ -284,7 +291,7 @@ export class SnowVfx {
     }
 
     const dt = Math.min(0.1, Math.max(0, frameDtSec));
-    const windX = weather.windLateral;
+    const windX = weather.windLateral + 3.5 * flurryWave;
     camera.updateMatrixWorld();
     camera.getWorldDirection(_camForward);
     const camX = camera.position.x + _camForward.x * 11;
@@ -317,5 +324,9 @@ export class SnowVfx {
 
     this.instancedMesh.count = targetCount;
     this.instancedMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.gfx.disposeObject(this.instancedMesh);
   }
 }

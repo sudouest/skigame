@@ -134,8 +134,11 @@ export function resolveTrailGateSignSpec(stageId?: string | null): TrailGateSign
 export function resolveForkGateSignStyle(
   segmentId: number,
   segmentSeed: number,
-  forkSide?: 'left' | 'right',
+  forkSide?: 'left' | 'center' | 'right',
 ): TrailGateSignStyle {
+  if (forkSide === 'center') {
+    return 'hanging';
+  }
   const leftIsHanging = (hashCoords2DU32(segmentId, segmentSeed, 0x51a7e9c3) & 1) === 1;
   if (forkSide === 'right') {
     return leftIsHanging ? 'mounted' : 'hanging';

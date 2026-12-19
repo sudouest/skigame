@@ -8,10 +8,11 @@ import {
 import { clamp, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
-import type { LevelDifficultyModifiers } from '../content/campaignLevels';
+import type { GoalGateChoice, LevelDifficultyModifiers } from '../content/campaignLevels';
 import type { LandscapeProfile, PisteSurfaceType, StageDef } from '../content/types';
 import {
   createSpineFrameOut,
+  type CampaignTreeConfig,
   type ChunkRangeOut,
   type PisteHeightOut,
   type RibbonPointOut,
@@ -76,7 +77,7 @@ export interface TrailSegmentConfig {
   readonly leftStageId: string | null;
   readonly rightStageId: string | null;
   readonly isForkChild: boolean;
-  readonly forkSide: 'none' | 'left' | 'right';
+  readonly forkSide: 'none' | 'left' | 'center' | 'right';
   readonly seamWorldX: number;
   readonly seamWorldY: number;
   readonly seamWorldZ: number;
@@ -92,6 +93,10 @@ export interface TrailSegmentConfig {
   readonly treeDepth?: number;
   readonly isGoalStage?: boolean;
   readonly isFinaleGoalStage?: boolean;
+  readonly isLevelEntry?: boolean;
+  readonly goalBranchChoice?: GoalGateChoice | null;
+  readonly branchCampaignTree?: CampaignTreeConfig | null;
+  readonly branchProgressiveDifficulty?: boolean;
   readonly difficultyOverrides?: LevelDifficultyModifiers | null;
   /** Optional pre-computed horizon spine adopted directly with zero geometry recomputation. */
   readonly existingSpine?: TrailSpine;
@@ -115,11 +120,16 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly treeDepth: number;
   readonly isGoalStage: boolean;
   readonly isFinaleGoalStage: boolean;
+  readonly isLevelEntry: boolean;
+  readonly goalBranchChoice: GoalGateChoice | null;
+  readonly branchCampaignTree: CampaignTreeConfig | null;
+  readonly branchProgressiveDifficulty: boolean;
   readonly skirtWidth: number;
   readonly chunkLength = DEFAULT_CHUNK_LENGTH_M;
   readonly chunkCount: number;
   prevSegmentId: number | null;
   nextLeftId: number | null = null;
+  nextCenterId: number | null = null;
   nextRightId: number | null = null;
 
   private readonly _fork: {
@@ -128,7 +138,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     leftStageId: string | null;
     rightStageId: string | null;
     isForkChild: boolean;
-    forkSide: 'none' | 'left' | 'right';
+    forkSide: 'none' | 'left' | 'center' | 'right';
     innerWallRampLength: number;
     seamNoseRadius: number;
     seamWorldX: number;
@@ -161,6 +171,10 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.treeDepth = this.spine.treeDepth;
     this.isGoalStage = this.spine.isGoalStage;
     this.isFinaleGoalStage = this.spine.isFinaleGoalStage;
+    this.isLevelEntry = this.spine.isLevelEntry;
+    this.goalBranchChoice = this.spine.goalBranchChoice;
+    this.branchCampaignTree = this.spine.branchCampaignTree;
+    this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
     this.skirtWidth = this.spine.skirtWidth;
     this.chunkCount = Math.ceil(this.length / this.chunkLength);
     this.prevSegmentId = config.prevSegmentId;
@@ -195,7 +209,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
 
     // Generate elliptical surface patches (ice / powder) avoiding immediate seam edges
     const patches: SurfacePatch[] = [];
-    if (!this.isGoalStage) {
+    if (!this.isGoalStage && !this.isLevelEntry) {
       const patchCandidateCount = Math.floor(this.length / 28);
       for (let i = 1; i < patchCandidateCount; i++) {
         const sCenter = i * 28 + rng.nextRange(-6, 6);

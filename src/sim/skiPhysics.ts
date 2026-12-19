@@ -8,7 +8,12 @@ import {
   smoothstep,
   wrapAngle,
 } from '../core/math';
-import { GOAL_STAGE_MOTION_TUNING, GOAL_STOP_TARGET_S } from '../content/campaignLevels';
+import {
+  GOAL_STAGE_LENGTH_M,
+  GOAL_STAGE_MOTION_TUNING,
+  GOAL_STOP_TARGET_S,
+  LEVEL_TRANSITION_TUNING,
+} from '../content/campaignLevels';
 import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
 import type { SkierDef, SurfaceType } from '../content/types';
 import type {
@@ -440,6 +445,7 @@ export class SkiPhysics {
 
     const surfaceType: SurfaceType = this.activeRampIndex >= 0 ? 'packed' : surface.surfaceType;
     const params = this.computeSurfaceDynamics(surfaceType, surface.pisteWeight, skierDef);
+    const effectivePointerDelta = intent.pointerSteerDelta;
     const steerInput = clamp(intent.steer + intent.pointerSteerDelta * POINTER_STEER_GAIN, -1, 1);
     const rawBrake = clamp(
       intent.brakeAmount !== undefined ? intent.brakeAmount : intent.brake ? 1 : 0,
@@ -489,10 +495,11 @@ export class SkiPhysics {
           ),
         )
       : baseTurnRateRad;
-    skier.headingRad = wrapAngle(skier.headingRad - steerInput * turnRateRad * dt);
 
     const trailYaw = Math.atan2(-surface.tangentX, -surface.tangentZ);
     const fallLineYaw = Math.atan2(-surface.fallLineX, -surface.fallLineZ);
+    skier.headingRad = wrapAngle(skier.headingRad - steerInput * turnRateRad * dt);
+
     const deltaTrail = angleDelta(trailYaw, skier.headingRad);
     const absDeltaTrail = Math.abs(deltaTrail);
 
@@ -582,7 +589,7 @@ export class SkiPhysics {
         this.stepGoalStageMotion(
           dt,
           steerInput,
-          intent.pointerSteerDelta,
+          effectivePointerDelta,
           brakeAmount,
           surface,
           trailYaw,

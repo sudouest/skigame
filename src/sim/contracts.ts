@@ -191,7 +191,7 @@ export interface RebaseInfo {
   readonly lastDeltaZ: number;
 }
 
-export type TrailSlotRole = 'prev' | 'curr' | 'nextLeft' | 'nextRight';
+export type TrailSlotRole = 'prev' | 'curr' | 'nextLeft' | 'nextCenter' | 'nextRight';
 export type TrailForkMode = 'normal' | 'lock' | 'tour';
 
 export interface ChunkRangeOut {
@@ -344,7 +344,7 @@ export interface SpineForkMeta {
   readonly rightStageId: string | null;
   /** True when this segment starts immediately downstream of a fork seam (s = 0). */
   readonly isForkChild: boolean;
-  readonly forkSide: 'none' | 'left' | 'right';
+  readonly forkSide: 'none' | 'left' | 'center' | 'right';
   /** Distance from s = 0 over which the inner snowbank ramps from 0 to full height. */
   readonly innerWallRampLength: number;
   /** Rounded soft-bumper V-wedge nose radius at the split apex (meters). */
@@ -668,8 +668,8 @@ export interface SegmentLandmarkRequirement {
   readonly yawPolicy?: LandmarkYawPolicy;
   /** Stage ID for 'forkArch' iconographic branch gate badge. */
   readonly badgeStageId?: string;
-  /** Which fork branch this gate frames ('left' or 'right'). */
-  readonly forkSide?: 'left' | 'right';
+  /** Which fork branch this gate frames ('left', 'center', or 'right'). */
+  readonly forkSide?: 'left' | 'center' | 'right';
   /** Half-width in meters of the branch opening framed by this gate. */
   readonly gateHalfWidth?: number;
 }
@@ -688,10 +688,13 @@ export interface TerrainSegmentView {
   readonly treeDepth?: number;
   readonly isGoalStage?: boolean;
   readonly isFinaleGoalStage?: boolean;
+  readonly isLevelEntry?: boolean;
+  readonly goalBranchChoice?: GoalGateChoice | null;
   readonly chunkLength: number;
   readonly chunkCount: number;
   readonly prevSegmentId: number | null;
   readonly nextLeftId: number | null;
+  readonly nextCenterId?: number | null;
   readonly nextRightId: number | null;
   readonly fork: SegmentForkMeta;
   readonly landmarks: readonly SegmentLandmarkRequirement[];
@@ -708,6 +711,7 @@ export interface TrailWindowView {
   readonly prev: TerrainSegmentView | null;
   readonly curr: TerrainSegmentView;
   readonly nextLeft: TerrainSegmentView | null;
+  readonly nextCenter?: TerrainSegmentView | null;
   readonly nextRight: TerrainSegmentView | null;
 }
 
@@ -1043,6 +1047,47 @@ export interface CampaignTreeConfig {
   readonly isFinaleLevel: boolean;
 }
 
+export type LevelTransitionPhase = 'none' | 'closing' | 'hold' | 'opening';
+export type LevelTransitionTheme = 'dawn_banner' | 'dusk_dawn';
+export type LevelTransitionStage = 'banner' | 'dusk' | 'dawn';
+export type LevelTransitionKind =
+  | 'none'
+  | 'next'
+  | 'replay'
+  | 'restart'
+  | 'endless'
+  | 'timeout';
+
+export interface LevelTransitionState {
+  readonly active: boolean;
+  readonly phase: LevelTransitionPhase;
+  readonly kind: LevelTransitionKind;
+  readonly theme: LevelTransitionTheme;
+  readonly stage: LevelTransitionStage;
+  readonly phaseProgress: number;
+  readonly veilOpacity: number;
+  readonly cardOpacity: number;
+  readonly kicker: string;
+  readonly title: string;
+  readonly subtitle: string;
+}
+
+export function createInactiveLevelTransitionState(): LevelTransitionState {
+  return {
+    active: false,
+    phase: 'none',
+    kind: 'none',
+    theme: 'dusk_dawn',
+    stage: 'dusk',
+    phaseProgress: 0,
+    veilOpacity: 0,
+    cardOpacity: 0,
+    kicker: '',
+    title: '',
+    subtitle: '',
+  };
+}
+
 export interface CampaignState {
   readonly active: boolean;
   readonly levelNumber: number;
@@ -1062,6 +1107,7 @@ export interface CampaignState {
   readonly levelDistanceM: number;
   readonly levelElapsedSec: number;
   readonly goalTimeRemainingSec: number;
+  readonly transition: LevelTransitionState;
 }
 
 export function createInactiveCampaignState(): CampaignState {
@@ -1084,6 +1130,7 @@ export function createInactiveCampaignState(): CampaignState {
     levelDistanceM: 0,
     levelElapsedSec: 0,
     goalTimeRemainingSec: 0,
+    transition: createInactiveLevelTransitionState(),
   };
 }
 
@@ -1191,7 +1238,7 @@ export interface SimEventMap {
     readonly invulnerableSec: number;
   };
   FORK_ENTERED: {
-    readonly chosenSide: 'left' | 'right';
+    readonly chosenSide: 'left' | 'center' | 'right';
     readonly newSegmentId: number;
     readonly newStageId: string;
     readonly previousStageId: string;

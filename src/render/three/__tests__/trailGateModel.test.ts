@@ -8,6 +8,7 @@ import type {
   TerrainSegmentView,
   TrailWindowView,
 } from '../../../sim/contracts';
+import { createMutablePlayerIntent } from '../../../sim/contracts';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
@@ -665,6 +666,60 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       expect(resetBg.b).toBeCloseTo(morningBg.b, 3);
       expect(resetFog.r).toBeCloseTo(morningFog.r, 3);
       expect(resetFog.b).toBeCloseTo(morningFog.b, 3);
+      expect(renderer.runLeakCheck(0, false).totalLeaks).toBe(0);
+    } finally {
+      renderer.dispose();
+      sim.dispose();
+    }
+  });
+
+  it('sweeps ThreeRenderer sky and fog smoothly from twilight back to morning across seamless Center Goal Gate traversal with 0 GPU leaks', () => {
+    const sim = new SkiSimulation({
+      seed: 222,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    const renderer = new ThreeRenderer(null, sim.eventBus, undefined, { headless: true });
+    try {
+      const st = sim.getState();
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      expect(st.trailWindow.nextLeft).not.toBeNull();
+      expect(st.trailWindow.nextCenter).not.toBeNull();
+      expect(st.trailWindow.nextRight).not.toBeNull();
+
+      // Scrub to twilight on Goal Stage and let SnowVfx sky/fog settle
+      sim.setClockElapsedRatio(0.85);
+      for (let i = 0; i < 45; i++) {
+        renderer.sync(st, 1, 1 / 60);
+      }
+      const twilightBg = (renderer.scene.background as THREE.Color).clone();
+      const genBefore = st.worldGeneration;
+
+      // Ski seamlessly through Center gate -> no worldGeneration cut, twilight starts sweeping to dawn
+      for (let i = 0; i < 900 && st.campaign.levelNumber === 1; i++) {
+        const steer =
+          i < 18 ? 0.6 : Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
+        sim.savePreviousPoses();
+        sim.step(1 / 60, { steer, pointerSteerDelta: 0, brake: false });
+        renderer.sync(st, 1, 1 / 60);
+      }
+      expect(st.campaign.levelNumber).toBe(2);
+      expect(st.worldGeneration).toBe(genBefore);
+
+      // Step 3s down Level 2 entry track while twilight smoothly fast-forwards back into bright morning
+      const neutral = createMutablePlayerIntent();
+      for (let i = 0; i < 180; i++) {
+        sim.savePreviousPoses();
+        sim.step(1 / 60, neutral);
+        renderer.sync(st, 1, 1 / 60);
+      }
+
+      const morningBg = renderer.scene.background as THREE.Color;
+      const morningFog = (renderer.scene.fog as THREE.FogExp2).color;
+      expect(st.worldGeneration).toBe(genBefore);
+      expect(st.sunsetProgress).toBeLessThan(0.05);
+      expect(morningBg.b).toBeGreaterThan(twilightBg.b + 0.12);
+      expect(morningFog.g).toBeGreaterThan(0.7);
       expect(renderer.runLeakCheck(0, false).totalLeaks).toBe(0);
     } finally {
       renderer.dispose();

@@ -278,6 +278,47 @@ export class LayoutEngine {
     let rampCount = 0;
     let slalomGateCount = 0;
 
+    if (segment.isLevelEntry) {
+      const presentRules = segment.stage.layout.presents;
+      if (presentRules.length > 0) {
+        const entryRule = this.pickWeightedSpawnRule(presentRules, segRng);
+        const presentDef = entryRule ? getPresentDef(entryRule.targetId) : undefined;
+        if (presentDef) {
+          for (let i = 0; i < 3; i++) {
+            const s = 68 + i * 34;
+            if (s >= segment.length - 18) break;
+            segment.sampleSpineFrame(s, this.scratchFrame);
+            const hw = this.scratchFrame.halfWidth;
+            const safeX = segment.sampleSafeX(s);
+            const x = clamp(safeX + (i - 1) * 1.6, -(hw - 2.2), hw - 2.2);
+            this.samplePlacementSurface(segment, s, x, mountainField);
+            const idx = pools.presents.add(
+              presentDef.id,
+              segment.id,
+              this.scratchPlacement.posX,
+              this.scratchPlacement.posY,
+              this.scratchPlacement.posZ,
+              segRng.nextRange(0, Math.PI * 2),
+              this.scratchPlacement.normalX,
+              this.scratchPlacement.normalY,
+              this.scratchPlacement.normalZ,
+            );
+            if (idx >= 0) {
+              presentCount++;
+            }
+          }
+        }
+      }
+      return {
+        deliveryZoneCount,
+        hazardCount,
+        presentCount,
+        creatureCount,
+        rampCount,
+        slalomGateCount,
+      };
+    }
+
     const minContentS = segment.fork.isForkChild ? 20 : 22;
     const maxHazardS = segment.fork.hasFork
       ? segment.fork.obstacleFreeStartS - 2
@@ -870,11 +911,15 @@ export class LayoutEngine {
 
       // Keep hazards strictly on this child's own piste side inside the early fork V-wedge (s < 45m)
       const minX =
-        segment.fork.isForkChild && segment.fork.forkSide === 'right' && s < 45
+        segment.fork.isForkChild &&
+        (segment.fork.forkSide === 'right' || segment.fork.forkSide === 'center') &&
+        s < 45
           ? -(hw - 1.0)
           : -(hw + 1.0);
       const maxX =
-        segment.fork.isForkChild && segment.fork.forkSide === 'left' && s < 45
+        segment.fork.isForkChild &&
+        (segment.fork.forkSide === 'left' || segment.fork.forkSide === 'center') &&
+        s < 45
           ? hw - 1.0
           : hw + 1.0;
       x = clamp(x, minX, maxX);

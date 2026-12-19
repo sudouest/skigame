@@ -5,6 +5,7 @@ import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,
   GOAL_STOP_TARGET_S,
+  LEVEL_ENTRY_LENGTH_M,
   getCampaignLevelDef,
 } from '../../content/campaignLevels';
 import { GOAL_STAGE_ID } from '../../content/stages';
@@ -150,8 +151,18 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(win.curr.stageId).toBe(GOAL_STAGE_ID);
       expect(win.curr.length).toBe(GOAL_STAGE_LENGTH_M);
       expect(win.curr.fork.hasFork).toBe(false);
-      expect(win.nextLeft).toBeNull();
-      expect(win.nextRight).toBeNull();
+      expect(win.nextLeft?.isLevelEntry).toBe(true);
+      expect(win.nextLeft?.goalBranchChoice).toBe('replay');
+      expect(win.nextCenter?.isLevelEntry).toBe(true);
+      expect(win.nextCenter?.goalBranchChoice).toBe('next');
+      expect(win.nextRight?.isLevelEntry).toBe(true);
+      expect(win.nextRight?.goalBranchChoice).toBe('restart');
+      if (lvlNum === CAMPAIGN_LEVEL_COUNT) {
+        expect(win.nextCenter!.branchCampaignTree).toBeNull();
+        expect(win.nextCenter!.branchProgressiveDifficulty).toBe(true);
+      } else {
+        expect(win.nextCenter!.branchCampaignTree?.levelNumber).toBe(lvlNum + 1);
+      }
       expect(win.curr.isFinaleGoalStage).toBe(lvlNum === CAMPAIGN_LEVEL_COUNT);
       expect(win.curr.landmarks.some((lm) => lm.badgeStageId === 'goal:finish')).toBe(true);
       expect(
@@ -249,7 +260,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       (st as { deliveredTotal: number }).deliveredTotal = 3;
       expect(st.sunsetProgress).toBeCloseTo(0.99, 2);
 
-      // Step past timeRemainingSec -> triggers automatic rollback retry on Level 2
+      // Step past timeRemainingSec -> enters dusk-to-dawn closing transition before resetting Level 2
       for (let i = 0; i < 120 && timeOutEvents.length === 0; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
@@ -258,13 +269,29 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(timeOutEvents).toHaveLength(1);
       expect(timeOutEvents[0]!.levelNumber).toBe(2);
       expect(timeOutEvents[0]!.revertedScore).toBe(300);
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.phase).toBe('closing');
+      expect(st.campaign.transition.theme).toBe('dusk_dawn');
+      expect(st.campaign.transition.stage).toBe('dusk');
+      expect(st.campaign.transition.kind).toBe('timeout');
+      expect(st.worldGeneration).toBe(genBeforeTimeout);
+      expect(levelStartEvents).toHaveLength(0);
 
+      // Step through closing until twilight hold swaps cleanly into fresh dawn Level 2 attempt
+      for (let i = 0; i < 120 && st.worldGeneration === genBeforeTimeout; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+
+      expect(st.worldGeneration).toBe(genBeforeTimeout + 1);
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.phase).toBe('hold');
+      expect(st.campaign.transition.stage).toBe('dawn');
       expect(levelStartEvents).toHaveLength(1);
       expect(levelStartEvents[0]!.reason).toBe('timeout');
       expect(levelStartEvents[0]!.attemptNumber).toBe(2);
 
       expect(st.gameOver).toBe(false);
-      expect(st.worldGeneration).toBe(genBeforeTimeout + 1);
       expect(st.campaign.levelNumber).toBe(2);
       expect(st.campaign.attemptNumber).toBe(2);
       expect(st.score).toBe(300);
@@ -272,12 +299,31 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
       expect(st.sunsetProgress).toBe(0);
       expect(st.trailWindow.curr.seed).not.toBe(seedBeforeTimeout);
+
+      // Hold & early opening keep the level timer frozen until openingClockGraceRatio elapses
+      for (let i = 0; i < 120 && st.campaign.transition.phase === 'hold'; i++) {
+        expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+        expect(st.clockDrainRate).toBe(0);
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      expect(st.campaign.transition.phase).toBe('opening');
+      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+
+      for (let i = 0; i < 180 && st.campaign.transition.active; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      expect(st.campaign.transition.active).toBe(false);
+      expect(st.campaign.transition.phase).toBe('none');
+      expect(st.timeRemainingSec).toBeLessThan(level2Def.clockLimitSec);
+      expect(st.clockDrainRate).toBeGreaterThan(0);
     } finally {
       sim.dispose();
     }
   });
 
-  it('coasts to a stop on Goal Stage plaza, allows deliberate re-glide, and routes all 3 Choice Gates + L12 Finale to Endless', () => {
+  it('coasts to a stop on Goal Stage plaza, splits into 3 diverging level-entry trails at the gates, and seamlessly connects all levels + dawn sweep', () => {
     const sim = new SkiSimulation({
       seed: 303,
       gameMode: 'campaign',
@@ -296,6 +342,28 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(goalEvents).toHaveLength(1);
       expect(goalEvents[0]!.isCampaignFinale).toBe(false);
 
+      // All 3 live exit trails attach directly to the Goal Stage gate plane with wide downstream separation
+      const winL1 = st.trailWindow;
+      expect(winL1.nextLeft).not.toBeNull();
+      expect(winL1.nextCenter).not.toBeNull();
+      expect(winL1.nextRight).not.toBeNull();
+      expect(winL1.nextLeft!.isLevelEntry).toBe(true);
+      expect(winL1.nextCenter!.isLevelEntry).toBe(true);
+      expect(winL1.nextRight!.isLevelEntry).toBe(true);
+      expect(winL1.nextLeft!.goalBranchChoice).toBe('replay');
+      expect(winL1.nextCenter!.goalBranchChoice).toBe('next');
+      expect(winL1.nextRight!.goalBranchChoice).toBe('restart');
+      expect(winL1.nextCenter!.length).toBe(LEVEL_ENTRY_LENGTH_M);
+
+      const fLeftEnd = createSpineFrameOut();
+      const fCenterEnd = createSpineFrameOut();
+      const fRightEnd = createSpineFrameOut();
+      winL1.nextLeft!.sampleSpineFrame(LEVEL_ENTRY_LENGTH_M, fLeftEnd);
+      winL1.nextCenter!.sampleSpineFrame(LEVEL_ENTRY_LENGTH_M, fCenterEnd);
+      winL1.nextRight!.sampleSpineFrame(LEVEL_ENTRY_LENGTH_M, fRightEnd);
+      expect(Math.hypot(fLeftEnd.posX - fCenterEnd.posX, fLeftEnd.posZ - fCenterEnd.posZ)).toBeGreaterThan(40);
+      expect(Math.hypot(fRightEnd.posX - fCenterEnd.posX, fRightEnd.posZ - fCenterEnd.posZ)).toBeGreaterThan(40);
+
       const frozenTime = st.timeRemainingSec;
       const neutralIntent = createMutablePlayerIntent();
       for (let i = 0; i < 480; i++) {
@@ -311,11 +379,12 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.surfaceSample.s).toBeGreaterThan(20);
       expect(st.surfaceSample.s).toBeLessThanOrEqual(GOAL_STOP_TARGET_S + 8);
 
-      // Give bonus score before choosing Center gate -> should carry into Level 2
+      // Scrub near twilight & give bonus score before skiing through the Center gate -> seamless L1 -> L2 + dawn sweep
+      sim.setClockElapsedRatio(0.8);
+      expect(st.sunsetProgress).toBeGreaterThan(0.7);
       (st as { score: number }).score = 450;
       const genL1 = st.worldGeneration;
 
-      // Deliberate steer dwell engages glide toward the Center gate (Next Level)
       const steerHoldIntent = createMutablePlayerIntent();
       steerHoldIntent.steer = 0.6;
       for (let i = 0; i < 18; i++) {
@@ -324,7 +393,6 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       }
       expect(st.currSkier.speed).toBeGreaterThan(1.0);
 
-      // Steer gently back toward x = 0 center lane and advance past s >= 125m
       for (let i = 0; i < 600 && gateEvents.length === 0; i++) {
         const alignIntent = createMutablePlayerIntent();
         alignIntent.steer = Math.max(-0.35, Math.min(0.35, -st.surfaceSample.x * 0.08));
@@ -336,28 +404,64 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(gateEvents[0]!.choice).toBe('next');
       expect(gateEvents[0]!.fromLevel).toBe(1);
       expect(gateEvents[0]!.toLevel).toBe(2);
+      expect(st.worldGeneration).toBe(genL1);
+      expect(st.campaign.inGoalStage).toBe(false);
       expect(st.campaign.levelNumber).toBe(2);
-      expect(st.worldGeneration).toBe(genL1 + 1);
       expect(st.score).toBe(450);
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.phase).toBe('opening');
+      expect(st.campaign.transition.theme).toBe('dawn_banner');
+      expect(st.campaign.transition.stage).toBe('banner');
+      expect(st.campaign.transition.veilOpacity).toBe(0);
 
-      // Test Left Gate (Replay) -> reverts score earned during L2 back to 450
+      // Grace period holds Level 2 clock paused while night fast-forwards into morning
+      for (let i = 0; i < 45; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutralIntent);
+      }
+      expect(st.clockDrainRate).toBe(0);
+      expect(st.sunsetProgress).toBeGreaterThan(0.15);
+      expect(st.sunsetProgress).toBeLessThan(0.75);
+
+      // Completing ~2.6s dawn sweep promotes Level 2 entry track, prunes Left/Right exits, and restores daylight
+      for (let i = 0; i < 200; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutralIntent);
+      }
+      expect(st.worldGeneration).toBe(genL1);
+      expect(st.sunsetProgress).toBeLessThan(0.05);
+      expect(st.clockDrainRate).toBeGreaterThan(0);
+      expect(st.campaign.transition.active).toBe(false);
+      expect(st.trailWindow.curr.isLevelEntry).toBe(true);
+      expect(st.trailWindow.curr.goalBranchChoice).toBe('next');
+      expect(st.trailWindow.nextCenter).toBeNull();
+
+      // Test Left Gate (Replay) -> reverts score earned during L2 back to 450 without worldGeneration cut
       (st as { score: number }).score = 790;
       expect(sim.jumpToGoalStageForQA()).toBe(true);
-      const seedL2Attempt1 = st.trailWindow.curr.seed;
+      const genBeforeReplay = st.worldGeneration;
       const steerLeft = createMutablePlayerIntent();
-      steerLeft.steer = -1.0;
       for (let i = 0; i < 900 && gateEvents.length < 2; i++) {
         steerLeft.steer = st.surfaceSample.x > -18.0 ? -0.9 : 0;
         sim.savePreviousPoses();
         sim.step(FIXED_DT, steerLeft);
       }
       expect(gateEvents[1]!.choice).toBe('replay');
+      expect(st.worldGeneration).toBe(genBeforeReplay);
       expect(st.campaign.levelNumber).toBe(2);
       expect(st.score).toBe(450);
-      expect(st.trailWindow.curr.seed).not.toBe(seedL2Attempt1);
 
-      // Test Right Gate (Restart from Level 1) -> resets level to 1 and score to 0
+      for (let i = 0; i < 200; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutralIntent);
+      }
+      expect(st.trailWindow.curr.isLevelEntry).toBe(true);
+      expect(st.trailWindow.curr.goalBranchChoice).toBe('replay');
+      expect(st.campaign.levelNumber).toBe(2);
+
+      // Test Right Gate (Restart from Level 1) -> seamlessly routes onto Level 1 branch and resets score to 0
       expect(sim.jumpToGoalStageForQA()).toBe(true);
+      const genBeforeRestart = st.worldGeneration;
       const steerRight = createMutablePlayerIntent();
       for (let i = 0; i < 900 && gateEvents.length < 3; i++) {
         steerRight.steer = st.surfaceSample.x < 18.0 ? 0.9 : 0;
@@ -366,10 +470,11 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       }
       expect(gateEvents[2]!.choice).toBe('restart');
       expect(gateEvents[2]!.toLevel).toBe(1);
+      expect(st.worldGeneration).toBe(genBeforeRestart);
       expect(st.campaign.levelNumber).toBe(1);
       expect(st.score).toBe(0);
 
-      // Test Level 12 Finale -> Center Gate enters Endless Slopes with preserved score & no timeout
+      // Test Level 12 Finale -> Center Gate seamlessly enters Endless Slopes & sweeps midnight to morning
       sim.startCampaignLevel(CAMPAIGN_LEVEL_COUNT, 'qa', {
         score: 2100,
         deliveredTotal: 14,
@@ -377,6 +482,9 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       });
       expect(sim.jumpToGoalStageForQA()).toBe(true);
       expect(goalEvents[goalEvents.length - 1]!.isCampaignFinale).toBe(true);
+      sim.setClockElapsedRatio(0.85);
+      const genL12 = st.worldGeneration;
+
       for (let i = 0; i < 900 && gateEvents.length < 4; i++) {
         const centerIntent = createMutablePlayerIntent();
         if (i < 16) {
@@ -392,18 +500,23 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(gateEvents[3]!.fromLevel).toBe(12);
       expect(gateEvents[3]!.toLevel).toBeNull();
       expect(gateEvents[3]!.enteredEndless).toBe(true);
+      expect(st.worldGeneration).toBe(genL12);
       expect(st.gameMode).toBe('endless');
       expect(st.clockEnabled).toBe(false);
       expect(st.campaign.active).toBe(false);
       expect(st.campaign.campaignCompleted).toBe(true);
       expect(st.campaign.endlessUnlockedFromFinale).toBe(true);
       expect(st.score).toBe(2100);
+      expect(st.campaign.transition.theme).toBe('dawn_banner');
+      expect(st.campaign.transition.kind).toBe('endless');
 
-      // Endless mode runs smoothly with zero countdown fail state
-      for (let i = 0; i < 400; i++) {
+      // Endless mode sweeps twilight back to morning and skis cleanly with zero fail state
+      for (let i = 0; i < 250; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, neutralIntent);
       }
+      expect(st.worldGeneration).toBe(genL12);
+      expect(st.sunsetProgress).toBeLessThan(0.05);
       expect(st.gameOver).toBe(false);
       expect(st.gameMode).toBe('endless');
       expect(st.distanceM).toBeGreaterThan(100);
@@ -452,6 +565,47 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         sim.step(FIXED_DT, neutral);
       }
       expect(st.currSkier.speed).toBeGreaterThan(2.5);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('cancels pending timeout closing transition cleanly when a manual level start or reset interrupts it', () => {
+    const sim = new SkiSimulation({
+      seed: 505,
+      gameMode: 'campaign',
+      campaignLevel: 2,
+    });
+    try {
+      const st = sim.getState();
+      const timeoutEvents: Array<SimEventMap['LEVEL_TIMED_OUT']> = [];
+      sim.eventBus.on('LEVEL_TIMED_OUT', (ev) => timeoutEvents.push(ev));
+
+      sim.setClockElapsedRatio(0.99);
+      const neutral = createMutablePlayerIntent();
+      for (let i = 0; i < 120 && timeoutEvents.length === 0; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+
+      expect(timeoutEvents).toHaveLength(1);
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.phase).toBe('closing');
+      expect(st.campaign.transition.theme).toBe('dusk_dawn');
+      expect(st.campaign.levelNumber).toBe(2);
+
+      // Manual jump cancels the pending Level 2 timeout rollback immediately
+      sim.startCampaignLevel(4, 'qa');
+      expect(st.campaign.transition.active).toBe(false);
+      expect(st.campaign.transition.phase).toBe('none');
+      expect(st.campaign.levelNumber).toBe(4);
+
+      for (let i = 0; i < 120; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.levelNumber).toBe(4);
+      expect(st.campaign.transition.active).toBe(false);
     } finally {
       sim.dispose();
     }
