@@ -1,4 +1,3 @@
-import { ENDLESS_MODE_NAME } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getStageDef } from '../content/stages';
 import type { SkierDef, SkierSkillTier, StageBadge } from '../content/types';
@@ -818,36 +817,27 @@ export function buildControlsHelpModel(
 }
 
 export interface CampaignGoalDisplayInfo {
-  readonly pillText: string;
   readonly goalHeading: string;
   readonly goalSubtext: string;
-  readonly gateNextLabel: string;
 }
 
 export function formatCampaignGoalDisplay(campaign: CampaignState): CampaignGoalDisplayInfo {
   if (!campaign.active) {
     return {
-      pillText: campaign.endlessUnlockedFromFinale ? ENDLESS_MODE_NAME : '',
       goalHeading: '',
       goalSubtext: '',
-      gateNextLabel: 'Next Level',
     };
   }
   const isFinale = campaign.levelNumber >= campaign.totalLevels;
-  const pillText = `Lv ${campaign.levelNumber}/${campaign.totalLevels} · ${campaign.levelName}`;
   if (isFinale) {
     return {
-      pillText,
       goalHeading: `Campaign Complete! · Level ${campaign.levelNumber} Cleared`,
       goalSubtext: 'All 12 alpine challenges mastered — carve center for Endless Slopes!',
-      gateNextLabel: ENDLESS_MODE_NAME,
     };
   }
   return {
-    pillText,
     goalHeading: `Level ${campaign.levelNumber} Complete · ${campaign.levelName}`,
     goalSubtext: 'Coast to check your stats, then steer through one of the three gates ahead.',
-    gateNextLabel: `Next (Lv ${campaign.levelNumber + 1})`,
   };
 }
 

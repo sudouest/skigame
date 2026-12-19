@@ -117,14 +117,21 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       const treeCfg = ctrl.buildTreeConfig()!;
 
       const win = new TrailWindow(started.levelSeed, def.startStageId, undefined, undefined, false, undefined, 'normal', treeCfg);
-      expect(win.curr.treeDepth).toBe(1);
+      expect(win.curr.isLevelEntry).toBe(true);
+      expect(win.curr.length).toBe(LEVEL_ENTRY_LENGTH_M);
+      expect(win.curr.treeDepth).toBe(0);
       expect(win.curr.isGoalStage).toBe(false);
-      expect(win.curr.fork.hasFork).toBe(true);
+      expect(win.curr.fork.hasFork).toBe(false);
+      expect(win.nextLeft).not.toBeNull();
+      expect(win.nextLeft!.isLevelEntry).toBe(false);
+      expect(win.nextLeft!.treeDepth).toBe(1);
+      expect(win.nextLeft!.fork.hasFork).toBe(true);
+      expect(win.nextRight).toBeNull();
       expect(def.allowedStageIds).toContain(win.curr.stageId);
 
-      // Walk alternating Left / Right forks lazily down to depth == treeDepth
-      let depthSteps = 1;
-      for (let hop = 0; hop < def.treeDepth + 2 && !win.curr.isGoalStage; hop++) {
+      // Walk quiet entry -> alternating Left / Right forks lazily down to depth == treeDepth
+      let depthSteps = 0;
+      for (let hop = 0; hop < def.treeDepth + 3 && !win.curr.isGoalStage; hop++) {
         const useRight = hop % 2 === 1 && win.nextRight !== null;
         const nextSeg = useRight ? win.nextRight! : win.nextLeft!;
         expect(nextSeg).toBeDefined();
@@ -607,6 +614,48 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       }
       expect(st.campaign.levelNumber).toBe(4);
       expect(st.campaign.transition.active).toBe(false);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('starts both campaign Level 1 and Endless Slopes runs with a quiet level-entry stretch before the first stage', () => {
+    const sim = new SkiSimulation({
+      seed: 77,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const checkQuietEntry = (label: string): void => {
+        const st = sim.getState();
+        const curr = st.trailWindow.curr;
+        expect(curr.isLevelEntry, `${label}: isLevelEntry`).toBe(true);
+        expect(curr.length, `${label}: length`).toBe(LEVEL_ENTRY_LENGTH_M);
+        expect(curr.fork.hasFork, `${label}: no fork on entry`).toBe(false);
+        expect(st.trailWindow.nextLeft, `${label}: nextLeft exists`).not.toBeNull();
+        expect(st.trailWindow.nextLeft!.isLevelEntry, `${label}: nextLeft is real stage`).toBe(false);
+        expect(st.trailWindow.nextLeft!.fork.hasFork, `${label}: nextLeft forks`).toBe(true);
+
+        let hazardsOnEntry = 0;
+        for (let i = 0; i < st.entities.hazards.count; i++) {
+          if (st.entities.hazards.segmentIds[i] === curr.id) hazardsOnEntry++;
+        }
+        let zonesOnEntry = 0;
+        for (let i = 0; i < st.entities.deliveryZones.count; i++) {
+          if (st.entities.deliveryZones.segmentIds[i] === curr.id) zonesOnEntry++;
+        }
+        let presentsOnEntry = 0;
+        for (let i = 0; i < st.entities.presents.count; i++) {
+          if (st.entities.presents.segmentIds[i] === curr.id) presentsOnEntry++;
+        }
+        expect(hazardsOnEntry, `${label}: 0 hazards`).toBe(0);
+        expect(zonesOnEntry, `${label}: 0 delivery zones`).toBe(0);
+        expect(presentsOnEntry, `${label}: welcoming presents`).toBeGreaterThan(0);
+      };
+
+      checkQuietEntry('campaign Lv1');
+      sim.startEndlessMode(88);
+      checkQuietEntry('endless start');
     } finally {
       sim.dispose();
     }

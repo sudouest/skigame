@@ -310,7 +310,6 @@ export class GameUI {
   // Single Unified Top Carved-Wood Parchment HUD Bar (Score | Sunset Progress Bar | Pause)
   private readonly topBarEl: HTMLDivElement;
   private readonly hudBarEl: HTMLDivElement;
-  private readonly levelBadgeEl: HTMLDivElement;
   private readonly scoreValueEl: HTMLSpanElement;
   private readonly barDividerEl: HTMLSpanElement;
   private readonly sunsetTrackWrapEl: HTMLDivElement;
@@ -376,7 +375,6 @@ export class GameUI {
   private readonly goalTotalScoreEl: HTMLSpanElement;
   private readonly goalDeliveredEl: HTMLSpanElement;
   private readonly goalTimeLeftEl: HTMLSpanElement;
-  private readonly goalGateCenterEl: HTMLDivElement;
 
   // Lazy onboarding hint
   private readonly hintPillEl: HTMLDivElement;
@@ -438,10 +436,6 @@ export class GameUI {
   private lastClockEnabled: boolean | null = null;
   private lastClockHidden: boolean | null = null;
   private lastWorldGeneration = -1;
-  private lastBadgeActive: boolean | null = null;
-  private lastBadgeLevel = -1;
-  private lastBadgeEndless: boolean | null = null;
-  private lastBadgeOverlay: OverlayMode | '' = '';
   private lastGoalVisible = false;
   private lastTransitionVisible = false;
   private lastTransitionTheme = '';
@@ -808,9 +802,7 @@ export class GameUI {
       this.pauseBtn,
       flourishRight,
     );
-    this.levelBadgeEl = doc.createElement('div');
-    this.levelBadgeEl.className = 'sg-level-badge sg-hidden';
-    this.topBarEl.append(this.hudBarEl, this.levelBadgeEl);
+    this.topBarEl.append(this.hudBarEl);
 
     // 2. Pooled World-Space Pop-up Layer (lightweight delivery callouts; zero per-frame DOM allocations)
     this.worldPopupsEl = doc.createElement('div');
@@ -913,20 +905,7 @@ export class GameUI {
     this.goalDeliveredEl = addGoalStat('Delivered');
     this.goalTimeLeftEl = addGoalStat('Time Left');
 
-    const goalGatesRow = doc.createElement('div');
-    goalGatesRow.className = 'sg-goal-gates';
-    const goalGateLeftEl = doc.createElement('div');
-    goalGateLeftEl.className = 'sg-goal-gate-pill';
-    goalGateLeftEl.textContent = '← Left: Replay Level';
-    this.goalGateCenterEl = doc.createElement('div');
-    this.goalGateCenterEl.className = 'sg-goal-gate-pill sg-goal-gate-center';
-    this.goalGateCenterEl.textContent = 'Center: Next Level';
-    const goalGateRightEl = doc.createElement('div');
-    goalGateRightEl.className = 'sg-goal-gate-pill';
-    goalGateRightEl.textContent = 'Right →: Restart Lv 1';
-    goalGatesRow.append(goalGateLeftEl, this.goalGateCenterEl, goalGateRightEl);
-
-    this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow, goalGatesRow);
+    this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow);
 
     // 3c. Nightfall Twilight Transition Overlay & Light Arrival Banner
     this.transitionVeilEl = doc.createElement('div');
@@ -1394,11 +1373,6 @@ export class GameUI {
     this.lastProgressAria = '100';
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
-    this.lastBadgeActive = null;
-    this.lastBadgeLevel = -1;
-    this.lastBadgeEndless = null;
-    this.lastBadgeOverlay = '';
-    this.levelBadgeEl.classList.add('sg-hidden');
     this.lastGoalVisible = false;
     this.lastGoalLevel = -1;
     this.lastGoalScore = -1;
@@ -1483,24 +1457,6 @@ export class GameUI {
 
     const campaign = simState.campaign;
     const inGoalStage = Boolean(campaign.active && campaign.inGoalStage);
-    if (
-      overlayMode !== this.lastBadgeOverlay ||
-      campaign.active !== this.lastBadgeActive ||
-      campaign.levelNumber !== this.lastBadgeLevel ||
-      campaign.endlessUnlockedFromFinale !== this.lastBadgeEndless
-    ) {
-      this.lastBadgeOverlay = overlayMode;
-      this.lastBadgeActive = campaign.active;
-      this.lastBadgeLevel = campaign.levelNumber;
-      this.lastBadgeEndless = campaign.endlessUnlockedFromFinale;
-      if (overlayMode !== 'playing') {
-        this.levelBadgeEl.classList.add('sg-hidden');
-      } else {
-        const info = formatCampaignGoalDisplay(campaign);
-        this.levelBadgeEl.textContent = info.pillText;
-        this.levelBadgeEl.classList.toggle('sg-hidden', info.pillText.length === 0);
-      }
-    }
 
     if (clockEnabled) {
       const targetElapsed = computeDaylightElapsedRatio(simState.timeRemainingSec, simState.maxTimeSec);
@@ -1773,7 +1729,6 @@ export class GameUI {
         this.goalTotalScoreEl.textContent = formatScore(simState.score);
         this.goalDeliveredEl.textContent = `${campaign.levelDelivered}`;
         this.goalTimeLeftEl.textContent = `${(timeTenths / 10).toFixed(1)}s`;
-        this.goalGateCenterEl.textContent = `Center: ${info.gateNextLabel}`;
       }
     }
 
@@ -1802,8 +1757,16 @@ export class GameUI {
 
     this.stepWorldPopups(isActivelyPlaying ? dt : 0, projectWorldToScreen);
 
+    const showTransitionBanner =
+      isActivelyPlaying &&
+      campaign.transition.active &&
+      campaign.transition.theme === 'dawn_banner';
     const hintVisible =
-      isActivelyPlaying && !hasSteered && this.activePlaySec >= LAZY_HINT_DELAY_SEC;
+      isActivelyPlaying &&
+      !showGoalPanel &&
+      !showTransitionBanner &&
+      !hasSteered &&
+      this.activePlaySec >= LAZY_HINT_DELAY_SEC;
     if (hintVisible !== this.lastHintVisible) {
       this.lastHintVisible = hintVisible;
       this.hintPillEl.classList.toggle('sg-hidden', !hintVisible);

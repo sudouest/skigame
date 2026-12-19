@@ -1830,20 +1830,6 @@ export const HUD_STYLES = `
   padding-right: 18px;
 }
 
-.sg-level-badge {
-  margin-top: 4px;
-  padding: 2px 11px;
-  border-radius: 999px;
-  border: 1.5px solid #7c3f1d;
-  background: linear-gradient(180deg, #fbf1da, #ebd8b0);
-  color: #3b2010;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.03em;
-  box-shadow: 0 2px 6px rgba(32, 16, 6, 0.25);
-  pointer-events: none;
-}
-
 .sg-cta-endless {
   min-width: 224px;
 }
@@ -1851,10 +1837,10 @@ export const HUD_STYLES = `
 .sg-goal-panel {
   position: fixed;
   left: 50%;
-  top: 84px;
+  bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
   transform: translateX(-50%);
   width: min(520px, calc(100vw - 24px));
-  padding: 14px 18px 13px;
+  padding: 14px 18px 14px;
   border-radius: 16px;
   border: 2.5px solid #6b3819;
   background: linear-gradient(180deg, rgba(251, 241, 218, 0.96), rgba(238, 221, 186, 0.96));
@@ -1893,7 +1879,6 @@ export const HUD_STYLES = `
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 10px;
 }
 
 .sg-goal-stat-box {
@@ -1917,28 +1902,6 @@ export const HUD_STYLES = `
   font-size: 14px;
   font-weight: 900;
   color: #2f190b;
-}
-
-.sg-goal-gates {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.sg-goal-gate-pill {
-  padding: 4px 6px;
-  border-radius: 8px;
-  border: 1px solid rgba(107, 56, 25, 0.3);
-  background: rgba(255, 248, 230, 0.85);
-  color: #4a2813;
-}
-
-.sg-goal-gate-center {
-  border-color: #2f7d44;
-  background: rgba(224, 247, 231, 0.9);
-  color: #164e27;
 }
 
 .sg-dev-campaign-row {
@@ -1966,8 +1929,8 @@ export const HUD_STYLES = `
 
 .sg-transition-veil[data-theme='dawn_banner'] {
   background: transparent;
-  align-items: flex-start;
-  padding-top: clamp(86px, 14vh, 132px);
+  align-items: flex-end;
+  padding: 0 12px max(18px, calc(env(safe-area-inset-bottom) + 12px));
   transition: none;
 }
 

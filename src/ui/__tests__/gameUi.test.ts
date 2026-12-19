@@ -5,6 +5,7 @@ import type { SimEventMap } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
 import { GameUI } from '../gameUi';
 import type { DeviceInputCapabilities } from '../hudFormatting';
+import { HUD_STYLES } from '../styles';
 import {
   createLeakCheckStatus,
   createRenderTelemetryStats,
@@ -1447,8 +1448,34 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
     expect(goalPanel.dataset.finale).toBe('true');
     expect(mountEl.findByClass('sg-goal-heading')[0]!.textContent).toContain('Campaign Complete');
-    expect(mountEl.findByClass('sg-goal-gate-center')[0]!.textContent).toContain('Endless Slopes');
-    expect(mountEl.findByClass('sg-level-badge')[0]!.textContent).toContain('Lv 12/12');
+    expect(mountEl.findByClass('sg-level-badge')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-goal-gates')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-goal-gate-pill')).toHaveLength(0);
+
+    const goalPanelBlock = HUD_STYLES.match(/\.sg-goal-panel\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(goalPanelBlock).toContain('bottom:');
+    expect(goalPanelBlock).not.toMatch(/\btop\s*:/);
+    expect(HUD_STYLES).not.toContain('.sg-level-badge');
+    expect(HUD_STYLES).not.toContain('.sg-goal-gates');
+
+    // Bottom onboarding hint stays hidden while the bottom-anchored Goal Stage panel is visible
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      10,
+    );
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
+    expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(true);
 
     // Seamless L12 Center Goal Gate commits Endless Slopes immediately, hides Goal Stage panel & shows dawn_banner ribbon
     expect(sim.jumpToGoalStageForQA()).toBe(true);
@@ -1500,6 +1527,32 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(veil.style.opacity).toBe('1');
     expect(Number(card.style.opacity)).toBeGreaterThan(0.2);
     expect(doc.createdCount).toBe(createdAtInit);
+
+    const dawnBannerBlock =
+      HUD_STYLES.match(/\.sg-transition-veil\[data-theme='dawn_banner'\]\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(dawnBannerBlock).toContain('align-items: flex-end;');
+    expect(dawnBannerBlock).toContain('env(safe-area-inset-bottom)');
+    expect(dawnBannerBlock).not.toContain('align-items: flex-start;');
+    expect(dawnBannerBlock).not.toMatch(/\bpadding-top\s*:/);
+
+    // Bottom onboarding hint stays hidden while the bottom arrival banner is visible
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      10,
+    );
+    expect(veil.classList.contains('sg-hidden')).toBe(false);
+    expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(true);
 
     for (let i = 0; i < 200 && sim.getState().campaign.transition.active; i++) {
       sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });

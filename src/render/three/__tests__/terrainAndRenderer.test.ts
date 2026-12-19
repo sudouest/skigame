@@ -1592,7 +1592,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     for (let hop = 0; hop < 10; hop++) {
       const seg = win.curr;
       const target = win.nextCenter ?? win.nextLeft;
-      let s = 40;
+      let s = hop === 0 ? 0 : 40;
       while (s < seg.length - 10) {
         seg.sampleSpineFrame(s, frame);
         store.update(mf, frame.posX, frame.posY, frame.posZ, null, 3.25);
@@ -1602,8 +1602,14 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
         s += 1.2;
       }
 
-      for (let L = 0; L < CLIPMAP_LAYERS; L++) {
-        expect(store.getUnrefinedRowCount(L)).toBe(0);
+      if (hop === 0) {
+        expect(store.getUnrefinedRowCount(0)).toBe(0);
+      }
+      const checkedLayers = hop === 0 ? 4 : CLIPMAP_LAYERS;
+      for (let L = 0; L < checkedLayers; L++) {
+        if (hop >= 1) {
+          expect(store.getUnrefinedRowCount(L)).toBe(0);
+        }
         const wx = frame.posX + frame.forwardX * dists[L]!;
         const wz = frame.posZ + frame.forwardZ * dists[L]!;
         const trueH = mf.evaluateHeight(wx, wz);

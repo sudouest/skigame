@@ -851,6 +851,7 @@ export class SkiSimulation {
       carriedTotals: started.snapshot,
       maxTimeSec: started.levelDef.clockLimitSec,
       initialClockSec: started.levelDef.clockLimitSec,
+      startWithLevelEntry: true,
     });
     this.emitLevelStarted(
       started.levelDef.levelNumber,
@@ -874,6 +875,7 @@ export class SkiSimulation {
       carriedTotals: retry.snapshot,
       maxTimeSec: retry.levelDef.clockLimitSec,
       initialClockSec: retry.levelDef.clockLimitSec,
+      startWithLevelEntry: true,
     });
     this.emitLevelStarted(
       retry.levelDef.levelNumber,
@@ -900,6 +902,7 @@ export class SkiSimulation {
       carriedTotals: carryTotals,
       maxTimeSec: this.maxClockSec,
       initialClockSec: 0,
+      startWithLevelEntry: true,
     });
   }
 
@@ -1097,6 +1100,7 @@ export class SkiSimulation {
     maxTimeSec: number;
     initialClockSec: number;
     preserveTransition?: boolean;
+    startWithLevelEntry?: boolean;
   }): void {
     if (!params.preserveTransition) {
       this.cancelTransition();
@@ -1177,6 +1181,7 @@ export class SkiSimulation {
       forkMode: this.forkMode,
       progressiveDifficulty: this.progressiveDifficulty,
       campaignTree: params.campaignTree,
+      startWithLevelEntry: params.startWithLevelEntry,
     });
     this.rebuildSpatialGrids();
 
@@ -1446,6 +1451,7 @@ export class SkiSimulation {
       maxTimeSec: retry.levelDef.clockLimitSec,
       initialClockSec: retry.levelDef.clockLimitSec,
       preserveTransition: true,
+      startWithLevelEntry: true,
     });
     const scoreStr = Math.max(0, Math.round(retry.snapshot.score)).toLocaleString('en-US');
     this.campaignController.populateTransitionCopy(

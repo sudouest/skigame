@@ -49,6 +49,7 @@ export interface TrailWindowResetOptions {
   readonly progressiveDifficulty?: boolean;
   readonly forkMode?: TrailForkMode;
   readonly campaignTree?: CampaignTreeConfig | null;
+  readonly startWithLevelEntry?: boolean;
 }
 
 export interface SegmentInitData {
@@ -253,13 +254,17 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.forkAnnouncedOnCurr = false;
 
     const stage = this.requireStage(startStageId);
+    const useLevelEntry = options?.startWithLevelEntry ?? this.campaignTree !== null;
     const startHalfWidth =
       0.5 * (stage.terrain.halfWidth[0] + stage.terrain.halfWidth[1]) +
       this.computeExtraHalfWidth(0);
     const pitchScale = this.campaignTree ? this.campaignTree.modifiers.pitchScale : 1.0;
-    const startPitch =
-      -degToRad(0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1])) * pitchScale;
-    const rootDepth = this.campaignTree ? 1 : 0;
+    const basePitchDeg =
+      0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1]) * pitchScale;
+    const startPitch = useLevelEntry
+      ? -degToRad(clamp(basePitchDeg * 0.65, 7.5, 10.5))
+      : -degToRad(basePitchDeg);
+    const rootDepth = useLevelEntry ? 0 : this.campaignTree ? 1 : 0;
 
     const curr = this.createSegment({
       slot: 'curr',
@@ -273,18 +278,23 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       startPitchRad: startPitch,
       startHalfWidth,
       prevSegmentId: null,
-      hasFork: this.campaignTree ? this.shouldSegmentFork(rootDepth, false) : !this.progressiveDifficulty,
+      hasFork: useLevelEntry
+        ? false
+        : this.campaignTree
+          ? this.shouldSegmentFork(rootDepth, false)
+          : !this.progressiveDifficulty,
       isForkChild: false,
       forkSide: 'none',
       seamWorldX: 0,
       seamWorldY: 0,
       seamWorldZ: 0,
       seamYawRad: 0,
-      allowIslandDivider: true,
+      allowIslandDivider: !useLevelEntry,
       hasUpstreamParent: false,
       treeDepth: rootDepth,
       isGoalStage: false,
       isFinaleGoalStage: false,
+      isLevelEntry: useLevelEntry,
     });
     this.curr = curr;
     // S6 ordering fix: build lookahead & rebuild elevationSpines + notify MountainField BEFORE firing onSegmentCreated
