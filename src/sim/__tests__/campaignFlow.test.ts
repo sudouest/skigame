@@ -444,7 +444,9 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.campaign.transition.phase).toBe('opening');
       expect(st.campaign.transition.theme).toBe('dawn_banner');
       expect(st.campaign.transition.stage).toBe('banner');
-      expect(st.campaign.transition.veilOpacity).toBe(0);
+      expect(st.campaign.transition.kind).toBe('next');
+      expect(st.campaign.transition.levelNumber).toBe(2);
+      expect(st.campaign.transition.phaseProgress).toBe(0);
 
       // Grace period holds Level 2 clock paused while night fast-forwards into morning
       for (let i = 0; i < 45; i++) {

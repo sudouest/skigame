@@ -59,11 +59,17 @@ import {
   resolveStageRockStyle,
   CAMPAIGN_LEVEL_COUNT,
   CAMPAIGN_MODE_NAME,
+  DEFAULT_ENTRY_STAGE_ID,
+  DEFAULT_STAGE_ID,
   ENDLESS_MODE_NAME,
   getAllCampaignLevels,
   getCampaignLevelDef,
+  getGoalSignDef,
+  GOAL_SIGN_DEFS,
   GOAL_STAGE_ID,
+  isGoalSignId,
   resolveGoalGateChoice,
+  STAGE_ORDER,
 } from './index';
 
 describe('content registries & invariants', () => {
@@ -645,8 +651,29 @@ describe('content registries & invariants', () => {
     const levels = getAllCampaignLevels();
     expect(levels).toHaveLength(12);
     expect(getAllStages()).toHaveLength(5);
+    expect(STAGE_ORDER).toEqual(getAllStages().map((s) => s.id));
+    expect(getStageDef(DEFAULT_ENTRY_STAGE_ID)).toBeDefined();
+    expect(getStageDef(DEFAULT_STAGE_ID)).toBeDefined();
+    for (const stage of getAllStages()) {
+      expect(stage.shortName.length).toBeGreaterThan(0);
+    }
     const goalStage = getStageDef(GOAL_STAGE_ID);
     expect(goalStage?.id).toBe(GOAL_STAGE_ID);
+    expect(goalStage?.shortName).toBe('Finish');
+
+    expect(GOAL_SIGN_DEFS.map((d) => d.id)).toEqual([
+      'goal:finish',
+      'goal:replay',
+      'goal:next',
+      'goal:endless',
+      'goal:restart',
+    ]);
+    for (const def of GOAL_SIGN_DEFS) {
+      expect(getGoalSignDef(def.id)).toBe(def);
+      expect(isGoalSignId(def.id)).toBe(true);
+    }
+    expect(isGoalSignId('sunny-blue')).toBe(false);
+    expect(isGoalSignId(null)).toBe(false);
 
     const expectedBands = [
       'badger',

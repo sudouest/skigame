@@ -1,6 +1,12 @@
 import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
 import { fbm2D, smoothRidgedNoise2D } from '../core/noise';
-import { getAllStages, getStageDef, GOAL_STAGE_ID, STAGE_SUNNY_BLUE } from '../content/stages';
+import {
+  DEFAULT_STAGE_ID,
+  getAllStages,
+  getStageDef,
+  GOAL_STAGE_ID,
+  STAGE_SUNNY_BLUE,
+} from '../content/stages';
 import type {
   LandscapeProfile,
   PisteSurfaceType,
@@ -4573,7 +4579,7 @@ export class MountainField implements TerrainFieldView {
     out.chasmDepthBelowSpine = 0;
     out.nearestSpineY = 0;
     out.nearestSegmentId = -1;
-    out.nearestStageId = 'sunny-blue';
+    out.nearestStageId = DEFAULT_STAGE_ID;
     out.secondaryStageId = null;
     out.secondaryStageWeight = 0;
     out.nearestS = 0;

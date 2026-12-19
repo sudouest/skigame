@@ -13,12 +13,10 @@ import { SpatialGrid } from '../core/spatialGrid';
 import {
   CAMPAIGN_LEVEL_COUNT,
   ENDLESS_DAY_NIGHT_CYCLE_SEC,
-  ENDLESS_MODE_NAME,
   GOAL_LANE_BOUNDARY_X,
   LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
   computeEndlessDayNightProgress,
-  type CampaignBand,
   type GoalGateChoice,
 } from '../content/campaignLevels';
 import { DEFAULT_SKIER_ID, getSkierDef } from '../content/characters';
@@ -33,7 +31,11 @@ import {
 } from '../content/gameplayTuning';
 import { getHazardDef } from '../content/hazards';
 import { DEFAULT_PRESENT_ID, getPresentDef, PRESENT_COMMON } from '../content/presents';
-import { WEATHER_BLIZZARD } from '../content/stages';
+import {
+  DEFAULT_ENTRY_STAGE_ID,
+  DEFAULT_STAGE_ID,
+  WEATHER_BLIZZARD,
+} from '../content/stages';
 import type { SkierDef, WeatherProfile } from '../content/types';
 import type { CameraFramingTuning } from '../content/visibilityTuning';
 import { CameraRig } from './cameraRig';
@@ -571,7 +573,7 @@ export class SkiSimulation {
   constructor(options: SkiSimulationOptions = {}) {
     this.seed = options.seed ?? 1337;
     this.baseSeed = this.seed;
-    this.startStageId = options.startStageId ?? 'sunny-blue';
+    this.startStageId = options.startStageId ?? DEFAULT_STAGE_ID;
     const gameMode: GameMode = options.gameMode ?? 'endless';
     this.gameplayTuning = resolveGameplayTuning(options.gameplayTuning);
     this.progressiveDifficulty = options.progressiveDifficulty ?? (gameMode === 'sunset');
@@ -918,7 +920,7 @@ export class SkiSimulation {
     this.campaignController.configureInactive(unlockedFromFinale);
     this.rebuildWorldInPlace({
       runSeed: seed,
-      startStageId: 'powder-bowl',
+      startStageId: DEFAULT_ENTRY_STAGE_ID,
       gameMode: 'endless',
       progressiveDifficulty: true,
       campaignTree: null,
@@ -1100,7 +1102,7 @@ export class SkiSimulation {
     }
 
     const startStageId =
-      options?.startStageId ?? (prevMode === 'campaign' ? 'powder-bowl' : this.startStageId);
+      options?.startStageId ?? (prevMode === 'campaign' ? DEFAULT_ENTRY_STAGE_ID : this.startStageId);
     const progressiveDifficulty =
       options?.progressiveDifficulty ??
       (prevMode === 'campaign' ? true : this.progressiveDifficulty);
@@ -1331,23 +1333,9 @@ export class SkiSimulation {
     return phase === 'closing' ? 'dusk' : 'dawn';
   }
 
-  private formatBandSubtitle(band: CampaignBand): string {
-    switch (band) {
-      case 'badger':
-        return 'Badger Band';
-      case 'gnome':
-        return 'Gnome Band';
-      case 'fox':
-        return 'Fox Band';
-      case 'jackalope':
-        return 'Jackalope Band';
-    }
-  }
-
   private beginTimeoutTransition(): void {
     const c = this.campaignController.state;
     const snap = this.campaignController.getSnapshot();
-    const scoreStr = Math.max(0, Math.round(snap.score)).toLocaleString('en-US');
 
     this.evLevelTimedOut.levelNumber = c.levelNumber;
     this.evLevelTimedOut.attemptNumber = c.attemptNumber;
@@ -1366,15 +1354,17 @@ export class SkiSimulation {
     this.transitionIntentScratch.brake = true;
     this.transitionIntentScratch.brakeAmount = 0.55;
 
-    this.campaignController.populateTransitionCopy(
+    this.campaignController.setTransitionContext(
       'timeout',
       'dusk_dawn',
       'dusk',
-      'NIGHT FELL',
-      `Nightfall · Level ${c.levelNumber}`,
-      `${c.levelName} · Rewinding to Dawn · Score ${scoreStr}`,
+      c.levelNumber,
+      c.levelName,
+      c.band,
+      c.attemptNumber,
+      snap.score,
     );
-    this.campaignController.setTransitionFrame('closing', 'dusk', 0, 0, 0);
+    this.campaignController.setTransitionFrame('closing', 'dusk', 0);
   }
 
   private commitSeamlessGoalGate(goalSegmentId: number, choice: GoalGateChoice): void {
@@ -1452,44 +1442,51 @@ export class SkiSimulation {
     this.transitionOpeningSec = LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
 
     if (transition.kind === 'enter_endless') {
-      this.campaignController.populateTransitionCopy(
+      this.campaignController.setTransitionContext(
         'endless',
         'dawn_banner',
         'banner',
-        'CAMPAIGN COMPLETE',
-        ENDLESS_MODE_NAME,
-        'Free Ski · No Timer',
+        fromLevel,
+        '',
+        'jackalope',
+        1,
+        transition.snapshot.score,
       );
     } else if (choice === 'next') {
-      this.campaignController.populateTransitionCopy(
+      this.campaignController.setTransitionContext(
         'next',
         'dawn_banner',
         'banner',
-        `LEVEL ${transition.levelDef.levelNumber} OF ${CAMPAIGN_LEVEL_COUNT}`,
+        transition.levelDef.levelNumber,
         transition.levelDef.name,
-        this.formatBandSubtitle(transition.levelDef.band),
+        transition.levelDef.band,
+        this.campaignController.state.attemptNumber,
+        transition.snapshot.score,
       );
     } else if (choice === 'replay') {
-      const scoreStr = Math.max(0, Math.round(transition.snapshot.score)).toLocaleString('en-US');
-      this.campaignController.populateTransitionCopy(
+      this.campaignController.setTransitionContext(
         'replay',
         'dawn_banner',
         'banner',
-        `REPLAYING LEVEL ${fromLevel}`,
+        fromLevel,
         transition.levelDef.name,
-        `Attempt ${this.campaignController.state.attemptNumber} · Score ${scoreStr}`,
+        transition.levelDef.band,
+        this.campaignController.state.attemptNumber,
+        transition.snapshot.score,
       );
     } else {
-      this.campaignController.populateTransitionCopy(
+      this.campaignController.setTransitionContext(
         'restart',
         'dawn_banner',
         'banner',
-        'FRESH JOURNEY · LEVEL 1',
+        transition.levelDef.levelNumber,
         transition.levelDef.name,
-        'Starting from Level 1',
+        transition.levelDef.band,
+        this.campaignController.state.attemptNumber,
+        transition.snapshot.score,
       );
     }
-    this.campaignController.setTransitionFrame('opening', 'banner', 0, 0, 0);
+    this.campaignController.setTransitionFrame('opening', 'banner', 0);
   }
 
   private executePendingWorldSwap(): void {
@@ -1506,14 +1503,15 @@ export class SkiSimulation {
       preserveTransition: true,
       startWithLevelEntry: true,
     });
-    const scoreStr = Math.max(0, Math.round(retry.snapshot.score)).toLocaleString('en-US');
-    this.campaignController.populateTransitionCopy(
+    this.campaignController.setTransitionContext(
       'timeout',
       'dusk_dawn',
       'dawn',
-      'DAWN RETRY',
-      `Level ${retry.levelDef.levelNumber} · ${retry.levelDef.name}`,
-      `Attempt ${this.campaignController.state.attemptNumber} · Score ${scoreStr}`,
+      retry.levelDef.levelNumber,
+      retry.levelDef.name,
+      retry.levelDef.band,
+      this.campaignController.state.attemptNumber,
+      retry.snapshot.score,
     );
     this.state.clockDrainRate = 0;
     this.emitLevelStarted(
@@ -1558,14 +1556,14 @@ export class SkiSimulation {
       if (this.transitionElapsedSec >= this.transitionHoldSec) {
         this.transitionPhase = 'opening';
         this.transitionElapsedSec = 0;
-        this.campaignController.setTransitionFrame('opening', holdStage, 0, 1, 1);
+        this.campaignController.setTransitionFrame('opening', holdStage, 0);
       } else {
         const holdP = clamp(
           this.transitionElapsedSec / Math.max(1e-4, this.transitionHoldSec),
           0,
           1,
         );
-        this.campaignController.setTransitionFrame('hold', holdStage, holdP, 1, 1);
+        this.campaignController.setTransitionFrame('hold', holdStage, holdP);
       }
       this.debugDrawBuffer.update(
         this.trailWindow,
@@ -1588,20 +1586,10 @@ export class SkiSimulation {
       if (this.transitionElapsedSec >= this.transitionOpeningSec) {
         this.cancelTransition();
       } else if (this.transitionTheme === 'dawn_banner') {
-        const cardOpacity =
-          smootherstep(0.0, 0.16, openP) * (1 - smootherstep(0.68, 1.0, openP));
-        this.campaignController.setTransitionFrame('opening', 'banner', openP, 0, cardOpacity);
+        this.campaignController.setTransitionFrame('opening', 'banner', openP);
       } else {
         openingClockFrozen = openP < LEVEL_TRANSITION_TUNING.openingClockGraceRatio;
-        const veilOpacity = 1 - smootherstep(0.0, 1.0, openP);
-        const cardOpacity = 1 - smootherstep(0.0, 0.45, openP);
-        this.campaignController.setTransitionFrame(
-          'opening',
-          openStage,
-          openP,
-          veilOpacity,
-          cardOpacity,
-        );
+        this.campaignController.setTransitionFrame('opening', openStage, openP);
       }
     }
 
@@ -2057,18 +2045,10 @@ export class SkiSimulation {
         this.executePendingWorldSwap();
         this.transitionPhase = 'hold';
         this.transitionElapsedSec = 0;
-        this.campaignController.setTransitionFrame('hold', 'dawn', 0, 1, 1);
+        this.campaignController.setTransitionFrame('hold', 'dawn', 0);
         return;
       }
-      const veilOpacity = smootherstep(0.0, 1.0, closeP);
-      const cardOpacity = smootherstep(0.6, 1.0, closeP);
-      this.campaignController.setTransitionFrame(
-        'closing',
-        'dusk',
-        closeP,
-        veilOpacity,
-        cardOpacity,
-      );
+      this.campaignController.setTransitionFrame('closing', 'dusk', closeP);
     }
 
     // 5. Weather transition

@@ -9,14 +9,17 @@ import {
   computeDaylightElapsedRatio,
   computeRatio01,
   createSunsetBarVisualState,
+  createTransitionVisualsOut,
   detectDeviceInputCapabilities,
   evaluateSunsetBarVisualState,
   evaluateSunsetColorPalette,
+  evaluateTransitionVisuals,
   formatCampaignGoalDisplay,
   formatControlsHint,
   formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
+  formatLevelTransitionCopy,
   formatPushOffPrompt,
   formatScore,
   formatSkierCardInfo,
@@ -458,11 +461,14 @@ export class GameUI {
   private lastTransitionTheme = '';
   private lastTransitionStage = '';
   private lastTransitionKind = '';
-  private lastTransitionKicker = '';
-  private lastTransitionTitle = '';
-  private lastTransitionSub = '';
+  private lastTransitionLevel = -1;
+  private lastTransitionLevelName = '';
+  private lastTransitionBand = '';
+  private lastTransitionAttempt = -1;
+  private lastTransitionScore = -1;
   private lastVeilOpacityQ = -1;
   private lastCardOpacityQ = -1;
+  private readonly transitionVisualsOut = createTransitionVisualsOut();
   private lastGoalLevel = -1;
   private lastGoalScore = -1;
   private lastGoalTotalScore = -1;
@@ -2387,9 +2393,11 @@ export class GameUI {
     this.lastTransitionTheme = '';
     this.lastTransitionStage = '';
     this.lastTransitionKind = '';
-    this.lastTransitionKicker = '';
-    this.lastTransitionTitle = '';
-    this.lastTransitionSub = '';
+    this.lastTransitionLevel = -1;
+    this.lastTransitionLevelName = '';
+    this.lastTransitionBand = '';
+    this.lastTransitionAttempt = -1;
+    this.lastTransitionScore = -1;
     this.lastVeilOpacityQ = -1;
     this.lastCardOpacityQ = -1;
     this.transitionVeilEl.classList.add('sg-hidden');
@@ -2425,36 +2433,46 @@ export class GameUI {
       this.lastTransitionTheme = tr.theme;
       this.transitionVeilEl.dataset.theme = tr.theme;
     }
-    if (tr.stage !== this.lastTransitionStage) {
+    const stageChanged = tr.stage !== this.lastTransitionStage;
+    if (stageChanged) {
       this.lastTransitionStage = tr.stage;
       this.transitionVeilEl.dataset.stage = tr.stage;
       this.transitionCardEl.dataset.stage = tr.stage;
     }
-    if (tr.kind !== this.lastTransitionKind) {
+    const kindChanged = tr.kind !== this.lastTransitionKind;
+    if (kindChanged) {
       this.lastTransitionKind = tr.kind;
       this.transitionCardEl.dataset.kind = tr.kind;
     }
-    if (tr.kicker !== this.lastTransitionKicker) {
-      this.lastTransitionKicker = tr.kicker;
-      this.transitionKickerEl.textContent = tr.kicker;
-    }
-    if (tr.title !== this.lastTransitionTitle) {
-      this.lastTransitionTitle = tr.title;
-      this.transitionTitleEl.textContent = tr.title;
-    }
-    if (tr.subtitle !== this.lastTransitionSub) {
-      this.lastTransitionSub = tr.subtitle;
-      this.transitionSubEl.textContent = tr.subtitle;
+    if (
+      kindChanged ||
+      stageChanged ||
+      tr.levelNumber !== this.lastTransitionLevel ||
+      tr.levelName !== this.lastTransitionLevelName ||
+      tr.band !== this.lastTransitionBand ||
+      tr.attemptNumber !== this.lastTransitionAttempt ||
+      tr.snapshotScore !== this.lastTransitionScore
+    ) {
+      this.lastTransitionLevel = tr.levelNumber;
+      this.lastTransitionLevelName = tr.levelName;
+      this.lastTransitionBand = tr.band;
+      this.lastTransitionAttempt = tr.attemptNumber;
+      this.lastTransitionScore = tr.snapshotScore;
+      const copy = formatLevelTransitionCopy(tr);
+      this.transitionKickerEl.textContent = copy.kicker;
+      this.transitionTitleEl.textContent = copy.title;
+      this.transitionSubEl.textContent = copy.subtitle;
     }
 
-    const effectiveVeilOpacity = tr.theme === 'dawn_banner' ? 1 : clamp(tr.veilOpacity, 0, 1);
+    const visuals = evaluateTransitionVisuals(tr, this.transitionVisualsOut);
+    const effectiveVeilOpacity = tr.theme === 'dawn_banner' ? 1 : clamp(visuals.veilOpacity, 0, 1);
     const veilQ = Math.round(effectiveVeilOpacity * 1000);
     if (veilQ !== this.lastVeilOpacityQ) {
       this.lastVeilOpacityQ = veilQ;
       this.transitionVeilEl.style.opacity = String(veilQ / 1000);
     }
 
-    const cardQ = Math.round(clamp(tr.cardOpacity, 0, 1) * 1000);
+    const cardQ = Math.round(clamp(visuals.cardOpacity, 0, 1) * 1000);
     if (cardQ !== this.lastCardOpacityQ) {
       this.lastCardOpacityQ = cardQ;
       this.transitionCardEl.style.opacity = String(cardQ / 1000);

@@ -32,11 +32,11 @@ export interface MutableLevelTransitionState {
   theme: LevelTransitionTheme;
   stage: LevelTransitionStage;
   phaseProgress: number;
-  veilOpacity: number;
-  cardOpacity: number;
-  kicker: string;
-  title: string;
-  subtitle: string;
+  levelNumber: number;
+  levelName: string;
+  band: CampaignBand;
+  attemptNumber: number;
+  snapshotScore: number;
 }
 
 export interface MutableCampaignState {
@@ -153,44 +153,44 @@ export class CampaignController {
     t.theme = 'dusk_dawn';
     t.stage = 'dusk';
     t.phaseProgress = 0;
-    t.veilOpacity = 0;
-    t.cardOpacity = 0;
-    t.kicker = '';
-    t.title = '';
-    t.subtitle = '';
+    t.levelNumber = 0;
+    t.levelName = '';
+    t.band = 'badger';
+    t.attemptNumber = 0;
+    t.snapshotScore = 0;
   }
 
-  populateTransitionCopy(
+  setTransitionContext(
     kind: LevelTransitionKind,
     theme: LevelTransitionTheme,
     stage: LevelTransitionStage,
-    kicker: string,
-    title: string,
-    subtitle: string,
+    levelNumber: number,
+    levelName: string,
+    band: CampaignBand,
+    attemptNumber: number,
+    snapshotScore: number,
   ): void {
     const t = this.state.transition;
     t.kind = kind;
     t.theme = theme;
     t.stage = stage;
-    t.kicker = kicker;
-    t.title = title;
-    t.subtitle = subtitle;
+    t.levelNumber = levelNumber;
+    t.levelName = levelName;
+    t.band = band;
+    t.attemptNumber = attemptNumber;
+    t.snapshotScore = snapshotScore;
   }
 
   setTransitionFrame(
     phase: LevelTransitionPhase,
     stage: LevelTransitionStage,
     phaseProgress: number,
-    veilOpacity: number,
-    cardOpacity: number,
   ): void {
     const t = this.state.transition;
     t.active = phase !== 'none';
     t.phase = phase;
     t.stage = stage;
     t.phaseProgress = clamp(phaseProgress, 0, 1);
-    t.veilOpacity = clamp(veilOpacity, 0, 1);
-    t.cardOpacity = clamp(cardOpacity, 0, 1);
   }
 
   configureInactive(endlessUnlockedFromFinale = false, preserveTransition = false): void {

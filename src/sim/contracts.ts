@@ -3,6 +3,7 @@ import type {
   GoalGateChoice,
   LevelDifficultyModifiers,
 } from '../content/campaignLevels';
+import { DEFAULT_STAGE_ID } from '../content/stages';
 import type {
   LandmarkYawPolicy,
   LandscapeProfile,
@@ -518,7 +519,7 @@ export function createMountainColumnOut(): MountainColumnOut {
     chasmDepthBelowSpine: 0,
     nearestSpineY: 0,
     nearestSegmentId: -1,
-    nearestStageId: 'sunny-blue',
+    nearestStageId: DEFAULT_STAGE_ID,
     secondaryStageId: null,
     secondaryStageWeight: 0,
     nearestS: 0,
@@ -1081,11 +1082,11 @@ export interface LevelTransitionState {
   readonly theme: LevelTransitionTheme;
   readonly stage: LevelTransitionStage;
   readonly phaseProgress: number;
-  readonly veilOpacity: number;
-  readonly cardOpacity: number;
-  readonly kicker: string;
-  readonly title: string;
-  readonly subtitle: string;
+  readonly levelNumber: number;
+  readonly levelName: string;
+  readonly band: CampaignBand;
+  readonly attemptNumber: number;
+  readonly snapshotScore: number;
 }
 
 export function createInactiveLevelTransitionState(): LevelTransitionState {
@@ -1096,11 +1097,11 @@ export function createInactiveLevelTransitionState(): LevelTransitionState {
     theme: 'dusk_dawn',
     stage: 'dusk',
     phaseProgress: 0,
-    veilOpacity: 0,
-    cardOpacity: 0,
-    kicker: '',
-    title: '',
-    subtitle: '',
+    levelNumber: 0,
+    levelName: '',
+    band: 'badger',
+    attemptNumber: 0,
+    snapshotScore: 0,
   };
 }
 

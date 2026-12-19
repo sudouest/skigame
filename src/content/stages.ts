@@ -30,9 +30,33 @@ export const WEATHER_BLIZZARD: WeatherProfile = {
   durationRangeSec: [18, 35],
 };
 
+export const STAGE_IDS = {
+  powderBowl: 'powder-bowl',
+  sunnyBlue: 'sunny-blue',
+  graniteGorge: 'granite-gorge',
+  icyBlack: 'icy-black',
+  blizzardRidge: 'blizzard-ridge',
+} as const;
+
+export type PlayableStageId = (typeof STAGE_IDS)[keyof typeof STAGE_IDS];
+
+/** Default entry stage for campaign Level 1, Endless Slopes, and fresh runs. */
+export const DEFAULT_ENTRY_STAGE_ID: PlayableStageId = STAGE_IDS.powderBowl;
+/** Default fallback stage for headless sim construction and out-of-bounds queries. */
+export const DEFAULT_STAGE_ID: PlayableStageId = STAGE_IDS.sunnyBlue;
+/** Ordered playable stage IDs from gentlest to most intense. */
+export const STAGE_ORDER: readonly PlayableStageId[] = [
+  STAGE_IDS.powderBowl,
+  STAGE_IDS.sunnyBlue,
+  STAGE_IDS.graniteGorge,
+  STAGE_IDS.icyBlack,
+  STAGE_IDS.blizzardRidge,
+];
+
 export const STAGE_POWDER_BOWL: StageDef = {
-  id: 'powder-bowl',
+  id: STAGE_IDS.powderBowl,
   name: 'Powder Bowl Meadow',
+  shortName: 'Powder Bowl',
   subtitle: 'Broad alpine powder basin with gentle curves and pine glades',
   difficulty: 'green',
   pacingRole: 'breather',
@@ -197,8 +221,9 @@ export const STAGE_POWDER_BOWL: StageDef = {
 };
 
 export const STAGE_SUNNY_BLUE: StageDef = {
-  id: 'sunny-blue',
+  id: STAGE_IDS.sunnyBlue,
   name: 'Sunny Blue Run',
+  shortName: 'Sunny Blue',
   subtitle: 'Wide packed-snow cruiser with gentle rollers and steady gifts',
   difficulty: 'blue',
   pacingRole: 'breather',
@@ -363,8 +388,9 @@ export const STAGE_SUNNY_BLUE: StageDef = {
 };
 
 export const STAGE_GRANITE_GORGE: StageDef = {
-  id: 'granite-gorge',
+  id: STAGE_IDS.graniteGorge,
   name: 'Granite Gorge',
+  shortName: 'Granite Gorge',
   subtitle: 'Towering alpine canyon walls with rocky slalom gates and brisk cruisers',
   difficulty: 'blue',
   pacingRole: 'intense',
@@ -529,8 +555,9 @@ export const STAGE_GRANITE_GORGE: StageDef = {
 };
 
 export const STAGE_ICY_BLACK: StageDef = {
-  id: 'icy-black',
+  id: STAGE_IDS.icyBlack,
   name: 'Icy Black Diamond',
+  shortName: 'Icy Black',
   subtitle: 'Narrow glacial chute with steep crest drops, jump ramps, and rare & deluxe gifts',
   difficulty: 'black',
   pacingRole: 'intense',
@@ -698,8 +725,9 @@ export const STAGE_ICY_BLACK: StageDef = {
 };
 
 export const STAGE_BLIZZARD_RIDGE: StageDef = {
-  id: 'blizzard-ridge',
+  id: STAGE_IDS.blizzardRidge,
   name: 'Blizzard Ridge',
+  shortName: 'Blizzard Ridge',
   subtitle: 'Wind-scoured high peak pairing a left-side abyss with a banked alpine bowl',
   difficulty: 'black',
   pacingRole: 'intense',
@@ -871,6 +899,7 @@ export const GOAL_STAGE_ID = 'goal-basin';
 export const STAGE_GOAL_BASIN: StageDef = {
   id: GOAL_STAGE_ID,
   name: 'Finish Basin',
+  shortName: 'Finish',
   subtitle: 'Wide alpine landing plaza with three route gates',
   difficulty: 'green',
   pacingRole: 'breather',

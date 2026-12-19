@@ -15,7 +15,14 @@ import {
   LEVEL_ENTRY_LENGTH_M,
   type GoalGateChoice,
 } from '../content/campaignLevels';
-import { getAllStages, getStageDef, GOAL_STAGE_ID } from '../content/stages';
+import {
+  DEFAULT_ENTRY_STAGE_ID,
+  DEFAULT_STAGE_ID,
+  getAllStages,
+  getStageDef,
+  GOAL_STAGE_ID,
+  STAGE_ORDER,
+} from '../content/stages';
 import type { StageDef } from '../content/types';
 import {
   createSpineFrameOut,
@@ -161,7 +168,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
   constructor(
     seed: number | string = 1,
-    initialStageId = 'sunny-blue',
+    initialStageId: string = DEFAULT_STAGE_ID,
     onSegmentCreated?: (segment: TrailSegment) => void,
     stageResolver?: (id: string) => StageDef | undefined,
     progressiveDifficulty = false,
@@ -875,7 +882,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           : {
               choice: 'next',
               campaignTree: null,
-              startStageId: 'powder-bowl',
+              startStageId: DEFAULT_ENTRY_STAGE_ID,
               progressiveDifficulty: true,
             },
       restart: {
@@ -2519,9 +2526,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       }
 
       if (activeProg && valid.length < 2) {
-        const fallbacks = ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black', 'blizzard-ridge'];
-        for (let i = 0; i < fallbacks.length && valid.length < 2; i++) {
-          const fid = fallbacks[i]!;
+        for (let i = 0; i < STAGE_ORDER.length && valid.length < 2; i++) {
+          const fid = STAGE_ORDER[i]!;
           if (this.lookupStage(fid) === undefined) continue;
           if (this.getStageUnlockDistanceM(fid) > effectiveDistM) continue;
           if (!valid.includes(fid)) {

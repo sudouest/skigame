@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getStageDef, STAGE_SUNNY_BLUE } from '../../content/stages';
-import { clamp } from '../../core/math';
+import { clamp, smootherstep } from '../../core/math';
 import { SeededRng } from '../../core/rng';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
@@ -279,7 +279,7 @@ export class SnowVfx {
     const tr = simState.campaign.transition;
     const flurryWave =
       tr.active && tr.theme === 'dusk_dawn' && (tr.phase === 'closing' || tr.phase === 'opening')
-        ? Math.sin(clamp(tr.veilOpacity, 0, 1) * Math.PI)
+        ? Math.sin(smootherstep(0, 1, clamp(tr.phaseProgress, 0, 1)) * Math.PI)
         : 0;
     const targetCount = Math.min(
       MAX_SNOW_PARTICLES,

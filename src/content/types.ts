@@ -223,6 +223,7 @@ export interface StageLayoutConfig {
 export interface StageDef {
   readonly id: string;
   readonly name: string;
+  readonly shortName: string;
   readonly subtitle: string;
   readonly difficulty: 'green' | 'blue' | 'black';
   readonly pacingRole: 'breather' | 'intense';

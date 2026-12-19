@@ -1,9 +1,14 @@
+import {
+  CAMPAIGN_LEVEL_COUNT,
+  ENDLESS_MODE_NAME,
+  type CampaignBand,
+} from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getStageDef } from '../content/stages';
 import type { SkierDef, SkierSkillTier, StageBadge } from '../content/types';
 import type { TiltControlStatus } from '../core/input';
-import { clamp, lerp, smoothstep } from '../core/math';
-import type { CampaignState, SimEventMap } from '../sim/contracts';
+import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
+import type { CampaignState, LevelTransitionState, SimEventMap } from '../sim/contracts';
 import type { LeakCheckStatus } from './types';
 
 export interface StageDisplayInfo {
@@ -861,4 +866,112 @@ export function formatControlsHint(tiltActive: boolean): string {
     return 'Carve: Tilt Device (or A/D) · Brake: Touch & Hold (or S)';
   }
   return 'Carve: A/D, Arrows, or Drag · Brake: S or 2-Finger Hold';
+}
+
+export interface TransitionVisualsOut {
+  veilOpacity: number;
+  cardOpacity: number;
+}
+
+export function createTransitionVisualsOut(): TransitionVisualsOut {
+  return { veilOpacity: 0, cardOpacity: 0 };
+}
+
+export function evaluateTransitionVisuals(
+  tr: LevelTransitionState,
+  out: TransitionVisualsOut,
+): TransitionVisualsOut {
+  if (!tr.active || tr.phase === 'none') {
+    out.veilOpacity = 0;
+    out.cardOpacity = 0;
+    return out;
+  }
+  if (tr.phase === 'closing') {
+    const p = clamp(tr.phaseProgress, 0, 1);
+    out.veilOpacity = smootherstep(0.0, 1.0, p);
+    out.cardOpacity = smootherstep(0.6, 1.0, p);
+    return out;
+  }
+  if (tr.phase === 'hold') {
+    out.veilOpacity = 1;
+    out.cardOpacity = 1;
+    return out;
+  }
+  const p = clamp(tr.phaseProgress, 0, 1);
+  if (tr.theme === 'dawn_banner') {
+    out.veilOpacity = 0;
+    out.cardOpacity = smootherstep(0.0, 0.16, p) * (1 - smootherstep(0.68, 1.0, p));
+    return out;
+  }
+  out.veilOpacity = 1 - smootherstep(0.0, 1.0, p);
+  out.cardOpacity = 1 - smootherstep(0.0, 0.45, p);
+  return out;
+}
+
+export function formatCampaignBandLabel(band: CampaignBand): string {
+  switch (band) {
+    case 'badger':
+      return 'Badger Band';
+    case 'gnome':
+      return 'Gnome Band';
+    case 'fox':
+      return 'Fox Band';
+    case 'jackalope':
+      return 'Jackalope Band';
+  }
+}
+
+export interface TransitionCopyDisplay {
+  readonly kicker: string;
+  readonly title: string;
+  readonly subtitle: string;
+}
+
+export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionCopyDisplay {
+  switch (tr.kind) {
+    case 'timeout':
+      if (tr.stage === 'dusk') {
+        return {
+          kicker: 'NIGHT FELL',
+          title: `Nightfall · Level ${tr.levelNumber}`,
+          subtitle: `${tr.levelName} · Rewinding to Dawn · Score ${formatScore(tr.snapshotScore)}`,
+        };
+      }
+      return {
+        kicker: 'DAWN RETRY',
+        title: `Level ${tr.levelNumber} · ${tr.levelName}`,
+        subtitle: `Attempt ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
+      };
+    case 'endless':
+      return {
+        kicker: 'CAMPAIGN COMPLETE',
+        title: ENDLESS_MODE_NAME,
+        subtitle: 'Free Ski · No Timer',
+      };
+    case 'next':
+      return {
+        kicker: `LEVEL ${tr.levelNumber} OF ${CAMPAIGN_LEVEL_COUNT}`,
+        title: tr.levelName,
+        subtitle: formatCampaignBandLabel(tr.band),
+      };
+    case 'replay':
+      return {
+        kicker: `REPLAYING LEVEL ${tr.levelNumber}`,
+        title: tr.levelName,
+        subtitle: `Attempt ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
+      };
+    case 'restart':
+      return {
+        kicker: 'FRESH JOURNEY · LEVEL 1',
+        title: tr.levelName,
+        subtitle: 'Starting from Level 1',
+      };
+    case 'none':
+    default:
+      return {
+        kicker: '',
+        title: '',
+        subtitle: '',
+      };
+  }
 }

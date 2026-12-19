@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GOAL_SIGN_DEFS, getGoalSignDef, isGoalSignId } from '../../../content/campaignLevels';
 import { getAllStages, getStageDef } from '../../../content/stages';
 import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
@@ -64,14 +65,6 @@ export function computeHangingSignScale(halfSpan: number): number {
   return clamp(halfSpan / 7.5, 1.0, 1.35);
 }
 
-const STAGE_GATE_LABELS: Readonly<Record<string, string>> = {
-  'powder-bowl': 'Powder Bowl',
-  'sunny-blue': 'Sunny Blue',
-  'granite-gorge': 'Granite Gorge',
-  'icy-black': 'Icy Black',
-  'blizzard-ridge': 'Blizzard Ridge',
-};
-
 export type TrailGateBadgeShape = 'circle' | 'square' | 'diamond' | 'star' | 'none';
 
 export interface TrailGateSignSpec {
@@ -80,45 +73,24 @@ export interface TrailGateSignSpec {
   readonly badgeShape: TrailGateBadgeShape;
 }
 
-const GOAL_SIGN_SPECS: Readonly<Record<string, TrailGateSignSpec>> = {
-  'goal:finish': {
-    stageId: 'goal:finish',
-    trailName: 'Finish',
-    badgeShape: 'star',
-  },
-  'goal:next': {
-    stageId: 'goal:next',
-    trailName: 'Next Level',
-    badgeShape: 'circle',
-  },
-  'goal:endless': {
-    stageId: 'goal:endless',
-    trailName: 'Endless Slopes',
-    badgeShape: 'star',
-  },
-  'goal:replay': {
-    stageId: 'goal:replay',
-    trailName: 'Replay Level',
-    badgeShape: 'square',
-  },
-  'goal:restart': {
-    stageId: 'goal:restart',
-    trailName: 'Restart Lv 1',
-    badgeShape: 'diamond',
-  },
-};
-
 export function resolveTrailGateSignSpec(stageId?: string | null): TrailGateSignSpec {
-  if (stageId && GOAL_SIGN_SPECS[stageId]) {
-    return GOAL_SIGN_SPECS[stageId]!;
-  }
-  const def = stageId ? getStageDef(stageId) : undefined;
-  if (def) {
-    return {
-      stageId: def.id,
-      trailName: STAGE_GATE_LABELS[def.id] ?? def.name,
-      badgeShape: def.badge.shape,
-    };
+  if (stageId) {
+    const goalDef = getGoalSignDef(stageId);
+    if (goalDef) {
+      return {
+        stageId: goalDef.id,
+        trailName: goalDef.label,
+        badgeShape: goalDef.badgeShape,
+      };
+    }
+    const def = getStageDef(stageId);
+    if (def) {
+      return {
+        stageId: def.id,
+        trailName: def.shortName,
+        badgeShape: def.badge.shape,
+      };
+    }
   }
   return {
     stageId: 'default',
@@ -2099,8 +2071,8 @@ export function createTrailGateAssets(
     const spec = resolveTrailGateSignSpec(stage.id);
     stageSignMaterials.set(stage.id, createSignMaterial(spec));
   }
-  for (const goalId of Object.keys(GOAL_SIGN_SPECS)) {
-    const spec = GOAL_SIGN_SPECS[goalId]!;
+  for (const goalDef of GOAL_SIGN_DEFS) {
+    const spec = resolveTrailGateSignSpec(goalDef.id);
     stageSignMaterials.set(spec.stageId, createSignMaterial(spec));
   }
   const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null));
@@ -2363,7 +2335,7 @@ export function createTrailGateLandmarkDef(
           gate.setBadge(
             lm.badgeStageId,
             lm.gateHalfWidth,
-            lm.badgeStageId?.startsWith('goal:')
+            isGoalSignId(lm.badgeStageId)
               ? 'mounted'
               : resolveForkGateSignStyle(lm.segmentId, segmentSeed, lm.forkSide),
           ),

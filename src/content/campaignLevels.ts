@@ -46,13 +46,23 @@ export interface CampaignLevelDef {
   readonly modifiers: LevelDifficultyModifiers;
 }
 
+export type GoalSignBadgeShape = 'circle' | 'square' | 'diamond' | 'star';
+
+export interface GoalSignDef {
+  readonly id: string;
+  readonly label: string;
+  readonly badgeShape: GoalSignBadgeShape;
+}
+
 export interface GoalChoiceGateSpec {
   readonly choice: GoalGateChoice;
   readonly lateralX: number;
   readonly signId: string;
   readonly label: string;
+  readonly badgeShape: GoalSignBadgeShape;
   readonly finaleSignId?: string;
   readonly finaleLabel?: string;
+  readonly finaleBadgeShape?: GoalSignBadgeShape;
 }
 
 export interface GoalStageMotionTuning {
@@ -80,7 +90,14 @@ export const GOAL_STOP_TARGET_S = 68;
 export const GOAL_CHOICE_GATE_S = 125;
 export const GOAL_CHOICE_GATE_HALF_WIDTH_M = 9.0;
 export const GOAL_LANE_BOUNDARY_X = 9.25;
+export const GOAL_SIGN_ID_PREFIX = 'goal:';
 export const GOAL_FINISH_SIGN_ID = 'goal:finish';
+
+export const GOAL_FINISH_SIGN_DEF: GoalSignDef = {
+  id: GOAL_FINISH_SIGN_ID,
+  label: 'Finish',
+  badgeShape: 'star',
+};
 
 export const GOAL_CHOICE_GATES: readonly GoalChoiceGateSpec[] = [
   {
@@ -88,22 +105,55 @@ export const GOAL_CHOICE_GATES: readonly GoalChoiceGateSpec[] = [
     lateralX: -18.5,
     signId: 'goal:replay',
     label: 'Replay Level',
+    badgeShape: 'square',
   },
   {
     choice: 'next',
     lateralX: 0.0,
     signId: 'goal:next',
     label: 'Next Level',
+    badgeShape: 'circle',
     finaleSignId: 'goal:endless',
-    finaleLabel: 'Endless Slopes',
+    finaleLabel: ENDLESS_MODE_NAME,
+    finaleBadgeShape: 'star',
   },
   {
     choice: 'restart',
     lateralX: 18.5,
     signId: 'goal:restart',
     label: 'Restart Lv 1',
+    badgeShape: 'diamond',
   },
 ];
+
+export const GOAL_SIGN_DEFS: readonly GoalSignDef[] = [
+  GOAL_FINISH_SIGN_DEF,
+  ...GOAL_CHOICE_GATES.flatMap((gate): GoalSignDef[] => {
+    const defs: GoalSignDef[] = [
+      { id: gate.signId, label: gate.label, badgeShape: gate.badgeShape },
+    ];
+    if (gate.finaleSignId && gate.finaleLabel && gate.finaleBadgeShape) {
+      defs.push({
+        id: gate.finaleSignId,
+        label: gate.finaleLabel,
+        badgeShape: gate.finaleBadgeShape,
+      });
+    }
+    return defs;
+  }),
+];
+
+const GOAL_SIGN_DEFS_BY_ID: Readonly<Record<string, GoalSignDef>> = Object.fromEntries(
+  GOAL_SIGN_DEFS.map((def) => [def.id, def]),
+);
+
+export function getGoalSignDef(id: string): GoalSignDef | undefined {
+  return GOAL_SIGN_DEFS_BY_ID[id];
+}
+
+export function isGoalSignId(id: string | undefined | null): boolean {
+  return Boolean(id && id.startsWith(GOAL_SIGN_ID_PREFIX));
+}
 
 export interface PushOffTuning {
   /** Max launch angle off trail forward axis (+/-35 deg stays inside Goal gate cone). */

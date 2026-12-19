@@ -1585,10 +1585,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(sim.getState().campaign.transition.theme).toBe('dawn_banner');
     expect(sim.getState().campaign.transition.stage).toBe('banner');
 
-    // Step slightly into arrival banner fade-in so cardOpacity > 0.2
+    // Step slightly into arrival banner fade-in so card opacity > 0.2
     for (
       let i = 0;
-      i < 60 && sim.getState().campaign.transition.cardOpacity <= 0.25;
+      i < 60 && sim.getState().campaign.transition.phaseProgress < 0.08;
       i++
     ) {
       sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });

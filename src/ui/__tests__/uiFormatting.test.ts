@@ -3,20 +3,25 @@ import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { getAllSkiers, getSelectableSkiers } from '../../content/characters';
+import { createInactiveLevelTransitionState } from '../../sim/contracts';
 import {
   buildControlsHelpModel,
   computeDaylightElapsedRatio,
   computeRatio01,
   computeSunsetWarmth,
   createSunsetBarVisualState,
+  createTransitionVisualsOut,
   detectDeviceInputCapabilities,
   evaluateSunsetBarVisualState,
   evaluateSunsetColorPalette,
+  evaluateTransitionVisuals,
+  formatCampaignBandLabel,
   formatControlsHint,
   formatCreatureEdgeBeacon,
   formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
+  formatLevelTransitionCopy,
   formatPushOffPrompt,
   formatScore,
   formatSkierCardInfo,
@@ -505,5 +510,159 @@ describe('UI formatting & architectural isolation', () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it('evaluates transition opacity curves and formats all transition copy variants', () => {
+    const out = createTransitionVisualsOut();
+    const base = createInactiveLevelTransitionState();
+
+    evaluateTransitionVisuals(base, out);
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBe(0);
+
+    // dawn_banner opening: veil stays 0, card fades in -> peaks -> fades out
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', phaseProgress: 0.08 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBeGreaterThan(0.2);
+    expect(out.cardOpacity).toBeLessThan(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', phaseProgress: 0.4 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBeCloseTo(1, 5);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', phaseProgress: 1.0 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBeCloseTo(0, 5);
+
+    // dusk_dawn closing / hold / opening
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'closing', theme: 'dusk_dawn', stage: 'dusk', phaseProgress: 0.5 },
+      out,
+    );
+    expect(out.veilOpacity).toBeCloseTo(0.5, 5);
+    expect(out.cardOpacity).toBe(0);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'closing', theme: 'dusk_dawn', stage: 'dusk', phaseProgress: 0.8 },
+      out,
+    );
+    expect(out.veilOpacity).toBeGreaterThan(0.8);
+    expect(out.cardOpacity).toBeGreaterThan(0.4);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'hold', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0.5 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(1);
+    expect(out.cardOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0.5 },
+      out,
+    );
+    expect(out.veilOpacity).toBeCloseTo(0.5, 5);
+    expect(out.cardOpacity).toBe(0);
+
+    expect(formatCampaignBandLabel('badger')).toBe('Badger Band');
+    expect(formatCampaignBandLabel('gnome')).toBe('Gnome Band');
+    expect(formatCampaignBandLabel('fox')).toBe('Fox Band');
+    expect(formatCampaignBandLabel('jackalope')).toBe('Jackalope Band');
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'timeout',
+        stage: 'dusk',
+        levelNumber: 3,
+        levelName: 'Sunlit Valley',
+        snapshotScore: 1250,
+      }),
+    ).toEqual({
+      kicker: 'NIGHT FELL',
+      title: 'Nightfall · Level 3',
+      subtitle: 'Sunlit Valley · Rewinding to Dawn · Score 1,250',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'timeout',
+        stage: 'dawn',
+        levelNumber: 3,
+        levelName: 'Sunlit Valley',
+        attemptNumber: 2,
+        snapshotScore: 1250,
+      }),
+    ).toEqual({
+      kicker: 'DAWN RETRY',
+      title: 'Level 3 · Sunlit Valley',
+      subtitle: 'Attempt 2 · Score 1,250',
+    });
+
+    expect(formatLevelTransitionCopy({ ...base, kind: 'endless', stage: 'banner' })).toEqual({
+      kicker: 'CAMPAIGN COMPLETE',
+      title: 'Endless Slopes',
+      subtitle: 'Free Ski · No Timer',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'next',
+        stage: 'banner',
+        levelNumber: 4,
+        levelName: 'Cedar Ridge',
+        band: 'gnome',
+      }),
+    ).toEqual({
+      kicker: 'LEVEL 4 OF 12',
+      title: 'Cedar Ridge',
+      subtitle: 'Gnome Band',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'replay',
+        stage: 'banner',
+        levelNumber: 2,
+        levelName: 'Pinecrest Trail',
+        attemptNumber: 3,
+        snapshotScore: 450,
+      }),
+    ).toEqual({
+      kicker: 'REPLAYING LEVEL 2',
+      title: 'Pinecrest Trail',
+      subtitle: 'Attempt 3 · Score 450',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'restart',
+        stage: 'banner',
+        levelNumber: 1,
+        levelName: 'Morning Meadow',
+      }),
+    ).toEqual({
+      kicker: 'FRESH JOURNEY · LEVEL 1',
+      title: 'Morning Meadow',
+      subtitle: 'Starting from Level 1',
+    });
+
+    expect(formatLevelTransitionCopy(base)).toEqual({
+      kicker: '',
+      title: '',
+      subtitle: '',
+    });
   });
 });

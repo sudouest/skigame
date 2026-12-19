@@ -3,6 +3,7 @@ import initJolt from 'jolt-physics/wasm';
 import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url';
 import { PUSH_OFF_TUNING } from './content/campaignLevels';
 import { DEFAULT_SKIER_ID } from './content/characters';
+import { DEFAULT_ENTRY_STAGE_ID } from './content/stages';
 import { EventBus } from './core/eventBus';
 import { FIXED_DT, FixedLoop } from './core/fixedLoop';
 import {
@@ -99,7 +100,7 @@ export function mountSkiGame(
   const sim = new SkiSimulation({
     seed: 1337,
     skierId: DEFAULT_SKIER_ID,
-    startStageId: 'powder-bowl',
+    startStageId: DEFAULT_ENTRY_STAGE_ID,
     gameMode: 'campaign',
     campaignLevel: 1,
     progressiveDifficulty: false,
@@ -113,7 +114,7 @@ export function mountSkiGame(
   let currentSeed = 1337;
   let activeMode: GameMode = 'campaign';
   let activeCampaignLevel = 1;
-  let selectedStageId = 'powder-bowl';
+  let selectedStageId: string = DEFAULT_ENTRY_STAGE_ID;
   let stageFlow: TrailForkMode = 'normal';
   let autoTimerEnabled = true;
   let timeScale = 1;
@@ -295,7 +296,7 @@ export function mountSkiGame(
     activeCampaignLevel = 1;
     if (!devModeEnabled) {
       stageFlow = 'normal';
-      selectedStageId = 'powder-bowl';
+      selectedStageId = DEFAULT_ENTRY_STAGE_ID;
     }
     clearIntent();
     input.resetAll();
@@ -496,8 +497,8 @@ export function mountSkiGame(
       autoTimerEnabled = true;
       sim.setAutoTimerEnabled(true);
     }
-    if (overlayMode === 'start' && (stageFlow !== 'normal' || selectedStageId !== 'powder-bowl')) {
-      selectedStageId = 'powder-bowl';
+    if (overlayMode === 'start' && (stageFlow !== 'normal' || selectedStageId !== DEFAULT_ENTRY_STAGE_ID)) {
+      selectedStageId = DEFAULT_ENTRY_STAGE_ID;
       stageFlow = 'normal';
       returnToMenu();
     }
