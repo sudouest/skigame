@@ -419,7 +419,7 @@ export class TrailSpine implements SpineView {
       }
       let hw = baseHalfWidth;
       if (this.isLevelEntry) {
-        hw = lerp(config.startHalfWidth, baseHalfWidth, smootherstep(20, 95, s));
+        hw = lerp(config.startHalfWidth, baseHalfWidth, smootherstep(55, 145, s));
       } else if (config.isForkChild) {
         const blend = smoothstep(0, 38, s);
         hw = lerp(config.startHalfWidth, baseHalfWidth, blend);
@@ -492,7 +492,15 @@ export class TrailSpine implements SpineView {
         : config.isForkChild && sepSign !== 0
           ? clamp(config.seamYawRad * 0.75 + sepSign * degToRad(18), -degToRad(48), degToRad(48))
           : clamp(config.startYawRad * 0.65, -degToRad(24), degToRad(24));
-    const exitBranchYawRad = clamp(midBranchYawRad, -degToRad(35), degToRad(35));
+    const leadsToGoalStage =
+      !this.isGoalStage &&
+      !this.isLevelEntry &&
+      !config.hasFork &&
+      this.branchCampaignTree !== null &&
+      this.treeDepth >= this.branchCampaignTree.treeDepth;
+    const exitBranchYawRad = leadsToGoalStage
+      ? clamp(midBranchYawRad, -degToRad(16), degToRad(16))
+      : clamp(midBranchYawRad, -degToRad(35), degToRad(35));
     const bisectorYawRad = config.bisectorYawRad ?? config.seamYawRad * 0.75;
     // Per-shell directional push caps (strictly nested angular firewalls so inner ribs NEVER intrude into outer ribs):
     // - Center ribs (LRR/RLL, +/-5 deg): +/-23 deg dodge (up to +/-28 deg) so RLL always clears LRR even from -36 deg parents.
@@ -827,15 +835,32 @@ export class TrailSpine implements SpineView {
       }
       if (this.isLevelEntry) {
         const yawErr = wrapAngle(midBranchYawRad - curYaw);
-        const guideEnv = smootherstep(10, 34, s);
-        let entryK = clamp(yawErr * 0.024, -0.014, 0.014) * guideEnv;
+        let entryK = 0;
+        if (sepSign !== 0) {
+          const sepGap = yawErr * sepSign;
+          const sepEnv =
+            smoothstep(4, 14, s) *
+            (1 - smoothstep(42, 72, s)) *
+            smoothstep(0, degToRad(10), sepGap);
+          entryK += sepSign * 0.011 * sepEnv;
+          const guideEnv = smootherstep(10, 32, s);
+          entryK += clamp(yawErr * 0.024, -0.015, 0.015) * guideEnv;
+        } else {
+          const guideEnv = smootherstep(18, 46, s);
+          entryK += clamp(yawErr * 0.02, -0.011, 0.011) * guideEnv;
+        }
         if (entryK > 0 && repelDampPos > 0) {
           entryK *= 1 - repelDampPos;
         } else if (entryK < 0 && repelDampNeg > 0) {
           entryK *= 1 - repelDampNeg;
         }
         entryK += repelPushK;
-        entryK *= smoothstep(0, 12, s) * (1 - smoothstep(this.length - 36, this.length - 8, s));
+        const absYaw = Math.abs(curYaw);
+        const yawSign = curYaw >= 0 ? 1 : -1;
+        if (absYaw > degToRad(44) && entryK * yawSign > 0) {
+          entryK *= 1 - smoothstep(degToRad(44), degToRad(48), absYaw);
+        }
+        entryK *= smoothstep(0, 10, s) * (1 - smoothstep(this.length - 36, this.length - 8, s));
         const maxEntryK = SAFE_CURVATURE_RATIO / Math.max(1, hw + this.skirtWidth);
         return clamp(entryK, -maxEntryK, maxEntryK);
       }
@@ -868,7 +893,11 @@ export class TrailSpine implements SpineView {
 
       // G2: Smooth two-stage proportional heading guidance (umbrella rib -> +/-35 deg exit).
       // Delay INWARD guidance (s=52..88) so fork seams open wide before curving inward across a twin's turn.
-      const exitBlend = config.hasFork ? smootherstep(this.length - 115, this.length - 25, s) : 0;
+      const exitBlend = config.hasFork
+        ? smootherstep(this.length - 115, this.length - 25, s)
+        : leadsToGoalStage
+          ? smootherstep(this.length - 130, this.length - 25, s)
+          : 0;
       const curTargetYaw = lerp(midBranchYawRad, exitBranchYawRad, exitBlend);
       const yawErr = wrapAngle(curTargetYaw - curYaw);
       const isInwardGuide = config.isForkChild && sepSign !== 0 && yawErr * sepSign < 0;
@@ -938,8 +967,8 @@ export class TrailSpine implements SpineView {
         k -= yawSign * 0.022 * restoreT;
       }
 
-      // Stronger pull in the final 75m before a fork seam so seam yaw stays safely within +/-48 deg
-      if (config.hasFork && s > this.length - FORK_PULL_WINDOW_M) {
+      // Stronger pull in the final 85m before a fork seam (or Goal Stage plaza) so seam yaw stays safely centered
+      if ((config.hasFork || leadsToGoalStage) && s > this.length - FORK_PULL_WINDOW_M) {
         const forkBlend = smoothstep(
           this.length - FORK_PULL_WINDOW_M,
           this.length - FORK_PULL_WINDOW_M + 15,
@@ -951,6 +980,9 @@ export class TrailSpine implements SpineView {
         if (absYaw > FORK_RESTORE_START_RAD) {
           const forkRestoreT = smoothstep(FORK_RESTORE_START_RAD, FORK_RESTORE_FULL_RAD, absYaw);
           k -= yawSign * 0.020 * forkBlend * forkRestoreT;
+        } else if (leadsToGoalStage && absYaw > degToRad(26)) {
+          const goalRestoreT = smoothstep(degToRad(26), FORK_RESTORE_START_RAD, absYaw);
+          k -= yawSign * 0.014 * forkBlend * goalRestoreT;
         }
       }
 

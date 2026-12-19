@@ -42,7 +42,10 @@ const L0_URGENT_LAG_TEXELS = 18;
 const NEAR_SKIER_REFINE_RADIUS_L0 = 28;
 const NEAR_SKIER_REFINE_RADIUS_L1 = 56;
 const NEAR_SKIER_REFINE_RADIUS_L2 = 36;
-const MAX_DIRTY_RECT_QUEUE = 64;
+const MAX_DIRTY_RECTS_PER_LAYER = 16;
+const MAX_DIRTY_RECT_QUEUE = CLIPMAP_LAYERS * MAX_DIRTY_RECTS_PER_LAYER; // 80
+/** Coarse-weighted layer schedule so L4/L3 topology updates drain promptly instead of waiting behind L0-L2 pad spills. */
+const DIRTY_LAYER_SCHEDULE: readonly number[] = [4, 3, 4, 2, 4, 3, 4, 1, 0];
 const ROW_BITMASK_WORDS_PER_LAYER = CLIPMAP_TEX_SIZE >>> 5; // 8 x Uint32 = 256 bits
 
 type FastSampleGridField = TerrainFieldView & {
@@ -209,6 +212,8 @@ export class ClipmapDataStore {
   private readonly dirtyQueue: QueuedDirtyRect[] = [];
   private dirtyQueueCount = 0;
   private framesSinceDirtyWork = 0;
+  private nextDirtyLayerCursor = 0;
+  private nextRefineLayerCursor = 1;
 
   private _anchorAbsY = 0;
   private anchorInitialized = false;
@@ -369,6 +374,10 @@ export class ClipmapDataStore {
     return this.gpuInitialized;
   }
 
+  get queuedDirtyRectCount(): number {
+    return this.dirtyQueueCount;
+  }
+
   get pendingWorkCount(): number {
     let total = this.dirtyQueueCount;
     for (let L = 0; L < CLIPMAP_LAYERS; L++) {
@@ -501,6 +510,8 @@ export class ClipmapDataStore {
     this.unrefinedRowCount.fill(CLIPMAP_TEX_SIZE);
     this.dirtyQueueCount = 0;
     this.framesSinceDirtyWork = 0;
+    this.nextDirtyLayerCursor = 0;
+    this.nextRefineLayerCursor = 1;
     this.anchorInitialized = false;
     this.lastWorldSeed = -1;
     this.lastFieldRevision = -1;
@@ -608,6 +619,17 @@ export class ClipmapDataStore {
         bootedCount++;
       }
     }
+    if (
+      this.bootedLayersScratch[3] === 1 &&
+      this.bootedLayersScratch[4] === 0 &&
+      (Math.abs(this.targetMinTexelX[4]! - this.loadedMinTexelX[4]!) >= 32 ||
+        Math.abs(this.targetMinTexelZ[4]! - this.loadedMinTexelZ[4]!) >= 32)
+    ) {
+      this.coldSeedLayer(4, terrainField);
+      this.fillBootExactCore(4, terrainField);
+      this.bootedLayersScratch[4] = 1;
+      bootedCount++;
+    }
 
     if (bootedCount > 0) {
       // Remove stale dirty rects ONLY for layers that just cold-booted; preserve & ingest for un-booted layers!
@@ -653,7 +675,7 @@ export class ClipmapDataStore {
     }
 
     let didAnyWork = false;
-    let didDirtyWork = false;
+    let dirtySlicesThisFrame = 0;
     let coarseDribbleUsed = 0;
     const hasBudget = (): boolean => !didAnyWork || this.nowMs() - startMs < clampedBudgetMs;
 
@@ -715,10 +737,10 @@ export class ClipmapDataStore {
       }
 
       // (1c) Anti-starvation dirty-rect guarantee if queued >= 2 frames
-      if (this.dirtyQueueCount > 0 && !didDirtyWork && this.framesSinceDirtyWork >= 2) {
-        this.stepDirtyRectQueue(terrainField, renderer);
+      if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame === 0 && this.framesSinceDirtyWork >= 2) {
+        this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
         didAnyWork = true;
-        didDirtyWork = true;
+        dirtySlicesThisFrame++;
         this.framesSinceDirtyWork = 0;
         continue;
       }
@@ -732,11 +754,11 @@ export class ClipmapDataStore {
         continue;
       }
 
-      // (2) Guaranteed 1 dirty-rect slice per frame before steady scrolling / refinement
-      if (this.dirtyQueueCount > 0 && !didDirtyWork) {
-        this.stepDirtyRectQueue(terrainField, renderer);
+      // (2) Up to 3 coarse-weighted dirty-rect slices per frame before steady scrolling so L3/L4 never lag
+      if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame < 3) {
+        this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
         didAnyWork = true;
-        didDirtyWork = true;
+        dirtySlicesThisFrame++;
         this.framesSinceDirtyWork = 0;
         continue;
       }
@@ -769,9 +791,9 @@ export class ClipmapDataStore {
 
       // (5) Drain remaining dirty rects
       if (this.dirtyQueueCount > 0) {
-        this.stepDirtyRectQueue(terrainField, renderer);
+        this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
         didAnyWork = true;
-        didDirtyWork = true;
+        dirtySlicesThisFrame++;
         this.framesSinceDirtyWork = 0;
         continue;
       }
@@ -792,14 +814,23 @@ export class ClipmapDataStore {
         continue;
       }
 
-      // (6b) Progressive skier-centered refinement (L0 -> L4, 1 row/step, never skips rows!)
+      // (6b) Progressive skier-centered refinement: drain L0 first, then round-robin L1..L4 so L4 never starves
       let refinedAny = false;
-      for (let L = 0; L < CLIPMAP_LAYERS; L++) {
-        if (this.unrefinedRowCount[L]! > 0) {
-          this.stepRefineLayer(L, absFocusZ, terrainField, renderer);
-          didAnyWork = true;
-          refinedAny = true;
-          break;
+      if (this.unrefinedRowCount[0]! > 0) {
+        this.stepRefineLayer(0, absFocusZ, terrainField, renderer);
+        didAnyWork = true;
+        refinedAny = true;
+      } else {
+        const coarseCount = CLIPMAP_LAYERS - 1;
+        for (let k = 0; k < coarseCount; k++) {
+          const L = 1 + ((this.nextRefineLayerCursor - 1 + k) % coarseCount);
+          if (this.unrefinedRowCount[L]! > 0) {
+            this.stepRefineLayer(L, absFocusZ, terrainField, renderer);
+            this.nextRefineLayerCursor = 1 + ((L - 1 + 1) % coarseCount);
+            didAnyWork = true;
+            refinedAny = true;
+            break;
+          }
         }
       }
       if (!refinedAny) {
@@ -807,7 +838,7 @@ export class ClipmapDataStore {
       }
     }
 
-    if (this.dirtyQueueCount > 0 && !didDirtyWork) {
+    if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame === 0) {
       this.framesSinceDirtyWork++;
     } else if (this.dirtyQueueCount === 0) {
       this.framesSinceDirtyWork = 0;
@@ -1419,6 +1450,26 @@ export class ClipmapDataStore {
       return;
     }
 
+    // Re-clip existing queued rects against current toroidal windows so scrolled rects never balloon
+    for (let i = this.dirtyQueueCount - 1; i >= 0; i--) {
+      const slot = this.dirtyQueue[i]!;
+      const L = slot.layer;
+      if (skipLayersMask && skipLayersMask[L]) continue;
+      const loX = this.loadedMinTexelX[L]!;
+      const hiX = loX + CLIPMAP_TEX_SIZE - 1;
+      const loZ = this.loadedMinTexelZ[L]!;
+      const hiZ = loZ + CLIPMAP_TEX_SIZE - 1;
+      if (slot.minTx < loX) slot.minTx = loX;
+      if (slot.maxTx > hiX) slot.maxTx = hiX;
+      if (slot.minTz < loZ) slot.minTz = loZ;
+      if (slot.maxTz > hiZ) slot.maxTz = hiZ;
+      if (slot.nextTz < slot.minTz) slot.nextTz = slot.minTz;
+      if (slot.minTx > slot.maxTx || slot.nextTz > slot.maxTz) {
+        this.removeDirtyQueueIndex(i);
+      }
+    }
+
+    // Insert each incoming rect per layer with tight overlap/proximity merging (capped at 16/layer)
     for (let r = 0; r < rects.length; r++) {
       const rect = rects[r]!;
       for (let L = 0; L < CLIPMAP_LAYERS; L++) {
@@ -1437,7 +1488,73 @@ export class ClipmapDataStore {
 
         if (minTx > maxTx || minTz > maxTz) continue;
 
-        if (this.dirtyQueueCount < MAX_DIRTY_RECT_QUEUE) {
+        const areaNew = (maxTx - minTx + 1) * (maxTz - minTz + 1);
+        let layerCount = 0;
+        let covered = false;
+        let bestMergeIdx = -1;
+        let bestMergeWaste = Infinity;
+        let bestAnyIdx = -1;
+        let bestAnyWaste = Infinity;
+
+        for (let i = 0; i < this.dirtyQueueCount; i++) {
+          const slot = this.dirtyQueue[i]!;
+          if (slot.layer !== L) continue;
+          layerCount++;
+
+          if (
+            slot.minTx <= minTx &&
+            slot.maxTx >= maxTx &&
+            slot.minTz <= minTz &&
+            slot.maxTz >= maxTz &&
+            slot.nextTz <= minTz
+          ) {
+            covered = true;
+            break;
+          }
+
+          const uMinTx = minTx < slot.minTx ? minTx : slot.minTx;
+          const uMaxTx = maxTx > slot.maxTx ? maxTx : slot.maxTx;
+          const uMinTz = minTz < slot.minTz ? minTz : slot.minTz;
+          const uMaxTz = maxTz > slot.maxTz ? maxTz : slot.maxTz;
+          const mergedArea = (uMaxTx - uMinTx + 1) * (uMaxTz - uMinTz + 1);
+          const slotArea = (slot.maxTx - slot.minTx + 1) * (slot.maxTz - slot.minTz + 1);
+          const rewindArea =
+            minTz < slot.nextTz ? (uMaxTx - uMinTx + 1) * (slot.nextTz - minTz) : 0;
+          const waste = mergedArea - (slotArea + areaNew);
+          const anyWaste = waste + rewindArea;
+
+          if (anyWaste < bestAnyWaste) {
+            bestAnyWaste = anyWaste;
+            bestAnyIdx = i;
+          }
+
+          if (
+            minTx <= slot.maxTx + 4 &&
+            maxTx >= slot.minTx - 4 &&
+            minTz <= slot.maxTz + 4 &&
+            maxTz >= slot.minTz - 4 &&
+            mergedArea <= (slotArea + areaNew) * 1.25 + 128 &&
+            rewindArea <= 1024 &&
+            waste < bestMergeWaste
+          ) {
+            bestMergeWaste = waste;
+            bestMergeIdx = i;
+          }
+        }
+
+        if (covered) continue;
+
+        if (bestMergeIdx >= 0) {
+          const slot = this.dirtyQueue[bestMergeIdx]!;
+          if (minTx < slot.minTx) slot.minTx = minTx;
+          if (maxTx > slot.maxTx) slot.maxTx = maxTx;
+          if (minTz < slot.minTz) slot.minTz = minTz;
+          if (maxTz > slot.maxTz) slot.maxTz = maxTz;
+          if (minTz < slot.nextTz) slot.nextTz = minTz;
+        } else if (
+          layerCount < MAX_DIRTY_RECTS_PER_LAYER &&
+          this.dirtyQueueCount < MAX_DIRTY_RECT_QUEUE
+        ) {
           const slot = this.dirtyQueue[this.dirtyQueueCount++]!;
           slot.layer = L;
           slot.minTx = minTx;
@@ -1446,8 +1563,58 @@ export class ClipmapDataStore {
           slot.maxTz = maxTz;
           slot.nextTz = minTz;
         } else {
-          // Queue saturated: trigger full center-outward re-refinement for this layer
-          this.clearRefinedRowsForLayer(L);
+          // Layer is at its 16-rect cap: merge minimum-waste pair (never drop or overflow!)
+          let pairA = -1;
+          let pairB = -1;
+          let pairWaste = Infinity;
+          for (let i = 0; i < this.dirtyQueueCount; i++) {
+            const a = this.dirtyQueue[i]!;
+            if (a.layer !== L) continue;
+            const areaA = (a.maxTx - a.minTx + 1) * (a.maxTz - a.minTz + 1);
+            for (let j = i + 1; j < this.dirtyQueueCount; j++) {
+              const b = this.dirtyQueue[j]!;
+              if (b.layer !== L) continue;
+              const uMinTx = a.minTx < b.minTx ? a.minTx : b.minTx;
+              const uMaxTx = a.maxTx > b.maxTx ? a.maxTx : b.maxTx;
+              const uMinTz = a.minTz < b.minTz ? a.minTz : b.minTz;
+              const uMaxTz = a.maxTz > b.maxTz ? a.maxTz : b.maxTz;
+              const uArea = (uMaxTx - uMinTx + 1) * (uMaxTz - uMinTz + 1);
+              const areaB = (b.maxTx - b.minTx + 1) * (b.maxTz - b.minTz + 1);
+              const pairRewind =
+                a.nextTz !== b.nextTz
+                  ? (uMaxTx - uMinTx + 1) * Math.abs(a.nextTz - b.nextTz)
+                  : 0;
+              const w = uArea - (areaA + areaB) + pairRewind;
+              if (w < pairWaste) {
+                pairWaste = w;
+                pairA = i;
+                pairB = j;
+              }
+            }
+          }
+
+          if (pairA >= 0 && pairB >= 0 && pairWaste < bestAnyWaste) {
+            const a = this.dirtyQueue[pairA]!;
+            const b = this.dirtyQueue[pairB]!;
+            if (b.minTx < a.minTx) a.minTx = b.minTx;
+            if (b.maxTx > a.maxTx) a.maxTx = b.maxTx;
+            if (b.minTz < a.minTz) a.minTz = b.minTz;
+            if (b.maxTz > a.maxTz) a.maxTz = b.maxTz;
+            if (b.nextTz < a.nextTz) a.nextTz = b.nextTz;
+            b.layer = L;
+            b.minTx = minTx;
+            b.maxTx = maxTx;
+            b.minTz = minTz;
+            b.maxTz = maxTz;
+            b.nextTz = minTz;
+          } else if (bestAnyIdx >= 0) {
+            const slot = this.dirtyQueue[bestAnyIdx]!;
+            if (minTx < slot.minTx) slot.minTx = minTx;
+            if (maxTx > slot.maxTx) slot.maxTx = maxTx;
+            if (minTz < slot.minTz) slot.minTz = minTz;
+            if (maxTz > slot.maxTz) slot.maxTz = maxTz;
+            if (minTz < slot.nextTz) slot.nextTz = minTz;
+          }
         }
       }
     }
@@ -1456,18 +1623,46 @@ export class ClipmapDataStore {
   private stepDirtyRectQueue(
     terrainField: TerrainFieldView,
     renderer: THREE.WebGLRenderer | null,
+    absFocusX: number,
+    absFocusZ: number,
   ): void {
     if (this.dirtyQueueCount <= 0) return;
 
-    // Pick finest-layer entry first
-    let bestIdx = 0;
-    let bestLayer = this.dirtyQueue[0]!.layer;
-    for (let i = 1; i < this.dirtyQueueCount; i++) {
-      const l = this.dirtyQueue[i]!.layer;
-      if (l < bestLayer) {
-        bestLayer = l;
-        bestIdx = i;
+    // Coarse-weighted schedule across layers, choosing the closest active rect to the skier within that layer
+    let bestIdx = -1;
+    let bestSchedIdx = this.nextDirtyLayerCursor;
+    for (let k = 0; k < DIRTY_LAYER_SCHEDULE.length && bestIdx < 0; k++) {
+      const schedIdx = (this.nextDirtyLayerCursor + k) % DIRTY_LAYER_SCHEDULE.length;
+      const targetLayer = DIRTY_LAYER_SCHEDULE[schedIdx]!;
+      const invS = 1 / CLIPMAP_SPACINGS_M[targetLayer]!;
+      const focusTx = absFocusX * invS;
+      const focusTz = absFocusZ * invS;
+      let bestDistSq = Infinity;
+      for (let i = 0; i < this.dirtyQueueCount; i++) {
+        const e = this.dirtyQueue[i]!;
+        if (e.layer !== targetLayer) continue;
+        const activeMinTz = e.nextTz > e.minTz ? e.nextTz : e.minTz;
+        const dx =
+          focusTx < e.minTx ? e.minTx - focusTx : focusTx > e.maxTx ? focusTx - e.maxTx : 0;
+        const dz =
+          focusTz < activeMinTz
+            ? activeMinTz - focusTz
+            : focusTz > e.maxTz
+              ? focusTz - e.maxTz
+              : 0;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = i;
+          bestSchedIdx = schedIdx;
+        }
       }
+    }
+    if (bestIdx < 0) {
+      bestIdx = 0;
+      this.nextDirtyLayerCursor = (this.nextDirtyLayerCursor + 1) % DIRTY_LAYER_SCHEDULE.length;
+    } else {
+      this.nextDirtyLayerCursor = (bestSchedIdx + 1) % DIRTY_LAYER_SCHEDULE.length;
     }
 
     const entry = this.dirtyQueue[bestIdx]!;

@@ -18,6 +18,7 @@ import {
   createMountainSampleOut,
   createMutablePlayerIntent,
   createSpineFrameOut,
+  createSpineProjectionOut,
   createTerrainGridSampleOut,
   type SimEventMap,
 } from '../contracts';
@@ -608,6 +609,200 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.campaign.transition.active).toBe(false);
     } finally {
       sim.dispose();
+    }
+  });
+
+  it(
+    'maintains non-crossing 3-way Goal Stage exits, Goal Stage horizon2 coverage, and sky-clear terrain across all 12 levels',
+    { timeout: 30_000 },
+    () => {
+    const frameA = createSpineFrameOut();
+    const frameB = createSpineFrameOut();
+    const proj = createSpineProjectionOut();
+    const sample = createMountainSampleOut();
+    const rayAnglesRad = [-15, -7.5, 0, 7.5, 15].map((deg) => (deg * Math.PI) / 180);
+    const farDists = [220, 320, 420, 520];
+    const nearDists = [40, 80, 140, 200];
+    const normalDists = [40, 100, 180, 260];
+
+    const checkForwardRays = (mf: MountainField, posX: number, posY: number, posZ: number, yawRad: number): void => {
+      const eyeY = posY + 2.2;
+      for (let ai = 0; ai < rayAnglesRad.length; ai++) {
+        const rayYaw = yawRad + rayAnglesRad[ai]!;
+        const rfx = -Math.sin(rayYaw);
+        const rfz = -Math.cos(rayYaw);
+        for (let di = 0; di < farDists.length; di++) {
+          const d = farDists[di]!;
+          mf.evaluate(posX + rfx * d, posZ + rfz * d, sample);
+          const elevDeg = (Math.atan2(sample.heightY - eyeY, d) * 180) / Math.PI;
+          expect(elevDeg).toBeLessThanOrEqual(5.0);
+        }
+        for (let di = 0; di < nearDists.length; di++) {
+          const d = nearDists[di]!;
+          mf.evaluate(posX + rfx * d, posZ + rfz * d, sample);
+          const elevDeg = (Math.atan2(sample.heightY - eyeY, d) * 180) / Math.PI;
+          expect(elevDeg).toBeLessThanOrEqual(10.0);
+        }
+        for (let di = 0; di < normalDists.length; di++) {
+          const d = normalDists[di]!;
+          mf.evaluate(posX + rfx * d, posZ + rfz * d, sample);
+          expect(sample.normalY).toBeGreaterThanOrEqual(0.35);
+        }
+      }
+    };
+
+    const assertPairClearance = (
+      segA: NonNullable<TrailWindow['nextLeft']>,
+      segB: NonNullable<TrailWindow['nextLeft']>,
+    ): void => {
+      for (let s = 30; s <= segA.length; s += 10) {
+        segA.sampleSpineFrame(s, frameA);
+        segB.projectXZ(frameA.posX, frameA.posZ, proj);
+        segB.sampleSpineFrame(proj.s, frameB);
+        const clear = Math.sqrt(proj.distSq) - (frameA.halfWidth + frameB.halfWidth);
+        expect(clear).toBeGreaterThanOrEqual(2.0);
+      }
+    };
+
+    const seeds = [1337, 2026, 9001];
+    for (const seed of seeds) {
+      const ctrl = new CampaignController();
+      const started = ctrl.startLevel(seed, 1, 'start');
+      const win = new TrailWindow(
+        started.levelSeed,
+        started.levelDef.startStageId,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'normal',
+        ctrl.buildTreeConfig()!,
+      );
+      const mf = new MountainField(win);
+      mf.setWorldSeed(started.levelSeed);
+      let goalStagesSeen = 0;
+      let checkedParity = false;
+
+      for (let hop = 0; hop < 80 && goalStagesSeen < CAMPAIGN_LEVEL_COUNT; hop++) {
+        const curr = win.curr;
+        // horizon2 must be populated on Hop G-1, Hop G, and normal segments
+        expect(win.horizon2Spines.length).toBeGreaterThan(0);
+
+        if (curr.isGoalStage) {
+          goalStagesSeen++;
+          const left = win.nextLeft;
+          const center = win.nextCenter;
+          const right = win.nextRight;
+          expect(left).not.toBeNull();
+          expect(center).not.toBeNull();
+          expect(right).not.toBeNull();
+
+          const lEnd = left!.getEndPose();
+          const cEnd = center!.getEndPose();
+          const rEnd = right!.getEndPose();
+          expect(lEnd.yawRad).toBeGreaterThan(cEnd.yawRad);
+          expect(cEnd.yawRad).toBeGreaterThan(rEnd.yawRad);
+
+          assertPairClearance(left!, center!);
+          assertPairClearance(center!, right!);
+          assertPairClearance(left!, right!);
+
+          curr.sampleSpineFrame(curr.length * 0.5, frameA);
+          checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+
+          // Advance seamlessly through center (next) exit
+          const advS = Math.max(45, center!.length * 0.45);
+          center!.sampleSpineFrame(advS, frameA);
+          win.updateProgression(center!.id, advS, 40, frameA.posX, frameA.posZ);
+
+          // Check newly entered level entry segment rays
+          win.curr.sampleSpineFrame(Math.min(40, win.curr.length * 0.3), frameA);
+          checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+
+          if (!checkedParity && goalStagesSeen === 2) {
+            checkedParity = true;
+            const freshMf = new MountainField(win);
+            freshMf.setWorldSeed(started.levelSeed);
+            const fx = frameA.forwardX;
+            const fz = frameA.forwardZ;
+            const rx = Math.cos(frameA.yawRad);
+            const rz = -Math.sin(frameA.yawRad);
+            for (let d = 0; d <= 360; d += 45) {
+              for (let lat = -120; lat <= 120; lat += 60) {
+                const wx = frameA.posX + fx * d + rx * lat;
+                const wz = frameA.posZ + fz * d + rz * lat;
+                const incH = mf.evaluateHeight(wx, wz);
+                const freshH = freshMf.evaluateHeight(wx, wz);
+                expect(Math.abs(incH - freshH)).toBeLessThan(1e-9);
+              }
+            }
+          }
+          continue;
+        }
+
+        if (curr.isLevelEntry) {
+          curr.sampleSpineFrame(Math.min(40, curr.length * 0.3), frameA);
+          checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+        }
+
+        const nextSeg = win.nextCenter ?? win.nextLeft!;
+        expect(nextSeg).toBeDefined();
+        const advS = Math.max(45, nextSeg.length * 0.45);
+        nextSeg.sampleSpineFrame(advS, frameA);
+        win.updateProgression(nextSeg.id, advS, 40, frameA.posX, frameA.posZ);
+      }
+
+      expect(goalStagesSeen).toBe(CAMPAIGN_LEVEL_COUNT);
+      expect(checkedParity).toBe(true);
+    }
+
+    // Secondary check: verify Left (replay) on Level 2 and Right (restart) on Level 5 remain non-crossing & sky-clear
+    const branchChecks: Array<{ targetGoal: number; side: 'left' | 'right' }> = [
+      { targetGoal: 2, side: 'left' },
+      { targetGoal: 5, side: 'right' },
+    ];
+    for (const check of branchChecks) {
+      const ctrl = new CampaignController();
+      const started = ctrl.startLevel(1337, 1, 'start');
+      const win = new TrailWindow(
+        started.levelSeed,
+        started.levelDef.startStageId,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'normal',
+        ctrl.buildTreeConfig()!,
+      );
+      const mf = new MountainField(win);
+      mf.setWorldSeed(started.levelSeed);
+      let goals = 0;
+      for (let hop = 0; hop < 40; hop++) {
+        if (win.curr.isGoalStage) {
+          goals++;
+          const left = win.nextLeft!;
+          const center = win.nextCenter!;
+          const right = win.nextRight!;
+          assertPairClearance(left, center);
+          assertPairClearance(center, right);
+          assertPairClearance(left, right);
+          const chosen = goals === check.targetGoal ? (check.side === 'left' ? left : right) : center;
+          const advS = Math.max(45, chosen.length * 0.45);
+          chosen.sampleSpineFrame(advS, frameA);
+          win.updateProgression(chosen.id, advS, 40, frameA.posX, frameA.posZ);
+          if (goals === check.targetGoal) {
+            win.curr.sampleSpineFrame(Math.min(40, win.curr.length * 0.3), frameA);
+            checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+            break;
+          }
+          continue;
+        }
+        const nextSeg = win.nextCenter ?? win.nextLeft!;
+        const advS = Math.max(45, nextSeg.length * 0.45);
+        nextSeg.sampleSpineFrame(advS, frameA);
+        win.updateProgression(nextSeg.id, advS, 40, frameA.posX, frameA.posZ);
+      }
+      expect(goals).toBe(check.targetGoal);
     }
   });
 });

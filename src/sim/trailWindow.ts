@@ -40,6 +40,7 @@ import { TrailSpine, type TrailSpineConfig } from './trailSpine';
 export const DEFAULT_FORK_PRUNE_DISTANCE_M = 40;
 export const MAX_GHOST_SPINES = 44;
 export const GHOST_SPINE_PRUNE_DISTANCE_M = 960;
+const GOAL_EXIT_GHOST_PRUNE_DISTANCE_M = 520;
 const TOPOLOGY_DIRTY_PAD_M = 300;
 
 export type { TrailForkMode };
@@ -117,6 +118,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   private readonly avoidSpinesScratch: TrailSpine[] = [];
   private readonly builtH2Scratch: TrailSpine[] = [];
   private readonly prunedParentIdsScratch = new Set<number>();
+  private readonly goalExitGhostIds = new Set<number>();
 
   private nextSegmentId = 1;
   private rng: SeededRng;
@@ -247,6 +249,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this._ghostSpines.length = 0;
     this._elevationSpines.length = 0;
     this.dirtyRectScratch.length = 0;
+    this.goalExitGhostIds.clear();
     this.forkAnnouncedOnCurr = false;
 
     const stage = this.requireStage(startStageId);
@@ -752,25 +755,45 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
     if (this.prev) {
       this.prunedIdScratch.push(this.prev.id);
+      if (this.prev.isGoalStage && this.prev.spine.macroNodes.useDownstreamExt) {
+        this.recordDownstreamExtDirtyRect(this.prev.spine);
+        this.prev.spine.setHasDownstreamChildren(true);
+      }
       this._ghostSpines.push(this.prev.spine);
     }
+    const isGoalBranchExit = chosen.goalBranchChoice !== null;
     const archiveUnchosenSeg = (seg: TrailSegment | null): void => {
       if (!seg) return;
       this.prunedIdScratch.push(seg.id);
+      if (isGoalBranchExit || seg.isGoalStage || seg.isLevelEntry) {
+        if (seg.spine.macroNodes.useDownstreamExt) {
+          this.recordDownstreamExtDirtyRect(seg.spine);
+          seg.spine.setHasDownstreamChildren(true);
+        }
+        this.goalExitGhostIds.add(seg.id);
+      }
       this._ghostSpines.push(seg.spine);
     };
-    const archiveUnchosenHorizon = (sp: TrailSpine | null): void => {
+    const archiveUnchosenHorizon = (sp: TrailSpine | null, allowDownExt: boolean): void => {
       if (!sp) return;
-      if (!sp.macroNodes.useDownstreamExt) {
-        sp.setHasDownstreamChildren(false);
-        this.recordDownstreamExtDirtyRect(sp);
+      if (allowDownExt && !sp.isGoalStage) {
+        if (!sp.macroNodes.useDownstreamExt) {
+          sp.setHasDownstreamChildren(false);
+          this.recordDownstreamExtDirtyRect(sp);
+        }
+      } else {
+        if (sp.macroNodes.useDownstreamExt) {
+          this.recordDownstreamExtDirtyRect(sp);
+          sp.setHasDownstreamChildren(true);
+        }
+        this.goalExitGhostIds.add(sp.id);
       }
       this._ghostSpines.push(sp);
     };
     archiveUnchosenSeg(unchosenSegA);
     archiveUnchosenSeg(unchosenSegB);
-    archiveUnchosenHorizon(unchosenHorizonA);
-    archiveUnchosenHorizon(unchosenHorizonB);
+    archiveUnchosenHorizon(unchosenHorizonA, !isGoalBranchExit);
+    archiveUnchosenHorizon(unchosenHorizonB, !isGoalBranchExit);
 
     this.curr.slot = 'prev';
     this.prev = this.curr;
@@ -864,9 +887,17 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const fromLevel = this.campaignTree?.levelNumber ?? 1;
     const branchCfgs = this.buildGoalBranchConfigs(fromLevel);
     const laneCenterOffsetM = 18.5;
-    const centerYaw = clamp(endPose.yawRad, -degToRad(10), degToRad(10));
-    const leftYaw = clamp(endPose.yawRad + degToRad(24), -degToRad(42), degToRad(42));
-    const rightYaw = clamp(endPose.yawRad - degToRad(24), -degToRad(42), degToRad(42));
+    const centerYaw = clamp(endPose.yawRad * 0.55, -degToRad(12), degToRad(12));
+    const leftYaw = clamp(
+      Math.max(centerYaw + degToRad(28), endPose.yawRad + degToRad(10)),
+      centerYaw + degToRad(22),
+      degToRad(46),
+    );
+    const rightYaw = clamp(
+      Math.min(centerYaw - degToRad(28), endPose.yawRad - degToRad(10)),
+      -degToRad(46),
+      centerYaw - degToRad(22),
+    );
 
     const buildBranch = (
       branch: GoalBranchConfig,
@@ -964,10 +995,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         avoidA: TrailSpine,
         avoidB: TrailSpine,
         extraAvoid: TrailSpine | null,
+        extraAvoid2: TrailSpine | null = null,
       ): TrailSpine => {
         this.avoidSpinesScratch.length = 0;
         this.avoidSpinesScratch.push(avoidA, avoidB);
         if (extraAvoid) this.avoidSpinesScratch.push(extraAvoid);
+        if (extraAvoid2) this.avoidSpinesScratch.push(extraAvoid2);
         this.appendGhostSpinesToAvoid();
         const sEnd = seg.getEndPose();
         const branchTree = seg.branchCampaignTree;
@@ -1012,17 +1045,149 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         return sp;
       };
 
-      const cEndYaw = clamp(segC.getEndPose().yawRad, -degToRad(12), degToRad(12));
-      const lEndYaw = clamp(segL.getEndPose().yawRad, cEndYaw + degToRad(14), degToRad(44));
-      const rEndYaw = clamp(segR.getEndPose().yawRad, -degToRad(44), cEndYaw - degToRad(14));
+      const cEndYaw = clamp(segC.getEndPose().yawRad, -degToRad(10), degToRad(10));
+      const lEndYaw = clamp(
+        Math.max(segL.getEndPose().yawRad, cEndYaw + degToRad(32)),
+        cEndYaw + degToRad(28),
+        degToRad(44),
+      );
+      const rEndYaw = clamp(
+        Math.min(segR.getEndPose().yawRad, cEndYaw - degToRad(32)),
+        -degToRad(44),
+        cEndYaw - degToRad(28),
+      );
       this.horizonC = spawnExitContinuation(segC, cEndYaw, segL.spine, segR.spine, null);
       this.horizonLL = spawnExitContinuation(segL, lEndYaw, segC.spine, segR.spine, this.horizonC);
-      this.horizonRL = spawnExitContinuation(segR, rEndYaw, segC.spine, segL.spine, this.horizonC);
+      this.horizonRL = spawnExitContinuation(
+        segR,
+        rEndYaw,
+        segC.spine,
+        segL.spine,
+        this.horizonC,
+        this.horizonLL,
+      );
 
+      if (segL.spine.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(segL.spine);
+      if (segC.spine.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(segC.spine);
+      if (segR.spine.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(segR.spine);
       segL.spine.setHasDownstreamChildren(true);
       segC.spine.setHasDownstreamChildren(true);
       segR.spine.setHasDownstreamChildren(true);
       this._horizonSpines.push(this.horizonLL, this.horizonC, this.horizonRL);
+
+      const builtGoalH2 = this.builtH2Scratch;
+      builtGoalH2.length = 0;
+      const populateGoalH2Avoid = (
+        avoidA: TrailSpine,
+        avoidB: TrailSpine,
+      ): void => {
+        this.avoidSpinesScratch.length = 0;
+        this.avoidSpinesScratch.push(avoidA, avoidB);
+        for (let i = 0; i < builtGoalH2.length; i++) {
+          this.avoidSpinesScratch.push(builtGoalH2[i]!);
+        }
+        this.appendGhostSpinesToAvoid();
+      };
+
+      const hCBisector = clamp(this.horizonC.getEndPose().yawRad, -degToRad(10), degToRad(10));
+      if (!this.horizonC.isGoalStage && this.horizonC.fork.hasFork) {
+        const cEnd = this.horizonC.getEndPose();
+        const bhw = 0.5 * cEnd.halfWidth;
+        const r0X = Math.cos(cEnd.yawRad);
+        const r0Z = -Math.sin(cEnd.yawRad);
+        const leftStage = this.requireStage(this.horizonC.fork.leftStageId ?? this.horizonC.stageId);
+        const rightStage = this.requireStage(this.horizonC.fork.rightStageId ?? this.horizonC.stageId);
+
+        populateGoalH2Avoid(this.horizonLL, this.horizonRL);
+        const h2CR = this.spawnGoalHorizon2Apron(
+          this.horizonC,
+          rightStage,
+          clamp(hCBisector - degToRad(10), -degToRad(26), degToRad(26)),
+          hCBisector,
+          this.avoidSpinesScratch,
+          this.horizonC.branchCampaignTree,
+          this.horizonC.branchProgressiveDifficulty,
+          segC.stageId,
+          'right',
+          bhw,
+          bhw * r0X,
+          bhw * r0Z,
+          true,
+        );
+        builtGoalH2.push(h2CR);
+        this.horizon2RLL = h2CR;
+
+        populateGoalH2Avoid(this.horizonLL, this.horizonRL);
+        const h2CL = this.spawnGoalHorizon2Apron(
+          this.horizonC,
+          leftStage,
+          clamp(hCBisector + degToRad(10), -degToRad(26), degToRad(26)),
+          hCBisector,
+          this.avoidSpinesScratch,
+          this.horizonC.branchCampaignTree,
+          this.horizonC.branchProgressiveDifficulty,
+          segC.stageId,
+          'left',
+          bhw,
+          -bhw * r0X,
+          -bhw * r0Z,
+          true,
+        );
+        builtGoalH2.push(h2CL);
+        this.horizon2LRR = h2CL;
+      } else {
+        populateGoalH2Avoid(this.horizonLL, this.horizonRL);
+        const h2C = this.spawnGoalHorizon2Apron(
+          this.horizonC,
+          this.horizonC.isGoalStage ? this.requireStage(segC.stageId) : this.horizonC.stage,
+          hCBisector,
+          hCBisector,
+          this.avoidSpinesScratch,
+          this.horizonC.branchCampaignTree,
+          this.horizonC.branchProgressiveDifficulty,
+          segC.stageId,
+        );
+        builtGoalH2.push(h2C);
+        this.horizon2LRL = h2C;
+      }
+
+      populateGoalH2Avoid(this.horizonC, this.horizonRL);
+      const h2L = this.spawnGoalHorizon2Apron(
+        this.horizonLL,
+        this.horizonLL.isGoalStage ? this.requireStage(segL.stageId) : this.horizonLL.stage,
+        clamp(Math.max(this.horizonLL.getEndPose().yawRad, hCBisector + degToRad(34)), hCBisector + degToRad(28), degToRad(48)),
+        hCBisector,
+        this.avoidSpinesScratch,
+        this.horizonLL.branchCampaignTree,
+        this.horizonLL.branchProgressiveDifficulty,
+        segL.stageId,
+      );
+      builtGoalH2.push(h2L);
+      this.horizon2LLL = h2L;
+
+      populateGoalH2Avoid(this.horizonC, this.horizonLL);
+      const h2R = this.spawnGoalHorizon2Apron(
+        this.horizonRL,
+        this.horizonRL.isGoalStage ? this.requireStage(segR.stageId) : this.horizonRL.stage,
+        clamp(Math.min(this.horizonRL.getEndPose().yawRad, hCBisector - degToRad(34)), -degToRad(48), hCBisector - degToRad(28)),
+        hCBisector,
+        this.avoidSpinesScratch,
+        this.horizonRL.branchCampaignTree,
+        this.horizonRL.branchProgressiveDifficulty,
+        segR.stageId,
+      );
+      builtGoalH2.push(h2R);
+      this.horizon2RRR = h2R;
+
+      if (this.horizonLL.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(this.horizonLL);
+      if (this.horizonC.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(this.horizonC);
+      if (this.horizonRL.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(this.horizonRL);
+      this.horizonLL.setHasDownstreamChildren(true);
+      this.horizonC.setHasDownstreamChildren(true);
+      this.horizonRL.setHasDownstreamChildren(true);
+      for (let i = 0; i < builtGoalH2.length; i++) {
+        this._horizon2Spines.push(builtGoalH2[i]!);
+      }
       return;
     }
 
@@ -1285,11 +1450,77 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       this.horizonLL = exits.left;
       this.horizonC = exits.center;
       this.horizonRL = exits.right;
-      exits.left.setHasDownstreamChildren(false);
-      exits.center.setHasDownstreamChildren(false);
-      exits.right.setHasDownstreamChildren(false);
+      if (this.nextLeft.spine.macroNodes.useDownstreamExt) {
+        this.recordDownstreamExtDirtyRect(this.nextLeft.spine);
+      }
       this.nextLeft.spine.setHasDownstreamChildren(true);
       this._horizonSpines.push(exits.left, exits.center, exits.right);
+
+      const cEndYaw = clamp(exits.center.getEndPose().yawRad, -degToRad(10), degToRad(10));
+      const lEndYaw = clamp(
+        Math.max(exits.left.getEndPose().yawRad, cEndYaw + degToRad(32)),
+        cEndYaw + degToRad(28),
+        degToRad(44),
+      );
+      const rEndYaw = clamp(
+        Math.min(exits.right.getEndPose().yawRad, cEndYaw - degToRad(32)),
+        -degToRad(44),
+        cEndYaw - degToRad(28),
+      );
+
+      this.avoidSpinesScratch.length = 0;
+      this.avoidSpinesScratch.push(exits.left, exits.right);
+      this.appendGhostSpinesToAvoid();
+      const apronC = this.spawnGoalHorizon2Apron(
+        exits.center,
+        exits.center.stage,
+        cEndYaw,
+        cEndYaw,
+        this.avoidSpinesScratch,
+        exits.center.branchCampaignTree,
+        exits.center.branchProgressiveDifficulty,
+        exits.center.stageId,
+      );
+
+      this.avoidSpinesScratch.length = 0;
+      this.avoidSpinesScratch.push(exits.center, exits.right, apronC);
+      this.appendGhostSpinesToAvoid();
+      const apronL = this.spawnGoalHorizon2Apron(
+        exits.left,
+        exits.left.stage,
+        lEndYaw,
+        cEndYaw,
+        this.avoidSpinesScratch,
+        exits.left.branchCampaignTree,
+        exits.left.branchProgressiveDifficulty,
+        exits.left.stageId,
+      );
+
+      this.avoidSpinesScratch.length = 0;
+      this.avoidSpinesScratch.push(exits.center, exits.left, apronC, apronL);
+      this.appendGhostSpinesToAvoid();
+      const apronR = this.spawnGoalHorizon2Apron(
+        exits.right,
+        exits.right.stage,
+        rEndYaw,
+        cEndYaw,
+        this.avoidSpinesScratch,
+        exits.right.branchCampaignTree,
+        exits.right.branchProgressiveDifficulty,
+        exits.right.stageId,
+      );
+
+      if (exits.left.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(exits.left);
+      if (exits.center.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(exits.center);
+      if (exits.right.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(exits.right);
+      exits.left.setHasDownstreamChildren(true);
+      exits.center.setHasDownstreamChildren(true);
+      exits.right.setHasDownstreamChildren(true);
+
+      this.horizon2LRL = apronC;
+      this.horizon2LLL = apronL;
+      this.horizon2RRR = apronR;
+      this._horizon2Spines.push(apronC, apronL, apronR);
       return;
     }
 
@@ -1672,27 +1903,48 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       const rrlT = clamp(t2Shift - degToRad(34), -degToRad(38), degToRad(38));
       const rrrT = clamp(t2Shift - degToRad(47), -degToRad(49), degToRad(49));
 
-      // Strictly center-outward build order: LR -> RL -> LL -> RR.
-      if (this.horizonLR && !this.horizonLR.isGoalStage) {
-        if (this.horizonLR.fork.hasFork) {
-          this.horizon2LRR = spawnTier2Child(this.horizonLR, 'right', this.horizon2LRR, null, degToRad(36), lrrT, 0.5 * (lrlT + lrrT));
-          this.horizon2LRL = spawnTier2Child(this.horizonLR, 'left', this.horizon2LRL, this.horizon2LRR, degToRad(42), lrlT, 0.5 * (lrlT + lrrT));
-        } else {
-          this.horizon2LRL = spawnTier2Straight(this.horizonLR, this.horizon2LRL, degToRad(42), 0.5 * (lrlT + lrrT), 0.5 * (lrlT + lrrT));
+      // Strictly center-outward build order: LRR -> RLL -> LRL -> RLR -> LLR -> RRL -> LLL -> RRR.
+      const spawnNormalTier2OrGoalApron = (
+        parent: TrailSpine | null,
+        side: 'left' | 'right',
+        existing: TrailSpine | null,
+        twin: TrailSpine | null,
+        maxBranchYawRad: number,
+        targetBranchYawRad: number,
+        bisectorYawRad: number,
+      ): TrailSpine | null => {
+        if (!parent || parent.isGoalStage) return null;
+        if (parent.fork.hasFork) {
+          return spawnTier2Child(
+            parent,
+            side,
+            existing,
+            twin,
+            maxBranchYawRad,
+            targetBranchYawRad,
+            bisectorYawRad,
+          );
         }
-      }
-      if (this.horizonRL && !this.horizonRL.isGoalStage) {
-        if (this.horizonRL.fork.hasFork) {
-          this.horizon2RLL = spawnTier2Child(this.horizonRL, 'left', this.horizon2RLL, null, degToRad(36), rllT, 0.5 * (rllT + rlrT));
-          this.horizon2RLR = spawnTier2Child(this.horizonRL, 'right', this.horizon2RLR, this.horizon2RLL, degToRad(42), rlrT, 0.5 * (rllT + rlrT));
-        } else {
-          this.horizon2RLL = spawnTier2Straight(this.horizonRL, this.horizon2RLL, degToRad(42), 0.5 * (rllT + rlrT), 0.5 * (rllT + rlrT));
+        if (side === 'right' && (parent === this.horizonLR || parent === this.horizonRL)) {
+          return null;
         }
+        if (side === 'left' && (parent === this.horizonLL || parent === this.horizonRR)) {
+          return null;
+        }
+        return spawnTier2Straight(parent, existing, maxBranchYawRad, targetBranchYawRad, bisectorYawRad);
+      };
+
+      if (this.horizonLR && !this.horizonLR.isGoalStage && this.horizonLR.fork.hasFork) {
+        this.horizon2LRR = spawnTier2Child(this.horizonLR, 'right', this.horizon2LRR, null, degToRad(36), lrrT, 0.5 * (lrlT + lrrT));
       }
+      if (this.horizonRL && !this.horizonRL.isGoalStage && this.horizonRL.fork.hasFork) {
+        this.horizon2RLL = spawnTier2Child(this.horizonRL, 'left', this.horizon2RLL, null, degToRad(36), rllT, 0.5 * (rllT + rlrT));
+      }
+      this.horizon2LRL = spawnNormalTier2OrGoalApron(this.horizonLR, 'left', this.horizon2LRL, this.horizon2LRR, degToRad(42), lrlT, 0.5 * (lrlT + lrrT));
+      this.horizon2RLR = spawnNormalTier2OrGoalApron(this.horizonRL, 'right', this.horizon2RLR, this.horizon2RLL, degToRad(42), rlrT, 0.5 * (rllT + rlrT));
       if (this.horizonLL && !this.horizonLL.isGoalStage) {
         if (this.horizonLL.fork.hasFork) {
           this.horizon2LLR = spawnTier2Child(this.horizonLL, 'right', this.horizon2LLR, null, degToRad(46), llrT, 0.5 * (lllT + llrT));
-          this.horizon2LLL = spawnTier2Child(this.horizonLL, 'left', this.horizon2LLL, this.horizon2LLR, degToRad(55), lllT, 0.5 * (lllT + llrT));
         } else {
           this.horizon2LLL = spawnTier2Straight(this.horizonLL, this.horizon2LLL, degToRad(50), 0.5 * (lllT + llrT), 0.5 * (lllT + llrT));
         }
@@ -1700,9 +1952,51 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       if (this.horizonRR && !this.horizonRR.isGoalStage) {
         if (this.horizonRR.fork.hasFork) {
           this.horizon2RRL = spawnTier2Child(this.horizonRR, 'left', this.horizon2RRL, null, degToRad(46), rrlT, 0.5 * (rrlT + rrrT));
-          this.horizon2RRR = spawnTier2Child(this.horizonRR, 'right', this.horizon2RRR, this.horizon2RRL, degToRad(55), rrrT, 0.5 * (rrlT + rrrT));
         } else {
           this.horizon2RRR = spawnTier2Straight(this.horizonRR, this.horizon2RRR, degToRad(50), 0.5 * (rrlT + rrrT), 0.5 * (rrlT + rrrT));
+        }
+      }
+      if (this.horizonLL && !this.horizonLL.isGoalStage && this.horizonLL.fork.hasFork) {
+        this.horizon2LLL = spawnTier2Child(this.horizonLL, 'left', this.horizon2LLL, this.horizon2LLR, degToRad(55), lllT, 0.5 * (lllT + llrT));
+      }
+      if (this.horizonRR && !this.horizonRR.isGoalStage && this.horizonRR.fork.hasFork) {
+        this.horizon2RRR = spawnTier2Child(this.horizonRR, 'right', this.horizon2RRR, this.horizon2RRL, degToRad(55), rrrT, 0.5 * (rrlT + rrrT));
+      }
+
+      if (this.horizonLL?.isGoalStage || this.horizonRL?.isGoalStage) {
+        const nextCfg = this.buildGoalBranchConfigs(this.campaignTree?.levelNumber ?? 1).next;
+        const nextStage = this.requireStage(nextCfg.startStageId);
+        if (this.horizonLL?.isGoalStage && !this.horizon2LLL) {
+          populateTier2AvoidSpines(this.horizonLL, null);
+          const lGoalYaw = clamp(this.horizonLL.getEndPose().yawRad, -degToRad(44), degToRad(44));
+          const apron = this.spawnGoalHorizon2Apron(
+            this.horizonLL,
+            nextStage,
+            lGoalYaw,
+            t2Shift,
+            this.avoidSpinesScratch,
+            nextCfg.campaignTree,
+            nextCfg.progressiveDifficulty,
+            nextCfg.startStageId,
+          );
+          builtH2.push(apron);
+          this.horizon2LLL = apron;
+        }
+        if (this.horizonRL?.isGoalStage && !this.horizon2RRR) {
+          populateTier2AvoidSpines(this.horizonRL, null);
+          const rGoalYaw = clamp(this.horizonRL.getEndPose().yawRad, -degToRad(44), degToRad(44));
+          const apron = this.spawnGoalHorizon2Apron(
+            this.horizonRL,
+            nextStage,
+            rGoalYaw,
+            t2Shift,
+            this.avoidSpinesScratch,
+            nextCfg.campaignTree,
+            nextCfg.progressiveDifficulty,
+            nextCfg.startStageId,
+          );
+          builtH2.push(apron);
+          this.horizon2RRR = apron;
         }
       }
     }
@@ -1737,6 +2031,58 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     if (this.horizon2RLR) this._horizon2Spines.push(this.horizon2RLR);
     if (this.horizon2RRL) this._horizon2Spines.push(this.horizon2RRL);
     if (this.horizon2RRR) this._horizon2Spines.push(this.horizon2RRR);
+  }
+
+  private spawnGoalHorizon2Apron(
+    parent: TrailSpine,
+    stage: StageDef,
+    targetYaw: number,
+    bisectorYaw: number,
+    avoidSpines: readonly TrailSpine[],
+    branchTree: CampaignTreeConfig | null,
+    branchProg: boolean,
+    branchInitialStageId: string,
+    forkSide: 'none' | 'left' | 'right' = 'none',
+    startHalfWidthOverride?: number,
+    offsetX = 0,
+    offsetZ = 0,
+    isForkChild = false,
+  ): TrailSpine {
+    const pEnd = parent.getEndPose();
+    const sp = this.createHorizonSpine({
+      stage,
+      parentSeed: parent.seed,
+      parentId: parent.id,
+      startDistanceM: parent.startDistanceM + parent.length,
+      startPosX: pEnd.posX + offsetX,
+      startPosY: pEnd.posY,
+      startPosZ: pEnd.posZ + offsetZ,
+      startYawRad: pEnd.yawRad,
+      startPitchRad: pEnd.pitchRad,
+      startHalfWidth: startHalfWidthOverride ?? pEnd.halfWidth,
+      hasFork: false,
+      isForkChild,
+      forkSide,
+      seamWorldX: pEnd.posX,
+      seamWorldY: pEnd.posY,
+      seamWorldZ: pEnd.posZ,
+      seamYawRad: pEnd.yawRad,
+      hasUpstreamParent: true,
+      maxBranchYawRad: degToRad(46),
+      targetBranchYawRad: targetYaw,
+      bisectorYawRad: bisectorYaw,
+      avoidSpines,
+      treeDepth: branchTree ? parent.treeDepth + 1 : 0,
+      isGoalStage: false,
+      isFinaleGoalStage: false,
+      isLevelEntry: false,
+      branchCampaignTree: branchTree,
+      branchProgressiveDifficulty: branchProg,
+      branchInitialStageId,
+    });
+    sp.setHasDownstreamChildren(false);
+    this.recordSpineDirtyRect(sp);
+    return sp;
   }
 
   private segmentConfigFromSpine(
@@ -2148,7 +2494,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       for (let i = 0; i < stage.forkTargets.length; i++) {
         const targetId = stage.forkTargets[i]!;
         if (this.lookupStage(targetId) === undefined) continue;
-        if (this.progressiveDifficulty && this.getStageUnlockDistanceM(targetId) > effectiveDistM) {
+        if (activeProg && this.getStageUnlockDistanceM(targetId) > effectiveDistM) {
           continue;
         }
         let duplicate = false;
@@ -2163,7 +2509,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         }
       }
 
-      if (this.progressiveDifficulty && valid.length < 2) {
+      if (activeProg && valid.length < 2) {
         const fallbacks = ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black', 'blizzard-ridge'];
         for (let i = 0; i < fallbacks.length && valid.length < 2; i++) {
           const fid = fallbacks[i]!;
@@ -2223,14 +2569,18 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
   private pruneGhostSpines(skierX: number, skierZ: number): void {
     const maxDistSq = GHOST_SPINE_PRUNE_DISTANCE_M * GHOST_SPINE_PRUNE_DISTANCE_M;
+    const goalExitMaxDistSq =
+      GOAL_EXIT_GHOST_PRUNE_DISTANCE_M * GOAL_EXIT_GHOST_PRUNE_DISTANCE_M;
     this.prunedParentIdsScratch.clear();
     let writeIdx = 0;
     for (let i = 0; i < this._ghostSpines.length; i++) {
       const sp = this._ghostSpines[i]!;
-      if (this.computeAabbDistSq(sp, skierX, skierZ) <= maxDistSq) {
+      const limitSq = this.goalExitGhostIds.has(sp.id) ? goalExitMaxDistSq : maxDistSq;
+      if (this.computeAabbDistSq(sp, skierX, skierZ) <= limitSq) {
         this._ghostSpines[writeIdx++] = sp;
       } else {
         this.recordSpineDirtyRect(sp);
+        this.goalExitGhostIds.delete(sp.id);
         if (sp.parentId !== null) this.prunedParentIdsScratch.add(sp.parentId);
       }
     }
@@ -2248,6 +2598,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       }
       const removed = this._ghostSpines[maxIdx]!;
       this.recordSpineDirtyRect(removed);
+      this.goalExitGhostIds.delete(removed.id);
       if (removed.parentId !== null) this.prunedParentIdsScratch.add(removed.parentId);
       const last = this._ghostSpines.pop()!;
       if (maxIdx < this._ghostSpines.length) {
@@ -2260,7 +2611,15 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     if (this.prunedParentIdsScratch.size > 0) {
       for (let i = 0; i < this._ghostSpines.length; i++) {
         const g = this._ghostSpines[i]!;
-        if (!this.prunedParentIdsScratch.has(g.id) || g.macroNodes.useDownstreamExt) continue;
+        if (
+          !this.prunedParentIdsScratch.has(g.id) ||
+          g.macroNodes.useDownstreamExt ||
+          g.isGoalStage ||
+          g.isLevelEntry ||
+          this.goalExitGhostIds.has(g.id)
+        ) {
+          continue;
+        }
         let hasSurvivingChild =
           (this.prev !== null && this.prev.spine.parentId === g.id) ||
           this.curr.spine.parentId === g.id ||

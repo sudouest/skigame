@@ -23,6 +23,7 @@ import {
   createMountainColumnOut,
   createMountainSampleOut,
   createMutablePlayerIntent,
+  createSpineFrameOut,
   createSurfaceSample,
   TERRAIN_FLAG_ON_PISTE,
   type ChunkRangeOut,
@@ -41,7 +42,10 @@ import {
   type TrailSlotRole,
   type TrailWindowView,
 } from '../../../sim/contracts';
+import { CampaignController } from '../../../sim/campaignController';
+import { MountainField } from '../../../sim/mountainField';
 import { SkiSimulation } from '../../../sim/skiSimulation';
+import { TrailWindow } from '../../../sim/trailWindow';
 import {
   CLIPMAP_LAYERS,
   CLIPMAP_PATCH_QUADS,
@@ -1546,6 +1550,134 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     renderer.dispose();
     tracker.disposeAll();
     sim.dispose();
+  });
+
+  it(
+    'streams L0..L4 cleanly across multi-level campaign Goal Stage transitions and 600 m teleports without dirty-queue overflow or L4 starvation',
+    { timeout: 60_000 },
+    () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    let mockClockMs = 0;
+    const store = new ClipmapDataStore(gfx, {
+      nowMs: () => {
+        mockClockMs += 0.27;
+        return mockClockMs;
+      },
+    });
+    const ctrl = new CampaignController();
+    const started = ctrl.startLevel(42, 1, 'start');
+    const win = new TrailWindow(
+      started.levelSeed,
+      started.levelDef.startStageId,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'normal',
+      ctrl.buildTreeConfig()!,
+    );
+    const mf = new MountainField(win);
+    mf.setWorldSeed(started.levelSeed);
+    const frame = createSpineFrameOut();
+
+    win.curr.sampleSpineFrame(0, frame);
+    store.update(mf, frame.posX, frame.posY, frame.posZ, null, 3.25);
+
+    const dists = [24, 80, 180, 340, 520];
+    const maxErrs = [0.3, 0.6, 1.5, 5.0, 12.0];
+    let lastFocusX = frame.posX;
+    let lastFocusZ = frame.posZ;
+
+    for (let hop = 0; hop < 10; hop++) {
+      const seg = win.curr;
+      const target = win.nextCenter ?? win.nextLeft;
+      let s = 40;
+      while (s < seg.length - 10) {
+        seg.sampleSpineFrame(s, frame);
+        store.update(mf, frame.posX, frame.posY, frame.posZ, null, 3.25);
+        expect(store.queuedDirtyRectCount).toBeLessThanOrEqual(80);
+        lastFocusX = frame.posX;
+        lastFocusZ = frame.posZ;
+        s += 1.2;
+      }
+
+      for (let L = 0; L < CLIPMAP_LAYERS; L++) {
+        expect(store.getUnrefinedRowCount(L)).toBe(0);
+        const wx = frame.posX + frame.forwardX * dists[L]!;
+        const wz = frame.posZ + frame.forwardZ * dists[L]!;
+        const trueH = mf.evaluateHeight(wx, wz);
+        const mirH =
+          store.sampleMirrorHeightBilinearAbs(L, wx + mf.originOffsetX, wz + mf.originOffsetZ) -
+          mf.originOffsetY;
+        expect(Math.abs(mirH - trueH)).toBeLessThan(maxErrs[L]!);
+      }
+      if (!seg.isGoalStage && !seg.isLevelEntry && store.queuedDirtyRectCount === 0) {
+        const wx = frame.posX + frame.forwardX * 520;
+        const wz = frame.posZ + frame.forwardZ * 520;
+        const trueH = mf.evaluateHeight(wx, wz);
+        const mirH =
+          store.sampleMirrorHeightBilinearAbs(4, wx + mf.originOffsetX, wz + mf.originOffsetZ) -
+          mf.originOffsetY;
+        expect(Math.abs(mirH - trueH)).toBeLessThan(2.5);
+      }
+
+      if (!target) break;
+      target.sampleSpineFrame(55, frame);
+      win.updateProgression(target.id, 55, 40, frame.posX, frame.posZ);
+      store.update(mf, frame.posX, frame.posY, frame.posZ, null, 3.25);
+      expect(store.queuedDirtyRectCount).toBeLessThanOrEqual(80);
+      lastFocusX = frame.posX;
+      lastFocusZ = frame.posZ;
+    }
+
+    // 600 m QA-style jump: advance window until segment start is >= 600 m away from last focus
+    let jumped = false;
+    for (let step = 0; step < 12; step++) {
+      const next = win.nextCenter ?? win.nextLeft;
+      if (!next) break;
+      const advS = Math.max(45, next.length * 0.45);
+      next.sampleSpineFrame(advS, frame);
+      win.updateProgression(next.id, advS, 40, frame.posX, frame.posZ);
+      win.curr.sampleSpineFrame(0, frame);
+      const dist = Math.hypot(frame.posX - lastFocusX, frame.posZ - lastFocusZ);
+      if (dist >= 600 && win.curr.isGoalStage) {
+        jumped = true;
+        break;
+      }
+    }
+    if (!jumped) {
+      win.curr.sampleSpineFrame(0, frame);
+      expect(Math.hypot(frame.posX - lastFocusX, frame.posZ - lastFocusZ)).toBeGreaterThanOrEqual(600);
+    }
+
+    const jumpX = frame.posX;
+    const jumpY = frame.posY;
+    const jumpZ = frame.posZ;
+    const jumpFx = frame.forwardX;
+    const jumpFz = frame.forwardZ;
+    store.update(mf, jumpX, jumpY, jumpZ, null, 3.25);
+    expect(store.getLoadedMinTexelX(4)).toBe(store.getAbsOriginTexelX(4) - 120);
+    expect(store.getLoadedMinTexelZ(4)).toBe(store.getAbsOriginTexelZ(4) - 120);
+
+    const probeX = jumpX + jumpFx * 520;
+    const probeZ = jumpZ + jumpFz * 520;
+    const trueJumpH = mf.evaluateHeight(probeX, probeZ);
+    const bootL4H =
+      store.sampleMirrorHeightBilinearAbs(4, probeX + mf.originOffsetX, probeZ + mf.originOffsetZ) -
+      mf.originOffsetY;
+    expect(Math.abs(bootL4H - trueJumpH)).toBeLessThan(35);
+
+    for (let i = 0; i < 400 && store.pendingWorkCount > 0; i++) {
+      store.update(mf, jumpX, jumpY, jumpZ, null, 20);
+    }
+    const convergedL4H =
+      store.sampleMirrorHeightBilinearAbs(4, probeX + mf.originOffsetX, probeZ + mf.originOffsetZ) -
+      mf.originOffsetY;
+    expect(Math.abs(convergedL4H - trueJumpH)).toBeLessThan(2.5);
+
+    tracker.disposeAll();
+    expect(tracker.getStats().activeObjects).toBe(0);
   });
 
   it('decouples LandmarkStreamer from terrain, handles async assetWaiter, O(1) prune, and reset() badge updates', async () => {
