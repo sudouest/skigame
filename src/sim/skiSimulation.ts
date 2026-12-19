@@ -12,10 +12,12 @@ import { normalizeSeedUint, SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
 import {
   CAMPAIGN_LEVEL_COUNT,
+  ENDLESS_DAY_NIGHT_CYCLE_SEC,
   ENDLESS_MODE_NAME,
   GOAL_LANE_BOUNDARY_X,
   LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
+  computeEndlessDayNightProgress,
   type CampaignBand,
   type GoalGateChoice,
 } from '../content/campaignLevels';
@@ -306,6 +308,7 @@ export class SkiSimulation {
   private dawnSweepElapsedSec = 0;
   private dawnSweepDurationSec = 0;
   private dawnClockGraceSec = 0;
+  private endlessDayCycleSec = 0;
   private awaitingStartPushOff = false;
   private goalPushedOff = false;
   private readonly mutablePushOffState: {
@@ -1169,6 +1172,7 @@ export class SkiSimulation {
           ? 1.0
           : this.gameplayTuning.sunsetClock.baseDrainRate;
     this.state.sunsetProgress = 0;
+    this.endlessDayCycleSec = 0;
     this.state.skierState = 'skiing';
     this.wipeoutRecoveryMode = 'local';
     this.chasmTrapTimerSec = 0;
@@ -1423,6 +1427,7 @@ export class SkiSimulation {
       this.state.maxTimeSec = this.maxClockSec;
       this.state.timeRemainingSec = 0;
       this.state.clockDrainRate = 1;
+      this.endlessDayCycleSec = 0;
     } else {
       this.state.gameMode = 'campaign';
       this.progressiveDifficulty = false;
@@ -1770,7 +1775,14 @@ export class SkiSimulation {
         );
         if (dawnP >= 1) {
           this.dawnSweepActive = false;
+          this.endlessDayCycleSec = 0;
         }
+      } else if (this.state.gameMode === 'endless') {
+        if (this.autoTimerEnabled) {
+          this.endlessDayCycleSec =
+            (this.endlessDayCycleSec + dt) % ENDLESS_DAY_NIGHT_CYCLE_SEC;
+        }
+        this.state.sunsetProgress = computeEndlessDayNightProgress(this.endlessDayCycleSec);
       } else if (this.state.sunsetProgress > 0.0001) {
         this.state.sunsetProgress = damp(this.state.sunsetProgress, 0, 3.5, dt);
       }

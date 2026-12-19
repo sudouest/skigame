@@ -1667,7 +1667,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(veil.classList.contains('sg-hidden')).toBe(true);
     expect(doc.createdCount).toBe(createdAtInit);
 
-    // Endless mode compacts the HUD bar cleanly when clock is hidden
+    // Endless mode shows Score | Distance | Pause when clock is hidden
     sim.startEndlessMode(88);
     ui.update(
       {
@@ -1684,9 +1684,51 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0.016,
     );
+    const distanceSeg = mountEl.findByClass('sg-distance-seg')[0]!;
+    const distanceVal = mountEl.findByClass('sg-distance-value')[0]!;
     expect(mountEl.findByClass('sg-hud-bar')[0]!.dataset.clockHidden).toBe('true');
     expect(mountEl.findByClass('sg-sunset-track-wrap')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(mountEl.findByClass('sg-bar-divider')[0]!.classList.contains('sg-hidden')).toBe(false);
+    expect(distanceSeg.classList.contains('sg-hidden')).toBe(false);
+    expect(distanceVal.textContent).toBe('0 m');
     expect(goalPanel.classList.contains('sg-hidden')).toBe(true);
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    (sim.getState() as { distanceM: number }).distanceM = 428.9;
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(distanceVal.textContent).toBe('428 m');
+
+    (sim.getState() as { distanceM: number }).distanceM = 1250;
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(distanceVal.textContent).toBe('1.25 km');
     expect(doc.createdCount).toBe(createdAtInit);
 
     // In-step worldGeneration transition (nightfall timeout) snaps sunset bar and clears popups while preserving toast
@@ -1706,6 +1748,8 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0.016,
     );
+    expect(distanceSeg.classList.contains('sg-hidden')).toBe(true);
+    expect(mountEl.findByClass('sg-sunset-track-wrap')[0]!.classList.contains('sg-hidden')).toBe(false);
     eventBus.emit('PRESENT_DELIVERED', {
       deliveryZoneId: 'dz_1',
       countDelivered: 1,

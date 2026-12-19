@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   CAMPAIGN_LEVEL_COUNT,
+  ENDLESS_DAY_NIGHT_CYCLE_SEC,
   GOAL_CHOICE_GATE_S,
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,
   GOAL_STOP_TARGET_S,
   LEVEL_ENTRY_LENGTH_M,
   PUSH_OFF_TUNING,
+  computeEndlessDayNightProgress,
   getCampaignLevelDef,
 } from '../../content/campaignLevels';
 import { GOAL_STAGE_ID } from '../../content/stages';
@@ -1032,6 +1034,59 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         win.updateProgression(nextSeg.id, advS, 40, frameA.posX, frameA.posZ);
       }
       expect(goals).toBe(check.targetGoal);
+    }
+  });
+
+  it('cycles Endless Slopes smoothly Day -> Night -> Day at half campaign pace with no fail state', () => {
+    expect(computeEndlessDayNightProgress(0)).toBeCloseTo(0, 6);
+    expect(computeEndlessDayNightProgress(ENDLESS_DAY_NIGHT_CYCLE_SEC * 0.25)).toBeCloseTo(0.5, 6);
+    expect(computeEndlessDayNightProgress(ENDLESS_DAY_NIGHT_CYCLE_SEC * 0.5)).toBeCloseTo(1, 6);
+    expect(computeEndlessDayNightProgress(ENDLESS_DAY_NIGHT_CYCLE_SEC * 0.75)).toBeCloseTo(0.5, 6);
+    expect(computeEndlessDayNightProgress(ENDLESS_DAY_NIGHT_CYCLE_SEC)).toBeCloseTo(0, 6);
+    expect(computeEndlessDayNightProgress(ENDLESS_DAY_NIGHT_CYCLE_SEC * 1.5)).toBeCloseTo(1, 6);
+
+    const sim = new SkiSimulation({ seed: 707, gameMode: 'endless' });
+    try {
+      sim.startEndlessMode(707);
+      const st = sim.getState();
+      const neutral = createMutablePlayerIntent();
+
+      // Holds crisp morning while awaiting start push-off
+      expect(st.sunsetProgress).toBe(0);
+      for (let i = 0; i < 60; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.sunsetProgress).toBe(0);
+
+      // Push off and advance 30s -> matches relaxed cosine curve (~0.146), never fails
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      for (let i = 1; i < 1800; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      const expected30s = computeEndlessDayNightProgress(1800 * FIXED_DT);
+      expect(st.sunsetProgress).toBeCloseTo(expected30s, 3);
+      expect(st.sunsetProgress).toBeGreaterThan(0.1);
+      expect(st.sunsetProgress).toBeLessThan(0.2);
+      expect(st.gameOver).toBe(false);
+
+      // Auto-timer off freezes the ambient cycle
+      const frozen = st.sunsetProgress;
+      sim.setAutoTimerEnabled(false);
+      for (let i = 0; i < 120; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.sunsetProgress).toBeCloseTo(frozen, 5);
+
+      // Restarting Endless mode resets back to morning
+      sim.setAutoTimerEnabled(true);
+      sim.startEndlessMode(708);
+      expect(st.sunsetProgress).toBe(0);
+    } finally {
+      sim.dispose();
     }
   });
 });

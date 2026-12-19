@@ -6,6 +6,21 @@ export type GoalGateChoice = 'next' | 'replay' | 'restart';
 export const CAMPAIGN_MODE_NAME = 'Alpine Journey';
 export const ENDLESS_MODE_NAME = 'Endless Slopes';
 
+/**
+ * Full Day -> Night -> Day ambient cycle duration (seconds) in Endless Slopes (Free Ski).
+ * Each 120s half-cycle (day -> night or night -> day) runs at ~1/2 the speed of the ~62s average campaign level.
+ */
+export const ENDLESS_DAY_NIGHT_CYCLE_SEC = 240;
+
+export function computeEndlessDayNightProgress(cycleElapsedSec: number): number {
+  if (!Number.isFinite(cycleElapsedSec) || cycleElapsedSec <= 0) {
+    return 0;
+  }
+  const phase =
+    (cycleElapsedSec % ENDLESS_DAY_NIGHT_CYCLE_SEC) / ENDLESS_DAY_NIGHT_CYCLE_SEC;
+  return 0.5 * (1 - Math.cos(phase * Math.PI * 2));
+}
+
 export const CAMPAIGN_LEVEL_COUNT = 12;
 
 export interface LevelDifficultyModifiers {

@@ -190,6 +190,41 @@ export const HUD_STYLES = `
   transition: transform 0.14s ease;
 }
 
+.sg-distance-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  min-width: 132px;
+  box-sizing: border-box;
+}
+
+.sg-distance-icon {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sg-distance-icon svg {
+  width: 26px;
+  height: 26px;
+  display: block;
+}
+
+.sg-distance-value {
+  font-family: var(--sg-font-display);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: #24333E;
+}
+
 .sg-bar-divider {
   width: 14px;
   height: 34px;
@@ -1827,7 +1862,7 @@ export const HUD_STYLES = `
 
 .sg-hud-bar[data-clock-hidden='true'] {
   width: auto;
-  padding-right: 18px;
+  padding-right: 26px;
 }
 
 .sg-cta-endless {
@@ -2075,6 +2110,21 @@ export const HUD_STYLES = `
   }
 
   .sg-score-value {
+    font-size: 19px;
+  }
+
+  .sg-distance-seg {
+    min-width: 104px;
+    gap: 5px;
+  }
+
+  .sg-distance-icon,
+  .sg-distance-icon svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .sg-distance-value {
     font-size: 19px;
   }
 

@@ -71,6 +71,14 @@ const GIFT_PILL_ICON_SVG =
   '<path d="M13 6C10 2.5 6 3.5 7.5 6.2M13 6C16 2.5 20 3.5 18.5 6.2" fill="none" stroke="#F2AD26" stroke-width="2.2" stroke-linecap="round"/>' +
   '</svg>';
 
+const DISTANCE_PILL_ICON_SVG =
+  '<svg viewBox="0 0 26 26" aria-hidden="true">' +
+  '<path d="M2.8 21.5L10.4 6.5L15.4 15.2L18.4 10.6L23.4 21.5Z" fill="#5D87A3" stroke="#543620" stroke-width="1.7" stroke-linejoin="round"/>' +
+  '<path d="M10.4 6.5L12.8 10.8L11 10.2L9.9 11.4L8.6 10.1L7.3 11Z" fill="#FBF6EA"/>' +
+  '<path d="M18.4 10.6L20.1 14.3L18.7 13.7L17.6 14.5L16.7 13.4Z" fill="#FBF6EA"/>' +
+  '<path d="M10.2 12.2C12.2 14.2 8.2 16 11.4 17.8C13.6 19 11.8 20.5 9.2 21.5" fill="none" stroke="#F2AD26" stroke-width="2" stroke-linecap="round"/>' +
+  '</svg>';
+
 const BAR_DIVIDER_SVG =
   '<svg viewBox="0 0 14 34" aria-hidden="true">' +
   '<circle cx="7" cy="4.5" r="1.4" fill="#9E734B"/>' +
@@ -313,6 +321,8 @@ export class GameUI {
   private readonly hudBarEl: HTMLDivElement;
   private readonly scoreValueEl: HTMLSpanElement;
   private readonly barDividerEl: HTMLSpanElement;
+  private readonly distanceSegEl: HTMLDivElement;
+  private readonly distanceValueEl: HTMLSpanElement;
   private readonly sunsetTrackWrapEl: HTMLDivElement;
   private readonly sunsetTrackEl: HTMLDivElement;
   private readonly sunsetWarmthEl: HTMLDivElement;
@@ -435,6 +445,8 @@ export class GameUI {
 
   // Dirty-checking cache & rebase tracking
   private lastScoreText = '';
+  private lastShowDistance = false;
+  private lastDistanceText = '0 m';
   private lastGoldenActive = false;
   private lastClockEnabled: boolean | null = null;
   private lastClockHidden: boolean | null = null;
@@ -790,6 +802,17 @@ export class GameUI {
 
     this.setClockScrubEnabled(typeof callbacks.onScrubClockRatio === 'function');
 
+    this.distanceSegEl = doc.createElement('div');
+    this.distanceSegEl.className = 'sg-distance-seg sg-hidden';
+    this.setAttr(this.distanceSegEl, 'aria-label', 'Distance travelled');
+    const distanceIcon = doc.createElement('span');
+    distanceIcon.className = 'sg-distance-icon';
+    distanceIcon.innerHTML = DISTANCE_PILL_ICON_SVG;
+    this.distanceValueEl = doc.createElement('span');
+    this.distanceValueEl.className = 'sg-distance-value';
+    this.distanceValueEl.textContent = '0 m';
+    this.distanceSegEl.append(distanceIcon, this.distanceValueEl);
+
     this.pauseBtn = doc.createElement('button');
     this.pauseBtn.type = 'button';
     this.pauseBtn.className = 'sg-icon-btn sg-btn-pause';
@@ -804,6 +827,7 @@ export class GameUI {
       scoreSeg,
       this.barDividerEl,
       this.sunsetTrackWrapEl,
+      this.distanceSegEl,
       this.pauseBtn,
       flourishRight,
     );
@@ -1461,10 +1485,21 @@ export class GameUI {
 
     // 2. Stylized Sunset Progress Bar (Morning Left -> Fiery Mountain Ridge Right)
     const clockEnabled = Boolean(simState.clockEnabled);
-    if (clockEnabled !== this.lastClockEnabled) {
+    const showDistance = !clockEnabled && simState.gameMode === 'endless';
+    const showDivider = clockEnabled || showDistance;
+    if (clockEnabled !== this.lastClockEnabled || showDistance !== this.lastShowDistance) {
       this.lastClockEnabled = clockEnabled;
-      this.barDividerEl.classList.toggle('sg-hidden', !clockEnabled);
+      this.lastShowDistance = showDistance;
+      this.barDividerEl.classList.toggle('sg-hidden', !showDivider);
       this.sunsetTrackWrapEl.classList.toggle('sg-hidden', !clockEnabled);
+      this.distanceSegEl.classList.toggle('sg-hidden', !showDistance);
+    }
+    if (showDistance) {
+      const distText = formatDistanceM(simState.distanceM);
+      if (distText !== this.lastDistanceText) {
+        this.lastDistanceText = distText;
+        this.distanceValueEl.textContent = distText;
+      }
     }
     const clockHidden = !clockEnabled;
     if (clockHidden !== this.lastClockHidden) {
