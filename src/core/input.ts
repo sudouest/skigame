@@ -78,43 +78,17 @@ export interface TouchInputEvent {
   readonly target?: unknown;
 }
 
-const INTERACTIVE_UI_SELECTOR =
-  '.sg-dev-dock, .sg-sunset-track-wrap.sg-sunset-scrubbable, .sg-overlay, .sg-help-backdrop, button, a, input, select, textarea, label, [role="button"], [role="switch"], [role="slider"]';
+export const INPUT_IGNORE_ATTR = 'data-input-ignore';
 
-const INTERACTIVE_UI_CLASSES = [
-  'sg-dev-dock',
-  'sg-dev-toggle',
-  'sg-sunset-scrubbable',
-  'sg-overlay',
-  'sg-help-backdrop',
-] as const;
+const INTERACTIVE_UI_SELECTOR =
+  `[${INPUT_IGNORE_ATTR}="true"], button, a, input, select, textarea, label, [role="button"], [role="switch"], [role="slider"]`;
 
 interface TargetLike {
   readonly tagName?: unknown;
-  readonly className?: unknown;
-  readonly classList?: { contains?(token: string): boolean } | null;
+  readonly dataset?: { readonly inputIgnore?: string } | null;
   readonly parentElement?: unknown;
   getAttribute?(name: string): string | null;
   closest?(selector: string): unknown;
-}
-
-function hasAnyInteractiveClass(el: TargetLike): boolean {
-  if (el.classList && typeof el.classList.contains === 'function') {
-    for (let i = 0; i < INTERACTIVE_UI_CLASSES.length; i++) {
-      if (el.classList.contains(INTERACTIVE_UI_CLASSES[i]!)) {
-        return true;
-      }
-    }
-  }
-  if (typeof el.className === 'string' && el.className.length > 0) {
-    const tokens = el.className.trim().split(/\s+/);
-    for (let i = 0; i < INTERACTIVE_UI_CLASSES.length; i++) {
-      if (tokens.includes(INTERACTIVE_UI_CLASSES[i]!)) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 export function isInteractiveUiTarget(target: unknown): boolean {
@@ -142,7 +116,10 @@ export function isInteractiveUiTarget(target: unknown): boolean {
     if (role === 'button' || role === 'switch' || role === 'slider') {
       return true;
     }
-    if (hasAnyInteractiveClass(el)) {
+    if (
+      (typeof el.getAttribute === 'function' && el.getAttribute(INPUT_IGNORE_ATTR) === 'true') ||
+      el.dataset?.inputIgnore === 'true'
+    ) {
       return true;
     }
     current = el.parentElement;
@@ -208,11 +185,12 @@ export interface InputManagerOptions {
   readonly dragSensitivity?: number;
   readonly defaultViewportWidthPx?: number;
   readonly defaultViewportHeightPx?: number;
+  readonly maxSwipeConeRad?: number;
   readonly nowMs?: () => number;
   readonly tilt?: TiltInputOptions;
 }
 
-const MAX_SWIPE_CONE_RAD = (35 * Math.PI) / 180;
+const DEFAULT_MAX_SWIPE_CONE_RAD = (35 * Math.PI) / 180;
 const MIN_PUSH_OFF_SWIPE_PX = 28;
 const MAX_PUSH_OFF_SWIPE_MS = 650;
 const MIN_SWIPE_FORWARD_RATIO = -0.25;
@@ -237,6 +215,7 @@ export class InputManager {
   private readonly dragSensitivity: number;
   private readonly defaultViewportWidthPx: number;
   private readonly defaultViewportHeightPx: number;
+  private readonly maxSwipeConeRad: number;
   private readonly nowMs: () => number;
 
   private keyboardTarget: InputEventTarget | null = null;
@@ -302,6 +281,7 @@ export class InputManager {
     this.dragSensitivity = options.dragSensitivity ?? 1.0;
     this.defaultViewportWidthPx = options.defaultViewportWidthPx ?? 800;
     this.defaultViewportHeightPx = options.defaultViewportHeightPx ?? 800;
+    this.maxSwipeConeRad = options.maxSwipeConeRad ?? DEFAULT_MAX_SWIPE_CONE_RAD;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.tilt = new TiltInputController({
       ...options.tilt,
@@ -670,7 +650,7 @@ export class InputManager {
             : totalDx >= 0
               ? Math.PI * 0.5
               : -Math.PI * 0.5;
-        const dir = Math.max(-1, Math.min(1, rawAngleRad / MAX_SWIPE_CONE_RAD));
+        const dir = Math.max(-1, Math.min(1, rawAngleRad / this.maxSwipeConeRad));
         const refSpan = Math.max(320, Math.min(this.getViewportWidth(), this.getViewportHeight()));
         const effectiveSec = Math.max(0.04, elapsedMs / 1000);
         const normSpeed = distPx / refSpan / effectiveSec;

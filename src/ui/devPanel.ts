@@ -1,6 +1,7 @@
 import { getAllCampaignLevels } from '../content/campaignLevels';
 import { getAllStages, getStageDef } from '../content/stages';
 import {
+  INPUT_IGNORE_ATTR,
   isEditableKeyboardTarget,
   type InputEventTarget,
   type KeyboardInputEvent,
@@ -248,6 +249,8 @@ export class DevPanel {
 
     this.dockEl = doc.createElement('div');
     this.dockEl.className = 'sg-dev-dock';
+    this.dockEl.dataset.inputIgnore = 'true';
+    this.setAttr(this.dockEl, INPUT_IGNORE_ATTR, 'true');
     this.dockEl.addEventListener('pointerdown', this.stopDockPropagation as EventListener);
     this.dockEl.addEventListener('pointermove', this.stopDockPropagation as EventListener);
     this.dockEl.addEventListener('touchstart', this.stopDockPropagation as EventListener, {

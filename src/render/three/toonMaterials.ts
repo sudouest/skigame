@@ -3,6 +3,9 @@ import { STAGE_SUNNY_BLUE } from '../../content/stages';
 import { createChimneySmokeAssets } from './chimneySmoke';
 import type { ClipmapDataStore } from './clipmapDataStore';
 import type { GraphicsUtils } from './graphicsUtils';
+import type { SharedLightingUniforms } from './lightingTypes';
+
+export type { SharedLightingUniforms };
 
 /**
  * Period (meters) for rebase-invariant world-space procedural noise offset wrapping.
@@ -14,17 +17,6 @@ export const NOISE_ORIGIN_MOD_PERIOD = 1024;
 
 export function positiveMod(value: number, period: number): number {
   return ((value % period) + period) % period;
-}
-
-export interface SharedLightingUniforms {
-  readonly uBiomeTint: { value: THREE.Color };
-  readonly uBlizzardDim: { value: number };
-  readonly uShadowSnowTint: { value: THREE.Color };
-  readonly uSkyTopColor: { value: THREE.Color };
-  readonly uCliffColor: { value: THREE.Color };
-  readonly uNightProgress: { value: number };
-  readonly uNoiseOriginModXZ: { value: THREE.Vector2 };
-  readonly uNoiseOriginModY: { value: number };
 }
 
 export interface ClipmapShaderUniforms {

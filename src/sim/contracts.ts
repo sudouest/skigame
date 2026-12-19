@@ -848,6 +848,8 @@ export interface SkiTrackPoolView {
   readonly grounded: ReadonlyNumericBuffer;
 }
 
+export const MAX_RAMPS = 64;
+
 export interface RampPoolView {
   readonly count: number;
   readonly capacity: number;
@@ -887,6 +889,8 @@ export interface StructurePoolView {
   readonly presentsDropped: ReadonlyNumericBuffer;
   readonly speedRetention: ReadonlyNumericBuffer;
 }
+
+export const MAX_SLALOM_GATES = 64;
 
 export interface SlalomGatePoolView {
   readonly count: number;

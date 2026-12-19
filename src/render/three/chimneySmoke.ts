@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { GraphicsUtils } from './graphicsUtils';
 import { createProceduralCanvasTexture } from './models/proceduralModelUtils';
-import type { SharedLightingUniforms } from './toonMaterials';
+import type { SharedLightingUniforms } from './lightingTypes';
 
 export const FOLK_SMOKE_WIDTH = 512;
 export const FOLK_SMOKE_HEIGHT = 512;

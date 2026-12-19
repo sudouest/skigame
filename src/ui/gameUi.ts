@@ -1,7 +1,7 @@
 import { CAMPAIGN_MODE_NAME, ENDLESS_MODE_NAME } from '../content/campaignLevels';
 import { getSelectableSkiers } from '../content/characters';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
-import type { TiltControlStatus } from '../core/input';
+import { INPUT_IGNORE_ATTR, type TiltControlStatus } from '../core/input';
 import { clamp, damp, smoothstep } from '../core/math';
 import type { LevelTransitionState, ReadonlySimState, SimEventMap } from '../sim/contracts';
 import {
@@ -1000,6 +1000,8 @@ export class GameUI {
     // 6. Warm Parchment & Carved-Wood Start / Pause / Sundown Modal
     this.overlayEl = doc.createElement('div');
     this.overlayEl.className = 'sg-overlay';
+    this.overlayEl.dataset.inputIgnore = 'true';
+    this.setAttr(this.overlayEl, INPUT_IGNORE_ATTR, 'true');
 
     const modalStage = doc.createElement('div');
     modalStage.className = 'sg-modal-stage';
@@ -1237,6 +1239,8 @@ export class GameUI {
     // Pre-built Controls Help Modal (zero runtime allocations when opened)
     this.helpBackdropEl = doc.createElement('div');
     this.helpBackdropEl.className = 'sg-help-backdrop sg-hidden';
+    this.helpBackdropEl.dataset.inputIgnore = 'true';
+    this.setAttr(this.helpBackdropEl, INPUT_IGNORE_ATTR, 'true');
     this.helpBackdropEl.addEventListener('click', this.onHelpBackdropClick as EventListener);
 
     const helpModal = doc.createElement('div');
@@ -1873,6 +1877,8 @@ export class GameUI {
 
     if (next) {
       this.sunsetTrackWrapEl.classList.add('sg-sunset-scrubbable');
+      this.sunsetTrackWrapEl.dataset.inputIgnore = 'true';
+      this.setAttr(this.sunsetTrackWrapEl, INPUT_IGNORE_ATTR, 'true');
       this.setAttr(this.sunsetTrackWrapEl, 'title', 'Drag sun to scrub time of day');
       this.sunsetTrackWrapEl.addEventListener('pointerdown', this.onSunPointerDown as EventListener);
       this.sunsetTrackWrapEl.addEventListener('pointermove', this.onSunPointerMove as EventListener);
@@ -1895,6 +1901,8 @@ export class GameUI {
       this.endSunScrub(this.activeScrubPointerId ?? undefined);
     }
     this.sunsetTrackWrapEl.classList.remove('sg-sunset-scrubbable');
+    delete this.sunsetTrackWrapEl.dataset.inputIgnore;
+    this.removeAttr(this.sunsetTrackWrapEl, INPUT_IGNORE_ATTR);
     this.removeAttr(this.sunsetTrackWrapEl, 'title');
     this.sunsetTrackWrapEl.removeEventListener('pointerdown', this.onSunPointerDown as EventListener);
     this.sunsetTrackWrapEl.removeEventListener('pointermove', this.onSunPointerMove as EventListener);

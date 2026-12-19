@@ -15,8 +15,12 @@ import {
 import { FIXED_DT } from '../../core/fixedLoop';
 import { clamp, lerp, lerpAngle } from '../../core/math';
 import { hashCoords2DU32 } from '../../core/rng';
-import type { ReadonlySimState, TrailWindowView } from '../../sim/contracts';
-import { MAX_RAMPS, MAX_SLALOM_GATES } from '../../sim/entityPools';
+import {
+  MAX_RAMPS,
+  MAX_SLALOM_GATES,
+  type ReadonlySimState,
+  type TrailWindowView,
+} from '../../sim/contracts';
 import {
   CHARACTER_ATLAS_FRAMES,
   CHILD_SPRITE_BASE_HEIGHT_M,

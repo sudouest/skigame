@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { InputManager, createInputFrameState, type InputEventTarget } from './input';
+import {
+  INPUT_IGNORE_ATTR,
+  InputManager,
+  createInputFrameState,
+  isInteractiveUiTarget,
+  type InputEventTarget,
+} from './input';
 import type { TiltPermissionHost } from './tiltInput';
 
 class MockDomTarget implements InputEventTarget {
@@ -260,14 +266,29 @@ describe('InputManager', () => {
     expect(state.brakeAmount).toBe(0);
     expect(state.brakeHeld).toBe(false);
 
-    // Interactive QA UI / HUD slider / modal targets must NEVER trigger braking or disturb active playfield holds
-    const qaToggleTarget = { tagName: 'BUTTON', className: 'sg-dev-toggle', parentElement: { className: 'sg-dev-dock' } };
-    const qaSelectTarget = { tagName: 'SELECT', className: 'sg-dev-select', parentElement: { className: 'sg-dev-dock' } };
+    // Interactive UI controls (native tags or generic data-input-ignore="true" containers)
+    // must NEVER trigger braking or disturb active playfield holds
+    const qaToggleTarget = {
+      tagName: 'BUTTON',
+      parentElement: { getAttribute: (name: string) => (name === INPUT_IGNORE_ATTR ? 'true' : null) },
+    };
+    const qaSelectTarget = {
+      tagName: 'SELECT',
+      parentElement: { dataset: { inputIgnore: 'true' } },
+    };
     const sunMarkerTarget = {
       tagName: 'DIV',
-      className: 'sg-sunset-sun-marker',
-      parentElement: { className: 'sg-sunset-sun-lane', parentElement: { className: 'sg-sunset-track-wrap sg-sunset-scrubbable' } },
+      parentElement: {
+        tagName: 'DIV',
+        parentElement: {
+          tagName: 'DIV',
+          dataset: { inputIgnore: 'true' },
+        },
+      },
     };
+    const playfieldChild = { tagName: 'DIV', parentElement: { tagName: 'DIV' } };
+    expect(isInteractiveUiTarget(sunMarkerTarget)).toBe(true);
+    expect(isInteractiveUiTarget(playfieldChild)).toBe(false);
     for (const uiTarget of [qaToggleTarget, qaSelectTarget, sunMarkerTarget]) {
       pointerTarget.dispatch('pointerdown', {
         pointerId: 91,
@@ -570,5 +591,38 @@ describe('InputManager', () => {
     expect(state.pushOffDir).toBeGreaterThan(0);
 
     input.detach();
+
+    // Custom maxSwipeConeRad scales swipe direction clamping proportionally
+    const narrowInput = new InputManager({
+      nowMs: () => now,
+      defaultViewportHeightPx: 800,
+      maxSwipeConeRad: (10 * Math.PI) / 180,
+    });
+    const narrowTarget = new MockDomTarget();
+    narrowInput.attach(sensorWindow, narrowTarget, sensorWindow);
+    narrowTarget.dispatch('pointerdown', {
+      pointerId: 20,
+      pointerType: 'touch',
+      clientX: 500,
+      clientY: 500,
+      isPrimary: true,
+    });
+    now += 150;
+    narrowTarget.dispatch('pointermove', {
+      pointerId: 20,
+      pointerType: 'touch',
+      clientX: 560,
+      clientY: 340,
+    });
+    narrowTarget.dispatch('pointerup', {
+      pointerId: 20,
+      pointerType: 'touch',
+      clientX: 560,
+      clientY: 340,
+    });
+    narrowInput.sampleFrameInto(state);
+    expect(state.pushOffPressed).toBe(true);
+    expect(state.pushOffDir).toBe(1);
+    narrowInput.detach();
   });
 });

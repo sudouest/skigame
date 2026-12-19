@@ -483,7 +483,9 @@ describe('UI formatting & architectural isolation', () => {
     const violations: string[] = [];
 
     for (const filePath of files) {
-      if (filePath.includes(`${path.sep}__tests__${path.sep}`)) continue;
+      if (filePath.includes(`${path.sep}__tests__${path.sep}`) || filePath.endsWith('.test.ts')) {
+        continue;
+      }
       const text = fs.readFileSync(filePath, 'utf8');
       const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ES2022, true);
       sf.forEachChild((node) => {

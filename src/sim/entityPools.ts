@@ -1,15 +1,19 @@
-import type {
-  CreaturePoolView,
-  DeliveryZonePoolView,
-  EntityPoolViews,
-  HazardPoolView,
-  PresentPoolView,
-  RampPoolView,
-  SkiTrackPoolView,
-  SlalomGatePoolView,
-  StructurePoolView,
-  TossedPresentPoolView,
+import {
+  MAX_RAMPS,
+  MAX_SLALOM_GATES,
+  type CreaturePoolView,
+  type DeliveryZonePoolView,
+  type EntityPoolViews,
+  type HazardPoolView,
+  type PresentPoolView,
+  type RampPoolView,
+  type SkiTrackPoolView,
+  type SlalomGatePoolView,
+  type StructurePoolView,
+  type TossedPresentPoolView,
 } from './contracts';
+
+export { MAX_RAMPS, MAX_SLALOM_GATES };
 
 export const MAX_HAZARDS = 512;
 export const MAX_PRESENTS = 640;
@@ -17,9 +21,7 @@ export const MAX_TOSSED_PRESENTS = 64;
 export const MAX_DELIVERY_ZONES = 48;
 export const MAX_CREATURES = 48;
 export const MAX_SKI_TRACKS = 256;
-export const MAX_RAMPS = 64;
 export const MAX_STRUCTURES = 64;
-export const MAX_SLALOM_GATES = 64;
 
 export class HazardPool implements HazardPoolView {
   count = 0;

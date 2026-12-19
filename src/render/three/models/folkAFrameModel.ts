@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsUtils } from '../graphicsUtils';
-import type { ChimneyEmitterAnchor, LandmarkModelDef } from '../landmarkRegistry';
+import type { ChimneyEmitterAnchor, LandmarkModelDef } from '../landmarkTypes';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {
   type AtlasTileRect,

@@ -3,7 +3,7 @@ import { getAllStages, getStageDef } from '../../../content/stages';
 import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
 import type { GraphicsUtils } from '../graphicsUtils';
-import type { LandmarkModelDef } from '../landmarkRegistry';
+import type { LandmarkModelDef } from '../landmarkTypes';
 import { computeSmoothNormals } from '../smoothNormals';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {

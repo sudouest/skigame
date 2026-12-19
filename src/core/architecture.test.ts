@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const SRC_ROOT = path.resolve(__dirname, '..');
+const SIM_CONTRACTS_PATH = path.join(SRC_ROOT, 'sim', 'contracts.ts');
 const DOM_GLOBALS = new Set([
   'window',
   'document',
@@ -68,6 +69,44 @@ function resolveImportLayer(fromFile: string, specifier: string): string | null 
   if (!specifier.startsWith('.')) return null;
   const resolved = path.resolve(path.dirname(fromFile), specifier);
   return getLayerName(resolved);
+}
+
+function resolveRelativeTsFile(fromFile: string, specifier: string): string | null {
+  if (!specifier.startsWith('.')) return null;
+  const base = path.resolve(path.dirname(fromFile), specifier);
+  if (fs.existsSync(base) && fs.statSync(base).isFile()) return base;
+  if (fs.existsSync(`${base}.ts`)) return `${base}.ts`;
+  const indexTs = path.join(base, 'index.ts');
+  if (fs.existsSync(indexTs)) return indexTs;
+  return null;
+}
+
+function isTestFile(relPath: string): boolean {
+  return (
+    relPath.endsWith('.test.ts') ||
+    relPath.includes(`${path.sep}__tests__${path.sep}`) ||
+    relPath.startsWith(`test${path.sep}`)
+  );
+}
+
+function findUiCssClassLiterals(sourceFile: ts.SourceFile): string[] {
+  const hits: string[] = [];
+  const pattern = /\bsg-[a-z]/;
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)) &&
+      pattern.test(node.text)
+    ) {
+      hits.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
 }
 
 const GLOBAL_HOLDERS = new Set(['globalThis', 'self', 'window']);
@@ -217,6 +256,120 @@ describe('architectural boundaries', () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it('prevents src/core/ production files from hardcoding sg-* UI CSS classes', () => {
+    const violations: string[] = [];
+    for (const file of parsedFiles) {
+      if (file.layer !== 'core' || isTestFile(file.relPath)) continue;
+      for (const hit of findUiCssClassLiterals(file.sourceFile)) {
+        violations.push(`${file.relPath}: '${hit}'`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('restricts src/render/ production files to src/sim/contracts.ts and forbids ui/tools imports', () => {
+    const forbiddenLayers = new Set(['ui', 'tools']);
+    const violations: string[] = [];
+
+    for (const file of parsedFiles) {
+      if (file.layer !== 'render' || isTestFile(file.relPath)) continue;
+      for (const spec of extractModuleSpecifiers(file.sourceFile)) {
+        const targetLayer = resolveImportLayer(file.filePath, spec);
+        if (targetLayer && forbiddenLayers.has(targetLayer)) {
+          violations.push(`${file.relPath} imports '${spec}' (layer '${targetLayer}')`);
+        }
+        if (targetLayer === 'sim') {
+          const targetFile = resolveRelativeTsFile(file.filePath, spec);
+          if (targetFile !== SIM_CONTRACTS_PATH) {
+            violations.push(`${file.relPath} imports non-contract sim module '${spec}'`);
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('restricts src/ui/ production files to src/sim/contracts.ts and forbids three/render/tools imports', () => {
+    const forbiddenLayers = new Set(['render', 'tools']);
+    const violations: string[] = [];
+
+    for (const file of parsedFiles) {
+      if (file.layer !== 'ui' || isTestFile(file.relPath)) continue;
+      for (const spec of extractModuleSpecifiers(file.sourceFile)) {
+        if (spec === 'three' || spec.startsWith('three/')) {
+          violations.push(`${file.relPath} imports '${spec}'`);
+        }
+        const targetLayer = resolveImportLayer(file.filePath, spec);
+        if (targetLayer && forbiddenLayers.has(targetLayer)) {
+          violations.push(`${file.relPath} imports '${spec}' (layer '${targetLayer}')`);
+        }
+        if (targetLayer === 'sim') {
+          const targetFile = resolveRelativeTsFile(file.filePath, spec);
+          if (targetFile !== SIM_CONTRACTS_PATH) {
+            violations.push(`${file.relPath} imports non-contract sim module '${spec}'`);
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('forbids circular imports across production files in src/', () => {
+    const prodFiles = parsedFiles.filter((file) => !isTestFile(file.relPath));
+    const graph = new Map<string, string[]>();
+    const relByPath = new Map<string, string>();
+    for (const file of prodFiles) {
+      relByPath.set(file.filePath, file.relPath);
+    }
+
+    for (const file of prodFiles) {
+      const edges: string[] = [];
+      for (const spec of extractModuleSpecifiers(file.sourceFile)) {
+        const target = resolveRelativeTsFile(file.filePath, spec);
+        if (target && relByPath.has(target)) {
+          edges.push(target);
+        }
+      }
+      graph.set(file.filePath, edges);
+    }
+
+    const visiting = new Set<string>();
+    const visited = new Set<string>();
+    const stack: string[] = [];
+    const cycles: string[] = [];
+
+    const dfs = (node: string): void => {
+      visiting.add(node);
+      stack.push(node);
+      for (const next of graph.get(node) ?? []) {
+        if (visiting.has(next)) {
+          const startIdx = stack.indexOf(next);
+          const cycle = stack
+            .slice(startIdx)
+            .concat(next)
+            .map((p) => relByPath.get(p) ?? p)
+            .join(' -> ');
+          cycles.push(cycle);
+        } else if (!visited.has(next)) {
+          dfs(next);
+        }
+      }
+      stack.pop();
+      visiting.delete(node);
+      visited.add(node);
+    };
+
+    for (const file of prodFiles) {
+      if (!visited.has(file.filePath)) {
+        dfs(file.filePath);
+      }
+    }
+
+    expect(cycles).toEqual([]);
   });
 
   it('flags indirect DOM global access via globalThis/self while allowing non-global member names', () => {

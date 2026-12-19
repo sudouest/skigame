@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { buildChimneySmokeQuadGeometry, createChimneySmokeAssets } from '../chimneySmoke';
 import type { GraphicsUtils } from '../graphicsUtils';
-import type { ChimneyEmitterAnchor, LandmarkModelDef } from '../landmarkRegistry';
+import type { ChimneyEmitterAnchor, LandmarkModelDef } from '../landmarkTypes';
 import { createTexturedToonMaterial, type SharedLightingUniforms, type SharedToonMaterials } from '../toonMaterials';
 import {
   type AtlasTileRect,

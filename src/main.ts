@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import initJolt from 'jolt-physics/wasm';
 import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url';
+import { PUSH_OFF_TUNING } from './content/campaignLevels';
 import { DEFAULT_SKIER_ID } from './content/characters';
 import { EventBus } from './core/eventBus';
 import { FIXED_DT, FixedLoop } from './core/fixedLoop';
@@ -88,6 +89,7 @@ export function mountSkiGame(
   const profiler = new Profiler();
   const input = new InputManager({
     dragSensitivity: 1.0,
+    maxSwipeConeRad: PUSH_OFF_TUNING.maxLaunchAngleRad,
     nowMs: () => performance.now(),
   });
   const wakeLock = new ScreenWakeLock({
