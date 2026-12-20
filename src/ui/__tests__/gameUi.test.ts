@@ -213,7 +213,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-modal-kicker')).toHaveLength(0);
     expect(mountEl.findByClass('sg-sub-sprig')).toHaveLength(0);
     expect(mountEl.findByClass('sg-modal-sub')[0]!.textContent).toBe(
-      'Deliver gifts down 12 alpine trails before sundown, or ski freely in Endless Slopes!',
+      'Deliver gifts through 12 winter chapters before sundown, or ski freely in Endless Slopes!',
     );
 
     const profiler: ProfilerSnapshot = {
@@ -1447,7 +1447,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     const goalPanel = mountEl.findByClass('sg-goal-panel')[0]!;
     expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
     expect(goalPanel.dataset.finale).toBe('true');
-    expect(mountEl.findByClass('sg-goal-heading')[0]!.textContent).toContain('Campaign Complete');
+    expect(mountEl.findByClass('sg-goal-heading')[0]!.textContent).toContain('Story Complete!');
     expect(mountEl.findByClass('sg-level-badge')).toHaveLength(0);
     expect(mountEl.findByClass('sg-goal-gates')).toHaveLength(0);
     expect(mountEl.findByClass('sg-goal-gate-pill')).toHaveLength(0);
@@ -1825,9 +1825,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(card.dataset.stage).toBe('dusk');
     expect(bottomStack.children).toContain(card);
     expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
-    expect(closingKicker).toBe('NIGHT FELL · RETRYING AT DAWN');
-    expect(closingTitle).toContain('Level 2');
-    expect(closingSub).toContain('Attempt 2');
+    expect(closingKicker).toBe('NIGHT HAS FALLEN');
+    expect(closingTitle).toContain('Chapter 2');
+    expect(closingSub).toContain('Try 2');
 
     // 2. hold: World swaps behind opaque veil, text stays strictly identical, sunset bar snaps to 0.00%
     for (let i = 0; i < 240 && sim.getState().campaign.attemptNumber === 1; i++) {

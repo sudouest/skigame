@@ -526,15 +526,15 @@ describe('UI formatting & architectural isolation', () => {
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBeCloseTo(0.5, 5);
 
-    expect(formatCampaignBandLabel('badger')).toBe('Badger Band');
-    expect(formatCampaignBandLabel('gnome')).toBe('Gnome Band');
-    expect(formatCampaignBandLabel('fox')).toBe('Fox Band');
-    expect(formatCampaignBandLabel('jackalope')).toBe('Jackalope Band');
+    expect(formatCampaignBandLabel('badger')).toBe('Badger Trail');
+    expect(formatCampaignBandLabel('gnome')).toBe('Gnome Trail');
+    expect(formatCampaignBandLabel('fox')).toBe('Fox Trail');
+    expect(formatCampaignBandLabel('jackalope')).toBe('Jackalope Trail');
 
     const expectedTimeoutCopy = {
-      kicker: 'NIGHT FELL · RETRYING AT DAWN',
-      title: 'Level 3 · Sunlit Valley',
-      subtitle: 'Attempt 2 · Score reset to 1,250',
+      kicker: 'NIGHT HAS FALLEN',
+      title: 'Chapter 3 · Sunlit Valley',
+      subtitle: 'Back to first light · Try 2 · Score 1,250',
     };
     expect(
       formatLevelTransitionCopy({
@@ -561,7 +561,7 @@ describe('UI formatting & architectural isolation', () => {
     ).toEqual(expectedTimeoutCopy);
 
     expect(formatLevelTransitionCopy({ ...base, kind: 'endless', stage: 'banner' })).toEqual({
-      kicker: 'CAMPAIGN COMPLETE',
+      kicker: 'STORY COMPLETE',
       title: 'Endless Slopes',
       subtitle: 'Free Ski · No Timer',
     });
@@ -576,9 +576,9 @@ describe('UI formatting & architectural isolation', () => {
         band: 'gnome',
       }),
     ).toEqual({
-      kicker: 'LEVEL 4 OF 12',
+      kicker: 'CHAPTER 4 OF 12',
       title: 'Cedar Ridge',
-      subtitle: 'Gnome Band',
+      subtitle: 'Gnome Trail',
     });
 
     expect(
@@ -592,9 +592,9 @@ describe('UI formatting & architectural isolation', () => {
         snapshotScore: 450,
       }),
     ).toEqual({
-      kicker: 'REPLAYING LEVEL 2',
+      kicker: 'REPLAYING CHAPTER 2',
       title: 'Pinecrest Trail',
-      subtitle: 'Attempt 3 · Score 450',
+      subtitle: 'Try 3 · Score 450',
     });
 
     expect(
@@ -606,9 +606,9 @@ describe('UI formatting & architectural isolation', () => {
         levelName: 'Morning Meadow',
       }),
     ).toEqual({
-      kicker: 'FRESH JOURNEY · LEVEL 1',
+      kicker: 'A FRESH START · CHAPTER 1',
       title: 'Morning Meadow',
-      subtitle: 'Starting from Level 1',
+      subtitle: 'Starting from Chapter 1',
     });
 
     expect(formatLevelTransitionCopy(base)).toEqual({

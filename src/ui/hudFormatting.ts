@@ -757,13 +757,13 @@ export function formatCampaignGoalDisplay(campaign: CampaignState): CampaignGoal
   const isFinale = campaign.levelNumber >= campaign.totalLevels;
   if (isFinale) {
     return {
-      goalHeading: `Campaign Complete! · Level ${campaign.levelNumber} Cleared`,
-      goalSubtext: 'All 12 alpine challenges mastered — push off and carve center for Endless Slopes!',
+      goalHeading: 'Story Complete! · Every Gift Delivered',
+      goalSubtext: 'All 12 chapters complete — push off and carve center for Endless Slopes!',
     };
   }
   return {
-    goalHeading: `Level ${campaign.levelNumber} Complete · ${campaign.levelName}`,
-    goalSubtext: 'Push off when ready, then steer through one of the three gates ahead.',
+    goalHeading: `Chapter ${campaign.levelNumber} Complete · ${campaign.levelName}`,
+    goalSubtext: 'Push off when ready, then glide through one of the three gates ahead.',
   };
 }
 
@@ -841,13 +841,13 @@ export function evaluateTransitionVisuals(
 export function formatCampaignBandLabel(band: CampaignBand): string {
   switch (band) {
     case 'badger':
-      return 'Badger Band';
+      return 'Badger Trail';
     case 'gnome':
-      return 'Gnome Band';
+      return 'Gnome Trail';
     case 'fox':
-      return 'Fox Band';
+      return 'Fox Trail';
     case 'jackalope':
-      return 'Jackalope Band';
+      return 'Jackalope Trail';
   }
 }
 
@@ -861,33 +861,33 @@ export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionC
   switch (tr.kind) {
     case 'timeout':
       return {
-        kicker: 'NIGHT FELL · RETRYING AT DAWN',
-        title: tr.levelName ? `Level ${tr.levelNumber} · ${tr.levelName}` : `Level ${tr.levelNumber}`,
-        subtitle: `Attempt ${tr.attemptNumber} · Score reset to ${formatScore(tr.snapshotScore)}`,
+        kicker: 'NIGHT HAS FALLEN',
+        title: tr.levelName ? `Chapter ${tr.levelNumber} · ${tr.levelName}` : `Chapter ${tr.levelNumber}`,
+        subtitle: `Back to first light · Try ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
       };
     case 'endless':
       return {
-        kicker: 'CAMPAIGN COMPLETE',
+        kicker: 'STORY COMPLETE',
         title: ENDLESS_MODE_NAME,
         subtitle: 'Free Ski · No Timer',
       };
     case 'next':
       return {
-        kicker: `LEVEL ${tr.levelNumber} OF ${CAMPAIGN_LEVEL_COUNT}`,
+        kicker: `CHAPTER ${tr.levelNumber} OF ${CAMPAIGN_LEVEL_COUNT}`,
         title: tr.levelName,
         subtitle: formatCampaignBandLabel(tr.band),
       };
     case 'replay':
       return {
-        kicker: `REPLAYING LEVEL ${tr.levelNumber}`,
+        kicker: `REPLAYING CHAPTER ${tr.levelNumber}`,
         title: tr.levelName,
-        subtitle: `Attempt ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
+        subtitle: `Try ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
       };
     case 'restart':
       return {
-        kicker: 'FRESH JOURNEY · LEVEL 1',
+        kicker: 'A FRESH START · CHAPTER 1',
         title: tr.levelName,
-        subtitle: 'Starting from Level 1',
+        subtitle: 'Starting from Chapter 1',
       };
     case 'none':
     default:

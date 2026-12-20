@@ -947,7 +947,7 @@ export class GameUI {
       goalStatsRow.appendChild(box);
       return val;
     };
-    this.goalLevelScoreEl = addGoalStat('Level Score');
+    this.goalLevelScoreEl = addGoalStat('Chapter Score');
     this.goalTotalScoreEl = addGoalStat('Total Score');
     this.goalDeliveredEl = addGoalStat('Delivered');
     this.goalTimeLeftEl = addGoalStat('Time Left');
@@ -1067,7 +1067,7 @@ export class GameUI {
     this.overlaySubEl = doc.createElement('p');
     this.overlaySubEl.className = 'sg-modal-sub';
     this.overlaySubEl.textContent =
-      'Deliver gifts down 12 alpine trails before sundown, or ski freely in Endless Slopes!';
+      'Deliver gifts through 12 winter chapters before sundown, or ski freely in Endless Slopes!';
 
     this.summaryStripEl = doc.createElement('div');
     this.summaryStripEl.className = 'sg-summary-strip sg-hidden';
@@ -1213,7 +1213,7 @@ export class GameUI {
     this.retryLevelBtn.type = 'button';
     this.retryLevelBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
     this.retryLevelBtn.dataset.action = 'retry-level';
-    this.retryLevelBtn.textContent = 'Retry Level';
+    this.retryLevelBtn.textContent = 'Retry Chapter';
     this.retryLevelBtn.addEventListener('click', this.onRetryLevelClick);
 
     this.restartActionBtn = doc.createElement('button');
@@ -2234,7 +2234,7 @@ export class GameUI {
       if (overlayMode === 'start') {
         this.overlayTitleEl.textContent = 'Before Sunset';
         this.overlaySubEl.textContent =
-          'Deliver gifts down 12 alpine trails before sundown, or ski freely in Endless Slopes!';
+          'Deliver gifts through 12 winter chapters before sundown, or ski freely in Endless Slopes!';
         this.summaryStripEl.classList.add('sg-hidden');
         this.primaryActionBtn.dataset.action = 'start';
         this.primaryActionLabelEl.textContent = CAMPAIGN_MODE_NAME;
