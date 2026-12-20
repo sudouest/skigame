@@ -1,0 +1,922 @@
+import type { EventBus } from '../core/eventBus';
+import { clamp, lerp, smoothstep } from '../core/math';
+import { SeededRng } from '../core/rng';
+import { SpatialGrid } from '../core/spatialGrid';
+import { GOAL_LANE_BOUNDARY_X } from '../content/campaignLevels';
+import { getCreatureDef } from '../content/creatures';
+import { getDeliveryZoneDef } from '../content/deliveryZones';
+import type { GameplayTuning } from '../content/gameplayTuning';
+import { getHazardDef } from '../content/hazards';
+import { DEFAULT_PRESENT_ID, getPresentDef, PRESENT_COMMON } from '../content/presents';
+import type { SkierDef } from '../content/types';
+import {
+  createSpineFrameOut,
+  STRUCTURE_DROPS_ALL,
+  type GameMode,
+  type SimEventMap,
+  type SpineForkMeta,
+  type SpineFrameOut,
+  type SurfaceSample,
+} from './contracts';
+import type { EntityPools } from './entityPools';
+import type { WorldContactSolver } from './physics/worldContactSolver';
+import type { MutableSkierPose, PhysicsStepOutcome } from './skiPhysics';
+import type { TrailWindow } from './trailWindow';
+
+export type WipeoutRecoveryMode = 'local' | 'safeX';
+
+export interface CollisionSimState {
+  gameMode: GameMode;
+  livesRemaining: number;
+  gameOver: boolean;
+  skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
+  readonly currSkier: MutableSkierPose;
+  readonly surfaceSample: SurfaceSample;
+  wipeoutTimerSec: number;
+  wipeoutDurationSec: number;
+  invulnerableTimerSec: number;
+  score: number;
+  goldenGlowRemainingSec: number;
+  carriedCount: number;
+  maxCarryCapacity: number;
+  readonly carriedPresentDefIds: string[];
+  readonly carriedPresentPoints: Int32Array;
+  readonly carriedPresentTimeSec: Int16Array;
+  readonly carriedPresentGlowing: Uint8Array;
+  pendingDeliveryPoints: number;
+  pendingDeliveryTimeSec: number;
+  deliveredTotal: number;
+  goldenPickupsTotal: number;
+}
+
+export interface CollisionSystemDeps {
+  readonly state: CollisionSimState;
+  readonly pools: EntityPools;
+  readonly trailWindow: TrailWindow;
+  readonly contactSolver: WorldContactSolver;
+  readonly eventBus: EventBus<SimEventMap>;
+  readonly gameplayTuning: GameplayTuning;
+  readonly initialSeed: number | string;
+  readonly initialSkierDef: SkierDef;
+  readonly applyDeliveryTimeBonus: (
+    baseTimeSumSec: number,
+    deliverCount: number,
+    clockBonusPerGift: number,
+  ) => number;
+  readonly onWipeoutStarted: (recoveryMode: WipeoutRecoveryMode) => void;
+}
+
+/**
+ * Pure headless collision, pickup, delivery, slalom-gate, fork-bumper, and impact
+ * subsystem owned by `SkiSimulation`. Pre-allocates all event payloads and spatial
+ * grid visitor closures so hot-loop checks allocate zero heap objects.
+ */
+export class CollisionSystem {
+  private readonly state: CollisionSimState;
+  private readonly pools: EntityPools;
+  private readonly trailWindow: TrailWindow;
+  private readonly contactSolver: WorldContactSolver;
+  private readonly eventBus: EventBus<SimEventMap>;
+  private readonly gameplayTuning: GameplayTuning;
+  private readonly applyDeliveryTimeBonus: CollisionSystemDeps['applyDeliveryTimeBonus'];
+  private readonly onWipeoutStarted: CollisionSystemDeps['onWipeoutStarted'];
+
+  private readonly hazardGrid = new SpatialGrid<number>(16);
+  private readonly presentGrid = new SpatialGrid<number>(16);
+  private scatterRng: SeededRng;
+  private skierDef: SkierDef;
+  private hitHazardIndex = -1;
+
+  private readonly bumperFrameScratch: SpineFrameOut = createSpineFrameOut();
+  private readonly goalBumperScratch: {
+    hasFork: boolean;
+    leftStageId: string | null;
+    rightStageId: string | null;
+    isForkChild: boolean;
+    forkSide: 'none' | 'left' | 'center' | 'right';
+    innerWallRampLength: number;
+    seamNoseRadius: number;
+    seamWorldX: number;
+    seamWorldY: number;
+    seamWorldZ: number;
+    seamYawRad: number;
+  } = {
+    hasFork: true,
+    leftStageId: null,
+    rightStageId: null,
+    isForkChild: false,
+    forkSide: 'none',
+    innerWallRampLength: 30,
+    seamNoseRadius: 1.4,
+    seamWorldX: 0,
+    seamWorldY: 0,
+    seamWorldZ: 0,
+    seamYawRad: 0,
+  };
+
+  private readonly evPickup = {
+    presentDefId: '',
+    worldX: 0,
+    worldY: 0,
+    worldZ: 0,
+    lockedPoints: 0,
+    timeBonusSec: 0,
+    isGlowing: false,
+    carriedCount: 0,
+    maxCapacity: 0,
+  };
+  private readonly evDelivered = {
+    deliveryZoneId: '',
+    countDelivered: 0,
+    pointsAwarded: 0,
+    totalScore: 0,
+    timeBonusSec: 0,
+    worldX: 0,
+    worldY: 0,
+    worldZ: 0,
+  };
+  private readonly evGoldenGlow: {
+    source: 'slalom_gate';
+    durationSec: number;
+    worldX: number;
+    worldY: number;
+    worldZ: number;
+  };
+  private readonly evWipeout: {
+    hazardId: string;
+    effect: 'wipeout' | 'stumble';
+    presentsDropped: number;
+    worldX: number;
+    worldY: number;
+    worldZ: number;
+    recoverySec: number;
+  } = {
+    hazardId: '',
+    effect: 'wipeout',
+    presentsDropped: 0,
+    worldX: 0,
+    worldY: 0,
+    worldZ: 0,
+    recoverySec: 0,
+  };
+
+  // Pre-bound collision visitor closures (zero hot-loop closure allocation)
+  private readonly visitHazardCollision = (idx: number, _distSq: number): boolean | void => {
+    if (this.hitHazardIndex >= 0) return false;
+    if (this.pools.hazards.triggered[idx] !== 0) return;
+
+    const hx = this.pools.hazards.posX[idx]!;
+    const hy = this.pools.hazards.posY[idx]!;
+    const hz = this.pools.hazards.posZ[idx]!;
+    const hr = this.pools.hazards.radius[idx]!;
+    const hh = this.pools.hazards.height[idx]!;
+    const dx = this.state.currSkier.posX - hx;
+    const dz = this.state.currSkier.posZ - hz;
+    const combinedR = this.skierDef.stats.collisionRadius + hr;
+
+    if (dx * dx + dz * dz <= combinedR * combinedR) {
+      const clearance = this.state.currSkier.posY - Math.max(hy, this.state.surfaceSample.groundY);
+      if (clearance <= hh) {
+        this.hitHazardIndex = idx;
+        return false;
+      }
+    }
+  };
+
+  private readonly visitHazardRecoveryPush = (idx: number, _distSq: number): void => {
+    const curr = this.state.currSkier;
+    const hx = this.pools.hazards.posX[idx]!;
+    const hy = this.pools.hazards.posY[idx]!;
+    const hz = this.pools.hazards.posZ[idx]!;
+    const hr = this.pools.hazards.radius[idx]!;
+    const hh = this.pools.hazards.height[idx]!;
+    const clearance = curr.posY - Math.max(hy, this.state.surfaceSample.groundY);
+    if (clearance > hh + 0.5) return;
+
+    const dx = curr.posX - hx;
+    const dz = curr.posZ - hz;
+    const minClear = hr + this.skierDef.stats.collisionRadius + 0.65;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minClear * minClear) return;
+
+    // Push cross-slope laterally beside the hazard so standing up clears its downhill path
+    const rawTx = this.state.surfaceSample.tangentX;
+    const rawTz = this.state.surfaceSample.tangentZ;
+    const tLen = Math.hypot(rawTx, rawTz);
+    const tx = tLen > 1e-4 ? rawTx / tLen : 0;
+    const tz = tLen > 1e-4 ? rawTz / tLen : -1;
+    const rx = -tz;
+    const rz = tx;
+
+    const along = dx * tx + dz * tz;
+    const lat = dx * rx + dz * rz;
+    const side =
+      Math.abs(lat) > 0.15 ? (lat >= 0 ? 1 : -1) : this.state.surfaceSample.x >= 0 ? -1 : 1;
+    const targetClear = hr + this.skierDef.stats.collisionRadius + 0.85;
+    const neededLat = Math.sqrt(
+      Math.max(0, targetClear * targetClear - Math.min(along * along, targetClear * targetClear * 0.5)),
+    );
+    const finalLat = Math.max(Math.abs(lat), neededLat) * side;
+
+    curr.posX = hx + along * tx + finalLat * rx;
+    curr.posZ = hz + along * tz + finalLat * rz;
+  };
+
+  private readonly visitPresentPickup = (idx: number, _distSq: number): void => {
+    if (this.pools.presents.collected[idx] !== 0) return;
+    if (this.state.carriedCount >= this.state.maxCarryCapacity) return;
+    const defId = this.pools.presents.defIds[idx];
+    if (!defId) return;
+    const def = getPresentDef(defId);
+    if (!def) return;
+
+    const px = this.pools.presents.posX[idx]!;
+    const py = this.pools.presents.posY[idx]!;
+    const pz = this.pools.presents.posZ[idx]!;
+    const dx = this.state.currSkier.posX - px;
+    const dz = this.state.currSkier.posZ - pz;
+    const r = def.pickupRadius * this.computeEffectivePickupRadiusScale();
+
+    const skierCenterY = this.state.currSkier.posY + 0.85;
+    const presentCenterY = py + 0.35;
+    if (dx * dx + dz * dz <= r * r && Math.abs(skierCenterY - presentCenterY) <= 1.45) {
+      this.pools.presents.collected[idx] = 1;
+      const isGlowing = this.state.goldenGlowRemainingSec > 0;
+      const lockedPoints = isGlowing
+        ? Math.round(def.basePoints * this.gameplayTuning.goldenGlow.pointMultiplier)
+        : def.basePoints;
+      const timeBonusSec = def.timeBonusSec;
+      const slot = this.state.carriedCount++;
+      this.state.carriedPresentDefIds[slot] = def.id;
+      this.state.carriedPresentPoints[slot] = lockedPoints;
+      this.state.carriedPresentTimeSec[slot] = timeBonusSec;
+      this.state.carriedPresentGlowing[slot] = isGlowing ? 1 : 0;
+      this.state.pendingDeliveryPoints += lockedPoints;
+      this.state.pendingDeliveryTimeSec += timeBonusSec;
+      if (isGlowing) {
+        this.state.goldenPickupsTotal++;
+      }
+
+      this.evPickup.presentDefId = def.id;
+      this.evPickup.worldX = px;
+      this.evPickup.worldY = py;
+      this.evPickup.worldZ = pz;
+      this.evPickup.lockedPoints = lockedPoints;
+      this.evPickup.timeBonusSec = timeBonusSec;
+      this.evPickup.isGlowing = isGlowing;
+      this.evPickup.carriedCount = this.state.carriedCount;
+      this.evPickup.maxCapacity = this.state.maxCarryCapacity;
+      this.eventBus.emit('PRESENT_PICKED_UP', this.evPickup);
+    }
+  };
+
+  constructor(deps: CollisionSystemDeps) {
+    this.state = deps.state;
+    this.pools = deps.pools;
+    this.trailWindow = deps.trailWindow;
+    this.contactSolver = deps.contactSolver;
+    this.eventBus = deps.eventBus;
+    this.gameplayTuning = deps.gameplayTuning;
+    this.applyDeliveryTimeBonus = deps.applyDeliveryTimeBonus;
+    this.onWipeoutStarted = deps.onWipeoutStarted;
+    this.scatterRng = new SeededRng(deps.initialSeed);
+    this.skierDef = deps.initialSkierDef;
+    this.evGoldenGlow = {
+      source: 'slalom_gate',
+      durationSec: deps.gameplayTuning.goldenGlow.durationSec,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 0,
+    };
+  }
+
+  setSkierDef(skierDef: SkierDef): void {
+    this.skierDef = skierDef;
+  }
+
+  resetForWorld(runSeed: number | string): void {
+    this.scatterRng = new SeededRng(runSeed);
+    this.hazardGrid.clear();
+    this.presentGrid.clear();
+    this.hitHazardIndex = -1;
+  }
+
+  indexSegmentRange(startHazard: number, startPresent: number): void {
+    for (let i = startHazard; i < this.pools.hazards.count; i++) {
+      this.hazardGrid.insert(
+        i,
+        this.pools.hazards.posX[i]!,
+        this.pools.hazards.posZ[i]!,
+        this.pools.hazards.radius[i]!,
+      );
+    }
+    for (let i = startPresent; i < this.pools.presents.count; i++) {
+      this.presentGrid.insert(
+        i,
+        this.pools.presents.posX[i]!,
+        this.pools.presents.posZ[i]!,
+        2.8,
+      );
+    }
+  }
+
+  rebuildSpatialGrids(): void {
+    this.hazardGrid.clear();
+    for (let i = 0; i < this.pools.hazards.count; i++) {
+      this.hazardGrid.insert(
+        i,
+        this.pools.hazards.posX[i]!,
+        this.pools.hazards.posZ[i]!,
+        this.pools.hazards.radius[i]!,
+      );
+    }
+    this.presentGrid.clear();
+    for (let i = 0; i < this.pools.presents.count; i++) {
+      if (this.pools.presents.collected[i] !== 0) continue;
+      this.presentGrid.insert(
+        i,
+        this.pools.presents.posX[i]!,
+        this.pools.presents.posZ[i]!,
+        2.8,
+      );
+    }
+  }
+
+  shiftOrigin(dx: number, dz: number): void {
+    this.hazardGrid.shiftOrigin(dx, dz);
+    this.presentGrid.shiftOrigin(dx, dz);
+  }
+
+  recomputePendingTotals(): void {
+    let pts = 0;
+    let timeSec = 0;
+    for (let i = 0; i < this.state.carriedCount; i++) {
+      const p = this.state.carriedPresentPoints[i] ?? 0;
+      const t = this.state.carriedPresentTimeSec[i] ?? 0;
+      if (p > 0 || t > 0) {
+        pts += p;
+        timeSec += t;
+      } else {
+        const def =
+          getPresentDef(this.state.carriedPresentDefIds[i] || DEFAULT_PRESENT_ID) ?? PRESENT_COMMON;
+        pts += def.basePoints;
+        timeSec += def.timeBonusSec;
+      }
+    }
+    this.state.pendingDeliveryPoints = pts;
+    this.state.pendingDeliveryTimeSec = timeSec;
+  }
+
+  selectNearestForkBumper(wx: number, wz: number): SpineForkMeta | null {
+    const currSeg = this.trailWindow.curr;
+    const prevSeg = this.trailWindow.prev;
+    const currFork = currSeg.fork;
+    const prevFork = prevSeg?.fork ?? null;
+    let best: SpineForkMeta | null = currFork.hasFork ? currFork : null;
+    let bestDistSq = best
+      ? (wx - best.seamWorldX) * (wx - best.seamWorldX) +
+        (wz - best.seamWorldZ) * (wz - best.seamWorldZ)
+      : Infinity;
+
+    if (prevFork && prevFork.hasFork) {
+      const dSq =
+        (wx - prevFork.seamWorldX) * (wx - prevFork.seamWorldX) +
+        (wz - prevFork.seamWorldZ) * (wz - prevFork.seamWorldZ);
+      if (dSq < bestDistSq) {
+        best = prevFork;
+        bestDistSq = dSq;
+      }
+    }
+
+    const checkGoalSegment = (
+      seg: {
+        readonly isGoalStage: boolean;
+        readonly length: number;
+        sampleSpineFrame(s: number, out: SpineFrameOut): void;
+      } | null,
+    ): void => {
+      if (!seg || !seg.isGoalStage) return;
+      seg.sampleSpineFrame(seg.length, this.bumperFrameScratch);
+      const endPose = this.bumperFrameScratch;
+      for (let sign = -1; sign <= 1; sign += 2) {
+        const bx = endPose.posX + sign * GOAL_LANE_BOUNDARY_X * endPose.rightX;
+        const by = endPose.posY + sign * GOAL_LANE_BOUNDARY_X * endPose.rightY;
+        const bz = endPose.posZ + sign * GOAL_LANE_BOUNDARY_X * endPose.rightZ;
+        const dSq = (wx - bx) * (wx - bx) + (wz - bz) * (wz - bz);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          this.goalBumperScratch.seamWorldX = bx;
+          this.goalBumperScratch.seamWorldY = by;
+          this.goalBumperScratch.seamWorldZ = bz;
+          this.goalBumperScratch.seamYawRad = endPose.yawRad;
+          best = this.goalBumperScratch;
+        }
+      }
+    };
+
+    checkGoalSegment(currSeg);
+    checkGoalSegment(prevSeg);
+    return best;
+  }
+
+  findOverlappingStructure(
+    wx: number,
+    wy: number,
+    wz: number,
+    extraRadius: number,
+  ): number {
+    const structures = this.pools.structures;
+    const skierHeight = this.skierDef.stats.skierHeight;
+    for (let i = 0; i < structures.count; i++) {
+      const sx = structures.posX[i]!;
+      const sy = structures.posY[i]!;
+      const sz = structures.posZ[i]!;
+      const maxR = structures.boundingRadius[i]! + extraRadius;
+      const dx = wx - sx;
+      const dz = wz - sz;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const height = structures.height[i]!;
+      const skirt = structures.skirtDepth[i]!;
+      if (wy > sy + height + 0.1 || wy + skierHeight < sy - skirt) continue;
+
+      const yaw = structures.yawRad[i]!;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const localX = dx * cosY - dz * sinY;
+      const localZ = dx * sinY + dz * cosY;
+      const hw = structures.halfWidth[i]!;
+      const hd = structures.halfDepth[i]!;
+      const cx = clamp(localX, -hw, hw);
+      const cz = clamp(localZ, -hd, hd);
+      const rx = localX - cx;
+      const rz = localZ - cz;
+      if (rx * rx + rz * rz <= extraRadius * extraRadius) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  nudgeClearOfNearbyHazards(curr: { posX: number; posZ: number }): void {
+    for (let pass = 0; pass < 2; pass++) {
+      this.hazardGrid.forEachInRadius(
+        curr.posX,
+        curr.posZ,
+        3.8,
+        this.visitHazardRecoveryPush,
+      );
+    }
+  }
+
+  handlePhysicsOutcomeImpacts(outcome: Readonly<PhysicsStepOutcome>): boolean {
+    if (outcome.wallImpactKind === 'wall_crash') {
+      this.triggerImpact('wall_crash', 'wipeout', 'all', 0.15, 'safeX');
+      return true;
+    }
+    if (outcome.wallImpactKind === 'wall_scrape' && outcome.hitStructureIndex < 0) {
+      this.triggerImpact('wall_scrape', 'stumble', 1, 0.6, 'local');
+      return false;
+    }
+    if (outcome.landingImpactKind === 'hard_landing_wipeout') {
+      this.triggerImpact('hard_landing', 'wipeout', 'all', 0.15, 'local');
+      return true;
+    }
+    if (outcome.landingImpactKind === 'hard_landing_stumble' && outcome.hitStructureIndex < 0) {
+      this.triggerImpact('hard_landing', 'stumble', 1, 0.58, 'local');
+      return false;
+    }
+    return false;
+  }
+
+  stepActiveCollisions(
+    prevX: number,
+    prevY: number,
+    prevZ: number,
+    outcome: Readonly<PhysicsStepOutcome>,
+  ): void {
+    this.processSlalomGates(prevX, prevY, prevZ);
+    this.checkPresentPickups();
+    this.checkDeliveryZones();
+    const hitStructure = this.checkSolidStructureCollisions(outcome.hitStructureIndex);
+    if (!hitStructure && this.state.invulnerableTimerSec <= 0) {
+      this.checkObstacleAndCreatureCollisions(
+        outcome.hitHazardIndex,
+        outcome.hitCreatureIndex,
+      );
+    }
+  }
+
+  triggerImpact(
+    hazardId: string,
+    effect: 'wipeout' | 'stumble',
+    presentsDropped: number | 'all',
+    speedRetention: number,
+    recoveryMode: WipeoutRecoveryMode,
+  ): void {
+    const curr = this.state.currSkier;
+    const hasStumbleGuard = this.skierDef.perk?.type === 'stumbleGuard';
+    const guardVal = hasStumbleGuard ? Math.round(this.skierDef.perk!.value) : 0;
+    const dropCount =
+      effect === 'wipeout' || presentsDropped === 'all'
+        ? this.state.carriedCount
+        : Math.min(
+            this.state.carriedCount,
+            hasStumbleGuard ? Math.max(0, presentsDropped - guardVal) : presentsDropped,
+          );
+    const effectiveRetention =
+      hasStumbleGuard && effect === 'stumble'
+        ? speedRetention + (0.94 - speedRetention) * 0.45
+        : speedRetention;
+
+    for (let k = 0; k < dropCount; k++) {
+      const giftIdx = --this.state.carriedCount;
+      const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
+      this.state.carriedPresentDefIds[giftIdx] = '';
+      this.state.carriedPresentPoints[giftIdx] = 0;
+      this.state.carriedPresentTimeSec[giftIdx] = 0;
+      this.state.carriedPresentGlowing[giftIdx] = 0;
+      const angle = this.scatterRng.nextRange(0, Math.PI * 2);
+      const dist = this.scatterRng.nextRange(2.8, 6.2);
+      this.pools.tossedPresents.spawnArc(
+        giftId,
+        1,
+        curr.posX,
+        curr.posY + 1.05,
+        curr.posZ,
+        curr.posX + Math.cos(angle) * dist,
+        curr.groundY + 0.35,
+        curr.posZ + Math.sin(angle) * dist,
+        2.45,
+        0.92,
+        0,
+      );
+    }
+    if (dropCount > 0) {
+      this.recomputePendingTotals();
+    }
+
+    // Scale ALL THREE 3D velocity components together (#23 M2: prevents unscaled velY slams after stumble)
+    curr.velX *= effectiveRetention;
+    curr.velY *= effectiveRetention;
+    curr.velZ *= effectiveRetention;
+    curr.speed = Math.hypot(curr.velX, curr.velY, curr.velZ);
+    this.contactSolver.teleportCharacter(
+      curr.posX,
+      curr.posY,
+      curr.posZ,
+      curr.velX,
+      curr.velY,
+      curr.velZ,
+    );
+
+    if (effect === 'stumble') {
+      this.state.invulnerableTimerSec = this.gameplayTuning.recoveryAndRescue.stumbleInvulnerableSec;
+      this.evWipeout.hazardId = hazardId;
+      this.evWipeout.effect = 'stumble';
+      this.evWipeout.presentsDropped = dropCount;
+      this.evWipeout.worldX = curr.posX;
+      this.evWipeout.worldY = curr.posY;
+      this.evWipeout.worldZ = curr.posZ;
+      this.evWipeout.recoverySec = 0;
+      this.eventBus.emit('PLAYER_WIPEOUT', this.evWipeout);
+      return;
+    }
+
+    // Full cartoon wipeout (local tumble or off-trail helicopter rescue tumble)
+    curr.tuckAmount = 0;
+    this.state.skierState = 'wipeout';
+    const rr = this.gameplayTuning.recoveryAndRescue;
+    const isAirliftRescue = recoveryMode === 'safeX';
+    const baseWipeoutDurationSec = isAirliftRescue
+      ? rr.airliftTumbleSec
+      : this.skierDef.stats.wipeoutRecoverySec;
+    this.state.wipeoutDurationSec = hasStumbleGuard
+      ? baseWipeoutDurationSec * rr.stumbleGuardWipeoutRecoveryScale
+      : baseWipeoutDurationSec;
+    this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;
+
+    this.onWipeoutStarted(recoveryMode);
+
+    if (this.state.gameMode === 'scoreAttack') {
+      this.state.livesRemaining = Math.max(0, this.state.livesRemaining - 1);
+      if (this.state.livesRemaining === 0) {
+        this.state.gameOver = true;
+      }
+    }
+
+    this.evWipeout.hazardId = hazardId;
+    this.evWipeout.effect = 'wipeout';
+    this.evWipeout.presentsDropped = dropCount;
+    this.evWipeout.worldX = curr.posX;
+    this.evWipeout.worldY = curr.posY;
+    this.evWipeout.worldZ = curr.posZ;
+    this.evWipeout.recoverySec = this.state.wipeoutDurationSec;
+    this.eventBus.emit('PLAYER_WIPEOUT', this.evWipeout);
+  }
+
+  private computeHighSpeedRadiusFactor(): number {
+    const h = this.skierDef.handling;
+    const highScale = h.highSpeedRadiusScale ?? 1.0;
+    if (Math.abs(highScale - 1.0) < 1e-4) return 1.0;
+    const startSpd = h.highSpeedRadiusStartMps ?? 28;
+    const fullSpd = h.highSpeedRadiusFullMps ?? 44;
+    return lerp(1.0, highScale, smoothstep(startSpd, fullSpd, this.state.currSkier.speed));
+  }
+
+  private computeEffectivePickupRadiusScale(): number {
+    const perkScale =
+      this.skierDef.perk?.type === 'pickupMagnet' ? this.skierDef.perk.value : 1.0;
+    return (
+      this.skierDef.handling.pickupRadiusScale *
+      perkScale *
+      this.computeHighSpeedRadiusFactor()
+    );
+  }
+
+  private computeEffectiveDeliveryRadiusScale(): number {
+    return this.skierDef.handling.deliveryRadiusScale * this.computeHighSpeedRadiusFactor();
+  }
+
+  private checkPresentPickups(): void {
+    const queryR = 3.2 * Math.max(1.0, this.computeEffectivePickupRadiusScale());
+    this.presentGrid.forEachInRadius(
+      this.state.currSkier.posX,
+      this.state.currSkier.posZ,
+      queryR,
+      this.visitPresentPickup,
+    );
+  }
+
+  private checkDeliveryZones(): void {
+    if (this.state.carriedCount <= 0) return;
+
+    const sx = this.state.currSkier.posX;
+    const sy = this.state.currSkier.posY;
+    const sz = this.state.currSkier.posZ;
+    const zones = this.pools.deliveryZones;
+    const delScale = this.computeEffectiveDeliveryRadiusScale();
+
+    for (let i = 0; i < zones.count; i++) {
+      if (zones.active[i] === 0) continue;
+      const zx = zones.posX[i]!;
+      const zy = zones.posY[i]!;
+      const zz = zones.posZ[i]!;
+      const dx = sx - zx;
+      const dz = sz - zz;
+      const rad = zones.radius[i]! * delScale;
+      const halfLen = Math.max(rad, zones.lengthM[i]! * 0.5 * delScale);
+      if (dx * dx + dz * dz > (rad + halfLen) * (rad + halfLen)) continue;
+
+      const yaw = zones.yawRad[i]!;
+      const fwdX = -Math.sin(yaw);
+      const fwdZ = -Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const localLong = Math.abs(dx * fwdX + dz * fwdZ);
+      const localLat = Math.abs(dx * rightX + dz * rightZ);
+
+      if (localLat <= rad && localLong <= halfLen) {
+        const defId = zones.defIds[i];
+        const def = defId ? getDeliveryZoneDef(defId) : undefined;
+        if (!def) continue;
+
+        const maxAccept =
+          def.maxAcceptCount === 'all' ? this.state.carriedCount : def.maxAcceptCount;
+        const deliverCount = Math.min(this.state.carriedCount, maxAccept);
+        if (deliverCount <= 0) continue;
+
+        // Sum exact locked gift points & base whole-second daylight bonuses
+        let lockedPointsSum = 0;
+        let baseTimeSumSec = 0;
+        for (let k = 0; k < deliverCount; k++) {
+          const giftIdx = this.state.carriedCount - 1 - k;
+          const giftId = this.state.carriedPresentDefIds[giftIdx] || DEFAULT_PRESENT_ID;
+          const giftDef = getPresentDef(giftId) ?? PRESENT_COMMON;
+          const lockedPts = this.state.carriedPresentPoints[giftIdx] ?? 0;
+          const lockedTime = this.state.carriedPresentTimeSec[giftIdx] ?? 0;
+          lockedPointsSum += lockedPts > 0 ? lockedPts : giftDef.basePoints;
+          baseTimeSumSec += lockedTime > 0 ? lockedTime : giftDef.timeBonusSec;
+
+          this.state.carriedPresentDefIds[giftIdx] = '';
+          this.state.carriedPresentPoints[giftIdx] = 0;
+          this.state.carriedPresentTimeSec[giftIdx] = 0;
+          this.state.carriedPresentGlowing[giftIdx] = 0;
+
+          this.pools.tossedPresents.spawnArc(
+            giftId,
+            0,
+            sx,
+            sy + 1.15,
+            sz,
+            zx + (k - deliverCount * 0.5) * 0.35,
+            zy + 0.9,
+            zz,
+            2.6 + k * 0.15,
+            0.46,
+            k * 0.045,
+          );
+        }
+
+        this.state.carriedCount -= deliverCount;
+        this.state.deliveredTotal += deliverCount;
+        this.recomputePendingTotals();
+
+        const pointsAwarded = lockedPointsSum;
+        this.state.score += pointsAwarded;
+
+        const clockBonusPerGift =
+          this.skierDef.perk?.type === 'daylightClock'
+            ? Math.round(this.skierDef.perk.value)
+            : 0;
+        const appliedTimeBonus = this.applyDeliveryTimeBonus(
+          baseTimeSumSec,
+          deliverCount,
+          clockBonusPerGift,
+        );
+
+        zones.deliveredCount[i] = deliverCount;
+        zones.active[i] = 0;
+        zones.celebratingTimer[i] = 2.5;
+
+        this.evDelivered.deliveryZoneId = def.id;
+        this.evDelivered.countDelivered = deliverCount;
+        this.evDelivered.pointsAwarded = pointsAwarded;
+        this.evDelivered.totalScore = this.state.score;
+        this.evDelivered.timeBonusSec = appliedTimeBonus;
+        this.evDelivered.worldX = zx;
+        this.evDelivered.worldY = zy;
+        this.evDelivered.worldZ = zz;
+        this.eventBus.emit('PRESENT_DELIVERED', this.evDelivered);
+        return;
+      }
+    }
+  }
+
+  private checkSolidStructureCollisions(sweptStructureIndex: number): boolean {
+    const curr = this.state.currSkier;
+    // Solid Landmark Structures (buildings: swept Jolt contact + OBB overlap fallback; never disabled)
+    const structures = this.pools.structures;
+    let hitStructIdx = sweptStructureIndex;
+    if (hitStructIdx < 0 || hitStructIdx >= structures.count) {
+      hitStructIdx = this.findOverlappingStructure(
+        curr.posX,
+        curr.posY,
+        curr.posZ,
+        this.skierDef.stats.collisionRadius,
+      );
+    }
+    if (hitStructIdx >= 0) {
+      const defId = structures.defIds[hitStructIdx] || 'building';
+      const effect = structures.lethalFlags[hitStructIdx] !== 0 ? 'wipeout' : 'stumble';
+      const rawDropped = structures.presentsDropped[hitStructIdx];
+      const dropped: number | 'all' =
+        rawDropped === undefined || rawDropped === STRUCTURE_DROPS_ALL ? 'all' : rawDropped;
+      const retain = structures.speedRetention[hitStructIdx] ?? 0;
+      this.triggerImpact(defId, effect, dropped, retain, 'safeX');
+      return true;
+    }
+    return false;
+  }
+
+  private checkObstacleAndCreatureCollisions(
+    sweptHazardIndex: number,
+    sweptCreatureIndex: number,
+  ): void {
+    const curr = this.state.currSkier;
+
+    // 1. Prefer swept Jolt CharacterVirtual hazard contact (anti-tunneling at 36 m/s),
+    // falling back to SpatialGrid overlap for direct test teleports
+    this.hitHazardIndex = -1;
+    if (
+      sweptHazardIndex >= 0 &&
+      sweptHazardIndex < this.pools.hazards.count &&
+      this.pools.hazards.triggered[sweptHazardIndex] === 0
+    ) {
+      this.hitHazardIndex = sweptHazardIndex;
+    } else {
+      this.hazardGrid.forEachInRadius(
+        curr.posX,
+        curr.posZ,
+        this.skierDef.stats.collisionRadius + 2.5,
+        this.visitHazardCollision,
+      );
+    }
+
+    if (this.hitHazardIndex >= 0) {
+      const idx = this.hitHazardIndex;
+      const defId = this.pools.hazards.defIds[idx];
+      const def = defId ? getHazardDef(defId) : undefined;
+      this.pools.hazards.triggered[idx] = 1;
+      if (def) {
+        this.triggerImpact(
+          def.id,
+          def.impact.effect === 'stumble' ? 'stumble' : 'wipeout',
+          def.impact.presentsDropped,
+          def.impact.speedRetention,
+          'local',
+        );
+        return;
+      }
+    }
+
+    // 2. World-space Patrolling Creatures (swept Jolt contact + overlap fallback)
+    const creatures = this.pools.creatures;
+    if (sweptCreatureIndex >= 0 && sweptCreatureIndex < creatures.count) {
+      const defId = creatures.defIds[sweptCreatureIndex];
+      const def = defId ? getCreatureDef(defId) : undefined;
+      if (def) {
+        this.triggerImpact(
+          def.id,
+          def.impact.effect === 'stumble' ? 'stumble' : 'wipeout',
+          def.impact.presentsDropped,
+          def.impact.speedRetention,
+          'local',
+        );
+        return;
+      }
+    }
+    for (let i = 0; i < creatures.count; i++) {
+      const cx = creatures.posX[i]!;
+      const cz = creatures.posZ[i]!;
+      const cr = creatures.radius[i]!;
+      const ch = creatures.height[i]!;
+      const dx = curr.posX - cx;
+      const dz = curr.posZ - cz;
+      const combinedR = this.skierDef.stats.collisionRadius + cr;
+
+      if (dx * dx + dz * dz <= combinedR * combinedR) {
+        const clearance = curr.posY - Math.max(creatures.groundY[i]!, this.state.surfaceSample.groundY);
+        if (clearance <= ch) {
+          const defId = creatures.defIds[i];
+          const def = defId ? getCreatureDef(defId) : undefined;
+          if (def) {
+            this.triggerImpact(
+              def.id,
+              def.impact.effect === 'stumble' ? 'stumble' : 'wipeout',
+              def.impact.presentsDropped,
+              def.impact.speedRetention,
+              'local',
+            );
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  private activateGoldenGlow(
+    source: 'slalom_gate',
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+  ): void {
+    const durationSec = this.gameplayTuning.goldenGlow.durationSec;
+    this.state.goldenGlowRemainingSec = durationSec;
+    this.evGoldenGlow.source = source;
+    this.evGoldenGlow.durationSec = durationSec;
+    this.evGoldenGlow.worldX = worldX;
+    this.evGoldenGlow.worldY = worldY;
+    this.evGoldenGlow.worldZ = worldZ;
+    this.eventBus.emit('GOLDEN_GLOW_ACTIVATED', this.evGoldenGlow);
+  }
+
+  private processSlalomGates(prevX: number, _prevY: number, prevZ: number): void {
+    const gates = this.pools.slalomGates;
+    const curr = this.state.currSkier;
+    const sx = curr.posX;
+    const sy = curr.posY;
+    const sz = curr.posZ;
+    for (let i = 0; i < gates.count; i++) {
+      if (gates.passed[i] !== 0) continue;
+      const gx = gates.posX[i]!;
+      const gy = gates.posY[i]!;
+      const gz = gates.posZ[i]!;
+      const halfW = gates.halfWidth[i]!;
+      const maxR = halfW + 6.0;
+      const cdx = sx - gx;
+      const cdz = sz - gz;
+      if (cdx * cdx + cdz * cdz > maxR * maxR) continue;
+      if (Math.abs(sy - gy) > 7.5) continue;
+
+      const yaw = gates.yawRad[i]!;
+      const fwdX = -Math.sin(yaw);
+      const fwdZ = -Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+
+      const prevLong = (prevX - gx) * fwdX + (prevZ - gz) * fwdZ;
+      const currLong = cdx * fwdX + cdz * fwdZ;
+      if (prevLong <= 0.25 && currLong >= 0 && currLong > prevLong) {
+        const t = clamp(-prevLong / Math.max(1e-4, currLong - prevLong), 0, 1);
+        const prevLat = (prevX - gx) * rightX + (prevZ - gz) * rightZ;
+        const currLat = cdx * rightX + cdz * rightZ;
+        const crossLat = lerp(prevLat, currLat, t);
+        if (Math.abs(crossLat) <= halfW + 0.55) {
+          gates.passed[i] = 1;
+          this.activateGoldenGlow('slalom_gate', gx, gy, gz);
+        }
+      }
+    }
+  }
+}
