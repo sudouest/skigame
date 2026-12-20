@@ -204,9 +204,9 @@ export const PUSH_OFF_TUNING: PushOffTuning = {
 };
 
 export const GOAL_STAGE_MOTION_TUNING: GoalStageMotionTuning = {
-  minCoastDecelMps2: 2.2,
-  maxCoastDecelMps2: 12.5,
-  postTargetDecelMps2: 6.5,
+  minCoastDecelMps2: 4.2,
+  maxCoastDecelMps2: 14.5,
+  postTargetDecelMps2: 9.0,
   stopSnapSpeedMps: 0.08,
   glideTargetSpeedMps: 11.5,
   glideAccelMps2: 10.0,

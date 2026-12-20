@@ -1,6 +1,7 @@
 import { clamp, degToRad } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
+import { GOAL_FINISH_ARCH_S } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import { getHazardDef, getRampDef } from '../content/hazards';
@@ -254,8 +255,32 @@ export class LayoutEngine {
     mountainField?: MountainFieldView,
   ): LayoutBakeResult {
     if (segment.isGoalStage) {
+      let deliveryZoneCount = 0;
+      const plazaDef = getDeliveryZoneDef('village_plaza');
+      if (plazaDef) {
+        const s = Math.min(segment.length - 12, GOAL_FINISH_ARCH_S + 8);
+        segment.sampleSpineFrame(s, this.scratchFrame);
+        const hw = this.scratchFrame.halfWidth;
+        const zoneX = clamp(6.0, -(hw - 3.5), hw - 3.5);
+        this.samplePlacementSurface(segment, s, zoneX, mountainField);
+        const zoneRadius = Math.max(plazaDef.deliveryRadius, hw + Math.abs(zoneX) + 2.0);
+        const zoneLength = Math.max(plazaDef.deliveryLength, 24);
+        const idx = pools.deliveryZones.add(
+          plazaDef.id,
+          segment.id,
+          this.scratchPlacement.posX,
+          this.scratchPlacement.posY,
+          this.scratchPlacement.posZ,
+          this.scratchFrame.yawRad,
+          zoneRadius,
+          zoneLength,
+        );
+        if (idx >= 0) {
+          deliveryZoneCount = 1;
+        }
+      }
       return {
-        deliveryZoneCount: 0,
+        deliveryZoneCount,
         hazardCount: 0,
         presentCount: 0,
         creatureCount: 0,

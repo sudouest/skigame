@@ -637,7 +637,7 @@ export class CollisionSystem {
     );
   }
 
-  private checkDeliveryZones(): void {
+  checkDeliveryZones(): void {
     if (this.state.carriedCount <= 0) return;
 
     const sx = this.state.currSkier.posX;

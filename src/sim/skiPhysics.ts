@@ -251,6 +251,7 @@ export class SkiPhysics {
   private tuckAmount = 0;
   private goalAtRest = false;
   private goalGliding = false;
+  private goalBrakeBlend = 0;
   private goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
   private pushBoostTimerSec = 0;
   private pushBoostTargetSpeedMps = 0;
@@ -291,6 +292,7 @@ export class SkiPhysics {
     this.tuckAmount = 0;
     this.goalAtRest = false;
     this.goalGliding = false;
+    this.goalBrakeBlend = 0;
     this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
     this.pushBoostTimerSec = 0;
     this.pushBoostTargetSpeedMps = 0;
@@ -448,6 +450,7 @@ export class SkiPhysics {
     if (!inGoalStage) {
       this.goalAtRest = false;
       this.goalGliding = false;
+      this.goalBrakeBlend = 0;
       this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
     }
 
@@ -462,6 +465,7 @@ export class SkiPhysics {
       this.tuckAmount = 0;
       this.goalAtRest = false;
       this.goalGliding = false;
+      this.goalBrakeBlend = 0;
       this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
       this.pushBoostTimerSec = 0;
       this.pushBoostTargetSpeedMps = 0;
@@ -1575,11 +1579,13 @@ export class SkiPhysics {
         vLat = 0;
         this.goalGliding = false;
       }
+      this.goalBrakeBlend = 0;
     } else if (!this.goalGliding) {
       if (Math.abs(vFwd) <= tuning.stopSnapSpeedMps) {
         vFwd = 0;
         vLat = 0;
         this.goalAtRest = true;
+        this.goalBrakeBlend = 0;
       } else {
         const remDist = GOAL_STOP_TARGET_S - surface.s;
         const decel =
@@ -1588,8 +1594,15 @@ export class SkiPhysics {
             : tuning.postTargetDecelMps2;
         vFwd = vFwd > 0 ? Math.max(0, vFwd - decel * dt) : Math.min(0, vFwd + decel * dt);
         vLat *= Math.exp(-10.0 * dt);
+        const targetBrake = clamp(smoothstep(0.15, 2.2, Math.abs(vFwd)) * 0.85, 0, 0.85);
+        this.goalBrakeBlend = lerp(this.goalBrakeBlend, targetBrake, 1 - Math.exp(-8.0 * dt));
+        if (this.goalBrakeBlend > skier.brakeAmount) {
+          skier.brakeAmount = this.goalBrakeBlend;
+          skier.braking = this.goalBrakeBlend > 0.08;
+        }
       }
     } else {
+      this.goalBrakeBlend = 0;
       if (vFwd < this.goalTargetSpeedMps) {
         vFwd = Math.min(
           this.goalTargetSpeedMps,

@@ -979,11 +979,12 @@ export class SkiSimulation {
     this.pools.deliveryZones.stepTimers(dt);
 
     // 3. Slalom gates, magnetic pickups, auto-toss delivery zones & obstacle collisions
-    if (
-      !suppressHazards &&
-      (this.state.skierState === 'skiing' || this.state.skierState === 'recovering')
-    ) {
-      this.collisionSystem.stepActiveCollisions(prevX, prevY, prevZ, this.stepOutcomeScratch);
+    if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
+      if (!suppressHazards) {
+        this.collisionSystem.stepActiveCollisions(prevX, prevY, prevZ, this.stepOutcomeScratch);
+      } else if (inGoalAtStart && !isClosing) {
+        this.collisionSystem.checkDeliveryZones();
+      }
     }
 
     // 4. Advance 4-slot TrailWindow, prune unchosen forks / old segments & update campaign state

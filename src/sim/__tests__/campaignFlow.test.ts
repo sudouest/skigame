@@ -1126,4 +1126,109 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       sim.dispose();
     }
   });
+
+  it('spawns a group of children at the final gate who receive any remaining carried packages', () => {
+    const sim = new SkiSimulation({
+      seed: 909,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const st = sim.getState();
+      const deliveredEvents: Array<SimEventMap['PRESENT_DELIVERED']> = [];
+      sim.eventBus.on('PRESENT_DELIVERED', (ev) => deliveredEvents.push(ev));
+
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      const goalSegId = st.trailWindow.curr.id;
+
+      // Verify a village_plaza group of children is present on the Goal Stage
+      const zones = st.entities.deliveryZones;
+      let goalZoneIdx = -1;
+      for (let i = 0; i < zones.count; i++) {
+        if (zones.segmentIds[i] === goalSegId && zones.defIds[i] === 'village_plaza') {
+          goalZoneIdx = i;
+          break;
+        }
+      }
+      expect(goalZoneIdx).toBeGreaterThanOrEqual(0);
+      expect(zones.active[goalZoneIdx]).toBe(1);
+
+      // Simulate still carrying 3 packages across the finish gate
+      const mutableSt = st as unknown as {
+        carriedCount: number;
+        carriedPresentDefIds: string[];
+        carriedPresentPoints: Int32Array;
+        carriedPresentTimeSec: Int16Array;
+      };
+      mutableSt.carriedCount = 3;
+      mutableSt.carriedPresentDefIds[0] = 'present_common';
+      mutableSt.carriedPresentDefIds[1] = 'present_common';
+      mutableSt.carriedPresentDefIds[2] = 'present_common';
+      mutableSt.carriedPresentPoints[0] = 100;
+      mutableSt.carriedPresentPoints[1] = 100;
+      mutableSt.carriedPresentPoints[2] = 100;
+      mutableSt.carriedPresentTimeSec[0] = 1;
+      mutableSt.carriedPresentTimeSec[1] = 1;
+      mutableSt.carriedPresentTimeSec[2] = 1;
+
+      const neutral = createMutablePlayerIntent();
+      for (let i = 0; i < 60 && st.carriedCount > 0; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+
+      expect(st.carriedCount).toBe(0);
+      expect(deliveredEvents).toHaveLength(1);
+      expect(deliveredEvents[0]!.deliveryZoneId).toBe('village_plaza');
+      expect(deliveredEvents[0]!.countDelivered).toBe(3);
+      expect(deliveredEvents[0]!.pointsAwarded).toBe(300);
+      expect(st.deliveredTotal).toBe(3);
+      expect(zones.active[goalZoneIdx]).toBe(0);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('animates into a snowplow brake stance and halts crisply on the Goal Stage', () => {
+    const sim = new SkiSimulation({
+      seed: 910,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const st = sim.getState();
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+
+      const neutral = createMutablePlayerIntent();
+      let maxBrakeAmount = 0;
+      let sawBraking = false;
+      let ticksToRest = -1;
+
+      for (let i = 0; i < 360; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+        if (st.currSkier.brakeAmount > maxBrakeAmount) {
+          maxBrakeAmount = st.currSkier.brakeAmount;
+        }
+        if (st.currSkier.braking) {
+          sawBraking = true;
+        }
+        if (ticksToRest < 0 && st.currSkier.speed <= 0.15) {
+          ticksToRest = i + 1;
+        }
+      }
+
+      // Enters a clear snowplow wedge while stopping, then eases out at rest
+      expect(sawBraking).toBe(true);
+      expect(maxBrakeAmount).toBeGreaterThan(0.6);
+      expect(st.currSkier.speed).toBeLessThanOrEqual(0.15);
+      expect(st.currSkier.brakeAmount).toBe(0);
+      expect(st.currSkier.braking).toBe(false);
+      // Comes to rest faster than the previous ~6.9s coast (within 5s)
+      expect(ticksToRest).toBeGreaterThan(0);
+      expect(ticksToRest * FIXED_DT).toBeLessThan(5.0);
+    } finally {
+      sim.dispose();
+    }
+  });
 });
