@@ -894,6 +894,7 @@ export class SkiSimulation {
       this.state.clockDrainRate = 0;
       copySkierPose(this.state.currSkier, this.state.prevSkier);
       this.levelTransition.stepHold(dt, this.campaignController);
+      this.syncPushOffState();
       this.debugDrawBuffer.update(
         this.trailWindow,
         this.pools,
@@ -903,7 +904,9 @@ export class SkiSimulation {
       return;
     }
 
+    const wasBlockingStartPushOff = this.levelTransition.blocksStartPushOff();
     const openingClockFrozen = this.levelTransition.stepOpening(dt, this.campaignController);
+    this.levelTransition.stepDismissing(dt, this.campaignController);
     const dawnClockGrace = this.daylightClock.advanceDawnSweepTimer(dt);
     const inGoalAtStart =
       this.state.gameMode === 'campaign' && this.campaignController.state.inGoalStage;
@@ -911,7 +914,7 @@ export class SkiSimulation {
     let launchedThisStep = false;
 
     if (this.awaitingStartPushOff) {
-      if (this.stepAwaitingStartPushOff(dt, intent) === 'holding') {
+      if (this.stepAwaitingStartPushOff(dt, intent, !wasBlockingStartPushOff) === 'holding') {
         return;
       }
       launchedThisStep = true;
@@ -1022,10 +1025,14 @@ export class SkiSimulation {
     this.syncPushOffState();
   }
 
-  private stepAwaitingStartPushOff(dt: number, intent: PlayerIntent): 'holding' | 'launched' {
+  private stepAwaitingStartPushOff(
+    dt: number,
+    intent: PlayerIntent,
+    allowLaunch: boolean,
+  ): 'holding' | 'launched' {
     const curr = this.state.currSkier;
     this.state.clockDrainRate = 0;
-    const canLaunchStart = !this.levelTransition.isClosing();
+    const canLaunchStart = allowLaunch && !this.levelTransition.blocksStartPushOff();
     if (canLaunchStart && intent.pushOff) {
       this.awaitingStartPushOff = false;
       const surf = this.state.surfaceSample;
@@ -1048,6 +1055,7 @@ export class SkiSimulation {
         curr.velZ,
       );
       this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
+      this.levelTransition.beginDismissIfAwaiting(this.campaignController);
       return 'launched';
     }
 
@@ -1367,7 +1375,7 @@ export class SkiSimulation {
   }
 
   private syncPushOffState(): void {
-    if (this.awaitingStartPushOff) {
+    if (this.awaitingStartPushOff && !this.levelTransition.blocksStartPushOff()) {
       this.mutablePushOffState.ready = true;
       this.mutablePushOffState.context = 'start';
       this.mutablePushOffState.goalPushedOff = false;

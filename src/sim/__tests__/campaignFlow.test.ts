@@ -7,6 +7,7 @@ import {
   GOAL_STAGE_LENGTH_M,
   GOAL_STOP_TARGET_S,
   LEVEL_ENTRY_LENGTH_M,
+  LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
   computeEndlessDayNightProgress,
   getCampaignLevelDef,
@@ -297,8 +298,15 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.worldGeneration).toBe(genBeforeTimeout);
       expect(levelStartEvents).toHaveLength(0);
 
+      const totalRevealSec =
+        LEVEL_TRANSITION_TUNING.timeoutClosingSec +
+        LEVEL_TRANSITION_TUNING.timeoutHoldSec +
+        LEVEL_TRANSITION_TUNING.timeoutOpeningSec;
+      expect(totalRevealSec).toBeGreaterThanOrEqual(3.5);
+      expect(totalRevealSec).toBeLessThanOrEqual(4.0);
+
       // Step through closing until twilight hold swaps cleanly into fresh dawn Level 2 attempt
-      for (let i = 0; i < 120 && st.worldGeneration === genBeforeTimeout; i++) {
+      for (let i = 0; i < 240 && st.worldGeneration === genBeforeTimeout; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
       }
@@ -307,6 +315,8 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.phase).toBe('hold');
       expect(st.campaign.transition.stage).toBe('dawn');
+      expect(st.campaign.transition.attemptNumber).toBe(2);
+      expect(st.pushOff?.ready).toBe(false);
       expect(levelStartEvents).toHaveLength(1);
       expect(levelStartEvents[0]!.reason).toBe('timeout');
       expect(levelStartEvents[0]!.attemptNumber).toBe(2);
@@ -320,33 +330,58 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.sunsetProgress).toBe(0);
       expect(st.trailWindow.curr.seed).not.toBe(seedBeforeTimeout);
 
-      // Hold & early opening keep the level timer frozen until openingClockGraceRatio elapses
-      for (let i = 0; i < 120 && st.campaign.transition.phase === 'hold'; i++) {
+      // Hold & full opening keep skier stationary, pushOff hidden, and clock frozen (ignoring early pushOff)
+      for (let i = 0; i < 240 && st.campaign.transition.phase === 'hold'; i++) {
+        expect(st.pushOff?.ready).toBe(false);
         expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
         expect(st.clockDrainRate).toBe(0);
         sim.savePreviousPoses();
-        sim.step(FIXED_DT, intent);
+        sim.step(FIXED_DT, { ...intent, pushOff: true });
       }
       expect(st.campaign.transition.phase).toBe('opening');
       expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
 
-      for (let i = 0; i < 180 && st.campaign.transition.active; i++) {
+      for (let i = 0; i < 240 && st.campaign.transition.phase === 'opening'; i++) {
+        expect(st.pushOff?.ready).toBe(false);
+        expect(st.currSkier.speed).toBe(0);
+        expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+        expect(st.clockDrainRate).toBe(0);
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, { ...intent, pushOff: true });
+      }
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.phase).toBe('awaiting_push_off');
+      // After dawn reveal finishes, pushOff cue activates while skier stays stationary and clock stays frozen
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.pushOff?.context).toBe('start');
+      expect(st.currSkier.speed).toBe(0);
+      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.clockDrainRate).toBe(0);
+
+      // Carve and brake inputs while awaiting push-off do not launch the skier or start the clock
+      for (let i = 0; i < 15; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, { ...intent, steer: 1, brake: true, brakeAmount: 1 });
+      }
+      expect(st.campaign.transition.phase).toBe('awaiting_push_off');
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.currSkier.speed).toBe(0);
+      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.clockDrainRate).toBe(0);
+
+      // Explicit push-off launches the skier, starts the clock, and begins smooth card dismissal
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...intent, pushOff: true, pushOffDir: 0.25, pushOffPower: 0.6 });
+      expect(st.pushOff?.ready).toBe(false);
+      expect(st.clockDrainRate).toBe(1.0);
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.phase).toBe('dismissing');
+      for (let i = 0; i < 120 && st.campaign.transition.active; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
       }
       expect(st.campaign.transition.active).toBe(false);
       expect(st.campaign.transition.phase).toBe('none');
-      // After timeout retry lands at dawn, clock remains paused until the player pushes off
-      expect(st.pushOff?.ready).toBe(true);
-      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
-      expect(st.clockDrainRate).toBe(0);
-      sim.savePreviousPoses();
-      sim.step(FIXED_DT, { ...intent, pushOff: true });
-      expect(st.pushOff?.ready).toBe(false);
-      for (let i = 0; i < 10; i++) {
-        sim.savePreviousPoses();
-        sim.step(FIXED_DT, intent);
-      }
       expect(st.timeRemainingSec).toBeLessThan(level2Def.clockLimitSec);
       expect(st.clockDrainRate).toBeGreaterThan(0);
     } finally {

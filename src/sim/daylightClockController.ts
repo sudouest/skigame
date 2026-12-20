@@ -172,6 +172,8 @@ export class DaylightClockController {
         (state.gameMode === 'campaign' &&
           (inGoalAtStart ||
             transitionPhase === 'closing' ||
+            transitionPhase === 'hold' ||
+            transitionPhase === 'awaiting_push_off' ||
             openingClockFrozen ||
             dawnClockGrace)) ||
         !this.autoTimerEnabled
@@ -223,7 +225,10 @@ export class DaylightClockController {
         } else {
           state.sunsetProgress = damp(state.sunsetProgress, targetSunset, 3.5, dt);
         }
-        if (state.timeRemainingSec <= 0 && transitionPhase === 'none') {
+        if (
+          state.timeRemainingSec <= 0 &&
+          (transitionPhase === 'none' || transitionPhase === 'dismissing')
+        ) {
           return 'campaign_timeout';
         }
         return 'ok';

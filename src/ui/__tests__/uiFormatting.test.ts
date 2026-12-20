@@ -483,20 +483,20 @@ describe('UI formatting & architectural isolation', () => {
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBeCloseTo(0, 5);
 
-    // dusk_dawn closing / hold / opening
+    // dusk_dawn closing / hold / opening / awaiting_push_off / dismissing
     evaluateTransitionVisuals(
       { ...base, active: true, phase: 'closing', theme: 'dusk_dawn', stage: 'dusk', phaseProgress: 0.5 },
       out,
     );
     expect(out.veilOpacity).toBeCloseTo(0.5, 5);
-    expect(out.cardOpacity).toBe(0);
+    expect(out.cardOpacity).toBeGreaterThan(0.5);
 
     evaluateTransitionVisuals(
       { ...base, active: true, phase: 'closing', theme: 'dusk_dawn', stage: 'dusk', phaseProgress: 0.8 },
       out,
     );
     expect(out.veilOpacity).toBeGreaterThan(0.8);
-    expect(out.cardOpacity).toBeGreaterThan(0.4);
+    expect(out.cardOpacity).toBeCloseTo(1, 5);
 
     evaluateTransitionVisuals(
       { ...base, active: true, phase: 'hold', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0.5 },
@@ -510,13 +510,32 @@ describe('UI formatting & architectural isolation', () => {
       out,
     );
     expect(out.veilOpacity).toBeCloseTo(0.5, 5);
-    expect(out.cardOpacity).toBe(0);
+    expect(out.cardOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'awaiting_push_off', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'dismissing', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0.5 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBeCloseTo(0.5, 5);
 
     expect(formatCampaignBandLabel('badger')).toBe('Badger Band');
     expect(formatCampaignBandLabel('gnome')).toBe('Gnome Band');
     expect(formatCampaignBandLabel('fox')).toBe('Fox Band');
     expect(formatCampaignBandLabel('jackalope')).toBe('Jackalope Band');
 
+    const expectedTimeoutCopy = {
+      kicker: 'NIGHT FELL · RETRYING AT DAWN',
+      title: 'Level 3 · Sunlit Valley',
+      subtitle: 'Attempt 2 · Score reset to 1,250',
+    };
     expect(
       formatLevelTransitionCopy({
         ...base,
@@ -524,13 +543,10 @@ describe('UI formatting & architectural isolation', () => {
         stage: 'dusk',
         levelNumber: 3,
         levelName: 'Sunlit Valley',
+        attemptNumber: 2,
         snapshotScore: 1250,
       }),
-    ).toEqual({
-      kicker: 'NIGHT FELL',
-      title: 'Nightfall · Level 3',
-      subtitle: 'Sunlit Valley · Rewinding to Dawn · Score 1,250',
-    });
+    ).toEqual(expectedTimeoutCopy);
 
     expect(
       formatLevelTransitionCopy({
@@ -542,11 +558,7 @@ describe('UI formatting & architectural isolation', () => {
         attemptNumber: 2,
         snapshotScore: 1250,
       }),
-    ).toEqual({
-      kicker: 'DAWN RETRY',
-      title: 'Level 3 · Sunlit Valley',
-      subtitle: 'Attempt 2 · Score 1,250',
-    });
+    ).toEqual(expectedTimeoutCopy);
 
     expect(formatLevelTransitionCopy({ ...base, kind: 'endless', stage: 'banner' })).toEqual({
       kicker: 'CAMPAIGN COMPLETE',

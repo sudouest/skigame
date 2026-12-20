@@ -1610,22 +1610,34 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     const veil = mountEl.findByClass('sg-transition-veil')[0]!;
     const card = mountEl.findByClass('sg-transition-card')[0]!;
+    const bottomStack = mountEl.findByClass('sg-bottom-stack')[0]!;
+    expect(bottomStack.children).toContain(card);
     expect(goalPanel.classList.contains('sg-hidden')).toBe(true);
-    expect(veil.classList.contains('sg-hidden')).toBe(false);
-    expect(veil.dataset.theme).toBe('dawn_banner');
-    expect(veil.dataset.stage).toBe('banner');
+    expect(veil.classList.contains('sg-hidden')).toBe(true);
+    expect(card.classList.contains('sg-hidden')).toBe(false);
+    expect(card.dataset.theme).toBe('dawn_banner');
     expect(card.dataset.stage).toBe('banner');
     expect(card.dataset.kind).toBe('endless');
-    expect(veil.style.opacity).toBe('1');
+    expect(veil.style.opacity).toBe('0');
     expect(Number(card.style.opacity)).toBeGreaterThan(0.2);
     expect(doc.createdCount).toBe(createdAtInit);
 
-    const dawnBannerBlock =
-      HUD_STYLES.match(/\.sg-transition-veil\[data-theme='dawn_banner'\]\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(dawnBannerBlock).toContain('align-items: flex-end;');
-    expect(dawnBannerBlock).toContain('env(safe-area-inset-bottom)');
-    expect(dawnBannerBlock).not.toContain('align-items: flex-start;');
-    expect(dawnBannerBlock).not.toMatch(/\bpadding-top\s*:/);
+    const bottomStackBlock =
+      HUD_STYLES.match(/\.sg-bottom-stack\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(bottomStackBlock).toContain('bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));');
+    expect(bottomStackBlock).toContain('env(safe-area-inset-left)');
+    expect(bottomStackBlock).toContain('env(safe-area-inset-right)');
+    expect(bottomStackBlock).toContain('box-sizing: border-box;');
+    expect(bottomStackBlock).not.toMatch(/\btop\s*:/);
+
+    const transitionCardBlock =
+      HUD_STYLES.match(/\.sg-transition-card\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(transitionCardBlock).toContain('box-sizing: border-box;');
+    expect(transitionCardBlock).toContain('max-width: 100%;');
+
+    const goalPanelRuleBlock =
+      HUD_STYLES.match(/\.sg-goal-panel\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(goalPanelRuleBlock).toContain('box-sizing: border-box;');
 
     // Bottom onboarding hint stays hidden while the bottom arrival banner is visible
     ui.update(
@@ -1643,7 +1655,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       10,
     );
-    expect(veil.classList.contains('sg-hidden')).toBe(false);
+    expect(card.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(true);
 
     for (let i = 0; i < 200 && sim.getState().campaign.transition.active; i++) {
@@ -1665,6 +1677,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0.016,
     );
     expect(veil.classList.contains('sg-hidden')).toBe(true);
+    expect(card.classList.contains('sg-hidden')).toBe(true);
     expect(doc.createdCount).toBe(createdAtInit);
 
     // Endless mode shows Score | Distance | Pause when clock is hidden
@@ -1782,7 +1795,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(sim.getState().campaign.transition.theme).toBe('dusk_dawn');
     expect(sim.getState().campaign.transition.stage).toBe('dusk');
 
-    // Dusk closing wipe renders storybook twilight card before the level swaps
+    // 1. closing: Dusk backdrop + single persistent bottom card, push-off cue hidden
     ui.update(
       {
         simState: sim.getState(),
@@ -1798,13 +1811,26 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0.016,
     );
+    const kickerEl = mountEl.findByClass('sg-transition-kicker')[0]!;
+    const titleEl = mountEl.findByClass('sg-transition-title')[0]!;
+    const subEl = mountEl.findByClass('sg-transition-sub')[0]!;
+    const closingKicker = kickerEl.textContent;
+    const closingTitle = titleEl.textContent;
+    const closingSub = subEl.textContent;
+
     expect(veil.classList.contains('sg-hidden')).toBe(false);
     expect(veil.dataset.theme).toBe('dusk_dawn');
     expect(veil.dataset.stage).toBe('dusk');
+    expect(card.classList.contains('sg-hidden')).toBe(false);
     expect(card.dataset.stage).toBe('dusk');
-    expect(mountEl.findByClass('sg-transition-title')[0]!.textContent).toContain('Nightfall');
+    expect(bottomStack.children).toContain(card);
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
+    expect(closingKicker).toBe('NIGHT FELL · RETRYING AT DAWN');
+    expect(closingTitle).toContain('Level 2');
+    expect(closingSub).toContain('Attempt 2');
 
-    for (let i = 0; i < 120 && sim.getState().campaign.attemptNumber === 1; i++) {
+    // 2. hold: World swaps behind opaque veil, text stays strictly identical, sunset bar snaps to 0.00%
+    for (let i = 0; i < 240 && sim.getState().campaign.attemptNumber === 1; i++) {
       sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
     }
     expect(sim.getState().campaign.attemptNumber).toBe(2);
@@ -1831,8 +1857,13 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(toast.textContent).toContain('Preserve through sunset wipe');
     expect(veil.classList.contains('sg-hidden')).toBe(false);
     expect(veil.dataset.stage).toBe('dawn');
+    expect(veil.style.opacity).toBe('1');
+    expect(card.classList.contains('sg-hidden')).toBe(false);
     expect(card.dataset.stage).toBe('dawn');
-    expect(mountEl.findByClass('sg-transition-kicker')[0]!.textContent).toContain('DAWN RETRY');
+    expect(kickerEl.textContent).toBe(closingKicker);
+    expect(titleEl.textContent).toBe(closingTitle);
+    expect(subEl.textContent).toBe(closingSub);
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
     expect(mountEl.findByClass('sg-sunset-sun-marker')[0]!.style.left).toBe('0.00%');
     const postResetPopups = mountEl
       .findByClass('sg-world-delivery')
@@ -1840,8 +1871,115 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(postResetPopups).toHaveLength(0);
     expect(doc.createdCount).toBe(createdAtInit);
 
-    // Completing opening fade hides the veil cleanly with zero DOM node allocations
-    for (let i = 0; i < 180 && sim.getState().campaign.transition.active; i++) {
+    // 3. opening: Veil fades out over fresh morning while card stays at opacity 1 and push-off stays hidden
+    for (let i = 0; i < 240 && sim.getState().campaign.transition.phase === 'hold'; i++) {
+      sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
+    }
+    for (
+      let i = 0;
+      i < 60 && sim.getState().campaign.transition.phaseProgress < 0.4;
+      i++
+    ) {
+      sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
+    }
+    expect(sim.getState().campaign.transition.phase).toBe('opening');
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(veil.classList.contains('sg-hidden')).toBe(false);
+    expect(Number(veil.style.opacity)).toBeGreaterThan(0);
+    expect(Number(veil.style.opacity)).toBeLessThan(1);
+    expect(card.style.opacity).toBe('1');
+    expect(kickerEl.textContent).toBe(closingKicker);
+    expect(titleEl.textContent).toBe(closingTitle);
+    expect(subEl.textContent).toBe(closingSub);
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    // 4. awaiting_push_off: Veil hidden, persistent card visible, push-off cue revealed, hint hidden
+    for (let i = 0; i < 240 && sim.getState().campaign.transition.phase === 'opening'; i++) {
+      sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
+    }
+    expect(sim.getState().campaign.transition.phase).toBe('awaiting_push_off');
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        lastInputSource: 'keyboard',
+        overlayMode: 'playing',
+      },
+      10,
+    );
+    expect(veil.classList.contains('sg-hidden')).toBe(true);
+    expect(veil.style.opacity).toBe('0');
+    expect(card.classList.contains('sg-hidden')).toBe(false);
+    expect(card.style.opacity).toBe('1');
+    expect(kickerEl.textContent).toBe(closingKicker);
+    expect(titleEl.textContent).toBe(closingTitle);
+    expect(subEl.textContent).toBe(closingSub);
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
+    expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    // 5. dismissing: Push-off immediately hides cue and smoothly fades card out to hidden
+    sim.step(1 / 60, {
+      steer: 0,
+      pointerSteerDelta: 0,
+      brake: false,
+      pushOff: true,
+      pushOffDir: 0,
+      pushOffPower: 0.5,
+    });
+    for (
+      let i = 0;
+      i < 40 && sim.getState().campaign.transition.phaseProgress < 0.4;
+      i++
+    ) {
+      sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
+    }
+    expect(sim.getState().campaign.transition.phase).toBe('dismissing');
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: true,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
+    expect(veil.classList.contains('sg-hidden')).toBe(true);
+    expect(card.classList.contains('sg-hidden')).toBe(false);
+    expect(Number(card.style.opacity)).toBeGreaterThan(0);
+    expect(Number(card.style.opacity)).toBeLessThan(1);
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    for (let i = 0; i < 120 && sim.getState().campaign.transition.active; i++) {
       sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
     }
     expect(sim.getState().campaign.transition.active).toBe(false);
@@ -1861,6 +1999,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0.016,
     );
     expect(veil.classList.contains('sg-hidden')).toBe(true);
+    expect(card.classList.contains('sg-hidden')).toBe(true);
     expect(doc.createdCount).toBe(createdAtInit);
 
     ui.dispose();

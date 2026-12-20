@@ -29,6 +29,7 @@ export class LevelTransitionController {
   private closingSec = 0;
   private holdSec = 0;
   private openingSec = 0;
+  private dismissSec = 0;
   private lastCommittedGoalSegmentId = -1;
   private readonly intentScratch = createMutablePlayerIntent();
 
@@ -65,6 +66,17 @@ export class LevelTransitionController {
     return this.phase === 'closing';
   }
 
+  isAwaitingPushOff(): boolean {
+    return this.phase === 'awaiting_push_off';
+  }
+
+  blocksStartPushOff(): boolean {
+    return (
+      this.theme === 'dusk_dawn' &&
+      (this.phase === 'closing' || this.phase === 'hold' || this.phase === 'opening')
+    );
+  }
+
   getTimeoutClosingIntent(): PlayerIntent | null {
     return this.phase === 'closing' && this.kind === 'timeout' ? this.intentScratch : null;
   }
@@ -77,6 +89,7 @@ export class LevelTransitionController {
     this.closingSec = 0;
     this.holdSec = 0;
     this.openingSec = 0;
+    this.dismissSec = 0;
     campaignController.clearTransition();
   }
 
@@ -99,6 +112,7 @@ export class LevelTransitionController {
   ): void {
     const c = campaignController.state;
     const snap = campaignController.getSnapshot();
+    const nextAttempt = Math.max(1, c.attemptNumber) + 1;
 
     this.evLevelTimedOut.levelNumber = c.levelNumber;
     this.evLevelTimedOut.attemptNumber = c.attemptNumber;
@@ -112,6 +126,7 @@ export class LevelTransitionController {
     this.closingSec = LEVEL_TRANSITION_TUNING.timeoutClosingSec;
     this.holdSec = LEVEL_TRANSITION_TUNING.timeoutHoldSec;
     this.openingSec = LEVEL_TRANSITION_TUNING.timeoutOpeningSec;
+    this.dismissSec = LEVEL_TRANSITION_TUNING.timeoutDismissSec;
     this.intentScratch.steer = 0;
     this.intentScratch.pointerSteerDelta = 0;
     this.intentScratch.brake = true;
@@ -124,7 +139,7 @@ export class LevelTransitionController {
       c.levelNumber,
       c.levelName,
       c.band,
-      c.attemptNumber,
+      nextAttempt,
       snap.score,
     );
     campaignController.setTransitionFrame('closing', 'dusk', 0);
@@ -236,17 +251,42 @@ export class LevelTransitionController {
     if (this.phase !== 'opening') return false;
     this.elapsedSec += dt;
     const openP = clamp(this.elapsedSec / Math.max(1e-4, this.openingSec), 0, 1);
-    const openStage = this.getStage('opening');
-    if (this.elapsedSec >= this.openingSec) {
-      this.cancel(campaignController);
-      return false;
-    }
     if (this.theme === 'dawn_banner') {
+      if (this.elapsedSec >= this.openingSec) {
+        this.cancel(campaignController);
+        return false;
+      }
       campaignController.setTransitionFrame('opening', 'banner', openP);
       return false;
     }
-    campaignController.setTransitionFrame('opening', openStage, openP);
-    return openP < LEVEL_TRANSITION_TUNING.openingClockGraceRatio;
+    if (this.elapsedSec >= this.openingSec) {
+      this.phase = 'awaiting_push_off';
+      this.elapsedSec = 0;
+      campaignController.setTransitionFrame('awaiting_push_off', 'dawn', 0);
+      return false;
+    }
+    campaignController.setTransitionFrame('opening', 'dawn', openP);
+    return true;
+  }
+
+  beginDismissIfAwaiting(campaignController: CampaignController): boolean {
+    if (this.phase !== 'awaiting_push_off') return false;
+    this.phase = 'dismissing';
+    this.elapsedSec = 0;
+    this.dismissSec = LEVEL_TRANSITION_TUNING.timeoutDismissSec;
+    campaignController.setTransitionFrame('dismissing', 'dawn', 0);
+    return true;
+  }
+
+  stepDismissing(dt: number, campaignController: CampaignController): void {
+    if (this.phase !== 'dismissing') return;
+    this.elapsedSec += dt;
+    if (this.elapsedSec >= this.dismissSec) {
+      this.cancel(campaignController);
+      return;
+    }
+    const dismissP = clamp(this.elapsedSec / Math.max(1e-4, this.dismissSec), 0, 1);
+    campaignController.setTransitionFrame('dismissing', 'dawn', dismissP);
   }
 
   /**

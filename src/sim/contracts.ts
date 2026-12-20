@@ -1064,7 +1064,13 @@ export interface CampaignTreeConfig {
   readonly isFinaleLevel: boolean;
 }
 
-export type LevelTransitionPhase = 'none' | 'closing' | 'hold' | 'opening';
+export type LevelTransitionPhase =
+  | 'none'
+  | 'closing'
+  | 'hold'
+  | 'opening'
+  | 'awaiting_push_off'
+  | 'dismissing';
 export type LevelTransitionTheme = 'dawn_banner' | 'dusk_dawn';
 export type LevelTransitionStage = 'banner' | 'dusk' | 'dawn';
 export type LevelTransitionKind =

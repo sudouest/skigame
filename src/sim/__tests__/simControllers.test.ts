@@ -80,6 +80,23 @@ describe('DaylightClockController', () => {
     expect(clock.stepClock(4.0, st, campaign, false, 'none', false, false)).toBe('campaign_timeout');
     expect(st.timeRemainingSec).toBe(0);
     expect(st.gameOver).toBe(false);
+
+    // Hold and awaiting_push_off freeze campaign drain; dismissing resumes drain and allows timeout
+    clock.setClockElapsedRatio(0.95, st, campaign);
+    const heldTime = st.timeRemainingSec;
+    expect(clock.stepClock(1.0, st, campaign, false, 'hold', false, false)).toBe('ok');
+    expect(st.clockDrainRate).toBe(0);
+    expect(st.timeRemainingSec).toBeCloseTo(heldTime, 4);
+
+    expect(clock.stepClock(1.0, st, campaign, false, 'awaiting_push_off', false, false)).toBe('ok');
+    expect(st.clockDrainRate).toBe(0);
+    expect(st.timeRemainingSec).toBeCloseTo(heldTime, 4);
+
+    expect(clock.stepClock(1.0, st, campaign, false, 'dismissing', false, false)).toBe('ok');
+    expect(st.clockDrainRate).toBe(1.0);
+    expect(st.timeRemainingSec).toBeCloseTo(heldTime - 1.0, 4);
+
+    expect(clock.stepClock(3.0, st, campaign, false, 'dismissing', false, false)).toBe('campaign_timeout');
   });
 
   it('accelerates sunset clock, caps delivery time bonuses, and triggers sunset_game_over at 0', () => {
@@ -134,7 +151,7 @@ describe('DaylightClockController', () => {
 });
 
 describe('LevelTransitionController', () => {
-  it('runs full timeout transition lifecycle: closing -> world swap -> hold -> opening -> clear', () => {
+  it('runs full timeout transition lifecycle: closing -> world swap -> hold -> opening -> awaiting_push_off -> dismissing -> clear', () => {
     const campaign = new CampaignController();
     campaign.startLevel(99, 2, 'next', { score: 250, deliveredTotal: 2, goldenPickupsTotal: 0 });
     const bus = new EventBus<SimEventMap>();
@@ -146,11 +163,14 @@ describe('LevelTransitionController', () => {
 
     expect(timedOut).toHaveLength(1);
     expect(timedOut[0]!.levelNumber).toBe(2);
+    expect(timedOut[0]!.attemptNumber).toBe(1);
     expect(timedOut[0]!.revertedScore).toBe(250);
     expect(ctrl.isClosing()).toBe(true);
+    expect(ctrl.blocksStartPushOff()).toBe(true);
     expect(ctrl.getTimeoutClosingIntent()?.brake).toBe(true);
     expect(campaign.state.transition.phase).toBe('closing');
     expect(campaign.state.transition.stage).toBe('dusk');
+    expect(campaign.state.transition.attemptNumber).toBe(2);
 
     const onSwap = vi.fn();
     expect(ctrl.stepClosing(LEVEL_TRANSITION_TUNING.timeoutClosingSec * 0.5, campaign, onSwap)).toBe(false);
@@ -159,20 +179,41 @@ describe('LevelTransitionController', () => {
     expect(ctrl.stepClosing(LEVEL_TRANSITION_TUNING.timeoutClosingSec * 0.6, campaign, onSwap)).toBe(true);
     expect(onSwap).toHaveBeenCalledTimes(1);
     expect(ctrl.isHolding()).toBe(true);
+    expect(ctrl.blocksStartPushOff()).toBe(true);
     expect(campaign.state.transition.phase).toBe('hold');
     expect(campaign.state.transition.stage).toBe('dawn');
 
     ctrl.stepHold(LEVEL_TRANSITION_TUNING.timeoutHoldSec + 0.01, campaign);
     expect(ctrl.getPhase()).toBe('opening');
+    expect(ctrl.blocksStartPushOff()).toBe(true);
 
-    const frozenEarly = ctrl.stepOpening(
-      LEVEL_TRANSITION_TUNING.timeoutOpeningSec * LEVEL_TRANSITION_TUNING.openingClockGraceRatio * 0.5,
-      campaign,
-    );
+    const frozenEarly = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.4, campaign);
     expect(frozenEarly).toBe(true);
+    expect(ctrl.blocksStartPushOff()).toBe(true);
 
-    const frozenEnd = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec, campaign);
-    expect(frozenEnd).toBe(false);
+    const frozenLate = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.45, campaign);
+    expect(frozenLate).toBe(true);
+    expect(ctrl.blocksStartPushOff()).toBe(true);
+
+    const frozenAtReady = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.2, campaign);
+    expect(frozenAtReady).toBe(false);
+    expect(ctrl.getPhase()).toBe('awaiting_push_off');
+    expect(ctrl.isAwaitingPushOff()).toBe(true);
+    expect(ctrl.blocksStartPushOff()).toBe(false);
+    expect(campaign.state.transition.active).toBe(true);
+    expect(campaign.state.transition.phase).toBe('awaiting_push_off');
+
+    expect(ctrl.beginDismissIfAwaiting(campaign)).toBe(true);
+    expect(ctrl.getPhase()).toBe('dismissing');
+    expect(campaign.state.transition.active).toBe(true);
+    expect(campaign.state.transition.phase).toBe('dismissing');
+    expect(ctrl.beginDismissIfAwaiting(campaign)).toBe(false);
+
+    ctrl.stepDismissing(LEVEL_TRANSITION_TUNING.timeoutDismissSec * 0.5, campaign);
+    expect(ctrl.getPhase()).toBe('dismissing');
+    expect(campaign.state.transition.phaseProgress).toBeCloseTo(0.5, 4);
+
+    ctrl.stepDismissing(LEVEL_TRANSITION_TUNING.timeoutDismissSec * 0.6, campaign);
     expect(ctrl.getPhase()).toBe('none');
     expect(campaign.state.transition.active).toBe(false);
   });

@@ -807,10 +807,10 @@ export function evaluateTransitionVisuals(
     out.cardOpacity = 0;
     return out;
   }
+  const p = clamp(tr.phaseProgress, 0, 1);
   if (tr.phase === 'closing') {
-    const p = clamp(tr.phaseProgress, 0, 1);
     out.veilOpacity = smootherstep(0.0, 1.0, p);
-    out.cardOpacity = smootherstep(0.6, 1.0, p);
+    out.cardOpacity = smootherstep(0.15, 0.7, p);
     return out;
   }
   if (tr.phase === 'hold') {
@@ -818,14 +818,23 @@ export function evaluateTransitionVisuals(
     out.cardOpacity = 1;
     return out;
   }
-  const p = clamp(tr.phaseProgress, 0, 1);
-  if (tr.theme === 'dawn_banner') {
-    out.veilOpacity = 0;
-    out.cardOpacity = smootherstep(0.0, 0.16, p) * (1 - smootherstep(0.68, 1.0, p));
+  if (tr.phase === 'opening') {
+    if (tr.theme === 'dawn_banner') {
+      out.veilOpacity = 0;
+      out.cardOpacity = smootherstep(0.0, 0.16, p) * (1 - smootherstep(0.68, 1.0, p));
+      return out;
+    }
+    out.veilOpacity = 1 - smootherstep(0.0, 1.0, p);
+    out.cardOpacity = 1;
     return out;
   }
-  out.veilOpacity = 1 - smootherstep(0.0, 1.0, p);
-  out.cardOpacity = 1 - smootherstep(0.0, 0.45, p);
+  if (tr.phase === 'awaiting_push_off') {
+    out.veilOpacity = 0;
+    out.cardOpacity = 1;
+    return out;
+  }
+  out.veilOpacity = 0;
+  out.cardOpacity = 1 - smootherstep(0.0, 1.0, p);
   return out;
 }
 
@@ -851,17 +860,10 @@ export interface TransitionCopyDisplay {
 export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionCopyDisplay {
   switch (tr.kind) {
     case 'timeout':
-      if (tr.stage === 'dusk') {
-        return {
-          kicker: 'NIGHT FELL',
-          title: `Nightfall · Level ${tr.levelNumber}`,
-          subtitle: `${tr.levelName} · Rewinding to Dawn · Score ${formatScore(tr.snapshotScore)}`,
-        };
-      }
       return {
-        kicker: 'DAWN RETRY',
-        title: `Level ${tr.levelNumber} · ${tr.levelName}`,
-        subtitle: `Attempt ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
+        kicker: 'NIGHT FELL · RETRYING AT DAWN',
+        title: tr.levelName ? `Level ${tr.levelNumber} · ${tr.levelName}` : `Level ${tr.levelNumber}`,
+        subtitle: `Attempt ${tr.attemptNumber} · Score reset to ${formatScore(tr.snapshotScore)}`,
       };
     case 'endless':
       return {

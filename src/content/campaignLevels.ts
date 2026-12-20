@@ -223,17 +223,17 @@ export interface LevelTransitionTuning {
   readonly timeoutClosingSec: number;
   readonly timeoutHoldSec: number;
   readonly timeoutOpeningSec: number;
-  readonly openingClockGraceRatio: number;
+  readonly timeoutDismissSec: number;
   readonly dawnSweepDurationSec: number;
   readonly dawnSweepClockGraceSec: number;
   readonly arrivalBannerDurationSec: number;
 }
 
 export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
-  timeoutClosingSec: 0.55,
-  timeoutHoldSec: 0.45,
-  timeoutOpeningSec: 0.65,
-  openingClockGraceRatio: 0.5,
+  timeoutClosingSec: 1.25,
+  timeoutHoldSec: 1.15,
+  timeoutOpeningSec: 1.30,
+  timeoutDismissSec: 0.45,
   dawnSweepDurationSec: 2.6,
   dawnSweepClockGraceSec: 1.4,
   arrivalBannerDurationSec: 2.3,

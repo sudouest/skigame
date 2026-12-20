@@ -457,7 +457,8 @@ export class GameUI {
   private lastGoalVisible = false;
   private lastPushOffVisible = false;
   private lastPushOffText = '';
-  private lastTransitionVisible = false;
+  private lastTransitionVeilVisible = false;
+  private lastTransitionCardVisible = false;
   private lastTransitionTheme = '';
   private lastTransitionStage = '';
   private lastTransitionKind = '';
@@ -466,6 +467,9 @@ export class GameUI {
   private lastTransitionBand = '';
   private lastTransitionAttempt = -1;
   private lastTransitionScore = -1;
+  private lastTransitionKicker = '';
+  private lastTransitionTitle = '';
+  private lastTransitionSub = '';
   private lastVeilOpacityQ = -1;
   private lastCardOpacityQ = -1;
   private readonly transitionVisualsOut = createTransitionVisualsOut();
@@ -949,9 +953,8 @@ export class GameUI {
     this.goalTimeLeftEl = addGoalStat('Time Left');
 
     this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow);
-    this.bottomStackEl.append(this.pushOffPromptEl, this.goalPanelEl);
 
-    // 3c. Nightfall Twilight Transition Overlay & Light Arrival Banner
+    // 3c. Nightfall Twilight Transition Backdrop & Persistent Bottom Card
     this.transitionVeilEl = doc.createElement('div');
     this.transitionVeilEl.className = 'sg-transition-veil sg-hidden';
     this.transitionVeilEl.dataset.theme = 'dusk_dawn';
@@ -960,10 +963,14 @@ export class GameUI {
     this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
 
     this.transitionCardEl = doc.createElement('div');
-    this.transitionCardEl.className = 'sg-transition-card';
+    this.transitionCardEl.className = 'sg-transition-card sg-hidden';
+    this.transitionCardEl.dataset.theme = 'dusk_dawn';
     this.transitionCardEl.dataset.stage = 'dusk';
     this.transitionCardEl.dataset.kind = 'none';
     this.transitionCardEl.style.opacity = '0';
+    this.setAttr(this.transitionCardEl, 'role', 'status');
+    this.setAttr(this.transitionCardEl, 'aria-live', 'polite');
+    this.setAttr(this.transitionCardEl, 'aria-hidden', 'true');
 
     this.transitionKickerEl = doc.createElement('div');
     this.transitionKickerEl.className = 'sg-transition-kicker';
@@ -976,7 +983,7 @@ export class GameUI {
       this.transitionTitleEl,
       this.transitionSubEl,
     );
-    this.transitionVeilEl.appendChild(this.transitionCardEl);
+    this.bottomStackEl.append(this.pushOffPromptEl, this.goalPanelEl, this.transitionCardEl);
 
     // 4. Lazy Onboarding Hint
     this.hintPillEl = doc.createElement('div');
@@ -1336,8 +1343,8 @@ export class GameUI {
       this.topBarEl,
       this.toastEl,
       this.wipeoutBannerEl,
-      this.bottomStackEl,
       this.transitionVeilEl,
+      this.bottomStackEl,
       this.hintPillEl,
       this.telemetryEl,
       this.overlayEl,
@@ -1378,6 +1385,7 @@ export class GameUI {
     worldGeneration: number,
     initialScore: number,
     rebase?: ReadonlySimState['rebase'],
+    preserveTransition = false,
   ): void {
     this.lastWorldGeneration = worldGeneration;
     this.activePlaySec = 0;
@@ -1432,7 +1440,9 @@ export class GameUI {
     this.lastGoalTimeTenths = -1;
     this.goalPanelEl.classList.add('sg-hidden');
     this.goalPanelEl.dataset.finale = 'false';
-    this.resetTransitionOverlay();
+    if (!preserveTransition) {
+      this.resetTransitionOverlay();
+    }
 
     this.lastRebaseCount = rebase ? rebase.rebaseCount : 0;
     this.lastOriginOffsetX = rebase ? rebase.offsetX : 0;
@@ -1465,7 +1475,12 @@ export class GameUI {
     if (this.lastWorldGeneration < 0) {
       this.lastWorldGeneration = simState.worldGeneration;
     } else if (simState.worldGeneration !== this.lastWorldGeneration) {
-      this.resetTransientRunVisuals(simState.worldGeneration, simState.score, simState.rebase);
+      this.resetTransientRunVisuals(
+        simState.worldGeneration,
+        simState.score,
+        simState.rebase,
+        Boolean(simState.campaign.transition.active),
+      );
     }
 
     if (simState.rebase.rebaseCount < this.lastRebaseCount) {
@@ -1797,11 +1812,17 @@ export class GameUI {
     }
 
     const pushOffReady = simState.pushOff.ready;
+    const transitionBlocksPushOff =
+      campaign.transition.active &&
+      campaign.transition.theme === 'dusk_dawn' &&
+      (campaign.transition.phase === 'closing' ||
+        campaign.transition.phase === 'hold' ||
+        campaign.transition.phase === 'opening');
     const showPushOffPrompt =
       overlayMode === 'playing' &&
       !simState.paused &&
       pushOffReady &&
-      (!campaign.transition.active || campaign.transition.theme === 'dawn_banner');
+      !transitionBlocksPushOff;
     if (showPushOffPrompt !== this.lastPushOffVisible) {
       this.lastPushOffVisible = showPushOffPrompt;
       this.pushOffPromptEl.classList.toggle('sg-hidden', !showPushOffPrompt);
@@ -1839,15 +1860,12 @@ export class GameUI {
 
     this.stepWorldPopups(isActivelyPlaying ? dt : 0, projectWorldToScreen);
 
-    const showTransitionBanner =
-      isActivelyPlaying &&
-      campaign.transition.active &&
-      campaign.transition.theme === 'dawn_banner';
+    const showTransitionCard = isActivelyPlaying && campaign.transition.active;
     const hintVisible =
       isActivelyPlaying &&
       !showGoalPanel &&
       !showPushOffPrompt &&
-      !showTransitionBanner &&
+      !showTransitionCard &&
       !hasSteered &&
       this.activePlaySec >= LAZY_HINT_DELAY_SEC;
     if (hintVisible !== this.lastHintVisible) {
@@ -2389,7 +2407,8 @@ export class GameUI {
   }
 
   private resetTransitionOverlay(): void {
-    this.lastTransitionVisible = false;
+    this.lastTransitionVeilVisible = false;
+    this.lastTransitionCardVisible = false;
     this.lastTransitionTheme = '';
     this.lastTransitionStage = '';
     this.lastTransitionKind = '';
@@ -2398,10 +2417,16 @@ export class GameUI {
     this.lastTransitionBand = '';
     this.lastTransitionAttempt = -1;
     this.lastTransitionScore = -1;
+    this.lastTransitionKicker = '';
+    this.lastTransitionTitle = '';
+    this.lastTransitionSub = '';
     this.lastVeilOpacityQ = -1;
     this.lastCardOpacityQ = -1;
     this.transitionVeilEl.classList.add('sg-hidden');
+    this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
     this.transitionVeilEl.style.opacity = '0';
+    this.transitionCardEl.classList.add('sg-hidden');
+    this.setAttr(this.transitionCardEl, 'aria-hidden', 'true');
     this.transitionCardEl.style.opacity = '0';
   }
 
@@ -2410,14 +2435,18 @@ export class GameUI {
     overlayMode: OverlayMode,
     paused: boolean,
   ): void {
-    const show = overlayMode === 'playing' && !paused && tr.active;
-    if (show !== this.lastTransitionVisible) {
-      this.lastTransitionVisible = show;
-      this.transitionVeilEl.classList.toggle('sg-hidden', !show);
-      this.setAttr(this.transitionVeilEl, 'aria-hidden', String(!show));
-    }
-
-    if (!show) {
+    const showTransition = overlayMode === 'playing' && !paused && tr.active;
+    if (!showTransition) {
+      if (this.lastTransitionVeilVisible) {
+        this.lastTransitionVeilVisible = false;
+        this.transitionVeilEl.classList.add('sg-hidden');
+        this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
+      }
+      if (this.lastTransitionCardVisible) {
+        this.lastTransitionCardVisible = false;
+        this.transitionCardEl.classList.add('sg-hidden');
+        this.setAttr(this.transitionCardEl, 'aria-hidden', 'true');
+      }
       if (this.lastVeilOpacityQ !== 0) {
         this.lastVeilOpacityQ = 0;
         this.transitionVeilEl.style.opacity = '0';
@@ -2429,9 +2458,24 @@ export class GameUI {
       return;
     }
 
+    const showVeil =
+      tr.theme === 'dusk_dawn' &&
+      (tr.phase === 'closing' || tr.phase === 'hold' || tr.phase === 'opening');
+    if (showVeil !== this.lastTransitionVeilVisible) {
+      this.lastTransitionVeilVisible = showVeil;
+      this.transitionVeilEl.classList.toggle('sg-hidden', !showVeil);
+      this.setAttr(this.transitionVeilEl, 'aria-hidden', String(!showVeil));
+    }
+    if (!this.lastTransitionCardVisible) {
+      this.lastTransitionCardVisible = true;
+      this.transitionCardEl.classList.remove('sg-hidden');
+      this.setAttr(this.transitionCardEl, 'aria-hidden', 'false');
+    }
+
     if (tr.theme !== this.lastTransitionTheme) {
       this.lastTransitionTheme = tr.theme;
       this.transitionVeilEl.dataset.theme = tr.theme;
+      this.transitionCardEl.dataset.theme = tr.theme;
     }
     const stageChanged = tr.stage !== this.lastTransitionStage;
     if (stageChanged) {
@@ -2459,14 +2503,22 @@ export class GameUI {
       this.lastTransitionAttempt = tr.attemptNumber;
       this.lastTransitionScore = tr.snapshotScore;
       const copy = formatLevelTransitionCopy(tr);
-      this.transitionKickerEl.textContent = copy.kicker;
-      this.transitionTitleEl.textContent = copy.title;
-      this.transitionSubEl.textContent = copy.subtitle;
+      if (copy.kicker !== this.lastTransitionKicker) {
+        this.lastTransitionKicker = copy.kicker;
+        this.transitionKickerEl.textContent = copy.kicker;
+      }
+      if (copy.title !== this.lastTransitionTitle) {
+        this.lastTransitionTitle = copy.title;
+        this.transitionTitleEl.textContent = copy.title;
+      }
+      if (copy.subtitle !== this.lastTransitionSub) {
+        this.lastTransitionSub = copy.subtitle;
+        this.transitionSubEl.textContent = copy.subtitle;
+      }
     }
 
     const visuals = evaluateTransitionVisuals(tr, this.transitionVisualsOut);
-    const effectiveVeilOpacity = tr.theme === 'dawn_banner' ? 1 : clamp(visuals.veilOpacity, 0, 1);
-    const veilQ = Math.round(effectiveVeilOpacity * 1000);
+    const veilQ = showVeil ? Math.round(clamp(visuals.veilOpacity, 0, 1) * 1000) : 0;
     if (veilQ !== this.lastVeilOpacityQ) {
       this.lastVeilOpacityQ = veilQ;
       this.transitionVeilEl.style.opacity = String(veilQ / 1000);
