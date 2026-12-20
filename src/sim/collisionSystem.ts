@@ -654,8 +654,8 @@ export class CollisionSystem {
       const dx = sx - zx;
       const dz = sz - zz;
       const rad = zones.radius[i]! * delScale;
-      const halfLen = Math.max(rad, zones.lengthM[i]! * 0.5 * delScale);
-      if (dx * dx + dz * dz > (rad + halfLen) * (rad + halfLen)) continue;
+      const halfLen = zones.lengthM[i]! > 0 ? zones.lengthM[i]! * 0.5 * delScale : rad;
+      if (dx * dx + dz * dz > rad * rad + halfLen * halfLen) continue;
 
       const yaw = zones.yawRad[i]!;
       const fwdX = -Math.sin(yaw);

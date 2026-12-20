@@ -6,10 +6,10 @@ GATE-04,Gate Signs,Stage Gate: Icy Black,"Fork trailhead gate leading into Icy B
 GATE-05,Gate Signs,Stage Gate: Blizzard Ridge,"Fork trailhead gate leading into Blizzard Ridge (rendered uppercase)",Blizzard Ridge,,Review,,src/content/stages.ts
 GATE-06,Gate Signs,Fallback Stage Gate,"Fallback gate sign if a stageId is unrecognized (rendered uppercase)",Alpine Trail,,Review,,src/render/three/models/trailGateModel.ts
 GATE-07,Gate Signs,Goal Entry Arch,"Entry arch at the start of the campaign Goal Stage (s = 4m, rendered uppercase)",Finish,,Review,,src/content/campaignLevels.ts
-GATE-08,Gate Signs,Goal Choice Gate: Left,"Left exit gate on the Goal Stage (x = -18.5m, rendered uppercase)",Replay Level,,Review,,src/content/campaignLevels.ts
-GATE-09,Gate Signs,Goal Choice Gate: Center (Lv 1-11),"Center exit gate on the Goal Stage for Levels 1-11 (x = 0m, rendered uppercase)",Next Level,,Review,,src/content/campaignLevels.ts
-GATE-10,Gate Signs,Goal Choice Gate: Center (Lv 12 Finale),"Center exit gate on the Goal Stage finale for Level 12 (rendered uppercase)",Endless Slopes,,Review,,src/content/campaignLevels.ts
-GATE-11,Gate Signs,Goal Choice Gate: Right,"Right exit gate on the Goal Stage (x = +18.5m, rendered uppercase)",Restart Lv 1,,Review,,src/content/campaignLevels.ts
+GATE-08,Gate Signs,Goal Choice Gate: Left,"Left exit gate on the Goal Stage (x = -18.5m, rendered uppercase)",Replay Chapter,,Updated,,src/content/campaignLevels.ts
+GATE-09,Gate Signs,Goal Choice Gate: Center (Lv 1-11),"Center exit gate on the Goal Stage for Chapters 1-11 (x = 0m, rendered uppercase)",Next Chapter,,Updated,,src/content/campaignLevels.ts
+GATE-10,Gate Signs,Goal Choice Gate: Center (Lv 12 Finale),"Center exit gate on the Goal Stage finale for Chapter 12 (rendered uppercase)",Endless Slopes,,Review,,src/content/campaignLevels.ts
+GATE-11,Gate Signs,Goal Choice Gate: Right,"Right exit gate on the Goal Stage (x = +18.5m, rendered uppercase)",Begin Again,,Updated,,src/content/campaignLevels.ts
 VFX-01,World VFX,Golden Glow Shockwave,"Floating shockwave ring when skiing through a slalom gate (triggers 6s Golden Glow)",2x,,Review,,src/render/three/goldenGlowShockwaveVfx.ts
 PROMPT-01,In-Run Prompts,Push-Off Prompt (Keyboard),"Stationary at level start or stopped on Goal Stage (keyboard/desktop; hidden during dusk/hold/dawn reveal)",Space to push off,,Review,,src/ui/hudFormatting.ts
 PROMPT-02,In-Run Prompts,Push-Off Prompt (Touch/Tilt),"Same as above when tilt is enabled, last input was touch, or touch-only device",Swipe forward to push off,,Review,,src/ui/hudFormatting.ts
@@ -24,19 +24,19 @@ HUD-06,In-Run HUD,Wipeout Banner Subtext (Local),"Top-center banner subtext duri
 HUD-07,In-Run HUD,Wipeout Banner Subtext (Flare),"Top-center banner subtext when wipeout triggers a helicopter approach",Rescue flare lit — chopper inbound!,,Review,,src/ui/gameUi.ts
 HUD-08,In-Run HUD,Airlift Banner Title,"Top-center banner title during helicopter hoist, transit, and dropoff",Helicopter Rescue!,,Review,,src/ui/gameUi.ts
 HUD-09,In-Run HUD,Airlift Banner Subtext,"Top-center banner subtext during helicopter hoist, transit, and dropoff",Airlifting back to trail — clock ticking!,,Review,,src/ui/gameUi.ts
-TRANS-01,Transitions,Timeout Card Kicker,"Single persistent bottom card when campaign daylight hits 0 (dusk fade -> hold -> dawn reveal -> awaiting push-off -> dismiss)",NIGHT FELL · RETRYING AT DAWN,,Review,,src/ui/hudFormatting.ts
-TRANS-02,Transitions,Timeout Card Title,"Same persistent bottom card as TRANS-01",Level <N> · <Level Name>,,Review,Dynamic placeholders: level number and name,src/ui/hudFormatting.ts
-TRANS-03,Transitions,Timeout Card Subtitle,"Same persistent bottom card as TRANS-01",Attempt <M> · Score reset to <Score>,,Review,Dynamic placeholders: attempt number and reverted score,src/ui/hudFormatting.ts
-TRANS-04,Transitions,Next Level Banner Kicker,"Brief bottom ribbon after carving through Next Level goal gate",LEVEL <N> OF 12,,Review,Dynamic placeholder: level number,src/ui/hudFormatting.ts
-TRANS-05,Transitions,Next Level Banner Title,"Brief bottom ribbon after carving through Next Level goal gate",<Level Name>,,Review,Dynamic placeholder: level name,src/ui/hudFormatting.ts
-TRANS-06,Transitions,Next Level Banner Subtitle,"Brief bottom ribbon after carving through Next Level goal gate",<Band> Band,,Review,Values: Badger / Gnome / Fox / Jackalope,src/ui/hudFormatting.ts
-TRANS-07,Transitions,Replay Banner Kicker,"Brief bottom ribbon after carving through Replay Level goal gate",REPLAYING LEVEL <N>,,Review,Dynamic placeholder: level number,src/ui/hudFormatting.ts
-TRANS-08,Transitions,Replay Banner Title,"Brief bottom ribbon after carving through Replay Level goal gate",<Level Name>,,Review,Dynamic placeholder: level name,src/ui/hudFormatting.ts
-TRANS-09,Transitions,Replay Banner Subtitle,"Brief bottom ribbon after carving through Replay Level goal gate",Attempt <M> · Score <Score>,,Review,Dynamic placeholders: attempt and score,src/ui/hudFormatting.ts
-TRANS-10,Transitions,Restart Banner Kicker,"Brief bottom ribbon after carving through Restart Lv 1 goal gate",FRESH JOURNEY · LEVEL 1,,Review,,src/ui/hudFormatting.ts
-TRANS-11,Transitions,Restart Banner Title,"Brief bottom ribbon after carving through Restart Lv 1 goal gate",<Level Name>,,Review,Dynamic placeholder: Level 1 name,src/ui/hudFormatting.ts
-TRANS-12,Transitions,Restart Banner Subtitle,"Brief bottom ribbon after carving through Restart Lv 1 goal gate",Starting from Level 1,,Review,,src/ui/hudFormatting.ts
-TRANS-13,Transitions,Finale Endless Banner Kicker,"Brief bottom ribbon after carving through Level 12 center gate",CAMPAIGN COMPLETE,,Review,,src/ui/hudFormatting.ts
+TRANS-01,Transitions,Timeout Card Kicker,"Single persistent bottom card when campaign daylight hits 0 (dusk fade -> hold -> dawn reveal -> awaiting push-off -> dismiss)",NIGHT HAS FALLEN,,Updated,,src/ui/hudFormatting.ts
+TRANS-02,Transitions,Timeout Card Title,"Same persistent bottom card as TRANS-01",Chapter <N> · <Chapter Name>,,Updated,Dynamic placeholders: chapter number and name,src/ui/hudFormatting.ts
+TRANS-03,Transitions,Timeout Card Subtitle,"Same persistent bottom card as TRANS-01",Back to first light · Try <M> · Score <Score>,,Updated,Dynamic placeholders: try number and reverted score,src/ui/hudFormatting.ts
+TRANS-04,Transitions,Next Chapter Banner Kicker,"Brief bottom ribbon after starting Chapter 1 (2s post push-off) or carving through Next Chapter goal gate",CHAPTER <N> OF 12,,Updated,Dynamic placeholder: chapter number,src/ui/hudFormatting.ts
+TRANS-05,Transitions,Next Chapter Banner Title,"Brief bottom ribbon after starting Chapter 1 (2s post push-off) or carving through Next Chapter goal gate",<Chapter Name>,,Updated,Dynamic placeholder: chapter name,src/ui/hudFormatting.ts
+TRANS-06,Transitions,Next Chapter Banner Subtitle,"Brief bottom ribbon after starting Chapter 1 (2s post push-off) or carving through Next Chapter goal gate",<Band> Trail,,Updated,Values: Badger / Gnome / Fox / Jackalope,src/ui/hudFormatting.ts
+TRANS-07,Transitions,Replay Banner Kicker,"Brief bottom ribbon after carving through Replay Chapter goal gate",REPLAYING CHAPTER <N>,,Updated,Dynamic placeholder: chapter number,src/ui/hudFormatting.ts
+TRANS-08,Transitions,Replay Banner Title,"Brief bottom ribbon after carving through Replay Chapter goal gate",<Chapter Name>,,Updated,Dynamic placeholder: chapter name,src/ui/hudFormatting.ts
+TRANS-09,Transitions,Replay Banner Subtitle,"Brief bottom ribbon after carving through Replay Chapter goal gate",Try <M> · Score <Score>,,Updated,Dynamic placeholders: try and score,src/ui/hudFormatting.ts
+TRANS-10,Transitions,Restart Banner Kicker,"Brief bottom ribbon after carving through Begin Again goal gate",A FRESH START · CHAPTER 1,,Updated,,src/ui/hudFormatting.ts
+TRANS-11,Transitions,Restart Banner Title,"Brief bottom ribbon after carving through Begin Again goal gate",<Chapter Name>,,Updated,Dynamic placeholder: Chapter 1 name,src/ui/hudFormatting.ts
+TRANS-12,Transitions,Restart Banner Subtitle,"Brief bottom ribbon after carving through Begin Again goal gate",Starting from Chapter 1,,Updated,,src/ui/hudFormatting.ts
+TRANS-13,Transitions,Finale Endless Banner Kicker,"Brief bottom ribbon after carving through Chapter 12 center gate",STORY COMPLETE,,Updated,,src/ui/hudFormatting.ts
 TRANS-14,Transitions,Finale Endless Banner Title,"Brief bottom ribbon after carving through Level 12 center gate",Endless Slopes,,Review,,src/ui/hudFormatting.ts
 TRANS-15,Transitions,Finale Endless Banner Subtitle,"Brief bottom ribbon after carving through Level 12 center gate",Free Ski · No Timer,,Review,,src/ui/hudFormatting.ts
 LVL-01,Campaign Levels,Level 1 Name (Badger Band),"Displayed on transition cards and Goal Stage panel",Morning Meadow,,Review,,src/content/campaignLevels.ts
@@ -51,22 +51,22 @@ LVL-09,Campaign Levels,Level 9 Name (Fox Band),"Displayed on transition cards an
 LVL-10,Campaign Levels,Level 10 Name (Jackalope Band),"Displayed on transition cards and Goal Stage panel",Razorback Pass,,Review,,src/content/campaignLevels.ts
 LVL-11,Campaign Levels,Level 11 Name (Jackalope Band),"Displayed on transition cards and Goal Stage panel",Whiteout Wall,,Review,,src/content/campaignLevels.ts
 LVL-12,Campaign Levels,Level 12 Name (Jackalope Band),"Displayed on transition cards and Goal Stage panel",Sunset Summit,,Review,,src/content/campaignLevels.ts
-GOAL-01,Goal Stage Panel,Heading (Lv 1-11),"Bottom landing card upon entering Goal Stage until player pushes off",Level <N> Complete · <Level Name>,,Review,,src/ui/hudFormatting.ts
-GOAL-02,Goal Stage Panel,Subtext (Lv 1-11),"Bottom landing card upon entering Goal Stage until player pushes off","Push off when ready, then steer through one of the three gates ahead.",,Review,,src/ui/hudFormatting.ts
-GOAL-03,Goal Stage Panel,Heading (Lv 12 Finale),"Bottom landing card on Level 12 Goal Stage until player pushes off",Campaign Complete! · Level 12 Cleared,,Review,,src/ui/hudFormatting.ts
-GOAL-04,Goal Stage Panel,Subtext (Lv 12 Finale),"Bottom landing card on Level 12 Goal Stage until player pushes off",All 12 alpine challenges mastered — push off and carve center for Endless Slopes!,,Review,,src/ui/hudFormatting.ts
-GOAL-05,Goal Stage Panel,Stat Label: Level Score,"Goal Stage panel stat box label",Level Score,,Review,,src/ui/gameUi.ts
+GOAL-01,Goal Stage Panel,Heading (Ch 1-11),"Bottom landing card upon entering Goal Stage until player pushes off",Chapter <N> Complete · <Chapter Name>,,Updated,,src/ui/hudFormatting.ts
+GOAL-02,Goal Stage Panel,Subtext (Ch 1-11),"Bottom landing card upon entering Goal Stage until player pushes off","Push off when ready, then glide through one of the three gates ahead.",,Updated,,src/ui/hudFormatting.ts
+GOAL-03,Goal Stage Panel,Heading (Ch 12 Finale),"Bottom landing card on Chapter 12 Goal Stage until player pushes off",Story Complete! · Every Gift Delivered,,Updated,,src/ui/hudFormatting.ts
+GOAL-04,Goal Stage Panel,Subtext (Ch 12 Finale),"Bottom landing card on Chapter 12 Goal Stage until player pushes off",All 12 chapters complete — push off and carve center for Endless Slopes!,,Updated,,src/ui/hudFormatting.ts
+GOAL-05,Goal Stage Panel,Stat Label: Chapter Score,"Goal Stage panel stat box label",Chapter Score,,Updated,,src/ui/gameUi.ts
 GOAL-06,Goal Stage Panel,Stat Label: Total Score,"Goal Stage panel stat box label",Total Score,,Review,,src/ui/gameUi.ts
 GOAL-07,Goal Stage Panel,Stat Label: Delivered,"Goal Stage panel stat box label",Delivered,,Review,,src/ui/gameUi.ts
 GOAL-08,Goal Stage Panel,Stat Label: Time Left,"Goal Stage panel stat box label",Time Left,,Review,,src/ui/gameUi.ts
-MODAL-01,Modals,Start Modal Title,"Start screen title banner",Before Sunset,,Review,Differs from index.html <title> (Alpine Post),src/ui/gameUi.ts
-MODAL-02,Modals,Start Modal Subtitle,"Start screen subtitle","Deliver gifts down 12 alpine trails before sundown, or ski freely in Endless Slopes!",,Review,,src/ui/gameUi.ts
+MODAL-01,Modals,Start Modal Title,"Start screen title banner",Before Sunset,,Updated,Unified with index.html and manifest.webmanifest,src/ui/gameUi.ts
+MODAL-02,Modals,Start Modal Subtitle,"Start screen subtitle","Deliver gifts through 12 winter chapters before sundown, or ski freely in Endless Slopes!",,Updated,,src/ui/gameUi.ts
 MODAL-03,Modals,Start Primary Button,"Start screen primary CTA button (CAMPAIGN_MODE_NAME)",Alpine Journey,,Review,,src/content/campaignLevels.ts
 MODAL-04,Modals,Start Secondary Button,"Start screen secondary CTA button",Endless Slopes · Free Ski,,Review,,src/ui/gameUi.ts
 MODAL-05,Modals,Paused Modal Title,"Pause screen title banner",Run Paused,,Review,,src/ui/gameUi.ts
 MODAL-06,Modals,Paused Modal Subtitle,"Pause screen subtitle","Switch couriers, adjust your steering, or drop right back into your descent.",,Review,,src/ui/gameUi.ts
 MODAL-07,Modals,Paused Primary Button,"Pause screen primary CTA button",Resume Run,,Review,,src/ui/gameUi.ts
-MODAL-08,Modals,Paused Secondary: Retry,"Pause screen button (campaign mode only)",Retry Level,,Review,,src/ui/gameUi.ts
+MODAL-08,Modals,Paused Secondary: Retry,"Pause screen button (campaign mode only)",Retry Chapter,,Updated,,src/ui/gameUi.ts
 MODAL-09,Modals,Paused Secondary: Restart,"Pause screen button",Restart,,Review,,src/ui/gameUi.ts
 MODAL-10,Modals,Paused Secondary: Main Menu,"Pause screen button",Main Menu,,Review,,src/ui/gameUi.ts
 MODAL-11,Modals,Game Over Title,"Game Over screen title (headless sunset mode)",Time's Up!,,Review,,src/ui/gameUi.ts
@@ -106,6 +106,6 @@ TOAST-06,Toasts & Status,No Accelerometer,"Toast & help status when device lacks
 TOAST-07,Toasts & Status,Sensors Unavailable,"Toast & help status when browser lacks motion APIs",Motion sensors unavailable in this browser,,Review,,src/ui/hudFormatting.ts
 TOAST-08,Toasts & Status,QA Mode Enabled,"Toast after 5-tapping title banner",QA mode enabled,,Review,,src/main.ts
 TOAST-09,Toasts & Status,QA Mode Disabled,"Toast after 5-tapping title banner again",QA mode disabled,,Review,,src/main.ts
-META-01,App Metadata,HTML Page Title,"Browser tab title (<title>)",Alpine Post — Sunset Ski Delivery,,Review,Differs from in-game title (Before Sunset),index.html
-META-02,App Metadata,Apple Web App Title,"iOS Home Screen app name",Alpine Post,,Review,,index.html
+META-01,App Metadata,HTML Page Title,"Browser tab title (<title>)",Before Sunset — Sunset Ski Delivery,,Updated,Unified with in-game title (Before Sunset),index.html
+META-02,App Metadata,Apple Web App Title,"iOS Home Screen app name",Before Sunset,,Updated,,index.html
 TELE-01,Telemetry (Opt-in),Panel Title,"Shown when [P] key is pressed",Telemetry & Leak Monitor,,Review,"Rows: FPS, Frame (cur/avg), Sim / Rnd / Strm, Draws / Tris, Chunks (act/q), Origin Rebases, GPU Objects, GPU Resources, Geos / Textures, Leak Check",src/ui/gameUi.ts
