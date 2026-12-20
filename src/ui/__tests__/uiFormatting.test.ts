@@ -17,7 +17,6 @@ import {
   evaluateTransitionVisuals,
   formatCampaignBandLabel,
   formatControlsHint,
-  formatCreatureEdgeBeacon,
   formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
@@ -25,8 +24,6 @@ import {
   formatPushOffPrompt,
   formatScore,
   formatSkierCardInfo,
-  formatStageDisplay,
-  formatSunsetClock,
   formatTiltStatusText,
   formatTimeBonusTag,
   formatTrianglesCount,
@@ -85,28 +82,7 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatLeakCheckSummary(leaky)).toBe('3 leaks (det:1, res:1, scn:1)');
   });
 
-  it('maps stage badges, skier cards, and simulation events cleanly', () => {
-    const powder = formatStageDisplay('powder-bowl');
-    expect(powder.name).toBe('Powder Bowl Meadow');
-    expect(powder.badgeSymbol).toBe('●');
-    expect(powder.badgeColor).toBe('#16a34a');
-
-    const blue = formatStageDisplay('sunny-blue');
-    expect(blue.name).toBe('Sunny Blue Run');
-    expect(blue.badgeSymbol).toBe('■');
-
-    const gorge = formatStageDisplay('granite-gorge');
-    expect(gorge.name).toBe('Granite Gorge');
-    expect(gorge.badgeSymbol).toBe('■');
-
-    const black = formatStageDisplay('icy-black');
-    expect(black.name).toBe('Icy Black Diamond');
-    expect(black.badgeSymbol).toBe('◆');
-
-    const blizzard = formatStageDisplay('blizzard-ridge');
-    expect(blizzard.name).toBe('Blizzard Ridge');
-    expect(blizzard.badgeSymbol).toBe('◆');
-
+  it('maps skier cards cleanly', () => {
     const allSkiers = getAllSkiers();
     expect(allSkiers.map((s) => s.id)).toEqual([
       'skier_badger',
@@ -162,7 +138,7 @@ describe('UI formatting & architectural isolation', () => {
     }
   });
 
-  it('formats delivery parchment scrolls, creature edge beacons, tilt statuses, and sunset clock', () => {
+  it('formats delivery parchment scrolls, tilt statuses, and sunset clock warmth', () => {
     const deliveryWithTime = formatDeliveryScrollCallout({
       pointsAwarded: 1400,
       timeBonusSec: 9,
@@ -181,37 +157,6 @@ describe('UI formatting & architectural isolation', () => {
     expect(deliveryNoTime.text).toBe('+200');
     expect(deliveryNoTime.timeText).toBe('');
 
-    const bearLeft = formatCreatureEdgeBeacon({
-      creatureDefId: 'bear_patrol',
-      soundId: 'bear_roar',
-      worldX: -6,
-      worldY: 0,
-      worldZ: -34,
-      distanceToPlayerM: 33.7,
-      showEdgeIndicator: false,
-      edgeSide: 'left',
-    });
-    expect(bearLeft).toEqual({
-      side: 'left',
-      distanceText: '34m',
-      creatureName: 'MOUNTAIN BEAR',
-      durationSec: 1.85,
-    });
-
-    const bearCenter = formatCreatureEdgeBeacon({
-      creatureDefId: 'unknown_beast',
-      soundId: 'roar',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -10,
-      distanceToPlayerM: 0.2,
-      showEdgeIndicator: true,
-      edgeSide: 'center',
-    });
-    expect(bearCenter.side).toBe('center');
-    expect(bearCenter.distanceText).toBe('1m');
-    expect(bearCenter.creatureName).toBe('CREATURE');
-
     expect(formatTiltStatusText(false, 'inactive')).toBe('');
     expect(formatTiltStatusText(false, 'insecure')).toContain('HTTPS');
     expect(formatTiltStatusText(false, 'denied')).toContain('denied');
@@ -226,11 +171,6 @@ describe('UI formatting & architectural isolation', () => {
     expect(formatControlsHint(false)).not.toMatch(/jump|tap|space/i);
     expect(formatControlsHint(true)).toContain('Touch & Hold');
     expect(formatControlsHint(true)).not.toMatch(/jump|tap|space/i);
-
-    expect(formatSunsetClock(75)).toBe('1:15');
-    expect(formatSunsetClock(14.2)).toBe('0:15');
-    expect(formatSunsetClock(9.4)).toBe('9.4s');
-    expect(formatSunsetClock(0)).toBe('0.0s');
 
     expect(formatTimeBonusTag(0)).toBe('');
     expect(formatTimeBonusTag(3)).toBe('+3s');

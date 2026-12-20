@@ -12,7 +12,6 @@ import type { SkierDef } from '../content/types';
 import {
   createSpineFrameOut,
   STRUCTURE_DROPS_ALL,
-  type GameMode,
   type SimEventMap,
   type SpineForkMeta,
   type SpineFrameOut,
@@ -26,9 +25,6 @@ import type { TrailWindow } from './trailWindow';
 export type WipeoutRecoveryMode = 'local' | 'safeX';
 
 export interface CollisionSimState {
-  gameMode: GameMode;
-  livesRemaining: number;
-  gameOver: boolean;
   skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
   readonly currSkier: MutableSkierPose;
   readonly surfaceSample: SurfaceSample;
@@ -597,13 +593,6 @@ export class CollisionSystem {
     this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;
 
     this.onWipeoutStarted(recoveryMode);
-
-    if (this.state.gameMode === 'scoreAttack') {
-      this.state.livesRemaining = Math.max(0, this.state.livesRemaining - 1);
-      if (this.state.livesRemaining === 0) {
-        this.state.gameOver = true;
-      }
-    }
 
     this.evWipeout.hazardId = hazardId;
     this.evWipeout.effect = 'wipeout';

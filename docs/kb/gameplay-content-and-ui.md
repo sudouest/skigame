@@ -1,130 +1,122 @@
 ---
 title: Gameplay Loop, Declarative Content Registries, Input & HUD/UI
-scope: Game modes, stages/biomes/palettes, characters, hazards, creatures, presents, delivery zones, scenery rules, InputManager, GameUI
-tags: [gameplay, content, stages, characters, hazards, presents, delivery-zones, input, ui, hud]
+scope: Campaign/Endless modes, stages, 6 skiers (4 selectable + 2 preserved), 5 present tiers, hazards/ramps, delivery zones, input/tilt/wake-lock, HUD & DevPanel
+tags: [gameplay, content, stages, campaign, characters, hazards, presents, delivery-zones, input, tilt, ui, hud]
 source_files:
   - src/content/types.ts
   - src/content/stages.ts
+  - src/content/campaignLevels.ts
   - src/content/characters.ts
   - src/content/hazards.ts
   - src/content/creatures.ts
   - src/content/presents.ts
   - src/content/deliveryZones.ts
   - src/content/sceneryRules.ts
+  - src/content/gameplayTuning.ts
+  - src/content/visibilityTuning.ts
   - src/core/input.ts
+  - src/core/tiltInput.ts
+  - src/core/screenWakeLock.ts
   - src/ui/gameUi.ts
   - src/ui/hudFormatting.ts
+  - src/ui/devPanel.ts
   - src/ui/styles.ts
   - src/ui/types.ts
   - index.html
-last_verified: 2026-11-25
+last_verified: 2026-12-20
 ---
 
 # Gameplay Loop, Content Registries, Input & HUD/UI
 
 ## 1. Core Gameplay Loop & Modes
 
-1. **Collect Presents:** Ski through magnetic pickup radii (`2.3–2.6 m`, ×`1.15` with Pip's perk) to score small immediate `pickupPoints` and stack gifts diegetically onto the skier's back (up to character `presentCapacity`).
-2. **Deliver & Build Combos:** Carve through glowing **Delivery Zones** (guaranteed every `150–220 m`, accelerated when bag `>= 75%` full) to auto-toss carried presents in parabolic arcs. Points scale by `comboMultiplier` (`8 s` combo timer) × `stage.scoreMultiplier`.
-3. **Choose Forks:** Every `~260–360 m` the trail splits at twin iconographic entrance gates (`circle` green, `square` blue, `diamond` black) with a `50 m` obstacle-free runway, balancing risk vs. `1.0x–2.5x` score multipliers.
-4. **Wipeout & Recover:**
-   - **Endless mode** (default in `src/main.ts:54`): Stumbles (`boulder_small`) drop 1 gift and slow to 58%; full wipeouts scatter up to 3 gifts (2 on chasm fall), reset active combo, tumble for `1.1–1.2 s`, then recover upright with `1.5 s` invulnerability.
-   - **Score Attack mode** (`gameMode: 'scoreAttack'`, supported in `SkiSimulation` & `GameUI` `'gameover'` overlay): 3 lives; full wipeout decrements `livesRemaining`, ending the run at `0`.
+1. **Push Off:** Campaign runs (`175 m` entry segment) and Goal Stage stops wait for a push-off launch (`Space`/`Enter`/`W`/`Up` or forward swipe).
+2. **Collect Presents & Golden Glow:** Carve through 5 tiers of presents (`gift_common`..`gift_deluxe`) to stack gifts on the skier's backpack and lock base points + whole-second time bonuses. Skiing through **slalom gates** activates `6.0 s` of **Golden Glow**, locking `2×` points on pickups while active.
+3. **Deliver & Earn Time:** Pass through glowing **Delivery Zones** (`150–220 m` cadence, accelerated when bag `>= 75%` full) to auto-toss gifts in parabolic arcs and restore daylight time (capped at `maxTimeSec`).
+4. **Wipeout & Helicopter Airlift:** Stumbles (`boulder_small`) drop 1 gift and slow to `58%`; full wipeouts (`boulder_large`, `pine_tree`, cabin structures, `bear_patrol`) drop `'all'` carried gifts and recover locally or via **Helicopter Airlift** (`approach` → `hoist` → `transit` → `dropoff` → `depart`) when off-piste or in a chasm.
+5. **Modes:**
+   - **Alpine Journey (`campaign`, default):** 12 levels across 4 bands with per-level daylight countdowns, dusk/dawn timeout retry (score reverts to level start), and Goal Stage 3-way gates (`Replay`, `Next` / `Endless Slopes`, `Restart`).
+   - **Endless Slopes (`endless`):** Free ski with progressive difficulty ramp and continuous `240 s` day–night cycle (no countdown timeout).
+   - **Legacy / test modes:** `scoreAttack` and `livesRemaining` have been **removed**. Headless `sunset` mode remains available to `SUNSET_CLOCK_TUNING`, `gameover`, and `sunsetAndAirlift.test.ts` test suites.
 
 ---
 
 ## 2. Declarative Content Registries (`src/content/`)
 
-All content modules are pure data with zero `three`, DOM, or `sim` dependencies (`content.test.ts` validates hex colors, probabilities, curvature safety, fog floor `>= 65 m`, and registry completeness).
+Pure data modules with zero `three`, DOM, or `sim` dependencies (`src/content/content.test.ts` validates all invariants).
 
-### Stages / Biomes (`src/content/stages.ts`)
+### Stages & Weather (`src/content/stages.ts`)
+Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `DEFAULT_STAGE_ID` (`'sunny-blue'`), `STAGE_ORDER`, and `GOAL_STAGE_ID`.
 
-| Stage ID | Name & Difficulty | Role / Mult | Pitch (°) | HalfWidth (m) | Left Landscape | Right Landscape | Weather | `forkTargets` |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `powder-bowl` | Powder Bowl Meadow (`green` ●) | breather / `1.0x` | `[9, 14]` | `[16, 20]` | `alpineBowl` (`22m`) | `alpineBowl` (`24m`) | `weather_sunny` | `sunny-blue`, `granite-gorge`, `icy-black` |
-| `sunny-blue` *(default)* | Sunny Blue Run (`blue` ■) | breather / `1.0x` | `[10, 16]` | `[14, 18]` | `rollingHills` (`14m`) | `rollingHills` (`14m`) | `weather_sunny` | `powder-bowl`, `granite-gorge`, `icy-black` |
-| `granite-gorge` | Granite Gorge (`blue` ■) | intense / `1.5x` | `[16, 23]` | `[11, 14]` | `canyonWalls` (`26m`) | `canyonWalls` (`28m`) | `weather_crisp_mountain` | `powder-bowl`, `sunny-blue`, `icy-black`, `blizzard-ridge` |
-| `icy-black` | Icy Black Diamond (`black` ◆) | intense / `2.0x` | `[24, 33]` | `[8.5, 11.5]` | `canyonWalls` (`24m`) | `chasm` (`-34m`, wipe `22m`, farRim `75m`) | `weather_crisp_mountain` | `powder-bowl`, `sunny-blue`, `granite-gorge`, `blizzard-ridge` |
-| `blizzard-ridge` | Blizzard Ridge (`black` ◆) | intense / `2.5x` | `[22, 30]` | `[9.5, 12.5]` | `chasm` (`-36m`, wipe `22m`, farRim `80m`) | `alpineBowl` (`26m`) | `weather_blizzard` | `powder-bowl`, `sunny-blue`, `granite-gorge`, `icy-black` |
-
-### Weather Profiles (`src/content/stages.ts:3-31`)
-
-| ID | Snow Particles | Wind Lateral | Fog Min / Max (m) | `blizzardDim` |
+| Weather Profile | Snow Particles | Wind Lateral | Fog Min / Max (m) | `blizzardDim` |
 | :--- | :---: | :---: | :---: | :---: |
-| `weather_sunny` | `24` | `1.5 m/s` | `145 / 280` | `0.00` |
+| `weather_sunny` | `24` | `1.5 m/s` | `210 / 320` | `0.00` |
 | `weather_crisp_mountain` | `85` | `4.5 m/s` | `100 / 210` | `0.12` |
 | `weather_blizzard` | `240` | `12.5 m/s` | `68 / 125` (floor `65 m`) | `0.35` |
 
+### Campaign Levels (`src/content/campaignLevels.ts`)
+12 levels (`CAMPAIGN_LEVEL_COUNT = 12`) across 4 bands (`badger`, `gnome`, `fox`, `jackalope`), plus canonical `GOAL_FINISH_SIGN_DEF`, `GOAL_CHOICE_GATE_SPECS`, `GOAL_STAGE_LENGTH_M = 125`, `LEVEL_ENTRY_LENGTH_M = 175`, `GOAL_STAGE_MOTION_TUNING`, `PUSH_OFF_TUNING`, `LEVEL_TRANSITION_TUNING`, and `ENDLESS_DAY_NIGHT_CYCLE_SEC = 240`.
+
 ### Skier Characters (`src/content/characters.ts`)
 
-| ID | Name | `maxSpeed` | `carveGrip` | `jumpImpulse` | Bag Cap | Wipeout / Invuln | Perk |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| `skier_alpine` *(default)* | Pip the Alpine Courier | `34 m/s` | `1.00` | `8.6` | `12` | `1.2 s` / `1.5 s` | `pickupMagnet: 1.15` (+15% radius) |
-| `skier_carver` | Sora the Ice Carver | `36 m/s` | `1.15` | `8.4` | `10` | `1.1 s` / `1.5 s` | `iceGrip: 1.6` (+60% ice traction) |
+| ID | Name | Selectable | Skill Tier | Max Speed | Bag Cap | Perk |
+| :--- | :--- | :---: | :--- | :---: | :---: | :--- |
+| `skier_badger` | Badger | Yes | Novice | `25.5` | `16` | `stumbleGuard: 1` |
+| `skier_gnome` | Gnome | Yes | Balanced | `30.5` | `14` | `powderFloat: 1.65` |
+| `skier_fox` *(default)* | Fox | Yes | Intermediate | `34.5` | `12` | — |
+| `skier_jackalope` | Jackalope | Yes | Expert | `42.5` | `10` | `airBoost: 1.24` |
+| `skier_nutcracker` | Nutcracker | **No** *(preserved)* | Intermediate | `41.5` | `11` | `iceGrip: 1.65` |
+| `skier_clockwork` | Clockwork Man | **No** *(preserved)* | Balanced | `40.0` | `13` | `daylightClock: 1` |
 
-### Hazards, Ramps & Creatures (`hazards.ts`, `creatures.ts`)
+*(Unwired `ogreThrower`, `yetiFlankAmbush`, and `yetiRepellent` union members were removed from `src/content/types.ts`.)*
 
-| ID | Type | Collider (`r × h`) | Impact Effect | Dropped | Speed Ret. | Lethal (`safeX` protected) |
-| :--- | :--- | :---: | :--- | :---: | :---: | :---: |
-| `boulder_small` | Hazard | `0.95 m × 0.72 m` *(jumpable)* | `stumble` | `1` | `0.58` | `false` |
-| `boulder_large` | Hazard | `1.85 m × 2.35 m` | `wipeout` | `3` | `0.0` | `true` |
-| `pine_tree` | Hazard | `0.80 m × 6.50 m` | `wipeout` | `3` | `0.0` | `true` |
-| `ski_ramp_standard` | Ramp | `4.2 m W × 6.5 m L × 1.35 m H` | `+18°` lip boost | — | — | — |
-| `bear_patrol` | Creature | `1.20 m × 1.85 m` | `wipeout` | `3` | `0.0` | `false` (dynamic patrol) |
+### Presents (`src/content/presents.ts`)
 
-> **Note:** `ogreThrower` and `yetiFlankAmbush` exist in `CreatureBehaviorConfig` (`src/content/types.ts:265-276`), and `yetiRepellent` exists in `SkierPerk` (`:322`), but only `bear_patrol` is implemented.
+| ID | Tier (Rank) | Name | Base Points | Time Bonus | Pickup Radius | Motion / Effects |
+| :--- | :---: | :--- | :---: | :---: | :---: | :--- |
+| `gift_common` | `common` (1) | Parcel | `50` | `+1 s` | `2.2 m` | Grounded, slope-aligned |
+| `gift_uncommon` | `uncommon` (2) | Ribbon Gift | `100` | `+2 s` | `2.3 m` | Hover `0.24 m`, bob |
+| `gift_classic` | `classic` (3) | Golden Gift | `200` | `+3 s` | `2.4 m` | Hover `0.30 m`, bob + spin |
+| `gift_rare` | `rare` (4) | Frost Gift | `300` | `+4 s` | `2.5 m` | Hover `0.36 m`, bob + spin + icy rim glow |
+| `gift_deluxe` | `deluxe` (5) | Royal Gift | `500` | `+5 s` | `2.7 m` | Hover `0.42 m`, bob + spin + gold rim/halo/sparkles |
 
-### Presents & Delivery Zones (`presents.ts`, `deliveryZones.ts`)
-
-- **Presents:** `gift_standard` (`100` base, `25` pickup, `r = 2.3 m`), `gift_golden` (`350` base, `75` pickup, `r = 2.6 m`).
-- **Delivery Zones:** `child_solo` (`r = 7.5 m`, `len = 16 m`, `+0.25/gift`, lantern), `sled_duo` (`r = 8.0 m`, `len = 18 m`, `+0.35/gift`, lantern arch, 2 children), `village_plaza` (`r = 9.0 m`, `len = 20 m`, `+0.50/gift`, cabin, 3 children). All accept `'all'` carried gifts.
-
-### Default Off-Piste Scenery Rules (`src/content/sceneryRules.ts`)
-
-5 rules evaluated per off-piste tile candidate by `scenerySelector.ts`:
-- **Canopy layer (`canopyMinRadius`):** `pine_green` (`minNormalY = 0.78`), `pine_frosted` (`0.78`).
-- **Ground layer (`groundMinRadius`):** `snow_shrub` (`0.80`), `alpine_rock` (`0.72`), `rock_crag` (`0.72`).
+### Hazards, Ramps, Creatures & Delivery Zones
+- **Hazards (`hazards.ts`):** `boulder_small` (`stumble`, drops `1`, `0.58` retention, non-lethal), `boulder_large` (`wipeout`, drops `'all'`, lethal), `pine_tree` (`wipeout`, drops `'all'`, lethal).
+- **Ramps (`hazards.ts`):** `ski_ramp_gentle` (`16°` boost, `28 m` landing clearance), `ski_ramp_standard` (`22°`, `38 m`), `ski_ramp_steep` (`30°`, `58 m`).
+- **Creatures (`creatures.ts`):** `bear_patrol` (`bearPatrol`, `wipeout`, drops `'all'`).
+- **Delivery Zones (`deliveryZones.ts`):** `child_solo` (`r = 7.5 m`, single lantern), `sled_duo` (`r = 8.0 m`, double lantern), `village_plaza` (`r = 9.0 m`, weighted `folk_log` / `folk_aframe` cabin with `LandmarkColliderSpec` box colliders).
+- **Tuning Modules:** `gameplayTuning.ts` (`SUNSET_CLOCK_TUNING`, `GOLDEN_GLOW_TUNING`, `PROGRESSIVE_DIFFICULTY_TUNING`, `RECOVERY_AND_RESCUE_TUNING`, `SKI_FEEL_TUNING`) and `visibilityTuning.ts` (camera framing, fog, LOD visibility).
 
 ---
 
-## 3. Input Handling (`src/core/input.ts`)
+## 3. Input Handling (`src/core/input.ts`, `tiltInput.ts`, `screenWakeLock.ts`)
 
-`InputManager` attaches to injectable DOM targets (`window` + `#viewport` in `src/main.ts:307`) or accepts direct synthetic calls in Node tests, writing zero-allocation snapshots via `sampleFrameInto(out)`.
+`InputManager` integrates keyboard, pointer, touch, and optional accelerometer tilt (`TiltInputController`) and excludes interactive UI via `INPUT_IGNORE_ATTR = 'data-input-ignore'` (zero `sg-*` class coupling in `core/`).
 
-| Action | Desktop Keyboard (`code` / `key`) | Touch / Pointer (`#viewport`) |
+| Action | Desktop Keyboard | Touch / Pointer / Tilt |
 | :--- | :--- | :--- |
-| **Carve Left / Right** | `KeyA`/`ArrowLeft`, `KeyD`/`ArrowRight` | Relative horizontal drag (`accumulatedDragPx / viewportWidth * dragSensitivity`); `main.ts` scales ×`3.2`, `skiPhysics` ×`8.0` |
-| **Jump (edge)** | `Space`, `KeyW`, `ArrowUp` (repeat-guarded) | Short tap (`<= 240 ms`, `<= 12 px`) OR quick swipe-up (`dy <= -36 px` within `220 ms`) |
-| **Snowplow Brake (held)** | `KeyS`, `ArrowDown` | 2+ simultaneous fingers/pointers (`activePointers.size >= 2`) |
+| **Carve Left / Right** | `KeyA`/`ArrowLeft`, `KeyD`/`ArrowRight` | Horizontal drag OR device tilt (`TiltInputController`, HTTPS + permission gated) |
+| **Snowplow Brake (held)** | `KeyS`, `ArrowDown` | Touch & hold / 2+ simultaneous pointers |
+| **Push Off (edge)** | `Space`, `Enter`, `KeyW`, `ArrowUp` *(replaces manual mid-run jump)* | Forward swipe from start / goal stop |
 | **Toggles (edge)** | `KeyB` (blizzard), `KeyG` (3D debug), `KeyP` (stats), `Escape` (pause) | HUD / Pause modal buttons |
 
-- **Pointer/Touch Deduplication (`:134, 320-391`):** Tracks `activeInputMode: 'none' | 'pointer' | 'touch'` so browsers firing both pointer and touch events never double-count drags or taps.
-- **120/144 Hz Edge Safety (`src/main.ts:256-272`):** `jumpPressed` and `pointerSteerDelta` accumulate across frames with 0 physics substeps and clear only after the first `sim.step()` consumes them.
-- **Focus Loss Safety:** `blur` and `visibilitychange` (`hidden`) clear held inputs (`resetHeldInputs`) and pause active runs.
+`ScreenWakeLock` keeps mobile screens awake during active runs and releases cleanly on pause/menu/`pagehide`.
 
 ---
 
-## 4. HUD & UI Architecture (`src/ui/`)
+## 4. HUD, Transition UI & `DevPanel` (`src/ui/`)
 
-`GameUI` (`src/ui/gameUi.ts`, styled by `src/ui/styles.ts` "Alpine Broadcast × Frosted Crystal") builds its entire DOM tree **once** in the constructor (zero per-frame DOM node creation, enforced by `gameUi.test.ts:138`) and uses string/boolean dirty-checking caches (`:172-192`) on every `update()`.
-
-### Layout & Notification Channels (Designed to Keep Center Sightline Clear)
-
-- **Top-Left Capsule:** Score, combo multiplier badge + decay bar, carried bag (`count/cap`, `FULL` tag), delivered total. Tucked beneath it: **Coalesced Pickup / Stumble Micro-Chip** (`pushPickupBurst` merges rapid pickups within `1.45 s`; `showStumbleChip` + peripheral orange vignette flash on stumble).
-- **Top-Right Capsule + Utility Row:** Stage pill (iconographic badge shape/color + name + multiplier; pulses inline on `FORK_ENTERED`), distance, Pause/Resume button, and desktop toggle buttons (`Snow [B]`, `Debug [G]`, `Stats [P]`, mirrored inside Pause modal for mobile).
-- **Top Broadcast Rail (Single-Slot Ribbon):** Displays `PRESENT_DELIVERED` score/combo ribbons and center-ahead `CREATURE_TELEGRAPH` alerts strictly above the horizon.
-- **Peripheral Edge Beacons:** Left/right pulsing bear + chevron + distance badges for off-center `CREATURE_TELEGRAPH` events.
-- **Wipeout Banner:** Centered progress bar visible only while `simState.skierState === 'wipeout'`.
-- **Lazy Onboarding Hint (`:21, 780-788`):** Appears only if `!hasSteered` after `8.0 s` of active play.
-- **Telemetry & Leak Panel (`:460-476, 1013-1042`):** Displays FPS, Frame cur/avg ms, Sim/Rnd/Strm ms, Draws/Tris, Chunks (active/queued), Origin Rebases, GPU Objects/Resources (active + cached), Geos/Textures, and Leak Check summary.
-- **Modal Overlay (`overlayMode: 'start' | 'playing' | 'paused' | 'gameover'`):** Skier switcher (works mid-run while paused!), run summary stats, controls cheat-sheet, and Start/Resume/Restart/Play Again CTAs.
-- **Safe-Area & Mobile Lock (`index.html:28-33`, `styles.ts:27-35`):** `env(safe-area-inset-*)`, `touch-action: none`, `overscroll-behavior: none`, `user-select: none`, and `@supports not (backdrop-filter)` solid fallback.
+- **`GameUI` (`src/ui/gameUi.ts`, styled by `src/ui/styles.ts`):** Builds its DOM once in the constructor (zero per-frame node creation, verified by `gameUi.test.ts`) with dirty-checked updates:
+  - **Unified Carved-Wood Parchment Top Bar:** Score | animated daylight sunset progress bar (sun marker, warm→blue twilight pulse, glow halo) | Pause button.
+  - **Pooled World-Space Delivery Popups** (`4` slots), **Wipeout / Helicopter Airlift Banner** (with helicopter progress marker), **Push-Off Prompt**, and **Level Transition Veil & Card** (all opacity math and copy owned by `evaluateTransitionVisuals` and `formatLevelTransitionCopy` in `src/ui/hudFormatting.ts`).
+  - **Modals (`start` / `paused` / `gameover`):** 4-skier selector (selectable couriers only), mode launch buttons (Alpine Journey / Endless Slopes), tilt steering & device-aware controls help, telemetry & leak panel, and 5-tap QA mode unlock.
+- **`hudFormatting.ts`:** Pure formatting helpers (dead/test-only exports `StageDisplayInfo`, `CreatureBeaconDisplay`, `formatSunsetClock`, `getBadgeSymbol`, `formatStageDisplay`, and `formatCreatureEdgeBeacon` were removed; internally used helpers `formatTimeBonusTag`, `computeSunsetWarmth`, and `formatCampaignBandLabel` are kept).
+- **`DevPanel` (`src/ui/devPanel.ts`):** Collapsible QA drawer enabled via `?dev=1|0`, `localStorage`, or dev build default. Supports jumping to any campaign level or Goal Stage, switching Endless stage + `forkMode` (`normal` / `lock` / `tour`), freezing auto-timer, scrubbing daylight clock ratio, slow-motion time scales (`0`, `0.25`, `0.5`, `1`), and single-tick stepping.
 
 ---
 
 ## 5. Gotchas / Don't Break
 
-- **Keep `src/ui/` decoupled from `three` and `sim` internals (`uiFormatting.test.ts:302-328`):** Only import types from `../sim/contracts`, pure data from `../content/*`, and helpers from `../core/*`.
-- **Keep `GameUI` testable with lightweight mock DOM (`gameUi.test.ts`):** Notice `setAttr` guards `typeof el.setAttribute === 'function'` (`gameUi.ts:1099-1103`) and `hudFormatting.ts` holds pure formatting logic so tests run fast in Vitest's Node environment without jsdom.
-- **Blur buttons on click (`gameUi.ts:196-226`):** All HUD buttons call `.blur()` on click so pressing `Space` to jump never accidentally re-triggers the last clicked HUD toggle!
-- **Adding a stage:** Must register in `STAGES` + `getAllStages()` (`stages.ts:704-730`), satisfy `content.test.ts` (curvature clamp `<= 0.4`, fog `>= 65 m`, valid `forkTargets`, hex palette), and appear in `soak50km.test.ts:227-229` (soak test asserts **every** stage returned by `getAllStages()` is visited at least once over 50 km!).
+- Keep `src/ui/` production imports limited to `../sim/contracts`, `../content/*`, and `../core/*` (`architecture.test.ts` + `uiFormatting.test.ts`).
+- Keep `INPUT_IGNORE_ATTR = 'data-input-ignore'` on interactive HUD/modal containers so pointer/key events never bleed into steering or push-off.
+- Keep `SKIER_NUTCRACKER` and `SKIER_CLOCKWORK` intact (`selectable: false`) — their portraits and perks (`iceGrip`, `daylightClock`) are tested and preserved intentionally.

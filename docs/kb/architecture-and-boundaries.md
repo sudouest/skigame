@@ -1,12 +1,15 @@
 ---
 title: Architecture, Layer Boundaries & Core Plumbing
-scope: Module layering, dependency rules, composition root, fixed loop, EventBus, floating-origin rebase, build/deploy
-tags: [architecture, boundaries, core, main, fixed-loop, event-bus, rebase, deploy]
+scope: Module layering, dependency rules, composition root, fixed loop, EventBus, floating origin, core plumbing, build/CI
+tags: [architecture, boundaries, core, main, fixed-loop, event-bus, rebase, deploy, ci]
 source_files:
   - src/main.ts
   - src/core/architecture.test.ts
   - src/core/fixedLoop.ts
   - src/core/eventBus.ts
+  - src/core/input.ts
+  - src/core/tiltInput.ts
+  - src/core/screenWakeLock.ts
   - src/core/spatialGrid.ts
   - src/core/pool.ts
   - src/core/profiler.ts
@@ -16,18 +19,20 @@ source_files:
   - src/sim/contracts.ts
   - src/sim/physics/joltRuntime.ts
   - src/test/joltSetup.ts
+  - src/test/simTestFixtures.ts
+  - scripts/httpsCert.ts
   - vite.config.ts
   - tsconfig.json
   - package.json
   - .github/workflows/deploy.yml
-last_verified: 2026-11-25
+last_verified: 2026-12-20
 ---
 
 # Architecture, Layer Boundaries & Core Plumbing
 
 ## 1. Module Layering & Dependency Rules
 
-The repository (~26.8k LOC TypeScript across `src/`) enforces a strict acyclic layered architecture with explicit dependency injection and **zero singletons**.
+The repository (~71k prod LOC across ~106 files plus ~30k test LOC across 51 test suites and test helpers) enforces a strict acyclic layered architecture with explicit dependency injection and **zero singletons**.
 
 ```text
                     ┌──────────────────┐
@@ -53,85 +58,82 @@ The repository (~26.8k LOC TypeScript across `src/`) enforces a strict acyclic l
 
 ### Automated Boundary Enforcement
 
-Three test suites parse TypeScript AST / source text to guarantee boundaries never erode:
+Three test suites parse TypeScript AST / module graphs to guarantee boundaries never erode:
 
-| Test Gate | File & Lines | Rule Enforced |
+| Test Gate | File | Rule Enforced |
 | :--- | :--- | :--- |
-| Core isolation | `src/core/architecture.test.ts:146-164` | `src/core/` cannot import `three` or `sim`, `render`, `ui`, `content`, `tools`. |
-| Content purity | `src/core/architecture.test.ts:166-187` | `src/content/` cannot import `three`, `sim`, `render`, `ui`, `tools`, or reference DOM globals. |
-| Sim headlessness | `src/core/architecture.test.ts:189-210` | `src/sim/` cannot import `three`, `render`, `ui`, `tools`, or reference DOM globals (`window`, `document`, `HTMLElement`, `requestAnimationFrame`, `cancelAnimationFrame` — including via `globalThis`/`self`). |
-| Zero singletons | `src/core/architecture.test.ts:212-220` | No file anywhere in `src/` may declare a `getInstance` method/function/property/variable. |
-| UI isolation | `src/ui/__tests__/uiFormatting.test.ts:302-328` | `src/ui/` (production files) cannot import `three`, `/render/`, or any `/sim/` file other than `../sim/contracts`. |
-| GPU factory mandate | `src/render/three/__tests__/graphicsTracker.test.ts:161-176` | No production file in `src/render/three/` (except `graphicsUtils.ts`) may call `new THREE.Mesh/InstancedMesh/Line/LineSegments/LineLoop/Points(...)`. |
+| Core isolation | `src/core/architecture.test.ts` | `src/core/` cannot import `three` or `sim`, `render`, `ui`, `content`, `tools`. |
+| Content purity | `src/core/architecture.test.ts` | `src/content/` cannot import `three`, `sim`, `render`, `ui`, `tools`, or reference DOM globals. |
+| Sim headlessness | `src/core/architecture.test.ts` | `src/sim/` cannot import `three`, `render`, `ui`, `tools`, or reference DOM globals (`window`, `document`, `HTMLElement`, `requestAnimationFrame`, `cancelAnimationFrame` — including via `globalThis`/`self`). |
+| Zero singletons | `src/core/architecture.test.ts` | No file anywhere in `src/` may declare a `getInstance` method/function/property/variable. |
+| Core CSS isolation | `src/core/architecture.test.ts` | `src/core/` production files cannot hardcode `sg-*` UI CSS classes (UI opt-out uses `INPUT_IGNORE_ATTR = 'data-input-ignore'`). |
+| Render isolation | `src/core/architecture.test.ts` | `src/render/` production files may import only `src/sim/contracts.ts` from `sim/` and cannot import `ui` or `tools`. |
+| UI isolation | `src/core/architecture.test.ts` & `src/ui/__tests__/uiFormatting.test.ts` | `src/ui/` production files cannot import `three`, `render/`, `tools/`, or any `sim/` file other than `src/sim/contracts.ts`. |
+| Zero import cycles | `src/core/architecture.test.ts` | No circular imports across production files in `src/`. |
+| DOM-access matcher guard | `src/core/architecture.test.ts` | Self-test confirming `globalThis.window`, `self.document`, and bracket access are caught while safe property names pass. |
+| GPU factory mandate | `src/render/three/__tests__/graphicsTracker.test.ts` | No production file in `src/render/three/` (except `graphicsUtils.ts`) may call `new THREE.Mesh/InstancedMesh/Line/LineSegments/LineLoop/Points(...)`. |
 
-> **Important:** `src/sim/contracts.ts` is the sole interface seam shared across `sim`, `render/three`, and `ui`. It exports read-only views (`ReadonlySimState`, `ReadonlyNumericBuffer`, `MountainFieldView`, `TrailWindowView`, `EntityPoolViews`, `DebugDrawView`) and `SimEventMap` so consumers read pooled typed arrays directly without per-frame DTO copying.
+> **Important:** `src/sim/contracts.ts` is the sole interface seam shared across `sim`, `render/three`, and `ui`. It exports read-only views (`ReadonlySimState`, `ReadonlyNumericBuffer`, `TerrainFieldView`, `TrailWindowView`, `EntityPoolViews`, `DebugDrawView`) and `SimEventMap` so consumers read pooled typed arrays directly without per-frame DTO copying.
 
 ---
 
 ## 2. Composition Root (`src/main.ts`) & Frame Pipeline
 
-`bootPhysicsRuntime()` (`src/main.ts:38-43`) asynchronously loads Jolt WASM using a Vite `?url` asset import (`import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url'`, passed to `initJolt({ locateFile: () => joltWasmUrl })` so paths resolve safely under both `base: '/skigame/'` and Capacitor `WKWebView`) and constructs a DI `JoltRuntime`.
+`bootPhysicsRuntime()` asynchronously loads Jolt WASM using a Vite `?url` asset import (`jolt-physics/jolt-physics.wasm.wasm?url`, passed to `initJolt({ locateFile: () => joltWasmUrl })` so paths resolve safely under both `base: '/skigame/'` and Capacitor `WKWebView`) and constructs a DI `JoltRuntime`. If startup fails, `src/main.ts` renders a clean boot fallback UI instead of leaving a blank viewport.
 
-`mountSkiGame(viewportEl, hudRootEl, physicsRuntime?)` (`src/main.ts:49-369`) wires all instances explicitly (injecting `physicsRuntime` into `new SkiSimulation(...)`) and starts paused on the Start / Skier Select overlay (`overlayMode = 'start'`) while rendering/streaming the live 3D mountain behind it. Auto-mounts on `#viewport` and `#hud-root` (`index.html:55-58`, `src/main.ts:371-387`) after `bootPhysicsRuntime()` resolves, calling `app.dispose()` (`sim.dispose()` + renderer/UI/input teardown) and `physicsRuntime.dispose()` on `pagehide`.
+`mountSkiGame(viewportEl, hudRootEl, physicsRuntime?)` imports `ThreeRenderer` from the trimmed `src/render/three/index.ts` barrel and wires all instances explicitly:
+- Starts paused on the Start / Skier Select overlay (`overlayMode = 'start'`) in **Alpine Journey** campaign mode (`gameMode: 'campaign'`, `campaignLevel: 1`, `startStageId: DEFAULT_ENTRY_STAGE_ID` `'powder-bowl'`, `progressiveDifficulty: false`).
+- Treats **`SkiSimulation` as the single source of truth** (zero duplicated shadow vars for mode/level/timer/debug/fork state).
+- Routes all run transitions (`startRun`, `startEndlessRun`, `retryCampaignLevel`, `pauseRun`, `resumeRun`, `restartRun`, `returnToMenu`, QA level/stage/goal jumps) through unified `setPlaybackState` and `transitionRun` lifecycle helpers.
+- Wires `InputManager` (with `TiltInputController` and `PUSH_OFF_TUNING.maxLaunchAngleRad`), `ScreenWakeLock`, `GameUI`, and optional collapsible `DevPanel` (`?dev=1|0` or persisted `localStorage` preference, toggled via 5-tap menu unlock).
+- Disposes `sim`, `renderer`, `ui`, `input`, `wakeLock`, and `physicsRuntime` cleanly on `pagehide`.
 
-### 4-Phase Frame Loop (`src/core/fixedLoop.ts`, `src/main.ts:221-301`)
+### 4-Phase Frame Loop (`src/core/fixedLoop.ts`, `src/main.ts`)
 
-```text
-requestAnimationFrame(ts)
-  └─► FixedLoop.stepFrame(rawDtSec)                // clamps rawDtSec to MAX_FRAME_TIME = 0.25s
-        1. onBeforeFrame(clampedDt)                // src/main.ts:224-263
-             • input.sampleFrameInto(inputFrame)   // zero-alloc frame snapshot
-             • process toggles (B/G/P/Esc) even while paused
-             • accumulate jumpPressed & pointerSteerDelta * 3.2 (survives 0-step 120/144 Hz frames!)
-        2. while (!paused && accum >= 1/60 && steps < maxSubSteps [17]):
-             • onCapturePreviousPose()  ──► sim.savePreviousPoses()
-             • onFixedStep(1/60)        ──► sim.step(dt, intent); clears jumpPressed & pointerSteerDelta
-           alpha = clamp(accum / FIXED_DT, 0, 1)
-        3. onRender(alpha, frameDtSec)             // src/main.ts:273-300
-             • renderer.sync(simState, alpha, frameDtSec)  // includes budgeted ClipmapDataStore + TerrainClipmap + SceneryCellStreamer + LandmarkStreamer
-             • dev/telemetry leak check every 20.0s (LEAK_CHECK_INTERVAL_SEC)
-             • telemetry stats refresh every 0.2s (TELEMETRY_SAMPLE_INTERVAL_SEC)
-             • ui.update(uiUpdateData, frameDtSec)
-        4. (optional onAfterRender hook in FixedLoop — unused by main.ts; streaming runs inside renderer.sync)
-```
+1. **`onBeforeFrame(clampedDt)`**: samples `input.sampleFrameInto(inputFrame)`, processes toggles (`B`/`G`/`P`/`Esc`) even while paused, and accumulates single-frame edges (`pushOff`, `pointerSteerDelta`) across 0-step 120/144 Hz frames.
+2. **Fixed physics steps** (`while (!paused && accum >= 1/60 && steps < maxSubSteps [17])`): calls `sim.savePreviousPoses()` then `sim.step(1/60, intent)`; clears consumed intent on `worldGeneration` change or clears `pointerSteerDelta` after the first substep.
+3. **`onRender(alpha, frameDtSec)`**: runs `renderer.sync(simState, alpha, frameDtSec)` (budgeted `ClipmapDataStore` + `TerrainClipmap` + `SceneryCellStreamer` + `LandmarkStreamer`), runs GPU leak check every `20.0 s` in dev/telemetry mode, refreshes telemetry every `0.2 s`, and calls `ui.update(...)` (plus `devPanel.update(...)` when active).
+4. Window `blur` and `document.visibilitychange` (`hidden`) reset held inputs and pause active play.
 
-Key `FixedLoop` constants (`src/core/fixedLoop.ts:3-4, 83`):
-- `FIXED_DT = 1 / 60` (`16.667 ms`)
-- `MAX_FRAME_TIME = 0.25` s (prevents spiral of death on tab switches)
-- `maxSubSteps = Math.ceil(maxFrameTime / fixedDt) + 2` (`17` by default); excess accumulator wraps via `% fixedDt` (`:151-153`).
-- Window `blur` and `document.visibilitychange` (`hidden`) automatically reset held inputs and pause active play (`src/main.ts:315-331`).
+Key `FixedLoop` constants: `FIXED_DT = 1 / 60`, `MAX_FRAME_TIME = 0.25`, `maxSubSteps = Math.ceil(maxFrameTime / fixedDt) + 2` (`17`).
 
 ---
 
-## 3. Typed `EventBus<SimEventMap>` (`src/core/eventBus.ts`, `src/sim/contracts.ts:806-866`)
+## 3. Typed `EventBus<SimEventMap>` (`src/core/eventBus.ts`, `src/sim/contracts.ts`)
 
-`EventBus` is zero-allocation per `emit()` and re-entrancy safe (`emitDepth` defers `splice` compaction to `sweepInactive()` when listeners unsubscribe during dispatch, `src/core/eventBus.ts:52-74, 156-168`). **All payloads emitted by `SkiSimulation` and `CreatureSystem` are reused scratch objects (`skiSimulation.ts:153-214`, `creatureSystem.ts:23-41`) — listeners MUST NOT retain references to event payload objects across ticks.**
+`EventBus` is zero-allocation per `emit()` and re-entrancy safe (`emitDepth` defers compaction to `sweepInactive()`). **All payloads emitted by simulation modules are reused scratch objects — listeners MUST NOT retain references across ticks.**
 
-| Event Name | Emitter (`file:line`) | Subscribers | Payload Highlights |
-| :--- | :--- | :--- | :--- |
-| `PRESENT_PICKED_UP` | `SkiSimulation.visitPresentPickup` (`skiSimulation.ts:270`) | `ThreeRenderer` (`renderer.ts:245`, backpack pop), `GameUI` (`gameUi.ts:619`, pickup chip) | `presentDefId`, `worldX/Y/Z`, `pickupPoints`, `carriedCount`, `maxCapacity` |
-| `PRESENT_DELIVERED` | `SkiSimulation.checkDeliveryZones` (`skiSimulation.ts:846`) | `GameUI` (`gameUi.ts:622`, broadcast ribbon) | `deliveryZoneId`, `countDelivered`, `pointsAwarded`, `comboMultiplier`, `totalScore`, `worldX/Y/Z` |
-| `PLAYER_WIPEOUT` | `SkiSimulation.triggerImpact` (`skiSimulation.ts:954, 980`) | `GameUI` (`gameUi.ts:632`, stumble chip + flash) | `hazardId`, `effect` (`'wipeout' \| 'stumble'`), `presentsDropped`, `worldX/Y/Z`, `recoverySec` |
-| `PLAYER_RECOVERED` | `SkiSimulation.recoverFromWipeout` (`skiSimulation.ts:1077`) | *(Available for audio/VFX)* | `worldX/Y/Z`, `invulnerableSec` |
-| `FORK_ENTERED` | `SkiSimulation.step` (`skiSimulation.ts:617`) | `GameUI` (`gameUi.ts:625`, stage pill pulse) | `chosenSide`, `newSegmentId`, `newStageId`, `previousStageId` |
-| `WORLD_REBASED` | `SkiSimulation.performOriginRebase` (`skiSimulation.ts:1122`) | `ThreeRenderer` (`renderer.ts:231`, terrain/landmark/snow shift) | `rebaseCount`, `deltaX/Y/Z`, `totalOffsetX/Y/Z` |
-| `CREATURE_TELEGRAPH` | `CreatureSystem.step` (`creatureSystem.ts:93`) | `GameUI` (`gameUi.ts:629`, edge beacons / ribbon) | `creatureDefId`, `soundId`, `worldX/Y/Z`, `distanceToPlayerM`, `showEdgeIndicator`, `edgeSide` |
+| Event Name | Emitter | Payload Highlights |
+| :--- | :--- | :--- |
+| `PRESENT_PICKED_UP` | `CollisionSystem` | `presentDefId`, `worldX/Y/Z`, `lockedPoints`, `timeBonusSec`, `isGlowing`, `carriedCount`, `maxCapacity` |
+| `PRESENT_DELIVERED` | `CollisionSystem` | `deliveryZoneId`, `countDelivered`, `pointsAwarded`, `totalScore`, `timeBonusSec`, `worldX/Y/Z` |
+| `GOLDEN_GLOW_ACTIVATED` | `CollisionSystem` | `source: 'slalom_gate'`, `durationSec`, `worldX/Y/Z` |
+| `PLAYER_WIPEOUT` | `CollisionSystem` | `hazardId`, `effect` (`'wipeout' \| 'stumble'`), `presentsDropped`, `worldX/Y/Z`, `recoverySec` |
+| `PLAYER_RECOVERED` | `AirliftController` | `worldX/Y/Z`, `invulnerableSec` |
+| `FORK_ENTERED` | `SkiSimulation` | `chosenSide` (`'left' \| 'center' \| 'right'`), `newSegmentId`, `newStageId`, `previousStageId` |
+| `WORLD_REBASED` | `SkiSimulation` | `rebaseCount`, `deltaX/Y/Z`, `totalOffsetX/Y/Z` (single canonical definition in `contracts.ts`) |
+| `CREATURE_TELEGRAPH` | `CreatureSystem` | `creatureDefId`, `soundId`, `worldX/Y/Z`, `distanceToPlayerM`, `showEdgeIndicator`, `edgeSide` |
+| `LEVEL_STARTED` | `SkiSimulation` | `levelNumber`, `levelName`, `attemptNumber`, `reason` |
+| `GOAL_REACHED` | `SkiSimulation` | `levelNumber`, `levelName`, `isCampaignFinale`, `levelScore`, `totalScore`, `levelDelivered`, `timeRemainingSec` |
+| `GOAL_GATE_ENTERED` | `LevelTransitionController` | `choice` (`'next' \| 'replay' \| 'restart'`), `fromLevel`, `toLevel`, `enteredEndless` |
+| `LEVEL_TIMED_OUT` | `LevelTransitionController` | `levelNumber`, `attemptNumber`, `revertedScore` |
 
 ---
 
 ## 4. Translation-Only 128 m Floating-Origin Rebasing
 
-Triggered at the end of `SkiSimulation.step()` (`src/sim/skiSimulation.ts:47, 740-746`) whenever `Math.abs(curr.posX|Y|Z) >= WORLD_REBASE_THRESHOLD_M (128)`.
+Triggered at the end of `SkiSimulation.step()` whenever `Math.abs(curr.posX|Y|Z) >= WORLD_REBASE_THRESHOLD_M (128)`.
 
-`performOriginRebase(dx, dy, dz)` (`src/sim/skiSimulation.ts:1237-1287`) subtracts `(dx, dy, dz)` from:
-1. `currSkier` and `prevSkier` (`posX/Y/Z`, `groundY`) — **both** prev and curr shift together so `alpha` interpolation never glitches.
-2. `trailWindow.rebaseOrigin(dx, dy, dz)` — shifts all 4 active segments (`TrailSpine` `Float64Array` tables + landmarks), all 4 `horizonSpines`, and all `ghostSpines` (`src/sim/trailWindow.ts:209-221`).
-3. `pools.shiftOrigin(dx, dy, dz)` — shifts all entity pool coordinates (hazards, presents, tossed presents prev+curr, delivery zones, creatures prev+curr, ski tracks, ramps).
-4. `hazardGrid`, `presentGrid`, `deliveryGrid` via `SpatialGrid.shiftOrigin(dx, dz)` — O(1) origin-offset shift with zero re-hashing (`src/core/spatialGrid.ts:53-56`).
-5. `cameraRig.shiftOrigin(dx, dy, dz)` — shifts both `prevCamera` and `currCamera`.
-6. `surfaceSample.{groundY, macroY, nearestSpineY}` + `contactSolver.shiftOrigin(dx, dy, dz)` (`SetPosition`-only on Jolt `CharacterVirtual`, rolling heightfield body, and active bubble bodies) + `physics.shiftOrigin(dx, dy, dz)` + `physics.invalidateSurfaceCache()`.
-7. Accumulates `state.rebase.offsetX/Y/Z`, updates `mountainField.setOriginOffset(offsetX, offsetZ, offsetY)` so noise coordinates `absX = wx + offsetX` remain bit-invariant, and emits `WORLD_REBASED`.
-8. `ThreeRenderer` (`renderer.ts:308-331, 385-417`) performs **zero work/uploads** on `ClipmapDataStore` across fractional `WORLD_REBASED` and shifts `SceneryCellStreamer` cell origins, `LandmarkStreamer`, `SnowVfx`, `CarveSprayVfx`, and `dirLight` transforms, with a polling fallback in `sync()` in case rebases happen before listener attachment or across `sim.reset()`.
+`performOriginRebase(dx, dy, dz)` subtracts `(dx, dy, dz)` from:
+1. `currSkier` and `prevSkier` (`posX/Y/Z`, `groundY`).
+2. `trailWindow.rebaseOrigin(dx, dy, dz)` (active segments, `TrailLookaheadTree` Tier-1/Tier-2/Goal spines, and `ghostSpines`).
+3. `airliftController.shiftOrigin(dx, dy, dz)`.
+4. `pools.shiftOrigin(dx, dy, dz)` (all entity pools).
+5. `collisionSystem.shiftOrigin(dx, dz)` (`hazardGrid` + `presentGrid` only — `deliveryGrid` was removed because delivery zones are scanned directly).
+6. `cameraRig.shiftOrigin(dx, dy, dz)`.
+7. `surfaceSample.{groundY, macroY, nearestSpineY}`, `contactSolver.shiftOrigin(dx, dy, dz)`, `physics.shiftOrigin(dx, dy, dz)`, and `physics.invalidateSurfaceCache()`.
+8. Accumulates `state.rebase.offsetX/Y/Z`, updates `mountainField.setOriginOffset(offsetX, offsetZ, offsetY)` (propagated to `TerrainMacroCache` & `TerrainStripEvaluator`), and emits `WORLD_REBASED`.
+9. `ThreeRenderer` performs zero texel re-evaluations or GPU uploads on `ClipmapDataStore` across fractional rebases and shifts `SceneryCellStreamer`, `LandmarkStreamer`, `SnowVfx`, `CarveSprayVfx`, `StumbleBurstVfx`, `GoldenGlowShockwaveVfx`, and `dirLight` transforms.
 
 ---
 
@@ -139,47 +141,38 @@ Triggered at the end of `SkiSimulation.step()` (`src/sim/skiSimulation.ts:47, 74
 
 | Module | Key Exports | Notes / Contracts |
 | :--- | :--- | :--- |
-| `math.ts` | `clamp`, `lerp`, `inverseLerp`, `smoothstep`, `smootherstep`, `damp`, `wrapAngle`, `angleDelta`, `lerpAngle`, `clampAngleAround`, `degToRad`, `radToDeg` | `damp()` is framerate-independent `lerp(cur, tgt, 1 - exp(-lambda * dt))`. `wrapAngle` wraps to `[-PI, PI)`. |
-| `rng.ts` | `SeededRng` (Mulberry32), `hashString` (FNV-1a), `hashCoords2DU32`, `hashCoords2D`, `normalizeSeedUint` | Zero-alloc PRNG; `.fork(salt)` derives an independent child stream without mutating parent state. |
-| `noise.ts` | `gradientNoise2D` (`[-1, 1]`), `fbm2D` (`[-1, 1]`), `ridgedNoise2D` (`[0, 1]`) | 16 unit 2D gradients, quintic `C^2` fade, `Math.SQRT2` amplitude scaling, 32-bit `fx0 \| 0` lattice hash (safe past 50 km). |
-| `spatialGrid.ts` | `SpatialGrid<T>`, `SpatialGridPair<A, B>` | Integer-packed cell keys (`CELL_OFFSET = 0x2000000`), query-stamp deduplication (non-reentrant per instance), pooled buckets, O(1) `shiftOrigin()`. |
+| `math.ts` | `clamp`, `lerp`, `inverseLerp`, `smoothstep`, `smootherstep`, `damp`, `wrapAngle`, `angleDelta`, `lerpAngle`, `clampAngleAround`, `degToRad`, `radToDeg` | `damp()` is framerate-independent exponential smoothing. `wrapAngle` wraps to `[-PI, PI)`. |
+| `rng.ts` | `SeededRng`, `hashString`, `hashCoords2DU32`, `hashCoords2D`, `normalizeSeedUint` | Zero-alloc Mulberry32 PRNG; `.fork(salt)` derives an independent stream. |
+| `noise.ts` | `gradientNoise2D`, `fbm2D`, `ridgedNoise2D`, `smoothRidgedNoise2D` | 16 unit 2D gradients, quintic `C^2` fade, 32-bit lattice hash (safe past 50 km). |
+| `spatialGrid.ts` | `SpatialGrid<T>`, `SpatialGridPair<A, B>` | Integer-packed cell keys, query-stamp dedup, pooled buckets, O(1) `shiftOrigin()`. |
 | `pool.ts` | `ObjectPool<T>` | Pre-warmable free-list pool with optional `reset` hook and `maxCapacity`. |
-| `profiler.ts` | `Profiler`, `ProfilerSnapshot` | EMA (`alpha = 0.1`) timings (`frameMs`, `simMs`, `renderMs`, `streamMs`, peaks, `fps`) + arbitrary named counters (`drawCalls`, `triangles`, `activeChunks`, `trackedObjects`). |
-| `input.ts` | `InputManager`, `createInputFrameState` | Headless-capable keyboard/pointer/touch manager (details in [gameplay-content-and-ui.md](./gameplay-content-and-ui.md)). |
+| `profiler.ts` | `Profiler`, `ProfilerSnapshot` | EMA timings (`frameMs`, `simMs`, `renderMs`, `streamMs`, peaks, `fps`) + named counters. |
+| `input.ts` | `InputManager`, `INPUT_IGNORE_ATTR`, `createInputFrameState`, `isInteractiveUiTarget`, `isEditableKeyboardTarget` | Keyboard/pointer/touch manager using `data-input-ignore="true"` instead of `sg-*` class names. |
+| `tiltInput.ts` | `TiltInputController`, `TiltControlStatus` | Accelerometer/DeviceOrientation tilt steering with HTTPS & permission state machine. |
+| `screenWakeLock.ts` | `ScreenWakeLock` | Injectable Wake Lock API wrapper keeping mobile screens awake during active runs. |
 
 ---
 
 ## 6. Build, Config & Deployment
 
-- **TypeScript (`tsconfig.json`):** `target: "ES2022"`, `module: "ESNext"`, `moduleResolution: "bundler"`, `strict: true`, `noUncheckedIndexedAccess: true`, `noEmit: true`. Note: `noUncheckedIndexedAccess` is ON, so typed-array/array indexing often requires `!` or bounds checks.
+- **TypeScript (`tsconfig.json`):** `target: "ES2022"`, `module: "ESNext"`, `moduleResolution: "bundler"`, `strict: true`, `noUncheckedIndexedAccess: true`, **`noUnusedLocals: true`**, **`noUnusedParameters: true`**, `noEmit: true`.
+- **`npm run typecheck` (`package.json`):** Runs `tsc --noEmit` on `src/` **and** a matching strict check (including `noUnusedLocals` / `noUnusedParameters`) on `scripts/*.ts`.
 - **Vite & Vitest (`vite.config.ts`):**
-  - `base: '/skigame/'` (important for static and `?url` `.wasm` asset resolution!).
-  - `optimizeDeps: { exclude: ['jolt-physics'] }` prevents Vite pre-bundling from breaking Jolt's `.wasm` resolution in dev.
-  - `test.environment: 'node'`, `test.include: ['src/**/*.test.ts']`, `test.setupFiles: ['./src/test/joltSetup.ts']` (worker-once async Jolt WASM initialization calling `setDefaultPhysicsRuntime(new JoltRuntime(jolt))`). No Vite plugins installed.
-- **Dependencies (`package.json`):** Runtime dependencies: `jolt-physics` (`^1.1.2`, resolved to `1.1.2`) and `three` (`^0.181.0`). Dev dependencies: `@types/node`, `@types/three`, `typescript`, `vite`, `vitest`.
-- **Browser WASM Boot (`src/main.ts`):** `bootPhysicsRuntime()` awaits `initJolt({ locateFile: () => joltWasmUrl })` using `import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url'`, then passes the `JoltRuntime` into `mountSkiGame(...)` → `new SkiSimulation({ ..., physicsRuntime })`. Raw Jolt ownership/APIs remain quarantined in `src/sim/physics/` (`worldContactSolver.ts`, `joltRuntime.ts`, `joltContactSolver.ts`).
-- **CI / Deploy (`.github/workflows/deploy.yml`):** Push to `main` builds with Node 22 (`npm ci && npm run build`) and deploys `./dist` to GitHub Pages. *(Note: CI deploy workflow currently runs `npm run build` only — run `npm run typecheck && npm run test:run` locally before pushing.)*
+  - `base: '/skigame/'` and `optimizeDeps: { exclude: ['jolt-physics'] }`.
+  - HTTPS dev/preview server configured via `scripts/httpsCert.ts` (for mobile tilt sensor testing; disable via `DISABLE_HTTPS=1`).
+  - `test.environment: 'node'`, `test.include: ['src/**/*.test.ts', 'scripts/**/*.test.ts']`, `test.setupFiles: ['./src/test/joltSetup.ts']`.
+- **CI / Deploy (`.github/workflows/deploy.yml`):** Push to `main` runs Node 22: `npm ci` → **`npm run typecheck`** → **`npm run test:fast`** → **`npm run test:soak`** → **`npm run build`** → deploys `./dist` to GitHub Pages.
 
 ---
 
 ## 7. Implemented Code vs. `DESIGN.md` Aspirational Delta
 
-`DESIGN.md` serves as the long-term architectural vision (Phases 1–3). Do **not** assume these `DESIGN.md` items exist yet:
-
 | Feature in `DESIGN.md` | Current Status in Repo |
 | :--- | :--- |
+| Procedural 3D models & 2.5D animated sprites | **Implemented** via `src/render/three/models/` (12 modules) and PNG sheets in `src/render/three/assets/` (imported via `scripts/importSpriteStrip.ts`). |
 | `stage-designer.html`, `asset-inspector.html`, `src/tools/` | **Not implemented** (only `index.html` and `src/main.ts` exist). |
-| `public/assets/`, `.glb` mesh loading, `THREE.AnimationMixer` | **Not implemented** (all 3D meshes are procedural in `src/render/three/meshFactory.ts` & `skierRig.ts`; 2.5D sprites are canvas-drawn in `spriteAtlas.ts`; `LandmarkStreamer` has an `assetWaiter` hook ready). |
-| Audio manager / SFX / music | **Not implemented** (`soundId` exists on `CreatureDef` / `CREATURE_TELEGRAPH` payload only). |
-| Ogre (`ogreThrower`) & Yeti (`yetiFlankAmbush`) creatures | **Types only** (`src/content/types.ts:258-276`); only `bear_patrol` is implemented in `src/content/creatures.ts` and `src/sim/creatureSystem.ts`. |
-| Capacitor iOS/Android wrappers, haptics, Game Center | **Not implemented** (Phase 3; viewport meta/CSS safe-area & `webglcontextlost` recovery are already in place). |
-
----
-
-## 8. Gotchas / Don't Break
-
-- **Always call `sim.dispose()` (and `physicsRuntime.dispose()` on app shutdown):** `JoltContactSolver` acquires one of `JoltRuntime`'s 32 world slots and allocates WASM memory via `DisposableScope`. Missing `sim.dispose()` in tests or hosts leaks WASM heap and exhausts `JoltRuntime.acquireWorldSlot()`.
-- **Never keep a reference to an `EventBus` payload** — `SkiSimulation` and `CreatureSystem` mutate and reuse the same scratch objects on subsequent emits.
-- **Never skip `savePreviousPoses()` before `step()`** — `ThreeRenderer` interpolates `prev -> curr` by `alpha`; skipping it causes 120/144 Hz stutter or stale transforms after teleports/rebases.
-- **Remember `base: '/skigame/'`** — Hardcoded root-relative asset paths (`/assets/...`) will break on GitHub Pages deployment.
-- **Keep `new SkiSimulation()` synchronous** — `src/main.ts:62` passes pre-booted `physicsRuntime` via DI, and ~25 test sites instantiate `SkiSimulation` synchronously via `src/test/joltSetup.ts`'s `setDefaultPhysicsRuntime(...)` without `await`.
+| `public/assets/`, `.glb` mesh loading, `THREE.AnimationMixer` | **Not implemented** (`LandmarkStreamer` retains an `assetWaiter` hook). |
+| Audio manager / SFX / music | **Not implemented** (`soundId` exists on `CreatureDef` / `CREATURE_TELEGRAPH` only). |
+| Ogre (`ogreThrower`), Yeti (`yetiFlankAmbush`), `yetiRepellent` | **Removed** unwired union members from `src/content/types.ts`; only `bear_patrol` is implemented. |
+| `scoreAttack` mode & `livesRemaining` | **Removed** dead legacy mode/field from `contracts.ts`, `collisionSystem.ts`, `skiSimulation.ts`, and `simTestFixtures.ts`. |
+| Capacitor iOS/Android wrappers, haptics, Game Center | **Not implemented** (safe-area CSS, PWA support, wake lock, tilt sensors, and `webglcontextlost` recovery are in place). |

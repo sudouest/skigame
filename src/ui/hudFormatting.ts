@@ -3,22 +3,11 @@ import {
   ENDLESS_MODE_NAME,
   type CampaignBand,
 } from '../content/campaignLevels';
-import { getCreatureDef } from '../content/creatures';
-import { getStageDef } from '../content/stages';
-import type { SkierDef, SkierSkillTier, StageBadge } from '../content/types';
+import type { SkierDef, SkierSkillTier } from '../content/types';
 import type { TiltControlStatus } from '../core/input';
 import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
 import type { CampaignState, LevelTransitionState, SimEventMap } from '../sim/contracts';
 import type { LeakCheckStatus } from './types';
-
-export interface StageDisplayInfo {
-  readonly id: string;
-  readonly name: string;
-  readonly shortLabel: string;
-  readonly badgeShape: StageBadge['shape'];
-  readonly badgeSymbol: string;
-  readonly badgeColor: string;
-}
 
 export interface SkierCardDisplayInfo {
   readonly id: string;
@@ -156,26 +145,8 @@ export interface DeliveryScrollDisplay {
   readonly durationSec: number;
 }
 
-export interface CreatureBeaconDisplay {
-  readonly side: 'left' | 'right' | 'center';
-  readonly distanceText: string;
-  readonly creatureName: string;
-  readonly durationSec: number;
-}
-
 export type ClockUrgency = 'normal' | 'warn' | 'critical';
 export type SunsetHeatTier = 'cool' | 'warm' | 'hot' | 'critical';
-
-export function formatSunsetClock(seconds: number): string {
-  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
-  if (safe < 10) {
-    return `${safe.toFixed(1)}s`;
-  }
-  const totalSec = Math.ceil(safe);
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
-}
 
 export function formatTimeBonusTag(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0.05) {
@@ -532,40 +503,6 @@ export function formatLeakCheckSummary(status: LeakCheckStatus): string {
   return `${status.totalLeaks} leaks (det:${status.detachedObjects}, res:${status.uncollectedResources}, scn:${status.untrackedSceneObjects})`;
 }
 
-export function getBadgeSymbol(shape: StageBadge['shape']): string {
-  switch (shape) {
-    case 'diamond':
-      return '◆';
-    case 'circle':
-      return '●';
-    case 'square':
-    default:
-      return '■';
-  }
-}
-
-export function formatStageDisplay(stageId: string | null): StageDisplayInfo {
-  const def = stageId ? getStageDef(stageId) : undefined;
-  if (!def) {
-    return {
-      id: stageId ?? 'unknown',
-      name: stageId ?? 'Mountain Run',
-      shortLabel: 'TRAIL',
-      badgeShape: 'square',
-      badgeSymbol: '■',
-      badgeColor: '#2563eb',
-    };
-  }
-  return {
-    id: def.id,
-    name: def.name,
-    shortLabel: def.badge.label,
-    badgeShape: def.badge.shape,
-    badgeSymbol: getBadgeSymbol(def.badge.shape),
-    badgeColor: def.badge.color,
-  };
-}
-
 const SKIER_TIER_COLORS: Readonly<Record<SkierSkillTier, string>> = {
   Novice: '#3F735B',
   Balanced: '#3E6E8C',
@@ -600,22 +537,6 @@ export function formatDeliveryScrollCallout(
     pointsText,
     timeText,
     durationSec: 1.35,
-  };
-}
-
-export function formatCreatureEdgeBeacon(
-  ev: SimEventMap['CREATURE_TELEGRAPH'],
-): CreatureBeaconDisplay {
-  const creature = getCreatureDef(ev.creatureDefId);
-  const creatureName = (creature?.name ?? 'CREATURE').toUpperCase();
-  const safeDist = Number.isFinite(ev.distanceToPlayerM)
-    ? Math.max(1, Math.round(ev.distanceToPlayerM))
-    : 1;
-  return {
-    side: ev.edgeSide,
-    distanceText: `${safeDist}m`,
-    creatureName,
-    durationSec: 1.85,
   };
 }
 

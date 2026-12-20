@@ -125,50 +125,6 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     simBumper.dispose();
   });
 
-  it('supports scoreAttack lives decrement and gameOver on repeated wipeouts', () => {
-    const sim = new SkiSimulation({ seed: 12, gameMode: 'scoreAttack' });
-    const intent = createMutablePlayerIntent();
-
-    for (let hit = 0; hit < 3; hit++) {
-      const state = sim.getState();
-      const hazards = state.entities.hazards;
-      let idx = -1;
-      for (let i = 0; i < hazards.count; i++) {
-        if (hazards.triggered[i] === 0 && hazards.defIds[i] === 'pine_tree') {
-          idx = i;
-          break;
-        }
-      }
-      expect(idx).toBeGreaterThanOrEqual(0);
-      const internal = state as unknown as {
-        currSkier: { posX: number; posY: number; posZ: number };
-        surfaceSample: ReturnType<typeof createSurfaceSample>;
-        invulnerableTimerSec: number;
-      };
-      internal.invulnerableTimerSec = 0;
-      const hx = hazards.posX[idx]!;
-      const hy = hazards.posY[idx]!;
-      const hz = hazards.posZ[idx]!;
-      const sHaz = sim.sampleSurface(hx, hz);
-      internal.currSkier.posX = hx;
-      internal.currSkier.posY = hy;
-      internal.currSkier.posZ = hz;
-      internal.surfaceSample.segmentId = sHaz.segmentId;
-      internal.surfaceSample.s = sHaz.s;
-
-      sim.savePreviousPoses();
-      sim.step(FIXED_DT, intent);
-      for (let t = 0; t < 80; t++) {
-        sim.savePreviousPoses();
-        sim.step(FIXED_DT, intent);
-      }
-    }
-
-    expect(sim.getState().livesRemaining).toBe(0);
-    expect(sim.getState().gameOver).toBe(true);
-    sim.dispose();
-  });
-
   it('launches into true 3D ballistic airtime from terrain/ramps and breaks ski tracks when airborne', () => {
     let sim: SkiSimulation | null = null;
     let rampIdx = -1;

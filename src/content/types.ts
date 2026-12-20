@@ -269,25 +269,12 @@ export interface RampDef {
   readonly landingClearanceM?: number;
 }
 
-export type CreatureBehaviorConfig =
-  | {
-      readonly type: 'bearPatrol';
-      readonly crossSpeed: number;
-      readonly lungeRadius: number;
-      readonly telegraphSec: number;
-    }
-  | {
-      readonly type: 'ogreThrower';
-      readonly projectileSpeed: number;
-      readonly throwCooldownSec: number;
-      readonly minLeadDist: number;
-    }
-  | {
-      readonly type: 'yetiFlankAmbush';
-      readonly triggerDist: number;
-      readonly flankOffsetX: number;
-      readonly speedMatchFactor: number;
-    };
+export type CreatureBehaviorConfig = {
+  readonly type: 'bearPatrol';
+  readonly crossSpeed: number;
+  readonly lungeRadius: number;
+  readonly telegraphSec: number;
+};
 
 export interface CreatureDef extends HazardDef {
   readonly behavior: CreatureBehaviorConfig;
@@ -419,8 +406,7 @@ export type SkierPerk =
   | { readonly type: 'powderFloat'; readonly value: number }
   | { readonly type: 'iceGrip'; readonly value: number }
   /** Flat whole seconds added to the sunset clock per delivered gift. */
-  | { readonly type: 'daylightClock'; readonly value: number }
-  | { readonly type: 'yetiRepellent'; readonly value: number };
+  | { readonly type: 'daylightClock'; readonly value: number };
 
 export type SkierSkillTier = 'Novice' | 'Balanced' | 'Intermediate' | 'Expert';
 

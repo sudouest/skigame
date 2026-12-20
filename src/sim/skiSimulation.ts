@@ -113,7 +113,6 @@ interface MutableSimState {
   distanceM: number;
   paused: boolean;
   gameMode: GameMode;
-  livesRemaining: number;
   gameOver: boolean;
   clockEnabled: boolean;
   timeRemainingSec: number;
@@ -381,7 +380,6 @@ export class SkiSimulation {
       distanceM: 0,
       paused: false,
       gameMode,
-      livesRemaining: 3,
       gameOver: false,
       clockEnabled,
       timeRemainingSec: clockEnabled ? initialClockSec : 0,
@@ -1261,7 +1259,6 @@ export class SkiSimulation {
     this.state.elapsedSec = 0;
     this.state.distanceM = 0;
     this.state.paused = false;
-    this.state.livesRemaining = 3;
     this.state.gameOver = false;
     const startStationary = Boolean(params.startWithLevelEntry);
     this.awaitingStartPushOff = startStationary;

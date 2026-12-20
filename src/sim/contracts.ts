@@ -1051,7 +1051,7 @@ export function createInactiveAirliftState(): AirliftState {
   };
 }
 
-export type GameMode = 'campaign' | 'endless' | 'scoreAttack' | 'sunset';
+export type GameMode = 'campaign' | 'endless' | 'sunset';
 export type LevelStartReason = 'start' | 'next' | 'replay' | 'restart' | 'timeout' | 'qa';
 
 export interface CampaignTreeConfig {
@@ -1170,7 +1170,6 @@ export interface ReadonlySimState {
   readonly distanceM: number;
   readonly paused: boolean;
   readonly gameMode: GameMode;
-  readonly livesRemaining: number;
   readonly gameOver: boolean;
   readonly clockEnabled: boolean;
   readonly timeRemainingSec: number;
