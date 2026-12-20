@@ -3,6 +3,7 @@ import { clamp, damp, lerp, wrapAngle } from '../core/math';
 import { normalizeSeedUint } from '../core/rng';
 import {
   CAMPAIGN_LEVEL_COUNT,
+  LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
   type GoalGateChoice,
 } from '../content/campaignLevels';
@@ -229,6 +230,8 @@ export class SkiSimulation {
   private progressiveDifficulty: boolean;
   private forkMode: TrailForkMode;
   private awaitingStartPushOff = false;
+  private pendingStartBanner = false;
+  private startBannerDelaySec = 0;
   private goalPushedOff = false;
   private readonly mutablePushOffState: {
     ready: boolean;
@@ -641,6 +644,10 @@ export class SkiSimulation {
       this.campaignController.state.attemptNumber,
       reason,
     );
+    if (reason === 'start') {
+      this.pendingStartBanner = true;
+      this.startBannerDelaySec = 0;
+    }
   }
 
   retryCurrentLevel(): void {
@@ -703,6 +710,8 @@ export class SkiSimulation {
     this.levelTransition.cancel(this.campaignController);
     this.daylightClock.cancelDawnSweep();
     this.awaitingStartPushOff = false;
+    this.pendingStartBanner = false;
+    this.startBannerDelaySec = 0;
     this.goalPushedOff = false;
 
     // If the skier just crossed a Goal gate onto one of the 3 exit segments before pruneDistanceM,
@@ -920,6 +929,17 @@ export class SkiSimulation {
       launchedThisStep = true;
     }
 
+    if (!launchedThisStep && this.startBannerDelaySec > 0) {
+      if (this.levelTransition.getPhase() !== 'none' || inGoalAtStart) {
+        this.startBannerDelaySec = 0;
+      } else {
+        this.startBannerDelaySec = Math.max(0, this.startBannerDelaySec - dt);
+        if (this.startBannerDelaySec === 0) {
+          this.levelTransition.beginChapterBanner(this.campaignController);
+        }
+      }
+    }
+
     const clockResult = this.daylightClock.stepClock(
       dt,
       this.state,
@@ -1036,6 +1056,10 @@ export class SkiSimulation {
     const canLaunchStart = allowLaunch && !this.levelTransition.blocksStartPushOff();
     if (canLaunchStart && intent.pushOff) {
       this.awaitingStartPushOff = false;
+      if (this.pendingStartBanner) {
+        this.pendingStartBanner = false;
+        this.startBannerDelaySec = LEVEL_TRANSITION_TUNING.startBannerDelaySec;
+      }
       const surf = this.state.surfaceSample;
       const trailYaw = Math.atan2(-surf.tangentX, -surf.tangentZ);
       const dir = clamp(intent.pushOffDir ?? 0, -1, 1);
@@ -1271,6 +1295,8 @@ export class SkiSimulation {
     this.state.gameOver = false;
     const startStationary = Boolean(params.startWithLevelEntry);
     this.awaitingStartPushOff = startStationary;
+    this.pendingStartBanner = false;
+    this.startBannerDelaySec = 0;
     this.goalPushedOff = false;
     this.daylightClock.resetForWorld(
       this.state,

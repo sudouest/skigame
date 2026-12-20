@@ -227,7 +227,9 @@ export class DaylightClockController {
         }
         if (
           state.timeRemainingSec <= 0 &&
-          (transitionPhase === 'none' || transitionPhase === 'dismissing')
+          (transitionPhase === 'none' ||
+            transitionPhase === 'dismissing' ||
+            (transitionPhase === 'opening' && !openingClockFrozen))
         ) {
           return 'campaign_timeout';
         }

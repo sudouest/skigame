@@ -226,6 +226,7 @@ export interface LevelTransitionTuning {
   readonly timeoutDismissSec: number;
   readonly dawnSweepDurationSec: number;
   readonly dawnSweepClockGraceSec: number;
+  readonly startBannerDelaySec: number;
   readonly arrivalBannerDurationSec: number;
 }
 
@@ -236,6 +237,7 @@ export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
   timeoutDismissSec: 0.45,
   dawnSweepDurationSec: 2.6,
   dawnSweepClockGraceSec: 1.4,
+  startBannerDelaySec: 2.0,
   arrivalBannerDurationSec: 2.3,
 };
 

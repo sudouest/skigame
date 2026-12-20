@@ -1231,4 +1231,91 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       sim.dispose();
     }
   });
+
+  it('shows the chapter arrival banner 2 seconds after pushing off in Chapter 1', () => {
+    const sim = new SkiSimulation({
+      seed: 911,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const st = sim.getState();
+      const neutral = createMutablePlayerIntent();
+
+      // Hidden while awaiting push-off so the push-off prompt has the screen to itself
+      expect(st.pushOff?.ready).toBe(true);
+      expect(st.campaign.transition.active).toBe(false);
+      for (let i = 0; i < 180; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.active).toBe(false);
+
+      // Push off: prompt disappears immediately; banner waits ~2s before appearing
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      expect(st.pushOff?.ready).toBe(false);
+      expect(st.campaign.transition.active).toBe(false);
+
+      // After 1.5s (90 ticks) the banner has still not appeared
+      for (let i = 0; i < 90; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.active).toBe(false);
+
+      // After crossing 2.0s post push-off the Chapter 1 banner appears
+      for (let i = 0; i < 40 && !st.campaign.transition.active; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.theme).toBe('dawn_banner');
+      expect(st.campaign.transition.phase).toBe('opening');
+      expect(st.campaign.transition.kind).toBe('next');
+      expect(st.campaign.transition.stage).toBe('banner');
+      expect(st.campaign.transition.levelNumber).toBe(1);
+      expect(st.campaign.transition.levelName).toBe(st.campaign.levelName);
+
+      // Banner progresses and clears on its own
+      for (let i = 0; i < 200 && st.campaign.transition.active; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.active).toBe(false);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('triggers campaign timeout immediately if daylight runs out during a non-blocking dawn banner', () => {
+    const sim = new SkiSimulation({
+      seed: 912,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    try {
+      const st = sim.getState();
+      const neutral = createMutablePlayerIntent();
+      const timeoutEvents: Array<SimEventMap['LEVEL_TIMED_OUT']> = [];
+      sim.eventBus.on('LEVEL_TIMED_OUT', (ev) => timeoutEvents.push(ev));
+
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      for (let i = 0; i < 140 && !st.campaign.transition.active; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.theme).toBe('dawn_banner');
+      expect(st.campaign.transition.phase).toBe('opening');
+
+      sim.setClockElapsedRatio(0.999);
+      for (let i = 0; i < 15 && timeoutEvents.length === 0; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(timeoutEvents).toHaveLength(1);
+      expect(st.campaign.transition.phase).toBe('closing');
+      expect(st.campaign.transition.theme).toBe('dusk_dawn');
+    } finally {
+      sim.dispose();
+    }
+  });
 });

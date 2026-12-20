@@ -172,6 +172,31 @@ export class LevelTransitionController {
     return transition;
   }
 
+  beginChapterBanner(
+    campaignController: CampaignController,
+    kind: 'next' | 'replay' | 'restart' = 'next',
+  ): void {
+    const c = campaignController.state;
+    this.phase = 'opening';
+    this.kind = kind;
+    this.theme = 'dawn_banner';
+    this.elapsedSec = 0;
+    this.closingSec = 0;
+    this.holdSec = 0;
+    this.openingSec = LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
+    campaignController.setTransitionContext(
+      kind,
+      'dawn_banner',
+      'banner',
+      c.levelNumber,
+      c.levelName,
+      c.band,
+      c.attemptNumber,
+      campaignController.getSnapshot().score,
+    );
+    campaignController.setTransitionFrame('opening', 'banner', 0);
+  }
+
   beginArrivalBanner(
     choice: GoalGateChoice,
     transition: GoalGateTransition,
