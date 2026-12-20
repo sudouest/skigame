@@ -85,13 +85,21 @@ export const GOAL_STAGE_LENGTH_M = 125;
 export const GOAL_STAGE_HALF_WIDTH_M = 30;
 export const LEVEL_ENTRY_LENGTH_M = 175;
 export const GOAL_WIDEN_RAMP_M = 56;
+export const GOAL_FIRST_CHAPTER_GATE_S = 28;
 export const GOAL_FINISH_ARCH_S = 4;
 export const GOAL_STOP_TARGET_S = 68;
 export const GOAL_CHOICE_GATE_S = 125;
 export const GOAL_CHOICE_GATE_HALF_WIDTH_M = 9.0;
 export const GOAL_LANE_BOUNDARY_X = 9.25;
 export const GOAL_SIGN_ID_PREFIX = 'goal:';
+export const GOAL_FIRST_CHAPTER_SIGN_ID = 'goal:first_chapter';
 export const GOAL_FINISH_SIGN_ID = 'goal:finish';
+
+export const GOAL_FIRST_CHAPTER_SIGN_DEF: GoalSignDef = {
+  id: GOAL_FIRST_CHAPTER_SIGN_ID,
+  label: 'First Chapter',
+  badgeShape: 'circle',
+};
 
 export const GOAL_FINISH_SIGN_DEF: GoalSignDef = {
   id: GOAL_FINISH_SIGN_ID,
@@ -127,6 +135,7 @@ export const GOAL_CHOICE_GATES: readonly GoalChoiceGateSpec[] = [
 ];
 
 export const GOAL_SIGN_DEFS: readonly GoalSignDef[] = [
+  GOAL_FIRST_CHAPTER_SIGN_DEF,
   GOAL_FINISH_SIGN_DEF,
   ...GOAL_CHOICE_GATES.flatMap((gate): GoalSignDef[] => {
     const defs: GoalSignDef[] = [
@@ -226,7 +235,6 @@ export interface LevelTransitionTuning {
   readonly timeoutDismissSec: number;
   readonly dawnSweepDurationSec: number;
   readonly dawnSweepClockGraceSec: number;
-  readonly startBannerDelaySec: number;
   readonly arrivalBannerDurationSec: number;
 }
 
@@ -237,7 +245,6 @@ export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
   timeoutDismissSec: 0.45,
   dawnSweepDurationSec: 2.6,
   dawnSweepClockGraceSec: 1.4,
-  startBannerDelaySec: 2.0,
   arrivalBannerDurationSec: 2.3,
 };
 

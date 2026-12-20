@@ -4,6 +4,8 @@ import {
   GOAL_CHOICE_GATES,
   GOAL_FINISH_ARCH_S,
   GOAL_FINISH_SIGN_ID,
+  GOAL_FIRST_CHAPTER_GATE_S,
+  GOAL_FIRST_CHAPTER_SIGN_ID,
 } from '../content/campaignLevels';
 import { clamp, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
@@ -94,6 +96,7 @@ export interface TrailSegmentConfig {
   readonly isGoalStage?: boolean;
   readonly isFinaleGoalStage?: boolean;
   readonly isLevelEntry?: boolean;
+  readonly hasStartChapterGate?: boolean;
   readonly goalBranchChoice?: GoalGateChoice | null;
   readonly branchCampaignTree?: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty?: boolean;
@@ -346,6 +349,30 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           gateHalfWidth: GOAL_CHOICE_GATE_HALF_WIDTH_M,
         });
       }
+    } else if (this.isLevelEntry && config.hasStartChapterGate) {
+      this.spine.sampleSpineFrame(GOAL_FIRST_CHAPTER_GATE_S, this.scratchFrameA);
+      this.landmarks.push({
+        id: `first_chapter_gate_${this.id}`,
+        kind: 'forkArch',
+        segmentId: this.id,
+        s: GOAL_FIRST_CHAPTER_GATE_S,
+        x: 0,
+        worldX: this.scratchFrameA.posX,
+        worldY: this.scratchFrameA.posY,
+        worldZ: this.scratchFrameA.posZ,
+        yawRad: this.scratchFrameA.yawRad,
+        clearanceRadius: 5.0,
+        visual: {
+          kind: 'procedural',
+          preset: 'arch',
+          palette: ['#78350f', '#fbbf24', '#fef3c7'],
+          scale: 1.0,
+          variant: 'fork_arch',
+          outline: true,
+        },
+        badgeStageId: GOAL_FIRST_CHAPTER_SIGN_ID,
+        gateHalfWidth: clamp(this.scratchFrameA.halfWidth, 9.0, 16.0),
+      });
     } else if (spineFork.hasFork && spineFork.leftStageId && spineFork.rightStageId) {
       this.spine.sampleSpineFrame(this.length, this.scratchFrameA);
       const branchHalfWidth = 0.5 * this.spine.getEndPose().halfWidth;

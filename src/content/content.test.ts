@@ -662,6 +662,7 @@ describe('content registries & invariants', () => {
     expect(goalStage?.shortName).toBe('Finish');
 
     expect(GOAL_SIGN_DEFS.map((d) => d.id)).toEqual([
+      'goal:first_chapter',
       'goal:finish',
       'goal:replay',
       'goal:next',

@@ -63,6 +63,7 @@ export interface TrailWindowResetOptions {
   readonly forkMode?: TrailForkMode;
   readonly campaignTree?: CampaignTreeConfig | null;
   readonly startWithLevelEntry?: boolean;
+  readonly startWithFirstChapterGate?: boolean;
 }
 
 export interface SegmentInitData {
@@ -296,6 +297,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       isGoalStage: false,
       isFinaleGoalStage: false,
       isLevelEntry: useLevelEntry,
+      hasStartChapterGate: Boolean(useLevelEntry && options?.startWithFirstChapterGate),
     });
     this.curr = curr;
     // S6 ordering fix: build lookahead & rebuild elevationSpines + notify MountainField BEFORE firing onSegmentCreated
@@ -2261,6 +2263,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     isGoalStage?: boolean;
     isFinaleGoalStage?: boolean;
     isLevelEntry?: boolean;
+    hasStartChapterGate?: boolean;
     goalBranchChoice?: GoalGateChoice | null;
     branchCampaignTree?: CampaignTreeConfig | null;
     branchProgressiveDifficulty?: boolean;
@@ -2272,6 +2275,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       slot: params.slot,
       prevSegmentId: params.prevSegmentId,
       initialSafeX: params.initialSafeX,
+      hasStartChapterGate: params.hasStartChapterGate,
     };
     return new TrailSegment(segConfig);
   }

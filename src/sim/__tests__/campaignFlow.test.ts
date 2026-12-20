@@ -3,6 +3,8 @@ import {
   CAMPAIGN_LEVEL_COUNT,
   ENDLESS_DAY_NIGHT_CYCLE_SEC,
   GOAL_CHOICE_GATE_S,
+  GOAL_FIRST_CHAPTER_GATE_S,
+  GOAL_FIRST_CHAPTER_SIGN_ID,
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,
   GOAL_STOP_TARGET_S,
@@ -1232,7 +1234,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     }
   });
 
-  it('shows the chapter arrival banner 2 seconds after pushing off in Chapter 1', () => {
+  it('places a FIRST CHAPTER gate ahead of the start and shows the chapter banner on passing it', () => {
     const sim = new SkiSimulation({
       seed: 911,
       gameMode: 'campaign',
@@ -1242,33 +1244,35 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       const st = sim.getState();
       const neutral = createMutablePlayerIntent();
 
-      // Hidden while awaiting push-off so the push-off prompt has the screen to itself
+      // Verify the initial FIRST CHAPTER gate landmark is placed on the entry stretch
+      const entryGate = st.trailWindow.curr.landmarks.find(
+        (lm) => lm.badgeStageId === GOAL_FIRST_CHAPTER_SIGN_ID,
+      );
+      expect(entryGate).toBeDefined();
+      expect(entryGate!.kind).toBe('forkArch');
+      expect(entryGate!.s).toBe(GOAL_FIRST_CHAPTER_GATE_S);
+
+      // Hidden while awaiting push-off
       expect(st.pushOff?.ready).toBe(true);
       expect(st.campaign.transition.active).toBe(false);
-      for (let i = 0; i < 180; i++) {
-        sim.savePreviousPoses();
-        sim.step(FIXED_DT, neutral);
-      }
-      expect(st.campaign.transition.active).toBe(false);
 
-      // Push off: prompt disappears immediately; banner waits ~2s before appearing
+      // Push off and ski until just before the gate: banner has not appeared yet
       sim.savePreviousPoses();
       sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
       expect(st.pushOff?.ready).toBe(false);
-      expect(st.campaign.transition.active).toBe(false);
 
-      // After 1.5s (90 ticks) the banner has still not appeared
-      for (let i = 0; i < 90; i++) {
+      let reachedGate = false;
+      for (let i = 0; i < 300; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, neutral);
+        if (st.surfaceSample.s < GOAL_FIRST_CHAPTER_GATE_S) {
+          expect(st.campaign.transition.active).toBe(false);
+        } else {
+          reachedGate = true;
+          break;
+        }
       }
-      expect(st.campaign.transition.active).toBe(false);
-
-      // After crossing 2.0s post push-off the Chapter 1 banner appears
-      for (let i = 0; i < 40 && !st.campaign.transition.active; i++) {
-        sim.savePreviousPoses();
-        sim.step(FIXED_DT, neutral);
-      }
+      expect(reachedGate).toBe(true);
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.theme).toBe('dawn_banner');
       expect(st.campaign.transition.phase).toBe('opening');
@@ -1283,6 +1287,28 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         sim.step(FIXED_DT, neutral);
       }
       expect(st.campaign.transition.active).toBe(false);
+
+      // Not spawned on retryCurrentLevel(), Chapter 2+, or Endless mode
+      const hasFirstChapterGate = (): boolean =>
+        st.trailWindow.curr.landmarks.some((lm) => lm.badgeStageId === GOAL_FIRST_CHAPTER_SIGN_ID);
+
+      sim.retryCurrentLevel();
+      expect(hasFirstChapterGate()).toBe(false);
+
+      sim.startCampaignLevel(2, 'start');
+      expect(hasFirstChapterGate()).toBe(false);
+
+      sim.startEndlessMode(911);
+      expect(hasFirstChapterGate()).toBe(false);
+
+      // Interrupting Chapter 1 before reaching s = 28m via jumpToGoalStageForQA() clears pending gate
+      sim.startCampaignLevel(1, 'start');
+      expect(hasFirstChapterGate()).toBe(true);
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      for (let i = 0; i < 180; i++) {
+        sim.step(FIXED_DT, neutral);
+        expect(st.campaign.transition.active).toBe(false);
+      }
     } finally {
       sim.dispose();
     }
