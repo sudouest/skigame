@@ -370,9 +370,9 @@ describe('content registries & invariants', () => {
     ]);
     expect(selectable.map((s) => ({ name: s.name, tier: s.skillTier, tagline: s.tagline }))).toEqual([
       { name: 'Badger', tier: 'Novice', tagline: 'Steady grip on steep slopes.' },
-      { name: 'Gnome', tier: 'Balanced', tagline: 'Smooth, nimble carving.' },
-      { name: 'Fox', tier: 'Intermediate', tagline: 'Fast, sharp, and agile.' },
-      { name: 'Jackalope', tier: 'Expert', tagline: 'Blistering speed on the edge.' },
+      { name: 'Gnome', tier: 'Intermediate', tagline: 'Smooth, nimble carving.' },
+      { name: 'Fox', tier: 'Expert', tagline: 'Fast, sharp, and agile.' },
+      { name: 'Jackalope', tier: 'Master', tagline: 'Blistering speed on the edge.' },
     ]);
 
     // 4-tier handling physics progression invariants

@@ -408,7 +408,7 @@ export type SkierPerk =
   /** Flat whole seconds added to the sunset clock per delivered gift. */
   | { readonly type: 'daylightClock'; readonly value: number };
 
-export type SkierSkillTier = 'Novice' | 'Balanced' | 'Intermediate' | 'Expert';
+export type SkierSkillTier = 'Novice' | 'Intermediate' | 'Expert' | 'Master';
 
 export interface SkierHandlingProfile {
   readonly snowDragScale: number;

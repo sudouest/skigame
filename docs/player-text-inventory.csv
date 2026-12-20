@@ -30,7 +30,7 @@ TRANS-02,Transitions,Timeout Card Title,"Same persistent bottom card as TRANS-01
 TRANS-03,Transitions,Timeout Card Subtitle,"Same persistent bottom card as TRANS-01",Back to first light · Try <M> · Score <Score>,,Updated,Dynamic placeholders: try number and reverted score,src/ui/hudFormatting.ts
 TRANS-04,Transitions,Next Chapter Banner Kicker,"Brief bottom ribbon after passing First Chapter gate or carving through Next Chapter goal gate",CHAPTER <N> OF 12,,Updated,Dynamic placeholder: chapter number,src/ui/hudFormatting.ts
 TRANS-05,Transitions,Next Chapter Banner Title,"Brief bottom ribbon after passing First Chapter gate or carving through Next Chapter goal gate",<Chapter Name>,,Updated,Dynamic placeholder: chapter name,src/ui/hudFormatting.ts
-TRANS-06,Transitions,Next Chapter Banner Subtitle,"Brief bottom ribbon after passing First Chapter gate or carving through Next Chapter goal gate",<Band> Trail,,Updated,Values: Badger / Gnome / Fox / Jackalope,src/ui/hudFormatting.ts
+TRANS-06,Transitions,Next Chapter Banner Subtitle,"Brief bottom ribbon after passing First Chapter gate or carving through Next Chapter goal gate",<Difficulty> Trail,,Updated,Values: Novice / Intermediate / Expert / Master,src/ui/hudFormatting.ts
 TRANS-07,Transitions,Replay Banner Kicker,"Brief bottom ribbon after carving through Replay Chapter goal gate",REPLAYING CHAPTER <N>,,Updated,Dynamic placeholder: chapter number,src/ui/hudFormatting.ts
 TRANS-08,Transitions,Replay Banner Title,"Brief bottom ribbon after carving through Replay Chapter goal gate",<Chapter Name>,,Updated,Dynamic placeholder: chapter name,src/ui/hudFormatting.ts
 TRANS-09,Transitions,Replay Banner Subtitle,"Brief bottom ribbon after carving through Replay Chapter goal gate",Try <M> · Score <Score>,,Updated,Dynamic placeholders: try and score,src/ui/hudFormatting.ts
@@ -83,12 +83,12 @@ MODAL-20,Modals,Steering Toggle: Tilt,"Steering mode segmented button on modals"
 MODAL-21,Modals,Help Button Aria Label,"Accessibility label for ? button on modals",Controls & Help,,Review,,src/ui/gameUi.ts
 COURIER-01,Couriers,Badger Name,"Selectable courier card (Novice)",Badger,,Review,,src/content/characters.ts
 COURIER-02,Couriers,Badger Tagline,"Selectable courier card (Novice)",Steady grip on steep slopes.,,Review,,src/content/characters.ts
-COURIER-03,Couriers,Gnome Name,"Selectable courier card (Balanced)",Gnome,,Review,,src/content/characters.ts
-COURIER-04,Couriers,Gnome Tagline,"Selectable courier card (Balanced)","Smooth, nimble carving.",,Review,,src/content/characters.ts
-COURIER-05,Couriers,Fox Name,"Selectable courier card (Intermediate, default)",Fox,,Review,,src/content/characters.ts
-COURIER-06,Couriers,Fox Tagline,"Selectable courier card (Intermediate, default)","Fast, sharp, and agile.",,Review,,src/content/characters.ts
-COURIER-07,Couriers,Jackalope Name,"Selectable courier card (Expert)",Jackalope,,Review,,src/content/characters.ts
-COURIER-08,Couriers,Jackalope Tagline,"Selectable courier card (Expert)",Blistering speed on the edge.,,Review,,src/content/characters.ts
+COURIER-03,Couriers,Gnome Name,"Selectable courier card (Intermediate)",Gnome,,Updated,,src/content/characters.ts
+COURIER-04,Couriers,Gnome Tagline,"Selectable courier card (Intermediate)","Smooth, nimble carving.",,Updated,,src/content/characters.ts
+COURIER-05,Couriers,Fox Name,"Selectable courier card (Expert, default)",Fox,,Updated,,src/content/characters.ts
+COURIER-06,Couriers,Fox Tagline,"Selectable courier card (Expert, default)","Fast, sharp, and agile.",,Updated,,src/content/characters.ts
+COURIER-07,Couriers,Jackalope Name,"Selectable courier card (Master)",Jackalope,,Updated,,src/content/characters.ts
+COURIER-08,Couriers,Jackalope Tagline,"Selectable courier card (Master)",Blistering speed on the edge.,,Updated,,src/content/characters.ts
 HELP-01,Controls Help,Modal Title,"Header of ? Controls dialog",Controls,,Review,,src/ui/gameUi.ts
 HELP-02,Controls Help,Close Button Aria Label,"Accessibility label for close button",Close controls,,Review,,src/ui/gameUi.ts
 HELP-03,Controls Help,Tilt Controls Section,"Shown when tilt steering is selected",Tilt Controls | Carve: Tilt device left / right | Brake: Touch & hold screen,,Review,,src/ui/hudFormatting.ts

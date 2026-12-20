@@ -106,9 +106,9 @@ describe('UI formatting & architectural isolation', () => {
     expect(cards.map((c) => c.variant)).toEqual(['badger', 'gnome', 'fox', 'jackalope']);
     expect(cards.map((c) => c.skillTier)).toEqual([
       'Novice',
-      'Balanced',
       'Intermediate',
       'Expert',
+      'Master',
     ]);
     expect(cards.map((c) => c.tagline)).toEqual([
       'Steady grip on steep slopes.',
@@ -526,10 +526,10 @@ describe('UI formatting & architectural isolation', () => {
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBeCloseTo(0.5, 5);
 
-    expect(formatCampaignBandLabel('badger')).toBe('Badger Trail');
-    expect(formatCampaignBandLabel('gnome')).toBe('Gnome Trail');
-    expect(formatCampaignBandLabel('fox')).toBe('Fox Trail');
-    expect(formatCampaignBandLabel('jackalope')).toBe('Jackalope Trail');
+    expect(formatCampaignBandLabel('badger')).toBe('Novice Trail');
+    expect(formatCampaignBandLabel('gnome')).toBe('Intermediate Trail');
+    expect(formatCampaignBandLabel('fox')).toBe('Expert Trail');
+    expect(formatCampaignBandLabel('jackalope')).toBe('Master Trail');
 
     const expectedTimeoutCopy = {
       kicker: 'NIGHT HAS FALLEN',
@@ -578,7 +578,7 @@ describe('UI formatting & architectural isolation', () => {
     ).toEqual({
       kicker: 'CHAPTER 4 OF 12',
       title: 'Cedar Ridge',
-      subtitle: 'Gnome Trail',
+      subtitle: 'Intermediate Trail',
     });
 
     expect(

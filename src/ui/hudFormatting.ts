@@ -505,9 +505,9 @@ export function formatLeakCheckSummary(status: LeakCheckStatus): string {
 
 const SKIER_TIER_COLORS: Readonly<Record<SkierSkillTier, string>> = {
   Novice: '#3F735B',
-  Balanced: '#3E6E8C',
-  Intermediate: '#B55820',
-  Expert: '#B83A2D',
+  Intermediate: '#3E6E8C',
+  Expert: '#B55820',
+  Master: '#B83A2D',
 };
 
 export function formatSkierCardInfo(skier: SkierDef): SkierCardDisplayInfo {
@@ -841,13 +841,13 @@ export function evaluateTransitionVisuals(
 export function formatCampaignBandLabel(band: CampaignBand): string {
   switch (band) {
     case 'badger':
-      return 'Badger Trail';
+      return 'Novice Trail';
     case 'gnome':
-      return 'Gnome Trail';
+      return 'Intermediate Trail';
     case 'fox':
-      return 'Fox Trail';
+      return 'Expert Trail';
     case 'jackalope':
-      return 'Jackalope Trail';
+      return 'Master Trail';
   }
 }
 

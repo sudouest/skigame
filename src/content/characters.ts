@@ -6,7 +6,7 @@ export const SKIER_FOX: SkierDef = {
   id: 'skier_fox',
   name: 'Fox',
   selectable: true,
-  skillTier: 'Intermediate',
+  skillTier: 'Expert',
   tagline: 'Fast, sharp, and agile.',
   visual: {
     kind: 'procedural',
@@ -90,7 +90,7 @@ export const SKIER_JACKALOPE: SkierDef = {
   id: 'skier_jackalope',
   name: 'Jackalope',
   selectable: true,
-  skillTier: 'Expert',
+  skillTier: 'Master',
   tagline: 'Blistering speed on the edge.',
   visual: {
     kind: 'procedural',
@@ -137,7 +137,7 @@ export const SKIER_GNOME: SkierDef = {
   id: 'skier_gnome',
   name: 'Gnome',
   selectable: true,
-  skillTier: 'Balanced',
+  skillTier: 'Intermediate',
   tagline: 'Smooth, nimble carving.',
   visual: {
     kind: 'procedural',
@@ -181,7 +181,7 @@ export const SKIER_NUTCRACKER: SkierDef = {
   id: 'skier_nutcracker',
   name: 'Nutcracker',
   selectable: false,
-  skillTier: 'Intermediate',
+  skillTier: 'Expert',
   tagline: 'Iron edges on sheer ice.',
   visual: {
     kind: 'procedural',
@@ -225,7 +225,7 @@ export const SKIER_CLOCKWORK: SkierDef = {
   id: 'skier_clockwork',
   name: 'Clockwork Man',
   selectable: false,
-  skillTier: 'Balanced',
+  skillTier: 'Intermediate',
   tagline: 'Winds back the setting sun.',
   visual: {
     kind: 'procedural',

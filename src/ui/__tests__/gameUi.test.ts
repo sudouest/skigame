@@ -263,9 +263,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     ]);
     expect(skierCards.map((c) => c.findByClass('sg-skier-tier')[0]!.textContent)).toEqual([
       'Novice',
-      'Balanced',
       'Intermediate',
       'Expert',
+      'Master',
     ]);
     expect(skierCards.map((c) => c.findByClass('sg-skier-tier')[0]!.style.backgroundColor)).toEqual([
       '#3F735B',

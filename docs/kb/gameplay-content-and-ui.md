@@ -62,11 +62,11 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
 | ID | Name | Selectable | Skill Tier | Max Speed | Bag Cap | Perk |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- |
 | `skier_badger` | Badger | Yes | Novice | `25.5` | `16` | `stumbleGuard: 1` |
-| `skier_gnome` | Gnome | Yes | Balanced | `30.5` | `14` | `powderFloat: 1.65` |
-| `skier_fox` *(default)* | Fox | Yes | Intermediate | `34.5` | `12` | — |
-| `skier_jackalope` | Jackalope | Yes | Expert | `42.5` | `10` | `airBoost: 1.24` |
-| `skier_nutcracker` | Nutcracker | **No** *(preserved)* | Intermediate | `41.5` | `11` | `iceGrip: 1.65` |
-| `skier_clockwork` | Clockwork Man | **No** *(preserved)* | Balanced | `40.0` | `13` | `daylightClock: 1` |
+| `skier_gnome` | Gnome | Yes | Intermediate | `30.5` | `14` | `powderFloat: 1.65` |
+| `skier_fox` *(default)* | Fox | Yes | Expert | `34.5` | `12` | — |
+| `skier_jackalope` | Jackalope | Yes | Master | `42.5` | `10` | `airBoost: 1.24` |
+| `skier_nutcracker` | Nutcracker | **No** *(preserved)* | Expert | `41.5` | `11` | `iceGrip: 1.65` |
+| `skier_clockwork` | Clockwork Man | **No** *(preserved)* | Intermediate | `40.0` | `13` | `daylightClock: 1` |
 
 *(Unwired `ogreThrower`, `yetiFlankAmbush`, and `yetiRepellent` union members were removed from `src/content/types.ts`.)*
 
