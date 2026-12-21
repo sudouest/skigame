@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import initJolt from 'jolt-physics/wasm';
 import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url';
-import { PUSH_OFF_TUNING } from './content/campaignLevels';
+import { CAMPAIGN_LEVEL_COUNT, PUSH_OFF_TUNING } from './content/campaignLevels';
 import { DEFAULT_SKIER_ID } from './content/characters';
 import { DEFAULT_ENTRY_STAGE_ID } from './content/stages';
 import { EventBus } from './core/eventBus';
@@ -24,10 +24,14 @@ import { SkiSimulation, type TrailForkMode } from './sim/skiSimulation';
 import {
   DevPanel,
   GameUI,
+  computeNextUnlockedChapter,
   createLeakCheckStatus,
   createRenderTelemetryStats,
+  isChapterUnlocked,
+  readHighestUnlockedChapter,
   readSavedDevModePref,
   resolveDevModeEnabled,
+  writeHighestUnlockedChapter,
   writeSavedDevModePref,
   type GameUICallbacks,
   type MutableLeakCheckStatus,
@@ -111,7 +115,9 @@ export function mountSkiGame(
   const renderer = new ThreeRenderer(viewportEl, eventBus, profiler);
 
   let currentSeed = 1337;
-  let overlayMode: OverlayMode = 'start';
+  let overlayMode: OverlayMode = 'cover';
+  let highestUnlockedChapter = readHighestUnlockedChapter();
+  let selectedChapter = 1;
   let telemetryVisible = false;
   let lastObservedWorldGeneration = sim.getState().worldGeneration;
   let lastRawDtSec = FIXED_DT;
@@ -187,7 +193,7 @@ export function mountSkiGame(
   type RunPlaybackTarget = 'play' | 'start' | 'paused' | 'gameover' | 'preserveStartOrPlay';
 
   const setPlaybackState = (
-    target: 'play' | 'start' | 'paused' | 'gameover',
+    target: 'play' | 'cover' | 'start' | 'paused' | 'gameover',
     options?: { resetSteerHint?: boolean; fullInputReset?: boolean },
   ): void => {
     clearIntent();
@@ -223,8 +229,12 @@ export function mountSkiGame(
       syncPostResetPresentation();
     }
     const resolvedTarget =
-      target === 'preserveStartOrPlay' ? (overlayMode === 'start' ? 'start' : 'play') : target;
-    if (resolvedTarget === 'start') {
+      target === 'preserveStartOrPlay'
+        ? overlayMode === 'start' || overlayMode === 'cover'
+          ? overlayMode
+          : 'play'
+        : target;
+    if (resolvedTarget === 'start' || resolvedTarget === 'cover') {
       loop.resetAccumulator();
     }
     setPlaybackState(resolvedTarget, {
@@ -233,16 +243,40 @@ export function mountSkiGame(
     });
   };
 
-  const startRun = (): void => {
+  const openBook = (): void => {
+    if (overlayMode !== 'cover') return;
+    overlayMode = 'start';
+  };
+
+  const closeBook = (): void => {
+    if (overlayMode !== 'start') return;
+    overlayMode = 'cover';
+  };
+
+  const selectChapter = (levelNumber: number): void => {
+    if (isChapterUnlocked(levelNumber, highestUnlockedChapter, devModeEnabled)) {
+      selectedChapter = levelNumber;
+    }
+  };
+
+  const startRun = (chapterNumber?: number): void => {
+    const requested =
+      typeof chapterNumber === 'number' && Number.isFinite(chapterNumber)
+        ? Math.floor(chapterNumber)
+        : selectedChapter;
+    const targetLevel = isChapterUnlocked(requested, highestUnlockedChapter, devModeEnabled)
+      ? requested
+      : 1;
+    selectedChapter = targetLevel;
     transitionRun(() => {
       const st = sim.getState();
       if (
         !st.campaign.active ||
-        st.campaign.levelNumber !== 1 ||
+        st.campaign.levelNumber !== targetLevel ||
         st.tickCount > 0 ||
         st.timeRemainingSec !== st.maxTimeSec
       ) {
-        sim.startCampaignLevel(1, 'start');
+        sim.startCampaignLevel(targetLevel, 'start');
         return true;
       }
       return false;
@@ -289,10 +323,13 @@ export function mountSkiGame(
   };
 
   const returnToMenu = (): void => {
+    const targetLevel = isChapterUnlocked(selectedChapter, highestUnlockedChapter, devModeEnabled)
+      ? selectedChapter
+      : 1;
     transitionRun(() => {
       sim.reset(currentSeed, sim.getState().skierId, {
         gameMode: 'campaign',
-        campaignLevel: 1,
+        campaignLevel: targetLevel,
         forkMode: devModeEnabled ? sim.getForkMode() : 'normal',
       });
     }, 'start');
@@ -313,6 +350,7 @@ export function mountSkiGame(
     if (overlayMode === 'playing') {
       pauseRun();
     } else if (overlayMode === 'paused') {
+      if (ui.dismissSubpageIfOpen()) return;
       resumeRun();
     }
   };
@@ -355,7 +393,23 @@ export function mountSkiGame(
 
   let devPanel: DevPanel | null = null;
 
+  const unsubGoalReached = eventBus.on('GOAL_REACHED', (ev) => {
+    if (!devModeEnabled) {
+      const nextUnlocked = computeNextUnlockedChapter(highestUnlockedChapter, ev.levelNumber);
+      if (nextUnlocked > highestUnlockedChapter) {
+        highestUnlockedChapter = writeHighestUnlockedChapter(nextUnlocked);
+      }
+    }
+    const nextLevel = Math.min(CAMPAIGN_LEVEL_COUNT, ev.levelNumber + 1);
+    if (isChapterUnlocked(nextLevel, highestUnlockedChapter, devModeEnabled)) {
+      selectedChapter = nextLevel;
+    }
+  });
+
   const uiCallbacks: GameUICallbacks = {
+    onOpenBook: openBook,
+    onCloseBook: closeBook,
+    onSelectChapter: selectChapter,
     onStart: startRun,
     onStartEndless: startEndlessRun,
     onResume: resumeRun,
@@ -387,6 +441,7 @@ export function mountSkiGame(
           hudRootEl,
           {
             onSelectCampaignLevel: (levelNumber: number) => {
+              selectedChapter = levelNumber;
               transitionRun(() => {
                 sim.startCampaignLevel(levelNumber, 'qa');
               }, 'preserveStartOrPlay');
@@ -438,8 +493,11 @@ export function mountSkiGame(
     if (!sim.getAutoTimerEnabled()) {
       sim.setAutoTimerEnabled(true);
     }
+    if (!devModeEnabled && selectedChapter > highestUnlockedChapter) {
+      selectedChapter = highestUnlockedChapter;
+    }
     if (
-      overlayMode === 'start' &&
+      (overlayMode === 'start' || overlayMode === 'cover') &&
       (sim.getForkMode() !== 'normal' || sim.getStartStageId() !== DEFAULT_ENTRY_STAGE_ID)
     ) {
       returnToMenu();
@@ -470,12 +528,15 @@ export function mountSkiGame(
     tiltEnabled: false,
     tiltStatus: input.tiltStatus,
     lastInputSource: 'none' as 'none' | 'keyboard' | 'touch',
-    overlayMode: 'start' as OverlayMode,
+    overlayMode: 'cover' as OverlayMode,
+    selectedChapter: 1,
+    highestUnlockedChapter: 1,
+    allChaptersUnlocked: false,
     projectWorldToScreen: renderer.projectWorldToScreen,
   };
   const devPanelUpdateData = {
     simState: sim.getState(),
-    overlayMode: 'start' as OverlayMode,
+    overlayMode: 'cover' as OverlayMode,
     selectedStageId: sim.getStartStageId(),
     stageFlow: sim.getForkMode(),
     autoTimerEnabled: sim.getAutoTimerEnabled(),
@@ -587,6 +648,9 @@ export function mountSkiGame(
       uiUpdateData.tiltStatus = input.tiltStatus;
       uiUpdateData.lastInputSource = lastInputSource;
       uiUpdateData.overlayMode = overlayMode;
+      uiUpdateData.selectedChapter = selectedChapter;
+      uiUpdateData.highestUnlockedChapter = highestUnlockedChapter;
+      uiUpdateData.allChaptersUnlocked = devModeEnabled;
       ui.update(uiUpdateData, frameDtSec);
       if (devPanel) {
         devPanelUpdateData.simState = simState;
@@ -660,6 +724,7 @@ export function mountSkiGame(
       input.detach();
       devPanel?.dispose();
       devPanel = null;
+      unsubGoalReached();
       ui.dispose();
       renderer.dispose();
       sim.dispose();

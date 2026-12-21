@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { LEVEL_TRANSITION_TUNING } from '../../content/campaignLevels';
+import { LEVEL_TRANSITION_TUNING, getCampaignLevelDef } from '../../content/campaignLevels';
 import { getAllSkiers, getSelectableSkiers } from '../../content/characters';
 import { createInactiveLevelTransitionState } from '../../sim/contracts';
+import { SkiSimulation } from '../../sim/skiSimulation';
 import {
   buildControlsHelpModel,
+  buildStorybookControlsCards,
   computeDaylightElapsedRatio,
   computeRatio01,
   computeSunsetWarmth,
@@ -17,11 +19,13 @@ import {
   evaluateSunsetColorPalette,
   evaluateTransitionVisuals,
   formatCampaignBandLabel,
+  formatChapterStampLabel,
   formatControlsHint,
   formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
   formatLevelTransitionCopy,
+  formatPauseBookmarkSummary,
   formatPushOffPrompt,
   formatScore,
   formatSkierCardInfo,
@@ -31,6 +35,11 @@ import {
   getClockUrgency,
   getSunsetHeatTier,
 } from '../hudFormatting';
+import {
+  COVER_CLASP_KEYHOLE_SVG,
+  COVER_CLASP_STRAP_SVG,
+  getChapterStampCropPosition,
+} from '../storybookArt';
 import { HUD_STYLES } from '../styles';
 import { createLeakCheckStatus } from '../types';
 
@@ -287,13 +296,26 @@ describe('UI formatting & architectural isolation', () => {
     const goldenRuleMatch = /\.sg-hud-bar\.sg-golden-active\s*\{([^}]*)\}/.exec(HUD_STYLES);
     expect(goldenRuleMatch).not.toBeNull();
     expect(goldenRuleMatch![1]).not.toContain('border-color');
-    // Storybook folk-tale modal & refinement rules
+    // Storybook folk-tale book spread, opaque menus, translucent pause bookmark, and responsive layout rules
     expect(HUD_STYLES).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
     expect(HUD_STYLES).toContain('#F7EEDB');
     expect(HUD_STYLES).toContain('#F8E5B5');
     expect(HUD_STYLES).toContain('#356347');
     expect(HUD_STYLES).toContain('#C23B2B');
-    expect(HUD_STYLES).toContain('backdrop-filter: blur(4px);');
+    expect(HUD_STYLES).toContain('@media (min-aspect-ratio: 11/10) and (min-width: 700px)');
+    expect(HUD_STYLES).toContain('background: rgba(250, 241, 222, 0.90);');
+    expect(HUD_STYLES).toContain(".sg-overlay[data-mode='paused']");
+    expect(HUD_STYLES).toContain('.sg-pause-scrim');
+    expect(HUD_STYLES).toContain('.sg-page-flip-fwd');
+    expect(HUD_STYLES).toContain('.sg-page-flip-back');
+    expect(HUD_STYLES).toContain('.sg-cover-back-tab');
+    expect(HUD_STYLES).toContain('.sg-cover-closing');
+    expect(HUD_STYLES).toContain('grid-template-columns: repeat(6, minmax(0, 1fr));');
+    expect(HUD_STYLES).not.toContain('.sg-turn-sheet');
+    expect(HUD_STYLES).not.toContain('.sg-cover-tap-hint');
+    const helpPanelsMatch = /\.sg-help-panels\s*\{([^}]*)\}/.exec(HUD_STYLES);
+    expect(helpPanelsMatch).not.toBeNull();
+    expect(helpPanelsMatch![1]).toContain('flex: 0 0 auto;');
     expect(HUD_STYLES).toContain(".sg-toast-pill[data-overlay='true']");
     expect(HUD_STYLES).toContain(".sg-help-btn[data-alert='true']::after");
     expect(HUD_STYLES).not.toContain('.sg-steer-status');
@@ -708,5 +730,61 @@ describe('UI formatting & architectural isolation', () => {
       title: '',
       subtitle: '',
     });
+
+    const ch1 = getCampaignLevelDef(1)!;
+    expect(formatChapterStampLabel(ch1)).toEqual({
+      numberText: '1',
+      name: 'Morning Meadow',
+      bandLabel: 'Novice Trail',
+    });
+
+    const campaignSim = new SkiSimulation({ seed: 7, gameMode: 'campaign', campaignLevel: 3 });
+    expect(formatPauseBookmarkSummary(campaignSim.getState())).toEqual({
+      isCampaign: true,
+      chapterHeading: 'Chapter 3',
+      chapterName: 'Sunlit Valley',
+      primaryStatLabel: 'Score',
+      primaryStatValue: '0',
+      secondaryStatLabel: 'Delivered',
+      secondaryStatValue: '0',
+    });
+    campaignSim.dispose();
+
+    const endlessSim = new SkiSimulation({ seed: 8, gameMode: 'endless' });
+    expect(formatPauseBookmarkSummary(endlessSim.getState())).toEqual({
+      isCampaign: false,
+      chapterHeading: 'Endless Slopes',
+      chapterName: 'Free Ski · No Timer',
+      primaryStatLabel: 'Distance',
+      primaryStatValue: '0 m',
+      secondaryStatLabel: 'Score',
+      secondaryStatValue: '0',
+    });
+    endlessSim.dispose();
+
+    const deskCards = buildStorybookControlsCards(
+      { hasTouch: false, hasKeyboard: true, definitivelyNoTilt: true },
+      false,
+      true,
+    );
+    expect(deskCards.map((c) => c.diagramKind)).toEqual(['keyboard']);
+    const touchCards = buildStorybookControlsCards(
+      { hasTouch: true, hasKeyboard: false, definitivelyNoTilt: false },
+      false,
+      false,
+    );
+    expect(touchCards.map((c) => c.diagramKind)).toEqual(['touch', 'tilt']);
+    const tiltCards = buildStorybookControlsCards(
+      { hasTouch: true, hasKeyboard: true, definitivelyNoTilt: false },
+      true,
+      false,
+    );
+    expect(tiltCards.map((c) => c.diagramKind)).toEqual(['tilt', 'keyboard']);
+
+    // Chapter stamp crops center Badger meadow trail nicely & brass SVGs have no duplicate id attributes
+    expect(getChapterStampCropPosition(1, 'badger')).toBe('36% 52%');
+    expect(getChapterStampCropPosition(1, 'fox')).toBe('22% 50%');
+    expect(COVER_CLASP_KEYHOLE_SVG).not.toContain('id="');
+    expect(COVER_CLASP_STRAP_SVG).not.toContain('id="');
   });
 });

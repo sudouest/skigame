@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../core/eventBus';
 import type { ProfilerSnapshot } from '../../core/profiler';
 import type { SimEventMap } from '../../sim/contracts';
@@ -73,6 +73,10 @@ class MockElement {
     this.attributes[name] = value;
   }
 
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
+  }
+
   get className(): string {
     return this._className;
   }
@@ -142,9 +146,29 @@ class MockElement {
 
 class MockDocument {
   createdCount = 0;
+  private readonly listeners = new Map<string, Set<(ev?: unknown) => void>>();
   createElement(tag: string): MockElement {
     this.createdCount++;
     return new MockElement(tag, this);
+  }
+  addEventListener(type: string, fn: (ev?: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: (ev?: unknown) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatch(type: string, ev?: unknown): void {
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(ev);
+    }
+  }
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
   }
 }
 
@@ -208,13 +232,23 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(mountEl.findByClass('sg-btn-steer-drag')[0]!.textContent).toBe('Standard');
     expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
 
-    // Title scroll banner & intro copy (no redundant kicker subtitle or surrounding sprigs)
+    // Title ribbon banner & chapter caption (no redundant kicker subtitle or surrounding sprigs)
     expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe('Before Sunset');
     expect(mountEl.findByClass('sg-modal-kicker')).toHaveLength(0);
     expect(mountEl.findByClass('sg-sub-sprig')).toHaveLength(0);
     expect(mountEl.findByClass('sg-modal-sub')[0]!.textContent).toBe(
-      'Deliver gifts through 12 winter chapters before sundown, or ski freely in Endless Slopes!',
+      'Chapter 1 · Morning Meadow — Novice Trail',
     );
+    expect(mountEl.findByClass('sg-chapter-stamp')).toHaveLength(12);
+    expect(mountEl.findByClass('sg-cover-stage')).toHaveLength(1);
+    expect(mountEl.findByClass('sg-cover-tap-hint')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-bookmark-wrap')).toHaveLength(2);
+    expect(mountEl.findByClass('sg-pause-scrim')).toHaveLength(1);
+    expect(mountEl.findByClass('sg-turn-sheet')).toHaveLength(0);
+    // Settings dialog sits directly on .sg-root (above DevPanel stacking context)
+    const rootEl = mountEl.findByClass('sg-root')[0]!;
+    const settingsBackdropEl = mountEl.findByClass('sg-settings-backdrop')[0]!;
+    expect(settingsBackdropEl.parentElement).toBe(rootEl);
 
     const profiler: ProfilerSnapshot = {
       frameMs: 4.2,
@@ -285,37 +319,49 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       expect(portrait.innerHTML).toContain('<svg');
     }
 
-    // Circular '?' help modal toggles cleanly with zero DOM allocations and adapts to capabilities/mode
+    // Opaque '?' Controls & Help book page toggles cleanly with zero DOM allocations and adapts to capabilities/mode
+    const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
+    const menuPage = mountEl.findByClass('sg-menu-page')[0]!;
     const helpBtn = mountEl.findByClass('sg-btn-help')[0]!;
-    const helpBackdrop = mountEl.findByClass('sg-help-backdrop')[0]!;
-    const helpModal = mountEl.findByClass('sg-help-modal')[0]!;
-    const helpCloseBtn = mountEl.findByClass('sg-help-close')[0]!;
-    const helpGroups = helpModal.findByClass('sg-help-group');
-    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
+    const helpPage = mountEl.findByClass('sg-help-page')[0]!;
+    const helpCloseBtn = mountEl.findByClass('sg-cover-back-tab')[0]!;
+    const helpGroups = helpPage.findByClass('sg-help-group');
+    expect(helpPage.classList.contains('sg-hidden')).toBe(true);
     expect(helpBtn.attributes['aria-expanded']).toBe('false');
     helpBtn.click();
-    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(false);
+    expect(helpPage.classList.contains('sg-hidden')).toBe(false);
+    expect(menuPage.classList.contains('sg-hidden')).toBe(true);
+    expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(true);
+    expect(overlayEl.dataset.mode).toBe('help');
     expect(helpBtn.attributes['aria-expanded']).toBe('true');
     const initialPrimaryHeading = helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent;
     const initialPrimaryHtml = helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML;
-    expect(initialPrimaryHeading).toBe('Keyboard Controls');
+    expect(initialPrimaryHeading).toBe('Keyboard');
     expect(initialPrimaryHtml).toContain('A');
     expect(initialPrimaryHtml).toContain('D');
     expect(initialPrimaryHtml).toContain('S');
     expect(initialPrimaryHtml).toContain('Esc');
-    expect(initialPrimaryHtml).not.toContain('Space');
     expect(initialPrimaryHtml).not.toMatch(/jump/i);
     expect(initialPrimaryHtml).not.toContain('2-finger');
     expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
     helpCloseBtn.click();
-    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
+    expect(helpPage.classList.contains('sg-hidden')).toBe(true);
+    expect(menuPage.classList.contains('sg-hidden')).toBe(false);
+    expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
     expect(helpBtn.attributes['aria-expanded']).toBe('false');
     helpBtn.click();
-    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(false);
+    expect(helpPage.classList.contains('sg-hidden')).toBe(false);
+    expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(true);
 
-    // Start + Skier selection + steering toggle controls
+    // Start + Skier selection + steering toggle controls (inside Settings popover)
+    const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
+    const settingsBackdrop = mountEl.findByClass('sg-settings-backdrop')[0]!;
+    expect(settingsBackdrop.classList.contains('sg-hidden')).toBe(true);
+    settingsBtn.click();
+    expect(settingsBackdrop.classList.contains('sg-hidden')).toBe(false);
     mountEl.findByClass('sg-cta-primary')[0]!.click();
-    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
+    expect(helpPage.classList.contains('sg-hidden')).toBe(true);
+    expect(settingsBackdrop.classList.contains('sg-hidden')).toBe(true);
     skierCards[0]!.click();
     expect(selectedSkier).toBe('skier_badger');
     skierCards[3]!.click();
@@ -343,7 +389,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     // Re-open help momentarily to verify transition to 'playing' auto-closes it
     helpBtn.click();
-    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(false);
+    expect(helpPage.classList.contains('sg-hidden')).toBe(false);
 
     // Advance 9 seconds without steering -> lazy hint appears
     for (let s = 0; s < 9; s++) {
@@ -365,19 +411,18 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     }
 
     expect(doc.createdCount).toBe(createdAtInit);
-    expect(helpBackdrop.classList.contains('sg-hidden')).toBe(true);
+    expect(helpPage.classList.contains('sg-hidden')).toBe(true);
     expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-hint-pill')[0]!.textContent).toContain('Tilt Device');
     expect(mountEl.findByClass('sg-hint-pill')[0]!.textContent).not.toMatch(/jump|tap|space/i);
-    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
+    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt to Steer');
     expect(helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toMatch(/jump|tap|space/i);
     expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(false);
-    expect(helpGroups[1]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toMatch(/jump|space/i);
     expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.attributes['aria-pressed']).toBe('true');
     expect(mountEl.findByClass('sg-btn-steer-drag')[0]!.attributes['aria-pressed']).toBe('false');
     expect(mountEl.findByClass('sg-telemetry')[0]!.classList.contains('sg-hidden')).toBe(false);
-    expect(mountEl.findByClass('sg-overlay')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(overlayEl.classList.contains('sg-hidden')).toBe(true);
 
     // Warning toast triggers if tilt fails while playing, and unsupported disables tilt segment
     ui.update(
@@ -413,7 +458,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     expect(mountEl.findByClass('sg-toast-pill')[0]!.classList.contains('sg-hidden')).toBe(false);
 
-    // Paused & Gameover overlay transitions hide topbar and update banner, summary strip, CTA label, and secondary actions
+    // Paused bookmark & Gameover bookmark hide topbar, keep overlay mode explicit, and show live actions
     ui.update(
       {
         simState: { ...sim.getState(), paused: true },
@@ -430,12 +475,14 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0.016,
     );
     expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(overlayEl.dataset.mode).toBe('paused');
+    expect(mountEl.findByClass('sg-book-stage')[0]!.classList.contains('sg-hidden')).toBe(true);
+    const pauseBookmark = mountEl.findByClass('sg-pause-bookmark-wrap')[0]!;
+    expect(pauseBookmark.classList.contains('sg-hidden')).toBe(false);
+    expect(pauseBookmark.findByClass('sg-bookmark-title')[0]!.textContent).toBe('Journey Paused');
+    expect(pauseBookmark.findByClass('sg-bookmark-resume')[0]!.textContent).toBe('Resume Run');
     expect(mountEl.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.dataset.disabled).toBe('true');
-    expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe('Run Paused');
-    expect(mountEl.findByClass('sg-summary-strip')[0]!.classList.contains('sg-hidden')).toBe(false);
-    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Resume Run');
-    expect(mountEl.findByClass('sg-secondary-actions')[0]!.classList.contains('sg-hidden')).toBe(false);
 
     ui.update(
       {
@@ -453,10 +500,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0.016,
     );
     expect(mountEl.findByClass('sg-topbar')[0]!.classList.contains('sg-hidden')).toBe(true);
-    expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe("Time's Up!");
-    expect(mountEl.findByClass('sg-summary-strip')[0]!.classList.contains('sg-hidden')).toBe(false);
-    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Ski Again');
-    expect(mountEl.findByClass('sg-secondary-actions')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(overlayEl.dataset.mode).toBe('gameover');
+    expect(mountEl.findByClass('sg-gameover-wrap')[0]!.classList.contains('sg-hidden')).toBe(false);
+    expect(mountEl.findByClass('sg-gameover-restart')[0]!.textContent).toBe('Ski Again');
     expect(doc.createdCount).toBe(createdAtInit);
 
     ui.dispose();
@@ -990,9 +1036,8 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     const fsBtn = mountEl.findByClass('sg-btn-fullscreen')[0]!;
     expect(fsBtn.classList.contains('sg-hidden')).toBe(true);
 
-    const buttons = mountEl.findByClass('sg-cta-secondary');
-    const menuBtn = buttons.find((b) => b.textContent === 'Main Menu')!;
-    expect(menuBtn.classList.contains('sg-hidden')).toBe(true);
+    const menuBtn = mountEl.findByClass('sg-bookmark-menu')[0]!;
+    expect(mountEl.findByClass('sg-pause-bookmark-wrap')[0]!.classList.contains('sg-hidden')).toBe(true);
 
     ui.update(
       {
@@ -1010,6 +1055,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0.016,
     );
 
+    expect(mountEl.findByClass('sg-pause-bookmark-wrap')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(menuBtn.classList.contains('sg-hidden')).toBe(false);
     menuBtn.click();
     expect(menuCalls).toBe(1);
@@ -1115,7 +1161,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     expect(mountMac.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(true);
     expect(mountMac.findByClass('sg-help-btn')[0]!.dataset.alert).toBe('false');
-    expect(mountMac.findByClass('sg-help-heading')[0]!.textContent).toBe('Keyboard Controls');
+    expect(mountMac.findByClass('sg-help-heading')[0]!.textContent).toBe('Keyboard');
     expect(mountMac.findByClass('sg-help-group')[1]!.classList.contains('sg-hidden')).toBe(true);
     uiMac.dispose();
     simMac.dispose();
@@ -1152,7 +1198,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0,
     );
     expect(mountUnsup.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(true);
-    expect(mountUnsup.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch Controls');
+    expect(mountUnsup.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch & Drag');
     expect(mountUnsup.findByClass('sg-help-btn')[0]!.dataset.alert).toBe('false');
     uiUnsup.dispose();
     simUnsup.dispose();
@@ -1193,8 +1239,8 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0,
     );
     expect(seg.classList.contains('sg-hidden')).toBe(false);
-    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch Controls');
-    expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
+    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch & Drag');
+    expect(helpGroups[1]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Optional Tilt');
 
     // Click Tilt on start menu -> fails with 'no-sensor' while paused (dt = 0)
     tiltBtn.click();
@@ -1261,7 +1307,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     standardBtn.click();
     expect(toast.classList.contains('sg-hidden')).toBe(true);
 
-    // Switching to active Tilt on phone shows Tilt Controls without keyboard section
+    // Switching to active Tilt on phone shows Tilt to Steer without keyboard section
     uiPhone.update(
       {
         simState: simPhone.getState(),
@@ -1277,11 +1323,12 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0,
     );
-    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
-    expect(helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toMatch(/jump|tap|space/i);
+    expect(helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt to Steer');
+    expect(helpGroups[0]!.findByClass('sg-help-lines')[0]!.innerHTML).not.toMatch(/jump|space/i);
     expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
     expect(helpStatus.classList.contains('sg-hidden')).toBe(true);
     expect(helpBtn.dataset.alert).toBe('false');
+    expect(mountPhone.findByClass('sg-btn-settings')[0]!.dataset.alert).toBe('false');
     expect(docPhone.createdCount).toBe(createdPhone);
 
     uiPhone.dispose();
@@ -1305,7 +1352,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     const hybridGroups = mountHybrid.findByClass('sg-help-group');
     expect(hybridGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Keyboard');
-    expect(hybridGroups[1]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch');
+    expect(hybridGroups[1]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Touch & Drag');
     expect(hybridGroups[1]!.classList.contains('sg-hidden')).toBe(false);
 
     uiHybrid.update(
@@ -1323,7 +1370,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0,
     );
-    expect(hybridGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt Controls');
+    expect(hybridGroups[0]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Tilt to Steer');
     expect(hybridGroups[1]!.findByClass('sg-help-heading')[0]!.textContent).toBe('Keyboard');
 
     uiHybrid.dispose();
@@ -1378,7 +1425,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     const startBtn = mountEl.findByClass('sg-cta-primary')[0]!;
     const endlessBtn = mountEl.findByClass('sg-cta-endless')[0]!;
-    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Alpine Journey');
+    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Start Journey');
     expect(endlessBtn.textContent).toContain('Endless Slopes');
 
     ui.update(
@@ -1403,7 +1450,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(startCount).toBe(1);
     expect(endlessCount).toBe(1);
 
-    // Pause during active campaign reveals Retry Level button
+    // Pause bookmark during active campaign reveals Restart Chapter button
     ui.update(
       {
         simState: sim.getState(),
@@ -1419,9 +1466,8 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0.016,
     );
-    const retryBtn = mountEl
-      .findByClass('sg-cta-secondary')
-      .find((b) => b.dataset.action === 'retry-level')!;
+    const retryBtn = mountEl.findByClass('sg-bookmark-restart')[0]!;
+    expect(retryBtn.dataset.action).toBe('retry-level');
     expect(retryBtn.classList.contains('sg-hidden')).toBe(false);
     retryBtn.click();
     expect(retryCount).toBe(1);
@@ -2188,6 +2234,347 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       sim.dispose();
     } finally {
       (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  });
+
+  it('drives full storybook navigation (cover -> menu -> chapter select -> help -> game -> pause bookmark -> help -> bookmark -> menu)', () => {
+    vi.useFakeTimers();
+    try {
+      const doc = new MockDocument();
+      const mountEl = new MockElement('div', doc);
+      const eventBus = new EventBus<SimEventMap>();
+      const sim = new SkiSimulation({ seed: 303, gameMode: 'campaign', campaignLevel: 1, eventBus });
+
+      let openBookCalls = 0;
+      let closeBookCalls = 0;
+      const selectedChapters: number[] = [];
+      const startedChapters: Array<number | undefined> = [];
+      let resumeCalls = 0;
+      let retryCalls = 0;
+      let menuCalls = 0;
+
+      const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+        onOpenBook: () => {
+          openBookCalls++;
+        },
+        onCloseBook: () => {
+          closeBookCalls++;
+        },
+        onSelectChapter: (lvl) => {
+          selectedChapters.push(lvl);
+        },
+        onStart: (lvl) => {
+          startedChapters.push(lvl);
+        },
+        onStartEndless: () => {},
+        onResume: () => {
+          resumeCalls++;
+        },
+        onRestart: () => {},
+        onRetryLevel: () => {
+          retryCalls++;
+        },
+        onReturnToMenu: () => {
+          menuCalls++;
+        },
+        onSelectSkier: () => {},
+        onTogglePause: () => {},
+        onToggleBlizzard: () => {},
+        onToggleDebugDraw: () => {},
+        onToggleTelemetry: () => {},
+        onSetTiltEnabled: () => {},
+      });
+      const createdAtInit = doc.createdCount;
+
+      const profiler: ProfilerSnapshot = {
+        frameMs: 4,
+        simMs: 1,
+        renderMs: 2,
+        streamMs: 0.2,
+        avgFrameMs: 16,
+        avgSimMs: 1,
+        avgRenderMs: 2,
+        maxFrameMs: 6,
+        maxSimMs: 2,
+        fps: 60,
+        simSteps: 1,
+      };
+      const update = (
+        overlayMode: 'cover' | 'start' | 'playing' | 'paused' | 'gameover',
+        extras?: {
+          selectedChapter?: number;
+          highestUnlockedChapter?: number;
+          allChaptersUnlocked?: boolean;
+        },
+      ): void => {
+        ui.update(
+          {
+            simState: sim.getState(),
+            profiler,
+            renderStats: createRenderTelemetryStats(),
+            leakStatus: createLeakCheckStatus(),
+            hasSteered: true,
+            debugDrawEnabled: false,
+            telemetryVisible: false,
+            tiltEnabled: false,
+            tiltStatus: 'unsupported',
+            overlayMode,
+            ...extras,
+          },
+          0.016,
+        );
+      };
+
+      const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
+      const coverStage = mountEl.findByClass('sg-cover-stage')[0]!;
+      const coverBtn = mountEl.findByClass('sg-cover-open-btn')[0]!;
+      const coverBackBtn = mountEl.findByClass('sg-cover-back-tab')[0]!;
+      const topLeftBough = mountEl.findByClass('sg-book-bough-tl')[0]!;
+      const bookStage = mountEl.findByClass('sg-book-stage')[0]!;
+      const menuPage = mountEl.findByClass('sg-menu-page')[0]!;
+      const helpPage = mountEl.findByClass('sg-help-page')[0]!;
+      const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
+      const settingsBackdrop = mountEl.findByClass('sg-settings-backdrop')[0]!;
+      const pauseScrim = mountEl.findByClass('sg-pause-scrim')[0]!;
+      const bookmarkWrap = mountEl.findByClass('sg-pause-bookmark-wrap')[0]!;
+      const toast = mountEl.findByClass('sg-toast-pill')[0]!;
+      const stamps = mountEl.findByClass('sg-chapter-stamp');
+
+      // 1. Launch cover (opaque, no "Tap to Begin" hint, no back-to-cover tab)
+      expect(mountEl.findByClass('sg-cover-tap-hint')).toHaveLength(0);
+      expect(mountEl.findByClass('sg-turn-sheet')).toHaveLength(0);
+      update('cover', { selectedChapter: 1, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      expect(overlayEl.dataset.mode).toBe('cover');
+      expect(coverStage.classList.contains('sg-hidden')).toBe(false);
+      expect(bookStage.classList.contains('sg-hidden')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(true);
+      coverBtn.click();
+      coverBtn.click(); // duplicate click within same frame fires once
+      expect(openBookCalls).toBe(1);
+
+      // 2. Main Menu spread (opaque) with Chapter 1-2 unlocked, 3-12 locked
+      update('start', { selectedChapter: 1, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      expect(overlayEl.dataset.mode).toBe('start');
+      expect(bookStage.classList.contains('sg-hidden')).toBe(false);
+      expect(menuPage.classList.contains('sg-hidden')).toBe(false);
+      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
+      expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
+      expect(stamps[0]!.dataset.locked).toBe('false');
+      expect(stamps[1]!.dataset.locked).toBe('false');
+      expect(stamps[2]!.dataset.locked).toBe('true');
+
+      // Clicking locked stamp shows warning toast & does not select
+      stamps[2]!.click();
+      expect(selectedChapters).toEqual([]);
+      expect(toast.classList.contains('sg-hidden')).toBe(false);
+      expect(toast.textContent).toContain('Complete Chapter 2 to unlock');
+
+      // Clicking unlocked Chapter 2 selects it & passes chapter to onStart
+      stamps[1]!.click();
+      expect(selectedChapters).toEqual([2]);
+      mountEl.findByClass('sg-cta-primary')[0]!.click();
+      expect(startedChapters).toEqual([2]);
+
+      // QA unlockAll unlocks Chapter 12 stamp
+      update('start', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: true });
+      expect(stamps[11]!.dataset.locked).toBe('false');
+      stamps[11]!.click();
+      expect(selectedChapters).toEqual([2, 12]);
+
+      // 3. Open Help from Main Menu -> light page flip forward -> back to Menu -> flip back
+      mountEl.findByClass('sg-btn-help')[0]!.click();
+      expect(overlayEl.dataset.mode).toBe('help');
+      expect(menuPage.classList.contains('sg-hidden')).toBe(true);
+      expect(helpPage.classList.contains('sg-hidden')).toBe(false);
+      expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
+      expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
+      expect(coverBackBtn.attributes['aria-label']).toBe('Back to Menu');
+
+      expect(ui.dismissSubpageIfOpen()).toBe(true);
+      expect(overlayEl.dataset.mode).toBe('start');
+      expect(helpPage.classList.contains('sg-hidden')).toBe(true);
+      expect(menuPage.classList.contains('sg-hidden')).toBe(false);
+      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
+      expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
+      expect(coverBackBtn.attributes['aria-label']).toBe('Return to Cover');
+
+      // 3b. Escape closes Settings/Help on Main Menu WITHOUT closing the book to Cover
+      settingsBtn.click();
+      expect(settingsBackdrop.classList.contains('sg-hidden')).toBe(false);
+      doc.dispatch('keydown', { key: 'Escape' });
+      expect(settingsBackdrop.classList.contains('sg-hidden')).toBe(true);
+      expect(closeBookCalls).toBe(0);
+
+      mountEl.findByClass('sg-btn-help')[0]!.click();
+      expect(overlayEl.dataset.mode).toBe('help');
+      doc.dispatch('keydown', { key: 'Escape' });
+      expect(overlayEl.dataset.mode).toBe('start');
+      expect(closeBookCalls).toBe(0);
+
+      // 3c. Escape on Main Menu (no subpage open) closes book to Cover
+      let menuEscStopped = false;
+      let menuEscPrevented = false;
+      doc.dispatch('keydown', {
+        key: 'Escape',
+        stopPropagation: () => {
+          menuEscStopped = true;
+        },
+        preventDefault: () => {
+          menuEscPrevented = true;
+        },
+      });
+      expect(menuEscStopped).toBe(true);
+      expect(menuEscPrevented).toBe(true);
+      expect(closeBookCalls).toBe(1);
+
+      // Cover tab click also triggers onCloseBook once (duplicate ignored)
+      update('cover', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      expect(coverStage.classList.contains('sg-cover-closing')).toBe(true);
+      expect(bookStage.classList.contains('sg-book-closing')).toBe(true);
+      expect(bookStage.classList.contains('sg-hidden')).toBe(false);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(true);
+      vi.advanceTimersByTime(460);
+      expect(coverStage.classList.contains('sg-cover-closing')).toBe(false);
+      expect(bookStage.classList.contains('sg-book-closing')).toBe(false);
+      expect(bookStage.classList.contains('sg-hidden')).toBe(true);
+
+      // Re-open book -> back to Main Menu with preserved chapter 2 selection
+      coverBtn.click();
+      expect(openBookCalls).toBe(2);
+      update('start', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
+      expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
+      expect(stamps[1]!.dataset.selected).toBe('true');
+
+      coverBackBtn.click();
+      coverBackBtn.click(); // duplicate click ignored
+      expect(closeBookCalls).toBe(2);
+      update('cover', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      expect(coverStage.classList.contains('sg-cover-closing')).toBe(true);
+      expect(bookStage.classList.contains('sg-hidden')).toBe(false);
+      vi.advanceTimersByTime(460);
+      expect(coverStage.classList.contains('sg-cover-closing')).toBe(false);
+      expect(bookStage.classList.contains('sg-hidden')).toBe(true);
+
+      coverBtn.click();
+      update('start', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
+
+      // 4. Active play -> Pause bookmark (frosted scrim fades in) -> resume (scrim/bookmark exit smoothly)
+      update('playing');
+      expect(overlayEl.classList.contains('sg-hidden')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(true);
+      update('paused');
+      expect(overlayEl.dataset.mode).toBe('paused');
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(true);
+      expect(pauseScrim.classList.contains('sg-hidden')).toBe(false);
+      expect(pauseScrim.classList.contains('sg-pause-scrim-visible')).toBe(true);
+      expect(bookmarkWrap.classList.contains('sg-hidden')).toBe(false);
+      expect(bookmarkWrap.classList.contains('sg-bookmark-entering')).toBe(true);
+      expect(bookmarkWrap.attributes['data-input-ignore']).toBe('true');
+      expect(bookStage.classList.contains('sg-hidden')).toBe(true);
+
+      update('playing');
+      expect(overlayEl.classList.contains('sg-hidden')).toBe(true);
+      expect(pauseScrim.classList.contains('sg-pause-scrim-visible')).toBe(false);
+      expect(bookmarkWrap.classList.contains('sg-bookmark-exiting')).toBe(true);
+      expect(bookmarkWrap.attributes['data-input-ignore']).toBeUndefined();
+      vi.advanceTimersByTime(260);
+      expect(pauseScrim.classList.contains('sg-hidden')).toBe(true);
+      expect(bookmarkWrap.classList.contains('sg-hidden')).toBe(true);
+
+      update('paused');
+
+      // 5. Open Help from Pause Bookmark -> closes back to Pause Bookmark (NOT straight into game!)
+      mountEl.findByClass('sg-bookmark-help')[0]!.click();
+      expect(overlayEl.dataset.mode).toBe('help');
+      expect(bookStage.classList.contains('sg-hidden')).toBe(false);
+      expect(bookmarkWrap.classList.contains('sg-hidden')).toBe(true);
+      expect(pauseScrim.classList.contains('sg-hidden')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
+      expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
+      expect(coverBackBtn.attributes['aria-label']).toBe('Back to Pause');
+      coverBackBtn.click();
+      expect(overlayEl.dataset.mode).toBe('paused');
+      expect(bookStage.classList.contains('sg-hidden')).toBe(true);
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(true);
+      expect(bookmarkWrap.classList.contains('sg-hidden')).toBe(false);
+      expect(pauseScrim.classList.contains('sg-pause-scrim-visible')).toBe(true);
+
+      // 6. Pause bookmark actions
+      bookmarkWrap.findByClass('sg-bookmark-resume')[0]!.click();
+      bookmarkWrap.findByClass('sg-bookmark-restart')[0]!.click();
+      bookmarkWrap.findByClass('sg-bookmark-menu')[0]!.click();
+      expect(resumeCalls).toBe(1);
+      expect(retryCalls).toBe(1);
+      expect(menuCalls).toBe(1);
+
+      // Cover tab stays hidden on GameOver too
+      update('gameover');
+      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(true);
+      update('paused');
+
+      // Zero per-frame DOM node allocations across full journey
+      expect(doc.createdCount).toBe(createdAtInit);
+
+      // Verify Escape closes Help over Pause WITHOUT bubbling to window (no accidental unpause!)
+      mountEl.findByClass('sg-bookmark-help')[0]!.click();
+      expect(overlayEl.dataset.mode).toBe('help');
+      expect(mountEl.findByClass('sg-bookmark-help')[0]!.attributes['aria-expanded']).toBe('true');
+      let escStopped = false;
+      let escPrevented = false;
+      doc.dispatch('keydown', {
+        key: 'Escape',
+        stopPropagation: () => {
+          escStopped = true;
+        },
+        preventDefault: () => {
+          escPrevented = true;
+        },
+      });
+      expect(escStopped).toBe(true);
+      expect(escPrevented).toBe(true);
+      expect(overlayEl.dataset.mode).toBe('paused');
+      expect(mountEl.findByClass('sg-bookmark-help')[0]!.attributes['aria-expanded']).toBe('false');
+
+      // Verify Enter/Space on Cover opens book cleanly, stops propagation, and ignores editable targets/modifiers
+      update('cover', { selectedChapter: 1, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      const prevOpenCalls = openBookCalls;
+      doc.dispatch('keydown', { key: 'Enter', target: { tagName: 'SELECT' } });
+      doc.dispatch('keydown', { key: ' ', ctrlKey: true });
+      expect(openBookCalls).toBe(prevOpenCalls);
+      let spaceStopped = false;
+      let spacePrevented = false;
+      doc.dispatch('keydown', {
+        key: ' ',
+        code: 'Space',
+        stopPropagation: () => {
+          spaceStopped = true;
+        },
+        preventDefault: () => {
+          spacePrevented = true;
+        },
+      });
+      expect(openBookCalls).toBe(prevOpenCalls + 1);
+      expect(spaceStopped).toBe(true);
+      expect(spacePrevented).toBe(true);
+
+      // Verify book exit veil clears immediately when pausing right after starting
+      update('start');
+      update('playing');
+      update('paused');
+      expect(mountEl.findByClass('sg-book-exit-veil')[0]!.classList.contains('sg-hidden')).toBe(true);
+
+      expect(doc.listenerCount('keydown')).toBe(1);
+      ui.dispose();
+      expect(doc.listenerCount('keydown')).toBe(0);
+      sim.dispose();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

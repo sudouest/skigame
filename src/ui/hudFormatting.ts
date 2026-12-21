@@ -2,11 +2,17 @@ import {
   CAMPAIGN_LEVEL_COUNT,
   ENDLESS_MODE_NAME,
   type CampaignBand,
+  type CampaignLevelDef,
 } from '../content/campaignLevels';
 import type { SkierDef, SkierSkillTier } from '../content/types';
 import type { TiltControlStatus } from '../core/input';
 import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
-import type { CampaignState, LevelTransitionState, SimEventMap } from '../sim/contracts';
+import type {
+  CampaignState,
+  LevelTransitionState,
+  ReadonlySimState,
+  SimEventMap,
+} from '../sim/contracts';
 import type { LeakCheckStatus } from './types';
 
 export interface SkierCardDisplayInfo {
@@ -956,4 +962,129 @@ export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionC
         subtitle: '',
       };
   }
+}
+
+export interface ChapterStampLabelInfo {
+  readonly numberText: string;
+  readonly name: string;
+  readonly bandLabel: string;
+}
+
+export function formatChapterStampLabel(level: CampaignLevelDef): ChapterStampLabelInfo {
+  return {
+    numberText: `${level.levelNumber}`,
+    name: level.name,
+    bandLabel: formatCampaignBandLabel(level.band),
+  };
+}
+
+export interface PauseBookmarkSummary {
+  readonly isCampaign: boolean;
+  readonly chapterHeading: string;
+  readonly chapterName: string;
+  readonly primaryStatLabel: string;
+  readonly primaryStatValue: string;
+  readonly secondaryStatLabel: string;
+  readonly secondaryStatValue: string;
+}
+
+export function formatPauseBookmarkSummary(simState: ReadonlySimState): PauseBookmarkSummary {
+  if (simState.campaign.active) {
+    return {
+      isCampaign: true,
+      chapterHeading: `Chapter ${simState.campaign.levelNumber}`,
+      chapterName: simState.campaign.levelName,
+      primaryStatLabel: 'Score',
+      primaryStatValue: formatScore(simState.score),
+      secondaryStatLabel: 'Delivered',
+      secondaryStatValue: `${simState.deliveredTotal}`,
+    };
+  }
+  return {
+    isCampaign: false,
+    chapterHeading: ENDLESS_MODE_NAME,
+    chapterName: 'Free Ski · No Timer',
+    primaryStatLabel: 'Distance',
+    primaryStatValue: formatDistanceM(simState.distanceM),
+    secondaryStatLabel: 'Score',
+    secondaryStatValue: formatScore(simState.score),
+  };
+}
+
+export interface StorybookControlsCardInfo {
+  readonly diagramKind: 'tilt' | 'touch' | 'keyboard';
+  readonly heading: string;
+  readonly summaryHtml: string;
+}
+
+/**
+ * Produces accurate device-aware visual control guidance for the Help book page's
+ * "The Controls" panel without mentioning non-existent postboxes or fallen logs.
+ */
+export function buildStorybookControlsCards(
+  capabilities: DeviceInputCapabilities,
+  tiltSelected: boolean,
+  tiltToggleHidden: boolean,
+): readonly StorybookControlsCardInfo[] {
+  const cards: StorybookControlsCardInfo[] = [];
+
+  if (tiltSelected && !tiltToggleHidden) {
+    cards.push({
+      diagramKind: 'tilt',
+      heading: 'Tilt to Steer',
+      summaryHtml:
+        '<strong>Carve:</strong> Lean device left / right<br/><strong>Brake:</strong> Touch &amp; hold screen<br/><strong>Push off:</strong> Swipe forward',
+    });
+    if (capabilities.hasKeyboard) {
+      cards.push({
+        diagramKind: 'keyboard',
+        heading: 'Keyboard',
+        summaryHtml:
+          '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Space</span> push off · <span class="sg-kbd">Esc</span> pause',
+      });
+    }
+    return cards;
+  }
+
+  if (capabilities.hasTouch && !capabilities.hasKeyboard) {
+    cards.push({
+      diagramKind: 'touch',
+      heading: 'Touch & Drag',
+      summaryHtml:
+        '<strong>Carve:</strong> Drag left / right<br/><strong>Brake:</strong> 2-finger hold<br/><strong>Push off:</strong> Swipe forward',
+    });
+    if (!tiltToggleHidden) {
+      cards.push({
+        diagramKind: 'tilt',
+        heading: 'Optional Tilt',
+        summaryHtml: 'Enable <strong>Tilt</strong> in Settings to lean left &amp; right.',
+      });
+    }
+    return cards;
+  }
+
+  if (capabilities.hasKeyboard && !capabilities.hasTouch) {
+    cards.push({
+      diagramKind: 'keyboard',
+      heading: 'Keyboard',
+      summaryHtml:
+        '<strong>Carve:</strong> <span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows<br/><strong>Brake:</strong> <span class="sg-kbd">S</span> or <span class="sg-kbd">↓</span><br/><strong>Push off:</strong> <span class="sg-kbd">Space</span> · <strong>Pause:</strong> <span class="sg-kbd">Esc</span>',
+    });
+    return cards;
+  }
+
+  cards.push(
+    {
+      diagramKind: 'keyboard',
+      heading: 'Keyboard',
+      summaryHtml:
+        '<span class="sg-kbd">A</span>/<span class="sg-kbd">D</span> or Arrows carve · <span class="sg-kbd">S</span> brake · <span class="sg-kbd">Space</span> push off · <span class="sg-kbd">Esc</span> pause',
+    },
+    {
+      diagramKind: 'touch',
+      heading: 'Touch & Drag',
+      summaryHtml: '<strong>Drag</strong> carve · <strong>2-finger hold</strong> brake · <strong>Swipe</strong> push off',
+    },
+  );
+  return cards;
 }

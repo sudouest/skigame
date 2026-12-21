@@ -1,11 +1,22 @@
-import { CAMPAIGN_MODE_NAME, ENDLESS_MODE_NAME } from '../content/campaignLevels';
+import {
+  CAMPAIGN_LEVEL_COUNT,
+  ENDLESS_MODE_NAME,
+  getAllCampaignLevels,
+  getCampaignLevelDef,
+} from '../content/campaignLevels';
 import { getSelectableSkiers } from '../content/characters';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
-import { INPUT_IGNORE_ATTR, type TiltControlStatus } from '../core/input';
+import {
+  INPUT_IGNORE_ATTR,
+  isEditableKeyboardTarget,
+  type TiltControlStatus,
+} from '../core/input';
 import { clamp, damp, lerp, smoothstep } from '../core/math';
 import type { LevelTransitionState, ReadonlySimState, SimEventMap } from '../sim/contracts';
+import { isChapterUnlocked } from './campaignProgress';
 import {
   buildControlsHelpModel,
+  buildStorybookControlsCards,
   computeDaylightElapsedRatio,
   computeRatio01,
   createSunsetBarVisualState,
@@ -15,11 +26,13 @@ import {
   evaluateSunsetColorPalette,
   evaluateTransitionVisuals,
   formatCampaignGoalDisplay,
+  formatChapterStampLabel,
   formatControlsHint,
   formatDeliveryScrollCallout,
   formatDistanceM,
   formatLeakCheckSummary,
   formatLevelTransitionCopy,
+  formatPauseBookmarkSummary,
   formatPushOffPrompt,
   formatScore,
   formatSkierCardInfo,
@@ -32,6 +45,30 @@ import {
   type SunsetBarVisualState,
   type SunsetHeatTier,
 } from './hudFormatting';
+import {
+  BOOK_WINTER_BOUGH_SVG,
+  BOOKMARK_CORD_SVG,
+  BOOKMARK_CORNER_SVG,
+  BOOKMARK_TASSEL_SVG,
+  CHAPTER_LOCK_SVG,
+  COVER_BACK_FLOURISH_SVG,
+  CONTROLS_KEYBOARD_SVG,
+  CONTROLS_TILT_SVG,
+  CONTROLS_TOUCH_SVG,
+  COVER_CLASP_KEYHOLE_SVG,
+  COVER_CLASP_STRAP_SVG,
+  COVER_CORNER_SVG,
+  COVER_SCENE_URL,
+  ENDLESS_STAMP_SVG,
+  HELP_HAZARDS_URL,
+  HELP_MISSION_URL,
+  MENU_VISTA_URL,
+  OPEN_BOOK_ICON_SVG,
+  SETTINGS_GEAR_SVG,
+  STAMP_BAND_URLS,
+  STORYBOOK_RIBBON_SVG,
+  getChapterStampCropPosition,
+} from './storybookArt';
 import { HUD_STYLES } from './styles';
 import type {
   GameUICallbacks,
@@ -45,6 +82,10 @@ const LAZY_HINT_DELAY_SEC = 8.0;
 const DELIVERY_POPUP_POOL_SIZE = 4;
 const DEV_UNLOCK_TAP_COUNT = 5;
 const DEV_UNLOCK_TAP_MAX_GAP_MS = 800;
+const COVER_OPEN_ANIM_MS = 480;
+const COVER_CLOSE_ANIM_MS = 440;
+const BOOK_EXIT_ANIM_MS = 440;
+const PAUSE_EXIT_ANIM_MS = 240;
 
 const CORNER_VINE_LEFT_SVG =
   '<svg viewBox="0 0 24 44" aria-hidden="true">' +
@@ -164,65 +205,6 @@ const DELIVERY_SUN_ICON_SVG =
   '<circle cx="12" cy="12" r="5.1" fill="#FFE169" stroke="#9C5C16" stroke-width="0.95"/>' +
   '</svg>';
 
-const TITLE_BANNER_SVG =
-  '<svg viewBox="0 0 340 98" aria-hidden="true">' +
-  // Symmetrical botanical sprigs fanning behind the peaks
-  '<g stroke="#543620" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
-  '<path d="M122 36C106 31 94 25 83 18" fill="none"/>' +
-  '<path d="M107 31C101 24 94 21 88 22C93 27 100 30 107 31Z" fill="#3A6B4C"/>' +
-  '<path d="M97 26C95 19 91 14 85 12C86 18 90 23 97 26Z" fill="#4F8462"/>' +
-  '<path d="M114 34C108 37 101 37 96 34C101 31 108 31 114 34Z" fill="#3A6B4C"/>' +
-  '<circle cx="80" cy="17" r="2.7" fill="#C43E32"/>' +
-  '<circle cx="91" cy="14" r="2.1" fill="#D98A3C"/>' +
-  '<path d="M218 36C234 31 246 25 257 18" fill="none"/>' +
-  '<path d="M233 31C239 24 246 21 252 22C247 27 240 30 233 31Z" fill="#3A6B4C"/>' +
-  '<path d="M243 26C245 19 249 14 255 12C254 18 250 23 243 26Z" fill="#4F8462"/>' +
-  '<path d="M226 34C232 37 239 37 244 34C239 31 232 31 226 34Z" fill="#3A6B4C"/>' +
-  '<circle cx="260" cy="17" r="2.7" fill="#C43E32"/>' +
-  '<circle cx="249" cy="14" r="2.1" fill="#D98A3C"/>' +
-  '</g>' +
-  // Warm orange setting sun behind the right peak
-  '<circle cx="203" cy="24" r="16" fill="#E9833A" stroke="#543620" stroke-width="1.6"/>' +
-  '<circle cx="203" cy="24" r="11.2" fill="#F2AD44"/>' +
-  // Stylized snowy alpine mountain peaks
-  '<path d="M108 42L135 16L154 32L173 6L197 30L212 18L234 42Z" fill="#708E9F" stroke="#3B2618" stroke-width="2" stroke-linejoin="round"/>' +
-  '<path d="M173 6L173 42H197L186 24Z" fill="#526E80"/>' +
-  '<path d="M135 16L135 42H154Z" fill="#526E80"/>' +
-  '<path d="M212 18L212 42H234Z" fill="#526E80"/>' +
-  '<path d="M161 21L173 6L185 21L179 18L173 23L167 18Z" fill="#FBF4E4" stroke="#3B2618" stroke-width="1.2" stroke-linejoin="round"/>' +
-  '<path d="M127 24L135 16L143 24L139 22L135 25L131 22Z" fill="#FBF4E4" stroke="#3B2618" stroke-width="1.1" stroke-linejoin="round"/>' +
-  '<path d="M205 24L212 18L219 24L215.5 22.5L212 25L208.5 22.5Z" fill="#FBF4E4" stroke="#3B2618" stroke-width="1.1" stroke-linejoin="round"/>' +
-  // Scroll curl back-folds
-  '<path d="M18 46C10 46 6 52 10 58L28 58V46Z" fill="#DFC8A0" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
-  '<path d="M322 46C330 46 334 52 330 58L312 58V46Z" fill="#DFC8A0" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
-  '<path d="M26 78V92C26 96 16 96 14 91C12 86 16 80 26 78Z" fill="#D5BA8D" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
-  '<path d="M314 78V92C314 96 324 96 326 91C328 86 324 80 314 78Z" fill="#D5BA8D" stroke="#6D472B" stroke-width="2" stroke-linejoin="round"/>' +
-  // Main curled parchment scroll face
-  '<path d="M24 38C64 34 276 34 316 38C323 39 327 44 326 51C324 58 318 62 316 70C315 77 316 86 309 89C268 94 72 94 31 89C24 86 25 77 24 70C22 62 16 58 14 51C13 44 17 39 24 38Z" fill="#FBF3E0" stroke="#6D472B" stroke-width="2.4" stroke-linejoin="round"/>' +
-  '<path d="M33 43C86 39.5 254 39.5 307 43" fill="none" stroke="#D5B88C" stroke-width="1.4" stroke-linecap="round"/>' +
-  '<path d="M34 84C86 87.5 254 87.5 306 84" fill="none" stroke="#D5B88C" stroke-width="1.4" stroke-linecap="round"/>' +
-  '</svg>';
-
-const MODAL_CORNER_FLOURISH_SVG =
-  '<svg viewBox="0 0 56 56" aria-hidden="true">' +
-  '<path d="M11 45C12 28 24 14 45 10" fill="none" stroke="#6D472B" stroke-width="1.5" stroke-linecap="round"/>' +
-  '<path d="M13 33C6 27 5 18 11 12C15 18 16 26 13 33Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
-  '<path d="M24 21C22 13 26 6 34 5C34 13 30 19 24 21Z" fill="#528463" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
-  '<path d="M22 25C29 22 36 24 41 29C34 31 27 30 22 25Z" fill="#3A6B4C" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
-  '<path d="M12 12L19 9L17 17L10 19Z" fill="#C43E32" stroke="#543620" stroke-width="1.2" stroke-linejoin="round"/>' +
-  '<circle cx="43" cy="11" r="2.6" fill="#D98A3C" stroke="#543620" stroke-width="1.1"/>' +
-  '<circle cx="11" cy="43" r="2.4" fill="#C43E32" stroke="#543620" stroke-width="1.1"/>' +
-  '<circle cx="29" cy="14" r="1.8" fill="#D98A3C" stroke="#543620" stroke-width="1"/>' +
-  '</svg>';
-
-const MODAL_SIDE_ORNAMENT_SVG =
-  '<svg viewBox="0 0 12 44" aria-hidden="true">' +
-  '<path d="M6 2L9 6L6 10L3 6Z" fill="#D98A3C" stroke="#7D5436" stroke-width="1"/>' +
-  '<path d="M3.5 14L6 18L8.5 14M3.5 28L6 24L8.5 28" fill="none" stroke="#9B7048" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>' +
-  '<path d="M6 19.5L8.5 22L6 24.5L3.5 22Z" fill="#C43E32"/>' +
-  '<path d="M6 34L9 38L6 42L3 38Z" fill="#D98A3C" stroke="#7D5436" stroke-width="1"/>' +
-  '</svg>';
-
 const CTA_FLOURISH_LEFT_SVG =
   '<svg viewBox="0 0 28 24" aria-hidden="true">' +
   '<path d="M25 12H11" stroke="#F8D88E" stroke-width="1.3" stroke-linecap="round"/>' +
@@ -315,6 +297,15 @@ export class GameUI {
   private readonly rootEl: HTMLDivElement;
   private readonly unsubscribers: Unsubscribe[] = [];
   private readonly skierClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
+  private readonly chapterClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
+  private readonly chapterButtons = new Map<number, HTMLButtonElement>();
+  private coverOpenTimerId: ReturnType<typeof setTimeout> | null = null;
+  private coverCloseTimerId: ReturnType<typeof setTimeout> | null = null;
+  private bookExitTimerId: ReturnType<typeof setTimeout> | null = null;
+  private pauseExitTimerId: ReturnType<typeof setTimeout> | null = null;
+  private shakeTimerId: ReturnType<typeof setTimeout> | null = null;
+  private lastShakenChapterBtn: HTMLButtonElement | null = null;
+  private shakeToggle = false;
 
   // Sunset Edge Reminder Vignette
   private readonly sunsetVignetteEl: HTMLDivElement;
@@ -410,40 +401,76 @@ export class GameUI {
   private readonly teleGeoTexEl: HTMLSpanElement;
   private readonly teleLeakEl: HTMLSpanElement;
 
-  // Overlay Modal
+  // Storybook Overlay Container & Sub-screens
   private readonly overlayEl: HTMLDivElement;
+  private readonly coverStageEl: HTMLDivElement;
+  private readonly coverBookEl: HTMLDivElement;
+  private readonly coverOpenBtn: HTMLButtonElement;
+  private readonly coverBackTabBtn: HTMLButtonElement;
+  private bookBoughTlEl!: HTMLSpanElement;
+  private readonly bookStageEl: HTMLDivElement;
+  private readonly bookExitVeilEl: HTMLDivElement;
+  private readonly pauseScrimEl: HTMLDivElement;
+  private readonly menuPageEl: HTMLDivElement;
   private readonly modalBannerEl: HTMLDivElement;
   private readonly overlayTitleEl: HTMLHeadingElement;
   private bannerTapCount = 0;
   private lastBannerTapMs = 0;
   private readonly overlaySubEl: HTMLParagraphElement;
+  private readonly skierButtons = new Map<string, HTMLButtonElement>();
+  private readonly primaryActionBtn: HTMLButtonElement;
+  private readonly primaryActionLabelEl: HTMLSpanElement;
+  private readonly endlessStartBtn: HTMLButtonElement;
+  private readonly helpBtn: HTMLButtonElement;
+  private readonly settingsBtn: HTMLButtonElement;
+
+  // Controls & Help Book Page
+  private readonly helpPageEl: HTMLDivElement;
+  private readonly helpStatusEl: HTMLDivElement;
+  private readonly helpPrimaryGroupEl: HTMLDivElement;
+  private readonly helpPrimaryDiagramEl: HTMLDivElement;
+  private readonly helpPrimaryHeadingEl: HTMLDivElement;
+  private readonly helpPrimaryBodyEl: HTMLDivElement;
+  private readonly helpSecondaryGroupEl: HTMLDivElement;
+  private readonly helpSecondaryDiagramEl: HTMLDivElement;
+  private readonly helpSecondaryHeadingEl: HTMLDivElement;
+  private readonly helpSecondaryBodyEl: HTMLDivElement;
+
+  // Settings Popover (Steering Mode & Fullscreen)
+  private readonly settingsBackdropEl: HTMLDivElement;
+  private readonly settingsCloseBtn: HTMLButtonElement;
+  private readonly settingsTiltStatusEl: HTMLDivElement;
+  private readonly steerRowEl: HTMLDivElement;
+  private readonly steerSegmentEl: HTMLDivElement;
+  private readonly dragModeBtn: HTMLButtonElement;
+  private readonly tiltModeBtn: HTMLButtonElement;
+  private readonly fullscreenRowEl: HTMLDivElement;
+  private readonly fullscreenBtn: HTMLButtonElement;
+
+  // Translucent Hanging Pause Bookmark
+  private readonly bookmarkWrapEl: HTMLDivElement;
+  private readonly bookmarkStampImgEl: HTMLImageElement;
+  private readonly bookmarkStampEndlessEl: HTMLDivElement;
+  private readonly bookmarkChapterEl: HTMLDivElement;
+  private readonly bookmarkChapterNameEl: HTMLDivElement;
+  private readonly bookmarkStat1El: HTMLDivElement;
+  private readonly bookmarkStat2El: HTMLDivElement;
+  private readonly bookmarkResumeBtn: HTMLButtonElement;
+  private readonly bookmarkRestartBtn: HTMLButtonElement;
+  private readonly bookmarkRestartLabelEl: HTMLSpanElement;
+  private readonly bookmarkHelpBtn: HTMLButtonElement;
+  private readonly bookmarkMenuBtn: HTMLButtonElement;
+
+  // GameOver Bookmark Card (Headless Sunset Mode)
+  private readonly gameoverWrapEl: HTMLDivElement;
   private readonly summaryStripEl: HTMLDivElement;
   private readonly summaryScoreEl: HTMLDivElement;
   private readonly summaryDistEl: HTMLDivElement;
   private readonly summaryDeliveredEl: HTMLDivElement;
   private readonly summaryGoldenEl: HTMLDivElement;
-  private readonly skierButtons = new Map<string, HTMLButtonElement>();
-  private readonly steerSegmentEl: HTMLDivElement;
-  private readonly dragModeBtn: HTMLButtonElement;
-  private readonly tiltModeBtn: HTMLButtonElement;
-  private readonly helpBtn: HTMLButtonElement;
-  private readonly helpBackdropEl: HTMLDivElement;
-  private readonly helpCloseBtn: HTMLButtonElement;
-  private readonly helpStatusEl: HTMLDivElement;
-  private readonly helpPrimaryGroupEl: HTMLDivElement;
-  private readonly helpPrimaryHeadingEl: HTMLDivElement;
-  private readonly helpPrimaryBodyEl: HTMLDivElement;
-  private readonly helpSecondaryGroupEl: HTMLDivElement;
-  private readonly helpSecondaryHeadingEl: HTMLDivElement;
-  private readonly helpSecondaryBodyEl: HTMLDivElement;
-  private readonly primaryActionBtn: HTMLButtonElement;
-  private readonly primaryActionLabelEl: HTMLSpanElement;
-  private readonly endlessStartBtn: HTMLButtonElement;
-  private readonly secondaryActionsEl: HTMLDivElement;
-  private readonly retryLevelBtn: HTMLButtonElement;
-  private readonly restartActionBtn: HTMLButtonElement;
-  private readonly menuActionBtn: HTMLButtonElement;
-  private readonly fullscreenBtn: HTMLButtonElement;
+  private readonly gameoverRestartBtn: HTMLButtonElement;
+  private readonly gameoverMenuBtn: HTMLButtonElement;
+
   private readonly ownerDoc: Document;
   private readonly fullscreenSupported: boolean;
 
@@ -513,6 +540,17 @@ export class GameUI {
   private steerToggleHidden = false;
   private lastHelpKey = '';
   private helpOpen = false;
+  private helpOrigin: 'start' | 'paused' = 'start';
+  private settingsOpen = false;
+  private coverActivated = false;
+  private closeBookActivated = false;
+  private selectedChapter = 1;
+  private highestUnlockedChapter = 1;
+  private allChaptersUnlocked = false;
+  private lastChaptersKey = '';
+  private lastSelectedChapterCaption = '';
+  private lastBookmarkKey = '';
+  private lastBookmarkCampaign: boolean | null = null;
   private lastOverlayMode: OverlayMode | '' = '';
   private lastSelectedSkierId = '';
   private lastBannerMode: 'none' | 'wipeout' | 'airlift' = 'none';
@@ -524,72 +562,139 @@ export class GameUI {
   private disposed = false;
 
   // Bound event listeners
+  private readonly onCoverActivate = (ev?: { stopPropagation?: () => void }): void => {
+    ev?.stopPropagation?.();
+    this.coverOpenBtn.blur?.();
+    this.triggerOpenBook();
+  };
+  private readonly onCoverBackClick = (): void => {
+    this.coverBackTabBtn.blur?.();
+    if (this.helpOpen) {
+      this.setHelpOpen(false);
+    } else {
+      this.triggerCloseBook();
+    }
+  };
   private readonly onDragModeClick = (): void => {
     this.tiltFeedbackPending = false;
     this.hideToast();
     this.callbacks.onSetTiltEnabled(false);
-    this.dragModeBtn.blur();
+    this.dragModeBtn.blur?.();
   };
   private readonly onTiltModeClick = (): void => {
     this.tiltFeedbackPending = true;
     this.callbacks.onSetTiltEnabled(true);
-    this.tiltModeBtn.blur();
+    this.tiltModeBtn.blur?.();
   };
   private readonly onHelpBtnClick = (): void => {
-    this.helpBtn.blur();
-    this.setHelpOpen(!this.helpOpen);
+    this.helpBtn.blur?.();
+    this.setHelpOpen(true, 'start');
   };
-  private readonly onHelpCloseClick = (): void => {
-    this.helpCloseBtn.blur();
-    this.setHelpOpen(false);
+  private readonly onBookmarkHelpClick = (): void => {
+    this.bookmarkHelpBtn.blur?.();
+    this.setHelpOpen(true, 'paused');
   };
-  private readonly onHelpBackdropClick = (ev?: { target?: unknown }): void => {
-    if (!ev || ev.target === this.helpBackdropEl) {
-      this.setHelpOpen(false);
+  private readonly onSettingsBtnClick = (): void => {
+    this.settingsBtn.blur?.();
+    this.setSettingsOpen(!this.settingsOpen);
+  };
+  private readonly onSettingsCloseClick = (): void => {
+    this.settingsCloseBtn.blur?.();
+    this.setSettingsOpen(false);
+  };
+  private readonly onSettingsBackdropClick = (ev?: { target?: unknown }): void => {
+    if (!ev || ev.target === this.settingsBackdropEl) {
+      this.setSettingsOpen(false);
     }
   };
-  private readonly onDocKeyDown = (ev?: { key?: string }): void => {
-    if (this.helpOpen && ev?.key === 'Escape') {
-      this.setHelpOpen(false);
+  private readonly onDocKeyDown = (ev?: {
+    key?: string;
+    code?: string;
+    repeat?: boolean;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+    target?: unknown;
+    preventDefault?: () => void;
+    stopPropagation?: () => void;
+  }): void => {
+    if (!ev || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (isEditableKeyboardTarget(ev.target)) return;
+    const key = ev.key;
+    const code = ev.code;
+    if (key === 'Escape') {
+      if (this.settingsOpen) {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        this.setSettingsOpen(false);
+        return;
+      }
+      if (this.helpOpen) {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        this.setHelpOpen(false);
+        return;
+      }
+      if (
+        this.lastOverlayMode === 'start' &&
+        typeof this.callbacks.onCloseBook === 'function'
+      ) {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        this.triggerCloseBook();
+        return;
+      }
+    }
+    if (
+      this.lastOverlayMode === 'cover' &&
+      (key === 'Enter' || key === ' ' || code === 'Enter' || code === 'Space')
+    ) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      this.triggerOpenBook();
     }
   };
   private readonly onPauseClick = (): void => {
-    this.pauseBtn.blur();
+    this.pauseBtn.blur?.();
     this.callbacks.onTogglePause();
   };
   private readonly onPrimaryActionClick = (): void => {
-    this.primaryActionBtn.blur();
-    this.setHelpOpen(false);
-    if (this.lastOverlayMode === 'paused') {
-      this.callbacks.onResume();
-    } else if (this.lastOverlayMode === 'gameover') {
-      this.callbacks.onRestart();
-    } else {
-      this.callbacks.onStart();
-    }
+    this.primaryActionBtn.blur?.();
+    this.closeSubpages();
+    this.callbacks.onStart(this.selectedChapter);
   };
   private readonly onEndlessStartClick = (): void => {
-    this.endlessStartBtn.blur();
-    this.setHelpOpen(false);
+    this.endlessStartBtn.blur?.();
+    this.closeSubpages();
     this.callbacks.onStartEndless?.();
   };
-  private readonly onRetryLevelClick = (): void => {
-    this.retryLevelBtn.blur();
-    this.setHelpOpen(false);
-    this.callbacks.onRetryLevel?.();
+  private readonly onBookmarkResumeClick = (): void => {
+    this.bookmarkResumeBtn.blur?.();
+    this.closeSubpages();
+    this.callbacks.onResume();
   };
-  private readonly onRestartActionClick = (): void => {
-    this.restartActionBtn.blur();
-    this.setHelpOpen(false);
+  private readonly onBookmarkRestartClick = (): void => {
+    this.bookmarkRestartBtn.blur?.();
+    this.closeSubpages();
+    if (this.lastBookmarkCampaign && typeof this.callbacks.onRetryLevel === 'function') {
+      this.callbacks.onRetryLevel();
+    } else {
+      this.callbacks.onRestart();
+    }
+  };
+  private readonly onGameoverRestartClick = (): void => {
+    this.gameoverRestartBtn.blur?.();
+    this.closeSubpages();
     this.callbacks.onRestart();
   };
   private readonly onMenuActionClick = (): void => {
-    this.menuActionBtn.blur();
-    this.setHelpOpen(false);
+    this.bookmarkMenuBtn.blur?.();
+    this.gameoverMenuBtn.blur?.();
+    this.closeSubpages();
     this.callbacks.onReturnToMenu?.();
   };
   private readonly onFullscreenClick = (): void => {
-    this.fullscreenBtn.blur();
+    this.fullscreenBtn.blur?.();
     if (!this.fullscreenSupported) return;
     const doc = this.ownerDoc as Document & {
       fullscreenElement?: Element | null;
@@ -895,6 +1000,8 @@ export class GameUI {
     this.toastEl = doc.createElement('div');
     this.toastEl.className = 'sg-toast-pill sg-hidden';
     this.toastEl.dataset.overlay = 'true';
+    this.setAttr(this.toastEl, 'role', 'status');
+    this.setAttr(this.toastEl, 'aria-live', 'polite');
 
     // 3. Wipeout / Helicopter Airlift Banner
     this.wipeoutBannerEl = doc.createElement('div');
@@ -1017,83 +1124,210 @@ export class GameUI {
     this.teleGeoTexEl = this.addTelemetryRow(doc, this.telemetryEl, 'Geos / Textures');
     this.teleLeakEl = this.addTelemetryRow(doc, this.telemetryEl, 'Leak Check');
 
-    // 6. Warm Parchment & Carved-Wood Start / Pause / Sundown Modal
+    // 6. Storybook Overlay Shell (Cover / Opaque Open Book / Controls & Help / Translucent Pause Bookmark)
     this.overlayEl = doc.createElement('div');
     this.overlayEl.className = 'sg-overlay';
+    this.overlayEl.dataset.mode = 'cover';
     this.overlayEl.dataset.inputIgnore = 'true';
     this.setAttr(this.overlayEl, INPUT_IGNORE_ATTR, 'true');
 
-    const modalStage = doc.createElement('div');
-    modalStage.className = 'sg-modal-stage';
+    // 6a. Launch Cover Stage (01_cover.jpg)
+    this.coverStageEl = doc.createElement('div');
+    this.coverStageEl.className = 'sg-cover-stage';
 
-    const modal = doc.createElement('div');
-    modal.className = 'sg-modal';
+    this.coverBookEl = doc.createElement('div');
+    this.coverBookEl.className = 'sg-cover-book';
+    this.setAttr(this.coverBookEl, 'role', 'region');
+    this.setAttr(this.coverBookEl, 'aria-label', 'Before Sunset Storybook Cover');
+    this.coverBookEl.addEventListener('click', this.onCoverActivate);
+
+    for (const posClass of [
+      'sg-cover-corner-tl',
+      'sg-cover-corner-tr',
+      'sg-cover-corner-bl',
+      'sg-cover-corner-br',
+    ]) {
+      const corner = doc.createElement('span');
+      corner.className = `sg-cover-corner ${posClass}`;
+      corner.innerHTML = COVER_CORNER_SVG;
+      this.setAttr(corner, 'aria-hidden', 'true');
+      this.coverBookEl.appendChild(corner);
+    }
+
+    const coverKeyhole = doc.createElement('span');
+    coverKeyhole.className = 'sg-cover-clasp-keyhole';
+    coverKeyhole.innerHTML = COVER_CLASP_KEYHOLE_SVG;
+    this.setAttr(coverKeyhole, 'aria-hidden', 'true');
+    this.coverBookEl.appendChild(coverKeyhole);
+
+    const coverHeader = doc.createElement('div');
+    coverHeader.className = 'sg-cover-header';
+    const coverEyebrow = doc.createElement('div');
+    coverEyebrow.className = 'sg-cover-eyebrow';
+    coverEyebrow.textContent = 'An Alpine Storybook';
+    const coverTitle = doc.createElement('h1');
+    coverTitle.className = 'sg-cover-title';
+    coverTitle.textContent = 'Before Sunset';
+    const coverRibbonWrap = doc.createElement('div');
+    coverRibbonWrap.className = 'sg-cover-ribbon-wrap';
+    coverRibbonWrap.innerHTML = STORYBOOK_RIBBON_SVG;
+    const coverSub = doc.createElement('span');
+    coverSub.className = 'sg-cover-subtitle';
+    coverSub.textContent = 'Tales of the Snowy Slopes';
+    coverRibbonWrap.appendChild(coverSub);
+    coverHeader.append(coverEyebrow, coverTitle, coverRibbonWrap);
+
+    const coverArtFrame = doc.createElement('div');
+    coverArtFrame.className = 'sg-cover-art-frame';
+    const coverArtImg = doc.createElement('img');
+    coverArtImg.className = 'sg-cover-art-img';
+    coverArtImg.src = COVER_SCENE_URL;
+    coverArtImg.alt = 'Before Sunset couriers skiing above a snowy alpine village';
+    this.setAttr(coverArtImg, 'decoding', 'async');
+    coverArtFrame.appendChild(coverArtImg);
+
+    const coverStrapSeam = doc.createElement('div');
+    coverStrapSeam.className = 'sg-cover-strap-seam';
+    this.setAttr(coverStrapSeam, 'aria-hidden', 'true');
+    const coverStrapLeft = doc.createElement('span');
+    coverStrapLeft.className = 'sg-cover-strap sg-cover-strap-left';
+    coverStrapLeft.innerHTML = COVER_CLASP_STRAP_SVG;
+    const coverStrapRight = doc.createElement('span');
+    coverStrapRight.className = 'sg-cover-strap sg-cover-strap-right';
+    coverStrapRight.innerHTML = COVER_CLASP_STRAP_SVG;
+    coverStrapSeam.append(coverStrapLeft, coverStrapRight);
+
+    const coverFooter = doc.createElement('div');
+    coverFooter.className = 'sg-cover-footer';
+    const coverTagline = doc.createElement('div');
+    coverTagline.className = 'sg-cover-tagline';
+    coverTagline.textContent = 'A Storybook Alpine Adventure';
+    this.coverOpenBtn = doc.createElement('button');
+    this.coverOpenBtn.type = 'button';
+    this.coverOpenBtn.className = 'sg-cover-open-btn';
+    this.coverOpenBtn.textContent = 'Open Book to Play';
+    this.coverOpenBtn.addEventListener('click', this.onCoverActivate);
+    coverFooter.append(coverTagline, this.coverOpenBtn);
+
+    this.coverBookEl.append(
+      coverHeader,
+      coverArtFrame,
+      coverStrapSeam,
+      coverFooter,
+    );
+    this.coverStageEl.appendChild(this.coverBookEl);
+
+    // 6b. Opaque Open Book Stage (Main Menu & Controls/Help Pages)
+    this.bookStageEl = doc.createElement('div');
+    this.bookStageEl.className = 'sg-book-stage sg-hidden';
+
+    const bookFrame = doc.createElement('div');
+    bookFrame.className = 'sg-book-frame';
+
+    const bookSpread = doc.createElement('div');
+    bookSpread.className = 'sg-book-spread';
+
+    const bookGutter = doc.createElement('div');
+    bookGutter.className = 'sg-book-gutter';
+    this.setAttr(bookGutter, 'aria-hidden', 'true');
+    bookSpread.appendChild(bookGutter);
+
+    for (const posClass of [
+      'sg-book-bough-tl',
+      'sg-book-bough-tr',
+      'sg-book-bough-bl',
+      'sg-book-bough-br',
+    ]) {
+      const bough = doc.createElement('span');
+      bough.className = `sg-book-bough ${posClass}`;
+      bough.innerHTML = BOOK_WINTER_BOUGH_SVG;
+      this.setAttr(bough, 'aria-hidden', 'true');
+      if (posClass === 'sg-book-bough-tl') {
+        this.bookBoughTlEl = bough;
+      }
+      bookSpread.appendChild(bough);
+    }
+
+    const pageCurl = doc.createElement('div');
+    pageCurl.className = 'sg-book-page-curl';
+    this.setAttr(pageCurl, 'aria-hidden', 'true');
+    bookSpread.appendChild(pageCurl);
+
+    // Main Menu Page (02_main_menu.jpg)
+    this.menuPageEl = doc.createElement('div');
+    this.menuPageEl.className = 'sg-menu-page';
 
     this.modalBannerEl = doc.createElement('div');
     this.modalBannerEl.className = 'sg-modal-banner';
     if (typeof callbacks.onToggleDevMode === 'function') {
       this.modalBannerEl.addEventListener('click', this.onBannerClick);
     }
-
     const bannerArtWrap = doc.createElement('div');
     bannerArtWrap.className = 'sg-banner-art-wrap';
-
     const bannerBackdrop = doc.createElement('div');
     bannerBackdrop.className = 'sg-banner-backdrop';
-    bannerBackdrop.innerHTML = TITLE_BANNER_SVG;
-
+    bannerBackdrop.innerHTML = STORYBOOK_RIBBON_SVG;
     this.overlayTitleEl = doc.createElement('h1');
     this.overlayTitleEl.className = 'sg-modal-title';
     this.overlayTitleEl.textContent = 'Before Sunset';
     bannerArtWrap.append(bannerBackdrop, this.overlayTitleEl);
-
     this.modalBannerEl.appendChild(bannerArtWrap);
 
-    const parchment = doc.createElement('div');
-    parchment.className = 'sg-modal-parchment';
+    const menuColumns = doc.createElement('div');
+    menuColumns.className = 'sg-menu-columns';
 
-    for (const posClass of ['sg-corner-tl', 'sg-corner-tr', 'sg-corner-bl', 'sg-corner-br']) {
-      const corner = doc.createElement('span');
-      corner.className = `sg-corner-flourish ${posClass}`;
-      corner.innerHTML = MODAL_CORNER_FLOURISH_SVG;
-      this.setAttr(corner, 'aria-hidden', 'true');
-      parchment.appendChild(corner);
+    // Left Page: Chapter Select (12 postage stamps) + Courier Select (4 portrait stamps)
+    const menuColLeft = doc.createElement('div');
+    menuColLeft.className = 'sg-menu-col-left';
+
+    const chapterHeader = this.createSectionHeader(doc, 'Chapter Select');
+    const chapterGrid = doc.createElement('div');
+    chapterGrid.className = 'sg-chapter-grid';
+    for (const lvl of getAllCampaignLevels()) {
+      const info = formatChapterStampLabel(lvl);
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sg-chapter-stamp';
+      btn.dataset.levelNumber = String(lvl.levelNumber);
+      btn.dataset.locked = String(lvl.levelNumber > 1);
+      btn.dataset.selected = String(lvl.levelNumber === 1);
+      this.setAttr(btn, 'aria-label', `Chapter ${info.numberText}: ${info.name}`);
+      this.setAttr(btn, 'aria-pressed', String(lvl.levelNumber === 1));
+
+      const thumb = doc.createElement('div');
+      thumb.className = 'sg-chapter-thumb';
+      const img = doc.createElement('img');
+      img.className = 'sg-chapter-thumb-img';
+      img.src = STAMP_BAND_URLS[lvl.band];
+      img.alt = '';
+      img.style.objectPosition = getChapterStampCropPosition(lvl.levelNumber, lvl.band);
+      this.setAttr(img, 'aria-hidden', 'true');
+      const lockEl = doc.createElement('span');
+      lockEl.className = 'sg-chapter-lock';
+      lockEl.innerHTML = CHAPTER_LOCK_SVG;
+      this.setAttr(lockEl, 'aria-hidden', 'true');
+      const numEl = doc.createElement('span');
+      numEl.className = 'sg-chapter-num';
+      numEl.textContent = info.numberText;
+      thumb.append(img, lockEl, numEl);
+
+      const nameEl = doc.createElement('span');
+      nameEl.className = 'sg-chapter-name';
+      nameEl.textContent = info.name;
+
+      btn.append(thumb, nameEl);
+      const levelNumber = lvl.levelNumber;
+      const handler = (): void => {
+        btn.blur?.();
+        this.onChapterStampClick(levelNumber);
+      };
+      btn.addEventListener('click', handler);
+      this.chapterClickHandlers.push({ btn, handler });
+      this.chapterButtons.set(levelNumber, btn);
+      chapterGrid.appendChild(btn);
     }
 
-    for (const sideClass of ['sg-side-left', 'sg-side-right']) {
-      const side = doc.createElement('span');
-      side.className = `sg-side-ornament ${sideClass}`;
-      side.innerHTML = MODAL_SIDE_ORNAMENT_SVG;
-      this.setAttr(side, 'aria-hidden', 'true');
-      parchment.appendChild(side);
-    }
-
-    const modalBody = doc.createElement('div');
-    modalBody.className = 'sg-modal-body';
-
-    this.overlaySubEl = doc.createElement('p');
-    this.overlaySubEl.className = 'sg-modal-sub';
-    this.overlaySubEl.textContent =
-      'Deliver gifts through 12 winter chapters before sundown, or ski freely in Endless Slopes!';
-
-    this.summaryStripEl = doc.createElement('div');
-    this.summaryStripEl.className = 'sg-summary-strip sg-hidden';
-    this.summaryScoreEl = this.addSummaryBox(doc, this.summaryStripEl, 'Score');
-    this.summaryDistEl = this.addSummaryBox(doc, this.summaryStripEl, 'Distance');
-    this.summaryDeliveredEl = this.addSummaryBox(doc, this.summaryStripEl, 'Delivered');
-    this.summaryGoldenEl = this.addSummaryBox(doc, this.summaryStripEl, 'Golden Gifts');
-
-    const sectionHeader = doc.createElement('div');
-    sectionHeader.className = 'sg-section-header';
-    const ruleLeft = doc.createElement('span');
-    ruleLeft.className = 'sg-section-rule';
-    const skierLabel = doc.createElement('span');
-    skierLabel.className = 'sg-section-label';
-    skierLabel.textContent = 'Choose Courier';
-    const ruleRight = doc.createElement('span');
-    ruleRight.className = 'sg-section-rule';
-    sectionHeader.append(ruleLeft, skierLabel, ruleRight);
-
+    const courierHeader = this.createSectionHeader(doc, 'Courier Select');
     const skierGrid = doc.createElement('div');
     skierGrid.className = 'sg-skier-grid';
     for (const skier of getSelectableSkiers()) {
@@ -1121,7 +1355,6 @@ export class GameUI {
       tierEl.textContent = info.skillTier;
       tierEl.style.backgroundColor = info.tierColor;
       heading.append(nameEl, tierEl);
-
       top.append(portrait, heading);
 
       const taglineEl = doc.createElement('span');
@@ -1130,7 +1363,7 @@ export class GameUI {
 
       btn.append(top, taglineEl);
       const handler = (): void => {
-        btn.blur();
+        btn.blur?.();
         this.callbacks.onSelectSkier(info.id);
       };
       btn.addEventListener('click', handler);
@@ -1139,11 +1372,258 @@ export class GameUI {
       skierGrid.appendChild(btn);
     }
 
-    const steerSection = doc.createElement('div');
-    steerSection.className = 'sg-steer-section';
+    menuColLeft.append(chapterHeader, chapterGrid, courierHeader, skierGrid);
 
-    const steerRow = doc.createElement('div');
-    steerRow.className = 'sg-steer-row';
+    // Right Page: Alpine Vista + Selected Chapter Caption + CTAs + Utility Medallions (? & Gear)
+    const menuColRight = doc.createElement('div');
+    menuColRight.className = 'sg-menu-col-right';
+
+    const vistaWrap = doc.createElement('div');
+    vistaWrap.className = 'sg-menu-vista-wrap';
+    const vistaImg = doc.createElement('img');
+    vistaImg.className = 'sg-menu-vista-img';
+    vistaImg.src = MENU_VISTA_URL;
+    vistaImg.alt = 'Snowy alpine ski valley with chalet cabin and mountain peaks';
+    this.setAttr(vistaImg, 'decoding', 'async');
+    vistaWrap.appendChild(vistaImg);
+
+    this.overlaySubEl = doc.createElement('p');
+    this.overlaySubEl.className = 'sg-modal-sub';
+    this.overlaySubEl.textContent = 'Chapter 1 · Morning Meadow — Novice Trail';
+
+    const actionsRow = doc.createElement('div');
+    actionsRow.className = 'sg-modal-actions';
+    this.primaryActionBtn = doc.createElement('button');
+    this.primaryActionBtn.type = 'button';
+    this.primaryActionBtn.className = 'sg-cta-btn sg-cta-primary';
+    const ctaFlourishLeft = doc.createElement('span');
+    ctaFlourishLeft.className = 'sg-cta-flourish sg-cta-flourish-left';
+    ctaFlourishLeft.innerHTML = CTA_FLOURISH_LEFT_SVG;
+    this.setAttr(ctaFlourishLeft, 'aria-hidden', 'true');
+    this.primaryActionLabelEl = doc.createElement('span');
+    this.primaryActionLabelEl.className = 'sg-cta-label';
+    this.primaryActionLabelEl.textContent = 'Start Journey';
+    const ctaFlourishRight = doc.createElement('span');
+    ctaFlourishRight.className = 'sg-cta-flourish sg-cta-flourish-right';
+    ctaFlourishRight.innerHTML = CTA_FLOURISH_RIGHT_SVG;
+    this.setAttr(ctaFlourishRight, 'aria-hidden', 'true');
+    this.primaryActionBtn.append(ctaFlourishLeft, this.primaryActionLabelEl, ctaFlourishRight);
+    this.primaryActionBtn.dataset.action = 'start';
+    this.primaryActionBtn.addEventListener('click', this.onPrimaryActionClick);
+
+    this.endlessStartBtn = doc.createElement('button');
+    this.endlessStartBtn.type = 'button';
+    this.endlessStartBtn.className = 'sg-cta-btn sg-cta-secondary sg-cta-endless';
+    this.endlessStartBtn.dataset.action = 'start-endless';
+    this.endlessStartBtn.textContent = ENDLESS_MODE_NAME;
+    this.endlessStartBtn.addEventListener('click', this.onEndlessStartClick);
+    this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
+
+    actionsRow.append(this.primaryActionBtn, this.endlessStartBtn);
+
+    const utilityRow = doc.createElement('div');
+    utilityRow.className = 'sg-menu-utilities';
+
+    this.helpBtn = doc.createElement('button');
+    this.helpBtn.type = 'button';
+    this.helpBtn.className = 'sg-utility-medallion sg-help-btn sg-btn-help';
+    this.helpBtn.textContent = '?';
+    this.helpBtn.dataset.alert = 'false';
+    this.setAttr(this.helpBtn, 'aria-label', 'Controls & Help');
+    this.setAttr(this.helpBtn, 'aria-expanded', 'false');
+    this.helpBtn.addEventListener('click', this.onHelpBtnClick);
+
+    this.settingsBtn = doc.createElement('button');
+    this.settingsBtn.type = 'button';
+    this.settingsBtn.className = 'sg-utility-medallion sg-btn-settings';
+    this.settingsBtn.innerHTML = SETTINGS_GEAR_SVG;
+    this.settingsBtn.dataset.alert = 'false';
+    this.setAttr(this.settingsBtn, 'aria-label', 'Settings');
+    this.setAttr(this.settingsBtn, 'aria-haspopup', 'dialog');
+    this.setAttr(this.settingsBtn, 'aria-expanded', 'false');
+    this.settingsBtn.addEventListener('click', this.onSettingsBtnClick);
+
+    utilityRow.append(this.helpBtn, this.settingsBtn);
+    menuColRight.append(vistaWrap, this.overlaySubEl, actionsRow, utilityRow);
+
+    menuColumns.append(menuColLeft, menuColRight);
+    this.menuPageEl.append(this.modalBannerEl, menuColumns);
+
+    // Controls & Help Page (03_controls_help.jpg)
+    this.helpPageEl = doc.createElement('div');
+    this.helpPageEl.className = 'sg-help-page sg-hidden';
+    this.setAttr(this.helpPageEl, 'role', 'dialog');
+    this.setAttr(this.helpPageEl, 'aria-label', 'Controls & Rules');
+
+    const helpBanner = doc.createElement('div');
+    helpBanner.className = 'sg-help-banner-wrap';
+    const helpTitle = doc.createElement('h2');
+    helpTitle.className = 'sg-help-page-title';
+    helpTitle.textContent = 'How to Deliver Gifts';
+    const helpSub = doc.createElement('div');
+    helpSub.className = 'sg-help-page-sub';
+    helpSub.textContent = 'Controls & Rules';
+    helpBanner.append(helpTitle, helpSub);
+
+    this.helpStatusEl = doc.createElement('div');
+    this.helpStatusEl.className = 'sg-help-status sg-hidden';
+    this.helpStatusEl.dataset.tone = '';
+    this.setAttr(this.helpStatusEl, 'aria-live', 'polite');
+
+    const helpPanels = doc.createElement('div');
+    helpPanels.className = 'sg-help-panels';
+
+    // Column 1: The Controls
+    const controlsPanel = doc.createElement('div');
+    controlsPanel.className = 'sg-help-panel sg-help-panel-controls';
+    const controlsRibbon = doc.createElement('div');
+    controlsRibbon.className = 'sg-help-panel-ribbon';
+    controlsRibbon.textContent = 'The Controls';
+    const controlsContent = doc.createElement('div');
+    controlsContent.className = 'sg-help-panel-content';
+
+    this.helpPrimaryGroupEl = doc.createElement('div');
+    this.helpPrimaryGroupEl.className = 'sg-help-group';
+    this.helpPrimaryDiagramEl = doc.createElement('div');
+    this.helpPrimaryDiagramEl.className = 'sg-help-diagram';
+    const pText = doc.createElement('div');
+    pText.className = 'sg-help-group-text';
+    this.helpPrimaryHeadingEl = doc.createElement('div');
+    this.helpPrimaryHeadingEl.className = 'sg-help-heading';
+    this.helpPrimaryBodyEl = doc.createElement('div');
+    this.helpPrimaryBodyEl.className = 'sg-help-lines';
+    pText.append(this.helpPrimaryHeadingEl, this.helpPrimaryBodyEl);
+    this.helpPrimaryGroupEl.append(this.helpPrimaryDiagramEl, pText);
+
+    this.helpSecondaryGroupEl = doc.createElement('div');
+    this.helpSecondaryGroupEl.className = 'sg-help-group sg-hidden';
+    this.helpSecondaryDiagramEl = doc.createElement('div');
+    this.helpSecondaryDiagramEl.className = 'sg-help-diagram';
+    const sText = doc.createElement('div');
+    sText.className = 'sg-help-group-text';
+    this.helpSecondaryHeadingEl = doc.createElement('div');
+    this.helpSecondaryHeadingEl.className = 'sg-help-heading';
+    this.helpSecondaryBodyEl = doc.createElement('div');
+    this.helpSecondaryBodyEl.className = 'sg-help-lines';
+    sText.append(this.helpSecondaryHeadingEl, this.helpSecondaryBodyEl);
+    this.helpSecondaryGroupEl.append(this.helpSecondaryDiagramEl, sText);
+
+    controlsContent.append(this.helpPrimaryGroupEl, this.helpSecondaryGroupEl);
+    controlsPanel.append(controlsRibbon, controlsContent);
+
+    // Column 2: Your Mission
+    const missionPanel = doc.createElement('div');
+    missionPanel.className = 'sg-help-panel';
+    const missionRibbon = doc.createElement('div');
+    missionRibbon.className = 'sg-help-panel-ribbon';
+    missionRibbon.textContent = 'Your Mission';
+    const missionContent = doc.createElement('div');
+    missionContent.className = 'sg-help-panel-content';
+    const missionArtWrap = doc.createElement('div');
+    missionArtWrap.className = 'sg-help-art-wrap';
+    const missionImg = doc.createElement('img');
+    missionImg.className = 'sg-help-art-img';
+    missionImg.src = HELP_MISSION_URL;
+    missionImg.alt = 'Courier delivering gifts past a slalom gate to village children';
+    this.setAttr(missionImg, 'decoding', 'async');
+    missionArtWrap.appendChild(missionImg);
+    const missionCopy = doc.createElement('div');
+    missionCopy.className = 'sg-help-panel-copy';
+    missionCopy.innerHTML =
+      '<p><strong>Deliver Gifts:</strong> Carve through glowing delivery zones to toss parcels to waiting children and restore daylight.</p>' +
+      '<p><strong>Slalom Gates:</strong> Ski through gates for a 6s Golden Glow (2× points)!</p>';
+    missionContent.append(missionArtWrap, missionCopy);
+    missionPanel.append(missionRibbon, missionContent);
+
+    // Column 3: Beware the Slopes!
+    const hazardsPanel = doc.createElement('div');
+    hazardsPanel.className = 'sg-help-panel';
+    const hazardsRibbon = doc.createElement('div');
+    hazardsRibbon.className = 'sg-help-panel-ribbon';
+    hazardsRibbon.textContent = 'Beware the Slopes!';
+    const hazardsContent = doc.createElement('div');
+    hazardsContent.className = 'sg-help-panel-content';
+    const hazardsArtWrap = doc.createElement('div');
+    hazardsArtWrap.className = 'sg-help-art-wrap';
+    const hazardsImg = doc.createElement('img');
+    hazardsImg.className = 'sg-help-art-img';
+    hazardsImg.src = HELP_HAZARDS_URL;
+    hazardsImg.alt = 'Alpine boulders, pine trees, icy patch, patrolling bear, and blizzard';
+    this.setAttr(hazardsImg, 'decoding', 'async');
+    hazardsArtWrap.appendChild(hazardsImg);
+    const hazardsCopy = doc.createElement('div');
+    hazardsCopy.className = 'sg-help-panel-copy';
+    hazardsCopy.innerHTML =
+      '<p><strong>Avoid Hazards:</strong> Watch for boulders, pine trees, cabins, icy patches, and patrolling bears.</p>' +
+      '<p><strong>Storms:</strong> Blizzards narrow visibility — stay sharp before night falls!</p>';
+    hazardsContent.append(hazardsArtWrap, hazardsCopy);
+    hazardsPanel.append(hazardsRibbon, hazardsContent);
+
+    helpPanels.append(controlsPanel, missionPanel, hazardsPanel);
+
+    const challengeRibbon = doc.createElement('div');
+    challengeRibbon.className = 'sg-help-challenge-ribbon';
+    challengeRibbon.textContent =
+      'Challenge: Deliver gifts across all 12 chapters before sundown!';
+
+    this.helpPageEl.append(
+      helpBanner,
+      this.helpStatusEl,
+      helpPanels,
+      challengeRibbon,
+    );
+
+    this.coverBackTabBtn = doc.createElement('button');
+    this.coverBackTabBtn.type = 'button';
+    this.coverBackTabBtn.className = 'sg-cover-back-tab sg-btn-cover sg-hidden';
+    this.setAttr(this.coverBackTabBtn, 'aria-label', 'Return to Cover');
+    this.setAttr(this.coverBackTabBtn, 'title', 'Return to Cover [Esc]');
+    const coverBackIcon = doc.createElement('span');
+    coverBackIcon.className = 'sg-cover-back-icon';
+    coverBackIcon.innerHTML = COVER_BACK_FLOURISH_SVG;
+    this.setAttr(coverBackIcon, 'aria-hidden', 'true');
+    this.coverBackTabBtn.appendChild(coverBackIcon);
+    this.coverBackTabBtn.addEventListener('click', this.onCoverBackClick);
+
+    bookSpread.append(
+      this.menuPageEl,
+      this.helpPageEl,
+      this.coverBackTabBtn,
+    );
+    bookFrame.appendChild(bookSpread);
+    this.bookStageEl.appendChild(bookFrame);
+
+    // 6c. Settings Popover (Steering Mode & Fullscreen)
+    this.settingsBackdropEl = doc.createElement('div');
+    this.settingsBackdropEl.className = 'sg-settings-backdrop sg-hidden';
+    this.settingsBackdropEl.dataset.inputIgnore = 'true';
+    this.setAttr(this.settingsBackdropEl, INPUT_IGNORE_ATTR, 'true');
+    this.settingsBackdropEl.addEventListener('click', this.onSettingsBackdropClick as EventListener);
+
+    const settingsModal = doc.createElement('div');
+    settingsModal.className = 'sg-settings-modal';
+    this.setAttr(settingsModal, 'role', 'dialog');
+    this.setAttr(settingsModal, 'aria-modal', 'true');
+    this.setAttr(settingsModal, 'aria-label', 'Settings');
+
+    const settingsHeader = doc.createElement('div');
+    settingsHeader.className = 'sg-settings-header';
+    const settingsTitle = doc.createElement('h2');
+    settingsTitle.className = 'sg-settings-title';
+    settingsTitle.textContent = 'Settings';
+    this.settingsCloseBtn = doc.createElement('button');
+    this.settingsCloseBtn.type = 'button';
+    this.settingsCloseBtn.className = 'sg-settings-close';
+    this.settingsCloseBtn.textContent = '×';
+    this.setAttr(this.settingsCloseBtn, 'aria-label', 'Close settings');
+    this.settingsCloseBtn.addEventListener('click', this.onSettingsCloseClick);
+    settingsHeader.append(settingsTitle, this.settingsCloseBtn);
+
+    this.steerRowEl = doc.createElement('div');
+    this.steerRowEl.className = 'sg-settings-row';
+    const steerLabel = doc.createElement('span');
+    steerLabel.className = 'sg-settings-label';
+    steerLabel.textContent = 'Steering Mode';
     this.steerSegmentEl = doc.createElement('div');
     this.steerSegmentEl.className = 'sg-steer-segment';
 
@@ -1164,161 +1644,23 @@ export class GameUI {
     this.tiltModeBtn.addEventListener('click', this.onTiltModeClick);
 
     this.steerSegmentEl.append(this.dragModeBtn, this.tiltModeBtn);
+    this.settingsTiltStatusEl = doc.createElement('div');
+    this.settingsTiltStatusEl.className = 'sg-settings-tilt-status sg-hidden';
+    this.settingsTiltStatusEl.dataset.tone = '';
+    this.setAttr(this.settingsTiltStatusEl, 'aria-live', 'polite');
+
     if (this.capabilities.definitivelyNoTilt) {
       this.steerToggleHidden = true;
       this.steerSegmentEl.classList.add('sg-hidden');
+      this.steerRowEl.classList.add('sg-hidden');
     }
+    this.steerRowEl.append(steerLabel, this.steerSegmentEl, this.settingsTiltStatusEl);
 
-    this.helpBtn = doc.createElement('button');
-    this.helpBtn.type = 'button';
-    this.helpBtn.className = 'sg-help-btn sg-btn-help';
-    this.helpBtn.textContent = '?';
-    this.helpBtn.dataset.alert = 'false';
-    this.setAttr(this.helpBtn, 'aria-label', 'Controls & Help');
-    this.setAttr(this.helpBtn, 'aria-haspopup', 'dialog');
-    this.setAttr(this.helpBtn, 'aria-expanded', 'false');
-    this.helpBtn.addEventListener('click', this.onHelpBtnClick);
-
-    steerRow.append(this.steerSegmentEl, this.helpBtn);
-    steerSection.appendChild(steerRow);
-
-    const actionsRow = doc.createElement('div');
-    actionsRow.className = 'sg-modal-actions';
-    this.primaryActionBtn = doc.createElement('button');
-    this.primaryActionBtn.type = 'button';
-    this.primaryActionBtn.className = 'sg-cta-btn sg-cta-primary';
-
-    const ctaFlourishLeft = doc.createElement('span');
-    ctaFlourishLeft.className = 'sg-cta-flourish sg-cta-flourish-left';
-    ctaFlourishLeft.innerHTML = CTA_FLOURISH_LEFT_SVG;
-    this.setAttr(ctaFlourishLeft, 'aria-hidden', 'true');
-
-    this.primaryActionLabelEl = doc.createElement('span');
-    this.primaryActionLabelEl.className = 'sg-cta-label';
-    this.primaryActionLabelEl.textContent = CAMPAIGN_MODE_NAME;
-
-    const ctaFlourishRight = doc.createElement('span');
-    ctaFlourishRight.className = 'sg-cta-flourish sg-cta-flourish-right';
-    ctaFlourishRight.innerHTML = CTA_FLOURISH_RIGHT_SVG;
-    this.setAttr(ctaFlourishRight, 'aria-hidden', 'true');
-
-    this.primaryActionBtn.append(ctaFlourishLeft, this.primaryActionLabelEl, ctaFlourishRight);
-    this.primaryActionBtn.dataset.action = 'start';
-    this.primaryActionBtn.addEventListener('click', this.onPrimaryActionClick);
-
-    this.endlessStartBtn = doc.createElement('button');
-    this.endlessStartBtn.type = 'button';
-    this.endlessStartBtn.className = 'sg-cta-btn sg-cta-secondary sg-cta-endless sg-hidden';
-    this.endlessStartBtn.dataset.action = 'start-endless';
-    this.endlessStartBtn.textContent = `${ENDLESS_MODE_NAME} · Free Ski`;
-    this.endlessStartBtn.addEventListener('click', this.onEndlessStartClick);
-
-    this.secondaryActionsEl = doc.createElement('div');
-    this.secondaryActionsEl.className = 'sg-secondary-actions sg-hidden';
-
-    this.retryLevelBtn = doc.createElement('button');
-    this.retryLevelBtn.type = 'button';
-    this.retryLevelBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
-    this.retryLevelBtn.dataset.action = 'retry-level';
-    this.retryLevelBtn.textContent = 'Retry Chapter';
-    this.retryLevelBtn.addEventListener('click', this.onRetryLevelClick);
-
-    this.restartActionBtn = doc.createElement('button');
-    this.restartActionBtn.type = 'button';
-    this.restartActionBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
-    this.restartActionBtn.dataset.action = 'restart';
-    this.restartActionBtn.textContent = 'Restart';
-    this.restartActionBtn.addEventListener('click', this.onRestartActionClick);
-
-    this.menuActionBtn = doc.createElement('button');
-    this.menuActionBtn.type = 'button';
-    this.menuActionBtn.className = 'sg-cta-btn sg-cta-secondary sg-hidden';
-    this.menuActionBtn.dataset.action = 'menu';
-    this.menuActionBtn.textContent = 'Main Menu';
-    this.menuActionBtn.addEventListener('click', this.onMenuActionClick);
-
-    this.secondaryActionsEl.append(
-      this.retryLevelBtn,
-      this.restartActionBtn,
-      this.menuActionBtn,
-    );
-    actionsRow.append(this.primaryActionBtn, this.endlessStartBtn, this.secondaryActionsEl);
-
-    modalBody.append(
-      this.overlaySubEl,
-      this.summaryStripEl,
-      sectionHeader,
-      skierGrid,
-      steerSection,
-      actionsRow,
-    );
-    parchment.appendChild(modalBody);
-    modal.append(this.modalBannerEl, parchment);
-    modalStage.appendChild(modal);
-
-    // Pre-built Controls Help Modal (zero runtime allocations when opened)
-    this.helpBackdropEl = doc.createElement('div');
-    this.helpBackdropEl.className = 'sg-help-backdrop sg-hidden';
-    this.helpBackdropEl.dataset.inputIgnore = 'true';
-    this.setAttr(this.helpBackdropEl, INPUT_IGNORE_ATTR, 'true');
-    this.helpBackdropEl.addEventListener('click', this.onHelpBackdropClick as EventListener);
-
-    const helpModal = doc.createElement('div');
-    helpModal.className = 'sg-help-modal';
-    this.setAttr(helpModal, 'role', 'dialog');
-    this.setAttr(helpModal, 'aria-modal', 'true');
-    this.setAttr(helpModal, 'aria-label', 'Controls');
-
-    const helpHeader = doc.createElement('div');
-    helpHeader.className = 'sg-help-header';
-    const helpTitle = doc.createElement('h2');
-    helpTitle.className = 'sg-help-title';
-    helpTitle.textContent = 'Controls';
-    this.helpCloseBtn = doc.createElement('button');
-    this.helpCloseBtn.type = 'button';
-    this.helpCloseBtn.className = 'sg-help-close';
-    this.helpCloseBtn.textContent = '×';
-    this.setAttr(this.helpCloseBtn, 'aria-label', 'Close controls');
-    this.helpCloseBtn.addEventListener('click', this.onHelpCloseClick);
-    helpHeader.append(helpTitle, this.helpCloseBtn);
-
-    const helpBody = doc.createElement('div');
-    helpBody.className = 'sg-help-body';
-
-    this.helpStatusEl = doc.createElement('div');
-    this.helpStatusEl.className = 'sg-help-status sg-hidden';
-    this.helpStatusEl.dataset.tone = '';
-    this.setAttr(this.helpStatusEl, 'aria-live', 'polite');
-
-    this.helpPrimaryGroupEl = doc.createElement('div');
-    this.helpPrimaryGroupEl.className = 'sg-help-group';
-    this.helpPrimaryHeadingEl = doc.createElement('div');
-    this.helpPrimaryHeadingEl.className = 'sg-help-heading';
-    this.helpPrimaryBodyEl = doc.createElement('div');
-    this.helpPrimaryBodyEl.className = 'sg-help-lines';
-    this.helpPrimaryGroupEl.append(this.helpPrimaryHeadingEl, this.helpPrimaryBodyEl);
-
-    this.helpSecondaryGroupEl = doc.createElement('div');
-    this.helpSecondaryGroupEl.className = 'sg-help-group sg-hidden';
-    this.helpSecondaryHeadingEl = doc.createElement('div');
-    this.helpSecondaryHeadingEl.className = 'sg-help-heading';
-    this.helpSecondaryBodyEl = doc.createElement('div');
-    this.helpSecondaryBodyEl.className = 'sg-help-lines';
-    this.helpSecondaryGroupEl.append(this.helpSecondaryHeadingEl, this.helpSecondaryBodyEl);
-
-    const helpTip = doc.createElement('div');
-    helpTip.className = 'sg-help-tip';
-    helpTip.textContent = 'Ski through slalom gates for a 6s Golden Glow (2× points)!';
-
-    helpBody.append(
-      this.helpStatusEl,
-      this.helpPrimaryGroupEl,
-      this.helpSecondaryGroupEl,
-      helpTip,
-    );
-
-    const helpFooter = doc.createElement('div');
-    helpFooter.className = 'sg-help-footer';
+    this.fullscreenRowEl = doc.createElement('div');
+    this.fullscreenRowEl.className = 'sg-settings-row';
+    const fsLabel = doc.createElement('span');
+    fsLabel.className = 'sg-settings-label';
+    fsLabel.textContent = 'Display';
     this.fullscreenBtn = doc.createElement('button');
     this.fullscreenBtn.type = 'button';
     this.fullscreenBtn.className = 'sg-help-fs-btn sg-btn-fullscreen';
@@ -1328,37 +1670,271 @@ export class GameUI {
     this.fullscreenBtn.addEventListener('click', this.onFullscreenClick);
     if (!this.fullscreenSupported) {
       this.fullscreenBtn.classList.add('sg-hidden');
-      helpFooter.classList.add('sg-hidden');
+      this.fullscreenRowEl.classList.add('sg-hidden');
     } else if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('fullscreenchange', this.onFullscreenChange);
       this.syncFullscreenButtonState();
     }
-    helpFooter.appendChild(this.fullscreenBtn);
+    this.fullscreenRowEl.append(fsLabel, this.fullscreenBtn);
 
-    helpModal.append(helpHeader, helpBody, helpFooter);
-    this.helpBackdropEl.appendChild(helpModal);
+    settingsModal.append(settingsHeader, this.steerRowEl, this.fullscreenRowEl);
+    this.settingsBackdropEl.appendChild(settingsModal);
+
+    // 6d. Non-blocking Book Exit Turn Veil (shown briefly when launching into gameplay)
+    this.bookExitVeilEl = doc.createElement('div');
+    this.bookExitVeilEl.className = 'sg-book-exit-veil sg-hidden';
+    this.setAttr(this.bookExitVeilEl, 'aria-hidden', 'true');
+
+    // 6e. Frosted Pause Scrim & Translucent Hanging Pause Bookmark (04_pause_bookmark.jpg)
+    this.pauseScrimEl = doc.createElement('div');
+    this.pauseScrimEl.className = 'sg-pause-scrim sg-hidden';
+    this.setAttr(this.pauseScrimEl, 'aria-hidden', 'true');
+
+    this.bookmarkWrapEl = doc.createElement('div');
+    this.bookmarkWrapEl.className = 'sg-bookmark-wrap sg-pause-bookmark-wrap sg-hidden';
+    this.bookmarkWrapEl.dataset.inputIgnore = 'true';
+    this.setAttr(this.bookmarkWrapEl, INPUT_IGNORE_ATTR, 'true');
+
+    const bmCord = doc.createElement('div');
+    bmCord.className = 'sg-bookmark-cord';
+    bmCord.innerHTML = BOOKMARK_CORD_SVG;
+    this.setAttr(bmCord, 'aria-hidden', 'true');
+
+    const bmBody = doc.createElement('div');
+    bmBody.className = 'sg-bookmark';
+    this.setAttr(bmBody, 'role', 'dialog');
+    this.setAttr(bmBody, 'aria-label', 'Journey Paused');
+
+    for (const posClass of [
+      'sg-bookmark-corner-tl',
+      'sg-bookmark-corner-tr',
+      'sg-bookmark-corner-bl',
+      'sg-bookmark-corner-br',
+    ]) {
+      const c = doc.createElement('span');
+      c.className = `sg-bookmark-corner ${posClass}`;
+      c.innerHTML = BOOKMARK_CORNER_SVG;
+      this.setAttr(c, 'aria-hidden', 'true');
+      bmBody.appendChild(c);
+    }
+
+    const bmHeader = doc.createElement('div');
+    bmHeader.className = 'sg-bookmark-header';
+    const bmStamp = doc.createElement('div');
+    bmStamp.className = 'sg-bookmark-stamp';
+    this.bookmarkStampImgEl = doc.createElement('img');
+    this.bookmarkStampImgEl.className = 'sg-bookmark-stamp-img';
+    this.bookmarkStampImgEl.src = STAMP_BAND_URLS.badger;
+    this.bookmarkStampImgEl.alt = '';
+    this.setAttr(this.bookmarkStampImgEl, 'aria-hidden', 'true');
+    this.bookmarkStampEndlessEl = doc.createElement('div');
+    this.bookmarkStampEndlessEl.className = 'sg-bookmark-stamp-endless sg-hidden';
+    this.bookmarkStampEndlessEl.innerHTML = ENDLESS_STAMP_SVG;
+    this.setAttr(this.bookmarkStampEndlessEl, 'aria-hidden', 'true');
+    bmStamp.append(this.bookmarkStampImgEl, this.bookmarkStampEndlessEl);
+
+    const bmMeta = doc.createElement('div');
+    bmMeta.className = 'sg-bookmark-meta';
+    this.bookmarkChapterEl = doc.createElement('div');
+    this.bookmarkChapterEl.className = 'sg-bookmark-chapter';
+    this.bookmarkChapterEl.textContent = 'Chapter 1';
+    this.bookmarkChapterNameEl = doc.createElement('div');
+    this.bookmarkChapterNameEl.className = 'sg-bookmark-chapter-name';
+    this.bookmarkChapterNameEl.textContent = 'Morning Meadow';
+    this.bookmarkStat1El = doc.createElement('div');
+    this.bookmarkStat1El.className = 'sg-bookmark-stat';
+    this.bookmarkStat1El.textContent = 'Score: 0';
+    this.bookmarkStat2El = doc.createElement('div');
+    this.bookmarkStat2El.className = 'sg-bookmark-stat';
+    this.bookmarkStat2El.textContent = 'Delivered: 0';
+    bmMeta.append(
+      this.bookmarkChapterEl,
+      this.bookmarkChapterNameEl,
+      this.bookmarkStat1El,
+      this.bookmarkStat2El,
+    );
+    bmHeader.append(bmStamp, bmMeta);
+
+    const bmRibbon = doc.createElement('div');
+    bmRibbon.className = 'sg-bookmark-ribbon';
+    bmRibbon.innerHTML = STORYBOOK_RIBBON_SVG;
+    const bmTitle = doc.createElement('h2');
+    bmTitle.className = 'sg-bookmark-title';
+    bmTitle.textContent = 'Journey Paused';
+    bmRibbon.appendChild(bmTitle);
+
+    const bmActions = doc.createElement('div');
+    bmActions.className = 'sg-bookmark-actions';
+
+    this.bookmarkResumeBtn = doc.createElement('button');
+    this.bookmarkResumeBtn.type = 'button';
+    this.bookmarkResumeBtn.className = 'sg-bookmark-resume';
+    this.bookmarkResumeBtn.dataset.action = 'resume';
+    this.bookmarkResumeBtn.textContent = 'Resume Run';
+    this.bookmarkResumeBtn.addEventListener('click', this.onBookmarkResumeClick);
+
+    this.bookmarkRestartBtn = doc.createElement('button');
+    this.bookmarkRestartBtn.type = 'button';
+    this.bookmarkRestartBtn.className = 'sg-bookmark-btn sg-bookmark-btn-wood sg-bookmark-restart';
+    this.bookmarkRestartBtn.dataset.action = 'retry-level';
+    this.bookmarkRestartLabelEl = doc.createElement('span');
+    this.bookmarkRestartLabelEl.textContent = 'Restart Chapter';
+    this.bookmarkRestartBtn.appendChild(this.bookmarkRestartLabelEl);
+    this.bookmarkRestartBtn.addEventListener('click', this.onBookmarkRestartClick);
+
+    this.bookmarkHelpBtn = doc.createElement('button');
+    this.bookmarkHelpBtn.type = 'button';
+    this.bookmarkHelpBtn.className = 'sg-bookmark-btn sg-bookmark-help';
+    this.bookmarkHelpBtn.dataset.action = 'help';
+    this.setAttr(this.bookmarkHelpBtn, 'aria-expanded', 'false');
+    const bmHelpLabel = doc.createElement('span');
+    bmHelpLabel.textContent = 'Controls & Help';
+    const bmHelpQ = doc.createElement('span');
+    bmHelpQ.className = 'sg-bookmark-q-badge';
+    bmHelpQ.textContent = '?';
+    this.setAttr(bmHelpQ, 'aria-hidden', 'true');
+    this.bookmarkHelpBtn.append(bmHelpLabel, bmHelpQ);
+    this.bookmarkHelpBtn.addEventListener('click', this.onBookmarkHelpClick);
+
+    this.bookmarkMenuBtn = doc.createElement('button');
+    this.bookmarkMenuBtn.type = 'button';
+    this.bookmarkMenuBtn.className = 'sg-bookmark-btn sg-bookmark-menu';
+    this.bookmarkMenuBtn.dataset.action = 'menu';
+    const bmMenuIcon = doc.createElement('span');
+    bmMenuIcon.className = 'sg-bookmark-btn-icon';
+    bmMenuIcon.innerHTML = OPEN_BOOK_ICON_SVG;
+    this.setAttr(bmMenuIcon, 'aria-hidden', 'true');
+    const bmMenuLabel = doc.createElement('span');
+    bmMenuLabel.textContent = 'Return to Main Menu';
+    this.bookmarkMenuBtn.append(bmMenuIcon, bmMenuLabel);
+    this.bookmarkMenuBtn.addEventListener('click', this.onMenuActionClick);
+    this.bookmarkMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
+
+    bmActions.append(
+      this.bookmarkResumeBtn,
+      this.bookmarkRestartBtn,
+      this.bookmarkHelpBtn,
+      this.bookmarkMenuBtn,
+    );
+
+    bmBody.append(bmHeader, bmRibbon, bmActions);
+
+    const bmTassel = doc.createElement('div');
+    bmTassel.className = 'sg-bookmark-tassel';
+    bmTassel.innerHTML = BOOKMARK_TASSEL_SVG;
+    this.setAttr(bmTassel, 'aria-hidden', 'true');
+
+    this.bookmarkWrapEl.append(bmCord, bmBody, bmTassel);
+
+    // 6f. GameOver Bookmark Card (Headless Sunset Mode)
+    this.gameoverWrapEl = doc.createElement('div');
+    this.gameoverWrapEl.className = 'sg-bookmark-wrap sg-gameover-wrap sg-hidden';
+
+    const goCord = doc.createElement('div');
+    goCord.className = 'sg-bookmark-cord';
+    goCord.innerHTML = BOOKMARK_CORD_SVG;
+    this.setAttr(goCord, 'aria-hidden', 'true');
+
+    const goBody = doc.createElement('div');
+    goBody.className = 'sg-bookmark sg-gameover-bookmark';
+    this.setAttr(goBody, 'role', 'dialog');
+    this.setAttr(goBody, 'aria-label', "Time's Up");
+
+    for (const posClass of [
+      'sg-bookmark-corner-tl',
+      'sg-bookmark-corner-tr',
+      'sg-bookmark-corner-bl',
+      'sg-bookmark-corner-br',
+    ]) {
+      const c = doc.createElement('span');
+      c.className = `sg-bookmark-corner ${posClass}`;
+      c.innerHTML = BOOKMARK_CORNER_SVG;
+      this.setAttr(c, 'aria-hidden', 'true');
+      goBody.appendChild(c);
+    }
+
+    const goRibbon = doc.createElement('div');
+    goRibbon.className = 'sg-bookmark-ribbon';
+    goRibbon.innerHTML = STORYBOOK_RIBBON_SVG;
+    const goTitle = doc.createElement('h2');
+    goTitle.className = 'sg-bookmark-title';
+    goTitle.textContent = "Time's Up!";
+    goRibbon.appendChild(goTitle);
+
+    const goSub = doc.createElement('p');
+    goSub.className = 'sg-gameover-sub';
+    goSub.textContent = 'The alpine sun slipped behind the peaks — splendid delivery run!';
+
+    this.summaryStripEl = doc.createElement('div');
+    this.summaryStripEl.className = 'sg-summary-strip';
+    this.summaryScoreEl = this.addSummaryBox(doc, this.summaryStripEl, 'Score');
+    this.summaryDistEl = this.addSummaryBox(doc, this.summaryStripEl, 'Distance');
+    this.summaryDeliveredEl = this.addSummaryBox(doc, this.summaryStripEl, 'Delivered');
+    this.summaryGoldenEl = this.addSummaryBox(doc, this.summaryStripEl, 'Golden Gifts');
+
+    const goActions = doc.createElement('div');
+    goActions.className = 'sg-bookmark-actions';
+    this.gameoverRestartBtn = doc.createElement('button');
+    this.gameoverRestartBtn.type = 'button';
+    this.gameoverRestartBtn.className = 'sg-bookmark-resume sg-gameover-restart';
+    this.gameoverRestartBtn.dataset.action = 'restart';
+    this.gameoverRestartBtn.textContent = 'Ski Again';
+    this.gameoverRestartBtn.addEventListener('click', this.onGameoverRestartClick);
+
+    this.gameoverMenuBtn = doc.createElement('button');
+    this.gameoverMenuBtn.type = 'button';
+    this.gameoverMenuBtn.className = 'sg-bookmark-btn sg-gameover-menu';
+    this.gameoverMenuBtn.dataset.action = 'menu';
+    const goMenuIcon = doc.createElement('span');
+    goMenuIcon.className = 'sg-bookmark-btn-icon';
+    goMenuIcon.innerHTML = OPEN_BOOK_ICON_SVG;
+    this.setAttr(goMenuIcon, 'aria-hidden', 'true');
+    const goMenuLabel = doc.createElement('span');
+    goMenuLabel.textContent = 'Return to Main Menu';
+    this.gameoverMenuBtn.append(goMenuIcon, goMenuLabel);
+    this.gameoverMenuBtn.addEventListener('click', this.onMenuActionClick);
+    this.gameoverMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
+
+    goActions.append(this.gameoverRestartBtn, this.gameoverMenuBtn);
+    goBody.append(goRibbon, goSub, this.summaryStripEl, goActions);
+
+    const goTassel = doc.createElement('div');
+    goTassel.className = 'sg-bookmark-tassel';
+    goTassel.innerHTML = BOOKMARK_TASSEL_SVG;
+    this.setAttr(goTassel, 'aria-hidden', 'true');
+
+    this.gameoverWrapEl.append(goCord, goBody, goTassel);
 
     if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('keydown', this.onDocKeyDown as EventListener);
     }
 
-    this.overlayEl.append(modalStage, this.helpBackdropEl);
+    this.overlayEl.append(
+      this.bookStageEl,
+      this.coverStageEl,
+      this.gameoverWrapEl,
+    );
 
     this.rootEl.append(
       this.sunsetVignetteEl,
       this.worldPopupsEl,
       this.topBarEl,
-      this.toastEl,
       this.wipeoutBannerEl,
       this.transitionVeilEl,
       this.bottomStackEl,
       this.hintPillEl,
       this.telemetryEl,
+      this.pauseScrimEl,
       this.overlayEl,
+      this.bookmarkWrapEl,
+      this.bookExitVeilEl,
+      this.settingsBackdropEl,
+      this.toastEl,
     );
     this.mountEl.appendChild(this.rootEl);
 
     this.syncControlsHelp(false, false, 'inactive');
+    this.syncChapterStamps();
 
     // Subscribe cleanly to delivery callouts & floating-origin rebasing
     this.unsubscribers.push(
@@ -1378,6 +1954,22 @@ export class GameUI {
         }
       }),
     );
+  }
+
+  /**
+   * Dismisses Help or Settings if currently open (returning true so Escape/togglePause
+   * returns cleanly to Main Menu or Pause Bookmark instead of resuming gameplay).
+   */
+  dismissSubpageIfOpen(): boolean {
+    if (this.settingsOpen) {
+      this.setSettingsOpen(false);
+      return true;
+    }
+    if (this.helpOpen) {
+      this.setHelpOpen(false);
+      return true;
+    }
+    return false;
   }
 
   resetRunState(): void {
@@ -1960,6 +2552,27 @@ export class GameUI {
     this.setClockScrubEnabled(false);
     this.disposed = true;
 
+    if (this.coverOpenTimerId !== null) {
+      clearTimeout(this.coverOpenTimerId);
+      this.coverOpenTimerId = null;
+    }
+    if (this.coverCloseTimerId !== null) {
+      clearTimeout(this.coverCloseTimerId);
+      this.coverCloseTimerId = null;
+    }
+    if (this.bookExitTimerId !== null) {
+      clearTimeout(this.bookExitTimerId);
+      this.bookExitTimerId = null;
+    }
+    if (this.pauseExitTimerId !== null) {
+      clearTimeout(this.pauseExitTimerId);
+      this.pauseExitTimerId = null;
+    }
+    if (this.shakeTimerId !== null) {
+      clearTimeout(this.shakeTimerId);
+      this.shakeTimerId = null;
+    }
+
     for (let i = 0; i < this.unsubscribers.length; i++) {
       this.unsubscribers[i]!();
     }
@@ -1971,11 +2584,24 @@ export class GameUI {
     }
     this.skierClickHandlers.length = 0;
 
+    for (let i = 0; i < this.chapterClickHandlers.length; i++) {
+      const entry = this.chapterClickHandlers[i]!;
+      entry.btn.removeEventListener('click', entry.handler);
+    }
+    this.chapterClickHandlers.length = 0;
+
+    this.coverBookEl.removeEventListener('click', this.onCoverActivate);
+    this.coverOpenBtn.removeEventListener('click', this.onCoverActivate);
+    this.coverBackTabBtn.removeEventListener('click', this.onCoverBackClick);
     this.dragModeBtn.removeEventListener('click', this.onDragModeClick);
     this.tiltModeBtn.removeEventListener('click', this.onTiltModeClick);
     this.helpBtn.removeEventListener('click', this.onHelpBtnClick);
-    this.helpCloseBtn.removeEventListener('click', this.onHelpCloseClick);
-    this.helpBackdropEl.removeEventListener('click', this.onHelpBackdropClick as EventListener);
+    this.settingsBtn.removeEventListener('click', this.onSettingsBtnClick);
+    this.settingsCloseBtn.removeEventListener('click', this.onSettingsCloseClick);
+    this.settingsBackdropEl.removeEventListener(
+      'click',
+      this.onSettingsBackdropClick as EventListener,
+    );
     if (typeof this.ownerDoc.removeEventListener === 'function') {
       this.ownerDoc.removeEventListener('keydown', this.onDocKeyDown as EventListener);
     }
@@ -1986,9 +2612,12 @@ export class GameUI {
     this.pauseBtn.removeEventListener('click', this.onPauseClick);
     this.primaryActionBtn.removeEventListener('click', this.onPrimaryActionClick);
     this.endlessStartBtn.removeEventListener('click', this.onEndlessStartClick);
-    this.retryLevelBtn.removeEventListener('click', this.onRetryLevelClick);
-    this.restartActionBtn.removeEventListener('click', this.onRestartActionClick);
-    this.menuActionBtn.removeEventListener('click', this.onMenuActionClick);
+    this.bookmarkResumeBtn.removeEventListener('click', this.onBookmarkResumeClick);
+    this.bookmarkRestartBtn.removeEventListener('click', this.onBookmarkRestartClick);
+    this.bookmarkHelpBtn.removeEventListener('click', this.onBookmarkHelpClick);
+    this.bookmarkMenuBtn.removeEventListener('click', this.onMenuActionClick);
+    this.gameoverRestartBtn.removeEventListener('click', this.onGameoverRestartClick);
+    this.gameoverMenuBtn.removeEventListener('click', this.onMenuActionClick);
     if (typeof this.callbacks.onToggleDevMode === 'function') {
       this.modalBannerEl.removeEventListener('click', this.onBannerClick);
     }
@@ -2102,6 +2731,15 @@ export class GameUI {
     dt: number,
     projectWorldToScreen: WorldToScreenProjector | undefined,
   ): void {
+    let anyActive = false;
+    for (let i = 0; i < this.deliverySlots.length; i++) {
+      if (this.deliverySlots[i]!.active) {
+        anyActive = true;
+        break;
+      }
+    }
+    if (!anyActive) return;
+
     this.refreshViewportSize();
     const vw = this.viewportW;
     const vh = this.viewportH;
@@ -2216,82 +2854,367 @@ export class GameUI {
     this.teleLeakEl.classList.toggle('sg-leak-bad', leakStatus.hasRun && leakStatus.totalLeaks > 0);
   }
 
+  private createSectionHeader(doc: Document, label: string): HTMLDivElement {
+    const header = doc.createElement('div');
+    header.className = 'sg-section-header';
+    const ruleLeft = doc.createElement('span');
+    ruleLeft.className = 'sg-section-rule';
+    const text = doc.createElement('span');
+    text.className = 'sg-section-label';
+    text.textContent = label;
+    const ruleRight = doc.createElement('span');
+    ruleRight.className = 'sg-section-rule';
+    header.append(ruleLeft, text, ruleRight);
+    return header;
+  }
+
+  private triggerOpenBook(): void {
+    if (this.lastOverlayMode !== 'cover' || this.coverActivated) return;
+    if (typeof this.callbacks.onOpenBook !== 'function') return;
+    this.coverActivated = true;
+    this.clearCoverCloseTimer();
+    if (!this.prefersReducedMotion && typeof setTimeout === 'function') {
+      this.coverStageEl.classList.add('sg-cover-opening');
+      if (this.coverOpenTimerId !== null) {
+        clearTimeout(this.coverOpenTimerId);
+      }
+      this.coverOpenTimerId = setTimeout(() => {
+        this.coverOpenTimerId = null;
+        if (!this.disposed) {
+          this.coverStageEl.classList.remove('sg-cover-opening');
+          if (this.lastOverlayMode !== 'cover') {
+            this.coverStageEl.classList.add('sg-hidden');
+          }
+        }
+      }, COVER_OPEN_ANIM_MS);
+    }
+    this.callbacks.onOpenBook();
+  }
+
+  private triggerCloseBook(): void {
+    if (this.lastOverlayMode !== 'start' || this.closeBookActivated) return;
+    if (typeof this.callbacks.onCloseBook !== 'function') return;
+    this.closeBookActivated = true;
+    this.closeSubpages();
+    this.clearCoverOpenTimer();
+    this.callbacks.onCloseBook();
+  }
+
+  private clearBookExitVeil(): void {
+    if (this.bookExitTimerId !== null) {
+      clearTimeout(this.bookExitTimerId);
+      this.bookExitTimerId = null;
+    }
+    this.bookExitVeilEl.classList.add('sg-hidden');
+  }
+
+  private clearCoverOpenTimer(): void {
+    if (this.coverOpenTimerId !== null) {
+      clearTimeout(this.coverOpenTimerId);
+      this.coverOpenTimerId = null;
+    }
+    this.coverStageEl.classList.remove('sg-cover-opening');
+  }
+
+  private clearCoverCloseTimer(): void {
+    if (this.coverCloseTimerId !== null) {
+      clearTimeout(this.coverCloseTimerId);
+      this.coverCloseTimerId = null;
+    }
+    this.coverStageEl.classList.remove('sg-cover-closing');
+    this.bookStageEl.classList.remove('sg-book-closing');
+  }
+
+  private clearPauseExitTimer(): void {
+    if (this.pauseExitTimerId !== null) {
+      clearTimeout(this.pauseExitTimerId);
+      this.pauseExitTimerId = null;
+    }
+  }
+
+  private showPauseBookmark(): void {
+    this.clearPauseExitTimer();
+    this.pauseScrimEl.classList.remove('sg-hidden');
+    this.pauseScrimEl.classList.add('sg-pause-scrim-visible');
+    this.bookmarkWrapEl.dataset.inputIgnore = 'true';
+    this.setAttr(this.bookmarkWrapEl, INPUT_IGNORE_ATTR, 'true');
+    this.bookmarkWrapEl.classList.remove('sg-hidden', 'sg-bookmark-exiting');
+    this.bookmarkWrapEl.classList.add('sg-bookmark-entering');
+  }
+
+  private hidePauseBookmarkImmediate(): void {
+    this.clearPauseExitTimer();
+    this.pauseScrimEl.classList.remove('sg-pause-scrim-visible');
+    this.pauseScrimEl.classList.add('sg-hidden');
+    this.bookmarkWrapEl.classList.remove('sg-bookmark-entering', 'sg-bookmark-exiting');
+    this.bookmarkWrapEl.classList.add('sg-hidden');
+  }
+
+  private exitPauseBookmarkToPlaying(): void {
+    this.clearPauseExitTimer();
+    delete this.bookmarkWrapEl.dataset.inputIgnore;
+    this.removeAttr(this.bookmarkWrapEl, INPUT_IGNORE_ATTR);
+    if (this.prefersReducedMotion || typeof setTimeout !== 'function') {
+      this.hidePauseBookmarkImmediate();
+      return;
+    }
+    this.pauseScrimEl.classList.remove('sg-pause-scrim-visible');
+    this.bookmarkWrapEl.classList.remove('sg-bookmark-entering');
+    this.bookmarkWrapEl.classList.add('sg-bookmark-exiting');
+    this.pauseExitTimerId = setTimeout(() => {
+      this.pauseExitTimerId = null;
+      if (!this.disposed && this.lastOverlayMode === 'playing') {
+        this.hidePauseBookmarkImmediate();
+      }
+    }, PAUSE_EXIT_ANIM_MS);
+  }
+
+  private triggerBookExitVeil(): void {
+    if (this.prefersReducedMotion || typeof setTimeout !== 'function') return;
+    this.bookExitVeilEl.classList.remove('sg-hidden');
+    if (this.bookExitTimerId !== null) {
+      clearTimeout(this.bookExitTimerId);
+    }
+    this.bookExitTimerId = setTimeout(() => {
+      this.bookExitTimerId = null;
+      if (!this.disposed) {
+        this.bookExitVeilEl.classList.add('sg-hidden');
+      }
+    }, BOOK_EXIT_ANIM_MS);
+  }
+
+  private onChapterStampClick(levelNumber: number): void {
+    const unlocked = isChapterUnlocked(
+      levelNumber,
+      this.highestUnlockedChapter,
+      this.allChaptersUnlocked,
+    );
+    if (!unlocked) {
+      const btn = this.chapterButtons.get(levelNumber);
+      if (btn) {
+        if (this.lastShakenChapterBtn && this.lastShakenChapterBtn !== btn) {
+          this.lastShakenChapterBtn.classList.remove(
+            'sg-stamp-locked-shake-a',
+            'sg-stamp-locked-shake-b',
+          );
+        }
+        this.shakeToggle = !this.shakeToggle;
+        btn.classList.remove('sg-stamp-locked-shake-a', 'sg-stamp-locked-shake-b');
+        btn.classList.add(this.shakeToggle ? 'sg-stamp-locked-shake-a' : 'sg-stamp-locked-shake-b');
+        this.lastShakenChapterBtn = btn;
+        if (this.shakeTimerId !== null) {
+          clearTimeout(this.shakeTimerId);
+        }
+        if (typeof setTimeout === 'function') {
+          this.shakeTimerId = setTimeout(() => {
+            this.shakeTimerId = null;
+            btn.classList.remove('sg-stamp-locked-shake-a', 'sg-stamp-locked-shake-b');
+          }, 300);
+        }
+      }
+      this.showToastWarning(`Complete Chapter ${Math.max(1, levelNumber - 1)} to unlock`);
+      return;
+    }
+
+    this.selectedChapter = levelNumber;
+    this.syncChapterStamps();
+    this.callbacks.onSelectChapter?.(levelNumber);
+  }
+
+  private syncChapterStamps(): void {
+    const key = `${this.selectedChapter}|${this.highestUnlockedChapter}|${this.allChaptersUnlocked ? 1 : 0}`;
+    if (key === this.lastChaptersKey) return;
+    this.lastChaptersKey = key;
+
+    for (const [levelNumber, btn] of this.chapterButtons) {
+      const unlocked = isChapterUnlocked(
+        levelNumber,
+        this.highestUnlockedChapter,
+        this.allChaptersUnlocked,
+      );
+      const selected = levelNumber === this.selectedChapter;
+      btn.dataset.locked = String(!unlocked);
+      btn.dataset.selected = String(selected);
+      this.setAttr(btn, 'aria-pressed', String(selected));
+      this.setAttr(btn, 'aria-disabled', String(!unlocked));
+    }
+
+    const lvlDef = getCampaignLevelDef(this.selectedChapter);
+    if (lvlDef) {
+      const info = formatChapterStampLabel(lvlDef);
+      const caption = `Chapter ${info.numberText} · ${info.name} — ${info.bandLabel}`;
+      if (caption !== this.lastSelectedChapterCaption) {
+        this.lastSelectedChapterCaption = caption;
+        this.overlaySubEl.textContent = caption;
+      }
+    }
+  }
+
   private updateOverlay(data: GameUIUpdateData): void {
     const { overlayMode, simState } = data;
     if (simState.skierId !== this.lastSelectedSkierId) {
       this.lastSelectedSkierId = simState.skierId;
       for (const [id, btn] of this.skierButtons) {
-        btn.dataset.selected = String(id === simState.skierId);
+        const selected = id === simState.skierId;
+        btn.dataset.selected = String(selected);
+        this.setAttr(btn, 'aria-pressed', String(selected));
       }
     }
 
-    if (overlayMode !== this.lastOverlayMode) {
+    // Sync chapter progression props cleanly when provided by composition root
+    if (typeof data.highestUnlockedChapter === 'number') {
+      this.highestUnlockedChapter = clamp(Math.floor(data.highestUnlockedChapter), 1, CAMPAIGN_LEVEL_COUNT);
+    }
+    if (typeof data.allChaptersUnlocked === 'boolean') {
+      this.allChaptersUnlocked = data.allChaptersUnlocked;
+    }
+    if (typeof data.selectedChapter === 'number') {
+      const clampedSel = clamp(Math.floor(data.selectedChapter), 1, CAMPAIGN_LEVEL_COUNT);
+      this.selectedChapter = this.allChaptersUnlocked
+        ? clampedSel
+        : Math.min(clampedSel, this.highestUnlockedChapter);
+    } else if (!this.allChaptersUnlocked && this.selectedChapter > this.highestUnlockedChapter) {
+      this.selectedChapter = this.highestUnlockedChapter;
+    }
+    this.syncChapterStamps();
+
+    const prevMode = this.lastOverlayMode;
+    if (overlayMode !== prevMode) {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== 'playing';
       this.overlayEl.classList.toggle('sg-hidden', !showOverlay);
       this.topBarEl.classList.toggle('sg-hidden', showOverlay);
       this.toastEl.dataset.overlay = String(showOverlay);
-      if (overlayMode === 'playing') {
-        this.bannerTapCount = 0;
-        this.lastBannerTapMs = 0;
-        this.setHelpOpen(false);
-      }
       this.pauseBtn.dataset.paused = String(overlayMode === 'paused');
       this.setAttr(this.pauseBtn, 'aria-label', overlayMode === 'paused' ? 'Resume' : 'Pause');
 
-      if (overlayMode === 'start') {
-        this.overlayTitleEl.textContent = 'Before Sunset';
-        this.overlaySubEl.textContent =
-          'Deliver gifts through 12 winter chapters before sundown, or ski freely in Endless Slopes!';
-        this.summaryStripEl.classList.add('sg-hidden');
-        this.primaryActionBtn.dataset.action = 'start';
-        this.primaryActionLabelEl.textContent = CAMPAIGN_MODE_NAME;
+      if (overlayMode === 'playing') {
+        this.bannerTapCount = 0;
+        this.lastBannerTapMs = 0;
+        this.closeBookActivated = false;
+        this.closeSubpages();
+        this.clearCoverOpenTimer();
+        this.clearCoverCloseTimer();
+        this.coverStageEl.classList.add('sg-hidden');
+        this.bookStageEl.classList.add('sg-hidden');
+        this.syncCoverBackVisibility(false);
+        this.gameoverWrapEl.classList.add('sg-hidden');
+        if (prevMode === 'paused') {
+          this.exitPauseBookmarkToPlaying();
+        } else {
+          this.hidePauseBookmarkImmediate();
+        }
+        if (prevMode === 'start' || prevMode === 'cover') {
+          this.triggerBookExitVeil();
+        }
+      } else if (overlayMode === 'cover') {
+        this.coverActivated = false;
+        this.closeBookActivated = false;
+        this.closeSubpages();
+        this.clearCoverOpenTimer();
+        this.clearBookExitVeil();
+        this.hidePauseBookmarkImmediate();
+        this.overlayEl.dataset.mode = 'cover';
+        this.coverStageEl.classList.remove('sg-hidden');
+        this.syncCoverBackVisibility(false);
+        this.gameoverWrapEl.classList.add('sg-hidden');
+        if (prevMode === 'start' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
+          this.clearCoverCloseTimer();
+          this.bookStageEl.classList.remove('sg-hidden');
+          this.bookStageEl.classList.add('sg-book-closing');
+          this.coverStageEl.classList.add('sg-cover-closing');
+          this.coverCloseTimerId = setTimeout(() => {
+            this.coverCloseTimerId = null;
+            if (!this.disposed) {
+              this.coverStageEl.classList.remove('sg-cover-closing');
+              this.bookStageEl.classList.remove('sg-book-closing');
+              if (this.lastOverlayMode === 'cover') {
+                this.bookStageEl.classList.add('sg-hidden');
+              }
+            }
+          }, COVER_CLOSE_ANIM_MS);
+        } else {
+          this.clearCoverCloseTimer();
+          this.bookStageEl.classList.add('sg-hidden');
+        }
+      } else if (overlayMode === 'start') {
+        this.closeBookActivated = false;
+        this.closeSubpages();
+        this.clearCoverCloseTimer();
+        this.clearBookExitVeil();
+        this.hidePauseBookmarkImmediate();
+        this.overlayEl.dataset.mode = 'start';
+        if (this.coverOpenTimerId === null) {
+          this.coverStageEl.classList.add('sg-hidden');
+        }
+        this.bookStageEl.classList.remove('sg-hidden');
+        this.menuPageEl.classList.remove('sg-hidden', 'sg-page-flip-fwd', 'sg-page-flip-back');
+        if (prevMode === 'cover' || prevMode === 'paused' || prevMode === 'gameover') {
+          this.menuPageEl.classList.add('sg-page-flip-back');
+        }
+        this.helpPageEl.classList.add('sg-hidden');
+        this.syncCoverBackVisibility(typeof this.callbacks.onCloseBook === 'function');
+        this.gameoverWrapEl.classList.add('sg-hidden');
         this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
-        this.secondaryActionsEl.classList.add('sg-hidden');
-        this.retryLevelBtn.classList.add('sg-hidden');
-        this.restartActionBtn.classList.add('sg-hidden');
-        this.menuActionBtn.classList.add('sg-hidden');
       } else if (overlayMode === 'paused') {
-        this.overlayTitleEl.textContent = 'Run Paused';
-        this.overlaySubEl.textContent =
-          'Switch couriers, adjust your steering, or drop right back into your descent.';
-        this.summaryStripEl.classList.remove('sg-hidden');
-        this.primaryActionBtn.dataset.action = 'resume';
-        this.primaryActionLabelEl.textContent = 'Resume Run';
-        this.endlessStartBtn.classList.add('sg-hidden');
-        this.secondaryActionsEl.classList.remove('sg-hidden');
-        this.retryLevelBtn.classList.toggle(
-          'sg-hidden',
-          !(simState.campaign.active && typeof this.callbacks.onRetryLevel === 'function'),
-        );
-        this.restartActionBtn.classList.remove('sg-hidden');
-        this.menuActionBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
+        this.closeBookActivated = false;
+        this.closeSubpages();
+        this.clearCoverOpenTimer();
+        this.clearCoverCloseTimer();
+        this.clearBookExitVeil();
+        this.overlayEl.dataset.mode = 'paused';
+        this.coverStageEl.classList.add('sg-hidden');
+        this.bookStageEl.classList.add('sg-hidden');
+        this.syncCoverBackVisibility(false);
+        this.gameoverWrapEl.classList.add('sg-hidden');
+        this.bookmarkMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
+        this.showPauseBookmark();
       } else if (overlayMode === 'gameover') {
-        this.overlayTitleEl.textContent = "Time's Up!";
-        this.overlaySubEl.textContent =
-          'The alpine sun slipped behind the peaks — splendid delivery run!';
-        this.summaryStripEl.classList.remove('sg-hidden');
-        this.primaryActionBtn.dataset.action = 'restart';
-        this.primaryActionLabelEl.textContent = 'Ski Again';
-        this.endlessStartBtn.classList.add('sg-hidden');
-        this.secondaryActionsEl.classList.add('sg-hidden');
-        this.retryLevelBtn.classList.add('sg-hidden');
-        this.restartActionBtn.classList.add('sg-hidden');
-        this.menuActionBtn.classList.add('sg-hidden');
-      } else {
-        this.endlessStartBtn.classList.add('sg-hidden');
+        this.closeBookActivated = false;
+        this.closeSubpages();
+        this.clearCoverOpenTimer();
+        this.clearCoverCloseTimer();
+        this.clearBookExitVeil();
+        this.hidePauseBookmarkImmediate();
+        this.overlayEl.dataset.mode = 'gameover';
+        this.coverStageEl.classList.add('sg-hidden');
+        this.bookStageEl.classList.add('sg-hidden');
+        this.syncCoverBackVisibility(false);
+        this.gameoverWrapEl.classList.remove('sg-hidden');
+        this.gameoverMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
       }
     }
 
-    if (overlayMode === 'paused' && simState.campaign.active !== this.lastPausedCampaign) {
-      this.lastPausedCampaign = simState.campaign.active;
-      this.retryLevelBtn.classList.toggle(
-        'sg-hidden',
-        !(simState.campaign.active && typeof this.callbacks.onRetryLevel === 'function'),
-      );
+    if (overlayMode === 'paused') {
+      const bm = formatPauseBookmarkSummary(simState);
+      if (bm.isCampaign !== this.lastBookmarkCampaign || simState.campaign.active !== this.lastPausedCampaign) {
+        this.lastBookmarkCampaign = bm.isCampaign;
+        this.lastPausedCampaign = simState.campaign.active;
+        const canRetry = bm.isCampaign && typeof this.callbacks.onRetryLevel === 'function';
+        this.bookmarkRestartBtn.dataset.action = canRetry ? 'retry-level' : 'restart';
+        this.bookmarkRestartLabelEl.textContent = canRetry ? 'Restart Chapter' : 'Restart Run';
+        this.bookmarkStampImgEl.classList.toggle('sg-hidden', !bm.isCampaign);
+        this.bookmarkStampEndlessEl.classList.toggle('sg-hidden', bm.isCampaign);
+      }
+      const lvlNum = simState.campaign.active ? simState.campaign.levelNumber : 0;
+      const bmKey = `${bm.isCampaign ? 1 : 0}|${lvlNum}|${bm.chapterName}|${bm.primaryStatValue}|${bm.secondaryStatValue}`;
+      if (bmKey !== this.lastBookmarkKey) {
+        this.lastBookmarkKey = bmKey;
+        this.bookmarkChapterEl.textContent = bm.chapterHeading;
+        this.bookmarkChapterNameEl.textContent = bm.chapterName;
+        this.bookmarkStat1El.textContent = `${bm.primaryStatLabel}: ${bm.primaryStatValue}`;
+        this.bookmarkStat2El.textContent = `${bm.secondaryStatLabel}: ${bm.secondaryStatValue}`;
+        if (bm.isCampaign) {
+          this.bookmarkStampImgEl.src = STAMP_BAND_URLS[simState.campaign.band];
+          this.bookmarkStampImgEl.style.objectPosition = getChapterStampCropPosition(
+            lvlNum,
+            simState.campaign.band,
+          );
+        }
+      }
     }
 
-    if (overlayMode === 'paused' || overlayMode === 'gameover') {
+    if (overlayMode === 'gameover') {
       const summaryKey = `${simState.score}|${Math.floor(simState.distanceM)}|${simState.deliveredTotal}|${simState.goldenPickupsTotal}`;
       if (summaryKey !== this.lastSummaryKey) {
         this.lastSummaryKey = summaryKey;
@@ -2303,11 +3226,88 @@ export class GameUI {
     }
   }
 
-  private setHelpOpen(open: boolean): void {
-    if (this.helpOpen === open) return;
-    this.helpOpen = open;
-    this.helpBackdropEl.classList.toggle('sg-hidden', !open);
-    this.setAttr(this.helpBtn, 'aria-expanded', String(open));
+  private closeSubpages(): void {
+    if (this.settingsOpen) {
+      this.settingsOpen = false;
+      this.settingsBackdropEl.classList.add('sg-hidden');
+      this.setAttr(this.settingsBtn, 'aria-expanded', 'false');
+    }
+    if (this.helpOpen) {
+      this.helpOpen = false;
+      this.helpPageEl.classList.add('sg-hidden');
+      this.setAttr(this.helpBtn, 'aria-expanded', 'false');
+      this.setAttr(this.bookmarkHelpBtn, 'aria-expanded', 'false');
+    }
+  }
+
+  private setSettingsOpen(open: boolean): void {
+    if (this.settingsOpen === open) return;
+    this.settingsOpen = open;
+    this.settingsBackdropEl.classList.toggle('sg-hidden', !open);
+    this.setAttr(this.settingsBtn, 'aria-expanded', String(open));
+  }
+
+  private setHelpOpen(open: boolean, origin?: 'start' | 'paused'): void {
+    if (open) {
+      this.setSettingsOpen(false);
+      this.helpOrigin = origin ?? (this.lastOverlayMode === 'paused' ? 'paused' : 'start');
+      this.helpOpen = true;
+      this.overlayEl.dataset.mode = 'help';
+      this.coverStageEl.classList.add('sg-hidden');
+      this.hidePauseBookmarkImmediate();
+      this.gameoverWrapEl.classList.add('sg-hidden');
+      this.bookStageEl.classList.remove('sg-hidden');
+      this.menuPageEl.classList.add('sg-hidden');
+      this.helpPageEl.classList.remove('sg-hidden', 'sg-page-flip-back');
+      this.helpPageEl.classList.add('sg-page-flip-fwd');
+      this.syncCoverBackVisibility(true);
+      this.setAttr(this.helpBtn, 'aria-expanded', String(this.helpOrigin === 'start'));
+      this.setAttr(this.bookmarkHelpBtn, 'aria-expanded', String(this.helpOrigin === 'paused'));
+      return;
+    }
+
+    if (!this.helpOpen) return;
+    this.helpOpen = false;
+    this.helpPageEl.classList.add('sg-hidden');
+    this.helpPageEl.classList.remove('sg-page-flip-fwd');
+    this.setAttr(this.helpBtn, 'aria-expanded', 'false');
+    this.setAttr(this.bookmarkHelpBtn, 'aria-expanded', 'false');
+
+    if (this.helpOrigin === 'paused' && this.lastOverlayMode === 'paused') {
+      this.overlayEl.dataset.mode = 'paused';
+      this.bookStageEl.classList.add('sg-hidden');
+      this.syncCoverBackVisibility(false);
+      this.showPauseBookmark();
+    } else if (
+      this.lastOverlayMode === 'start' ||
+      this.lastOverlayMode === 'cover' ||
+      this.lastOverlayMode === ''
+    ) {
+      this.overlayEl.dataset.mode = 'start';
+      this.bookStageEl.classList.remove('sg-hidden');
+      this.menuPageEl.classList.remove('sg-hidden', 'sg-page-flip-fwd');
+      this.menuPageEl.classList.add('sg-page-flip-back');
+      this.syncCoverBackVisibility(typeof this.callbacks.onCloseBook === 'function');
+    }
+  }
+
+  private syncCoverBackVisibility(visible: boolean): void {
+    this.coverBackTabBtn.classList.toggle('sg-hidden', !visible);
+    this.bookBoughTlEl.classList.toggle('sg-hidden', visible);
+    if (!visible) return;
+    const label = this.helpOpen
+      ? this.helpOrigin === 'paused'
+        ? 'Back to Pause'
+        : 'Back to Menu'
+      : 'Return to Cover';
+    this.setAttr(this.coverBackTabBtn, 'aria-label', label);
+    this.setAttr(this.coverBackTabBtn, 'title', `${label} [Esc]`);
+  }
+
+  private getControlDiagramSvg(kind: 'tilt' | 'touch' | 'keyboard'): string {
+    if (kind === 'tilt') return CONTROLS_TILT_SVG;
+    if (kind === 'touch') return CONTROLS_TOUCH_SVG;
+    return CONTROLS_KEYBOARD_SVG;
   }
 
   private syncControlsHelp(
@@ -2327,45 +3327,46 @@ export class GameUI {
       this.steerToggleHidden,
     );
 
-    if (model.statusText.length > 0) {
-      this.helpStatusEl.textContent = model.statusText;
-      this.helpStatusEl.dataset.tone = model.statusTone;
-      this.helpStatusEl.classList.remove('sg-hidden');
-    } else {
-      this.helpStatusEl.textContent = '';
-      this.helpStatusEl.dataset.tone = '';
-      this.helpStatusEl.classList.add('sg-hidden');
-    }
+    const hasStatus = model.statusText.length > 0;
+    this.helpStatusEl.textContent = hasStatus ? model.statusText : '';
+    this.helpStatusEl.dataset.tone = hasStatus ? model.statusTone : '';
+    this.helpStatusEl.classList.toggle('sg-hidden', !hasStatus);
 
-    this.helpBtn.dataset.alert = String(model.hasAlert);
+    this.settingsTiltStatusEl.textContent = hasStatus ? model.statusText : '';
+    this.settingsTiltStatusEl.dataset.tone = hasStatus ? model.statusTone : '';
+    this.settingsTiltStatusEl.classList.toggle('sg-hidden', !hasStatus);
 
-    const primary = model.sections[0];
-    if (primary) {
-      this.helpPrimaryHeadingEl.textContent = primary.heading;
-      this.helpPrimaryBodyEl.innerHTML = this.renderHelpLinesHtml(primary.linesHtml);
+    const alertStr = String(model.hasAlert);
+    this.helpBtn.dataset.alert = alertStr;
+    this.settingsBtn.dataset.alert = alertStr;
+
+    const cards = buildStorybookControlsCards(
+      this.capabilities,
+      tiltSelected,
+      this.steerToggleHidden,
+    );
+    const primaryCard = cards[0];
+    if (primaryCard) {
+      this.helpPrimaryDiagramEl.innerHTML = this.getControlDiagramSvg(primaryCard.diagramKind);
+      this.helpPrimaryHeadingEl.textContent = primaryCard.heading;
+      this.helpPrimaryBodyEl.innerHTML = `<div class="sg-help-line">${primaryCard.summaryHtml}</div>`;
       this.helpPrimaryGroupEl.classList.remove('sg-hidden');
     } else {
       this.helpPrimaryGroupEl.classList.add('sg-hidden');
     }
 
-    const secondary = model.sections[1];
-    if (secondary) {
-      this.helpSecondaryHeadingEl.textContent = secondary.heading;
-      this.helpSecondaryBodyEl.innerHTML = this.renderHelpLinesHtml(secondary.linesHtml);
+    const secondaryCard = cards[1];
+    if (secondaryCard) {
+      this.helpSecondaryDiagramEl.innerHTML = this.getControlDiagramSvg(secondaryCard.diagramKind);
+      this.helpSecondaryHeadingEl.textContent = secondaryCard.heading;
+      this.helpSecondaryBodyEl.innerHTML = `<div class="sg-help-line">${secondaryCard.summaryHtml}</div>`;
       this.helpSecondaryGroupEl.classList.remove('sg-hidden');
     } else {
+      this.helpSecondaryDiagramEl.innerHTML = '';
       this.helpSecondaryHeadingEl.textContent = '';
       this.helpSecondaryBodyEl.innerHTML = '';
       this.helpSecondaryGroupEl.classList.add('sg-hidden');
     }
-  }
-
-  private renderHelpLinesHtml(lines: readonly string[]): string {
-    let html = '';
-    for (let i = 0; i < lines.length; i++) {
-      html += `<div class="sg-help-line">${lines[i]!}</div>`;
-    }
-    return html;
   }
 
   private syncFullscreenButtonState(): void {

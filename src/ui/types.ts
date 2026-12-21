@@ -2,7 +2,7 @@ import type { TiltControlStatus } from '../core/input';
 import type { ProfilerSnapshot } from '../core/profiler';
 import type { ReadonlySimState } from '../sim/contracts';
 
-export type OverlayMode = 'start' | 'playing' | 'paused' | 'gameover';
+export type OverlayMode = 'cover' | 'start' | 'playing' | 'paused' | 'gameover';
 
 export interface RenderTelemetryStats {
   readonly drawCalls: number;
@@ -81,7 +81,10 @@ export function createLeakCheckStatus(): MutableLeakCheckStatus {
 }
 
 export interface GameUICallbacks {
-  onStart(): void;
+  onOpenBook?(): void;
+  onCloseBook?(): void;
+  onSelectChapter?(levelNumber: number): void;
+  onStart(chapterNumber?: number): void;
   onStartEndless?(): void;
   onResume(): void;
   onRestart(): void;
@@ -122,5 +125,8 @@ export interface GameUIUpdateData {
   readonly tiltStatus: TiltControlStatus;
   readonly lastInputSource?: 'none' | 'keyboard' | 'touch';
   readonly overlayMode: OverlayMode;
+  readonly selectedChapter?: number;
+  readonly highestUnlockedChapter?: number;
+  readonly allChaptersUnlocked?: boolean;
   readonly projectWorldToScreen?: WorldToScreenProjector;
 }
