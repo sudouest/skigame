@@ -3513,7 +3513,31 @@ export const HUD_STYLES = `
   padding-top: 7px;
   border-top: 1px solid rgba(125, 84, 54, 0.22);
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 6px;
+}
+
+.sg-dev-reset-btn {
+  margin-right: auto;
+  cursor: pointer;
+  appearance: none;
+  font-family: var(--sg-font-ui);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(201, 69, 52, 0.45);
+  background: transparent;
+  color: var(--sg-vermilion);
+  touch-action: manipulation;
+}
+
+@media (hover: hover) {
+  .sg-dev-reset-btn:hover {
+    background: rgba(201, 69, 52, 0.1);
+  }
 }
 
 .sg-dev-disable-btn {
@@ -3555,6 +3579,7 @@ export const HUD_STYLES = `
 .sg-dev-select:focus-visible,
 .sg-dev-btn:focus-visible,
 .sg-dev-switch:focus-visible,
+.sg-dev-reset-btn:focus-visible,
 .sg-dev-disable-btn:focus-visible {
   outline: 2.5px solid var(--sg-cobalt);
   outline-offset: 2px;

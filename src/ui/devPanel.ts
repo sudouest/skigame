@@ -7,10 +7,46 @@ import {
   type KeyboardInputEvent,
 } from '../core/input';
 import type { ReadonlySimState, TrailForkMode } from '../sim/contracts';
+import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
+import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import type { OverlayMode } from './types';
 
 export const DEV_TIME_SCALES = [0, 0.25, 0.5, 1] as const;
 export const DEV_MODE_STORAGE_KEY = 'skigame:devMode';
+export const SAVED_STATE_STORAGE_KEYS = [
+  CAMPAIGN_PROGRESS_STORAGE_KEY,
+  TILT_PREF_STORAGE_KEY,
+  DEV_MODE_STORAGE_KEY,
+] as const;
+
+/**
+ * Removes all persisted `skigame:*` keys from storage (ignoring restricted-storage exceptions).
+ */
+export function clearAllSavedState(
+  storage: (Pick<Storage, 'removeItem'> & Partial<Pick<Storage, 'length' | 'key'>>) | null =
+    typeof localStorage !== 'undefined' ? localStorage : null,
+): void {
+  try {
+    if (!storage) return;
+    for (let i = 0; i < SAVED_STATE_STORAGE_KEYS.length; i++) {
+      storage.removeItem(SAVED_STATE_STORAGE_KEYS[i]!);
+    }
+    if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+      const extraKeys: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && k.startsWith('skigame:')) {
+          extraKeys.push(k);
+        }
+      }
+      for (let i = 0; i < extraKeys.length; i++) {
+        storage.removeItem(extraKeys[i]!);
+      }
+    }
+  } catch {
+    // Ignore storage failures in private browsing / restricted WebViews
+  }
+}
 
 const STAGE_FLOW_OPTIONS: ReadonlyArray<{ readonly flow: TrailForkMode; readonly label: string }> = [
   { flow: 'normal', label: 'Normal' },
@@ -77,6 +113,7 @@ export interface DevPanelCallbacks {
   onSetTimeScale(scale: number): void;
   onStepSingleTick(): void;
   onDisableDevMode?(): void;
+  onResetSavedState?(): void;
   onSelectCampaignLevel?(levelNumber: number): void;
   onJumpToGoal?(): void;
 }
@@ -118,6 +155,7 @@ export class DevPanel {
     readonly handler: () => void;
   }> = [];
   private readonly stepBtn: HTMLButtonElement;
+  private readonly resetSavedBtn: HTMLButtonElement | null = null;
   private readonly disableBtn: HTMLButtonElement | null = null;
   private readonly campaignSelect: HTMLSelectElement | null = null;
   private readonly jumpGoalBtn: HTMLButtonElement | null = null;
@@ -175,6 +213,11 @@ export class DevPanel {
   private readonly onStepClick = (): void => {
     this.stepBtn.blur?.();
     this.callbacks.onStepSingleTick();
+  };
+
+  private readonly onResetSavedClick = (): void => {
+    this.resetSavedBtn?.blur?.();
+    this.callbacks.onResetSavedState?.();
   };
 
   private readonly onDisableClick = (): void => {
@@ -449,17 +492,32 @@ export class DevPanel {
     }
     this.cardEl.append(stageRow, flowRow, timerRow, speedRow);
 
-    if (typeof callbacks.onDisableDevMode === 'function') {
+    if (
+      typeof callbacks.onResetSavedState === 'function' ||
+      typeof callbacks.onDisableDevMode === 'function'
+    ) {
       const footerEl = doc.createElement('div');
       footerEl.className = 'sg-dev-footer';
-      const disableBtn = doc.createElement('button');
-      disableBtn.type = 'button';
-      disableBtn.className = 'sg-dev-disable-btn';
-      disableBtn.textContent = 'Disable QA Mode';
-      disableBtn.addEventListener('click', this.onDisableClick);
-      footerEl.appendChild(disableBtn);
+      if (typeof callbacks.onResetSavedState === 'function') {
+        const resetBtn = doc.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'sg-dev-reset-btn';
+        resetBtn.textContent = 'Reset Saved State';
+        this.setAttr(resetBtn, 'title', 'Clear all saved progress and preferences');
+        resetBtn.addEventListener('click', this.onResetSavedClick);
+        footerEl.appendChild(resetBtn);
+        this.resetSavedBtn = resetBtn;
+      }
+      if (typeof callbacks.onDisableDevMode === 'function') {
+        const disableBtn = doc.createElement('button');
+        disableBtn.type = 'button';
+        disableBtn.className = 'sg-dev-disable-btn';
+        disableBtn.textContent = 'Disable QA Mode';
+        disableBtn.addEventListener('click', this.onDisableClick);
+        footerEl.appendChild(disableBtn);
+        this.disableBtn = disableBtn;
+      }
       this.cardEl.appendChild(footerEl);
-      this.disableBtn = disableBtn;
     }
 
     this.dockEl.append(this.cardEl, this.toggleBtn);
@@ -585,6 +643,7 @@ export class DevPanel {
     this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
     this.stepBtn.removeEventListener('click', this.onStepClick);
+    this.resetSavedBtn?.removeEventListener('click', this.onResetSavedClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);
 
     for (let i = 0; i < this.flowButtons.length; i++) {

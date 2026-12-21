@@ -2246,6 +2246,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       const sim = new SkiSimulation({ seed: 303, gameMode: 'campaign', campaignLevel: 1, eventBus });
 
       let openBookCalls = 0;
+      const openBookSources: Array<string | undefined> = [];
       let closeBookCalls = 0;
       const selectedChapters: number[] = [];
       const startedChapters: Array<number | undefined> = [];
@@ -2254,8 +2255,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       let menuCalls = 0;
 
       const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
-        onOpenBook: () => {
+        onOpenBook: (source) => {
           openBookCalls++;
+          openBookSources.push(source);
         },
         onCloseBook: () => {
           closeBookCalls++;
@@ -2351,6 +2353,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       coverBtn.click();
       coverBtn.click(); // duplicate click within same frame fires once
       expect(openBookCalls).toBe(1);
+      expect(openBookSources).toEqual(['pointer']);
 
       // 2. Main Menu spread (opaque) with Chapter 1-2 unlocked, 3-12 locked
       update('start', { selectedChapter: 1, highestUnlockedChapter: 2, allChaptersUnlocked: false });
@@ -2560,6 +2563,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
         },
       });
       expect(openBookCalls).toBe(prevOpenCalls + 1);
+      expect(openBookSources[openBookSources.length - 1]).toBe('keyboard');
       expect(spaceStopped).toBe(true);
       expect(spacePrevented).toBe(true);
 

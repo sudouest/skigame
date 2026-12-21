@@ -24,43 +24,31 @@ import { SkiSimulation, type TrailForkMode } from './sim/skiSimulation';
 import {
   DevPanel,
   GameUI,
+  clearAllSavedState,
   computeNextUnlockedChapter,
   createLeakCheckStatus,
   createRenderTelemetryStats,
+  detectDeviceInputCapabilities,
   isChapterUnlocked,
   readHighestUnlockedChapter,
   readSavedDevModePref,
+  readSavedSteeringPref,
+  resolveAutoSteeringMode,
   resolveDevModeEnabled,
   writeHighestUnlockedChapter,
   writeSavedDevModePref,
+  writeSavedSteeringPref,
+  type BookOpenSource,
   type GameUICallbacks,
   type MutableLeakCheckStatus,
   type MutableRenderTelemetryStats,
   type OverlayMode,
+  type SavedSteeringPref,
 } from './ui';
 
 const POINTER_DRAG_STEER_SCALE = 3.2;
 const LEAK_CHECK_INTERVAL_SEC = 20.0;
 const TELEMETRY_SAMPLE_INTERVAL_SEC = 0.2;
-const TILT_PREF_STORAGE_KEY = 'skigame:tiltSteering';
-
-function readSavedTiltPref(): boolean {
-  try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(TILT_PREF_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-function writeSavedTiltPref(enabled: boolean): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(TILT_PREF_STORAGE_KEY, enabled ? 'true' : 'false');
-    }
-  } catch {
-    // Ignore storage failures in private browsing / restricted WebViews
-  }
-}
 
 export interface SkiGameAppHandle {
   dispose(): void;
@@ -114,10 +102,14 @@ export function mountSkiGame(
   });
   const renderer = new ThreeRenderer(viewportEl, eventBus, profiler);
 
+  const capabilities = detectDeviceInputCapabilities();
   let currentSeed = 1337;
   let overlayMode: OverlayMode = 'cover';
   let highestUnlockedChapter = readHighestUnlockedChapter();
   let selectedChapter = 1;
+  let savedSteeringPref: SavedSteeringPref = readSavedSteeringPref();
+  let autoTiltAttempted = false;
+  let tiltActivatedAutomatically = false;
   let telemetryVisible = false;
   let lastObservedWorldGeneration = sim.getState().worldGeneration;
   let lastRawDtSec = FIXED_DT;
@@ -190,7 +182,7 @@ export function mountSkiGame(
     profiler.resetPeaks();
   };
 
-  type RunPlaybackTarget = 'play' | 'start' | 'paused' | 'gameover' | 'preserveStartOrPlay';
+  type RunPlaybackTarget = 'play' | 'cover' | 'start' | 'paused' | 'gameover' | 'preserveStartOrPlay';
 
   const setPlaybackState = (
     target: 'play' | 'cover' | 'start' | 'paused' | 'gameover',
@@ -243,9 +235,35 @@ export function mountSkiGame(
     });
   };
 
-  const openBook = (): void => {
+  const openBook = (source: BookOpenSource = 'pointer'): void => {
     if (overlayMode !== 'cover') return;
-    overlayMode = 'start';
+    overlayMode = 'start'; // Open book immediately (behind any iOS permission dialog)
+
+    if (autoTiltAttempted || input.tiltEnabled) return;
+    autoTiltAttempted = true;
+
+    const targetMode = resolveAutoSteeringMode({
+      savedPref: savedSteeringPref,
+      capabilities,
+      tiltStatus: input.tiltStatus,
+      openSource: source,
+    });
+    if (targetMode !== 'tilt') return;
+
+    tiltActivatedAutomatically = true;
+    // Called synchronously inside the user tap gesture so iOS requestPermission() succeeds
+    void input.enableTilt().then((status) => {
+      if (!tiltActivatedAutomatically) return;
+      if (status === 'denied') {
+        tiltActivatedAutomatically = false;
+        savedSteeringPref = 'standard';
+        writeSavedSteeringPref('standard');
+        input.disableTilt(); // Resets status from 'denied' to 'inactive' so no error badge/toast appears
+      } else if (status === 'insecure' || status === 'unsupported') {
+        tiltActivatedAutomatically = false;
+        input.disableTilt();
+      }
+    });
   };
 
   const closeBook = (): void => {
@@ -376,18 +394,23 @@ export function mountSkiGame(
   };
 
   const setTiltEnabled = (enabled: boolean): void => {
+    autoTiltAttempted = true;
+    tiltActivatedAutomatically = false;
     if (enabled) {
       // Invoke enableTilt() synchronously inside the UI click handler for iOS gesture activation
       void input.enableTilt().then((status) => {
         if (status === 'waiting' || status === 'active') {
-          writeSavedTiltPref(true);
+          savedSteeringPref = 'tilt';
+          writeSavedSteeringPref('tilt');
         } else if (status === 'denied' || status === 'insecure' || status === 'unsupported') {
-          writeSavedTiltPref(false);
+          savedSteeringPref = 'standard';
+          writeSavedSteeringPref('standard');
         }
       });
     } else {
       input.disableTilt();
-      writeSavedTiltPref(false);
+      savedSteeringPref = 'standard';
+      writeSavedSteeringPref('standard');
     }
   };
 
@@ -432,7 +455,43 @@ export function mountSkiGame(
     },
   };
 
-  const ui = new GameUI(hudRootEl, eventBus, uiCallbacks);
+  const ui = new GameUI(hudRootEl, eventBus, uiCallbacks, capabilities);
+
+  const resetAllSavedState = (): void => {
+    clearAllSavedState();
+    highestUnlockedChapter = 1;
+    selectedChapter = 1;
+    savedSteeringPref = 'auto';
+    autoTiltAttempted = false;
+    tiltActivatedAutomatically = false;
+    input.disableTilt();
+    lastObservedTiltStatus = input.tiltStatus;
+    if (loop.timeScale !== 1) {
+      loop.setTimeScale(1);
+    }
+    if (!sim.getAutoTimerEnabled()) {
+      sim.setAutoTimerEnabled(true);
+    }
+    transitionRun(() => {
+      sim.reset(currentSeed, DEFAULT_SKIER_ID, {
+        startStageId: DEFAULT_ENTRY_STAGE_ID,
+        gameMode: 'campaign',
+        campaignLevel: 1,
+        forkMode: 'normal',
+      });
+    }, 'cover');
+    const nextDevMode = resolveDevModeEnabled(
+      isDevBuild,
+      typeof window !== 'undefined' ? window.location.search : '',
+      null,
+    );
+    if (nextDevMode !== devModeEnabled) {
+      setDevModeEnabled(nextDevMode, false);
+    } else {
+      devPanel?.setOpen(false);
+    }
+    ui.showToast('Saved state reset');
+  };
 
   const syncDevPanel = (enabled: boolean): void => {
     if (enabled) {
@@ -472,6 +531,7 @@ export function mountSkiGame(
                 loop.requestStep(1);
               }
             },
+            onResetSavedState: resetAllSavedState,
             onDisableDevMode: () => {
               setDevModeEnabled(false, true);
             },
@@ -560,10 +620,29 @@ export function mountSkiGame(
 
       const curTiltStatus = input.tiltStatus;
       if (curTiltStatus !== lastObservedTiltStatus) {
-        lastObservedTiltStatus = curTiltStatus;
         if (curTiltStatus === 'no-sensor') {
-          writeSavedTiltPref(false);
+          if (tiltActivatedAutomatically) {
+            tiltActivatedAutomatically = false;
+            input.disableTilt(); // Silent fallback to Standard without warning badge/toast
+          } else {
+            savedSteeringPref = 'standard';
+            writeSavedSteeringPref('standard');
+          }
         }
+        lastObservedTiltStatus = input.tiltStatus;
+      }
+
+      // If auto-tilt was chosen (e.g. iPad with keyboard-only Bluetooth pairing) and the user
+      // steers/pushes off with a physical keyboard key, silently drop auto-tilt back to Standard.
+      if (
+        savedSteeringPref === 'auto' &&
+        tiltActivatedAutomatically &&
+        input.tiltEnabled &&
+        inputFrame.lastInputSource === 'keyboard'
+      ) {
+        tiltActivatedAutomatically = false;
+        input.disableTilt();
+        lastObservedTiltStatus = input.tiltStatus;
       }
 
       // Process mode/debug/pause toggles regardless of pause state
@@ -672,10 +751,11 @@ export function mountSkiGame(
 
   input.attach(window, viewportEl);
   if (
-    readSavedTiltPref() &&
+    savedSteeringPref === 'tilt' &&
     !input.tiltRequiresPermission &&
     input.tiltStatus === 'inactive'
   ) {
+    autoTiltAttempted = true;
     void input.enableTilt();
   }
 

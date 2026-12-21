@@ -17,10 +17,13 @@ import {
   DevPanel,
   DEV_MODE_STORAGE_KEY,
   DEV_TIME_SCALES,
+  clearAllSavedState,
   readSavedDevModePref,
   resolveDevModeEnabled,
   writeSavedDevModePref,
 } from './devPanel';
+import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
+import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import { GameUI } from './gameUi';
 import { HUD_STYLES } from './styles';
 import { createLeakCheckStatus, createRenderTelemetryStats } from './types';
@@ -898,5 +901,88 @@ describe('GameUI sunset timer scrubbing', () => {
     panel.dispose();
     expect(keyboardTarget.listenerCount('keydown')).toBe(0);
     expect(mount.children).toHaveLength(0);
+  });
+
+  it('clears all saved skigame:* state defensively without touching unrelated keys', () => {
+    const store = new Map<string, string>([
+      [CAMPAIGN_PROGRESS_STORAGE_KEY, '{"highestUnlockedLevel":6}'],
+      [TILT_PREF_STORAGE_KEY, 'true'],
+      [DEV_MODE_STORAGE_KEY, 'true'],
+      ['skigame:futureKey', '123'],
+      ['otherApp:setting', 'keep'],
+    ]);
+    const storage = {
+      get length() {
+        return store.size;
+      },
+      key: (i: number): string | null => Array.from(store.keys())[i] ?? null,
+      removeItem: (key: string): void => {
+        store.delete(key);
+      },
+    };
+
+    clearAllSavedState(storage);
+    expect(store.has(CAMPAIGN_PROGRESS_STORAGE_KEY)).toBe(false);
+    expect(store.has(TILT_PREF_STORAGE_KEY)).toBe(false);
+    expect(store.has(DEV_MODE_STORAGE_KEY)).toBe(false);
+    expect(store.has('skigame:futureKey')).toBe(false);
+    expect(store.get('otherApp:setting')).toBe('keep');
+
+    expect(() => clearAllSavedState(null)).not.toThrow();
+    const throwingStorage = {
+      get length(): number {
+        throw new Error('blocked');
+      },
+      key: (): string | null => {
+        throw new Error('blocked');
+      },
+      removeItem: (): void => {
+        throw new Error('blocked');
+      },
+    };
+    expect(() => clearAllSavedState(throwingStorage)).not.toThrow();
+  });
+
+  it('mounts Reset Saved State button only when callback is provided, invokes it, and cleans up on dispose', () => {
+    const doc = new MockDocument();
+    const mountWithout = doc.createElement('div');
+    const panelWithout = new DevPanel(
+      mountWithout as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+      },
+      null,
+    );
+    expect(mountWithout.findByClass('sg-dev-reset-btn')).toBeNull();
+    panelWithout.dispose();
+
+    const mountWith = doc.createElement('div');
+    const onResetSavedState = vi.fn();
+    const panelWith = new DevPanel(
+      mountWith as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+        onResetSavedState,
+      },
+      null,
+    );
+    const resetBtn = mountWith.findByClass('sg-dev-reset-btn')!;
+    expect(resetBtn).not.toBeNull();
+    expect(resetBtn.textContent).toBe('Reset Saved State');
+    expect(resetBtn.listenerCount('click')).toBe(1);
+    resetBtn.dispatch('click');
+    expect(onResetSavedState).toHaveBeenCalledTimes(1);
+
+    panelWith.dispose();
+    expect(resetBtn.listenerCount('click')).toBe(0);
+    expect(HUD_STYLES).toContain('.sg-dev-reset-btn');
   });
 });

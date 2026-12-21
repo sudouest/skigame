@@ -3,6 +3,7 @@ import type { ProfilerSnapshot } from '../core/profiler';
 import type { ReadonlySimState } from '../sim/contracts';
 
 export type OverlayMode = 'cover' | 'start' | 'playing' | 'paused' | 'gameover';
+export type BookOpenSource = 'pointer' | 'keyboard';
 
 export interface RenderTelemetryStats {
   readonly drawCalls: number;
@@ -81,7 +82,7 @@ export function createLeakCheckStatus(): MutableLeakCheckStatus {
 }
 
 export interface GameUICallbacks {
-  onOpenBook?(): void;
+  onOpenBook?(source?: BookOpenSource): void;
   onCloseBook?(): void;
   onSelectChapter?(levelNumber: number): void;
   onStart(chapterNumber?: number): void;

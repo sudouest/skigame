@@ -71,6 +71,7 @@ import {
 } from './storybookArt';
 import { HUD_STYLES } from './styles';
 import type {
+  BookOpenSource,
   GameUICallbacks,
   GameUIUpdateData,
   OverlayMode,
@@ -565,7 +566,7 @@ export class GameUI {
   private readonly onCoverActivate = (ev?: { stopPropagation?: () => void }): void => {
     ev?.stopPropagation?.();
     this.coverOpenBtn.blur?.();
-    this.triggerOpenBook();
+    this.triggerOpenBook('pointer');
   };
   private readonly onCoverBackClick = (): void => {
     this.coverBackTabBtn.blur?.();
@@ -651,7 +652,7 @@ export class GameUI {
     ) {
       ev.preventDefault?.();
       ev.stopPropagation?.();
-      this.triggerOpenBook();
+      this.triggerOpenBook('keyboard');
     }
   };
   private readonly onPauseClick = (): void => {
@@ -2868,7 +2869,7 @@ export class GameUI {
     return header;
   }
 
-  private triggerOpenBook(): void {
+  private triggerOpenBook(source: BookOpenSource = 'pointer'): void {
     if (this.lastOverlayMode !== 'cover' || this.coverActivated) return;
     if (typeof this.callbacks.onOpenBook !== 'function') return;
     this.coverActivated = true;
@@ -2888,7 +2889,7 @@ export class GameUI {
         }
       }, COVER_OPEN_ANIM_MS);
     }
-    this.callbacks.onOpenBook();
+    this.callbacks.onOpenBook(source);
   }
 
   private triggerCloseBook(): void {
