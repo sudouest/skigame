@@ -40,6 +40,8 @@ import { SkiTracks } from './skiTracks';
 import { SkyDome } from './skyDome';
 import { SnowVfx } from './snowVfx';
 import { StumbleBurstVfx } from './stumbleBurstVfx';
+import { TransitionAngels } from './transitionAngels';
+import { WhiteoutStormVfx } from './whiteoutStormVfx';
 import { createCartoonSpriteAtlasTexture } from './spriteAtlas';
 import { createCharacterSpriteAtlasTexture } from './characterSpriteAtlas';
 import { TerrainClipmap } from './terrainClipmap';
@@ -134,6 +136,8 @@ export class ThreeRenderer {
   readonly stumbleBurstVfx: StumbleBurstVfx;
   readonly goldenGlowShockwaveVfx: GoldenGlowShockwaveVfx;
   readonly rescueHelicopter: RescueHelicopter;
+  readonly transitionAngels: TransitionAngels;
+  readonly whiteoutStormVfx: WhiteoutStormVfx;
   readonly dirLight: THREE.DirectionalLight;
 
   private readonly nowMs: () => number;
@@ -396,6 +400,13 @@ export class ThreeRenderer {
     this.scene.add(this.stumbleBurstVfx.rootGroup);
     this.goldenGlowShockwaveVfx = new GoldenGlowShockwaveVfx(this.gfx);
     this.scene.add(this.goldenGlowShockwaveVfx.rootGroup);
+    this.transitionAngels = new TransitionAngels(
+      this.gfx,
+      this.sharedMaterials.sharedUniforms,
+    );
+    this.scene.add(this.transitionAngels.rootGroup, this.transitionAngels.fxMesh);
+    this.whiteoutStormVfx = new WhiteoutStormVfx(this.gfx);
+    this.scene.add(this.whiteoutStormVfx.overlayMesh);
 
     this.debugOverlay = new DebugOverlay3D(this.gfx);
     this.scene.add(this.debugOverlay.rootGroup);
@@ -539,6 +550,8 @@ export class ThreeRenderer {
     this.snowVfx.reset();
     this.skierRig.reset();
     this.rescueHelicopter.reset();
+    this.transitionAngels.reset();
+    this.whiteoutStormVfx.resetIfInactive(simState);
     this.lastTickCount = -1;
     this.lastWorldGeneration = simState ? simState.worldGeneration : -1;
     this.lastActiveStageId = '';
@@ -625,12 +638,24 @@ export class ThreeRenderer {
     this.presentAssets.uPresentTime.value = simState.elapsedSec;
     this.skierRig.sync(simState, alpha, simState.paused ? 0 : frameDtSec);
     this.rescueHelicopter.sync(simState, alpha, simState.paused ? 0 : frameDtSec, this.camera);
+    this.transitionAngels.sync(
+      simState,
+      alpha,
+      simState.paused ? 0 : frameDtSec,
+      this.camera,
+      this.skierRig.visualScale,
+    );
     this.backpackStack.sync(simState, frameDtSec);
 
     this.tossedPresents.sync(simState, alpha);
     this.contactShadows.sync(simState, alpha);
     this.skiTracks.sync(simState, simState.paused ? 0 : frameDtSec);
-    this.snowVfx.sync(simState, this.camera, frameDtSec);
+    this.snowVfx.sync(
+      simState,
+      this.camera,
+      simState.paused && simState.tickCount > 0 ? 0 : frameDtSec,
+    );
+    this.whiteoutStormVfx.sync(simState, simState.paused ? 0 : frameDtSec, this.aspect);
     if (!simState.paused || simState.tickCount === 0) {
       this.smokeClockSec += Math.min(0.1, Math.max(0, frameDtSec));
     }
@@ -786,6 +811,8 @@ export class ThreeRenderer {
     this.landmarkStreamer.clearAll();
     this.skierRig.dispose();
     this.rescueHelicopter.dispose();
+    this.transitionAngels.dispose();
+    this.whiteoutStormVfx.dispose();
     this.skyDome.dispose();
     this.snowVfx.dispose();
     this.carveSprayVfx.dispose();
@@ -815,6 +842,7 @@ export class ThreeRenderer {
     this.carveSprayVfx.shiftOrigin(dx, dy, dz);
     this.skierRig.handleWorldRebased(dx, dy, dz);
     this.rescueHelicopter.handleWorldRebased(dx, dy, dz);
+    this.transitionAngels.handleWorldRebased(dx, dy, dz);
     this.dirLight.target.position.x -= dx;
     this.dirLight.target.position.y -= dy;
     this.dirLight.target.position.z -= dz;

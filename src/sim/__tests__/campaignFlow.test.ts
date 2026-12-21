@@ -283,7 +283,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       (st as { deliveredTotal: number }).deliveredTotal = 3;
       expect(st.sunsetProgress).toBeCloseTo(0.99, 2);
 
-      // Step past timeRemainingSec -> enters dusk-to-dawn closing transition before resetting Level 2
+      // Step past timeRemainingSec -> enters whiteout-and-angels closing transition before resetting Level 2
       for (let i = 0; i < 120 && timeOutEvents.length === 0; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
@@ -294,8 +294,8 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(timeOutEvents[0]!.revertedScore).toBe(300);
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.phase).toBe('closing');
-      expect(st.campaign.transition.theme).toBe('dusk_dawn');
-      expect(st.campaign.transition.stage).toBe('dusk');
+      expect(st.campaign.transition.theme).toBe('whiteout_angels');
+      expect(st.campaign.transition.stage).toBe('whiteout');
       expect(st.campaign.transition.kind).toBe('timeout');
       expect(st.worldGeneration).toBe(genBeforeTimeout);
       expect(levelStartEvents).toHaveLength(0);
@@ -305,9 +305,9 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         LEVEL_TRANSITION_TUNING.timeoutHoldSec +
         LEVEL_TRANSITION_TUNING.timeoutOpeningSec;
       expect(totalRevealSec).toBeGreaterThanOrEqual(3.5);
-      expect(totalRevealSec).toBeLessThanOrEqual(4.0);
+      expect(totalRevealSec).toBeLessThanOrEqual(5.0);
 
-      // Step through closing until twilight hold swaps cleanly into fresh dawn Level 2 attempt
+      // Step through closing until whiteout hold swaps cleanly into fresh Level 2 attempt suspended aloft
       for (let i = 0; i < 240 && st.worldGeneration === genBeforeTimeout; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
@@ -316,8 +316,16 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.worldGeneration).toBe(genBeforeTimeout + 1);
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.phase).toBe('hold');
-      expect(st.campaign.transition.stage).toBe('dawn');
+      expect(st.campaign.transition.stage).toBe('angels');
+      expect(st.campaign.transition.whiteoutIntensity).toBe(1);
+      expect(st.campaign.transition.whiteoutDaylight).toBe(0);
+      expect(st.campaign.transition.angelPhase).toBe('descending');
       expect(st.campaign.transition.attemptNumber).toBe(2);
+      expect(st.currSkier.grounded).toBe(false);
+      expect(st.currSkier.posY).toBeCloseTo(
+        st.surfaceSample.groundY + LEVEL_TRANSITION_TUNING.angelDropHeightM,
+        2,
+      );
       expect(st.pushOff?.ready).toBe(false);
       expect(levelStartEvents).toHaveLength(1);
       expect(levelStartEvents[0]!.reason).toBe('timeout');
@@ -331,18 +339,21 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
       expect(st.sunsetProgress).toBe(0);
       expect(st.trailWindow.curr.seed).not.toBe(seedBeforeTimeout);
+      const holdCamY = st.currCamera.posY;
 
-      // Hold & full opening keep skier stationary, pushOff hidden, and clock frozen (ignoring early pushOff)
+      // Hold & full opening keep skier aloft -> lowered smoothly, pushOff hidden, and clock frozen
       for (let i = 0; i < 240 && st.campaign.transition.phase === 'hold'; i++) {
         expect(st.pushOff?.ready).toBe(false);
         expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
         expect(st.clockDrainRate).toBe(0);
+        expect(st.currSkier.posY).toBeGreaterThan(st.surfaceSample.groundY + 1);
         sim.savePreviousPoses();
         sim.step(FIXED_DT, { ...intent, pushOff: true });
       }
       expect(st.campaign.transition.phase).toBe('opening');
       expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
 
+      let prevAltitude = st.currSkier.posY - st.surfaceSample.groundY;
       for (let i = 0; i < 240 && st.campaign.transition.phase === 'opening'; i++) {
         expect(st.pushOff?.ready).toBe(false);
         expect(st.currSkier.speed).toBe(0);
@@ -350,10 +361,25 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         expect(st.clockDrainRate).toBe(0);
         sim.savePreviousPoses();
         sim.step(FIXED_DT, { ...intent, pushOff: true });
+        if (st.campaign.transition.phase === 'opening') {
+          const curAlt = st.currSkier.posY - st.surfaceSample.groundY;
+          expect(curAlt).toBeLessThanOrEqual(prevAltitude + 1e-4);
+          prevAltitude = curAlt;
+        }
       }
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.phase).toBe('awaiting_push_off');
-      // After dawn reveal finishes, pushOff cue activates while skier stays stationary and clock stays frozen
+      expect(st.campaign.transition.whiteoutIntensity).toBeCloseTo(
+        LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual,
+        2,
+      );
+      expect(st.campaign.transition.whiteoutDaylight).toBe(1);
+      expect(st.campaign.transition.angelPhase).toBe('departing');
+      expect(st.currSkier.grounded).toBe(true);
+      expect(st.currSkier.posY).toBeCloseTo(st.surfaceSample.groundY, 2);
+      // Camera stayed ground-anchored instead of jumping +8m into the sky with the skier
+      expect(Math.abs(holdCamY - st.currCamera.posY)).toBeLessThan(1.5);
+      // After touchdown, pushOff cue activates while skier stays stationary and clock stays frozen
       expect(st.pushOff?.ready).toBe(true);
       expect(st.pushOff?.context).toBe('start');
       expect(st.currSkier.speed).toBe(0);
@@ -371,19 +397,33 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
       expect(st.clockDrainRate).toBe(0);
 
-      // Explicit push-off launches the skier, starts the clock, and begins smooth card dismissal
+      // Explicit push-off launches the skier, starts the clock, and begins smooth card dismissal while angels depart
       sim.savePreviousPoses();
       sim.step(FIXED_DT, { ...intent, pushOff: true, pushOffDir: 0.25, pushOffPower: 0.6 });
       expect(st.pushOff?.ready).toBe(false);
       expect(st.clockDrainRate).toBe(1.0);
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.phase).toBe('dismissing');
+      expect(st.campaign.transition.angelPhase).toBe('departing');
       for (let i = 0; i < 120 && st.campaign.transition.active; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
       }
       expect(st.campaign.transition.active).toBe(false);
       expect(st.campaign.transition.phase).toBe('none');
+      for (let i = 0; i < 150 && st.campaign.transition.angelPhase !== 'none'; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      expect(st.campaign.transition.angelPhase).toBe('none');
+      // Storm is almost completely cleared just as the angels finish flying away
+      expect(st.campaign.transition.whiteoutIntensity).toBeGreaterThan(0);
+      expect(st.campaign.transition.whiteoutIntensity).toBeLessThan(0.1);
+      for (let i = 0; i < 90 && st.campaign.transition.whiteoutIntensity > 0; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      expect(st.campaign.transition.whiteoutIntensity).toBe(0);
       expect(st.timeRemainingSec).toBeLessThan(level2Def.clockLimitSec);
       expect(st.clockDrainRate).toBeGreaterThan(0);
     } finally {
@@ -820,7 +860,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(timeoutEvents).toHaveLength(1);
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.phase).toBe('closing');
-      expect(st.campaign.transition.theme).toBe('dusk_dawn');
+      expect(st.campaign.transition.theme).toBe('whiteout_angels');
       expect(st.campaign.levelNumber).toBe(2);
 
       // Manual jump cancels the pending Level 2 timeout rollback immediately
@@ -1339,7 +1379,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       }
       expect(timeoutEvents).toHaveLength(1);
       expect(st.campaign.transition.phase).toBe('closing');
-      expect(st.campaign.transition.theme).toBe('dusk_dawn');
+      expect(st.campaign.transition.theme).toBe('whiteout_angels');
     } finally {
       sim.dispose();
     }

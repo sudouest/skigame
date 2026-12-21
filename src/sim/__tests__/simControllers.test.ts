@@ -151,7 +151,7 @@ describe('DaylightClockController', () => {
 });
 
 describe('LevelTransitionController', () => {
-  it('runs full timeout transition lifecycle: closing -> world swap -> hold -> opening -> awaiting_push_off -> dismissing -> clear', () => {
+  it('runs full whiteout-and-angels timeout lifecycle: closing -> world swap -> hold -> opening -> awaiting_push_off -> dismissing -> clear with non-blocking angel departure', () => {
     const campaign = new CampaignController();
     campaign.startLevel(99, 2, 'next', { score: 250, deliveredTotal: 2, goldenPickupsTotal: 0 });
     const bus = new EventBus<SimEventMap>();
@@ -169,31 +169,59 @@ describe('LevelTransitionController', () => {
     expect(ctrl.blocksStartPushOff()).toBe(true);
     expect(ctrl.getTimeoutClosingIntent()?.brake).toBe(true);
     expect(campaign.state.transition.phase).toBe('closing');
-    expect(campaign.state.transition.stage).toBe('dusk');
+    expect(campaign.state.transition.theme).toBe('whiteout_angels');
+    expect(campaign.state.transition.stage).toBe('whiteout');
+    expect(campaign.state.transition.whiteoutIntensity).toBe(0);
+    expect(campaign.state.transition.whiteoutDaylight).toBe(0);
+    expect(campaign.state.transition.angelPhase).toBe('none');
     expect(campaign.state.transition.attemptNumber).toBe(2);
 
     const onSwap = vi.fn();
     expect(ctrl.stepClosing(LEVEL_TRANSITION_TUNING.timeoutClosingSec * 0.5, campaign, onSwap)).toBe(false);
     expect(onSwap).not.toHaveBeenCalled();
+    expect(campaign.state.transition.whiteoutIntensity).toBeGreaterThan(0.4);
+    expect(campaign.state.transition.whiteoutIntensity).toBeLessThan(0.6);
 
     expect(ctrl.stepClosing(LEVEL_TRANSITION_TUNING.timeoutClosingSec * 0.6, campaign, onSwap)).toBe(true);
     expect(onSwap).toHaveBeenCalledTimes(1);
     expect(ctrl.isHolding()).toBe(true);
     expect(ctrl.blocksStartPushOff()).toBe(true);
     expect(campaign.state.transition.phase).toBe('hold');
-    expect(campaign.state.transition.stage).toBe('dawn');
+    expect(campaign.state.transition.stage).toBe('angels');
+    expect(campaign.state.transition.whiteoutIntensity).toBe(1);
+    expect(campaign.state.transition.whiteoutDaylight).toBe(0);
+    expect(campaign.state.transition.angelPhase).toBe('descending');
+    expect(campaign.state.transition.dropAltitudeM).toBe(LEVEL_TRANSITION_TUNING.angelDropHeightM);
 
     ctrl.stepHold(LEVEL_TRANSITION_TUNING.timeoutHoldSec + 0.01, campaign);
     expect(ctrl.getPhase()).toBe('opening');
     expect(ctrl.blocksStartPushOff()).toBe(true);
+    expect(campaign.state.transition.whiteoutIntensity).toBe(1);
+    expect(campaign.state.transition.whiteoutDaylight).toBe(0);
 
-    const frozenEarly = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.4, campaign);
+    const frozenMidDawn = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.22, campaign);
+    expect(frozenMidDawn).toBe(true);
+    expect(campaign.state.transition.whiteoutDaylight).toBeGreaterThan(0);
+    expect(campaign.state.transition.whiteoutDaylight).toBeLessThan(1);
+
+    const frozenEarly = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.18, campaign);
     expect(frozenEarly).toBe(true);
     expect(ctrl.blocksStartPushOff()).toBe(true);
+    expect(campaign.state.transition.whiteoutIntensity).toBeGreaterThan(0.65);
+    expect(campaign.state.transition.whiteoutIntensity).toBeLessThan(0.85);
+    expect(campaign.state.transition.whiteoutDaylight).toBe(1);
+    expect(campaign.state.transition.dropAltitudeM).toBeGreaterThan(0);
+    expect(campaign.state.transition.dropAltitudeM).toBeLessThan(
+      LEVEL_TRANSITION_TUNING.angelDropHeightM,
+    );
 
     const frozenLate = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.45, campaign);
     expect(frozenLate).toBe(true);
     expect(ctrl.blocksStartPushOff()).toBe(true);
+    expect(campaign.state.transition.whiteoutIntensity).toBeGreaterThan(
+      LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual,
+    );
+    expect(ctrl.getAngelCameraWeight(campaign)).toBeLessThan(1);
 
     const frozenAtReady = ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec * 0.2, campaign);
     expect(frozenAtReady).toBe(false);
@@ -202,6 +230,12 @@ describe('LevelTransitionController', () => {
     expect(ctrl.blocksStartPushOff()).toBe(false);
     expect(campaign.state.transition.active).toBe(true);
     expect(campaign.state.transition.phase).toBe('awaiting_push_off');
+    expect(campaign.state.transition.whiteoutIntensity).toBeCloseTo(
+      LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual,
+      4,
+    );
+    expect(campaign.state.transition.angelPhase).toBe('departing');
+    expect(campaign.state.transition.dropAltitudeM).toBe(0);
 
     expect(ctrl.beginDismissIfAwaiting(campaign)).toBe(true);
     expect(ctrl.getPhase()).toBe('dismissing');
@@ -213,9 +247,45 @@ describe('LevelTransitionController', () => {
     expect(ctrl.getPhase()).toBe('dismissing');
     expect(campaign.state.transition.phaseProgress).toBeCloseTo(0.5, 4);
 
+    // Card dismisses cleanly while angels continue non-blocking departure and storm lingers
     ctrl.stepDismissing(LEVEL_TRANSITION_TUNING.timeoutDismissSec * 0.6, campaign);
     expect(ctrl.getPhase()).toBe('none');
     expect(campaign.state.transition.active).toBe(false);
+    expect(campaign.state.transition.angelPhase).toBe('departing');
+    expect(campaign.state.transition.whiteoutIntensity).toBeCloseTo(
+      LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual,
+      4,
+    );
+
+    ctrl.stepAngelDepart(LEVEL_TRANSITION_TUNING.angelDepartSec * 0.5, campaign);
+    expect(campaign.state.transition.angelPhase).toBe('departing');
+    expect(campaign.state.transition.angelProgress).toBeCloseTo(0.5, 4);
+    expect(campaign.state.transition.whiteoutIntensity).toBeGreaterThan(0);
+
+    // Right as angels finish flying away, a light tail of snow is almost cleared
+    ctrl.stepAngelDepart(LEVEL_TRANSITION_TUNING.angelDepartSec * 0.55, campaign);
+    expect(campaign.state.transition.angelPhase).toBe('none');
+    expect(campaign.state.transition.angelProgress).toBe(0);
+    expect(campaign.state.transition.whiteoutIntensity).toBeGreaterThan(0);
+    expect(campaign.state.transition.whiteoutIntensity).toBeLessThan(0.1);
+
+    // Shortly after angels fly away, the snowstorm finishes clearing and transition metadata resets cleanly
+    ctrl.stepAngelDepart(LEVEL_TRANSITION_TUNING.whiteoutClearAfterDepartSec + 0.05, campaign);
+    expect(campaign.state.transition.whiteoutIntensity).toBe(0);
+    expect(campaign.state.transition.whiteoutDaylight).toBe(0);
+    expect(campaign.state.transition.stage).toBe('whiteout');
+    expect(campaign.state.transition.angelPhase).toBe('none');
+
+    // Starting a chapter banner mid-departure clears any lingering angel/whiteout state
+    ctrl.beginTimeout(campaign, bus);
+    ctrl.stepClosing(LEVEL_TRANSITION_TUNING.timeoutClosingSec + 0.01, campaign, onSwap);
+    ctrl.stepHold(LEVEL_TRANSITION_TUNING.timeoutHoldSec + 0.01, campaign);
+    ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec + 0.01, campaign);
+    expect(campaign.state.transition.angelPhase).toBe('departing');
+    ctrl.beginChapterBanner(campaign, 'next');
+    expect(campaign.state.transition.angelPhase).toBe('none');
+    expect(campaign.state.transition.whiteoutIntensity).toBe(0);
+    expect(campaign.state.transition.whiteoutDaylight).toBe(0);
   });
 
   it('deduplicates seamless goal gates and emits GOAL_GATE_ENTERED for next, replay, restart, and finale endless', () => {

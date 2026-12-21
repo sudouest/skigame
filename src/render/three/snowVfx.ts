@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { getStageDef, STAGE_SUNNY_BLUE } from '../../content/stages';
-import { clamp, smootherstep } from '../../core/math';
+import { clamp, lerp, smootherstep } from '../../core/math';
 import { SeededRng } from '../../core/rng';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
 import type { SharedLightingUniforms } from './toonMaterials';
 
-export const MAX_SNOW_PARTICLES = 250;
+export const MAX_SNOW_PARTICLES = 420;
 const BOX_W = 36;
 const BOX_H = 18;
 const BOX_D = 36;
@@ -30,6 +30,26 @@ const _stormFogTint = new THREE.Color('#9db4c8');
 const _stormSkyTint = new THREE.Color('#647b94');
 const _stormSkyTopTint = new THREE.Color('#354861');
 const _stormShadowSnowTint = new THREE.Color('#7a95b3');
+const _whiteoutFog = new THREE.Color('#e6f2fa');
+const _whiteoutSky = new THREE.Color('#eef6fc');
+const _whiteoutSkyTop = new THREE.Color('#cce2f3');
+const _whiteoutShadowSnow = new THREE.Color('#b6d0e6');
+const _whiteoutSun = new THREE.Color('#f9fcff');
+const _whiteoutAmbient = new THREE.Color('#d6e9f7');
+const _whiteoutNightFog = new THREE.Color('#1c3a60');
+const _whiteoutNightSky = new THREE.Color('#20416a');
+const _whiteoutNightSkyTop = new THREE.Color('#0e2444');
+const _whiteoutNightShadowSnow = new THREE.Color('#2d4c75');
+const _whiteoutNightSun = new THREE.Color('#9ac0e8');
+const _whiteoutNightAmbient = new THREE.Color('#2b4a73');
+const _whiteoutMixFog = new THREE.Color();
+const _whiteoutMixSky = new THREE.Color();
+const _whiteoutMixSkyTop = new THREE.Color();
+const _whiteoutMixShadow = new THREE.Color();
+const _whiteoutMixSun = new THREE.Color();
+const _whiteoutMixAmbient = new THREE.Color();
+const _snowDayColor = new THREE.Color('#ffffff');
+const _snowNightColor = new THREE.Color('#86add6');
 const _biomeTarget = new THREE.Color();
 
 interface NightSkyWaypoint {
@@ -128,7 +148,7 @@ function wrapModulo(val: number, span: number): number {
 }
 
 /**
- * Camera-local wrapping snow-streak volume (up to 250 instanced elongated quads) paired with
+ * Camera-local wrapping snow-streak volume (up to 420 instanced elongated quads) paired with
  * `FogExp2` (clamped >= 65m) and shared `uBiomeTint` / `uBlizzardDim` atmospheric sync.
  * Zero per-frame heap allocations inside `sync()`.
  */
@@ -151,6 +171,7 @@ export class SnowVfx {
   private readonly dirLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly backgroundColor: THREE.Color;
+  private readonly snowMat: THREE.MeshBasicMaterial;
 
   constructor(
     gfx: GraphicsUtils,
@@ -177,7 +198,7 @@ export class SnowVfx {
     quadGeo.name = 'SnowStreakQuadGeo';
     gfx.markAsCache(quadGeo, 'SnowStreakQuadGeo');
 
-    const snowMat = new THREE.MeshBasicMaterial({
+    this.snowMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
       opacity: 0.78,
@@ -185,12 +206,12 @@ export class SnowVfx {
       side: THREE.DoubleSide,
       fog: false,
     });
-    snowMat.name = 'SnowStreakMaterial';
-    gfx.markAsCache(snowMat, 'SnowStreakMaterial');
+    this.snowMat.name = 'SnowStreakMaterial';
+    gfx.markAsCache(this.snowMat, 'SnowStreakMaterial');
 
     this.instancedMesh = gfx.createInstancedMesh(
       quadGeo,
-      snowMat,
+      this.snowMat,
       MAX_SNOW_PARTICLES,
       'SnowVfxStreaks',
     );
@@ -224,12 +245,18 @@ export class SnowVfx {
     camera: THREE.Camera,
     frameDtSec: number,
   ): void {
+    const dt = Math.min(0.1, Math.max(0, frameDtSec));
+    const snap = this.snapNextSync;
+    if (!snap && dt <= 0) {
+      return;
+    }
+    this.snapNextSync = false;
+
     const weather = simState.activeWeather;
     const stageDef = getStageDef(simState.activeStageId) ?? STAGE_SUNNY_BLUE;
     const palette = stageDef.palette;
     const blizzardDim = clamp(weather.blizzardDim, 0, 1);
-    const lerpAlpha = this.snapNextSync ? 1 : 0.15;
-    this.snapNextSync = false;
+    const lerpAlpha = snap ? 1 : 1 - Math.exp(-9.5 * dt);
 
     // 1. Update shared biome + blizzard dimming uniforms & FogExp2 (clamped >= 65m)
     _biomeTarget.set(palette.biomeTint);
@@ -237,8 +264,17 @@ export class SnowVfx {
     this.sharedUniforms.uBlizzardDim.value = blizzardDim;
 
     const clampedFogDist = Math.max(MIN_FOG_DISTANCE_M, weather.fogDistanceM);
-    const targetDensity = 1.6 / clampedFogDist;
-    const fogAlpha = lerpAlpha >= 1 ? 1 : Math.min(1, Math.max(0.08, frameDtSec * 6));
+    const tr = simState.campaign.transition;
+    const whiteout =
+      tr.theme === 'whiteout_angels' ? clamp(tr.whiteoutIntensity, 0, 1) : 0;
+    const whiteoutDaylight =
+      tr.theme === 'whiteout_angels' ? clamp(tr.whiteoutDaylight, 0, 1) : 1;
+    const whiteoutCurve = smootherstep(0, 1, whiteout);
+    const fogCurve = whiteout > 0.001 ? Math.pow(whiteout, 1.6) : 0;
+    const effectiveFogDist =
+      whiteout > 0.001 ? lerp(clampedFogDist, 10.0, fogCurve) : clampedFogDist;
+    const targetDensity = 1.6 / effectiveFogDist;
+    const fogAlpha = snap ? 1 : 1 - Math.exp(-(whiteout > 0.001 ? 14 : 6) * dt);
     this.fog.density += (targetDensity - this.fog.density) * fogAlpha;
 
     _stageFog.set(palette.fogColor);
@@ -263,48 +299,67 @@ export class SnowVfx {
       _stageShadowSnow.lerp(_stormShadowSnowTint, blizzardDim * 0.45);
     }
 
-    this.fog.color.lerp(_stageFog, lerpAlpha);
-    this.backgroundColor.lerp(_stageSky, lerpAlpha);
-    this.sharedUniforms.uSkyTopColor.value.lerp(_stageSkyTop, lerpAlpha);
-    this.sharedUniforms.uShadowSnowTint.value.lerp(_stageShadowSnow, lerpAlpha);
+    if (whiteout > 0.001) {
+      _whiteoutMixFog.copy(_whiteoutNightFog).lerp(_whiteoutFog, whiteoutDaylight);
+      _whiteoutMixSky.copy(_whiteoutNightSky).lerp(_whiteoutSky, whiteoutDaylight);
+      _whiteoutMixSkyTop.copy(_whiteoutNightSkyTop).lerp(_whiteoutSkyTop, whiteoutDaylight);
+      _whiteoutMixShadow.copy(_whiteoutNightShadowSnow).lerp(_whiteoutShadowSnow, whiteoutDaylight);
+      _whiteoutMixSun.copy(_whiteoutNightSun).lerp(_whiteoutSun, whiteoutDaylight);
+      _whiteoutMixAmbient.copy(_whiteoutNightAmbient).lerp(_whiteoutAmbient, whiteoutDaylight);
+
+      _stageFog.lerp(_whiteoutMixFog, whiteoutCurve);
+      _stageSky.lerp(_whiteoutMixSky, whiteoutCurve);
+      _stageSkyTop.lerp(_whiteoutMixSkyTop, whiteoutCurve);
+      _stageShadowSnow.lerp(_whiteoutMixShadow, whiteoutCurve);
+      _stageSun.lerp(_whiteoutMixSun, whiteoutCurve);
+      _stageAmbient.lerp(_whiteoutMixAmbient, whiteoutCurve);
+    }
+
+    const colorAlpha = snap ? 1 : whiteout > 0.001 ? 1 - Math.exp(-16 * dt) : lerpAlpha;
+    this.fog.color.lerp(_stageFog, colorAlpha);
+    this.backgroundColor.lerp(_stageSky, colorAlpha);
+    this.sharedUniforms.uSkyTopColor.value.lerp(_stageSkyTop, colorAlpha);
+    this.sharedUniforms.uShadowSnowTint.value.lerp(_stageShadowSnow, colorAlpha);
     this.sharedUniforms.uCliffColor.value.lerp(_stageCliff, lerpAlpha);
 
-    this.dirLight.color.lerp(_stageSun, lerpAlpha);
-    this.dirLight.intensity = 1.15 * (1 - blizzardDim * 0.32) * (1 - sunsetP * 0.24);
-    this.hemiLight.color.lerp(_stageSky, lerpAlpha);
-    this.hemiLight.groundColor.lerp(_stageAmbient, lerpAlpha);
-    this.hemiLight.intensity = 0.85 * (1 - blizzardDim * 0.25) * (1 - sunsetP * 0.18);
+    const baseDirIntensity = 1.15 * (1 - blizzardDim * 0.32) * (1 - sunsetP * 0.24);
+    const baseHemiIntensity = 0.85 * (1 - blizzardDim * 0.25) * (1 - sunsetP * 0.18);
+    const whiteoutDirTarget = lerp(0.86, 1.05, whiteoutDaylight);
+    const whiteoutHemiTarget = lerp(0.68, 1.12, whiteoutDaylight);
+    this.dirLight.color.lerp(_stageSun, colorAlpha);
+    this.dirLight.intensity = lerp(baseDirIntensity, whiteoutDirTarget, whiteoutCurve);
+    this.hemiLight.color.lerp(_stageSky, colorAlpha);
+    this.hemiLight.groundColor.lerp(_stageAmbient, colorAlpha);
+    this.hemiLight.intensity = lerp(baseHemiIntensity, whiteoutHemiTarget, whiteoutCurve);
+
+    const nightSnowFactor = clamp(lerp(sunsetP, 1 - whiteoutDaylight, whiteoutCurve), 0, 1);
+    this.snowMat.color.copy(_snowDayColor).lerp(_snowNightColor, nightSnowFactor);
 
     // 2. Update camera-local snow-streak particles
-    const tr = simState.campaign.transition;
-    const flurryWave =
-      tr.active && tr.theme === 'dusk_dawn' && (tr.phase === 'closing' || tr.phase === 'opening')
-        ? Math.sin(smootherstep(0, 1, clamp(tr.phaseProgress, 0, 1)) * Math.PI)
-        : 0;
     const targetCount = Math.min(
       MAX_SNOW_PARTICLES,
-      Math.max(0, Math.round(weather.snowParticleCount + 95 * flurryWave)),
+      Math.max(0, Math.round(weather.snowParticleCount + 300 * whiteout)),
     );
     if (targetCount <= 0) {
       this.instancedMesh.count = 0;
       return;
     }
 
-    const dt = Math.min(0.1, Math.max(0, frameDtSec));
-    const windX = weather.windLateral + 3.5 * flurryWave;
+    const windX = weather.windLateral - 16.5 * whiteout;
     camera.updateMatrixWorld();
     camera.getWorldDirection(_camForward);
     const camX = camera.position.x + _camForward.x * 11;
     const camY = camera.position.y + _camForward.y * 11;
     const camZ = camera.position.z + _camForward.z * 11;
 
-    const stretch = 1 + clamp(Math.abs(windX) * 0.12 + blizzardDim * 0.8, 0, 1.8);
+    const stretch = 1 + clamp(Math.abs(windX) * 0.14 + blizzardDim * 0.8 + whiteout * 1.1, 0, 2.8);
+    const fallMult = 1 + whiteout * 0.55;
     _streakUp.set(windX * 0.08, -1, 0).normalize();
     _quat.setFromUnitVectors(_upAxis, _streakUp);
 
     for (let i = 0; i < targetCount; i++) {
       let lx = this.px[i]! + windX * dt;
-      let ly = this.py[i]! - this.fallSpeed[i]! * dt;
+      let ly = this.py[i]! - this.fallSpeed[i]! * fallMult * dt;
       let lz = this.pz[i]!;
 
       lx = wrapModulo(lx, BOX_W);

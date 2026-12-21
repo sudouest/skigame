@@ -1,5 +1,5 @@
 import type { EventBus } from '../core/eventBus';
-import { clamp } from '../core/math';
+import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
 import { LEVEL_TRANSITION_TUNING, type GoalGateChoice } from '../content/campaignLevels';
 import type {
   CampaignController,
@@ -10,26 +10,31 @@ import {
   createMutablePlayerIntent,
   type LevelTransitionKind,
   type LevelTransitionPhase,
-  type LevelTransitionStage,
   type LevelTransitionTheme,
   type PlayerIntent,
   type SimEventMap,
 } from './contracts';
 
 /**
- * Pure headless dusk-to-dawn and arrival-banner transition state machine
+ * Pure headless whiteout-and-angels and arrival-banner transition state machine
  * owned by `SkiSimulation`. Coordinates timing, timeout braking intent,
- * and `LEVEL_TIMED_OUT` / `GOAL_GATE_ENTERED` event emission without allocations.
+ * angel descent/departure progress, and `LEVEL_TIMED_OUT` / `GOAL_GATE_ENTERED` emission.
  */
 export class LevelTransitionController {
   private phase: LevelTransitionPhase = 'none';
   private kind: LevelTransitionKind = 'none';
-  private theme: LevelTransitionTheme = 'dusk_dawn';
+  private theme: LevelTransitionTheme = 'whiteout_angels';
   private elapsedSec = 0;
   private closingSec = 0;
   private holdSec = 0;
   private openingSec = 0;
   private dismissSec = 0;
+  private angelDepartActive = false;
+  private angelDepartElapsedSec = 0;
+  private angelDepartSec = 0;
+  private whiteoutTailActive = false;
+  private whiteoutTailElapsedSec = 0;
+  private whiteoutTailSec = 0;
   private lastCommittedGoalSegmentId = -1;
   private readonly intentScratch = createMutablePlayerIntent();
 
@@ -72,7 +77,7 @@ export class LevelTransitionController {
 
   blocksStartPushOff(): boolean {
     return (
-      this.theme === 'dusk_dawn' &&
+      this.theme === 'whiteout_angels' &&
       (this.phase === 'closing' || this.phase === 'hold' || this.phase === 'opening')
     );
   }
@@ -81,15 +86,28 @@ export class LevelTransitionController {
     return this.phase === 'closing' && this.kind === 'timeout' ? this.intentScratch : null;
   }
 
+  getAngelCameraWeight(campaignController: CampaignController): number {
+    const tr = campaignController.state.transition;
+    if (tr.angelPhase !== 'descending') return 0;
+    if (this.phase === 'hold' || tr.angelProgress < 0.70) return 1;
+    return 1 - smootherstep(0.70, 1.0, tr.angelProgress);
+  }
+
   cancel(campaignController: CampaignController): void {
     this.phase = 'none';
     this.kind = 'none';
-    this.theme = 'dusk_dawn';
+    this.theme = 'whiteout_angels';
     this.elapsedSec = 0;
     this.closingSec = 0;
     this.holdSec = 0;
     this.openingSec = 0;
     this.dismissSec = 0;
+    this.angelDepartActive = false;
+    this.angelDepartElapsedSec = 0;
+    this.angelDepartSec = 0;
+    this.whiteoutTailActive = false;
+    this.whiteoutTailElapsedSec = 0;
+    this.whiteoutTailSec = 0;
     campaignController.clearTransition();
   }
 
@@ -99,11 +117,6 @@ export class LevelTransitionController {
 
   canCommitGoalSegment(goalSegmentId: number): boolean {
     return goalSegmentId >= 0 && this.lastCommittedGoalSegmentId !== goalSegmentId;
-  }
-
-  private getStage(phase: 'closing' | 'hold' | 'opening'): LevelTransitionStage {
-    if (this.theme === 'dawn_banner') return 'banner';
-    return phase === 'closing' ? 'dusk' : 'dawn';
   }
 
   beginTimeout(
@@ -121,12 +134,18 @@ export class LevelTransitionController {
 
     this.phase = 'closing';
     this.kind = 'timeout';
-    this.theme = 'dusk_dawn';
+    this.theme = 'whiteout_angels';
     this.elapsedSec = 0;
     this.closingSec = LEVEL_TRANSITION_TUNING.timeoutClosingSec;
     this.holdSec = LEVEL_TRANSITION_TUNING.timeoutHoldSec;
     this.openingSec = LEVEL_TRANSITION_TUNING.timeoutOpeningSec;
     this.dismissSec = LEVEL_TRANSITION_TUNING.timeoutDismissSec;
+    this.angelDepartActive = false;
+    this.angelDepartElapsedSec = 0;
+    this.angelDepartSec = 0;
+    this.whiteoutTailActive = false;
+    this.whiteoutTailElapsedSec = 0;
+    this.whiteoutTailSec = 0;
     this.intentScratch.steer = 0;
     this.intentScratch.pointerSteerDelta = 0;
     this.intentScratch.brake = true;
@@ -134,15 +153,18 @@ export class LevelTransitionController {
 
     campaignController.setTransitionContext(
       'timeout',
-      'dusk_dawn',
-      'dusk',
+      'whiteout_angels',
+      'whiteout',
       c.levelNumber,
       c.levelName,
       c.band,
       nextAttempt,
       snap.score,
     );
-    campaignController.setTransitionFrame('closing', 'dusk', 0);
+    campaignController.setTransitionFrame('closing', 'whiteout', 0);
+    campaignController.setTransitionWhiteout(0);
+    campaignController.setTransitionWhiteoutDaylight(0);
+    campaignController.setTransitionAngelState('none', 0, 0);
   }
 
   resolveSeamlessGoalGate(
@@ -184,6 +206,12 @@ export class LevelTransitionController {
     this.closingSec = 0;
     this.holdSec = 0;
     this.openingSec = LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
+    this.angelDepartActive = false;
+    this.angelDepartElapsedSec = 0;
+    this.angelDepartSec = 0;
+    this.whiteoutTailActive = false;
+    this.whiteoutTailElapsedSec = 0;
+    this.whiteoutTailSec = 0;
     campaignController.setTransitionContext(
       kind,
       'dawn_banner',
@@ -194,6 +222,9 @@ export class LevelTransitionController {
       c.attemptNumber,
       campaignController.getSnapshot().score,
     );
+    campaignController.setTransitionWhiteout(0);
+    campaignController.setTransitionWhiteoutDaylight(0);
+    campaignController.setTransitionAngelState('none', 0, 0);
     campaignController.setTransitionFrame('opening', 'banner', 0);
   }
 
@@ -209,6 +240,15 @@ export class LevelTransitionController {
     this.closingSec = 0;
     this.holdSec = 0;
     this.openingSec = LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
+    this.angelDepartActive = false;
+    this.angelDepartElapsedSec = 0;
+    this.angelDepartSec = 0;
+    this.whiteoutTailActive = false;
+    this.whiteoutTailElapsedSec = 0;
+    this.whiteoutTailSec = 0;
+    campaignController.setTransitionWhiteout(0);
+    campaignController.setTransitionWhiteoutDaylight(0);
+    campaignController.setTransitionAngelState('none', 0, 0);
 
     if (transition.kind === 'enter_endless') {
       campaignController.setTransitionContext(
@@ -260,18 +300,24 @@ export class LevelTransitionController {
 
   stepHold(dt: number, campaignController: CampaignController): void {
     this.elapsedSec += dt;
-    const holdStage = this.getStage('hold');
+    campaignController.setTransitionWhiteout(1);
+    campaignController.setTransitionWhiteoutDaylight(0);
+    campaignController.setTransitionAngelState(
+      'descending',
+      0,
+      LEVEL_TRANSITION_TUNING.angelDropHeightM,
+    );
     if (this.elapsedSec >= this.holdSec) {
       this.phase = 'opening';
       this.elapsedSec = 0;
-      campaignController.setTransitionFrame('opening', holdStage, 0);
+      campaignController.setTransitionFrame('opening', 'angels', 0);
     } else {
       const holdP = clamp(this.elapsedSec / Math.max(1e-4, this.holdSec), 0, 1);
-      campaignController.setTransitionFrame('hold', holdStage, holdP);
+      campaignController.setTransitionFrame('hold', 'angels', holdP);
     }
   }
 
-  /** Returns `true` when the campaign clock should remain frozen during the opening fade. */
+  /** Returns `true` when the campaign clock should remain frozen during the opening reveal. */
   stepOpening(dt: number, campaignController: CampaignController): boolean {
     if (this.phase !== 'opening') return false;
     this.elapsedSec += dt;
@@ -287,10 +333,30 @@ export class LevelTransitionController {
     if (this.elapsedSec >= this.openingSec) {
       this.phase = 'awaiting_push_off';
       this.elapsedSec = 0;
-      campaignController.setTransitionFrame('awaiting_push_off', 'dawn', 0);
+      this.angelDepartActive = true;
+      this.angelDepartElapsedSec = 0;
+      this.angelDepartSec = LEVEL_TRANSITION_TUNING.angelDepartSec;
+      this.whiteoutTailActive = true;
+      this.whiteoutTailElapsedSec = 0;
+      this.whiteoutTailSec =
+        LEVEL_TRANSITION_TUNING.angelDepartSec +
+        LEVEL_TRANSITION_TUNING.whiteoutClearAfterDepartSec;
+      campaignController.setTransitionFrame('awaiting_push_off', 'angels', 0);
+      campaignController.setTransitionWhiteout(LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual);
+      campaignController.setTransitionWhiteoutDaylight(1);
+      campaignController.setTransitionAngelState('departing', 0, 0);
       return false;
     }
-    campaignController.setTransitionFrame('opening', 'dawn', openP);
+    const openS = smoothstep(0.05, 1.0, openP);
+    const clearT = 1 - Math.pow(1 - openS, 1.4);
+    const whiteout = lerp(1, LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual, clearT);
+    const daylight = smootherstep(0.04, 0.40, openP);
+    const normDesc = clamp(openP / 0.96, 0, 1);
+    const dropAlt = LEVEL_TRANSITION_TUNING.angelDropHeightM * Math.pow(1 - normDesc, 2.35);
+    campaignController.setTransitionFrame('opening', 'angels', openP);
+    campaignController.setTransitionWhiteout(whiteout);
+    campaignController.setTransitionWhiteoutDaylight(daylight);
+    campaignController.setTransitionAngelState('descending', openP, dropAlt);
     return true;
   }
 
@@ -299,7 +365,7 @@ export class LevelTransitionController {
     this.phase = 'dismissing';
     this.elapsedSec = 0;
     this.dismissSec = LEVEL_TRANSITION_TUNING.timeoutDismissSec;
-    campaignController.setTransitionFrame('dismissing', 'dawn', 0);
+    campaignController.setTransitionFrame('dismissing', 'angels', 0);
     return true;
   }
 
@@ -307,15 +373,62 @@ export class LevelTransitionController {
     if (this.phase !== 'dismissing') return;
     this.elapsedSec += dt;
     if (this.elapsedSec >= this.dismissSec) {
-      this.cancel(campaignController);
+      if (this.angelDepartActive || this.whiteoutTailActive) {
+        this.phase = 'none';
+        this.kind = 'none';
+        this.elapsedSec = 0;
+        campaignController.clearTransitionUiPhase();
+      } else {
+        this.cancel(campaignController);
+      }
       return;
     }
     const dismissP = clamp(this.elapsedSec / Math.max(1e-4, this.dismissSec), 0, 1);
-    campaignController.setTransitionFrame('dismissing', 'dawn', dismissP);
+    campaignController.setTransitionFrame('dismissing', 'angels', dismissP);
+  }
+
+  stepAngelDepart(dt: number, campaignController: CampaignController): void {
+    if (this.angelDepartActive) {
+      this.angelDepartElapsedSec += dt;
+      if (this.angelDepartElapsedSec >= this.angelDepartSec) {
+        this.angelDepartActive = false;
+        this.angelDepartElapsedSec = 0;
+        campaignController.setTransitionAngelState('none', 0, 0);
+      } else {
+        const departP = clamp(
+          this.angelDepartElapsedSec / Math.max(1e-4, this.angelDepartSec),
+          0,
+          1,
+        );
+        campaignController.setTransitionAngelState('departing', departP, 0);
+      }
+    }
+
+    if (this.whiteoutTailActive) {
+      this.whiteoutTailElapsedSec += dt;
+      if (this.whiteoutTailElapsedSec >= this.whiteoutTailSec) {
+        this.whiteoutTailActive = false;
+        this.whiteoutTailElapsedSec = 0;
+        campaignController.setTransitionWhiteout(0);
+      } else {
+        const tailP = clamp(
+          this.whiteoutTailElapsedSec / Math.max(1e-4, this.whiteoutTailSec),
+          0,
+          1,
+        );
+        const whiteout =
+          LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual * (1 - smoothstep(0, 1, tailP));
+        campaignController.setTransitionWhiteout(whiteout);
+      }
+    }
+
+    if (!this.angelDepartActive && !this.whiteoutTailActive && this.phase === 'none') {
+      campaignController.clearTransition();
+    }
   }
 
   /**
-   * Advances the dusk closing phase. When complete, executes `onExecuteWorldSwap`,
+   * Advances the whiteout closing phase. When complete, executes `onExecuteWorldSwap`,
    * transitions into `'hold'`, and returns `true` so the caller can stop the tick early.
    */
   stepClosing(
@@ -330,10 +443,19 @@ export class LevelTransitionController {
       onExecuteWorldSwap();
       this.phase = 'hold';
       this.elapsedSec = 0;
-      campaignController.setTransitionFrame('hold', 'dawn', 0);
+      campaignController.setTransitionFrame('hold', 'angels', 0);
+      campaignController.setTransitionWhiteout(1);
+      campaignController.setTransitionWhiteoutDaylight(0);
+      campaignController.setTransitionAngelState(
+        'descending',
+        0,
+        LEVEL_TRANSITION_TUNING.angelDropHeightM,
+      );
       return true;
     }
-    campaignController.setTransitionFrame('closing', 'dusk', closeP);
+    campaignController.setTransitionFrame('closing', 'whiteout', closeP);
+    campaignController.setTransitionWhiteout(smootherstep(0, 1, closeP));
+    campaignController.setTransitionWhiteoutDaylight(0);
     return false;
   }
 }

@@ -792,49 +792,108 @@ export function formatControlsHint(tiltActive: boolean): string {
 export interface TransitionVisualsOut {
   veilOpacity: number;
   cardOpacity: number;
+  cardLift: number;
+  kickerHero: number;
+  detailsExpand: number;
+  detailsOpacity: number;
 }
 
 export function createTransitionVisualsOut(): TransitionVisualsOut {
-  return { veilOpacity: 0, cardOpacity: 0 };
+  return {
+    veilOpacity: 0,
+    cardOpacity: 0,
+    cardLift: 0,
+    kickerHero: 0,
+    detailsExpand: 1,
+    detailsOpacity: 1,
+  };
 }
 
 export function evaluateTransitionVisuals(
   tr: LevelTransitionState,
   out: TransitionVisualsOut,
+  prefersReducedMotion = false,
 ): TransitionVisualsOut {
-  if (!tr.active || tr.phase === 'none') {
+  const p = clamp(tr.phaseProgress, 0, 1);
+  if (tr.theme === 'dawn_banner') {
     out.veilOpacity = 0;
-    out.cardOpacity = 0;
+    out.cardLift = 0;
+    out.kickerHero = 0;
+    out.detailsExpand = 1;
+    out.detailsOpacity = 1;
+    if (!tr.active || tr.phase === 'none') {
+      out.cardOpacity = 0;
+      return out;
+    }
+    out.cardOpacity =
+      tr.phase === 'opening'
+        ? smootherstep(0.0, 0.16, p) * (1 - smootherstep(0.68, 1.0, p))
+        : 0;
     return out;
   }
-  const p = clamp(tr.phaseProgress, 0, 1);
+
+  // Single source of truth: mirror simulation whiteoutIntensity directly
+  out.veilOpacity = clamp(tr.whiteoutIntensity, 0, 1);
+
+  if (!tr.active || tr.phase === 'none') {
+    out.cardOpacity = 0;
+    out.cardLift = 0;
+    out.kickerHero = 0;
+    out.detailsExpand = 1;
+    out.detailsOpacity = 1;
+    return out;
+  }
+  if (prefersReducedMotion) {
+    out.cardLift = 0;
+    out.kickerHero = 0;
+    out.detailsExpand = 1;
+    out.detailsOpacity = 1;
+    if (tr.phase === 'closing') {
+      out.cardOpacity = smootherstep(0.0, 0.18, p);
+    } else if (tr.phase === 'dismissing') {
+      out.cardOpacity = 1 - smootherstep(0.0, 1.0, p);
+    } else {
+      out.cardOpacity = 1;
+    }
+    return out;
+  }
   if (tr.phase === 'closing') {
-    out.veilOpacity = smootherstep(0.0, 1.0, p);
-    out.cardOpacity = smootherstep(0.15, 0.7, p);
+    out.cardOpacity = smootherstep(0.0, 0.18, p);
+    out.cardLift = 1 - smootherstep(0.18, 0.96, p);
+    out.kickerHero = 1;
+    out.detailsExpand = 0;
+    out.detailsOpacity = 0;
     return out;
   }
   if (tr.phase === 'hold') {
-    out.veilOpacity = 1;
     out.cardOpacity = 1;
+    out.cardLift = 0;
+    out.kickerHero = 1 - smootherstep(0.0, 0.84, p);
+    out.detailsExpand = smootherstep(0.15, 0.90, p);
+    out.detailsOpacity = smootherstep(0.70, 1.0, p) * 0.35;
     return out;
   }
   if (tr.phase === 'opening') {
-    if (tr.theme === 'dawn_banner') {
-      out.veilOpacity = 0;
-      out.cardOpacity = smootherstep(0.0, 0.16, p) * (1 - smootherstep(0.68, 1.0, p));
-      return out;
-    }
-    out.veilOpacity = 1 - smootherstep(0.0, 1.0, p);
     out.cardOpacity = 1;
+    out.cardLift = 0;
+    out.kickerHero = 0;
+    out.detailsExpand = 1;
+    out.detailsOpacity = lerp(0.35, 1.0, smootherstep(0.0, 0.14, p));
     return out;
   }
   if (tr.phase === 'awaiting_push_off') {
-    out.veilOpacity = 0;
     out.cardOpacity = 1;
+    out.cardLift = 0;
+    out.kickerHero = 0;
+    out.detailsExpand = 1;
+    out.detailsOpacity = 1;
     return out;
   }
-  out.veilOpacity = 0;
   out.cardOpacity = 1 - smootherstep(0.0, 1.0, p);
+  out.cardLift = 0;
+  out.kickerHero = 0;
+  out.detailsExpand = 1;
+  out.detailsOpacity = 1;
   return out;
 }
 

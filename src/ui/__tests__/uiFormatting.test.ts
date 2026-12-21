@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { LEVEL_TRANSITION_TUNING } from '../../content/campaignLevels';
 import { getAllSkiers, getSelectableSkiers } from '../../content/characters';
 import { createInactiveLevelTransitionState } from '../../sim/contracts';
 import {
@@ -475,6 +476,10 @@ describe('UI formatting & architectural isolation', () => {
     );
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBeCloseTo(1, 5);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
 
     evaluateTransitionVisuals(
       { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', phaseProgress: 1.0 },
@@ -483,48 +488,135 @@ describe('UI formatting & architectural isolation', () => {
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBeCloseTo(0, 5);
 
-    // dusk_dawn closing / hold / opening / awaiting_push_off / dismissing
+    // whiteout_angels closing (center hero NIGHT HAS FALLEN floating down) / hold (shrink -> expand -> fade) / opening / awaiting_push_off / dismissing
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'closing', theme: 'dusk_dawn', stage: 'dusk', phaseProgress: 0.5 },
+      { ...base, active: true, phase: 'closing', theme: 'whiteout_angels', stage: 'whiteout', phaseProgress: 0.1 },
+      out,
+    );
+    expect(out.cardLift).toBe(1);
+    expect(out.kickerHero).toBe(1);
+    expect(out.detailsExpand).toBe(0);
+    expect(out.detailsOpacity).toBe(0);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'closing', theme: 'whiteout_angels', stage: 'whiteout', phaseProgress: 0.5, whiteoutIntensity: 0.5 },
       out,
     );
     expect(out.veilOpacity).toBeCloseTo(0.5, 5);
-    expect(out.cardOpacity).toBeGreaterThan(0.5);
+    expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBeGreaterThan(0);
+    expect(out.cardLift).toBeLessThan(1);
+    expect(out.kickerHero).toBe(1);
+    expect(out.detailsOpacity).toBe(0);
 
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'closing', theme: 'dusk_dawn', stage: 'dusk', phaseProgress: 0.8 },
+      { ...base, active: true, phase: 'closing', theme: 'whiteout_angels', stage: 'whiteout', phaseProgress: 0.98, whiteoutIntensity: 0.98 },
       out,
     );
-    expect(out.veilOpacity).toBeGreaterThan(0.8);
-    expect(out.cardOpacity).toBeCloseTo(1, 5);
+    expect(out.veilOpacity).toBeCloseTo(0.98, 5);
+    expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(1);
+    expect(out.detailsOpacity).toBe(0);
 
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'hold', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0.5 },
+      { ...base, active: true, phase: 'hold', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0.4, whiteoutIntensity: 1 },
       out,
     );
     expect(out.veilOpacity).toBe(1);
     expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBeGreaterThan(0);
+    expect(out.kickerHero).toBeLessThan(1);
+    expect(out.detailsExpand).toBeGreaterThan(0);
+    expect(out.detailsExpand).toBeLessThan(1);
+    expect(out.detailsOpacity).toBe(0);
 
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'opening', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0.5 },
+      { ...base, active: true, phase: 'hold', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0.9, whiteoutIntensity: 1 },
       out,
     );
-    expect(out.veilOpacity).toBeCloseTo(0.5, 5);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBeGreaterThan(0);
+    expect(out.detailsOpacity).toBeLessThanOrEqual(0.35);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0.07, whiteoutIntensity: 0.95 },
+      out,
+    );
+    expect(out.detailsOpacity).toBeGreaterThan(0.35);
+    expect(out.detailsOpacity).toBeLessThan(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0.35, whiteoutIntensity: 0.78 },
+      out,
+    );
+    const earlyOpenVeil = out.veilOpacity;
+    expect(earlyOpenVeil).toBeCloseTo(0.78, 5);
+    expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0.65, whiteoutIntensity: 0.55 },
+      out,
+    );
+    expect(out.veilOpacity).toBeCloseTo(0.55, 5);
+    expect(out.veilOpacity).toBeLessThan(earlyOpenVeil);
     expect(out.cardOpacity).toBe(1);
 
+    // prefersReducedMotion keeps card docked with full final text layout
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'awaiting_push_off', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0 },
+      { ...base, active: true, phase: 'closing', theme: 'whiteout_angels', stage: 'whiteout', phaseProgress: 0.25, whiteoutIntensity: 0.25 },
       out,
+      true,
     );
-    expect(out.veilOpacity).toBe(0);
-    expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+    expect(out.veilOpacity).toBeCloseTo(0.25, 5);
+
+    expect(LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual).toBeGreaterThan(0);
 
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'dismissing', theme: 'dusk_dawn', stage: 'dawn', phaseProgress: 0.5 },
+      { ...base, active: true, phase: 'awaiting_push_off', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0, whiteoutIntensity: 0.25 },
       out,
     );
-    expect(out.veilOpacity).toBe(0);
+    expect(out.veilOpacity).toBeCloseTo(0.25, 5);
+    expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'dismissing', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0.5, whiteoutIntensity: 0.15 },
+      out,
+    );
+    expect(out.veilOpacity).toBeCloseTo(0.15, 5);
     expect(out.cardOpacity).toBeCloseTo(0.5, 5);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: false, phase: 'none', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0, whiteoutIntensity: 0.08 },
+      out,
+    );
+    expect(out.veilOpacity).toBeCloseTo(0.08, 5);
+    expect(out.cardOpacity).toBe(0);
+
+    evaluateTransitionVisuals(
+      { ...base, active: false, phase: 'none', theme: 'whiteout_angels', stage: 'angels', phaseProgress: 0, whiteoutIntensity: 0 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBe(0);
 
     expect(formatCampaignBandLabel('badger')).toBe('Novice Trail');
     expect(formatCampaignBandLabel('gnome')).toBe('Intermediate Trail');
@@ -540,7 +632,7 @@ describe('UI formatting & architectural isolation', () => {
       formatLevelTransitionCopy({
         ...base,
         kind: 'timeout',
-        stage: 'dusk',
+        stage: 'whiteout',
         levelNumber: 3,
         levelName: 'Sunlit Valley',
         attemptNumber: 2,
@@ -552,7 +644,7 @@ describe('UI formatting & architectural isolation', () => {
       formatLevelTransitionCopy({
         ...base,
         kind: 'timeout',
-        stage: 'dawn',
+        stage: 'angels',
         levelNumber: 3,
         levelName: 'Sunlit Valley',
         attemptNumber: 2,

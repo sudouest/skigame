@@ -4,6 +4,7 @@ import { normalizeSeedUint } from '../core/rng';
 import {
   CAMPAIGN_LEVEL_COUNT,
   GOAL_FIRST_CHAPTER_GATE_S,
+  LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
   type GoalGateChoice,
 } from '../content/campaignLevels';
@@ -911,6 +912,7 @@ export class SkiSimulation {
     }
 
     const wasBlockingStartPushOff = this.levelTransition.blocksStartPushOff();
+    this.levelTransition.stepAngelDepart(dt, this.campaignController);
     const openingClockFrozen = this.levelTransition.stepOpening(dt, this.campaignController);
     this.levelTransition.stepDismissing(dt, this.campaignController);
     const dawnClockGrace = this.daylightClock.advanceDawnSweepTimer(dt);
@@ -1023,13 +1025,14 @@ export class SkiSimulation {
     // 5. Weather transition
     this.updateWeather(dt, activeSeg ?? this.trailWindow.curr);
 
-    // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift framing
+    // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift / angel framing
     this.cameraRig.update(
       dt,
       curr,
       this.state.surfaceSample,
       this.surfaceSampler,
       this.state.airlift,
+      this.levelTransition.getAngelCameraWeight(this.campaignController),
     );
 
     // 7. Translation-only 128m World Floating Origin Rebase
@@ -1080,6 +1083,10 @@ export class SkiSimulation {
       return 'launched';
     }
 
+    const tr = this.campaignController.state.transition;
+    const dropAlt = tr.angelPhase === 'descending' ? tr.dropAltitudeM : 0;
+    curr.posY = this.state.surfaceSample.groundY + dropAlt;
+    curr.grounded = dropAlt <= 0.01;
     curr.velX = 0;
     curr.velY = 0;
     curr.velZ = 0;
@@ -1107,6 +1114,7 @@ export class SkiSimulation {
       this.state.surfaceSample,
       this.surfaceSampler,
       this.state.airlift,
+      this.levelTransition.getAngelCameraWeight(this.campaignController),
     );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
     this.syncPushOffState();
@@ -1520,16 +1528,37 @@ export class SkiSimulation {
       preserveTransition: true,
       startWithLevelEntry: true,
     });
+    const dropH = LEVEL_TRANSITION_TUNING.angelDropHeightM;
+    const curr = this.state.currSkier;
+    curr.posY = this.state.surfaceSample.groundY + dropH;
+    curr.grounded = false;
+    curr.speed = 0;
+    curr.velX = 0;
+    curr.velY = 0;
+    curr.velZ = 0;
+    copySkierPose(curr, this.state.prevSkier);
+    this.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, 0, 0, 0);
+    this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
+    this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler, 1.0);
+
     this.campaignController.setTransitionContext(
       'timeout',
-      'dusk_dawn',
-      'dawn',
+      'whiteout_angels',
+      'angels',
       retry.levelDef.levelNumber,
       retry.levelDef.name,
       retry.levelDef.band,
       this.campaignController.state.attemptNumber,
       retry.snapshot.score,
     );
+    this.campaignController.setTransitionAngelAnchor(
+      curr.posX,
+      this.state.surfaceSample.groundY,
+      curr.posZ,
+    );
+    this.campaignController.setTransitionWhiteout(1);
+    this.campaignController.setTransitionWhiteoutDaylight(0);
+    this.campaignController.setTransitionAngelState('descending', 0, dropH);
     this.state.clockDrainRate = 0;
     this.emitLevelStarted(
       retry.levelDef.levelNumber,
@@ -1598,6 +1627,7 @@ export class SkiSimulation {
     prev.groundY -= dy;
 
     this.airliftController.shiftOrigin(dx, dy, dz);
+    this.campaignController.shiftTransitionAnchor(dx, dy, dz);
     this.trailWindow.rebaseOrigin(dx, dy, dz);
     this.pools.shiftOrigin(dx, dy, dz);
     this.collisionSystem.shiftOrigin(dx, dz);

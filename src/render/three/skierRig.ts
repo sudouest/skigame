@@ -108,6 +108,7 @@ export class SkierRig {
   private groundConformBlend = 1;
   private wasWipeout = false;
   private wasAirlift = false;
+  private wasAngelDescent = false;
   private stumbleTimerSec = 0;
   private stumbleSide = 1;
   private lastTickCount = -1;
@@ -115,6 +116,7 @@ export class SkierRig {
   private readonly lastWorldPos = new THREE.Vector3();
   private readonly lastPreCrashVel = new THREE.Vector3(0, 0, -10);
   private standUpTimerSec = 0;
+  private standUpDurationSec = STAND_UP_DURATION_SEC;
   private readonly standStart: StandPoseSnapshot = createStandPoseSnapshot();
   private readonly ragdoll = new SkierRagdoll();
 
@@ -231,7 +233,9 @@ export class SkierRig {
     this.ragdoll.reset();
     this.wasWipeout = false;
     this.wasAirlift = false;
+    this.wasAngelDescent = false;
     this.standUpTimerSec = 0;
+    this.standUpDurationSec = STAND_UP_DURATION_SEC;
     this.stumbleTimerSec = 0;
     this.hasLastWorldPos = false;
     this.lastTickCount = -1;
@@ -418,6 +422,7 @@ export class SkierRig {
         this.ragdoll.activate(simState, s, preVx, preVy, preVz, _initWorldPoints, headingRad);
         this.wasWipeout = true;
         this.standUpTimerSec = 0;
+    this.standUpDurationSec = STAND_UP_DURATION_SEC;
       }
 
       const duration = Math.max(0.1, simState.wipeoutDurationSec);
@@ -466,6 +471,7 @@ export class SkierRig {
       }
       this.wasAirlift = true;
       this.standUpTimerSec = 0;
+    this.standUpDurationSec = STAND_UP_DURATION_SEC;
       this.skiBankRad = 0;
       this.walkBlend = 0;
       this.groundConformBlend = 0;
@@ -504,16 +510,77 @@ export class SkierRig {
       return;
     }
 
-    // Detect recovery transition out of wipeout or airlift and capture seamless stand-up start pose
-    if (this.wasWipeout || this.wasAirlift) {
+    // 1C. Angel descent floating pose inside the glowing light ring
+    if (simState.campaign.transition.angelPhase === 'descending') {
+      if (this.wasWipeout) {
+        this.wasWipeout = false;
+        this.ragdoll.reset();
+      }
+      this.wasAirlift = false;
+      this.wasAngelDescent = true;
+      this.standUpTimerSec = 0;
+    this.standUpDurationSec = STAND_UP_DURATION_SEC;
+      this.skiBankRad = 0;
+      this.walkBlend = 0;
+      this.groundConformBlend = 0;
+
+      const angelP = clamp(simState.campaign.transition.angelProgress, 0, 1);
+      const levelBlend = smoothstep(0.62, 0.98, angelP);
+      const sway = Math.sin(simState.elapsedSec * 2.8) * 0.055 * (1 - levelBlend);
+      const floatLeg = Math.sin(simState.elapsedSec * 3.4) * 0.07 * (1 - levelBlend);
+
+      this.leanGroup.position.set(0, 0, 0);
+      this.leanGroup.rotation.set(lerp(-0.04, 0, levelBlend), 0, sway, 'YXZ');
+      this.bodyGroup.position.set(0, 0, 0);
+      this.bodyGroup.rotation.set(0, 0, 0);
+
+      this.upperBodyGroup.position.set(0, 0.41, 0);
+      this.upperBodyGroup.rotation.set(lerp(-0.08, -0.04, levelBlend), 0, sway * 0.35, 'YXZ');
+      this.headGroup.position.set(0, 0.72, 0);
+      this.headGroup.rotation.set(lerp(-0.06, 0, levelBlend), 0, -sway * 0.25, 'YXZ');
+
+      this.leftLegGroup.position.set(-0.15, 0.44, 0);
+      this.rightLegGroup.position.set(0.15, 0.44, 0);
+      this.leftLegGroup.rotation.set(0.08 + floatLeg, 0, -0.04, 'YXZ');
+      this.rightLegGroup.rotation.set(0.08 - floatLeg, 0, 0.04, 'YXZ');
+
+      // Calm slightly raised arms resting comfortably inside the glowing ring
+      this.leftArmGroup.position.set(-0.34, 0.62, 0);
+      this.rightArmGroup.position.set(0.34, 0.62, 0);
+      this.leftArmGroup.rotation.set(-0.18, 0, -0.28, 'YXZ');
+      this.rightArmGroup.rotation.set(-0.18, 0, 0.28, 'YXZ');
+
+      const skiPitch = lerp(-0.18, pitchRad, levelBlend);
+      this.leftSkiGroup.position.set(-0.22, 0.04, 0);
+      this.leftSkiGroup.rotation.set(skiPitch + floatLeg * 0.35, 0, -0.02, 'YXZ');
+      this.rightSkiGroup.position.set(0.22, 0.04, 0);
+      this.rightSkiGroup.rotation.set(skiPitch - floatLeg * 0.35, 0, 0.02, 'YXZ');
+
+      this.lastWorldPos.set(posX, posY, posZ);
+      this.hasLastWorldPos = true;
+      return;
+    }
+
+    // Detect recovery transition out of wipeout, airlift, or angel descent
+    if (this.wasWipeout || this.wasAirlift || this.wasAngelDescent) {
       const cameFromAirlift = this.wasAirlift;
+      const cameFromAngel = this.wasAngelDescent;
       this.wasWipeout = false;
       this.wasAirlift = false;
+      this.wasAngelDescent = false;
       const jumpDist = this.hasLastWorldPos
         ? Math.hypot(posX - this.lastWorldPos.x, posY - this.lastWorldPos.y, posZ - this.lastWorldPos.z)
         : 999;
-      this.captureStandStart(cameFromAirlift || jumpDist > LOCAL_RECOVERY_TELEPORT_THRESH_M);
-      this.standUpTimerSec = cameFromAirlift ? STAND_UP_DURATION_SEC * 0.5 : STAND_UP_DURATION_SEC;
+      this.captureStandStart(
+        cameFromAngel ? false : cameFromAirlift || jumpDist > LOCAL_RECOVERY_TELEPORT_THRESH_M,
+      );
+      const standDur = cameFromAngel
+        ? STAND_UP_DURATION_SEC * 0.65
+        : cameFromAirlift
+          ? STAND_UP_DURATION_SEC * 0.5
+          : STAND_UP_DURATION_SEC;
+      this.standUpDurationSec = standDur;
+      this.standUpTimerSec = standDur;
       this.ragdoll.reset();
     }
 
@@ -721,7 +788,11 @@ export class SkierRig {
 
     // 4. Smooth post-wipeout stand-up blend onto conformed skis
     if (this.standUpTimerSec > 0) {
-      const standProgress = clamp(1 - this.standUpTimerSec / STAND_UP_DURATION_SEC, 0, 1);
+      const standProgress = clamp(
+        1 - this.standUpTimerSec / Math.max(1e-4, this.standUpDurationSec),
+        0,
+        1,
+      );
       const blend = smoothstep(0, 1, standProgress);
       const st = this.standStart;
 

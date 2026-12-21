@@ -1071,8 +1071,9 @@ export type LevelTransitionPhase =
   | 'opening'
   | 'awaiting_push_off'
   | 'dismissing';
-export type LevelTransitionTheme = 'dawn_banner' | 'dusk_dawn';
-export type LevelTransitionStage = 'banner' | 'dusk' | 'dawn';
+export type LevelTransitionTheme = 'dawn_banner' | 'whiteout_angels';
+export type LevelTransitionStage = 'banner' | 'whiteout' | 'angels';
+export type AngelTransitionPhase = 'none' | 'descending' | 'departing';
 export type LevelTransitionKind =
   | 'none'
   | 'next'
@@ -1088,6 +1089,14 @@ export interface LevelTransitionState {
   readonly theme: LevelTransitionTheme;
   readonly stage: LevelTransitionStage;
   readonly phaseProgress: number;
+  readonly whiteoutIntensity: number;
+  readonly whiteoutDaylight: number;
+  readonly angelPhase: AngelTransitionPhase;
+  readonly angelProgress: number;
+  readonly dropAltitudeM: number;
+  readonly angelAnchorX: number;
+  readonly angelAnchorY: number;
+  readonly angelAnchorZ: number;
   readonly levelNumber: number;
   readonly levelName: string;
   readonly band: CampaignBand;
@@ -1100,9 +1109,17 @@ export function createInactiveLevelTransitionState(): LevelTransitionState {
     active: false,
     phase: 'none',
     kind: 'none',
-    theme: 'dusk_dawn',
-    stage: 'dusk',
+    theme: 'whiteout_angels',
+    stage: 'whiteout',
     phaseProgress: 0,
+    whiteoutIntensity: 0,
+    whiteoutDaylight: 0,
+    angelPhase: 'none',
+    angelProgress: 0,
+    dropAltitudeM: 0,
+    angelAnchorX: 0,
+    angelAnchorY: 0,
+    angelAnchorZ: 0,
     levelNumber: 0,
     levelName: '',
     band: 'badger',

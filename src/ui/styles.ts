@@ -1996,23 +1996,23 @@ export const HUD_STYLES = `
   inset: 0;
   pointer-events: none;
   z-index: 8;
-  will-change: opacity;
-  background-color: rgba(20, 23, 52, 0.96);
-  background-image: radial-gradient(
-    circle at 50% 42%,
-    rgba(255, 255, 255, 0.14) 0%,
-    rgba(255, 255, 255, 0) 56%,
-    rgba(10, 12, 28, 0.34) 100%
-  );
-  transition: background-color 0.85s ease;
+  will-change: opacity, background-color;
+  background-color: rgba(18, 40, 72, 0.28);
+  background-image:
+    radial-gradient(
+      ellipse 78% 58% at 50% 18%,
+      rgba(220, 238, 255, 0.14) 0%,
+      rgba(180, 212, 240, 0.06) 58%,
+      rgba(140, 180, 220, 0.02) 100%
+    );
 }
 
-.sg-transition-veil[data-theme='dusk_dawn'][data-stage='dusk'] {
-  background-color: rgba(20, 23, 52, 0.96);
+.sg-transition-veil[data-theme='whiteout_angels'][data-lighting='night'] {
+  background-color: rgba(18, 40, 72, 0.28);
 }
 
-.sg-transition-veil[data-theme='dusk_dawn'][data-stage='dawn'] {
-  background-color: rgba(244, 194, 150, 0.95);
+.sg-transition-veil[data-theme='whiteout_angels'][data-lighting='day'] {
+  background-color: rgba(234, 245, 253, 0.22);
 }
 
 .sg-transition-card {
@@ -2030,7 +2030,7 @@ export const HUD_STYLES = `
   color: #3b2010;
   text-align: center;
   pointer-events: none;
-  will-change: opacity;
+  will-change: opacity, transform;
 }
 
 .sg-transition-card[data-kind='endless'] {
@@ -2057,11 +2057,19 @@ export const HUD_STYLES = `
 
 .sg-transition-kicker {
   font-size: 10.5px;
-  font-weight: 800;
+  font-weight: 900;
+  line-height: 1.18;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   opacity: 0.78;
   margin-bottom: 3px;
+  transform-origin: center center;
+  will-change: transform, opacity;
+}
+
+.sg-transition-details {
+  overflow: hidden;
+  will-change: opacity, max-height;
 }
 
 .sg-transition-title {

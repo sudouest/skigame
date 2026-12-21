@@ -2,7 +2,7 @@ import { CAMPAIGN_MODE_NAME, ENDLESS_MODE_NAME } from '../content/campaignLevels
 import { getSelectableSkiers } from '../content/characters';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import { INPUT_IGNORE_ATTR, type TiltControlStatus } from '../core/input';
-import { clamp, damp, smoothstep } from '../core/math';
+import { clamp, damp, lerp, smoothstep } from '../core/math';
 import type { LevelTransitionState, ReadonlySimState, SimEventMap } from '../sim/contracts';
 import {
   buildControlsHelpModel,
@@ -379,10 +379,11 @@ export class GameUI {
   private readonly pushOffPromptEl: HTMLDivElement;
   private readonly goalPanelEl: HTMLDivElement;
 
-  // Fullscreen Scenic Snow-Mist / Twilight Wipe Overlay (pre-built once in constructor)
+  // Fullscreen Whiteout Frost Backdrop & Persistent Transition Card (pre-built once in constructor)
   private readonly transitionVeilEl: HTMLDivElement;
   private readonly transitionCardEl: HTMLDivElement;
   private readonly transitionKickerEl: HTMLDivElement;
+  private readonly transitionDetailsEl: HTMLDivElement;
   private readonly transitionTitleEl: HTMLDivElement;
   private readonly transitionSubEl: HTMLDivElement;
   private readonly goalHeadingEl: HTMLDivElement;
@@ -461,6 +462,8 @@ export class GameUI {
   private lastTransitionCardVisible = false;
   private lastTransitionTheme = '';
   private lastTransitionStage = '';
+  private lastTransitionLighting: 'night' | 'day' | '' = '';
+  private lastVeilDaylightQ = -1;
   private lastTransitionKind = '';
   private lastTransitionLevel = -1;
   private lastTransitionLevelName = '';
@@ -472,6 +475,10 @@ export class GameUI {
   private lastTransitionSub = '';
   private lastVeilOpacityQ = -1;
   private lastCardOpacityQ = -1;
+  private lastCardLiftQ = -1;
+  private lastKickerHeroQ = -1;
+  private lastDetailsExpandQ = -1;
+  private lastDetailsOpacityQ = -1;
   private readonly transitionVisualsOut = createTransitionVisualsOut();
   private lastGoalLevel = -1;
   private lastGoalScore = -1;
@@ -954,18 +961,19 @@ export class GameUI {
 
     this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow);
 
-    // 3c. Nightfall Twilight Transition Backdrop & Persistent Bottom Card
+    // 3c. Whiteout & Angels Transition Frost Backdrop & Persistent Bottom Card
     this.transitionVeilEl = doc.createElement('div');
     this.transitionVeilEl.className = 'sg-transition-veil sg-hidden';
-    this.transitionVeilEl.dataset.theme = 'dusk_dawn';
-    this.transitionVeilEl.dataset.stage = 'dusk';
+    this.transitionVeilEl.dataset.theme = 'whiteout_angels';
+    this.transitionVeilEl.dataset.stage = 'whiteout';
+    this.transitionVeilEl.dataset.lighting = 'night';
     this.transitionVeilEl.style.opacity = '0';
     this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
 
     this.transitionCardEl = doc.createElement('div');
     this.transitionCardEl.className = 'sg-transition-card sg-hidden';
-    this.transitionCardEl.dataset.theme = 'dusk_dawn';
-    this.transitionCardEl.dataset.stage = 'dusk';
+    this.transitionCardEl.dataset.theme = 'whiteout_angels';
+    this.transitionCardEl.dataset.stage = 'whiteout';
     this.transitionCardEl.dataset.kind = 'none';
     this.transitionCardEl.style.opacity = '0';
     this.setAttr(this.transitionCardEl, 'role', 'status');
@@ -974,15 +982,14 @@ export class GameUI {
 
     this.transitionKickerEl = doc.createElement('div');
     this.transitionKickerEl.className = 'sg-transition-kicker';
+    this.transitionDetailsEl = doc.createElement('div');
+    this.transitionDetailsEl.className = 'sg-transition-details';
     this.transitionTitleEl = doc.createElement('div');
     this.transitionTitleEl.className = 'sg-transition-title';
     this.transitionSubEl = doc.createElement('div');
     this.transitionSubEl.className = 'sg-transition-sub';
-    this.transitionCardEl.append(
-      this.transitionKickerEl,
-      this.transitionTitleEl,
-      this.transitionSubEl,
-    );
+    this.transitionDetailsEl.append(this.transitionTitleEl, this.transitionSubEl);
+    this.transitionCardEl.append(this.transitionKickerEl, this.transitionDetailsEl);
     this.bottomStackEl.append(this.pushOffPromptEl, this.goalPanelEl, this.transitionCardEl);
 
     // 4. Lazy Onboarding Hint
@@ -1734,9 +1741,10 @@ export class GameUI {
       }
     }
 
-    // 4. Wipeout / Helicopter Airlift Banner (suppressed behind pause/gameover overlay)
+    // 4. Wipeout / Helicopter Airlift Banner (suppressed behind pause/gameover or whiteout timeout)
     const bannerMode: 'none' | 'wipeout' | 'airlift' =
-      overlayMode !== 'playing'
+      overlayMode !== 'playing' ||
+      (campaign.transition.active && campaign.transition.theme === 'whiteout_angels')
         ? 'none'
         : simState.skierState === 'airlift'
           ? 'airlift'
@@ -1814,7 +1822,7 @@ export class GameUI {
     const pushOffReady = simState.pushOff.ready;
     const transitionBlocksPushOff =
       campaign.transition.active &&
-      campaign.transition.theme === 'dusk_dawn' &&
+      campaign.transition.theme === 'whiteout_angels' &&
       (campaign.transition.phase === 'closing' ||
         campaign.transition.phase === 'hold' ||
         campaign.transition.phase === 'opening');
@@ -2411,6 +2419,8 @@ export class GameUI {
     this.lastTransitionCardVisible = false;
     this.lastTransitionTheme = '';
     this.lastTransitionStage = '';
+    this.lastTransitionLighting = '';
+    this.lastVeilDaylightQ = -1;
     this.lastTransitionKind = '';
     this.lastTransitionLevel = -1;
     this.lastTransitionLevelName = '';
@@ -2422,12 +2432,24 @@ export class GameUI {
     this.lastTransitionSub = '';
     this.lastVeilOpacityQ = -1;
     this.lastCardOpacityQ = -1;
+    this.lastCardLiftQ = -1;
+    this.lastKickerHeroQ = -1;
+    this.lastDetailsExpandQ = -1;
+    this.lastDetailsOpacityQ = -1;
     this.transitionVeilEl.classList.add('sg-hidden');
     this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
+    this.transitionVeilEl.dataset.lighting = 'night';
     this.transitionVeilEl.style.opacity = '0';
+    this.transitionVeilEl.style.backgroundColor = '';
     this.transitionCardEl.classList.add('sg-hidden');
     this.setAttr(this.transitionCardEl, 'aria-hidden', 'true');
     this.transitionCardEl.style.opacity = '0';
+    this.transitionCardEl.style.transform = '';
+    this.transitionKickerEl.style.transform = '';
+    this.transitionKickerEl.style.opacity = '';
+    this.transitionKickerEl.style.marginBottom = '';
+    this.transitionDetailsEl.style.maxHeight = '';
+    this.transitionDetailsEl.style.opacity = '';
   }
 
   private syncTransitionOverlay(
@@ -2435,99 +2457,154 @@ export class GameUI {
     overlayMode: OverlayMode,
     paused: boolean,
   ): void {
-    const showTransition = overlayMode === 'playing' && !paused && tr.active;
-    if (!showTransition) {
-      if (this.lastTransitionVeilVisible) {
-        this.lastTransitionVeilVisible = false;
-        this.transitionVeilEl.classList.add('sg-hidden');
-        this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
-      }
-      if (this.lastTransitionCardVisible) {
-        this.lastTransitionCardVisible = false;
-        this.transitionCardEl.classList.add('sg-hidden');
-        this.setAttr(this.transitionCardEl, 'aria-hidden', 'true');
-      }
-      if (this.lastVeilOpacityQ !== 0) {
-        this.lastVeilOpacityQ = 0;
-        this.transitionVeilEl.style.opacity = '0';
-      }
-      if (this.lastCardOpacityQ !== 0) {
-        this.lastCardOpacityQ = 0;
-        this.transitionCardEl.style.opacity = '0';
-      }
-      return;
-    }
-
+    const visuals = evaluateTransitionVisuals(
+      tr,
+      this.transitionVisualsOut,
+      this.prefersReducedMotion,
+    );
+    const isPlaying = overlayMode === 'playing' && !paused;
+    const showCard = isPlaying && tr.active;
     const showVeil =
-      tr.theme === 'dusk_dawn' &&
-      (tr.phase === 'closing' || tr.phase === 'hold' || tr.phase === 'opening');
+      isPlaying &&
+      tr.theme === 'whiteout_angels' &&
+      (tr.phase === 'closing' ||
+        tr.phase === 'hold' ||
+        tr.phase === 'opening' ||
+        visuals.veilOpacity > 0.001);
+
     if (showVeil !== this.lastTransitionVeilVisible) {
       this.lastTransitionVeilVisible = showVeil;
       this.transitionVeilEl.classList.toggle('sg-hidden', !showVeil);
       this.setAttr(this.transitionVeilEl, 'aria-hidden', String(!showVeil));
     }
-    if (!this.lastTransitionCardVisible) {
-      this.lastTransitionCardVisible = true;
-      this.transitionCardEl.classList.remove('sg-hidden');
-      this.setAttr(this.transitionCardEl, 'aria-hidden', 'false');
+    if (showCard !== this.lastTransitionCardVisible) {
+      this.lastTransitionCardVisible = showCard;
+      this.transitionCardEl.classList.toggle('sg-hidden', !showCard);
+      this.setAttr(this.transitionCardEl, 'aria-hidden', String(!showCard));
     }
 
-    if (tr.theme !== this.lastTransitionTheme) {
-      this.lastTransitionTheme = tr.theme;
-      this.transitionVeilEl.dataset.theme = tr.theme;
-      this.transitionCardEl.dataset.theme = tr.theme;
-    }
-    const stageChanged = tr.stage !== this.lastTransitionStage;
-    if (stageChanged) {
-      this.lastTransitionStage = tr.stage;
-      this.transitionVeilEl.dataset.stage = tr.stage;
-      this.transitionCardEl.dataset.stage = tr.stage;
-    }
-    const kindChanged = tr.kind !== this.lastTransitionKind;
-    if (kindChanged) {
-      this.lastTransitionKind = tr.kind;
-      this.transitionCardEl.dataset.kind = tr.kind;
-    }
-    if (
-      kindChanged ||
-      stageChanged ||
-      tr.levelNumber !== this.lastTransitionLevel ||
-      tr.levelName !== this.lastTransitionLevelName ||
-      tr.band !== this.lastTransitionBand ||
-      tr.attemptNumber !== this.lastTransitionAttempt ||
-      tr.snapshotScore !== this.lastTransitionScore
-    ) {
-      this.lastTransitionLevel = tr.levelNumber;
-      this.lastTransitionLevelName = tr.levelName;
-      this.lastTransitionBand = tr.band;
-      this.lastTransitionAttempt = tr.attemptNumber;
-      this.lastTransitionScore = tr.snapshotScore;
-      const copy = formatLevelTransitionCopy(tr);
-      if (copy.kicker !== this.lastTransitionKicker) {
-        this.lastTransitionKicker = copy.kicker;
-        this.transitionKickerEl.textContent = copy.kicker;
+    if (showVeil || showCard) {
+      if (tr.theme !== this.lastTransitionTheme) {
+        this.lastTransitionTheme = tr.theme;
+        this.transitionVeilEl.dataset.theme = tr.theme;
+        this.transitionCardEl.dataset.theme = tr.theme;
       }
-      if (copy.title !== this.lastTransitionTitle) {
-        this.lastTransitionTitle = copy.title;
-        this.transitionTitleEl.textContent = copy.title;
+      const stageChanged = tr.stage !== this.lastTransitionStage;
+      if (stageChanged) {
+        this.lastTransitionStage = tr.stage;
+        this.transitionVeilEl.dataset.stage = tr.stage;
+        this.transitionCardEl.dataset.stage = tr.stage;
       }
-      if (copy.subtitle !== this.lastTransitionSub) {
-        this.lastTransitionSub = copy.subtitle;
-        this.transitionSubEl.textContent = copy.subtitle;
+      if (showVeil) {
+        const lighting: 'night' | 'day' = tr.whiteoutDaylight >= 0.35 ? 'day' : 'night';
+        if (lighting !== this.lastTransitionLighting) {
+          this.lastTransitionLighting = lighting;
+          this.transitionVeilEl.dataset.lighting = lighting;
+        }
+        const daylightQ = Math.round(clamp(tr.whiteoutDaylight, 0, 1) * 100);
+        if (daylightQ !== this.lastVeilDaylightQ) {
+          this.lastVeilDaylightQ = daylightQ;
+          const d = daylightQ / 100;
+          const dawnPulse = Math.sin(d * Math.PI) * 0.22;
+          const vr = Math.round(lerp(lerp(18, 234, d), 235, dawnPulse));
+          const vg = Math.round(lerp(lerp(40, 245, d), 212, dawnPulse));
+          const vb = Math.round(lerp(lerp(72, 253, d), 214, dawnPulse));
+          const va = lerp(0.28, 0.22, d).toFixed(3);
+          this.transitionVeilEl.style.backgroundColor = `rgba(${vr}, ${vg}, ${vb}, ${va})`;
+        }
+      }
+      if (showCard) {
+        const kindChanged = tr.kind !== this.lastTransitionKind;
+        if (kindChanged) {
+          this.lastTransitionKind = tr.kind;
+          this.transitionCardEl.dataset.kind = tr.kind;
+        }
+        if (
+          kindChanged ||
+          stageChanged ||
+          tr.levelNumber !== this.lastTransitionLevel ||
+          tr.levelName !== this.lastTransitionLevelName ||
+          tr.band !== this.lastTransitionBand ||
+          tr.attemptNumber !== this.lastTransitionAttempt ||
+          tr.snapshotScore !== this.lastTransitionScore
+        ) {
+          this.lastTransitionLevel = tr.levelNumber;
+          this.lastTransitionLevelName = tr.levelName;
+          this.lastTransitionBand = tr.band;
+          this.lastTransitionAttempt = tr.attemptNumber;
+          this.lastTransitionScore = tr.snapshotScore;
+          const copy = formatLevelTransitionCopy(tr);
+          if (copy.kicker !== this.lastTransitionKicker) {
+            this.lastTransitionKicker = copy.kicker;
+            this.transitionKickerEl.textContent = copy.kicker;
+          }
+          if (copy.title !== this.lastTransitionTitle) {
+            this.lastTransitionTitle = copy.title;
+            this.transitionTitleEl.textContent = copy.title;
+          }
+          if (copy.subtitle !== this.lastTransitionSub) {
+            this.lastTransitionSub = copy.subtitle;
+            this.transitionSubEl.textContent = copy.subtitle;
+          }
+        }
       }
     }
 
-    const visuals = evaluateTransitionVisuals(tr, this.transitionVisualsOut);
     const veilQ = showVeil ? Math.round(clamp(visuals.veilOpacity, 0, 1) * 1000) : 0;
     if (veilQ !== this.lastVeilOpacityQ) {
       this.lastVeilOpacityQ = veilQ;
       this.transitionVeilEl.style.opacity = String(veilQ / 1000);
     }
 
-    const cardQ = Math.round(clamp(visuals.cardOpacity, 0, 1) * 1000);
+    const cardQ = showCard ? Math.round(clamp(visuals.cardOpacity, 0, 1) * 1000) : 0;
     if (cardQ !== this.lastCardOpacityQ) {
       this.lastCardOpacityQ = cardQ;
       this.transitionCardEl.style.opacity = String(cardQ / 1000);
+    }
+
+    const cardLiftQ = showCard ? Math.round(clamp(visuals.cardLift, 0, 1) * 1000) : 0;
+    if (cardLiftQ !== this.lastCardLiftQ) {
+      this.lastCardLiftQ = cardLiftQ;
+      this.transitionCardEl.style.transform =
+        cardLiftQ > 0 ? `translateY(${(-(cardLiftQ / 1000) * 40).toFixed(2)}vh)` : '';
+    }
+
+    const kickerHeroQ = showCard ? Math.round(clamp(visuals.kickerHero, 0, 1) * 1000) : 0;
+    if (kickerHeroQ !== this.lastKickerHeroQ) {
+      this.lastKickerHeroQ = kickerHeroQ;
+      if (kickerHeroQ <= 0) {
+        this.transitionKickerEl.style.transform = '';
+        this.transitionKickerEl.style.opacity = '';
+        this.transitionKickerEl.style.marginBottom = '';
+      } else {
+        const h = kickerHeroQ / 1000;
+        this.transitionKickerEl.style.transform = `scale(${(1 + h * 0.92).toFixed(3)})`;
+        this.transitionKickerEl.style.opacity = String(Number(lerp(0.78, 1.0, h).toFixed(3)));
+        this.transitionKickerEl.style.marginBottom = `${lerp(3, 0, h).toFixed(2)}px`;
+      }
+    }
+
+    const detailsExpandQ = showCard
+      ? Math.round(clamp(visuals.detailsExpand, 0, 1) * 1000)
+      : 1000;
+    if (detailsExpandQ !== this.lastDetailsExpandQ) {
+      this.lastDetailsExpandQ = detailsExpandQ;
+      if (detailsExpandQ <= 0) {
+        this.transitionDetailsEl.style.maxHeight = '0px';
+      } else if (detailsExpandQ >= 1000) {
+        this.transitionDetailsEl.style.maxHeight = '';
+      } else {
+        this.transitionDetailsEl.style.maxHeight = `${Math.round((detailsExpandQ / 1000) * 64)}px`;
+      }
+    }
+
+    const detailsOpacityQ = showCard
+      ? Math.round(clamp(visuals.detailsOpacity, 0, 1) * 1000)
+      : 1000;
+    if (detailsOpacityQ !== this.lastDetailsOpacityQ) {
+      this.lastDetailsOpacityQ = detailsOpacityQ;
+      this.transitionDetailsEl.style.opacity =
+        detailsOpacityQ >= 1000 ? '' : String(detailsOpacityQ / 1000);
     }
   }
 }

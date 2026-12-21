@@ -11,6 +11,7 @@ import { SeededRng } from '../core/rng';
 import {
   createInactiveCampaignState,
   createInactiveLevelTransitionState,
+  type AngelTransitionPhase,
   type CampaignTreeConfig,
   type LevelStartReason,
   type LevelTransitionKind,
@@ -32,6 +33,14 @@ export interface MutableLevelTransitionState {
   theme: LevelTransitionTheme;
   stage: LevelTransitionStage;
   phaseProgress: number;
+  whiteoutIntensity: number;
+  whiteoutDaylight: number;
+  angelPhase: AngelTransitionPhase;
+  angelProgress: number;
+  dropAltitudeM: number;
+  angelAnchorX: number;
+  angelAnchorY: number;
+  angelAnchorZ: number;
   levelNumber: number;
   levelName: string;
   band: CampaignBand;
@@ -150,14 +159,64 @@ export class CampaignController {
     t.active = false;
     t.phase = 'none';
     t.kind = 'none';
-    t.theme = 'dusk_dawn';
-    t.stage = 'dusk';
+    t.theme = 'whiteout_angels';
+    t.stage = 'whiteout';
     t.phaseProgress = 0;
+    t.whiteoutIntensity = 0;
+    t.whiteoutDaylight = 0;
+    t.angelPhase = 'none';
+    t.angelProgress = 0;
+    t.dropAltitudeM = 0;
+    t.angelAnchorX = 0;
+    t.angelAnchorY = 0;
+    t.angelAnchorZ = 0;
     t.levelNumber = 0;
     t.levelName = '';
     t.band = 'badger';
     t.attemptNumber = 0;
     t.snapshotScore = 0;
+  }
+
+  clearTransitionUiPhase(): void {
+    const t = this.state.transition;
+    t.active = false;
+    t.phase = 'none';
+    t.kind = 'none';
+    t.phaseProgress = 0;
+  }
+
+  setTransitionWhiteout(intensity: number): void {
+    this.state.transition.whiteoutIntensity = clamp(intensity, 0, 1);
+  }
+
+  setTransitionWhiteoutDaylight(daylight: number): void {
+    this.state.transition.whiteoutDaylight = clamp(daylight, 0, 1);
+  }
+
+  setTransitionAngelState(
+    phase: AngelTransitionPhase,
+    progress: number,
+    dropAltitudeM: number,
+  ): void {
+    const t = this.state.transition;
+    t.angelPhase = phase;
+    t.angelProgress = clamp(progress, 0, 1);
+    t.dropAltitudeM = Math.max(0, dropAltitudeM);
+  }
+
+  setTransitionAngelAnchor(x: number, y: number, z: number): void {
+    const t = this.state.transition;
+    t.angelAnchorX = x;
+    t.angelAnchorY = y;
+    t.angelAnchorZ = z;
+  }
+
+  shiftTransitionAnchor(dx: number, dy: number, dz: number): void {
+    const t = this.state.transition;
+    if (t.angelPhase === 'none') return;
+    t.angelAnchorX -= dx;
+    t.angelAnchorY -= dy;
+    t.angelAnchorZ -= dz;
   }
 
   setTransitionContext(
