@@ -857,8 +857,8 @@ export const HUD_STYLES = `
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
-    max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  padding: max(4px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right))
+    max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
   box-sizing: border-box;
   perspective: 1800px;
 }
@@ -869,12 +869,13 @@ export const HUD_STYLES = `
 
 .sg-cover-book {
   position: relative;
-  width: min(100%, 440px);
+  width: min(100%, 468px);
+  height: min(100%, 860px);
   max-height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 8px;
   padding: 20px 20px 18px 28px;
   border-radius: 8px 18px 18px 8px;
@@ -1008,6 +1009,7 @@ export const HUD_STYLES = `
   text-align: center;
   width: 100%;
   padding-top: 2px;
+  margin-bottom: clamp(2px, 1.2dvh, 14px);
   flex-shrink: 0;
 }
 
@@ -1072,8 +1074,8 @@ export const HUD_STYLES = `
   z-index: 3;
   flex: 0 1 auto;
   aspect-ratio: 4 / 3.2;
-  max-height: 46dvh;
-  min-height: 170px;
+  max-height: 44dvh;
+  min-height: 120px;
   width: 100%;
   margin: 4px 0 4px;
   border-radius: 18px 18px 10px 10px;
@@ -1133,6 +1135,7 @@ export const HUD_STYLES = `
   align-items: center;
   gap: 6px;
   width: 100%;
+  margin-top: clamp(2px, 1.2dvh, 14px);
   flex-shrink: 0;
 }
 
@@ -1387,7 +1390,7 @@ export const HUD_STYLES = `
 .sg-modal-banner {
   position: relative;
   width: clamp(176px, 56vw, 276px);
-  margin: 0 auto clamp(2px, 0.5dvh, 6px);
+  margin: auto auto clamp(4px, 0.9dvh, 10px);
   z-index: 6;
   pointer-events: auto;
   touch-action: manipulation;
@@ -1442,7 +1445,7 @@ export const HUD_STYLES = `
   height: 100%;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding: clamp(6px, 1.2dvh, 12px) 12px clamp(6px, 1.2dvh, 12px) 16px;
   overflow-y: auto;
   overflow-x: hidden;
@@ -1454,8 +1457,9 @@ export const HUD_STYLES = `
 .sg-menu-columns {
   display: flex;
   flex-direction: column;
-  gap: clamp(4px, 1dvh, 8px);
-  flex: 1 1 auto;
+  gap: clamp(6px, 1.3dvh, 12px);
+  flex: 0 1 auto;
+  margin-bottom: auto;
   min-height: 0;
 }
 
@@ -1471,11 +1475,11 @@ export const HUD_STYLES = `
 }
 
 .sg-menu-col-right {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-height: 0;
   align-items: center;
-  justify-content: space-evenly;
-  gap: clamp(4px, 0.9dvh, 8px);
+  justify-content: center;
+  gap: clamp(6px, 1.2dvh, 11px);
   padding-bottom: 2px;
 }
 
@@ -1809,9 +1813,9 @@ export const HUD_STYLES = `
 .sg-menu-vista-wrap {
   position: relative;
   width: min(100%, 330px);
-  flex: 1 1 0;
+  flex: 0 1 auto;
+  height: clamp(68px, 14dvh, 132px);
   min-height: 0;
-  max-height: clamp(0px, 15dvh, 130px);
   aspect-ratio: auto;
   overflow: hidden;
   border-radius: 12px;
@@ -2092,6 +2096,7 @@ export const HUD_STYLES = `
 
 .sg-help-banner-wrap {
   text-align: center;
+  margin-top: auto;
   flex-shrink: 0;
 }
 
@@ -2286,7 +2291,7 @@ export const HUD_STYLES = `
 .sg-help-challenge-ribbon {
   align-self: center;
   width: min(100%, 560px);
-  margin: 4px 0 6px;
+  margin: 4px 0 auto;
   padding: 6px 16px;
   border-radius: 8px;
   border: 1.5px solid #7A5432;
@@ -2906,8 +2911,8 @@ export const HUD_STYLES = `
   }
 
   .sg-cover-book {
-    width: min(90vw, 940px);
-    height: min(88dvh, 630px);
+    width: min(94vw, 1060px);
+    height: min(90dvh, 668px);
     padding: 16px 28px 14px 38px;
     border-radius: 8px 16px 16px 8px;
     box-shadow:
@@ -2927,7 +2932,7 @@ export const HUD_STYLES = `
   .sg-cover-art-frame {
     flex: 1 1 auto;
     width: min(90%, 660px);
-    max-height: 100%;
+    max-height: 360px;
     aspect-ratio: auto;
     margin: 4px auto 6px;
     border-radius: 26px 26px 14px 14px;
@@ -2939,7 +2944,7 @@ export const HUD_STYLES = `
 
   /* Two-page open book spread */
   .sg-book-frame {
-    width: min(95vw, 1060px);
+    width: min(94vw, 1060px);
     height: min(90dvh, 668px);
     padding: 7px 10px 10px 10px;
     border-radius: 10px;
@@ -2967,12 +2972,13 @@ export const HUD_STYLES = `
 
   .sg-menu-page {
     padding: 12px 26px 20px;
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .sg-modal-banner {
     width: min(390px, 44%);
-    margin-bottom: 6px;
+    margin: auto auto 10px;
   }
 
   .sg-modal-title {
@@ -2983,12 +2989,13 @@ export const HUD_STYLES = `
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 54px;
-    align-items: stretch;
+    align-items: center;
   }
 
   .sg-menu-col-left {
     flex: 1 1 auto;
-    justify-content: space-between;
+    justify-content: center;
+    gap: 10px;
     padding: 2px 2px 16px;
     overflow-y: auto;
   }
@@ -3050,6 +3057,7 @@ export const HUD_STYLES = `
   .sg-menu-vista-wrap {
     flex: 0 0 auto;
     width: 100%;
+    height: auto;
     max-width: 440px;
     max-height: 235px;
     aspect-ratio: 16 / 9;
@@ -3076,7 +3084,8 @@ export const HUD_STYLES = `
   /* Help 3-column spread in landscape */
   .sg-help-page {
     padding: 14px 28px 18px;
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .sg-cover-back-tab {
@@ -3135,14 +3144,15 @@ export const HUD_STYLES = `
   .sg-help-panels {
     flex: 1 1 auto;
     min-height: 0;
+    max-height: 440px;
   }
 }
 
 /* Short landscape phones (e.g. 844x390 & 667x375): 2-col cover + single outer scroll container on menu */
 @media (max-height: 500px) and (orientation: landscape) {
   .sg-cover-book {
-    width: min(94vw, 820px);
-    height: min(92dvh, 380px);
+    width: min(94vw, 860px);
+    height: min(94dvh, 420px);
     padding: 12px 24px 12px 30px;
     display: grid;
     grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
@@ -3151,6 +3161,7 @@ export const HUD_STYLES = `
       'art header'
       'art footer';
     column-gap: 18px;
+    align-content: center;
     align-items: center;
   }
 
@@ -3189,7 +3200,8 @@ export const HUD_STYLES = `
   }
 
   .sg-book-frame {
-    height: min(96dvh, 440px);
+    width: min(94vw, 860px);
+    height: min(94dvh, 420px);
   }
 
   .sg-menu-page,
@@ -3199,7 +3211,7 @@ export const HUD_STYLES = `
   }
 
   .sg-help-page {
-    padding-top: 44px;
+    padding-top: 16px;
   }
 
   .sg-modal-banner {

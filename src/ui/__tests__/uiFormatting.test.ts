@@ -316,6 +316,17 @@ describe('UI formatting & architectural isolation', () => {
     const helpPanelsMatch = /\.sg-help-panels\s*\{([^}]*)\}/.exec(HUD_STYLES);
     expect(helpPanelsMatch).not.toBeNull();
     expect(helpPanelsMatch![1]).toContain('flex: 0 0 auto;');
+    // Uniform outer dimensions across cover and open-book pages + safe vertical centering
+    expect(HUD_STYLES.match(/width:\s*min\(100%, 468px\);/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(HUD_STYLES.match(/height:\s*min\(100%, 860px\);/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(HUD_STYLES.match(/width:\s*min\(94vw, 1060px\);/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(HUD_STYLES.match(/height:\s*min\(90dvh, 668px\);/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(HUD_STYLES.match(/width:\s*min\(94vw, 860px\);/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(HUD_STYLES.match(/height:\s*min\(94dvh, 420px\);/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(HUD_STYLES).toContain('margin: auto auto clamp(4px, 0.9dvh, 10px);');
+    const helpBannerMatch = /\.sg-help-banner-wrap\s*\{([^}]*)\}/.exec(HUD_STYLES);
+    expect(helpBannerMatch).not.toBeNull();
+    expect(helpBannerMatch![1]).toContain('margin-top: auto;');
     expect(HUD_STYLES).toContain(".sg-toast-pill[data-overlay='true']");
     expect(HUD_STYLES).toContain(".sg-help-btn[data-alert='true']::after");
     expect(HUD_STYLES).not.toContain('.sg-steer-status');
