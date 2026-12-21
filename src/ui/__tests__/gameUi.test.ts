@@ -2581,4 +2581,148 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       vi.useRealTimers();
     }
   });
+
+  it('animates bottom-anchored Goal Panel, Push-Off Prompt, and Hint Pill inside .sg-bottom-stack without replaying on resume or allocating DOM', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 91, gameMode: 'campaign', campaignLevel: 3, eventBus });
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onStart: () => {},
+      onStartEndless: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onRetryLevel: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    });
+    const createdAtInit = doc.createdCount;
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const updateFrame = (
+      dt: number,
+      overlayMode: 'playing' | 'paused',
+      hasSteered: boolean,
+    ): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          lastInputSource: 'keyboard',
+          overlayMode,
+        },
+        dt,
+      );
+    };
+
+    const bottomStack = mountEl.findByClass('sg-bottom-stack')[0]!;
+    const hintPill = mountEl.findByClass('sg-hint-pill')[0]!;
+    const pushPrompt = mountEl.findByClass('sg-pushoff-prompt')[0]!;
+    const goalPanel = mountEl.findByClass('sg-goal-panel')[0]!;
+    const goalHeading = mountEl.findByClass('sg-goal-heading')[0]!;
+    const goalDetails = mountEl.findByClass('sg-goal-details')[0]!;
+
+    expect(bottomStack.children).toContain(hintPill);
+    expect(bottomStack.children).toContain(pushPrompt);
+    expect(bottomStack.children).toContain(goalPanel);
+
+    const hintRule = HUD_STYLES.match(/\.sg-hint-pill\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(hintRule).not.toContain('position: absolute');
+    expect(hintRule).not.toContain('translateX(-50%)');
+    expect(HUD_STYLES).not.toContain('@keyframes sg-pushoff-reveal');
+
+    // 1. Goal Panel: two-stage center hero -> expand -> dock; pause/resume must not replay lift
+    sim.startCampaignLevel(3, 'qa');
+    expect(sim.jumpToGoalStageForQA()).toBe(true);
+    updateFrame(0.05, 'playing', true);
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
+    expect(goalPanel.style.transform).toContain('translateY(-');
+    expect(goalPanel.style.transform).toContain('dvh)');
+    expect(goalDetails.style.maxHeight).toBe('0px');
+    expect(goalDetails.style.opacity).toBe('0');
+    expect(goalHeading.style.transform).toContain('scale(');
+
+    updateFrame(1.4, 'playing', true);
+    expect(goalPanel.style.transform).toBe('');
+    expect(goalDetails.style.maxHeight).not.toBe('0px');
+    expect(goalDetails.style.opacity).not.toBe('0');
+
+    updateFrame(0.6, 'playing', true);
+    expect(goalPanel.style.transform).toBe('');
+    expect(goalHeading.style.transform).toBe('');
+    expect(goalDetails.style.maxHeight).toBe('');
+    expect(goalDetails.style.opacity).toBe('');
+
+    // Pause while on Goal Stage, then resume: remains docked with zero replay
+    updateFrame(0.1, 'paused', true);
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(true);
+    updateFrame(0.016, 'playing', true);
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
+    expect(goalPanel.style.transform).toBe('');
+    expect(goalHeading.style.transform).toBe('');
+    expect(goalDetails.style.maxHeight).toBe('');
+    expect(goalDetails.style.opacity).toBe('');
+
+    // 2. Push-Off Prompt: bottom_fade in place without vertical lift
+    sim.startCampaignLevel(1, 'start');
+    updateFrame(0.05, 'playing', false);
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
+    expect(pushPrompt.style.transform).toBe('');
+    expect(Number(pushPrompt.style.opacity)).toBeGreaterThan(0);
+    expect(Number(pushPrompt.style.opacity)).toBeLessThan(1);
+    updateFrame(1.2, 'playing', false);
+    expect(pushPrompt.style.transform).toBe('');
+    expect(pushPrompt.style.opacity).toBe('1');
+
+    // 3. Controls Hint Pill: bottom_fade in place after 8s of unsteered active play
+    sim.step(1 / 60, {
+      steer: 0,
+      pointerSteerDelta: 0,
+      brake: false,
+      pushOff: true,
+      pushOffDir: 0,
+      pushOffPower: 0.5,
+    });
+    updateFrame(6.7, 'playing', false);
+    expect(hintPill.classList.contains('sg-hidden')).toBe(true);
+    updateFrame(0.1, 'playing', false);
+    expect(hintPill.classList.contains('sg-hidden')).toBe(false);
+    expect(hintPill.style.transform).toBe('');
+    expect(Number(hintPill.style.opacity)).toBeGreaterThan(0);
+    expect(Number(hintPill.style.opacity)).toBeLessThan(1);
+    updateFrame(1.5, 'playing', false);
+    expect(hintPill.style.transform).toBe('');
+    expect(hintPill.style.opacity).toBe('1');
+
+    expect(doc.createdCount).toBe(createdAtInit);
+    ui.dispose();
+    sim.dispose();
+  });
 });

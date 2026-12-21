@@ -705,11 +705,8 @@ export const HUD_STYLES = `
 
 /* Bottom Lazy Onboarding Hint */
 .sg-hint-pill {
-  position: absolute;
-  bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: calc(100% - 28px);
+  max-width: 100%;
+  box-sizing: border-box;
   background: var(--sg-paper);
   color: var(--sg-ink);
   border: var(--sg-border);
@@ -719,7 +716,8 @@ export const HUD_STYLES = `
   font-weight: 700;
   text-align: center;
   box-shadow: var(--sg-shadow-pill);
-  z-index: 3;
+  pointer-events: none;
+  will-change: opacity, transform;
 }
 
 /* Telemetry Panel (Opt-in [P]) */
@@ -3624,17 +3622,6 @@ export const HUD_STYLES = `
   z-index: 9;
 }
 
-@keyframes sg-pushoff-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .sg-pushoff-prompt {
   max-width: 100%;
   box-sizing: border-box;
@@ -3651,7 +3638,7 @@ export const HUD_STYLES = `
   letter-spacing: 0.02em;
   text-align: center;
   pointer-events: none;
-  animation: sg-pushoff-reveal 0.22s ease-out both;
+  will-change: opacity, transform;
 }
 
 .sg-goal-panel {
@@ -3667,6 +3654,7 @@ export const HUD_STYLES = `
   color: #3b2010;
   text-align: center;
   pointer-events: none;
+  will-change: opacity, transform;
 }
 
 .sg-goal-panel[data-finale='true'] {
@@ -3682,6 +3670,16 @@ export const HUD_STYLES = `
   font-weight: 900;
   color: #3b2010;
   margin-bottom: 3px;
+  max-width: 88%;
+  margin-left: auto;
+  margin-right: auto;
+  transform-origin: center center;
+  will-change: transform, opacity;
+}
+
+.sg-goal-details {
+  overflow: hidden;
+  will-change: opacity, max-height;
 }
 
 .sg-goal-sub {
@@ -3827,7 +3825,6 @@ export const HUD_STYLES = `
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sg-pushoff-prompt,
   .sg-page-flip-fwd,
   .sg-page-flip-back,
   .sg-cover-stage.sg-cover-closing .sg-cover-book,

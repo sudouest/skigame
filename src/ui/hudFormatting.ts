@@ -1,6 +1,7 @@
 import {
   CAMPAIGN_LEVEL_COUNT,
   ENDLESS_MODE_NAME,
+  LEVEL_TRANSITION_TUNING,
   type CampaignBand,
   type CampaignLevelDef,
 } from '../content/campaignLevels';
@@ -13,6 +14,14 @@ import type {
   ReadonlySimState,
   SimEventMap,
 } from '../sim/contracts';
+import {
+  createBottomMessageMotionOut,
+  evaluateBottomMessageMotion,
+  getBottomMessageConfig,
+  getTransitionMessageId,
+  type BottomMessageId,
+  type BottomMessageMotionConfig,
+} from './bottomMessageMotion';
 import type { LeakCheckStatus } from './types';
 
 export interface SkierCardDisplayInfo {
@@ -815,26 +824,41 @@ export function createTransitionVisualsOut(): TransitionVisualsOut {
   };
 }
 
+const transitionMotionScratch = createBottomMessageMotionOut();
+
 export function evaluateTransitionVisuals(
   tr: LevelTransitionState,
   out: TransitionVisualsOut,
   prefersReducedMotion = false,
+  presentations?: Partial<Record<BottomMessageId, BottomMessageMotionConfig>>,
 ): TransitionVisualsOut {
   const p = clamp(tr.phaseProgress, 0, 1);
+  const config = getBottomMessageConfig(getTransitionMessageId(tr), presentations);
+
   if (tr.theme === 'dawn_banner') {
     out.veilOpacity = 0;
-    out.cardLift = 0;
-    out.kickerHero = 0;
-    out.detailsExpand = 1;
-    out.detailsOpacity = 1;
-    if (!tr.active || tr.phase === 'none') {
+    if (!tr.active || tr.phase !== 'opening') {
       out.cardOpacity = 0;
+      out.cardLift = 0;
+      out.kickerHero = 0;
+      out.detailsExpand = 1;
+      out.detailsOpacity = 1;
       return out;
     }
-    out.cardOpacity =
-      tr.phase === 'opening'
-        ? smootherstep(0.0, 0.16, p) * (1 - smootherstep(0.68, 1.0, p))
-        : 0;
+    const elapsedSec = p * LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
+    const fadeOut = 1 - smootherstep(0.80, 1.0, p);
+    evaluateBottomMessageMotion(
+      elapsedSec,
+      config,
+      transitionMotionScratch,
+      prefersReducedMotion,
+      fadeOut,
+    );
+    out.cardOpacity = transitionMotionScratch.cardOpacity;
+    out.cardLift = transitionMotionScratch.cardLift;
+    out.kickerHero = transitionMotionScratch.heroWeight;
+    out.detailsExpand = transitionMotionScratch.detailsExpand;
+    out.detailsOpacity = transitionMotionScratch.detailsOpacity;
     return out;
   }
 
@@ -849,7 +873,9 @@ export function evaluateTransitionVisuals(
     out.detailsOpacity = 1;
     return out;
   }
-  if (prefersReducedMotion) {
+  const isBottomFade = config.style === 'bottom_fade';
+  const isFloatDown = config.style === 'float_down';
+  if (prefersReducedMotion || isBottomFade) {
     out.cardLift = 0;
     out.kickerHero = 0;
     out.detailsExpand = 1;
@@ -866,17 +892,17 @@ export function evaluateTransitionVisuals(
   if (tr.phase === 'closing') {
     out.cardOpacity = smootherstep(0.0, 0.18, p);
     out.cardLift = 1 - smootherstep(0.18, 0.96, p);
-    out.kickerHero = 1;
-    out.detailsExpand = 0;
-    out.detailsOpacity = 0;
+    out.kickerHero = isFloatDown ? 0 : 1;
+    out.detailsExpand = isFloatDown ? 1 : 0;
+    out.detailsOpacity = isFloatDown ? 1 : 0;
     return out;
   }
   if (tr.phase === 'hold') {
     out.cardOpacity = 1;
     out.cardLift = 0;
-    out.kickerHero = 1 - smootherstep(0.0, 0.84, p);
-    out.detailsExpand = smootherstep(0.15, 0.90, p);
-    out.detailsOpacity = smootherstep(0.70, 1.0, p) * 0.35;
+    out.kickerHero = isFloatDown ? 0 : 1 - smootherstep(0.0, 0.84, p);
+    out.detailsExpand = isFloatDown ? 1 : smootherstep(0.15, 0.90, p);
+    out.detailsOpacity = isFloatDown ? 1 : smootherstep(0.70, 1.0, p) * 0.35;
     return out;
   }
   if (tr.phase === 'opening') {
@@ -884,7 +910,7 @@ export function evaluateTransitionVisuals(
     out.cardLift = 0;
     out.kickerHero = 0;
     out.detailsExpand = 1;
-    out.detailsOpacity = lerp(0.35, 1.0, smootherstep(0.0, 0.14, p));
+    out.detailsOpacity = isFloatDown ? 1 : lerp(0.35, 1.0, smootherstep(0.0, 0.14, p));
     return out;
   }
   if (tr.phase === 'awaiting_push_off') {

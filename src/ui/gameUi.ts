@@ -15,6 +15,15 @@ import { clamp, damp, lerp, smoothstep } from '../core/math';
 import type { LevelTransitionState, ReadonlySimState, SimEventMap } from '../sim/contracts';
 import { isChapterUnlocked } from './campaignProgress';
 import {
+  createBottomMessageMotionOut,
+  evaluateBottomMessageMotion,
+  getBottomMessageConfig,
+  getTransitionMessageId,
+  type BottomMessageId,
+  type BottomMessageMotionConfig,
+  type BottomMessageMotionOut,
+} from './bottomMessageMotion';
+import {
   buildControlsHelpModel,
   buildStorybookControlsCards,
   computeDaylightElapsedRatio,
@@ -283,6 +292,21 @@ export function isFullscreenSupported(doc: Document): boolean {
   );
 }
 
+interface BottomMessageSlot {
+  logicalActive: boolean;
+  visible: boolean;
+  elapsedSec: number;
+  messageId: BottomMessageId | '';
+  opacityQ: number;
+  liftQ: number;
+  heroQ: number;
+  detailsExpandQ: number;
+  detailsOpacityQ: number;
+  readonly rootEl: HTMLElement;
+  readonly heroEl: HTMLElement | null;
+  readonly detailsEl: HTMLElement | null;
+}
+
 /**
  * Warm Parchment & Carved-Wood Storybook Folk-Tale HTML/CSS HUD.
  * - Top Bar: Unified parchment/wood plaque with fixed-width score slot, stylized
@@ -379,6 +403,7 @@ export class GameUI {
   private readonly transitionTitleEl: HTMLDivElement;
   private readonly transitionSubEl: HTMLDivElement;
   private readonly goalHeadingEl: HTMLDivElement;
+  private readonly goalDetailsEl: HTMLDivElement;
   private readonly goalSubEl: HTMLDivElement;
   private readonly goalLevelScoreEl: HTMLSpanElement;
   private readonly goalTotalScoreEl: HTMLSpanElement;
@@ -483,11 +508,8 @@ export class GameUI {
   private lastClockEnabled: boolean | null = null;
   private lastClockHidden: boolean | null = null;
   private lastWorldGeneration = -1;
-  private lastGoalVisible = false;
-  private lastPushOffVisible = false;
   private lastPushOffText = '';
   private lastTransitionVeilVisible = false;
-  private lastTransitionCardVisible = false;
   private lastTransitionTheme = '';
   private lastTransitionStage = '';
   private lastTransitionLighting: 'night' | 'day' | '' = '';
@@ -502,12 +524,12 @@ export class GameUI {
   private lastTransitionTitle = '';
   private lastTransitionSub = '';
   private lastVeilOpacityQ = -1;
-  private lastCardOpacityQ = -1;
-  private lastCardLiftQ = -1;
-  private lastKickerHeroQ = -1;
-  private lastDetailsExpandQ = -1;
-  private lastDetailsOpacityQ = -1;
   private readonly transitionVisualsOut = createTransitionVisualsOut();
+  private readonly bottomMotionScratch = createBottomMessageMotionOut();
+  private readonly transitionSlot: BottomMessageSlot;
+  private readonly goalSlot: BottomMessageSlot;
+  private readonly pushOffSlot: BottomMessageSlot;
+  private readonly hintSlot: BottomMessageSlot;
   private lastGoalLevel = -1;
   private lastGoalScore = -1;
   private lastGoalTotalScore = -1;
@@ -556,7 +578,6 @@ export class GameUI {
   private lastSelectedSkierId = '';
   private lastBannerMode: 'none' | 'wipeout' | 'airlift' = 'none';
   private lastWipeoutWidth = '';
-  private lastHintVisible = false;
   private lastTelemetryVisible = false;
   private lastTelemetryTextKey = '';
   private lastSummaryKey = '';
@@ -1044,6 +1065,8 @@ export class GameUI {
 
     this.goalHeadingEl = doc.createElement('div');
     this.goalHeadingEl.className = 'sg-goal-heading';
+    this.goalDetailsEl = doc.createElement('div');
+    this.goalDetailsEl.className = 'sg-goal-details';
     this.goalSubEl = doc.createElement('div');
     this.goalSubEl.className = 'sg-goal-sub';
 
@@ -1067,7 +1090,8 @@ export class GameUI {
     this.goalDeliveredEl = addGoalStat('Delivered');
     this.goalTimeLeftEl = addGoalStat('Time Left');
 
-    this.goalPanelEl.append(this.goalHeadingEl, this.goalSubEl, goalStatsRow);
+    this.goalDetailsEl.append(this.goalSubEl, goalStatsRow);
+    this.goalPanelEl.append(this.goalHeadingEl, this.goalDetailsEl);
 
     // 3c. Whiteout & Angels Transition Frost Backdrop & Persistent Bottom Card
     this.transitionVeilEl = doc.createElement('div');
@@ -1098,13 +1122,31 @@ export class GameUI {
     this.transitionSubEl.className = 'sg-transition-sub';
     this.transitionDetailsEl.append(this.transitionTitleEl, this.transitionSubEl);
     this.transitionCardEl.append(this.transitionKickerEl, this.transitionDetailsEl);
-    this.bottomStackEl.append(this.pushOffPromptEl, this.goalPanelEl, this.transitionCardEl);
 
-    // 4. Lazy Onboarding Hint
+    // 4. Lazy Onboarding Hint (kept inside bottomStackEl so lift transforms preserve centering)
     this.hintPillEl = doc.createElement('div');
     this.hintPillEl.className = 'sg-hint-pill sg-hidden';
     this.lastHintText = formatControlsHint(false);
     this.hintPillEl.textContent = this.lastHintText;
+    this.bottomStackEl.append(
+      this.pushOffPromptEl,
+      this.goalPanelEl,
+      this.transitionCardEl,
+      this.hintPillEl,
+    );
+
+    this.transitionSlot = this.createBottomMessageSlot(
+      this.transitionCardEl,
+      this.transitionKickerEl,
+      this.transitionDetailsEl,
+    );
+    this.goalSlot = this.createBottomMessageSlot(
+      this.goalPanelEl,
+      this.goalHeadingEl,
+      this.goalDetailsEl,
+    );
+    this.pushOffSlot = this.createBottomMessageSlot(this.pushOffPromptEl, null, null);
+    this.hintSlot = this.createBottomMessageSlot(this.hintPillEl, null, null);
 
     // 5. Opt-in Telemetry Panel [P]
     this.telemetryEl = doc.createElement('div');
@@ -1923,7 +1965,6 @@ export class GameUI {
       this.wipeoutBannerEl,
       this.transitionVeilEl,
       this.bottomStackEl,
-      this.hintPillEl,
       this.telemetryEl,
       this.pauseScrimEl,
       this.overlayEl,
@@ -2029,17 +2070,16 @@ export class GameUI {
     this.lastProgressAria = '100';
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
-    this.lastPushOffVisible = false;
     this.lastPushOffText = '';
-    this.pushOffPromptEl.classList.add('sg-hidden');
-    this.lastGoalVisible = false;
+    this.resetBottomMessageSlot(this.pushOffSlot);
     this.lastGoalLevel = -1;
     this.lastGoalScore = -1;
     this.lastGoalTotalScore = -1;
     this.lastGoalDelivered = -1;
     this.lastGoalTimeTenths = -1;
-    this.goalPanelEl.classList.add('sg-hidden');
+    this.resetBottomMessageSlot(this.goalSlot);
     this.goalPanelEl.dataset.finale = 'false';
+    this.resetBottomMessageSlot(this.hintSlot);
     if (!preserveTransition) {
       this.resetTransitionOverlay();
     }
@@ -2377,15 +2417,15 @@ export class GameUI {
       }
     }
 
+    const isActivelyPlaying = overlayMode === 'playing' && !simState.paused;
+    const isPlayingOrPaused = overlayMode === 'playing' || overlayMode === 'paused';
+
     this.syncTransitionOverlay(campaign.transition, overlayMode, Boolean(simState.paused));
 
     const goalPushedOff = simState.pushOff.goalPushedOff;
-    const showGoalPanel =
-      overlayMode === 'playing' && !simState.paused && inGoalStage && !goalPushedOff;
-    if (showGoalPanel !== this.lastGoalVisible) {
-      this.lastGoalVisible = showGoalPanel;
-      this.goalPanelEl.classList.toggle('sg-hidden', !showGoalPanel);
-    }
+    const goalLogicalActive = isPlayingOrPaused && inGoalStage && !goalPushedOff;
+    const showGoalPanel = isActivelyPlaying && goalLogicalActive;
+    const isFinale = campaign.levelNumber >= campaign.totalLevels;
     if (showGoalPanel) {
       const timeTenths = Math.max(0, Math.round(campaign.goalTimeRemainingSec * 10));
       if (
@@ -2401,7 +2441,6 @@ export class GameUI {
         this.lastGoalDelivered = campaign.levelDelivered;
         this.lastGoalTimeTenths = timeTenths;
         const info = formatCampaignGoalDisplay(campaign);
-        const isFinale = campaign.levelNumber >= campaign.totalLevels;
         this.goalPanelEl.dataset.finale = String(isFinale);
         this.goalHeadingEl.textContent = info.goalHeading;
         this.goalSubEl.textContent = info.goalSubtext;
@@ -2411,6 +2450,13 @@ export class GameUI {
         this.goalTimeLeftEl.textContent = `${(timeTenths / 10).toFixed(1)}s`;
       }
     }
+    this.stepTimedBottomMessage(
+      this.goalSlot,
+      isFinale ? 'goal_finale' : 'goal_complete',
+      goalLogicalActive,
+      showGoalPanel,
+      dt,
+    );
 
     const pushOffReady = simState.pushOff.ready;
     const transitionBlocksPushOff =
@@ -2419,15 +2465,8 @@ export class GameUI {
       (campaign.transition.phase === 'closing' ||
         campaign.transition.phase === 'hold' ||
         campaign.transition.phase === 'opening');
-    const showPushOffPrompt =
-      overlayMode === 'playing' &&
-      !simState.paused &&
-      pushOffReady &&
-      !transitionBlocksPushOff;
-    if (showPushOffPrompt !== this.lastPushOffVisible) {
-      this.lastPushOffVisible = showPushOffPrompt;
-      this.pushOffPromptEl.classList.toggle('sg-hidden', !showPushOffPrompt);
-    }
+    const pushOffLogicalActive = isPlayingOrPaused && pushOffReady && !transitionBlocksPushOff;
+    const showPushOffPrompt = isActivelyPlaying && pushOffLogicalActive;
     if (showPushOffPrompt) {
       const promptText = formatPushOffPrompt(this.capabilities, tiltEnabled, data.lastInputSource);
       if (promptText !== this.lastPushOffText) {
@@ -2435,10 +2474,10 @@ export class GameUI {
         this.pushOffPromptEl.textContent = promptText;
       }
     }
+    this.stepTimedBottomMessage(this.pushOffSlot, 'push_off', pushOffLogicalActive, showPushOffPrompt, dt);
 
     // 5. Advance Pooled World-Space Pop-ups, Warnings & Lazy Hint
-    const isActivelyPlaying = overlayMode === 'playing' && !simState.paused;
-    const showWorldPopups = overlayMode === 'playing' || overlayMode === 'paused';
+    const showWorldPopups = isPlayingOrPaused;
     if (showWorldPopups !== this.lastWorldPopupsVisible) {
       this.lastWorldPopupsVisible = showWorldPopups;
       this.worldPopupsEl.classList.toggle('sg-hidden', !showWorldPopups);
@@ -2461,18 +2500,15 @@ export class GameUI {
 
     this.stepWorldPopups(isActivelyPlaying ? dt : 0, projectWorldToScreen);
 
-    const showTransitionCard = isActivelyPlaying && campaign.transition.active;
-    const hintVisible =
-      isActivelyPlaying &&
-      !showGoalPanel &&
-      !showPushOffPrompt &&
-      !showTransitionCard &&
+    const transitionCardLogicalActive = isPlayingOrPaused && campaign.transition.active;
+    const hintLogicalActive =
+      isPlayingOrPaused &&
+      !goalLogicalActive &&
+      !pushOffLogicalActive &&
+      !transitionCardLogicalActive &&
       !hasSteered &&
       this.activePlaySec >= LAZY_HINT_DELAY_SEC;
-    if (hintVisible !== this.lastHintVisible) {
-      this.lastHintVisible = hintVisible;
-      this.hintPillEl.classList.toggle('sg-hidden', !hintVisible);
-    }
+    const hintVisible = isActivelyPlaying && hintLogicalActive;
     if (hintVisible) {
       const hintText = formatControlsHint(tiltStatus === 'active');
       if (hintText !== this.lastHintText) {
@@ -2480,6 +2516,7 @@ export class GameUI {
         this.hintPillEl.textContent = hintText;
       }
     }
+    this.stepTimedBottomMessage(this.hintSlot, 'controls_hint', hintLogicalActive, hintVisible, dt);
 
     // 6. Telemetry Panel
     if (telemetryVisible !== this.lastTelemetryVisible) {
@@ -3416,9 +3453,162 @@ export class GameUI {
     return val;
   }
 
+  private createBottomMessageSlot(
+    rootEl: HTMLElement,
+    heroEl: HTMLElement | null,
+    detailsEl: HTMLElement | null,
+  ): BottomMessageSlot {
+    return {
+      logicalActive: false,
+      visible: false,
+      elapsedSec: 0,
+      messageId: '',
+      opacityQ: -1,
+      liftQ: -1,
+      heroQ: -1,
+      detailsExpandQ: -1,
+      detailsOpacityQ: -1,
+      rootEl,
+      heroEl,
+      detailsEl,
+    };
+  }
+
+  private resetBottomMessageSlot(slot: BottomMessageSlot, setAriaHidden = false): void {
+    slot.logicalActive = false;
+    slot.visible = false;
+    slot.elapsedSec = 0;
+    slot.messageId = '';
+    slot.opacityQ = -1;
+    slot.liftQ = -1;
+    slot.heroQ = -1;
+    slot.detailsExpandQ = -1;
+    slot.detailsOpacityQ = -1;
+    slot.rootEl.classList.add('sg-hidden');
+    if (setAriaHidden) {
+      this.setAttr(slot.rootEl, 'aria-hidden', 'true');
+    }
+    slot.rootEl.style.opacity = '0';
+    slot.rootEl.style.transform = '';
+    if (slot.heroEl) {
+      slot.heroEl.style.transform = '';
+      slot.heroEl.style.opacity = '';
+      slot.heroEl.style.marginBottom = '';
+    }
+    if (slot.detailsEl) {
+      slot.detailsEl.style.maxHeight = '';
+      slot.detailsEl.style.opacity = '';
+    }
+  }
+
+  private applyBottomMessageVisuals(
+    slot: BottomMessageSlot,
+    visible: boolean,
+    config: BottomMessageMotionConfig,
+    motion: BottomMessageMotionOut,
+    setAriaHidden = false,
+  ): void {
+    if (visible !== slot.visible) {
+      slot.visible = visible;
+      slot.rootEl.classList.toggle('sg-hidden', !visible);
+      if (setAriaHidden) {
+        this.setAttr(slot.rootEl, 'aria-hidden', String(!visible));
+      }
+    }
+
+    const opacityQ = visible ? Math.round(clamp(motion.cardOpacity, 0, 1) * 1000) : 0;
+    if (opacityQ !== slot.opacityQ) {
+      slot.opacityQ = opacityQ;
+      slot.rootEl.style.opacity = String(opacityQ / 1000);
+    }
+
+    const liftQ = visible ? Math.round(clamp(motion.cardLift, 0, 1) * 1000) : 0;
+    if (liftQ !== slot.liftQ) {
+      slot.liftQ = liftQ;
+      slot.rootEl.style.transform =
+        liftQ > 0 ? `translateY(${(-(liftQ / 1000) * config.liftVh).toFixed(2)}dvh)` : '';
+    }
+
+    if (slot.heroEl) {
+      const heroQ = visible ? Math.round(clamp(motion.heroWeight, 0, 1) * 1000) : 0;
+      if (heroQ !== slot.heroQ) {
+        slot.heroQ = heroQ;
+        if (heroQ <= 0) {
+          slot.heroEl.style.transform = '';
+          slot.heroEl.style.opacity = '';
+          slot.heroEl.style.marginBottom = '';
+        } else {
+          const h = heroQ / 1000;
+          slot.heroEl.style.transform = `scale(${(1 + h * config.heroScaleBoost).toFixed(3)})`;
+          slot.heroEl.style.opacity = String(
+            Number(lerp(config.restingHeroOpacity, 1.0, h).toFixed(3)),
+          );
+          slot.heroEl.style.marginBottom = `${lerp(config.restingHeroMarginBottomPx, 0, h).toFixed(2)}px`;
+        }
+      }
+    }
+
+    if (slot.detailsEl) {
+      const expandQ = visible ? Math.round(clamp(motion.detailsExpand, 0, 1) * 1000) : 1000;
+      if (expandQ !== slot.detailsExpandQ) {
+        slot.detailsExpandQ = expandQ;
+        if (expandQ <= 0) {
+          slot.detailsEl.style.maxHeight = '0px';
+        } else if (expandQ >= 1000) {
+          slot.detailsEl.style.maxHeight = '';
+        } else {
+          slot.detailsEl.style.maxHeight = `${Math.round((expandQ / 1000) * config.detailsMaxHeightPx)}px`;
+        }
+      }
+
+      const detailsOpacityQ = visible ? Math.round(clamp(motion.detailsOpacity, 0, 1) * 1000) : 1000;
+      if (detailsOpacityQ !== slot.detailsOpacityQ) {
+        slot.detailsOpacityQ = detailsOpacityQ;
+        slot.detailsEl.style.opacity =
+          detailsOpacityQ >= 1000 ? '' : String(detailsOpacityQ / 1000);
+      }
+    }
+  }
+
+  private stepTimedBottomMessage(
+    slot: BottomMessageSlot,
+    messageId: BottomMessageId,
+    logicalActive: boolean,
+    visible: boolean,
+    dtSec: number,
+  ): void {
+    const config = getBottomMessageConfig(messageId);
+    if (!logicalActive) {
+      if (slot.logicalActive || slot.visible || slot.elapsedSec > 0) {
+        this.resetBottomMessageSlot(slot);
+      }
+      return;
+    }
+
+    if (!slot.logicalActive || slot.messageId !== messageId) {
+      slot.logicalActive = true;
+      slot.elapsedSec = 0;
+      slot.messageId = messageId;
+      slot.liftQ = -1;
+      slot.heroQ = -1;
+      slot.detailsExpandQ = -1;
+      slot.detailsOpacityQ = -1;
+    }
+
+    if (visible) {
+      slot.elapsedSec += dtSec;
+    }
+    evaluateBottomMessageMotion(
+      slot.elapsedSec,
+      config,
+      this.bottomMotionScratch,
+      this.prefersReducedMotion,
+    );
+    this.applyBottomMessageVisuals(slot, visible, config, this.bottomMotionScratch);
+  }
+
   private resetTransitionOverlay(): void {
     this.lastTransitionVeilVisible = false;
-    this.lastTransitionCardVisible = false;
     this.lastTransitionTheme = '';
     this.lastTransitionStage = '';
     this.lastTransitionLighting = '';
@@ -3433,25 +3623,12 @@ export class GameUI {
     this.lastTransitionTitle = '';
     this.lastTransitionSub = '';
     this.lastVeilOpacityQ = -1;
-    this.lastCardOpacityQ = -1;
-    this.lastCardLiftQ = -1;
-    this.lastKickerHeroQ = -1;
-    this.lastDetailsExpandQ = -1;
-    this.lastDetailsOpacityQ = -1;
     this.transitionVeilEl.classList.add('sg-hidden');
     this.setAttr(this.transitionVeilEl, 'aria-hidden', 'true');
     this.transitionVeilEl.dataset.lighting = 'night';
     this.transitionVeilEl.style.opacity = '0';
     this.transitionVeilEl.style.backgroundColor = '';
-    this.transitionCardEl.classList.add('sg-hidden');
-    this.setAttr(this.transitionCardEl, 'aria-hidden', 'true');
-    this.transitionCardEl.style.opacity = '0';
-    this.transitionCardEl.style.transform = '';
-    this.transitionKickerEl.style.transform = '';
-    this.transitionKickerEl.style.opacity = '';
-    this.transitionKickerEl.style.marginBottom = '';
-    this.transitionDetailsEl.style.maxHeight = '';
-    this.transitionDetailsEl.style.opacity = '';
+    this.resetBottomMessageSlot(this.transitionSlot, true);
   }
 
   private syncTransitionOverlay(
@@ -3459,6 +3636,8 @@ export class GameUI {
     overlayMode: OverlayMode,
     paused: boolean,
   ): void {
+    const messageId = getTransitionMessageId(tr);
+    const config = getBottomMessageConfig(messageId);
     const visuals = evaluateTransitionVisuals(
       tr,
       this.transitionVisualsOut,
@@ -3478,11 +3657,6 @@ export class GameUI {
       this.lastTransitionVeilVisible = showVeil;
       this.transitionVeilEl.classList.toggle('sg-hidden', !showVeil);
       this.setAttr(this.transitionVeilEl, 'aria-hidden', String(!showVeil));
-    }
-    if (showCard !== this.lastTransitionCardVisible) {
-      this.lastTransitionCardVisible = showCard;
-      this.transitionCardEl.classList.toggle('sg-hidden', !showCard);
-      this.setAttr(this.transitionCardEl, 'aria-hidden', String(!showCard));
     }
 
     if (showVeil || showCard) {
@@ -3558,55 +3732,24 @@ export class GameUI {
       this.transitionVeilEl.style.opacity = String(veilQ / 1000);
     }
 
-    const cardQ = showCard ? Math.round(clamp(visuals.cardOpacity, 0, 1) * 1000) : 0;
-    if (cardQ !== this.lastCardOpacityQ) {
-      this.lastCardOpacityQ = cardQ;
-      this.transitionCardEl.style.opacity = String(cardQ / 1000);
+    if (showCard && this.transitionSlot.messageId !== messageId) {
+      this.transitionSlot.messageId = messageId;
+      this.transitionSlot.liftQ = -1;
+      this.transitionSlot.heroQ = -1;
+      this.transitionSlot.detailsExpandQ = -1;
+      this.transitionSlot.detailsOpacityQ = -1;
     }
-
-    const cardLiftQ = showCard ? Math.round(clamp(visuals.cardLift, 0, 1) * 1000) : 0;
-    if (cardLiftQ !== this.lastCardLiftQ) {
-      this.lastCardLiftQ = cardLiftQ;
-      this.transitionCardEl.style.transform =
-        cardLiftQ > 0 ? `translateY(${(-(cardLiftQ / 1000) * 40).toFixed(2)}vh)` : '';
-    }
-
-    const kickerHeroQ = showCard ? Math.round(clamp(visuals.kickerHero, 0, 1) * 1000) : 0;
-    if (kickerHeroQ !== this.lastKickerHeroQ) {
-      this.lastKickerHeroQ = kickerHeroQ;
-      if (kickerHeroQ <= 0) {
-        this.transitionKickerEl.style.transform = '';
-        this.transitionKickerEl.style.opacity = '';
-        this.transitionKickerEl.style.marginBottom = '';
-      } else {
-        const h = kickerHeroQ / 1000;
-        this.transitionKickerEl.style.transform = `scale(${(1 + h * 0.92).toFixed(3)})`;
-        this.transitionKickerEl.style.opacity = String(Number(lerp(0.78, 1.0, h).toFixed(3)));
-        this.transitionKickerEl.style.marginBottom = `${lerp(3, 0, h).toFixed(2)}px`;
-      }
-    }
-
-    const detailsExpandQ = showCard
-      ? Math.round(clamp(visuals.detailsExpand, 0, 1) * 1000)
-      : 1000;
-    if (detailsExpandQ !== this.lastDetailsExpandQ) {
-      this.lastDetailsExpandQ = detailsExpandQ;
-      if (detailsExpandQ <= 0) {
-        this.transitionDetailsEl.style.maxHeight = '0px';
-      } else if (detailsExpandQ >= 1000) {
-        this.transitionDetailsEl.style.maxHeight = '';
-      } else {
-        this.transitionDetailsEl.style.maxHeight = `${Math.round((detailsExpandQ / 1000) * 64)}px`;
-      }
-    }
-
-    const detailsOpacityQ = showCard
-      ? Math.round(clamp(visuals.detailsOpacity, 0, 1) * 1000)
-      : 1000;
-    if (detailsOpacityQ !== this.lastDetailsOpacityQ) {
-      this.lastDetailsOpacityQ = detailsOpacityQ;
-      this.transitionDetailsEl.style.opacity =
-        detailsOpacityQ >= 1000 ? '' : String(detailsOpacityQ / 1000);
-    }
+    this.bottomMotionScratch.cardOpacity = visuals.cardOpacity;
+    this.bottomMotionScratch.cardLift = visuals.cardLift;
+    this.bottomMotionScratch.heroWeight = visuals.kickerHero;
+    this.bottomMotionScratch.detailsExpand = visuals.detailsExpand;
+    this.bottomMotionScratch.detailsOpacity = visuals.detailsOpacity;
+    this.applyBottomMessageVisuals(
+      this.transitionSlot,
+      showCard,
+      config,
+      this.bottomMotionScratch,
+      true,
+    );
   }
 }

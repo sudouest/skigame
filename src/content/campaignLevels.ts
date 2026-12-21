@@ -253,7 +253,7 @@ export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
   angelDepartSec: 1.65,
   dawnSweepDurationSec: 2.6,
   dawnSweepClockGraceSec: 1.4,
-  arrivalBannerDurationSec: 2.3,
+  arrivalBannerDurationSec: 3.1,
 };
 
 export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [

@@ -6,6 +6,7 @@ import { LEVEL_TRANSITION_TUNING, getCampaignLevelDef } from '../../content/camp
 import { getAllSkiers, getSelectableSkiers } from '../../content/characters';
 import { createInactiveLevelTransitionState } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
+import { BOTTOM_MESSAGE_PRESENTATIONS } from '../bottomMessageMotion';
 import {
   buildControlsHelpModel,
   buildStorybookControlsCards,
@@ -497,17 +498,54 @@ describe('UI formatting & architectural isolation', () => {
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBe(0);
 
-    // dawn_banner opening: veil stays 0, card fades in -> peaks -> fades out
+    // dawn_banner opening: two-stage center hero -> float down -> shrink/expand -> rest -> fade out
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', phaseProgress: 0.08 },
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.03 },
       out,
     );
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBeGreaterThan(0.2);
     expect(out.cardOpacity).toBeLessThan(1);
+    expect(out.cardLift).toBe(1);
+    expect(out.kickerHero).toBe(1);
+    expect(out.detailsExpand).toBe(0);
+    expect(out.detailsOpacity).toBe(0);
 
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', phaseProgress: 0.4 },
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.08 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBeCloseTo(1, 5);
+    expect(out.cardLift).toBe(1);
+    expect(out.kickerHero).toBe(1);
+    expect(out.detailsExpand).toBe(0);
+    expect(out.detailsOpacity).toBe(0);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.22 },
+      out,
+    );
+    expect(out.cardLift).toBeGreaterThan(0);
+    expect(out.cardLift).toBeLessThan(1);
+    expect(out.kickerHero).toBe(1);
+    expect(out.detailsExpand).toBe(0);
+    expect(out.detailsOpacity).toBe(0);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.35 },
+      out,
+    );
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBeGreaterThan(0);
+    expect(out.kickerHero).toBeLessThan(1);
+    expect(out.detailsExpand).toBeGreaterThan(0);
+    expect(out.detailsExpand).toBeLessThan(1);
+    expect(out.detailsOpacity).toBeGreaterThan(0);
+    expect(out.detailsOpacity).toBeLessThan(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.55 },
       out,
     );
     expect(out.veilOpacity).toBe(0);
@@ -518,11 +556,67 @@ describe('UI formatting & architectural isolation', () => {
     expect(out.detailsOpacity).toBe(1);
 
     evaluateTransitionVisuals(
-      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', phaseProgress: 1.0 },
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 1.0 },
       out,
     );
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBeCloseTo(0, 5);
+
+    // dawn_banner respects prefersReducedMotion and per-message style overrides
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.08 },
+      out,
+      true,
+    );
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.08 },
+      out,
+      false,
+      { banner_endless: { ...BOTTOM_MESSAGE_PRESENTATIONS.banner_endless, style: 'float_down' } },
+    );
+    expect(out.cardLift).toBe(1);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'opening', theme: 'dawn_banner', stage: 'banner', kind: 'endless', phaseProgress: 0.08 },
+      out,
+      false,
+      { banner_endless: { ...BOTTOM_MESSAGE_PRESENTATIONS.banner_endless, style: 'bottom_fade' } },
+    );
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    // whiteout_angels also respects per-message style overrides
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'closing', theme: 'whiteout_angels', stage: 'whiteout', kind: 'timeout', phaseProgress: 0.25, whiteoutIntensity: 0.25 },
+      out,
+      false,
+      { timeout: { ...BOTTOM_MESSAGE_PRESENTATIONS.timeout, style: 'float_down' } },
+    );
+    expect(out.cardLift).toBeGreaterThan(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, phase: 'closing', theme: 'whiteout_angels', stage: 'whiteout', kind: 'timeout', phaseProgress: 0.25, whiteoutIntensity: 0.25 },
+      out,
+      false,
+      { timeout: { ...BOTTOM_MESSAGE_PRESENTATIONS.timeout, style: 'bottom_fade' } },
+    );
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
 
     // whiteout_angels closing (center hero NIGHT HAS FALLEN floating down) / hold (shrink -> expand -> fade) / opening / awaiting_push_off / dismissing
     evaluateTransitionVisuals(
