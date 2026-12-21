@@ -327,6 +327,9 @@ describe('UI formatting & architectural isolation', () => {
     const helpBannerMatch = /\.sg-help-banner-wrap\s*\{([^}]*)\}/.exec(HUD_STYLES);
     expect(helpBannerMatch).not.toBeNull();
     expect(helpBannerMatch![1]).toContain('margin-top: auto;');
+    const coverBookMatch = /\.sg-cover-book\s*\{([^}]*)\}/.exec(HUD_STYLES);
+    expect(coverBookMatch).not.toBeNull();
+    expect(coverBookMatch![1]).toContain('grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);');
     expect(HUD_STYLES).toContain(".sg-toast-pill[data-overlay='true']");
     expect(HUD_STYLES).toContain(".sg-help-btn[data-alert='true']::after");
     expect(HUD_STYLES).not.toContain('.sg-steer-status');

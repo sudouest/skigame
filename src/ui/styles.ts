@@ -872,12 +872,13 @@ export const HUD_STYLES = `
   width: min(100%, 468px);
   height: min(100%, 860px);
   max-height: 100%;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 20px 20px 18px 28px;
+  justify-items: center;
+  row-gap: 8px;
+  padding: 20px 20px 20px 28px;
   border-radius: 8px 18px 18px 8px;
   background:
     radial-gradient(circle at 52% 28%, #254A69 0%, #1B3752 54%, #12263B 100%);
@@ -1006,11 +1007,12 @@ export const HUD_STYLES = `
 .sg-cover-header {
   position: relative;
   z-index: 4;
+  grid-row: 1;
+  grid-column: 1;
+  align-self: center;
   text-align: center;
   width: 100%;
   padding-top: 2px;
-  margin-bottom: clamp(2px, 1.2dvh, 14px);
-  flex-shrink: 0;
 }
 
 .sg-cover-eyebrow {
@@ -1072,12 +1074,14 @@ export const HUD_STYLES = `
 .sg-cover-art-frame {
   position: relative;
   z-index: 3;
-  flex: 0 1 auto;
+  grid-row: 2;
+  grid-column: 1;
+  align-self: center;
   aspect-ratio: 4 / 3.2;
   max-height: 44dvh;
   min-height: 120px;
   width: 100%;
-  margin: 4px 0 4px;
+  margin: 0;
   border-radius: 18px 18px 10px 10px;
   overflow: hidden;
   border: 2.5px solid #D6B061;
@@ -1098,15 +1102,17 @@ export const HUD_STYLES = `
 
 .sg-cover-strap-seam {
   position: relative;
+  grid-row: 2;
+  grid-column: 1;
+  align-self: end;
   width: calc(100% + 48px);
-  margin: -18px -20px -6px -28px;
+  margin: 0 -20px -14px -28px;
   height: 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   pointer-events: none;
   z-index: 5;
-  flex-shrink: 0;
 }
 
 .sg-cover-strap {
@@ -1130,13 +1136,14 @@ export const HUD_STYLES = `
 .sg-cover-footer {
   position: relative;
   z-index: 4;
+  grid-row: 3;
+  grid-column: 1;
+  align-self: center;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
   width: 100%;
-  margin-top: clamp(2px, 1.2dvh, 14px);
-  flex-shrink: 0;
 }
 
 .sg-cover-tagline {
@@ -2913,7 +2920,7 @@ export const HUD_STYLES = `
   .sg-cover-book {
     width: min(94vw, 1060px);
     height: min(90dvh, 668px);
-    padding: 16px 28px 14px 38px;
+    padding: 16px 28px 16px 38px;
     border-radius: 8px 16px 16px 8px;
     box-shadow:
       inset 18px 0 26px -12px rgba(4, 10, 18, 0.72),
@@ -2930,11 +2937,10 @@ export const HUD_STYLES = `
   }
 
   .sg-cover-art-frame {
-    flex: 1 1 auto;
     width: min(90%, 660px);
+    aspect-ratio: 16 / 9;
     max-height: 360px;
-    aspect-ratio: auto;
-    margin: 4px auto 6px;
+    margin: 0 auto;
     border-radius: 26px 26px 14px 14px;
   }
 
