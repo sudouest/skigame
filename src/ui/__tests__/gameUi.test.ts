@@ -60,7 +60,7 @@ class MockElement {
   innerHTML = '';
   type = '';
   private _className = '';
-  private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly listeners = new Map<string, Set<(ev?: unknown) => void>>();
 
   constructor(
     readonly tagName: string,
@@ -112,7 +112,7 @@ class MockElement {
     return node;
   }
 
-  addEventListener(type: string, fn: () => void): void {
+  addEventListener(type: string, fn: (ev?: unknown) => void): void {
     let set = this.listeners.get(type);
     if (!set) {
       set = new Set();
@@ -121,8 +121,18 @@ class MockElement {
     set.add(fn);
   }
 
-  removeEventListener(type: string, fn: () => void): void {
+  removeEventListener(type: string, fn: (ev?: unknown) => void): void {
     this.listeners.get(type)?.delete(fn);
+  }
+
+  dispatch(type: string, ev?: unknown): void {
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(ev);
+    }
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
   }
 
   click(): void {
@@ -2723,6 +2733,225 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     expect(doc.createdCount).toBe(createdAtInit);
     ui.dispose();
+    sim.dispose();
+  });
+
+  it('supports horizontal swipe gestures for paging cover <-> main menu <-> info', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 55, gameMode: 'campaign', campaignLevel: 1, eventBus });
+
+    let openBookCalls = 0;
+    let closeBookCalls = 0;
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onStart: () => {},
+      onOpenBook: () => {
+        openBookCalls++;
+      },
+      onCloseBook: () => {
+        closeBookCalls++;
+      },
+      onResume: () => {},
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    });
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+    const updateMode = (overlayMode: 'cover' | 'start' | 'paused'): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: false,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode,
+        },
+        0.016,
+      );
+    };
+
+    const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
+    const coverBookEl = mountEl.findByClass('sg-cover-book')[0]!;
+    const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
+    const settingsCloseBtn = mountEl.findByClass('sg-settings-close')[0]!;
+    const bookmarkHelpBtn = mountEl.findByClass('sg-bookmark-help')[0]!;
+
+    const swipe = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      pointerType = 'touch',
+    ): void => {
+      overlayEl.dispatch('pointerdown', { pointerId: 1, pointerType, clientX: x1, clientY: y1 });
+      overlayEl.dispatch('pointermove', {
+        pointerId: 1,
+        clientX: (x1 + x2) / 2,
+        clientY: (y1 + y2) / 2,
+      });
+      overlayEl.dispatch('pointerup', { pointerId: 1, clientX: x2, clientY: y2 });
+    };
+
+    // Cover: swipe right is a no-op and suppresses the trailing click of that same gesture
+    updateMode('cover');
+    swipe(100, 200, 240, 205);
+    expect(openBookCalls).toBe(0);
+    let capPrevented = false;
+    let capStopped = false;
+    overlayEl.dispatch('click', {
+      preventDefault: () => {
+        capPrevented = true;
+      },
+      stopPropagation: () => {
+        capStopped = true;
+      },
+    });
+    expect(capPrevented).toBe(true);
+    expect(capStopped).toBe(true);
+    // One-shot capture suppression clears so a subsequent click works normally
+    let secondPrevented = false;
+    overlayEl.dispatch('click', {
+      preventDefault: () => {
+        secondPrevented = true;
+      },
+    });
+    expect(secondPrevented).toBe(false);
+
+    // Fresh swipe right followed immediately by a new pointerdown clears suppression
+    swipe(100, 200, 240, 205);
+    overlayEl.dispatch('pointerdown', { pointerId: 9, pointerType: 'touch', clientX: 200, clientY: 200 });
+    overlayEl.dispatch('pointerup', { pointerId: 9, clientX: 200, clientY: 200 });
+    coverBookEl.click();
+    expect(openBookCalls).toBe(1);
+    updateMode('start');
+    updateMode('cover');
+
+    // Short drag, vertical scroll, non-primary mouse button, editable target, and pointercancel are ignored
+    swipe(240, 200, 210, 200); // short (< 56px)
+    expect(openBookCalls).toBe(1);
+    swipe(200, 260, 205, 120); // vertical scroll
+    expect(openBookCalls).toBe(1);
+    overlayEl.dispatch('pointerdown', { pointerId: 3, pointerType: 'mouse', button: 2, clientX: 280, clientY: 200 });
+    overlayEl.dispatch('pointerup', { pointerId: 3, clientX: 120, clientY: 200 });
+    expect(openBookCalls).toBe(1);
+    overlayEl.dispatch('pointerdown', {
+      pointerId: 4,
+      pointerType: 'touch',
+      clientX: 280,
+      clientY: 200,
+      target: { tagName: 'INPUT' },
+    });
+    overlayEl.dispatch('pointerup', { pointerId: 4, clientX: 120, clientY: 200 });
+    expect(openBookCalls).toBe(1);
+    overlayEl.dispatch('pointerdown', { pointerId: 5, pointerType: 'touch', clientX: 280, clientY: 200 });
+    overlayEl.dispatch('pointercancel', { pointerId: 5 });
+    overlayEl.dispatch('pointerup', { pointerId: 5, clientX: 120, clientY: 200 });
+    expect(openBookCalls).toBe(1);
+
+    // Multi-touch (including a 3rd finger mid-pinch) cancels swipe until all pointers lift
+    overlayEl.dispatch('pointerdown', { pointerId: 1, pointerType: 'touch', clientX: 280, clientY: 200 });
+    overlayEl.dispatch('pointerdown', { pointerId: 2, pointerType: 'touch', clientX: 120, clientY: 200 });
+    overlayEl.dispatch('pointerdown', { pointerId: 3, pointerType: 'touch', clientX: 260, clientY: 200 });
+    overlayEl.dispatch('pointerup', { pointerId: 1, clientX: 80, clientY: 200 });
+    overlayEl.dispatch('pointerup', { pointerId: 2, clientX: 80, clientY: 200 });
+    overlayEl.dispatch('pointerup', { pointerId: 3, clientX: 80, clientY: 200 });
+    expect(openBookCalls).toBe(1);
+
+    // Slow drag (> 700ms) is ignored
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10000);
+      overlayEl.dispatch('pointerdown', { pointerId: 6, pointerType: 'touch', clientX: 280, clientY: 200 });
+      vi.advanceTimersByTime(800);
+      overlayEl.dispatch('pointerup', { pointerId: 6, clientX: 120, clientY: 200 });
+      expect(openBookCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Cover -> swipe left opens book
+    swipe(280, 200, 120, 205);
+    expect(openBookCalls).toBe(2);
+
+    // Main menu: swipe ignored while Settings popover is open
+    updateMode('start');
+    settingsBtn.click();
+    swipe(280, 200, 120, 200);
+    expect(overlayEl.dataset.mode).toBe('start');
+    settingsCloseBtn.click();
+
+    // Main menu -> swipe left opens Information (?) page
+    swipe(280, 200, 120, 210);
+    expect(overlayEl.dataset.mode).toBe('help');
+
+    // Help -> swipe left is a no-op and does NOT suppress clicks
+    swipe(280, 200, 120, 200);
+    expect(overlayEl.dataset.mode).toBe('help');
+    let helpTapPrevented = false;
+    overlayEl.dispatch('click', {
+      preventDefault: () => {
+        helpTapPrevented = true;
+      },
+    });
+    expect(helpTapPrevented).toBe(false);
+
+    // Help -> swipe right returns to Main menu
+    swipe(120, 200, 280, 210);
+    expect(overlayEl.dataset.mode).toBe('start');
+
+    // Main menu -> swipe right returns to Cover
+    swipe(120, 200, 280, 200);
+    expect(closeBookCalls).toBe(1);
+
+    // Help opened from Pause -> swipe right returns to Pause bookmark
+    updateMode('paused');
+    bookmarkHelpBtn.click();
+    expect(overlayEl.dataset.mode).toBe('help');
+    swipe(120, 200, 280, 200);
+    expect(overlayEl.dataset.mode).toBe('paused');
+
+    const bookStageBlock = HUD_STYLES.match(/\.sg-book-stage\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(bookStageBlock).toContain('touch-action: pan-y;');
+    const coverStageBlock = HUD_STYLES.match(/\.sg-cover-stage\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(coverStageBlock).toContain('touch-action: pan-y;');
+
+    expect(overlayEl.listenerCount('pointerdown')).toBe(1);
+    expect(overlayEl.listenerCount('pointermove')).toBe(1);
+    expect(overlayEl.listenerCount('pointerup')).toBe(1);
+    expect(overlayEl.listenerCount('pointercancel')).toBe(1);
+    expect(overlayEl.listenerCount('click')).toBe(1);
+
+    ui.dispose();
+    expect(overlayEl.listenerCount('pointerdown')).toBe(0);
+    expect(overlayEl.listenerCount('pointermove')).toBe(0);
+    expect(overlayEl.listenerCount('pointerup')).toBe(0);
+    expect(overlayEl.listenerCount('pointercancel')).toBe(0);
+    expect(overlayEl.listenerCount('click')).toBe(0);
     sim.dispose();
   });
 });

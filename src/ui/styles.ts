@@ -859,6 +859,7 @@ export const HUD_STYLES = `
     max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
   box-sizing: border-box;
   perspective: 1800px;
+  touch-action: pan-y;
 }
 
 .sg-cover-stage.sg-cover-opening {
@@ -1205,6 +1206,7 @@ export const HUD_STYLES = `
     max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
   box-sizing: border-box;
   perspective: 1800px;
+  touch-action: pan-y;
 }
 
 @keyframes sg-book-close-out {

@@ -96,6 +96,9 @@ const COVER_OPEN_ANIM_MS = 480;
 const COVER_CLOSE_ANIM_MS = 440;
 const BOOK_EXIT_ANIM_MS = 440;
 const PAUSE_EXIT_ANIM_MS = 240;
+const BOOK_SWIPE_MIN_DX_PX = 56;
+const BOOK_SWIPE_AXIS_RATIO = 1.35;
+const BOOK_SWIPE_MAX_MS = 700;
 
 const CORNER_VINE_LEFT_SVG =
   '<svg viewBox="0 0 24 44" aria-hidden="true">' +
@@ -581,13 +584,124 @@ export class GameUI {
   private lastTelemetryVisible = false;
   private lastTelemetryTextKey = '';
   private lastSummaryKey = '';
+  private readonly activeBookSwipePointers = new Set<number>();
+  private bookSwipePointerId: number | null = null;
+  private bookSwipeStartX = 0;
+  private bookSwipeStartY = 0;
+  private bookSwipeStartMs = 0;
+  private suppressBookClickUntilMs = 0;
   private disposed = false;
 
   // Bound event listeners
   private readonly onCoverActivate = (ev?: { stopPropagation?: () => void }): void => {
     ev?.stopPropagation?.();
+    if (this.nowMs() < this.suppressBookClickUntilMs) return;
     this.coverOpenBtn.blur?.();
     this.triggerOpenBook('pointer');
+  };
+  private readonly onOverlayClickCapture = (ev?: {
+    stopPropagation?: () => void;
+    preventDefault?: () => void;
+  }): void => {
+    if (this.nowMs() < this.suppressBookClickUntilMs) {
+      this.suppressBookClickUntilMs = 0;
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+    }
+  };
+  private readonly onBookSwipePointerDown = (ev?: {
+    pointerId?: number;
+    pointerType?: string;
+    button?: number;
+    clientX?: number;
+    clientY?: number;
+    target?: unknown;
+  }): void => {
+    // A fresh pointer press supersedes any trailing click suppression from the previous gesture
+    this.suppressBookClickUntilMs = 0;
+    if (!ev || !this.isBookSwipeEnabled()) {
+      this.cancelBookSwipeCandidate();
+      return;
+    }
+    const pid = ev.pointerId ?? 0;
+    if (ev.pointerType === 'mouse' && ev.button !== undefined && ev.button !== 0) {
+      return;
+    }
+    if (isEditableKeyboardTarget(ev.target)) {
+      return;
+    }
+    this.activeBookSwipePointers.add(pid);
+    if (this.activeBookSwipePointers.size > 1) {
+      // Multi-touch gesture (e.g. pinch) — cancel swipe until all fingers lift
+      this.cancelBookSwipeCandidate();
+      return;
+    }
+    if (typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') {
+      return;
+    }
+    this.bookSwipePointerId = pid;
+    this.bookSwipeStartX = ev.clientX;
+    this.bookSwipeStartY = ev.clientY;
+    this.bookSwipeStartMs = this.nowMs();
+  };
+  private readonly onBookSwipePointerMove = (ev?: {
+    pointerId?: number;
+    clientX?: number;
+    clientY?: number;
+  }): void => {
+    if (!ev || this.bookSwipePointerId === null) return;
+    const pid = ev.pointerId ?? 0;
+    if (pid !== this.bookSwipePointerId) return;
+    if (!this.isBookSwipeEnabled()) {
+      this.cancelBookSwipeCandidate();
+      return;
+    }
+    if (typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return;
+    const dx = ev.clientX - this.bookSwipeStartX;
+    const dy = ev.clientY - this.bookSwipeStartY;
+    // Cancel early if the user is clearly scrolling vertically
+    if (Math.abs(dy) >= 24 && Math.abs(dy) > Math.abs(dx)) {
+      this.cancelBookSwipeCandidate();
+    }
+  };
+  private readonly onBookSwipePointerUp = (ev?: {
+    pointerId?: number;
+    clientX?: number;
+    clientY?: number;
+  }): void => {
+    if (!ev) return;
+    const pid = ev.pointerId ?? 0;
+    this.activeBookSwipePointers.delete(pid);
+    if (this.bookSwipePointerId === null || pid !== this.bookSwipePointerId) return;
+
+    const startX = this.bookSwipeStartX;
+    const startY = this.bookSwipeStartY;
+    const elapsedMs = this.nowMs() - this.bookSwipeStartMs;
+    this.cancelBookSwipeCandidate();
+
+    if (!this.isBookSwipeEnabled() || elapsedMs > BOOK_SWIPE_MAX_MS) return;
+    if (typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return;
+
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    if (Math.abs(dx) < BOOK_SWIPE_MIN_DX_PX || Math.abs(dx) < Math.abs(dy) * BOOK_SWIPE_AXIS_RATIO) {
+      return;
+    }
+
+    const dir: 'left' | 'right' = dx < 0 ? 'left' : 'right';
+    const shouldSuppressClick =
+      this.handleBookSwipe(dir) || (this.lastOverlayMode === 'cover' && dir === 'right');
+    if (shouldSuppressClick) {
+      this.suppressBookClickUntilMs = this.nowMs() + 350;
+    }
+  };
+  private readonly onBookSwipePointerCancel = (ev?: { pointerId?: number }): void => {
+    if (ev && ev.pointerId !== undefined) {
+      this.activeBookSwipePointers.delete(ev.pointerId);
+    } else {
+      this.activeBookSwipePointers.clear();
+    }
+    this.cancelBookSwipeCandidate();
   };
   private readonly onCoverBackClick = (): void => {
     this.coverBackTabBtn.blur?.();
@@ -1952,6 +2066,30 @@ export class GameUI {
       doc.addEventListener('keydown', this.onDocKeyDown as EventListener);
     }
 
+    if (typeof this.overlayEl.addEventListener === 'function') {
+      this.overlayEl.addEventListener(
+        'pointerdown',
+        this.onBookSwipePointerDown as EventListener,
+      );
+      this.overlayEl.addEventListener(
+        'pointermove',
+        this.onBookSwipePointerMove as EventListener,
+      );
+      this.overlayEl.addEventListener(
+        'pointerup',
+        this.onBookSwipePointerUp as EventListener,
+      );
+      this.overlayEl.addEventListener(
+        'pointercancel',
+        this.onBookSwipePointerCancel as EventListener,
+      );
+      this.overlayEl.addEventListener(
+        'click',
+        this.onOverlayClickCapture as EventListener,
+        true,
+      );
+    }
+
     this.overlayEl.append(
       this.bookStageEl,
       this.coverStageEl,
@@ -2643,6 +2781,31 @@ export class GameUI {
     if (typeof this.ownerDoc.removeEventListener === 'function') {
       this.ownerDoc.removeEventListener('keydown', this.onDocKeyDown as EventListener);
     }
+    if (typeof this.overlayEl.removeEventListener === 'function') {
+      this.overlayEl.removeEventListener(
+        'pointerdown',
+        this.onBookSwipePointerDown as EventListener,
+      );
+      this.overlayEl.removeEventListener(
+        'pointermove',
+        this.onBookSwipePointerMove as EventListener,
+      );
+      this.overlayEl.removeEventListener(
+        'pointerup',
+        this.onBookSwipePointerUp as EventListener,
+      );
+      this.overlayEl.removeEventListener(
+        'pointercancel',
+        this.onBookSwipePointerCancel as EventListener,
+      );
+      this.overlayEl.removeEventListener(
+        'click',
+        this.onOverlayClickCapture as EventListener,
+        true,
+      );
+    }
+    this.resetBookSwipe();
+    this.suppressBookClickUntilMs = 0;
     this.fullscreenBtn.removeEventListener('click', this.onFullscreenClick);
     if (this.fullscreenSupported && typeof this.ownerDoc.removeEventListener === 'function') {
       this.ownerDoc.removeEventListener('fullscreenchange', this.onFullscreenChange);
@@ -2906,6 +3069,54 @@ export class GameUI {
     return header;
   }
 
+  private isBookSwipeEnabled(): boolean {
+    if (this.disposed || this.settingsOpen) return false;
+    return (
+      this.helpOpen || this.lastOverlayMode === 'cover' || this.lastOverlayMode === 'start'
+    );
+  }
+
+  private cancelBookSwipeCandidate(): void {
+    this.bookSwipePointerId = null;
+    this.bookSwipeStartX = 0;
+    this.bookSwipeStartY = 0;
+    this.bookSwipeStartMs = 0;
+  }
+
+  private resetBookSwipe(): void {
+    this.activeBookSwipePointers.clear();
+    this.cancelBookSwipeCandidate();
+  }
+
+  private handleBookSwipe(dir: 'left' | 'right'): boolean {
+    if (dir === 'left') {
+      // Forward page turn: cover -> start (menu) -> help (info)
+      if (this.helpOpen) return false;
+      if (this.lastOverlayMode === 'cover') {
+        if (this.coverActivated || typeof this.callbacks.onOpenBook !== 'function') return false;
+        this.triggerOpenBook('pointer');
+        return true;
+      }
+      if (this.lastOverlayMode === 'start') {
+        this.setHelpOpen(true, 'start');
+        return true;
+      }
+      return false;
+    }
+
+    // Back page turn: help (info) -> origin (menu or pause), start (menu) -> cover
+    if (this.helpOpen) {
+      this.setHelpOpen(false);
+      return true;
+    }
+    if (this.lastOverlayMode === 'start') {
+      if (this.closeBookActivated || typeof this.callbacks.onCloseBook !== 'function') return false;
+      this.triggerCloseBook();
+      return true;
+    }
+    return false;
+  }
+
   private triggerOpenBook(source: BookOpenSource = 'pointer'): void {
     if (this.lastOverlayMode !== 'cover' || this.coverActivated) return;
     if (typeof this.callbacks.onOpenBook !== 'function') return;
@@ -3119,6 +3330,7 @@ export class GameUI {
     const prevMode = this.lastOverlayMode;
     if (overlayMode !== prevMode) {
       this.lastOverlayMode = overlayMode;
+      this.resetBookSwipe();
       const showOverlay = overlayMode !== 'playing';
       this.overlayEl.classList.toggle('sg-hidden', !showOverlay);
       this.topBarEl.classList.toggle('sg-hidden', showOverlay);
