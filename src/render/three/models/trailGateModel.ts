@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {
-  GOAL_STATIC_SIGN_DEFS,
+  GOAL_FINISH_SIGN_DEF,
   getGoalSignDef,
   isGoalSignId,
 } from '../../../content/campaignLevels';
@@ -9,18 +9,21 @@ import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
 import type { GraphicsUtils } from '../graphicsUtils';
 import type { LandmarkModelDef } from '../landmarkTypes';
-import { computeSmoothNormals } from '../smoothNormals';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {
   type AtlasTileRect,
+  buildExtrudedPlaqueGeometry,
   buildMergedTexturedGeometry,
   buildTaperedPostGeometry,
   clamp01,
   createProceduralCanvasTexture,
   drawFolkStar,
   drawRoundedRectPath,
+  drawTrackedTitleText,
   makeAtlasTile,
   makeHeadlessFallbackTexture,
+  measureTrackedTitleWidth,
+  SIGN_FONT_FAMILY,
   type TexturedGeometryPart,
   type TileMappingSpec,
 } from './proceduralModelUtils';
@@ -847,185 +850,6 @@ function sampleHangingPlaqueContourUV(): readonly (readonly [number, number])[] 
   return pts;
 }
 
-interface ExtrudedPlaqueSpec {
-  readonly contourUV: readonly (readonly [number, number])[];
-  readonly width: number;
-  readonly height: number;
-  readonly yBottom: number;
-  readonly depth: number;
-  readonly zCenter: number;
-  readonly frontTile: AtlasTileRect;
-  readonly edgeTile: AtlasTileRect;
-  readonly centerU: number;
-  readonly centerV: number;
-  readonly label: string;
-}
-
-function mapTileU(tile: AtlasTileRect, u: number): number {
-  return tile.u0 + clamp01(u) * (tile.u1 - tile.u0);
-}
-
-function mapTileV(tile: AtlasTileRect, v: number): number {
-  return tile.v0 + clamp01(v) * (tile.v1 - tile.v0);
-}
-
-function buildExtrudedPlaqueGeometry(spec: ExtrudedPlaqueSpec): THREE.BufferGeometry {
-  const {
-    contourUV,
-    width,
-    height,
-    yBottom,
-    depth,
-    zCenter,
-    frontTile,
-    edgeTile,
-    centerU,
-    centerV,
-    label,
-  } = spec;
-  const n = contourUV.length;
-  const zFront = zCenter + depth * 0.5;
-  const zBack = zCenter - depth * 0.5;
-  const cx = (centerU - 0.5) * width;
-  const cy = yBottom + centerV * height;
-
-  const perimeterCum = new Float64Array(n + 1);
-  for (let i = 0; i < n; i++) {
-    const [u0, v0] = contourUV[i]!;
-    const [u1, v1] = contourUV[(i + 1) % n]!;
-    const dx = (u1 - u0) * width;
-    const dy = (v1 - v0) * height;
-    perimeterCum[i + 1] = perimeterCum[i]! + Math.hypot(dx, dy);
-  }
-  const totalPerimeter = Math.max(1e-6, perimeterCum[n]!);
-
-  const positions: number[] = [];
-  const uvs: number[] = [];
-
-  const pushTri = (
-    ax: number,
-    ay: number,
-    az: number,
-    au: number,
-    av: number,
-    bx: number,
-    by: number,
-    bz: number,
-    bu: number,
-    bv: number,
-    cxp: number,
-    cyp: number,
-    czp: number,
-    cu: number,
-    cv: number,
-  ): void => {
-    positions.push(ax, ay, az, bx, by, bz, cxp, cyp, czp);
-    uvs.push(au, av, bu, bv, cu, cv);
-  };
-
-  for (let i = 0; i < n; i++) {
-    const next = (i + 1) % n;
-    const [u0, v0] = contourUV[i]!;
-    const [u1, v1] = contourUV[next]!;
-    const x0 = (u0 - 0.5) * width;
-    const y0 = yBottom + v0 * height;
-    const x1 = (u1 - 0.5) * width;
-    const y1 = yBottom + v1 * height;
-    if (Math.hypot(x1 - x0, y1 - y0) <= 1e-7) continue;
-
-    // Front face (+Z normal, CCW fan)
-    pushTri(
-      cx,
-      cy,
-      zFront,
-      mapTileU(frontTile, centerU),
-      mapTileV(frontTile, centerV),
-      x0,
-      y0,
-      zFront,
-      mapTileU(frontTile, u0),
-      mapTileV(frontTile, v0),
-      x1,
-      y1,
-      zFront,
-      mapTileU(frontTile, u1),
-      mapTileV(frontTile, v1),
-    );
-
-    // Back face (-Z normal, reversed fan)
-    pushTri(
-      cx,
-      cy,
-      zBack,
-      mapTileU(edgeTile, centerU),
-      mapTileV(edgeTile, centerV),
-      x1,
-      y1,
-      zBack,
-      mapTileU(edgeTile, u1),
-      mapTileV(edgeTile, v1),
-      x0,
-      y0,
-      zBack,
-      mapTileU(edgeTile, u0),
-      mapTileV(edgeTile, v0),
-    );
-
-    // Perimeter thickness edge (outward normal)
-    const s0 = perimeterCum[i]! / totalPerimeter;
-    const s1 = perimeterCum[i + 1]! / totalPerimeter;
-    const edgeU0 = mapTileU(edgeTile, s0);
-    const edgeU1 = mapTileU(edgeTile, s1);
-    const edgeVFront = mapTileV(edgeTile, 0.85);
-    const edgeVBack = mapTileV(edgeTile, 0.15);
-
-    pushTri(
-      x0,
-      y0,
-      zFront,
-      edgeU0,
-      edgeVFront,
-      x0,
-      y0,
-      zBack,
-      edgeU0,
-      edgeVBack,
-      x1,
-      y1,
-      zBack,
-      edgeU1,
-      edgeVBack,
-    );
-    pushTri(
-      x0,
-      y0,
-      zFront,
-      edgeU0,
-      edgeVFront,
-      x1,
-      y1,
-      zBack,
-      edgeU1,
-      edgeVBack,
-      x1,
-      y1,
-      zFront,
-      edgeU1,
-      edgeVFront,
-    );
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.name = label;
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.computeVertexNormals();
-  geo.computeBoundingBox();
-  geo.computeBoundingSphere();
-  computeSmoothNormals(geo);
-  return geo;
-}
-
 /**
  * Builds a closed wavy snow blanket crowning the arched crest of the mounted signboard without
  * overlapping the front lettering or sun ornament.
@@ -1620,78 +1444,6 @@ function drawTrailBadgeIcon(
   ctx.restore();
 }
 
-function measureSingleWidth(ctx: CanvasRenderingContext2D, text: string, fontPx: number): number {
-  const fn = (ctx as unknown as { measureText?: (s: string) => { width?: number } }).measureText;
-  if (typeof fn === 'function') {
-    const metrics = fn.call(ctx, text);
-    if (
-      metrics &&
-      typeof metrics.width === 'number' &&
-      Number.isFinite(metrics.width) &&
-      metrics.width > 0
-    ) {
-      return metrics.width;
-    }
-  }
-  return text.length * fontPx * 0.62;
-}
-
-const TRAIL_GATE_SIGN_FONT_FAMILY =
-  'Outfit, system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-
-function measureTrackedTitleWidth(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  fontPx: number,
-): number {
-  if (text.length === 0) return 0;
-  const letterTrack = fontPx * 0.055;
-  const spaceAdv = Math.max(fontPx * 0.4, measureSingleWidth(ctx, ' ', fontPx) * 1.45);
-  let total = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === ' ') {
-      total += spaceAdv;
-    } else {
-      total += measureSingleWidth(ctx, ch, fontPx);
-      if (i + 1 < text.length && text[i + 1] !== ' ') {
-        total += letterTrack;
-      }
-    }
-  }
-  return total;
-}
-
-function drawTrackedText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  startX: number,
-  y: number,
-  fontPx: number,
-  mode: 'fill' | 'stroke',
-): void {
-  const letterTrack = fontPx * 0.055;
-  const spaceAdv = Math.max(fontPx * 0.4, measureSingleWidth(ctx, ' ', fontPx) * 1.45);
-  let cursorX = startX;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === ' ') {
-      cursorX += spaceAdv;
-      continue;
-    }
-    const chW = measureSingleWidth(ctx, ch, fontPx);
-    if (mode === 'stroke') {
-      ctx.strokeText(ch, cursorX, y);
-    } else {
-      ctx.fillText(ch, cursorX, y);
-    }
-    cursorX += chW;
-    if (i + 1 < text.length && text[i + 1] !== ' ') {
-      cursorX += letterTrack;
-    }
-  }
-}
-
 function drawBadgeAndTrailTitle(
   ctx: CanvasRenderingContext2D,
   spec: TrailGateSignSpec,
@@ -1711,7 +1463,7 @@ function drawBadgeAndTrailTitle(
   let textW = 0;
 
   while (fontPx >= minFontPx) {
-    ctx.font = `800 ${fontPx}px ${TRAIL_GATE_SIGN_FONT_FAMILY}`;
+    ctx.font = `800 ${fontPx}px ${SIGN_FONT_FAMILY}`;
     textW = measureTrackedTitleWidth(ctx, displayText, fontPx);
     badgeD = hasBadge ? Math.min(maxBadgeD, Math.round(fontPx * 0.96)) : 0;
     gap = hasBadge ? Math.round(fontPx * 0.32) : 0;
@@ -1732,7 +1484,7 @@ function drawBadgeAndTrailTitle(
   }
 
   ctx.save();
-  ctx.font = `800 ${fontPx}px ${TRAIL_GATE_SIGN_FONT_FAMILY}`;
+  ctx.font = `800 ${fontPx}px ${SIGN_FONT_FAMILY}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
@@ -1740,7 +1492,7 @@ function drawBadgeAndTrailTitle(
 
   // Crisp dark drop shadow for instant legibility without choking thin serifs
   ctx.fillStyle = '#160802';
-  drawTrackedText(
+  drawTrackedTitleText(
     ctx,
     displayText,
     textStartX + fontPx * 0.03,
@@ -1752,7 +1504,7 @@ function drawBadgeAndTrailTitle(
   // Subtle dark hairline edge separating bright lettering from walnut backdrop
   ctx.strokeStyle = '#240e04';
   ctx.lineWidth = Math.max(2, Math.round(fontPx * 0.045));
-  drawTrackedText(ctx, displayText, textStartX, textY, fontPx, 'stroke');
+  drawTrackedTitleText(ctx, displayText, textStartX, textY, fontPx, 'stroke');
 
   // High-contrast bright white-ivory fill gradient
   const textGrad = ctx.createLinearGradient(0, textY - fontPx * 0.45, 0, textY + fontPx * 0.45);
@@ -1760,7 +1512,7 @@ function drawBadgeAndTrailTitle(
   textGrad.addColorStop(0.68, '#fffcf2');
   textGrad.addColorStop(1, '#f4ebd4');
   ctx.fillStyle = textGrad;
-  drawTrackedText(ctx, displayText, textStartX, textY, fontPx, 'fill');
+  drawTrackedTitleText(ctx, displayText, textStartX, textY, fontPx, 'fill');
   ctx.restore();
 
   if (flankStars && totalW <= maxContentW - 44) {
@@ -1998,7 +1750,6 @@ export function createTrailGateAssets(
 
   let fontsReady = false;
   const liveCanvases: Array<{
-    readonly canvas: HTMLCanvasElement;
     readonly ctx: CanvasRenderingContext2D;
     readonly tex: THREE.Texture;
     readonly spec: TrailGateSignSpec;
@@ -2033,7 +1784,6 @@ export function createTrailGateAssets(
 
       if (!fontsReady) {
         const entry = {
-          canvas,
           ctx,
           tex: canvasTex,
           spec,
@@ -2079,10 +1829,8 @@ export function createTrailGateAssets(
     const spec = resolveTrailGateSignSpec(stage.id);
     stageSignMaterials.set(stage.id, createSignMaterial(spec));
   }
-  for (const goalDef of GOAL_STATIC_SIGN_DEFS) {
-    const spec = resolveTrailGateSignSpec(goalDef.id);
-    stageSignMaterials.set(spec.stageId, createSignMaterial(spec));
-  }
+  const finishSpec = resolveTrailGateSignSpec(GOAL_FINISH_SIGN_DEF.id);
+  stageSignMaterials.set(finishSpec.stageId, createSignMaterial(finishSpec));
   const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null));
 
   const getOrCreateSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
