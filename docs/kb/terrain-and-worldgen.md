@@ -72,7 +72,7 @@ Composes a `TrailSpine` (adopting an existing lookahead spine with **0-delta geo
 - **`crestBrows`:** Convex pitch drop-offs (`[brow, brow + 26]` blind-pocket clearance for lethal obstacles).
 - **`patches`:** Elliptical `ice` / `powder` patches (~28 m cadence).
 - **`safeX(s)`:** `2.0 m` LUT steering around `IslandDivider`s and toward fork openings.
-- **Fork Gates & Goal Stage:** Emits twin `forkArch` requirements at `s = length` (`FORK_RUNWAY_OBSTACLE_FREE_M = 50`) on forking segments; marks the `125 m` × `±30 m` campaign finish basin with `isGoalStage = true`, finish arch (`s = 4 m`), stop target (`s = 68 m`), and 3-way choice gates (`s = 125 m`, lane boundaries at `±9.25 m`).
+- **Fork Gates & Goal Stage:** Emits twin `forkArch` requirements at `s = length` (`FORK_RUNWAY_OBSTACLE_FREE_M = 50`) on forking segments. The `125 m` × `±30 m` campaign finish basin (`isGoalStage = true`) emits only the Finish Arch (`s = 4 m`) and hosts the stop target (`s = 68 m`). Goal-Stage-spawned `isLevelEntry` segments own their `s = 0` choice gates (`Replay Chapter`, `Next Chapter` / `Endless Slopes`, `Begin Again`, surfaced via `TrailWindowView.lookaheadLandmarks` during approach), while all other campaign chapter `isLevelEntry` segments own a `Chapter N` gate at `s = 28 m` (`CHAPTER_START_GATE_S`).
 
 ---
 

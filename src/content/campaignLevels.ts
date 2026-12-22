@@ -1,4 +1,4 @@
-import { degToRad } from '../core/math';
+import { clamp, degToRad } from '../core/math';
 
 export type CampaignBand = 'badger' | 'gnome' | 'fox' | 'jackalope';
 export type GoalGateChoice = 'next' | 'replay' | 'restart';
@@ -85,21 +85,21 @@ export const GOAL_STAGE_LENGTH_M = 125;
 export const GOAL_STAGE_HALF_WIDTH_M = 30;
 export const LEVEL_ENTRY_LENGTH_M = 175;
 export const GOAL_WIDEN_RAMP_M = 56;
-export const GOAL_FIRST_CHAPTER_GATE_S = 28;
+export const CHAPTER_START_GATE_S = 28;
 export const GOAL_FINISH_ARCH_S = 4;
 export const GOAL_STOP_TARGET_S = 68;
 export const GOAL_CHOICE_GATE_S = 125;
 export const GOAL_CHOICE_GATE_HALF_WIDTH_M = 9.0;
 export const GOAL_LANE_BOUNDARY_X = 9.25;
 export const GOAL_SIGN_ID_PREFIX = 'goal:';
-export const GOAL_FIRST_CHAPTER_SIGN_ID = 'goal:first_chapter';
+export const GOAL_CHAPTER_SIGN_ID_PREFIX = 'goal:chapter_';
 export const GOAL_FINISH_SIGN_ID = 'goal:finish';
 
-export const GOAL_FIRST_CHAPTER_SIGN_DEF: GoalSignDef = {
-  id: GOAL_FIRST_CHAPTER_SIGN_ID,
-  label: 'First Chapter',
-  badgeShape: 'circle',
-};
+export function getChapterSignId(levelNumber: number): string {
+  const safeLevel = Number.isFinite(levelNumber) ? Math.round(levelNumber) : 1;
+  const clamped = clamp(safeLevel, 1, CAMPAIGN_LEVEL_COUNT);
+  return `${GOAL_CHAPTER_SIGN_ID_PREFIX}${clamped}`;
+}
 
 export const GOAL_FINISH_SIGN_DEF: GoalSignDef = {
   id: GOAL_FINISH_SIGN_ID,
@@ -134,8 +134,21 @@ export const GOAL_CHOICE_GATES: readonly GoalChoiceGateSpec[] = [
   },
 ];
 
-export const GOAL_SIGN_DEFS: readonly GoalSignDef[] = [
-  GOAL_FIRST_CHAPTER_SIGN_DEF,
+export function resolveGoalChoiceSignId(
+  choice: GoalGateChoice,
+  isFinaleEndless = false,
+): string {
+  const spec = GOAL_CHOICE_GATES.find((gate) => gate.choice === choice);
+  if (!spec) {
+    return 'goal:next';
+  }
+  if (isFinaleEndless && spec.finaleSignId) {
+    return spec.finaleSignId;
+  }
+  return spec.signId;
+}
+
+export const GOAL_STATIC_SIGN_DEFS: readonly GoalSignDef[] = [
   GOAL_FINISH_SIGN_DEF,
   ...GOAL_CHOICE_GATES.flatMap((gate): GoalSignDef[] => {
     const defs: GoalSignDef[] = [
@@ -150,6 +163,23 @@ export const GOAL_SIGN_DEFS: readonly GoalSignDef[] = [
     }
     return defs;
   }),
+];
+
+export const GOAL_CHAPTER_SIGN_DEFS: readonly GoalSignDef[] = Array.from(
+  { length: CAMPAIGN_LEVEL_COUNT },
+  (_, index): GoalSignDef => {
+    const levelNumber = index + 1;
+    return {
+      id: getChapterSignId(levelNumber),
+      label: `Chapter ${levelNumber}`,
+      badgeShape: 'circle',
+    };
+  },
+);
+
+export const GOAL_SIGN_DEFS: readonly GoalSignDef[] = [
+  ...GOAL_STATIC_SIGN_DEFS,
+  ...GOAL_CHAPTER_SIGN_DEFS,
 ];
 
 const GOAL_SIGN_DEFS_BY_ID: Readonly<Record<string, GoalSignDef>> = Object.fromEntries(

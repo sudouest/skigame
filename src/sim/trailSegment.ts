@@ -1,18 +1,18 @@
 import {
+  CHAPTER_START_GATE_S,
   GOAL_CHOICE_GATE_HALF_WIDTH_M,
-  GOAL_CHOICE_GATE_S,
-  GOAL_CHOICE_GATES,
   GOAL_FINISH_ARCH_S,
   GOAL_FINISH_SIGN_ID,
-  GOAL_FIRST_CHAPTER_GATE_S,
-  GOAL_FIRST_CHAPTER_SIGN_ID,
+  getChapterSignId,
+  resolveGoalChoiceSignId,
 } from '../content/campaignLevels';
 import { clamp, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
 import type { GoalGateChoice, LevelDifficultyModifiers } from '../content/campaignLevels';
-import type { LandscapeProfile, PisteSurfaceType, StageDef } from '../content/types';
+import type { LandscapeProfile, PisteSurfaceType, StageDef, VisualSpec } from '../content/types';
 import {
+  createPisteHeightOut,
   createSpineFrameOut,
   type CampaignTreeConfig,
   type ChunkRangeOut,
@@ -61,6 +61,74 @@ export interface SurfacePatch {
   readonly surfaceType: PisteSurfaceType;
 }
 
+const CHAPTER_GATE_VISUAL: VisualSpec = {
+  kind: 'procedural',
+  preset: 'arch',
+  palette: ['#78350f', '#fbbf24', '#fef3c7'],
+  scale: 1.0,
+  variant: 'fork_arch',
+  outline: true,
+};
+
+export function createLevelEntryChapterGateLandmark(
+  spine: TrailSpine,
+  frameScratch?: SpineFrameOut,
+  pisteScratch?: PisteHeightOut,
+): SegmentLandmarkRequirement | null {
+  if (!spine.isLevelEntry) {
+    return null;
+  }
+  const frame = frameScratch ?? createSpineFrameOut();
+  const piste = pisteScratch ?? createPisteHeightOut();
+
+  if (spine.goalBranchChoice !== null) {
+    const isFinaleEndless =
+      spine.goalBranchChoice === 'next' && spine.branchCampaignTree === null;
+    const signId = resolveGoalChoiceSignId(spine.goalBranchChoice, isFinaleEndless);
+    spine.sampleSpineFrame(0, frame);
+    spine.evaluatePisteHeight(0, 0, piste);
+    return {
+      id: `chapter_gate_${spine.id}`,
+      kind: 'forkArch',
+      segmentId: spine.id,
+      s: 0,
+      x: 0,
+      worldX: frame.posX,
+      worldY: piste.heightY,
+      worldZ: frame.posZ,
+      yawRad: frame.yawRad,
+      clearanceRadius: 4.5,
+      visual: CHAPTER_GATE_VISUAL,
+      badgeStageId: signId,
+      gateHalfWidth: GOAL_CHOICE_GATE_HALF_WIDTH_M,
+    };
+  }
+
+  if (spine.branchCampaignTree !== null) {
+    const gateS = Math.min(CHAPTER_START_GATE_S, spine.length * 0.5);
+    const signId = getChapterSignId(spine.branchCampaignTree.levelNumber);
+    spine.sampleSpineFrame(gateS, frame);
+    spine.evaluatePisteHeight(gateS, 0, piste);
+    return {
+      id: `chapter_gate_${spine.id}`,
+      kind: 'forkArch',
+      segmentId: spine.id,
+      s: gateS,
+      x: 0,
+      worldX: frame.posX,
+      worldY: piste.heightY,
+      worldZ: frame.posZ,
+      yawRad: frame.yawRad,
+      clearanceRadius: 5.0,
+      visual: CHAPTER_GATE_VISUAL,
+      badgeStageId: signId,
+      gateHalfWidth: clamp(frame.halfWidth, 9.0, 16.0),
+    };
+  }
+
+  return null;
+}
+
 export interface TrailSegmentConfig {
   readonly id: number;
   readonly slot: TrailSlotRole;
@@ -96,7 +164,6 @@ export interface TrailSegmentConfig {
   readonly isGoalStage?: boolean;
   readonly isFinaleGoalStage?: boolean;
   readonly isLevelEntry?: boolean;
-  readonly hasStartChapterGate?: boolean;
   readonly goalBranchChoice?: GoalGateChoice | null;
   readonly branchCampaignTree?: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty?: boolean;
@@ -160,6 +227,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   private readonly safeXs: Float32Array;
 
   private readonly scratchFrameA: SpineFrameOut = createSpineFrameOut();
+  private readonly scratchPisteA: PisteHeightOut = createPisteHeightOut();
 
   constructor(config: TrailSegmentConfig) {
     this.spine = config.existingSpine ?? new TrailSpine(config);
@@ -295,7 +363,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       }
     }
 
-    // Emit Finish Arch + 3 Choice Gates on Goal Stage, or twin 'forkArch' entrance gates on forks
+    // Emit Finish Arch on Goal Stage, chapter gate on level entries, or twin 'forkArch' entrance gates on forks
     if (this.isGoalStage) {
       this.spine.sampleSpineFrame(GOAL_FINISH_ARCH_S, this.scratchFrameA);
       this.landmarks.push({
@@ -320,59 +388,15 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         badgeStageId: GOAL_FINISH_SIGN_ID,
         gateHalfWidth: clamp(this.scratchFrameA.halfWidth, 9.0, 16.0),
       });
-
-      this.spine.sampleSpineFrame(GOAL_CHOICE_GATE_S, this.scratchFrameA);
-      for (let i = 0; i < GOAL_CHOICE_GATES.length; i++) {
-        const gate = GOAL_CHOICE_GATES[i]!;
-        const signId =
-          this.isFinaleGoalStage && gate.finaleSignId ? gate.finaleSignId : gate.signId;
-        this.landmarks.push({
-          id: `goal_gate_${this.id}_${gate.choice}`,
-          kind: 'forkArch',
-          segmentId: this.id,
-          s: GOAL_CHOICE_GATE_S,
-          x: gate.lateralX,
-          worldX: this.scratchFrameA.posX + gate.lateralX * this.scratchFrameA.rightX,
-          worldY: this.scratchFrameA.posY + gate.lateralX * this.scratchFrameA.rightY,
-          worldZ: this.scratchFrameA.posZ + gate.lateralX * this.scratchFrameA.rightZ,
-          yawRad: this.scratchFrameA.yawRad,
-          clearanceRadius: 4.5,
-          visual: {
-            kind: 'procedural',
-            preset: 'arch',
-            palette: ['#78350f', '#fbbf24', '#fef3c7'],
-            scale: 1.0,
-            variant: 'fork_arch',
-            outline: true,
-          },
-          badgeStageId: signId,
-          gateHalfWidth: GOAL_CHOICE_GATE_HALF_WIDTH_M,
-        });
+    } else if (this.isLevelEntry) {
+      const chapterGate = createLevelEntryChapterGateLandmark(
+        this.spine,
+        this.scratchFrameA,
+        this.scratchPisteA,
+      );
+      if (chapterGate !== null) {
+        this.landmarks.push(chapterGate);
       }
-    } else if (this.isLevelEntry && config.hasStartChapterGate) {
-      this.spine.sampleSpineFrame(GOAL_FIRST_CHAPTER_GATE_S, this.scratchFrameA);
-      this.landmarks.push({
-        id: `first_chapter_gate_${this.id}`,
-        kind: 'forkArch',
-        segmentId: this.id,
-        s: GOAL_FIRST_CHAPTER_GATE_S,
-        x: 0,
-        worldX: this.scratchFrameA.posX,
-        worldY: this.scratchFrameA.posY,
-        worldZ: this.scratchFrameA.posZ,
-        yawRad: this.scratchFrameA.yawRad,
-        clearanceRadius: 5.0,
-        visual: {
-          kind: 'procedural',
-          preset: 'arch',
-          palette: ['#78350f', '#fbbf24', '#fef3c7'],
-          scale: 1.0,
-          variant: 'fork_arch',
-          outline: true,
-        },
-        badgeStageId: GOAL_FIRST_CHAPTER_SIGN_ID,
-        gateHalfWidth: clamp(this.scratchFrameA.halfWidth, 9.0, 16.0),
-      });
     } else if (spineFork.hasFork && spineFork.leftStageId && spineFork.rightStageId) {
       this.spine.sampleSpineFrame(this.length, this.scratchFrameA);
       const branchHalfWidth = 0.5 * this.spine.getEndPose().halfWidth;

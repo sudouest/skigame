@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { CAMPAIGN_LEVEL_COUNT, getChapterSignId } from '../../../content/campaignLevels';
 import { getAllStages } from '../../../content/stages';
 import { EventBus } from '../../../core/eventBus';
 import type {
@@ -719,5 +720,189 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       renderer.dispose();
       sim.dispose();
     }
+  });
+
+  it('lazily resolves, caches, and mounts Chapter 1..12 signs with zero GPU leaks', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const mats = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const assets = createProceduralMeshAssets(gfx);
+    const gateAssets = createTrailGateAssets(gfx, mats, outlineMat);
+
+    // Chapter materials are created lazily, not eagerly pre-baked at startup
+    for (let lvl = 1; lvl <= CAMPAIGN_LEVEL_COUNT; lvl++) {
+      const signId = getChapterSignId(lvl);
+      expect(gateAssets.stageSignMaterials.has(signId)).toBe(false);
+      const spec = resolveTrailGateSignSpec(signId);
+      expect(spec.stageId).toBe(signId);
+      expect(spec.trailName).toBe(`Chapter ${lvl}`);
+      expect(spec.badgeShape).toBe('circle');
+      const drawn: string[] = [];
+      const ctx = createRecordingCanvas2DContext(drawn);
+      expect(() => drawTrailGateSignSheet(ctx, spec)).not.toThrow();
+      const compactName = spec.trailName.toUpperCase().replace(/\s+/g, '');
+      expect(drawn.join('').split(compactName).length - 1).toBeGreaterThanOrEqual(4);
+      const firstMat = gateAssets.getOrCreateSignMaterial(spec);
+      const secondMat = gateAssets.getOrCreateSignMaterial(spec);
+      expect(secondMat).toBe(firstMat);
+      expect(gateAssets.stageSignMaterials.get(signId)).toBe(firstMat);
+    }
+
+    const landmarkStreamer = new LandmarkStreamer(gfx, mats, assets, { outlineMaterial: outlineMat });
+    scene.add(landmarkStreamer.rootGroup);
+    const ch7Seg = createMockGateSegment(15, 707, [
+      {
+        id: 'chapter_gate_15',
+        kind: 'forkArch',
+        segmentId: 15,
+        s: 28,
+        x: 0,
+        worldX: 0,
+        worldY: -3,
+        worldZ: -28,
+        yawRad: 0,
+        clearanceRadius: 5,
+        visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+        badgeStageId: getChapterSignId(7),
+        gateHalfWidth: 14,
+      },
+    ]);
+    landmarkStreamer.sync(createStubTrailWindow({ curr: ch7Seg }));
+    const mountedGates: THREE.Object3D[] = [];
+    landmarkStreamer.rootGroup.traverse((n) => {
+      if (n.name === 'ForkArchLandmark') mountedGates.push(n);
+    });
+    expect(mountedGates).toHaveLength(1);
+    expect(mountedGates[0]!.userData.trailName).toBe('Chapter 7');
+    expect(mountedGates[0]!.userData.signStyle).toBe('mounted');
+    expect(tracker.checkLeaks(0, false, scene).totalLeaks).toBe(0);
+
+    landmarkStreamer.clearAll();
+    tracker.disposeAll();
+    expect(tracker.getStats().activeObjects).toBe(0);
+    expect(tracker.getStats().cachedGeometries).toBe(0);
+    expect(tracker.getStats().cachedMaterials).toBe(0);
+    expect(tracker.getStats().cachedTextures).toBe(0);
+  });
+
+  it('reconciles Goal Stage lookaheadLandmarks seamlessly into promoted exit chapter gates with 0 GPU leaks', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const mats = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const assets = createProceduralMeshAssets(gfx);
+    const landmarkStreamer = new LandmarkStreamer(gfx, mats, assets, { outlineMaterial: outlineMat });
+    scene.add(landmarkStreamer.rootGroup);
+
+    const finishLm: SegmentLandmarkRequirement = {
+      id: 'goal_finish_20',
+      kind: 'forkArch',
+      segmentId: 20,
+      s: 4,
+      x: 0,
+      worldX: 0,
+      worldY: 0,
+      worldZ: -4,
+      yawRad: 0,
+      clearanceRadius: 5,
+      visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+      badgeStageId: 'goal:finish',
+      gateHalfWidth: 14,
+    };
+    const exitLms: SegmentLandmarkRequirement[] = [
+      {
+        id: 'chapter_gate_21',
+        kind: 'forkArch',
+        segmentId: 21,
+        s: 0,
+        x: 0,
+        worldX: -18.5,
+        worldY: -2,
+        worldZ: -125,
+        yawRad: 0,
+        clearanceRadius: 4.5,
+        visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+        badgeStageId: 'goal:replay',
+        gateHalfWidth: 9.0,
+      },
+      {
+        id: 'chapter_gate_22',
+        kind: 'forkArch',
+        segmentId: 22,
+        s: 0,
+        x: 0,
+        worldX: 0,
+        worldY: -2,
+        worldZ: -125,
+        yawRad: 0,
+        clearanceRadius: 4.5,
+        visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+        badgeStageId: 'goal:next',
+        gateHalfWidth: 9.0,
+      },
+      {
+        id: 'chapter_gate_23',
+        kind: 'forkArch',
+        segmentId: 23,
+        s: 0,
+        x: 0,
+        worldX: 18.5,
+        worldY: -2,
+        worldZ: -125,
+        yawRad: 0,
+        clearanceRadius: 4.5,
+        visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+        badgeStageId: 'goal:restart',
+        gateHalfWidth: 9.0,
+      },
+    ];
+
+    // Before promotion: Goal Stage is nextLeft, choice gates arrive via lookaheadLandmarks
+    const preGoalWin: TrailWindowView = {
+      ...createStubTrailWindow({
+        curr: createMockGateSegment(19, 10, []),
+        nextLeft: createMockGateSegment(20, 20, [finishLm]),
+      }),
+      lookaheadLandmarks: exitLms,
+    };
+    landmarkStreamer.sync(preGoalWin);
+    const preObjs = new Map<string, THREE.Object3D>();
+    landmarkStreamer.rootGroup.traverse((n) => {
+      if (n.name === 'ForkArchLandmark') preObjs.set(String(n.userData.stageId), n);
+    });
+    expect(landmarkStreamer.activeCount).toBe(4);
+    expect(preObjs.size).toBe(4);
+    for (const obj of preObjs.values()) {
+      expect(obj.userData.signStyle).toBe('mounted');
+    }
+
+    // After promotion: Goal Stage is curr, exact same choice gate IDs belong to nextLeft/nextCenter/nextRight
+    const promotedWin: TrailWindowView = {
+      ...createStubTrailWindow({
+        curr: createMockGateSegment(20, 20, [finishLm]),
+        nextLeft: createMockGateSegment(21, 21, [exitLms[0]!]),
+        nextCenter: createMockGateSegment(22, 22, [exitLms[1]!]),
+        nextRight: createMockGateSegment(23, 23, [exitLms[2]!]),
+      }),
+      lookaheadLandmarks: [],
+    };
+    landmarkStreamer.sync(promotedWin);
+    expect(landmarkStreamer.activeCount).toBe(4);
+    landmarkStreamer.rootGroup.traverse((n) => {
+      if (n.name === 'ForkArchLandmark') {
+        expect(preObjs.get(String(n.userData.stageId))).toBe(n);
+      }
+    });
+    expect(tracker.checkLeaks(0, false, scene).totalLeaks).toBe(0);
+
+    landmarkStreamer.clearAll();
+    tracker.disposeAll();
+    expect(tracker.getStats().activeObjects).toBe(0);
+    expect(tracker.getStats().cachedGeometries).toBe(0);
+    expect(tracker.getStats().cachedMaterials).toBe(0);
+    expect(tracker.getStats().cachedTextures).toBe(0);
   });
 });

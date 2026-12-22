@@ -25,12 +25,15 @@ import {
 } from '../content/stages';
 import type { StageDef } from '../content/types';
 import {
+  createPisteHeightOut,
   createSpineFrameOut,
   createSpineProjectionOut,
   type ActiveTrackProjectionOut,
   type ActiveTrackProjector,
   type CampaignTreeConfig,
   type MountainSpineSource,
+  type PisteHeightOut,
+  type SegmentLandmarkRequirement,
   type SpineForkMeta,
   type SpineFrameOut,
   type SpineProjectionOut,
@@ -47,7 +50,11 @@ import {
   type LookaheadBranchSlots,
   type LookaheadSlot,
 } from './lookaheadTree';
-import { TrailSegment, type TrailSegmentConfig } from './trailSegment';
+import {
+  createLevelEntryChapterGateLandmark,
+  TrailSegment,
+  type TrailSegmentConfig,
+} from './trailSegment';
 import { TrailSpine, type TrailSpineConfig } from './trailSpine';
 
 export const DEFAULT_FORK_PRUNE_DISTANCE_M = 40;
@@ -63,7 +70,6 @@ export interface TrailWindowResetOptions {
   readonly forkMode?: TrailForkMode;
   readonly campaignTree?: CampaignTreeConfig | null;
   readonly startWithLevelEntry?: boolean;
-  readonly startWithFirstChapterGate?: boolean;
 }
 
 export interface SegmentInitData {
@@ -122,6 +128,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   nextRight: TrailSegment | null = null;
 
   private readonly lookahead = new TrailLookaheadTree();
+  private readonly _lookaheadLandmarks: SegmentLandmarkRequirement[] = [];
   private readonly _ghostSpines: TrailSpine[] = [];
   private readonly _elevationSpines: SpineView[] = [];
   private readonly topologyListeners: TopologyChangeListener[] = [];
@@ -153,6 +160,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   private readonly queryScratchC: PolyQueryOut = { s: 0, x: 0, distSq: Infinity, hitInteriorBound: false };
   private readonly queryScratchD: PolyQueryOut = { s: 0, x: 0, distSq: Infinity, hitInteriorBound: false };
   private readonly frameScratch: SpineFrameOut = createSpineFrameOut();
+  private readonly pisteScratch: PisteHeightOut = createPisteHeightOut();
   private readonly spineProjScratch: SpineProjectionOut = createSpineProjectionOut();
   private readonly validForkTargetsScratch: string[] = [];
   private readonly breatherTargetsScratch: string[] = [];
@@ -209,6 +217,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     return this.lookahead.tier2Spines;
   }
 
+  get lookaheadLandmarks(): readonly SegmentLandmarkRequirement[] {
+    return this._lookaheadLandmarks;
+  }
+
   get ghostSpines(): readonly TrailSpine[] {
     return this._ghostSpines;
   }
@@ -249,6 +261,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.nextCenter = null;
     this.nextRight = null;
     this.lookahead.clear();
+    this._lookaheadLandmarks.length = 0;
     this._ghostSpines.length = 0;
     this._elevationSpines.length = 0;
     this.dirtyRectScratch.length = 0;
@@ -297,7 +310,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       isGoalStage: false,
       isFinaleGoalStage: false,
       isLevelEntry: useLevelEntry,
-      hasStartChapterGate: Boolean(useLevelEntry && options?.startWithFirstChapterGate),
     });
     this.curr = curr;
     // S6 ordering fix: build lookahead & rebuild elevationSpines + notify MountainField BEFORE firing onSegmentCreated
@@ -399,6 +411,16 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     }
     for (let i = 0; i < this._ghostSpines.length; i++) {
       this._ghostSpines[i]!.rebaseOrigin(deltaX, deltaY, deltaZ);
+    }
+    for (let i = 0; i < this._lookaheadLandmarks.length; i++) {
+      const lm = this._lookaheadLandmarks[i] as {
+        worldX: number;
+        worldY: number;
+        worldZ: number;
+      };
+      lm.worldX -= deltaX;
+      lm.worldY -= deltaY;
+      lm.worldZ -= deltaZ;
     }
   }
 
@@ -1049,6 +1071,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
   private ensureLookaheadBranches(promoted: Readonly<LookaheadBranchSlots>): void {
     this.lookahead.clear();
+    this._lookaheadLandmarks.length = 0;
 
     if (this.curr.isGoalStage) {
       this.populateGoalStageLookahead(promoted);
@@ -1443,6 +1466,19 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
     if (this.nextLeft?.isGoalStage) {
       const exits = this.spawnGoalExitSpines(this.nextLeft);
+      const pushExitGate = (spine: TrailSpine): void => {
+        const lm = createLevelEntryChapterGateLandmark(
+          spine,
+          this.frameScratch,
+          this.pisteScratch,
+        );
+        if (lm !== null) {
+          this._lookaheadLandmarks.push(lm);
+        }
+      };
+      pushExitGate(exits.left);
+      pushExitGate(exits.center);
+      pushExitGate(exits.right);
       this.lookahead.setChild(this.nextLeft.id, 'left', exits.left);
       this.lookahead.setChild(this.nextLeft.id, 'center', exits.center);
       this.lookahead.setChild(this.nextLeft.id, 'right', exits.right);
@@ -2263,7 +2299,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     isGoalStage?: boolean;
     isFinaleGoalStage?: boolean;
     isLevelEntry?: boolean;
-    hasStartChapterGate?: boolean;
     goalBranchChoice?: GoalGateChoice | null;
     branchCampaignTree?: CampaignTreeConfig | null;
     branchProgressiveDifficulty?: boolean;
@@ -2275,7 +2310,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       slot: params.slot,
       prevSegmentId: params.prevSegmentId,
       initialSafeX: params.initialSafeX,
-      hasStartChapterGate: params.hasStartChapterGate,
     };
     return new TrailSegment(segConfig);
   }

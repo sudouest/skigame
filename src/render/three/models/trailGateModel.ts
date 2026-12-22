@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { GOAL_SIGN_DEFS, getGoalSignDef, isGoalSignId } from '../../../content/campaignLevels';
+import {
+  GOAL_STATIC_SIGN_DEFS,
+  getGoalSignDef,
+  isGoalSignId,
+} from '../../../content/campaignLevels';
 import { getAllStages, getStageDef } from '../../../content/stages';
 import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
@@ -1950,6 +1954,7 @@ export interface TrailGateAssets {
   readonly frameMaterial: THREE.MeshToonMaterial;
   readonly stageSignMaterials: ReadonlyMap<string, THREE.MeshBasicMaterial>;
   readonly defaultSignMaterial: THREE.MeshBasicMaterial;
+  readonly getOrCreateSignMaterial: (spec: TrailGateSignSpec) => THREE.MeshBasicMaterial;
   readonly outlineMaterial: THREE.Material | undefined;
 }
 
@@ -1991,6 +1996,7 @@ export function createTrailGateAssets(
     'TrailGateToonMaterial',
   );
 
+  let fontsReady = false;
   const liveCanvases: Array<{
     readonly canvas: HTMLCanvasElement;
     readonly ctx: CanvasRenderingContext2D;
@@ -2025,17 +2031,19 @@ export function createTrailGateAssets(
       canvasTex.needsUpdate = true;
       gfx.markAsCache(canvasTex, texLabel);
 
-      const entry = {
-        canvas,
-        ctx,
-        tex: canvasTex,
-        spec,
-        disposed: false,
-      };
-      canvasTex.addEventListener('dispose', () => {
-        entry.disposed = true;
-      });
-      liveCanvases.push(entry);
+      if (!fontsReady) {
+        const entry = {
+          canvas,
+          ctx,
+          tex: canvasTex,
+          spec,
+          disposed: false,
+        };
+        canvasTex.addEventListener('dispose', () => {
+          entry.disposed = true;
+        });
+        liveCanvases.push(entry);
+      }
       tex = canvasTex;
     }
 
@@ -2071,26 +2079,47 @@ export function createTrailGateAssets(
     const spec = resolveTrailGateSignSpec(stage.id);
     stageSignMaterials.set(stage.id, createSignMaterial(spec));
   }
-  for (const goalDef of GOAL_SIGN_DEFS) {
+  for (const goalDef of GOAL_STATIC_SIGN_DEFS) {
     const spec = resolveTrailGateSignSpec(goalDef.id);
     stageSignMaterials.set(spec.stageId, createSignMaterial(spec));
   }
   const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null));
 
+  const getOrCreateSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
+    const cached = stageSignMaterials.get(spec.stageId);
+    if (cached) {
+      return cached;
+    }
+    if (spec.stageId === 'default') {
+      return defaultSignMaterial;
+    }
+    if (getGoalSignDef(spec.stageId) || getStageDef(spec.stageId)) {
+      const mat = createSignMaterial(spec);
+      stageSignMaterials.set(spec.stageId, mat);
+      return mat;
+    }
+    return defaultSignMaterial;
+  };
+
   // Repaint cached Canvas2D trail names once Google WebFont 'Outfit' finishes loading
   const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
   if (fontSet && liveCanvases.length > 0 && typeof fontSet.load === 'function') {
     const refreshSigns = (): void => {
+      fontsReady = true;
       for (let i = 0; i < liveCanvases.length; i++) {
         const entry = liveCanvases[i]!;
         if (entry.disposed) continue;
         drawTrailGateSignSheet(entry.ctx, entry.spec);
         entry.tex.needsUpdate = true;
       }
+      liveCanvases.length = 0;
     };
     void Promise.all([fontSet.load('800 96px Outfit'), fontSet.ready]).then(
       refreshSigns,
-      () => undefined,
+      () => {
+        fontsReady = true;
+        liveCanvases.length = 0;
+      },
     );
   }
 
@@ -2100,6 +2129,7 @@ export function createTrailGateAssets(
     frameMaterial,
     stageSignMaterials,
     defaultSignMaterial,
+    getOrCreateSignMaterial,
     outlineMaterial,
   };
 }
@@ -2184,8 +2214,7 @@ export function createTrailGateObject(
   group.add(rightPostHolder);
 
   const initialSpec = resolveTrailGateSignSpec(stageId);
-  const initialSignMat =
-    assets.stageSignMaterials.get(initialSpec.stageId) ?? assets.defaultSignMaterial;
+  const initialSignMat = assets.getOrCreateSignMaterial(initialSpec);
 
   // 3a. Design 1: Beam-mounted arched signboard with sculpted top snow cap
   const mountedSignHolder = new THREE.Group();
@@ -2275,7 +2304,7 @@ export function createTrailGateObject(
     nextSignStyle?: TrailGateSignStyle,
   ): void => {
     const spec = resolveTrailGateSignSpec(nextStageId);
-    const signMat = assets.stageSignMaterials.get(spec.stageId) ?? assets.defaultSignMaterial;
+    const signMat = assets.getOrCreateSignMaterial(spec);
     if (mountedPlaque.material !== signMat) {
       gfx.assignMaterial(mountedPlaque, signMat);
     }

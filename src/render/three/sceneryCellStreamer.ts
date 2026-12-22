@@ -569,6 +569,25 @@ export class SceneryCellStreamer implements SceneryProvider {
         this.groundGridScratch.insert(i, lm.worldX - originX, lm.worldZ - originZ, clearR);
       }
     }
+
+    const lookahead = trailWindow.lookaheadLandmarks;
+    if (lookahead) {
+      for (let i = 0; i < lookahead.length; i++) {
+        const lm = lookahead[i]!;
+        const clearR = Math.max(2.5, lm.clearanceRadius);
+        const dx = lm.worldX - centerX;
+        const dz = lm.worldZ - centerZ;
+        if (Math.abs(dx) > maxReach + clearR || Math.abs(dz) > maxReach + clearR) {
+          continue;
+        }
+        this.groundGridScratch.insert(
+          10_000 + i,
+          lm.worldX - originX,
+          lm.worldZ - originZ,
+          clearR,
+        );
+      }
+    }
   }
 
   private createEmptyRecord(): SceneryCellRecord {

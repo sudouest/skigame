@@ -726,6 +726,7 @@ export interface TrailWindowView {
   readonly nextLeft: TerrainSegmentView | null;
   readonly nextCenter: TerrainSegmentView | null;
   readonly nextRight: TerrainSegmentView | null;
+  readonly lookaheadLandmarks?: readonly SegmentLandmarkRequirement[];
 }
 
 export interface HazardPoolView {

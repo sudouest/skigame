@@ -59,15 +59,20 @@ import {
   resolveStageRockStyle,
   CAMPAIGN_LEVEL_COUNT,
   CAMPAIGN_MODE_NAME,
+  CHAPTER_START_GATE_S,
   DEFAULT_ENTRY_STAGE_ID,
   DEFAULT_STAGE_ID,
   ENDLESS_MODE_NAME,
   getAllCampaignLevels,
   getCampaignLevelDef,
+  getChapterSignId,
   getGoalSignDef,
+  GOAL_CHAPTER_SIGN_DEFS,
   GOAL_SIGN_DEFS,
   GOAL_STAGE_ID,
+  GOAL_STATIC_SIGN_DEFS,
   isGoalSignId,
+  resolveGoalChoiceSignId,
   resolveGoalGateChoice,
   STAGE_ORDER,
 } from './index';
@@ -661,14 +666,31 @@ describe('content registries & invariants', () => {
     expect(goalStage?.id).toBe(GOAL_STAGE_ID);
     expect(goalStage?.shortName).toBe('Finish');
 
-    expect(GOAL_SIGN_DEFS.map((d) => d.id)).toEqual([
-      'goal:first_chapter',
+    expect(CHAPTER_START_GATE_S).toBe(28);
+    expect(GOAL_STATIC_SIGN_DEFS.map((d) => d.id)).toEqual([
       'goal:finish',
       'goal:replay',
       'goal:next',
       'goal:endless',
       'goal:restart',
     ]);
+    expect(GOAL_CHAPTER_SIGN_DEFS).toHaveLength(CAMPAIGN_LEVEL_COUNT);
+    for (let lvl = 1; lvl <= CAMPAIGN_LEVEL_COUNT; lvl++) {
+      const def = GOAL_CHAPTER_SIGN_DEFS[lvl - 1]!;
+      expect(def.id).toBe(getChapterSignId(lvl));
+      expect(def.label).toBe(`Chapter ${lvl}`);
+      expect(def.badgeShape).toBe('circle');
+    }
+    expect(getChapterSignId(0)).toBe('goal:chapter_1');
+    expect(getChapterSignId(99)).toBe(`goal:chapter_${CAMPAIGN_LEVEL_COUNT}`);
+    expect(getChapterSignId(NaN)).toBe('goal:chapter_1');
+    expect(getChapterSignId(Infinity)).toBe('goal:chapter_1');
+    expect(getChapterSignId(-Infinity)).toBe('goal:chapter_1');
+    expect(resolveGoalChoiceSignId('replay')).toBe('goal:replay');
+    expect(resolveGoalChoiceSignId('next', false)).toBe('goal:next');
+    expect(resolveGoalChoiceSignId('next', true)).toBe('goal:endless');
+    expect(resolveGoalChoiceSignId('restart')).toBe('goal:restart');
+    expect(GOAL_SIGN_DEFS).toEqual([...GOAL_STATIC_SIGN_DEFS, ...GOAL_CHAPTER_SIGN_DEFS]);
     for (const def of GOAL_SIGN_DEFS) {
       expect(getGoalSignDef(def.id)).toBe(def);
       expect(isGoalSignId(def.id)).toBe(true);

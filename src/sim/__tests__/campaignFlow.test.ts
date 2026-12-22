@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   CAMPAIGN_LEVEL_COUNT,
+  CHAPTER_START_GATE_S,
   ENDLESS_DAY_NIGHT_CYCLE_SEC,
+  GOAL_CHOICE_GATE_HALF_WIDTH_M,
   GOAL_CHOICE_GATE_S,
-  GOAL_FIRST_CHAPTER_GATE_S,
-  GOAL_FIRST_CHAPTER_SIGN_ID,
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,
   GOAL_STOP_TARGET_S,
@@ -13,6 +13,8 @@ import {
   PUSH_OFF_TUNING,
   computeEndlessDayNightProgress,
   getCampaignLevelDef,
+  getChapterSignId,
+  resolveGoalChoiceSignId,
 } from '../../content/campaignLevels';
 import { GOAL_STAGE_ID } from '../../content/stages';
 import { FIXED_DT } from '../../core/fixedLoop';
@@ -137,6 +139,13 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
 
       // Walk quiet entry -> alternating Left / Right forks lazily down to depth == treeDepth
       let depthSteps = 0;
+      let preGoalLookahead: ReadonlyArray<{
+        readonly id: string;
+        readonly badgeStageId?: string;
+        readonly worldX: number;
+        readonly worldY: number;
+        readonly worldZ: number;
+      }> = [];
       for (let hop = 0; hop < def.treeDepth + 3 && !win.curr.isGoalStage; hop++) {
         const useRight = hop % 2 === 1 && win.nextRight !== null;
         const nextSeg = useRight ? win.nextRight! : win.nextLeft!;
@@ -157,6 +166,33 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
             expect(win.nextLeft!.isGoalStage).toBe(true);
             expect(win.nextLeft!.stageId).toBe(GOAL_STAGE_ID);
             expect(win.nextRight).toBeNull();
+            expect(win.lookaheadLandmarks).toHaveLength(3);
+            if (lvlNum === 5) {
+              const beforeRebase = win.lookaheadLandmarks.map((lm) => ({
+                worldX: lm.worldX,
+                worldY: lm.worldY,
+                worldZ: lm.worldZ,
+              }));
+              win.rebaseOrigin(128, -24, -128);
+              for (let i = 0; i < win.lookaheadLandmarks.length; i++) {
+                expect(win.lookaheadLandmarks[i]!.worldX).toBe(beforeRebase[i]!.worldX - 128);
+                expect(win.lookaheadLandmarks[i]!.worldY).toBe(beforeRebase[i]!.worldY + 24);
+                expect(win.lookaheadLandmarks[i]!.worldZ).toBe(beforeRebase[i]!.worldZ + 128);
+              }
+            }
+            preGoalLookahead = win.lookaheadLandmarks.map((lm) => ({
+              id: lm.id,
+              badgeStageId: lm.badgeStageId,
+              worldX: lm.worldX,
+              worldY: lm.worldY,
+              worldZ: lm.worldZ,
+            }));
+            const expectedBadges = [
+              resolveGoalChoiceSignId('replay'),
+              resolveGoalChoiceSignId('next', lvlNum === CAMPAIGN_LEVEL_COUNT),
+              resolveGoalChoiceSignId('restart'),
+            ];
+            expect(preGoalLookahead.map((lm) => lm.badgeStageId)).toEqual(expectedBadges);
           }
         }
       }
@@ -165,6 +201,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(win.curr.stageId).toBe(GOAL_STAGE_ID);
       expect(win.curr.length).toBe(GOAL_STAGE_LENGTH_M);
       expect(win.curr.fork.hasFork).toBe(false);
+      expect(win.lookaheadLandmarks).toHaveLength(0);
       expect(win.nextLeft?.isLevelEntry).toBe(true);
       expect(win.nextLeft?.goalBranchChoice).toBe('replay');
       expect(win.nextCenter?.isLevelEntry).toBe(true);
@@ -178,12 +215,40 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         expect(win.nextCenter!.branchCampaignTree?.levelNumber).toBe(lvlNum + 1);
       }
       expect(win.curr.isFinaleGoalStage).toBe(lvlNum === CAMPAIGN_LEVEL_COUNT);
-      expect(win.curr.landmarks.some((lm) => lm.badgeStageId === 'goal:finish')).toBe(true);
-      expect(
-        win.curr.landmarks.some(
-          (lm) => lm.badgeStageId === (lvlNum === 12 ? 'goal:endless' : 'goal:next'),
-        ),
-      ).toBe(true);
+      expect(win.curr.landmarks).toHaveLength(1);
+      expect(win.curr.landmarks[0]!.badgeStageId).toBe('goal:finish');
+
+      const goalEnd = win.curr.getEndPose();
+      const endRightX = Math.cos(goalEnd.yawRad);
+      const endRightZ = -Math.sin(goalEnd.yawRad);
+      const exitChecks = [
+        { seg: win.nextLeft!, signId: 'goal:replay', offset: -18.5 },
+        { seg: win.nextCenter!, signId: lvlNum === 12 ? 'goal:endless' : 'goal:next', offset: 0 },
+        { seg: win.nextRight!, signId: 'goal:restart', offset: 18.5 },
+      ];
+      for (let i = 0; i < exitChecks.length; i++) {
+        const check = exitChecks[i]!;
+        expect(check.seg.landmarks).toHaveLength(1);
+        const gate = check.seg.landmarks[0]!;
+        expect(gate.kind).toBe('forkArch');
+        expect(gate.s).toBe(0);
+        expect(gate.x).toBe(0);
+        expect(gate.badgeStageId).toBe(check.signId);
+        expect(gate.gateHalfWidth).toBe(GOAL_CHOICE_GATE_HALF_WIDTH_M);
+        expect(gate.worldX).toBeCloseTo(goalEnd.posX + check.offset * endRightX, 4);
+        expect(gate.worldZ).toBeCloseTo(goalEnd.posZ + check.offset * endRightZ, 4);
+        const pre = preGoalLookahead[i]!;
+        expect(gate.id).toBe(pre.id);
+        if (lvlNum === 5) {
+          expect(gate.worldX).toBe(pre.worldX);
+          expect(gate.worldY).toBe(pre.worldY);
+          expect(gate.worldZ).toBe(pre.worldZ);
+        } else {
+          expect(gate.worldX).toBeCloseTo(pre.worldX, 5);
+          expect(gate.worldY).toBeCloseTo(pre.worldY, 5);
+          expect(gate.worldZ).toBeCloseTo(pre.worldZ, 5);
+        }
+      }
     }
   });
 
@@ -1274,7 +1339,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     }
   });
 
-  it('places a FIRST CHAPTER gate ahead of the start and shows the chapter banner on passing it', () => {
+  it('places a CHAPTER N gate ~2s into every non-goal-spawned chapter entry and triggers matching banners', () => {
     const sim = new SkiSimulation({
       seed: 911,
       gameMode: 'campaign',
@@ -1284,35 +1349,38 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       const st = sim.getState();
       const neutral = createMutablePlayerIntent();
 
-      // Verify the initial FIRST CHAPTER gate landmark is placed on the entry stretch
+      // 1. Chapter 1 initial start carries a CHAPTER 1 gate at s = CHAPTER_START_GATE_S
       const entryGate = st.trailWindow.curr.landmarks.find(
-        (lm) => lm.badgeStageId === GOAL_FIRST_CHAPTER_SIGN_ID,
+        (lm) => lm.badgeStageId === getChapterSignId(1),
       );
       expect(entryGate).toBeDefined();
       expect(entryGate!.kind).toBe('forkArch');
-      expect(entryGate!.s).toBe(GOAL_FIRST_CHAPTER_GATE_S);
+      expect(entryGate!.s).toBe(CHAPTER_START_GATE_S);
+      expect(entryGate!.x).toBe(0);
 
       // Hidden while awaiting push-off
       expect(st.pushOff?.ready).toBe(true);
       expect(st.campaign.transition.active).toBe(false);
 
-      // Push off and ski until just before the gate: banner has not appeared yet
+      // Push off and ski until crossing the gate (~2s)
       sim.savePreviousPoses();
       sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
       expect(st.pushOff?.ready).toBe(false);
 
-      let reachedGate = false;
+      let ticksToGate = -1;
       for (let i = 0; i < 300; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, neutral);
-        if (st.surfaceSample.s < GOAL_FIRST_CHAPTER_GATE_S) {
+        if (st.surfaceSample.s < CHAPTER_START_GATE_S) {
           expect(st.campaign.transition.active).toBe(false);
         } else {
-          reachedGate = true;
+          ticksToGate = i + 1;
           break;
         }
       }
-      expect(reachedGate).toBe(true);
+      expect(ticksToGate).toBeGreaterThan(0);
+      expect(ticksToGate * FIXED_DT).toBeGreaterThanOrEqual(1.6);
+      expect(ticksToGate * FIXED_DT).toBeLessThanOrEqual(2.4);
       expect(st.campaign.transition.active).toBe(true);
       expect(st.campaign.transition.theme).toBe('dawn_banner');
       expect(st.campaign.transition.phase).toBe('opening');
@@ -1321,29 +1389,124 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.campaign.transition.levelNumber).toBe(1);
       expect(st.campaign.transition.levelName).toBe(st.campaign.levelName);
 
-      // Banner progresses and clears on its own
       for (let i = 0; i < 200 && st.campaign.transition.active; i++) {
         sim.savePreviousPoses();
         sim.step(FIXED_DT, neutral);
       }
       expect(st.campaign.transition.active).toBe(false);
 
-      // Not spawned on retryCurrentLevel(), Chapter 2+, or Endless mode
-      const hasFirstChapterGate = (): boolean =>
-        st.trailWindow.curr.landmarks.some((lm) => lm.badgeStageId === GOAL_FIRST_CHAPTER_SIGN_ID);
+      // 2. Chapters 2..12 direct start / QA jump carry CHAPTER N gate and trigger 'next' banner
+      for (let lvl = 2; lvl <= CAMPAIGN_LEVEL_COUNT; lvl++) {
+        const reason = lvl % 2 === 0 ? 'start' : 'qa';
+        sim.startCampaignLevel(lvl, reason);
+        const gate = st.trailWindow.curr.landmarks.find(
+          (lm) => lm.badgeStageId === getChapterSignId(lvl),
+        );
+        expect(gate, `Chapter ${lvl} gate`).toBeDefined();
+        expect(gate!.s).toBe(CHAPTER_START_GATE_S);
+      }
+      sim.startCampaignLevel(4, 'qa');
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      for (let i = 0; i < 240 && st.surfaceSample.s < CHAPTER_START_GATE_S; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.kind).toBe('next');
+      expect(st.campaign.transition.levelNumber).toBe(4);
 
+      // 3. Pause -> Retry Chapter carries CHAPTER N gate and triggers 'replay' banner
       sim.retryCurrentLevel();
-      expect(hasFirstChapterGate()).toBe(false);
+      const retryGate = st.trailWindow.curr.landmarks.find(
+        (lm) => lm.badgeStageId === getChapterSignId(4),
+      );
+      expect(retryGate).toBeDefined();
+      expect(retryGate!.s).toBe(CHAPTER_START_GATE_S);
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      for (let i = 0; i < 240 && st.surfaceSample.s < CHAPTER_START_GATE_S; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.kind).toBe('replay');
+      expect(st.campaign.transition.levelNumber).toBe(4);
 
-      sim.startCampaignLevel(2, 'start');
-      expect(hasFirstChapterGate()).toBe(false);
+      // 4. Nightfall timeout retry keeps physical CHAPTER N gate without double-bannering or cutting whiteout tail
+      sim.startCampaignLevel(6, 'qa');
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      sim.setClockElapsedRatio(0.999);
+      for (let i = 0; i < 420 && st.campaign.transition.phase !== 'awaiting_push_off'; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.phase).toBe('awaiting_push_off');
+      const timeoutGate = st.trailWindow.curr.landmarks.find(
+        (lm) => lm.badgeStageId === getChapterSignId(6),
+      );
+      expect(timeoutGate).toBeDefined();
+      expect(timeoutGate!.s).toBe(CHAPTER_START_GATE_S);
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      let sawWhiteoutTailPastGate = false;
+      for (let i = 0; i < 240 && st.surfaceSample.s < CHAPTER_START_GATE_S + 2; i++) {
+        sim.step(FIXED_DT, neutral);
+        expect(st.campaign.transition.theme).not.toBe('dawn_banner');
+        if (
+          st.surfaceSample.s >= CHAPTER_START_GATE_S &&
+          st.campaign.transition.whiteoutIntensity > 0
+        ) {
+          sawWhiteoutTailPastGate = true;
+        }
+      }
+      expect(st.surfaceSample.s).toBeGreaterThanOrEqual(CHAPTER_START_GATE_S);
+      expect(sawWhiteoutTailPastGate).toBe(true);
 
+      // 5. Restart start triggers 'restart' banner at CHAPTER 1 gate
+      sim.startCampaignLevel(1, 'restart');
+      const restartGate = st.trailWindow.curr.landmarks.find(
+        (lm) => lm.badgeStageId === getChapterSignId(1),
+      );
+      expect(restartGate).toBeDefined();
+      expect(restartGate!.s).toBe(CHAPTER_START_GATE_S);
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+      for (let i = 0; i < 240 && st.surfaceSample.s < CHAPTER_START_GATE_S; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.transition.active).toBe(true);
+      expect(st.campaign.transition.kind).toBe('restart');
+      expect(st.campaign.transition.levelNumber).toBe(1);
+
+      // 6. Default push-off travel time stays ~2s (1.5-2.5s) across slow and fast skier/chapter pairs
+      const timingChecks: ReadonlyArray<{ lvl: number; skierId: string }> = [
+        { lvl: 1, skierId: 'skier_badger' },
+        { lvl: 1, skierId: 'skier_fox' },
+        { lvl: 12, skierId: 'skier_fox' },
+        { lvl: 12, skierId: 'skier_jackalope' },
+      ];
+      for (const tc of timingChecks) {
+        sim.setSkier(tc.skierId);
+        sim.startCampaignLevel(tc.lvl, 'qa');
+        sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0, pushOffPower: 0.5 });
+        let ticks = -1;
+        for (let i = 0; i < 300; i++) {
+          sim.step(FIXED_DT, neutral);
+          if (st.surfaceSample.s >= CHAPTER_START_GATE_S) {
+            ticks = i + 1;
+            break;
+          }
+        }
+        expect(ticks, `Ch ${tc.lvl} (${tc.skierId}) reached gate`).toBeGreaterThan(0);
+        const elapsedSec = ticks * FIXED_DT;
+        expect(elapsedSec, `Ch ${tc.lvl} (${tc.skierId}) time ${elapsedSec.toFixed(2)}s`).toBeGreaterThanOrEqual(1.5);
+        expect(elapsedSec, `Ch ${tc.lvl} (${tc.skierId}) time ${elapsedSec.toFixed(2)}s`).toBeLessThanOrEqual(2.5);
+      }
+      sim.setSkier('skier_fox');
+
+      // 7. Endless Slopes direct start has NO chapter gate
       sim.startEndlessMode(911);
-      expect(hasFirstChapterGate()).toBe(false);
+      expect(st.trailWindow.curr.landmarks).toHaveLength(0);
 
-      // Interrupting Chapter 1 before reaching s = 28m via jumpToGoalStageForQA() clears pending gate
+      // 8. Interrupting Chapter 1 before reaching s = 28m via jumpToGoalStageForQA() clears pending gate
       sim.startCampaignLevel(1, 'start');
-      expect(hasFirstChapterGate()).toBe(true);
+      expect(
+        st.trailWindow.curr.landmarks.some((lm) => lm.badgeStageId === getChapterSignId(1)),
+      ).toBe(true);
       expect(sim.jumpToGoalStageForQA()).toBe(true);
       for (let i = 0; i < 180; i++) {
         sim.step(FIXED_DT, neutral);

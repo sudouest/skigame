@@ -3,7 +3,7 @@ import { clamp, damp, lerp, wrapAngle } from '../core/math';
 import { normalizeSeedUint } from '../core/rng';
 import {
   CAMPAIGN_LEVEL_COUNT,
-  GOAL_FIRST_CHAPTER_GATE_S,
+  CHAPTER_START_GATE_S,
   LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
   type GoalGateChoice,
@@ -231,8 +231,9 @@ export class SkiSimulation {
   private progressiveDifficulty: boolean;
   private forkMode: TrailForkMode;
   private awaitingStartPushOff = false;
-  private firstChapterGatePending = false;
-  private firstChapterGateSegId = -1;
+  private chapterStartGatePending = false;
+  private chapterStartGateSegId = -1;
+  private chapterStartGateBannerKind: 'next' | 'replay' | 'restart' = 'next';
   private goalPushedOff = false;
   private readonly mutablePushOffState: {
     ready: boolean;
@@ -638,7 +639,8 @@ export class SkiSimulation {
       maxTimeSec: started.levelDef.clockLimitSec,
       initialClockSec: started.levelDef.clockLimitSec,
       startWithLevelEntry: true,
-      startWithFirstChapterGate: reason === 'start' && targetLevel === 1,
+      startBannerKind:
+        reason === 'replay' ? 'replay' : reason === 'restart' ? 'restart' : 'next',
     });
     this.emitLevelStarted(
       started.levelDef.levelNumber,
@@ -667,6 +669,7 @@ export class SkiSimulation {
       maxTimeSec: retry.levelDef.clockLimitSec,
       initialClockSec: retry.levelDef.clockLimitSec,
       startWithLevelEntry: true,
+      startBannerKind: 'replay',
     });
     this.emitLevelStarted(
       retry.levelDef.levelNumber,
@@ -708,8 +711,8 @@ export class SkiSimulation {
     this.levelTransition.cancel(this.campaignController);
     this.daylightClock.cancelDawnSweep();
     this.awaitingStartPushOff = false;
-    this.firstChapterGatePending = false;
-    this.firstChapterGateSegId = -1;
+    this.chapterStartGatePending = false;
+    this.chapterStartGateSegId = -1;
     this.goalPushedOff = false;
 
     // If the skier just crossed a Goal gate onto one of the 3 exit segments before pruneDistanceM,
@@ -998,17 +1001,21 @@ export class SkiSimulation {
     // 4. Advance 4-slot TrailWindow, prune unchosen forks / old segments & update campaign state
     const activeSeg = this.stepTrailProgressionAndCampaign(dt, stepDistXZ);
 
-    if (this.firstChapterGatePending && !this.awaitingStartPushOff) {
+    if (this.chapterStartGatePending && !this.awaitingStartPushOff) {
       if (this.levelTransition.getPhase() !== 'none' || inGoalAtStart) {
-        this.firstChapterGatePending = false;
-        this.firstChapterGateSegId = -1;
+        this.chapterStartGatePending = false;
+        this.chapterStartGateSegId = -1;
       } else if (
-        this.trailWindow.curr.id !== this.firstChapterGateSegId ||
-        this.state.surfaceSample.s >= GOAL_FIRST_CHAPTER_GATE_S
+        this.trailWindow.curr.id !== this.chapterStartGateSegId ||
+        this.state.surfaceSample.segmentId !== this.chapterStartGateSegId ||
+        this.state.surfaceSample.s >= CHAPTER_START_GATE_S
       ) {
-        this.firstChapterGatePending = false;
-        this.firstChapterGateSegId = -1;
-        this.levelTransition.beginChapterBanner(this.campaignController);
+        this.chapterStartGatePending = false;
+        this.chapterStartGateSegId = -1;
+        this.levelTransition.beginChapterBanner(
+          this.campaignController,
+          this.chapterStartGateBannerKind,
+        );
       }
     }
 
@@ -1276,7 +1283,7 @@ export class SkiSimulation {
     initialClockSec: number;
     preserveTransition?: boolean;
     startWithLevelEntry?: boolean;
-    startWithFirstChapterGate?: boolean;
+    startBannerKind?: 'next' | 'replay' | 'restart';
   }): void {
     if (!params.preserveTransition) {
       this.levelTransition.cancel(this.campaignController);
@@ -1300,8 +1307,9 @@ export class SkiSimulation {
     this.state.gameOver = false;
     const startStationary = Boolean(params.startWithLevelEntry);
     this.awaitingStartPushOff = startStationary;
-    this.firstChapterGatePending = false;
-    this.firstChapterGateSegId = -1;
+    this.chapterStartGatePending = false;
+    this.chapterStartGateSegId = -1;
+    this.chapterStartGateBannerKind = 'next';
     this.goalPushedOff = false;
     this.daylightClock.resetForWorld(
       this.state,
@@ -1347,11 +1355,17 @@ export class SkiSimulation {
       progressiveDifficulty: this.progressiveDifficulty,
       campaignTree: params.campaignTree,
       startWithLevelEntry: params.startWithLevelEntry,
-      startWithFirstChapterGate: params.startWithFirstChapterGate,
     });
-    if (params.startWithFirstChapterGate) {
-      this.firstChapterGatePending = true;
-      this.firstChapterGateSegId = this.trailWindow.curr.id;
+    if (
+      !params.preserveTransition &&
+      params.gameMode === 'campaign' &&
+      this.trailWindow.curr.isLevelEntry &&
+      this.trailWindow.curr.goalBranchChoice === null &&
+      this.trailWindow.curr.branchCampaignTree !== null
+    ) {
+      this.chapterStartGatePending = true;
+      this.chapterStartGateSegId = this.trailWindow.curr.id;
+      this.chapterStartGateBannerKind = params.startBannerKind ?? 'next';
     }
     this.rebuildSpatialGrids();
 

@@ -48,13 +48,13 @@ The live game (`src/main.ts`) launches in **Alpine Journey** campaign mode (`gam
 
 Each `CampaignLevelDef` configures a `CampaignTreeConfig` passed into `TrailWindow`:
 
-- **Entry & Modifiers:** Opens with a `175 m` (`LEVEL_ENTRY_LENGTH_M`) segment carrying the level's `extraHalfWidthM`, `pitchScale`, `obstacleSpacingScale`, and `creaturesEnabled` flags.
+- **Entry & Modifiers:** Opens with a `175 m` (`LEVEL_ENTRY_LENGTH_M`) quiet entry segment carrying the level's `extraHalfWidthM`, `pitchScale`, `obstacleSpacingScale`, and `creaturesEnabled` flags. Every chapter entry segment owns a chapter gate: Goal-Stage-spawned entries carry **Replay Chapter** / **Next Chapter** (or **Endless Slopes**) / **Begin Again** at `s = 0`, while all other chapter entries carry a **Chapter N** gate at `s = 28 m` (~2 s after push-off).
 - **Bands & Depth:**
   - **Badger Band (Levels 1–3):** `treeDepth` 2–3, `powder-bowl` / `sunny-blue` / `granite-gorge`, wider & gentler slopes (bears disabled on Levels 1–2).
   - **Gnome Band (Levels 4–6):** `treeDepth` 3–4, introduces `icy-black`.
   - **Fox Band (Levels 7–9):** `treeDepth` 4–5, introduces `blizzard-ridge`.
   - **Jackalope Band (Levels 10–12):** `treeDepth` 5–6, full speed `icy-black` / `blizzard-ridge` runs.
-- **Goal Stage (`125 m` × `±30 m`):** Displays finish arch (`s = 4 m`), stop target (`s = 68 m`), and 3-way choice gates (`s = 125 m`, lanes split at `±9.25 m`: **Replay** left, **Next / Endless Slopes** center, **Restart** right). `TrailLookaheadTree` pre-generates seamless continuation trees behind all 3 gates.
+- **Goal Stage (`125 m` × `±30 m`):** Displays the finish arch (`s = 4 m`) and stop target (`s = 68 m`). `TrailLookaheadTree` pre-generates seamless continuation entry trees behind all 3 choice lanes (`±18.5 m` and `0 m`), each starting with its own chapter gate at `s = 0` (also surfaced via `TrailWindowView.lookaheadLandmarks` during approach so gates never pop in on promotion).
 
 ---
 

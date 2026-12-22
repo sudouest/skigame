@@ -232,6 +232,16 @@ export class LandmarkStreamer {
       }
     }
 
+    const lookahead = trailWindow.lookaheadLandmarks;
+    if (lookahead) {
+      for (let i = 0; i < lookahead.length; i++) {
+        const lm = lookahead[i]!;
+        if (this.seenIdsScratch.has(lm.id)) continue;
+        this.seenIdsScratch.add(lm.id);
+        this.reconcileLandmark(0, lm);
+      }
+    }
+
     this.staleIdsScratch.length = 0;
     for (const id of this.activeRecords.keys()) {
       if (!this.seenIdsScratch.has(id)) {
