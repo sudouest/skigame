@@ -8,6 +8,7 @@ export const WEATHER_SUNNY: WeatherProfile = {
   fogMaxDist: 320,
   blizzardDim: 0,
   durationRangeSec: [30, 60],
+  precipitationStyle: 'sunny',
 };
 
 export const WEATHER_CRISP_MOUNTAIN: WeatherProfile = {
@@ -18,6 +19,7 @@ export const WEATHER_CRISP_MOUNTAIN: WeatherProfile = {
   fogMaxDist: 210,
   blizzardDim: 0.12,
   durationRangeSec: [25, 50],
+  precipitationStyle: 'crisp',
 };
 
 export const WEATHER_BLIZZARD: WeatherProfile = {
@@ -28,6 +30,7 @@ export const WEATHER_BLIZZARD: WeatherProfile = {
   fogMaxDist: 125,
   blizzardDim: 0.35,
   durationRangeSec: [18, 35],
+  precipitationStyle: 'blizzard',
 };
 
 export const STAGE_IDS = {
