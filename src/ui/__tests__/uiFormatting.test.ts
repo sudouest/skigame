@@ -309,6 +309,29 @@ describe('UI formatting & architectural isolation', () => {
     expect(HUD_STYLES).toContain('.sg-pause-scrim');
     expect(HUD_STYLES).toContain('.sg-page-flip-fwd');
     expect(HUD_STYLES).toContain('.sg-page-flip-back');
+    const flipFwdRule = /\.sg-page-flip-fwd\s*\{([^}]*)\}/.exec(HUD_STYLES)?.[1] ?? '';
+    const flipBackRule = /\.sg-page-flip-back\s*\{([^}]*)\}/.exec(HUD_STYLES)?.[1] ?? '';
+    expect(flipFwdRule).toContain('transform-origin: left center;');
+    expect(flipBackRule).toContain('transform-origin: left center;');
+    const menuPageRule = /\.sg-menu-page\s*\{([^}]*)\}/.exec(HUD_STYLES)?.[1] ?? '';
+    const helpPageRule = /\.sg-help-page\s*\{([^}]*)\}/.exec(HUD_STYLES)?.[1] ?? '';
+    expect(menuPageRule).toContain('position: absolute;');
+    expect(menuPageRule).toContain('inset: 0;');
+    expect(helpPageRule).toContain('position: absolute;');
+    expect(helpPageRule).toContain('inset: 0;');
+    const spreadTurnRule =
+      /\.sg-book-spread\s*>\s*\.sg-page-flip-fwd,\s*\.sg-book-spread\s*>\s*\.sg-page-flip-back\s*\{([^}]*)\}/.exec(
+        HUD_STYLES,
+      )?.[1] ?? '';
+    expect(spreadTurnRule).toContain('z-index: 4;');
+    const pageCurlRule = /\.sg-book-page-curl\s*\{([^}]*)\}/.exec(HUD_STYLES)?.[1] ?? '';
+    expect(pageCurlRule).toContain('z-index: 3;');
+    const bookSpreadRule = /\.sg-book-spread\s*\{([^}]*)\}/.exec(HUD_STYLES)?.[1] ?? '';
+    expect(bookSpreadRule).toContain('overflow: visible;');
+    expect(bookSpreadRule).not.toContain('overflow: hidden;');
+    expect(HUD_STYLES).not.toMatch(/\.sg-book-gutter\s*\{\s*display:\s*block;/);
+    expect(HUD_STYLES).toContain(".sg-overlay[data-mode='cover'],\n.sg-overlay[data-mode='start'],\n.sg-overlay[data-mode='help']");
+    expect(HUD_STYLES).not.toContain('#142231');
     expect(HUD_STYLES).toContain('.sg-cover-back-tab');
     expect(HUD_STYLES).toContain('.sg-cover-closing');
     expect(HUD_STYLES).toContain('grid-template-columns: repeat(6, minmax(0, 1fr));');

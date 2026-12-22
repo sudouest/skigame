@@ -92,8 +92,9 @@ const LAZY_HINT_DELAY_SEC = 8.0;
 const DELIVERY_POPUP_POOL_SIZE = 4;
 const DEV_UNLOCK_TAP_COUNT = 5;
 const DEV_UNLOCK_TAP_MAX_GAP_MS = 800;
-const COVER_OPEN_ANIM_MS = 480;
-const COVER_CLOSE_ANIM_MS = 440;
+const COVER_OPEN_ANIM_MS = 460;
+const COVER_CLOSE_ANIM_MS = 460;
+const PAGE_TURN_ANIM_MS = 460;
 const BOOK_EXIT_ANIM_MS = 440;
 const PAUSE_EXIT_ANIM_MS = 240;
 const BOOK_SWIPE_MIN_DX_PX = 56;
@@ -329,6 +330,7 @@ export class GameUI {
   private readonly chapterButtons = new Map<number, HTMLButtonElement>();
   private coverOpenTimerId: ReturnType<typeof setTimeout> | null = null;
   private coverCloseTimerId: ReturnType<typeof setTimeout> | null = null;
+  private pageTurnTimerId: ReturnType<typeof setTimeout> | null = null;
   private bookExitTimerId: ReturnType<typeof setTimeout> | null = null;
   private pauseExitTimerId: ReturnType<typeof setTimeout> | null = null;
   private shakeTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -1440,6 +1442,7 @@ export class GameUI {
     const chapterHeader = this.createSectionHeader(doc, 'Chapter Select');
     const chapterGrid = doc.createElement('div');
     chapterGrid.className = 'sg-chapter-grid';
+    const decodedBands = new Set<string>();
     for (const lvl of getAllCampaignLevels()) {
       const info = formatChapterStampLabel(lvl);
       const btn = doc.createElement('button');
@@ -1459,6 +1462,12 @@ export class GameUI {
       img.alt = '';
       img.style.objectPosition = getChapterStampCropPosition(lvl.levelNumber, lvl.band);
       this.setAttr(img, 'aria-hidden', 'true');
+      this.setAttr(img, 'decoding', 'sync');
+      this.setAttr(img, 'loading', 'eager');
+      if (!decodedBands.has(lvl.band) && typeof img.decode === 'function') {
+        decodedBands.add(lvl.band);
+        void img.decode().catch(() => {});
+      }
       const lockEl = doc.createElement('span');
       lockEl.className = 'sg-chapter-lock';
       lockEl.innerHTML = CHAPTER_LOCK_SVG;
@@ -1541,7 +1550,11 @@ export class GameUI {
     vistaImg.className = 'sg-menu-vista-img';
     vistaImg.src = MENU_VISTA_URL;
     vistaImg.alt = 'Snowy alpine ski valley with chalet cabin and mountain peaks';
-    this.setAttr(vistaImg, 'decoding', 'async');
+    this.setAttr(vistaImg, 'decoding', 'sync');
+    this.setAttr(vistaImg, 'loading', 'eager');
+    if (typeof vistaImg.decode === 'function') {
+      void vistaImg.decode().catch(() => {});
+    }
     vistaWrap.appendChild(vistaImg);
 
     this.overlaySubEl = doc.createElement('p');
@@ -1682,7 +1695,11 @@ export class GameUI {
     missionImg.className = 'sg-help-art-img';
     missionImg.src = HELP_MISSION_URL;
     missionImg.alt = 'Courier delivering gifts past a slalom gate to village children';
-    this.setAttr(missionImg, 'decoding', 'async');
+    this.setAttr(missionImg, 'decoding', 'sync');
+    this.setAttr(missionImg, 'loading', 'eager');
+    if (typeof missionImg.decode === 'function') {
+      void missionImg.decode().catch(() => {});
+    }
     missionArtWrap.appendChild(missionImg);
     const missionCopy = doc.createElement('div');
     missionCopy.className = 'sg-help-panel-copy';
@@ -1706,7 +1723,11 @@ export class GameUI {
     hazardsImg.className = 'sg-help-art-img';
     hazardsImg.src = HELP_HAZARDS_URL;
     hazardsImg.alt = 'Alpine boulders, pine trees, icy patch, patrolling bear, and blizzard';
-    this.setAttr(hazardsImg, 'decoding', 'async');
+    this.setAttr(hazardsImg, 'decoding', 'sync');
+    this.setAttr(hazardsImg, 'loading', 'eager');
+    if (typeof hazardsImg.decode === 'function') {
+      void hazardsImg.decode().catch(() => {});
+    }
     hazardsArtWrap.appendChild(hazardsImg);
     const hazardsCopy = doc.createElement('div');
     hazardsCopy.className = 'sg-help-panel-copy';
@@ -2736,6 +2757,10 @@ export class GameUI {
       clearTimeout(this.coverCloseTimerId);
       this.coverCloseTimerId = null;
     }
+    if (this.pageTurnTimerId !== null) {
+      clearTimeout(this.pageTurnTimerId);
+      this.pageTurnTimerId = null;
+    }
     if (this.bookExitTimerId !== null) {
       clearTimeout(this.bookExitTimerId);
       this.bookExitTimerId = null;
@@ -3122,21 +3147,6 @@ export class GameUI {
     if (typeof this.callbacks.onOpenBook !== 'function') return;
     this.coverActivated = true;
     this.clearCoverCloseTimer();
-    if (!this.prefersReducedMotion && typeof setTimeout === 'function') {
-      this.coverStageEl.classList.add('sg-cover-opening');
-      if (this.coverOpenTimerId !== null) {
-        clearTimeout(this.coverOpenTimerId);
-      }
-      this.coverOpenTimerId = setTimeout(() => {
-        this.coverOpenTimerId = null;
-        if (!this.disposed) {
-          this.coverStageEl.classList.remove('sg-cover-opening');
-          if (this.lastOverlayMode !== 'cover') {
-            this.coverStageEl.classList.add('sg-hidden');
-          }
-        }
-      }, COVER_OPEN_ANIM_MS);
-    }
     this.callbacks.onOpenBook(source);
   }
 
@@ -3172,6 +3182,15 @@ export class GameUI {
     }
     this.coverStageEl.classList.remove('sg-cover-closing');
     this.bookStageEl.classList.remove('sg-book-closing');
+  }
+
+  private clearPageTurnTimer(): void {
+    if (this.pageTurnTimerId !== null) {
+      clearTimeout(this.pageTurnTimerId);
+      this.pageTurnTimerId = null;
+    }
+    this.menuPageEl.classList.remove('sg-page-flip-fwd', 'sg-page-flip-back');
+    this.helpPageEl.classList.remove('sg-page-flip-fwd', 'sg-page-flip-back');
   }
 
   private clearPauseExitTimer(): void {
@@ -3394,18 +3413,48 @@ export class GameUI {
         this.clearBookExitVeil();
         this.hidePauseBookmarkImmediate();
         this.overlayEl.dataset.mode = 'start';
-        if (this.coverOpenTimerId === null) {
-          this.coverStageEl.classList.add('sg-hidden');
-        }
+        // Unhide and prepare the stationary Main Menu underneath BEFORE starting any cover turn
         this.bookStageEl.classList.remove('sg-hidden');
-        this.menuPageEl.classList.remove('sg-hidden', 'sg-page-flip-fwd', 'sg-page-flip-back');
-        if (prevMode === 'cover' || prevMode === 'paused' || prevMode === 'gameover') {
-          this.menuPageEl.classList.add('sg-page-flip-back');
-        }
+        this.clearPageTurnTimer();
+        this.menuPageEl.classList.remove('sg-hidden');
         this.helpPageEl.classList.add('sg-hidden');
         this.syncCoverBackVisibility(typeof this.callbacks.onCloseBook === 'function');
         this.gameoverWrapEl.classList.add('sg-hidden');
         this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
+
+        if (prevMode === 'cover' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
+          this.clearCoverOpenTimer();
+          void this.bookStageEl.offsetWidth;
+          this.coverStageEl.classList.remove('sg-hidden');
+          void this.coverBookEl.offsetWidth;
+          this.coverStageEl.classList.add('sg-cover-opening');
+          this.coverOpenTimerId = setTimeout(() => {
+            this.coverOpenTimerId = null;
+            if (!this.disposed) {
+              this.coverStageEl.classList.remove('sg-cover-opening');
+              if (this.lastOverlayMode !== 'cover') {
+                this.coverStageEl.classList.add('sg-hidden');
+              }
+            }
+          }, COVER_OPEN_ANIM_MS);
+        } else {
+          this.clearCoverOpenTimer();
+          this.coverStageEl.classList.add('sg-hidden');
+          // Keep Main Menu stationary when the cover swings away; only animate in from pause/gameover
+          if (
+            (prevMode === 'paused' || prevMode === 'gameover') &&
+            !this.prefersReducedMotion &&
+            typeof setTimeout === 'function'
+          ) {
+            this.menuPageEl.classList.add('sg-page-flip-back');
+            this.pageTurnTimerId = setTimeout(() => {
+              this.pageTurnTimerId = null;
+              if (!this.disposed) {
+                this.menuPageEl.classList.remove('sg-page-flip-back');
+              }
+            }, PAGE_TURN_ANIM_MS);
+          }
+        }
       } else if (overlayMode === 'paused') {
         this.closeBookActivated = false;
         this.closeSubpages();
@@ -3482,9 +3531,10 @@ export class GameUI {
       this.settingsBackdropEl.classList.add('sg-hidden');
       this.setAttr(this.settingsBtn, 'aria-expanded', 'false');
     }
+    this.clearPageTurnTimer();
+    this.helpPageEl.classList.add('sg-hidden');
     if (this.helpOpen) {
       this.helpOpen = false;
-      this.helpPageEl.classList.add('sg-hidden');
       this.setAttr(this.helpBtn, 'aria-expanded', 'false');
       this.setAttr(this.bookmarkHelpBtn, 'aria-expanded', 'false');
     }
@@ -3500,6 +3550,8 @@ export class GameUI {
   private setHelpOpen(open: boolean, origin?: 'start' | 'paused'): void {
     if (open) {
       this.setSettingsOpen(false);
+      this.clearCoverOpenTimer();
+      this.clearPageTurnTimer();
       this.helpOrigin = origin ?? (this.lastOverlayMode === 'paused' ? 'paused' : 'start');
       this.helpOpen = true;
       this.overlayEl.dataset.mode = 'help';
@@ -3507,9 +3559,40 @@ export class GameUI {
       this.hidePauseBookmarkImmediate();
       this.gameoverWrapEl.classList.add('sg-hidden');
       this.bookStageEl.classList.remove('sg-hidden');
-      this.menuPageEl.classList.add('sg-hidden');
-      this.helpPageEl.classList.remove('sg-hidden', 'sg-page-flip-back');
-      this.helpPageEl.classList.add('sg-page-flip-fwd');
+      this.helpPageEl.classList.remove('sg-hidden');
+
+      if (this.helpOrigin === 'start' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
+        // Ensure Help layout is committed before Menu starts its turn animation
+        void this.helpPageEl.offsetWidth;
+        // Forward turn: outgoing front page (Menu) swings away while Help sits stationary underneath
+        this.menuPageEl.classList.remove('sg-hidden');
+        this.menuPageEl.classList.add('sg-page-flip-fwd');
+        this.pageTurnTimerId = setTimeout(() => {
+          this.pageTurnTimerId = null;
+          if (!this.disposed) {
+            this.menuPageEl.classList.remove('sg-page-flip-fwd');
+            if (this.helpOpen) {
+              this.menuPageEl.classList.add('sg-hidden');
+            }
+          }
+        }, PAGE_TURN_ANIM_MS);
+      } else {
+        this.menuPageEl.classList.add('sg-hidden');
+        if (
+          this.helpOrigin === 'paused' &&
+          !this.prefersReducedMotion &&
+          typeof setTimeout === 'function'
+        ) {
+          this.helpPageEl.classList.add('sg-page-flip-back');
+          this.pageTurnTimerId = setTimeout(() => {
+            this.pageTurnTimerId = null;
+            if (!this.disposed) {
+              this.helpPageEl.classList.remove('sg-page-flip-back');
+            }
+          }, PAGE_TURN_ANIM_MS);
+        }
+      }
+
       this.syncCoverBackVisibility(true);
       this.setAttr(this.helpBtn, 'aria-expanded', String(this.helpOrigin === 'start'));
       this.setAttr(this.bookmarkHelpBtn, 'aria-expanded', String(this.helpOrigin === 'paused'));
@@ -3518,12 +3601,12 @@ export class GameUI {
 
     if (!this.helpOpen) return;
     this.helpOpen = false;
-    this.helpPageEl.classList.add('sg-hidden');
-    this.helpPageEl.classList.remove('sg-page-flip-fwd');
+    this.clearPageTurnTimer();
     this.setAttr(this.helpBtn, 'aria-expanded', 'false');
     this.setAttr(this.bookmarkHelpBtn, 'aria-expanded', 'false');
 
     if (this.helpOrigin === 'paused' && this.lastOverlayMode === 'paused') {
+      this.helpPageEl.classList.add('sg-hidden');
       this.overlayEl.dataset.mode = 'paused';
       this.bookStageEl.classList.add('sg-hidden');
       this.syncCoverBackVisibility(false);
@@ -3535,9 +3618,30 @@ export class GameUI {
     ) {
       this.overlayEl.dataset.mode = 'start';
       this.bookStageEl.classList.remove('sg-hidden');
-      this.menuPageEl.classList.remove('sg-hidden', 'sg-page-flip-fwd');
-      this.menuPageEl.classList.add('sg-page-flip-back');
+      this.menuPageEl.classList.remove('sg-hidden');
+
+      if (!this.prefersReducedMotion && typeof setTimeout === 'function') {
+        // Ensure Menu layout is committed before starting the backward turn animation
+        void this.menuPageEl.offsetWidth;
+        // Backward turn: incoming page (Menu) swings in over the stationary Help page underneath
+        this.helpPageEl.classList.remove('sg-hidden');
+        this.menuPageEl.classList.add('sg-page-flip-back');
+        this.pageTurnTimerId = setTimeout(() => {
+          this.pageTurnTimerId = null;
+          if (!this.disposed) {
+            this.menuPageEl.classList.remove('sg-page-flip-back');
+            if (!this.helpOpen) {
+              this.helpPageEl.classList.add('sg-hidden');
+            }
+          }
+        }, PAGE_TURN_ANIM_MS);
+      } else {
+        this.helpPageEl.classList.add('sg-hidden');
+      }
+
       this.syncCoverBackVisibility(typeof this.callbacks.onCloseBook === 'function');
+    } else {
+      this.helpPageEl.classList.add('sg-hidden');
     }
   }
 

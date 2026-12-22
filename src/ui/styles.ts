@@ -795,11 +795,7 @@ export const HUD_STYLES = `
   z-index: 10;
 }
 
-.sg-overlay[data-mode='cover'] {
-  background: #F2E7D2;
-  background-image: radial-gradient(circle at 50% 42%, #FAF3E3 0%, #EFE1C6 70%, #E1CEAD 100%);
-}
-
+.sg-overlay[data-mode='cover'],
 .sg-overlay[data-mode='start'],
 .sg-overlay[data-mode='help'] {
   background: #3B281B;
@@ -893,7 +889,9 @@ export const HUD_STYLES = `
   overflow: visible;
   box-sizing: border-box;
   transform-origin: left center;
-  transition: transform 0.48s cubic-bezier(0.32, 0.08, 0.24, 1), opacity 0.42s ease;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform, opacity;
 }
 
 .sg-cover-book::before {
@@ -926,19 +924,29 @@ export const HUD_STYLES = `
   z-index: 2;
 }
 
+@keyframes sg-cover-open-out {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: rotateY(-96deg);
+    opacity: 0;
+  }
+}
+
 .sg-cover-stage.sg-cover-opening .sg-cover-book {
-  transform: perspective(1800px) rotateY(-96deg);
-  opacity: 0;
+  animation: sg-cover-open-out 0.44s cubic-bezier(0.32, 0.08, 0.24, 1) forwards;
   pointer-events: none;
 }
 
 @keyframes sg-cover-close-in {
   0% {
-    transform: perspective(1800px) rotateY(-96deg);
+    transform: rotateY(-96deg);
     opacity: 0;
   }
   100% {
-    transform: perspective(1800px) rotateY(0deg);
+    transform: rotateY(0deg);
     opacity: 1;
   }
 }
@@ -1255,7 +1263,8 @@ export const HUD_STYLES = `
     8px 0 0 #EFE2C8,
     0 3px 0 #C9B28B,
     0 6px 0 #E9D9BB;
-  overflow: hidden;
+  /* Keep overflow visible so 3D perspective page turns can flare past the top/bottom edges */
+  overflow: visible;
   perspective: 1800px;
   box-sizing: border-box;
 }
@@ -1326,7 +1335,7 @@ export const HUD_STYLES = `
   width: 28px;
   height: 28px;
   pointer-events: none;
-  z-index: 5;
+  z-index: 3;
   background: linear-gradient(
     135deg,
     rgba(247, 238, 219, 0) 0%,
@@ -1336,38 +1345,73 @@ export const HUD_STYLES = `
     #E0CAA4 100%
   );
   border-top-left-radius: 6px;
+  border-bottom-right-radius: 8px;
   box-shadow: -2px -2px 4px rgba(72, 48, 28, 0.14);
 }
 
-/* Spine sweep + page-turn keyframes between Menu <-> Help */
+/* Spine-hinged page-turn keyframes matching the cover open/close animation:
+ * - .sg-page-flip-fwd: outgoing front page turns away (0deg -> -96deg, fading out)
+ *   revealing the stationary page underneath.
+ * - .sg-page-flip-back: incoming page turns back in (-96deg -> 0deg, fading in)
+ *   covering the stationary page underneath. */
 @keyframes sg-page-flip-in-fwd {
   0% {
-    opacity: 0;
-    transform: perspective(1400px) rotateY(14deg) translateX(22px);
+    opacity: 1;
+    transform: rotateY(0deg);
   }
   100% {
-    opacity: 1;
-    transform: perspective(1400px) rotateY(0deg) translateX(0);
+    opacity: 0;
+    transform: rotateY(-96deg);
   }
 }
 
 @keyframes sg-page-flip-in-back {
   0% {
     opacity: 0;
-    transform: perspective(1400px) rotateY(-14deg) translateX(-22px);
+    transform: rotateY(-96deg);
   }
   100% {
     opacity: 1;
-    transform: perspective(1400px) rotateY(0deg) translateX(0);
+    transform: rotateY(0deg);
   }
 }
 
 .sg-page-flip-fwd {
-  animation: sg-page-flip-in-fwd 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: radial-gradient(circle at 50% 30%, #FCF6E7 0%, #F7EEDB 65%, #EADBC0 100%);
+  border: 1.5px solid #A88760;
+  box-shadow:
+    16px 8px 34px rgba(24, 14, 6, 0.34),
+    inset 18px 0 24px -18px rgba(72, 48, 28, 0.36);
+  transform-origin: left center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform, opacity;
+  animation: sg-page-flip-in-fwd 0.44s cubic-bezier(0.32, 0.08, 0.24, 1) forwards;
+  pointer-events: none;
 }
 
 .sg-page-flip-back {
-  animation: sg-page-flip-in-back 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: radial-gradient(circle at 50% 30%, #FCF6E7 0%, #F7EEDB 65%, #EADBC0 100%);
+  border: 1.5px solid #A88760;
+  box-shadow:
+    16px 8px 34px rgba(24, 14, 6, 0.34),
+    inset 18px 0 24px -18px rgba(72, 48, 28, 0.36);
+  transform-origin: left center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform, opacity;
+  animation: sg-page-flip-in-back 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sg-book-spread > .sg-page-flip-fwd,
+.sg-book-spread > .sg-page-flip-back {
+  z-index: 4;
 }
 
 /* Non-blocking exit page turn reveal when launching into live 3D game */
@@ -1446,10 +1490,12 @@ export const HUD_STYLES = `
  * 3. MAIN MENU PAGE (02_main_menu.jpg)
  * ===================================================================== */
 .sg-menu-page {
-  position: relative;
+  position: absolute;
+  inset: 0;
   z-index: 2;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -2043,10 +2089,12 @@ export const HUD_STYLES = `
  * 4. CONTROLS & HELP BOOK PAGE (03_controls_help.jpg)
  * ===================================================================== */
 .sg-help-page {
-  position: relative;
+  position: absolute;
+  inset: 0;
   z-index: 2;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   display: flex;
   flex-direction: column;
   padding: 24px 14px 16px 20px;
@@ -2912,11 +2960,6 @@ export const HUD_STYLES = `
  * 7. LANDSCAPE TWO-PAGE SPREAD (min-aspect-ratio: 11/10 & min-width: 700px)
  * ===================================================================== */
 @media (min-aspect-ratio: 11/10) and (min-width: 700px) {
-  .sg-overlay[data-mode='cover'] {
-    background: #142231;
-    background-image: radial-gradient(circle at 50% 44%, #1E344A 0%, #12202E 68%, #0C1520 100%);
-  }
-
   .sg-cover-book {
     width: min(94vw, 1060px);
     height: min(90dvh, 668px);
@@ -2967,8 +3010,9 @@ export const HUD_STYLES = `
       0 4px 0 #C9B28B;
   }
 
+  /* Keep pages as a full-width single sheet matching the cover (no central fold shadow) */
   .sg-book-gutter {
-    display: block;
+    display: none;
   }
 
   .sg-book-bough {
@@ -3829,6 +3873,7 @@ export const HUD_STYLES = `
 @media (prefers-reduced-motion: reduce) {
   .sg-page-flip-fwd,
   .sg-page-flip-back,
+  .sg-cover-stage.sg-cover-opening .sg-cover-book,
   .sg-cover-stage.sg-cover-closing .sg-cover-book,
   .sg-book-stage.sg-book-closing,
   .sg-bookmark-wrap.sg-bookmark-entering,
@@ -3842,14 +3887,6 @@ export const HUD_STYLES = `
 
   .sg-pause-scrim {
     transition: none;
-  }
-
-  .sg-cover-book {
-    transition: opacity 0.14s ease;
-  }
-
-  .sg-cover-stage.sg-cover-opening .sg-cover-book {
-    transform: none;
   }
 
   .sg-book-exit-veil {

@@ -340,8 +340,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(helpBtn.attributes['aria-expanded']).toBe('false');
     helpBtn.click();
     expect(helpPage.classList.contains('sg-hidden')).toBe(false);
-    expect(menuPage.classList.contains('sg-hidden')).toBe(true);
-    expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(true);
+    expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(false);
+    expect(helpPage.classList.contains('sg-page-flip-back')).toBe(false);
+    expect(menuPage.classList.contains('sg-page-flip-fwd')).toBe(true);
     expect(overlayEl.dataset.mode).toBe('help');
     expect(helpBtn.attributes['aria-expanded']).toBe('true');
     const initialPrimaryHeading = helpGroups[0]!.findByClass('sg-help-heading')[0]!.textContent;
@@ -355,13 +356,15 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(initialPrimaryHtml).not.toContain('2-finger');
     expect(helpGroups[1]!.classList.contains('sg-hidden')).toBe(true);
     helpCloseBtn.click();
-    expect(helpPage.classList.contains('sg-hidden')).toBe(true);
+    expect(helpPage.classList.contains('sg-hidden')).toBe(false);
+    expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(false);
+    expect(helpPage.classList.contains('sg-page-flip-back')).toBe(false);
     expect(menuPage.classList.contains('sg-hidden')).toBe(false);
     expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
     expect(helpBtn.attributes['aria-expanded']).toBe('false');
     helpBtn.click();
     expect(helpPage.classList.contains('sg-hidden')).toBe(false);
-    expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(true);
+    expect(menuPage.classList.contains('sg-page-flip-fwd')).toBe(true);
 
     // Start + Skier selection + steering toggle controls (inside Settings popover)
     const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
@@ -2365,12 +2368,18 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       expect(openBookCalls).toBe(1);
       expect(openBookSources).toEqual(['pointer']);
 
-      // 2. Main Menu spread (opaque) with Chapter 1-2 unlocked, 3-12 locked
+      // 2. Main Menu spread (opaque, stationary underneath opening cover) with Chapter 1-2 unlocked, 3-12 locked
       update('start', { selectedChapter: 1, highestUnlockedChapter: 2, allChaptersUnlocked: false });
       expect(overlayEl.dataset.mode).toBe('start');
+      expect(coverStage.classList.contains('sg-cover-opening')).toBe(true);
+      expect(coverStage.classList.contains('sg-hidden')).toBe(false);
       expect(bookStage.classList.contains('sg-hidden')).toBe(false);
       expect(menuPage.classList.contains('sg-hidden')).toBe(false);
-      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
+      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(false);
+      expect(menuPage.classList.contains('sg-page-flip-fwd')).toBe(false);
+      vi.advanceTimersByTime(460);
+      expect(coverStage.classList.contains('sg-cover-opening')).toBe(false);
+      expect(coverStage.classList.contains('sg-hidden')).toBe(true);
       expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
       expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
       expect(stamps[0]!.dataset.locked).toBe('false');
@@ -2395,24 +2404,35 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       stamps[11]!.click();
       expect(selectedChapters).toEqual([2, 12]);
 
-      // 3. Open Help from Main Menu -> light page flip forward -> back to Menu -> flip back
+      // 3. Open Help from Main Menu -> outgoing Menu turns away over stationary Help
       mountEl.findByClass('sg-btn-help')[0]!.click();
       expect(overlayEl.dataset.mode).toBe('help');
-      expect(menuPage.classList.contains('sg-hidden')).toBe(true);
+      expect(menuPage.classList.contains('sg-hidden')).toBe(false);
+      expect(menuPage.classList.contains('sg-page-flip-fwd')).toBe(true);
       expect(helpPage.classList.contains('sg-hidden')).toBe(false);
-      expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(true);
+      expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(false);
+      expect(helpPage.classList.contains('sg-page-flip-back')).toBe(false);
       expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
       expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
       expect(coverBackBtn.attributes['aria-label']).toBe('Back to Menu');
+      vi.advanceTimersByTime(460);
+      expect(menuPage.classList.contains('sg-hidden')).toBe(true);
+      expect(menuPage.classList.contains('sg-page-flip-fwd')).toBe(false);
 
+      // Return to Menu -> incoming Menu turns back over stationary Help
       expect(ui.dismissSubpageIfOpen()).toBe(true);
       expect(overlayEl.dataset.mode).toBe('start');
-      expect(helpPage.classList.contains('sg-hidden')).toBe(true);
+      expect(helpPage.classList.contains('sg-hidden')).toBe(false);
+      expect(helpPage.classList.contains('sg-page-flip-fwd')).toBe(false);
+      expect(helpPage.classList.contains('sg-page-flip-back')).toBe(false);
       expect(menuPage.classList.contains('sg-hidden')).toBe(false);
       expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
       expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
       expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
       expect(coverBackBtn.attributes['aria-label']).toBe('Return to Cover');
+      vi.advanceTimersByTime(460);
+      expect(helpPage.classList.contains('sg-hidden')).toBe(true);
+      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(false);
 
       // 3b. Escape closes Settings/Help on Main Menu WITHOUT closing the book to Cover
       settingsBtn.click();
@@ -2443,8 +2463,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       expect(menuEscPrevented).toBe(true);
       expect(closeBookCalls).toBe(1);
 
-      // Cover tab click also triggers onCloseBook once (duplicate ignored)
+      // Cover tab click also triggers onCloseBook once (duplicate ignored) and cancels any in-flight help->start turn
       update('cover', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: false });
+      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(false);
+      expect(helpPage.classList.contains('sg-hidden')).toBe(true);
       expect(coverStage.classList.contains('sg-cover-closing')).toBe(true);
       expect(bookStage.classList.contains('sg-book-closing')).toBe(true);
       expect(bookStage.classList.contains('sg-hidden')).toBe(false);
@@ -2454,11 +2476,12 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       expect(bookStage.classList.contains('sg-book-closing')).toBe(false);
       expect(bookStage.classList.contains('sg-hidden')).toBe(true);
 
-      // Re-open book -> back to Main Menu with preserved chapter 2 selection
+      // Re-open book -> back to Main Menu (stationary under opening cover) with preserved chapter 2 selection
       coverBtn.click();
       expect(openBookCalls).toBe(2);
       update('start', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: false });
-      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(true);
+      expect(menuPage.classList.contains('sg-page-flip-back')).toBe(false);
+      expect(menuPage.classList.contains('sg-page-flip-fwd')).toBe(false);
       expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
       expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
       expect(stamps[1]!.dataset.selected).toBe('true');
