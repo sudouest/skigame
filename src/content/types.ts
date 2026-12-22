@@ -73,9 +73,11 @@ export interface StageTerrainProfile {
   readonly slalomGateChance: number;
 }
 
+export type WeatherPrecipitationStyle = 'sunny' | 'crisp' | 'blizzard';
+
 export interface WeatherProfile {
   readonly id: string;
-  /** Scales camera-local snow-streak instanced pool (0..250). */
+  /** Scales snow-volume instanced pool (0..250 base; whiteouts boost up to MAX_SNOW_PARTICLES). */
   readonly snowParticleCount: number;
   /** Lateral wind drift speed for falling snow particles (m/s). */
   readonly windLateral: number;
@@ -87,6 +89,8 @@ export interface WeatherProfile {
   readonly blizzardDim: number;
   /** Duration range for weather pulses in seconds. */
   readonly durationRangeSec: readonly [min: number, max: number];
+  /** Storybook precipitation style driving particle sprites, tint, flutter, streaks, and spindrift. */
+  readonly precipitationStyle?: WeatherPrecipitationStyle;
 }
 
 export type LayoutPattern = 'scatter' | 'sequence' | 'staggered' | 'gate' | 'cluster';
