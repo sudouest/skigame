@@ -183,6 +183,16 @@ export class ThreeRenderer {
   private smokeClockSec = 0;
   private contextLost = false;
   private disposed = false;
+  private cameraOverrideActive = false;
+  private readonly cameraOverride = {
+    posX: 0,
+    posY: 0,
+    posZ: 0,
+    lookAtX: 0,
+    lookAtY: 0,
+    lookAtZ: 0,
+    fovDeg: null as number | null,
+  };
 
   private readonly onContextLost = (e: Event): void => {
     e.preventDefault();
@@ -451,6 +461,98 @@ export class ThreeRenderer {
   }
 
   /**
+   * Overrides the active perspective camera pose (and optional vertical FOV in degrees)
+   * for deterministic QA / visual capture framing without mutating simulation state.
+   */
+  setCameraOverride(
+    posX: number,
+    posY: number,
+    posZ: number,
+    lookAtX: number,
+    lookAtY: number,
+    lookAtZ: number,
+    fovDeg?: number,
+  ): void {
+    if (this.disposed) return;
+    this.cameraOverride.posX = posX;
+    this.cameraOverride.posY = posY;
+    this.cameraOverride.posZ = posZ;
+    this.cameraOverride.lookAtX = lookAtX;
+    this.cameraOverride.lookAtY = lookAtY;
+    this.cameraOverride.lookAtZ = lookAtZ;
+    this.cameraOverride.fovDeg =
+      fovDeg !== undefined && Number.isFinite(fovDeg) && fovDeg > 1 && fovDeg < 175
+        ? fovDeg
+        : null;
+    this.cameraOverrideActive = true;
+    this.applyCameraOverrideToPerspectiveCamera();
+  }
+
+  /**
+   * Clears any active QA/capture camera override so `sync()` resumes tracking `simState` camera poses.
+   */
+  clearCameraOverride(): void {
+    if (!this.cameraOverrideActive) return;
+    this.cameraOverrideActive = false;
+    this.cameraOverride.fovDeg = null;
+    this.camera.fov = computeVerticalFovDeg(
+      this.lastMinHFovDeg,
+      this.lastSpeedFovBoostDeg,
+      this.aspect,
+      this.visibilityTuning.portraitFov,
+    );
+    this.camera.updateProjectionMatrix();
+  }
+
+  /**
+   * Resets atmospheric smoothing inside `SnowVfx` so the next `sync()` snaps fog, sky, lighting,
+   * and precipitation palette 1:1 without exponential transition lag.
+   */
+  snapAtmosphere(): void {
+    if (this.disposed) return;
+    this.snowVfx.reset();
+  }
+
+  /**
+   * Returns true when WebGL context is healthy, landmark assets are ready, and all clipmap/scenery
+   * streaming queues have drained.
+   */
+  isAssetReady(): boolean {
+    if (this.disposed || this.contextLost) return false;
+    return (
+      this.landmarkStreamer.pendingCount === 0 &&
+      this.clipmapStore.pendingWorkCount === 0 &&
+      this.sceneryStreamer.queuedCellCount === 0
+    );
+  }
+
+  /**
+   * Synchronously drains clipmap terrain textures, off-piste scenery cells, and landmarks
+   * until `queuedChunks === 0` or `maxSteps` iterations have run, then renders one clean frame.
+   */
+  flushStreaming(
+    simState: ReadonlySimState,
+    maxSteps = 120,
+  ): { readonly steps: number; readonly queuedChunks: number } {
+    if (this.disposed) {
+      return { steps: 0, queuedChunks: 0 };
+    }
+    const limit = Math.max(1, Math.floor(Number.isFinite(maxSteps) ? maxSteps : 120));
+    let steps = 0;
+    while (steps < limit) {
+      this.sync(simState, 1, 0, 50, false);
+      steps++;
+      if (this.getStats().queuedChunks === 0 && this.landmarkStreamer.pendingCount === 0) {
+        break;
+      }
+    }
+    if (this.renderer && !this.contextLost) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    return { steps, queuedChunks: this.getStats().queuedChunks };
+  }
+
+  /**
    * Projects a current world-space coordinate into CSS viewport pixels without allocating.
    * Returns false when behind the camera near plane or outside finite clip range.
    */
@@ -500,12 +602,15 @@ export class ThreeRenderer {
     this.aspect = this.viewportWidth / this.viewportHeight;
 
     this.camera.aspect = this.aspect;
-    this.camera.fov = computeVerticalFovDeg(
-      this.lastMinHFovDeg,
-      this.lastSpeedFovBoostDeg,
-      this.aspect,
-      this.visibilityTuning.portraitFov,
-    );
+    this.camera.fov =
+      this.cameraOverrideActive && this.cameraOverride.fovDeg !== null
+        ? this.cameraOverride.fovDeg
+        : computeVerticalFovDeg(
+            this.lastMinHFovDeg,
+            this.lastSpeedFovBoostDeg,
+            this.aspect,
+            this.visibilityTuning.portraitFov,
+          );
     this.camera.updateProjectionMatrix();
     syncOutlineMaterialForAspect(
       this.outlineMaterial,
@@ -567,6 +672,7 @@ export class ThreeRenderer {
     alpha: number,
     frameDtSec: number,
     budgetMs?: number,
+    renderFrame = true,
   ): void {
     if (this.disposed) return;
     const syncStartMs = this.nowMs();
@@ -610,18 +716,25 @@ export class ThreeRenderer {
     this.lastMinHFovDeg = simState.currCamera.minHorizontalFovDeg;
     this.lastSpeedFovBoostDeg = simState.currCamera.speedFovBoostDeg;
 
-    syncPerspectiveCamera(
-      this.camera,
-      simState.prevCamera,
-      simState.currCamera,
-      alpha,
-      this.aspect,
-      this.visibilityTuning.portraitFov,
-    );
-    this.camera.updateMatrixWorld();
-
-    const camDx = simState.currCamera.lookAtX - simState.currCamera.posX;
-    const camDz = simState.currCamera.lookAtZ - simState.currCamera.posZ;
+    let camDx: number;
+    let camDz: number;
+    if (this.cameraOverrideActive) {
+      this.applyCameraOverrideToPerspectiveCamera();
+      camDx = this.cameraOverride.lookAtX - this.cameraOverride.posX;
+      camDz = this.cameraOverride.lookAtZ - this.cameraOverride.posZ;
+    } else {
+      syncPerspectiveCamera(
+        this.camera,
+        simState.prevCamera,
+        simState.currCamera,
+        alpha,
+        this.aspect,
+        this.visibilityTuning.portraitFov,
+      );
+      this.camera.updateMatrixWorld();
+      camDx = simState.currCamera.lookAtX - simState.currCamera.posX;
+      camDz = simState.currCamera.lookAtZ - simState.currCamera.posZ;
+    }
     const camLen = Math.hypot(camDx, camDz);
     const camFwdX = camLen > 1e-4 ? camDx / camLen : -Math.sin(simState.currSkier.headingRad);
     const camFwdZ = camLen > 1e-4 ? camDz / camLen : -Math.cos(simState.currSkier.headingRad);
@@ -756,7 +869,7 @@ export class ThreeRenderer {
 
     this.instancePools.sync(simState, alpha, this.sceneryStreamer, this.camera, frameDtSec);
 
-    if (this.renderer && !this.contextLost) {
+    if (renderFrame && this.renderer && !this.contextLost) {
       this.renderer.render(this.scene, this.camera);
     }
 
@@ -912,6 +1025,35 @@ export class ThreeRenderer {
       targetZ + LIGHT_BACK_Z * SHADOW_LIGHT_DISTANCE_M,
     );
     this.dirLight.target.updateMatrixWorld();
+  }
+
+  private applyCameraOverrideToPerspectiveCamera(): void {
+    const ov = this.cameraOverride;
+    this.camera.position.set(ov.posX, ov.posY, ov.posZ);
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(ov.lookAtX, ov.lookAtY, ov.lookAtZ);
+    const nextVfov =
+      ov.fovDeg !== null
+        ? ov.fovDeg
+        : computeVerticalFovDeg(
+            this.lastMinHFovDeg,
+            this.lastSpeedFovBoostDeg,
+            this.aspect,
+            this.visibilityTuning.portraitFov,
+          );
+    let projDirty = false;
+    if (Math.abs(this.camera.aspect - this.aspect) > 1e-5) {
+      this.camera.aspect = this.aspect;
+      projDirty = true;
+    }
+    if (Math.abs(this.camera.fov - nextVfov) > 1e-3) {
+      this.camera.fov = nextVfov;
+      projDirty = true;
+    }
+    if (projDirty) {
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.updateMatrixWorld();
   }
 
   private handleContextRestored(): void {
