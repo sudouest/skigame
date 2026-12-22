@@ -601,6 +601,10 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
     // 3. 9 deg powder-bowl carving stays lively (does not dead-stop!)
     const simPowder = new SkiSimulation({ seed: 42, startStageId: 'powder-bowl', physicsRuntime: runtime });
+    const powderPools = (simPowder as unknown as { pools: EntityPools }).pools;
+    powderPools.hazards.count = 0;
+    powderPools.creatures.count = 0;
+    powderPools.structures.count = 0;
     const pIntent = createMutablePlayerIntent();
     for (let t = 0; t < 180; t++) {
       pIntent.steer = Math.sin(t * 0.08) * 0.65;

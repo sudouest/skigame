@@ -139,8 +139,12 @@ export const RECOVERY_AND_RESCUE_TUNING: RecoveryAndRescueTuning = {
 export interface SkiFeelTuning {
   /** Downhill and ballistic gravity acceleration (m/s^2), shared with aerial gift arc generation. */
   readonly gravityMps2: number;
-  /** Baseline carving yaw rate (rad/s) before surface grip and airborne multipliers. */
+  /** Baseline carving yaw rate (rad/s) before surface turn and airborne multipliers. */
   readonly baseTurnRateRadPerSec: number;
+  /** Baseline packed-snow clean-carve lateral acceleration ceiling (m/s^2) before breakaway drift. */
+  readonly carveGripAccelMps2: number;
+  /** Fraction ([0, 0.95]) of clean-carve grip released at full snowplow brake for hockey-stop drifts. */
+  readonly brakeDriftFactor: number;
   /** Full-wedge snowplow deceleration (m/s^2). */
   readonly brakeDecelMps2: number;
   /** Minimum downhill speed (m/s) preserved while snowplow braking so braking never halts mid-run. */
@@ -161,7 +165,9 @@ export interface SkiFeelTuning {
 
 export const SKI_FEEL_TUNING: SkiFeelTuning = {
   gravityMps2: 22.0,
-  baseTurnRateRadPerSec: 2.95,
+  baseTurnRateRadPerSec: 3.10,
+  carveGripAccelMps2: 78.0,
+  brakeDriftFactor: 0.65,
   brakeDecelMps2: 27.0,
   brakeFloorSpeedMps: 4.5,
   wallScrapeSpeedMps: 13.0,
@@ -500,12 +506,21 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     landingHardStumbleMps,
     positiveFiniteOr(sf?.landingHardWipeoutMps, SKI_FEEL_TUNING.landingHardWipeoutMps),
   );
+  const brakeDriftFactor =
+    typeof sf?.brakeDriftFactor === 'number' && Number.isFinite(sf.brakeDriftFactor)
+      ? Math.min(0.95, Math.max(0, sf.brakeDriftFactor))
+      : SKI_FEEL_TUNING.brakeDriftFactor;
   const skiFeel: SkiFeelTuning = {
     gravityMps2: positiveFiniteOr(sf?.gravityMps2, SKI_FEEL_TUNING.gravityMps2),
     baseTurnRateRadPerSec: positiveFiniteOr(
       sf?.baseTurnRateRadPerSec,
       SKI_FEEL_TUNING.baseTurnRateRadPerSec,
     ),
+    carveGripAccelMps2: positiveFiniteOr(
+      sf?.carveGripAccelMps2,
+      SKI_FEEL_TUNING.carveGripAccelMps2,
+    ),
+    brakeDriftFactor,
     brakeDecelMps2: positiveFiniteOr(sf?.brakeDecelMps2, SKI_FEEL_TUNING.brakeDecelMps2),
     brakeFloorSpeedMps: nonNegativeFiniteOr(
       sf?.brakeFloorSpeedMps,

@@ -210,9 +210,8 @@ interface SurfaceDynamicsParams {
   muK: number;
   cAero: number;
   cPlough: number;
-  maxLatEdgeAccel: number;
-  carveEfficiency: number;
-  grip: number;
+  effectiveGrip: number;
+  surfaceTurnScale: number;
 }
 
 /**
@@ -222,7 +221,8 @@ interface SurfaceDynamicsParams {
  * - True 3D orthonormal tangent-plane basis (f_hat, r_hat perp n_hat) and exact 3D tangential gravity
  *   (-g f_y, -g r_y) with ZERO `velY = slopeVelY` vertical velocity fabrication.
  * - Hard 52 deg climbability invariant (`grounded === false` whenever `n_y < cos(52 deg)`).
- * - Strictly energy-conserving concave transitions, landing projections, and carve redirection.
+ * - Hybrid carve-arc + controlled breakaway: exact norm-preserving 3D tangent-plane rotation up to
+ *   the surface edge-grip ceiling, with dissipative skid damping on overflow, ice, and braking.
  * - High-drag rock (`mu_k = 0.40`, `c_plough = 0.20`), lively snow/powder, slippery ice + `iceGrip` perk.
  * - Continuous angular restoring torque + safe local `fallLine` stall pivot (zero hard snap teleports).
  * - dt-invariant normal-away convex crest detachment toggling Jolt `StickToFloor` + airborne hysteresis.
@@ -267,9 +267,8 @@ export class SkiPhysics {
     muK: 0.03,
     cAero: 0.0055,
     cPlough: 0.018,
-    maxLatEdgeAccel: 34,
-    carveEfficiency: 0.45,
-    grip: 1.0,
+    effectiveGrip: 1.0,
+    surfaceTurnScale: 1.0,
   };
 
   constructor(feelTuning: SkiFeelTuning = SKI_FEEL_TUNING) {
@@ -604,10 +603,13 @@ export class SkiPhysics {
     const airTurnScale = effectiveGrounded
       ? 1.0
       : 0.58 * (skierDef.perk?.type === 'airBoost' ? 1.25 : 1.0);
-    const gripTurnScale = 0.55 + 0.45 * clamp(params.grip, 0.25, 1.3);
-    const walkGripScale = this.walkingActive ? Math.max(gripTurnScale, 0.85) : gripTurnScale;
-    const responsiveness = effectiveGrounded && !this.walkingActive ? skierDef.handling.turnResponsiveness : 1.0;
-    const baseTurnRateRad = this.feelTuning.baseTurnRateRadPerSec * airTurnScale * walkGripScale * responsiveness;
+    const surfaceTurnScale = effectiveGrounded
+      ? this.walkingActive
+        ? Math.max(params.surfaceTurnScale, 0.85)
+        : params.surfaceTurnScale
+      : 1.0;
+    const responsiveness = effectiveGrounded && !this.walkingActive ? skierDef.handling.turnRate : 1.0;
+    const baseTurnRateRad = this.feelTuning.baseTurnRateRadPerSec * airTurnScale * surfaceTurnScale * responsiveness;
     const turnRateRad = inGoalStage
       ? baseTurnRateRad *
         lerp(
@@ -674,6 +676,7 @@ export class SkiPhysics {
       }
     }
 
+    const prevHeadingRad = skier.headingRad;
     skier.headingRad = wrapAngle(skier.headingRad - steerInput * turnRateRad * dt);
 
     const deltaTrail = angleDelta(trailYaw, skier.headingRad);
@@ -708,7 +711,7 @@ export class SkiPhysics {
     }
 
     const targetCarve = this.walkingActive ? 0 : steerInput * MAX_CARVE_ANGLE_RAD;
-    skier.carveAngleRad = lerp(skier.carveAngleRad, targetCarve, 1 - Math.exp(-12 * dt));
+    skier.carveAngleRad = lerp(skier.carveAngleRad, targetCarve, 1 - Math.exp(-16.5 * dt));
 
     const fwdX = -Math.sin(skier.headingRad);
     const fwdZ = -Math.cos(skier.headingRad);
@@ -791,6 +794,41 @@ export class SkiPhysics {
       if (!this.walkingActive) {
         const handling = skierDef.handling;
         const deltaFall = angleDelta(fallLineYaw, skier.headingRad);
+        const nyFactor = 0.45 + 0.55 * ny;
+
+        // Pre-gravity norm-preserving 3D tangent-plane carve rotation (zero slip up to edge limit)
+        const vTan = Math.hypot(vFwd, vLat);
+        if (vFwd > 0.5 && vTan > 0.5 && surfaceType !== 'rock') {
+          const uphillCarveScale = 1 - smoothstep(0.0, 0.22, fHatY);
+          const aCarveMax =
+            this.feelTuning.carveGripAccelMps2 *
+            params.effectiveGrip *
+            nyFactor *
+            uphillCarveScale *
+            (1 - this.feelTuning.brakeDriftFactor * brakeAmount);
+          const maxCarveAngle = (aCarveMax * dt) / Math.max(vTan, 1.0);
+          if (maxCarveAngle > 1e-6) {
+            const prevFwdX = -Math.sin(prevHeadingRad);
+            const prevFwdZ = -Math.cos(prevHeadingRad);
+            const basisTurnRad = Math.atan2(
+              -(prevFwdX * rHatX + prevFwdZ * rHatZ),
+              prevFwdX * fHatX + prevFwdZ * fHatZ,
+            );
+            const desiredAlignRot = -Math.atan2(vLat, vFwd);
+            if (desiredAlignRot * basisTurnRad > 0) {
+              const rotMag = Math.min(Math.abs(desiredAlignRot), Math.abs(basisTurnRad), maxCarveAngle);
+              if (rotMag > 1e-6) {
+                const carveRot = desiredAlignRot > 0 ? rotMag : -rotMag;
+                const cosR = Math.cos(carveRot);
+                const sinR = Math.sin(carveRot);
+                const nextFwd = vFwd * cosR - vLat * sinR;
+                const nextLat = vFwd * sinR + vLat * cosR;
+                vFwd = nextFwd;
+                vLat = nextLat;
+              }
+            }
+          }
+        }
 
         const canTuckNow =
           brakeAmount < 0.05 &&
@@ -823,12 +861,11 @@ export class SkiPhysics {
           }
         }
 
-        // Exact 3D tangential gravity components with character steep-pitch acceleration and straight-line tuck drive
-        const downhillSin = Math.max(0, -fHatY);
-        const steepFactor = smoothstep(0.24, 0.44, downhillSin);
-        const tuckAccelMult = lerp(1.0, handling.tuckAccelScale, this.tuckAmount);
-        const gravFwdScale =
-          fHatY < 0 ? lerp(1.0, handling.steepAccelScale, steepFactor) * tuckAccelMult : 1.0;
+        // Exact 3D tangential gravity components with straight-line tuck surge
+        const tuckNorm = clamp(handling.tuckBoost / 5.0, 0, 1);
+        const tuckAccelScale = lerp(1.0, 1.14, tuckNorm);
+        const tuckDragScale = lerp(1.0, 0.60, tuckNorm);
+        const gravFwdScale = fHatY < 0 ? lerp(1.0, tuckAccelScale, this.tuckAmount) : 1.0;
         vFwd += -gravity * fHatY * gravFwdScale * dt;
         vLat += -gravity * rHatY * dt;
 
@@ -845,27 +882,13 @@ export class SkiPhysics {
           vFwd = Math.min(6.0, vFwd + 6.5 * assistScale * dt);
         }
 
-        // Anisotropic edge-bite saturation + strictly energy-conserving carve redirection
-        // (vFwd_new^2 + vLat_new^2 <= vFwd^2 + vLat^2 ALWAYS)
-        const lateralDamp = Math.exp(-13.5 * params.grip * dt);
-        const desiredLatDelta = vLat * (lateralDamp - 1);
-        const maxLatImpulse = params.maxLatEdgeAccel * (0.45 + 0.55 * ny) * dt;
-        const latDelta = clamp(desiredLatDelta, -maxLatImpulse, maxLatImpulse);
-        const vLatNew = vLat + latDelta;
-        const latEnergyRemoved = vLat * vLat - vLatNew * vLatNew;
-        vLat = vLatNew;
-
-        if (
-          latEnergyRemoved > 0 &&
-          vFwd >= 0 &&
-          brakeAmount < 0.99 &&
-          params.carveEfficiency > 0 &&
-          fHatY <= 0.02
-        ) {
-          vFwd = Math.sqrt(
-            vFwd * vFwd + params.carveEfficiency * (1 - brakeAmount) * latEnergyRemoved,
-          );
-        }
+        // Dissipative breakaway skid damping (handles edge-limit overflow, ice drift, and hockey-stop braking)
+        const brakeSkidBoost = 1 + 0.35 * brakeAmount;
+        const skidLatDamp = clamp(9.0 * params.effectiveGrip, 1.8, 15.0) * brakeSkidBoost;
+        const maxSkidImpulse =
+          0.5 * this.feelTuning.carveGripAccelMps2 * params.effectiveGrip * nyFactor * brakeSkidBoost * dt;
+        const desiredLatDelta = vLat * (Math.exp(-skidLatDamp * dt) - 1);
+        vLat += clamp(desiredLatDelta, -maxSkidImpulse, maxSkidImpulse);
 
         // Proportional snowplow braking (0 = parallel glide, 1 = full wedge; never boosts uphill)
         if (brakeAmount > 0.01) {
@@ -878,20 +901,15 @@ export class SkiPhysics {
           } else if (vFwd < 0) {
             vFwd = Math.min(0, vFwd + brakeDecel);
           }
-          vLat *= Math.exp(-10.0 * brakeAmount * dt);
         }
 
         // Character-tuned turn speed-scrubbing (shallow carves vs wide across-fall-line carves)
         if (surfaceType !== 'rock' && vFwd > 0) {
           const carveNorm = clamp(Math.abs(skier.carveAngleRad) / MAX_CARVE_ANGLE_RAD, 0, 1);
           const crossFallSin = Math.abs(Math.sin(deltaFall));
-          const wideFactor = smoothstep(handling.wideCarveThresholdSin, 0.96, crossFallSin);
-          const activeEdgeFactor = Math.max(carveNorm, wideFactor * 0.85);
-          const speedSqNorm = (vFwd * vFwd) / 25.0;
-          const turnScrubAccel =
-            (handling.shallowTurnScrub * carveNorm +
-              handling.wideCarveScrub * wideFactor * activeEdgeFactor) *
-            speedSqNorm;
+          const wideFactor = smoothstep(0.35, 0.95, crossFallSin);
+          const scrubFactor = 0.10 * carveNorm + 1.20 * wideFactor * Math.max(carveNorm, 0.75 * wideFactor);
+          const turnScrubAccel = handling.carveScrub * scrubFactor * ((vFwd * vFwd) / 25.0);
           if (turnScrubAccel > 0) {
             vFwd = Math.max(0, vFwd - turnScrubAccel * dt);
           }
@@ -901,7 +919,7 @@ export class SkiPhysics {
         const effCAero =
           surfaceType === 'rock'
             ? params.cAero
-            : params.cAero * lerp(1.0, handling.tuckDragScale, this.tuckAmount);
+            : params.cAero * lerp(1.0, tuckDragScale, this.tuckAmount);
         const speedT = Math.hypot(vFwd, vLat);
         const fwdDragDecel =
           (params.muK * normalLoad + params.cPlough * Math.abs(vFwd) + effCAero * speedT * Math.abs(vFwd)) *
@@ -921,7 +939,7 @@ export class SkiPhysics {
 
         // Soft aerodynamic top-speed governor around skierDef.stats.maxSpeed + tuck boost
         const effectiveMaxSpeed =
-          skierDef.stats.maxSpeed + handling.tuckSpeedBonusMps * this.tuckAmount;
+          skierDef.stats.maxSpeed + handling.tuckBoost * this.tuckAmount;
         if (vFwd > effectiveMaxSpeed) {
           const excess = vFwd - effectiveMaxSpeed;
           vFwd -= excess * (1 - Math.exp(-3.8 * dt));
@@ -1004,7 +1022,7 @@ export class SkiPhysics {
       skier.velY -= this.feelTuning.gravityMps2 * dt;
       const airSpd = Math.hypot(skier.velX, skier.velY, skier.velZ);
       const airDragFactor = Math.exp(
-        -(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * skierDef.handling.airDragScale * dt,
+        -(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * skierDef.handling.dragScale * dt,
       );
       skier.velX *= airDragFactor;
       skier.velY *= airDragFactor;
@@ -1684,37 +1702,33 @@ export class SkiPhysics {
   ): SurfaceDynamicsParams {
     const out = this.surfaceParamsScratch;
     const offPiste = 1 - clamp(pisteWeight, 0, 1);
-    const carveMult = skierDef.stats.carveGrip;
-    const handling = skierDef.handling;
+    const { edgeGrip, dragScale } = skierDef.handling;
 
     switch (surfaceType) {
       case 'packed':
-        out.muK = (0.024 + 0.045 * offPiste) * handling.snowDragScale;
-        out.cAero = 0.0044 * handling.airDragScale;
-        out.cPlough = (0.014 + 0.045 * offPiste) * handling.snowDragScale;
-        out.grip = 1.0 * carveMult;
-        out.maxLatEdgeAccel = 50.0 * out.grip;
-        out.carveEfficiency = clamp(0.48 * out.grip * handling.carveEfficiencyScale, 0, 0.72);
+        out.muK = (0.024 + 0.045 * offPiste) * dragScale;
+        out.cAero = 0.0044 * dragScale;
+        out.cPlough = (0.014 + 0.045 * offPiste) * dragScale;
+        out.effectiveGrip = 1.00 * edgeGrip;
+        out.surfaceTurnScale = 1.00;
         break;
       case 'powder': {
         const floatPerk =
           skierDef.perk?.type === 'powderFloat' ? Math.max(1, skierDef.perk.value) : 1.0;
-        out.muK = ((0.040 + 0.04 * offPiste) / floatPerk) * handling.snowDragScale;
-        out.cAero = 0.0058 * handling.airDragScale;
-        out.cPlough = ((0.045 + 0.04 * offPiste) / floatPerk) * handling.snowDragScale;
-        out.grip = 0.72 * carveMult * (1 + (floatPerk - 1) * 0.45);
-        out.maxLatEdgeAccel = 36.0 * out.grip;
-        out.carveEfficiency = clamp(0.38 * out.grip * handling.carveEfficiencyScale, 0, 0.60);
+        out.muK = ((0.040 + 0.04 * offPiste) / floatPerk) * dragScale;
+        out.cAero = 0.0058 * dragScale;
+        out.cPlough = ((0.045 + 0.04 * offPiste) / floatPerk) * dragScale;
+        out.effectiveGrip = 0.72 * (1 + (floatPerk - 1) * 0.45) * edgeGrip;
+        out.surfaceTurnScale = 0.92;
         break;
       }
       case 'ice': {
         const icePerk = skierDef.perk?.type === 'iceGrip' ? skierDef.perk.value : 1.0;
-        out.muK = Math.max(0.015, (0.015 + 0.04 * offPiste) * handling.snowDragScale);
-        out.cAero = 0.0038 * handling.airDragScale;
-        out.cPlough = (0.006 + 0.03 * offPiste) * handling.snowDragScale;
-        out.grip = 0.25 * icePerk * carveMult;
-        out.maxLatEdgeAccel = 21.0 * out.grip;
-        out.carveEfficiency = clamp(0.28 * out.grip * handling.carveEfficiencyScale, 0, 0.48);
+        out.muK = Math.max(0.015, (0.015 + 0.04 * offPiste) * dragScale);
+        out.cAero = 0.0038 * dragScale;
+        out.cPlough = (0.006 + 0.03 * offPiste) * dragScale;
+        out.effectiveGrip = 0.26 * icePerk * edgeGrip;
+        out.surfaceTurnScale = 0.85;
         break;
       }
       case 'rock':
@@ -1722,9 +1736,8 @@ export class SkiPhysics {
         out.muK = 0.40;
         out.cAero = 0.012;
         out.cPlough = 0.20;
-        out.grip = 0.15 * carveMult;
-        out.maxLatEdgeAccel = 10.0 * out.grip;
-        out.carveEfficiency = 0;
+        out.effectiveGrip = 0.18 * edgeGrip;
+        out.surfaceTurnScale = 0.70;
         break;
       default: {
         const _exhaustive: never = surfaceType;
