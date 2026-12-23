@@ -387,32 +387,33 @@ describe('content registries & invariants', () => {
       NonNullable<(typeof selectable)[number]>,
       NonNullable<(typeof selectable)[number]>,
     ];
-    expect(badger.handling.snowDragScale).toBeGreaterThan(gnome.handling.snowDragScale);
-    expect(gnome.handling.snowDragScale).toBeGreaterThan(fox.handling.snowDragScale);
-    expect(fox.handling.snowDragScale).toBeGreaterThan(jackalope.handling.snowDragScale);
-
-    expect(badger.handling.airDragScale).toBeGreaterThan(gnome.handling.airDragScale);
-    expect(gnome.handling.airDragScale).toBeGreaterThan(fox.handling.airDragScale);
-    expect(fox.handling.airDragScale).toBeGreaterThan(jackalope.handling.airDragScale);
+    expect(badger.handling.dragScale).toBeGreaterThan(gnome.handling.dragScale);
+    expect(gnome.handling.dragScale).toBeGreaterThan(fox.handling.dragScale);
+    expect(fox.handling.dragScale).toBeGreaterThan(jackalope.handling.dragScale);
 
     expect(badger.stats.maxSpeed).toBeLessThan(gnome.stats.maxSpeed);
     expect(gnome.stats.maxSpeed).toBeLessThan(fox.stats.maxSpeed);
     expect(fox.stats.maxSpeed).toBeLessThan(jackalope.stats.maxSpeed);
 
-    expect(badger.handling.steepAccelScale).toBeLessThan(gnome.handling.steepAccelScale);
-    expect(gnome.handling.steepAccelScale).toBeLessThan(fox.handling.steepAccelScale);
-    expect(fox.handling.steepAccelScale).toBeLessThan(jackalope.handling.steepAccelScale);
+    expect(badger.handling.turnRate).toBeGreaterThan(gnome.handling.turnRate);
+    expect(gnome.handling.turnRate).toBeGreaterThan(fox.handling.turnRate);
+    expect(fox.handling.turnRate).toBeGreaterThan(jackalope.handling.turnRate);
 
-    expect(badger.handling.shallowTurnScrub).toBeGreaterThan(gnome.handling.shallowTurnScrub);
-    expect(gnome.handling.shallowTurnScrub).toBeGreaterThan(fox.handling.shallowTurnScrub);
-    expect(fox.handling.shallowTurnScrub).toBeGreaterThan(jackalope.handling.shallowTurnScrub);
+    expect(badger.handling.edgeGrip).toBeGreaterThan(gnome.handling.edgeGrip);
+    expect(gnome.handling.edgeGrip).toBeGreaterThan(fox.handling.edgeGrip);
+    expect(fox.handling.edgeGrip).toBeGreaterThan(jackalope.handling.edgeGrip);
+    expect(getSkierDef('skier_nutcracker')!.handling.edgeGrip).toBeGreaterThan(fox.handling.edgeGrip);
+
+    expect(badger.handling.carveScrub).toBeGreaterThan(gnome.handling.carveScrub);
+    expect(gnome.handling.carveScrub).toBeGreaterThan(fox.handling.carveScrub);
+    expect(fox.handling.carveScrub).toBeGreaterThan(jackalope.handling.carveScrub);
 
     expect(badger.handling.pickupRadiusScale).toBeGreaterThan(1);
     expect(badger.handling.deliveryRadiusScale).toBeGreaterThan(1);
     expect(badger.stats.wipeoutRecoverySec).toBeLessThan(gnome.stats.wipeoutRecoverySec);
-    expect(fox.handling.tuckSpeedBonusMps).toBeGreaterThan(jackalope.handling.tuckSpeedBonusMps);
-    expect(fox.handling.tuckAccelScale).toBeGreaterThan(jackalope.handling.tuckAccelScale);
-    expect(fox.handling.tuckDragScale).toBeLessThan(jackalope.handling.tuckDragScale);
+    expect(fox.handling.tuckBoost).toBeGreaterThan(jackalope.handling.tuckBoost);
+    expect(jackalope.handling.tuckBoost).toBeGreaterThan(gnome.handling.tuckBoost);
+    expect(gnome.handling.tuckBoost).toBeGreaterThan(badger.handling.tuckBoost);
     expect(jackalope.handling.highSpeedRadiusScale).toBeLessThan(1);
   });
 
@@ -627,6 +628,8 @@ describe('content registries & invariants', () => {
         offPisteHardRescueM: 10,
       },
       skiFeel: {
+        carveGripAccelMps2: -10,
+        brakeDriftFactor: 1.5,
         wallScrapeSpeedMps: 18,
         wallCrashSpeedMps: 12,
         landingPisteStumbleMps: 30,
@@ -643,9 +646,12 @@ describe('content registries & invariants', () => {
     expect(custom.progressiveDifficulty.stageUnlockDistanceM['granite-gorge']).toBe(1800);
     expect(custom.progressiveDifficulty.stageUnlockDistanceM['icy-black']).toBe(6500);
     expect(custom.recoveryAndRescue.offPisteHardRescueM).toBe(25);
+    expect(custom.skiFeel.carveGripAccelMps2).toBe(SKI_FEEL_TUNING.carveGripAccelMps2);
+    expect(custom.skiFeel.brakeDriftFactor).toBe(0.95);
     expect(custom.skiFeel.wallCrashSpeedMps).toBe(18);
     expect(custom.skiFeel.landingPisteWipeoutMps).toBe(30);
     expect(custom.skiFeel.landingHardWipeoutMps).toBe(20);
+    expect(resolveGameplayTuning({ skiFeel: { brakeDriftFactor: -0.4 } }).skiFeel.brakeDriftFactor).toBe(0);
   });
 
   it('defines 12 progressive campaign levels across 4 character bands and keeps Goal Stage separate from forkable stages', () => {

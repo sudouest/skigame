@@ -3157,4 +3157,277 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       stumSim.dispose();
     }
   });
+
+  it('implements hybrid carve-arc rotation, high-speed breakaway reversal, zero cross-slope gravity harvest, and brake+steer drift', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const foxDef = getSkierDef('skier_fox')!;
+
+    const createProbe = (initSpeed: number, initHeadingRad = 0, slopeDeg = 20) => {
+      const slopeAngle = degToRad(slopeDeg);
+      const slopeSin = Math.sin(slopeAngle);
+      const slopeCos = Math.cos(slopeAngle);
+      const slopeTan = Math.tan(slopeAngle);
+      const ny = slopeCos;
+      const nz = -slopeSin;
+      const heightAt = (_wx: number, wz: number) => wz * slopeTan;
+
+      const terrain: TerrainFieldView = {
+        worldSeed: 1,
+        originOffsetX: 0,
+        originOffsetY: 0,
+        originOffsetZ: 0,
+        fieldRevision: 1,
+        dirtyRects: [],
+        stageIdTable: ['sunny-blue'],
+        ackDirtyRects() {},
+        collectSpinesInBounds(_minX, _maxX, _minZ, _maxZ, _padM, outSpines: SpineView[]) {
+          outSpines.length = 0;
+        },
+        evaluateHeight: (wx, wz) => heightAt(wx, wz),
+        evaluateColumn(wx, wz, out: MountainColumnOut): MountainColumnOut {
+          const s = this.evaluateSample(wx, wz, createMountainSampleOut());
+          Object.assign(out, s);
+          return out;
+        },
+        evaluate(wx, wz, out: MountainSampleOut): MountainSampleOut {
+          return this.evaluateSample(wx, wz, out);
+        },
+        evaluateSample(wx, wz, out: MountainSampleOut): MountainSampleOut {
+          const h = heightAt(wx, wz);
+          out.heightY = h;
+          out.macroY = h;
+          out.pisteWeight = 1;
+          out.onPiste = true;
+          out.pisteSurfaceType = 'packed';
+          out.inDivider = false;
+          out.dividerMask = 0;
+          out.inChasmZone = false;
+          out.chasmWipeoutDepth = 0;
+          out.chasmRelief = 0;
+          out.chasmDepthBelowSpine = 0;
+          out.nearestSpineY = h;
+          out.nearestSegmentId = 1;
+          out.nearestStageId = 'sunny-blue';
+          out.secondaryStageId = null;
+          out.secondaryStageWeight = 0;
+          out.nearestS = Math.max(0, -wz);
+          out.nearestSignedX = wx;
+          out.nearestHalfWidth = 30;
+          out.downhillX = 0;
+          out.downhillY = -slopeSin;
+          out.downhillZ = -slopeCos;
+          out.normalX = 0;
+          out.normalY = ny;
+          out.normalZ = nz;
+          out.surfaceType = 'packed';
+          return out;
+        },
+        sampleColumnGrid(
+          originAbsX: number,
+          originAbsZ: number,
+          cols: number,
+          rows: number,
+          stepM: number,
+          blockOriginY: number,
+          out: TerrainGridSampleOut,
+        ): void {
+          for (let r = 0; r < rows; r++) {
+            const wz = originAbsZ + r * stepM;
+            const rowOff = r * cols;
+            for (let c = 0; c < cols; c++) {
+              const wx = originAbsX + c * stepM;
+              const idx = rowOff + c;
+              const h = heightAt(wx, wz);
+              out.heights[idx] = h - blockOriginY;
+              out.macroY[idx] = h - blockOriginY;
+              out.normals[idx * 3] = 0;
+              out.normals[idx * 3 + 1] = ny;
+              out.normals[idx * 3 + 2] = nz;
+              out.pisteWeight[idx] = 1;
+            }
+          }
+        },
+      };
+      const surfaceQuery: SurfaceQueryView = {
+        evaluateHeight: (wx, wz) => heightAt(wx, wz),
+        sampleSurface(posX, posZ, _hSeg, _hS, out: SurfaceSample): SurfaceSample {
+          const h = heightAt(posX, posZ);
+          out.segmentId = 1;
+          out.s = Math.max(0, -posZ);
+          out.x = posX;
+          out.groundY = h;
+          out.macroY = h;
+          out.normalX = 0;
+          out.normalY = ny;
+          out.normalZ = nz;
+          out.tangentX = 0;
+          out.tangentY = -slopeSin;
+          out.tangentZ = -slopeCos;
+          out.fallLineX = 0;
+          out.fallLineY = -slopeSin;
+          out.fallLineZ = -slopeCos;
+          out.halfWidth = 30;
+          out.surfaceType = 'packed';
+          out.onPiste = true;
+          out.pisteWeight = 1;
+          out.inDivider = false;
+          out.inChasmZone = false;
+          out.chasmWipeoutDepth = 0;
+          out.chasmRelief = 0;
+          out.nearestSpineY = h;
+          out.valid = true;
+          return out;
+        },
+      };
+
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime, {
+        skierRadius: foxDef.stats.collisionRadius,
+        skierHeight: foxDef.stats.skierHeight,
+      });
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const surface = createSurfaceSample();
+      const intent = createMutablePlayerIntent();
+      const outcome = createPhysicsStepOutcome();
+
+      const basis3D = (hRad: number) => {
+        const fwdX = -Math.sin(hRad);
+        const fwdZ = -Math.cos(hRad);
+        const fDotN = fwdZ * nz;
+        const rawFx = fwdX;
+        const rawFy = -fDotN * ny;
+        const rawFz = fwdZ - fDotN * nz;
+        const fInv = 1 / Math.max(1e-5, Math.hypot(rawFx, rawFy, rawFz));
+        const fHatX = rawFx * fInv;
+        const fHatY = rawFy * fInv;
+        const fHatZ = rawFz * fInv;
+        const rHatX = fHatY * nz - fHatZ * ny;
+        const rHatY = -fHatX * nz;
+        const rHatZ = fHatX * ny;
+        return { fHatX, fHatY, fHatZ, rHatX, rHatY, rHatZ };
+      };
+
+      const b0 = basis3D(initHeadingRad);
+      pose.posX = 0;
+      pose.posY = 0;
+      pose.posZ = 0;
+      pose.headingRad = initHeadingRad;
+      pose.velX = b0.fHatX * initSpeed;
+      pose.velY = b0.fHatY * initSpeed;
+      pose.velZ = b0.fHatZ * initSpeed;
+      pose.speed = initSpeed;
+      pose.grounded = true;
+
+      const ctx: PhysicsStepContext = {
+        skierDef: foxDef,
+        surfaceQuery,
+        terrain,
+        pools,
+        contactSolver: solver,
+        forkBumper: null,
+        surface,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+      return {
+        pose,
+        intent,
+        step: () => physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome),
+        latVel: () => {
+          const b = basis3D(pose.headingRad);
+          return pose.velX * b.rHatX + pose.velY * b.rHatY + pose.velZ * b.rHatZ;
+        },
+        fwdVel: () => {
+          const b = basis3D(pose.headingRad);
+          return pose.velX * b.fHatX + pose.velY * b.fHatY + pose.velZ * b.fHatZ;
+        },
+        dispose: () => solver.dispose(),
+      };
+    };
+
+    const slopeAngle = degToRad(20);
+
+    // 1a. Pure zero-slip packed-snow carve-arc on flat plane at 20 m/s
+    const cruise = createProbe(20, 0, 0);
+    try {
+      cruise.intent.steer = 1;
+      for (let t = 0; t < 15; t++) cruise.step();
+      expect(Math.abs(cruise.latVel())).toBeLessThan(0.05);
+      expect(Math.abs(cruise.pose.headingRad)).toBeGreaterThan(0.6);
+    } finally {
+      cruise.dispose();
+    }
+
+    // 1b. Tight downhill packed-snow carve on 20 deg slope at 20 m/s (< 2.5 deg slip)
+    const slopeCruise = createProbe(20, 0, 20);
+    try {
+      slopeCruise.intent.steer = 1;
+      for (let t = 0; t < 15; t++) slopeCruise.step();
+      expect(Math.abs(slopeCruise.latVel())).toBeLessThan(0.85);
+      expect(Math.abs(slopeCruise.pose.headingRad)).toBeGreaterThan(0.6);
+    } finally {
+      slopeCruise.dispose();
+    }
+
+    // 2. High-speed controlled breakaway at 32 m/s + rapid counter-steer reversal (<= 6 ticks)
+    const fast = createProbe(32);
+    try {
+      fast.intent.steer = 1;
+      for (let t = 0; t < 15; t++) fast.step();
+      const peakLatBeforeReversal = fast.latVel();
+      expect(Math.abs(peakLatBeforeReversal)).toBeGreaterThan(0.5);
+
+      const signBefore = Math.sign(peakLatBeforeReversal);
+      fast.intent.steer = -1;
+      let reversedAtTick = -1;
+      for (let t = 1; t <= 10; t++) {
+        fast.step();
+        if (Math.sign(fast.latVel()) === -signBefore || Math.abs(fast.latVel()) < 0.05) {
+          reversedAtTick = t;
+          break;
+        }
+      }
+      expect(reversedAtTick).toBeGreaterThan(0);
+      expect(reversedAtTick).toBeLessThanOrEqual(6);
+    } finally {
+      fast.dispose();
+    }
+
+    // 3. Cross-slope traverse with steer = 0 never harvests lateral gravity into forward speed
+    const traverse = createProbe(18, degToRad(60));
+    try {
+      const startFwd = traverse.fwdVel();
+      traverse.intent.steer = 0;
+      for (let t = 0; t < 15; t++) {
+        traverse.step();
+        // Forward speed may accelerate under downhill component -g*fHatY, never via rotated cross-slope velocity
+        const expectedMaxFwd = startFwd + 22.0 * Math.sin(slopeAngle) * Math.cos(degToRad(60)) * ((t + 1) * FIXED_DT) + 0.05;
+        expect(traverse.fwdVel()).toBeLessThanOrEqual(expectedMaxFwd);
+      }
+      expect(Math.abs(traverse.latVel())).toBeGreaterThan(0.5);
+    } finally {
+      traverse.dispose();
+    }
+
+    // 4. Brake + Steer hockey-stop drift produces larger |vLat| and lower speed than clean carve
+    const cleanCarve = createProbe(25);
+    const hockeyStop = createProbe(25);
+    try {
+      cleanCarve.intent.steer = 1;
+      cleanCarve.intent.brake = false;
+      hockeyStop.intent.steer = 1;
+      hockeyStop.intent.brake = true;
+      for (let t = 0; t < 12; t++) {
+        cleanCarve.step();
+        hockeyStop.step();
+      }
+      expect(Math.abs(hockeyStop.latVel())).toBeGreaterThan(Math.abs(cleanCarve.latVel()) + 0.5);
+      expect(hockeyStop.pose.speed).toBeLessThan(cleanCarve.pose.speed - 2.0);
+    } finally {
+      cleanCarve.dispose();
+      hockeyStop.dispose();
+    }
+  });
 });

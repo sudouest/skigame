@@ -194,10 +194,10 @@ export class CameraRig {
     // (tracks skier heading closely while walking so uphill/sideways recovery stays framed)
     this.walkCameraBlend = damp(this.walkCameraBlend, skier.walking ? 1 : 0, 4.0, dt);
     const downhillYaw = Math.atan2(-surface.tangentX, -surface.tangentZ);
-    const baseHeadingWeight = lerp(0.55, 0.35, clamp(surface.pisteWeight, 0, 1));
+    const baseHeadingWeight = lerp(0.55, 0.36, clamp(surface.pisteWeight, 0, 1));
     const headingWeight = lerp(baseHeadingWeight, 1.0, this.walkCameraBlend);
     const targetYaw = lerpAngle(downhillYaw, skier.headingRad, headingWeight);
-    const yawAlpha = 1 - Math.exp(-5.5 * dt);
+    const yawAlpha = 1 - Math.exp(-6.8 * dt);
     this.chaseHeadingRad = lerpAngle(this.chaseHeadingRad, targetYaw, yawAlpha);
 
     const fwdX = -Math.sin(this.chaseHeadingRad);
@@ -335,7 +335,7 @@ export class CameraRig {
     this.currCamera.rollRad = damp(
       this.currCamera.rollRad,
       -skier.carveAngleRad * 0.14,
-      7.5,
+      10.0,
       dt,
     );
     this.currCamera.minHorizontalFovDeg = this.framing.minHorizontalFovDeg;

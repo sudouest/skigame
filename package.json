@@ -7,12 +7,13 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit && tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --noUncheckedIndexedAccess --noUnusedLocals --noUnusedParameters --skipLibCheck scripts/*.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit --allowImportingTsExtensions --target ES2022 --module ESNext --moduleResolution bundler --strict --noUncheckedIndexedAccess --noUnusedLocals --noUnusedParameters --skipLibCheck scripts/*.ts",
     "test": "vitest",
     "test:run": "vitest run",
     "test:fast": "vitest run --exclude '**/soak*.test.ts' --exclude '**/*.soak.test.ts' --testTimeout=15000",
     "test:soak": "vitest run --no-file-parallelism src/sim/__tests__/soak50km.test.ts src/render/three/__tests__/clipmapStreaming.soak.test.ts",
-    "import:sprite": "node scripts/importSpriteStrip.ts"
+    "import:sprite": "node scripts/importSpriteStrip.ts",
+    "capture": "node scripts/captureFrames.ts"
   },
   "dependencies": {
     "jolt-physics": "^1.1.2",

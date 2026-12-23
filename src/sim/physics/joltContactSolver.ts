@@ -47,15 +47,15 @@ const CORRIDOR_BACK_M = 5.5;
 const CORRIDOR_AHEAD_M = 10.0;
 const CORRIDOR_ISO_RADIUS_SQ_M = 7.3 * 7.3;
 const CORE_1M_RADIUS_SQ_M = 3.1 * 3.1;
-const CORE_CURV_RADIUS_SQ_M = 4.5 * 4.5;
-const FOOT_EXACT_RADIUS_CELLS = 1; // +/-0.5m exact 0.5m under feet; <=3.1m always <=1.0m & <=4.5m tight 0.06m curv
+const CORE_CURV_RADIUS_SQ_M = 5.5 * 5.5;
+const FOOT_EXACT_RADIUS_CELLS = 1; // +/-0.5m exact 0.5m under feet; <=3.1m always <=1.0m & <=5.5m tight 0.06m curv
 // Pure curvature-driven 2-level adaptive quadtree thresholds (4-edge symmetric curvature + saddle twist):
 // - [16..48]: full 2.0m lattice (81 nodes); <=3.1m core is always <=1.0m (0.5m if >0.06m curv),
-//   <=4.5m ring uses tight 0.08m/0.06m curvature, outer corridor uses 0.22m/0.18m so 50km soak stays fast.
+//   <=5.5m ring uses tight 0.08m/0.06m curvature, outer corridor uses 0.09m/0.07m so 50km soak stays fast.
 const ADAPTIVE_CURV_2M_CORE_M = 0.08;
 const ADAPTIVE_CURV_1M_CORE_M = 0.06;
-const ADAPTIVE_CURV_2M_IN_M = 0.14;
-const ADAPTIVE_CURV_1M_IN_M = 0.10;
+const ADAPTIVE_CURV_2M_IN_M = 0.09;
+const ADAPTIVE_CURV_1M_IN_M = 0.07;
 // 2D gradient magnitude threshold on fine 0.5m grid for steep-slope listener activation (> 40 deg at ANY angle)
 const STEEP_GRAD_SQ_05M = 0.176; // (0.5 * tan(40 deg))^2
 const MIN_WALL_IMPACT_SPEED_MPS = 0.25;
@@ -1055,14 +1055,25 @@ export class JoltContactSolver implements WorldContactSolver {
 
     const mdx = this.moveDirX;
     const mdz = this.moveDirZ;
-    // 0: outside, 1: outer corridor, 2: <=4.5m tight curvature core, 3: <=3.1m always <=1.0m core
+    const newCenterX = newCenterAbsX - ox;
+    const newCenterZ = newCenterAbsZ - oz;
+    const reachableHalfSpan = HF_RECENTER_DIST_M + 1.0;
+    // 0: outside, 1: outer corridor / reachable recenter box, 2: <=5.5m tight curvature core, 3: <=3.1m always <=1.0m core
     const classifyCell = (r: number, c: number): 0 | 1 | 2 | 3 => {
-      const rx = baseWx + c * HF_STEP_M - skierX;
-      const rz = baseWz + r * HF_STEP_M - skierZ;
+      const wx = baseWx + c * HF_STEP_M;
+      const wz = baseWz + r * HF_STEP_M;
+      const rx = wx - skierX;
+      const rz = wz - skierZ;
       const rSq = rx * rx + rz * rz;
       if (rSq <= CORE_1M_RADIUS_SQ_M) return 3;
       if (rSq <= CORE_CURV_RADIUS_SQ_M) return 2;
-      if (rSq <= CORRIDOR_ISO_RADIUS_SQ_M) return 1;
+      if (
+        rSq <= CORRIDOR_ISO_RADIUS_SQ_M ||
+        (Math.abs(wx - newCenterX) <= reachableHalfSpan &&
+          Math.abs(wz - newCenterZ) <= reachableHalfSpan)
+      ) {
+        return 1;
+      }
       const along = rx * mdx + rz * mdz;
       if (along < -CORRIDOR_BACK_M || along > CORRIDOR_AHEAD_M) return 0;
       return Math.abs(-rx * mdz + rz * mdx) <= CORRIDOR_HALF_WIDTH_M ? 1 : 0;

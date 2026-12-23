@@ -73,9 +73,11 @@ export interface StageTerrainProfile {
   readonly slalomGateChance: number;
 }
 
+export type WeatherPrecipitationStyle = 'sunny' | 'crisp' | 'blizzard';
+
 export interface WeatherProfile {
   readonly id: string;
-  /** Scales camera-local snow-streak instanced pool (0..250). */
+  /** Scales snow-volume instanced pool (0..250 base; whiteouts boost up to MAX_SNOW_PARTICLES). */
   readonly snowParticleCount: number;
   /** Lateral wind drift speed for falling snow particles (m/s). */
   readonly windLateral: number;
@@ -87,6 +89,8 @@ export interface WeatherProfile {
   readonly blizzardDim: number;
   /** Duration range for weather pulses in seconds. */
   readonly durationRangeSec: readonly [min: number, max: number];
+  /** Storybook precipitation style driving particle sprites, tint, flutter, streaks, and spindrift. */
+  readonly precipitationStyle?: WeatherPrecipitationStyle;
 }
 
 export type LayoutPattern = 'scatter' | 'sequence' | 'staggered' | 'gate' | 'cluster';
@@ -411,17 +415,16 @@ export type SkierPerk =
 export type SkierSkillTier = 'Novice' | 'Intermediate' | 'Expert' | 'Master';
 
 export interface SkierHandlingProfile {
-  readonly snowDragScale: number;
-  readonly airDragScale: number;
-  readonly steepAccelScale: number;
-  readonly turnResponsiveness: number;
-  readonly shallowTurnScrub: number;
-  readonly wideCarveScrub: number;
-  readonly wideCarveThresholdSin: number;
-  readonly carveEfficiencyScale: number;
-  readonly tuckDragScale: number;
-  readonly tuckSpeedBonusMps: number;
-  readonly tuckAccelScale: number;
+  /** Scales snow, aerodynamic, and airborne drag (1.0 = Fox baseline; lower glides and accelerates faster). */
+  readonly dragScale: number;
+  /** Scales grounded ski yaw agility, decoupled from edge grip (1.0 = baseline). */
+  readonly turnRate: number;
+  /** Scales clean-carve lateral grip ceiling and breakaway skid bite (1.0 = Fox baseline). */
+  readonly edgeGrip: number;
+  /** Controls speed scrubbed when carving across the fall line. */
+  readonly carveScrub: number;
+  /** Straight-line tuck speed bonus (m/s); proportionally drives tuck aero drag and acceleration surge. */
+  readonly tuckBoost: number;
   readonly pickupRadiusScale: number;
   readonly deliveryRadiusScale: number;
   readonly highSpeedRadiusScale?: number;
@@ -438,7 +441,6 @@ export interface SkierDef {
   readonly visual: VisualSpec;
   readonly stats: {
     readonly maxSpeed: number;
-    readonly carveGrip: number;
     readonly presentCapacity: number;
     readonly wipeoutRecoverySec: number;
     readonly invulnerableSec: number;
