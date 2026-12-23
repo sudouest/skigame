@@ -207,7 +207,6 @@ export interface SunsetBarVisualState {
   raysScale: number;
   raysAngleDeg: number;
   rimGlowAlpha: number;
-  rimGlowBlurPx: number;
   vignetteOpacity: number;
 }
 
@@ -227,7 +226,6 @@ export function createSunsetBarVisualState(): SunsetBarVisualState {
     raysScale: 0.9,
     raysAngleDeg: 0,
     rimGlowAlpha: 0,
-    rimGlowBlurPx: 7,
     vignetteOpacity: 0,
   };
 }
@@ -290,7 +288,6 @@ export function evaluateSunsetBarVisualState(
     0.9 + 0.14 * raysBase + pulseWave * lerp(0.18, 0.38, criticalFactor) * pulseStrength;
   out.raysAngleDeg = prefersReducedMotion ? 0 : ((phase * 180) / Math.PI) * 0.25;
   out.rimGlowAlpha = rimPulse;
-  out.rimGlowBlurPx = 7 + rimEnvelope * (8 + 10 * pulseWave);
   out.vignetteOpacity =
     smoothstep(0.8333, 0.96, elapsed) * (0.58 + 0.28 * criticalFactor * pulseWave) * active;
   return out;
@@ -304,7 +301,6 @@ export interface SunsetColorPalette {
   readonly stroke: string;
   readonly raysTint: string;
   readonly haloBackground: string;
-  readonly rimRgb: string;
 }
 
 function sampleTripletChannel(c0: number, c1: number, c2: number, t: number): number {
@@ -432,7 +428,6 @@ const HALO_MID_WARM = [255, 186, 56, 242, 96, 28, 214, 26, 28] as const;
 const HALO_MID_BLUE = [36, 60, 162, 18, 34, 114, 9, 18, 76] as const;
 const RAYS_WARM = [255, 204, 72, 255, 136, 36, 255, 58, 36] as const;
 const RAYS_BLUE = [80, 112, 212, 44, 68, 164, 28, 48, 128] as const;
-const RIM_WARM = [255, 182, 62, 248, 114, 38, 238, 46, 34] as const;
 
 export function evaluateSunsetColorPalette(
   sunJourney: number,
@@ -449,8 +444,6 @@ export function evaluateSunsetColorPalette(
   const raysRgb = sampleWarmVsBlueRgb(RAYS_WARM, RAYS_BLUE, t, mix);
   const haloCoreRgb = sampleWarmVsBlueRgb(HALO_CORE_WARM, HALO_CORE_BLUE, t, mix);
   const haloMidRgb = sampleWarmVsBlueRgb(HALO_MID_WARM, HALO_MID_BLUE, t, mix);
-  // Track rim glow stays warm-only so it never reads as a dark border
-  const rimRgb = sampleWarmVsBlueRgb(RIM_WARM, RIM_WARM, t, 0);
 
   const richFactor = Math.max(t, mix);
   const coreAlpha = lerp(0.68, 0.96, richFactor).toFixed(2);
@@ -464,7 +457,6 @@ export function evaluateSunsetColorPalette(
     stroke: `rgb(${strokeRgb})`,
     raysTint: `rgb(${raysRgb})`,
     haloBackground: `radial-gradient(circle, rgba(${haloCoreRgb}, ${coreAlpha}) 0%, rgba(${haloMidRgb}, ${midAlpha}) 54%, rgba(${haloMidRgb}, 0) 80%)`,
-    rimRgb,
   };
 }
 

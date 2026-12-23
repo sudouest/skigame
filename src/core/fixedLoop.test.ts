@@ -224,5 +224,42 @@ describe('FixedLoop', () => {
     expect(rNormal.stepsExecuted).toBeGreaterThanOrEqual(1);
     const rAfterRecovery = loop.stepFrame(0.25);
     expect(rAfterRecovery.stepsExecuted).toBeGreaterThan(4);
+
+    // Steady 20 Hz frames (3 substeps < sustainedSlowMaxSubSteps=4) also clear prior single spike
+    const r20Hz = loop.stepFrame(FIXED_DT * 3 + 1e-6);
+    expect(r20Hz.stepsExecuted).toBe(3);
+    const rPost20HzSpike = loop.stepFrame(0.25);
+    expect(rPost20HzSpike.stepsExecuted).toBeGreaterThan(4);
+
+    // Custom sustainedSlowMaxSubSteps is respected for both streak detection and cap
+    const customLoop = new FixedLoop({
+      maxSubSteps: 10,
+      sustainedSlowMaxSubSteps: 6,
+      onFixedStep: () => {},
+    });
+    expect(customLoop.stepFrame(FIXED_DT * 5 + 1e-6).stepsExecuted).toBe(5);
+    expect(customLoop.stepFrame(FIXED_DT * 5 + 1e-6).stepsExecuted).toBe(5);
+    expect(customLoop.stepFrame(FIXED_DT * 9 + 1e-6).stepsExecuted).toBe(9);
+    expect(customLoop.stepFrame(FIXED_DT * 9 + 1e-6).stepsExecuted).toBe(9);
+    expect(customLoop.stepFrame(FIXED_DT * 9 + 1e-6).stepsExecuted).toBe(6);
+
+    // Mid-step resetAccumulator() without pause() clamps renderDt to executed substeps
+    let resetSteps = 0;
+    let resetRenderDt = -1;
+    const resetLoop = new FixedLoop({
+      onFixedStep: () => {
+        resetSteps++;
+        if (resetSteps === 1) {
+          resetLoop.resetAccumulator();
+        }
+      },
+      onRender: (_alpha, dt) => {
+        resetRenderDt = dt;
+      },
+    });
+    const resetRes = resetLoop.stepFrame(FIXED_DT * 3 + 1e-6);
+    expect(resetRes.stepsExecuted).toBe(1);
+    expect(resetRes.accumulatorSec).toBe(0);
+    expect(resetRenderDt).toBeCloseTo(FIXED_DT, 6);
   });
 });

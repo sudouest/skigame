@@ -1906,7 +1906,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(card.dataset.stage).toBe('whiteout');
     expect(card.style.transform).toContain('translate3d(0, -');
     expect(kickerEl.style.transform).toBe('scale(1.920)');
-    expect(detailsEl.style.transform).toBe('scaleY(0)');
+    expect(detailsEl.style.maxHeight).toBe('0px');
     expect(detailsEl.style.opacity).toBe('0');
     expect(bottomStack.children).toContain(card);
     expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
@@ -1993,7 +1993,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(card.style.opacity).toBe('1');
     expect(card.style.transform).toBe('');
     expect(kickerEl.style.transform).toBe('');
-    expect(detailsEl.style.transform).toBe('');
+    expect(detailsEl.style.maxHeight).toBe('');
     expect(detailsEl.style.opacity).toBe('');
     expect(kickerEl.textContent).toBe(closingKicker);
     expect(titleEl.textContent).toBe(closingTitle);
@@ -2720,19 +2720,19 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
     expect(goalPanel.style.transform).toContain('translate3d(0, -');
     expect(goalPanel.style.transform).toContain('dvh, 0)');
-    expect(goalDetails.style.transform).toBe('scaleY(0)');
+    expect(goalDetails.style.maxHeight).toBe('0px');
     expect(goalDetails.style.opacity).toBe('0');
     expect(goalHeading.style.transform).toContain('scale(');
 
     updateFrame(1.4, 'playing', true);
     expect(goalPanel.style.transform).toBe('');
-    expect(goalDetails.style.transform).not.toBe('scaleY(0)');
+    expect(goalDetails.style.maxHeight).not.toBe('0px');
     expect(goalDetails.style.opacity).not.toBe('0');
 
     updateFrame(0.6, 'playing', true);
     expect(goalPanel.style.transform).toBe('');
     expect(goalHeading.style.transform).toBe('');
-    expect(goalDetails.style.transform).toBe('');
+    expect(goalDetails.style.maxHeight).toBe('');
     expect(goalDetails.style.opacity).toBe('');
 
     // Pause while on Goal Stage, then resume: remains docked with zero replay
@@ -2742,7 +2742,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
     expect(goalPanel.style.transform).toBe('');
     expect(goalHeading.style.transform).toBe('');
-    expect(goalDetails.style.transform).toBe('');
+    expect(goalDetails.style.maxHeight).toBe('');
     expect(goalDetails.style.opacity).toBe('');
 
     // 2. Push-Off Prompt: bottom_fade in place without vertical lift
@@ -3106,6 +3106,51 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(overlayEl.inert).toBe(false);
     expect(doc.activeElement).toBe(settingsBtn);
 
+    // Safari/WebKit: clicking button leaves activeElement === body; close must restore to settingsBtn
+    const mockBody = new MockElement('body', doc);
+    (doc as unknown as { body: MockElement }).body = mockBody;
+    doc.activeElement = mockBody;
+    settingsBtn.click();
+    expect(doc.activeElement).toBe(settingsCloseBtn);
+    doc.dispatch('keydown', { key: 'Escape', code: 'Escape' });
+    expect(doc.activeElement).toBe(settingsBtn);
+
+    // Telemetry leak breakdown dirty-check updates when breakdown shifts with equal totalLeaks
+    step(
+      {},
+      {
+        overlayMode: 'playing',
+        telemetryVisible: true,
+        leakStatus: {
+          ...leakStatus,
+          hasRun: true,
+          totalLeaks: 2,
+          detachedObjects: 2,
+          uncollectedResources: 0,
+          untrackedSceneObjects: 0,
+        },
+      },
+    );
+    const teleLeakEl = mountEl.findByClass('sg-leak-bad')[0]!;
+    expect(teleLeakEl.textContent).toContain('det:2');
+    step(
+      {},
+      {
+        overlayMode: 'playing',
+        telemetryVisible: true,
+        leakStatus: {
+          ...leakStatus,
+          hasRun: true,
+          totalLeaks: 2,
+          detachedObjects: 0,
+          uncollectedResources: 2,
+          untrackedSceneObjects: 0,
+        },
+      },
+    );
+    expect(teleLeakEl.textContent).toContain('res:2');
+    step({}, { overlayMode: 'start', telemetryVisible: false });
+
     // BUG-CORE-14 Pt.1: Escape on start menu closes book cleanly
     doc.dispatch('keydown', { key: 'Escape', code: 'Escape' });
     expect(onCloseBook).toHaveBeenCalledTimes(1);
@@ -3208,6 +3253,12 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(bookmarkRule).not.toContain('backdrop-filter');
     expect(HUD_STYLES).toContain('scroll-padding-top');
 
+    // Open Settings then dispose(): must clear overlay aria-hidden/inert without throwing
+    step({}, { overlayMode: 'start' });
+    settingsBtn.click();
+    expect(overlayEl.inert).toBe(true);
     ui.dispose();
+    expect(overlayEl.attributes['aria-hidden']).toBeUndefined();
+    expect(overlayEl.inert).toBe(false);
   });
 });

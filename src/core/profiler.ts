@@ -93,7 +93,7 @@ export class Profiler {
 
   recordFrameMs(ms: number): void {
     if (!Number.isFinite(ms)) return;
-    const val = nonNegativeFiniteOr(ms, 0);
+    const val = ms < 0 ? 0 : ms;
     this.snapshot.frameMs = val;
     this.snapshot.avgFrameMs =
       this.snapshot.avgFrameMs === 0
@@ -107,7 +107,7 @@ export class Profiler {
 
   recordSimMs(ms: number, steps = this.snapshot.simSteps): void {
     if (!Number.isFinite(ms)) return;
-    const val = nonNegativeFiniteOr(ms, 0);
+    const val = ms < 0 ? 0 : ms;
     this.snapshot.simMs = val;
     this.snapshot.simSteps = nonNegativeFiniteOr(steps, this.snapshot.simSteps);
     this.snapshot.avgSimMs =
@@ -121,7 +121,7 @@ export class Profiler {
 
   recordRenderMs(ms: number): void {
     if (!Number.isFinite(ms)) return;
-    const val = nonNegativeFiniteOr(ms, 0);
+    const val = ms < 0 ? 0 : ms;
     this.snapshot.renderMs = val;
     this.snapshot.avgRenderMs =
       this.snapshot.avgRenderMs === 0
@@ -131,7 +131,7 @@ export class Profiler {
 
   recordStreamMs(ms: number): void {
     if (!Number.isFinite(ms)) return;
-    this.snapshot.streamMs = nonNegativeFiniteOr(ms, 0);
+    this.snapshot.streamMs = ms < 0 ? 0 : ms;
   }
 
   setCounter(name: string, value: number): void {

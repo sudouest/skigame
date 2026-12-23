@@ -203,6 +203,7 @@ export class FixedLoop {
         this.accumulator += scaledDt;
         const effectiveMaxSubSteps =
           this.consecutiveHighSubstepFrames >= 2 ? this.sustainedSlowMaxSubSteps : this.maxSubSteps;
+        const startAccGen = this.accumulatorGeneration;
         this.profiler?.beginSim();
         while (!this.paused && this.accumulator >= this.fixedDt && steps < effectiveMaxSubSteps) {
           const accGen = this.accumulatorGeneration;
@@ -218,14 +219,17 @@ export class FixedLoop {
         if (capped) {
           this.accumulator = this.accumulator % this.fixedDt;
         }
-        if (capped || steps >= DEFAULT_SUSTAINED_SLOW_MAX_SUBSTEPS) {
+        if (capped || steps >= this.sustainedSlowMaxSubSteps) {
           this.consecutiveHighSubstepFrames = Math.min(4, this.consecutiveHighSubstepFrames + 1);
-        } else if (clampedDt < this.fixedDt * 2.5) {
+        } else {
           this.consecutiveHighSubstepFrames = 0;
         }
         this.profiler?.endSim(steps);
         this.alpha = Math.min(1, Math.max(0, this.accumulator / this.fixedDt));
-        renderDt = capped || this.paused ? steps * this.fixedDt : scaledDt;
+        renderDt =
+          capped || this.paused || this.accumulatorGeneration !== startAccGen
+            ? steps * this.fixedDt
+            : scaledDt;
       } else if (this.pendingManualSteps > 0) {
         const toRun = Math.min(this.pendingManualSteps, this.maxSubSteps);
         this.profiler?.beginSim();

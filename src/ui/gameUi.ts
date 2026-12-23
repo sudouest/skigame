@@ -228,6 +228,10 @@ const DELIVERY_SUN_ICON_SVG =
   '<circle cx="12" cy="12" r="5.1" fill="#FFE169" stroke="#9C5C16" stroke-width="0.95"/>' +
   '</svg>';
 
+function quantizeDistanceKey(safeDistM: number): number {
+  return safeDistM >= 1000 ? 100000 + Math.round(safeDistM * 0.1) : Math.floor(safeDistM);
+}
+
 const CTA_FLOURISH_LEFT_SVG =
   '<svg viewBox="0 0 28 24" aria-hidden="true">' +
   '<path d="M25 12H11" stroke="#F8D88E" stroke-width="1.3" stroke-linecap="round"/>' +
@@ -552,7 +556,6 @@ export class GameUI {
   private lastGoalTotalScore = -1;
   private lastGoalDelivered = -1;
   private lastGoalTimeTenths = -1;
-  private lastPausedCampaign: boolean | null = null;
   private lastClockUrgency: ClockUrgency = 'normal';
   private lastHeatTier: SunsetHeatTier = 'cool';
   private lastJourneyStep = -1;
@@ -607,8 +610,8 @@ export class GameUI {
   private lastHeliProgQ = -1;
   private lastWipeoutSubAirlift: boolean | null = null;
   private lastTelemetryVisible = false;
-  private readonly lastTeleNums = new Int32Array(19).fill(-1);
-  private readonly teleNumsScratch = new Int32Array(19);
+  private readonly lastTeleNums = new Int32Array(22).fill(-1);
+  private readonly teleNumsScratch = new Int32Array(22);
   private lastSumScore = -1;
   private lastSumDistKey = -1;
   private lastSumDelivered = -1;
@@ -2260,8 +2263,7 @@ export class GameUI {
     }
     if (showDistance) {
       const safeDistM = nonNegativeFiniteOr(simState.distanceM, 0);
-      const distKey =
-        safeDistM >= 1000 ? 100000 + Math.round(safeDistM * 0.1) : Math.floor(safeDistM);
+      const distKey = quantizeDistanceKey(safeDistM);
       if (distKey !== this.lastRenderedDistKey) {
         this.lastRenderedDistKey = distKey;
         this.distanceValueEl.textContent = formatDistanceM(safeDistM);
@@ -2701,6 +2703,8 @@ export class GameUI {
   dispose(): void {
     if (this.disposed) return;
     this.setClockScrubEnabled(false);
+    this.setSettingsOpen(false, false);
+    this.settingsReturnFocusEl = null;
     this.disposed = true;
 
     this.clearCoverOpenTimer();
@@ -2981,6 +2985,9 @@ export class GameUI {
     t[16] = renderStats.textures;
     t[17] = leakStatus.hasRun ? 1 : 0;
     t[18] = leakStatus.totalLeaks;
+    t[19] = leakStatus.detachedObjects;
+    t[20] = leakStatus.uncollectedResources;
+    t[21] = leakStatus.untrackedSceneObjects;
 
     let dirty = false;
     for (let i = 0; i < t.length; i++) {
@@ -3386,9 +3393,8 @@ export class GameUI {
 
     if (overlayMode === 'paused') {
       const isCampaign = Boolean(simState.campaign.active);
-      if (isCampaign !== this.lastBookmarkCampaign || isCampaign !== this.lastPausedCampaign) {
+      if (isCampaign !== this.lastBookmarkCampaign) {
         this.lastBookmarkCampaign = isCampaign;
-        this.lastPausedCampaign = isCampaign;
         const canRetry = isCampaign && typeof this.callbacks.onRetryLevel === 'function';
         this.bookmarkRestartBtn.dataset.action = canRetry ? 'retry-level' : 'restart';
         this.bookmarkRestartLabelEl.textContent = canRetry ? 'Restart Chapter' : 'Restart Run';
@@ -3401,8 +3407,7 @@ export class GameUI {
       const scoreInt = Math.round(nonNegativeFiniteOr(simState.score, 0));
       const deliveredInt = Math.round(nonNegativeFiniteOr(simState.deliveredTotal, 0));
       const safeDistM = nonNegativeFiniteOr(simState.distanceM, 0);
-      const distKey =
-        safeDistM >= 1000 ? 100000 + Math.round(safeDistM * 0.1) : Math.floor(safeDistM);
+      const distKey = quantizeDistanceKey(safeDistM);
       if (
         isCampaign !== this.lastBmCampaign ||
         lvlNum !== this.lastBmLevel ||
@@ -3437,8 +3442,7 @@ export class GameUI {
     if (overlayMode === 'gameover') {
       const scoreInt = Math.round(nonNegativeFiniteOr(simState.score, 0));
       const safeDistM = nonNegativeFiniteOr(simState.distanceM, 0);
-      const distKey =
-        safeDistM >= 1000 ? 100000 + Math.round(safeDistM * 0.1) : Math.floor(safeDistM);
+      const distKey = quantizeDistanceKey(safeDistM);
       const deliveredInt = Math.round(nonNegativeFiniteOr(simState.deliveredTotal, 0));
       const goldenInt = Math.round(nonNegativeFiniteOr(simState.goldenPickupsTotal, 0));
       if (
@@ -3503,9 +3507,19 @@ export class GameUI {
     this.setAttr(this.settingsBtn, 'aria-expanded', String(open));
     const bgOverlay = this.overlayEl as HTMLElement & { inert?: boolean };
     if (open) {
-      const active = (this.ownerDoc as { activeElement?: { focus?: () => void } | null })
-        .activeElement;
-      this.settingsReturnFocusEl = active && typeof active.focus === 'function' ? active : this.settingsBtn;
+      const doc = this.ownerDoc as {
+        activeElement?: { focus?: () => void } | null;
+        body?: unknown;
+        documentElement?: unknown;
+      };
+      const active = doc.activeElement;
+      this.settingsReturnFocusEl =
+        active &&
+        active !== doc.body &&
+        active !== doc.documentElement &&
+        typeof active.focus === 'function'
+          ? active
+          : this.settingsBtn;
       this.setAttr(this.overlayEl, 'aria-hidden', 'true');
       bgOverlay.inert = true;
       this.settingsCloseBtn.focus?.();
@@ -3798,7 +3812,7 @@ export class GameUI {
       slot.heroEl.style.opacity = '';
     }
     if (slot.detailsEl) {
-      slot.detailsEl.style.transform = '';
+      slot.detailsEl.style.maxHeight = '';
       slot.detailsEl.style.opacity = '';
     }
   }
@@ -3849,17 +3863,17 @@ export class GameUI {
     }
 
     if (slot.detailsEl) {
-      const expandQ = visible ? Math.round(clampFinite(motion.detailsExpand, 0, 1) * 1000) : 1000;
-      if (expandQ !== slot.detailsExpandQ) {
-        slot.detailsExpandQ = expandQ;
-        if (expandQ <= 0) {
-          slot.detailsEl.style.transform = 'scaleY(0)';
-        } else if (expandQ >= 1000) {
-          slot.detailsEl.style.transform = '';
-        } else {
-          const e = expandQ / 1000;
-          slot.detailsEl.style.transform = `translate3d(0, ${((1 - e) * -6).toFixed(2)}px, 0) scaleY(${e.toFixed(3)})`;
-        }
+      const expand = visible ? clampFinite(motion.detailsExpand, 0, 1) : 1;
+      const expandKey =
+        expand <= 0
+          ? 0
+          : expand >= 0.999
+            ? 10000
+            : Math.round((expand * config.detailsMaxHeightPx) / 2) * 2;
+      if (expandKey !== slot.detailsExpandQ) {
+        slot.detailsExpandQ = expandKey;
+        slot.detailsEl.style.maxHeight =
+          expandKey === 10000 ? '' : expandKey <= 0 ? '0px' : `${expandKey}px`;
       }
 
       const detailsOpacityQ = visible ? Math.round(clampFinite(motion.detailsOpacity, 0, 1) * 1000) : 1000;

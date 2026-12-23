@@ -3769,8 +3769,7 @@ export const HUD_STYLES = `
 
 .sg-goal-details {
   overflow: hidden;
-  transform-origin: top center;
-  will-change: opacity, transform;
+  will-change: opacity;
 }
 
 .sg-goal-sub {
@@ -3897,8 +3896,7 @@ export const HUD_STYLES = `
 
 .sg-transition-details {
   overflow: hidden;
-  transform-origin: top center;
-  will-change: opacity, transform;
+  will-change: opacity;
 }
 
 .sg-transition-title {

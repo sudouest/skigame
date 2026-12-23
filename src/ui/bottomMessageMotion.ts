@@ -34,7 +34,6 @@ export interface BottomMessageMotionConfig {
   readonly detailsFadeSec: number;
   readonly heroScaleBoost: number;
   readonly restingHeroOpacity: number;
-  readonly restingHeroMarginBottomPx: number;
   readonly detailsMaxHeightPx: number;
 }
 
@@ -69,7 +68,6 @@ const BANNER_TWO_STAGE_CONFIG: BottomMessageMotionConfig = {
   detailsFadeSec: 0.24,
   heroScaleBoost: 0.52,
   restingHeroOpacity: 0.78,
-  restingHeroMarginBottomPx: 3,
   detailsMaxHeightPx: 64,
 };
 
@@ -86,7 +84,6 @@ const GOAL_TWO_STAGE_CONFIG: BottomMessageMotionConfig = {
   detailsFadeSec: 0.28,
   heroScaleBoost: 0.14,
   restingHeroOpacity: 1,
-  restingHeroMarginBottomPx: 3,
   detailsMaxHeightPx: 140,
 };
 
@@ -111,7 +108,6 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
     detailsFadeSec: 0.51,
     heroScaleBoost: 0.92,
     restingHeroOpacity: 0.78,
-    restingHeroMarginBottomPx: 3,
     detailsMaxHeightPx: 64,
   },
   banner_next: { ...BANNER_TWO_STAGE_CONFIG },
@@ -133,7 +129,6 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
     detailsFadeSec: 0,
     heroScaleBoost: 0,
     restingHeroOpacity: 1,
-    restingHeroMarginBottomPx: 0,
     detailsMaxHeightPx: 0,
   },
   controls_hint: {
@@ -149,7 +144,6 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
     detailsFadeSec: 0,
     heroScaleBoost: 0,
     restingHeroOpacity: 1,
-    restingHeroMarginBottomPx: 0,
     detailsMaxHeightPx: 0,
   },
 };
