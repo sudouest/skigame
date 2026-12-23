@@ -3111,15 +3111,99 @@ export interface ChapterGateAssets extends ChapterGateGeometries {
     spec: ChapterGateSignSpec,
     headerId?: ChapterGateHeaderId,
   ) => THREE.MeshBasicMaterial;
+  readonly getOrCreatePostGeometry: (
+    side: 'left' | 'right',
+    headerId: ChapterGateHeaderId,
+    animal: ChapterGateAnimalId,
+  ) => THREE.BufferGeometry;
   readonly outlineMaterial: THREE.Material | undefined;
 }
 
-const EAGER_CHAPTER_SIGN_IDS = ['goal:replay', 'goal:next', 'goal:restart'] as const;
+/**
+ * Merges a post's base, header cap, and yawed/offset carved animal geometry into a single
+ * static non-indexed BufferGeometry (preserving precomputed `aSmoothNormal` and `uv` attributes)
+ * so each Chapter Gate post renders in 1 toon draw call + 1 outline instead of 3 + 3.
+ */
+function mergeChapterPostGeometry(
+  postBaseGeo: THREE.BufferGeometry,
+  capGeo: THREE.BufferGeometry,
+  animalGeo: THREE.BufferGeometry,
+  animalYawRad: number,
+  label: string,
+): THREE.BufferGeometry {
+  const basePos = postBaseGeo.getAttribute('position') as THREE.BufferAttribute;
+  const capPos = capGeo.getAttribute('position') as THREE.BufferAttribute;
+  const animPos = animalGeo.getAttribute('position') as THREE.BufferAttribute;
+  const totalVerts = basePos.count + capPos.count + animPos.count;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const smoothNormals = new Float32Array(totalVerts * 3);
+
+  const copyStaticGeo = (geo: THREE.BufferGeometry, vertOffset: number): number => {
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const smooth = (geo.getAttribute('aSmoothNormal') ?? norm) as THREE.BufferAttribute;
+    const count = pos.count;
+    positions.set(pos.array as Float32Array, vertOffset * 3);
+    normals.set(norm.array as Float32Array, vertOffset * 3);
+    uvs.set(uv.array as Float32Array, vertOffset * 2);
+    smoothNormals.set(smooth.array as Float32Array, vertOffset * 3);
+    return vertOffset + count;
+  };
+
+  let offset = copyStaticGeo(postBaseGeo, 0);
+  offset = copyStaticGeo(capGeo, offset);
+
+  const animNorm = animalGeo.getAttribute('normal') as THREE.BufferAttribute;
+  const animUv = animalGeo.getAttribute('uv') as THREE.BufferAttribute;
+  const animSmooth = (animalGeo.getAttribute('aSmoothNormal') ?? animNorm) as THREE.BufferAttribute;
+  const cosY = Math.cos(animalYawRad);
+  const sinY = Math.sin(animalYawRad);
+  const animCount = animPos.count;
+  uvs.set(animUv.array as Float32Array, offset * 2);
+
+  for (let i = 0; i < animCount; i++) {
+    const dst3 = (offset + i) * 3;
+    const px = animPos.getX(i);
+    const py = animPos.getY(i);
+    const pz = animPos.getZ(i);
+    positions[dst3] = px * cosY + pz * sinY;
+    positions[dst3 + 1] = py;
+    positions[dst3 + 2] = -px * sinY + pz * cosY + CHAPTER_GATE_ANIMAL_SLOT_Z;
+
+    const nx = animNorm.getX(i);
+    const ny = animNorm.getY(i);
+    const nz = animNorm.getZ(i);
+    normals[dst3] = nx * cosY + nz * sinY;
+    normals[dst3 + 1] = ny;
+    normals[dst3 + 2] = -nx * sinY + nz * cosY;
+
+    const sx = animSmooth.getX(i);
+    const sy = animSmooth.getY(i);
+    const sz = animSmooth.getZ(i);
+    smoothNormals[dst3] = sx * cosY + sz * sinY;
+    smoothNormals[dst3 + 1] = sy;
+    smoothNormals[dst3 + 2] = -sx * sinY + sz * cosY;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.name = label;
+  merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  merged.setAttribute('aSmoothNormal', new THREE.Float32BufferAttribute(smoothNormals, 3));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
 
 /**
  * Builds, paints, and registers all cached GPU assets for modular chapter gates
  * (3 interchangeable horizontal headers × 4 modular carved woodland animal supports = 36 gates).
- * Explicitly marks ALL 22 cached geometries so `assignGeometry()` swaps never dispose them.
+ * Explicitly marks ALL cached geometries so `assignGeometry()` swaps never dispose them.
  */
 export function createChapterGateAssets(
   gfx: GraphicsUtils,
@@ -3144,6 +3228,39 @@ export function createChapterGateAssets(
     gfx.markAsCache(g, g.name);
   }
 
+  const mergedPostGeos = new Map<string, THREE.BufferGeometry>();
+  const getOrCreatePostGeometry = (
+    side: 'left' | 'right',
+    headerId: ChapterGateHeaderId,
+    animal: ChapterGateAnimalId,
+  ): THREE.BufferGeometry => {
+    const key = `${side}:${headerId}:${animal}`;
+    const existing = mergedPostGeos.get(key);
+    if (existing) {
+      return existing;
+    }
+    const headerGeos = geos.headers[headerId];
+    const postBaseGeo = side === 'left' ? geos.leftPostBaseGeo : geos.rightPostBaseGeo;
+    const capGeo = side === 'left' ? headerGeos.leftCapGeo : headerGeos.rightCapGeo;
+    const animalGeo =
+      animal === 'fox'
+        ? side === 'left'
+          ? geos.animalGeos.foxLeft
+          : geos.animalGeos.foxRight
+        : geos.animalGeos[animal];
+    const animalYaw = side === 'left' ? CHAPTER_GATE_ANIMAL_YAW_RAD : -CHAPTER_GATE_ANIMAL_YAW_RAD;
+    const merged = mergeChapterPostGeometry(
+      postBaseGeo,
+      capGeo,
+      animalGeo,
+      animalYaw,
+      `ChapterGateMergedPost_${key}`,
+    );
+    gfx.markAsCache(merged, merged.name);
+    mergedPostGeos.set(key, merged);
+    return merged;
+  };
+
   const atlasTexture = createProceduralCanvasTexture(
     gfx,
     CHAPTER_GATE_ATLAS_SIZE,
@@ -3160,7 +3277,10 @@ export function createChapterGateAssets(
     'ChapterGateToonMaterial',
   );
 
-  let fontsReady = false;
+  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+  let fontsReady = Boolean(
+    fontSet && typeof fontSet.check === 'function' && fontSet.check('800 96px Outfit'),
+  );
   const liveCanvases: Array<{
     readonly ctx: CanvasRenderingContext2D;
     readonly tex: THREE.Texture;
@@ -3242,16 +3362,11 @@ export function createChapterGateAssets(
     return mat;
   };
 
+  // Lazily bake chapter/goal signs on first demand instead of eagerly painting 6x 1024x512 canvases at boot (PERF-ENT-06).
   const signMaterials = new Map<string, THREE.MeshBasicMaterial>();
-  for (const id of EAGER_CHAPTER_SIGN_IDS) {
-    const spec = resolveChapterGateSignSpec(id);
-    signMaterials.set(`trussGable:${spec.signId}`, createSignMaterial(spec, 'trussGable'));
-  }
   const defaultSpec = resolveChapterGateSignSpec(null);
-  for (const headerId of CHAPTER_GATE_HEADERS) {
-    signMaterials.set(`${headerId}:default`, createSignMaterial(defaultSpec, headerId));
-  }
-  const defaultSignMaterial = signMaterials.get('trussGable:default')!;
+  const defaultSignMaterial = createSignMaterial(defaultSpec, 'trussGable');
+  signMaterials.set('trussGable:default', defaultSignMaterial);
 
   const getOrCreateSignMaterial = (
     spec: ChapterGateSignSpec,
@@ -3263,28 +3378,51 @@ export function createChapterGateAssets(
       return cached;
     }
     if (spec.signId === 'default') {
-      return signMaterials.get(`${headerId}:default`) ?? defaultSignMaterial;
+      const mat = createSignMaterial(defaultSpec, headerId);
+      signMaterials.set(key, mat);
+      return mat;
     }
     if (getGoalSignDef(spec.signId)) {
       const mat = createSignMaterial(spec, headerId);
       signMaterials.set(key, mat);
       return mat;
     }
-    return signMaterials.get(`${headerId}:default`) ?? defaultSignMaterial;
+    const fallbackKey = `${headerId}:default`;
+    const fallback = signMaterials.get(fallbackKey);
+    if (fallback) {
+      return fallback;
+    }
+    const mat = createSignMaterial(defaultSpec, headerId);
+    signMaterials.set(fallbackKey, mat);
+    return mat;
   };
 
-  // Unconditionally attach WebFont repaint handler so lazily created Chapter 1..12 canvases refresh too
-  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
-  if (fontSet && typeof fontSet.load === 'function') {
-    const refreshSigns = (): void => {
-      fontsReady = true;
-      for (let i = 0; i < liveCanvases.length; i++) {
-        const entry = liveCanvases[i]!;
+  // Coalesce WebFont 'Outfit' repaints to at most 1 sign canvas per animation frame (PERF-ENT-06).
+  if (!fontsReady && fontSet && typeof fontSet.load === 'function') {
+    const drainOnePerFrame = (): void => {
+      while (liveCanvases.length > 0) {
+        const entry = liveCanvases.shift()!;
         if (entry.disposed) continue;
         drawChapterGateSignSheet(entry.ctx, entry.spec, entry.headerId);
         entry.tex.needsUpdate = true;
+        break;
       }
-      liveCanvases.length = 0;
+      if (liveCanvases.length > 0) {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(drainOnePerFrame);
+        } else {
+          drainOnePerFrame();
+        }
+      }
+    };
+    const refreshSigns = (): void => {
+      fontsReady = true;
+      if (liveCanvases.length === 0) return;
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(drainOnePerFrame);
+      } else {
+        drainOnePerFrame();
+      }
     };
     void Promise.all([fontSet.load('800 96px Outfit'), fontSet.ready]).then(
       refreshSigns,
@@ -3302,19 +3440,9 @@ export function createChapterGateAssets(
     signMaterials,
     defaultSignMaterial,
     getOrCreateSignMaterial,
+    getOrCreatePostGeometry,
     outlineMaterial,
   };
-}
-
-function resolveAnimalGeometry(
-  assets: ChapterGateAssets,
-  animal: ChapterGateAnimalId,
-  side: 'left' | 'right',
-): THREE.BufferGeometry {
-  if (animal === 'fox') {
-    return side === 'left' ? assets.animalGeos.foxLeft : assets.animalGeos.foxRight;
-  }
-  return assets.animalGeos[animal];
 }
 
 function addPartWithOptionalOutline(
@@ -3380,73 +3508,31 @@ export function createChapterGateObject(
   );
   group.add(beamHolder);
 
-  // 2. Left & right structural post bases + header cap + independent carved animal vertical slots
+  // 2. Left & right merged post + header cap + carved animal vertical supports (1 toon + 1 outline per post)
   const leftPostHolder = new THREE.Group();
   leftPostHolder.name = 'ChapterGateLeftPost';
   leftPostHolder.position.set(-CHAPTER_GATE_DEFAULT_HALF_SPAN, 0, 0);
-  addPartWithOptionalOutline(
+  const leftPostNodes = addPartWithOptionalOutline(
     gfx,
     leftPostHolder,
-    assets.leftPostBaseGeo,
+    assets.getOrCreatePostGeometry('left', headerId, leftAnimal),
     assets.frameMaterial,
     outlineMat,
-    'ChapterGateLeftPostBase',
+    'ChapterGateLeftPostMesh',
   );
-  const leftCapNodes = addPartWithOptionalOutline(
-    gfx,
-    leftPostHolder,
-    initHeaderGeos.leftCapGeo,
-    assets.frameMaterial,
-    outlineMat,
-    'ChapterGateLeftPostCap',
-  );
-  const leftAnimalSlot = new THREE.Group();
-  leftAnimalSlot.name = 'ChapterGateLeftAnimalSlot';
-  leftAnimalSlot.position.set(0, 0, CHAPTER_GATE_ANIMAL_SLOT_Z);
-  leftAnimalSlot.rotation.y = CHAPTER_GATE_ANIMAL_YAW_RAD;
-  const leftAnimalNodes = addPartWithOptionalOutline(
-    gfx,
-    leftAnimalSlot,
-    resolveAnimalGeometry(assets, leftAnimal, 'left'),
-    assets.frameMaterial,
-    outlineMat,
-    'ChapterGateLeftAnimal',
-  );
-  leftPostHolder.add(leftAnimalSlot);
   group.add(leftPostHolder);
 
   const rightPostHolder = new THREE.Group();
   rightPostHolder.name = 'ChapterGateRightPost';
   rightPostHolder.position.set(CHAPTER_GATE_DEFAULT_HALF_SPAN, 0, 0);
-  addPartWithOptionalOutline(
+  const rightPostNodes = addPartWithOptionalOutline(
     gfx,
     rightPostHolder,
-    assets.rightPostBaseGeo,
+    assets.getOrCreatePostGeometry('right', headerId, rightAnimal),
     assets.frameMaterial,
     outlineMat,
-    'ChapterGateRightPostBase',
+    'ChapterGateRightPostMesh',
   );
-  const rightCapNodes = addPartWithOptionalOutline(
-    gfx,
-    rightPostHolder,
-    initHeaderGeos.rightCapGeo,
-    assets.frameMaterial,
-    outlineMat,
-    'ChapterGateRightPostCap',
-  );
-  const rightAnimalSlot = new THREE.Group();
-  rightAnimalSlot.name = 'ChapterGateRightAnimalSlot';
-  rightAnimalSlot.position.set(0, 0, CHAPTER_GATE_ANIMAL_SLOT_Z);
-  rightAnimalSlot.rotation.y = -CHAPTER_GATE_ANIMAL_YAW_RAD;
-  const rightAnimalNodes = addPartWithOptionalOutline(
-    gfx,
-    rightAnimalSlot,
-    resolveAnimalGeometry(assets, rightAnimal, 'right'),
-    assets.frameMaterial,
-    outlineMat,
-    'ChapterGateRightAnimal',
-  );
-  rightPostHolder.add(rightAnimalSlot);
   group.add(rightPostHolder);
 
   // 3. Center canopy & ornate signboard holder (scales (s, s, 1), never Z!)
@@ -3499,26 +3585,30 @@ export function createChapterGateObject(
     if (nextHeaderId !== undefined) {
       curHeader = nextHeaderId;
     }
+    if (nextLeftAnimal !== undefined) {
+      curLeftAnimal = nextLeftAnimal;
+    }
+    if (nextRightAnimal !== undefined) {
+      curRightAnimal = nextRightAnimal;
+    }
+
     const headerGeos = assets.headers[curHeader];
     swapGeometry(beamNodes, headerGeos.beamGeo);
     swapGeometry(canopyNodes, headerGeos.canopyGeo);
     swapGeometry(plaqueNodes, headerGeos.signPlaqueGeo);
-    swapGeometry(leftCapNodes, headerGeos.leftCapGeo);
-    swapGeometry(rightCapNodes, headerGeos.rightCapGeo);
+    swapGeometry(
+      leftPostNodes,
+      assets.getOrCreatePostGeometry('left', curHeader, curLeftAnimal),
+    );
+    swapGeometry(
+      rightPostNodes,
+      assets.getOrCreatePostGeometry('right', curHeader, curRightAnimal),
+    );
 
     const spec = resolveChapterGateSignSpec(nextSignId);
     const signMat = assets.getOrCreateSignMaterial(spec, curHeader);
     if (plaqueNodes.mesh.material !== signMat) {
       gfx.assignMaterial(plaqueNodes.mesh, signMat);
-    }
-
-    if (nextLeftAnimal !== undefined) {
-      curLeftAnimal = nextLeftAnimal;
-      swapGeometry(leftAnimalNodes, resolveAnimalGeometry(assets, curLeftAnimal, 'left'));
-    }
-    if (nextRightAnimal !== undefined) {
-      curRightAnimal = nextRightAnimal;
-      swapGeometry(rightAnimalNodes, resolveAnimalGeometry(assets, curRightAnimal, 'right'));
     }
 
     const halfSpan =

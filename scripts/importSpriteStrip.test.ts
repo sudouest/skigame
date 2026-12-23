@@ -1,4 +1,3 @@
-import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   computeEvenFrameIndices,
@@ -50,65 +49,23 @@ function fillRectRgba(
 }
 
 describe('scripts/importSpriteStrip reusable sprite importer', () => {
-  it('round-trips RGBA buffers cleanly through encodeRgbaPng and decodeRgbaPng (including filters 1..4)', () => {
+  it('round-trips RGBA buffers bit-exactly through sharp-backed encodeRgbaPng and decodeRgbaPng (including alpha===0 RGB)', async () => {
     const w = 16;
     const h = 12;
     const rgba = makeSolidRgba(w, h, 35, 90, 140, 255);
     fillRectRgba(rgba, w, 2, 2, 6, 5, 220, 40, 60, 180);
-    fillRectRgba(rgba, w, 9, 4, 4, 6, 0, 0, 0, 0);
+    fillRectRgba(rgba, w, 9, 4, 4, 6, 210, 130, 50, 0);
 
-    const png = encodeRgbaPng(w, h, rgba);
-    const decoded = decodeRgbaPng(png);
+    const png = await encodeRgbaPng(w, h, rgba);
+    const decoded = await decodeRgbaPng(png);
     expect(decoded.width).toBe(w);
     expect(decoded.height).toBe(h);
     expect(decoded.rgba).toEqual(rgba);
 
-    // Build a filter-4 (Paeth) + filter-1/2/3 PNG payload to verify full decoder support
-    const rawFiltered = Buffer.alloc((w * 4 + 1) * h);
-    const stride = w * 4;
-    for (let y = 0; y < h; y++) {
-      const filter = y % 5;
-      rawFiltered[y * (stride + 1)] = filter;
-      for (let i = 0; i < stride; i++) {
-        const cur = rgba[y * stride + i]!;
-        const left = i >= 4 ? rgba[y * stride + i - 4]! : 0;
-        const up = y > 0 ? rgba[(y - 1) * stride + i]! : 0;
-        const upLeft = y > 0 && i >= 4 ? rgba[(y - 1) * stride + i - 4]! : 0;
-        let pred = 0;
-        if (filter === 1) pred = left;
-        else if (filter === 2) pred = up;
-        else if (filter === 3) pred = (left + up) >> 1;
-        else if (filter === 4) {
-          const p = left + up - upLeft;
-          const pa = Math.abs(p - left);
-          const pb = Math.abs(p - up);
-          const pc = Math.abs(p - upLeft);
-          pred = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
-        }
-        rawFiltered[y * (stride + 1) + 1 + i] = (cur - pred) & 0xff;
-      }
-    }
-    const idatPos = png.indexOf('IDAT');
-    const iendPos = png.indexOf('IEND');
-    const customIdat = zlib.deflateSync(rawFiltered);
-    const rebuilt = Buffer.concat([
-      png.subarray(0, idatPos - 4),
-      (() => {
-        const chunk = Buffer.alloc(12 + customIdat.length);
-        chunk.writeUInt32BE(customIdat.length, 0);
-        chunk.write('IDAT', 4, 4, 'ascii');
-        customIdat.copy(chunk, 8);
-        // Compute CRC via re-encoding helper? Better: skip CRC validation since decodeRgbaPng only validates structure; write 0 CRC.
-        return chunk;
-      })(),
-      png.subarray(iendPos - 4),
-    ]);
-    expect(decodeRgbaPng(rebuilt).rgba).toEqual(rgba);
-
     // Invalid PNG decoding error paths
-    expect(() => decodeRgbaPng(Buffer.from('not-a-png'))).toThrow(/Invalid PNG signature/);
-    const truncated = png.subarray(0, png.length - 4);
-    expect(() => decodeRgbaPng(truncated)).toThrow();
+    await expect(decodeRgbaPng(Buffer.from('not-a-png'))).rejects.toThrow();
+    const truncated = png.subarray(0, png.length - 16);
+    await expect(decodeRgbaPng(truncated)).rejects.toThrow();
   });
 
   it('keys exterior white background, strips fringe ringing, preserves 4-connected sealed interior whites, and handles light-fur & colored backgrounds', () => {
@@ -332,6 +289,14 @@ describe('scripts/importSpriteStrip reusable sprite importer', () => {
     expect(explicitScale.options.fringeStripPasses).toBe(1);
 
     expect(() => parseCliArgs(['--in', 'a.jpg'])).toThrow(/Both --in <path> and --out <path>/);
+    // BUG-CORE-13: missing flag value must not consume the next flag token as its value
+    expect(() => parseCliArgs(['--in', '--out', 'foo.png'])).toThrow(/Missing value for --in/);
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', '--preview', 'p.png'])).toThrow(
+      /Missing value for --out/,
+    );
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--frames', '--pad', '2'])).toThrow(
+      /Missing value for --frames/,
+    );
     expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--unknown'])).toThrow(
       /Unknown CLI argument/,
     );

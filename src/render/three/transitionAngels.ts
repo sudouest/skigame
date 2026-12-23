@@ -1,10 +1,11 @@
 /// <reference types="vite/client" />
+/// <reference path="../../vite-env.d.ts" />
 import * as THREE from 'three';
 import { clamp, lerp, lerpAngle, smootherstep } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import angelSpritesUrl from './assets/angelSprites.png';
+import angelSpritesUrl from './assets/angelSprites.png?w=512&h=384&cols=4&rows=3&dilate=4&format=webp';
 import type { GraphicsUtils } from './graphicsUtils';
-import { dilateAtlasEdges } from './spriteAtlas';
+import { decodeImageForAtlasDraw, uploadCanvasToFlippedDataTexture } from './spriteAtlas';
 import type { SharedLightingUniforms } from './toonMaterials';
 
 export const ANGEL_SPRITE_COLS = 4;
@@ -12,6 +13,9 @@ export const ANGEL_SPRITE_ROWS = 3;
 export const ANGEL_SPRITE_FRAME_COUNT = 12;
 export const ANGEL_ATLAS_WIDTH = 1024;
 export const ANGEL_ATLAS_HEIGHT = 768;
+
+const ANGEL_RUNTIME_WIDTH = 512;
+const ANGEL_RUNTIME_HEIGHT = 384;
 
 const ANGEL_SPRITE_SIZE_M = 2.65;
 const MAX_ANGEL_FX_PARTICLES = 64;
@@ -107,30 +111,14 @@ export function computeAngelFrameUvRect(
   return out;
 }
 
-function uploadCanvasToFlippedDataTexture(
+function drawAngelFallbackCells(
   ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  dstPixels: Uint8Array,
-  tex: THREE.DataTexture,
+  width = ANGEL_RUNTIME_WIDTH,
+  height = ANGEL_RUNTIME_HEIGHT,
 ): void {
-  const imgData = ctx.getImageData(0, 0, width, height);
-  // Restore RGB into alpha===0 pixels before upload to eliminate black mip/bilinear fringes
-  dilateAtlasEdges(imgData.data, width, height, 6);
-  const rowBytes = width * 4;
-  for (let sy = 0; sy < height; sy++) {
-    const glY = height - 1 - sy;
-    const srcStart = sy * rowBytes;
-    const dstStart = glY * rowBytes;
-    dstPixels.set(imgData.data.subarray(srcStart, srcStart + rowBytes), dstStart);
-  }
-  tex.needsUpdate = true;
-}
-
-function drawAngelFallbackCells(ctx: CanvasRenderingContext2D): void {
-  const cellW = ANGEL_ATLAS_WIDTH / ANGEL_SPRITE_COLS;
-  const cellH = ANGEL_ATLAS_HEIGHT / ANGEL_SPRITE_ROWS;
-  ctx.clearRect(0, 0, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT);
+  const cellW = width / ANGEL_SPRITE_COLS;
+  const cellH = height / ANGEL_SPRITE_ROWS;
+  ctx.clearRect(0, 0, width, height);
   for (let r = 0; r < ANGEL_SPRITE_ROWS; r++) {
     for (let c = 0; c < ANGEL_SPRITE_COLS; c++) {
       const cx = c * cellW + cellW * 0.5;
@@ -150,7 +138,7 @@ function drawAngelFallbackCells(ctx: CanvasRenderingContext2D): void {
       ctx.arc(cx + cellW * 0.02, cy - cellH * 0.22, cellW * 0.08, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = 'rgba(255, 228, 128, 0.65)';
-      ctx.lineWidth = 6;
+      ctx.lineWidth = Math.max(2, width / 170);
       ctx.beginPath();
       ctx.ellipse(cx + cellW * 0.02, cy - cellH * 0.34, cellW * 0.09, cellH * 0.03, 0, 0, Math.PI * 2);
       ctx.stroke();
@@ -180,11 +168,11 @@ function createAngelSpriteTexture(): THREE.Texture {
     return fallback;
   }
 
-  const atlasPixels = new Uint8Array(ANGEL_ATLAS_WIDTH * ANGEL_ATLAS_HEIGHT * 4);
+  const atlasPixels = new Uint8Array(ANGEL_RUNTIME_WIDTH * ANGEL_RUNTIME_HEIGHT * 4);
   const tex = new THREE.DataTexture(
     atlasPixels,
-    ANGEL_ATLAS_WIDTH,
-    ANGEL_ATLAS_HEIGHT,
+    ANGEL_RUNTIME_WIDTH,
+    ANGEL_RUNTIME_HEIGHT,
     THREE.RGBAFormat,
     THREE.UnsignedByteType,
   );
@@ -204,22 +192,43 @@ function createAngelSpriteTexture(): THREE.Texture {
   });
 
   const canvas = document.createElement('canvas');
-  canvas.width = ANGEL_ATLAS_WIDTH;
-  canvas.height = ANGEL_ATLAS_HEIGHT;
+  canvas.width = ANGEL_RUNTIME_WIDTH;
+  canvas.height = ANGEL_RUNTIME_HEIGHT;
   const ctx = canvas.getContext('2d');
 
+  // Paint immediate procedural angel silhouettes before async PNG decode finishes (BUG-ENT-10).
+  if (ctx) {
+    drawAngelFallbackCells(ctx, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
+    uploadCanvasToFlippedDataTexture(
+      ctx,
+      ANGEL_RUNTIME_WIDTH,
+      ANGEL_RUNTIME_HEIGHT,
+      atlasPixels,
+      tex,
+      2,
+    );
+  }
+
+  const isDisposed = (): boolean => disposed;
   const img = new Image();
   img.decoding = 'async';
   img.onload = () => {
     if (disposed || !ctx) return;
-    ctx.clearRect(0, 0, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT);
-    ctx.drawImage(img, 0, 0, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT);
-    uploadCanvasToFlippedDataTexture(ctx, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT, atlasPixels, tex);
+    decodeImageForAtlasDraw(img, isDisposed, (source) => {
+      ctx.clearRect(0, 0, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
+      ctx.drawImage(source, 0, 0, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
+      uploadCanvasToFlippedDataTexture(
+        ctx,
+        ANGEL_RUNTIME_WIDTH,
+        ANGEL_RUNTIME_HEIGHT,
+        atlasPixels,
+        tex,
+        2,
+      );
+    });
   };
   img.onerror = () => {
-    if (disposed || !ctx) return;
-    drawAngelFallbackCells(ctx);
-    uploadCanvasToFlippedDataTexture(ctx, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT, atlasPixels, tex);
+    // Procedural fallback cells are already painted and uploaded.
   };
   img.src = angelSpritesUrl;
 

@@ -905,4 +905,85 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     expect(tracker.getStats().cachedMaterials).toBe(0);
     expect(tracker.getStats().cachedTextures).toBe(0);
   });
+
+  it('coalesces WebFont Outfit gate sign repaints to 1 canvas per animation frame and skips disposed signs', async () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const mats = createSharedToonMaterials(gfx);
+
+    let resolveFonts!: () => void;
+    const fontPromise = new Promise<void>((res) => {
+      resolveFonts = res;
+    });
+    const rafQueue: Array<() => void> = [];
+    const origDoc = (globalThis as { document?: unknown }).document;
+    const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+
+    try {
+      (globalThis as { document: unknown }).document = {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: () => createRecordingCanvas2DContext([]),
+        }),
+        fonts: {
+          check: () => false,
+          load: () => fontPromise,
+          ready: fontPromise,
+        },
+      };
+      (globalThis as { requestAnimationFrame: unknown }).requestAnimationFrame = (
+        cb: () => void,
+      ) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      };
+
+      const gateAssets = createTrailGateAssets(gfx, mats);
+      // Only default sign exists at boot (0 eager stage signs)
+      expect(gateAssets.stageSignMaterials.size).toBe(0);
+
+      // Lazily create two stage signs before font resolves
+      const matA = gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('powder-bowl'));
+      const matB = gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black'));
+      const texDef = gateAssets.defaultSignMaterial.map!;
+      const texA = matA.map!;
+      const texB = matB.map!;
+      const vDef0 = texDef.version;
+      const vA0 = texA.version;
+      const vB0 = texB.version;
+
+      // Resolve WebFont -> schedules 1-per-rAF repaint (nothing repainted synchronously in microtask!)
+      resolveFonts();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(rafQueue).toHaveLength(1);
+      expect(texDef.version).toBe(vDef0);
+      expect(texA.version).toBe(vA0);
+      expect(texB.version).toBe(vB0);
+
+      // Frame 1 repaints ONLY default sign
+      rafQueue.shift()!();
+      expect(texDef.version).toBe(vDef0 + 1);
+      expect(texA.version).toBe(vA0);
+      expect(texB.version).toBe(vB0);
+      expect(rafQueue).toHaveLength(1);
+
+      // Dispose texA before frame 2 -> frame 2 skips disposed texA and repaints texB
+      texA.dispose();
+      rafQueue.shift()!();
+      expect(texA.version).toBe(vA0);
+      expect(texB.version).toBe(vB0 + 1);
+      expect(rafQueue).toHaveLength(0);
+    } finally {
+      tracker.disposeAll();
+      if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = origDoc;
+      if (origRaf === undefined) {
+        delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+      } else {
+        (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
+      }
+    }
+  });
 });

@@ -107,9 +107,9 @@ function makeTransitionSimState(overrides: {
 }
 
 describe('WhiteoutStormVfx & Sprite TransitionAngels', () => {
-  it('validates angelSprites.png asset (1024x768 RGBA8, 12 non-empty cells, clean transparent border, soft translucent alpha)', () => {
+  it('validates angelSprites.png asset (1024x768 RGBA8, 12 non-empty cells, clean transparent border, soft translucent alpha)', async () => {
     const pngPath = path.resolve(__dirname, '..', 'assets', 'angelSprites.png');
-    const decoded = decodeRgbaPng(fs.readFileSync(pngPath));
+    const decoded = await decodeRgbaPng(fs.readFileSync(pngPath));
     expect(decoded.width).toBe(ANGEL_ATLAS_WIDTH);
     expect(decoded.height).toBe(ANGEL_ATLAS_HEIGHT);
 
@@ -574,6 +574,98 @@ describe('WhiteoutStormVfx & Sprite TransitionAngels', () => {
     } finally {
       renderer.dispose();
       sim.dispose();
+    }
+  });
+
+  it('BUG-ENT-10 regression: TransitionAngels paints immediate procedural fallback before img.onload and upgrades cleanly with 0 GPU leaks', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const mats = createSharedToonMaterials(gfx);
+
+    const origDoc = (globalThis as { document?: unknown }).document;
+    const origImg = (globalThis as { Image?: unknown }).Image;
+    let drewFallback = false;
+    let drewSpriteImage = false;
+    let mockImg: { onload: (() => void) | null; onerror: (() => void) | null; src: string } | null = null;
+    try {
+      (globalThis as { document: unknown }).document = {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            save: () => {},
+            restore: () => {},
+            clearRect: () => {},
+            drawImage: () => {
+              drewSpriteImage = true;
+            },
+            beginPath: () => {},
+            moveTo: () => {},
+            lineTo: () => {},
+            closePath: () => {},
+            arc: () => {},
+            ellipse: () => {},
+            fill: () => {
+              drewFallback = true;
+            },
+            stroke: () => {
+              drewFallback = true;
+            },
+            getImageData: (_x: number, _y: number, w: number, h: number) => {
+              const data = new Uint8ClampedArray(w * h * 4);
+              if (drewFallback || drewSpriteImage) {
+                // Mark a center pixel opaque to simulate rendered canvas output
+                const idx = (Math.floor(h / 2) * w + Math.floor(w / 2)) * 4;
+                data[idx] = 252;
+                data[idx + 1] = 245;
+                data[idx + 2] = 224;
+                data[idx + 3] = 224;
+              }
+              return { data };
+            },
+          }),
+        }),
+      };
+      (globalThis as { Image: unknown }).Image = class MockImage {
+        decoding = '';
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        src = '';
+        constructor() {
+          mockImg = this;
+        }
+      };
+
+      const angels = new TransitionAngels(gfx, mats.sharedUniforms);
+      const tex = (angels as unknown as { leftAngelMat: THREE.MeshBasicMaterial })
+        .leftAngelMat.map as THREE.DataTexture;
+      const data = tex.image.data as Uint8Array;
+      let nonZeroAlpha = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i]! > 0) nonZeroAlpha++;
+      }
+      expect(drewFallback).toBe(true);
+      expect(drewSpriteImage).toBe(false);
+      expect(nonZeroAlpha).toBeGreaterThan(0);
+
+      // Async PNG load upgrades the atlas cleanly
+      const verBeforeLoad = tex.version;
+      expect(mockImg).not.toBeNull();
+      mockImg!.onload?.();
+      expect(drewSpriteImage).toBe(true);
+      expect(tex.version).toBeGreaterThan(verBeforeLoad);
+
+      angels.dispose();
+      tracker.disposeAll();
+      const stats = tracker.getStats();
+      expect(stats.activeTextures).toBe(0);
+      expect(stats.cachedTextures).toBe(0);
+    } finally {
+      if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = origDoc;
+      if (origImg === undefined) delete (globalThis as { Image?: unknown }).Image;
+      else (globalThis as { Image?: unknown }).Image = origImg;
+      tracker.disposeAll();
     }
   });
 });

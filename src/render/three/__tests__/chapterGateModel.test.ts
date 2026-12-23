@@ -626,27 +626,31 @@ describe('Modular Carved-Animal Chapter Gate Model', () => {
     const beamMesh = gate.group.getObjectByName('ChapterGateBeam') as THREE.Mesh;
     const canopyMesh = gate.group.getObjectByName('ChapterGateCanopy') as THREE.Mesh;
     const plaqueMesh = gate.group.getObjectByName('ChapterGateSignPlaque') as THREE.Mesh;
-    const leftCapMesh = gate.group.getObjectByName('ChapterGateLeftPostCap') as THREE.Mesh;
-    const rightCapMesh = gate.group.getObjectByName('ChapterGateRightPostCap') as THREE.Mesh;
-    const leftSlot = gate.group.getObjectByName('ChapterGateLeftAnimalSlot')!;
-    const rightSlot = gate.group.getObjectByName('ChapterGateRightAnimalSlot')!;
-    const leftMesh = gate.group.getObjectByName('ChapterGateLeftAnimal') as THREE.Mesh;
-    const rightMesh = gate.group.getObjectByName('ChapterGateRightAnimal') as THREE.Mesh;
+    const leftPostMesh = gate.group.getObjectByName('ChapterGateLeftPostMesh') as THREE.Mesh;
+    const rightPostMesh = gate.group.getObjectByName('ChapterGateRightPostMesh') as THREE.Mesh;
+    const leftPostHolder = gate.group.getObjectByName('ChapterGateLeftPost')!;
+    const rightPostHolder = gate.group.getObjectByName('ChapterGateRightPost')!;
 
-    expect(leftSlot.scale.x).toBeGreaterThan(0);
-    expect(rightSlot.scale.x).toBeGreaterThan(0);
+    expect(leftPostHolder.scale.x).toBeGreaterThan(0);
+    expect(rightPostHolder.scale.x).toBeGreaterThan(0);
 
-    // Verify shadow flags on opaque vs outline meshes
+    // Merged post sub-meshes cut Chapter Gate from 18 meshes / 9 shadow casters -> 10 meshes / 5 shadow casters (PERF-ENT-06)
+    let totalMeshes = 0;
+    let shadowCasters = 0;
     gate.group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
+        totalMeshes++;
         if (obj.name.endsWith('Outline')) {
           expect(obj.castShadow).toBe(false);
         } else {
+          shadowCasters++;
           expect(obj.castShadow).toBe(true);
           expect(obj.receiveShadow).toBe(false);
         }
       }
     });
+    expect(totalMeshes).toBe(10);
+    expect(shadowCasters).toBe(5);
 
     // Cycle every header × animal pair × both width extremes
     for (let hIdx = 0; hIdx < CHAPTER_GATE_HEADERS.length; hIdx++) {
@@ -665,13 +669,11 @@ describe('Modular Carved-Animal Chapter Gate Model', () => {
         expect(beamMesh.geometry).toBe(hGeos.beamGeo);
         expect(canopyMesh.geometry).toBe(hGeos.canopyGeo);
         expect(plaqueMesh.geometry).toBe(hGeos.signPlaqueGeo);
-        expect(leftCapMesh.geometry).toBe(hGeos.leftCapGeo);
-        expect(rightCapMesh.geometry).toBe(hGeos.rightCapGeo);
-        expect(leftMesh.geometry).toBe(
-          left === 'fox' ? gateAssets.animalGeos.foxLeft : gateAssets.animalGeos[left],
+        expect(leftPostMesh.geometry).toBe(
+          gateAssets.getOrCreatePostGeometry('left', header, left),
         );
-        expect(rightMesh.geometry).toBe(
-          right === 'fox' ? gateAssets.animalGeos.foxRight : gateAssets.animalGeos[right],
+        expect(rightPostMesh.geometry).toBe(
+          gateAssets.getOrCreatePostGeometry('right', header, right),
         );
       }
     }
@@ -692,7 +694,7 @@ describe('Modular Carved-Animal Chapter Gate Model', () => {
     expect(stats.cachedTextures).toBe(0);
   });
 
-  it('reduces trailGateModel pre-baked signs to 6 and promotes Goal Stage chapter gates seamlessly with identical animals', () => {
+  it('lazily creates trailGateModel signs on demand and promotes Goal Stage chapter gates seamlessly with identical animals', () => {
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const scene = new THREE.Scene();
@@ -701,9 +703,8 @@ describe('Modular Carved-Animal Chapter Gate Model', () => {
     const meshAssets = createProceduralMeshAssets(gfx);
 
     const forkGateAssets = createTrailGateAssets(gfx, mats, outlineMat);
-    // Only 5 playable stages + goal:finish eagerly baked on trailGateModel
-    expect(forkGateAssets.stageSignMaterials.size).toBe(6);
-    expect(forkGateAssets.stageSignMaterials.has('goal:finish')).toBe(true);
+    // Stage & goal signs are created lazily on first demand (0 eager stage canvases at boot, PERF-ENT-06)
+    expect(forkGateAssets.stageSignMaterials.size).toBe(0);
     expect(forkGateAssets.stageSignMaterials.has('goal:next')).toBe(false);
 
     const streamer = new LandmarkStreamer(gfx, mats, meshAssets, { outlineMaterial: outlineMat });

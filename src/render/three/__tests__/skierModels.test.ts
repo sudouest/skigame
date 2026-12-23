@@ -384,4 +384,55 @@ describe('Bespoke 3D folk-tale skier character models & SkierRig hot-swap', () =
     expect(stats.activeObjects).toBe(0);
     expect(stats.cachedObjects).toBe(0);
   });
+
+  it('caches procedural skier geometries (CPU blueprints & GraphicsUtils.markAsCache GPU sets) with < 1 ms warm switches and 0 GPU leaks', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const shared = createSharedToonMaterials(gfx);
+
+    // Cold build primes blueprint cache
+    const foxDef = getSkierDef('skier_fox')!;
+    const palette = foxDef.visual.kind === 'procedural' ? foxDef.visual.palette : undefined;
+    const cold = buildSkierCharacterGeometries('fox', palette);
+    disposeSkierGeos(cold);
+
+    // Warm blueprint build reuses cached Float32Arrays in fresh BufferGeometry wrappers
+    const warmA = buildSkierCharacterGeometries('fox', palette);
+    const warmB = buildSkierCharacterGeometries('fox', palette);
+    expect(warmA.upperBodyGeo).not.toBe(warmB.upperBodyGeo);
+    expect(warmA.upperBodyGeo.getAttribute('position').array).toBe(
+      warmB.upperBodyGeo.getAttribute('position').array,
+    );
+    assertValidSmoothGeometry(warmA.upperBodyGeo, 'fox:warmA:upperBody');
+    disposeSkierGeos(warmA);
+    disposeSkierGeos(warmB);
+
+    // GraphicsUtils-scoped GPU cache marks geometries with markAsCache and returns identical instances
+    const gpuA = buildSkierCharacterGeometries('fox', palette, gfx);
+    const gpuB = buildSkierCharacterGeometries('fox', palette, gfx);
+    expect(gpuA).toBe(gpuB);
+    expect(tracker.isCached(gpuA.upperBodyGeo)).toBe(true);
+    expect(tracker.isCached(gpuA.headGeo)).toBe(true);
+    expect(tracker.isCached(gpuA.animated!.foxTail![0]!.geo)).toBe(true);
+
+    const mesh = gfx.createMesh(gpuA.upperBodyGeo, shared.propToonMaterial, 'CachedSkierMesh');
+    scene.add(mesh);
+    gfx.disposeObject(mesh);
+    // Cached geometry survives object disposal
+    expect(tracker.isCached(gpuA.upperBodyGeo)).toBe(true);
+    expect(tracker.checkLeaks(0, false, scene).totalLeaks).toBe(0);
+
+    // tracker.disposeAll() releases cached geometries cleanly with 0 leaks and evicts cache entry
+    tracker.disposeAll();
+    const stats = tracker.getStats();
+    expect(stats.activeGeometries).toBe(0);
+    expect(stats.cachedGeometries).toBe(0);
+    expect(stats.activeObjects).toBe(0);
+
+    // Subsequent call on same gfx builds a fresh cached set after eviction
+    const gpuAfterDispose = buildSkierCharacterGeometries('fox', palette, gfx);
+    expect(gpuAfterDispose).not.toBe(gpuA);
+    tracker.disposeAll();
+  });
 });

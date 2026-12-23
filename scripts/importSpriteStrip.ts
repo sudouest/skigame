@@ -2,7 +2,61 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import zlib from 'node:zlib';
+import sharp from 'sharp';
+
+export interface DecodedRgbaImage {
+  readonly width: number;
+  readonly height: number;
+  readonly rgba: Uint8Array;
+}
+
+/**
+ * Decodes any PNG/WebP/JPEG/image buffer into tightly packed 8-bit RGBA pixels via `sharp` (libvips).
+ */
+export async function decodePngToRgba(imageBytes: Uint8Array): Promise<DecodedRgbaImage> {
+  const input = Buffer.isBuffer(imageBytes)
+    ? imageBytes
+    : Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength);
+  const { data, info } = await sharp(input)
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return {
+    width: info.width,
+    height: info.height,
+    rgba: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+  };
+}
+
+/**
+ * Decodes an RGBA PNG buffer into raw 8-bit RGBA pixels via `sharp` (libvips).
+ */
+export async function decodeRgbaPng(pngBytes: Uint8Array): Promise<DecodedRgbaImage> {
+  return decodePngToRgba(pngBytes);
+}
+
+/**
+ * Encodes an 8-bit RGBA pixel buffer into a lossless RGBA PNG via `sharp` (libpng + zlib-ng),
+ * keeping `palette: false` so dilated `alpha === 0` RGB edge pixels are preserved bit-exactly.
+ */
+export async function encodeRgbaPng(
+  width: number,
+  height: number,
+  rgba: Uint8Array,
+): Promise<Buffer> {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error(`Invalid PNG dimensions: ${width}x${height}`);
+  }
+  const expected = width * height * 4;
+  if (rgba.length < expected) {
+    throw new Error(`RGBA buffer too small (${rgba.length}) for ${width}x${height}`);
+  }
+  return sharp(Buffer.from(rgba.buffer, rgba.byteOffset, expected), {
+    raw: { width, height, channels: 4 },
+  })
+    .png({ compressionLevel: 9, adaptiveFiltering: true, palette: false })
+    .toBuffer();
+}
 
 export type BackgroundKeyMode = 'auto' | 'border' | 'none';
 export type OutlineMatteMode = 'auto' | 'dark-ink' | 'bg-decontaminate' | 'none';
@@ -96,196 +150,6 @@ export interface CliImportArgs {
   readonly outputPath: string;
   readonly previewPath?: string;
   readonly options: SpriteStripImportOptions;
-}
-
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-const CRC_TABLE = ((): Uint32Array => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function makePngChunk(tag: string, data: Uint8Array): Buffer {
-  const len = data.length;
-  const out = Buffer.allocUnsafe(12 + len);
-  out.writeUInt32BE(len, 0);
-  out.write(tag, 4, 4, 'ascii');
-  if (len > 0) {
-    out.set(data, 8);
-  }
-  const crc = crc32(out.subarray(4, 8 + len));
-  out.writeUInt32BE(crc, 8 + len);
-  return out;
-}
-
-/**
- * Encodes an 8-bit RGBA image buffer into a valid PNG (color type 6, filter 0).
- */
-export function encodeRgbaPng(width: number, height: number, rgba: Uint8Array): Buffer {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
-    throw new Error(`Invalid PNG dimensions: ${width}x${height}`);
-  }
-  const stride = width * 4;
-  if (rgba.length < stride * height) {
-    throw new Error(`RGBA buffer too small (${rgba.length}) for ${width}x${height}`);
-  }
-
-  const ihdr = Buffer.allocUnsafe(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0; // deflate
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // non-interlaced
-
-  const raw = Buffer.allocUnsafe((stride + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const dstRow = y * (stride + 1);
-    const srcRow = y * stride;
-    raw[dstRow] = 0;
-    raw.set(rgba.subarray(srcRow, srcRow + stride), dstRow + 1);
-  }
-  const idat = zlib.deflateSync(raw, { level: 9 });
-
-  return Buffer.concat([
-    PNG_SIGNATURE,
-    makePngChunk('IHDR', ihdr),
-    makePngChunk('IDAT', idat),
-    makePngChunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
-function paethPredictor(a: number, b: number, c: number): number {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-/**
- * Decodes an 8-bit non-interlaced RGBA PNG (supporting PNG scanline filters 0..4).
- */
-export function decodeRgbaPng(pngBytes: Uint8Array): {
-  width: number;
-  height: number;
-  rgba: Uint8Array;
-} {
-  const buf = Buffer.isBuffer(pngBytes)
-    ? pngBytes
-    : Buffer.from(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new Error('Invalid PNG signature');
-  }
-
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  let bitDepth = 0;
-  let colorType = 0;
-  let interlace = 0;
-  let seenIend = false;
-  const idatChunks: Buffer[] = [];
-
-  while (offset + 12 <= buf.length) {
-    const len = buf.readUInt32BE(offset);
-    const tag = buf.subarray(offset + 4, offset + 8).toString('ascii');
-    const dataEnd = offset + 8 + len;
-    if (dataEnd + 4 > buf.length) {
-      throw new Error(`Truncated PNG chunk ${tag}`);
-    }
-    const data = buf.subarray(offset + 8, dataEnd);
-    if (tag === 'IHDR') {
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      bitDepth = data[8] ?? 0;
-      colorType = data[9] ?? 0;
-      interlace = data[12] ?? 0;
-    } else if (tag === 'IDAT') {
-      idatChunks.push(data);
-    } else if (tag === 'IEND') {
-      seenIend = true;
-      break;
-    }
-    offset = dataEnd + 4;
-  }
-
-  if (!seenIend) {
-    throw new Error('Truncated PNG: missing IEND chunk');
-  }
-  if (idatChunks.length === 0) {
-    throw new Error('PNG missing IDAT chunk');
-  }
-
-  if (width <= 0 || height <= 0 || bitDepth !== 8 || colorType !== 6 || interlace !== 0) {
-    throw new Error(
-      `Unsupported PNG format (${width}x${height}, depth=${bitDepth}, color=${colorType}, interlace=${interlace})`,
-    );
-  }
-
-  const inflated = zlib.inflateSync(Buffer.concat(idatChunks));
-  const bpp = 4;
-  const stride = width * bpp;
-  if (inflated.length < (stride + 1) * height) {
-    throw new Error('Truncated PNG pixel payload');
-  }
-
-  const rgba = new Uint8Array(stride * height);
-  for (let y = 0; y < height; y++) {
-    const srcRow = y * (stride + 1);
-    const filter = inflated[srcRow]!;
-    const dstRow = y * stride;
-    const prevRow = (y - 1) * stride;
-
-    for (let i = 0; i < stride; i++) {
-      const rawByte = inflated[srcRow + 1 + i]!;
-      const left = i >= bpp ? rgba[dstRow + i - bpp]! : 0;
-      const up = y > 0 ? rgba[prevRow + i]! : 0;
-      const upLeft = y > 0 && i >= bpp ? rgba[prevRow + i - bpp]! : 0;
-
-      let recon: number;
-      switch (filter) {
-        case 0:
-          recon = rawByte;
-          break;
-        case 1:
-          recon = (rawByte + left) & 0xff;
-          break;
-        case 2:
-          recon = (rawByte + up) & 0xff;
-          break;
-        case 3:
-          recon = (rawByte + ((left + up) >> 1)) & 0xff;
-          break;
-        case 4:
-          recon = (rawByte + paethPredictor(left, up, upLeft)) & 0xff;
-          break;
-        default:
-          throw new Error(`Unsupported PNG scanline filter ${filter}`);
-      }
-      rgba[dstRow + i] = recon;
-    }
-  }
-
-  return { width, height, rgba };
 }
 
 const VIDEO_EXTENSIONS = new Set(['.mov', '.mp4', '.m4v', '.webm', '.mkv', '.avi', '.gif']);
@@ -453,23 +317,21 @@ export function extractVideoFramesViaFfmpeg(
 }
 
 /**
- * Decodes 8-bit RGBA PNGs natively in Node, falling back to `ffmpeg`/`ffprobe` for JPEG, WebP,
- * or non-RGBA8 PNGs.
+ * Decodes PNG, JPEG, WebP, and other still image formats natively via `sharp`,
+ * falling back to `ffmpeg`/`ffprobe` only for exotic codecs unsupported by libvips.
  */
-export function decodeImageViaFfmpeg(filePath: string): {
+export async function decodeImageViaFfmpeg(filePath: string): Promise<{
   width: number;
   height: number;
   rgba: Uint8Array;
-} {
+}> {
   if (!fs.existsSync(filePath)) {
     throw new Error(`Input image not found: ${filePath}`);
   }
-  if (filePath.toLowerCase().endsWith('.png')) {
-    try {
-      return decodeRgbaPng(fs.readFileSync(filePath));
-    } catch {
-      // Fall through to ffmpeg for RGB/indexed/16-bit PNGs
-    }
+  try {
+    return await decodeRgbaPng(fs.readFileSync(filePath));
+  } catch {
+    // Fall through to ffmpeg for exotic codecs unsupported by libvips
   }
 
   const dimsText = execFileSync(
@@ -1692,66 +1554,76 @@ export function parseCliArgs(argv: readonly string[]): CliImportArgs {
       help = true;
       continue;
     }
-    const next = argv[++i];
+    const takeValue = (flag: string, allowNegativeNumber = false): string => {
+      const val = argv[i + 1];
+      if (!val || (val.startsWith('-') && !(allowNegativeNumber && /^-\d/.test(val)))) {
+        throw new Error(`Missing value for ${flag}`);
+      }
+      i++;
+      return val;
+    };
+
     switch (arg) {
       case '--in':
-        if (!next) throw new Error('Missing value for --in');
-        inputPath = next;
+        inputPath = takeValue('--in');
         break;
       case '--out':
-        if (!next) throw new Error('Missing value for --out');
-        outputPath = next;
+        outputPath = takeValue('--out');
         break;
       case '--preview':
-        if (!next) throw new Error('Missing value for --preview');
-        previewPath = next;
+        previewPath = takeValue('--preview');
         break;
       case '--frames':
-        expectedFrames = Math.trunc(parseFiniteNum(next, '--frames'));
+        expectedFrames = Math.trunc(parseFiniteNum(takeValue('--frames', true), '--frames'));
         if (expectedFrames < 0) throw new Error('--frames must be >= 0');
         break;
       case '--cell-size':
-        cellSize = Math.trunc(parseFiniteNum(next, '--cell-size'));
+        cellSize = Math.trunc(parseFiniteNum(takeValue('--cell-size', true), '--cell-size'));
         if (cellSize <= 0) throw new Error('--cell-size must be > 0');
         break;
       case '--pad':
-        padPx = Math.trunc(parseFiniteNum(next, '--pad'));
+        padPx = Math.trunc(parseFiniteNum(takeValue('--pad', true), '--pad'));
         if (padPx < 0) throw new Error('--pad must be >= 0');
         break;
       case '--fill-ratio':
-        fillRatio = parseFiniteNum(next, '--fill-ratio');
+        fillRatio = parseFiniteNum(takeValue('--fill-ratio', true), '--fill-ratio');
         if (fillRatio <= 0 || fillRatio > 1) throw new Error('--fill-ratio must be in (0, 1]');
         break;
       case '--scale':
-        scale = parseFiniteNum(next, '--scale');
+        scale = parseFiniteNum(takeValue('--scale', true), '--scale');
         if (scale <= 0) throw new Error('--scale must be > 0');
         break;
-      case '--anchor':
+      case '--anchor': {
+        const next = takeValue('--anchor');
         if (next !== 'band-core' && next !== 'core' && next !== 'bbox') {
-          throw new Error(`Invalid --anchor '${next ?? ''}', expected band-core|core|bbox`);
+          throw new Error(`Invalid --anchor '${next}', expected band-core|core|bbox`);
         }
         anchorMode = next;
         break;
-      case '--anchor-y':
+      }
+      case '--anchor-y': {
+        const next = takeValue('--anchor-y');
         if (next !== 'per-frame' && next !== 'shared-ground') {
           throw new Error(
-            `Invalid --anchor-y '${next ?? ''}', expected per-frame|shared-ground`,
+            `Invalid --anchor-y '${next}', expected per-frame|shared-ground`,
           );
         }
         anchorYMode = next;
         break;
+      }
       case '--start-sec':
-        startSec = parseFiniteNum(next, '--start-sec');
+        startSec = parseFiniteNum(takeValue('--start-sec', true), '--start-sec');
         if (startSec < 0) throw new Error('--start-sec must be >= 0');
         break;
       case '--end-sec':
-        endSec = parseFiniteNum(next, '--end-sec');
+        endSec = parseFiniteNum(takeValue('--end-sec', true), '--end-sec');
         if (endSec <= 0) throw new Error('--end-sec must be > 0');
         break;
       case '--keep': {
-        const parts = (next ?? '').split(',').filter((s) => s.length > 0);
+        const next = takeValue('--keep', true);
+        const parts = next.split(',').filter((s) => s.length > 0);
         if (parts.length === 0) {
-          throw new Error(`Invalid --keep '${next ?? ''}', expected comma-separated indices`);
+          throw new Error(`Invalid --keep '${next}', expected comma-separated indices`);
         }
         keepIndices = parts.map((p) => {
           const idx = Math.trunc(parseFiniteNum(p, '--keep'));
@@ -1760,13 +1632,16 @@ export function parseCliArgs(argv: readonly string[]): CliImportArgs {
         });
         break;
       }
-      case '--bg':
+      case '--bg': {
+        const next = takeValue('--bg');
         if (next !== 'auto' && next !== 'border' && next !== 'none') {
-          throw new Error(`Invalid --bg '${next ?? ''}', expected auto|border|none`);
+          throw new Error(`Invalid --bg '${next}', expected auto|border|none`);
         }
         bgMode = next;
         break;
-      case '--outline-matte':
+      }
+      case '--outline-matte': {
+        const next = takeValue('--outline-matte');
         if (
           next !== 'auto' &&
           next !== 'dark-ink' &&
@@ -1774,31 +1649,39 @@ export function parseCliArgs(argv: readonly string[]): CliImportArgs {
           next !== 'none'
         ) {
           throw new Error(
-            `Invalid --outline-matte '${next ?? ''}', expected auto|dark-ink|bg-decontaminate|none`,
+            `Invalid --outline-matte '${next}', expected auto|dark-ink|bg-decontaminate|none`,
           );
         }
         outlineMatteMode = next;
         break;
+      }
       case '--fringe-passes':
-        fringeStripPasses = Math.trunc(parseFiniteNum(next, '--fringe-passes'));
+        fringeStripPasses = Math.trunc(
+          parseFiniteNum(takeValue('--fringe-passes', true), '--fringe-passes'),
+        );
         if (fringeStripPasses < 0) throw new Error('--fringe-passes must be >= 0');
         break;
       case '--bg-tolerance':
-        bgTolerance = parseFiniteNum(next, '--bg-tolerance');
+        bgTolerance = parseFiniteNum(takeValue('--bg-tolerance', true), '--bg-tolerance');
         if (bgTolerance < 0) throw new Error('--bg-tolerance must be >= 0');
         break;
       case '--clear-enclosed-min-area':
-        clearEnclosedMinArea = Math.trunc(parseFiniteNum(next, '--clear-enclosed-min-area'));
+        clearEnclosedMinArea = Math.trunc(
+          parseFiniteNum(takeValue('--clear-enclosed-min-area', true), '--clear-enclosed-min-area'),
+        );
         if (clearEnclosedMinArea < 0) throw new Error('--clear-enclosed-min-area must be >= 0');
         break;
       case '--dilate-passes':
-        dilatePasses = Math.trunc(parseFiniteNum(next, '--dilate-passes'));
+        dilatePasses = Math.trunc(
+          parseFiniteNum(takeValue('--dilate-passes', true), '--dilate-passes'),
+        );
         if (dilatePasses < 0) throw new Error('--dilate-passes must be >= 0');
         break;
       case '--seed-bg': {
-        const parts = (next ?? '').split(',');
+        const next = takeValue('--seed-bg', true);
+        const parts = next.split(',');
         if (parts.length !== 2) {
-          throw new Error(`Invalid --seed-bg '${next ?? ''}', expected x,y`);
+          throw new Error(`Invalid --seed-bg '${next}', expected x,y`);
         }
         seedPoints.push({
           x: parseFiniteNum(parts[0], '--seed-bg x'),
@@ -1852,12 +1735,12 @@ export function parseCliArgs(argv: readonly string[]): CliImportArgs {
   };
 }
 
-export function importSpriteStripFile(
+export async function importSpriteStripFile(
   inputPath: string,
   outputPath: string,
   options: SpriteStripImportOptions = {},
   previewPath?: string,
-): SpriteStripImportResult {
+): Promise<SpriteStripImportResult> {
   let result: SpriteStripImportResult;
   if (isVideoFilePath(inputPath)) {
     const sampleCount =
@@ -1872,7 +1755,7 @@ export function importSpriteStripFile(
     );
     result = processSpriteFramesRgba(videoFrames, options);
   } else {
-    const decoded = decodeImageViaFfmpeg(inputPath);
+    const decoded = await decodeImageViaFfmpeg(inputPath);
     result = processSpriteStripRgba(decoded.rgba, decoded.width, decoded.height, options);
   }
 
@@ -1885,11 +1768,14 @@ export function importSpriteStripFile(
       result.groundY,
     );
     fs.mkdirSync(path.dirname(previewPath), { recursive: true });
-    fs.writeFileSync(previewPath, encodeRgbaPng(result.width, result.height * 2, previewRgba));
+    fs.writeFileSync(
+      previewPath,
+      await encodeRgbaPng(result.width, result.height * 2, previewRgba),
+    );
   }
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, encodeRgbaPng(result.width, result.height, result.rgba));
+  fs.writeFileSync(outputPath, await encodeRgbaPng(result.width, result.height, result.rgba));
   return result;
 }
 
@@ -1926,14 +1812,20 @@ if (isCliMain) {
   if (parsed.help) {
     console.log(USAGE_TEXT);
   } else {
-    const res = importSpriteStripFile(
+    void importSpriteStripFile(
       parsed.inputPath,
       parsed.outputPath,
       parsed.options,
       parsed.previewPath,
-    );
-    console.log(
-      `Imported ${res.poses.length} frames -> ${parsed.outputPath} (${res.width}x${res.height}, scale=${res.scale.toFixed(4)}, matte=${res.bgKeyResult.resolvedOutlineMatte})`,
-    );
+    )
+      .then((res) => {
+        console.log(
+          `Imported ${res.poses.length} frames -> ${parsed.outputPath} (${res.width}x${res.height}, scale=${res.scale.toFixed(4)}, matte=${res.bgKeyResult.resolvedOutlineMatte})`,
+        );
+      })
+      .catch((err) => {
+        console.error(`[import:sprite] Error: ${(err as Error).message}`);
+        process.exit(1);
+      });
   }
 }

@@ -1,10 +1,6 @@
 import * as THREE from 'three';
-import {
-  GOAL_FINISH_SIGN_DEF,
-  getGoalSignDef,
-  isGoalSignId,
-} from '../../../content/campaignLevels';
-import { getAllStages, getStageDef } from '../../../content/stages';
+import { getGoalSignDef, isGoalSignId } from '../../../content/campaignLevels';
+import { getStageDef } from '../../../content/stages';
 import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
 import type { GraphicsUtils } from '../graphicsUtils';
@@ -1748,7 +1744,10 @@ export function createTrailGateAssets(
     'TrailGateToonMaterial',
   );
 
-  let fontsReady = false;
+  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+  let fontsReady = Boolean(
+    fontSet && typeof fontSet.check === 'function' && fontSet.check('800 96px Outfit'),
+  );
   const liveCanvases: Array<{
     readonly ctx: CanvasRenderingContext2D;
     readonly tex: THREE.Texture;
@@ -1824,13 +1823,8 @@ export function createTrailGateAssets(
     return mat;
   };
 
+  // Lazily bake stage & goal sign canvases on first demand instead of eagerly painting 6x 1024x1024 (24 MiB) at boot (PERF-ENT-06).
   const stageSignMaterials = new Map<string, THREE.MeshBasicMaterial>();
-  for (const stage of getAllStages()) {
-    const spec = resolveTrailGateSignSpec(stage.id);
-    stageSignMaterials.set(stage.id, createSignMaterial(spec));
-  }
-  const finishSpec = resolveTrailGateSignSpec(GOAL_FINISH_SIGN_DEF.id);
-  stageSignMaterials.set(finishSpec.stageId, createSignMaterial(finishSpec));
   const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null));
 
   const getOrCreateSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
@@ -1849,18 +1843,32 @@ export function createTrailGateAssets(
     return defaultSignMaterial;
   };
 
-  // Repaint cached Canvas2D trail names once Google WebFont 'Outfit' finishes loading
-  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
-  if (fontSet && liveCanvases.length > 0 && typeof fontSet.load === 'function') {
-    const refreshSigns = (): void => {
-      fontsReady = true;
-      for (let i = 0; i < liveCanvases.length; i++) {
-        const entry = liveCanvases[i]!;
+  // Coalesce WebFont 'Outfit' repaints to at most 1 sign canvas per animation frame (PERF-ENT-06).
+  if (!fontsReady && fontSet && typeof fontSet.load === 'function') {
+    const drainOnePerFrame = (): void => {
+      while (liveCanvases.length > 0) {
+        const entry = liveCanvases.shift()!;
         if (entry.disposed) continue;
         drawTrailGateSignSheet(entry.ctx, entry.spec);
         entry.tex.needsUpdate = true;
+        break;
       }
-      liveCanvases.length = 0;
+      if (liveCanvases.length > 0) {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(drainOnePerFrame);
+        } else {
+          drainOnePerFrame();
+        }
+      }
+    };
+    const refreshSigns = (): void => {
+      fontsReady = true;
+      if (liveCanvases.length === 0) return;
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(drainOnePerFrame);
+      } else {
+        drainOnePerFrame();
+      }
     };
     void Promise.all([fontSet.load('800 96px Outfit'), fontSet.ready]).then(
       refreshSigns,

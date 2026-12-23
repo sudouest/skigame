@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import { assetDownsamplePlugin } from './scripts/assetDownsamplePlugin';
 import { resolveDevHttpsConfig } from './scripts/httpsCert';
 
 export default defineConfig(({ command }) => {
@@ -8,6 +9,7 @@ export default defineConfig(({ command }) => {
 
   return {
     base: '/skigame/',
+    plugins: [assetDownsamplePlugin()],
     optimizeDeps: {
       exclude: ['jolt-physics'],
     },
