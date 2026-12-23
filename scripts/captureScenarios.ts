@@ -124,13 +124,13 @@ const FRONT_THREE_QUARTER_CAMERA: CaptureCameraOverride = {
 
 const REAR_PACK_CAMERA: CaptureCameraOverride = {
   mode: 'skier-relative',
-  offsetX: 1.9,
-  offsetY: 2.15,
-  offsetZ: 3.2,
+  offsetX: 2.6,
+  offsetY: 2.7,
+  offsetZ: 4.8,
   lookAtOffsetX: 0,
-  lookAtOffsetY: 1.15,
+  lookAtOffsetY: 1.55,
   lookAtOffsetZ: 0,
-  fovDeg: 42,
+  fovDeg: 46,
 };
 
 const PUSH_OFF_AND_GLIDE: readonly CaptureStepInput[] = [
@@ -232,7 +232,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     title: 'World-Space Snow Speed Parallax Strip',
     description:
       'Three tight frames skiing fast on Blizzard Ridge with blizzard forced on to confirm snow particles rush past in world space rather than remaining anchored to the camera.',
-    seed: 4412,
+    seed: 4417,
     gameMode: 'endless',
     startStageId: 'blizzard-ridge',
     skierId: 'skier_jackalope',
@@ -242,7 +242,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     hideHud: true,
     warmupSteps: [
       { ticks: 1, pushOff: true },
-      { ticks: 120, steer: 0 },
+      { ticks: 92, steer: 0 },
     ],
     strip: { frames: 3, stepTicksBetweenFrames: 8, steer: 0 },
   },
@@ -396,9 +396,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.0,
     hideHud: true,
     seekFeature: 'ramp',
-    targetDistanceOffsetM: -18,
-    warmupSteps: [{ ticks: 1, pushOff: true }, { ticks: 4 }],
-    strip: { frames: 3, stepTicksBetweenFrames: 10, steer: 0 },
+    targetDistanceOffsetM: -11,
+    warmupSteps: [{ ticks: 1, pushOff: true }, { ticks: 5 }],
+    strip: { frames: 3, stepTicksBetweenFrames: 16, steer: 0 },
   },
   {
     id: 'action-carve-packed',
@@ -736,11 +736,11 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     camera: {
       mode: 'skier-relative',
       offsetX: 0,
-      offsetY: 11.5,
-      offsetZ: 24,
+      offsetY: 8.5,
+      offsetZ: -64,
       lookAtOffsetX: 0,
-      lookAtOffsetY: 3.5,
-      lookAtOffsetZ: -45,
+      lookAtOffsetY: 5.0,
+      lookAtOffsetZ: -119,
       fovDeg: 58,
     },
   },
@@ -1038,7 +1038,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     carriedPresentsCount: 4,
     warmupSteps: [
       { ticks: 1, pushOff: true },
-      { ticks: 65, steer: 0 },
+      { ticks: 130, steer: 0 },
     ],
   },
   {
