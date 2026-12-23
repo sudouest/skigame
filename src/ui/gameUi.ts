@@ -11,7 +11,15 @@ import {
   isEditableKeyboardTarget,
   type TiltControlStatus,
 } from '../core/input';
-import { clamp, damp, lerp, smoothstep } from '../core/math';
+import {
+  clamp,
+  clampFinite,
+  damp,
+  lerp,
+  nonNegativeFiniteOr,
+  positiveFiniteOr,
+  smoothstep,
+} from '../core/math';
 import type { LevelTransitionState, ReadonlySimState, SimEventMap } from '../sim/contracts';
 import { isChapterUnlocked } from './campaignProgress';
 import {
@@ -28,6 +36,7 @@ import {
   buildStorybookControlsCards,
   computeDaylightElapsedRatio,
   computeRatio01,
+  computeSunsetPulseFreqHz,
   createSunsetBarVisualState,
   createTransitionVisualsOut,
   detectDeviceInputCapabilities,
@@ -219,6 +228,10 @@ const DELIVERY_SUN_ICON_SVG =
   '<circle cx="12" cy="12" r="5.1" fill="#FFE169" stroke="#9C5C16" stroke-width="0.95"/>' +
   '</svg>';
 
+function quantizeDistanceKey(safeDistM: number): number {
+  return safeDistM >= 1000 ? 100000 + Math.round(safeDistM * 0.1) : Math.floor(safeDistM);
+}
+
 const CTA_FLOURISH_LEFT_SVG =
   '<svg viewBox="0 0 28 24" aria-hidden="true">' +
   '<path d="M25 12H11" stroke="#F8D88E" stroke-width="1.3" stroke-linecap="round"/>' +
@@ -348,6 +361,7 @@ export class GameUI {
   private readonly distanceSegEl: HTMLDivElement;
   private readonly distanceValueEl: HTMLSpanElement;
   private readonly sunsetTrackWrapEl: HTMLDivElement;
+  private readonly sunsetRimGlowEl: HTMLDivElement;
   private readonly sunsetTrackEl: HTMLDivElement;
   private readonly sunsetWarmthEl: HTMLDivElement;
   private readonly sunLaneEl: HTMLDivElement;
@@ -381,6 +395,7 @@ export class GameUI {
   private readonly projScratch: ProjectedScreenPoint = { x: 0, y: 0, visible: false };
   private viewportW = 1280;
   private viewportH = 720;
+  private resizeObserver: ResizeObserver | null = null;
   private deliveryCursor = 0;
 
   // Rare Warning Toast Pill (e.g., Tilt unavailable; stays hidden during normal play)
@@ -470,6 +485,7 @@ export class GameUI {
   // Settings Popover (Steering Mode & Fullscreen)
   private readonly settingsBackdropEl: HTMLDivElement;
   private readonly settingsCloseBtn: HTMLButtonElement;
+  private settingsReturnFocusEl: { focus?: () => void } | null = null;
   private readonly settingsTiltStatusEl: HTMLDivElement;
   private readonly steerRowEl: HTMLDivElement;
   private readonly steerSegmentEl: HTMLDivElement;
@@ -505,10 +521,10 @@ export class GameUI {
   private readonly ownerDoc: Document;
   private readonly fullscreenSupported: boolean;
 
-  // Dirty-checking cache & rebase tracking
-  private lastScoreText = '';
+  // Dirty-checking cache & rebase tracking (numeric primitives prevent hot-loop string allocs)
+  private lastRenderedScore = -1;
   private lastShowDistance = false;
-  private lastDistanceText = '0 m';
+  private lastRenderedDistKey = -1;
   private lastGoldenActive = false;
   private lastClockEnabled: boolean | null = null;
   private lastClockHidden: boolean | null = null;
@@ -540,21 +556,21 @@ export class GameUI {
   private lastGoalTotalScore = -1;
   private lastGoalDelivered = -1;
   private lastGoalTimeTenths = -1;
-  private lastPausedCampaign: boolean | null = null;
   private lastClockUrgency: ClockUrgency = 'normal';
   private lastHeatTier: SunsetHeatTier = 'cool';
-  private lastColorKey = '';
-  private lastRimRgb = '245, 166, 62';
-  private lastSunLeftPct = '';
-  private lastWarmthOpacity = '';
-  private lastHaloOpacity = '';
-  private lastRaysOpacity = '';
-  private lastSunTransform = '';
-  private lastHaloTransform = '';
-  private lastRaysTransform = '';
-  private lastTrackBoxShadow = '';
-  private lastVignetteOpacity = '';
-  private lastProgressAria = '';
+  private lastJourneyStep = -1;
+  private lastBlueStep = -1;
+  private lastSunPosQ = -1;
+  private lastWarmthQ = -1;
+  private lastHaloOpQ = -1;
+  private lastRaysOpQ = -1;
+  private lastSunScaleQ = -1;
+  private lastHaloScaleQ = -1;
+  private lastRaysScaleQ = -1;
+  private lastRaysAngleQ = -1;
+  private lastRimGlowQ = -1;
+  private lastVignetteQ = -1;
+  private lastProgressAriaNum = 100;
   private lastWorldPopupsVisible = false;
   private lastRebaseCount = 0;
   private lastOriginOffsetX = 0;
@@ -575,17 +591,31 @@ export class GameUI {
   private selectedChapter = 1;
   private highestUnlockedChapter = 1;
   private allChaptersUnlocked = false;
-  private lastChaptersKey = '';
+  private lastChaptersSel = -1;
+  private lastChaptersMax = -1;
+  private lastChaptersAll: boolean | null = null;
   private lastSelectedChapterCaption = '';
-  private lastBookmarkKey = '';
+  private lastBmCampaign: boolean | null = null;
+  private lastBmLevel = -1;
+  private lastBmBand = '';
+  private lastBmName = '';
+  private lastBmScore = -1;
+  private lastBmDelivered = -1;
+  private lastBmDistKey = -1;
   private lastBookmarkCampaign: boolean | null = null;
   private lastOverlayMode: OverlayMode | '' = '';
   private lastSelectedSkierId = '';
   private lastBannerMode: 'none' | 'wipeout' | 'airlift' = 'none';
-  private lastWipeoutWidth = '';
+  private lastWipeoutProgQ = -1;
+  private lastHeliProgQ = -1;
+  private lastWipeoutSubAirlift: boolean | null = null;
   private lastTelemetryVisible = false;
-  private lastTelemetryTextKey = '';
-  private lastSummaryKey = '';
+  private readonly lastTeleNums = new Int32Array(22).fill(-1);
+  private readonly teleNumsScratch = new Int32Array(22);
+  private lastSumScore = -1;
+  private lastSumDistKey = -1;
+  private lastSumDelivered = -1;
+  private lastSumGolden = -1;
   private readonly activeBookSwipePointers = new Set<number>();
   private bookSwipePointerId: number | null = null;
   private bookSwipeStartX = 0;
@@ -732,12 +762,13 @@ export class GameUI {
     this.bookmarkHelpBtn.blur?.();
     this.setHelpOpen(true, 'paused');
   };
+  private readonly onWindowResize = (): void => {
+    this.refreshViewportSize();
+  };
   private readonly onSettingsBtnClick = (): void => {
-    this.settingsBtn.blur?.();
     this.setSettingsOpen(!this.settingsOpen);
   };
   private readonly onSettingsCloseClick = (): void => {
-    this.settingsCloseBtn.blur?.();
     this.setSettingsOpen(false);
   };
   private readonly onSettingsBackdropClick = (ev?: { target?: unknown }): void => {
@@ -749,6 +780,7 @@ export class GameUI {
     key?: string;
     code?: string;
     repeat?: boolean;
+    shiftKey?: boolean;
     ctrlKey?: boolean;
     metaKey?: boolean;
     altKey?: boolean;
@@ -756,8 +788,12 @@ export class GameUI {
     preventDefault?: () => void;
     stopPropagation?: () => void;
   }): void => {
-    if (!ev || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    if (isEditableKeyboardTarget(ev.target)) return;
+    if (!ev || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (this.settingsOpen && (ev.key === 'Tab' || ev.code === 'Tab')) {
+      this.trapSettingsFocus(ev);
+      return;
+    }
+    if (ev.repeat || isEditableKeyboardTarget(ev.target)) return;
     const key = ev.key;
     const code = ev.code;
     if (key === 'Escape') {
@@ -992,6 +1028,10 @@ export class GameUI {
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuemax', '100');
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
 
+    this.sunsetRimGlowEl = doc.createElement('div');
+    this.sunsetRimGlowEl.className = 'sg-sunset-rim-glow';
+    this.setAttr(this.sunsetRimGlowEl, 'aria-hidden', 'true');
+
     this.sunsetTrackEl = doc.createElement('div');
     this.sunsetTrackEl.className = 'sg-sunset-track';
 
@@ -1058,7 +1098,7 @@ export class GameUI {
 
     this.sunMarkerEl.append(this.sunHaloEl, this.sunRaysEl, this.sunEmblemEl);
     this.sunLaneEl.appendChild(this.sunMarkerEl);
-    this.sunsetTrackWrapEl.append(this.sunsetTrackEl, this.sunLaneEl);
+    this.sunsetTrackWrapEl.append(this.sunsetRimGlowEl, this.sunsetTrackEl, this.sunLaneEl);
 
     this.setClockScrubEnabled(typeof callbacks.onScrubClockRatio === 'function');
 
@@ -1188,23 +1228,10 @@ export class GameUI {
 
     const goalStatsRow = doc.createElement('div');
     goalStatsRow.className = 'sg-goal-stats';
-    const addGoalStat = (label: string): HTMLSpanElement => {
-      const box = doc.createElement('div');
-      box.className = 'sg-goal-stat-box';
-      const lbl = doc.createElement('span');
-      lbl.className = 'sg-goal-stat-label';
-      lbl.textContent = label;
-      const val = doc.createElement('span');
-      val.className = 'sg-goal-stat-val';
-      val.textContent = '0';
-      box.append(lbl, val);
-      goalStatsRow.appendChild(box);
-      return val;
-    };
-    this.goalLevelScoreEl = addGoalStat('Chapter Score');
-    this.goalTotalScoreEl = addGoalStat('Total Score');
-    this.goalDeliveredEl = addGoalStat('Delivered');
-    this.goalTimeLeftEl = addGoalStat('Time Left');
+    this.goalLevelScoreEl = this.addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Chapter Score', '0');
+    this.goalTotalScoreEl = this.addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Total Score', '0');
+    this.goalDeliveredEl = this.addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Delivered', '0');
+    this.goalTimeLeftEl = this.addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Time Left', '0');
 
     this.goalDetailsEl.append(this.goalSubEl, goalStatsRow);
     this.goalPanelEl.append(this.goalHeadingEl, this.goalDetailsEl);
@@ -1300,18 +1327,7 @@ export class GameUI {
     this.setAttr(this.coverBookEl, 'aria-label', 'Before Sunset Storybook Cover');
     this.coverBookEl.addEventListener('click', this.onCoverActivate);
 
-    for (const posClass of [
-      'sg-cover-corner-tl',
-      'sg-cover-corner-tr',
-      'sg-cover-corner-bl',
-      'sg-cover-corner-br',
-    ]) {
-      const corner = doc.createElement('span');
-      corner.className = `sg-cover-corner ${posClass}`;
-      corner.innerHTML = COVER_CORNER_SVG;
-      this.setAttr(corner, 'aria-hidden', 'true');
-      this.coverBookEl.appendChild(corner);
-    }
+    this.appendCorners(doc, this.coverBookEl, 'sg-cover-corner', COVER_CORNER_SVG);
 
     const coverKeyhole = doc.createElement('span');
     coverKeyhole.className = 'sg-cover-clasp-keyhole';
@@ -1391,21 +1407,7 @@ export class GameUI {
     this.setAttr(bookGutter, 'aria-hidden', 'true');
     bookSpread.appendChild(bookGutter);
 
-    for (const posClass of [
-      'sg-book-bough-tl',
-      'sg-book-bough-tr',
-      'sg-book-bough-bl',
-      'sg-book-bough-br',
-    ]) {
-      const bough = doc.createElement('span');
-      bough.className = `sg-book-bough ${posClass}`;
-      bough.innerHTML = BOOK_WINTER_BOUGH_SVG;
-      this.setAttr(bough, 'aria-hidden', 'true');
-      if (posClass === 'sg-book-bough-tl') {
-        this.bookBoughTlEl = bough;
-      }
-      bookSpread.appendChild(bough);
-    }
+    this.bookBoughTlEl = this.appendCorners(doc, bookSpread, 'sg-book-bough', BOOK_WINTER_BOUGH_SVG);
 
     const pageCurl = doc.createElement('div');
     pageCurl.className = 'sg-book-page-curl';
@@ -1442,7 +1444,6 @@ export class GameUI {
     const chapterHeader = this.createSectionHeader(doc, 'Chapter Select');
     const chapterGrid = doc.createElement('div');
     chapterGrid.className = 'sg-chapter-grid';
-    const decodedBands = new Set<string>();
     for (const lvl of getAllCampaignLevels()) {
       const info = formatChapterStampLabel(lvl);
       const btn = doc.createElement('button');
@@ -1462,12 +1463,7 @@ export class GameUI {
       img.alt = '';
       img.style.objectPosition = getChapterStampCropPosition(lvl.levelNumber, lvl.band);
       this.setAttr(img, 'aria-hidden', 'true');
-      this.setAttr(img, 'decoding', 'sync');
-      this.setAttr(img, 'loading', 'eager');
-      if (!decodedBands.has(lvl.band) && typeof img.decode === 'function') {
-        decodedBands.add(lvl.band);
-        void img.decode().catch(() => {});
-      }
+      this.setAttr(img, 'decoding', 'async');
       const lockEl = doc.createElement('span');
       lockEl.className = 'sg-chapter-lock';
       lockEl.innerHTML = CHAPTER_LOCK_SVG;
@@ -1550,11 +1546,7 @@ export class GameUI {
     vistaImg.className = 'sg-menu-vista-img';
     vistaImg.src = MENU_VISTA_URL;
     vistaImg.alt = 'Snowy alpine ski valley with chalet cabin and mountain peaks';
-    this.setAttr(vistaImg, 'decoding', 'sync');
-    this.setAttr(vistaImg, 'loading', 'eager');
-    if (typeof vistaImg.decode === 'function') {
-      void vistaImg.decode().catch(() => {});
-    }
+    this.setAttr(vistaImg, 'decoding', 'async');
     vistaWrap.appendChild(vistaImg);
 
     this.overlaySubEl = doc.createElement('p');
@@ -1652,97 +1644,81 @@ export class GameUI {
     const controlsContent = doc.createElement('div');
     controlsContent.className = 'sg-help-panel-content';
 
-    this.helpPrimaryGroupEl = doc.createElement('div');
-    this.helpPrimaryGroupEl.className = 'sg-help-group';
-    this.helpPrimaryDiagramEl = doc.createElement('div');
-    this.helpPrimaryDiagramEl.className = 'sg-help-diagram';
-    const pText = doc.createElement('div');
-    pText.className = 'sg-help-group-text';
-    this.helpPrimaryHeadingEl = doc.createElement('div');
-    this.helpPrimaryHeadingEl.className = 'sg-help-heading';
-    this.helpPrimaryBodyEl = doc.createElement('div');
-    this.helpPrimaryBodyEl.className = 'sg-help-lines';
-    pText.append(this.helpPrimaryHeadingEl, this.helpPrimaryBodyEl);
-    this.helpPrimaryGroupEl.append(this.helpPrimaryDiagramEl, pText);
+    const makeHelpGroup = (hidden: boolean) => {
+      const group = doc.createElement('div');
+      group.className = hidden ? 'sg-help-group sg-hidden' : 'sg-help-group';
+      const diagram = doc.createElement('div');
+      diagram.className = 'sg-help-diagram';
+      const text = doc.createElement('div');
+      text.className = 'sg-help-group-text';
+      const heading = doc.createElement('div');
+      heading.className = 'sg-help-heading';
+      const body = doc.createElement('div');
+      body.className = 'sg-help-lines';
+      text.append(heading, body);
+      group.append(diagram, text);
+      return { group, diagram, heading, body };
+    };
+    const primaryHelp = makeHelpGroup(false);
+    this.helpPrimaryGroupEl = primaryHelp.group;
+    this.helpPrimaryDiagramEl = primaryHelp.diagram;
+    this.helpPrimaryHeadingEl = primaryHelp.heading;
+    this.helpPrimaryBodyEl = primaryHelp.body;
 
-    this.helpSecondaryGroupEl = doc.createElement('div');
-    this.helpSecondaryGroupEl.className = 'sg-help-group sg-hidden';
-    this.helpSecondaryDiagramEl = doc.createElement('div');
-    this.helpSecondaryDiagramEl.className = 'sg-help-diagram';
-    const sText = doc.createElement('div');
-    sText.className = 'sg-help-group-text';
-    this.helpSecondaryHeadingEl = doc.createElement('div');
-    this.helpSecondaryHeadingEl.className = 'sg-help-heading';
-    this.helpSecondaryBodyEl = doc.createElement('div');
-    this.helpSecondaryBodyEl.className = 'sg-help-lines';
-    sText.append(this.helpSecondaryHeadingEl, this.helpSecondaryBodyEl);
-    this.helpSecondaryGroupEl.append(this.helpSecondaryDiagramEl, sText);
+    const secondaryHelp = makeHelpGroup(true);
+    this.helpSecondaryGroupEl = secondaryHelp.group;
+    this.helpSecondaryDiagramEl = secondaryHelp.diagram;
+    this.helpSecondaryHeadingEl = secondaryHelp.heading;
+    this.helpSecondaryBodyEl = secondaryHelp.body;
 
     controlsContent.append(this.helpPrimaryGroupEl, this.helpSecondaryGroupEl);
     controlsPanel.append(controlsRibbon, controlsContent);
 
-    // Column 2: Your Mission
-    const missionPanel = doc.createElement('div');
-    missionPanel.className = 'sg-help-panel';
-    const missionRibbon = doc.createElement('div');
-    missionRibbon.className = 'sg-help-panel-ribbon';
-    missionRibbon.textContent = 'Your Mission';
-    const missionContent = doc.createElement('div');
-    missionContent.className = 'sg-help-panel-content';
-    const missionArtWrap = doc.createElement('div');
-    missionArtWrap.className = 'sg-help-art-wrap';
-    const missionImg = doc.createElement('img');
-    missionImg.className = 'sg-help-art-img';
-    missionImg.src = HELP_MISSION_URL;
-    missionImg.alt = 'Courier delivering gifts past a slalom gate to village children';
-    this.setAttr(missionImg, 'decoding', 'sync');
-    this.setAttr(missionImg, 'loading', 'eager');
-    if (typeof missionImg.decode === 'function') {
-      void missionImg.decode().catch(() => {});
-    }
-    missionArtWrap.appendChild(missionImg);
-    const missionCopy = doc.createElement('div');
-    missionCopy.className = 'sg-help-panel-copy';
-    missionCopy.innerHTML =
-      '<p><strong>Deliver Gifts:</strong> Carve through glowing delivery zones to toss parcels to waiting children and restore daylight.</p>' +
-      '<p><strong>Slalom Gates:</strong> Ski through gates for a 6s Golden Glow (2× points)!</p>';
-    missionContent.append(missionArtWrap, missionCopy);
-    missionPanel.append(missionRibbon, missionContent);
+    const makeHelpArtPanel = (ribbonText: string, imgUrl: string, alt: string, copyHtml: string) => {
+      const panel = doc.createElement('div');
+      panel.className = 'sg-help-panel';
+      const ribbon = doc.createElement('div');
+      ribbon.className = 'sg-help-panel-ribbon';
+      ribbon.textContent = ribbonText;
+      const content = doc.createElement('div');
+      content.className = 'sg-help-panel-content';
+      const artWrap = doc.createElement('div');
+      artWrap.className = 'sg-help-art-wrap';
+      const img = doc.createElement('img');
+      img.className = 'sg-help-art-img';
+      img.src = imgUrl;
+      img.alt = alt;
+      this.setAttr(img, 'decoding', 'async');
+      artWrap.appendChild(img);
+      const copy = doc.createElement('div');
+      copy.className = 'sg-help-panel-copy';
+      copy.innerHTML = copyHtml;
+      content.append(artWrap, copy);
+      panel.append(ribbon, content);
+      return panel;
+    };
 
-    // Column 3: Beware the Slopes!
-    const hazardsPanel = doc.createElement('div');
-    hazardsPanel.className = 'sg-help-panel';
-    const hazardsRibbon = doc.createElement('div');
-    hazardsRibbon.className = 'sg-help-panel-ribbon';
-    hazardsRibbon.textContent = 'Beware the Slopes!';
-    const hazardsContent = doc.createElement('div');
-    hazardsContent.className = 'sg-help-panel-content';
-    const hazardsArtWrap = doc.createElement('div');
-    hazardsArtWrap.className = 'sg-help-art-wrap';
-    const hazardsImg = doc.createElement('img');
-    hazardsImg.className = 'sg-help-art-img';
-    hazardsImg.src = HELP_HAZARDS_URL;
-    hazardsImg.alt = 'Alpine boulders, pine trees, icy patch, patrolling bear, and blizzard';
-    this.setAttr(hazardsImg, 'decoding', 'sync');
-    this.setAttr(hazardsImg, 'loading', 'eager');
-    if (typeof hazardsImg.decode === 'function') {
-      void hazardsImg.decode().catch(() => {});
-    }
-    hazardsArtWrap.appendChild(hazardsImg);
-    const hazardsCopy = doc.createElement('div');
-    hazardsCopy.className = 'sg-help-panel-copy';
-    hazardsCopy.innerHTML =
+    const missionPanel = makeHelpArtPanel(
+      'Your Mission',
+      HELP_MISSION_URL,
+      'Courier delivering gifts past a slalom gate to village children',
+      '<p><strong>Deliver Gifts:</strong> Carve through glowing delivery zones to toss parcels to waiting children and restore daylight.</p>' +
+        '<p><strong>Slalom Gates:</strong> Ski through gates for a 6s Golden Glow (2× points)!</p>',
+    );
+    const hazardsPanel = makeHelpArtPanel(
+      'Beware the Slopes!',
+      HELP_HAZARDS_URL,
+      'Alpine boulders, pine trees, icy patch, patrolling bear, and blizzard',
       '<p><strong>Avoid Hazards:</strong> Watch for boulders, pine trees, cabins, icy patches, and patrolling bears.</p>' +
-      '<p><strong>Storms:</strong> Blizzards narrow visibility — stay sharp before night falls!</p>';
-    hazardsContent.append(hazardsArtWrap, hazardsCopy);
-    hazardsPanel.append(hazardsRibbon, hazardsContent);
+        '<p><strong>Storms:</strong> Blizzards narrow visibility — stay sharp before night falls!</p>',
+    );
 
     helpPanels.append(controlsPanel, missionPanel, hazardsPanel);
 
     const challengeRibbon = doc.createElement('div');
     challengeRibbon.className = 'sg-help-challenge-ribbon';
     challengeRibbon.textContent =
-      'Challenge: Deliver gifts across all 12 chapters before sundown!';
+      `Challenge: Deliver gifts across all ${CAMPAIGN_LEVEL_COUNT} chapters before sundown!`;
 
     this.helpPageEl.append(
       helpBanner,
@@ -1868,33 +1844,63 @@ export class GameUI {
     this.pauseScrimEl.className = 'sg-pause-scrim sg-hidden';
     this.setAttr(this.pauseScrimEl, 'aria-hidden', 'true');
 
-    this.bookmarkWrapEl = doc.createElement('div');
-    this.bookmarkWrapEl.className = 'sg-bookmark-wrap sg-pause-bookmark-wrap sg-hidden';
+    const createBookmarkShell = (
+      wrapClass: string,
+      bodyClass: string,
+      ariaLabel: string,
+      ribbonTitle: string,
+    ) => {
+      const wrap = doc.createElement('div');
+      wrap.className = wrapClass;
+      const cord = doc.createElement('div');
+      cord.className = 'sg-bookmark-cord';
+      cord.innerHTML = BOOKMARK_CORD_SVG;
+      this.setAttr(cord, 'aria-hidden', 'true');
+      const body = doc.createElement('div');
+      body.className = bodyClass;
+      this.setAttr(body, 'role', 'dialog');
+      this.setAttr(body, 'aria-label', ariaLabel);
+      this.appendCorners(doc, body, 'sg-bookmark-corner', BOOKMARK_CORNER_SVG);
+      const ribbon = doc.createElement('div');
+      ribbon.className = 'sg-bookmark-ribbon';
+      ribbon.innerHTML = STORYBOOK_RIBBON_SVG;
+      const title = doc.createElement('h2');
+      title.className = 'sg-bookmark-title';
+      title.textContent = ribbonTitle;
+      ribbon.appendChild(title);
+      const tassel = doc.createElement('div');
+      tassel.className = 'sg-bookmark-tassel';
+      tassel.innerHTML = BOOKMARK_TASSEL_SVG;
+      this.setAttr(tassel, 'aria-hidden', 'true');
+      wrap.append(cord, body, tassel);
+      return { wrap, body, ribbon };
+    };
+    const createMenuReturnButton = (cls: string): HTMLButtonElement => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = `sg-bookmark-btn ${cls}`;
+      btn.dataset.action = 'menu';
+      const icon = doc.createElement('span');
+      icon.className = 'sg-bookmark-btn-icon';
+      icon.innerHTML = OPEN_BOOK_ICON_SVG;
+      this.setAttr(icon, 'aria-hidden', 'true');
+      const label = doc.createElement('span');
+      label.textContent = 'Return to Main Menu';
+      btn.append(icon, label);
+      btn.addEventListener('click', this.onMenuActionClick);
+      btn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
+      return btn;
+    };
+
+    const pauseShell = createBookmarkShell(
+      'sg-bookmark-wrap sg-pause-bookmark-wrap sg-hidden',
+      'sg-bookmark',
+      'Journey Paused',
+      'Journey Paused',
+    );
+    this.bookmarkWrapEl = pauseShell.wrap;
     this.bookmarkWrapEl.dataset.inputIgnore = 'true';
     this.setAttr(this.bookmarkWrapEl, INPUT_IGNORE_ATTR, 'true');
-
-    const bmCord = doc.createElement('div');
-    bmCord.className = 'sg-bookmark-cord';
-    bmCord.innerHTML = BOOKMARK_CORD_SVG;
-    this.setAttr(bmCord, 'aria-hidden', 'true');
-
-    const bmBody = doc.createElement('div');
-    bmBody.className = 'sg-bookmark';
-    this.setAttr(bmBody, 'role', 'dialog');
-    this.setAttr(bmBody, 'aria-label', 'Journey Paused');
-
-    for (const posClass of [
-      'sg-bookmark-corner-tl',
-      'sg-bookmark-corner-tr',
-      'sg-bookmark-corner-bl',
-      'sg-bookmark-corner-br',
-    ]) {
-      const c = doc.createElement('span');
-      c.className = `sg-bookmark-corner ${posClass}`;
-      c.innerHTML = BOOKMARK_CORNER_SVG;
-      this.setAttr(c, 'aria-hidden', 'true');
-      bmBody.appendChild(c);
-    }
 
     const bmHeader = doc.createElement('div');
     bmHeader.className = 'sg-bookmark-header';
@@ -1905,6 +1911,7 @@ export class GameUI {
     this.bookmarkStampImgEl.src = STAMP_BAND_URLS.badger;
     this.bookmarkStampImgEl.alt = '';
     this.setAttr(this.bookmarkStampImgEl, 'aria-hidden', 'true');
+    this.setAttr(this.bookmarkStampImgEl, 'decoding', 'async');
     this.bookmarkStampEndlessEl = doc.createElement('div');
     this.bookmarkStampEndlessEl.className = 'sg-bookmark-stamp-endless sg-hidden';
     this.bookmarkStampEndlessEl.innerHTML = ENDLESS_STAMP_SVG;
@@ -1933,17 +1940,8 @@ export class GameUI {
     );
     bmHeader.append(bmStamp, bmMeta);
 
-    const bmRibbon = doc.createElement('div');
-    bmRibbon.className = 'sg-bookmark-ribbon';
-    bmRibbon.innerHTML = STORYBOOK_RIBBON_SVG;
-    const bmTitle = doc.createElement('h2');
-    bmTitle.className = 'sg-bookmark-title';
-    bmTitle.textContent = 'Journey Paused';
-    bmRibbon.appendChild(bmTitle);
-
     const bmActions = doc.createElement('div');
     bmActions.className = 'sg-bookmark-actions';
-
     this.bookmarkResumeBtn = doc.createElement('button');
     this.bookmarkResumeBtn.type = 'button';
     this.bookmarkResumeBtn.className = 'sg-bookmark-resume';
@@ -1974,70 +1972,23 @@ export class GameUI {
     this.bookmarkHelpBtn.append(bmHelpLabel, bmHelpQ);
     this.bookmarkHelpBtn.addEventListener('click', this.onBookmarkHelpClick);
 
-    this.bookmarkMenuBtn = doc.createElement('button');
-    this.bookmarkMenuBtn.type = 'button';
-    this.bookmarkMenuBtn.className = 'sg-bookmark-btn sg-bookmark-menu';
-    this.bookmarkMenuBtn.dataset.action = 'menu';
-    const bmMenuIcon = doc.createElement('span');
-    bmMenuIcon.className = 'sg-bookmark-btn-icon';
-    bmMenuIcon.innerHTML = OPEN_BOOK_ICON_SVG;
-    this.setAttr(bmMenuIcon, 'aria-hidden', 'true');
-    const bmMenuLabel = doc.createElement('span');
-    bmMenuLabel.textContent = 'Return to Main Menu';
-    this.bookmarkMenuBtn.append(bmMenuIcon, bmMenuLabel);
-    this.bookmarkMenuBtn.addEventListener('click', this.onMenuActionClick);
-    this.bookmarkMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
-
+    this.bookmarkMenuBtn = createMenuReturnButton('sg-bookmark-menu');
     bmActions.append(
       this.bookmarkResumeBtn,
       this.bookmarkRestartBtn,
       this.bookmarkHelpBtn,
       this.bookmarkMenuBtn,
     );
-
-    bmBody.append(bmHeader, bmRibbon, bmActions);
-
-    const bmTassel = doc.createElement('div');
-    bmTassel.className = 'sg-bookmark-tassel';
-    bmTassel.innerHTML = BOOKMARK_TASSEL_SVG;
-    this.setAttr(bmTassel, 'aria-hidden', 'true');
-
-    this.bookmarkWrapEl.append(bmCord, bmBody, bmTassel);
+    pauseShell.body.append(bmHeader, pauseShell.ribbon, bmActions);
 
     // 6f. GameOver Bookmark Card (Headless Sunset Mode)
-    this.gameoverWrapEl = doc.createElement('div');
-    this.gameoverWrapEl.className = 'sg-bookmark-wrap sg-gameover-wrap sg-hidden';
-
-    const goCord = doc.createElement('div');
-    goCord.className = 'sg-bookmark-cord';
-    goCord.innerHTML = BOOKMARK_CORD_SVG;
-    this.setAttr(goCord, 'aria-hidden', 'true');
-
-    const goBody = doc.createElement('div');
-    goBody.className = 'sg-bookmark sg-gameover-bookmark';
-    this.setAttr(goBody, 'role', 'dialog');
-    this.setAttr(goBody, 'aria-label', "Time's Up");
-
-    for (const posClass of [
-      'sg-bookmark-corner-tl',
-      'sg-bookmark-corner-tr',
-      'sg-bookmark-corner-bl',
-      'sg-bookmark-corner-br',
-    ]) {
-      const c = doc.createElement('span');
-      c.className = `sg-bookmark-corner ${posClass}`;
-      c.innerHTML = BOOKMARK_CORNER_SVG;
-      this.setAttr(c, 'aria-hidden', 'true');
-      goBody.appendChild(c);
-    }
-
-    const goRibbon = doc.createElement('div');
-    goRibbon.className = 'sg-bookmark-ribbon';
-    goRibbon.innerHTML = STORYBOOK_RIBBON_SVG;
-    const goTitle = doc.createElement('h2');
-    goTitle.className = 'sg-bookmark-title';
-    goTitle.textContent = "Time's Up!";
-    goRibbon.appendChild(goTitle);
+    const goShell = createBookmarkShell(
+      'sg-bookmark-wrap sg-gameover-wrap sg-hidden',
+      'sg-bookmark sg-gameover-bookmark',
+      "Time's Up",
+      "Time's Up!",
+    );
+    this.gameoverWrapEl = goShell.wrap;
 
     const goSub = doc.createElement('p');
     goSub.className = 'sg-gameover-sub';
@@ -2059,57 +2010,25 @@ export class GameUI {
     this.gameoverRestartBtn.textContent = 'Ski Again';
     this.gameoverRestartBtn.addEventListener('click', this.onGameoverRestartClick);
 
-    this.gameoverMenuBtn = doc.createElement('button');
-    this.gameoverMenuBtn.type = 'button';
-    this.gameoverMenuBtn.className = 'sg-bookmark-btn sg-gameover-menu';
-    this.gameoverMenuBtn.dataset.action = 'menu';
-    const goMenuIcon = doc.createElement('span');
-    goMenuIcon.className = 'sg-bookmark-btn-icon';
-    goMenuIcon.innerHTML = OPEN_BOOK_ICON_SVG;
-    this.setAttr(goMenuIcon, 'aria-hidden', 'true');
-    const goMenuLabel = doc.createElement('span');
-    goMenuLabel.textContent = 'Return to Main Menu';
-    this.gameoverMenuBtn.append(goMenuIcon, goMenuLabel);
-    this.gameoverMenuBtn.addEventListener('click', this.onMenuActionClick);
-    this.gameoverMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
-
+    this.gameoverMenuBtn = createMenuReturnButton('sg-gameover-menu');
     goActions.append(this.gameoverRestartBtn, this.gameoverMenuBtn);
-    goBody.append(goRibbon, goSub, this.summaryStripEl, goActions);
-
-    const goTassel = doc.createElement('div');
-    goTassel.className = 'sg-bookmark-tassel';
-    goTassel.innerHTML = BOOKMARK_TASSEL_SVG;
-    this.setAttr(goTassel, 'aria-hidden', 'true');
-
-    this.gameoverWrapEl.append(goCord, goBody, goTassel);
+    goShell.body.append(goShell.ribbon, goSub, this.summaryStripEl, goActions);
 
     if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('keydown', this.onDocKeyDown as EventListener);
     }
 
-    if (typeof this.overlayEl.addEventListener === 'function') {
-      this.overlayEl.addEventListener(
-        'pointerdown',
-        this.onBookSwipePointerDown as EventListener,
-      );
-      this.overlayEl.addEventListener(
-        'pointermove',
-        this.onBookSwipePointerMove as EventListener,
-      );
-      this.overlayEl.addEventListener(
-        'pointerup',
-        this.onBookSwipePointerUp as EventListener,
-      );
-      this.overlayEl.addEventListener(
-        'pointercancel',
-        this.onBookSwipePointerCancel as EventListener,
-      );
-      this.overlayEl.addEventListener(
-        'click',
-        this.onOverlayClickCapture as EventListener,
-        true,
-      );
-    }
+    const bindSwipe = (add: boolean): void => {
+      const m = add ? 'addEventListener' : 'removeEventListener';
+      if (typeof this.overlayEl[m] !== 'function') return;
+      this.overlayEl[m]('pointerdown', this.onBookSwipePointerDown as EventListener);
+      this.overlayEl[m]('pointermove', this.onBookSwipePointerMove as EventListener);
+      this.overlayEl[m]('pointerup', this.onBookSwipePointerUp as EventListener);
+      this.overlayEl[m]('pointercancel', this.onBookSwipePointerCancel as EventListener);
+      this.overlayEl[m]('click', this.onOverlayClickCapture as EventListener, true);
+    };
+    bindSwipe(true);
+    this.unsubscribers.push(() => bindSwipe(false));
 
     this.overlayEl.append(
       this.bookStageEl,
@@ -2133,6 +2052,26 @@ export class GameUI {
       this.toastEl,
     );
     this.mountEl.appendChild(this.rootEl);
+    this.refreshViewportSize();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', this.onWindowResize);
+    }
+    const ResizeObserverCtor = (globalThis as { ResizeObserver?: typeof ResizeObserver })
+      .ResizeObserver;
+    if (
+      typeof ResizeObserverCtor === 'function' &&
+      (this.mountEl as { nodeType?: unknown }).nodeType === 1
+    ) {
+      this.resizeObserver = new ResizeObserverCtor((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (rect && rect.width > 0 && rect.height > 0) {
+          this.setViewportSize(rect.width, rect.height);
+        } else {
+          this.refreshViewportSize();
+        }
+      });
+      this.resizeObserver.observe(this.mountEl);
+    }
 
     this.syncControlsHelp(false, false, 'inactive');
     this.syncChapterStamps();
@@ -2199,13 +2138,13 @@ export class GameUI {
     this.sunsetTrackWrapEl.dataset.urgency = 'normal';
     this.sunsetTrackWrapEl.dataset.heat = 'cool';
     this.sunsetWarmthEl.style.opacity = '0';
-    this.sunMarkerEl.style.left = '0%';
+    this.sunMarkerEl.style.transform = 'translate3d(0.00%, 0, 0)';
     this.sunHaloEl.style.opacity = '0';
     this.sunHaloEl.style.transform = 'scale(0.84)';
     this.sunRaysEl.style.opacity = '0';
     this.sunRaysEl.style.transform = 'scale(0.92)';
     this.sunEmblemEl.style.transform = 'scale(1)';
-    this.sunsetTrackEl.style.boxShadow = '';
+    this.sunsetRimGlowEl.style.opacity = '0';
     this.displayedSunProgress = -1;
     this.displayedActiveBlend = 0;
     this.sunPulsePhaseRad = 0;
@@ -2215,19 +2154,24 @@ export class GameUI {
     this.sunsetTrackWrapEl.classList.remove('sg-sunset-scrubbing');
     this.lastClockUrgency = 'normal';
     this.lastHeatTier = 'cool';
-    this.lastColorKey = '';
+    this.lastJourneyStep = 0;
+    this.lastBlueStep = 0;
     this.applySunsetColorPalette(0, 0);
-    this.lastSunLeftPct = '0%';
-    this.lastWarmthOpacity = '0';
-    this.lastHaloOpacity = '0';
-    this.lastRaysOpacity = '0';
-    this.lastSunTransform = 'scale(1)';
-    this.lastHaloTransform = 'scale(0.84)';
-    this.lastRaysTransform = 'scale(0.92)';
-    this.lastTrackBoxShadow = '';
-    this.lastVignetteOpacity = '0';
-    this.lastProgressAria = '100';
+    this.lastSunPosQ = 0;
+    this.lastWarmthQ = 0;
+    this.lastHaloOpQ = 0;
+    this.lastRaysOpQ = 0;
+    this.lastSunScaleQ = 1000;
+    this.lastHaloScaleQ = 840;
+    this.lastRaysScaleQ = 920;
+    this.lastRaysAngleQ = 0;
+    this.lastRimGlowQ = 0;
+    this.lastVignetteQ = 0;
+    this.lastProgressAriaNum = 100;
     this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', '100');
+    this.lastWipeoutProgQ = -1;
+    this.lastHeliProgQ = -1;
+    this.lastWipeoutSubAirlift = null;
 
     this.lastPushOffText = '';
     this.resetBottomMessageSlot(this.pushOffSlot);
@@ -2269,7 +2213,7 @@ export class GameUI {
       tiltStatus,
       projectWorldToScreen,
     } = data;
-    const dt = Number.isFinite(frameDtSec) && frameDtSec > 0 ? frameDtSec : 0;
+    const dt = nonNegativeFiniteOr(frameDtSec, 0);
 
     if (this.lastWorldGeneration < 0) {
       this.lastWorldGeneration = simState.worldGeneration;
@@ -2290,15 +2234,14 @@ export class GameUI {
     }
 
     // 1. Unified Top Bar: Score + Golden Glow highlight + Sunset Progress Bar
-    if (simState.score > this.lastTrackedScore) {
+    const safeScore = Math.round(nonNegativeFiniteOr(simState.score, 0));
+    if (safeScore > this.lastTrackedScore) {
       this.scoreBumpToggle = this.triggerBump(this.scoreValueEl, this.scoreBumpToggle);
     }
-    this.lastTrackedScore = simState.score;
-
-    const scoreText = formatScore(simState.score);
-    if (scoreText !== this.lastScoreText) {
-      this.lastScoreText = scoreText;
-      this.scoreValueEl.textContent = scoreText;
+    this.lastTrackedScore = safeScore;
+    if (safeScore !== this.lastRenderedScore) {
+      this.lastRenderedScore = safeScore;
+      this.scoreValueEl.textContent = formatScore(safeScore);
     }
 
     const goldenActive = simState.goldenGlowRemainingSec > 0;
@@ -2319,10 +2262,11 @@ export class GameUI {
       this.distanceSegEl.classList.toggle('sg-hidden', !showDistance);
     }
     if (showDistance) {
-      const distText = formatDistanceM(simState.distanceM);
-      if (distText !== this.lastDistanceText) {
-        this.lastDistanceText = distText;
-        this.distanceValueEl.textContent = distText;
+      const safeDistM = nonNegativeFiniteOr(simState.distanceM, 0);
+      const distKey = quantizeDistanceKey(safeDistM);
+      if (distKey !== this.lastRenderedDistKey) {
+        this.lastRenderedDistKey = distKey;
+        this.distanceValueEl.textContent = formatDistanceM(safeDistM);
       }
     }
     const clockHidden = !clockEnabled;
@@ -2337,6 +2281,9 @@ export class GameUI {
     if (clockEnabled) {
       const targetElapsed = computeDaylightElapsedRatio(simState.timeRemainingSec, simState.maxTimeSec);
       const isActive = overlayMode === 'playing' && !simState.paused && !inGoalStage;
+      if (overlayMode !== 'playing' && this.isScrubbingClock) {
+        this.endSunScrub(this.activeScrubPointerId ?? undefined);
+      }
 
       if (this.displayedSunProgress < 0 || this.isScrubbingClock || this.snapSunProgressOnce) {
         this.displayedSunProgress = targetElapsed;
@@ -2357,6 +2304,10 @@ export class GameUI {
         this.displayedActiveBlend = targetActive;
       }
 
+      if (isActive && dt > 0 && this.displayedSunProgress > 0.5 && this.displayedActiveBlend > 0.001) {
+        const freqHz = computeSunsetPulseFreqHz(this.displayedSunProgress);
+        this.sunPulsePhaseRad = (this.sunPulsePhaseRad + dt * freqHz * Math.PI * 2) % (Math.PI * 2);
+      }
       const vis = evaluateSunsetBarVisualState(
         this.displayedSunProgress,
         this.sunPulsePhaseRad,
@@ -2364,90 +2315,78 @@ export class GameUI {
         this.prefersReducedMotion,
         this.sunsetVisualScratch,
       );
-      if (isActive && dt > 0 && vis.pulseStrength > 0.001) {
-        this.sunPulsePhaseRad =
-          (this.sunPulsePhaseRad + dt * vis.pulseFreqHz * Math.PI * 2) % (Math.PI * 2);
-        evaluateSunsetBarVisualState(
-          this.displayedSunProgress,
-          this.sunPulsePhaseRad,
-          this.displayedActiveBlend,
-          this.prefersReducedMotion,
-          vis,
-        );
-      }
 
-      const safeMaxTime = simState.maxTimeSec > 0 ? simState.maxTimeSec : 90;
+      const safeMaxTime = positiveFiniteOr(simState.maxTimeSec, 90);
       const displayedTimeSec = (1 - this.displayedSunProgress) * safeMaxTime;
 
-      const leftPct = `${(this.displayedSunProgress * 100).toFixed(2)}%`;
-      if (leftPct !== this.lastSunLeftPct) {
-        this.lastSunLeftPct = leftPct;
-        this.sunMarkerEl.style.left = leftPct;
+      const sunPosQ = Math.round(this.displayedSunProgress * 10000);
+      if (sunPosQ !== this.lastSunPosQ) {
+        this.lastSunPosQ = sunPosQ;
+        this.sunMarkerEl.style.transform = `translate3d(${(sunPosQ / 100).toFixed(2)}%, 0, 0)`;
       }
 
-      const warmthOpacity = vis.skyWarmthOpacity.toFixed(3);
-      if (warmthOpacity !== this.lastWarmthOpacity) {
-        this.lastWarmthOpacity = warmthOpacity;
-        this.sunsetWarmthEl.style.opacity = warmthOpacity;
+      const warmthQ = Math.round(vis.skyWarmthOpacity * 250);
+      if (warmthQ !== this.lastWarmthQ) {
+        this.lastWarmthQ = warmthQ;
+        this.sunsetWarmthEl.style.opacity = (warmthQ / 250).toFixed(3);
       }
 
-      const haloOpacity = vis.haloOpacity.toFixed(3);
-      if (haloOpacity !== this.lastHaloOpacity) {
-        this.lastHaloOpacity = haloOpacity;
-        this.sunHaloEl.style.opacity = haloOpacity;
+      const haloOpQ = Math.round(vis.haloOpacity * 250);
+      if (haloOpQ !== this.lastHaloOpQ) {
+        this.lastHaloOpQ = haloOpQ;
+        this.sunHaloEl.style.opacity = (haloOpQ / 250).toFixed(3);
       }
 
-      const raysOpacity = vis.raysOpacity.toFixed(3);
-      if (raysOpacity !== this.lastRaysOpacity) {
-        this.lastRaysOpacity = raysOpacity;
-        this.sunRaysEl.style.opacity = raysOpacity;
+      const raysOpQ = Math.round(vis.raysOpacity * 250);
+      if (raysOpQ !== this.lastRaysOpQ) {
+        this.lastRaysOpQ = raysOpQ;
+        this.sunRaysEl.style.opacity = (raysOpQ / 250).toFixed(3);
       }
 
-      const sunTransform = `scale(${vis.sunScale.toFixed(4)})`;
-      if (sunTransform !== this.lastSunTransform) {
-        this.lastSunTransform = sunTransform;
-        this.sunEmblemEl.style.transform = sunTransform;
+      const sunScaleQ = Math.round(vis.sunScale * 1000);
+      if (sunScaleQ !== this.lastSunScaleQ) {
+        this.lastSunScaleQ = sunScaleQ;
+        this.sunEmblemEl.style.transform = `scale(${(sunScaleQ / 1000).toFixed(3)})`;
       }
 
-      const haloTransform = `scale(${vis.haloScale.toFixed(4)})`;
-      if (haloTransform !== this.lastHaloTransform) {
-        this.lastHaloTransform = haloTransform;
-        this.sunHaloEl.style.transform = haloTransform;
+      const haloScaleQ = Math.round(vis.haloScale * 1000);
+      if (haloScaleQ !== this.lastHaloScaleQ) {
+        this.lastHaloScaleQ = haloScaleQ;
+        this.sunHaloEl.style.transform = `scale(${(haloScaleQ / 1000).toFixed(3)})`;
       }
 
-      const raysTransform = `scale(${vis.raysScale.toFixed(4)}) rotate(${vis.raysAngleDeg.toFixed(1)}deg)`;
-      if (raysTransform !== this.lastRaysTransform) {
-        this.lastRaysTransform = raysTransform;
-        this.sunRaysEl.style.transform = raysTransform;
+      const raysScaleQ = Math.round(vis.raysScale * 1000);
+      const raysAngleQ = Math.round(vis.raysAngleDeg * 10);
+      if (raysScaleQ !== this.lastRaysScaleQ || raysAngleQ !== this.lastRaysAngleQ) {
+        this.lastRaysScaleQ = raysScaleQ;
+        this.lastRaysAngleQ = raysAngleQ;
+        this.sunRaysEl.style.transform = `scale(${(raysScaleQ / 1000).toFixed(3)}) rotate(${(raysAngleQ / 10).toFixed(1)}deg)`;
       }
 
-      const journeyStep = Math.round(vis.sunJourney * 60);
-      const blueStep = Math.round(vis.bluePulseMix * 50);
-      const colorKey = `${journeyStep}|${blueStep}`;
-      if (colorKey !== this.lastColorKey) {
-        this.lastColorKey = colorKey;
-        this.applySunsetColorPalette(journeyStep / 60, blueStep / 50);
+      const journeyStep = Math.round(vis.sunJourney * 30);
+      const blueStep = Math.round(vis.bluePulseMix * 20);
+      if (journeyStep !== this.lastJourneyStep || blueStep !== this.lastBlueStep) {
+        this.lastJourneyStep = journeyStep;
+        this.lastBlueStep = blueStep;
+        this.applySunsetColorPalette(journeyStep / 30, blueStep / 20);
       }
 
-      const trackBoxShadow =
-        vis.rimGlowAlpha > 0.005
-          ? `inset 0 1.5px 3px rgba(59, 35, 19, 0.34), 0 1px 0 rgba(255, 250, 238, 0.75), 0 0 ${vis.rimGlowBlurPx.toFixed(1)}px rgba(${this.lastRimRgb}, ${vis.rimGlowAlpha.toFixed(3)})`
-          : '';
-      if (trackBoxShadow !== this.lastTrackBoxShadow) {
-        this.lastTrackBoxShadow = trackBoxShadow;
-        this.sunsetTrackEl.style.boxShadow = trackBoxShadow;
+      const rimQ = vis.rimGlowAlpha > 0.005 ? Math.round(vis.rimGlowAlpha * 200) : 0;
+      if (rimQ !== this.lastRimGlowQ) {
+        this.lastRimGlowQ = rimQ;
+        this.sunsetRimGlowEl.style.opacity = rimQ > 0 ? (rimQ / 200).toFixed(3) : '0';
       }
 
-      const vignetteOpacity = vis.vignetteOpacity.toFixed(3);
-      if (vignetteOpacity !== this.lastVignetteOpacity) {
-        this.lastVignetteOpacity = vignetteOpacity;
-        this.sunsetVignetteEl.style.opacity = vignetteOpacity;
+      const vignetteQ = Math.round(vis.vignetteOpacity * 250);
+      if (vignetteQ !== this.lastVignetteQ) {
+        this.lastVignetteQ = vignetteQ;
+        this.sunsetVignetteEl.style.opacity = (vignetteQ / 250).toFixed(3);
       }
 
-      const ariaPct = `${Math.round((1 - this.displayedSunProgress) * 100)}`;
-      if (ariaPct !== this.lastProgressAria) {
-        this.lastProgressAria = ariaPct;
-        this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', ariaPct);
+      const ariaPctNum = Math.round((1 - this.displayedSunProgress) * 100);
+      if (ariaPctNum !== this.lastProgressAriaNum) {
+        this.lastProgressAriaNum = ariaPctNum;
+        this.setAttr(this.sunsetTrackWrapEl, 'aria-valuenow', String(ariaPctNum));
       }
 
       const heatTier = getSunsetHeatTier(displayedTimeSec, safeMaxTime, isActive);
@@ -2463,9 +2402,30 @@ export class GameUI {
         this.sunsetVignetteEl.dataset.urgency = urgency;
       }
     } else {
+      if (this.isScrubbingClock) {
+        this.endSunScrub(this.activeScrubPointerId ?? undefined);
+      }
+      this.displayedSunProgress = -1;
       this.displayedActiveBlend = 0;
-      if (this.lastVignetteOpacity !== '0') {
-        this.lastVignetteOpacity = '0';
+      this.sunPulsePhaseRad = 0;
+      if (this.lastWarmthQ !== 0) {
+        this.lastWarmthQ = 0;
+        this.sunsetWarmthEl.style.opacity = '0';
+      }
+      if (this.lastHaloOpQ !== 0) {
+        this.lastHaloOpQ = 0;
+        this.sunHaloEl.style.opacity = '0';
+      }
+      if (this.lastRaysOpQ !== 0) {
+        this.lastRaysOpQ = 0;
+        this.sunRaysEl.style.opacity = '0';
+      }
+      if (this.lastRimGlowQ !== 0) {
+        this.lastRimGlowQ = 0;
+        this.sunsetRimGlowEl.style.opacity = '0';
+      }
+      if (this.lastVignetteQ !== 0) {
+        this.lastVignetteQ = 0;
         this.sunsetVignetteEl.style.opacity = '0';
       }
       if (this.lastClockUrgency !== 'normal') {
@@ -2487,6 +2447,7 @@ export class GameUI {
       if (!this.steerToggleHidden && tiltStatus === 'unsupported') {
         this.steerToggleHidden = true;
         this.steerSegmentEl.classList.add('sg-hidden');
+        this.steerRowEl.classList.add('sg-hidden');
       }
     }
 
@@ -2546,6 +2507,7 @@ export class GameUI {
 
     if (bannerMode !== this.lastBannerMode) {
       this.lastBannerMode = bannerMode;
+      this.lastWipeoutSubAirlift = null;
       this.wipeoutBannerEl.classList.toggle('sg-hidden', bannerMode === 'none');
       if (bannerMode === 'airlift') {
         this.wipeoutBannerEl.dataset.mode = 'airlift';
@@ -2554,25 +2516,31 @@ export class GameUI {
       } else if (bannerMode === 'wipeout') {
         this.wipeoutBannerEl.dataset.mode = 'wipeout';
         this.wipeoutTitleEl.textContent = 'Wipeout!';
-        this.wipeoutSubEl.textContent = simState.airlift.active
-          ? 'Rescue flare lit — chopper inbound!'
-          : 'Back on your skis soon...';
       }
     }
     if (bannerMode === 'airlift') {
-      const prog = clamp(simState.airlift.progress, 0, 1);
-      const wStr = `${Math.round(prog * 1000) / 10}%`;
-      if (wStr !== this.lastWipeoutWidth) {
-        this.lastWipeoutWidth = wStr;
-        this.wipeoutFillEl.style.width = wStr;
-        this.wipeoutHeliEl.style.left = wStr;
+      const progQ = Math.round(clampFinite(simState.airlift.progress, 0, 1) * 1000);
+      if (progQ !== this.lastWipeoutProgQ) {
+        this.lastWipeoutProgQ = progQ;
+        this.wipeoutFillEl.style.transform = `scaleX(${progQ / 1000})`;
+      }
+      if (progQ !== this.lastHeliProgQ) {
+        this.lastHeliProgQ = progQ;
+        this.wipeoutHeliEl.style.transform = `translate3d(${progQ / 10}%, 0, 0)`;
       }
     } else if (bannerMode === 'wipeout') {
+      const airliftInbound = Boolean(simState.airlift.active);
+      if (airliftInbound !== this.lastWipeoutSubAirlift) {
+        this.lastWipeoutSubAirlift = airliftInbound;
+        this.wipeoutSubEl.textContent = airliftInbound
+          ? 'Rescue flare lit — chopper inbound!'
+          : 'Back on your skis soon...';
+      }
       const prog = 1 - computeRatio01(simState.wipeoutTimerSec, simState.wipeoutDurationSec);
-      const wStr = `${Math.round(prog * 1000) / 10}%`;
-      if (wStr !== this.lastWipeoutWidth) {
-        this.lastWipeoutWidth = wStr;
-        this.wipeoutFillEl.style.width = wStr;
+      const progQ = Math.round(prog * 1000);
+      if (progQ !== this.lastWipeoutProgQ) {
+        this.lastWipeoutProgQ = progQ;
+        this.wipeoutFillEl.style.transform = `scaleX(${progQ / 1000})`;
       }
     }
 
@@ -2696,25 +2664,22 @@ export class GameUI {
     if (next === this.scrubEnabled) return;
     this.scrubEnabled = next;
 
+    const scrubEvents: ReadonlyArray<[string, EventListener, AddEventListenerOptions?]> = [
+      ['pointerdown', this.onSunPointerDown as EventListener],
+      ['pointermove', this.onSunPointerMove as EventListener],
+      ['pointerup', this.onSunPointerUp as EventListener],
+      ['pointercancel', this.onSunPointerUp as EventListener],
+      ['touchstart', this.onSunTouchStopPropagation as EventListener, { passive: true }],
+      ['touchmove', this.onSunTouchStopPropagation as EventListener, { passive: true }],
+    ];
     if (next) {
       this.sunsetTrackWrapEl.classList.add('sg-sunset-scrubbable');
       this.sunsetTrackWrapEl.dataset.inputIgnore = 'true';
       this.setAttr(this.sunsetTrackWrapEl, INPUT_IGNORE_ATTR, 'true');
       this.setAttr(this.sunsetTrackWrapEl, 'title', 'Drag sun to scrub time of day');
-      this.sunsetTrackWrapEl.addEventListener('pointerdown', this.onSunPointerDown as EventListener);
-      this.sunsetTrackWrapEl.addEventListener('pointermove', this.onSunPointerMove as EventListener);
-      this.sunsetTrackWrapEl.addEventListener('pointerup', this.onSunPointerUp as EventListener);
-      this.sunsetTrackWrapEl.addEventListener('pointercancel', this.onSunPointerUp as EventListener);
-      this.sunsetTrackWrapEl.addEventListener(
-        'touchstart',
-        this.onSunTouchStopPropagation as EventListener,
-        { passive: true },
-      );
-      this.sunsetTrackWrapEl.addEventListener(
-        'touchmove',
-        this.onSunTouchStopPropagation as EventListener,
-        { passive: true },
-      );
+      for (const [type, fn, opts] of scrubEvents) {
+        this.sunsetTrackWrapEl.addEventListener(type, fn, opts);
+      }
       return;
     }
 
@@ -2725,18 +2690,9 @@ export class GameUI {
     delete this.sunsetTrackWrapEl.dataset.inputIgnore;
     this.removeAttr(this.sunsetTrackWrapEl, INPUT_IGNORE_ATTR);
     this.removeAttr(this.sunsetTrackWrapEl, 'title');
-    this.sunsetTrackWrapEl.removeEventListener('pointerdown', this.onSunPointerDown as EventListener);
-    this.sunsetTrackWrapEl.removeEventListener('pointermove', this.onSunPointerMove as EventListener);
-    this.sunsetTrackWrapEl.removeEventListener('pointerup', this.onSunPointerUp as EventListener);
-    this.sunsetTrackWrapEl.removeEventListener('pointercancel', this.onSunPointerUp as EventListener);
-    this.sunsetTrackWrapEl.removeEventListener(
-      'touchstart',
-      this.onSunTouchStopPropagation as EventListener,
-    );
-    this.sunsetTrackWrapEl.removeEventListener(
-      'touchmove',
-      this.onSunTouchStopPropagation as EventListener,
-    );
+    for (const [type, fn] of scrubEvents) {
+      this.sunsetTrackWrapEl.removeEventListener(type, fn);
+    }
   }
 
   showToast(message: string): void {
@@ -2747,48 +2703,29 @@ export class GameUI {
   dispose(): void {
     if (this.disposed) return;
     this.setClockScrubEnabled(false);
+    this.setSettingsOpen(false, false);
+    this.settingsReturnFocusEl = null;
     this.disposed = true;
 
-    if (this.coverOpenTimerId !== null) {
-      clearTimeout(this.coverOpenTimerId);
-      this.coverOpenTimerId = null;
+    this.clearCoverOpenTimer();
+    this.clearCoverCloseTimer();
+    this.clearPageTurnTimer();
+    this.clearBookExitVeil();
+    this.clearPauseExitTimer();
+    this.shakeTimerId = this.clearTimer(this.shakeTimerId);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
     }
-    if (this.coverCloseTimerId !== null) {
-      clearTimeout(this.coverCloseTimerId);
-      this.coverCloseTimerId = null;
-    }
-    if (this.pageTurnTimerId !== null) {
-      clearTimeout(this.pageTurnTimerId);
-      this.pageTurnTimerId = null;
-    }
-    if (this.bookExitTimerId !== null) {
-      clearTimeout(this.bookExitTimerId);
-      this.bookExitTimerId = null;
-    }
-    if (this.pauseExitTimerId !== null) {
-      clearTimeout(this.pauseExitTimerId);
-      this.pauseExitTimerId = null;
-    }
-    if (this.shakeTimerId !== null) {
-      clearTimeout(this.shakeTimerId);
-      this.shakeTimerId = null;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', this.onWindowResize);
     }
 
-    for (let i = 0; i < this.unsubscribers.length; i++) {
-      this.unsubscribers[i]!();
-    }
+    for (const unsub of this.unsubscribers) unsub();
     this.unsubscribers.length = 0;
-
-    for (let i = 0; i < this.skierClickHandlers.length; i++) {
-      const entry = this.skierClickHandlers[i]!;
-      entry.btn.removeEventListener('click', entry.handler);
-    }
+    for (const entry of this.skierClickHandlers) entry.btn.removeEventListener('click', entry.handler);
     this.skierClickHandlers.length = 0;
-
-    for (let i = 0; i < this.chapterClickHandlers.length; i++) {
-      const entry = this.chapterClickHandlers[i]!;
-      entry.btn.removeEventListener('click', entry.handler);
-    }
+    for (const entry of this.chapterClickHandlers) entry.btn.removeEventListener('click', entry.handler);
     this.chapterClickHandlers.length = 0;
 
     this.coverBookEl.removeEventListener('click', this.onCoverActivate);
@@ -2799,35 +2736,9 @@ export class GameUI {
     this.helpBtn.removeEventListener('click', this.onHelpBtnClick);
     this.settingsBtn.removeEventListener('click', this.onSettingsBtnClick);
     this.settingsCloseBtn.removeEventListener('click', this.onSettingsCloseClick);
-    this.settingsBackdropEl.removeEventListener(
-      'click',
-      this.onSettingsBackdropClick as EventListener,
-    );
+    this.settingsBackdropEl.removeEventListener('click', this.onSettingsBackdropClick as EventListener);
     if (typeof this.ownerDoc.removeEventListener === 'function') {
       this.ownerDoc.removeEventListener('keydown', this.onDocKeyDown as EventListener);
-    }
-    if (typeof this.overlayEl.removeEventListener === 'function') {
-      this.overlayEl.removeEventListener(
-        'pointerdown',
-        this.onBookSwipePointerDown as EventListener,
-      );
-      this.overlayEl.removeEventListener(
-        'pointermove',
-        this.onBookSwipePointerMove as EventListener,
-      );
-      this.overlayEl.removeEventListener(
-        'pointerup',
-        this.onBookSwipePointerUp as EventListener,
-      );
-      this.overlayEl.removeEventListener(
-        'pointercancel',
-        this.onBookSwipePointerCancel as EventListener,
-      );
-      this.overlayEl.removeEventListener(
-        'click',
-        this.onOverlayClickCapture as EventListener,
-        true,
-      );
     }
     this.resetBookSwipe();
     this.suppressBookClickUntilMs = 0;
@@ -2889,13 +2800,18 @@ export class GameUI {
     }
   }
 
+  setViewportSize(widthPx: number, heightPx: number): void {
+    this.viewportW = positiveFiniteOr(widthPx, this.viewportW);
+    this.viewportH = positiveFiniteOr(heightPx, this.viewportH);
+  }
+
   private refreshViewportSize(): void {
     const rawW = (this.mountEl as { clientWidth?: number }).clientWidth;
     const rawH = (this.mountEl as { clientHeight?: number }).clientHeight;
     const winW = typeof window !== 'undefined' ? window.innerWidth : 0;
     const winH = typeof window !== 'undefined' ? window.innerHeight : 0;
-    this.viewportW = rawW !== undefined && rawW > 0 ? rawW : winW > 0 ? winW : 1280;
-    this.viewportH = rawH !== undefined && rawH > 0 ? rawH : winH > 0 ? winH : 720;
+    this.viewportW = positiveFiniteOr(rawW, positiveFiniteOr(winW, 1280));
+    this.viewportH = positiveFiniteOr(rawH, positiveFiniteOr(winH, 720));
   }
 
   private nowMs(): number {
@@ -2966,7 +2882,6 @@ export class GameUI {
     }
     if (!anyActive) return;
 
-    this.refreshViewportSize();
     const vw = this.viewportW;
     const vh = this.viewportH;
     const minX = 64;
@@ -3024,7 +2939,6 @@ export class GameUI {
 
   private applySunsetColorPalette(journey01: number, blueMix01: number): void {
     const palette = evaluateSunsetColorPalette(journey01, blueMix01);
-    this.lastRimRgb = palette.rimRgb;
     this.sunRaysEl.style.color = palette.raysTint;
     this.sunHaloEl.style.background = palette.haloBackground;
 
@@ -3051,31 +2965,49 @@ export class GameUI {
 
   private updateTelemetryPanel(data: GameUIUpdateData): void {
     const { profiler, renderStats, leakStatus, simState } = data;
-    const fpsStr = profiler.fps.toFixed(1);
-    const frameStr = `${profiler.frameMs.toFixed(2)} / ${profiler.avgFrameMs.toFixed(2)} ms`;
-    const timingsStr = `${profiler.simMs.toFixed(2)} / ${profiler.renderMs.toFixed(2)} / ${profiler.streamMs.toFixed(2)}`;
-    const drawsStr = `${renderStats.drawCalls} / ${formatTrianglesCount(renderStats.triangles)}`;
-    const chunksStr = `${renderStats.activeChunks} / ${renderStats.queuedChunks}`;
-    const rebaseStr = `${simState.rebase.rebaseCount}`;
-    const objsStr = `${renderStats.activeObjects} (${renderStats.cachedObjects} cached)`;
-    const resStr = `${renderStats.activeResources} (${renderStats.cachedResources} cached)`;
-    const geoTexStr = `${renderStats.geometries} / ${renderStats.textures}`;
-    const leakStr = formatLeakCheckSummary(leakStatus);
+    const t = this.teleNumsScratch;
+    t[0] = Math.round(nonNegativeFiniteOr(profiler.fps, 0) * 10);
+    t[1] = Math.round(nonNegativeFiniteOr(profiler.frameMs, 0) * 100);
+    t[2] = Math.round(nonNegativeFiniteOr(profiler.avgFrameMs, 0) * 100);
+    t[3] = Math.round(nonNegativeFiniteOr(profiler.simMs, 0) * 100);
+    t[4] = Math.round(nonNegativeFiniteOr(profiler.renderMs, 0) * 100);
+    t[5] = Math.round(nonNegativeFiniteOr(profiler.streamMs, 0) * 100);
+    t[6] = renderStats.drawCalls;
+    t[7] = renderStats.triangles;
+    t[8] = renderStats.activeChunks;
+    t[9] = renderStats.queuedChunks;
+    t[10] = simState.rebase.rebaseCount;
+    t[11] = renderStats.activeObjects;
+    t[12] = renderStats.cachedObjects;
+    t[13] = renderStats.activeResources;
+    t[14] = renderStats.cachedResources;
+    t[15] = renderStats.geometries;
+    t[16] = renderStats.textures;
+    t[17] = leakStatus.hasRun ? 1 : 0;
+    t[18] = leakStatus.totalLeaks;
+    t[19] = leakStatus.detachedObjects;
+    t[20] = leakStatus.uncollectedResources;
+    t[21] = leakStatus.untrackedSceneObjects;
 
-    const key = `${fpsStr}|${frameStr}|${timingsStr}|${drawsStr}|${chunksStr}|${rebaseStr}|${objsStr}|${resStr}|${geoTexStr}|${leakStr}`;
-    if (key === this.lastTelemetryTextKey) return;
-    this.lastTelemetryTextKey = key;
+    let dirty = false;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== this.lastTeleNums[i]) {
+        this.lastTeleNums[i] = t[i]!;
+        dirty = true;
+      }
+    }
+    if (!dirty) return;
 
-    this.teleFpsEl.textContent = fpsStr;
-    this.teleFrameEl.textContent = frameStr;
-    this.teleTimingsEl.textContent = timingsStr;
-    this.teleDrawsEl.textContent = drawsStr;
-    this.teleChunksEl.textContent = chunksStr;
-    this.teleRebasesEl.textContent = rebaseStr;
-    this.teleObjsEl.textContent = objsStr;
-    this.teleResEl.textContent = resStr;
-    this.teleGeoTexEl.textContent = geoTexStr;
-    this.teleLeakEl.textContent = leakStr;
+    this.teleFpsEl.textContent = (t[0]! / 10).toFixed(1);
+    this.teleFrameEl.textContent = `${(t[1]! / 100).toFixed(2)} / ${(t[2]! / 100).toFixed(2)} ms`;
+    this.teleTimingsEl.textContent = `${(t[3]! / 100).toFixed(2)} / ${(t[4]! / 100).toFixed(2)} / ${(t[5]! / 100).toFixed(2)}`;
+    this.teleDrawsEl.textContent = `${t[6]} / ${formatTrianglesCount(t[7]!)}`;
+    this.teleChunksEl.textContent = `${t[8]} / ${t[9]}`;
+    this.teleRebasesEl.textContent = `${t[10]}`;
+    this.teleObjsEl.textContent = `${t[11]} (${t[12]} cached)`;
+    this.teleResEl.textContent = `${t[13]} (${t[14]} cached)`;
+    this.teleGeoTexEl.textContent = `${t[15]} / ${t[16]}`;
+    this.teleLeakEl.textContent = formatLeakCheckSummary(leakStatus);
     this.teleLeakEl.classList.toggle('sg-leak-ok', leakStatus.hasRun && leakStatus.totalLeaks === 0);
     this.teleLeakEl.classList.toggle('sg-leak-bad', leakStatus.hasRun && leakStatus.totalLeaks > 0);
   }
@@ -3159,45 +3091,35 @@ export class GameUI {
     this.callbacks.onCloseBook();
   }
 
+  private clearTimer(id: ReturnType<typeof setTimeout> | null): null {
+    if (id !== null) clearTimeout(id);
+    return null;
+  }
+
   private clearBookExitVeil(): void {
-    if (this.bookExitTimerId !== null) {
-      clearTimeout(this.bookExitTimerId);
-      this.bookExitTimerId = null;
-    }
+    this.bookExitTimerId = this.clearTimer(this.bookExitTimerId);
     this.bookExitVeilEl.classList.add('sg-hidden');
   }
 
   private clearCoverOpenTimer(): void {
-    if (this.coverOpenTimerId !== null) {
-      clearTimeout(this.coverOpenTimerId);
-      this.coverOpenTimerId = null;
-    }
+    this.coverOpenTimerId = this.clearTimer(this.coverOpenTimerId);
     this.coverStageEl.classList.remove('sg-cover-opening');
   }
 
   private clearCoverCloseTimer(): void {
-    if (this.coverCloseTimerId !== null) {
-      clearTimeout(this.coverCloseTimerId);
-      this.coverCloseTimerId = null;
-    }
+    this.coverCloseTimerId = this.clearTimer(this.coverCloseTimerId);
     this.coverStageEl.classList.remove('sg-cover-closing');
     this.bookStageEl.classList.remove('sg-book-closing');
   }
 
   private clearPageTurnTimer(): void {
-    if (this.pageTurnTimerId !== null) {
-      clearTimeout(this.pageTurnTimerId);
-      this.pageTurnTimerId = null;
-    }
+    this.pageTurnTimerId = this.clearTimer(this.pageTurnTimerId);
     this.menuPageEl.classList.remove('sg-page-flip-fwd', 'sg-page-flip-back');
     this.helpPageEl.classList.remove('sg-page-flip-fwd', 'sg-page-flip-back');
   }
 
   private clearPauseExitTimer(): void {
-    if (this.pauseExitTimerId !== null) {
-      clearTimeout(this.pauseExitTimerId);
-      this.pauseExitTimerId = null;
-    }
+    this.pauseExitTimerId = this.clearTimer(this.pauseExitTimerId);
   }
 
   private showPauseBookmark(): void {
@@ -3290,9 +3212,16 @@ export class GameUI {
   }
 
   private syncChapterStamps(): void {
-    const key = `${this.selectedChapter}|${this.highestUnlockedChapter}|${this.allChaptersUnlocked ? 1 : 0}`;
-    if (key === this.lastChaptersKey) return;
-    this.lastChaptersKey = key;
+    if (
+      this.selectedChapter === this.lastChaptersSel &&
+      this.highestUnlockedChapter === this.lastChaptersMax &&
+      this.allChaptersUnlocked === this.lastChaptersAll
+    ) {
+      return;
+    }
+    this.lastChaptersSel = this.selectedChapter;
+    this.lastChaptersMax = this.highestUnlockedChapter;
+    this.lastChaptersAll = this.allChaptersUnlocked;
 
     for (const [levelNumber, btn] of this.chapterButtons) {
       const unlocked = isChapterUnlocked(
@@ -3331,13 +3260,18 @@ export class GameUI {
 
     // Sync chapter progression props cleanly when provided by composition root
     if (typeof data.highestUnlockedChapter === 'number') {
-      this.highestUnlockedChapter = clamp(Math.floor(data.highestUnlockedChapter), 1, CAMPAIGN_LEVEL_COUNT);
+      this.highestUnlockedChapter = clampFinite(
+        Math.floor(data.highestUnlockedChapter),
+        1,
+        CAMPAIGN_LEVEL_COUNT,
+        1,
+      );
     }
     if (typeof data.allChaptersUnlocked === 'boolean') {
       this.allChaptersUnlocked = data.allChaptersUnlocked;
     }
     if (typeof data.selectedChapter === 'number') {
-      const clampedSel = clamp(Math.floor(data.selectedChapter), 1, CAMPAIGN_LEVEL_COUNT);
+      const clampedSel = clampFinite(Math.floor(data.selectedChapter), 1, CAMPAIGN_LEVEL_COUNT, 1);
       this.selectedChapter = this.allChaptersUnlocked
         ? clampedSel
         : Math.min(clampedSel, this.highestUnlockedChapter);
@@ -3350,6 +3284,9 @@ export class GameUI {
     if (overlayMode !== prevMode) {
       this.lastOverlayMode = overlayMode;
       this.resetBookSwipe();
+      if (overlayMode !== 'playing' && this.isScrubbingClock) {
+        this.endSunScrub(this.activeScrubPointerId ?? undefined);
+      }
       const showOverlay = overlayMode !== 'playing';
       this.overlayEl.classList.toggle('sg-hidden', !showOverlay);
       this.topBarEl.classList.toggle('sg-hidden', showOverlay);
@@ -3357,17 +3294,18 @@ export class GameUI {
       this.pauseBtn.dataset.paused = String(overlayMode === 'paused');
       this.setAttr(this.pauseBtn, 'aria-label', overlayMode === 'paused' ? 'Resume' : 'Pause');
 
+      this.closeBookActivated = false;
+      this.closeSubpages();
+      this.clearCoverOpenTimer();
+      this.clearCoverCloseTimer();
+      this.gameoverWrapEl.classList.toggle('sg-hidden', overlayMode !== 'gameover');
+
       if (overlayMode === 'playing') {
         this.bannerTapCount = 0;
         this.lastBannerTapMs = 0;
-        this.closeBookActivated = false;
-        this.closeSubpages();
-        this.clearCoverOpenTimer();
-        this.clearCoverCloseTimer();
         this.coverStageEl.classList.add('sg-hidden');
         this.bookStageEl.classList.add('sg-hidden');
         this.syncCoverBackVisibility(false);
-        this.gameoverWrapEl.classList.add('sg-hidden');
         if (prevMode === 'paused') {
           this.exitPauseBookmarkToPlaying();
         } else {
@@ -3376,129 +3314,117 @@ export class GameUI {
         if (prevMode === 'start' || prevMode === 'cover') {
           this.triggerBookExitVeil();
         }
-      } else if (overlayMode === 'cover') {
-        this.coverActivated = false;
-        this.closeBookActivated = false;
-        this.closeSubpages();
-        this.clearCoverOpenTimer();
+      } else {
         this.clearBookExitVeil();
-        this.hidePauseBookmarkImmediate();
-        this.overlayEl.dataset.mode = 'cover';
-        this.coverStageEl.classList.remove('sg-hidden');
-        this.syncCoverBackVisibility(false);
-        this.gameoverWrapEl.classList.add('sg-hidden');
-        if (prevMode === 'start' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
-          this.clearCoverCloseTimer();
-          this.bookStageEl.classList.remove('sg-hidden');
-          this.bookStageEl.classList.add('sg-book-closing');
-          this.coverStageEl.classList.add('sg-cover-closing');
-          this.coverCloseTimerId = setTimeout(() => {
-            this.coverCloseTimerId = null;
-            if (!this.disposed) {
-              this.coverStageEl.classList.remove('sg-cover-closing');
-              this.bookStageEl.classList.remove('sg-book-closing');
-              if (this.lastOverlayMode === 'cover') {
-                this.bookStageEl.classList.add('sg-hidden');
-              }
-            }
-          }, COVER_CLOSE_ANIM_MS);
-        } else {
-          this.clearCoverCloseTimer();
-          this.bookStageEl.classList.add('sg-hidden');
+        this.overlayEl.dataset.mode = overlayMode;
+        if (overlayMode !== 'paused') {
+          this.hidePauseBookmarkImmediate();
         }
-      } else if (overlayMode === 'start') {
-        this.closeBookActivated = false;
-        this.closeSubpages();
-        this.clearCoverCloseTimer();
-        this.clearBookExitVeil();
-        this.hidePauseBookmarkImmediate();
-        this.overlayEl.dataset.mode = 'start';
-        // Unhide and prepare the stationary Main Menu underneath BEFORE starting any cover turn
-        this.bookStageEl.classList.remove('sg-hidden');
-        this.clearPageTurnTimer();
-        this.menuPageEl.classList.remove('sg-hidden');
-        this.helpPageEl.classList.add('sg-hidden');
-        this.syncCoverBackVisibility(typeof this.callbacks.onCloseBook === 'function');
-        this.gameoverWrapEl.classList.add('sg-hidden');
-        this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
-
-        if (prevMode === 'cover' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
-          this.clearCoverOpenTimer();
-          void this.bookStageEl.offsetWidth;
+        if (overlayMode === 'cover') {
+          this.coverActivated = false;
           this.coverStageEl.classList.remove('sg-hidden');
-          void this.coverBookEl.offsetWidth;
-          this.coverStageEl.classList.add('sg-cover-opening');
-          this.coverOpenTimerId = setTimeout(() => {
-            this.coverOpenTimerId = null;
-            if (!this.disposed) {
-              this.coverStageEl.classList.remove('sg-cover-opening');
-              if (this.lastOverlayMode !== 'cover') {
-                this.coverStageEl.classList.add('sg-hidden');
-              }
-            }
-          }, COVER_OPEN_ANIM_MS);
-        } else {
-          this.clearCoverOpenTimer();
-          this.coverStageEl.classList.add('sg-hidden');
-          // Keep Main Menu stationary when the cover swings away; only animate in from pause/gameover
-          if (
-            (prevMode === 'paused' || prevMode === 'gameover') &&
-            !this.prefersReducedMotion &&
-            typeof setTimeout === 'function'
-          ) {
-            this.menuPageEl.classList.add('sg-page-flip-back');
-            this.pageTurnTimerId = setTimeout(() => {
-              this.pageTurnTimerId = null;
+          this.syncCoverBackVisibility(false);
+          if (prevMode === 'start' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
+            this.bookStageEl.classList.remove('sg-hidden');
+            this.bookStageEl.classList.add('sg-book-closing');
+            this.coverStageEl.classList.add('sg-cover-closing');
+            this.coverCloseTimerId = setTimeout(() => {
+              this.coverCloseTimerId = null;
               if (!this.disposed) {
-                this.menuPageEl.classList.remove('sg-page-flip-back');
+                this.coverStageEl.classList.remove('sg-cover-closing');
+                this.bookStageEl.classList.remove('sg-book-closing');
+                if (this.lastOverlayMode === 'cover') {
+                  this.bookStageEl.classList.add('sg-hidden');
+                }
               }
-            }, PAGE_TURN_ANIM_MS);
+            }, COVER_CLOSE_ANIM_MS);
+          } else {
+            this.bookStageEl.classList.add('sg-hidden');
+          }
+        } else if (overlayMode === 'start') {
+          this.bookStageEl.classList.remove('sg-hidden');
+          this.clearPageTurnTimer();
+          this.menuPageEl.classList.remove('sg-hidden');
+          this.helpPageEl.classList.add('sg-hidden');
+          this.syncCoverBackVisibility(typeof this.callbacks.onCloseBook === 'function');
+          this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
+
+          if (prevMode === 'cover' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
+            this.coverStageEl.classList.remove('sg-hidden');
+            this.coverStageEl.classList.add('sg-cover-opening');
+            this.coverOpenTimerId = setTimeout(() => {
+              this.coverOpenTimerId = null;
+              if (!this.disposed) {
+                this.coverStageEl.classList.remove('sg-cover-opening');
+                if (this.lastOverlayMode !== 'cover') {
+                  this.coverStageEl.classList.add('sg-hidden');
+                }
+              }
+            }, COVER_OPEN_ANIM_MS);
+          } else {
+            this.coverStageEl.classList.add('sg-hidden');
+            if (
+              (prevMode === 'paused' || prevMode === 'gameover') &&
+              !this.prefersReducedMotion &&
+              typeof setTimeout === 'function'
+            ) {
+              this.menuPageEl.classList.add('sg-page-flip-back');
+              this.pageTurnTimerId = setTimeout(() => {
+                this.pageTurnTimerId = null;
+                if (!this.disposed) {
+                  this.menuPageEl.classList.remove('sg-page-flip-back');
+                }
+              }, PAGE_TURN_ANIM_MS);
+            }
+          }
+        } else {
+          this.coverStageEl.classList.add('sg-hidden');
+          this.bookStageEl.classList.add('sg-hidden');
+          this.syncCoverBackVisibility(false);
+          if (overlayMode === 'paused') {
+            this.bookmarkMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
+            this.showPauseBookmark();
+          } else if (overlayMode === 'gameover') {
+            this.gameoverMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
           }
         }
-      } else if (overlayMode === 'paused') {
-        this.closeBookActivated = false;
-        this.closeSubpages();
-        this.clearCoverOpenTimer();
-        this.clearCoverCloseTimer();
-        this.clearBookExitVeil();
-        this.overlayEl.dataset.mode = 'paused';
-        this.coverStageEl.classList.add('sg-hidden');
-        this.bookStageEl.classList.add('sg-hidden');
-        this.syncCoverBackVisibility(false);
-        this.gameoverWrapEl.classList.add('sg-hidden');
-        this.bookmarkMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
-        this.showPauseBookmark();
-      } else if (overlayMode === 'gameover') {
-        this.closeBookActivated = false;
-        this.closeSubpages();
-        this.clearCoverOpenTimer();
-        this.clearCoverCloseTimer();
-        this.clearBookExitVeil();
-        this.hidePauseBookmarkImmediate();
-        this.overlayEl.dataset.mode = 'gameover';
-        this.coverStageEl.classList.add('sg-hidden');
-        this.bookStageEl.classList.add('sg-hidden');
-        this.syncCoverBackVisibility(false);
-        this.gameoverWrapEl.classList.remove('sg-hidden');
-        this.gameoverMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
       }
     }
 
     if (overlayMode === 'paused') {
-      const bm = formatPauseBookmarkSummary(simState);
-      if (bm.isCampaign !== this.lastBookmarkCampaign || simState.campaign.active !== this.lastPausedCampaign) {
-        this.lastBookmarkCampaign = bm.isCampaign;
-        this.lastPausedCampaign = simState.campaign.active;
-        const canRetry = bm.isCampaign && typeof this.callbacks.onRetryLevel === 'function';
+      const isCampaign = Boolean(simState.campaign.active);
+      if (isCampaign !== this.lastBookmarkCampaign) {
+        this.lastBookmarkCampaign = isCampaign;
+        const canRetry = isCampaign && typeof this.callbacks.onRetryLevel === 'function';
         this.bookmarkRestartBtn.dataset.action = canRetry ? 'retry-level' : 'restart';
         this.bookmarkRestartLabelEl.textContent = canRetry ? 'Restart Chapter' : 'Restart Run';
-        this.bookmarkStampImgEl.classList.toggle('sg-hidden', !bm.isCampaign);
-        this.bookmarkStampEndlessEl.classList.toggle('sg-hidden', bm.isCampaign);
+        this.bookmarkStampImgEl.classList.toggle('sg-hidden', !isCampaign);
+        this.bookmarkStampEndlessEl.classList.toggle('sg-hidden', isCampaign);
       }
-      const lvlNum = simState.campaign.active ? simState.campaign.levelNumber : 0;
-      const bmKey = `${bm.isCampaign ? 1 : 0}|${lvlNum}|${bm.chapterName}|${bm.primaryStatValue}|${bm.secondaryStatValue}`;
-      if (bmKey !== this.lastBookmarkKey) {
-        this.lastBookmarkKey = bmKey;
+      const lvlNum = isCampaign ? simState.campaign.levelNumber : 0;
+      const band = isCampaign ? simState.campaign.band : '';
+      const lvlName = isCampaign ? simState.campaign.levelName : '';
+      const scoreInt = Math.round(nonNegativeFiniteOr(simState.score, 0));
+      const deliveredInt = Math.round(nonNegativeFiniteOr(simState.deliveredTotal, 0));
+      const safeDistM = nonNegativeFiniteOr(simState.distanceM, 0);
+      const distKey = quantizeDistanceKey(safeDistM);
+      if (
+        isCampaign !== this.lastBmCampaign ||
+        lvlNum !== this.lastBmLevel ||
+        band !== this.lastBmBand ||
+        lvlName !== this.lastBmName ||
+        scoreInt !== this.lastBmScore ||
+        deliveredInt !== this.lastBmDelivered ||
+        distKey !== this.lastBmDistKey
+      ) {
+        this.lastBmCampaign = isCampaign;
+        this.lastBmLevel = lvlNum;
+        this.lastBmBand = band;
+        this.lastBmName = lvlName;
+        this.lastBmScore = scoreInt;
+        this.lastBmDelivered = deliveredInt;
+        this.lastBmDistKey = distKey;
+        const bm = formatPauseBookmarkSummary(simState);
         this.bookmarkChapterEl.textContent = bm.chapterHeading;
         this.bookmarkChapterNameEl.textContent = bm.chapterName;
         this.bookmarkStat1El.textContent = `${bm.primaryStatLabel}: ${bm.primaryStatValue}`;
@@ -3514,23 +3440,31 @@ export class GameUI {
     }
 
     if (overlayMode === 'gameover') {
-      const summaryKey = `${simState.score}|${Math.floor(simState.distanceM)}|${simState.deliveredTotal}|${simState.goldenPickupsTotal}`;
-      if (summaryKey !== this.lastSummaryKey) {
-        this.lastSummaryKey = summaryKey;
-        this.summaryScoreEl.textContent = formatScore(simState.score);
-        this.summaryDistEl.textContent = formatDistanceM(simState.distanceM);
-        this.summaryDeliveredEl.textContent = `${simState.deliveredTotal}`;
-        this.summaryGoldenEl.textContent = `${simState.goldenPickupsTotal}`;
+      const scoreInt = Math.round(nonNegativeFiniteOr(simState.score, 0));
+      const safeDistM = nonNegativeFiniteOr(simState.distanceM, 0);
+      const distKey = quantizeDistanceKey(safeDistM);
+      const deliveredInt = Math.round(nonNegativeFiniteOr(simState.deliveredTotal, 0));
+      const goldenInt = Math.round(nonNegativeFiniteOr(simState.goldenPickupsTotal, 0));
+      if (
+        scoreInt !== this.lastSumScore ||
+        distKey !== this.lastSumDistKey ||
+        deliveredInt !== this.lastSumDelivered ||
+        goldenInt !== this.lastSumGolden
+      ) {
+        this.lastSumScore = scoreInt;
+        this.lastSumDistKey = distKey;
+        this.lastSumDelivered = deliveredInt;
+        this.lastSumGolden = goldenInt;
+        this.summaryScoreEl.textContent = formatScore(scoreInt);
+        this.summaryDistEl.textContent = formatDistanceM(safeDistM);
+        this.summaryDeliveredEl.textContent = `${deliveredInt}`;
+        this.summaryGoldenEl.textContent = `${goldenInt}`;
       }
     }
   }
 
   private closeSubpages(): void {
-    if (this.settingsOpen) {
-      this.settingsOpen = false;
-      this.settingsBackdropEl.classList.add('sg-hidden');
-      this.setAttr(this.settingsBtn, 'aria-expanded', 'false');
-    }
+    this.setSettingsOpen(false, false);
     this.clearPageTurnTimer();
     this.helpPageEl.classList.add('sg-hidden');
     if (this.helpOpen) {
@@ -3540,11 +3474,64 @@ export class GameUI {
     }
   }
 
-  private setSettingsOpen(open: boolean): void {
+  private getSettingsFocusables(): HTMLButtonElement[] {
+    const out: HTMLButtonElement[] = [this.settingsCloseBtn];
+    if (!this.steerRowEl.classList.contains('sg-hidden')) {
+      out.push(this.dragModeBtn, this.tiltModeBtn);
+    }
+    if (!this.fullscreenRowEl.classList.contains('sg-hidden')) {
+      out.push(this.fullscreenBtn);
+    }
+    return out;
+  }
+
+  private trapSettingsFocus(ev: { shiftKey?: boolean; preventDefault?: () => void }): void {
+    const focusables = this.getSettingsFocusables();
+    const active = (this.ownerDoc as { activeElement?: unknown }).activeElement;
+    const idx = focusables.indexOf(active as HTMLButtonElement);
+    if (ev.shiftKey) {
+      if (idx <= 0) {
+        ev.preventDefault?.();
+        focusables[focusables.length - 1]!.focus?.();
+      }
+    } else if (idx === -1 || idx === focusables.length - 1) {
+      ev.preventDefault?.();
+      focusables[0]!.focus?.();
+    }
+  }
+
+  private setSettingsOpen(open: boolean, restoreFocus = true): void {
     if (this.settingsOpen === open) return;
     this.settingsOpen = open;
     this.settingsBackdropEl.classList.toggle('sg-hidden', !open);
     this.setAttr(this.settingsBtn, 'aria-expanded', String(open));
+    const bgOverlay = this.overlayEl as HTMLElement & { inert?: boolean };
+    if (open) {
+      const doc = this.ownerDoc as {
+        activeElement?: { focus?: () => void } | null;
+        body?: unknown;
+        documentElement?: unknown;
+      };
+      const active = doc.activeElement;
+      this.settingsReturnFocusEl =
+        active &&
+        active !== doc.body &&
+        active !== doc.documentElement &&
+        typeof active.focus === 'function'
+          ? active
+          : this.settingsBtn;
+      this.setAttr(this.overlayEl, 'aria-hidden', 'true');
+      bgOverlay.inert = true;
+      this.settingsCloseBtn.focus?.();
+    } else {
+      this.removeAttr(this.overlayEl, 'aria-hidden');
+      bgOverlay.inert = false;
+      const returnEl = this.settingsReturnFocusEl ?? this.settingsBtn;
+      this.settingsReturnFocusEl = null;
+      if (restoreFocus) {
+        returnEl.focus?.();
+      }
+    }
   }
 
   private setHelpOpen(open: boolean, origin?: 'start' | 'paused'): void {
@@ -3562,8 +3549,6 @@ export class GameUI {
       this.helpPageEl.classList.remove('sg-hidden');
 
       if (this.helpOrigin === 'start' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
-        // Ensure Help layout is committed before Menu starts its turn animation
-        void this.helpPageEl.offsetWidth;
         // Forward turn: outgoing front page (Menu) swings away while Help sits stationary underneath
         this.menuPageEl.classList.remove('sg-hidden');
         this.menuPageEl.classList.add('sg-page-flip-fwd');
@@ -3621,8 +3606,6 @@ export class GameUI {
       this.menuPageEl.classList.remove('sg-hidden');
 
       if (!this.prefersReducedMotion && typeof setTimeout === 'function') {
-        // Ensure Menu layout is committed before starting the backward turn animation
-        void this.menuPageEl.offsetWidth;
         // Backward turn: incoming page (Menu) swings in over the stationary Help page underneath
         this.helpPageEl.classList.remove('sg-hidden');
         this.menuPageEl.classList.add('sg-page-flip-back');
@@ -3699,34 +3682,49 @@ export class GameUI {
       tiltSelected,
       this.steerToggleHidden,
     );
-    const primaryCard = cards[0];
-    if (primaryCard) {
-      this.helpPrimaryDiagramEl.innerHTML = this.getControlDiagramSvg(primaryCard.diagramKind);
-      this.helpPrimaryHeadingEl.textContent = primaryCard.heading;
-      this.helpPrimaryBodyEl.innerHTML = `<div class="sg-help-line">${primaryCard.summaryHtml}</div>`;
-      this.helpPrimaryGroupEl.classList.remove('sg-hidden');
-    } else {
-      this.helpPrimaryGroupEl.classList.add('sg-hidden');
-    }
-
-    const secondaryCard = cards[1];
-    if (secondaryCard) {
-      this.helpSecondaryDiagramEl.innerHTML = this.getControlDiagramSvg(secondaryCard.diagramKind);
-      this.helpSecondaryHeadingEl.textContent = secondaryCard.heading;
-      this.helpSecondaryBodyEl.innerHTML = `<div class="sg-help-line">${secondaryCard.summaryHtml}</div>`;
-      this.helpSecondaryGroupEl.classList.remove('sg-hidden');
-    } else {
-      this.helpSecondaryDiagramEl.innerHTML = '';
-      this.helpSecondaryHeadingEl.textContent = '';
-      this.helpSecondaryBodyEl.innerHTML = '';
-      this.helpSecondaryGroupEl.classList.add('sg-hidden');
-    }
+    const applyCard = (
+      card: ReturnType<typeof buildStorybookControlsCards>[number] | undefined,
+      groupEl: HTMLDivElement,
+      diagramEl: HTMLDivElement,
+      headingEl: HTMLDivElement,
+      bodyEl: HTMLDivElement,
+      clearWhenHidden: boolean,
+    ): void => {
+      if (card) {
+        diagramEl.innerHTML = this.getControlDiagramSvg(card.diagramKind);
+        headingEl.textContent = card.heading;
+        bodyEl.innerHTML = `<div class="sg-help-line">${card.summaryHtml}</div>`;
+        groupEl.classList.remove('sg-hidden');
+      } else {
+        if (clearWhenHidden) {
+          diagramEl.innerHTML = '';
+          headingEl.textContent = '';
+          bodyEl.innerHTML = '';
+        }
+        groupEl.classList.add('sg-hidden');
+      }
+    };
+    applyCard(cards[0], this.helpPrimaryGroupEl, this.helpPrimaryDiagramEl, this.helpPrimaryHeadingEl, this.helpPrimaryBodyEl, false);
+    applyCard(cards[1], this.helpSecondaryGroupEl, this.helpSecondaryDiagramEl, this.helpSecondaryHeadingEl, this.helpSecondaryBodyEl, true);
   }
 
   private syncFullscreenButtonState(): void {
     const isFs = Boolean((this.ownerDoc as { fullscreenElement?: Element | null }).fullscreenElement);
     this.fullscreenBtn.dataset.active = String(isFs);
     this.setAttr(this.fullscreenBtn, 'aria-pressed', String(isFs));
+  }
+
+  private appendCorners(doc: Document, parent: HTMLElement, base: string, svg: string): HTMLSpanElement {
+    let tl!: HTMLSpanElement;
+    for (const s of ['tl', 'tr', 'bl', 'br']) {
+      const el = doc.createElement('span');
+      el.className = `${base} ${base}-${s}`;
+      el.innerHTML = svg;
+      this.setAttr(el, 'aria-hidden', 'true');
+      if (s === 'tl') tl = el;
+      parent.appendChild(el);
+    }
+    return tl;
   }
 
   private setAttr(el: HTMLElement, name: string, value: string): void {
@@ -3741,32 +3739,35 @@ export class GameUI {
     }
   }
 
-  private addTelemetryRow(doc: Document, parent: HTMLElement, label: string): HTMLSpanElement {
+  private addLabeledValue<K extends 'span' | 'div'>(
+    doc: Document,
+    parent: HTMLElement,
+    rowClass: string,
+    childTag: K,
+    keyClass: string,
+    valClass: string,
+    label: string,
+    initialValue: string,
+  ): HTMLElementTagNameMap[K] {
     const row = doc.createElement('div');
-    row.className = 'sg-tele-row';
-    const key = doc.createElement('span');
-    key.className = 'sg-tele-key';
+    row.className = rowClass;
+    const key = doc.createElement(childTag);
+    key.className = keyClass;
     key.textContent = label;
-    const val = doc.createElement('span');
-    val.className = 'sg-tele-val';
-    val.textContent = '—';
+    const val = doc.createElement(childTag);
+    val.className = valClass;
+    val.textContent = initialValue;
     row.append(key, val);
     parent.appendChild(row);
     return val;
   }
 
+  private addTelemetryRow(doc: Document, parent: HTMLElement, label: string): HTMLSpanElement {
+    return this.addLabeledValue(doc, parent, 'sg-tele-row', 'span', 'sg-tele-key', 'sg-tele-val', label, '—');
+  }
+
   private addSummaryBox(doc: Document, parent: HTMLElement, label: string): HTMLDivElement {
-    const box = doc.createElement('div');
-    box.className = 'sg-summary-stat';
-    const lbl = doc.createElement('div');
-    lbl.className = 'sg-summary-stat-label';
-    lbl.textContent = label;
-    const val = doc.createElement('div');
-    val.className = 'sg-summary-stat-val';
-    val.textContent = '0';
-    box.append(lbl, val);
-    parent.appendChild(box);
-    return val;
+    return this.addLabeledValue(doc, parent, 'sg-summary-stat', 'div', 'sg-summary-stat-label', 'sg-summary-stat-val', label, '0');
   }
 
   private createBottomMessageSlot(
@@ -3809,7 +3810,6 @@ export class GameUI {
     if (slot.heroEl) {
       slot.heroEl.style.transform = '';
       slot.heroEl.style.opacity = '';
-      slot.heroEl.style.marginBottom = '';
     }
     if (slot.detailsEl) {
       slot.detailsEl.style.maxHeight = '';
@@ -3832,52 +3832,51 @@ export class GameUI {
       }
     }
 
-    const opacityQ = visible ? Math.round(clamp(motion.cardOpacity, 0, 1) * 1000) : 0;
+    const opacityQ = visible ? Math.round(clampFinite(motion.cardOpacity, 0, 1) * 1000) : 0;
     if (opacityQ !== slot.opacityQ) {
       slot.opacityQ = opacityQ;
       slot.rootEl.style.opacity = String(opacityQ / 1000);
     }
 
-    const liftQ = visible ? Math.round(clamp(motion.cardLift, 0, 1) * 1000) : 0;
+    const liftQ = visible ? Math.round(clampFinite(motion.cardLift, 0, 1) * 1000) : 0;
     if (liftQ !== slot.liftQ) {
       slot.liftQ = liftQ;
       slot.rootEl.style.transform =
-        liftQ > 0 ? `translateY(${(-(liftQ / 1000) * config.liftVh).toFixed(2)}dvh)` : '';
+        liftQ > 0 ? `translate3d(0, ${(-(liftQ / 1000) * config.liftVh).toFixed(2)}dvh, 0)` : '';
     }
 
     if (slot.heroEl) {
-      const heroQ = visible ? Math.round(clamp(motion.heroWeight, 0, 1) * 1000) : 0;
+      const heroQ = visible ? Math.round(clampFinite(motion.heroWeight, 0, 1) * 1000) : 0;
       if (heroQ !== slot.heroQ) {
         slot.heroQ = heroQ;
         if (heroQ <= 0) {
           slot.heroEl.style.transform = '';
           slot.heroEl.style.opacity = '';
-          slot.heroEl.style.marginBottom = '';
         } else {
           const h = heroQ / 1000;
           slot.heroEl.style.transform = `scale(${(1 + h * config.heroScaleBoost).toFixed(3)})`;
           slot.heroEl.style.opacity = String(
             Number(lerp(config.restingHeroOpacity, 1.0, h).toFixed(3)),
           );
-          slot.heroEl.style.marginBottom = `${lerp(config.restingHeroMarginBottomPx, 0, h).toFixed(2)}px`;
         }
       }
     }
 
     if (slot.detailsEl) {
-      const expandQ = visible ? Math.round(clamp(motion.detailsExpand, 0, 1) * 1000) : 1000;
-      if (expandQ !== slot.detailsExpandQ) {
-        slot.detailsExpandQ = expandQ;
-        if (expandQ <= 0) {
-          slot.detailsEl.style.maxHeight = '0px';
-        } else if (expandQ >= 1000) {
-          slot.detailsEl.style.maxHeight = '';
-        } else {
-          slot.detailsEl.style.maxHeight = `${Math.round((expandQ / 1000) * config.detailsMaxHeightPx)}px`;
-        }
+      const expand = visible ? clampFinite(motion.detailsExpand, 0, 1) : 1;
+      const expandKey =
+        expand <= 0
+          ? 0
+          : expand >= 0.999
+            ? 10000
+            : Math.round((expand * config.detailsMaxHeightPx) / 2) * 2;
+      if (expandKey !== slot.detailsExpandQ) {
+        slot.detailsExpandQ = expandKey;
+        slot.detailsEl.style.maxHeight =
+          expandKey === 10000 ? '' : expandKey <= 0 ? '0px' : `${expandKey}px`;
       }
 
-      const detailsOpacityQ = visible ? Math.round(clamp(motion.detailsOpacity, 0, 1) * 1000) : 1000;
+      const detailsOpacityQ = visible ? Math.round(clampFinite(motion.detailsOpacity, 0, 1) * 1000) : 1000;
       if (detailsOpacityQ !== slot.detailsOpacityQ) {
         slot.detailsOpacityQ = detailsOpacityQ;
         slot.detailsEl.style.opacity =
@@ -3993,7 +3992,7 @@ export class GameUI {
           this.lastTransitionLighting = lighting;
           this.transitionVeilEl.dataset.lighting = lighting;
         }
-        const daylightQ = Math.round(clamp(tr.whiteoutDaylight, 0, 1) * 100);
+        const daylightQ = Math.round(clampFinite(tr.whiteoutDaylight, 0, 1) * 100);
         if (daylightQ !== this.lastVeilDaylightQ) {
           this.lastVeilDaylightQ = daylightQ;
           const d = daylightQ / 100;
@@ -4042,7 +4041,7 @@ export class GameUI {
       }
     }
 
-    const veilQ = showVeil ? Math.round(clamp(visuals.veilOpacity, 0, 1) * 1000) : 0;
+    const veilQ = showVeil ? Math.round(clampFinite(visuals.veilOpacity, 0, 1) * 1000) : 0;
     if (veilQ !== this.lastVeilOpacityQ) {
       this.lastVeilOpacityQ = veilQ;
       this.transitionVeilEl.style.opacity = String(veilQ / 1000);

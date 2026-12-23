@@ -265,6 +265,16 @@ export const HUD_STYLES = `
   pointer-events: auto;
 }
 
+.sg-sunset-rim-glow {
+  position: absolute;
+  inset: 2px 0;
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 0 18px 2px rgba(242, 86, 40, 0.92);
+  will-change: opacity;
+}
+
 .sg-sunset-track {
   position: relative;
   width: 100%;
@@ -340,18 +350,21 @@ export const HUD_STYLES = `
 .sg-sunset-sun-marker {
   position: absolute;
   top: 0;
-  left: 0%;
-  width: 38px;
-  height: 38px;
-  transform: translate(-50%, -50%);
+  left: 0;
+  width: 100%;
+  height: 0;
+  transform: translate3d(0%, 0, 0);
   pointer-events: none;
-  will-change: left;
+  will-change: transform;
   z-index: 2;
 }
 
 .sg-sunset-sun-halo {
   position: absolute;
-  inset: -13px;
+  top: -32px;
+  left: -32px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
   background: radial-gradient(
     circle,
@@ -360,14 +373,19 @@ export const HUD_STYLES = `
     rgba(255, 110, 40, 0) 80%
   );
   opacity: 0;
+  pointer-events: none;
   will-change: transform, opacity;
 }
 
 .sg-sunset-sun-rays {
   position: absolute;
-  inset: -11px;
+  top: -30px;
+  left: -30px;
+  width: 60px;
+  height: 60px;
   opacity: 0;
   color: #FF9436;
+  pointer-events: none;
   will-change: transform, opacity;
 }
 
@@ -378,7 +396,9 @@ export const HUD_STYLES = `
 }
 
 .sg-sunset-sun-emblem {
-  position: relative;
+  position: absolute;
+  top: -19px;
+  left: -19px;
   width: 38px;
   height: 38px;
   display: block;
@@ -666,7 +686,10 @@ export const HUD_STYLES = `
 
 .sg-wipeout-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
   background: linear-gradient(90deg, #E56F4A 0%, #C94534 100%);
   border: 1.5px solid #8C2D20;
   box-sizing: border-box;
@@ -683,11 +706,12 @@ export const HUD_STYLES = `
 .sg-wipeout-heli {
   position: absolute;
   top: 50%;
-  left: 0%;
-  width: 46px;
-  height: 36px;
-  transform: translate(-45%, -62%);
+  left: 0;
+  width: 100%;
+  height: 0;
+  transform: translate3d(0%, 0, 0);
   pointer-events: none;
+  will-change: transform;
   z-index: 2;
   display: none;
 }
@@ -697,10 +721,13 @@ export const HUD_STYLES = `
 }
 
 .sg-wipeout-heli svg {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 46px;
+  height: 36px;
+  transform: translate(-45%, -62%);
   display: block;
-  filter: drop-shadow(0 1px 2px rgba(84, 54, 32, 0.3));
 }
 
 /* Bottom Lazy Onboarding Hint */
@@ -829,8 +856,8 @@ export const HUD_STYLES = `
   z-index: 9;
   pointer-events: none;
   background: rgba(236, 243, 250, 0.34);
-  backdrop-filter: blur(5px) saturate(0.82);
-  -webkit-backdrop-filter: blur(5px) saturate(0.82);
+  backdrop-filter: blur(3px) saturate(0.84);
+  -webkit-backdrop-filter: blur(3px) saturate(0.84);
   opacity: 0;
   transition: opacity 0.24s ease;
 }
@@ -1432,6 +1459,8 @@ export const HUD_STYLES = `
   pointer-events: none;
   z-index: 14;
   transform-origin: left center;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
   background: radial-gradient(circle at 48% 35%, #FCF6E7 0%, #EFE2C5 68%, #DFCCA5 100%);
   box-shadow: 18px 0 42px rgba(42, 26, 14, 0.36);
   animation: sg-book-exit-turn 0.42s cubic-bezier(0.32, 0.08, 0.24, 1) forwards;
@@ -2098,6 +2127,7 @@ export const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   padding: 24px 14px 16px 20px;
+  scroll-padding-top: 56px;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
@@ -2151,6 +2181,7 @@ export const HUD_STYLES = `
 
 .sg-help-banner-wrap {
   text-align: center;
+  padding-inline: 58px;
   margin-top: auto;
   flex-shrink: 0;
 }
@@ -2627,8 +2658,6 @@ export const HUD_STYLES = `
   padding: 30px 18px 20px;
   border-radius: 10px 10px 12px 12px;
   background: rgba(250, 241, 222, 0.90);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
   border: 2.5px solid #B08E63;
   box-shadow:
     inset 0 0 0 3px rgba(255, 251, 240, 0.55),
@@ -3133,16 +3162,21 @@ export const HUD_STYLES = `
 
   /* Help 3-column spread in landscape */
   .sg-help-page {
-    padding: 14px 28px 18px;
+    padding: 16px 28px 18px;
+    scroll-padding-top: 62px;
     overflow-y: auto;
     overflow-x: hidden;
+  }
+
+  .sg-help-banner-wrap {
+    padding-inline: 72px;
   }
 
   .sg-cover-back-tab {
     top: 2px;
     left: 2px;
-    width: 90px;
-    height: 70px;
+    width: 74px;
+    height: 58px;
     padding: 0;
   }
 
@@ -3254,14 +3288,24 @@ export const HUD_STYLES = `
     height: min(94dvh, 420px);
   }
 
+  .sg-cover-back-tab {
+    width: 52px;
+    height: 42px;
+  }
+
   .sg-menu-page,
   .sg-help-page {
-    padding: 8px 18px 12px;
+    padding: 10px 18px 12px 58px;
+    scroll-padding-top: 46px;
     overflow-y: auto;
   }
 
   .sg-help-page {
-    padding-top: 16px;
+    padding-top: 14px;
+  }
+
+  .sg-help-banner-wrap {
+    padding-inline: 12px;
   }
 
   .sg-modal-banner {
@@ -3725,7 +3769,7 @@ export const HUD_STYLES = `
 
 .sg-goal-details {
   overflow: hidden;
-  will-change: opacity, max-height;
+  will-change: opacity;
 }
 
 .sg-goal-sub {
@@ -3779,7 +3823,7 @@ export const HUD_STYLES = `
   inset: 0;
   pointer-events: none;
   z-index: 8;
-  will-change: opacity, background-color;
+  will-change: opacity;
   background-color: rgba(18, 40, 72, 0.28);
   background-image:
     radial-gradient(
@@ -3852,7 +3896,7 @@ export const HUD_STYLES = `
 
 .sg-transition-details {
   overflow: hidden;
-  will-change: opacity, max-height;
+  will-change: opacity;
 }
 
 .sg-transition-title {
@@ -3968,10 +4012,25 @@ export const HUD_STYLES = `
     right: 17px;
   }
 
-  .sg-sunset-sun-marker,
   .sg-sunset-sun-emblem {
+    top: -16px;
+    left: -16px;
     width: 32px;
     height: 32px;
+  }
+
+  .sg-sunset-sun-halo {
+    top: -29px;
+    left: -29px;
+    width: 58px;
+    height: 58px;
+  }
+
+  .sg-sunset-sun-rays {
+    top: -27px;
+    left: -27px;
+    width: 54px;
+    height: 54px;
   }
 
   .sg-icon-btn {

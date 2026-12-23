@@ -1,3 +1,4 @@
+import { clamp, positiveFiniteOr } from './math';
 import {
   TiltInputController,
   type DeviceMotionInputEvent,
@@ -218,6 +219,10 @@ export class InputManager {
   private readonly maxSwipeConeRad: number;
   private readonly nowMs: () => number;
 
+  private viewportWidthPx: number;
+  private viewportHeightPx: number;
+  private resizeObserver: ResizeObserver | null = null;
+
   private keyboardTarget: InputEventTarget | null = null;
   private pointerTarget: InputEventTarget | null = null;
 
@@ -235,6 +240,7 @@ export class InputManager {
   private pendingProfilerToggle = false;
   private pendingPauseToggle = false;
   private accumulatedDragPx = 0;
+  private pendingSteerActivity = false;
   private _hasSteered = false;
 
   private activeInputMode: 'none' | 'pointer' | 'touch' = 'none';
@@ -251,6 +257,9 @@ export class InputManager {
   };
   private readonly onBlurListener = (): void => {
     this.resetHeldInputs();
+  };
+  private readonly onResizeListener = (): void => {
+    this.refreshViewportSize();
   };
   private readonly onPointerDownListener = (ev: unknown): void => {
     this.handlePointerDown(ev as PointerInputEvent);
@@ -279,10 +288,16 @@ export class InputManager {
 
   constructor(options: InputManagerOptions = {}) {
     this.dragSensitivity = options.dragSensitivity ?? 1.0;
-    this.defaultViewportWidthPx = options.defaultViewportWidthPx ?? 800;
-    this.defaultViewportHeightPx = options.defaultViewportHeightPx ?? 800;
+    this.defaultViewportWidthPx = positiveFiniteOr(options.defaultViewportWidthPx, 800);
+    this.defaultViewportHeightPx = positiveFiniteOr(options.defaultViewportHeightPx, 800);
+    this.viewportWidthPx = this.defaultViewportWidthPx;
+    this.viewportHeightPx = this.defaultViewportHeightPx;
     this.maxSwipeConeRad = options.maxSwipeConeRad ?? DEFAULT_MAX_SWIPE_CONE_RAD;
-    this.nowMs = options.nowMs ?? (() => Date.now());
+    this.nowMs =
+      options.nowMs ??
+      (typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? () => performance.now()
+        : () => Date.now());
     this.tilt = new TiltInputController({
       ...options.tilt,
       nowMs: options.tilt?.nowMs ?? this.nowMs,
@@ -319,6 +334,17 @@ export class InputManager {
 
   resetHasSteered(): void {
     this._hasSteered = false;
+    this.pendingSteerActivity = false;
+  }
+
+  setViewportSize(widthPx: number, heightPx: number): void {
+    this.viewportWidthPx = positiveFiniteOr(widthPx, this.viewportWidthPx);
+    this.viewportHeightPx = positiveFiniteOr(heightPx, this.viewportHeightPx);
+  }
+
+  refreshViewportSize(): void {
+    this.viewportWidthPx = this.readViewportWidthFromTargets();
+    this.viewportHeightPx = this.readViewportHeightFromTargets();
   }
 
   handleDeviceOrientation(event: DeviceOrientationInputEvent): void {
@@ -346,6 +372,25 @@ export class InputManager {
     keyboardTarget.addEventListener('keydown', this.onKeyDownListener);
     keyboardTarget.addEventListener('keyup', this.onKeyUpListener);
     keyboardTarget.addEventListener('blur', this.onBlurListener);
+    keyboardTarget.addEventListener('resize', this.onResizeListener);
+
+    this.refreshViewportSize();
+    const ResizeObserverCtor = (globalThis as { ResizeObserver?: typeof ResizeObserver })
+      .ResizeObserver;
+    if (
+      typeof ResizeObserverCtor === 'function' &&
+      (pointerTarget as { nodeType?: unknown }).nodeType === 1
+    ) {
+      this.resizeObserver = new ResizeObserverCtor((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (rect && rect.width > 0 && rect.height > 0) {
+          this.setViewportSize(rect.width, rect.height);
+        } else {
+          this.refreshViewportSize();
+        }
+      });
+      this.resizeObserver.observe(pointerTarget as unknown as Element);
+    }
 
     pointerTarget.addEventListener('pointerdown', this.onPointerDownListener);
     pointerTarget.addEventListener('pointermove', this.onPointerMoveListener);
@@ -368,10 +413,15 @@ export class InputManager {
     const prevKeyboardTarget = this.keyboardTarget;
     const prevPointerTarget = this.pointerTarget;
     this.tilt.detach();
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
     if (prevKeyboardTarget) {
       prevKeyboardTarget.removeEventListener('keydown', this.onKeyDownListener);
       prevKeyboardTarget.removeEventListener('keyup', this.onKeyUpListener);
       prevKeyboardTarget.removeEventListener('blur', this.onBlurListener);
+      prevKeyboardTarget.removeEventListener('resize', this.onResizeListener);
       if (prevKeyboardTarget !== prevPointerTarget) {
         prevKeyboardTarget.removeEventListener('pointerup', this.onPointerUpListener);
         prevKeyboardTarget.removeEventListener('pointercancel', this.onPointerCancelListener);
@@ -391,6 +441,8 @@ export class InputManager {
       prevPointerTarget.removeEventListener('touchcancel', this.onTouchCancelListener);
       this.pointerTarget = null;
     }
+    this.viewportWidthPx = this.defaultViewportWidthPx;
+    this.viewportHeightPx = this.defaultViewportHeightPx;
     this.resetAll();
   }
 
@@ -418,9 +470,13 @@ export class InputManager {
     this.pendingProfilerToggle = false;
     this.pendingPauseToggle = false;
     this.accumulatedDragPx = 0;
+    this.pendingSteerActivity = false;
   }
 
   handleKeyDown(event: KeyboardInputEvent): void {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
     if (isEditableKeyboardTarget(event.target)) {
       return;
     }
@@ -441,13 +497,13 @@ export class InputManager {
       case 'left':
         this.lastInputSource = 'keyboard';
         this.leftHeld = true;
-        this._hasSteered = true;
+        this.pendingSteerActivity = true;
         event.preventDefault?.();
         break;
       case 'right':
         this.lastInputSource = 'keyboard';
         this.rightHeld = true;
-        this._hasSteered = true;
+        this.pendingSteerActivity = true;
         event.preventDefault?.();
         break;
       case 'brake':
@@ -602,9 +658,7 @@ export class InputManager {
         existing.wasMultiTouch = true;
       }
     }
-    if (pointerType === 'touch') {
-      this.lastInputSource = 'touch';
-    }
+    this.lastInputSource = 'touch';
 
     if (this.primaryPointerId === null || isPrimary) {
       this.primaryPointerId = trackId;
@@ -623,7 +677,7 @@ export class InputManager {
     if (trackId === this.primaryPointerId) {
       this.accumulatedDragPx += dx;
       if (!this.tilt.isActivelySteering && Math.abs(clientX - track.startX) >= 4) {
-        this._hasSteered = true;
+        this.pendingSteerActivity = true;
       }
     }
   }
@@ -650,17 +704,18 @@ export class InputManager {
             : totalDx >= 0
               ? Math.PI * 0.5
               : -Math.PI * 0.5;
-        const dir = Math.max(-1, Math.min(1, rawAngleRad / this.maxSwipeConeRad));
+        const dir = clamp(rawAngleRad / this.maxSwipeConeRad, -1, 1);
         const refSpan = Math.max(320, Math.min(this.getViewportWidth(), this.getViewportHeight()));
-        const effectiveSec = Math.max(0.04, elapsedMs / 1000);
-        const normSpeed = distPx / refSpan / effectiveSec;
-        const power = Math.max(
-          0,
-          Math.min(
-            1,
+        let power = 0.5;
+        if (elapsedMs > 0) {
+          const effectiveSec = Math.max(0.04, elapsedMs / 1000);
+          const normSpeed = distPx / refSpan / effectiveSec;
+          power = clamp(
             (normSpeed - MIN_SWIPE_NORM_SPEED) / (MAX_SWIPE_NORM_SPEED - MIN_SWIPE_NORM_SPEED),
-          ),
-        );
+            0,
+            1,
+          );
+        }
         this.pendingPushOff = true;
         this.pendingPushOffDir = dir;
         this.pendingPushOffPower = power;
@@ -690,9 +745,13 @@ export class InputManager {
     const tiltSteer = this.tilt.sampleSteer();
     const tiltActive = this.tilt.isActivelySteering;
     const steer = keySteer !== 0 ? keySteer : tiltActive ? tiltSteer : 0;
-    if (recordTiltSteer && tiltActive && Math.abs(tiltSteer) >= 0.12) {
+    if (
+      recordTiltSteer &&
+      (this.pendingSteerActivity || keySteer !== 0 || (tiltActive && Math.abs(tiltSteer) >= 0.12))
+    ) {
       this._hasSteered = true;
     }
+    this.pendingSteerActivity = false;
 
     const screenBrakeHeld = tiltActive
       ? this.activePointers.size >= 1
@@ -734,6 +793,14 @@ export class InputManager {
   }
 
   private getViewportWidth(): number {
+    return this.viewportWidthPx;
+  }
+
+  private getViewportHeight(): number {
+    return this.viewportHeightPx;
+  }
+
+  private readViewportWidthFromTargets(): number {
     if (this.pointerTarget?.clientWidth && this.pointerTarget.clientWidth > 0) {
       return this.pointerTarget.clientWidth;
     }
@@ -749,7 +816,7 @@ export class InputManager {
     return this.defaultViewportWidthPx;
   }
 
-  private getViewportHeight(): number {
+  private readViewportHeightFromTargets(): number {
     if (this.pointerTarget?.clientHeight && this.pointerTarget.clientHeight > 0) {
       return this.pointerTarget.clientHeight;
     }

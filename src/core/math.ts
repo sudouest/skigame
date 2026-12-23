@@ -8,6 +8,27 @@ export function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
+export function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+export function clampFinite(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback = min,
+): number {
+  return clamp(finiteOr(value, fallback), min, max);
+}
+
+export function positiveFiniteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export function nonNegativeFiniteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 export function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }

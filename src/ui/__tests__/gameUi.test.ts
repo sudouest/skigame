@@ -3,6 +3,7 @@ import { EventBus } from '../../core/eventBus';
 import type { ProfilerSnapshot } from '../../core/profiler';
 import type { SimEventMap } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
+import { createStubSimState } from '../../test/simTestFixtures';
 import { GameUI } from '../gameUi';
 import type { DeviceInputCapabilities } from '../hudFormatting';
 import { HUD_STYLES } from '../styles';
@@ -59,6 +60,8 @@ class MockElement {
   textContent = '';
   innerHTML = '';
   type = '';
+  src = '';
+  inert = false;
   private _className = '';
   private readonly listeners = new Map<string, Set<(ev?: unknown) => void>>();
 
@@ -141,7 +144,19 @@ class MockElement {
     }
   }
 
-  blur(): void {}
+  focus(): void {
+    this.ownerDocument.activeElement = this;
+  }
+
+  blur(): void {
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+    }
+  }
+
+  getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+    return { left: 0, top: 0, width: 200, height: 24 };
+  }
 
   findByClass(cls: string): MockElement[] {
     const out: MockElement[] = [];
@@ -156,6 +171,7 @@ class MockElement {
 
 class MockDocument {
   createdCount = 0;
+  activeElement: MockElement | null = null;
   private readonly listeners = new Map<string, Set<(ev?: unknown) => void>>();
   createElement(tag: string): MockElement {
     this.createdCount++;
@@ -592,12 +608,17 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     const scoreVal = mountEl.findByClass('sg-score-value')[0]!;
     const divider = mountEl.findByClass('sg-bar-divider')[0]!;
     const sunsetWrap = mountEl.findByClass('sg-sunset-track-wrap')[0]!;
+    const sunsetRimGlow = mountEl.findByClass('sg-sunset-rim-glow')[0]!;
     const sunsetTrack = mountEl.findByClass('sg-sunset-track')[0]!;
     const skyWarmth = mountEl.findByClass('sg-sunset-sky-warmth')[0]!;
     const sunMarker = mountEl.findByClass('sg-sunset-sun-marker')[0]!;
     const sunHalo = mountEl.findByClass('sg-sunset-sun-halo')[0]!;
     const sunEmblem = mountEl.findByClass('sg-sunset-sun-emblem')[0]!;
     const vignette = mountEl.findByClass('sg-sunset-vignette')[0]!;
+    const parseSunPct = (): number => {
+      const m = /translate3d\(([^%]+)%,/.exec(sunMarker.style.transform ?? '');
+      return m ? parseFloat(m[1]!) : -1;
+    };
 
     const internal = sim.getState() as unknown as {
       score: number;
@@ -614,7 +635,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     expect(scoreVal.textContent).toBe('2,550');
     expect(hudBar.classList.contains('sg-golden-active')).toBe(false);
-    expect(parseFloat(sunMarker.style.left ?? '-1')).toBeCloseTo(16.67, 1);
+    expect(parseSunPct()).toBeCloseTo(16.67, 1);
     expect(parseFloat(skyWarmth.style.opacity ?? '-1')).toBe(0);
     expect(parseFloat(sunHalo.style.opacity ?? '-1')).toBe(0);
     expect(sunsetWrap.dataset.heat).toBe('cool');
@@ -632,7 +653,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     // Sun moves smoothly into warm zone -> halo fades in gradually and colors begin shifting
     internal.timeRemainingSec = 24.0;
     for (let f = 0; f < 45; f++) stepUi(0.016);
-    expect(parseFloat(sunMarker.style.left ?? '0')).toBeGreaterThan(70);
+    expect(parseSunPct()).toBeGreaterThan(70);
     expect(parseFloat(skyWarmth.style.opacity ?? '0')).toBeGreaterThan(0.35);
     const warmHaloOpacity = parseFloat(sunHalo.style.opacity ?? '0');
     expect(warmHaloOpacity).toBeGreaterThan(0.15);
@@ -649,7 +670,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(sunsetWrap.dataset.heat).toBe('hot');
     expect(sunsetWrap.dataset.urgency).toBe('warn');
 
-    // Last 5 seconds -> stronger rhythmic pulse scale, live halo red<->inky-blue color pulse, soft rim glow (no dark spread ring)
+    // Last 5 seconds -> stronger rhythmic pulse scale, live halo red<->inky-blue color pulse, compositor rim glow
     internal.timeRemainingSec = 4.2;
     let maxCritScale = 1;
     let minCritScale = 2;
@@ -666,13 +687,12 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
         seenHaloBgs.add(sunHalo.style.background);
       }
     }
-    const criticalLeft = parseFloat(sunMarker.style.left ?? '0');
+    const criticalLeft = parseSunPct();
     expect(criticalLeft).toBeGreaterThan(93);
     expect(parseFloat(skyWarmth.style.opacity ?? '0')).toBeGreaterThan(0.75);
     expect(maxCritScale - minCritScale).toBeGreaterThan(0.18);
     expect(seenHaloBgs.size).toBeGreaterThan(6);
-    expect(sunsetTrack.style.boxShadow).toContain('rgba(');
-    expect(sunsetTrack.style.boxShadow).not.toContain('0 0 0 ');
+    expect(parseFloat(sunsetRimGlow.style.opacity ?? '0')).toBeGreaterThan(0.3);
     expect(hudBar.style.borderColor).toBe(initialHudBorder);
     expect(sunsetTrack.style.borderColor).toBe(initialTrackBorder);
     expect(sunsetWrap.dataset.heat).toBe('critical');
@@ -682,11 +702,11 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     // Adding delivery time glides smoothly toward 50% rather than jumping in 1 frame
     internal.timeRemainingSec = 45.0;
     stepUi(0.016);
-    const afterOneFrameLeft = parseFloat(sunMarker.style.left ?? '0');
+    const afterOneFrameLeft = parseSunPct();
     expect(afterOneFrameLeft).toBeLessThan(criticalLeft);
     expect(afterOneFrameLeft).toBeGreaterThan(85);
     for (let f = 0; f < 75; f++) stepUi(0.016);
-    expect(parseFloat(sunMarker.style.left ?? '0')).toBeCloseTo(50, 0);
+    expect(parseSunPct()).toBeCloseTo(50, 0);
     expect(parseFloat(sunHalo.style.opacity ?? '1')).toBeLessThan(0.4);
     expect(sunsetWrap.dataset.heat).toBe('cool');
     expect(sunsetWrap.dataset.urgency).toBe('normal');
@@ -694,7 +714,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     internal.timeRemainingSec = 75.0;
     for (let f = 0; f < 75; f++) stepUi(0.016);
     expect(parseFloat(sunHalo.style.opacity ?? '1')).toBeLessThan(0.05);
-    expect(sunsetTrack.style.boxShadow).toBe('');
+    expect(sunsetRimGlow.style.opacity).toBe('0');
 
     // Disabling sunset clock hides progress bar + divider while preserving score bar
     internal.clockEnabled = false;
@@ -975,8 +995,8 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(banner.dataset.mode).toBe('airlift');
     expect(title.textContent).toBe('Helicopter Rescue!');
     expect(sub.textContent).toBe('Airlifting back to trail — clock ticking!');
-    expect(fill.style.width).toBe('65%');
-    expect(heli.style.left).toBe('65%');
+    expect(fill.style.transform).toBe('scaleX(0.65)');
+    expect(heli.style.transform).toBe('translate3d(65%, 0, 0)');
 
     // Opening pause overlay suppresses wipeout/airlift banner so it does not compete behind the card
     ui.update(
@@ -1884,7 +1904,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(veil.dataset.lighting).toBe('night');
     expect(card.classList.contains('sg-hidden')).toBe(false);
     expect(card.dataset.stage).toBe('whiteout');
-    expect(card.style.transform).toContain('translateY(-');
+    expect(card.style.transform).toContain('translate3d(0, -');
     expect(kickerEl.style.transform).toBe('scale(1.920)');
     expect(detailsEl.style.maxHeight).toBe('0px');
     expect(detailsEl.style.opacity).toBe('0');
@@ -1930,7 +1950,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(titleEl.textContent).toBe(closingTitle);
     expect(subEl.textContent).toBe(closingSub);
     expect(pushPrompt.classList.contains('sg-hidden')).toBe(true);
-    expect(mountEl.findByClass('sg-sunset-sun-marker')[0]!.style.left).toBe('0.00%');
+    expect(mountEl.findByClass('sg-sunset-sun-marker')[0]!.style.transform).toBe(
+      'translate3d(0.00%, 0, 0)',
+    );
     const postResetPopups = mountEl
       .findByClass('sg-world-delivery')
       .filter((el) => !el.classList.contains('sg-hidden'));
@@ -2696,8 +2718,8 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(sim.jumpToGoalStageForQA()).toBe(true);
     updateFrame(0.05, 'playing', true);
     expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
-    expect(goalPanel.style.transform).toContain('translateY(-');
-    expect(goalPanel.style.transform).toContain('dvh)');
+    expect(goalPanel.style.transform).toContain('translate3d(0, -');
+    expect(goalPanel.style.transform).toContain('dvh, 0)');
     expect(goalDetails.style.maxHeight).toBe('0px');
     expect(goalDetails.style.opacity).toBe('0');
     expect(goalHeading.style.transform).toContain('scale(');
@@ -2976,5 +2998,267 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(overlayEl.listenerCount('pointercancel')).toBe(0);
     expect(overlayEl.listenerCount('click')).toBe(0);
     sim.dispose();
+  });
+
+  it('enforces UI audit regression invariants (BUG-UI-01..06, 08..10, PERF-UI-02/03/07)', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    let clientWidthReads = 0;
+    Object.defineProperty(mountEl, 'clientWidth', {
+      get() {
+        clientWidthReads++;
+        return 1000;
+      },
+    });
+    const bus = new EventBus<SimEventMap>();
+    const onStart = vi.fn();
+    const onCloseBook = vi.fn();
+    const onScrubClockRatio = vi.fn();
+    const ui = new GameUI(
+      mountEl as unknown as HTMLElement,
+      bus,
+      {
+        onStart,
+        onResume: vi.fn(),
+        onRestart: vi.fn(),
+        onTogglePause: vi.fn(),
+        onToggleBlizzard: vi.fn(),
+        onToggleDebugDraw: vi.fn(),
+        onToggleTelemetry: vi.fn(),
+        onSelectSkier: vi.fn(),
+        onSetTiltEnabled: vi.fn(),
+        onCloseBook,
+        onScrubClockRatio,
+      },
+      { hasTouch: true, hasKeyboard: false, definitivelyNoTilt: false },
+    );
+    const prof: ProfilerSnapshot = {
+      frameMs: 16,
+      avgFrameMs: 16,
+      maxFrameMs: 16,
+      fps: 60,
+      simMs: 1,
+      avgSimMs: 1,
+      maxSimMs: 1,
+      simSteps: 1,
+      renderMs: 4,
+      avgRenderMs: 4,
+      streamMs: 0,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+    const step = (
+      simOverrides: Parameters<typeof createStubSimState>[0] = {},
+      dataOverrides: Partial<Parameters<GameUI['update']>[0]> = {},
+      dt = 0.016,
+    ): void => {
+      ui.update(
+        {
+          simState: createStubSimState(simOverrides),
+          profiler: prof,
+          renderStats,
+          leakStatus,
+          hasSteered: false,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode: 'start',
+          ...dataOverrides,
+        },
+        dt,
+      );
+    };
+
+    // BUG-UI-01: runtime tiltStatus='unsupported' hides BOTH steerSegment and parent steerRow
+    step({}, { tiltStatus: 'unsupported', overlayMode: 'start' });
+    const steerSegment = mountEl.findByClass('sg-steer-segment')[0]!;
+    const steerRow = steerSegment.parentElement!;
+    expect(steerSegment.classList.contains('sg-hidden')).toBe(true);
+    expect(steerRow.classList.contains('sg-hidden')).toBe(true);
+
+    // BUG-UI-03: NaN chapter props clamp cleanly to 1 and invoke onStart(1)
+    step({}, { overlayMode: 'start', highestUnlockedChapter: Number.NaN, selectedChapter: Number.NaN });
+    mountEl.findByClass('sg-cta-primary')[0]!.click();
+    expect(onStart).toHaveBeenCalledWith(1);
+
+    // BUG-UI-06: Settings modal manages focus, sets overlay aria-hidden/inert, traps Tab, restores focus on close
+    const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
+    const settingsCloseBtn = mountEl.findByClass('sg-settings-close')[0]!;
+    const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
+    settingsBtn.focus();
+    settingsBtn.click();
+    expect(overlayEl.attributes['aria-hidden']).toBe('true');
+    expect(overlayEl.inert).toBe(true);
+    expect(doc.activeElement).toBe(settingsCloseBtn);
+    let tabPrevented = false;
+    doc.dispatch('keydown', {
+      key: 'Tab',
+      code: 'Tab',
+      preventDefault: () => {
+        tabPrevented = true;
+      },
+    });
+    expect(tabPrevented).toBe(true);
+    expect(doc.activeElement).toBe(settingsCloseBtn);
+    doc.dispatch('keydown', { key: 'Escape', code: 'Escape' });
+    expect(overlayEl.attributes['aria-hidden']).toBeUndefined();
+    expect(overlayEl.inert).toBe(false);
+    expect(doc.activeElement).toBe(settingsBtn);
+
+    // Safari/WebKit: clicking button leaves activeElement === body; close must restore to settingsBtn
+    const mockBody = new MockElement('body', doc);
+    (doc as unknown as { body: MockElement }).body = mockBody;
+    doc.activeElement = mockBody;
+    settingsBtn.click();
+    expect(doc.activeElement).toBe(settingsCloseBtn);
+    doc.dispatch('keydown', { key: 'Escape', code: 'Escape' });
+    expect(doc.activeElement).toBe(settingsBtn);
+
+    // Telemetry leak breakdown dirty-check updates when breakdown shifts with equal totalLeaks
+    step(
+      {},
+      {
+        overlayMode: 'playing',
+        telemetryVisible: true,
+        leakStatus: {
+          ...leakStatus,
+          hasRun: true,
+          totalLeaks: 2,
+          detachedObjects: 2,
+          uncollectedResources: 0,
+          untrackedSceneObjects: 0,
+        },
+      },
+    );
+    const teleLeakEl = mountEl.findByClass('sg-leak-bad')[0]!;
+    expect(teleLeakEl.textContent).toContain('det:2');
+    step(
+      {},
+      {
+        overlayMode: 'playing',
+        telemetryVisible: true,
+        leakStatus: {
+          ...leakStatus,
+          hasRun: true,
+          totalLeaks: 2,
+          detachedObjects: 0,
+          uncollectedResources: 2,
+          untrackedSceneObjects: 0,
+        },
+      },
+    );
+    expect(teleLeakEl.textContent).toContain('res:2');
+    step({}, { overlayMode: 'start', telemetryVisible: false });
+
+    // BUG-CORE-14 Pt.1: Escape on start menu closes book cleanly
+    doc.dispatch('keydown', { key: 'Escape', code: 'Escape' });
+    expect(onCloseBook).toHaveBeenCalledTimes(1);
+
+    // PERF-UI-07: cover -> start transition performs zero offsetWidth reflows
+    let offsetWidthReads = 0;
+    const bookStage = mountEl.findByClass('sg-book-stage')[0]!;
+    const coverBook = mountEl.findByClass('sg-cover-book')[0]!;
+    Object.defineProperty(bookStage, 'offsetWidth', {
+      get() {
+        offsetWidthReads++;
+        return 900;
+      },
+    });
+    Object.defineProperty(coverBook, 'offsetWidth', {
+      get() {
+        offsetWidthReads++;
+        return 900;
+      },
+    });
+    step({}, { overlayMode: 'cover' });
+    step({}, { overlayMode: 'start' });
+    expect(offsetWidthReads).toBe(0);
+
+    // BUG-UI-04: wipeout subtitle updates when airlift.active flips mid-wipeout & heli transform resets to 0%
+    const wipeoutSub = mountEl.findByClass('sg-wipeout-sub')[0]!;
+    const wipeoutHeli = mountEl.findByClass('sg-wipeout-heli')[0]!;
+    const baseAir = createStubSimState().airlift;
+    step({ skierState: 'wipeout', wipeoutTimerSec: 1, wipeoutDurationSec: 1 }, { overlayMode: 'playing' });
+    expect(wipeoutSub.textContent).toBe('Back on your skis soon...');
+    step(
+      {
+        skierState: 'wipeout',
+        wipeoutTimerSec: 0.9,
+        wipeoutDurationSec: 1,
+        airlift: { ...baseAir, active: true, phase: 'approach' },
+      },
+      { overlayMode: 'playing' },
+    );
+    expect(wipeoutSub.textContent).toBe('Rescue flare lit — chopper inbound!');
+    step(
+      { skierState: 'airlift', airlift: { ...baseAir, active: true, phase: 'transit', progress: 0.85 } },
+      { overlayMode: 'playing' },
+    );
+    expect(wipeoutHeli.style.transform).toBe('translate3d(85%, 0, 0)');
+    step({ skierState: 'wipeout', wipeoutTimerSec: 1, wipeoutDurationSec: 1 }, { overlayMode: 'playing' });
+    step(
+      { skierState: 'airlift', airlift: { ...baseAir, active: true, phase: 'hoist', progress: 0 } },
+      { overlayMode: 'playing' },
+    );
+    expect(wipeoutHeli.style.transform).toBe('translate3d(0%, 0, 0)');
+
+    // BUG-UI-05: leaving playing clears active sun scrubbing state
+    const trackWrap = mountEl.findByClass('sg-sunset-track-wrap')[0]!;
+    trackWrap.dispatch('pointerdown', { clientX: 100, pointerId: 1, button: 0 });
+    expect(trackWrap.classList.contains('sg-sunset-scrubbing')).toBe(true);
+    step({}, { overlayMode: 'paused' });
+    expect(trackWrap.classList.contains('sg-sunset-scrubbing')).toBe(false);
+
+    // BUG-UI-09: re-enabling clockEnabled within same worldGeneration snaps marker cleanly to 0%
+    const sunMarker = mountEl.findByClass('sg-sunset-sun-marker')[0]!;
+    step({ clockEnabled: true, timeRemainingSec: 10, maxTimeSec: 90, worldGeneration: 1 }, { overlayMode: 'playing' });
+    step({ clockEnabled: false, timeRemainingSec: 90, maxTimeSec: 90, worldGeneration: 1 }, { overlayMode: 'playing' });
+    step({ clockEnabled: true, timeRemainingSec: 90, maxTimeSec: 90, worldGeneration: 1 }, { overlayMode: 'playing' });
+    expect(sunMarker.style.transform).toBe('translate3d(0.00%, 0, 0)');
+
+    // BUG-UI-10: pause bookmark updates stamp src when campaign.band changes
+    const baseCamp = createStubSimState().campaign;
+    step(
+      { campaign: { ...baseCamp, active: true, levelNumber: 1, levelName: 'Test', band: 'badger' } },
+      { overlayMode: 'paused' },
+    );
+    const stampImg = mountEl.findByClass('sg-bookmark-stamp-img')[0]!;
+    const srcBadger = stampImg.src;
+    step(
+      { campaign: { ...baseCamp, active: true, levelNumber: 1, levelName: 'Test', band: 'fox' } },
+      { overlayMode: 'paused' },
+    );
+    expect(stampImg.src).not.toBe(srcBadger);
+
+    // PERF-UI-02: active world popups perform zero mountEl.clientWidth reads inside update()
+    const readsBeforePopups = clientWidthReads;
+    bus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'dz-1',
+      countDelivered: 1,
+      pointsAwarded: 150,
+      totalScore: 150,
+      timeBonusSec: 2,
+      worldX: 0,
+      worldY: 0,
+      worldZ: -10,
+    });
+    for (let i = 0; i < 5; i++) {
+      step({}, { overlayMode: 'playing' }, 0.016);
+    }
+    expect(clientWidthReads).toBe(readsBeforePopups);
+
+    // PERF-UI-03 & BUG-UI-08 CSS checks
+    const bookmarkRule = HUD_STYLES.match(/\.sg-bookmark\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(bookmarkRule).not.toContain('backdrop-filter');
+    expect(HUD_STYLES).toContain('scroll-padding-top');
+
+    // Open Settings then dispose(): must clear overlay aria-hidden/inert without throwing
+    step({}, { overlayMode: 'start' });
+    settingsBtn.click();
+    expect(overlayEl.inert).toBe(true);
+    ui.dispose();
+    expect(overlayEl.attributes['aria-hidden']).toBeUndefined();
+    expect(overlayEl.inert).toBe(false);
   });
 });

@@ -7,7 +7,16 @@ import {
 } from '../content/campaignLevels';
 import type { SkierDef, SkierSkillTier } from '../content/types';
 import type { TiltControlStatus } from '../core/input';
-import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
+import {
+  clamp,
+  clampFinite,
+  finiteOr,
+  lerp,
+  nonNegativeFiniteOr,
+  positiveFiniteOr,
+  smoothstep,
+  smootherstep,
+} from '../core/math';
 import type {
   CampaignState,
   LevelTransitionState,
@@ -198,7 +207,6 @@ export interface SunsetBarVisualState {
   raysScale: number;
   raysAngleDeg: number;
   rimGlowAlpha: number;
-  rimGlowBlurPx: number;
   vignetteOpacity: number;
 }
 
@@ -218,9 +226,19 @@ export function createSunsetBarVisualState(): SunsetBarVisualState {
     raysScale: 0.9,
     raysAngleDeg: 0,
     rimGlowAlpha: 0,
-    rimGlowBlurPx: 7,
     vignetteOpacity: 0,
   };
+}
+
+/**
+ * Evaluates the sunset pulse frequency (Hz) from normalized elapsed daylight ratio `[0, 1]`.
+ * Pure helper so callers can advance `pulsePhaseRad` before invoking `evaluateSunsetBarVisualState` once.
+ */
+export function computeSunsetPulseFreqHz(elapsedRatio: number): number {
+  const elapsed = clampFinite(elapsedRatio, 0, 1);
+  const pulseOnset = smoothstep(0.5, 0.8333, elapsed);
+  const criticalFactor = smoothstep(0.8333, 0.9444, elapsed);
+  return 0.5 + 0.25 * pulseOnset + 0.7 * criticalFactor;
 }
 
 /**
@@ -234,8 +252,9 @@ export function evaluateSunsetBarVisualState(
   prefersReducedMotion: boolean,
   out: SunsetBarVisualState,
 ): SunsetBarVisualState {
-  const elapsed = Number.isFinite(elapsedRatio) ? clamp(elapsedRatio, 0, 1) : 0;
-  const active = Number.isFinite(activeBlend) ? clamp(activeBlend, 0, 1) : 0;
+  const elapsed = clampFinite(elapsedRatio, 0, 1);
+  const active = clampFinite(activeBlend, 0, 1);
+  const phase = finiteOr(pulsePhaseRad, 0);
   const sunJourney = smoothstep(0.05, 0.96, elapsed);
   const warmth = smoothstep(0.45, 0.96, elapsed);
   // Pulse timeline for the 90s track: begins in the last 45s (elapsed 0.5), stays inconspicuous
@@ -248,7 +267,7 @@ export function evaluateSunsetBarVisualState(
   const raysBase = smoothstep(0.32, 0.92, elapsed);
   const pulseStrength = pulseLevel * active;
   const pulseFreqHz = 0.5 + 0.25 * pulseOnset + 0.7 * criticalFactor;
-  const pulseWave = prefersReducedMotion ? 0 : 0.5 - 0.5 * Math.cos(pulsePhaseRad);
+  const pulseWave = prefersReducedMotion ? 0 : 0.5 - 0.5 * Math.cos(phase);
 
   const rimEnvelope = smoothstep(0.8333, 0.9444, elapsed);
   const rimPulse = rimEnvelope * (0.45 + 0.5 * pulseWave) * active;
@@ -267,9 +286,8 @@ export function evaluateSunsetBarVisualState(
     0.78 + 0.24 * haloBase + pulseWave * lerp(0.24, 0.5, criticalFactor) * pulseStrength;
   out.raysScale =
     0.9 + 0.14 * raysBase + pulseWave * lerp(0.18, 0.38, criticalFactor) * pulseStrength;
-  out.raysAngleDeg = prefersReducedMotion ? 0 : ((pulsePhaseRad * 180) / Math.PI) * 0.25;
+  out.raysAngleDeg = prefersReducedMotion ? 0 : ((phase * 180) / Math.PI) * 0.25;
   out.rimGlowAlpha = rimPulse;
-  out.rimGlowBlurPx = 7 + rimEnvelope * (8 + 10 * pulseWave);
   out.vignetteOpacity =
     smoothstep(0.8333, 0.96, elapsed) * (0.58 + 0.28 * criticalFactor * pulseWave) * active;
   return out;
@@ -283,7 +301,6 @@ export interface SunsetColorPalette {
   readonly stroke: string;
   readonly raysTint: string;
   readonly haloBackground: string;
-  readonly rimRgb: string;
 }
 
 function sampleTripletChannel(c0: number, c1: number, c2: number, t: number): number {
@@ -411,14 +428,13 @@ const HALO_MID_WARM = [255, 186, 56, 242, 96, 28, 214, 26, 28] as const;
 const HALO_MID_BLUE = [36, 60, 162, 18, 34, 114, 9, 18, 76] as const;
 const RAYS_WARM = [255, 204, 72, 255, 136, 36, 255, 58, 36] as const;
 const RAYS_BLUE = [80, 112, 212, 44, 68, 164, 28, 48, 128] as const;
-const RIM_WARM = [255, 182, 62, 248, 114, 38, 238, 46, 34] as const;
 
 export function evaluateSunsetColorPalette(
   sunJourney: number,
   bluePulseMix = 0,
 ): SunsetColorPalette {
-  const t = Number.isFinite(sunJourney) ? clamp(sunJourney, 0, 1) : 0;
-  const mix = Number.isFinite(bluePulseMix) ? clamp(bluePulseMix, 0, 1) : 0;
+  const t = clampFinite(sunJourney, 0, 1);
+  const mix = clampFinite(bluePulseMix, 0, 1);
 
   const outerRgb = sampleWarmVsBlueRgb(SUN_OUTER_WARM, SUN_OUTER_BLUE, t, mix);
   const innerRgb = sampleWarmVsBlueRgb(SUN_INNER_WARM, SUN_INNER_BLUE, t, mix);
@@ -428,8 +444,6 @@ export function evaluateSunsetColorPalette(
   const raysRgb = sampleWarmVsBlueRgb(RAYS_WARM, RAYS_BLUE, t, mix);
   const haloCoreRgb = sampleWarmVsBlueRgb(HALO_CORE_WARM, HALO_CORE_BLUE, t, mix);
   const haloMidRgb = sampleWarmVsBlueRgb(HALO_MID_WARM, HALO_MID_BLUE, t, mix);
-  // Track rim glow stays warm-only so it never reads as a dark border
-  const rimRgb = sampleWarmVsBlueRgb(RIM_WARM, RIM_WARM, t, 0);
 
   const richFactor = Math.max(t, mix);
   const coreAlpha = lerp(0.68, 0.96, richFactor).toFixed(2);
@@ -443,7 +457,6 @@ export function evaluateSunsetColorPalette(
     stroke: `rgb(${strokeRgb})`,
     raysTint: `rgb(${raysRgb})`,
     haloBackground: `radial-gradient(circle, rgba(${haloCoreRgb}, ${coreAlpha}) 0%, rgba(${haloMidRgb}, ${midAlpha}) 54%, rgba(${haloMidRgb}, 0) 80%)`,
-    rimRgb,
   };
 }
 
@@ -481,12 +494,11 @@ export function getSunsetHeatTier(
 }
 
 export function formatScore(score: number): string {
-  const safe = Number.isFinite(score) ? Math.max(0, Math.round(score)) : 0;
-  return safe.toLocaleString('en-US');
+  return Math.round(nonNegativeFiniteOr(score, 0)).toLocaleString('en-US');
 }
 
 export function formatDistanceM(distanceM: number): string {
-  const safe = Number.isFinite(distanceM) ? Math.max(0, distanceM) : 0;
+  const safe = nonNegativeFiniteOr(distanceM, 0);
   if (safe >= 1000) {
     return `${(safe / 1000).toFixed(2)} km`;
   }
@@ -501,7 +513,7 @@ export function computeRatio01(current: number, duration: number): number {
 }
 
 export function formatTrianglesCount(triangles: number): string {
-  const safe = Number.isFinite(triangles) ? Math.max(0, Math.round(triangles)) : 0;
+  const safe = Math.round(nonNegativeFiniteOr(triangles, 0));
   if (safe >= 1000) {
     return `${(safe / 1000).toFixed(1)}k`;
   }
@@ -769,15 +781,17 @@ export function formatCampaignGoalDisplay(campaign: CampaignState): CampaignGoal
       goalSubtext: '',
     };
   }
-  const isFinale = campaign.levelNumber >= campaign.totalLevels;
+  const totalLevels = Math.max(1, Math.floor(positiveFiniteOr(campaign.totalLevels, CAMPAIGN_LEVEL_COUNT)));
+  const levelNum = Math.max(1, Math.floor(positiveFiniteOr(campaign.levelNumber, 1)));
+  const isFinale = levelNum >= totalLevels;
   if (isFinale) {
     return {
       goalHeading: 'Story Complete! · Every Gift Delivered',
-      goalSubtext: 'All 12 chapters complete — push off and carve center for Endless Slopes!',
+      goalSubtext: `All ${totalLevels} chapters complete — push off and carve center for Endless Slopes!`,
     };
   }
   return {
-    goalHeading: `Chapter ${campaign.levelNumber} Complete · ${campaign.levelName}`,
+    goalHeading: `Chapter ${levelNum} Complete · ${campaign.levelName}`,
     goalSubtext: 'Push off when ready, then glide through one of the three gates ahead.',
   };
 }
@@ -832,7 +846,7 @@ export function evaluateTransitionVisuals(
   prefersReducedMotion = false,
   presentations?: Partial<Record<BottomMessageId, BottomMessageMotionConfig>>,
 ): TransitionVisualsOut {
-  const p = clamp(tr.phaseProgress, 0, 1);
+  const p = clampFinite(tr.phaseProgress, 0, 1);
   const config = getBottomMessageConfig(getTransitionMessageId(tr), presentations);
 
   if (tr.theme === 'dawn_banner') {
@@ -863,7 +877,7 @@ export function evaluateTransitionVisuals(
   }
 
   // Single source of truth: mirror simulation whiteoutIntensity directly
-  out.veilOpacity = clamp(tr.whiteoutIntensity, 0, 1);
+  out.veilOpacity = clampFinite(tr.whiteoutIntensity, 0, 1);
 
   if (!tr.active || tr.phase === 'none') {
     out.cardOpacity = 0;
@@ -949,12 +963,14 @@ export interface TransitionCopyDisplay {
 }
 
 export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionCopyDisplay {
+  const levelNum = Math.max(1, Math.floor(positiveFiniteOr(tr.levelNumber, 1)));
+  const attempt = Math.max(1, Math.floor(positiveFiniteOr(tr.attemptNumber, 1)));
   switch (tr.kind) {
     case 'timeout':
       return {
         kicker: 'NIGHT HAS FALLEN',
-        title: tr.levelName ? `Chapter ${tr.levelNumber} · ${tr.levelName}` : `Chapter ${tr.levelNumber}`,
-        subtitle: `Back to first light · Try ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
+        title: tr.levelName ? `Chapter ${levelNum} · ${tr.levelName}` : `Chapter ${levelNum}`,
+        subtitle: `Back to first light · Try ${attempt} · Score ${formatScore(tr.snapshotScore)}`,
       };
     case 'endless':
       return {
@@ -964,15 +980,15 @@ export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionC
       };
     case 'next':
       return {
-        kicker: `CHAPTER ${tr.levelNumber} OF ${CAMPAIGN_LEVEL_COUNT}`,
+        kicker: `CHAPTER ${levelNum} OF ${CAMPAIGN_LEVEL_COUNT}`,
         title: tr.levelName,
         subtitle: formatCampaignBandLabel(tr.band),
       };
     case 'replay':
       return {
-        kicker: `REPLAYING CHAPTER ${tr.levelNumber}`,
+        kicker: `REPLAYING CHAPTER ${levelNum}`,
         title: tr.levelName,
-        subtitle: `Try ${tr.attemptNumber} · Score ${formatScore(tr.snapshotScore)}`,
+        subtitle: `Try ${attempt} · Score ${formatScore(tr.snapshotScore)}`,
       };
     case 'restart':
       return {
@@ -1016,14 +1032,16 @@ export interface PauseBookmarkSummary {
 
 export function formatPauseBookmarkSummary(simState: ReadonlySimState): PauseBookmarkSummary {
   if (simState.campaign.active) {
+    const levelNum = Math.max(1, Math.floor(positiveFiniteOr(simState.campaign.levelNumber, 1)));
+    const delivered = Math.round(nonNegativeFiniteOr(simState.deliveredTotal, 0));
     return {
       isCampaign: true,
-      chapterHeading: `Chapter ${simState.campaign.levelNumber}`,
+      chapterHeading: `Chapter ${levelNum}`,
       chapterName: simState.campaign.levelName,
       primaryStatLabel: 'Score',
       primaryStatValue: formatScore(simState.score),
       secondaryStatLabel: 'Delivered',
-      secondaryStatValue: `${simState.deliveredTotal}`,
+      secondaryStatValue: `${delivered}`,
     };
   }
   return {

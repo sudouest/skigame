@@ -1,3 +1,5 @@
+import { clampFinite, nonNegativeFiniteOr } from './math';
+
 export interface ProfilerSnapshot {
   frameMs: number;
   simMs: number;
@@ -45,7 +47,7 @@ export class Profiler {
   };
 
   constructor(options: ProfilerOptions = {}) {
-    this.emaAlpha = options.emaAlpha ?? 0.1;
+    this.emaAlpha = clampFinite(options.emaAlpha, 0, 1, 0.1);
     this.nowMs = options.nowMs ?? (() => performance.now());
   }
 
@@ -54,7 +56,7 @@ export class Profiler {
   }
 
   endFrame(): number {
-    const ms = Math.max(0, this.nowMs() - this.frameStartMs);
+    const ms = nonNegativeFiniteOr(this.nowMs() - this.frameStartMs, 0);
     this.recordFrameMs(ms);
     return ms;
   }
@@ -64,7 +66,7 @@ export class Profiler {
   }
 
   endSim(steps = 1): number {
-    const ms = Math.max(0, this.nowMs() - this.simStartMs);
+    const ms = nonNegativeFiniteOr(this.nowMs() - this.simStartMs, 0);
     this.recordSimMs(ms, steps);
     return ms;
   }
@@ -74,7 +76,7 @@ export class Profiler {
   }
 
   endRender(): number {
-    const ms = Math.max(0, this.nowMs() - this.renderStartMs);
+    const ms = nonNegativeFiniteOr(this.nowMs() - this.renderStartMs, 0);
     this.recordRenderMs(ms);
     return ms;
   }
@@ -84,12 +86,13 @@ export class Profiler {
   }
 
   endStream(): number {
-    const ms = Math.max(0, this.nowMs() - this.streamStartMs);
+    const ms = nonNegativeFiniteOr(this.nowMs() - this.streamStartMs, 0);
     this.recordStreamMs(ms);
     return ms;
   }
 
   recordFrameMs(ms: number): void {
+    if (!Number.isFinite(ms)) return;
     const val = ms < 0 ? 0 : ms;
     this.snapshot.frameMs = val;
     this.snapshot.avgFrameMs =
@@ -103,9 +106,10 @@ export class Profiler {
   }
 
   recordSimMs(ms: number, steps = this.snapshot.simSteps): void {
+    if (!Number.isFinite(ms)) return;
     const val = ms < 0 ? 0 : ms;
     this.snapshot.simMs = val;
-    this.snapshot.simSteps = steps;
+    this.snapshot.simSteps = nonNegativeFiniteOr(steps, this.snapshot.simSteps);
     this.snapshot.avgSimMs =
       this.snapshot.avgSimMs === 0
         ? val
@@ -116,6 +120,7 @@ export class Profiler {
   }
 
   recordRenderMs(ms: number): void {
+    if (!Number.isFinite(ms)) return;
     const val = ms < 0 ? 0 : ms;
     this.snapshot.renderMs = val;
     this.snapshot.avgRenderMs =
@@ -125,6 +130,7 @@ export class Profiler {
   }
 
   recordStreamMs(ms: number): void {
+    if (!Number.isFinite(ms)) return;
     this.snapshot.streamMs = ms < 0 ? 0 : ms;
   }
 

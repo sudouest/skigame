@@ -245,9 +245,10 @@ export function mountSkiGame(
     blizzardEnabled: false,
     physicsRuntime,
   });
-  const renderer = new ThreeRenderer(viewportEl, eventBus, profiler);
+  const renderer = new ThreeRenderer(viewportEl, eventBus);
 
   const capabilities = detectDeviceInputCapabilities();
+  let disposed = false;
   let currentSeed = 1337;
   let overlayMode: OverlayMode = 'cover';
   let highestUnlockedChapter = readHighestUnlockedChapter();
@@ -398,7 +399,7 @@ export function mountSkiGame(
     tiltActivatedAutomatically = true;
     // Called synchronously inside the user tap gesture so iOS requestPermission() succeeds
     void input.enableTilt().then((status) => {
-      if (!tiltActivatedAutomatically) return;
+      if (disposed || !tiltActivatedAutomatically) return;
       if (status === 'denied') {
         tiltActivatedAutomatically = false;
         savedSteeringPref = 'standard';
@@ -485,7 +486,7 @@ export function mountSkiGame(
     }, 'play');
   };
 
-  const returnToMenu = (): void => {
+  const returnToMenu = (targetOverlay: 'start' | 'cover' = 'start'): void => {
     const targetLevel = isChapterUnlocked(selectedChapter, highestUnlockedChapter, devModeEnabled)
       ? selectedChapter
       : 1;
@@ -495,7 +496,7 @@ export function mountSkiGame(
         campaignLevel: targetLevel,
         forkMode: devModeEnabled ? sim.getForkMode() : 'normal',
       });
-    }, 'start');
+    }, targetOverlay);
   };
 
   const applyStageWalkthroughReset = (stageId: string, forkMode: TrailForkMode): void => {
@@ -544,6 +545,7 @@ export function mountSkiGame(
     if (enabled) {
       // Invoke enableTilt() synchronously inside the UI click handler for iOS gesture activation
       void input.enableTilt().then((status) => {
+        if (disposed) return;
         if (status === 'waiting' || status === 'active') {
           savedSteeringPref = 'tilt';
           writeSavedSteeringPref('tilt');
@@ -651,11 +653,14 @@ export function mountSkiGame(
               }, 'preserveStartOrPlay');
             },
             onJumpToGoal: () => {
-              if (!sim.getState().campaign.active) {
+              const switchedMode = !sim.getState().campaign.active;
+              if (switchedMode) {
                 sim.startCampaignLevel(sim.getCurrentCampaignLevel(), 'qa');
               }
               if (sim.jumpToGoalStageForQA()) {
                 transitionRun(() => true, 'play', { resetSteerHint: false });
+              } else if (switchedMode) {
+                syncPostResetPresentation();
               }
             },
             onSelectStage: (stageId: string) => {
@@ -701,11 +706,19 @@ export function mountSkiGame(
     if (!devModeEnabled && selectedChapter > highestUnlockedChapter) {
       selectedChapter = highestUnlockedChapter;
     }
-    if (
-      (overlayMode === 'start' || overlayMode === 'cover') &&
-      (sim.getForkMode() !== 'normal' || sim.getStartStageId() !== DEFAULT_ENTRY_STAGE_ID)
+    const curState = sim.getState();
+    const isLockedCampaignRun =
+      curState.campaign.active &&
+      !isChapterUnlocked(curState.campaign.levelNumber, highestUnlockedChapter, false);
+    if (overlayMode === 'start' || overlayMode === 'cover') {
+      if (sim.getForkMode() !== 'normal' || !curState.campaign.active || isLockedCampaignRun) {
+        returnToMenu(overlayMode);
+      }
+    } else if (
+      (overlayMode === 'playing' || overlayMode === 'paused') &&
+      (isLockedCampaignRun || sim.getForkMode() !== 'normal')
     ) {
-      returnToMenu();
+      returnToMenu('start');
     }
   };
 
@@ -753,6 +766,7 @@ export function mountSkiGame(
 
   loop = new FixedLoop({
     fixedDt: FIXED_DT,
+    maxSubSteps: 5,
     profiler,
     onBeforeFrame: (rawDtSec: number) => {
       lastRawDtSec = rawDtSec;
@@ -765,14 +779,9 @@ export function mountSkiGame(
 
       const curTiltStatus = input.tiltStatus;
       if (curTiltStatus !== lastObservedTiltStatus) {
-        if (curTiltStatus === 'no-sensor') {
-          if (tiltActivatedAutomatically) {
-            tiltActivatedAutomatically = false;
-            input.disableTilt(); // Silent fallback to Standard without warning badge/toast
-          } else {
-            savedSteeringPref = 'standard';
-            writeSavedSteeringPref('standard');
-          }
+        if (curTiltStatus === 'no-sensor' && tiltActivatedAutomatically) {
+          tiltActivatedAutomatically = false;
+          input.disableTilt(); // Silent fallback to Standard without warning badge/toast
         }
         lastObservedTiltStatus = input.tiltStatus;
       }
@@ -831,7 +840,8 @@ export function mountSkiGame(
     onFixedStep: (dt: number) => {
       const prevGen = sim.getState().worldGeneration;
       sim.step(dt, intent);
-      const nextGen = sim.getState().worldGeneration;
+      const nextState = sim.getState();
+      const nextGen = nextState.worldGeneration;
       if (nextGen !== prevGen || nextGen !== lastObservedWorldGeneration) {
         lastObservedWorldGeneration = nextGen;
         clearIntent();
@@ -841,6 +851,9 @@ export function mountSkiGame(
         intent.pushOff = false;
         intent.pushOffDir = 0;
         intent.pushOffPower = 0.5;
+      }
+      if (nextState.gameOver && overlayMode === 'playing') {
+        setPlaybackState('gameover');
       }
     },
     onRender: (alpha: number, frameDtSec: number) => {
@@ -908,6 +921,8 @@ export function mountSkiGame(
     const w = viewportEl.clientWidth || window.innerWidth;
     const h = viewportEl.clientHeight || window.innerHeight;
     renderer.resize(w, h);
+    input.setViewportSize(w, h);
+    ui.setViewportSize(w, h);
   };
 
   const handleBlur = (): void => {
@@ -1057,6 +1072,8 @@ export function mountSkiGame(
       ready: true,
       setViewport(width: number, height: number): void {
         renderer.resize(width, height);
+        input.setViewportSize(width, height);
+        ui.setViewportSize(width, height);
       },
       async applyScenario(spec: CaptureScenarioInput): Promise<CaptureApplyResult> {
         // Freeze wall-clock rAF stepping so every tick & render is 100% deterministic
@@ -1288,7 +1305,6 @@ export function mountSkiGame(
     captureExposed = true;
   }
 
-  let disposed = false;
   return {
     dispose(): void {
       if (disposed) return;
@@ -1356,19 +1372,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const viewportEl = document.getElementById('viewport');
   const hudRootEl = document.getElementById('hud-root');
   if (viewportEl && hudRootEl) {
+    let pageHidden = false;
+    let mountedApp: SkiGameAppHandle | null = null;
+    let bootedRuntime: JoltRuntime | null = null;
+    const teardown = (): void => {
+      pageHidden = true;
+      mountedApp?.dispose();
+      mountedApp = null;
+      bootedRuntime?.dispose();
+      bootedRuntime = null;
+    };
+    window.addEventListener('pagehide', teardown, { once: true });
+
     void bootPhysicsRuntime()
       .then((physicsRuntime) => {
-        const app = mountSkiGame(viewportEl, hudRootEl, physicsRuntime);
-        window.addEventListener(
-          'pagehide',
-          () => {
-            app.dispose();
-            physicsRuntime.dispose();
-          },
-          { once: true },
-        );
+        if (pageHidden) {
+          physicsRuntime.dispose();
+          return;
+        }
+        bootedRuntime = physicsRuntime;
+        mountedApp = mountSkiGame(viewportEl, hudRootEl, physicsRuntime);
       })
       .catch((err) => {
+        window.removeEventListener('pagehide', teardown);
+        if (pageHidden) return;
         console.error('Failed to initialize physics runtime:', err);
         renderBootErrorCard(hudRootEl);
       });

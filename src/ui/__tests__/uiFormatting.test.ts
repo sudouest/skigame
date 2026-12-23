@@ -20,6 +20,7 @@ import {
   evaluateSunsetColorPalette,
   evaluateTransitionVisuals,
   formatCampaignBandLabel,
+  formatCampaignGoalDisplay,
   formatChapterStampLabel,
   formatControlsHint,
   formatDeliveryScrollCallout,
@@ -917,5 +918,52 @@ describe('UI formatting & architectural isolation', () => {
     expect(getChapterStampCropPosition(1, 'fox')).toBe('22% 50%');
     expect(COVER_CLASP_KEYHOLE_SVG).not.toContain('id="');
     expect(COVER_CLASP_STRAP_SVG).not.toContain('id="');
+  });
+
+  it('sanitizes non-finite sunset/transition inputs and uses dynamic campaign totalLevels (BUG-UI-02, BUG-UI-07, BUG-UI-11)', () => {
+    const sunsetOut = evaluateSunsetBarVisualState(
+      0.9,
+      Number.NaN,
+      1,
+      false,
+      createSunsetBarVisualState(),
+    );
+    for (const val of Object.values(sunsetOut)) {
+      expect(Number.isFinite(val)).toBe(true);
+    }
+
+    const sim = new SkiSimulation({ seed: 11, gameMode: 'campaign', campaignLevel: 1 });
+    const baseState = sim.getState();
+    const trOut = evaluateTransitionVisuals(
+      {
+        ...baseState.campaign.transition,
+        active: true,
+        theme: 'whiteout_angels',
+        phase: 'closing',
+        phaseProgress: Number.NaN,
+        whiteoutIntensity: Number.NaN,
+      },
+      createTransitionVisualsOut(),
+    );
+    expect(Number.isFinite(trOut.veilOpacity)).toBe(true);
+    expect(Number.isFinite(trOut.cardOpacity)).toBe(true);
+    expect(Number.isFinite(trOut.cardLift)).toBe(true);
+    expect(Number.isFinite(trOut.kickerHero)).toBe(true);
+
+    const customGoal = formatCampaignGoalDisplay({
+      ...baseState.campaign,
+      active: true,
+      levelNumber: 5,
+      totalLevels: 5,
+    });
+    expect(customGoal.goalSubtext).toContain('All 5 chapters');
+    expect(customGoal.goalSubtext).not.toContain('All 12 chapters');
+
+    const badSummary = formatPauseBookmarkSummary({
+      ...baseState,
+      deliveredTotal: Number.NaN,
+    });
+    expect(badSummary.secondaryStatValue).toBe('0');
+    sim.dispose();
   });
 });
