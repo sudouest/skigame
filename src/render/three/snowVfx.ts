@@ -69,7 +69,7 @@ export const SNOW_SPRITE_UV_RECTS: Readonly<Record<SnowSpriteCell, SnowSpriteUvR
     uScale: SNOW_CELL_UV,
     vScale: SNOW_CELL_UV,
   },
-  // (0, 1) Bottom-left: soft gouache snow puff with subtle slate-blue rim (#6c86a3)
+  // (0, 1) Bottom-left: simple soft gouache snow pellet with subtle slate-blue edge (#6c86a3)
   snowPuff: {
     uOffset: SNOW_PAD_UV,
     vOffset: SNOW_PAD_UV,
@@ -330,20 +330,19 @@ function createHeadlessSnowAtlasData(size = HEADLESS_FALLBACK_ATLAS_SIZE): Uint8
     return [r, g, b, a];
   });
 
-  // (0, 1) Soft gouache snow puff with slate-blue rim (#6c86a3)
+  // (0, 1) Simple soft radial snow pellet / fleck (no cloud lobes or swirls)
   paintCell(0, 1, (u, v) => {
-    const r = Math.hypot(u * 0.92, (v + 0.06) * 1.08);
-    if (r > 0.95) return null;
-    if (r > 0.76) {
-      const a = Math.round(clamp((0.95 - r) / 0.19, 0, 1) * 235);
-      return [108, 134, 163, a];
-    }
-    const shade = clamp(r / 0.76, 0, 1);
+    const r = Math.hypot(u, v);
+    if (r > 0.88) return null;
+    const t = clamp(r / 0.88, 0, 1);
+    const soft = 1 - t * t * (3 - 2 * t);
+    const a = Math.round(clamp(soft * 1.15, 0, 1) * 242);
+    const rim = clamp((t - 0.55) / 0.45, 0, 1);
     return [
-      Math.round(lerp(252, 220, shade)),
-      Math.round(lerp(254, 234, shade)),
-      Math.round(lerp(255, 248, shade)),
-      248,
+      Math.round(lerp(253, 148, rim)),
+      Math.round(lerp(254, 174, rim)),
+      Math.round(lerp(255, 202, rim)),
+      a,
     ];
   });
 
@@ -431,19 +430,19 @@ function drawBrowserFallbackSnowAtlas(ctx: CanvasRenderingContext2D): void {
     ctx.restore();
   }
 
-  // (0, 1) Soft gouache snow puff with slate-blue rim (#6c86a3)
+  // (0, 1) Simple soft radial snow pellet / fleck (no cloud lobes or swirls)
   {
     const cx = half * 0.5;
-    const cy = half + half * 0.52;
-    ctx.fillStyle = '#f4faff';
-    ctx.strokeStyle = '#6c86a3';
-    ctx.lineWidth = 7;
+    const cy = half + half * 0.5;
+    const grad = ctx.createRadialGradient(cx - 8, cy - 8, 8, cx, cy, 88);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+    grad.addColorStop(0.52, 'rgba(232, 244, 253, 0.92)');
+    grad.addColorStop(0.78, 'rgba(148, 174, 202, 0.56)');
+    grad.addColorStop(1, 'rgba(108, 134, 163, 0)');
+    ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(cx - 46, cy + 16, 44, 0, Math.PI * 2);
-    ctx.arc(cx + 46, cy + 14, 42, 0, Math.PI * 2);
-    ctx.arc(cx, cy - 18, 56, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 88, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
   }
 
   // (1, 1) Sweeping calligraphic spindrift curl
@@ -700,7 +699,7 @@ export class SnowVfx {
       color: 0xffffff,
       map: this.snowTexture,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.88,
       depthWrite: false,
       side: THREE.DoubleSide,
       fog: false,
@@ -745,7 +744,7 @@ export class SnowVfx {
       color: 0xffffff,
       map: this.snowTexture,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.72,
       depthWrite: false,
       side: THREE.DoubleSide,
       fog: true,
@@ -787,7 +786,7 @@ export class SnowVfx {
       this.py[i] = ly;
       this.pz[i] = lz;
       this.fallSpeed[i] = rng.nextRange(4.8, 9.4);
-      this.sizeScale[i] = rng.nextRange(0.72, 1.38);
+      this.sizeScale[i] = rng.nextRange(0.72, 1.32);
       this.phase[i] = rng.nextRange(0, Math.PI * 2);
       this.flutterFreq[i] = rng.nextRange(1.1, 2.7);
       this.spinSpeed[i] = rng.nextRange(-1.8, 1.8);
@@ -1020,7 +1019,7 @@ export class SnowVfx {
     const style = resolveSnowStyleId(simState, whiteout);
     this.currentStyle = style;
 
-    const styleCountScale = style === 'sunny' ? 1.45 : style === 'crisp' ? 1.55 : 1.45;
+    const styleCountScale = style === 'sunny' ? 2.55 : style === 'crisp' ? 1.5 : 1.45;
     const baseSnowCount =
       weather.snowParticleCount > 0 ? Math.round(weather.snowParticleCount * styleCountScale) : 0;
     const targetCount = Math.min(
@@ -1098,12 +1097,13 @@ export class SnowVfx {
 
     const fallMult =
       style === 'sunny'
-        ? 0.36
+        ? 0.34
         : style === 'crisp'
           ? 0.72
           : 1.15 + whiteout * 0.55;
-    const flutterAmp = style === 'sunny' ? 1.05 : style === 'crisp' ? 2.15 : 3.35;
-    const styleAlpha = style === 'sunny' ? 0.80 : style === 'crisp' ? 0.88 : 0.92;
+    const flutterAmp = style === 'sunny' ? 0.95 : style === 'crisp' ? 2.05 : 3.25;
+    const styleAlpha = style === 'sunny' ? 0.84 : style === 'crisp' ? 0.68 : 0.72;
+    const fogDensity = this.fog.density;
 
     const rectFlake = SNOW_SPRITE_UV_RECTS.snowflake;
     const rectGlint = SNOW_SPRITE_UV_RECTS.starGlint;
@@ -1162,15 +1162,17 @@ export class SnowVfx {
         axZ_z = -camFwdZ;
       }
 
-      // Smooth per-instance alpha fading: box edges (0.74..1.0), near lens (1.2..3.0m), far (22..32m)
+      // Smooth ambient alpha fading: box edges (0.74..1.0), raised near-lens (2.4..5.4m), far (22..32m), and scene fog blend
       const edgeNorm = Math.max(
         Math.abs(dx) / halfW,
         Math.abs(dy) / halfH,
         Math.abs(dz) / halfD,
       );
       const boxFade = 1 - smootherstep(0.74, 1.0, edgeNorm);
-      const nearFade = smootherstep(1.2, 3.0, dist);
+      const nearFade = smootherstep(2.4, 5.4, dist);
       const farFade = 1 - smootherstep(22.0, 32.0, dist);
+      const fogArg = fogDensity * dist;
+      const fogFade = Math.exp(-(fogArg * fogArg));
 
       // Apparent velocity (V_particle - V_camera) projected onto billboard plane perpendicular to axZ
       const relVx = pvx - camVx;
@@ -1192,76 +1194,80 @@ export class SnowVfx {
       let cg: number;
       let cb: number;
       let twinkle = 1;
+      let particleAlphaScale = 1;
 
       if (style === 'sunny') {
-        if (k < 0.72) {
-          // Warm sunlit 4-point diamond-dust star glint
+        if (k < 0.80) {
+          // Gentle sunlit champagne-gold & ivory 4-point diamond-dust star glint
           rect = rectGlint;
-          baseW = 0.21 * scaleRand;
-          stretch = 1 + clamp((screenSpeed - 12.0) * 0.045, 0, 1.35);
-          cr = 1.0;
-          cg = 0.96;
-          cb = 0.84;
-          twinkle = 0.56 + 0.44 * Math.sin(simT * (this.flutterFreq[i]! * 1.9) + this.phase[i]!);
-        } else {
-          // Soft airy sunlit gouache snow puff
-          rect = rectPuff;
-          baseW = 0.19 * scaleRand;
+          baseW = 0.24 * scaleRand;
           stretch = 1 + clamp((screenSpeed - 14.0) * 0.035, 0, 1.15);
-          cr = 0.98;
+          cr = 1.0;
+          cg = 0.94;
+          cb = 0.72;
+          twinkle = 0.725 + 0.275 * Math.sin(simT * (this.flutterFreq[i]! * 1.8) + this.phase[i]!);
+        } else {
+          // Subtle airborne sunlit snow mote
+          rect = rectPuff;
+          baseW = 0.11 * scaleRand;
+          stretch = 1 + clamp((screenSpeed - 14.0) * 0.03, 0, 1.1);
+          cr = 0.99;
           cg = 0.99;
           cb = 1.0;
+          particleAlphaScale = 0.68;
         }
       } else if (style === 'crisp') {
-        if (k < 0.56) {
-          // Crisp Nordic paper-cut 6-point fluttering snowflake
+        if (k < 0.48) {
+          // Restrained Nordic paper-cut 6-point fluttering snowflake
           rect = rectFlake;
-          baseW = 0.26 * scaleRand;
-          stretch = 1 + clamp((screenSpeed - 6.0) * 0.055, 0, 1.65);
+          baseW = 0.165 * scaleRand;
+          stretch = 1 + clamp((screenSpeed - 7.0) * 0.045, 0, 1.5);
           cr = 0.95;
           cg = 0.98;
           cb = 1.0;
-        } else if (k < 0.85) {
-          // Soft slate-rimmed snow puff
+        } else if (k < 0.88) {
+          // Simple soft alpine snow pellet
           rect = rectPuff;
-          baseW = 0.23 * scaleRand;
-          stretch = 1 + clamp((screenSpeed - 5.0) * 0.07, 0, 1.9);
-          cr = 0.92;
+          baseW = 0.135 * scaleRand;
+          stretch = 1 + clamp((screenSpeed - 5.5) * 0.06, 0, 1.75);
+          cr = 0.93;
           cg = 0.97;
           cb = 1.0;
         } else {
-          // Crystalline ice glint / light streak
+          // Subtle crystalline ice glint / light streak
           rect = rectGlint;
-          baseW = 0.14 * scaleRand;
-          stretch = 1.1 + clamp((screenSpeed - 3.5) * 0.095, 0, 2.5);
-          cr = 0.88;
+          baseW = 0.115 * scaleRand;
+          stretch = 1.08 + clamp((screenSpeed - 4.0) * 0.08, 0, 2.2);
+          cr = 0.90;
           cg = 0.96;
           cb = 1.0;
-          twinkle = 0.72 + 0.28 * Math.sin(simT * 3.4 + this.phase[i]!);
+          twinkle = 0.725 + 0.275 * Math.sin(simT * 3.1 + this.phase[i]!);
         }
       } else {
-        // Blizzard / whiteout: layered broad snow puffs + wind-driven flakes + fast tapered streaks
-        if (k < 0.48) {
+        // Blizzard / whiteout: dense simple soft snow pellets + subtle flakes + wind-elongated streaks
+        if (k < 0.62) {
           rect = rectPuff;
-          baseW = 0.30 * scaleRand;
-          stretch = 1 + clamp(screenSpeed * 0.075 + blizzardDim * 0.55 + whiteout * 0.85, 0, 2.5);
+          baseW = 0.13 * scaleRand;
+          stretch = 1.15 + clamp(screenSpeed * 0.095 + blizzardDim * 0.65 + whiteout * 1.0, 0, 2.9);
           cr = 0.94;
           cg = 0.97;
           cb = 1.0;
-        } else if (k < 0.80) {
+        } else if (k < 0.86) {
           rect = rectFlake;
-          baseW = 0.21 * scaleRand;
-          stretch = 1.2 + clamp(screenSpeed * 0.11 + blizzardDim * 0.75 + whiteout * 1.05, 0, 3.0);
+          baseW = 0.135 * scaleRand;
+          stretch = 1.15 + clamp(screenSpeed * 0.09 + blizzardDim * 0.6 + whiteout * 0.9, 0, 2.5);
           cr = 0.96;
           cg = 0.99;
           cb = 1.0;
+          particleAlphaScale = 0.88;
         } else {
           rect = rectGlint;
-          baseW = 0.14 * scaleRand;
-          stretch = 1.45 + clamp(screenSpeed * 0.16 + blizzardDim * 1.0 + whiteout * 1.4, 0, 4.2);
+          baseW = 0.095 * scaleRand;
+          stretch = 1.4 + clamp(screenSpeed * 0.145 + blizzardDim * 0.9 + whiteout * 1.3, 0, 3.8);
           cr = 0.92;
           cg = 0.97;
           cb = 1.0;
+          particleAlphaScale = 0.9;
         }
       }
 
@@ -1388,7 +1394,7 @@ export class SnowVfx {
       // Slightly soften alpha on very long streaks so driving storm snow feels silky, not solid bars
       const streakSoften = 1 - clamp((stretch - 2.2) * 0.08, 0, 0.22);
       this.snowAlphas[i] = clamp(
-        styleAlpha * boxFade * nearFade * farFade * twinkle * streakSoften,
+        styleAlpha * particleAlphaScale * boxFade * nearFade * farFade * fogFade * twinkle * streakSoften,
         0,
         1,
       );
@@ -1424,14 +1430,14 @@ export class SnowVfx {
     if (style === 'blizzard') {
       const stormBoost = Math.max(weather.blizzardIntensity, whiteout);
       targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, Math.round(44 + 12 * stormBoost));
-      strength = clamp(0.76 + 0.24 * stormBoost, 0, 1);
+      strength = clamp(0.60 + 0.22 * stormBoost, 0, 0.82);
     } else if (style === 'crisp') {
       targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, 26);
-      strength = 0.52;
+      strength = 0.42;
     } else if (weather.snowParticleCount > 0 && windSpeed > 3.2) {
       // Subtle wisps only if sunny stage experiences a gusty crosswind; off in calm sunny
       targetCount = 10;
-      strength = clamp((windSpeed - 3.2) * 0.12, 0.12, 0.28);
+      strength = clamp((windSpeed - 3.2) * 0.1, 0.1, 0.24);
     }
 
     if (
@@ -1588,12 +1594,12 @@ export class SnowVfx {
 
       const edgeNorm = Math.max(Math.abs(dx) / halfW, Math.abs(dz) / halfD);
       const boxFade = 1 - smootherstep(0.68, 1.0, edgeNorm);
-      const nearFade = smootherstep(1.8, 4.6, dist);
+      const nearFade = smootherstep(2.6, 6.0, dist);
       const farFade = 1 - smootherstep(24.0, 38.0, dist);
       const gustPulse = 0.68 + 0.32 * Math.sin(ph);
 
       this.sdAlphas[i] = clamp(
-        strength * 0.74 * boxFade * nearFade * farFade * gustPulse,
+        strength * 0.62 * boxFade * nearFade * farFade * gustPulse,
         0,
         1,
       );

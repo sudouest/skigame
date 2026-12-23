@@ -245,17 +245,18 @@ describe('SnowVfx world-space storybook weather spike', () => {
         expect(a).toBeGreaterThanOrEqual(0);
         expect(a).toBeLessThanOrEqual(1);
 
-        if (dist <= 1.2 || dist >= 32.0) {
+        if (dist <= 2.4 || dist >= 32.0) {
           expect(a).toBeCloseTo(0, 5);
           sawFadedEdgeOrDist = true;
         } else if (edgeNorm > 0.92) {
           expect(a).toBeLessThan(0.35);
           sawFadedEdgeOrDist = true;
-        } else if (dist > 5 && dist < 18 && edgeNorm < 0.6) {
+        } else if (dist > 6 && dist < 17 && edgeNorm < 0.6) {
           const isGlint =
             approxEq(uvAttr.getX(i), SNOW_SPRITE_UV_RECTS.starGlint.uOffset) &&
             approxEq(uvAttr.getY(i), SNOW_SPRITE_UV_RECTS.starGlint.vOffset);
-          expect(a).toBeGreaterThan(isGlint ? 0.3 : 0.7);
+          expect(a).toBeGreaterThan(isGlint ? 0.25 : 0.45);
+          expect(a).toBeLessThanOrEqual(0.72);
           if (!isGlint) {
             sawFullMidAlpha = true;
           }
@@ -263,6 +264,61 @@ describe('SnowVfx world-space storybook weather spike', () => {
       }
       expect(sawFullMidAlpha).toBe(true);
       expect(sawFadedEdgeOrDist).toBe(true);
+
+      // Verify atmospheric fog density blend attenuates distant flakes monotonically
+      const clearFog = makeWeatherState({
+        activeStageId: 'granite-gorge',
+        activeWeather: {
+          profileId: 'weather_crisp_mountain',
+          snowParticleCount: 120,
+          windLateral: 0,
+          fogDistanceM: 260,
+          blizzardDim: 0.12,
+        },
+      });
+      const denseFog = makeWeatherState({
+        activeStageId: 'granite-gorge',
+        activeWeather: {
+          profileId: 'weather_crisp_mountain',
+          snowParticleCount: 120,
+          windLateral: 0,
+          fogDistanceM: 65,
+          blizzardDim: 0.12,
+        },
+      });
+      h.snowVfx.reset();
+      h.snowVfx.sync(clearFog, h.camera, 1 / 60);
+      let clearFarAlphaSum = 0;
+      let farSamples = 0;
+      for (let i = 0; i < h.snowVfx.instancedMesh.count; i++) {
+        h.snowVfx.instancedMesh.getMatrixAt(i, mat);
+        const dist = Math.hypot(
+          mat.elements[12]! - camPos.x,
+          mat.elements[13]! - camPos.y,
+          mat.elements[14]! - camPos.z,
+        );
+        if (dist > 14 && dist < 24) {
+          clearFarAlphaSum += alphaAttr.getX(i);
+          farSamples++;
+        }
+      }
+      expect(farSamples).toBeGreaterThan(10);
+
+      h.snowVfx.reset();
+      h.snowVfx.sync(denseFog, h.camera, 1 / 60);
+      let denseFarAlphaSum = 0;
+      for (let i = 0; i < h.snowVfx.instancedMesh.count; i++) {
+        h.snowVfx.instancedMesh.getMatrixAt(i, mat);
+        const dist = Math.hypot(
+          mat.elements[12]! - camPos.x,
+          mat.elements[13]! - camPos.y,
+          mat.elements[14]! - camPos.z,
+        );
+        if (dist > 14 && dist < 24) {
+          denseFarAlphaSum += alphaAttr.getX(i);
+        }
+      }
+      expect(denseFarAlphaSum / farSamples).toBeLessThan((clearFarAlphaSum / farSamples) * 0.9);
     } finally {
       h.cleanup();
     }
@@ -406,12 +462,12 @@ describe('SnowVfx world-space storybook weather spike', () => {
       const mat = new THREE.Matrix4();
       const color = new THREE.Color();
 
-      // 1. Sunny: sparse diamond dust (starGlint + snowPuff), warm tint, ~1.0 stretch at rest
+      // 1. Sunny: gentle lifted diamond dust (starGlint + tiny snow pellets), warm champagne-gold tint, ~1.0 stretch at rest
       h.snowVfx.sync(sunnyState, h.camera, 1 / 60);
       const sunnyCount = h.snowVfx.instancedMesh.count;
       expect(h.snowVfx.activeStyle).toBe('sunny');
-      expect(sunnyCount).toBeGreaterThan(20);
-      expect(sunnyCount).toBeLessThan(60);
+      expect(sunnyCount).toBeGreaterThan(45);
+      expect(sunnyCount).toBeLessThan(85);
       let sunnyGlints = 0;
       let sunnyFlakes = 0;
       let sunnyStretchSum = 0;
@@ -421,7 +477,7 @@ describe('SnowVfx world-space storybook weather spike', () => {
         if (approxEq(u, SNOW_SPRITE_UV_RECTS.starGlint.uOffset) && approxEq(v, SNOW_SPRITE_UV_RECTS.starGlint.vOffset)) {
           sunnyGlints++;
           h.snowVfx.instancedMesh.getColorAt(i, color);
-          expect(color.r).toBeGreaterThan(color.b); // warm ivory/gold tint
+          expect(color.r).toBeGreaterThan(color.b); // warm champagne-gold/ivory tint
         } else if (approxEq(u, SNOW_SPRITE_UV_RECTS.snowflake.uOffset) && approxEq(v, SNOW_SPRITE_UV_RECTS.snowflake.vOffset)) {
           sunnyFlakes++;
         }
@@ -429,44 +485,52 @@ describe('SnowVfx world-space storybook weather spike', () => {
         const { sx, sy } = extractColumnLengths(mat);
         sunnyStretchSum += sy / sx;
       }
-      expect(sunnyGlints).toBeGreaterThan(sunnyCount * 0.5);
+      expect(sunnyGlints).toBeGreaterThan(sunnyCount * 0.65);
       expect(sunnyFlakes).toBe(0);
       expect(sunnyStretchSum / sunnyCount).toBeLessThan(1.1);
 
-      // 2. Crisp mountain: moderate density with majority 6-point folk snowflakes
+      // 2. Crisp mountain: restrained ambient 6-point folk snowflakes + soft pellets
       h.snowVfx.sync(crispState, h.camera, 1 / 60);
       const crispCount = h.snowVfx.instancedMesh.count;
       expect(h.snowVfx.activeStyle).toBe('crisp');
       expect(crispCount).toBeGreaterThan(sunnyCount);
       let crispFlakes = 0;
+      let crispMaxWidth = 0;
       for (let i = 0; i < crispCount; i++) {
         const u = uvAttr.getX(i);
         const v = uvAttr.getY(i);
         if (approxEq(u, SNOW_SPRITE_UV_RECTS.snowflake.uOffset) && approxEq(v, SNOW_SPRITE_UV_RECTS.snowflake.vOffset)) {
           crispFlakes++;
         }
+        h.snowVfx.instancedMesh.getMatrixAt(i, mat);
+        const { sx } = extractColumnLengths(mat);
+        if (sx > crispMaxWidth) crispMaxWidth = sx;
       }
-      expect(crispFlakes).toBeGreaterThan(crispCount * 0.45);
+      expect(crispFlakes).toBeGreaterThan(crispCount * 0.38);
+      expect(crispMaxWidth).toBeLessThan(0.25);
 
-      // 3. Blizzard: dense layered driving snow with strong wind stretch
+      // 3. Blizzard: dense simple soft snow pellets + wind-elongated streaks with compact non-blobby widths
       h.snowVfx.sync(blizzardState, h.camera, 1 / 60);
       const blizzardCount = h.snowVfx.instancedMesh.count;
       expect(h.snowVfx.activeStyle).toBe('blizzard');
       expect(blizzardCount).toBeGreaterThan(crispCount);
       expect(blizzardCount).toBeLessThanOrEqual(MAX_SNOW_PARTICLES);
-      let blizzardPuffs = 0;
+      let blizzardPellets = 0;
       let blizzardStretchSum = 0;
+      let blizzardMaxWidth = 0;
       for (let i = 0; i < blizzardCount; i++) {
         const u = uvAttr.getX(i);
         const v = uvAttr.getY(i);
         if (approxEq(u, SNOW_SPRITE_UV_RECTS.snowPuff.uOffset) && approxEq(v, SNOW_SPRITE_UV_RECTS.snowPuff.vOffset)) {
-          blizzardPuffs++;
+          blizzardPellets++;
         }
         h.snowVfx.instancedMesh.getMatrixAt(i, mat);
         const { sx, sy } = extractColumnLengths(mat);
+        if (sx > blizzardMaxWidth) blizzardMaxWidth = sx;
         blizzardStretchSum += sy / sx;
       }
-      expect(blizzardPuffs).toBeGreaterThan(blizzardCount * 0.35);
+      expect(blizzardPellets).toBeGreaterThan(blizzardCount * 0.5);
+      expect(blizzardMaxWidth).toBeLessThan(0.22);
       expect(blizzardStretchSum / blizzardCount).toBeGreaterThan(1.8);
     } finally {
       h.cleanup();
