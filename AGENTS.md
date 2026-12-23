@@ -46,6 +46,7 @@ Start with [docs/kb/INDEX.md](docs/kb/INDEX.md) for the full map, then jump dire
 - **Node-safe headless renderer:** `ThreeRenderer` must construct and run with `headless: true` in Node/Vitest; guard browser-only APIs (`document`, `Image`, canvas loading) with `typeof document !== 'undefined'`.
 - **Trail spline & height parity:** Maintain `|k(s)| * (halfWidth + skirtWidth) <= 0.395`, `|yawRad| <= 60°` (`<= 48°` at fork seams), and flat fork seams (`k = 0, bank = 0`). Query `MountainField` / `TerrainFieldView` directly (never `evaluateSurfaceAtX()` for terrain/prop parity).
 - **Trimmed render barrel:** External consumers (i.e. `src/main.ts`) import `ThreeRenderer` from `src/render/three/index.ts`; internal render modules import peers directly to avoid cycles.
+- **Prefer trusted dependencies over hand-rolled tooling:** Do not hand-roll image codecs, protocol clients, CLI parsers, or build infrastructure just to avoid adding a package. Favor well-maintained libraries (e.g. `sharp`, `playwright-core`) or Node built-ins (`node:util` `parseArgs`), checking with the user when adding a non-obvious dependency. Keep runtime hot-loop game code (`src/core/noise.ts`, `src/core/rng.ts`, `sim`/`render` 60 Hz hot paths) lean and zero-alloc.
 
 ## Verification Commands
 
@@ -77,7 +78,7 @@ For fast targeted iteration, run individual suites with `npx vitest run <path>`,
 
 ## Visual Frame-Capture CLI (`npm run capture`)
 
-Use the zero-dependency CDP capture CLI ([scripts/captureFrames.ts](scripts/captureFrames.ts) + declarative catalog [scripts/captureScenarios.ts](scripts/captureScenarios.ts)) to render deterministic WebGL2 frames and multi-frame contact sheets under headless Chromium:
+Use the CDP capture CLI ([scripts/captureFrames.ts](scripts/captureFrames.ts) + declarative catalog [scripts/captureScenarios.ts](scripts/captureScenarios.ts)) to render deterministic WebGL2 frames and multi-frame contact sheets under headless Chromium:
 
 ```bash
 # List all registered scenarios and groups
