@@ -84,6 +84,7 @@ export class CollisionSystem {
   private hitHazardIndex = -1;
 
   private readonly bumperFrameScratch: SpineFrameOut = createSpineFrameOut();
+  private bestBumperScratch: SpineForkMeta | null = null;
   private readonly goalBumperScratch: {
     hasFork: boolean;
     leftStageId: string | null;
@@ -368,10 +369,10 @@ export class CollisionSystem {
     const prevSeg = this.trailWindow.prev;
     const currFork = currSeg.fork;
     const prevFork = prevSeg?.fork ?? null;
-    let best: SpineForkMeta | null = currFork.hasFork ? currFork : null;
-    let bestDistSq = best
-      ? (wx - best.seamWorldX) * (wx - best.seamWorldX) +
-        (wz - best.seamWorldZ) * (wz - best.seamWorldZ)
+    this.bestBumperScratch = currFork.hasFork ? currFork : null;
+    let bestDistSq = this.bestBumperScratch
+      ? (wx - this.bestBumperScratch.seamWorldX) * (wx - this.bestBumperScratch.seamWorldX) +
+        (wz - this.bestBumperScratch.seamWorldZ) * (wz - this.bestBumperScratch.seamWorldZ)
       : Infinity;
 
     if (prevFork && prevFork.hasFork) {
@@ -379,40 +380,44 @@ export class CollisionSystem {
         (wx - prevFork.seamWorldX) * (wx - prevFork.seamWorldX) +
         (wz - prevFork.seamWorldZ) * (wz - prevFork.seamWorldZ);
       if (dSq < bestDistSq) {
-        best = prevFork;
+        this.bestBumperScratch = prevFork;
         bestDistSq = dSq;
       }
     }
 
-    const checkGoalSegment = (
-      seg: {
-        readonly isGoalStage: boolean;
-        readonly length: number;
-        sampleSpineFrame(s: number, out: SpineFrameOut): void;
-      } | null,
-    ): void => {
-      if (!seg || !seg.isGoalStage) return;
-      seg.sampleSpineFrame(seg.length, this.bumperFrameScratch);
-      const endPose = this.bumperFrameScratch;
-      for (let sign = -1; sign <= 1; sign += 2) {
-        const bx = endPose.posX + sign * GOAL_LANE_BOUNDARY_X * endPose.rightX;
-        const by = endPose.posY + sign * GOAL_LANE_BOUNDARY_X * endPose.rightY;
-        const bz = endPose.posZ + sign * GOAL_LANE_BOUNDARY_X * endPose.rightZ;
-        const dSq = (wx - bx) * (wx - bx) + (wz - bz) * (wz - bz);
-        if (dSq < bestDistSq) {
-          bestDistSq = dSq;
-          this.goalBumperScratch.seamWorldX = bx;
-          this.goalBumperScratch.seamWorldY = by;
-          this.goalBumperScratch.seamWorldZ = bz;
-          this.goalBumperScratch.seamYawRad = endPose.yawRad;
-          best = this.goalBumperScratch;
-        }
-      }
-    };
+    bestDistSq = this.updateBestGoalBumper(currSeg, wx, wz, bestDistSq);
+    this.updateBestGoalBumper(prevSeg, wx, wz, bestDistSq);
+    return this.bestBumperScratch;
+  }
 
-    checkGoalSegment(currSeg);
-    checkGoalSegment(prevSeg);
-    return best;
+  private updateBestGoalBumper(
+    seg: {
+      readonly isGoalStage: boolean;
+      readonly length: number;
+      sampleSpineFrame(s: number, out: SpineFrameOut): void;
+    } | null,
+    wx: number,
+    wz: number,
+    bestDistSq: number,
+  ): number {
+    if (!seg || !seg.isGoalStage) return bestDistSq;
+    seg.sampleSpineFrame(seg.length, this.bumperFrameScratch);
+    const endPose = this.bumperFrameScratch;
+    for (let sign = -1; sign <= 1; sign += 2) {
+      const bx = endPose.posX + sign * GOAL_LANE_BOUNDARY_X * endPose.rightX;
+      const by = endPose.posY + sign * GOAL_LANE_BOUNDARY_X * endPose.rightY;
+      const bz = endPose.posZ + sign * GOAL_LANE_BOUNDARY_X * endPose.rightZ;
+      const dSq = (wx - bx) * (wx - bx) + (wz - bz) * (wz - bz);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        this.goalBumperScratch.seamWorldX = bx;
+        this.goalBumperScratch.seamWorldY = by;
+        this.goalBumperScratch.seamWorldZ = bz;
+        this.goalBumperScratch.seamYawRad = endPose.yawRad;
+        this.bestBumperScratch = this.goalBumperScratch;
+      }
+    }
+    return bestDistSq;
   }
 
   findOverlappingStructure(

@@ -59,6 +59,845 @@ const FORK_OUTWARD_START_RAD = degToRad(38);
 const FORK_OUTWARD_ZERO_RAD = degToRad(46);
 const FORK_RESTORE_START_RAD = degToRad(40);
 const FORK_RESTORE_FULL_RAD = degToRad(47.5);
+const RAD_0_8 = degToRad(0.8);
+const RAD_1_0 = degToRad(1.0);
+const RAD_4_5 = degToRad(4.5);
+const RAD_6 = degToRad(6);
+const RAD_8 = degToRad(8);
+const RAD_10 = degToRad(10);
+const RAD_11 = degToRad(11);
+const RAD_12 = degToRad(12);
+const RAD_14 = degToRad(14);
+const RAD_18 = degToRad(18);
+const RAD_20 = degToRad(20);
+const RAD_26 = degToRad(26);
+const RAD_28 = degToRad(28);
+const RAD_40 = degToRad(40);
+const RAD_44 = degToRad(44);
+const RAD_48 = degToRad(48);
+const RAD_50 = degToRad(50);
+const RAD_57 = degToRad(57);
+const DEG_TO_RAD = Math.PI / 180;
+const TWO_PI = Math.PI * 2;
+const THREE_PI = Math.PI * 3;
+
+function wrapAngleFast(rad: number): number {
+  if (rad >= -Math.PI && rad < Math.PI) return rad;
+  if (rad >= Math.PI && rad < THREE_PI) return rad - TWO_PI;
+  if (rad >= -THREE_PI && rad < -Math.PI) return rad + TWO_PI;
+  return wrapAngle(rad);
+}
+
+interface AvoidRepelOut {
+  pushK: number;
+  dampPos: number;
+  dampNeg: number;
+  urgentSign: number;
+  urgentStrength: number;
+  pitchBiasRad: number;
+}
+
+// Module-private zero-alloc build context hoisted out of TrailSpine constructor so V8 TurboFan
+// compiles & inlines the RK2 LUT integration helpers once instead of creating closures per spine.
+// Float fields start non-integer (0.5/1.5) so V8 allocates a stable Double-field Map on first use.
+const SPINE_BUILD_CTX = {
+  isGoalStage: false,
+  isLevelEntry: false,
+  isForkChild: false,
+  hasFork: false,
+  length: 0.5,
+  skirtWidth: 0.5,
+  startHalfWidth: 0.5,
+  baseHalfWidth: 0.5,
+  endHalfWidthValue: 0.5,
+  hasDivider: false,
+  dividerStartS: 0.5,
+  dividerEndS: 0.5,
+  dividerMaxHalfWidth: 0.5,
+  sepSign: 0,
+  midBranchYawRad: 0.5,
+  exitBranchYawRad: 0.5,
+  bisectorYawRad: 0.5,
+  leadsToGoalStage: false,
+  hasTwinInAvoid: false,
+  seamWorldX: 0.5,
+  seamWorldZ: 0.5,
+  seamYawRad: 0.5,
+  clampedBisectorRad: 0.5,
+  clampedBisectorRightX: 1.5,
+  clampedBisectorRightZ: 0.5,
+  divEndS: 0.5,
+  lobeCount: 0,
+  lobeCenterS: new Float64Array(4),
+  lobeInvSigma: new Float64Array(4),
+  lobeAmp: new Float64Array(4),
+  lobeKByHalfStep: new Float64Array(1024),
+  startPitchRad: 0.5,
+  endPitchTargetRad: 0.5,
+  basePitchDeg: 0.5,
+  basePitchRad: 0.5,
+  entryCruisePitchRad: 0.5,
+  pitchSwingDeg: 0.5,
+  rollerFreqTwoPi: 0.5,
+  pitchPhaseA: 0.5,
+  pitchPhaseB: 0.5,
+  pitchPhaseC: 0.5,
+  parentId: -1,
+  startPosX: 0.5,
+  startPosY: 0.5,
+  startPosZ: 0.5,
+  startYawRad: 0.5,
+  bankFactor20: 0.5,
+  maxTwinPushAbsRad: 0.5,
+  maxCousinPushLeftRad: 0.5,
+  maxCousinPushRightRad: 0.5,
+  avoidSpines: [] as TrailSpine[],
+  avoidCount: 0,
+  avoidInitSideSign: new Int8Array(64),
+  avoidIsTwin: new Uint8Array(64),
+  outMinX: 0.5,
+  outMaxX: 0.5,
+  outMinZ: 0.5,
+  outMaxZ: 0.5,
+  outMaxHalfWidth: 0.5,
+};
+type SpineBuildContext = typeof SPINE_BUILD_CTX;
+
+const BUILD_AVOID_PROJ_SCRATCH: SpineProjectionOut = createSpineProjectionOut();
+const BUILD_AVOID_LOOK_PROJ_SCRATCH: SpineProjectionOut = createSpineProjectionOut();
+const BUILD_AVOID_REPEL_SCRATCH: AvoidRepelOut = {
+  pushK: 0.5,
+  dampPos: 0.5,
+  dampNeg: 0.5,
+  urgentSign: 0,
+  urgentStrength: 0.5,
+  pitchBiasRad: 0.5,
+};
+
+function evalSpineDividerHalfWidth(ctx: SpineBuildContext, s: number): number {
+  if (!ctx.hasDivider || s <= ctx.dividerStartS || s >= ctx.dividerEndS) return 0;
+  const rampLen = 22;
+  const rampIn = smoothstep(ctx.dividerStartS, ctx.dividerStartS + rampLen, s);
+  const rampOut = 1 - smoothstep(ctx.dividerEndS - rampLen, ctx.dividerEndS, s);
+  return ctx.dividerMaxHalfWidth * rampIn * rampOut;
+}
+
+function evalSpineHalfWidth(ctx: SpineBuildContext, s: number): number {
+  if (ctx.isGoalStage) {
+    return lerp(
+      ctx.startHalfWidth,
+      GOAL_STAGE_HALF_WIDTH_M,
+      smootherstep(0, GOAL_WIDEN_RAMP_M, s),
+    );
+  }
+  let hw = ctx.baseHalfWidth;
+  if (ctx.isLevelEntry) {
+    hw = lerp(ctx.startHalfWidth, ctx.baseHalfWidth, smootherstep(55, 145, s));
+  } else if (ctx.isForkChild) {
+    hw = lerp(ctx.startHalfWidth, ctx.baseHalfWidth, smoothstep(0, 38, s));
+  } else if (s < 28) {
+    hw = lerp(ctx.startHalfWidth, ctx.baseHalfWidth, smoothstep(0, 28, s));
+  }
+  hw += evalSpineDividerHalfWidth(ctx, s);
+  if (ctx.hasFork) {
+    if (s > ctx.length - 75) {
+      const widen = smoothstep(ctx.length - 75, ctx.length - 8, s);
+      hw = lerp(hw, ctx.endHalfWidthValue, widen);
+    }
+  } else if (s > ctx.length - 48) {
+    const endBlend = smoothstep(ctx.length - 48, ctx.length - 4, s);
+    hw = lerp(hw, ctx.endHalfWidthValue, endBlend);
+  }
+  return hw;
+}
+
+function evalSpinePitchFromWave(
+  ctx: SpineBuildContext,
+  s: number,
+  wave: number,
+  pitchBiasRad: number,
+): number {
+  const rawPitchRad = -clamp(ctx.basePitchDeg + ctx.pitchSwingDeg * wave, 4, 41) * DEG_TO_RAD;
+  // G1: Delayed fork pitch divergence over smootherstep(18, 56, s) for smooth V-wedge slope
+  const startBlend = ctx.isForkChild ? smootherstep(18, 56, s) : smoothstep(0, 22, s);
+  const endBlend = smoothstep(ctx.length - 26, ctx.length - 2, s);
+  let p = lerp(ctx.startPitchRad, rawPitchRad, startBlend);
+  p = lerp(p, ctx.endPitchTargetRad, endBlend);
+  // Apply smooth mountain-coherent neighbor elevation bias strictly after G1 lock (s > 18m)
+  p += pitchBiasRad * startBlend;
+  return clamp(p, -RAD_40, -RAD_4_5);
+}
+
+function evalSpinePitch(ctx: SpineBuildContext, s: number, pitchBiasRad: number): number {
+  if (ctx.isGoalStage) {
+    const blend = smootherstep(0, GOAL_WIDEN_RAMP_M, s);
+    return clamp(lerp(ctx.startPitchRad, -RAD_1_0, blend), -RAD_40, -RAD_0_8);
+  }
+  if (ctx.isLevelEntry) {
+    const startBlend = smootherstep(0, 28, s);
+    const endBlend = smootherstep(ctx.length - 38, ctx.length - 2, s);
+    let entryPitch = lerp(ctx.startPitchRad, ctx.entryCruisePitchRad, startBlend);
+    entryPitch = lerp(entryPitch, ctx.endPitchTargetRad, endBlend);
+    entryPitch += pitchBiasRad * smootherstep(18, 56, s);
+    return clamp(entryPitch, -RAD_40, -RAD_0_8);
+  }
+  const phase = s * ctx.rollerFreqTwoPi;
+  const wave =
+    Math.sin(phase + ctx.pitchPhaseA) * 0.5 +
+    Math.sin(phase * 1.9 + ctx.pitchPhaseB) * 0.32 +
+    Math.sin(phase * 2.9 + ctx.pitchPhaseC) * 0.18;
+  return evalSpinePitchFromWave(ctx, s, wave, pitchBiasRad);
+}
+
+function evalSpineRawLobeKFallback(ctx: SpineBuildContext, s: number): number {
+  let rawLobeK = 0;
+  for (let li = 0; li < ctx.lobeCount; li++) {
+    const d = (s - ctx.lobeCenterS[li]!) * ctx.lobeInvSigma[li]!;
+    if (d > -4.5 && d < 4.5) rawLobeK += ctx.lobeAmp[li]! * Math.exp(-0.5 * d * d);
+  }
+  return rawLobeK;
+}
+
+function fillSpineLobeTable(ctx: SpineBuildContext, halfSteps: number, stepHalfM: number): void {
+  const out = ctx.lobeKByHalfStep;
+  for (let k = 0; k < halfSteps; k++) {
+    out[k] = 0;
+  }
+  const lc = ctx.lobeCount;
+  const lCenter = ctx.lobeCenterS;
+  const lInvSig = ctx.lobeInvSigma;
+  const lAmp = ctx.lobeAmp;
+  const invStep = 1 / stepHalfM;
+  for (let i = 0; i < lc; i++) {
+    const centerS = lCenter[i]!;
+    const invSig = lInvSig[i]!;
+    const amp = lAmp[i]!;
+    const spanS = 4.5 / invSig;
+    let k0 = Math.ceil((centerS - spanS) * invStep);
+    let k1 = Math.floor((centerS + spanS) * invStep);
+    if (k0 < 0) k0 = 0;
+    if (k1 >= halfSteps) k1 = halfSteps - 1;
+    if (k0 > k1) continue;
+    const h = stepHalfM * invSig;
+    const d0 = (k0 * stepHalfM - centerS) * invSig;
+    let e = Math.exp(-0.5 * d0 * d0);
+    let r = Math.exp(-d0 * h - 0.5 * h * h);
+    const rr = Math.exp(-h * h);
+    for (let k = k0; k <= k1; k++) {
+      out[k] = out[k]! + amp * e;
+      e *= r;
+      r *= rr;
+    }
+  }
+}
+
+function evalSpineCurvature(
+  ctx: SpineBuildContext,
+  s: number,
+  hw: number,
+  curYaw: number,
+  px: number,
+  pz: number,
+  rawLobeK: number,
+  repelPushK: number,
+  repelDampPos: number,
+  repelDampNeg: number,
+  repelUrgentSign: number,
+  repelUrgentStrength: number,
+): number {
+  if (ctx.isGoalStage) {
+    return 0;
+  }
+  const len = ctx.length;
+  const sepSign = ctx.sepSign;
+  if (ctx.isLevelEntry) {
+    const yawErr = wrapAngleFast(ctx.midBranchYawRad - curYaw);
+    let entryK = 0;
+    if (sepSign !== 0) {
+      const sepGap = yawErr * sepSign;
+      const sepEnv =
+        smoothstep(4, 14, s) * (1 - smoothstep(42, 72, s)) * smoothstep(0, RAD_10, sepGap);
+      entryK += sepSign * 0.011 * sepEnv;
+      const guideEnv = smootherstep(10, 32, s);
+      entryK += clamp(yawErr * 0.024, -0.015, 0.015) * guideEnv;
+    } else {
+      const guideEnv = smootherstep(18, 46, s);
+      entryK += clamp(yawErr * 0.02, -0.011, 0.011) * guideEnv;
+    }
+    if (entryK > 0 && repelDampPos > 0) {
+      entryK *= 1 - repelDampPos;
+    } else if (entryK < 0 && repelDampNeg > 0) {
+      entryK *= 1 - repelDampNeg;
+    }
+    entryK += repelPushK;
+    const absYaw = Math.abs(curYaw);
+    const yawSign = curYaw >= 0 ? 1 : -1;
+    if (absYaw > RAD_44 && entryK * yawSign > 0) {
+      entryK *= 1 - smoothstep(RAD_44, RAD_48, absYaw);
+    }
+    entryK *= smoothstep(0, 10, s) * (1 - smoothstep(len - 36, len - 8, s));
+    const maxEntryK = SAFE_CURVATURE_RATIO / Math.max(1, hw + ctx.skirtWidth);
+    return clamp(entryK, -maxEntryK, maxEntryK);
+  }
+
+  const startEnv = smoothstep(0, 10, s);
+  const endEnv = 1 - smoothstep(len - 58, len - 16, s);
+  let k = 0;
+
+  if (ctx.isForkChild && s < 72) {
+    const sepEnv = smoothstep(0, 5, s) * (1 - smoothstep(40, 72, s));
+    const sepAmp = lerp(0.019, 0.022, smootherstep(14, 30, s));
+    k += sepSign * sepAmp * sepEnv;
+  }
+
+  let lobeK = rawLobeK * (ctx.isForkChild ? 0.48 : 0.72);
+  if (ctx.isForkChild && sepSign !== 0 && s < 95 && lobeK * sepSign < 0) {
+    lobeK *= smootherstep(45, 95, s);
+  }
+  k += lobeK;
+
+  const exitBlend = ctx.hasFork
+    ? smootherstep(len - 115, len - 25, s)
+    : ctx.leadsToGoalStage
+      ? smootherstep(len - 130, len - 25, s)
+      : 0;
+  const curTargetYaw = lerp(ctx.midBranchYawRad, ctx.exitBranchYawRad, exitBlend);
+  const yawErr = wrapAngleFast(curTargetYaw - curYaw);
+  const isInwardGuide = ctx.isForkChild && sepSign !== 0 && yawErr * sepSign < 0;
+  const guideEnv = isInwardGuide ? smootherstep(52, 88, s) : smootherstep(14, 38, s);
+  if (guideEnv > 0) {
+    k += clamp(yawErr * 0.03, -0.018, 0.018) * guideEnv;
+  }
+
+  const divEndS = ctx.divEndS;
+  if (ctx.isForkChild && sepSign !== 0 && s >= 25 && s <= divEndS) {
+    const divWin = smootherstep(25, 36, s) * (1 - smootherstep(divEndS - 30, divEndS, s));
+    let refRightX: number;
+    let refRightZ: number;
+    if (s >= 120) {
+      refRightX = ctx.clampedBisectorRightX;
+      refRightZ = ctx.clampedBisectorRightZ;
+    } else {
+      const refYaw = lerp(ctx.seamYawRad, ctx.clampedBisectorRad, smootherstep(25, 120, s));
+      refRightX = Math.cos(refYaw);
+      refRightZ = -Math.sin(refYaw);
+    }
+    const latFromSeam = (px - ctx.seamWorldX) * refRightX + (pz - ctx.seamWorldZ) * refRightZ;
+    const signedOutward = sepSign > 0 ? -latFromSeam : latFromSeam;
+    const minOutward = hw + 36 * smootherstep(25, 115, s);
+    if (signedOutward < minOutward + 14) {
+      const deficit = smootherstep(minOutward + 14, minOutward - 10, signedOutward);
+      if (k * sepSign < 0) {
+        k *= 1 - deficit * divWin;
+      }
+      k += sepSign * 0.013 * deficit * divWin;
+    }
+  }
+
+  if (k > 0 && repelDampPos > 0) {
+    k *= 1 - repelDampPos;
+  } else if (k < 0 && repelDampNeg > 0) {
+    k *= 1 - repelDampNeg;
+  }
+  k += repelPushK;
+
+  const absYaw = Math.abs(curYaw);
+  const yawSign = curYaw >= 0 ? 1 : -1;
+  const forkConeRelax =
+    ctx.isForkChild && s < 65 && yawSign === sepSign ? 1 - smootherstep(35, 65, s) : 0;
+  const avoidConeRelax =
+    repelUrgentStrength > 0.05 && yawSign === repelUrgentSign
+      ? clamp(repelUrgentStrength, 0, 1) * (1 - smoothstep(len - 85, len - 45, s))
+      : 0;
+  const coneRelax = Math.max(forkConeRelax, avoidConeRelax);
+  const softOutYaw = lerp(SOFT_OUTWARD_YAW_RAD, RAD_48, coneRelax);
+  const hardOutYaw = lerp(HARD_OUTWARD_YAW_RAD, RAD_57, coneRelax);
+  const restoreStartYaw = lerp(RESTORE_START_YAW_RAD, RAD_50, coneRelax);
+  if (absYaw > softOutYaw && k * yawSign > 0) {
+    k *= 1 - smoothstep(softOutYaw, hardOutYaw, absYaw);
+  }
+  if (absYaw > restoreStartYaw) {
+    const restoreT = smoothstep(restoreStartYaw, RESTORE_FULL_YAW_RAD, absYaw);
+    k -= yawSign * 0.022 * restoreT;
+  }
+
+  if ((ctx.hasFork || ctx.leadsToGoalStage) && s > len - FORK_PULL_WINDOW_M) {
+    const forkBlend = smoothstep(len - FORK_PULL_WINDOW_M, len - FORK_PULL_WINDOW_M + 15, s);
+    if (absYaw > FORK_OUTWARD_START_RAD && k * yawSign > 0) {
+      k *= 1 - forkBlend * smoothstep(FORK_OUTWARD_START_RAD, FORK_OUTWARD_ZERO_RAD, absYaw);
+    }
+    if (absYaw > FORK_RESTORE_START_RAD) {
+      const forkRestoreT = smoothstep(FORK_RESTORE_START_RAD, FORK_RESTORE_FULL_RAD, absYaw);
+      k -= yawSign * 0.02 * forkBlend * forkRestoreT;
+    } else if (ctx.leadsToGoalStage && absYaw > RAD_26) {
+      const goalRestoreT = smoothstep(RAD_26, FORK_RESTORE_START_RAD, absYaw);
+      k -= yawSign * 0.014 * forkBlend * goalRestoreT;
+    }
+  }
+
+  k *= startEnv * endEnv;
+
+  // Enforce non-self-intersection ribbon curvature clamp: |k(s)| * (halfWidth(s) + skirt) <= 0.4
+  const maxAllowedK = SAFE_CURVATURE_RATIO / Math.max(1, hw + ctx.skirtWidth);
+  return clamp(k, -maxAllowedK, maxAllowedK);
+}
+
+function evalSpineAvoidRepulsion(
+  ctx: SpineBuildContext,
+  s: number,
+  hw: number,
+  px: number,
+  py: number,
+  pz: number,
+  curYaw: number,
+  out: AvoidRepelOut,
+): void {
+  out.pushK = 0;
+  out.dampPos = 0;
+  out.dampNeg = 0;
+  out.urgentSign = 0;
+  out.urgentStrength = 0;
+  out.pitchBiasRad = 0;
+  const avoidCount = ctx.avoidCount;
+  if (avoidCount === 0) return;
+
+  const avoidSpines = ctx.avoidSpines;
+  const avoidInitSideSign = ctx.avoidInitSideSign;
+  const avoidProjScratch = BUILD_AVOID_PROJ_SCRATCH;
+  const avoidLookProjScratch = BUILD_AVOID_LOOK_PROJ_SCRATCH;
+
+  const cosY = Math.cos(curYaw);
+  const sinY = Math.sin(curYaw);
+  const r0X = cosY;
+  const r0Z = -sinY;
+  const fwdX = -sinY;
+  const fwdZ = -cosY;
+  const lookX = px + fwdX * AVOID_LOOKAHEAD_M;
+  const lookZ = pz + fwdZ * AVOID_LOOKAHEAD_M;
+  const sepSign = ctx.sepSign;
+  const tanBasePitch = Math.tan(ctx.basePitchRad);
+
+  let posPushMax = 0;
+  let negPushMax = 0;
+  let twinPushSign = 0;
+  let twinPushAmp = 0;
+  let twinImminent = false;
+  let neighborYWeightSum = 0;
+  let neighborYWeightedDiff = 0;
+
+  for (let a = 0; a < avoidCount; a++) {
+    const other = avoidSpines[a]!;
+    if (
+      (px < other.boundsMinX - 240 && lookX < other.boundsMinX - 240) ||
+      (px > other.boundsMaxX + 240 && lookX > other.boundsMaxX + 240) ||
+      (pz < other.boundsMinZ - 240 && lookZ < other.boundsMinZ - 240) ||
+      (pz > other.boundsMaxZ + 240 && lookZ > other.boundsMaxZ + 240)
+    ) {
+      continue;
+    }
+    other.projectXZ(px, pz, avoidProjScratch);
+    // Exact triangle-inequality early-out: dist(p, other) >= 330m implies dist(look, other) >= 282m,
+    // strictly outside both the 200m vertical coupling edge distance and lateral avoidance buffer.
+    if (avoidProjScratch.distSq >= 330 * 330) {
+      continue;
+    }
+    other.projectXZ(lookX, lookZ, avoidLookProjScratch);
+
+    const isTwin = ctx.avoidIsTwin[a]! !== 0;
+
+    const maxLongExt = isTwin ? 55 : 75;
+    const maxVertDownExt = isTwin ? 55 : MACRO_LEAF_EXTENSION_M;
+    const curLatValid = Math.abs(avoidProjScratch.longExt) <= maxLongExt;
+    const lookLatValid = Math.abs(avoidLookProjScratch.longExt) <= maxLongExt;
+    const curVertValid =
+      curLatValid || (avoidProjScratch.longExt > 0 && avoidProjScratch.longExt <= maxVertDownExt);
+    const lookVertValid =
+      lookLatValid ||
+      (avoidLookProjScratch.longExt > 0 && avoidLookProjScratch.longExt <= maxVertDownExt);
+    if (!curVertValid && !lookVertValid) continue;
+
+    const useLookVert = !curVertValid;
+    const vertProj = useLookVert ? avoidLookProjScratch : avoidProjScratch;
+    const vertDist = Math.sqrt(vertProj.distSq);
+    const vertEdgeDist = Math.max(8, vertDist - hw - vertProj.halfWidth);
+    if (vertEdgeDist < 200) {
+      const prox = 1 - smootherstep(45, 200, vertEdgeDist);
+      const safeDy = Math.min(52, vertEdgeDist * 0.3);
+      const otherY =
+        vertProj.spineY + vertProj.longExt * Math.tan(clamp(vertProj.pitchRad, -1.0, 1.0));
+      const refY = useLookVert ? py - AVOID_LOOKAHEAD_M * tanBasePitch : py;
+      const yDiff = otherY - refY;
+      const excessY =
+        Math.abs(yDiff) > safeDy ? Math.sign(yDiff) * (Math.abs(yDiff) - safeDy) : 0;
+      const tightT = 1 - smootherstep(10, 28, vertEdgeDist);
+      const pitchDiff = vertProj.pitchRad - -ctx.basePitchRad;
+      const desiredBias =
+        clamp(excessY * 0.016, -RAD_18, RAD_18) +
+        tightT * clamp(yDiff * 0.005 + pitchDiff * 0.55, -RAD_12, RAD_12);
+      const yw = prox / (vertEdgeDist * vertEdgeDist + 225);
+      neighborYWeightSum += yw;
+      neighborYWeightedDiff += yw * desiredBias * prox;
+    }
+
+    if (!curLatValid && !lookLatValid) continue;
+
+    let activeProj = avoidProjScratch;
+    let qx = px;
+    let qz = pz;
+    let bestDSq = curLatValid ? avoidProjScratch.distSq : Infinity;
+    if (lookLatValid && avoidLookProjScratch.distSq < bestDSq) {
+      activeProj = avoidLookProjScratch;
+      qx = lookX;
+      qz = lookZ;
+      bestDSq = avoidLookProjScratch.distSq;
+    }
+
+    const dist = Math.sqrt(bestDSq);
+    const dx = qx - activeProj.spineX;
+    const dz = qz - activeProj.spineZ;
+    const dotRight = dx * r0X + dz * r0Z;
+    const initSign = avoidInitSideSign[a]!;
+    const repelSign = isTwin
+      ? sepSign !== 0
+        ? sepSign
+        : -1
+      : initSign !== 0
+        ? initSign
+        : Math.abs(dotRight) > 1e-3
+          ? dotRight >= 0
+            ? -1
+            : 1
+          : sepSign !== 0
+            ? sepSign
+            : -1;
+
+    const dyAbs = Math.abs(py - activeProj.spineY);
+    const verticalClear = isTwin ? Math.min(72, dyAbs * 0.72) : Math.min(96, dyAbs * 0.65);
+    const targetBase = isTwin
+      ? Math.max(SIBLING_TARGET_CLEARANCE_M, verticalClear)
+      : Math.max(COUSIN_TARGET_CLEARANCE_M, verticalClear);
+    const widenLook = smootherstep(70, 145, s);
+    const effHw = lerp(hw, Math.max(hw, Math.min(24, ctx.endHalfWidthValue * 0.86)), widenLook);
+    const otherEffHw = lerp(activeProj.halfWidth, Math.max(activeProj.halfWidth, 22), widenLook);
+    const fullClear = effHw + otherEffHw + targetBase;
+    const targetClear = isTwin
+      ? lerp(hw + activeProj.halfWidth + 8, fullClear, smootherstep(6, 56, s))
+      : fullClear;
+
+    const softBuf = isTwin ? 34 : 52;
+    if (dist >= targetClear + softBuf) continue;
+
+    const dampPen = smootherstep(targetClear + softBuf, targetClear + 12, dist);
+    const pen = smootherstep(targetClear + softBuf * 0.72, Math.max(0, targetClear - 18), dist);
+    const isInwardCousin = !isTwin && ctx.isForkChild && sepSign !== 0 && repelSign === -sepSign;
+    const imminentCousin = !isTwin && dist < hw + activeProj.halfWidth + 20;
+
+    const dampEnv = isInwardCousin
+      ? imminentCousin
+        ? smootherstep(10, 24, s)
+        : smootherstep(18, 40, s)
+      : 1.0;
+    const effDamp = dampPen * dampEnv;
+    if (effDamp > 1e-4) {
+      if (repelSign > 0) {
+        if (effDamp > out.dampNeg) out.dampNeg = effDamp;
+      } else {
+        if (effDamp > out.dampPos) out.dampPos = effDamp;
+      }
+    }
+
+    let pushAmp: number;
+    if (isTwin) {
+      pushAmp = 0.036 * pen;
+    } else if (isInwardCousin) {
+      const pushEnv = imminentCousin ? smootherstep(10, 24, s) : smootherstep(20, 44, s);
+      const maxCousinPush = imminentCousin ? 0.025 : 0.019;
+      pushAmp = maxCousinPush * pen * pushEnv;
+    } else {
+      pushAmp = 0.025 * pen;
+    }
+
+    if (pushAmp > 1e-5) {
+      const headroom = isTwin
+        ? repelSign < 0
+          ? smootherstep(-ctx.maxTwinPushAbsRad, -(ctx.maxTwinPushAbsRad - RAD_8), curYaw)
+          : smootherstep(ctx.maxTwinPushAbsRad, ctx.maxTwinPushAbsRad - RAD_8, curYaw)
+        : repelSign < 0
+          ? smootherstep(ctx.maxCousinPushRightRad, ctx.maxCousinPushRightRad + RAD_8, curYaw)
+          : smootherstep(ctx.maxCousinPushLeftRad, ctx.maxCousinPushLeftRad - RAD_8, curYaw);
+      pushAmp *= headroom;
+    }
+
+    if (pushAmp > 1e-5) {
+      const otherYaw = Math.atan2(-activeProj.forwardX, -activeProj.forwardZ);
+      const divAngle = wrapAngleFast(curYaw - otherYaw) * repelSign;
+      const targetDivAngle = lerp(RAD_8, isTwin ? RAD_28 : RAD_20, pen);
+      const rateScale = smootherstep(targetDivAngle + RAD_6, targetDivAngle - RAD_14, divAngle);
+      pushAmp *= rateScale;
+      if (isTwin && pushAmp > twinPushAmp) {
+        twinPushAmp = pushAmp;
+        twinPushSign = repelSign;
+        if (dist < hw + activeProj.halfWidth + 28) {
+          twinImminent = true;
+        }
+      }
+    }
+
+    if (pushAmp > 1e-5) {
+      if (repelSign > 0) {
+        if (pushAmp > posPushMax) posPushMax = pushAmp;
+      } else {
+        if (pushAmp > negPushMax) negPushMax = pushAmp;
+      }
+      if (pen > out.urgentStrength) {
+        out.urgentStrength = pen;
+        out.urgentSign = repelSign;
+      }
+    }
+  }
+
+  if (twinImminent && twinPushAmp > 0) {
+    if (twinPushSign > 0) {
+      if (negPushMax > twinPushAmp * 0.25) negPushMax = twinPushAmp * 0.25;
+      out.dampPos *= 0.2;
+    } else if (twinPushSign < 0) {
+      if (posPushMax > twinPushAmp * 0.25) posPushMax = twinPushAmp * 0.25;
+      out.dampNeg *= 0.2;
+    }
+  }
+  out.pushK = posPushMax - negPushMax;
+  if (neighborYWeightSum > 1e-6) {
+    out.pitchBiasRad = clamp(neighborYWeightedDiff / neighborYWeightSum, -RAD_11, RAD_11);
+  }
+}
+
+/**
+ * Standalone RK2 LUT integrator hoisted out of the TrailSpine constructor so V8 OSR / TurboFan
+ * compiles the hot 300-step integration loop on the very first spine built at boot.
+ */
+function integrateSpineLut(
+  ctx: SpineBuildContext,
+  lutCount: number,
+  lutStep: number,
+  lutPosX: Float64Array,
+  lutPosY: Float64Array,
+  lutPosZ: Float64Array,
+  lutYaw: Float32Array,
+  lutPitch: Float32Array,
+  lutBank: Float32Array,
+  lutCurvature: Float32Array,
+  lutHalfWidth: Float32Array,
+  lutDividerHalfWidth: Float32Array,
+): void {
+  const avoidRepelScratch = BUILD_AVOID_REPEL_SCRATCH;
+  avoidRepelScratch.pushK = 0;
+  avoidRepelScratch.dampPos = 0;
+  avoidRepelScratch.dampNeg = 0;
+  avoidRepelScratch.urgentSign = 0;
+  avoidRepelScratch.urgentStrength = 0;
+  avoidRepelScratch.pitchBiasRad = 0;
+
+  const length = ctx.length;
+  const avoidCount = ctx.avoidCount;
+  const lobeCount = ctx.lobeCount;
+  const isGoalStage = ctx.isGoalStage;
+  const isLevelEntry = ctx.isLevelEntry;
+  const bankFactor20 = ctx.bankFactor20;
+  const divEndS = ctx.divEndS;
+  const needMidPosForFork = ctx.isForkChild && ctx.sepSign !== 0;
+
+  let smoothPitchBiasRad = 0;
+  let curX = ctx.startPosX;
+  let curY = ctx.startPosY;
+  let curZ = ctx.startPosZ;
+  let curYaw = wrapAngleFast(ctx.startYawRad);
+
+  let minX = curX;
+  let maxX = curX;
+  let minZ = curZ;
+  let maxZ = curZ;
+  let maxHalfWidth = 0;
+
+  let smoothPushK = 0;
+  let smoothDampPos = 0;
+  let smoothDampNeg = 0;
+  let smoothUrgentStrength = 0;
+  let smoothBank = 0;
+
+  // Precompute Gaussian curvature lobes at 0.5m half-steps (exact Float64 recurrence, zero per-step Math.exp)
+  const halfStepM = 0.5 * lutStep;
+  const halfStepCount = lutCount * 2;
+  const useHalfStepTable = !isGoalStage && !isLevelEntry && halfStepCount <= ctx.lobeKByHalfStep.length;
+  if (useHalfStepTable && lobeCount > 0) {
+    fillSpineLobeTable(ctx, halfStepCount, halfStepM);
+  }
+
+  // Exact Float64 angle-addition recurrence for the 3 pitch roller harmonics at 0.5m half-steps
+  const usePitchWaveRecurrence = !isGoalStage && !isLevelEntry;
+  const dPhaseA = halfStepM * ctx.rollerFreqTwoPi;
+  const dPhaseB = dPhaseA * 1.9;
+  const dPhaseC = dPhaseA * 2.9;
+  const cosDA = usePitchWaveRecurrence ? Math.cos(dPhaseA) : 1;
+  const sinDA = usePitchWaveRecurrence ? Math.sin(dPhaseA) : 0;
+  const cosDB = usePitchWaveRecurrence ? Math.cos(dPhaseB) : 1;
+  const sinDB = usePitchWaveRecurrence ? Math.sin(dPhaseB) : 0;
+  const cosDC = usePitchWaveRecurrence ? Math.cos(dPhaseC) : 1;
+  const sinDC = usePitchWaveRecurrence ? Math.sin(dPhaseC) : 0;
+  let sA = usePitchWaveRecurrence ? Math.sin(ctx.pitchPhaseA) : 0;
+  let cA = usePitchWaveRecurrence ? Math.cos(ctx.pitchPhaseA) : 1;
+  let sB = usePitchWaveRecurrence ? Math.sin(ctx.pitchPhaseB) : 0;
+  let cB = usePitchWaveRecurrence ? Math.cos(ctx.pitchPhaseB) : 1;
+  let sC = usePitchWaveRecurrence ? Math.sin(ctx.pitchPhaseC) : 0;
+  let cC = usePitchWaveRecurrence ? Math.cos(ctx.pitchPhaseC) : 1;
+
+  for (let i = 0; i < lutCount; i++) {
+    const rawS = i * lutStep;
+    const isRegularS = rawS <= length;
+    const s = isRegularS ? rawS : length;
+    const hw = evalSpineHalfWidth(ctx, s);
+    const divHw = evalSpineDividerHalfWidth(ctx, s);
+    if (avoidCount > 0 && i % AVOID_EVAL_STEP_M === 0) {
+      evalSpineAvoidRepulsion(ctx, s, hw, curX, curY, curZ, curYaw, avoidRepelScratch);
+    }
+    smoothPushK += (avoidRepelScratch.pushK - smoothPushK) * 0.25;
+    smoothDampPos += (avoidRepelScratch.dampPos - smoothDampPos) * 0.25;
+    smoothDampNeg += (avoidRepelScratch.dampNeg - smoothDampNeg) * 0.25;
+    smoothUrgentStrength += (avoidRepelScratch.urgentStrength - smoothUrgentStrength) * 0.25;
+    smoothPitchBiasRad += (avoidRepelScratch.pitchBiasRad - smoothPitchBiasRad) * 0.07;
+
+    const rawLobeK =
+      lobeCount === 0
+        ? 0
+        : useHalfStepTable && isRegularS
+          ? ctx.lobeKByHalfStep[i * 2]!
+          : evalSpineRawLobeKFallback(ctx, s);
+    const k = evalSpineCurvature(
+      ctx,
+      s,
+      hw,
+      curYaw,
+      curX,
+      curZ,
+      rawLobeK,
+      smoothPushK,
+      smoothDampPos,
+      smoothDampNeg,
+      avoidRepelScratch.urgentSign,
+      smoothUrgentStrength,
+    );
+    const pitch =
+      usePitchWaveRecurrence && isRegularS
+        ? evalSpinePitchFromWave(ctx, s, sA * 0.5 + sB * 0.32 + sC * 0.18, smoothPitchBiasRad)
+        : evalSpinePitch(ctx, s, smoothPitchBiasRad);
+    const targetBank = isGoalStage ? 0 : clamp(bankFactor20 * k, -0.34, 0.34);
+    smoothBank = i === 0 ? targetBank : smoothBank + (targetBank - smoothBank) * 0.12;
+    const bankSeamEnv = smoothstep(0, 10, s) * (1 - smoothstep(length - 18, length - 2, s));
+    const bank = smoothBank * bankSeamEnv;
+
+    lutPosX[i] = curX;
+    lutPosY[i] = curY;
+    lutPosZ[i] = curZ;
+    lutYaw[i] = curYaw;
+    lutPitch[i] = pitch;
+    lutBank[i] = bank;
+    lutCurvature[i] = k;
+    lutHalfWidth[i] = hw;
+    lutDividerHalfWidth[i] = divHw;
+
+    if (curX < minX) minX = curX;
+    if (curX > maxX) maxX = curX;
+    if (curZ < minZ) minZ = curZ;
+    if (curZ > maxZ) maxZ = curZ;
+    if (hw > maxHalfWidth) maxHalfWidth = hw;
+
+    if (i < lutCount - 1) {
+      if (usePitchWaveRecurrence) {
+        const nsA = sA * cosDA + cA * sinDA;
+        const ncA = cA * cosDA - sA * sinDA;
+        sA = nsA;
+        cA = ncA;
+        const nsB = sB * cosDB + cB * sinDB;
+        const ncB = cB * cosDB - sB * sinDB;
+        sB = nsB;
+        cB = ncB;
+        const nsC = sC * cosDC + cC * sinDC;
+        const ncC = cC * cosDC - sC * sinDC;
+        sC = nsC;
+        cC = ncC;
+      }
+      const nextRawS = (i + 1) * lutStep;
+      const isRegularStep = isRegularS && nextRawS <= length;
+      const nextS = isRegularStep ? nextRawS : length;
+      const stepDs = nextS - s;
+      const midS = s + 0.5 * stepDs;
+      const midHw = evalSpineHalfWidth(ctx, midS);
+      const midYawEst = wrapAngleFast(curYaw + 0.5 * k * stepDs);
+      let midXEst = curX;
+      let midZEst = curZ;
+      if (needMidPosForFork && midS >= 25 && midS <= divEndS) {
+        const cosP0 = Math.cos(pitch);
+        midXEst = curX - cosP0 * Math.sin(midYawEst) * (0.5 * stepDs);
+        midZEst = curZ - cosP0 * Math.cos(midYawEst) * (0.5 * stepDs);
+      }
+      const midRawLobeK =
+        lobeCount === 0
+          ? 0
+          : useHalfStepTable && isRegularStep
+            ? ctx.lobeKByHalfStep[i * 2 + 1]!
+            : evalSpineRawLobeKFallback(ctx, midS);
+      const midK = evalSpineCurvature(
+        ctx,
+        midS,
+        midHw,
+        midYawEst,
+        midXEst,
+        midZEst,
+        midRawLobeK,
+        smoothPushK,
+        smoothDampPos,
+        smoothDampNeg,
+        avoidRepelScratch.urgentSign,
+        smoothUrgentStrength,
+      );
+      const midYaw = wrapAngleFast(curYaw + 0.5 * midK * stepDs);
+      const midPitch =
+        usePitchWaveRecurrence && isRegularStep
+          ? evalSpinePitchFromWave(ctx, midS, sA * 0.5 + sB * 0.32 + sC * 0.18, smoothPitchBiasRad)
+          : evalSpinePitch(ctx, midS, smoothPitchBiasRad);
+
+      if (usePitchWaveRecurrence) {
+        const nsA = sA * cosDA + cA * sinDA;
+        const ncA = cA * cosDA - sA * sinDA;
+        sA = nsA;
+        cA = ncA;
+        const nsB = sB * cosDB + cB * sinDB;
+        const ncB = cB * cosDB - sB * sinDB;
+        sB = nsB;
+        cB = ncB;
+        const nsC = sC * cosDC + cC * sinDC;
+        const ncC = cC * cosDC - sC * sinDC;
+        sC = nsC;
+        cC = ncC;
+      }
+
+      const cosP = Math.cos(midPitch);
+      const tx = -cosP * Math.sin(midYaw);
+      const ty = Math.sin(midPitch);
+      const tz = -cosP * Math.cos(midYaw);
+
+      curX += tx * stepDs;
+      curY += ty * stepDs;
+      curZ += tz * stepDs;
+      curYaw = wrapAngleFast(curYaw + midK * stepDs);
+    }
+  }
+
+  ctx.outMinX = minX;
+  ctx.outMaxX = maxX;
+  ctx.outMinZ = minZ;
+  ctx.outMaxZ = maxZ;
+  ctx.outMaxHalfWidth = maxHalfWidth;
+}
 
 export interface IslandDividerConfig {
   readonly startS: number;
@@ -138,12 +977,6 @@ interface MutableCorridorSide extends SpineCorridorSideView {
   boundsMaxX: number;
   boundsMinZ: number;
   boundsMaxZ: number;
-}
-
-interface CurvatureLobe {
-  readonly centerS: number;
-  readonly sigma: number;
-  readonly amplitude: number;
 }
 
 /**
@@ -244,6 +1077,7 @@ export class TrailSpine implements SpineView {
   private readonly scratchFrameA: SpineFrameOut = createSpineFrameOut();
   private readonly scratchFrameB: SpineFrameOut = createSpineFrameOut();
   private readonly scratchFrameC: SpineFrameOut = createSpineFrameOut();
+  private readonly halfWidthsScratch = { halfWidth: 0, dividerHalfWidth: 0 };
   private readonly localHeightScratch = {
     h: 0,
     inCorridor: true,
@@ -350,20 +1184,20 @@ export class TrailSpine implements SpineView {
     }
     this.divider = divider;
 
-    // Generate smooth S-curve curvature lobes
-    const lobes: CurvatureLobe[] = [];
+    // Generate smooth S-curve curvature lobes directly into shared build context
+    const ctx = SPINE_BUILD_CTX;
     const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
     const minK = config.stage.terrain.curveStrength[0];
     const maxK = config.stage.terrain.curveStrength[1];
     const startSign =
       config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : rng.nextBool(0.5) ? 1 : -1;
+    ctx.lobeCount = lobeCount;
     for (let i = 0; i < lobeCount; i++) {
       const tCenter = (i + 0.5) / lobeCount;
-      const centerS = lerp(45, this.length - 70, tCenter) + rng.nextRange(-12, 12);
-      const sigma = rng.nextRange(24, 38);
+      ctx.lobeCenterS[i] = lerp(45, this.length - 70, tCenter) + rng.nextRange(-12, 12);
+      ctx.lobeInvSigma[i] = 1 / rng.nextRange(24, 38);
       const sign = i % 2 === 0 ? startSign : -startSign;
-      const amp = sign * rng.nextRange(minK, maxK);
-      lobes.push({ centerS, sigma, amplitude: amp });
+      ctx.lobeAmp[i] = sign * rng.nextRange(minK, maxK);
     }
 
     // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
@@ -401,44 +1235,11 @@ export class TrailSpine implements SpineView {
     this.lutHalfWidth = new Float32Array(this.lutCount);
     this.lutDividerHalfWidth = new Float32Array(this.lutCount);
 
-    const evalDividerHalfWidth = (s: number): number => {
-      if (!divider || s <= divider.startS || s >= divider.endS) return 0;
-      const rampLen = 22;
-      const rampIn = smoothstep(divider.startS, divider.startS + rampLen, s);
-      const rampOut = 1 - smoothstep(divider.endS - rampLen, divider.endS, s);
-      return divider.maxHalfWidth * rampIn * rampOut;
-    };
-
-    const evalHalfWidth = (s: number): number => {
-      if (this.isGoalStage) {
-        return lerp(
-          config.startHalfWidth,
-          GOAL_STAGE_HALF_WIDTH_M,
-          smootherstep(0, GOAL_WIDEN_RAMP_M, s),
-        );
-      }
-      let hw = baseHalfWidth;
-      if (this.isLevelEntry) {
-        hw = lerp(config.startHalfWidth, baseHalfWidth, smootherstep(55, 145, s));
-      } else if (config.isForkChild) {
-        const blend = smoothstep(0, 38, s);
-        hw = lerp(config.startHalfWidth, baseHalfWidth, blend);
-      } else if (s < 28) {
-        const blend = smoothstep(0, 28, s);
-        hw = lerp(config.startHalfWidth, baseHalfWidth, blend);
-      }
-      hw += evalDividerHalfWidth(s);
-      if (config.hasFork && s > this.length - 75) {
-        const widen = smoothstep(this.length - 75, this.length - 8, s);
-        hw = lerp(hw, this.endHalfWidthValue, widen);
-      }
-      return hw;
-    };
-
     // Pre-filter avoidSpines once against this spine's generous reachable AABB so the LUT loop
     // only tests ~3-6 nearby spines instead of all ~44 ghosts (cuts soak50km spine build time by ~5x).
     const rawAvoidSpines = config.avoidSpines;
-    let avoidSpines: TrailSpine[] | null = null;
+    ctx.avoidSpines.length = 0;
+    let avoidCount = 0;
     if (rawAvoidSpines && rawAvoidSpines.length > 0) {
       const reachMinX = config.startPosX - this.length - 260;
       const reachMaxX = config.startPosX + this.length + 260;
@@ -454,34 +1255,45 @@ export class TrailSpine implements SpineView {
         ) {
           continue;
         }
-        if (avoidSpines === null) avoidSpines = [];
-        avoidSpines.push(other);
+        ctx.avoidSpines.push(other);
+        avoidCount++;
       }
     }
-    const avoidProjScratch = avoidSpines !== null ? createSpineProjectionOut() : null;
-    const avoidLookProjScratch = avoidSpines !== null ? createSpineProjectionOut() : null;
-    // Cache deterministic initial left/right side sign vs each avoidSpine at our entry seam
-    // so two converging cousins can never flip repelSign if they briefly pass close to each other.
-    const avoidInitSideSign: Int8Array | null =
-      avoidSpines !== null && avoidProjScratch ? new Int8Array(avoidSpines.length) : null;
-    if (avoidSpines !== null && avoidInitSideSign && avoidProjScratch) {
+    ctx.avoidCount = avoidCount;
+    if (avoidCount > ctx.avoidInitSideSign.length) {
+      const cap = Math.max(64, avoidCount * 2);
+      ctx.avoidInitSideSign = new Int8Array(cap);
+      ctx.avoidIsTwin = new Uint8Array(cap);
+    }
+    let hasTwinInAvoid = false;
+    if (avoidCount > 0) {
       const sR0X = Math.cos(config.startYawRad);
       const sR0Z = -Math.sin(config.startYawRad);
-      for (let a = 0; a < avoidSpines.length; a++) {
-        const other = avoidSpines[a]!;
-        other.projectXZ(config.startPosX, config.startPosZ, avoidProjScratch);
+      for (let a = 0; a < avoidCount; a++) {
+        const other = ctx.avoidSpines[a]!;
+        other.projectXZ(config.startPosX, config.startPosZ, BUILD_AVOID_PROJ_SCRATCH);
         const dot =
-          (config.startPosX - avoidProjScratch.spineX) * sR0X +
-          (config.startPosZ - avoidProjScratch.spineZ) * sR0Z;
-        // dot > 0 => other sits to our left => steer right (repelSign = -1)
-        avoidInitSideSign[a] = Math.abs(dot) > 1.0 ? (dot >= 0 ? -1 : 1) : 0;
+          (config.startPosX - BUILD_AVOID_PROJ_SCRATCH.spineX) * sR0X +
+          (config.startPosZ - BUILD_AVOID_PROJ_SCRATCH.spineZ) * sR0Z;
+        ctx.avoidInitSideSign[a] = Math.abs(dot) > 1.0 ? (dot >= 0 ? -1 : 1) : 0;
+        const isTwin =
+          config.isForkChild &&
+          other.fork.isForkChild &&
+          (config.parentId != null && other.parentId != null
+            ? config.parentId === other.parentId
+            : Math.hypot(
+                config.startPosX - other.getStartPosX(),
+                config.startPosZ - other.getStartPosZ(),
+              ) <
+              Math.max(config.startHalfWidth, other.getStartHalfWidth()) * 4 + 4);
+        ctx.avoidIsTwin[a] = isTwin ? 1 : 0;
+        if (isTwin && config.parentId != null && other.parentId != null && config.parentId === other.parentId) {
+          hasTwinInAvoid = true;
+        }
       }
     }
+
     const sepSign = config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : 0;
-    // Monotonic 8-rib umbrella-fan target heading (G2):
-    // - Mid-segment sweeps cleanly to its assigned umbrella rib (strictly ordered LLL > LLR > LRL > LRR >
-    //   RLL > RLR > RRL > RRR) so twins and cousins diverge monotonically with zero wall jams.
-    // - Final 95m gently returns fork seams within +/-36 deg (<< +/-48 deg seam invariant).
     const shellPushCapRad = clamp(config.maxBranchYawRad ?? degToRad(52), degToRad(24), degToRad(56));
     const isOuterWing = shellPushCapRad >= degToRad(52);
     const isMidRib = !isOuterWing && shellPushCapRad >= degToRad(40) && shellPushCapRad < degToRad(45);
@@ -502,18 +1314,14 @@ export class TrailSpine implements SpineView {
       ? clamp(midBranchYawRad, -degToRad(16), degToRad(16))
       : clamp(midBranchYawRad, -degToRad(35), degToRad(35));
     const bisectorYawRad = config.bisectorYawRad ?? config.seamYawRad * 0.75;
-    // Per-shell directional push caps (strictly nested angular firewalls so inner ribs NEVER intrude into outer ribs):
-    // - Center ribs (LRR/RLL, +/-5 deg): +/-23 deg dodge (up to +/-28 deg) so RLL always clears LRR even from -36 deg parents.
-    // - Mid ribs (LRL/RLR, +/-17 deg): cousin push capped at +/-25 deg, twin push capped at +/-36 deg (8 deg clear of RLL's 28 deg!).
-    // - Outer-inner ribs (LLR/RRL, +/-34 deg): capped at +/-42 deg -> >= 13 deg clear for outer wings (LLL/RRR, +/-55 deg).
-    const cousinDodgeRad = isMidRib ? degToRad(8) : isOuterInnerRib ? degToRad(9) : degToRad(23);
+    const cousinDodgeRad = isMidRib ? RAD_8 : isOuterInnerRib ? degToRad(9) : degToRad(23);
     const maxPushAbsRad = isOuterWing
       ? degToRad(55)
       : isOuterInnerRib
         ? degToRad(42)
         : isMidRib
           ? degToRad(25)
-          : degToRad(28);
+          : RAD_28;
     const maxCousinPushLeftRad = isOuterWing
       ? degToRad(55)
       : Math.min(maxPushAbsRad, midBranchYawRad + cousinDodgeRad);
@@ -521,608 +1329,80 @@ export class TrailSpine implements SpineView {
       ? -degToRad(55)
       : Math.max(-maxPushAbsRad, midBranchYawRad - cousinDodgeRad);
     const maxTwinPushAbsRad = isMidRib ? degToRad(36) : degToRad(55);
-    const divOutwardTargetM = 36;
-    let hasTwinInAvoid = false;
-    if (avoidSpines !== null && config.isForkChild) {
-      for (let a = 0; a < avoidSpines.length; a++) {
-        const other = avoidSpines[a]!;
-        if (
-          other.fork.isForkChild &&
-          config.parentId != null &&
-          other.parentId != null &&
-          config.parentId === other.parentId
-        ) {
-          hasTwinInAvoid = true;
-          break;
-        }
-      }
-    }
 
-    // Evaluate deterministic lateral repulsion curvature against already-built sibling/cousin spines (G2)
-    const evalAvoidRepulsion = (
-      s: number,
-      hw: number,
-      px: number,
-      py: number,
-      pz: number,
-      curYaw: number,
-      out: {
-        pushK: number;
-        dampPos: number;
-        dampNeg: number;
-        urgentSign: number;
-        urgentStrength: number;
-        pitchBiasRad: number;
-      },
-    ): void => {
-      out.pushK = 0;
-      out.dampPos = 0;
-      out.dampNeg = 0;
-      out.urgentSign = 0;
-      out.urgentStrength = 0;
-      out.pitchBiasRad = 0;
-      if (!avoidSpines || !avoidProjScratch || !avoidLookProjScratch) {
-        return;
-      }
-      const cosY = Math.cos(curYaw);
-      const sinY = Math.sin(curYaw);
-      const r0X = cosY;
-      const r0Z = -sinY;
-      const fwdX = -sinY;
-      const fwdZ = -cosY;
-      const lookX = px + fwdX * AVOID_LOOKAHEAD_M;
-      const lookZ = pz + fwdZ * AVOID_LOOKAHEAD_M;
+    ctx.isGoalStage = this.isGoalStage;
+    ctx.isLevelEntry = this.isLevelEntry;
+    ctx.isForkChild = config.isForkChild;
+    ctx.hasFork = config.hasFork;
+    ctx.length = this.length;
+    ctx.skirtWidth = this.skirtWidth;
+    ctx.startHalfWidth = config.startHalfWidth;
+    ctx.baseHalfWidth = baseHalfWidth;
+    ctx.endHalfWidthValue = this.endHalfWidthValue;
+    ctx.hasDivider = divider !== null;
+    ctx.dividerStartS = divider !== null ? divider.startS : 0;
+    ctx.dividerEndS = divider !== null ? divider.endS : 0;
+    ctx.dividerMaxHalfWidth = divider !== null ? divider.maxHalfWidth : 0;
+    ctx.sepSign = sepSign;
+    ctx.midBranchYawRad = midBranchYawRad;
+    ctx.exitBranchYawRad = exitBranchYawRad;
+    ctx.bisectorYawRad = bisectorYawRad;
+    ctx.leadsToGoalStage = leadsToGoalStage;
+    ctx.hasTwinInAvoid = hasTwinInAvoid;
+    ctx.seamWorldX = config.seamWorldX;
+    ctx.seamWorldZ = config.seamWorldZ;
+    ctx.seamYawRad = config.seamYawRad;
+    const clampedBisectorRad = clamp(
+      bisectorYawRad,
+      config.seamYawRad - RAD_14,
+      config.seamYawRad + RAD_14,
+    );
+    ctx.clampedBisectorRad = clampedBisectorRad;
+    ctx.clampedBisectorRightX = Math.cos(clampedBisectorRad);
+    ctx.clampedBisectorRightZ = -Math.sin(clampedBisectorRad);
+    ctx.divEndS = hasTwinInAvoid ? Math.min(115, this.length - 45) : Math.min(165, this.length - 45);
+    ctx.startPitchRad = config.startPitchRad;
+    ctx.endPitchTargetRad = endPitchTargetRad;
+    ctx.basePitchDeg = basePitchDeg;
+    ctx.basePitchRad = basePitchDeg * DEG_TO_RAD;
+    ctx.entryCruisePitchRad = -degToRad(clamp(basePitchDeg * 0.65, 7.5, 10.5));
+    ctx.pitchSwingDeg = pitchSwingDeg;
+    ctx.rollerFreqTwoPi = rollerFreq * Math.PI * 2;
+    ctx.pitchPhaseA = pitchPhaseA;
+    ctx.pitchPhaseB = pitchPhaseB;
+    ctx.pitchPhaseC = pitchPhaseC;
+    ctx.parentId = config.parentId ?? -1;
+    ctx.startPosX = config.startPosX;
+    ctx.startPosY = config.startPosY;
+    ctx.startPosZ = config.startPosZ;
+    ctx.startYawRad = config.startYawRad;
+    ctx.bankFactor20 = config.stage.terrain.bankingFactor * 20.0;
+    ctx.maxTwinPushAbsRad = maxTwinPushAbsRad;
+    ctx.maxCousinPushLeftRad = maxCousinPushLeftRad;
+    ctx.maxCousinPushRightRad = maxCousinPushRightRad;
 
-      let posPushMax = 0;
-      let negPushMax = 0;
-      let twinPushSign = 0;
-      let twinPushAmp = 0;
-      let twinImminent = false;
-      let neighborYWeightSum = 0;
-      let neighborYWeightedDiff = 0;
+    integrateSpineLut(
+      ctx,
+      this.lutCount,
+      this.lutStep,
+      this.lutPosX,
+      this.lutPosY,
+      this.lutPosZ,
+      this.lutYaw,
+      this.lutPitch,
+      this.lutBank,
+      this.lutCurvature,
+      this.lutHalfWidth,
+      this.lutDividerHalfWidth,
+    );
+    // Release spine references held in shared scratch array so GC can reclaim evicted spines
+    ctx.avoidSpines.length = 0;
 
-      for (let a = 0; a < avoidSpines.length; a++) {
-        const other = avoidSpines[a]!;
-        if (
-          (px < other.boundsMinX - 240 && lookX < other.boundsMinX - 240) ||
-          (px > other.boundsMaxX + 240 && lookX > other.boundsMaxX + 240) ||
-          (pz < other.boundsMinZ - 240 && lookZ < other.boundsMinZ - 240) ||
-          (pz > other.boundsMaxZ + 240 && lookZ > other.boundsMaxZ + 240)
-        ) {
-          continue;
-        }
-        other.projectXZ(px, pz, avoidProjScratch);
-        other.projectXZ(lookX, lookZ, avoidLookProjScratch);
-
-        const isTwin =
-          config.isForkChild &&
-          other.fork.isForkChild &&
-          (config.parentId != null && other.parentId != null
-            ? config.parentId === other.parentId
-            : Math.hypot(
-                config.startPosX - other.lutPosX[0]!,
-                config.startPosZ - other.lutPosZ[0]!,
-              ) <
-              Math.max(config.startHalfWidth, other.lutHalfWidth[0]!) * 4 + 4);
-
-        const maxLongExt = isTwin ? 55 : 75;
-        const maxVertDownExt = isTwin ? 55 : MACRO_LEAF_EXTENSION_M;
-        const curLatValid = Math.abs(avoidProjScratch.longExt) <= maxLongExt;
-        const lookLatValid = Math.abs(avoidLookProjScratch.longExt) <= maxLongExt;
-        const curVertValid =
-          curLatValid || (avoidProjScratch.longExt > 0 && avoidProjScratch.longExt <= maxVertDownExt);
-        const lookVertValid =
-          lookLatValid ||
-          (avoidLookProjScratch.longExt > 0 && avoidLookProjScratch.longExt <= maxVertDownExt);
-        if (!curVertValid && !lookVertValid) continue;
-
-        const useLookVert = !curVertValid;
-        const vertProj = useLookVert ? avoidLookProjScratch : avoidProjScratch;
-        const vertBestDSq = vertProj.distSq;
-
-        // Cliff-only mountain-coherent PD vertical sheet coupling within 200m edge distance
-        // (and along open-leaf downstream extensions up to MACRO_LEAF_EXTENSION_M):
-        // preserves native stage pitch across gentle-vs-black-diamond twin pairs (large safeDy
-        // headroom & tight pitch matching strictly <= 28m) while preventing cliff-scale vertical divergence.
-        // Anchored to current spine point (px, pz, py) whenever valid (compensating refY when falling
-        // back to lookahead projection so downhill offset never injects a step bias).
-        // Note: evalPitch multiplies pitchBiasRad by startBlend = smootherstep(18, 56, s), so G1 (s <= 18) is exact!
-        const vertDist = Math.sqrt(vertBestDSq);
-        const vertEdgeDist = Math.max(8, vertDist - hw - vertProj.halfWidth);
-        if (vertEdgeDist < 200) {
-          const prox = 1 - smootherstep(45, 200, vertEdgeDist);
-          const safeDy = Math.min(52, vertEdgeDist * 0.3);
-          const otherY =
-            vertProj.spineY +
-            vertProj.longExt * Math.tan(clamp(vertProj.pitchRad, -1.0, 1.0));
-          const refY = useLookVert
-            ? py - AVOID_LOOKAHEAD_M * Math.tan(degToRad(basePitchDeg))
-            : py;
-          const yDiff = otherY - refY;
-          const excessY =
-            Math.abs(yDiff) > safeDy ? Math.sign(yDiff) * (Math.abs(yDiff) - safeDy) : 0;
-          const tightT = 1 - smootherstep(10, 28, vertEdgeDist);
-          const pitchDiff = vertProj.pitchRad - (-degToRad(basePitchDeg));
-          const desiredBias =
-            clamp(excessY * 0.016, -degToRad(18), degToRad(18)) +
-            tightT * clamp(yDiff * 0.005 + pitchDiff * 0.55, -degToRad(12), degToRad(12));
-          const yw = prox / (vertEdgeDist * vertEdgeDist + 225);
-          neighborYWeightSum += yw;
-          neighborYWeightedDiff += yw * desiredBias * prox;
-        }
-
-        if (!curLatValid && !lookLatValid) continue;
-
-        let activeProj = avoidProjScratch;
-        let qx = px;
-        let qz = pz;
-        let bestDSq = curLatValid ? avoidProjScratch.distSq : Infinity;
-        if (lookLatValid && avoidLookProjScratch.distSq < bestDSq) {
-          activeProj = avoidLookProjScratch;
-          qx = lookX;
-          qz = lookZ;
-          bestDSq = avoidLookProjScratch.distSq;
-        }
-
-        const dist = Math.sqrt(bestDSq);
-        const dx = qx - activeProj.spineX;
-        const dz = qz - activeProj.spineZ;
-        const dotRight = dx * r0X + dz * r0Z;
-        const initSign = avoidInitSideSign ? avoidInitSideSign[a]! : 0;
-        // Prefer deterministic entry-seam side sign for non-twins so converging cousins never cross & flip sign
-        const repelSign = isTwin
-          ? sepSign !== 0
-            ? sepSign
-            : -1
-          : initSign !== 0
-            ? initSign
-            : Math.abs(dotRight) > 1e-3
-              ? dotRight >= 0
-                ? -1
-                : 1
-              : sepSign !== 0
-                ? sepSign
-                : -1;
-
-        // Scale lateral clearance with vertical elevation difference and anticipate fork-end widening
-        // smoothly over s in [70, 140] before endEnv reduces steering authority near the fork seam.
-        const dyAbs = Math.abs(py - activeProj.spineY);
-        const verticalClear = isTwin ? Math.min(72, dyAbs * 0.72) : Math.min(96, dyAbs * 0.65);
-        const targetBase = isTwin
-          ? Math.max(SIBLING_TARGET_CLEARANCE_M, verticalClear)
-          : Math.max(COUSIN_TARGET_CLEARANCE_M, verticalClear);
-        const widenLook = smootherstep(70, 145, s);
-        const effHw = lerp(hw, Math.max(hw, Math.min(24, this.endHalfWidthValue * 0.86)), widenLook);
-        const otherEffHw = lerp(
-          activeProj.halfWidth,
-          Math.max(activeProj.halfWidth, 22),
-          widenLook,
-        );
-        const fullClear = effHw + otherEffHw + targetBase;
-        const targetClear = isTwin
-          ? lerp(hw + activeProj.halfWidth + 8, fullClear, smootherstep(6, 56, s))
-          : fullClear;
-
-        const softBuf = isTwin ? 34 : 52;
-        if (dist >= targetClear + softBuf) continue;
-
-        const dampPen = smootherstep(targetClear + softBuf, targetClear + 12, dist);
-        const pen = smootherstep(targetClear + softBuf * 0.72, Math.max(0, targetClear - 18), dist);
-        const isInwardCousin = !isTwin && config.isForkChild && sepSign !== 0 && repelSign === -sepSign;
-        const imminentCousin = !isTwin && dist < hw + activeProj.halfWidth + 20;
-
-        const dampEnv = isInwardCousin
-          ? imminentCousin
-            ? smootherstep(10, 24, s)
-            : smootherstep(18, 40, s)
-          : 1.0;
-        const effDamp = dampPen * dampEnv;
-        if (effDamp > 1e-4) {
-          if (repelSign > 0) {
-            if (effDamp > out.dampNeg) out.dampNeg = effDamp;
-          } else {
-            if (effDamp > out.dampPos) out.dampPos = effDamp;
-          }
-        }
-
-        let pushAmp: number;
-        if (isTwin) {
-          pushAmp = 0.036 * pen;
-        } else if (isInwardCousin) {
-          const pushEnv = imminentCousin ? smootherstep(10, 24, s) : smootherstep(20, 44, s);
-          const maxCousinPush = imminentCousin ? 0.025 : 0.019;
-          pushAmp = maxCousinPush * pen * pushEnv;
-        } else {
-          pushAmp = 0.025 * pen;
-        }
-
-        // Per-shell directional push caps: inner ribs only dodge within their allowed margin around
-        // midBranchYawRad AND mid-ribs cap twin push at +/-32 deg so RLR never crowds RRL!
-        if (pushAmp > 1e-5) {
-          const headroom = isTwin
-            ? repelSign < 0
-              ? smootherstep(-maxTwinPushAbsRad, -(maxTwinPushAbsRad - degToRad(8)), curYaw)
-              : smootherstep(maxTwinPushAbsRad, maxTwinPushAbsRad - degToRad(8), curYaw)
-            : repelSign < 0
-              ? smootherstep(maxCousinPushRightRad, maxCousinPushRightRad + degToRad(8), curYaw)
-              : smootherstep(maxCousinPushLeftRad, maxCousinPushLeftRad - degToRad(8), curYaw);
-          pushAmp *= headroom;
-        }
-
-        // PD angular-rate damping: stop pushing once already diverging away from `other` at target angle
-        // so spines never overshoot by 60 deg and T-bone adjacent cousins!
-        if (pushAmp > 1e-5) {
-          const otherYaw = Math.atan2(-activeProj.forwardX, -activeProj.forwardZ);
-          const divAngle = wrapAngle(curYaw - otherYaw) * repelSign;
-          const targetDivAngle = lerp(degToRad(8), isTwin ? degToRad(28) : degToRad(20), pen);
-          const rateScale = smootherstep(
-            targetDivAngle + degToRad(6),
-            targetDivAngle - degToRad(14),
-            divAngle,
-          );
-          pushAmp *= rateScale;
-          if (isTwin && pushAmp > twinPushAmp) {
-            twinPushAmp = pushAmp;
-            twinPushSign = repelSign;
-            if (dist < hw + activeProj.halfWidth + 28) {
-              twinImminent = true;
-            }
-          }
-        }
-
-        if (pushAmp > 1e-5) {
-          if (repelSign > 0) {
-            if (pushAmp > posPushMax) posPushMax = pushAmp;
-          } else {
-            if (pushAmp > negPushMax) negPushMax = pushAmp;
-          }
-          if (pen > out.urgentStrength) {
-            out.urgentStrength = pen;
-            out.urgentSign = repelSign;
-          }
-        }
-      }
-
-      // Twin separation overrides opposite-side push AND damping when twin clearance is tight (< hw1+hw2+28m),
-      // so distant ghosts on the outside never cancel a fork child's opening away from its own twin!
-      if (twinImminent && twinPushAmp > 0) {
-        if (twinPushSign > 0) {
-          if (negPushMax > twinPushAmp * 0.25) negPushMax = twinPushAmp * 0.25;
-          out.dampPos *= 0.2;
-        } else if (twinPushSign < 0) {
-          if (posPushMax > twinPushAmp * 0.25) posPushMax = twinPushAmp * 0.25;
-          out.dampNeg *= 0.2;
-        }
-      }
-      out.pushK = posPushMax - negPushMax;
-      if (neighborYWeightSum > 1e-6) {
-        out.pitchBiasRad = clamp(
-          neighborYWeightedDiff / neighborYWeightSum,
-          -degToRad(11),
-          degToRad(11),
-        );
-      }
-    };
-
-    const avoidRepelScratch = {
-      pushK: 0,
-      dampPos: 0,
-      dampNeg: 0,
-      urgentSign: 0,
-      urgentStrength: 0,
-      pitchBiasRad: 0,
-    };
-
-    const evalCurvature = (
-      s: number,
-      hw: number,
-      curYaw: number,
-      px: number,
-      pz: number,
-      repelPushK: number,
-      repelDampPos: number,
-      repelDampNeg: number,
-      repelUrgentSign: number,
-      repelUrgentStrength: number,
-    ): number => {
-      if (this.isGoalStage) {
-        return 0;
-      }
-      if (this.isLevelEntry) {
-        const yawErr = wrapAngle(midBranchYawRad - curYaw);
-        let entryK = 0;
-        if (sepSign !== 0) {
-          const sepGap = yawErr * sepSign;
-          const sepEnv =
-            smoothstep(4, 14, s) *
-            (1 - smoothstep(42, 72, s)) *
-            smoothstep(0, degToRad(10), sepGap);
-          entryK += sepSign * 0.011 * sepEnv;
-          const guideEnv = smootherstep(10, 32, s);
-          entryK += clamp(yawErr * 0.024, -0.015, 0.015) * guideEnv;
-        } else {
-          const guideEnv = smootherstep(18, 46, s);
-          entryK += clamp(yawErr * 0.02, -0.011, 0.011) * guideEnv;
-        }
-        if (entryK > 0 && repelDampPos > 0) {
-          entryK *= 1 - repelDampPos;
-        } else if (entryK < 0 && repelDampNeg > 0) {
-          entryK *= 1 - repelDampNeg;
-        }
-        entryK += repelPushK;
-        const absYaw = Math.abs(curYaw);
-        const yawSign = curYaw >= 0 ? 1 : -1;
-        if (absYaw > degToRad(44) && entryK * yawSign > 0) {
-          entryK *= 1 - smoothstep(degToRad(44), degToRad(48), absYaw);
-        }
-        entryK *= smoothstep(0, 10, s) * (1 - smoothstep(this.length - 36, this.length - 8, s));
-        const maxEntryK = SAFE_CURVATURE_RATIO / Math.max(1, hw + this.skirtWidth);
-        return clamp(entryK, -maxEntryK, maxEntryK);
-      }
-      const startEnv = smoothstep(0, 10, s);
-      const endEnv = 1 - smoothstep(this.length - 58, this.length - 16, s);
-      let k = 0;
-
-      // Guaranteed V-wedge branch separation curvature immediately after fork seam
-      if (config.isForkChild && s < 72) {
-        const sepEnv = smoothstep(0, 5, s) * (1 - smoothstep(40, 72, s));
-        const sepAmp = lerp(0.019, 0.022, smootherstep(14, 30, s));
-        k += sepSign * sepAmp * sepEnv;
-      }
-
-      let lobeK = 0;
-      for (let i = 0; i < lobes.length; i++) {
-        const lobe = lobes[i]!;
-        const d = (s - lobe.centerS) / lobe.sigma;
-        if (d > -4.5 && d < 4.5) {
-          lobeK += lobe.amplitude * Math.exp(-0.5 * d * d);
-        }
-      }
-      // Keep S-curve oscillations fun while respecting the non-crossing umbrella fan
-      lobeK *= config.isForkChild ? 0.48 : 0.72;
-      // Prevent random inward S-curve lobes from closing the V-wedge during fork opening
-      if (config.isForkChild && sepSign !== 0 && s < 95 && lobeK * sepSign < 0) {
-        lobeK *= smootherstep(45, 95, s);
-      }
-      k += lobeK;
-
-      // G2: Smooth two-stage proportional heading guidance (umbrella rib -> +/-35 deg exit).
-      // Delay INWARD guidance (s=52..88) so fork seams open wide before curving inward across a twin's turn.
-      const exitBlend = config.hasFork
-        ? smootherstep(this.length - 115, this.length - 25, s)
-        : leadsToGoalStage
-          ? smootherstep(this.length - 130, this.length - 25, s)
-          : 0;
-      const curTargetYaw = lerp(midBranchYawRad, exitBranchYawRad, exitBlend);
-      const yawErr = wrapAngle(curTargetYaw - curYaw);
-      const isInwardGuide = config.isForkChild && sepSign !== 0 && yawErr * sepSign < 0;
-      const guideEnv = isInwardGuide
-        ? smootherstep(52, 88, s)
-        : smootherstep(14, 38, s);
-      if (guideEnv > 0) {
-        k += clamp(yawErr * 0.03, -0.018, 0.018) * guideEnv;
-      }
-
-      // G2: Signed fork divergence floor over s in [25, 160].
-      // Clamp bisector shift relative to seamYawRad so steep-turning ribs (e.g. LRL when parent arrived at -25 deg)
-      // don't falsely treat the umbrella turn as a -50m outward deficit and overshoot into adjacent cousins.
-      // When the exact twin is already in avoidSpines, taper off after s=95 so direct twin avoidance takes over.
-      const divEndS = hasTwinInAvoid ? Math.min(115, this.length - 45) : Math.min(165, this.length - 45);
-      if (config.isForkChild && sepSign !== 0 && s >= 25 && s <= divEndS) {
-        const divWin = smootherstep(25, 36, s) * (1 - smootherstep(divEndS - 30, divEndS, s));
-        const clampedBisector = clamp(
-          bisectorYawRad,
-          config.seamYawRad - degToRad(14),
-          config.seamYawRad + degToRad(14),
-        );
-        const refYaw = lerp(config.seamYawRad, clampedBisector, smootherstep(25, 120, s));
-        const refRightX = Math.cos(refYaw);
-        const refRightZ = -Math.sin(refYaw);
-        const latFromSeam = (px - config.seamWorldX) * refRightX + (pz - config.seamWorldZ) * refRightZ;
-        // Left child wants latFromSeam < 0 (signedOutward = -latFromSeam); right wants latFromSeam > 0
-        const signedOutward = sepSign > 0 ? -latFromSeam : latFromSeam;
-        const minOutward = hw + divOutwardTargetM * smootherstep(25, 115, s);
-        if (signedOutward < minOutward + 14) {
-          const deficit = smootherstep(minOutward + 14, minOutward - 10, signedOutward);
-          if (k * sepSign < 0) {
-            k *= 1 - deficit * divWin;
-          }
-          k += sepSign * 0.013 * deficit * divWin;
-        }
-      }
-
-      // Apply cached deterministic avoidSpines repulsion (damp curvature toward any avoided spine & add push)
-      if (k > 0 && repelDampPos > 0) {
-        k *= 1 - repelDampPos;
-      } else if (k < 0 && repelDampNeg > 0) {
-        k *= 1 - repelDampNeg;
-      }
-      k += repelPushK;
-
-      // Broad downhill fall-line invariant (|yawRad| <= 60 deg) applied prior to seam taper & clamp.
-      const absYaw = Math.abs(curYaw);
-      const yawSign = curYaw >= 0 ? 1 : -1;
-      const forkConeRelax =
-        config.isForkChild && s < 65 && yawSign === sepSign ? 1 - smootherstep(35, 65, s) : 0;
-      const avoidConeRelax =
-        repelUrgentStrength > 0.05 && yawSign === repelUrgentSign
-          ? clamp(repelUrgentStrength, 0, 1) * (1 - smoothstep(this.length - 85, this.length - 45, s))
-          : 0;
-      const coneRelax = Math.max(forkConeRelax, avoidConeRelax);
-      const softOutYaw = lerp(SOFT_OUTWARD_YAW_RAD, degToRad(48), coneRelax);
-      const hardOutYaw = lerp(HARD_OUTWARD_YAW_RAD, degToRad(57), coneRelax);
-      const restoreStartYaw = lerp(RESTORE_START_YAW_RAD, degToRad(50), coneRelax);
-      if (absYaw > softOutYaw) {
-        if (k * yawSign > 0) {
-          k *= 1 - smoothstep(softOutYaw, hardOutYaw, absYaw);
-        }
-      }
-      if (absYaw > restoreStartYaw) {
-        const restoreT = smoothstep(restoreStartYaw, RESTORE_FULL_YAW_RAD, absYaw);
-        k -= yawSign * 0.022 * restoreT;
-      }
-
-      // Stronger pull in the final 85m before a fork seam (or Goal Stage plaza) so seam yaw stays safely centered
-      if ((config.hasFork || leadsToGoalStage) && s > this.length - FORK_PULL_WINDOW_M) {
-        const forkBlend = smoothstep(
-          this.length - FORK_PULL_WINDOW_M,
-          this.length - FORK_PULL_WINDOW_M + 15,
-          s,
-        );
-        if (absYaw > FORK_OUTWARD_START_RAD && k * yawSign > 0) {
-          k *= 1 - forkBlend * smoothstep(FORK_OUTWARD_START_RAD, FORK_OUTWARD_ZERO_RAD, absYaw);
-        }
-        if (absYaw > FORK_RESTORE_START_RAD) {
-          const forkRestoreT = smoothstep(FORK_RESTORE_START_RAD, FORK_RESTORE_FULL_RAD, absYaw);
-          k -= yawSign * 0.020 * forkBlend * forkRestoreT;
-        } else if (leadsToGoalStage && absYaw > degToRad(26)) {
-          const goalRestoreT = smoothstep(degToRad(26), FORK_RESTORE_START_RAD, absYaw);
-          k -= yawSign * 0.014 * forkBlend * goalRestoreT;
-        }
-      }
-
-      k *= startEnv * endEnv;
-
-      // Enforce non-self-intersection ribbon curvature clamp: |k(s)| * (halfWidth(s) + skirt) <= 0.4
-      const maxAllowedK = SAFE_CURVATURE_RATIO / Math.max(1, hw + this.skirtWidth);
-      return clamp(k, -maxAllowedK, maxAllowedK);
-    };
-
-    let smoothPitchBiasRad = 0;
-    const evalPitch = (s: number, pitchBiasRad: number): number => {
-      if (this.isGoalStage) {
-        const goalPitchRad = -degToRad(1.0);
-        const blend = smootherstep(0, GOAL_WIDEN_RAMP_M, s);
-        return clamp(lerp(config.startPitchRad, goalPitchRad, blend), -degToRad(40), -degToRad(0.8));
-      }
-      if (this.isLevelEntry) {
-        const entryCruisePitchRad = -degToRad(clamp(basePitchDeg * 0.65, 7.5, 10.5));
-        const startBlend = smootherstep(0, 28, s);
-        const endBlend = smootherstep(this.length - 38, this.length - 2, s);
-        let entryPitch = lerp(config.startPitchRad, entryCruisePitchRad, startBlend);
-        entryPitch = lerp(entryPitch, endPitchTargetRad, endBlend);
-        entryPitch += pitchBiasRad * smootherstep(18, 56, s);
-        return clamp(entryPitch, -degToRad(40), -degToRad(0.8));
-      }
-      const wave =
-        Math.sin(s * rollerFreq * Math.PI * 2 + pitchPhaseA) * 0.5 +
-        Math.sin(s * rollerFreq * 1.9 * Math.PI * 2 + pitchPhaseB) * 0.32 +
-        Math.sin(s * rollerFreq * 2.9 * Math.PI * 2 + pitchPhaseC) * 0.18;
-      const rawPitchRad = -degToRad(clamp(basePitchDeg + pitchSwingDeg * wave, 4, 41));
-      // G1: Delayed fork pitch divergence over smootherstep(18, 56, s) for smooth V-wedge slope
-      const startBlend = config.isForkChild ? smootherstep(18, 56, s) : smoothstep(0, 22, s);
-      const endBlend = smoothstep(this.length - 26, this.length - 2, s);
-      let p = lerp(config.startPitchRad, rawPitchRad, startBlend);
-      p = lerp(p, endPitchTargetRad, endBlend);
-      // Apply smooth mountain-coherent neighbor elevation bias strictly after G1 lock (s > 18m)
-      p += pitchBiasRad * startBlend;
-      return clamp(p, -degToRad(40), -degToRad(4.5));
-    };
-
-    let curX = config.startPosX;
-    let curY = config.startPosY;
-    let curZ = config.startPosZ;
-    let curYaw = wrapAngle(config.startYawRad);
-
-    let minX = curX;
-    let maxX = curX;
-    let minZ = curZ;
-    let maxZ = curZ;
-    let maxHalfWidth = 0;
-
-    let smoothPushK = 0;
-    let smoothDampPos = 0;
-    let smoothDampNeg = 0;
-    let smoothUrgentStrength = 0;
-    let smoothBank = 0;
-
-    for (let i = 0; i < this.lutCount; i++) {
-      const s = Math.min(this.length, i * this.lutStep);
-      const hw = evalHalfWidth(s);
-      const divHw = evalDividerHalfWidth(s);
-      if (avoidSpines && avoidSpines.length > 0 && i % AVOID_EVAL_STEP_M === 0) {
-        evalAvoidRepulsion(s, hw, curX, curY, curZ, curYaw, avoidRepelScratch);
-      }
-      // Smooth staircase avoidSpines samples & banking over ~5-8m so k(s) and bank(s) stay strictly C^1
-      // with zero 6m-step sawtooth vertical jumps on banked piste edges!
-      smoothPushK += (avoidRepelScratch.pushK - smoothPushK) * 0.25;
-      smoothDampPos += (avoidRepelScratch.dampPos - smoothDampPos) * 0.25;
-      smoothDampNeg += (avoidRepelScratch.dampNeg - smoothDampNeg) * 0.25;
-      smoothUrgentStrength += (avoidRepelScratch.urgentStrength - smoothUrgentStrength) * 0.25;
-      // Smooth vertical-sheet pitch bias over ~14m so entering neighbor range never creates an abrupt convex crest brow
-      smoothPitchBiasRad += (avoidRepelScratch.pitchBiasRad - smoothPitchBiasRad) * 0.07;
-      const k = evalCurvature(
-        s,
-        hw,
-        curYaw,
-        curX,
-        curZ,
-        smoothPushK,
-        smoothDampPos,
-        smoothDampNeg,
-        avoidRepelScratch.urgentSign,
-        smoothUrgentStrength,
-      );
-      const pitch = evalPitch(s, smoothPitchBiasRad);
-      const targetBank = this.isGoalStage
-        ? 0
-        : clamp(config.stage.terrain.bankingFactor * k * 20.0, -0.34, 0.34);
-      smoothBank = i === 0 ? targetBank : smoothBank + (targetBank - smoothBank) * 0.12;
-      const bankSeamEnv =
-        smoothstep(0, 10, s) * (1 - smoothstep(this.length - 18, this.length - 2, s));
-      const bank = smoothBank * bankSeamEnv;
-
-      this.lutPosX[i] = curX;
-      this.lutPosY[i] = curY;
-      this.lutPosZ[i] = curZ;
-      this.lutYaw[i] = curYaw;
-      this.lutPitch[i] = pitch;
-      this.lutBank[i] = bank;
-      this.lutCurvature[i] = k;
-      this.lutHalfWidth[i] = hw;
-      this.lutDividerHalfWidth[i] = divHw;
-
-      if (curX < minX) minX = curX;
-      if (curX > maxX) maxX = curX;
-      if (curZ < minZ) minZ = curZ;
-      if (curZ > maxZ) maxZ = curZ;
-      if (hw > maxHalfWidth) maxHalfWidth = hw;
-
-      if (i < this.lutCount - 1) {
-        const nextS = Math.min(this.length, (i + 1) * this.lutStep);
-        const stepDs = nextS - s;
-        const midS = s + 0.5 * stepDs;
-        const midHw = evalHalfWidth(midS);
-        const midYawEst = wrapAngle(curYaw + 0.5 * k * stepDs);
-        const cosP0 = Math.cos(pitch);
-        const midXEst = curX - cosP0 * Math.sin(midYawEst) * (0.5 * stepDs);
-        const midZEst = curZ - cosP0 * Math.cos(midYawEst) * (0.5 * stepDs);
-        const midK = evalCurvature(
-          midS,
-          midHw,
-          midYawEst,
-          midXEst,
-          midZEst,
-          avoidRepelScratch.pushK,
-          avoidRepelScratch.dampPos,
-          avoidRepelScratch.dampNeg,
-          avoidRepelScratch.urgentSign,
-          avoidRepelScratch.urgentStrength,
-        );
-        const midYaw = wrapAngle(curYaw + 0.5 * midK * stepDs);
-        const midPitch = evalPitch(midS, smoothPitchBiasRad);
-
-        const cosP = Math.cos(midPitch);
-        const tx = -cosP * Math.sin(midYaw);
-        const ty = Math.sin(midPitch);
-        const tz = -cosP * Math.cos(midYaw);
-
-        curX += tx * stepDs;
-        curY += ty * stepDs;
-        curZ += tz * stepDs;
-        curYaw = wrapAngle(curYaw + midK * stepDs);
-      }
-    }
+    const minX = ctx.outMinX;
+    const maxX = ctx.outMaxX;
+    const minZ = ctx.outMinZ;
+    const maxZ = ctx.outMaxZ;
+    const maxHalfWidth = ctx.outMaxHalfWidth;
 
     let maxHalfWidthSlope = 0;
     for (let i = 1; i < this.lutCount; i++) {
@@ -1226,7 +1506,7 @@ export class TrailSpine implements SpineView {
       const t = clamp((s - s0) / Math.max(1e-6, s1 - s0), 0, 1);
 
       const yaw0 = this.lutYaw[i0]!;
-      const yawRad = wrapAngle(yaw0 + wrapAngle(this.lutYaw[i1]! - yaw0) * t);
+      const yawRad = wrapAngleFast(yaw0 + wrapAngleFast(this.lutYaw[i1]! - yaw0) * t);
       const pitchRad = lerp(this.lutPitch[i0]!, this.lutPitch[i1]!, t);
       const cosP = Math.cos(pitchRad);
 
@@ -1415,7 +1695,7 @@ export class TrailSpine implements SpineView {
       const spX = lerp(this.lutPosX[i0]!, this.lutPosX[i1]!, t);
       const spZ = lerp(this.lutPosZ[i0]!, this.lutPosZ[i1]!, t);
       const yaw0 = this.lutYaw[i0]!;
-      const yaw = wrapAngle(yaw0 + wrapAngle(this.lutYaw[i1]! - yaw0) * t);
+      const yaw = wrapAngleFast(yaw0 + wrapAngleFast(this.lutYaw[i1]! - yaw0) * t);
       const pitch = lerp(this.lutPitch[i0]!, this.lutPitch[i1]!, t);
       const k = lerp(this.lutCurvature[i0]!, this.lutCurvature[i1]!, t);
       const hw = lerp(this.lutHalfWidth[i0]!, this.lutHalfWidth[i1]!, t);
@@ -1561,6 +1841,18 @@ export class TrailSpine implements SpineView {
     return this._boundsMaxZ;
   }
 
+  getStartPosX(): number {
+    return this.lutPosX[0]!;
+  }
+
+  getStartPosZ(): number {
+    return this.lutPosZ[0]!;
+  }
+
+  getStartHalfWidth(): number {
+    return this.lutHalfWidth[0]!;
+  }
+
   getEndPose(): {
     posX: number;
     posY: number;
@@ -1678,8 +1970,8 @@ export class TrailSpine implements SpineView {
 
     const yaw0 = this.lutYaw[i0]!;
     const yaw1 = this.lutYaw[i1]!;
-    const yawDelta = wrapAngle(yaw1 - yaw0);
-    const yawRad = wrapAngle(yaw0 + yawDelta * t);
+    const yawDelta = wrapAngleFast(yaw1 - yaw0);
+    const yawRad = wrapAngleFast(yaw0 + yawDelta * t);
     const pitchRad = lerp(this.lutPitch[i0]!, this.lutPitch[i1]!, t);
     const bankRad = lerp(this.lutBank[i0]!, this.lutBank[i1]!, t);
     const curvature = lerp(this.lutCurvature[i0]!, this.lutCurvature[i1]!, t);
@@ -1819,15 +2111,13 @@ export class TrailSpine implements SpineView {
     let curDz = wz - accPosZ;
     let curDistSq = curDx * curDx + curDz * curDz;
 
-    let yaw0 = lutYaw[i0]!;
-    let accYaw = wrapAngle(yaw0 + wrapAngle(lutYaw[i1]! - yaw0) * t);
-    let accPitch = lutPitch[i0]! + (lutPitch[i1]! - lutPitch[i0]!) * t;
-    let sinY = Math.sin(accYaw);
-    let cosY = Math.cos(accYaw);
-    let cosP = Math.cos(accPitch);
-
-    const remFwd0 = curDx * -sinY + curDz * -cosY;
-    const deltaS = clamp(remFwd0 / (cosP > 0.3 ? cosP : 0.3), -this.polyStep, this.polyStep);
+    const yaw0A = lutYaw[i0]!;
+    const yaw1A = lutYaw[i1]!;
+    const yawA = wrapAngleFast(yaw0A + wrapAngleFast(yaw1A - yaw0A) * t);
+    const pitchA = lutPitch[i0]! + (lutPitch[i1]! - lutPitch[i0]!) * t;
+    const cosP0 = Math.cos(pitchA);
+    const remFwd0 = curDx * -Math.sin(yawA) + curDz * -Math.cos(yawA);
+    const deltaS = clamp(remFwd0 / (cosP0 > 0.3 ? cosP0 : 0.3), -this.polyStep, this.polyStep);
     const candS = clamp(finalS + deltaS, 0, this.length);
     if (candS !== finalS) {
       let ci0 = Math.floor(candS / lutStep);
@@ -1853,20 +2143,21 @@ export class TrailSpine implements SpineView {
         curDx = dx1;
         curDz = dz1;
         curDistSq = distSq1;
-        yaw0 = lutYaw[i0]!;
-        accYaw = wrapAngle(yaw0 + wrapAngle(lutYaw[i1]! - yaw0) * t);
-        accPitch = lutPitch[i0]! + (lutPitch[i1]! - lutPitch[i0]!) * t;
-        sinY = Math.sin(accYaw);
-        cosY = Math.cos(accYaw);
-        cosP = Math.cos(accPitch);
       }
     }
+
+    const yaw0 = lutYaw[i0]!;
+    const accYaw = wrapAngleFast(yaw0 + wrapAngleFast(lutYaw[i1]! - yaw0) * t);
+    const accPitch = lutPitch[i0]! + (lutPitch[i1]! - lutPitch[i0]!) * t;
+    const sinY = Math.sin(accYaw);
+    const cosY = Math.cos(accYaw);
+    const cosP = Math.cos(accPitch);
+    const sinP = Math.sin(accPitch);
 
     const fwdX = -sinY;
     const fwdZ = -cosY;
     const rightX = cosY;
     const rightZ = -sinY;
-    const sinP = Math.sin(accPitch);
 
     const alongFwd = curDx * fwdX + curDz * fwdZ;
     const signedX = curDx * rightX + curDz * rightZ;
@@ -1929,14 +2220,48 @@ export class TrailSpine implements SpineView {
     out.dividerMask = this.localHeightScratch.dividerMask;
   }
 
+  sampleHalfWidths(
+    s: number,
+    out: { halfWidth: number; dividerHalfWidth: number },
+  ): void {
+    const clampedS = clamp(s, 0, this.length);
+    let i0 = Math.floor(clampedS / this.lutStep);
+    const maxI0 = this.lutCount - 2;
+    if (i0 > maxI0) i0 = maxI0;
+    else if (i0 < 0) i0 = 0;
+    const i1 = i0 + 1;
+    const s0 = i0 * this.lutStep;
+    const s1 = i1 === this.lutCount - 1 ? this.length : i1 * this.lutStep;
+    const span = s1 - s0;
+    const t = span > 1e-6 ? clamp((clampedS - s0) / span, 0, 1) : 0;
+    out.halfWidth = this.lutHalfWidth[i0]! + (this.lutHalfWidth[i1]! - this.lutHalfWidth[i0]!) * t;
+    out.dividerHalfWidth =
+      this.lutDividerHalfWidth[i0]! +
+      (this.lutDividerHalfWidth[i1]! - this.lutDividerHalfWidth[i0]!) * t;
+  }
+
   evaluatePisteSurface(s: number, x: number): PisteSurfaceType {
     const clampedS = clamp(s, 0, this.length);
-    this.sampleSpineFrame(clampedS, this.scratchFrameA);
+    this.sampleHalfWidths(clampedS, this.halfWidthsScratch);
     return this.evaluatePisteSurfaceWithFrame(
       clampedS,
       x,
-      this.scratchFrameA.halfWidth,
-      this.scratchFrameA.dividerHalfWidth,
+      this.halfWidthsScratch.halfWidth,
+      this.halfWidthsScratch.dividerHalfWidth,
+    );
+  }
+
+  evaluatePisteSurfaceWithWidths(
+    s: number,
+    x: number,
+    halfWidth: number,
+    dividerHalfWidth: number,
+  ): PisteSurfaceType {
+    return this.evaluatePisteSurfaceWithFrame(
+      clamp(s, 0, this.length),
+      x,
+      halfWidth,
+      dividerHalfWidth,
     );
   }
 

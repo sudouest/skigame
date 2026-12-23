@@ -25,8 +25,8 @@ import type {
   TerrainFieldView,
 } from './contracts';
 import type { EntityPools, RampPool, SkiTrackPool } from './entityPools';
-import { COS_MAX_CLIMBABLE_SLOPE } from './physics/joltContactSolver';
 import {
+  COS_MAX_CLIMBABLE_SLOPE,
   createHeightPatchNormalOut,
   createWorldMoveRequest,
   createWorldMoveResult,

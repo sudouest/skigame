@@ -1,5 +1,10 @@
+import { degToRad } from '../../core/math';
 import type { SpineForkMeta, TerrainFieldView } from '../contracts';
 import type { EntityPools } from '../entityPools';
+
+export const MAX_CLIMBABLE_SLOPE_DEG = 52;
+export const MAX_CLIMBABLE_SLOPE_RAD = degToRad(MAX_CLIMBABLE_SLOPE_DEG);
+export const COS_MAX_CLIMBABLE_SLOPE = Math.cos(MAX_CLIMBABLE_SLOPE_RAD);
 
 export type ContactBodyKind =
   | 'none'
@@ -185,6 +190,10 @@ export interface WorldContactSolver {
   ): void;
 
   shiftOrigin(dx: number, dy: number, dz: number): void;
+
+  onSegmentPruning?(segmentId: number, pools: EntityPools): void;
+
+  finalizePoolsPruned?(): void;
 
   onPoolsPruned(): void;
 

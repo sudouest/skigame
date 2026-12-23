@@ -50,6 +50,7 @@ import {
   type LookaheadBranchSlots,
   type LookaheadSlot,
 } from './lookaheadTree';
+import { expandSpineBounds } from './terrainFieldMath';
 import {
   createLevelEntryChapterGateLandmark,
   TrailSegment,
@@ -157,8 +158,14 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   // Pre-allocated query scratch structs (zero hot-loop heap allocations)
   private readonly queryScratchA: PolyQueryOut = { s: 0, x: 0, distSq: Infinity, hitInteriorBound: false };
   private readonly queryScratchB: PolyQueryOut = { s: 0, x: 0, distSq: Infinity, hitInteriorBound: false };
-  private readonly queryScratchC: PolyQueryOut = { s: 0, x: 0, distSq: Infinity, hitInteriorBound: false };
-  private readonly queryScratchD: PolyQueryOut = { s: 0, x: 0, distSq: Infinity, hitInteriorBound: false };
+  private readonly spineBoundsScratch = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
+  private readonly seamPoseScratch = { x: 0, z: 0, yawRad: 0 };
+  private readonly bestChildScratch: {
+    seg: TrailSegment | null;
+    side: 'left' | 'center' | 'right';
+    s: number;
+    distSq: number;
+  } = { seg: null, side: 'left', s: 0, distSq: Infinity };
   private readonly frameScratch: SpineFrameOut = createSpineFrameOut();
   private readonly pisteScratch: PisteHeightOut = createPisteHeightOut();
   private readonly spineProjScratch: SpineProjectionOut = createSpineProjectionOut();
@@ -349,42 +356,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const qMinZ = minZ - padM;
     const qMaxZ = maxZ + padM;
 
+    const b = this.spineBoundsScratch;
     for (let i = 0; i < this._elevationSpines.length; i++) {
       const sp = this._elevationSpines[i]!;
-      let sMinX = sp.boundsMinX;
-      let sMaxX = sp.boundsMaxX;
-      let sMinZ = sp.boundsMinZ;
-      let sMaxZ = sp.boundsMaxZ;
-      const mn = sp.macroNodes;
-      if (mn !== undefined) {
-        if (mn.useUpstreamExt && mn.upBoundsMinX <= mn.upBoundsMaxX) {
-          if (mn.upBoundsMinX < sMinX) sMinX = mn.upBoundsMinX;
-          if (mn.upBoundsMaxX > sMaxX) sMaxX = mn.upBoundsMaxX;
-          if (mn.upBoundsMinZ < sMinZ) sMinZ = mn.upBoundsMinZ;
-          if (mn.upBoundsMaxZ > sMaxZ) sMaxZ = mn.upBoundsMaxZ;
-        }
-        if (mn.useDownstreamExt && mn.downBoundsMinX <= mn.downBoundsMaxX) {
-          if (mn.downBoundsMinX < sMinX) sMinX = mn.downBoundsMinX;
-          if (mn.downBoundsMaxX > sMaxX) sMaxX = mn.downBoundsMaxX;
-          if (mn.downBoundsMinZ < sMinZ) sMinZ = mn.downBoundsMinZ;
-          if (mn.downBoundsMaxZ > sMaxZ) sMaxZ = mn.downBoundsMaxZ;
-        }
-      }
-      const cl = sp.corridorLeft;
-      if (cl !== undefined && cl.boundsMinX <= cl.boundsMaxX) {
-        if (cl.boundsMinX < sMinX) sMinX = cl.boundsMinX;
-        if (cl.boundsMaxX > sMaxX) sMaxX = cl.boundsMaxX;
-        if (cl.boundsMinZ < sMinZ) sMinZ = cl.boundsMinZ;
-        if (cl.boundsMaxZ > sMaxZ) sMaxZ = cl.boundsMaxZ;
-      }
-      const cr = sp.corridorRight;
-      if (cr !== undefined && cr.boundsMinX <= cr.boundsMaxX) {
-        if (cr.boundsMinX < sMinX) sMinX = cr.boundsMinX;
-        if (cr.boundsMaxX > sMaxX) sMaxX = cr.boundsMaxX;
-        if (cr.boundsMinZ < sMinZ) sMinZ = cr.boundsMinZ;
-        if (cr.boundsMaxZ > sMaxZ) sMaxZ = cr.boundsMaxZ;
-      }
-      if (sMaxX >= qMinX && sMinX <= qMaxX && sMaxZ >= qMinZ && sMinZ <= qMaxZ) {
+      expandSpineBounds(sp, b, true);
+      if (b.maxX >= qMinX && b.minX <= qMaxX && b.maxZ >= qMinZ && b.minZ <= qMaxZ) {
         outSpines.push(sp);
       }
     }
@@ -447,19 +423,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     let bestDistSq = this.queryScratchA.distSq;
 
     if (this.prev && bestSeg.id === this.prev.id) {
-      const pf = this.prev.fork;
-      let seamX = pf.seamWorldX;
-      let seamZ = pf.seamWorldZ;
-      let seamYaw = pf.seamYawRad;
-      if (!pf.hasFork) {
-        const pEnd = this.prev.getEndPose();
-        seamX = pEnd.posX;
-        seamZ = pEnd.posZ;
-        seamYaw = pEnd.yawRad;
-      }
-      const pfFwdX = -Math.sin(seamYaw);
-      const pfFwdZ = -Math.cos(seamYaw);
-      const alongPrevSeam = (posX - seamX) * pfFwdX + (posZ - seamZ) * pfFwdZ;
+      const alongPrevSeam = this.computeAlongSeam(this.prev, posX, posZ);
       if (alongPrevSeam > 0 || bestS >= this.prev.length - 15) {
         this.projectFullSegment(this.curr, posX, posZ, this.queryScratchB);
         if (alongPrevSeam > 0 || this.queryScratchB.distSq < bestDistSq) {
@@ -470,74 +434,18 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       }
     }
 
-    if (bestSeg.id === this.curr.id && (this.nextLeft !== null || this.nextCenter !== null || this.nextRight !== null)) {
-      if (this.curr.isGoalStage) {
-        const endPose = this.curr.getEndPose();
-        const seamFwdX = -Math.sin(endPose.yawRad);
-        const seamFwdZ = -Math.cos(endPose.yawRad);
-        const alongSeam = (posX - endPose.posX) * seamFwdX + (posZ - endPose.posZ) * seamFwdZ;
+    if (
+      bestSeg.id === this.curr.id &&
+      (this.nextLeft !== null || this.nextCenter !== null || this.nextRight !== null)
+    ) {
+      const alongSeam = this.computeAlongSeam(this.curr, posX, posZ);
+      if (this.curr.isGoalStage || this.curr.fork.hasFork) {
         if (alongSeam > 0) {
-          let chosenDistSq = Infinity;
-          if (this.nextLeft !== null) {
-            this.projectFullSegment(this.nextLeft, posX, posZ, this.queryScratchB);
-            if (this.queryScratchB.distSq < chosenDistSq) {
-              chosenDistSq = this.queryScratchB.distSq;
-              bestSeg = this.nextLeft;
-              bestS = this.queryScratchB.s;
-              bestDistSq = chosenDistSq;
-            }
-          }
-          if (this.nextCenter !== null) {
-            this.projectFullSegment(this.nextCenter, posX, posZ, this.queryScratchC);
-            if (this.queryScratchC.distSq < chosenDistSq) {
-              chosenDistSq = this.queryScratchC.distSq;
-              bestSeg = this.nextCenter;
-              bestS = this.queryScratchC.s;
-              bestDistSq = chosenDistSq;
-            }
-          }
-          if (this.nextRight !== null) {
-            this.projectFullSegment(this.nextRight, posX, posZ, this.queryScratchD);
-            if (this.queryScratchD.distSq < chosenDistSq) {
-              chosenDistSq = this.queryScratchD.distSq;
-              bestSeg = this.nextRight;
-              bestS = this.queryScratchD.s;
-              bestDistSq = chosenDistSq;
-            }
-          }
-        } else if (this.prev && bestS <= 12) {
-          this.projectFullSegment(this.prev, posX, posZ, this.queryScratchB);
-          if (this.queryScratchB.distSq < bestDistSq) {
-            bestSeg = this.prev;
-            bestS = this.queryScratchB.s;
-            bestDistSq = this.queryScratchB.distSq;
-          }
-        }
-      } else if (this.curr.fork.hasFork) {
-        const fork = this.curr.fork;
-        const seamFwdX = -Math.sin(fork.seamYawRad);
-        const seamFwdZ = -Math.cos(fork.seamYawRad);
-        const alongSeam =
-          (posX - fork.seamWorldX) * seamFwdX + (posZ - fork.seamWorldZ) * seamFwdZ;
-
-        if (alongSeam > 0) {
-          if (this.nextLeft !== null && this.nextRight !== null) {
-            this.projectFullSegment(this.nextLeft, posX, posZ, this.queryScratchB);
-            this.projectFullSegment(this.nextRight, posX, posZ, this.queryScratchC);
-            if (this.queryScratchB.distSq <= this.queryScratchC.distSq) {
-              bestSeg = this.nextLeft;
-              bestS = this.queryScratchB.s;
-              bestDistSq = this.queryScratchB.distSq;
-            } else {
-              bestSeg = this.nextRight;
-              bestS = this.queryScratchC.s;
-              bestDistSq = this.queryScratchC.distSq;
-            }
-          } else if (this.nextLeft !== null) {
-            this.projectFullSegment(this.nextLeft, posX, posZ, this.queryScratchB);
-            bestSeg = this.nextLeft;
-            bestS = this.queryScratchB.s;
-            bestDistSq = this.queryScratchB.distSq;
+          const bestExit = this.projectBestNextChild(posX, posZ);
+          if (bestExit !== null) {
+            bestSeg = bestExit;
+            bestS = this.bestChildScratch.s;
+            bestDistSq = this.bestChildScratch.distSq;
           }
         } else if (this.prev && bestS <= 12) {
           this.projectFullSegment(this.prev, posX, posZ, this.queryScratchB);
@@ -548,10 +456,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           }
         }
       } else if (this.nextLeft !== null) {
-        const endPose = this.curr.getEndPose();
-        const seamFwdX = -Math.sin(endPose.yawRad);
-        const seamFwdZ = -Math.cos(endPose.yawRad);
-        const alongSeam = (posX - endPose.posX) * seamFwdX + (posZ - endPose.posZ) * seamFwdZ;
         if (alongSeam > 0 || bestS >= this.curr.length - 15) {
           this.projectFullSegment(this.nextLeft, posX, posZ, this.queryScratchB);
           if (alongSeam > 0 || this.queryScratchB.distSq < bestDistSq) {
@@ -573,20 +477,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       bestSeg.id === this.nextCenter?.id ||
       bestSeg.id === this.nextRight?.id
     ) {
-      const fork = this.curr.fork;
-      let seamX = fork.seamWorldX;
-      let seamZ = fork.seamWorldZ;
-      let seamYaw = fork.seamYawRad;
-      if (!fork.hasFork) {
-        const endPose = this.curr.getEndPose();
-        seamX = endPose.posX;
-        seamZ = endPose.posZ;
-        seamYaw = endPose.yawRad;
-      }
-      const seamFwdX = -Math.sin(seamYaw);
-      const seamFwdZ = -Math.cos(seamYaw);
-      const alongSeam = (posX - seamX) * seamFwdX + (posZ - seamZ) * seamFwdZ;
-
+      const alongSeam = this.computeAlongSeam(this.curr, posX, posZ);
       const lockedGoalExit =
         bestSeg.goalBranchChoice !== null && (alongSeam > 0.2 || bestS >= 0.5);
       if (!lockedGoalExit && alongSeam <= 0 && !bestSeg.isGoalStage) {
@@ -653,57 +544,24 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     let effectiveS = activeS;
 
     if (!chosen) {
-      if (skierPosX === undefined || skierPosZ === undefined || (this.nextLeft === null && this.nextCenter === null && this.nextRight === null)) {
+      if (
+        skierPosX === undefined ||
+        skierPosZ === undefined ||
+        (this.nextLeft === null && this.nextCenter === null && this.nextRight === null)
+      ) {
         return this.advanceResultScratch;
       }
-      const fork = this.curr.fork;
-      let seamX = fork.seamWorldX;
-      let seamZ = fork.seamWorldZ;
-      let seamYaw = fork.seamYawRad;
-      if (!fork.hasFork) {
-        const endPose = this.curr.getEndPose();
-        seamX = endPose.posX;
-        seamZ = endPose.posZ;
-        seamYaw = endPose.yawRad;
-      }
-      const seamFwdX = -Math.sin(seamYaw);
-      const seamFwdZ = -Math.cos(seamYaw);
-      const alongSeam = (skierPosX - seamX) * seamFwdX + (skierPosZ - seamZ) * seamFwdZ;
+      const alongSeam = this.computeAlongSeam(this.curr, skierPosX, skierPosZ);
       if (alongSeam <= 0.2) {
         return this.advanceResultScratch;
       }
 
-      let bestDistSq = Infinity;
-      if (this.nextLeft !== null) {
-        this.projectFullSegment(this.nextLeft, skierPosX, skierPosZ, this.queryScratchB);
-        if (this.queryScratchB.distSq < bestDistSq) {
-          bestDistSq = this.queryScratchB.distSq;
-          chosen = this.nextLeft;
-          chosenSide = 'left';
-          effectiveS = Math.max(this.queryScratchB.s, alongSeam);
-        }
-      }
-      if (this.nextCenter !== null) {
-        this.projectFullSegment(this.nextCenter, skierPosX, skierPosZ, this.queryScratchC);
-        if (this.queryScratchC.distSq < bestDistSq) {
-          bestDistSq = this.queryScratchC.distSq;
-          chosen = this.nextCenter;
-          chosenSide = 'center';
-          effectiveS = Math.max(this.queryScratchC.s, alongSeam);
-        }
-      }
-      if (this.nextRight !== null) {
-        this.projectFullSegment(this.nextRight, skierPosX, skierPosZ, this.queryScratchD);
-        if (this.queryScratchD.distSq < bestDistSq) {
-          bestDistSq = this.queryScratchD.distSq;
-          chosen = this.nextRight;
-          chosenSide = 'right';
-          effectiveS = Math.max(this.queryScratchD.s, alongSeam);
-        }
-      }
+      chosen = this.projectBestNextChild(skierPosX, skierPosZ);
       if (!chosen) {
         return this.advanceResultScratch;
       }
+      chosenSide = this.bestChildScratch.side;
+      effectiveS = Math.max(this.bestChildScratch.s, alongSeam);
     }
 
     if (!this.forkAnnouncedOnCurr && effectiveS > 0.2) {
@@ -2564,42 +2422,13 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   }
 
   private recordSpineDirtyRect(sp: TrailSpine): void {
-    const mn = sp.macroNodes;
-    let minX = sp.boundsMinX;
-    let maxX = sp.boundsMaxX;
-    let minZ = sp.boundsMinZ;
-    let maxZ = sp.boundsMaxZ;
-    if (mn.useUpstreamExt && mn.upBoundsMinX <= mn.upBoundsMaxX) {
-      if (mn.upBoundsMinX < minX) minX = mn.upBoundsMinX;
-      if (mn.upBoundsMaxX > maxX) maxX = mn.upBoundsMaxX;
-      if (mn.upBoundsMinZ < minZ) minZ = mn.upBoundsMinZ;
-      if (mn.upBoundsMaxZ > maxZ) maxZ = mn.upBoundsMaxZ;
-    }
-    if (mn.useDownstreamExt && mn.downBoundsMinX <= mn.downBoundsMaxX) {
-      if (mn.downBoundsMinX < minX) minX = mn.downBoundsMinX;
-      if (mn.downBoundsMaxX > maxX) maxX = mn.downBoundsMaxX;
-      if (mn.downBoundsMinZ < minZ) minZ = mn.downBoundsMinZ;
-      if (mn.downBoundsMaxZ > maxZ) maxZ = mn.downBoundsMaxZ;
-    }
-    const cl = sp.corridorLeft;
-    if (cl.boundsMinX <= cl.boundsMaxX) {
-      if (cl.boundsMinX < minX) minX = cl.boundsMinX;
-      if (cl.boundsMaxX > maxX) maxX = cl.boundsMaxX;
-      if (cl.boundsMinZ < minZ) minZ = cl.boundsMinZ;
-      if (cl.boundsMaxZ > maxZ) maxZ = cl.boundsMaxZ;
-    }
-    const cr = sp.corridorRight;
-    if (cr.boundsMinX <= cr.boundsMaxX) {
-      if (cr.boundsMinX < minX) minX = cr.boundsMinX;
-      if (cr.boundsMaxX > maxX) maxX = cr.boundsMaxX;
-      if (cr.boundsMinZ < minZ) minZ = cr.boundsMinZ;
-      if (cr.boundsMaxZ > maxZ) maxZ = cr.boundsMaxZ;
-    }
+    const b = this.spineBoundsScratch;
+    expandSpineBounds(sp, b, true);
     this.dirtyRectScratch.push({
-      minX: minX - TOPOLOGY_DIRTY_PAD_M,
-      maxX: maxX + TOPOLOGY_DIRTY_PAD_M,
-      minZ: minZ - TOPOLOGY_DIRTY_PAD_M,
-      maxZ: maxZ + TOPOLOGY_DIRTY_PAD_M,
+      minX: b.minX - TOPOLOGY_DIRTY_PAD_M,
+      maxX: b.maxX + TOPOLOGY_DIRTY_PAD_M,
+      minZ: b.minZ - TOPOLOGY_DIRTY_PAD_M,
+      maxZ: b.maxZ + TOPOLOGY_DIRTY_PAD_M,
     });
   }
 
@@ -2764,51 +2593,99 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     out.hitInteriorBound = false;
   }
 
+  private resolveSeamPose(
+    seg: TrailSegment,
+    out: { x: number; z: number; yawRad: number },
+  ): void {
+    const fork = seg.fork;
+    if (fork.hasFork && !seg.isGoalStage) {
+      out.x = fork.seamWorldX;
+      out.z = fork.seamWorldZ;
+      out.yawRad = fork.seamYawRad;
+    } else {
+      const endPose = seg.getEndPose();
+      out.x = endPose.posX;
+      out.z = endPose.posZ;
+      out.yawRad = endPose.yawRad;
+    }
+  }
+
+  private computeAlongSeam(seg: TrailSegment, posX: number, posZ: number): number {
+    this.resolveSeamPose(seg, this.seamPoseScratch);
+    const seamFwdX = -Math.sin(this.seamPoseScratch.yawRad);
+    const seamFwdZ = -Math.cos(this.seamPoseScratch.yawRad);
+    return (
+      (posX - this.seamPoseScratch.x) * seamFwdX + (posZ - this.seamPoseScratch.z) * seamFwdZ
+    );
+  }
+
+  forEachNextChild(
+    visitor: (seg: TrailSegment, side: 'left' | 'center' | 'right') => void,
+  ): void {
+    if (this.nextLeft !== null) visitor(this.nextLeft, 'left');
+    if (this.nextCenter !== null) visitor(this.nextCenter, 'center');
+    if (this.nextRight !== null) visitor(this.nextRight, 'right');
+  }
+
+  private projectBestNextChild(posX: number, posZ: number): TrailSegment | null {
+    const best = this.bestChildScratch;
+    best.seg = null;
+    best.side = 'left';
+    best.s = 0;
+    best.distSq = Infinity;
+
+    const nL = this.nextLeft;
+    if (nL !== null) {
+      this.projectFullSegment(nL, posX, posZ, this.queryScratchB);
+      if (this.queryScratchB.distSq < best.distSq) {
+        best.seg = nL;
+        best.side = 'left';
+        best.s = this.queryScratchB.s;
+        best.distSq = this.queryScratchB.distSq;
+      }
+    }
+    const nC = this.nextCenter;
+    if (nC !== null) {
+      this.projectFullSegment(nC, posX, posZ, this.queryScratchB);
+      if (this.queryScratchB.distSq < best.distSq) {
+        best.seg = nC;
+        best.side = 'center';
+        best.s = this.queryScratchB.s;
+        best.distSq = this.queryScratchB.distSq;
+      }
+    }
+    const nR = this.nextRight;
+    if (nR !== null) {
+      this.projectFullSegment(nR, posX, posZ, this.queryScratchB);
+      if (this.queryScratchB.distSq < best.distSq) {
+        best.seg = nR;
+        best.side = 'right';
+        best.s = this.queryScratchB.s;
+        best.distSq = this.queryScratchB.distSq;
+      }
+    }
+    return best.seg;
+  }
+
   private findBestAcrossWindow(posX: number, posZ: number, out: ActiveTrackProjectionOut): void {
     const fork = this.curr.fork;
-    let seamX = fork.seamWorldX;
-    let seamZ = fork.seamWorldZ;
-    let seamYaw = fork.seamYawRad;
-    if (!fork.hasFork) {
-      const endPose = this.curr.getEndPose();
-      seamX = endPose.posX;
-      seamZ = endPose.posZ;
-      seamYaw = endPose.yawRad;
-    }
-    const seamFwdX = -Math.sin(seamYaw);
-    const seamFwdZ = -Math.cos(seamYaw);
-    const alongSeam = (posX - seamX) * seamFwdX + (posZ - seamZ) * seamFwdZ;
+    const alongSeam = this.computeAlongSeam(this.curr, posX, posZ);
 
-    if ((fork.hasFork || this.curr.isGoalStage) && alongSeam > 0 && (this.nextLeft || this.nextCenter || this.nextRight)) {
-      let bestExit: TrailSegment | null = null;
-      let bestExitS = 0;
-      let bestExitDistSq = Infinity;
-      if (this.nextLeft) {
-        this.projectFullSegment(this.nextLeft, posX, posZ, this.queryScratchB);
-        if (this.queryScratchB.distSq < bestExitDistSq) {
-          bestExitDistSq = this.queryScratchB.distSq;
-          bestExit = this.nextLeft;
-          bestExitS = this.queryScratchB.s;
-        }
-      }
-      if (this.nextCenter) {
-        this.projectFullSegment(this.nextCenter, posX, posZ, this.queryScratchC);
-        if (this.queryScratchC.distSq < bestExitDistSq) {
-          bestExitDistSq = this.queryScratchC.distSq;
-          bestExit = this.nextCenter;
-          bestExitS = this.queryScratchC.s;
-        }
-      }
-      if (this.nextRight) {
-        this.projectFullSegment(this.nextRight, posX, posZ, this.queryScratchD);
-        if (this.queryScratchD.distSq < bestExitDistSq) {
-          bestExitDistSq = this.queryScratchD.distSq;
-          bestExit = this.nextRight;
-          bestExitS = this.queryScratchD.s;
-        }
-      }
+    if (
+      (fork.hasFork || this.curr.isGoalStage) &&
+      alongSeam > 0 &&
+      (this.nextLeft || this.nextCenter || this.nextRight)
+    ) {
+      const bestExit = this.projectBestNextChild(posX, posZ);
       if (bestExit) {
-        this.populateTrackProjection(bestExit, bestExitS, bestExitDistSq, posX, posZ, out);
+        this.populateTrackProjection(
+          bestExit,
+          this.bestChildScratch.s,
+          this.bestChildScratch.distSq,
+          posX,
+          posZ,
+          out,
+        );
         return;
       }
     }

@@ -984,8 +984,22 @@ export class SkiSimulation {
     this.airliftController.setSkierDef(def);
     this.state.skierId = def.id;
     this.state.maxCarryCapacity = Math.min(MAX_CARRY_CAPACITY, def.stats.presentCapacity);
-    this.state.wipeoutDurationSec = def.stats.wipeoutRecoverySec;
+    const rr = this.gameplayTuning.recoveryAndRescue;
+    const isAirliftWipeout = this.state.skierState === 'wipeout' && this.state.airlift.active;
+    const baseWipeoutDurationSec = isAirliftWipeout
+      ? rr.airliftTumbleSec
+      : def.stats.wipeoutRecoverySec;
+    const hasStumbleGuard = def.perk?.type === 'stumbleGuard';
+    this.state.wipeoutDurationSec = hasStumbleGuard
+      ? baseWipeoutDurationSec * rr.stumbleGuardWipeoutRecoveryScale
+      : baseWipeoutDurationSec;
     this.state.invulnerableDurationSec = def.stats.invulnerableSec;
+    if (this.state.wipeoutTimerSec > this.state.wipeoutDurationSec) {
+      this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;
+    }
+    if (this.state.invulnerableTimerSec > this.state.invulnerableDurationSec) {
+      this.state.invulnerableTimerSec = this.state.invulnerableDurationSec;
+    }
     const prevCarried = this.state.carriedCount;
     if (prevCarried > this.state.maxCarryCapacity) {
       for (let i = this.state.maxCarryCapacity; i < prevCarried; i++) {
@@ -1299,7 +1313,6 @@ export class SkiSimulation {
     if (dt <= 0) return;
 
     this.state.tickCount++;
-    this.state.elapsedSec += dt;
 
     if (this.levelTransition.isHolding()) {
       this.state.clockDrainRate = 0;
@@ -1331,6 +1344,8 @@ export class SkiSimulation {
       }
       launchedThisStep = true;
     }
+
+    this.state.elapsedSec += dt;
 
     const clockResult = this.daylightClock.stepClock(
       dt,
@@ -1430,6 +1445,12 @@ export class SkiSimulation {
         this.onExecutePendingWorldSwap,
       )
     ) {
+      this.debugDrawBuffer.update(
+        this.trailWindow,
+        this.pools,
+        this.state.currSkier,
+        this.state.surfaceSample,
+      );
       return;
     }
 
@@ -1630,7 +1651,12 @@ export class SkiSimulation {
     }
 
     if (!this.levelTransition.isClosing()) {
-      if (this.state.gameMode === 'campaign' && activeSeg?.isGoalStage) {
+      if (
+        this.state.gameMode === 'campaign' &&
+        activeSeg?.isGoalStage &&
+        this.state.skierState !== 'airlift' &&
+        !(this.state.skierState === 'wipeout' && this.state.airlift.active)
+      ) {
         if (
           this.campaignController.latchGoalReached(
             this.state.timeRemainingSec,
@@ -1641,7 +1667,11 @@ export class SkiSimulation {
         ) {
           this.state.skierState = 'skiing';
           this.state.wipeoutTimerSec = 0;
-          this.airliftController.resetAll();
+          if (this.state.airlift.phase === 'depart') {
+            this.airliftController.resetTrapTimers();
+          } else {
+            this.airliftController.resetAll();
+          }
           this.state.clockDrainRate = 0;
           this.physicsStepCtx.inGoalStage = true;
           this.goalPushedOff = false;
@@ -1991,11 +2021,16 @@ export class SkiSimulation {
   private pruneAndSyncPools(prunedIds: readonly number[]): void {
     for (let i = 0; i < prunedIds.length; i++) {
       const prunedId = prunedIds[i]!;
+      this.contactSolver.onSegmentPruning?.(prunedId, this.pools);
       this.pools.pruneBySegment(prunedId);
       this.layoutEngine.pruneSegment(prunedId);
     }
     this.rebuildSpatialGrids();
-    this.contactSolver.onPoolsPruned();
+    if (this.contactSolver.finalizePoolsPruned) {
+      this.contactSolver.finalizePoolsPruned();
+    } else {
+      this.contactSolver.onPoolsPruned();
+    }
     this.surfaceSampler.sampleSurface(
       this.state.currSkier.posX,
       this.state.currSkier.posZ,
@@ -2065,11 +2100,7 @@ export class SkiSimulation {
     this.state.rebase.offsetX += dx;
     this.state.rebase.offsetY += dy;
     this.state.rebase.offsetZ += dz;
-    this.mountainField.setOriginOffset(
-      this.state.rebase.offsetX,
-      this.state.rebase.offsetZ,
-      this.state.rebase.offsetY,
-    );
+    this.mountainField.shiftOrigin(dx, dy, dz);
     this.state.rebase.lastDeltaX = dx;
     this.state.rebase.lastDeltaY = dy;
     this.state.rebase.lastDeltaZ = dz;

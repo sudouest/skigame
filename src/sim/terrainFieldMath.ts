@@ -304,7 +304,14 @@ export function populateFullPisteColumnOut(
   out.macroY = nearestProj.spineY;
   out.pisteWeight = totalPisteW;
   out.onPiste = true;
-  out.pisteSurfaceType = domSpine.evaluatePisteSurface(domS, domSignedX);
+  out.pisteSurfaceType = domSpine.evaluatePisteSurfaceWithWidths
+    ? domSpine.evaluatePisteSurfaceWithWidths(
+        domS,
+        domSignedX,
+        nearestProj.halfWidth,
+        nearestProj.dividerHalfWidth,
+      )
+    : domSpine.evaluatePisteSurface(domS, domSignedX);
   out.inDivider = domInDivider;
   out.dividerMask = domDividerMask;
   out.inChasmZone = false;
@@ -358,6 +365,72 @@ export function downExtOverlapsSpineBounds(
     mn.downBoundsMaxZ < other.boundsMinZ - DOWN_EXT_OVERLAP_PAD_M ||
     mn.downBoundsMinZ > other.boundsMaxZ + DOWN_EXT_OVERLAP_PAD_M
   );
+}
+
+export interface SpineBoundsOut {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/**
+ * Expands `out` to enclose `sp`'s centerline bounds, active upstream/downstream macro
+ * extensions, and left/right corridor kernel bounds (zero allocations).
+ */
+export function expandSpineBounds(sp: SpineView, out: SpineBoundsOut, init = false): void {
+  let minX: number;
+  let maxX: number;
+  let minZ: number;
+  let maxZ: number;
+  if (init) {
+    minX = sp.boundsMinX;
+    maxX = sp.boundsMaxX;
+    minZ = sp.boundsMinZ;
+    maxZ = sp.boundsMaxZ;
+  } else {
+    minX = out.minX;
+    maxX = out.maxX;
+    minZ = out.minZ;
+    maxZ = out.maxZ;
+    if (sp.boundsMinX < minX) minX = sp.boundsMinX;
+    if (sp.boundsMaxX > maxX) maxX = sp.boundsMaxX;
+    if (sp.boundsMinZ < minZ) minZ = sp.boundsMinZ;
+    if (sp.boundsMaxZ > maxZ) maxZ = sp.boundsMaxZ;
+  }
+  const mn = sp.macroNodes;
+  if (mn !== undefined) {
+    if (mn.useUpstreamExt && mn.upBoundsMinX <= mn.upBoundsMaxX) {
+      if (mn.upBoundsMinX < minX) minX = mn.upBoundsMinX;
+      if (mn.upBoundsMaxX > maxX) maxX = mn.upBoundsMaxX;
+      if (mn.upBoundsMinZ < minZ) minZ = mn.upBoundsMinZ;
+      if (mn.upBoundsMaxZ > maxZ) maxZ = mn.upBoundsMaxZ;
+    }
+    if (mn.useDownstreamExt && mn.downBoundsMinX <= mn.downBoundsMaxX) {
+      if (mn.downBoundsMinX < minX) minX = mn.downBoundsMinX;
+      if (mn.downBoundsMaxX > maxX) maxX = mn.downBoundsMaxX;
+      if (mn.downBoundsMinZ < minZ) minZ = mn.downBoundsMinZ;
+      if (mn.downBoundsMaxZ > maxZ) maxZ = mn.downBoundsMaxZ;
+    }
+  }
+  const cl = sp.corridorLeft;
+  if (cl !== undefined && cl.boundsMinX <= cl.boundsMaxX) {
+    if (cl.boundsMinX < minX) minX = cl.boundsMinX;
+    if (cl.boundsMaxX > maxX) maxX = cl.boundsMaxX;
+    if (cl.boundsMinZ < minZ) minZ = cl.boundsMinZ;
+    if (cl.boundsMaxZ > maxZ) maxZ = cl.boundsMaxZ;
+  }
+  const cr = sp.corridorRight;
+  if (cr !== undefined && cr.boundsMinX <= cr.boundsMaxX) {
+    if (cr.boundsMinX < minX) minX = cr.boundsMinX;
+    if (cr.boundsMaxX > maxX) maxX = cr.boundsMaxX;
+    if (cr.boundsMinZ < minZ) minZ = cr.boundsMinZ;
+    if (cr.boundsMaxZ > maxZ) maxZ = cr.boundsMaxZ;
+  }
+  out.minX = minX;
+  out.maxX = maxX;
+  out.minZ = minZ;
+  out.maxZ = maxZ;
 }
 
 export function sideOverlapsSpineBounds(

@@ -80,6 +80,8 @@ export class TerrainStripEvaluator {
   private readonly stripDomS = new Float64Array(256);
   private readonly stripDomSignedX = new Float64Array(256);
   private readonly stripDomHalfW = new Float32Array(256);
+  private readonly stripDomDivHalfW = new Float32Array(256);
+  private readonly stripDomStageIdx = new Uint8Array(256);
   private readonly stripDomSpineY = new Float64Array(256);
   private readonly stripDomFwdX = new Float64Array(256);
   private readonly stripDomFwdZ = new Float64Array(256);
@@ -170,6 +172,8 @@ export class TerrainStripEvaluator {
     const domSArr = this.stripDomS;
     const domSignedXArr = this.stripDomSignedX;
     const domHalfWArr = this.stripDomHalfW;
+    const domDivHalfWArr = this.stripDomDivHalfW;
+    const domStageIdxArr = this.stripDomStageIdx;
     const domSpineYArr = this.stripDomSpineY;
     const domFwdXArr = this.stripDomFwdX;
     const domFwdZArr = this.stripDomFwdZ;
@@ -200,6 +204,7 @@ export class TerrainStripEvaluator {
 
     const PISTE_SPHERE_SKIP_M = 43.0;
     const pisteSpines = macroCache.stripPisteSpines;
+    const pisteStageIdx = macroCache.stripPisteStageIdx;
     const proj = this.projScratch;
     const pisteOut = this.pisteScratch;
     let pisteDirtyMin = len;
@@ -207,6 +212,7 @@ export class TerrainStripEvaluator {
 
     for (let i = 0; i < pisteSpines.length; i++) {
       const sp = pisteSpines[i]!;
+      const spStageIdx = pisteStageIdx[i]!;
       const cMin = isRow ? sp.boundsMinZ - _PISTE_GRID_AABB_PAD_M : sp.boundsMinX - _PISTE_GRID_AABB_PAD_M;
       const cMax = isRow ? sp.boundsMaxZ + _PISTE_GRID_AABB_PAD_M : sp.boundsMaxX + _PISTE_GRID_AABB_PAD_M;
       if (constCoord < cMin || constCoord > cMax) continue;
@@ -303,9 +309,11 @@ export class TerrainStripEvaluator {
             maxPisteWArr[t] = pisteW;
             domAbsXArr[t] = absSignedX;
             domSpineArr[t] = sp;
+            domStageIdxArr[t] = spStageIdx;
             domSArr[t] = proj.s;
             domSignedXArr[t] = proj.signedX;
             domHalfWArr[t] = proj.halfWidth;
+            domDivHalfWArr[t] = proj.dividerHalfWidth;
             domSpineYArr[t] = proj.spineY;
             domFwdXArr[t] = proj.forwardX;
             domFwdZArr[t] = proj.forwardZ;
@@ -621,7 +629,15 @@ export class TerrainStripEvaluator {
         out.heights[t] = heightY + oy - blockOriginY;
         out.macroY[t] = macroY + oy - blockOriginY;
         out.pisteWeight[t] = pw;
-        _writeGridTexelSurfaceWeights(pw, domSp.evaluatePisteSurface(domSArr[t]!, domSignedXArr[t]!), out, t);
+        const surfType = domSp.evaluatePisteSurfaceWithWidths
+          ? domSp.evaluatePisteSurfaceWithWidths(
+              domSArr[t]!,
+              domSignedXArr[t]!,
+              domHalfWArr[t]!,
+              domDivHalfWArr[t]!,
+            )
+          : domSp.evaluatePisteSurface(domSArr[t]!, domSignedXArr[t]!);
+        _writeGridTexelSurfaceWeights(pw, surfType, out, t);
         out.dividerMask[t] = _clamp(domDivMaskArr[t]! * pw, 0, 1);
 
         const idx2 = t * 2;
@@ -638,7 +654,7 @@ export class TerrainStripEvaluator {
         }
 
         out.offPisteDist[t] = Math.max(0, Math.abs(domSignedXArr[t]!) - domHalfWArr[t]!);
-        const primIdx = this.internStageId(domSp.stageId);
+        const primIdx = domStageIdxArr[t]!;
         out.primaryStageIdx[t] = primIdx;
         out.secondaryStageIdx[t] = primIdx;
         out.secondaryStageWeightU8[t] = 0;
@@ -712,7 +728,15 @@ export class TerrainStripEvaluator {
       let divMask = 0;
       let inDiv = false;
       if (totalPisteW > 0 && domSp !== null) {
-        _writeGridTexelSurfaceWeights(pw, domSp.evaluatePisteSurface(domSArr[t]!, domSignedXArr[t]!), out, t);
+        const surfType = domSp.evaluatePisteSurfaceWithWidths
+          ? domSp.evaluatePisteSurfaceWithWidths(
+              domSArr[t]!,
+              domSignedXArr[t]!,
+              domHalfWArr[t]!,
+              domDivHalfWArr[t]!,
+            )
+          : domSp.evaluatePisteSurface(domSArr[t]!, domSignedXArr[t]!);
+        _writeGridTexelSurfaceWeights(pw, surfType, out, t);
         inDiv = domInDivArr[t] !== 0;
         divMask = domDivMaskArr[t]!;
       } else {
@@ -742,8 +766,8 @@ export class TerrainStripEvaluator {
       out.offPisteDist[t] = offPisteDist;
 
       const primIdx =
-        domSp !== null || nearestSpine !== closestSp
-          ? this.internStageId(nearestSpine.stageId)
+        domSp !== null
+          ? domStageIdxArr[t]!
           : cIdx >= 0
             ? spineStageIdx[cIdx]!
             : this.internStageId(nearestSpine.stageId);
@@ -1090,8 +1114,16 @@ export class TerrainStripEvaluator {
     this.stripKnotValid[t] = 1;
     this.stripKnotMacroY[t] = mOut.macroY;
     this.stripKnotMinEdge[t] = mOut.minEdgeDist;
-    this.stripKnotDhX[t] = mOut.downhillAccX;
-    this.stripKnotDhZ[t] = mOut.downhillAccZ;
+    const dhLenSq =
+      mOut.downhillAccX * mOut.downhillAccX + mOut.downhillAccZ * mOut.downhillAccZ;
+    if (dhLenSq > 1e-12) {
+      const invDh = 1 / Math.sqrt(dhLenSq);
+      this.stripKnotDhX[t] = mOut.downhillAccX * invDh;
+      this.stripKnotDhZ[t] = mOut.downhillAccZ * invDh;
+    } else {
+      this.stripKnotDhX[t] = 0;
+      this.stripKnotDhZ[t] = 0;
+    }
     this.stripKnotSumW[t] = mOut.sumW;
     this.stripKnotClosestIdx[t] = mOut.closestSpineIdx;
     this.stripKnotSecondIdx[t] = mOut.secondClosestSpineIdx;
