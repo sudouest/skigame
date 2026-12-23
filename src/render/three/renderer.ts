@@ -426,6 +426,9 @@ export class ThreeRenderer {
       eventBus.on('PRESENT_PICKED_UP', (ev) => {
         this.backpackStack.triggerPickupPop(ev.carriedCount - 1);
       }),
+      eventBus.on('PRESENT_DELIVERED', () => {
+        this.skierRig.triggerDeliveryCheer();
+      }),
       eventBus.on('PLAYER_WIPEOUT', (ev) => {
         if (ev.effect === 'stumble') {
           this.stumbleBurstVfx.trigger();

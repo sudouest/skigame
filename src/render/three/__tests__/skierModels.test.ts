@@ -101,6 +101,12 @@ function assertValidSmoothGeometry(geo: THREE.BufferGeometry, label: string): vo
   expect(badColor, `${label} invalid vertex colors`).toBe(0);
 }
 
+function disposeAnimatedSeg(seg: { geo: THREE.BufferGeometry; glowGeo?: THREE.BufferGeometry } | undefined): void {
+  if (!seg) return;
+  seg.geo.dispose();
+  seg.glowGeo?.dispose();
+}
+
 function disposeSkierGeos(geos: SkierCharacterGeometries): void {
   geos.leftSkiGeo.dispose();
   geos.rightSkiGeo.dispose();
@@ -112,6 +118,16 @@ function disposeSkierGeos(geos: SkierCharacterGeometries): void {
   geos.rightArmGeo.dispose();
   geos.headGlowGeo?.dispose();
   geos.rightArmGlowGeo?.dispose();
+  if (geos.animated) {
+    geos.animated.foxTail?.forEach(disposeAnimatedSeg);
+    geos.animated.foxScarf?.forEach(disposeAnimatedSeg);
+    geos.animated.jackalopeUpperScarf?.forEach(disposeAnimatedSeg);
+    geos.animated.jackalopeLowerScarf?.forEach(disposeAnimatedSeg);
+    disposeAnimatedSeg(geos.animated.jackalopeLeftEar);
+    disposeAnimatedSeg(geos.animated.jackalopeRightEar);
+    disposeAnimatedSeg(geos.animated.badgerLantern);
+    geos.animated.gnomeHat?.forEach(disposeAnimatedSeg);
+  }
 }
 
 function createMockSimState(skierId: string, tickCount: number): ReadonlySimState {
@@ -160,16 +176,54 @@ describe('Bespoke 3D folk-tale skier character models & SkierRig hot-swap', () =
 
       if (variant === 'badger') {
         expect(geos.headGlowGeo).toBeUndefined();
-        expect(geos.rightArmGlowGeo).toBeDefined();
-        assertValidSmoothGeometry(geos.rightArmGlowGeo!, `${variant}:rightArmGlow`);
+        expect(geos.rightArmGlowGeo).toBeUndefined();
+        expect(geos.animated?.badgerLantern).toBeDefined();
+        assertValidSmoothGeometry(geos.animated!.badgerLantern!.geo, 'badger:lantern');
+        expect(geos.animated!.badgerLantern!.glowGeo).toBeDefined();
+        assertValidSmoothGeometry(geos.animated!.badgerLantern!.glowGeo!, 'badger:lanternGlow');
       } else if (variant === 'clockwork') {
         expect(geos.headGlowGeo).toBeDefined();
         expect(geos.rightArmGlowGeo).toBeDefined();
         assertValidSmoothGeometry(geos.headGlowGeo!, `${variant}:headGlow`);
         assertValidSmoothGeometry(geos.rightArmGlowGeo!, `${variant}:rightArmGlow`);
+        expect(geos.animated).toBeUndefined();
+      } else if (variant === 'nutcracker') {
+        expect(geos.headGlowGeo).toBeUndefined();
+        expect(geos.rightArmGlowGeo).toBeUndefined();
+        expect(geos.animated).toBeUndefined();
       } else {
         expect(geos.headGlowGeo).toBeUndefined();
         expect(geos.rightArmGlowGeo).toBeUndefined();
+        expect(geos.animated).toBeDefined();
+      }
+
+      if (variant === 'fox') {
+        expect(geos.animated?.foxTail).toHaveLength(3);
+        expect(geos.animated?.foxScarf).toHaveLength(4);
+        geos.animated!.foxTail!.forEach((seg, i) =>
+          assertValidSmoothGeometry(seg.geo, `fox:tail_${i}`),
+        );
+        geos.animated!.foxScarf!.forEach((seg, i) =>
+          assertValidSmoothGeometry(seg.geo, `fox:scarf_${i}`),
+        );
+      } else if (variant === 'jackalope') {
+        expect(geos.animated?.jackalopeUpperScarf).toHaveLength(4);
+        expect(geos.animated?.jackalopeLowerScarf).toHaveLength(4);
+        expect(geos.animated?.jackalopeLeftEar).toBeDefined();
+        expect(geos.animated?.jackalopeRightEar).toBeDefined();
+        geos.animated!.jackalopeUpperScarf!.forEach((seg, i) =>
+          assertValidSmoothGeometry(seg.geo, `jackalope:upperScarf_${i}`),
+        );
+        geos.animated!.jackalopeLowerScarf!.forEach((seg, i) =>
+          assertValidSmoothGeometry(seg.geo, `jackalope:lowerScarf_${i}`),
+        );
+        assertValidSmoothGeometry(geos.animated!.jackalopeLeftEar!.geo, 'jackalope:leftEar');
+        assertValidSmoothGeometry(geos.animated!.jackalopeRightEar!.geo, 'jackalope:rightEar');
+      } else if (variant === 'gnome') {
+        expect(geos.animated?.gnomeHat).toHaveLength(3);
+        geos.animated!.gnomeHat!.forEach((seg, i) =>
+          assertValidSmoothGeometry(seg.geo, `gnome:hat_${i}`),
+        );
       }
 
       // Ski sole flat contact across z in [-0.775, 0.775] and upturned tip at -Z

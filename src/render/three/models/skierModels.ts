@@ -16,6 +16,26 @@ export const SKIER_VARIANTS = [
 
 export type SkierVariant = (typeof SKIER_VARIANTS)[number];
 
+export interface SkierAnimatedSegmentDef {
+  readonly id: string;
+  /** Local pivot offset relative to attachment group (for seg 0) or previous segment's pivot (for seg > 0). */
+  readonly pivot: readonly [number, number, number];
+  readonly geo: THREE.BufferGeometry;
+  readonly glowGeo?: THREE.BufferGeometry;
+  readonly glowName?: string;
+}
+
+export interface SkierAnimatedParts {
+  readonly foxTail?: readonly SkierAnimatedSegmentDef[];
+  readonly foxScarf?: readonly SkierAnimatedSegmentDef[];
+  readonly jackalopeUpperScarf?: readonly SkierAnimatedSegmentDef[];
+  readonly jackalopeLowerScarf?: readonly SkierAnimatedSegmentDef[];
+  readonly jackalopeLeftEar?: SkierAnimatedSegmentDef;
+  readonly jackalopeRightEar?: SkierAnimatedSegmentDef;
+  readonly badgerLantern?: SkierAnimatedSegmentDef;
+  readonly gnomeHat?: readonly SkierAnimatedSegmentDef[];
+}
+
 export interface SkierCharacterGeometries {
   readonly leftSkiGeo: THREE.BufferGeometry;
   readonly rightSkiGeo: THREE.BufferGeometry;
@@ -27,6 +47,7 @@ export interface SkierCharacterGeometries {
   readonly rightArmGeo: THREE.BufferGeometry;
   readonly headGlowGeo?: THREE.BufferGeometry;
   readonly rightArmGlowGeo?: THREE.BufferGeometry;
+  readonly animated?: SkierAnimatedParts;
 }
 
 interface PartTransformOptions {
@@ -762,7 +783,7 @@ function buildFoxCharacter(palette: readonly string[]): SkierCharacterGeometries
     return buildMergedColoredGeometry(parts, `SkierFoxLegGeo_${side}`, true);
   };
 
-  // Upper body: Fair Isle jacket + wrapped ochre scarf + left trailing tail + low bushy tail
+  // Upper body: Fair Isle jacket + wrapped ochre scarf collar (tail & scarf ribbon are articulated chains)
   const upperParts: ColoredGeometryPart[] = [
     createTaperedBoxPart(0.48, 0.34, 0.52, 0.34, 0.64, jacket, { ty: 0.35 }),
     // Fair Isle chest band & Nordic trim stripes
@@ -775,45 +796,186 @@ function buildFoxCharacter(palette: readonly string[]): SkierCharacterGeometries
     createBoxPart(0.036, 0.54, 0.02, darkCharcoal, { ty: 0.33, tz: -0.178 }),
     createBoxPart(0.06, 0.06, 0.018, cream, { tx: -0.14, ty: 0.42, tz: -0.18, rz: Math.PI * 0.25 }),
     createBoxPart(0.06, 0.06, 0.018, cream, { tx: 0.14, ty: 0.42, tz: -0.18, rz: Math.PI * 0.25 }),
-    // Wrapped golden-ochre scarf collar (z <= 0.20)
+    // Wrapped golden-ochre scarf collar + short shoulder bridge (z <= 0.21)
     createTorusPart(0.185, 0.062, 7, 14, ochre, { ty: 0.695, tz: -0.01, rx: Math.PI * 0.5, sy: 0.85 }),
     createBoxPart(0.16, 0.11, 0.06, ochre, { tx: -0.11, ty: 0.62, tz: -0.175, rz: 0.22 }),
-    // Trailing fluttering golden-ochre scarf ribbon behind left shoulder (-X side, z <= 0.22)
     createSweptRibbonPart(
       [
-        [-0.14, 0.69, 0.14],
-        [-0.28, 0.72, 0.19],
-        [-0.44, 0.74, 0.21],
-        [-0.59, 0.71, 0.20],
+        [-0.14, 0.695, 0.11],
+        [-0.27, 0.69, 0.16],
       ],
-      [0.072, 0.068, 0.062, 0.048],
+      [0.068, 0.068],
       0.016,
-      [0, 0.8, 0.6],
+      [0.35, 0.94, 0],
       ochre,
     ),
-    createBoxPart(0.055, 0.085, 0.034, darkFur, { tx: -0.58, ty: 0.71, tz: 0.2, rz: 0.18 }),
-    // Fluffy bushy fox tail low at rump (y <= 0.27, sweeping out to -X clear of backpack)
-    createSweptTubePart(
-      [
-        [0, 0.11, 0.15],
-        [-0.16, 0.14, 0.23],
-        [-0.35, 0.2, 0.25],
-        [-0.47, 0.24, 0.21],
-      ],
-      [0.065, 0.105, 0.128, 0.115],
-      8,
-      terracotta,
-    ),
-    createSweptTubePart(
-      [
-        [-0.45, 0.235, 0.215],
-        [-0.56, 0.265, 0.185],
-        [-0.63, 0.28, 0.165],
-      ],
-      [0.112, 0.082, 0.03],
-      8,
-      cream,
-    ),
+  ];
+
+  // Articulated 3-segment bushy fox tail streaming straight back (+Z), low below backpack
+  const foxTail: SkierAnimatedSegmentDef[] = [
+    {
+      id: 'SkierFoxTail_0',
+      pivot: [0, 0.12, 0.15],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptTubePart(
+            [
+              [0, 0, 0],
+              [0, 0.015, 0.12],
+              [0, 0.032, 0.24],
+            ],
+            [0.068, 0.102, 0.124],
+            8,
+            terracotta,
+          ),
+        ],
+        'SkierFoxTailGeo_0',
+        true,
+      ),
+    },
+    {
+      id: 'SkierFoxTail_1',
+      pivot: [0, 0.03, 0.22],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptTubePart(
+            [
+              [0, -0.005, -0.035],
+              [0, 0.025, 0.12],
+              [0, 0.042, 0.27],
+            ],
+            [0.118, 0.136, 0.12],
+            8,
+            terracotta,
+          ),
+        ],
+        'SkierFoxTailGeo_1',
+        true,
+      ),
+    },
+    {
+      id: 'SkierFoxTail_2',
+      pivot: [0, 0.04, 0.25],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptTubePart(
+            [
+              [0, -0.005, -0.035],
+              [0, 0.004, 0.03],
+            ],
+            [0.118, 0.118],
+            8,
+            terracotta,
+          ),
+          createSweptTubePart(
+            [
+              [0, 0.002, 0.01],
+              [0, 0.012, 0.13],
+              [0, 0.008, 0.25],
+            ],
+            [0.118, 0.088, 0.028],
+            8,
+            cream,
+          ),
+        ],
+        'SkierFoxTailGeo_2',
+        true,
+      ),
+    },
+  ];
+
+  // Articulated 4-segment golden-ochre scarf ribbon extending straight back (+Z) past left shoulder
+  const foxScarf: SkierAnimatedSegmentDef[] = [
+    {
+      id: 'SkierFoxScarf_0',
+      pivot: [-0.26, 0.69, 0.16],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.02],
+              [-0.05, 0, 0.09],
+              [-0.09, 0, 0.2],
+            ],
+            [0.068, 0.066, 0.064],
+            0.015,
+            [0.55, 0.84, 0],
+            ochre,
+          ),
+        ],
+        'SkierFoxScarfGeo_0',
+        true,
+      ),
+    },
+    {
+      id: 'SkierFoxScarf_1',
+      pivot: [-0.085, 0, 0.185],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.1],
+              [0, 0, 0.22],
+            ],
+            [0.064, 0.062, 0.058],
+            0.015,
+            [0.55, 0.84, 0],
+            ochre,
+          ),
+        ],
+        'SkierFoxScarfGeo_1',
+        true,
+      ),
+    },
+    {
+      id: 'SkierFoxScarf_2',
+      pivot: [0, 0, 0.2],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.1],
+              [0, 0, 0.22],
+            ],
+            [0.058, 0.054, 0.05],
+            0.014,
+            [0.55, 0.84, 0],
+            ochre,
+          ),
+        ],
+        'SkierFoxScarfGeo_2',
+        true,
+      ),
+    },
+    {
+      id: 'SkierFoxScarf_3',
+      pivot: [0, 0, 0.2],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.09],
+              [0, 0, 0.19],
+            ],
+            [0.05, 0.044, 0.038],
+            0.014,
+            [0.55, 0.84, 0],
+            ochre,
+          ),
+          createBoxPart(0.055, 0.075, 0.035, darkFur, {
+            tx: 0,
+            ty: 0,
+            tz: 0.185,
+            rz: 0.35,
+          }),
+        ],
+        'SkierFoxScarfGeo_3',
+        true,
+      ),
+    },
   ];
 
   // Head: Fox snout, cream cheek tufts, tall dark-tipped ears, wrap-around cyan ski goggles
@@ -888,6 +1050,10 @@ function buildFoxCharacter(palette: readonly string[]): SkierCharacterGeometries
     headGeo: buildMergedColoredGeometry(headParts, 'SkierFoxHeadGeo', true),
     leftArmGeo: makeArm('L'),
     rightArmGeo: makeArm('R'),
+    animated: {
+      foxTail,
+      foxScarf,
+    },
   };
 }
 
@@ -1061,29 +1227,36 @@ function buildBadgerCharacter(palette: readonly string[]): SkierCharacterGeometr
     // Branch knot nubs on staff
     createConePart(0.024, 0.08, 5, darkWood, { tx: 0.155, ty: -0.2, tz: -0.05, rz: -0.6 }),
     createConePart(0.022, 0.075, 5, darkWood, { tx: 0.11, ty: 0.04, tz: -0.08, rz: 0.55 }),
-    // Hanging iron lantern frame suspended from crook tip (0.145, 0.17, -0.28)
-    createCylinderPart(0.008, 0.008, 0.07, 5, iron, { tx: 0.145, ty: 0.135, tz: -0.28 }),
-    createConePart(0.095, 0.075, 4, iron, { tx: 0.145, ty: 0.085, tz: -0.28, ry: Math.PI * 0.25 }),
-    createBoxPart(0.13, 0.026, 0.13, iron, { tx: 0.145, ty: -0.07, tz: -0.28 }),
-    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: 0.095, ty: -0.005, tz: -0.23 }),
-    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: 0.195, ty: -0.005, tz: -0.23 }),
-    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: 0.095, ty: -0.005, tz: -0.33 }),
-    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: 0.195, ty: -0.005, tz: -0.33 }),
+  ];
+
+  // Articulated hanging iron lantern pivoted at crooked staff tip (0.145, 0.17, -0.28)
+  const badgerLanternFrameParts: ColoredGeometryPart[] = [
+    createCylinderPart(0.008, 0.008, 0.07, 5, iron, { ty: -0.035 }),
+    createConePart(0.095, 0.075, 4, iron, { ty: -0.085, ry: Math.PI * 0.25 }),
+    createBoxPart(0.13, 0.026, 0.13, iron, { ty: -0.24 }),
+    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: -0.05, ty: -0.175, tz: 0.05 }),
+    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: 0.05, ty: -0.175, tz: 0.05 }),
+    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: -0.05, ty: -0.175, tz: -0.05 }),
+    createCylinderPart(0.011, 0.011, 0.13, 5, iron, { tx: 0.05, ty: -0.175, tz: -0.05 }),
   ];
 
   // Unlit warm glowing amber lantern core (layered outer amber + bright golden flame band)
-  const rightArmGlowParts: ColoredGeometryPart[] = [
-    createCylinderPart(0.044, 0.044, 0.104, 8, lanternInner, {
-      tx: 0.145,
-      ty: -0.005,
-      tz: -0.28,
-    }),
-    createCylinderPart(0.048, 0.048, 0.056, 8, lanternCore, {
-      tx: 0.145,
-      ty: -0.005,
-      tz: -0.28,
-    }),
+  const badgerLanternGlowParts: ColoredGeometryPart[] = [
+    createCylinderPart(0.044, 0.044, 0.104, 8, lanternInner, { ty: -0.175 }),
+    createCylinderPart(0.048, 0.048, 0.056, 8, lanternCore, { ty: -0.175 }),
   ];
+
+  const badgerLantern: SkierAnimatedSegmentDef = {
+    id: 'SkierBadgerLantern',
+    pivot: [0.145, 0.17, -0.28],
+    geo: buildMergedColoredGeometry(badgerLanternFrameParts, 'SkierBadgerLanternGeo', true),
+    glowGeo: buildMergedColoredGeometry(
+      badgerLanternGlowParts,
+      'SkierBadgerRightArmGlowGeo',
+      true,
+    ),
+    glowName: 'SkierRightArmGlow',
+  };
 
   return {
     leftSkiGeo: makeSki('L'),
@@ -1094,11 +1267,9 @@ function buildBadgerCharacter(palette: readonly string[]): SkierCharacterGeometr
     headGeo: buildMergedColoredGeometry(headParts, 'SkierBadgerHeadGeo', true),
     leftArmGeo: buildMergedColoredGeometry(leftArmParts, 'SkierBadgerLeftArmGeo', true),
     rightArmGeo: buildMergedColoredGeometry(rightArmParts, 'SkierBadgerRightArmGeo', true),
-    rightArmGlowGeo: buildMergedColoredGeometry(
-      rightArmGlowParts,
-      'SkierBadgerRightArmGlowGeo',
-      true,
-    ),
+    animated: {
+      badgerLantern,
+    },
   };
 }
 
@@ -1165,7 +1336,7 @@ function buildJackalopeCharacter(palette: readonly string[]): SkierCharacterGeom
     return buildMergedColoredGeometry(parts, `SkierJackalopeLegGeo_${side}`, true);
   };
 
-  // Upper body: Lean mottled hare torso + cream belly + low cottontail + twin whipping crimson scarves
+  // Upper body: Lean mottled hare torso + cream belly + low cottontail (twin scarves are articulated chains)
   const upperParts: ColoredGeometryPart[] = [
     createTaperedBoxPart(0.4, 0.3, 0.42, 0.28, 0.63, furBrown, { ty: 0.345 }),
     createSpherePart(0.16, 8, 6, cream, { ty: 0.34, tz: -0.085, sx: 0.92, sy: 1.55, sz: 0.65 }),
@@ -1176,33 +1347,193 @@ function buildJackalopeCharacter(palette: readonly string[]): SkierCharacterGeom
     // Fluffy round cottontail low at rump (y = 0.11, well below backpack)
     createSpherePart(0.098, 8, 6, '#f2ece1', { ty: 0.12, tz: 0.19 }),
     createSpherePart(0.068, 7, 5, cream, { ty: 0.11, tz: 0.15 }),
-    // Wrapped crimson scarf collar (z <= 0.19)
+    // Wrapped crimson scarf collar + short shoulder bridge (z <= 0.21)
     createTorusPart(0.175, 0.056, 7, 14, crimson, { ty: 0.685, tz: -0.01, rx: Math.PI * 0.5, sy: 0.88 }),
-    // Twin dynamic split crimson scarf ribbons whipping behind left shoulder (z <= 0.225)
     createSweptRibbonPart(
       [
-        [-0.14, 0.69, 0.14],
-        [-0.31, 0.75, 0.19],
-        [-0.52, 0.8, 0.21],
-        [-0.75, 0.78, 0.19],
+        [-0.13, 0.685, 0.11],
+        [-0.25, 0.68, 0.16],
       ],
-      [0.068, 0.062, 0.052, 0.032],
+      [0.066, 0.064],
       0.014,
-      [0, 0.82, 0.57],
+      [0.35, 0.94, 0],
       crimson,
     ),
-    createSweptRibbonPart(
-      [
-        [-0.13, 0.65, 0.15],
-        [-0.29, 0.67, 0.2],
-        [-0.49, 0.68, 0.22],
-        [-0.68, 0.64, 0.2],
-      ],
-      [0.06, 0.055, 0.046, 0.028],
-      0.013,
-      [0, 0.85, 0.52],
-      '#992731',
-    ),
+  ];
+
+  // Articulated twin 4-segment crimson scarf ribbons streaming straight back (+Z) past left shoulder
+  const jackalopeUpperScarf: SkierAnimatedSegmentDef[] = [
+    {
+      id: 'SkierJackalopeUpperScarf_0',
+      pivot: [-0.24, 0.695, 0.16],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.02],
+              [-0.06, 0.015, 0.1],
+              [-0.11, 0.025, 0.22],
+            ],
+            [0.068, 0.064, 0.06],
+            0.013,
+            [0.6, 0.8, 0],
+            crimson,
+          ),
+        ],
+        'SkierJackalopeUpperScarfGeo_0',
+        true,
+      ),
+    },
+    {
+      id: 'SkierJackalopeUpperScarf_1',
+      pivot: [-0.105, 0.023, 0.205],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.11],
+              [0, 0, 0.24],
+            ],
+            [0.06, 0.056, 0.05],
+            0.013,
+            [0.6, 0.8, 0],
+            crimson,
+          ),
+        ],
+        'SkierJackalopeUpperScarfGeo_1',
+        true,
+      ),
+    },
+    {
+      id: 'SkierJackalopeUpperScarf_2',
+      pivot: [0, 0, 0.22],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.11],
+              [0, 0, 0.24],
+            ],
+            [0.05, 0.044, 0.036],
+            0.013,
+            [0.6, 0.8, 0],
+            crimson,
+          ),
+        ],
+        'SkierJackalopeUpperScarfGeo_2',
+        true,
+      ),
+    },
+    {
+      id: 'SkierJackalopeUpperScarf_3',
+      pivot: [0, 0, 0.22],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.11],
+              [0, 0, 0.23],
+            ],
+            [0.036, 0.028, 0.018],
+            0.013,
+            [0.6, 0.8, 0],
+            crimson,
+          ),
+        ],
+        'SkierJackalopeUpperScarfGeo_3',
+        true,
+      ),
+    },
+  ];
+
+  const jackalopeLowerScarf: SkierAnimatedSegmentDef[] = [
+    {
+      id: 'SkierJackalopeLowerScarf_0',
+      pivot: [-0.23, 0.645, 0.165],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.02],
+              [-0.05, -0.01, 0.09],
+              [-0.095, -0.018, 0.2],
+            ],
+            [0.06, 0.056, 0.052],
+            0.012,
+            [0.45, 0.89, 0],
+            '#992731',
+          ),
+        ],
+        'SkierJackalopeLowerScarfGeo_0',
+        true,
+      ),
+    },
+    {
+      id: 'SkierJackalopeLowerScarf_1',
+      pivot: [-0.09, -0.016, 0.185],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.1],
+              [0, 0, 0.21],
+            ],
+            [0.052, 0.048, 0.042],
+            0.012,
+            [0.45, 0.89, 0],
+            '#992731',
+          ),
+        ],
+        'SkierJackalopeLowerScarfGeo_1',
+        true,
+      ),
+    },
+    {
+      id: 'SkierJackalopeLowerScarf_2',
+      pivot: [0, 0, 0.195],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.1],
+              [0, 0, 0.21],
+            ],
+            [0.042, 0.036, 0.03],
+            0.012,
+            [0.45, 0.89, 0],
+            '#992731',
+          ),
+        ],
+        'SkierJackalopeLowerScarfGeo_2',
+        true,
+      ),
+    },
+    {
+      id: 'SkierJackalopeLowerScarf_3',
+      pivot: [0, 0, 0.195],
+      geo: buildMergedColoredGeometry(
+        [
+          createSweptRibbonPart(
+            [
+              [0, 0, -0.03],
+              [0, 0, 0.1],
+              [0, 0, 0.2],
+            ],
+            [0.03, 0.024, 0.015],
+            0.012,
+            [0.45, 0.89, 0],
+            '#992731',
+          ),
+        ],
+        'SkierJackalopeLowerScarfGeo_3',
+        true,
+      ),
+    },
   ];
 
   // Head: Tapered hare head + silver aviator goggles + swept-back ears + branching ivory antlers
@@ -1236,24 +1567,9 @@ function buildJackalopeCharacter(palette: readonly string[]): SkierCharacterGeom
     }),
   ];
 
-  // Long swept-back hare ears & branching ivory antlers (keeping z <= 0.21)
+  // Branching ivory antlers (long hare ears are articulated pivots under headGroup)
   for (const side of [-1, 1] as const) {
     headParts.push(
-      // Swept-back hare ear
-      createTaperedBoxPart(0.08, 0.055, 0.036, 0.028, 0.34, furBrown, {
-        tx: side * 0.11,
-        ty: 0.44,
-        tz: 0.09,
-        rx: 0.44,
-        rz: -side * 0.24,
-      }),
-      createTaperedBoxPart(0.048, 0.02, 0.022, 0.016, 0.26, innerEar, {
-        tx: side * 0.105,
-        ty: 0.43,
-        tz: 0.068,
-        rx: 0.44,
-        rz: -side * 0.24,
-      }),
       // Branching ivory antler main beam
       createSweptTubePart(
         [
@@ -1271,7 +1587,7 @@ function buildJackalopeCharacter(palette: readonly string[]): SkierCharacterGeom
         [
           [side * 0.115, 0.39, -0.05],
           [side * 0.155, 0.44, -0.14],
-          [side * 0.165, 0.50, -0.18],
+          [side * 0.165, 0.5, -0.18],
         ],
         [0.016, 0.012, 0.008],
         5,
@@ -1282,7 +1598,7 @@ function buildJackalopeCharacter(palette: readonly string[]): SkierCharacterGeom
         [
           [side * 0.18, 0.48, -0.01],
           [side * 0.23, 0.55, -0.08],
-          [side * 0.24, 0.60, -0.09],
+          [side * 0.24, 0.6, -0.09],
         ],
         [0.015, 0.011, 0.007],
         5,
@@ -1290,6 +1606,33 @@ function buildJackalopeCharacter(palette: readonly string[]): SkierCharacterGeom
       ),
     );
   }
+
+  const makeEar = (side: -1 | 1, id: string): SkierAnimatedSegmentDef => ({
+    id,
+    pivot: [side * 0.085, 0.3, 0.035],
+    geo: buildMergedColoredGeometry(
+      [
+        createTaperedBoxPart(0.08, 0.055, 0.036, 0.028, 0.34, furBrown, {
+          tx: side * 0.025,
+          ty: 0.14,
+          tz: 0.055,
+          rx: 0.38,
+          rz: -side * 0.22,
+        }),
+        createTaperedBoxPart(0.048, 0.02, 0.022, 0.016, 0.26, innerEar, {
+          tx: side * 0.02,
+          ty: 0.13,
+          tz: 0.033,
+          rx: 0.38,
+          rz: -side * 0.22,
+        }),
+      ],
+      `${id}Geo`,
+      true,
+    ),
+  });
+  const jackalopeLeftEar = makeEar(-1, 'SkierJackalopeEar_L');
+  const jackalopeRightEar = makeEar(1, 'SkierJackalopeEar_R');
 
   // Pole-free tucked aerodynamic hare forelegs
   const makeArm = (side: 'L' | 'R') => {
@@ -1330,6 +1673,12 @@ function buildJackalopeCharacter(palette: readonly string[]): SkierCharacterGeom
     headGeo: buildMergedColoredGeometry(headParts, 'SkierJackalopeHeadGeo', true),
     leftArmGeo: makeArm('L'),
     rightArmGeo: makeArm('R'),
+    animated: {
+      jackalopeUpperScarf,
+      jackalopeLowerScarf,
+      jackalopeLeftEar,
+      jackalopeRightEar,
+    },
   };
 }
 
@@ -1428,12 +1777,50 @@ function buildGnomeCharacter(palette: readonly string[]): SkierCharacterGeometri
     }),
     createSpherePart(0.135, 8, 6, beardWhite, { ty: 0.03, tz: -0.195, sx: 1.15, sy: 1.0, sz: 0.72 }),
     createSpherePart(0.058, 7, 5, beardWhite, { ty: -0.19, tz: -0.22 }),
-    // Tall pointed scarlet Nordic knit hat with cream geometric cuff bands (z <= 0.21)
+    // Tall pointed scarlet Nordic knit hat brim & lower cream band (upper cone is articulated)
     createCylinderPart(0.215, 0.228, 0.08, 12, scarlet, { ty: 0.285, tz: -0.015 }),
     createCylinderPart(0.2, 0.215, 0.042, 12, creamTrim, { ty: 0.34, tz: -0.012 }),
-    createCylinderPart(0.145, 0.198, 0.11, 12, scarlet, { ty: 0.415, tz: -0.005 }),
-    createCylinderPart(0.12, 0.146, 0.046, 12, creamTrim, { ty: 0.49, tz: 0.005 }),
-    createConePart(0.12, 0.2, 12, scarlet, { ty: 0.605, tz: 0.022, rx: 0.14 }),
+  ];
+
+  // Articulated 3-segment floppy scarlet Nordic hat cone with generous rounded hinge caps
+  const gnomeHat: SkierAnimatedSegmentDef[] = [
+    {
+      id: 'SkierGnomeHat_0',
+      pivot: [0, 0.355, -0.01],
+      geo: buildMergedColoredGeometry(
+        [
+          createSpherePart(0.185, 10, 6, scarlet, { ty: -0.01, sy: 0.42 }),
+          createCylinderPart(0.145, 0.198, 0.125, 12, scarlet, { ty: 0.055, tz: 0.004 }),
+          createCylinderPart(0.122, 0.146, 0.048, 12, creamTrim, { ty: 0.135, tz: 0.01 }),
+        ],
+        'SkierGnomeHatGeo_0',
+        true,
+      ),
+    },
+    {
+      id: 'SkierGnomeHat_1',
+      pivot: [0, 0.155, 0.012],
+      geo: buildMergedColoredGeometry(
+        [
+          createSpherePart(0.12, 10, 6, scarlet, { ty: -0.006, sy: 0.58 }),
+          createCylinderPart(0.072, 0.12, 0.155, 12, scarlet, { ty: 0.072, tz: 0.006 }),
+        ],
+        'SkierGnomeHatGeo_1',
+        true,
+      ),
+    },
+    {
+      id: 'SkierGnomeHat_2',
+      pivot: [0, 0.145, 0.01],
+      geo: buildMergedColoredGeometry(
+        [
+          createSpherePart(0.072, 8, 6, scarlet, { ty: -0.005, sy: 0.65 }),
+          createConePart(0.074, 0.185, 10, scarlet, { ty: 0.088, tz: 0.012, rx: 0.18 }),
+        ],
+        'SkierGnomeHatGeo_2',
+        true,
+      ),
+    },
   ];
 
   const makeArm = (side: 'L' | 'R') => {
@@ -1474,6 +1861,9 @@ function buildGnomeCharacter(palette: readonly string[]): SkierCharacterGeometri
     headGeo: buildMergedColoredGeometry(headParts, 'SkierGnomeHeadGeo', true),
     leftArmGeo: makeArm('L'),
     rightArmGeo: makeArm('R'),
+    animated: {
+      gnomeHat,
+    },
   };
 }
 

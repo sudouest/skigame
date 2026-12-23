@@ -6,10 +6,15 @@ import {
   resolveSkierVisualScale,
   type CharacterScaleTuning,
 } from '../../content/visibilityTuning';
-import { clamp, lerp, lerpAngle, smoothstep } from '../../core/math';
+import { angleDelta, clamp, lerp, lerpAngle, smoothstep } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
-import { buildSkierCharacterGeometries } from './models/skierModels';
+import {
+  buildSkierCharacterGeometries,
+  resolveSkierVariant,
+  type SkierAnimatedSegmentDef,
+  type SkierVariant,
+} from './models/skierModels';
 import {
   createSkiConformedPoseOut,
   SkierRagdoll,
@@ -20,12 +25,32 @@ import type { SharedToonMaterials } from './toonMaterials';
 
 const STAND_UP_DURATION_SEC = 0.45;
 const STUMBLE_POSE_DURATION_SEC = 0.34;
+const DELIVERY_CHEER_DURATION_SEC = 0.55;
 const LOCAL_RECOVERY_TELEPORT_THRESH_M = 2.5;
+const MAX_SPRING_SUBSTEP_DT = 1 / 60;
+
+type RigMotionMode = 'skiing' | 'wipeout' | 'airlift' | 'angel';
 
 const _leftSkiOut = createSkiConformedPoseOut();
 const _rightSkiOut = createSkiConformedPoseOut();
 const _targetQuat = new THREE.Quaternion();
 const _targetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _airDir = new THREE.Vector3();
+const _upperWorldQuat = new THREE.Quaternion();
+const _invUpperWorldQuat = new THREE.Quaternion();
+
+function sampleTurbulentFlutter(u: number, seed: number): number {
+  const wave =
+    Math.sin(u + seed) * 0.45 +
+    Math.sin(u * 1.73205 + seed * 1.9) * 0.3 +
+    Math.sin(u * 2.61803 + seed * 3.1) * 0.18 +
+    Math.sin(u * 4.1917 + seed * 5.3) * 0.12;
+  const gustEnv =
+    0.62 + 0.38 * Math.sin(u * 0.37 + seed * 2.7) * Math.cos(u * 0.61 + seed * 1.3);
+  const rawSnap = Math.sin(u * 0.89 + seed * 4.1) * Math.sin(u * 1.47 + seed * 2.3);
+  const snap = rawSnap > 0 ? rawSnap * rawSnap * 0.85 : 0;
+  return wave * gustEnv + snap * (wave >= 0 ? 1 : -1);
+}
 
 const _initPelvis = new THREE.Vector3();
 const _initChest = new THREE.Vector3();
@@ -102,6 +127,17 @@ export class SkierRig {
   private readonly rightArmGroup: THREE.Group;
 
   private activeSkierId = '';
+  private activeVariant: SkierVariant = 'fox';
+  private readonly foxTailGroups: THREE.Group[] = [];
+  private readonly foxScarfGroups: THREE.Group[] = [];
+  private readonly jackalopeUpperScarfGroups: THREE.Group[] = [];
+  private readonly jackalopeLowerScarfGroups: THREE.Group[] = [];
+  private jackalopeLeftEarGroup: THREE.Group | null = null;
+  private jackalopeRightEarGroup: THREE.Group | null = null;
+  private badgerLanternGroup: THREE.Group | null = null;
+  private badgerLanternGlowMesh: THREE.Mesh | null = null;
+  private readonly gnomeHatGroups: THREE.Group[] = [];
+
   private currentVisualScale = 1.0;
   private skiBankRad = 0;
   private walkBlend = 0;
@@ -111,6 +147,7 @@ export class SkierRig {
   private wasAngelDescent = false;
   private stumbleTimerSec = 0;
   private stumbleSide = 1;
+  private cheerTimerSec = 0;
   private lastTickCount = -1;
   private hasLastWorldPos = false;
   private readonly lastWorldPos = new THREE.Vector3();
@@ -119,6 +156,41 @@ export class SkierRig {
   private standUpDurationSec = STAND_UP_DURATION_SEC;
   private readonly standStart: StandPoseSnapshot = createStandPoseSnapshot();
   private readonly ragdoll = new SkierRagdoll();
+
+  // Zero-allocation procedural animation & damped-spring state
+  private windPhaseRad = 0;
+  private hasPrevHeading = false;
+  private prevHeadingRad = 0;
+  private headingRate = 0;
+  private scarfBasePitch = 0;
+  private scarfBaseYaw = 0;
+  private carveLag = 0;
+  private carveLagVel = 0;
+  private wasGrounded = true;
+  private airTimeSec = 0;
+  private peakAirDownSpeed = 0;
+  private landingSquash = 0;
+  private landingSquashVel = 0;
+  private lanternPitch = 0;
+  private lanternPitchVel = 0;
+  private lanternRoll = 0;
+  private lanternRollVel = 0;
+  private hatMidPitch = 0;
+  private hatMidPitchVel = 0;
+  private hatMidRoll = 0;
+  private hatMidRollVel = 0;
+  private hatTipPitch = 0;
+  private hatTipPitchVel = 0;
+  private hatTipRoll = 0;
+  private hatTipRollVel = 0;
+  private earFold = 0;
+  private earFoldVel = 0;
+  private tailSwing = 0;
+  private tailSwingVel = 0;
+  private tailTipSwing = 0;
+  private tailTipSwingVel = 0;
+  private tailPitch = 0;
+  private tailPitchVel = 0;
 
   private readonly gfx: GraphicsUtils;
   private readonly materials: SharedToonMaterials;
@@ -237,17 +309,72 @@ export class SkierRig {
     this.standUpTimerSec = 0;
     this.standUpDurationSec = STAND_UP_DURATION_SEC;
     this.stumbleTimerSec = 0;
+    this.cheerTimerSec = 0;
     this.hasLastWorldPos = false;
     this.lastTickCount = -1;
     this.skiBankRad = 0;
     this.walkBlend = 0;
     this.groundConformBlend = 1;
     this.lastPreCrashVel.set(0, 0, -10);
+    this.windPhaseRad = 0;
+    this.hasPrevHeading = false;
+    this.prevHeadingRad = 0;
+    this.headingRate = 0;
+    this.wasGrounded = true;
+    this.airTimeSec = 0;
+    this.peakAirDownSpeed = 0;
+    this.resetSecondarySprings();
+  }
+
+  private resetSecondarySprings(): void {
+    this.scarfBasePitch = 0;
+    this.scarfBaseYaw = 0;
+    this.carveLag = 0;
+    this.carveLagVel = 0;
+    this.landingSquash = 0;
+    this.landingSquashVel = 0;
+    this.lanternPitch = 0;
+    this.lanternPitchVel = 0;
+    this.lanternRoll = 0;
+    this.lanternRollVel = 0;
+    this.hatMidPitch = 0;
+    this.hatMidPitchVel = 0;
+    this.hatMidRoll = 0;
+    this.hatMidRollVel = 0;
+    this.hatTipPitch = 0;
+    this.hatTipPitchVel = 0;
+    this.hatTipRoll = 0;
+    this.hatTipRollVel = 0;
+    this.earFold = 0;
+    this.earFoldVel = 0;
+    this.tailSwing = 0;
+    this.tailSwingVel = 0;
+    this.tailTipSwing = 0;
+    this.tailTipSwingVel = 0;
+    this.tailPitch = 0;
+    this.tailPitchVel = 0;
   }
 
   triggerStumble(): void {
     this.stumbleTimerSec = STUMBLE_POSE_DURATION_SEC;
     this.stumbleSide = -this.stumbleSide;
+    this.lanternPitchVel += 4.0;
+    this.lanternRollVel += this.stumbleSide * 5.5;
+    this.hatMidPitchVel -= 5.2;
+    this.hatMidRollVel += this.stumbleSide * 6.0;
+    this.hatTipPitchVel -= 7.5;
+    this.hatTipRollVel += this.stumbleSide * 9.0;
+    this.tailPitchVel += 3.8;
+  }
+
+  triggerDeliveryCheer(): void {
+    this.cheerTimerSec = DELIVERY_CHEER_DURATION_SEC;
+    this.lanternPitchVel += 3.2;
+    this.lanternRollVel += 2.6;
+    this.hatMidPitchVel -= 5.0;
+    this.hatTipPitchVel -= 7.2;
+    this.earFoldVel -= 3.5;
+    this.tailPitchVel -= 4.2;
   }
 
   private buildMeshes(skierId: string): void {
@@ -262,7 +389,20 @@ export class SkierRig {
     const visual = def?.visual;
     const palette = visual?.kind === 'procedural' ? visual.palette : undefined;
     const variant = visual?.kind === 'procedural' ? visual.variant : undefined;
+    const resolvedVariant = resolveSkierVariant(variant ?? 'fox');
     const withOutline = visual?.kind === 'procedural' ? visual.outline !== false : true;
+    this.activeVariant = resolvedVariant;
+    this.resetSecondarySprings();
+
+    this.foxTailGroups.length = 0;
+    this.foxScarfGroups.length = 0;
+    this.jackalopeUpperScarfGroups.length = 0;
+    this.jackalopeLowerScarfGroups.length = 0;
+    this.jackalopeLeftEarGroup = null;
+    this.jackalopeRightEarGroup = null;
+    this.badgerLanternGroup = null;
+    this.badgerLanternGlowMesh = null;
+    this.gnomeHatGroups.length = 0;
 
     this.clearChildren(this.leftSkiGroup);
     this.clearChildren(this.rightSkiGroup);
@@ -272,7 +412,7 @@ export class SkierRig {
     this.clearChildren(this.rightArmGroup);
     this.clearChildren(this.headGroup);
 
-    // Remove previous torso meshes in upperBodyGroup except arm, head, and backpack anchors
+    // Remove previous torso meshes and animated appendage chains in upperBodyGroup
     for (let i = this.upperBodyGroup.children.length - 1; i >= 0; i--) {
       const child = this.upperBodyGroup.children[i]!;
       if (
@@ -304,13 +444,43 @@ export class SkierRig {
       group: THREE.Group,
       geo: THREE.BufferGeometry,
       name: string,
-    ): void => {
+    ): THREE.Mesh => {
       const glowMesh = this.gfx.createMesh(geo, this.materials.beaconGlowMaterial, name);
       glowMesh.castShadow = false;
       group.add(glowMesh);
+      return glowMesh;
     };
 
-    const geos = buildSkierCharacterGeometries(variant ?? 'fox', palette);
+    const attachSegment = (
+      parent: THREE.Group,
+      segDef: SkierAnimatedSegmentDef,
+    ): { group: THREE.Group; glowMesh: THREE.Mesh | null } => {
+      const segGroup = new THREE.Group();
+      segGroup.name = `${segDef.id}Group`;
+      segGroup.rotation.order = 'YXZ';
+      segGroup.position.set(segDef.pivot[0], segDef.pivot[1], segDef.pivot[2]);
+      attachPart(segGroup, segDef.geo, segDef.id);
+      const glowMesh = segDef.glowGeo
+        ? attachGlowPart(segGroup, segDef.glowGeo, segDef.glowName ?? `${segDef.id}Glow`)
+        : null;
+      parent.add(segGroup);
+      return { group: segGroup, glowMesh };
+    };
+
+    const attachChain = (
+      parent: THREE.Group,
+      defs: readonly SkierAnimatedSegmentDef[],
+      outGroups: THREE.Group[],
+    ): void => {
+      let currParent = parent;
+      for (let i = 0; i < defs.length; i++) {
+        const { group } = attachSegment(currParent, defs[i]!);
+        outGroups.push(group);
+        currParent = group;
+      }
+    };
+
+    const geos = buildSkierCharacterGeometries(resolvedVariant, palette);
     attachPart(this.leftSkiGroup, geos.leftSkiGeo, 'Ski_L');
     attachPart(this.rightSkiGroup, geos.rightSkiGeo, 'Ski_R');
     attachPart(this.leftLegGroup, geos.leftLegGeo, 'SkierLeg_L');
@@ -325,6 +495,44 @@ export class SkierRig {
     }
     if (geos.rightArmGlowGeo) {
       attachGlowPart(this.rightArmGroup, geos.rightArmGlowGeo, 'SkierRightArmGlow');
+    }
+
+    const anim = geos.animated;
+    if (anim) {
+      if (anim.foxTail) {
+        attachChain(this.upperBodyGroup, anim.foxTail, this.foxTailGroups);
+      }
+      if (anim.foxScarf) {
+        attachChain(this.upperBodyGroup, anim.foxScarf, this.foxScarfGroups);
+      }
+      if (anim.jackalopeUpperScarf) {
+        attachChain(
+          this.upperBodyGroup,
+          anim.jackalopeUpperScarf,
+          this.jackalopeUpperScarfGroups,
+        );
+      }
+      if (anim.jackalopeLowerScarf) {
+        attachChain(
+          this.upperBodyGroup,
+          anim.jackalopeLowerScarf,
+          this.jackalopeLowerScarfGroups,
+        );
+      }
+      if (anim.jackalopeLeftEar) {
+        this.jackalopeLeftEarGroup = attachSegment(this.headGroup, anim.jackalopeLeftEar).group;
+      }
+      if (anim.jackalopeRightEar) {
+        this.jackalopeRightEarGroup = attachSegment(this.headGroup, anim.jackalopeRightEar).group;
+      }
+      if (anim.badgerLantern) {
+        const lantern = attachSegment(this.rightArmGroup, anim.badgerLantern);
+        this.badgerLanternGroup = lantern.group;
+        this.badgerLanternGlowMesh = lantern.glowMesh;
+      }
+      if (anim.gnomeHat) {
+        attachChain(this.headGroup, anim.gnomeHat, this.gnomeHatGroups);
+      }
     }
   }
 
@@ -458,6 +666,32 @@ export class SkierRig {
       this.rightSkiGroup.position.copy(out.rightSkiLocal);
       this.rightSkiGroup.quaternion.copy(out.rightSkiLocalQuat);
 
+      this.wasGrounded = curr.grounded;
+      this.hasPrevHeading = false;
+      this.headingRate = 0;
+      this.airTimeSec = 0;
+      this.peakAirDownSpeed = 0;
+      this.updateSecondaryAnimations(
+        simState,
+        safeDt,
+        'wipeout',
+        clamp(speed / 35, 0, 1),
+        speed,
+        headingRad,
+        pitchRad,
+        carveAngleRad,
+        0,
+        0,
+        false,
+        0,
+        0,
+        0,
+        t,
+      );
+      if (this.cheerTimerSec > 0) {
+        this.cheerTimerSec = Math.max(0, this.cheerTimerSec - safeDt);
+      }
+
       this.lastWorldPos.set(posX, posY, posZ);
       this.hasLastWorldPos = true;
       return;
@@ -471,7 +705,7 @@ export class SkierRig {
       }
       this.wasAirlift = true;
       this.standUpTimerSec = 0;
-    this.standUpDurationSec = STAND_UP_DURATION_SEC;
+      this.standUpDurationSec = STAND_UP_DURATION_SEC;
       this.skiBankRad = 0;
       this.walkBlend = 0;
       this.groundConformBlend = 0;
@@ -505,6 +739,32 @@ export class SkierRig {
       this.rightSkiGroup.position.set(0.22, -0.04, 0);
       this.rightSkiGroup.rotation.set(-0.34 - dangleKick * 0.5, 0, 0.05, 'YXZ');
 
+      this.wasGrounded = curr.grounded;
+      this.hasPrevHeading = false;
+      this.headingRate = 0;
+      this.airTimeSec = 0;
+      this.peakAirDownSpeed = 0;
+      this.updateSecondaryAnimations(
+        simState,
+        safeDt,
+        'airlift',
+        0.25,
+        0,
+        headingRad,
+        pitchRad,
+        0,
+        0,
+        0,
+        false,
+        0,
+        0,
+        0,
+        t,
+      );
+      if (this.cheerTimerSec > 0) {
+        this.cheerTimerSec = Math.max(0, this.cheerTimerSec - safeDt);
+      }
+
       this.lastWorldPos.set(posX, posY, posZ);
       this.hasLastWorldPos = true;
       return;
@@ -519,7 +779,7 @@ export class SkierRig {
       this.wasAirlift = false;
       this.wasAngelDescent = true;
       this.standUpTimerSec = 0;
-    this.standUpDurationSec = STAND_UP_DURATION_SEC;
+      this.standUpDurationSec = STAND_UP_DURATION_SEC;
       this.skiBankRad = 0;
       this.walkBlend = 0;
       this.groundConformBlend = 0;
@@ -556,6 +816,32 @@ export class SkierRig {
       this.rightSkiGroup.position.set(0.22, 0.04, 0);
       this.rightSkiGroup.rotation.set(skiPitch - floatLeg * 0.35, 0, 0.02, 'YXZ');
 
+      this.wasGrounded = curr.grounded;
+      this.hasPrevHeading = false;
+      this.headingRate = 0;
+      this.airTimeSec = 0;
+      this.peakAirDownSpeed = 0;
+      this.updateSecondaryAnimations(
+        simState,
+        safeDt,
+        'angel',
+        0.18 * (1 - levelBlend),
+        0,
+        headingRad,
+        pitchRad,
+        0,
+        0,
+        0,
+        false,
+        0,
+        0,
+        0,
+        t,
+      );
+      if (this.cheerTimerSec > 0) {
+        this.cheerTimerSec = Math.max(0, this.cheerTimerSec - safeDt);
+      }
+
       this.lastWorldPos.set(posX, posY, posZ);
       this.hasLastWorldPos = true;
       return;
@@ -581,6 +867,11 @@ export class SkierRig {
           : STAND_UP_DURATION_SEC;
       this.standUpDurationSec = standDur;
       this.standUpTimerSec = standDur;
+      this.wasGrounded = curr.grounded;
+      this.airTimeSec = 0;
+      this.peakAirDownSpeed = 0;
+      this.landingSquash = 0;
+      this.landingSquashVel = 0;
       this.ragdoll.reset();
     }
 
@@ -724,6 +1015,73 @@ export class SkierRig {
     this.rightSkiGroup.position.set(0.22, rLocalY, rightWalkZ);
     this.rightSkiGroup.rotation.set(rPitch, rightSkiYaw, rRoll, 'YXZ');
 
+    // Track heading rate, lift-off impulse, and genuine airborne -> grounded landing squash impulse
+    const animDt = clamp(safeDt, 0, 0.05);
+    if (simState.tickCount === 0 || !this.hasPrevHeading) {
+      this.headingRate = 0;
+    } else if (animDt > 1e-4) {
+      const instRate = clamp(angleDelta(this.prevHeadingRad, headingRad) / animDt, -4, 4);
+      this.headingRate = lerp(this.headingRate, instRate, 1 - Math.exp(-10 * animDt));
+    }
+    this.prevHeadingRad = headingRad;
+    this.hasPrevHeading = true;
+
+    if (simState.tickCount === 0) {
+      this.wasGrounded = grounded;
+      this.airTimeSec = 0;
+      this.peakAirDownSpeed = 0;
+    } else if (!grounded) {
+      if (this.wasGrounded) {
+        this.airTimeSec = 0;
+        this.peakAirDownSpeed = 0;
+        if (this.standUpTimerSec <= 0) {
+          // Tail dips lower on lift-off (+rx lowers +Z tail); hat lags slightly back
+          this.tailPitchVel += 6.2;
+          this.hatMidPitchVel += 3.5;
+        }
+      }
+      this.airTimeSec += animDt;
+      if (-curr.velY > this.peakAirDownSpeed) {
+        this.peakAirDownSpeed = -curr.velY;
+      }
+    } else if (!this.wasGrounded && this.airTimeSec > 0.12 && this.standUpTimerSec <= 0) {
+      const impact = clamp(Math.max(this.peakAirDownSpeed / 14, this.airTimeSec / 0.75), 0.35, 1.0);
+      this.landingSquashVel += impact * 12.0;
+      this.lanternPitchVel += impact * 4.5;
+      this.lanternRollVel += (carveAngleRad >= 0 ? -1 : 1) * impact * 3.5;
+      this.hatMidPitchVel -= impact * 9.5;
+      this.hatMidRollVel += (carveAngleRad >= 0 ? -1 : 1) * impact * 4.0;
+      this.hatTipPitchVel -= impact * 13.0;
+      this.hatTipRollVel += (carveAngleRad >= 0 ? -1 : 1) * impact * 6.5;
+      this.earFoldVel -= impact * 5.0;
+      // Tail raises slightly on landing (-rx raises +Z tail)
+      this.tailPitchVel -= impact * 10.5;
+      this.airTimeSec = 0;
+      this.peakAirDownSpeed = 0;
+    } else {
+      this.airTimeSec = 0;
+      this.peakAirDownSpeed = 0;
+    }
+    this.wasGrounded = grounded;
+
+    // Step landingSquash spring before positioning upperBodyGroup
+    if (animDt > 0) {
+      const substeps = Math.max(1, Math.ceil(animDt / MAX_SPRING_SUBSTEP_DT));
+      const h = animDt / substeps;
+      for (let step = 0; step < substeps; step++) {
+        this.landingSquashVel += (0 - this.landingSquash) * 120 * h - this.landingSquashVel * 14 * h;
+        this.landingSquash = clamp(this.landingSquash + this.landingSquashVel * h, -0.25, 1.0);
+      }
+    }
+
+    const squashActive = this.standUpTimerSec <= 0 ? clamp(this.landingSquash, -0.08, 0.9) : 0;
+    const launchPop =
+      !grounded && this.airTimeSec < 0.15 ? Math.sin((this.airTimeSec / 0.15) * Math.PI) * 0.06 : 0;
+    const cheerU =
+      this.cheerTimerSec > 0 ? clamp(1 - this.cheerTimerSec / DELIVERY_CHEER_DURATION_SEC, 0, 1) : 0;
+    const cheerEnv = this.cheerTimerSec > 0 ? Math.sin(cheerU * Math.PI) : 0;
+    const cheerPump = this.cheerTimerSec > 0 ? Math.sin(cheerU * Math.PI * 3) * 0.22 : 0;
+
     // 3. Body, torso, head, legs & arms target pose (seated onto average binding height)
     const avgSkiLocalY = 0.5 * (lLocalY + rLocalY);
     const avgSkiPitch = 0.5 * (lPitch + rPitch);
@@ -733,19 +1091,22 @@ export class SkierRig {
     this.leanGroup.rotation.set(avgSkiPitch * 0.85, 0, -carveAngleRad * 0.85, 'YXZ');
 
     const skiCrouchY = !grounded
-      ? 0.31
+      ? 0.31 + launchPop
       : lerp(0.42 - speedNorm * 0.08 - tuckAmount * 0.11, 0.28, brakeAmount);
     const skiLeanX = !grounded
-      ? -0.35
+      ? this.activeVariant === 'jackalope'
+        ? -0.48
+        : -0.35
       : lerp(-0.18 - speedNorm * 0.16 - tuckAmount * 0.34, 0.12, brakeAmount);
     const walkTorsoY = 0.44 + Math.abs(legSin) * 0.045;
     const walkLeanX = -0.06 - uphillRatio * 0.16;
-    const upperY = lerp(skiCrouchY, walkTorsoY, wb);
+    const upperY =
+      lerp(skiCrouchY, walkTorsoY, wb) - squashActive * 0.22 * (1 - wb) + 0.05 * cheerEnv;
 
     this.upperBodyGroup.position.set(0, upperY, 0);
     this.upperBodyGroup.rotation.set(
-      lerp(skiLeanX, walkLeanX, wb),
-      0,
+      lerp(skiLeanX, walkLeanX, wb) - squashActive * 0.2 * (1 - wb),
+      carveAngleRad * 0.24 * (1 - wb),
       wb * legSin * 0.065 + this.stumbleSide * 0.16 * stumbleEnv,
       'YXZ',
     );
@@ -766,25 +1127,85 @@ export class SkierRig {
     this.leftLegGroup.rotation.set(wb * legSin * 0.5, lerp(0, herringboneYaw * 0.4, wb), 0);
     this.rightLegGroup.rotation.set(-wb * legSin * 0.5, lerp(0, -herringboneYaw * 0.4, wb), 0);
 
-    const skiArmSwing = grounded ? Math.sin(simState.elapsedSec * 7.5) * 0.12 * speedNorm : -0.35;
+    const carveNorm = clamp(carveAngleRad / 0.45, -1, 1);
+    const carveAbs = Math.abs(carveNorm);
+    const landingFlare = Math.max(0, squashActive) * 0.28;
     const tuckArmBlend = grounded ? tuckAmount : 0;
-    const leftSkiArmX = lerp(skiArmSwing, 0.34, tuckArmBlend);
-    const rightSkiArmX = lerp(-skiArmSwing, 0.34, tuckArmBlend);
-    const skiArmZ = !grounded ? -0.45 : lerp(-0.15, -0.05, tuckAmount);
+
+    let leftSkiArmX: number;
+    let rightSkiArmX: number;
+    let leftSkiArmZ: number;
+    let rightSkiArmZ: number;
+
+    if (this.activeVariant === 'jackalope') {
+      if (!grounded) {
+        // Compact aerial racer tuck showcasing Jackalope's Air Boost perk
+        leftSkiArmX = 0.55;
+        rightSkiArmX = 0.55;
+        leftSkiArmZ = -0.26;
+        rightSkiArmZ = 0.26;
+      } else {
+        const skaterBackX = lerp(lerp(-0.22, -0.78, speedNorm), -0.95, tuckArmBlend);
+        const bob = Math.sin(this.windPhaseRad * 0.9) * 0.06 * speedNorm;
+        leftSkiArmX = skaterBackX + bob + 0.22 * brakeAmount;
+        rightSkiArmX = skaterBackX - bob + 0.22 * brakeAmount;
+        leftSkiArmZ = -0.18 - landingFlare - 0.18 * brakeAmount;
+        rightSkiArmZ = 0.18 + landingFlare + 0.18 * brakeAmount;
+        if (carveNorm > 0) {
+          leftSkiArmZ -= 0.34 * carveAbs;
+          leftSkiArmX += 0.24 * carveAbs;
+          rightSkiArmZ -= 0.06 * carveAbs;
+        } else if (carveNorm < 0) {
+          rightSkiArmZ += 0.34 * carveAbs;
+          rightSkiArmX += 0.24 * carveAbs;
+          leftSkiArmZ += 0.06 * carveAbs;
+        }
+      }
+    } else if (!grounded) {
+      const airBob = Math.sin(this.windPhaseRad * 0.9) * 0.18;
+      leftSkiArmX = -0.25 + airBob;
+      rightSkiArmX = -0.25 - airBob;
+      leftSkiArmZ = -0.62;
+      rightSkiArmZ = 0.62;
+    } else {
+      const skiArmSwing = Math.sin(this.windPhaseRad * 1.1) * 0.1 * speedNorm;
+      leftSkiArmX = lerp(skiArmSwing, 0.34, tuckArmBlend) + 0.25 * brakeAmount;
+      rightSkiArmX = lerp(-skiArmSwing, 0.34, tuckArmBlend) + 0.25 * brakeAmount;
+      const baseArmOut = lerp(0.15, 0.05, tuckArmBlend) + landingFlare + 0.22 * brakeAmount;
+      leftSkiArmZ = -baseArmOut;
+      rightSkiArmZ = baseArmOut;
+      if (carveNorm > 0) {
+        leftSkiArmZ -= 0.42 * carveAbs;
+        leftSkiArmX += 0.22 * carveAbs;
+        rightSkiArmZ += 0.16 * carveAbs;
+        rightSkiArmX += 0.34 * carveAbs;
+      } else if (carveNorm < 0) {
+        rightSkiArmZ += 0.42 * carveAbs;
+        rightSkiArmX += 0.22 * carveAbs;
+        leftSkiArmZ -= 0.16 * carveAbs;
+        leftSkiArmX += 0.34 * carveAbs;
+      }
+    }
+
+    let leftArmX = lerp(leftSkiArmX, -legSin * 0.45 + 0.15, wb);
+    let rightArmX = lerp(rightSkiArmX, legSin * 0.45 + 0.15, wb);
+    let leftArmZ = lerp(leftSkiArmZ, -0.18, wb) - 0.45 * stumbleEnv;
+    let rightArmZ = lerp(rightSkiArmZ, 0.18, wb) + 0.45 * stumbleEnv;
+
+    if (cheerEnv > 0) {
+      const cheerBlend = cheerEnv * (1 - wb * 0.5);
+      rightArmX = lerp(rightArmX, 2.25 + cheerPump, cheerBlend);
+      rightArmZ = lerp(rightArmZ, 0.48, cheerBlend);
+      if (this.activeVariant === 'jackalope') {
+        leftArmX = lerp(leftArmX, 1.65 + cheerPump * 0.7, cheerBlend);
+        leftArmZ = lerp(leftArmZ, -0.42, cheerBlend);
+      }
+    }
+
     this.leftArmGroup.position.set(-0.34, 0.62, 0);
     this.rightArmGroup.position.set(0.34, 0.62, 0);
-    this.leftArmGroup.rotation.set(
-      lerp(leftSkiArmX, -legSin * 0.45 + 0.15, wb),
-      0,
-      lerp(skiArmZ, -0.18, wb) - 0.45 * stumbleEnv,
-      'YXZ',
-    );
-    this.rightArmGroup.rotation.set(
-      lerp(rightSkiArmX, legSin * 0.45 + 0.15, wb),
-      0,
-      lerp(-skiArmZ, 0.18, wb) + 0.45 * stumbleEnv,
-      'YXZ',
-    );
+    this.leftArmGroup.rotation.set(leftArmX, 0, leftArmZ, 'YXZ');
+    this.rightArmGroup.rotation.set(rightArmX, 0, rightArmZ, 'YXZ');
 
     // 4. Smooth post-wipeout stand-up blend onto conformed skis
     if (this.standUpTimerSec > 0) {
@@ -821,8 +1242,408 @@ export class SkierRig {
 
       this.standUpTimerSec = Math.max(0, this.standUpTimerSec - safeDt);
     }
+
+    // Update secondary appendages AFTER upperBodyGroup holds its final orientation
+    this.updateSecondaryAnimations(
+      simState,
+      safeDt,
+      'skiing',
+      speedNorm,
+      speed,
+      headingRad,
+      pitchRad,
+      carveAngleRad,
+      brakeAmount,
+      tuckAmount,
+      grounded,
+      wb,
+      legSin,
+      stumbleEnv,
+      t,
+    );
+
     if (this.stumbleTimerSec > 0) {
       this.stumbleTimerSec = Math.max(0, this.stumbleTimerSec - safeDt);
+    }
+    if (this.cheerTimerSec > 0) {
+      this.cheerTimerSec = Math.max(0, this.cheerTimerSec - safeDt);
+    }
+  }
+
+  private applyScarfChain(
+    groups: readonly THREE.Group[],
+    basePitch: number,
+    baseYaw: number,
+    carriedCount: number,
+    flutterAmp: number,
+    speedFreq: number,
+    seed: number,
+    pitchSplay: number,
+    yawSplay: number,
+  ): void {
+    const count = groups.length;
+    if (count === 0) return;
+    const rawRootYaw = baseYaw + yawSplay;
+    const rootBaseYaw = carriedCount > 0 ? Math.min(rawRootYaw, 0.08) : rawRootYaw;
+    const clampedYawRem = rawRootYaw - rootBaseYaw;
+    const rootBasePitch = basePitch + pitchSplay;
+
+    for (let i = 0; i < count; i++) {
+      const seg = groups[i]!;
+      const segGain = i === 0 ? 0.22 : i === 1 ? 0.58 : i === 2 ? 0.95 : 1.28;
+      const uP = this.windPhaseRad * speedFreq - i * 0.88;
+      const uY = this.windPhaseRad * (speedFreq * 1.13) - i * 0.97;
+      const uR = this.windPhaseRad * (speedFreq * 1.31) - i * 1.11;
+
+      const flutP = sampleTurbulentFlutter(uP, seed) * 0.36 * segGain * flutterAmp;
+      const flutY = sampleTurbulentFlutter(uY, seed + 3.7) * 0.42 * segGain * flutterAmp;
+      const flutR = sampleTurbulentFlutter(uR, seed + 8.3) * 0.55 * segGain * flutterAmp;
+
+      let rx = flutP;
+      let ry = flutY;
+      if (i === 0) {
+        rx += rootBasePitch;
+        ry += rootBaseYaw;
+        if (carriedCount > 0) {
+          ry = Math.min(ry, 0.08);
+        }
+      } else if (i === 1 && carriedCount > 0) {
+        ry += clampedYawRem * 0.55;
+      }
+
+      seg.rotation.set(
+        clamp(rx, -1.05, 1.25),
+        clamp(ry, -1.2, 1.2),
+        clamp(flutR, -1.1, 1.1),
+        'YXZ',
+      );
+    }
+  }
+
+  private updateSecondaryAnimations(
+    simState: ReadonlySimState,
+    safeDt: number,
+    mode: RigMotionMode,
+    speedNorm: number,
+    speed: number,
+    headingRad: number,
+    pitchRad: number,
+    carveAngleRad: number,
+    brakeAmount: number,
+    tuckAmount: number,
+    grounded: boolean,
+    wb: number,
+    legSin: number,
+    stumbleEnv: number,
+    alpha: number,
+  ): void {
+    const animDt = clamp(safeDt, 0, 0.05);
+    const blizzard = clamp(simState.activeWeather.blizzardIntensity, 0, 1);
+    const windLateralNorm = clamp(simState.activeWeather.windLateral / 8, -1, 1);
+
+    if (animDt > 0) {
+      this.windPhaseRad += animDt * (3.6 + speedNorm * 6.8 + blizzard * 2.8);
+    }
+
+    const isSkiing = mode === 'skiing';
+    const isWipeout = mode === 'wipeout';
+    const isAirlift = mode === 'airlift';
+    const elapsed = simState.elapsedSec;
+
+    // World-space airflow opposing motion (+ lateral wind + gentle gravity droop)
+    let airWx: number;
+    let airWy: number;
+    let airWz: number;
+    if (isSkiing) {
+      let vx = lerp(simState.prevSkier.velX, simState.currSkier.velX, alpha);
+      let vy = lerp(simState.prevSkier.velY, simState.currSkier.velY, alpha);
+      let vz = lerp(simState.prevSkier.velZ, simState.currSkier.velZ, alpha);
+      if (Math.hypot(vx, vy, vz) < 0.05 && speed > 0.05) {
+        vx = -Math.sin(headingRad) * speed;
+        vy = Math.sin(pitchRad) * speed;
+        vz = -Math.cos(headingRad) * speed;
+      }
+      airWx = -vx + simState.activeWeather.windLateral * 0.45;
+      airWy = -vy - 3.2;
+      airWz = -vz;
+    } else if (isAirlift) {
+      airWx = simState.activeWeather.windLateral * 0.6;
+      airWy = -10.5;
+      airWz = 3.0;
+    } else if (isWipeout) {
+      airWx = Math.sin(this.windPhaseRad * 1.3) * 8.0 + simState.activeWeather.windLateral * 0.5;
+      airWy = -2.0 + Math.cos(this.windPhaseRad * 1.7) * 5.0;
+      airWz = 6.0;
+    } else {
+      airWx = Math.sin(elapsed * 2.2) * 1.8;
+      airWy = 4.5;
+      airWz = 1.6;
+    }
+
+    // Rotate world airflow into upperBodyGroup local space
+    _upperWorldQuat
+      .copy(this.rootGroup.quaternion)
+      .multiply(this.leanGroup.quaternion)
+      .multiply(this.bodyGroup.quaternion)
+      .multiply(this.upperBodyGroup.quaternion);
+    _invUpperWorldQuat.copy(_upperWorldQuat).invert();
+    _airDir.set(airWx, airWy, airWz).applyQuaternion(_invUpperWorldQuat);
+    if (isSkiing) {
+      _airDir.x += this.headingRate * 1.4;
+    }
+
+    const scarfTargetYaw = clamp(Math.atan2(_airDir.x, Math.max(0.25, _airDir.z)), -1.15, 0.95);
+    const scarfTargetPitch = clamp(
+      Math.atan2(-_airDir.y, Math.max(0.25, Math.hypot(_airDir.x, _airDir.z))),
+      -0.85,
+      1.15,
+    );
+    if (simState.tickCount === 0) {
+      this.scarfBasePitch = scarfTargetPitch;
+      this.scarfBaseYaw = scarfTargetYaw;
+    } else if (animDt > 0) {
+      const scarfSmooth = 1 - Math.exp(-16 * animDt);
+      this.scarfBasePitch = lerp(this.scarfBasePitch, scarfTargetPitch, scarfSmooth);
+      this.scarfBaseYaw = lerp(this.scarfBaseYaw, scarfTargetYaw, scarfSmooth);
+    }
+
+    const airSpeedNorm = clamp(Math.hypot(airWx, airWy, airWz) / 32, 0, 1);
+
+    const torsoCompRx = isSkiing ? clamp(-this.upperBodyGroup.rotation.x * 0.55, 0, 0.38) : 0;
+    const tailSwingTarget = isSkiing
+      ? clamp(
+          -carveAngleRad * 1.45 -
+            (carveAngleRad - this.carveLag) * 1.1 +
+            clamp(_airDir.x / Math.max(6, speed), -0.35, 0.35) * 0.45,
+          -1.25,
+          1.25,
+        )
+      : isWipeout
+        ? Math.sin(this.windPhaseRad * 2.0) * 0.65
+        : 0;
+    const tailPitchTarget = isSkiing
+      ? !grounded
+        ? clamp(0.42 + simState.currSkier.velY * 0.045, 0.08, 0.68)
+        : torsoCompRx - clamp(this.landingSquash, 0, 1) * 0.65 + stumbleEnv * 0.38
+      : isWipeout
+        ? 0.2 * Math.sin(this.windPhaseRad * 1.1)
+        : 0.14;
+    const earFoldTarget = isSkiing
+      ? !grounded
+        ? -0.34
+        : lerp(-0.24, 0.56, clamp(speedNorm * 0.9 + tuckAmount * 0.45, 0, 1))
+      : isAirlift
+        ? -0.22
+        : isWipeout
+          ? 0.25
+          : -0.18;
+    const lanternPitchTarget = isSkiing
+      ? -(speedNorm * 0.58 + blizzard * 0.22) +
+        brakeAmount * 0.62 +
+        legSin * 0.25 * wb +
+        (!grounded ? -0.22 : 0)
+      : isAirlift
+        ? -0.18 + Math.sin(elapsed * 4.5) * 0.16
+        : isWipeout
+          ? Math.sin(this.windPhaseRad * 2.6) * 0.55
+          : 0.06 + Math.sin(elapsed * 2.8) * 0.08;
+    const lanternRollTarget = isSkiing
+      ? -carveAngleRad * 0.85 + windLateralNorm * 0.22
+      : isAirlift
+        ? Math.sin(elapsed * 4.5) * 0.18
+        : isWipeout
+          ? Math.cos(this.windPhaseRad * 2.2) * 0.55
+          : Math.sin(elapsed * 2.8) * 0.09;
+    const hatMidPitchTarget = isSkiing
+      ? 0.24 + speedNorm * 0.68 + blizzard * 0.28 - brakeAmount * 0.95 + (!grounded ? 0.22 : 0)
+      : isAirlift
+        ? -0.28
+        : isWipeout
+          ? Math.sin(this.windPhaseRad * 2.1) * 0.55
+          : 0.16;
+    const hatMidRollTarget = isSkiing
+      ? 0.22 * (1 - speedNorm) +
+        carveAngleRad * 1.15 +
+        (carveAngleRad - this.carveLag) * 2.2 +
+        windLateralNorm * 0.35 +
+        legSin * 0.35 * wb
+      : isAirlift
+        ? Math.sin(elapsed * 4.5) * 0.28
+        : isWipeout
+          ? Math.cos(this.windPhaseRad * 1.9) * 0.62
+          : Math.sin(elapsed * 2.8) * 0.18;
+
+    const tipFlutP =
+      sampleTurbulentFlutter(this.windPhaseRad * 1.35, 11.2) *
+      (0.14 + 0.38 * speedNorm + 0.26 * blizzard);
+    const tipFlutR =
+      sampleTurbulentFlutter(this.windPhaseRad * 1.52, 15.8) *
+      (0.16 + 0.42 * speedNorm + 0.3 * blizzard);
+
+    if (animDt > 0) {
+      const substeps = Math.max(1, Math.ceil(animDt / MAX_SPRING_SUBSTEP_DT));
+      const h = animDt / substeps;
+      for (let step = 0; step < substeps; step++) {
+        // carveLag (k = 55, c = 10)
+        this.carveLagVel += (carveAngleRad - this.carveLag) * 55 * h - this.carveLagVel * 10 * h;
+        this.carveLag = clamp(this.carveLag + this.carveLagVel * h, -1.2, 1.2);
+
+        // Badger lantern 2-axis pendulum (k = 28, c = 3.8)
+        this.lanternPitchVel +=
+          (lanternPitchTarget - this.lanternPitch) * 28 * h - this.lanternPitchVel * 3.8 * h;
+        this.lanternPitch = clamp(this.lanternPitch + this.lanternPitchVel * h, -1.05, 0.95);
+        this.lanternRollVel +=
+          (lanternRollTarget - this.lanternRoll) * 28 * h - this.lanternRollVel * 3.8 * h;
+        this.lanternRoll = clamp(this.lanternRoll + this.lanternRollVel * h, -0.95, 0.95);
+
+        // Gnome 3-segment floppy hat: cascaded soft mid (k = 24, c = 2.7) & whippy tip (k = 14, c = 1.65)
+        this.hatMidPitchVel +=
+          (hatMidPitchTarget - this.hatMidPitch) * 24 * h - this.hatMidPitchVel * 2.7 * h;
+        this.hatMidPitch = clamp(this.hatMidPitch + this.hatMidPitchVel * h, -0.85, 1.05);
+        this.hatMidRollVel +=
+          (hatMidRollTarget - this.hatMidRoll) * 24 * h - this.hatMidRollVel * 2.7 * h;
+        this.hatMidRoll = clamp(this.hatMidRoll + this.hatMidRollVel * h, -1.1, 1.1);
+
+        const hatTipPitchTarget = this.hatMidPitch * 0.95 - this.hatMidPitchVel * 0.075 + tipFlutP;
+        const hatTipRollTarget = this.hatMidRoll * 1.15 - this.hatMidRollVel * 0.1 + tipFlutR;
+        this.hatTipPitchVel +=
+          (hatTipPitchTarget - this.hatTipPitch) * 14 * h - this.hatTipPitchVel * 1.65 * h;
+        this.hatTipPitch = clamp(this.hatTipPitch + this.hatTipPitchVel * h, -1.05, 1.15);
+        this.hatTipRollVel +=
+          (hatTipRollTarget - this.hatTipRoll) * 14 * h - this.hatTipRollVel * 1.65 * h;
+        this.hatTipRoll = clamp(this.hatTipRoll + this.hatTipRollVel * h, -1.15, 1.15);
+
+        // Jackalope hare ears (k = 55, c = 8)
+        this.earFoldVel += (earFoldTarget - this.earFold) * 55 * h - this.earFoldVel * 8 * h;
+        this.earFold = clamp(this.earFold + this.earFoldVel * h, -0.55, 0.78);
+
+        // Fox tail base + cascaded tip lag (k = 65/42, c = 8.2/5.4)
+        this.tailSwingVel +=
+          (tailSwingTarget - this.tailSwing) * 65 * h - this.tailSwingVel * 8.2 * h;
+        this.tailSwing = clamp(this.tailSwing + this.tailSwingVel * h, -1.25, 1.25);
+
+        const tailTipSwingTarget = this.tailSwing * 0.85 - this.tailSwingVel * 0.04;
+        this.tailTipSwingVel +=
+          (tailTipSwingTarget - this.tailTipSwing) * 42 * h - this.tailTipSwingVel * 5.4 * h;
+        this.tailTipSwing = clamp(this.tailTipSwing + this.tailTipSwingVel * h, -1.35, 1.35);
+
+        this.tailPitchVel +=
+          (tailPitchTarget - this.tailPitch) * 65 * h - this.tailPitchVel * 8.2 * h;
+        this.tailPitch = clamp(this.tailPitch + this.tailPitchVel * h, -0.65, 0.85);
+      }
+    }
+
+    // Fox bushy tail (3 segments pointing straight back along +Z)
+    if (this.foxTailGroups.length >= 3) {
+      const wag = Math.sin(this.windPhaseRad * 0.52) * (0.04 + 0.05 * speedNorm);
+      const safePitch = Math.max(this.tailPitch, -0.52);
+      const seg0Ry = clamp(this.tailSwing * 0.42 + wag * 0.15, -0.62, 0.62);
+      const seg1Ry = clamp(
+        this.tailSwing * 0.38 + this.tailTipSwing * 0.25 + wag * 0.32,
+        -0.62,
+        0.62,
+      );
+      const seg2Ry = clamp(this.tailTipSwing * 0.58 + wag * 0.55, -0.72, 0.72);
+      this.foxTailGroups[0]!.rotation.set(clamp(safePitch * 0.38, -0.25, 0.35), seg0Ry, 0, 'YXZ');
+      this.foxTailGroups[1]!.rotation.set(clamp(safePitch * 0.36, -0.25, 0.35), seg1Ry, 0, 'YXZ');
+      this.foxTailGroups[2]!.rotation.set(clamp(safePitch * 0.26, -0.2, 0.28), seg2Ry, 0, 'YXZ');
+    }
+
+    const flutterAmp = isWipeout
+      ? 0.95
+      : isAirlift
+        ? 0.5
+        : clamp(0.14 + 0.92 * airSpeedNorm + 0.48 * blizzard, 0.12, 1.35);
+
+    // Fox trailing ochre scarf (4 segments aiming opposite motion + turbulent 3-axis flutter)
+    if (this.foxScarfGroups.length > 0) {
+      this.applyScarfChain(
+        this.foxScarfGroups,
+        this.scarfBasePitch,
+        this.scarfBaseYaw,
+        simState.carriedCount,
+        flutterAmp,
+        1.65,
+        0.4,
+        0,
+        0,
+      );
+    }
+
+    // Jackalope twin crimson scarves (4 segments each, independent chaotic seeds & frequencies)
+    if (this.jackalopeUpperScarfGroups.length > 0) {
+      this.applyScarfChain(
+        this.jackalopeUpperScarfGroups,
+        this.scarfBasePitch,
+        this.scarfBaseYaw,
+        simState.carriedCount,
+        flutterAmp,
+        2.05,
+        2.3,
+        -0.06,
+        -0.05,
+      );
+    }
+    if (this.jackalopeLowerScarfGroups.length > 0) {
+      this.applyScarfChain(
+        this.jackalopeLowerScarfGroups,
+        this.scarfBasePitch,
+        this.scarfBaseYaw,
+        simState.carriedCount,
+        flutterAmp,
+        2.32,
+        6.9,
+        0.09,
+        0.04,
+      );
+    }
+
+    // Jackalope long hare ears
+    if (this.jackalopeLeftEarGroup && this.jackalopeRightEarGroup) {
+      const earFlutter = Math.sin(this.windPhaseRad * 2.3) * 0.06 * speedNorm;
+      const splay = Math.max(0, -this.earFold) * 0.28 + (isSkiing && !grounded ? 0.14 : 0);
+      this.jackalopeLeftEarGroup.rotation.set(
+        clamp(this.earFold + earFlutter, -0.55, 0.78),
+        0,
+        clamp(splay, -0.25, 0.45),
+        'YXZ',
+      );
+      this.jackalopeRightEarGroup.rotation.set(
+        clamp(this.earFold - earFlutter * 0.7, -0.55, 0.78),
+        0,
+        clamp(-splay, -0.45, 0.25),
+        'YXZ',
+      );
+    }
+
+    // Badger swinging hanging lantern & warm flame shimmer
+    if (this.badgerLanternGroup) {
+      this.badgerLanternGroup.rotation.set(this.lanternPitch, 0, this.lanternRoll, 'YXZ');
+      if (this.badgerLanternGlowMesh) {
+        this.badgerLanternGlowMesh.scale.setScalar(1 + Math.sin(this.windPhaseRad * 1.9) * 0.055);
+      }
+    }
+
+    // Gnome 3-segment floppy scarlet hat cone
+    if (this.gnomeHatGroups.length >= 3) {
+      this.gnomeHatGroups[0]!.rotation.set(
+        clamp(this.hatMidPitch * 0.38, -0.52, 0.55),
+        0,
+        clamp(this.hatMidRoll * 0.38, -0.58, 0.58),
+        'YXZ',
+      );
+      this.gnomeHatGroups[1]!.rotation.set(
+        clamp(this.hatMidPitch * 0.62, -0.75, 0.78),
+        0,
+        clamp(this.hatMidRoll * 0.62, -0.82, 0.82),
+        'YXZ',
+      );
+      this.gnomeHatGroups[2]!.rotation.set(
+        clamp(this.hatTipPitch, -0.95, 1.05),
+        0,
+        clamp(this.hatTipRoll, -1.05, 1.05),
+        'YXZ',
+      );
     }
   }
 
