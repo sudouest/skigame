@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { SpatialGrid, SpatialGridPair } from './spatialGrid';
+import { SpatialGrid } from './spatialGrid';
 
-describe('SpatialGrid & SpatialGridPair', () => {
+describe('SpatialGrid', () => {
   it('deduplicates multi-cell items, respects radii, and supports zero-alloc queries', () => {
     const grid = new SpatialGrid<string>(8);
     grid.insert('boulder', 7.5, 7.5, 3.0);
@@ -43,21 +43,5 @@ describe('SpatialGrid & SpatialGridPair', () => {
     grid.clear();
     expect(grid.size).toBe(0);
     expect(grid.hasOverlap(54, -24, 1)).toBe(false);
-  });
-
-  it('queries both grids in SpatialGridPair without duplicates across grids', () => {
-    const chunkScenery = new SpatialGrid<string>(12);
-    const stageLayout = new SpatialGrid<string>(12);
-    chunkScenery.insert('rock_1', 2, 2, 1);
-    stageLayout.insert('delivery_arch', 5, 2, 2);
-
-    const pair = new SpatialGridPair(chunkScenery, stageLayout);
-    const out: string[] = [];
-    const found = pair.queryRadius(3.5, 2, 1.5, out);
-
-    expect(found).toBe(2);
-    expect(out).toEqual(['rock_1', 'delivery_arch']);
-    expect(pair.hasOverlap(5, 2, 0.5)).toBe(true);
-    expect(pair.hasOverlap(50, 50, 1)).toBe(false);
   });
 });

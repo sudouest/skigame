@@ -625,4 +625,118 @@ describe('InputManager', () => {
     expect(state.pushOffDir).toBe(1);
     narrowInput.detach();
   });
+
+  it('ignores Ctrl/Meta/Alt browser shortcuts without calling preventDefault or triggering game inputs (BUG-CORE-01)', () => {
+    const input = new InputManager();
+    const frame = createInputFrameState();
+    let preventedP = false;
+    let preventedW = false;
+    let preventedA = false;
+
+    input.handleKeyDown({
+      code: 'KeyP',
+      ctrlKey: true,
+      preventDefault: () => {
+        preventedP = true;
+      },
+    });
+    input.handleKeyDown({
+      code: 'KeyW',
+      metaKey: true,
+      preventDefault: () => {
+        preventedW = true;
+      },
+    });
+    input.handleKeyDown({
+      code: 'KeyA',
+      altKey: true,
+      preventDefault: () => {
+        preventedA = true;
+      },
+    });
+    input.sampleFrameInto(frame);
+
+    expect(frame.toggleProfilerPressed).toBe(false);
+    expect(frame.pushOffPressed).toBe(false);
+    expect(frame.steer).toBe(0);
+    expect(preventedP).toBe(false);
+    expect(preventedW).toBe(false);
+    expect(preventedA).toBe(false);
+  });
+
+  it('gates hasSteered during pause, updates lastInputSource on mouse drags, and avoids max power on clock skew (BUG-CORE-10)', () => {
+    let fakeNow = 1000;
+    const input = new InputManager({ nowMs: () => fakeNow });
+    const frame = createInputFrameState();
+
+    // Key steer during pause (recordSteer = false) must not flip hasSteered
+    input.handleKeyDown({ code: 'KeyA' });
+    input.handleKeyUp({ code: 'KeyA' });
+    input.sampleFrameInto(frame, false);
+    expect(frame.hasSteered).toBe(false);
+    expect(frame.lastInputSource).toBe('keyboard');
+
+    // Mouse drag updates lastInputSource and does not flip hasSteered while paused
+    input.handlePointerDown({
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 200,
+      clientY: 400,
+      isPrimary: true,
+    });
+    input.handlePointerMove({ pointerId: 1, pointerType: 'mouse', clientX: 220, clientY: 200 });
+    // Negative clock skew (elapsedMs <= 0) falls back to neutral 0.5 power instead of max 1.0
+    fakeNow = 950;
+    input.handlePointerUp({ pointerId: 1, pointerType: 'mouse', clientX: 220, clientY: 200 });
+    input.sampleFrameInto(frame, false);
+
+    expect(frame.hasSteered).toBe(false);
+    expect(frame.lastInputSource).toBe('touch');
+    expect(frame.pushOffPressed).toBe(true);
+    expect(frame.pushOffPower).toBe(0.5);
+  });
+
+  it('caches viewport dimensions on attach/resize with zero per-frame clientWidth reads (PERF-CORE-01)', () => {
+    let widthReads = 0;
+    let currentWidth = 1000;
+    const kb = new MockDomTarget();
+    const ptr = new MockDomTarget();
+    Object.defineProperty(ptr, 'clientWidth', {
+      get() {
+        widthReads++;
+        return currentWidth;
+      },
+    });
+
+    const input = new InputManager({ dragSensitivity: 1.0 });
+    const frame = createInputFrameState();
+    input.attach(kb, ptr);
+    const readsAfterAttach = widthReads;
+    expect(readsAfterAttach).toBeGreaterThan(0);
+
+    // 10 frames of sampling must perform zero layout reads
+    for (let i = 0; i < 10; i++) {
+      input.sampleFrameInto(frame);
+    }
+    expect(widthReads).toBe(readsAfterAttach);
+
+    // Resize updates cached viewport width cleanly
+    currentWidth = 500;
+    kb.dispatch('resize', {});
+    expect(widthReads).toBeGreaterThan(readsAfterAttach);
+
+    ptr.dispatch('pointerdown', { pointerId: 1, clientX: 100, clientY: 200, isPrimary: true });
+    ptr.dispatch('pointermove', { pointerId: 1, clientX: 200, clientY: 200 });
+    input.sampleFrameInto(frame);
+    expect(frame.dragDelta).toBeCloseTo(100 / 500, 6);
+
+    input.setViewportSize(250, 500);
+    ptr.dispatch('pointermove', { pointerId: 1, clientX: 250, clientY: 200 });
+    input.sampleFrameInto(frame);
+    expect(frame.dragDelta).toBeCloseTo(50 / 250, 6);
+
+    input.detach();
+    expect(kb.listenerCount('resize')).toBe(0);
+  });
 });

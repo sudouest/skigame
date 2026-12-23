@@ -62,9 +62,9 @@ export function readSavedDevModePref(
 ): boolean | null {
   try {
     if (!storage) return null;
-    const raw = storage.getItem(DEV_MODE_STORAGE_KEY);
-    if (raw === 'true') return true;
-    if (raw === 'false') return false;
+    const raw = storage.getItem(DEV_MODE_STORAGE_KEY)?.trim().toLowerCase();
+    if (raw === 'true' || raw === '1') return true;
+    if (raw === 'false' || raw === '0') return false;
     return null;
   } catch {
     return null;
@@ -96,7 +96,7 @@ export function resolveDevModeEnabled(
 ): boolean {
   if (search) {
     const query = search.startsWith('?') ? search.slice(1) : search;
-    const raw = new URLSearchParams(query).get('dev');
+    const raw = new URLSearchParams(query).get('dev')?.trim().toLowerCase();
     if (raw === '0' || raw === 'false') return false;
     if (raw === '1' || raw === 'true') return true;
   }
@@ -173,6 +173,10 @@ export class DevPanel {
   private lastNonZeroTimeScale = 1;
   private lastOverlayMode: OverlayMode = 'start';
   private lastStepDisabled: boolean | null = null;
+  private lastMetaActiveStageId = '';
+  private lastMetaHasFork: boolean | null = null;
+  private lastMetaNextA = '';
+  private lastMetaNextB = '';
   private lastStatusText = '';
 
   private readonly onToggleClick = (): void => {
@@ -341,14 +345,17 @@ export class DevPanel {
     ) {
       campaignRow = doc.createElement('div');
       campaignRow.className = 'sg-dev-row';
-      const campLabel = doc.createElement('span');
+      const hasCampaignSelect = typeof callbacks.onSelectCampaignLevel === 'function';
+      const campLabel = doc.createElement(hasCampaignSelect ? 'label' : 'span');
       campLabel.className = 'sg-dev-label';
       campLabel.textContent = 'Campaign';
       const campControls = doc.createElement('div');
       campControls.className = 'sg-dev-campaign-row';
-      if (typeof callbacks.onSelectCampaignLevel === 'function') {
+      if (hasCampaignSelect) {
         const selectEl = doc.createElement('select');
+        selectEl.id = 'sg-dev-campaign-select';
         selectEl.className = 'sg-dev-select';
+        this.setAttr(campLabel, 'for', selectEl.id);
         this.setAttr(selectEl, 'aria-label', 'Campaign Level');
         const levels = getAllCampaignLevels();
         for (let i = 0; i < levels.length; i++) {
@@ -382,7 +389,9 @@ export class DevPanel {
     stageLabel.className = 'sg-dev-label';
     stageLabel.textContent = 'Stage';
     this.stageSelect = doc.createElement('select');
+    this.stageSelect.id = 'sg-dev-stage-select';
     this.stageSelect.className = 'sg-dev-select';
+    this.setAttr(stageLabel, 'for', this.stageSelect.id);
     this.setAttr(this.stageSelect, 'aria-label', 'Stage');
     const stages = getAllStages();
     for (let i = 0; i < stages.length; i++) {
@@ -603,23 +612,31 @@ export class DevPanel {
       this.stepBtn.disabled = stepDisabled;
     }
 
-    const activeName = getStageDef(simState.activeStageId)?.name ?? simState.activeStageId;
+    const activeStageId = simState.activeStageId;
     const curr = simState.trailWindow.curr;
-    let statusText: string;
-    if (curr.fork.hasFork) {
-      const leftId = curr.fork.leftStageId ?? simState.activeStageId;
-      const rightId = curr.fork.rightStageId ?? simState.activeStageId;
-      const leftName = getStageDef(leftId)?.name ?? leftId;
-      const rightName = getStageDef(rightId)?.name ?? rightId;
-      statusText = `${activeName} · Next: L ${leftName} · R ${rightName}`;
-    } else {
-      const nextId = simState.trailWindow.nextLeft?.stageId ?? simState.activeStageId;
-      const nextName = getStageDef(nextId)?.name ?? nextId;
-      statusText = `${activeName} · Next: ${nextName}`;
-    }
-    if (statusText !== this.lastStatusText) {
-      this.lastStatusText = statusText;
-      this.metaEl.textContent = statusText;
+    const hasFork = curr.fork.hasFork;
+    const nextA = hasFork
+      ? (curr.fork.leftStageId ?? activeStageId)
+      : (simState.trailWindow.nextLeft?.stageId ?? activeStageId);
+    const nextB = hasFork ? (curr.fork.rightStageId ?? activeStageId) : '';
+    if (
+      activeStageId !== this.lastMetaActiveStageId ||
+      hasFork !== this.lastMetaHasFork ||
+      nextA !== this.lastMetaNextA ||
+      nextB !== this.lastMetaNextB
+    ) {
+      this.lastMetaActiveStageId = activeStageId;
+      this.lastMetaHasFork = hasFork;
+      this.lastMetaNextA = nextA;
+      this.lastMetaNextB = nextB;
+      const activeName = getStageDef(activeStageId)?.name ?? activeStageId;
+      const statusText = hasFork
+        ? `${activeName} · Next: L ${getStageDef(nextA)?.name ?? nextA} · R ${getStageDef(nextB)?.name ?? nextB}`
+        : `${activeName} · Next: ${getStageDef(nextA)?.name ?? nextA}`;
+      if (statusText !== this.lastStatusText) {
+        this.lastStatusText = statusText;
+        this.metaEl.textContent = statusText;
+      }
     }
   }
 

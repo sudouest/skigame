@@ -162,4 +162,67 @@ describe('FixedLoop', () => {
     expect(rPaused.stepsExecuted).toBe(0);
     expect(steps).toBe(stepsBeforeFreeze + 1);
   });
+
+  it('halts substeps immediately on pause() and never underflows accumulator on resetAccumulator() inside onFixedStep (BUG-CORE-02)', () => {
+    let steps = 0;
+    let renderDt = -1;
+    const loop = new FixedLoop({
+      onFixedStep: () => {
+        steps++;
+        if (steps === 1) {
+          loop.pause();
+          loop.resetAccumulator();
+        }
+      },
+      onRender: (_alpha, dt) => {
+        renderDt = dt;
+      },
+    });
+
+    const res = loop.stepFrame(FIXED_DT * 3 + 1e-6);
+    expect(steps).toBe(1);
+    expect(res.stepsExecuted).toBe(1);
+    expect(res.accumulatorSec).toBe(0);
+    expect(renderDt).toBeCloseTo(FIXED_DT, 6);
+
+    let pauseOnlySteps = 0;
+    const loopPauseOnly = new FixedLoop({
+      onFixedStep: () => {
+        pauseOnlySteps++;
+        if (pauseOnlySteps === 1) {
+          loopPauseOnly.pause();
+        }
+      },
+    });
+    loopPauseOnly.stepFrame(FIXED_DT * 3 + 1e-6);
+    expect(pauseOnlySteps).toBe(1);
+  });
+
+  it('matches renderDt to executed substeps when capped and backs off on sustained slow frames (BUG-CORE-03, PERF-CORE-03)', () => {
+    let renderDt = 0;
+    const loop = new FixedLoop({
+      onFixedStep: () => {},
+      onRender: (_alpha, dt) => {
+        renderDt = dt;
+      },
+    });
+    loop.setTimeScale(2);
+    const res = loop.stepFrame(0.25);
+
+    expect(res.stepsExecuted).toBe(17);
+    expect(renderDt).toBeCloseTo(res.stepsExecuted * FIXED_DT, 6);
+
+    // Sustained slow frames back off cleanly to avoid spiral of death
+    loop.setTimeScale(1);
+    loop.stepFrame(0.25);
+    const rSustained = loop.stepFrame(0.25);
+    expect(rSustained.stepsExecuted).toBe(4);
+    expect(renderDt).toBeCloseTo(4 * FIXED_DT, 6);
+
+    // Normal frame pacing clears the sustained backoff cleanly
+    const rNormal = loop.stepFrame(FIXED_DT);
+    expect(rNormal.stepsExecuted).toBeGreaterThanOrEqual(1);
+    const rAfterRecovery = loop.stepFrame(0.25);
+    expect(rAfterRecovery.stepsExecuted).toBeGreaterThan(4);
+  });
 });

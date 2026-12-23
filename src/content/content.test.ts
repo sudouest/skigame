@@ -578,6 +578,10 @@ describe('content registries & invariants', () => {
     expect(
       computeSunsetClockDrainRate(600, { ...SUNSET_CLOCK_TUNING, maxDrainRate: Infinity }),
     ).toBeCloseTo(6.0, 6);
+    // NaN maxDrainRate falls back to default cap instead of leaving drain rate uncapped (BUG-CORE-11)
+    expect(
+      computeSunsetClockDrainRate(1000, { ...SUNSET_CLOCK_TUNING, maxDrainRate: Number.NaN }),
+    ).toBeCloseTo(SUNSET_CLOCK_TUNING.maxDrainRate, 6);
 
     // Progressive difficulty helpers respect toggle & ramp bounds
     expect(computeProgressiveExtraHalfWidthM(0, true)).toBeCloseTo(

@@ -1,4 +1,4 @@
-import { clamp, smootherstep } from '../core/math';
+import { clampFinite, nonNegativeFiniteOr, smootherstep } from '../core/math';
 import type { LevelTransitionState } from '../sim/contracts';
 
 export type BottomMessageId =
@@ -185,9 +185,10 @@ export function evaluateBottomMessageMotion(
   prefersReducedMotion = false,
   fadeOutOpacity = 1,
 ): BottomMessageMotionOut {
-  const t = Math.max(0, elapsedSec);
-  const fadeIn = config.fadeInSec > 0 ? smootherstep(0, config.fadeInSec, t) : 1;
-  out.cardOpacity = fadeIn * clamp(fadeOutOpacity, 0, 1);
+  const t = nonNegativeFiniteOr(elapsedSec, 0);
+  const fadeInSec = nonNegativeFiniteOr(config.fadeInSec, 0);
+  const fadeIn = fadeInSec > 0 ? smootherstep(0, fadeInSec, t) : 1;
+  out.cardOpacity = fadeIn * clampFinite(fadeOutOpacity, 0, 1, 1);
 
   if (prefersReducedMotion || config.style === 'bottom_fade') {
     out.cardLift = 0;
@@ -197,9 +198,10 @@ export function evaluateBottomMessageMotion(
     return out;
   }
 
-  const settleStart = Math.max(0, config.centerHoldSec);
-  const settleEnd = settleStart + Math.max(0, config.floatDownSec);
-  out.cardLift = config.floatDownSec > 0 ? 1 - smootherstep(settleStart, settleEnd, t) : 0;
+  const settleStart = nonNegativeFiniteOr(config.centerHoldSec, 0);
+  const floatDownSec = nonNegativeFiniteOr(config.floatDownSec, 0);
+  const settleEnd = settleStart + floatDownSec;
+  out.cardLift = floatDownSec > 0 ? 1 - smootherstep(settleStart, settleEnd, t) : 0;
 
   if (config.style === 'float_down') {
     out.heroWeight = 0;
@@ -208,23 +210,24 @@ export function evaluateBottomMessageMotion(
     return out;
   }
 
+  const heroShrinkSec = nonNegativeFiniteOr(config.heroShrinkSec, 0);
   out.heroWeight =
-    config.heroShrinkSec > 0
-      ? 1 - smootherstep(settleEnd, settleEnd + config.heroShrinkSec, t)
-      : 0;
+    heroShrinkSec > 0 ? 1 - smootherstep(settleEnd, settleEnd + heroShrinkSec, t) : 0;
 
-  const expandStart = settleEnd + Math.max(0, config.detailsExpandDelaySec);
+  const expandStart = settleEnd + nonNegativeFiniteOr(config.detailsExpandDelaySec, 0);
+  const detailsExpandSec = nonNegativeFiniteOr(config.detailsExpandSec, 0);
   out.detailsExpand =
-    config.detailsExpandSec > 0
-      ? smootherstep(expandStart, expandStart + config.detailsExpandSec, t)
+    detailsExpandSec > 0
+      ? smootherstep(expandStart, expandStart + detailsExpandSec, t)
       : t >= expandStart
         ? 1
         : 0;
 
-  const fadeStart = settleEnd + Math.max(0, config.detailsFadeDelaySec);
+  const fadeStart = settleEnd + nonNegativeFiniteOr(config.detailsFadeDelaySec, 0);
+  const detailsFadeSec = nonNegativeFiniteOr(config.detailsFadeSec, 0);
   out.detailsOpacity =
-    config.detailsFadeSec > 0
-      ? smootherstep(fadeStart, fadeStart + config.detailsFadeSec, t)
+    detailsFadeSec > 0
+      ? smootherstep(fadeStart, fadeStart + detailsFadeSec, t)
       : t >= fadeStart
         ? 1
         : 0;

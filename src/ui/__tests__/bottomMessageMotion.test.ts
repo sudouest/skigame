@@ -159,4 +159,21 @@ describe('bottomMessageMotion', () => {
     expect(out.detailsExpand).toBe(1);
     expect(out.detailsOpacity).toBe(1);
   });
+
+  it('sanitizes NaN/Infinity inputs without propagating NaN outputs (BUG-UI-02)', () => {
+    const out = evaluateBottomMessageMotion(
+      Number.NaN,
+      BOTTOM_MESSAGE_PRESENTATIONS.banner_next,
+      createBottomMessageMotionOut(),
+      false,
+      Number.NaN,
+    );
+    expect(Number.isFinite(out.cardOpacity)).toBe(true);
+    expect(Number.isFinite(out.cardLift)).toBe(true);
+    expect(Number.isFinite(out.heroWeight)).toBe(true);
+    expect(Number.isFinite(out.detailsExpand)).toBe(true);
+    expect(Number.isFinite(out.detailsOpacity)).toBe(true);
+    expect(out.cardOpacity).toBe(0);
+    expect(out.cardLift).toBe(1);
+  });
 });
