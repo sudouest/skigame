@@ -11,6 +11,60 @@ export type CacheableTarget =
   | THREE.Texture
   | THREE.Object3D;
 
+const _attrRangeCache = new WeakMap<THREE.BufferAttribute, { start: number; count: number }>();
+
+/**
+ * Schedules a single contiguous `[start, start + count)` GPU upload range on `attr`
+ * without per-frame heap allocations (reusing one cached range object instead of
+ * `three@0.181.0`'s allocating `addUpdateRange()`). No-op when `count <= 0`.
+ */
+export function markAttributeUploadRange(
+  attr: THREE.BufferAttribute,
+  start: number,
+  count: number,
+): void {
+  if (count <= 0) return;
+  let range = _attrRangeCache.get(attr);
+  if (!range) {
+    range = { start, count };
+    _attrRangeCache.set(attr, range);
+  } else {
+    range.start = start;
+    range.count = count;
+  }
+  attr.updateRanges.length = 0;
+  attr.updateRanges.push(range);
+  attr.needsUpdate = true;
+}
+
+/**
+ * Shares base geometry index & vertex attributes onto a new cached `BufferGeometry`
+ * and attaches caller-provided per-instance attributes (zero vertex buffer duplication).
+ */
+export function createInstancedGeometryWithAttrs(
+  gfx: GraphicsUtils,
+  baseGeo: THREE.BufferGeometry,
+  label: string,
+  extraAttrs: ReadonlyArray<readonly [string, THREE.InstancedBufferAttribute]>,
+  baseAttrNames: readonly string[] = ['position', 'normal', 'uv'],
+): THREE.BufferGeometry {
+  const instGeo = new THREE.BufferGeometry();
+  instGeo.name = label;
+  instGeo.index = baseGeo.index;
+  for (let i = 0; i < baseAttrNames.length; i++) {
+    const name = baseAttrNames[i]!;
+    const attr = baseGeo.attributes[name];
+    if (attr) instGeo.setAttribute(name, attr);
+  }
+  for (let i = 0; i < extraAttrs.length; i++) {
+    const [name, attr] = extraAttrs[i]!;
+    attr.setUsage(THREE.DynamicDrawUsage);
+    instGeo.setAttribute(name, attr);
+  }
+  gfx.markAsCache(instGeo, label);
+  return instGeo;
+}
+
 /**
  * Mandatory factory & lifecycle wrapper for Three.js objects and GPU resources.
  * Ensures every Mesh, InstancedMesh, Line, Points, Geometry, Material, and Texture
@@ -157,15 +211,30 @@ export class GraphicsUtils {
       inst.instanceMatrix.copy(srcInst.instanceMatrix);
       inst.instanceMatrix.needsUpdate = true;
       if (srcInst.instanceColor) {
+        const srcArr = srcInst.instanceColor.array;
+        const copiedArr =
+          'slice' in srcArr && typeof srcArr.slice === 'function'
+            ? srcArr.slice()
+            : new Float32Array(srcArr);
         inst.instanceColor = new THREE.InstancedBufferAttribute(
-          new Float32Array(srcInst.instanceColor.array),
+          copiedArr,
           srcInst.instanceColor.itemSize,
+          srcInst.instanceColor.normalized,
         );
+      }
+      if (srcInst.customDepthMaterial) inst.customDepthMaterial = srcInst.customDepthMaterial;
+      if (srcInst.customDistanceMaterial) {
+        inst.customDistanceMaterial = srcInst.customDistanceMaterial;
       }
       cloned = inst;
     } else if ((source as THREE.Mesh).isMesh) {
       const srcMesh = source as THREE.Mesh;
-      cloned = this.createMesh(srcMesh.geometry, srcMesh.material, nodeLabel);
+      const clonedMesh = this.createMesh(srcMesh.geometry, srcMesh.material, nodeLabel);
+      if (srcMesh.customDepthMaterial) clonedMesh.customDepthMaterial = srcMesh.customDepthMaterial;
+      if (srcMesh.customDistanceMaterial) {
+        clonedMesh.customDistanceMaterial = srcMesh.customDistanceMaterial;
+      }
+      cloned = clonedMesh;
     } else if ((source as THREE.LineSegments).isLineSegments) {
       const srcLine = source as THREE.LineSegments;
       cloned = this.createLine(srcLine.geometry, srcLine.material, nodeLabel, true);
@@ -187,6 +256,7 @@ export class GraphicsUtils {
     cloned.castShadow = source.castShadow;
     cloned.receiveShadow = source.receiveShadow;
     cloned.renderOrder = source.renderOrder;
+    cloned.userData = { ...source.userData };
     cloned.frustumCulled = isRenderableObject3D(cloned) && (cloned as THREE.InstancedMesh).isInstancedMesh
       ? false
       : source.frustumCulled;

@@ -15,6 +15,10 @@ interface ResourceEntry {
   snapshotSeenCount: number;
 }
 
+interface MaterialEntry extends ResourceEntry {
+  textures: THREE.Texture[];
+}
+
 interface ObjectEntry {
   kind: TrackedObjectKind;
   label: string;
@@ -170,7 +174,7 @@ function normalizeMaterialList(
 export class GraphicsTracker {
   private readonly nowSec: () => number;
   private readonly geometries = new Map<THREE.BufferGeometry, ResourceEntry>();
-  private readonly materials = new Map<THREE.Material, ResourceEntry>();
+  private readonly materials = new Map<THREE.Material, MaterialEntry>();
   private readonly textures = new Map<THREE.Texture, ResourceEntry>();
   private readonly objects = new Map<THREE.Object3D, ObjectEntry>();
 
@@ -188,79 +192,85 @@ export class GraphicsTracker {
     this.nowSec = options.nowSec ?? (() => performance.now() * 0.001);
   }
 
-  acquireGeometry(geometry: THREE.BufferGeometry, label = geometry.name || 'Geometry'): void {
-    let entry = this.geometries.get(geometry);
+  private makeResourceEntry(label: string, cached = false): ResourceEntry {
+    return { refCount: 0, cached, label, createdAtSec: this.nowSec(), snapshotSeenCount: 0 };
+  }
+
+  private acquireResource<T>(map: Map<T, ResourceEntry>, resource: T, label: string): void {
+    let entry = map.get(resource);
     if (!entry) {
-      entry = {
-        refCount: 0,
-        cached: false,
-        label,
-        createdAtSec: this.nowSec(),
-        snapshotSeenCount: 0,
-      };
-      this.geometries.set(geometry, entry);
+      entry = this.makeResourceEntry(label);
+      map.set(resource, entry);
     }
     entry.refCount++;
+  }
+
+  private releaseResource<T extends { dispose(): void }>(map: Map<T, ResourceEntry>, resource: T): boolean {
+    const entry = map.get(resource);
+    if (!entry) return false;
+    if (entry.refCount > 0) entry.refCount--;
+    if (entry.refCount <= 0 && !entry.cached) {
+      resource.dispose();
+      map.delete(resource);
+      return true;
+    }
+    return false;
+  }
+
+  private markResourceAsCache<T>(map: Map<T, ResourceEntry>, resource: T, label: string): void {
+    const entry = map.get(resource);
+    if (!entry) map.set(resource, this.makeResourceEntry(label, true));
+    else entry.cached = true;
+  }
+
+  private trackObjectEntry(
+    obj: THREE.Object3D,
+    kind: TrackedObjectKind,
+    label: string,
+    geometry: THREE.BufferGeometry | null,
+    materials: THREE.Material[],
+  ): void {
+    this.objects.set(obj, {
+      kind,
+      label,
+      geometry,
+      materials,
+      cached: false,
+      createdAtSec: this.nowSec(),
+      snapshotSeenCount: 0,
+    });
+    if (this.objects.size > this.peakObjects) this.peakObjects = this.objects.size;
+  }
+
+  acquireGeometry(geometry: THREE.BufferGeometry, label = geometry.name || 'Geometry'): void {
+    this.acquireResource(this.geometries, geometry, label);
   }
 
   releaseGeometry(geometry: THREE.BufferGeometry): void {
-    const entry = this.geometries.get(geometry);
-    if (!entry) return;
-    if (entry.refCount > 0) {
-      entry.refCount--;
-    }
-    if (entry.refCount <= 0 && !entry.cached) {
-      geometry.dispose();
-      this.geometries.delete(geometry);
-      this.disposedGeometries++;
-    }
+    if (this.releaseResource(this.geometries, geometry)) this.disposedGeometries++;
   }
 
   acquireTexture(texture: THREE.Texture, label = texture.name || 'Texture'): void {
-    let entry = this.textures.get(texture);
-    if (!entry) {
-      entry = {
-        refCount: 0,
-        cached: false,
-        label,
-        createdAtSec: this.nowSec(),
-        snapshotSeenCount: 0,
-      };
-      this.textures.set(texture, entry);
-    }
-    entry.refCount++;
+    this.acquireResource(this.textures, texture, label);
   }
 
   releaseTexture(texture: THREE.Texture): void {
-    const entry = this.textures.get(texture);
-    if (!entry) return;
-    if (entry.refCount > 0) {
-      entry.refCount--;
-    }
-    if (entry.refCount <= 0 && !entry.cached) {
-      texture.dispose();
-      this.textures.delete(texture);
-      this.disposedTextures++;
-    }
+    if (this.releaseResource(this.textures, texture)) this.disposedTextures++;
   }
 
   acquireMaterial(material: THREE.Material, label = material.name || material.type): void {
     let entry = this.materials.get(material);
     if (!entry) {
-      entry = {
-        refCount: 0,
-        cached: false,
-        label,
-        createdAtSec: this.nowSec(),
-        snapshotSeenCount: 0,
-      };
+      collectMaterialTextures(material, this.scratchTextures);
+      entry = { ...this.makeResourceEntry(label), textures: this.scratchTextures.slice() };
       this.materials.set(material, entry);
+    } else if (entry.refCount === 0) {
+      collectMaterialTextures(material, this.scratchTextures);
+      entry.textures = this.scratchTextures.slice();
     }
     entry.refCount++;
-
-    collectMaterialTextures(material, this.scratchTextures);
-    for (let i = 0; i < this.scratchTextures.length; i++) {
-      const tex = this.scratchTextures[i]!;
+    for (let i = 0; i < entry.textures.length; i++) {
+      const tex = entry.textures[i]!;
       this.acquireTexture(tex, tex.name || `${label}:Texture`);
     }
   }
@@ -268,15 +278,8 @@ export class GraphicsTracker {
   releaseMaterial(material: THREE.Material): void {
     const entry = this.materials.get(material);
     if (!entry) return;
-
-    collectMaterialTextures(material, this.scratchTextures);
-    for (let i = 0; i < this.scratchTextures.length; i++) {
-      this.releaseTexture(this.scratchTextures[i]!);
-    }
-
-    if (entry.refCount > 0) {
-      entry.refCount--;
-    }
+    for (let i = 0; i < entry.textures.length; i++) this.releaseTexture(entry.textures[i]!);
+    if (entry.refCount > 0) entry.refCount--;
     if (entry.refCount <= 0 && !entry.cached) {
       material.dispose();
       this.materials.delete(material);
@@ -304,26 +307,11 @@ export class GraphicsTracker {
       normalizeMaterialList(renderable.material, this.scratchMaterials);
       const materials = this.scratchMaterials.slice();
 
-      if (geometry) {
-        this.acquireGeometry(geometry, `${nodeLabel}:Geometry`);
-      }
+      if (geometry) this.acquireGeometry(geometry, `${nodeLabel}:Geometry`);
       for (let i = 0; i < materials.length; i++) {
         this.acquireMaterial(materials[i]!, `${nodeLabel}:Material`);
       }
-
-      this.objects.set(node, {
-        kind,
-        label: nodeLabel,
-        geometry,
-        materials,
-        cached: false,
-        createdAtSec: this.nowSec(),
-        snapshotSeenCount: 0,
-      });
-
-      if (this.objects.size > this.peakObjects) {
-        this.peakObjects = this.objects.size;
-      }
+      this.trackObjectEntry(node, kind, nodeLabel, geometry, materials);
     }
   }
 
@@ -334,92 +322,66 @@ export class GraphicsTracker {
     const entry = this.objects.get(object);
     normalizeMaterialList(newMaterial, this.scratchMaterials);
     const nextMaterials = this.scratchMaterials.slice();
-
-    // Acquire new materials BEFORE releasing old ones so shared materials/textures never hit 0 transiently.
     const label = entry?.label ?? (object.name || object.type);
     for (let i = 0; i < nextMaterials.length; i++) {
       this.acquireMaterial(nextMaterials[i]!, `${label}:Material`);
     }
 
     if (entry) {
-      for (let i = 0; i < entry.materials.length; i++) {
-        this.releaseMaterial(entry.materials[i]!);
-      }
+      for (let i = 0; i < entry.materials.length; i++) this.releaseMaterial(entry.materials[i]!);
       entry.materials = nextMaterials;
     } else {
-      normalizeMaterialList(object.material, this.scratchMaterials);
-      for (let i = 0; i < this.scratchMaterials.length; i++) {
-        this.releaseMaterial(this.scratchMaterials[i]!);
+      const kind = getTrackedObjectKind(object);
+      if (kind) {
+        const geometry = object.geometry ?? null;
+        if (geometry) this.acquireGeometry(geometry, `${label}:Geometry`);
+        this.trackObjectEntry(object, kind, label, geometry, nextMaterials);
       }
     }
-
     object.material = newMaterial;
   }
 
   assignGeometry(object: RenderableObject3D, newGeometry: THREE.BufferGeometry): void {
     const entry = this.objects.get(object);
     const label = entry?.label ?? (object.name || object.type);
-
-    // Acquire new geometry BEFORE releasing old geometry in case both are identical.
     this.acquireGeometry(newGeometry, `${label}:Geometry`);
 
     if (entry) {
-      if (entry.geometry) {
-        this.releaseGeometry(entry.geometry);
-      }
+      if (entry.geometry) this.releaseGeometry(entry.geometry);
       entry.geometry = newGeometry;
-    } else if (object.geometry) {
-      this.releaseGeometry(object.geometry);
+    } else {
+      const kind = getTrackedObjectKind(object);
+      if (kind) {
+        normalizeMaterialList(object.material, this.scratchMaterials);
+        const materials = this.scratchMaterials.slice();
+        for (let i = 0; i < materials.length; i++) {
+          this.acquireMaterial(materials[i]!, `${label}:Material`);
+        }
+        this.trackObjectEntry(object, kind, label, newGeometry, materials);
+      }
     }
-
     object.geometry = newGeometry;
   }
 
   markGeometryAsCache(geometry: THREE.BufferGeometry, label = geometry.name || 'CachedGeometry'): void {
-    let entry = this.geometries.get(geometry);
-    if (!entry) {
-      entry = {
-        refCount: 0,
-        cached: true,
-        label,
-        createdAtSec: this.nowSec(),
-        snapshotSeenCount: 0,
-      };
-      this.geometries.set(geometry, entry);
-    } else {
-      entry.cached = true;
-    }
+    this.markResourceAsCache(this.geometries, geometry, label);
   }
 
   markTextureAsCache(texture: THREE.Texture, label = texture.name || 'CachedTexture'): void {
-    let entry = this.textures.get(texture);
-    if (!entry) {
-      entry = {
-        refCount: 0,
-        cached: true,
-        label,
-        createdAtSec: this.nowSec(),
-        snapshotSeenCount: 0,
-      };
-      this.textures.set(texture, entry);
-    } else {
-      entry.cached = true;
-    }
+    this.markResourceAsCache(this.textures, texture, label);
   }
 
   markMaterialAsCache(material: THREE.Material, label = material.name || material.type): void {
     let entry = this.materials.get(material);
     if (!entry) {
-      entry = {
-        refCount: 0,
-        cached: true,
-        label,
-        createdAtSec: this.nowSec(),
-        snapshotSeenCount: 0,
-      };
+      entry = { ...this.makeResourceEntry(label, true), textures: [] };
       this.materials.set(material, entry);
     } else {
       entry.cached = true;
+      for (let i = 0; i < entry.textures.length; i++) {
+        const tex = entry.textures[i]!;
+        this.markTextureAsCache(tex, tex.name || `${label}:Texture`);
+      }
     }
 
     collectMaterialTextures(material, this.scratchTextures);
@@ -617,48 +579,28 @@ export class GraphicsTracker {
   }
 
   getStats(): GraphicsTrackerStats {
-    let activeGeometries = 0;
-    let cachedGeometries = 0;
     let totalRefCount = 0;
-    for (const entry of this.geometries.values()) {
-      if (entry.cached) cachedGeometries++;
-      else activeGeometries++;
-      totalRefCount += entry.refCount;
-    }
-
-    let activeMaterials = 0;
-    let cachedMaterials = 0;
-    for (const entry of this.materials.values()) {
-      if (entry.cached) cachedMaterials++;
-      else activeMaterials++;
-      totalRefCount += entry.refCount;
-    }
-
-    let activeTextures = 0;
-    let cachedTextures = 0;
-    for (const entry of this.textures.values()) {
-      if (entry.cached) cachedTextures++;
-      else activeTextures++;
-      totalRefCount += entry.refCount;
-    }
-
-    let activeObjects = 0;
-    let cachedObjects = 0;
+    const tally = (entries: Iterable<ResourceEntry>): [number, number] => {
+      let active = 0, cached = 0;
+      for (const e of entries) {
+        if (e.cached) cached++;
+        else active++;
+        totalRefCount += e.refCount;
+      }
+      return [active, cached];
+    };
+    const [activeGeometries, cachedGeometries] = tally(this.geometries.values());
+    const [activeMaterials, cachedMaterials] = tally(this.materials.values());
+    const [activeTextures, cachedTextures] = tally(this.textures.values());
+    let activeObjects = 0, cachedObjects = 0;
     for (const entry of this.objects.values()) {
       if (entry.cached) cachedObjects++;
       else activeObjects++;
     }
 
     return {
-      activeGeometries,
-      cachedGeometries,
-      activeMaterials,
-      cachedMaterials,
-      activeTextures,
-      cachedTextures,
-      activeObjects,
-      cachedObjects,
-      totalRefCount,
+      activeGeometries, cachedGeometries, activeMaterials, cachedMaterials,
+      activeTextures, cachedTextures, activeObjects, cachedObjects, totalRefCount,
       disposedGeometries: this.disposedGeometries,
       disposedMaterials: this.disposedMaterials,
       disposedTextures: this.disposedTextures,

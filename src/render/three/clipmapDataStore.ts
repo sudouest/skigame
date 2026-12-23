@@ -31,11 +31,15 @@ const MAX_SCROLL_STRIP_STEP = 1;
 const REFINE_ROWS_PER_STEP = 1;
 const MAX_DIRTY_TEXELS_PER_STEP = CLIPMAP_TEX_SIZE;
 const BOOT_EXACT_CORE_TEXELS = 48;
-const BOOT_L1_CORE_TEXELS = 40;
-const BOOT_COARSE_CORE_TEXELS = 32;
+const BOOT_L1_L2_CORE_TEXELS = 24;
+const X_SCROLLS_BEFORE_BOUNDS_RESCAN = 16;
 /** Max texel lag each layer tolerates before `TerrainClipmap.effectiveRanges[L]` starts shrinking. */
 const LAYER_SHRINK_LAG_TEXELS: readonly [number, number, number, number, number] = [
   39, 30, 29, 27, 23,
+];
+/** Parent lag threshold for ascending cold-boot cascade (prevents ring collapse without discarding mostly-valid L1 windows on ~64 m hops). */
+const CASCADE_BOOT_LAG_TEXELS: readonly [number, number, number, number, number] = [
+  128, 72, 48, 48, 32,
 ];
 const COARSE_EMERGENCY_MARGIN_TEXELS = 2;
 const L0_URGENT_LAG_TEXELS = 18;
@@ -196,6 +200,20 @@ export class ClipmapDataStore {
   private readonly unrefinedRowCount = new Int16Array(CLIPMAP_LAYERS);
   private readonly layerMinRelY = new Float32Array(CLIPMAP_LAYERS);
   private readonly layerMaxRelY = new Float32Array(CLIPMAP_LAYERS);
+  private readonly rowMinRelY = new Float32Array(CLIPMAP_LAYERS * CLIPMAP_TEX_SIZE);
+  private readonly rowMaxRelY = new Float32Array(CLIPMAP_LAYERS * CLIPMAP_TEX_SIZE);
+  private readonly xScrollsSinceTighten = new Uint8Array(CLIPMAP_LAYERS);
+
+  // Lazy hoisted WebGL2 upload batch state (0 per-strip getParameter / pixelStorei calls)
+  private glBatchDepth = 0;
+  private glBatchStarted = false;
+  private glBatchGl: WebGL2RenderingContext | null = null;
+  private glBatchPrevBinding: WebGLTexture | null = null;
+  private glBatchBoundHandle: WebGLTexture | null = null;
+  private glBatchHeightHandle: WebGLTexture | null = null;
+  private glBatchNmHandle: WebGLTexture | null = null;
+  private glBatchAlbHandle: WebGLTexture | null = null;
+  private glBatchFeHandle: WebGLTexture | null = null;
 
   // Pre-allocated scratch buffers (zero hot-loop heap allocations)
   private readonly coarse17Scratch: TerrainGridSampleOut = createTerrainGridSampleOut(17, 17);
@@ -256,87 +274,37 @@ export class ClipmapDataStore {
       this.flowElevData[o4 + 3] = 212; // ~1.0 AO
     }
 
-    this.heightTex = new THREE.DataArrayTexture(
-      this.heightData,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_LAYERS,
-    );
-    this.heightTex.name = 'ClipmapHeightArrayTex';
-    this.heightTex.format = THREE.RedFormat;
-    this.heightTex.type = THREE.FloatType;
-    this.heightTex.minFilter = THREE.NearestFilter;
-    this.heightTex.magFilter = THREE.NearestFilter;
-    this.heightTex.wrapS = THREE.ClampToEdgeWrapping;
-    this.heightTex.wrapT = THREE.ClampToEdgeWrapping;
-    this.heightTex.generateMipmaps = false;
-    this.heightTex.colorSpace = THREE.NoColorSpace;
-    this.heightTex.unpackAlignment = 1;
-    gfx.markAsCache(this.heightTex, 'ClipmapHeightArrayTex');
+    const makeArrayTex = (
+      data: Float32Array | Uint8Array,
+      name: string,
+      format: THREE.PixelFormat,
+      type: THREE.TextureDataType,
+      filter: THREE.MagnificationTextureFilter,
+      wrap: THREE.Wrapping,
+      colorSpace: THREE.ColorSpace,
+    ): THREE.DataArrayTexture => {
+      const tex = new THREE.DataArrayTexture(data, CLIPMAP_TEX_SIZE, CLIPMAP_TEX_SIZE, CLIPMAP_LAYERS);
+      tex.name = name;
+      tex.format = format;
+      tex.type = type;
+      tex.minFilter = filter;
+      tex.magFilter = filter;
+      tex.wrapS = wrap;
+      tex.wrapT = wrap;
+      tex.generateMipmaps = false;
+      tex.colorSpace = colorSpace;
+      tex.unpackAlignment = 1;
+      gfx.markAsCache(tex, name);
+      return tex;
+    };
 
-    this.normalMaskTex = new THREE.DataArrayTexture(
-      this.normalMaskData,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_LAYERS,
-    );
-    this.normalMaskTex.name = 'ClipmapNormalMaskArrayTex';
-    this.normalMaskTex.format = THREE.RGBAFormat;
-    this.normalMaskTex.type = THREE.UnsignedByteType;
-    this.normalMaskTex.minFilter = THREE.LinearFilter;
-    this.normalMaskTex.magFilter = THREE.LinearFilter;
-    this.normalMaskTex.wrapS = THREE.RepeatWrapping;
-    this.normalMaskTex.wrapT = THREE.RepeatWrapping;
-    this.normalMaskTex.generateMipmaps = false;
-    this.normalMaskTex.colorSpace = THREE.NoColorSpace;
-    this.normalMaskTex.unpackAlignment = 1;
-    gfx.markAsCache(this.normalMaskTex, 'ClipmapNormalMaskArrayTex');
-
-    this.albedoTex = new THREE.DataArrayTexture(
-      this.albedoData,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_LAYERS,
-    );
-    this.albedoTex.name = 'ClipmapAlbedoArrayTex';
-    this.albedoTex.format = THREE.RGBAFormat;
-    this.albedoTex.type = THREE.UnsignedByteType;
-    this.albedoTex.minFilter = THREE.LinearFilter;
-    this.albedoTex.magFilter = THREE.LinearFilter;
-    this.albedoTex.wrapS = THREE.RepeatWrapping;
-    this.albedoTex.wrapT = THREE.RepeatWrapping;
-    this.albedoTex.generateMipmaps = false;
-    this.albedoTex.colorSpace = THREE.SRGBColorSpace;
-    this.albedoTex.unpackAlignment = 1;
-    gfx.markAsCache(this.albedoTex, 'ClipmapAlbedoArrayTex');
-
-    this.flowElevTex = new THREE.DataArrayTexture(
-      this.flowElevData,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_TEX_SIZE,
-      CLIPMAP_LAYERS,
-    );
-    this.flowElevTex.name = 'ClipmapFlowElevArrayTex';
-    this.flowElevTex.format = THREE.RGBAFormat;
-    this.flowElevTex.type = THREE.UnsignedByteType;
-    this.flowElevTex.minFilter = THREE.LinearFilter;
-    this.flowElevTex.magFilter = THREE.LinearFilter;
-    this.flowElevTex.wrapS = THREE.RepeatWrapping;
-    this.flowElevTex.wrapT = THREE.RepeatWrapping;
-    this.flowElevTex.generateMipmaps = false;
-    this.flowElevTex.colorSpace = THREE.NoColorSpace;
-    this.flowElevTex.unpackAlignment = 1;
-    gfx.markAsCache(this.flowElevTex, 'ClipmapFlowElevArrayTex');
+    this.heightTex = makeArrayTex(this.heightData, 'ClipmapHeightArrayTex', THREE.RedFormat, THREE.FloatType, THREE.NearestFilter, THREE.ClampToEdgeWrapping, THREE.NoColorSpace);
+    this.normalMaskTex = makeArrayTex(this.normalMaskData, 'ClipmapNormalMaskArrayTex', THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearFilter, THREE.RepeatWrapping, THREE.NoColorSpace);
+    this.albedoTex = makeArrayTex(this.albedoData, 'ClipmapAlbedoArrayTex', THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearFilter, THREE.RepeatWrapping, THREE.SRGBColorSpace);
+    this.flowElevTex = makeArrayTex(this.flowElevData, 'ClipmapFlowElevArrayTex', THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearFilter, THREE.RepeatWrapping, THREE.NoColorSpace);
 
     for (let i = 0; i < MAX_DIRTY_RECT_QUEUE; i++) {
-      this.dirtyQueue.push({
-        layer: 0,
-        minTx: 0,
-        maxTx: 0,
-        minTz: 0,
-        maxTz: 0,
-        nextTz: 0,
-      });
+      this.dirtyQueue.push({ layer: 0, minTx: 0, maxTx: 0, minTz: 0, maxTz: 0, nextTz: 0 });
     }
 
     for (let L = 0; L < CLIPMAP_LAYERS; L++) {
@@ -344,6 +312,8 @@ export class ClipmapDataStore {
       this.layerMaxRelY[L] = 120;
       this.unrefinedRowCount[L] = CLIPMAP_TEX_SIZE;
     }
+    this.rowMinRelY.fill(-120);
+    this.rowMaxRelY.fill(120);
   }
 
   get clipmapAnchorAbsY(): number {
@@ -519,6 +489,9 @@ export class ClipmapDataStore {
       this.layerMinRelY[L] = -120;
       this.layerMaxRelY[L] = 120;
     }
+    this.rowMinRelY.fill(-120);
+    this.rowMaxRelY.fill(120);
+    this.xScrollsSinceTighten.fill(0);
   }
 
   /**
@@ -582,16 +555,7 @@ export class ClipmapDataStore {
     const absFocusY = focusY + terrainField.originOffsetY;
     const absFocusZ = focusZ + terrainField.originOffsetZ;
 
-    // 1. Maintain ONE shared global clipmapAnchorAbsY across all 5 layers
-    if (!this.anchorInitialized) {
-      const groundY = terrainField.evaluateHeight(focusX, focusZ) + terrainField.originOffsetY;
-      this._anchorAbsY = Math.round(Number.isFinite(groundY) ? groundY : absFocusY);
-      this.anchorInitialized = true;
-    } else if (Math.abs(absFocusY - this._anchorAbsY) > CLIPMAP_ANCHOR_RECENTER_THRESHOLD_M) {
-      this.reanchorAllLayers(Math.round(absFocusY), renderer);
-    }
-
-    // 2. Compute exact float64 16-texel snapped ring origins for all 5 layers
+    // 1. Compute exact float64 16-texel snapped ring origins for all 5 layers
     for (let L = 0; L < CLIPMAP_LAYERS; L++) {
       const s = CLIPMAP_SPACINGS_M[L]!;
       const snapSpanM = CLIPMAP_PATCH_QUADS * s;
@@ -604,244 +568,258 @@ export class ClipmapDataStore {
       this.targetMinTexelZ[L] = originTz - 120;
     }
 
-    // 3. Cold boot or partial/full teleport (>= 128 texel jump) per layer
+    // 2. Decide cold-boot / teleport layers (with ascending L0 -> L1 -> L2 -> L3 -> L4 cascade)
+    //    BEFORE re-anchoring so full teleports skip redundant 327k-float height scans & uploads!
     let bootedCount = 0;
     this.bootedLayersScratch.fill(0);
     for (let L = 0; L < CLIPMAP_LAYERS; L++) {
       const dx = Math.abs(this.targetMinTexelX[L]! - this.loadedMinTexelX[L]!);
       const dz = Math.abs(this.targetMinTexelZ[L]! - this.loadedMinTexelZ[L]!);
       if (!this.layerInitialized[L] || dx >= 128 || dz >= 128) {
-        this.coldSeedLayer(L, terrainField);
-        // Stamp an exact core around the skier on EVERY cold-booted layer (48x48 on L0, 24x24 on L1..L4)
-        // so coarse 16-texel interpolation chords can NEVER float over the skier even after a teleport!
-        this.fillBootExactCore(L, terrainField);
         this.bootedLayersScratch[L] = 1;
         bootedCount++;
       }
     }
-    if (
-      this.bootedLayersScratch[3] === 1 &&
-      this.bootedLayersScratch[4] === 0 &&
-      (Math.abs(this.targetMinTexelX[4]! - this.loadedMinTexelX[4]!) >= 32 ||
-        Math.abs(this.targetMinTexelZ[4]! - this.loadedMinTexelZ[4]!) >= 32)
-    ) {
-      this.coldSeedLayer(4, terrainField);
-      this.fillBootExactCore(4, terrainField);
-      this.bootedLayersScratch[4] = 1;
-      bootedCount++;
+    for (let L = 0; L < CLIPMAP_LAYERS - 1; L++) {
+      if (this.bootedLayersScratch[L] === 1 && this.bootedLayersScratch[L + 1] === 0) {
+        const lagX = Math.abs(this.targetMinTexelX[L + 1]! - this.loadedMinTexelX[L + 1]!);
+        const lagZ = Math.abs(this.targetMinTexelZ[L + 1]! - this.loadedMinTexelZ[L + 1]!);
+        const lag = lagX > lagZ ? lagX : lagZ;
+        if (lag >= CASCADE_BOOT_LAG_TEXELS[L + 1]!) {
+          this.bootedLayersScratch[L + 1] = 1;
+          bootedCount++;
+        }
+      }
     }
 
-    if (bootedCount > 0) {
-      // Remove stale dirty rects ONLY for layers that just cold-booted; preserve & ingest for un-booted layers!
-      this.pruneDirtyQueueForLayers(this.bootedLayersScratch);
-      if (this.lastFieldRevision !== -1 && terrainField.fieldRevision !== this.lastFieldRevision) {
-        this.ingestDirtyRects(terrainField, this.bootedLayersScratch);
-      }
-      this.lastFieldRevision = terrainField.fieldRevision;
-      terrainField.ackDirtyRects();
-
-      if (renderer) {
-        if (!this.gpuInitialized) {
-          this.ensureGpuTexturesInitialized(renderer);
+    this.beginGlUploadBatch();
+    try {
+      // 3. Maintain ONE shared global clipmapAnchorAbsY across all 5 layers
+      if (!this.anchorInitialized) {
+        const groundY = terrainField.evaluateHeight(focusX, focusZ) + terrainField.originOffsetY;
+        this._anchorAbsY = Math.round(Number.isFinite(groundY) ? groundY : absFocusY);
+        this.anchorInitialized = true;
+      } else if (Math.abs(absFocusY - this._anchorAbsY) > CLIPMAP_ANCHOR_RECENTER_THRESHOLD_M) {
+        const newAnchorY = Math.round(absFocusY);
+        if (bootedCount === CLIPMAP_LAYERS) {
+          this._anchorAbsY = newAnchorY;
+          this._reanchorCount++;
         } else {
-          // Upload ONLY layers that actually cold-booted via raw texSubImage3D
-          for (let L = 0; L < CLIPMAP_LAYERS; L++) {
-            if (!this.bootedLayersScratch[L]) continue;
-            this.uploadToroidalRect(
-              renderer,
-              L,
-              this.loadedMinTexelX[L]!,
-              this.loadedMinTexelZ[L]!,
-              CLIPMAP_TEX_SIZE,
-              CLIPMAP_TEX_SIZE,
-              false,
-            );
+          this.reanchorAllLayers(
+            newAnchorY,
+            renderer,
+            bootedCount > 0 ? this.bootedLayersScratch : null,
+          );
+        }
+      }
+
+      if (bootedCount > 0) {
+        for (let L = 0; L < CLIPMAP_LAYERS; L++) {
+          if (!this.bootedLayersScratch[L]) continue;
+          this.coldSeedLayer(L, terrainField);
+          // Stamp exact near-skier core on L0 (48x48) and L1/L2 (24x24); L3/L4 refine progressively
+          this.fillBootExactCore(L, terrainField);
+        }
+
+        // Remove stale dirty rects ONLY for layers that just cold-booted; preserve & ingest for un-booted layers!
+        this.pruneDirtyQueueForLayers(this.bootedLayersScratch);
+        if (this.lastFieldRevision !== -1 && terrainField.fieldRevision !== this.lastFieldRevision) {
+          this.ingestDirtyRects(terrainField, this.bootedLayersScratch);
+        }
+        this.lastFieldRevision = terrainField.fieldRevision;
+        terrainField.ackDirtyRects();
+
+        if (renderer) {
+          if (!this.gpuInitialized) {
+            this.ensureGpuTexturesInitialized(renderer);
+          } else {
+            for (let L = 0; L < CLIPMAP_LAYERS; L++) {
+              if (!this.bootedLayersScratch[L]) continue;
+              this.uploadToroidalRect(
+                renderer,
+                L,
+                this.loadedMinTexelX[L]!,
+                this.loadedMinTexelZ[L]!,
+                CLIPMAP_TEX_SIZE,
+                CLIPMAP_TEX_SIZE,
+                false,
+              );
+            }
           }
         }
-      }
-      return;
-    }
-
-    // Ensure GPU textures exist if renderer just became available
-    if (renderer && !this.gpuInitialized) {
-      this.ensureGpuTexturesInitialized(renderer);
-    }
-
-    // 4. Handle TerrainFieldView.fieldRevision & dirtyRects invalidation
-    if (terrainField.fieldRevision !== this.lastFieldRevision) {
-      this.ingestDirtyRects(terrainField, null);
-      this.lastFieldRevision = terrainField.fieldRevision;
-      terrainField.ackDirtyRects();
-    }
-
-    let didAnyWork = false;
-    let dirtySlicesThisFrame = 0;
-    let coarseDribbleUsed = 0;
-    const hasBudget = (): boolean => !didAnyWork || this.nowMs() - startMs < clampedBudgetMs;
-
-    // 5. Anti-pileup 1-strip-per-iteration budget scheduler:
-    //    (1a) STRICT emergency coarse-pyramid guard (L4 -> L1): triggers whenever any coarse layer
-    //         approaches SHRINK_LAG[L] - 2 (L4>=21, L3>=25, L2>=27, L1>=28). L0 can NEVER starve this!
-    //    (1b) Smooth coarse dribble (1 strip/frame): whenever ANY coarse layer L4..L1 has lag > 0,
-    //         service 1 strip on the highest-pressure coarse layer (ties broken coarsest-first) BEFORE
-    //         L0 takes the rest of the frame budget. Prevents 16-texel snap harmonic pileups across
-    //         128 m multiples so L4..L1 drain smoothly to 0 well before their next snap!
-    //    (1c) Anti-starvation dirty-rect guarantee if queued >= 2 frames
-    //    (1d) Urgent near-field L0 scroll whenever L0 lag >= 18 (< 39 shrink threshold -> effR[0] >= 24m)
-    //    (2) Guaranteed 1 dirty-rect slice per frame when pending (fork terrain never stays stale in L1..L4)
-    //    (3) Near-skier exact-row guard on L0 (±14 m) so skier never skis onto an unrefined coarse chord
-    //    (4) Steady coarsest-first scroll drain (L4 -> L3 -> L2 -> L1 -> L0) for all remaining lag > 0
-    //    (5) Drain remaining dirty-rect queue
-    //    (6) Progressive skier-centered refinement: L0 near-band -> L1 (±56m) / L2 (±72m) -> full L0..L4
-    while (hasBudget()) {
-      // (1a) STRICT emergency coarse-pyramid protection (L4 -> L1): L0 can NEVER preempt this!
-      let urgentCoarseLayer = -1;
-      for (let L = CLIPMAP_LAYERS - 1; L >= 1; L--) {
-        const lagX = Math.abs(this.targetMinTexelX[L]! - this.loadedMinTexelX[L]!);
-        const lagZ = Math.abs(this.targetMinTexelZ[L]! - this.loadedMinTexelZ[L]!);
-        const lag = lagX > lagZ ? lagX : lagZ;
-        if (lag >= LAYER_SHRINK_LAG_TEXELS[L]! - COARSE_EMERGENCY_MARGIN_TEXELS) {
-          urgentCoarseLayer = L;
-          break;
-        }
-      }
-      if (urgentCoarseLayer !== -1) {
-        this.scrollLayerOneStrip(urgentCoarseLayer, terrainField, renderer);
-        didAnyWork = true;
-        coarseDribbleUsed++;
-        continue;
+        return;
       }
 
-      // (1b) Smooth coarse dribble (1-2 strips/frame) so 16-texel snaps drain steadily without piling up!
-      let totalCoarseLag = 0;
-      let bestCoarse = -1;
-      let bestPressure = 0;
-      for (let L = CLIPMAP_LAYERS - 1; L >= 1; L--) {
-        const lagX = Math.abs(this.targetMinTexelX[L]! - this.loadedMinTexelX[L]!);
-        const lagZ = Math.abs(this.targetMinTexelZ[L]! - this.loadedMinTexelZ[L]!);
-        const lag = lagX > lagZ ? lagX : lagZ;
-        if (lag === 0) continue;
-        totalCoarseLag += lagX + lagZ;
-        const pressure = lag / LAYER_SHRINK_LAG_TEXELS[L]!;
-        if (pressure > bestPressure) {
-          bestPressure = pressure;
-          bestCoarse = L;
-        }
-      }
-      const dribbleCap = totalCoarseLag > 24 ? 2 : 1;
-      if (bestCoarse !== -1 && coarseDribbleUsed < dribbleCap) {
-        this.scrollLayerOneStrip(bestCoarse, terrainField, renderer);
-        didAnyWork = true;
-        coarseDribbleUsed++;
-        continue;
+      // Ensure GPU textures exist if renderer just became available
+      if (renderer && !this.gpuInitialized) {
+        this.ensureGpuTexturesInitialized(renderer);
       }
 
-      // (1c) Anti-starvation dirty-rect guarantee if queued >= 2 frames
-      if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame === 0 && this.framesSinceDirtyWork >= 2) {
-        this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
-        didAnyWork = true;
-        dirtySlicesThisFrame++;
-        this.framesSinceDirtyWork = 0;
-        continue;
+      // 4. Handle TerrainFieldView.fieldRevision & dirtyRects invalidation
+      if (terrainField.fieldRevision !== this.lastFieldRevision) {
+        this.ingestDirtyRects(terrainField, null);
+        this.lastFieldRevision = terrainField.fieldRevision;
+        terrainField.ackDirtyRects();
       }
 
-      // (1d) Urgent near-field L0 scroll before L0 approaches its 39-texel shrink threshold
-      const l0LagX = Math.abs(this.targetMinTexelX[0]! - this.loadedMinTexelX[0]!);
-      const l0LagZ = Math.abs(this.targetMinTexelZ[0]! - this.loadedMinTexelZ[0]!);
-      if (Math.max(l0LagX, l0LagZ) >= L0_URGENT_LAG_TEXELS) {
-        this.scrollLayerOneStrip(0, terrainField, renderer);
-        didAnyWork = true;
-        continue;
-      }
+      let didAnyWork = false;
+      let dirtySlicesThisFrame = 0;
+      let coarseDribbleUsed = 0;
+      const hasBudget = (): boolean => !didAnyWork || this.nowMs() - startMs < clampedBudgetMs;
 
-      // (2) Up to 3 coarse-weighted dirty-rect slices per frame before steady scrolling so L3/L4 never lag
-      if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame < 3) {
-        this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
-        didAnyWork = true;
-        dirtySlicesThisFrame++;
-        this.framesSinceDirtyWork = 0;
-        continue;
-      }
-
-      // (3) Near-skier exact-row guard on L0 (±14 m) before steady outer-edge scrolling
-      if (
-        this.unrefinedRowCount[0]! > 0 &&
-        this.stepRefineNearSkierRow(0, absFocusZ, NEAR_SKIER_REFINE_RADIUS_L0, terrainField, renderer)
-      ) {
-        didAnyWork = true;
-        continue;
-      }
-
-      // (4) Steady coarsest-first scroll drain (L4 -> L3 -> L2 -> L1 -> L0)
-      let steadyScrollLayer = -1;
-      for (let L = CLIPMAP_LAYERS - 1; L >= 0; L--) {
-        if (
-          this.loadedMinTexelZ[L]! !== this.targetMinTexelZ[L]! ||
-          this.loadedMinTexelX[L]! !== this.targetMinTexelX[L]!
-        ) {
-          steadyScrollLayer = L;
-          break;
-        }
-      }
-      if (steadyScrollLayer !== -1) {
-        this.scrollLayerOneStrip(steadyScrollLayer, terrainField, renderer);
-        didAnyWork = true;
-        continue;
-      }
-
-      // (5) Drain remaining dirty rects
-      if (this.dirtyQueueCount > 0) {
-        this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
-        didAnyWork = true;
-        dirtySlicesThisFrame++;
-        this.framesSinceDirtyWork = 0;
-        continue;
-      }
-
-      // (6a) Near-field L1 & L2 exact-row bands (±56 m / ±72 m) keeping nearby presents & landmarks exact
-      if (
-        this.unrefinedRowCount[1]! > 0 &&
-        this.stepRefineNearSkierRow(1, absFocusZ, NEAR_SKIER_REFINE_RADIUS_L1, terrainField, renderer)
-      ) {
-        didAnyWork = true;
-        continue;
-      }
-      if (
-        this.unrefinedRowCount[2]! > 0 &&
-        this.stepRefineNearSkierRow(2, absFocusZ, NEAR_SKIER_REFINE_RADIUS_L2, terrainField, renderer)
-      ) {
-        didAnyWork = true;
-        continue;
-      }
-
-      // (6b) Progressive skier-centered refinement: drain L0 first, then round-robin L1..L4 so L4 never starves
-      let refinedAny = false;
-      if (this.unrefinedRowCount[0]! > 0) {
-        this.stepRefineLayer(0, absFocusZ, terrainField, renderer);
-        didAnyWork = true;
-        refinedAny = true;
-      } else {
-        const coarseCount = CLIPMAP_LAYERS - 1;
-        for (let k = 0; k < coarseCount; k++) {
-          const L = 1 + ((this.nextRefineLayerCursor - 1 + k) % coarseCount);
-          if (this.unrefinedRowCount[L]! > 0) {
-            this.stepRefineLayer(L, absFocusZ, terrainField, renderer);
-            this.nextRefineLayerCursor = 1 + ((L - 1 + 1) % coarseCount);
-            didAnyWork = true;
-            refinedAny = true;
+      // 5. Anti-pileup 1-strip-per-iteration budget scheduler:
+      while (hasBudget()) {
+        // (1a) STRICT emergency coarse-pyramid protection (L4 -> L1): L0 can NEVER preempt this!
+        let urgentCoarseLayer = -1;
+        for (let L = CLIPMAP_LAYERS - 1; L >= 1; L--) {
+          const lagX = Math.abs(this.targetMinTexelX[L]! - this.loadedMinTexelX[L]!);
+          const lagZ = Math.abs(this.targetMinTexelZ[L]! - this.loadedMinTexelZ[L]!);
+          const lag = lagX > lagZ ? lagX : lagZ;
+          if (lag >= LAYER_SHRINK_LAG_TEXELS[L]! - COARSE_EMERGENCY_MARGIN_TEXELS) {
+            urgentCoarseLayer = L;
             break;
           }
         }
-      }
-      if (!refinedAny) {
-        break;
-      }
-    }
+        if (urgentCoarseLayer !== -1) {
+          this.scrollLayerOneStrip(urgentCoarseLayer, terrainField, renderer);
+          didAnyWork = true;
+          coarseDribbleUsed++;
+          continue;
+        }
 
-    if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame === 0) {
-      this.framesSinceDirtyWork++;
-    } else if (this.dirtyQueueCount === 0) {
-      this.framesSinceDirtyWork = 0;
+        // (1b) Smooth coarse dribble (1-2 strips/frame) so 16-texel snaps drain steadily without piling up!
+        let totalCoarseLag = 0;
+        let bestCoarse = -1;
+        let bestPressure = 0;
+        for (let L = CLIPMAP_LAYERS - 1; L >= 1; L--) {
+          const lagX = Math.abs(this.targetMinTexelX[L]! - this.loadedMinTexelX[L]!);
+          const lagZ = Math.abs(this.targetMinTexelZ[L]! - this.loadedMinTexelZ[L]!);
+          const lag = lagX > lagZ ? lagX : lagZ;
+          if (lag === 0) continue;
+          totalCoarseLag += lagX + lagZ;
+          const pressure = lag / LAYER_SHRINK_LAG_TEXELS[L]!;
+          if (pressure > bestPressure) {
+            bestPressure = pressure;
+            bestCoarse = L;
+          }
+        }
+        const dribbleCap = totalCoarseLag > 24 ? 2 : 1;
+        if (bestCoarse !== -1 && coarseDribbleUsed < dribbleCap) {
+          this.scrollLayerOneStrip(bestCoarse, terrainField, renderer);
+          didAnyWork = true;
+          coarseDribbleUsed++;
+          continue;
+        }
+
+        // (1c) Anti-starvation dirty-rect guarantee if queued >= 2 frames
+        if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame === 0 && this.framesSinceDirtyWork >= 2) {
+          this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
+          didAnyWork = true;
+          dirtySlicesThisFrame++;
+          this.framesSinceDirtyWork = 0;
+          continue;
+        }
+
+        // (1d) Urgent near-field L0 scroll before L0 approaches its 39-texel shrink threshold
+        const l0LagX = Math.abs(this.targetMinTexelX[0]! - this.loadedMinTexelX[0]!);
+        const l0LagZ = Math.abs(this.targetMinTexelZ[0]! - this.loadedMinTexelZ[0]!);
+        if (Math.max(l0LagX, l0LagZ) >= L0_URGENT_LAG_TEXELS) {
+          this.scrollLayerOneStrip(0, terrainField, renderer);
+          didAnyWork = true;
+          continue;
+        }
+
+        // (2) Up to 3 coarse-weighted dirty-rect slices per frame before steady scrolling so L3/L4 never lag
+        if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame < 3) {
+          this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
+          didAnyWork = true;
+          dirtySlicesThisFrame++;
+          this.framesSinceDirtyWork = 0;
+          continue;
+        }
+
+        // (3) Near-skier exact-row guard on L0 (±14 m) before steady outer-edge scrolling
+        if (
+          this.unrefinedRowCount[0]! > 0 &&
+          this.stepRefineNearSkierRow(0, absFocusZ, NEAR_SKIER_REFINE_RADIUS_L0, terrainField, renderer)
+        ) {
+          didAnyWork = true;
+          continue;
+        }
+
+        // (4) Steady coarsest-first scroll drain (L4 -> L3 -> L2 -> L1 -> L0)
+        let steadyScrollLayer = -1;
+        for (let L = CLIPMAP_LAYERS - 1; L >= 0; L--) {
+          if (
+            this.loadedMinTexelZ[L]! !== this.targetMinTexelZ[L]! ||
+            this.loadedMinTexelX[L]! !== this.targetMinTexelX[L]!
+          ) {
+            steadyScrollLayer = L;
+            break;
+          }
+        }
+        if (steadyScrollLayer !== -1) {
+          this.scrollLayerOneStrip(steadyScrollLayer, terrainField, renderer);
+          didAnyWork = true;
+          continue;
+        }
+
+        // (5) Drain remaining dirty rects
+        if (this.dirtyQueueCount > 0) {
+          this.stepDirtyRectQueue(terrainField, renderer, absFocusX, absFocusZ);
+          didAnyWork = true;
+          dirtySlicesThisFrame++;
+          this.framesSinceDirtyWork = 0;
+          continue;
+        }
+
+        // (6a) Near-field L1 & L2 exact-row bands (±56 m / ±72 m) keeping nearby presents & landmarks exact
+        if (
+          this.unrefinedRowCount[1]! > 0 &&
+          this.stepRefineNearSkierRow(1, absFocusZ, NEAR_SKIER_REFINE_RADIUS_L1, terrainField, renderer)
+        ) {
+          didAnyWork = true;
+          continue;
+        }
+        if (
+          this.unrefinedRowCount[2]! > 0 &&
+          this.stepRefineNearSkierRow(2, absFocusZ, NEAR_SKIER_REFINE_RADIUS_L2, terrainField, renderer)
+        ) {
+          didAnyWork = true;
+          continue;
+        }
+
+        // (6b) Progressive skier-centered refinement: drain L0 first, then round-robin L1..L4 so L4 never starves
+        let refinedAny = false;
+        if (this.unrefinedRowCount[0]! > 0) {
+          this.stepRefineLayer(0, absFocusZ, terrainField, renderer);
+          didAnyWork = true;
+          refinedAny = true;
+        } else {
+          const coarseCount = CLIPMAP_LAYERS - 1;
+          for (let k = 0; k < coarseCount; k++) {
+            const L = 1 + ((this.nextRefineLayerCursor - 1 + k) % coarseCount);
+            if (this.unrefinedRowCount[L]! > 0) {
+              this.stepRefineLayer(L, absFocusZ, terrainField, renderer);
+              this.nextRefineLayerCursor = 1 + ((L - 1 + 1) % coarseCount);
+              didAnyWork = true;
+              refinedAny = true;
+              break;
+            }
+          }
+        }
+        if (!refinedAny) {
+          break;
+        }
+      }
+
+      if (this.dirtyQueueCount > 0 && dirtySlicesThisFrame === 0) {
+        this.framesSinceDirtyWork++;
+      } else if (this.dirtyQueueCount === 0) {
+        this.framesSinceDirtyWork = 0;
+      }
+    } finally {
+      this.endGlUploadBatch();
     }
   }
 
@@ -913,15 +891,69 @@ export class ClipmapDataStore {
       rows + 2,
       true,
     );
-    this.uploadToroidalRect(
-      renderer,
-      layer,
-      minTx - 1,
-      minTz - 1,
-      Math.min(CLIPMAP_TEX_SIZE, clampedCols + 2),
-      Math.min(CLIPMAP_TEX_SIZE, rows + 2),
-      false,
+    this.beginGlUploadBatch();
+    try {
+      this.uploadToroidalRect(
+        renderer,
+        layer,
+        minTx - 1,
+        minTz - 1,
+        Math.min(CLIPMAP_TEX_SIZE, clampedCols + 2),
+        Math.min(CLIPMAP_TEX_SIZE, rows + 2),
+        false,
+      );
+    } finally {
+      this.endGlUploadBatch();
+    }
+  }
+
+  private bakeAndUploadToroidalRect(
+    layer: number,
+    minTx: number,
+    minTz: number,
+    cols: number,
+    rows: number,
+    gridScratch: TerrainGridSampleOut,
+    terrainField: TerrainFieldView,
+    renderer: THREE.WebGLRenderer | null,
+    markRefined: boolean,
+    padX: number,
+    padZ: number,
+    upload: boolean,
+  ): void {
+    const s = CLIPMAP_SPACINGS_M[layer]!;
+    (terrainField as FastSampleGridField).sampleColumnGrid(
+      minTx * s,
+      minTz * s,
+      cols,
+      rows,
+      s,
+      this._anchorAbsY,
+      gridScratch,
+      true,
     );
+    this._texelsEvaluatedCount += cols * rows;
+    this.writeGridToMirror(layer, minTx, minTz, cols, rows, gridScratch, true);
+    if (markRefined && cols === CLIPMAP_TEX_SIZE) {
+      for (let r = 0; r < rows; r++) {
+        this.markRowRefined(layer, wrapTexel(minTz + r));
+      }
+    }
+
+    const loX = this.loadedMinTexelX[layer]!;
+    const hiX = loX + CLIPMAP_TEX_SIZE - 1;
+    const loZ = this.loadedMinTexelZ[layer]!;
+    const hiZ = loZ + CLIPMAP_TEX_SIZE - 1;
+    const upMinX = padX > 0 ? Math.max(loX, minTx - padX) : minTx;
+    const upMaxX = padX > 0 ? Math.min(hiX, minTx + cols - 1 + padX) : minTx + cols - 1;
+    const upMinZ = padZ > 0 ? Math.max(loZ, minTz - padZ) : minTz;
+    const upMaxZ = padZ > 0 ? Math.min(hiZ, minTz + rows - 1 + padZ) : minTz + rows - 1;
+    const upCols = upMaxX - upMinX + 1;
+    const upRows = upMaxZ - upMinZ + 1;
+    this.recomputeLaplacianAoAndNormalsRect(layer, upMinX, upMinZ, upCols, upRows, true);
+    if (upload) {
+      this.uploadToroidalRect(renderer, layer, upMinX, upMinZ, upCols, upRows, false);
+    }
   }
 
   private clearRefinedRowsForLayer(layer: number): void {
@@ -942,26 +974,44 @@ export class ClipmapDataStore {
     }
   }
 
-  private reanchorAllLayers(newAnchorAbsY: number, renderer: THREE.WebGLRenderer | null): void {
+  private reanchorAllLayers(
+    newAnchorAbsY: number,
+    renderer: THREE.WebGLRenderer | null,
+    skipLayersMask: Uint8Array | null = null,
+  ): void {
     const deltaY = this._anchorAbsY - newAnchorAbsY;
     this._anchorAbsY = newAnchorAbsY;
     this._reanchorCount++;
 
     const heights = this.heightData;
-    for (let i = 0; i < heights.length; i++) {
-      heights[i] = heights[i]! + deltaY;
-    }
     for (let L = 0; L < CLIPMAP_LAYERS; L++) {
+      if (skipLayersMask && skipLayersMask[L]) continue;
+      const layerStart = L * CLIPMAP_LAYER_TEXELS;
+      const layerEnd = layerStart + CLIPMAP_LAYER_TEXELS;
+      for (let i = layerStart; i < layerEnd; i++) {
+        heights[i] = heights[i]! + deltaY;
+      }
       this.layerMinRelY[L] = this.layerMinRelY[L]! + deltaY;
       this.layerMaxRelY[L] = this.layerMaxRelY[L]! + deltaY;
+      const rowBase = L * CLIPMAP_TEX_SIZE;
+      for (let r = 0; r < CLIPMAP_TEX_SIZE; r++) {
+        this.rowMinRelY[rowBase + r] = this.rowMinRelY[rowBase + r]! + deltaY;
+        this.rowMaxRelY[rowBase + r] = this.rowMaxRelY[rowBase + r]! + deltaY;
+      }
     }
 
     if (renderer) {
       if (!this.gpuInitialized) {
         this.ensureGpuTexturesInitialized(renderer);
       } else {
-        for (let L = 0; L < CLIPMAP_LAYERS; L++) {
-          this.uploadToroidalRect(renderer, L, 0, 0, CLIPMAP_TEX_SIZE, CLIPMAP_TEX_SIZE, true);
+        this.beginGlUploadBatch();
+        try {
+          for (let L = 0; L < CLIPMAP_LAYERS; L++) {
+            if (skipLayersMask && skipLayersMask[L]) continue;
+            this.uploadToroidalRect(renderer, L, 0, 0, CLIPMAP_TEX_SIZE, CLIPMAP_TEX_SIZE, true);
+          }
+        } finally {
+          this.endGlUploadBatch();
         }
       }
     }
@@ -977,12 +1027,13 @@ export class ClipmapDataStore {
     this.loadedMinTexelX[layer] = minTx;
     this.loadedMinTexelZ[layer] = minTz;
     this.layerInitialized[layer] = 1;
+    this.xScrollsSinceTighten[layer] = 0;
     this.clearRefinedRowsForLayer(layer);
 
     const s = CLIPMAP_SPACINGS_M[layer]!;
     const coarseStepM = CLIPMAP_PATCH_QUADS * s;
     const coarse = this.coarse17Scratch;
-    terrainField.sampleColumnGrid(
+    (terrainField as FastSampleGridField).sampleColumnGrid(
       minTx * s,
       minTz * s,
       17,
@@ -990,24 +1041,66 @@ export class ClipmapDataStore {
       coarseStepM,
       this._anchorAbsY,
       coarse,
+      true,
     );
     this._texelsEvaluatedCount += 17 * 17;
 
-    // Precompute linear RGB albedo at the 17x17 coarse knots for artifact-free linear upsampling
-    const coarseR = this.scratchFloatUpload; // reuse top slice safely
-    let minRelY = Infinity;
-    let maxRelY = -Infinity;
-    for (let i = 0; i < 17 * 17; i++) {
-      const h = coarse.heights[i]!;
-      if (h < minRelY) minRelY = h;
-      if (h > maxRelY) maxRelY = h;
-      const base3 = i * 3;
-      this.computeLinearAlbedoForSample(coarse, i, coarseR, base3);
+    // Derive coarse normals from 17x17 height finite differences (avoids 3x forward-diff field evals on L3/L4)
+    const invCoarseStep = 1 / coarseStepM;
+    const inv2CoarseStep = 0.5 * invCoarseStep;
+    const cHeights = coarse.heights;
+    const cNormals = coarse.normals;
+    for (let cz = 0; cz < 17; cz++) {
+      const z0 = cz > 0 ? cz - 1 : 0;
+      const z1 = cz < 16 ? cz + 1 : 16;
+      const invSpanZ = cz > 0 && cz < 16 ? inv2CoarseStep : invCoarseStep;
+      const row = cz * 17;
+      for (let cx = 0; cx < 17; cx++) {
+        const x0 = cx > 0 ? cx - 1 : 0;
+        const x1 = cx < 16 ? cx + 1 : 16;
+        const invSpanX = cx > 0 && cx < 16 ? inv2CoarseStep : invCoarseStep;
+        const dHx = (cHeights[row + x1]! - cHeights[row + x0]!) * invSpanX;
+        const dHz = (cHeights[z1 * 17 + cx]! - cHeights[z0 * 17 + cx]!) * invSpanZ;
+        const invLen = 1 / Math.sqrt(dHx * dHx + 1 + dHz * dHz);
+        const n3 = (row + cx) * 3;
+        cNormals[n3] = -dHx * invLen;
+        cNormals[n3 + 1] = invLen;
+        cNormals[n3 + 2] = -dHz * invLen;
+      }
     }
-    this.layerMinRelY[layer] = Number.isFinite(minRelY) ? minRelY - 24 : -120;
-    this.layerMaxRelY[layer] = Number.isFinite(maxRelY) ? maxRelY + 24 : 120;
+
+    // Precompute all 12 [0..255] byte channels at the 17x17 coarse knots so the 65,536-texel upsample
+    // runs with zero clamps, zero sRGB LUT lookups, and zero chasm branches.
+    const knots = this.scratchFloatUpload; // 289 * 12 = 3,468 floats (well inside 65,536 capacity)
+    const cMac = coarse.macroY;
+    const cPiste = coarse.pisteWeight;
+    const cIce = coarse.iceWeight;
+    const cPowder = coarse.powderWeight;
+    const cDiv = coarse.dividerMask;
+    const cFlow = coarse.flowXZ;
+    for (let i = 0; i < 17 * 17; i++) {
+      const k12 = i * 12;
+      this.computeLinearAlbedoForSample(coarse, i, knots, k12 + 4);
+      const h = cHeights[i]!;
+      const relElev = h - cMac[i]!;
+      const chasmAo = relElev < -4 ? clamp((-relElev - 4) / 28, 0, 1) * 0.22 : 0;
+      const baseAo = clamp(1.0 - chasmAo, 0.62, 1.06);
+      knots[k12] = (clamp(cNormals[i * 3]!, -1, 1) * 0.5 + 0.5) * 255;
+      knots[k12 + 1] = (clamp(cNormals[i * 3 + 2]!, -1, 1) * 0.5 + 0.5) * 255;
+      knots[k12 + 2] = clamp(cPiste[i]!, 0, 1) * 255;
+      knots[k12 + 3] = clamp(cIce[i]!, 0, 1) * 255;
+      knots[k12 + 4] = linearToSRGBByte(knots[k12 + 4]!);
+      knots[k12 + 5] = linearToSRGBByte(knots[k12 + 5]!);
+      knots[k12 + 6] = linearToSRGBByte(knots[k12 + 6]!);
+      knots[k12 + 7] = clamp(Math.max(cPowder[i]!, cDiv[i]!), 0, 1) * 255;
+      knots[k12 + 8] = (clamp(cFlow[i * 2]!, -1, 1) * 0.5 + 0.5) * 255;
+      knots[k12 + 9] = (clamp(cFlow[i * 2 + 1]!, -1, 1) * 0.5 + 0.5) * 255;
+      knots[k12 + 10] = clamp((relElev + 40) / 80, 0, 1) * 255;
+      knots[k12 + 11] = clamp((baseAo - 0.5) / 0.6, 0, 1) * 255;
+    }
 
     const layerBase = layer * CLIPMAP_LAYER_TEXELS;
+    const rowBoundsBase = layer * CLIPMAP_TEX_SIZE;
     const hData = this.heightData;
     const nmData = this.normalMaskData;
     const albData = this.albedoData;
@@ -1016,162 +1109,67 @@ export class ClipmapDataStore {
     for (let gz = 0; gz < CLIPMAP_TEX_SIZE; gz++) {
       const cz = gz >> 4;
       const fz = (gz & 15) * (1 / 16);
+      const omFz = 1 - fz;
       const row0 = cz * 17;
-      const row1 = (cz + 1) * 17;
-      const dstRow = layerBase + wrapTexel(minTz + gz) * CLIPMAP_TEX_SIZE;
+      const row1 = row0 + 17;
+      const modZ = (minTz + gz) & CLIPMAP_TEX_MASK;
+      const dstRow = layerBase + modZ * CLIPMAP_TEX_SIZE;
+      let rowMinY = Infinity;
+      let rowMaxY = -Infinity;
 
-      for (let gx = 0; gx < CLIPMAP_TEX_SIZE; gx++) {
-        const cx = gx >> 4;
-        const fx = (gx & 15) * (1 / 16);
+      for (let cx = 0; cx < 16; cx++) {
         const i00 = row0 + cx;
-        const i10 = i00 + 1;
         const i01 = row1 + cx;
-        const i11 = i01 + 1;
+        const a00 = i00 * 12;
+        const a10 = a00 + 12;
+        const a01 = i01 * 12;
+        const a11 = a01 + 12;
 
-        const w00 = (1 - fx) * (1 - fz);
-        const w10 = fx * (1 - fz);
-        const w01 = (1 - fx) * fz;
-        const w11 = fx * fz;
+        let h = cHeights[i00]! * omFz + cHeights[i01]! * fz, dh = (cHeights[i00 + 1]! * omFz + cHeights[i01 + 1]! * fz - h) * (1 / 16);
+        let k0 = knots[a00]! * omFz + knots[a01]! * fz, dk0 = (knots[a10]! * omFz + knots[a11]! * fz - k0) * (1 / 16);
+        let k1 = knots[a00 + 1]! * omFz + knots[a01 + 1]! * fz, dk1 = (knots[a10 + 1]! * omFz + knots[a11 + 1]! * fz - k1) * (1 / 16);
+        let k2 = knots[a00 + 2]! * omFz + knots[a01 + 2]! * fz, dk2 = (knots[a10 + 2]! * omFz + knots[a11 + 2]! * fz - k2) * (1 / 16);
+        let k3 = knots[a00 + 3]! * omFz + knots[a01 + 3]! * fz, dk3 = (knots[a10 + 3]! * omFz + knots[a11 + 3]! * fz - k3) * (1 / 16);
+        let k4 = knots[a00 + 4]! * omFz + knots[a01 + 4]! * fz, dk4 = (knots[a10 + 4]! * omFz + knots[a11 + 4]! * fz - k4) * (1 / 16);
+        let k5 = knots[a00 + 5]! * omFz + knots[a01 + 5]! * fz, dk5 = (knots[a10 + 5]! * omFz + knots[a11 + 5]! * fz - k5) * (1 / 16);
+        let k6 = knots[a00 + 6]! * omFz + knots[a01 + 6]! * fz, dk6 = (knots[a10 + 6]! * omFz + knots[a11 + 6]! * fz - k6) * (1 / 16);
+        let k7 = knots[a00 + 7]! * omFz + knots[a01 + 7]! * fz, dk7 = (knots[a10 + 7]! * omFz + knots[a11 + 7]! * fz - k7) * (1 / 16);
+        let k8 = knots[a00 + 8]! * omFz + knots[a01 + 8]! * fz, dk8 = (knots[a10 + 8]! * omFz + knots[a11 + 8]! * fz - k8) * (1 / 16);
+        let k9 = knots[a00 + 9]! * omFz + knots[a01 + 9]! * fz, dk9 = (knots[a10 + 9]! * omFz + knots[a11 + 9]! * fz - k9) * (1 / 16);
+        let k10 = knots[a00 + 10]! * omFz + knots[a01 + 10]! * fz, dk10 = (knots[a10 + 10]! * omFz + knots[a11 + 10]! * fz - k10) * (1 / 16);
+        let k11 = knots[a00 + 11]! * omFz + knots[a01 + 11]! * fz, dk11 = (knots[a10 + 11]! * omFz + knots[a11 + 11]! * fz - k11) * (1 / 16);
 
-        const h =
-          coarse.heights[i00]! * w00 +
-          coarse.heights[i10]! * w10 +
-          coarse.heights[i01]! * w01 +
-          coarse.heights[i11]! * w11;
-        const mac =
-          coarse.macroY[i00]! * w00 +
-          coarse.macroY[i10]! * w10 +
-          coarse.macroY[i01]! * w01 +
-          coarse.macroY[i11]! * w11;
-
-        const nx =
-          coarse.normals[i00 * 3]! * w00 +
-          coarse.normals[i10 * 3]! * w10 +
-          coarse.normals[i01 * 3]! * w01 +
-          coarse.normals[i11 * 3]! * w11;
-        const nz =
-          coarse.normals[i00 * 3 + 2]! * w00 +
-          coarse.normals[i10 * 3 + 2]! * w10 +
-          coarse.normals[i01 * 3 + 2]! * w01 +
-          coarse.normals[i11 * 3 + 2]! * w11;
-
-        const pisteW =
-          coarse.pisteWeight[i00]! * w00 +
-          coarse.pisteWeight[i10]! * w10 +
-          coarse.pisteWeight[i01]! * w01 +
-          coarse.pisteWeight[i11]! * w11;
-        const iceW =
-          coarse.iceWeight[i00]! * w00 +
-          coarse.iceWeight[i10]! * w10 +
-          coarse.iceWeight[i01]! * w01 +
-          coarse.iceWeight[i11]! * w11;
-        const powderW =
-          Math.max(coarse.powderWeight[i00]!, coarse.dividerMask[i00]!) * w00 +
-          Math.max(coarse.powderWeight[i10]!, coarse.dividerMask[i10]!) * w10 +
-          Math.max(coarse.powderWeight[i01]!, coarse.dividerMask[i01]!) * w01 +
-          Math.max(coarse.powderWeight[i11]!, coarse.dividerMask[i11]!) * w11;
-
-        const flowX =
-          coarse.flowXZ[i00 * 2]! * w00 +
-          coarse.flowXZ[i10 * 2]! * w10 +
-          coarse.flowXZ[i01 * 2]! * w01 +
-          coarse.flowXZ[i11 * 2]! * w11;
-        const flowZ =
-          coarse.flowXZ[i00 * 2 + 1]! * w00 +
-          coarse.flowXZ[i10 * 2 + 1]! * w10 +
-          coarse.flowXZ[i01 * 2 + 1]! * w01 +
-          coarse.flowXZ[i11 * 2 + 1]! * w11;
-
-        const rLin =
-          coarseR[i00 * 3]! * w00 +
-          coarseR[i10 * 3]! * w10 +
-          coarseR[i01 * 3]! * w01 +
-          coarseR[i11 * 3]! * w11;
-        const gLin =
-          coarseR[i00 * 3 + 1]! * w00 +
-          coarseR[i10 * 3 + 1]! * w10 +
-          coarseR[i01 * 3 + 1]! * w01 +
-          coarseR[i11 * 3 + 1]! * w11;
-        const bLin =
-          coarseR[i00 * 3 + 2]! * w00 +
-          coarseR[i10 * 3 + 2]! * w10 +
-          coarseR[i01 * 3 + 2]! * w01 +
-          coarseR[i11 * 3 + 2]! * w11;
-
-        const dstIdx = dstRow + wrapTexel(minTx + gx);
-        const o4 = dstIdx * 4;
-
-        hData[dstIdx] = h;
-
-        nmData[o4] = Math.round((clamp(nx, -1, 1) * 0.5 + 0.5) * 255);
-        nmData[o4 + 1] = Math.round((clamp(nz, -1, 1) * 0.5 + 0.5) * 255);
-        nmData[o4 + 2] = Math.round(clamp(pisteW, 0, 1) * 255);
-        nmData[o4 + 3] = Math.round(clamp(iceW, 0, 1) * 255);
-
-        albData[o4] = linearToSRGBByte(rLin);
-        albData[o4 + 1] = linearToSRGBByte(gLin);
-        albData[o4 + 2] = linearToSRGBByte(bLin);
-        albData[o4 + 3] = Math.round(clamp(powderW, 0, 1) * 255);
-
-        const relElev = h - mac;
-        const chasmAo = relElev < -4 ? clamp((-relElev - 4) / 28, 0, 1) * 0.22 : 0;
-        const baseAo = clamp(1.0 - chasmAo, 0.62, 1.06);
-
-        feData[o4] = Math.round((clamp(flowX, -1, 1) * 0.5 + 0.5) * 255);
-        feData[o4 + 1] = Math.round((clamp(flowZ, -1, 1) * 0.5 + 0.5) * 255);
-        feData[o4 + 2] = Math.round(clamp((relElev + 40) / 80, 0, 1) * 255);
-        feData[o4 + 3] = Math.round(clamp((baseAo - 0.5) / 0.6, 0, 1) * 255);
+        const baseTx = minTx + (cx << 4);
+        for (let lx = 0; lx < 16; lx++) {
+          const dstIdx = dstRow + ((baseTx + lx) & CLIPMAP_TEX_MASK);
+          const o4 = dstIdx << 2;
+          hData[dstIdx] = h;
+          if (h < rowMinY) rowMinY = h;
+          if (h > rowMaxY) rowMaxY = h;
+          nmData[o4] = (k0 + 0.5) | 0; nmData[o4 + 1] = (k1 + 0.5) | 0; nmData[o4 + 2] = (k2 + 0.5) | 0; nmData[o4 + 3] = (k3 + 0.5) | 0;
+          albData[o4] = (k4 + 0.5) | 0; albData[o4 + 1] = (k5 + 0.5) | 0; albData[o4 + 2] = (k6 + 0.5) | 0; albData[o4 + 3] = (k7 + 0.5) | 0;
+          feData[o4] = (k8 + 0.5) | 0; feData[o4 + 1] = (k9 + 0.5) | 0; feData[o4 + 2] = (k10 + 0.5) | 0; feData[o4 + 3] = (k11 + 0.5) | 0;
+          h += dh; k0 += dk0; k1 += dk1; k2 += dk2; k3 += dk3;
+          k4 += dk4; k5 += dk5; k6 += dk6; k7 += dk7;
+          k8 += dk8; k9 += dk9; k10 += dk10; k11 += dk11;
+        }
       }
+
+      this.rowMinRelY[rowBoundsBase + modZ] = Number.isFinite(rowMinY) ? rowMinY - 24 : -120;
+      this.rowMaxRelY[rowBoundsBase + modZ] = Number.isFinite(rowMaxY) ? rowMaxY + 24 : 120;
     }
 
-    this.recomputeLaplacianAoAndNormalsRect(
-      layer,
-      minTx + 1,
-      minTz + 1,
-      CLIPMAP_TEX_SIZE - 2,
-      CLIPMAP_TEX_SIZE - 2,
-      false,
-    );
+    this.recomputeLayerBoundsFromRows(layer);
   }
 
-  /**
-   * Immediately stamps an exact core around the skier on cold-boot / teleport:
-   * - `L0`: `48 x 48` (`24 m x 24 m`) so feet, ski tracks, and shadows have `< 1 cm` parity immediately.
-   * - `L1..L4`: `40 x 40` (L1/L2) / `32 x 32` (L3/L4) biased slightly downhill (`-Z`) while covering
-   *   the full 16-texel snap cell so coarse interpolation chords never float over the skier or near presents.
-   */
   private fillBootExactCore(layer: number, terrainField: TerrainFieldView): void {
-    const s = CLIPMAP_SPACINGS_M[layer]!;
-    const coreSize =
-      layer === 0
-        ? BOOT_EXACT_CORE_TEXELS
-        : layer <= 2
-          ? BOOT_L1_CORE_TEXELS
-          : BOOT_COARSE_CORE_TEXELS;
+    if (layer >= 3) return;
+    const coreSize = layer === 0 ? BOOT_EXACT_CORE_TEXELS : BOOT_L1_L2_CORE_TEXELS;
     const marginX = (coreSize - CLIPMAP_PATCH_QUADS) >> 1;
-    // Bias Z slightly downhill (-Z) on L1..L4 while keeping the full [0..16] snap cell covered (+2 margin uphill)
     const marginZDown = layer === 0 ? marginX : coreSize - CLIPMAP_PATCH_QUADS - 2;
-    const minTx = this.absOriginTexelX[layer]! - marginX;
-    const minTz = this.absOriginTexelZ[layer]! - marginZDown;
-    (terrainField as FastSampleGridField).sampleColumnGrid(
-      minTx * s,
-      minTz * s,
-      coreSize,
-      coreSize,
-      s,
-      this._anchorAbsY,
-      this.bootCoreScratch,
-      true,
-    );
-    this._texelsEvaluatedCount += coreSize * coreSize;
-    this.writeGridToMirror(layer, minTx, minTz, coreSize, coreSize, this.bootCoreScratch, true);
-    this.recomputeLaplacianAoAndNormalsRect(
-      layer,
-      minTx - 1,
-      minTz - 1,
-      coreSize + 2,
-      coreSize + 2,
-      true,
+    this.bakeAndUploadToroidalRect(
+      layer, this.absOriginTexelX[layer]! - marginX, this.absOriginTexelZ[layer]! - marginZDown,
+      coreSize, coreSize, this.bootCoreScratch, terrainField, null, false, 1, 1, false,
     );
   }
 
@@ -1181,55 +1179,14 @@ export class ClipmapDataStore {
     renderer: THREE.WebGLRenderer | null,
   ): void {
     const oldMinZ = this.loadedMinTexelZ[layer]!;
-    const targetZ = this.targetMinTexelZ[layer]!;
-    const delta = targetZ - oldMinZ;
-    const step = clamp(delta, -MAX_SCROLL_STRIP_STEP, MAX_SCROLL_STRIP_STEP);
+    const step = clamp(this.targetMinTexelZ[layer]! - oldMinZ, -MAX_SCROLL_STRIP_STEP, MAX_SCROLL_STRIP_STEP);
     if (step === 0) return;
-
-    const minTx = this.loadedMinTexelX[layer]!;
-    const stripRows = Math.abs(step);
     const stripMinTz = step > 0 ? oldMinZ + CLIPMAP_TEX_SIZE : oldMinZ + step;
     this.loadedMinTexelZ[layer] = oldMinZ + step;
-
-    const s = CLIPMAP_SPACINGS_M[layer]!;
-    (terrainField as FastSampleGridField).sampleColumnGrid(
-      minTx * s,
-      stripMinTz * s,
-      CLIPMAP_TEX_SIZE,
-      stripRows,
-      s,
-      this._anchorAbsY,
-      this.stripScratch,
-      true,
+    this.bakeAndUploadToroidalRect(
+      layer, this.loadedMinTexelX[layer]!, stripMinTz, CLIPMAP_TEX_SIZE, Math.abs(step),
+      this.stripScratch, terrainField, renderer, true, 0, 1, true,
     );
-    this._texelsEvaluatedCount += CLIPMAP_TEX_SIZE * stripRows;
-    this.writeGridToMirror(
-      layer,
-      minTx,
-      stripMinTz,
-      CLIPMAP_TEX_SIZE,
-      stripRows,
-      this.stripScratch,
-      true,
-    );
-    for (let r = 0; r < stripRows; r++) {
-      this.markRowRefined(layer, wrapTexel(stripMinTz + r));
-    }
-
-    // Recompute AO & mirror-derived normals for the newly revealed strip + 1 interior neighbor row
-    const loadedMinZ = this.loadedMinTexelZ[layer]!;
-    const uploadMinZ = Math.max(loadedMinZ, stripMinTz - 1);
-    const uploadMaxZ = Math.min(loadedMinZ + CLIPMAP_TEX_SIZE - 1, stripMinTz + stripRows);
-    const uploadRows = uploadMaxZ - uploadMinZ + 1;
-    this.recomputeLaplacianAoAndNormalsRect(
-      layer,
-      minTx,
-      uploadMinZ,
-      CLIPMAP_TEX_SIZE,
-      uploadRows,
-      true,
-    );
-    this.uploadToroidalRect(renderer, layer, minTx, uploadMinZ, CLIPMAP_TEX_SIZE, uploadRows, false);
   }
 
   private scrollLayerX(
@@ -1238,59 +1195,23 @@ export class ClipmapDataStore {
     renderer: THREE.WebGLRenderer | null,
   ): void {
     const oldMinX = this.loadedMinTexelX[layer]!;
-    const targetX = this.targetMinTexelX[layer]!;
-    const delta = targetX - oldMinX;
-    const step = clamp(delta, -MAX_SCROLL_STRIP_STEP, MAX_SCROLL_STRIP_STEP);
+    const step = clamp(this.targetMinTexelX[layer]! - oldMinX, -MAX_SCROLL_STRIP_STEP, MAX_SCROLL_STRIP_STEP);
     if (step === 0) return;
-
-    const minTz = this.loadedMinTexelZ[layer]!;
-    const stripCols = Math.abs(step);
     const stripMinTx = step > 0 ? oldMinX + CLIPMAP_TEX_SIZE : oldMinX + step;
     this.loadedMinTexelX[layer] = oldMinX + step;
-
-    const s = CLIPMAP_SPACINGS_M[layer]!;
-    // Strip scratch has capacity 256 * 1 = 256; stripCols = 1, rows = 256 -> exact fit!
-    (terrainField as FastSampleGridField).sampleColumnGrid(
-      stripMinTx * s,
-      minTz * s,
-      stripCols,
-      CLIPMAP_TEX_SIZE,
-      s,
-      this._anchorAbsY,
-      this.stripScratch,
-      true,
+    this.bakeAndUploadToroidalRect(
+      layer, stripMinTx, this.loadedMinTexelZ[layer]!, Math.abs(step), CLIPMAP_TEX_SIZE,
+      this.stripScratch, terrainField, renderer, false, 1, 0, true,
     );
-    this._texelsEvaluatedCount += stripCols * CLIPMAP_TEX_SIZE;
-    this.writeGridToMirror(
-      layer,
-      stripMinTx,
-      minTz,
-      stripCols,
-      CLIPMAP_TEX_SIZE,
-      this.stripScratch,
-      true,
-    );
-
-    const loadedMinX = this.loadedMinTexelX[layer]!;
-    const uploadMinX = Math.max(loadedMinX, stripMinTx - 1);
-    const uploadMaxX = Math.min(loadedMinX + CLIPMAP_TEX_SIZE - 1, stripMinTx + stripCols);
-    const uploadCols = uploadMaxX - uploadMinX + 1;
-    this.recomputeLaplacianAoAndNormalsRect(
-      layer,
-      uploadMinX,
-      minTz,
-      uploadCols,
-      CLIPMAP_TEX_SIZE,
-      true,
-    );
-    this.uploadToroidalRect(renderer, layer, uploadMinX, minTz, uploadCols, CLIPMAP_TEX_SIZE, false);
+    const xScrolls = (this.xScrollsSinceTighten[layer] ?? 0) + 1;
+    if (xScrolls >= X_SCROLLS_BEFORE_BOUNDS_RESCAN) {
+      this.xScrollsSinceTighten[layer] = 0;
+      this.rescanLayerRowBounds(layer);
+    } else {
+      this.xScrollsSinceTighten[layer] = xScrolls;
+    }
   }
 
-  /**
-   * Scans the 256-bit toroidal refined-row bitmask outward from the skier's live row inside
-   * `[loadedMinTexelZ[layer], loadedMinTexelZ[layer] + 255]` so near-skier rows always refine first
-   * and scrolling mid-refinement NEVER skips coarse-seeded rows.
-   */
   private stepRefineLayer(
     layer: number,
     absFocusZ: number,
@@ -1298,65 +1219,25 @@ export class ClipmapDataStore {
     renderer: THREE.WebGLRenderer | null,
   ): void {
     if (this.unrefinedRowCount[layer]! <= 0) return;
-
     const minTx = this.loadedMinTexelX[layer]!;
     const minTz = this.loadedMinTexelZ[layer]!;
-    const s = CLIPMAP_SPACINGS_M[layer]!;
     const maskBase = layer * ROW_BITMASK_WORDS_PER_LAYER;
-    const centerOff = clamp(
-      Math.round(absFocusZ / s - minTz),
-      0,
-      CLIPMAP_TEX_SIZE - 1,
-    );
+    const centerOff = clamp(Math.round(absFocusZ / CLIPMAP_SPACINGS_M[layer]! - minTz), 0, CLIPMAP_TEX_SIZE - 1);
     let refinedThisStep = 0;
 
     for (let i = 0; i < CLIPMAP_TEX_SIZE && refinedThisStep < REFINE_ROWS_PER_STEP; i++) {
-      // Map REFINEMENT_ROW_ORDER (centered on 128) to live skier centerOff, wrapping cleanly into [0..255]
       const rel = (centerOff + (REFINEMENT_ROW_ORDER[i]! - (CLIPMAP_TEX_SIZE >> 1))) & CLIPMAP_TEX_MASK;
       const absTz = minTz + rel;
       const modZ = wrapTexel(absTz);
-      const word = this.refinedRowMask[maskBase + (modZ >>> 5)]!;
-      if ((word & (1 << (modZ & 31))) !== 0) continue;
-
-      (terrainField as FastSampleGridField).sampleColumnGrid(
-        minTx * s,
-        absTz * s,
-        CLIPMAP_TEX_SIZE,
-        1,
-        s,
-        this._anchorAbsY,
-        this.stripScratch,
-        true,
+      if ((this.refinedRowMask[maskBase + (modZ >>> 5)]! & (1 << (modZ & 31))) !== 0) continue;
+      this.bakeAndUploadToroidalRect(
+        layer, minTx, absTz, CLIPMAP_TEX_SIZE, 1, this.stripScratch, terrainField, renderer, true, 0, 1, true,
       );
-      this._texelsEvaluatedCount += CLIPMAP_TEX_SIZE;
-      this.writeGridToMirror(layer, minTx, absTz, CLIPMAP_TEX_SIZE, 1, this.stripScratch, true);
-      this.markRowRefined(layer, modZ);
-
-      const uploadMinZ = Math.max(minTz, absTz - 1);
-      const uploadMaxZ = Math.min(minTz + CLIPMAP_TEX_SIZE - 1, absTz + 1);
-      const uploadRows = uploadMaxZ - uploadMinZ + 1;
-      this.recomputeLaplacianAoAndNormalsRect(
-        layer,
-        minTx,
-        uploadMinZ,
-        CLIPMAP_TEX_SIZE,
-        uploadRows,
-        true,
-      );
-      this.uploadToroidalRect(renderer, layer, minTx, uploadMinZ, CLIPMAP_TEX_SIZE, uploadRows, false);
       refinedThisStep++;
     }
-
-    // Defensive sync if all 256 bits were already set
-    if (refinedThisStep === 0) {
-      this.unrefinedRowCount[layer] = 0;
-    }
+    if (refinedThisStep === 0) this.unrefinedRowCount[layer] = 0;
   }
 
-  /**
-   * Refines the single closest unrefined row within `±radiusTexels` of `absFocusZ` on `layer`.
-   * Returns true if a row was refined, false if all rows within the near-skier band are already exact.
-   */
   private stepRefineNearSkierRow(
     layer: number,
     absFocusZ: number,
@@ -1365,57 +1246,21 @@ export class ClipmapDataStore {
     renderer: THREE.WebGLRenderer | null,
   ): boolean {
     if (this.unrefinedRowCount[layer]! <= 0) return false;
-
     const minTx = this.loadedMinTexelX[layer]!;
     const minTz = this.loadedMinTexelZ[layer]!;
     const maxTz = minTz + CLIPMAP_TEX_SIZE - 1;
-    const s = CLIPMAP_SPACINGS_M[layer]!;
     const maskBase = layer * ROW_BITMASK_WORDS_PER_LAYER;
-    const focusTz = Math.round(absFocusZ / s);
+    const focusTz = Math.round(absFocusZ / CLIPMAP_SPACINGS_M[layer]!);
 
     for (let d = 0; d <= radiusTexels; d++) {
       const signCount = d === 0 ? 1 : 2;
       for (let k = 0; k < signCount; k++) {
-        // Check downhill (-Z) slightly before uphill (+Z)
         const absTz = k === 0 ? focusTz - d : focusTz + d;
         if (absTz < minTz || absTz > maxTz) continue;
         const modZ = wrapTexel(absTz);
-        const word = this.refinedRowMask[maskBase + (modZ >>> 5)]!;
-        if ((word & (1 << (modZ & 31))) !== 0) continue;
-
-        (terrainField as FastSampleGridField).sampleColumnGrid(
-          minTx * s,
-          absTz * s,
-          CLIPMAP_TEX_SIZE,
-          1,
-          s,
-          this._anchorAbsY,
-          this.stripScratch,
-          true,
-        );
-        this._texelsEvaluatedCount += CLIPMAP_TEX_SIZE;
-        this.writeGridToMirror(layer, minTx, absTz, CLIPMAP_TEX_SIZE, 1, this.stripScratch, true);
-        this.markRowRefined(layer, modZ);
-
-        const uploadMinZ = Math.max(minTz, absTz - 1);
-        const uploadMaxZ = Math.min(maxTz, absTz + 1);
-        const uploadRows = uploadMaxZ - uploadMinZ + 1;
-        this.recomputeLaplacianAoAndNormalsRect(
-          layer,
-          minTx,
-          uploadMinZ,
-          CLIPMAP_TEX_SIZE,
-          uploadRows,
-          true,
-        );
-        this.uploadToroidalRect(
-          renderer,
-          layer,
-          minTx,
-          uploadMinZ,
-          CLIPMAP_TEX_SIZE,
-          uploadRows,
-          false,
+        if ((this.refinedRowMask[maskBase + (modZ >>> 5)]! & (1 << (modZ & 31))) !== 0) continue;
+        this.bakeAndUploadToroidalRect(
+          layer, minTx, absTz, CLIPMAP_TEX_SIZE, 1, this.stripScratch, terrainField, renderer, true, 0, 1, true,
         );
         return true;
       }
@@ -1440,7 +1285,12 @@ export class ClipmapDataStore {
   ): void {
     const rects = terrainField.dirtyRects;
     if (rects.length === 0) {
-      // Full topology reset without narrow dirty rects -> schedule center-outward re-refinement
+      // Full topology reset without narrow dirty rects -> drain stale queue entries and re-refine
+      for (let i = this.dirtyQueueCount - 1; i >= 0; i--) {
+        const L = this.dirtyQueue[i]!.layer;
+        if (skipLayersMask && skipLayersMask[L]) continue;
+        this.removeDirtyQueueIndex(i);
+      }
       for (let L = 0; L < CLIPMAP_LAYERS; L++) {
         if (skipLayersMask && skipLayersMask[L]) continue;
         if (this.layerInitialized[L]) {
@@ -1545,28 +1395,17 @@ export class ClipmapDataStore {
         if (covered) continue;
 
         if (bestMergeIdx >= 0) {
-          const slot = this.dirtyQueue[bestMergeIdx]!;
-          if (minTx < slot.minTx) slot.minTx = minTx;
-          if (maxTx > slot.maxTx) slot.maxTx = maxTx;
-          if (minTz < slot.minTz) slot.minTz = minTz;
-          if (maxTz > slot.maxTz) slot.maxTz = maxTz;
-          if (minTz < slot.nextTz) slot.nextTz = minTz;
+          this.expandDirtySlot(this.dirtyQueue[bestMergeIdx]!, minTx, maxTx, minTz, maxTz, minTz);
         } else if (
           layerCount < MAX_DIRTY_RECTS_PER_LAYER &&
           this.dirtyQueueCount < MAX_DIRTY_RECT_QUEUE
         ) {
           const slot = this.dirtyQueue[this.dirtyQueueCount++]!;
-          slot.layer = L;
-          slot.minTx = minTx;
-          slot.maxTx = maxTx;
-          slot.minTz = minTz;
-          slot.maxTz = maxTz;
-          slot.nextTz = minTz;
+          slot.layer = L; slot.minTx = minTx; slot.maxTx = maxTx;
+          slot.minTz = minTz; slot.maxTz = maxTz; slot.nextTz = minTz;
         } else {
           // Layer is at its 16-rect cap: merge minimum-waste pair (never drop or overflow!)
-          let pairA = -1;
-          let pairB = -1;
-          let pairWaste = Infinity;
+          let pairA = -1, pairB = -1, pairWaste = Infinity;
           for (let i = 0; i < this.dirtyQueueCount; i++) {
             const a = this.dirtyQueue[i]!;
             if (a.layer !== L) continue;
@@ -1578,42 +1417,21 @@ export class ClipmapDataStore {
               const uMaxTx = a.maxTx > b.maxTx ? a.maxTx : b.maxTx;
               const uMinTz = a.minTz < b.minTz ? a.minTz : b.minTz;
               const uMaxTz = a.maxTz > b.maxTz ? a.maxTz : b.maxTz;
-              const uArea = (uMaxTx - uMinTx + 1) * (uMaxTz - uMinTz + 1);
-              const areaB = (b.maxTx - b.minTx + 1) * (b.maxTz - b.minTz + 1);
-              const pairRewind =
-                a.nextTz !== b.nextTz
-                  ? (uMaxTx - uMinTx + 1) * Math.abs(a.nextTz - b.nextTz)
-                  : 0;
-              const w = uArea - (areaA + areaB) + pairRewind;
-              if (w < pairWaste) {
-                pairWaste = w;
-                pairA = i;
-                pairB = j;
-              }
+              const w =
+                (uMaxTx - uMinTx + 1) * (uMaxTz - uMinTz + 1) -
+                (areaA + (b.maxTx - b.minTx + 1) * (b.maxTz - b.minTz + 1)) +
+                (a.nextTz !== b.nextTz ? (uMaxTx - uMinTx + 1) * Math.abs(a.nextTz - b.nextTz) : 0);
+              if (w < pairWaste) { pairWaste = w; pairA = i; pairB = j; }
             }
           }
-
           if (pairA >= 0 && pairB >= 0 && pairWaste < bestAnyWaste) {
             const a = this.dirtyQueue[pairA]!;
             const b = this.dirtyQueue[pairB]!;
-            if (b.minTx < a.minTx) a.minTx = b.minTx;
-            if (b.maxTx > a.maxTx) a.maxTx = b.maxTx;
-            if (b.minTz < a.minTz) a.minTz = b.minTz;
-            if (b.maxTz > a.maxTz) a.maxTz = b.maxTz;
-            if (b.nextTz < a.nextTz) a.nextTz = b.nextTz;
-            b.layer = L;
-            b.minTx = minTx;
-            b.maxTx = maxTx;
-            b.minTz = minTz;
-            b.maxTz = maxTz;
-            b.nextTz = minTz;
+            this.expandDirtySlot(a, b.minTx, b.maxTx, b.minTz, b.maxTz, b.nextTz);
+            b.layer = L; b.minTx = minTx; b.maxTx = maxTx;
+            b.minTz = minTz; b.maxTz = maxTz; b.nextTz = minTz;
           } else if (bestAnyIdx >= 0) {
-            const slot = this.dirtyQueue[bestAnyIdx]!;
-            if (minTx < slot.minTx) slot.minTx = minTx;
-            if (maxTx > slot.maxTx) slot.maxTx = maxTx;
-            if (minTz < slot.minTz) slot.minTz = minTz;
-            if (maxTz > slot.maxTz) slot.maxTz = maxTz;
-            if (minTz < slot.nextTz) slot.nextTz = minTz;
+            this.expandDirtySlot(this.dirtyQueue[bestAnyIdx]!, minTx, maxTx, minTz, maxTz, minTz);
           }
         }
       }
@@ -1687,34 +1505,41 @@ export class ClipmapDataStore {
     const cols = maxTx - minTx + 1;
     const maxRows = Math.max(1, Math.floor(MAX_DIRTY_TEXELS_PER_STEP / cols));
     const batchRows = Math.min(maxRows, maxTz - curTz + 1);
-    const s = CLIPMAP_SPACINGS_M[L]!;
 
-    (terrainField as FastSampleGridField).sampleColumnGrid(
-      minTx * s,
-      curTz * s,
+    this.bakeAndUploadToroidalRect(
+      L,
+      minTx,
+      curTz,
       cols,
       batchRows,
-      s,
-      this._anchorAbsY,
       this.stripScratch,
+      terrainField,
+      renderer,
+      false,
+      1,
+      1,
       true,
     );
-    this._texelsEvaluatedCount += cols * batchRows;
-    this.writeGridToMirror(L, minTx, curTz, cols, batchRows, this.stripScratch, true);
-
-    const uploadMinX = Math.max(loX, minTx - 1);
-    const uploadMaxX = Math.min(hiX, maxTx + 1);
-    const uploadMinZ = Math.max(loZ, curTz - 1);
-    const uploadMaxZ = Math.min(hiZ, curTz + batchRows);
-    const uploadCols = uploadMaxX - uploadMinX + 1;
-    const uploadRows = uploadMaxZ - uploadMinZ + 1;
-    this.recomputeLaplacianAoAndNormalsRect(L, uploadMinX, uploadMinZ, uploadCols, uploadRows, true);
-    this.uploadToroidalRect(renderer, L, uploadMinX, uploadMinZ, uploadCols, uploadRows, false);
 
     entry.nextTz = curTz + batchRows;
     if (entry.nextTz > maxTz) {
       this.removeDirtyQueueIndex(bestIdx);
     }
+  }
+
+  private expandDirtySlot(
+    s: QueuedDirtyRect,
+    x0: number,
+    x1: number,
+    z0: number,
+    z1: number,
+    nz: number,
+  ): void {
+    if (x0 < s.minTx) s.minTx = x0;
+    if (x1 > s.maxTx) s.maxTx = x1;
+    if (z0 < s.minTz) s.minTz = z0;
+    if (z1 > s.maxTz) s.maxTz = z1;
+    if (nz < s.nextTz) s.nextTz = nz;
   }
 
   private removeDirtyQueueIndex(idx: number): void {
@@ -1742,11 +1567,13 @@ export class ClipmapDataStore {
     skipNormals = false,
   ): void {
     const layerBase = layer * CLIPMAP_LAYER_TEXELS;
+    const rowBoundsBase = layer * CLIPMAP_TEX_SIZE;
     const hData = this.heightData;
     const nmData = this.normalMaskData;
     const albData = this.albedoData;
     const feData = this.flowElevData;
     const rgbScratch = this.scratchFloatUpload; // first 3 floats used as zero-alloc RGB out
+    const isFullWidth = cols === CLIPMAP_TEX_SIZE;
 
     let minY = this.layerMinRelY[layer]!;
     let maxY = this.layerMaxRelY[layer]!;
@@ -1755,6 +1582,8 @@ export class ClipmapDataStore {
       const modZ = wrapTexel(minTz + r);
       const dstRow = layerBase + modZ * CLIPMAP_TEX_SIZE;
       const srcRow = r * cols;
+      let rowMinY = isFullWidth ? Infinity : this.rowMinRelY[rowBoundsBase + modZ]!;
+      let rowMaxY = isFullWidth ? -Infinity : this.rowMaxRelY[rowBoundsBase + modZ]!;
 
       for (let c = 0; c < cols; c++) {
         const srcIdx = srcRow + c;
@@ -1764,8 +1593,8 @@ export class ClipmapDataStore {
         const h = grid.heights[srcIdx]!;
         const mac = grid.macroY[srcIdx]!;
         hData[dstIdx] = h;
-        if (h < minY) minY = h;
-        if (h > maxY) maxY = h;
+        if (h < rowMinY) rowMinY = h;
+        if (h > rowMaxY) rowMaxY = h;
 
         const pisteW = clamp(grid.pisteWeight[srcIdx]!, 0, 1);
         const iceW = clamp(grid.iceWeight[srcIdx]!, 0, 1);
@@ -1775,11 +1604,11 @@ export class ClipmapDataStore {
         if (!skipNormals) {
           const nx = clamp(grid.normals[srcIdx * 3]!, -1, 1);
           const nz = clamp(grid.normals[srcIdx * 3 + 2]!, -1, 1);
-          nmData[o4] = Math.round((nx * 0.5 + 0.5) * 255);
-          nmData[o4 + 1] = Math.round((nz * 0.5 + 0.5) * 255);
+          nmData[o4] = ((nx * 0.5 + 0.5) * 255 + 0.5) | 0;
+          nmData[o4 + 1] = ((nz * 0.5 + 0.5) * 255 + 0.5) | 0;
         }
-        nmData[o4 + 2] = Math.round(pisteW * 255);
-        nmData[o4 + 3] = Math.round(iceW * 255);
+        nmData[o4 + 2] = (pisteW * 255 + 0.5) | 0;
+        nmData[o4 + 3] = (iceW * 255 + 0.5) | 0;
 
         this.computeLinearAlbedoForSample(grid, srcIdx, rgbScratch, 0);
         albData[o4] = linearToSRGBByte(rgbScratch[0]!);
@@ -1798,10 +1627,61 @@ export class ClipmapDataStore {
         feData[o4 + 2] = (clamp((relElev + 40) / 80, 0, 1) * 255 + 0.5) | 0;
         feData[o4 + 3] = (clamp((baseAo - 0.5) / 0.6, 0, 1) * 255 + 0.5) | 0;
       }
+
+      if (Number.isFinite(rowMinY)) {
+        this.rowMinRelY[rowBoundsBase + modZ] = rowMinY;
+        if (rowMinY < minY) minY = rowMinY;
+      }
+      if (Number.isFinite(rowMaxY)) {
+        this.rowMaxRelY[rowBoundsBase + modZ] = rowMaxY;
+        if (rowMaxY > maxY) maxY = rowMaxY;
+      }
     }
 
-    this.layerMinRelY[layer] = minY;
-    this.layerMaxRelY[layer] = maxY;
+    if (isFullWidth) {
+      this.recomputeLayerBoundsFromRows(layer);
+    } else {
+      this.layerMinRelY[layer] = minY;
+      this.layerMaxRelY[layer] = maxY;
+    }
+  }
+
+  private recomputeLayerBoundsFromRows(layer: number): void {
+    const base = layer * CLIPMAP_TEX_SIZE;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let r = 0; r < CLIPMAP_TEX_SIZE; r++) {
+      const rMin = this.rowMinRelY[base + r]!;
+      const rMax = this.rowMaxRelY[base + r]!;
+      if (rMin < minY) minY = rMin;
+      if (rMax > maxY) maxY = rMax;
+    }
+    this.layerMinRelY[layer] = Number.isFinite(minY) ? minY : -120;
+    this.layerMaxRelY[layer] = Number.isFinite(maxY) ? maxY : 120;
+  }
+
+  private rescanLayerRowBounds(layer: number): void {
+    const layerBase = layer * CLIPMAP_LAYER_TEXELS;
+    const rowBase = layer * CLIPMAP_TEX_SIZE;
+    const hData = this.heightData;
+    let layerMin = Infinity;
+    let layerMax = -Infinity;
+    for (let r = 0; r < CLIPMAP_TEX_SIZE; r++) {
+      const off = layerBase + r * CLIPMAP_TEX_SIZE;
+      let rMin = Infinity;
+      let rMax = -Infinity;
+      for (let c = 0; c < CLIPMAP_TEX_SIZE; c++) {
+        const h = hData[off + c]!;
+        if (h < rMin) rMin = h;
+        if (h > rMax) rMax = h;
+      }
+      this.rowMinRelY[rowBase + r] = rMin;
+      this.rowMaxRelY[rowBase + r] = rMax;
+      if (rMin < layerMin) layerMin = rMin;
+      if (rMax > layerMax) layerMax = rMax;
+    }
+    this.layerMinRelY[layer] = Number.isFinite(layerMin) ? layerMin : -120;
+    this.layerMaxRelY[layer] = Number.isFinite(layerMax) ? layerMax : 120;
   }
 
   /**
@@ -1999,11 +1879,87 @@ export class ClipmapDataStore {
     outBuf[outOffset + 2] = lerp(ob, pb, pisteW);
   }
 
-  /**
-   * Uploads a toroidal rectangle `[tx0, tx0 + w) x [tz0, tz0 + h)` on `layer` directly via raw
-   * WebGL2 `gl.texSubImage3D`, hitting the zero-copy fast path whenever `w === 256`, splitting
-   * cleanly across `255 -> 0` wrap boundaries with zero heap allocations, and restoring GL state.
-   */
+  private getWebGlTexHandle(
+    renderer: THREE.WebGLRenderer,
+    tex: THREE.Texture,
+  ): WebGLTexture | null {
+    return (renderer.properties.get(tex) as { __webglTexture?: WebGLTexture }).__webglTexture ?? null;
+  }
+
+  private beginGlUploadBatch(): void {
+    this.glBatchDepth++;
+  }
+
+  private endGlUploadBatch(): void {
+    if (this.glBatchDepth > 0) {
+      this.glBatchDepth--;
+    }
+    if (this.glBatchDepth === 0 && this.glBatchStarted) {
+      if (this.glBatchGl) {
+        this.glBatchGl.bindTexture(this.glBatchGl.TEXTURE_2D_ARRAY, this.glBatchPrevBinding);
+      }
+      this.glBatchStarted = false;
+      this.glBatchGl = null;
+      this.glBatchPrevBinding = null;
+      this.glBatchBoundHandle = null;
+      this.glBatchHeightHandle = null;
+      this.glBatchNmHandle = null;
+      this.glBatchAlbHandle = null;
+      this.glBatchFeHandle = null;
+    }
+  }
+
+  private ensureGlUploadBatch(
+    renderer: THREE.WebGLRenderer,
+    heightOnly: boolean,
+  ): WebGL2RenderingContext | null {
+    if (this.glBatchStarted && this.glBatchGl) {
+      if (
+        this.glBatchHeightHandle &&
+        (heightOnly || (this.glBatchNmHandle && this.glBatchAlbHandle && this.glBatchFeHandle))
+      ) {
+        return this.glBatchGl;
+      }
+    }
+
+    const gl = renderer.getContext() as WebGL2RenderingContext | null;
+    if (!gl || typeof gl.texSubImage3D !== 'function') return null;
+
+    if (!this.gpuInitialized) {
+      this.ensureGpuTexturesInitialized(renderer);
+      return null;
+    }
+
+    const hHandle = this.getWebGlTexHandle(renderer, this.heightTex);
+    const nmHandle = this.getWebGlTexHandle(renderer, this.normalMaskTex);
+    const albHandle = this.getWebGlTexHandle(renderer, this.albedoTex);
+    const feHandle = this.getWebGlTexHandle(renderer, this.flowElevTex);
+
+    if (!hHandle || (!heightOnly && (!nmHandle || !albHandle || !feHandle))) {
+      this.gpuInitialized = false;
+      this.ensureGpuTexturesInitialized(renderer);
+      return null;
+    }
+
+    if (!this.glBatchStarted) {
+      this.glBatchGl = gl;
+      this.glBatchPrevBinding = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY) as WebGLTexture | null;
+      this.glBatchBoundHandle = this.glBatchPrevBinding;
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
+      this.glBatchStarted = true;
+    }
+    this.glBatchHeightHandle = hHandle; this.glBatchNmHandle = nmHandle;
+    this.glBatchAlbHandle = albHandle; this.glBatchFeHandle = feHandle;
+    return gl;
+  }
+
   private uploadToroidalRect(
     renderer: THREE.WebGLRenderer | null,
     layer: number,
@@ -2020,134 +1976,38 @@ export class ClipmapDataStore {
     this._dirtyStripUploadCount++;
     if (!renderer) return;
 
-    const gl = renderer.getContext() as WebGL2RenderingContext | null;
-    if (!gl || typeof gl.texSubImage3D !== 'function') return;
+    const standalone = this.glBatchDepth === 0;
+    if (standalone) this.beginGlUploadBatch();
+    try {
+      const gl = this.ensureGlUploadBatch(renderer, heightOnly);
+      if (!gl) return;
 
-    if (!this.gpuInitialized) {
-      this.ensureGpuTexturesInitialized(renderer);
-      return;
-    }
+      const modX = cw === CLIPMAP_TEX_SIZE ? 0 : wrapTexel(tx0);
+      const w1 = cw === CLIPMAP_TEX_SIZE ? CLIPMAP_TEX_SIZE : Math.min(cw, CLIPMAP_TEX_SIZE - modX);
+      const w2 = cw - w1;
+      const modZ = ch === CLIPMAP_TEX_SIZE ? 0 : wrapTexel(tz0);
+      const h1 = ch === CLIPMAP_TEX_SIZE ? CLIPMAP_TEX_SIZE : Math.min(ch, CLIPMAP_TEX_SIZE - modZ);
+      const h2 = ch - h1;
 
-    const hHandle = (renderer.properties.get(this.heightTex) as { __webglTexture?: WebGLTexture })
-      .__webglTexture;
-    const nmHandle = (
-      renderer.properties.get(this.normalMaskTex) as { __webglTexture?: WebGLTexture }
-    ).__webglTexture;
-    const albHandle = (renderer.properties.get(this.albedoTex) as { __webglTexture?: WebGLTexture })
-      .__webglTexture;
-    const feHandle = (
-      renderer.properties.get(this.flowElevTex) as { __webglTexture?: WebGLTexture }
-    ).__webglTexture;
-
-    if (!hHandle || (!heightOnly && (!nmHandle || !albHandle || !feHandle))) {
-      this.gpuInitialized = false;
-      this.ensureGpuTexturesInitialized(renderer);
-      return;
-    }
-
-    // Full-width / full-height toroidal spans start cleanly at 0 so row uploads stay zero-copy!
-    const modX = cw === CLIPMAP_TEX_SIZE ? 0 : wrapTexel(tx0);
-    const w1 = cw === CLIPMAP_TEX_SIZE ? CLIPMAP_TEX_SIZE : Math.min(cw, CLIPMAP_TEX_SIZE - modX);
-    const w2 = cw - w1;
-    const modZ = ch === CLIPMAP_TEX_SIZE ? 0 : wrapTexel(tz0);
-    const h1 = ch === CLIPMAP_TEX_SIZE ? CLIPMAP_TEX_SIZE : Math.min(ch, CLIPMAP_TEX_SIZE - modZ);
-    const h2 = ch - h1;
-
-    const prevBinding = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY) as WebGLTexture | null;
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-    gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
-    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
-    gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
-
-    this.uploadFloatSubRects(gl, hHandle, this.heightData, layer, modX, w1, w2, modZ, h1, h2);
-    if (!heightOnly) {
-      this.uploadRgbaSubRects(gl, nmHandle!, this.normalMaskData, layer, modX, w1, w2, modZ, h1, h2);
-      this.uploadRgbaSubRects(gl, albHandle!, this.albedoData, layer, modX, w1, w2, modZ, h1, h2);
-      this.uploadRgbaSubRects(gl, feHandle!, this.flowElevData, layer, modX, w1, w2, modZ, h1, h2);
-    }
-
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, prevBinding);
-  }
-
-  private uploadFloatSubRects(
-    gl: WebGL2RenderingContext,
-    handle: WebGLTexture,
-    mirror: Float32Array,
-    layer: number,
-    modX: number,
-    w1: number,
-    w2: number,
-    modZ: number,
-    h1: number,
-    h2: number,
-  ): void {
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
-    const layerBase = layer * CLIPMAP_LAYER_TEXELS;
-
-    for (let zi = 0; zi < 2; zi++) {
-      const dstZ = zi === 0 ? modZ : 0;
-      const subH = zi === 0 ? h1 : h2;
-      if (subH <= 0) continue;
-
-      for (let xi = 0; xi < 2; xi++) {
-        const dstX = xi === 0 ? modX : 0;
-        const subW = xi === 0 ? w1 : w2;
-        if (subW <= 0) continue;
-
-        if (subW === CLIPMAP_TEX_SIZE) {
-          const srcStart = layerBase + dstZ * CLIPMAP_TEX_SIZE;
-          const elemCount = CLIPMAP_TEX_SIZE * subH;
-          gl.texSubImage3D(
-            gl.TEXTURE_2D_ARRAY,
-            0,
-            0,
-            dstZ,
-            layer,
-            CLIPMAP_TEX_SIZE,
-            subH,
-            1,
-            gl.RED,
-            gl.FLOAT,
-            mirror.subarray(srcStart, srcStart + elemCount),
-            0,
-          );
-        } else {
-          const scratch = this.scratchFloatUpload;
-          for (let r = 0; r < subH; r++) {
-            const srcOff = layerBase + (dstZ + r) * CLIPMAP_TEX_SIZE + dstX;
-            const dstOff = r * subW;
-            for (let c = 0; c < subW; c++) {
-              scratch[dstOff + c] = mirror[srcOff + c]!;
-            }
-          }
-          gl.texSubImage3D(
-            gl.TEXTURE_2D_ARRAY,
-            0,
-            dstX,
-            dstZ,
-            layer,
-            subW,
-            subH,
-            1,
-            gl.RED,
-            gl.FLOAT,
-            scratch.subarray(0, subW * subH),
-            0,
-          );
-        }
-        this._gpuUploadCount++;
+      this.uploadSubRects(gl, this.glBatchHeightHandle!, this.heightData, 1, gl.RED, gl.FLOAT, this.scratchFloatUpload, layer, modX, w1, w2, modZ, h1, h2);
+      if (!heightOnly) {
+        this.uploadSubRects(gl, this.glBatchNmHandle!, this.normalMaskData, 4, gl.RGBA, gl.UNSIGNED_BYTE, this.scratchRgbaUpload, layer, modX, w1, w2, modZ, h1, h2);
+        this.uploadSubRects(gl, this.glBatchAlbHandle!, this.albedoData, 4, gl.RGBA, gl.UNSIGNED_BYTE, this.scratchRgbaUpload, layer, modX, w1, w2, modZ, h1, h2);
+        this.uploadSubRects(gl, this.glBatchFeHandle!, this.flowElevData, 4, gl.RGBA, gl.UNSIGNED_BYTE, this.scratchRgbaUpload, layer, modX, w1, w2, modZ, h1, h2);
       }
+    } finally {
+      if (standalone) this.endGlUploadBatch();
     }
   }
 
-  private uploadRgbaSubRects(
+  private uploadSubRects(
     gl: WebGL2RenderingContext,
     handle: WebGLTexture,
-    mirror: Uint8Array,
+    mirror: Float32Array | Uint8Array,
+    components: 1 | 4,
+    glFormat: number,
+    glType: number,
+    scratch: Float32Array | Uint8Array,
     layer: number,
     modX: number,
     w1: number,
@@ -2156,61 +2016,38 @@ export class ClipmapDataStore {
     h1: number,
     h2: number,
   ): void {
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
-    const layerBase4 = layer * CLIPMAP_LAYER_TEXELS * 4;
+    if (this.glBatchBoundHandle !== handle) {
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
+      this.glBatchBoundHandle = handle;
+    }
+    const layerBase = layer * CLIPMAP_LAYER_TEXELS * components;
+    const rowStride = CLIPMAP_TEX_SIZE * components;
 
     for (let zi = 0; zi < 2; zi++) {
       const dstZ = zi === 0 ? modZ : 0;
       const subH = zi === 0 ? h1 : h2;
       if (subH <= 0) continue;
-
       for (let xi = 0; xi < 2; xi++) {
         const dstX = xi === 0 ? modX : 0;
         const subW = xi === 0 ? w1 : w2;
         if (subW <= 0) continue;
-
+        let view: ArrayBufferView;
         if (subW === CLIPMAP_TEX_SIZE) {
-          const srcStart = layerBase4 + dstZ * CLIPMAP_TEX_SIZE * 4;
-          const byteCount = CLIPMAP_TEX_SIZE * subH * 4;
-          gl.texSubImage3D(
-            gl.TEXTURE_2D_ARRAY,
-            0,
-            0,
-            dstZ,
-            layer,
-            CLIPMAP_TEX_SIZE,
-            subH,
-            1,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            mirror.subarray(srcStart, srcStart + byteCount),
-            0,
-          );
+          const srcStart = layerBase + dstZ * rowStride;
+          view = mirror.subarray(srcStart, srcStart + rowStride * subH);
         } else {
-          const scratch = this.scratchRgbaUpload;
-          const rowBytes = subW * 4;
+          const rowElems = subW * components;
           for (let r = 0; r < subH; r++) {
-            const srcOff = layerBase4 + ((dstZ + r) * CLIPMAP_TEX_SIZE + dstX) * 4;
-            const dstOff = r * rowBytes;
-            for (let b = 0; b < rowBytes; b++) {
-              scratch[dstOff + b] = mirror[srcOff + b]!;
-            }
+            const srcOff = layerBase + (dstZ + r) * rowStride + dstX * components;
+            const dstOff = r * rowElems;
+            for (let k = 0; k < rowElems; k++) scratch[dstOff + k] = mirror[srcOff + k]!;
           }
-          gl.texSubImage3D(
-            gl.TEXTURE_2D_ARRAY,
-            0,
-            dstX,
-            dstZ,
-            layer,
-            subW,
-            subH,
-            1,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            scratch.subarray(0, subW * subH * 4),
-            0,
-          );
+          view = scratch.subarray(0, rowElems * subH);
         }
+        gl.texSubImage3D(
+          gl.TEXTURE_2D_ARRAY, 0, subW === CLIPMAP_TEX_SIZE ? 0 : dstX, dstZ, layer,
+          subW, subH, 1, glFormat, glType, view, 0,
+        );
         this._gpuUploadCount++;
       }
     }
