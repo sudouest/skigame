@@ -4,7 +4,6 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import zlib from 'node:zlib';
 import {
   CAPTURE_GROUPS,
   CAPTURE_VIEWPORTS,
@@ -17,11 +16,12 @@ import {
   type CaptureViewportId,
   type CaptureViewportPreset,
 } from './captureTypes.ts';
-import { decodeRgbaPng, encodeRgbaPng } from './importSpriteStrip.ts';
+import { decodePngToRgba, encodeRgbaPng, type DecodedRgbaImage } from './importSpriteStrip.ts';
+
+export { decodePngToRgba, type DecodedRgbaImage };
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_OUT_DIR = '.captures/latest';
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export const BUILTIN_SMOKE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
@@ -101,14 +101,25 @@ export interface ChromiumDiscoveryOptions {
   readonly readDirNames?: (dir: string) => string[];
 }
 
-export interface DecodedRgbaImage {
-  readonly width: number;
-  readonly height: number;
-  readonly rgba: Uint8Array;
-}
-
 const VALID_GROUP_SET = new Set<string>(CAPTURE_GROUPS);
 const VALID_VIEWPORT_SET = new Set<string>(CAPTURE_VIEWPORT_IDS);
+
+function validateHttpBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error('Empty --url value');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid --url '${trimmed}': expected http:// or https:// URL`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid --url '${trimmed}': expected http:// or https:// URL`);
+  }
+  return trimmed;
+}
 
 function splitCsvValues(raw: string): string[] {
   return raw
@@ -172,15 +183,31 @@ export function parseCaptureCliArgs(argv: readonly string[]): CaptureCliArgs {
       // Validate eagerly
       resolveViewportListFromArg(viewportArg);
     } else if (arg === '--out' || arg.startsWith('--out=')) {
-      outDir = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--out', i++);
+      const val = (
+        arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--out', i++)
+      ).trim();
+      if (!val) {
+        throw new Error('Empty --out value');
+      }
+      outDir = val;
     } else if (arg === '--chromium' || arg.startsWith('--chromium=')) {
-      chromiumPath = arg.includes('=')
-        ? arg.slice(arg.indexOf('=') + 1)
-        : requireValue('--chromium', i++);
+      const val = (
+        arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--chromium', i++)
+      ).trim();
+      if (!val) {
+        throw new Error('Empty --chromium value');
+      }
+      chromiumPath = val;
     } else if (arg === '--url' || arg.startsWith('--url=')) {
-      baseUrl = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--url', i++);
+      const raw = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--url', i++);
+      baseUrl = validateHttpBaseUrl(raw);
     } else if (arg === '--port' || arg.startsWith('--port=')) {
-      const raw = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--port', i++);
+      const raw = (
+        arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--port', i++)
+      ).trim();
+      if (!/^\d+$/.test(raw)) {
+        throw new Error(`Invalid port '${raw}'`);
+      }
       const parsed = Number.parseInt(raw, 10);
       if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
         throw new Error(`Invalid port '${raw}'`);
@@ -273,10 +300,11 @@ export function resolveScenarioList(
   catalog: readonly CaptureScenarioSpec[],
   args: Pick<CaptureCliArgs, 'scenarios' | 'allScenarios' | 'groups'>,
 ): readonly CaptureScenarioSpec[] {
-  const hasIds = args.scenarios.length > 0 && !args.allScenarios;
+  const hasExplicitIds = args.scenarios.length > 0;
+  const filterByIds = hasExplicitIds && !args.allScenarios;
   const hasGroups = args.groups.length > 0;
 
-  if (hasIds) {
+  if (hasExplicitIds) {
     const knownIds = new Set(catalog.map((s) => s.id));
     const unknown = args.scenarios.filter((id) => !knownIds.has(id));
     if (unknown.length > 0) {
@@ -286,7 +314,7 @@ export function resolveScenarioList(
     }
   }
 
-  const idSet = hasIds ? new Set(args.scenarios) : null;
+  const idSet = filterByIds ? new Set(args.scenarios) : null;
   const groupSet = hasGroups ? new Set<CaptureGroup>(args.groups) : null;
 
   return catalog.filter((scenario) => {
@@ -296,148 +324,14 @@ export function resolveScenarioList(
   });
 }
 
-function paethPredictor(a: number, b: number, c: number): number {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-/**
- * Decodes an 8-bit non-interlaced PNG (both Color Type 6 RGBA via `importSpriteStrip.ts` and
- * Color Type 2 RGB commonly returned by Chromium `Page.captureScreenshot`) into tightly packed RGBA.
- */
-export function decodePngToRgba(pngBytes: Uint8Array): DecodedRgbaImage {
-  const buf = Buffer.isBuffer(pngBytes)
-    ? pngBytes
-    : Buffer.from(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new Error('Invalid PNG signature');
-  }
-
-  // Peek IHDR to route RGBA8 (colorType 6) directly through importSpriteStrip.decodeRgbaPng
-  const ihdrLen = buf.readUInt32BE(8);
-  const ihdrTag = buf.subarray(12, 16).toString('ascii');
-  if (ihdrTag === 'IHDR' && ihdrLen >= 13) {
-    const colorType = buf[16 + 9] ?? 0;
-    if (colorType === 6) {
-      return decodeRgbaPng(buf);
-    }
-  }
-
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  let bitDepth = 0;
-  let colorType = 0;
-  let interlace = 0;
-  let seenIend = false;
-  const idatChunks: Buffer[] = [];
-
-  while (offset + 12 <= buf.length) {
-    const len = buf.readUInt32BE(offset);
-    const tag = buf.subarray(offset + 4, offset + 8).toString('ascii');
-    const dataEnd = offset + 8 + len;
-    if (dataEnd + 4 > buf.length) {
-      throw new Error(`Truncated PNG chunk ${tag}`);
-    }
-    const data = buf.subarray(offset + 8, dataEnd);
-    if (tag === 'IHDR') {
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      bitDepth = data[8] ?? 0;
-      colorType = data[9] ?? 0;
-      interlace = data[12] ?? 0;
-    } else if (tag === 'IDAT') {
-      idatChunks.push(data);
-    } else if (tag === 'IEND') {
-      seenIend = true;
-      break;
-    }
-    offset = dataEnd + 4;
-  }
-
-  if (!seenIend) {
-    throw new Error('Truncated PNG: missing IEND chunk');
-  }
-  if (idatChunks.length === 0) {
-    throw new Error('PNG missing IDAT chunk');
-  }
-  if (colorType === 6) {
-    return decodeRgbaPng(buf);
-  }
-  if (width <= 0 || height <= 0 || bitDepth !== 8 || colorType !== 2 || interlace !== 0) {
-    throw new Error(
-      `Unsupported PNG format (${width}x${height}, depth=${bitDepth}, color=${colorType}, interlace=${interlace})`,
-    );
-  }
-
-  const inflated = zlib.inflateSync(Buffer.concat(idatChunks));
-  const bpp = 3;
-  const stride = width * bpp;
-  if (inflated.length < (stride + 1) * height) {
-    throw new Error('Truncated PNG pixel payload');
-  }
-
-  const rgb = new Uint8Array(stride * height);
-  for (let y = 0; y < height; y++) {
-    const srcRow = y * (stride + 1);
-    const filter = inflated[srcRow]!;
-    const dstRow = y * stride;
-    const prevRow = (y - 1) * stride;
-    for (let i = 0; i < stride; i++) {
-      const rawByte = inflated[srcRow + 1 + i]!;
-      const left = i >= bpp ? rgb[dstRow + i - bpp]! : 0;
-      const up = y > 0 ? rgb[prevRow + i]! : 0;
-      const upLeft = y > 0 && i >= bpp ? rgb[prevRow + i - bpp]! : 0;
-      let recon: number;
-      switch (filter) {
-        case 0:
-          recon = rawByte;
-          break;
-        case 1:
-          recon = (rawByte + left) & 0xff;
-          break;
-        case 2:
-          recon = (rawByte + up) & 0xff;
-          break;
-        case 3:
-          recon = (rawByte + ((left + up) >> 1)) & 0xff;
-          break;
-        case 4:
-          recon = (rawByte + paethPredictor(left, up, upLeft)) & 0xff;
-          break;
-        default:
-          throw new Error(`Unsupported PNG scanline filter ${filter}`);
-      }
-      rgb[dstRow + i] = recon;
-    }
-  }
-
-  const pixelCount = width * height;
-  const rgba = new Uint8Array(pixelCount * 4);
-  for (let p = 0; p < pixelCount; p++) {
-    const s = p * 3;
-    const d = p * 4;
-    rgba[d] = rgb[s]!;
-    rgba[d + 1] = rgb[s + 1]!;
-    rgba[d + 2] = rgb[s + 2]!;
-    rgba[d + 3] = 255;
-  }
-  return { width, height, rgba };
-}
-
 /**
  * Stitches one or more PNG frames horizontally into a single contact-sheet PNG
  * separated by a subtle charcoal divider of `gapPx` pixels.
  */
-export function stitchHorizontalStripPng(
+export async function stitchHorizontalStripPng(
   framePngs: readonly Uint8Array[],
   gapPx = 4,
-): Buffer {
+): Promise<Buffer> {
   if (framePngs.length === 0) {
     throw new Error('Cannot stitch empty frame list');
   }
@@ -445,7 +339,7 @@ export function stitchHorizontalStripPng(
     return Buffer.from(framePngs[0]!);
   }
   const safeGap = Math.max(0, Math.floor(gapPx));
-  const decoded = framePngs.map((bytes) => decodePngToRgba(bytes));
+  const decoded = await Promise.all(framePngs.map((bytes) => decodePngToRgba(bytes)));
   let totalWidth = safeGap * (decoded.length - 1);
   let maxHeight = 0;
   for (const img of decoded) {
@@ -782,13 +676,15 @@ async function startViteServer(requestedPort?: number): Promise<SpawnedViteServe
   }
 
   let stderrBuf = '';
-  child.stderr?.on('data', (chunk: Buffer) => {
+  const onStderr = (chunk: Buffer): void => {
     stderrBuf += chunk.toString('utf8');
     if (stderrBuf.length > 8192) stderrBuf = stderrBuf.slice(-8192);
-  });
+  };
+  child.stderr?.on('data', onStderr);
 
   const baseUrl = `http://127.0.0.1:${port}/skigame/`;
   const stop = async (): Promise<void> => {
+    child.stderr?.off('data', onStderr);
     if (child.exitCode !== null) return;
     child.kill('SIGTERM');
     await Promise.race([
@@ -803,6 +699,7 @@ async function startViteServer(requestedPort?: number): Promise<SpawnedViteServe
 
   try {
     await waitForHttpReady(baseUrl, 20000, child);
+    child.stderr?.off('data', onStderr);
   } catch (err) {
     await stop();
     const detail = stderrBuf.trim() ? `\nVite stderr:\n${stderrBuf.trim()}` : '';
@@ -849,7 +746,15 @@ async function launchChromium(spec: ChromiumLaunchSpec): Promise<SpawnedChromium
 
   let stderrBuf = '';
   const wsEndpoint = await new Promise<string>((resolve, reject) => {
+    const cleanupListeners = (): void => {
+      clearTimeout(timer);
+      child.stderr?.off('data', onData);
+      child.off('error', onError);
+      child.off('exit', onExit);
+    };
+
     const timer = setTimeout(() => {
+      cleanupListeners();
       reject(new Error(`Timed out waiting for Chromium DevTools endpoint.\nStderr:\n${stderrBuf}`));
     }, 20000);
 
@@ -857,24 +762,28 @@ async function launchChromium(spec: ChromiumLaunchSpec): Promise<SpawnedChromium
       stderrBuf += chunk.toString('utf8');
       const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
       if (match?.[1]) {
-        clearTimeout(timer);
+        cleanupListeners();
         resolve(match[1]);
       }
     };
 
-    child.stderr?.on('data', onData);
-    child.once('error', (err) => {
-      clearTimeout(timer);
+    const onError = (err: Error): void => {
+      cleanupListeners();
       reject(err);
-    });
-    child.once('exit', (code, signal) => {
-      clearTimeout(timer);
+    };
+
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      cleanupListeners();
       reject(
         new Error(
           `Chromium exited before DevTools became ready (code=${code}, signal=${signal}).\nStderr:\n${stderrBuf}`,
         ),
       );
-    });
+    };
+
+    child.stderr?.on('data', onData);
+    child.once('error', onError);
+    child.once('exit', onExit);
   }).catch(async (err) => {
     await stop();
     throw err;
@@ -951,23 +860,36 @@ class CdpClient {
   static async connect(wsUrl: string): Promise<CdpClient> {
     const ws = new WebSocket(wsUrl);
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Timed out connecting to CDP at ${wsUrl}`)), 10000);
-      ws.addEventListener(
-        'open',
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-      ws.addEventListener(
-        'error',
-        () => {
-          clearTimeout(timer);
-          reject(new Error(`Failed to open CDP WebSocket at ${wsUrl}`));
-        },
-        { once: true },
-      );
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onError);
+        ws.removeEventListener('close', onClose);
+      };
+      const onOpen = (): void => {
+        cleanup();
+        resolve();
+      };
+      const onError = (): void => {
+        cleanup();
+        reject(new Error(`Failed to open CDP WebSocket at ${wsUrl}`));
+      };
+      const onClose = (): void => {
+        cleanup();
+        reject(new Error(`CDP WebSocket closed before opening at ${wsUrl}`));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        try {
+          ws.close();
+        } catch {
+          // Ignore close errors after timeout
+        }
+        reject(new Error(`Timed out connecting to CDP at ${wsUrl}`));
+      }, 10000);
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onError, { once: true });
+      ws.addEventListener('close', onClose, { once: true });
     });
     return new CdpClient(ws);
   }
@@ -1059,7 +981,7 @@ async function resolvePageTargetWsUrl(debugPort: number): Promise<string> {
 }
 
 function appendCaptureQueryParam(baseUrl: string): string {
-  const u = new URL(baseUrl);
+  const u = new URL(validateHttpBaseUrl(baseUrl));
   u.searchParams.set('capture', '1');
   return u.toString();
 }
@@ -1338,7 +1260,7 @@ async function runCaptureCli(argv: readonly string[]): Promise<void> {
             const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
             framePngs.push(Buffer.from(String(shot.data ?? ''), 'base64'));
           }
-          finalPng = stitchHorizontalStripPng(framePngs, 4);
+          finalPng = await stitchHorizontalStripPng(framePngs, 4);
         } else {
           const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
           finalPng = Buffer.from(String(shot.data ?? ''), 'base64');

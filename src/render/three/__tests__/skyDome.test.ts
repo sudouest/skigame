@@ -428,7 +428,7 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(spriteDrawCounts[2]!).toBeLessThan(spriteDrawCounts[3]!);
   });
 
-  it('validates cloudSprites.png dimensions, disjoint CLOUD_SPRITE_RECTS, clean transparent margins, and transparent gutters', () => {
+  it('validates cloudSprites.png dimensions, disjoint CLOUD_SPRITE_RECTS, clean transparent margins, and transparent gutters', async () => {
     const pngPath = path.resolve(__dirname, '..', 'assets', 'cloudSprites.png');
     expect(fs.existsSync(pngPath)).toBe(true);
     const pngBytes = fs.readFileSync(pngPath);
@@ -460,7 +460,7 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
       }
     }
 
-    const decoded = decodeRgbaPng(pngBytes);
+    const decoded = await decodeRgbaPng(pngBytes);
     expect(decoded.width).toBe(CLOUD_SPRITE_SHEET_WIDTH);
     expect(decoded.height).toBe(CLOUD_SPRITE_SHEET_HEIGHT);
 
@@ -507,7 +507,7 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(nonZeroGutterPixels).toBe(0);
   });
 
-  it('draws procedural fallback sky textures synchronously and upgrades cloudTex asynchronously once cloudSprites.png decodes', () => {
+  it('defers 4096x1024 sky canvas allocation/upload until cloudSprites.png decodes (single upload) and falls back cleanly on error', () => {
     const drawImageCalls: Array<[number, number, number, number, number, number, number, number]> = [];
     const createdCanvases: Array<{ width: number; height: number; getContext: (kind: string) => unknown }> = [];
 
@@ -588,28 +588,42 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
       expect(cloudTex.colorSpace).toBe(THREE.NoColorSpace);
       expect(cloudTex.generateMipmaps).toBe(false);
       expect(createdCanvases).toHaveLength(1);
+      // Full 4096x1024 dimensions match WebGL2 immutable texStorage2D, while dataReady=false skips
+      // the boot-time 16 MiB GPU upload until cloudSprites decodes (PERF-ENT-04)
       expect(createdCanvases[0]!.width).toBe(FOLK_SKY_TEX_WIDTH);
       expect(createdCanvases[0]!.height).toBe(FOLK_SKY_TEX_HEIGHT);
+      expect(cloudTex.source.dataReady).toBe(false);
 
       expect(createdImages).toHaveLength(1);
       const cloudImg = createdImages[0]!;
       expect(cloudImg.src).toContain('cloudSprites');
       expect(drawImageCalls).toHaveLength(0);
 
-      // Mismatched dimensions must be ignored cleanly
+      // Mismatched dimensions must NOT sample the bad image, and must fall back to procedural clouds so dataReady becomes true
       const versionBeforeMismatch = cloudTex.version;
       cloudImg.naturalWidth = 512;
       cloudImg.naturalHeight = 128;
       cloudImg.onload?.();
       expect(drawImageCalls).toHaveLength(0);
-      expect(cloudTex.version).toBe(versionBeforeMismatch);
+      expect(cloudTex.source.dataReady).toBe(true);
+      expect(cloudTex.version).toBe(versionBeforeMismatch + 1);
 
-      // Valid 1024x256 sheet triggers sprite redraw and bumps cloudTex.version
+      // Valid 1024x256 sheet draws sprite clouds once, marks dataReady=true, and bumps cloudTex.version
+      cloudTex.source.dataReady = false;
+      const versionBeforeValid = cloudTex.version;
       cloudImg.naturalWidth = CLOUD_SPRITE_SHEET_WIDTH;
       cloudImg.naturalHeight = CLOUD_SPRITE_SHEET_HEIGHT;
       cloudImg.onload?.();
+      expect(cloudTex.source.dataReady).toBe(true);
       expect(drawImageCalls.length).toBeGreaterThanOrEqual(10);
-      expect(cloudTex.version).toBeGreaterThan(versionBeforeMismatch);
+      expect(cloudTex.version).toBe(versionBeforeValid + 1);
+
+      // Error fallback paints procedural clouds at full 4096x1024 and marks dataReady=true
+      cloudTex.source.dataReady = false;
+      const versionBeforeError = cloudTex.version;
+      cloudImg.onerror?.();
+      expect(cloudTex.source.dataReady).toBe(true);
+      expect(cloudTex.version).toBe(versionBeforeError + 1);
 
       // Disposed texture ignores late onload callbacks
       tracker.disposeAll();

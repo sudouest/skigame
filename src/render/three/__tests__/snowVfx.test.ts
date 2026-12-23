@@ -93,9 +93,9 @@ function approxEq(a: number, b: number, eps = 1e-4): boolean {
 }
 
 describe('SnowVfx world-space storybook weather spike', () => {
-  it('validates snowSprites.png (512x512 RGBA8, 4 non-empty folk cells, 4px cell padding, transparent 1px border, paper-cut snowflake holes)', () => {
+  it('validates snowSprites.png (512x512 RGBA8, 4 non-empty folk cells, 4px cell padding, transparent 1px border, paper-cut snowflake holes)', async () => {
     const pngPath = path.resolve(__dirname, '..', 'assets', 'snowSprites.png');
-    const decoded = decodeRgbaPng(fs.readFileSync(pngPath));
+    const decoded = await decodeRgbaPng(fs.readFileSync(pngPath));
     expect(decoded.width).toBe(SNOW_ATLAS_WIDTH);
     expect(decoded.height).toBe(SNOW_ATLAS_HEIGHT);
 

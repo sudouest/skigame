@@ -1,13 +1,22 @@
 /// <reference types="vite/client" />
+/// <reference path="../../vite-env.d.ts" />
 import * as THREE from 'three';
-import bearSpritesUrl from './assets/bearSprites.png';
-import bearWalkSpritesUrl from './assets/bearWalkSprites.png';
-import childBlueSpritesUrl from './assets/childBlueSprites.png';
-import childOchreSpritesUrl from './assets/childOchreSprites.png';
-import childSpritesUrl from './assets/childSprites.png';
-import childTealSpritesUrl from './assets/childTealSprites.png';
+import bearSpritesUrl from './assets/bearSprites.png?w=256&h=128&cols=2&rows=1&dilate=4&format=webp';
+import bearWalkSpritesUrl from './assets/bearWalkSprites.png?w=1024&h=128&cols=8&rows=1&dilate=4&format=webp';
+import childBlueSpritesUrl from './assets/childBlueSprites.png?w=512&h=128&cols=4&rows=1&dilate=4&format=webp';
+import childOchreSpritesUrl from './assets/childOchreSprites.png?w=512&h=128&cols=4&rows=1&dilate=4&format=webp';
+import childSpritesUrl from './assets/childSprites.png?w=512&h=128&cols=4&rows=1&dilate=4&format=webp';
+import childTealSpritesUrl from './assets/childTealSprites.png?w=512&h=128&cols=4&rows=1&dilate=4&format=webp';
 import type { GraphicsUtils } from './graphicsUtils';
-import { dilateAtlasEdges, type AtlasFrameRect } from './spriteAtlas';
+import {
+  copyCanvasRegionToFlippedRgba,
+  decodeImageForAtlasDraw,
+  dilateAtlasEdges,
+  uploadCanvasToFlippedDataTexture,
+  type AtlasFrameRect,
+} from './spriteAtlas';
+
+export { copyCanvasRegionToFlippedRgba };
 
 export const CHARACTER_ATLAS_WIDTH = 2048;
 export const CHARACTER_ATLAS_HEIGHT = 1024;
@@ -15,6 +24,10 @@ export const CHARACTER_ATLAS_COLS = 8;
 export const CHARACTER_ATLAS_ROWS = 4;
 export const CHARACTER_CELL_SIZE = 256;
 export const CHARACTER_CELL_PAD_PX = 4;
+
+const RUNTIME_CELL_SIZE = 128;
+const RUNTIME_ATLAS_WIDTH = CHARACTER_ATLAS_COLS * RUNTIME_CELL_SIZE;
+const RUNTIME_ATLAS_HEIGHT = CHARACTER_ATLAS_ROWS * RUNTIME_CELL_SIZE;
 
 export const CHILD_SPRITE_BASE_WIDTH_M = 1.8;
 export const CHILD_SPRITE_BASE_HEIGHT_M = 1.8;
@@ -459,35 +472,10 @@ function drawCharacterBearFallback(
 }
 
 /**
- * Copies a top-down Canvas2D RGBA buffer region into a bottom-up `DataTexture` RGBA buffer
- * (`flipY = false`) so dilated `alpha === 0` RGB texels reach WebGL intact without Canvas2D
- * premultiplied `putImageData` zeroing.
- */
-export function copyCanvasRegionToFlippedRgba(
-  srcRgba: Uint8ClampedArray | Uint8Array,
-  srcW: number,
-  srcH: number,
-  dstRgba: Uint8Array,
-  dstW: number,
-  dstH: number,
-  dstTopX: number,
-  dstTopY: number,
-): void {
-  const rowBytes = srcW * 4;
-  for (let sy = 0; sy < srcH; sy++) {
-    const glY = dstH - 1 - (dstTopY + sy);
-    if (glY < 0 || glY >= dstH) continue;
-    const srcStart = sy * rowBytes;
-    const dstStart = (glY * dstW + dstTopX) * 4;
-    dstRgba.set(srcRgba.subarray(srcStart, srcStart + rowBytes), dstStart);
-  }
-}
-
-/**
- * Generates the dedicated 2.5D animated character sprite atlas (`2048x1024`, 8x4 cells of 256x256)
- * backed by `THREE.DataTexture` (preserving dilated `alpha === 0` RGB edges without Canvas2D
- * premultiplication loss), drawing immediate procedural fallbacks and upgrading each strip in
- * `CHARACTER_SPRITE_STRIPS` asynchronously once decoded.
+ * Generates the dedicated 2.5D animated character sprite atlas (`1024x512` runtime DataTexture,
+ * 8x4 cells of 128x128 aligned to `CHARACTER_ATLAS_FRAMES` normalized UVs), drawing immediate
+ * procedural fallbacks and upgrading each strip in `CHARACTER_SPRITE_STRIPS` asynchronously with
+ * coalesced GPU uploads (at most 1 upload once all strips decode instead of 6 separate mipmap rebuilds).
  */
 export function createCharacterSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -512,15 +500,19 @@ export function createCharacterSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Tex
   }
 
   const canvas = document.createElement('canvas');
-  canvas.width = CHARACTER_ATLAS_WIDTH;
-  canvas.height = CHARACTER_ATLAS_HEIGHT;
+  canvas.width = RUNTIME_ATLAS_WIDTH;
+  canvas.height = RUNTIME_ATLAS_HEIGHT;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Failed to create 2D context for CharacterBillboardAtlas');
   }
 
-  ctx.clearRect(0, 0, CHARACTER_ATLAS_WIDTH, CHARACTER_ATLAS_HEIGHT);
-
+  ctx.clearRect(0, 0, RUNTIME_ATLAS_WIDTH, RUNTIME_ATLAS_HEIGHT);
+  ctx.save();
+  if (typeof ctx.scale === 'function') {
+    const fallbackScale = RUNTIME_CELL_SIZE / CHARACTER_CELL_SIZE;
+    ctx.scale(fallbackScale, fallbackScale);
+  }
   for (const strip of CHARACTER_SPRITE_STRIPS) {
     strip.drawFallback?.(
       ctx,
@@ -528,26 +520,13 @@ export function createCharacterSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Tex
       strip.row * CHARACTER_CELL_SIZE,
     );
   }
+  ctx.restore();
 
-  const imgData = ctx.getImageData(0, 0, CHARACTER_ATLAS_WIDTH, CHARACTER_ATLAS_HEIGHT);
-  dilateAtlasEdges(imgData.data, CHARACTER_ATLAS_WIDTH, CHARACTER_ATLAS_HEIGHT, 6);
-
-  const atlasPixels = new Uint8Array(CHARACTER_ATLAS_WIDTH * CHARACTER_ATLAS_HEIGHT * 4);
-  copyCanvasRegionToFlippedRgba(
-    imgData.data,
-    CHARACTER_ATLAS_WIDTH,
-    CHARACTER_ATLAS_HEIGHT,
-    atlasPixels,
-    CHARACTER_ATLAS_WIDTH,
-    CHARACTER_ATLAS_HEIGHT,
-    0,
-    0,
-  );
-
+  const atlasPixels = new Uint8Array(RUNTIME_ATLAS_WIDTH * RUNTIME_ATLAS_HEIGHT * 4);
   const texture = new THREE.DataTexture(
     atlasPixels,
-    CHARACTER_ATLAS_WIDTH,
-    CHARACTER_ATLAS_HEIGHT,
+    RUNTIME_ATLAS_WIDTH,
+    RUNTIME_ATLAS_HEIGHT,
     THREE.RGBAFormat,
     THREE.UnsignedByteType,
   );
@@ -557,52 +536,122 @@ export function createCharacterSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Tex
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = true;
   texture.flipY = false;
-  texture.needsUpdate = true;
+  uploadCanvasToFlippedDataTexture(
+    ctx,
+    RUNTIME_ATLAS_WIDTH,
+    RUNTIME_ATLAS_HEIGHT,
+    atlasPixels,
+    texture,
+    2,
+  );
   gfx.markAsCache(texture, 'CharacterBillboardAtlas');
 
   let disposed = false;
+  let dirty = false;
+  let settledCount = 0;
+  let flushScheduled = false;
+  let flushRafId: number | null = null;
+  const totalStrips = CHARACTER_SPRITE_STRIPS.length;
+
+  const cancelScheduledFlush = (): void => {
+    if (flushRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(flushRafId);
+    }
+    flushRafId = null;
+    flushScheduled = false;
+  };
+
+  const flushUpload = (): void => {
+    flushRafId = null;
+    flushScheduled = false;
+    if (disposed || !dirty) return;
+    dirty = false;
+    texture.needsUpdate = true;
+  };
+
+  const scheduleFlush = (): void => {
+    if (disposed || !dirty) return;
+    if (settledCount >= totalStrips) {
+      cancelScheduledFlush();
+      flushUpload();
+      return;
+    }
+    if (flushScheduled) return;
+    flushScheduled = true;
+    if (typeof requestAnimationFrame === 'function') {
+      flushRafId = requestAnimationFrame(flushUpload);
+    } else {
+      queueMicrotask(flushUpload);
+    }
+  };
+
   texture.addEventListener('dispose', () => {
     disposed = true;
+    cancelScheduledFlush();
   });
 
   if (typeof Image !== 'undefined') {
+    const isDisposed = (): boolean => disposed;
+    const stripCanvas = document.createElement('canvas');
+
     for (const strip of CHARACTER_SPRITE_STRIPS) {
-      const expectedW = strip.frameCount * CHARACTER_CELL_SIZE;
-      const expectedH = CHARACTER_CELL_SIZE;
+      const fullW = strip.frameCount * CHARACTER_CELL_SIZE;
+      const fullH = CHARACTER_CELL_SIZE;
+      const dstW = strip.frameCount * RUNTIME_CELL_SIZE;
+      const dstH = RUNTIME_CELL_SIZE;
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
         if (disposed) return;
         const srcW = img.naturalWidth || img.width;
         const srcH = img.naturalHeight || img.height;
-        if (srcW !== expectedW || srcH !== expectedH) {
+        const matchesRuntime = srcW === dstW && srcH === dstH;
+        const matchesMaster = srcW === fullW && srcH === fullH;
+        if (!matchesRuntime && !matchesMaster) {
+          settledCount++;
+          if (dirty && settledCount >= totalStrips) {
+            scheduleFlush();
+          }
           return;
         }
 
-        const stripCanvas = document.createElement('canvas');
-        stripCanvas.width = expectedW;
-        stripCanvas.height = expectedH;
-        const stripCtx = stripCanvas.getContext('2d');
-        if (!stripCtx) return;
+        decodeImageForAtlasDraw(img, isDisposed, (source) => {
+          stripCanvas.width = dstW;
+          stripCanvas.height = dstH;
+          const stripCtx = stripCanvas.getContext('2d');
+          if (!stripCtx) {
+            settledCount++;
+            if (dirty && settledCount >= totalStrips) {
+              scheduleFlush();
+            }
+            return;
+          }
 
-        stripCtx.clearRect(0, 0, expectedW, expectedH);
-        stripCtx.drawImage(img, 0, 0, expectedW, expectedH);
-        const stripData = stripCtx.getImageData(0, 0, expectedW, expectedH);
-        dilateAtlasEdges(stripData.data, expectedW, expectedH, 6);
-        copyCanvasRegionToFlippedRgba(
-          stripData.data,
-          expectedW,
-          expectedH,
-          atlasPixels,
-          CHARACTER_ATLAS_WIDTH,
-          CHARACTER_ATLAS_HEIGHT,
-          strip.col * CHARACTER_CELL_SIZE,
-          strip.row * CHARACTER_CELL_SIZE,
-        );
-        texture.needsUpdate = true;
+          stripCtx.clearRect(0, 0, dstW, dstH);
+          stripCtx.drawImage(source, 0, 0, dstW, dstH);
+          const stripData = stripCtx.getImageData(0, 0, dstW, dstH);
+          dilateAtlasEdges(stripData.data, dstW, dstH, 2);
+          copyCanvasRegionToFlippedRgba(
+            stripData.data,
+            dstW,
+            dstH,
+            atlasPixels,
+            RUNTIME_ATLAS_WIDTH,
+            RUNTIME_ATLAS_HEIGHT,
+            strip.col * RUNTIME_CELL_SIZE,
+            strip.row * RUNTIME_CELL_SIZE,
+          );
+          dirty = true;
+          settledCount++;
+          scheduleFlush();
+        });
       };
       img.onerror = () => {
         // Keep procedural fallback silently if image decode fails.
+        settledCount++;
+        if (dirty && settledCount >= totalStrips) {
+          scheduleFlush();
+        }
       };
       img.src = strip.url;
     }

@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
+/// <reference path="../../../vite-env.d.ts" />
 import * as THREE from 'three';
 import { clamp } from '../../../core/math';
-import cloudSpritesUrl from '../assets/cloudSprites.png';
+import cloudSpritesUrl from '../assets/cloudSprites.png?pad=0&format=webp';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { makeHeadlessFallbackTexture } from './proceduralModelUtils';
 
@@ -537,6 +538,10 @@ export function createFolkSkyTextures(gfx: GraphicsUtils): FolkSkyTextures {
     configurePanoramicSkyTexture(cloudTex, true);
   } else {
     const canvas = document.createElement('canvas');
+    const hasAsyncImage = typeof Image !== 'undefined';
+    // Keep full 4096x1024 dimensions so WebGL2 texStorage2D allocates matching immutable storage once,
+    // while setting source.dataReady = false to skip the boot-time 16 MiB texSubImage2D transfer and
+    // redundant procedural paint until cloudSprites finishes decoding (or errors) (PERF-ENT-04).
     canvas.width = FOLK_SKY_TEX_WIDTH;
     canvas.height = FOLK_SKY_TEX_HEIGHT;
     const ctx = canvas.getContext('2d');
@@ -544,9 +549,15 @@ export function createFolkSkyTextures(gfx: GraphicsUtils): FolkSkyTextures {
       throw new Error('Failed to create 2D context for FolkSkyCloudsTex');
     }
 
-    drawFolkSkyClouds(ctx);
+    if (!hasAsyncImage) {
+      drawFolkSkyClouds(ctx);
+    }
+
     cloudTex = new THREE.CanvasTexture(canvas);
     cloudTex.name = 'FolkSkyCloudsTex';
+    if (hasAsyncImage) {
+      cloudTex.source.dataReady = false;
+    }
     configurePanoramicSkyTexture(cloudTex, true);
     gfx.markAsCache(cloudTex, 'FolkSkyCloudsTex');
 
@@ -555,7 +566,13 @@ export function createFolkSkyTextures(gfx: GraphicsUtils): FolkSkyTextures {
       disposed = true;
     });
 
-    if (typeof Image !== 'undefined') {
+    if (hasAsyncImage) {
+      const commitProceduralFallback = (): void => {
+        if (disposed) return;
+        drawFolkSkyClouds(ctx);
+        cloudTex.source.dataReady = true;
+        cloudTex.needsUpdate = true;
+      };
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
@@ -563,14 +580,14 @@ export function createFolkSkyTextures(gfx: GraphicsUtils): FolkSkyTextures {
         const srcW = img.naturalWidth || img.width;
         const srcH = img.naturalHeight || img.height;
         if (srcW !== CLOUD_SPRITE_SHEET_WIDTH || srcH !== CLOUD_SPRITE_SHEET_HEIGHT) {
+          commitProceduralFallback();
           return;
         }
         drawFolkSkyClouds(ctx, CLOUD_TOTAL_DENSITY, CLOUD_TYPE_PROPORTIONS, img);
+        cloudTex.source.dataReady = true;
         cloudTex.needsUpdate = true;
       };
-      img.onerror = () => {
-        // Keep procedural fallback clouds silently if image decode fails.
-      };
+      img.onerror = commitProceduralFallback;
       img.src = cloudSpritesUrl;
     }
   }

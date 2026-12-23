@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { GraphicsUtils } from '../graphicsUtils';
 import {
   buildMergedColoredGeometry,
   buildTaperedPostGeometry,
@@ -2299,18 +2300,92 @@ function buildClockworkCharacter(palette: readonly string[]): SkierCharacterGeom
   };
 }
 
-/**
- * Builds bespoke flat-shaded vertex-colored 3D character geometries with `aSmoothNormal`
- * for the requested folk-tale skier variant, plus optional unlit glow geometries.
- */
-export function buildSkierCharacterGeometries(
-  variant: SkierVariant | string,
-  palette?: readonly string[],
-): SkierCharacterGeometries {
-  const resolved = resolveSkierVariant(variant);
-  const resolvedPalette =
-    palette && palette.length > 0 ? palette : DEFAULT_PALETTES[resolved];
+const MAX_BLUEPRINT_CACHE_ENTRIES = 24;
+const SKIER_BLUEPRINT_CACHE = new Map<string, SkierCharacterGeometries>();
+const SKIER_GPU_GEOMETRY_CACHE = new WeakMap<
+  GraphicsUtils,
+  Map<string, SkierCharacterGeometries>
+>();
 
+function cloneGeometryShell(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!src.boundingBox) src.computeBoundingBox();
+  if (!src.boundingSphere) src.computeBoundingSphere();
+  const dst = new THREE.BufferGeometry();
+  dst.name = src.name;
+  // Fresh BufferAttribute wrappers share immutable TypedArrays while keeping GPU disposal isolated.
+  for (const [key, attr] of Object.entries(src.attributes)) {
+    dst.setAttribute(
+      key,
+      attr instanceof THREE.BufferAttribute
+        ? new THREE.BufferAttribute(attr.array, attr.itemSize, attr.normalized)
+        : attr.clone(),
+    );
+  }
+  if (src.index) {
+    dst.setIndex(
+      new THREE.BufferAttribute(src.index.array, src.index.itemSize, src.index.normalized),
+    );
+  }
+  for (const g of src.groups) {
+    dst.addGroup(g.start, g.count, g.materialIndex);
+  }
+  dst.boundingBox = src.boundingBox ? src.boundingBox.clone() : null;
+  dst.boundingSphere = src.boundingSphere ? src.boundingSphere.clone() : null;
+  return dst;
+}
+
+function mapAnimatedSegment(
+  seg: SkierAnimatedSegmentDef,
+  fn: (geo: THREE.BufferGeometry) => THREE.BufferGeometry,
+): SkierAnimatedSegmentDef {
+  return {
+    id: seg.id,
+    pivot: seg.pivot,
+    geo: fn(seg.geo),
+    glowGeo: seg.glowGeo ? fn(seg.glowGeo) : undefined,
+    glowName: seg.glowName,
+  };
+}
+
+function mapSkierGeometries(
+  geos: SkierCharacterGeometries,
+  fn: (geo: THREE.BufferGeometry) => THREE.BufferGeometry,
+): SkierCharacterGeometries {
+  const a = geos.animated;
+  return {
+    leftSkiGeo: fn(geos.leftSkiGeo),
+    rightSkiGeo: fn(geos.rightSkiGeo),
+    leftLegGeo: fn(geos.leftLegGeo),
+    rightLegGeo: fn(geos.rightLegGeo),
+    upperBodyGeo: fn(geos.upperBodyGeo),
+    headGeo: fn(geos.headGeo),
+    leftArmGeo: fn(geos.leftArmGeo),
+    rightArmGeo: fn(geos.rightArmGeo),
+    headGlowGeo: geos.headGlowGeo ? fn(geos.headGlowGeo) : undefined,
+    rightArmGlowGeo: geos.rightArmGlowGeo ? fn(geos.rightArmGlowGeo) : undefined,
+    animated: a
+      ? {
+          foxTail: a.foxTail?.map((s) => mapAnimatedSegment(s, fn)),
+          foxScarf: a.foxScarf?.map((s) => mapAnimatedSegment(s, fn)),
+          jackalopeUpperScarf: a.jackalopeUpperScarf?.map((s) => mapAnimatedSegment(s, fn)),
+          jackalopeLowerScarf: a.jackalopeLowerScarf?.map((s) => mapAnimatedSegment(s, fn)),
+          jackalopeLeftEar: a.jackalopeLeftEar
+            ? mapAnimatedSegment(a.jackalopeLeftEar, fn)
+            : undefined,
+          jackalopeRightEar: a.jackalopeRightEar
+            ? mapAnimatedSegment(a.jackalopeRightEar, fn)
+            : undefined,
+          badgerLantern: a.badgerLantern ? mapAnimatedSegment(a.badgerLantern, fn) : undefined,
+          gnomeHat: a.gnomeHat?.map((s) => mapAnimatedSegment(s, fn)),
+        }
+      : undefined,
+  };
+}
+
+function buildSkierCharacterUncached(
+  resolved: SkierVariant,
+  resolvedPalette: readonly string[],
+): SkierCharacterGeometries {
   switch (resolved) {
     case 'fox':
       return buildFoxCharacter(resolvedPalette);
@@ -2325,4 +2400,74 @@ export function buildSkierCharacterGeometries(
     case 'clockwork':
       return buildClockworkCharacter(resolvedPalette);
   }
+}
+
+function getOrBuildSkierPrototype(
+  cacheKey: string,
+  resolved: SkierVariant,
+  resolvedPalette: readonly string[],
+): SkierCharacterGeometries {
+  let proto = SKIER_BLUEPRINT_CACHE.get(cacheKey);
+  if (!proto) {
+    proto = buildSkierCharacterUncached(resolved, resolvedPalette);
+    if (SKIER_BLUEPRINT_CACHE.size >= MAX_BLUEPRINT_CACHE_ENTRIES) {
+      const oldestKey = SKIER_BLUEPRINT_CACHE.keys().next().value;
+      if (oldestKey !== undefined) {
+        SKIER_BLUEPRINT_CACHE.delete(oldestKey);
+      }
+    }
+    SKIER_BLUEPRINT_CACHE.set(cacheKey, proto);
+  }
+  return proto;
+}
+
+/**
+ * Builds bespoke flat-shaded vertex-colored 3D character geometries with `aSmoothNormal`
+ * for the requested folk-tale skier variant, plus optional unlit glow geometries.
+ *
+ * Uses a bounded CPU prototype cache (zero-copy `BufferAttribute` shell cloning) so repeated
+ * character switches construct in `< 1 ms` with zero GPU leaks. When `gfx` is supplied, also
+ * caches and marks the GPU `BufferGeometry` set via `GraphicsUtils.markAsCache` scoped to `gfx`.
+ */
+export function buildSkierCharacterGeometries(
+  variant: SkierVariant | string,
+  palette?: readonly string[],
+  gfx?: GraphicsUtils,
+): SkierCharacterGeometries {
+  const resolved = resolveSkierVariant(variant);
+  const resolvedPalette =
+    palette && palette.length > 0 ? palette : DEFAULT_PALETTES[resolved];
+  const cacheKey = `${resolved}:${resolvedPalette.join(',')}`;
+
+  if (gfx) {
+    let gpuMap = SKIER_GPU_GEOMETRY_CACHE.get(gfx);
+    if (!gpuMap) {
+      gpuMap = new Map<string, SkierCharacterGeometries>();
+      SKIER_GPU_GEOMETRY_CACHE.set(gfx, gpuMap);
+    }
+    const cachedGpu = gpuMap.get(cacheKey);
+    if (cachedGpu) {
+      return cachedGpu;
+    }
+
+    const proto = getOrBuildSkierPrototype(cacheKey, resolved, resolvedPalette);
+    const geos = mapSkierGeometries(proto, (geo) => {
+      const shell = cloneGeometryShell(geo);
+      gfx.markAsCache(shell, shell.name);
+      return shell;
+    });
+    gpuMap.set(cacheKey, geos);
+    const activeMap = gpuMap;
+    geos.upperBodyGeo.addEventListener('dispose', () => {
+      if (activeMap.get(cacheKey) === geos) {
+        activeMap.delete(cacheKey);
+      }
+    });
+    return geos;
+  }
+
+  return mapSkierGeometries(
+    getOrBuildSkierPrototype(cacheKey, resolved, resolvedPalette),
+    cloneGeometryShell,
+  );
 }

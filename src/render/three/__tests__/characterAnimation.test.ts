@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { decodeRgbaPng } from '../../../../scripts/importSpriteStrip';
 import { getDeliveryZoneDef } from '../../../content/deliveryZones';
+import type { DeliveryZoneDef } from '../../../content/types';
 import { CHARACTER_SCALE_TUNING } from '../../../content/visibilityTuning';
 import { hashCoords2DU32 } from '../../../core/rng';
 import {
@@ -78,36 +79,6 @@ function expandThreeShaderIncludes(source: string): string {
     result = next;
   }
   return result;
-}
-
-function decodeRgbaPng(pngBytes: Buffer): { width: number; height: number; rgba: Uint8Array } {
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  const idatParts: Buffer[] = [];
-  while (offset + 8 <= pngBytes.length) {
-    const len = pngBytes.readUInt32BE(offset);
-    const tag = pngBytes.subarray(offset + 4, offset + 8).toString('ascii');
-    const data = pngBytes.subarray(offset + 8, offset + 8 + len);
-    if (tag === 'IHDR') {
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-    } else if (tag === 'IDAT') {
-      idatParts.push(data);
-    } else if (tag === 'IEND') {
-      break;
-    }
-    offset += 12 + len;
-  }
-  const raw = zlib.inflateSync(Buffer.concat(idatParts));
-  const rgba = new Uint8Array(width * height * 4);
-  const stride = width * 4;
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (stride + 1)];
-    expect(filter).toBe(0);
-    rgba.set(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)), y * stride);
-  }
-  return { width, height, rgba };
 }
 
 function createMinimalSimState(
@@ -188,7 +159,7 @@ function createMinimalSimState(
 }
 
 describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', () => {
-  it('validates CHARACTER_ATLAS_FRAMES UV layout, CHARACTER_SPRITE_STRIPS, and all 5 padded/dilated 1024x256 RGBA character PNGs', () => {
+  it('validates CHARACTER_ATLAS_FRAMES UV layout, CHARACTER_SPRITE_STRIPS, and all 5 padded/dilated 1024x256 RGBA character PNGs', async () => {
     expect(CHARACTER_ATLAS_WIDTH).toBe(2048);
     expect(CHARACTER_ATLAS_HEIGHT).toBe(1024);
     expect(CHARACTER_ATLAS_COLS).toBe(8);
@@ -285,12 +256,14 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
     expect(tracker.getStats().activeTextures).toBe(0);
     expect(tracker.getStats().cachedTextures).toBe(0);
 
-    // Mocked-DOM async Image.onload upgrade & dispose cancellation verification
+    // Mocked-DOM async Image.onload batched upgrade & dispose cancellation verification
     const createdImgs: Array<{
       onload: (() => void) | null;
       onerror: (() => void) | null;
       naturalWidth: number;
       naturalHeight: number;
+      width: number;
+      height: number;
       src: string;
     }> = [];
     const origDoc = (globalThis as { document?: unknown }).document;
@@ -305,6 +278,7 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
             drawImage() {},
             save() {},
             restore() {},
+            scale() {},
             beginPath() {},
             roundRect() {},
             arc() {},
@@ -322,10 +296,10 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
       };
       (globalThis as { Image: unknown }).Image = class MockImage {
         decoding = 'async';
-        naturalWidth = 1024;
-        naturalHeight = 256;
-        width = 1024;
-        height = 256;
+        naturalWidth = 512;
+        naturalHeight = 128;
+        width = 512;
+        height = 128;
         onload: (() => void) | null = null;
         onerror: (() => void) | null = null;
         private _src = '';
@@ -343,12 +317,34 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
       const domAtlas = createCharacterSpriteAtlasTexture(domGfx) as THREE.DataTexture;
       expect(createdImgs).toHaveLength(6);
       const verBefore = domAtlas.version;
-      createdImgs[0]!.onload?.();
+
+      // Load all 6 strips (mix of downsampled 128px-cell and master 256px-cell dims):
+      // uploads must coalesce into a SINGLE GPU upload once all strips settle!
+      const stripDims: ReadonlyArray<[number, number]> = [
+        [512, 128], // red (downsampled)
+        [1024, 256], // teal (master)
+        [512, 128], // blue (downsampled)
+        [512, 128], // ochre (downsampled)
+        [256, 128], // bear (downsampled)
+        [1024, 128], // bear_walk (downsampled)
+      ];
+      for (let idx = 0; idx < 5; idx++) {
+        createdImgs[idx]!.naturalWidth = stripDims[idx]![0];
+        createdImgs[idx]!.naturalHeight = stripDims[idx]![1];
+        createdImgs[idx]!.onload?.();
+      }
+      // First 5 strips defer upload to coalesced flush (no 5x redundant uploads)
+      expect(domAtlas.version).toBe(verBefore);
+      // 6th strip completes the batch -> flushes once immediately!
+      createdImgs[5]!.naturalWidth = stripDims[5]![0];
+      createdImgs[5]!.naturalHeight = stripDims[5]![1];
+      createdImgs[5]!.onload?.();
       expect(domAtlas.version).toBe(verBefore + 1);
-      // Disposing cancels subsequent strip upgrades
+
+      // Disposing cancels subsequent strip upgrades and any pending flush
       domTracker.disposeAll();
       const verAfterDispose = domAtlas.version;
-      createdImgs[1]!.onload?.();
+      createdImgs[0]!.onload?.();
       expect(domAtlas.version).toBe(verAfterDispose);
     } finally {
       if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
@@ -383,7 +379,7 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
       expect(bytes[24]).toBe(8);
       expect(bytes[25]).toBe(6);
 
-      const decoded = decodeRgbaPng(bytes);
+      const decoded = await decodeRgbaPng(bytes);
       expect(decoded.width).toBe(expectedW);
       expect(decoded.height).toBe(256);
 
@@ -1116,5 +1112,32 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
     );
 
     tracker.disposeAll();
+  });
+
+  it('BUG-ENT-09 regression: resolveChildVariant wraps modulo free slot count and never returns a pinned duplicate', () => {
+    const zoneDef = {
+      id: 'pinned_plus_three_auto',
+      childVisuals: [
+        { kind: 'procedural', variant: 'child_red' },
+        { kind: 'procedural', variant: 'child_teal' },
+        { kind: 'procedural', variant: 'child_auto' },
+        { kind: 'procedural', variant: 'child_auto' },
+        { kind: 'procedural', variant: 'child_auto' },
+      ],
+    } as unknown as DeliveryZoneDef;
+
+    for (let hash = 0; hash < 64; hash++) {
+      expect(resolveChildVariant(zoneDef, 0, hash)).toBe('red');
+      expect(resolveChildVariant(zoneDef, 1, hash)).toBe('teal');
+      for (const unpinnedIdx of [2, 3, 4, 5]) {
+        const picked = resolveChildVariant(zoneDef, unpinnedIdx, hash);
+        expect(picked).not.toBe('red');
+        expect(picked).not.toBe('teal');
+        expect(['blue', 'ochre']).toContain(picked);
+      }
+      // First two unpinned slots receive distinct free variants, then cycle cleanly
+      expect(resolveChildVariant(zoneDef, 2, hash)).not.toBe(resolveChildVariant(zoneDef, 3, hash));
+      expect(resolveChildVariant(zoneDef, 4, hash)).toBe(resolveChildVariant(zoneDef, 2, hash));
+    }
   });
 });
