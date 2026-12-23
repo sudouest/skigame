@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fbm2D, gradientNoise2D, ridgedNoise2D, smoothRidgedNoise2D } from './noise';
+import { fbm2D, gradientNoise2D, gradientNoise2DFast, ridgedNoise2D, smoothRidgedNoise2D } from './noise';
 
 describe('2D deterministic noise', () => {
   it('is deterministic for identical coordinates and seeds, and sensitive to seed changes', () => {
@@ -271,5 +271,23 @@ describe('2D deterministic noise', () => {
     expect(smoothRidgedNoise2D(1.35, -2.72, 9, 3, -1, 0)).toBe(
       smoothRidgedNoise2D(1.35, -2.72, 9, 3, 2.0, 0.5),
     );
+  });
+
+  it('gradientNoise2DFast matches gradientNoise2D bit-for-bit on finite inputs', () => {
+    const seeds = [0, 1, 101, 202, -42, 0x7fffffff];
+    for (const seed of seeds) {
+      for (let ix = -15; ix <= 15; ix++) {
+        for (let iz = -15; iz <= 15; iz++) {
+          const x = ix * 17.37 - 50000.25;
+          const z = iz * 19.41 + 12000.75;
+          expect(gradientNoise2DFast(x, z, seed | 0)).toBe(gradientNoise2D(x, z, seed));
+        }
+      }
+    }
+
+    // Finite coordinates whose high-octave `x * freq` overflows to Infinity return 0 (never NaN)
+    expect(fbm2D(1e308, 0, 7, 3, 2.0, 0.5)).toBe(0);
+    expect(smoothRidgedNoise2D(1e308, 0, 7, 3, 2.0, 0.5)).toBe(0);
+    expect(ridgedNoise2D(1e308, 0, 7, 3, 2.0, 0.5)).toBe(0);
   });
 });

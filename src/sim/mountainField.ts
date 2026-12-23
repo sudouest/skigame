@@ -28,6 +28,7 @@ import {
   createCorridorReliefAccum,
   createCorridorReliefOut,
   evaluateOuterValleyRim,
+  expandSpineBounds,
   finalizeCorridorRelief,
   GRID_SKIP_PROJ_EDGE_DIST_M,
   MACRO_FAR_BLEND_START_SQ,
@@ -113,6 +114,7 @@ export class MountainField implements TerrainFieldView {
   private readonly evalSpinesScratch: SpineView[] = [];
   private readonly reliefAccum = createCorridorReliefAccum();
   private readonly reliefOut = createCorridorReliefOut();
+  private readonly boundsScratch = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
   private interiorSinglePisteSpine: SpineView | null = null;
 
   private readonly pistePassOut = {
@@ -170,6 +172,21 @@ export class MountainField implements TerrainFieldView {
       this.originOffsetY = oy;
     }
     this.originOffsetZ = oz;
+  }
+
+  /**
+   * Translates floating-origin offsets and shifts the flattened TerrainMacroCache in place
+   * after `TrailWindow.rebaseOrigin(dx, dy, dz)` without triggering a full cache rebuild.
+   */
+  shiftOrigin(dx: number, dy: number, dz: number): void {
+    if (dx === 0 && dy === 0 && dz === 0) return;
+    const prevX = this.originOffsetX;
+    const prevY = this.originOffsetY;
+    const prevZ = this.originOffsetZ;
+    this.originOffsetX = prevX + dx;
+    this.originOffsetY = prevY + dy;
+    this.originOffsetZ = prevZ + dz;
+    this.macroCache.shiftOrigin(dx, dy, dz, prevX, prevY, prevZ);
   }
 
   collectSpinesInBounds(
@@ -1142,51 +1159,15 @@ export class MountainField implements TerrainFieldView {
       this._dirtyRects.length = 0;
       const spines = this.spineSource.elevationSpines;
       if (spines.length > 0) {
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minZ = Infinity;
-        let maxZ = -Infinity;
+        const b = this.boundsScratch;
         for (let i = 0; i < spines.length; i++) {
-          const sp = spines[i]!;
-          if (sp.boundsMinX < minX) minX = sp.boundsMinX;
-          if (sp.boundsMaxX > maxX) maxX = sp.boundsMaxX;
-          if (sp.boundsMinZ < minZ) minZ = sp.boundsMinZ;
-          if (sp.boundsMaxZ > maxZ) maxZ = sp.boundsMaxZ;
-          const mn = sp.macroNodes;
-          if (mn !== undefined) {
-            if (mn.useUpstreamExt && mn.upBoundsMinX <= mn.upBoundsMaxX) {
-              if (mn.upBoundsMinX < minX) minX = mn.upBoundsMinX;
-              if (mn.upBoundsMaxX > maxX) maxX = mn.upBoundsMaxX;
-              if (mn.upBoundsMinZ < minZ) minZ = mn.upBoundsMinZ;
-              if (mn.upBoundsMaxZ > maxZ) maxZ = mn.upBoundsMaxZ;
-            }
-            if (mn.useDownstreamExt && mn.downBoundsMinX <= mn.downBoundsMaxX) {
-              if (mn.downBoundsMinX < minX) minX = mn.downBoundsMinX;
-              if (mn.downBoundsMaxX > maxX) maxX = mn.downBoundsMaxX;
-              if (mn.downBoundsMinZ < minZ) minZ = mn.downBoundsMinZ;
-              if (mn.downBoundsMaxZ > maxZ) maxZ = mn.downBoundsMaxZ;
-            }
-          }
-          const cl = sp.corridorLeft;
-          if (cl !== undefined && cl.boundsMinX <= cl.boundsMaxX) {
-            if (cl.boundsMinX < minX) minX = cl.boundsMinX;
-            if (cl.boundsMaxX > maxX) maxX = cl.boundsMaxX;
-            if (cl.boundsMinZ < minZ) minZ = cl.boundsMinZ;
-            if (cl.boundsMaxZ > maxZ) maxZ = cl.boundsMaxZ;
-          }
-          const cr = sp.corridorRight;
-          if (cr !== undefined && cr.boundsMinX <= cr.boundsMaxX) {
-            if (cr.boundsMinX < minX) minX = cr.boundsMinX;
-            if (cr.boundsMaxX > maxX) maxX = cr.boundsMaxX;
-            if (cr.boundsMinZ < minZ) minZ = cr.boundsMinZ;
-            if (cr.boundsMaxZ > maxZ) maxZ = cr.boundsMaxZ;
-          }
+          expandSpineBounds(spines[i]!, b, i === 0);
         }
         this._dirtyRects.push({
-          minAbsX: minX - _MACRO_WIN_OUT_M + this.originOffsetX,
-          maxAbsX: maxX + _MACRO_WIN_OUT_M + this.originOffsetX,
-          minAbsZ: minZ - _MACRO_WIN_OUT_M + this.originOffsetZ,
-          maxAbsZ: maxZ + _MACRO_WIN_OUT_M + this.originOffsetZ,
+          minAbsX: b.minX - _MACRO_WIN_OUT_M + this.originOffsetX,
+          maxAbsX: b.maxX + _MACRO_WIN_OUT_M + this.originOffsetX,
+          minAbsZ: b.minZ - _MACRO_WIN_OUT_M + this.originOffsetZ,
+          maxAbsZ: b.maxZ + _MACRO_WIN_OUT_M + this.originOffsetZ,
         });
       }
     } else {
@@ -1264,7 +1245,11 @@ export class MountainField implements TerrainFieldView {
   private internStageId(stageId: string): number {
     const existing = this.stageIdToIndex.get(stageId);
     if (existing !== undefined) return existing;
-    const nextIdx = Math.min(255, this._stageIdTable.length);
+    if (this._stageIdTable.length >= 256) {
+      this.stageIdToIndex.set(stageId, 255);
+      return 255;
+    }
+    const nextIdx = this._stageIdTable.length;
     this._stageIdTable.push(stageId);
     this.stageIdToIndex.set(stageId, nextIdx);
     return nextIdx;

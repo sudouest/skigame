@@ -42,6 +42,7 @@ import {
   type SegmentLandmarkRequirement,
   type SpineFrameOut,
   type SpineProjectionOut,
+  type SpineView,
 } from './contracts';
 import type { EntityPools } from './entityPools';
 import {
@@ -223,9 +224,8 @@ export class LayoutEngine {
   private readonly arcY = new Float64Array(MAX_ARC_STEPS);
   private readonly arcZ = new Float64Array(MAX_ARC_STEPS);
   private readonly arcGroundY = new Float64Array(MAX_ARC_STEPS);
-  private readonly arcNormalX = new Float32Array(MAX_ARC_STEPS);
-  private readonly arcNormalY = new Float32Array(MAX_ARC_STEPS);
-  private readonly arcNormalZ = new Float32Array(MAX_ARC_STEPS);
+  private readonly bakeSpinesScratch: SpineView[] = [];
+  private readonly rampSpinesScratch: SpineView[] = [];
 
   constructor(
     seed: number | string = 1,
@@ -254,6 +254,22 @@ export class LayoutEngine {
     pools: EntityPools,
     mountainField?: MountainFieldView,
   ): LayoutBakeResult {
+    let segSpines: readonly SpineView[] | undefined;
+    if (mountainField !== undefined) {
+      this.bakeSpinesScratch.length = 0;
+      mountainField.collectSpinesInBounds(
+        segment.boundsMinX,
+        segment.boundsMaxX,
+        segment.boundsMinZ,
+        segment.boundsMaxZ,
+        340,
+        this.bakeSpinesScratch,
+      );
+      if (this.bakeSpinesScratch.length > 0) {
+        segSpines = this.bakeSpinesScratch;
+      }
+    }
+
     if (segment.isGoalStage) {
       let deliveryZoneCount = 0;
       const plazaDef = getDeliveryZoneDef('village_plaza');
@@ -262,7 +278,7 @@ export class LayoutEngine {
         segment.sampleSpineFrame(s, this.scratchFrame);
         const hw = this.scratchFrame.halfWidth;
         const zoneX = clamp(6.0, -(hw - 3.5), hw - 3.5);
-        this.samplePlacementSurface(segment, s, zoneX, mountainField);
+        this.samplePlacementSurface(segment, s, zoneX, mountainField, false, segSpines);
         const zoneRadius = Math.max(plazaDef.deliveryRadius, hw + Math.abs(zoneX) + 2.0);
         const zoneLength = Math.max(plazaDef.deliveryLength, 24);
         const idx = pools.deliveryZones.add(
@@ -316,7 +332,7 @@ export class LayoutEngine {
             const hw = this.scratchFrame.halfWidth;
             const safeX = segment.sampleSafeX(s);
             const x = clamp(safeX + (i - 1) * 1.6, -(hw - 2.2), hw - 2.2);
-            this.samplePlacementSurface(segment, s, x, mountainField);
+            this.samplePlacementSurface(segment, s, x, mountainField, true, segSpines);
             const idx = pools.presents.add(
               presentDef.id,
               segment.id,
@@ -357,7 +373,7 @@ export class LayoutEngine {
       const def = rule ? getDeliveryZoneDef(rule.deliveryZoneId) : getDeliveryZoneDef('child_solo');
       if (!def) continue;
 
-      if (this.placeDeliveryZone(segment, def, s, segRng, pools, mountainField)) {
+      if (this.placeDeliveryZone(segment, def, s, segRng, pools, mountainField, segSpines)) {
         deliveryZoneCount++;
       }
     }
@@ -391,7 +407,7 @@ export class LayoutEngine {
         const clearAfterM = rampDef.landingClearanceM ?? 28;
         if (this.overlapsDeliveryWindow(s - 10, s + clearAfterM + 10)) continue;
 
-        this.samplePlacementSurface(segment, s, x, mountainField);
+        this.samplePlacementSurface(segment, s, x, mountainField, false, segSpines);
         if (
           this.segmentOccupationGrid.hasOverlap(
             this.scratchPlacement.posX,
@@ -465,7 +481,7 @@ export class LayoutEngine {
           if (Math.abs(x) < divHw + gateHalfWidth + 0.8) continue;
         }
 
-        this.samplePlacementSurface(segment, s, x, mountainField);
+        this.samplePlacementSurface(segment, s, x, mountainField, false, segSpines);
         const gx = this.scratchPlacement.posX;
         const gy = this.scratchPlacement.posY;
         const gz = this.scratchPlacement.posZ;
@@ -537,6 +553,7 @@ export class LayoutEngine {
           segRng,
           pools,
           mountainField,
+          segSpines,
         );
         hazardCount += placed;
         cursorS += Math.max(24, baseSpacing * Math.max(1, count * 0.65));
@@ -575,16 +592,12 @@ export class LayoutEngine {
             laneDir,
             segRng,
           );
-          this.samplePlacementSurface(segment, s, x, mountainField);
-          if (
-            this.segmentOccupationGrid.hasOverlap(
-              this.scratchPlacement.posX,
-              this.scratchPlacement.posZ,
-              2.6,
-            )
-          ) {
+          const candX = this.scratchFrame.posX + x * this.scratchFrame.rightX;
+          const candZ = this.scratchFrame.posZ + x * this.scratchFrame.rightZ;
+          if (this.segmentOccupationGrid.hasOverlap(candX, candZ, 2.6)) {
             continue;
           }
+          this.samplePlacementSurface(segment, s, x, mountainField, true, segSpines);
           const idx = pools.presents.add(
             presentDef.id,
             segment.id,
@@ -643,19 +656,13 @@ export class LayoutEngine {
               -(hw - 2.5),
               hw - 2.5,
             );
-            this.samplePlacementSurface(segment, s, x, mountainField);
+            const candX = this.scratchFrame.posX + x * this.scratchFrame.rightX;
+            const candZ = this.scratchFrame.posZ + x * this.scratchFrame.rightZ;
             if (
-              !this.segmentOccupationGrid.hasOverlap(
-                this.scratchPlacement.posX,
-                this.scratchPlacement.posZ,
-                6.0,
-              ) &&
-              !this.isInsideSlalomClearance(
-                this.scratchPlacement.posX,
-                this.scratchPlacement.posZ,
-                2.5,
-              )
+              !this.segmentOccupationGrid.hasOverlap(candX, candZ, 6.0) &&
+              !this.isInsideSlalomClearance(candX, candZ, 2.5)
             ) {
+              this.samplePlacementSurface(segment, s, x, mountainField, true, segSpines);
               const heading = this.scratchFrame.yawRad + (side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
               const idx = pools.creatures.add(
                 creatureDef.id,
@@ -702,6 +709,8 @@ export class LayoutEngine {
     s: number,
     x: number,
     mountainField: MountainFieldView | undefined,
+    needNormal = true,
+    candidateSpines?: readonly SpineView[],
   ): void {
     const f = this.scratchFrame;
     const wx = f.posX + x * f.rightX;
@@ -710,11 +719,18 @@ export class LayoutEngine {
     this.scratchPlacement.posZ = wz;
 
     if (mountainField !== undefined) {
-      const m = mountainField.evaluate(wx, wz, this.scratchMountain);
-      this.scratchPlacement.posY = m.heightY;
-      this.scratchPlacement.normalX = m.normalX;
-      this.scratchPlacement.normalY = m.normalY;
-      this.scratchPlacement.normalZ = m.normalZ;
+      if (needNormal) {
+        const m = mountainField.evaluate(wx, wz, this.scratchMountain, candidateSpines);
+        this.scratchPlacement.posY = m.heightY;
+        this.scratchPlacement.normalX = m.normalX;
+        this.scratchPlacement.normalY = m.normalY;
+        this.scratchPlacement.normalZ = m.normalZ;
+      } else {
+        this.scratchPlacement.posY = mountainField.evaluateHeight(wx, wz, candidateSpines);
+        this.scratchPlacement.normalX = 0;
+        this.scratchPlacement.normalY = 1;
+        this.scratchPlacement.normalZ = 0;
+      }
       return;
     }
 
@@ -743,6 +759,7 @@ export class LayoutEngine {
     rng: SeededRng,
     pools: EntityPools,
     mountainField: MountainFieldView | undefined,
+    candidateSpines?: readonly SpineView[],
   ): boolean {
     segment.sampleSpineFrame(s, this.scratchFrame);
     const hw = this.scratchFrame.halfWidth;
@@ -805,7 +822,7 @@ export class LayoutEngine {
       clearanceRadius = Math.max(clearanceRadius, structExtentR + 0.5);
     }
 
-    this.samplePlacementSurface(segment, s, zoneX, mountainField);
+    this.samplePlacementSurface(segment, s, zoneX, mountainField, false, candidateSpines);
 
     const idx = pools.deliveryZones.add(
       def.id,
@@ -826,7 +843,7 @@ export class LayoutEngine {
       def.deliveryRadius + 2.5,
     );
 
-    this.samplePlacementSurface(segment, s, landmarkX, mountainField);
+    this.samplePlacementSurface(segment, s, landmarkX, mountainField, false, candidateSpines);
     const landmarkReq: SegmentLandmarkRequirement = {
       id: `deliv_lm_${segment.id}_${Math.round(s)}_${rng.nextInt(100, 999)}`,
       kind: 'deliveryLandmark',
@@ -903,6 +920,7 @@ export class LayoutEngine {
     rng: SeededRng,
     pools: EntityPools,
     mountainField: MountainFieldView | undefined,
+    candidateSpines?: readonly SpineView[],
   ): number {
     let placed = 0;
     const baseSide = rng.nextBool(0.5) ? 1 : -1;
@@ -910,7 +928,7 @@ export class LayoutEngine {
     for (let i = 0; i < count; i++) {
       const s = startS + i * (rule.pattern === 'gate' ? spacing * 0.4 : spacing * 0.65);
       if (s >= maxS) break;
-      if (hazardDef.lethal && (segment.isNearCrestPocket(s) || this.isInsideRampWindow(s))) {
+      if (this.isInsideRampWindow(s) || (hazardDef.lethal && segment.isNearCrestPocket(s))) {
         continue;
       }
 
@@ -959,11 +977,21 @@ export class LayoutEngine {
         if (distFromSafe < requiredClearance) {
           const pushSign = x >= safeX ? 1 : -1;
           const nudgedX = safeX + pushSign * (requiredClearance + 0.5);
-          if (Math.abs(nudgedX) <= hw + 0.5) {
+          const nudgedOk =
+            nudgedX >= minX &&
+            nudgedX <= maxX &&
+            Math.abs(nudgedX) <= hw + 0.5 &&
+            !(divHw > 0.1 && Math.abs(nudgedX) < divHw + 1.2);
+          if (nudgedOk) {
             x = nudgedX;
           } else {
             const altX = safeX - pushSign * (requiredClearance + 0.5);
-            if (Math.abs(altX) <= hw + 0.5) {
+            const altOk =
+              altX >= minX &&
+              altX <= maxX &&
+              Math.abs(altX) <= hw + 0.5 &&
+              !(divHw > 0.1 && Math.abs(altX) < divHw + 1.2);
+            if (altOk) {
               x = altX;
             } else {
               continue;
@@ -974,22 +1002,16 @@ export class LayoutEngine {
         continue;
       }
 
-      this.samplePlacementSurface(segment, s, x, mountainField);
       const minGap = hazardDef.collider.radius + 2.4;
+      const candX = this.scratchFrame.posX + x * this.scratchFrame.rightX;
+      const candZ = this.scratchFrame.posZ + x * this.scratchFrame.rightZ;
       if (
-        this.segmentOccupationGrid.hasOverlap(
-          this.scratchPlacement.posX,
-          this.scratchPlacement.posZ,
-          minGap,
-        ) ||
-        this.isInsideSlalomClearance(
-          this.scratchPlacement.posX,
-          this.scratchPlacement.posZ,
-          hazardDef.collider.radius + 1.5,
-        )
+        this.segmentOccupationGrid.hasOverlap(candX, candZ, minGap) ||
+        this.isInsideSlalomClearance(candX, candZ, hazardDef.collider.radius + 1.5)
       ) {
         continue;
       }
+      this.samplePlacementSurface(segment, s, x, mountainField, true, candidateSpines);
 
       const scale =
         hazardDef.visual.kind === 'procedural' && hazardDef.visual.scale !== undefined
@@ -1079,20 +1101,30 @@ export class LayoutEngine {
 
     const dt = 1 / 60;
     const maxClearanceM = (rampDef.landingClearanceM ?? 32) + 8;
+    let rampSpines: readonly SpineView[] | undefined;
+    if (mountainField !== undefined) {
+      const boxPad = maxClearanceM + 8;
+      this.rampSpinesScratch.length = 0;
+      mountainField.collectSpinesInBounds(
+        lipX - boxPad,
+        lipX + boxPad,
+        lipZ - boxPad,
+        lipZ + boxPad,
+        340,
+        this.rampSpinesScratch,
+      );
+      if (this.rampSpinesScratch.length > 0) {
+        rampSpines = this.rampSpinesScratch;
+      }
+    }
+
     let sampleCount = 0;
     let landStep = -1;
 
     for (let k = 0; k < MAX_ARC_STEPS; k++) {
       let gy = y - 1;
-      let gnx = 0;
-      let gny = 1;
-      let gnz = 0;
       if (mountainField !== undefined) {
-        const m = mountainField.evaluate(x, z, this.scratchMountain);
-        gy = m.heightY;
-        gnx = m.normalX;
-        gny = m.normalY;
-        gnz = m.normalZ;
+        gy = mountainField.evaluateHeight(x, z, rampSpines);
       } else {
         segment.projectXZ(x, z, this.arcProjScratch);
         segment.evaluatePisteHeight(
@@ -1110,9 +1142,6 @@ export class LayoutEngine {
       this.arcY[k] = y;
       this.arcZ[k] = z;
       this.arcGroundY[k] = gy;
-      this.arcNormalX[k] = gnx;
-      this.arcNormalY[k] = gny;
-      this.arcNormalZ[k] = gnz;
       sampleCount = k + 1;
 
       const horizDist = Math.hypot(x - lipX, z - lipZ);
@@ -1157,16 +1186,28 @@ export class LayoutEngine {
       const groundY = this.arcGroundY[stepIdx]!;
       if (presentY < groundY + AERIAL_PRESENT_MIN_CLEARANCE_M) continue;
 
+      const px = this.arcX[stepIdx]!;
+      const pz = this.arcZ[stepIdx]!;
+      let nx = 0;
+      let ny = 1;
+      let nz = 0;
+      if (mountainField !== undefined) {
+        const m = mountainField.evaluate(px, pz, this.scratchMountain, rampSpines);
+        nx = m.normalX;
+        ny = m.normalY;
+        nz = m.normalZ;
+      }
+
       const addedIdx = pools.presents.add(
         tiers[i]!,
         segment.id,
-        this.arcX[stepIdx]!,
+        px,
         presentY,
-        this.arcZ[stepIdx]!,
+        pz,
         rng.nextRange(0, Math.PI * 2),
-        this.arcNormalX[stepIdx]!,
-        this.arcNormalY[stepIdx]!,
-        this.arcNormalZ[stepIdx]!,
+        nx,
+        ny,
+        nz,
       );
       if (addedIdx >= 0) placed++;
     }

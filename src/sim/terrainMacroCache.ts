@@ -99,6 +99,7 @@ export class TerrainMacroCache {
   allCount = 0;
 
   private nodeCap = 0;
+  private totalNodeCount = 0;
   nodeX = new Float64Array(0);
   nodeY = new Float64Array(0);
   nodeZ = new Float64Array(0);
@@ -119,6 +120,7 @@ export class TerrainMacroCache {
 
   // Per-strip pre-filtered spine caches
   readonly stripPisteSpines: SpineView[] = [];
+  readonly stripPisteStageIdx: number[] = [];
   readonly stripNearSpines: SpineView[] = [];
   readonly stripNearSpineIdx: number[] = [];
   readonly stripNearDownClear: (Float32Array | null)[] = [];
@@ -161,6 +163,47 @@ export class TerrainMacroCache {
 
   constructor(internStageId: (stageId: string) => number) {
     this.internStageId = internStageId;
+  }
+
+  shiftOrigin(
+    dx: number,
+    dy: number,
+    dz: number,
+    expectedPrevX: number,
+    expectedPrevY: number,
+    expectedPrevZ: number,
+  ): void {
+    if (
+      !this.valid ||
+      this.cacheOriginX !== expectedPrevX ||
+      this.cacheOriginY !== expectedPrevY ||
+      this.cacheOriginZ !== expectedPrevZ
+    ) {
+      return;
+    }
+    const nX = this.nodeX;
+    const nY = this.nodeY;
+    const nZ = this.nodeZ;
+    const totalNodes = this.totalNodeCount;
+    for (let j = 0; j < totalNodes; j++) {
+      nX[j] = nX[j]! - dx;
+      nY[j] = nY[j]! - dy;
+      nZ[j] = nZ[j]! - dz;
+    }
+    const sMinX = this.spineMinX;
+    const sMaxX = this.spineMaxX;
+    const sMinZ = this.spineMinZ;
+    const sMaxZ = this.spineMaxZ;
+    const spCount = this.allCount;
+    for (let i = 0; i < spCount; i++) {
+      sMinX[i] = sMinX[i]! - dx;
+      sMaxX[i] = sMaxX[i]! - dx;
+      sMinZ[i] = sMinZ[i]! - dz;
+      sMaxZ[i] = sMaxZ[i]! - dz;
+    }
+    this.cacheOriginX += dx;
+    this.cacheOriginY += dy;
+    this.cacheOriginZ += dz;
   }
 
   ensureCache(
@@ -341,6 +384,7 @@ export class TerrainMacroCache {
       sMaxZArr[i] = sMaxZ;
     }
 
+    this.totalNodeCount = ptr;
     this.valid = true;
   }
 
@@ -359,6 +403,7 @@ export class TerrainMacroCache {
     this.ensureCache(allSpines, fieldRevision, originX, originY, originZ, clearanceCache);
 
     const pisteList = this.stripPisteSpines;
+    const pisteStageIdx = this.stripPisteStageIdx;
     const nearList = this.stripNearSpines;
     const nearIdxList = this.stripNearSpineIdx;
     const nearClear = this.stripNearDownClear;
@@ -367,6 +412,7 @@ export class TerrainMacroCache {
     const corrLand = this.stripCorridorLandscape;
 
     pisteList.length = 0;
+    pisteStageIdx.length = 0;
     nearList.length = 0;
     nearIdxList.length = 0;
     nearClear.length = 0;
@@ -391,6 +437,7 @@ export class TerrainMacroCache {
     const sMaxXArr = this.spineMaxX;
     const sMinZArr = this.spineMinZ;
     const sMaxZArr = this.spineMaxZ;
+    const sStageArr = this.spineStageIdx;
     const farClear = this.farDownClearScratch;
 
     for (let i = 0; i < n; i++) {
@@ -402,6 +449,7 @@ export class TerrainMacroCache {
         sp.boundsMinZ <= pisteMaxZ
       ) {
         pisteList.push(sp);
+        pisteStageIdx.push(sStageArr[i]!);
       }
 
       if (
