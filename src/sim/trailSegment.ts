@@ -66,7 +66,7 @@ const CHAPTER_GATE_VISUAL: VisualSpec = {
   preset: 'arch',
   palette: ['#78350f', '#fbbf24', '#fef3c7'],
   scale: 1.0,
-  variant: 'fork_arch',
+  variant: 'chapter_gate',
   outline: true,
 };
 
@@ -99,6 +99,7 @@ export function createLevelEntryChapterGateLandmark(
       yawRad: frame.yawRad,
       clearanceRadius: 4.5,
       visual: CHAPTER_GATE_VISUAL,
+      segmentSeed: spine.seed,
       badgeStageId: signId,
       gateHalfWidth: GOAL_CHOICE_GATE_HALF_WIDTH_M,
     };
@@ -121,6 +122,7 @@ export function createLevelEntryChapterGateLandmark(
       yawRad: frame.yawRad,
       clearanceRadius: 5.0,
       visual: CHAPTER_GATE_VISUAL,
+      segmentSeed: spine.seed,
       badgeStageId: signId,
       gateHalfWidth: clamp(frame.halfWidth, 9.0, 16.0),
     };

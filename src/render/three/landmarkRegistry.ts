@@ -6,6 +6,7 @@ import type {
   LandmarkModelDef,
 } from './landmarkTypes';
 import type { ProceduralMeshAssets } from './meshFactory';
+import { createChapterGateLandmarkDef } from './models/chapterGateModel';
 import { createFolkAFrameLandmarkDef } from './models/folkAFrameModel';
 import { createFolkCabinLandmarkDef } from './models/folkCabinModel';
 import { createLanternPostLandmarkDefs } from './models/lanternPostModel';
@@ -58,6 +59,7 @@ export function createDefaultLandmarkRegistry(
   const registry = new LandmarkModelRegistry();
 
   registry.register(createTrailGateLandmarkDef(gfx, materials, outlineMaterial));
+  registry.register(createChapterGateLandmarkDef(gfx, materials, outlineMaterial));
 
   const lanternDefs = createLanternPostLandmarkDefs(gfx, materials, outlineMaterial);
   registry.register(lanternDefs.single);

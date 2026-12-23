@@ -490,3 +490,350 @@ export function buildTaperedPostGeometry(
   geo.addGroup(24, 12, 1);
   return geo;
 }
+
+/**
+ * Mirrors a non-indexed BufferGeometry across the X=0 plane while preserving outward CCW
+ * triangle winding (negates X on positions, normals, and optional `aSmoothNormal`, and swaps
+ * vertices `(i + 1, i + 2)` in each triangle). Avoids negative object scaling with BackSide outlines.
+ */
+export function mirrorNonIndexedGeometryX(
+  src: THREE.BufferGeometry,
+  label?: string,
+): THREE.BufferGeometry {
+  if (src.index !== null) {
+    throw new Error('mirrorNonIndexedGeometryX requires a non-indexed BufferGeometry');
+  }
+  const dst = new THREE.BufferGeometry();
+  dst.name = label ?? `${src.name || 'Geo'}_MirrorX`;
+
+  const posAttr = src.getAttribute('position');
+  if (!posAttr) {
+    throw new Error('mirrorNonIndexedGeometryX requires a position attribute');
+  }
+  const vertCount = posAttr.count;
+  const mirroredPos = new Float32Array(vertCount * 3);
+  const normAttr = src.getAttribute('normal');
+  const mirroredNorm = normAttr ? new Float32Array(vertCount * 3) : null;
+  const uvAttr = src.getAttribute('uv');
+  const mirroredUv = uvAttr ? new Float32Array(vertCount * 2) : null;
+  const smoothAttr = src.getAttribute('aSmoothNormal');
+  const mirroredSmooth = smoothAttr ? new Float32Array(vertCount * 3) : null;
+  const colorAttr = src.getAttribute('color');
+  const mirroredColor = colorAttr ? new Float32Array(vertCount * 3) : null;
+
+  const copyVertex = (srcIdx: number, dstIdx: number): void => {
+    const d3 = dstIdx * 3;
+    mirroredPos[d3] = -posAttr.getX(srcIdx);
+    mirroredPos[d3 + 1] = posAttr.getY(srcIdx);
+    mirroredPos[d3 + 2] = posAttr.getZ(srcIdx);
+    if (normAttr && mirroredNorm) {
+      mirroredNorm[d3] = -normAttr.getX(srcIdx);
+      mirroredNorm[d3 + 1] = normAttr.getY(srcIdx);
+      mirroredNorm[d3 + 2] = normAttr.getZ(srcIdx);
+    }
+    if (smoothAttr && mirroredSmooth) {
+      mirroredSmooth[d3] = -smoothAttr.getX(srcIdx);
+      mirroredSmooth[d3 + 1] = smoothAttr.getY(srcIdx);
+      mirroredSmooth[d3 + 2] = smoothAttr.getZ(srcIdx);
+    }
+    if (colorAttr && mirroredColor) {
+      mirroredColor[d3] = colorAttr.getX(srcIdx);
+      mirroredColor[d3 + 1] = colorAttr.getY(srcIdx);
+      mirroredColor[d3 + 2] = colorAttr.getZ(srcIdx);
+    }
+    if (uvAttr && mirroredUv) {
+      const d2 = dstIdx * 2;
+      mirroredUv[d2] = uvAttr.getX(srcIdx);
+      mirroredUv[d2 + 1] = uvAttr.getY(srcIdx);
+    }
+  };
+
+  for (let i = 0; i + 2 < vertCount; i += 3) {
+    copyVertex(i, i);
+    copyVertex(i + 2, i + 1);
+    copyVertex(i + 1, i + 2);
+  }
+
+  dst.setAttribute('position', new THREE.Float32BufferAttribute(mirroredPos, 3));
+  if (mirroredNorm) {
+    dst.setAttribute('normal', new THREE.Float32BufferAttribute(mirroredNorm, 3));
+  }
+  if (mirroredUv) {
+    dst.setAttribute('uv', new THREE.Float32BufferAttribute(mirroredUv, 2));
+  }
+  if (mirroredColor) {
+    dst.setAttribute('color', new THREE.Float32BufferAttribute(mirroredColor, 3));
+  }
+  if (mirroredSmooth) {
+    dst.setAttribute('aSmoothNormal', new THREE.Float32BufferAttribute(mirroredSmooth, 3));
+  }
+  if (!mirroredNorm) {
+    dst.computeVertexNormals();
+  }
+  for (let i = 0; i < src.groups.length; i++) {
+    const grp = src.groups[i]!;
+    dst.addGroup(grp.start, grp.count, grp.materialIndex);
+  }
+  dst.computeBoundingBox();
+  dst.computeBoundingSphere();
+  return dst;
+}
+
+export interface ExtrudedPlaqueSpec {
+  readonly contourUV: readonly (readonly [number, number])[];
+  readonly width: number;
+  readonly height: number;
+  readonly yBottom: number;
+  readonly depth: number;
+  readonly zCenter: number;
+  readonly frontTile: AtlasTileRect;
+  readonly edgeTile: AtlasTileRect;
+  readonly centerU: number;
+  readonly centerV: number;
+  readonly label: string;
+}
+
+function mapTileU(tile: AtlasTileRect, u: number): number {
+  return tile.u0 + clamp01(u) * (tile.u1 - tile.u0);
+}
+
+function mapTileV(tile: AtlasTileRect, v: number): number {
+  return tile.v0 + clamp01(v) * (tile.v1 - tile.v0);
+}
+
+/**
+ * Extrudes a star-convex UV contour into a closed 3D plaque geometry with separate front,
+ * back, and perimeter edge UVs plus smooth normals for inverted-hull outlines.
+ */
+export function buildExtrudedPlaqueGeometry(spec: ExtrudedPlaqueSpec): THREE.BufferGeometry {
+  const {
+    contourUV,
+    width,
+    height,
+    yBottom,
+    depth,
+    zCenter,
+    frontTile,
+    edgeTile,
+    centerU,
+    centerV,
+    label,
+  } = spec;
+  const n = contourUV.length;
+  const zFront = zCenter + depth * 0.5;
+  const zBack = zCenter - depth * 0.5;
+  const cx = (centerU - 0.5) * width;
+  const cy = yBottom + centerV * height;
+
+  const perimeterCum = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const [u0, v0] = contourUV[i]!;
+    const [u1, v1] = contourUV[(i + 1) % n]!;
+    const dx = (u1 - u0) * width;
+    const dy = (v1 - v0) * height;
+    perimeterCum[i + 1] = perimeterCum[i]! + Math.hypot(dx, dy);
+  }
+  const totalPerimeter = Math.max(1e-6, perimeterCum[n]!);
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  const pushTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    au: number,
+    av: number,
+    bx: number,
+    by: number,
+    bz: number,
+    bu: number,
+    bv: number,
+    cxp: number,
+    cyp: number,
+    czp: number,
+    cu: number,
+    cv: number,
+  ): void => {
+    positions.push(ax, ay, az, bx, by, bz, cxp, cyp, czp);
+    uvs.push(au, av, bu, bv, cu, cv);
+  };
+
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    const [u0, v0] = contourUV[i]!;
+    const [u1, v1] = contourUV[next]!;
+    const x0 = (u0 - 0.5) * width;
+    const y0 = yBottom + v0 * height;
+    const x1 = (u1 - 0.5) * width;
+    const y1 = yBottom + v1 * height;
+    if (Math.hypot(x1 - x0, y1 - y0) <= 1e-7) continue;
+
+    // Front face (+Z normal, CCW fan)
+    pushTri(
+      cx,
+      cy,
+      zFront,
+      mapTileU(frontTile, centerU),
+      mapTileV(frontTile, centerV),
+      x0,
+      y0,
+      zFront,
+      mapTileU(frontTile, u0),
+      mapTileV(frontTile, v0),
+      x1,
+      y1,
+      zFront,
+      mapTileU(frontTile, u1),
+      mapTileV(frontTile, v1),
+    );
+
+    // Back face (-Z normal, reversed fan)
+    pushTri(
+      cx,
+      cy,
+      zBack,
+      mapTileU(edgeTile, centerU),
+      mapTileV(edgeTile, centerV),
+      x1,
+      y1,
+      zBack,
+      mapTileU(edgeTile, u1),
+      mapTileV(edgeTile, v1),
+      x0,
+      y0,
+      zBack,
+      mapTileU(edgeTile, u0),
+      mapTileV(edgeTile, v0),
+    );
+
+    // Perimeter thickness edge (outward normal)
+    const s0 = perimeterCum[i]! / totalPerimeter;
+    const s1 = perimeterCum[i + 1]! / totalPerimeter;
+    const edgeU0 = mapTileU(edgeTile, s0);
+    const edgeU1 = mapTileU(edgeTile, s1);
+    const edgeVFront = mapTileV(edgeTile, 0.85);
+    const edgeVBack = mapTileV(edgeTile, 0.15);
+
+    pushTri(
+      x0,
+      y0,
+      zFront,
+      edgeU0,
+      edgeVFront,
+      x0,
+      y0,
+      zBack,
+      edgeU0,
+      edgeVBack,
+      x1,
+      y1,
+      zBack,
+      edgeU1,
+      edgeVBack,
+    );
+    pushTri(
+      x0,
+      y0,
+      zFront,
+      edgeU0,
+      edgeVFront,
+      x1,
+      y1,
+      zBack,
+      edgeU1,
+      edgeVBack,
+      x1,
+      y1,
+      zFront,
+      edgeU1,
+      edgeVFront,
+    );
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.name = label;
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  computeSmoothNormals(geo);
+  return geo;
+}
+
+export const SIGN_FONT_FAMILY =
+  'Outfit, system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+
+function measureSingleGlyphWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontPx: number,
+): number {
+  const fn = (ctx as unknown as { measureText?: (s: string) => { width?: number } }).measureText;
+  if (typeof fn === 'function') {
+    const metrics = fn.call(ctx, text);
+    if (
+      metrics &&
+      typeof metrics.width === 'number' &&
+      Number.isFinite(metrics.width) &&
+      metrics.width > 0
+    ) {
+      return metrics.width;
+    }
+  }
+  return text.length * fontPx * 0.62;
+}
+
+export function measureTrackedTitleWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontPx: number,
+): number {
+  if (text.length === 0) return 0;
+  const letterTrack = fontPx * 0.055;
+  const spaceAdv = Math.max(fontPx * 0.4, measureSingleGlyphWidth(ctx, ' ', fontPx) * 1.45);
+  let total = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === ' ') {
+      total += spaceAdv;
+    } else {
+      total += measureSingleGlyphWidth(ctx, ch, fontPx);
+      if (i + 1 < text.length && text[i + 1] !== ' ') {
+        total += letterTrack;
+      }
+    }
+  }
+  return total;
+}
+
+export function drawTrackedTitleText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  startX: number,
+  y: number,
+  fontPx: number,
+  mode: 'fill' | 'stroke',
+): void {
+  const letterTrack = fontPx * 0.055;
+  const spaceAdv = Math.max(fontPx * 0.4, measureSingleGlyphWidth(ctx, ' ', fontPx) * 1.45);
+  let cursorX = startX;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === ' ') {
+      cursorX += spaceAdv;
+      continue;
+    }
+    const chW = measureSingleGlyphWidth(ctx, ch, fontPx);
+    if (mode === 'stroke') {
+      ctx.strokeText(ch, cursorX, y);
+    } else {
+      ctx.fillText(ch, cursorX, y);
+    }
+    cursorX += chW;
+    if (i + 1 < text.length && text[i + 1] !== ' ') {
+      cursorX += letterTrack;
+    }
+  }
+}

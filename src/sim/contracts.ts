@@ -679,6 +679,8 @@ export interface SegmentLandmarkRequirement {
   readonly clearanceRadius: number;
   readonly visual: VisualSpec;
   readonly yawPolicy?: LandmarkYawPolicy;
+  /** Optional RNG seed of the owning segment/spine so lookahead promotion preserves deterministic styling. */
+  readonly segmentSeed?: number;
   /** Stage ID for 'forkArch' iconographic branch gate badge. */
   readonly badgeStageId?: string;
   /** Which fork branch this gate frames ('left', 'center', or 'right'). */

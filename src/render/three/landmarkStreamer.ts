@@ -62,6 +62,9 @@ const _smokeZAxis = new THREE.Vector3(0, 0, 1);
 
 function resolveVisualSignature(lm: SegmentLandmarkRequirement): string {
   if (lm.kind === 'forkArch') {
+    if (lm.visual.kind === 'procedural' && lm.visual.variant === 'chapter_gate') {
+      return 'chapterGate';
+    }
     return 'forkArch';
   }
   if (lm.visual.kind === 'mesh') {
@@ -228,7 +231,7 @@ export class LandmarkStreamer {
       for (let i = 0; i < landmarks.length; i++) {
         const lm = landmarks[i]!;
         this.seenIdsScratch.add(lm.id);
-        this.reconcileLandmark(seg.seed, lm);
+        this.reconcileLandmark(lm.segmentSeed ?? seg.seed, lm);
       }
     }
 
@@ -238,7 +241,7 @@ export class LandmarkStreamer {
         const lm = lookahead[i]!;
         if (this.seenIdsScratch.has(lm.id)) continue;
         this.seenIdsScratch.add(lm.id);
-        this.reconcileLandmark(0, lm);
+        this.reconcileLandmark(lm.segmentSeed ?? 0, lm);
       }
     }
 
