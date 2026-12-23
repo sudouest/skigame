@@ -232,7 +232,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     title: 'World-Space Snow Speed Parallax Strip',
     description:
       'Three tight frames skiing fast on Blizzard Ridge with blizzard forced on to confirm snow particles rush past in world space rather than remaining anchored to the camera.',
-    seed: 4417,
+    seed: 4420,
     gameMode: 'endless',
     startStageId: 'blizzard-ridge',
     skierId: 'skier_jackalope',
@@ -242,7 +242,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     hideHud: true,
     warmupSteps: [
       { ticks: 1, pushOff: true },
-      { ticks: 92, steer: 0 },
+      { ticks: 99, steer: 0 },
     ],
     strip: { frames: 3, stepTicksBetweenFrames: 8, steer: 0 },
   },

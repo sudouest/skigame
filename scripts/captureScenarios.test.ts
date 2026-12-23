@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_LEVEL_COUNT, getCampaignLevelDef } from '../src/content/campaignLevels';
 import { getAllSkiers, getSkierDef } from '../src/content/characters';
 import { getAllStages, getStageDef } from '../src/content/stages';
+import { FIXED_DT } from '../src/core/fixedLoop';
+import { createMutablePlayerIntent } from '../src/sim/contracts';
+import { SkiSimulation } from '../src/sim/skiSimulation';
 import {
   CAPTURE_GROUPS,
   CAPTURE_SCENARIOS,
@@ -199,5 +202,80 @@ describe('captureScenarios catalog', () => {
       ids: ['tod-day-00', 'ui-cover'],
     });
     expect(intersected.map((s) => s.id)).toEqual(['tod-day-00']);
+  });
+
+  it('keeps weather-parallax-fast-strip upright, grounded, fast, and clear of glow/stumbles', () => {
+    const scenario = CAPTURE_SCENARIOS.find((s) => s.id === 'weather-parallax-fast-strip');
+    expect(scenario).toBeDefined();
+    expect(scenario?.strip).toBeDefined();
+
+    const resetOptions = {
+      gameMode: scenario!.gameMode ?? 'endless',
+      startStageId: scenario!.startStageId ?? 'blizzard-ridge',
+      forkMode: scenario!.forkMode ?? 'lock',
+      progressiveDifficulty: false,
+      startStationary: true,
+    };
+
+    const sim = new SkiSimulation();
+
+    try {
+      sim.reset(
+        scenario!.seed ?? 4420,
+        scenario!.skierId ?? 'skier_jackalope',
+        resetOptions as Parameters<SkiSimulation['reset']>[2],
+      );
+      sim.setAutoTimerEnabled(false);
+      sim.setBlizzardEnabled(Boolean(scenario!.blizzardEnabled));
+
+      const intent = createMutablePlayerIntent();
+      for (const step of scenario!.warmupSteps ?? []) {
+        for (let t = 0; t < step.ticks; t++) {
+          intent.steer = step.steer ?? 0;
+          intent.pointerSteerDelta = 0;
+          intent.brake = Boolean(step.brake);
+          intent.brakeAmount = step.brake ? 1.0 : undefined;
+          intent.pushOff = Boolean(step.pushOff && t === 0);
+          intent.pushOffDir = 0;
+          intent.pushOffPower = 0.75;
+          sim.step(FIXED_DT, intent);
+
+          const st = sim.getState();
+          expect(st.skierState).toBe('skiing');
+          expect(st.goldenGlowRemainingSec).toBe(0);
+          expect(st.invulnerableTimerSec).toBe(0);
+        }
+      }
+
+      const strip = scenario!.strip!;
+      for (let frame = 0; frame < strip.frames; frame++) {
+        if (frame > 0) {
+          for (let t = 0; t < strip.stepTicksBetweenFrames; t++) {
+            intent.steer = strip.steer ?? 0;
+            intent.pointerSteerDelta = 0;
+            intent.brake = Boolean(strip.brake);
+            intent.brakeAmount = strip.brake ? 1.0 : undefined;
+            intent.pushOff = false;
+            intent.pushOffDir = 0;
+            intent.pushOffPower = 0.75;
+            sim.step(FIXED_DT, intent);
+
+            const st = sim.getState();
+            expect(st.skierState).toBe('skiing');
+            expect(st.goldenGlowRemainingSec).toBe(0);
+            expect(st.invulnerableTimerSec).toBe(0);
+          }
+        }
+
+        const st = sim.getState();
+        expect(st.skierState, `frame ${frame}`).toBe('skiing');
+        expect(st.currSkier.grounded, `frame ${frame}`).toBe(true);
+        expect(st.currSkier.speed, `frame ${frame}`).toBeGreaterThanOrEqual(24);
+        expect(st.goldenGlowRemainingSec, `frame ${frame}`).toBe(0);
+        expect(st.invulnerableTimerSec, `frame ${frame}`).toBe(0);
+      }
+    } finally {
+      sim.dispose();
+    }
   });
 });
