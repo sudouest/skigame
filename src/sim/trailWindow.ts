@@ -2603,10 +2603,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       out.z = fork.seamWorldZ;
       out.yawRad = fork.seamYawRad;
     } else {
-      const endPose = seg.getEndPose();
-      out.x = endPose.posX;
-      out.z = endPose.posZ;
-      out.yawRad = endPose.yawRad;
+      seg.sampleSpineFrame(seg.length, this.frameScratch);
+      out.x = this.frameScratch.posX;
+      out.z = this.frameScratch.posZ;
+      out.yawRad = this.frameScratch.yawRad;
     }
   }
 
@@ -2617,14 +2617,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     return (
       (posX - this.seamPoseScratch.x) * seamFwdX + (posZ - this.seamPoseScratch.z) * seamFwdZ
     );
-  }
-
-  forEachNextChild(
-    visitor: (seg: TrailSegment, side: 'left' | 'center' | 'right') => void,
-  ): void {
-    if (this.nextLeft !== null) visitor(this.nextLeft, 'left');
-    if (this.nextCenter !== null) visitor(this.nextCenter, 'center');
-    if (this.nextRight !== null) visitor(this.nextRight, 'right');
   }
 
   private projectBestNextChild(posX: number, posZ: number): TrailSegment | null {

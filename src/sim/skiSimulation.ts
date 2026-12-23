@@ -54,7 +54,7 @@ import {
 import { CreatureSystem } from './creatureSystem';
 import { DaylightClockController } from './daylightClockController';
 import { DebugDrawBuffer } from './debugDrawBuffer';
-import { EntityPools } from './entityPools';
+import { EntityPools, type PoolPruneKind } from './entityPools';
 import { LayoutEngine, PacingDirector } from './layoutEngine';
 import { LevelTransitionController } from './levelTransitionController';
 import { MountainField } from './mountainField';
@@ -985,7 +985,10 @@ export class SkiSimulation {
     this.state.skierId = def.id;
     this.state.maxCarryCapacity = Math.min(MAX_CARRY_CAPACITY, def.stats.presentCapacity);
     const rr = this.gameplayTuning.recoveryAndRescue;
-    const isAirliftWipeout = this.state.skierState === 'wipeout' && this.state.airlift.active;
+    const isAirliftWipeout =
+      this.state.skierState === 'wipeout' &&
+      this.state.airlift.active &&
+      this.state.airlift.phase === 'approach';
     const baseWipeoutDurationSec = isAirliftWipeout
       ? rr.airliftTumbleSec
       : def.stats.wipeoutRecoverySec;
@@ -1655,7 +1658,11 @@ export class SkiSimulation {
         this.state.gameMode === 'campaign' &&
         activeSeg?.isGoalStage &&
         this.state.skierState !== 'airlift' &&
-        !(this.state.skierState === 'wipeout' && this.state.airlift.active)
+        !(
+          this.state.skierState === 'wipeout' &&
+          this.state.airlift.active &&
+          this.state.airlift.phase === 'approach'
+        )
       ) {
         if (
           this.campaignController.latchGoalReached(
@@ -2018,16 +2025,24 @@ export class SkiSimulation {
     );
   }
 
+  private readonly onPoolSlotRemoved = (
+    kind: PoolPruneKind,
+    removedIdx: number,
+    movedFromIdx: number,
+  ): void => {
+    this.contactSolver.onPoolSlotRemoved?.(kind, removedIdx, movedFromIdx);
+  };
+
   private pruneAndSyncPools(prunedIds: readonly number[]): void {
+    const swapCb = this.contactSolver.onPoolSlotRemoved ? this.onPoolSlotRemoved : undefined;
     for (let i = 0; i < prunedIds.length; i++) {
       const prunedId = prunedIds[i]!;
-      this.contactSolver.onSegmentPruning?.(prunedId, this.pools);
-      this.pools.pruneBySegment(prunedId);
+      this.pools.pruneBySegment(prunedId, swapCb);
       this.layoutEngine.pruneSegment(prunedId);
     }
     this.rebuildSpatialGrids();
     if (this.contactSolver.finalizePoolsPruned) {
-      this.contactSolver.finalizePoolsPruned();
+      this.contactSolver.finalizePoolsPruned(this.pools);
     } else {
       this.contactSolver.onPoolsPruned();
     }

@@ -23,6 +23,13 @@ export const MAX_CREATURES = 48;
 export const MAX_SKI_TRACKS = 256;
 export const MAX_STRUCTURES = 64;
 
+export type PoolPruneKind = 'hazard' | 'ramp' | 'creature' | 'structure';
+export type PoolSwapRemoveCallback = (
+  kind: PoolPruneKind,
+  removedIdx: number,
+  movedFromIdx: number,
+) => void;
+
 export class HazardPool implements HazardPoolView {
   count = 0;
   readonly capacity: number;
@@ -93,11 +100,13 @@ export class HazardPool implements HazardPoolView {
     return i;
   }
 
-  pruneBySegment(segmentId: number): void {
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
     let i = 0;
     while (i < this.count) {
       if (this.segmentIds[i] === segmentId) {
+        const movedFromIdx = this.count - 1;
         this.swapRemove(i);
+        onSwapRemove?.('hazard', i, movedFromIdx);
       } else {
         i++;
       }
@@ -633,7 +642,7 @@ export class CreaturePool implements CreaturePoolView {
     }
   }
 
-  pruneBySegment(segmentId: number): void {
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
     let i = 0;
     while (i < this.count) {
       if (this.segmentIds[i] === segmentId) {
@@ -665,6 +674,7 @@ export class CreaturePool implements CreaturePoolView {
           this.patrolAnchorX[i] = this.patrolAnchorX[last]!;
           this.patrolAnchorZ[i] = this.patrolAnchorZ[last]!;
         }
+        onSwapRemove?.('creature', i, last);
       } else {
         i++;
       }
@@ -841,7 +851,7 @@ export class RampPool implements RampPoolView {
     return i;
   }
 
-  pruneBySegment(segmentId: number): void {
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
     let i = 0;
     while (i < this.count) {
       if (this.segmentIds[i] === segmentId) {
@@ -859,6 +869,7 @@ export class RampPool implements RampPoolView {
           this.height[i] = this.height[last]!;
           this.lipPitchBoostDeg[i] = this.lipPitchBoostDeg[last]!;
         }
+        onSwapRemove?.('ramp', i, last);
       } else {
         i++;
       }
@@ -949,7 +960,7 @@ export class StructurePool implements StructurePoolView {
     return i;
   }
 
-  pruneBySegment(segmentId: number): void {
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
     let i = 0;
     while (i < this.count) {
       if (this.segmentIds[i] === segmentId) {
@@ -970,6 +981,7 @@ export class StructurePool implements StructurePoolView {
           this.presentsDropped[i] = this.presentsDropped[last]!;
           this.speedRetention[i] = this.speedRetention[last]!;
         }
+        onSwapRemove?.('structure', i, last);
       } else {
         i++;
       }
@@ -1085,13 +1097,13 @@ export class EntityPools implements EntityPoolViews {
     this.creatures.capturePrevious();
   }
 
-  pruneBySegment(segmentId: number): void {
-    this.hazards.pruneBySegment(segmentId);
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
+    this.hazards.pruneBySegment(segmentId, onSwapRemove);
     this.presents.pruneBySegment(segmentId);
     this.deliveryZones.pruneBySegment(segmentId);
-    this.creatures.pruneBySegment(segmentId);
-    this.ramps.pruneBySegment(segmentId);
-    this.structures.pruneBySegment(segmentId);
+    this.creatures.pruneBySegment(segmentId, onSwapRemove);
+    this.ramps.pruneBySegment(segmentId, onSwapRemove);
+    this.structures.pruneBySegment(segmentId, onSwapRemove);
     this.slalomGates.pruneBySegment(segmentId);
   }
 

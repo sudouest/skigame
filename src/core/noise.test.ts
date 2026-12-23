@@ -284,5 +284,10 @@ describe('2D deterministic noise', () => {
         }
       }
     }
+
+    // Finite coordinates whose high-octave `x * freq` overflows to Infinity return 0 (never NaN)
+    expect(fbm2D(1e308, 0, 7, 3, 2.0, 0.5)).toBe(0);
+    expect(smoothRidgedNoise2D(1e308, 0, 7, 3, 2.0, 0.5)).toBe(0);
+    expect(ridgedNoise2D(1e308, 0, 7, 3, 2.0, 0.5)).toBe(0);
   });
 });

@@ -231,7 +231,43 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
     sim.dispose();
   });
 
-  it('BUG-SIM-02: JoltContactSolver rolling sub-rect SetHeights clamps inner and outer apron borders on all 4 travel directions', () => {
+  it('BUG-SIM-01/04: local wipeout during helicopter depart uses character wipeoutRecoverySec and does not defer Goal Stage latch', () => {
+    const bus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ eventBus: bus, physicsRuntime: getRuntime() });
+    sim.startCampaignLevel(1, 'start');
+    expect(sim.jumpToGoalStageForQA()).toBe(true);
+
+    const internal = sim as unknown as {
+      state: {
+        skierState: string;
+        wipeoutTimerSec: number;
+        wipeoutDurationSec: number;
+        airlift: { active: boolean; phase: string };
+      };
+      campaignController: { state: { inGoalStage: boolean; goalReachedLatched: boolean } };
+      awaitingStartPushOff: boolean;
+    };
+
+    // Simulate active helicopter depart after a prior airlift, followed by a local wipeout
+    internal.awaitingStartPushOff = false;
+    internal.state.skierState = 'wipeout';
+    internal.state.wipeoutTimerSec = 0.5;
+    internal.state.airlift.active = true;
+    internal.state.airlift.phase = 'depart';
+
+    // setSkier must use character wipeoutRecoverySec (not airliftTumbleSec ~0.95s)
+    sim.setSkier('skier_fox');
+    expect(sim.getState().wipeoutDurationSec).toBeGreaterThan(1.1);
+
+    // Goal Stage latch must NOT be deferred during local wipeout in 'depart' phase
+    internal.campaignController.state.inGoalStage = false;
+    internal.campaignController.state.goalReachedLatched = false;
+    sim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(sim.getState().campaign.inGoalStage).toBe(true);
+    sim.dispose();
+  });
+
+  it('BUG-SIM-02: JoltContactSolver rolling sub-rect SetHeights clamps inner/outer apron borders across all 4 cardinal and diagonal directions', () => {
     const runtime = getRuntime();
     const cases: Array<{
       name: string;
@@ -279,6 +315,18 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
           { a: getY(15, 32), b: getY(16, 32) },
           { a: getY(14, 32), b: getY(16, 32) },
           { a: getY(49, 32), b: getY(48, 32) },
+        ],
+      },
+      {
+        name: 'diagonal (-X, -Z)',
+        heightFn: (wx, wz) => (wx + wz > -16 ? 0 : -40),
+        move: (i) => [-6 * i, -6 * i],
+        check: (getY) => [
+          { a: getY(14, 14), b: getY(16, 16) },
+          { a: getY(15, 15), b: getY(16, 16) },
+          { a: getY(49, 14), b: getY(48, 16) },
+          { a: getY(14, 49), b: getY(16, 48) },
+          { a: getY(49, 49), b: getY(48, 48) },
         ],
       },
     ];
@@ -453,62 +501,91 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
     sim.dispose();
   });
 
-  it('PERF-SIM-02: incremental segment pruning removes only evicted bodies, remaps swap-removed indices, and skips broadphase optimize when 0 evicted', () => {
+  it('PERF-SIM-02: incremental segment pruning removes only evicted bodies across hazards/ramps/creatures/structures, remaps swap-removed indices, and skips broadphase optimize when 0 evicted', () => {
     const runtime = getRuntime();
     const solver = new JoltContactSolver(runtime);
     const pools = new EntityPools();
     const field = makeHeightField(() => 0);
 
-    // Segment 1 (will be evicted) at slot 0, Segment 2 (survives, swap-moved 2->0) at slot 2,
-    // Segment 3 (far outside bubble) at slot 3
+    // Populate hazards, ramps, creatures, and structures across segments 1, 2, 3, and far 99
     pools.hazards.add('rock_small', 1, 2, 0, -5, 0, 1.0, 0, 1, 0, 1.2, 1.2, true);
     pools.hazards.add('rock_small', 2, -2, 0, -6, 0, 1.0, 0, 1, 0, 1.2, 1.2, true);
     pools.hazards.add('rock_small', 2, 3, 0, -8, 0, 1.0, 0, 1, 0, 1.2, 1.2, true);
     pools.hazards.add('rock_small', 99, 0, 0, -200, 0, 1.0, 0, 1, 0, 1.2, 1.2, true);
+
+    pools.ramps.add('ski_ramp_standard', 1, -6, 0, -10, 0, -0.2, 5, 8, 1.5, 16);
+    pools.ramps.add('ski_ramp_standard', 2, 6, 0, -12, 0, -0.2, 5, 8, 1.5, 16);
+
+    pools.creatures.add('grizzly_bear', 1, -4, 0, -14, 0, 1, 0, 0, -4, -14, 6, 1);
+    pools.creatures.add('grizzly_bear', 3, 4, 0, -15, 0, 1, 0, 0, 4, -15, 6, -1);
+
+    pools.structures.add('building_folk_aframe', 1, -12, 0, -18, 0, 3, 3, 5, 2, 4.5, true, 5, 0);
+    pools.structures.add('building_folk_aframe', 2, 12, 0, -20, 0, 3, 3, 5, 2, 4.5, true, 5, 0);
 
     solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, null, true);
 
     const internal = solver as unknown as {
       activeBubbleIndices: number[];
       hazardSlotToBubble: Int32Array;
+      rampSlotToBubble: Int32Array;
+      creatureSlotToBubble: Int32Array;
+      structureSlotToBubble: Int32Array;
       bubbleSlots: Array<{ active: boolean; poolIndex: number; bodyIndex: number }>;
       bodyPoolIdxByIndex: Int32Array;
     };
-    expect(internal.activeBubbleIndices.length).toBe(3);
+    // 3 nearby hazards + 2 ramps + 2 creatures + 2 structures = 9 active bubble bodies
+    expect(internal.activeBubbleIndices.length).toBe(9);
+
+    const swapCb = (
+      kind: 'hazard' | 'ramp' | 'creature' | 'structure',
+      removedIdx: number,
+      movedFromIdx: number,
+    ) => solver.onPoolSlotRemoved(kind, removedIdx, movedFromIdx);
 
     const optSpy = vi.spyOn(runtime.physicsSystem, 'OptimizeBroadPhase');
 
     // Prune segment 99 (outside bubble -> 0 active Jolt bodies evicted -> zero OptimizeBroadPhase)
-    solver.onSegmentPruning(99, pools);
-    pools.pruneBySegment(99);
-    solver.finalizePoolsPruned();
+    pools.pruneBySegment(99, swapCb);
+    solver.finalizePoolsPruned(pools);
     expect(optSpy).not.toHaveBeenCalled();
-    expect(internal.activeBubbleIndices.length).toBe(3);
+    expect(internal.activeBubbleIndices.length).toBe(9);
 
-    // Add a second segment-1 body at the tail so slot 0's swap-remove pulls another segment-1 body
+    // Add a second segment-1 hazard at the tail so slot 0's swap-remove pulls another segment-1 body
     pools.hazards.add('rock_small', 1, -3, 0, -9, 0, 1.0, 0, 1, 0, 1.2, 1.2, true);
     solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, null, false);
-    expect(internal.activeBubbleIndices.length).toBe(4);
+    expect(internal.activeBubbleIndices.length).toBe(10);
 
-    // Prune segment 1: slot 0 pulls tail slot 3 (also seg 1 -> evicted!), then pulls slot 2 (seg 2 -> remapped to 0!)
-    solver.onSegmentPruning(1, pools);
-    pools.pruneBySegment(1);
-    solver.finalizePoolsPruned();
+    // Multi-segment prune (segments 1 and 3 together in one batch before finalizePoolsPruned)
+    pools.pruneBySegment(1, swapCb);
+    pools.pruneBySegment(3, swapCb);
+    solver.finalizePoolsPruned(pools);
     expect(optSpy).toHaveBeenCalledTimes(1);
     expect(pools.hazards.count).toBe(2);
-    expect(internal.activeBubbleIndices.length).toBe(2);
+    expect(pools.ramps.count).toBe(1);
+    expect(pools.creatures.count).toBe(0);
+    expect(pools.structures.count).toBe(1);
+    expect(internal.activeBubbleIndices.length).toBe(4);
 
-    // Verify swap-remapped slot 0 and untouched slot 1 both point cleanly to live bubble slots
-    for (let poolIdx = 0; poolIdx < pools.hazards.count; poolIdx++) {
-      const bSlotIdx = internal.hazardSlotToBubble[poolIdx]!;
-      expect(bSlotIdx).toBeGreaterThanOrEqual(0);
-      const bSlot = internal.bubbleSlots[bSlotIdx]!;
-      expect(bSlot.active).toBe(true);
-      expect(bSlot.poolIndex).toBe(poolIdx);
-      expect(internal.bodyPoolIdxByIndex[bSlot.bodyIndex]).toBe(poolIdx);
-    }
+    // Verify every surviving swap-remapped slot across hazards, ramps, and structures matches live Jolt bodies
+    const verifyPoolMap = (count: number, map: Int32Array) => {
+      for (let poolIdx = 0; poolIdx < count; poolIdx++) {
+        const bSlotIdx = map[poolIdx]!;
+        expect(bSlotIdx).toBeGreaterThanOrEqual(0);
+        const bSlot = internal.bubbleSlots[bSlotIdx]!;
+        expect(bSlot.active).toBe(true);
+        expect(bSlot.poolIndex).toBe(poolIdx);
+        expect(internal.bodyPoolIdxByIndex[bSlot.bodyIndex]).toBe(poolIdx);
+      }
+    };
+    verifyPoolMap(pools.hazards.count, internal.hazardSlotToBubble);
+    verifyPoolMap(pools.ramps.count, internal.rampSlotToBubble);
+    verifyPoolMap(pools.structures.count, internal.structureSlotToBubble);
     expect(internal.hazardSlotToBubble[2]).toBe(-1);
     expect(internal.hazardSlotToBubble[3]).toBe(-1);
+    expect(internal.rampSlotToBubble[1]).toBe(-1);
+    expect(internal.creatureSlotToBubble[0]).toBe(-1);
+    expect(internal.creatureSlotToBubble[1]).toBe(-1);
+    expect(internal.structureSlotToBubble[1]).toBe(-1);
 
     optSpy.mockRestore();
     solver.dispose();
@@ -779,7 +856,18 @@ describe('WS-3 Terrain, Spline, Layout & Rebase Regressions', () => {
     expect(field.stageIdTable.length).toBe(256);
   });
 
-  it('PERF-TERR-03: MountainField.shiftOrigin translates TerrainMacroCache in place with zero height/flow drift across fractional and 128m rebases', () => {
+  it('PERF-TERR-03: MountainField.shiftOrigin translates TerrainMacroCache in place (O(1) cache hit, zero height/flow drift) and is a safe no-op when uninitialized', () => {
+    // 1. Uninitialized / empty MountainField before first sample: shiftOrigin safely updates offsets without throwing
+    const emptyField = new MountainField(makeSpineSource([]));
+    const emptyCache = (emptyField as unknown as { macroCache: { valid: boolean } }).macroCache;
+    expect(emptyCache.valid).toBe(false);
+    emptyField.shiftOrigin(128.5, -16.25, -128.75);
+    expect(emptyField.originOffsetX).toBe(128.5);
+    expect(emptyField.originOffsetY).toBe(-16.25);
+    expect(emptyField.originOffsetZ).toBe(-128.75);
+    expect(emptyCache.valid).toBe(false);
+
+    // 2. Populated field: verify O(1) cache hit (zero rebuild via internStageId) & exact parity across fractional + 128m rebases
     const win = new TrailWindow();
     const field = new MountainField(win);
     win.reset(1337, 'powder-bowl', {
@@ -804,24 +892,28 @@ describe('WS-3 Terrain, Spline, Layout & Rebase Regressions', () => {
     const macroCache = (
       field as unknown as {
         macroCache: {
-          ensureCache: (...args: unknown[]) => void;
+          valid: boolean;
           cacheOriginX: number;
           cacheOriginY: number;
           cacheOriginZ: number;
           nodeX: Float64Array;
-          nodeY: Float64Array;
-          nodeZ: Float64Array;
+          internStageId: (stageId: string) => number;
         };
       }
     ).macroCache;
+    expect(macroCache.valid).toBe(true);
+    const nodeXRefBefore = macroCache.nodeX;
+    const node0XBefore = macroCache.nodeX[0]!;
+    const rebuildSpy = vi.spyOn(macroCache, 'internStageId');
 
-    // Spy on ensureCache to verify origin matches after fractional + integer rebases
     const shifts: Array<[number, number, number]> = [
       [128.37, -19.42, -128.61],
       [-128.0, -31.25, -128.0],
       [64.125, -14.75, -128.5],
     ];
+    let totalDx = 0;
     for (const [dx, dy, dz] of shifts) {
+      totalDx += dx;
       win.rebaseOrigin(dx, dy, dz);
       field.shiftOrigin(dx, dy, dz);
       expect(macroCache.cacheOriginX).toBe(field.originOffsetX);
@@ -831,8 +923,12 @@ describe('WS-3 Terrain, Spline, Layout & Rebase Regressions', () => {
 
     expect(field.fieldRevision).toBe(revBefore);
 
-    // Sample the exact same absolute strip after 3 fractional+128m rebases
+    // Sample the exact same absolute strip after 3 fractional+128m rebases — must hit O(1) cache (zero rebuild!)
     field.sampleColumnGrid(absX, absZ, 256, 1, 0.5, blockOriginY, gridAfter, true);
+    expect(rebuildSpy).not.toHaveBeenCalled();
+    expect(macroCache.nodeX).toBe(nodeXRefBefore);
+    expect(macroCache.nodeX[0]).toBeCloseTo(node0XBefore - totalDx, 9);
+    rebuildSpy.mockRestore();
 
     let maxHeightDiff = 0;
     let maxFlowDiff = 0;

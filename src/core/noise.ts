@@ -95,7 +95,7 @@ export function fbm2D(
     amp *= g;
   }
 
-  if (ampSum <= 0 || !Number.isFinite(ampSum)) return 0;
+  if (ampSum <= 0 || !Number.isFinite(ampSum) || !Number.isFinite(sum)) return 0;
   return clamp(sum / ampSum, -1, 1);
 }
 
@@ -142,7 +142,7 @@ export function smoothRidgedNoise2D(
     amp *= g;
   }
 
-  if (ampSum <= 0 || !Number.isFinite(ampSum)) return 0;
+  if (ampSum <= 0 || !Number.isFinite(ampSum) || !Number.isFinite(sum)) return 0;
   return clamp(sum / ampSum, 0, 1);
 }
 
@@ -181,6 +181,6 @@ export function ridgedNoise2D(
     amp *= g;
   }
 
-  if (ampSum <= 0 || !Number.isFinite(ampSum)) return 0;
+  if (ampSum <= 0 || !Number.isFinite(ampSum) || !Number.isFinite(sum)) return 0;
   return clamp(sum / ampSum, 0, 1);
 }

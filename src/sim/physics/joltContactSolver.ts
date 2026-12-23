@@ -23,6 +23,7 @@ import {
   MAX_CONTACT_EVENTS_PER_STEP,
   type ContactBodyKind,
   type HeightPatchNormalOut,
+  type PoolPruneKind,
   type WorldContactSolver,
   type WorldMoveRequest,
   type WorldMoveResult,
@@ -34,7 +35,7 @@ export const HF_SAMPLES = 64;
 export const HF_STEP_M = 0.5;
 export const HF_HALF_SPAN_M = ((HF_SAMPLES - 1) * HF_STEP_M) * 0.5; // 15.75 m
 // Recenter when skier drifts > 5.5m from patch center (with +2.0m travel lead -> ~7.5m stride, >= 2.25m inside [16..48],
-// keeping the active [16..48] (-7.75m..+8.25m) window predominantly on-piste & uploading only 34x34 via SetHeights!)
+// keeping the active [16..48] (-7.75m..+8.25m) window predominantly on-piste & uploading only 36x36 via SetHeights!)
 export const HF_RECENTER_DIST_M = 5.5;
 const HF_FORWARD_LEAD_M = 2.0;
 const HF_MIN_HEIGHT = -128;
@@ -894,48 +895,58 @@ export class JoltContactSolver implements WorldContactSolver {
     }
   }
 
-  onSegmentPruning(segmentId: number, pools: EntityPools): void {
+  onPoolSlotRemoved(kind: PoolPruneKind, removedIdx: number, movedFromIdx: number): void {
     if (this.disposed) return;
-    const remHaz = this.prunePoolBubbleMap(
-      segmentId,
-      pools.hazards.segmentIds,
-      pools.hazards.count,
-      this.hazardSlotToBubble,
-    );
-    if (this.lastHazardCount >= 0) {
-      this.lastHazardCount = Math.max(0, this.lastHazardCount - remHaz);
+    let map: Int32Array;
+    switch (kind) {
+      case 'hazard':
+        map = this.hazardSlotToBubble;
+        if (this.lastHazardCount > 0) this.lastHazardCount--;
+        break;
+      case 'ramp':
+        map = this.rampSlotToBubble;
+        if (this.lastRampCount > 0) this.lastRampCount--;
+        break;
+      case 'creature':
+        map = this.creatureSlotToBubble;
+        if (this.lastCreatureCount > 0) this.lastCreatureCount--;
+        break;
+      case 'structure':
+        map = this.structureSlotToBubble;
+        if (this.lastStructureCount > 0) this.lastStructureCount--;
+        break;
     }
-    const remRamp = this.prunePoolBubbleMap(
-      segmentId,
-      pools.ramps.segmentIds,
-      pools.ramps.count,
-      this.rampSlotToBubble,
-    );
-    if (this.lastRampCount >= 0) {
-      this.lastRampCount = Math.max(0, this.lastRampCount - remRamp);
+    const remSlot = map[removedIdx]!;
+    if (remSlot >= 0) {
+      this.removeBubbleSlot(remSlot);
+      this.prunedBodiesRemoved++;
     }
-    const remCreat = this.prunePoolBubbleMap(
-      segmentId,
-      pools.creatures.segmentIds,
-      pools.creatures.count,
-      this.creatureSlotToBubble,
-    );
-    if (this.lastCreatureCount >= 0) {
-      this.lastCreatureCount = Math.max(0, this.lastCreatureCount - remCreat);
-    }
-    const remStruct = this.prunePoolBubbleMap(
-      segmentId,
-      pools.structures.segmentIds,
-      pools.structures.count,
-      this.structureSlotToBubble,
-    );
-    if (this.lastStructureCount >= 0) {
-      this.lastStructureCount = Math.max(0, this.lastStructureCount - remStruct);
+    if (movedFromIdx !== removedIdx) {
+      const movedSlot = map[movedFromIdx]!;
+      map[removedIdx] = movedSlot;
+      map[movedFromIdx] = -1;
+      if (movedSlot >= 0) {
+        const slot = this.bubbleSlots[movedSlot]!;
+        slot.poolIndex = removedIdx;
+        if (slot.bodyIndex >= 0 && slot.bodyIndex < this.runtime.maxBodies) {
+          this.bodyPoolIdxByIndex[slot.bodyIndex] = removedIdx;
+        }
+      }
+    } else {
+      map[removedIdx] = -1;
     }
   }
 
-  finalizePoolsPruned(): void {
+  finalizePoolsPruned(pools: EntityPools): void {
     if (this.disposed) return;
+    if (this.lastHazardCount > pools.hazards.count) this.lastHazardCount = pools.hazards.count;
+    if (this.lastRampCount > pools.ramps.count) this.lastRampCount = pools.ramps.count;
+    if (this.lastCreatureCount > pools.creatures.count) {
+      this.lastCreatureCount = pools.creatures.count;
+    }
+    if (this.lastStructureCount > pools.structures.count) {
+      this.lastStructureCount = pools.structures.count;
+    }
     if (this.prunedBodiesRemoved > 0) {
       this.prunedBodiesRemoved = 0;
       this.runtime.physicsSystem.OptimizeBroadPhase();
@@ -951,7 +962,6 @@ export class JoltContactSolver implements WorldContactSolver {
   reset(): void {
     if (this.disposed) return;
     this.clearBubbleBodies();
-    this.prunedBodiesRemoved = 0;
     this.patchInitialized = false;
     this.patchExactMask.fill(0);
     this.lastFieldRevision = -1;
@@ -965,7 +975,6 @@ export class JoltContactSolver implements WorldContactSolver {
     this.lastRampCount = -1;
     this.lastCreatureCount = -1;
     this.lastStructureCount = -1;
-    this.prunedBodiesRemoved = 0;
     this.hasNearbyObstacle = false;
     this.patchHasSteepSlope = false;
     this.runtime.physicsSystem.OptimizeBroadPhase();
@@ -1522,45 +1531,6 @@ export class JoltContactSolver implements WorldContactSolver {
     const along = rx * mdx + rz * mdz;
     if (along < -CORRIDOR_BACK_M || along > CORRIDOR_AHEAD_M) return 0;
     return Math.abs(-rx * mdz + rz * mdx) <= CORRIDOR_HALF_WIDTH_M ? 1 : 0;
-  }
-
-  private prunePoolBubbleMap(
-    segmentId: number,
-    segmentIds: Int32Array,
-    count: number,
-    slotToBubble: Int32Array,
-  ): number {
-    let i = 0;
-    let curCount = count;
-    while (i < curCount) {
-      let curSegId = segmentIds[i]!;
-      while (curSegId === segmentId) {
-        const last = --curCount;
-        const remSlot = slotToBubble[i]!;
-        if (remSlot >= 0) {
-          this.removeBubbleSlot(remSlot);
-          this.prunedBodiesRemoved++;
-        }
-        if (i !== last) {
-          const movedSlot = slotToBubble[last]!;
-          slotToBubble[i] = movedSlot;
-          slotToBubble[last] = -1;
-          if (movedSlot >= 0) {
-            const slot = this.bubbleSlots[movedSlot]!;
-            slot.poolIndex = i;
-            if (slot.bodyIndex >= 0 && slot.bodyIndex < this.runtime.maxBodies) {
-              this.bodyPoolIdxByIndex[slot.bodyIndex] = i;
-            }
-          }
-          curSegId = segmentIds[last]!;
-        } else {
-          slotToBubble[i] = -1;
-          break;
-        }
-      }
-      i++;
-    }
-    return count - curCount;
   }
 
   private syncStaticBubble(skierX: number, skierZ: number, pools: EntityPools): void {
