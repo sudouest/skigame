@@ -245,7 +245,7 @@ describe('SnowVfx world-space storybook weather spike', () => {
         expect(a).toBeGreaterThanOrEqual(0);
         expect(a).toBeLessThanOrEqual(1);
 
-        if (dist <= 2.4 || dist >= 32.0) {
+        if (dist <= 2.0 || dist >= 32.0) {
           expect(a).toBeCloseTo(0, 5);
           sawFadedEdgeOrDist = true;
         } else if (edgeNorm > 0.92) {
@@ -255,8 +255,8 @@ describe('SnowVfx world-space storybook weather spike', () => {
           const isGlint =
             approxEq(uvAttr.getX(i), SNOW_SPRITE_UV_RECTS.starGlint.uOffset) &&
             approxEq(uvAttr.getY(i), SNOW_SPRITE_UV_RECTS.starGlint.vOffset);
-          expect(a).toBeGreaterThan(isGlint ? 0.25 : 0.45);
-          expect(a).toBeLessThanOrEqual(0.72);
+          expect(a).toBeGreaterThan(isGlint ? 0.3 : 0.52);
+          expect(a).toBeLessThanOrEqual(0.86);
           if (!isGlint) {
             sawFullMidAlpha = true;
           }
@@ -318,7 +318,7 @@ describe('SnowVfx world-space storybook weather spike', () => {
           denseFarAlphaSum += alphaAttr.getX(i);
         }
       }
-      expect(denseFarAlphaSum / farSamples).toBeLessThan((clearFarAlphaSum / farSamples) * 0.9);
+      expect(denseFarAlphaSum / farSamples).toBeLessThan((clearFarAlphaSum / farSamples) * 0.94);
     } finally {
       h.cleanup();
     }
@@ -466,8 +466,8 @@ describe('SnowVfx world-space storybook weather spike', () => {
       h.snowVfx.sync(sunnyState, h.camera, 1 / 60);
       const sunnyCount = h.snowVfx.instancedMesh.count;
       expect(h.snowVfx.activeStyle).toBe('sunny');
-      expect(sunnyCount).toBeGreaterThan(45);
-      expect(sunnyCount).toBeLessThan(85);
+      expect(sunnyCount).toBeGreaterThan(60);
+      expect(sunnyCount).toBeLessThan(110);
       let sunnyGlints = 0;
       let sunnyFlakes = 0;
       let sunnyStretchSum = 0;
@@ -507,7 +507,7 @@ describe('SnowVfx world-space storybook weather spike', () => {
         if (sx > crispMaxWidth) crispMaxWidth = sx;
       }
       expect(crispFlakes).toBeGreaterThan(crispCount * 0.38);
-      expect(crispMaxWidth).toBeLessThan(0.25);
+      expect(crispMaxWidth).toBeLessThan(0.30);
 
       // 3. Blizzard: dense simple soft snow pellets + wind-elongated streaks with compact non-blobby widths
       h.snowVfx.sync(blizzardState, h.camera, 1 / 60);
@@ -530,8 +530,61 @@ describe('SnowVfx world-space storybook weather spike', () => {
         blizzardStretchSum += sy / sx;
       }
       expect(blizzardPellets).toBeGreaterThan(blizzardCount * 0.5);
-      expect(blizzardMaxWidth).toBeLessThan(0.22);
+      expect(blizzardMaxWidth).toBeLessThan(0.26);
       expect(blizzardStretchSum / blizzardCount).toBeGreaterThan(1.8);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('scales snow quad widths upward on mobile portrait aspect ratios while staying bounded', () => {
+    const h = createSnowTestHarness();
+    try {
+      const blizzardState = makeWeatherState({
+        activeStageId: 'blizzard-ridge',
+        activeWeather: {
+          profileId: 'weather_blizzard',
+          blizzardEnabled: true,
+          blizzardIntensity: 1,
+          snowParticleCount: 240,
+          windLateral: 12.5,
+          fogDistanceM: 68,
+          blizzardDim: 0.35,
+        },
+      });
+      const mat = new THREE.Matrix4();
+
+      // Desktop 16:9 baseline
+      h.camera.aspect = 16 / 9;
+      h.camera.updateProjectionMatrix();
+      h.snowVfx.reset();
+      h.snowVfx.sync(blizzardState, h.camera, 1 / 60);
+      const count = h.snowVfx.instancedMesh.count;
+      let desktopWidthSum = 0;
+      for (let i = 0; i < count; i++) {
+        h.snowVfx.instancedMesh.getMatrixAt(i, mat);
+        desktopWidthSum += extractColumnLengths(mat).sx;
+      }
+      const desktopMeanWidth = desktopWidthSum / count;
+
+      // Mobile portrait 390x844
+      h.camera.aspect = 390 / 844;
+      h.camera.updateProjectionMatrix();
+      h.snowVfx.reset();
+      h.snowVfx.sync(blizzardState, h.camera, 1 / 60);
+      let portraitWidthSum = 0;
+      let portraitMaxWidth = 0;
+      for (let i = 0; i < count; i++) {
+        h.snowVfx.instancedMesh.getMatrixAt(i, mat);
+        const w = extractColumnLengths(mat).sx;
+        portraitWidthSum += w;
+        if (w > portraitMaxWidth) portraitMaxWidth = w;
+      }
+      const portraitMeanWidth = portraitWidthSum / count;
+      const ratio = portraitMeanWidth / desktopMeanWidth;
+      expect(ratio).toBeGreaterThan(1.25);
+      expect(ratio).toBeLessThan(1.45);
+      expect(portraitMaxWidth).toBeLessThan(0.36);
     } finally {
       h.cleanup();
     }

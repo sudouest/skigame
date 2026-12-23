@@ -10,8 +10,8 @@ import type { GraphicsUtils } from './graphicsUtils';
 import { dilateAtlasEdges } from './spriteAtlas';
 import type { SharedLightingUniforms } from './toonMaterials';
 
-export const MAX_SNOW_PARTICLES = 420;
-export const MAX_SPINDRIFT_PARTICLES = 56;
+export const MAX_SNOW_PARTICLES = 720;
+export const MAX_SPINDRIFT_PARTICLES = 72;
 
 export const SNOW_ATLAS_WIDTH = 512;
 export const SNOW_ATLAS_HEIGHT = 512;
@@ -594,9 +594,9 @@ diffuseColor.a *= vParticleAlpha;`,
 }
 
 /**
- * World-space toroidal storybook snow volume (`SnowVfxStreaks`, up to 420 camera-facing
+ * World-space toroidal storybook snow volume (`SnowVfxStreaks`, up to 720 camera-facing
  * apparent-velocity-aligned quads) + ground-skimming spindrift wisps (`SnowVfxSpindrift`,
- * up to 56 terrain-hugging calligraphic curls), backed by the 2×2 `snowSprites.png` atlas,
+ * up to 72 terrain-hugging calligraphic curls), backed by the 2×2 `snowSprites.png` atlas,
  * `FogExp2` (clamped >= 65m), and shared lighting/atmospheric uniforms.
  * Zero per-frame heap allocations inside `sync()` and seamless `WORLD_REBASED` continuity.
  */
@@ -699,7 +699,7 @@ export class SnowVfx {
       color: 0xffffff,
       map: this.snowTexture,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.94,
       depthWrite: false,
       side: THREE.DoubleSide,
       fog: false,
@@ -744,7 +744,7 @@ export class SnowVfx {
       color: 0xffffff,
       map: this.snowTexture,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.82,
       depthWrite: false,
       side: THREE.DoubleSide,
       fog: true,
@@ -1019,13 +1019,18 @@ export class SnowVfx {
     const style = resolveSnowStyleId(simState, whiteout);
     this.currentStyle = style;
 
-    const styleCountScale = style === 'sunny' ? 2.55 : style === 'crisp' ? 1.5 : 1.45;
+    const styleCountScale = style === 'sunny' ? 3.4 : style === 'crisp' ? 2.7 : 2.35;
     const baseSnowCount =
       weather.snowParticleCount > 0 ? Math.round(weather.snowParticleCount * styleCountScale) : 0;
     const targetCount = Math.min(
       MAX_SNOW_PARTICLES,
       Math.max(0, Math.round(baseSnowCount + 300 * whiteout)),
     );
+
+    const aspect = (camera as THREE.PerspectiveCamera).isPerspectiveCamera
+      ? clamp((camera as THREE.PerspectiveCamera).aspect, 0.4, 2.5)
+      : 16 / 9;
+    const portraitScale = 1 + clamp((1.0 - aspect) / 0.55, 0, 1) * 0.38;
 
     const baseWindX = weather.windLateral - _camRight.x * 16.5 * whiteout;
     const baseWindY = -_camRight.y * 16.5 * whiteout;
@@ -1039,6 +1044,7 @@ export class SnowVfx {
         dt,
         blizzardDim,
         whiteout,
+        portraitScale,
         camPosX,
         camPosY,
         camPosZ,
@@ -1062,6 +1068,7 @@ export class SnowVfx {
       style,
       dt,
       whiteout,
+      portraitScale,
       camPosX,
       camPosY,
       camPosZ,
@@ -1078,6 +1085,7 @@ export class SnowVfx {
     dt: number,
     blizzardDim: number,
     whiteout: number,
+    portraitScale: number,
     camPosX: number,
     camPosY: number,
     camPosZ: number,
@@ -1102,7 +1110,7 @@ export class SnowVfx {
           ? 0.72
           : 1.15 + whiteout * 0.55;
     const flutterAmp = style === 'sunny' ? 0.95 : style === 'crisp' ? 2.05 : 3.25;
-    const styleAlpha = style === 'sunny' ? 0.84 : style === 'crisp' ? 0.68 : 0.72;
+    const styleAlpha = style === 'sunny' ? 0.92 : style === 'crisp' ? 0.82 : 0.86;
     const fogDensity = this.fog.density;
 
     const rectFlake = SNOW_SPRITE_UV_RECTS.snowflake;
@@ -1162,16 +1170,16 @@ export class SnowVfx {
         axZ_z = -camFwdZ;
       }
 
-      // Smooth ambient alpha fading: box edges (0.74..1.0), raised near-lens (2.4..5.4m), far (22..32m), and scene fog blend
+      // Smooth ambient alpha fading: box edges (0.74..1.0), near-lens (2.0..4.4m), far (22..32m), and scene fog blend
       const edgeNorm = Math.max(
         Math.abs(dx) / halfW,
         Math.abs(dy) / halfH,
         Math.abs(dz) / halfD,
       );
       const boxFade = 1 - smootherstep(0.74, 1.0, edgeNorm);
-      const nearFade = smootherstep(2.4, 5.4, dist);
+      const nearFade = smootherstep(2.0, 4.4, dist);
       const farFade = 1 - smootherstep(22.0, 32.0, dist);
-      const fogArg = fogDensity * dist;
+      const fogArg = fogDensity * dist * 0.72;
       const fogFade = Math.exp(-(fogArg * fogArg));
 
       // Apparent velocity (V_particle - V_camera) projected onto billboard plane perpendicular to axZ
@@ -1200,27 +1208,27 @@ export class SnowVfx {
         if (k < 0.80) {
           // Gentle sunlit champagne-gold & ivory 4-point diamond-dust star glint
           rect = rectGlint;
-          baseW = 0.24 * scaleRand;
+          baseW = 0.28 * scaleRand * portraitScale;
           stretch = 1 + clamp((screenSpeed - 14.0) * 0.035, 0, 1.15);
           cr = 1.0;
           cg = 0.94;
           cb = 0.72;
-          twinkle = 0.725 + 0.275 * Math.sin(simT * (this.flutterFreq[i]! * 1.8) + this.phase[i]!);
+          twinkle = 0.775 + 0.225 * Math.sin(simT * (this.flutterFreq[i]! * 1.8) + this.phase[i]!);
         } else {
           // Subtle airborne sunlit snow mote
           rect = rectPuff;
-          baseW = 0.11 * scaleRand;
+          baseW = 0.135 * scaleRand * portraitScale;
           stretch = 1 + clamp((screenSpeed - 14.0) * 0.03, 0, 1.1);
           cr = 0.99;
           cg = 0.99;
           cb = 1.0;
-          particleAlphaScale = 0.68;
+          particleAlphaScale = 0.80;
         }
       } else if (style === 'crisp') {
         if (k < 0.48) {
           // Restrained Nordic paper-cut 6-point fluttering snowflake
           rect = rectFlake;
-          baseW = 0.165 * scaleRand;
+          baseW = 0.205 * scaleRand * portraitScale;
           stretch = 1 + clamp((screenSpeed - 7.0) * 0.045, 0, 1.5);
           cr = 0.95;
           cg = 0.98;
@@ -1228,7 +1236,7 @@ export class SnowVfx {
         } else if (k < 0.88) {
           // Simple soft alpine snow pellet
           rect = rectPuff;
-          baseW = 0.135 * scaleRand;
+          baseW = 0.17 * scaleRand * portraitScale;
           stretch = 1 + clamp((screenSpeed - 5.5) * 0.06, 0, 1.75);
           cr = 0.93;
           cg = 0.97;
@@ -1236,7 +1244,7 @@ export class SnowVfx {
         } else {
           // Subtle crystalline ice glint / light streak
           rect = rectGlint;
-          baseW = 0.115 * scaleRand;
+          baseW = 0.145 * scaleRand * portraitScale;
           stretch = 1.08 + clamp((screenSpeed - 4.0) * 0.08, 0, 2.2);
           cr = 0.90;
           cg = 0.96;
@@ -1247,27 +1255,27 @@ export class SnowVfx {
         // Blizzard / whiteout: dense simple soft snow pellets + subtle flakes + wind-elongated streaks
         if (k < 0.62) {
           rect = rectPuff;
-          baseW = 0.13 * scaleRand;
+          baseW = 0.17 * scaleRand * portraitScale;
           stretch = 1.15 + clamp(screenSpeed * 0.095 + blizzardDim * 0.65 + whiteout * 1.0, 0, 2.9);
           cr = 0.94;
           cg = 0.97;
           cb = 1.0;
         } else if (k < 0.86) {
           rect = rectFlake;
-          baseW = 0.135 * scaleRand;
+          baseW = 0.175 * scaleRand * portraitScale;
           stretch = 1.15 + clamp(screenSpeed * 0.09 + blizzardDim * 0.6 + whiteout * 0.9, 0, 2.5);
           cr = 0.96;
           cg = 0.99;
           cb = 1.0;
-          particleAlphaScale = 0.88;
+          particleAlphaScale = 0.94;
         } else {
           rect = rectGlint;
-          baseW = 0.095 * scaleRand;
+          baseW = 0.125 * scaleRand * portraitScale;
           stretch = 1.4 + clamp(screenSpeed * 0.145 + blizzardDim * 0.9 + whiteout * 1.3, 0, 3.8);
           cr = 0.92;
           cg = 0.97;
           cb = 1.0;
-          particleAlphaScale = 0.9;
+          particleAlphaScale = 0.96;
         }
       }
 
@@ -1414,6 +1422,7 @@ export class SnowVfx {
     style: SnowStyleId,
     dt: number,
     whiteout: number,
+    portraitScale: number,
     camPosX: number,
     camPosY: number,
     camPosZ: number,
@@ -1429,11 +1438,11 @@ export class SnowVfx {
     let strength = 0;
     if (style === 'blizzard') {
       const stormBoost = Math.max(weather.blizzardIntensity, whiteout);
-      targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, Math.round(44 + 12 * stormBoost));
-      strength = clamp(0.60 + 0.22 * stormBoost, 0, 0.82);
+      targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, Math.round(56 + 16 * stormBoost));
+      strength = clamp(0.72 + 0.22 * stormBoost, 0, 0.94);
     } else if (style === 'crisp') {
-      targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, 26);
-      strength = 0.42;
+      targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, 36);
+      strength = 0.54;
     } else if (weather.snowParticleCount > 0 && windSpeed > 3.2) {
       // Subtle wisps only if sunny stage experiences a gusty crosswind; off in calm sunny
       targetCount = 10;
@@ -1466,7 +1475,8 @@ export class SnowVfx {
     const uvOffX = flipCurlU ? curlRect.uOffset + curlRect.uScale : curlRect.uOffset;
     const uvScaleX = flipCurlU ? -curlRect.uScale : curlRect.uScale;
 
-    const sizeMult = style === 'blizzard' ? 1.18 + whiteout * 0.22 : 0.94;
+    const sdPortraitScale = 1 + (portraitScale - 1) * 0.5;
+    const sizeMult = (style === 'blizzard' ? 1.18 + whiteout * 0.22 : 0.94) * sdPortraitScale;
     const camRightX = _camRight.x;
     const camRightY = _camRight.y;
     const camRightZ = _camRight.z;
@@ -1594,12 +1604,12 @@ export class SnowVfx {
 
       const edgeNorm = Math.max(Math.abs(dx) / halfW, Math.abs(dz) / halfD);
       const boxFade = 1 - smootherstep(0.68, 1.0, edgeNorm);
-      const nearFade = smootherstep(2.6, 6.0, dist);
+      const nearFade = smootherstep(2.4, 5.5, dist);
       const farFade = 1 - smootherstep(24.0, 38.0, dist);
       const gustPulse = 0.68 + 0.32 * Math.sin(ph);
 
       this.sdAlphas[i] = clamp(
-        strength * 0.62 * boxFade * nearFade * farFade * gustPulse,
+        strength * 0.74 * boxFade * nearFade * farFade * gustPulse,
         0,
         1,
       );
