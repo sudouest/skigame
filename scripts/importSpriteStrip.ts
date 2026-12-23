@@ -375,8 +375,141 @@ export async function decodeImageViaFfmpeg(filePath: string): Promise<{
 }
 
 /**
- * Propagates neighbor RGB values outward into transparent texels (`alpha === 0`) while keeping
- * `alpha === 0` so bilinear mipmaps never produce dark fringes along `alphaTest: 0.5` borders.
+ * Cell-border-safe BFS frontier RGB edge dilation into `alpha === 0` pixels.
+ * Clamps neighbor lookups inside each `(cols × rows)` grid cell so adjacent cells never bleed,
+ * while keeping `alpha === 0` so bilinear mipmaps never produce dark fringes along cutout edges.
+ */
+export function dilateRgbaCells(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  cols: number,
+  rows: number,
+  passes: number,
+): void {
+  if (rgba.length < width * height * 4) {
+    throw new Error('RGBA buffer too small for dilation');
+  }
+  if (passes <= 0 || width <= 0 || height <= 0 || cols <= 0 || rows <= 0) return;
+
+  const cellW = Math.floor(width / cols);
+  const cellH = Math.floor(height / rows);
+  const cellPixels = cellW * cellH;
+  const hasColor = new Uint8Array(cellPixels);
+  const queued = new Uint8Array(cellPixels);
+  let frontier = new Int32Array(cellPixels);
+  let nextFrontier = new Int32Array(cellPixels);
+  const outRgb = new Uint8Array(cellPixels * 3);
+
+  const enqueueNeighbors = (
+    lx: number,
+    ly: number,
+    buf: Int32Array,
+    len: number,
+  ): number => {
+    const ny0 = ly > 0 ? ly - 1 : 0;
+    const ny1 = ly + 1 < cellH ? ly + 1 : cellH - 1;
+    const nx0 = lx > 0 ? lx - 1 : 0;
+    const nx1 = lx + 1 < cellW ? lx + 1 : cellW - 1;
+    for (let ny = ny0; ny <= ny1; ny++) {
+      const nRow = ny * cellW;
+      for (let nx = nx0; nx <= nx1; nx++) {
+        const nIdx = nRow + nx;
+        if (hasColor[nIdx] === 0 && queued[nIdx] === 0) {
+          queued[nIdx] = 1;
+          buf[len++] = nIdx;
+        }
+      }
+    }
+    return len;
+  };
+
+  for (let row = 0; row < rows; row++) {
+    const y0 = row * cellH;
+    for (let col = 0; col < cols; col++) {
+      const x0 = col * cellW;
+      hasColor.fill(0);
+      queued.fill(0);
+
+      for (let ly = 0; ly < cellH; ly++) {
+        const gRow = (y0 + ly) * width + x0;
+        const lRow = ly * cellW;
+        for (let lx = 0; lx < cellW; lx++) {
+          if (rgba[(gRow + lx) * 4 + 3]! > 0) hasColor[lRow + lx] = 1;
+        }
+      }
+
+      let frontierLen = 0;
+      for (let ly = 0; ly < cellH; ly++) {
+        const lRow = ly * cellW;
+        for (let lx = 0; lx < cellW; lx++) {
+          if (hasColor[lRow + lx] === 1) {
+            frontierLen = enqueueNeighbors(lx, ly, frontier, frontierLen);
+          }
+        }
+      }
+
+      for (let pass = 0; pass < passes && frontierLen > 0; pass++) {
+        for (let f = 0; f < frontierLen; f++) {
+          const lIdx = frontier[f]!;
+          const ly = Math.floor(lIdx / cellW);
+          const lx = lIdx - ly * cellW;
+          const ny0 = ly > 0 ? ly - 1 : 0;
+          const ny1 = ly + 1 < cellH ? ly + 1 : cellH - 1;
+          const nx0 = lx > 0 ? lx - 1 : 0;
+          const nx1 = lx + 1 < cellW ? lx + 1 : cellW - 1;
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          let count = 0;
+          for (let ny = ny0; ny <= ny1; ny++) {
+            const nRow = ny * cellW;
+            const gNRow = (y0 + ny) * width + x0;
+            for (let nx = nx0; nx <= nx1; nx++) {
+              if (hasColor[nRow + nx] === 1) {
+                const gBase = (gNRow + nx) * 4;
+                rSum += rgba[gBase]!;
+                gSum += rgba[gBase + 1]!;
+                bSum += rgba[gBase + 2]!;
+                count++;
+              }
+            }
+          }
+          const o3 = f * 3;
+          outRgb[o3] = count > 0 ? Math.round(rSum / count) : 0;
+          outRgb[o3 + 1] = count > 0 ? Math.round(gSum / count) : 0;
+          outRgb[o3 + 2] = count > 0 ? Math.round(bSum / count) : 0;
+        }
+
+        let nextLen = 0;
+        const collectNext = pass + 1 < passes;
+        for (let f = 0; f < frontierLen; f++) {
+          const lIdx = frontier[f]!;
+          const ly = Math.floor(lIdx / cellW);
+          const lx = lIdx - ly * cellW;
+          const gBase = ((y0 + ly) * width + (x0 + lx)) * 4;
+          const o3 = f * 3;
+          rgba[gBase] = outRgb[o3]!;
+          rgba[gBase + 1] = outRgb[o3 + 1]!;
+          rgba[gBase + 2] = outRgb[o3 + 2]!;
+          rgba[gBase + 3] = 0;
+          hasColor[lIdx] = 1;
+          if (collectNext) {
+            nextLen = enqueueNeighbors(lx, ly, nextFrontier, nextLen);
+          }
+        }
+
+        const tmp = frontier;
+        frontier = nextFrontier;
+        nextFrontier = tmp;
+        frontierLen = nextLen;
+      }
+    }
+  }
+}
+
+/**
+ * Propagates neighbor RGB values outward into transparent texels (`alpha === 0`) across a single cell.
  */
 export function dilateRgbaEdges(
   rgba: Uint8Array,
@@ -384,72 +517,7 @@ export function dilateRgbaEdges(
   height: number,
   passes = 6,
 ): void {
-  const pixelCount = width * height;
-  if (rgba.length < pixelCount * 4) {
-    throw new Error('RGBA buffer too small for dilation');
-  }
-
-  let hasColor = new Uint8Array(pixelCount);
-  let nextHasColor = new Uint8Array(pixelCount);
-  const work = new Uint8Array(rgba);
-
-  for (let i = 0; i < pixelCount; i++) {
-    if ((rgba[i * 4 + 3] ?? 0) > 0) {
-      hasColor[i] = 1;
-    }
-  }
-  nextHasColor.set(hasColor);
-
-  for (let pass = 0; pass < passes; pass++) {
-    let anyChanged = false;
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const idx = y * width + x;
-        if (hasColor[idx] === 1) continue;
-
-        let rSum = 0;
-        let gSum = 0;
-        let bSum = 0;
-        let count = 0;
-
-        for (let dy = -1; dy <= 1; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= height) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dy === 0) continue;
-            const nx = x + dx;
-            if (nx < 0 || nx >= width) continue;
-            const nIdx = ny * width + nx;
-            if (hasColor[nIdx] === 1) {
-              const base = nIdx * 4;
-              rSum += rgba[base]!;
-              gSum += rgba[base + 1]!;
-              bSum += rgba[base + 2]!;
-              count++;
-            }
-          }
-        }
-
-        if (count > 0) {
-          const outBase = idx * 4;
-          work[outBase] = Math.round(rSum / count);
-          work[outBase + 1] = Math.round(gSum / count);
-          work[outBase + 2] = Math.round(bSum / count);
-          work[outBase + 3] = 0;
-          nextHasColor[idx] = 1;
-          anyChanged = true;
-        }
-      }
-    }
-
-    rgba.set(work);
-    const tmp = hasColor;
-    hasColor = nextHasColor;
-    nextHasColor = tmp;
-    nextHasColor.set(hasColor);
-
-    if (!anyChanged) break;
-  }
+  dilateRgbaCells(rgba, width, height, 1, 1, passes);
 }
 
 function clampByte(v: number): number {

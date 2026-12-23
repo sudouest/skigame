@@ -986,4 +986,108 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       }
     }
   });
+
+  it('ignores vacuous document.fonts.check() true and repaints 1-per-rAF on late Outfit loadingdone', async () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const mats = createSharedToonMaterials(gfx);
+
+    const faces: Array<{ family: string; status: string; weight?: string }> = [];
+    const listeners = new Map<string, Set<() => void>>();
+    const rafQueue: Array<() => void> = [];
+    const origDoc = (globalThis as { document?: unknown }).document;
+    const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+
+    const mockFonts = {
+      // W3C Font Loading spec: check() vacuously returns true when no @font-face for Outfit is registered yet!
+      check: () => true,
+      load: () => Promise.resolve([]),
+      ready: Promise.resolve(),
+      addEventListener: (event: string, fn: () => void) => {
+        let set = listeners.get(event);
+        if (!set) {
+          set = new Set();
+          listeners.set(event, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        listeners.get(event)?.delete(fn);
+      },
+      [Symbol.iterator]: function* () {
+        yield* faces;
+      },
+    };
+
+    try {
+      (globalThis as { document: unknown }).document = {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: () => createRecordingCanvas2DContext([]),
+        }),
+        fonts: mockFonts,
+      };
+      (globalThis as { requestAnimationFrame: unknown }).requestAnimationFrame = (
+        cb: () => void,
+      ) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      };
+
+      const gateAssets = createTrailGateAssets(gfx, mats);
+      const matA = gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('powder-bowl'));
+      const texDef = gateAssets.defaultSignMaterial.map!;
+      const texA = matA.map!;
+      const vDef0 = texDef.version;
+      const vA0 = texA.version;
+
+      // Initial load/ready resolves while stylesheet is still unloaded -> must attach loadingdone, NOT repaint yet
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(rafQueue).toHaveLength(0);
+      expect(listeners.get('loadingdone')?.size).toBe(1);
+
+      // Unrelated font loadingdone (Fraunces) must keep listener attached and not repaint
+      faces.push({ family: 'Fraunces', status: 'loaded', weight: '800' });
+      for (const fn of [...(listeners.get('loadingdone') ?? [])]) fn();
+      expect(rafQueue).toHaveLength(0);
+      expect(listeners.get('loadingdone')?.size).toBe(1);
+
+      // Late stylesheet registers & loads Outfit 500..800 -> detaches self and drains 1 canvas per rAF
+      faces.push({ family: '"Outfit"', status: 'loaded', weight: '500 800' });
+      for (const fn of [...(listeners.get('loadingdone') ?? [])]) fn();
+      expect(listeners.get('loadingdone')?.size).toBe(0);
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!();
+      expect(texDef.version).toBe(vDef0 + 1);
+      expect(texA.version).toBe(vA0);
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!();
+      expect(texA.version).toBe(vA0 + 1);
+      expect(rafQueue).toHaveLength(0);
+
+      // Verify disposing assets before Outfit ever arrives detaches the loadingdone listener cleanly
+      faces.length = 0;
+      const tracker2 = new GraphicsTracker();
+      const gfx2 = new GraphicsUtils(tracker2);
+      createTrailGateAssets(gfx2, mats);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(listeners.get('loadingdone')?.size).toBe(1);
+      tracker2.disposeAll();
+      expect(listeners.get('loadingdone')?.size).toBe(0);
+    } finally {
+      tracker.disposeAll();
+      if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = origDoc;
+      if (origRaf === undefined) {
+        delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+      } else {
+        (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
+      }
+    }
+  });
 });

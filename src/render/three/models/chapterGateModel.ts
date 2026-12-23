@@ -24,6 +24,7 @@ import {
   type TexturedGeometryPart,
   type TileMappingSpec,
 } from './proceduralModelUtils';
+import { createWebFontSignRepaintQueue } from './trailGateModel';
 
 export const CHAPTER_GATE_ATLAS_SIZE = 1024;
 export const CHAPTER_GATE_ATLAS_PAD_PX = 12;
@@ -3277,17 +3278,7 @@ export function createChapterGateAssets(
     'ChapterGateToonMaterial',
   );
 
-  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
-  let fontsReady = Boolean(
-    fontSet && typeof fontSet.check === 'function' && fontSet.check('800 96px Outfit'),
-  );
-  const liveCanvases: Array<{
-    readonly ctx: CanvasRenderingContext2D;
-    readonly tex: THREE.Texture;
-    readonly spec: ChapterGateSignSpec;
-    readonly headerId: ChapterGateHeaderId;
-    disposed: boolean;
-  }> = [];
+  const signRepaintQueue = createWebFontSignRepaintQueue(atlasTexture);
 
   const createSignMaterial = (
     spec: ChapterGateSignSpec,
@@ -3319,19 +3310,9 @@ export function createChapterGateAssets(
       canvasTex.needsUpdate = true;
       gfx.markAsCache(canvasTex, texLabel);
 
-      if (!fontsReady) {
-        const entry = {
-          ctx,
-          tex: canvasTex,
-          spec,
-          headerId,
-          disposed: false,
-        };
-        canvasTex.addEventListener('dispose', () => {
-          entry.disposed = true;
-        });
-        liveCanvases.push(entry);
-      }
+      signRepaintQueue.enqueue(canvasTex, () => {
+        drawChapterGateSignSheet(ctx, spec, headerId);
+      });
       tex = canvasTex;
     }
 
@@ -3396,42 +3377,6 @@ export function createChapterGateAssets(
     signMaterials.set(fallbackKey, mat);
     return mat;
   };
-
-  // Coalesce WebFont 'Outfit' repaints to at most 1 sign canvas per animation frame (PERF-ENT-06).
-  if (!fontsReady && fontSet && typeof fontSet.load === 'function') {
-    const drainOnePerFrame = (): void => {
-      while (liveCanvases.length > 0) {
-        const entry = liveCanvases.shift()!;
-        if (entry.disposed) continue;
-        drawChapterGateSignSheet(entry.ctx, entry.spec, entry.headerId);
-        entry.tex.needsUpdate = true;
-        break;
-      }
-      if (liveCanvases.length > 0) {
-        if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(drainOnePerFrame);
-        } else {
-          drainOnePerFrame();
-        }
-      }
-    };
-    const refreshSigns = (): void => {
-      fontsReady = true;
-      if (liveCanvases.length === 0) return;
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(drainOnePerFrame);
-      } else {
-        drainOnePerFrame();
-      }
-    };
-    void Promise.all([fontSet.load('800 96px Outfit'), fontSet.ready]).then(
-      refreshSigns,
-      () => {
-        fontsReady = true;
-        liveCanvases.length = 0;
-      },
-    );
-  }
 
   return {
     ...geos,

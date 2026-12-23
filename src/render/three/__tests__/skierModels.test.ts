@@ -391,20 +391,25 @@ describe('Bespoke 3D folk-tale skier character models & SkierRig hot-swap', () =
     const scene = new THREE.Scene();
     const shared = createSharedToonMaterials(gfx);
 
-    // Cold build primes blueprint cache
+    // Cold build primes prototype cache and still returns a fresh BufferGeometry shell
     const foxDef = getSkierDef('skier_fox')!;
     const palette = foxDef.visual.kind === 'procedural' ? foxDef.visual.palette : undefined;
     const cold = buildSkierCharacterGeometries('fox', palette);
+    const warmA = buildSkierCharacterGeometries('fox', palette);
+    expect(cold.upperBodyGeo).not.toBe(warmA.upperBodyGeo);
+    expect(cold.upperBodyGeo.getAttribute('position').array).toBe(
+      warmA.upperBodyGeo.getAttribute('position').array,
+    );
     disposeSkierGeos(cold);
 
-    // Warm blueprint build reuses cached Float32Arrays in fresh BufferGeometry wrappers
-    const warmA = buildSkierCharacterGeometries('fox', palette);
+    // Warm blueprint build reuses cached Float32Arrays in fresh BufferGeometry wrappers even after cold dispose
     const warmB = buildSkierCharacterGeometries('fox', palette);
     expect(warmA.upperBodyGeo).not.toBe(warmB.upperBodyGeo);
     expect(warmA.upperBodyGeo.getAttribute('position').array).toBe(
       warmB.upperBodyGeo.getAttribute('position').array,
     );
     assertValidSmoothGeometry(warmA.upperBodyGeo, 'fox:warmA:upperBody');
+    assertValidSmoothGeometry(warmB.upperBodyGeo, 'fox:warmB:upperBody');
     disposeSkierGeos(warmA);
     disposeSkierGeos(warmB);
 

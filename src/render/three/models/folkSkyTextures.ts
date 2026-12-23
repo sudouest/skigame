@@ -567,6 +567,12 @@ export function createFolkSkyTextures(gfx: GraphicsUtils): FolkSkyTextures {
     });
 
     if (hasAsyncImage) {
+      const commitProceduralFallback = (): void => {
+        if (disposed) return;
+        drawFolkSkyClouds(ctx);
+        cloudTex.source.dataReady = true;
+        cloudTex.needsUpdate = true;
+      };
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
@@ -574,18 +580,14 @@ export function createFolkSkyTextures(gfx: GraphicsUtils): FolkSkyTextures {
         const srcW = img.naturalWidth || img.width;
         const srcH = img.naturalHeight || img.height;
         if (srcW !== CLOUD_SPRITE_SHEET_WIDTH || srcH !== CLOUD_SPRITE_SHEET_HEIGHT) {
+          commitProceduralFallback();
           return;
         }
         drawFolkSkyClouds(ctx, CLOUD_TOTAL_DENSITY, CLOUD_TYPE_PROPORTIONS, img);
         cloudTex.source.dataReady = true;
         cloudTex.needsUpdate = true;
       };
-      img.onerror = () => {
-        if (disposed) return;
-        drawFolkSkyClouds(ctx);
-        cloudTex.source.dataReady = true;
-        cloudTex.needsUpdate = true;
-      };
+      img.onerror = commitProceduralFallback;
       img.src = cloudSpritesUrl;
     }
   }

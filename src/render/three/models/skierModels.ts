@@ -2300,210 +2300,86 @@ function buildClockworkCharacter(palette: readonly string[]): SkierCharacterGeom
   };
 }
 
-interface SkierGeometryBlueprint {
-  readonly name: string;
-  readonly position: Float32Array;
-  readonly normal: Float32Array;
-  readonly color: Float32Array;
-  readonly smoothNormal: Float32Array | null;
-  readonly boundingBox: THREE.Box3 | null;
-  readonly boundingSphere: THREE.Sphere | null;
-}
-
-interface SkierAnimatedSegmentBlueprint {
-  readonly id: string;
-  readonly pivot: readonly [number, number, number];
-  readonly geo: SkierGeometryBlueprint;
-  readonly glowGeo?: SkierGeometryBlueprint;
-  readonly glowName?: string;
-}
-
-interface SkierAnimatedPartsBlueprint {
-  readonly foxTail?: readonly SkierAnimatedSegmentBlueprint[];
-  readonly foxScarf?: readonly SkierAnimatedSegmentBlueprint[];
-  readonly jackalopeUpperScarf?: readonly SkierAnimatedSegmentBlueprint[];
-  readonly jackalopeLowerScarf?: readonly SkierAnimatedSegmentBlueprint[];
-  readonly jackalopeLeftEar?: SkierAnimatedSegmentBlueprint;
-  readonly jackalopeRightEar?: SkierAnimatedSegmentBlueprint;
-  readonly badgerLantern?: SkierAnimatedSegmentBlueprint;
-  readonly gnomeHat?: readonly SkierAnimatedSegmentBlueprint[];
-}
-
-interface SkierCharacterBlueprint {
-  readonly leftSkiGeo: SkierGeometryBlueprint;
-  readonly rightSkiGeo: SkierGeometryBlueprint;
-  readonly leftLegGeo: SkierGeometryBlueprint;
-  readonly rightLegGeo: SkierGeometryBlueprint;
-  readonly upperBodyGeo: SkierGeometryBlueprint;
-  readonly headGeo: SkierGeometryBlueprint;
-  readonly leftArmGeo: SkierGeometryBlueprint;
-  readonly rightArmGeo: SkierGeometryBlueprint;
-  readonly headGlowGeo?: SkierGeometryBlueprint;
-  readonly rightArmGlowGeo?: SkierGeometryBlueprint;
-  readonly animated?: SkierAnimatedPartsBlueprint;
-}
-
 const MAX_BLUEPRINT_CACHE_ENTRIES = 24;
-const SKIER_BLUEPRINT_CACHE = new Map<string, SkierCharacterBlueprint>();
+const SKIER_BLUEPRINT_CACHE = new Map<string, SkierCharacterGeometries>();
 const SKIER_GPU_GEOMETRY_CACHE = new WeakMap<
   GraphicsUtils,
   Map<string, SkierCharacterGeometries>
 >();
 
-function captureGeometryBlueprint(geo: THREE.BufferGeometry): SkierGeometryBlueprint {
-  if (!geo.boundingBox) geo.computeBoundingBox();
-  if (!geo.boundingSphere) geo.computeBoundingSphere();
-  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
-  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
-  const colorAttr = geo.getAttribute('color') as THREE.BufferAttribute;
-  const smoothAttr = geo.getAttribute('aSmoothNormal') as THREE.BufferAttribute | undefined;
-  return {
-    name: geo.name,
-    position: posAttr.array as Float32Array,
-    normal: normAttr.array as Float32Array,
-    color: colorAttr.array as Float32Array,
-    smoothNormal: smoothAttr ? (smoothAttr.array as Float32Array) : null,
-    boundingBox: geo.boundingBox ? geo.boundingBox.clone() : null,
-    boundingSphere: geo.boundingSphere ? geo.boundingSphere.clone() : null,
-  };
-}
-
-function instantiateGeometryBlueprint(bp: SkierGeometryBlueprint): THREE.BufferGeometry {
-  const geo = new THREE.BufferGeometry();
-  geo.name = bp.name;
-  // Fresh BufferAttribute wrappers over shared immutable Float32Arrays keep disposal isolated per BufferGeometry.
-  geo.setAttribute('position', new THREE.BufferAttribute(bp.position, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(bp.normal, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(bp.color, 3));
-  if (bp.smoothNormal) {
-    geo.setAttribute('aSmoothNormal', new THREE.BufferAttribute(bp.smoothNormal, 3));
+function cloneGeometryShell(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!src.boundingBox) src.computeBoundingBox();
+  if (!src.boundingSphere) src.computeBoundingSphere();
+  const dst = new THREE.BufferGeometry();
+  dst.name = src.name;
+  // Fresh BufferAttribute wrappers share immutable TypedArrays while keeping GPU disposal isolated.
+  for (const [key, attr] of Object.entries(src.attributes)) {
+    dst.setAttribute(
+      key,
+      attr instanceof THREE.BufferAttribute
+        ? new THREE.BufferAttribute(attr.array, attr.itemSize, attr.normalized)
+        : attr.clone(),
+    );
   }
-  geo.boundingBox = bp.boundingBox ? bp.boundingBox.clone() : null;
-  geo.boundingSphere = bp.boundingSphere ? bp.boundingSphere.clone() : null;
-  return geo;
+  if (src.index) {
+    dst.setIndex(
+      new THREE.BufferAttribute(src.index.array, src.index.itemSize, src.index.normalized),
+    );
+  }
+  for (const g of src.groups) {
+    dst.addGroup(g.start, g.count, g.materialIndex);
+  }
+  dst.boundingBox = src.boundingBox ? src.boundingBox.clone() : null;
+  dst.boundingSphere = src.boundingSphere ? src.boundingSphere.clone() : null;
+  return dst;
 }
 
-function captureSegmentBlueprint(seg: SkierAnimatedSegmentDef): SkierAnimatedSegmentBlueprint {
+function mapAnimatedSegment(
+  seg: SkierAnimatedSegmentDef,
+  fn: (geo: THREE.BufferGeometry) => THREE.BufferGeometry,
+): SkierAnimatedSegmentDef {
   return {
     id: seg.id,
     pivot: seg.pivot,
-    geo: captureGeometryBlueprint(seg.geo),
-    glowGeo: seg.glowGeo ? captureGeometryBlueprint(seg.glowGeo) : undefined,
+    geo: fn(seg.geo),
+    glowGeo: seg.glowGeo ? fn(seg.glowGeo) : undefined,
     glowName: seg.glowName,
   };
 }
 
-function instantiateSegmentBlueprint(bp: SkierAnimatedSegmentBlueprint): SkierAnimatedSegmentDef {
+function mapSkierGeometries(
+  geos: SkierCharacterGeometries,
+  fn: (geo: THREE.BufferGeometry) => THREE.BufferGeometry,
+): SkierCharacterGeometries {
+  const a = geos.animated;
   return {
-    id: bp.id,
-    pivot: bp.pivot,
-    geo: instantiateGeometryBlueprint(bp.geo),
-    glowGeo: bp.glowGeo ? instantiateGeometryBlueprint(bp.glowGeo) : undefined,
-    glowName: bp.glowName,
-  };
-}
-
-function captureCharacterBlueprint(geos: SkierCharacterGeometries): SkierCharacterBlueprint {
-  const anim = geos.animated;
-  return {
-    leftSkiGeo: captureGeometryBlueprint(geos.leftSkiGeo),
-    rightSkiGeo: captureGeometryBlueprint(geos.rightSkiGeo),
-    leftLegGeo: captureGeometryBlueprint(geos.leftLegGeo),
-    rightLegGeo: captureGeometryBlueprint(geos.rightLegGeo),
-    upperBodyGeo: captureGeometryBlueprint(geos.upperBodyGeo),
-    headGeo: captureGeometryBlueprint(geos.headGeo),
-    leftArmGeo: captureGeometryBlueprint(geos.leftArmGeo),
-    rightArmGeo: captureGeometryBlueprint(geos.rightArmGeo),
-    headGlowGeo: geos.headGlowGeo ? captureGeometryBlueprint(geos.headGlowGeo) : undefined,
-    rightArmGlowGeo: geos.rightArmGlowGeo
-      ? captureGeometryBlueprint(geos.rightArmGlowGeo)
-      : undefined,
-    animated: anim
+    leftSkiGeo: fn(geos.leftSkiGeo),
+    rightSkiGeo: fn(geos.rightSkiGeo),
+    leftLegGeo: fn(geos.leftLegGeo),
+    rightLegGeo: fn(geos.rightLegGeo),
+    upperBodyGeo: fn(geos.upperBodyGeo),
+    headGeo: fn(geos.headGeo),
+    leftArmGeo: fn(geos.leftArmGeo),
+    rightArmGeo: fn(geos.rightArmGeo),
+    headGlowGeo: geos.headGlowGeo ? fn(geos.headGlowGeo) : undefined,
+    rightArmGlowGeo: geos.rightArmGlowGeo ? fn(geos.rightArmGlowGeo) : undefined,
+    animated: a
       ? {
-          foxTail: anim.foxTail?.map(captureSegmentBlueprint),
-          foxScarf: anim.foxScarf?.map(captureSegmentBlueprint),
-          jackalopeUpperScarf: anim.jackalopeUpperScarf?.map(captureSegmentBlueprint),
-          jackalopeLowerScarf: anim.jackalopeLowerScarf?.map(captureSegmentBlueprint),
-          jackalopeLeftEar: anim.jackalopeLeftEar
-            ? captureSegmentBlueprint(anim.jackalopeLeftEar)
+          foxTail: a.foxTail?.map((s) => mapAnimatedSegment(s, fn)),
+          foxScarf: a.foxScarf?.map((s) => mapAnimatedSegment(s, fn)),
+          jackalopeUpperScarf: a.jackalopeUpperScarf?.map((s) => mapAnimatedSegment(s, fn)),
+          jackalopeLowerScarf: a.jackalopeLowerScarf?.map((s) => mapAnimatedSegment(s, fn)),
+          jackalopeLeftEar: a.jackalopeLeftEar
+            ? mapAnimatedSegment(a.jackalopeLeftEar, fn)
             : undefined,
-          jackalopeRightEar: anim.jackalopeRightEar
-            ? captureSegmentBlueprint(anim.jackalopeRightEar)
+          jackalopeRightEar: a.jackalopeRightEar
+            ? mapAnimatedSegment(a.jackalopeRightEar, fn)
             : undefined,
-          badgerLantern: anim.badgerLantern
-            ? captureSegmentBlueprint(anim.badgerLantern)
-            : undefined,
-          gnomeHat: anim.gnomeHat?.map(captureSegmentBlueprint),
+          badgerLantern: a.badgerLantern ? mapAnimatedSegment(a.badgerLantern, fn) : undefined,
+          gnomeHat: a.gnomeHat?.map((s) => mapAnimatedSegment(s, fn)),
         }
       : undefined,
   };
-}
-
-function instantiateCharacterBlueprint(bp: SkierCharacterBlueprint): SkierCharacterGeometries {
-  const anim = bp.animated;
-  return {
-    leftSkiGeo: instantiateGeometryBlueprint(bp.leftSkiGeo),
-    rightSkiGeo: instantiateGeometryBlueprint(bp.rightSkiGeo),
-    leftLegGeo: instantiateGeometryBlueprint(bp.leftLegGeo),
-    rightLegGeo: instantiateGeometryBlueprint(bp.rightLegGeo),
-    upperBodyGeo: instantiateGeometryBlueprint(bp.upperBodyGeo),
-    headGeo: instantiateGeometryBlueprint(bp.headGeo),
-    leftArmGeo: instantiateGeometryBlueprint(bp.leftArmGeo),
-    rightArmGeo: instantiateGeometryBlueprint(bp.rightArmGeo),
-    headGlowGeo: bp.headGlowGeo ? instantiateGeometryBlueprint(bp.headGlowGeo) : undefined,
-    rightArmGlowGeo: bp.rightArmGlowGeo
-      ? instantiateGeometryBlueprint(bp.rightArmGlowGeo)
-      : undefined,
-    animated: anim
-      ? {
-          foxTail: anim.foxTail?.map(instantiateSegmentBlueprint),
-          foxScarf: anim.foxScarf?.map(instantiateSegmentBlueprint),
-          jackalopeUpperScarf: anim.jackalopeUpperScarf?.map(instantiateSegmentBlueprint),
-          jackalopeLowerScarf: anim.jackalopeLowerScarf?.map(instantiateSegmentBlueprint),
-          jackalopeLeftEar: anim.jackalopeLeftEar
-            ? instantiateSegmentBlueprint(anim.jackalopeLeftEar)
-            : undefined,
-          jackalopeRightEar: anim.jackalopeRightEar
-            ? instantiateSegmentBlueprint(anim.jackalopeRightEar)
-            : undefined,
-          badgerLantern: anim.badgerLantern
-            ? instantiateSegmentBlueprint(anim.badgerLantern)
-            : undefined,
-          gnomeHat: anim.gnomeHat?.map(instantiateSegmentBlueprint),
-        }
-      : undefined,
-  };
-}
-
-function markSkierGeometriesAsCache(gfx: GraphicsUtils, geos: SkierCharacterGeometries): void {
-  const mark = (geo: THREE.BufferGeometry | undefined): void => {
-    if (geo) gfx.markAsCache(geo, geo.name);
-  };
-  const markSeg = (seg: SkierAnimatedSegmentDef | undefined): void => {
-    if (!seg) return;
-    mark(seg.geo);
-    mark(seg.glowGeo);
-  };
-  mark(geos.leftSkiGeo);
-  mark(geos.rightSkiGeo);
-  mark(geos.leftLegGeo);
-  mark(geos.rightLegGeo);
-  mark(geos.upperBodyGeo);
-  mark(geos.headGeo);
-  mark(geos.leftArmGeo);
-  mark(geos.rightArmGeo);
-  mark(geos.headGlowGeo);
-  mark(geos.rightArmGlowGeo);
-  if (geos.animated) {
-    geos.animated.foxTail?.forEach(markSeg);
-    geos.animated.foxScarf?.forEach(markSeg);
-    geos.animated.jackalopeUpperScarf?.forEach(markSeg);
-    geos.animated.jackalopeLowerScarf?.forEach(markSeg);
-    markSeg(geos.animated.jackalopeLeftEar);
-    markSeg(geos.animated.jackalopeRightEar);
-    markSeg(geos.animated.badgerLantern);
-    geos.animated.gnomeHat?.forEach(markSeg);
-  }
 }
 
 function buildSkierCharacterUncached(
@@ -2526,11 +2402,30 @@ function buildSkierCharacterUncached(
   }
 }
 
+function getOrBuildSkierPrototype(
+  cacheKey: string,
+  resolved: SkierVariant,
+  resolvedPalette: readonly string[],
+): SkierCharacterGeometries {
+  let proto = SKIER_BLUEPRINT_CACHE.get(cacheKey);
+  if (!proto) {
+    proto = buildSkierCharacterUncached(resolved, resolvedPalette);
+    if (SKIER_BLUEPRINT_CACHE.size >= MAX_BLUEPRINT_CACHE_ENTRIES) {
+      const oldestKey = SKIER_BLUEPRINT_CACHE.keys().next().value;
+      if (oldestKey !== undefined) {
+        SKIER_BLUEPRINT_CACHE.delete(oldestKey);
+      }
+    }
+    SKIER_BLUEPRINT_CACHE.set(cacheKey, proto);
+  }
+  return proto;
+}
+
 /**
  * Builds bespoke flat-shaded vertex-colored 3D character geometries with `aSmoothNormal`
  * for the requested folk-tale skier variant, plus optional unlit glow geometries.
  *
- * Uses a bounded CPU blueprint cache (zero-copy `Float32Array` attribute reuse) so repeated
+ * Uses a bounded CPU prototype cache (zero-copy `BufferAttribute` shell cloning) so repeated
  * character switches construct in `< 1 ms` with zero GPU leaks. When `gfx` is supplied, also
  * caches and marks the GPU `BufferGeometry` set via `GraphicsUtils.markAsCache` scoped to `gfx`.
  */
@@ -2555,8 +2450,12 @@ export function buildSkierCharacterGeometries(
       return cachedGpu;
     }
 
-    const geos = buildSkierCharacterGeometries(resolved, resolvedPalette);
-    markSkierGeometriesAsCache(gfx, geos);
+    const proto = getOrBuildSkierPrototype(cacheKey, resolved, resolvedPalette);
+    const geos = mapSkierGeometries(proto, (geo) => {
+      const shell = cloneGeometryShell(geo);
+      gfx.markAsCache(shell, shell.name);
+      return shell;
+    });
     gpuMap.set(cacheKey, geos);
     const activeMap = gpuMap;
     geos.upperBodyGeo.addEventListener('dispose', () => {
@@ -2567,18 +2466,8 @@ export function buildSkierCharacterGeometries(
     return geos;
   }
 
-  const cachedBp = SKIER_BLUEPRINT_CACHE.get(cacheKey);
-  if (cachedBp) {
-    return instantiateCharacterBlueprint(cachedBp);
-  }
-
-  const built = buildSkierCharacterUncached(resolved, resolvedPalette);
-  if (SKIER_BLUEPRINT_CACHE.size >= MAX_BLUEPRINT_CACHE_ENTRIES) {
-    const oldestKey = SKIER_BLUEPRINT_CACHE.keys().next().value;
-    if (oldestKey !== undefined) {
-      SKIER_BLUEPRINT_CACHE.delete(oldestKey);
-    }
-  }
-  SKIER_BLUEPRINT_CACHE.set(cacheKey, captureCharacterBlueprint(built));
-  return built;
+  return mapSkierGeometries(
+    getOrBuildSkierPrototype(cacheKey, resolved, resolvedPalette),
+    cloneGeometryShell,
+  );
 }

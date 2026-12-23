@@ -391,6 +391,7 @@ export function decodeImageForAtlasDraw(
   isDisposed: () => boolean,
   onReady: (source: CanvasImageSource) => void,
 ): void {
+  if (isDisposed()) return;
   if (typeof createImageBitmap === 'function') {
     void createImageBitmap(img, { premultiplyAlpha: 'none' }).then(
       (bitmap) => {
@@ -410,9 +411,7 @@ export function decodeImageForAtlasDraw(
     );
     return;
   }
-  if (!isDisposed()) {
-    onReady(img);
-  }
+  onReady(img);
 }
 
 function drawPineSprite(

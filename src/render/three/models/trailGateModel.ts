@@ -1709,6 +1709,143 @@ export interface TrailGateAssets {
 /**
  * Builds, paints, and registers all cached GPU assets for folk trail gates under `GraphicsUtils`.
  */
+export interface WebFontSignRepaintQueue {
+  readonly enqueue: (tex: THREE.Texture, repaint: () => void) => void;
+}
+
+function isOutfitFontFaceLoaded(fontSet: FontFaceSet | undefined): boolean {
+  if (!fontSet || typeof fontSet[Symbol.iterator] !== 'function') {
+    return false;
+  }
+  for (const face of fontSet) {
+    if (
+      !face ||
+      face.status !== 'loaded' ||
+      typeof face.family !== 'string' ||
+      face.family.replace(/['"]/g, '').trim().toLowerCase() !== 'outfit'
+    ) {
+      continue;
+    }
+    const w = typeof face.weight === 'string' ? face.weight.trim() : '';
+    if (!w || w === '800') return true;
+    const range = /^(\d+)\s+(\d+)$/.exec(w);
+    if (range && Number(range[1]) <= 800 && Number(range[2]) >= 800) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Shared 1-canvas-per-rAF WebFont `'Outfit'` sign repaint queue used by Trail & Chapter gates.
+ * Avoids the W3C `document.fonts.check()` vacuous-true trap when `@font-face` rules arrive late
+ * (e.g. async stylesheet loading) by inspecting loaded `FontFace` entries and attaching a
+ * self-removing `loadingdone` listener when `'Outfit'` is not yet registered.
+ */
+export function createWebFontSignRepaintQueue(ownerTex?: THREE.Texture): WebFontSignRepaintQueue {
+  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+  let fontsReady = isOutfitFontFaceLoaded(fontSet);
+  let destroyed = false;
+  let drainScheduled = false;
+  let rafId: number | null = null;
+  let onLoadingDone: (() => void) | null = null;
+
+  const pending: Array<{
+    readonly tex: THREE.Texture;
+    readonly repaint: () => void;
+    disposed: boolean;
+  }> = [];
+
+  const detachListener = (): void => {
+    if (onLoadingDone && fontSet && typeof fontSet.removeEventListener === 'function') {
+      fontSet.removeEventListener('loadingdone', onLoadingDone);
+    }
+    onLoadingDone = null;
+  };
+
+  if (ownerTex) {
+    ownerTex.addEventListener('dispose', () => {
+      destroyed = true;
+      pending.length = 0;
+      detachListener();
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      drainScheduled = false;
+    });
+  }
+
+  const scheduleDrain = (): void => {
+    if (destroyed || drainScheduled || pending.length === 0) return;
+    if (typeof requestAnimationFrame === 'function') {
+      drainScheduled = true;
+      rafId = requestAnimationFrame(drainOnePerFrame);
+    } else {
+      drainOnePerFrame();
+    }
+  };
+
+  const drainOnePerFrame = (): void => {
+    rafId = null;
+    drainScheduled = false;
+    if (destroyed) return;
+    while (pending.length > 0) {
+      const entry = pending.shift()!;
+      if (entry.disposed) continue;
+      entry.repaint();
+      entry.tex.needsUpdate = true;
+      break;
+    }
+    if (pending.length > 0) {
+      scheduleDrain();
+    }
+  };
+
+  if (!fontsReady && fontSet && typeof fontSet.load === 'function') {
+    const isIterable = typeof fontSet[Symbol.iterator] === 'function';
+    void Promise.all([fontSet.load('800 96px Outfit'), fontSet.ready]).then(
+      () => {
+        if (destroyed) return;
+        if (!isIterable || isOutfitFontFaceLoaded(fontSet)) {
+          fontsReady = true;
+          scheduleDrain();
+          return;
+        }
+        if (typeof fontSet.addEventListener === 'function') {
+          onLoadingDone = () => {
+            if (destroyed || !isOutfitFontFaceLoaded(fontSet)) return;
+            detachListener();
+            fontsReady = true;
+            scheduleDrain();
+          };
+          fontSet.addEventListener('loadingdone', onLoadingDone);
+        } else {
+          fontsReady = true;
+          pending.length = 0;
+        }
+      },
+      () => {
+        fontsReady = true;
+        pending.length = 0;
+      },
+    );
+  }
+
+  return {
+    enqueue(tex: THREE.Texture, repaint: () => void): void {
+      if (destroyed || fontsReady) return;
+      const entry = { tex, repaint, disposed: false };
+      tex.addEventListener('dispose', () => {
+        entry.disposed = true;
+        const idx = pending.indexOf(entry);
+        if (idx >= 0) pending.splice(idx, 1);
+      });
+      pending.push(entry);
+    },
+  };
+}
+
 export function createTrailGateAssets(
   gfx: GraphicsUtils,
   materials: SharedToonMaterials,
@@ -1744,16 +1881,7 @@ export function createTrailGateAssets(
     'TrailGateToonMaterial',
   );
 
-  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
-  let fontsReady = Boolean(
-    fontSet && typeof fontSet.check === 'function' && fontSet.check('800 96px Outfit'),
-  );
-  const liveCanvases: Array<{
-    readonly ctx: CanvasRenderingContext2D;
-    readonly tex: THREE.Texture;
-    readonly spec: TrailGateSignSpec;
-    disposed: boolean;
-  }> = [];
+  const signRepaintQueue = createWebFontSignRepaintQueue(atlasTexture);
 
   const createSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
     const texLabel = `TrailGateSignTex_${spec.stageId}`;
@@ -1781,18 +1909,9 @@ export function createTrailGateAssets(
       canvasTex.needsUpdate = true;
       gfx.markAsCache(canvasTex, texLabel);
 
-      if (!fontsReady) {
-        const entry = {
-          ctx,
-          tex: canvasTex,
-          spec,
-          disposed: false,
-        };
-        canvasTex.addEventListener('dispose', () => {
-          entry.disposed = true;
-        });
-        liveCanvases.push(entry);
-      }
+      signRepaintQueue.enqueue(canvasTex, () => {
+        drawTrailGateSignSheet(ctx, spec);
+      });
       tex = canvasTex;
     }
 
@@ -1842,42 +1961,6 @@ export function createTrailGateAssets(
     }
     return defaultSignMaterial;
   };
-
-  // Coalesce WebFont 'Outfit' repaints to at most 1 sign canvas per animation frame (PERF-ENT-06).
-  if (!fontsReady && fontSet && typeof fontSet.load === 'function') {
-    const drainOnePerFrame = (): void => {
-      while (liveCanvases.length > 0) {
-        const entry = liveCanvases.shift()!;
-        if (entry.disposed) continue;
-        drawTrailGateSignSheet(entry.ctx, entry.spec);
-        entry.tex.needsUpdate = true;
-        break;
-      }
-      if (liveCanvases.length > 0) {
-        if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(drainOnePerFrame);
-        } else {
-          drainOnePerFrame();
-        }
-      }
-    };
-    const refreshSigns = (): void => {
-      fontsReady = true;
-      if (liveCanvases.length === 0) return;
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(drainOnePerFrame);
-      } else {
-        drainOnePerFrame();
-      }
-    };
-    void Promise.all([fontSet.load('800 96px Outfit'), fontSet.ready]).then(
-      refreshSigns,
-      () => {
-        fontsReady = true;
-        liveCanvases.length = 0;
-      },
-    );
-  }
 
   return {
     ...geos,

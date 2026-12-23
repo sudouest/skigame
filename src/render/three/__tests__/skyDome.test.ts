@@ -599,22 +599,24 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
       expect(cloudImg.src).toContain('cloudSprites');
       expect(drawImageCalls).toHaveLength(0);
 
-      // Mismatched dimensions must be ignored cleanly
+      // Mismatched dimensions must NOT sample the bad image, and must fall back to procedural clouds so dataReady becomes true
       const versionBeforeMismatch = cloudTex.version;
       cloudImg.naturalWidth = 512;
       cloudImg.naturalHeight = 128;
       cloudImg.onload?.();
       expect(drawImageCalls).toHaveLength(0);
-      expect(cloudTex.source.dataReady).toBe(false);
-      expect(cloudTex.version).toBe(versionBeforeMismatch);
+      expect(cloudTex.source.dataReady).toBe(true);
+      expect(cloudTex.version).toBe(versionBeforeMismatch + 1);
 
       // Valid 1024x256 sheet draws sprite clouds once, marks dataReady=true, and bumps cloudTex.version
+      cloudTex.source.dataReady = false;
+      const versionBeforeValid = cloudTex.version;
       cloudImg.naturalWidth = CLOUD_SPRITE_SHEET_WIDTH;
       cloudImg.naturalHeight = CLOUD_SPRITE_SHEET_HEIGHT;
       cloudImg.onload?.();
       expect(cloudTex.source.dataReady).toBe(true);
       expect(drawImageCalls.length).toBeGreaterThanOrEqual(10);
-      expect(cloudTex.version).toBe(versionBeforeMismatch + 1);
+      expect(cloudTex.version).toBe(versionBeforeValid + 1);
 
       // Error fallback paints procedural clouds at full 4096x1024 and marks dataReady=true
       cloudTex.source.dataReady = false;

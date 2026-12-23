@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import type { Plugin, ResolvedConfig } from 'vite';
+import { dilateRgbaCells } from './importSpriteStrip';
+
+export { dilateRgbaCells };
 
 export const ASSET_DOWNSAMPLE_ALGO_VERSION = 'v2-sharp';
 export const VIRTUAL_ASSET_PREFIX = '\0skigame-asset:';
@@ -46,26 +49,14 @@ export interface AssetDownsamplePluginOptions {
   readonly disableVitestBypass?: boolean;
 }
 
-function parsePositiveIntParam(raw: string | null, name: string): number | undefined {
+function parseIntParam(raw: string | null, name: string, min: number): number | undefined {
   if (raw === null || raw === '') return undefined;
   if (!/^\d+$/.test(raw)) {
-    throw new Error(`Invalid '${name}' query param '${raw}': expected positive integer`);
+    throw new Error(`Invalid '${name}' query param '${raw}': expected integer >= ${min}`);
   }
   const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new Error(`Invalid '${name}' query param '${raw}': expected positive integer`);
-  }
-  return n;
-}
-
-function parseNonNegativeIntParam(raw: string | null, name: string, defaultVal: number): number {
-  if (raw === null || raw === '') return defaultVal;
-  if (!/^\d+$/.test(raw)) {
-    throw new Error(`Invalid '${name}' query param '${raw}': expected non-negative integer`);
-  }
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n < 0) {
-    throw new Error(`Invalid '${name}' query param '${raw}': expected non-negative integer`);
+  if (!Number.isInteger(n) || n < min) {
+    throw new Error(`Invalid '${name}' query param '${raw}': expected integer >= ${min}`);
   }
   return n;
 }
@@ -81,13 +72,12 @@ export function parseAssetDownsampleQuery(queryString: string): AssetDownsampleQ
     return null;
   }
 
-  const width = parsePositiveIntParam(search.get('w'), 'w');
-  const height = parsePositiveIntParam(search.get('h'), 'h');
-  const cols = parsePositiveIntParam(search.get('cols'), 'cols') ?? 1;
-  const rows = parsePositiveIntParam(search.get('rows'), 'rows') ?? 1;
-  const rawDilate = parseNonNegativeIntParam(search.get('dilate'), 'dilate', 0);
-  const dilate = Math.min(8, rawDilate);
-  const pad = parseNonNegativeIntParam(search.get('pad'), 'pad', 1);
+  const width = parseIntParam(search.get('w'), 'w', 1);
+  const height = parseIntParam(search.get('h'), 'h', 1);
+  const cols = parseIntParam(search.get('cols'), 'cols', 1) ?? 1;
+  const rows = parseIntParam(search.get('rows'), 'rows', 1) ?? 1;
+  const dilate = Math.min(8, parseIntParam(search.get('dilate'), 'dilate', 0) ?? 0);
+  const pad = parseIntParam(search.get('pad'), 'pad', 0) ?? 1;
 
   const rawFormat = (search.get('format') ?? 'png').toLowerCase();
   if (rawFormat !== 'png' && rawFormat !== 'webp') {
@@ -137,175 +127,16 @@ export function clearCellBorders(
     for (let c = 0; c < cols; c++) {
       const x0 = c * cellW;
       const x1 = x0 + cellW;
-
       for (let py = 0; py < effectivePad; py++) {
-        const topRow = (y0 + py) * width;
-        const botRow = (y1 - 1 - py) * width;
-        for (let x = x0; x < x1; x++) {
-          const ti = (topRow + x) * 4;
-          const bi = (botRow + x) * 4;
-          rgba[ti] = 0;
-          rgba[ti + 1] = 0;
-          rgba[ti + 2] = 0;
-          rgba[ti + 3] = 0;
-          rgba[bi] = 0;
-          rgba[bi + 1] = 0;
-          rgba[bi + 2] = 0;
-          rgba[bi + 3] = 0;
-        }
+        const topStart = ((y0 + py) * width + x0) * 4;
+        const botStart = ((y1 - 1 - py) * width + x0) * 4;
+        rgba.fill(0, topStart, topStart + cellW * 4);
+        rgba.fill(0, botStart, botStart + cellW * 4);
       }
-
       for (let y = y0 + effectivePad; y < y1 - effectivePad; y++) {
-        const row = y * width;
-        for (let px = 0; px < effectivePad; px++) {
-          const li = (row + x0 + px) * 4;
-          const ri = (row + x1 - 1 - px) * 4;
-          rgba[li] = 0;
-          rgba[li + 1] = 0;
-          rgba[li + 2] = 0;
-          rgba[li + 3] = 0;
-          rgba[ri] = 0;
-          rgba[ri + 1] = 0;
-          rgba[ri + 2] = 0;
-          rgba[ri + 3] = 0;
-        }
-      }
-    }
-  }
-}
-
-/**
- * Cell-border-safe BFS frontier RGB edge dilation into `alpha === 0` pixels.
- * Strictly clamps neighbor lookups inside each `(cols × rows)` cell so adjacent cells never bleed,
- * while preserving exact `alpha === 0` transparency.
- */
-export function dilateRgbaCells(
-  rgba: Uint8Array,
-  width: number,
-  height: number,
-  cols: number,
-  rows: number,
-  passes: number,
-): void {
-  if (passes <= 0) return;
-  const cellW = Math.floor(width / cols);
-  const cellH = Math.floor(height / rows);
-  const cellPixels = cellW * cellH;
-  const hasColor = new Uint8Array(cellPixels);
-  const queued = new Uint8Array(cellPixels);
-  let frontier = new Int32Array(cellPixels);
-  let nextFrontier = new Int32Array(cellPixels);
-  const outRgb = new Uint8Array(cellPixels * 3);
-
-  for (let row = 0; row < rows; row++) {
-    const y0 = row * cellH;
-    for (let col = 0; col < cols; col++) {
-      const x0 = col * cellW;
-      hasColor.fill(0);
-      queued.fill(0);
-
-      for (let ly = 0; ly < cellH; ly++) {
-        const gRow = (y0 + ly) * width + x0;
-        const lRow = ly * cellW;
-        for (let lx = 0; lx < cellW; lx++) {
-          if (rgba[(gRow + lx) * 4 + 3]! > 0) {
-            hasColor[lRow + lx] = 1;
-          }
-        }
-      }
-
-      let frontierLen = 0;
-      for (let ly = 0; ly < cellH; ly++) {
-        const lRow = ly * cellW;
-        for (let lx = 0; lx < cellW; lx++) {
-          const lIdx = lRow + lx;
-          if (hasColor[lIdx] !== 1) continue;
-          const nyStart = ly > 0 ? ly - 1 : 0;
-          const nyEnd = ly + 1 < cellH ? ly + 1 : cellH - 1;
-          const nxStart = lx > 0 ? lx - 1 : 0;
-          const nxEnd = lx + 1 < cellW ? lx + 1 : cellW - 1;
-          for (let ny = nyStart; ny <= nyEnd; ny++) {
-            const nRow = ny * cellW;
-            for (let nx = nxStart; nx <= nxEnd; nx++) {
-              const nIdx = nRow + nx;
-              if (hasColor[nIdx] === 0 && queued[nIdx] === 0) {
-                queued[nIdx] = 1;
-                frontier[frontierLen++] = nIdx;
-              }
-            }
-          }
-        }
-      }
-
-      for (let pass = 0; pass < passes && frontierLen > 0; pass++) {
-        for (let f = 0; f < frontierLen; f++) {
-          const lIdx = frontier[f]!;
-          const ly = Math.floor(lIdx / cellW);
-          const lx = lIdx - ly * cellW;
-          const nyStart = ly > 0 ? ly - 1 : 0;
-          const nyEnd = ly + 1 < cellH ? ly + 1 : cellH - 1;
-          const nxStart = lx > 0 ? lx - 1 : 0;
-          const nxEnd = lx + 1 < cellW ? lx + 1 : cellW - 1;
-
-          let rSum = 0;
-          let gSum = 0;
-          let bSum = 0;
-          let count = 0;
-          for (let ny = nyStart; ny <= nyEnd; ny++) {
-            const nRow = ny * cellW;
-            const gNRow = (y0 + ny) * width + x0;
-            for (let nx = nxStart; nx <= nxEnd; nx++) {
-              if (hasColor[nRow + nx] === 1) {
-                const gBase = (gNRow + nx) * 4;
-                rSum += rgba[gBase]!;
-                gSum += rgba[gBase + 1]!;
-                bSum += rgba[gBase + 2]!;
-                count++;
-              }
-            }
-          }
-          const o3 = f * 3;
-          outRgb[o3] = count > 0 ? Math.round(rSum / count) : 0;
-          outRgb[o3 + 1] = count > 0 ? Math.round(gSum / count) : 0;
-          outRgb[o3 + 2] = count > 0 ? Math.round(bSum / count) : 0;
-        }
-
-        let nextLen = 0;
-        const collectNext = pass + 1 < passes;
-        for (let f = 0; f < frontierLen; f++) {
-          const lIdx = frontier[f]!;
-          const ly = Math.floor(lIdx / cellW);
-          const lx = lIdx - ly * cellW;
-          const gBase = ((y0 + ly) * width + (x0 + lx)) * 4;
-          const o3 = f * 3;
-          rgba[gBase] = outRgb[o3]!;
-          rgba[gBase + 1] = outRgb[o3 + 1]!;
-          rgba[gBase + 2] = outRgb[o3 + 2]!;
-          rgba[gBase + 3] = 0;
-          hasColor[lIdx] = 1;
-
-          if (collectNext) {
-            const nyStart = ly > 0 ? ly - 1 : 0;
-            const nyEnd = ly + 1 < cellH ? ly + 1 : cellH - 1;
-            const nxStart = lx > 0 ? lx - 1 : 0;
-            const nxEnd = lx + 1 < cellW ? lx + 1 : cellW - 1;
-            for (let ny = nyStart; ny <= nyEnd; ny++) {
-              const nRow = ny * cellW;
-              for (let nx = nxStart; nx <= nxEnd; nx++) {
-                const nIdx = nRow + nx;
-                if (hasColor[nIdx] === 0 && queued[nIdx] === 0) {
-                  queued[nIdx] = 1;
-                  nextFrontier[nextLen++] = nIdx;
-                }
-              }
-            }
-          }
-        }
-
-        const tmp = frontier;
-        frontier = nextFrontier;
-        nextFrontier = tmp;
-        frontierLen = nextLen;
+        const rowBase = y * width;
+        rgba.fill(0, (rowBase + x0) * 4, (rowBase + x0 + effectivePad) * 4);
+        rgba.fill(0, (rowBase + x1 - effectivePad) * 4, (rowBase + x1) * 4);
       }
     }
   }
