@@ -962,7 +962,6 @@
   .sg-book-stage.sg-book-closing,
   .sg-bookmark-wrap.sg-bookmark-entering,
   .sg-bookmark-wrap.sg-bookmark-exiting,
-  .sg-bump,
   .sg-chapter-stamp.sg-stamp-locked-shake {
     animation: none;
   }

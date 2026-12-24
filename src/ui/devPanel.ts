@@ -31,7 +31,7 @@ import type { OverlayMode } from './types';
 
 export const DEV_TIME_SCALES = [0, 0.25, 0.5, 1] as const;
 export const DEV_MODE_STORAGE_KEY = 'skigame:devMode';
-export const SAVED_STATE_STORAGE_KEYS = [
+const SAVED_STATE_STORAGE_KEYS = [
   CAMPAIGN_PROGRESS_STORAGE_KEY,
   TILT_PREF_STORAGE_KEY,
   DEV_MODE_STORAGE_KEY,

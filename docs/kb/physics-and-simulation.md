@@ -5,6 +5,8 @@ tags: [physics, simulation, ski-physics, camera, creatures, layout, pacing, coll
 source_files:
   - src/sim/contracts.ts
   - src/sim/skiSimulation.ts
+  - src/sim/skiSimulationQa.ts
+  - src/sim/transitionCurves.ts
   - src/sim/daylightClockController.ts
   - src/sim/levelTransitionController.ts
   - src/sim/collisionSystem.ts
@@ -20,7 +22,7 @@ source_files:
   - src/sim/physics/worldContactSolver.ts
   - src/sim/physics/joltRuntime.ts
   - src/sim/physics/joltContactSolver.ts
-last_verified: 2026-12-20
+last_verified: 2026-12-24
 ---
 
 # Physics, Simulation, Camera, Creatures & Layout Engine
@@ -48,6 +50,10 @@ last_verified: 2026-12-20
 | **`LevelTransitionController`** (`levelTransitionController.ts`) | Pure data state machine for timeout (`closing` → `hold` → `opening`) and arrival banner transitions, plus seamless Goal Stage gate deduplication (`GOAL_GATE_ENTERED`, `LEVEL_TIMED_OUT`). Opacity curves and copy live strictly in `src/ui/hudFormatting.ts`. |
 | **`CollisionSystem`** (`collisionSystem.ts`) | Owns `hazardGrid` (16 m) and `presentGrid` (16 m) (no `deliveryGrid`), present pickups with Golden Glow 2× point locking, delivery zone auto-tosses & bonuses, slalom gate Golden Glow activation (`6.0 s`), structure box-collider checks, hazard/creature collisions, and `triggerImpact` (`stumble` / `wipeout`). |
 | **`AirliftController`** (`airliftController.ts`) | Runs local wipeout recovery and off-piste / chasm Helicopter Airlift state machine (`approach` → `hoist` → `transit` → `dropoff` → `depart`), emitting `PLAYER_RECOVERED` and supporting `shiftOrigin`. |
+
+Supporting headless helpers extracted from `SkiSimulation`:
+- **`src/sim/skiSimulationQa.ts`:** Deterministic QA/capture helpers (`QASeekFeature`, `QAWhiteoutPhase`, `setClockElapsedRatioForQA`, `seekFeatureForQA`, `jumpToGoalStageForQA`, etc.) consumed by `DevPanel` and `src/captureHarness.ts`.
+- **`src/sim/transitionCurves.ts`:** Pure transition whiteout & angel-drop curves (`evaluateWhiteoutClosingIntensity`, `evaluateWhiteoutOpeningFrame`, `evaluateWhiteoutTailIntensity`, `evaluateAngelCameraWeight`), re-exported via `src/sim/contracts.ts`.
 
 ### Push-Off, Step Order & Impact Rules
 
@@ -81,7 +87,7 @@ The physics stack splits into **Layer A (`SkiPhysics`, `src/sim/skiPhysics.ts`)*
 - **Layer B (`src/sim/physics/`):**
   - `worldContactSolver.ts`: Pure headless, zero-alloc Layer B interface.
   - `joltRuntime.ts`: `DisposableScope` (LIFO cleanup, `0 B` leak verified) and DI `JoltRuntime` (`maxWorldSlots = 32`, zero `getInstance()` singletons).
-  - `joltContactSolver.ts`: Rolling `64×64 @ 0.5 m` `HeightFieldShape` (`[-128, +128]` relative to `patchCenterY`, curvature-driven adaptive sub-rect `SetHeights`), `CharacterVirtual` (`mMaxSlopeAngle = 52°`), active local body bubble (cylinders, box cabins, convex-hull ramp wedges, kinematic capsule bears, fork V-wedge nose), and `SetPosition`-only origin rebase.
+  - `joltContactSolver.ts`: Rolling `64×64 @ 0.5 m` `HeightFieldShape` (`[-128, +128]` relative to `patchCenterY`, curvature-driven adaptive sub-rect `SetHeights`), `CharacterVirtual` (`mMaxSlopeAngle = 52°`), active local body bubble (cylinders, box cabins, convex-hull ramp wedges, kinematic capsule bears, fork V-wedge nose), `SetPosition`-only origin rebase, and direct `PoolSwapRemoveCallback` → `onPoolSlotRemoved(kind, removedIdx, movedFromIdx)` slot pruning/remapping wired from `EntityPools` through `SkiSimulation`.
 
 ---
 

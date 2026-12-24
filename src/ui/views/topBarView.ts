@@ -311,7 +311,6 @@ export class TopBarView {
     this.lastTrackedScore = initialScore;
     this.lastGoldenActive = false;
     this.hudBarEl.classList.remove('sg-golden-active');
-    this.scoreValueEl.classList.remove('sg-bump');
 
     this.sunsetVignetteEl.dataset.urgency = 'normal';
     this.sunsetVignetteEl.style.opacity = '0';
