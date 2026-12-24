@@ -48,6 +48,17 @@ export function clearAllSavedState(
   }
 }
 
+export type DevPickupSoundPreset = 'paper_pop' | 'sleigh_shake' | 'sack_plop';
+
+const PICKUP_SOUND_OPTIONS: ReadonlyArray<{
+  readonly preset: DevPickupSoundPreset;
+  readonly label: string;
+}> = [
+  { preset: 'paper_pop', label: 'Paper' },
+  { preset: 'sleigh_shake', label: 'Sleigh' },
+  { preset: 'sack_plop', label: 'Sack' },
+];
+
 const STAGE_FLOW_OPTIONS: ReadonlyArray<{ readonly flow: TrailForkMode; readonly label: string }> = [
   { flow: 'normal', label: 'Normal' },
   { flow: 'lock', label: 'Lock' },
@@ -116,6 +127,9 @@ export interface DevPanelCallbacks {
   onResetSavedState?(): void;
   onSelectCampaignLevel?(levelNumber: number): void;
   onJumpToGoal?(): void;
+  onSelectPickupSound?(preset: DevPickupSoundPreset): void;
+  onPreviewPickupSound?(isGlowing: boolean): void;
+  onPreviewDeliverySound?(countDelivered: number, childCount?: number): void;
 }
 
 export interface DevPanelUpdateData {
@@ -126,6 +140,7 @@ export interface DevPanelUpdateData {
   readonly autoTimerEnabled: boolean;
   readonly timeScale: number;
   readonly campaignLevel?: number;
+  readonly pickupSoundPreset?: DevPickupSoundPreset;
 }
 
 /**
@@ -154,6 +169,18 @@ export class DevPanel {
     readonly btn: HTMLButtonElement;
     readonly handler: () => void;
   }> = [];
+  private readonly pickupButtons: Array<{
+    readonly preset: DevPickupSoundPreset;
+    readonly btn: HTMLButtonElement;
+    readonly handler: () => void;
+  }> = [];
+  private readonly deliveryButtons: Array<{
+    readonly count: number;
+    readonly btn: HTMLButtonElement;
+    readonly handler: () => void;
+  }> = [];
+  private readonly previewPickupBtn: HTMLButtonElement | null = null;
+  private readonly previewGlowBtn: HTMLButtonElement | null = null;
   private readonly stepBtn: HTMLButtonElement;
   private readonly resetSavedBtn: HTMLButtonElement | null = null;
   private readonly disableBtn: HTMLButtonElement | null = null;
@@ -171,6 +198,7 @@ export class DevPanel {
   private lastTimeScale = 1;
   private lastAppliedTimeScale: number | null = null;
   private lastNonZeroTimeScale = 1;
+  private lastPickupSoundPreset: DevPickupSoundPreset | '' = '';
   private lastOverlayMode: OverlayMode = 'start';
   private lastStepDisabled: boolean | null = null;
   private lastStatusText = '';
@@ -223,6 +251,16 @@ export class DevPanel {
   private readonly onDisableClick = (): void => {
     this.disableBtn?.blur?.();
     this.callbacks.onDisableDevMode?.();
+  };
+
+  private readonly onPreviewPickupClick = (): void => {
+    this.previewPickupBtn?.blur?.();
+    this.callbacks.onPreviewPickupSound?.(false);
+  };
+
+  private readonly onPreviewGlowClick = (): void => {
+    this.previewGlowBtn?.blur?.();
+    this.callbacks.onPreviewPickupSound?.(true);
   };
 
   private readonly stopDockPropagation = (ev: unknown): void => {
@@ -493,6 +531,97 @@ export class DevPanel {
     this.cardEl.append(stageRow, flowRow, timerRow, speedRow);
 
     if (
+      typeof callbacks.onSelectPickupSound === 'function' ||
+      typeof callbacks.onPreviewPickupSound === 'function'
+    ) {
+      const pickupRow = doc.createElement('div');
+      pickupRow.className = 'sg-dev-row';
+      const pickupLabel = doc.createElement('span');
+      pickupLabel.className = 'sg-dev-label';
+      pickupLabel.textContent = 'Pickup SFX';
+      const pickupControls = doc.createElement('div');
+      pickupControls.className = 'sg-dev-speed-row';
+      if (typeof callbacks.onSelectPickupSound === 'function') {
+        const pickupSeg = doc.createElement('div');
+        pickupSeg.className = 'sg-dev-seg';
+        for (let i = 0; i < PICKUP_SOUND_OPTIONS.length; i++) {
+          const opt = PICKUP_SOUND_OPTIONS[i]!;
+          const btn = doc.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sg-dev-btn';
+          btn.dataset.pickupPreset = opt.preset;
+          btn.dataset.active = String(opt.preset === 'sack_plop');
+          this.setAttr(btn, 'aria-pressed', String(opt.preset === 'sack_plop'));
+          btn.textContent = opt.label;
+          const handler = (): void => {
+            btn.blur?.();
+            this.callbacks.onSelectPickupSound?.(opt.preset);
+          };
+          btn.addEventListener('click', handler);
+          this.pickupButtons.push({ preset: opt.preset, btn, handler });
+          pickupSeg.appendChild(btn);
+        }
+        pickupControls.appendChild(pickupSeg);
+      }
+      if (typeof callbacks.onPreviewPickupSound === 'function') {
+        const testSeg = doc.createElement('div');
+        testSeg.className = 'sg-dev-seg';
+        const testBtn = doc.createElement('button');
+        testBtn.type = 'button';
+        testBtn.className = 'sg-dev-btn';
+        testBtn.textContent = 'Test';
+        this.setAttr(testBtn, 'title', 'Preview selected pickup sound');
+        testBtn.addEventListener('click', this.onPreviewPickupClick);
+        const glowBtn = doc.createElement('button');
+        glowBtn.type = 'button';
+        glowBtn.className = 'sg-dev-btn';
+        glowBtn.textContent = 'Glow';
+        this.setAttr(glowBtn, 'title', 'Preview selected pickup sound (Golden Glow)');
+        glowBtn.addEventListener('click', this.onPreviewGlowClick);
+        testSeg.append(testBtn, glowBtn);
+        pickupControls.appendChild(testSeg);
+        this.previewPickupBtn = testBtn;
+        this.previewGlowBtn = glowBtn;
+      }
+      pickupRow.append(pickupLabel, pickupControls);
+      this.cardEl.appendChild(pickupRow);
+    }
+
+    if (typeof callbacks.onPreviewDeliverySound === 'function') {
+      const deliverRow = doc.createElement('div');
+      deliverRow.className = 'sg-dev-row';
+      const deliverLabel = doc.createElement('span');
+      deliverLabel.className = 'sg-dev-label';
+      deliverLabel.textContent = 'Deliver SFX';
+      const deliverSeg = doc.createElement('div');
+      deliverSeg.className = 'sg-dev-seg';
+      const previewSpecs = [
+        { key: 'solo1', label: 'Solo 1×', count: 1, childCount: 1, title: 'Preview solo child cheer (1 parcel)' },
+        { key: 'solo4', label: 'Solo 4×', count: 4, childCount: 1, title: 'Preview solo child cheer + longer wrapping paper (4 parcels)' },
+        { key: 'grp4', label: 'Grp 4×', count: 4, childCount: 3, title: 'Preview multi-child group cheer + wrapping paper (4 parcels)' },
+        { key: 'grp10', label: 'Grp 10×', count: 10, childCount: 3, title: 'Preview multi-child group cheer + long wrapping paper (10 parcels)' },
+      ] as const;
+      for (let i = 0; i < previewSpecs.length; i++) {
+        const spec = previewSpecs[i]!;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sg-dev-btn';
+        btn.dataset.deliverCount = spec.key;
+        btn.textContent = spec.label;
+        this.setAttr(btn, 'title', spec.title);
+        const handler = (): void => {
+          btn.blur?.();
+          this.callbacks.onPreviewDeliverySound?.(spec.count, spec.childCount);
+        };
+        btn.addEventListener('click', handler);
+        this.deliveryButtons.push({ count: spec.count, btn, handler });
+        deliverSeg.appendChild(btn);
+      }
+      deliverRow.append(deliverLabel, deliverSeg);
+      this.cardEl.appendChild(deliverRow);
+    }
+
+    if (
       typeof callbacks.onResetSavedState === 'function' ||
       typeof callbacks.onDisableDevMode === 'function'
     ) {
@@ -597,6 +726,16 @@ export class DevPanel {
       }
     }
 
+    if (data.pickupSoundPreset && data.pickupSoundPreset !== this.lastPickupSoundPreset) {
+      this.lastPickupSoundPreset = data.pickupSoundPreset;
+      for (let i = 0; i < this.pickupButtons.length; i++) {
+        const entry = this.pickupButtons[i]!;
+        const activeStr = String(entry.preset === data.pickupSoundPreset);
+        entry.btn.dataset.active = activeStr;
+        this.setAttr(entry.btn, 'aria-pressed', activeStr);
+      }
+    }
+
     const stepDisabled = !(timeScale === 0 && overlayMode === 'playing');
     if (stepDisabled !== this.lastStepDisabled) {
       this.lastStepDisabled = stepDisabled;
@@ -643,8 +782,22 @@ export class DevPanel {
     this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
     this.stepBtn.removeEventListener('click', this.onStepClick);
+    this.previewPickupBtn?.removeEventListener('click', this.onPreviewPickupClick);
+    this.previewGlowBtn?.removeEventListener('click', this.onPreviewGlowClick);
     this.resetSavedBtn?.removeEventListener('click', this.onResetSavedClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);
+
+    for (let i = 0; i < this.pickupButtons.length; i++) {
+      const entry = this.pickupButtons[i]!;
+      entry.btn.removeEventListener('click', entry.handler);
+    }
+    this.pickupButtons.length = 0;
+
+    for (let i = 0; i < this.deliveryButtons.length; i++) {
+      const entry = this.deliveryButtons[i]!;
+      entry.btn.removeEventListener('click', entry.handler);
+    }
+    this.deliveryButtons.length = 0;
 
     for (let i = 0; i < this.flowButtons.length; i++) {
       const entry = this.flowButtons[i]!;

@@ -1,6 +1,19 @@
 /// <reference types="vite/client" />
 import initJolt from 'jolt-physics/wasm';
 import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url';
+import {
+  AudioEngine,
+  DEFAULT_DELIVERY_PAPER_SAMPLES,
+  DEFAULT_HANDBELL_SAMPLES,
+  DEFAULT_PICKUP_SAMPLES,
+  DEFAULT_SAMPLE_MANIFEST,
+  DEFAULT_SOLO_CHEER_SAMPLES,
+  clearSavedAudioMutedPref,
+  readSavedAudioMutedPref,
+  writeSavedAudioMutedPref,
+  type PickupSoundPreset,
+  type UiSoundKind,
+} from './audio';
 import { CAMPAIGN_LEVEL_COUNT, PUSH_OFF_TUNING } from './content/campaignLevels';
 import { DEFAULT_SKIER_ID } from './content/characters';
 import { DEFAULT_ENTRY_STAGE_ID } from './content/stages';
@@ -246,8 +259,44 @@ export function mountSkiGame(
     physicsRuntime,
   });
   const renderer = new ThreeRenderer(viewportEl, eventBus, profiler);
+  const audio = new AudioEngine(eventBus, {
+    initialMuted: readSavedAudioMutedPref(),
+    sampleManifest: DEFAULT_SAMPLE_MANIFEST,
+    handbellSamples: DEFAULT_HANDBELL_SAMPLES,
+    pickupSamples: DEFAULT_PICKUP_SAMPLES,
+    deliveryPaperSamples: DEFAULT_DELIVERY_PAPER_SAMPLES,
+    soloCheerSamples: DEFAULT_SOLO_CHEER_SAMPLES,
+  });
 
   const capabilities = detectDeviceInputCapabilities();
+  let captureModeActive = false;
+  let gestureUnlockBound = false;
+
+  const removeGestureUnlockListeners = (): void => {
+    if (!gestureUnlockBound || typeof window === 'undefined') return;
+    gestureUnlockBound = false;
+    window.removeEventListener('pointerdown', handleFirstGestureUnlock);
+    window.removeEventListener('touchend', handleFirstGestureUnlock);
+    window.removeEventListener('keydown', handleFirstGestureUnlock);
+  };
+
+  const unlockAudioFromGesture = (): void => {
+    if (captureModeActive) return;
+    if (audio.needsGestureUnlock()) {
+      audio.unlock();
+    }
+  };
+
+  const handleFirstGestureUnlock = (): void => {
+    unlockAudioFromGesture();
+  };
+
+  if (typeof window !== 'undefined') {
+    gestureUnlockBound = true;
+    window.addEventListener('pointerdown', handleFirstGestureUnlock, { passive: true });
+    window.addEventListener('touchend', handleFirstGestureUnlock, { passive: true });
+    window.addEventListener('keydown', handleFirstGestureUnlock, { passive: true });
+  }
   let currentSeed = 1337;
   let overlayMode: OverlayMode = 'cover';
   let highestUnlockedChapter = readHighestUnlockedChapter();
@@ -324,6 +373,9 @@ export function mountSkiGame(
     lastObservedWorldGeneration = state.worldGeneration;
     renderer.resetForNewRun(state);
     ui.resetRunState();
+    if (!captureModeActive) {
+      audio.resetRunState(state.worldGeneration);
+    }
     profiler.resetPeaks();
   };
 
@@ -380,8 +432,26 @@ export function mountSkiGame(
     });
   };
 
+  const playUiCue = (kind: UiSoundKind = 'click'): void => {
+    if (captureModeActive) return;
+    unlockAudioFromGesture();
+    audio.playUiSound(kind);
+  };
+
+  const toggleMute = (): void => {
+    if (captureModeActive) return;
+    unlockAudioFromGesture();
+    const nextMuted = !audio.isMuted();
+    audio.setMuted(nextMuted);
+    writeSavedAudioMutedPref(nextMuted);
+    if (!nextMuted) {
+      audio.playUiSound('click');
+    }
+  };
+
   const openBook = (source: BookOpenSource = 'pointer'): void => {
     if (overlayMode !== 'cover') return;
+    playUiCue('click');
     overlayMode = 'start'; // Open book immediately (behind any iOS permission dialog)
 
     if (autoTiltAttempted || input.tiltEnabled) return;
@@ -413,6 +483,7 @@ export function mountSkiGame(
 
   const closeBook = (): void => {
     if (overlayMode !== 'start') return;
+    playUiCue('click');
     overlayMode = 'cover';
   };
 
@@ -511,8 +582,10 @@ export function mountSkiGame(
 
   const togglePause = (): void => {
     if (overlayMode === 'playing') {
+      playUiCue('click');
       pauseRun();
     } else if (overlayMode === 'paused') {
+      playUiCue('click');
       if (ui.dismissSubpageIfOpen()) return;
       resumeRun();
     }
@@ -578,16 +651,36 @@ export function mountSkiGame(
     onOpenBook: openBook,
     onCloseBook: closeBook,
     onSelectChapter: selectChapter,
-    onStart: startRun,
-    onStartEndless: startEndlessRun,
-    onResume: resumeRun,
-    onRestart: restartRun,
-    onRetryLevel: retryCampaignLevel,
-    onReturnToMenu: returnToMenu,
+    onStart: (chapterNumber?: number) => {
+      playUiCue('click');
+      startRun(chapterNumber);
+    },
+    onStartEndless: () => {
+      playUiCue('click');
+      startEndlessRun();
+    },
+    onResume: () => {
+      playUiCue('click');
+      resumeRun();
+    },
+    onRestart: () => {
+      playUiCue('click');
+      restartRun();
+    },
+    onRetryLevel: () => {
+      playUiCue('click');
+      retryCampaignLevel();
+    },
+    onReturnToMenu: () => {
+      playUiCue('click');
+      returnToMenu();
+    },
     onSelectSkier: (skierId: string) => {
       sim.setSkier(skierId);
     },
     onTogglePause: togglePause,
+    onToggleMute: toggleMute,
+    onUiSound: playUiCue,
     onToggleBlizzard: toggleBlizzard,
     onToggleDebugDraw: toggleDebugDraw,
     onToggleTelemetry: toggleTelemetry,
@@ -604,6 +697,8 @@ export function mountSkiGame(
 
   const resetAllSavedState = (): void => {
     clearAllSavedState();
+    clearSavedAudioMutedPref();
+    audio.setMuted(false);
     highestUnlockedChapter = 1;
     selectedChapter = 1;
     savedSteeringPref = 'auto';
@@ -676,6 +771,19 @@ export function mountSkiGame(
                 loop.requestStep(1);
               }
             },
+            onSelectPickupSound: (preset: PickupSoundPreset) => {
+              unlockAudioFromGesture();
+              audio.setPickupSoundPreset(preset);
+              audio.previewPresentPickup(false);
+            },
+            onPreviewPickupSound: (isGlowing: boolean) => {
+              unlockAudioFromGesture();
+              audio.previewPresentPickup(isGlowing);
+            },
+            onPreviewDeliverySound: (countDelivered: number, childCount?: number) => {
+              unlockAudioFromGesture();
+              audio.previewPresentDelivery(countDelivered, childCount);
+            },
             onResetSavedState: resetAllSavedState,
             onDisableDevMode: () => {
               setDevModeEnabled(false, true);
@@ -730,6 +838,7 @@ export function mountSkiGame(
     hasSteered: false,
     debugDrawEnabled: false,
     telemetryVisible: false,
+    muted: audio.isMuted(),
     tiltEnabled: false,
     tiltStatus: input.tiltStatus,
     lastInputSource: 'none' as 'none' | 'keyboard' | 'touch',
@@ -747,6 +856,7 @@ export function mountSkiGame(
     autoTimerEnabled: sim.getAutoTimerEnabled(),
     timeScale: 1,
     campaignLevel: sim.getCurrentCampaignLevel(),
+    pickupSoundPreset: audio.getPickupSoundPreset(),
   };
 
   let lastObservedTiltStatus = input.tiltStatus;
@@ -803,6 +913,9 @@ export function mountSkiGame(
       if (inputFrame.togglePausePressed) {
         togglePause();
       }
+      if (inputFrame.toggleMutePressed) {
+        toggleMute();
+      }
 
       const simState = sim.getState();
       if (simState.gameOver && overlayMode === 'playing') {
@@ -846,6 +959,7 @@ export function mountSkiGame(
     onRender: (alpha: number, frameDtSec: number) => {
       const simState = sim.getState();
       renderer.sync(simState, alpha, frameDtSec);
+      audio.sync(simState, overlayMode, frameDtSec);
 
       if (isDevBuild || telemetryVisible) {
         leakCheckAccumSec += lastRawDtSec;
@@ -868,6 +982,7 @@ export function mountSkiGame(
       uiUpdateData.hasSteered = input.hasSteered;
       uiUpdateData.debugDrawEnabled = simState.debugDraw.enabled;
       uiUpdateData.telemetryVisible = telemetryVisible;
+      uiUpdateData.muted = audio.isMuted();
       uiUpdateData.tiltEnabled = input.tiltEnabled;
       uiUpdateData.tiltStatus = input.tiltStatus;
       uiUpdateData.lastInputSource = lastInputSource;
@@ -884,6 +999,7 @@ export function mountSkiGame(
         devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
         devPanelUpdateData.timeScale = loop.timeScale;
         devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
+        devPanelUpdateData.pickupSoundPreset = audio.getPickupSoundPreset();
         devPanel.update(devPanelUpdateData);
       }
     },
@@ -920,17 +1036,27 @@ export function mountSkiGame(
 
   const handleVisibilityChange = (): void => {
     if (document.hidden) {
+      audio.setSuspended(true);
       input.resetHeldInputs();
       clearIntent();
       wakeLock.release();
       if (overlayMode === 'playing') {
         pauseRun();
       }
+    } else if (!captureModeActive) {
+      audio.setSuspended(false);
+    }
+  };
+
+  const handleFocus = (): void => {
+    if (!document.hidden && !captureModeActive) {
+      audio.setSuspended(false);
     }
   };
 
   window.addEventListener('resize', handleResize);
   window.addEventListener('blur', handleBlur);
+  window.addEventListener('focus', handleFocus);
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
   handleResize();
@@ -1008,6 +1134,7 @@ export function mountSkiGame(
       uiUpdateData.hasSteered = input.hasSteered;
       uiUpdateData.debugDrawEnabled = simState.debugDraw.enabled;
       uiUpdateData.telemetryVisible = telemetryVisible;
+      uiUpdateData.muted = audio.isMuted();
       uiUpdateData.tiltEnabled = input.tiltEnabled;
       uiUpdateData.tiltStatus = input.tiltStatus;
       uiUpdateData.lastInputSource = lastInputSource;
@@ -1024,6 +1151,7 @@ export function mountSkiGame(
         devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
         devPanelUpdateData.timeScale = loop.timeScale;
         devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
+        devPanelUpdateData.pickupSoundPreset = audio.getPickupSoundPreset();
         devPanel.update(devPanelUpdateData);
       }
     };
@@ -1059,6 +1187,8 @@ export function mountSkiGame(
         renderer.resize(width, height);
       },
       async applyScenario(spec: CaptureScenarioInput): Promise<CaptureApplyResult> {
+        captureModeActive = true;
+        removeGestureUnlockListeners();
         // Freeze wall-clock rAF stepping so every tick & render is 100% deterministic
         loop.stop();
         loop.setTimeScale(0);
@@ -1298,8 +1428,10 @@ export function mountSkiGame(
           .__SKIGAME_CAPTURE__;
       }
       loop.stop();
+      removeGestureUnlockListeners();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       wakeLock.dispose();
       input.detach();
@@ -1307,6 +1439,7 @@ export function mountSkiGame(
       devPanel = null;
       unsubGoalReached();
       ui.dispose();
+      audio.dispose();
       renderer.dispose();
       sim.dispose();
       eventBus.clear();

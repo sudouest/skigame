@@ -409,6 +409,13 @@ export const HUD_STYLES = `
   stroke: #8D4F18;
 }
 
+.sg-hud-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .sg-icon-btn {
   pointer-events: auto;
   cursor: pointer;
@@ -440,12 +447,13 @@ export const HUD_STYLES = `
 }
 
 .sg-icon-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   display: block;
 }
 
-.sg-icon-play {
+.sg-icon-play,
+.sg-icon-sound-off {
   display: none;
 }
 
@@ -455,6 +463,19 @@ export const HUD_STYLES = `
 
 .sg-btn-pause[data-paused='true'] .sg-icon-play {
   display: inline-flex;
+}
+
+.sg-btn-mute[data-muted='true'] .sg-icon-sound-on {
+  display: none;
+}
+
+.sg-btn-mute[data-muted='true'] .sg-icon-sound-off {
+  display: inline-flex;
+}
+
+.sg-btn-mute[data-muted='true'] {
+  color: var(--sg-ink-muted);
+  background: linear-gradient(180deg, #EBDEC5 0%, #D9C096 100%);
 }
 
 /* World-Space Pop-up Layer (pooled delivery value callouts positioned in 2D via 3D camera projection) */
@@ -2535,6 +2556,7 @@ export const HUD_STYLES = `
   font-size: 12.5px;
   font-weight: 700;
   min-height: 40px;
+  min-width: 112px;
   padding: 8px 20px;
   border-radius: 999px;
   border: 1.5px solid #7D5436;
@@ -3974,6 +3996,10 @@ export const HUD_STYLES = `
     height: 32px;
   }
 
+  .sg-hud-actions {
+    gap: 5px;
+  }
+
   .sg-icon-btn {
     width: 30px;
     height: 28px;
@@ -4013,6 +4039,59 @@ export const HUD_STYLES = `
 }
 
 @media (max-width: 480px) {
+  .sg-hud-bar {
+    padding: 5px 16px;
+    gap: 5px;
+  }
+
+  .sg-bar-flourish {
+    width: 14px;
+  }
+
+  .sg-score-seg {
+    flex: 0 0 90px;
+    width: 90px;
+    min-width: 90px;
+    gap: 4px;
+  }
+
+  .sg-gift-icon,
+  .sg-gift-icon svg,
+  .sg-distance-icon,
+  .sg-distance-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .sg-score-value,
+  .sg-distance-value {
+    font-size: 17.5px;
+  }
+
+  .sg-distance-seg {
+    min-width: 90px;
+    gap: 4px;
+  }
+
+  .sg-bar-divider,
+  .sg-bar-divider svg {
+    width: 10px;
+  }
+
+  .sg-sunset-track-wrap {
+    min-width: 76px;
+  }
+
+  .sg-hud-actions {
+    gap: 4px;
+  }
+
+  .sg-icon-btn {
+    width: 28px;
+    height: 26px;
+    border-radius: 7px;
+  }
+
   .sg-bottom-stack {
     width: calc(100vw - 28px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }

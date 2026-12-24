@@ -1021,6 +1021,22 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     hideHud: false,
   },
   {
+    id: 'ui-settings-popover',
+    group: 'ui',
+    title: 'Settings Popover (Sound & Controls)',
+    description:
+      'Settings dialog opened from the main menu spread checking the Sound toggle row, steering mode controls, and modal alignment.',
+    viewports: ['desktop', 'portrait'],
+    seed: DEFAULT_SEED,
+    gameMode: 'campaign',
+    campaignLevel: 1,
+    startStageId: 'powder-bowl',
+    skierId: 'skier_badger',
+    overlayMode: 'start',
+    subpage: 'settings',
+    hideHud: false,
+  },
+  {
     id: 'ui-gameplay-hud',
     group: 'ui',
     title: 'Active Gameplay HUD Bar',

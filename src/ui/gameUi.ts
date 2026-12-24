@@ -239,6 +239,17 @@ const PAUSE_PLAY_ICON_SVG =
   '<span class="sg-icon-pause"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/></svg></span>' +
   '<span class="sg-icon-play"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.2 2.6L13 8L4.2 13.4Z"/></svg></span>';
 
+const SOUND_MUTE_ICON_SVG =
+  '<span class="sg-icon-sound-on"><svg viewBox="0 0 16 16" aria-hidden="true">' +
+  '<path fill="currentColor" d="M2.2 5.6H5.2L8.9 2.6V13.4L5.2 10.4H2.2C1.7 10.4 1.4 10.1 1.4 9.6V6.4C1.4 5.9 1.7 5.6 2.2 5.6Z"/>' +
+  '<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M11 5.4C12 6.2 12.5 7.1 12.5 8C12.5 8.9 12 9.8 11 10.6"/>' +
+  '<path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M13 3.7C14.3 4.8 15 6.3 15 8C15 9.7 14.3 11.2 13 12.3"/>' +
+  '</svg></span>' +
+  '<span class="sg-icon-sound-off"><svg viewBox="0 0 16 16" aria-hidden="true">' +
+  '<path fill="currentColor" d="M2.2 5.6H5.2L8.9 2.6V13.4L5.2 10.4H2.2C1.7 10.4 1.4 10.1 1.4 9.6V6.4C1.4 5.9 1.7 5.6 2.2 5.6Z"/>' +
+  '<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M11 5.5L14.8 10.5M14.8 5.5L11 10.5"/>' +
+  '</svg></span>';
+
 const AIRLIFT_HELI_ICON_SVG =
   '<svg viewBox="0 0 56 42" aria-hidden="true">' +
   // Landing skids & struts
@@ -360,6 +371,7 @@ export class GameUI {
   private readonly sunFaceEl: SvgAttrEl | null;
   private readonly sunCheekEls: SvgAttrEl[] = [];
   private readonly sunDetailEls: SvgAttrEl[] = [];
+  private readonly muteBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
   private readonly prefersReducedMotion: boolean;
   private scoreBumpToggle = false;
@@ -467,9 +479,11 @@ export class GameUI {
   private readonly helpSecondaryHeadingEl: HTMLDivElement;
   private readonly helpSecondaryBodyEl: HTMLDivElement;
 
-  // Settings Popover (Steering Mode & Fullscreen)
+  // Settings Popover (Sound, Steering Mode & Fullscreen)
   private readonly settingsBackdropEl: HTMLDivElement;
   private readonly settingsCloseBtn: HTMLButtonElement;
+  private readonly soundRowEl: HTMLDivElement;
+  private readonly soundToggleBtn: HTMLButtonElement;
   private readonly settingsTiltStatusEl: HTMLDivElement;
   private readonly steerRowEl: HTMLDivElement;
   private readonly steerSegmentEl: HTMLDivElement;
@@ -562,6 +576,7 @@ export class GameUI {
   private lastOriginOffsetZ = 0;
   private lastTiltEnabled = false;
   private lastTiltStatus: TiltControlStatus | '' = '';
+  private lastMuted: boolean | null = null;
   private lastHintText = '';
   private tiltFeedbackPending = false;
   private steerToggleVisibilityLocked = false;
@@ -708,6 +723,7 @@ export class GameUI {
   private readonly onCoverBackClick = (): void => {
     this.coverBackTabBtn.blur?.();
     if (this.helpOpen) {
+      this.callbacks.onUiSound?.('click');
       this.setHelpOpen(false);
     } else {
       this.triggerCloseBook();
@@ -716,32 +732,49 @@ export class GameUI {
   private readonly onDragModeClick = (): void => {
     this.tiltFeedbackPending = false;
     this.hideToast();
+    this.callbacks.onUiSound?.('click');
     this.callbacks.onSetTiltEnabled(false);
     this.dragModeBtn.blur?.();
   };
   private readonly onTiltModeClick = (): void => {
     this.tiltFeedbackPending = true;
+    this.callbacks.onUiSound?.('click');
     this.callbacks.onSetTiltEnabled(true);
     this.tiltModeBtn.blur?.();
   };
   private readonly onHelpBtnClick = (): void => {
     this.helpBtn.blur?.();
+    this.callbacks.onUiSound?.('click');
     this.setHelpOpen(true, 'start');
   };
   private readonly onBookmarkHelpClick = (): void => {
     this.bookmarkHelpBtn.blur?.();
+    this.callbacks.onUiSound?.('click');
     this.setHelpOpen(true, 'paused');
   };
   private readonly onSettingsBtnClick = (): void => {
     this.settingsBtn.blur?.();
+    this.callbacks.onUiSound?.('click');
     this.setSettingsOpen(!this.settingsOpen);
   };
   private readonly onSettingsCloseClick = (): void => {
     this.settingsCloseBtn.blur?.();
+    this.callbacks.onUiSound?.('click');
     this.setSettingsOpen(false);
+  };
+  private readonly onMuteClick = (): void => {
+    this.muteBtn.blur?.();
+    this.callbacks.onToggleMute?.();
+  };
+  private readonly onSoundToggleClick = (): void => {
+    this.soundToggleBtn.blur?.();
+    this.callbacks.onToggleMute?.();
   };
   private readonly onSettingsBackdropClick = (ev?: { target?: unknown }): void => {
     if (!ev || ev.target === this.settingsBackdropEl) {
+      if (this.settingsOpen) {
+        this.callbacks.onUiSound?.('click');
+      }
       this.setSettingsOpen(false);
     }
   };
@@ -764,12 +797,14 @@ export class GameUI {
       if (this.settingsOpen) {
         ev.preventDefault?.();
         ev.stopPropagation?.();
+        this.callbacks.onUiSound?.('click');
         this.setSettingsOpen(false);
         return;
       }
       if (this.helpOpen) {
         ev.preventDefault?.();
         ev.stopPropagation?.();
+        this.callbacks.onUiSound?.('click');
         this.setHelpOpen(false);
         return;
       }
@@ -833,6 +868,7 @@ export class GameUI {
   };
   private readonly onFullscreenClick = (): void => {
     this.fullscreenBtn.blur?.();
+    this.callbacks.onUiSound?.('click');
     if (!this.fullscreenSupported) return;
     const doc = this.ownerDoc as Document & {
       fullscreenElement?: Element | null;
@@ -1073,6 +1109,21 @@ export class GameUI {
     this.distanceValueEl.textContent = '0 m';
     this.distanceSegEl.append(distanceIcon, this.distanceValueEl);
 
+    const hudActions = doc.createElement('div');
+    hudActions.className = 'sg-hud-actions';
+
+    this.muteBtn = doc.createElement('button');
+    this.muteBtn.type = 'button';
+    this.muteBtn.className = 'sg-icon-btn sg-btn-mute';
+    this.muteBtn.dataset.muted = 'false';
+    this.muteBtn.dataset.inputIgnore = 'true';
+    this.setAttr(this.muteBtn, INPUT_IGNORE_ATTR, 'true');
+    this.setAttr(this.muteBtn, 'aria-label', 'Mute sound');
+    this.setAttr(this.muteBtn, 'aria-pressed', 'false');
+    this.setAttr(this.muteBtn, 'title', 'Toggle Sound [M]');
+    this.muteBtn.innerHTML = SOUND_MUTE_ICON_SVG;
+    this.muteBtn.addEventListener('click', this.onMuteClick);
+
     this.pauseBtn = doc.createElement('button');
     this.pauseBtn.type = 'button';
     this.pauseBtn.className = 'sg-icon-btn sg-btn-pause';
@@ -1082,13 +1133,15 @@ export class GameUI {
     this.pauseBtn.innerHTML = PAUSE_PLAY_ICON_SVG;
     this.pauseBtn.addEventListener('click', this.onPauseClick);
 
+    hudActions.append(this.muteBtn, this.pauseBtn);
+
     this.hudBarEl.append(
       flourishLeft,
       scoreSeg,
       this.barDividerEl,
       this.sunsetTrackWrapEl,
       this.distanceSegEl,
-      this.pauseBtn,
+      hudActions,
       flourishRight,
     );
     this.topBarEl.append(this.hudBarEl);
@@ -1530,6 +1583,7 @@ export class GameUI {
       btn.append(top, taglineEl);
       const handler = (): void => {
         btn.blur?.();
+        this.callbacks.onUiSound?.('click');
         this.callbacks.onSelectSkier(info.id);
       };
       btn.addEventListener('click', handler);
@@ -1797,6 +1851,22 @@ export class GameUI {
     this.settingsCloseBtn.addEventListener('click', this.onSettingsCloseClick);
     settingsHeader.append(settingsTitle, this.settingsCloseBtn);
 
+    this.soundRowEl = doc.createElement('div');
+    this.soundRowEl.className = 'sg-settings-row sg-settings-sound-row';
+    const soundLabel = doc.createElement('span');
+    soundLabel.className = 'sg-settings-label';
+    soundLabel.textContent = 'Sound';
+    this.soundToggleBtn = doc.createElement('button');
+    this.soundToggleBtn.type = 'button';
+    this.soundToggleBtn.className = 'sg-help-fs-btn sg-btn-sound-toggle';
+    this.soundToggleBtn.textContent = 'On';
+    this.soundToggleBtn.dataset.muted = 'false';
+    this.soundToggleBtn.dataset.active = 'true';
+    this.setAttr(this.soundToggleBtn, 'aria-pressed', 'true');
+    this.setAttr(this.soundToggleBtn, 'aria-label', 'Toggle sound');
+    this.soundToggleBtn.addEventListener('click', this.onSoundToggleClick);
+    this.soundRowEl.append(soundLabel, this.soundToggleBtn);
+
     this.steerRowEl = doc.createElement('div');
     this.steerRowEl.className = 'sg-settings-row';
     const steerLabel = doc.createElement('span');
@@ -1855,7 +1925,7 @@ export class GameUI {
     }
     this.fullscreenRowEl.append(fsLabel, this.fullscreenBtn);
 
-    settingsModal.append(settingsHeader, this.steerRowEl, this.fullscreenRowEl);
+    settingsModal.append(settingsHeader, this.soundRowEl, this.steerRowEl, this.fullscreenRowEl);
     this.settingsBackdropEl.appendChild(settingsModal);
 
     // 6d. Non-blocking Book Exit Turn Veil (shown briefly when launching into gameplay)
@@ -2479,7 +2549,22 @@ export class GameUI {
       }
     }
 
-    // 3. Steering Mode & Tilt Status
+    // 3. Sound Mute & Steering Mode / Tilt Status
+    const muted = Boolean(data.muted);
+    if (muted !== this.lastMuted) {
+      this.lastMuted = muted;
+      const mutedStr = String(muted);
+      const soundOnStr = String(!muted);
+      const muteLabel = muted ? 'Unmute sound' : 'Mute sound';
+      this.muteBtn.dataset.muted = mutedStr;
+      this.setAttr(this.muteBtn, 'aria-pressed', mutedStr);
+      this.setAttr(this.muteBtn, 'aria-label', muteLabel);
+      this.soundToggleBtn.textContent = muted ? 'Muted' : 'On';
+      this.soundToggleBtn.dataset.muted = mutedStr;
+      this.soundToggleBtn.dataset.active = soundOnStr;
+      this.setAttr(this.soundToggleBtn, 'aria-pressed', soundOnStr);
+    }
+
     const overlayChanged = overlayMode !== this.lastOverlayMode;
     const lockingInitialToggle = !this.steerToggleVisibilityLocked;
     if (lockingInitialToggle) {
@@ -2835,6 +2920,8 @@ export class GameUI {
     if (this.fullscreenSupported && typeof this.ownerDoc.removeEventListener === 'function') {
       this.ownerDoc.removeEventListener('fullscreenchange', this.onFullscreenChange);
     }
+    this.muteBtn.removeEventListener('click', this.onMuteClick);
+    this.soundToggleBtn.removeEventListener('click', this.onSoundToggleClick);
     this.pauseBtn.removeEventListener('click', this.onPauseClick);
     this.primaryActionBtn.removeEventListener('click', this.onPrimaryActionClick);
     this.endlessStartBtn.removeEventListener('click', this.onEndlessStartClick);
@@ -3123,6 +3210,7 @@ export class GameUI {
         return true;
       }
       if (this.lastOverlayMode === 'start') {
+        this.callbacks.onUiSound?.('click');
         this.setHelpOpen(true, 'start');
         return true;
       }
@@ -3131,6 +3219,7 @@ export class GameUI {
 
     // Back page turn: help (info) -> origin (menu or pause), start (menu) -> cover
     if (this.helpOpen) {
+      this.callbacks.onUiSound?.('click');
       this.setHelpOpen(false);
       return true;
     }
@@ -3280,10 +3369,12 @@ export class GameUI {
           }, 300);
         }
       }
+      this.callbacks.onUiSound?.('locked');
       this.showToastWarning(`Complete Chapter ${Math.max(1, levelNumber - 1)} to unlock`);
       return;
     }
 
+    this.callbacks.onUiSound?.('click');
     this.selectedChapter = levelNumber;
     this.syncChapterStamps();
     this.callbacks.onSelectChapter?.(levelNumber);

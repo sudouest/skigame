@@ -1,0 +1,66 @@
+# Audio Asset Credits
+
+## Bundled Cast-Bronze Bell Sample (`alpine_bell.mp3`)
+
+- **Asset:** `alpine_bell.mp3` (isolated single bronze bell strike)
+- **Source:** User-provided reference video (`authenticated_video_d583e8063bc2ac6f74f1d6356f312f54bfea3d204784c0c2a18760907bf2e569.mp4`, Strike 1 at `2.705 s..5.205 s`)
+- **Measured Strike Pitch:** `~372.0 Hz` (~`F#4`)
+- **Processing:** Mono `44.1 kHz` resample, `-5 dB` pre-gain (`-2.7 dBFS` peak, zero clipping), `110 Hz` 2nd-order highpass, `3 ms` fade-in, `0.45 s` half-sine fade-out starting at `2.05 s`, encoded mono `44.1 kHz` MP3 @ `128 kbps` (`~40 KB`).
+
+## Bundled `present_pickup` Foley Samples (All 3 Audition Presets)
+
+All six clips are mono `44.1 kHz` MP3 @ `128 kbps` (`~5–9 KB` each), peak-normalized near **`-3 dBFS`** with zero clipping, tight onset, `3–4 ms` half-sine fade-in, and smooth half-sine fade-out tail.
+
+### 1. Paper Crinkle (`pickup_paper_1.mp3`, `pickup_paper_2.mp3` — `'paper_pop'` preset)
+
+- **Source:** BigSoundBank (`0785`, *"Paper"*) by Joseph Sardin — <https://bigsoundbank.com/detail-0785.html>
+- **License:** Creative Commons Zero 1.0 Universal (**CC0 1.0**, public domain dedication — no attribution required)
+- **Segments & Processing:**
+  - `pickup_paper_1.mp3`: `2.63 s..3.02 s` (`0.39 s`), `+10.2 dB` pre-gain, `80 Hz` highpass, `3 ms` fade-in, `0.08 s` fade-out (`-2.9 dBFS` peak)
+  - `pickup_paper_2.mp3`: `11.38 s..11.78 s` (`0.40 s`), `+9.0 dB` pre-gain, `80 Hz` highpass, `3 ms` fade-in, `0.08 s` fade-out (`-3.1 dBFS` peak)
+
+### 2. Sleigh-Bell Shake (`sleigh_pickup_1.mp3`, `sleigh_pickup_2.mp3` — `'sleigh_shake'` preset)
+
+- **Instrument:** Sleigh Bells (round-robin continuous shake pair)
+- **Source:** Versilian Community Sample Library (VCSL) by Sam Gossner — <https://github.com/sgossner/VCSL>
+- **License:** Creative Commons Zero 1.0 Universal (**CC0 1.0**, public domain dedication — no attribution required)
+- **Source Files & Processing:**
+  - `Idiophones/Struck Idiophones/Sleigh Bells/sleighbell1_shake1.wav` (`1.58 s..2.08 s`, `0.50 s`) → `sleigh_pickup_1.mp3` (`+24.6 dB` pre-gain, `80 Hz` highpass, `4 ms` fade-in, `0.12 s` fade-out, `-3.1 dBFS` peak)
+  - `Idiophones/Struck Idiophones/Sleigh Bells/sleighbell2_shake1.wav` (`0.00 s..0.52 s`, `0.52 s`) → `sleigh_pickup_2.mp3` (`+27.8 dB` pre-gain, `80 Hz` highpass, `4 ms` fade-in, `0.12 s` fade-out, `-3.3 dBFS` peak)
+
+### 3. Cloth Sack Plop (`pickup_sack_1.mp3`, `pickup_sack_2.mp3` — default `'sack_plop'` preset)
+
+- **Source:** **BigSoundBank** (`0576`, *"Canvas bag on floor"*) by Joseph Sardin — <https://bigsoundbank.com/canvas-bag-on-floor-s0576.html>
+- **License:** Creative Commons Zero 1.0 Universal (**CC0 1.0**, public domain dedication — no attribution required)
+- **Cleanup & Processing:** Single clean drop takes only (removed the layered Kenney cloth room-slap track and trimmed before secondary floor bounces to eliminate multi-transient clutter and mismatching reflections):
+  - `pickup_sack_1.mp3` (`0.21 s`): Drop 8 (`5.97 s..6.18 s`), `50 Hz` highpass, `+4 dB` low-shelf at `180 Hz`, `-5 dB` high-shelf at `1.1 kHz`, `2.2 kHz` lowpass, `3 ms` fade-in, `0.07 s` half-sine fade-out (`-2.9 dBFS` peak, `RMS -20.3 dB`, crest `7.4`)
+  - `pickup_sack_2.mp3` (`0.21 s`): Drop 9 (`6.925 s..7.135 s`), same warm sculpted EQ & fade envelope (`-2.9 dBFS` peak, `RMS -18.7 dB`, crest `6.1`)
+
+## Bundled Present-Delivery Samples (`PRESENT_DELIVERED`)
+
+### 1. Wrapping-Paper Unwrapping (`deliver_paper_1.mp3`, `deliver_paper_2.mp3`)
+
+- **Role:** Base unwrapping layer on `PRESENT_DELIVERED`, played with duration proportional to parcel count (`0.55 s` for 1 parcel up to `2.75 s` for 12+ parcels; runtime gain `0.82..0.94`).
+- **Source:** BigSoundBank (`0785`, *"Paper"*) by Joseph Sardin — <https://bigsoundbank.com/detail-0785.html>
+- **License:** Creative Commons Zero 1.0 Universal (**CC0 1.0**, public domain dedication — no attribution required)
+- **Processing:** 11 distinct active crinkle bursts per variation, individually pre-leveled toward `-9 dBFS` peak (clamped `+16 dB` max), `80 Hz` highpass, stitched via `60 ms` half-sine `acrossfade`, trimmed to `3.00 s` with `4 ms` fade-in and `0.15 s` half-sine fade-out, normalized near `-3 dBFS`, encoded mono `44.1 kHz` MP3 @ `128 kbps` (`~48 KB` each):
+  - `deliver_paper_1.mp3`: `3.00 s`, `-3.5 dBFS` peak
+  - `deliver_paper_2.mp3`: `3.00 s`, `-3.4 dBFS` peak
+
+### 2. Multi-Child Cheering (`children_cheer_1.mp3`, `children_cheer_2.mp3`, `children_cheer_3.mp3`)
+
+- **Role:** Sequential 3-clip rotation for multi-child delivery zones (`sled_duo`, `village_plaza`), delayed `80 ms` after wrapping-paper onset (runtime gain `0.34..0.44`).
+- **Sources (all verified CC0 1.0, <http://creativecommons.org/publicdomain/zero/1.0/>):**
+  - `children_cheer_1.mp3` (`1.65 s`, `27 KB`, `-2.9 dBFS` peak, `mean -16.3 dB`): *"G29-61-Children Cheering.wav"* by `craigsmith` (USC Cinema archive) — <https://freesound.org/people/craigsmith/sounds/438421/> (`4.08 s..5.73 s`, slate skipped)
+  - `children_cheer_2.mp3` (`1.65 s`, `27 KB`, `-2.9 dBFS` peak, `mean -15.5 dB`): *"S13-18 Large group of children cheer and yell at sports event.wav"* by `craigsmith` (USC Cinema archive) — <https://freesound.org/people/craigsmith/sounds/675109/> (`0.85 s..2.50 s`, slate skipped)
+  - `children_cheer_3.mp3` (`1.75 s`, `28 KB`, `-3.4 dBFS` peak, `mean -20.8 dB`): *"Crowd Cheer , Smokin , kids laughing ,.mp3"* by `mrrap4food` — <https://freesound.org/people/mrrap4food/sounds/619022/> (`0.00 s..1.75 s`, cheerful group + applause)
+- **Processing:** Mono `44.1 kHz`, `120 Hz` highpass, `7.5 kHz` lowpass, `8 ms` half-sine fade-in, `0.25 s` half-sine fade-out, normalized via float32 WAV near `-3 dBFS` (zero clipping), encoded mono `44.1 kHz` MP3 @ `128 kbps`.
+
+### 3. Single-Child Cheering (`child_cheer_solo_1.mp3`, `child_cheer_solo_2.mp3`, `child_cheer_solo_3.mp3`)
+
+- **Role:** Sequential 3-clip rotation for single-child delivery zones (`child_solo`, `childVisuals.length === 1`), delayed `80 ms` after wrapping-paper onset (runtime gain `0.32..0.40`).
+- **Sources (all verified CC0 1.0, <http://creativecommons.org/publicdomain/zero/1.0/>):**
+  - `child_cheer_solo_1.mp3` (`0.83 s`, `14 KB`, `-3.4 dBFS` peak, `mean -16.4 dB`): *"Voice_Child_WowCelebration.wav"* (*"Yay!"*) by `MrFossy` — <https://freesound.org/people/MrFossy/sounds/521900/> (`5.82 s..6.65 s`)
+  - `child_cheer_solo_2.mp3` (`1.04 s`, `17 KB`, `-3.4 dBFS` peak, `mean -17.7 dB`): *"little girl saying woo hoo"* (*"Woohoo!"*) by `LadyImperatrix` — <https://freesound.org/people/LadyImperatrix/sounds/620397/> (`0.28 s..1.32 s`)
+  - `child_cheer_solo_3.mp3` (`0.90 s`, `15 KB`, `-3.5 dBFS` peak, `mean -17.3 dB`): *"oh boy.m4a"* (*"Oh boy!"*) by `tab.tmg020` — <https://freesound.org/people/tab.tmg020/sounds/472873/> (`1.58 s..2.48 s`)
+- **Processing:** Mono `44.1 kHz`, `120 Hz` highpass, `9.0 kHz` lowpass, `6–8 ms` half-sine fade-in, `0.14–0.16 s` half-sine fade-out, normalized via float32 WAV near `-3 dBFS` (zero clipping), encoded mono `44.1 kHz` MP3 @ `128 kbps`.

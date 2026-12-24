@@ -985,4 +985,41 @@ describe('GameUI sunset timer scrubbing', () => {
     expect(resetBtn.listenerCount('click')).toBe(0);
     expect(HUD_STYLES).toContain('.sg-dev-reset-btn');
   });
+
+  it('mounts Deliver SFX preview buttons (Solo 1×, Solo 4×, Grp 4×, Grp 10×) when callback is provided, invokes them, and cleans up on dispose', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const onPreviewDeliverySound = vi.fn();
+    const panel = new DevPanel(
+      mount as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+        onPreviewDeliverySound,
+      },
+      null,
+    );
+
+    const btns = mount.findAllByClass('sg-dev-btn').filter((b) => b.dataset.deliverCount);
+    expect(btns).toHaveLength(4);
+    expect(btns.map((b) => b.dataset.deliverCount)).toEqual(['solo1', 'solo4', 'grp4', 'grp10']);
+    for (const b of btns) {
+      expect(b.listenerCount('click')).toBe(1);
+      b.dispatch('click');
+    }
+    expect(onPreviewDeliverySound.mock.calls).toEqual([
+      [1, 1],
+      [4, 1],
+      [4, 3],
+      [10, 3],
+    ]);
+
+    panel.dispose();
+    for (const b of btns) {
+      expect(b.listenerCount('click')).toBe(0);
+    }
+  });
 });

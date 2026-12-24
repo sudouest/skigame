@@ -2977,4 +2977,128 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(overlayEl.listenerCount('click')).toBe(0);
     sim.dispose();
   });
+
+  it('wires top-bar mute button, Settings Sound row, dirty-checked muted sync, and UI sound cues', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 77, gameMode: 'campaign', campaignLevel: 1, eventBus });
+
+    let muteToggles = 0;
+    const uiSounds: Array<'click' | 'locked'> = [];
+    const callbacks: GameUICallbacks = {
+      onStart: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleMute: () => {
+        muteToggles++;
+      },
+      onUiSound: (kind) => {
+        uiSounds.push(kind);
+      },
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    };
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
+    const createdAtInit = doc.createdCount;
+
+    const muteBtn = mountEl.findByClass('sg-btn-mute')[0]!;
+    const soundToggleBtn = mountEl.findByClass('sg-btn-sound-toggle')[0]!;
+    const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
+    const skierCards = mountEl.findByClass('sg-skier-card');
+    const chapterStamps = mountEl.findByClass('sg-chapter-stamp');
+
+    expect(muteBtn.attributes['data-input-ignore']).toBe('true');
+    expect(muteBtn.dataset.muted).toBe('false');
+    expect(muteBtn.attributes['aria-pressed']).toBe('false');
+    expect(muteBtn.attributes['aria-label']).toBe('Mute sound');
+    expect(soundToggleBtn.textContent).toBe('On');
+    expect(soundToggleBtn.dataset.active).toBe('true');
+    expect(soundToggleBtn.attributes['aria-label']).toBe('Toggle sound');
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4.0,
+      simMs: 1.0,
+      renderMs: 2.5,
+      streamMs: 0.5,
+      avgFrameMs: 16.6,
+      avgSimMs: 1.0,
+      avgRenderMs: 2.5,
+      maxFrameMs: 8.0,
+      maxSimMs: 2.0,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const syncMuted = (muted: boolean): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          muted,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'playing',
+        },
+        0.016,
+      );
+    };
+
+    // Sync muted = true updates both HUD button & Settings row cleanly with zero DOM allocs
+    syncMuted(true);
+    expect(muteBtn.dataset.muted).toBe('true');
+    expect(muteBtn.attributes['aria-pressed']).toBe('true');
+    expect(muteBtn.attributes['aria-label']).toBe('Unmute sound');
+    expect(soundToggleBtn.textContent).toBe('Muted');
+    expect(soundToggleBtn.dataset.active).toBe('false');
+    expect(soundToggleBtn.attributes['aria-pressed']).toBe('false');
+    expect(soundToggleBtn.attributes['aria-label']).toBe('Toggle sound');
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    // Sync muted = false restores both controls
+    syncMuted(false);
+    expect(muteBtn.dataset.muted).toBe('false');
+    expect(soundToggleBtn.textContent).toBe('On');
+    expect(soundToggleBtn.dataset.active).toBe('true');
+
+    // Clicking both controls triggers onToggleMute
+    muteBtn.click();
+    soundToggleBtn.click();
+    expect(muteToggles).toBe(2);
+
+    // UI sound cues: UI-internal actions fire onUiSound; app-transition buttons defer to main.ts (no duplicates)
+    const settingsBackdrop = mountEl.findByClass('sg-settings-backdrop')[0]!;
+    const pauseBtn = mountEl.findByClass('sg-btn-pause')[0]!;
+    const startBtn = mountEl.findByClass('sg-cta-primary')[0]!;
+
+    settingsBtn.click(); // click (open settings)
+    settingsBackdrop.dispatch('click', { target: settingsBackdrop }); // click (close via backdrop)
+    settingsBtn.click(); // click (open settings again)
+    doc.dispatch('keydown', { key: 'Escape' }); // click (close via Escape)
+    skierCards[0]!.click(); // click
+    chapterStamps[0]!.click(); // click (Chapter 1 unlocked)
+    chapterStamps[1]!.click(); // locked (Chapter 2 locked)
+    pauseBtn.click(); // owned by main.ts (no duplicate onUiSound)
+    startBtn.click(); // owned by main.ts (no duplicate onUiSound)
+    expect(uiSounds).toEqual(['click', 'click', 'click', 'click', 'click', 'click', 'locked']);
+
+    expect(muteBtn.listenerCount('click')).toBe(1);
+    expect(soundToggleBtn.listenerCount('click')).toBe(1);
+    ui.dispose();
+    expect(muteBtn.listenerCount('click')).toBe(0);
+    expect(soundToggleBtn.listenerCount('click')).toBe(0);
+    sim.dispose();
+  });
 });

@@ -408,6 +408,49 @@ describe('InputManager', () => {
     expect(state.toggleDebugPressed).toBe(false);
     expect(state.toggleProfilerPressed).toBe(false);
     expect(state.togglePausePressed).toBe(false);
+    expect(state.toggleMutePressed).toBe(false);
+  });
+
+  it('handles KeyM mute toggle while ignoring repeats, editable targets, and modifier chords', () => {
+    const input = new InputManager();
+    const state = createInputFrameState();
+
+    input.handleKeyDown({ code: 'KeyM' });
+    input.sampleFrameInto(state);
+    expect(state.toggleMutePressed).toBe(true);
+
+    // Edge-triggered: clears on next frame
+    input.sampleFrameInto(state);
+    expect(state.toggleMutePressed).toBe(false);
+
+    // Fallback key: 'm' / 'M'
+    input.handleKeyDown({ key: 'm' });
+    input.sampleFrameInto(state);
+    expect(state.toggleMutePressed).toBe(true);
+
+    // Repeat presses ignored
+    input.handleKeyDown({ code: 'KeyM', repeat: true });
+    input.sampleFrameInto(state);
+    expect(state.toggleMutePressed).toBe(false);
+
+    // Modifier chords (Ctrl/Meta/Alt + M) ignored
+    input.handleKeyDown({ code: 'KeyM', ctrlKey: true });
+    input.handleKeyDown({ code: 'KeyM', metaKey: true });
+    input.handleKeyDown({ code: 'KeyM', altKey: true });
+    input.sampleFrameInto(state);
+    expect(state.toggleMutePressed).toBe(false);
+
+    // Editable targets ignored
+    for (const target of [
+      { tagName: 'INPUT' },
+      { tagName: 'TEXTAREA' },
+      { tagName: 'SELECT' },
+      { tagName: 'DIV', isContentEditable: true },
+    ]) {
+      input.handleKeyDown({ code: 'KeyM', target });
+    }
+    input.sampleFrameInto(state);
+    expect(state.toggleMutePressed).toBe(false);
   });
 
   it('supports keyboard push-off keys with repeat & interactive-UI guards', () => {
