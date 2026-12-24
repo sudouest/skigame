@@ -101,7 +101,11 @@ describe('scripts/captureFrames CLI parsing, filtering, and viewport resolution'
     expect(() => parseCaptureCliArgs(['--url='])).toThrow(/Empty --url value/);
     expect(() => parseCaptureCliArgs(['--url', 'not-a-url'])).toThrow(/Invalid --url/);
     expect(() => parseCaptureCliArgs(['--url', 'ftp://127.0.0.1/foo'])).toThrow(/Invalid --url/);
-    expect(() => parseCaptureCliArgs(['--unknown'])).toThrow(/Unknown CLI option/);
+    expect(() => parseCaptureCliArgs(['--unknown'])).toThrow(/Unknown CLI option '--unknown'/);
+    expect(() => parseCaptureCliArgs(['--'])).toThrow(/Unknown CLI option '--'/);
+    expect(() => parseCaptureCliArgs(['--', '--out'])).toThrow(/Unknown CLI option '--'/);
+    expect(() => parseCaptureCliArgs(['--help=true'])).toThrow(/does not take an argument/);
+    expect(() => parseCaptureCliArgs(['--list=false'])).toThrow(/does not take an argument/);
   });
 
   it('filters scenarios by ID, group, and allScenarios', () => {

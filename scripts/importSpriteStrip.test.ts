@@ -298,7 +298,29 @@ describe('scripts/importSpriteStrip reusable sprite importer', () => {
       /Missing value for --frames/,
     );
     expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--unknown'])).toThrow(
-      /Unknown CLI argument/,
+      /Unknown CLI argument: --unknown/,
+    );
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--'])).toThrow(
+      /Unknown CLI argument: --/,
+    );
+    expect(() => parseCliArgs(['--', '--out'])).toThrow(/Unknown CLI argument: --/);
+    expect(() => parseCliArgs(['--help=true'])).toThrow(/does not take an argument/);
+    expect(() => parseCliArgs(['--in=   ', '--out', 'b.png'])).toThrow(/Missing value for --in/);
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out=   '])).toThrow(/Missing value for --out/);
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--preview='])).toThrow(
+      /Missing value for --preview/,
+    );
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--frames='])).toThrow(
+      /Invalid numeric argument for --frames/,
+    );
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--frames=   '])).toThrow(
+      /Invalid numeric argument for --frames/,
+    );
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--seed-bg', ','])).toThrow(
+      /Invalid numeric argument for --seed-bg x/,
+    );
+    expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--start-sec', '-.5'])).toThrow(
+      /--start-sec must be >= 0/,
     );
     expect(() => parseCliArgs(['--in', 'a.jpg', '--out', 'b.png', '--cell-size', '0'])).toThrow(
       /--cell-size must be > 0/,

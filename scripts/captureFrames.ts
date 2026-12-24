@@ -4,7 +4,6 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
 import {
   CAPTURE_GROUPS,
   CAPTURE_VIEWPORTS,
@@ -20,7 +19,7 @@ import {
 import {
   decodePngToRgba,
   encodeRgbaPng,
-  normalizeCliArgvForParseArgs,
+  parseStrictCliArgs,
   type DecodedRgbaImage,
 } from './importSpriteStrip.ts';
 
@@ -154,27 +153,10 @@ const CAPTURE_VALUE_FLAGS = new Set([
  * Parses CLI flags for `scripts/captureFrames.ts`.
  */
 export function parseCaptureCliArgs(argv: readonly string[]): CaptureCliArgs {
-  const normalizedArgv = normalizeCliArgvForParseArgs(argv, CAPTURE_VALUE_FLAGS);
-
-  let values: ReturnType<typeof parseArgs<{ options: typeof CAPTURE_CLI_OPTIONS }>>['values'];
-  try {
-    ({ values } = parseArgs({
-      args: normalizedArgv,
-      options: CAPTURE_CLI_OPTIONS,
-      strict: true,
-      allowPositionals: false,
-    }));
-  } catch (err) {
-    const code = (err as { code?: string }).code;
-    const msg = (err as Error).message;
-    if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' || code === 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL') {
-      throw new Error(`Unknown CLI option '${msg}'. Run with --help for usage.`);
-    }
-    if (code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
-      throw new Error(`Missing value for ${msg}`);
-    }
-    throw err;
-  }
+  const values = parseStrictCliArgs(argv, CAPTURE_CLI_OPTIONS, {
+    valueFlags: CAPTURE_VALUE_FLAGS,
+    formatUnknown: (detail) => `Unknown CLI option '${detail}'. Run with --help for usage.`,
+  });
 
   let allScenarios = false;
   const scenarios: string[] = [];

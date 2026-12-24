@@ -1498,16 +1498,25 @@ export function renderPreviewSheet(
   return out;
 }
 
-export function normalizeCliArgvForParseArgs(
+export function parseStrictCliArgs<
+  T extends NonNullable<Parameters<typeof parseArgs>[0]>['options'],
+>(
   argv: readonly string[],
-  valueFlags: ReadonlySet<string>,
-  allowNegativeNumericFlags?: ReadonlySet<string>,
-): string[] {
-  const out: string[] = [];
+  options: T,
+  config: {
+    readonly valueFlags: ReadonlySet<string>;
+    readonly allowNegativeNumericFlags?: ReadonlySet<string>;
+    readonly formatUnknown: (detail: string) => string;
+  },
+): ReturnType<typeof parseArgs<{ options: T }>>['values'] {
+  const normalizedArgv: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
-    if (!valueFlags.has(token)) {
-      out.push(token);
+    if (token === '--') {
+      throw new Error(config.formatUnknown(token));
+    }
+    if (!config.valueFlags.has(token)) {
+      normalizedArgv.push(token);
       continue;
     }
     const next = argv[i + 1];
@@ -1515,17 +1524,44 @@ export function normalizeCliArgvForParseArgs(
       throw new Error(`Missing value for ${token}`);
     }
     if (next.startsWith('-')) {
-      if (allowNegativeNumericFlags?.has(token) && /^-\d/.test(next)) {
-        out.push(`${token}=${next}`);
+      if (config.allowNegativeNumericFlags?.has(token) && /^-(?:\d|\.\d)/.test(next)) {
+        normalizedArgv.push(`${token}=${next}`);
         i++;
         continue;
       }
       throw new Error(`Missing value for ${token}`);
     }
-    out.push(token, next);
+    normalizedArgv.push(token, next);
     i++;
   }
-  return out;
+
+  try {
+    return parseArgs({
+      args: normalizedArgv,
+      options,
+      strict: true,
+      allowPositionals: false,
+    }).values;
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    const msg = (err as Error).message;
+    if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      const m = msg.match(/Unknown option '([^']+)'/);
+      throw new Error(config.formatUnknown(m?.[1] ?? msg));
+    }
+    if (code === 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL') {
+      const m = msg.match(/Unexpected argument '([^']+)'/);
+      throw new Error(config.formatUnknown(m?.[1] ?? msg));
+    }
+    if (code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
+      if (/does not take an argument/i.test(msg)) {
+        throw new Error(msg);
+      }
+      const m = msg.match(/Option '([^']+)'/);
+      throw new Error(`Missing value for ${m?.[1] ?? msg}`);
+    }
+    throw err;
+  }
 }
 
 const SPRITE_CLI_OPTIONS = {
@@ -1565,8 +1601,9 @@ const SPRITE_NEG_NUMERIC_FLAGS = new Set([
 ]);
 
 function parseFiniteNum(raw: string | undefined, flag: string): number {
-  const n = Number(raw);
-  if (raw === undefined || !Number.isFinite(n)) {
+  const trimmed = raw?.trim();
+  const n = trimmed !== undefined && trimmed.length > 0 ? Number(trimmed) : Number.NaN;
+  if (!Number.isFinite(n)) {
     throw new Error(`Invalid numeric argument for ${flag}: '${raw ?? ''}'`);
   }
   return n;
@@ -1595,36 +1632,22 @@ function parseEnumArg<T extends string>(
 }
 
 export function parseCliArgs(argv: readonly string[]): CliImportArgs {
-  const normalizedArgv = normalizeCliArgvForParseArgs(
-    argv,
-    SPRITE_VALUE_FLAGS,
-    SPRITE_NEG_NUMERIC_FLAGS,
-  );
-
-  let values: ReturnType<typeof parseArgs<{ options: typeof SPRITE_CLI_OPTIONS }>>['values'];
-  try {
-    ({ values } = parseArgs({
-      args: normalizedArgv,
-      options: SPRITE_CLI_OPTIONS,
-      strict: true,
-      allowPositionals: false,
-    }));
-  } catch (err) {
-    const code = (err as { code?: string }).code;
-    const msg = (err as Error).message;
-    if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' || code === 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL') {
-      throw new Error(`Unknown CLI argument: ${msg}`);
-    }
-    if (code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
-      throw new Error(`Missing value for ${msg}`);
-    }
-    throw err;
-  }
+  const values = parseStrictCliArgs(argv, SPRITE_CLI_OPTIONS, {
+    valueFlags: SPRITE_VALUE_FLAGS,
+    allowNegativeNumericFlags: SPRITE_NEG_NUMERIC_FLAGS,
+    formatUnknown: (detail) => `Unknown CLI argument: ${detail}`,
+  });
 
   const help = Boolean(values.help);
-  const inputPath = values.in ?? '';
-  const outputPath = values.out ?? '';
-  const previewPath = values.preview;
+  const parseNonEmptyPath = (raw: string | undefined, flag: string): string | undefined => {
+    if (raw === undefined) return undefined;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) throw new Error(`Missing value for ${flag}`);
+    return trimmed;
+  };
+  const inputPath = parseNonEmptyPath(values.in, '--in') ?? '';
+  const outputPath = parseNonEmptyPath(values.out, '--out') ?? '';
+  const previewPath = parseNonEmptyPath(values.preview, '--preview');
 
   const expectedFrames = parseOptIntMin(values.frames, '--frames', 0);
   const cellSize =
