@@ -7,24 +7,37 @@ import type { LandmarkModelDef } from '../landmarkTypes';
 import { computeSmoothNormals } from '../smoothNormals';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {
+  buildLoftedSnowProfileGeometry,
+  contourUVToPixels,
+  createGateSignMaterial,
+  createGateSignTexture,
+  createWebFontSignRepaintQueue,
+  drawSignTitleLayers,
+  drawWoodBackBand,
+  paintWalnutPlankFill,
+  type PixelPoint,
+  strokeContour,
+  tracePixelContour,
+} from './gateModelPrimitives';
+import {
+  addPartWithOptionalOutline,
   type AtlasTileRect,
   buildExtrudedPlaqueGeometry,
   buildMergedTexturedGeometry,
   buildTaperedPostGeometry,
+  buildTriangularPedimentPrismGeometry,
   clamp01,
   createProceduralCanvasTexture,
   drawFolkStar,
   drawRoundedRectPath,
-  drawTrackedTitleText,
   makeAtlasTile,
-  makeHeadlessFallbackTexture,
   measureTrackedTitleWidth,
   mirrorNonIndexedGeometryX,
+  paintAtlasTile,
   SIGN_FONT_FAMILY,
   type TexturedGeometryPart,
   type TileMappingSpec,
 } from './proceduralModelUtils';
-import { createWebFontSignRepaintQueue } from './trailGateModel';
 
 export const CHAPTER_GATE_ATLAS_SIZE = 1024;
 export const CHAPTER_GATE_ATLAS_PAD_PX = 12;
@@ -233,14 +246,8 @@ export function drawChapterGateAtlas(ctx: CanvasRenderingContext2D): void {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  const drawClippedTile = (tile: AtlasTileRect, fn: () => void): void => {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(tile.px, tile.py, tile.pw, tile.ph);
-    ctx.clip();
-    fn();
-    ctx.restore();
-  };
+  const drawClippedTile = (tile: AtlasTileRect, fn: () => void): void =>
+    paintAtlasTile(ctx, tile, fn);
 
   // 1. beamWood (0, 0, 512, 256) - deep roasted walnut beam grain along U
   drawClippedTile(CHAPTER_GATE_ATLAS_TILES.beamWood, () => {
@@ -972,25 +979,7 @@ export function drawChapterGateSignSheet(
   ctx.fillRect(0, 0, CHAPTER_GATE_SIGN_TEX_W, CHAPTER_GATE_SIGN_TEX_H);
 
   // Back / edge strip (y: 384..512)
-  {
-    const t = CHAPTER_GATE_SIGN_TILES.woodBack;
-    const grad = ctx.createLinearGradient(t.px, t.py, t.px, t.py + t.ph);
-    grad.addColorStop(0, '#44220c');
-    grad.addColorStop(0.5, '#592d12');
-    grad.addColorStop(1, '#311607');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 384, CHAPTER_GATE_SIGN_TEX_W, 128);
-
-    ctx.strokeStyle = '#220e04';
-    ctx.lineWidth = 3;
-    for (let r = 1; r <= 3; r++) {
-      const gy = t.py + (r / 4) * t.ph;
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.bezierCurveTo(320, gy + (r % 2 === 0 ? 5 : -5), 700, gy - (r % 2 === 0 ? 5 : -5), 1024, gy);
-      ctx.stroke();
-    }
-  }
+  drawWoodBackBand(ctx, CHAPTER_GATE_SIGN_TILES.woodBack, 384, CHAPTER_GATE_SIGN_TEX_W, 128, 3, 5, '#220e04');
 
   const paintTitle = (
     t: AtlasTileRect,
@@ -1008,61 +997,22 @@ export function drawChapterGateSignSheet(
     while (fontPx >= minFontPx) {
       ctx.font = `800 ${fontPx}px ${SIGN_FONT_FAMILY}`;
       textW = measureTrackedTitleWidth(ctx, displayText, fontPx);
-      if (textW * textScaleX <= maxContentW || fontPx <= minFontPx) {
-        break;
-      }
+      if (textW * textScaleX <= maxContentW || fontPx <= minFontPx) break;
       fontPx = Math.max(minFontPx, fontPx - 2);
     }
-
-    const startX = -textW * 0.5;
-    const textY = t.py + t.ph * yFrac;
     ctx.save();
-    ctx.translate(cx, textY);
-    if (textScaleX !== 1) {
-      ctx.scale(textScaleX, 1);
-    }
-    ctx.font = `800 ${fontPx}px ${SIGN_FONT_FAMILY}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-
-    ctx.fillStyle = '#140602';
-    drawTrackedTitleText(
-      ctx,
-      displayText,
-      startX + fontPx * 0.032,
-      fontPx * 0.068,
-      fontPx,
-      'fill',
-    );
-    ctx.strokeStyle = '#240e04';
-    ctx.lineWidth = Math.max(2, Math.round(fontPx * 0.045));
-    drawTrackedTitleText(ctx, displayText, startX, 0, fontPx, 'stroke');
-
-    const textGrad = ctx.createLinearGradient(0, -fontPx * 0.45, 0, fontPx * 0.45);
-    textGrad.addColorStop(0, gradStops[0]);
-    textGrad.addColorStop(0.68, gradStops[1]);
-    textGrad.addColorStop(1, gradStops[2]);
-    ctx.fillStyle = textGrad;
-    drawTrackedTitleText(ctx, displayText, startX, 0, fontPx, 'fill');
+    ctx.translate(cx, t.py + t.ph * yFrac);
+    if (textScaleX !== 1) ctx.scale(textScaleX, 1);
+    drawSignTitleLayers(ctx, displayText, -textW * 0.5, 0, fontPx, '#140602', 0.032, 0.068, gradStops);
     ctx.restore();
   };
 
-  const trace = (pts: readonly [number, number][]): void => {
-    if (pts.length === 0) return;
-    ctx.beginPath();
-    ctx.moveTo(pts[0]![0], pts[0]![1]);
-    for (let i = 1; i < pts.length; i++) {
-      ctx.lineTo(pts[i]![0], pts[i]![1]);
-    }
-    ctx.closePath();
-  };
-
   const computeInsetContour = (
-    outerPts: readonly [number, number][],
+    outerPts: readonly PixelPoint[],
     cx: number,
     cy: number,
     insetPx: number,
-  ): [number, number][] =>
+  ): PixelPoint[] =>
     outerPts.map(([px, py], i) => {
       const prev = outerPts[(i - 1 + outerPts.length) % outerPts.length]!;
       const next = outerPts[(i + 1) % outerPts.length]!;
@@ -1078,25 +1028,27 @@ export function drawChapterGateSignSheet(
       return [px + nx * insetPx, py + ny * insetPx];
     });
 
-  const paintWoodPlankFill = (t: AtlasTileRect): void => {
-    const woodGrad = ctx.createLinearGradient(t.px, t.py, t.px, t.py + t.ph);
-    woodGrad.addColorStop(0, '#44200c');
-    woodGrad.addColorStop(0.32, '#5d2f14');
-    woodGrad.addColorStop(0.7, '#4d250f');
-    woodGrad.addColorStop(1, '#311507');
-    ctx.fillStyle = woodGrad;
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
+  const paintWoodPlankFill = (t: AtlasTileRect): void =>
+    paintWalnutPlankFill(ctx, t, ['#44200c', '#5d2f14', '#4d250f', '#311507'], 0.32, 5);
 
-    ctx.strokeStyle = 'rgba(20, 8, 2, 0.28)';
-    ctx.lineWidth = 3;
-    for (let r = 1; r <= 7; r++) {
-      const gy = t.py + (r / 8) * t.ph;
-      const bow = r % 2 === 0 ? 5 : -5;
-      ctx.beginPath();
-      ctx.moveTo(t.px, gy);
-      ctx.bezierCurveTo(t.px + t.pw * 0.34, gy + bow, t.px + t.pw * 0.66, gy - bow, t.px + t.pw, gy);
-      ctx.stroke();
-    }
+  const drawFramedPlaque = (
+    t: AtlasTileRect,
+    contourUV: readonly (readonly [number, number])[],
+    cx: number,
+    cy: number,
+    drawContent: () => void,
+  ): void => {
+    const outerPts = contourUVToPixels(contourUV, t);
+    ctx.save();
+    tracePixelContour(ctx, outerPts);
+    ctx.clip();
+    paintWoodPlankFill(t);
+    strokeContour(ctx, outerPts, '#240f04', 22);
+    strokeContour(ctx, outerPts, '#b97838', 4);
+    strokeContour(ctx, computeInsetContour(outerPts, cx, cy, 14), '#e5bd72', 2.8);
+    drawContent();
+    ctx.restore();
+    strokeContour(ctx, outerPts, '#1b0a02', 5);
   };
 
   // Front plaque artwork (y: 0..384)
@@ -1107,170 +1059,101 @@ export function drawChapterGateSignSheet(
 
     if (headerId === 'alpineHorn') {
       // Full-bleed curved scroll ribbon banner (3D mesh bends straight text cleanly along arch)
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(t.px, t.py, t.pw, t.ph);
-      ctx.clip();
+      paintAtlasTile(ctx, t, () => {
+        paintWoodPlankFill(t);
 
-      paintWoodPlankFill(t);
+        // Soft roll shadow near scroll end cylinders (u < 0.08, u > 0.92)
+        const leftShade = ctx.createLinearGradient(t.px, 0, t.px + t.pw * 0.1, 0);
+        leftShade.addColorStop(0, 'rgba(18, 7, 2, 0.65)');
+        leftShade.addColorStop(1, 'rgba(18, 7, 2, 0)');
+        ctx.fillStyle = leftShade;
+        ctx.fillRect(t.px, t.py, t.pw * 0.1, t.ph);
 
-      // Soft roll shadow near scroll end cylinders (u < 0.08, u > 0.92)
-      const leftShade = ctx.createLinearGradient(t.px, 0, t.px + t.pw * 0.1, 0);
-      leftShade.addColorStop(0, 'rgba(18, 7, 2, 0.65)');
-      leftShade.addColorStop(1, 'rgba(18, 7, 2, 0)');
-      ctx.fillStyle = leftShade;
-      ctx.fillRect(t.px, t.py, t.pw * 0.1, t.ph);
+        const rightShade = ctx.createLinearGradient(t.px + t.pw * 0.9, 0, t.px + t.pw, 0);
+        rightShade.addColorStop(0, 'rgba(18, 7, 2, 0)');
+        rightShade.addColorStop(1, 'rgba(18, 7, 2, 0.65)');
+        ctx.fillStyle = rightShade;
+        ctx.fillRect(t.px + t.pw * 0.9, t.py, t.pw * 0.1, t.ph);
 
-      const rightShade = ctx.createLinearGradient(t.px + t.pw * 0.9, 0, t.px + t.pw, 0);
-      rightShade.addColorStop(0, 'rgba(18, 7, 2, 0)');
-      rightShade.addColorStop(1, 'rgba(18, 7, 2, 0.65)');
-      ctx.fillStyle = rightShade;
-      ctx.fillRect(t.px + t.pw * 0.9, t.py, t.pw * 0.1, t.ph);
+        // Top/bottom dark carved bevel rails & double golden horizontal pinstripe border
+        ctx.fillStyle = '#240f04';
+        ctx.fillRect(t.px, t.py, t.pw, 24);
+        ctx.fillRect(t.px, t.py + t.ph - 24, t.pw, 24);
 
-      // Top/bottom dark carved bevel rails & double golden horizontal pinstripe border
-      ctx.fillStyle = '#240f04';
-      ctx.fillRect(t.px, t.py, t.pw, 24);
-      ctx.fillRect(t.px, t.py + t.ph - 24, t.pw, 24);
-
-      ctx.strokeStyle = '#e5bd72';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(t.px, t.py + 34);
-      ctx.lineTo(t.px + t.pw, t.py + 34);
-      ctx.moveTo(t.px, t.py + t.ph - 34);
-      ctx.lineTo(t.px + t.pw, t.py + t.ph - 34);
-      ctx.stroke();
-
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(t.px, t.py + 44);
-      ctx.lineTo(t.px + t.pw, t.py + 44);
-      ctx.moveTo(t.px, t.py + t.ph - 44);
-      ctx.lineTo(t.px + t.pw, t.py + t.ph - 44);
-      ctx.stroke();
-
-      // Subtle central swirl filigree tucked close to top & bottom pinstripes
-      for (const fy of [t.py + 52, t.py + t.ph - 52] as const) {
-        for (const dir of [-1, 1] as const) {
-          ctx.strokeStyle = '#e5bd72';
-          ctx.lineWidth = 2.6;
-          ctx.beginPath();
-          ctx.moveTo(cx + dir * 14, fy);
-          ctx.bezierCurveTo(cx + dir * 56, fy - 5, cx + dir * 96, fy + 5, cx + dir * 134, fy);
-          ctx.stroke();
-        }
-        ctx.fillStyle = '#f2d38e';
+        ctx.strokeStyle = '#e5bd72';
+        ctx.lineWidth = 4;
         ctx.beginPath();
-        ctx.arc(cx, fy, 4.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
+        ctx.moveTo(t.px, t.py + 34);
+        ctx.lineTo(t.px + t.pw, t.py + 34);
+        ctx.moveTo(t.px, t.py + t.ph - 34);
+        ctx.lineTo(t.px + t.pw, t.py + t.ph - 34);
+        ctx.stroke();
 
-      const hornScaleX = t.pw / t.ph / (CHAPTER_GATE_HORN_SIGN_W / CHAPTER_GATE_HORN_SIGN_H);
-      paintTitle(t, 872, 136, 0.5, ['#fff8e6', '#faecc2', '#f0d79c'], hornScaleX);
-      ctx.restore();
-    } else if (headerId === 'mountainPediment') {
-      const outerPts: [number, number][] = PEDIMENT_SIGN_CONTOUR_UV.map(([u, v]) => [
-        t.px + u * t.pw,
-        t.py + (1 - v) * t.ph,
-      ]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(t.px, t.py + 44);
+        ctx.lineTo(t.px + t.pw, t.py + 44);
+        ctx.moveTo(t.px, t.py + t.ph - 44);
+        ctx.lineTo(t.px + t.pw, t.py + t.ph - 44);
+        ctx.stroke();
 
-      ctx.save();
-      trace(outerPts);
-      ctx.clip();
-
-      paintWoodPlankFill(t);
-
-      ctx.strokeStyle = '#240f04';
-      ctx.lineWidth = 22;
-      trace(outerPts);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#b97838';
-      ctx.lineWidth = 4;
-      trace(outerPts);
-      ctx.stroke();
-
-      const innerPts = computeInsetContour(outerPts, cx, cy, 14);
-      ctx.strokeStyle = '#e5bd72';
-      ctx.lineWidth = 2.8;
-      trace(innerPts);
-      ctx.stroke();
-
-      // Delicate repeating golden chevron/triangular folk trim along straight top & bottom rails
-      ctx.strokeStyle = '#d9ad60';
-      ctx.lineWidth = 2.4;
-      const topY = t.py + (1 - 0.94) * t.ph + 26;
-      ctx.beginPath();
-      for (let x = t.px + 120; x <= t.px + t.pw - 136; x += 28) {
-        ctx.moveTo(x, topY + 10);
-        ctx.lineTo(x + 14, topY);
-        ctx.lineTo(x + 28, topY + 10);
-      }
-      const botY = t.py + (1 - 0.16) * t.ph - 24;
-      for (const [xStart, xEnd] of [
-        [t.px + 120, t.px + t.pw * 0.27],
-        [t.px + t.pw * 0.73, t.px + t.pw - 136],
-      ] as const) {
-        for (let x = xStart; x <= xEnd - 28; x += 28) {
-          ctx.moveTo(x, botY - 10);
-          ctx.lineTo(x + 14, botY);
-          ctx.lineTo(x + 28, botY - 10);
+        // Subtle central swirl filigree tucked close to top & bottom pinstripes
+        for (const fy of [t.py + 52, t.py + t.ph - 52] as const) {
+          for (const dir of [-1, 1] as const) {
+            ctx.strokeStyle = '#e5bd72';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            ctx.moveTo(cx + dir * 14, fy);
+            ctx.bezierCurveTo(cx + dir * 56, fy - 5, cx + dir * 96, fy + 5, cx + dir * 134, fy);
+            ctx.stroke();
+          }
+          ctx.fillStyle = '#f2d38e';
+          ctx.beginPath();
+          ctx.arc(cx, fy, 4.5, 0, Math.PI * 2);
+          ctx.fill();
         }
-      }
-      ctx.stroke();
 
-      drawSignCornerFlourishes(ctx, t);
-      drawBottomBellyScroll(ctx, t);
-      const pedScaleX = t.pw / t.ph / (CHAPTER_GATE_PEDIMENT_SIGN_W / CHAPTER_GATE_PEDIMENT_SIGN_H);
-      paintTitle(t, 860, 128, 0.46, ['#fff8e6', '#faecc2', '#f0d79c'], pedScaleX);
-      ctx.restore();
+        const hornScaleX = t.pw / t.ph / (CHAPTER_GATE_HORN_SIGN_W / CHAPTER_GATE_HORN_SIGN_H);
+        paintTitle(t, 872, 136, 0.5, ['#fff8e6', '#faecc2', '#f0d79c'], hornScaleX);
+      });
+    } else if (headerId === 'mountainPediment') {
+      drawFramedPlaque(t, PEDIMENT_SIGN_CONTOUR_UV, cx, cy, () => {
+        // Delicate repeating golden chevron/triangular folk trim along straight top & bottom rails
+        ctx.strokeStyle = '#d9ad60';
+        ctx.lineWidth = 2.4;
+        const topY = t.py + (1 - 0.94) * t.ph + 26;
+        ctx.beginPath();
+        for (let x = t.px + 120; x <= t.px + t.pw - 136; x += 28) {
+          ctx.moveTo(x, topY + 10);
+          ctx.lineTo(x + 14, topY);
+          ctx.lineTo(x + 28, topY + 10);
+        }
+        const botY = t.py + (1 - 0.16) * t.ph - 24;
+        for (const [xStart, xEnd] of [
+          [t.px + 120, t.px + t.pw * 0.27],
+          [t.px + t.pw * 0.73, t.px + t.pw - 136],
+        ] as const) {
+          for (let x = xStart; x <= xEnd - 28; x += 28) {
+            ctx.moveTo(x, botY - 10);
+            ctx.lineTo(x + 14, botY);
+            ctx.lineTo(x + 28, botY - 10);
+          }
+        }
+        ctx.stroke();
 
-      ctx.strokeStyle = '#1b0a02';
-      ctx.lineWidth = 5;
-      trace(outerPts);
-      ctx.stroke();
+        drawSignCornerFlourishes(ctx, t);
+        drawBottomBellyScroll(ctx, t);
+        const pedScaleX = t.pw / t.ph / (CHAPTER_GATE_PEDIMENT_SIGN_W / CHAPTER_GATE_PEDIMENT_SIGN_H);
+        paintTitle(t, 860, 128, 0.46, ['#fff8e6', '#faecc2', '#f0d79c'], pedScaleX);
+      });
     } else {
       // Existing 'trussGable' ornate arched-crest + golden mountain emblem plaque
-      const outerPts: [number, number][] = CHAPTER_SIGN_CONTOUR_UV.map(([u, v]) => [
-        t.px + u * t.pw,
-        t.py + (1 - v) * t.ph,
-      ]);
-
-      ctx.save();
-      trace(outerPts);
-      ctx.clip();
-
-      paintWoodPlankFill(t);
-
-      // Carved border + thin gold double frame
-      ctx.strokeStyle = '#240f04';
-      ctx.lineWidth = 22;
-      trace(outerPts);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#b97838';
-      ctx.lineWidth = 4;
-      trace(outerPts);
-      ctx.stroke();
-
-      // Uniform normal-based inner inset trim (14 px) matching top crest & bottom belly
-      const innerPts = computeInsetContour(outerPts, cx, cy, 14);
-      ctx.strokeStyle = '#e5bd72';
-      ctx.lineWidth = 2.8;
-      trace(innerPts);
-      ctx.stroke();
-
-      drawSignCornerFlourishes(ctx, t);
-      drawAlpineMountainCrest(ctx, t);
-      drawBottomBellyScroll(ctx, t);
-
-      paintTitle(t, 790, 94, 0.54, ['#ffffff', '#fffcf2', '#f4ebd4']);
-      ctx.restore();
-
-      ctx.strokeStyle = '#1b0a02';
-      ctx.lineWidth = 5;
-      trace(outerPts);
-      ctx.stroke();
+      drawFramedPlaque(t, CHAPTER_SIGN_CONTOUR_UV, cx, cy, () => {
+        drawSignCornerFlourishes(ctx, t);
+        drawAlpineMountainCrest(ctx, t);
+        drawBottomBellyScroll(ctx, t);
+        paintTitle(t, 790, 94, 0.54, ['#ffffff', '#fffcf2', '#f4ebd4']);
+      });
     }
   }
 
@@ -1368,71 +1251,30 @@ function buildBeamSnowWingGeometry(side: -1 | 1, halfLen: number): THREE.BufferG
     [-0.36, 0.56, 0.02],
     [0.36, 0.56, 0.02],
   ];
-  const ringCount = profile.length;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
 
-  for (let i = 0; i <= xSlices; i++) {
-    const t = i / xSlices;
-    const uSpan = uStart + t * (uEnd - uStart);
-    const x = uSpan * halfLen;
-    const absU = Math.abs(uSpan);
-    const outerBlend = clamp01((absU - 0.62) / 0.22);
-    const outerEase = outerBlend * outerBlend * (3 - 2 * outerBlend);
-    const zScale = 0.72 + 0.28 * outerEase;
-    const drip = 0.05 * Math.sin(uSpan * Math.PI * 6.0);
-
-    for (let j = 0; j < ringCount; j++) {
+  return buildLoftedSnowProfileGeometry(
+    xSlices,
+    profile.length,
+    (i, j, outPos, outUv) => {
+      const t = i / xSlices;
+      const uSpan = uStart + t * (uEnd - uStart);
+      const outerBlend = clamp01((Math.abs(uSpan) - 0.62) / 0.22);
+      const outerEase = outerBlend * outerBlend * (3 - 2 * outerBlend);
+      const zScale = 0.72 + 0.28 * outerEase;
+      const drip = 0.05 * Math.sin(uSpan * Math.PI * 6.0);
       const [bz, byOff, bv] = profile[j]!;
       const yEase = 0.04 + 0.96 * outerEase;
       let y = CHAPTER_GATE_BEAM_Y + 0.70 + (byOff - 0.70) * yEase;
-      if (j === 0 || j === 6) {
-        y -= drip * outerEase;
-      }
-      positions.push(x, y, bz * zScale);
-      uvs.push(t, bv);
-    }
-  }
-
-  for (let i = 0; i < xSlices; i++) {
-    const r0 = i * ringCount;
-    const r1 = (i + 1) * ringCount;
-    for (let j = 0; j < ringCount; j++) {
-      const nj = (j + 1) % ringCount;
-      indices.push(r0 + j, r1 + j, r0 + nj, r1 + j, r1 + nj, r0 + nj);
-    }
-  }
-  const pushCap = (rowStart: number, capX: number, uCoord: number, flip: boolean): void => {
-    const ci = positions.length / 3;
-    const capY = rowStart === 0 && side > 0
-      ? CHAPTER_GATE_BEAM_Y + 0.70
-      : rowStart > 0 && side < 0
-        ? CHAPTER_GATE_BEAM_Y + 0.70
-        : CHAPTER_GATE_BEAM_Y + 0.82;
-    positions.push(capX, capY, 0);
-    uvs.push(uCoord, 0.45);
-    const rs = positions.length / 3;
-    for (let j = 0; j < ringCount; j++) {
-      const p = (rowStart + j) * 3;
-      positions.push(positions[p]!, positions[p + 1]!, positions[p + 2]!);
-      uvs.push(uvs[(rowStart + j) * 2]!, uvs[(rowStart + j) * 2 + 1]!);
-    }
-    for (let j = 0; j < ringCount; j++) {
-      const nj = (j + 1) % ringCount;
-      if (flip) indices.push(ci, rs + nj, rs + j);
-      else indices.push(ci, rs + j, rs + nj);
-    }
-  };
-  pushCap(0, uStart * halfLen, 0, false);
-  pushCap(xSlices * ringCount, uEnd * halfLen, 1, true);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+      if (j === 0 || j === 6) y -= drip * outerEase;
+      outPos[0] = uSpan * halfLen;
+      outPos[1] = y;
+      outPos[2] = bz * zScale;
+      outUv[0] = t;
+      outUv[1] = bv;
+    },
+    { x: uStart * halfLen, y: side > 0 ? CHAPTER_GATE_BEAM_Y + 0.70 : CHAPTER_GATE_BEAM_Y + 0.82, u: 0 },
+    { x: uEnd * halfLen, y: side < 0 ? CHAPTER_GATE_BEAM_Y + 0.70 : CHAPTER_GATE_BEAM_Y + 0.82, u: 1 },
+  );
 }
 
 function buildChapterBeamGeometry(): THREE.BufferGeometry {
@@ -2114,61 +1956,6 @@ function buildChapterCanopyGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Builds a closed triangular pediment backing prism with strictly outward CCW winding.
- */
-function buildTriangularPedimentPrism(
-  halfW: number,
-  yBase: number,
-  yApex: number,
-  zBack: number,
-  zFront: number,
-): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const pushTri = (
-    a: readonly [number, number, number],
-    b: readonly [number, number, number],
-    c: readonly [number, number, number],
-    ua: readonly [number, number],
-    ub: readonly [number, number],
-    uc: readonly [number, number],
-  ): void => {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    uvs.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
-  };
-  const pushQuad = (
-    a: readonly [number, number, number],
-    b: readonly [number, number, number],
-    c: readonly [number, number, number],
-    d: readonly [number, number, number],
-  ): void => {
-    pushTri(a, b, c, [0, 0], [1, 0], [1, 1]);
-    pushTri(a, c, d, [0, 0], [1, 1], [0, 1]);
-  };
-
-  const L: [number, number, number] = [-halfW, yBase, zFront];
-  const R: [number, number, number] = [halfW, yBase, zFront];
-  const T: [number, number, number] = [0, yApex, zFront];
-  const Lb: [number, number, number] = [-halfW, yBase, zBack];
-  const Rb: [number, number, number] = [halfW, yBase, zBack];
-  const Tb: [number, number, number] = [0, yApex, zBack];
-
-  // Front (+Z) & Back (-Z)
-  pushTri(L, R, T, [0, 0], [1, 0], [0.5, 1]);
-  pushTri(Lb, Tb, Rb, [0, 0], [0.5, 1], [1, 0]);
-  // Bottom (-Y), Right slope (+X,+Y), Left slope (-X,+Y)
-  pushQuad(Lb, Rb, R, L);
-  pushQuad(R, Rb, Tb, T);
-  pushQuad(T, Tb, Lb, L);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
  * Builds the `mountainPediment` structural beam, backing gable triangle, and continuous pitched
  * snow roof spanning the full gate width (local origin y = 0 corresponds to world y = 12.00 m).
  */
@@ -2185,7 +1972,7 @@ function buildMountainPedimentBeamGeometry(): THREE.BufferGeometry {
       tile: 'beamWood',
     },
     {
-      geometry: buildTriangularPedimentPrism(9.6, 0.30, 3.38, -0.36, 0.08),
+      geometry: buildTriangularPedimentPrismGeometry(9.6, 0.30, 3.38, 0.08, -0.36),
       tile: 'carvedWoodDark',
     },
     // Apex miter cap & snow ridge bolster
@@ -3285,62 +3072,16 @@ export function createChapterGateAssets(
     headerId: ChapterGateHeaderId,
   ): THREE.MeshBasicMaterial => {
     const key = `${headerId}:${spec.signId}`;
-    const texLabel = `ChapterGateSignTex_${key}`;
-    let tex: THREE.Texture;
-
-    if (typeof document === 'undefined') {
-      tex = makeHeadlessFallbackTexture(gfx, `${texLabel}Fallback`, 92, 48, 22, 255);
-    } else {
-      const canvas = document.createElement('canvas');
-      canvas.width = CHAPTER_GATE_SIGN_TEX_W;
-      canvas.height = CHAPTER_GATE_SIGN_TEX_H;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error(`Failed to create 2D context for ${texLabel}`);
-      }
-      drawChapterGateSignSheet(ctx, spec, headerId);
-
-      const canvasTex = new THREE.CanvasTexture(canvas);
-      canvasTex.name = texLabel;
-      canvasTex.colorSpace = THREE.SRGBColorSpace;
-      canvasTex.minFilter = THREE.LinearMipmapLinearFilter;
-      canvasTex.magFilter = THREE.LinearFilter;
-      canvasTex.generateMipmaps = true;
-      canvasTex.anisotropy = 8;
-      canvasTex.needsUpdate = true;
-      gfx.markAsCache(canvasTex, texLabel);
-
-      signRepaintQueue.enqueue(canvasTex, () => {
-        drawChapterGateSignSheet(ctx, spec, headerId);
-      });
-      tex = canvasTex;
-    }
-
-    const matLabel = `ChapterGateSignMaterial_${key}`;
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      map: tex,
-      fog: true,
-    });
-    // Reuse identical shader cache key with trailGateModel sign fog attenuation
-    mat.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <fog_fragment>',
-        `#ifdef USE_FOG
-          #ifdef FOG_EXP2
-            float signFogDepth = vFogDepth * 0.55;
-            float fogFactor = 1.0 - exp( - fogDensity * fogDensity * signFogDepth * signFogDepth );
-          #else
-            float fogFactor = smoothstep( fogNear, fogFar, vFogDepth * 0.55 );
-          #endif
-          gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
-        #endif`,
-      );
-    };
-    mat.customProgramCacheKey = () => 'trail-gate-sign-fog-v1';
-    mat.name = matLabel;
-    gfx.markAsCache(mat, matLabel);
-    return mat;
+    const tex = createGateSignTexture(
+      gfx,
+      CHAPTER_GATE_SIGN_TEX_W,
+      CHAPTER_GATE_SIGN_TEX_H,
+      `ChapterGateSignTex_${key}`,
+      [92, 48, 22, 255],
+      (ctx) => drawChapterGateSignSheet(ctx, spec, headerId),
+      signRepaintQueue,
+    );
+    return createGateSignMaterial(gfx, tex, `ChapterGateSignMaterial_${key}`);
   };
 
   // Lazily bake chapter/goal signs on first demand instead of eagerly painting 6x 1024x512 canvases at boot (PERF-ENT-06).
@@ -3388,29 +3129,6 @@ export function createChapterGateAssets(
     getOrCreatePostGeometry,
     outlineMaterial,
   };
-}
-
-function addPartWithOptionalOutline(
-  gfx: GraphicsUtils,
-  parent: THREE.Group,
-  geo: THREE.BufferGeometry,
-  mat: THREE.Material,
-  outlineMat: THREE.Material | undefined,
-  label: string,
-): { mesh: THREE.Mesh; outline: THREE.Mesh | null } {
-  const mesh = gfx.createMesh(geo, mat, label);
-  mesh.castShadow = true;
-  mesh.receiveShadow = false;
-  parent.add(mesh);
-
-  let outline: THREE.Mesh | null = null;
-  if (outlineMat) {
-    outline = gfx.createMesh(geo, outlineMat, `${label}Outline`);
-    outline.castShadow = false;
-    outline.receiveShadow = false;
-    parent.add(outline);
-  }
-  return { mesh, outline };
 }
 
 /**

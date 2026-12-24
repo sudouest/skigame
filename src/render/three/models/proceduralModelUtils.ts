@@ -837,3 +837,128 @@ export function drawTrackedTitleText(
     }
   }
 }
+
+export type Vec3Tuple = readonly [number, number, number];
+export type Vec2Tuple = readonly [number, number];
+
+/** Returns 1 for outward CCW winding, 0 for flipped winding, or -1 for degenerate triangles. */
+function evalOutwardWinding(a: Vec3Tuple, b: Vec3Tuple, c: Vec3Tuple, centroid: Vec3Tuple): -1 | 0 | 1 {
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  if (nx * nx + ny * ny + nz * nz <= 1e-16) return -1;
+  const mx = (a[0] + b[0] + c[0]) / 3 - centroid[0];
+  const my = (a[1] + b[1] + c[1]) / 3 - centroid[1];
+  const mz = (a[2] + b[2] + c[2]) / 3 - centroid[2];
+  return nx * mx + ny * my + nz * mz >= 0 ? 1 : 0;
+}
+
+export function pushOutwardTri(
+  positions: number[], a: Vec3Tuple, b: Vec3Tuple, c: Vec3Tuple, centroid: Vec3Tuple,
+): void {
+  const w = evalOutwardWinding(a, b, c, centroid);
+  if (w < 0) return;
+  if (w === 1) positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  else positions.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
+}
+
+export function pushOutwardQuad(
+  positions: number[], a: Vec3Tuple, b: Vec3Tuple, c: Vec3Tuple, d: Vec3Tuple, centroid: Vec3Tuple,
+): void {
+  pushOutwardTri(positions, a, b, c, centroid);
+  pushOutwardTri(positions, a, c, d, centroid);
+}
+
+export function pushOutwardTriUv(
+  positions: number[], uvs: number[],
+  a: Vec3Tuple, ua: Vec2Tuple, b: Vec3Tuple, ub: Vec2Tuple, c: Vec3Tuple, uc: Vec2Tuple,
+  centroid: Vec3Tuple,
+): void {
+  const w = evalOutwardWinding(a, b, c, centroid);
+  if (w < 0) return;
+  if (w === 1) {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    uvs.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
+  } else {
+    positions.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
+    uvs.push(ua[0], ua[1], uc[0], uc[1], ub[0], ub[1]);
+  }
+}
+
+export function pushOutwardQuadUv(
+  positions: number[], uvs: number[],
+  a: Vec3Tuple, ua: Vec2Tuple, b: Vec3Tuple, ub: Vec2Tuple,
+  c: Vec3Tuple, uc: Vec2Tuple, d: Vec3Tuple, ud: Vec2Tuple,
+  centroid: Vec3Tuple,
+): void {
+  pushOutwardTriUv(positions, uvs, a, ua, b, ub, c, uc, centroid);
+  pushOutwardTriUv(positions, uvs, a, ua, c, uc, d, ud, centroid);
+}
+
+export function paintAtlasTile(
+  ctx: CanvasRenderingContext2D, tile: AtlasTileRect, paint: (tile: AtlasTileRect) => void,
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(tile.px, tile.py, tile.pw, tile.ph);
+  ctx.clip();
+  paint(tile);
+  ctx.restore();
+}
+
+/** Closed triangular pediment prism spanning `z in [backZ, frontZ]` (`groups[0]` gable faces, `groups[1]` slopes + bottom). */
+export function buildTriangularPedimentPrismGeometry(
+  halfWidth: number, baseY: number, apexY: number, frontZ: number, backZ = -frontZ,
+): THREE.BufferGeometry {
+  const fL: Vec3Tuple = [-halfWidth, baseY, frontZ], fR: Vec3Tuple = [halfWidth, baseY, frontZ], fT: Vec3Tuple = [0, apexY, frontZ];
+  const bL: Vec3Tuple = [-halfWidth, baseY, backZ], bR: Vec3Tuple = [halfWidth, baseY, backZ], bT: Vec3Tuple = [0, apexY, backZ];
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const pushTri = (a: Vec3Tuple, ua: Vec2Tuple, b: Vec3Tuple, ub: Vec2Tuple, c: Vec3Tuple, uc: Vec2Tuple): void => {
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    uv.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
+  };
+
+  pushTri(fL, [0, 0], fR, [1, 0], fT, [0.5, 1]);
+  pushTri(bR, [0, 0], bL, [1, 0], bT, [0.5, 1]);
+  pushTri(fL, [0, 0], fT, [1, 1], bT, [1, 0]);
+  pushTri(fL, [0, 0], bT, [1, 0], bL, [0, 1]);
+  pushTri(fR, [0, 0], bT, [1, 0], fT, [1, 1]);
+  pushTri(fR, [0, 0], bR, [0, 1], bT, [1, 0]);
+  pushTri(fL, [0, 0], bL, [0, 1], bR, [1, 1]);
+  pushTri(fL, [0, 0], bR, [1, 1], fR, [1, 0]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.addGroup(0, 6, 0);
+  geo.addGroup(6, 18, 1);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function addPartWithOptionalOutline(
+  gfx: GraphicsUtils,
+  parent: THREE.Group,
+  geo: THREE.BufferGeometry,
+  mat: THREE.Material,
+  outlineMat: THREE.Material | undefined,
+  label: string,
+  outlineLabel = `${label}Outline`,
+): { mesh: THREE.Mesh; outline: THREE.Mesh | null } {
+  const mesh = gfx.createMesh(geo, mat, label);
+  mesh.castShadow = true;
+  mesh.receiveShadow = false;
+  parent.add(mesh);
+
+  let outline: THREE.Mesh | null = null;
+  if (outlineMat) {
+    outline = gfx.createMesh(geo, outlineMat, outlineLabel);
+    outline.castShadow = false;
+    outline.receiveShadow = false;
+    parent.add(outline);
+  }
+  return { mesh, outline };
+}

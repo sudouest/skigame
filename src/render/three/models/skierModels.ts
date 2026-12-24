@@ -4,6 +4,8 @@ import {
   buildMergedColoredGeometry,
   buildTaperedPostGeometry,
   type ColoredGeometryPart,
+  pushOutwardQuad,
+  pushOutwardTri,
 } from './proceduralModelUtils';
 
 export const SKIER_VARIANTS = [
@@ -182,50 +184,6 @@ function createTaperedBoxPart(
 ): ColoredGeometryPart {
   const halfH = h * 0.5;
   return makePart(buildTaperedPostGeometry(wBot, dBot, wTop, dTop, -halfH, halfH), color, t);
-}
-
-function pushOutwardTri(
-  positions: number[],
-  a: Vec3,
-  b: Vec3,
-  c: Vec3,
-  centroid: Vec3,
-): void {
-  const ux = b[0] - a[0];
-  const uy = b[1] - a[1];
-  const uz = b[2] - a[2];
-  const vx = c[0] - a[0];
-  const vy = c[1] - a[1];
-  const vz = c[2] - a[2];
-  const nx = uy * vz - uz * vy;
-  const ny = uz * vx - ux * vz;
-  const nz = ux * vy - uy * vx;
-
-  if (nx * nx + ny * ny + nz * nz <= 1e-16) {
-    return;
-  }
-
-  const mx = (a[0] + b[0] + c[0]) / 3 - centroid[0];
-  const my = (a[1] + b[1] + c[1]) / 3 - centroid[1];
-  const mz = (a[2] + b[2] + c[2]) / 3 - centroid[2];
-
-  if (nx * mx + ny * my + nz * mz >= 0) {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  } else {
-    positions.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
-  }
-}
-
-function pushOutwardQuad(
-  positions: number[],
-  a: Vec3,
-  b: Vec3,
-  c: Vec3,
-  d: Vec3,
-  centroid: Vec3,
-): void {
-  pushOutwardTri(positions, a, b, c, centroid);
-  pushOutwardTri(positions, a, c, d, centroid);
 }
 
 function subVec3(a: Vec3, b: Vec3): Vec3 {

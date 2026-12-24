@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { clamp, clampFinite } from '../../core/math';
+import { clampFinite } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
+import { BillboardParticlePool, createSoftPuffTexture } from './billboardParticlePool';
+import type { GraphicsUtils } from './graphicsUtils';
 import {
   buildFolkHelicopterGeometries,
   createFolkHelicopterMaterials,
@@ -9,41 +10,11 @@ import {
 import type { SharedToonMaterials } from './toonMaterials';
 
 const MAX_HELI_FX_PARTICLES = 72;
-const FX_TEX_SIZE = 32;
 
-const _mat4 = new THREE.Matrix4();
-const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
-const _scale = new THREE.Vector3();
-const _color = new THREE.Color();
-const _camPos = new THREE.Vector3();
 
-function createSoftPuffTexture(): THREE.DataTexture {
-  const size = FX_TEX_SIZE;
-  const data = new Uint8Array(size * size * 4);
-  const half = (size - 1) * 0.5;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = (x - half) / half;
-      const dy = (y - half) / half;
-      const r = Math.hypot(dx, dy);
-      const falloff = clamp(1 - r, 0, 1);
-      const alpha = Math.round(falloff * falloff * (3 - 2 * falloff) * 235);
-      const idx = (y * size + x) * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = alpha;
-    }
-  }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.name = 'HeliFxPuffTex';
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
+function heliFxSizeCurve(u: number): number {
+  return (0.65 + Math.sin(u * Math.PI) * 1.15) * (1 - u * 0.45);
 }
 
 /**
@@ -54,8 +25,11 @@ function createSoftPuffTexture(): THREE.DataTexture {
 export class RescueHelicopter {
   readonly rootGroup: THREE.Group;
   readonly fxMesh: THREE.InstancedMesh;
+  readonly fxPx: Float32Array;
+  readonly fxCount = MAX_HELI_FX_PARTICLES;
 
   private readonly gfx: GraphicsUtils;
+  private readonly fxPool: BillboardParticlePool;
   private readonly bodyTiltGroup: THREE.Group;
   private readonly mainRotorGroup: THREE.Group;
   private readonly mainRotorDiscMesh: THREE.Mesh;
@@ -70,22 +44,6 @@ export class RescueHelicopter {
   private flareAccum = 0;
   private downwashAccum = 0;
   private rngState = 0x51a7f011;
-
-  private readonly fxPx = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxPy = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxPz = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxVx = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxVy = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxVz = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxAge = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxLife = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxSize = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxCr = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxCg = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxCb = new Float32Array(MAX_HELI_FX_PARTICLES);
-  private readonly fxCount: number = MAX_HELI_FX_PARTICLES;
-  private activeFxCount = 0;
-  private fxOverwriteCursor = 0;
 
   constructor(
     gfx: GraphicsUtils,
@@ -185,42 +143,34 @@ export class RescueHelicopter {
     this.rootGroup.add(this.winchCableMesh);
 
     // 5. Pooled Orange Rescue Flare Smoke + Rotor Snow Downwash FX (world-space InstancedMesh)
-    const fxGeo = new THREE.PlaneGeometry(1, 1);
-    fxGeo.name = 'RescueHeliFxQuadGeo';
-    const fxTex = createSoftPuffTexture();
-    const fxMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      map: fxTex,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
+    const fxTex = createSoftPuffTexture(this.gfx, {
+      name: 'HeliFxPuffTex',
+      size: 32,
+      maxAlpha: 235,
+      alphaGain: 1.0,
+      cache: false,
     });
-    fxMat.name = 'RescueHeliFxMat';
-    this.fxMesh = this.gfx.createInstancedMesh(
-      fxGeo,
-      fxMat,
-      MAX_HELI_FX_PARTICLES,
-      'RescueHeliFxMesh',
-    );
-    // Pre-allocate instanceColor buffer once during construction (zero per-frame allocs)
-    this.fxMesh.setColorAt(0, _color.setRGB(1, 1, 1));
-    this.fxMesh.count = 0;
+    this.fxPool = new BillboardParticlePool(this.gfx, {
+      name: 'RescueHeliFxMesh',
+      geoName: 'RescueHeliFxQuadGeo',
+      matName: 'RescueHeliFxMat',
+      capacity: MAX_HELI_FX_PARTICLES,
+      texture: fxTex,
+      opacity: 0.78,
+      fog: true,
+    });
+    this.fxMesh = this.fxPool.mesh;
+    this.fxPx = this.fxPool.px;
   }
 
   handleWorldRebased(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.activeFxCount; i++) {
-      this.fxPx[i] = this.fxPx[i]! - dx;
-      this.fxPy[i] = this.fxPy[i]! - dy;
-      this.fxPz[i] = this.fxPz[i]! - dz;
-    }
+    this.fxPool.shiftOrigin(dx, dy, dz);
   }
 
   reset(): void {
     this.rootGroup.visible = false;
     this.winchCableMesh.visible = false;
-    this.activeFxCount = 0;
-    this.fxOverwriteCursor = 0;
-    this.fxMesh.count = 0;
+    this.fxPool.reset();
     this.flareAccum = 0;
     this.downwashAccum = 0;
   }
@@ -312,7 +262,7 @@ export class RescueHelicopter {
 
   dispose(): void {
     this.gfx.disposeObject(this.rootGroup);
-    this.gfx.disposeObject(this.fxMesh);
+    this.fxPool.dispose();
   }
 
   private emitParticle(
@@ -328,86 +278,12 @@ export class RescueHelicopter {
     g: number,
     b: number,
   ): void {
-    let idx = this.activeFxCount;
-    if (idx >= this.fxCount) {
-      idx = this.fxOverwriteCursor;
-      this.fxOverwriteCursor = (this.fxOverwriteCursor + 1) % this.fxCount;
-    } else {
-      this.activeFxCount++;
-    }
-    this.fxPx[idx] = x;
-    this.fxPy[idx] = y;
-    this.fxPz[idx] = z;
-    this.fxVx[idx] = vx;
-    this.fxVy[idx] = vy;
-    this.fxVz[idx] = vz;
-    this.fxAge[idx] = 0;
-    this.fxLife[idx] = life;
-    this.fxSize[idx] = size;
-    this.fxCr[idx] = r;
-    this.fxCg[idx] = g;
-    this.fxCb[idx] = b;
+    this.fxPool.spawn(x, y, z, vx, vy, vz, life, size, r, g, b);
   }
 
   private stepAndWriteParticles(dt: number, camera: THREE.Camera): void {
-    if (this.activeFxCount === 0) {
-      this.fxMesh.count = 0;
-      return;
-    }
-
-    camera.getWorldPosition(_camPos);
     _quat.copy(camera.quaternion);
-
-    let i = 0;
-    while (i < this.activeFxCount) {
-      const nextAge = this.fxAge[i]! + dt;
-      const life = this.fxLife[i]!;
-      if (nextAge >= life) {
-        const last = --this.activeFxCount;
-        if (i !== last) {
-          this.fxPx[i] = this.fxPx[last]!;
-          this.fxPy[i] = this.fxPy[last]!;
-          this.fxPz[i] = this.fxPz[last]!;
-          this.fxVx[i] = this.fxVx[last]!;
-          this.fxVy[i] = this.fxVy[last]!;
-          this.fxVz[i] = this.fxVz[last]!;
-          this.fxAge[i] = this.fxAge[last]!;
-          this.fxLife[i] = this.fxLife[last]!;
-          this.fxSize[i] = this.fxSize[last]!;
-          this.fxCr[i] = this.fxCr[last]!;
-          this.fxCg[i] = this.fxCg[last]!;
-          this.fxCb[i] = this.fxCb[last]!;
-        }
-        continue;
-      }
-
-      this.fxAge[i] = nextAge;
-      const dampFactor = Math.exp(-2.2 * dt);
-      this.fxVx[i] = this.fxVx[i]! * dampFactor;
-      this.fxVy[i] = this.fxVy[i]! * dampFactor;
-      this.fxVz[i] = this.fxVz[i]! * dampFactor;
-      this.fxPx[i] = this.fxPx[i]! + this.fxVx[i]! * dt;
-      this.fxPy[i] = this.fxPy[i]! + this.fxVy[i]! * dt;
-      this.fxPz[i] = this.fxPz[i]! + this.fxVz[i]! * dt;
-
-      const u = clamp(nextAge / life, 0, 1);
-      const s = this.fxSize[i]! * (0.65 + Math.sin(u * Math.PI) * 1.15) * (1 - u * 0.45);
-      _pos.set(this.fxPx[i]!, this.fxPy[i]!, this.fxPz[i]!);
-      _scale.set(s, s, 1);
-      _mat4.compose(_pos, _quat, _scale);
-      this.fxMesh.setMatrixAt(i, _mat4);
-      _color.setRGB(this.fxCr[i]!, this.fxCg[i]!, this.fxCb[i]!);
-      this.fxMesh.setColorAt(i, _color);
-      i++;
-    }
-
-    this.fxMesh.count = this.activeFxCount;
-    if (this.activeFxCount > 0) {
-      markAttributeUploadRange(this.fxMesh.instanceMatrix, 0, this.activeFxCount * 16);
-      if (this.fxMesh.instanceColor) {
-        markAttributeUploadRange(this.fxMesh.instanceColor, 0, this.activeFxCount * 3);
-      }
-    }
+    this.fxPool.step(dt, _quat, 2.2, 0, heliFxSizeCurve);
   }
 
   private nextRand(): number {
