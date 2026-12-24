@@ -7,6 +7,18 @@ import type { GraphicsUtils } from '../graphicsUtils';
 import type { LandmarkModelDef } from '../landmarkTypes';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {
+  buildLoftedSnowProfileGeometry,
+  contourUVToPixels,
+  createGateSignMaterial,
+  createGateSignTexture,
+  createWebFontSignRepaintQueue,
+  drawFourPointSparkle,
+  drawSignTitleLayers,
+  drawWoodBackBand,
+  drawWoodPlaqueBackdrop,
+} from './gateModelPrimitives';
+import {
+  addPartWithOptionalOutline,
   type AtlasTileRect,
   buildExtrudedPlaqueGeometry,
   buildMergedTexturedGeometry,
@@ -15,9 +27,7 @@ import {
   createProceduralCanvasTexture,
   drawFolkStar,
   drawRoundedRectPath,
-  drawTrackedTitleText,
   makeAtlasTile,
-  makeHeadlessFallbackTexture,
   measureTrackedTitleWidth,
   SIGN_FONT_FAMILY,
   type TexturedGeometryPart,
@@ -534,27 +544,24 @@ function buildWavySnowBlanketGeometry(halfLen: number): THREE.BufferGeometry {
     [-0.56, 0.22, 0.02], // 9: inner bottom-back core (buried inside beam log)
     [0.56, 0.22, 0.02], // 10: inner bottom-front core (buried inside beam log)
   ];
-  const ringCount = profileTemplate.length;
 
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
+  const capY = TRAIL_GATE_BEAM_Y + 0.66;
+  return buildLoftedSnowProfileGeometry(
+    xSlices,
+    profileTemplate.length,
+    (i, j, outPos, outUv) => {
+      const t = i / xSlices;
+      const uSpan = t * 2 - 1;
+      const centerSwell = 0.22 * Math.exp(-Math.pow(uSpan * 3.6, 2));
+      const ridgeWave =
+        0.08 * Math.sin(uSpan * Math.PI * 3.0 + 0.3) +
+        0.04 * Math.cos(uSpan * Math.PI * 5.0 - 0.4) +
+        centerSwell;
+      const frontDrip =
+        0.13 * Math.sin(uSpan * Math.PI * 4.5 + 0.5) + 0.06 * Math.cos(uSpan * Math.PI * 7.5);
+      const backDrip =
+        0.11 * Math.cos(uSpan * Math.PI * 4.0 - 0.4) + 0.05 * Math.sin(uSpan * Math.PI * 6.5);
 
-  for (let i = 0; i <= xSlices; i++) {
-    const t = i / xSlices;
-    const uSpan = t * 2 - 1;
-    const x = uSpan * halfLen;
-    const centerSwell = 0.22 * Math.exp(-Math.pow(uSpan * 3.6, 2));
-    const ridgeWave =
-      0.08 * Math.sin(uSpan * Math.PI * 3.0 + 0.3) +
-      0.04 * Math.cos(uSpan * Math.PI * 5.0 - 0.4) +
-      centerSwell;
-    const frontDrip =
-      0.13 * Math.sin(uSpan * Math.PI * 4.5 + 0.5) + 0.06 * Math.cos(uSpan * Math.PI * 7.5);
-    const backDrip =
-      0.11 * Math.cos(uSpan * Math.PI * 4.0 - 0.4) + 0.05 * Math.sin(uSpan * Math.PI * 6.5);
-
-    for (let j = 0; j < ringCount; j++) {
       const [baseZ, baseYOff, baseV] = profileTemplate[j]!;
       let y = TRAIL_GATE_BEAM_Y + baseYOff;
       let z = baseZ;
@@ -572,55 +579,15 @@ function buildWavySnowBlanketGeometry(halfLen: number): THREE.BufferGeometry {
       } else if (j === 8) {
         y -= backDrip;
       }
-      positions.push(x, y, z);
-      uvs.push(t, baseV);
-    }
-  }
-
-  for (let i = 0; i < xSlices; i++) {
-    const row0 = i * ringCount;
-    const row1 = (i + 1) * ringCount;
-    for (let j = 0; j < ringCount; j++) {
-      const nextJ = (j + 1) % ringCount;
-      const v00 = row0 + j;
-      const v10 = row1 + j;
-      const v01 = row0 + nextJ;
-      const v11 = row1 + nextJ;
-      indices.push(v00, v10, v01);
-      indices.push(v10, v11, v01);
-    }
-  }
-
-  // Dedicated flat end caps at -halfLen (-X) and +halfLen (+X) to keep cap normals clean
-  const capY = TRAIL_GATE_BEAM_Y + 0.66;
-  const pushCap = (rowStart: number, capX: number, uCoord: number, flipWinding: boolean): void => {
-    const centerIdx = positions.length / 3;
-    positions.push(capX, capY, 0);
-    uvs.push(uCoord, 0.45);
-    const ringStart = positions.length / 3;
-    for (let j = 0; j < ringCount; j++) {
-      const pIdx = (rowStart + j) * 3;
-      positions.push(positions[pIdx]!, positions[pIdx + 1]!, positions[pIdx + 2]!);
-      uvs.push(uvs[(rowStart + j) * 2]!, uvs[(rowStart + j) * 2 + 1]!);
-    }
-    for (let j = 0; j < ringCount; j++) {
-      const nextJ = (j + 1) % ringCount;
-      if (flipWinding) {
-        indices.push(centerIdx, ringStart + nextJ, ringStart + j);
-      } else {
-        indices.push(centerIdx, ringStart + j, ringStart + nextJ);
-      }
-    }
-  };
-  pushCap(0, -halfLen, 0, false);
-  pushCap(xSlices * ringCount, halfLen, 1, true);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+      outPos[0] = uSpan * halfLen;
+      outPos[1] = y;
+      outPos[2] = z;
+      outUv[0] = t;
+      outUv[1] = baseV;
+    },
+    { x: -halfLen, y: capY, u: 0 },
+    { x: halfLen, y: capY, u: 1 },
+  );
 }
 
 function buildPostAssemblyGeometry(
@@ -1043,158 +1010,6 @@ function buildHangingHardwareGeometry(): THREE.BufferGeometry {
 const MOUNTED_CONTOUR_UV = sampleMountedPlaqueContourUV();
 const HANGING_CONTOUR_UV = sampleHangingPlaqueContourUV();
 
-type PixelPoint = readonly [number, number];
-
-function contourUVToPixels(
-  contourUV: readonly (readonly [number, number])[],
-  tile: AtlasTileRect,
-): PixelPoint[] {
-  const out: PixelPoint[] = [];
-  for (let i = 0; i < contourUV.length; i++) {
-    const [u, v] = contourUV[i]!;
-    out.push([tile.px + u * tile.pw, tile.py + (1 - v) * tile.ph]);
-  }
-  return out;
-}
-
-function insetContourPixels(pts: readonly PixelPoint[], insetPx: number): PixelPoint[] {
-  const n = pts.length;
-  const out: PixelPoint[] = [];
-  for (let i = 0; i < n; i++) {
-    const prev = pts[(i - 1 + n) % n]!;
-    const curr = pts[i]!;
-    const next = pts[(i + 1) % n]!;
-
-    const e1x = curr[0] - prev[0];
-    const e1y = curr[1] - prev[1];
-    const len1 = Math.max(1e-6, Math.hypot(e1x, e1y));
-    const n1x = e1y / len1;
-    const n1y = -e1x / len1;
-
-    const e2x = next[0] - curr[0];
-    const e2y = next[1] - curr[1];
-    const len2 = Math.max(1e-6, Math.hypot(e2x, e2y));
-    const n2x = e2y / len2;
-    const n2y = -e2x / len2;
-
-    const sx = n1x + n2x;
-    const sy = n1y + n2y;
-    const sLen = Math.hypot(sx, sy);
-    const ax = sLen > 1e-6 ? sx / sLen : n1x;
-    const ay = sLen > 1e-6 ? sy / sLen : n1y;
-    const miterDot = Math.max(0.55, ax * n1x + ay * n1y);
-    const dist = insetPx / miterDot;
-    out.push([curr[0] + ax * dist, curr[1] + ay * dist]);
-  }
-  return out;
-}
-
-function tracePixelContour(ctx: CanvasRenderingContext2D, pts: readonly PixelPoint[]): void {
-  if (pts.length === 0) return;
-  ctx.beginPath();
-  ctx.moveTo(pts[0]![0], pts[0]![1]);
-  for (let i = 1; i < pts.length; i++) {
-    ctx.lineTo(pts[i]![0], pts[i]![1]);
-  }
-  ctx.closePath();
-}
-
-function drawWoodPlaqueBackdrop(
-  ctx: CanvasRenderingContext2D,
-  tile: AtlasTileRect,
-  outerPts: readonly PixelPoint[],
-  innerTrimInsetPx: number,
-): void {
-  ctx.save();
-  tracePixelContour(ctx, outerPts);
-  ctx.clip();
-
-  // Deep roasted dark walnut face for ~10:1 contrast behind crisp white lettering
-  const woodGrad = ctx.createLinearGradient(tile.px, tile.py, tile.px, tile.py + tile.ph);
-  woodGrad.addColorStop(0, '#3e1d0b');
-  woodGrad.addColorStop(0.28, '#562b12');
-  woodGrad.addColorStop(0.7, '#47220d');
-  woodGrad.addColorStop(1, '#301507');
-  ctx.fillStyle = woodGrad;
-  ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
-
-  // Subtle low-contrast walnut wood grain curves
-  ctx.strokeStyle = 'rgba(22, 9, 3, 0.28)';
-  ctx.lineWidth = 3;
-  const grainRows = 7;
-  for (let r = 1; r <= grainRows; r++) {
-    const gy = tile.py + (r / (grainRows + 1)) * tile.ph;
-    const bow = (r % 2 === 0 ? 1 : -1) * 6;
-    ctx.beginPath();
-    ctx.moveTo(tile.px, gy);
-    ctx.bezierCurveTo(
-      tile.px + tile.pw * 0.32,
-      gy + bow,
-      tile.px + tile.pw * 0.68,
-      gy - bow,
-      tile.px + tile.pw,
-      gy,
-    );
-    ctx.stroke();
-  }
-
-  // Carved dark walnut outer plank border & warm-oak inner rim highlight
-  ctx.strokeStyle = '#261005';
-  ctx.lineWidth = 18;
-  tracePixelContour(ctx, outerPts);
-  ctx.stroke();
-
-  const bevelPts = insetContourPixels(outerPts, 9);
-  ctx.strokeStyle = '#b97838';
-  ctx.lineWidth = 3.5;
-  tracePixelContour(ctx, bevelPts);
-  ctx.stroke();
-
-  // Recessed thin warm-gold inner frame trim
-  const trimPts = insetContourPixels(outerPts, innerTrimInsetPx);
-  ctx.strokeStyle = '#291206';
-  ctx.lineWidth = 5.5;
-  tracePixelContour(ctx, trimPts);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#e6be72';
-  ctx.lineWidth = 2.8;
-  tracePixelContour(ctx, trimPts);
-  ctx.stroke();
-
-  ctx.restore();
-
-  // Crisp outer ink outline framing silhouette
-  ctx.strokeStyle = '#1e0b03';
-  ctx.lineWidth = 5;
-  tracePixelContour(ctx, outerPts);
-  ctx.stroke();
-}
-
-function drawFourPointSparkle(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number,
-  color: string,
-): void {
-  const inner = radius * 0.28;
-  ctx.save();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - radius);
-  ctx.lineTo(cx + inner, cy - inner);
-  ctx.lineTo(cx + radius, cy);
-  ctx.lineTo(cx + inner, cy + inner);
-  ctx.lineTo(cx, cy + radius);
-  ctx.lineTo(cx - inner, cy + inner);
-  ctx.lineTo(cx - radius, cy);
-  ctx.lineTo(cx - inner, cy - inner);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
 function drawMountedArchScrollwork(ctx: CanvasRenderingContext2D, tile: AtlasTileRect): void {
   const cx = tile.px + tile.pw * 0.5;
   const sunY = tile.py + tile.ph * 0.155;
@@ -1480,35 +1295,19 @@ function drawBadgeAndTrailTitle(
   }
 
   ctx.save();
-  ctx.font = `800 ${fontPx}px ${SIGN_FONT_FAMILY}`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-
-  // Crisp dark drop shadow for instant legibility without choking thin serifs
-  ctx.fillStyle = '#160802';
-  drawTrackedTitleText(
+  drawSignTitleLayers(
     ctx,
     displayText,
-    textStartX + fontPx * 0.03,
-    textY + fontPx * 0.065,
+    textStartX,
+    textY,
     fontPx,
-    'fill',
+    '#160802',
+    0.03,
+    0.065,
+    ['#ffffff', '#fffcf2', '#f4ebd4'],
   );
-
-  // Subtle dark hairline edge separating bright lettering from walnut backdrop
-  ctx.strokeStyle = '#240e04';
-  ctx.lineWidth = Math.max(2, Math.round(fontPx * 0.045));
-  drawTrackedTitleText(ctx, displayText, textStartX, textY, fontPx, 'stroke');
-
-  // High-contrast bright white-ivory fill gradient
-  const textGrad = ctx.createLinearGradient(0, textY - fontPx * 0.45, 0, textY + fontPx * 0.45);
-  textGrad.addColorStop(0, '#ffffff');
-  textGrad.addColorStop(0.68, '#fffcf2');
-  textGrad.addColorStop(1, '#f4ebd4');
-  ctx.fillStyle = textGrad;
-  drawTrackedTitleText(ctx, displayText, textStartX, textY, fontPx, 'fill');
   ctx.restore();
 
   if (flankStars && totalW <= maxContentW - 44) {
@@ -1535,32 +1334,7 @@ export function drawTrailGateSignSheet(
   ctx.fillRect(0, 0, TRAIL_GATE_SIGN_TEX_SIZE, TRAIL_GATE_SIGN_TEX_SIZE);
 
   // 1. Back / side thickness wood grain band (y: 768..1024)
-  {
-    const t = TRAIL_GATE_SIGN_TILES.woodBack;
-    const grad = ctx.createLinearGradient(t.px, t.py, t.px, t.py + t.ph);
-    grad.addColorStop(0, '#44220c');
-    grad.addColorStop(0.5, '#582c12');
-    grad.addColorStop(1, '#321707');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 768, TRAIL_GATE_SIGN_TEX_SIZE, 256);
-
-    ctx.strokeStyle = '#240f04';
-    ctx.lineWidth = 3.2;
-    for (let r = 1; r <= 4; r++) {
-      const gy = t.py + (r / 5) * t.ph;
-      ctx.beginPath();
-      ctx.moveTo(t.px, gy);
-      ctx.bezierCurveTo(
-        t.px + t.pw * 0.3,
-        gy + (r % 2 === 0 ? 6 : -6),
-        t.px + t.pw * 0.7,
-        gy - (r % 2 === 0 ? 6 : -6),
-        t.px + t.pw,
-        gy,
-      );
-      ctx.stroke();
-    }
-  }
+  drawWoodBackBand(ctx, TRAIL_GATE_SIGN_TILES.woodBack, 768, TRAIL_GATE_SIGN_TEX_SIZE, 256, 4, 6, '#240f04');
 
   // 2. Mounted arched-crest signboard face
   {
@@ -1709,143 +1483,6 @@ export interface TrailGateAssets {
 /**
  * Builds, paints, and registers all cached GPU assets for folk trail gates under `GraphicsUtils`.
  */
-export interface WebFontSignRepaintQueue {
-  readonly enqueue: (tex: THREE.Texture, repaint: () => void) => void;
-}
-
-function isOutfitFontFaceLoaded(fontSet: FontFaceSet | undefined): boolean {
-  if (!fontSet || typeof fontSet[Symbol.iterator] !== 'function') {
-    return false;
-  }
-  for (const face of fontSet) {
-    if (
-      !face ||
-      face.status !== 'loaded' ||
-      typeof face.family !== 'string' ||
-      face.family.replace(/['"]/g, '').trim().toLowerCase() !== 'outfit'
-    ) {
-      continue;
-    }
-    const w = typeof face.weight === 'string' ? face.weight.trim() : '';
-    if (!w || w === '800') return true;
-    const range = /^(\d+)\s+(\d+)$/.exec(w);
-    if (range && Number(range[1]) <= 800 && Number(range[2]) >= 800) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Shared 1-canvas-per-rAF WebFont `'Outfit'` sign repaint queue used by Trail & Chapter gates.
- * Avoids the W3C `document.fonts.check()` vacuous-true trap when `@font-face` rules arrive late
- * (e.g. async stylesheet loading) by inspecting loaded `FontFace` entries and attaching a
- * self-removing `loadingdone` listener when `'Outfit'` is not yet registered.
- */
-export function createWebFontSignRepaintQueue(ownerTex?: THREE.Texture): WebFontSignRepaintQueue {
-  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
-  let fontsReady = isOutfitFontFaceLoaded(fontSet);
-  let destroyed = false;
-  let drainScheduled = false;
-  let rafId: number | null = null;
-  let onLoadingDone: (() => void) | null = null;
-
-  const pending: Array<{
-    readonly tex: THREE.Texture;
-    readonly repaint: () => void;
-    disposed: boolean;
-  }> = [];
-
-  const detachListener = (): void => {
-    if (onLoadingDone && fontSet && typeof fontSet.removeEventListener === 'function') {
-      fontSet.removeEventListener('loadingdone', onLoadingDone);
-    }
-    onLoadingDone = null;
-  };
-
-  if (ownerTex) {
-    ownerTex.addEventListener('dispose', () => {
-      destroyed = true;
-      pending.length = 0;
-      detachListener();
-      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      drainScheduled = false;
-    });
-  }
-
-  const scheduleDrain = (): void => {
-    if (destroyed || drainScheduled || pending.length === 0) return;
-    if (typeof requestAnimationFrame === 'function') {
-      drainScheduled = true;
-      rafId = requestAnimationFrame(drainOnePerFrame);
-    } else {
-      drainOnePerFrame();
-    }
-  };
-
-  const drainOnePerFrame = (): void => {
-    rafId = null;
-    drainScheduled = false;
-    if (destroyed) return;
-    while (pending.length > 0) {
-      const entry = pending.shift()!;
-      if (entry.disposed) continue;
-      entry.repaint();
-      entry.tex.needsUpdate = true;
-      break;
-    }
-    if (pending.length > 0) {
-      scheduleDrain();
-    }
-  };
-
-  if (!fontsReady && fontSet && typeof fontSet.load === 'function') {
-    const isIterable = typeof fontSet[Symbol.iterator] === 'function';
-    void Promise.all([fontSet.load('800 96px Outfit'), fontSet.ready]).then(
-      () => {
-        if (destroyed) return;
-        if (!isIterable || isOutfitFontFaceLoaded(fontSet)) {
-          fontsReady = true;
-          scheduleDrain();
-          return;
-        }
-        if (typeof fontSet.addEventListener === 'function') {
-          onLoadingDone = () => {
-            if (destroyed || !isOutfitFontFaceLoaded(fontSet)) return;
-            detachListener();
-            fontsReady = true;
-            scheduleDrain();
-          };
-          fontSet.addEventListener('loadingdone', onLoadingDone);
-        } else {
-          fontsReady = true;
-          pending.length = 0;
-        }
-      },
-      () => {
-        fontsReady = true;
-        pending.length = 0;
-      },
-    );
-  }
-
-  return {
-    enqueue(tex: THREE.Texture, repaint: () => void): void {
-      if (destroyed || fontsReady) return;
-      const entry = { tex, repaint, disposed: false };
-      tex.addEventListener('dispose', () => {
-        entry.disposed = true;
-        const idx = pending.indexOf(entry);
-        if (idx >= 0) pending.splice(idx, 1);
-      });
-      pending.push(entry);
-    },
-  };
-}
-
 export function createTrailGateAssets(
   gfx: GraphicsUtils,
   materials: SharedToonMaterials,
@@ -1884,62 +1521,16 @@ export function createTrailGateAssets(
   const signRepaintQueue = createWebFontSignRepaintQueue(atlasTexture);
 
   const createSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
-    const texLabel = `TrailGateSignTex_${spec.stageId}`;
-    let tex: THREE.Texture;
-
-    if (typeof document === 'undefined') {
-      tex = makeHeadlessFallbackTexture(gfx, `${texLabel}Fallback`, 148, 86, 36, 255);
-    } else {
-      const canvas = document.createElement('canvas');
-      canvas.width = TRAIL_GATE_SIGN_TEX_SIZE;
-      canvas.height = TRAIL_GATE_SIGN_TEX_SIZE;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error(`Failed to create 2D context for ${texLabel}`);
-      }
-      drawTrailGateSignSheet(ctx, spec);
-
-      const canvasTex = new THREE.CanvasTexture(canvas);
-      canvasTex.name = texLabel;
-      canvasTex.colorSpace = THREE.SRGBColorSpace;
-      canvasTex.minFilter = THREE.LinearMipmapLinearFilter;
-      canvasTex.magFilter = THREE.LinearFilter;
-      canvasTex.generateMipmaps = true;
-      canvasTex.anisotropy = 8;
-      canvasTex.needsUpdate = true;
-      gfx.markAsCache(canvasTex, texLabel);
-
-      signRepaintQueue.enqueue(canvasTex, () => {
-        drawTrailGateSignSheet(ctx, spec);
-      });
-      tex = canvasTex;
-    }
-
-    const matLabel = `TrailGateSignMaterial_${spec.stageId}`;
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      map: tex,
-      fog: true,
-    });
-    // Attenuate fog per-material (sign plaques only) so trail names stay punchy in the 40-90m decision zone
-    mat.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <fog_fragment>',
-        `#ifdef USE_FOG
-          #ifdef FOG_EXP2
-            float signFogDepth = vFogDepth * 0.55;
-            float fogFactor = 1.0 - exp( - fogDensity * fogDensity * signFogDepth * signFogDepth );
-          #else
-            float fogFactor = smoothstep( fogNear, fogFar, vFogDepth * 0.55 );
-          #endif
-          gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
-        #endif`,
-      );
-    };
-    mat.customProgramCacheKey = () => 'trail-gate-sign-fog-v1';
-    mat.name = matLabel;
-    gfx.markAsCache(mat, matLabel);
-    return mat;
+    const tex = createGateSignTexture(
+      gfx,
+      TRAIL_GATE_SIGN_TEX_SIZE,
+      TRAIL_GATE_SIGN_TEX_SIZE,
+      `TrailGateSignTex_${spec.stageId}`,
+      [148, 86, 36, 255],
+      (ctx) => drawTrailGateSignSheet(ctx, spec),
+      signRepaintQueue,
+    );
+    return createGateSignMaterial(gfx, tex, `TrailGateSignMaterial_${spec.stageId}`);
   };
 
   // Lazily bake stage & goal sign canvases on first demand instead of eagerly painting 6x 1024x1024 (24 MiB) at boot (PERF-ENT-06).
@@ -1999,57 +1590,36 @@ export function createTrailGateObject(
   // 1. Horizontal center log beam + snow blanket (scaled along X with branch width)
   const beamHolder = new THREE.Group();
   beamHolder.name = 'TrailGateBeamHolder';
-  const beamMesh = gfx.createMesh(assets.beamCenterGeo, assets.frameMaterial, 'TrailGateBeam');
-  beamMesh.castShadow = true;
-  beamHolder.add(beamMesh);
-  if (outlineMat) {
-    const beamOutline = gfx.createMesh(assets.beamCenterGeo, outlineMat, 'TrailGateBeamOutline');
-    beamOutline.castShadow = false;
-    beamHolder.add(beamOutline);
-  }
+  addPartWithOptionalOutline(gfx, beamHolder, assets.beamCenterGeo, assets.frameMaterial, outlineMat, 'TrailGateBeam');
   group.add(beamHolder);
 
   // 2. Left & right tapered posts, braces, log caps, snowdrifts & pine sprigs (never scaled)
   const leftPostHolder = new THREE.Group();
   leftPostHolder.name = 'TrailGateLeftPost';
   leftPostHolder.position.set(-TRAIL_GATE_DEFAULT_HALF_SPAN, 0, 0);
-  const leftPostMesh = gfx.createMesh(
+  addPartWithOptionalOutline(
+    gfx,
+    leftPostHolder,
     assets.leftPostGeo,
     assets.frameMaterial,
+    outlineMat,
     'TrailGateLeftPostMesh',
+    'TrailGateLeftPostOutline',
   );
-  leftPostMesh.castShadow = true;
-  leftPostHolder.add(leftPostMesh);
-  if (outlineMat) {
-    const leftOutline = gfx.createMesh(
-      assets.leftPostGeo,
-      outlineMat,
-      'TrailGateLeftPostOutline',
-    );
-    leftOutline.castShadow = false;
-    leftPostHolder.add(leftOutline);
-  }
   group.add(leftPostHolder);
 
   const rightPostHolder = new THREE.Group();
   rightPostHolder.name = 'TrailGateRightPost';
   rightPostHolder.position.set(TRAIL_GATE_DEFAULT_HALF_SPAN, 0, 0);
-  const rightPostMesh = gfx.createMesh(
+  addPartWithOptionalOutline(
+    gfx,
+    rightPostHolder,
     assets.rightPostGeo,
     assets.frameMaterial,
+    outlineMat,
     'TrailGateRightPostMesh',
+    'TrailGateRightPostOutline',
   );
-  rightPostMesh.castShadow = true;
-  rightPostHolder.add(rightPostMesh);
-  if (outlineMat) {
-    const rightOutline = gfx.createMesh(
-      assets.rightPostGeo,
-      outlineMat,
-      'TrailGateRightPostOutline',
-    );
-    rightOutline.castShadow = false;
-    rightPostHolder.add(rightOutline);
-  }
   group.add(rightPostHolder);
 
   const initialSpec = resolveTrailGateSignSpec(stageId);
@@ -2059,80 +1629,44 @@ export function createTrailGateObject(
   const mountedSignHolder = new THREE.Group();
   mountedSignHolder.name = 'ForkArchMountedSign';
   mountedSignHolder.position.set(0, TRAIL_GATE_MOUNTED_Y, TRAIL_GATE_MOUNTED_Z);
-
-  const mountedPlaque = gfx.createMesh(
+  const mountedPlaque = addPartWithOptionalOutline(
+    gfx,
+    mountedSignHolder,
     assets.mountedPlaqueGeo,
     initialSignMat,
+    outlineMat,
     'TrailGateMountedPlaque',
-  );
-  mountedPlaque.castShadow = true;
-  mountedSignHolder.add(mountedPlaque);
-  if (outlineMat) {
-    const mountedPlaqueOutline = gfx.createMesh(
-      assets.mountedPlaqueGeo,
-      outlineMat,
-      'TrailGateMountedPlaqueOutline',
-    );
-    mountedPlaqueOutline.castShadow = false;
-    mountedSignHolder.add(mountedPlaqueOutline);
-  }
-
-  const mountedSnowCap = gfx.createMesh(
+  ).mesh;
+  addPartWithOptionalOutline(
+    gfx,
+    mountedSignHolder,
     assets.mountedSnowCapGeo,
     assets.frameMaterial,
+    outlineMat,
     'TrailGateMountedSnowCap',
   );
-  mountedSnowCap.castShadow = true;
-  mountedSignHolder.add(mountedSnowCap);
-  if (outlineMat) {
-    const mountedSnowOutline = gfx.createMesh(
-      assets.mountedSnowCapGeo,
-      outlineMat,
-      'TrailGateMountedSnowCapOutline',
-    );
-    mountedSnowOutline.castShadow = false;
-    mountedSignHolder.add(mountedSnowOutline);
-  }
   group.add(mountedSignHolder);
 
   // 3b. Design 2: Suspended scalloped signboard with twin wrought-iron clamps & chains
   const hangingSignHolder = new THREE.Group();
   hangingSignHolder.name = 'ForkArchHangingSign';
   hangingSignHolder.position.set(0, TRAIL_GATE_HANGING_PIVOT_Y, 0);
-
-  const hangingPlaque = gfx.createMesh(
+  const hangingPlaque = addPartWithOptionalOutline(
+    gfx,
+    hangingSignHolder,
     assets.hangingPlaqueGeo,
     initialSignMat,
+    outlineMat,
     'TrailGateHangingPlaque',
-  );
-  hangingPlaque.castShadow = true;
-  hangingSignHolder.add(hangingPlaque);
-  if (outlineMat) {
-    const hangingPlaqueOutline = gfx.createMesh(
-      assets.hangingPlaqueGeo,
-      outlineMat,
-      'TrailGateHangingPlaqueOutline',
-    );
-    hangingPlaqueOutline.castShadow = false;
-    hangingSignHolder.add(hangingPlaqueOutline);
-  }
-
-  const hangingHardware = gfx.createMesh(
+  ).mesh;
+  addPartWithOptionalOutline(
+    gfx,
+    hangingSignHolder,
     assets.hangingHardwareGeo,
     assets.frameMaterial,
+    outlineMat,
     'TrailGateHangingHardware',
   );
-  hangingHardware.castShadow = true;
-  hangingSignHolder.add(hangingHardware);
-  if (outlineMat) {
-    const hangingHardwareOutline = gfx.createMesh(
-      assets.hangingHardwareGeo,
-      outlineMat,
-      'TrailGateHangingHardwareOutline',
-    );
-    hangingHardwareOutline.castShadow = false;
-    hangingSignHolder.add(hangingHardwareOutline);
-  }
   group.add(hangingSignHolder);
 
   let currentStyle: TrailGateSignStyle = signStyle;

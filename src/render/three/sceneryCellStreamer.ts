@@ -9,6 +9,7 @@ import {
   createMountainSampleOut,
   type MountainColumnOut,
   type MountainSampleOut,
+  type SegmentLandmarkRequirement,
   type SpineView,
   type TerrainFieldView,
   type TerrainSegmentView,
@@ -28,6 +29,7 @@ import {
   type SceneryEnvSignal,
 } from './scenerySelector';
 import type { BillboardFrameName } from './spriteAtlas';
+import { forEachActiveSegment, forEachWindowLandmark } from './trailWindowIterators';
 
 export const SCENERY_CELL_SIZE_M = 32;
 export const DEFAULT_SCENERY_STREAM_BUDGET_MS = 2.0;
@@ -119,9 +121,28 @@ export class SceneryCellStreamer implements SceneryProvider {
   private readonly desiredKeysScratch = new Set<number>();
   private readonly staleKeysScratch: number[] = [];
   private readonly pendingJobsScratch: SceneryCellRecord[] = [];
-  private readonly activeSegmentsScratch: TerrainSegmentView[] = [];
   private readonly candidateSpinesScratch: SpineView[] = [];
   private readonly groundGridScratch = new SpatialGrid<number>(8);
+  private readonly invSegCtx = { old0: -1, old1: -1, old2: -1, old3: -1, old4: -1, ox: 0, oz: 0 };
+  private readonly insLmCtx = { originX: 0, originZ: 0, centerX: 0, centerZ: 0, maxReach: 0 };
+  private readonly visitInvalidateSegment = (seg: TerrainSegmentView): void => {
+    const c = this.invSegCtx;
+    const id = seg.id;
+    if (id !== c.old0 && id !== c.old1 && id !== c.old2 && id !== c.old3 && id !== c.old4) {
+      this.invalidateCellsOverlappingLandmarks(seg.landmarks, c.ox, c.oz);
+    }
+  };
+  private readonly visitInsertLandmark = (
+    lm: SegmentLandmarkRequirement,
+    _segmentSeed: number,
+    isLookahead: boolean,
+    index: number,
+  ): void => {
+    const c = this.insLmCtx;
+    const clearR = Math.max(2.5, lm.clearanceRadius);
+    if (Math.abs(lm.worldX - c.centerX) > c.maxReach + clearR || Math.abs(lm.worldZ - c.centerZ) > c.maxReach + clearR) return;
+    this.groundGridScratch.insert((isLookahead ? 10_000 : 0) + index, lm.worldX - c.originX, lm.worldZ - c.originZ, clearR);
+  };
   private readonly canopyGridScratch = new SpatialGrid<number>(8);
   private readonly rngScratch = new SeededRng(1);
   private readonly envSignalScratch: SceneryEnvSignal = {
@@ -441,28 +462,18 @@ export class SceneryCellStreamer implements SceneryProvider {
     this.lastLmLookaheadSig = lookSig;
     if (!hadPrev || this.cells.size === 0) return;
 
-    this.collectActiveSegments(trailWindow);
-    const segs = this.activeSegmentsScratch;
-    for (let i = 0; i < segs.length; i++) {
-      const seg = segs[i]!;
-      const id = seg.id;
-      if (id !== old0 && id !== old1 && id !== old2 && id !== old3 && id !== old4) {
-        this.invalidateCellsOverlappingLandmarks(seg.landmarks, ox, oz);
-      }
-    }
+    const c = this.invSegCtx;
+    c.old0 = old0;
+    c.old1 = old1;
+    c.old2 = old2;
+    c.old3 = old3;
+    c.old4 = old4;
+    c.ox = ox;
+    c.oz = oz;
+    forEachActiveSegment(trailWindow, this.visitInvalidateSegment);
     if ((lookLen !== oldLookLen || lookSig !== oldLookSig) && look) {
       this.invalidateCellsOverlappingLandmarks(look, ox, oz);
     }
-  }
-
-  private collectActiveSegments(trailWindow: TrailWindowView): void {
-    const segs = this.activeSegmentsScratch;
-    segs.length = 0;
-    if (trailWindow.prev) segs.push(trailWindow.prev);
-    segs.push(trailWindow.curr);
-    if (trailWindow.nextLeft) segs.push(trailWindow.nextLeft);
-    if (trailWindow.nextCenter) segs.push(trailWindow.nextCenter);
-    if (trailWindow.nextRight) segs.push(trailWindow.nextRight);
   }
 
   /**
@@ -706,31 +717,13 @@ export class SceneryCellStreamer implements SceneryProvider {
     centerZ: number,
     cellSize: number,
   ): void {
-    this.collectActiveSegments(trailWindow);
-    const maxReach = cellSize * 0.75 + 16;
-    for (let sIdx = 0; sIdx < this.activeSegmentsScratch.length; sIdx++) {
-      this.insertLandmarkList(this.activeSegmentsScratch[sIdx]!.landmarks, 0, originX, originZ, centerX, centerZ, maxReach);
-    }
-    if (trailWindow.lookaheadLandmarks) {
-      this.insertLandmarkList(trailWindow.lookaheadLandmarks, 10_000, originX, originZ, centerX, centerZ, maxReach);
-    }
-  }
-
-  private insertLandmarkList(
-    list: readonly { readonly worldX: number; readonly worldZ: number; readonly clearanceRadius: number }[],
-    idOffset: number,
-    originX: number,
-    originZ: number,
-    centerX: number,
-    centerZ: number,
-    maxReach: number,
-  ): void {
-    for (let i = 0; i < list.length; i++) {
-      const lm = list[i]!;
-      const clearR = Math.max(2.5, lm.clearanceRadius);
-      if (Math.abs(lm.worldX - centerX) > maxReach + clearR || Math.abs(lm.worldZ - centerZ) > maxReach + clearR) continue;
-      this.groundGridScratch.insert(idOffset + i, lm.worldX - originX, lm.worldZ - originZ, clearR);
-    }
+    const c = this.insLmCtx;
+    c.originX = originX;
+    c.originZ = originZ;
+    c.centerX = centerX;
+    c.centerZ = centerZ;
+    c.maxReach = cellSize * 0.75 + 16;
+    forEachWindowLandmark(trailWindow, this.visitInsertLandmark);
   }
 
   private createEmptyRecord(): SceneryCellRecord {

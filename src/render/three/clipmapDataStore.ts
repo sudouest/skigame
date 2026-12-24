@@ -9,6 +9,7 @@ import {
   type TerrainFieldView,
   type TerrainGridSampleOut,
 } from '../../sim/contracts';
+import { ClipmapWebGL2Uploader } from './clipmapWebGL2Uploader';
 import type { GraphicsUtils } from './graphicsUtils';
 
 export const CLIPMAP_TEX_SIZE = 256;
@@ -204,16 +205,7 @@ export class ClipmapDataStore {
   private readonly rowMaxRelY = new Float32Array(CLIPMAP_LAYERS * CLIPMAP_TEX_SIZE);
   private readonly xScrollsSinceTighten = new Uint8Array(CLIPMAP_LAYERS);
 
-  // Lazy hoisted WebGL2 upload batch state (0 per-strip getParameter / pixelStorei calls)
-  private glBatchDepth = 0;
-  private glBatchStarted = false;
-  private glBatchGl: WebGL2RenderingContext | null = null;
-  private glBatchPrevBinding: WebGLTexture | null = null;
-  private glBatchBoundHandle: WebGLTexture | null = null;
-  private glBatchHeightHandle: WebGLTexture | null = null;
-  private glBatchNmHandle: WebGLTexture | null = null;
-  private glBatchAlbHandle: WebGLTexture | null = null;
-  private glBatchFeHandle: WebGLTexture | null = null;
+  private readonly uploader: ClipmapWebGL2Uploader;
 
   // Pre-allocated scratch buffers (zero hot-loop heap allocations)
   private readonly coarse17Scratch: TerrainGridSampleOut = createTerrainGridSampleOut(17, 17);
@@ -225,8 +217,6 @@ export class ClipmapDataStore {
     CLIPMAP_TEX_SIZE,
     MAX_SCROLL_STRIP_STEP,
   );
-  private readonly scratchFloatUpload = new Float32Array(CLIPMAP_LAYER_TEXELS);
-  private readonly scratchRgbaUpload = new Uint8Array(CLIPMAP_LAYER_TEXELS * 4);
   private readonly dirtyQueue: QueuedDirtyRect[] = [];
   private dirtyQueueCount = 0;
   private framesSinceDirtyWork = 0;
@@ -235,14 +225,10 @@ export class ClipmapDataStore {
 
   private _anchorAbsY = 0;
   private anchorInitialized = false;
-  private gpuInitialized = false;
   private lastWorldSeed = -1;
   private lastFieldRevision = -1;
 
   // Telemetry / verification counters
-  private _gpuUploadCount = 0;
-  private _fullUploadCount = 0;
-  private _dirtyStripUploadCount = 0;
   private _texelsEvaluatedCount = 0;
   private _reanchorCount = 0;
 
@@ -274,34 +260,18 @@ export class ClipmapDataStore {
       this.flowElevData[o4 + 3] = 212; // ~1.0 AO
     }
 
-    const makeArrayTex = (
-      data: Float32Array | Uint8Array,
-      name: string,
-      format: THREE.PixelFormat,
-      type: THREE.TextureDataType,
-      filter: THREE.MagnificationTextureFilter,
-      wrap: THREE.Wrapping,
-      colorSpace: THREE.ColorSpace,
-    ): THREE.DataArrayTexture => {
-      const tex = new THREE.DataArrayTexture(data, CLIPMAP_TEX_SIZE, CLIPMAP_TEX_SIZE, CLIPMAP_LAYERS);
-      tex.name = name;
-      tex.format = format;
-      tex.type = type;
-      tex.minFilter = filter;
-      tex.magFilter = filter;
-      tex.wrapS = wrap;
-      tex.wrapT = wrap;
-      tex.generateMipmaps = false;
-      tex.colorSpace = colorSpace;
-      tex.unpackAlignment = 1;
-      gfx.markAsCache(tex, name);
-      return tex;
-    };
-
-    this.heightTex = makeArrayTex(this.heightData, 'ClipmapHeightArrayTex', THREE.RedFormat, THREE.FloatType, THREE.NearestFilter, THREE.ClampToEdgeWrapping, THREE.NoColorSpace);
-    this.normalMaskTex = makeArrayTex(this.normalMaskData, 'ClipmapNormalMaskArrayTex', THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearFilter, THREE.RepeatWrapping, THREE.NoColorSpace);
-    this.albedoTex = makeArrayTex(this.albedoData, 'ClipmapAlbedoArrayTex', THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearFilter, THREE.RepeatWrapping, THREE.SRGBColorSpace);
-    this.flowElevTex = makeArrayTex(this.flowElevData, 'ClipmapFlowElevArrayTex', THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearFilter, THREE.RepeatWrapping, THREE.NoColorSpace);
+    this.uploader = new ClipmapWebGL2Uploader(gfx, {
+      texSize: CLIPMAP_TEX_SIZE,
+      layers: CLIPMAP_LAYERS,
+      heightData: this.heightData,
+      normalMaskData: this.normalMaskData,
+      albedoData: this.albedoData,
+      flowElevData: this.flowElevData,
+    });
+    this.heightTex = this.uploader.heightTex;
+    this.normalMaskTex = this.uploader.normalMaskTex;
+    this.albedoTex = this.uploader.albedoTex;
+    this.flowElevTex = this.uploader.flowElevTex;
 
     for (let i = 0; i < MAX_DIRTY_RECT_QUEUE; i++) {
       this.dirtyQueue.push({ layer: 0, minTx: 0, maxTx: 0, minTz: 0, maxTz: 0, nextTz: 0 });
@@ -321,15 +291,15 @@ export class ClipmapDataStore {
   }
 
   get gpuUploadCount(): number {
-    return this._gpuUploadCount;
+    return this.uploader.gpuUploadCount;
   }
 
   get fullUploadCount(): number {
-    return this._fullUploadCount;
+    return this.uploader.fullUploadCount;
   }
 
   get dirtyStripUploadCount(): number {
-    return this._dirtyStripUploadCount;
+    return this.uploader.dirtyStripUploadCount;
   }
 
   get texelsEvaluatedCount(): number {
@@ -341,7 +311,7 @@ export class ClipmapDataStore {
   }
 
   get isGpuInitialized(): boolean {
-    return this.gpuInitialized;
+    return this.uploader.isGpuInitialized;
   }
 
   get queuedDirtyRectCount(): number {
@@ -545,10 +515,7 @@ export class ClipmapDataStore {
    * without re-evaluating any terrain samples.
    */
   handleContextRestored(renderer: THREE.WebGLRenderer | null): void {
-    this.gpuInitialized = false;
-    if (renderer) {
-      this.ensureGpuTexturesInitialized(renderer);
-    }
+    this.uploader.handleContextRestored(renderer);
   }
 
   /**
@@ -556,18 +523,7 @@ export class ClipmapDataStore {
    * `renderer.initTexture(tex)` (mandatory `three@0.181.0` `#21` S1 guard).
    */
   ensureGpuTexturesInitialized(renderer: THREE.WebGLRenderer | null): void {
-    if (!renderer || this.gpuInitialized) return;
-    this.heightTex.needsUpdate = true;
-    renderer.initTexture(this.heightTex);
-    this.normalMaskTex.needsUpdate = true;
-    renderer.initTexture(this.normalMaskTex);
-    this.albedoTex.needsUpdate = true;
-    renderer.initTexture(this.albedoTex);
-    this.flowElevTex.needsUpdate = true;
-    renderer.initTexture(this.flowElevTex);
-    this.gpuInitialized = true;
-    this._fullUploadCount++;
-    this._gpuUploadCount += 4;
+    this.uploader.ensureInitialized(renderer);
   }
 
   /**
@@ -638,7 +594,7 @@ export class ClipmapDataStore {
       }
     }
 
-    this.beginGlUploadBatch();
+    this.uploader.beginBatch();
     try {
       // 3. Maintain ONE shared global clipmapAnchorAbsY across all 5 layers
       if (!this.anchorInitialized) {
@@ -676,12 +632,12 @@ export class ClipmapDataStore {
         terrainField.ackDirtyRects();
 
         if (renderer) {
-          if (!this.gpuInitialized) {
-            this.ensureGpuTexturesInitialized(renderer);
+          if (!this.uploader.isGpuInitialized) {
+            this.uploader.ensureInitialized(renderer);
           } else {
             for (let L = 0; L < CLIPMAP_LAYERS; L++) {
               if (!this.bootedLayersScratch[L]) continue;
-              this.uploadToroidalRect(
+              this.uploader.uploadToroidalRect(
                 renderer,
                 L,
                 this.loadedMinTexelX[L]!,
@@ -697,8 +653,8 @@ export class ClipmapDataStore {
       }
 
       // Ensure GPU textures exist if renderer just became available
-      if (renderer && !this.gpuInitialized) {
-        this.ensureGpuTexturesInitialized(renderer);
+      if (renderer && !this.uploader.isGpuInitialized) {
+        this.uploader.ensureInitialized(renderer);
       }
 
       // 4. Handle TerrainFieldView.fieldRevision & dirtyRects invalidation
@@ -865,7 +821,7 @@ export class ClipmapDataStore {
         this.framesSinceDirtyWork = 0;
       }
     } finally {
-      this.endGlUploadBatch();
+      this.uploader.endBatch();
     }
   }
 
@@ -937,9 +893,9 @@ export class ClipmapDataStore {
       rows + 2,
       true,
     );
-    this.beginGlUploadBatch();
+    this.uploader.beginBatch();
     try {
-      this.uploadToroidalRect(
+      this.uploader.uploadToroidalRect(
         renderer,
         layer,
         minTx - 1,
@@ -949,7 +905,7 @@ export class ClipmapDataStore {
         false,
       );
     } finally {
-      this.endGlUploadBatch();
+      this.uploader.endBatch();
     }
   }
 
@@ -998,7 +954,7 @@ export class ClipmapDataStore {
     const upRows = upMaxZ - upMinZ + 1;
     this.recomputeLaplacianAoAndNormalsRect(layer, upMinX, upMinZ, upCols, upRows, true);
     if (upload) {
-      this.uploadToroidalRect(renderer, layer, upMinX, upMinZ, upCols, upRows, false);
+      this.uploader.uploadToroidalRect(renderer, layer, upMinX, upMinZ, upCols, upRows, false);
     }
   }
 
@@ -1047,17 +1003,17 @@ export class ClipmapDataStore {
     }
 
     if (renderer) {
-      if (!this.gpuInitialized) {
-        this.ensureGpuTexturesInitialized(renderer);
+      if (!this.uploader.isGpuInitialized) {
+        this.uploader.ensureInitialized(renderer);
       } else {
-        this.beginGlUploadBatch();
+        this.uploader.beginBatch();
         try {
           for (let L = 0; L < CLIPMAP_LAYERS; L++) {
             if (skipLayersMask && skipLayersMask[L]) continue;
-            this.uploadToroidalRect(renderer, L, 0, 0, CLIPMAP_TEX_SIZE, CLIPMAP_TEX_SIZE, true);
+            this.uploader.uploadToroidalRect(renderer, L, 0, 0, CLIPMAP_TEX_SIZE, CLIPMAP_TEX_SIZE, true);
           }
         } finally {
-          this.endGlUploadBatch();
+          this.uploader.endBatch();
         }
       }
     }
@@ -1117,7 +1073,7 @@ export class ClipmapDataStore {
 
     // Precompute all 12 [0..255] byte channels at the 17x17 coarse knots so the 65,536-texel upsample
     // runs with zero clamps, zero sRGB LUT lookups, and zero chasm branches.
-    const knots = this.scratchFloatUpload; // 289 * 12 = 3,468 floats (well inside 65,536 capacity)
+    const knots = this.uploader.scratchFloatUpload; // 289 * 12 = 3,468 floats (well inside 65,536 capacity)
     const cMac = coarse.macroY;
     const cPiste = coarse.pisteWeight;
     const cIce = coarse.iceWeight;
@@ -1618,7 +1574,7 @@ export class ClipmapDataStore {
     const nmData = this.normalMaskData;
     const albData = this.albedoData;
     const feData = this.flowElevData;
-    const rgbScratch = this.scratchFloatUpload; // first 3 floats used as zero-alloc RGB out
+    const rgbScratch = this.uploader.scratchFloatUpload; // first 3 floats used as zero-alloc RGB out
     const isFullWidth = cols === CLIPMAP_TEX_SIZE;
 
     let minY = this.layerMinRelY[layer]!;
@@ -1923,162 +1879,6 @@ export class ClipmapDataStore {
     outBuf[outOffset] = lerp(or, pr, pisteW);
     outBuf[outOffset + 1] = lerp(og, pg, pisteW);
     outBuf[outOffset + 2] = lerp(ob, pb, pisteW);
-  }
-
-  private getWebGlTexHandle(
-    renderer: THREE.WebGLRenderer,
-    tex: THREE.Texture,
-  ): WebGLTexture | null {
-    return (renderer.properties.get(tex) as { __webglTexture?: WebGLTexture }).__webglTexture ?? null;
-  }
-
-  private beginGlUploadBatch(): void {
-    this.glBatchDepth++;
-  }
-
-  private resetGlBatchState(): void {
-    if (!this.glBatchStarted) return;
-    if (this.glBatchGl && !(typeof this.glBatchGl.isContextLost === 'function' && this.glBatchGl.isContextLost())) {
-      this.glBatchGl.bindTexture(this.glBatchGl.TEXTURE_2D_ARRAY, this.glBatchPrevBinding);
-    }
-    this.glBatchStarted = false;
-    this.glBatchGl = null;
-    this.glBatchPrevBinding = this.glBatchBoundHandle = null;
-    this.glBatchHeightHandle = this.glBatchNmHandle = this.glBatchAlbHandle = this.glBatchFeHandle = null;
-  }
-
-  private endGlUploadBatch(): void {
-    if (this.glBatchDepth > 0) this.glBatchDepth--;
-    if (this.glBatchDepth === 0) this.resetGlBatchState();
-  }
-
-  private ensureGlUploadBatch(
-    renderer: THREE.WebGLRenderer,
-    heightOnly: boolean,
-  ): WebGL2RenderingContext | null {
-    const gl = renderer.getContext() as WebGL2RenderingContext | null;
-    if (!gl || typeof gl.texSubImage3D !== 'function') return null;
-    if (typeof gl.isContextLost === 'function' && gl.isContextLost()) return null;
-
-    if (
-      this.glBatchStarted && this.glBatchGl === gl && this.glBatchHeightHandle &&
-      (heightOnly || (this.glBatchNmHandle && this.glBatchAlbHandle && this.glBatchFeHandle))
-    ) {
-      return gl;
-    }
-
-    if (!this.gpuInitialized) {
-      this.resetGlBatchState();
-      this.ensureGpuTexturesInitialized(renderer);
-      return null;
-    }
-
-    const hHandle = this.getWebGlTexHandle(renderer, this.heightTex);
-    const nmHandle = this.getWebGlTexHandle(renderer, this.normalMaskTex);
-    const albHandle = this.getWebGlTexHandle(renderer, this.albedoTex);
-    const feHandle = this.getWebGlTexHandle(renderer, this.flowElevTex);
-
-    if (!hHandle || (!heightOnly && (!nmHandle || !albHandle || !feHandle))) {
-      this.resetGlBatchState();
-      this.gpuInitialized = false;
-      this.ensureGpuTexturesInitialized(renderer);
-      return null;
-    }
-
-    if (!this.glBatchStarted) {
-      this.glBatchGl = gl;
-      this.glBatchPrevBinding = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY) as WebGLTexture | null;
-      this.glBatchBoundHandle = this.glBatchPrevBinding;
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-      gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
-      this.glBatchStarted = true;
-    }
-    this.glBatchHeightHandle = hHandle; this.glBatchNmHandle = nmHandle;
-    this.glBatchAlbHandle = albHandle; this.glBatchFeHandle = feHandle;
-    return gl;
-  }
-
-  private uploadToroidalRect(
-    renderer: THREE.WebGLRenderer | null, layer: number,
-    tx0: number, tz0: number, w: number, h: number, heightOnly: boolean,
-  ): void {
-    const cw = Math.min(CLIPMAP_TEX_SIZE, Math.max(0, w));
-    const ch = Math.min(CLIPMAP_TEX_SIZE, Math.max(0, h));
-    if (cw === 0 || ch === 0) return;
-
-    this._dirtyStripUploadCount++;
-    if (!renderer) return;
-
-    const standalone = this.glBatchDepth === 0;
-    if (standalone) this.beginGlUploadBatch();
-    try {
-      const gl = this.ensureGlUploadBatch(renderer, heightOnly);
-      if (!gl) return;
-
-      const modX = cw === CLIPMAP_TEX_SIZE ? 0 : wrapTexel(tx0);
-      const w1 = cw === CLIPMAP_TEX_SIZE ? CLIPMAP_TEX_SIZE : Math.min(cw, CLIPMAP_TEX_SIZE - modX);
-      const w2 = cw - w1;
-      const modZ = ch === CLIPMAP_TEX_SIZE ? 0 : wrapTexel(tz0);
-      const h1 = ch === CLIPMAP_TEX_SIZE ? CLIPMAP_TEX_SIZE : Math.min(ch, CLIPMAP_TEX_SIZE - modZ);
-      const h2 = ch - h1;
-
-      this.uploadSubRects(gl, this.glBatchHeightHandle!, this.heightData, 1, gl.RED, gl.FLOAT, this.scratchFloatUpload, layer, modX, w1, w2, modZ, h1, h2);
-      if (!heightOnly) {
-        this.uploadSubRects(gl, this.glBatchNmHandle!, this.normalMaskData, 4, gl.RGBA, gl.UNSIGNED_BYTE, this.scratchRgbaUpload, layer, modX, w1, w2, modZ, h1, h2);
-        this.uploadSubRects(gl, this.glBatchAlbHandle!, this.albedoData, 4, gl.RGBA, gl.UNSIGNED_BYTE, this.scratchRgbaUpload, layer, modX, w1, w2, modZ, h1, h2);
-        this.uploadSubRects(gl, this.glBatchFeHandle!, this.flowElevData, 4, gl.RGBA, gl.UNSIGNED_BYTE, this.scratchRgbaUpload, layer, modX, w1, w2, modZ, h1, h2);
-      }
-    } finally {
-      if (standalone) this.endGlUploadBatch();
-    }
-  }
-
-  private uploadSubRects(
-    gl: WebGL2RenderingContext, handle: WebGLTexture, mirror: Float32Array | Uint8Array,
-    components: 1 | 4, glFormat: number, glType: number, scratch: Float32Array | Uint8Array,
-    layer: number, modX: number, w1: number, w2: number, modZ: number, h1: number, h2: number,
-  ): void {
-    if (this.glBatchBoundHandle !== handle) {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);
-      this.glBatchBoundHandle = handle;
-    }
-    const layerBase = layer * CLIPMAP_LAYER_TEXELS * components;
-    const rowStride = CLIPMAP_TEX_SIZE * components;
-
-    for (let zi = 0; zi < 2; zi++) {
-      const dstZ = zi === 0 ? modZ : 0;
-      const subH = zi === 0 ? h1 : h2;
-      if (subH <= 0) continue;
-      for (let xi = 0; xi < 2; xi++) {
-        const dstX = xi === 0 ? modX : 0;
-        const subW = xi === 0 ? w1 : w2;
-        if (subW <= 0) continue;
-        let view: ArrayBufferView;
-        if (subW === CLIPMAP_TEX_SIZE) {
-          const srcStart = layerBase + dstZ * rowStride;
-          view = mirror.subarray(srcStart, srcStart + rowStride * subH);
-        } else {
-          const rowElems = subW * components;
-          for (let r = 0; r < subH; r++) {
-            const srcOff = layerBase + (dstZ + r) * rowStride + dstX * components;
-            const dstOff = r * rowElems;
-            for (let k = 0; k < rowElems; k++) scratch[dstOff + k] = mirror[srcOff + k]!;
-          }
-          view = scratch.subarray(0, rowElems * subH);
-        }
-        gl.texSubImage3D(
-          gl.TEXTURE_2D_ARRAY, 0, subW === CLIPMAP_TEX_SIZE ? 0 : dstX, dstZ, layer,
-          subW, subH, 1, glFormat, glType, view, 0,
-        );
-        this._gpuUploadCount++;
-      }
-    }
   }
 
   private syncStageColorTable(stageIdTable: readonly string[]): void {

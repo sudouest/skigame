@@ -3,7 +3,6 @@ import { resolveLandmarkWorldYaw } from '../../content/types';
 import { clamp, smoothstep } from '../../core/math';
 import type {
   SegmentLandmarkRequirement,
-  TerrainSegmentView,
   TrailWindowView,
 } from '../../sim/contracts';
 import {
@@ -21,6 +20,7 @@ import {
 } from './landmarkRegistry';
 import type { ProceduralMeshAssets } from './meshFactory';
 import type { SharedToonMaterials } from './toonMaterials';
+import { forEachWindowLandmark } from './trailWindowIterators';
 
 interface ActiveLandmarkRecord {
   id: string;
@@ -113,9 +113,17 @@ export class LandmarkStreamer {
 
   private readonly activeRecords = new Map<string, ActiveLandmarkRecord>();
   private readonly recordPool: ActiveLandmarkRecord[] = [];
-  private readonly activeSegmentsScratch: TerrainSegmentView[] = [];
   private readonly seenIdsScratch = new Set<string>();
   private readonly staleIdsScratch: string[] = [];
+  private readonly visitWindowLandmark = (
+    lm: SegmentLandmarkRequirement,
+    segmentSeed: number,
+    isLookahead: boolean,
+  ): void => {
+    if (isLookahead && this.seenIdsScratch.has(lm.id)) return;
+    this.seenIdsScratch.add(lm.id);
+    this.reconcileLandmark(lm.segmentSeed ?? segmentSeed, lm);
+  };
 
   constructor(
     gfx: GraphicsUtils,
@@ -216,34 +224,8 @@ export class LandmarkStreamer {
     camera?: THREE.Camera,
     windLateral = 0,
   ): void {
-    this.activeSegmentsScratch.length = 0;
-    if (trailWindow.prev) this.activeSegmentsScratch.push(trailWindow.prev);
-    this.activeSegmentsScratch.push(trailWindow.curr);
-    if (trailWindow.nextLeft) this.activeSegmentsScratch.push(trailWindow.nextLeft);
-    if (trailWindow.nextCenter) this.activeSegmentsScratch.push(trailWindow.nextCenter);
-    if (trailWindow.nextRight) this.activeSegmentsScratch.push(trailWindow.nextRight);
-
     this.seenIdsScratch.clear();
-
-    for (let sIdx = 0; sIdx < this.activeSegmentsScratch.length; sIdx++) {
-      const seg = this.activeSegmentsScratch[sIdx]!;
-      const landmarks = seg.landmarks;
-      for (let i = 0; i < landmarks.length; i++) {
-        const lm = landmarks[i]!;
-        this.seenIdsScratch.add(lm.id);
-        this.reconcileLandmark(lm.segmentSeed ?? seg.seed, lm);
-      }
-    }
-
-    const lookahead = trailWindow.lookaheadLandmarks;
-    if (lookahead) {
-      for (let i = 0; i < lookahead.length; i++) {
-        const lm = lookahead[i]!;
-        if (this.seenIdsScratch.has(lm.id)) continue;
-        this.seenIdsScratch.add(lm.id);
-        this.reconcileLandmark(lm.segmentSeed ?? 0, lm);
-      }
-    }
+    forEachWindowLandmark(trailWindow, this.visitWindowLandmark);
 
     this.staleIdsScratch.length = 0;
     for (const id of this.activeRecords.keys()) {

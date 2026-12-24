@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp } from '../../core/math';
+import { orientCameraOffsetBillboard } from './billboardParticlePool';
 import type { GraphicsUtils } from './graphicsUtils';
 
 const BURST_DURATION_SEC = 0.44;
@@ -23,8 +24,6 @@ const COMIC_RAY_SPECS: readonly ComicRaySpec[] = [
   { angleDeg: 286, rIn: 1.1, rOut: 2.32, halfWidth: 0.048 },
   { angleDeg: 324, rIn: 0.98, rOut: 2.14, halfWidth: 0.046 },
 ];
-
-const _toCam = new THREE.Vector3();
 
 function buildComicInkBurstGeometry(): THREE.BufferGeometry {
   const rayCount = COMIC_RAY_SPECS.length;
@@ -160,23 +159,6 @@ export class StumbleBurstVfx {
     const elapsed = clamp(BURST_DURATION_SEC - this.timerSec, 0, BURST_DURATION_SEC);
     const normT = elapsed / BURST_DURATION_SEC;
 
-    const anchorY = skierY + 1.15 * skierScale;
-    _toCam.set(
-      camera.position.x - skierX,
-      camera.position.y - anchorY,
-      camera.position.z - skierZ,
-    );
-    const lenSq = _toCam.lengthSq();
-    if (lenSq > 1e-6) {
-      _toCam.multiplyScalar((0.35 * skierScale) / Math.sqrt(lenSq));
-    } else {
-      _toCam.set(0, 0, 0.35 * skierScale);
-    }
-
-    this.rootGroup.position.set(skierX + _toCam.x, anchorY + _toCam.y, skierZ + _toCam.z);
-    this.rootGroup.quaternion.copy(camera.quaternion);
-    this.rootGroup.rotateZ(this.rollJitterRad);
-
     const punchSplit = 0.075 / BURST_DURATION_SEC;
     let burstScale: number;
     if (normT < punchSplit) {
@@ -187,7 +169,16 @@ export class StumbleBurstVfx {
       const u = (normT - punchSplit) / (1 - punchSplit);
       burstScale = 1.06 + (1.18 - 1.06) * u;
     }
-    this.rootGroup.scale.setScalar(burstScale * skierScale);
+    orientCameraOffsetBillboard(
+      this.rootGroup,
+      skierX,
+      skierY + 1.15 * skierScale,
+      skierZ,
+      camera,
+      0.35 * skierScale,
+      burstScale * skierScale,
+      this.rollJitterRad,
+    );
 
     if (normT <= 0.55) {
       this.material.opacity = 0.95;

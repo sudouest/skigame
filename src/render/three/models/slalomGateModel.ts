@@ -10,6 +10,7 @@ import {
   buildMergedTexturedGeometry,
   createProceduralCanvasTexture,
   makeAtlasTile,
+  paintAtlasTile as paintTile,
   type AtlasTileRect,
   type TexturedGeometryPart,
 } from './proceduralModelUtils';
@@ -127,19 +128,6 @@ vec3 computeSlalomFlagOffset(vec2 flagWave, vec2 flagAnim, out float dZdx) {
   return vec3(dx, dy, dz);
 }
 `;
-
-function paintTile(
-  ctx: CanvasRenderingContext2D,
-  t: AtlasTileRect,
-  paint: (tile: AtlasTileRect) => void,
-): void {
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(t.px, t.py, t.pw, t.ph);
-  ctx.clip();
-  paint(t);
-  ctx.restore();
-}
 
 function drawWoodKnot(
   ctx: CanvasRenderingContext2D,

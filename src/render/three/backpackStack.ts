@@ -1,14 +1,13 @@
 import * as THREE from 'three';
-import { PRESENT_TIERS, resolvePresentTier } from '../../content/presents';
-import type { PresentTier } from '../../content/types';
+import { resolvePresentTier } from '../../content/presents';
 import { clampFinite, finiteOr } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
+import type { GraphicsUtils } from './graphicsUtils';
 import {
-  createPresentModelAssets,
   PRESENT_VISUAL_METRICS,
   type PresentModelAssets,
 } from './models/presentModels';
+import { PresentTierInstancedPool } from './presentTierPool';
 import type { SharedToonMaterials } from './toonMaterials';
 
 const MAX_STACK_SLOTS = 24;
@@ -25,14 +24,7 @@ const _scale = new THREE.Vector3();
  * (`frustumCulled = false`) with zero material cloning and zero per-frame allocations.
  */
 export class BackpackStack {
-  private readonly meshes: Readonly<Record<PresentTier, THREE.InstancedMesh>>;
-  private readonly counts: Record<PresentTier, number> = {
-    common: 0,
-    uncommon: 0,
-    classic: 0,
-    rare: 0,
-    deluxe: 0,
-  };
+  private readonly pool: PresentTierInstancedPool;
   private readonly popTimers = new Float32Array(MAX_STACK_SLOTS);
   private lastCarriedCount = 0;
 
@@ -42,26 +34,11 @@ export class BackpackStack {
     presentAssets: PresentModelAssets | undefined,
     backpackAnchor: THREE.Group,
   ) {
-    const resolvedAssets = presentAssets ?? createPresentModelAssets(gfx, materials);
-    const meshMap = {} as Record<PresentTier, THREE.InstancedMesh>;
-
-    for (let i = 0; i < PRESENT_TIERS.length; i++) {
-      const tier = PRESENT_TIERS[i]!;
-      const mesh = gfx.createInstancedMesh(
-        resolvedAssets.geometries[tier],
-        resolvedAssets.carriedMaterials[tier],
-        MAX_STACK_SLOTS,
-        `BackpackStack_${tier}`,
-      );
-      mesh.frustumCulled = false;
-      mesh.castShadow = true;
-      mesh.receiveShadow = false;
-      mesh.count = 0;
-      backpackAnchor.add(mesh);
-      meshMap[tier] = mesh;
-    }
-
-    this.meshes = meshMap;
+    this.pool = new PresentTierInstancedPool(gfx, materials, presentAssets, backpackAnchor, {
+      labelPrefix: 'BackpackStack',
+      capacity: MAX_STACK_SLOTS,
+      castShadow: true,
+    });
   }
 
   triggerPickupPop(slotIndex: number): void {
@@ -83,9 +60,7 @@ export class BackpackStack {
     const carveSway = clampFinite(simState.currSkier.carveAngleRad * 0.16, -0.35, 0.35, 0);
     const elapsed = finiteOr(simState.elapsedSec, 0);
 
-    for (let i = 0; i < PRESENT_TIERS.length; i++) {
-      this.counts[PRESENT_TIERS[i]!] = 0;
-    }
+    this.pool.beginFrame();
 
     const twoCol = carriedCount > 6;
     let colY0 = 0;
@@ -121,21 +96,9 @@ export class BackpackStack {
       _scale.setScalar(s);
       _mat4.compose(_pos, _quat, _scale);
 
-      const dst = this.counts[tier];
-      if (dst < MAX_STACK_SLOTS) {
-        this.meshes[tier].setMatrixAt(dst, _mat4);
-        this.counts[tier] = dst + 1;
-      }
+      this.pool.push(tier, _mat4);
     }
 
-    for (let i = 0; i < PRESENT_TIERS.length; i++) {
-      const tier = PRESENT_TIERS[i]!;
-      const mesh = this.meshes[tier];
-      const count = this.counts[tier];
-      mesh.count = count;
-      if (count > 0) {
-        markAttributeUploadRange(mesh.instanceMatrix, 0, count * 16);
-      }
-    }
+    this.pool.endFrame();
   }
 }
