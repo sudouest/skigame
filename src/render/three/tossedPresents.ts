@@ -1,14 +1,13 @@
 import * as THREE from 'three';
-import { PRESENT_TIERS, resolvePresentTier } from '../../content/presents';
-import type { PresentTier } from '../../content/types';
-import { clamp, lerp } from '../../core/math';
+import { resolvePresentTier } from '../../content/presents';
+import { clamp, clampFinite, lerp } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
 import {
-  createPresentModelAssets,
   PRESENT_VISUAL_METRICS,
   type PresentModelAssets,
 } from './models/presentModels';
+import { PresentTierInstancedPool } from './presentTierPool';
 import type { SharedToonMaterials } from './toonMaterials';
 
 const MAX_TOSSED_PRESENTS = 64;
@@ -27,14 +26,7 @@ const _scale = new THREE.Vector3();
  */
 export class TossedPresents {
   readonly rootGroup: THREE.Group;
-  private readonly meshes: Readonly<Record<PresentTier, THREE.InstancedMesh>>;
-  private readonly counts: Record<PresentTier, number> = {
-    common: 0,
-    uncommon: 0,
-    classic: 0,
-    rare: 0,
-    deluxe: 0,
-  };
+  private readonly pool: PresentTierInstancedPool;
 
   constructor(
     gfx: GraphicsUtils,
@@ -43,36 +35,17 @@ export class TossedPresents {
   ) {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'TossedPresentsRoot';
-
-    const resolvedAssets = presentAssets ?? createPresentModelAssets(gfx, materials);
-    const meshMap = {} as Record<PresentTier, THREE.InstancedMesh>;
-
-    for (let i = 0; i < PRESENT_TIERS.length; i++) {
-      const tier = PRESENT_TIERS[i]!;
-      const mesh = gfx.createInstancedMesh(
-        resolvedAssets.geometries[tier],
-        resolvedAssets.carriedMaterials[tier],
-        MAX_TOSSED_PRESENTS,
-        `TossedPresents_${tier}`,
-      );
-      mesh.frustumCulled = false;
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.count = 0;
-      this.rootGroup.add(mesh);
-      meshMap[tier] = mesh;
-    }
-
-    this.meshes = meshMap;
+    this.pool = new PresentTierInstancedPool(gfx, materials, presentAssets, this.rootGroup, {
+      labelPrefix: 'TossedPresents',
+      capacity: MAX_TOSSED_PRESENTS,
+      castShadow: false,
+    });
   }
 
   sync(simState: ReadonlySimState, alpha: number): void {
-    const t = clamp(alpha, 0, 1);
+    const t = clampFinite(alpha, 0, 1, 1);
     const tossed = simState.entities.tossedPresents;
-
-    for (let i = 0; i < PRESENT_TIERS.length; i++) {
-      this.counts[PRESENT_TIERS[i]!] = 0;
-    }
+    this.pool.beginFrame();
 
     for (let i = 0; i < tossed.count; i++) {
       const px = lerp(tossed.prevPosX[i]!, tossed.posX[i]!, t);
@@ -99,21 +72,9 @@ export class TossedPresents {
       _scale.setScalar(finalScale);
       _mat4.compose(_pos, _quat, _scale);
 
-      const dst = this.counts[tier];
-      if (dst < MAX_TOSSED_PRESENTS) {
-        this.meshes[tier].setMatrixAt(dst, _mat4);
-        this.counts[tier] = dst + 1;
-      }
+      this.pool.push(tier, _mat4);
     }
 
-    for (let i = 0; i < PRESENT_TIERS.length; i++) {
-      const tier = PRESENT_TIERS[i]!;
-      const mesh = this.meshes[tier];
-      const count = this.counts[tier];
-      mesh.count = count;
-      if (count > 0) {
-        mesh.instanceMatrix.needsUpdate = true;
-      }
-    }
+    this.pool.endFrame();
   }
 }

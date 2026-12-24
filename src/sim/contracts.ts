@@ -451,6 +451,12 @@ export interface SpineView {
   projectXZ(wx: number, wz: number, out: SpineProjectionOut): void;
   evaluatePisteHeight(s: number, x: number, out: PisteHeightOut): void;
   evaluatePisteSurface(s: number, x: number): PisteSurfaceType;
+  evaluatePisteSurfaceWithWidths?(
+    s: number,
+    x: number,
+    halfWidth: number,
+    dividerHalfWidth: number,
+  ): PisteSurfaceType;
 }
 
 export interface WorldDirtyRect {
@@ -655,6 +661,7 @@ export interface TerrainFieldView extends MountainFieldView {
     stepM: number,
     blockOriginY: number,
     out: TerrainGridSampleOut,
+    skipNormals?: boolean,
   ): void;
 }
 
@@ -1346,3 +1353,11 @@ export interface SimEventMap {
 }
 
 export type SimEvents = SimEventMap;
+
+export {
+  evaluateAngelCameraWeight,
+  evaluateWhiteoutClosingIntensity,
+  evaluateWhiteoutOpeningFrame,
+  evaluateWhiteoutTailIntensity,
+  type WhiteoutOpeningSample,
+} from './transitionCurves';

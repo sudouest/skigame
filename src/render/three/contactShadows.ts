@@ -16,13 +16,14 @@ import {
   resolveSkierVisualScale,
   type CharacterScaleTuning,
 } from '../../content/visibilityTuning';
-import { clamp, lerp } from '../../core/math';
+import { clamp, finiteOr, lerp } from '../../core/math';
 import {
   createMountainSampleOut,
   type ReadonlySimState,
+  type TerrainFieldView,
 } from '../../sim/contracts';
 import { CHILD_SHADOW_RADIUS_M } from './characterSpriteAtlas';
-import type { GraphicsUtils } from './graphicsUtils';
+import { hashStringU32, markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import {
   computeGoldenGlowStrength,
   evaluatePresentHoverClearance,
@@ -30,7 +31,6 @@ import {
 } from './models/presentModels';
 import {
   CHILD_SLOT_SPREAD_M,
-  computeDeliveryChildPosition,
   computeDeliveryZoneHash,
   createBillboardAnimPose,
   evaluateChildAnimPose,
@@ -40,6 +40,8 @@ import {
 
 const MAX_SHADOWS = 1024;
 const SHADOW_TEX_SIZE = 64;
+const MAX_CACHED_DELIVERY_CHILDREN = 192;
+const MAX_CACHED_PRESENTS = 1024;
 
 const _mat4 = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
@@ -48,8 +50,91 @@ const _scale = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _normal = new THREE.Vector3();
 const _mountainScratch = createMountainSampleOut();
-const _childPosScratch = { x: 0, y: 0, z: 0 };
 const _childPoseScratch = createBillboardAnimPose('child_idle_0');
+
+/**
+ * Zero-alloc shared cache of DeliveryZone child world placements `(x, y, z)` and terrain normals
+ * `(nx, ny, nz)`, shared between `ContactShadows` and `InstancePools` so steady-state frames
+ * perform **0** per-child terrain evaluations (down from `5 * N`).
+ */
+export class DeliveryChildPlacementCache {
+  readonly posX = new Float32Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly posY = new Float32Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly posZ = new Float32Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly normX = new Float32Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly normY = new Float32Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly normZ = new Float32Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly zoneIndex = new Int16Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly childIndex = new Uint8Array(MAX_CACHED_DELIVERY_CHILDREN);
+  readonly zoneHash = new Uint32Array(MAX_CACHED_DELIVERY_CHILDREN);
+  count = 0;
+
+  private lastWorldGen = -1;
+  private lastRebaseCount = -1;
+  private lastFieldRev = -1;
+  private lastFieldRef: TerrainFieldView | undefined = undefined;
+  private lastZoneCount = -1;
+  private lastSpreadM = NaN;
+  private lastDefHash = 0;
+  private lastChecksum = NaN;
+
+  sync(simState: ReadonlySimState, childSpreadM: number): void {
+    const zones = simState.entities.deliveryZones;
+    const field = simState.mountainField;
+    const fieldRev = field ? field.fieldRevision : -1;
+    let checksum = simState.rebase.offsetX * 1.13 + simState.rebase.offsetZ * 2.17;
+    let defHash = 0;
+    for (let i = 0; i < zones.count; i++) {
+      const k = i + 1;
+      defHash = (Math.imul(defHash, 31) ^ hashStringU32(zones.defIds[i]!)) >>> 0;
+      checksum +=
+        zones.posX[i]! * (0.71 * k) + zones.posY[i]! * (1.37 * k) + zones.posZ[i]! * (0.53 * k) +
+        zones.yawRad[i]! * (2.11 * k) + (zones.segmentIds[i] ?? 0) * (3.13 * k);
+    }
+    if (
+      simState.worldGeneration === this.lastWorldGen && simState.rebase.rebaseCount === this.lastRebaseCount &&
+      fieldRev === this.lastFieldRev && field === this.lastFieldRef &&
+      zones.count === this.lastZoneCount && childSpreadM === this.lastSpreadM &&
+      defHash === this.lastDefHash && checksum === this.lastChecksum
+    ) {
+      return;
+    }
+    this.lastWorldGen = simState.worldGeneration; this.lastRebaseCount = simState.rebase.rebaseCount;
+    this.lastFieldRev = fieldRev; this.lastFieldRef = field;
+    this.lastZoneCount = zones.count; this.lastSpreadM = childSpreadM;
+    this.lastDefHash = defHash; this.lastChecksum = checksum;
+
+    const effectiveSpread = finiteOr(childSpreadM, CHILD_SLOT_SPREAD_M);
+    let out = 0;
+    for (let i = 0; i < zones.count && out < MAX_CACHED_DELIVERY_CHILDREN; i++) {
+      const zoneDef = getDeliveryZoneDef(zones.defIds[i]!);
+      const childCount = zoneDef ? zoneDef.childVisuals.length : 1;
+      const safeZx = finiteOr(zones.posX[i]!, 0);
+      const safeZy = finiteOr(zones.posY[i]!, 0);
+      const safeZz = finiteOr(zones.posZ[i]!, 0);
+      const safeYaw = finiteOr(zones.yawRad[i]!, 0);
+      const cosY = Math.cos(safeYaw), sinY = Math.sin(safeYaw);
+      const zHash = computeDeliveryZoneHash(safeZx, safeZz, simState.rebase.offsetX, simState.rebase.offsetZ, zones.segmentIds[i] ?? 0);
+      const zoneGroundY = field && childCount > 1 ? field.evaluateHeight(safeZx, safeZz) : 0;
+
+      for (let c = 0; c < childCount && out < MAX_CACHED_DELIVERY_CHILDREN; c++) {
+        const spread = (c - (childCount - 1) * 0.5) * effectiveSpread;
+        const cx = safeZx + cosY * spread, cz = safeZz - sinY * spread;
+        let cy = safeZy, nx = 0, ny = 1, nz = 0;
+        if (field) {
+          field.evaluate(cx, cz, _mountainScratch);
+          if (spread !== 0) cy += _mountainScratch.heightY - zoneGroundY;
+          nx = _mountainScratch.normalX; ny = _mountainScratch.normalY; nz = _mountainScratch.normalZ;
+        }
+        this.posX[out] = cx; this.posY[out] = cy; this.posZ[out] = cz;
+        this.normX[out] = nx; this.normY[out] = ny; this.normZ[out] = nz;
+        this.zoneIndex[out] = i; this.childIndex[out] = c; this.zoneHash[out] = zHash;
+        out++;
+      }
+    }
+    this.count = out;
+  }
+}
 
 function createShadowBlobTexture(gfx: GraphicsUtils): THREE.DataTexture {
   const size = SHADOW_TEX_SIZE;
@@ -94,6 +179,18 @@ export class ContactShadows {
   private readonly shadowAlphas: Float32Array;
   private readonly shadowAlphaAttr: THREE.InstancedBufferAttribute;
   private readonly scaleTuning: CharacterScaleTuning;
+  private readonly fallbackChildCache = new DeliveryChildPlacementCache();
+  private readonly presentShadowY = new Float32Array(MAX_CACHED_PRESENTS);
+  private readonly presentAirClearance = new Float32Array(MAX_CACHED_PRESENTS);
+  private readonly presentNormX = new Float32Array(MAX_CACHED_PRESENTS);
+  private readonly presentNormY = new Float32Array(MAX_CACHED_PRESENTS);
+  private readonly presentNormZ = new Float32Array(MAX_CACHED_PRESENTS);
+  private lastPresentWorldGen = -1;
+  private lastPresentRebase = -1;
+  private lastPresentFieldRev = -1;
+  private lastPresentFieldRef: TerrainFieldView | undefined = undefined;
+  private lastPresentCount = -1;
+  private lastPresentChecksum = NaN;
   private activeCount = 0;
 
   constructor(
@@ -205,7 +302,11 @@ diffuseColor.a *= vShadowAlpha;`,
     this.activeCount++;
   }
 
-  sync(simState: ReadonlySimState, alpha: number): void {
+  sync(
+    simState: ReadonlySimState,
+    alpha: number,
+    deliveryChildCache?: DeliveryChildPlacementCache,
+  ): void {
     const t = clamp(alpha, 0, 1);
     this.activeCount = 0;
 
@@ -277,67 +378,36 @@ diffuseColor.a *= vShadowAlpha;`,
 
     const mountainField = simState.mountainField;
 
-    // 4. DeliveryZone Children (prioritized before static presents; terrain-normal aligned + jump fade)
+    // 4. DeliveryZone Children (from shared DeliveryChildPlacementCache — 0 steady-state terrain evals!)
     const childScaleMult = resolveChildScaleMultiplier(this.scaleTuning);
     const childSpreadM = CHILD_SLOT_SPREAD_M * resolveChildSlotSpreadMultiplier(this.scaleTuning);
+    const childCache = deliveryChildCache ?? this.fallbackChildCache;
+    childCache.sync(simState, childSpreadM);
     const zones = simState.entities.deliveryZones;
-    for (let i = 0; i < zones.count; i++) {
+    for (let k = 0; k < childCache.count; k++) {
       if (this.activeCount >= MAX_SHADOWS) break;
-      const zoneDef = getDeliveryZoneDef(zones.defIds[i]!);
-      const childCount = zoneDef ? zoneDef.childVisuals.length : 1;
-      const yaw = zones.yawRad[i]!;
-      const celebTimer = zones.celebratingTimer[i]!;
-      const zoneHash = computeDeliveryZoneHash(
-        zones.posX[i]!,
-        zones.posZ[i]!,
-        simState.rebase.offsetX,
-        simState.rebase.offsetZ,
-        zones.segmentIds[i] ?? 0,
+      const zIdx = childCache.zoneIndex[k]!;
+      const c = childCache.childIndex[k]!;
+      const zoneDef = getDeliveryZoneDef(zones.defIds[zIdx]!);
+      const celebTimer = zones.celebratingTimer[zIdx]!;
+      const variant = resolveChildVariant(zoneDef, c, childCache.zoneHash[k]!);
+      evaluateChildAnimPose(simState.elapsedSec, celebTimer, c, _childPoseScratch, false, variant);
+      const childScale = resolveChildVisualScale(zoneDef, c);
+
+      this.pushShadow(
+        childCache.posX[k]!,
+        childCache.posY[k]!,
+        childCache.posZ[k]!,
+        childCache.normX[k]!,
+        childCache.normY[k]!,
+        childCache.normZ[k]!,
+        CHILD_SHADOW_RADIUS_M * childScale * childScaleMult,
+        _childPoseScratch.offsetY * childScaleMult * 2.2,
+        0.52,
       );
-
-      for (let c = 0; c < childCount; c++) {
-        if (this.activeCount >= MAX_SHADOWS) break;
-        computeDeliveryChildPosition(
-          zones.posX[i]!,
-          zones.posY[i]!,
-          zones.posZ[i]!,
-          yaw,
-          c,
-          childCount,
-          mountainField,
-          _childPosScratch,
-          childSpreadM,
-        );
-        const variant = resolveChildVariant(zoneDef, c, zoneHash);
-        evaluateChildAnimPose(simState.elapsedSec, celebTimer, c, _childPoseScratch, false, variant);
-
-        let nx = 0;
-        let ny = 1;
-        let nz = 0;
-        if (mountainField) {
-          mountainField.evaluate(_childPosScratch.x, _childPosScratch.z, _mountainScratch);
-          nx = _mountainScratch.normalX;
-          ny = _mountainScratch.normalY;
-          nz = _mountainScratch.normalZ;
-        }
-
-        const childScale = resolveChildVisualScale(zoneDef, c);
-
-        this.pushShadow(
-          _childPosScratch.x,
-          _childPosScratch.y,
-          _childPosScratch.z,
-          nx,
-          ny,
-          nz,
-          CHILD_SHADOW_RADIUS_M * childScale * childScaleMult,
-          _childPoseScratch.offsetY * childScaleMult * 2.2,
-          0.52,
-        );
-      }
     }
 
-    // 5. Uncollected presents (terrain-normal aligned with live per-tier & Golden Glow hover clearance)
+    // 5. Uncollected presents (cached ground projection + live per-tier & Golden Glow hover clearance)
     const glowStrength = computeGoldenGlowStrength(simState.goldenGlowRemainingSec);
     let trailFwdX = 0;
     let trailFwdZ = -1;
@@ -355,81 +425,67 @@ diffuseColor.a *= vShadowAlpha;`,
       }
     }
     const presents = simState.entities.presents;
-    for (let i = 0; i < presents.count; i++) {
-      if (this.activeCount >= MAX_SHADOWS) break;
-      if (presents.collected[i]! !== 0) continue;
-      const px = presents.posX[i]!;
-      const py = presents.posY[i]!;
-      const pz = presents.posZ[i]!;
-
-      let nx = presents.normalX[i] ?? 0;
-      let ny = presents.normalY[i] ?? 0;
-      let nz = presents.normalZ[i] ?? 0;
-      let shadowY = py;
-      let airClearance = 0;
-
-      if (mountainField) {
-        mountainField.evaluate(px, pz, _mountainScratch);
-        if (Number.isFinite(_mountainScratch.heightY)) {
-          const drop = py - _mountainScratch.heightY;
-          if (drop > 0.2 && drop < 25) {
-            shadowY = _mountainScratch.heightY;
-            airClearance = drop;
-            nx = _mountainScratch.normalX;
-            ny = _mountainScratch.normalY;
-            nz = _mountainScratch.normalZ;
-          }
-        }
-      }
-
-      const normalValid =
-        Number.isFinite(nx) &&
-        Number.isFinite(ny) &&
-        Number.isFinite(nz) &&
-        nx * nx + ny * ny + nz * nz > 1e-6;
-
-      if (!normalValid) {
+    const presentLimit = Math.min(presents.count, MAX_CACHED_PRESENTS);
+    const pFieldRev = mountainField ? mountainField.fieldRevision : -1;
+    let presentChecksum = 0;
+    for (let i = 0; i < presentLimit; i++) {
+      const k = i + 1;
+      presentChecksum +=
+        presents.posX[i]! * (0.37 * k) + presents.posY[i]! * (0.91 * k) + presents.posZ[i]! * (0.61 * k) +
+        (presents.normalX[i] ?? 0) * (1.23 * k) + (presents.normalY[i] ?? 0) * (1.67 * k) + (presents.normalZ[i] ?? 0) * (2.09 * k);
+    }
+    if (
+      simState.worldGeneration !== this.lastPresentWorldGen || simState.rebase.rebaseCount !== this.lastPresentRebase ||
+      pFieldRev !== this.lastPresentFieldRev || mountainField !== this.lastPresentFieldRef ||
+      presentLimit !== this.lastPresentCount || presentChecksum !== this.lastPresentChecksum
+    ) {
+      this.lastPresentWorldGen = simState.worldGeneration; this.lastPresentRebase = simState.rebase.rebaseCount;
+      this.lastPresentFieldRev = pFieldRev; this.lastPresentFieldRef = mountainField;
+      this.lastPresentCount = presentLimit; this.lastPresentChecksum = presentChecksum;
+      for (let i = 0; i < presentLimit; i++) {
+        const px = presents.posX[i]!, py = presents.posY[i]!, pz = presents.posZ[i]!;
+        let nx = presents.normalX[i] ?? 0, ny = presents.normalY[i] ?? 0, nz = presents.normalZ[i] ?? 0;
+        let shadowY = py, airClearance = 0;
         if (mountainField) {
           mountainField.evaluate(px, pz, _mountainScratch);
-          nx = _mountainScratch.normalX;
-          ny = _mountainScratch.normalY;
-          nz = _mountainScratch.normalZ;
-        } else {
-          nx = 0;
-          ny = 1;
-          nz = 0;
+          const drop = Number.isFinite(_mountainScratch.heightY) ? py - _mountainScratch.heightY : 0;
+          if (drop > 0.2 && drop < 25) {
+            shadowY = _mountainScratch.heightY; airClearance = drop;
+            nx = _mountainScratch.normalX; ny = _mountainScratch.normalY; nz = _mountainScratch.normalZ;
+          }
         }
+        if (!(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz) && nx * nx + ny * ny + nz * nz > 1e-6)) {
+          nx = mountainField ? _mountainScratch.normalX : 0;
+          ny = mountainField ? _mountainScratch.normalY : 1;
+          nz = mountainField ? _mountainScratch.normalZ : 0;
+        }
+        this.presentShadowY[i] = shadowY; this.presentAirClearance[i] = airClearance;
+        this.presentNormX[i] = nx; this.presentNormY[i] = ny; this.presentNormZ[i] = nz;
       }
+    }
 
+    for (let i = 0; i < presentLimit; i++) {
+      if (this.activeCount >= MAX_SHADOWS) break;
+      if (presents.collected[i]! !== 0) continue;
+      const px = presents.posX[i]!, pz = presents.posZ[i]!;
       const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
-      const metrics = PRESENT_VISUAL_METRICS[def.tier];
       const aheadDist = glowStrength > 0 ? (px - skX) * trailFwdX + (pz - skZ) * trailFwdZ : 0;
       const presentGlowStrength = glowStrength > 0 && aheadDist >= -8.0 ? glowStrength : 0;
-      const bobClearance = evaluatePresentHoverClearance(
-        def,
-        presents.bobPhase[i]!,
-        simState.elapsedSec,
-        presentGlowStrength,
-      );
-      const totalClearance = airClearance + bobClearance;
-
+      const totalClearance =
+        this.presentAirClearance[i]! +
+        evaluatePresentHoverClearance(def, presents.bobPhase[i]!, simState.elapsedSec, presentGlowStrength);
       this.pushShadow(
-        px,
-        shadowY,
-        pz,
-        nx,
-        ny,
-        nz,
-        metrics.shadowRadiusM,
-        totalClearance,
+        px, this.presentShadowY[i]!, pz,
+        this.presentNormX[i]!, this.presentNormY[i]!, this.presentNormZ[i]!,
+        PRESENT_VISUAL_METRICS[def.tier].shadowRadiusM, totalClearance,
         totalClearance <= 0.05 ? 0.48 : 0.44,
       );
     }
 
     this.instancedMesh.count = this.activeCount;
     if (this.activeCount > 0) {
-      this.instancedMesh.instanceMatrix.needsUpdate = true;
-      this.shadowAlphaAttr.needsUpdate = true;
+      markAttributeUploadRange(this.instancedMesh.instanceMatrix, 0, this.activeCount * 16);
+      markAttributeUploadRange(this.shadowAlphaAttr, 0, this.activeCount);
     }
   }
 }

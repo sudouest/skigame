@@ -1,10 +1,12 @@
 /// <reference types="vite/client" />
+/// <reference path="../../vite-env.d.ts" />
 import * as THREE from 'three';
-import { clamp, lerp, lerpAngle, smootherstep } from '../../core/math';
+import { clamp, clampFinite, lerp, lerpAngle, smootherstep } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import angelSpritesUrl from './assets/angelSprites.png';
+import angelSpritesUrl from './assets/angelSprites.png?w=512&h=384&cols=4&rows=3&dilate=4&format=webp';
+import { BillboardParticlePool, createSoftPuffTexture } from './billboardParticlePool';
 import type { GraphicsUtils } from './graphicsUtils';
-import { dilateAtlasEdges } from './spriteAtlas';
+import { decodeImageForAtlasDraw, uploadCanvasToFlippedDataTexture } from './spriteAtlas';
 import type { SharedLightingUniforms } from './toonMaterials';
 
 export const ANGEL_SPRITE_COLS = 4;
@@ -13,19 +15,21 @@ export const ANGEL_SPRITE_FRAME_COUNT = 12;
 export const ANGEL_ATLAS_WIDTH = 1024;
 export const ANGEL_ATLAS_HEIGHT = 768;
 
+const ANGEL_RUNTIME_WIDTH = 512;
+const ANGEL_RUNTIME_HEIGHT = 384;
+
 const ANGEL_SPRITE_SIZE_M = 2.65;
 const MAX_ANGEL_FX_PARTICLES = 64;
-const FX_TEX_SIZE = 32;
 const RING_RADIUS_M = 0.95;
 
-const _mat4 = new THREE.Matrix4();
-const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _tiltQuat = new THREE.Quaternion();
 const _fwdAxis = new THREE.Vector3(0, 0, 1);
-const _scale = new THREE.Vector3();
-const _color = new THREE.Color();
 const _upAxis = new THREE.Vector3(0, 1, 0);
+
+function angelFxSizeCurve(u: number): number {
+  return (0.65 + Math.sin(u * Math.PI) * 0.9) * (1 - u * 0.45);
+}
 const _beamStart = new THREE.Vector3();
 const _beamEnd = new THREE.Vector3();
 const _beamMid = new THREE.Vector3();
@@ -107,30 +111,14 @@ export function computeAngelFrameUvRect(
   return out;
 }
 
-function uploadCanvasToFlippedDataTexture(
+function drawAngelFallbackCells(
   ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  dstPixels: Uint8Array,
-  tex: THREE.DataTexture,
+  width = ANGEL_RUNTIME_WIDTH,
+  height = ANGEL_RUNTIME_HEIGHT,
 ): void {
-  const imgData = ctx.getImageData(0, 0, width, height);
-  // Restore RGB into alpha===0 pixels before upload to eliminate black mip/bilinear fringes
-  dilateAtlasEdges(imgData.data, width, height, 6);
-  const rowBytes = width * 4;
-  for (let sy = 0; sy < height; sy++) {
-    const glY = height - 1 - sy;
-    const srcStart = sy * rowBytes;
-    const dstStart = glY * rowBytes;
-    dstPixels.set(imgData.data.subarray(srcStart, srcStart + rowBytes), dstStart);
-  }
-  tex.needsUpdate = true;
-}
-
-function drawAngelFallbackCells(ctx: CanvasRenderingContext2D): void {
-  const cellW = ANGEL_ATLAS_WIDTH / ANGEL_SPRITE_COLS;
-  const cellH = ANGEL_ATLAS_HEIGHT / ANGEL_SPRITE_ROWS;
-  ctx.clearRect(0, 0, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT);
+  const cellW = width / ANGEL_SPRITE_COLS;
+  const cellH = height / ANGEL_SPRITE_ROWS;
+  ctx.clearRect(0, 0, width, height);
   for (let r = 0; r < ANGEL_SPRITE_ROWS; r++) {
     for (let c = 0; c < ANGEL_SPRITE_COLS; c++) {
       const cx = c * cellW + cellW * 0.5;
@@ -150,7 +138,7 @@ function drawAngelFallbackCells(ctx: CanvasRenderingContext2D): void {
       ctx.arc(cx + cellW * 0.02, cy - cellH * 0.22, cellW * 0.08, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = 'rgba(255, 228, 128, 0.65)';
-      ctx.lineWidth = 6;
+      ctx.lineWidth = Math.max(2, width / 170);
       ctx.beginPath();
       ctx.ellipse(cx + cellW * 0.02, cy - cellH * 0.34, cellW * 0.09, cellH * 0.03, 0, 0, Math.PI * 2);
       ctx.stroke();
@@ -180,11 +168,11 @@ function createAngelSpriteTexture(): THREE.Texture {
     return fallback;
   }
 
-  const atlasPixels = new Uint8Array(ANGEL_ATLAS_WIDTH * ANGEL_ATLAS_HEIGHT * 4);
+  const atlasPixels = new Uint8Array(ANGEL_RUNTIME_WIDTH * ANGEL_RUNTIME_HEIGHT * 4);
   const tex = new THREE.DataTexture(
     atlasPixels,
-    ANGEL_ATLAS_WIDTH,
-    ANGEL_ATLAS_HEIGHT,
+    ANGEL_RUNTIME_WIDTH,
+    ANGEL_RUNTIME_HEIGHT,
     THREE.RGBAFormat,
     THREE.UnsignedByteType,
   );
@@ -204,22 +192,43 @@ function createAngelSpriteTexture(): THREE.Texture {
   });
 
   const canvas = document.createElement('canvas');
-  canvas.width = ANGEL_ATLAS_WIDTH;
-  canvas.height = ANGEL_ATLAS_HEIGHT;
+  canvas.width = ANGEL_RUNTIME_WIDTH;
+  canvas.height = ANGEL_RUNTIME_HEIGHT;
   const ctx = canvas.getContext('2d');
 
+  // Paint immediate procedural angel silhouettes before async PNG decode finishes (BUG-ENT-10).
+  if (ctx) {
+    drawAngelFallbackCells(ctx, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
+    uploadCanvasToFlippedDataTexture(
+      ctx,
+      ANGEL_RUNTIME_WIDTH,
+      ANGEL_RUNTIME_HEIGHT,
+      atlasPixels,
+      tex,
+      2,
+    );
+  }
+
+  const isDisposed = (): boolean => disposed;
   const img = new Image();
   img.decoding = 'async';
   img.onload = () => {
     if (disposed || !ctx) return;
-    ctx.clearRect(0, 0, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT);
-    ctx.drawImage(img, 0, 0, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT);
-    uploadCanvasToFlippedDataTexture(ctx, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT, atlasPixels, tex);
+    decodeImageForAtlasDraw(img, isDisposed, (source) => {
+      ctx.clearRect(0, 0, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
+      ctx.drawImage(source, 0, 0, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
+      uploadCanvasToFlippedDataTexture(
+        ctx,
+        ANGEL_RUNTIME_WIDTH,
+        ANGEL_RUNTIME_HEIGHT,
+        atlasPixels,
+        tex,
+        2,
+      );
+    });
   };
   img.onerror = () => {
-    if (disposed || !ctx) return;
-    drawAngelFallbackCells(ctx);
-    uploadCanvasToFlippedDataTexture(ctx, ANGEL_ATLAS_WIDTH, ANGEL_ATLAS_HEIGHT, atlasPixels, tex);
+    // Procedural fallback cells are already painted and uploaded.
   };
   img.src = angelSpritesUrl;
 
@@ -281,34 +290,6 @@ diffuseColor.rgb *= mix(vec3(1.0), uBiomeTint, 0.22) * (1.0 - uBlizzardDim * 0.2
   return mat;
 }
 
-function createSoftSparklePuffTexture(): THREE.DataTexture {
-  const size = FX_TEX_SIZE;
-  const data = new Uint8Array(size * size * 4);
-  const half = (size - 1) * 0.5;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = (x - half) / half;
-      const dy = (y - half) / half;
-      const r = Math.hypot(dx, dy);
-      const falloff = clamp(1 - r, 0, 1);
-      const alpha = Math.round(falloff * falloff * (3 - 2 * falloff) * 238);
-      const idx = (y * size + x) * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = alpha;
-    }
-  }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.name = 'AngelFxPuffTex';
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /**
  * Animated 2.5D flanking angel billboard pair driven by the 4×3 (12-frame)
  * `angelSprites.png` sheet, paired with a warm glowing light ring encircling the
@@ -322,6 +303,7 @@ export class TransitionAngels {
   readonly rightAngelGroup: THREE.Group;
   readonly ringGroup: THREE.Group;
   readonly fxMesh: THREE.InstancedMesh;
+  readonly fxPx: Float32Array;
   readonly leftUvRect = new THREE.Vector4();
   readonly rightUvRect = new THREE.Vector4();
 
@@ -348,19 +330,7 @@ export class TransitionAngels {
   private sparkleAccum = 0;
   private rngState = 0x2c4f8a19;
 
-  private readonly fxPx = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxPy = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxPz = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxVx = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxVy = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxVz = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxAge = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxLife = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxSize = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxCr = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxCg = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private readonly fxCb = new Float32Array(MAX_ANGEL_FX_PARTICLES);
-  private activeFxCount = 0;
+  private readonly fxPool: BillboardParticlePool;
 
   constructor(
     gfx: GraphicsUtils,
@@ -488,27 +458,25 @@ export class TransitionAngels {
     this.rootGroup.add(this.leftBeamMesh, this.rightBeamMesh);
 
     // Pooled sparkle + touchdown snow puff InstancedMesh
-    const fxGeo = new THREE.PlaneGeometry(1, 1);
-    fxGeo.name = 'AngelFxQuadGeo';
-    const fxTex = createSoftSparklePuffTexture();
-    const fxMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      map: fxTex,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      fog: false,
+    const fxTex = createSoftPuffTexture(this.gfx, {
+      name: 'AngelFxPuffTex',
+      size: 32,
+      maxAlpha: 238,
+      alphaGain: 1.0,
+      cache: false,
     });
-    fxMat.name = 'AngelFxMat';
-    this.fxMesh = this.gfx.createInstancedMesh(
-      fxGeo,
-      fxMat,
-      MAX_ANGEL_FX_PARTICLES,
-      'TransitionAngelsFxMesh',
-    );
-    this.fxMesh.renderOrder = 9;
-    this.fxMesh.setColorAt(0, _color.setRGB(1, 1, 1));
-    this.fxMesh.count = 0;
+    this.fxPool = new BillboardParticlePool(this.gfx, {
+      name: 'TransitionAngelsFxMesh',
+      geoName: 'AngelFxQuadGeo',
+      matName: 'AngelFxMat',
+      capacity: MAX_ANGEL_FX_PARTICLES,
+      texture: fxTex,
+      opacity: 0.85,
+      fog: false,
+      renderOrder: 9,
+    });
+    this.fxMesh = this.fxPool.mesh;
+    this.fxPx = this.fxPool.px;
   }
 
   get currentFrameIndex(): number {
@@ -519,11 +487,7 @@ export class TransitionAngels {
   }
 
   handleWorldRebased(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.activeFxCount; i++) {
-      this.fxPx[i] = this.fxPx[i]! - dx;
-      this.fxPy[i] = this.fxPy[i]! - dy;
-      this.fxPz[i] = this.fxPz[i]! - dz;
-    }
+    this.fxPool.shiftOrigin(dx, dy, dz);
   }
 
   reset(): void {
@@ -531,8 +495,7 @@ export class TransitionAngels {
     this.wasDescending = false;
     this.framePhase = 0;
     this.sparkleAccum = 0;
-    this.activeFxCount = 0;
-    this.fxMesh.count = 0;
+    this.fxPool.reset();
     this.leftAngelMat.opacity = 1;
     this.rightAngelMat.opacity = 1;
     this.ringAuraUniforms.uOpacity.value = 0;
@@ -548,7 +511,7 @@ export class TransitionAngels {
     camera: THREE.Camera,
     skierVisualScale = 1,
   ): void {
-    const dt = simState.paused ? 0 : clamp(frameDtSec, 0, 0.08);
+    const dt = simState.paused ? 0 : clampFinite(frameDtSec, 0, 0.08, 0);
     if (dt > 0) {
       this.animClockSec += dt;
     }
@@ -576,7 +539,7 @@ export class TransitionAngels {
 
     if (tr.angelPhase === 'descending') {
       this.wasDescending = true;
-      const t = clamp(alpha, 0, 1);
+      const t = clampFinite(alpha, 0, 1, 1);
       const interpX = lerp(simState.prevSkier.posX, simState.currSkier.posX, t);
       const interpY = lerp(simState.prevSkier.posY, simState.currSkier.posY, t);
       const interpZ = lerp(simState.prevSkier.posZ, simState.currSkier.posZ, t);
@@ -689,7 +652,7 @@ export class TransitionAngels {
       );
     }
 
-    const u = clamp(tr.angelProgress, 0, 1);
+    const u = clampFinite(tr.angelProgress, 0, 1, 0);
     const s = this.lastDepartScale;
     const h = this.lastDepartHeadingRad;
     const rightX = Math.cos(h);
@@ -871,83 +834,12 @@ export class TransitionAngels {
     g: number,
     b: number,
   ): void {
-    let idx = this.activeFxCount;
-    if (idx >= MAX_ANGEL_FX_PARTICLES) {
-      idx = 0;
-    } else {
-      this.activeFxCount++;
-    }
-    this.fxPx[idx] = x;
-    this.fxPy[idx] = y;
-    this.fxPz[idx] = z;
-    this.fxVx[idx] = vx;
-    this.fxVy[idx] = vy;
-    this.fxVz[idx] = vz;
-    this.fxAge[idx] = 0;
-    this.fxLife[idx] = life;
-    this.fxSize[idx] = size;
-    this.fxCr[idx] = r;
-    this.fxCg[idx] = g;
-    this.fxCb[idx] = b;
+    this.fxPool.spawn(x, y, z, vx, vy, vz, life, size, r, g, b);
   }
 
   private stepAndWriteParticles(dt: number, camera: THREE.Camera): void {
-    if (this.activeFxCount === 0) {
-      this.fxMesh.count = 0;
-      return;
-    }
-
     _quat.copy(camera.quaternion);
-    let i = 0;
-    while (i < this.activeFxCount) {
-      const nextAge = this.fxAge[i]! + dt;
-      const life = this.fxLife[i]!;
-      if (nextAge >= life) {
-        const last = --this.activeFxCount;
-        if (i !== last) {
-          this.fxPx[i] = this.fxPx[last]!;
-          this.fxPy[i] = this.fxPy[last]!;
-          this.fxPz[i] = this.fxPz[last]!;
-          this.fxVx[i] = this.fxVx[last]!;
-          this.fxVy[i] = this.fxVy[last]!;
-          this.fxVz[i] = this.fxVz[last]!;
-          this.fxAge[i] = this.fxAge[last]!;
-          this.fxLife[i] = this.fxLife[last]!;
-          this.fxSize[i] = this.fxSize[last]!;
-          this.fxCr[i] = this.fxCr[last]!;
-          this.fxCg[i] = this.fxCg[last]!;
-          this.fxCb[i] = this.fxCb[last]!;
-        }
-        continue;
-      }
-
-      this.fxAge[i] = nextAge;
-      const dampFactor = Math.exp(-2.1 * dt);
-      this.fxVx[i] = this.fxVx[i]! * dampFactor;
-      this.fxVy[i] = this.fxVy[i]! * dampFactor;
-      this.fxVz[i] = this.fxVz[i]! * dampFactor;
-      this.fxPx[i] = this.fxPx[i]! + this.fxVx[i]! * dt;
-      this.fxPy[i] = this.fxPy[i]! + this.fxVy[i]! * dt;
-      this.fxPz[i] = this.fxPz[i]! + this.fxVz[i]! * dt;
-
-      const u = clamp(nextAge / life, 0, 1);
-      const s = this.fxSize[i]! * (0.65 + Math.sin(u * Math.PI) * 0.9) * (1 - u * 0.45);
-      _pos.set(this.fxPx[i]!, this.fxPy[i]!, this.fxPz[i]!);
-      _scale.set(s, s, 1);
-      _mat4.compose(_pos, _quat, _scale);
-      this.fxMesh.setMatrixAt(i, _mat4);
-      _color.setRGB(this.fxCr[i]!, this.fxCg[i]!, this.fxCb[i]!);
-      this.fxMesh.setColorAt(i, _color);
-      i++;
-    }
-
-    this.fxMesh.count = this.activeFxCount;
-    if (this.activeFxCount > 0) {
-      this.fxMesh.instanceMatrix.needsUpdate = true;
-      if (this.fxMesh.instanceColor) {
-        this.fxMesh.instanceColor.needsUpdate = true;
-      }
-    }
+    this.fxPool.step(dt, _quat, 2.1, 0, angelFxSizeCurve);
   }
 
   private nextRand(): number {
@@ -959,6 +851,6 @@ export class TransitionAngels {
 
   dispose(): void {
     this.gfx.disposeObject(this.rootGroup);
-    this.gfx.disposeObject(this.fxMesh);
+    this.fxPool.dispose();
   }
 }

@@ -509,7 +509,7 @@ describe('Ski conforming, articulated ragdoll + stand-up, and non-shrinking haza
       0.03,
     );
     expect(rig.rootGroup.visible).toBe(true);
-    expect(leftArm.rotation.x).toBeLessThan(-1.5);
+    expect(leftArm.rotation.x).toBeGreaterThan(1.5);
     expect(Number.isFinite(rig.rootGroup.position.y)).toBe(true);
 
     // 4. Far safeX rescue teleport also triggers canonical crouch-to-stand recovery

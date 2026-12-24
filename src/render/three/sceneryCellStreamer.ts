@@ -9,6 +9,7 @@ import {
   createMountainSampleOut,
   type MountainColumnOut,
   type MountainSampleOut,
+  type SegmentLandmarkRequirement,
   type SpineView,
   type TerrainFieldView,
   type TerrainSegmentView,
@@ -28,6 +29,7 @@ import {
   type SceneryEnvSignal,
 } from './scenerySelector';
 import type { BillboardFrameName } from './spriteAtlas';
+import { forEachActiveSegment, forEachWindowLandmark } from './trailWindowIterators';
 
 export const SCENERY_CELL_SIZE_M = 32;
 export const DEFAULT_SCENERY_STREAM_BUDGET_MS = 2.0;
@@ -119,9 +121,28 @@ export class SceneryCellStreamer implements SceneryProvider {
   private readonly desiredKeysScratch = new Set<number>();
   private readonly staleKeysScratch: number[] = [];
   private readonly pendingJobsScratch: SceneryCellRecord[] = [];
-  private readonly activeSegmentsScratch: TerrainSegmentView[] = [];
   private readonly candidateSpinesScratch: SpineView[] = [];
   private readonly groundGridScratch = new SpatialGrid<number>(8);
+  private readonly invSegCtx = { old0: -1, old1: -1, old2: -1, old3: -1, old4: -1, ox: 0, oz: 0 };
+  private readonly insLmCtx = { originX: 0, originZ: 0, centerX: 0, centerZ: 0, maxReach: 0 };
+  private readonly visitInvalidateSegment = (seg: TerrainSegmentView): void => {
+    const c = this.invSegCtx;
+    const id = seg.id;
+    if (id !== c.old0 && id !== c.old1 && id !== c.old2 && id !== c.old3 && id !== c.old4) {
+      this.invalidateCellsOverlappingLandmarks(seg.landmarks, c.ox, c.oz);
+    }
+  };
+  private readonly visitInsertLandmark = (
+    lm: SegmentLandmarkRequirement,
+    _segmentSeed: number,
+    isLookahead: boolean,
+    index: number,
+  ): void => {
+    const c = this.insLmCtx;
+    const clearR = Math.max(2.5, lm.clearanceRadius);
+    if (Math.abs(lm.worldX - c.centerX) > c.maxReach + clearR || Math.abs(lm.worldZ - c.centerZ) > c.maxReach + clearR) return;
+    this.groundGridScratch.insert((isLookahead ? 10_000 : 0) + index, lm.worldX - c.originX, lm.worldZ - c.originZ, clearR);
+  };
   private readonly canopyGridScratch = new SpatialGrid<number>(8);
   private readonly rngScratch = new SeededRng(1);
   private readonly envSignalScratch: SceneryEnvSignal = {
@@ -134,11 +155,19 @@ export class SceneryCellStreamer implements SceneryProvider {
   };
 
   private readonly centerCell: [number, number] = [NaN, NaN];
+  private readonly lastLmSegIds = new Int32Array(5).fill(-2);
+  private lastCenterCx = NaN;
+  private lastCenterCz = NaN;
+  private pendingCellCount = 0;
   private _sceneryRevision = 0;
   private lastWorldSeed = -1;
   private lastCurrSegId = -1;
   private lastCurrSegSeed = -1;
   private lastCurrStageId = '';
+  private lastFieldRevision = -1;
+  private lastLmLookaheadLen = -1;
+  private lastLmLookaheadSig = 0;
+  private pendingInvalidationDirty = false;
 
   constructor(options: SceneryCellStreamerOptions = {}) {
     this.nowMs = options.nowMs ?? (() => performance.now());
@@ -160,11 +189,38 @@ export class SceneryCellStreamer implements SceneryProvider {
   }
 
   get queuedCellCount(): number {
-    let pending = 0;
-    for (const rec of this.cells.values()) {
-      if (!rec.populated) pending++;
+    return this.pendingCellCount;
+  }
+
+  invalidateForFieldChange(terrainField: TerrainFieldView): void {
+    const rev = terrainField.fieldRevision;
+    if (this.lastFieldRevision === -1 || rev === this.lastFieldRevision) {
+      this.lastFieldRevision = rev;
+      return;
     }
-    return pending;
+    this.lastFieldRevision = rev;
+    const rects = terrainField.dirtyRects;
+    for (const rec of this.cells.values()) {
+      if (!rec.populated) continue;
+      if (rects.length === 0) {
+        this.invalidateCellRecord(rec);
+        continue;
+      }
+      const cMinX = rec.absCellX * SCENERY_CELL_SIZE_M;
+      const cMinZ = rec.absCellZ * SCENERY_CELL_SIZE_M;
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i]!;
+        if (
+          cMinX + SCENERY_CELL_SIZE_M >= r.minAbsX &&
+          cMinX <= r.maxAbsX &&
+          cMinZ + SCENERY_CELL_SIZE_M >= r.minAbsZ &&
+          cMinZ <= r.maxAbsZ
+        ) {
+          this.invalidateCellRecord(rec);
+          break;
+        }
+      }
+    }
   }
 
   /**
@@ -199,6 +255,9 @@ export class SceneryCellStreamer implements SceneryProvider {
     this.lastCurrSegSeed = curr.seed;
     this.lastCurrStageId = curr.stageId;
 
+    this.invalidateForFieldChange(terrainField);
+    this.invalidateForLandmarkChange(trailWindow, terrainField);
+
     const fwdLen = Math.hypot(camFwdX, camFwdZ);
     const fx = fwdLen > 1e-4 ? camFwdX / fwdLen : 0;
     const fz = fwdLen > 1e-4 ? camFwdZ / fwdLen : -1;
@@ -211,55 +270,80 @@ export class SceneryCellStreamer implements SceneryProvider {
     const centerCx = this.stabilizeCell(biasAbsX, 0);
     const centerCz = this.stabilizeCell(biasAbsZ, 1);
 
-    // 1. Collect desired deterministic cell keys
-    this.desiredKeysScratch.clear();
-    const he = this.halfExtent;
-    for (let cz = centerCz - he; cz <= centerCz + he; cz++) {
-      for (let cx = centerCx - he; cx <= centerCx + he; cx++) {
-        this.desiredKeysScratch.add(packSceneryCellKey(cx, cz));
-      }
+    // Stationary fast-path: skip rebuilding 9x9 Set and 243 hash lookups when neighborhood & cells are clean
+    const neighborhoodMoved = centerCx !== this.lastCenterCx || centerCz !== this.lastCenterCz;
+    if (!neighborhoodMoved && this.pendingCellCount === 0 && !this.pendingInvalidationDirty) {
+      return;
     }
 
-    // 2. Prune stale cells
-    this.staleKeysScratch.length = 0;
-    for (const key of this.cells.keys()) {
-      if (!this.desiredKeysScratch.has(key)) {
-        this.staleKeysScratch.push(key);
-      }
-    }
-    let revisionDirty = false;
-    for (let i = 0; i < this.staleKeysScratch.length; i++) {
-      const key = this.staleKeysScratch[i]!;
-      const rec = this.cells.get(key);
-      if (rec) {
-        if (rec.populated && rec.itemCount > 0) {
-          revisionDirty = true;
-        }
-        this.releaseRecord(rec);
-        this.cells.delete(key);
-      }
-    }
-
-    // 3. Enqueue missing cells and update priorities (closest to skier first)
+    let revisionDirty = this.pendingInvalidationDirty;
+    this.pendingInvalidationDirty = false;
     this.pendingJobsScratch.length = 0;
-    for (let cz = centerCz - he; cz <= centerCz + he; cz++) {
-      for (let cx = centerCx - he; cx <= centerCx + he; cx++) {
-        const key = packSceneryCellKey(cx, cz);
-        const dx = (cx + 0.5) * SCENERY_CELL_SIZE_M - absFocusX;
-        const dz = (cz + 0.5) * SCENERY_CELL_SIZE_M - absFocusZ;
-        const distSq = dx * dx + dz * dz;
-        const dcx = cx - centerCx;
-        const dcz = cz - centerCz;
-        const distCellsSq = dcx * dcx + dcz * dcz;
 
-        let rec = this.cells.get(key);
-        if (!rec) {
-          rec = this.acquireRecord(key, cx, cz);
-          this.cells.set(key, rec);
+    if (neighborhoodMoved) {
+      this.lastCenterCx = centerCx;
+      this.lastCenterCz = centerCz;
+
+      // 1. Collect desired deterministic cell keys
+      this.desiredKeysScratch.clear();
+      const he = this.halfExtent;
+      for (let cz = centerCz - he; cz <= centerCz + he; cz++) {
+        for (let cx = centerCx - he; cx <= centerCx + he; cx++) {
+          this.desiredKeysScratch.add(packSceneryCellKey(cx, cz));
         }
-        rec.priority = distSq;
-        rec.distCellsSq = distCellsSq;
+      }
+
+      // 2. Prune stale cells
+      this.staleKeysScratch.length = 0;
+      for (const key of this.cells.keys()) {
+        if (!this.desiredKeysScratch.has(key)) {
+          this.staleKeysScratch.push(key);
+        }
+      }
+      for (let i = 0; i < this.staleKeysScratch.length; i++) {
+        const key = this.staleKeysScratch[i]!;
+        const rec = this.cells.get(key);
+        if (rec) {
+          if (rec.populated && rec.itemCount > 0) {
+            revisionDirty = true;
+          } else if (!rec.populated) {
+            this.pendingCellCount = Math.max(0, this.pendingCellCount - 1);
+          }
+          this.releaseRecord(rec);
+          this.cells.delete(key);
+        }
+      }
+
+      // 3. Enqueue missing cells and update priorities (closest to skier first)
+      for (let cz = centerCz - he; cz <= centerCz + he; cz++) {
+        for (let cx = centerCx - he; cx <= centerCx + he; cx++) {
+          const key = packSceneryCellKey(cx, cz);
+          const dx = (cx + 0.5) * SCENERY_CELL_SIZE_M - absFocusX;
+          const dz = (cz + 0.5) * SCENERY_CELL_SIZE_M - absFocusZ;
+          const distSq = dx * dx + dz * dz;
+          const dcx = cx - centerCx;
+          const dcz = cz - centerCz;
+          const distCellsSq = dcx * dcx + dcz * dcz;
+
+          let rec = this.cells.get(key);
+          if (!rec) {
+            rec = this.acquireRecord(key, cx, cz);
+            this.cells.set(key, rec);
+            this.pendingCellCount++;
+          }
+          rec.priority = distSq;
+          rec.distCellsSq = distCellsSq;
+          if (!rec.populated) {
+            this.pendingJobsScratch.push(rec);
+          }
+        }
+      }
+    } else if (this.pendingCellCount > 0) {
+      for (const rec of this.cells.values()) {
         if (!rec.populated) {
+          const dx = (rec.absCellX + 0.5) * SCENERY_CELL_SIZE_M - absFocusX;
+          const dz = (rec.absCellZ + 0.5) * SCENERY_CELL_SIZE_M - absFocusZ;
+          rec.priority = dx * dx + dz * dz;
           this.pendingJobsScratch.push(rec);
         }
       }
@@ -302,11 +386,94 @@ export class SceneryCellStreamer implements SceneryProvider {
   clearAll(): void {
     this.centerCell[0] = NaN;
     this.centerCell[1] = NaN;
-    for (const rec of this.cells.values()) {
-      this.releaseRecord(rec);
-    }
+    this.lastCenterCx = NaN;
+    this.lastCenterCz = NaN;
+    this.pendingCellCount = 0;
+    this.lastFieldRevision = -1;
+    this.pendingInvalidationDirty = false;
+    this.lastLmSegIds.fill(-2);
+    this.lastLmLookaheadLen = -1;
+    this.lastLmLookaheadSig = 0;
+    for (const rec of this.cells.values()) this.releaseRecord(rec);
     this.cells.clear();
     this._sceneryRevision++;
+  }
+
+  private invalidateCellRecord(rec: SceneryCellRecord): void {
+    if (!rec.populated) return;
+    if (rec.itemCount > 0) this.pendingInvalidationDirty = true;
+    rec.populated = false;
+    rec.itemCount = 0;
+    this.pendingCellCount++;
+  }
+
+  private invalidateCellsOverlappingLandmarks(
+    landmarks: readonly { readonly worldX: number; readonly worldZ: number; readonly clearanceRadius: number }[],
+    ox: number,
+    oz: number,
+  ): void {
+    for (let i = 0; i < landmarks.length; i++) {
+      const lm = landmarks[i]!;
+      const r = Math.max(2.5, lm.clearanceRadius);
+      const ax = lm.worldX + ox, az = lm.worldZ + oz;
+      for (const rec of this.cells.values()) {
+        if (!rec.populated) continue;
+        const cMinX = rec.absCellX * SCENERY_CELL_SIZE_M;
+        const cMinZ = rec.absCellZ * SCENERY_CELL_SIZE_M;
+        if (cMinX + SCENERY_CELL_SIZE_M >= ax - r && cMinX <= ax + r && cMinZ + SCENERY_CELL_SIZE_M >= az - r && cMinZ <= az + r) {
+          this.invalidateCellRecord(rec);
+        }
+      }
+    }
+  }
+
+  private invalidateForLandmarkChange(trailWindow: TrailWindowView, terrainField: TerrainFieldView): void {
+    const ids0 = trailWindow.prev?.id ?? -1;
+    const ids1 = trailWindow.curr.id;
+    const ids2 = trailWindow.nextLeft?.id ?? -1;
+    const ids3 = trailWindow.nextCenter?.id ?? -1;
+    const ids4 = trailWindow.nextRight?.id ?? -1;
+    const look = trailWindow.lookaheadLandmarks;
+    const lookLen = look?.length ?? 0;
+    const ox = terrainField.originOffsetX, oz = terrainField.originOffsetZ;
+    let lookSig = 0;
+    if (look) {
+      for (let i = 0; i < lookLen; i++) {
+        const lm = look[i]!;
+        const k = i + 1;
+        lookSig += (lm.worldX + ox) * (0.71 * k) + (lm.worldZ + oz) * (1.13 * k) + lm.clearanceRadius * (2.31 * k);
+      }
+    }
+    const prev = this.lastLmSegIds;
+    if (
+      ids0 === prev[0] && ids1 === prev[1] && ids2 === prev[2] &&
+      ids3 === prev[3] && ids4 === prev[4] &&
+      lookLen === this.lastLmLookaheadLen && lookSig === this.lastLmLookaheadSig
+    ) {
+      return;
+    }
+
+    const hadPrev = prev[1] !== -2;
+    const old0 = prev[0]!, old1 = prev[1]!, old2 = prev[2]!, old3 = prev[3]!, old4 = prev[4]!;
+    const oldLookLen = this.lastLmLookaheadLen;
+    const oldLookSig = this.lastLmLookaheadSig;
+    prev[0] = ids0; prev[1] = ids1; prev[2] = ids2; prev[3] = ids3; prev[4] = ids4;
+    this.lastLmLookaheadLen = lookLen;
+    this.lastLmLookaheadSig = lookSig;
+    if (!hadPrev || this.cells.size === 0) return;
+
+    const c = this.invSegCtx;
+    c.old0 = old0;
+    c.old1 = old1;
+    c.old2 = old2;
+    c.old3 = old3;
+    c.old4 = old4;
+    c.ox = ox;
+    c.oz = oz;
+    forEachActiveSegment(trailWindow, this.visitInvalidateSegment);
+    if ((lookLen !== oldLookLen || lookSig !== oldLookSig) && look) {
+      this.invalidateCellsOverlappingLandmarks(look, ox, oz);
+    }
   }
 
   /**
@@ -379,7 +546,10 @@ export class SceneryCellStreamer implements SceneryProvider {
     rec.originY = originY;
     rec.originZ = originZ;
     rec.itemCount = 0;
-    rec.populated = true;
+    if (!rec.populated) {
+      rec.populated = true;
+      this.pendingCellCount = Math.max(0, this.pendingCellCount - 1);
+    }
 
     // Probe 5 anchor points (4 corners + center) to find peak biome density across straddling cells
     let maxDensity = 0;
@@ -547,47 +717,13 @@ export class SceneryCellStreamer implements SceneryProvider {
     centerZ: number,
     cellSize: number,
   ): void {
-    this.activeSegmentsScratch.length = 0;
-    if (trailWindow.prev) this.activeSegmentsScratch.push(trailWindow.prev);
-    this.activeSegmentsScratch.push(trailWindow.curr);
-    if (trailWindow.nextLeft) this.activeSegmentsScratch.push(trailWindow.nextLeft);
-    if (trailWindow.nextCenter) this.activeSegmentsScratch.push(trailWindow.nextCenter);
-    if (trailWindow.nextRight) this.activeSegmentsScratch.push(trailWindow.nextRight);
-
-    const maxReach = cellSize * 0.75 + 16;
-    for (let sIdx = 0; sIdx < this.activeSegmentsScratch.length; sIdx++) {
-      const seg = this.activeSegmentsScratch[sIdx]!;
-      const landmarks = seg.landmarks;
-      for (let i = 0; i < landmarks.length; i++) {
-        const lm = landmarks[i]!;
-        const clearR = Math.max(2.5, lm.clearanceRadius);
-        const dx = lm.worldX - centerX;
-        const dz = lm.worldZ - centerZ;
-        if (Math.abs(dx) > maxReach + clearR || Math.abs(dz) > maxReach + clearR) {
-          continue;
-        }
-        this.groundGridScratch.insert(i, lm.worldX - originX, lm.worldZ - originZ, clearR);
-      }
-    }
-
-    const lookahead = trailWindow.lookaheadLandmarks;
-    if (lookahead) {
-      for (let i = 0; i < lookahead.length; i++) {
-        const lm = lookahead[i]!;
-        const clearR = Math.max(2.5, lm.clearanceRadius);
-        const dx = lm.worldX - centerX;
-        const dz = lm.worldZ - centerZ;
-        if (Math.abs(dx) > maxReach + clearR || Math.abs(dz) > maxReach + clearR) {
-          continue;
-        }
-        this.groundGridScratch.insert(
-          10_000 + i,
-          lm.worldX - originX,
-          lm.worldZ - originZ,
-          clearR,
-        );
-      }
-    }
+    const c = this.insLmCtx;
+    c.originX = originX;
+    c.originZ = originZ;
+    c.centerX = centerX;
+    c.centerZ = centerZ;
+    c.maxReach = cellSize * 0.75 + 16;
+    forEachWindowLandmark(trailWindow, this.visitInsertLandmark);
   }
 
   private createEmptyRecord(): SceneryCellRecord {

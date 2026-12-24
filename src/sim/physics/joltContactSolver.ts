@@ -1,6 +1,6 @@
 import type JoltNS from 'jolt-physics/wasm';
 import { getHazardDef } from '../../content/hazards';
-import { clamp, degToRad } from '../../core/math';
+import { clamp } from '../../core/math';
 import {
   createTerrainGridSampleOut,
   type SpineForkMeta,
@@ -17,19 +17,25 @@ import {
 } from '../entityPools';
 import { DisposableScope, type JoltModule, type JoltRuntime, type JoltWorldSlot } from './joltRuntime';
 import {
+  COS_MAX_CLIMBABLE_SLOPE,
+  MAX_CLIMBABLE_SLOPE_DEG,
+  MAX_CLIMBABLE_SLOPE_RAD,
   MAX_CONTACT_EVENTS_PER_STEP,
   type ContactBodyKind,
   type HeightPatchNormalOut,
+  type PoolPruneKind,
   type WorldContactSolver,
   type WorldMoveRequest,
   type WorldMoveResult,
 } from './worldContactSolver';
 
+export { COS_MAX_CLIMBABLE_SLOPE, MAX_CLIMBABLE_SLOPE_DEG, MAX_CLIMBABLE_SLOPE_RAD };
+
 export const HF_SAMPLES = 64;
 export const HF_STEP_M = 0.5;
 export const HF_HALF_SPAN_M = ((HF_SAMPLES - 1) * HF_STEP_M) * 0.5; // 15.75 m
 // Recenter when skier drifts > 5.5m from patch center (with +2.0m travel lead -> ~7.5m stride, >= 2.25m inside [16..48],
-// keeping the active [16..48] (-7.75m..+8.25m) window predominantly on-piste & uploading only 34x34 via SetHeights!)
+// keeping the active [16..48] (-7.75m..+8.25m) window predominantly on-piste & uploading only 36x36 via SetHeights!)
 export const HF_RECENTER_DIST_M = 5.5;
 const HF_FORWARD_LEAD_M = 2.0;
 const HF_MIN_HEIGHT = -128;
@@ -39,8 +45,8 @@ const HF_MAX_HEIGHT = 128;
 const PATCH_SNAP_M = 2.0;
 const INNER_1M_MIN = 16; // -7.75m (multiple of 4 & mBlockSize=2 so sub-rect SetHeights aligns cleanly!)
 const INNER_1M_MAX = 48; // +8.25m (9x9 = 81 stride-4 nodes; 100% evaluated, stays predominantly on-piste!)
-const SUBRECT_START = INNER_1M_MIN; // 16
-const SUBRECT_COUNT = INNER_1M_MAX - INNER_1M_MIN + 2; // 34 (covers [16..49], 3.5x faster SetHeights!)
+const SUBRECT_START = INNER_1M_MIN - 2; // 14 (even -> matches mBlockSize = 2; includes clamped inner apron [14,15])
+const SUBRECT_COUNT = INNER_1M_MAX - INNER_1M_MIN + 4; // 36 (covers [14..49], even, 1296 floats vs 4096 = 3.16x faster!)
 // Fine adaptive 2m -> 1m -> 0.5m corridor (covers full +/-5m box at any heading + forward travel path!)
 const CORRIDOR_HALF_WIDTH_M = 5.5;
 const CORRIDOR_BACK_M = 5.5;
@@ -69,10 +75,6 @@ const BUBBLE_EXIT_RADIUS_SQ = BUBBLE_EXIT_RADIUS_M * BUBBLE_EXIT_RADIUS_M;
 const BUBBLE_RESYNC_DIST_M = 4.0;
 const BUBBLE_RESYNC_DIST_SQ = BUBBLE_RESYNC_DIST_M * BUBBLE_RESYNC_DIST_M;
 const LISTENER_PROXIMITY_M = 8.0;
-
-export const MAX_CLIMBABLE_SLOPE_DEG = 52;
-export const MAX_CLIMBABLE_SLOPE_RAD = degToRad(MAX_CLIMBABLE_SLOPE_DEG);
-export const COS_MAX_CLIMBABLE_SLOPE = Math.cos(MAX_CLIMBABLE_SLOPE_RAD);
 
 const KIND_NONE = 0;
 const KIND_TERRAIN = 1;
@@ -197,6 +199,7 @@ export class JoltContactSolver implements WorldContactSolver {
   private lastRampCount = -1;
   private lastCreatureCount = -1;
   private lastStructureCount = -1;
+  private prunedBodiesRemoved = 0;
   private hasNearbyObstacle = false;
   private patchHasSteepSlope = false;
 
@@ -598,11 +601,10 @@ export class JoltContactSolver implements WorldContactSolver {
       );
     }
 
-    // 2. Sync active 50-60m body bubble (hazards, ramps, creatures, structures, fork nose bumper)
+    // 2. Sync active 50-60m static body bubble (hazards, ramps, structures)
     const poolCountChanged =
       pools.hazards.count !== this.lastHazardCount ||
       pools.ramps.count !== this.lastRampCount ||
-      pools.creatures.count !== this.lastCreatureCount ||
       pools.structures.count !== this.lastStructureCount;
     const dxB = skierX - this.lastBubbleSyncX;
     const dzB = skierZ - this.lastBubbleSyncZ;
@@ -611,16 +613,20 @@ export class JoltContactSolver implements WorldContactSolver {
       Number.isNaN(this.lastBubbleSyncX) ||
       dxB * dxB + dzB * dzB >= BUBBLE_RESYNC_DIST_SQ
     ) {
-      this.syncStaticAndCreatureBubble(skierX, skierZ, pools);
+      this.syncStaticBubble(skierX, skierZ, pools);
       this.lastBubbleSyncX = skierX;
       this.lastBubbleSyncZ = skierZ;
       this.lastHazardCount = pools.hazards.count;
       this.lastRampCount = pools.ramps.count;
-      this.lastCreatureCount = pools.creatures.count;
       this.lastStructureCount = pools.structures.count;
     }
 
-    // 3. Update kinematic creature poses & velocities every tick (only 0..3 creatures in bubble!)
+    // 3. Always sync patrolling creature bubble (bears can approach a stationary skier)
+    //    and update kinematic creature poses & velocities every tick
+    if (pools.creatures.count > 0 || this.lastCreatureCount > 0) {
+      this.syncCreatureBubble(skierX, skierZ, pools);
+      this.lastCreatureCount = pools.creatures.count;
+    }
     this.updateActiveCreatures(dt, pools);
 
     // 4. Sync fork V-wedge nose bumper cylinder (r = seamNoseRadius)
@@ -889,6 +895,64 @@ export class JoltContactSolver implements WorldContactSolver {
     }
   }
 
+  onPoolSlotRemoved(kind: PoolPruneKind, removedIdx: number, movedFromIdx: number): void {
+    if (this.disposed) return;
+    let map: Int32Array;
+    switch (kind) {
+      case 'hazard':
+        map = this.hazardSlotToBubble;
+        if (this.lastHazardCount > 0) this.lastHazardCount--;
+        break;
+      case 'ramp':
+        map = this.rampSlotToBubble;
+        if (this.lastRampCount > 0) this.lastRampCount--;
+        break;
+      case 'creature':
+        map = this.creatureSlotToBubble;
+        if (this.lastCreatureCount > 0) this.lastCreatureCount--;
+        break;
+      case 'structure':
+        map = this.structureSlotToBubble;
+        if (this.lastStructureCount > 0) this.lastStructureCount--;
+        break;
+    }
+    const remSlot = map[removedIdx]!;
+    if (remSlot >= 0) {
+      this.removeBubbleSlot(remSlot);
+      this.prunedBodiesRemoved++;
+    }
+    if (movedFromIdx !== removedIdx) {
+      const movedSlot = map[movedFromIdx]!;
+      map[removedIdx] = movedSlot;
+      map[movedFromIdx] = -1;
+      if (movedSlot >= 0) {
+        const slot = this.bubbleSlots[movedSlot]!;
+        slot.poolIndex = removedIdx;
+        if (slot.bodyIndex >= 0 && slot.bodyIndex < this.runtime.maxBodies) {
+          this.bodyPoolIdxByIndex[slot.bodyIndex] = removedIdx;
+        }
+      }
+    } else {
+      map[removedIdx] = -1;
+    }
+  }
+
+  finalizePoolsPruned(pools: EntityPools): void {
+    if (this.disposed) return;
+    if (this.lastHazardCount > pools.hazards.count) this.lastHazardCount = pools.hazards.count;
+    if (this.lastRampCount > pools.ramps.count) this.lastRampCount = pools.ramps.count;
+    if (this.lastCreatureCount > pools.creatures.count) {
+      this.lastCreatureCount = pools.creatures.count;
+    }
+    if (this.lastStructureCount > pools.structures.count) {
+      this.lastStructureCount = pools.structures.count;
+    }
+    if (this.prunedBodiesRemoved > 0) {
+      this.prunedBodiesRemoved = 0;
+      this.runtime.physicsSystem.OptimizeBroadPhase();
+    }
+  }
+
   onPoolsPruned(): void {
     if (this.disposed) return;
     this.clearBubbleBodies();
@@ -1002,6 +1066,7 @@ export class JoltContactSolver implements WorldContactSolver {
         2.0,
         newCenterAbsY,
         this.initGridScratch,
+        true,
       );
       const gH = this.initGridScratch.heights;
       const gMin = INNER_1M_MIN >> 2;
@@ -1033,51 +1098,17 @@ export class JoltContactSolver implements WorldContactSolver {
     );
     const spines = this.spinesScratch.length > 0 ? this.spinesScratch : undefined;
 
-    const evalExact = (r: number, c: number): number => {
-      const idx = r * HF_SAMPLES + c;
-      if (dstMask[idx] !== 0) return dst[idx]!;
-      const h =
-        terrain.evaluateHeight(baseWx + c * HF_STEP_M, baseWz + r * HF_STEP_M, spines) +
-        oy -
-        newCenterAbsY;
-      dst[idx] = h;
-      dstMask[idx] = 1;
-      return h;
-    };
-
-    // 2. Full 2.0m lattice across [12..52] ([-9.75m, +10.25m], 11x11 = 121 nodes);
-    //    unreachable outer border [0..11]/[53..63] is C0-clamped in step 6 (zero wasted off-piste border evals!)
+    // 2. Full 2.0m lattice across [16..48] ([-7.75m, +8.25m], 9x9 = 81 nodes);
+    //    unreachable outer border is C0-clamped in step 6 (zero wasted off-piste border evals!)
     for (let r = INNER_1M_MIN; r <= INNER_1M_MAX; r += 4) {
       for (let c = INNER_1M_MIN; c <= INNER_1M_MAX; c += 4) {
-        evalExact(r, c);
+        this.evalExactPatchCell(r, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
       }
     }
 
-    const mdx = this.moveDirX;
-    const mdz = this.moveDirZ;
     const newCenterX = newCenterAbsX - ox;
     const newCenterZ = newCenterAbsZ - oz;
     const reachableHalfSpan = HF_RECENTER_DIST_M + 1.0;
-    // 0: outside, 1: outer corridor / reachable recenter box, 2: <=5.5m tight curvature core, 3: <=3.1m always <=1.0m core
-    const classifyCell = (r: number, c: number): 0 | 1 | 2 | 3 => {
-      const wx = baseWx + c * HF_STEP_M;
-      const wz = baseWz + r * HF_STEP_M;
-      const rx = wx - skierX;
-      const rz = wz - skierZ;
-      const rSq = rx * rx + rz * rz;
-      if (rSq <= CORE_1M_RADIUS_SQ_M) return 3;
-      if (rSq <= CORE_CURV_RADIUS_SQ_M) return 2;
-      if (
-        rSq <= CORRIDOR_ISO_RADIUS_SQ_M ||
-        (Math.abs(wx - newCenterX) <= reachableHalfSpan &&
-          Math.abs(wz - newCenterZ) <= reachableHalfSpan)
-      ) {
-        return 1;
-      }
-      const along = rx * mdx + rz * mdz;
-      if (along < -CORRIDOR_BACK_M || along > CORRIDOR_AHEAD_M) return 0;
-      return Math.abs(-rx * mdz + rz * mdx) <= CORRIDOR_HALF_WIDTH_M ? 1 : 0;
-    };
 
     // 3. Corridor-only curvature-driven 2.0m -> 1.0m subdivision inside [16..48] (4-edge symmetric curvature + twist):
     for (let r = INNER_1M_MIN; r <= INNER_1M_MAX - 4; r += 4) {
@@ -1088,14 +1119,24 @@ export class JoltContactSolver implements WorldContactSolver {
       const hasPrevR = r >= INNER_1M_MIN + 4;
       const hasNextR = r + 8 <= INNER_1M_MAX;
       for (let c = INNER_1M_MIN; c <= INNER_1M_MAX - 4; c += 4) {
-        const tier = classifyCell(r + 2, c + 2);
+        const tier = this.classifyPatchCell(
+          r + 2,
+          c + 2,
+          baseWx,
+          baseWz,
+          skierX,
+          skierZ,
+          newCenterX,
+          newCenterZ,
+          reachableHalfSpan,
+        );
         if (tier === 0) continue;
         if (tier === 3) {
-          evalExact(r, c + 2);
-          evalExact(r + 2, c);
-          evalExact(r + 2, c + 2);
-          evalExact(r + 2, c + 4);
-          evalExact(r + 4, c + 2);
+          this.evalExactPatchCell(r, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 2, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 2, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 2, c + 4, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 4, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
           continue;
         }
         const ct2 = tier === 2 ? ADAPTIVE_CURV_2M_CORE_M : ADAPTIVE_CURV_2M_IN_M;
@@ -1139,11 +1180,11 @@ export class JoltContactSolver implements WorldContactSolver {
           }
         }
         if (need1m) {
-          evalExact(r, c + 2);
-          evalExact(r + 2, c);
-          evalExact(r + 2, c + 2);
-          evalExact(r + 2, c + 4);
-          evalExact(r + 4, c + 2);
+          this.evalExactPatchCell(r, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 2, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 2, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 2, c + 4, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 4, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
         }
       }
     }
@@ -1157,7 +1198,7 @@ export class JoltContactSolver implements WorldContactSolver {
     const footC1 = Math.min(INNER_1M_MAX, sc + FOOT_EXACT_RADIUS_CELLS);
     for (let r = footR0; r <= footR1; r++) {
       for (let c = footC0; c <= footC1; c++) {
-        evalExact(r, c);
+        this.evalExactPatchCell(r, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
       }
     }
 
@@ -1171,7 +1212,17 @@ export class JoltContactSolver implements WorldContactSolver {
       const hasPrevR = r >= INNER_1M_MIN + 2;
       const hasNextR = r + 4 <= INNER_1M_MAX;
       for (let c = INNER_1M_MIN; c <= INNER_1M_MAX - 2; c += 2) {
-        const tier = classifyCell(r + 1, c + 1);
+        const tier = this.classifyPatchCell(
+          r + 1,
+          c + 1,
+          baseWx,
+          baseWz,
+          skierX,
+          skierZ,
+          newCenterX,
+          newCenterZ,
+          reachableHalfSpan,
+        );
         if (tier === 0) continue;
         const ct1 = tier >= 2 ? ADAPTIVE_CURV_1M_CORE_M : ADAPTIVE_CURV_1M_IN_M;
         const tt1 = ct1 * 0.5;
@@ -1233,11 +1284,11 @@ export class JoltContactSolver implements WorldContactSolver {
           }
         }
         if (needSub) {
-          evalExact(r, c + 1);
-          evalExact(r + 1, c);
-          evalExact(r + 1, c + 1);
-          evalExact(r + 1, c + 2);
-          evalExact(r + 2, c + 1);
+          this.evalExactPatchCell(r, c + 1, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 1, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 1, c + 1, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 1, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
+          this.evalExactPatchCell(r + 2, c + 1, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
         }
       }
     }
@@ -1319,16 +1370,25 @@ export class JoltContactSolver implements WorldContactSolver {
         for (let c = 0; c < HF_SAMPLES; c++) dst[dstRow + c] = dst[botSrcRow + c]!;
       }
     } else {
-      // Rolling sub-rect [16..49]: clamp only the single padding row/col 49 from 48
-      const padIdx = INNER_1M_MAX + 1;
+      // Rolling sub-rect [14..49]: clamp inner apron (rows/cols 14,15 from 16) AND outer pad (49 from 48)
+      const padHi = INNER_1M_MAX + 1;
       for (let r = INNER_1M_MIN; r <= INNER_1M_MAX; r++) {
         const fRow = r * HF_SAMPLES;
-        dst[fRow + padIdx] = dst[fRow + INNER_1M_MAX]!;
+        const leftH = dst[fRow + INNER_1M_MIN]!;
+        dst[fRow + INNER_1M_MIN - 2] = leftH;
+        dst[fRow + INNER_1M_MIN - 1] = leftH;
+        dst[fRow + padHi] = dst[fRow + INNER_1M_MAX]!;
       }
-      const srcRow = INNER_1M_MAX * HF_SAMPLES;
-      const padRow = padIdx * HF_SAMPLES;
-      for (let c = INNER_1M_MIN; c <= padIdx; c++) {
-        dst[padRow + c] = dst[srcRow + c]!;
+      const srcTopRow = INNER_1M_MIN * HF_SAMPLES;
+      const srcBotRow = INNER_1M_MAX * HF_SAMPLES;
+      const padTopRow1 = (INNER_1M_MIN - 1) * HF_SAMPLES;
+      const padTopRow2 = (INNER_1M_MIN - 2) * HF_SAMPLES;
+      const padBotRow = padHi * HF_SAMPLES;
+      for (let c = SUBRECT_START; c <= padHi; c++) {
+        const topH = dst[srcTopRow + c]!;
+        dst[padTopRow1 + c] = topH;
+        dst[padTopRow2 + c] = topH;
+        dst[padBotRow + c] = dst[srcBotRow + c]!;
       }
     }
 
@@ -1384,7 +1444,7 @@ export class JoltContactSolver implements WorldContactSolver {
         this.runtime.tempAllocator,
       );
     } else {
-      // Sub-rect SetHeights(16, 16, 34, 34): uploads 1156 samples instead of 4096 (~3.5x faster!)
+      // Sub-rect SetHeights(14, 14, 36, 36): uploads 1296 samples instead of 4096 (~3.16x faster!)
       let wIdx = baseIdx;
       const rEnd = SUBRECT_START + SUBRECT_COUNT;
       const cEnd = SUBRECT_START + SUBRECT_COUNT;
@@ -1417,147 +1477,158 @@ export class JoltContactSolver implements WorldContactSolver {
     }
   }
 
-  private syncStaticAndCreatureBubble(skierX: number, skierZ: number, pools: EntityPools): void {
+  private evalExactPatchCell(
+    r: number,
+    c: number,
+    baseWx: number,
+    baseWz: number,
+    oy: number,
+    newCenterAbsY: number,
+    terrain: TerrainFieldView,
+    spines: readonly SpineView[] | undefined,
+  ): number {
+    const idx = r * HF_SAMPLES + c;
+    const dstMask = this.patchExactScratch;
+    const dst = this.patchHeightsScratch;
+    if (dstMask[idx] !== 0) return dst[idx]!;
+    const h =
+      terrain.evaluateHeight(baseWx + c * HF_STEP_M, baseWz + r * HF_STEP_M, spines) +
+      oy -
+      newCenterAbsY;
+    dst[idx] = h;
+    dstMask[idx] = 1;
+    return h;
+  }
+
+  // 0: outside, 1: outer corridor / reachable recenter box, 2: <=5.5m tight curvature core, 3: <=3.1m always <=1.0m core
+  private classifyPatchCell(
+    r: number,
+    c: number,
+    baseWx: number,
+    baseWz: number,
+    skierX: number,
+    skierZ: number,
+    newCenterX: number,
+    newCenterZ: number,
+    reachableHalfSpan: number,
+  ): 0 | 1 | 2 | 3 {
+    const wx = baseWx + c * HF_STEP_M;
+    const wz = baseWz + r * HF_STEP_M;
+    const rx = wx - skierX;
+    const rz = wz - skierZ;
+    const rSq = rx * rx + rz * rz;
+    if (rSq <= CORE_1M_RADIUS_SQ_M) return 3;
+    if (rSq <= CORE_CURV_RADIUS_SQ_M) return 2;
+    if (
+      rSq <= CORRIDOR_ISO_RADIUS_SQ_M ||
+      (Math.abs(wx - newCenterX) <= reachableHalfSpan &&
+        Math.abs(wz - newCenterZ) <= reachableHalfSpan)
+    ) {
+      return 1;
+    }
+    const mdx = this.moveDirX;
+    const mdz = this.moveDirZ;
+    const along = rx * mdx + rz * mdz;
+    if (along < -CORRIDOR_BACK_M || along > CORRIDOR_AHEAD_M) return 0;
+    return Math.abs(-rx * mdz + rz * mdx) <= CORRIDOR_HALF_WIDTH_M ? 1 : 0;
+  }
+
+  private shouldSpawnBubbleSlot(
+    slotMap: Int32Array,
+    idx: number,
+    dx: number,
+    dz: number,
+    enterRadiusSq: number,
+    exitRadiusSq: number,
+  ): boolean {
+    const distSq = dx * dx + dz * dz;
+    const existingSlot = slotMap[idx]!;
+    if (existingSlot >= 0) {
+      if (distSq > exitRadiusSq) {
+        this.removeBubbleSlot(existingSlot);
+        slotMap[idx] = -1;
+      }
+      return false;
+    }
+    return distSq <= enterRadiusSq;
+  }
+
+  private syncStaticBubble(skierX: number, skierZ: number, pools: EntityPools): void {
     const hazards = pools.hazards;
     for (let i = 0; i < hazards.count; i++) {
-      const dx = hazards.posX[i]! - skierX;
-      const dz = hazards.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
-      const existingSlot = this.hazardSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > BUBBLE_EXIT_RADIUS_SQ) {
-          this.removeBubbleSlot(existingSlot);
-          this.hazardSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= BUBBLE_ENTER_RADIUS_SQ) {
-        const def = getHazardDef(hazards.defIds[i]!);
-        const shapeKind = def?.collider.shape ?? 'cylinder';
-        const r = Math.max(0.1, hazards.radius[i]!);
-        const h = Math.max(0.2, hazards.height[i]!);
-        const shape =
-          shapeKind === 'box' ? this.getOrCreateBoxShape(r, h) : this.getOrCreateCylinderShape(r, h);
-        this.setQuatFromYawPitch(hazards.yawRad[i]!, 0, this.scratchQuat);
-        const slotIdx = this.addBubbleBody(
-          KIND_HAZARD,
-          i,
-          shape,
-          hazards.posX[i]!,
-          hazards.posY[i]!,
-          hazards.posZ[i]!,
-          h * 0.5,
-          this.scratchQuat,
-          this.jolt.EMotionType_Static,
-          this.worldSlot.staticLayer,
-          r,
-        );
-        this.hazardSlotToBubble[i] = slotIdx;
+      if (!this.shouldSpawnBubbleSlot(this.hazardSlotToBubble, i, hazards.posX[i]! - skierX, hazards.posZ[i]! - skierZ, BUBBLE_ENTER_RADIUS_SQ, BUBBLE_EXIT_RADIUS_SQ)) {
+        continue;
       }
+      const def = getHazardDef(hazards.defIds[i]!);
+      const r = Math.max(0.1, hazards.radius[i]!);
+      const h = Math.max(0.2, hazards.height[i]!);
+      const shape = (def?.collider.shape ?? 'cylinder') === 'box' ? this.getOrCreateBoxShape(r, h) : this.getOrCreateCylinderShape(r, h);
+      this.setQuatFromYawPitch(hazards.yawRad[i]!, 0, this.scratchQuat);
+      this.hazardSlotToBubble[i] = this.addBubbleBody(
+        KIND_HAZARD, i, shape, hazards.posX[i]!, hazards.posY[i]!, hazards.posZ[i]!, h * 0.5,
+        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, r,
+      );
     }
 
     const ramps = pools.ramps;
     for (let i = 0; i < ramps.count; i++) {
-      const dx = ramps.posX[i]! - skierX;
-      const dz = ramps.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
-      const existingSlot = this.rampSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > BUBBLE_EXIT_RADIUS_SQ) {
-          this.removeBubbleSlot(existingSlot);
-          this.rampSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= BUBBLE_ENTER_RADIUS_SQ) {
-        const w = Math.max(0.5, ramps.width[i]!);
-        const h = Math.max(0.2, ramps.height[i]!);
-        const l = Math.max(0.5, ramps.length[i]!);
-        const shape = this.getOrCreateRampWedgeShape(w, h, l);
-        this.setQuatFromYawPitch(ramps.yawRad[i]!, ramps.pitchRad[i]!, this.scratchQuat);
-        const slotIdx = this.addBubbleBody(
-          KIND_RAMP,
-          i,
-          shape,
-          ramps.posX[i]!,
-          ramps.posY[i]!,
-          ramps.posZ[i]!,
-          0,
-          this.scratchQuat,
-          this.jolt.EMotionType_Static,
-          this.worldSlot.staticLayer,
-          Math.hypot(w * 0.5, l * 0.5),
-        );
-        this.rampSlotToBubble[i] = slotIdx;
+      if (!this.shouldSpawnBubbleSlot(this.rampSlotToBubble, i, ramps.posX[i]! - skierX, ramps.posZ[i]! - skierZ, BUBBLE_ENTER_RADIUS_SQ, BUBBLE_EXIT_RADIUS_SQ)) {
+        continue;
       }
-    }
-
-    const creatures = pools.creatures;
-    for (let i = 0; i < creatures.count; i++) {
-      const dx = creatures.posX[i]! - skierX;
-      const dz = creatures.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
-      const existingSlot = this.creatureSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > BUBBLE_EXIT_RADIUS_SQ) {
-          this.removeBubbleSlot(existingSlot);
-          this.creatureSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= BUBBLE_ENTER_RADIUS_SQ) {
-        const r = Math.max(0.2, creatures.radius[i]!);
-        const h = Math.max(r * 2 + 0.1, creatures.height[i]!);
-        const shape = this.getOrCreateCapsuleShape(r, h);
-        const slotIdx = this.addBubbleBody(
-          KIND_CREATURE,
-          i,
-          shape,
-          creatures.posX[i]!,
-          creatures.posY[i]!,
-          creatures.posZ[i]!,
-          h * 0.5,
-          this.identityQuat,
-          this.jolt.EMotionType_Kinematic,
-          this.worldSlot.movingLayer,
-          r,
-        );
-        this.creatureSlotToBubble[i] = slotIdx;
-      }
+      const w = Math.max(0.5, ramps.width[i]!);
+      const h = Math.max(0.2, ramps.height[i]!);
+      const l = Math.max(0.5, ramps.length[i]!);
+      const shape = this.getOrCreateRampWedgeShape(w, h, l);
+      this.setQuatFromYawPitch(ramps.yawRad[i]!, ramps.pitchRad[i]!, this.scratchQuat);
+      this.rampSlotToBubble[i] = this.addBubbleBody(
+        KIND_RAMP, i, shape, ramps.posX[i]!, ramps.posY[i]!, ramps.posZ[i]!, 0,
+        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, Math.hypot(w * 0.5, l * 0.5),
+      );
     }
 
     const structures = pools.structures;
     for (let i = 0; i < structures.count; i++) {
-      const dx = structures.posX[i]! - skierX;
-      const dz = structures.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
       const boundR = Math.max(0.5, structures.boundingRadius[i]!);
       const enterR = BUBBLE_ENTER_RADIUS_M + boundR;
       const exitR = BUBBLE_EXIT_RADIUS_M + boundR;
-      const existingSlot = this.structureSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > exitR * exitR) {
-          this.removeBubbleSlot(existingSlot);
-          this.structureSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= enterR * enterR) {
-        const hw = Math.max(0.2, structures.halfWidth[i]!);
-        const hd = Math.max(0.2, structures.halfDepth[i]!);
-        const h = Math.max(0.5, structures.height[i]!);
-        const skirt = Math.max(0, structures.skirtDepth[i]!);
-        const halfH = (h + skirt) * 0.5;
-        const centerOffsetY = (h - skirt) * 0.5;
-        const shape = this.getOrCreateOrientedBoxShape(hw, halfH, hd);
-        this.setQuatFromYawPitch(structures.yawRad[i]!, 0, this.scratchQuat);
-        const slotIdx = this.addBubbleBody(
-          KIND_STRUCTURE,
-          i,
-          shape,
-          structures.posX[i]!,
-          structures.posY[i]!,
-          structures.posZ[i]!,
-          centerOffsetY,
-          this.scratchQuat,
-          this.jolt.EMotionType_Static,
-          this.worldSlot.staticLayer,
-          boundR,
-        );
-        this.structureSlotToBubble[i] = slotIdx;
+      if (!this.shouldSpawnBubbleSlot(this.structureSlotToBubble, i, structures.posX[i]! - skierX, structures.posZ[i]! - skierZ, enterR * enterR, exitR * exitR)) {
+        continue;
       }
+      const hw = Math.max(0.2, structures.halfWidth[i]!);
+      const hd = Math.max(0.2, structures.halfDepth[i]!);
+      const h = Math.max(0.5, structures.height[i]!);
+      const skirt = Math.max(0, structures.skirtDepth[i]!);
+      const shape = this.getOrCreateOrientedBoxShape(hw, (h + skirt) * 0.5, hd);
+      this.setQuatFromYawPitch(structures.yawRad[i]!, 0, this.scratchQuat);
+      this.structureSlotToBubble[i] = this.addBubbleBody(
+        KIND_STRUCTURE, i, shape, structures.posX[i]!, structures.posY[i]!, structures.posZ[i]!, (h - skirt) * 0.5,
+        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, boundR,
+      );
+    }
+  }
+
+  private syncCreatureBubble(skierX: number, skierZ: number, pools: EntityPools): void {
+    const creatures = pools.creatures;
+    if (this.lastCreatureCount > creatures.count) {
+      for (let i = creatures.count; i < this.lastCreatureCount; i++) {
+        const staleSlot = this.creatureSlotToBubble[i]!;
+        if (staleSlot >= 0) {
+          this.removeBubbleSlot(staleSlot);
+          this.creatureSlotToBubble[i] = -1;
+        }
+      }
+    }
+    for (let i = 0; i < creatures.count; i++) {
+      if (!this.shouldSpawnBubbleSlot(this.creatureSlotToBubble, i, creatures.posX[i]! - skierX, creatures.posZ[i]! - skierZ, BUBBLE_ENTER_RADIUS_SQ, BUBBLE_EXIT_RADIUS_SQ)) {
+        continue;
+      }
+      const r = Math.max(0.2, creatures.radius[i]!);
+      const h = Math.max(r * 2 + 0.1, creatures.height[i]!);
+      const shape = this.getOrCreateCapsuleShape(r, h);
+      this.creatureSlotToBubble[i] = this.addBubbleBody(
+        KIND_CREATURE, i, shape, creatures.posX[i]!, creatures.posY[i]!, creatures.posZ[i]!, h * 0.5,
+        this.identityQuat, this.jolt.EMotionType_Kinematic, this.worldSlot.movingLayer, r,
+      );
     }
   }
 
@@ -1755,6 +1826,7 @@ export class JoltContactSolver implements WorldContactSolver {
     this.lastRampCount = -1;
     this.lastCreatureCount = -1;
     this.lastStructureCount = -1;
+    this.prunedBodiesRemoved = 0;
     this.hasNearbyObstacle = false;
   }
 
@@ -1772,19 +1844,9 @@ export class JoltContactSolver implements WorldContactSolver {
   }
 
   private getOrCreateBoxShape(radius: number, height: number): JoltNS.Shape {
-    const key = `box:${Math.round(radius * 1000)}:${Math.round(height * 1000)}`;
-    const cached = this.shapeCache.get(key);
-    if (cached) return cached;
-
     const halfH = Math.max(0.05, height * 0.5);
     const halfD = Math.min(radius, Math.max(0.25, halfH));
-    const convexR = Math.min(0.05, radius * 0.5, halfH * 0.5, halfD * 0.5);
-    const ext = new this.jolt.Vec3(radius, halfH, halfD);
-    const shape = new this.jolt.BoxShape(ext, convexR);
-    this.jolt.destroy(ext);
-    shape.AddRef();
-    this.shapeCache.set(key, shape);
-    return shape;
+    return this.getOrCreateOrientedBoxShape(radius, halfH, halfD);
   }
 
   private getOrCreateOrientedBoxShape(

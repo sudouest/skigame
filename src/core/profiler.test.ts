@@ -44,4 +44,32 @@ describe('Profiler', () => {
     profiler.resetCounters();
     expect(profiler.getCounter('drawCalls')).toBe(0);
   });
+
+  it('ignores NaN and non-finite timing samples without poisoning averages or peaks (BUG-CORE-09)', () => {
+    const profiler = new Profiler({ emaAlpha: Number.NaN });
+    profiler.recordFrameMs(Number.NaN);
+    profiler.recordFrameMs(Infinity);
+    profiler.recordFrameMs(16);
+    profiler.recordSimMs(Number.NaN);
+    profiler.recordSimMs(2, 1);
+    profiler.recordRenderMs(Number.NaN);
+    profiler.recordRenderMs(4);
+    profiler.recordStreamMs(Number.NaN);
+    profiler.recordStreamMs(1);
+    // Subsequent NaN after valid data must also not poison EMA averages
+    profiler.recordFrameMs(Number.NaN);
+    profiler.recordSimMs(Number.NaN);
+    profiler.recordRenderMs(Number.NaN);
+
+    const snap = profiler.getSnapshot();
+    expect(Number.isFinite(snap.avgFrameMs)).toBe(true);
+    expect(Number.isFinite(snap.avgSimMs)).toBe(true);
+    expect(Number.isFinite(snap.avgRenderMs)).toBe(true);
+    expect(snap.avgFrameMs).toBe(16);
+    expect(snap.avgSimMs).toBe(2);
+    expect(snap.avgRenderMs).toBe(4);
+    expect(snap.streamMs).toBe(1);
+    expect(snap.maxFrameMs).toBe(16);
+    expect(snap.fps).toBeCloseTo(62.5, 4);
+  });
 });

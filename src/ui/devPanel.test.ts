@@ -25,7 +25,7 @@ import {
 import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import { GameUI } from './gameUi';
-import { HUD_STYLES } from './styles';
+import { HUD_STYLES } from './__tests__/loadHudStyles';
 import { createLeakCheckStatus, createRenderTelemetryStats } from './types';
 
 class MockClassList {
@@ -80,6 +80,7 @@ class MockElement {
   readonly children: MockElement[] = [];
   readonly classList: MockClassList;
   parentElement: MockElement | null = null;
+  id = '';
   type = '';
   disabled = false;
   value = '';
@@ -628,7 +629,7 @@ describe('GameUI sunset timer scrubbing', () => {
       },
       0,
     );
-    expect(sunMarker.style.left).toBe('25.00%');
+    expect(sunMarker.style.transform).toBe('translate3d(25.00%, 0, 0)');
 
     // Drag past right edge clamps to 1.0
     wrap.dispatch('pointermove', { pointerId: 1, clientX: 380, stopPropagation });
@@ -984,5 +985,33 @@ describe('GameUI sunset timer scrubbing', () => {
     panelWith.dispose();
     expect(resetBtn.listenerCount('click')).toBe(0);
     expect(HUD_STYLES).toContain('.sg-dev-reset-btn');
+  });
+
+  it('normalizes whitespace/case in dev mode prefs and binds stage label for/id (BUG-UI-12)', () => {
+    expect(readSavedDevModePref({ getItem: () => ' TRUE ' })).toBe(true);
+    expect(readSavedDevModePref({ getItem: () => ' 1 ' })).toBe(true);
+    expect(readSavedDevModePref({ getItem: () => ' False ' })).toBe(false);
+    expect(readSavedDevModePref({ getItem: () => ' 0 ' })).toBe(false);
+    expect(resolveDevModeEnabled(false, '?dev=TRUE')).toBe(true);
+    expect(resolveDevModeEnabled(true, '?dev= FALSE ')).toBe(false);
+
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const panel = new DevPanel(
+      mount as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+      },
+      null,
+    );
+    const stageSelect = mount.findByClass('sg-dev-select')!;
+    const labels = mount.findAllByClass('sg-dev-label').filter((el) => el.tagName === 'LABEL');
+    expect(stageSelect.id).toBe('sg-dev-stage-select');
+    expect(labels.some((lbl) => lbl.getAttribute('for') === stageSelect.id)).toBe(true);
+    panel.dispose();
   });
 });

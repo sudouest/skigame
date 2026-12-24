@@ -4,9 +4,18 @@ import type { GraphicsUtils } from '../graphicsUtils';
 import type { ChimneyEmitterAnchor, LandmarkModelDef } from '../landmarkTypes';
 import { createTexturedToonMaterial, type SharedLightingUniforms, type SharedToonMaterials } from '../toonMaterials';
 import {
+  createFolkBuildingLandmarkDef,
+  drawLogBarkTile,
+  drawLogEndTile,
+  drawRoundFrameBeadsTile,
+  drawSnowBankTile,
+  drawVerticalPlanksTile,
+} from './folkBuildingPrimitives';
+import {
   type AtlasTileRect,
   buildMergedColoredGeometry,
   buildMergedTexturedGeometry,
+  buildTriangularPedimentPrismGeometry,
   type ColoredGeometryPart,
   createProceduralCanvasTexture,
   drawFolkStar,
@@ -152,83 +161,31 @@ export function drawFolkCabinAtlas(ctx: CanvasRenderingContext2D): void {
   ctx.lineCap = 'round';
 
   // 1. logBark (0, 0, 512, 256) - warm honey-ochre log grain running horizontally along U
-  {
-    const t = FOLK_CABIN_ATLAS_TILES.logBark;
-    const grad = ctx.createLinearGradient(t.px, t.py, t.px, t.py + t.ph);
-    grad.addColorStop(0, '#a76824');
-    grad.addColorStop(0.22, '#cf8f37');
-    grad.addColorStop(0.55, '#dfa447');
-    grad.addColorStop(0.85, '#ba7929');
-    grad.addColorStop(1, '#8f551a');
-    ctx.fillStyle = grad;
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-
-    ctx.strokeStyle = '#6c3e14';
-    ctx.lineWidth = 2.6;
-    const lines = [28, 64, 98, 134, 174, 210, 236];
-    for (let i = 0; i < lines.length; i++) {
-      const y = t.py + lines[i]!;
-      ctx.beginPath();
-      ctx.moveTo(t.px, y);
-      ctx.bezierCurveTo(t.px + 140, y + (i % 2 === 0 ? 7 : -6), t.px + 340, y + (i % 2 === 0 ? -6 : 7), t.px + t.pw, y);
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = '#5c3310';
-    ctx.lineWidth = 2.5;
-    for (const [kx, ky] of [
+  drawLogBarkTile(ctx, FOLK_CABIN_ATLAS_TILES.logBark, {
+    stops: [
+      [0, '#a76824'],
+      [0.22, '#cf8f37'],
+      [0.55, '#dfa447'],
+      [0.85, '#ba7929'],
+      [1, '#8f551a'],
+    ],
+    grainColor: '#6c3e14',
+    grainWidth: 2.6,
+    grainOffsets: [28, 64, 98, 134, 174, 210, 236],
+    alternateBow: true,
+    knots: [
       [148, 96],
       [365, 168],
-    ]) {
-      ctx.beginPath();
-      ctx.ellipse(t.px + kx!, t.py + ky!, 22, 8, 0.05, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
+    ],
+  });
 
   // 2. logEnd (512, 0, 256, 256) - pale tan circular end-grain with hand-drawn spiral
-  {
-    const t = FOLK_CABIN_ATLAS_TILES.logEnd;
-    ctx.fillStyle = '#5a3215';
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-
-    const cx = t.px + t.pw * 0.5;
-    const cy = t.py + t.ph * 0.5;
-    ctx.fillStyle = '#995e22';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 122, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#dec08e';
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = 7;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 108, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.strokeStyle = '#c49b60';
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 86, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#573317';
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    const turns = 3.2;
-    const steps = 96;
-    for (let i = 0; i <= steps; i++) {
-      const f = i / steps;
-      const ang = f * Math.PI * 2 * turns;
-      const rad = 8 + f * 84;
-      const px = cx + Math.cos(ang) * rad;
-      const py = cy + Math.sin(ang) * rad;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-  }
+  drawLogEndTile(ctx, FOLK_CABIN_ATLAS_TILES.logEnd, {
+    ink,
+    withOuterBarkRing: true,
+    spiralTurns: 3.2,
+    spiralSteps: 96,
+  });
 
   // 3. darkTrim (768, 0, 256, 256) - deep warm chocolate-brown timber frame
   {
@@ -420,33 +377,15 @@ export function drawFolkCabinAtlas(ctx: CanvasRenderingContext2D): void {
   // 8. doorPlanks (512, 512, 256, 256)
   {
     const t = FOLK_CABIN_ATLAS_TILES.doorPlanks;
-    ctx.fillStyle = '#995c2d';
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-
-    for (let i = 0; i < 4; i++) {
-      const px = t.px + i * 64;
-      ctx.fillStyle = i % 2 === 0 ? '#9c5f30' : '#8e5429';
-      ctx.fillRect(px, t.py, 64, t.ph);
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(px, t.py);
-      ctx.lineTo(px, t.py + t.ph);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#6d3e1c';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(px + 22, t.py + 20);
-      ctx.lineTo(px + 20, t.py + t.ph - 20);
-      ctx.moveTo(px + 44, t.py + 35);
-      ctx.lineTo(px + 46, t.py + t.ph - 18);
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = 8;
-    ctx.strokeRect(t.px + 4, t.py + 4, t.pw - 8, t.ph - 8);
+    drawVerticalPlanksTile(ctx, t, {
+      baseColor: '#995c2d',
+      evenColor: '#9c5f30',
+      oddColor: '#8e5429',
+      plankCount: 4,
+      ink,
+      borderWidth: 8,
+      grainColor: '#6d3e1c',
+    });
 
     ctx.fillStyle = '#f6df98';
     ctx.strokeStyle = ink;
@@ -481,26 +420,14 @@ export function drawFolkCabinAtlas(ctx: CanvasRenderingContext2D): void {
   }
 
   // 10. shedPlanks (0, 768, 256, 256)
-  {
-    const t = FOLK_CABIN_ATLAS_TILES.shedPlanks;
-    ctx.fillStyle = '#8b5127';
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-
-    for (let i = 0; i < 5; i++) {
-      const px = t.px + i * (t.pw / 5);
-      ctx.fillStyle = i % 2 === 0 ? '#8c5328' : '#7d4821';
-      ctx.fillRect(px, t.py, t.pw / 5, t.ph);
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(px, t.py);
-      ctx.lineTo(px, t.py + t.ph);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = 6;
-    ctx.strokeRect(t.px + 3, t.py + 3, t.pw - 6, t.ph - 6);
-  }
+  drawVerticalPlanksTile(ctx, FOLK_CABIN_ATLAS_TILES.shedPlanks, {
+    baseColor: '#8b5127',
+    evenColor: '#8c5328',
+    oddColor: '#7d4821',
+    plankCount: 5,
+    ink,
+    borderWidth: 6,
+  });
 
   // 11. chimneyStone (256, 768, 256, 256)
   {
@@ -527,47 +454,20 @@ export function drawFolkCabinAtlas(ctx: CanvasRenderingContext2D): void {
   }
 
   // 12. roundFrameBeads (512, 768, 256, 256)
-  {
-    const t = FOLK_CABIN_ATLAS_TILES.roundFrameBeads;
-    ctx.fillStyle = '#4c2612';
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-
-    const cx = t.px + t.pw * 0.5;
-    const cy = t.py + t.ph * 0.5;
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = 8;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 118, 0, Math.PI * 2);
-    ctx.stroke();
-
-    const beadCount = 16;
-    const beadR = 98;
-    for (let i = 0; i < beadCount; i++) {
-      const ang = (i / beadCount) * Math.PI * 2;
-      ctx.fillStyle = i % 2 === 0 ? '#ebb434' : '#c93428';
-      ctx.beginPath();
-      ctx.arc(cx + Math.cos(ang) * beadR, cy + Math.sin(ang) * beadR, 7.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
+  drawRoundFrameBeadsTile(ctx, FOLK_CABIN_ATLAS_TILES.roundFrameBeads, '#4c2612', ink, 16, '#ebb434', 7.5);
 
   // 13. snowShadow (768, 768, 256, 256)
-  {
-    const t = FOLK_CABIN_ATLAS_TILES.snowShadow;
-    const grad = ctx.createLinearGradient(t.px, t.py, t.px, t.py + t.ph);
-    grad.addColorStop(0, '#eef5fb');
-    grad.addColorStop(0.55, '#d5e4f0');
-    grad.addColorStop(1, '#bdd2e4');
-    ctx.fillStyle = grad;
-    ctx.fillRect(t.px, t.py, t.pw, t.ph);
-
-    ctx.strokeStyle = '#aac1d6';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(t.px + 24, t.py + 120);
-    ctx.quadraticCurveTo(t.px + 128, t.py + 96, t.px + 232, t.py + 126);
-    ctx.stroke();
-  }
+  drawSnowBankTile(
+    ctx,
+    FOLK_CABIN_ATLAS_TILES.snowShadow,
+    ['#eef5fb', '#d5e4f0', '#bdd2e4'],
+    '#aac1d6',
+    24,
+    120,
+    96,
+    232,
+    126,
+  );
 
   ctx.restore();
 }
@@ -611,59 +511,6 @@ export function createFolkCabinMaterials(
     cabinSmokeTexture: smoke.smokeTexture,
     cabinSmokeMaterial: smoke.smokeMaterial,
   };
-}
-
-/**
- * Builds a closed triangular prism spanning `z in [-halfDepth, +halfDepth]`,
- * `x in [-halfWidth, +halfWidth]` at `baseY`, rising to `(0, apexY)` with outward CCW normals.
- */
-function buildGablePedimentPrismGeometry(
-  halfWidth: number,
-  baseY: number,
-  apexY: number,
-  halfDepth: number,
-): THREE.BufferGeometry {
-  const fL: [number, number, number] = [-halfWidth, baseY, halfDepth];
-  const fR: [number, number, number] = [halfWidth, baseY, halfDepth];
-  const fT: [number, number, number] = [0, apexY, halfDepth];
-  const bL: [number, number, number] = [-halfWidth, baseY, -halfDepth];
-  const bR: [number, number, number] = [halfWidth, baseY, -halfDepth];
-  const bT: [number, number, number] = [0, apexY, -halfDepth];
-
-  const pos: number[] = [];
-  const uv: number[] = [];
-  const geo = new THREE.BufferGeometry();
-
-  const pushTri = (
-    a: [number, number, number],
-    ua: [number, number],
-    b: [number, number, number],
-    ub: [number, number],
-    c: [number, number, number],
-    uc: [number, number],
-  ): void => {
-    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    uv.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
-  };
-
-  pushTri(fL, [0, 0], fR, [1, 0], fT, [0.5, 1]);
-  pushTri(bR, [0, 0], bL, [1, 0], bT, [0.5, 1]);
-  geo.addGroup(0, 6, 0);
-
-  pushTri(fL, [0, 0], fT, [1, 1], bT, [1, 0]);
-  pushTri(fL, [0, 0], bT, [1, 0], bL, [0, 1]);
-
-  pushTri(fR, [0, 0], bT, [1, 0], fT, [1, 1]);
-  pushTri(fR, [0, 0], bR, [0, 1], bT, [1, 0]);
-
-  pushTri(fL, [0, 0], bL, [0, 1], bR, [1, 1]);
-  pushTri(fL, [0, 0], bR, [1, 1], fR, [1, 0]);
-  geo.addGroup(6, 18, 1);
-
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.computeVertexNormals();
-  return geo;
 }
 
 export interface FolkCabinGeometries {
@@ -925,7 +772,7 @@ export function buildFolkCabinGeometries(): FolkCabinGeometries {
 
   // 6. Horizontal decorated frieze beams, snow frieze ledges, gable pediments & beaded round attic windows
   parts.push({
-    geometry: buildGablePedimentPrismGeometry(2.42, 2.82, 4.98, 2.78),
+    geometry: buildTriangularPedimentPrismGeometry(2.42, 2.82, 4.98, 2.78),
     tile: 'gablePediment',
     groupTiles: {
       0: 'gablePediment',
@@ -1173,53 +1020,17 @@ export function createFolkCabinLandmarkDef(
   outlineMaterial?: THREE.Material,
 ): LandmarkModelDef {
   const { cabinGeo, cabinGlowGeo } = buildFolkCabinGeometries();
-  gfx.markAsCache(cabinGeo, cabinGeo.name);
-  gfx.markAsCache(cabinGlowGeo, cabinGlowGeo.name);
-
-  const atlasTex = createProceduralCanvasTexture(
-    gfx,
-    FOLK_CABIN_ATLAS_SIZE,
-    FOLK_CABIN_ATLAS_SIZE,
-    drawFolkCabinAtlas,
-    'FolkCabinAtlasTex',
-    [200, 145, 72, 255],
-  );
-  const cabinMat = createTexturedToonMaterial(
-    gfx,
-    atlasTex,
-    materials.gradientMap,
-    materials.sharedUniforms,
-    'FolkCabinToonMaterial',
-  );
-
-  return {
+  return createFolkBuildingLandmarkDef(gfx, materials, outlineMaterial, {
     id: 'proc:cabin:folk_log',
     poolCapacity: 8,
-    yawPolicy: 'faceTrail',
     smokeAnchors: [FOLK_CABIN_SMOKE_ANCHOR],
-    createInstance: (index) => {
-      const group = new THREE.Group();
-      group.name = `PooledDeliveryCabin_${index}`;
-      const cabinMesh = gfx.createMesh(cabinGeo, cabinMat, `DeliveryCabin_${index}`);
-      cabinMesh.castShadow = true;
-      if (outlineMaterial) {
-        const outlineMesh = gfx.createMesh(
-          cabinGeo,
-          outlineMaterial,
-          `DeliveryCabinOutline_${index}`,
-        );
-        outlineMesh.castShadow = false;
-        group.add(outlineMesh);
-      }
-      const glowMesh = gfx.createMesh(
-        cabinGlowGeo,
-        materials.beaconGlowMaterial,
-        `DeliveryCabinGlow_${index}`,
-      );
-      glowMesh.castShadow = false;
-      group.add(cabinMesh, glowMesh);
-      gfx.markAsCache(group, group.name);
-      return { group };
-    },
-  };
+    buildingGeo: cabinGeo,
+    glowGeo: cabinGlowGeo,
+    atlasSize: FOLK_CABIN_ATLAS_SIZE,
+    drawAtlas: drawFolkCabinAtlas,
+    atlasLabel: 'FolkCabinAtlasTex',
+    atlasFallbackRgba: [200, 145, 72, 255],
+    materialLabel: 'FolkCabinToonMaterial',
+    instancePrefix: 'DeliveryCabin',
+  });
 }

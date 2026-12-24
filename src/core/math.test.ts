@@ -3,11 +3,15 @@ import {
   angleDelta,
   clamp,
   clampAngleAround,
+  clampFinite,
   damp,
   degToRad,
+  finiteOr,
   inverseLerp,
   lerp,
   lerpAngle,
+  nonNegativeFiniteOr,
+  positiveFiniteOr,
   radToDeg,
   smootherstep,
   smoothstep,
@@ -64,5 +68,32 @@ describe('math helpers', () => {
 
     const clampedLeft = clampAngleAround(degToRad(40), a, degToRad(80));
     expect(radToDeg(angleDelta(a, clampedLeft))).toBeCloseTo(-80, 5);
+  });
+
+  it('sanitizes non-finite and out-of-range inputs with canonical finite helpers (ABS-CORE-07)', () => {
+    expect(finiteOr(4.5, 1)).toBe(4.5);
+    expect(finiteOr(undefined, 1)).toBe(1);
+    expect(finiteOr(Number.NaN, 2)).toBe(2);
+    expect(finiteOr(Infinity, 3)).toBe(3);
+    expect(finiteOr(-Infinity, 4)).toBe(4);
+
+    expect(clampFinite(0.5, 0, 1)).toBe(0.5);
+    expect(clampFinite(-2, 0, 1)).toBe(0);
+    expect(clampFinite(5, 0, 1)).toBe(1);
+    expect(clampFinite(Number.NaN, 0, 1)).toBe(0);
+    expect(clampFinite(Number.NaN, 0, 1, 1)).toBe(1);
+    expect(clampFinite(Infinity, 1, 12, 1)).toBe(1);
+
+    expect(positiveFiniteOr(3, 1)).toBe(3);
+    expect(positiveFiniteOr(0, 1)).toBe(1);
+    expect(positiveFiniteOr(-2, 1)).toBe(1);
+    expect(positiveFiniteOr(Number.NaN, 5)).toBe(5);
+    expect(positiveFiniteOr(Infinity, 5)).toBe(5);
+
+    expect(nonNegativeFiniteOr(0, 1)).toBe(0);
+    expect(nonNegativeFiniteOr(2.5, 1)).toBe(2.5);
+    expect(nonNegativeFiniteOr(-0.1, 1)).toBe(1);
+    expect(nonNegativeFiniteOr(Number.NaN, 0)).toBe(0);
+    expect(nonNegativeFiniteOr(Infinity, 0)).toBe(0);
   });
 });

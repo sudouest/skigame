@@ -26,7 +26,13 @@ import {
   CHILD_SPRITE_BASE_HEIGHT_M,
   CHILD_SPRITE_BASE_WIDTH_M,
 } from './characterSpriteAtlas';
-import type { GraphicsUtils } from './graphicsUtils';
+import { DeliveryChildPlacementCache } from './contactShadows';
+import {
+  createInstancedGeometryWithAttrs,
+  hashStringU32,
+  markAttributeUploadRange,
+  type GraphicsUtils,
+} from './graphicsUtils';
 import type { ProceduralMeshAssets } from './meshFactory';
 import {
   computeGoldenGlowStrength,
@@ -62,8 +68,6 @@ import {
 } from './models/slalomGateModel';
 import {
   CHILD_SLOT_SPREAD_M,
-  computeDeliveryChildPosition,
-  computeDeliveryZoneHash,
   createBillboardAnimPose,
   evaluateChildAnimPose,
   evaluateCreatureAnimEntry,
@@ -104,6 +108,7 @@ const _pos = new THREE.Vector3();
 const _vfxPos = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
 const _camTarget = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _camQuat = new THREE.Quaternion();
 const _rollQuat = new THREE.Quaternion();
@@ -115,7 +120,6 @@ const _zAxis = new THREE.Vector3(0, 0, 1);
 const _normal = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _scale = new THREE.Vector3();
-const _childPosScratch = { x: 0, y: 0, z: 0 };
 const _childPoseScratch = createBillboardAnimPose('child_idle_0');
 const _creaturePoseScratch = createBillboardAnimPose('bear_walk');
 const _creatureMetricsScratch: CreatureAnimMetrics = {
@@ -140,30 +144,29 @@ function createBillboardPoolMesh(
   capacity: number,
   label: string,
 ): BillboardMeshWrapper {
-  const instGeo = new THREE.BufferGeometry();
-  instGeo.name = `${label}_InstGeo`;
-  instGeo.index = quadGeo.index;
-  instGeo.setAttribute('position', quadGeo.attributes.position!);
-  instGeo.setAttribute('normal', quadGeo.attributes.normal!);
-  instGeo.setAttribute('uv', quadGeo.attributes.uv!);
-
   const uvRectArray = new Float32Array(capacity * 4);
   const uvRectAttr = new THREE.InstancedBufferAttribute(uvRectArray, 4);
-  uvRectAttr.setUsage(THREE.DynamicDrawUsage);
-  instGeo.setAttribute('aUvRect', uvRectAttr);
-
   const tiltArray = new Float32Array(capacity);
   const tiltAttr = new THREE.InstancedBufferAttribute(tiltArray, 1);
-  tiltAttr.setUsage(THREE.DynamicDrawUsage);
-  instGeo.setAttribute('aTilt', tiltAttr);
-
-  gfx.markAsCache(instGeo, instGeo.name);
+  const instGeo = createInstancedGeometryWithAttrs(gfx, quadGeo, `${label}_InstGeo`, [
+    ['aUvRect', uvRectAttr],
+    ['aTilt', tiltAttr],
+  ]);
 
   const mesh = gfx.createInstancedMesh(instGeo, billboardMat, capacity, label);
   mesh.frustumCulled = false;
   mesh.count = 0;
 
   return { mesh, uvRectArray, uvRectAttr, tiltArray, tiltAttr, capacity };
+}
+
+function markBillboardPool(pool: BillboardMeshWrapper, count: number): void {
+  pool.mesh.count = count;
+  if (count > 0) {
+    markAttributeUploadRange(pool.mesh.instanceMatrix, 0, count * 16);
+    markAttributeUploadRange(pool.uvRectAttr, 0, count * 4);
+    markAttributeUploadRange(pool.tiltAttr, 0, count);
+  }
 }
 
 function writeUvRect(
@@ -211,19 +214,11 @@ function createGlowBillboardPoolMesh(
   renderOrder: number,
   label: string,
 ): GlowBillboardPoolWrapper {
-  const instGeo = new THREE.BufferGeometry();
-  instGeo.name = `${label}_InstGeo`;
-  instGeo.index = quadGeo.index;
-  instGeo.setAttribute('position', quadGeo.attributes.position!);
-  instGeo.setAttribute('normal', quadGeo.attributes.normal!);
-  instGeo.setAttribute('uv', quadGeo.attributes.uv!);
-
   const alphaArray = new Float32Array(capacity);
   const alphaAttr = new THREE.InstancedBufferAttribute(alphaArray, 1);
-  alphaAttr.setUsage(THREE.DynamicDrawUsage);
-  instGeo.setAttribute('aGlowAlpha', alphaAttr);
-
-  gfx.markAsCache(instGeo, instGeo.name);
+  const instGeo = createInstancedGeometryWithAttrs(gfx, quadGeo, `${label}_InstGeo`, [
+    ['aGlowAlpha', alphaAttr],
+  ]);
 
   const mesh = gfx.createInstancedMesh(instGeo, glowMat, capacity, label);
   mesh.frustumCulled = false;
@@ -342,6 +337,7 @@ export class InstancePools {
   private readonly presentDeluxeHalos: GlowBillboardPoolWrapper;
   private readonly presentDeluxeSparkles: GlowBillboardPoolWrapper;
   private readonly presentGlowRings: GlowBillboardPoolWrapper;
+  private readonly presentGlowPoolList: readonly GlowBillboardPoolWrapper[];
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
   private readonly slalomAssets: SlalomGateAssets;
@@ -351,6 +347,7 @@ export class InstancePools {
   private readonly characterBillboards: BillboardMeshWrapper;
   private readonly staticBillboards: BillboardMeshWrapper;
   private readonly scaleTuning: CharacterScaleTuning;
+  private readonly fallbackChildCache = new DeliveryChildPlacementCache();
   private staticPackCount = 0;
   private lastSceneryRevision = -1;
   private lastSceneryProvider: SceneryProvider | null = null;
@@ -359,6 +356,23 @@ export class InstancePools {
   private glowRingSpinRad = 0;
   private slalomWindPhaseRad = 0;
   private slalomWindStrength = 0;
+
+  // Lightweight dirty-tracking keys for static entity pools (hazards, ramps, slalom poles)
+  private lastHazardWorldGen = -1;
+  private lastHazardRebase = -1;
+  private lastHazardCount = -1;
+  private lastHazardStageId = '';
+  private lastHazardDefHash = 0;
+  private lastHazardChecksum = NaN;
+  private lastRampWorldGen = -1;
+  private lastRampRebase = -1;
+  private lastRampCount = -1;
+  private lastRampDefHash = 0;
+  private lastRampChecksum = NaN;
+  private lastSlalomWorldGen = -1;
+  private lastSlalomRebase = -1;
+  private lastSlalomCount = -1;
+  private lastSlalomChecksum = NaN;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
@@ -422,25 +436,32 @@ export class InstancePools {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'InstancePoolsRoot';
 
+    const makePoolMesh = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      cap: number,
+      name: string,
+      castShadow: boolean,
+    ): THREE.InstancedMesh => {
+      const mesh = gfx.createInstancedMesh(geo, mat, cap, name);
+      mesh.frustumCulled = false;
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = false;
+      mesh.count = 0;
+      this.rootGroup.add(mesh);
+      return mesh;
+    };
     const makeOutlinedPair = (
       geo: THREE.BufferGeometry,
       cap: number,
       name: string,
       bodyMaterial: THREE.Material = materials.propToonMaterial,
-    ): [THREE.InstancedMesh, THREE.InstancedMesh] => {
-      const main = gfx.createInstancedMesh(geo, bodyMaterial, cap, name);
-      main.frustumCulled = false;
-      main.castShadow = true;
-      main.receiveShadow = false;
-      main.count = 0;
-      const outline = gfx.createInstancedMesh(geo, outlineMat, cap, `${name}_Outline`);
-      outline.frustumCulled = false;
-      outline.castShadow = false;
-      outline.receiveShadow = false;
-      outline.count = 0;
-      this.rootGroup.add(main, outline);
-      return [main, outline];
-    };
+      outlineGeo: THREE.BufferGeometry = geo,
+      outlineMaterial: THREE.Material = outlineMat,
+    ): [THREE.InstancedMesh, THREE.InstancedMesh] => [
+      makePoolMesh(geo, bodyMaterial, cap, name, true),
+      makePoolMesh(outlineGeo, outlineMaterial, cap, `${name}_Outline`, false),
+    ];
 
     const rockPoolsMap = {} as Record<RockArchetype, RockPoolVariants>;
     const rockList: RockPoolPair[] = [];
@@ -448,28 +469,18 @@ export class InstancePools {
       const archetype = ROCK_ARCHETYPES[i]!;
       const geos = assets.rockModels.variants[archetype];
       const makeRockPool = (snowy: boolean): RockPoolPair => {
-        const snowState = snowy ? 'snowy' : 'bare';
         const geo = snowy ? geos.snowy : geos.bare;
         const [body, outline] = makeOutlinedPair(
-          geo,
-          MAX_ROCKS_PER_VARIANT,
-          `RockPool_${archetype}_${snowState}`,
+          geo, MAX_ROCKS_PER_VARIANT, `RockPool_${archetype}_${snowy ? 'snowy' : 'bare'}`,
         );
         const pair: RockPoolPair = {
-          body,
-          outline,
-          capacity: MAX_ROCKS_PER_VARIANT,
-          staticCapacity: MAX_STATIC_ROCKS_PER_VARIANT,
-          staticCount: 0,
-          dynamicCount: 0,
+          body, outline, capacity: MAX_ROCKS_PER_VARIANT,
+          staticCapacity: MAX_STATIC_ROCKS_PER_VARIANT, staticCount: 0, dynamicCount: 0,
         };
         rockList.push(pair);
         return pair;
       };
-      rockPoolsMap[archetype] = {
-        bare: makeRockPool(false),
-        snowy: makeRockPool(true),
-      };
+      rockPoolsMap[archetype] = { bare: makeRockPool(false), snowy: makeRockPool(true) };
     }
     this.rockPools = rockPoolsMap;
     this.rockPoolList = rockList;
@@ -481,135 +492,35 @@ export class InstancePools {
       const tier = PRESENT_TIERS[i]!;
       const cap = PRESENT_POOL_CAPACITIES[tier];
       const baseGeo = this.presentAssets.geometries[tier];
-      const instGeo = new THREE.BufferGeometry();
-      instGeo.name = `PresentPool_${tier}_InstGeo`;
-      instGeo.index = baseGeo.index;
-      instGeo.setAttribute('position', baseGeo.attributes.position!);
-      instGeo.setAttribute('normal', baseGeo.attributes.normal!);
-      instGeo.setAttribute('uv', baseGeo.attributes.uv!);
-
       const glowArray = new Float32Array(cap);
       const glowAttr = new THREE.InstancedBufferAttribute(glowArray, 1);
-      glowAttr.setUsage(THREE.DynamicDrawUsage);
-      instGeo.setAttribute('aGoldenGlow', glowAttr);
-      gfx.markAsCache(instGeo, instGeo.name);
-
-      const body = gfx.createInstancedMesh(
-        instGeo,
-        this.presentAssets.trailMaterials[tier],
-        cap,
-        `PresentPool_${tier}`,
+      const instGeo = createInstancedGeometryWithAttrs(gfx, baseGeo, `PresentPool_${tier}_InstGeo`, [
+        ['aGoldenGlow', glowAttr],
+      ]);
+      const [body, outline] = makeOutlinedPair(
+        instGeo, cap, `PresentPool_${tier}`, this.presentAssets.trailMaterials[tier], baseGeo,
       );
-      body.frustumCulled = false;
-      body.castShadow = true;
-      body.receiveShadow = false;
-      body.count = 0;
-
-      const outline = gfx.createInstancedMesh(
-        baseGeo,
-        outlineMat,
-        cap,
-        `PresentPool_${tier}_Outline`,
-      );
-      outline.frustumCulled = false;
-      outline.castShadow = false;
-      outline.receiveShadow = false;
-      outline.count = 0;
-      this.rootGroup.add(body, outline);
-
-      const pair: PresentPoolPair = {
-        body,
-        outline,
-        glowArray,
-        glowAttr,
-        capacity: cap,
-        count: 0,
-      };
+      const pair: PresentPoolPair = { body, outline, glowArray, glowAttr, capacity: cap, count: 0 };
       presentPoolsMap[tier] = pair;
       presentList.push(pair);
     }
     this.presentPools = presentPoolsMap;
     this.presentPoolList = presentList;
 
-    this.presentDeluxeHalos = createGlowBillboardPoolMesh(
-      gfx,
-      this.presentAssets.haloQuadGeo,
-      this.presentAssets.haloMaterial,
-      MAX_DELUXE_HALOS,
-      2,
-      'PresentDeluxeHaloPool',
-    );
-    this.presentDeluxeSparkles = createGlowBillboardPoolMesh(
-      gfx,
-      this.presentAssets.sparkleQuadGeo,
-      this.presentAssets.sparkleMaterial,
-      MAX_DELUXE_SPARKLES,
-      3,
-      'PresentDeluxeSparklePool',
-    );
-    this.presentGlowRings = createGlowBillboardPoolMesh(
-      gfx,
-      this.presentAssets.glowRingGeo,
-      this.presentAssets.glowRingMaterial,
-      MAX_GLOW_RINGS,
-      2,
-      'PresentGlowRingPool',
-    );
-    this.rootGroup.add(
-      this.presentDeluxeHalos.mesh,
-      this.presentDeluxeSparkles.mesh,
-      this.presentGlowRings.mesh,
-    );
+    this.presentDeluxeHalos = createGlowBillboardPoolMesh(gfx, this.presentAssets.haloQuadGeo, this.presentAssets.haloMaterial, MAX_DELUXE_HALOS, 2, 'PresentDeluxeHaloPool');
+    this.presentDeluxeSparkles = createGlowBillboardPoolMesh(gfx, this.presentAssets.sparkleQuadGeo, this.presentAssets.sparkleMaterial, MAX_DELUXE_SPARKLES, 3, 'PresentDeluxeSparklePool');
+    this.presentGlowRings = createGlowBillboardPoolMesh(gfx, this.presentAssets.glowRingGeo, this.presentAssets.glowRingMaterial, MAX_GLOW_RINGS, 2, 'PresentGlowRingPool');
+    this.presentGlowPoolList = [this.presentDeluxeHalos, this.presentDeluxeSparkles, this.presentGlowRings];
+    this.rootGroup.add(this.presentDeluxeHalos.mesh, this.presentDeluxeSparkles.mesh, this.presentGlowRings.mesh);
 
     const resolvedRampAssets = rampAssets ?? createSkiRampAssets(gfx, materials);
     const makeRampTriplet = (variant: SkiRampVariant, baseName: string): RampPoolTriplet => {
       const geos = resolvedRampAssets.variants[variant];
       const dims = SKI_RAMP_VARIANT_DIMS[variant];
-      const body = gfx.createInstancedMesh(
-        geos.bodyGeo,
-        resolvedRampAssets.toonMaterial,
-        MAX_RAMPS,
-        baseName,
-      );
-      body.frustumCulled = false;
-      body.castShadow = true;
-      body.receiveShadow = false;
-      body.count = 0;
-
-      const outline = gfx.createInstancedMesh(
-        geos.bodyGeo,
-        outlineMat,
-        MAX_RAMPS,
-        `${baseName}_Outline`,
-      );
-      outline.frustumCulled = false;
-      outline.castShadow = false;
-      outline.receiveShadow = false;
-      outline.count = 0;
-
-      const glow = gfx.createInstancedMesh(
-        geos.glowGeo,
-        resolvedRampAssets.glowMaterial,
-        MAX_RAMPS,
-        `${baseName}_Glow`,
-      );
-      glow.frustumCulled = false;
-      glow.castShadow = false;
-      glow.receiveShadow = false;
-      glow.count = 0;
-
-      this.rootGroup.add(body, outline, glow);
-      return {
-        body,
-        outline,
-        glow,
-        baseW: dims.width,
-        baseH: dims.height,
-        baseL: dims.length,
-        count: 0,
-      };
+      const [body, outline] = makeOutlinedPair(geos.bodyGeo, MAX_RAMPS, baseName, resolvedRampAssets.toonMaterial);
+      const glow = makePoolMesh(geos.glowGeo, resolvedRampAssets.glowMaterial, MAX_RAMPS, `${baseName}_Glow`, false);
+      return { body, outline, glow, baseW: dims.width, baseH: dims.height, baseL: dims.length, count: 0 };
     };
-
     this.rampPools = {
       gentle: makeRampTriplet('gentle', 'RampGentlePool'),
       standard: makeRampTriplet('standard', 'RampPool'),
@@ -619,45 +530,17 @@ export class InstancePools {
 
     this.slalomAssets = createSlalomGateAssets(gfx, materials, outlineMat);
     const maxSlalomPoles = MAX_SLALOM_GATES * 2;
-    const baseSlalomGeo = this.slalomAssets.poleGeo;
-    const slalomInstGeo = new THREE.BufferGeometry();
-    slalomInstGeo.name = 'SlalomPolePool_InstGeo';
-    slalomInstGeo.index = baseSlalomGeo.index;
-    slalomInstGeo.setAttribute('position', baseSlalomGeo.attributes.position!);
-    slalomInstGeo.setAttribute('normal', baseSlalomGeo.attributes.normal!);
-    slalomInstGeo.setAttribute('uv', baseSlalomGeo.attributes.uv!);
-    slalomInstGeo.setAttribute('aSmoothNormal', baseSlalomGeo.attributes.aSmoothNormal!);
-    slalomInstGeo.setAttribute('aFlagWave', baseSlalomGeo.attributes.aFlagWave!);
-
     const phaseArray = new Float32Array(maxSlalomPoles * 2);
     const phaseAttr = new THREE.InstancedBufferAttribute(phaseArray, 2);
-    phaseAttr.setUsage(THREE.DynamicDrawUsage);
-    slalomInstGeo.setAttribute('aFlagPhase', phaseAttr);
-    gfx.markAsCache(slalomInstGeo, slalomInstGeo.name);
-
-    const slalomBody = gfx.createInstancedMesh(
-      slalomInstGeo,
-      this.slalomAssets.toonMaterial,
-      maxSlalomPoles,
-      'SlalomPolePool',
+    const slalomInstGeo = createInstancedGeometryWithAttrs(
+      gfx, this.slalomAssets.poleGeo, 'SlalomPolePool_InstGeo',
+      [['aFlagPhase', phaseAttr]], ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave'],
     );
-    slalomBody.frustumCulled = false;
-    slalomBody.castShadow = true;
-    slalomBody.receiveShadow = false;
-    slalomBody.count = 0;
+    const [slalomBody, slalomOutline] = makeOutlinedPair(
+      slalomInstGeo, maxSlalomPoles, 'SlalomPolePool', this.slalomAssets.toonMaterial,
+      slalomInstGeo, this.slalomAssets.outlineMaterial,
+    );
     slalomBody.customDepthMaterial = this.slalomAssets.depthMaterial;
-
-    const slalomOutline = gfx.createInstancedMesh(
-      slalomInstGeo,
-      this.slalomAssets.outlineMaterial,
-      maxSlalomPoles,
-      'SlalomPolePool_Outline',
-    );
-    slalomOutline.frustumCulled = false;
-    slalomOutline.castShadow = false;
-    slalomOutline.receiveShadow = false;
-    slalomOutline.count = 0;
-    this.rootGroup.add(slalomBody, slalomOutline);
 
     this.slalomPole = {
       body: slalomBody,
@@ -705,6 +588,7 @@ export class InstancePools {
     sceneryProvider: SceneryProvider,
     camera?: THREE.Camera,
     frameDtSec?: number,
+    deliveryChildCache?: DeliveryChildPlacementCache,
   ): void {
     const t = clamp(alpha, 0, 1);
     const elapsed = simState.elapsedSec;
@@ -718,9 +602,14 @@ export class InstancePools {
     const camLookX = lerp(simState.prevCamera.lookAtX, simState.currCamera.lookAtX, t);
     const camLookY = lerp(simState.prevCamera.lookAtY, simState.currCamera.lookAtY, t);
     const camLookZ = lerp(simState.prevCamera.lookAtZ, simState.currCamera.lookAtZ, t);
+    let refFwdX: number;
+    let refFwdZ: number;
     if (camera) {
       _camPos.copy(camera.position);
       _camQuat.copy(camera.quaternion);
+      _camFwd.set(0, 0, -1).applyQuaternion(_camQuat);
+      refFwdX = _camFwd.x;
+      refFwdZ = _camFwd.z;
     } else {
       _camPos.set(camPosX, camPosY, camPosZ);
       _camTarget.set(camLookX, camLookY, camLookZ);
@@ -730,7 +619,14 @@ export class InstancePools {
       } else {
         _camQuat.identity();
       }
+      refFwdX = camLookX - camPosX;
+      refFwdZ = camLookZ - camPosZ;
     }
+    const refFwdLen = Math.hypot(refFwdX, refFwdZ);
+    const camFwdX = refFwdLen > 1e-4 ? refFwdX / refFwdLen : 0;
+    const camFwdZ = refFwdLen > 1e-4 ? refFwdZ / refFwdLen : -1;
+    const camRightX = -camFwdZ;
+    const camRightZ = camFwdX;
 
     // 1. Static Off-Trail Scenery FIRST so static 3D rocks occupy [0..staticCount) cleanly
     const sceneryDirty =
@@ -745,119 +641,153 @@ export class InstancePools {
       }
       sceneryProvider.forEachActiveScenery(this.packStaticSceneryVisitor);
 
-      this.staticBillboards.mesh.count = this.staticPackCount;
-      if (this.staticPackCount > 0) {
-        this.staticBillboards.mesh.instanceMatrix.needsUpdate = true;
-        this.staticBillboards.uvRectAttr.needsUpdate = true;
-        this.staticBillboards.tiltAttr.needsUpdate = true;
-      }
+      markBillboardPool(this.staticBillboards, this.staticPackCount);
     }
 
-    // 2. Hazards (on-piste 3D rock variants packed at [staticCount..staticCount+dynamicCount), pine_tree billboards)
-    for (let p = 0; p < this.rockPoolList.length; p++) {
-      this.rockPoolList[p]!.dynamicCount = 0;
-    }
-    let dynBbCount = 0;
-
+    // 2. Hazards (dirty-tracked; on-piste 3D rock variants packed at [staticCount..total), pine_tree billboards)
     const hazards = simState.entities.hazards;
+    const tw = simState.trailWindow;
+    let hazardChecksum =
+      simState.rebase.offsetX * 0.73 +
+      simState.rebase.offsetZ * 1.19 +
+      (tw.prev?.id ?? -1) * 3.1 +
+      tw.curr.id * 5.3 +
+      (tw.nextLeft?.id ?? -1) * 7.7 +
+      (tw.nextCenter?.id ?? -1) * 11.1 +
+      (tw.nextRight?.id ?? -1) * 13.3;
+    let hazardDefHash = 0;
     for (let i = 0; i < hazards.count; i++) {
-      const defId = hazards.defIds[i]!;
-      const def = getHazardDef(defId);
-      const px = hazards.posX[i]!;
-      const py = hazards.posY[i]!;
-      const pz = hazards.posZ[i]!;
-      const yaw = hazards.yawRad[i]!;
-      const segId = hazards.segmentIds[i] ?? 0;
-      const hazardStageId = resolveSegmentStageId(
-        simState.trailWindow,
-        segId,
-        simState.activeStageId,
-      );
-      const hazardStage = getStageDef(hazardStageId);
-      const hazardFrostedChance =
-        hazardStage?.layout.scenery.frostedPineChance ?? activeFrostedChance;
+      const k = i + 1;
+      hazardDefHash = (Math.imul(hazardDefHash, 31) ^ hashStringU32(hazards.defIds[i]!)) >>> 0;
+      hazardChecksum +=
+        hazards.posX[i]! * (0.41 * k) + hazards.posY[i]! * (0.83 * k) + hazards.posZ[i]! * (0.59 * k) +
+        hazards.yawRad[i]! * (1.27 * k) + hazards.scale[i]! * (2.33 * k) +
+        hazards.radius[i]! * (2.71 * k) + hazards.height[i]! * (3.07 * k) +
+        hazards.normalX[i]! * (3.53 * k) + hazards.normalY[i]! * (4.19 * k) + hazards.normalZ[i]! * (4.63 * k) +
+        (hazards.segmentIds[i] ?? 0) * (1.71 * k);
+    }
+    const hazardsChanged =
+      simState.worldGeneration !== this.lastHazardWorldGen ||
+      simState.rebase.rebaseCount !== this.lastHazardRebase ||
+      hazards.count !== this.lastHazardCount ||
+      simState.activeStageId !== this.lastHazardStageId ||
+      hazardDefHash !== this.lastHazardDefHash ||
+      hazardChecksum !== this.lastHazardChecksum;
 
-      if (defId === 'pine_tree' || def?.visual.kind === 'billboard') {
-        if (dynBbCount >= this.dynamicBillboards.capacity) continue;
-        const hScale = hazards.scale[i] || 1;
+    if (sceneryDirty || hazardsChanged) {
+      this.lastHazardWorldGen = simState.worldGeneration;
+      this.lastHazardRebase = simState.rebase.rebaseCount;
+      this.lastHazardCount = hazards.count;
+      this.lastHazardStageId = simState.activeStageId;
+      this.lastHazardDefHash = hazardDefHash;
+      this.lastHazardChecksum = hazardChecksum;
+
+      for (let p = 0; p < this.rockPoolList.length; p++) {
+        this.rockPoolList[p]!.dynamicCount = 0;
+      }
+      let dynBbCount = 0;
+
+      for (let i = 0; i < hazards.count; i++) {
+        const defId = hazards.defIds[i]!;
+        const def = getHazardDef(defId);
+        const px = hazards.posX[i]!;
+        const py = hazards.posY[i]!;
+        const pz = hazards.posZ[i]!;
+        const yaw = hazards.yawRad[i]!;
+        const segId = hazards.segmentIds[i] ?? 0;
+        const hazardStageId = resolveSegmentStageId(tw, segId, simState.activeStageId);
+        const hazardStage = getStageDef(hazardStageId);
+        const hazardFrostedChance =
+          hazardStage?.layout.scenery.frostedPineChance ?? activeFrostedChance;
+
+        if (defId === 'pine_tree' || def?.visual.kind === 'billboard') {
+          if (dynBbCount >= this.dynamicBillboards.capacity) continue;
+          const hScale = hazards.scale[i] || 1;
+          const absQx = Math.round((px + simState.rebase.offsetX) * 4);
+          const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
+          const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x7f4a7c15) >>> 0);
+          const useFrosted = (hHash & 0xffff) / 65536 < hazardFrostedChance;
+          const pool = useFrosted ? FROSTED_TREE_FRAMES : GREEN_TREE_FRAMES;
+          const frame = pool[(hHash >>> 16) % pool.length]!;
+          const flipX = ((hHash >>> 24) & 1) === 1;
+          const prop = TREE_FRAME_PROPORTIONS[frame];
+          let w: number;
+          let h: number;
+          if (prop) {
+            const baseH = 6.8 * hScale * prop.heightScale;
+            w = baseH * prop.aspect;
+            h = baseH;
+          } else {
+            w = 4.6 * hScale;
+            h = 6.8 * hScale;
+          }
+          _pos.set(px, py, pz);
+          _quat.identity();
+          _scale.set(w, h, 1);
+          _mat4.compose(_pos, _quat, _scale);
+          this.dynamicBillboards.mesh.setMatrixAt(dynBbCount, _mat4);
+          this.dynamicBillboards.tiltArray[dynBbCount] = 0;
+          writeUvRect(
+            this.dynamicBillboards.uvRectArray,
+            dynBbCount,
+            ATLAS_FRAMES[frame],
+            flipX,
+          );
+          dynBbCount++;
+          continue;
+        }
+
         const absQx = Math.round((px + simState.rebase.offsetX) * 4);
         const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
-        const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x7f4a7c15) >>> 0);
-        const useFrosted = (hHash & 0xffff) / 65536 < hazardFrostedChance;
-        const pool = useFrosted ? FROSTED_TREE_FRAMES : GREEN_TREE_FRAMES;
-        const frame = pool[(hHash >>> 16) % pool.length]!;
-        const flipX = ((hHash >>> 24) & 1) === 1;
-        const prop = TREE_FRAME_PROPORTIONS[frame];
-        let w: number;
-        let h: number;
-        if (prop) {
-          const baseH = 6.8 * hScale * prop.heightScale;
-          w = baseH * prop.aspect;
-          h = baseH;
-        } else {
-          w = 4.6 * hScale;
-          h = 6.8 * hScale;
-        }
-        _pos.set(px, py, pz);
-        _quat.identity();
-        _scale.set(w, h, 1);
-        _mat4.compose(_pos, _quat, _scale);
-        this.dynamicBillboards.mesh.setMatrixAt(dynBbCount, _mat4);
-        this.dynamicBillboards.tiltArray[dynBbCount] = 0;
-        writeUvRect(
-          this.dynamicBillboards.uvRectArray,
-          dynBbCount,
-          ATLAS_FRAMES[frame],
-          flipX,
+        const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x5f3759df) >>> 0);
+        const rockStyle = resolveStageRockStyle(hazardStage);
+        const archetype = pickHazardRockArchetype(defId, hHash, rockStyle);
+        const snowy =
+          ((hHash >>> 16) & 0xffff) / 65536 < computeOnPisteRockSnowChance(hazardFrostedChance);
+        const variants = this.rockPools[archetype];
+        const pool = snowy ? variants.snowy : variants.bare;
+
+        const r = hazards.radius[i]! > 0 ? hazards.radius[i]! : (def?.collider.radius ?? 1);
+        const h = hazards.height[i]! > 0 ? hazards.height[i]! : (def?.collider.height ?? 1);
+        computeHazardRockScale(archetype, r, h, 1.0, _scale);
+
+        const unitNy = composeRockQuaternion(
+          hazards.normalX[i]!,
+          hazards.normalY[i]!,
+          hazards.normalZ[i]!,
+          ROCK_ARCHETYPE_METRICS[archetype].slopeTiltFactor,
+          yaw,
+          _quat,
         );
-        dynBbCount++;
-        continue;
+        // Match off-piste computeScenerySlopeSinkY diameter factor (2 * radius * 0.45) so steep bases seat flush.
+        const sinkY = Math.max(0, 1 - unitNy) * _scale.x * 0.9;
+        _pos.set(px, py - sinkY, pz);
+        _mat4.compose(_pos, _quat, _scale);
+
+        const dst = pool.staticCount + pool.dynamicCount;
+        if (dst < pool.capacity) {
+          pool.body.setMatrixAt(dst, _mat4);
+          pool.outline.setMatrixAt(dst, _mat4);
+          pool.dynamicCount++;
+        }
       }
 
-      const absQx = Math.round((px + simState.rebase.offsetX) * 4);
-      const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
-      const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x5f3759df) >>> 0);
-      const rockStyle = resolveStageRockStyle(hazardStage);
-      const archetype = pickHazardRockArchetype(defId, hHash, rockStyle);
-      const snowy =
-        ((hHash >>> 16) & 0xffff) / 65536 < computeOnPisteRockSnowChance(hazardFrostedChance);
-      const variants = this.rockPools[archetype];
-      const pool = snowy ? variants.snowy : variants.bare;
-
-      const r = hazards.radius[i]! > 0 ? hazards.radius[i]! : (def?.collider.radius ?? 1);
-      const h = hazards.height[i]! > 0 ? hazards.height[i]! : (def?.collider.height ?? 1);
-      computeHazardRockScale(archetype, r, h, 1.0, _scale);
-
-      const unitNy = composeRockQuaternion(
-        hazards.normalX[i]!,
-        hazards.normalY[i]!,
-        hazards.normalZ[i]!,
-        ROCK_ARCHETYPE_METRICS[archetype].slopeTiltFactor,
-        yaw,
-        _quat,
-      );
-      // Match off-piste computeScenerySlopeSinkY diameter factor (2 * radius * 0.45) so steep bases seat flush.
-      const sinkY = Math.max(0, 1 - unitNy) * _scale.x * 0.9;
-      _pos.set(px, py - sinkY, pz);
-      _mat4.compose(_pos, _quat, _scale);
-
-      const dst = pool.staticCount + pool.dynamicCount;
-      if (dst < pool.capacity) {
-        pool.body.setMatrixAt(dst, _mat4);
-        pool.outline.setMatrixAt(dst, _mat4);
-        pool.dynamicCount++;
+      for (let p = 0; p < this.rockPoolList.length; p++) {
+        const pool = this.rockPoolList[p]!;
+        const total = pool.staticCount + pool.dynamicCount;
+        pool.body.count = total;
+        pool.outline.count = total;
+        if (sceneryDirty && total > 0) {
+          markAttributeUploadRange(pool.body.instanceMatrix, 0, total * 16);
+          markAttributeUploadRange(pool.outline.instanceMatrix, 0, total * 16);
+        } else if (hazardsChanged && pool.dynamicCount > 0) {
+          markAttributeUploadRange(pool.body.instanceMatrix, pool.staticCount * 16, pool.dynamicCount * 16);
+          markAttributeUploadRange(pool.outline.instanceMatrix, pool.staticCount * 16, pool.dynamicCount * 16);
+        }
       }
-    }
 
-    for (let p = 0; p < this.rockPoolList.length; p++) {
-      const pool = this.rockPoolList[p]!;
-      const total = pool.staticCount + pool.dynamicCount;
-      pool.body.count = total;
-      pool.outline.count = total;
-      if (total > 0 && (sceneryDirty || pool.dynamicCount > 0)) {
-        pool.body.instanceMatrix.needsUpdate = true;
-        pool.outline.instanceMatrix.needsUpdate = true;
-      }
+      if (hazardsChanged) markBillboardPool(this.dynamicBillboards, dynBbCount);
+      else this.dynamicBillboards.mesh.count = dynBbCount;
     }
 
     // 3. Presents (5 tiered collectible boxes + Golden Glow / Deluxe additive halo & rising sparkles)
@@ -915,11 +845,8 @@ export class InstancePools {
       }
     }
 
-    const refFwdX = camLookX - camPosX;
-    const refFwdZ = camLookZ - camPosZ;
-    const refFwdLen = Math.hypot(refFwdX, refFwdZ);
-    const trailFwdX = refFwdLen > 1e-4 ? refFwdX / refFwdLen : 0;
-    const trailFwdZ = refFwdLen > 1e-4 ? refFwdZ / refFwdLen : -1;
+    const trailFwdX = camFwdX;
+    const trailFwdZ = camFwdZ;
     const skierPosX = lerp(simState.prevSkier.posX, simState.currSkier.posX, t);
     const skierPosZ = lerp(simState.prevSkier.posZ, simState.currSkier.posZ, t);
 
@@ -1088,224 +1015,229 @@ export class InstancePools {
       pool.body.count = pool.count;
       pool.outline.count = pool.count;
       if (pool.count > 0) {
-        pool.body.instanceMatrix.needsUpdate = true;
-        pool.outline.instanceMatrix.needsUpdate = true;
-        pool.glowAttr.needsUpdate = true;
+        markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
+        markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
+        markAttributeUploadRange(pool.glowAttr, 0, pool.count);
       }
     }
 
-    this.presentDeluxeHalos.mesh.count = this.presentDeluxeHalos.count;
-    if (this.presentDeluxeHalos.count > 0) {
-      this.presentDeluxeHalos.mesh.instanceMatrix.needsUpdate = true;
-      this.presentDeluxeHalos.alphaAttr.needsUpdate = true;
+    for (let p = 0; p < this.presentGlowPoolList.length; p++) {
+      const gp = this.presentGlowPoolList[p]!;
+      gp.mesh.count = gp.count;
+      if (gp.count > 0) {
+        markAttributeUploadRange(gp.mesh.instanceMatrix, 0, gp.count * 16);
+        markAttributeUploadRange(gp.alphaAttr, 0, gp.count);
+      }
     }
 
-    this.presentDeluxeSparkles.mesh.count = this.presentDeluxeSparkles.count;
-    if (this.presentDeluxeSparkles.count > 0) {
-      this.presentDeluxeSparkles.mesh.instanceMatrix.needsUpdate = true;
-      this.presentDeluxeSparkles.alphaAttr.needsUpdate = true;
-    }
-
-    this.presentGlowRings.mesh.count = this.presentGlowRings.count;
-    if (this.presentGlowRings.count > 0) {
-      this.presentGlowRings.mesh.instanceMatrix.needsUpdate = true;
-      this.presentGlowRings.alphaAttr.needsUpdate = true;
-    }
-
-    // 3. Ski Ramps (routed by preset variant with 1:1 canonical geometry & pitched in Euler 'YXZ')
-    const gentlePool = this.rampPools.gentle;
-    const standardPool = this.rampPools.standard;
-    const steepPool = this.rampPools.steep;
-    gentlePool.count = 0;
-    standardPool.count = 0;
-    steepPool.count = 0;
-
+    // 3. Ski Ramps (dirty-tracked; routed by preset variant with 1:1 canonical geometry)
     const ramps = simState.entities.ramps;
     const rampLimit = Math.min(ramps.count, MAX_RAMPS);
+    let rampChecksum = 0;
+    let rampDefHash = 0;
     for (let i = 0; i < rampLimit; i++) {
-      const defId = ramps.defIds[i]!;
-      const def = getRampDef(defId);
-      const variant = resolveSkiRampVariant(defId);
-      const pool =
-        variant === 'gentle'
-          ? gentlePool
-          : variant === 'steep'
-            ? steepPool
-            : standardPool;
-
-      const w = ramps.width[i]! > 0 ? ramps.width[i]! : (def?.width ?? pool.baseW);
-      const h = ramps.height[i]! > 0 ? ramps.height[i]! : (def?.height ?? pool.baseH);
-      const l = ramps.length[i]! > 0 ? ramps.length[i]! : (def?.length ?? pool.baseL);
-
-      _pos.set(ramps.posX[i]!, ramps.posY[i]!, ramps.posZ[i]!);
-      _euler.set(ramps.pitchRad[i]!, ramps.yawRad[i]!, 0, 'YXZ');
-      _quat.setFromEuler(_euler);
-      _scale.set(w / pool.baseW, h / pool.baseH, l / pool.baseL);
-      _mat4.compose(_pos, _quat, _scale);
-
-      const dst = pool.count++;
-      pool.body.setMatrixAt(dst, _mat4);
-      pool.outline.setMatrixAt(dst, _mat4);
-      pool.glow.setMatrixAt(dst, _mat4);
+      const k = i + 1;
+      rampDefHash = (Math.imul(rampDefHash, 31) ^ hashStringU32(ramps.defIds[i]!)) >>> 0;
+      rampChecksum +=
+        ramps.posX[i]! * (0.43 * k) + ramps.posY[i]! * (0.89 * k) + ramps.posZ[i]! * (0.61 * k) +
+        ramps.pitchRad[i]! * (1.31 * k) + ramps.yawRad[i]! * (1.97 * k) +
+        ramps.width[i]! * (0.29 * k) + ramps.height[i]! * (0.53 * k) + ramps.length[i]! * (0.79 * k);
     }
+    if (
+      simState.worldGeneration !== this.lastRampWorldGen ||
+      simState.rebase.rebaseCount !== this.lastRampRebase ||
+      rampLimit !== this.lastRampCount ||
+      rampDefHash !== this.lastRampDefHash ||
+      rampChecksum !== this.lastRampChecksum
+    ) {
+      this.lastRampWorldGen = simState.worldGeneration;
+      this.lastRampRebase = simState.rebase.rebaseCount;
+      this.lastRampCount = rampLimit;
+      this.lastRampDefHash = rampDefHash;
+      this.lastRampChecksum = rampChecksum;
 
-    for (let p = 0; p < this.rampPoolList.length; p++) {
-      const pool = this.rampPoolList[p]!;
-      pool.body.count = pool.count;
-      pool.outline.count = pool.count;
-      pool.glow.count = pool.count;
-      if (pool.count > 0) {
-        pool.body.instanceMatrix.needsUpdate = true;
-        pool.outline.instanceMatrix.needsUpdate = true;
-        pool.glow.instanceMatrix.needsUpdate = true;
+      const gentlePool = this.rampPools.gentle;
+      const standardPool = this.rampPools.standard;
+      const steepPool = this.rampPools.steep;
+      gentlePool.count = 0;
+      standardPool.count = 0;
+      steepPool.count = 0;
+
+      for (let i = 0; i < rampLimit; i++) {
+        const defId = ramps.defIds[i]!;
+        const def = getRampDef(defId);
+        const variant = resolveSkiRampVariant(defId);
+        const pool =
+          variant === 'gentle'
+            ? gentlePool
+            : variant === 'steep'
+              ? steepPool
+              : standardPool;
+
+        const w = ramps.width[i]! > 0 ? ramps.width[i]! : (def?.width ?? pool.baseW);
+        const h = ramps.height[i]! > 0 ? ramps.height[i]! : (def?.height ?? pool.baseH);
+        const l = ramps.length[i]! > 0 ? ramps.length[i]! : (def?.length ?? pool.baseL);
+
+        _pos.set(ramps.posX[i]!, ramps.posY[i]!, ramps.posZ[i]!);
+        _euler.set(ramps.pitchRad[i]!, ramps.yawRad[i]!, 0, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.set(w / pool.baseW, h / pool.baseH, l / pool.baseL);
+        _mat4.compose(_pos, _quat, _scale);
+
+        const dst = pool.count++;
+        pool.body.setMatrixAt(dst, _mat4);
+        pool.outline.setMatrixAt(dst, _mat4);
+        pool.glow.setMatrixAt(dst, _mat4);
+      }
+
+      for (let p = 0; p < this.rampPoolList.length; p++) {
+        const pool = this.rampPoolList[p]!;
+        pool.body.count = pool.count;
+        pool.outline.count = pool.count;
+        pool.glow.count = pool.count;
+        if (pool.count > 0) {
+          markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
+          markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
+          markAttributeUploadRange(pool.glow.instanceMatrix, 0, pool.count * 16);
+        }
       }
     }
 
-    // 3b. Slalom Gate Poles (twin carved timber posts + inward crimson/gold smiling-sun pennants)
-    const pool = this.slalomPole;
-    pool.count = 0;
+    // 3b. Slalom Gate Poles (dirty-tracked; wind flutter runs on GPU via uniforms)
     const slalomGates = simState.entities.slalomGates;
     const gateLimit = Math.min(slalomGates.count, MAX_SLALOM_GATES);
+    let slalomChecksum = simState.rebase.offsetX * 0.67 + simState.rebase.offsetZ * 1.13;
     for (let i = 0; i < gateLimit; i++) {
-      const gx = slalomGates.posX[i]!;
-      const gy = slalomGates.posY[i]!;
-      const gz = slalomGates.posZ[i]!;
-      const yaw = slalomGates.yawRad[i]!;
-      const halfW = slalomGates.halfWidth[i]!;
-      const isPassed = slalomGates.passed[i] === 1;
-      const rightX = Math.cos(yaw);
-      const rightZ = -Math.sin(yaw);
-      const tiltPitch = isPassed ? -0.14 : 0;
+      const k = i + 1;
+      slalomChecksum +=
+        slalomGates.posX[i]! * (0.47 * k) +
+        slalomGates.posY[i]! * (0.83 * k) +
+        slalomGates.posZ[i]! * (0.61 * k) +
+        slalomGates.yawRad[i]! * (1.37 * k) +
+        slalomGates.halfWidth[i]! * (1.91 * k) +
+        slalomGates.passed[i]! * (17.3 * k) +
+        (slalomGates.segmentIds[i] ?? 0) * (2.51 * k);
+    }
+    if (
+      simState.worldGeneration !== this.lastSlalomWorldGen ||
+      simState.rebase.rebaseCount !== this.lastSlalomRebase ||
+      gateLimit !== this.lastSlalomCount ||
+      slalomChecksum !== this.lastSlalomChecksum
+    ) {
+      this.lastSlalomWorldGen = simState.worldGeneration;
+      this.lastSlalomRebase = simState.rebase.rebaseCount;
+      this.lastSlalomCount = gateLimit;
+      this.lastSlalomChecksum = slalomChecksum;
 
-      const absQx = Math.round((gx + simState.rebase.offsetX) * 2);
-      const absQz = Math.round((gz + simState.rebase.offsetZ) * 2);
-      const segId = slalomGates.segmentIds[i] ?? 0;
-      const leftHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x3c6ef372) >>> 0);
-      const rightHash = hashCoords2DU32(absQx + 17, absQz - 31, (segId ^ 0x9e3779b1) >>> 0);
+      const pool = this.slalomPole;
+      pool.count = 0;
+      for (let i = 0; i < gateLimit; i++) {
+        const gx = slalomGates.posX[i]!;
+        const gy = slalomGates.posY[i]!;
+        const gz = slalomGates.posZ[i]!;
+        const yaw = slalomGates.yawRad[i]!;
+        const halfW = slalomGates.halfWidth[i]!;
+        const isPassed = slalomGates.passed[i] === 1;
+        const rightX = Math.cos(yaw);
+        const rightZ = -Math.sin(yaw);
+        const tiltPitch = isPassed ? -0.14 : 0;
 
-      const leftPhase = ((leftHash & 0xffff) / 65536) * Math.PI * 2;
-      const leftSpeedStep = (leftHash >>> 16) % 11;
-      const leftSpeed = 0.8 + leftSpeedStep * 0.04;
+        const absQx = Math.round((gx + simState.rebase.offsetX) * 2);
+        const absQz = Math.round((gz + simState.rebase.offsetZ) * 2);
+        const segId = slalomGates.segmentIds[i] ?? 0;
+        const leftHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x3c6ef372) >>> 0);
+        const rightHash = hashCoords2DU32(absQx + 17, absQz - 31, (segId ^ 0x9e3779b1) >>> 0);
 
-      const rightPhaseOffset = 2.1 + ((rightHash & 0xffff) / 65536) * 2.1;
-      const rightPhase = (leftPhase + rightPhaseOffset) % (Math.PI * 2);
-      const rightSpeedDelta = 2 + ((rightHash >>> 16) % 4);
-      const rightSpeedStep = (leftSpeedStep + rightSpeedDelta) % 11;
-      const rightSpeed = 0.8 + rightSpeedStep * 0.04;
+        const leftPhase = ((leftHash & 0xffff) / 65536) * Math.PI * 2;
+        const leftSpeedStep = (leftHash >>> 16) % 11;
+        const leftSpeed = 0.8 + leftSpeedStep * 0.04;
 
-      // Left post (+X pennant points inward toward gate center)
-      if (pool.count < pool.capacity) {
-        _pos.set(gx - rightX * halfW, gy, gz - rightZ * halfW);
-        _euler.set(tiltPitch, yaw, 0, 'YXZ');
-        _quat.setFromEuler(_euler);
-        _scale.setScalar(1);
-        _mat4.compose(_pos, _quat, _scale);
-        const dst = pool.count++;
-        pool.body.setMatrixAt(dst, _mat4);
-        pool.outline.setMatrixAt(dst, _mat4);
-        pool.phaseArray[dst * 2] = leftPhase;
-        pool.phaseArray[dst * 2 + 1] = leftSpeed;
+        const rightPhaseOffset = 2.1 + ((rightHash & 0xffff) / 65536) * 2.1;
+        const rightPhase = (leftPhase + rightPhaseOffset) % (Math.PI * 2);
+        const rightSpeedDelta = 2 + ((rightHash >>> 16) % 4);
+        const rightSpeedStep = (leftSpeedStep + rightSpeedDelta) % 11;
+        const rightSpeed = 0.8 + rightSpeedStep * 0.04;
+
+        // Left post (+X pennant points inward toward gate center)
+        if (pool.count < pool.capacity) {
+          _pos.set(gx - rightX * halfW, gy, gz - rightZ * halfW);
+          _euler.set(tiltPitch, yaw, 0, 'YXZ');
+          _quat.setFromEuler(_euler);
+          _scale.setScalar(1);
+          _mat4.compose(_pos, _quat, _scale);
+          const dst = pool.count++;
+          pool.body.setMatrixAt(dst, _mat4);
+          pool.outline.setMatrixAt(dst, _mat4);
+          pool.phaseArray[dst * 2] = leftPhase;
+          pool.phaseArray[dst * 2 + 1] = leftSpeed;
+        }
+        // Right post (rotated PI so +X pennant mirrors inward toward gate center)
+        if (pool.count < pool.capacity) {
+          _pos.set(gx + rightX * halfW, gy, gz + rightZ * halfW);
+          _euler.set(-tiltPitch, yaw + Math.PI, 0, 'YXZ');
+          _quat.setFromEuler(_euler);
+          _scale.setScalar(1);
+          _mat4.compose(_pos, _quat, _scale);
+          const dst = pool.count++;
+          pool.body.setMatrixAt(dst, _mat4);
+          pool.outline.setMatrixAt(dst, _mat4);
+          pool.phaseArray[dst * 2] = rightPhase;
+          pool.phaseArray[dst * 2 + 1] = rightSpeed;
+        }
       }
-      // Right post (rotated PI so +X pennant mirrors inward toward gate center)
-      if (pool.count < pool.capacity) {
-        _pos.set(gx + rightX * halfW, gy, gz + rightZ * halfW);
-        _euler.set(-tiltPitch, yaw + Math.PI, 0, 'YXZ');
-        _quat.setFromEuler(_euler);
-        _scale.setScalar(1);
-        _mat4.compose(_pos, _quat, _scale);
-        const dst = pool.count++;
-        pool.body.setMatrixAt(dst, _mat4);
-        pool.outline.setMatrixAt(dst, _mat4);
-        pool.phaseArray[dst * 2] = rightPhase;
-        pool.phaseArray[dst * 2 + 1] = rightSpeed;
+      pool.body.count = pool.count;
+      pool.outline.count = pool.count;
+      if (pool.count > 0) {
+        markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
+        markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
+        markAttributeUploadRange(pool.phaseAttr, 0, pool.count * 2);
       }
     }
-    pool.body.count = pool.count;
-    pool.outline.count = pool.count;
-    if (pool.count > 0) {
-      pool.body.instanceMatrix.needsUpdate = true;
-      pool.outline.instanceMatrix.needsUpdate = true;
-      pool.phaseAttr.needsUpdate = true;
-    }
 
-    this.dynamicBillboards.mesh.count = dynBbCount;
-    if (dynBbCount > 0) {
-      this.dynamicBillboards.mesh.instanceMatrix.needsUpdate = true;
-      this.dynamicBillboards.uvRectAttr.needsUpdate = true;
-      this.dynamicBillboards.tiltAttr.needsUpdate = true;
-    }
-
-    // 4. Waiting / Cheering Children at DeliveryZones (dedicated CharacterBillboardPool)
-    const camDx = camLookX - camPosX;
-    const camDz = camLookZ - camPosZ;
-    const camLen = Math.hypot(camDx, camDz);
-    const camFwdX = camLen > 1e-4 ? camDx / camLen : 0;
-    const camFwdZ = camLen > 1e-4 ? camDz / camLen : -1;
-    const camRightX = -camFwdZ;
-    const camRightZ = camFwdX;
-
+    // 4. Waiting / Cheering Children at DeliveryZones (shared DeliveryChildPlacementCache)
     const childScaleMult = resolveChildScaleMultiplier(this.scaleTuning);
     const childSpreadM = CHILD_SLOT_SPREAD_M * resolveChildSlotSpreadMultiplier(this.scaleTuning);
     const creatureScaleMult = resolveCreatureScaleMultiplier(this.scaleTuning);
+    const childCache = deliveryChildCache ?? this.fallbackChildCache;
+    childCache.sync(simState, childSpreadM);
 
     let charBbCount = 0;
     const zones = simState.entities.deliveryZones;
-    for (let i = 0; i < zones.count; i++) {
-      const zoneDef = getDeliveryZoneDef(zones.defIds[i]!);
-      const childCount = zoneDef ? zoneDef.childVisuals.length : 1;
-      const yaw = zones.yawRad[i]!;
-      const celebTimer = zones.celebratingTimer[i]!;
-      const zoneHash = computeDeliveryZoneHash(
-        zones.posX[i]!,
-        zones.posZ[i]!,
-        simState.rebase.offsetX,
-        simState.rebase.offsetZ,
-        zones.segmentIds[i] ?? 0,
+    for (let k = 0; k < childCache.count; k++) {
+      if (charBbCount >= this.characterBillboards.capacity) break;
+      const zIdx = childCache.zoneIndex[k]!;
+      const c = childCache.childIndex[k]!;
+      const zoneDef = getDeliveryZoneDef(zones.defIds[zIdx]!);
+      const celebTimer = zones.celebratingTimer[zIdx]!;
+      const childScale = resolveChildVisualScale(zoneDef, c);
+      const variant = resolveChildVariant(zoneDef, c, childCache.zoneHash[k]!);
+      const flipX = c % 2 === 1;
+      evaluateChildAnimPose(elapsed, celebTimer, c, _childPoseScratch, flipX, variant);
+
+      const finalChildScale = childScale * childScaleMult;
+
+      _pos.set(
+        childCache.posX[k]!,
+        childCache.posY[k]! + _childPoseScratch.offsetY * childScaleMult,
+        childCache.posZ[k]!,
       );
+      _quat.identity();
+      _scale.set(
+        CHILD_SPRITE_BASE_WIDTH_M * finalChildScale * _childPoseScratch.scaleX,
+        CHILD_SPRITE_BASE_HEIGHT_M * finalChildScale * _childPoseScratch.scaleY,
+        1,
+      );
+      _mat4.compose(_pos, _quat, _scale);
 
-      for (let c = 0; c < childCount; c++) {
-        if (charBbCount >= this.characterBillboards.capacity) break;
-        computeDeliveryChildPosition(
-          zones.posX[i]!,
-          zones.posY[i]!,
-          zones.posZ[i]!,
-          yaw,
-          c,
-          childCount,
-          simState.mountainField,
-          _childPosScratch,
-          childSpreadM,
-        );
-        const childScale = resolveChildVisualScale(zoneDef, c);
-        const variant = resolveChildVariant(zoneDef, c, zoneHash);
-        const flipX = c % 2 === 1;
-        evaluateChildAnimPose(elapsed, celebTimer, c, _childPoseScratch, flipX, variant);
-
-        const finalChildScale = childScale * childScaleMult;
-
-        _pos.set(
-          _childPosScratch.x,
-          _childPosScratch.y + _childPoseScratch.offsetY * childScaleMult,
-          _childPosScratch.z,
-        );
-        _quat.identity();
-        _scale.set(
-          CHILD_SPRITE_BASE_WIDTH_M * finalChildScale * _childPoseScratch.scaleX,
-          CHILD_SPRITE_BASE_HEIGHT_M * finalChildScale * _childPoseScratch.scaleY,
-          1,
-        );
-        _mat4.compose(_pos, _quat, _scale);
-
-        this.characterBillboards.mesh.setMatrixAt(charBbCount, _mat4);
-        this.characterBillboards.tiltArray[charBbCount] = _childPoseScratch.tiltRad;
-        writeUvRect(
-          this.characterBillboards.uvRectArray,
-          charBbCount,
-          CHARACTER_ATLAS_FRAMES[_childPoseScratch.frame],
-          flipX,
-        );
-        charBbCount++;
-      }
+      this.characterBillboards.mesh.setMatrixAt(charBbCount, _mat4);
+      this.characterBillboards.tiltArray[charBbCount] = _childPoseScratch.tiltRad;
+      writeUvRect(
+        this.characterBillboards.uvRectArray,
+        charBbCount,
+        CHARACTER_ATLAS_FRAMES[_childPoseScratch.frame],
+        flipX,
+      );
+      charBbCount++;
     }
 
     // 5. World-Space Creatures (interpolated prev -> curr with alpha, dispatched by CreatureDef)
@@ -1361,11 +1293,6 @@ export class InstancePools {
       charBbCount++;
     }
 
-    this.characterBillboards.mesh.count = charBbCount;
-    if (charBbCount > 0) {
-      this.characterBillboards.mesh.instanceMatrix.needsUpdate = true;
-      this.characterBillboards.uvRectAttr.needsUpdate = true;
-      this.characterBillboards.tiltAttr.needsUpdate = true;
-    }
+    markBillboardPool(this.characterBillboards, charBbCount);
   }
 }

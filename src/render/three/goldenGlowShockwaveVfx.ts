@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp } from '../../core/math';
+import { orientCameraOffsetBillboard } from './billboardParticlePool';
 import type { GraphicsUtils } from './graphicsUtils';
 
 export const GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC = 0.9;
@@ -9,7 +10,6 @@ const SUNBURST_DURATION_SEC = 0.48;
 const BADGE_TEX_WIDTH = 512;
 const BADGE_TEX_HEIGHT = 320;
 const SPARKLE_COUNT = 10;
-const _toCam = new THREE.Vector3();
 
 const RING_VERTEX_SHADER = /* glsl */ `
 varying vec2 vUv;
@@ -555,22 +555,15 @@ export class GoldenGlowShockwaveVfx {
     );
     const safeScale = Number.isFinite(skierScale) && skierScale > 0 ? skierScale : 1;
 
-    const anchorY = skierY + 1.15 * safeScale;
-    _toCam.set(
-      camera.position.x - skierX,
-      camera.position.y - anchorY,
-      camera.position.z - skierZ,
+    orientCameraOffsetBillboard(
+      this.rootGroup,
+      skierX,
+      skierY + 1.15 * safeScale,
+      skierZ,
+      camera,
+      0.25 * safeScale,
+      safeScale,
     );
-    const lenSq = _toCam.lengthSq();
-    if (lenSq > 1e-6) {
-      _toCam.multiplyScalar((0.25 * safeScale) / Math.sqrt(lenSq));
-    } else {
-      _toCam.set(0, 0, 0.25 * safeScale);
-    }
-
-    this.rootGroup.position.set(skierX + _toCam.x, anchorY + _toCam.y, skierZ + _toCam.z);
-    this.rootGroup.quaternion.copy(camera.quaternion);
-    this.rootGroup.scale.setScalar(safeScale);
 
     if (elapsed < RING_DURATION_SEC) {
       const ringT = clamp(elapsed / RING_DURATION_SEC, 0, 1);

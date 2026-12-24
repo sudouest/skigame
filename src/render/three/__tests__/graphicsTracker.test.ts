@@ -196,7 +196,9 @@ describe('GraphicsTracker & GraphicsUtils', () => {
     const scene = new THREE.Scene();
 
     const skyDome = new SkyDome(gfx, scene);
-    expect(skyDome.mesh.renderOrder).toBe(-1000);
+    expect(skyDome.mesh.renderOrder).toBe(1000);
+    expect(skyDome.material.depthTest).toBe(true);
+    expect(skyDome.material.depthFunc).toBe(THREE.LessEqualDepth);
     expect(skyDome.mesh.frustumCulled).toBe(false);
     expect(skyDome.mesh.castShadow).toBe(false);
     expect(skyDome.mesh.receiveShadow).toBe(false);

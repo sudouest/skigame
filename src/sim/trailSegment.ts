@@ -557,19 +557,47 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.spine.projectXZ(wx, wz, out);
   }
 
+  projectEdgeRangeXZ(
+    wx: number,
+    wz: number,
+    startEdge: number,
+    endEdge: number,
+    out: { s: number; x: number; distSq: number },
+  ): void {
+    this.spine.projectEdgeRangeXZ(wx, wz, startEdge, endEdge, out);
+  }
+
   evaluatePisteHeight(s: number, x: number, out: PisteHeightOut): void {
     this.spine.evaluatePisteHeight(s, x, out);
   }
+
+  private readonly halfWidthsScratch = { halfWidth: 0, dividerHalfWidth: 0 };
 
   evaluatePisteSurface(s: number, x: number): PisteSurfaceType {
     if (this.patches.length === 0) {
       return this.spine.evaluatePisteSurface(s, x);
     }
     const clampedS = clamp(s, 0, this.length);
-    this.spine.sampleSpineFrame(clampedS, this.scratchFrameA);
-    const hw = this.scratchFrameA.halfWidth;
-    const divHw = this.scratchFrameA.dividerHalfWidth;
+    this.spine.sampleHalfWidths(clampedS, this.halfWidthsScratch);
+    return this.evaluatePisteSurfaceWithWidths(
+      clampedS,
+      x,
+      this.halfWidthsScratch.halfWidth,
+      this.halfWidthsScratch.dividerHalfWidth,
+    );
+  }
+
+  evaluatePisteSurfaceWithWidths(
+    s: number,
+    x: number,
+    hw: number,
+    divHw: number,
+  ): PisteSurfaceType {
+    const clampedS = clamp(s, 0, this.length);
     const base = this.spine.evaluatePisteSurfaceWithFrame(clampedS, x, hw, divHw);
+    if (this.patches.length === 0) {
+      return base;
+    }
     const div = this.spine.divider;
     if (
       base !== 'packed' ||

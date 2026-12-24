@@ -22,6 +22,9 @@ last_verified: 2026-11-25
 
 # Known Issues, Root-Cause Registry & Physics Dependency Evaluation
 
+> [!NOTE]
+> **Historical Record (M1–M4 Snapshot, `2026-11-25`):** This document preserves the original Wave 1–4 root-cause resolutions and post-M4 physics engine benchmarks as written. Since M4, live `main` has upgraded to `PCFSoftShadowMap` (`2048×2048`), `terrain-cdlod-snow-toon-v6`, `ContactShadows` `MAX_SHADOWS = 1024`, Option C GPU-driven toroidal `SnowVfx`, and `63` Vitest suites (`61` fast + `2` soak). See [rendering-and-graphics.md](./rendering-and-graphics.md) and [testing-and-invariants.md](./testing-and-invariants.md) for current live specifications.
+
 This document indexes the root causes discovered during the Wave 1 engineering audit (**Issues #1, #2, and #3 Phase 1 & Phase 2 — ALL RESOLVED across Milestones M1–M4**) plus the 3D physics library evaluation.
 
 ---

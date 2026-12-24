@@ -103,7 +103,7 @@ export class DebugOverlay3D {
     gfx.markAsCache(ringGeo, 'DebugDeliveryRingGeo');
 
     const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
+      color: 0xffffff,
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.75,

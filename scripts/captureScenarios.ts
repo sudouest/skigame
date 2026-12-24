@@ -1,113 +1,33 @@
-export type CaptureGroup =
-  | 'weather'
-  | 'biomes'
-  | 'action'
-  | 'characters'
-  | 'gates'
-  | 'landmarks'
-  | 'tod'
-  | 'vfx'
-  | 'ui';
+import {
+  CAPTURE_GROUPS,
+  type CaptureCameraOverride,
+  type CaptureGroup,
+  type CaptureScenarioSpec,
+  type CaptureSeekFeature,
+  type CaptureStageId,
+  type CaptureStepInput,
+  type CaptureStripSpec,
+  type CaptureViewportId,
+} from './captureTypes.ts';
 
-export type CaptureViewportId =
-  | 'desktop'
-  | 'portrait'
-  | 'compact-portrait'
-  | 'short-landscape';
+export {
+  CAPTURE_GROUPS,
+  type CaptureCameraOverride,
+  type CaptureGroup,
+  type CaptureScenarioSpec,
+  type CaptureStageId,
+  type CaptureStepInput,
+  type CaptureStripSpec,
+  type CaptureViewportId,
+};
 
-export type CaptureStageId =
-  | 'powder-bowl'
-  | 'sunny-blue'
-  | 'granite-gorge'
-  | 'icy-black'
-  | 'blizzard-ridge';
-
-export type CaptureFeatureId =
-  | 'ramp'
-  | 'fork'
-  | 'divider'
-  | 'delivery'
-  | 'slalom'
-  | 'bear'
-  | 'ice'
-  | 'powder'
-  | 'chapter-gate';
-
-export interface CaptureCameraOverride {
-  readonly mode: 'skier-relative' | 'world';
-  readonly offsetX: number;
-  readonly offsetY: number;
-  readonly offsetZ: number;
-  readonly lookAtOffsetX: number;
-  readonly lookAtOffsetY: number;
-  readonly lookAtOffsetZ: number;
-  readonly fovDeg?: number;
-}
-
-export interface CaptureStepInput {
-  readonly ticks: number;
-  readonly steer?: number;
-  readonly brake?: boolean;
-  readonly pushOff?: boolean;
-}
-
-export interface CaptureStripSpec {
-  readonly frames: number;
-  readonly stepTicksBetweenFrames: number;
-  readonly steer?: number;
-  readonly brake?: boolean;
-}
-
-export interface CaptureScenarioSpec {
-  readonly id: string;
-  readonly group: CaptureGroup;
-  readonly title: string;
-  readonly description: string;
-  readonly viewports?: readonly CaptureViewportId[];
-  readonly seed?: number;
-  readonly gameMode?: 'campaign' | 'endless' | 'sunset';
-  readonly campaignLevel?: number;
-  readonly startStageId?: CaptureStageId;
-  readonly forkMode?: 'normal' | 'lock' | 'tour';
-  readonly skierId?: string;
-  readonly overlayMode?: 'cover' | 'start' | 'playing' | 'paused' | 'gameover';
-  readonly subpage?: 'none' | 'help' | 'settings';
-  readonly devPanelOpen?: boolean;
-  readonly debugDraw?: boolean;
-  readonly telemetryVisible?: boolean;
-  readonly clockElapsedRatio?: number;
-  readonly blizzardEnabled?: boolean;
-  readonly hideHud?: boolean;
-  readonly jumpToGoalStage?: boolean;
-  readonly seekFeature?: CaptureFeatureId;
-  readonly targetDistanceOffsetM?: number;
-  readonly carriedPresentsCount?: number;
-  readonly goldenGlowSec?: number;
-  readonly triggerStumble?: boolean;
-  readonly triggerWipeout?: boolean;
-  readonly triggerWhiteoutPhase?: 'closing' | 'hold' | 'opening-dawn' | 'opening-late';
-  readonly warmupSteps?: readonly CaptureStepInput[];
-  readonly strip?: CaptureStripSpec;
-  readonly camera?: CaptureCameraOverride;
-}
+export type CaptureFeatureId = CaptureSeekFeature;
 
 export interface CaptureScenarioFilter {
   readonly ids?: readonly string[];
   readonly groups?: readonly CaptureGroup[];
   readonly group?: CaptureGroup;
 }
-
-export const CAPTURE_GROUPS: readonly CaptureGroup[] = [
-  'weather',
-  'biomes',
-  'action',
-  'characters',
-  'gates',
-  'landmarks',
-  'tod',
-  'vfx',
-  'ui',
-];
 
 const DEFAULT_SEED = 1042;
 

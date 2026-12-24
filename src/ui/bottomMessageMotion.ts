@@ -1,4 +1,4 @@
-import { clamp, smootherstep } from '../core/math';
+import { clampFinite, lerp, nonNegativeFiniteOr, smootherstep } from '../core/math';
 import type { LevelTransitionState } from '../sim/contracts';
 
 export type BottomMessageId =
@@ -34,7 +34,6 @@ export interface BottomMessageMotionConfig {
   readonly detailsFadeSec: number;
   readonly heroScaleBoost: number;
   readonly restingHeroOpacity: number;
-  readonly restingHeroMarginBottomPx: number;
   readonly detailsMaxHeightPx: number;
 }
 
@@ -69,7 +68,6 @@ const BANNER_TWO_STAGE_CONFIG: BottomMessageMotionConfig = {
   detailsFadeSec: 0.24,
   heroScaleBoost: 0.52,
   restingHeroOpacity: 0.78,
-  restingHeroMarginBottomPx: 3,
   detailsMaxHeightPx: 64,
 };
 
@@ -86,7 +84,6 @@ const GOAL_TWO_STAGE_CONFIG: BottomMessageMotionConfig = {
   detailsFadeSec: 0.28,
   heroScaleBoost: 0.14,
   restingHeroOpacity: 1,
-  restingHeroMarginBottomPx: 3,
   detailsMaxHeightPx: 140,
 };
 
@@ -111,7 +108,6 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
     detailsFadeSec: 0.51,
     heroScaleBoost: 0.92,
     restingHeroOpacity: 0.78,
-    restingHeroMarginBottomPx: 3,
     detailsMaxHeightPx: 64,
   },
   banner_next: { ...BANNER_TWO_STAGE_CONFIG },
@@ -133,7 +129,6 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
     detailsFadeSec: 0,
     heroScaleBoost: 0,
     restingHeroOpacity: 1,
-    restingHeroMarginBottomPx: 0,
     detailsMaxHeightPx: 0,
   },
   controls_hint: {
@@ -149,7 +144,6 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
     detailsFadeSec: 0,
     heroScaleBoost: 0,
     restingHeroOpacity: 1,
-    restingHeroMarginBottomPx: 0,
     detailsMaxHeightPx: 0,
   },
 };
@@ -178,6 +172,15 @@ export function getBottomMessageConfig(
   return overrides?.[id] ?? BOTTOM_MESSAGE_PRESENTATIONS[id];
 }
 
+function resetMotionDocked(out: BottomMessageMotionOut, cardOpacity: number): BottomMessageMotionOut {
+  out.cardOpacity = cardOpacity;
+  out.cardLift = 0;
+  out.heroWeight = 0;
+  out.detailsExpand = 1;
+  out.detailsOpacity = 1;
+  return out;
+}
+
 export function evaluateBottomMessageMotion(
   elapsedSec: number,
   config: BottomMessageMotionConfig,
@@ -185,21 +188,20 @@ export function evaluateBottomMessageMotion(
   prefersReducedMotion = false,
   fadeOutOpacity = 1,
 ): BottomMessageMotionOut {
-  const t = Math.max(0, elapsedSec);
-  const fadeIn = config.fadeInSec > 0 ? smootherstep(0, config.fadeInSec, t) : 1;
-  out.cardOpacity = fadeIn * clamp(fadeOutOpacity, 0, 1);
+  const t = nonNegativeFiniteOr(elapsedSec, 0);
+  const fadeInSec = nonNegativeFiniteOr(config.fadeInSec, 0);
+  const fadeIn = fadeInSec > 0 ? smootherstep(0, fadeInSec, t) : 1;
+  const opacity = fadeIn * clampFinite(fadeOutOpacity, 0, 1, 1);
 
   if (prefersReducedMotion || config.style === 'bottom_fade') {
-    out.cardLift = 0;
-    out.heroWeight = 0;
-    out.detailsExpand = 1;
-    out.detailsOpacity = 1;
-    return out;
+    return resetMotionDocked(out, opacity);
   }
+  out.cardOpacity = opacity;
 
-  const settleStart = Math.max(0, config.centerHoldSec);
-  const settleEnd = settleStart + Math.max(0, config.floatDownSec);
-  out.cardLift = config.floatDownSec > 0 ? 1 - smootherstep(settleStart, settleEnd, t) : 0;
+  const settleStart = nonNegativeFiniteOr(config.centerHoldSec, 0);
+  const floatDownSec = nonNegativeFiniteOr(config.floatDownSec, 0);
+  const settleEnd = settleStart + floatDownSec;
+  out.cardLift = floatDownSec > 0 ? 1 - smootherstep(settleStart, settleEnd, t) : 0;
 
   if (config.style === 'float_down') {
     out.heroWeight = 0;
@@ -208,26 +210,85 @@ export function evaluateBottomMessageMotion(
     return out;
   }
 
+  const heroShrinkSec = nonNegativeFiniteOr(config.heroShrinkSec, 0);
   out.heroWeight =
-    config.heroShrinkSec > 0
-      ? 1 - smootherstep(settleEnd, settleEnd + config.heroShrinkSec, t)
-      : 0;
+    heroShrinkSec > 0 ? 1 - smootherstep(settleEnd, settleEnd + heroShrinkSec, t) : 0;
 
-  const expandStart = settleEnd + Math.max(0, config.detailsExpandDelaySec);
+  const expandStart = settleEnd + nonNegativeFiniteOr(config.detailsExpandDelaySec, 0);
+  const detailsExpandSec = nonNegativeFiniteOr(config.detailsExpandSec, 0);
   out.detailsExpand =
-    config.detailsExpandSec > 0
-      ? smootherstep(expandStart, expandStart + config.detailsExpandSec, t)
+    detailsExpandSec > 0
+      ? smootherstep(expandStart, expandStart + detailsExpandSec, t)
       : t >= expandStart
         ? 1
         : 0;
 
-  const fadeStart = settleEnd + Math.max(0, config.detailsFadeDelaySec);
+  const fadeStart = settleEnd + nonNegativeFiniteOr(config.detailsFadeDelaySec, 0);
+  const detailsFadeSec = nonNegativeFiniteOr(config.detailsFadeSec, 0);
   out.detailsOpacity =
-    config.detailsFadeSec > 0
-      ? smootherstep(fadeStart, fadeStart + config.detailsFadeSec, t)
+    detailsFadeSec > 0
+      ? smootherstep(fadeStart, fadeStart + detailsFadeSec, t)
       : t >= fadeStart
         ? 1
         : 0;
 
   return out;
+}
+
+/**
+ * Evaluates phase-locked transition motion (e.g. `whiteout_angels` closing -> hold -> opening ->
+ * awaiting_push_off -> dismissing) sharing reduced-motion collapse and style overrides. Zero allocs.
+ */
+export function evaluatePhasedTransitionMotion(
+  phase: LevelTransitionState['phase'],
+  phaseProgress: number,
+  config: BottomMessageMotionConfig,
+  out: BottomMessageMotionOut,
+  prefersReducedMotion = false,
+): BottomMessageMotionOut {
+  const p = clampFinite(phaseProgress, 0, 1);
+  if (phase === 'none') {
+    return resetMotionDocked(out, 0);
+  }
+
+  const isBottomFade = config.style === 'bottom_fade';
+  const isFloatDown = config.style === 'float_down';
+  if (prefersReducedMotion || isBottomFade) {
+    const op =
+      phase === 'closing'
+        ? smootherstep(0.0, 0.18, p)
+        : phase === 'dismissing'
+          ? 1 - smootherstep(0.0, 1.0, p)
+          : 1;
+    return resetMotionDocked(out, op);
+  }
+
+  if (phase === 'closing') {
+    out.cardOpacity = smootherstep(0.0, 0.18, p);
+    out.cardLift = 1 - smootherstep(0.18, 0.96, p);
+    out.heroWeight = isFloatDown ? 0 : 1;
+    out.detailsExpand = isFloatDown ? 1 : 0;
+    out.detailsOpacity = isFloatDown ? 1 : 0;
+    return out;
+  }
+  if (phase === 'hold') {
+    out.cardOpacity = 1;
+    out.cardLift = 0;
+    out.heroWeight = isFloatDown ? 0 : 1 - smootherstep(0.0, 0.84, p);
+    out.detailsExpand = isFloatDown ? 1 : smootherstep(0.15, 0.9, p);
+    out.detailsOpacity = isFloatDown ? 1 : smootherstep(0.7, 1.0, p) * 0.35;
+    return out;
+  }
+  if (phase === 'opening') {
+    out.cardOpacity = 1;
+    out.cardLift = 0;
+    out.heroWeight = 0;
+    out.detailsExpand = 1;
+    out.detailsOpacity = isFloatDown ? 1 : lerp(0.35, 1.0, smootherstep(0.0, 0.14, p));
+    return out;
+  }
+  if (phase === 'awaiting_push_off') {
+    return resetMotionDocked(out, 1);
+  }
+  return resetMotionDocked(out, 1 - smootherstep(0.0, 1.0, p));
 }

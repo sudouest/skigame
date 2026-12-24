@@ -1,4 +1,12 @@
-import { clamp, lerp, smoothstep } from '../core/math';
+import {
+  clamp,
+  clampFinite,
+  finiteOr,
+  lerp,
+  nonNegativeFiniteOr,
+  positiveFiniteOr,
+  smoothstep,
+} from '../core/math';
 
 /**
  * Controls Sunset mode's daylight budget and elapsed-time acceleration.
@@ -206,18 +214,6 @@ export const DEFAULT_GAMEPLAY_TUNING: GameplayTuning = {
   skiFeel: SKI_FEEL_TUNING,
 };
 
-function finiteOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) ? value : fallback;
-}
-
-function positiveFiniteOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function nonNegativeFiniteOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
-}
-
 function sanitizeDoubleRateElapsedSec(value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   if (value === Infinity) return Infinity;
@@ -246,16 +242,16 @@ export function computeSunsetClockDrainRate(
   tuning: SunsetClockTuning = SUNSET_CLOCK_TUNING,
 ): number {
   const baseRate = positiveFiniteOr(tuning.baseDrainRate, SUNSET_CLOCK_TUNING.baseDrainRate);
-  const safeElapsed = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+  const safeElapsed = nonNegativeFiniteOr(elapsedSec, 0);
   const doubleSec = tuning.doubleRateElapsedSec;
   if (doubleSec === Infinity || !Number.isFinite(doubleSec) || doubleSec <= 0) {
     return baseRate;
   }
   const rawRate = baseRate * (1 + safeElapsed / doubleSec);
-  if (tuning.maxDrainRate === Infinity || !Number.isFinite(tuning.maxDrainRate)) {
+  if (tuning.maxDrainRate === Infinity) {
     return rawRate;
   }
-  const cap = Math.max(baseRate, tuning.maxDrainRate);
+  const cap = Math.max(baseRate, finiteOr(tuning.maxDrainRate, SUNSET_CLOCK_TUNING.maxDrainRate));
   return Math.min(rawRate, cap);
 }
 
@@ -506,10 +502,12 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     landingHardStumbleMps,
     positiveFiniteOr(sf?.landingHardWipeoutMps, SKI_FEEL_TUNING.landingHardWipeoutMps),
   );
-  const brakeDriftFactor =
-    typeof sf?.brakeDriftFactor === 'number' && Number.isFinite(sf.brakeDriftFactor)
-      ? Math.min(0.95, Math.max(0, sf.brakeDriftFactor))
-      : SKI_FEEL_TUNING.brakeDriftFactor;
+  const brakeDriftFactor = clampFinite(
+    sf?.brakeDriftFactor,
+    0,
+    0.95,
+    SKI_FEEL_TUNING.brakeDriftFactor,
+  );
   const skiFeel: SkiFeelTuning = {
     gravityMps2: positiveFiniteOr(sf?.gravityMps2, SKI_FEEL_TUNING.gravityMps2),
     baseTurnRateRadPerSec: positiveFiniteOr(

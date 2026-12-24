@@ -388,7 +388,7 @@ export class CampaignController {
     return true;
   }
 
-  prepareTimeoutRetry(preserveTransition = false): CampaignStartResult {
+  prepareRestart(reason: 'timeout' | 'replay', preserveTransition = false): CampaignStartResult {
     const nextAttempt = Math.max(1, this.state.attemptNumber) + 1;
     const carried: LevelStartSnapshot = {
       score: this.snapshot.score,
@@ -398,28 +398,19 @@ export class CampaignController {
     return this.startLevel(
       this.baseSeed,
       this.state.levelNumber || 1,
-      'timeout',
+      reason,
       carried,
       nextAttempt,
       preserveTransition,
     );
   }
 
+  prepareTimeoutRetry(preserveTransition = false): CampaignStartResult {
+    return this.prepareRestart('timeout', preserveTransition);
+  }
+
   prepareReplay(preserveTransition = false): CampaignStartResult {
-    const nextAttempt = Math.max(1, this.state.attemptNumber) + 1;
-    const carried: LevelStartSnapshot = {
-      score: this.snapshot.score,
-      deliveredTotal: this.snapshot.deliveredTotal,
-      goldenPickupsTotal: this.snapshot.goldenPickupsTotal,
-    };
-    return this.startLevel(
-      this.baseSeed,
-      this.state.levelNumber || 1,
-      'replay',
-      carried,
-      nextAttempt,
-      preserveTransition,
-    );
+    return this.prepareRestart('replay', preserveTransition);
   }
 
   resolveGateChoice(

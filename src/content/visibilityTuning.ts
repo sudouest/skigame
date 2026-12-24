@@ -1,4 +1,4 @@
-import { clamp } from '../core/math';
+import { clamp, nonNegativeFiniteOr, positiveFiniteOr } from '../core/math';
 import type { VisualSpec } from './types';
 
 /**
@@ -128,14 +128,6 @@ export const DEFAULT_VISIBILITY_TUNING: VisibilityTuning = {
   cameraFraming: CAMERA_FRAMING_TUNING,
   outline: OUTLINE_VISIBILITY_TUNING,
 };
-
-function positiveFiniteOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function nonNegativeFiniteOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
-}
 
 /**
  * Extracts a positive finite visual scale factor from a `VisualSpec` (defaulting to `1.0`

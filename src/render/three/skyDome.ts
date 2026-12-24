@@ -67,7 +67,7 @@ varying vec3 vLocalDir;
 void main() {
   vLocalDir = normalize(position);
   vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  gl_Position = vec4(clipPos.xy, clipPos.w * 0.999, clipPos.w);
+  gl_Position = vec4(clipPos.xy, clipPos.w, clipPos.w);
 }
 `;
 
@@ -314,7 +314,8 @@ export class SkyDome {
       fragmentShader: SKY_DOME_FRAGMENT_SHADER,
       side: THREE.BackSide,
       depthWrite: false,
-      depthTest: false,
+      depthTest: true,
+      depthFunc: THREE.LessEqualDepth,
       fog: false,
       toneMapped: false,
     });
@@ -322,7 +323,7 @@ export class SkyDome {
 
     this.mesh = gfx.createMesh(geometry, this.material, 'SkyDomeMesh');
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -1000;
+    this.mesh.renderOrder = 1000;
     this.mesh.castShadow = false;
     this.mesh.receiveShadow = false;
     scene.add(this.mesh);

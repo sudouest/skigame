@@ -84,6 +84,7 @@ export class DebugDrawBuffer implements DebugDrawView {
     this.appendSegmentDebug(trailWindow.prev);
     this.appendSegmentDebug(trailWindow.curr);
     this.appendSegmentDebug(trailWindow.nextLeft);
+    this.appendSegmentDebug(trailWindow.nextCenter);
     this.appendSegmentDebug(trailWindow.nextRight);
 
     // Fork V-wedge visualization

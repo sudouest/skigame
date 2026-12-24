@@ -8,7 +8,7 @@ import {
   CLIPMAP_TEX_SIZE,
   type ClipmapDataStore,
 } from './clipmapDataStore';
-import type { GraphicsUtils } from './graphicsUtils';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import { positiveMod, type ClipmapShaderUniforms } from './toonMaterials';
 
 export const MAX_CLIPMAP_PATCHES = 512;
@@ -283,49 +283,39 @@ export class TerrainClipmap {
       return;
     }
 
-    // Traverse L4 root grid (128 m cells = 16 L4 texels) covering exact distXZ <= effRange4
+    // Traverse L4 root grid in expanding Chebyshev rings from focus cell so near patches always emit first
     const rootMinX = Math.floor((this.curAbsFocusX - effRange4) / rootSizeM);
     const rootMaxX = Math.floor((this.curAbsFocusX + effRange4) / rootSizeM);
     const rootMinZ = Math.floor((this.curAbsFocusZ - effRange4) / rootSizeM);
     const rootMaxZ = Math.floor((this.curAbsFocusZ + effRange4) / rootSizeM);
+    const cx = Math.floor(this.curAbsFocusX / rootSizeM);
+    const cz = Math.floor(this.curAbsFocusZ / rootSizeM);
+    const maxRing = Math.max(cx - rootMinX, rootMaxX - cx, cz - rootMinZ, rootMaxZ - cz);
 
-    for (let rz = rootMinZ; rz <= rootMaxZ; rz++) {
-      const minAbsZ = rz * rootSizeM;
-      const maxAbsZ = minAbsZ + rootSizeM;
-      for (let rx = rootMinX; rx <= rootMaxX; rx++) {
-        const minAbsX = rx * rootSizeM;
-        const maxAbsX = minAbsX + rootSizeM;
-        const minDistXZ = aabbMinDistXZ(
-          this.curAbsFocusX,
-          this.curAbsFocusZ,
-          minAbsX,
-          maxAbsX,
-          minAbsZ,
-          maxAbsZ,
-        );
-        if (minDistXZ > effRange4) continue;
-
-        const tx0 = rx * CLIPMAP_PATCH_QUADS;
-        const tz0 = rz * CLIPMAP_PATCH_QUADS;
-        if (
-          !store.isRectCommitted(
-            rootLevel,
-            tx0,
-            tx0 + CLIPMAP_PATCH_QUADS,
-            tz0,
-            tz0 + CLIPMAP_PATCH_QUADS,
-          )
-        ) {
-          continue;
+    for (let ring = 0; ring <= maxRing && this.activePatchCount < MAX_CLIPMAP_PATCHES; ring++) {
+      const x0 = Math.max(rootMinX, cx - ring), x1 = Math.min(rootMaxX, cx + ring);
+      const z0 = Math.max(rootMinZ, cz - ring), z1 = Math.min(rootMaxZ, cz + ring);
+      for (let rz = z0; rz <= z1; rz++) {
+        const onZEdge = rz === cz - ring || rz === cz + ring;
+        for (let rx = x0; rx <= x1; rx++) {
+          if (!onZEdge && rx !== cx - ring && rx !== cx + ring) continue;
+          const minAbsX = rx * rootSizeM, minAbsZ = rz * rootSizeM;
+          const minDistXZ = aabbMinDistXZ(
+            this.curAbsFocusX, this.curAbsFocusZ, minAbsX, minAbsX + rootSizeM, minAbsZ, minAbsZ + rootSizeM,
+          );
+          if (minDistXZ > effRange4) continue;
+          const tx0 = rx * CLIPMAP_PATCH_QUADS, tz0 = rz * CLIPMAP_PATCH_QUADS;
+          if (!store.isRectCommitted(rootLevel, tx0, tx0 + CLIPMAP_PATCH_QUADS, tz0, tz0 + CLIPMAP_PATCH_QUADS)) continue;
+          this.selectNode(rootLevel, rx, rz, minAbsX, minAbsX + rootSizeM, minAbsZ, minAbsZ + rootSizeM, minDistXZ);
         }
-
-        this.selectNode(rootLevel, rx, rz, minAbsX, maxAbsX, minAbsZ, maxAbsZ, minDistXZ);
       }
     }
 
     this.mesh.count = this.activePatchCount;
-    this.patchWorldAttr.needsUpdate = true;
-    this.patchTexAttr.needsUpdate = true;
+    if (this.activePatchCount > 0) {
+      markAttributeUploadRange(this.patchWorldAttr, 0, this.activePatchCount * 4);
+      markAttributeUploadRange(this.patchTexAttr, 0, this.activePatchCount * 4);
+    }
   }
 
   dispose(): void {

@@ -1,5 +1,4 @@
-import { clamp, lerp } from './math';
-import { hashCoords2DU32 } from './rng';
+import { clamp } from './math';
 
 const GRAD2_X = new Float64Array(16);
 const GRAD2_Z = new Float64Array(16);
@@ -10,13 +9,50 @@ for (let k = 0; k < 16; k++) {
   GRAD2_Z[k] = Math.sin(angle);
 }
 
-function fade(t: number): number {
-  return t * t * t * (t * (t * 6 - 15) + 10);
-}
+/**
+ * Unchecked hot-path 2D gradient (Perlin) noise in [-1, 1] with C^2 quintic fade
+ * and Math.SQRT2 amplitude correction. Caller guarantees finite `x`/`z` and int32 `seed`.
+ */
+export function gradientNoise2DFast(x: number, z: number, seed: number): number {
+  const fx0 = Math.floor(x);
+  const fz0 = Math.floor(z);
+  const fx = x - fx0;
+  const fz = z - fz0;
+  const ix = fx0 | 0;
+  const iz = fz0 | 0;
+  const hx0 = Math.imul(ix, 374761393);
+  const hx1 = Math.imul((ix + 1) | 0, 374761393);
+  const hz0 = Math.imul(iz, 668265263);
+  const hz1 = Math.imul((iz + 1) | 0, 668265263);
 
-function gradDot2D(ix: number, iz: number, dx: number, dz: number, seed: number): number {
-  const idx = hashCoords2DU32(ix, iz, seed) & 15;
-  return (GRAD2_X[idx] ?? 0) * dx + (GRAD2_Z[idx] ?? 0) * dz;
+  let h = (seed ^ hx0 ^ hz0) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  let idx = (h ^ (h >>> 16)) & 15;
+  const n00 = GRAD2_X[idx]! * fx + GRAD2_Z[idx]! * fz;
+
+  h = (seed ^ hx1 ^ hz0) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  idx = (h ^ (h >>> 16)) & 15;
+  const fx1 = fx - 1;
+  const n10 = GRAD2_X[idx]! * fx1 + GRAD2_Z[idx]! * fz;
+
+  h = (seed ^ hx0 ^ hz1) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  idx = (h ^ (h >>> 16)) & 15;
+  const fz1 = fz - 1;
+  const n01 = GRAD2_X[idx]! * fx + GRAD2_Z[idx]! * fz1;
+
+  h = (seed ^ hx1 ^ hz1) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  idx = (h ^ (h >>> 16)) & 15;
+  const n11 = GRAD2_X[idx]! * fx1 + GRAD2_Z[idx]! * fz1;
+
+  const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const v = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+  const nx0 = n00 + (n10 - n00) * u;
+  const nx1 = n01 + (n11 - n01) * u;
+  const scaled = (nx0 + (nx1 - nx0) * v) * Math.SQRT2;
+  return scaled < -1 ? -1 : scaled > 1 ? 1 : scaled;
 }
 
 /**
@@ -25,27 +61,7 @@ function gradDot2D(ix: number, iz: number, dx: number, dz: number, seed: number)
  */
 export function gradientNoise2D(x: number, z: number, seed = 0): number {
   if (!Number.isFinite(x) || !Number.isFinite(z)) return 0;
-
-  const fx0 = Math.floor(x);
-  const fz0 = Math.floor(z);
-  const fx = x - fx0;
-  const fz = z - fz0;
-  const ix = fx0 | 0;
-  const iz = fz0 | 0;
-  const s = seed | 0;
-
-  const n00 = gradDot2D(ix, iz, fx, fz, s);
-  const n10 = gradDot2D((ix + 1) | 0, iz, fx - 1, fz, s);
-  const n01 = gradDot2D(ix, (iz + 1) | 0, fx, fz - 1, s);
-  const n11 = gradDot2D((ix + 1) | 0, (iz + 1) | 0, fx - 1, fz - 1, s);
-
-  const u = fade(fx);
-  const v = fade(fz);
-  const nx0 = lerp(n00, n10, u);
-  const nx1 = lerp(n01, n11, u);
-  const raw = lerp(nx0, nx1, v);
-
-  return clamp(raw * Math.SQRT2, -1, 1);
+  return gradientNoise2DFast(x, z, seed | 0);
 }
 
 /**
@@ -73,13 +89,13 @@ export function fbm2D(
 
   for (let i = 0; i < oct; i++) {
     const octSeed = (baseSeed + Math.imul(i, 1013904223)) | 0;
-    sum += amp * gradientNoise2D(x * freq, z * freq, octSeed);
+    sum += amp * gradientNoise2DFast(x * freq, z * freq, octSeed);
     ampSum += amp;
     freq *= lac;
     amp *= g;
   }
 
-  if (ampSum <= 0 || !Number.isFinite(ampSum)) return 0;
+  if (ampSum <= 0 || !Number.isFinite(ampSum) || !Number.isFinite(sum)) return 0;
   return clamp(sum / ampSum, -1, 1);
 }
 
@@ -117,7 +133,7 @@ export function smoothRidgedNoise2D(
 
   for (let i = 0; i < oct; i++) {
     const octSeed = (baseSeed + Math.imul(i, 1013904223)) | 0;
-    const n = gradientNoise2D(x * freq, z * freq, octSeed);
+    const n = gradientNoise2DFast(x * freq, z * freq, octSeed);
     const t = 1 - Math.sqrt(n * n + SMOOTH_RIDGE_EPS_SQ) + SMOOTH_RIDGE_EPS;
     const r = (t * t - SMOOTH_RIDGE_MIN_RAW) * SMOOTH_RIDGE_INV_SPAN;
     sum += amp * r;
@@ -126,7 +142,7 @@ export function smoothRidgedNoise2D(
     amp *= g;
   }
 
-  if (ampSum <= 0 || !Number.isFinite(ampSum)) return 0;
+  if (ampSum <= 0 || !Number.isFinite(ampSum) || !Number.isFinite(sum)) return 0;
   return clamp(sum / ampSum, 0, 1);
 }
 
@@ -156,7 +172,7 @@ export function ridgedNoise2D(
 
   for (let i = 0; i < oct; i++) {
     const octSeed = (baseSeed + Math.imul(i, 1013904223)) | 0;
-    const n = gradientNoise2D(x * freq, z * freq, octSeed);
+    const n = gradientNoise2DFast(x * freq, z * freq, octSeed);
     const t = 1 - Math.abs(n);
     const r = t * t;
     sum += amp * r;
@@ -165,6 +181,6 @@ export function ridgedNoise2D(
     amp *= g;
   }
 
-  if (ampSum <= 0 || !Number.isFinite(ampSum)) return 0;
+  if (ampSum <= 0 || !Number.isFinite(ampSum) || !Number.isFinite(sum)) return 0;
   return clamp(sum / ampSum, 0, 1);
 }

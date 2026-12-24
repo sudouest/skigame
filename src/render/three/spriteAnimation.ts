@@ -267,17 +267,23 @@ export function resolveChildVariant(
     return CHILD_VARIANT_IDS[(baseIdx + safeChildIdx * step) % count]!;
   }
 
+  let freeCount = 0;
+  for (let k = 0; k < count; k++) {
+    if ((usedMask & (1 << k)) === 0) freeCount++;
+  }
+  const targetFreeOrdinal = unpinnedOrdinal % freeCount;
+
   let freeSeen = 0;
   for (let attempt = 0; attempt < count; attempt++) {
     const candidateIdx = (baseIdx + attempt * step) % count;
     if ((usedMask & (1 << candidateIdx)) !== 0) continue;
-    if (freeSeen === unpinnedOrdinal % count) {
+    if (freeSeen === targetFreeOrdinal) {
       return CHILD_VARIANT_IDS[candidateIdx]!;
     }
     freeSeen++;
   }
 
-  // Fallback when more than `count` unpinned children share one zone
+  // Unreachable fallback when freeCount > 0
   return CHILD_VARIANT_IDS[(baseIdx + unpinnedOrdinal * step) % count]!;
 }
 

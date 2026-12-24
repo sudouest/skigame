@@ -11,8 +11,13 @@ import {
   createProceduralCanvasTexture,
   drawRoundedRectPath,
   makeAtlasTile,
+  paintAtlasTile as paintClippedTile,
+  pushOutwardQuadUv as pushOutwardQuad,
+  pushOutwardTriUv as pushOutwardTri,
   type TexturedGeometryPart,
   type TileMappingSpec,
+  type Vec2Tuple as Vec2,
+  type Vec3Tuple as Vec3,
 } from './proceduralModelUtils';
 
 export const FOLK_HELI_ATLAS_SIZE = 1024;
@@ -50,19 +55,6 @@ export const FOLK_HELI_ATLAS_TILES: Readonly<Record<FolkHeliTileName, FolkHeliAt
   navyTrim: makeAtlasTile(256, 768, 256, 256, FOLK_HELI_ATLAS_SIZE, 3),
   mastRed: makeAtlasTile(512, 768, 256, 256, FOLK_HELI_ATLAS_SIZE, 3),
 };
-
-function paintClippedTile(
-  ctx: CanvasRenderingContext2D,
-  t: AtlasTileRect,
-  draw: (tile: AtlasTileRect) => void,
-): void {
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(t.px, t.py, t.pw, t.ph);
-  ctx.clip();
-  draw(t);
-  ctx.restore();
-}
 
 function drawSixPetalFlower(
   ctx: CanvasRenderingContext2D,
@@ -683,60 +675,6 @@ export function createFolkHelicopterMaterials(
     tailRotorDiscTex,
     tailRotorDiscMat,
   };
-}
-
-type Vec3 = readonly [number, number, number];
-type Vec2 = readonly [number, number];
-
-function pushOutwardTri(
-  positions: number[],
-  uvs: number[],
-  a: Vec3,
-  ua: Vec2,
-  b: Vec3,
-  ub: Vec2,
-  c: Vec3,
-  uc: Vec2,
-  centroid: Vec3,
-): void {
-  const ux = b[0] - a[0];
-  const uy = b[1] - a[1];
-  const uz = b[2] - a[2];
-  const vx = c[0] - a[0];
-  const vy = c[1] - a[1];
-  const vz = c[2] - a[2];
-  const nx = uy * vz - uz * vy;
-  const ny = uz * vx - ux * vz;
-  const nz = ux * vy - uy * vx;
-
-  const mx = (a[0] + b[0] + c[0]) / 3 - centroid[0];
-  const my = (a[1] + b[1] + c[1]) / 3 - centroid[1];
-  const mz = (a[2] + b[2] + c[2]) / 3 - centroid[2];
-
-  if (nx * mx + ny * my + nz * mz >= 0) {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    uvs.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
-  } else {
-    positions.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
-    uvs.push(ua[0], ua[1], uc[0], uc[1], ub[0], ub[1]);
-  }
-}
-
-function pushOutwardQuad(
-  positions: number[],
-  uvs: number[],
-  a: Vec3,
-  ua: Vec2,
-  b: Vec3,
-  ub: Vec2,
-  c: Vec3,
-  uc: Vec2,
-  d: Vec3,
-  ud: Vec2,
-  centroid: Vec3,
-): void {
-  pushOutwardTri(positions, uvs, a, ua, b, ub, c, uc, centroid);
-  pushOutwardTri(positions, uvs, a, ua, c, uc, d, ud, centroid);
 }
 
 interface CabinStationSpec {

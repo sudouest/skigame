@@ -6,6 +6,7 @@ import {
   type VisibilityTuning,
 } from '../../content/visibilityTuning';
 import type { EventBus, Unsubscribe } from '../../core/eventBus';
+import { clampFinite, finiteOr } from '../../core/math';
 import type { Profiler } from '../../core/profiler';
 import type { ReadonlySimState, SimEvents } from '../../sim/contracts';
 import { BackpackStack } from './backpackStack';
@@ -16,7 +17,7 @@ import {
   ClipmapDataStore,
   DEFAULT_CLIPMAP_STREAM_BUDGET_MS,
 } from './clipmapDataStore';
-import { ContactShadows } from './contactShadows';
+import { ContactShadows, DeliveryChildPlacementCache } from './contactShadows';
 import { DebugOverlay3D } from './debugOverlay';
 import { GoldenGlowShockwaveVfx } from './goldenGlowShockwaveVfx';
 import {
@@ -159,6 +160,7 @@ export class ThreeRenderer {
   private readonly backpackStack: BackpackStack;
   private readonly instancePools: InstancePools;
   private readonly tossedPresents: TossedPresents;
+  private readonly deliveryChildCache = new DeliveryChildPlacementCache();
   private readonly contactShadows: ContactShadows;
   private readonly skiTracks: SkiTracks;
   private readonly snowVfx: SnowVfx;
@@ -184,6 +186,8 @@ export class ThreeRenderer {
   private contextLost = false;
   private disposed = false;
   private cameraOverrideActive = false;
+  private readonly savedCameraPos = new THREE.Vector3();
+  private readonly savedCameraQuat = new THREE.Quaternion();
   private readonly cameraOverride = {
     posX: 0,
     posY: 0,
@@ -392,6 +396,7 @@ export class ThreeRenderer {
       this.dirLight,
       this.hemiLight,
       this.sharedMaterials.sharedUniforms,
+      this.clipmapStore,
     );
 
     this.skyDome = new SkyDome(this.gfx, this.scene);
@@ -477,12 +482,19 @@ export class ThreeRenderer {
     fovDeg?: number,
   ): void {
     if (this.disposed) return;
-    this.cameraOverride.posX = posX;
-    this.cameraOverride.posY = posY;
-    this.cameraOverride.posZ = posZ;
-    this.cameraOverride.lookAtX = lookAtX;
-    this.cameraOverride.lookAtY = lookAtY;
-    this.cameraOverride.lookAtZ = lookAtZ;
+    if (!this.cameraOverrideActive) {
+      this.savedCameraPos.copy(this.camera.position);
+      this.savedCameraQuat.copy(this.camera.quaternion);
+    }
+    const fbPosX = this.cameraOverrideActive ? this.cameraOverride.posX : this.camera.position.x;
+    const fbPosY = this.cameraOverrideActive ? this.cameraOverride.posY : this.camera.position.y;
+    const fbPosZ = this.cameraOverrideActive ? this.cameraOverride.posZ : this.camera.position.z;
+    this.cameraOverride.posX = finiteOr(posX, fbPosX);
+    this.cameraOverride.posY = finiteOr(posY, fbPosY);
+    this.cameraOverride.posZ = finiteOr(posZ, fbPosZ);
+    this.cameraOverride.lookAtX = finiteOr(lookAtX, this.cameraOverride.lookAtX);
+    this.cameraOverride.lookAtY = finiteOr(lookAtY, this.cameraOverride.lookAtY);
+    this.cameraOverride.lookAtZ = finiteOr(lookAtZ, this.cameraOverride.lookAtZ);
     this.cameraOverride.fovDeg =
       fovDeg !== undefined && Number.isFinite(fovDeg) && fovDeg > 1 && fovDeg < 175
         ? fovDeg
@@ -498,6 +510,8 @@ export class ThreeRenderer {
     if (!this.cameraOverrideActive) return;
     this.cameraOverrideActive = false;
     this.cameraOverride.fovDeg = null;
+    this.camera.position.copy(this.savedCameraPos);
+    this.camera.quaternion.copy(this.savedCameraQuat);
     this.camera.fov = computeVerticalFovDeg(
       this.lastMinHFovDeg,
       this.lastSpeedFovBoostDeg,
@@ -505,6 +519,7 @@ export class ThreeRenderer {
       this.visibilityTuning.portraitFov,
     );
     this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
   }
 
   /**
@@ -540,9 +555,13 @@ export class ThreeRenderer {
     if (this.disposed) {
       return { steps: 0, queuedChunks: 0 };
     }
+    if (this.contextLost) {
+      return { steps: 0, queuedChunks: this.getStats().queuedChunks };
+    }
     const limit = Math.max(1, Math.floor(Number.isFinite(maxSteps) ? maxSteps : 120));
     let steps = 0;
     while (steps < limit) {
+      if (this.contextLost) break;
       this.sync(simState, 1, 0, 50, false);
       steps++;
       if (this.getStats().queuedChunks === 0 && this.landmarkStreamer.pendingCount === 0) {
@@ -551,6 +570,10 @@ export class ThreeRenderer {
     }
     if (this.renderer && !this.contextLost) {
       this.renderer.render(this.scene, this.camera);
+      if (this.profiler) {
+        this.profiler.setCounter('drawCalls', this.renderer.info.render.calls);
+        this.profiler.setCounter('triangles', this.renderer.info.render.triangles);
+      }
     }
     return { steps, queuedChunks: this.getStats().queuedChunks };
   }
@@ -764,16 +787,17 @@ export class ThreeRenderer {
     this.backpackStack.sync(simState, frameDtSec);
 
     this.tossedPresents.sync(simState, alpha);
-    this.contactShadows.sync(simState, alpha);
+    this.contactShadows.sync(simState, alpha, this.deliveryChildCache);
     this.skiTracks.sync(simState, simState.paused ? 0 : frameDtSec);
     this.snowVfx.sync(
       simState,
       this.camera,
       simState.paused && simState.tickCount > 0 ? 0 : frameDtSec,
+      true,
     );
     this.whiteoutStormVfx.sync(simState, simState.paused ? 0 : frameDtSec, this.aspect);
     if (!simState.paused || simState.tickCount === 0) {
-      this.smokeClockSec += Math.min(0.1, Math.max(0, frameDtSec));
+      this.smokeClockSec += clampFinite(frameDtSec, 0, 0.1, 0);
     }
     const sunsetP = simState.sunsetProgress ?? 0;
     const skySunX = LIGHT_BACK_X * (1 - sunsetP) + 0.22 * sunsetP;
@@ -830,6 +854,9 @@ export class ThreeRenderer {
       simState.activeWeather.windLateral,
     );
 
+    // 0. Inspect fieldRevision / dirtyRects for scenery invalidation BEFORE clipmapStore acks & clears dirtyRects!
+    this.sceneryStreamer.invalidateForFieldChange(simState.mountainField);
+
     // 1. Update toroidal CDLOD DataArrayTextures & CPU mirrors within budget
     const clipStartMs = this.nowMs();
     const clipShare = this.sceneryStreamer.queuedCellCount > 0 ? 0.72 : 0.85;
@@ -845,6 +872,9 @@ export class ThreeRenderer {
       this.contextLost ? null : this.renderer,
       clipBudgetMs,
     );
+
+    // 1b. Update ground-hugging spindrift after L0 clipmap mirror refresh (~0 evaluateHeight calls)
+    this.snowVfx.flushDeferredSpindrift(simState);
 
     // 2. Rebuild 1-draw-call CDLOD quadtree patch list & clipmap uniforms
     this.terrainClipmap.update(
@@ -870,7 +900,14 @@ export class ThreeRenderer {
       sceneryBudgetMs,
     );
 
-    this.instancePools.sync(simState, alpha, this.sceneryStreamer, this.camera, frameDtSec);
+    this.instancePools.sync(
+      simState,
+      alpha,
+      this.sceneryStreamer,
+      this.camera,
+      frameDtSec,
+      this.deliveryChildCache,
+    );
 
     if (renderFrame && this.renderer && !this.contextLost) {
       this.renderer.render(this.scene, this.camera);
@@ -910,16 +947,6 @@ export class ThreeRenderer {
     }
     this.unsubscribers.length = 0;
 
-    if (this.renderer) {
-      const canvas = this.renderer.domElement;
-      canvas.removeEventListener('webglcontextlost', this.onContextLost, false);
-      canvas.removeEventListener('webglcontextrestored', this.onContextRestored, false);
-      if (canvas.parentElement === this.container) {
-        this.container?.removeChild(canvas);
-      }
-      this.renderer.dispose();
-    }
-
     this.dirLight.shadow.dispose();
     this.terrainClipmap.dispose();
     this.clipmapStore.reset();
@@ -935,6 +962,16 @@ export class ThreeRenderer {
     this.stumbleBurstVfx.dispose();
     this.goldenGlowShockwaveVfx.dispose();
     this.tracker.disposeAll();
+
+    if (this.renderer) {
+      const canvas = this.renderer.domElement;
+      canvas.removeEventListener('webglcontextlost', this.onContextLost, false);
+      canvas.removeEventListener('webglcontextrestored', this.onContextRestored, false);
+      if (canvas.parentElement === this.container) {
+        this.container?.removeChild(canvas);
+      }
+      this.renderer.dispose();
+    }
   }
 
   private applyWorldRebase(
@@ -966,6 +1003,19 @@ export class ThreeRenderer {
     this.dirLight.position.y -= dy;
     this.dirLight.position.z -= dz;
     this.dirLight.target.updateMatrixWorld();
+
+    this.savedCameraPos.x -= dx;
+    this.savedCameraPos.y -= dy;
+    this.savedCameraPos.z -= dz;
+    if (this.cameraOverrideActive) {
+      this.cameraOverride.posX -= dx;
+      this.cameraOverride.posY -= dy;
+      this.cameraOverride.posZ -= dz;
+      this.cameraOverride.lookAtX -= dx;
+      this.cameraOverride.lookAtY -= dy;
+      this.cameraOverride.lookAtZ -= dz;
+      this.applyCameraOverrideToPerspectiveCamera();
+    }
   }
 
   private syncNoiseOriginUniforms(): void {

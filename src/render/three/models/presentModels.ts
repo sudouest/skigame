@@ -16,8 +16,13 @@ import {
   clamp01,
   createProceduralCanvasTexture,
   makeAtlasTile,
+  paintAtlasTile,
+  pushOutwardQuadUv as pushOutwardQuad,
+  pushOutwardTriUv as pushOutwardTri,
   type TexturedGeometryPart,
   type TileMappingSpec,
+  type Vec2Tuple,
+  type Vec3Tuple,
 } from './proceduralModelUtils';
 
 export const PRESENT_ATLAS_SIZE = 1024;
@@ -112,19 +117,6 @@ export const PRESENT_ATLAS_TILES: Readonly<Record<PresentTileName, PresentAtlasT
   deluxeGoldTrim: makeAtlasTile(512, 512, 256, 256, PRESENT_ATLAS_SIZE, 4),
   deluxeStarGold: makeAtlasTile(768, 512, 256, 256, PRESENT_ATLAS_SIZE, 4),
 };
-
-function paintAtlasTile(
-  ctx: CanvasRenderingContext2D,
-  t: AtlasTileRect,
-  paint: (tile: AtlasTileRect) => void,
-): void {
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(t.px, t.py, t.pw, t.ph);
-  ctx.clip();
-  paint(t);
-  ctx.restore();
-}
 
 function paintRibbonSheenTile(
   ctx: CanvasRenderingContext2D,
@@ -616,60 +608,6 @@ export function buildPresentGlowRingGeometry(
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   return geo;
-}
-
-type Vec3Tuple = readonly [number, number, number];
-type Vec2Tuple = readonly [number, number];
-
-function pushOutwardTri(
-  positions: number[],
-  uvs: number[],
-  a: Vec3Tuple,
-  ua: Vec2Tuple,
-  b: Vec3Tuple,
-  ub: Vec2Tuple,
-  c: Vec3Tuple,
-  uc: Vec2Tuple,
-  centroid: Vec3Tuple,
-): void {
-  const ux = b[0] - a[0];
-  const uy = b[1] - a[1];
-  const uz = b[2] - a[2];
-  const vx = c[0] - a[0];
-  const vy = c[1] - a[1];
-  const vz = c[2] - a[2];
-  const nx = uy * vz - uz * vy;
-  const ny = uz * vx - ux * vz;
-  const nz = ux * vy - uy * vx;
-
-  const mx = (a[0] + b[0] + c[0]) / 3 - centroid[0];
-  const my = (a[1] + b[1] + c[1]) / 3 - centroid[1];
-  const mz = (a[2] + b[2] + c[2]) / 3 - centroid[2];
-
-  if (nx * mx + ny * my + nz * mz >= 0) {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    uvs.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
-  } else {
-    positions.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
-    uvs.push(ua[0], ua[1], uc[0], uc[1], ub[0], ub[1]);
-  }
-}
-
-function pushOutwardQuad(
-  positions: number[],
-  uvs: number[],
-  a: Vec3Tuple,
-  ua: Vec2Tuple,
-  b: Vec3Tuple,
-  ub: Vec2Tuple,
-  c: Vec3Tuple,
-  uc: Vec2Tuple,
-  d: Vec3Tuple,
-  ud: Vec2Tuple,
-  centroid: Vec3Tuple,
-): void {
-  pushOutwardTri(positions, uvs, a, ua, b, ub, c, uc, centroid);
-  pushOutwardTri(positions, uvs, a, ua, c, uc, d, ud, centroid);
 }
 
 /**
@@ -1440,18 +1378,39 @@ export function buildPresentTierGeometry(
   return buildMergedTexturedGeometry(parts, PRESENT_ATLAS_TILES, label, true);
 }
 
-function createPresentRimToonMaterial(
+export interface PresentToonMaterialOptions {
+  readonly map: THREE.Texture;
+  readonly gradientMap: THREE.DataTexture;
+  readonly sharedUniforms: SharedLightingUniforms;
+  readonly rimColorHex: string;
+  readonly rimIntensity: number;
+  readonly uPresentTime: { value: number };
+  readonly uGoldenGlow: { value: number };
+  readonly label: string;
+  readonly enablePerInstanceGlow?: boolean;
+}
+
+const PRESENT_RIM_VARIANT_SPECS = [
+  { key: 'base', suffix: 'BaseToonMaterial', rimColorHex: '#ffd45c', rimIntensity: 0.0 },
+  { key: 'rare', suffix: 'RareRimToonMaterial', rimColorHex: '#7cc4ff', rimIntensity: 0.62 },
+  { key: 'deluxe', suffix: 'DeluxeRimToonMaterial', rimColorHex: '#ffd45c', rimIntensity: 0.45 },
+] as const;
+
+export function createPresentToonMaterial(
   gfx: GraphicsUtils,
-  map: THREE.Texture,
-  gradientMap: THREE.DataTexture,
-  sharedUniforms: SharedLightingUniforms,
-  rimColorHex: string,
-  rimIntensity: number,
-  uPresentTime: { value: number },
-  uGoldenGlow: { value: number },
-  label: string,
-  enablePerInstanceGlow = false,
+  opts: PresentToonMaterialOptions,
 ): THREE.MeshToonMaterial {
+  const {
+    map,
+    gradientMap,
+    sharedUniforms,
+    rimColorHex,
+    rimIntensity,
+    uPresentTime,
+    uGoldenGlow,
+    label,
+    enablePerInstanceGlow = false,
+  } = opts;
   // Allocate persistent uniform wrappers outside onBeforeCompile so context-restore preserves live bindings.
   const uRimColor = { value: new THREE.Color(rimColorHex) };
   const uRimIntensity = { value: rimIntensity };
@@ -1486,20 +1445,12 @@ vGoldenGlow = aGoldenGlow;`,
         );
     }
 
-    const goldenGlowCommon = enablePerInstanceGlow
-      ? `uniform vec3 uBiomeTint;
+    const goldenGlowCommon = `uniform vec3 uBiomeTint;
 uniform float uBlizzardDim;
 uniform vec3 uRimColor;
 uniform float uRimIntensity;
 uniform float uPresentTime;
-uniform float uGoldenGlow;
-varying float vGoldenGlow;`
-      : `uniform vec3 uBiomeTint;
-uniform float uBlizzardDim;
-uniform vec3 uRimColor;
-uniform float uRimIntensity;
-uniform float uPresentTime;
-uniform float uGoldenGlow;`;
+uniform float uGoldenGlow;${enablePerInstanceGlow ? '\nvarying float vGoldenGlow;' : ''}`;
 
     const goldenGlowEval = enablePerInstanceGlow
       ? `float goldenGlow = uGoldenGlow * clamp(vGoldenGlow, 0.0, 1.0);`
@@ -1656,59 +1607,35 @@ export function createPresentModelAssets(
   const makeTierGroup = (
     prefix: string,
     glowUniform: { value: number },
-    perInstanceGlow: boolean,
+    enablePerInstanceGlow: boolean,
   ): {
     base: THREE.MeshToonMaterial;
     rare: THREE.MeshToonMaterial;
     deluxe: THREE.MeshToonMaterial;
     map: Record<PresentTier, THREE.MeshToonMaterial>;
   } => {
-    const base = createPresentRimToonMaterial(
-      gfx,
-      atlasTexture,
-      materials.gradientMap,
-      materials.sharedUniforms,
-      '#ffd45c',
-      0.0,
-      uPresentTime,
-      glowUniform,
-      `Present${prefix}BaseToonMaterial`,
-      perInstanceGlow,
-    );
-    const rare = createPresentRimToonMaterial(
-      gfx,
-      atlasTexture,
-      materials.gradientMap,
-      materials.sharedUniforms,
-      '#7cc4ff',
-      0.62,
-      uPresentTime,
-      glowUniform,
-      `Present${prefix}RareRimToonMaterial`,
-      perInstanceGlow,
-    );
-    const deluxe = createPresentRimToonMaterial(
-      gfx,
-      atlasTexture,
-      materials.gradientMap,
-      materials.sharedUniforms,
-      '#ffd45c',
-      0.45,
-      uPresentTime,
-      glowUniform,
-      `Present${prefix}DeluxeRimToonMaterial`,
-      perInstanceGlow,
-    );
+    const built = {} as Record<(typeof PRESENT_RIM_VARIANT_SPECS)[number]['key'], THREE.MeshToonMaterial>;
+    for (const spec of PRESENT_RIM_VARIANT_SPECS) {
+      built[spec.key] = createPresentToonMaterial(gfx, {
+        map: atlasTexture,
+        gradientMap: materials.gradientMap,
+        sharedUniforms: materials.sharedUniforms,
+        rimColorHex: spec.rimColorHex,
+        rimIntensity: spec.rimIntensity,
+        uPresentTime,
+        uGoldenGlow: glowUniform,
+        label: `Present${prefix}${spec.suffix}`,
+        enablePerInstanceGlow,
+      });
+    }
     return {
-      base,
-      rare,
-      deluxe,
+      ...built,
       map: {
-        common: base,
-        uncommon: base,
-        classic: base,
-        rare,
-        deluxe,
+        common: built.base,
+        uncommon: built.base,
+        classic: built.base,
+        rare: built.rare,
+        deluxe: built.deluxe,
       },
     };
   };

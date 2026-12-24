@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
+/// <reference path="../../vite-env.d.ts" />
 import * as THREE from 'three';
-import bushSpritesUrl from './assets/bushSprites.png';
-import treeSpritesUrl from './assets/treeSprites.png';
+import bushSpritesUrl from './assets/bushSprites.png?w=640&h=128&cols=5&rows=1&dilate=4&format=webp';
+import treeSpritesUrl from './assets/treeSprites.png?w=1024&h=256&cols=8&rows=1&dilate=4&format=webp';
 import type { GraphicsUtils } from './graphicsUtils';
 
 export const ATLAS_WIDTH = 2048;
@@ -197,6 +198,7 @@ export function isShrubBillboardFrame(frame: string): boolean {
  * Propagates neighbor RGB values outward into transparent texels (`alpha === 0`)
  * while leaving alpha untouched (`0`) so bilinear mipmaps never bleed black fringes
  * along `alphaTest: 0.5` cutout sprite borders.
+ * Uses a BFS boundary frontier so only edge pixels are visited per pass.
  */
 export function dilateAtlasEdges(
   rgba: Uint8ClampedArray,
@@ -208,72 +210,208 @@ export function dilateAtlasEdges(
   if (rgba.length < pixelCount * 4) {
     throw new Error('RGBA buffer too small for specified width and height');
   }
+  if (passes <= 0 || pixelCount === 0) {
+    return rgba;
+  }
 
-  let hasColor = new Uint8Array(pixelCount);
-  let nextHasColor = new Uint8Array(pixelCount);
-  let work = new Uint8ClampedArray(rgba);
+  const hasColor = new Uint8Array(pixelCount);
+  const queued = new Uint8Array(pixelCount);
+  let frontier = new Int32Array(pixelCount);
+  let nextFrontier = new Int32Array(pixelCount);
 
   for (let i = 0; i < pixelCount; i++) {
     if ((rgba[i * 4 + 3] ?? 0) > 0) {
       hasColor[i] = 1;
     }
   }
-  nextHasColor.set(hasColor);
 
-  for (let pass = 0; pass < passes; pass++) {
-    let anyChanged = false;
-
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const idx = y * width + x;
-        if (hasColor[idx] === 1) continue;
-
-        let rSum = 0;
-        let gSum = 0;
-        let bSum = 0;
-        let count = 0;
-
-        for (let dy = -1; dy <= 1; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= height) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dy === 0) continue;
-            const nx = x + dx;
-            if (nx < 0 || nx >= width) continue;
-            const nIdx = ny * width + nx;
-            if (hasColor[nIdx] === 1) {
-              const base = nIdx * 4;
-              rSum += rgba[base] ?? 0;
-              gSum += rgba[base + 1] ?? 0;
-              bSum += rgba[base + 2] ?? 0;
-              count++;
-            }
+  // Seed pass-0 frontier with transparent pixels adjacent to any opaque pixel
+  let frontierLen = 0;
+  for (let y = 0; y < height; y++) {
+    const rowBase = y * width;
+    const nyStart = y > 0 ? y - 1 : 0;
+    const nyEnd = y + 1 < height ? y + 1 : height - 1;
+    for (let x = 0; x < width; x++) {
+      const idx = rowBase + x;
+      if (hasColor[idx] !== 1) continue;
+      const nxStart = x > 0 ? x - 1 : 0;
+      const nxEnd = x + 1 < width ? x + 1 : width - 1;
+      for (let ny = nyStart; ny <= nyEnd; ny++) {
+        const nRow = ny * width;
+        for (let nx = nxStart; nx <= nxEnd; nx++) {
+          const nIdx = nRow + nx;
+          if (hasColor[nIdx] === 0 && queued[nIdx] === 0) {
+            queued[nIdx] = 1;
+            frontier[frontierLen++] = nIdx;
           }
         }
+      }
+    }
+  }
 
-        if (count > 0) {
-          const outBase = idx * 4;
-          work[outBase] = Math.round(rSum / count);
-          work[outBase + 1] = Math.round(gSum / count);
-          work[outBase + 2] = Math.round(bSum / count);
-          // Preserve transparent alpha = 0 so silhouette shape stays exact.
-          work[outBase + 3] = 0;
-          nextHasColor[idx] = 1;
-          anyChanged = true;
+  if (frontierLen === 0) {
+    return rgba;
+  }
+
+  let outRgb = new Uint8Array(frontierLen * 3);
+
+  for (let pass = 0; pass < passes && frontierLen > 0; pass++) {
+    if (outRgb.length < frontierLen * 3) {
+      outRgb = new Uint8Array(frontierLen * 3);
+    }
+
+    for (let f = 0; f < frontierLen; f++) {
+      const idx = frontier[f]!;
+      const y = Math.floor(idx / width);
+      const x = idx - y * width;
+      const nyStart = y > 0 ? y - 1 : 0;
+      const nyEnd = y + 1 < height ? y + 1 : height - 1;
+      const nxStart = x > 0 ? x - 1 : 0;
+      const nxEnd = x + 1 < width ? x + 1 : width - 1;
+
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let count = 0;
+
+      for (let ny = nyStart; ny <= nyEnd; ny++) {
+        const nRow = ny * width;
+        for (let nx = nxStart; nx <= nxEnd; nx++) {
+          const nIdx = nRow + nx;
+          if (hasColor[nIdx] === 1) {
+            const base = nIdx * 4;
+            rSum += rgba[base]!;
+            gSum += rgba[base + 1]!;
+            bSum += rgba[base + 2]!;
+            count++;
+          }
+        }
+      }
+
+      const o3 = f * 3;
+      outRgb[o3] = count > 0 ? Math.round(rSum / count) : 0;
+      outRgb[o3 + 1] = count > 0 ? Math.round(gSum / count) : 0;
+      outRgb[o3 + 2] = count > 0 ? Math.round(bSum / count) : 0;
+    }
+
+    let nextLen = 0;
+    const collectNext = pass + 1 < passes;
+    for (let f = 0; f < frontierLen; f++) {
+      const idx = frontier[f]!;
+      const outBase = idx * 4;
+      const o3 = f * 3;
+      rgba[outBase] = outRgb[o3]!;
+      rgba[outBase + 1] = outRgb[o3 + 1]!;
+      rgba[outBase + 2] = outRgb[o3 + 2]!;
+      // Preserve transparent alpha = 0 so silhouette shape stays exact.
+      rgba[outBase + 3] = 0;
+      hasColor[idx] = 1;
+
+      if (collectNext) {
+        const y = Math.floor(idx / width);
+        const x = idx - y * width;
+        const nyStart = y > 0 ? y - 1 : 0;
+        const nyEnd = y + 1 < height ? y + 1 : height - 1;
+        const nxStart = x > 0 ? x - 1 : 0;
+        const nxEnd = x + 1 < width ? x + 1 : width - 1;
+        for (let ny = nyStart; ny <= nyEnd; ny++) {
+          const nRow = ny * width;
+          for (let nx = nxStart; nx <= nxEnd; nx++) {
+            const nIdx = nRow + nx;
+            if (hasColor[nIdx] === 0 && queued[nIdx] === 0) {
+              queued[nIdx] = 1;
+              nextFrontier[nextLen++] = nIdx;
+            }
+          }
         }
       }
     }
 
-    rgba.set(work);
-    const tmpFlags = hasColor;
-    hasColor = nextHasColor;
-    nextHasColor = tmpFlags;
-    nextHasColor.set(hasColor);
-
-    if (!anyChanged) break;
+    const tmp = frontier;
+    frontier = nextFrontier;
+    nextFrontier = tmp;
+    frontierLen = nextLen;
   }
 
   return rgba;
+}
+
+/**
+ * Copies a top-down Canvas2D RGBA buffer region into a bottom-up `DataTexture` RGBA buffer
+ * (`flipY = false`) so dilated `alpha === 0` RGB texels reach WebGL intact without Canvas2D
+ * premultiplied `putImageData` zeroing.
+ */
+export function copyCanvasRegionToFlippedRgba(
+  srcRgba: Uint8ClampedArray | Uint8Array,
+  srcW: number,
+  srcH: number,
+  dstRgba: Uint8Array,
+  dstW: number,
+  dstH: number,
+  dstTopX: number,
+  dstTopY: number,
+): void {
+  const rowBytes = srcW * 4;
+  for (let sy = 0; sy < srcH; sy++) {
+    const glY = dstH - 1 - (dstTopY + sy);
+    if (glY < 0 || glY >= dstH) continue;
+    const srcStart = sy * rowBytes;
+    const dstStart = (glY * dstW + dstTopX) * 4;
+    dstRgba.set(srcRgba.subarray(srcStart, srcStart + rowBytes), dstStart);
+  }
+}
+
+/**
+ * Reads a Canvas2D surface, optionally dilates transparent edge RGBs to eliminate dark bilinear/mip
+ * fringes, vertically flips rows into a `DataTexture` backing buffer (`flipY = false`), and flags
+ * the texture for GPU upload.
+ */
+export function uploadCanvasToFlippedDataTexture(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  dstPixels: Uint8Array,
+  tex: THREE.DataTexture,
+  dilatePasses = 2,
+): void {
+  const imgData = ctx.getImageData(0, 0, width, height);
+  if (dilatePasses > 0) {
+    dilateAtlasEdges(imgData.data, width, height, dilatePasses);
+  }
+  copyCanvasRegionToFlippedRgba(imgData.data, width, height, dstPixels, width, height, 0, 0);
+  tex.needsUpdate = true;
+}
+
+/**
+ * Decodes an already-loaded `HTMLImageElement` cleanly via `createImageBitmap(..., { premultiplyAlpha: 'none' })`
+ * when supported by the runtime, falling back synchronously to the `HTMLImageElement` otherwise.
+ */
+export function decodeImageForAtlasDraw(
+  img: HTMLImageElement,
+  isDisposed: () => boolean,
+  onReady: (source: CanvasImageSource) => void,
+): void {
+  if (isDisposed()) return;
+  if (typeof createImageBitmap === 'function') {
+    void createImageBitmap(img, { premultiplyAlpha: 'none' }).then(
+      (bitmap) => {
+        try {
+          if (!isDisposed()) {
+            onReady(bitmap);
+          }
+        } finally {
+          bitmap.close();
+        }
+      },
+      () => {
+        if (!isDisposed()) {
+          onReady(img);
+        }
+      },
+    );
+    return;
+  }
+  onReady(img);
 }
 
 function drawPineSprite(
@@ -339,231 +477,6 @@ function drawPineSprite(
       tier.topY + (tier.botY - tier.topY) * 0.42,
     );
     ctx.closePath();
-    ctx.fill();
-  }
-
-  ctx.restore();
-}
-
-function drawChildSprite(
-  ctx: CanvasRenderingContext2D,
-  ox: number,
-  oy: number,
-  coatColor: string,
-  scarfColor: string,
-  cheering: boolean,
-): void {
-  const cx = ox + CELL_SIZE * 0.5;
-  const bottom = oy + CELL_SIZE - 14;
-
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#181825';
-  ctx.lineWidth = 6;
-
-  // Boots
-  ctx.fillStyle = '#2b2d42';
-  ctx.beginPath();
-  ctx.roundRect(cx - 28, bottom - 26, 20, 24, 6);
-  ctx.roundRect(cx + 8, bottom - 26, 20, 24, 6);
-  ctx.fill();
-  ctx.stroke();
-
-  // Legs
-  ctx.fillStyle = '#1d3557';
-  ctx.beginPath();
-  ctx.roundRect(cx - 26, bottom - 68, 18, 46, 6);
-  ctx.roundRect(cx + 8, bottom - 68, 18, 46, 6);
-  ctx.fill();
-  ctx.stroke();
-
-  // Arms (raised when cheering!)
-  ctx.fillStyle = coatColor;
-  if (cheering) {
-    ctx.beginPath();
-    ctx.moveTo(cx - 30, bottom - 116);
-    ctx.lineTo(cx - 72, bottom - 178);
-    ctx.lineTo(cx - 56, bottom - 188);
-    ctx.lineTo(cx - 18, bottom - 128);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(cx + 30, bottom - 116);
-    ctx.lineTo(cx + 72, bottom - 178);
-    ctx.lineTo(cx + 56, bottom - 188);
-    ctx.lineTo(cx + 18, bottom - 128);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Mittens
-    ctx.fillStyle = scarfColor;
-    ctx.beginPath();
-    ctx.arc(cx - 66, bottom - 184, 11, 0, Math.PI * 2);
-    ctx.arc(cx + 66, bottom - 184, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.roundRect(cx - 52, bottom - 126, 20, 52, 8);
-    ctx.roundRect(cx + 32, bottom - 126, 20, 52, 8);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = scarfColor;
-    ctx.beginPath();
-    ctx.arc(cx - 42, bottom - 72, 10, 0, Math.PI * 2);
-    ctx.arc(cx + 42, bottom - 72, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  // Parka torso
-  ctx.fillStyle = coatColor;
-  ctx.beginPath();
-  ctx.roundRect(cx - 34, bottom - 134, 68, 72, 18);
-  ctx.fill();
-  ctx.stroke();
-
-  // Scarf
-  ctx.fillStyle = scarfColor;
-  ctx.beginPath();
-  ctx.roundRect(cx - 28, bottom - 142, 56, 18, 8);
-  ctx.fill();
-  ctx.stroke();
-
-  // Head
-  ctx.fillStyle = '#ffd7ba';
-  ctx.beginPath();
-  ctx.arc(cx, bottom - 166, 28, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Eyes & smile
-  ctx.fillStyle = '#181825';
-  ctx.beginPath();
-  ctx.arc(cx - 9, bottom - 168, 3.5, 0, Math.PI * 2);
-  ctx.arc(cx + 9, bottom - 168, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(cx, bottom - 160, 8, 0.15 * Math.PI, 0.85 * Math.PI);
-  ctx.stroke();
-
-  // Beanie + Pom-pom
-  ctx.lineWidth = 6;
-  ctx.fillStyle = scarfColor;
-  ctx.beginPath();
-  ctx.arc(cx, bottom - 178, 29, Math.PI, 0);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(cx, bottom - 210, 10, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.restore();
-}
-
-function drawBearSprite(
-  ctx: CanvasRenderingContext2D,
-  ox: number,
-  oy: number,
-  telegraph: boolean,
-): void {
-  const cx = ox + CELL_SIZE * 0.5;
-  const bottom = oy + CELL_SIZE - 14;
-
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#1b130e';
-  ctx.lineWidth = 6;
-
-  // Ears
-  ctx.fillStyle = '#6f4528';
-  ctx.beginPath();
-  ctx.arc(cx - 38, bottom - 182, 16, 0, Math.PI * 2);
-  ctx.arc(cx + 38, bottom - 182, 16, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Legs
-  ctx.fillStyle = '#5c3a21';
-  ctx.beginPath();
-  ctx.roundRect(cx - 46, bottom - 56, 30, 52, 10);
-  ctx.roundRect(cx + 16, bottom - 56, 30, 52, 10);
-  ctx.fill();
-  ctx.stroke();
-
-  // Chunky torso
-  ctx.fillStyle = '#754829';
-  ctx.beginPath();
-  ctx.ellipse(cx, bottom - 100, 62, 68, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Belly patch
-  ctx.fillStyle = '#c89f78';
-  ctx.beginPath();
-  ctx.ellipse(cx, bottom - 96, 36, 44, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Paws (raised in telegraph!)
-  ctx.fillStyle = '#5c3a21';
-  if (telegraph) {
-    ctx.beginPath();
-    ctx.ellipse(cx - 68, bottom - 142, 22, 18, -0.5, 0, Math.PI * 2);
-    ctx.ellipse(cx + 68, bottom - 142, 22, 18, 0.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.ellipse(cx - 58, bottom - 92, 18, 22, 0.2, 0, Math.PI * 2);
-    ctx.ellipse(cx + 58, bottom - 92, 18, 22, -0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  // Head
-  ctx.fillStyle = '#7c4d2b';
-  ctx.beginPath();
-  ctx.arc(cx, bottom - 162, 42, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Snout
-  ctx.fillStyle = '#e6ccb2';
-  ctx.beginPath();
-  ctx.ellipse(cx, bottom - 148, 22, 16, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Nose
-  ctx.fillStyle = '#1b130e';
-  ctx.beginPath();
-  ctx.ellipse(cx, bottom - 154, 9, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Eyes (glowing amber warning eyes during telegraph)
-  ctx.fillStyle = telegraph ? '#ffaa33' : '#1b130e';
-  ctx.beginPath();
-  ctx.arc(cx - 15, bottom - 170, telegraph ? 6 : 4.5, 0, Math.PI * 2);
-  ctx.arc(cx + 15, bottom - 170, telegraph ? 6 : 4.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (telegraph) {
-    // Roaring open mouth
-    ctx.fillStyle = '#7f1d1d';
-    ctx.beginPath();
-    ctx.ellipse(cx, bottom - 140, 12, 8, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -861,7 +774,7 @@ function dilateCanvasSubRect(
   startY: number,
   width: number,
   height: number,
-  passes = 6,
+  passes = 2,
 ): void {
   const subData = ctx.getImageData(startX, startY, width, height);
   dilateAtlasEdges(subData.data, width, height, passes);
@@ -881,12 +794,13 @@ function loadAtlasSubRect(
   const img = new Image();
   img.decoding = 'async';
   img.onload = () => {
-    if (isDisposed()) return;
-    ctx.clearRect(startX, startY, width, height);
-    ctx.drawImage(img, startX, startY, width, height);
-    // Re-dilate strip after drawImage because 2D canvas premultiplied alpha zeroes transparent RGBs.
-    dilateCanvasSubRect(ctx, startX, startY, width, height, 6);
-    texture.needsUpdate = true;
+    decodeImageForAtlasDraw(img, isDisposed, (source) => {
+      ctx.clearRect(startX, startY, width, height);
+      ctx.drawImage(source, startX, startY, width, height);
+      // Re-dilate strip with 2 fast frontier passes after Canvas2D premultiplied drawImage.
+      dilateCanvasSubRect(ctx, startX, startY, width, height, 2);
+      texture.needsUpdate = true;
+    });
   };
   img.onerror = () => {
     // Keep procedural fallback silhouettes silently if image decode fails.
@@ -935,11 +849,6 @@ export function createCartoonSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Textu
 
   drawPineSprite(ctx, 0 * CELL_SIZE, 0 * CELL_SIZE, false);
   drawPineSprite(ctx, 1 * CELL_SIZE, 0 * CELL_SIZE, true);
-  drawChildSprite(ctx, 2 * CELL_SIZE, 0 * CELL_SIZE, '#ef476f', '#ffd166', false);
-  drawChildSprite(ctx, 3 * CELL_SIZE, 0 * CELL_SIZE, '#ef476f', '#ffd166', true);
-  drawBearSprite(ctx, 0 * CELL_SIZE, 1 * CELL_SIZE, false);
-  drawBearSprite(ctx, 1 * CELL_SIZE, 1 * CELL_SIZE, true);
-  drawChildSprite(ctx, 2 * CELL_SIZE, 1 * CELL_SIZE, '#06d6a0', '#ffbe0b', false);
   drawAlpineRockSprite(ctx, 4 * CELL_SIZE, 0 * CELL_SIZE);
   drawRockCragSprite(ctx, 5 * CELL_SIZE, 0 * CELL_SIZE);
 
@@ -961,7 +870,7 @@ export function createCartoonSpriteAtlasTexture(gfx: GraphicsUtils): THREE.Textu
   }
 
   const imgData = ctx.getImageData(0, 0, ATLAS_WIDTH, ATLAS_HEIGHT);
-  dilateAtlasEdges(imgData.data, ATLAS_WIDTH, ATLAS_HEIGHT, 6);
+  dilateAtlasEdges(imgData.data, ATLAS_WIDTH, ATLAS_HEIGHT, 2);
   ctx.putImageData(imgData, 0, 0);
 
   const texture = new THREE.CanvasTexture(canvas);

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { EventBus } from '../src/core/eventBus';
 import { FIXED_DT } from '../src/core/fixedLoop';
@@ -12,6 +12,7 @@ import {
   BUILTIN_SMOKE_SCENARIOS,
   buildChromiumArgs,
   buildChromiumLibraryPath,
+  buildPlaywrightEnv,
   decodePngToRgba,
   discoverChromiumBinary,
   loadCaptureScenarios,
@@ -23,16 +24,14 @@ import {
 import { CAPTURE_VIEWPORTS, type CaptureScenarioSpec } from './captureTypes';
 import { decodeRgbaPng, encodeRgbaPng } from './importSpriteStrip';
 
-const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-function makeSolidRgbaPng(
+async function makeSolidRgbaPng(
   width: number,
   height: number,
   r: number,
   g: number,
   b: number,
   a = 255,
-): Buffer {
+): Promise<Buffer> {
   const rgba = new Uint8Array(width * height * 4);
   for (let i = 0; i < width * height; i++) {
     const o = i * 4;
@@ -46,59 +45,14 @@ function makeSolidRgbaPng(
 
 /**
  * Encodes an 8-bit RGB PNG (Color Type 2, matching Chromium Page.captureScreenshot output)
- * using rotating scanline filters 0..4 to thoroughly verify RGB PNG decoding.
+ * via `sharp` adaptive PNG filtering.
  */
-function encodeRgb24PngWithFilters(width: number, height: number, rgb: Uint8Array): Buffer {
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB color type
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  const bpp = 3;
-  const stride = width * bpp;
-  const raw = Buffer.alloc((stride + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const filter = y % 5;
-    raw[y * (stride + 1)] = filter;
-    for (let i = 0; i < stride; i++) {
-      const cur = rgb[y * stride + i]!;
-      const left = i >= bpp ? rgb[y * stride + i - bpp]! : 0;
-      const up = y > 0 ? rgb[(y - 1) * stride + i]! : 0;
-      const upLeft = y > 0 && i >= bpp ? rgb[(y - 1) * stride + i - bpp]! : 0;
-      let pred = 0;
-      if (filter === 1) pred = left;
-      else if (filter === 2) pred = up;
-      else if (filter === 3) pred = (left + up) >> 1;
-      else if (filter === 4) {
-        const p = left + up - upLeft;
-        const pa = Math.abs(p - left);
-        const pb = Math.abs(p - up);
-        const pc = Math.abs(p - upLeft);
-        pred = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
-      }
-      raw[y * (stride + 1) + 1 + i] = (cur - pred) & 0xff;
-    }
-  }
-  const idat = zlib.deflateSync(raw);
-
-  const makeChunk = (tag: string, data: Buffer): Buffer => {
-    const out = Buffer.alloc(12 + data.length);
-    out.writeUInt32BE(data.length, 0);
-    out.write(tag, 4, 4, 'ascii');
-    data.copy(out, 8);
-    return out;
-  };
-
-  return Buffer.concat([
-    PNG_SIG,
-    makeChunk('IHDR', ihdr),
-    makeChunk('IDAT', idat),
-    makeChunk('IEND', Buffer.alloc(0)),
-  ]);
+async function encodeRgb24Png(width: number, height: number, rgb: Uint8Array): Promise<Buffer> {
+  return sharp(Buffer.from(rgb.buffer, rgb.byteOffset, rgb.byteLength), {
+    raw: { width, height, channels: 3 },
+  })
+    .png({ compressionLevel: 9, adaptiveFiltering: true })
+    .toBuffer();
 }
 
 describe('scripts/captureFrames CLI parsing, filtering, and viewport resolution', () => {
@@ -135,12 +89,24 @@ describe('scripts/captureFrames CLI parsing, filtering, and viewport resolution'
     expect(allParsed.outDir).toBe('.captures/latest');
   });
 
-  it('rejects invalid groups, viewports, ports, missing values, and unknown flags', () => {
+  it('rejects invalid groups, viewports, ports, URLs, empty equals-values, missing values, and unknown flags', () => {
     expect(() => parseCaptureCliArgs(['--group', 'bogus'])).toThrow(/Unknown capture group/);
     expect(() => parseCaptureCliArgs(['--viewport', '4k'])).toThrow(/Unknown viewport/);
     expect(() => parseCaptureCliArgs(['--port', '99999'])).toThrow(/Invalid port/);
+    expect(() => parseCaptureCliArgs(['--port', '8080abc'])).toThrow(/Invalid port/);
+    expect(() => parseCaptureCliArgs(['--port=8080abc'])).toThrow(/Invalid port/);
     expect(() => parseCaptureCliArgs(['--out'])).toThrow(/Missing value/);
-    expect(() => parseCaptureCliArgs(['--unknown'])).toThrow(/Unknown CLI option/);
+    expect(() => parseCaptureCliArgs(['--out='])).toThrow(/Empty --out value/);
+    expect(() => parseCaptureCliArgs(['--out=   '])).toThrow(/Empty --out value/);
+    expect(() => parseCaptureCliArgs(['--chromium='])).toThrow(/Empty --chromium value/);
+    expect(() => parseCaptureCliArgs(['--url='])).toThrow(/Empty --url value/);
+    expect(() => parseCaptureCliArgs(['--url', 'not-a-url'])).toThrow(/Invalid --url/);
+    expect(() => parseCaptureCliArgs(['--url', 'ftp://127.0.0.1/foo'])).toThrow(/Invalid --url/);
+    expect(() => parseCaptureCliArgs(['--unknown'])).toThrow(/Unknown CLI option '--unknown'/);
+    expect(() => parseCaptureCliArgs(['--'])).toThrow(/Unknown CLI option '--'/);
+    expect(() => parseCaptureCliArgs(['--', '--out'])).toThrow(/Unknown CLI option '--'/);
+    expect(() => parseCaptureCliArgs(['--help=true'])).toThrow(/does not take an argument/);
+    expect(() => parseCaptureCliArgs(['--list=false'])).toThrow(/does not take an argument/);
   });
 
   it('filters scenarios by ID, group, and allScenarios', () => {
@@ -173,6 +139,15 @@ describe('scripts/captureFrames CLI parsing, filtering, and viewport resolution'
     expect(() =>
       resolveScenarioList(sample, { scenarios: ['missing'], allScenarios: false, groups: [] }),
     ).toThrow(/Unknown scenario ID/);
+
+    // BUG-CORE-12: unknown scenario IDs must still fail even when combined with 'all'
+    expect(() =>
+      resolveScenarioList(sample, {
+        scenarios: ['nonexistent_xyz'],
+        allScenarios: true,
+        groups: [],
+      }),
+    ).toThrow(/Unknown scenario ID.*nonexistent_xyz/);
   });
 
   it('resolves default, scenario-specified, and CLI-overridden viewports', () => {
@@ -209,13 +184,13 @@ describe('scripts/captureFrames CLI parsing, filtering, and viewport resolution'
 });
 
 describe('scripts/captureFrames horizontal PNG contact-sheet stitching', () => {
-  it('stitches RGBA8 frames horizontally with crisp divider gaps', () => {
-    const f0 = makeSolidRgbaPng(6, 4, 240, 40, 30, 255);
-    const f1 = makeSolidRgbaPng(6, 4, 30, 180, 90, 255);
-    const f2 = makeSolidRgbaPng(6, 4, 40, 90, 230, 255);
+  it('stitches RGBA8 frames horizontally with crisp divider gaps', async () => {
+    const f0 = await makeSolidRgbaPng(6, 4, 240, 40, 30, 255);
+    const f1 = await makeSolidRgbaPng(6, 4, 30, 180, 90, 255);
+    const f2 = await makeSolidRgbaPng(6, 4, 40, 90, 230, 255);
 
-    const sheet = stitchHorizontalStripPng([f0, f1, f2], 2);
-    const decoded = decodeRgbaPng(sheet);
+    const sheet = await stitchHorizontalStripPng([f0, f1, f2], 2);
+    const decoded = await decodeRgbaPng(sheet);
 
     expect(decoded.width).toBe(6 * 3 + 2 * 2);
     expect(decoded.height).toBe(4);
@@ -233,7 +208,7 @@ describe('scripts/captureFrames horizontal PNG contact-sheet stitching', () => {
     expect(Array.from(decoded.rgba.subarray(f2Px, f2Px + 4))).toEqual([40, 90, 230, 255]);
   });
 
-  it('decodes and stitches 24-bit RGB PNGs (Color Type 2 with filters 0..4, as emitted by Chromium)', () => {
+  it('decodes and stitches 24-bit RGB PNGs (Color Type 2 as emitted by Chromium)', async () => {
     const w = 5;
     const h = 6;
     const rgbA = new Uint8Array(w * h * 3);
@@ -250,10 +225,10 @@ describe('scripts/captureFrames horizontal PNG contact-sheet stitching', () => {
       }
     }
 
-    const pngA = encodeRgb24PngWithFilters(w, h, rgbA);
-    const pngB = encodeRgb24PngWithFilters(w, h, rgbB);
+    const pngA = await encodeRgb24Png(w, h, rgbA);
+    const pngB = await encodeRgb24Png(w, h, rgbB);
 
-    const decodedA = decodePngToRgba(pngA);
+    const decodedA = await decodePngToRgba(pngA);
     expect(decodedA.width).toBe(w);
     expect(decodedA.height).toBe(h);
     expect(decodedA.rgba[0]).toBe(20);
@@ -261,8 +236,8 @@ describe('scripts/captureFrames horizontal PNG contact-sheet stitching', () => {
     expect(decodedA.rgba[2]).toBe(200);
     expect(decodedA.rgba[3]).toBe(255);
 
-    const stitched = stitchHorizontalStripPng([pngA, pngB], 3);
-    const out = decodeRgbaPng(stitched);
+    const stitched = await stitchHorizontalStripPng([pngA, pngB], 3);
+    const out = await decodeRgbaPng(stitched);
     expect(out.width).toBe(w * 2 + 3);
     expect(out.height).toBe(h);
 
@@ -271,12 +246,12 @@ describe('scripts/captureFrames horizontal PNG contact-sheet stitching', () => {
     const sampleB = (1 * out.width + (w + 3 + 4)) * 4;
     expect(Array.from(out.rgba.subarray(sampleB, sampleB + 4))).toEqual([180, 90, 175, 255]);
 
-    expect(() => stitchHorizontalStripPng([])).toThrow(/empty frame list/);
+    await expect(stitchHorizontalStripPng([])).rejects.toThrow(/empty frame list/);
   });
 });
 
 describe('scripts/captureFrames Chromium discovery, NixOS libs, and catalog fallback', () => {
-  it('discovers Chromium in priority order and formats args properly for chrome vs headless-shell', () => {
+  it('discovers Chromium in priority order and formats Playwright-compatible SwiftShader args', () => {
     const explicitHit = discoverChromiumBinary({
       explicitPath: '/custom/chrome',
       pathExists: (p) => p === '/custom/chrome',
@@ -285,7 +260,6 @@ describe('scripts/captureFrames Chromium discovery, NixOS libs, and catalog fall
     });
     expect(explicitHit?.binaryPath).toBe('/custom/chrome');
     expect(explicitHit?.isHeadlessShell).toBe(false);
-    expect(buildChromiumArgs('/custom/chrome', '/tmp/u')).toContain('--headless=new');
 
     const pwShellHit = discoverChromiumBinary({
       homeDir: '/home/tester',
@@ -299,8 +273,51 @@ describe('scripts/captureFrames Chromium discovery, NixOS libs, and catalog fall
         '/home/tester/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell',
     });
     expect(pwShellHit?.isHeadlessShell).toBe(true);
-    expect(buildChromiumArgs(pwShellHit!.binaryPath, '/tmp/u')).not.toContain('--headless=new');
-    expect(buildChromiumArgs(pwShellHit!.binaryPath, '/tmp/u')).toContain('--use-angle=swiftshader');
+
+    const args = buildChromiumArgs();
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+        '--ignore-gpu-blocklist',
+        '--hide-scrollbars',
+        '--mute-audio',
+      ]),
+    );
+    expect(args).not.toContain('--headless=new');
+    expect(args).not.toContain('--remote-debugging-port=0');
+    expect(args).not.toContain('about:blank');
+    expect(args.some((a) => a.startsWith('--user-data-dir'))).toBe(false);
+    expect(args.some((a) => !a.startsWith('-'))).toBe(false);
+  });
+
+  it('builds a strict Playwright env stripping undefined values and populating LD_LIBRARY_PATH', () => {
+    const tmpStore = fs.mkdtempSync(path.join(os.tmpdir(), 'skigame-pw-env-test-'));
+    try {
+      const nsprLib = path.join(tmpStore, 'abc-nspr-4.35', 'lib');
+      fs.mkdirSync(nsprLib, { recursive: true });
+      fs.writeFileSync(path.join(nsprLib, 'libnspr4.so'), '');
+
+      const env = buildPlaywrightEnv(
+        {
+          PATH: '/usr/bin',
+          EMPTY_VAR: undefined,
+          NIX_LD_LIBRARY_PATH: '/base/lib',
+        },
+        tmpStore,
+      );
+      expect(env.PATH).toBe('/usr/bin');
+      expect('EMPTY_VAR' in env).toBe(false);
+      expect(env.LD_LIBRARY_PATH?.split(path.delimiter)).toEqual(
+        expect.arrayContaining(['/base/lib', nsprLib]),
+      );
+    } finally {
+      fs.rmSync(tmpStore, { recursive: true, force: true });
+    }
   });
 
   it('scans a Nix store directory dynamically for missing Chromium shared libraries', () => {

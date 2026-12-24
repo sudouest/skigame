@@ -1,6 +1,6 @@
 import { clamp, lerp, smootherstep, smoothstep } from '../core/math';
 import { DEFAULT_STAGE_ID, getAllStages, GOAL_STAGE_ID } from '../content/stages';
-import type { PisteSurfaceType } from '../content/types';
+import type { LandscapeProfile, PisteSurfaceType } from '../content/types';
 import {
   createMountainColumnOut,
   createMountainSampleOut,
@@ -20,7 +20,7 @@ import {
   type TerrainGridSampleOut,
   type WorldDirtyRect,
 } from './contracts';
-import { TerrainClearanceCache } from './terrainClearanceCache';
+import { type SpineClearanceEntry, TerrainClearanceCache } from './terrainClearanceCache';
 import {
   accumulateCorridorSideScalar,
   computePisteHeightBlendW,
@@ -28,6 +28,7 @@ import {
   createCorridorReliefAccum,
   createCorridorReliefOut,
   evaluateOuterValleyRim,
+  expandSpineBounds,
   finalizeCorridorRelief,
   GRID_SKIP_PROJ_EDGE_DIST_M,
   MACRO_FAR_BLEND_START_SQ,
@@ -113,6 +114,7 @@ export class MountainField implements TerrainFieldView {
   private readonly evalSpinesScratch: SpineView[] = [];
   private readonly reliefAccum = createCorridorReliefAccum();
   private readonly reliefOut = createCorridorReliefOut();
+  private readonly boundsScratch = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
   private interiorSinglePisteSpine: SpineView | null = null;
 
   private readonly pistePassOut = {
@@ -170,6 +172,21 @@ export class MountainField implements TerrainFieldView {
       this.originOffsetY = oy;
     }
     this.originOffsetZ = oz;
+  }
+
+  /**
+   * Translates floating-origin offsets and shifts the flattened TerrainMacroCache in place
+   * after `TrailWindow.rebaseOrigin(dx, dy, dz)` without triggering a full cache rebuild.
+   */
+  shiftOrigin(dx: number, dy: number, dz: number): void {
+    if (dx === 0 && dy === 0 && dz === 0) return;
+    const prevX = this.originOffsetX;
+    const prevY = this.originOffsetY;
+    const prevZ = this.originOffsetZ;
+    this.originOffsetX = prevX + dx;
+    this.originOffsetY = prevY + dy;
+    this.originOffsetZ = prevZ + dz;
+    this.macroCache.shiftOrigin(dx, dy, dz, prevX, prevY, prevZ);
   }
 
   collectSpinesInBounds(
@@ -556,6 +573,220 @@ export class MountainField implements TerrainFieldView {
     p1.bestProjDistSq = bestProjDistSq;
   }
 
+  private tryPopulateFullPiste(
+    includeMetadata: boolean,
+    skipMacroOnFullPiste: boolean,
+    out: MountainColumnOut,
+  ): boolean {
+    const p1 = this.pistePassOut;
+    if (!p1.isFullPiste || p1.dominantPisteSpine === null) return false;
+    if (!includeMetadata) {
+      out.heightY = p1.finalPisteH;
+      return true;
+    }
+    const domSp = p1.dominantPisteSpine;
+    const np = this.nearestProjScratch;
+    if (
+      p1.pisteNearCount === 1 &&
+      Math.abs(p1.dominantPisteSignedX) <= np.halfWidth - 0.75 &&
+      p1.dominantPisteS >= 1.0 &&
+      p1.dominantPisteS <= domSp.length - 1.0
+    ) {
+      this.interiorSinglePisteSpine = domSp;
+    }
+    if (!skipMacroOnFullPiste) return false;
+    _populateFullPisteColumnOut(
+      p1.finalPisteH,
+      p1.totalPisteW,
+      domSp,
+      p1.dominantPisteS,
+      p1.dominantPisteSignedX,
+      p1.dominantPisteInDivider,
+      p1.dominantPisteDividerMask,
+      np,
+      out,
+    );
+    return true;
+  }
+
+  private accumulateCorridorForSpine(
+    wx: number,
+    wz: number,
+    absX: number,
+    absZ: number,
+    sp: SpineView,
+    clearEntry: SpineClearanceEntry | undefined | null,
+    landscape: LandscapeProfile | null,
+  ): void {
+    const left = sp.corridorLeft;
+    const right = sp.corridorRight;
+    if (!left || !right) return;
+    const inLeft =
+      wx >= left.boundsMinX &&
+      wx <= left.boundsMaxX &&
+      wz >= left.boundsMinZ &&
+      wz <= left.boundsMaxZ;
+    const inRight =
+      wx >= right.boundsMinX &&
+      wx <= right.boundsMaxX &&
+      wz >= right.boundsMinZ &&
+      wz <= right.boundsMaxZ;
+    if (!inLeft && !inRight) return;
+    const resolvedClear = clearEntry === null ? this.clearanceCache.get(sp.id) : clearEntry;
+    const resolvedLand = landscape ?? _resolveLandscape(sp);
+    if (inLeft) {
+      _accumulateCorridorSideScalar(
+        wx,
+        wz,
+        absX,
+        absZ,
+        left,
+        resolvedClear?.left,
+        resolvedLand.left,
+        this.reliefAccum,
+      );
+    }
+    if (inRight) {
+      _accumulateCorridorSideScalar(
+        wx,
+        wz,
+        absX,
+        absZ,
+        right,
+        resolvedClear?.right,
+        resolvedLand.right,
+        this.reliefAccum,
+      );
+    }
+  }
+
+  private evaluateCorridorReliefForColumn(
+    wx: number,
+    wz: number,
+    minEdgeDist: number,
+    spines: readonly SpineView[] | null,
+  ): void {
+    const p1 = this.pistePassOut;
+    if (p1.isFullPiste) {
+      this.reliefOut.offPisteRelief = 0;
+      this.reliefOut.chasmD = 0;
+      this.reliefOut.chasmRelief = 0;
+      this.reliefOut.maxChasmWipeoutDepth = 0;
+      return;
+    }
+    const absX = wx + this.originOffsetX;
+    const absZ = wz + this.originOffsetZ;
+    _resetCorridorReliefAccum(this.reliefAccum);
+    if (spines === null) {
+      const corrSpines = this.macroCache.stripCorridorSpines;
+      const corrClear = this.macroCache.stripCorridorClear;
+      const corrLand = this.macroCache.stripCorridorLandscape;
+      for (let i = 0; i < corrSpines.length; i++) {
+        this.accumulateCorridorForSpine(
+          wx,
+          wz,
+          absX,
+          absZ,
+          corrSpines[i]!,
+          corrClear[i],
+          corrLand[i]!,
+        );
+      }
+    } else {
+      for (let i = 0; i < spines.length; i++) {
+        this.accumulateCorridorForSpine(wx, wz, absX, absZ, spines[i]!, null, null);
+      }
+    }
+    _finalizeCorridorRelief(
+      this.reliefAccum,
+      minEdgeDist,
+      p1.oneMinusReliefPisteW,
+      absX,
+      absZ,
+      this.reliefOut,
+    );
+  }
+
+  private finalizeColumnMetadata(
+    out: MountainColumnOut,
+    heightY: number,
+    heightBlendW: number,
+    macroY: number,
+    nearestSpine: SpineView,
+    nearestS: number,
+    nearestSignedX: number,
+    nearestHalfWidth: number,
+    nearestSpineY: number,
+    fallbackFwdX: number,
+    fallbackFwdY: number,
+    fallbackFwdZ: number,
+    includeDownhillY: boolean,
+  ): MountainColumnOut {
+    const p1 = this.pistePassOut;
+    const mOut = this.macroCache.macroOut;
+    const relief = this.reliefOut;
+    const dLen = includeDownhillY
+      ? Math.hypot(mOut.downhillAccX, mOut.downhillAccY, mOut.downhillAccZ)
+      : Math.hypot(mOut.downhillAccX, mOut.downhillAccZ);
+    let dhX = fallbackFwdX;
+    let dhY = includeDownhillY ? fallbackFwdY : 0;
+    let dhZ = fallbackFwdZ;
+    if (dLen > 1e-6) {
+      const invD = 1 / dLen;
+      dhX = mOut.downhillAccX * invD;
+      dhY = includeDownhillY ? mOut.downhillAccY * invD : 0;
+      dhZ = mOut.downhillAccZ * invD;
+    }
+
+    const primStageIdx = this.internStageId(nearestSpine.stageId);
+    const sec = this.macroCache.resolveAndClearSecondaryStage(primStageIdx, mOut.sumW);
+    const secondaryStageId = sec.stageIdx >= 0 ? (this._stageIdTable[sec.stageIdx] ?? null) : null;
+    const secondaryStageWeight = secondaryStageId !== null ? sec.weight : 0;
+
+    const onPiste = heightBlendW >= 0.5;
+    let pisteSurfaceType: PisteSurfaceType = 'powder';
+    let inDivider = false;
+    let dividerMask = 0;
+    if (p1.totalPisteW > 0 && p1.dominantPisteSpine !== null) {
+      pisteSurfaceType = p1.dominantPisteSpine.evaluatePisteSurface(
+        p1.dominantPisteS,
+        p1.dominantPisteSignedX,
+      );
+      inDivider = p1.dominantPisteInDivider;
+      dividerMask = p1.dominantPisteDividerMask;
+    }
+
+    const inChasmZone =
+      !onPiste &&
+      relief.chasmD > 0.05 &&
+      relief.maxChasmWipeoutDepth > 0 &&
+      relief.chasmRelief < -3.0;
+
+    out.heightY = heightY;
+    out.macroY = macroY;
+    out.pisteWeight = heightBlendW;
+    out.onPiste = onPiste;
+    out.pisteSurfaceType = pisteSurfaceType;
+    out.inDivider = inDivider;
+    out.dividerMask = dividerMask;
+    out.inChasmZone = inChasmZone;
+    out.chasmWipeoutDepth = inChasmZone ? relief.maxChasmWipeoutDepth : 0;
+    out.chasmRelief = relief.chasmRelief;
+    out.chasmDepthBelowSpine = Math.max(0, macroY - heightY);
+    out.nearestSpineY = nearestSpineY;
+    out.nearestSegmentId = nearestSpine.id;
+    out.nearestStageId = nearestSpine.stageId;
+    out.secondaryStageId = secondaryStageId;
+    out.secondaryStageWeight = secondaryStageWeight;
+    out.nearestS = nearestS;
+    out.nearestSignedX = nearestSignedX;
+    out.nearestHalfWidth = nearestHalfWidth;
+    out.downhillX = dhX;
+    out.downhillY = dhY;
+    out.downhillZ = dhZ;
+    return out;
+  }
+
   private evaluateGridColumnCore(
     wx: number,
     wz: number,
@@ -572,34 +803,8 @@ export class MountainField implements TerrainFieldView {
     }
 
     this.evaluatePistePass(wx, wz, this.macroCache.stripPisteSpines, _PISTE_GRID_AABB_PAD_M, true);
-    const p1 = this.pistePassOut;
-
-    if (p1.isFullPiste && p1.dominantPisteSpine !== null) {
-      if (!includeMetadata) {
-        out.heightY = p1.finalPisteH;
-        return out;
-      }
-      const domSp = p1.dominantPisteSpine;
-      const np = this.nearestProjScratch;
-      if (
-        p1.pisteNearCount === 1 &&
-        Math.abs(p1.dominantPisteSignedX) <= np.halfWidth - 0.75 &&
-        p1.dominantPisteS >= 1.0 &&
-        p1.dominantPisteS <= domSp.length - 1.0
-      ) {
-        this.interiorSinglePisteSpine = domSp;
-      }
-      return _populateFullPisteColumnOut(
-        p1.finalPisteH,
-        p1.totalPisteW,
-        domSp,
-        p1.dominantPisteS,
-        p1.dominantPisteSignedX,
-        p1.dominantPisteInDivider,
-        p1.dominantPisteDividerMask,
-        np,
-        out,
-      );
+    if (this.tryPopulateFullPiste(includeMetadata, true, out)) {
+      return out;
     }
 
     this.macroCache.evalNearMacroForGrid(wx, wz, includeMetadata);
@@ -608,78 +813,13 @@ export class MountainField implements TerrainFieldView {
       this.macroCache.evalFarMacroFromCache(wx, wz, allSpines, includeMetadata, true);
     }
 
-    let offPisteRelief = 0;
-    let chasmD = 0;
-    let chasmRelief = 0;
-    let maxChasmWipeoutDepth = 0;
-    if (!p1.isFullPiste) {
-      const absX = wx + this.originOffsetX;
-      const absZ = wz + this.originOffsetZ;
-      _resetCorridorReliefAccum(this.reliefAccum);
-      const corrSpines = this.macroCache.stripCorridorSpines;
-      const corrClear = this.macroCache.stripCorridorClear;
-      const corrLand = this.macroCache.stripCorridorLandscape;
-      for (let i = 0; i < corrSpines.length; i++) {
-        const sp = corrSpines[i]!;
-        const left = sp.corridorLeft!;
-        const right = sp.corridorRight!;
-        const inLeft =
-          wx >= left.boundsMinX &&
-          wx <= left.boundsMaxX &&
-          wz >= left.boundsMinZ &&
-          wz <= left.boundsMaxZ;
-        const inRight =
-          wx >= right.boundsMinX &&
-          wx <= right.boundsMaxX &&
-          wz >= right.boundsMinZ &&
-          wz <= right.boundsMaxZ;
-        if (!inLeft && !inRight) continue;
-        const clearEntry = corrClear[i];
-        const landscape = corrLand[i]!;
-        if (inLeft) {
-          _accumulateCorridorSideScalar(
-            wx,
-            wz,
-            absX,
-            absZ,
-            left,
-            clearEntry?.left,
-            landscape.left,
-            this.reliefAccum,
-          );
-        }
-        if (inRight) {
-          _accumulateCorridorSideScalar(
-            wx,
-            wz,
-            absX,
-            absZ,
-            right,
-            clearEntry?.right,
-            landscape.right,
-            this.reliefAccum,
-          );
-        }
-      }
-      _finalizeCorridorRelief(
-        this.reliefAccum,
-        mOut.minEdgeDist,
-        p1.oneMinusReliefPisteW,
-        absX,
-        absZ,
-        this.reliefOut,
-      );
-      offPisteRelief = this.reliefOut.offPisteRelief;
-      chasmD = this.reliefOut.chasmD;
-      chasmRelief = this.reliefOut.chasmRelief;
-      maxChasmWipeoutDepth = this.reliefOut.maxChasmWipeoutDepth;
-    }
+    this.evaluateCorridorReliefForColumn(wx, wz, mOut.minEdgeDist, null);
 
+    const p1 = this.pistePassOut;
     const macroY = mOut.macroY;
     const pisteTargetH = p1.hasPiste ? p1.finalPisteH : macroY;
-    const totalPisteW = p1.totalPisteW;
-    const heightBlendW = _computePisteHeightBlendW(totalPisteW);
-    const heightY = _lerp(macroY, pisteTargetH, heightBlendW) + offPisteRelief;
+    const heightBlendW = _computePisteHeightBlendW(p1.totalPisteW);
+    const heightY = _lerp(macroY, pisteTargetH, heightBlendW) + this.reliefOut.offPisteRelief;
 
     if (!includeMetadata) {
       this.macroCache.clearStageWeights();
@@ -742,59 +882,21 @@ export class MountainField implements TerrainFieldView {
       fallbackFwdZ = np.forwardZ;
     }
 
-    const dLen = Math.hypot(mOut.downhillAccX, mOut.downhillAccZ);
-    let dhX = fallbackFwdX;
-    let dhZ = fallbackFwdZ;
-    if (dLen > 1e-6) {
-      const invD = 1 / dLen;
-      dhX = mOut.downhillAccX * invD;
-      dhZ = mOut.downhillAccZ * invD;
-    }
-
-    const primStageIdx = this.internStageId(nearestSpine.stageId);
-    const sec = this.macroCache.resolveAndClearSecondaryStage(primStageIdx, mOut.sumW);
-    const secondaryStageId = sec.stageIdx >= 0 ? (this._stageIdTable[sec.stageIdx] ?? null) : null;
-    const secondaryStageWeight = secondaryStageId !== null ? sec.weight : 0;
-
-    const onPiste = heightBlendW >= 0.5;
-    let pisteSurfaceType: PisteSurfaceType = 'powder';
-    let inDivider = false;
-    let dividerMask = 0;
-    if (totalPisteW > 0 && p1.dominantPisteSpine !== null) {
-      pisteSurfaceType = p1.dominantPisteSpine.evaluatePisteSurface(
-        p1.dominantPisteS,
-        p1.dominantPisteSignedX,
-      );
-      inDivider = p1.dominantPisteInDivider;
-      dividerMask = p1.dominantPisteDividerMask;
-    }
-
-    const inChasmZone =
-      !onPiste && chasmD > 0.05 && maxChasmWipeoutDepth > 0 && chasmRelief < -3.0;
-
-    out.heightY = heightY;
-    out.macroY = macroY;
-    out.pisteWeight = heightBlendW;
-    out.onPiste = onPiste;
-    out.pisteSurfaceType = pisteSurfaceType;
-    out.inDivider = inDivider;
-    out.dividerMask = dividerMask;
-    out.inChasmZone = inChasmZone;
-    out.chasmWipeoutDepth = inChasmZone ? maxChasmWipeoutDepth : 0;
-    out.chasmRelief = chasmRelief;
-    out.chasmDepthBelowSpine = Math.max(0, macroY - heightY);
-    out.nearestSpineY = nearestSpineY;
-    out.nearestSegmentId = nearestSpine.id;
-    out.nearestStageId = nearestSpine.stageId;
-    out.secondaryStageId = secondaryStageId;
-    out.secondaryStageWeight = secondaryStageWeight;
-    out.nearestS = nearestS;
-    out.nearestSignedX = nearestSignedX;
-    out.nearestHalfWidth = nearestHalfWidth;
-    out.downhillX = dhX;
-    out.downhillY = 0;
-    out.downhillZ = dhZ;
-    return out;
+    return this.finalizeColumnMetadata(
+      out,
+      heightY,
+      heightBlendW,
+      macroY,
+      nearestSpine,
+      nearestS,
+      nearestSignedX,
+      nearestHalfWidth,
+      nearestSpineY,
+      fallbackFwdX,
+      0,
+      fallbackFwdZ,
+      false,
+    );
   }
 
   private evaluateColumnCore(
@@ -816,36 +918,8 @@ export class MountainField implements TerrainFieldView {
 
     this.clearanceCache.syncIfNeeded(allSpines, this._fieldRevision);
     this.evaluatePistePass(wx, wz, spines, _PISTE_AABB_PAD_M, false);
-    const p1 = this.pistePassOut;
-
-    if (p1.isFullPiste && p1.dominantPisteSpine !== null) {
-      if (!includeMetadata) {
-        out.heightY = p1.finalPisteH;
-        return out;
-      }
-      const domSp = p1.dominantPisteSpine;
-      const np = this.nearestProjScratch;
-      if (
-        p1.pisteNearCount === 1 &&
-        Math.abs(p1.dominantPisteSignedX) <= np.halfWidth - 0.75 &&
-        p1.dominantPisteS >= 1.0 &&
-        p1.dominantPisteS <= domSp.length - 1.0
-      ) {
-        this.interiorSinglePisteSpine = domSp;
-      }
-      if (skipMacroOnFullPiste) {
-        return _populateFullPisteColumnOut(
-          p1.finalPisteH,
-          p1.totalPisteW,
-          domSp,
-          p1.dominantPisteS,
-          p1.dominantPisteSignedX,
-          p1.dominantPisteInDivider,
-          p1.dominantPisteDividerMask,
-          np,
-          out,
-        );
-      }
+    if (this.tryPopulateFullPiste(includeMetadata, skipMacroOnFullPiste, out)) {
+      return out;
     }
 
     this.macroCache.evalNearMacroForSpines(
@@ -884,76 +958,13 @@ export class MountainField implements TerrainFieldView {
       }
     }
 
-    let offPisteRelief = 0;
-    let chasmD = 0;
-    let chasmRelief = 0;
-    let maxChasmWipeoutDepth = 0;
-    if (!p1.isFullPiste) {
-      const absX = wx + this.originOffsetX;
-      const absZ = wz + this.originOffsetZ;
-      _resetCorridorReliefAccum(this.reliefAccum);
-      for (let i = 0; i < spines.length; i++) {
-        const sp = spines[i]!;
-        const left = sp.corridorLeft;
-        const right = sp.corridorRight;
-        if (!left || !right) continue;
-        const inLeft =
-          wx >= left.boundsMinX &&
-          wx <= left.boundsMaxX &&
-          wz >= left.boundsMinZ &&
-          wz <= left.boundsMaxZ;
-        const inRight =
-          wx >= right.boundsMinX &&
-          wx <= right.boundsMaxX &&
-          wz >= right.boundsMinZ &&
-          wz <= right.boundsMaxZ;
-        if (!inLeft && !inRight) continue;
-        const clearEntry = this.clearanceCache.get(sp.id);
-        const landscape = _resolveLandscape(sp);
-        if (inLeft) {
-          _accumulateCorridorSideScalar(
-            wx,
-            wz,
-            absX,
-            absZ,
-            left,
-            clearEntry?.left,
-            landscape.left,
-            this.reliefAccum,
-          );
-        }
-        if (inRight) {
-          _accumulateCorridorSideScalar(
-            wx,
-            wz,
-            absX,
-            absZ,
-            right,
-            clearEntry?.right,
-            landscape.right,
-            this.reliefAccum,
-          );
-        }
-      }
-      _finalizeCorridorRelief(
-        this.reliefAccum,
-        mOut.minEdgeDist,
-        p1.oneMinusReliefPisteW,
-        absX,
-        absZ,
-        this.reliefOut,
-      );
-      offPisteRelief = this.reliefOut.offPisteRelief;
-      chasmD = this.reliefOut.chasmD;
-      chasmRelief = this.reliefOut.chasmRelief;
-      maxChasmWipeoutDepth = this.reliefOut.maxChasmWipeoutDepth;
-    }
+    this.evaluateCorridorReliefForColumn(wx, wz, mOut.minEdgeDist, spines);
 
+    const p1 = this.pistePassOut;
     const macroY = mOut.macroY;
     const pisteTargetH = p1.hasPiste ? p1.finalPisteH : macroY;
-    const totalPisteW = p1.totalPisteW;
-    const heightBlendW = _computePisteHeightBlendW(totalPisteW);
-    const heightY = _lerp(macroY, pisteTargetH, heightBlendW) + offPisteRelief;
+    const heightBlendW = _computePisteHeightBlendW(p1.totalPisteW);
+    const heightY = _lerp(macroY, pisteTargetH, heightBlendW) + this.reliefOut.offPisteRelief;
 
     if (!includeMetadata) {
       this.macroCache.clearStageWeights();
@@ -974,61 +985,21 @@ export class MountainField implements TerrainFieldView {
     }
 
     const np = this.nearestProjScratch;
-    const dLen = Math.hypot(mOut.downhillAccX, mOut.downhillAccY, mOut.downhillAccZ);
-    let dhX = np.forwardX;
-    let dhY = np.forwardY;
-    let dhZ = np.forwardZ;
-    if (dLen > 1e-6) {
-      const invD = 1 / dLen;
-      dhX = mOut.downhillAccX * invD;
-      dhY = mOut.downhillAccY * invD;
-      dhZ = mOut.downhillAccZ * invD;
-    }
-
-    const primStageIdx = this.internStageId(nearestSpine.stageId);
-    const sec = this.macroCache.resolveAndClearSecondaryStage(primStageIdx, mOut.sumW);
-    const secondaryStageId = sec.stageIdx >= 0 ? (this._stageIdTable[sec.stageIdx] ?? null) : null;
-    const secondaryStageWeight = secondaryStageId !== null ? sec.weight : 0;
-
-    const onPiste = heightBlendW >= 0.5;
-    let pisteSurfaceType: PisteSurfaceType = 'powder';
-    let inDivider = false;
-    let dividerMask = 0;
-    if (totalPisteW > 0 && p1.dominantPisteSpine !== null) {
-      pisteSurfaceType = p1.dominantPisteSpine.evaluatePisteSurface(
-        p1.dominantPisteS,
-        p1.dominantPisteSignedX,
-      );
-      inDivider = p1.dominantPisteInDivider;
-      dividerMask = p1.dominantPisteDividerMask;
-    }
-
-    const inChasmZone =
-      !onPiste && chasmD > 0.05 && maxChasmWipeoutDepth > 0 && chasmRelief < -3.0;
-
-    out.heightY = heightY;
-    out.macroY = macroY;
-    out.pisteWeight = heightBlendW;
-    out.onPiste = onPiste;
-    out.pisteSurfaceType = pisteSurfaceType;
-    out.inDivider = inDivider;
-    out.dividerMask = dividerMask;
-    out.inChasmZone = inChasmZone;
-    out.chasmWipeoutDepth = inChasmZone ? maxChasmWipeoutDepth : 0;
-    out.chasmRelief = chasmRelief;
-    out.chasmDepthBelowSpine = Math.max(0, macroY - heightY);
-    out.nearestSpineY = np.spineY;
-    out.nearestSegmentId = nearestSpine.id;
-    out.nearestStageId = nearestSpine.stageId;
-    out.secondaryStageId = secondaryStageId;
-    out.secondaryStageWeight = secondaryStageWeight;
-    out.nearestS = np.s;
-    out.nearestSignedX = np.signedX;
-    out.nearestHalfWidth = np.halfWidth;
-    out.downhillX = dhX;
-    out.downhillY = dhY;
-    out.downhillZ = dhZ;
-    return out;
+    return this.finalizeColumnMetadata(
+      out,
+      heightY,
+      heightBlendW,
+      macroY,
+      nearestSpine,
+      np.s,
+      np.signedX,
+      np.halfWidth,
+      np.spineY,
+      np.forwardX,
+      np.forwardY,
+      np.forwardZ,
+      true,
+    );
   }
 
   private populateFastForwardNormal(
@@ -1142,51 +1113,15 @@ export class MountainField implements TerrainFieldView {
       this._dirtyRects.length = 0;
       const spines = this.spineSource.elevationSpines;
       if (spines.length > 0) {
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minZ = Infinity;
-        let maxZ = -Infinity;
+        const b = this.boundsScratch;
         for (let i = 0; i < spines.length; i++) {
-          const sp = spines[i]!;
-          if (sp.boundsMinX < minX) minX = sp.boundsMinX;
-          if (sp.boundsMaxX > maxX) maxX = sp.boundsMaxX;
-          if (sp.boundsMinZ < minZ) minZ = sp.boundsMinZ;
-          if (sp.boundsMaxZ > maxZ) maxZ = sp.boundsMaxZ;
-          const mn = sp.macroNodes;
-          if (mn !== undefined) {
-            if (mn.useUpstreamExt && mn.upBoundsMinX <= mn.upBoundsMaxX) {
-              if (mn.upBoundsMinX < minX) minX = mn.upBoundsMinX;
-              if (mn.upBoundsMaxX > maxX) maxX = mn.upBoundsMaxX;
-              if (mn.upBoundsMinZ < minZ) minZ = mn.upBoundsMinZ;
-              if (mn.upBoundsMaxZ > maxZ) maxZ = mn.upBoundsMaxZ;
-            }
-            if (mn.useDownstreamExt && mn.downBoundsMinX <= mn.downBoundsMaxX) {
-              if (mn.downBoundsMinX < minX) minX = mn.downBoundsMinX;
-              if (mn.downBoundsMaxX > maxX) maxX = mn.downBoundsMaxX;
-              if (mn.downBoundsMinZ < minZ) minZ = mn.downBoundsMinZ;
-              if (mn.downBoundsMaxZ > maxZ) maxZ = mn.downBoundsMaxZ;
-            }
-          }
-          const cl = sp.corridorLeft;
-          if (cl !== undefined && cl.boundsMinX <= cl.boundsMaxX) {
-            if (cl.boundsMinX < minX) minX = cl.boundsMinX;
-            if (cl.boundsMaxX > maxX) maxX = cl.boundsMaxX;
-            if (cl.boundsMinZ < minZ) minZ = cl.boundsMinZ;
-            if (cl.boundsMaxZ > maxZ) maxZ = cl.boundsMaxZ;
-          }
-          const cr = sp.corridorRight;
-          if (cr !== undefined && cr.boundsMinX <= cr.boundsMaxX) {
-            if (cr.boundsMinX < minX) minX = cr.boundsMinX;
-            if (cr.boundsMaxX > maxX) maxX = cr.boundsMaxX;
-            if (cr.boundsMinZ < minZ) minZ = cr.boundsMinZ;
-            if (cr.boundsMaxZ > maxZ) maxZ = cr.boundsMaxZ;
-          }
+          expandSpineBounds(spines[i]!, b, i === 0);
         }
         this._dirtyRects.push({
-          minAbsX: minX - _MACRO_WIN_OUT_M + this.originOffsetX,
-          maxAbsX: maxX + _MACRO_WIN_OUT_M + this.originOffsetX,
-          minAbsZ: minZ - _MACRO_WIN_OUT_M + this.originOffsetZ,
-          maxAbsZ: maxZ + _MACRO_WIN_OUT_M + this.originOffsetZ,
+          minAbsX: b.minX - _MACRO_WIN_OUT_M + this.originOffsetX,
+          maxAbsX: b.maxX + _MACRO_WIN_OUT_M + this.originOffsetX,
+          minAbsZ: b.minZ - _MACRO_WIN_OUT_M + this.originOffsetZ,
+          maxAbsZ: b.maxZ + _MACRO_WIN_OUT_M + this.originOffsetZ,
         });
       }
     } else {
@@ -1264,7 +1199,11 @@ export class MountainField implements TerrainFieldView {
   private internStageId(stageId: string): number {
     const existing = this.stageIdToIndex.get(stageId);
     if (existing !== undefined) return existing;
-    const nextIdx = Math.min(255, this._stageIdTable.length);
+    if (this._stageIdTable.length >= 256) {
+      this.stageIdToIndex.set(stageId, 255);
+      return 255;
+    }
+    const nextIdx = this._stageIdTable.length;
     this._stageIdTable.push(stageId);
     this.stageIdToIndex.set(stageId, nextIdx);
     return nextIdx;

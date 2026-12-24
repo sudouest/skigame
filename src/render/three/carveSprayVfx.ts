@@ -4,21 +4,17 @@ import {
   resolveSkierVisualScale,
   type CharacterScaleTuning,
 } from '../../content/visibilityTuning';
-import { clamp } from '../../core/math';
+import { clamp, clampFinite } from '../../core/math';
 import type { SkierPose, SurfaceType } from '../../sim/contracts';
+import {
+  BillboardParticlePool,
+  createSoftPuffTexture,
+} from './billboardParticlePool';
 import type { GraphicsUtils } from './graphicsUtils';
 
 export const MAX_CARVE_SPRAY_PARTICLES = 384;
 
-const PUFF_TEX_SIZE = 32;
-
-const _mat4 = new THREE.Matrix4();
-const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
-const _rollQuat = new THREE.Quaternion();
-const _scale = new THREE.Vector3();
-const _color = new THREE.Color();
-const _zAxis = new THREE.Vector3(0, 0, 1);
 const _lookMat = new THREE.Matrix4();
 const _originVec = new THREE.Vector3(0, 0, 0);
 const _targetVec = new THREE.Vector3();
@@ -39,37 +35,13 @@ const _surfaceStyle = {
   rateMult: 1.0,
 };
 
-function createPuffTexture(gfx: GraphicsUtils): THREE.DataTexture {
-  const size = PUFF_TEX_SIZE;
-  const data = new Uint8Array(size * size * 4);
-  const half = (size - 1) * 0.5;
+function carveSizeCurve(t: number): number {
+  const popIn = t < 0.15 ? t / 0.15 : 1;
+  return popIn * (1.0 - t * t * 0.72);
+}
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = (x - half) / half;
-      const dy = (y - half) / half;
-      // Stylized lumpy cartoon puff silhouette (slightly squashed circle with crisp-soft edge)
-      const r = Math.hypot(dx, dy);
-      const falloff = clamp(1 - r, 0, 1);
-      const celSoft = falloff * falloff * (3 - 2 * falloff);
-      const alpha = Math.round(clamp(celSoft * 1.15, 0, 1) * 255);
-      const idx = (y * size + x) * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = alpha;
-    }
-  }
-
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.name = 'CarveSprayPuffTex';
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  gfx.markAsCache(tex, 'CarveSprayPuffTex');
-  return tex;
+function carveAlphaCurve(t: number): number {
+  return (1 - t) * (1 - t * 0.45) * 0.9;
 }
 
 /**
@@ -81,31 +53,11 @@ function createPuffTexture(gfx: GraphicsUtils): THREE.DataTexture {
 export class CarveSprayVfx {
   readonly instancedMesh: THREE.InstancedMesh;
   readonly puffTexture: THREE.DataTexture;
+  readonly px: Float32Array;
 
-  private readonly gfx: GraphicsUtils;
-  private readonly px = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly py = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly pz = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly vx = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly vy = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly vz = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly age = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly life = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly baseSize = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly aspect = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly dragRate = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly gravityScale = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly rot = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly spin = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly cr = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly cg = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly cb = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-
-  private readonly alphas = new Float32Array(MAX_CARVE_SPRAY_PARTICLES);
-  private readonly alphaAttr: THREE.InstancedBufferAttribute;
+  private readonly pool: BillboardParticlePool;
   private readonly scaleTuning: CharacterScaleTuning;
 
-  private activeCount = 0;
   private emitAccum = 0;
   private wasGrounded = true;
   private hasPrevPose = false;
@@ -116,74 +68,31 @@ export class CarveSprayVfx {
     scene: THREE.Scene,
     scaleTuning: CharacterScaleTuning = CHARACTER_SCALE_TUNING,
   ) {
-    this.gfx = gfx;
     this.scaleTuning = scaleTuning;
-    this.puffTexture = createPuffTexture(gfx);
-
-    const quadGeo = new THREE.PlaneGeometry(1, 1);
-    quadGeo.name = 'CarveSprayQuadGeo';
-    this.alphaAttr = new THREE.InstancedBufferAttribute(this.alphas, 1);
-    this.alphaAttr.setUsage(THREE.DynamicDrawUsage);
-    quadGeo.setAttribute('aParticleAlpha', this.alphaAttr);
-    gfx.markAsCache(quadGeo, 'CarveSprayQuadGeo');
-
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      map: this.puffTexture,
-      transparent: true,
-      depthWrite: false,
+    this.puffTexture = createSoftPuffTexture(gfx, {
+      name: 'CarveSprayPuffTex',
+      size: 32,
+      maxAlpha: 255,
+      alphaGain: 1.15,
+      cache: true,
+    });
+    this.pool = new BillboardParticlePool(gfx, {
+      name: 'CarveSprayPool',
+      geoName: 'CarveSprayQuadGeo',
+      matName: 'CarveSprayMaterial',
+      capacity: MAX_CARVE_SPRAY_PARTICLES,
+      texture: this.puffTexture,
       side: THREE.DoubleSide,
       fog: true,
+      cacheResources: true,
+      prefillAllColors: true,
+      enableRoll: true,
+      enablePerInstanceAlpha: true,
+      enablePerParticleDrag: true,
+      customProgramCacheKey: 'carve-spray-particle-v1',
     });
-    mat.name = 'CarveSprayMaterial';
-    mat.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-attribute float aParticleAlpha;
-varying float vParticleAlpha;`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-vParticleAlpha = aParticleAlpha;`,
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-varying float vParticleAlpha;`,
-        )
-        .replace(
-          '#include <map_fragment>',
-          `#include <map_fragment>
-diffuseColor.a *= vParticleAlpha;`,
-        );
-    };
-    mat.customProgramCacheKey = () => 'carve-spray-particle-v1';
-    gfx.markAsCache(mat, 'CarveSprayMaterial');
-
-    this.instancedMesh = gfx.createInstancedMesh(
-      quadGeo,
-      mat,
-      MAX_CARVE_SPRAY_PARTICLES,
-      'CarveSprayPool',
-    );
-    this.instancedMesh.frustumCulled = false;
-    this.instancedMesh.castShadow = false;
-    this.instancedMesh.receiveShadow = false;
-    this.instancedMesh.count = 0;
-
-    // Pre-allocate instanceColor buffer in constructor so hot loop performs zero allocations.
-    _color.setRGB(1, 1, 1);
-    for (let i = 0; i < MAX_CARVE_SPRAY_PARTICLES; i++) {
-      this.instancedMesh.setColorAt(i, _color);
-    }
-    if (this.instancedMesh.instanceColor) {
-      this.instancedMesh.instanceColor.needsUpdate = true;
-    }
-
+    this.instancedMesh = this.pool.mesh;
+    this.px = this.pool.px;
     scene.add(this.instancedMesh);
   }
 
@@ -216,31 +125,24 @@ diffuseColor.a *= vParticleAlpha;`,
     g: number,
     b: number,
   ): void {
-    let idx: number;
-    if (this.activeCount < MAX_CARVE_SPRAY_PARTICLES) {
-      idx = this.activeCount++;
-    } else {
-      // Overwrite oldest-feeling slot (index 0) when pool is saturated
-      idx = 0;
-    }
-
-    this.px[idx] = x;
-    this.py[idx] = y;
-    this.pz[idx] = z;
-    this.vx[idx] = vx;
-    this.vy[idx] = vy;
-    this.vz[idx] = vz;
-    this.age[idx] = 0;
-    this.life[idx] = lifeSec;
-    this.baseSize[idx] = size;
-    this.aspect[idx] = aspectRatio;
-    this.dragRate[idx] = drag;
-    this.gravityScale[idx] = gravScale;
-    this.rot[idx] = this.nextRange(0, Math.PI * 2);
-    this.spin[idx] = this.nextRange(-7.5, 7.5);
-    this.cr[idx] = r;
-    this.cg[idx] = g;
-    this.cb[idx] = b;
+    this.pool.spawn(
+      x,
+      y,
+      z,
+      vx,
+      vy,
+      vz,
+      lifeSec,
+      size,
+      r,
+      g,
+      b,
+      aspectRatio,
+      drag,
+      gravScale,
+      this.nextRange(0, Math.PI * 2),
+      this.nextRange(-7.5, 7.5),
+    );
   }
 
   private fillSurfaceStyle(surfaceType: SurfaceType, dimFactor: number): void {
@@ -329,8 +231,8 @@ diffuseColor.a *= vParticleAlpha;`,
     camera?: THREE.Camera,
     skierVisualScale?: number,
   ): void {
-    const safeDt = Math.min(0.1, Math.max(0, dt));
-    const dim = 1 - clamp(blizzardDim, 0, 1) * 0.35;
+    const safeDt = clampFinite(dt, 0, 0.1, 0);
+    const dim = 1 - clampFinite(blizzardDim, 0, 1, 0) * 0.35;
     const scale =
       skierVisualScale !== undefined && Number.isFinite(skierVisualScale) && skierVisualScale > 0
         ? skierVisualScale
@@ -443,7 +345,7 @@ diffuseColor.a *= vParticleAlpha;`,
     }
 
     // 3. Integrate active particles & pack [0, activeCount) contiguously
-    if (this.activeCount === 0) {
+    if (this.pool.activeCount === 0) {
       this.instancedMesh.count = 0;
       return;
     }
@@ -457,97 +359,22 @@ diffuseColor.a *= vParticleAlpha;`,
       _quat.setFromRotationMatrix(_lookMat);
     }
 
-    let i = 0;
-    while (i < this.activeCount) {
-      const nextAge = this.age[i]! + safeDt;
-      const lifeSec = this.life[i]!;
-      if (nextAge >= lifeSec) {
-        const last = --this.activeCount;
-        if (i !== last) {
-          this.px[i] = this.px[last]!;
-          this.py[i] = this.py[last]!;
-          this.pz[i] = this.pz[last]!;
-          this.vx[i] = this.vx[last]!;
-          this.vy[i] = this.vy[last]!;
-          this.vz[i] = this.vz[last]!;
-          this.age[i] = this.age[last]!;
-          this.life[i] = this.life[last]!;
-          this.baseSize[i] = this.baseSize[last]!;
-          this.aspect[i] = this.aspect[last]!;
-          this.dragRate[i] = this.dragRate[last]!;
-          this.gravityScale[i] = this.gravityScale[last]!;
-          this.rot[i] = this.rot[last]!;
-          this.spin[i] = this.spin[last]!;
-          this.cr[i] = this.cr[last]!;
-          this.cg[i] = this.cg[last]!;
-          this.cb[i] = this.cb[last]!;
-        }
-        continue;
-      }
-
-      this.age[i] = nextAge;
-      const damp = Math.exp(-this.dragRate[i]! * safeDt);
-      const vx = this.vx[i]! * damp;
-      const vy = (this.vy[i]! - 14.0 * this.gravityScale[i]! * safeDt) * damp;
-      const vz = this.vz[i]! * damp;
-
-      this.vx[i] = vx;
-      this.vy[i] = vy;
-      this.vz[i] = vz;
-      this.px[i] = this.px[i]! + vx * safeDt;
-      this.py[i] = this.py[i]! + vy * safeDt;
-      this.pz[i] = this.pz[i]! + vz * safeDt;
-      this.rot[i] = this.rot[i]! + this.spin[i]! * safeDt;
-
-      const t = clamp(nextAge / lifeSec, 0, 1);
-      // Pop-in then billow then shrink cleanly
-      const popIn = t < 0.15 ? t / 0.15 : 1;
-      const sizeCurve = popIn * (1.0 - t * t * 0.72);
-      const s = this.baseSize[i]! * sizeCurve;
-      const alpha = (1 - t) * (1 - t * 0.45) * 0.9;
-
-      _pos.set(this.px[i]!, this.py[i]!, this.pz[i]!);
-      _rollQuat.setFromAxisAngle(_zAxis, this.rot[i]!);
-      _rollQuat.premultiply(_quat);
-      _scale.set(s, s * this.aspect[i]!, 1);
-      _mat4.compose(_pos, _rollQuat, _scale);
-
-      this.instancedMesh.setMatrixAt(i, _mat4);
-      _color.setRGB(this.cr[i]!, this.cg[i]!, this.cb[i]!);
-      this.instancedMesh.setColorAt(i, _color);
-      this.alphas[i] = alpha;
-
-      i++;
-    }
-
-    this.instancedMesh.count = this.activeCount;
-    if (this.activeCount > 0) {
-      this.instancedMesh.instanceMatrix.needsUpdate = true;
-      if (this.instancedMesh.instanceColor) {
-        this.instancedMesh.instanceColor.needsUpdate = true;
-      }
-      this.alphaAttr.needsUpdate = true;
-    }
+    this.pool.step(safeDt, _quat, 0, 14.0, carveSizeCurve, carveAlphaCurve);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.activeCount; i++) {
-      this.px[i] = this.px[i]! - dx;
-      this.py[i] = this.py[i]! - dy;
-      this.pz[i] = this.pz[i]! - dz;
-    }
+    this.pool.shiftOrigin(dx, dy, dz);
   }
 
   reset(): void {
-    this.activeCount = 0;
+    this.pool.reset();
     this.emitAccum = 0;
     this.wasGrounded = true;
     this.hasPrevPose = false;
-    this.instancedMesh.count = 0;
   }
 
   dispose(): void {
     this.reset();
-    this.gfx.disposeObject(this.instancedMesh);
+    this.pool.dispose();
   }
 }

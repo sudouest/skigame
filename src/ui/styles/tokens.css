@@ -1,0 +1,166 @@
+/* Warm Parchment & Carved-Wood Storybook Folk-Tale Design Tokens & Shared Utilities */
+:root {
+  --sg-font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --sg-font-ui: 'Outfit', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --sg-font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --sg-paper: #F7EEDB;
+  --sg-paper-bright: #FDF8EC;
+  --sg-paper-warm: #EDE0C4;
+  --sg-wood: #7D5436;
+  --sg-wood-dark: #543620;
+  --sg-wood-light: #B88B5E;
+  --sg-ink: #3B2313;
+  --sg-ink-soft: #63432D;
+  --sg-ink-muted: #84654E;
+
+  --sg-vermilion: #C94534;
+  --sg-coral: #E56F4A;
+  --sg-marigold: #F2AD26;
+  --sg-gold-bright: #FFE066;
+  --sg-pine: #3F735B;
+  --sg-pine-bright: #518E72;
+  --sg-cobalt: #2E649E;
+
+  --sg-parchment: #F7EEDB;
+  --sg-card-ivory: #FBF6EB;
+  --sg-card-border: #CBB99D;
+  --sg-card-selected-fill: #F8E5B5;
+  --sg-card-selected-crimson: #B83A2D;
+  --sg-card-selected-gold: #D69A38;
+  --sg-title-navy: #1E313E;
+  --sg-section-brown: #6E472B;
+  --sg-body-charcoal: #1F2428;
+  --sg-steer-track: #DFCDAE;
+  --sg-steer-pine: #356347;
+  --sg-help-wood: #D8B78E;
+  --sg-cta-crimson: #C23B2B;
+  --sg-folk-crimson: #C43E32;
+  --sg-folk-green: #3A6B4C;
+  --sg-folk-ochre: #D98A3C;
+
+  --sg-border: 2.5px solid var(--sg-wood);
+  --sg-border-heavy: 3px solid var(--sg-wood-dark);
+  --sg-shadow-pill: 0 3px 0 rgba(84, 54, 32, 0.92), inset 0 0 0 2px var(--sg-wood-light);
+  --sg-shadow-chip: 2px 3px 0 rgba(84, 54, 32, 0.9);
+  --sg-shadow-modal: 0 7px 0 rgba(84, 54, 32, 0.95), inset 0 0 0 2px var(--sg-wood-light);
+  --sg-parchment-panel-bg: linear-gradient(180deg, rgba(251, 241, 218, 0.96), rgba(238, 221, 186, 0.96));
+  --sg-page-surface-bg: radial-gradient(circle at 50% 30%, #FCF6E7 0%, #F7EEDB 65%, #EADBC0 100%);
+}
+
+.sg-root {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  font-family: var(--sg-font-ui);
+  color: var(--sg-ink);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.sg-hidden {
+  display: none !important;
+}
+
+.sg-svg-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Shared 4-corner positioning & horizontal mirroring utilities */
+.sg-corner-tl {
+  top: var(--sg-corner-y, 0);
+  left: var(--sg-corner-x, 0);
+}
+
+.sg-corner-tr {
+  top: var(--sg-corner-y, 0);
+  right: var(--sg-corner-x-end, var(--sg-corner-x, 0));
+  transform: scaleX(-1);
+}
+
+.sg-corner-bl {
+  bottom: var(--sg-corner-y, 0);
+  left: var(--sg-corner-x, 0);
+  transform: scaleY(-1);
+}
+
+.sg-corner-br {
+  bottom: var(--sg-corner-y, 0);
+  right: var(--sg-corner-x-end, var(--sg-corner-x, 0));
+  transform: scale(-1, -1);
+}
+
+.sg-bar-flourish-right,
+.sg-cta-flourish-right,
+.sg-cover-strap-right {
+  transform: scaleX(-1);
+}
+
+/* Shared SVG full-bleed & responsive ribbon sizing */
+.sg-sunset-morning-art svg,
+.sg-sunset-ridge-art svg,
+.sg-sunset-sun-rays svg,
+.sg-world-delivery-sparkles svg,
+.sg-world-delivery-sun svg,
+.sg-cover-corner svg,
+.sg-cover-clasp-keyhole svg,
+.sg-cover-strap svg,
+.sg-book-bough svg,
+.sg-skier-portrait svg,
+.sg-cta-flourish svg,
+.sg-cover-back-icon svg,
+.sg-bookmark-corner svg,
+.sg-bookmark-btn-icon svg,
+.sg-bookmark-cord svg,
+.sg-bookmark-tassel svg,
+.sg-bookmark-stamp-endless svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sg-cover-ribbon-wrap svg,
+.sg-banner-backdrop svg,
+.sg-bookmark-ribbon svg,
+.sg-help-diagram svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Shared single keyframes (retriggered via class toggle) */
+@keyframes sg-stamp-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  55% { transform: translateX(3px); }
+  80% { transform: translateX(-2px); }
+}
+
+.sg-chapter-stamp.sg-stamp-locked-shake {
+  animation: sg-stamp-shake 0.28s ease;
+}
+
+/* Shared accessible keyboard focus ring */
+.sg-icon-btn:focus-visible,
+.sg-cover-open-btn:focus-visible,
+.sg-chapter-stamp:focus-visible,
+.sg-utility-medallion:focus-visible,
+.sg-steer-btn:focus-visible,
+.sg-help-btn:focus-visible,
+.sg-cover-back-tab:focus-visible,
+.sg-settings-close:focus-visible,
+.sg-help-fs-btn:focus-visible,
+.sg-skier-card:focus-visible,
+.sg-cta-btn:focus-visible,
+.sg-bookmark-resume:focus-visible,
+.sg-bookmark-btn:focus-visible {
+  outline: 2.5px solid var(--sg-cobalt);
+  outline-offset: 2px;
+}
