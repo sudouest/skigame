@@ -29,6 +29,7 @@ import {
 import { DeliveryChildPlacementCache } from './contactShadows';
 import {
   createInstancedGeometryWithAttrs,
+  hashStringU32,
   markAttributeUploadRange,
   type GraphicsUtils,
 } from './graphicsUtils';
@@ -361,10 +362,12 @@ export class InstancePools {
   private lastHazardRebase = -1;
   private lastHazardCount = -1;
   private lastHazardStageId = '';
+  private lastHazardDefHash = 0;
   private lastHazardChecksum = NaN;
   private lastRampWorldGen = -1;
   private lastRampRebase = -1;
   private lastRampCount = -1;
+  private lastRampDefHash = 0;
   private lastRampChecksum = NaN;
   private lastSlalomWorldGen = -1;
   private lastSlalomRebase = -1;
@@ -652,24 +655,23 @@ export class InstancePools {
       (tw.nextLeft?.id ?? -1) * 7.7 +
       (tw.nextCenter?.id ?? -1) * 11.1 +
       (tw.nextRight?.id ?? -1) * 13.3;
+    let hazardDefHash = 0;
     for (let i = 0; i < hazards.count; i++) {
       const k = i + 1;
-      const defId = hazards.defIds[i]!;
+      hazardDefHash = (Math.imul(hazardDefHash, 31) ^ hashStringU32(hazards.defIds[i]!)) >>> 0;
       hazardChecksum +=
-        hazards.posX[i]! * (0.41 * k) +
-        hazards.posY[i]! * (0.83 * k) +
-        hazards.posZ[i]! * (0.59 * k) +
-        hazards.yawRad[i]! * (1.27 * k) +
-        hazards.scale[i]! * (2.33 * k) +
-        (hazards.segmentIds[i] ?? 0) * (1.71 * k) +
-        defId.length * (0.19 * k) +
-        defId.charCodeAt(0) * (0.07 * k);
+        hazards.posX[i]! * (0.41 * k) + hazards.posY[i]! * (0.83 * k) + hazards.posZ[i]! * (0.59 * k) +
+        hazards.yawRad[i]! * (1.27 * k) + hazards.scale[i]! * (2.33 * k) +
+        hazards.radius[i]! * (2.71 * k) + hazards.height[i]! * (3.07 * k) +
+        hazards.normalX[i]! * (3.53 * k) + hazards.normalY[i]! * (4.19 * k) + hazards.normalZ[i]! * (4.63 * k) +
+        (hazards.segmentIds[i] ?? 0) * (1.71 * k);
     }
     const hazardsChanged =
       simState.worldGeneration !== this.lastHazardWorldGen ||
       simState.rebase.rebaseCount !== this.lastHazardRebase ||
       hazards.count !== this.lastHazardCount ||
       simState.activeStageId !== this.lastHazardStageId ||
+      hazardDefHash !== this.lastHazardDefHash ||
       hazardChecksum !== this.lastHazardChecksum;
 
     if (sceneryDirty || hazardsChanged) {
@@ -677,6 +679,7 @@ export class InstancePools {
       this.lastHazardRebase = simState.rebase.rebaseCount;
       this.lastHazardCount = hazards.count;
       this.lastHazardStageId = simState.activeStageId;
+      this.lastHazardDefHash = hazardDefHash;
       this.lastHazardChecksum = hazardChecksum;
 
       for (let p = 0; p < this.rockPoolList.length; p++) {
@@ -778,16 +781,8 @@ export class InstancePools {
           markAttributeUploadRange(pool.body.instanceMatrix, 0, total * 16);
           markAttributeUploadRange(pool.outline.instanceMatrix, 0, total * 16);
         } else if (hazardsChanged && pool.dynamicCount > 0) {
-          markAttributeUploadRange(
-            pool.body.instanceMatrix,
-            pool.staticCount * 16,
-            pool.dynamicCount * 16,
-          );
-          markAttributeUploadRange(
-            pool.outline.instanceMatrix,
-            pool.staticCount * 16,
-            pool.dynamicCount * 16,
-          );
+          markAttributeUploadRange(pool.body.instanceMatrix, pool.staticCount * 16, pool.dynamicCount * 16);
+          markAttributeUploadRange(pool.outline.instanceMatrix, pool.staticCount * 16, pool.dynamicCount * 16);
         }
       }
 
@@ -1039,30 +1034,26 @@ export class InstancePools {
     const ramps = simState.entities.ramps;
     const rampLimit = Math.min(ramps.count, MAX_RAMPS);
     let rampChecksum = 0;
+    let rampDefHash = 0;
     for (let i = 0; i < rampLimit; i++) {
       const k = i + 1;
-      const defId = ramps.defIds[i]!;
+      rampDefHash = (Math.imul(rampDefHash, 31) ^ hashStringU32(ramps.defIds[i]!)) >>> 0;
       rampChecksum +=
-        ramps.posX[i]! * (0.43 * k) +
-        ramps.posY[i]! * (0.89 * k) +
-        ramps.posZ[i]! * (0.61 * k) +
-        ramps.pitchRad[i]! * (1.31 * k) +
-        ramps.yawRad[i]! * (1.97 * k) +
-        ramps.width[i]! * (0.29 * k) +
-        ramps.height[i]! * (0.53 * k) +
-        ramps.length[i]! * (0.79 * k) +
-        defId.length * (0.17 * k) +
-        defId.charCodeAt(0) * (0.07 * k);
+        ramps.posX[i]! * (0.43 * k) + ramps.posY[i]! * (0.89 * k) + ramps.posZ[i]! * (0.61 * k) +
+        ramps.pitchRad[i]! * (1.31 * k) + ramps.yawRad[i]! * (1.97 * k) +
+        ramps.width[i]! * (0.29 * k) + ramps.height[i]! * (0.53 * k) + ramps.length[i]! * (0.79 * k);
     }
     if (
       simState.worldGeneration !== this.lastRampWorldGen ||
       simState.rebase.rebaseCount !== this.lastRampRebase ||
       rampLimit !== this.lastRampCount ||
+      rampDefHash !== this.lastRampDefHash ||
       rampChecksum !== this.lastRampChecksum
     ) {
       this.lastRampWorldGen = simState.worldGeneration;
       this.lastRampRebase = simState.rebase.rebaseCount;
       this.lastRampCount = rampLimit;
+      this.lastRampDefHash = rampDefHash;
       this.lastRampChecksum = rampChecksum;
 
       const gentlePool = this.rampPools.gentle;

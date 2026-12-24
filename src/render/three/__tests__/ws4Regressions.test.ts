@@ -22,7 +22,7 @@ import { ClipmapDataStore } from '../clipmapDataStore';
 import { ContactShadows, DeliveryChildPlacementCache } from '../contactShadows';
 import { DebugOverlay3D } from '../debugOverlay';
 import { GraphicsTracker } from '../graphicsTracker';
-import { GraphicsUtils } from '../graphicsUtils';
+import { GraphicsUtils, markAttributeUploadRange } from '../graphicsUtils';
 import { InstancePools } from '../instancePools';
 import { createProceduralMeshAssets } from '../meshFactory';
 import { createSlalomGateAssets } from '../models/slalomGateModel';
@@ -136,14 +136,18 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
     expect(clipmap.effectiveRanges[0]).toBeGreaterThan(0);
     expect(clipmap.effectiveRanges[1]).toBeGreaterThan(0);
 
-    // 100m X jump: L0 boots (dx=192 >= 128), cascading L1 (dx=96 >= 30) and L2 (dx=48 >= 29)
-    store.update(field, 100, 0, 0, null);
-    clipmap.update(store, 100, 0, 0, 0, 0, null);
-
+    // 100m & 185-190m X jumps: cascade L0->L1->L2->L3 keeps full [24, 56, 116, 240, 640] ranges (0 ring collapse!)
+    for (const jumpX of [100, 185, 190, 350]) {
+      store.reset();
+      store.update(field, 0, 0, 0, null);
+      store.update(field, jumpX, 0, 0, null);
+      clipmap.update(store, jumpX, 0, 0, 0, 0, null);
+      expect(clipmap.effectiveRanges[0]).toBeGreaterThan(20);
+      expect(clipmap.effectiveRanges[1]).toBeGreaterThan(50);
+      expect(clipmap.effectiveRanges[2]).toBeGreaterThan(100);
+      expect(clipmap.effectiveRanges[3]).toBeGreaterThan(200);
+    }
     expect(store.getLoadedMinTexelX(1)).toBe(store.getAbsOriginTexelX(1) - 120);
-    expect(clipmap.effectiveRanges[0]).toBeGreaterThan(20);
-    expect(clipmap.effectiveRanges[1]).toBeGreaterThan(50);
-    expect(clipmap.effectiveRanges[2]).toBeGreaterThan(100);
 
     clipmap.dispose();
     tracker.disposeAll();
@@ -225,6 +229,17 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
     const updatedWindow = { ...baseState.trailWindow, nextLeft: nextSegWithLm };
     streamer.step(updatedWindow, field, 0, 0, 0, -1, 50);
     expect(streamer.sceneryRevision).toBeGreaterThan(revBeforeLm);
+
+    // Same-length lookaheadLandmarks replacement at a different position must also invalidate overlapping cells
+    const lookA: SegmentLandmarkRequirement = { ...newLandmark, id: 'lm_look_a', worldX: 20, worldZ: -40 };
+    const lookB: SegmentLandmarkRequirement = { ...newLandmark, id: 'lm_look_b', worldX: -20, worldZ: -20 };
+    const winLookA = { ...updatedWindow, lookaheadLandmarks: [lookA] };
+    for (let i = 0; i < 20; i++) streamer.step(winLookA, field, 0, 0, 0, -1, 50);
+    expect(streamer.queuedCellCount).toBe(0);
+    const revBeforeSwap = streamer.sceneryRevision;
+    const winLookB = { ...updatedWindow, lookaheadLandmarks: [lookB] };
+    streamer.step(winLookB, field, 0, 0, 0, -1, 50);
+    expect(streamer.sceneryRevision).toBeGreaterThan(revBeforeSwap);
   });
 
   it('BUG-REND-03: GraphicsTracker.releaseMaterial uses acquired texture snapshot when mat.map is swapped', () => {
@@ -575,6 +590,7 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
     let boundTex: unknown = sentinel;
     const props = new WeakMap<object, Record<string, unknown>>();
     let nextId = 1;
+    let contextLost = false;
     const gl = {
       TEXTURE_2D_ARRAY: 0x8c1a,
       TEXTURE_BINDING_2D_ARRAY: 0x8c1d,
@@ -590,6 +606,7 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
       RGBA: 0x1908,
       FLOAT: 0x1406,
       UNSIGNED_BYTE: 0x1401,
+      isContextLost: () => contextLost,
       getParameter: () => { getParamCalls++; return boundTex; },
       pixelStorei: () => { pixelStoreCalls++; },
       bindTexture: (_t: number, tex: unknown) => { boundTex = tex; },
@@ -654,6 +671,16 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
     expect(pixelStoreCalls).toBe(0);
     expect(texSubCalls).toBe(0);
 
+    // Lost WebGL context must skip all GL calls cleanly without throwing or mutating state
+    contextLost = true;
+    store.reset();
+    getParamCalls = 0; pixelStoreCalls = 0; texSubCalls = 0;
+    store.update(field, 0, 0, 0, mockRenderer, 50);
+    expect(getParamCalls).toBe(0);
+    expect(pixelStoreCalls).toBe(0);
+    expect(texSubCalls).toBe(0);
+    contextLost = false;
+
     tracker.disposeAll();
   });
 
@@ -686,11 +713,15 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
       },
     };
 
+    const zoneDefIds = ['village_plaza', 'village_plaza'];
+    const hazardDefIds = ['boulder_small', 'pine_tree'];
+    const hazardRadius = new Float32Array([1, 1]);
+    const presentNormalX = new Float32Array([0]);
     const entities = createStubEntityPools({
       deliveryZones: {
         count: 2,
         capacity: 2,
-        defIds: ['cabin_standard', 'cabin_standard'],
+        defIds: zoneDefIds,
         segmentIds: new Int32Array([1, 1]),
         posX: new Float32Array([-4, 4]),
         posY: new Float32Array([0, 0]),
@@ -704,7 +735,7 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
       hazards: {
         count: 2,
         capacity: 2,
-        defIds: ['rock_small', 'pine_tree'],
+        defIds: hazardDefIds,
         segmentIds: new Int32Array([1, 1]),
         posX: new Float32Array([2, -2]),
         posY: new Float32Array([0, 0]),
@@ -714,20 +745,37 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
         normalZ: new Float32Array([0, 0]),
         yawRad: new Float32Array([0, 0]),
         scale: new Float32Array([1, 1]),
-        radius: new Float32Array([1, 1]),
+        radius: hazardRadius,
         height: new Float32Array([1, 5]),
         triggered: new Uint8Array([0, 0]),
+      },
+      presents: {
+        count: 1,
+        capacity: 1,
+        defIds: ['present_common'],
+        segmentIds: new Int32Array([1]),
+        posX: new Float32Array([1]),
+        posY: new Float32Array([0.5]),
+        posZ: new Float32Array([-12]),
+        normalX: presentNormalX,
+        normalY: new Float32Array([1]),
+        normalZ: new Float32Array([0]),
+        bobPhase: new Float32Array([0]),
+        collected: new Uint8Array([0]),
       },
     });
     const simState = createStubSimState({ mountainField: trackedField, entities });
 
-    // Frame 1 populates caches & static pools (evaluate runs once per child, shared across both!)
+    // Frame 1 populates multi-child cache (2 village_plaza * 3 = 6 children) & static pools
     shadows.sync(simState as ReadonlySimState, 1, childCache);
     const evalsAfterShadows = evaluateCalls;
+    const evalHAfterShadows = evalHeightCalls;
     pools.sync(simState as ReadonlySimState, 1, scenery, undefined, 1 / 60, childCache);
-    expect(childCache.count).toBeGreaterThan(0);
+    expect(childCache.count).toBe(6);
+    expect(evalHAfterShadows).toBe(2); // 1 per multi-child zone (never duplicated in InstancePools)
     // InstancePools reused ContactShadows' cache -> 0 duplicate terrain evals even on Frame 1!
     expect(evaluateCalls).toBe(evalsAfterShadows);
+    expect(evalHeightCalls).toBe(evalHAfterShadows);
 
     const dynBb = pools.rootGroup.getObjectByName('DynamicBillboardPool') as THREE.InstancedMesh;
     const dynBbVerBefore = dynBb.instanceMatrix.version;
@@ -746,6 +794,40 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
     expect(shadows.instancedMesh.instanceMatrix.updateRanges[0]!.count).toBe(
       shadows.instancedMesh.count * 16,
     );
+
+    // Dirty-tracking sensitivity: same-length/first-char defId swap (boulder_small -> boulder_large) + radius change
+    const rockMeshes: THREE.InstancedMesh[] = [];
+    pools.rootGroup.traverse((o) => {
+      if (o instanceof THREE.InstancedMesh && o.name.startsWith('RockPool_') && !o.name.endsWith('_Outline')) {
+        rockMeshes.push(o);
+      }
+    });
+    const rockVersBefore = rockMeshes.map((m) => m.instanceMatrix.version);
+    hazardDefIds[0] = 'boulder_large';
+    hazardRadius[0] = 3;
+    pools.sync(simState as ReadonlySimState, 1, scenery, undefined, 1 / 60, childCache);
+    expect(rockMeshes.some((m, i) => m.instanceMatrix.version !== rockVersBefore[i])).toBe(true);
+
+    // DeliveryZone defId swap (village_plaza -> child_solo) refreshes childCount (6 -> 4)
+    zoneDefIds[0] = 'child_solo';
+    shadows.sync(simState as ReadonlySimState, 1, childCache);
+    expect(childCache.count).toBe(4);
+
+    // Present normal mutation invalidates cached present shadow normal
+    evalHeightCalls = 0; evaluateCalls = 0;
+    presentNormalX[0] = 0.5;
+    shadows.sync(simState as ReadonlySimState, 1, childCache);
+    expect(evaluateCalls).toBeGreaterThan(0);
+
+    // markAttributeUploadRange unions pending prefix [0, 32) with suffix [16, 32) before render clears updateRanges
+    const testAttr = new THREE.InstancedBufferAttribute(new Float32Array(64), 16);
+    markAttributeUploadRange(testAttr, 0, 32);
+    markAttributeUploadRange(testAttr, 16, 16);
+    expect(testAttr.updateRanges).toHaveLength(1);
+    expect(testAttr.updateRanges[0]).toEqual({ start: 0, count: 32 });
+    testAttr.clearUpdateRanges();
+    markAttributeUploadRange(testAttr, 16, 16);
+    expect(testAttr.updateRanges[0]).toEqual({ start: 16, count: 16 });
 
     tracker.disposeAll();
   });

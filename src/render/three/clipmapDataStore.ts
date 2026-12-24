@@ -37,9 +37,9 @@ const X_SCROLLS_BEFORE_BOUNDS_RESCAN = 16;
 const LAYER_SHRINK_LAG_TEXELS: readonly [number, number, number, number, number] = [
   39, 30, 29, 27, 23,
 ];
-/** Parent lag threshold for ascending cold-boot cascade (prevents ring collapse without discarding mostly-valid L1 windows on ~64 m hops). */
+/** Parent lag threshold for ascending cold-boot cascade (prevents ring collapse across 80-600 m jumps without discarding L1 windows on ~64 m hops). */
 const CASCADE_BOOT_LAG_TEXELS: readonly [number, number, number, number, number] = [
-  128, 72, 48, 48, 32,
+  128, 72, 32, 28, 24,
 ];
 const COARSE_EMERGENCY_MARGIN_TEXELS = 2;
 const L0_URGENT_LAG_TEXELS = 18;
@@ -1890,42 +1890,39 @@ export class ClipmapDataStore {
     this.glBatchDepth++;
   }
 
+  private resetGlBatchState(): void {
+    if (!this.glBatchStarted) return;
+    if (this.glBatchGl && !(typeof this.glBatchGl.isContextLost === 'function' && this.glBatchGl.isContextLost())) {
+      this.glBatchGl.bindTexture(this.glBatchGl.TEXTURE_2D_ARRAY, this.glBatchPrevBinding);
+    }
+    this.glBatchStarted = false;
+    this.glBatchGl = null;
+    this.glBatchPrevBinding = this.glBatchBoundHandle = null;
+    this.glBatchHeightHandle = this.glBatchNmHandle = this.glBatchAlbHandle = this.glBatchFeHandle = null;
+  }
+
   private endGlUploadBatch(): void {
-    if (this.glBatchDepth > 0) {
-      this.glBatchDepth--;
-    }
-    if (this.glBatchDepth === 0 && this.glBatchStarted) {
-      if (this.glBatchGl) {
-        this.glBatchGl.bindTexture(this.glBatchGl.TEXTURE_2D_ARRAY, this.glBatchPrevBinding);
-      }
-      this.glBatchStarted = false;
-      this.glBatchGl = null;
-      this.glBatchPrevBinding = null;
-      this.glBatchBoundHandle = null;
-      this.glBatchHeightHandle = null;
-      this.glBatchNmHandle = null;
-      this.glBatchAlbHandle = null;
-      this.glBatchFeHandle = null;
-    }
+    if (this.glBatchDepth > 0) this.glBatchDepth--;
+    if (this.glBatchDepth === 0) this.resetGlBatchState();
   }
 
   private ensureGlUploadBatch(
     renderer: THREE.WebGLRenderer,
     heightOnly: boolean,
   ): WebGL2RenderingContext | null {
-    if (this.glBatchStarted && this.glBatchGl) {
-      if (
-        this.glBatchHeightHandle &&
-        (heightOnly || (this.glBatchNmHandle && this.glBatchAlbHandle && this.glBatchFeHandle))
-      ) {
-        return this.glBatchGl;
-      }
-    }
-
     const gl = renderer.getContext() as WebGL2RenderingContext | null;
     if (!gl || typeof gl.texSubImage3D !== 'function') return null;
+    if (typeof gl.isContextLost === 'function' && gl.isContextLost()) return null;
+
+    if (
+      this.glBatchStarted && this.glBatchGl === gl && this.glBatchHeightHandle &&
+      (heightOnly || (this.glBatchNmHandle && this.glBatchAlbHandle && this.glBatchFeHandle))
+    ) {
+      return gl;
+    }
 
     if (!this.gpuInitialized) {
+      this.resetGlBatchState();
       this.ensureGpuTexturesInitialized(renderer);
       return null;
     }
@@ -1936,6 +1933,7 @@ export class ClipmapDataStore {
     const feHandle = this.getWebGlTexHandle(renderer, this.flowElevTex);
 
     if (!hHandle || (!heightOnly && (!nmHandle || !albHandle || !feHandle))) {
+      this.resetGlBatchState();
       this.gpuInitialized = false;
       this.ensureGpuTexturesInitialized(renderer);
       return null;
@@ -1961,13 +1959,8 @@ export class ClipmapDataStore {
   }
 
   private uploadToroidalRect(
-    renderer: THREE.WebGLRenderer | null,
-    layer: number,
-    tx0: number,
-    tz0: number,
-    w: number,
-    h: number,
-    heightOnly: boolean,
+    renderer: THREE.WebGLRenderer | null, layer: number,
+    tx0: number, tz0: number, w: number, h: number, heightOnly: boolean,
   ): void {
     const cw = Math.min(CLIPMAP_TEX_SIZE, Math.max(0, w));
     const ch = Math.min(CLIPMAP_TEX_SIZE, Math.max(0, h));
@@ -2001,20 +1994,9 @@ export class ClipmapDataStore {
   }
 
   private uploadSubRects(
-    gl: WebGL2RenderingContext,
-    handle: WebGLTexture,
-    mirror: Float32Array | Uint8Array,
-    components: 1 | 4,
-    glFormat: number,
-    glType: number,
-    scratch: Float32Array | Uint8Array,
-    layer: number,
-    modX: number,
-    w1: number,
-    w2: number,
-    modZ: number,
-    h1: number,
-    h2: number,
+    gl: WebGL2RenderingContext, handle: WebGLTexture, mirror: Float32Array | Uint8Array,
+    components: 1 | 4, glFormat: number, glType: number, scratch: Float32Array | Uint8Array,
+    layer: number, modX: number, w1: number, w2: number, modZ: number, h1: number, h2: number,
   ): void {
     if (this.glBatchBoundHandle !== handle) {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, handle);

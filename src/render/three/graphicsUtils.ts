@@ -24,17 +24,34 @@ export function markAttributeUploadRange(
   count: number,
 ): void {
   if (count <= 0) return;
+  let nextStart = start;
+  let nextEnd = start + count;
+  if (nextStart > 0 && attr.updateRanges.length > 0) {
+    const existing = attr.updateRanges[0]!;
+    if (existing.count !== 0) {
+      const prevEnd = existing.count < 0 ? attr.array.length : existing.start + existing.count;
+      if (existing.start < nextStart) nextStart = existing.start;
+      if (prevEnd > nextEnd) nextEnd = prevEnd;
+    }
+  }
   let range = _attrRangeCache.get(attr);
   if (!range) {
-    range = { start, count };
+    range = { start: nextStart, count: nextEnd - nextStart };
     _attrRangeCache.set(attr, range);
   } else {
-    range.start = start;
-    range.count = count;
+    range.start = nextStart;
+    range.count = nextEnd - nextStart;
   }
   attr.updateRanges.length = 0;
   attr.updateRanges.push(range);
   attr.needsUpdate = true;
+}
+
+/** Zero-alloc 32-bit FNV-1a string hash for dirty-tracking content IDs. */
+export function hashStringU32(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
 }
 
 /**

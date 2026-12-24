@@ -145,6 +145,7 @@ export class SceneryCellStreamer implements SceneryProvider {
   private lastCurrStageId = '';
   private lastFieldRevision = -1;
   private lastLmLookaheadLen = -1;
+  private lastLmLookaheadSig = 0;
   private pendingInvalidationDirty = false;
 
   constructor(options: SceneryCellStreamerOptions = {}) {
@@ -371,6 +372,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     this.pendingInvalidationDirty = false;
     this.lastLmSegIds.fill(-2);
     this.lastLmLookaheadLen = -1;
+    this.lastLmLookaheadSig = 0;
     for (const rec of this.cells.values()) this.releaseRecord(rec);
     this.cells.clear();
     this._sceneryRevision++;
@@ -410,11 +412,22 @@ export class SceneryCellStreamer implements SceneryProvider {
     const ids2 = trailWindow.nextLeft?.id ?? -1;
     const ids3 = trailWindow.nextCenter?.id ?? -1;
     const ids4 = trailWindow.nextRight?.id ?? -1;
-    const lookLen = trailWindow.lookaheadLandmarks?.length ?? 0;
+    const look = trailWindow.lookaheadLandmarks;
+    const lookLen = look?.length ?? 0;
+    const ox = terrainField.originOffsetX, oz = terrainField.originOffsetZ;
+    let lookSig = 0;
+    if (look) {
+      for (let i = 0; i < lookLen; i++) {
+        const lm = look[i]!;
+        const k = i + 1;
+        lookSig += (lm.worldX + ox) * (0.71 * k) + (lm.worldZ + oz) * (1.13 * k) + lm.clearanceRadius * (2.31 * k);
+      }
+    }
     const prev = this.lastLmSegIds;
     if (
       ids0 === prev[0] && ids1 === prev[1] && ids2 === prev[2] &&
-      ids3 === prev[3] && ids4 === prev[4] && lookLen === this.lastLmLookaheadLen
+      ids3 === prev[3] && ids4 === prev[4] &&
+      lookLen === this.lastLmLookaheadLen && lookSig === this.lastLmLookaheadSig
     ) {
       return;
     }
@@ -422,11 +435,12 @@ export class SceneryCellStreamer implements SceneryProvider {
     const hadPrev = prev[1] !== -2;
     const old0 = prev[0]!, old1 = prev[1]!, old2 = prev[2]!, old3 = prev[3]!, old4 = prev[4]!;
     const oldLookLen = this.lastLmLookaheadLen;
+    const oldLookSig = this.lastLmLookaheadSig;
     prev[0] = ids0; prev[1] = ids1; prev[2] = ids2; prev[3] = ids3; prev[4] = ids4;
     this.lastLmLookaheadLen = lookLen;
+    this.lastLmLookaheadSig = lookSig;
     if (!hadPrev || this.cells.size === 0) return;
 
-    const ox = terrainField.originOffsetX, oz = terrainField.originOffsetZ;
     this.collectActiveSegments(trailWindow);
     const segs = this.activeSegmentsScratch;
     for (let i = 0; i < segs.length; i++) {
@@ -436,8 +450,8 @@ export class SceneryCellStreamer implements SceneryProvider {
         this.invalidateCellsOverlappingLandmarks(seg.landmarks, ox, oz);
       }
     }
-    if (lookLen !== oldLookLen && trailWindow.lookaheadLandmarks) {
-      this.invalidateCellsOverlappingLandmarks(trailWindow.lookaheadLandmarks, ox, oz);
+    if ((lookLen !== oldLookLen || lookSig !== oldLookSig) && look) {
+      this.invalidateCellsOverlappingLandmarks(look, ox, oz);
     }
   }
 

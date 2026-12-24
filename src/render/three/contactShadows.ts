@@ -23,7 +23,7 @@ import {
   type TerrainFieldView,
 } from '../../sim/contracts';
 import { CHILD_SHADOW_RADIUS_M } from './characterSpriteAtlas';
-import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
+import { hashStringU32, markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import {
   computeGoldenGlowStrength,
   evaluatePresentHoverClearance,
@@ -40,7 +40,7 @@ import {
 
 const MAX_SHADOWS = 1024;
 const SHADOW_TEX_SIZE = 64;
-const MAX_CACHED_DELIVERY_CHILDREN = 64;
+const MAX_CACHED_DELIVERY_CHILDREN = 192;
 const MAX_CACHED_PRESENTS = 1024;
 
 const _mat4 = new THREE.Matrix4();
@@ -75,6 +75,7 @@ export class DeliveryChildPlacementCache {
   private lastFieldRef: TerrainFieldView | undefined = undefined;
   private lastZoneCount = -1;
   private lastSpreadM = NaN;
+  private lastDefHash = 0;
   private lastChecksum = NaN;
 
   sync(simState: ReadonlySimState, childSpreadM: number): void {
@@ -82,8 +83,10 @@ export class DeliveryChildPlacementCache {
     const field = simState.mountainField;
     const fieldRev = field ? field.fieldRevision : -1;
     let checksum = simState.rebase.offsetX * 1.13 + simState.rebase.offsetZ * 2.17;
+    let defHash = 0;
     for (let i = 0; i < zones.count; i++) {
       const k = i + 1;
+      defHash = (Math.imul(defHash, 31) ^ hashStringU32(zones.defIds[i]!)) >>> 0;
       checksum +=
         zones.posX[i]! * (0.71 * k) + zones.posY[i]! * (1.37 * k) + zones.posZ[i]! * (0.53 * k) +
         zones.yawRad[i]! * (2.11 * k) + (zones.segmentIds[i] ?? 0) * (3.13 * k);
@@ -91,25 +94,28 @@ export class DeliveryChildPlacementCache {
     if (
       simState.worldGeneration === this.lastWorldGen && simState.rebase.rebaseCount === this.lastRebaseCount &&
       fieldRev === this.lastFieldRev && field === this.lastFieldRef &&
-      zones.count === this.lastZoneCount && childSpreadM === this.lastSpreadM && checksum === this.lastChecksum
+      zones.count === this.lastZoneCount && childSpreadM === this.lastSpreadM &&
+      defHash === this.lastDefHash && checksum === this.lastChecksum
     ) {
       return;
     }
     this.lastWorldGen = simState.worldGeneration; this.lastRebaseCount = simState.rebase.rebaseCount;
     this.lastFieldRev = fieldRev; this.lastFieldRef = field;
-    this.lastZoneCount = zones.count; this.lastSpreadM = childSpreadM; this.lastChecksum = checksum;
+    this.lastZoneCount = zones.count; this.lastSpreadM = childSpreadM;
+    this.lastDefHash = defHash; this.lastChecksum = checksum;
 
     const effectiveSpread = finiteOr(childSpreadM, CHILD_SLOT_SPREAD_M);
     let out = 0;
     for (let i = 0; i < zones.count && out < MAX_CACHED_DELIVERY_CHILDREN; i++) {
       const zoneDef = getDeliveryZoneDef(zones.defIds[i]!);
       const childCount = zoneDef ? zoneDef.childVisuals.length : 1;
-      const zx = zones.posX[i]!, zy = zones.posY[i]!, zz = zones.posZ[i]!;
-      const safeZx = finiteOr(zx, 0), safeZy = finiteOr(zy, 0), safeZz = finiteOr(zz, 0);
+      const safeZx = finiteOr(zones.posX[i]!, 0);
+      const safeZy = finiteOr(zones.posY[i]!, 0);
+      const safeZz = finiteOr(zones.posZ[i]!, 0);
       const safeYaw = finiteOr(zones.yawRad[i]!, 0);
       const cosY = Math.cos(safeYaw), sinY = Math.sin(safeYaw);
-      const zHash = computeDeliveryZoneHash(zx, zz, simState.rebase.offsetX, simState.rebase.offsetZ, zones.segmentIds[i] ?? 0);
-      const zoneGroundY = field && childCount > 1 ? field.evaluateHeight(zx, zz) : 0;
+      const zHash = computeDeliveryZoneHash(safeZx, safeZz, simState.rebase.offsetX, simState.rebase.offsetZ, zones.segmentIds[i] ?? 0);
+      const zoneGroundY = field && childCount > 1 ? field.evaluateHeight(safeZx, safeZz) : 0;
 
       for (let c = 0; c < childCount && out < MAX_CACHED_DELIVERY_CHILDREN; c++) {
         const spread = (c - (childCount - 1) * 0.5) * effectiveSpread;
@@ -425,9 +431,8 @@ diffuseColor.a *= vShadowAlpha;`,
     for (let i = 0; i < presentLimit; i++) {
       const k = i + 1;
       presentChecksum +=
-        presents.posX[i]! * (0.37 * k) +
-        presents.posY[i]! * (0.91 * k) +
-        presents.posZ[i]! * (0.61 * k);
+        presents.posX[i]! * (0.37 * k) + presents.posY[i]! * (0.91 * k) + presents.posZ[i]! * (0.61 * k) +
+        (presents.normalX[i] ?? 0) * (1.23 * k) + (presents.normalY[i] ?? 0) * (1.67 * k) + (presents.normalZ[i] ?? 0) * (2.09 * k);
     }
     if (
       simState.worldGeneration !== this.lastPresentWorldGen || simState.rebase.rebaseCount !== this.lastPresentRebase ||
