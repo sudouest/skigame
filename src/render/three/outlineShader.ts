@@ -13,6 +13,75 @@ export interface OutlineMaterialOptions {
   readonly maxClipOffset?: number;
 }
 
+export const SMOOTH_OUTLINE_FRAGMENT_SHADER = /* glsl */ `
+uniform vec3 uOutlineColor;
+
+#include <common>
+#include <fog_pars_fragment>
+
+void main() {
+  gl_FragColor = vec4(uOutlineColor, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}
+`;
+
+/**
+ * Builds the inverted-hull outline vertex shader with optional extra declarations/displacement
+ * GLSL and exact cofactor (inverse-transpose) normal scaling for non-uniformly scaled instances.
+ */
+export function buildSmoothOutlineVertexShader(
+  extraParsGlsl = '',
+  localPosGlsl = 'vec4 localPos = vec4(position, 1.0);',
+): string {
+  return /* glsl */ `
+attribute vec3 aSmoothNormal;
+
+uniform float uOutlineWidth;
+uniform float uMinClipOffset;
+uniform float uMaxClipOffset;
+
+#include <common>
+#include <fog_pars_vertex>
+${extraParsGlsl}
+
+void main() {
+  vec3 smoothDir = length(aSmoothNormal) > 1e-5 ? normalize(aSmoothNormal) : normalize(normal);
+
+  ${localPosGlsl}
+  vec4 localNorm = vec4(smoothDir, 0.0);
+
+  #ifdef USE_INSTANCING
+    localPos = instanceMatrix * localPos;
+    mat3 instBasis = mat3(instanceMatrix);
+    vec3 cof0 = cross(instBasis[1], instBasis[2]);
+    vec3 cof1 = cross(instBasis[2], instBasis[0]);
+    vec3 cof2 = cross(instBasis[0], instBasis[1]);
+    float detSign = dot(instBasis[0], cof0) < 0.0 ? -1.0 : 1.0;
+    localNorm = vec4(detSign * (mat3(cof0, cof1, cof2) * smoothDir), 0.0);
+  #endif
+
+  vec4 mvPosition = modelViewMatrix * localPos;
+  vec3 viewN = (modelViewMatrix * localNorm).xyz;
+  vec3 viewNormal = length(viewN) > 1e-5 ? normalize(viewN) : vec3(0.0, 0.0, 1.0);
+  vec4 clipPos = projectionMatrix * mvPosition;
+  vec3 clipNormal = mat3(projectionMatrix) * viewNormal;
+
+  vec2 offsetDir = length(clipNormal.xy) > 1e-5 ? normalize(clipNormal.xy) : vec2(0.0, 1.0);
+  float dist = max(1.5, -mvPosition.z);
+  float clipThickness = clamp(uOutlineWidth / dist, uMinClipOffset, uMaxClipOffset);
+
+  // Subtle depth bias prevents z-fighting against front faces at grazing angles.
+  clipPos.xy += offsetDir * clipThickness * clipPos.w;
+  clipPos.z += 0.0004 * clipPos.w;
+  gl_Position = clipPos;
+
+  #include <fog_vertex>
+}
+`;
+}
+
 /**
  * Creates a distance-clamped inverted-hull outline ShaderMaterial (`side: THREE.BackSide`)
  * that extrudes vertices along the averaged `aSmoothNormal` attribute to prevent corner cracks
@@ -45,57 +114,8 @@ export function createSmoothOutlineMaterial(
     depthWrite: true,
     transparent: false,
     fog: true,
-    vertexShader: /* glsl */ `
-attribute vec3 aSmoothNormal;
-
-uniform float uOutlineWidth;
-uniform float uMinClipOffset;
-uniform float uMaxClipOffset;
-
-#include <common>
-#include <fog_pars_vertex>
-
-void main() {
-  vec3 smoothDir = length(aSmoothNormal) > 1e-5 ? normalize(aSmoothNormal) : normalize(normal);
-
-  vec4 localPos = vec4(position, 1.0);
-  vec4 localNorm = vec4(smoothDir, 0.0);
-
-  #ifdef USE_INSTANCING
-    localPos = instanceMatrix * localPos;
-    localNorm = instanceMatrix * localNorm;
-  #endif
-
-  vec4 mvPosition = modelViewMatrix * localPos;
-  vec3 viewNormal = normalize((modelViewMatrix * localNorm).xyz);
-  vec4 clipPos = projectionMatrix * mvPosition;
-  vec3 clipNormal = mat3(projectionMatrix) * viewNormal;
-
-  vec2 offsetDir = length(clipNormal.xy) > 1e-5 ? normalize(clipNormal.xy) : vec2(0.0, 1.0);
-  float dist = max(1.5, -mvPosition.z);
-  float clipThickness = clamp(uOutlineWidth / dist, uMinClipOffset, uMaxClipOffset);
-
-  // Subtle depth bias prevents z-fighting against front faces at grazing angles.
-  clipPos.xy += offsetDir * clipThickness * clipPos.w;
-  clipPos.z += 0.0004 * clipPos.w;
-  gl_Position = clipPos;
-
-  #include <fog_vertex>
-}
-`,
-    fragmentShader: /* glsl */ `
-uniform vec3 uOutlineColor;
-
-#include <common>
-#include <fog_pars_fragment>
-
-void main() {
-  gl_FragColor = vec4(uOutlineColor, 1.0);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-  #include <fog_fragment>
-}
-`,
+    vertexShader: buildSmoothOutlineVertexShader(),
+    fragmentShader: SMOOTH_OUTLINE_FRAGMENT_SHADER,
   });
 
   material.userData.baseOutlineWidth = outlineWidth;

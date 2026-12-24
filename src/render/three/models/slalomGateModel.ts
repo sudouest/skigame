@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { clamp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
+import {
+  buildSmoothOutlineVertexShader,
+  SMOOTH_OUTLINE_FRAGMENT_SHADER,
+} from '../outlineShader';
 import type { SharedToonMaterials } from '../toonMaterials';
 import {
   buildMergedTexturedGeometry,
@@ -1280,20 +1284,9 @@ function createSlalomGateOutlineMaterial(
     depthWrite: true,
     transparent: false,
     fog: true,
-    vertexShader: /* glsl */ `
-attribute vec3 aSmoothNormal;
-
-uniform float uOutlineWidth;
-uniform float uMinClipOffset;
-uniform float uMaxClipOffset;
-
-#include <common>
-#include <fog_pars_vertex>
-${SLALOM_FLAG_FLUTTER_PARS_GLSL}
-
-void main() {
-  vec3 smoothDir = length(aSmoothNormal) > 1e-5 ? normalize(aSmoothNormal) : normalize(normal);
-
+    vertexShader: buildSmoothOutlineVertexShader(
+      SLALOM_FLAG_FLUTTER_PARS_GLSL,
+      /* glsl */ `
   #ifdef USE_INSTANCING
     vec2 slalomFlagAnim = aFlagPhase;
   #else
@@ -1301,44 +1294,9 @@ void main() {
   #endif
   float slalomFlagDzDx = 0.0;
   vec3 slalomFlagDisp = computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);
-
-  vec4 localPos = vec4(position + slalomFlagDisp, 1.0);
-  vec4 localNorm = vec4(smoothDir, 0.0);
-
-  #ifdef USE_INSTANCING
-    localPos = instanceMatrix * localPos;
-    localNorm = instanceMatrix * localNorm;
-  #endif
-
-  vec4 mvPosition = modelViewMatrix * localPos;
-  vec3 viewNormal = normalize((modelViewMatrix * localNorm).xyz);
-  vec4 clipPos = projectionMatrix * mvPosition;
-  vec3 clipNormal = mat3(projectionMatrix) * viewNormal;
-
-  vec2 offsetDir = length(clipNormal.xy) > 1e-5 ? normalize(clipNormal.xy) : vec2(0.0, 1.0);
-  float dist = max(1.5, -mvPosition.z);
-  float clipThickness = clamp(uOutlineWidth / dist, uMinClipOffset, uMaxClipOffset);
-
-  clipPos.xy += offsetDir * clipThickness * clipPos.w;
-  clipPos.z += 0.0004 * clipPos.w;
-  gl_Position = clipPos;
-
-  #include <fog_vertex>
-}
-`,
-    fragmentShader: /* glsl */ `
-uniform vec3 uOutlineColor;
-
-#include <common>
-#include <fog_pars_fragment>
-
-void main() {
-  gl_FragColor = vec4(uOutlineColor, 1.0);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-  #include <fog_fragment>
-}
-`,
+  vec4 localPos = vec4(position + slalomFlagDisp, 1.0);`,
+    ),
+    fragmentShader: SMOOTH_OUTLINE_FRAGMENT_SHADER,
   });
   gfx.markAsCache(mat, mat.name);
   return mat;

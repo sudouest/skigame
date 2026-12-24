@@ -2060,7 +2060,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
 
     const skyMesh = renderer.scene.getObjectByName('SkyDomeMesh') as THREE.Mesh;
     expect(skyMesh).toBe(renderer.skyDome.mesh);
-    expect(skyMesh.renderOrder).toBe(-1000);
+    expect(skyMesh.renderOrder).toBe(1000);
     expect(skyMesh.frustumCulled).toBe(false);
     expect(skyMesh.castShadow).toBe(false);
     expect(skyMesh.receiveShadow).toBe(false);
