@@ -197,6 +197,7 @@ const MAX_PUSH_OFF_SWIPE_MS = 650;
 const MIN_SWIPE_FORWARD_RATIO = -0.25;
 const MIN_SWIPE_NORM_SPEED = 0.45;
 const MAX_SWIPE_NORM_SPEED = 4.2;
+const KEYBOARD_STEER_SCALE = 0.5;
 
 interface ActivePointerTrack {
   startX: number;
@@ -741,7 +742,7 @@ export class InputManager {
    * the onboarding hint before the run starts.
    */
   sampleFrameInto(out: MutableInputFrameState, recordTiltSteer = true): InputFrameState {
-    const keySteer = (this.rightHeld ? 1 : 0) - (this.leftHeld ? 1 : 0);
+    const keySteer = ((this.rightHeld ? 1 : 0) - (this.leftHeld ? 1 : 0)) * KEYBOARD_STEER_SCALE;
     const tiltSteer = this.tilt.sampleSteer();
     const tiltActive = this.tilt.isActivelySteering;
     const steer = keySteer !== 0 ? keySteer : tiltActive ? tiltSteer : 0;

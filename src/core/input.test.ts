@@ -73,7 +73,7 @@ describe('InputManager', () => {
     input.handleKeyDown({ code: 'KeyS' });
 
     input.sampleFrameInto(state);
-    expect(state.steer).toBe(-1);
+    expect(state.steer).toBe(-0.5);
     expect(state.brakeHeld).toBe(true);
     expect(state.toggleBlizzardPressed).toBe(true);
     expect(state.toggleDebugPressed).toBe(true);
@@ -85,12 +85,12 @@ describe('InputManager', () => {
     input.handleKeyDown({ code: 'KeyB', repeat: true });
     input.sampleFrameInto(state);
     expect(state.toggleBlizzardPressed).toBe(false);
-    expect(state.steer).toBe(-1);
+    expect(state.steer).toBe(-0.5);
 
     input.handleKeyUp({ code: 'KeyA' });
     input.handleKeyDown({ code: 'ArrowRight' });
     input.sampleFrameInto(state);
-    expect(state.steer).toBe(1);
+    expect(state.steer).toBe(0.5);
 
     input.resetHeldInputs();
     input.sampleFrameInto(state);
@@ -337,7 +337,7 @@ describe('InputManager', () => {
     input.handleKeyDown({ code: 'KeyA' });
     input.handleKeyDown({ code: 'KeyS' });
     input.sampleFrameInto(state);
-    expect(state.steer).toBe(-1);
+    expect(state.steer).toBe(-0.5);
     expect(state.brakeHeld).toBe(true);
     input.handleKeyUp({ code: 'KeyA' });
     input.handleKeyUp({ code: 'KeyS' });
