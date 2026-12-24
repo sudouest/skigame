@@ -144,6 +144,7 @@ type SpineBuildContext = typeof SPINE_BUILD_CTX;
 
 const BUILD_AVOID_PROJ_SCRATCH: SpineProjectionOut = createSpineProjectionOut();
 const BUILD_AVOID_LOOK_PROJ_SCRATCH: SpineProjectionOut = createSpineProjectionOut();
+const EDGE_RANGE_PROJ_SCRATCH: SpineProjectionOut = createSpineProjectionOut();
 const BUILD_AVOID_REPEL_SCRATCH: AvoidRepelOut = {
   pushK: 0.5,
   dampPos: 0.5,
@@ -2015,14 +2016,10 @@ export class TrailSpine implements SpineView {
    * horizontal signedX, and signed longitudinal extension longExt past seam endpoints.
    */
   projectXZ(wx: number, wz: number, out: SpineProjectionOut): void {
-    let bestPolyDistSq = Infinity;
-    let bestS = 0;
-
     // Coarse pass: chords spanning COARSE_STRIDE polyline edges locate the neighbourhood,
     // then only the fine edges inside that window are tested (~8x fewer edge tests).
     const polyX = this.polyX;
     const polyZ = this.polyZ;
-    const polyS = this.polyS;
     const lastEdge = this.polyCount - 1;
     let fineStart = 0;
     let fineEnd = lastEdge;
@@ -2052,7 +2049,42 @@ export class TrailSpine implements SpineView {
       fineEnd = fe < lastEdge ? fe : lastEdge;
     }
 
-    for (let i = fineStart; i < fineEnd; i++) {
+    const bestS = this.projectPolylineEdges(wx, wz, fineStart, fineEnd);
+    this.refineProjectedS(wx, wz, bestS, out, false);
+  }
+
+  /**
+   * Projects world XZ coordinates onto an inclusive polyline edge window `[startEdge, endEdge]`,
+   * applying the same single-trig LUT tangent refinement as `projectXZ` and dividing lateral `x`
+   * by `max(0.5, cos(bankRad))` to match ribbon surface coordinates.
+   */
+  projectEdgeRangeXZ(
+    wx: number,
+    wz: number,
+    startEdge: number,
+    endEdge: number,
+    out: { s: number; x: number; distSq: number },
+  ): void {
+    const bestS = this.projectPolylineEdges(wx, wz, startEdge, endEdge + 1);
+    const bankedX = this.refineProjectedS(wx, wz, bestS, EDGE_RANGE_PROJ_SCRATCH, true);
+    out.s = EDGE_RANGE_PROJ_SCRATCH.s;
+    out.x = bankedX;
+    out.distSq = EDGE_RANGE_PROJ_SCRATCH.distSq;
+  }
+
+  private projectPolylineEdges(
+    wx: number,
+    wz: number,
+    startEdge: number,
+    endEdgeExclusive: number,
+  ): number {
+    const polyX = this.polyX;
+    const polyZ = this.polyZ;
+    const polyS = this.polyS;
+    let bestPolyDistSq = Infinity;
+    let bestS = 0;
+
+    for (let i = startEdge; i < endEdgeExclusive; i++) {
       const ax = polyX[i]!;
       const az = polyZ[i]!;
       const dx = polyX[i + 1]! - ax;
@@ -2070,9 +2102,18 @@ export class TrailSpine implements SpineView {
         bestS = sA + t * (polyS[i + 1]! - sA);
       }
     }
+    return bestS;
+  }
 
+  private refineProjectedS(
+    wx: number,
+    wz: number,
+    initialS: number,
+    out: SpineProjectionOut,
+    computeBankedX: boolean,
+  ): number {
     // Refine s against continuous spine tangent (1 damped step) via direct LUT reads
-    // (skips unused banking trig & full SpineFrameOut writes).
+    // (skips unused banking trig & full SpineFrameOut writes unless computeBankedX is true).
     const lutStep = this.lutStep;
     const maxI0 = this.lutCount - 2;
     const lastLutIdx = this.lutCount - 1;
@@ -2081,7 +2122,7 @@ export class TrailSpine implements SpineView {
     const lutYaw = this.lutYaw;
     const lutPitch = this.lutPitch;
 
-    let finalS = bestS;
+    let finalS = initialS;
     let i0 = Math.floor(finalS / lutStep);
     if (i0 > maxI0) i0 = maxI0;
     else if (i0 < 0) i0 = 0;
@@ -2139,8 +2180,6 @@ export class TrailSpine implements SpineView {
       }
     }
 
-    const sinP = Math.sin(accPitch);
-
     const fwdX = -sinY;
     const fwdZ = -cosY;
     const rightX = cosY;
@@ -2149,6 +2188,14 @@ export class TrailSpine implements SpineView {
     const alongFwd = curDx * fwdX + curDz * fwdZ;
     const signedX = curDx * rightX + curDz * rightZ;
 
+    if (computeBankedX) {
+      out.s = finalS;
+      out.distSq = curDistSq;
+      const bankRad = this.lutBank[i0]! + (this.lutBank[i1]! - this.lutBank[i0]!) * t;
+      return signedX / Math.max(0.5, Math.cos(bankRad));
+    }
+
+    const sinP = Math.sin(accPitch);
     let longExt = 0;
     if (finalS === 0 && alongFwd < 0) {
       longExt = alongFwd;
@@ -2173,6 +2220,7 @@ export class TrailSpine implements SpineView {
     out.dividerHalfWidth =
       this.lutDividerHalfWidth[i0]! +
       (this.lutDividerHalfWidth[i1]! - this.lutDividerHalfWidth[i0]!) * t;
+    return signedX;
   }
 
   /**

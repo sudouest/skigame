@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import initJolt from 'jolt-physics/wasm';
 import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url';
+import { installCaptureHarness } from './captureHarness';
 import { CAMPAIGN_LEVEL_COUNT, PUSH_OFF_TUNING } from './content/campaignLevels';
 import { DEFAULT_SKIER_ID } from './content/characters';
 import { DEFAULT_ENTRY_STAGE_ID } from './content/stages';
@@ -20,12 +21,7 @@ import {
   type SimEventMap,
 } from './sim/contracts';
 import { JoltRuntime, type JoltModule } from './sim/physics/joltRuntime';
-import {
-  SkiSimulation,
-  type QASeekFeature,
-  type QAWhiteoutPhase,
-  type TrailForkMode,
-} from './sim/skiSimulation';
+import { SkiSimulation, type TrailForkMode } from './sim/skiSimulation';
 import {
   DevPanel,
   GameUI,
@@ -55,146 +51,16 @@ const POINTER_DRAG_STEER_SCALE = 3.2;
 const LEAK_CHECK_INTERVAL_SEC = 20.0;
 const TELEMETRY_SAMPLE_INTERVAL_SEC = 0.2;
 
+export type { CaptureWindowController } from './captureContract';
+
 export interface SkiGameAppHandle {
   dispose(): void;
-}
-
-interface CaptureCameraSpec {
-  readonly mode: 'skier-relative' | 'world';
-  readonly offsetX: number;
-  readonly offsetY: number;
-  readonly offsetZ: number;
-  readonly lookAtOffsetX: number;
-  readonly lookAtOffsetY: number;
-  readonly lookAtOffsetZ: number;
-  readonly fovDeg?: number;
-}
-
-interface CaptureStepSpec {
-  readonly ticks: number;
-  readonly steer?: number;
-  readonly brake?: boolean;
-  readonly pushOff?: boolean;
-}
-
-interface CaptureScenarioInput {
-  readonly id?: string;
-  readonly seed?: number;
-  readonly gameMode?: 'campaign' | 'endless' | 'sunset';
-  readonly campaignLevel?: number;
-  readonly startStageId?: string;
-  readonly forkMode?: TrailForkMode;
-  readonly skierId?: string;
-  readonly overlayMode?: OverlayMode;
-  readonly subpage?: 'none' | 'help' | 'settings';
-  readonly devPanelOpen?: boolean;
-  readonly debugDraw?: boolean;
-  readonly telemetryVisible?: boolean;
-  readonly clockElapsedRatio?: number;
-  readonly blizzardEnabled?: boolean;
-  readonly hideHud?: boolean;
-  readonly jumpToGoalStage?: boolean;
-  readonly seekFeature?: QASeekFeature;
-  readonly targetDistanceOffsetM?: number;
-  readonly carriedPresentsCount?: number;
-  readonly goldenGlowSec?: number;
-  readonly triggerStumble?: boolean;
-  readonly triggerWipeout?: boolean;
-  readonly triggerWhiteoutPhase?: QAWhiteoutPhase;
-  readonly warmupSteps?: readonly CaptureStepSpec[];
-  readonly strip?: {
-    readonly frames: number;
-    readonly stepTicksBetweenFrames: number;
-    readonly steer?: number;
-    readonly brake?: boolean;
-  };
-  readonly camera?: CaptureCameraSpec;
-}
-
-interface CaptureTelemetrySnapshot {
-  readonly tickCount: number;
-  readonly activeStageId: string;
-  readonly skierId: string;
-  readonly skierState: string;
-  readonly posX: number;
-  readonly posY: number;
-  readonly posZ: number;
-  readonly speed: number;
-  readonly grounded: boolean;
-  readonly sunsetProgress: number;
-  readonly blizzardEnabled: boolean;
-  readonly carriedCount: number;
-  readonly overlayMode: string;
-  readonly drawCalls: number;
-  readonly triangles: number;
-  readonly activeChunks: number;
-  readonly queuedChunks: number;
-  readonly assetReady: boolean;
-}
-
-interface CaptureApplyResult {
-  readonly ok: boolean;
-  readonly seekFound: boolean | null;
-  readonly flushSteps: number;
-  readonly telemetry: CaptureTelemetrySnapshot;
-}
-
-export interface CaptureWindowController {
-  readonly ready: boolean;
-  setViewport(width: number, height: number): void;
-  applyScenario(spec: CaptureScenarioInput): Promise<CaptureApplyResult>;
-  stepStripFrame(ticks: number, steer?: number, brake?: boolean): Promise<CaptureApplyResult>;
-  getTelemetry(): CaptureTelemetrySnapshot;
 }
 
 function hasCaptureQueryParam(search: string): boolean {
   if (!search) return false;
   const query = search.startsWith('?') ? search.slice(1) : search;
   return new URLSearchParams(query).get('capture') === '1';
-}
-
-function waitForMs(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function nextAnimationFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => resolve());
-    } else {
-      resolve();
-    }
-  });
-}
-
-async function waitForFontsAndImages(timeoutMs = 2500): Promise<void> {
-  if (typeof document === 'undefined') return;
-  const tasks: Promise<unknown>[] = [];
-  const docFonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts;
-  if (docFonts?.ready) {
-    tasks.push(docFonts.ready.catch(() => undefined));
-  }
-  const imgs = Array.from(document.querySelectorAll('img'));
-  for (let i = 0; i < imgs.length; i++) {
-    const img = imgs[i]!;
-    if (!img.getAttribute('src')) continue;
-    if (!img.complete) {
-      tasks.push(
-        new Promise<void>((resolve) => {
-          const done = (): void => resolve();
-          img.addEventListener('load', done, { once: true });
-          img.addEventListener('error', done, { once: true });
-        }),
-      );
-    } else if (typeof img.decode === 'function') {
-      tasks.push(img.decode().catch(() => undefined));
-    }
-  }
-  if (tasks.length > 0) {
-    await Promise.race([Promise.all(tasks), waitForMs(timeoutMs)]);
-  }
 }
 
 export async function bootPhysicsRuntime(): Promise<JoltRuntime> {
@@ -762,6 +628,35 @@ export function mountSkiGame(
     campaignLevel: sim.getCurrentCampaignLevel(),
   };
 
+  const syncHudAndDevPanel = (
+    simState: ReturnType<SkiSimulation['getState']>,
+    frameDtSec: number,
+  ): void => {
+    profiler.getSnapshot(profilerSnapshot);
+    uiUpdateData.simState = simState;
+    uiUpdateData.hasSteered = input.hasSteered;
+    uiUpdateData.debugDrawEnabled = simState.debugDraw.enabled;
+    uiUpdateData.telemetryVisible = telemetryVisible;
+    uiUpdateData.tiltEnabled = input.tiltEnabled;
+    uiUpdateData.tiltStatus = input.tiltStatus;
+    uiUpdateData.lastInputSource = lastInputSource;
+    uiUpdateData.overlayMode = overlayMode;
+    uiUpdateData.selectedChapter = selectedChapter;
+    uiUpdateData.highestUnlockedChapter = highestUnlockedChapter;
+    uiUpdateData.allChaptersUnlocked = devModeEnabled;
+    ui.update(uiUpdateData, frameDtSec);
+    if (devPanel) {
+      devPanelUpdateData.simState = simState;
+      devPanelUpdateData.overlayMode = overlayMode;
+      devPanelUpdateData.selectedStageId = sim.getStartStageId();
+      devPanelUpdateData.stageFlow = sim.getForkMode();
+      devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
+      devPanelUpdateData.timeScale = loop.timeScale;
+      devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
+      devPanel.update(devPanelUpdateData);
+    }
+  };
+
   let lastObservedTiltStatus = input.tiltStatus;
 
   loop = new FixedLoop({
@@ -876,29 +771,7 @@ export function mountSkiGame(
         }
       }
 
-      profiler.getSnapshot(profilerSnapshot);
-      uiUpdateData.simState = simState;
-      uiUpdateData.hasSteered = input.hasSteered;
-      uiUpdateData.debugDrawEnabled = simState.debugDraw.enabled;
-      uiUpdateData.telemetryVisible = telemetryVisible;
-      uiUpdateData.tiltEnabled = input.tiltEnabled;
-      uiUpdateData.tiltStatus = input.tiltStatus;
-      uiUpdateData.lastInputSource = lastInputSource;
-      uiUpdateData.overlayMode = overlayMode;
-      uiUpdateData.selectedChapter = selectedChapter;
-      uiUpdateData.highestUnlockedChapter = highestUnlockedChapter;
-      uiUpdateData.allChaptersUnlocked = devModeEnabled;
-      ui.update(uiUpdateData, frameDtSec);
-      if (devPanel) {
-        devPanelUpdateData.simState = simState;
-        devPanelUpdateData.overlayMode = overlayMode;
-        devPanelUpdateData.selectedStageId = sim.getStartStageId();
-        devPanelUpdateData.stageFlow = sim.getForkMode();
-        devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
-        devPanelUpdateData.timeScale = loop.timeScale;
-        devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
-        devPanel.update(devPanelUpdateData);
-      }
+      syncHudAndDevPanel(simState, frameDtSec);
     },
   });
 
@@ -952,367 +825,52 @@ export function mountSkiGame(
   loop.start();
 
   // Dev-only / `?capture=1` deterministic visual frame-capture harness
-  let captureExposed = false;
-  if (captureEnabled && typeof window !== 'undefined') {
-    const captureStepIntent: MutablePlayerIntent = createMutablePlayerIntent();
-    let activeCameraOverride: CaptureCameraSpec | null = null;
-
-    const resetCaptureStepIntent = (): void => {
-      captureStepIntent.steer = 0;
-      captureStepIntent.pointerSteerDelta = 0;
-      captureStepIntent.brake = false;
-      captureStepIntent.brakeAmount = undefined;
-      captureStepIntent.pushOff = false;
-      captureStepIntent.pushOffDir = 0;
-      captureStepIntent.pushOffPower = 0.75;
-    };
-
-    const applyActiveCameraOverride = (): void => {
-      if (!activeCameraOverride) {
-        renderer.clearCameraOverride();
-        return;
-      }
-      if (activeCameraOverride.mode === 'world') {
-        renderer.setCameraOverride(
-          activeCameraOverride.offsetX,
-          activeCameraOverride.offsetY,
-          activeCameraOverride.offsetZ,
-          activeCameraOverride.lookAtOffsetX,
-          activeCameraOverride.lookAtOffsetY,
-          activeCameraOverride.lookAtOffsetZ,
-          activeCameraOverride.fovDeg,
-        );
-        return;
-      }
-      const sk = sim.getState().currSkier;
-      const cosH = Math.cos(sk.headingRad);
-      const sinH = Math.sin(sk.headingRad);
-      const posX = sk.posX + activeCameraOverride.offsetX * cosH + activeCameraOverride.offsetZ * sinH;
-      const posY = sk.posY + activeCameraOverride.offsetY;
-      const posZ = sk.posZ - activeCameraOverride.offsetX * sinH + activeCameraOverride.offsetZ * cosH;
-      const lookAtX =
-        sk.posX +
-        activeCameraOverride.lookAtOffsetX * cosH +
-        activeCameraOverride.lookAtOffsetZ * sinH;
-      const lookAtY = sk.posY + activeCameraOverride.lookAtOffsetY;
-      const lookAtZ =
-        sk.posZ -
-        activeCameraOverride.lookAtOffsetX * sinH +
-        activeCameraOverride.lookAtOffsetZ * cosH;
-      renderer.setCameraOverride(
-        posX,
-        posY,
-        posZ,
-        lookAtX,
-        lookAtY,
-        lookAtZ,
-        activeCameraOverride.fovDeg,
-      );
-    };
-
-    const syncUiForCapture = (frameDtSec: number): void => {
-      const simState = sim.getState();
-      if (telemetryVisible) {
-        refreshRenderStats();
-        if (!leakStatus.hasRun) {
-          runAndStoreLeakCheck();
-        }
-      }
-      profiler.getSnapshot(profilerSnapshot);
-      uiUpdateData.simState = simState;
-      uiUpdateData.hasSteered = input.hasSteered;
-      uiUpdateData.debugDrawEnabled = simState.debugDraw.enabled;
-      uiUpdateData.telemetryVisible = telemetryVisible;
-      uiUpdateData.tiltEnabled = input.tiltEnabled;
-      uiUpdateData.tiltStatus = input.tiltStatus;
-      uiUpdateData.lastInputSource = lastInputSource;
-      uiUpdateData.overlayMode = overlayMode;
-      uiUpdateData.selectedChapter = selectedChapter;
-      uiUpdateData.highestUnlockedChapter = highestUnlockedChapter;
-      uiUpdateData.allChaptersUnlocked = devModeEnabled;
-      ui.update(uiUpdateData, frameDtSec);
-      if (devPanel) {
-        devPanelUpdateData.simState = simState;
-        devPanelUpdateData.overlayMode = overlayMode;
-        devPanelUpdateData.selectedStageId = sim.getStartStageId();
-        devPanelUpdateData.stageFlow = sim.getForkMode();
-        devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
-        devPanelUpdateData.timeScale = loop.timeScale;
-        devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
-        devPanel.update(devPanelUpdateData);
-      }
-    };
-
-    const readCaptureTelemetry = (): CaptureTelemetrySnapshot => {
-      const s = sim.getState();
-      const stats = renderer.getStats();
-      return {
-        tickCount: s.tickCount,
-        activeStageId: s.activeStageId,
-        skierId: s.skierId,
-        skierState: s.skierState,
-        posX: s.currSkier.posX,
-        posY: s.currSkier.posY,
-        posZ: s.currSkier.posZ,
-        speed: s.currSkier.speed,
-        grounded: s.currSkier.grounded,
-        sunsetProgress: s.sunsetProgress,
-        blizzardEnabled: s.activeWeather.blizzardEnabled,
-        carriedCount: s.carriedCount,
-        overlayMode,
-        drawCalls: stats.drawCalls,
-        triangles: stats.triangles,
-        activeChunks: stats.activeChunks,
-        queuedChunks: stats.queuedChunks,
-        assetReady: renderer.isAssetReady(),
-      };
-    };
-
-    const captureController: CaptureWindowController = {
-      ready: true,
-      setViewport(width: number, height: number): void {
-        renderer.resize(width, height);
-        input.setViewportSize(width, height);
-        ui.setViewportSize(width, height);
-      },
-      async applyScenario(spec: CaptureScenarioInput): Promise<CaptureApplyResult> {
-        // Freeze wall-clock rAF stepping so every tick & render is 100% deterministic
-        loop.stop();
-        loop.setTimeScale(0);
-        loop.pause();
-        loop.resetAccumulator();
-        input.resetAll();
-        clearIntent();
-        resetCaptureStepIntent();
-        activeCameraOverride = spec.camera ?? null;
-        renderer.clearCameraOverride();
-
-        const wantDevPanel = Boolean(spec.devPanelOpen);
-        setDevModeEnabled(wantDevPanel, false);
-        if (wantDevPanel) {
-          devPanel?.setOpen(true);
-        }
-        hudRootEl.style.display = spec.hideHud && !wantDevPanel ? 'none' : '';
-
-        const seed = spec.seed ?? 1337;
-        currentSeed = seed;
-        const gameMode = spec.gameMode ?? 'campaign';
-        const skierId = spec.skierId ?? DEFAULT_SKIER_ID;
-        const startStageId = spec.startStageId ?? DEFAULT_ENTRY_STAGE_ID;
-        const forkMode: TrailForkMode =
-          spec.forkMode ?? (gameMode !== 'campaign' && spec.startStageId ? 'lock' : 'normal');
-        const hasPushOff = Boolean(spec.warmupSteps?.some((step) => step.pushOff));
-
-        if (gameMode === 'campaign') {
-          const level = spec.campaignLevel ?? 1;
-          selectedChapter = level;
-          sim.reset(seed, skierId, {
-            gameMode: 'campaign',
-            campaignLevel: level,
-            forkMode,
-          });
-        } else {
-          sim.reset(seed, skierId, {
-            gameMode,
-            startStageId,
-            forkMode,
-            progressiveDifficulty: false,
-            startStationary: true,
-          });
-        }
-        syncPostResetPresentation();
-
-        const applyAtmosphereAndFlags = (): void => {
-          sim.setAutoTimerEnabled(false);
-          sim.setBlizzardEnabled(Boolean(spec.blizzardEnabled));
-          sim.syncWeatherImmediateForQA();
-          if (spec.clockElapsedRatio !== undefined) {
-            sim.setClockElapsedRatioForQA(spec.clockElapsedRatio);
-          }
-          sim.setDebugDrawEnabled(Boolean(spec.debugDraw));
-          telemetryVisible = Boolean(spec.telemetryVisible);
-        };
-        applyAtmosphereAndFlags();
-
-        let seekFound: boolean | null = null;
-        if (spec.jumpToGoalStage) {
-          if (!sim.getState().campaign.active) {
-            sim.startCampaignLevel(spec.campaignLevel ?? 1, 'qa');
-          }
-          seekFound = sim.jumpToGoalStageForQA();
-          syncPostResetPresentation();
-          applyAtmosphereAndFlags();
-        } else if (spec.seekFeature) {
-          seekFound = sim.seekFeatureForQA(spec.seekFeature, spec.targetDistanceOffsetM, {
-            stationary: !hasPushOff && !spec.strip,
-          });
-          syncPostResetPresentation();
-          applyAtmosphereAndFlags();
-        }
-
-        if (spec.carriedPresentsCount !== undefined) {
-          sim.setCarriedPresentsCountForQA(spec.carriedPresentsCount);
-        }
-        if (spec.goldenGlowSec !== undefined && spec.goldenGlowSec > 0) {
-          sim.setGoldenGlowForQA(spec.goldenGlowSec);
-        }
-        if (spec.triggerWhiteoutPhase) {
-          sim.setWhiteoutPhaseForQA(spec.triggerWhiteoutPhase);
-        }
-
-        // Snap atmosphere & initialize world-space snow before warmup motion starts
-        applyActiveCameraOverride();
-        renderer.snapAtmosphere();
-        renderer.sync(sim.getState(), 1, 0, 50, false);
-
-        const warmupSteps = spec.warmupSteps ?? [];
-        let totalWarmupTicks = 0;
-        for (let i = 0; i < warmupSteps.length; i++) {
-          totalWarmupTicks += Math.max(0, Math.floor(warmupSteps[i]!.ticks));
-        }
-
-        if (totalWarmupTicks > 0) {
-          sim.setPaused(false);
-          let ticksRemaining = totalWarmupTicks;
-          for (let i = 0; i < warmupSteps.length; i++) {
-            const step = warmupSteps[i]!;
-            const count = Math.max(0, Math.floor(step.ticks));
-            for (let t = 0; t < count; t++) {
-              captureStepIntent.steer = step.steer ?? 0;
-              captureStepIntent.pointerSteerDelta = 0;
-              captureStepIntent.brake = Boolean(step.brake);
-              captureStepIntent.brakeAmount = step.brake ? 1.0 : undefined;
-              captureStepIntent.pushOff = Boolean(step.pushOff && t === 0);
-              captureStepIntent.pushOffDir = 0;
-              captureStepIntent.pushOffPower = 0.75;
-
-              sim.savePreviousPoses();
-              sim.step(FIXED_DT, captureStepIntent);
-              ticksRemaining--;
-              if (ticksRemaining < 24) {
-                applyActiveCameraOverride();
-                renderer.sync(sim.getState(), 1, FIXED_DT, 1, false);
-              }
+  const disposeCaptureHarness = captureEnabled
+    ? installCaptureHarness({
+        sim,
+        renderer,
+        input,
+        loop,
+        ui,
+        hudRootEl,
+        clearIntent,
+        syncPostResetPresentation,
+        syncUiForCapture: (frameDtSec: number) => {
+          if (telemetryVisible) {
+            refreshRenderStats();
+            if (!leakStatus.hasRun) {
+              runAndStoreLeakCheck();
             }
           }
-        }
-
-        // Post-warmup instant triggers (shockwave, stumble burst, wipeout ragdoll)
-        if (spec.goldenGlowSec !== undefined && spec.goldenGlowSec > 0 && totalWarmupTicks > 0) {
-          sim.setGoldenGlowForQA(spec.goldenGlowSec);
-          applyActiveCameraOverride();
-          for (let k = 0; k < 5; k++) {
-            renderer.sync(sim.getState(), 1, FIXED_DT, 1, false);
+          syncHudAndDevPanel(sim.getState(), frameDtSec);
+        },
+        setCurrentSeed: (seed: number) => {
+          currentSeed = seed;
+        },
+        setSelectedChapter: (level: number) => {
+          selectedChapter = level;
+        },
+        getOverlayMode: () => overlayMode,
+        setOverlayMode: (mode: OverlayMode) => {
+          overlayMode = mode;
+        },
+        setTelemetryVisible: (visible: boolean) => {
+          telemetryVisible = visible;
+        },
+        setDevPanelForCapture: (open: boolean) => {
+          setDevModeEnabled(open, false);
+          if (open) {
+            devPanel?.setOpen(true);
           }
-        }
-        if (spec.triggerStumble) {
-          sim.setPaused(false);
-          sim.triggerStumbleForQA();
-          resetCaptureStepIntent();
-          for (let k = 0; k < 5; k++) {
-            sim.savePreviousPoses();
-            sim.step(FIXED_DT, captureStepIntent);
-            applyActiveCameraOverride();
-            renderer.sync(sim.getState(), 1, FIXED_DT, 1, false);
-          }
-        }
-        if (spec.triggerWipeout) {
-          sim.setPaused(false);
-          sim.triggerWipeoutForQA();
-          resetCaptureStepIntent();
-          for (let k = 0; k < 12; k++) {
-            sim.savePreviousPoses();
-            sim.step(FIXED_DT, captureStepIntent);
-            applyActiveCameraOverride();
-            renderer.sync(sim.getState(), 1, FIXED_DT, 1, false);
-          }
-        }
-
-        // Apply overlay mode & optional subpage (keep loop stopped so state stays frozen)
-        const targetOverlay: OverlayMode = spec.overlayMode ?? 'playing';
-        overlayMode = targetOverlay;
-        sim.setPaused(targetOverlay !== 'playing');
-        while (ui.dismissSubpageIfOpen()) {
-          // Dismiss any open Help / Settings modal from prior scenario
-        }
-        ui.resetRunState();
-        syncUiForCapture(0);
-
-        if (spec.subpage === 'help') {
-          const selector = targetOverlay === 'paused' ? '.sg-bookmark-help' : '.sg-help-btn';
-          const btn = hudRootEl.querySelector(selector) as HTMLButtonElement | null;
-          btn?.click();
-          syncUiForCapture(0);
-        } else if (spec.subpage === 'settings') {
-          const btn = hudRootEl.querySelector('.sg-btn-settings') as HTMLButtonElement | null;
-          btn?.click();
-          syncUiForCapture(0);
-        }
-
-        applyActiveCameraOverride();
-        await waitForFontsAndImages(2500);
-        const flush = renderer.flushStreaming(sim.getState(), 140);
-        syncUiForCapture(0);
-        await nextAnimationFrame();
-
-        return {
-          ok: true,
-          seekFound,
-          flushSteps: flush.steps,
-          telemetry: readCaptureTelemetry(),
-        };
-      },
-      async stepStripFrame(
-        ticks: number,
-        steer = 0,
-        brake = false,
-      ): Promise<CaptureApplyResult> {
-        const count = Math.max(0, Math.floor(Number.isFinite(ticks) ? ticks : 0));
-        const wasPaused = sim.getState().paused;
-        sim.setPaused(false);
-        for (let t = 0; t < count; t++) {
-          captureStepIntent.steer = steer;
-          captureStepIntent.pointerSteerDelta = 0;
-          captureStepIntent.brake = Boolean(brake);
-          captureStepIntent.brakeAmount = brake ? 1.0 : undefined;
-          captureStepIntent.pushOff = false;
-          captureStepIntent.pushOffDir = 0;
-          captureStepIntent.pushOffPower = 0.75;
-
-          sim.savePreviousPoses();
-          sim.step(FIXED_DT, captureStepIntent);
-          applyActiveCameraOverride();
-          renderer.sync(sim.getState(), 1, FIXED_DT, 4, false);
-        }
-        sim.setPaused(wasPaused);
-        applyActiveCameraOverride();
-        const flush = renderer.flushStreaming(sim.getState(), 40);
-        syncUiForCapture(count * FIXED_DT);
-        await nextAnimationFrame();
-
-        return {
-          ok: true,
-          seekFound: null,
-          flushSteps: flush.steps,
-          telemetry: readCaptureTelemetry(),
-        };
-      },
-      getTelemetry: readCaptureTelemetry,
-    };
-
-    (window as Window & { __SKIGAME_CAPTURE__?: CaptureWindowController }).__SKIGAME_CAPTURE__ =
-      captureController;
-    captureExposed = true;
-  }
+        },
+      })
+    : null;
 
   return {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      if (captureExposed && typeof window !== 'undefined') {
-        delete (window as Window & { __SKIGAME_CAPTURE__?: CaptureWindowController })
-          .__SKIGAME_CAPTURE__;
-      }
+      disposeCaptureHarness?.();
       loop.stop();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('blur', handleBlur);

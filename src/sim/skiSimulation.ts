@@ -1,5 +1,5 @@
 import { EventBus } from '../core/eventBus';
-import { clamp, damp, lerp, smootherstep, smoothstep, wrapAngle } from '../core/math';
+import { clamp, damp, lerp, wrapAngle } from '../core/math';
 import { normalizeSeedUint } from '../core/rng';
 import {
   CAMPAIGN_LEVEL_COUNT,
@@ -15,7 +15,6 @@ import {
   type GameplayTuning,
   type PartialGameplayTuning,
 } from '../content/gameplayTuning';
-import { getAllPresents, PRESENT_COMMON } from '../content/presents';
 import {
   DEFAULT_ENTRY_STAGE_ID,
   DEFAULT_STAGE_ID,
@@ -30,8 +29,6 @@ import { CollisionSystem } from './collisionSystem';
 import {
   createInactiveAirliftState,
   createMutablePlayerIntent,
-  createSpineFrameOut,
-  createSpineProjectionOut,
   createSurfaceSample,
   type CampaignTreeConfig,
   type CameraPose,
@@ -45,8 +42,6 @@ import {
   type ReadonlySimState,
   type SimEventMap,
   type SpineForkMeta,
-  type SpineFrameOut,
-  type SpineProjectionOut,
   type SurfaceSample,
   type TerrainFieldView,
   type TrailWindowView,
@@ -69,34 +64,30 @@ import {
   type MutableSkierPose,
   type PhysicsStepOutcome,
 } from './skiPhysics';
+import {
+  createQaScratches,
+  jumpToGoalStageForQA as runJumpToGoalStageForQA,
+  seekFeatureForQA as runSeekFeatureForQA,
+  setCarriedPresentsCountForQA as runSetCarriedPresentsCountForQA,
+  setClockElapsedRatioForQA as runSetClockElapsedRatioForQA,
+  setGoldenGlowForQA as runSetGoldenGlowForQA,
+  setWhiteoutPhaseForQA as runSetWhiteoutPhaseForQA,
+  triggerImpactForQA,
+  type QASeekFeature,
+  type QASeekFeatureOptions,
+  type QAWhiteoutPhase,
+  type SkiSimulationQaHost,
+} from './skiSimulationQa';
 import { MountainSurfaceSampler } from './surfaceSampler';
 import type { TrailSegment } from './trailSegment';
 import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow, type TrailForkMode } from './trailWindow';
 
 export type { TrailForkMode } from './trailWindow';
+export type { QASeekFeature, QASeekFeatureOptions, QAWhiteoutPhase } from './skiSimulationQa';
 
 export const WORLD_REBASE_THRESHOLD_M = 128;
 const MAX_CARRY_CAPACITY = 16;
 export const GOLDEN_GLOW_DURATION_SEC = GOLDEN_GLOW_TUNING.durationSec;
-
-export type QASeekFeature =
-  | 'ramp'
-  | 'fork'
-  | 'divider'
-  | 'delivery'
-  | 'slalom'
-  | 'bear'
-  | 'ice'
-  | 'powder'
-  | 'chapter-gate';
-
-export type QAWhiteoutPhase = 'closing' | 'hold' | 'opening-dawn' | 'opening-late';
-
-export interface QASeekFeatureOptions {
-  readonly stationary?: boolean;
-  readonly initialSpeedMps?: number;
-  readonly maxHops?: number;
-}
 
 export interface SkiSimulationResetOptions {
   readonly startStageId?: string;
@@ -268,22 +259,8 @@ export class SkiSimulation {
     goalPushedOff: false,
   };
   private readonly neutralLaunchIntentScratch = createMutablePlayerIntent();
-  private readonly qaFrameScratch: SpineFrameOut = createSpineFrameOut();
-  private readonly qaProjScratch: SpineProjectionOut = createSpineProjectionOut();
   private qaLockedSunsetProgress: number | null = null;
-  private readonly qaEvGoldenGlow: {
-    source: 'slalom_gate';
-    durationSec: number;
-    worldX: number;
-    worldY: number;
-    worldZ: number;
-  } = {
-    source: 'slalom_gate',
-    durationSec: 0,
-    worldX: 0,
-    worldY: 0,
-    worldZ: 0,
-  };
+  private readonly qaHost: SkiSimulationQaHost;
   private readonly onExecutePendingWorldSwap = (): void => {
     this.executePendingWorldSwap();
   };
@@ -535,6 +512,50 @@ export class SkiSimulation {
       },
     });
 
+    this.qaHost = {
+      state: this.state,
+      trailWindow: this.trailWindow,
+      pools: this.pools,
+      mountainField: this.mountainField,
+      surfaceSampler: this.surfaceSampler,
+      cameraRig: this.cameraRig,
+      collisionSystem: this.collisionSystem,
+      airliftController: this.airliftController,
+      campaignController: this.campaignController,
+      levelTransition: this.levelTransition,
+      daylightClock: this.daylightClock,
+      physics: this.physics,
+      contactSolver: this.contactSolver,
+      debugDrawBuffer: this.debugDrawBuffer,
+      eventBus: this.eventBus,
+      gameplayTuning: this.gameplayTuning,
+      maxCarryCapacity: MAX_CARRY_CAPACITY,
+      rebaseThresholdM: WORLD_REBASE_THRESHOLD_M,
+      ...createQaScratches(),
+      isDisposed: () => this.disposed,
+      getSkierDef: () => this.skierDef,
+      setAwaitingStartPushOff: (v) => {
+        this.awaitingStartPushOff = v;
+      },
+      setQaLockedSunsetProgress: (ratio) => {
+        this.qaLockedSunsetProgress = ratio;
+      },
+      clearPendingGateAndGoalFlags: () => {
+        this.chapterStartGatePending = false;
+        this.chapterStartGateSegId = -1;
+        this.goalPushedOff = false;
+      },
+      setPhysicsInGoalStage: (inGoal) => {
+        this.physicsStepCtx.inGoalStage = inGoal;
+      },
+      pruneAndSyncPools: (prunedIds) => this.pruneAndSyncPools(prunedIds),
+      syncWeatherImmediate: (target) => this.syncWeatherImmediate(target),
+      performOriginRebase: (dx, dy, dz) => this.performOriginRebase(dx, dy, dz),
+      syncPushOffState: () => this.syncPushOffState(),
+      onExecutePendingWorldSwap: this.onExecutePendingWorldSwap,
+      emitGoalReached: () => this.emitGoalReached(),
+    };
+
     this.reset(this.baseSeed, this.skierDef.id, {
       gameMode,
       campaignLevel: options.campaignLevel,
@@ -599,363 +620,41 @@ export class SkiSimulation {
     this.daylightClock.setClockElapsedRatio(elapsedRatio01, this.state, this.campaignController);
   }
 
-  /**
-   * QA/capture helper: locks normalized day-to-night progress `[0, 1]` across all game modes
-   * (including `endless`, where the HUD sunset clock is inactive) while `autoTimerEnabled` is off.
-   */
   setClockElapsedRatioForQA(elapsedRatio01: number): void {
-    if (this.disposed) return;
-    const ratio = clamp(Number.isFinite(elapsedRatio01) ? elapsedRatio01 : 0, 0, 1);
-    if (this.state.clockEnabled) {
-      this.daylightClock.setClockElapsedRatio(ratio, this.state, this.campaignController);
-    }
-    this.state.sunsetProgress = ratio;
-    this.qaLockedSunsetProgress = ratio;
+    runSetClockElapsedRatioForQA(this.qaHost, elapsedRatio01);
   }
 
-  /**
-   * QA/capture helper: snaps active weather parameters immediately to the current stage/blizzard
-   * target without exponential damping lag.
-   */
   syncWeatherImmediateForQA(): void {
     if (this.disposed) return;
     this.syncWeatherImmediate(this.trailWindow.curr.stage.weather);
   }
 
-  /**
-   * QA/capture helper: populates the skier's carried gift stack with `count` deterministic
-   * gifts across all rarity tiers so backpack stacks and HUD readouts can be inspected cleanly.
-   */
   setCarriedPresentsCountForQA(count: number): void {
-    if (this.disposed) return;
-    const target = clamp(
-      Math.floor(Number.isFinite(count) ? count : 0),
-      0,
-      this.state.maxCarryCapacity,
-    );
-    const catalog = getAllPresents();
-    const isGlowing = this.state.goldenGlowRemainingSec > 0;
-    const mult = isGlowing ? this.gameplayTuning.goldenGlow.pointMultiplier : 1;
-
-    for (let i = 0; i < target; i++) {
-      const def = catalog[i % catalog.length] ?? PRESENT_COMMON;
-      this.state.carriedPresentDefIds[i] = def.id;
-      this.state.carriedPresentPoints[i] = Math.round(def.basePoints * mult);
-      this.state.carriedPresentTimeSec[i] = def.timeBonusSec;
-      this.state.carriedPresentGlowing[i] = isGlowing ? 1 : 0;
-    }
-    for (let i = target; i < MAX_CARRY_CAPACITY; i++) {
-      this.state.carriedPresentDefIds[i] = '';
-      this.state.carriedPresentPoints[i] = 0;
-      this.state.carriedPresentTimeSec[i] = 0;
-      this.state.carriedPresentGlowing[i] = 0;
-    }
-    this.state.carriedCount = target;
-    this.collisionSystem.recomputePendingTotals();
+    runSetCarriedPresentsCountForQA(this.qaHost, count);
   }
 
-  /**
-   * QA/capture helper: sets Golden Glow remaining duration and emits `GOLDEN_GLOW_ACTIVATED`
-   * when positive so renderer shockwave & trail aura VFX trigger deterministically.
-   */
   setGoldenGlowForQA(durationSec: number): void {
-    if (this.disposed) return;
-    const sec = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
-    this.state.goldenGlowRemainingSec = sec;
-    if (sec > 0) {
-      const curr = this.state.currSkier;
-      this.qaEvGoldenGlow.source = 'slalom_gate';
-      this.qaEvGoldenGlow.durationSec = sec;
-      this.qaEvGoldenGlow.worldX = curr.posX;
-      this.qaEvGoldenGlow.worldY = curr.posY;
-      this.qaEvGoldenGlow.worldZ = curr.posZ;
-      this.eventBus.emit('GOLDEN_GLOW_ACTIVATED', this.qaEvGoldenGlow);
-    }
+    runSetGoldenGlowForQA(this.qaHost, durationSec);
   }
 
-  /**
-   * QA/capture helper: triggers a deterministic stumble impact (wobble + snow burst VFX).
-   */
   triggerStumbleForQA(): void {
-    if (this.disposed) return;
-    this.awaitingStartPushOff = false;
-    this.state.skierState = 'skiing';
-    this.state.invulnerableTimerSec = 0;
-    this.collisionSystem.triggerImpact('qa_stumble', 'stumble', 1, 0.72, 'local');
-    this.syncPushOffState();
+    triggerImpactForQA(this.qaHost, 'stumble');
   }
 
-  /**
-   * QA/capture helper: triggers a deterministic local wipeout tumble (ragdoll + gift scatter).
-   */
   triggerWipeoutForQA(): void {
-    if (this.disposed) return;
-    this.awaitingStartPushOff = false;
-    this.state.skierState = 'skiing';
-    this.state.invulnerableTimerSec = 0;
-    this.collisionSystem.triggerImpact('qa_wipeout', 'wipeout', 'all', 0.25, 'local');
-    this.syncPushOffState();
+    triggerImpactForQA(this.qaHost, 'wipeout');
   }
 
-  /**
-   * QA/capture helper: positions the whiteout & angels transition state machine deterministically
-   * at a named visual phase (`closing`, `hold`, `opening-dawn`, or `opening-late`).
-   */
   setWhiteoutPhaseForQA(phase: QAWhiteoutPhase): void {
-    if (this.disposed) return;
-    this.levelTransition.cancel(this.campaignController);
-    this.daylightClock.cancelDawnSweep();
-
-    const tuning = LEVEL_TRANSITION_TUNING;
-    const dt = 1 / 60;
-    if (this.state.gameMode === 'campaign' && this.campaignController.state.active) {
-      this.levelTransition.beginTimeout(this.campaignController, this.eventBus);
-      if (phase === 'closing') {
-        const targetSec = tuning.timeoutClosingSec * 0.55;
-        let elapsed = 0;
-        while (elapsed < targetSec && this.levelTransition.isClosing()) {
-          const stepDt = Math.min(dt, targetSec - elapsed);
-          this.levelTransition.stepClosing(
-            stepDt,
-            this.campaignController,
-            this.onExecutePendingWorldSwap,
-          );
-          elapsed += stepDt;
-        }
-      } else {
-        let guard = 0;
-        while (this.levelTransition.isClosing() && guard++ < 400) {
-          if (
-            this.levelTransition.stepClosing(
-              dt,
-              this.campaignController,
-              this.onExecutePendingWorldSwap,
-            )
-          ) {
-            break;
-          }
-        }
-        if (phase === 'hold') {
-          const targetHold = tuning.timeoutHoldSec * 0.5;
-          let elapsed = 0;
-          while (elapsed < targetHold && this.levelTransition.isHolding()) {
-            const stepDt = Math.min(dt, targetHold - elapsed);
-            this.levelTransition.stepHold(stepDt, this.campaignController);
-            elapsed += stepDt;
-          }
-        } else {
-          let holdGuard = 0;
-          while (this.levelTransition.isHolding() && holdGuard++ < 200) {
-            this.levelTransition.stepHold(dt, this.campaignController);
-          }
-          const openRatio = phase === 'opening-dawn' ? 0.25 : 0.72;
-          const targetOpen = tuning.timeoutOpeningSec * openRatio;
-          let elapsed = 0;
-          while (elapsed < targetOpen && this.levelTransition.getPhase() === 'opening') {
-            const stepDt = Math.min(dt, targetOpen - elapsed);
-            this.levelTransition.stepOpening(stepDt, this.campaignController);
-            elapsed += stepDt;
-          }
-        }
-      }
-    } else {
-      const curr = this.state.currSkier;
-      const lvl = this.campaignController.levelDef;
-      this.campaignController.setTransitionContext(
-        'timeout',
-        'whiteout_angels',
-        phase === 'closing' ? 'whiteout' : 'angels',
-        lvl.levelNumber,
-        lvl.name,
-        lvl.band,
-        1,
-        this.state.score,
-      );
-      this.campaignController.setTransitionAngelAnchor(
-        curr.posX,
-        this.state.surfaceSample.groundY,
-        curr.posZ,
-      );
-      if (phase === 'closing') {
-        const closeP = 0.55;
-        this.campaignController.setTransitionFrame('closing', 'whiteout', closeP);
-        this.campaignController.setTransitionWhiteout(smootherstep(0, 1, closeP));
-        this.campaignController.setTransitionWhiteoutDaylight(0);
-        this.campaignController.setTransitionAngelState('none', 0, 0);
-      } else if (phase === 'hold') {
-        this.campaignController.setTransitionFrame('hold', 'angels', 0.5);
-        this.campaignController.setTransitionWhiteout(1);
-        this.campaignController.setTransitionWhiteoutDaylight(0);
-        this.campaignController.setTransitionAngelState('descending', 0, tuning.angelDropHeightM);
-      } else {
-        const openP = phase === 'opening-dawn' ? 0.25 : 0.72;
-        const openS = smoothstep(0.05, 1.0, openP);
-        const clearT = 1 - Math.pow(1 - openS, 1.4);
-        const whiteout = lerp(1, tuning.whiteoutTouchdownResidual, clearT);
-        const daylight = smootherstep(0.04, 0.40, openP);
-        const normDesc = clamp(openP / 0.96, 0, 1);
-        const dropAlt = tuning.angelDropHeightM * Math.pow(1 - normDesc, 2.35);
-        this.campaignController.setTransitionFrame('opening', 'angels', openP);
-        this.campaignController.setTransitionWhiteout(whiteout);
-        this.campaignController.setTransitionWhiteoutDaylight(daylight);
-        this.campaignController.setTransitionAngelState('descending', openP, dropAlt);
-      }
-    }
-
-    const tr = this.campaignController.state.transition;
-    const curr = this.state.currSkier;
-    const dropAlt = tr.angelPhase === 'descending' ? tr.dropAltitudeM : 0;
-    curr.posY = this.state.surfaceSample.groundY + dropAlt;
-    curr.grounded = dropAlt <= 0.01;
-    if (phase !== 'closing') {
-      curr.velX = 0;
-      curr.velY = 0;
-      curr.velZ = 0;
-      curr.speed = 0;
-    }
-    copySkierPose(curr, this.state.prevSkier);
-    this.contactSolver.teleportCharacter(
-      curr.posX,
-      curr.posY,
-      curr.posZ,
-      curr.velX,
-      curr.velY,
-      curr.velZ,
-    );
-    this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
-    const angelWeight =
-      tr.angelPhase === 'descending'
-        ? tr.phase === 'hold' || tr.angelProgress < 0.70
-          ? 1
-          : 1 - smootherstep(0.70, 1.0, tr.angelProgress)
-        : 0;
-    this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler, angelWeight);
-    this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
-    this.syncPushOffState();
+    runSetWhiteoutPhaseForQA(this.qaHost, phase);
   }
 
-  /**
-   * QA/capture helper: scans active `TrailWindow` segments and `EntityPools` (advancing downstream
-   * along the trail up to `maxHops` segments if needed) to locate the requested feature and place
-   * the skier cleanly at `featureS + offsetM` with aligned heading, physics solver, and camera.
-   */
   seekFeatureForQA(
     feature: QASeekFeature,
     offsetM?: number,
     options?: QASeekFeatureOptions,
   ): boolean {
-    if (this.disposed) return false;
-    const maxHops = Math.max(0, Math.floor(options?.maxHops ?? 14));
-    const defaultOffsetM = this.getDefaultFeatureOffsetM(feature);
-    const resolvedOffsetM =
-      offsetM !== undefined && Number.isFinite(offsetM) ? offsetM : defaultOffsetM;
-    const stationary = Boolean(options?.stationary);
-    const targetSpeed = stationary
-      ? 0
-      : options?.initialSpeedMps !== undefined && Number.isFinite(options.initialSpeedMps)
-        ? Math.max(0, options.initialSpeedMps)
-        : feature === 'ramp'
-          ? Math.min(this.skierDef.stats.maxSpeed, 36)
-          : 18;
-
-    let match: { seg: TrailSegment; s: number; x: number } | null = null;
-    for (let hop = 0; hop <= maxHops; hop++) {
-      const preferVillagePlaza = feature === 'delivery' && hop < 6;
-      match = this.findFeatureInActiveWindow(feature, preferVillagePlaza);
-      if (match) break;
-      if (feature === 'chapter-gate') break;
-
-      const nextSeg = this.trailWindow.nextCenter ?? this.trailWindow.nextLeft ?? this.trailWindow.nextRight;
-      if (!nextSeg || nextSeg.isGoalStage) break;
-      const advS = Math.max(DEFAULT_FORK_PRUNE_DISTANCE_M + 5, nextSeg.length * 0.45);
-      nextSeg.sampleSpineFrame(advS, this.qaFrameScratch);
-      const res = this.trailWindow.updateProgression(
-        nextSeg.id,
-        advS,
-        DEFAULT_FORK_PRUNE_DISTANCE_M,
-        this.qaFrameScratch.posX,
-        this.qaFrameScratch.posZ,
-      );
-      if (res.prunedIds.length > 0) {
-        this.pruneAndSyncPools(res.prunedIds);
-      }
-    }
-
-    if (!match) {
-      return false;
-    }
-
-    let targetSeg = match.seg;
-    let rawTargetS = match.s + resolvedOffsetM;
-
-    if (targetSeg.id !== this.trailWindow.curr.id) {
-      if (rawTargetS < 2 && targetSeg.prevSegmentId === this.trailWindow.curr.id) {
-        targetSeg = this.trailWindow.curr;
-        rawTargetS = targetSeg.length + rawTargetS;
-      } else {
-        const promoteS = clamp(
-          Math.max(DEFAULT_FORK_PRUNE_DISTANCE_M + 5, rawTargetS),
-          Math.min(DEFAULT_FORK_PRUNE_DISTANCE_M + 1, targetSeg.length),
-          targetSeg.length,
-        );
-        targetSeg.sampleSpineFrame(promoteS, this.qaFrameScratch);
-        const res = this.trailWindow.updateProgression(
-          targetSeg.id,
-          promoteS,
-          DEFAULT_FORK_PRUNE_DISTANCE_M,
-          this.qaFrameScratch.posX,
-          this.qaFrameScratch.posZ,
-        );
-        if (res.prunedIds.length > 0) {
-          this.pruneAndSyncPools(res.prunedIds);
-        }
-        targetSeg = this.trailWindow.curr;
-      }
-    }
-
-    const minS = feature === 'chapter-gate' ? 1.0 : 4.0;
-    const maxS = Math.max(minS, targetSeg.length - (feature === 'fork' ? 4.0 : 2.0));
-    const targetS = clamp(rawTargetS, minS, maxS);
-    targetSeg.sampleSpineFrame(targetS, this.qaFrameScratch);
-    const hw = this.qaFrameScratch.halfWidth;
-    const divHw = this.qaFrameScratch.dividerHalfWidth;
-
-    let lateralX = 0;
-    if (
-      feature === 'ramp' ||
-      feature === 'slalom' ||
-      feature === 'ice' ||
-      feature === 'powder' ||
-      feature === 'chapter-gate'
-    ) {
-      lateralX = clamp(match.x, -Math.max(1, hw - 1.5), Math.max(1, hw - 1.5));
-    } else if (feature === 'fork') {
-      lateralX = 0;
-    } else if (feature === 'divider') {
-      lateralX = divHw > 0.1 ? targetSeg.sampleSafeX(targetS) : 0;
-    } else if (feature === 'delivery') {
-      const margin = Math.max(1.5, hw - 3.5);
-      lateralX = clamp(match.x * 0.45, -margin, margin);
-    } else if (feature === 'bear') {
-      const margin = Math.max(1.5, hw - 3.0);
-      lateralX = clamp(match.x * 0.5, -margin, margin);
-    }
-
-    const preserveExactAlignment =
-      feature === 'ramp' ||
-      feature === 'slalom' ||
-      feature === 'ice' ||
-      feature === 'powder' ||
-      feature === 'chapter-gate';
-    this.placeSkierAtSegmentForQA(
-      targetSeg,
-      targetS,
-      lateralX,
-      targetSpeed,
-      stationary,
-      !preserveExactAlignment,
-    );
-    return true;
+    return runSeekFeatureForQA(this.qaHost, feature, offsetM, options);
   }
 
   setBlizzardEnabled(enabled: boolean): void {
@@ -1118,157 +817,7 @@ export class SkiSimulation {
   }
 
   jumpToGoalStageForQA(): boolean {
-    if (
-      this.disposed ||
-      this.state.gameMode !== 'campaign' ||
-      !this.campaignController.state.active
-    ) {
-      return false;
-    }
-    this.levelTransition.cancel(this.campaignController);
-    this.daylightClock.cancelDawnSweep();
-    this.awaitingStartPushOff = false;
-    this.chapterStartGatePending = false;
-    this.chapterStartGateSegId = -1;
-    this.goalPushedOff = false;
-
-    // If the skier just crossed a Goal gate onto one of the 3 exit segments before pruneDistanceM,
-    // promote that exit segment cleanly so we hop along the newly committed level's tree.
-    if (this.trailWindow.curr.isGoalStage && !this.campaignController.state.inGoalStage) {
-      const activeExit = this.trailWindow.getActiveSegmentById(this.state.surfaceSample.segmentId);
-      if (activeExit && activeExit.goalBranchChoice !== null) {
-        const advS = Math.max(45, activeExit.length * 0.45);
-        activeExit.sampleSpineFrame(advS, this.qaFrameScratch);
-        const res = this.trailWindow.updateProgression(
-          activeExit.id,
-          advS,
-          DEFAULT_FORK_PRUNE_DISTANCE_M,
-          this.qaFrameScratch.posX,
-          this.qaFrameScratch.posZ,
-        );
-        if (res.prunedIds.length > 0) {
-          this.pruneAndSyncPools(res.prunedIds);
-        }
-      }
-    }
-
-    for (let hop = 0; hop < 16 && !this.trailWindow.curr.isGoalStage; hop++) {
-      const target = this.trailWindow.nextCenter ?? this.trailWindow.nextLeft;
-      if (!target) break;
-      const advS = Math.max(45, target.length * 0.45);
-      target.sampleSpineFrame(advS, this.qaFrameScratch);
-      const res = this.trailWindow.updateProgression(
-        target.id,
-        advS,
-        DEFAULT_FORK_PRUNE_DISTANCE_M,
-        this.qaFrameScratch.posX,
-        this.qaFrameScratch.posZ,
-      );
-      if (res.prunedIds.length > 0) {
-        this.pruneAndSyncPools(res.prunedIds);
-      }
-    }
-
-    if (!this.trailWindow.curr.isGoalStage) {
-      return false;
-    }
-
-    const goalSeg = this.trailWindow.curr;
-    const targetS = 6.0;
-    goalSeg.sampleSpineFrame(targetS, this.qaFrameScratch);
-    const curr = this.state.currSkier;
-    curr.posX = this.qaFrameScratch.posX;
-    curr.posZ = this.qaFrameScratch.posZ;
-    this.surfaceSampler.sampleSurface(
-      curr.posX,
-      curr.posZ,
-      goalSeg.id,
-      targetS,
-      this.state.surfaceSample,
-    );
-    curr.posY = this.state.surfaceSample.groundY;
-    curr.headingRad = Math.atan2(
-      -this.state.surfaceSample.tangentX,
-      -this.state.surfaceSample.tangentZ,
-    );
-    const enterSpeed = 18.0;
-    curr.velX = this.state.surfaceSample.tangentX * enterSpeed;
-    curr.velY = this.state.surfaceSample.tangentY * enterSpeed;
-    curr.velZ = this.state.surfaceSample.tangentZ * enterSpeed;
-    curr.carveAngleRad = 0;
-    curr.pitchRad = Math.asin(clamp(this.state.surfaceSample.tangentY, -0.9, 0.9));
-    curr.speed = enterSpeed;
-    curr.groundY = this.state.surfaceSample.groundY;
-    curr.normalX = this.state.surfaceSample.normalX;
-    curr.normalY = this.state.surfaceSample.normalY;
-    curr.normalZ = this.state.surfaceSample.normalZ;
-    curr.grounded = true;
-    curr.braking = false;
-    curr.brakeAmount = 0;
-    curr.tuckAmount = 0;
-    curr.walking = false;
-    curr.walkPhaseRad = 0;
-
-    this.state.skierState = 'skiing';
-    this.state.wipeoutTimerSec = 0;
-    this.state.invulnerableTimerSec = 0;
-    this.airliftController.resetAll();
-    this.physics.reset();
-    this.contactSolver.syncWorld(
-      curr.posX,
-      curr.posY,
-      curr.posZ,
-      1 / 60,
-      this.mountainField,
-      this.pools,
-      null,
-      true,
-    );
-    this.contactSolver.teleportCharacter(
-      curr.posX,
-      curr.posY,
-      curr.posZ,
-      curr.velX,
-      curr.velY,
-      curr.velZ,
-    );
-    this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
-    copySkierPose(curr, this.state.prevSkier);
-    this.state.activeStageId = goalSeg.stageId;
-    this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler);
-
-    if (
-      Math.abs(curr.posX) >= WORLD_REBASE_THRESHOLD_M ||
-      Math.abs(curr.posY) >= WORLD_REBASE_THRESHOLD_M ||
-      Math.abs(curr.posZ) >= WORLD_REBASE_THRESHOLD_M
-    ) {
-      this.performOriginRebase(curr.posX, curr.posY, curr.posZ);
-    }
-
-    if (
-      this.campaignController.latchGoalReached(
-        this.state.timeRemainingSec,
-        this.state.score,
-        this.state.deliveredTotal,
-        this.state.goldenPickupsTotal,
-      )
-    ) {
-      this.state.clockDrainRate = 0;
-      this.physicsStepCtx.inGoalStage = true;
-      this.emitGoalReached();
-    } else {
-      this.campaignController.syncTotals(
-        this.state.score,
-        this.state.deliveredTotal,
-        this.state.goldenPickupsTotal,
-      );
-      this.state.clockDrainRate = 0;
-      this.physicsStepCtx.inGoalStage = true;
-    }
-
-    this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
-    this.syncPushOffState();
-    return true;
+    return runJumpToGoalStageForQA(this.qaHost);
   }
 
   reset(
@@ -2152,286 +1701,6 @@ export class SkiSimulation {
     w.windLateral = damp(w.windLateral, target.windLateral, 2.5, dt);
     w.fogDistanceM = Math.max(65, damp(w.fogDistanceM, Math.max(65, target.fogMinDist), 2.5, dt));
     w.blizzardDim = damp(w.blizzardDim, target.blizzardDim, 2.5, dt);
-  }
-
-  private getDefaultFeatureOffsetM(feature: QASeekFeature): number {
-    switch (feature) {
-      case 'ramp':
-        return -18;
-      case 'fork':
-        return -32;
-      case 'divider':
-        return -16;
-      case 'delivery':
-        return -20;
-      case 'slalom':
-        return -18;
-      case 'bear':
-        return -18;
-      case 'ice':
-      case 'powder':
-        return 0;
-      case 'chapter-gate':
-        return -16;
-    }
-  }
-
-  private collectActiveSegmentsForQA(): TrailSegment[] {
-    const segs: TrailSegment[] = [this.trailWindow.curr];
-    if (this.trailWindow.nextLeft) segs.push(this.trailWindow.nextLeft);
-    if (this.trailWindow.nextCenter) segs.push(this.trailWindow.nextCenter);
-    if (this.trailWindow.nextRight) segs.push(this.trailWindow.nextRight);
-    return segs;
-  }
-
-  private findFeatureInActiveWindow(
-    feature: QASeekFeature,
-    preferVillagePlaza: boolean,
-  ): { seg: TrailSegment; s: number; x: number } | null {
-    const segs = this.collectActiveSegmentsForQA();
-
-    if (feature === 'chapter-gate') {
-      for (let i = 0; i < segs.length; i++) {
-        const seg = segs[i]!;
-        for (let k = 0; k < seg.landmarks.length; k++) {
-          const lm = seg.landmarks[k]!;
-          if (
-            lm.kind === 'forkArch' &&
-            (lm.id.startsWith('chapter_gate_') ||
-              lm.id.startsWith('goal_finish_') ||
-              Boolean(lm.badgeStageId?.startsWith('goal:chapter_')))
-          ) {
-            return { seg, s: lm.s, x: lm.x };
-          }
-        }
-      }
-      return null;
-    }
-
-    if (feature === 'fork') {
-      for (let i = 0; i < segs.length; i++) {
-        const seg = segs[i]!;
-        if (seg.fork.hasFork && seg.landmarks.some((lm) => lm.id.startsWith('fork_arch_'))) {
-          return { seg, s: seg.length, x: 0 };
-        }
-      }
-      return null;
-    }
-
-    if (feature === 'divider') {
-      for (let i = 0; i < segs.length; i++) {
-        const seg = segs[i]!;
-        if (seg.divider !== null) {
-          return { seg, s: seg.divider.startS, x: 0 };
-        }
-      }
-      return null;
-    }
-
-    if (feature === 'ice' || feature === 'powder') {
-      for (let i = 0; i < segs.length; i++) {
-        const seg = segs[i]!;
-        for (let k = 0; k < seg.patches.length; k++) {
-          const p = seg.patches[k]!;
-          if (p.surfaceType === feature) {
-            return { seg, s: p.s, x: p.x };
-          }
-        }
-        const div = seg.divider;
-        if (div) {
-          const midS = 0.5 * (div.startS + div.endS);
-          seg.sampleSpineFrame(midS, this.qaFrameScratch);
-          const laneX = Math.min(
-            this.qaFrameScratch.halfWidth - 2.0,
-            this.qaFrameScratch.dividerHalfWidth + 3.0,
-          );
-          if (div.leftLaneSurface === feature) {
-            return { seg, s: midS, x: -laneX };
-          }
-          if (div.rightLaneSurface === feature) {
-            return { seg, s: midS, x: laneX };
-          }
-        }
-      }
-      return null;
-    }
-
-    if (feature === 'ramp') {
-      const ramps = this.pools.ramps;
-      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-        const seg = segs[sIdx]!;
-        for (let i = 0; i < ramps.count; i++) {
-          if (ramps.segmentIds[i] !== seg.id) continue;
-          seg.projectXZ(ramps.posX[i]!, ramps.posZ[i]!, this.qaProjScratch);
-          return { seg, s: this.qaProjScratch.s, x: this.qaProjScratch.signedX };
-        }
-      }
-      return null;
-    }
-
-    if (feature === 'slalom') {
-      const gates = this.pools.slalomGates;
-      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-        const seg = segs[sIdx]!;
-        for (let i = 0; i < gates.count; i++) {
-          if (gates.passed[i] !== 0 || gates.segmentIds[i] !== seg.id) continue;
-          seg.projectXZ(gates.posX[i]!, gates.posZ[i]!, this.qaProjScratch);
-          return { seg, s: this.qaProjScratch.s, x: this.qaProjScratch.signedX };
-        }
-      }
-      return null;
-    }
-
-    if (feature === 'delivery') {
-      const zones = this.pools.deliveryZones;
-      for (let pass = 0; pass < (preferVillagePlaza ? 1 : 2); pass++) {
-        const requireVillage = pass === 0;
-        for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-          const seg = segs[sIdx]!;
-          for (let i = 0; i < zones.count; i++) {
-            if (zones.active[i] === 0 || zones.segmentIds[i] !== seg.id) continue;
-            if (requireVillage && zones.defIds[i] !== 'village_plaza') continue;
-            seg.projectXZ(zones.posX[i]!, zones.posZ[i]!, this.qaProjScratch);
-            return { seg, s: this.qaProjScratch.s, x: this.qaProjScratch.signedX };
-          }
-        }
-      }
-      return null;
-    }
-
-    if (feature === 'bear') {
-      const creatures = this.pools.creatures;
-      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-        const seg = segs[sIdx]!;
-        for (let i = 0; i < creatures.count; i++) {
-          if (creatures.segmentIds[i] !== seg.id) continue;
-          seg.projectXZ(creatures.posX[i]!, creatures.posZ[i]!, this.qaProjScratch);
-          return { seg, s: this.qaProjScratch.s, x: this.qaProjScratch.signedX };
-        }
-      }
-      return null;
-    }
-
-    return null;
-  }
-
-  private placeSkierAtSegmentForQA(
-    seg: TrailSegment,
-    s: number,
-    lateralX: number,
-    speedMps: number,
-    stationary: boolean,
-    nudgeClearHazards: boolean,
-  ): void {
-    this.levelTransition.cancel(this.campaignController);
-    this.daylightClock.cancelDawnSweep();
-    this.awaitingStartPushOff = stationary;
-    this.chapterStartGatePending = false;
-    this.chapterStartGateSegId = -1;
-    this.goalPushedOff = false;
-
-    const clampedS = clamp(s, 0, seg.length);
-    seg.sampleSpineFrame(clampedS, this.qaFrameScratch);
-    const curr = this.state.currSkier;
-    let wx = this.qaFrameScratch.posX + lateralX * this.qaFrameScratch.rightX;
-    let wz = this.qaFrameScratch.posZ + lateralX * this.qaFrameScratch.rightZ;
-
-    this.surfaceSampler.sampleSurface(wx, wz, seg.id, clampedS, this.state.surfaceSample);
-    let wy = this.state.surfaceSample.groundY;
-
-    // Avoid spawning overlapping a solid landmark building (e.g. village_plaza cabin)
-    if (
-      this.collisionSystem.findOverlappingStructure(
-        wx,
-        wy,
-        wz,
-        this.skierDef.stats.collisionRadius + 0.6,
-      ) >= 0
-    ) {
-      const safeX = seg.sampleSafeX(clampedS);
-      wx = this.qaFrameScratch.posX + safeX * this.qaFrameScratch.rightX;
-      wz = this.qaFrameScratch.posZ + safeX * this.qaFrameScratch.rightZ;
-      this.surfaceSampler.sampleSurface(wx, wz, seg.id, clampedS, this.state.surfaceSample);
-      wy = this.state.surfaceSample.groundY;
-    }
-
-    curr.posX = wx;
-    curr.posZ = wz;
-    curr.posY = wy;
-
-    if (nudgeClearHazards) {
-      this.collisionSystem.nudgeClearOfNearbyHazards(curr);
-      this.surfaceSampler.sampleSurface(
-        curr.posX,
-        curr.posZ,
-        seg.id,
-        clampedS,
-        this.state.surfaceSample,
-      );
-      curr.posY = this.state.surfaceSample.groundY;
-    }
-
-    curr.headingRad = Math.atan2(
-      -this.state.surfaceSample.tangentX,
-      -this.state.surfaceSample.tangentZ,
-    );
-    const actualSpeed = stationary ? 0 : Math.max(0, speedMps);
-    curr.velX = this.state.surfaceSample.tangentX * actualSpeed;
-    curr.velY = this.state.surfaceSample.tangentY * actualSpeed;
-    curr.velZ = this.state.surfaceSample.tangentZ * actualSpeed;
-    curr.carveAngleRad = 0;
-    curr.pitchRad = Math.asin(clamp(this.state.surfaceSample.tangentY, -0.9, 0.9));
-    curr.speed = actualSpeed;
-    curr.groundY = this.state.surfaceSample.groundY;
-    curr.normalX = this.state.surfaceSample.normalX;
-    curr.normalY = this.state.surfaceSample.normalY;
-    curr.normalZ = this.state.surfaceSample.normalZ;
-    curr.grounded = true;
-    curr.braking = false;
-    curr.brakeAmount = 0;
-    curr.tuckAmount = 0;
-    curr.walking = false;
-    curr.walkPhaseRad = 0;
-
-    this.state.skierState = 'skiing';
-    this.state.wipeoutTimerSec = 0;
-    this.state.invulnerableTimerSec = 0;
-    this.airliftController.resetAll();
-    this.physics.reset();
-    this.contactSolver.syncWorld(
-      curr.posX,
-      curr.posY,
-      curr.posZ,
-      1 / 60,
-      this.mountainField,
-      this.pools,
-      this.collisionSystem.selectNearestForkBumper(curr.posX, curr.posZ),
-      true,
-    );
-    this.contactSolver.teleportCharacter(
-      curr.posX,
-      curr.posY,
-      curr.posZ,
-      curr.velX,
-      curr.velY,
-      curr.velZ,
-    );
-    this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
-    copySkierPose(curr, this.state.prevSkier);
-    this.state.activeStageId = seg.stageId;
-    this.syncWeatherImmediate(seg.stage.weather);
-    this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler);
-
-    if (
-      Math.abs(curr.posX) >= WORLD_REBASE_THRESHOLD_M ||
-      Math.abs(curr.posY) >= WORLD_REBASE_THRESHOLD_M ||
-      Math.abs(curr.posZ) >= WORLD_REBASE_THRESHOLD_M
-    ) {
-      this.performOriginRebase(curr.posX, curr.posY, curr.posZ);
-    }
-
-    this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
-    this.syncPushOffState();
   }
 
   private requireDefaultSkier(): SkierDef {

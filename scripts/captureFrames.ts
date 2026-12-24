@@ -4,6 +4,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import {
   CAPTURE_GROUPS,
   CAPTURE_VIEWPORTS,
@@ -16,7 +17,12 @@ import {
   type CaptureViewportId,
   type CaptureViewportPreset,
 } from './captureTypes.ts';
-import { decodePngToRgba, encodeRgbaPng, type DecodedRgbaImage } from './importSpriteStrip.ts';
+import {
+  decodePngToRgba,
+  encodeRgbaPng,
+  normalizeCliArgvForParseArgs,
+  type DecodedRgbaImage,
+} from './importSpriteStrip.ts';
 
 export { decodePngToRgba, type DecodedRgbaImage };
 
@@ -128,99 +134,108 @@ function splitCsvValues(raw: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+const CAPTURE_CLI_OPTIONS = {
+  help: { type: 'boolean', short: 'h' },
+  list: { type: 'boolean' },
+  scenario: { type: 'string', multiple: true },
+  group: { type: 'string', multiple: true },
+  viewport: { type: 'string' },
+  out: { type: 'string' },
+  chromium: { type: 'string' },
+  url: { type: 'string' },
+  port: { type: 'string' },
+} as const;
+
+const CAPTURE_VALUE_FLAGS = new Set([
+  '--scenario', '--group', '--viewport', '--out', '--chromium', '--url', '--port',
+]);
+
 /**
  * Parses CLI flags for `scripts/captureFrames.ts`.
  */
 export function parseCaptureCliArgs(argv: readonly string[]): CaptureCliArgs {
-  let help = false;
-  let list = false;
+  const normalizedArgv = normalizeCliArgvForParseArgs(argv, CAPTURE_VALUE_FLAGS);
+
+  let values: ReturnType<typeof parseArgs<{ options: typeof CAPTURE_CLI_OPTIONS }>>['values'];
+  try {
+    ({ values } = parseArgs({
+      args: normalizedArgv,
+      options: CAPTURE_CLI_OPTIONS,
+      strict: true,
+      allowPositionals: false,
+    }));
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    const msg = (err as Error).message;
+    if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' || code === 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL') {
+      throw new Error(`Unknown CLI option '${msg}'. Run with --help for usage.`);
+    }
+    if (code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
+      throw new Error(`Missing value for ${msg}`);
+    }
+    throw err;
+  }
+
   let allScenarios = false;
   const scenarios: string[] = [];
-  const groups: CaptureGroup[] = [];
-  let viewportArg: string | undefined;
-  let outDir = DEFAULT_OUT_DIR;
-  let chromiumPath: string | undefined;
-  let baseUrl: string | undefined;
-  let port: number | undefined;
-
-  const requireValue = (flag: string, idx: number): string => {
-    const val = argv[idx + 1];
-    if (!val || val.startsWith('-')) {
-      throw new Error(`Missing value for ${flag}`);
-    }
-    return val;
-  };
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === '--help' || arg === '-h') {
-      help = true;
-    } else if (arg === '--list') {
-      list = true;
-    } else if (arg === '--scenario' || arg.startsWith('--scenario=')) {
-      const raw = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--scenario', i++);
-      for (const token of splitCsvValues(raw)) {
-        if (token.toLowerCase() === 'all') {
-          allScenarios = true;
-        } else {
-          scenarios.push(token);
-        }
+  for (const raw of values.scenario ?? []) {
+    for (const token of splitCsvValues(raw)) {
+      if (token.toLowerCase() === 'all') {
+        allScenarios = true;
+      } else {
+        scenarios.push(token);
       }
-    } else if (arg === '--group' || arg.startsWith('--group=')) {
-      const raw = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--group', i++);
-      for (const token of splitCsvValues(raw)) {
-        if (!VALID_GROUP_SET.has(token)) {
-          throw new Error(
-            `Unknown capture group '${token}'. Valid groups: ${CAPTURE_GROUPS.join(', ')}`,
-          );
-        }
-        groups.push(token as CaptureGroup);
-      }
-    } else if (arg === '--viewport' || arg.startsWith('--viewport=')) {
-      viewportArg = arg.includes('=')
-        ? arg.slice(arg.indexOf('=') + 1).trim()
-        : requireValue('--viewport', i++).trim();
-      // Validate eagerly
-      resolveViewportListFromArg(viewportArg);
-    } else if (arg === '--out' || arg.startsWith('--out=')) {
-      const val = (
-        arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--out', i++)
-      ).trim();
-      if (!val) {
-        throw new Error('Empty --out value');
-      }
-      outDir = val;
-    } else if (arg === '--chromium' || arg.startsWith('--chromium=')) {
-      const val = (
-        arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--chromium', i++)
-      ).trim();
-      if (!val) {
-        throw new Error('Empty --chromium value');
-      }
-      chromiumPath = val;
-    } else if (arg === '--url' || arg.startsWith('--url=')) {
-      const raw = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--url', i++);
-      baseUrl = validateHttpBaseUrl(raw);
-    } else if (arg === '--port' || arg.startsWith('--port=')) {
-      const raw = (
-        arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue('--port', i++)
-      ).trim();
-      if (!/^\d+$/.test(raw)) {
-        throw new Error(`Invalid port '${raw}'`);
-      }
-      const parsed = Number.parseInt(raw, 10);
-      if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
-        throw new Error(`Invalid port '${raw}'`);
-      }
-      port = parsed;
-    } else {
-      throw new Error(`Unknown CLI option '${arg}'. Run with --help for usage.`);
     }
   }
 
+  const groups: CaptureGroup[] = [];
+  for (const raw of values.group ?? []) {
+    for (const token of splitCsvValues(raw)) {
+      if (!VALID_GROUP_SET.has(token)) {
+        throw new Error(
+          `Unknown capture group '${token}'. Valid groups: ${CAPTURE_GROUPS.join(', ')}`,
+        );
+      }
+      groups.push(token as CaptureGroup);
+    }
+  }
+
+  let viewportArg: string | undefined;
+  if (values.viewport !== undefined) {
+    viewportArg = values.viewport.trim();
+    resolveViewportListFromArg(viewportArg);
+  }
+
+  let outDir = DEFAULT_OUT_DIR;
+  if (values.out !== undefined) {
+    const val = values.out.trim();
+    if (!val) throw new Error('Empty --out value');
+    outDir = val;
+  }
+
+  let chromiumPath: string | undefined;
+  if (values.chromium !== undefined) {
+    const val = values.chromium.trim();
+    if (!val) throw new Error('Empty --chromium value');
+    chromiumPath = val;
+  }
+
+  const baseUrl = values.url !== undefined ? validateHttpBaseUrl(values.url) : undefined;
+
+  let port: number | undefined;
+  if (values.port !== undefined) {
+    const raw = values.port.trim();
+    if (!/^\d+$/.test(raw)) throw new Error(`Invalid port '${raw}'`);
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
+      throw new Error(`Invalid port '${raw}'`);
+    }
+    port = parsed;
+  }
+
   return {
-    help,
-    list,
+    help: Boolean(values.help),
+    list: Boolean(values.list),
     scenarios,
     allScenarios,
     groups,

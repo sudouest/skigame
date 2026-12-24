@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import sharp from 'sharp';
 
 export interface DecodedRgbaImage {
@@ -1104,29 +1105,7 @@ export function detectPoseSpans(
 
     const wx0 = i === 0 ? 0 : Math.floor((kept[i - 1]!.x1 + s.x0) * 0.5) + 1;
     const wx1 = i === kept.length - 1 ? width - 1 : Math.floor((s.x1 + kept[i + 1]!.x0) * 0.5);
-
-    let anchorX = (s.x0 + s.x1) * 0.5;
-    if (anchorMode === 'core' || anchorMode === 'band-core') {
-      const spanH = Math.max(1, y1 - y0 + 1);
-      const by0 = anchorMode === 'band-core' ? Math.floor(y0 + spanH * 0.15) : y0;
-      const by1 = anchorMode === 'band-core' ? Math.ceil(y0 + spanH * 0.85) : y1;
-      let num = 0;
-      let den = 0;
-      for (let x = s.x0; x <= s.x1; x++) {
-        let cnt = 0;
-        for (let y = Math.max(y0, by0); y <= Math.min(y1, by1); y++) {
-          if (fgMask[y * width + x] === 1) {
-            cnt++;
-          }
-        }
-        const w = cnt * cnt * cnt;
-        num += x * w;
-        den += w;
-      }
-      if (den > 0) {
-        anchorX = num / den;
-      }
-    }
+    const anchorX = computePoseAnchorX(fgMask, width, s.x0, s.x1, y0, y1, anchorMode);
 
     poses.push({
       index: i,
@@ -1142,6 +1121,41 @@ export function detectPoseSpans(
   }
 
   return poses;
+}
+
+function computePoseAnchorX(
+  fgMask: Uint8Array,
+  width: number,
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number,
+  anchorMode: PoseAnchorMode,
+): number {
+  let anchorX = (x0 + x1) * 0.5;
+  if (anchorMode !== 'core' && anchorMode !== 'band-core') {
+    return anchorX;
+  }
+  const spanH = Math.max(1, y1 - y0 + 1);
+  const by0 = anchorMode === 'band-core' ? Math.floor(y0 + spanH * 0.15) : y0;
+  const by1 = anchorMode === 'band-core' ? Math.ceil(y0 + spanH * 0.85) : y1;
+  let num = 0;
+  let den = 0;
+  for (let x = x0; x <= x1; x++) {
+    let cnt = 0;
+    for (let y = Math.max(y0, by0); y <= Math.min(y1, by1); y++) {
+      if (fgMask[y * width + x] === 1) {
+        cnt++;
+      }
+    }
+    const w = cnt * cnt * cnt;
+    num += x * w;
+    den += w;
+  }
+  if (den > 0) {
+    anchorX = num / den;
+  }
+  return anchorX;
 }
 
 function samplePremulBilinear(
@@ -1198,45 +1212,33 @@ function samplePremulBilinear(
   return [pr, pg, pb, pa];
 }
 
-/**
- * Processes an in-memory RGBA sprite strip into uniformly scaled, anchor-centered, border-padded,
- * RGB-dilated `cellSize x cellSize` cells ready for `CharacterBillboardAtlas`.
- */
-export function processSpriteStripRgba(
-  inputRgba: Uint8Array,
-  width: number,
-  height: number,
-  options: SpriteStripImportOptions = {},
-): SpriteStripImportResult {
+interface PosePackSource {
+  readonly rgba: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+  readonly wx0: number;
+  readonly wx1: number;
+}
+
+function validateCellDimensions(options: SpriteStripImportOptions): { cellSize: number; padPx: number } {
   const cellSize = options.cellSize ?? 256;
   const padPx = options.padPx ?? 4;
-  const innerMarginPx = options.innerMarginPx ?? 4;
-  const fillRatio = options.fillRatio ?? 0.9;
-  const dilatePasses = options.dilatePasses ?? 6;
   if (cellSize <= 0 || padPx < 0 || padPx * 2 >= cellSize) {
     throw new Error(`Invalid cellSize=${cellSize} / padPx=${padPx}`);
   }
+  return { cellSize, padPx };
+}
+
+function packPosesIntoStrip(
+  poses: readonly PoseSpan[],
+  getSource: (col: number, pose: PoseSpan) => PosePackSource,
+  options: SpriteStripImportOptions,
+): { width: number; height: number; rgba: Uint8Array; scale: number; groundY: number } {
+  const { cellSize, padPx } = validateCellDimensions(options);
+  const innerMarginPx = options.innerMarginPx ?? 4;
+  const fillRatio = options.fillRatio ?? 0.9;
+  const dilatePasses = options.dilatePasses ?? 6;
   const groundY = cellSize - padPx - 2;
-
-  const work = new Uint8Array(inputRgba);
-  const bgKeyResult = keyOutBackground(work, width, height, options);
-  const detectedPoses = detectPoseSpans(work, width, height, options, true);
-  if (detectedPoses.length === 0) {
-    throw new Error('No pose frames detected in sprite strip');
-  }
-
-  let poses = detectedPoses;
-  if (options.keepIndices && options.keepIndices.length > 0) {
-    poses = options.keepIndices.map((origIdx, newIdx) => {
-      const p = detectedPoses[origIdx];
-      if (!p) {
-        throw new Error(
-          `--keep index ${origIdx} out of range (detected ${detectedPoses.length} poses)`,
-        );
-      }
-      return { ...p, index: newIdx };
-    });
-  }
 
   let scale = options.scale;
   if (scale === undefined) {
@@ -1259,16 +1261,14 @@ export function processSpriteStripRgba(
   }
 
   const sharedMaxY1 =
-    options.anchorYMode === 'shared-ground'
-      ? Math.max(...poses.map((p) => p.y1))
-      : undefined;
-
+    options.anchorYMode === 'shared-ground' ? Math.max(...poses.map((p) => p.y1)) : undefined;
   const outWidth = poses.length * cellSize;
   const outHeight = cellSize;
   const outRgba = new Uint8Array(outWidth * outHeight * 4);
 
   for (let col = 0; col < poses.length; col++) {
     const pose = poses[col]!;
+    const src = getSource(col, pose);
     const dstCx = col * cellSize + cellSize * 0.5;
     const srcCx = pose.anchorX;
     const srcYBot = sharedMaxY1 ?? pose.y1;
@@ -1287,13 +1287,13 @@ export function processSpriteStripRgba(
             const sx = srcCx + (ox + 0.5 + subX - dstCx) / scale;
             const sy = srcYBot + (oy + 0.5 + subY - groundY) / scale;
             const [pr, pg, pb, pa] = samplePremulBilinear(
-              work,
-              width,
-              height,
+              src.rgba,
+              src.width,
+              src.height,
               sx,
               sy,
-              pose.wx0,
-              pose.wx1,
+              src.wx0,
+              src.wx1,
             );
             prSum += pr;
             pgSum += pg;
@@ -1302,15 +1302,12 @@ export function processSpriteStripRgba(
           }
         }
 
-        const pr = prSum * 0.25;
-        const pg = pgSum * 0.25;
-        const pb = pbSum * 0.25;
         const pa = paSum * 0.25;
         if (pa > 0.01) {
           const i4 = (oy * outWidth + ox) * 4;
-          outRgba[i4] = clampByte(pr / pa);
-          outRgba[i4 + 1] = clampByte(pg / pa);
-          outRgba[i4 + 2] = clampByte(pb / pa);
+          outRgba[i4] = clampByte((prSum * 0.25) / pa);
+          outRgba[i4 + 1] = clampByte((pgSum * 0.25) / pa);
+          outRgba[i4 + 2] = clampByte((pbSum * 0.25) / pa);
           outRgba[i4 + 3] = clampByte(pa * 255);
         }
       }
@@ -1320,16 +1317,47 @@ export function processSpriteStripRgba(
   if (dilatePasses > 0) {
     dilateRgbaEdges(outRgba, outWidth, outHeight, dilatePasses);
   }
+  return { width: outWidth, height: outHeight, rgba: outRgba, scale, groundY };
+}
 
-  return {
-    width: outWidth,
-    height: outHeight,
-    rgba: outRgba,
+/**
+ * Processes an in-memory RGBA sprite strip into uniformly scaled, anchor-centered, border-padded,
+ * RGB-dilated `cellSize x cellSize` cells ready for `CharacterBillboardAtlas`.
+ */
+export function processSpriteStripRgba(
+  inputRgba: Uint8Array,
+  width: number,
+  height: number,
+  options: SpriteStripImportOptions = {},
+): SpriteStripImportResult {
+  validateCellDimensions(options);
+
+  const work = new Uint8Array(inputRgba);
+  const bgKeyResult = keyOutBackground(work, width, height, options);
+  const detectedPoses = detectPoseSpans(work, width, height, options, true);
+  if (detectedPoses.length === 0) {
+    throw new Error('No pose frames detected in sprite strip');
+  }
+
+  let poses = detectedPoses;
+  if (options.keepIndices && options.keepIndices.length > 0) {
+    poses = options.keepIndices.map((origIdx, newIdx) => {
+      const p = detectedPoses[origIdx];
+      if (!p) {
+        throw new Error(
+          `--keep index ${origIdx} out of range (detected ${detectedPoses.length} poses)`,
+        );
+      }
+      return { ...p, index: newIdx };
+    });
+  }
+
+  const packed = packPosesIntoStrip(
     poses,
-    scale,
-    groundY,
-    bgKeyResult,
-  };
+    (_col, pose) => ({ rgba: work, width, height, wx0: pose.wx0, wx1: pose.wx1 }),
+    options,
+  );
+  return { ...packed, poses, bgKeyResult };
 }
 
 /**
@@ -1343,17 +1371,9 @@ export function processSpriteFramesRgba(
   if (frames.length === 0) {
     throw new Error('No input frames provided to processSpriteFramesRgba');
   }
-  const cellSize = options.cellSize ?? 256;
-  const padPx = options.padPx ?? 4;
-  const innerMarginPx = options.innerMarginPx ?? 4;
-  const fillRatio = options.fillRatio ?? 0.9;
-  const dilatePasses = options.dilatePasses ?? 6;
+  validateCellDimensions(options);
   const alphaThreshold = options.alphaThreshold ?? 128;
   const anchorMode = options.anchorMode ?? 'band-core';
-  if (cellSize <= 0 || padPx < 0 || padPx * 2 >= cellSize) {
-    throw new Error(`Invalid cellSize=${cellSize} / padPx=${padPx}`);
-  }
-  const groundY = cellSize - padPx - 2;
 
   const keyedFrames: Array<{ width: number; height: number; rgba: Uint8Array }> = [];
   const poses: PoseSpan[] = [];
@@ -1402,29 +1422,7 @@ export function processSpriteFramesRgba(
       throw new Error(`Frame #${i} has no foreground pixels after background keying`);
     }
 
-    let anchorX = (x0 + x1) * 0.5;
-    if (anchorMode === 'core' || anchorMode === 'band-core') {
-      const spanH = Math.max(1, y1 - y0 + 1);
-      const by0 = anchorMode === 'band-core' ? Math.floor(y0 + spanH * 0.15) : y0;
-      const by1 = anchorMode === 'band-core' ? Math.ceil(y0 + spanH * 0.85) : y1;
-      let num = 0;
-      let den = 0;
-      for (let x = x0; x <= x1; x++) {
-        let cnt = 0;
-        for (let y = Math.max(y0, by0); y <= Math.min(y1, by1); y++) {
-          if (fgMask[y * frame.width + x] === 1) {
-            cnt++;
-          }
-        }
-        const w = cnt * cnt * cnt;
-        num += x * w;
-        den += w;
-      }
-      if (den > 0) {
-        anchorX = num / den;
-      }
-    }
-
+    const anchorX = computePoseAnchorX(fgMask, frame.width, x0, x1, y0, y1, anchorMode);
     keyedFrames.push({ width: frame.width, height: frame.height, rgba: work });
     poses.push({
       index: i,
@@ -1439,99 +1437,15 @@ export function processSpriteFramesRgba(
     });
   }
 
-  let scale = options.scale;
-  if (scale === undefined) {
-    let maxHalfReach = 1;
-    let maxHeight = 1;
-    for (let i = 0; i < poses.length; i++) {
-      const pose = poses[i]!;
-      const halfReach = Math.max(pose.anchorX - pose.x0, pose.x1 - pose.anchorX);
-      const poseH = Math.max(1, pose.y1 - pose.y0 + 1);
-      if (halfReach > maxHalfReach) maxHalfReach = halfReach;
-      if (poseH > maxHeight) maxHeight = poseH;
-    }
-    const maxAllowedHalfW = cellSize * 0.5 - (padPx + innerMarginPx);
-    const maxAllowedH = groundY - (padPx + innerMarginPx);
-    const targetHeightPx = Math.min(maxAllowedH, Math.round(cellSize * fillRatio));
-    scale = Math.min(maxAllowedHalfW / maxHalfReach, targetHeightPx / maxHeight);
-  }
-  if (!Number.isFinite(scale) || scale <= 0) {
-    throw new Error(`Computed invalid sprite scale: ${scale}`);
-  }
-
-  const sharedMaxY1 =
-    options.anchorYMode === 'shared-ground'
-      ? Math.max(...poses.map((p) => p.y1))
-      : undefined;
-
-  const outWidth = poses.length * cellSize;
-  const outHeight = cellSize;
-  const outRgba = new Uint8Array(outWidth * outHeight * 4);
-
-  for (let col = 0; col < poses.length; col++) {
-    const pose = poses[col]!;
-    const frame = keyedFrames[col]!;
-    const dstCx = col * cellSize + cellSize * 0.5;
-    const srcCx = pose.anchorX;
-    const srcYBot = sharedMaxY1 ?? pose.y1;
-
-    for (let dy = padPx; dy < cellSize - padPx; dy++) {
-      for (let dx = padPx; dx < cellSize - padPx; dx++) {
-        const ox = col * cellSize + dx;
-        const oy = dy;
-        let prSum = 0;
-        let pgSum = 0;
-        let pbSum = 0;
-        let paSum = 0;
-
-        for (let subY = -0.25; subY <= 0.25; subY += 0.5) {
-          for (let subX = -0.25; subX <= 0.25; subX += 0.5) {
-            const sx = srcCx + (ox + 0.5 + subX - dstCx) / scale;
-            const sy = srcYBot + (oy + 0.5 + subY - groundY) / scale;
-            const [pr, pg, pb, pa] = samplePremulBilinear(
-              frame.rgba,
-              frame.width,
-              frame.height,
-              sx,
-              sy,
-              0,
-              frame.width - 1,
-            );
-            prSum += pr;
-            pgSum += pg;
-            pbSum += pb;
-            paSum += pa;
-          }
-        }
-
-        const pr = prSum * 0.25;
-        const pg = pgSum * 0.25;
-        const pb = pbSum * 0.25;
-        const pa = paSum * 0.25;
-        if (pa > 0.01) {
-          const i4 = (oy * outWidth + ox) * 4;
-          outRgba[i4] = clampByte(pr / pa);
-          outRgba[i4 + 1] = clampByte(pg / pa);
-          outRgba[i4 + 2] = clampByte(pb / pa);
-          outRgba[i4 + 3] = clampByte(pa * 255);
-        }
-      }
-    }
-  }
-
-  if (dilatePasses > 0) {
-    dilateRgbaEdges(outRgba, outWidth, outHeight, dilatePasses);
-  }
-
-  return {
-    width: outWidth,
-    height: outHeight,
-    rgba: outRgba,
+  const packed = packPosesIntoStrip(
     poses,
-    scale,
-    groundY,
-    bgKeyResult: firstBgKeyResult!,
-  };
+    (col) => {
+      const f = keyedFrames[col]!;
+      return { rgba: f.rgba, width: f.width, height: f.height, wx0: 0, wx1: f.width - 1 };
+    },
+    options,
+  );
+  return { ...packed, poses, bgKeyResult: firstBgKeyResult! };
 }
 
 /**
@@ -1584,6 +1498,72 @@ export function renderPreviewSheet(
   return out;
 }
 
+export function normalizeCliArgvForParseArgs(
+  argv: readonly string[],
+  valueFlags: ReadonlySet<string>,
+  allowNegativeNumericFlags?: ReadonlySet<string>,
+): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (!valueFlags.has(token)) {
+      out.push(token);
+      continue;
+    }
+    const next = argv[i + 1];
+    if (next === undefined || next.length === 0) {
+      throw new Error(`Missing value for ${token}`);
+    }
+    if (next.startsWith('-')) {
+      if (allowNegativeNumericFlags?.has(token) && /^-\d/.test(next)) {
+        out.push(`${token}=${next}`);
+        i++;
+        continue;
+      }
+      throw new Error(`Missing value for ${token}`);
+    }
+    out.push(token, next);
+    i++;
+  }
+  return out;
+}
+
+const SPRITE_CLI_OPTIONS = {
+  help: { type: 'boolean', short: 'h' },
+  in: { type: 'string' },
+  out: { type: 'string' },
+  preview: { type: 'string' },
+  frames: { type: 'string' },
+  'cell-size': { type: 'string' },
+  pad: { type: 'string' },
+  'fill-ratio': { type: 'string' },
+  scale: { type: 'string' },
+  anchor: { type: 'string' },
+  'anchor-y': { type: 'string' },
+  'start-sec': { type: 'string' },
+  'end-sec': { type: 'string' },
+  keep: { type: 'string' },
+  bg: { type: 'string' },
+  'outline-matte': { type: 'string' },
+  'fringe-passes': { type: 'string' },
+  'bg-tolerance': { type: 'string' },
+  'clear-enclosed-min-area': { type: 'string' },
+  'dilate-passes': { type: 'string' },
+  'seed-bg': { type: 'string', multiple: true },
+} as const;
+
+const SPRITE_VALUE_FLAGS = new Set(
+  Object.entries(SPRITE_CLI_OPTIONS)
+    .filter(([, cfg]) => cfg.type === 'string')
+    .map(([name]) => `--${name}`),
+);
+
+const SPRITE_NEG_NUMERIC_FLAGS = new Set([
+  '--frames', '--cell-size', '--pad', '--fill-ratio', '--scale',
+  '--start-sec', '--end-sec', '--keep', '--fringe-passes',
+  '--bg-tolerance', '--clear-enclosed-min-area', '--dilate-passes', '--seed-bg',
+]);
+
 function parseFiniteNum(raw: string | undefined, flag: string): number {
   const n = Number(raw);
   if (raw === undefined || !Number.isFinite(n)) {
@@ -1592,184 +1572,136 @@ function parseFiniteNum(raw: string | undefined, flag: string): number {
   return n;
 }
 
+function parseIntMin(raw: string | undefined, flag: string, fallback: number, min: number): number {
+  if (raw === undefined) return fallback;
+  const v = Math.trunc(parseFiniteNum(raw, flag));
+  if (v < min) throw new Error(`${flag} must be >= ${min}`);
+  return v;
+}
+
+function parseOptIntMin(raw: string | undefined, flag: string, min: number): number | undefined {
+  return raw === undefined ? undefined : parseIntMin(raw, flag, 0, min);
+}
+
+function parseEnumArg<T extends string>(
+  raw: string | undefined,
+  flag: string,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  if (raw === undefined) return fallback;
+  if ((allowed as readonly string[]).includes(raw)) return raw as T;
+  throw new Error(`Invalid ${flag} '${raw}', expected ${allowed.join('|')}`);
+}
+
 export function parseCliArgs(argv: readonly string[]): CliImportArgs {
-  let help = false;
-  let inputPath = '';
-  let outputPath = '';
-  let previewPath: string | undefined;
+  const normalizedArgv = normalizeCliArgvForParseArgs(
+    argv,
+    SPRITE_VALUE_FLAGS,
+    SPRITE_NEG_NUMERIC_FLAGS,
+  );
 
-  let expectedFrames: number | undefined;
-  let cellSize = 256;
-  let padPx = 4;
-  let fillRatio = 0.9;
-  let scale: number | undefined;
-  let anchorMode: PoseAnchorMode = 'band-core';
-  let anchorYMode: VerticalAnchorMode = 'per-frame';
-  let bgMode: BackgroundKeyMode = 'auto';
-  let outlineMatteMode: OutlineMatteMode = 'auto';
-  let fringeStripPasses: number | undefined;
-  let bgTolerance = 30;
-  let clearEnclosedMinArea = 0;
-  let dilatePasses = 6;
-  let startSec: number | undefined;
-  let endSec: number | undefined;
+  let values: ReturnType<typeof parseArgs<{ options: typeof SPRITE_CLI_OPTIONS }>>['values'];
+  try {
+    ({ values } = parseArgs({
+      args: normalizedArgv,
+      options: SPRITE_CLI_OPTIONS,
+      strict: true,
+      allowPositionals: false,
+    }));
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    const msg = (err as Error).message;
+    if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' || code === 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL') {
+      throw new Error(`Unknown CLI argument: ${msg}`);
+    }
+    if (code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
+      throw new Error(`Missing value for ${msg}`);
+    }
+    throw err;
+  }
+
+  const help = Boolean(values.help);
+  const inputPath = values.in ?? '';
+  const outputPath = values.out ?? '';
+  const previewPath = values.preview;
+
+  const expectedFrames = parseOptIntMin(values.frames, '--frames', 0);
+  const cellSize =
+    values['cell-size'] !== undefined
+      ? Math.trunc(parseFiniteNum(values['cell-size'], '--cell-size'))
+      : 256;
+  if (cellSize <= 0) throw new Error('--cell-size must be > 0');
+
+  const padPx = parseIntMin(values.pad, '--pad', 4, 0);
+  const fillRatio =
+    values['fill-ratio'] !== undefined ? parseFiniteNum(values['fill-ratio'], '--fill-ratio') : 0.9;
+  if (fillRatio <= 0 || fillRatio > 1) throw new Error('--fill-ratio must be in (0, 1]');
+
+  const scale = values.scale !== undefined ? parseFiniteNum(values.scale, '--scale') : undefined;
+  if (scale !== undefined && scale <= 0) throw new Error('--scale must be > 0');
+
+  const anchorMode = parseEnumArg<PoseAnchorMode>(
+    values.anchor, '--anchor', ['band-core', 'core', 'bbox'], 'band-core',
+  );
+  const anchorYMode = parseEnumArg<VerticalAnchorMode>(
+    values['anchor-y'], '--anchor-y', ['per-frame', 'shared-ground'], 'per-frame',
+  );
+  const bgMode = parseEnumArg<BackgroundKeyMode>(
+    values.bg, '--bg', ['auto', 'border', 'none'], 'auto',
+  );
+  const outlineMatteMode = parseEnumArg<OutlineMatteMode>(
+    values['outline-matte'], '--outline-matte', ['auto', 'dark-ink', 'bg-decontaminate', 'none'], 'auto',
+  );
+
+  const startSec =
+    values['start-sec'] !== undefined ? parseFiniteNum(values['start-sec'], '--start-sec') : undefined;
+  if (startSec !== undefined && startSec < 0) throw new Error('--start-sec must be >= 0');
+
+  const endSec =
+    values['end-sec'] !== undefined ? parseFiniteNum(values['end-sec'], '--end-sec') : undefined;
+  if (endSec !== undefined && endSec <= 0) throw new Error('--end-sec must be > 0');
+
   let keepIndices: number[] | undefined;
+  if (values.keep !== undefined) {
+    const parts = values.keep.split(',').filter((s) => s.length > 0);
+    if (parts.length === 0) {
+      throw new Error(`Invalid --keep '${values.keep}', expected comma-separated indices`);
+    }
+    keepIndices = parts.map((p) => {
+      const idx = Math.trunc(parseFiniteNum(p, '--keep'));
+      if (idx < 0) throw new Error('--keep indices must be >= 0');
+      return idx;
+    });
+  }
+
+  const fringeStripPasses = parseOptIntMin(values['fringe-passes'], '--fringe-passes', 0);
+  const bgTolerance =
+    values['bg-tolerance'] !== undefined
+      ? parseFiniteNum(values['bg-tolerance'], '--bg-tolerance')
+      : 30;
+  if (bgTolerance < 0) throw new Error('--bg-tolerance must be >= 0');
+  const clearEnclosedMinArea = parseIntMin(
+    values['clear-enclosed-min-area'], '--clear-enclosed-min-area', 0, 0,
+  );
+  const dilatePasses = parseIntMin(values['dilate-passes'], '--dilate-passes', 6, 0);
+
   const seedPoints: PixelPoint[] = [];
-
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === '--help' || arg === '-h') {
-      help = true;
-      continue;
-    }
-    const takeValue = (flag: string, allowNegativeNumber = false): string => {
-      const val = argv[i + 1];
-      if (!val || (val.startsWith('-') && !(allowNegativeNumber && /^-\d/.test(val)))) {
-        throw new Error(`Missing value for ${flag}`);
-      }
-      i++;
-      return val;
-    };
-
-    switch (arg) {
-      case '--in':
-        inputPath = takeValue('--in');
-        break;
-      case '--out':
-        outputPath = takeValue('--out');
-        break;
-      case '--preview':
-        previewPath = takeValue('--preview');
-        break;
-      case '--frames':
-        expectedFrames = Math.trunc(parseFiniteNum(takeValue('--frames', true), '--frames'));
-        if (expectedFrames < 0) throw new Error('--frames must be >= 0');
-        break;
-      case '--cell-size':
-        cellSize = Math.trunc(parseFiniteNum(takeValue('--cell-size', true), '--cell-size'));
-        if (cellSize <= 0) throw new Error('--cell-size must be > 0');
-        break;
-      case '--pad':
-        padPx = Math.trunc(parseFiniteNum(takeValue('--pad', true), '--pad'));
-        if (padPx < 0) throw new Error('--pad must be >= 0');
-        break;
-      case '--fill-ratio':
-        fillRatio = parseFiniteNum(takeValue('--fill-ratio', true), '--fill-ratio');
-        if (fillRatio <= 0 || fillRatio > 1) throw new Error('--fill-ratio must be in (0, 1]');
-        break;
-      case '--scale':
-        scale = parseFiniteNum(takeValue('--scale', true), '--scale');
-        if (scale <= 0) throw new Error('--scale must be > 0');
-        break;
-      case '--anchor': {
-        const next = takeValue('--anchor');
-        if (next !== 'band-core' && next !== 'core' && next !== 'bbox') {
-          throw new Error(`Invalid --anchor '${next}', expected band-core|core|bbox`);
-        }
-        anchorMode = next;
-        break;
-      }
-      case '--anchor-y': {
-        const next = takeValue('--anchor-y');
-        if (next !== 'per-frame' && next !== 'shared-ground') {
-          throw new Error(
-            `Invalid --anchor-y '${next}', expected per-frame|shared-ground`,
-          );
-        }
-        anchorYMode = next;
-        break;
-      }
-      case '--start-sec':
-        startSec = parseFiniteNum(takeValue('--start-sec', true), '--start-sec');
-        if (startSec < 0) throw new Error('--start-sec must be >= 0');
-        break;
-      case '--end-sec':
-        endSec = parseFiniteNum(takeValue('--end-sec', true), '--end-sec');
-        if (endSec <= 0) throw new Error('--end-sec must be > 0');
-        break;
-      case '--keep': {
-        const next = takeValue('--keep', true);
-        const parts = next.split(',').filter((s) => s.length > 0);
-        if (parts.length === 0) {
-          throw new Error(`Invalid --keep '${next}', expected comma-separated indices`);
-        }
-        keepIndices = parts.map((p) => {
-          const idx = Math.trunc(parseFiniteNum(p, '--keep'));
-          if (idx < 0) throw new Error('--keep indices must be >= 0');
-          return idx;
-        });
-        break;
-      }
-      case '--bg': {
-        const next = takeValue('--bg');
-        if (next !== 'auto' && next !== 'border' && next !== 'none') {
-          throw new Error(`Invalid --bg '${next}', expected auto|border|none`);
-        }
-        bgMode = next;
-        break;
-      }
-      case '--outline-matte': {
-        const next = takeValue('--outline-matte');
-        if (
-          next !== 'auto' &&
-          next !== 'dark-ink' &&
-          next !== 'bg-decontaminate' &&
-          next !== 'none'
-        ) {
-          throw new Error(
-            `Invalid --outline-matte '${next}', expected auto|dark-ink|bg-decontaminate|none`,
-          );
-        }
-        outlineMatteMode = next;
-        break;
-      }
-      case '--fringe-passes':
-        fringeStripPasses = Math.trunc(
-          parseFiniteNum(takeValue('--fringe-passes', true), '--fringe-passes'),
-        );
-        if (fringeStripPasses < 0) throw new Error('--fringe-passes must be >= 0');
-        break;
-      case '--bg-tolerance':
-        bgTolerance = parseFiniteNum(takeValue('--bg-tolerance', true), '--bg-tolerance');
-        if (bgTolerance < 0) throw new Error('--bg-tolerance must be >= 0');
-        break;
-      case '--clear-enclosed-min-area':
-        clearEnclosedMinArea = Math.trunc(
-          parseFiniteNum(takeValue('--clear-enclosed-min-area', true), '--clear-enclosed-min-area'),
-        );
-        if (clearEnclosedMinArea < 0) throw new Error('--clear-enclosed-min-area must be >= 0');
-        break;
-      case '--dilate-passes':
-        dilatePasses = Math.trunc(
-          parseFiniteNum(takeValue('--dilate-passes', true), '--dilate-passes'),
-        );
-        if (dilatePasses < 0) throw new Error('--dilate-passes must be >= 0');
-        break;
-      case '--seed-bg': {
-        const next = takeValue('--seed-bg', true);
-        const parts = next.split(',');
-        if (parts.length !== 2) {
-          throw new Error(`Invalid --seed-bg '${next}', expected x,y`);
-        }
-        seedPoints.push({
-          x: parseFiniteNum(parts[0], '--seed-bg x'),
-          y: parseFiniteNum(parts[1], '--seed-bg y'),
-        });
-        break;
-      }
-      default:
-        throw new Error(`Unknown CLI argument: ${arg}`);
-    }
+  for (const rawSeed of values['seed-bg'] ?? []) {
+    const parts = rawSeed.split(',');
+    if (parts.length !== 2) throw new Error(`Invalid --seed-bg '${rawSeed}', expected x,y`);
+    seedPoints.push({
+      x: parseFiniteNum(parts[0], '--seed-bg x'),
+      y: parseFiniteNum(parts[1], '--seed-bg y'),
+    });
   }
 
   if (startSec !== undefined && endSec !== undefined && endSec <= startSec) {
     throw new Error(`--end-sec (${endSec}) must be greater than --start-sec (${startSec})`);
   }
-
   if (padPx * 2 >= cellSize) {
     throw new Error(`--pad (${padPx}) must be less than half of --cell-size (${cellSize})`);
   }
-
   if (!help && (!inputPath || !outputPath)) {
     throw new Error('Both --in <path> and --out <path> are required (pass --help for usage)');
   }

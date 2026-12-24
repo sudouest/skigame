@@ -2527,69 +2527,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     endEdge: number,
     out: PolyQueryOut,
   ): void {
-    let bestDistSq = Infinity;
-    let bestS = 0;
-
-    for (let i = startEdge; i <= endEdge; i++) {
-      const ax = seg.polyX[i]!;
-      const az = seg.polyZ[i]!;
-      const bx = seg.polyX[i + 1]!;
-      const bz = seg.polyZ[i + 1]!;
-      const dx = bx - ax;
-      const dz = bz - az;
-      const lenSq = dx * dx + dz * dz;
-      const t = lenSq > 1e-8 ? clamp(((posX - ax) * dx + (posZ - az) * dz) / lenSq, 0, 1) : 0;
-      const px = ax + t * dx;
-      const pz = az + t * dz;
-      const ex = posX - px;
-      const ez = posZ - pz;
-      const dSq = ex * ex + ez * ez;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        const sA = seg.polyS[i]!;
-        const sB = seg.polyS[i + 1]!;
-        bestS = sA + t * (sB - sA);
-      }
-    }
-
-    // Refine `s` once against continuous spine tangent while keeping distSq non-increasing
-    seg.sampleSpineFrame(bestS, this.frameScratch);
-    const curDx = posX - this.frameScratch.posX;
-    const curDz = posZ - this.frameScratch.posZ;
-    const curDistSq = curDx * curDx + curDz * curDz;
-
-    const fwdX0 = -Math.sin(this.frameScratch.yawRad);
-    const fwdZ0 = -Math.cos(this.frameScratch.yawRad);
-    const cosP0 = Math.max(0.3, Math.cos(this.frameScratch.pitchRad));
-    const remFwd0 = curDx * fwdX0 + curDz * fwdZ0;
-    const deltaS = clamp(remFwd0 / cosP0, -seg.polyStep, seg.polyStep);
-    const candS = clamp(bestS + deltaS, 0, seg.length);
-
-    if (candS !== bestS) {
-      seg.sampleSpineFrame(candS, this.frameScratch);
-      const candDx = posX - this.frameScratch.posX;
-      const candDz = posZ - this.frameScratch.posZ;
-      const candDistSq = candDx * candDx + candDz * candDz;
-      if (candDistSq <= curDistSq) {
-        bestS = candS;
-        bestDistSq = candDistSq;
-      } else {
-        seg.sampleSpineFrame(bestS, this.frameScratch);
-        bestDistSq = curDistSq;
-      }
-    } else {
-      bestDistSq = curDistSq;
-    }
-
-    const rx = posX - this.frameScratch.posX;
-    const rz = posZ - this.frameScratch.posZ;
-    const r0Xf = Math.cos(this.frameScratch.yawRad);
-    const r0Zf = -Math.sin(this.frameScratch.yawRad);
-    const refinedX = (rx * r0Xf + rz * r0Zf) / Math.max(0.5, Math.cos(this.frameScratch.bankRad));
-
-    out.s = bestS;
-    out.x = refinedX;
-    out.distSq = bestDistSq;
+    seg.projectEdgeRangeXZ(posX, posZ, startEdge, endEdge, out);
     out.hitInteriorBound = false;
   }
 

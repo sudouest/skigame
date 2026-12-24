@@ -3,6 +3,7 @@ import type { LandscapeProfile } from '../content/types';
 import { createSpineFrameOut, type SpineFrameOut, type SpineView } from './contracts';
 import type { SpineClearanceEntry, TerrainClearanceCache } from './terrainClearanceCache';
 import {
+  aabbDistSqXZ,
   MACRO_DOWN_EXT_R0_SQ,
   MACRO_EDGE_SMOOTH_SQ,
   MACRO_FAR_BLEND_END_M,
@@ -65,6 +66,7 @@ interface FallbackNearAccum {
 const _clamp = clamp;
 const _lerp = lerp;
 const _smootherstep = smootherstep;
+const _aabbDistSqXZ = aabbDistSqXZ;
 const _resolveLandscape = resolveLandscape;
 const _MACRO_R0_SQ = MACRO_R0_SQ;
 const _MACRO_LOCAL_R0_SQ = MACRO_LOCAL_R0_SQ;
@@ -332,22 +334,18 @@ export class TerrainMacroCache {
           if (mn.upBoundsMinZ < sMinZ) sMinZ = mn.upBoundsMinZ;
           if (mn.upBoundsMaxZ > sMaxZ) sMaxZ = mn.upBoundsMaxZ;
         }
-        const uCnt = mn.upExtCount;
-        const uHw = mn.upExtHalfWidth;
-        const uFx = mn.upExtFwdX;
-        const uFy = mn.upExtFwdY;
-        const uFz = mn.upExtFwdZ;
-        for (let j = 0; j < uCnt; j++) {
-          nX[ptr] = mn.upExtX[j]!;
-          nY[ptr] = mn.upExtY[j]!;
-          nZ[ptr] = mn.upExtZ[j]!;
-          nHw[ptr] = uHw;
-          nSc[ptr] = 1;
-          nFx[ptr] = uFx;
-          nFy[ptr] = uFy;
-          nFz[ptr] = uFz;
-          ptr++;
-        }
+        ptr = this.appendFlatExtNodes(
+          ptr,
+          mn.upExtCount,
+          mn.upExtX,
+          mn.upExtY,
+          mn.upExtZ,
+          mn.upExtHalfWidth,
+          mn.upExtFwdX,
+          mn.upExtFwdY,
+          mn.upExtFwdZ,
+          null,
+        );
       }
 
       if (mn.useDownstreamExt) {
@@ -357,24 +355,18 @@ export class TerrainMacroCache {
           if (mn.downBoundsMinZ < sMinZ) sMinZ = mn.downBoundsMinZ;
           if (mn.downBoundsMaxZ > sMaxZ) sMaxZ = mn.downBoundsMaxZ;
         }
-        const dCnt = mn.downExtCount;
-        const dHw = mn.downExtHalfWidth;
-        const dFx = mn.downExtFwdX;
-        const dFy = mn.downExtFwdY;
-        const dFz = mn.downExtFwdZ;
-        for (let j = 0; j < dCnt; j++) {
-          const extScale = downExtClear ? downExtClear[j]! : 1;
-          if (extScale <= 0) continue;
-          nX[ptr] = mn.downExtX[j]!;
-          nY[ptr] = mn.downExtY[j]!;
-          nZ[ptr] = mn.downExtZ[j]!;
-          nHw[ptr] = dHw;
-          nSc[ptr] = extScale;
-          nFx[ptr] = dFx;
-          nFy[ptr] = dFy;
-          nFz[ptr] = dFz;
-          ptr++;
-        }
+        ptr = this.appendFlatExtNodes(
+          ptr,
+          mn.downExtCount,
+          mn.downExtX,
+          mn.downExtY,
+          mn.downExtZ,
+          mn.downExtHalfWidth,
+          mn.downExtFwdX,
+          mn.downExtFwdY,
+          mn.downExtFwdZ,
+          downExtClear,
+        );
       }
 
       sEnd[i] = ptr;
@@ -491,204 +483,72 @@ export class TerrainMacroCache {
     }
   }
 
-  evalNearMacroForGrid(wx: number, wz: number, includeMetadata: boolean): void {
-    const mOut = this.macroOut;
-    let sumW = 0;
-    let weightedMacroY = 0;
-    let downhillAccX = 0;
-    let downhillAccZ = 0;
-    let minNodeDistSq = Infinity;
-    let minEdgeDist = Infinity;
-    let closestSpineIdx = -1;
-    let closestSpineDistSq = Infinity;
-    let secondClosestSpineIdx = -1;
-    let secondClosestDistSq = Infinity;
-    let touchedStages = 0;
-
-    const nearSpines = this.stripNearSpines;
-    const nearIdxList = this.stripNearSpineIdx;
-    const nearClear = this.stripNearDownClear;
-    const stageIdxArr = this.spineStageIdx;
-    const stageW = this.stageWeightsScratch;
-    const stageTouched = this.stageTouchedScratch;
-    const nCountSp = nearSpines.length;
-
-    for (let i = 0; i < nCountSp; i++) {
-      const sp = nearSpines[i]!;
-      const spGlobalIdx = nearIdxList[i]!;
-      const mn = sp.macroNodes!;
-      let spineBlendW = 0;
-      let spineLocalW = 0;
-      let spineLocalY = 0;
-      let spineDhX = 0;
-      let spineDhZ = 0;
-      let spineMinRSq = Infinity;
-
-      const aabbDx =
-        wx < sp.boundsMinX ? sp.boundsMinX - wx : wx > sp.boundsMaxX ? wx - sp.boundsMaxX : 0;
-      const aabbDz =
-        wz < sp.boundsMinZ ? sp.boundsMinZ - wz : wz > sp.boundsMaxZ ? wz - sp.boundsMaxZ : 0;
-      if (aabbDx * aabbDx + aabbDz * aabbDz <= _MACRO_WIN_OUT_SQ) {
-        const nCount = mn.count;
-        const xs = mn.posX;
-        const ys = mn.posY;
-        const zs = mn.posZ;
-        const hws = mn.halfWidth;
-        const fwdX = mn.fwdX;
-        const fwdZ = mn.fwdZ;
-        for (let j = 0; j < nCount; j++) {
-          const dx = wx - xs[j]!;
-          const dz = wz - zs[j]!;
-          const rSq = dx * dx + dz * dz;
-          if (rSq < spineMinRSq) spineMinRSq = rSq;
-          if (rSq >= _MACRO_WIN_OUT_SQ) continue;
-          const r = Math.sqrt(rSq);
-          const rawEdge = r - hws[j]!;
-          if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
-          const win = r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
-          const smoothEdge = 0.5 * (rawEdge + Math.sqrt(rawEdge * rawEdge + _MACRO_EDGE_SMOOTH_SQ));
-          const seSq = smoothEdge * smoothEdge;
-          const wBlend = win / (seSq + _MACRO_R0_SQ);
-          const wLocal = wBlend / (seSq + _MACRO_LOCAL_R0_SQ);
-          spineBlendW += wBlend;
-          spineLocalW += wLocal;
-          spineLocalY += wLocal * ys[j]!;
-          if (includeMetadata) {
-            spineDhX += wLocal * fwdX[j]!;
-            spineDhZ += wLocal * fwdZ[j]!;
-          }
-        }
-      }
-
-      if (mn.useUpstreamExt) {
-        const uDx =
-          wx < mn.upBoundsMinX
-            ? mn.upBoundsMinX - wx
-            : wx > mn.upBoundsMaxX
-              ? wx - mn.upBoundsMaxX
-              : 0;
-        const uDz =
-          wz < mn.upBoundsMinZ
-            ? mn.upBoundsMinZ - wz
-            : wz > mn.upBoundsMaxZ
-              ? wz - mn.upBoundsMaxZ
-              : 0;
-        if (uDx * uDx + uDz * uDz <= _MACRO_WIN_OUT_SQ) {
-          const uCount = mn.upExtCount;
-          const ux = mn.upExtX;
-          const uy = mn.upExtY;
-          const uz = mn.upExtZ;
-          const uHw = mn.upExtHalfWidth;
-          let uLocalW = 0;
-          for (let j = 0; j < uCount; j++) {
-            const dx = wx - ux[j]!;
-            const dz = wz - uz[j]!;
-            const rSq = dx * dx + dz * dz;
-            if (rSq < spineMinRSq) spineMinRSq = rSq;
-            if (rSq >= _MACRO_WIN_OUT_SQ) continue;
-            const r = Math.sqrt(rSq);
-            const rawEdge = r - uHw;
-            if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
-            const win = r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
-            const smoothEdge = 0.5 * (rawEdge + Math.sqrt(rawEdge * rawEdge + _MACRO_EDGE_SMOOTH_SQ));
-            const seSq = smoothEdge * smoothEdge;
-            const wBlend = win / (seSq + _MACRO_R0_SQ);
-            const wLocal = wBlend / (seSq + _MACRO_LOCAL_R0_SQ);
-            spineBlendW += wBlend;
-            uLocalW += wLocal;
-            spineLocalY += wLocal * uy[j]!;
-          }
-          if (uLocalW > 0) {
-            spineLocalW += uLocalW;
-            if (includeMetadata) {
-              spineDhX += uLocalW * mn.upExtFwdX;
-              spineDhZ += uLocalW * mn.upExtFwdZ;
-            }
-          }
-        }
-      }
-
-      if (mn.useDownstreamExt) {
-        const dDx =
-          wx < mn.downBoundsMinX
-            ? mn.downBoundsMinX - wx
-            : wx > mn.downBoundsMaxX
-              ? wx - mn.downBoundsMaxX
-              : 0;
-        const dDz =
-          wz < mn.downBoundsMinZ
-            ? mn.downBoundsMinZ - wz
-            : wz > mn.downBoundsMaxZ
-              ? wz - mn.downBoundsMaxZ
-              : 0;
-        if (dDx * dDx + dDz * dDz <= _MACRO_WIN_OUT_SQ) {
-          const dClear = nearClear[i] ?? null;
-          const dCount = mn.downExtCount;
-          const dxArr = mn.downExtX;
-          const dyArr = mn.downExtY;
-          const dzArr = mn.downExtZ;
-          const dHw = mn.downExtHalfWidth;
-          let dLocalW = 0;
-          for (let j = 0; j < dCount; j++) {
-            const extScale = dClear ? dClear[j]! : 1;
-            if (extScale <= 0) continue;
-            const dx = wx - dxArr[j]!;
-            const dz = wz - dzArr[j]!;
-            const rSq = dx * dx + dz * dz;
-            if (rSq < spineMinRSq) spineMinRSq = rSq;
-            if (rSq >= _MACRO_WIN_OUT_SQ) continue;
-            const r = Math.sqrt(rSq);
-            const rawEdge = r - dHw;
-            if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
-            const win = r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
-            const invD2 = 1 / (rSq + _MACRO_DOWN_EXT_R0_SQ);
-            const wBlend = win * extScale * invD2;
-            const wLocal = wBlend * invD2;
-            spineBlendW += wBlend;
-            dLocalW += wLocal;
-            spineLocalY += wLocal * dyArr[j]!;
-          }
-          if (dLocalW > 0) {
-            spineLocalW += dLocalW;
-            if (includeMetadata) {
-              spineDhX += dLocalW * mn.downExtFwdX;
-              spineDhZ += dLocalW * mn.downExtFwdZ;
-            }
-          }
-        }
-      }
-
-      if (spineBlendW > 0 && spineLocalW > 1e-24) {
-        const scale = spineBlendW / spineLocalW;
-        sumW += spineBlendW;
-        weightedMacroY += spineLocalY * scale;
-        if (includeMetadata) {
-          downhillAccX += spineDhX * scale;
-          downhillAccZ += spineDhZ * scale;
-          const sIdx = stageIdxArr[spGlobalIdx]!;
-          if (stageW[sIdx] === 0) {
-            stageTouched[touchedStages++] = sIdx;
-          }
-          stageW[sIdx] = stageW[sIdx]! + spineBlendW;
-        }
-      }
-
-      if (spineMinRSq < minNodeDistSq) minNodeDistSq = spineMinRSq;
-      if (spineMinRSq < closestSpineDistSq) {
-        secondClosestSpineIdx = closestSpineIdx;
-        secondClosestDistSq = closestSpineDistSq;
-        closestSpineIdx = spGlobalIdx;
-        closestSpineDistSq = spineMinRSq;
-      } else if (spineMinRSq < secondClosestDistSq) {
-        secondClosestSpineIdx = spGlobalIdx;
-        secondClosestDistSq = spineMinRSq;
-      }
+  private appendFlatExtNodes(
+    ptr: number,
+    cnt: number,
+    xs: Float64Array,
+    ys: Float64Array,
+    zs: Float64Array,
+    hw: number,
+    fx: number,
+    fy: number,
+    fz: number,
+    clearArr: Float32Array | null,
+  ): number {
+    const nX = this.nodeX;
+    const nY = this.nodeY;
+    const nZ = this.nodeZ;
+    const nHw = this.nodeHw;
+    const nSc = this.nodeScale;
+    const nFx = this.nodeFwdX;
+    const nFy = this.nodeFwdY;
+    const nFz = this.nodeFwdZ;
+    for (let j = 0; j < cnt; j++) {
+      const extScale = clearArr !== null ? clearArr[j]! : 1;
+      if (extScale <= 0) continue;
+      nX[ptr] = xs[j]!;
+      nY[ptr] = ys[j]!;
+      nZ[ptr] = zs[j]!;
+      nHw[ptr] = hw;
+      nSc[ptr] = extScale;
+      nFx[ptr] = fx;
+      nFy[ptr] = fy;
+      nFz[ptr] = fz;
+      ptr++;
     }
+    return ptr;
+  }
 
+  accumulateStageWeight(sIdx: number, weight: number, touchedStages: number): number {
+    const stageW = this.stageWeightsScratch;
+    if (stageW[sIdx] === 0) {
+      this.stageTouchedScratch[touchedStages++] = sIdx;
+    }
+    stageW[sIdx] = stageW[sIdx]! + weight;
+    return touchedStages;
+  }
+
+  writeNearMacroOut(
+    sumW: number,
+    weightedMacroY: number,
+    downhillAccX: number,
+    downhillAccY: number,
+    downhillAccZ: number,
+    minNodeDistSq: number,
+    minEdgeDist: number,
+    closestSpineIdx: number,
+    closestSpineDistSq: number,
+    secondClosestSpineIdx: number,
+    secondClosestDistSq: number,
+    closestSpine: SpineView | null,
+    secondClosestSpine: SpineView | null,
+    touchedStages: number,
+  ): void {
+    const mOut = this.macroOut;
     mOut.sumW = sumW;
     mOut.macroY = sumW > 1e-12 ? weightedMacroY / sumW : 0;
     mOut.downhillAccX = downhillAccX;
-    mOut.downhillAccY = 0;
+    mOut.downhillAccY = downhillAccY;
     mOut.downhillAccZ = downhillAccZ;
     mOut.minNodeDistSq = minNodeDistSq;
     mOut.minEdgeDist = minEdgeDist;
@@ -696,9 +556,23 @@ export class TerrainMacroCache {
     mOut.closestSpineDistSq = closestSpineDistSq;
     mOut.secondClosestSpineIdx = secondClosestSpineIdx;
     mOut.secondClosestDistSq = secondClosestDistSq;
-    mOut.closestSpine = null;
-    mOut.secondClosestSpine = null;
+    mOut.closestSpine = closestSpine;
+    mOut.secondClosestSpine = secondClosestSpine;
     mOut.touchedStages = touchedStages;
+  }
+
+  evalNearMacroForGrid(wx: number, wz: number, includeMetadata: boolean): void {
+    this.evalNearMacroSpinesInternal(
+      wx,
+      wz,
+      this.stripNearSpines,
+      this.stripNearSpineIdx,
+      this.stripNearDownClear,
+      null,
+      includeMetadata,
+      false,
+      true,
+    );
   }
 
   evalNearMacroForSpines(
@@ -708,7 +582,30 @@ export class TerrainMacroCache {
     clearanceCache: TerrainClearanceCache,
     includeMetadata: boolean,
   ): void {
-    const mOut = this.macroOut;
+    this.evalNearMacroSpinesInternal(
+      wx,
+      wz,
+      spines,
+      null,
+      null,
+      clearanceCache,
+      includeMetadata,
+      true,
+      false,
+    );
+  }
+
+  private evalNearMacroSpinesInternal(
+    wx: number,
+    wz: number,
+    spines: readonly SpineView[],
+    flatGlobalIndices: readonly number[] | null,
+    preDownClear: readonly (Float32Array | null)[] | null,
+    clearanceCache: TerrainClearanceCache | null,
+    includeMetadata: boolean,
+    trackDownhillY: boolean,
+    useSpineStageIdx: boolean,
+  ): void {
     let sumW = 0;
     let weightedMacroY = 0;
     let downhillAccX = 0;
@@ -716,17 +613,21 @@ export class TerrainMacroCache {
     let downhillAccZ = 0;
     let minNodeDistSq = Infinity;
     let minEdgeDist = Infinity;
-    let closestSpine: SpineView | null = null;
+    let closestSpineIdx = -1;
     let closestSpineDistSq = Infinity;
-    let secondClosestSpine: SpineView | null = null;
+    let secondClosestSpineIdx = -1;
     let secondClosestDistSq = Infinity;
+    let closestSpine: SpineView | null = null;
+    let secondClosestSpine: SpineView | null = null;
     let touchedStages = 0;
 
-    const stageW = this.stageWeightsScratch;
-    const stageTouched = this.stageTouchedScratch;
+    const stageIdxArr = this.spineStageIdx;
+    const trackClosestRef = flatGlobalIndices === null;
+    const nCountSp = spines.length;
 
-    for (let i = 0; i < spines.length; i++) {
+    for (let i = 0; i < nCountSp; i++) {
       const sp = spines[i]!;
+      const spGlobalIdx = flatGlobalIndices !== null ? flatGlobalIndices[i]! : -1;
       const mn = sp.macroNodes;
       let spineBlendW = 0;
       let spineLocalW = 0;
@@ -737,11 +638,10 @@ export class TerrainMacroCache {
       let spineMinRSq = Infinity;
 
       if (mn !== undefined) {
-        const aabbDx =
-          wx < sp.boundsMinX ? sp.boundsMinX - wx : wx > sp.boundsMaxX ? wx - sp.boundsMaxX : 0;
-        const aabbDz =
-          wz < sp.boundsMinZ ? sp.boundsMinZ - wz : wz > sp.boundsMaxZ ? wz - sp.boundsMaxZ : 0;
-        if (aabbDx * aabbDx + aabbDz * aabbDz <= _MACRO_WIN_OUT_SQ) {
+        if (
+          _aabbDistSqXZ(wx, wz, sp.boundsMinX, sp.boundsMaxX, sp.boundsMinZ, sp.boundsMaxZ) <=
+          _MACRO_WIN_OUT_SQ
+        ) {
           const nCount = mn.count;
           const xs = mn.posX;
           const ys = mn.posY;
@@ -771,111 +671,106 @@ export class TerrainMacroCache {
             spineLocalY += wLocal * ys[j]!;
             if (includeMetadata) {
               spineDhX += wLocal * fwdX[j]!;
-              spineDhY += wLocal * fwdY[j]!;
+              if (trackDownhillY) spineDhY += wLocal * fwdY[j]!;
               spineDhZ += wLocal * fwdZ[j]!;
             }
           }
         }
 
-        if (mn.useUpstreamExt) {
-          const uDx =
-            wx < mn.upBoundsMinX
-              ? mn.upBoundsMinX - wx
-              : wx > mn.upBoundsMaxX
-                ? wx - mn.upBoundsMaxX
-                : 0;
-          const uDz =
-            wz < mn.upBoundsMinZ
-              ? mn.upBoundsMinZ - wz
-              : wz > mn.upBoundsMaxZ
-                ? wz - mn.upBoundsMaxZ
-                : 0;
-          if (uDx * uDx + uDz * uDz <= _MACRO_WIN_OUT_SQ) {
-            const uCount = mn.upExtCount;
-            const ux = mn.upExtX;
-            const uy = mn.upExtY;
-            const uz = mn.upExtZ;
-            const uHw = mn.upExtHalfWidth;
-            let uLocalW = 0;
-            for (let j = 0; j < uCount; j++) {
-              const dx = wx - ux[j]!;
-              const dz = wz - uz[j]!;
-              const rSq = dx * dx + dz * dz;
-              if (rSq < spineMinRSq) spineMinRSq = rSq;
-              if (rSq >= _MACRO_WIN_OUT_SQ) continue;
-              const r = Math.sqrt(rSq);
-              const rawEdge = r - uHw;
-              if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
-              const win =
-                r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
-              const smoothEdge =
-                0.5 * (rawEdge + Math.sqrt(rawEdge * rawEdge + _MACRO_EDGE_SMOOTH_SQ));
-              const seSq = smoothEdge * smoothEdge;
-              const wBlend = win / (seSq + _MACRO_R0_SQ);
-              const wLocal = wBlend / (seSq + _MACRO_LOCAL_R0_SQ);
-              spineBlendW += wBlend;
-              uLocalW += wLocal;
-              spineLocalY += wLocal * uy[j]!;
-            }
-            if (uLocalW > 0) {
-              spineLocalW += uLocalW;
-              if (includeMetadata) {
-                spineDhX += uLocalW * mn.upExtFwdX;
-                spineDhY += uLocalW * mn.upExtFwdY;
-                spineDhZ += uLocalW * mn.upExtFwdZ;
-              }
+        if (
+          mn.useUpstreamExt &&
+          _aabbDistSqXZ(
+            wx,
+            wz,
+            mn.upBoundsMinX,
+            mn.upBoundsMaxX,
+            mn.upBoundsMinZ,
+            mn.upBoundsMaxZ,
+          ) <= _MACRO_WIN_OUT_SQ
+        ) {
+          const uCount = mn.upExtCount;
+          const ux = mn.upExtX;
+          const uy = mn.upExtY;
+          const uz = mn.upExtZ;
+          const uHw = mn.upExtHalfWidth;
+          let uLocalW = 0;
+          for (let j = 0; j < uCount; j++) {
+            const dx = wx - ux[j]!;
+            const dz = wz - uz[j]!;
+            const rSq = dx * dx + dz * dz;
+            if (rSq < spineMinRSq) spineMinRSq = rSq;
+            if (rSq >= _MACRO_WIN_OUT_SQ) continue;
+            const r = Math.sqrt(rSq);
+            const rawEdge = r - uHw;
+            if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
+            const win =
+              r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
+            const smoothEdge =
+              0.5 * (rawEdge + Math.sqrt(rawEdge * rawEdge + _MACRO_EDGE_SMOOTH_SQ));
+            const seSq = smoothEdge * smoothEdge;
+            const wBlend = win / (seSq + _MACRO_R0_SQ);
+            const wLocal = wBlend / (seSq + _MACRO_LOCAL_R0_SQ);
+            spineBlendW += wBlend;
+            uLocalW += wLocal;
+            spineLocalY += wLocal * uy[j]!;
+          }
+          if (uLocalW > 0) {
+            spineLocalW += uLocalW;
+            if (includeMetadata) {
+              spineDhX += uLocalW * mn.upExtFwdX;
+              if (trackDownhillY) spineDhY += uLocalW * mn.upExtFwdY;
+              spineDhZ += uLocalW * mn.upExtFwdZ;
             }
           }
         }
 
-        if (mn.useDownstreamExt) {
-          const dDx =
-            wx < mn.downBoundsMinX
-              ? mn.downBoundsMinX - wx
-              : wx > mn.downBoundsMaxX
-                ? wx - mn.downBoundsMaxX
-                : 0;
-          const dDz =
-            wz < mn.downBoundsMinZ
-              ? mn.downBoundsMinZ - wz
-              : wz > mn.downBoundsMaxZ
-                ? wz - mn.downBoundsMaxZ
-                : 0;
-          if (dDx * dDx + dDz * dDz <= _MACRO_WIN_OUT_SQ) {
-            const dClear = clearanceCache.get(sp.id)?.downExt;
-            const dCount = mn.downExtCount;
-            const dxArr = mn.downExtX;
-            const dyArr = mn.downExtY;
-            const dzArr = mn.downExtZ;
-            const dHw = mn.downExtHalfWidth;
-            let dLocalW = 0;
-            for (let j = 0; j < dCount; j++) {
-              const extScale = dClear ? dClear[j]! : 1;
-              if (extScale <= 0) continue;
-              const dx = wx - dxArr[j]!;
-              const dz = wz - dzArr[j]!;
-              const rSq = dx * dx + dz * dz;
-              if (rSq < spineMinRSq) spineMinRSq = rSq;
-              if (rSq >= _MACRO_WIN_OUT_SQ) continue;
-              const r = Math.sqrt(rSq);
-              const rawEdge = r - dHw;
-              if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
-              const win =
-                r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
-              const invD2 = 1 / (rSq + _MACRO_DOWN_EXT_R0_SQ);
-              const wBlend = win * extScale * invD2;
-              const wLocal = wBlend * invD2;
-              spineBlendW += wBlend;
-              dLocalW += wLocal;
-              spineLocalY += wLocal * dyArr[j]!;
-            }
-            if (dLocalW > 0) {
-              spineLocalW += dLocalW;
-              if (includeMetadata) {
-                spineDhX += dLocalW * mn.downExtFwdX;
-                spineDhY += dLocalW * mn.downExtFwdY;
-                spineDhZ += dLocalW * mn.downExtFwdZ;
-              }
+        if (
+          mn.useDownstreamExt &&
+          _aabbDistSqXZ(
+            wx,
+            wz,
+            mn.downBoundsMinX,
+            mn.downBoundsMaxX,
+            mn.downBoundsMinZ,
+            mn.downBoundsMaxZ,
+          ) <= _MACRO_WIN_OUT_SQ
+        ) {
+          const dClear =
+            preDownClear !== null
+              ? (preDownClear[i] ?? null)
+              : (clearanceCache?.get(sp.id)?.downExt ?? null);
+          const dCount = mn.downExtCount;
+          const dxArr = mn.downExtX;
+          const dyArr = mn.downExtY;
+          const dzArr = mn.downExtZ;
+          const dHw = mn.downExtHalfWidth;
+          let dLocalW = 0;
+          for (let j = 0; j < dCount; j++) {
+            const extScale = dClear ? dClear[j]! : 1;
+            if (extScale <= 0) continue;
+            const dx = wx - dxArr[j]!;
+            const dz = wz - dzArr[j]!;
+            const rSq = dx * dx + dz * dz;
+            if (rSq < spineMinRSq) spineMinRSq = rSq;
+            if (rSq >= _MACRO_WIN_OUT_SQ) continue;
+            const r = Math.sqrt(rSq);
+            const rawEdge = r - dHw;
+            if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
+            const win =
+              r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
+            const invD2 = 1 / (rSq + _MACRO_DOWN_EXT_R0_SQ);
+            const wBlend = win * extScale * invD2;
+            const wLocal = wBlend * invD2;
+            spineBlendW += wBlend;
+            dLocalW += wLocal;
+            spineLocalY += wLocal * dyArr[j]!;
+          }
+          if (dLocalW > 0) {
+            spineLocalW += dLocalW;
+            if (includeMetadata) {
+              spineDhX += dLocalW * mn.downExtFwdX;
+              if (trackDownhillY) spineDhY += dLocalW * mn.downExtFwdY;
+              spineDhZ += dLocalW * mn.downExtFwdZ;
             }
           }
         }
@@ -899,42 +794,46 @@ export class TerrainMacroCache {
         weightedMacroY += spineLocalY * scale;
         if (includeMetadata) {
           downhillAccX += spineDhX * scale;
-          downhillAccY += spineDhY * scale;
+          if (trackDownhillY) downhillAccY += spineDhY * scale;
           downhillAccZ += spineDhZ * scale;
-          const sIdx = this.internStageId(sp.stageId);
-          if (stageW[sIdx] === 0) {
-            stageTouched[touchedStages++] = sIdx;
-          }
-          stageW[sIdx] = stageW[sIdx]! + spineBlendW;
+          const sIdx = useSpineStageIdx
+            ? stageIdxArr[spGlobalIdx]!
+            : this.internStageId(sp.stageId);
+          touchedStages = this.accumulateStageWeight(sIdx, spineBlendW, touchedStages);
         }
       }
 
       if (spineMinRSq < minNodeDistSq) minNodeDistSq = spineMinRSq;
       if (spineMinRSq < closestSpineDistSq) {
-        secondClosestSpine = closestSpine;
+        secondClosestSpineIdx = closestSpineIdx;
         secondClosestDistSq = closestSpineDistSq;
-        closestSpine = sp;
+        secondClosestSpine = closestSpine;
+        closestSpineIdx = spGlobalIdx;
         closestSpineDistSq = spineMinRSq;
+        closestSpine = trackClosestRef ? sp : null;
       } else if (spineMinRSq < secondClosestDistSq) {
-        secondClosestSpine = sp;
+        secondClosestSpineIdx = spGlobalIdx;
         secondClosestDistSq = spineMinRSq;
+        secondClosestSpine = trackClosestRef ? sp : null;
       }
     }
 
-    mOut.sumW = sumW;
-    mOut.macroY = sumW > 1e-12 ? weightedMacroY / sumW : 0;
-    mOut.downhillAccX = downhillAccX;
-    mOut.downhillAccY = downhillAccY;
-    mOut.downhillAccZ = downhillAccZ;
-    mOut.minNodeDistSq = minNodeDistSq;
-    mOut.minEdgeDist = minEdgeDist;
-    mOut.closestSpineIdx = -1;
-    mOut.closestSpineDistSq = closestSpineDistSq;
-    mOut.secondClosestSpineIdx = -1;
-    mOut.secondClosestDistSq = secondClosestDistSq;
-    mOut.closestSpine = closestSpine;
-    mOut.secondClosestSpine = secondClosestSpine;
-    mOut.touchedStages = touchedStages;
+    this.writeNearMacroOut(
+      sumW,
+      weightedMacroY,
+      downhillAccX,
+      downhillAccY,
+      downhillAccZ,
+      minNodeDistSq,
+      minEdgeDist,
+      closestSpineIdx,
+      closestSpineDistSq,
+      secondClosestSpineIdx,
+      secondClosestDistSq,
+      closestSpine,
+      secondClosestSpine,
+      touchedStages,
+    );
   }
 
   evalFarMacroFromCache(
@@ -971,13 +870,9 @@ export class TerrainMacroCache {
         const iEnd = pass === 0 ? hintIdx + 1 : allCount;
         for (let i = iStart; i < iEnd; i++) {
           if (pass === 1 && i === hintIdx) continue;
-          const x0 = sMinX[i]!;
-          const x1 = sMaxX[i]!;
-          const z0 = sMinZ[i]!;
-          const z1 = sMaxZ[i]!;
-          const cDx = wx < x0 ? x0 - wx : wx > x1 ? wx - x1 : 0;
-          const cDz = wz < z0 ? z0 - wz : wz > z1 ? wz - z1 : 0;
-          if (cDx * cDx + cDz * cDz >= trueMinSq) continue;
+          if (_aabbDistSqXZ(wx, wz, sMinX[i]!, sMaxX[i]!, sMinZ[i]!, sMaxZ[i]!) >= trueMinSq) {
+            continue;
+          }
 
           const start = sStart[i]!;
           const end = sEnd[i]!;
@@ -1021,17 +916,11 @@ export class TerrainMacroCache {
     const needFarStage = includeMetadata && mOut.sumW <= 1e-12;
     let touchedStages = mOut.touchedStages;
     const stageIdxArr = this.spineStageIdx;
-    const stageW = this.stageWeightsScratch;
-    const stageTouched = this.stageTouchedScratch;
 
     for (let i = 0; i < allCount; i++) {
-      const x0 = sMinX[i]!;
-      const x1 = sMaxX[i]!;
-      const z0 = sMinZ[i]!;
-      const z1 = sMaxZ[i]!;
-      const cDx = wx < x0 ? x0 - wx : wx > x1 ? wx - x1 : 0;
-      const cDz = wz < z0 ? z0 - wz : wz > z1 ? wz - z1 : 0;
-      if (cDx * cDx + cDz * cDz >= farWinOutSq) continue;
+      if (_aabbDistSqXZ(wx, wz, sMinX[i]!, sMaxX[i]!, sMinZ[i]!, sMaxZ[i]!) >= farWinOutSq) {
+        continue;
+      }
 
       const start = sStart[i]!;
       const end = sEnd[i]!;
@@ -1093,22 +982,55 @@ export class TerrainMacroCache {
         secondClosestSpine = allSpines[i]!;
       }
       if (needFarStage && spineFarW > 0) {
-        const sIdx = stageIdxArr[i]!;
-        if (stageW[sIdx] === 0) {
-          stageTouched[touchedStages++] = sIdx;
-        }
-        stageW[sIdx] = stageW[sIdx]! + spineFarW;
+        touchedStages = this.accumulateStageWeight(stageIdxArr[i]!, spineFarW, touchedStages);
       }
     }
 
+    this.finalizeFarMacroBlend(
+      trueMinDist,
+      farSumW,
+      farWeightedY,
+      farDownhillX,
+      farDownhillY,
+      farDownhillZ,
+      minEdgeDist,
+      closestSpineIdx,
+      closestSpineDistSq,
+      secondClosestSpineIdx,
+      secondClosestDistSq,
+      closestSpine,
+      secondClosestSpine,
+      touchedStages,
+      includeMetadata,
+    );
+  }
+
+  private finalizeFarMacroBlend(
+    trueMinDist: number,
+    farSumW: number,
+    farWeightedY: number,
+    farDhX: number,
+    farDhY: number,
+    farDhZ: number,
+    minEdgeDist: number,
+    closestSpineIdx: number,
+    closestSpineDistSq: number,
+    secondClosestSpineIdx: number,
+    secondClosestDistSq: number,
+    closestSpine: SpineView | null,
+    secondClosestSpine: SpineView | null,
+    touchedStages: number,
+    includeMetadata: boolean,
+  ): void {
+    const mOut = this.macroOut;
     const farMacroY = farSumW > 1e-24 ? farWeightedY / farSumW : 0;
     if (mOut.sumW <= 1e-12) {
       mOut.macroY = farMacroY;
       mOut.sumW = farSumW;
       if (includeMetadata) {
-        mOut.downhillAccX = farDownhillX;
-        mOut.downhillAccY = farDownhillY;
-        mOut.downhillAccZ = farDownhillZ;
+        mOut.downhillAccX = farDhX;
+        mOut.downhillAccY = farDhY;
+        mOut.downhillAccZ = farDhZ;
       }
     } else {
       const farT = _smootherstep(_MACRO_FAR_BLEND_START_M, _MACRO_FAR_BLEND_END_M, trueMinDist);
@@ -1116,9 +1038,9 @@ export class TerrainMacroCache {
       if (includeMetadata && farT > 0 && farSumW > 1e-24) {
         const invNear = 1 / mOut.sumW;
         const invFar = 1 / farSumW;
-        mOut.downhillAccX = _lerp(mOut.downhillAccX * invNear, farDownhillX * invFar, farT);
-        mOut.downhillAccY = _lerp(mOut.downhillAccY * invNear, farDownhillY * invFar, farT);
-        mOut.downhillAccZ = _lerp(mOut.downhillAccZ * invNear, farDownhillZ * invFar, farT);
+        mOut.downhillAccX = _lerp(mOut.downhillAccX * invNear, farDhX * invFar, farT);
+        mOut.downhillAccY = _lerp(mOut.downhillAccY * invNear, farDhY * invFar, farT);
+        mOut.downhillAccZ = _lerp(mOut.downhillAccZ * invNear, farDhZ * invFar, farT);
       }
     }
 
@@ -1143,53 +1065,12 @@ export class TerrainMacroCache {
     const mOut = this.macroOut;
     let trueMinSq = Infinity;
     for (let i = 0; i < farSpines.length; i++) {
-      const sp = farSpines[i]!;
-      const mn = sp.macroNodes;
-      if (mn !== undefined) {
-        for (let j = 0; j < mn.count; j++) {
-          const rSq = (wx - mn.posX[j]!) ** 2 + (wz - mn.posZ[j]!) ** 2;
-          if (rSq < trueMinSq) trueMinSq = rSq;
-        }
-        if (mn.useUpstreamExt) {
-          for (let j = 0; j < mn.upExtCount; j++) {
-            const rSq = (wx - mn.upExtX[j]!) ** 2 + (wz - mn.upExtZ[j]!) ** 2;
-            if (rSq < trueMinSq) trueMinSq = rSq;
-          }
-        }
-        if (mn.useDownstreamExt) {
-          const dClear = clearanceCache.get(sp.id)?.downExt;
-          for (let j = 0; j < mn.downExtCount; j++) {
-            if (dClear && dClear[j]! <= 0) continue;
-            const rSq = (wx - mn.downExtX[j]!) ** 2 + (wz - mn.downExtZ[j]!) ** 2;
-            if (rSq < trueMinSq) trueMinSq = rSq;
-          }
-        }
-      } else {
-        const nodeCount = Math.max(4, Math.round(sp.length / _MACRO_NODE_STEP_M));
-        const step = sp.length / nodeCount;
-        const extCount = Math.floor(_MACRO_LEAF_EXTENSION_M / _MACRO_NODE_STEP_M);
-        sp.sampleSpineFrame(0, this.frameScratch);
-        for (let j = 0; j < extCount; j++) {
-          const ds = -((j + 0.5) * _MACRO_NODE_STEP_M);
-          const rSq =
-            (wx - (this.frameScratch.posX + this.frameScratch.forwardX * ds)) ** 2 +
-            (wz - (this.frameScratch.posZ + this.frameScratch.forwardZ * ds)) ** 2;
-          if (rSq < trueMinSq) trueMinSq = rSq;
-        }
-        for (let j = 0; j < nodeCount; j++) {
-          sp.sampleSpineFrame((j + 0.5) * step, this.frameScratch);
-          const rSq = (wx - this.frameScratch.posX) ** 2 + (wz - this.frameScratch.posZ) ** 2;
-          if (rSq < trueMinSq) trueMinSq = rSq;
-        }
-        sp.sampleSpineFrame(sp.length, this.frameScratch);
-        for (let j = 0; j < extCount; j++) {
-          const ds = (j + 0.5) * _MACRO_NODE_STEP_M;
-          const rSq =
-            (wx - (this.frameScratch.posX + this.frameScratch.forwardX * ds)) ** 2 +
-            (wz - (this.frameScratch.posZ + this.frameScratch.forwardZ * ds)) ** 2;
-          if (rSq < trueMinSq) trueMinSq = rSq;
-        }
-      }
+      this.forEachFallbackSpineNode(farSpines[i]!, clearanceCache, (px, _py, pz) => {
+        const dx = wx - px;
+        const dz = wz - pz;
+        const rSq = dx * dx + dz * dz;
+        if (rSq < trueMinSq) trueMinSq = rSq;
+      });
     }
 
     const trueMinDist = Math.sqrt(trueMinSq);
@@ -1208,151 +1089,31 @@ export class TerrainMacroCache {
     let secondClosestDistSq = mOut.secondClosestDistSq;
     const needFarStage = includeMetadata && mOut.sumW <= 1e-12;
     let touchedStages = mOut.touchedStages;
-    const stageW = this.stageWeightsScratch;
-    const stageTouched = this.stageTouchedScratch;
-
-    const addTap = (
-      px: number,
-      py: number,
-      pz: number,
-      hw: number,
-      scale: number,
-      fx: number,
-      fy: number,
-      fz: number,
-    ): number => {
-      const dx = wx - px;
-      const dz = wz - pz;
-      const rSq = dx * dx + dz * dz;
-      if (rSq >= farWinOutSq) return 0;
-      const r = Math.sqrt(rSq);
-      const edgeD = r - hw;
-      if (edgeD < minEdgeDist) minEdgeDist = edgeD > 0 ? edgeD : 0;
-      const win = r <= farWinIn ? 1 : 1 - _smootherstep(farWinIn, farWinOut, r);
-      const w = (win * scale) / (rSq + _MACRO_FAR_R0_SQ);
-      farSumW += w;
-      farWeightedY += w * py;
-      if (includeMetadata) {
-        farDhX += w * fx;
-        farDhY += w * fy;
-        farDhZ += w * fz;
-      }
-      return w;
-    };
 
     for (let i = 0; i < farSpines.length; i++) {
       const sp = farSpines[i]!;
-      const mn = sp.macroNodes;
       let spineFarW = 0;
       let spineMinRSq = Infinity;
-      if (mn !== undefined) {
-        for (let j = 0; j < mn.count; j++) {
-          const rSq = (wx - mn.posX[j]!) ** 2 + (wz - mn.posZ[j]!) ** 2;
-          if (rSq < spineMinRSq) spineMinRSq = rSq;
-          spineFarW += addTap(
-            mn.posX[j]!,
-            mn.posY[j]!,
-            mn.posZ[j]!,
-            mn.halfWidth[j]!,
-            1,
-            mn.fwdX[j]!,
-            mn.fwdY[j]!,
-            mn.fwdZ[j]!,
-          );
+      this.forEachFallbackSpineNode(sp, clearanceCache, (px, py, pz, hw, scale, fx, fy, fz) => {
+        const dx = wx - px;
+        const dz = wz - pz;
+        const rSq = dx * dx + dz * dz;
+        if (rSq < spineMinRSq) spineMinRSq = rSq;
+        if (rSq >= farWinOutSq) return;
+        const r = Math.sqrt(rSq);
+        const edgeD = r - hw;
+        if (edgeD < minEdgeDist) minEdgeDist = edgeD > 0 ? edgeD : 0;
+        const win = r <= farWinIn ? 1 : 1 - _smootherstep(farWinIn, farWinOut, r);
+        const w = (win * scale) / (rSq + _MACRO_FAR_R0_SQ);
+        farSumW += w;
+        farWeightedY += w * py;
+        spineFarW += w;
+        if (includeMetadata) {
+          farDhX += w * fx;
+          farDhY += w * fy;
+          farDhZ += w * fz;
         }
-        if (mn.useUpstreamExt) {
-          for (let j = 0; j < mn.upExtCount; j++) {
-            const rSq = (wx - mn.upExtX[j]!) ** 2 + (wz - mn.upExtZ[j]!) ** 2;
-            if (rSq < spineMinRSq) spineMinRSq = rSq;
-            spineFarW += addTap(
-              mn.upExtX[j]!,
-              mn.upExtY[j]!,
-              mn.upExtZ[j]!,
-              mn.upExtHalfWidth,
-              1,
-              mn.upExtFwdX,
-              mn.upExtFwdY,
-              mn.upExtFwdZ,
-            );
-          }
-        }
-        if (mn.useDownstreamExt) {
-          const dClear = clearanceCache.get(sp.id)?.downExt;
-          for (let j = 0; j < mn.downExtCount; j++) {
-            const sc = dClear ? dClear[j]! : 1;
-            if (sc <= 0) continue;
-            const rSq = (wx - mn.downExtX[j]!) ** 2 + (wz - mn.downExtZ[j]!) ** 2;
-            if (rSq < spineMinRSq) spineMinRSq = rSq;
-            spineFarW += addTap(
-              mn.downExtX[j]!,
-              mn.downExtY[j]!,
-              mn.downExtZ[j]!,
-              mn.downExtHalfWidth,
-              sc,
-              mn.downExtFwdX,
-              mn.downExtFwdY,
-              mn.downExtFwdZ,
-            );
-          }
-        }
-      } else {
-        const nodeCount = Math.max(4, Math.round(sp.length / _MACRO_NODE_STEP_M));
-        const step = sp.length / nodeCount;
-        const extCount = Math.floor(_MACRO_LEAF_EXTENSION_M / _MACRO_NODE_STEP_M);
-        sp.sampleSpineFrame(0, this.frameScratch);
-        for (let j = 0; j < extCount; j++) {
-          const ds = -((j + 0.5) * _MACRO_NODE_STEP_M);
-          const px = this.frameScratch.posX + this.frameScratch.forwardX * ds;
-          const py = this.frameScratch.posY + this.frameScratch.forwardY * ds;
-          const pz = this.frameScratch.posZ + this.frameScratch.forwardZ * ds;
-          const rSq = (wx - px) ** 2 + (wz - pz) ** 2;
-          if (rSq < spineMinRSq) spineMinRSq = rSq;
-          spineFarW += addTap(
-            px,
-            py,
-            pz,
-            this.frameScratch.halfWidth,
-            1,
-            this.frameScratch.forwardX,
-            this.frameScratch.forwardY,
-            this.frameScratch.forwardZ,
-          );
-        }
-        for (let j = 0; j < nodeCount; j++) {
-          sp.sampleSpineFrame((j + 0.5) * step, this.frameScratch);
-          const rSq = (wx - this.frameScratch.posX) ** 2 + (wz - this.frameScratch.posZ) ** 2;
-          if (rSq < spineMinRSq) spineMinRSq = rSq;
-          spineFarW += addTap(
-            this.frameScratch.posX,
-            this.frameScratch.posY,
-            this.frameScratch.posZ,
-            this.frameScratch.halfWidth,
-            1,
-            this.frameScratch.forwardX,
-            this.frameScratch.forwardY,
-            this.frameScratch.forwardZ,
-          );
-        }
-        sp.sampleSpineFrame(sp.length, this.frameScratch);
-        for (let j = 0; j < extCount; j++) {
-          const ds = (j + 0.5) * _MACRO_NODE_STEP_M;
-          const px = this.frameScratch.posX + this.frameScratch.forwardX * ds;
-          const py = this.frameScratch.posY + this.frameScratch.forwardY * ds;
-          const pz = this.frameScratch.posZ + this.frameScratch.forwardZ * ds;
-          const rSq = (wx - px) ** 2 + (wz - pz) ** 2;
-          if (rSq < spineMinRSq) spineMinRSq = rSq;
-          spineFarW += addTap(
-            px,
-            py,
-            pz,
-            this.frameScratch.halfWidth,
-            1,
-            this.frameScratch.forwardX,
-            this.frameScratch.forwardY,
-            this.frameScratch.forwardZ,
-          );
-        }
-      }
+      });
 
       if (spineMinRSq < closestSpineDistSq) {
         secondClosestSpine = closestSpine;
@@ -1364,41 +1125,31 @@ export class TerrainMacroCache {
         secondClosestDistSq = spineMinRSq;
       }
       if (needFarStage && spineFarW > 0) {
-        const sIdx = this.internStageId(sp.stageId);
-        if (stageW[sIdx] === 0) {
-          stageTouched[touchedStages++] = sIdx;
-        }
-        stageW[sIdx] = stageW[sIdx]! + spineFarW;
+        touchedStages = this.accumulateStageWeight(
+          this.internStageId(sp.stageId),
+          spineFarW,
+          touchedStages,
+        );
       }
     }
 
-    const farMacroY = farSumW > 1e-24 ? farWeightedY / farSumW : 0;
-    if (mOut.sumW <= 1e-12) {
-      mOut.macroY = farMacroY;
-      mOut.sumW = farSumW;
-      if (includeMetadata) {
-        mOut.downhillAccX = farDhX;
-        mOut.downhillAccY = farDhY;
-        mOut.downhillAccZ = farDhZ;
-      }
-    } else {
-      const farT = _smootherstep(_MACRO_FAR_BLEND_START_M, _MACRO_FAR_BLEND_END_M, trueMinDist);
-      mOut.macroY = _lerp(mOut.macroY, farMacroY, farT);
-      if (includeMetadata && farT > 0 && farSumW > 1e-24) {
-        const invNear = 1 / mOut.sumW;
-        const invFar = 1 / farSumW;
-        mOut.downhillAccX = _lerp(mOut.downhillAccX * invNear, farDhX * invFar, farT);
-        mOut.downhillAccY = _lerp(mOut.downhillAccY * invNear, farDhY * invFar, farT);
-        mOut.downhillAccZ = _lerp(mOut.downhillAccZ * invNear, farDhZ * invFar, farT);
-      }
-    }
-
-    mOut.minEdgeDist = minEdgeDist;
-    mOut.closestSpine = closestSpine;
-    mOut.closestSpineDistSq = closestSpineDistSq;
-    mOut.secondClosestSpine = secondClosestSpine;
-    mOut.secondClosestDistSq = secondClosestDistSq;
-    mOut.touchedStages = touchedStages;
+    this.finalizeFarMacroBlend(
+      trueMinDist,
+      farSumW,
+      farWeightedY,
+      farDhX,
+      farDhY,
+      farDhZ,
+      minEdgeDist,
+      mOut.closestSpineIdx,
+      closestSpineDistSq,
+      mOut.secondClosestSpineIdx,
+      secondClosestDistSq,
+      closestSpine,
+      secondClosestSpine,
+      touchedStages,
+      includeMetadata,
+    );
   }
 
   resolveAndClearSecondaryStage(
@@ -1441,6 +1192,129 @@ export class TerrainMacroCache {
     this.macroOut.touchedStages = 0;
   }
 
+  private forEachSampledFallbackNode(
+    sp: SpineView,
+    onNode: (
+      px: number,
+      py: number,
+      pz: number,
+      hw: number,
+      scale: number,
+      fx: number,
+      fy: number,
+      fz: number,
+      isDownExt: boolean,
+    ) => void,
+  ): void {
+    const nodeCount = Math.max(4, Math.round(sp.length / _MACRO_NODE_STEP_M));
+    const step = sp.length / nodeCount;
+    const extCount = Math.floor(_MACRO_LEAF_EXTENSION_M / _MACRO_NODE_STEP_M);
+    const fr = this.frameScratch;
+
+    sp.sampleSpineFrame(0, fr);
+    for (let j = 0; j < extCount; j++) {
+      const ds = -((j + 0.5) * _MACRO_NODE_STEP_M);
+      onNode(
+        fr.posX + fr.forwardX * ds,
+        fr.posY + fr.forwardY * ds,
+        fr.posZ + fr.forwardZ * ds,
+        fr.halfWidth,
+        1,
+        fr.forwardX,
+        fr.forwardY,
+        fr.forwardZ,
+        false,
+      );
+    }
+    for (let j = 0; j < nodeCount; j++) {
+      sp.sampleSpineFrame((j + 0.5) * step, fr);
+      onNode(fr.posX, fr.posY, fr.posZ, fr.halfWidth, 1, fr.forwardX, fr.forwardY, fr.forwardZ, false);
+    }
+    sp.sampleSpineFrame(sp.length, fr);
+    for (let j = 0; j < extCount; j++) {
+      const ds = (j + 0.5) * _MACRO_NODE_STEP_M;
+      onNode(
+        fr.posX + fr.forwardX * ds,
+        fr.posY + fr.forwardY * ds,
+        fr.posZ + fr.forwardZ * ds,
+        fr.halfWidth,
+        1,
+        fr.forwardX,
+        fr.forwardY,
+        fr.forwardZ,
+        true,
+      );
+    }
+  }
+
+  private forEachFallbackSpineNode(
+    sp: SpineView,
+    clearanceCache: TerrainClearanceCache,
+    onNode: (
+      px: number,
+      py: number,
+      pz: number,
+      hw: number,
+      scale: number,
+      fx: number,
+      fy: number,
+      fz: number,
+      isDownExt: boolean,
+    ) => void,
+  ): void {
+    const mn = sp.macroNodes;
+    if (mn === undefined) {
+      this.forEachSampledFallbackNode(sp, onNode);
+      return;
+    }
+    for (let j = 0; j < mn.count; j++) {
+      onNode(
+        mn.posX[j]!,
+        mn.posY[j]!,
+        mn.posZ[j]!,
+        mn.halfWidth[j]!,
+        1,
+        mn.fwdX[j]!,
+        mn.fwdY[j]!,
+        mn.fwdZ[j]!,
+        false,
+      );
+    }
+    if (mn.useUpstreamExt) {
+      for (let j = 0; j < mn.upExtCount; j++) {
+        onNode(
+          mn.upExtX[j]!,
+          mn.upExtY[j]!,
+          mn.upExtZ[j]!,
+          mn.upExtHalfWidth,
+          1,
+          mn.upExtFwdX,
+          mn.upExtFwdY,
+          mn.upExtFwdZ,
+          false,
+        );
+      }
+    }
+    if (mn.useDownstreamExt) {
+      const dClear = clearanceCache.get(sp.id)?.downExt;
+      for (let j = 0; j < mn.downExtCount; j++) {
+        const sc = dClear ? dClear[j]! : 1;
+        if (sc <= 0) continue;
+        onNode(
+          mn.downExtX[j]!,
+          mn.downExtY[j]!,
+          mn.downExtZ[j]!,
+          mn.downExtHalfWidth,
+          sc,
+          mn.downExtFwdX,
+          mn.downExtFwdY,
+          mn.downExtFwdZ,
+          true,
+        );
+      }
+    }
+  }
+
   private accumFallbackNearMacro(
     wx: number,
     wz: number,
@@ -1448,9 +1322,6 @@ export class TerrainMacroCache {
     includeMetadata: boolean,
     acc: FallbackNearAccum,
   ): void {
-    const nodeCount = Math.max(4, Math.round(sp.length / _MACRO_NODE_STEP_M));
-    const step = sp.length / nodeCount;
-    const extCount = Math.floor(_MACRO_LEAF_EXTENSION_M / _MACRO_NODE_STEP_M);
     let spineBlendW = 0;
     let spineLocalW = 0;
     let spineLocalY = 0;
@@ -1460,14 +1331,14 @@ export class TerrainMacroCache {
     let spineMinRSq = Infinity;
     let minEdgeDist = acc.minEdgeDist;
 
-    const addNode = (px: number, py: number, pz: number, isDownExt: boolean): void => {
+    this.forEachSampledFallbackNode(sp, (px, py, pz, hw, _scale, fx, fy, fz, isDownExt) => {
       const dx = wx - px;
       const dz = wz - pz;
       const rSq = dx * dx + dz * dz;
       if (rSq < spineMinRSq) spineMinRSq = rSq;
       if (rSq >= _MACRO_WIN_OUT_SQ) return;
       const r = Math.sqrt(rSq);
-      const rawEdge = r - this.frameScratch.halfWidth;
+      const rawEdge = r - hw;
       if (rawEdge < minEdgeDist) minEdgeDist = rawEdge > 0 ? rawEdge : 0;
       const win = r <= _MACRO_WIN_IN_M ? 1 : 1 - _smootherstep(_MACRO_WIN_IN_M, _MACRO_WIN_OUT_M, r);
       let wBlend: number;
@@ -1486,36 +1357,11 @@ export class TerrainMacroCache {
       spineLocalW += wLocal;
       spineLocalY += wLocal * py;
       if (includeMetadata) {
-        spineDhX += wLocal * this.frameScratch.forwardX;
-        spineDhY += wLocal * this.frameScratch.forwardY;
-        spineDhZ += wLocal * this.frameScratch.forwardZ;
+        spineDhX += wLocal * fx;
+        spineDhY += wLocal * fy;
+        spineDhZ += wLocal * fz;
       }
-    };
-
-    sp.sampleSpineFrame(0, this.frameScratch);
-    for (let j = 0; j < extCount; j++) {
-      const ds = -((j + 0.5) * _MACRO_NODE_STEP_M);
-      addNode(
-        this.frameScratch.posX + this.frameScratch.forwardX * ds,
-        this.frameScratch.posY + this.frameScratch.forwardY * ds,
-        this.frameScratch.posZ + this.frameScratch.forwardZ * ds,
-        false,
-      );
-    }
-    for (let j = 0; j < nodeCount; j++) {
-      sp.sampleSpineFrame((j + 0.5) * step, this.frameScratch);
-      addNode(this.frameScratch.posX, this.frameScratch.posY, this.frameScratch.posZ, false);
-    }
-    sp.sampleSpineFrame(sp.length, this.frameScratch);
-    for (let j = 0; j < extCount; j++) {
-      const ds = (j + 0.5) * _MACRO_NODE_STEP_M;
-      addNode(
-        this.frameScratch.posX + this.frameScratch.forwardX * ds,
-        this.frameScratch.posY + this.frameScratch.forwardY * ds,
-        this.frameScratch.posZ + this.frameScratch.forwardZ * ds,
-        true,
-      );
-    }
+    });
 
     acc.blendW = spineBlendW;
     acc.localW = spineLocalW;

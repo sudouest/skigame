@@ -131,6 +131,8 @@ export class TerrainStripEvaluator {
   private stripNearSpMinVar = new Float64Array(64);
   private stripNearSpMaxVar = new Float64Array(64);
   private stripNearSpCount = 0;
+  private stripBuildVMin = Infinity;
+  private stripBuildVMax = -Infinity;
 
   private readonly stripFullCount = new Uint8Array(256);
   private readonly stripFullHSum = new Float64Array(256);
@@ -534,62 +536,45 @@ export class TerrainStripEvaluator {
             const sd = sideDArr[t]!;
             const rd = rimDArr[t]!;
             if (sd <= 1e-7 && rd <= 1e-7) continue;
+            let mod = 0;
+            let rimMod = 0;
             if (modStride === 1) {
-              const wx = isRow ? baseWx + t * stepM : baseWx;
-              const wz = isRow ? baseWz : baseWz + t * stepM;
-              const absX = wx + ox;
-              const absZ = wz + oz;
-              if (sd > 1e-7) {
-                const mod = _evaluateSideModulation(spec, absX, absZ);
-                const signedW = sideAmpArr[t]! * mod;
-                if (signedW >= 0) {
-                  posD[t] = posD[t]! + sd;
-                  posW[t] = posW[t]! + signedW;
-                } else {
-                  negD[t] = negD[t]! + sd;
-                  negW[t] = negW[t]! + signedW;
-                }
-                if (isChasm) {
-                  chasmD[t] = chasmD[t]! + sd;
-                  chasmW[t] = chasmW[t]! + signedW;
-                  if (chasmDepth > maxChasmDepth[t]!) {
-                    maxChasmDepth[t] = chasmDepth;
-                  }
-                }
-              }
-              if (rd > 1e-7) {
-                const rimMod = _evaluateRimModulation(spec, absX, absZ);
-                posD[t] = posD[t]! + rd;
-                posW[t] = posW[t]! + rimAmpArr[t]! * rimMod;
-              }
+              const absX = (isRow ? baseWx + t * stepM : baseWx) + ox;
+              const absZ = (isRow ? baseWz : baseWz + t * stepM) + oz;
+              if (sd > 1e-7) mod = _evaluateSideModulation(spec, absX, absZ);
+              if (rd > 1e-7) rimMod = _evaluateRimModulation(spec, absX, absZ);
             } else {
               const k0 = t - (t % modStride);
               const k1 = k0 + modStride < len ? k0 + modStride : lastIdx;
               const span = k1 - k0;
               const frac = span > 0 ? (t - k0) / span : 0;
               if (sd > 1e-7) {
-                const mod = frac === 0 ? sModArr[k0]! : _lerp(sModArr[k0]!, sModArr[k1]!, frac);
-                const signedW = sideAmpArr[t]! * mod;
-                if (signedW >= 0) {
-                  posD[t] = posD[t]! + sd;
-                  posW[t] = posW[t]! + signedW;
-                } else {
-                  negD[t] = negD[t]! + sd;
-                  negW[t] = negW[t]! + signedW;
-                }
-                if (isChasm) {
-                  chasmD[t] = chasmD[t]! + sd;
-                  chasmW[t] = chasmW[t]! + signedW;
-                  if (chasmDepth > maxChasmDepth[t]!) {
-                    maxChasmDepth[t] = chasmDepth;
-                  }
-                }
+                mod = frac === 0 ? sModArr[k0]! : _lerp(sModArr[k0]!, sModArr[k1]!, frac);
               }
               if (rd > 1e-7) {
-                const rimMod = frac === 0 ? rModArr[k0]! : _lerp(rModArr[k0]!, rModArr[k1]!, frac);
-                posD[t] = posD[t]! + rd;
-                posW[t] = posW[t]! + rimAmpArr[t]! * rimMod;
+                rimMod = frac === 0 ? rModArr[k0]! : _lerp(rModArr[k0]!, rModArr[k1]!, frac);
               }
+            }
+            if (sd > 1e-7) {
+              const signedW = sideAmpArr[t]! * mod;
+              if (signedW >= 0) {
+                posD[t] = posD[t]! + sd;
+                posW[t] = posW[t]! + signedW;
+              } else {
+                negD[t] = negD[t]! + sd;
+                negW[t] = negW[t]! + signedW;
+              }
+              if (isChasm) {
+                chasmD[t] = chasmD[t]! + sd;
+                chasmW[t] = chasmW[t]! + signedW;
+                if (chasmDepth > maxChasmDepth[t]!) {
+                  maxChasmDepth[t] = chasmDepth;
+                }
+              }
+            }
+            if (rd > 1e-7) {
+              posD[t] = posD[t]! + rd;
+              posW[t] = posW[t]! + rimAmpArr[t]! * rimMod;
             }
           }
         }
@@ -847,8 +832,8 @@ export class TerrainStripEvaluator {
       const sp = nearSpines[i]!;
       const mn = sp.macroNodes!;
       const start = ptr;
-      let vMin = Infinity;
-      let vMax = -Infinity;
+      this.stripBuildVMin = Infinity;
+      this.stripBuildVMax = -Infinity;
 
       const bMinC = isRow ? sp.boundsMinZ : sp.boundsMinX;
       const bMaxC = isRow ? sp.boundsMaxZ : sp.boundsMaxX;
@@ -860,6 +845,8 @@ export class TerrainStripEvaluator {
         const hws = mn.halfWidth;
         const fxs = mn.fwdX;
         const fzs = mn.fwdZ;
+        let vMin = this.stripBuildVMin;
+        let vMax = this.stripBuildVMax;
         for (let j = 0; j < cnt; j++) {
           const dc = constCoord - constArr[j]!;
           const dcSq = dc * dc;
@@ -877,79 +864,32 @@ export class TerrainStripEvaluator {
           nDown[ptr] = 0;
           ptr++;
         }
+        this.stripBuildVMin = vMin;
+        this.stripBuildVMax = vMax;
       }
 
       if (mn.useUpstreamExt) {
-        const uMinC = isRow ? mn.upBoundsMinZ : mn.upBoundsMinX;
-        const uMaxC = isRow ? mn.upBoundsMaxZ : mn.upBoundsMaxX;
-        if (constCoord >= uMinC - _MACRO_WIN_OUT_M && constCoord <= uMaxC + _MACRO_WIN_OUT_M) {
-          const cnt = mn.upExtCount;
-          const varArr = isRow ? mn.upExtX : mn.upExtZ;
-          const constArr = isRow ? mn.upExtZ : mn.upExtX;
-          const ys = mn.upExtY;
-          const hw = mn.upExtHalfWidth;
-          const fx = mn.upExtFwdX;
-          const fz = mn.upExtFwdZ;
-          for (let j = 0; j < cnt; j++) {
-            const dc = constCoord - constArr[j]!;
-            const dcSq = dc * dc;
-            if (dcSq >= _MACRO_WIN_OUT_SQ) continue;
-            const v = varArr[j]!;
-            if (v < vMin) vMin = v;
-            if (v > vMax) vMax = v;
-            nVar[ptr] = v;
-            nY[ptr] = ys[j]!;
-            nCSq[ptr] = dcSq;
-            nHw[ptr] = hw;
-            nSc[ptr] = 1;
-            nFx[ptr] = fx;
-            nFz[ptr] = fz;
-            nDown[ptr] = 0;
-            ptr++;
-          }
-        }
+        ptr = this.appendStripExtNodes(
+          constCoord, isRow ? mn.upBoundsMinZ : mn.upBoundsMinX, isRow ? mn.upBoundsMaxZ : mn.upBoundsMaxX,
+          mn.upExtCount, isRow ? mn.upExtX : mn.upExtZ, isRow ? mn.upExtZ : mn.upExtX,
+          mn.upExtY, mn.upExtHalfWidth, mn.upExtFwdX, mn.upExtFwdZ, null, 0, ptr,
+        );
       }
 
       if (mn.useDownstreamExt) {
-        const dMinC = isRow ? mn.downBoundsMinZ : mn.downBoundsMinX;
-        const dMaxC = isRow ? mn.downBoundsMaxZ : mn.downBoundsMaxX;
-        if (constCoord >= dMinC - _MACRO_WIN_OUT_M && constCoord <= dMaxC + _MACRO_WIN_OUT_M) {
-          const dClear = nearClear[i] ?? null;
-          const cnt = mn.downExtCount;
-          const varArr = isRow ? mn.downExtX : mn.downExtZ;
-          const constArr = isRow ? mn.downExtZ : mn.downExtX;
-          const ys = mn.downExtY;
-          const hw = mn.downExtHalfWidth;
-          const fx = mn.downExtFwdX;
-          const fz = mn.downExtFwdZ;
-          for (let j = 0; j < cnt; j++) {
-            const sc = dClear ? dClear[j]! : 1;
-            if (sc <= 0) continue;
-            const dc = constCoord - constArr[j]!;
-            const dcSq = dc * dc;
-            if (dcSq >= _MACRO_WIN_OUT_SQ) continue;
-            const v = varArr[j]!;
-            if (v < vMin) vMin = v;
-            if (v > vMax) vMax = v;
-            nVar[ptr] = v;
-            nY[ptr] = ys[j]!;
-            nCSq[ptr] = dcSq;
-            nHw[ptr] = hw;
-            nSc[ptr] = sc;
-            nFx[ptr] = fx;
-            nFz[ptr] = fz;
-            nDown[ptr] = 1;
-            ptr++;
-          }
-        }
+        ptr = this.appendStripExtNodes(
+          constCoord, isRow ? mn.downBoundsMinZ : mn.downBoundsMinX, isRow ? mn.downBoundsMaxZ : mn.downBoundsMaxX,
+          mn.downExtCount, isRow ? mn.downExtX : mn.downExtZ, isRow ? mn.downExtZ : mn.downExtX,
+          mn.downExtY, mn.downExtHalfWidth, mn.downExtFwdX, mn.downExtFwdZ, nearClear[i] ?? null, 1, ptr,
+        );
       }
 
       if (ptr > start) {
         spStart[outSp] = start;
         spEnd[outSp] = ptr;
         spGIdx[outSp] = nearIdxList[i]!;
-        spMinVar[outSp] = vMin;
-        spMaxVar[outSp] = vMax;
+        spMinVar[outSp] = this.stripBuildVMin;
+        spMaxVar[outSp] = this.stripBuildVMax;
         outSp++;
       }
     }
@@ -957,8 +897,59 @@ export class TerrainStripEvaluator {
     this.stripNearSpCount = outSp;
   }
 
+  private appendStripExtNodes(
+    constCoord: number,
+    bMinC: number,
+    bMaxC: number,
+    cnt: number,
+    varArr: Float64Array,
+    constArr: Float64Array,
+    ys: Float64Array,
+    hw: number,
+    fx: number,
+    fz: number,
+    clearArr: Float32Array | null,
+    isDown: number,
+    ptr: number,
+  ): number {
+    if (constCoord < bMinC - _MACRO_WIN_OUT_M || constCoord > bMaxC + _MACRO_WIN_OUT_M) {
+      return ptr;
+    }
+    const nVar = this.stripNearNodeVar;
+    const nY = this.stripNearNodeY;
+    const nCSq = this.stripNearNodeConstSq;
+    const nHw = this.stripNearNodeHw;
+    const nSc = this.stripNearNodeScale;
+    const nFx = this.stripNearNodeFwdX;
+    const nFz = this.stripNearNodeFwdZ;
+    const nDown = this.stripNearNodeIsDown;
+    let vMin = this.stripBuildVMin;
+    let vMax = this.stripBuildVMax;
+    for (let j = 0; j < cnt; j++) {
+      const sc = clearArr !== null ? clearArr[j]! : 1;
+      if (sc <= 0) continue;
+      const dc = constCoord - constArr[j]!;
+      const dcSq = dc * dc;
+      if (dcSq >= _MACRO_WIN_OUT_SQ) continue;
+      const v = varArr[j]!;
+      if (v < vMin) vMin = v;
+      if (v > vMax) vMax = v;
+      nVar[ptr] = v;
+      nY[ptr] = ys[j]!;
+      nCSq[ptr] = dcSq;
+      nHw[ptr] = hw;
+      nSc[ptr] = sc;
+      nFx[ptr] = fx;
+      nFz[ptr] = fz;
+      nDown[ptr] = isDown;
+      ptr++;
+    }
+    this.stripBuildVMin = vMin;
+    this.stripBuildVMax = vMax;
+    return ptr;
+  }
+
   private evalStripNearMacroAtPoint(varCoord: number, macroCache: TerrainMacroCache): void {
-    const mOut = macroCache.macroOut;
     let sumW = 0;
     let weightedMacroY = 0;
     let downhillAccX = 0;
@@ -986,8 +977,6 @@ export class TerrainStripEvaluator {
     const spMaxVar = this.stripNearSpMaxVar;
     const spCount = this.stripNearSpCount;
     const stageIdxArr = macroCache.spineStageIdx;
-    const stageW = macroCache.stageWeightsScratch;
-    const stageTouched = macroCache.stageTouchedScratch;
 
     for (let i = 0; i < spCount; i++) {
       if (varCoord < spMinVar[i]! - _MACRO_WIN_OUT_M || varCoord > spMaxVar[i]! + _MACRO_WIN_OUT_M) {
@@ -1044,11 +1033,11 @@ export class TerrainStripEvaluator {
         weightedMacroY += spineLocalY * scale;
         downhillAccX += spineDhX * scale;
         downhillAccZ += spineDhZ * scale;
-        const sIdx = stageIdxArr[gIdx]!;
-        if (stageW[sIdx] === 0) {
-          stageTouched[touchedStages++] = sIdx;
-        }
-        stageW[sIdx] = stageW[sIdx]! + spineBlendW;
+        touchedStages = macroCache.accumulateStageWeight(
+          stageIdxArr[gIdx]!,
+          spineBlendW,
+          touchedStages,
+        );
       }
 
       if (spineMinRSq < minNodeDistSq) minNodeDistSq = spineMinRSq;
@@ -1063,18 +1052,11 @@ export class TerrainStripEvaluator {
       }
     }
 
-    mOut.sumW = sumW;
-    mOut.macroY = sumW > 1e-12 ? weightedMacroY / sumW : 0;
-    mOut.downhillAccX = downhillAccX;
-    mOut.downhillAccY = 0;
-    mOut.downhillAccZ = downhillAccZ;
-    mOut.minNodeDistSq = minNodeDistSq;
-    mOut.minEdgeDist = minEdgeDist;
-    mOut.closestSpineIdx = closestSpineIdx;
-    mOut.closestSpineDistSq = closestSpineDistSq;
-    mOut.secondClosestSpineIdx = secondClosestSpineIdx;
-    mOut.secondClosestDistSq = secondClosestDistSq;
-    mOut.touchedStages = touchedStages;
+    macroCache.writeNearMacroOut(
+      sumW, weightedMacroY, downhillAccX, 0, downhillAccZ,
+      minNodeDistSq, minEdgeDist, closestSpineIdx, closestSpineDistSq,
+      secondClosestSpineIdx, secondClosestDistSq, null, null, touchedStages,
+    );
   }
 
   private evalMacroKnotIfNeeded(
