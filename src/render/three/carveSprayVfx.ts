@@ -4,9 +4,9 @@ import {
   resolveSkierVisualScale,
   type CharacterScaleTuning,
 } from '../../content/visibilityTuning';
-import { clamp } from '../../core/math';
+import { clamp, clampFinite } from '../../core/math';
 import type { SkierPose, SurfaceType } from '../../sim/contracts';
-import type { GraphicsUtils } from './graphicsUtils';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 
 export const MAX_CARVE_SPRAY_PARTICLES = 384;
 
@@ -106,6 +106,7 @@ export class CarveSprayVfx {
   private readonly scaleTuning: CharacterScaleTuning;
 
   private activeCount = 0;
+  private overwriteCursor = 0;
   private emitAccum = 0;
   private wasGrounded = true;
   private hasPrevPose = false;
@@ -220,8 +221,9 @@ diffuseColor.a *= vParticleAlpha;`,
     if (this.activeCount < MAX_CARVE_SPRAY_PARTICLES) {
       idx = this.activeCount++;
     } else {
-      // Overwrite oldest-feeling slot (index 0) when pool is saturated
-      idx = 0;
+      // Advance ring cursor on saturation instead of repeatedly clobbering slot 0 (BUG-ENT-11)
+      idx = this.overwriteCursor;
+      this.overwriteCursor = (this.overwriteCursor + 1) % MAX_CARVE_SPRAY_PARTICLES;
     }
 
     this.px[idx] = x;
@@ -329,8 +331,8 @@ diffuseColor.a *= vParticleAlpha;`,
     camera?: THREE.Camera,
     skierVisualScale?: number,
   ): void {
-    const safeDt = Math.min(0.1, Math.max(0, dt));
-    const dim = 1 - clamp(blizzardDim, 0, 1) * 0.35;
+    const safeDt = clampFinite(dt, 0, 0.1, 0);
+    const dim = 1 - clampFinite(blizzardDim, 0, 1, 0) * 0.35;
     const scale =
       skierVisualScale !== undefined && Number.isFinite(skierVisualScale) && skierVisualScale > 0
         ? skierVisualScale
@@ -522,11 +524,11 @@ diffuseColor.a *= vParticleAlpha;`,
 
     this.instancedMesh.count = this.activeCount;
     if (this.activeCount > 0) {
-      this.instancedMesh.instanceMatrix.needsUpdate = true;
+      markAttributeUploadRange(this.instancedMesh.instanceMatrix, 0, this.activeCount * 16);
       if (this.instancedMesh.instanceColor) {
-        this.instancedMesh.instanceColor.needsUpdate = true;
+        markAttributeUploadRange(this.instancedMesh.instanceColor, 0, this.activeCount * 3);
       }
-      this.alphaAttr.needsUpdate = true;
+      markAttributeUploadRange(this.alphaAttr, 0, this.activeCount);
     }
   }
 
@@ -540,6 +542,7 @@ diffuseColor.a *= vParticleAlpha;`,
 
   reset(): void {
     this.activeCount = 0;
+    this.overwriteCursor = 0;
     this.emitAccum = 0;
     this.wasGrounded = true;
     this.hasPrevPose = false;

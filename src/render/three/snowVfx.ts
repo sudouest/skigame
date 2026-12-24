@@ -1,13 +1,18 @@
 /// <reference types="vite/client" />
+/// <reference path="../../vite-env.d.ts" />
 import * as THREE from 'three';
 import { getStageDef, STAGE_SUNNY_BLUE } from '../../content/stages';
 import type { WeatherPrecipitationStyle } from '../../content/types';
-import { clamp, lerp, smootherstep } from '../../core/math';
+import { clamp, clampFinite, finiteOr, lerp, smootherstep } from '../../core/math';
 import { SeededRng } from '../../core/rng';
-import type { ReadonlySimState } from '../../sim/contracts';
-import snowSpritesUrl from './assets/snowSprites.png';
-import type { GraphicsUtils } from './graphicsUtils';
-import { dilateAtlasEdges } from './spriteAtlas';
+import type { ReadonlySimState, SpineView } from '../../sim/contracts';
+import snowSpritesUrl from './assets/snowSprites.png?w=256&h=256&cols=2&rows=2&dilate=4&format=webp';
+import type { ClipmapDataStore } from './clipmapDataStore';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
+import {
+  decodeImageForAtlasDraw,
+  uploadCanvasToFlippedDataTexture,
+} from './spriteAtlas';
 import type { SharedLightingUniforms } from './toonMaterials';
 
 export const MAX_SNOW_PARTICLES = 720;
@@ -19,22 +24,34 @@ export const SNOW_ATLAS_COLS = 2;
 export const SNOW_ATLAS_ROWS = 2;
 export const SNOW_ATLAS_CELL_PAD_PX = 4;
 
+const SNOW_RUNTIME_ATLAS_SIZE = 256;
 const HEADLESS_FALLBACK_ATLAS_SIZE = 64;
 
 const BOX_W = 36;
 const BOX_H = 18;
 const BOX_D = 36;
+const INV_BOX_W = 1 / BOX_W;
+const INV_BOX_H = 1 / BOX_H;
+const INV_BOX_D = 1 / BOX_D;
 const FORWARD_CENTER_BIAS_M = 11;
 const MIN_FOG_DISTANCE_M = 65;
 
 const SPINDRIFT_BOX_W = 44;
 const SPINDRIFT_BOX_D = 46;
+const INV_SPINDRIFT_BOX_W = 1 / SPINDRIFT_BOX_W;
+const INV_SPINDRIFT_BOX_D = 1 / SPINDRIFT_BOX_D;
 const SPINDRIFT_FORWARD_BIAS_M = 12;
 const SPINDRIFT_MIN_HOVER_M = 0.25;
 const SPINDRIFT_MAX_HOVER_M = 1.4;
 
 const MAX_CAM_VELOCITY_MPS = 55;
 const TELEPORT_JUMP_M = 40;
+const FALL_ACCUM_PERIOD = 128;
+const FALL_SPEED_STEP = BOX_H / FALL_ACCUM_PERIOD; // 0.140625 m/s (exact binary fraction)
+
+function wrapPositive(val: number, period: number): number {
+  return val - period * Math.floor(val / period);
+}
 
 export type SnowSpriteCell = 'snowflake' | 'starGlint' | 'snowPuff' | 'spindriftCurl';
 export type SnowStyleId = WeatherPrecipitationStyle;
@@ -85,7 +102,6 @@ export const SNOW_SPRITE_UV_RECTS: Readonly<Record<SnowSpriteCell, SnowSpriteUvR
   },
 };
 
-const _mat4 = new THREE.Matrix4();
 const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _camUp = new THREE.Vector3();
@@ -213,9 +229,8 @@ function applyDayToNightProgression(sunsetP: number): void {
   }
 }
 
-function wrapModulo(val: number, span: number): number {
-  const half = span * 0.5;
-  return ((((val + half) % span) + span) % span) - half;
+function wrapModuloFast(val: number, span: number, half: number, invSpan: number): number {
+  return val - span * Math.floor((val + half) * invSpan);
 }
 
 /**
@@ -467,25 +482,6 @@ function drawBrowserFallbackSnowAtlas(ctx: CanvasRenderingContext2D): void {
   ctx.restore();
 }
 
-function uploadSnowCanvasToFlippedDataTexture(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  dstPixels: Uint8Array,
-  tex: THREE.DataTexture,
-): void {
-  const imgData = ctx.getImageData(0, 0, width, height);
-  dilateAtlasEdges(imgData.data, width, height, 6);
-  const rowBytes = width * 4;
-  for (let sy = 0; sy < height; sy++) {
-    const glY = height - 1 - sy;
-    const srcStart = sy * rowBytes;
-    const dstStart = glY * rowBytes;
-    dstPixels.set(imgData.data.subarray(srcStart, srcStart + rowBytes), dstStart);
-  }
-  tex.needsUpdate = true;
-}
-
 function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
     const data = createHeadlessSnowAtlasData(HEADLESS_FALLBACK_ATLAS_SIZE);
@@ -509,11 +505,11 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
     return fallback;
   }
 
-  const atlasPixels = new Uint8Array(SNOW_ATLAS_WIDTH * SNOW_ATLAS_HEIGHT * 4);
+  const atlasPixels = new Uint8Array(SNOW_RUNTIME_ATLAS_SIZE * SNOW_RUNTIME_ATLAS_SIZE * 4);
   const tex = new THREE.DataTexture(
     atlasPixels,
-    SNOW_ATLAS_WIDTH,
-    SNOW_ATLAS_HEIGHT,
+    SNOW_RUNTIME_ATLAS_SIZE,
+    SNOW_RUNTIME_ATLAS_SIZE,
     THREE.RGBAFormat,
     THREE.UnsignedByteType,
   );
@@ -527,12 +523,25 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
   tex.flipY = false;
 
   const canvas = document.createElement('canvas');
-  canvas.width = SNOW_ATLAS_WIDTH;
-  canvas.height = SNOW_ATLAS_HEIGHT;
+  canvas.width = SNOW_RUNTIME_ATLAS_SIZE;
+  canvas.height = SNOW_RUNTIME_ATLAS_SIZE;
   const ctx = canvas.getContext('2d');
   if (ctx) {
+    ctx.save();
+    ctx.scale(
+      SNOW_RUNTIME_ATLAS_SIZE / SNOW_ATLAS_WIDTH,
+      SNOW_RUNTIME_ATLAS_SIZE / SNOW_ATLAS_HEIGHT,
+    );
     drawBrowserFallbackSnowAtlas(ctx);
-    uploadSnowCanvasToFlippedDataTexture(ctx, SNOW_ATLAS_WIDTH, SNOW_ATLAS_HEIGHT, atlasPixels, tex);
+    ctx.restore();
+    uploadCanvasToFlippedDataTexture(
+      ctx,
+      SNOW_RUNTIME_ATLAS_SIZE,
+      SNOW_RUNTIME_ATLAS_SIZE,
+      atlasPixels,
+      tex,
+      2,
+    );
   } else {
     tex.needsUpdate = true;
   }
@@ -545,10 +554,23 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
   const img = new Image();
   img.decoding = 'async';
   img.onload = () => {
-    if (disposed || !ctx) return;
-    ctx.clearRect(0, 0, SNOW_ATLAS_WIDTH, SNOW_ATLAS_HEIGHT);
-    ctx.drawImage(img, 0, 0, SNOW_ATLAS_WIDTH, SNOW_ATLAS_HEIGHT);
-    uploadSnowCanvasToFlippedDataTexture(ctx, SNOW_ATLAS_WIDTH, SNOW_ATLAS_HEIGHT, atlasPixels, tex);
+    if (!ctx) return;
+    decodeImageForAtlasDraw(
+      img,
+      () => disposed,
+      (source) => {
+        ctx.clearRect(0, 0, SNOW_RUNTIME_ATLAS_SIZE, SNOW_RUNTIME_ATLAS_SIZE);
+        ctx.drawImage(source, 0, 0, SNOW_RUNTIME_ATLAS_SIZE, SNOW_RUNTIME_ATLAS_SIZE);
+        uploadCanvasToFlippedDataTexture(
+          ctx,
+          SNOW_RUNTIME_ATLAS_SIZE,
+          SNOW_RUNTIME_ATLAS_SIZE,
+          atlasPixels,
+          tex,
+          2,
+        );
+      },
+    );
   };
   img.onerror = () => {
     // Keep immediate procedural fallback atlas silently if image decode fails.
@@ -557,6 +579,276 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
 
   gfx.markAsCache(tex, 'SnowSpritesAtlasTex');
   return tex;
+}
+
+export const SNOW_GPU_STREAK_CACHE_KEY = 'snow-vfx-gpu-streak-v1';
+
+export interface SnowGpuStreakUniforms {
+  readonly uTime: { value: number };
+  readonly uFallAccumY: { value: number };
+  readonly uRelDrift: { value: THREE.Vector3 };
+  readonly uCenterPos: { value: THREE.Vector3 };
+  readonly uCamPos: { value: THREE.Vector3 };
+  readonly uCamVel: { value: THREE.Vector3 };
+  readonly uCamRight: { value: THREE.Vector3 };
+  readonly uCamUp: { value: THREE.Vector3 };
+  readonly uCamFwd: { value: THREE.Vector3 };
+  readonly uBaseWind: { value: THREE.Vector3 };
+  readonly uStyle: { value: number };
+  readonly uFallMult: { value: number };
+  readonly uFlutterAmp: { value: number };
+  readonly uStyleAlpha: { value: number };
+  readonly uFogDensity: { value: number };
+  readonly uBlizzardDim: { value: number };
+  readonly uWhiteout: { value: number };
+  readonly uPortraitScale: { value: number };
+}
+
+function createSnowGpuStreakUniforms(): SnowGpuStreakUniforms {
+  return {
+    uTime: { value: 0 },
+    uFallAccumY: { value: 0 },
+    uRelDrift: { value: new THREE.Vector3() },
+    uCenterPos: { value: new THREE.Vector3() },
+    uCamPos: { value: new THREE.Vector3() },
+    uCamVel: { value: new THREE.Vector3() },
+    uCamRight: { value: new THREE.Vector3(1, 0, 0) },
+    uCamUp: { value: new THREE.Vector3(0, 1, 0) },
+    uCamFwd: { value: new THREE.Vector3(0, 0, -1) },
+    uBaseWind: { value: new THREE.Vector3() },
+    uStyle: { value: 0 },
+    uFallMult: { value: 0.34 },
+    uFlutterAmp: { value: 0.95 },
+    uStyleAlpha: { value: 0.92 },
+    uFogDensity: { value: 0.006 },
+    uBlizzardDim: { value: 0 },
+    uWhiteout: { value: 0 },
+    uPortraitScale: { value: 1 },
+  };
+}
+
+function patchGpuSnowStreakMaterial(
+  mat: THREE.MeshBasicMaterial,
+  uniforms: SnowGpuStreakUniforms,
+  cacheKey: string,
+): void {
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <uv_pars_vertex>',
+        `#include <uv_pars_vertex>
+attribute vec4 aParticleSeed0;
+attribute vec4 aParticleSeed1;
+attribute float aParticleKind;
+uniform float uTime;
+uniform float uFallAccumY;
+uniform vec3 uRelDrift;
+uniform vec3 uCenterPos;
+uniform vec3 uCamPos;
+uniform vec3 uCamVel;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamFwd;
+uniform vec3 uBaseWind;
+uniform float uStyle;
+uniform float uFallMult;
+uniform float uFlutterAmp;
+uniform float uStyleAlpha;
+uniform float uFogDensity;
+uniform float uBlizzardDim;
+uniform float uWhiteout;
+uniform float uPortraitScale;
+varying float vParticleAlpha;
+varying vec3 vParticleTint;
+
+float snowSmootherstep(float e0, float e1, float x) {
+  float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+vec3 snowWrapBox(vec3 p, vec3 boxSize) {
+  vec3 h = boxSize * 0.5;
+  return mod(p + h, boxSize) - h;
+}`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `float sFreq = aParticleSeed1.z;
+float sPh = uTime * sFreq + aParticleSeed1.y;
+vec3 sFlutterVel = vec3(
+  cos(sPh) * uFlutterAmp,
+  sin(sPh * 1.17 + 0.5) * uFlutterAmp * 0.25,
+  sin(sPh * 0.83 + 1.3) * uFlutterAmp
+);
+vec3 sFlutterDisp = vec3(
+  sin(sPh) * (uFlutterAmp / sFreq),
+  -cos(sPh * 1.17 + 0.5) * (uFlutterAmp * 0.25 / (sFreq * 1.17)),
+  -cos(sPh * 0.83 + 1.3) * (uFlutterAmp / (sFreq * 0.83))
+);
+
+vec3 sBoxSize = vec3(36.0, 18.0, 36.0);
+vec3 sRelPos = snowWrapBox(
+  aParticleSeed0.xyz + uRelDrift + vec3(0.0, -aParticleSeed0.w * uFallAccumY, 0.0) + sFlutterDisp,
+  sBoxSize
+);
+vec3 sWorldCenter = uCenterPos + sRelPos;
+
+vec3 sToCam = uCamPos - sWorldCenter;
+float sDist = length(sToCam);
+vec3 sAxZ = sDist > 1e-4 ? (sToCam / sDist) : -uCamFwd;
+
+vec3 sEdgeRatio = abs(sRelPos) / (sBoxSize * 0.5);
+float sEdgeNorm = max(sEdgeRatio.x, max(sEdgeRatio.y, sEdgeRatio.z));
+float sBoxFade = 1.0 - snowSmootherstep(0.74, 1.0, sEdgeNorm);
+float sNearFade = snowSmootherstep(2.0, 4.4, sDist);
+float sFarFade = 1.0 - snowSmootherstep(22.0, 32.0, sDist);
+float sFogArg = uFogDensity * sDist * 0.72;
+float sFogFade = exp(-(sFogArg * sFogArg));
+
+vec3 sPVel = vec3(
+  uBaseWind.x + sFlutterVel.x,
+  uBaseWind.y - aParticleSeed0.w * uFallMult + sFlutterVel.y,
+  uBaseWind.z + sFlutterVel.z
+);
+vec3 sRelVel = sPVel - uCamVel;
+vec3 sProjVel = sRelVel - sAxZ * dot(sRelVel, sAxZ);
+float sScreenSpeed = length(sProjVel);
+
+const float S_PAD_UV = 0.0078125;
+const float S_CELL_UV = 0.484375;
+const vec4 S_RECT_FLAKE = vec4(S_PAD_UV, 0.5 + S_PAD_UV, S_CELL_UV, S_CELL_UV);
+const vec4 S_RECT_GLINT = vec4(0.5 + S_PAD_UV, 0.5 + S_PAD_UV, S_CELL_UV, S_CELL_UV);
+const vec4 S_RECT_PUFF = vec4(S_PAD_UV, S_PAD_UV, S_CELL_UV, S_CELL_UV);
+
+float sK = aParticleKind;
+float sScaleRand = aParticleSeed1.x;
+vec4 sUvRect = S_RECT_FLAKE;
+float sBaseW = 0.17;
+float sStretch = 1.0;
+vec3 sTint = vec3(1.0);
+float sTwinkle = 1.0;
+float sParticleAlphaScale = 1.0;
+
+if (uStyle < 0.5) {
+  if (sK < 0.80) {
+    sUvRect = S_RECT_GLINT;
+    sBaseW = 0.28 * sScaleRand * uPortraitScale;
+    sStretch = 1.0 + clamp((sScreenSpeed - 14.0) * 0.035, 0.0, 1.15);
+    sTint = vec3(1.0, 0.94, 0.72);
+    sTwinkle = 0.775 + 0.225 * sin(uTime * (sFreq * 1.8) + aParticleSeed1.y);
+  } else {
+    sUvRect = S_RECT_PUFF;
+    sBaseW = 0.135 * sScaleRand * uPortraitScale;
+    sStretch = 1.0 + clamp((sScreenSpeed - 14.0) * 0.03, 0.0, 1.1);
+    sTint = vec3(0.99, 0.99, 1.0);
+    sParticleAlphaScale = 0.80;
+  }
+} else if (uStyle < 1.5) {
+  if (sK < 0.48) {
+    sUvRect = S_RECT_FLAKE;
+    sBaseW = 0.205 * sScaleRand * uPortraitScale;
+    sStretch = 1.0 + clamp((sScreenSpeed - 7.0) * 0.045, 0.0, 1.5);
+    sTint = vec3(0.95, 0.98, 1.0);
+  } else if (sK < 0.88) {
+    sUvRect = S_RECT_PUFF;
+    sBaseW = 0.17 * sScaleRand * uPortraitScale;
+    sStretch = 1.0 + clamp((sScreenSpeed - 5.5) * 0.06, 0.0, 1.75);
+    sTint = vec3(0.93, 0.97, 1.0);
+  } else {
+    sUvRect = S_RECT_GLINT;
+    sBaseW = 0.145 * sScaleRand * uPortraitScale;
+    sStretch = 1.08 + clamp((sScreenSpeed - 4.0) * 0.08, 0.0, 2.2);
+    sTint = vec3(0.90, 0.96, 1.0);
+    sTwinkle = 0.725 + 0.275 * sin(uTime * 3.1 + aParticleSeed1.y);
+  }
+} else {
+  if (sK < 0.62) {
+    sUvRect = S_RECT_PUFF;
+    sBaseW = 0.17 * sScaleRand * uPortraitScale;
+    sStretch = 1.15 + clamp(sScreenSpeed * 0.095 + uBlizzardDim * 0.65 + uWhiteout * 1.0, 0.0, 2.9);
+    sTint = vec3(0.94, 0.97, 1.0);
+  } else if (sK < 0.86) {
+    sUvRect = S_RECT_FLAKE;
+    sBaseW = 0.175 * sScaleRand * uPortraitScale;
+    sStretch = 1.15 + clamp(sScreenSpeed * 0.09 + uBlizzardDim * 0.6 + uWhiteout * 0.9, 0.0, 2.5);
+    sTint = vec3(0.96, 0.99, 1.0);
+    sParticleAlphaScale = 0.94;
+  } else {
+    sUvRect = S_RECT_GLINT;
+    sBaseW = 0.125 * sScaleRand * uPortraitScale;
+    sStretch = 1.4 + clamp(sScreenSpeed * 0.145 + uBlizzardDim * 0.9 + uWhiteout * 1.3, 0.0, 3.8);
+    sTint = vec3(0.92, 0.97, 1.0);
+    sParticleAlphaScale = 0.96;
+  }
+}
+
+vec3 sBaseUp = uCamUp - sAxZ * dot(uCamUp, sAxZ);
+float sBaseUpLen = length(sBaseUp);
+if (sBaseUpLen < 1e-4) {
+  sBaseUp = uCamRight - sAxZ * dot(uCamRight, sAxZ);
+  sBaseUpLen = max(length(sBaseUp), 1e-4);
+}
+sBaseUp /= sBaseUpLen;
+vec3 sPlaneR = cross(sBaseUp, sAxZ);
+
+float sSpin = aParticleSeed1.y + uTime * aParticleSeed1.w;
+vec3 sSpinUp = sBaseUp * cos(sSpin) + sPlaneR * sin(sSpin);
+vec3 sAxY = sSpinUp;
+if (sScreenSpeed > 0.15) {
+  vec3 sVelUp = sProjVel / sScreenSpeed;
+  float sAlignBlend = uStyle > 1.5 ? 0.92 : snowSmootherstep(1.06, 1.48, sStretch);
+  if (sAlignBlend >= 0.999) {
+    sAxY = sVelUp;
+  } else if (sAlignBlend > 0.001) {
+    float sSgn = dot(sSpinUp, sVelUp) < 0.0 ? -1.0 : 1.0;
+    vec3 sMixed = mix(sSpinUp * sSgn, sVelUp, sAlignBlend);
+    sAxY = sMixed / max(length(sMixed), 1e-4);
+  }
+}
+
+vec3 sAxX = cross(sAxY, sAxZ);
+float sLenX = length(sAxX);
+sAxX = sLenX > 1e-5 ? (sAxX / sLenX) : sPlaneR;
+sAxY = cross(sAxZ, sAxX);
+
+float sStreakSoften = 1.0 - clamp((sStretch - 2.2) * 0.08, 0.0, 0.22);
+float sAlpha = clamp(
+  uStyleAlpha * sParticleAlphaScale * sBoxFade * sNearFade * sFarFade * sFogFade * sTwinkle * sStreakSoften,
+  0.0,
+  1.0
+);
+
+#ifdef USE_MAP
+  vMapUv = uv * sUvRect.zw + sUvRect.xy;
+#endif
+vParticleTint = sTint;
+vParticleAlpha = sAlpha;
+
+vec3 transformed = sWorldCenter + sAxX * (position.x * sBaseW) + sAxY * (position.y * (sBaseW * sStretch));`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `vec4 mvPosition = modelViewMatrix * vec4( transformed, 1.0 );
+gl_Position = sAlpha > 0.001 ? ( projectionMatrix * mvPosition ) : vec4( 2.0, 2.0, 2.0, 1.0 );`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying float vParticleAlpha;
+varying vec3 vParticleTint;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+diffuseColor.rgb *= vParticleTint;
+diffuseColor.a *= vParticleAlpha;`,
+      );
+  };
+  mat.customProgramCacheKey = () => cacheKey;
 }
 
 function patchSnowSpriteMaterial(mat: THREE.MeshBasicMaterial, cacheKey: string): void {
@@ -607,24 +899,18 @@ export class SnowVfx {
   readonly fog: THREE.FogExp2;
   readonly skyBottomColor: THREE.Color;
   readonly skyTopColor: THREE.Color;
+  readonly snowGpuUniforms: SnowGpuStreakUniforms;
 
-  // World-space snow particle pool
-  private readonly px = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly py = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly pz = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly initLx = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly initLy = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly initLz = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly fallSpeed = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly sizeScale = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly phase = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly flutterFreq = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly spinSpeed = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly kindRand = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly snowUvRects = new Float32Array(MAX_SNOW_PARTICLES * 4);
-  private readonly snowAlphas = new Float32Array(MAX_SNOW_PARTICLES);
-  private readonly snowUvAttr: THREE.InstancedBufferAttribute;
-  private readonly snowAlphaAttr: THREE.InstancedBufferAttribute;
+  // Static per-instance snow seeds uploaded once to GPU (0 B/frame dynamic upload)
+  private readonly snowSeed0 = new Float32Array(MAX_SNOW_PARTICLES * 4);
+  private readonly snowSeed1 = new Float32Array(MAX_SNOW_PARTICLES * 4);
+  private readonly snowKind = new Float32Array(MAX_SNOW_PARTICLES);
+
+  // Float64 toroidal drift accumulators (rebase-invariant before float32 uniform wrap)
+  private windAccumX = 0;
+  private windAccumY = 0;
+  private windAccumZ = 0;
+  private fallAccumY = 0;
 
   // World-space ground-skimming spindrift curl pool
   private readonly sdPx = new Float32Array(MAX_SPINDRIFT_PARTICLES);
@@ -660,6 +946,30 @@ export class SnowVfx {
   private readonly backgroundColor: THREE.Color;
   private readonly snowMat: THREE.MeshBasicMaterial;
   private readonly spindriftMat: THREE.MeshBasicMaterial;
+  private readonly clipmapStore: ClipmapDataStore | null;
+  private readonly sdSpinesScratch: SpineView[] = [];
+  private lastSdFlipCurlU: boolean | null = null;
+  private lastSdUvFilledCount = 0;
+
+  // Zero-alloc deferred spindrift snapshot (populated when sync(..., deferSpindrift = true))
+  private hasPendingSpindrift = false;
+  private pendingSdStyle: SnowStyleId = 'sunny';
+  private pendingSdDt = 0;
+  private pendingSdWhiteout = 0;
+  private pendingSdPortraitScale = 1;
+  private pendingSdCamPosX = 0;
+  private pendingSdCamPosY = 0;
+  private pendingSdCamPosZ = 0;
+  private pendingSdCenterX = 0;
+  private pendingSdCenterZ = 0;
+  private pendingSdWindX = 0;
+  private pendingSdWindZ = 0;
+  private pendingSdCamRightX = 1;
+  private pendingSdCamRightY = 0;
+  private pendingSdCamRightZ = 0;
+  private pendingSdCamFwdX = 0;
+  private pendingSdCamFwdY = 0;
+  private pendingSdCamFwdZ = -1;
 
   constructor(
     gfx: GraphicsUtils,
@@ -667,12 +977,14 @@ export class SnowVfx {
     dirLight: THREE.DirectionalLight,
     hemiLight: THREE.HemisphereLight,
     sharedUniforms: SharedLightingUniforms,
+    clipmapStore: ClipmapDataStore | null = null,
   ) {
     this.gfx = gfx;
     this.scene = scene;
     this.dirLight = dirLight;
     this.hemiLight = hemiLight;
     this.sharedUniforms = sharedUniforms;
+    this.clipmapStore = clipmapStore;
 
     this.backgroundColor = new THREE.Color(STAGE_SUNNY_BLUE.palette.skyBottom);
     this.skyBottomColor = this.backgroundColor;
@@ -683,16 +995,46 @@ export class SnowVfx {
     this.scene.fog = this.fog;
 
     this.snowTexture = createSnowSpriteTexture(gfx);
+    this.snowGpuUniforms = createSnowGpuStreakUniforms();
 
-    // 1. World-space snow particle InstancedMesh ('SnowVfxStreaks')
+    // Deterministic seeded pool attributes (exact same RNG draw sequence as baseline)
+    const rng = new SeededRng(42019);
+    for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
+      const lx = rng.nextRange(-BOX_W * 0.5, BOX_W * 0.5);
+      const ly = rng.nextRange(-BOX_H * 0.5, BOX_H * 0.5);
+      const lz = rng.nextRange(-BOX_D * 0.5, BOX_D * 0.5);
+      const rawFall = rng.nextRange(4.8, 9.4);
+      const fallSpeed = Math.round(rawFall / FALL_SPEED_STEP) * FALL_SPEED_STEP;
+      const sizeScale = rng.nextRange(0.72, 1.32);
+      const phase = rng.nextRange(0, Math.PI * 2);
+      const flutterFreq = rng.nextRange(1.1, 2.7);
+      const spinSpeed = rng.nextRange(-1.8, 1.8);
+      const kindRand = rng.next();
+
+      const o4 = i * 4;
+      this.snowSeed0[o4] = lx;
+      this.snowSeed0[o4 + 1] = ly;
+      this.snowSeed0[o4 + 2] = lz;
+      this.snowSeed0[o4 + 3] = fallSpeed;
+      this.snowSeed1[o4] = sizeScale;
+      this.snowSeed1[o4 + 1] = phase;
+      this.snowSeed1[o4 + 2] = flutterFreq;
+      this.snowSeed1[o4 + 3] = spinSpeed;
+      this.snowKind[i] = kindRand;
+    }
+
+    // 1. GPU-driven toroidal world-space snow InstancedMesh ('SnowVfxStreaks')
     const quadGeo = new THREE.PlaneGeometry(1, 1);
     quadGeo.name = 'SnowStreakQuadGeo';
-    this.snowUvAttr = new THREE.InstancedBufferAttribute(this.snowUvRects, 4);
-    this.snowUvAttr.setUsage(THREE.DynamicDrawUsage);
-    this.snowAlphaAttr = new THREE.InstancedBufferAttribute(this.snowAlphas, 1);
-    this.snowAlphaAttr.setUsage(THREE.DynamicDrawUsage);
-    quadGeo.setAttribute('aUvRect', this.snowUvAttr);
-    quadGeo.setAttribute('aParticleAlpha', this.snowAlphaAttr);
+    const seed0Attr = new THREE.InstancedBufferAttribute(this.snowSeed0, 4);
+    seed0Attr.setUsage(THREE.StaticDrawUsage);
+    const seed1Attr = new THREE.InstancedBufferAttribute(this.snowSeed1, 4);
+    seed1Attr.setUsage(THREE.StaticDrawUsage);
+    const kindAttr = new THREE.InstancedBufferAttribute(this.snowKind, 1);
+    kindAttr.setUsage(THREE.StaticDrawUsage);
+    quadGeo.setAttribute('aParticleSeed0', seed0Attr);
+    quadGeo.setAttribute('aParticleSeed1', seed1Attr);
+    quadGeo.setAttribute('aParticleKind', kindAttr);
     gfx.markAsCache(quadGeo, 'SnowStreakQuadGeo');
 
     this.snowMat = new THREE.MeshBasicMaterial({
@@ -705,7 +1047,7 @@ export class SnowVfx {
       fog: false,
     });
     this.snowMat.name = 'SnowStreakMaterial';
-    patchSnowSpriteMaterial(this.snowMat, 'snow-vfx-sprite-v1');
+    patchGpuSnowStreakMaterial(this.snowMat, this.snowGpuUniforms, SNOW_GPU_STREAK_CACHE_KEY);
     gfx.markAsCache(this.snowMat, 'SnowStreakMaterial');
 
     this.instancedMesh = gfx.createInstancedMesh(
@@ -718,15 +1060,6 @@ export class SnowVfx {
     this.instancedMesh.castShadow = false;
     this.instancedMesh.receiveShadow = false;
     this.instancedMesh.count = 0;
-
-    // Pre-allocate instanceColor in constructor so sync() performs zero heap allocations.
-    _color.setRGB(1, 1, 1);
-    for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
-      this.instancedMesh.setColorAt(i, _color);
-    }
-    if (this.instancedMesh.instanceColor) {
-      this.instancedMesh.instanceColor.needsUpdate = true;
-    }
     this.scene.add(this.instancedMesh);
 
     // 2. Ground-skimming spindrift curl InstancedMesh ('SnowVfxSpindrift')
@@ -764,40 +1097,15 @@ export class SnowVfx {
     this.spindriftMesh.receiveShadow = false;
     this.spindriftMesh.count = 0;
 
+    _color.setRGB(0.95, 0.98, 1.0);
     for (let i = 0; i < MAX_SPINDRIFT_PARTICLES; i++) {
       this.spindriftMesh.setColorAt(i, _color);
     }
     if (this.spindriftMesh.instanceColor) {
+      this.spindriftMesh.instanceColor.setUsage(THREE.StaticDrawUsage);
       this.spindriftMesh.instanceColor.needsUpdate = true;
     }
     this.scene.add(this.spindriftMesh);
-
-    // Deterministic seeded pool attributes
-    const rng = new SeededRng(42019);
-    const defaultRect = SNOW_SPRITE_UV_RECTS.snowflake;
-    for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
-      const lx = rng.nextRange(-BOX_W * 0.5, BOX_W * 0.5);
-      const ly = rng.nextRange(-BOX_H * 0.5, BOX_H * 0.5);
-      const lz = rng.nextRange(-BOX_D * 0.5, BOX_D * 0.5);
-      this.initLx[i] = lx;
-      this.initLy[i] = ly;
-      this.initLz[i] = lz;
-      this.px[i] = lx;
-      this.py[i] = ly;
-      this.pz[i] = lz;
-      this.fallSpeed[i] = rng.nextRange(4.8, 9.4);
-      this.sizeScale[i] = rng.nextRange(0.72, 1.32);
-      this.phase[i] = rng.nextRange(0, Math.PI * 2);
-      this.flutterFreq[i] = rng.nextRange(1.1, 2.7);
-      this.spinSpeed[i] = rng.nextRange(-1.8, 1.8);
-      this.kindRand[i] = rng.next();
-      const uvIdx = i * 4;
-      this.snowUvRects[uvIdx] = defaultRect.uOffset;
-      this.snowUvRects[uvIdx + 1] = defaultRect.vOffset;
-      this.snowUvRects[uvIdx + 2] = defaultRect.uScale;
-      this.snowUvRects[uvIdx + 3] = defaultRect.vScale;
-      this.snowAlphas[i] = 1;
-    }
 
     const curlRect = SNOW_SPRITE_UV_RECTS.spindriftCurl;
     for (let i = 0; i < MAX_SPINDRIFT_PARTICLES; i++) {
@@ -832,18 +1140,23 @@ export class SnowVfx {
     this.needsWorldSeed = true;
     this.hasPrevCam = false;
     this.simTimeSec = 0;
+    this.windAccumX = 0;
+    this.windAccumY = 0;
+    this.windAccumZ = 0;
+    this.fallAccumY = 0;
+    this.lastSdFlipCurlU = null;
+    this.lastSdUvFilledCount = 0;
+    this.hasPendingSpindrift = false;
   }
 
   /**
-   * Keeps world-space snow particles, spindrift curls, and tracked camera velocity
+   * Keeps GPU toroidal drift accumulators, spindrift curls, and tracked camera velocity
    * continuous across 128 m floating-origin rebases.
    */
   handleWorldRebased(deltaX: number, deltaY: number, deltaZ: number): void {
-    for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
-      this.px[i] = this.px[i]! - deltaX;
-      this.py[i] = this.py[i]! - deltaY;
-      this.pz[i] = this.pz[i]! - deltaZ;
-    }
+    this.windAccumX -= deltaX;
+    this.windAccumY -= deltaY;
+    this.windAccumZ -= deltaZ;
     for (let i = 0; i < MAX_SPINDRIFT_PARTICLES; i++) {
       this.sdPx[i] = this.sdPx[i]! - deltaX;
       this.sdPy[i] = this.sdPy[i]! - deltaY;
@@ -860,10 +1173,12 @@ export class SnowVfx {
     simState: ReadonlySimState,
     camera: THREE.Camera,
     frameDtSec: number,
+    deferSpindrift = false,
   ): void {
-    const dt = Math.min(0.1, Math.max(0, frameDtSec));
+    const dt = clampFinite(frameDtSec, 0, 0.1, 0);
     const snap = this.snapNextSync;
     if (!snap && dt <= 0) {
+      this.hasPendingSpindrift = false;
       return;
     }
     this.snapNextSync = false;
@@ -874,7 +1189,7 @@ export class SnowVfx {
     const weather = simState.activeWeather;
     const stageDef = getStageDef(simState.activeStageId) ?? STAGE_SUNNY_BLUE;
     const palette = stageDef.palette;
-    const blizzardDim = clamp(weather.blizzardDim, 0, 1);
+    const blizzardDim = clampFinite(weather.blizzardDim, 0, 1, 0);
     const lerpAlpha = snap ? 1 : 1 - Math.exp(-9.5 * dt);
 
     // 1. Update shared biome + blizzard dimming uniforms & FogExp2 (clamped >= 65m)
@@ -882,12 +1197,12 @@ export class SnowVfx {
     this.sharedUniforms.uBiomeTint.value.lerp(_biomeTarget, lerpAlpha);
     this.sharedUniforms.uBlizzardDim.value = blizzardDim;
 
-    const clampedFogDist = Math.max(MIN_FOG_DISTANCE_M, weather.fogDistanceM);
+    const clampedFogDist = Math.max(MIN_FOG_DISTANCE_M, finiteOr(weather.fogDistanceM, 180));
     const tr = simState.campaign.transition;
     const whiteout =
-      tr.theme === 'whiteout_angels' ? clamp(tr.whiteoutIntensity, 0, 1) : 0;
+      tr.theme === 'whiteout_angels' ? clampFinite(tr.whiteoutIntensity, 0, 1, 0) : 0;
     const whiteoutDaylight =
-      tr.theme === 'whiteout_angels' ? clamp(tr.whiteoutDaylight, 0, 1) : 1;
+      tr.theme === 'whiteout_angels' ? clampFinite(tr.whiteoutDaylight, 0, 1, 1) : 1;
     const whiteoutCurve = smootherstep(0, 1, whiteout);
     const fogCurve = whiteout > 0.001 ? Math.pow(whiteout, 1.6) : 0;
     const effectiveFogDist =
@@ -904,7 +1219,7 @@ export class SnowVfx {
     _stageSun.set(palette.sunColor);
     _stageAmbient.set(palette.ambientColor);
 
-    const sunsetP = clamp(simState.sunsetProgress ?? 0, 0, 1);
+    const sunsetP = clampFinite(simState.sunsetProgress, 0, 1, 0);
     this.sharedUniforms.uNightProgress.value = sunsetP;
     if (sunsetP > 0.001) {
       applyDayToNightProgression(sunsetP);
@@ -1004,11 +1319,10 @@ export class SnowVfx {
 
     if (this.needsWorldSeed) {
       this.needsWorldSeed = false;
-      for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
-        this.px[i] = centerX + this.initLx[i]!;
-        this.py[i] = centerY + this.initLy[i]!;
-        this.pz[i] = centerZ + this.initLz[i]!;
-      }
+      this.windAccumX = centerX;
+      this.windAccumY = centerY;
+      this.windAccumZ = centerZ;
+      this.fallAccumY = 0;
       for (let i = 0; i < MAX_SPINDRIFT_PARTICLES; i++) {
         this.sdPx[i] = sdCenterX + this.sdInitLx[i]!;
         this.sdPz[i] = sdCenterZ + this.sdInitLz[i]!;
@@ -1027,394 +1341,134 @@ export class SnowVfx {
       Math.max(0, Math.round(baseSnowCount + 300 * whiteout)),
     );
 
-    const aspect = (camera as THREE.PerspectiveCamera).isPerspectiveCamera
-      ? clamp((camera as THREE.PerspectiveCamera).aspect, 0.4, 2.5)
+    const isPersp = (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
+    const aspect = isPersp
+      ? clampFinite((camera as THREE.PerspectiveCamera).aspect, 0.4, 2.5, 16 / 9)
       : 16 / 9;
     const portraitScale = 1 + clamp((1.0 - aspect) / 0.55, 0, 1) * 0.38;
 
-    const baseWindX = weather.windLateral - _camRight.x * 16.5 * whiteout;
+    const windLateral = finiteOr(weather.windLateral, 0);
+    const baseWindX = windLateral - _camRight.x * 16.5 * whiteout;
     const baseWindY = -_camRight.y * 16.5 * whiteout;
     const baseWindZ = -_camRight.z * 16.5 * whiteout;
 
-    // 4. Update world-space toroidal snow volume
+    // 4. Update GPU toroidal snow volume uniforms (O(1) CPU, 0 B/frame GPU bufferSubData)
     if (targetCount > 0) {
-      this.updateSnowParticles(
-        targetCount,
+      const fallMult =
+        style === 'sunny'
+          ? 0.34
+          : style === 'crisp'
+            ? 0.72
+            : 1.15 + whiteout * 0.55;
+      const flutterAmp = style === 'sunny' ? 0.95 : style === 'crisp' ? 2.05 : 3.25;
+      const styleAlpha = style === 'sunny' ? 0.92 : style === 'crisp' ? 0.82 : 0.86;
+
+      this.windAccumX += baseWindX * dt;
+      this.windAccumY += baseWindY * dt;
+      this.windAccumZ += baseWindZ * dt;
+      this.fallAccumY = wrapPositive(this.fallAccumY + fallMult * dt, FALL_ACCUM_PERIOD);
+
+      const u = this.snowGpuUniforms;
+      u.uTime.value = this.simTimeSec;
+      u.uFallAccumY.value = this.fallAccumY;
+      u.uRelDrift.value.set(
+        wrapModuloFast(this.windAccumX - centerX, BOX_W, BOX_W * 0.5, INV_BOX_W),
+        wrapModuloFast(this.windAccumY - centerY, BOX_H, BOX_H * 0.5, INV_BOX_H),
+        wrapModuloFast(this.windAccumZ - centerZ, BOX_D, BOX_D * 0.5, INV_BOX_D),
+      );
+      u.uCenterPos.value.set(centerX, centerY, centerZ);
+      u.uCamPos.value.set(camPosX, camPosY, camPosZ);
+      u.uCamVel.value.set(camVx, camVy, camVz);
+      u.uCamRight.value.copy(_camRight);
+      u.uCamUp.value.copy(_camUp);
+      u.uCamFwd.value.copy(_camForward);
+      u.uBaseWind.value.set(baseWindX, baseWindY, baseWindZ);
+      u.uStyle.value = style === 'sunny' ? 0 : style === 'crisp' ? 1 : 2;
+      u.uFallMult.value = fallMult;
+      u.uFlutterAmp.value = flutterAmp;
+      u.uStyleAlpha.value = styleAlpha;
+      u.uFogDensity.value = this.fog.density;
+      u.uBlizzardDim.value = blizzardDim;
+      u.uWhiteout.value = whiteout;
+      u.uPortraitScale.value = portraitScale;
+      this.instancedMesh.count = targetCount;
+    } else {
+      this.instancedMesh.count = 0;
+    }
+
+    // 5. Update ground-skimming spindrift wisps (or defer until after ClipmapDataStore.update())
+    if (deferSpindrift) {
+      this.hasPendingSpindrift = true;
+      this.pendingSdStyle = style;
+      this.pendingSdDt = dt;
+      this.pendingSdWhiteout = whiteout;
+      this.pendingSdPortraitScale = portraitScale;
+      this.pendingSdCamPosX = camPosX;
+      this.pendingSdCamPosY = camPosY;
+      this.pendingSdCamPosZ = camPosZ;
+      this.pendingSdCenterX = sdCenterX;
+      this.pendingSdCenterZ = sdCenterZ;
+      this.pendingSdWindX = baseWindX;
+      this.pendingSdWindZ = baseWindZ;
+      this.pendingSdCamRightX = _camRight.x;
+      this.pendingSdCamRightY = _camRight.y;
+      this.pendingSdCamRightZ = _camRight.z;
+      this.pendingSdCamFwdX = _camForward.x;
+      this.pendingSdCamFwdY = _camForward.y;
+      this.pendingSdCamFwdZ = _camForward.z;
+    } else {
+      this.hasPendingSpindrift = false;
+      this.updateSpindriftWisps(
+        simState,
         style,
         dt,
-        blizzardDim,
         whiteout,
         portraitScale,
         camPosX,
         camPosY,
         camPosZ,
-        camVx,
-        camVy,
-        camVz,
-        centerX,
-        centerY,
-        centerZ,
+        sdCenterX,
+        sdCenterZ,
         baseWindX,
-        baseWindY,
         baseWindZ,
+        _camRight.x,
+        _camRight.y,
+        _camRight.z,
+        _camForward.x,
+        _camForward.y,
+        _camForward.z,
       );
-    } else {
-      this.instancedMesh.count = 0;
     }
-
-    // 5. Update ground-skimming spindrift wisps
-    this.updateSpindriftWisps(
-      simState,
-      style,
-      dt,
-      whiteout,
-      portraitScale,
-      camPosX,
-      camPosY,
-      camPosZ,
-      sdCenterX,
-      sdCenterZ,
-      baseWindX,
-      baseWindZ,
-    );
   }
 
-  private updateSnowParticles(
-    targetCount: number,
-    style: SnowStyleId,
-    dt: number,
-    blizzardDim: number,
-    whiteout: number,
-    portraitScale: number,
-    camPosX: number,
-    camPosY: number,
-    camPosZ: number,
-    camVx: number,
-    camVy: number,
-    camVz: number,
-    centerX: number,
-    centerY: number,
-    centerZ: number,
-    baseWindX: number,
-    baseWindY: number,
-    baseWindZ: number,
-  ): void {
-    const halfW = BOX_W * 0.5;
-    const halfH = BOX_H * 0.5;
-    const halfD = BOX_D * 0.5;
-
-    const fallMult =
-      style === 'sunny'
-        ? 0.34
-        : style === 'crisp'
-          ? 0.72
-          : 1.15 + whiteout * 0.55;
-    const flutterAmp = style === 'sunny' ? 0.95 : style === 'crisp' ? 2.05 : 3.25;
-    const styleAlpha = style === 'sunny' ? 0.92 : style === 'crisp' ? 0.82 : 0.86;
-    const fogDensity = this.fog.density;
-
-    const rectFlake = SNOW_SPRITE_UV_RECTS.snowflake;
-    const rectGlint = SNOW_SPRITE_UV_RECTS.starGlint;
-    const rectPuff = SNOW_SPRITE_UV_RECTS.snowPuff;
-
-    const simT = this.simTimeSec;
-    const camRightX = _camRight.x;
-    const camRightY = _camRight.y;
-    const camRightZ = _camRight.z;
-    const camUpX = _camUp.x;
-    const camUpY = _camUp.y;
-    const camUpZ = _camUp.z;
-    const camFwdX = _camForward.x;
-    const camFwdY = _camForward.y;
-    const camFwdZ = _camForward.z;
-    const te = _mat4.elements;
-
-    for (let i = 0; i < targetCount; i++) {
-      const ph = simT * this.flutterFreq[i]! + this.phase[i]!;
-      const flutterVx = Math.cos(ph) * flutterAmp;
-      const flutterVy = Math.sin(ph * 1.17 + 0.5) * flutterAmp * 0.25;
-      const flutterVz = Math.sin(ph * 0.83 + 1.3) * flutterAmp;
-
-      const pvx = baseWindX + flutterVx;
-      const pvy = baseWindY - this.fallSpeed[i]! * fallMult + flutterVy;
-      const pvz = baseWindZ + flutterVz;
-
-      // Advance true world-space position & wrap toroidally around forward-biased camera box
-      const dx = wrapModulo(this.px[i]! + pvx * dt - centerX, BOX_W);
-      const dy = wrapModulo(this.py[i]! + pvy * dt - centerY, BOX_H);
-      const dz = wrapModulo(this.pz[i]! + pvz * dt - centerZ, BOX_D);
-      const wx = centerX + dx;
-      const wy = centerY + dy;
-      const wz = centerZ + dz;
-      this.px[i] = wx;
-      this.py[i] = wy;
-      this.pz[i] = wz;
-
-      // Distance & camera-facing vector from particle toward camera lens
-      const toCamXRaw = camPosX - wx;
-      const toCamYRaw = camPosY - wy;
-      const toCamZRaw = camPosZ - wz;
-      const dist = Math.hypot(toCamXRaw, toCamYRaw, toCamZRaw);
-
-      let axZ_x: number;
-      let axZ_y: number;
-      let axZ_z: number;
-      if (dist > 1e-4) {
-        const invDist = 1 / dist;
-        axZ_x = toCamXRaw * invDist;
-        axZ_y = toCamYRaw * invDist;
-        axZ_z = toCamZRaw * invDist;
-      } else {
-        axZ_x = -camFwdX;
-        axZ_y = -camFwdY;
-        axZ_z = -camFwdZ;
-      }
-
-      // Smooth ambient alpha fading: box edges (0.74..1.0), near-lens (2.0..4.4m), far (22..32m), and scene fog blend
-      const edgeNorm = Math.max(
-        Math.abs(dx) / halfW,
-        Math.abs(dy) / halfH,
-        Math.abs(dz) / halfD,
-      );
-      const boxFade = 1 - smootherstep(0.74, 1.0, edgeNorm);
-      const nearFade = smootherstep(2.0, 4.4, dist);
-      const farFade = 1 - smootherstep(22.0, 32.0, dist);
-      const fogArg = fogDensity * dist * 0.72;
-      const fogFade = Math.exp(-(fogArg * fogArg));
-
-      // Apparent velocity (V_particle - V_camera) projected onto billboard plane perpendicular to axZ
-      const relVx = pvx - camVx;
-      const relVy = pvy - camVy;
-      const relVz = pvz - camVz;
-      const relDotZ = relVx * axZ_x + relVy * axZ_y + relVz * axZ_z;
-      const projVx = relVx - axZ_x * relDotZ;
-      const projVy = relVy - axZ_y * relDotZ;
-      const projVz = relVz - axZ_z * relDotZ;
-      const screenSpeed = Math.hypot(projVx, projVy, projVz);
-
-      // Pick sprite cell, tint, base size, twinkle, and velocity stretch per stage style
-      const k = this.kindRand[i]!;
-      const scaleRand = this.sizeScale[i]!;
-      let rect: SnowSpriteUvRect;
-      let baseW: number;
-      let stretch: number;
-      let cr: number;
-      let cg: number;
-      let cb: number;
-      let twinkle = 1;
-      let particleAlphaScale = 1;
-
-      if (style === 'sunny') {
-        if (k < 0.80) {
-          // Gentle sunlit champagne-gold & ivory 4-point diamond-dust star glint
-          rect = rectGlint;
-          baseW = 0.28 * scaleRand * portraitScale;
-          stretch = 1 + clamp((screenSpeed - 14.0) * 0.035, 0, 1.15);
-          cr = 1.0;
-          cg = 0.94;
-          cb = 0.72;
-          twinkle = 0.775 + 0.225 * Math.sin(simT * (this.flutterFreq[i]! * 1.8) + this.phase[i]!);
-        } else {
-          // Subtle airborne sunlit snow mote
-          rect = rectPuff;
-          baseW = 0.135 * scaleRand * portraitScale;
-          stretch = 1 + clamp((screenSpeed - 14.0) * 0.03, 0, 1.1);
-          cr = 0.99;
-          cg = 0.99;
-          cb = 1.0;
-          particleAlphaScale = 0.80;
-        }
-      } else if (style === 'crisp') {
-        if (k < 0.48) {
-          // Restrained Nordic paper-cut 6-point fluttering snowflake
-          rect = rectFlake;
-          baseW = 0.205 * scaleRand * portraitScale;
-          stretch = 1 + clamp((screenSpeed - 7.0) * 0.045, 0, 1.5);
-          cr = 0.95;
-          cg = 0.98;
-          cb = 1.0;
-        } else if (k < 0.88) {
-          // Simple soft alpine snow pellet
-          rect = rectPuff;
-          baseW = 0.17 * scaleRand * portraitScale;
-          stretch = 1 + clamp((screenSpeed - 5.5) * 0.06, 0, 1.75);
-          cr = 0.93;
-          cg = 0.97;
-          cb = 1.0;
-        } else {
-          // Subtle crystalline ice glint / light streak
-          rect = rectGlint;
-          baseW = 0.145 * scaleRand * portraitScale;
-          stretch = 1.08 + clamp((screenSpeed - 4.0) * 0.08, 0, 2.2);
-          cr = 0.90;
-          cg = 0.96;
-          cb = 1.0;
-          twinkle = 0.725 + 0.275 * Math.sin(simT * 3.1 + this.phase[i]!);
-        }
-      } else {
-        // Blizzard / whiteout: dense simple soft snow pellets + subtle flakes + wind-elongated streaks
-        if (k < 0.62) {
-          rect = rectPuff;
-          baseW = 0.17 * scaleRand * portraitScale;
-          stretch = 1.15 + clamp(screenSpeed * 0.095 + blizzardDim * 0.65 + whiteout * 1.0, 0, 2.9);
-          cr = 0.94;
-          cg = 0.97;
-          cb = 1.0;
-        } else if (k < 0.86) {
-          rect = rectFlake;
-          baseW = 0.175 * scaleRand * portraitScale;
-          stretch = 1.15 + clamp(screenSpeed * 0.09 + blizzardDim * 0.6 + whiteout * 0.9, 0, 2.5);
-          cr = 0.96;
-          cg = 0.99;
-          cb = 1.0;
-          particleAlphaScale = 0.94;
-        } else {
-          rect = rectGlint;
-          baseW = 0.125 * scaleRand * portraitScale;
-          stretch = 1.4 + clamp(screenSpeed * 0.145 + blizzardDim * 0.9 + whiteout * 1.3, 0, 3.8);
-          cr = 0.92;
-          cg = 0.97;
-          cb = 1.0;
-          particleAlphaScale = 0.96;
-        }
-      }
-
-      // Compute billboard local +Y (screen-projected apparent velocity blended with gentle flake spin)
-      let baseUpX: number;
-      let baseUpY: number;
-      let baseUpZ: number;
-      const upDotZ = camUpX * axZ_x + camUpY * axZ_y + camUpZ * axZ_z;
-      baseUpX = camUpX - axZ_x * upDotZ;
-      baseUpY = camUpY - axZ_y * upDotZ;
-      baseUpZ = camUpZ - axZ_z * upDotZ;
-      let baseUpLen = Math.hypot(baseUpX, baseUpY, baseUpZ);
-      if (baseUpLen < 1e-4) {
-        const rightDotZ = camRightX * axZ_x + camRightY * axZ_y + camRightZ * axZ_z;
-        baseUpX = camRightX - axZ_x * rightDotZ;
-        baseUpY = camRightY - axZ_y * rightDotZ;
-        baseUpZ = camRightZ - axZ_z * rightDotZ;
-        baseUpLen = Math.hypot(baseUpX, baseUpY, baseUpZ) || 1;
-      }
-      baseUpX /= baseUpLen;
-      baseUpY /= baseUpLen;
-      baseUpZ /= baseUpLen;
-
-      // Orthogonal screen-plane right vector for smooth flake tumble rotation
-      const planeRX = baseUpY * axZ_z - baseUpZ * axZ_y;
-      const planeRY = baseUpZ * axZ_x - baseUpX * axZ_z;
-      const planeRZ = baseUpX * axZ_y - baseUpY * axZ_x;
-
-      const spinAngle = this.phase[i]! + simT * this.spinSpeed[i]!;
-      const cosS = Math.cos(spinAngle);
-      const sinS = Math.sin(spinAngle);
-      const spinUpX = baseUpX * cosS + planeRX * sinS;
-      const spinUpY = baseUpY * cosS + planeRY * sinS;
-      const spinUpZ = baseUpZ * cosS + planeRZ * sinS;
-
-      let axY_x: number;
-      let axY_y: number;
-      let axY_z: number;
-      if (screenSpeed > 0.15) {
-        const invSpd = 1 / screenSpeed;
-        const velUpX = projVx * invSpd;
-        const velUpY = projVy * invSpd;
-        const velUpZ = projVz * invSpd;
-        const alignBlend = style === 'blizzard'
-          ? 0.92
-          : smootherstep(1.06, 1.48, stretch);
-        if (alignBlend >= 0.999) {
-          axY_x = velUpX;
-          axY_y = velUpY;
-          axY_z = velUpZ;
-        } else if (alignBlend <= 0.001) {
-          axY_x = spinUpX;
-          axY_y = spinUpY;
-          axY_z = spinUpZ;
-        } else {
-          // Ensure shortest-arc blend by aligning spinUp hemisphere with velUp
-          const dotSign =
-            spinUpX * velUpX + spinUpY * velUpY + spinUpZ * velUpZ < 0 ? -1 : 1;
-          axY_x = lerp(spinUpX * dotSign, velUpX, alignBlend);
-          axY_y = lerp(spinUpY * dotSign, velUpY, alignBlend);
-          axY_z = lerp(spinUpZ * dotSign, velUpZ, alignBlend);
-          const lenY = Math.hypot(axY_x, axY_y, axY_z) || 1;
-          axY_x /= lenY;
-          axY_y /= lenY;
-          axY_z /= lenY;
-        }
-      } else {
-        axY_x = spinUpX;
-        axY_y = spinUpY;
-        axY_z = spinUpZ;
-      }
-
-      // Complete right-handed orthonormal basis: axisX = normalize(cross(axisY, axisZ))
-      let axX_x = axY_y * axZ_z - axY_z * axZ_y;
-      let axX_y = axY_z * axZ_x - axY_x * axZ_z;
-      let axX_z = axY_x * axZ_y - axY_y * axZ_x;
-      const lenX = Math.hypot(axX_x, axX_y, axX_z);
-      if (lenX > 1e-5) {
-        const invX = 1 / lenX;
-        axX_x *= invX;
-        axX_y *= invX;
-        axX_z *= invX;
-      } else {
-        axX_x = planeRX;
-        axX_y = planeRY;
-        axX_z = planeRZ;
-      }
-      // Exact re-orthogonalized axisY = cross(axisZ, axisX)
-      axY_x = axZ_y * axX_z - axZ_z * axX_y;
-      axY_y = axZ_z * axX_x - axZ_x * axX_z;
-      axY_z = axZ_x * axX_y - axZ_y * axX_x;
-
-      const sx = baseW;
-      const sy = baseW * stretch;
-
-      // Column-major instance matrix (elements[12..14] hold exact world translation)
-      te[0] = axX_x * sx;
-      te[1] = axX_y * sx;
-      te[2] = axX_z * sx;
-      te[3] = 0;
-      te[4] = axY_x * sy;
-      te[5] = axY_y * sy;
-      te[6] = axY_z * sy;
-      te[7] = 0;
-      te[8] = axZ_x;
-      te[9] = axZ_y;
-      te[10] = axZ_z;
-      te[11] = 0;
-      te[12] = wx;
-      te[13] = wy;
-      te[14] = wz;
-      te[15] = 1;
-      this.instancedMesh.setMatrixAt(i, _mat4);
-
-      _color.setRGB(cr, cg, cb);
-      this.instancedMesh.setColorAt(i, _color);
-
-      const uvIdx = i * 4;
-      this.snowUvRects[uvIdx] = rect.uOffset;
-      this.snowUvRects[uvIdx + 1] = rect.vOffset;
-      this.snowUvRects[uvIdx + 2] = rect.uScale;
-      this.snowUvRects[uvIdx + 3] = rect.vScale;
-
-      // Slightly soften alpha on very long streaks so driving storm snow feels silky, not solid bars
-      const streakSoften = 1 - clamp((stretch - 2.2) * 0.08, 0, 0.22);
-      this.snowAlphas[i] = clamp(
-        styleAlpha * particleAlphaScale * boxFade * nearFade * farFade * fogFade * twinkle * streakSoften,
-        0,
-        1,
-      );
-    }
-
-    this.instancedMesh.count = targetCount;
-    this.instancedMesh.instanceMatrix.needsUpdate = true;
-    if (this.instancedMesh.instanceColor) {
-      this.instancedMesh.instanceColor.needsUpdate = true;
-    }
-    this.snowUvAttr.needsUpdate = true;
-    this.snowAlphaAttr.needsUpdate = true;
+  /**
+   * Executes a spindrift wisp pass deferred by `sync(..., deferSpindrift = true)`.
+   * Calling this right after `ClipmapDataStore.update()` guarantees the L0 CPU height
+   * mirror is already synced to the current `fieldRevision`, eliminating 1-frame fallback lag.
+   */
+  flushDeferredSpindrift(simState: ReadonlySimState): void {
+    if (!this.hasPendingSpindrift) return;
+    this.hasPendingSpindrift = false;
+    this.updateSpindriftWisps(
+      simState,
+      this.pendingSdStyle,
+      this.pendingSdDt,
+      this.pendingSdWhiteout,
+      this.pendingSdPortraitScale,
+      this.pendingSdCamPosX,
+      this.pendingSdCamPosY,
+      this.pendingSdCamPosZ,
+      this.pendingSdCenterX,
+      this.pendingSdCenterZ,
+      this.pendingSdWindX,
+      this.pendingSdWindZ,
+      this.pendingSdCamRightX,
+      this.pendingSdCamRightY,
+      this.pendingSdCamRightZ,
+      this.pendingSdCamFwdX,
+      this.pendingSdCamFwdY,
+      this.pendingSdCamFwdZ,
+    );
   }
 
   private updateSpindriftWisps(
@@ -1430,21 +1484,27 @@ export class SnowVfx {
     sdCenterZ: number,
     baseWindX: number,
     baseWindZ: number,
+    camRightX: number,
+    camRightY: number,
+    camRightZ: number,
+    camFwdX: number,
+    camFwdY: number,
+    camFwdZ: number,
   ): void {
     const weather = simState.activeWeather;
-    const windSpeed = Math.hypot(baseWindX, baseWindZ);
+    const windSpeed = Math.sqrt(baseWindX * baseWindX + baseWindZ * baseWindZ);
+    const blizzardIntensity = clampFinite(weather.blizzardIntensity, 0, 1, 0);
 
     let targetCount = 0;
     let strength = 0;
     if (style === 'blizzard') {
-      const stormBoost = Math.max(weather.blizzardIntensity, whiteout);
+      const stormBoost = Math.max(blizzardIntensity, whiteout);
       targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, Math.round(56 + 16 * stormBoost));
       strength = clamp(0.72 + 0.22 * stormBoost, 0, 0.94);
     } else if (style === 'crisp') {
       targetCount = Math.min(MAX_SPINDRIFT_PARTICLES, 36);
       strength = 0.54;
     } else if (weather.snowParticleCount > 0 && windSpeed > 3.2) {
-      // Subtle wisps only if sunny stage experiences a gusty crosswind; off in calm sunny
       targetCount = 10;
       strength = clamp((windSpeed - 3.2) * 0.1, 0.1, 0.24);
     }
@@ -1459,31 +1519,65 @@ export class SnowVfx {
 
     const halfW = SPINDRIFT_BOX_W * 0.5;
     const halfD = SPINDRIFT_BOX_D * 0.5;
+    const invHalfW = 1 / halfW;
+    const invHalfD = 1 / halfD;
     const simT = this.simTimeSec;
     const field = simState.mountainField;
-    const fallbackGroundY = simState.currSkier.groundY;
+    const fallbackGroundY = finiteOr(simState.currSkier.groundY, 0);
 
-    // Ensure noticeable wind skim even on mild breezes
+    // Check ClipmapDataStore L0 mirror readiness once per frame; otherwise pre-collect candidate spines once
+    const clipStore = this.clipmapStore;
+    const canUseClipmapL0 =
+      field !== undefined &&
+      clipStore !== null &&
+      clipStore.isL0MirrorSynced(field.worldSeed, field.fieldRevision);
+    const fieldOffX = field ? field.originOffsetX : 0;
+    const fieldOffY = field ? field.originOffsetY : 0;
+    const fieldOffZ = field ? field.originOffsetZ : 0;
+
+    let candidateSpines: SpineView[] | undefined;
+    if (field && !canUseClipmapL0 && typeof field.collectSpinesInBounds === 'function') {
+      this.sdSpinesScratch.length = 0;
+      field.collectSpinesInBounds(
+        sdCenterX - halfW,
+        sdCenterX + halfW,
+        sdCenterZ - halfD,
+        sdCenterZ + halfD,
+        16,
+        this.sdSpinesScratch,
+      );
+      if (this.sdSpinesScratch.length > 0) {
+        candidateSpines = this.sdSpinesScratch;
+      }
+    }
+
     const driftScale = style === 'blizzard' ? 0.78 : 0.62;
     const sdWindX = baseWindX * driftScale + (Math.abs(baseWindX) < 0.8 ? 1.8 : 0);
     const sdWindZ = baseWindZ * driftScale;
 
     // Flip calligraphic curl horizontally when wind blows right-to-left across camera screen
-    const windScreenRight = sdWindX * _camRight.x + sdWindZ * _camRight.z;
+    const windScreenRight = sdWindX * camRightX + sdWindZ * camRightZ;
     const flipCurlU = windScreenRight < 0;
-    const curlRect = SNOW_SPRITE_UV_RECTS.spindriftCurl;
-    const uvOffX = flipCurlU ? curlRect.uOffset + curlRect.uScale : curlRect.uOffset;
-    const uvScaleX = flipCurlU ? -curlRect.uScale : curlRect.uScale;
+    if (this.lastSdFlipCurlU !== flipCurlU || targetCount > this.lastSdUvFilledCount) {
+      const curlRect = SNOW_SPRITE_UV_RECTS.spindriftCurl;
+      const uvOffX = flipCurlU ? curlRect.uOffset + curlRect.uScale : curlRect.uOffset;
+      const uvScaleX = flipCurlU ? -curlRect.uScale : curlRect.uScale;
+      for (let i = 0; i < targetCount; i++) {
+        const uvIdx = i * 4;
+        this.sdUvRects[uvIdx] = uvOffX;
+        this.sdUvRects[uvIdx + 1] = curlRect.vOffset;
+        this.sdUvRects[uvIdx + 2] = uvScaleX;
+        this.sdUvRects[uvIdx + 3] = curlRect.vScale;
+      }
+      this.lastSdFlipCurlU = flipCurlU;
+      this.lastSdUvFilledCount = targetCount;
+      markAttributeUploadRange(this.sdUvAttr, 0, targetCount * 4);
+    }
 
     const sdPortraitScale = 1 + (portraitScale - 1) * 0.5;
     const sizeMult = (style === 'blizzard' ? 1.18 + whiteout * 0.22 : 0.94) * sdPortraitScale;
-    const camRightX = _camRight.x;
-    const camRightY = _camRight.y;
-    const camRightZ = _camRight.z;
-    const camFwdX = _camForward.x;
-    const camFwdY = _camForward.y;
-    const camFwdZ = _camForward.z;
-    const te = _mat4.elements;
+    const matArr = this.spindriftMesh.instanceMatrix.array as Float32Array;
+    const sdAlphaArr = this.sdAlphas;
 
     for (let i = 0; i < targetCount; i++) {
       const ph = simT * this.sdFreq[i]! + this.sdPhase[i]!;
@@ -1491,12 +1585,36 @@ export class SnowVfx {
       const swirlX = Math.cos(ph) * 0.85;
       const swirlZ = Math.sin(ph * 0.78 + 1.1) * 0.65;
 
-      const dx = wrapModulo(this.sdPx[i]! + (sdWindX * spdScale + swirlX) * dt - sdCenterX, SPINDRIFT_BOX_W);
-      const dz = wrapModulo(this.sdPz[i]! + (sdWindZ * spdScale + swirlZ) * dt - sdCenterZ, SPINDRIFT_BOX_D);
+      const dx = wrapModuloFast(
+        this.sdPx[i]! + (sdWindX * spdScale + swirlX) * dt - sdCenterX,
+        SPINDRIFT_BOX_W,
+        halfW,
+        INV_SPINDRIFT_BOX_W,
+      );
+      const dz = wrapModuloFast(
+        this.sdPz[i]! + (sdWindZ * spdScale + swirlZ) * dt - sdCenterZ,
+        SPINDRIFT_BOX_D,
+        halfD,
+        INV_SPINDRIFT_BOX_D,
+      );
       const wx = sdCenterX + dx;
       const wz = sdCenterZ + dz;
 
-      const groundY = field ? field.evaluateHeight(wx, wz) : fallbackGroundY;
+      let groundY = fallbackGroundY;
+      if (field) {
+        if (canUseClipmapL0 && clipStore) {
+          const mirrorAbsY = clipStore.trySampleRefinedL0HeightAbs(
+            wx + fieldOffX,
+            wz + fieldOffZ,
+          );
+          groundY = Number.isFinite(mirrorAbsY)
+            ? mirrorAbsY - fieldOffY
+            : field.evaluateHeight(wx, wz, candidateSpines);
+        } else {
+          groundY = field.evaluateHeight(wx, wz, candidateSpines);
+        }
+      }
+
       const hoverM = clamp(
         this.sdHoverM[i]! + Math.sin(ph * 1.15) * 0.14,
         SPINDRIFT_MIN_HOVER_M,
@@ -1511,7 +1629,7 @@ export class SnowVfx {
       const toCamXRaw = camPosX - wx;
       const toCamYRaw = camPosY - wy;
       const toCamZRaw = camPosZ - wz;
-      const dist = Math.hypot(toCamXRaw, toCamYRaw, toCamZRaw);
+      const dist = Math.sqrt(toCamXRaw * toCamXRaw + toCamYRaw * toCamYRaw + toCamZRaw * toCamZRaw);
 
       let axZ_x: number;
       let axZ_y: number;
@@ -1527,11 +1645,10 @@ export class SnowVfx {
         axZ_z = -camFwdZ;
       }
 
-      // Keep calligraphic spindrift curl upright relative to world +Y, facing camera
       let axY_x = -axZ_x * axZ_y;
       let axY_y = 1 - axZ_y * axZ_y;
       let axY_z = -axZ_z * axZ_y;
-      const lenY = Math.hypot(axY_x, axY_y, axY_z);
+      const lenY = Math.sqrt(axY_x * axY_x + axY_y * axY_y + axY_z * axY_z);
       if (lenY > 1e-4) {
         const invY = 1 / lenY;
         axY_x *= invY;
@@ -1546,7 +1663,7 @@ export class SnowVfx {
       let axX_x = axY_y * axZ_z - axY_z * axZ_y;
       let axX_y = axY_z * axZ_x - axY_x * axZ_z;
       let axX_z = axY_x * axZ_y - axY_y * axZ_x;
-      const lenX = Math.hypot(axX_x, axX_y, axX_z);
+      const lenX = Math.sqrt(axX_x * axX_x + axX_y * axX_y + axX_z * axX_z);
       if (lenX > 1e-5) {
         const invX = 1 / lenX;
         axX_x *= invX;
@@ -1561,7 +1678,6 @@ export class SnowVfx {
       axY_y = axZ_z * axX_x - axZ_x * axX_z;
       axY_z = axZ_x * axX_y - axZ_y * axX_x;
 
-      // Gentle gust roll so horizontal curls billow naturally across terrain
       const roll = Math.sin(ph * 0.7) * 0.09;
       const cosR = Math.cos(roll);
       const sinR = Math.sin(roll);
@@ -1575,40 +1691,31 @@ export class SnowVfx {
       const sx = this.sdWidth[i]! * sizeMult;
       const sy = this.sdHeight[i]! * sizeMult;
 
-      te[0] = rAxX_x * sx;
-      te[1] = rAxX_y * sx;
-      te[2] = rAxX_z * sx;
-      te[3] = 0;
-      te[4] = rAxY_x * sy;
-      te[5] = rAxY_y * sy;
-      te[6] = rAxY_z * sy;
-      te[7] = 0;
-      te[8] = axZ_x;
-      te[9] = axZ_y;
-      te[10] = axZ_z;
-      te[11] = 0;
-      te[12] = wx;
-      te[13] = wy;
-      te[14] = wz;
-      te[15] = 1;
-      this.spindriftMesh.setMatrixAt(i, _mat4);
+      const mo = i * 16;
+      matArr[mo] = rAxX_x * sx;
+      matArr[mo + 1] = rAxX_y * sx;
+      matArr[mo + 2] = rAxX_z * sx;
+      matArr[mo + 3] = 0;
+      matArr[mo + 4] = rAxY_x * sy;
+      matArr[mo + 5] = rAxY_y * sy;
+      matArr[mo + 6] = rAxY_z * sy;
+      matArr[mo + 7] = 0;
+      matArr[mo + 8] = axZ_x;
+      matArr[mo + 9] = axZ_y;
+      matArr[mo + 10] = axZ_z;
+      matArr[mo + 11] = 0;
+      matArr[mo + 12] = wx;
+      matArr[mo + 13] = wy;
+      matArr[mo + 14] = wz;
+      matArr[mo + 15] = 1;
 
-      _color.setRGB(0.95, 0.98, 1.0);
-      this.spindriftMesh.setColorAt(i, _color);
-
-      const uvIdx = i * 4;
-      this.sdUvRects[uvIdx] = uvOffX;
-      this.sdUvRects[uvIdx + 1] = curlRect.vOffset;
-      this.sdUvRects[uvIdx + 2] = uvScaleX;
-      this.sdUvRects[uvIdx + 3] = curlRect.vScale;
-
-      const edgeNorm = Math.max(Math.abs(dx) / halfW, Math.abs(dz) / halfD);
+      const edgeNorm = Math.max(Math.abs(dx) * invHalfW, Math.abs(dz) * invHalfD);
       const boxFade = 1 - smootherstep(0.68, 1.0, edgeNorm);
       const nearFade = smootherstep(2.4, 5.5, dist);
       const farFade = 1 - smootherstep(24.0, 38.0, dist);
       const gustPulse = 0.68 + 0.32 * Math.sin(ph);
 
-      this.sdAlphas[i] = clamp(
+      sdAlphaArr[i] = clamp(
         strength * 0.74 * boxFade * nearFade * farFade * gustPulse,
         0,
         1,
@@ -1616,12 +1723,8 @@ export class SnowVfx {
     }
 
     this.spindriftMesh.count = targetCount;
-    this.spindriftMesh.instanceMatrix.needsUpdate = true;
-    if (this.spindriftMesh.instanceColor) {
-      this.spindriftMesh.instanceColor.needsUpdate = true;
-    }
-    this.sdUvAttr.needsUpdate = true;
-    this.sdAlphaAttr.needsUpdate = true;
+    markAttributeUploadRange(this.spindriftMesh.instanceMatrix, 0, targetCount * 16);
+    markAttributeUploadRange(this.sdAlphaAttr, 0, targetCount);
   }
 
   dispose(): void {

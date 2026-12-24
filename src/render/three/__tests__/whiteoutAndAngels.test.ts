@@ -411,15 +411,14 @@ describe('WhiteoutStormVfx & Sprite TransitionAngels', () => {
     const streakMat = snowVfx.instancedMesh.material as THREE.MeshBasicMaterial;
     expect(streakMat.color.r).toBeLessThan(0.35);
 
-    // Passing dt = 0 freezes fog density & snow streak positions cleanly
+    // Passing dt = 0 freezes fog density & GPU snow streak drift cleanly
     const frozenDensity = snowVfx.fog.density;
-    const frozenSnowMat = new THREE.Matrix4();
-    snowVfx.instancedMesh.getMatrixAt(0, frozenSnowMat);
+    const frozenTime = snowVfx.snowGpuUniforms.uTime.value;
+    const frozenDriftY = snowVfx.snowGpuUniforms.uRelDrift.value.y;
     snowVfx.sync(calm, camera, 0);
-    const afterFrozenSnowMat = new THREE.Matrix4();
-    snowVfx.instancedMesh.getMatrixAt(0, afterFrozenSnowMat);
     expect(snowVfx.fog.density).toBe(frozenDensity);
-    expect(afterFrozenSnowMat.elements[13]).toBe(frozenSnowMat.elements[13]);
+    expect(snowVfx.snowGpuUniforms.uTime.value).toBe(frozenTime);
+    expect(snowVfx.snowGpuUniforms.uRelDrift.value.y).toBe(frozenDriftY);
 
     const storm = makeTransitionSimState({
       whiteoutIntensity: 1.0,

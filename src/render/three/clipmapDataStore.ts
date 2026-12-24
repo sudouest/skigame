@@ -454,6 +454,52 @@ export class ClipmapDataStore {
   }
 
   /**
+   * Returns true iff L0 CPU mirror is initialized, matches `worldSeed` and `fieldRevision`,
+   * and has no pending L0 dirty invalidations queued.
+   */
+  isL0MirrorSynced(worldSeed: number, fieldRevision: number): boolean {
+    if (
+      !this.layerInitialized[0] ||
+      this.lastWorldSeed !== worldSeed ||
+      this.lastFieldRevision !== fieldRevision
+    ) {
+      return false;
+    }
+    for (let i = 0; i < this.dirtyQueueCount; i++) {
+      if (this.dirtyQueue[i]!.layer === 0) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Bilinearly samples L0 CPU mirror height at absolute `(absX, absZ)` when the surrounding
+   * 2x2 texel footprint is committed and refined. Returns `NaN` if unrefined/uncommitted.
+   * Caller should pre-check `isL0MirrorSynced(field.worldSeed, field.fieldRevision)` once per frame.
+   */
+  trySampleRefinedL0HeightAbs(absX: number, absZ: number): number {
+    const fx = absX * 2; // 1 / CLIPMAP_SPACINGS_M[0] (0.5 m)
+    const fz = absZ * 2;
+    const tx0 = Math.floor(fx);
+    const tz0 = Math.floor(fz);
+    if (
+      !this.isRectCommitted(0, tx0, tx0 + 1, tz0, tz0 + 1) ||
+      !this.isToroidalRowRefined(0, tz0) ||
+      !this.isToroidalRowRefined(0, tz0 + 1)
+    ) {
+      return Number.NaN;
+    }
+    const u = fx - tx0;
+    const v = fz - tz0;
+    const h00 = this.sampleMirrorHeightAbs(0, tx0, tz0);
+    const h10 = this.sampleMirrorHeightAbs(0, tx0 + 1, tz0);
+    const h01 = this.sampleMirrorHeightAbs(0, tx0, tz0 + 1);
+    const h11 = this.sampleMirrorHeightAbs(0, tx0 + 1, tz0 + 1);
+    const hA = h00 + (h10 - h00) * u;
+    const hB = h01 + (h11 - h01) * u;
+    return hA + (hB - hA) * v;
+  }
+
+  /**
    * Reads the quantized sRGB [0..255] RGB + linear alpha from layer `L`'s `albedoData` mirror.
    */
   readMirrorAlbedoBytes(

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp } from '../../core/math';
+import { clampFinite, positiveFiniteOr } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
 
@@ -36,6 +36,14 @@ float valueNoise(vec2 p) {
   float c = hash21(i + vec2(0.0, 1.0));
   float d = hash21(i + vec2(1.0, 1.0));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm2(vec2 p) {
+  mat2 rot = mat2(0.84, 0.54, -0.54, 0.84);
+  float val = 0.58 * valueNoise(p);
+  p = rot * p * 2.03 + vec2(13.7, 7.9);
+  val += 0.31 * valueNoise(p);
+  return val;
 }
 
 float fbm3(vec2 p) {
@@ -85,13 +93,13 @@ void main() {
   float safeAspect = max(0.5, uAspect);
   vec2 p = vec2((vUv.x - 0.5) * safeAspect, vUv.y - 0.5);
 
-  // Domain-warped swirling cloud coordinates flowing diagonally right-to-left
+  // Domain-warped swirling cloud coordinates flowing diagonally right-to-left (PERF-ENT-05: 7 octaves vs 12)
   vec2 warpInputA = p * 2.1 + vec2(uTime * 0.95, uTime * 0.16);
   vec2 warpInputB = p * 2.6 + vec2(uTime * 1.32 + 4.3, -uTime * 0.22 + 1.8);
-  vec2 warp = vec2(fbm3(warpInputA), fbm3(warpInputB)) - 0.5;
+  vec2 warp = vec2(fbm2(warpInputA), fbm2(warpInputB)) - 0.5;
 
   float driftA = fbm3(p * vec2(1.75, 2.55) + warp * 1.35 + vec2(uTime * 1.45, uTime * 0.24));
-  float driftB = fbm3(p * vec2(2.8, 3.6) - warp * 1.1 + vec2(uTime * 2.05 + 7.1, uTime * 0.31));
+  float driftB = fbm2(p * vec2(2.8, 3.6) - warp * 1.1 + vec2(uTime * 2.05 + 7.1, uTime * 0.31));
   float cloudField = clamp(driftA * 0.62 + driftB * 0.48, 0.0, 1.0);
 
   // Nighttime moonlit blizzard -> frosty alpine dawn -> bright daytime icy whiteout
@@ -228,9 +236,9 @@ export class WhiteoutStormVfx {
   sync(simState: ReadonlySimState, frameDtSec: number, aspect: number): void {
     const tr = simState.campaign.transition;
     const intensity =
-      tr.theme === 'whiteout_angels' ? clamp(tr.whiteoutIntensity, 0, 1) : 0;
+      tr.theme === 'whiteout_angels' ? clampFinite(tr.whiteoutIntensity, 0, 1, 0) : 0;
     const daylight =
-      tr.theme === 'whiteout_angels' ? clamp(tr.whiteoutDaylight, 0, 1) : 1;
+      tr.theme === 'whiteout_angels' ? clampFinite(tr.whiteoutDaylight, 0, 1, 1) : 1;
     const opening =
       tr.theme === 'whiteout_angels' &&
       (tr.phase === 'opening' ||
@@ -240,16 +248,17 @@ export class WhiteoutStormVfx {
         ? 1
         : 0;
 
-    if (!simState.paused && frameDtSec > 0) {
+    const safeDt = simState.paused ? 0 : clampFinite(frameDtSec, 0, 0.1, 0);
+    if (safeDt > 0) {
       const rate = this.prefersReducedMotion ? 0.2 : 1.0;
-      this.stormTimeSec += Math.min(0.1, Math.max(0, frameDtSec)) * rate;
+      this.stormTimeSec += safeDt * rate;
     }
 
     this.uniforms.uIntensity.value = intensity;
     this.uniforms.uDaylight.value = daylight;
     this.uniforms.uOpening.value = opening;
     this.uniforms.uTime.value = this.stormTimeSec;
-    this.uniforms.uAspect.value = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+    this.uniforms.uAspect.value = positiveFiniteOr(aspect, 16 / 9);
     this.overlayMesh.visible = intensity > 0.001;
   }
 

@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { PRESENT_TIERS, resolvePresentTier } from '../../content/presents';
 import type { PresentTier } from '../../content/types';
-import { clamp } from '../../core/math';
+import { clampFinite, finiteOr } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import type { GraphicsUtils } from './graphicsUtils';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import {
   createPresentModelAssets,
   PRESENT_VISUAL_METRICS,
@@ -79,9 +79,9 @@ export class BackpackStack {
     }
     this.lastCarriedCount = carriedCount;
 
-    const dt = Math.max(0, frameDtSec);
-    const carveSway = clamp(simState.currSkier.carveAngleRad * 0.16, -0.35, 0.35);
-    const elapsed = simState.elapsedSec;
+    const dt = simState.paused ? 0 : clampFinite(frameDtSec, 0, 0.25, 0);
+    const carveSway = clampFinite(simState.currSkier.carveAngleRad * 0.16, -0.35, 0.35, 0);
+    const elapsed = finiteOr(simState.elapsedSec, 0);
 
     for (let i = 0; i < PRESENT_TIERS.length; i++) {
       this.counts[PRESENT_TIERS[i]!] = 0;
@@ -134,7 +134,7 @@ export class BackpackStack {
       const count = this.counts[tier];
       mesh.count = count;
       if (count > 0) {
-        mesh.instanceMatrix.needsUpdate = true;
+        markAttributeUploadRange(mesh.instanceMatrix, 0, count * 16);
       }
     }
   }
