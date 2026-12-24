@@ -1,14 +1,32 @@
+import './styles/dev-panel.css';
+
 import { getAllCampaignLevels } from '../content/campaignLevels';
 import { getAllStages, getStageDef } from '../content/stages';
 import {
-  INPUT_IGNORE_ATTR,
   isEditableKeyboardTarget,
   type InputEventTarget,
   type KeyboardInputEvent,
 } from '../core/input';
 import type { ReadonlySimState, TrailForkMode } from '../sim/contracts';
 import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
+import {
+  createBtn,
+  createEl,
+  createSegmentedButtonGroup,
+  disposeSegmentedButtons,
+  setAttr,
+  setInputIgnore,
+  type SegmentedButtonHandle,
+} from './domUtils';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
+import {
+  getDefaultStorage,
+  safeGetStorageItem,
+  safeSetStorageItem,
+  type StorageReader,
+  type StorageRemover,
+  type StorageWriter,
+} from './storageUtils';
 import type { OverlayMode } from './types';
 
 export const DEV_TIME_SCALES = [0, 0.25, 0.5, 1] as const;
@@ -23,8 +41,7 @@ export const SAVED_STATE_STORAGE_KEYS = [
  * Removes all persisted `skigame:*` keys from storage (ignoring restricted-storage exceptions).
  */
 export function clearAllSavedState(
-  storage: (Pick<Storage, 'removeItem'> & Partial<Pick<Storage, 'length' | 'key'>>) | null =
-    typeof localStorage !== 'undefined' ? localStorage : null,
+  storage: (StorageRemover & Partial<Pick<Storage, 'length' | 'key'>>) | null = getDefaultStorage(),
 ): void {
   try {
     if (!storage) return;
@@ -35,9 +52,7 @@ export function clearAllSavedState(
       const extraKeys: string[] = [];
       for (let i = 0; i < storage.length; i++) {
         const k = storage.key(i);
-        if (k && k.startsWith('skigame:')) {
-          extraKeys.push(k);
-        }
+        if (k && k.startsWith('skigame:')) extraKeys.push(k);
       }
       for (let i = 0; i < extraKeys.length; i++) {
         storage.removeItem(extraKeys[i]!);
@@ -54,41 +69,22 @@ const STAGE_FLOW_OPTIONS: ReadonlyArray<{ readonly flow: TrailForkMode; readonly
   { flow: 'tour', label: 'Tour' },
 ];
 
-/**
- * Reads persisted QA mode preference (`true` / `false`) or `null` when unset / unavailable.
- */
 export function readSavedDevModePref(
-  storage: Pick<Storage, 'getItem'> | null = typeof localStorage !== 'undefined' ? localStorage : null,
+  storage: StorageReader | null = getDefaultStorage(),
 ): boolean | null {
-  try {
-    if (!storage) return null;
-    const raw = storage.getItem(DEV_MODE_STORAGE_KEY)?.trim().toLowerCase();
-    if (raw === 'true' || raw === '1') return true;
-    if (raw === 'false' || raw === '0') return false;
-    return null;
-  } catch {
-    return null;
-  }
+  const raw = safeGetStorageItem(DEV_MODE_STORAGE_KEY, storage)?.trim().toLowerCase();
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  return null;
 }
 
-/**
- * Persists QA mode preference cleanly (ignoring restricted-storage exceptions).
- */
 export function writeSavedDevModePref(
   enabled: boolean,
-  storage: Pick<Storage, 'setItem'> | null = typeof localStorage !== 'undefined' ? localStorage : null,
+  storage: StorageWriter | null = getDefaultStorage(),
 ): void {
-  try {
-    storage?.setItem(DEV_MODE_STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch {
-    // Ignore storage failures in private browsing / restricted WebViews
-  }
+  safeSetStorageItem(DEV_MODE_STORAGE_KEY, enabled ? 'true' : 'false', storage);
 }
 
-/**
- * Enables the QA walkthrough drawer via explicit `?dev=` override first, then persisted
- * preference, falling back to `isDevBuild` by default.
- */
 export function resolveDevModeEnabled(
   isDevBuild: boolean,
   search?: string,
@@ -100,10 +96,7 @@ export function resolveDevModeEnabled(
     if (raw === '0' || raw === 'false') return false;
     if (raw === '1' || raw === 'true') return true;
   }
-  if (typeof savedPref === 'boolean') {
-    return savedPref;
-  }
-  return isDevBuild;
+  return typeof savedPref === 'boolean' ? savedPref : isDevBuild;
 }
 
 export interface DevPanelCallbacks {
@@ -143,17 +136,9 @@ export class DevPanel {
   private readonly closeBtn: HTMLButtonElement;
   private readonly metaEl: HTMLDivElement;
   private readonly stageSelect: HTMLSelectElement;
-  private readonly flowButtons: Array<{
-    readonly flow: TrailForkMode;
-    readonly btn: HTMLButtonElement;
-    readonly handler: () => void;
-  }> = [];
+  private readonly flowButtons: SegmentedButtonHandle<TrailForkMode>[];
   private readonly timerSwitchBtn: HTMLButtonElement;
-  private readonly speedButtons: Array<{
-    readonly scale: number;
-    readonly btn: HTMLButtonElement;
-    readonly handler: () => void;
-  }> = [];
+  private readonly speedButtons: SegmentedButtonHandle<number>[];
   private readonly stepBtn: HTMLButtonElement;
   private readonly resetSavedBtn: HTMLButtonElement | null = null;
   private readonly disableBtn: HTMLButtonElement | null = null;
@@ -230,18 +215,14 @@ export class DevPanel {
   };
 
   private readonly stopDockPropagation = (ev: unknown): void => {
-    const e = ev as { stopPropagation?: () => void } | undefined;
-    e?.stopPropagation?.();
+    (ev as { stopPropagation?: () => void } | undefined)?.stopPropagation?.();
   };
 
   private readonly onKeyDown = (ev: unknown): void => {
     const e = ev as KeyboardInputEvent | undefined;
-    if (!e) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (isEditableKeyboardTarget(e.target)) return;
+    if (!e || e.ctrlKey || e.metaKey || e.altKey || isEditableKeyboardTarget(e.target)) return;
 
-    const code = e.code;
-    const key = e.key;
+    const { code, key } = e;
     if (code === 'Backquote' || key === '`') {
       if (!e.repeat) {
         e.preventDefault?.();
@@ -249,7 +230,6 @@ export class DevPanel {
       }
       return;
     }
-
     if (code === 'BracketLeft' || key === '[') {
       if (!e.repeat) {
         e.preventDefault?.();
@@ -257,7 +237,6 @@ export class DevPanel {
       }
       return;
     }
-
     if (code === 'BracketRight' || key === ']') {
       if (!e.repeat) {
         e.preventDefault?.();
@@ -265,21 +244,16 @@ export class DevPanel {
       }
       return;
     }
-
     if (code === 'Backslash' || key === '\\') {
       if (!e.repeat) {
         e.preventDefault?.();
-        const nextScale = this.lastTimeScale === 0 ? this.lastNonZeroTimeScale : 0;
-        this.callbacks.onSetTimeScale(nextScale);
+        this.callbacks.onSetTimeScale(this.lastTimeScale === 0 ? this.lastNonZeroTimeScale : 0);
       }
       return;
     }
-
-    if (code === 'Period' || key === '.') {
-      if (this.lastTimeScale === 0 && this.lastOverlayMode === 'playing') {
-        e.preventDefault?.();
-        this.callbacks.onStepSingleTick();
-      }
+    if ((code === 'Period' || key === '.') && this.lastTimeScale === 0 && this.lastOverlayMode === 'playing') {
+      e.preventDefault?.();
+      this.callbacks.onStepSingleTick();
     }
   };
 
@@ -291,78 +265,45 @@ export class DevPanel {
     this.mountEl = mountEl;
     this.callbacks = callbacks;
     this.keyboardTarget = keyboardTarget;
-
     const doc = mountEl.ownerDocument;
 
-    this.dockEl = doc.createElement('div');
-    this.dockEl.className = 'sg-dev-dock';
-    this.dockEl.dataset.inputIgnore = 'true';
-    this.setAttr(this.dockEl, INPUT_IGNORE_ATTR, 'true');
+    this.dockEl = createEl(doc, 'div', 'sg-dev-dock');
+    setInputIgnore(this.dockEl);
     this.dockEl.addEventListener('pointerdown', this.stopDockPropagation as EventListener);
     this.dockEl.addEventListener('pointermove', this.stopDockPropagation as EventListener);
-    this.dockEl.addEventListener('touchstart', this.stopDockPropagation as EventListener, {
-      passive: true,
-    });
-    this.dockEl.addEventListener('touchmove', this.stopDockPropagation as EventListener, {
-      passive: true,
-    });
+    this.dockEl.addEventListener('touchstart', this.stopDockPropagation as EventListener, { passive: true });
+    this.dockEl.addEventListener('touchmove', this.stopDockPropagation as EventListener, { passive: true });
 
-    this.toggleBtn = doc.createElement('button');
-    this.toggleBtn.type = 'button';
-    this.toggleBtn.className = 'sg-dev-toggle';
-    this.toggleBtn.textContent = 'QA';
-    this.setAttr(this.toggleBtn, 'title', 'Toggle QA Walkthrough [`]');
-    this.setAttr(this.toggleBtn, 'aria-expanded', 'false');
-    this.toggleBtn.addEventListener('click', this.onToggleClick);
+    this.toggleBtn = createBtn(doc, 'sg-dev-toggle', 'QA', this.onToggleClick);
+    setAttr(this.toggleBtn, 'title', 'Toggle QA Walkthrough [`]');
+    setAttr(this.toggleBtn, 'aria-expanded', 'false');
 
-    this.cardEl = doc.createElement('div');
-    this.cardEl.className = 'sg-dev-card sg-hidden';
-    this.setAttr(this.cardEl, 'role', 'region');
-    this.setAttr(this.cardEl, 'aria-label', 'QA Walkthrough');
+    this.cardEl = createEl(doc, 'div', 'sg-dev-card sg-hidden');
+    setAttr(this.cardEl, 'role', 'region');
+    setAttr(this.cardEl, 'aria-label', 'QA Walkthrough');
 
-    const headerEl = doc.createElement('div');
-    headerEl.className = 'sg-dev-header';
-    const titleEl = doc.createElement('span');
-    titleEl.className = 'sg-dev-title';
-    titleEl.textContent = 'QA Walkthrough';
-    this.closeBtn = doc.createElement('button');
-    this.closeBtn.type = 'button';
-    this.closeBtn.className = 'sg-dev-close';
-    this.closeBtn.textContent = '×';
-    this.setAttr(this.closeBtn, 'aria-label', 'Collapse QA panel');
-    this.setAttr(this.closeBtn, 'title', 'Collapse QA panel [`]');
-    this.closeBtn.addEventListener('click', this.onCloseClick);
-    headerEl.append(titleEl, this.closeBtn);
+    const headerEl = createEl(doc, 'div', 'sg-dev-header');
+    this.closeBtn = createBtn(doc, 'sg-dev-close', '×', this.onCloseClick);
+    setAttr(this.closeBtn, 'aria-label', 'Collapse QA panel');
+    setAttr(this.closeBtn, 'title', 'Collapse QA panel [`]');
+    headerEl.append(createEl(doc, 'span', 'sg-dev-title', 'QA Walkthrough'), this.closeBtn);
 
-    this.metaEl = doc.createElement('div');
-    this.metaEl.className = 'sg-dev-meta';
-    this.metaEl.textContent = '—';
+    this.metaEl = createEl(doc, 'div', 'sg-dev-meta', '—');
 
     let campaignRow: HTMLDivElement | null = null;
-    if (
-      typeof callbacks.onSelectCampaignLevel === 'function' ||
-      typeof callbacks.onJumpToGoal === 'function'
-    ) {
-      campaignRow = doc.createElement('div');
-      campaignRow.className = 'sg-dev-row';
+    if (typeof callbacks.onSelectCampaignLevel === 'function' || typeof callbacks.onJumpToGoal === 'function') {
+      campaignRow = createEl(doc, 'div', 'sg-dev-row');
       const hasCampaignSelect = typeof callbacks.onSelectCampaignLevel === 'function';
-      const campLabel = doc.createElement(hasCampaignSelect ? 'label' : 'span');
-      campLabel.className = 'sg-dev-label';
-      campLabel.textContent = 'Campaign';
-      const campControls = doc.createElement('div');
-      campControls.className = 'sg-dev-campaign-row';
+      const campLabel = createEl(doc, hasCampaignSelect ? 'label' : 'span', 'sg-dev-label', 'Campaign');
+      const campControls = createEl(doc, 'div', 'sg-dev-campaign-row');
       if (hasCampaignSelect) {
-        const selectEl = doc.createElement('select');
+        const selectEl = createEl(doc, 'select', 'sg-dev-select');
         selectEl.id = 'sg-dev-campaign-select';
-        selectEl.className = 'sg-dev-select';
-        this.setAttr(campLabel, 'for', selectEl.id);
-        this.setAttr(selectEl, 'aria-label', 'Campaign Level');
-        const levels = getAllCampaignLevels();
-        for (let i = 0; i < levels.length; i++) {
-          const lvl = levels[i]!;
-          const opt = doc.createElement('option');
+        setAttr(campLabel, 'for', selectEl.id);
+        setAttr(selectEl, 'aria-label', 'Campaign Level');
+        for (const lvl of getAllCampaignLevels()) {
+          const opt = createEl(doc, 'option', undefined, `Lv ${lvl.levelNumber}: ${lvl.name}`);
           opt.value = String(lvl.levelNumber);
-          opt.textContent = `Lv ${lvl.levelNumber}: ${lvl.name}`;
           selectEl.appendChild(opt);
         }
         selectEl.addEventListener('change', this.onCampaignChange);
@@ -370,161 +311,94 @@ export class DevPanel {
         this.campaignSelect = selectEl;
       }
       if (typeof callbacks.onJumpToGoal === 'function') {
-        const goalBtn = doc.createElement('button');
-        goalBtn.type = 'button';
-        goalBtn.className = 'sg-dev-btn';
-        goalBtn.textContent = 'Goal';
-        this.setAttr(goalBtn, 'title', 'Jump to Goal Stage');
-        goalBtn.addEventListener('click', this.onJumpGoalClick);
+        const goalBtn = createBtn(doc, 'sg-dev-btn', 'Goal', this.onJumpGoalClick);
+        setAttr(goalBtn, 'title', 'Jump to Goal Stage');
         campControls.appendChild(goalBtn);
         this.jumpGoalBtn = goalBtn;
       }
       campaignRow.append(campLabel, campControls);
     }
 
-    // 1. Stage selector
-    const stageRow = doc.createElement('div');
-    stageRow.className = 'sg-dev-row';
-    const stageLabel = doc.createElement('label');
-    stageLabel.className = 'sg-dev-label';
-    stageLabel.textContent = 'Stage';
-    this.stageSelect = doc.createElement('select');
+    const stageRow = createEl(doc, 'div', 'sg-dev-row');
+    const stageLabel = createEl(doc, 'label', 'sg-dev-label', 'Stage');
+    this.stageSelect = createEl(doc, 'select', 'sg-dev-select');
     this.stageSelect.id = 'sg-dev-stage-select';
-    this.stageSelect.className = 'sg-dev-select';
-    this.setAttr(stageLabel, 'for', this.stageSelect.id);
-    this.setAttr(this.stageSelect, 'aria-label', 'Stage');
-    const stages = getAllStages();
-    for (let i = 0; i < stages.length; i++) {
-      const s = stages[i]!;
-      const opt = doc.createElement('option');
+    setAttr(stageLabel, 'for', this.stageSelect.id);
+    setAttr(this.stageSelect, 'aria-label', 'Stage');
+    for (const s of getAllStages()) {
+      const opt = createEl(doc, 'option', undefined, s.name);
       opt.value = s.id;
-      opt.textContent = s.name;
       this.stageSelect.appendChild(opt);
     }
     this.stageSelect.addEventListener('change', this.onStageChange);
     stageRow.append(stageLabel, this.stageSelect);
 
-    // 2. Stage flow (Normal | Lock | Tour)
-    const flowRow = doc.createElement('div');
-    flowRow.className = 'sg-dev-row';
-    const flowLabel = doc.createElement('span');
-    flowLabel.className = 'sg-dev-label';
-    flowLabel.textContent = 'Stage Flow';
-    const flowSeg = doc.createElement('div');
-    flowSeg.className = 'sg-dev-seg';
-    for (let i = 0; i < STAGE_FLOW_OPTIONS.length; i++) {
-      const opt = STAGE_FLOW_OPTIONS[i]!;
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'sg-dev-btn';
-      btn.dataset.flow = opt.flow;
-      btn.dataset.active = String(opt.flow === 'normal');
-      this.setAttr(btn, 'aria-pressed', String(opt.flow === 'normal'));
-      btn.textContent = opt.label;
-      const handler = (): void => {
-        btn.blur?.();
-        this.callbacks.onSelectStageFlow(opt.flow);
-      };
-      btn.addEventListener('click', handler);
-      this.flowButtons.push({ flow: opt.flow, btn, handler });
-      flowSeg.appendChild(btn);
-    }
-    flowRow.append(flowLabel, flowSeg);
+    const flowRow = createEl(doc, 'div', 'sg-dev-row');
+    const flowSeg = createEl(doc, 'div', 'sg-dev-seg');
+    this.flowButtons = createSegmentedButtonGroup(
+      doc,
+      flowSeg,
+      'sg-dev-btn',
+      STAGE_FLOW_OPTIONS.map((opt) => ({
+        value: opt.flow,
+        label: opt.label,
+        dataKey: 'flow',
+        dataValue: opt.flow,
+        active: opt.flow === 'normal',
+      })),
+      (flow) => this.callbacks.onSelectStageFlow(flow),
+    );
+    flowRow.append(createEl(doc, 'span', 'sg-dev-label', 'Stage Flow'), flowSeg);
 
-    // 3. Auto Timer (Toggle switch)
-    const timerRow = doc.createElement('div');
-    timerRow.className = 'sg-dev-row';
-    const timerToggleLine = doc.createElement('div');
-    timerToggleLine.className = 'sg-dev-toggle-row';
-    const timerLabel = doc.createElement('span');
-    timerLabel.className = 'sg-dev-label';
-    timerLabel.textContent = 'Auto Timer';
-    this.timerSwitchBtn = doc.createElement('button');
-    this.timerSwitchBtn.type = 'button';
-    this.timerSwitchBtn.className = 'sg-dev-switch';
+    const timerRow = createEl(doc, 'div', 'sg-dev-row');
+    const timerToggleLine = createEl(doc, 'div', 'sg-dev-toggle-row');
+    this.timerSwitchBtn = createBtn(doc, 'sg-dev-switch', undefined, this.onTimerSwitchClick);
     this.timerSwitchBtn.dataset.checked = 'true';
-    this.setAttr(this.timerSwitchBtn, 'role', 'switch');
-    this.setAttr(this.timerSwitchBtn, 'aria-label', 'Auto Timer');
-    this.setAttr(this.timerSwitchBtn, 'aria-checked', 'true');
-    const timerThumb = doc.createElement('span');
-    timerThumb.className = 'sg-dev-switch-thumb';
-    this.setAttr(timerThumb, 'aria-hidden', 'true');
+    setAttr(this.timerSwitchBtn, 'role', 'switch');
+    setAttr(this.timerSwitchBtn, 'aria-label', 'Auto Timer');
+    setAttr(this.timerSwitchBtn, 'aria-checked', 'true');
+    const timerThumb = createEl(doc, 'span', 'sg-dev-switch-thumb');
+    setAttr(timerThumb, 'aria-hidden', 'true');
     this.timerSwitchBtn.appendChild(timerThumb);
-    this.timerSwitchBtn.addEventListener('click', this.onTimerSwitchClick);
-    timerToggleLine.append(timerLabel, this.timerSwitchBtn);
-    const timerHint = doc.createElement('div');
-    timerHint.className = 'sg-dev-hint';
-    timerHint.textContent = 'Drag sun on top bar to set time';
-    timerRow.append(timerToggleLine, timerHint);
+    timerToggleLine.append(createEl(doc, 'span', 'sg-dev-label', 'Auto Timer'), this.timerSwitchBtn);
+    timerRow.append(timerToggleLine, createEl(doc, 'div', 'sg-dev-hint', 'Drag sun on top bar to set time'));
 
-    // 4. Sim Speed (0x | 0.25x | 0.5x | 1x) + +1 Step
-    const speedRow = doc.createElement('div');
-    speedRow.className = 'sg-dev-row';
-    const speedLabel = doc.createElement('span');
-    speedLabel.className = 'sg-dev-label';
-    speedLabel.textContent = 'Sim Speed';
-    const speedControls = doc.createElement('div');
-    speedControls.className = 'sg-dev-speed-row';
-    const speedSeg = doc.createElement('div');
-    speedSeg.className = 'sg-dev-seg';
-    for (let i = 0; i < DEV_TIME_SCALES.length; i++) {
-      const scale = DEV_TIME_SCALES[i]!;
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'sg-dev-btn';
-      btn.dataset.scale = String(scale);
-      btn.dataset.active = String(scale === 1);
-      this.setAttr(btn, 'aria-pressed', String(scale === 1));
-      btn.textContent = `${scale}×`;
-      const handler = (): void => {
-        btn.blur?.();
-        this.callbacks.onSetTimeScale(scale);
-      };
-      btn.addEventListener('click', handler);
-      this.speedButtons.push({ scale, btn, handler });
-      speedSeg.appendChild(btn);
-    }
-    this.stepBtn = doc.createElement('button');
-    this.stepBtn.type = 'button';
-    this.stepBtn.className = 'sg-dev-btn sg-dev-step-btn';
-    this.stepBtn.textContent = '+1 Step';
+    const speedRow = createEl(doc, 'div', 'sg-dev-row');
+    const speedControls = createEl(doc, 'div', 'sg-dev-speed-row');
+    const speedSeg = createEl(doc, 'div', 'sg-dev-seg');
+    this.speedButtons = createSegmentedButtonGroup(
+      doc,
+      speedSeg,
+      'sg-dev-btn',
+      DEV_TIME_SCALES.map((scale) => ({
+        value: scale,
+        label: `${scale}×`,
+        dataKey: 'scale',
+        dataValue: String(scale),
+        active: scale === 1,
+      })),
+      (scale) => this.callbacks.onSetTimeScale(scale),
+    );
+    this.stepBtn = createBtn(doc, 'sg-dev-btn sg-dev-step-btn', '+1 Step', this.onStepClick);
     this.stepBtn.disabled = true;
-    this.setAttr(this.stepBtn, 'title', 'Step 1 tick [.]');
-    this.stepBtn.addEventListener('click', this.onStepClick);
-
+    setAttr(this.stepBtn, 'title', 'Step 1 tick [.]');
     speedControls.append(speedSeg, this.stepBtn);
-    speedRow.append(speedLabel, speedControls);
+    speedRow.append(createEl(doc, 'span', 'sg-dev-label', 'Sim Speed'), speedControls);
 
     this.cardEl.append(headerEl, this.metaEl);
-    if (campaignRow) {
-      this.cardEl.appendChild(campaignRow);
-    }
+    if (campaignRow) this.cardEl.appendChild(campaignRow);
     this.cardEl.append(stageRow, flowRow, timerRow, speedRow);
 
-    if (
-      typeof callbacks.onResetSavedState === 'function' ||
-      typeof callbacks.onDisableDevMode === 'function'
-    ) {
-      const footerEl = doc.createElement('div');
-      footerEl.className = 'sg-dev-footer';
+    if (typeof callbacks.onResetSavedState === 'function' || typeof callbacks.onDisableDevMode === 'function') {
+      const footerEl = createEl(doc, 'div', 'sg-dev-footer');
       if (typeof callbacks.onResetSavedState === 'function') {
-        const resetBtn = doc.createElement('button');
-        resetBtn.type = 'button';
-        resetBtn.className = 'sg-dev-reset-btn';
-        resetBtn.textContent = 'Reset Saved State';
-        this.setAttr(resetBtn, 'title', 'Clear all saved progress and preferences');
-        resetBtn.addEventListener('click', this.onResetSavedClick);
-        footerEl.appendChild(resetBtn);
-        this.resetSavedBtn = resetBtn;
+        this.resetSavedBtn = createBtn(doc, 'sg-dev-reset-btn', 'Reset Saved State', this.onResetSavedClick);
+        setAttr(this.resetSavedBtn, 'title', 'Clear all saved progress and preferences');
+        footerEl.appendChild(this.resetSavedBtn);
       }
       if (typeof callbacks.onDisableDevMode === 'function') {
-        const disableBtn = doc.createElement('button');
-        disableBtn.type = 'button';
-        disableBtn.className = 'sg-dev-disable-btn';
-        disableBtn.textContent = 'Disable QA Mode';
-        disableBtn.addEventListener('click', this.onDisableClick);
-        footerEl.appendChild(disableBtn);
-        this.disableBtn = disableBtn;
+        this.disableBtn = createBtn(doc, 'sg-dev-disable-btn', 'Disable QA Mode', this.onDisableClick);
+        footerEl.appendChild(this.disableBtn);
       }
       this.cardEl.appendChild(footerEl);
     }
@@ -546,7 +420,7 @@ export class DevPanel {
     this.open = open;
     this.cardEl.classList.toggle('sg-hidden', !open);
     this.toggleBtn.classList.toggle('sg-hidden', open);
-    this.setAttr(this.toggleBtn, 'aria-expanded', String(open));
+    setAttr(this.toggleBtn, 'aria-expanded', String(open));
   }
 
   update(data: DevPanelUpdateData): void {
@@ -555,9 +429,7 @@ export class DevPanel {
     const { simState, overlayMode, selectedStageId, stageFlow, autoTimerEnabled, timeScale } = data;
     this.lastOverlayMode = overlayMode;
     this.lastTimeScale = timeScale;
-    if (timeScale > 0) {
-      this.lastNonZeroTimeScale = timeScale;
-    }
+    if (timeScale > 0) this.lastNonZeroTimeScale = timeScale;
 
     if (selectedStageId !== this.lastSelectedStageId) {
       this.lastSelectedStageId = selectedStageId;
@@ -582,9 +454,9 @@ export class DevPanel {
       this.lastStageFlow = stageFlow;
       for (let i = 0; i < this.flowButtons.length; i++) {
         const entry = this.flowButtons[i]!;
-        const activeStr = String(entry.flow === stageFlow);
+        const activeStr = String(entry.value === stageFlow);
         entry.btn.dataset.active = activeStr;
-        this.setAttr(entry.btn, 'aria-pressed', activeStr);
+        setAttr(entry.btn, 'aria-pressed', activeStr);
       }
     }
 
@@ -593,16 +465,16 @@ export class DevPanel {
       this.lastAutoTimerEnabled = autoTimerEnabled;
       const checkedStr = String(autoTimerEnabled);
       this.timerSwitchBtn.dataset.checked = checkedStr;
-      this.setAttr(this.timerSwitchBtn, 'aria-checked', checkedStr);
+      setAttr(this.timerSwitchBtn, 'aria-checked', checkedStr);
     }
 
     if (timeScale !== this.lastAppliedTimeScale) {
       this.lastAppliedTimeScale = timeScale;
       for (let i = 0; i < this.speedButtons.length; i++) {
         const entry = this.speedButtons[i]!;
-        const activeStr = String(Math.abs(entry.scale - timeScale) < 1e-4);
+        const activeStr = String(Math.abs(entry.value - timeScale) < 1e-4);
         entry.btn.dataset.active = activeStr;
-        this.setAttr(entry.btn, 'aria-pressed', activeStr);
+        setAttr(entry.btn, 'aria-pressed', activeStr);
       }
     }
 
@@ -663,17 +535,8 @@ export class DevPanel {
     this.resetSavedBtn?.removeEventListener('click', this.onResetSavedClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);
 
-    for (let i = 0; i < this.flowButtons.length; i++) {
-      const entry = this.flowButtons[i]!;
-      entry.btn.removeEventListener('click', entry.handler);
-    }
-    this.flowButtons.length = 0;
-
-    for (let i = 0; i < this.speedButtons.length; i++) {
-      const entry = this.speedButtons[i]!;
-      entry.btn.removeEventListener('click', entry.handler);
-    }
-    this.speedButtons.length = 0;
+    disposeSegmentedButtons(this.flowButtons);
+    disposeSegmentedButtons(this.speedButtons);
 
     if (this.dockEl.parentElement === this.mountEl) {
       this.mountEl.removeChild(this.dockEl);
@@ -691,7 +554,6 @@ export class DevPanel {
       this.callbacks.onSetTimeScale(DEV_TIME_SCALES[0]!);
       return;
     }
-
     for (let i = 0; i < DEV_TIME_SCALES.length; i++) {
       if (DEV_TIME_SCALES[i]! > this.lastTimeScale + 1e-4) {
         this.callbacks.onSetTimeScale(DEV_TIME_SCALES[i]!);
@@ -699,11 +561,5 @@ export class DevPanel {
       }
     }
     this.callbacks.onSetTimeScale(DEV_TIME_SCALES[DEV_TIME_SCALES.length - 1]!);
-  }
-
-  private setAttr(el: HTMLElement, name: string, value: string): void {
-    if (typeof el.setAttribute === 'function') {
-      el.setAttribute(name, value);
-    }
   }
 }

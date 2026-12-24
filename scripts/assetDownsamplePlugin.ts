@@ -20,6 +20,7 @@ export interface AssetDownsampleQuery {
   readonly rows: number;
   readonly dilate: number;
   readonly pad: number;
+  readonly quality?: number;
   readonly format: AssetOutputFormat;
   readonly canonicalQuery: string;
 }
@@ -49,26 +50,41 @@ export interface AssetDownsamplePluginOptions {
   readonly disableVitestBypass?: boolean;
 }
 
-function parseIntParam(raw: string | null, name: string, min: number): number | undefined {
+function parseIntParam(
+  raw: string | null,
+  name: string,
+  min: number,
+  max?: number,
+): number | undefined {
   if (raw === null || raw === '') return undefined;
+  const range = max !== undefined ? `${min}..${max}` : `>= ${min}`;
   if (!/^\d+$/.test(raw)) {
-    throw new Error(`Invalid '${name}' query param '${raw}': expected integer >= ${min}`);
+    throw new Error(`Invalid '${name}' query param '${raw}': expected integer ${range}`);
   }
   const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n < min) {
-    throw new Error(`Invalid '${name}' query param '${raw}': expected integer >= ${min}`);
+  if (!Number.isInteger(n) || n < min || (max !== undefined && n > max)) {
+    throw new Error(`Invalid '${name}' query param '${raw}': expected integer ${range}`);
   }
   return n;
 }
 
 /**
- * Parses `*.png?...` query params for build-time sharp downsampling, format transcoding,
- * and cell-safe edge dilation. Returns `null` for untouched plain PNG imports.
+ * Parses `*.png?...` / `*.jpg?...` query params for build-time sharp downsampling,
+ * format transcoding, and cell-safe edge dilation. Returns `null` for plain untouched imports.
  */
-export function parseAssetDownsampleQuery(queryString: string): AssetDownsampleQuery | null {
+export function parseAssetDownsampleQuery(
+  queryString: string,
+  defaultPad = 1,
+): AssetDownsampleQuery | null {
   if (!queryString) return null;
   const search = new URLSearchParams(queryString);
-  if (!search.has('w') && !search.has('h') && !search.has('dilate') && !search.has('format')) {
+  if (
+    !search.has('w') &&
+    !search.has('h') &&
+    !search.has('dilate') &&
+    !search.has('format') &&
+    !search.has('q')
+  ) {
     return null;
   }
 
@@ -77,7 +93,8 @@ export function parseAssetDownsampleQuery(queryString: string): AssetDownsampleQ
   const cols = parseIntParam(search.get('cols'), 'cols', 1) ?? 1;
   const rows = parseIntParam(search.get('rows'), 'rows', 1) ?? 1;
   const dilate = Math.min(8, parseIntParam(search.get('dilate'), 'dilate', 0) ?? 0);
-  const pad = parseIntParam(search.get('pad'), 'pad', 0) ?? 1;
+  const pad = parseIntParam(search.get('pad'), 'pad', 0) ?? defaultPad;
+  const quality = parseIntParam(search.get('q'), 'q', 1, 100);
 
   const rawFormat = (search.get('format') ?? 'png').toLowerCase();
   if (rawFormat !== 'png' && rawFormat !== 'webp') {
@@ -89,6 +106,7 @@ export function parseAssetDownsampleQuery(queryString: string): AssetDownsampleQ
   if (width !== undefined) canonicalParts.push(`w=${width}`);
   if (height !== undefined) canonicalParts.push(`h=${height}`);
   canonicalParts.push(`cols=${cols}`, `rows=${rows}`, `dilate=${dilate}`, `pad=${pad}`);
+  if (quality !== undefined) canonicalParts.push(`q=${quality}`);
   canonicalParts.push(`format=${format}`);
 
   return {
@@ -98,6 +116,7 @@ export function parseAssetDownsampleQuery(queryString: string): AssetDownsampleQ
     rows,
     dilate,
     pad,
+    ...(quality !== undefined ? { quality } : {}),
     format,
     canonicalQuery: canonicalParts.join('&'),
   };
@@ -176,6 +195,32 @@ export async function processImageAsset(
     );
   }
 
+  // Opaque JPEG fast path: keep 3-channel RGB without alpha border erasure or dilation,
+  // and encode lossy WebP (`quality`) when format === 'webp'.
+  if (meta.format === 'jpeg' && query.dilate === 0 && query.pad === 0) {
+    let jpegPipeline = sharp(input);
+    if (dstW !== srcW || dstH !== srcH) {
+      jpegPipeline = jpegPipeline.resize(dstW, dstH, {
+        kernel: sharp.kernel.lanczos3,
+        fit: 'fill',
+      });
+    }
+    const outputBuf =
+      query.format === 'webp'
+        ? await jpegPipeline.webp({ quality: query.quality ?? 82, effort: 6 }).toBuffer()
+        : await jpegPipeline
+            .png({ compressionLevel: 9, adaptiveFiltering: true, palette: false })
+            .toBuffer();
+
+    return {
+      width: dstW,
+      height: dstH,
+      format: query.format,
+      rgba: new Uint8Array(0),
+      outputBuf,
+    };
+  }
+
   let pipeline = sharp(input).ensureAlpha();
   if (dstW !== srcW || dstH !== srcH) {
     pipeline = pipeline.resize(dstW, dstH, {
@@ -196,11 +241,15 @@ export async function processImageAsset(
     raw: { width: info.width, height: info.height, channels: 4 },
   });
 
-  // Lossless exact WebP (`lossless: true, exact: true`) avoids 4:2:0 chroma subsampling blur
-  // AND preserves dilated RGB values on `alpha === 0` pixels bit-exactly.
+  // Lossless exact WebP (`lossless: true, exact: true`) preserves dilated RGB on `alpha === 0`
+  // sprite pixels bit-exactly; explicit `q` without dilation opts into lossy WebP.
+  const webpOptions =
+    query.quality !== undefined && query.dilate === 0
+      ? { quality: query.quality, effort: 6 }
+      : { lossless: true, exact: true, effort: 6 };
   const outputBuf =
     query.format === 'webp'
-      ? await encoder.webp({ lossless: true, exact: true, effort: 6 }).toBuffer()
+      ? await encoder.webp(webpOptions).toBuffer()
       : await encoder
           .png({ compressionLevel: 9, adaptiveFiltering: true, palette: false })
           .toBuffer();
@@ -326,10 +375,11 @@ export function assetDownsamplePlugin(options: AssetDownsamplePluginOptions = {}
       const qIdx = source.indexOf('?');
       if (qIdx < 0) return null;
       const filePart = source.slice(0, qIdx);
-      if (!filePart.toLowerCase().endsWith('.png')) return null;
+      if (!/\.(png|jpe?g)$/i.test(filePart)) return null;
 
+      const isJpeg = /\.jpe?g$/i.test(filePart);
       const queryStr = source.slice(qIdx + 1);
-      const parsed = parseAssetDownsampleQuery(queryStr);
+      const parsed = parseAssetDownsampleQuery(queryStr, isJpeg ? 0 : 1);
       if (!parsed) return null;
 
       let absPath: string | null = null;
@@ -357,7 +407,8 @@ export function assetDownsamplePlugin(options: AssetDownsamplePluginOptions = {}
 
       const absPath = payload.slice(0, qIdx);
       const queryStr = payload.slice(qIdx + 1);
-      const parsed = parseAssetDownsampleQuery(queryStr);
+      const isJpeg = /\.jpe?g$/i.test(absPath);
+      const parsed = parseAssetDownsampleQuery(queryStr, isJpeg ? 0 : 1);
       if (!parsed) return null;
 
       if (process.env.VITEST && !options.disableVitestBypass) {

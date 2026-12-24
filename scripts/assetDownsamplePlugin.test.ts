@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 import type { ResolvedConfig, ViteDevServer } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
@@ -62,11 +63,115 @@ describe('scripts/assetDownsamplePlugin sharp-powered downsampling, WebP/PNG tra
       canonicalQuery: 'w=512&h=128&cols=4&rows=1&dilate=4&pad=1&format=webp',
     });
 
-    // Dilate clamps at 8
+    // Dilate clamps at 8; quality validates 1..100 and omits q from canonicalQuery when unset
     expect(parseAssetDownsampleQuery('dilate=99')?.dilate).toBe(8);
+    expect(parseAssetDownsampleQuery('q=82&format=webp', 0)).toEqual({
+      width: undefined,
+      height: undefined,
+      cols: 1,
+      rows: 1,
+      dilate: 0,
+      pad: 0,
+      quality: 82,
+      format: 'webp',
+      canonicalQuery: 'cols=1&rows=1&dilate=0&pad=0&q=82&format=webp',
+    });
+    expect(() => parseAssetDownsampleQuery('q=0&format=webp')).toThrow(/Invalid 'q'/);
+    expect(() => parseAssetDownsampleQuery('q=101&format=webp')).toThrow(/Invalid 'q'/);
     expect(() => parseAssetDownsampleQuery('w=0')).toThrow(/Invalid 'w'/);
     expect(() => parseAssetDownsampleQuery('h=abc')).toThrow(/Invalid 'h'/);
     expect(() => parseAssetDownsampleQuery('format=gif')).toThrow(/Invalid 'format'/);
+  });
+
+  it('transcodes opaque JPEGs to 3-channel lossy WebP without border clearing and caches by quality', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skigame-jpeg-webp-test-'));
+    try {
+      const cacheDir = path.join(tmpDir, 'cache');
+      const w = 64;
+      const h = 48;
+      const rgb = Buffer.alloc(w * h * 3);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const o = (y * w + x) * 3;
+          rgb[o] = Math.min(255, 60 + x * 3 + ((x * 7 + y * 13) % 29));
+          rgb[o + 1] = Math.min(255, 80 + y * 3 + ((x * 11 + y * 5) % 23));
+          rgb[o + 2] = Math.min(255, 110 + ((x ^ y) * 3) % 90);
+        }
+      }
+      const srcJpg = await sharp(rgb, { raw: { width: w, height: h, channels: 3 } })
+        .jpeg({ quality: 92 })
+        .toBuffer();
+      const srcPath = path.join(tmpDir, 'coverScene.jpg');
+      fs.writeFileSync(srcPath, srcJpg);
+
+      const q82 = parseAssetDownsampleQuery('q=82&format=webp', 0)!;
+      const first = await getOrBuildCachedImageAsset(srcPath, q82, cacheDir);
+      expect(first.cacheHit).toBe(false);
+      expect(first.width).toBe(w);
+      expect(first.height).toBe(h);
+      expect(first.format).toBe('webp');
+
+      const outMeta = await sharp(first.outputBuf).metadata();
+      expect(outMeta.format).toBe('webp');
+      expect(outMeta.channels).toBe(3);
+      expect(outMeta.hasAlpha).toBe(false);
+
+      // Outer 1px border stays opaque and brightly colored (never zeroed by pad clearing)
+      const { data: outRgb } = await sharp(first.outputBuf).raw().toBuffer({ resolveWithObject: true });
+      expect(outRgb[0]! + outRgb[1]! + outRgb[2]!).toBeGreaterThan(150);
+
+      // Lossy WebP is substantially smaller than lossless WebP on textured JPEG content
+      const losslessBuf = await sharp(srcJpg).webp({ lossless: true, effort: 6 }).toBuffer();
+      expect(first.outputBuf.length).toBeLessThan(losslessBuf.length);
+
+      // Second call hits SHA-256 disk cache
+      const second = await getOrBuildCachedImageAsset(srcPath, q82, cacheDir);
+      expect(second.cacheHit).toBe(true);
+      expect(second.hash).toBe(first.hash);
+
+      // Changing q invalidates SHA-256 cache hash
+      const q70 = parseAssetDownsampleQuery('q=70&format=webp', 0)!;
+      const third = await getOrBuildCachedImageAsset(srcPath, q70, cacheDir);
+      expect(third.cacheHit).toBe(false);
+      expect(third.hash).not.toBe(first.hash);
+      expect(third.outputBuf.length).toBeLessThanOrEqual(first.outputBuf.length);
+
+      // Vite plugin resolves and emits .jpg?q=82&format=webp as .webp without pad=1
+      const plugin = assetDownsamplePlugin({ cacheDir, disableVitestBypass: true });
+      const cfgHook =
+        typeof plugin.configResolved === 'function'
+          ? plugin.configResolved
+          : plugin.configResolved!.handler;
+      cfgHook.call({} as never, { command: 'build', base: '/skigame/', root: tmpDir } as ResolvedConfig);
+      const resolveHook =
+        typeof plugin.resolveId === 'function' ? plugin.resolveId : plugin.resolveId!.handler;
+      const loadHook = typeof plugin.load === 'function' ? plugin.load : plugin.load!.handler;
+      const importerPath = path.join(tmpDir, 'storybookArt.ts');
+      fs.writeFileSync(importerPath, '');
+
+      const virtualId = await resolveHook.call(
+        { resolve: async () => null } as never,
+        './coverScene.jpg?q=82&format=webp',
+        importerPath,
+        { attributes: {}, isEntry: false },
+      );
+      expect(String(virtualId)).toContain('pad=0&q=82&format=webp');
+      const emitted: Array<{ name?: string; source?: Uint8Array | string }> = [];
+      await loadHook.call(
+        {
+          addWatchFile: () => {},
+          emitFile: (asset: { name?: string; source?: Uint8Array | string }) => {
+            emitted.push(asset);
+            return 'ref_jpg';
+          },
+        } as never,
+        String(virtualId),
+      );
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]!.name).toBe('coverScene-64x48.webp');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('downsamples with sharp Lanczos3, preserves clean 1px transparent borders, and dilates RGB without cross-cell bleed (PNG + WebP)', async () => {
