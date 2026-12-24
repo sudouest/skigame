@@ -1,10 +1,10 @@
 /// <reference types="vite/client" />
 /// <reference path="../../vite-env.d.ts" />
 import * as THREE from 'three';
-import { clamp, lerp, lerpAngle, smootherstep } from '../../core/math';
+import { clamp, clampFinite, lerp, lerpAngle, smootherstep } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import angelSpritesUrl from './assets/angelSprites.png?w=512&h=384&cols=4&rows=3&dilate=4&format=webp';
-import type { GraphicsUtils } from './graphicsUtils';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import { decodeImageForAtlasDraw, uploadCanvasToFlippedDataTexture } from './spriteAtlas';
 import type { SharedLightingUniforms } from './toonMaterials';
 
@@ -370,6 +370,7 @@ export class TransitionAngels {
   private readonly fxCg = new Float32Array(MAX_ANGEL_FX_PARTICLES);
   private readonly fxCb = new Float32Array(MAX_ANGEL_FX_PARTICLES);
   private activeFxCount = 0;
+  private fxOverwriteCursor = 0;
 
   constructor(
     gfx: GraphicsUtils,
@@ -541,6 +542,7 @@ export class TransitionAngels {
     this.framePhase = 0;
     this.sparkleAccum = 0;
     this.activeFxCount = 0;
+    this.fxOverwriteCursor = 0;
     this.fxMesh.count = 0;
     this.leftAngelMat.opacity = 1;
     this.rightAngelMat.opacity = 1;
@@ -557,7 +559,7 @@ export class TransitionAngels {
     camera: THREE.Camera,
     skierVisualScale = 1,
   ): void {
-    const dt = simState.paused ? 0 : clamp(frameDtSec, 0, 0.08);
+    const dt = simState.paused ? 0 : clampFinite(frameDtSec, 0, 0.08, 0);
     if (dt > 0) {
       this.animClockSec += dt;
     }
@@ -585,7 +587,7 @@ export class TransitionAngels {
 
     if (tr.angelPhase === 'descending') {
       this.wasDescending = true;
-      const t = clamp(alpha, 0, 1);
+      const t = clampFinite(alpha, 0, 1, 1);
       const interpX = lerp(simState.prevSkier.posX, simState.currSkier.posX, t);
       const interpY = lerp(simState.prevSkier.posY, simState.currSkier.posY, t);
       const interpZ = lerp(simState.prevSkier.posZ, simState.currSkier.posZ, t);
@@ -698,7 +700,7 @@ export class TransitionAngels {
       );
     }
 
-    const u = clamp(tr.angelProgress, 0, 1);
+    const u = clampFinite(tr.angelProgress, 0, 1, 0);
     const s = this.lastDepartScale;
     const h = this.lastDepartHeadingRad;
     const rightX = Math.cos(h);
@@ -882,7 +884,8 @@ export class TransitionAngels {
   ): void {
     let idx = this.activeFxCount;
     if (idx >= MAX_ANGEL_FX_PARTICLES) {
-      idx = 0;
+      idx = this.fxOverwriteCursor;
+      this.fxOverwriteCursor = (this.fxOverwriteCursor + 1) % MAX_ANGEL_FX_PARTICLES;
     } else {
       this.activeFxCount++;
     }
@@ -952,9 +955,9 @@ export class TransitionAngels {
 
     this.fxMesh.count = this.activeFxCount;
     if (this.activeFxCount > 0) {
-      this.fxMesh.instanceMatrix.needsUpdate = true;
+      markAttributeUploadRange(this.fxMesh.instanceMatrix, 0, this.activeFxCount * 16);
       if (this.fxMesh.instanceColor) {
-        this.fxMesh.instanceColor.needsUpdate = true;
+        markAttributeUploadRange(this.fxMesh.instanceColor, 0, this.activeFxCount * 3);
       }
     }
   }

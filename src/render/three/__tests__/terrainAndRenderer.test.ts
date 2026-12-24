@@ -1334,16 +1334,14 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
 
     const snowMesh = renderer.scene.getObjectByName('SnowVfxStreaks') as THREE.InstancedMesh;
     expect(snowMesh.count).toBeGreaterThan(0);
-    const mat = new THREE.Matrix4();
-    const pos = new THREE.Vector3();
-    let meanX = 0;
-    for (let i = 0; i < snowMesh.count; i++) {
-      snowMesh.getMatrixAt(i, mat);
-      pos.setFromMatrixPosition(mat);
-      meanX += pos.x;
-    }
-    meanX /= snowMesh.count;
-    expect(meanX).toBeGreaterThan(5);
+    const snowMat = snowMesh.material as THREE.MeshBasicMaterial;
+    const mockShader = {
+      uniforms: {} as Record<string, { value: THREE.Vector3 }>,
+      vertexShader: THREE.ShaderLib.basic.vertexShader,
+      fragmentShader: THREE.ShaderLib.basic.fragmentShader,
+    } as unknown as THREE.WebGLProgramParametersWithUniforms;
+    snowMat.onBeforeCompile(mockShader, {} as THREE.WebGLRenderer);
+    expect(mockShader.uniforms.uCenterPos!.value.x).toBeGreaterThan(5);
 
     expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
     renderer.dispose();

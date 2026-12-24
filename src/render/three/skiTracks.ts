@@ -6,9 +6,9 @@ import {
   resolveSkierVisualScale,
   type CharacterScaleTuning,
 } from '../../content/visibilityTuning';
-import { clamp } from '../../core/math';
+import { clamp, clampFinite, finiteOr } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import type { GraphicsUtils } from './graphicsUtils';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import type { SharedLightingUniforms } from './toonMaterials';
 
 const TRACK_HALF_STANCE = 0.22;
@@ -30,9 +30,10 @@ const GOLD_TRACK_TRAIL_DECAY_PER_SEC = 0.42;
 export class SkiTracks {
   readonly mesh: THREE.Mesh;
   private readonly maxSamples: number;
+  private readonly maxRows: number;
   private readonly positions: Float32Array;
   private readonly trackData: Float32Array;
-  private readonly slotGold: Float32Array;
+  private slotGold: Float32Array;
   private readonly posAttr: THREE.BufferAttribute;
   private readonly trackDataAttr: THREE.BufferAttribute;
   private readonly geometry: THREE.BufferGeometry;
@@ -40,8 +41,15 @@ export class SkiTracks {
   private readonly uTrackTime = { value: 0 };
   private liveGold = 0;
   private lastHead = -1;
+  private lastCount = 0;
+  private lastCapacity = 0;
   private lastTickCount = -1;
   private lastElapsedSec = -1;
+  private lastWorldGeneration = -1;
+  private lastRebaseCount = -1;
+  private lastSkierId = '';
+  private lastLiveCarve = -1;
+  private hasSyncedGeometry = false;
   private trackTimeSec = 0;
 
   constructor(
@@ -52,18 +60,20 @@ export class SkiTracks {
   ) {
     this.scaleTuning = scaleTuning;
     this.maxSamples = Math.max(2, maxCapacity);
-    // Two tracks (left + right), 2 edge vertices per sample per track = 4 verts/sample
-    const vertCount = this.maxSamples * 4;
-    // (maxSamples - 1) quads per track * 2 tracks * 6 indices = (maxSamples - 1) * 12
-    const indexCount = (this.maxSamples - 1) * 12;
+    // Up to 2x rows to accommodate degenerate zero-area break quads between disconnected runs (BUG-ENT-02)
+    this.maxRows = Math.max(2, this.maxSamples * 2);
+    // Two tracks (left + right), 2 edge vertices per row per track = 4 verts/row
+    const vertCount = this.maxRows * 4;
+    // (maxRows - 1) quads per track * 2 tracks * 6 indices = (maxRows - 1) * 12
+    const indexCount = (this.maxRows - 1) * 12;
 
     this.positions = new Float32Array(vertCount * 3);
     this.trackData = new Float32Array(vertCount * 3);
     this.slotGold = new Float32Array(this.maxSamples);
     const uvs = new Float32Array(vertCount * 2);
-    const indices = new Uint16Array(indexCount);
+    const indices = vertCount <= 65535 ? new Uint16Array(indexCount) : new Uint32Array(indexCount);
 
-    for (let s = 0; s < this.maxSamples; s++) {
+    for (let s = 0; s < this.maxRows; s++) {
       const uvBase = s * 8;
       // Left track across [0, 1], v = 0
       uvs[uvBase] = 0;
@@ -78,7 +88,7 @@ export class SkiTracks {
     }
 
     let ptr = 0;
-    for (let s = 0; s < this.maxSamples - 1; s++) {
+    for (let s = 0; s < this.maxRows - 1; s++) {
       // Left track quad
       const l0 = s * 4;
       const l1 = (s + 1) * 4;
@@ -222,26 +232,102 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     this.slotGold.fill(0);
     this.liveGold = 0;
     this.lastHead = -1;
+    this.lastCount = 0;
+    this.lastCapacity = 0;
     this.lastTickCount = -1;
     this.lastElapsedSec = -1;
+    this.lastWorldGeneration = -1;
+    this.lastRebaseCount = -1;
+    this.lastSkierId = '';
+    this.lastLiveCarve = -1;
+    this.hasSyncedGeometry = false;
     this.trackTimeSec = 0;
     this.uTrackTime.value = 0;
     this.geometry.setDrawRange(0, 0);
   }
 
+  private ensureSlotGoldCapacity(cap: number): void {
+    if (cap <= this.slotGold.length) return;
+    const next = new Float32Array(cap);
+    next.set(this.slotGold);
+    this.slotGold = next;
+  }
+
+  private writeCollapsedBreakRow(
+    rowIdx: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+  ): void {
+    const vBase = rowIdx * 12;
+    this.positions[vBase] = lx;
+    this.positions[vBase + 1] = ly;
+    this.positions[vBase + 2] = lz;
+    this.positions[vBase + 3] = lx;
+    this.positions[vBase + 4] = ly;
+    this.positions[vBase + 5] = lz;
+    this.positions[vBase + 6] = rx;
+    this.positions[vBase + 7] = ry;
+    this.positions[vBase + 8] = rz;
+    this.positions[vBase + 9] = rx;
+    this.positions[vBase + 10] = ry;
+    this.positions[vBase + 11] = rz;
+
+    for (let c = 0; c < 12; c++) {
+      this.trackData[vBase + c] = 0;
+    }
+  }
+
   sync(simState: ReadonlySimState, dtSec?: number): void {
+    const elapsedSec = finiteOr(simState.elapsedSec, 0);
     if (
+      (this.lastWorldGeneration >= 0 && simState.worldGeneration !== this.lastWorldGeneration) ||
       simState.tickCount < this.lastTickCount ||
-      (this.lastElapsedSec >= 0 && simState.elapsedSec < this.lastElapsedSec)
+      (this.lastElapsedSec >= 0 && elapsedSec < this.lastElapsedSec)
     ) {
       this.reset();
     }
 
     let dt = 0;
-    if (dtSec !== undefined) {
-      dt = Number.isFinite(dtSec) && dtSec > 0 ? clamp(dtSec, 0, 0.25) : 0;
-    } else if (this.lastElapsedSec >= 0 && !simState.paused) {
-      dt = clamp(simState.elapsedSec - this.lastElapsedSec, 0, 0.25);
+    if (simState.paused) {
+      dt = 0;
+    } else if (dtSec !== undefined) {
+      dt = clampFinite(dtSec, 0, 0.25, 0);
+    } else if (this.lastElapsedSec >= 0) {
+      dt = clampFinite(elapsedSec - this.lastElapsedSec, 0, 0.25, 0);
+    }
+
+    const brakeAmt = clampFinite(simState.currSkier.brakeAmount, 0, 1, 0);
+    const liveCarve = clampFinite(
+      Math.abs(finiteOr(simState.currSkier.carveAngleRad, 0)) * 1.4 + brakeAmt * 0.6,
+      0,
+      1,
+      0,
+    );
+
+    const tracks = simState.entities.skiTracks;
+    const cap = tracks.capacity;
+    const count = Math.min(tracks.count, this.maxSamples, cap);
+    const isGlowActive = finiteOr(simState.goldenGlowRemainingSec, 0) > 0;
+
+    // PERF-ENT-07: Skip geometry rebuild & GPU upload completely (0 B) when paused/unchanged
+    if (
+      this.hasSyncedGeometry &&
+      dt === 0 &&
+      (simState.paused || dtSec === 0) &&
+      simState.worldGeneration === this.lastWorldGeneration &&
+      simState.rebase.rebaseCount === this.lastRebaseCount &&
+      simState.tickCount === this.lastTickCount &&
+      tracks.head === this.lastHead &&
+      tracks.count === this.lastCount &&
+      cap === this.lastCapacity &&
+      simState.skierId === this.lastSkierId &&
+      Math.abs(liveCarve - this.lastLiveCarve) < 1e-6
+    ) {
+      return;
     }
 
     if (dt > 0) {
@@ -250,7 +336,6 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     }
 
     const prevLiveGold = this.liveGold;
-    const isGlowActive = simState.goldenGlowRemainingSec > 0;
     if (isGlowActive) {
       if (this.lastHead < 0) {
         this.liveGold = 1;
@@ -261,49 +346,81 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
       this.liveGold = Math.max(0, this.liveGold - dt / GOLD_TRACK_FADE_OUT_SEC);
     }
 
-    const tracks = simState.entities.skiTracks;
-    const count = Math.min(tracks.count, this.maxSamples, tracks.capacity);
-    if (count < 2) {
+    // BUG-ENT-05: Grow slotGold to match pool capacity so high slots never lose gold metadata
+    if (cap > 0) {
+      this.ensureSlotGoldCapacity(cap);
+    }
+
+    if (count < 2 || cap <= 0) {
+      const resetSingle =
+        tracks.count === 0 || tracks.count < this.lastCount || cap !== this.lastCapacity;
+      if (resetSingle) {
+        this.slotGold.fill(0);
+      }
+      if (tracks.count === 1 && cap > 0) {
+        const slot = (((tracks.head - 1) % cap) + cap) % cap;
+        if (resetSingle || this.lastHead < 0 || tracks.head !== this.lastHead || tracks.count !== this.lastCount) {
+          this.slotGold[slot] = this.liveGold;
+        } else if (!isGlowActive && dt > 0 && this.slotGold[slot]! > 0) {
+          this.slotGold[slot] = Math.max(0, this.slotGold[slot]! - dt * GOLD_TRACK_TRAIL_DECAY_PER_SEC);
+        }
+      }
       this.lastHead = tracks.head;
+      this.lastCount = tracks.count;
+      this.lastCapacity = cap;
       this.lastTickCount = simState.tickCount;
-      this.lastElapsedSec = simState.elapsedSec;
+      this.lastElapsedSec = elapsedSec;
+      this.lastWorldGeneration = simState.worldGeneration;
+      this.lastRebaseCount = simState.rebase.rebaseCount;
+      this.lastSkierId = simState.skierId;
+      this.lastLiveCarve = liveCarve;
+      this.hasSyncedGeometry = true;
       this.geometry.setDrawRange(0, 0);
       return;
     }
 
-    const cap = tracks.capacity;
     const oldest = (((tracks.head - count) % cap) + cap) % cap;
-    if (this.lastHead < 0) {
+    const rawDelta = this.lastHead >= 0 ? (((tracks.head - this.lastHead) % cap) + cap) % cap : 0;
+    // Detect non-tick pool reset + refill race (e.g. count dropped or head jumped inconsistently)
+    const poolResetDetected =
+      this.lastHead < 0 ||
+      cap !== this.lastCapacity ||
+      tracks.count < this.lastCount ||
+      tracks.count !== Math.min(cap, this.lastCount + rawDelta);
+
+    if (poolResetDetected) {
+      this.slotGold.fill(0);
       for (let k = 0; k < count; k++) {
         const idx = (oldest + k) % cap;
-        if (idx < this.slotGold.length) {
-          this.slotGold[idx] = this.liveGold;
-        }
+        this.slotGold[idx] = this.liveGold;
       }
     } else {
-      const delta = (((tracks.head - this.lastHead) % cap) + cap) % cap;
-      if (delta > 0) {
-        for (let j = 0; j < delta; j++) {
+      if (rawDelta > 0) {
+        for (let j = 0; j < rawDelta; j++) {
           const slot = (this.lastHead + j) % cap;
-          if (slot < this.slotGold.length) {
-            const frac = (j + 1) / delta;
-            this.slotGold[slot] = prevLiveGold + (this.liveGold - prevLiveGold) * frac;
-          }
+          const frac = (j + 1) / rawDelta;
+          this.slotGold[slot] = prevLiveGold + (this.liveGold - prevLiveGold) * frac;
         }
       }
       if (!isGlowActive && dt > 0) {
         const trailDecay = dt * GOLD_TRACK_TRAIL_DECAY_PER_SEC;
         for (let k = 0; k < count; k++) {
           const idx = (oldest + k) % cap;
-          if (idx < this.slotGold.length && this.slotGold[idx]! > 0) {
+          if (this.slotGold[idx]! > 0) {
             this.slotGold[idx] = Math.max(0, this.slotGold[idx]! - trailDecay);
           }
         }
       }
     }
     this.lastHead = tracks.head;
+    this.lastCount = tracks.count;
+    this.lastCapacity = cap;
     this.lastTickCount = simState.tickCount;
-    this.lastElapsedSec = simState.elapsedSec;
+    this.lastElapsedSec = elapsedSec;
+    this.lastWorldGeneration = simState.worldGeneration;
+    this.lastRebaseCount = simState.rebase.rebaseCount;
+    this.lastSkierId = simState.skierId;
+    this.lastLiveCarve = liveCarve;
 
     const skierScale = resolveSkierVisualScale(
       extractVisualScale(getSkierDef(simState.skierId)?.visual),
@@ -311,61 +428,79 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     );
     const halfStance = TRACK_HALF_STANCE * skierScale;
     const baseHalfWidth = SKI_TRACK_HALF_WIDTH * skierScale;
-    const brakeAmt = simState.currSkier.brakeAmount;
-    const liveCarve = clamp(
-      Math.abs(simState.currSkier.carveAngleRad) * 1.4 + brakeAmt * 0.6,
-      0,
-      1,
-    );
 
-    let prevX = 0;
-    let prevY = 0;
-    let prevZ = 0;
-    let prevRx = 1;
-    let prevRz = 0;
-    let prevGrounded = 0;
+    let rowCount = 0;
+    let prevRowLOuterX = 0;
+    let prevRowLOuterY = 0;
+    let prevRowLOuterZ = 0;
+    let prevRowROuterX = 0;
+    let prevRowROuterY = 0;
+    let prevRowROuterZ = 0;
 
     for (let k = 0; k < count; k++) {
       const idx = (oldest + k) % cap;
+      const grounded = tracks.grounded[idx]!;
+      if (grounded === 0) continue;
+
       const px = tracks.posX[idx]!;
       const py = tracks.posY[idx]!;
       const pz = tracks.posZ[idx]!;
+
+      let continuesPrev = false;
+      let prevRx = tracks.rightX[idx]!;
+      let prevRz = tracks.rightZ[idx]!;
+      if (k > 0) {
+        const prevIdx = (oldest + k - 1) % cap;
+        if (tracks.grounded[prevIdx]! !== 0) {
+          const dx = px - tracks.posX[prevIdx]!;
+          const dy = py - tracks.posY[prevIdx]!;
+          const dz = pz - tracks.posZ[prevIdx]!;
+          if (dx * dx + dy * dy + dz * dz <= MAX_SAMPLE_GAP_SQ) {
+            continuesPrev = true;
+            prevRx = tracks.rightX[prevIdx]!;
+            prevRz = tracks.rightZ[prevIdx]!;
+          }
+        }
+      }
+
+      let continuesNext = false;
+      if (k + 1 < count) {
+        const nextIdx = (oldest + k + 1) % cap;
+        if (tracks.grounded[nextIdx]! !== 0) {
+          const dx = tracks.posX[nextIdx]! - px;
+          const dy = tracks.posY[nextIdx]! - py;
+          const dz = tracks.posZ[nextIdx]! - pz;
+          if (dx * dx + dy * dy + dz * dz <= MAX_SAMPLE_GAP_SQ) {
+            continuesNext = true;
+          }
+        }
+      }
+
+      // Isolated single grounded sample (gaps on both sides): emit zero spike triangles (BUG-ENT-02)
+      if (!continuesPrev && !continuesNext) continue;
+
       const nx = tracks.normalX[idx]!;
       const ny = tracks.normalY[idx]!;
       const nz = tracks.normalZ[idx]!;
       const rx = tracks.rightX[idx]!;
       const ry = tracks.rightY[idx]!;
       const rz = tracks.rightZ[idx]!;
-      const grounded = tracks.grounded[idx]!;
       const age = tracks.ageSec[idx]!;
 
-      let validEdge = grounded !== 0;
-      let turnIntensity = 0;
-      if (k > 0 && validEdge) {
-        const dx = px - prevX;
-        const dy = py - prevY;
-        const dz = pz - prevZ;
-        if (prevGrounded === 0 || dx * dx + dy * dy + dz * dz > MAX_SAMPLE_GAP_SQ) {
-          validEdge = false;
-        } else {
-          turnIntensity = clamp(Math.hypot(rx - prevRx, rz - prevRz) * 5.0, 0, 1);
-        }
-      }
+      let turnIntensity = continuesPrev
+        ? clamp(Math.hypot(rx - prevRx, rz - prevRz) * 5.0, 0, 1)
+        : 0;
       if (k >= count - 2) {
         turnIntensity = Math.max(turnIntensity, liveCarve);
       }
 
-      const rawGold = idx < this.slotGold.length ? this.slotGold[idx]! : this.liveGold;
-      const goldVal = validEdge ? rawGold * rawGold * (3 - 2 * rawGold) : 0;
-
-      const halfW = validEdge
-        ? baseHalfWidth * (1 + turnIntensity * 0.55 + goldVal * 0.22)
-        : 0;
+      const rawGold = this.slotGold[idx]!;
+      const goldVal = rawGold * rawGold * (3 - 2 * rawGold);
+      const halfW = baseHalfWidth * (1 + turnIntensity * 0.55 + goldVal * 0.22);
       const ox = px + nx * TRACK_NORMAL_OFFSET;
       const oy = py + ny * TRACK_NORMAL_OFFSET;
       const oz = pz + nz * TRACK_NORMAL_OFFSET;
-
-      const freshness = validEdge ? 1 - clamp(age / TRACK_MAX_AGE_SEC, 0, 1) : 0;
+      const freshness = 1 - clamp(age / TRACK_MAX_AGE_SEC, 0, 1);
 
       const lCenterX = ox - rx * halfStance;
       const lCenterY = oy - ry * halfStance;
@@ -375,43 +510,89 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
       const rCenterY = oy + ry * halfStance;
       const rCenterZ = oz + rz * halfStance;
 
-      const vBase = k * 12; // 4 verts * 3 floats
+      const lInnerX = lCenterX - rx * halfW;
+      const lInnerY = lCenterY - ry * halfW;
+      const lInnerZ = lCenterZ - rz * halfW;
+      const lOuterX = lCenterX + rx * halfW;
+      const lOuterY = lCenterY + ry * halfW;
+      const lOuterZ = lCenterZ + rz * halfW;
 
-      // Left ski inner/outer edges
-      this.positions[vBase] = lCenterX - rx * halfW;
-      this.positions[vBase + 1] = lCenterY - ry * halfW;
-      this.positions[vBase + 2] = lCenterZ - rz * halfW;
+      const rInnerX = rCenterX - rx * halfW;
+      const rInnerY = rCenterY - ry * halfW;
+      const rInnerZ = rCenterZ - rz * halfW;
+      const rOuterX = rCenterX + rx * halfW;
+      const rOuterY = rCenterY + ry * halfW;
+      const rOuterZ = rCenterZ + rz * halfW;
 
-      this.positions[vBase + 3] = lCenterX + rx * halfW;
-      this.positions[vBase + 4] = lCenterY + ry * halfW;
-      this.positions[vBase + 5] = lCenterZ + rz * halfW;
+      // BUG-ENT-02: Across a gap break between two runs, emit 2 collapsed degenerate rows
+      // so every bridging triangle has 2 identical vertices (exact 0 area, zero stretched spikes)
+      const needsBreak = !continuesPrev && rowCount > 0;
+      const neededRows = needsBreak ? 3 : 1;
+      if (rowCount + neededRows > this.maxRows) break;
 
-      // Right ski inner/outer edges
-      this.positions[vBase + 6] = rCenterX - rx * halfW;
-      this.positions[vBase + 7] = rCenterY - ry * halfW;
-      this.positions[vBase + 8] = rCenterZ - rz * halfW;
-
-      this.positions[vBase + 9] = rCenterX + rx * halfW;
-      this.positions[vBase + 10] = rCenterY + ry * halfW;
-      this.positions[vBase + 11] = rCenterZ + rz * halfW;
-
-      const dBase = k * 12; // 4 verts * 3 floats
-      for (let c = 0; c < 4; c++) {
-        this.trackData[dBase + c * 3] = freshness;
-        this.trackData[dBase + c * 3 + 1] = turnIntensity;
-        this.trackData[dBase + c * 3 + 2] = goldVal;
+      if (needsBreak) {
+        this.writeCollapsedBreakRow(
+          rowCount++,
+          prevRowLOuterX,
+          prevRowLOuterY,
+          prevRowLOuterZ,
+          prevRowROuterX,
+          prevRowROuterY,
+          prevRowROuterZ,
+        );
+        this.writeCollapsedBreakRow(
+          rowCount++,
+          lInnerX,
+          lInnerY,
+          lInnerZ,
+          rInnerX,
+          rInnerY,
+          rInnerZ,
+        );
       }
 
-      prevX = px;
-      prevY = py;
-      prevZ = pz;
-      prevRx = rx;
-      prevRz = rz;
-      prevGrounded = grounded;
+      const vBase = rowCount * 12; // 4 verts * 3 floats
+      // Left ski inner/outer edges
+      this.positions[vBase] = lInnerX;
+      this.positions[vBase + 1] = lInnerY;
+      this.positions[vBase + 2] = lInnerZ;
+
+      this.positions[vBase + 3] = lOuterX;
+      this.positions[vBase + 4] = lOuterY;
+      this.positions[vBase + 5] = lOuterZ;
+
+      // Right ski inner/outer edges
+      this.positions[vBase + 6] = rInnerX;
+      this.positions[vBase + 7] = rInnerY;
+      this.positions[vBase + 8] = rInnerZ;
+
+      this.positions[vBase + 9] = rOuterX;
+      this.positions[vBase + 10] = rOuterY;
+      this.positions[vBase + 11] = rOuterZ;
+
+      for (let c = 0; c < 4; c++) {
+        this.trackData[vBase + c * 3] = freshness;
+        this.trackData[vBase + c * 3 + 1] = turnIntensity;
+        this.trackData[vBase + c * 3 + 2] = goldVal;
+      }
+
+      prevRowLOuterX = lOuterX;
+      prevRowLOuterY = lOuterY;
+      prevRowLOuterZ = lOuterZ;
+      prevRowROuterX = rOuterX;
+      prevRowROuterY = rOuterY;
+      prevRowROuterZ = rOuterZ;
+      rowCount++;
     }
 
-    this.posAttr.needsUpdate = true;
-    this.trackDataAttr.needsUpdate = true;
-    this.geometry.setDrawRange(0, (count - 1) * 12);
+    this.hasSyncedGeometry = true;
+    if (rowCount < 2) {
+      this.geometry.setDrawRange(0, 0);
+      return;
+    }
+
+    markAttributeUploadRange(this.posAttr, 0, rowCount * 12);
+    markAttributeUploadRange(this.trackDataAttr, 0, rowCount * 12);
+    this.geometry.setDrawRange(0, (rowCount - 1) * 12);
   }
 }

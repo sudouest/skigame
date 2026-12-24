@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { clamp } from '../../core/math';
+import { clamp, clampFinite } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import type { GraphicsUtils } from './graphicsUtils';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import {
   buildFolkHelicopterGeometries,
   createFolkHelicopterMaterials,
@@ -85,6 +85,7 @@ export class RescueHelicopter {
   private readonly fxCb = new Float32Array(MAX_HELI_FX_PARTICLES);
   private readonly fxCount: number = MAX_HELI_FX_PARTICLES;
   private activeFxCount = 0;
+  private fxOverwriteCursor = 0;
 
   constructor(
     gfx: GraphicsUtils,
@@ -218,6 +219,7 @@ export class RescueHelicopter {
     this.rootGroup.visible = false;
     this.winchCableMesh.visible = false;
     this.activeFxCount = 0;
+    this.fxOverwriteCursor = 0;
     this.fxMesh.count = 0;
     this.flareAccum = 0;
     this.downwashAccum = 0;
@@ -229,7 +231,7 @@ export class RescueHelicopter {
     frameDtSec: number,
     camera: THREE.Camera,
   ): void {
-    const dt = clamp(frameDtSec, 0, 0.08);
+    const dt = simState.paused ? 0 : clampFinite(frameDtSec, 0, 0.08, 0);
     const a = simState.airlift;
 
     if (!a.active) {
@@ -328,7 +330,8 @@ export class RescueHelicopter {
   ): void {
     let idx = this.activeFxCount;
     if (idx >= this.fxCount) {
-      idx = 0;
+      idx = this.fxOverwriteCursor;
+      this.fxOverwriteCursor = (this.fxOverwriteCursor + 1) % this.fxCount;
     } else {
       this.activeFxCount++;
     }
@@ -400,9 +403,9 @@ export class RescueHelicopter {
 
     this.fxMesh.count = this.activeFxCount;
     if (this.activeFxCount > 0) {
-      this.fxMesh.instanceMatrix.needsUpdate = true;
+      markAttributeUploadRange(this.fxMesh.instanceMatrix, 0, this.activeFxCount * 16);
       if (this.fxMesh.instanceColor) {
-        this.fxMesh.instanceColor.needsUpdate = true;
+        markAttributeUploadRange(this.fxMesh.instanceColor, 0, this.activeFxCount * 3);
       }
     }
   }

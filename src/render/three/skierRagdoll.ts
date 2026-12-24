@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { clamp, lerp, smoothstep } from '../../core/math';
-import { createMountainSampleOut, type ReadonlySimState } from '../../sim/contracts';
+import { clamp, clampFinite, lerp, smoothstep } from '../../core/math';
+import { createMountainSampleOut, type ReadonlySimState, type SpineView } from '../../sim/contracts';
 import { evaluateSkiRampDeckY } from './models/skiRampModel';
 
 const SKI_CONTACT_HALF_WIDTH = 0.07;
@@ -119,73 +119,145 @@ const _invRootQuat = new THREE.Quaternion();
 const _invTorsoQuat = new THREE.Quaternion();
 const _rootYAxis = new THREE.Vector3(0, 1, 0);
 
+const MAX_NEARBY_RAMPS = 16;
+const _spinesScratch: SpineView[] = [];
+const _nearbyRampIndices = new Int32Array(MAX_NEARBY_RAMPS);
+let _nearbyRampCount = 0;
+let _activeSpines: readonly SpineView[] | undefined;
+
 const SKI_CONTACT_POINTS_X = [0, 0, 0, -SKI_CONTACT_HALF_WIDTH, SKI_CONTACT_HALF_WIDTH, -SKI_CONTACT_HALF_WIDTH, SKI_CONTACT_HALF_WIDTH] as const;
 const SKI_CONTACT_POINTS_Z = [0, -0.39, 0.39, -SKI_CONTACT_HALF_LEN, -SKI_CONTACT_HALF_LEN, SKI_CONTACT_HALF_LEN, SKI_CONTACT_HALF_LEN] as const;
 
-function quatFromUnitVectorsSafe(from: THREE.Vector3, to: THREE.Vector3, out: THREE.Quaternion): void {
-  const dot = from.dot(to);
-  if (dot < -0.9999) {
-    out.set(1, 0, 0, 0);
-    return;
+/**
+ * Pre-collects candidate trail spines and nearby ski ramps once per skier/ragdoll step
+ * so subsequent height/surface queries avoid rescanning all spines and ramps. Zero allocations.
+ */
+export function prepareSkierSurfaceContext(
+  cx: number,
+  cz: number,
+  radiusM: number,
+  simState: ReadonlySimState,
+): void {
+  const field = simState.mountainField;
+  _activeSpines = undefined;
+  if (typeof field.collectSpinesInBounds === 'function') {
+    _spinesScratch.length = 0;
+    field.collectSpinesInBounds(
+      cx - radiusM,
+      cx + radiusM,
+      cz - radiusM,
+      cz + radiusM,
+      12,
+      _spinesScratch,
+    );
+    if (_spinesScratch.length > 0) {
+      _activeSpines = _spinesScratch;
+    }
   }
-  out.setFromUnitVectors(from, to);
+
+  const ramps = simState.entities.ramps;
+  _nearbyRampCount = 0;
+  for (let i = 0; i < ramps.count; i++) {
+    const maxSpan = ramps.width[i]! * 0.5 + ramps.length[i]! * 0.5 + 1.0 + radiusM;
+    const dx = cx - ramps.posX[i]!;
+    const dz = cz - ramps.posZ[i]!;
+    if (dx * dx + dz * dz <= maxSpan * maxSpan && _nearbyRampCount < MAX_NEARBY_RAMPS) {
+      _nearbyRampIndices[_nearbyRampCount++] = i;
+    }
+  }
 }
 
-/**
- * Evaluates terrain + active ski ramp deck surface height and upward normal at world `(wx, wz)`.
- * Zero allocations.
- */
-export function evaluateSkierSurface(
+function evaluateSkiRampHitY(
+  ramps: ReadonlySimState['entities']['ramps'],
+  i: number,
+  wx: number,
+  wz: number,
+  bestY: number,
+  refY: number,
+): number {
+  const rx = ramps.posX[i]!;
+  const ry = ramps.posY[i]!;
+  const rz = ramps.posZ[i]!;
+  const w = ramps.width[i]!;
+  const h = ramps.height[i]!;
+  const l = ramps.length[i]!;
+  const maxSpan = w * 0.5 + l * 0.5 + 1.0;
+  const dx = wx - rx;
+  const dz = wz - rz;
+  if (dx * dx + dz * dz > maxSpan * maxSpan) return Number.NaN;
+
+  const yaw = ramps.yawRad[i]!;
+  const pitch = ramps.pitchRad[i]!;
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+
+  const localX = dx * cosY - dz * sinY;
+  if (Math.abs(localX) > w * 0.5 + 0.08) return Number.NaN;
+
+  const zHoriz = dx * sinY + dz * cosY;
+  const slope = h / Math.max(1e-4, l);
+  const denom = cosP - slope * sinP;
+  if (denom <= 0.15) return Number.NaN;
+
+  const localZ = (zHoriz - 0.5 * h * sinP) / denom;
+  if (Math.abs(localZ) > l * 0.5 + 0.05) return Number.NaN;
+
+  const localY = clamp(evaluateSkiRampDeckY(localZ, h, l), 0, h);
+  const rampWorldY = ry + localY * cosP - localZ * sinP;
+  if (rampWorldY >= bestY - 0.15 && Math.abs(rampWorldY - refY) <= 1.35) {
+    return rampWorldY;
+  }
+  return Number.NaN;
+}
+
+function evaluateSkierSurfaceYFast(
+  wx: number,
+  wz: number,
+  refY: number,
+  simState: ReadonlySimState,
+  useContext: boolean,
+): number {
+  let bestY = simState.mountainField.evaluateHeight(wx, wz, useContext ? _activeSpines : undefined);
+
+  const ramps = simState.entities.ramps;
+  const loopCount = useContext ? _nearbyRampCount : ramps.count;
+  for (let n = 0; n < loopCount; n++) {
+    const i = useContext ? _nearbyRampIndices[n]! : n;
+    const rampWorldY = evaluateSkiRampHitY(ramps, i, wx, wz, bestY, refY);
+    if (Number.isFinite(rampWorldY)) {
+      bestY = rampWorldY;
+    }
+  }
+
+  return bestY;
+}
+
+function evaluateSkierSurfaceInternal(
   wx: number,
   wz: number,
   refY: number,
   simState: ReadonlySimState,
   out: SkierSurfaceEvalOut,
+  useContext: boolean,
 ): SkierSurfaceEvalOut {
-  simState.mountainField.evaluate(wx, wz, _mountainOut);
+  simState.mountainField.evaluate(wx, wz, _mountainOut, useContext ? _activeSpines : undefined);
   let bestY = _mountainOut.heightY;
   let bestNx = _mountainOut.normalX;
   let bestNy = _mountainOut.normalY;
   let bestNz = _mountainOut.normalZ;
 
   const ramps = simState.entities.ramps;
-  for (let i = 0; i < ramps.count; i++) {
-    const rx = ramps.posX[i]!;
-    const ry = ramps.posY[i]!;
-    const rz = ramps.posZ[i]!;
-    const w = ramps.width[i]!;
-    const h = ramps.height[i]!;
-    const l = ramps.length[i]!;
-    const maxSpan = w * 0.5 + l * 0.5 + 1.0;
-    const dx = wx - rx;
-    const dz = wz - rz;
-    if (dx * dx + dz * dz > maxSpan * maxSpan) continue;
-
-    const yaw = ramps.yawRad[i]!;
-    const pitch = ramps.pitchRad[i]!;
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-    const cosP = Math.cos(pitch);
-    const sinP = Math.sin(pitch);
-
-    const localX = dx * cosY - dz * sinY;
-    if (Math.abs(localX) > w * 0.5 + 0.08) continue;
-
-    const zHoriz = dx * sinY + dz * cosY;
-    const slope = h / Math.max(1e-4, l);
-    const denom = cosP - slope * sinP;
-    if (denom <= 0.15) continue;
-
-    const localZ = (zHoriz - 0.5 * h * sinP) / denom;
-    if (Math.abs(localZ) > l * 0.5 + 0.05) continue;
-
-    const localY = clamp(evaluateSkiRampDeckY(localZ, h, l), 0, h);
-    const rampWorldY = ry + localY * cosP - localZ * sinP;
-
-    if (rampWorldY >= bestY - 0.15 && Math.abs(rampWorldY - refY) <= 1.35) {
+  const loopCount = useContext ? _nearbyRampCount : ramps.count;
+  for (let n = 0; n < loopCount; n++) {
+    const i = useContext ? _nearbyRampIndices[n]! : n;
+    const rampWorldY = evaluateSkiRampHitY(ramps, i, wx, wz, bestY, refY);
+    if (Number.isFinite(rampWorldY)) {
       bestY = rampWorldY;
+      const slope = ramps.height[i]! / Math.max(1e-4, ramps.length[i]!);
       _rampNormalVec.set(0, 1, slope).normalize();
-      _rampEuler.set(pitch, yaw, 0, 'YXZ');
+      _rampEuler.set(ramps.pitchRad[i]!, ramps.yawRad[i]!, 0, 'YXZ');
       _rampNormalVec.applyEuler(_rampEuler);
       bestNx = _rampNormalVec.x;
       bestNy = _rampNormalVec.y;
@@ -208,8 +280,32 @@ export function evaluateSkierSurface(
   return out;
 }
 
+function quatFromUnitVectorsSafe(from: THREE.Vector3, to: THREE.Vector3, out: THREE.Quaternion): void {
+  const dot = from.dot(to);
+  if (dot < -0.9999) {
+    out.set(1, 0, 0, 0);
+    return;
+  }
+  out.setFromUnitVectors(from, to);
+}
+
 /**
- * Convenience wrapper returning only surface elevation at `(wx, wz)`. Zero allocations.
+ * Evaluates terrain + active ski ramp deck surface height and upward normal at world `(wx, wz)`.
+ * Zero allocations.
+ */
+export function evaluateSkierSurface(
+  wx: number,
+  wz: number,
+  refY: number,
+  simState: ReadonlySimState,
+  out: SkierSurfaceEvalOut,
+): SkierSurfaceEvalOut {
+  return evaluateSkierSurfaceInternal(wx, wz, refY, simState, out, false);
+}
+
+/**
+ * Convenience wrapper returning only surface elevation at `(wx, wz)`.
+ * Uses height-only terrain evaluation (zero wasted normal taps). Zero allocations.
  */
 export function evaluateSkierSurfaceY(
   wx: number,
@@ -217,7 +313,7 @@ export function evaluateSkierSurfaceY(
   refY: number,
   simState: ReadonlySimState,
 ): number {
-  return evaluateSkierSurface(wx, wz, refY, simState, _surfTmp).y;
+  return evaluateSkierSurfaceYFast(wx, wz, refY, simState, false);
 }
 
 /**
@@ -234,6 +330,7 @@ export function solveConformedSkiPose(
   refPosY: number,
   simState: ReadonlySimState,
   out: SkiConformedPoseOut,
+  reuseSurfaceContext = false,
 ): SkiConformedPoseOut {
   const s = visualScale > 0 && Number.isFinite(visualScale) ? visualScale : 1.0;
   const fwdX = -Math.sin(worldYaw);
@@ -242,7 +339,11 @@ export function solveConformedSkiPose(
   const rightZ = -Math.sin(worldYaw);
   const halfLen = SKI_CONTACT_HALF_LEN * s;
 
-  evaluateSkierSurface(cx, cz, refPosY, simState, _surfTmp);
+  if (!reuseSurfaceContext) {
+    prepareSkierSurfaceContext(cx, cz, halfLen + 0.5, simState);
+  }
+
+  evaluateSkierSurfaceInternal(cx, cz, refPosY, simState, _surfTmp, true);
   const yMid = _surfTmp.y;
   const mnx = _surfTmp.normalX;
   const mny = _surfTmp.normalY;
@@ -257,8 +358,8 @@ export function solveConformedSkiPose(
     return out;
   }
 
-  const yTip = evaluateSkierSurfaceY(cx + fwdX * halfLen, cz + fwdZ * halfLen, refPosY, simState);
-  const yTail = evaluateSkierSurfaceY(cx - fwdX * halfLen, cz - fwdZ * halfLen, refPosY, simState);
+  const yTip = evaluateSkierSurfaceYFast(cx + fwdX * halfLen, cz + fwdZ * halfLen, refPosY, simState, true);
+  const yTail = evaluateSkierSurfaceYFast(cx - fwdX * halfLen, cz - fwdZ * halfLen, refPosY, simState, true);
 
   const safeTip = Number.isFinite(yTip) ? yTip : yMid;
   const safeTail = Number.isFinite(yTail) ? yTail : yMid;
@@ -272,15 +373,16 @@ export function solveConformedSkiPose(
   _skiMat.makeRotationFromEuler(_skiEuler);
   const me = _skiMat.elements;
 
+  // Point 0 is (0, 0) which is already yMid; check remaining 6 fore/aft/corner sole points
   let requiredCenterY = yMid;
-  for (let i = 0; i < SKI_CONTACT_POINTS_X.length; i++) {
+  for (let i = 1; i < SKI_CONTACT_POINTS_X.length; i++) {
     const lx = SKI_CONTACT_POINTS_X[i]! * s;
     const lz = SKI_CONTACT_POINTS_Z[i]! * s;
     // y_local = 0 for all sole points -> M * (lx, 0, lz)
     const wxOffset = me[0]! * lx + me[8]! * lz;
     const wyOffset = me[1]! * lx + me[9]! * lz;
     const wzOffset = me[2]! * lx + me[10]! * lz;
-    const sy = evaluateSkierSurfaceY(cx + wxOffset, cz + wzOffset, refPosY, simState);
+    const sy = evaluateSkierSurfaceYFast(cx + wxOffset, cz + wzOffset, refPosY, simState, true);
     if (Number.isFinite(sy)) {
       const candidateY = sy - wyOffset;
       if (candidateY > requiredCenterY) {
@@ -305,10 +407,15 @@ export class SkierRagdoll {
   private readonly pos = new Float32Array(RAGDOLL_PARTICLE_COUNT * 3);
   private readonly prev = new Float32Array(RAGDOLL_PARTICLE_COUNT * 3);
   private readonly target = new Float32Array(RAGDOLL_PARTICLE_COUNT * 3);
+  private readonly cachedGroundX = new Float32Array(RAGDOLL_PARTICLE_COUNT);
+  private readonly cachedGroundZ = new Float32Array(RAGDOLL_PARTICLE_COUNT);
+  private readonly cachedGroundY = new Float32Array(RAGDOLL_PARTICLE_COUNT);
+  private readonly cachedGroundValid = new Uint8Array(RAGDOLL_PARTICLE_COUNT);
 
   private readonly torsoRight = new THREE.Vector3(1, 0, 0);
   private readonly headOffsetDir = new THREE.Vector3(0, 1, 0);
   private torsoSpinVel = 0;
+  private lastSubstepDt = RAGDOLL_MAX_SUBSTEP_DT;
   private active = false;
 
   readonly output: RagdollPoseOutput = {
@@ -337,6 +444,7 @@ export class SkierRagdoll {
   reset(): void {
     this.active = false;
     this.torsoSpinVel = 0;
+    this.lastSubstepDt = RAGDOLL_MAX_SUBSTEP_DT;
     this.torsoRight.set(1, 0, 0);
     this.headOffsetDir.set(0, 1, 0);
     this.leftSkiWorldQuat.identity();
@@ -344,6 +452,7 @@ export class SkierRagdoll {
     this.pos.fill(0);
     this.prev.fill(0);
     this.target.fill(0);
+    this.cachedGroundValid.fill(0);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
@@ -357,6 +466,7 @@ export class SkierRagdoll {
       this.prev[b + 1] = this.prev[b + 1]! - dy;
       this.prev[b + 2] = this.prev[b + 2]! - dz;
     }
+    this.cachedGroundValid.fill(0);
   }
 
   getParticleWorldPosition(idx: number, out: THREE.Vector3): THREE.Vector3 {
@@ -408,8 +518,10 @@ export class SkierRagdoll {
     const fwdX = -Math.sin(headingRad);
     const fwdZ = -Math.cos(headingRad);
 
-    // Inject articulated angular whip per body segment at dtRef = 1/60s
-    const dtRef = 1 / 60;
+    // Inject articulated angular whip per body segment at canonical substep dtRef (BUG-ENT-01)
+    const dtRef = RAGDOLL_MAX_SUBSTEP_DT;
+    this.lastSubstepDt = dtRef;
+    this.cachedGroundValid.fill(0);
     this.addImpulse(RP_PELVIS, baseVx, baseVy, baseVz, dtRef);
     this.addImpulse(
       RP_CHEST,
@@ -455,7 +567,8 @@ export class SkierRagdoll {
     );
 
     // Enforce initial ground clearance immediately on activation
-    this.enforceGroundContacts(simState, s, initial.pelvis.y, 0.0);
+    prepareSkierSurfaceContext(initial.pelvis.x, initial.pelvis.z, 4.5 * s, simState);
+    this.enforceGroundContacts(simState, s, initial.pelvis.y, 0.0, true);
   }
 
   step(
@@ -469,32 +582,52 @@ export class SkierRagdoll {
     wipeoutProgress: number,
   ): RagdollPoseOutput {
     const s = visualScale > 0 && Number.isFinite(visualScale) ? visualScale : 1.0;
-    const safeDt = clamp(Number.isFinite(frameDtSec) ? frameDtSec : 1 / 60, 0, 0.05);
-    const progress = clamp(Number.isFinite(wipeoutProgress) ? wipeoutProgress : 0, 0, 1);
+    const safeDt = clampFinite(frameDtSec, 0, 0.05, 0);
+    const progress = clampFinite(wipeoutProgress, 0, 1, 0);
 
-    // Stand-up / gather phase begins at 65% of wipeout duration
+    // Pre-collect spines & nearby ramps once for the entire ragdoll step (PERF-ENT-03)
+    prepareSkierSurfaceContext(anchorX, anchorZ, 4.5 * s, simState);
+    this.cachedGroundValid.fill(0);
+
+    // Stand-up / gather phase begins at 62% of wipeout duration
     const gatherBlend = smoothstep(0.62, 0.88, progress);
     const standBlend = smoothstep(0.76, 1.0, progress);
 
-    // Update target stand-up pose around Jolt's anchor position
-    this.computeGatherTargets(
-      simState,
-      s,
-      anchorX,
-      anchorY,
-      anchorZ,
-      headingRad,
-      gatherBlend,
-      standBlend,
-    );
+    // Update target stand-up pose around Jolt's anchor position only when gather motor is active
+    if (gatherBlend > 1e-3) {
+      this.computeGatherTargets(
+        simState,
+        s,
+        anchorX,
+        anchorY,
+        anchorZ,
+        headingRad,
+        gatherBlend,
+        standBlend,
+      );
+    }
 
-    if (safeDt > 0) {
+    // Skip integration on sub-0.1ms frames so Float32 (pos - prev) ULP quantization never kills or explodes velocity
+    if (safeDt > 1e-4) {
       const substeps = Math.max(1, Math.ceil(safeDt / RAGDOLL_MAX_SUBSTEP_DT));
       const h = safeDt / substeps;
+      // Rescale Verlet (pos - prev) displacement when substep duration changes (BUG-ENT-01)
+      if (this.lastSubstepDt > 1e-6 && Math.abs(h - this.lastSubstepDt) > 1e-7) {
+        const velScale = h / this.lastSubstepDt;
+        for (let i = 0; i < RAGDOLL_PARTICLE_COUNT; i++) {
+          const b = i * 3;
+          this.prev[b] = this.pos[b]! - (this.pos[b]! - this.prev[b]!) * velScale;
+          this.prev[b + 1] = this.pos[b + 1]! - (this.pos[b + 1]! - this.prev[b + 1]!) * velScale;
+          this.prev[b + 2] = this.pos[b + 2]! - (this.pos[b + 2]! - this.prev[b + 2]!) * velScale;
+        }
+      }
+      this.lastSubstepDt = h;
+
       const airDamp = Math.exp(-1.15 * h);
       const anchorK = lerp(18.0, 44.0, standBlend);
 
       for (let step = 0; step < substeps; step++) {
+        const isLastSubstep = step === substeps - 1;
         // 1. Verlet integration + anchor tether + stand-up motorization
         for (let i = 0; i < RAGDOLL_PARTICLE_COUNT; i++) {
           const b = i * 3;
@@ -542,7 +675,8 @@ export class SkierRagdoll {
         // 2. Iterative bilateral bone & anatomical min-distance constraints + snow collision
         for (let iter = 0; iter < RAGDOLL_CONSTRAINT_ITERS; iter++) {
           this.solveConstraints(s);
-          this.enforceGroundContacts(simState, s, anchorY, 0.78);
+          const isFinalPass = isLastSubstep && iter === RAGDOLL_CONSTRAINT_ITERS - 1;
+          this.enforceGroundContacts(simState, s, anchorY, 0.78, isFinalPass);
         }
       }
 
@@ -690,6 +824,7 @@ export class SkierRagdoll {
     s: number,
     anchorY: number,
     frictionKeep: number,
+    finalPass = false,
   ): void {
     for (let i = 0; i < RAGDOLL_PARTICLE_COUNT; i++) {
       const b = i * 3;
@@ -698,11 +833,39 @@ export class SkierRagdoll {
       const pz = this.pos[b + 2]!;
       const radius = PARTICLE_RADII[i]! * s;
 
-      evaluateSkierSurface(px, pz, anchorY, simState, _surfTmp);
-      const groundY =
-        Number.isFinite(_surfTmp.y) && Math.abs(_surfTmp.y - anchorY) <= RAGDOLL_TERRAIN_MISMATCH_M
-          ? _surfTmp.y
-          : anchorY;
+      let groundY: number;
+      let reuseCached = false;
+      if (this.cachedGroundValid[i] === 1) {
+        const dcx = px - this.cachedGroundX[i]!;
+        const dcz = pz - this.cachedGroundZ[i]!;
+        const distSq = dcx * dcx + dcz * dcz;
+        const cachedY = this.cachedGroundY[i]!;
+        if (finalPass) {
+          // Final pass: verify exact surface height if near snow and moved > 5 mm in XZ;
+          // disable the 12 cm airborne bypass near ramps where deck height jumps sharply.
+          reuseCached =
+            distSq <= 0.000025 ||
+            (_nearbyRampCount === 0 && distSq <= 0.0144 && py > cachedY + radius + 0.25);
+        } else {
+          // Intermediate solver passes: reuse cached height within 8 cm (or 15 cm when well airborne)
+          reuseCached =
+            distSq <= 0.0064 || (distSq <= 0.0225 && py > cachedY + radius + 0.35);
+        }
+      }
+
+      if (reuseCached) {
+        groundY = this.cachedGroundY[i]!;
+      } else {
+        const rawY = evaluateSkierSurfaceYFast(px, pz, anchorY, simState, true);
+        groundY =
+          Number.isFinite(rawY) && Math.abs(rawY - anchorY) <= RAGDOLL_TERRAIN_MISMATCH_M
+            ? rawY
+            : anchorY;
+        this.cachedGroundX[i] = px;
+        this.cachedGroundZ[i] = pz;
+        this.cachedGroundY[i] = groundY;
+        this.cachedGroundValid[i] = 1;
+      }
       const minY = groundY + radius;
 
       if (py < minY) {
@@ -737,10 +900,10 @@ export class SkierRagdoll {
     const fwdX = -Math.sin(headingRad);
     const fwdZ = -Math.cos(headingRad);
 
-    evaluateSkierSurface(anchorX, anchorZ, anchorY, simState, _surfTmp);
+    const rawAnchorY = evaluateSkierSurfaceYFast(anchorX, anchorZ, anchorY, simState, true);
     const groundY =
-      Number.isFinite(_surfTmp.y) && Math.abs(_surfTmp.y - anchorY) <= RAGDOLL_TERRAIN_MISMATCH_M
-        ? _surfTmp.y
+      Number.isFinite(rawAnchorY) && Math.abs(rawAnchorY - anchorY) <= RAGDOLL_TERRAIN_MISMATCH_M
+        ? rawAnchorY
         : anchorY;
 
     // Feet gather underneath on the snow surface; hands brace beside hips during push-up then lift ready
@@ -749,8 +912,8 @@ export class SkierRagdoll {
     const lfz = anchorZ - rightZ * footSpread;
     const rfx = anchorX + rightX * footSpread;
     const rfz = anchorZ + rightZ * footSpread;
-    const lfy = evaluateSkierSurfaceY(lfx, lfz, groundY, simState);
-    const rfy = evaluateSkierSurfaceY(rfx, rfz, groundY, simState);
+    const lfy = evaluateSkierSurfaceYFast(lfx, lfz, groundY, simState, true);
+    const rfy = evaluateSkierSurfaceYFast(rfx, rfz, groundY, simState, true);
     const safeLfy = Number.isFinite(lfy) && Math.abs(lfy - groundY) <= 1.2 ? lfy : groundY;
     const safeRfy = Number.isFinite(rfy) && Math.abs(rfy - groundY) <= 1.2 ? rfy : groundY;
 
@@ -997,10 +1160,10 @@ export class SkierRagdoll {
     outLocalQuat: THREE.Quaternion,
   ): void {
     // Target ski quaternion: tumbled splay aligned near terrain early -> clean heading aligned on gather
-    evaluateSkierSurface(footX, footZ, ay, simState, _surfTmp);
+    const rawFootY = evaluateSkierSurfaceYFast(footX, footZ, ay, simState, true);
     const groundY =
-      Number.isFinite(_surfTmp.y) && Math.abs(_surfTmp.y - ay) <= RAGDOLL_TERRAIN_MISMATCH_M
-        ? _surfTmp.y
+      Number.isFinite(rawFootY) && Math.abs(rawFootY - ay) <= RAGDOLL_TERRAIN_MISMATCH_M
+        ? rawFootY
         : ay;
 
     // Align ski forward direction with heading + subtle leg-driven splay during tumble
@@ -1008,8 +1171,8 @@ export class SkierRagdoll {
     const fwdX = -Math.sin(yaw);
     const fwdZ = -Math.cos(yaw);
     const halfLen = SKI_CONTACT_HALF_LEN * s;
-    const yTip = evaluateSkierSurfaceY(footX + fwdX * halfLen, footZ + fwdZ * halfLen, groundY, simState);
-    const yTail = evaluateSkierSurfaceY(footX - fwdX * halfLen, footZ - fwdZ * halfLen, groundY, simState);
+    const yTip = evaluateSkierSurfaceYFast(footX + fwdX * halfLen, footZ + fwdZ * halfLen, groundY, simState, true);
+    const yTail = evaluateSkierSurfaceYFast(footX - fwdX * halfLen, footZ - fwdZ * halfLen, groundY, simState, true);
     const safeTip = Number.isFinite(yTip) && Math.abs(yTip - groundY) <= 1.5 ? yTip : groundY;
     const safeTail = Number.isFinite(yTail) && Math.abs(yTail - groundY) <= 1.5 ? yTail : groundY;
     const slopePitch = clamp(Math.atan2(safeTip - safeTail, 2 * halfLen), -0.85, 0.78);
@@ -1031,16 +1194,17 @@ export class SkierRagdoll {
     }
 
     // Lift ski center vertically if either tip or tail sole corner dips below terrain
+    // Point 0 is (0, 0) which is already groundY; check remaining 6 fore/aft/corner sole points
     _skiMat.makeRotationFromQuaternion(worldQuatState);
     const me = _skiMat.elements;
-    let skiWorldY = footY - 0.04 * s;
-    for (let i = 0; i < SKI_CONTACT_POINTS_X.length; i++) {
+    let skiWorldY = Math.max(footY - 0.04 * s, groundY + SKI_EDGE_BASE_CLEARANCE * s);
+    for (let i = 1; i < SKI_CONTACT_POINTS_X.length; i++) {
       const lx = SKI_CONTACT_POINTS_X[i]! * s;
       const lz = SKI_CONTACT_POINTS_Z[i]! * s;
       const wxOff = me[0]! * lx + me[8]! * lz;
       const wyOff = me[1]! * lx + me[9]! * lz;
       const wzOff = me[2]! * lx + me[10]! * lz;
-      const sy = evaluateSkierSurfaceY(footX + wxOff, footZ + wzOff, groundY, simState);
+      const sy = evaluateSkierSurfaceYFast(footX + wxOff, footZ + wzOff, groundY, simState, true);
       const safeSy = Number.isFinite(sy) && Math.abs(sy - groundY) <= RAGDOLL_TERRAIN_MISMATCH_M ? sy : groundY;
       const req = safeSy - wyOff + SKI_EDGE_BASE_CLEARANCE * s;
       if (req > skiWorldY) skiWorldY = req;

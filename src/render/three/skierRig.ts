@@ -6,7 +6,7 @@ import {
   resolveSkierVisualScale,
   type CharacterScaleTuning,
 } from '../../content/visibilityTuning';
-import { angleDelta, clamp, lerp, lerpAngle, smoothstep } from '../../core/math';
+import { angleDelta, clamp, clampFinite, damp, finiteOr, lerp, lerpAngle, smoothstep } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
 import {
@@ -17,6 +17,7 @@ import {
 } from './models/skierModels';
 import {
   createSkiConformedPoseOut,
+  prepareSkierSurfaceContext,
   SkierRagdoll,
   solveConformedSkiPose,
   type RagdollInitialWorldPoints,
@@ -38,6 +39,8 @@ const _targetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _airDir = new THREE.Vector3();
 const _upperWorldQuat = new THREE.Quaternion();
 const _invUpperWorldQuat = new THREE.Quaternion();
+const _invArmQuat = new THREE.Quaternion();
+const _lanternPendulumQuat = new THREE.Quaternion();
 
 function sampleTurbulentFlutter(u: number, seed: number): number {
   const wave =
@@ -599,7 +602,7 @@ export class SkierRig {
     }
     this.lastTickCount = simState.tickCount;
 
-    const t = clamp(alpha, 0, 1);
+    const t = clampFinite(alpha, 0, 1, 1);
     const prev = simState.prevSkier;
     const curr = simState.currSkier;
 
@@ -610,7 +613,7 @@ export class SkierRig {
     const pitchRad = lerp(prev.pitchRad, curr.pitchRad, t);
     const carveAngleRad = lerp(prev.carveAngleRad, curr.carveAngleRad, t);
     const speed = lerp(prev.speed, curr.speed, t);
-    const safeDt = simState.paused ? 0 : clamp(frameDtSec, 0, 0.1);
+    const safeDt = simState.paused ? 0 : clampFinite(frameDtSec, 0, 0.1, 0);
     const s = this.currentVisualScale;
 
     this.rootGroup.position.set(posX, posY, posZ);
@@ -688,9 +691,7 @@ export class SkierRig {
         0,
         t,
       );
-      if (this.cheerTimerSec > 0) {
-        this.cheerTimerSec = Math.max(0, this.cheerTimerSec - safeDt);
-      }
+      this.decayTransientTimers(safeDt);
 
       this.lastWorldPos.set(posX, posY, posZ);
       this.hasLastWorldPos = true;
@@ -728,11 +729,11 @@ export class SkierRig {
       this.leftLegGroup.rotation.set(0.16 + dangleKick, 0, -0.06, 'YXZ');
       this.rightLegGroup.rotation.set(0.16 - dangleKick, 0, 0.06, 'YXZ');
 
-      // Raise both arms overhead gripping the rescue hoist sling
+      // Raise both arms overhead/forward gripping the rescue hoist sling clear of backpack (BUG-ENT-03)
       this.leftArmGroup.position.set(-0.32, 0.62, 0);
       this.rightArmGroup.position.set(0.32, 0.62, 0);
-      this.leftArmGroup.rotation.set(-2.35, 0, 0.22, 'YXZ');
-      this.rightArmGroup.rotation.set(-2.35, 0, -0.22, 'YXZ');
+      this.leftArmGroup.rotation.set(2.25, 0, 0.22, 'YXZ');
+      this.rightArmGroup.rotation.set(2.25, 0, -0.22, 'YXZ');
 
       this.leftSkiGroup.position.set(-0.22, -0.04, 0);
       this.leftSkiGroup.rotation.set(-0.34 + dangleKick * 0.5, 0, -0.05, 'YXZ');
@@ -761,9 +762,7 @@ export class SkierRig {
         0,
         t,
       );
-      if (this.cheerTimerSec > 0) {
-        this.cheerTimerSec = Math.max(0, this.cheerTimerSec - safeDt);
-      }
+      this.decayTransientTimers(safeDt);
 
       this.lastWorldPos.set(posX, posY, posZ);
       this.hasLastWorldPos = true;
@@ -838,9 +837,7 @@ export class SkierRig {
         0,
         t,
       );
-      if (this.cheerTimerSec > 0) {
-        this.cheerTimerSec = Math.max(0, this.cheerTimerSec - safeDt);
-      }
+      this.decayTransientTimers(safeDt);
 
       this.lastWorldPos.set(posX, posY, posZ);
       this.hasLastWorldPos = true;
@@ -927,7 +924,10 @@ export class SkierRig {
       const dotRight = nx * rightX + nz * rightZ;
       targetBankRad = clamp(Math.atan2(-dotRight, Math.max(0.35, ny)), -0.6, 0.6);
     }
-    this.skiBankRad = lerp(this.skiBankRad, targetBankRad, grounded ? 0.28 : 0.14);
+    // Framerate-independent exponential damping for cross-slope bank (zero mutation at dt <= 0, BUG-ENT-06)
+    if (safeDt > 0) {
+      this.skiBankRad = damp(this.skiBankRad, targetBankRad, grounded ? 20 : 9, safeDt);
+    }
 
     // Snowplow V-wedge on brake (continuous 0..1 parallel -> wedge), or herringbone when walking
     const wedgeYaw = 0.36 * brakeAmount;
@@ -938,7 +938,7 @@ export class SkierRig {
     const leftWalkZ = -wb * legSin * 0.24;
     const rightWalkZ = wb * legSin * 0.24;
 
-    // 2. Per-ski 7-point terrain + ramp surface conforming (keeps planted skis flush without clipping)
+    // 2. Per-ski 7-point terrain + ramp surface conforming (shared spine/ramp context per frame)
     const cosH = Math.cos(headingRad);
     const sinH = Math.sin(headingRad);
     const lBindWx = posX + (-0.22 * cosH + leftWalkZ * sinH) * s;
@@ -947,6 +947,7 @@ export class SkierRig {
     const rBindWz = posZ + (-0.22 * sinH + rightWalkZ * cosH) * s;
     const skiCarveRoll = -carveAngleRad * 0.35;
 
+    prepareSkierSurfaceContext(posX, posZ, 3.0 * s, simState);
     solveConformedSkiPose(
       lBindWx,
       lBindWz,
@@ -956,6 +957,7 @@ export class SkierRig {
       posY,
       simState,
       _leftSkiOut,
+      true,
     );
     solveConformedSkiPose(
       rBindWx,
@@ -966,6 +968,7 @@ export class SkierRig {
       posY,
       simState,
       _rightSkiOut,
+      true,
     );
 
     const skiYOffset = 0.22 * Math.sin(this.skiBankRad);
@@ -1016,7 +1019,7 @@ export class SkierRig {
     this.rightSkiGroup.rotation.set(rPitch, rightSkiYaw, rRoll, 'YXZ');
 
     // Track heading rate, lift-off impulse, and genuine airborne -> grounded landing squash impulse
-    const animDt = clamp(safeDt, 0, 0.05);
+    const animDt = clampFinite(safeDt, 0, 0.05, 0);
     if (simState.tickCount === 0 || !this.hasPrevHeading) {
       this.headingRate = 0;
     } else if (animDt > 1e-4) {
@@ -1262,6 +1265,11 @@ export class SkierRig {
       t,
     );
 
+    this.decayTransientTimers(safeDt);
+  }
+
+  private decayTransientTimers(safeDt: number): void {
+    if (safeDt <= 0) return;
     if (this.stumbleTimerSec > 0) {
       this.stumbleTimerSec = Math.max(0, this.stumbleTimerSec - safeDt);
     }
@@ -1337,9 +1345,10 @@ export class SkierRig {
     stumbleEnv: number,
     alpha: number,
   ): void {
-    const animDt = clamp(safeDt, 0, 0.05);
-    const blizzard = clamp(simState.activeWeather.blizzardIntensity, 0, 1);
-    const windLateralNorm = clamp(simState.activeWeather.windLateral / 8, -1, 1);
+    const animDt = clampFinite(safeDt, 0, 0.05, 0);
+    const blizzard = clampFinite(simState.activeWeather.blizzardIntensity, 0, 1, 0);
+    const windLateral = finiteOr(simState.activeWeather.windLateral, 0);
+    const windLateralNorm = clampFinite(windLateral / 8, -1, 1, 0);
 
     if (animDt > 0) {
       this.windPhaseRad += animDt * (3.6 + speedNorm * 6.8 + blizzard * 2.8);
@@ -1363,15 +1372,15 @@ export class SkierRig {
         vy = Math.sin(pitchRad) * speed;
         vz = -Math.cos(headingRad) * speed;
       }
-      airWx = -vx + simState.activeWeather.windLateral * 0.45;
+      airWx = -vx + windLateral * 0.45;
       airWy = -vy - 3.2;
       airWz = -vz;
     } else if (isAirlift) {
-      airWx = simState.activeWeather.windLateral * 0.6;
+      airWx = windLateral * 0.6;
       airWy = -10.5;
       airWz = 3.0;
     } else if (isWipeout) {
-      airWx = Math.sin(this.windPhaseRad * 1.3) * 8.0 + simState.activeWeather.windLateral * 0.5;
+      airWx = Math.sin(this.windPhaseRad * 1.3) * 8.0 + windLateral * 0.5;
       airWy = -2.0 + Math.cos(this.windPhaseRad * 1.7) * 5.0;
       airWz = 6.0;
     } else {
@@ -1617,8 +1626,30 @@ export class SkierRig {
     }
 
     // Badger swinging hanging lantern & warm flame shimmer
+    // Compensate rightArmGroup rotation during cheer/airlift so the hanging lantern never flips upside-down (BUG-ENT-03)
     if (this.badgerLanternGroup) {
-      this.badgerLanternGroup.rotation.set(this.lanternPitch, 0, this.lanternRoll, 'YXZ');
+      let armCompBlend = 0;
+      if (isAirlift) {
+        armCompBlend = 1;
+      } else if (isSkiing && this.cheerTimerSec > 0) {
+        const cheerU = clamp(1 - this.cheerTimerSec / DELIVERY_CHEER_DURATION_SEC, 0, 1);
+        const cheerEnv = Math.sin(cheerU * Math.PI);
+        armCompBlend = smoothstep(0, 0.25, cheerEnv);
+      }
+      if (armCompBlend > 1e-4) {
+        _targetEuler.set(this.lanternPitch, 0, this.lanternRoll, 'YXZ');
+        _lanternPendulumQuat.setFromEuler(_targetEuler);
+        _invArmQuat.copy(this.rightArmGroup.quaternion).invert().multiply(_lanternPendulumQuat);
+        if (armCompBlend >= 0.999) {
+          this.badgerLanternGroup.quaternion.copy(_invArmQuat);
+        } else {
+          this.badgerLanternGroup.quaternion
+            .copy(_lanternPendulumQuat)
+            .slerp(_invArmQuat, armCompBlend);
+        }
+      } else {
+        this.badgerLanternGroup.rotation.set(this.lanternPitch, 0, this.lanternRoll, 'YXZ');
+      }
       if (this.badgerLanternGlowMesh) {
         this.badgerLanternGlowMesh.scale.setScalar(1 + Math.sin(this.windPhaseRad * 1.9) * 0.055);
       }

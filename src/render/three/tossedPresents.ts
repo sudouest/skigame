@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { PRESENT_TIERS, resolvePresentTier } from '../../content/presents';
 import type { PresentTier } from '../../content/types';
-import { clamp, lerp } from '../../core/math';
+import { clamp, clampFinite, lerp } from '../../core/math';
 import type { ReadonlySimState } from '../../sim/contracts';
-import type { GraphicsUtils } from './graphicsUtils';
+import { markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import {
   createPresentModelAssets,
   PRESENT_VISUAL_METRICS,
@@ -67,7 +67,7 @@ export class TossedPresents {
   }
 
   sync(simState: ReadonlySimState, alpha: number): void {
-    const t = clamp(alpha, 0, 1);
+    const t = clampFinite(alpha, 0, 1, 1);
     const tossed = simState.entities.tossedPresents;
 
     for (let i = 0; i < PRESENT_TIERS.length; i++) {
@@ -112,7 +112,7 @@ export class TossedPresents {
       const count = this.counts[tier];
       mesh.count = count;
       if (count > 0) {
-        mesh.instanceMatrix.needsUpdate = true;
+        markAttributeUploadRange(mesh.instanceMatrix, 0, count * 16);
       }
     }
   }

@@ -6,7 +6,7 @@ import {
   type VisibilityTuning,
 } from '../../content/visibilityTuning';
 import type { EventBus, Unsubscribe } from '../../core/eventBus';
-import { finiteOr } from '../../core/math';
+import { clampFinite, finiteOr } from '../../core/math';
 import type { Profiler } from '../../core/profiler';
 import type { ReadonlySimState, SimEvents } from '../../sim/contracts';
 import { BackpackStack } from './backpackStack';
@@ -396,6 +396,7 @@ export class ThreeRenderer {
       this.dirLight,
       this.hemiLight,
       this.sharedMaterials.sharedUniforms,
+      this.clipmapStore,
     );
 
     this.skyDome = new SkyDome(this.gfx, this.scene);
@@ -792,10 +793,11 @@ export class ThreeRenderer {
       simState,
       this.camera,
       simState.paused && simState.tickCount > 0 ? 0 : frameDtSec,
+      true,
     );
     this.whiteoutStormVfx.sync(simState, simState.paused ? 0 : frameDtSec, this.aspect);
     if (!simState.paused || simState.tickCount === 0) {
-      this.smokeClockSec += Math.min(0.1, Math.max(0, frameDtSec));
+      this.smokeClockSec += clampFinite(frameDtSec, 0, 0.1, 0);
     }
     const sunsetP = simState.sunsetProgress ?? 0;
     const skySunX = LIGHT_BACK_X * (1 - sunsetP) + 0.22 * sunsetP;
@@ -870,6 +872,9 @@ export class ThreeRenderer {
       this.contextLost ? null : this.renderer,
       clipBudgetMs,
     );
+
+    // 1b. Update ground-hugging spindrift after L0 clipmap mirror refresh (~0 evaluateHeight calls)
+    this.snowVfx.flushDeferredSpindrift(simState);
 
     // 2. Rebuild 1-draw-call CDLOD quadtree patch list & clipmap uniforms
     this.terrainClipmap.update(
