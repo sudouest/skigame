@@ -26,6 +26,9 @@ last_verified: 2026-11-25
 
 # Architectural Decisions & Red-Teamed Tradeoffs (Issues #1–#3)
 
+> [!NOTE]
+> **Historical Decision Record (Waves 2–4, `2026-11-25`):** This document preserves the original Wave 2–4 architecture proposals, red-team audits, and Node 24 physics benchmarks as written. `src/render/three/terrainTilePool.ts` and `src/render/three/terrainStreamer.ts` (listed in `source_files` for historical provenance) were deleted in M4 and superseded by `clipmapDataStore.ts`, `terrainClipmap.ts`, and `sceneryCellStreamer.ts`; the `BasicShadowMap` recommendation was likewise superseded by `PCFSoftShadowMap` (`2048×2048`) in `src/render/three/renderer.ts`. See [rendering-and-graphics.md](./rendering-and-graphics.md) and [terrain-and-worldgen.md](./terrain-and-worldgen.md) for current live specifications.
+
 Synthesis of Wave 2 architecture proposals (`#16`, `#17`), Wave 3 antagonistic red-team audits (`#21`, `#22`, `#23`), and Wave 4 live Node 24 physics benchmarks & Model 5 terrain refinement/red-team audits (`#29`, `#30`, `#33`, `#34`), verified against the live codebase, `node_modules/three` (`0.181.0`), `jolt-physics@1.1.2`, `@dimforge/rapier3d-deterministic@0.21.0`, calculus checks, and empirical profiling of `soak50km.test.ts`.
 
 ## Recommended Staged Execution Order

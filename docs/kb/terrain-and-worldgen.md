@@ -16,7 +16,7 @@ source_files:
   - src/sim/surfaceSampler.ts
   - src/sim/layoutEngine.ts
   - src/sim/contracts.ts
-last_verified: 2026-12-20
+last_verified: 2026-12-24
 ---
 
 # Terrain Generation, Trail Topology & `MountainField` (Model 3)
@@ -40,7 +40,7 @@ MountainField (src/sim/mountainField.ts — facade over 4 focused terrain module
  └── terrainStripEvaluator.ts  (vectorized 1D clipmap strip fast-path: 256×1 / 1×256, zero hot-loop allocs)
         │
         ├──► MountainSurfaceSampler (src/sim/surfaceSampler.ts) ──► SkiPhysics, CameraRig, CreatureSystem, LayoutEngine
-        └──► TerrainFieldView.sampleColumnGrid(...) / ClipmapDataStore + SceneryCellStreamer (src/render/three/)
+        └──► TerrainFieldView.sampleColumnGrid(...) / ClipmapDataStore + SceneryCellStreamer + LandmarkStreamer (via trailWindowIterators.ts in src/render/three/)
 ```
 
 ---
@@ -94,10 +94,10 @@ Decomposed cleanly into 5 headless, zero-alloc modules implementing `TerrainFiel
 
 | Module (`src/sim/`) | Role |
 | :--- | :--- |
-| `mountainField.ts` | Public `TerrainFieldView` facade (`evaluate`, `evaluateHeight`, `evaluateColumn`, `sampleColumnGrid`, `fieldRevision`, `dirtyRects`, `ackDirtyRects`, `stageIdTable`, `setOriginOffset`). |
+| `mountainField.ts` | Public `TerrainFieldView` facade (`evaluate`, `evaluateHeight`, `evaluateColumn`, `sampleColumnGrid`, `fieldRevision`, `dirtyRects`, `ackDirtyRects`, `stageIdTable`, `setOriginOffset`, `shiftOrigin`). |
 | `terrainFieldMath.ts` | Shared constants (`PISTE_*`, `MACRO_*`, `OUTER_RIM_*`, `ROCK_SLOPE_NORMAL_Y_THRESHOLD`), corridor scalar accumulation, `computePisteHeightBlendW` (`K = 0.31`), `evaluateOuterValleyRim`, `evaluateAlpineUndulation`, landscape resolvers, and grid texel surface weight encoding. |
 | `terrainClearanceCache.ts` | `TerrainClearanceCache`: incremental cross-spine corridor and open-leaf downstream extension clearance masks keyed by topology `fieldRevision` (zero hot-loop allocations). |
-| `terrainMacroCache.ts` | `TerrainMacroCache`: precomputed coarse `16 m` macro-node and `224 m` open-leaf extension caches plus dual-order inverse-distance macro sheet evaluation (including relative-window `[120, 180] m` far-field handoff over unclipped `allSpines`). |
+| `terrainMacroCache.ts` | `TerrainMacroCache`: precomputed coarse `16 m` macro-node and `224 m` open-leaf extension caches, in-place `shiftOrigin(...)` preserving valid cached nodes across 128 m rebases, and dual-order inverse-distance macro sheet evaluation (including relative-window `[120, 180] m` far-field handoff over unclipped `allSpines`). |
 | `terrainStripEvaluator.ts` | `TerrainStripEvaluator`: vectorized 1D clipmap strip fast-path (`256×1` or `1×256`, `skipNormals = true`) backed by pre-allocated typed arrays. |
 
 ### Evaluation Pipeline
@@ -118,4 +118,4 @@ Zero-allocation bridge combining `TrailWindow.projectActiveWindow` and `Mountain
 - **Module-local `_`-prefixed snapshots in terrain hot loops:** In `mountainField.ts`, `terrainFieldMath.ts`, `terrainMacroCache.ts`, and `terrainStripEvaluator.ts`, imported constants and pure helpers called inside inner loops are snapshotted to `_`-prefixed module-local `const`s (e.g., `const _clamp = clamp;`) so Vite's unbundled SSR module runner in Vitest does not execute live ESM getter lookups millions of times per test (which otherwise causes `mountainField.test.ts` and `soak50km.test.ts` to regress sharply).
 - **Never omit `TrailLookaheadTree` spines or `ghostSpines` from `elevationSpines`:** Removing them causes visible macro elevation pops inside the fog radius.
 - **Keep `TrailSegment` gameplay RNG isolated via `.fork('gameplay')`** so promoting a lookahead spine produces bit-identical geometry.
-- **Keep `originOffsetX/Y/Z` synchronized** across `MountainField`, `TerrainMacroCache`, and `TerrainStripEvaluator` on every rebase.
+- **Keep `originOffsetX/Y/Z` synchronized:** `MountainField.shiftOrigin(dx, dy, dz)` delegates to `TerrainMacroCache.shiftOrigin(...)` to translate cached macro nodes in place without rebuilding, and keeps `originOffsetX/Y/Z` synchronized with `TerrainStripEvaluator` on every rebase.

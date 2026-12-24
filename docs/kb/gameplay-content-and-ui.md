@@ -20,10 +20,25 @@ source_files:
   - src/ui/gameUi.ts
   - src/ui/hudFormatting.ts
   - src/ui/devPanel.ts
-  - src/ui/styles.ts
   - src/ui/types.ts
+  - src/ui/domUtils.ts
+  - src/ui/storageUtils.ts
+  - src/ui/svgSpriteSheet.ts
+  - src/ui/sunsetPalette.ts
+  - src/ui/controlsCopy.ts
+  - src/ui/portraitSvgs.ts
+  - src/ui/storybookArt.ts
+  - src/ui/bottomMessageMotion.ts
+  - src/ui/campaignProgress.ts
+  - src/ui/steeringPref.ts
+  - src/ui/views/
+  - src/ui/styles/tokens.css
+  - src/ui/styles/hud.css
+  - src/ui/styles/cover-menu.css
+  - src/ui/styles/overlays.css
+  - src/ui/styles/dev-panel.css
   - index.html
-last_verified: 2026-12-20
+last_verified: 2026-12-24
 ---
 
 # Gameplay Loop, Content Registries, Input & HUD/UI
@@ -106,10 +121,14 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
 
 ## 4. HUD, Transition UI & `DevPanel` (`src/ui/`)
 
-- **`GameUI` (`src/ui/gameUi.ts`, styled by `src/ui/styles.ts`):** Builds its DOM once in the constructor (zero per-frame node creation, verified by `gameUi.test.ts`) with dirty-checked updates:
-  - **Unified Carved-Wood Parchment Top Bar:** Score | animated daylight sunset progress bar (sun marker, warm→blue twilight pulse, glow halo) | Pause button.
-  - **Pooled World-Space Delivery Popups** (`4` slots), **Wipeout / Helicopter Airlift Banner** (with helicopter progress marker), **Push-Off Prompt**, and **Level Transition Veil & Card** (all opacity math and copy owned by `evaluateTransitionVisuals` and `formatLevelTransitionCopy` in `src/ui/hudFormatting.ts`).
-  - **Modals (`start` / `paused` / `gameover`):** 4-skier selector (selectable couriers only), mode launch buttons (Alpine Journey / Endless Slopes), tilt steering & device-aware controls help, telemetry & leak panel, and 5-tap QA mode unlock.
+- **Native Vite CSS & Shared Assets (`src/ui/styles/`, `src/ui/assets/`, `svgSpriteSheet.ts`):**
+  - Styles are split across 5 native Vite CSS modules (`tokens.css`, `hud.css`, `cover-menu.css`, `overlays.css`, `dev-panel.css`; `3,312` total CSS LOC) imported directly by `gameUi.ts` and `devPanel.ts` (replacing the legacy inline CSS string module). Node/Vitest CSS tests load them via `src/ui/__tests__/loadHudStyles.ts`.
+  - `svgSpriteSheet.ts` mounts shared inline SVG `<symbol>` definitions once into the DOM (`svgUse(symbolId)`).
+  - `storybookArt.ts` imports 8 JPEG artwork files from `src/ui/assets/` with `?q=82&format=webp` (lossy `q=82` WebP transcoding via `scripts/assetDownsamplePlugin.ts`).
+- **`GameUI` (`src/ui/gameUi.ts`) & 8 Composed Views (`src/ui/views/`):** Builds its DOM once in the constructor (zero per-frame node creation, verified by `gameUi.test.ts`) with dirty-checked updates across 8 focused views (`TopBarView`, `BookmarkCardView`, `BottomMessageViews`, `DeliveryPopupPool`, `SettingsDialogView`, `StorybookOverlayView`, `TelemetryPanelView`, `WipeoutBannerView`) and shared helpers (`domUtils.ts`, `storageUtils.ts`, `sunsetPalette.ts`, `controlsCopy.ts`, `portraitSvgs.ts`, `bottomMessageMotion.ts`, `campaignProgress.ts`, `steeringPref.ts`):
+  - **Unified Carved-Wood Parchment Top Bar (`TopBarView`):** Score (bump animation triggered via Web Animations API `SCORE_BUMP_KEYFRAMES`) | animated daylight sunset progress bar (`sunsetPalette.ts`: sun marker, warm→blue twilight pulse, glow halo) | Pause button.
+  - **In-Run Overlays:** Pooled World-Space Delivery Popups (`DeliveryPopupPool`, `4` slots), Wipeout / Helicopter Airlift Banner (`WipeoutBannerView`), Push-Off Prompt & Level Transition Veil/Card (`BottomMessageViews`, driven by `bottomMessageMotion.ts` and `evaluateTransitionVisuals` / `formatLevelTransitionCopy` in `src/ui/hudFormatting.ts`).
+  - **Storybook Overlays & Modals (`cover` / `start` / `paused` / `gameover`):** Boots to `overlayMode = 'cover'` (`StorybookOverlayView`); opens to chapter selector & 4-skier selector (selectable couriers only), mode launch buttons (Alpine Journey / Endless Slopes), pause bookmark card (`BookmarkCardView`), tilt steering & device-aware controls help (`SettingsDialogView`, `controlsCopy.ts`), telemetry & leak panel (`TelemetryPanelView`), and 5-tap QA mode unlock.
 - **`hudFormatting.ts`:** Pure formatting helpers (dead/test-only exports `StageDisplayInfo`, `CreatureBeaconDisplay`, `formatSunsetClock`, `getBadgeSymbol`, `formatStageDisplay`, and `formatCreatureEdgeBeacon` were removed; internally used helpers `formatTimeBonusTag`, `computeSunsetWarmth`, and `formatCampaignBandLabel` are kept).
 - **`DevPanel` (`src/ui/devPanel.ts`):** Collapsible QA drawer enabled via `?dev=1|0`, `localStorage`, or dev build default. Supports jumping to any campaign level or Goal Stage, switching Endless stage + `forkMode` (`normal` / `lock` / `tour`), freezing auto-timer, scrubbing daylight clock ratio, slow-motion time scales (`0`, `0.25`, `0.5`, `1`), and single-tick stepping.
 

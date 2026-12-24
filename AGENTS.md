@@ -3,13 +3,13 @@
 `skigame` is a 3rd-person cel-shaded cartoon downhill skiing game built with **TypeScript**, **Three.js (`^0.181.0`)**, **Vite (`^7.2.0`)**, **Vitest (`^4.0.0`)**, and **Jolt Physics WASM (`^1.1.2`)**.
 
 - **Modes:** 12-level campaign (**Alpine Journey**, `gameMode: 'campaign'`) and **Endless Slopes** (`gameMode: 'endless'`) with a 240 s day–night cycle.
-- **Boot screen:** Starts paused on the storybook cover (`overlayMode = 'cover'` in [src/main.ts](src/main.ts) — note older KB prose still says `'start'`).
+- **Boot screen:** Starts paused on the storybook cover (`overlayMode = 'cover'` in [src/main.ts](src/main.ts)).
 - **Architecture:** Strict acyclic layers wired by dependency injection in `src/main.ts` (`mountSkiGame`):
   - `src/core/` — zero-alloc math, RNG, noise, `EventBus`, `FixedLoop`, `InputManager`, `SpatialGrid`, `Profiler`.
   - `src/content/` — pure data definitions (stages, campaign levels, characters, presents, hazards, tuning).
   - `src/sim/` — strictly headless 60 Hz simulation (`SkiSimulation`, `SkiPhysics` + quarantined Jolt WASM, `MountainField`, `TrailWindow` + `TrailLookaheadTree`, `CameraRig`, `CreatureSystem`, `LayoutEngine`).
-  - `src/render/three/` — sole layer allowed to import `three`; 1-draw-call `0.5 m` instanced CDLOD clipmap (`ClipmapDataStore` + `TerrainClipmap`), decoupled `32 m` `SceneryCellStreamer`, procedural 3D models (`models/`), 2.5D sprite sheets (`assets/`), VFX, and `GraphicsTracker`/`GraphicsUtils`.
-  - `src/ui/` — HTML/CSS HUD, storybook overlays, and optional `DevPanel` (`?dev=1|0`).
+  - `src/render/three/` — sole layer allowed to import `three`; 1-draw-call `0.5 m` instanced CDLOD clipmap (`ClipmapDataStore` + `TerrainClipmap`), decoupled `32 m` `SceneryCellStreamer`, procedural 3D models (`models/`, 15 modules), 2.5D sprite sheets (`assets/`, 11 PNG sheets transcoded to WebP at build/dev time), VFX, and `GraphicsTracker`/`GraphicsUtils`.
+  - `src/ui/` — native Vite CSS (`styles/*.css`), 8 decomposed HUD/modal views (`views/`), storybook overlays, and optional `DevPanel` (`?dev=1|0`).
 - **Seam:** `src/sim/contracts.ts` is the only module `src/render/` and `src/ui/` may import from `src/sim/`.
 
 ## Knowledge Base Router
@@ -78,7 +78,7 @@ For fast targeted iteration, run individual suites with `npx vitest run <path>`,
 
 ## Visual Frame-Capture CLI (`npm run capture`)
 
-Use the CDP capture CLI ([scripts/captureFrames.ts](scripts/captureFrames.ts) + declarative catalog [scripts/captureScenarios.ts](scripts/captureScenarios.ts)) to render deterministic WebGL2 frames and multi-frame contact sheets under headless Chromium:
+Use the `playwright-core` capture CLI ([scripts/captureFrames.ts](scripts/captureFrames.ts), replacing the earlier hand-rolled CDP client, + declarative catalog [scripts/captureScenarios.ts](scripts/captureScenarios.ts)) to render deterministic WebGL2 frames and multi-frame contact sheets under headless Chromium:
 
 ```bash
 # List all registered scenarios and groups
@@ -107,13 +107,15 @@ Useful flags:
 
 ## Sprite Asset Pipeline
 
-Storybook 2.5D sprites live as PNG sheets in `src/render/three/assets/` and are processed offline with [scripts/importSpriteStrip.ts](scripts/importSpriteStrip.ts):
+Storybook 2.5D sprites live as 11 PNG sheets in `src/render/three/assets/` and are processed offline with [scripts/importSpriteStrip.ts](scripts/importSpriteStrip.ts) (powered by `sharp` and `node:util` `parseArgs` via `parseStrictCliArgs`):
 
 ```bash
 npm run import:sprite -- --in <input-image-or-video> --out src/render/three/assets/<name>.png --preview .captures/<name>-preview.png
 ```
 
+At build/dev time, [vite.config.ts](vite.config.ts) runs [scripts/assetDownsamplePlugin.ts](scripts/assetDownsamplePlugin.ts) (`sharp`) to downsample/dilate and emit lossless WebP sprite sheets (`?format=webp`) from `src/render/three/assets/` and lossy `q=82` WebP UI artwork (`?q=82&format=webp`) from the 8 JPEGs in `src/ui/assets/` (cached in `node_modules/.cache/skigame-assets`).
+
 Key requirements:
 - **Clean alpha & border:** Keep transparent cell padding (`--pad 4` default) so every cell has a completely transparent 1 px outer border (preventing atlas bleed).
 - **RGB edge dilation:** Run `--dilate-passes 6` (default) to extend edge RGB into `alpha = 0` texels and eliminate dark/white mipmap fringes. Inspect the `--preview` dark/light sheet and final PNG with `read_file`.
-- **Node/headless fallback:** Load PNG sheets asynchronously in browser code guarded by `typeof document !== 'undefined'`, with an immediate procedural `DataTexture` fallback so Node/Vitest runs never touch DOM APIs.
+- **Node/headless fallback:** Load PNG/WebP sheets asynchronously in browser code guarded by `typeof document !== 'undefined'`, with an immediate procedural `DataTexture` fallback so Node/Vitest runs never touch DOM APIs.

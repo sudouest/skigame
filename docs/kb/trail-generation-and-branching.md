@@ -13,7 +13,7 @@ source_files:
   - src/sim/trailWindow.ts
   - src/sim/lookaheadTree.ts
   - src/main.ts
-last_verified: 2026-12-20
+last_verified: 2026-12-24
 ---
 
 # Trail Types, Procedural Generation & Branching Overview
@@ -22,7 +22,7 @@ last_verified: 2026-12-20
 
 `skigame` builds its mountain out of branching procedural trail segments instantiated from declarative trail-type definitions (**stages**) with deterministic seeded randomness.
 
-The live game (`src/main.ts`) launches in **Alpine Journey** campaign mode (`gameMode: 'campaign'`, `campaignLevel: 1`, `startStageId: DEFAULT_ENTRY_STAGE_ID` `'powder-bowl'`, `progressiveDifficulty: false`), and players can also enter **Endless Slopes** (`gameMode: 'endless'`, `progressiveDifficulty: true`):
+The live game (`src/main.ts`) starts paused on the storybook cover (`overlayMode = 'cover'`) in **Alpine Journey** campaign mode (`gameMode: 'campaign'`, `campaignLevel: 1`, `startStageId: DEFAULT_ENTRY_STAGE_ID` `'powder-bowl'`, `progressiveDifficulty: false`), and players can also enter **Endless Slopes** (`gameMode: 'endless'`, `progressiveDifficulty: true`):
 
 1. **Alpine Journey (`campaign`, default):** 12 curated levels across 4 bands (`badger`, `gnome`, `fox`, `jackalope`). Each level starts on a `175 m` entry segment, branches through a finite-depth tree (`treeDepth` 2–6), and converges onto a `125 m` **Goal Stage** with 3-way choice gates (`Replay`, `Next` / `Endless Slopes`, `Restart`).
 2. **Endless Slopes (`endless`):** Runs with `progressiveDifficulty: true`, chaining **two segments per chosen stage** (`hasFork: false` → `hasFork: true`, ~500–640 m total) before splitting into two branches, while scaling width, pitch, obstacle spacing, and stage unlocks smoothly over 0–13 km.
