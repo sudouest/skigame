@@ -167,6 +167,51 @@ export function prepareSkierSurfaceContext(
   }
 }
 
+function evaluateSkiRampHitY(
+  ramps: ReadonlySimState['entities']['ramps'],
+  i: number,
+  wx: number,
+  wz: number,
+  bestY: number,
+  refY: number,
+): number {
+  const rx = ramps.posX[i]!;
+  const ry = ramps.posY[i]!;
+  const rz = ramps.posZ[i]!;
+  const w = ramps.width[i]!;
+  const h = ramps.height[i]!;
+  const l = ramps.length[i]!;
+  const maxSpan = w * 0.5 + l * 0.5 + 1.0;
+  const dx = wx - rx;
+  const dz = wz - rz;
+  if (dx * dx + dz * dz > maxSpan * maxSpan) return Number.NaN;
+
+  const yaw = ramps.yawRad[i]!;
+  const pitch = ramps.pitchRad[i]!;
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+
+  const localX = dx * cosY - dz * sinY;
+  if (Math.abs(localX) > w * 0.5 + 0.08) return Number.NaN;
+
+  const zHoriz = dx * sinY + dz * cosY;
+  const slope = h / Math.max(1e-4, l);
+  const denom = cosP - slope * sinP;
+  if (denom <= 0.15) return Number.NaN;
+
+  const localZ = (zHoriz - 0.5 * h * sinP) / denom;
+  if (Math.abs(localZ) > l * 0.5 + 0.05) return Number.NaN;
+
+  const localY = clamp(evaluateSkiRampDeckY(localZ, h, l), 0, h);
+  const rampWorldY = ry + localY * cosP - localZ * sinP;
+  if (rampWorldY >= bestY - 0.15 && Math.abs(rampWorldY - refY) <= 1.35) {
+    return rampWorldY;
+  }
+  return Number.NaN;
+}
+
 function evaluateSkierSurfaceYFast(
   wx: number,
   wz: number,
@@ -180,39 +225,8 @@ function evaluateSkierSurfaceYFast(
   const loopCount = useContext ? _nearbyRampCount : ramps.count;
   for (let n = 0; n < loopCount; n++) {
     const i = useContext ? _nearbyRampIndices[n]! : n;
-    const rx = ramps.posX[i]!;
-    const ry = ramps.posY[i]!;
-    const rz = ramps.posZ[i]!;
-    const w = ramps.width[i]!;
-    const h = ramps.height[i]!;
-    const l = ramps.length[i]!;
-    const maxSpan = w * 0.5 + l * 0.5 + 1.0;
-    const dx = wx - rx;
-    const dz = wz - rz;
-    if (dx * dx + dz * dz > maxSpan * maxSpan) continue;
-
-    const yaw = ramps.yawRad[i]!;
-    const pitch = ramps.pitchRad[i]!;
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-    const cosP = Math.cos(pitch);
-    const sinP = Math.sin(pitch);
-
-    const localX = dx * cosY - dz * sinY;
-    if (Math.abs(localX) > w * 0.5 + 0.08) continue;
-
-    const zHoriz = dx * sinY + dz * cosY;
-    const slope = h / Math.max(1e-4, l);
-    const denom = cosP - slope * sinP;
-    if (denom <= 0.15) continue;
-
-    const localZ = (zHoriz - 0.5 * h * sinP) / denom;
-    if (Math.abs(localZ) > l * 0.5 + 0.05) continue;
-
-    const localY = clamp(evaluateSkiRampDeckY(localZ, h, l), 0, h);
-    const rampWorldY = ry + localY * cosP - localZ * sinP;
-
-    if (rampWorldY >= bestY - 0.15 && Math.abs(rampWorldY - refY) <= 1.35) {
+    const rampWorldY = evaluateSkiRampHitY(ramps, i, wx, wz, bestY, refY);
+    if (Number.isFinite(rampWorldY)) {
       bestY = rampWorldY;
     }
   }
@@ -228,7 +242,7 @@ function evaluateSkierSurfaceInternal(
   out: SkierSurfaceEvalOut,
   useContext: boolean,
 ): SkierSurfaceEvalOut {
-  simState.mountainField.evaluate(wx, wz, _mountainOut);
+  simState.mountainField.evaluate(wx, wz, _mountainOut, useContext ? _activeSpines : undefined);
   let bestY = _mountainOut.heightY;
   let bestNx = _mountainOut.normalX;
   let bestNy = _mountainOut.normalY;
@@ -238,42 +252,12 @@ function evaluateSkierSurfaceInternal(
   const loopCount = useContext ? _nearbyRampCount : ramps.count;
   for (let n = 0; n < loopCount; n++) {
     const i = useContext ? _nearbyRampIndices[n]! : n;
-    const rx = ramps.posX[i]!;
-    const ry = ramps.posY[i]!;
-    const rz = ramps.posZ[i]!;
-    const w = ramps.width[i]!;
-    const h = ramps.height[i]!;
-    const l = ramps.length[i]!;
-    const maxSpan = w * 0.5 + l * 0.5 + 1.0;
-    const dx = wx - rx;
-    const dz = wz - rz;
-    if (dx * dx + dz * dz > maxSpan * maxSpan) continue;
-
-    const yaw = ramps.yawRad[i]!;
-    const pitch = ramps.pitchRad[i]!;
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-    const cosP = Math.cos(pitch);
-    const sinP = Math.sin(pitch);
-
-    const localX = dx * cosY - dz * sinY;
-    if (Math.abs(localX) > w * 0.5 + 0.08) continue;
-
-    const zHoriz = dx * sinY + dz * cosY;
-    const slope = h / Math.max(1e-4, l);
-    const denom = cosP - slope * sinP;
-    if (denom <= 0.15) continue;
-
-    const localZ = (zHoriz - 0.5 * h * sinP) / denom;
-    if (Math.abs(localZ) > l * 0.5 + 0.05) continue;
-
-    const localY = clamp(evaluateSkiRampDeckY(localZ, h, l), 0, h);
-    const rampWorldY = ry + localY * cosP - localZ * sinP;
-
-    if (rampWorldY >= bestY - 0.15 && Math.abs(rampWorldY - refY) <= 1.35) {
+    const rampWorldY = evaluateSkiRampHitY(ramps, i, wx, wz, bestY, refY);
+    if (Number.isFinite(rampWorldY)) {
       bestY = rampWorldY;
+      const slope = ramps.height[i]! / Math.max(1e-4, ramps.length[i]!);
       _rampNormalVec.set(0, 1, slope).normalize();
-      _rampEuler.set(pitch, yaw, 0, 'YXZ');
+      _rampEuler.set(ramps.pitchRad[i]!, ramps.yawRad[i]!, 0, 'YXZ');
       _rampNormalVec.applyEuler(_rampEuler);
       bestNx = _rampNormalVec.x;
       bestNy = _rampNormalVec.y;
@@ -623,7 +607,8 @@ export class SkierRagdoll {
       );
     }
 
-    if (safeDt > 0) {
+    // Skip integration on sub-0.1ms frames so Float32 (pos - prev) ULP quantization never kills or explodes velocity
+    if (safeDt > 1e-4) {
       const substeps = Math.max(1, Math.ceil(safeDt / RAGDOLL_MAX_SUBSTEP_DT));
       const h = safeDt / substeps;
       // Rescale Verlet (pos - prev) displacement when substep duration changes (BUG-ENT-01)
@@ -856,9 +841,11 @@ export class SkierRagdoll {
         const distSq = dcx * dcx + dcz * dcz;
         const cachedY = this.cachedGroundY[i]!;
         if (finalPass) {
-          // Final pass: verify exact surface height if near snow and moved > 5 mm in XZ
+          // Final pass: verify exact surface height if near snow and moved > 5 mm in XZ;
+          // disable the 12 cm airborne bypass near ramps where deck height jumps sharply.
           reuseCached =
-            distSq <= 0.000025 || (distSq <= 0.0144 && py > cachedY + radius + 0.25);
+            distSq <= 0.000025 ||
+            (_nearbyRampCount === 0 && distSq <= 0.0144 && py > cachedY + radius + 0.25);
         } else {
           // Intermediate solver passes: reuse cached height within 8 cm (or 15 cm when well airborne)
           reuseCached =

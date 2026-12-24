@@ -104,6 +104,33 @@ describe('WS-5B Entity & VFX Regressions (BUG-ENT-01..08, 11 & PERF-ENT-03, 07)'
     const afterUniform = ragUniform.getParticleWorldPosition(RP_PELVIS, new THREE.Vector3());
     expect(Math.abs(afterVar.x - afterUniform.x)).toBeLessThan(0.02);
     expect(afterVar.x).toBeLessThan(10 * totalT * 1.15);
+
+    // Micro-dt frames (5e-7s, 2e-6s) near ±128 m must leave Verlet velocity intact (no kill or Float32 ULP explosion)
+    const farInit = {
+      pelvis: new THREE.Vector3(120, 10, 0),
+      chest: new THREE.Vector3(120, 10.72, 0),
+      head: new THREE.Vector3(120, 10.96, 0),
+      leftFoot: new THREE.Vector3(119.8, 9.56, 0),
+      rightFoot: new THREE.Vector3(120.2, 9.56, 0),
+      leftHand: new THREE.Vector3(119.6, 10.4, 0),
+      rightHand: new THREE.Vector3(120.4, 10.4, 0),
+      leftSkiQuat: new THREE.Quaternion(),
+      rightSkiQuat: new THREE.Quaternion(),
+    };
+    const ragClean = new SkierRagdoll();
+    ragClean.activate(simState, 1.0, 10, 0, 0, farInit, 0);
+    ragClean.step(1 / 60, simState, 1.0, 120 + 10 / 60, 10, 0, 0, 0);
+    const outClean = ragClean.getParticleWorldPosition(RP_PELVIS, new THREE.Vector3());
+
+    const ragMicro = new SkierRagdoll();
+    ragMicro.activate(simState, 1.0, 10, 0, 0, farInit, 0);
+    ragMicro.step(5e-7, simState, 1.0, 120, 10, 0, 0, 0);
+    ragMicro.step(2e-6, simState, 1.0, 120, 10, 0, 0, 0);
+    ragMicro.step(1 / 60, simState, 1.0, 120 + 10 / 60, 10, 0, 0, 0);
+    const outMicro = ragMicro.getParticleWorldPosition(RP_PELVIS, new THREE.Vector3());
+    expect(outMicro.x).toBeCloseTo(outClean.x, 4);
+    expect(outMicro.y).toBeCloseTo(outClean.y, 4);
+    expect(outMicro.z).toBeCloseTo(outClean.z, 4);
   });
 
   it('BUG-ENT-02: SkiTracks suppresses isolated gaps and emits exact zero-area degenerate break quads between disconnected runs', () => {
@@ -380,6 +407,29 @@ describe('WS-5B Entity & VFX Regressions (BUG-ENT-01..08, 11 & PERF-ENT-03, 07)'
       expect(slotGold[15]).toBe(0);
       expect(slotGold[0]).toBeCloseTo(tracks.liveGoldIntensity, 5);
       expect(slotGold[1]).toBeCloseTo(tracks.liveGoldIntensity, 5);
+
+      // 0 -> 1 -> 2 sample stamping during active Golden Glow: sample 0 must receive liveGold on count === 1
+      tracks.reset();
+      const seqPool = createTrackPoolStub(16);
+      seqPool.grounded.fill(1);
+      const seqBase = { ...base, entities: { ...base.entities, skiTracks: seqPool } };
+      // Frame 0: count = 0, no glow
+      tracks.sync({ ...seqBase, goldenGlowRemainingSec: 0, tickCount: 30, elapsedSec: 4.0 }, 1 / 60);
+      // Frame 1: count = 1, glow activates mid-fade-in (dt = 0.08 -> liveGold = 0.5)
+      seqPool.count = 1;
+      seqPool.head = 1;
+      seqPool.posZ[0] = 0;
+      tracks.sync({ ...seqBase, goldenGlowRemainingSec: 5, tickCount: 31, elapsedSec: 4.08 }, 0.08);
+      expect(tracks.liveGoldIntensity).toBeCloseTo(0.5, 4);
+      // Frame 2: count = 2, glow finishes fade-in (dt = 0.08 -> liveGold = 1.0)
+      seqPool.count = 2;
+      seqPool.head = 2;
+      seqPool.posZ[1] = -1;
+      tracks.sync({ ...seqBase, goldenGlowRemainingSec: 5, tickCount: 32, elapsedSec: 4.16 }, 0.08);
+      expect(slotGold[0]).toBeCloseTo(0.5, 4);
+      expect(slotGold[1]).toBeCloseTo(1.0, 4);
+      expect(dataAttr.getZ(0)).toBeCloseTo(0.5, 4);
+      expect(dataAttr.getZ(4)).toBeCloseTo(1.0, 4);
     } finally {
       tracker.disposeAll();
     }
@@ -608,6 +658,25 @@ describe('WS-5B Entity & VFX Regressions (BUG-ENT-01..08, 11 & PERF-ENT-03, 07)'
       expect(posAttr.version).toBe(posVerBefore);
       expect(dataAttr.version).toBe(dataVerBefore);
 
+      // Paused mid-fade-in Golden Glow (0 < liveGold < 1) must also perform 0 B GPU uploads
+      const midGlowActive = {
+        ...activeState,
+        goldenGlowRemainingSec: 5,
+        tickCount: 21,
+        elapsedSec: 1.54,
+      };
+      tracks.sync(midGlowActive, 0.04); // liveGold = 0.25 (strictly between 0 and 1)
+      expect(tracks.liveGoldIntensity).toBeGreaterThan(0);
+      expect(tracks.liveGoldIntensity).toBeLessThan(1);
+      const posVerMid = posAttr.version;
+      const dataVerMid = dataAttr.version;
+      const midGlowPaused = { ...midGlowActive, paused: true };
+      for (let i = 0; i < 10; i++) {
+        tracks.sync(midGlowPaused, 0);
+      }
+      expect(posAttr.version).toBe(posVerMid);
+      expect(dataAttr.version).toBe(dataVerMid);
+
       // CarveSprayVfx emits partial updateRanges matching activeCount
       const carvingPose = createStubSkierPose({ speed: 22, carveAngleRad: 0.45, grounded: true });
       spray.update(1 / 60, carvingPose, 'powder', 0, cam, 1);
@@ -639,9 +708,9 @@ describe('WS-5B Entity & VFX Regressions (BUG-ENT-01..08, 11 & PERF-ENT-03, 07)'
       let heightCalls = 0;
       const origEval = mf.evaluate.bind(mf);
       const origEvalH = mf.evaluateHeight.bind(mf);
-      mf.evaluate = (wx, wz, out) => {
+      mf.evaluate = (wx, wz, out, spines) => {
         fullEvalCalls++;
-        return origEval(wx, wz, out);
+        return origEval(wx, wz, out, spines);
       };
       mf.evaluateHeight = (wx, wz, spines) => {
         heightCalls++;

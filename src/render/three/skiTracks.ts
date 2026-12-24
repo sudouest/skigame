@@ -325,8 +325,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
       tracks.count === this.lastCount &&
       cap === this.lastCapacity &&
       simState.skierId === this.lastSkierId &&
-      Math.abs(liveCarve - this.lastLiveCarve) < 1e-6 &&
-      (!isGlowActive || this.liveGold === 1)
+      Math.abs(liveCarve - this.lastLiveCarve) < 1e-6
     ) {
       return;
     }
@@ -353,8 +352,18 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     }
 
     if (count < 2 || cap <= 0) {
-      if (tracks.count === 0 || tracks.count < this.lastCount || cap !== this.lastCapacity) {
+      const resetSingle =
+        tracks.count === 0 || tracks.count < this.lastCount || cap !== this.lastCapacity;
+      if (resetSingle) {
         this.slotGold.fill(0);
+      }
+      if (tracks.count === 1 && cap > 0) {
+        const slot = (((tracks.head - 1) % cap) + cap) % cap;
+        if (resetSingle || this.lastHead < 0 || tracks.head !== this.lastHead || tracks.count !== this.lastCount) {
+          this.slotGold[slot] = this.liveGold;
+        } else if (!isGlowActive && dt > 0 && this.slotGold[slot]! > 0) {
+          this.slotGold[slot] = Math.max(0, this.slotGold[slot]! - dt * GOLD_TRACK_TRAIL_DECAY_PER_SEC);
+        }
       }
       this.lastHead = tracks.head;
       this.lastCount = tracks.count;
