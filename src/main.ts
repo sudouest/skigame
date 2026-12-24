@@ -10,6 +10,7 @@ import {
   DEFAULT_PICKUP_SAMPLES,
   DEFAULT_SAMPLE_MANIFEST,
   DEFAULT_SOLO_CHEER_SAMPLES,
+  DEFAULT_TIMEOUT_SAMPLES,
   clearSavedAudioMutedPref,
   readSavedAudioMutedPref,
   writeSavedAudioMutedPref,
@@ -134,6 +135,7 @@ export function mountSkiGame(
     soloCheerSamples: DEFAULT_SOLO_CHEER_SAMPLES,
     fanfareSamples: DEFAULT_FANFARE_SAMPLES,
     goldenGlowSamples: DEFAULT_GOLDEN_GLOW_SAMPLES,
+    timeoutWhiteoutSamples: DEFAULT_TIMEOUT_SAMPLES,
   });
 
   const capabilities = detectDeviceInputCapabilities();

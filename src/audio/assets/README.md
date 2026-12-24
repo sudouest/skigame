@@ -14,12 +14,9 @@
 | Present pickup — Sack (`present_pickup`, default `'sack_plop'`) | `pickup_sack_1.mp3`, `pickup_sack_2.mp3` | BigSoundBank `0576` *"Canvas bag on floor"* cleaned single-drop takes (CC0 1.0, mono 44.1 kHz 128 kbps MP3, `-2.9 dBFS`) | Ribbon zip + soft hollow cloth-sack plop |
 | Present pickup — Paper (`present_pickup`, `'paper_pop'`) | `pickup_paper_1.mp3`, `pickup_paper_2.mp3` | BigSoundBank `0785` *"Paper"* (CC0 1.0, mono 44.1 kHz 128 kbps MP3, `~-3 dBFS`) | Hollow pop + filtered wrapping-paper crinkle noise bursts |
 | Present pickup — Sleigh (`present_pickup`, `'sleigh_shake'`) | `sleigh_pickup_1.mp3`, `sleigh_pickup_2.mp3` | VCSL Sleigh Bells shakes (CC0 1.0, mono 44.1 kHz 128 kbps MP3, `~-3 dBFS`) | Layered metallic sleigh-jingle noise bursts |
-
-## Optional Drop-In Sample Slots
-
-| Cue (`SoundId`) | Suggested Filenames | Procedural Fallback |
-| :--- | :--- | :--- |
-| `bear_roar` *(optional)* | `bear_roar.mp3` | FM cartoon bear growl + throat LFO + snarl noise |
+| Golden Glow chime (`golden_glow`, default `'harp_pluck'`) | `golden_glow_harp.mp3` | VCSL Concert Harp ascending Cmaj9 pluck roll (CC0 1.0, `1.10 s`, mono 44.1 kHz 128 kbps MP3, `-3.7 dB`, runtime gain `0.098`) | Ascending pentatonic synth arpeggio (`'synth'` or missing clip) |
+| Timeout / Sundown call (`timeout_whiteout`, default `'alpine_horn'`) | `timeout_alpine_horn.mp3` | VSCO-2-CE French horn dusk call `C4 → A3 → F3` + soft valley echoes (CC0 1.0, `2.50 s`, mono 44.1 kHz 128 kbps MP3, `-3.8 dB`, runtime gain `0.14`) | Descending dusk bell / wind-chime synth cadence |
+| Whiteout & Angels (`whiteout_angels`) | `timeout_whiteout_swell.mp3` | Winter snow wind (`TRP/574564`) + warm angel choir (`BuytheField/434700`) + VCSL mark-tree shimmer (CC0 1.0, `4.75 s`, mono 44.1 kHz 128 kbps MP3, `-3.8 dB`, runtime gain `0.14`; timed to end as angels vanish) | Soft filtered wind swell + sustained F-major sine pad |
 
 ## Encoding & Normalization Spec
 

@@ -7,6 +7,7 @@ export {
   DEFAULT_PICKUP_SAMPLES,
   DEFAULT_SAMPLE_MANIFEST,
   DEFAULT_SOLO_CHEER_SAMPLES,
+  DEFAULT_TIMEOUT_SAMPLES,
 } from './handbellAssets';
 export {
   AUDIO_MUTED_STORAGE_KEY,
@@ -24,12 +25,14 @@ export {
   PICKUP_SOUND_PRESET_OPTIONS,
   SOLO_CHEER_CLIP_OPTIONS,
   SOUND_VOLUME_KEYS,
+  TIMEOUT_SOUND_PRESET_OPTIONS,
   clampSoundVolume,
   createSoundVolumeMap,
   type ChapterFanfareVariantOption,
   type CheerClipOption,
   type GoldenGlowPresetOption,
   type PickupSoundPresetOption,
+  type TimeoutSoundPresetOption,
 } from './soundMix';
 export type {
   AudioBufferLike,
@@ -61,4 +64,6 @@ export type {
   SoundVolumeKey,
   SoundVolumeMap,
   StereoPannerNodeLike,
+  TimeoutSampleManifest,
+  TimeoutSoundPreset,
 } from './types';

@@ -11,6 +11,8 @@ import type {
   PitchedSampleSpec,
   SampleManifest,
   SoundId,
+  TimeoutSampleManifest,
+  TimeoutSoundPreset,
 } from './types';
 
 interface DecodedPitchedSample {
@@ -36,10 +38,15 @@ export class SampleBank {
   private readonly soloCheerUrls: readonly string[];
   private readonly fanfareUrls: readonly string[];
   private readonly goldenGlowSpecs: GoldenGlowSampleManifest;
+  private readonly timeoutWhiteoutSpecs: TimeoutSampleManifest;
   private readonly fetchFn: AudioFetchFn | null;
   private readonly buffers = new Map<SoundId, AudioBufferLike[]>();
   private readonly pickupBuffers = new Map<PickupSoundPreset, AudioBufferLike[]>();
   private readonly goldenGlowBuffers = new Map<Exclude<GoldenGlowPreset, 'synth'>, AudioBufferLike>();
+  private readonly timeoutWhiteoutBuffers = new Map<
+    Exclude<TimeoutSoundPreset, 'synth'>,
+    AudioBufferLike
+  >();
   private readonly deliveryPaperBuffers: AudioBufferLike[] = [];
   private readonly soloCheerBuffers: AudioBufferLike[] = [];
   private readonly fanfareBuffers: AudioBufferLike[] = [];
@@ -58,6 +65,7 @@ export class SampleBank {
     soloCheerSamples: readonly string[] = [],
     fanfareSamples: readonly string[] = [],
     goldenGlowSamples: GoldenGlowSampleManifest = {},
+    timeoutWhiteoutSamples: TimeoutSampleManifest = {},
   ) {
     this.manifest = manifest;
     this.handbellSpecs = handbellSamples;
@@ -66,6 +74,7 @@ export class SampleBank {
     this.soloCheerUrls = soloCheerSamples;
     this.fanfareUrls = fanfareSamples;
     this.goldenGlowSpecs = goldenGlowSamples;
+    this.timeoutWhiteoutSpecs = timeoutWhiteoutSamples;
     this.fetchFn = fetchFn ?? resolveDefaultFetch();
   }
 
@@ -146,6 +155,17 @@ export class SampleBank {
       tasks.push(this.loadSingleGoldenGlow(ctx, fetcher, preset, url));
     }
 
+    const timeoutEntries = Object.entries(this.timeoutWhiteoutSpecs) as Array<
+      [Exclude<TimeoutSoundPreset, 'synth'>, string | undefined]
+    >;
+    for (let i = 0; i < timeoutEntries.length; i++) {
+      const entry = timeoutEntries[i]!;
+      const preset = entry[0];
+      const url = entry[1];
+      if (!url) continue;
+      tasks.push(this.loadSingleTimeoutWhiteout(ctx, fetcher, preset, url));
+    }
+
     if (tasks.length > 0) {
       this.preloadDonePromise = Promise.all(tasks).then(() => {
         this.ready = true;
@@ -191,6 +211,11 @@ export class SampleBank {
   getGoldenGlowBuffer(preset: GoldenGlowPreset): AudioBufferLike | null {
     if (this.disposed || preset === 'synth') return null;
     return this.goldenGlowBuffers.get(preset) ?? null;
+  }
+
+  getTimeoutWhiteoutBuffer(preset: TimeoutSoundPreset): AudioBufferLike | null {
+    if (this.disposed || preset === 'synth') return null;
+    return this.timeoutWhiteoutBuffers.get(preset) ?? null;
   }
 
   getDeliveryPaperBuffer(variantIndex = 0): AudioBufferLike | null {
@@ -256,6 +281,7 @@ export class SampleBank {
     this.buffers.clear();
     this.pickupBuffers.clear();
     this.goldenGlowBuffers.clear();
+    this.timeoutWhiteoutBuffers.clear();
     this.deliveryPaperBuffers.length = 0;
     this.soloCheerBuffers.length = 0;
     this.fanfareBuffers.length = 0;
@@ -396,6 +422,25 @@ export class SampleBank {
       const decoded = await ctx.decodeAudioData(rawData);
       if (this.disposed || !decoded) return;
       this.goldenGlowBuffers.set(preset, decoded);
+    } catch {
+      // Silently ignore missing files, network errors, or decode errors so synth fallback runs
+    }
+  }
+
+  private async loadSingleTimeoutWhiteout(
+    ctx: AudioContextLike,
+    fetcher: AudioFetchFn,
+    preset: Exclude<TimeoutSoundPreset, 'synth'>,
+    url: string,
+  ): Promise<void> {
+    try {
+      const response = await fetcher(url);
+      if (this.disposed || !response || !response.ok) return;
+      const rawData = await response.arrayBuffer();
+      if (this.disposed || ctx.state === 'closed') return;
+      const decoded = await ctx.decodeAudioData(rawData);
+      if (this.disposed || !decoded) return;
+      this.timeoutWhiteoutBuffers.set(preset, decoded);
     } catch {
       // Silently ignore missing files, network errors, or decode errors so synth fallback runs
     }

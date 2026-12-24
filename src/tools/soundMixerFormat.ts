@@ -6,21 +6,24 @@ import {
   PICKUP_SOUND_PRESET_OPTIONS,
   SOLO_CHEER_CLIP_OPTIONS,
   SOUND_VOLUME_KEYS,
+  TIMEOUT_SOUND_PRESET_OPTIONS,
   clampSoundVolume,
   createSoundVolumeMap,
   type GoldenGlowPreset,
   type PickupSoundPreset,
   type SoundVolumeKey,
   type SoundVolumeMap,
+  type TimeoutSoundPreset,
 } from '../audio';
 
-export const SOUND_MIXER_STORAGE_KEY = 'skigame.soundMixer.v3';
+export const SOUND_MIXER_STORAGE_KEY = 'skigame.soundMixer.v4';
 
 export interface SoundMixerState {
   masterVolume: number;
   volumes: SoundVolumeMap;
   pickupPreset: PickupSoundPreset;
   goldenGlowPreset: GoldenGlowPreset;
+  timeoutPreset: TimeoutSoundPreset;
   enabledFanfareIndices: number[];
   enabledSoloCheerClips: number[];
   enabledGroupCheerClips: number[];
@@ -36,6 +39,9 @@ const VALID_PICKUP_PRESETS = new Set<PickupSoundPreset>(
 const VALID_GOLDEN_GLOW_PRESETS = new Set<GoldenGlowPreset>(
   GOLDEN_GLOW_PRESET_OPTIONS.map((o) => o.id),
 );
+const VALID_TIMEOUT_PRESETS = new Set<TimeoutSoundPreset>(
+  TIMEOUT_SOUND_PRESET_OPTIONS.map((o) => o.id),
+);
 
 export function createDefaultMixerState(): SoundMixerState {
   return {
@@ -43,6 +49,7 @@ export function createDefaultMixerState(): SoundMixerState {
     volumes: createSoundVolumeMap(),
     pickupPreset: 'sack_plop',
     goldenGlowPreset: 'harp_pluck',
+    timeoutPreset: 'alpine_horn',
     enabledFanfareIndices: [...DEFAULT_FANFARE_INDICES],
     enabledSoloCheerClips: [...DEFAULT_SOLO_CLIPS],
     enabledGroupCheerClips: [...DEFAULT_GROUP_CLIPS],
@@ -108,6 +115,7 @@ export function formatSoundMixerSnippet(state: SoundMixerState): string {
   lines.push('Selections:');
   lines.push(`- present_pickup_preset: ${state.pickupPreset}`);
   lines.push(`- golden_glow_preset: ${state.goldenGlowPreset}`);
+  lines.push(`- timeout_whiteout_preset: ${state.timeoutPreset}`);
   lines.push(`- chapter_fanfare_variants: [${fanfareIds}]`);
   lines.push(`- child_cheer_solo_clips: [${soloClips}]`);
   lines.push(`- children_cheer_group_clips: [${groupClips}]`);
@@ -186,11 +194,18 @@ export function readSavedMixerState(storage?: Storage | null): SoundMixerState {
         ? (parsed.goldenGlowPreset as GoldenGlowPreset)
         : 'harp_pluck';
 
+    const timeoutPreset =
+      typeof parsed.timeoutPreset === 'string' &&
+      VALID_TIMEOUT_PRESETS.has(parsed.timeoutPreset as TimeoutSoundPreset)
+        ? (parsed.timeoutPreset as TimeoutSoundPreset)
+        : 'alpine_horn';
+
     return {
       masterVolume,
       volumes,
       pickupPreset: preset,
       goldenGlowPreset,
+      timeoutPreset,
       enabledFanfareIndices: sanitizeIndexList(
         parsed.enabledFanfareIndices,
         DEFAULT_FANFARE_INDICES,

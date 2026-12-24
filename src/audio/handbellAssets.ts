@@ -18,11 +18,14 @@ import pickupSack1Url from './assets/pickup_sack_1.mp3';
 import pickupSack2Url from './assets/pickup_sack_2.mp3';
 import sleighPickup1Url from './assets/sleigh_pickup_1.mp3';
 import sleighPickup2Url from './assets/sleigh_pickup_2.mp3';
+import timeoutAlpineHornUrl from './assets/timeout_alpine_horn.mp3';
+import timeoutWhiteoutSwellUrl from './assets/timeout_whiteout_swell.mp3';
 import type {
   GoldenGlowSampleManifest,
   PickupSampleManifest,
   PitchedSampleSpec,
   SampleManifest,
+  TimeoutSampleManifest,
 } from './types';
 
 /**
@@ -49,6 +52,16 @@ export const DEFAULT_FANFARE_SAMPLES: readonly string[] = [
  */
 export const DEFAULT_GOLDEN_GLOW_SAMPLES: GoldenGlowSampleManifest = {
   harp_pluck: goldenGlowHarpUrl,
+};
+
+/**
+ * Active in-game CC0 1.0 timeout sequence samples (`alpine_horn` + `4.75 s` `whiteout_swell`).
+ * Audition-only alternatives (`vespers_bell`, `harp_sigh`, `music_box`) live in `timeoutAuditionAssets.ts`
+ * so they are omitted from production `dist/`.
+ */
+export const DEFAULT_TIMEOUT_SAMPLES: TimeoutSampleManifest = {
+  alpine_horn: timeoutAlpineHornUrl,
+  whiteout_swell: timeoutWhiteoutSwellUrl,
 };
 
 /**

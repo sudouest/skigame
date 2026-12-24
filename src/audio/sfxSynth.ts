@@ -1,4 +1,4 @@
-import { clamp, lerp, smoothstep } from '../core/math';
+import { clamp, lerp } from '../core/math';
 import type { SurfaceType } from '../sim/contracts';
 import {
   createBellReverbImpulse,
@@ -21,10 +21,11 @@ import type {
   GoldenGlowPreset,
   OscillatorTypeLike,
   PickupSoundPreset,
+  TimeoutSoundPreset,
 } from './types';
 
 interface ActiveLongCue {
-  readonly tag: 'delivery' | 'fanfare' | 'golden_glow' | 'other';
+  readonly tag: 'delivery' | 'fanfare' | 'golden_glow' | 'timeout' | 'whiteout_angels' | 'other';
   readonly stop: (nowSec: number) => void;
   readonly endTimeSec: number;
 }
@@ -782,114 +783,6 @@ export class SfxSynth {
   }
 
   /**
-   * `bear_roar`: sample-first (`SampleBank`), procedural fallback (FM cartoon growl 85->55 Hz +
-   * throat LFO + snarl noise); distance gain rolloff (48 m range) + guarded StereoPannerNode pan.
-   */
-  playBearRoar(
-    sampleBank: SampleBank,
-    distanceToPlayerM: number,
-    edgeSide: 'left' | 'right' | 'center',
-    nowSec: number,
-    volumeMul = 1.0,
-  ): void {
-    const ctx = this.ctx;
-    const bus = this.sfxBus;
-    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
-    if (!ctx || !bus || v <= 0) return;
-    const t0 = safeTime(nowSec);
-
-    const safeDist = Number.isFinite(distanceToPlayerM) ? Math.max(0, distanceToPlayerM) : 32;
-    const distAtten = clamp(1.0 - smoothstep(6.0, 56.0, safeDist) * 0.78, 0.18, 1.0);
-
-    // Route through optional StereoPannerNode when supported by the runtime AudioContext
-    let outNode: AudioNodeLike = bus;
-    if (typeof ctx.createStereoPanner === 'function') {
-      const panner = ctx.createStereoPanner();
-      const panVal = edgeSide === 'left' ? -0.45 : edgeSide === 'right' ? 0.45 : 0;
-      panner.pan.setValueAtTime(panVal, t0);
-      panner.connect(bus);
-      outNode = panner;
-    }
-
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(safeGain(distAtten * v), t0);
-    masterGain.connect(outNode);
-
-    const sample = sampleBank.getBuffer('bear_roar', 0);
-    if (sample) {
-      const src = ctx.createBufferSource();
-      src.buffer = sample;
-      src.loop = false;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(safeGain(0.6), t0);
-      src.connect(g);
-      g.connect(masterGain);
-      src.start(t0);
-      return;
-    }
-
-    // Procedural FM cartoon bear growl (85 -> 55 Hz + throat LFO + snarl noise)
-    const carrier = ctx.createOscillator();
-    carrier.type = 'sawtooth';
-    carrier.frequency.setValueAtTime(safeFreq(85), t0);
-    carrier.frequency.exponentialRampToValueAtTime(safeFreq(55), t0 + 0.54);
-
-    const throatLfo = ctx.createOscillator();
-    throatLfo.type = 'sine';
-    throatLfo.frequency.setValueAtTime(26, t0);
-
-    const lfoDepth = ctx.createGain();
-    lfoDepth.gain.setValueAtTime(16, t0);
-
-    throatLfo.connect(lfoDepth);
-    lfoDepth.connect(carrier.frequency);
-
-    const growlFilter = ctx.createBiquadFilter();
-    growlFilter.type = 'lowpass';
-    growlFilter.frequency.setValueAtTime(safeFreq(440), t0);
-    growlFilter.frequency.exponentialRampToValueAtTime(safeFreq(220), t0 + 0.54);
-    growlFilter.Q.setValueAtTime(safeQ(2.2), t0);
-
-    const growlEnv = ctx.createGain();
-    growlEnv.gain.setValueAtTime(0.0001, t0);
-    growlEnv.gain.linearRampToValueAtTime(safeGain(0.32), t0 + 0.06);
-    growlEnv.gain.setValueAtTime(safeGain(0.28), t0 + 0.34);
-    growlEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.58);
-
-    carrier.connect(growlFilter);
-    growlFilter.connect(growlEnv);
-    growlEnv.connect(masterGain);
-
-    carrier.start(t0);
-    throatLfo.start(t0);
-    carrier.stop(t0 + 0.6);
-    throatLfo.stop(t0 + 0.6);
-
-    // Filtered snarl noise texture
-    if (this.shortNoiseBuffer) {
-      const noise = ctx.createBufferSource();
-      noise.buffer = this.shortNoiseBuffer;
-      noise.loop = false;
-
-      const snarlBp = ctx.createBiquadFilter();
-      snarlBp.type = 'bandpass';
-      snarlBp.frequency.setValueAtTime(safeFreq(420), t0);
-      snarlBp.Q.setValueAtTime(safeQ(2.0), t0);
-
-      const snarlEnv = ctx.createGain();
-      snarlEnv.gain.setValueAtTime(0.0001, t0);
-      snarlEnv.gain.linearRampToValueAtTime(safeGain(0.16), t0 + 0.07);
-      snarlEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.48);
-
-      noise.connect(snarlBp);
-      snarlBp.connect(snarlEnv);
-      snarlEnv.connect(masterGain);
-      noise.start(t0);
-      noise.stop(t0 + 0.5);
-    }
-  }
-
-  /**
    * `chapter_fanfare`: sample-first random CC0 chapter-end sting (`chapter_end_harp/sleigh/bell.mp3`),
    * falling back to the joyful G-major wedding church-bell peal when no fanfare samples are decoded.
    * Tracked with tag `'fanfare'` for clean QA preview cutoff and reset cutoff.
@@ -1023,14 +916,42 @@ export class SfxSynth {
     this.registerLongCue(cueGain, stoppables, t0 + totalDur);
   }
 
-  /** `timeout_whiteout`: gentle descending dusk bell / wind-chime cadence. Tracked for clean reset cutoff. */
-  playTimeoutWhiteout(nowSec: number, volumeMul = 1.0): void {
+  /**
+   * `timeout_whiteout`: plays the selected CC0 sample (default `'alpine_horn'` at `0.14 * v`),
+   * falling back to the gentle descending dusk bell / wind-chime synth cadence. Tracked with tag
+   * `'timeout'` for clean overlap and reset cutoff.
+   */
+  playTimeoutWhiteout(
+    nowSec: number,
+    volumeMul = 1.0,
+    sampleBank?: SampleBank,
+    preset: TimeoutSoundPreset = 'alpine_horn',
+  ): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
     const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
     if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
     this.pruneExpiredLongCues(t0);
+
+    if (preset !== 'synth' && sampleBank) {
+      const sample = sampleBank.getTimeoutWhiteoutBuffer(preset);
+      if (sample) {
+        const cueGain = ctx.createGain();
+        cueGain.gain.setValueAtTime(safeGain(0.14 * v), t0);
+        cueGain.connect(bus);
+
+        const src = ctx.createBufferSource();
+        src.buffer = sample;
+        src.loop = false;
+        src.connect(cueGain);
+        src.start(t0);
+        const dur = sample.duration > 0 ? sample.duration : 2.6;
+        src.stop(t0 + dur + 0.04);
+        this.registerLongCue(cueGain, [src], t0 + dur + 0.06, 'timeout');
+        return;
+      }
+    }
 
     const cueGain = ctx.createGain();
     cueGain.gain.setValueAtTime(safeGain(1.0 * v), t0);
@@ -1070,7 +991,97 @@ export class SfxSynth {
       stoppables.push(breeze);
     }
 
-    this.registerLongCue(cueGain, stoppables, t0 + 1.3);
+    this.registerLongCue(cueGain, stoppables, t0 + 1.3, 'timeout');
+  }
+
+  /**
+   * `whiteout_angels`: plays the bespoke `4.75 s` CC0 whiteout-and-angels swell (`0.14 * v`)
+   * timed to end as the angels disappear from screen, with a soft filtered wind + F-major pad
+   * fallback when no sample is loaded. Tracked with tag `'whiteout_angels'` and gentle fade-out.
+   */
+  playWhiteoutAngels(
+    nowSec: number,
+    volumeMul = 1.0,
+    sampleBank?: SampleBank,
+    delaySec = 0,
+  ): void {
+    const ctx = this.ctx;
+    const bus = this.sfxBus;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
+    const t0 = safeTime(nowSec + Math.max(0, Number.isFinite(delaySec) ? delaySec : 0));
+    this.pruneExpiredLongCues(safeTime(nowSec));
+
+    const sample = sampleBank?.getTimeoutWhiteoutBuffer('whiteout_swell') ?? null;
+    if (sample) {
+      const cueGain = ctx.createGain();
+      cueGain.gain.setValueAtTime(safeGain(0.14 * v), t0);
+      cueGain.connect(bus);
+
+      const src = ctx.createBufferSource();
+      src.buffer = sample;
+      src.loop = false;
+      src.connect(cueGain);
+      src.start(t0);
+      const dur = sample.duration > 0 ? sample.duration : 4.75;
+      src.stop(t0 + dur + 0.04);
+      this.registerLongCue(cueGain, [src], t0 + dur + 0.06, 'whiteout_angels', 0.045, 0.16);
+      return;
+    }
+
+    // Procedural fallback: gentle 4.75 s winter wind swell + soft F-major pad
+    const dur = 4.75;
+    const cueGain = ctx.createGain();
+    cueGain.gain.setValueAtTime(safeGain(1.0 * v), t0);
+    cueGain.connect(bus);
+    const stoppables: Array<{ stop(when?: number): void }> = [];
+
+    if (this.shortNoiseBuffer) {
+      const wind = ctx.createBufferSource();
+      wind.buffer = this.shortNoiseBuffer;
+      wind.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(safeFreq(420), t0);
+      bp.frequency.exponentialRampToValueAtTime(safeFreq(900), t0 + 0.6);
+      bp.frequency.exponentialRampToValueAtTime(safeFreq(380), t0 + dur);
+      bp.Q.setValueAtTime(safeQ(1.4), t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(safeGain(0.08), t0 + 0.5);
+      env.gain.setValueAtTime(safeGain(0.06), t0 + 3.1);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      wind.connect(bp);
+      bp.connect(env);
+      env.connect(cueGain);
+      wind.start(t0);
+      wind.stop(t0 + dur + 0.05);
+      stoppables.push(wind);
+    }
+
+    const padFreqs = [349.23, 440.0, 523.25]; // F4, A4, C5
+    for (let i = 0; i < padFreqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(safeFreq(padFreqs[i]!), t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(safeGain(0.045), t0 + 0.65);
+      env.gain.setValueAtTime(safeGain(0.04), t0 + 3.1);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(env);
+      env.connect(cueGain);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.05);
+      stoppables.push(osc);
+    }
+
+    this.registerLongCue(cueGain, stoppables, t0 + dur + 0.06, 'whiteout_angels', 0.045, 0.16);
   }
 
   /** `clock_tick`: alternating warm wooden tick/tock scaling smoothly with urgency in [0, 1]. */
@@ -1145,6 +1156,36 @@ export class SfxSynth {
     for (let i = 0; i < this.activeLongCues.length; i++) {
       const cue = this.activeLongCues[i]!;
       if (cue.tag === 'golden_glow') {
+        cue.stop(t0);
+      } else {
+        this.activeLongCues[writeIdx++] = cue;
+      }
+    }
+    this.activeLongCues.length = writeIdx;
+  }
+
+  /** Stops any in-flight `timeout_whiteout` cues (synth or sample) without cutting other cues. */
+  stopTimeoutCues(nowSec: number): void {
+    const t0 = safeTime(nowSec);
+    let writeIdx = 0;
+    for (let i = 0; i < this.activeLongCues.length; i++) {
+      const cue = this.activeLongCues[i]!;
+      if (cue.tag === 'timeout') {
+        cue.stop(t0);
+      } else {
+        this.activeLongCues[writeIdx++] = cue;
+      }
+    }
+    this.activeLongCues.length = writeIdx;
+  }
+
+  /** Stops any in-flight `whiteout_angels` swell cues without cutting other cues. */
+  stopWhiteoutAngelsCues(nowSec: number): void {
+    const t0 = safeTime(nowSec);
+    let writeIdx = 0;
+    for (let i = 0; i < this.activeLongCues.length; i++) {
+      const cue = this.activeLongCues[i]!;
+      if (cue.tag === 'whiteout_angels') {
         cue.stop(t0);
       } else {
         this.activeLongCues[writeIdx++] = cue;
@@ -1451,7 +1492,9 @@ export class SfxSynth {
     cueGain: GainNodeLike,
     stoppables: Array<{ stop(when?: number): void }>,
     endTimeSec: number,
-    tag: 'delivery' | 'fanfare' | 'golden_glow' | 'other' = 'other',
+    tag: 'delivery' | 'fanfare' | 'golden_glow' | 'timeout' | 'whiteout_angels' | 'other' = 'other',
+    fadeTauSec = 0.015,
+    stopDelaySec = 0.05,
   ): void {
     let stopped = false;
     this.activeLongCues.push({
@@ -1461,9 +1504,9 @@ export class SfxSynth {
         if (stopped) return;
         stopped = true;
         cueGain.gain.cancelScheduledValues?.(now);
-        setTargetSafe(cueGain.gain, 0, now, 0.015);
+        setTargetSafe(cueGain.gain, 0, now, fadeTauSec);
         for (let i = 0; i < stoppables.length; i++) {
-          safeStop(stoppables[i], now + 0.05);
+          safeStop(stoppables[i], now + stopDelaySec);
         }
       },
     });

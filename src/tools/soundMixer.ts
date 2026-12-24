@@ -15,12 +15,15 @@ import {
   MIN_SOUND_VOLUME,
   PICKUP_SOUND_PRESET_OPTIONS,
   SOLO_CHEER_CLIP_OPTIONS,
+  TIMEOUT_SOUND_PRESET_OPTIONS,
   clampSoundVolume,
   type GoldenGlowPreset,
   type PickupSoundPreset,
   type SoundVolumeKey,
+  type TimeoutSoundPreset,
 } from '../audio';
 import { AUDITION_GOLDEN_GLOW_SAMPLES } from '../audio/goldenGlowAuditionAssets';
+import { AUDITION_TIMEOUT_SAMPLES } from '../audio/timeoutAuditionAssets';
 import { EventBus } from '../core/eventBus';
 import { clamp, lerp } from '../core/math';
 import type { AirliftPhase, ReadonlySimState, SimEventMap, SurfaceType } from '../sim/contracts';
@@ -171,6 +174,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     initialMuted: false,
     initialPickupSoundPreset: state.pickupPreset,
     initialGoldenGlowPreset: state.goldenGlowPreset,
+    initialTimeoutSoundPreset: state.timeoutPreset,
     masterVolume: state.masterVolume,
     soundVolumes: state.volumes,
     enabledFanfareIndices: state.enabledFanfareIndices,
@@ -181,6 +185,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     soloCheerSamples: DEFAULT_SOLO_CHEER_SAMPLES,
     fanfareSamples: DEFAULT_FANFARE_SAMPLES,
     goldenGlowSamples: AUDITION_GOLDEN_GLOW_SAMPLES,
+    timeoutWhiteoutSamples: AUDITION_TIMEOUT_SAMPLES,
   });
 
   // Live mixer audition states (separate from persisted volumes)
@@ -201,8 +206,6 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   let groupCycleCursor = 0;
   let landSurface: SurfaceType = 'packed';
   let landSpeed = 18;
-  let bearDistM = 10;
-  let bearSide: 'left' | 'right' | 'center' = 'center';
 
   let clockLoopRunning = false;
   let clockTimeRemSec = 15.0;
@@ -276,7 +279,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   };
 
   const markSamplesReady = (): void => {
-    statusPill.textContent = 'Samples ready (22 clips)';
+    statusPill.textContent = 'Samples ready (27 clips)';
     statusPill.dataset.ready = 'true';
   };
 
@@ -327,6 +330,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     state.masterVolume = defaults.masterVolume;
     state.pickupPreset = defaults.pickupPreset;
     state.goldenGlowPreset = defaults.goldenGlowPreset;
+    state.timeoutPreset = defaults.timeoutPreset;
     state.enabledFanfareIndices = [...defaults.enabledFanfareIndices];
     state.enabledSoloCheerClips = [...defaults.enabledSoloCheerClips];
     state.enabledGroupCheerClips = [...defaults.enabledGroupCheerClips];
@@ -334,6 +338,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     audio.setMasterVolume(1.0);
     audio.setPickupSoundPreset('sack_plop');
     audio.setGoldenGlowPreset('harp_pluck');
+    audio.setTimeoutSoundPreset('alpine_horn');
     audio.setEnabledFanfareIndices(state.enabledFanfareIndices);
     masterSlider.value = '100';
     masterValEl.textContent = '100%';
@@ -348,6 +353,9 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     }
     for (const cb of goldenGlowPresetButtons.entries()) {
       cb[1].classList.toggle('mx-btn-active', cb[0] === state.goldenGlowPreset);
+    }
+    for (const cb of timeoutPresetButtons.entries()) {
+      cb[1].classList.toggle('mx-btn-active', cb[0] === state.timeoutPreset);
     }
     for (const item of fanfareCheckboxes) item.checked = true;
     for (const item of soloCheckboxes) item.checked = true;
@@ -661,47 +669,6 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     moveGrid.appendChild(card);
   }
 
-  {
-    const { card, controls, headRight } = createCard(
-      'bear_roar',
-      'Bear Roar',
-      'Stereo-panned bear telegraph growl scaled by distance.',
-    );
-    headRight.appendChild(
-      btn('Play', 'mx-btn mx-btn-sm mx-btn-amber', () => {
-        ensureUnlocked();
-        audio.previewBearRoar(bearDistM, bearSide);
-      }),
-    );
-    controls.append(
-      makeSelect(
-        'Distance ',
-        [
-          { id: '10', label: 'Near (10 m)' },
-          { id: '25', label: 'Mid (25 m)' },
-          { id: '45', label: 'Far (45 m)' },
-        ],
-        '10',
-        (v) => {
-          bearDistM = Number(v);
-        },
-      ).wrap,
-      makeSelect(
-        'Pan ',
-        [
-          { id: 'left', label: 'Left' },
-          { id: 'center', label: 'Center' },
-          { id: 'right', label: 'Right' },
-        ],
-        bearSide,
-        (v) => {
-          bearSide = v;
-        },
-      ).wrap,
-    );
-    moveGrid.appendChild(card);
-  }
-
   // --- Section 3: Presents, Deliveries & Gates ---
   const deliveryGrid = addSection('Presents, Deliveries & Gates');
   const pickupPresetButtons = new Map<PickupSoundPreset, HTMLButtonElement>();
@@ -951,6 +918,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   // --- Section 4: Clock, Chapter End & Timeout ---
   const endGrid = addSection('Clock, Chapter End & Timeout');
   const fanfareCheckboxes: HTMLInputElement[] = [];
+  const timeoutPresetButtons = new Map<TimeoutSoundPreset, HTMLButtonElement>();
 
   {
     const { card, controls, headRight } = createCard(
@@ -1022,15 +990,58 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   }
 
   {
-    const { card, headRight } = createCard(
+    const { card, controls, headRight } = createCard(
       'timeout_whiteout',
       'Timeout / Sundown',
-      'Descending dusk chime and soft breeze when the clock runs out.',
+      'Sundown call when the clock runs out (default: Alpine Horn). Followed 1.45 s later by Whiteout & Angels.',
     );
-    headRight.appendChild(
+    headRight.append(
       btn('Play', 'mx-btn mx-btn-sm mx-btn-amber', () => {
         ensureUnlocked();
         audio.previewTimeoutWhiteout();
+      }),
+      btn('Play Full Sequence (6.2 s)', 'mx-btn mx-btn-sm', () => {
+        ensureUnlocked();
+        audio.previewTimeoutSequence();
+      }),
+    );
+    for (const opt of TIMEOUT_SOUND_PRESET_OPTIONS) {
+      const b = btn(
+        opt.label,
+        `mx-btn mx-btn-sm${state.timeoutPreset === opt.id ? ' mx-btn-active' : ''}`,
+        () => {
+          ensureUnlocked();
+          state.timeoutPreset = opt.id;
+          audio.setTimeoutSoundPreset(opt.id);
+          for (const [id, button] of timeoutPresetButtons.entries()) {
+            button.classList.toggle('mx-btn-active', id === opt.id);
+          }
+          syncSnippetAndPersist();
+          audio.previewTimeoutWhiteout(opt.id);
+        },
+      );
+      timeoutPresetButtons.set(opt.id, b);
+      controls.appendChild(b);
+    }
+    endGrid.appendChild(card);
+  }
+
+  {
+    const { card, controls, headRight } = createCard(
+      'whiteout_angels',
+      'Whiteout & Angels',
+      'Whiteout veil & descending angels (4.75 s), timed to end as the angels disappear from screen.',
+    );
+    headRight.appendChild(
+      btn('Play (4.75 s)', 'mx-btn mx-btn-sm mx-btn-amber', () => {
+        ensureUnlocked();
+        audio.previewWhiteoutAngels();
+      }),
+    );
+    controls.appendChild(
+      btn('Play Full Sequence (6.2 s)', 'mx-btn mx-btn-sm', () => {
+        ensureUnlocked();
+        audio.previewTimeoutSequence();
       }),
     );
     endGrid.appendChild(card);
@@ -1052,7 +1063,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   notesArea = el('textarea', 'mx-textarea');
   notesArea.id = 'mx-notes';
   notesArea.rows = 2;
-  notesArea.placeholder = 'e.g. "Drop the bear roar a bit more, keep harp + sleigh only..."';
+  notesArea.placeholder = 'e.g. "Drop the ski landing a bit more, keep harp + sleigh only..."';
   notesArea.value = state.notes;
   notesArea.addEventListener('input', () => {
     state.notes = notesArea.value;

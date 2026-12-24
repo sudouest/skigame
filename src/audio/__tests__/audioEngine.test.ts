@@ -11,6 +11,8 @@ import type {
   PitchedSampleSpec,
   SampleManifest,
   SoundVolumeMap,
+  TimeoutSampleManifest,
+  TimeoutSoundPreset,
 } from '../types';
 import { MockAudioContext, type MockAudioContextOptions } from './mockWebAudio';
 
@@ -18,11 +20,13 @@ function createHarness(
   options: {
     initialMuted?: boolean;
     initialGoldenGlowPreset?: GoldenGlowPreset;
+    initialTimeoutSoundPreset?: TimeoutSoundPreset;
     ctxOptions?: MockAudioContextOptions;
     sampleManifest?: SampleManifest;
     handbellSamples?: readonly PitchedSampleSpec[];
     pickupSamples?: PickupSampleManifest;
     goldenGlowSamples?: GoldenGlowSampleManifest;
+    timeoutWhiteoutSamples?: TimeoutSampleManifest;
     deliveryPaperSamples?: readonly string[];
     soloCheerSamples?: readonly string[];
     fanfareSamples?: readonly string[];
@@ -37,10 +41,12 @@ function createHarness(
   const audio = new AudioEngine(eventBus, {
     initialMuted: options.initialMuted,
     initialGoldenGlowPreset: options.initialGoldenGlowPreset,
+    initialTimeoutSoundPreset: options.initialTimeoutSoundPreset,
     sampleManifest: options.sampleManifest,
     handbellSamples: options.handbellSamples,
     pickupSamples: options.pickupSamples,
     goldenGlowSamples: options.goldenGlowSamples,
+    timeoutWhiteoutSamples: options.timeoutWhiteoutSamples,
     deliveryPaperSamples: options.deliveryPaperSamples,
     soloCheerSamples: options.soloCheerSamples,
     fanfareSamples: options.fanfareSamples,
@@ -809,20 +815,9 @@ describe('AudioEngine', () => {
     });
     expect(ctx.oscillators.length).toBe(oscBeforeWipeout + 2);
 
-    // bear_roar: pans left (-0.45) and right (+0.45), ignores non-bear soundId, attenuates with distance
-    eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear',
-      soundId: 'other_sound',
-      worldX: 0,
-      worldY: 0,
-      worldZ: 0,
-      distanceToPlayerM: 20,
-      showEdgeIndicator: true,
-      edgeSide: 'left',
-    });
-    expect(ctx.panners.length).toBe(0);
-
-    const gainsBeforeNearBear = ctx.gains.length;
+    // CREATURE_TELEGRAPH is ignored (bear_roar SFX removed)
+    const oscBeforeBear = ctx.oscillators.length;
+    const srcBeforeBear = ctx.bufferSources.length;
     eventBus.emit('CREATURE_TELEGRAPH', {
       creatureDefId: 'bear',
       soundId: 'bear_roar',
@@ -833,27 +828,9 @@ describe('AudioEngine', () => {
       showEdgeIndicator: true,
       edgeSide: 'left',
     });
-    expect(ctx.panners.length).toBe(1);
-    expect(ctx.panners[0]!.pan.value).toBeCloseTo(-0.45, 5);
-    const nearBearGain = ctx.gains[gainsBeforeNearBear]!.gain.value;
-
-    advanceMs(1100);
-    const gainsBeforeFarBear = ctx.gains.length;
-    eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear',
-      soundId: 'bear_roar',
-      worldX: 12,
-      worldY: 0,
-      worldZ: -45,
-      distanceToPlayerM: 48,
-      showEdgeIndicator: true,
-      edgeSide: 'right',
-    });
-    expect(ctx.panners.length).toBe(2);
-    expect(ctx.panners[1]!.pan.value).toBeCloseTo(0.45, 5);
-    const farBearGain = ctx.gains[gainsBeforeFarBear]!.gain.value;
-    expect(farBearGain).toBeLessThan(nearBearGain);
-    expect(farBearGain).toBeGreaterThan(0.15);
+    expect(ctx.oscillators.length).toBe(oscBeforeBear);
+    expect(ctx.bufferSources.length).toBe(srcBeforeBear);
+    expect(ctx.panners.length).toBe(0);
 
     // chapter_fanfare (pure acoustic handbell choir: zero sawtooth, regular vs finale) and clean cutoff on resetRunState()
     const oscBeforeStdFanfare = ctx.oscillators.length;
@@ -916,23 +893,6 @@ describe('AudioEngine', () => {
     expect(timeoutCueGain.gain.value).toBe(0);
 
     audio.dispose();
-
-    // Bear roar fallback works cleanly when createStereoPanner is unavailable
-    const noPan = createHarness({ ctxOptions: { supportStereoPanner: false } });
-    noPan.audio.unlock();
-    const oscNoPanBefore = noPan.ctx.oscillators.length;
-    noPan.eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear',
-      soundId: 'bear_roar',
-      worldX: -5,
-      worldY: 0,
-      worldZ: -15,
-      distanceToPlayerM: 20,
-      showEdgeIndicator: true,
-      edgeSide: 'left',
-    });
-    expect(noPan.ctx.oscillators.length).toBeGreaterThan(oscNoPanBefore);
-    noPan.audio.dispose();
   });
 
   it('enforces cooldowns and overlapping voice caps accurately', () => {
@@ -991,13 +951,12 @@ describe('AudioEngine', () => {
     const okHarness = createHarness({
       sampleManifest: {
         children_cheer: ['/skigame/assets/children_cheer_1.mp3'],
-        bear_roar: ['/skigame/assets/bear_roar.mp3'],
       },
       fetchFn: fetchOk,
     });
     okHarness.audio.unlock();
     await okHarness.audio.whenSamplesReady();
-    expect(okHarness.ctx.decodeCalls).toBe(2);
+    expect(okHarness.ctx.decodeCalls).toBe(1);
 
     const oscBeforeSampleCheer = okHarness.ctx.oscillators.length;
     const srcBeforeSampleCheer = okHarness.ctx.bufferSources.length;
@@ -1014,21 +973,6 @@ describe('AudioEngine', () => {
     // Uses BufferSource sample (zero procedural oscillators added)
     expect(okHarness.ctx.bufferSources.length).toBe(srcBeforeSampleCheer + 1);
     expect(okHarness.ctx.oscillators.length).toBe(oscBeforeSampleCheer);
-
-    const oscBeforeSampleBear = okHarness.ctx.oscillators.length;
-    const srcBeforeSampleBear = okHarness.ctx.bufferSources.length;
-    okHarness.eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear',
-      soundId: 'bear_roar',
-      worldX: 0,
-      worldY: 0,
-      worldZ: -20,
-      distanceToPlayerM: 20,
-      showEdgeIndicator: true,
-      edgeSide: 'center',
-    });
-    expect(okHarness.ctx.bufferSources.length).toBe(srcBeforeSampleBear + 1);
-    expect(okHarness.ctx.oscillators.length).toBe(oscBeforeSampleBear);
     okHarness.audio.dispose();
 
     // 2. Decode failure -> seamless procedural fallback
@@ -1036,7 +980,6 @@ describe('AudioEngine', () => {
       ctxOptions: { failDecode: true },
       sampleManifest: {
         children_cheer: ['/skigame/assets/children_cheer_1.mp3'],
-        bear_roar: ['/skigame/assets/bear_roar.mp3'],
       },
       fetchFn: fetchOk,
     });
@@ -1089,7 +1032,7 @@ describe('AudioEngine', () => {
     // 4. Rejected fetch() network error -> seamless procedural fallback
     const networkErrHarness = createHarness({
       sampleManifest: {
-        bear_roar: ['/skigame/assets/bear_roar.mp3'],
+        children_cheer: ['/skigame/assets/children_cheer_1.mp3'],
       },
       fetchFn: async () => {
         throw new Error('Network unreachable');
@@ -1098,15 +1041,15 @@ describe('AudioEngine', () => {
     networkErrHarness.audio.unlock();
     await networkErrHarness.audio.whenSamplesReady();
     const oscBeforeNetErr = networkErrHarness.ctx.oscillators.length;
-    networkErrHarness.eventBus.emit('CREATURE_TELEGRAPH', {
-      creatureDefId: 'bear',
-      soundId: 'bear_roar',
+    networkErrHarness.eventBus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'alpine_square',
+      countDelivered: 2,
+      pointsAwarded: 500,
+      totalScore: 500,
+      timeBonusSec: 4,
       worldX: 0,
       worldY: 0,
-      worldZ: -15,
-      distanceToPlayerM: 15,
-      showEdgeIndicator: true,
-      edgeSide: 'center',
+      worldZ: 0,
     });
     expect(networkErrHarness.ctx.oscillators.length).toBeGreaterThan(oscBeforeNetErr);
     networkErrHarness.audio.dispose();
@@ -1723,7 +1666,7 @@ describe('AudioEngine', () => {
 
   it('supports per-sound volume scaling, clamping, zero-muting, fanfare filtering, and mixer previews', async () => {
     const h = createHarness({
-      soundVolumes: { ski_land: 1.5, bear_roar: 5.0, push_off: -1.0 },
+      soundVolumes: { ski_land: 1.5, impact_wipeout: 5.0, push_off: -1.0 },
       fanfareSamples: ['f0.mp3', 'f1.mp3', 'f2.mp3'],
       deliveryPaperSamples: ['paper.mp3'],
       soloCheerSamples: ['solo0.mp3', 'solo1.mp3'],
@@ -1737,7 +1680,7 @@ describe('AudioEngine', () => {
     await h.audio.whenSamplesReady();
 
     expect(h.audio.getSoundVolume('ski_land')).toBeCloseTo(1.5, 5);
-    expect(h.audio.getSoundVolume('bear_roar')).toBe(2.0);
+    expect(h.audio.getSoundVolume('impact_wipeout')).toBe(2.0);
     expect(h.audio.getSoundVolume('push_off')).toBe(0);
     expect(h.audio.getSoundVolumes().ski_glide).toBe(1.0);
 
@@ -1827,7 +1770,6 @@ describe('AudioEngine', () => {
     expect(() => h.audio.previewSkiLand(20, 'ice')).not.toThrow();
     expect(() => h.audio.previewImpactStumble()).not.toThrow();
     expect(() => h.audio.previewImpactWipeout()).not.toThrow();
-    expect(() => h.audio.previewBearRoar(15, 'left')).not.toThrow();
     expect(() => h.audio.previewGoldenGlow()).not.toThrow();
     expect(() => h.audio.previewClockTick(0.8, true)).not.toThrow();
     expect(() => h.audio.previewTimeoutWhiteout()).not.toThrow();
@@ -1957,6 +1899,199 @@ describe('AudioEngine', () => {
     await Promise.resolve();
     expect(deferred.ctx.bufferSources.length).toBe(srcBeforeClick + 4);
     expect(deferred.ctx.bufferSources.at(-1)!.buffer!.length).toBe(46746);
+    deferred.audio.dispose();
+  });
+
+  it('preloads timeout_whiteout samples, defaults to alpine_horn, preserves echo across timeout swap, choreographs whiteout_angels, and schedules full preview', async () => {
+    const mockLengths: Record<string, number> = {
+      '/skigame/assets/to_vespers.mp3': 110250,
+      '/skigame/assets/to_harp.mp3': 101430,
+      '/skigame/assets/to_horn.mp3': 110250,
+      '/skigame/assets/to_box.mp3': 99225,
+      '/skigame/assets/to_swell.mp3': 209475,
+    };
+    const h = createHarness({
+      timeoutWhiteoutSamples: {
+        vespers_bell: '/skigame/assets/to_vespers.mp3',
+        harp_sigh: '/skigame/assets/to_harp.mp3',
+        alpine_horn: '/skigame/assets/to_horn.mp3',
+        music_box: '/skigame/assets/to_box.mp3',
+        whiteout_swell: '/skigame/assets/to_swell.mp3',
+      },
+      fetchFn: async (url: string) => ({
+        ok: true,
+        async arrayBuffer() {
+          return new ArrayBuffer(mockLengths[url] ?? 110250);
+        },
+      }),
+    });
+    expect(h.audio.getTimeoutSoundPreset()).toBe('alpine_horn');
+    h.audio.unlock();
+    await h.audio.whenSamplesReady();
+    expect(h.ctx.decodeCalls).toBe(5);
+
+    const baseState = createStubSimState({ worldGeneration: 1 });
+    h.audio.sync(baseState, 'playing', 1 / 60);
+
+    // 1. Default LEVEL_TIMED_OUT plays alpine_horn at calibrated 0.14 gain with 0 oscillators
+    const oscBeforeHorn = h.ctx.oscillators.length;
+    const srcBeforeHorn = h.ctx.bufferSources.length;
+    const gainsBeforeHorn = h.ctx.gains.length;
+    h.eventBus.emit('LEVEL_TIMED_OUT', {
+      levelNumber: 1,
+      attemptNumber: 1,
+      revertedScore: 100,
+    });
+    expect(h.ctx.oscillators.length).toBe(oscBeforeHorn);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeHorn + 1);
+    const hornSrc = h.ctx.bufferSources[srcBeforeHorn]!;
+    expect(hornSrc.buffer!.length).toBe(110250);
+    expect(h.ctx.gains[gainsBeforeHorn]!.gain.value).toBeCloseTo(0.14, 4);
+
+    // 2. Timeout world swap (worldGeneration 1 -> 2, kind: 'timeout', phase: 'hold', angelPhase: 'descending')
+    //    preserves the fading Alpine Horn AND immediately triggers whiteout_angels (whiteout_swell)
+    const hornStopsBeforeSwap = hornSrc.stopCalls;
+    const srcBeforeAngels = h.ctx.bufferSources.length;
+    const gainsBeforeAngels = h.ctx.gains.length;
+    const holdState: ReadonlySimState = {
+      ...baseState,
+      worldGeneration: 2,
+      campaign: {
+        ...baseState.campaign,
+        transition: {
+          ...baseState.campaign.transition,
+          active: true,
+          theme: 'whiteout_angels',
+          kind: 'timeout',
+          phase: 'hold',
+          angelPhase: 'descending',
+        },
+      },
+    };
+    h.audio.sync(holdState, 'playing', 1 / 60);
+    expect(hornSrc.stopCalls).toBe(hornStopsBeforeSwap);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeAngels + 1);
+    const angelsSrc = h.ctx.bufferSources[srcBeforeAngels]!;
+    expect(angelsSrc.buffer!.length).toBe(209475);
+    expect(h.ctx.gains[gainsBeforeAngels]!.gain.value).toBeCloseTo(0.14, 4);
+
+    // 3. Pause & resume mid-descent does NOT re-trigger whiteout_angels
+    const srcBeforePause = h.ctx.bufferSources.length;
+    h.audio.sync({ ...holdState, paused: true }, 'paused', 1 / 60);
+    h.audio.sync(holdState, 'playing', 1 / 60);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforePause);
+
+    // 4. Eager push-off (active: false, phase: 'none', angelPhase: 'departing') does NOT stop whiteout_angels
+    const angelsStopsBeforeDepart = angelsSrc.stopCalls;
+    h.audio.sync(
+      {
+        ...holdState,
+        campaign: {
+          ...holdState.campaign,
+          transition: {
+            ...holdState.campaign.transition,
+            active: false,
+            phase: 'none',
+            angelPhase: 'departing',
+          },
+        },
+      },
+      'playing',
+      1 / 60,
+    );
+    expect(angelsSrc.stopCalls).toBe(angelsStopsBeforeDepart);
+
+    // 5. Angels disappearing (angelPhase: 'none') stops whiteout_angels cleanly
+    h.audio.sync(
+      {
+        ...holdState,
+        campaign: {
+          ...holdState.campaign,
+          transition: {
+            ...holdState.campaign.transition,
+            active: false,
+            phase: 'none',
+            angelPhase: 'none',
+          },
+        },
+      },
+      'playing',
+      1 / 60,
+    );
+    expect(angelsSrc.stopCalls).toBe(angelsStopsBeforeDepart + 1);
+
+    // 6. Non-timeout worldGeneration reset stops active cues cleanly
+    h.advanceMs(2700);
+    h.eventBus.emit('LEVEL_TIMED_OUT', {
+      levelNumber: 1,
+      attemptNumber: 2,
+      revertedScore: 100,
+    });
+    const secondHornSrc = h.ctx.bufferSources.at(-1)!;
+    const secondHornStopsBefore = secondHornSrc.stopCalls;
+    h.audio.sync(
+      createStubSimState({ worldGeneration: 3 }),
+      'playing',
+      1 / 60,
+    );
+    expect(secondHornSrc.stopCalls).toBe(secondHornStopsBefore + 1);
+
+    // 7. Rapid previewTimeoutWhiteout cuts previous cue cleanly (synth -> sample and sample -> sample)
+    h.audio.previewTimeoutWhiteout('synth');
+    const synthOsc = h.ctx.oscillators.at(-1)!;
+    const synthStopsBefore = synthOsc.stopCalls;
+    h.audio.previewTimeoutWhiteout('harp_sigh');
+    expect(synthOsc.stopCalls).toBe(synthStopsBefore + 1);
+
+    const harpSrc = h.ctx.bufferSources.at(-1)!;
+    const harpGain = h.ctx.gains.at(-1)!;
+    expect(harpSrc.buffer!.length).toBe(101430);
+    const harpStopsBefore = harpSrc.stopCalls;
+    h.audio.previewTimeoutWhiteout('music_box');
+    expect(harpSrc.stopCalls).toBe(harpStopsBefore + 1);
+    expect(harpGain.gain.value).toBe(0);
+
+    // 8. previewTimeoutSequence starts horn at t0 and schedules whiteout_angels at t0 + 1.45 s
+    const seqBaseTime = h.ctx.currentTime;
+    const srcBeforeSeq = h.ctx.bufferSources.length;
+    h.audio.previewTimeoutSequence();
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeSeq + 2);
+    const seqHorn = h.ctx.bufferSources[srcBeforeSeq]!;
+    const seqAngels = h.ctx.bufferSources[srcBeforeSeq + 1]!;
+    expect(seqHorn.buffer!.length).toBe(110250); // default preset stays alpine_horn (preview override does not mutate it)
+    expect(seqHorn.startedAt).toBeCloseTo(seqBaseTime, 4);
+    expect(seqAngels.buffer!.length).toBe(209475);
+    expect(seqAngels.startedAt).toBeCloseTo(seqBaseTime + 1.45, 4);
+
+    // stopAllPreviews stops both sequence cues cleanly
+    const seqHornStops = seqHorn.stopCalls;
+    const seqAngelsStops = seqAngels.stopCalls;
+    h.audio.stopAllPreviews();
+    expect(seqHorn.stopCalls).toBe(seqHornStops + 1);
+    expect(seqAngels.stopCalls).toBe(seqAngelsStops + 1);
+    h.audio.dispose();
+
+    // Deferred previewTimeoutWhiteout waits for preload before playing non-synth sample
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const deferred = createHarness({
+      initialTimeoutSoundPreset: 'whiteout_swell',
+      timeoutWhiteoutSamples: { whiteout_swell: '/skigame/assets/to_swell.mp3' },
+      fetchFn: async () => {
+        await gate;
+        return { ok: true, async arrayBuffer() { return new ArrayBuffer(209475); } };
+      },
+    });
+    const srcBeforeClick = deferred.ctx.bufferSources.length;
+    deferred.audio.previewTimeoutWhiteout('whiteout_swell');
+    expect(deferred.ctx.bufferSources.length).toBe(srcBeforeClick + 3);
+    releaseFetch();
+    await deferred.audio.whenSamplesReady();
+    await Promise.resolve();
+    expect(deferred.ctx.bufferSources.length).toBe(srcBeforeClick + 4);
+    expect(deferred.ctx.bufferSources.at(-1)!.buffer!.length).toBe(209475);
     deferred.audio.dispose();
   });
 });

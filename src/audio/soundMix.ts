@@ -4,6 +4,7 @@ import type {
   PickupSoundPreset,
   SoundVolumeKey,
   SoundVolumeMap,
+  TimeoutSoundPreset,
 } from './types';
 
 export const MIN_SOUND_VOLUME = 0;
@@ -17,7 +18,6 @@ export const SOUND_VOLUME_KEYS: readonly SoundVolumeKey[] = [
   'ski_land',
   'impact_stumble',
   'impact_wipeout',
-  'bear_roar',
   'present_pickup',
   'deliver_paper',
   'child_cheer_solo',
@@ -26,6 +26,7 @@ export const SOUND_VOLUME_KEYS: readonly SoundVolumeKey[] = [
   'clock_tick',
   'chapter_fanfare',
   'timeout_whiteout',
+  'whiteout_angels',
 ];
 
 export const DEFAULT_SOUND_VOLUMES: Readonly<SoundVolumeMap> = {
@@ -36,7 +37,6 @@ export const DEFAULT_SOUND_VOLUMES: Readonly<SoundVolumeMap> = {
   ski_land: 1.0,
   impact_stumble: 1.0,
   impact_wipeout: 1.0,
-  bear_roar: 1.0,
   present_pickup: 1.0,
   deliver_paper: 1.0,
   child_cheer_solo: 1.0,
@@ -45,6 +45,7 @@ export const DEFAULT_SOUND_VOLUMES: Readonly<SoundVolumeMap> = {
   clock_tick: 1.0,
   chapter_fanfare: 1.0,
   timeout_whiteout: 1.0,
+  whiteout_angels: 1.0,
 };
 
 export function clampSoundVolume(val: number): number {
@@ -89,6 +90,20 @@ export const GOLDEN_GLOW_PRESET_OPTIONS: readonly GoldenGlowPresetOption[] = [
   { id: 'celesta_gliss', label: 'Celesta / Music Box' },
   { id: 'wind_chime', label: 'Wind-Chime Brush' },
   { id: 'sleigh_chime', label: 'Sleigh + Chime' },
+];
+
+export interface TimeoutSoundPresetOption {
+  readonly id: TimeoutSoundPreset;
+  readonly label: string;
+}
+
+export const TIMEOUT_SOUND_PRESET_OPTIONS: readonly TimeoutSoundPresetOption[] = [
+  { id: 'alpine_horn', label: 'Alpine Horn' },
+  { id: 'synth', label: 'Synth Cadence' },
+  { id: 'vespers_bell', label: 'Vespers Bell' },
+  { id: 'harp_sigh', label: 'Harp Sigh' },
+  { id: 'music_box', label: 'Music-Box Lullaby' },
+  { id: 'whiteout_swell', label: 'Whiteout + Angels' },
 ];
 
 export interface ChapterFanfareVariantOption {

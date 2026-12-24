@@ -14,9 +14,9 @@ export type SoundId =
   | 'golden_glow'
   | 'impact_stumble'
   | 'impact_wipeout'
-  | 'bear_roar'
   | 'chapter_fanfare'
   | 'timeout_whiteout'
+  | 'whiteout_angels'
   | 'clock_tick';
 
 export type SoundVolumeKey =
@@ -27,7 +27,6 @@ export type SoundVolumeKey =
   | 'ski_land'
   | 'impact_stumble'
   | 'impact_wipeout'
-  | 'bear_roar'
   | 'present_pickup'
   | 'deliver_paper'
   | 'child_cheer_solo'
@@ -35,7 +34,8 @@ export type SoundVolumeKey =
   | 'golden_glow'
   | 'clock_tick'
   | 'chapter_fanfare'
-  | 'timeout_whiteout';
+  | 'timeout_whiteout'
+  | 'whiteout_angels';
 
 export type SoundVolumeMap = Record<SoundVolumeKey, number>;
 
@@ -47,6 +47,14 @@ export type GoldenGlowPreset =
   | 'wind_chime'
   | 'sleigh_chime'
   | 'harp_pluck';
+
+export type TimeoutSoundPreset =
+  | 'synth'
+  | 'vespers_bell'
+  | 'harp_sigh'
+  | 'alpine_horn'
+  | 'music_box'
+  | 'whiteout_swell';
 
 export type AudioContextStateLike = 'suspended' | 'running' | 'closed' | 'interrupted';
 
@@ -179,15 +187,21 @@ export type GoldenGlowSampleManifest = Readonly<
   Partial<Record<Exclude<GoldenGlowPreset, 'synth'>, string>>
 >;
 
+export type TimeoutSampleManifest = Readonly<
+  Partial<Record<Exclude<TimeoutSoundPreset, 'synth'>, string>>
+>;
+
 export interface AudioEngineOptions {
   readonly initialMuted?: boolean;
   readonly initialPickupSoundPreset?: PickupSoundPreset;
   readonly initialGoldenGlowPreset?: GoldenGlowPreset;
+  readonly initialTimeoutSoundPreset?: TimeoutSoundPreset;
   readonly contextFactory?: AudioContextFactory;
   readonly sampleManifest?: SampleManifest;
   readonly handbellSamples?: readonly PitchedSampleSpec[];
   readonly pickupSamples?: PickupSampleManifest;
   readonly goldenGlowSamples?: GoldenGlowSampleManifest;
+  readonly timeoutWhiteoutSamples?: TimeoutSampleManifest;
   readonly deliveryPaperSamples?: readonly string[];
   readonly soloCheerSamples?: readonly string[];
   readonly fanfareSamples?: readonly string[];

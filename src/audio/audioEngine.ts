@@ -1,3 +1,4 @@
+import { LEVEL_TRANSITION_TUNING } from '../content/campaignLevels';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import { getPresentDef } from '../content/presents';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
@@ -26,6 +27,7 @@ import type {
   SoundId,
   SoundVolumeKey,
   SoundVolumeMap,
+  TimeoutSoundPreset,
 } from './types';
 
 interface CueBudget {
@@ -104,10 +106,13 @@ export class AudioEngine {
   private muted: boolean;
   private pickupSoundPreset: PickupSoundPreset;
   private goldenGlowPreset: GoldenGlowPreset;
+  private timeoutSoundPreset: TimeoutSoundPreset;
   private previewPickupCount = 0;
   private previewDeliveryGeneration = 0;
   private previewFanfareGeneration = 0;
   private previewGoldenGlowGeneration = 0;
+  private previewTimeoutGeneration = 0;
+  private previewWhiteoutAngelsGeneration = 0;
   private suspended = false;
   private disposed = false;
 
@@ -129,6 +134,7 @@ export class AudioEngine {
   private lastClockTickIntervalSec = 0;
   private clockTickParity = false;
   private wasAboveClockWarn = false;
+  private prevTransitionAngelPhase: ReadonlySimState['campaign']['transition']['angelPhase'] = 'none';
 
   // Pre-allocated cooldown & voice cap trackers
   private readonly budgets: Record<Exclude<SoundId, 'ski_glide' | 'ski_carve' | 'heli_rotor'>, CueBudget> = {
@@ -139,9 +145,9 @@ export class AudioEngine {
     golden_glow: createCueBudget(200, 1, 480),
     impact_stumble: createCueBudget(180, 1, 160),
     impact_wipeout: createCueBudget(250, 1, 400),
-    bear_roar: createCueBudget(1000, 1, 600),
     chapter_fanfare: createCueBudget(1000, 1, 5200),
-    timeout_whiteout: createCueBudget(1000, 1, 1300),
+    timeout_whiteout: createCueBudget(1000, 1, 2600),
+    whiteout_angels: createCueBudget(1000, 1, 5000),
     clock_tick: createCueBudget(0, 2, 40),
   };
 
@@ -149,6 +155,7 @@ export class AudioEngine {
     this.muted = Boolean(options.initialMuted);
     this.pickupSoundPreset = options.initialPickupSoundPreset ?? 'sack_plop';
     this.goldenGlowPreset = options.initialGoldenGlowPreset ?? 'harp_pluck';
+    this.timeoutSoundPreset = options.initialTimeoutSoundPreset ?? 'alpine_horn';
     this.masterVolume = safeGain(options.masterVolume ?? 1.0);
     this.soundVolumes = createSoundVolumeMap(options.soundVolumes);
     if (options.enabledFanfareIndices !== undefined) {
@@ -170,6 +177,7 @@ export class AudioEngine {
       options.soloCheerSamples,
       options.fanfareSamples,
       options.goldenGlowSamples,
+      options.timeoutWhiteoutSamples,
     );
 
     // Subscribe to SimEventMap — ALWAYS read scratch payload fields synchronously and never retain references
@@ -241,21 +249,6 @@ export class AudioEngine {
       eventBus.on('PLAYER_RECOVERED', () => {
         this.lastWipeoutOrRecoverMs = this.nowMs();
       }),
-      eventBus.on('CREATURE_TELEGRAPH', (ev) => {
-        const soundId = ev.soundId;
-        const distanceToPlayerM = ev.distanceToPlayerM;
-        const edgeSide = ev.edgeSide;
-        if (soundId !== 'bear_roar') return;
-        if (!this.canPlayGameplayCue()) return;
-        if (!this.tryAcquireVoice('bear_roar')) return;
-        this.sfxSynth.playBearRoar(
-          this.sampleBank,
-          distanceToPlayerM,
-          edgeSide,
-          this.currentTimeSec(),
-          this.soundVolumes.bear_roar,
-        );
-      }),
       eventBus.on('GOAL_REACHED', (ev) => {
         const isCampaignFinale = ev.isCampaignFinale;
         if (!this.canPlayGameplayCue()) return;
@@ -277,6 +270,8 @@ export class AudioEngine {
         this.sfxSynth.playTimeoutWhiteout(
           this.currentTimeSec(),
           this.soundVolumes.timeout_whiteout,
+          this.sampleBank,
+          this.timeoutSoundPreset,
         );
       }),
     );
@@ -392,6 +387,14 @@ export class AudioEngine {
     this.goldenGlowPreset = preset;
   }
 
+  getTimeoutSoundPreset(): TimeoutSoundPreset {
+    return this.timeoutSoundPreset;
+  }
+
+  setTimeoutSoundPreset(preset: TimeoutSoundPreset): void {
+    this.timeoutSoundPreset = preset;
+  }
+
   getSoundVolume(key: SoundVolumeKey): number {
     return this.soundVolumes[key];
   }
@@ -488,19 +491,6 @@ export class AudioEngine {
     this.sfxSynth.playImpactWipeout(this.currentTimeSec(), this.soundVolumes.impact_wipeout);
   }
 
-  previewBearRoar(distanceM = 16, edgeSide: 'left' | 'right' | 'center' = 'center'): void {
-    if (!this.ensureUnlockedForPreview()) return;
-    this.clearVoiceSlots('bear_roar');
-    if (!this.tryAcquireVoice('bear_roar')) return;
-    this.sfxSynth.playBearRoar(
-      this.sampleBank,
-      distanceM,
-      edgeSide,
-      this.currentTimeSec(),
-      this.soundVolumes.bear_roar,
-    );
-  }
-
   previewGoldenGlow(presetOverride?: GoldenGlowPreset): void {
     if (!this.ensureUnlockedForPreview()) return;
     const preset = presetOverride ?? this.goldenGlowPreset;
@@ -538,11 +528,95 @@ export class AudioEngine {
     );
   }
 
-  previewTimeoutWhiteout(): void {
+  previewTimeoutWhiteout(presetOverride?: TimeoutSoundPreset): void {
     if (!this.ensureUnlockedForPreview()) return;
+    const preset = presetOverride ?? this.timeoutSoundPreset;
+    const gen = ++this.previewTimeoutGeneration;
+    this.sfxSynth.stopTimeoutCues(this.currentTimeSec());
     this.clearVoiceSlots('timeout_whiteout');
-    if (!this.tryAcquireVoice('timeout_whiteout')) return;
-    this.sfxSynth.playTimeoutWhiteout(this.currentTimeSec(), this.soundVolumes.timeout_whiteout);
+
+    const playNow = (): void => {
+      if (gen !== this.previewTimeoutGeneration || !this.canPlayGameplayCue()) return;
+      if (!this.tryAcquireVoice('timeout_whiteout')) return;
+      this.sfxSynth.playTimeoutWhiteout(
+        this.currentTimeSec(),
+        this.soundVolumes.timeout_whiteout,
+        this.sampleBank,
+        preset,
+      );
+    };
+
+    if (preset !== 'synth' && !this.sampleBank.isReady()) {
+      void this.sampleBank.whenReady().then(playNow);
+      return;
+    }
+    playNow();
+  }
+
+  previewWhiteoutAngels(): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    const gen = ++this.previewWhiteoutAngelsGeneration;
+    this.sfxSynth.stopWhiteoutAngelsCues(this.currentTimeSec());
+    this.clearVoiceSlots('whiteout_angels');
+
+    const playNow = (): void => {
+      if (gen !== this.previewWhiteoutAngelsGeneration || !this.canPlayGameplayCue()) return;
+      if (!this.tryAcquireVoice('whiteout_angels')) return;
+      this.sfxSynth.playWhiteoutAngels(
+        this.currentTimeSec(),
+        this.soundVolumes.whiteout_angels,
+        this.sampleBank,
+      );
+    };
+
+    if (!this.sampleBank.isReady()) {
+      void this.sampleBank.whenReady().then(playNow);
+      return;
+    }
+    playNow();
+  }
+
+  previewTimeoutSequence(): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    const preset = this.timeoutSoundPreset;
+    const timeoutGen = ++this.previewTimeoutGeneration;
+    const angelsGen = ++this.previewWhiteoutAngelsGeneration;
+    const now0 = this.currentTimeSec();
+    this.sfxSynth.stopTimeoutCues(now0);
+    this.sfxSynth.stopWhiteoutAngelsCues(now0);
+    this.clearVoiceSlots('timeout_whiteout');
+    this.clearVoiceSlots('whiteout_angels');
+
+    const playNow = (): void => {
+      if (
+        timeoutGen !== this.previewTimeoutGeneration ||
+        angelsGen !== this.previewWhiteoutAngelsGeneration ||
+        !this.canPlayGameplayCue()
+      ) {
+        return;
+      }
+      if (!this.tryAcquireVoice('timeout_whiteout')) return;
+      if (!this.tryAcquireVoice('whiteout_angels')) return;
+      const t0 = this.currentTimeSec();
+      this.sfxSynth.playTimeoutWhiteout(
+        t0,
+        this.soundVolumes.timeout_whiteout,
+        this.sampleBank,
+        preset,
+      );
+      this.sfxSynth.playWhiteoutAngels(
+        t0,
+        this.soundVolumes.whiteout_angels,
+        this.sampleBank,
+        LEVEL_TRANSITION_TUNING.timeoutClosingSec,
+      );
+    };
+
+    if (!this.sampleBank.isReady()) {
+      void this.sampleBank.whenReady().then(playNow);
+      return;
+    }
+    playNow();
   }
 
   previewPresentPickup(isGlowing = false, variantOverride?: number): void {
@@ -629,10 +703,13 @@ export class AudioEngine {
     this.previewDeliveryGeneration++;
     this.previewFanfareGeneration++;
     this.previewGoldenGlowGeneration++;
+    this.previewTimeoutGeneration++;
+    this.previewWhiteoutAngelsGeneration++;
     this.clearVoiceSlots('children_cheer');
     this.clearVoiceSlots('chapter_fanfare');
     this.clearVoiceSlots('golden_glow');
     this.clearVoiceSlots('timeout_whiteout');
+    this.clearVoiceSlots('whiteout_angels');
     if (this.ctx && this.ctx.state !== 'closed') {
       const now = this.currentTimeSec();
       this.skiSurfaceSynth.silence(now);
@@ -675,6 +752,8 @@ export class AudioEngine {
     this.previewDeliveryGeneration++;
     this.previewFanfareGeneration++;
     this.previewGoldenGlowGeneration++;
+    this.previewTimeoutGeneration++;
+    this.previewWhiteoutAngelsGeneration++;
     this.lastWorldGeneration = worldGeneration ?? -1;
     this.hasSyncedState = false;
     this.wasPushOffReady = false;
@@ -687,11 +766,13 @@ export class AudioEngine {
     this.lastClockTickIntervalSec = 0;
     this.clockTickParity = false;
     this.wasAboveClockWarn = false;
+    this.prevTransitionAngelPhase = 'none';
 
     this.clearVoiceSlots('children_cheer');
     this.clearVoiceSlots('chapter_fanfare');
     this.clearVoiceSlots('golden_glow');
     this.clearVoiceSlots('timeout_whiteout');
+    this.clearVoiceSlots('whiteout_angels');
 
     if (this.ctx && this.ctx.state !== 'closed') {
       const now = this.currentTimeSec();
@@ -709,18 +790,52 @@ export class AudioEngine {
     }
   }
 
+  private resetForTimeoutWorldSwap(simState: ReadonlySimState): void {
+    this.lastWorldGeneration = simState.worldGeneration;
+    this.wasPushOffReady = simState.pushOff.ready;
+    this.wasGrounded = simState.currSkier.grounded;
+    this.airborneSec = 0;
+    this.prevSkierState = simState.skierState;
+    this.lastElapsedSec = simState.elapsedSec;
+    this.clockTickAccumSec = 0;
+    this.lastClockTickIntervalSec = 0;
+    this.clockTickParity = false;
+    this.wasAboveClockWarn = simState.timeRemainingSec > CLOCK_WARN_THRESHOLD_SEC;
+
+    if (this.ctx && this.ctx.state !== 'closed') {
+      const now = this.currentTimeSec();
+      this.skiSurfaceSynth.silence(now);
+      this.heliRotorSynth.silence(now);
+      if (this.skiBusGain && this.lastSkiBusGain !== 0) {
+        this.lastSkiBusGain = 0;
+        setTargetSafe(this.skiBusGain.gain, 0, now, 0.02);
+      }
+      if (this.heliBusGain && this.lastHeliBusGain !== 0) {
+        this.lastHeliBusGain = 0;
+        setTargetSafe(this.heliBusGain.gain, 0, now, 0.03);
+      }
+    }
+  }
+
   /**
    * Synchronizes continuous snow/helicopter loops, bus ducking, zero-sim-change edge detectors
-   * (`push_off`, `ski_land`), and escalating `clock_tick` accumulator with zero heap allocations.
+   * (`push_off`, `ski_land`, `whiteout_angels`), and escalating `clock_tick` accumulator with zero heap allocations.
    */
   sync(simState: ReadonlySimState, overlayMode: AudioOverlayMode, frameDtSec: number): void {
     if (this.disposed) return;
 
     const dt = Number.isFinite(frameDtSec) && frameDtSec > 0 ? Math.min(frameDtSec, 0.25) : 0;
 
-    // Auto-detect worldGeneration reset
+    // Auto-detect worldGeneration reset (preserve fading Alpine Horn across timeout world swap)
     if (this.hasSyncedState && simState.worldGeneration !== this.lastWorldGeneration) {
-      this.resetRunState(simState.worldGeneration);
+      const tr = simState.campaign.transition;
+      const isTimeoutWorldSwap =
+        tr.active && tr.theme === 'whiteout_angels' && tr.kind === 'timeout';
+      if (isTimeoutWorldSwap) {
+        this.resetForTimeoutWorldSwap(simState);
+      } else {
+        this.resetRunState(simState.worldGeneration);
+      }
     }
 
     const isPlayingActive = overlayMode === 'playing' && !simState.paused;
@@ -767,6 +882,7 @@ export class AudioEngine {
       this.lastClockTickIntervalSec = 0;
       this.clockTickParity = false;
       this.wasAboveClockWarn = simState.timeRemainingSec > CLOCK_WARN_THRESHOLD_SEC;
+      this.prevTransitionAngelPhase = simState.campaign.transition.angelPhase;
       return;
     }
 
@@ -902,6 +1018,29 @@ export class AudioEngine {
       this.lastClockTickIntervalSec = intervalSec;
     }
 
+    const tr = simState.campaign.transition;
+    const angelPhase = tr.angelPhase;
+    if (
+      this.prevTransitionAngelPhase === 'none' &&
+      angelPhase === 'descending' &&
+      tr.active &&
+      tr.theme === 'whiteout_angels'
+    ) {
+      if (this.canPlayGameplayCue() && this.tryAcquireVoice('whiteout_angels')) {
+        this.sfxSynth.playWhiteoutAngels(
+          this.currentTimeSec(),
+          this.soundVolumes.whiteout_angels,
+          this.sampleBank,
+        );
+      }
+    } else if (this.prevTransitionAngelPhase !== 'none' && angelPhase === 'none') {
+      if (this.ctx && this.ctx.state !== 'closed') {
+        this.sfxSynth.stopWhiteoutAngelsCues(this.currentTimeSec());
+      }
+      this.clearVoiceSlots('whiteout_angels');
+    }
+    this.prevTransitionAngelPhase = angelPhase;
+
     this.wasPushOffReady = simState.pushOff.ready;
     this.wasGrounded = curr.grounded;
     this.prevSkierState = simState.skierState;
@@ -918,6 +1057,8 @@ export class AudioEngine {
     this.previewDeliveryGeneration++;
     this.previewFanfareGeneration++;
     this.previewGoldenGlowGeneration++;
+    this.previewTimeoutGeneration++;
+    this.previewWhiteoutAngelsGeneration++;
 
     for (let i = 0; i < this.unsubscribers.length; i++) {
       this.unsubscribers[i]!();
