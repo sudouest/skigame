@@ -51,7 +51,6 @@ export interface StorybookOverlayCallbacks {
   readonly onStart: (chapterNumber?: number) => void;
   readonly onStartEndless?: () => void;
   readonly onSelectSkier: (skierId: string) => void;
-  readonly onUiSound?: (kind: 'click' | 'locked') => void;
   readonly onToggleDevMode?: () => void;
   readonly onToggleSettings: () => void;
   readonly onCloseSettings: () => void;
@@ -242,7 +241,6 @@ export class StorybookOverlayView {
   private readonly onCoverBackClick = (): void => {
     this.coverBackTabBtn.blur?.();
     if (this.helpOpen) {
-      this.callbacks.onUiSound?.('click');
       this.setHelpOpen(false);
     } else {
       this.triggerCloseBook();
@@ -251,13 +249,11 @@ export class StorybookOverlayView {
 
   private readonly onHelpBtnClick = (): void => {
     this.helpBtn.blur?.();
-    this.callbacks.onUiSound?.('click');
     this.setHelpOpen(true, 'start');
   };
 
   private readonly onSettingsBtnClick = (): void => {
     this.settingsBtn.blur?.();
-    this.callbacks.onUiSound?.('click');
     this.callbacks.onToggleSettings();
   };
 
@@ -419,7 +415,6 @@ export class StorybookOverlayView {
       const info = formatSkierCardInfo(skier);
       const handler = (): void => {
         btn.blur?.();
-        this.callbacks.onUiSound?.('click');
         this.callbacks.onSelectSkier(info.id);
       };
       const btn = createBtn(doc, 'sg-skier-card', undefined, handler);
@@ -944,7 +939,6 @@ export class StorybookOverlayView {
         return true;
       }
       if (mode === 'start') {
-        this.callbacks.onUiSound?.('click');
         this.setHelpOpen(true, 'start');
         return true;
       }
@@ -952,7 +946,6 @@ export class StorybookOverlayView {
     }
 
     if (this.helpOpen) {
-      this.callbacks.onUiSound?.('click');
       this.setHelpOpen(false);
       return true;
     }
@@ -1018,12 +1011,10 @@ export class StorybookOverlayView {
           }
         }
       }
-      this.callbacks.onUiSound?.('locked');
       this.callbacks.onShowToast(`Complete Chapter ${Math.max(1, levelNumber - 1)} to unlock`);
       return;
     }
 
-    this.callbacks.onUiSound?.('click');
     this.selectedChapter = levelNumber;
     this.syncChapterStamps();
     this.callbacks.onSelectChapter?.(levelNumber);

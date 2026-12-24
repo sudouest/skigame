@@ -91,7 +91,13 @@ export class SkiSurfaceSynth {
     this.initialized = true;
   }
 
-  sync(simState: ReadonlySimState, overlayMode: AudioOverlayMode, nowSec: number): void {
+  sync(
+    simState: ReadonlySimState,
+    overlayMode: AudioOverlayMode,
+    nowSec: number,
+    glideVolumeMul = 1.0,
+    carveVolumeMul = 1.0,
+  ): void {
     if (!this.initialized || !this.glideGain || !this.glideFilter || !this.carveGain || !this.carveFilter) {
       return;
     }
@@ -142,7 +148,9 @@ export class SkiSurfaceSynth {
       glideSurfaceScale = 1.18;
     }
 
-    const targetGlideGain = safeGain((0.015 + 0.085 * Math.pow(speedNorm, 0.82)) * glideSurfaceScale);
+    const targetGlideGain = safeGain(
+      (0.015 + 0.085 * Math.pow(speedNorm, 0.82)) * glideSurfaceScale * Math.max(0, glideVolumeMul),
+    );
     const targetGlideFreq = safeFreq(glideFreq, 7000);
     const targetGlideQ = safeQ(glideQ);
 
@@ -183,7 +191,9 @@ export class SkiSurfaceSynth {
         carveSurfaceScale = 1.18;
       }
 
-      const targetCarveGain = safeGain((0.03 + 0.31 * Math.pow(carveNorm, 0.82)) * carveSurfaceScale);
+      const targetCarveGain = safeGain(
+        (0.03 + 0.31 * Math.pow(carveNorm, 0.82)) * carveSurfaceScale * Math.max(0, carveVolumeMul),
+      );
       const targetCarveFreq = safeFreq(carveFreq, 7000);
       const targetCarveQ = safeQ(carveQ);
 

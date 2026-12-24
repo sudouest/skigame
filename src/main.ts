@@ -12,7 +12,6 @@ import {
   clearSavedAudioMutedPref,
   readSavedAudioMutedPref,
   writeSavedAudioMutedPref,
-  type UiSoundKind,
 } from './audio';
 import { installCaptureHarness } from './captureHarness';
 import { CAMPAIGN_LEVEL_COUNT, PUSH_OFF_TUNING } from './content/campaignLevels';
@@ -300,26 +299,16 @@ export function mountSkiGame(
     });
   };
 
-  const playUiCue = (kind: UiSoundKind = 'click'): void => {
-    if (captureModeActive) return;
-    unlockAudioFromGesture();
-    audio.playUiSound(kind);
-  };
-
   const toggleMute = (): void => {
     if (captureModeActive) return;
     unlockAudioFromGesture();
     const nextMuted = !audio.isMuted();
     audio.setMuted(nextMuted);
     writeSavedAudioMutedPref(nextMuted);
-    if (!nextMuted) {
-      audio.playUiSound('click');
-    }
   };
 
   const openBook = (source: BookOpenSource = 'pointer'): void => {
     if (overlayMode !== 'cover') return;
-    playUiCue('click');
     overlayMode = 'start'; // Open book immediately (behind any iOS permission dialog)
 
     if (autoTiltAttempted || input.tiltEnabled) return;
@@ -351,7 +340,6 @@ export function mountSkiGame(
 
   const closeBook = (): void => {
     if (overlayMode !== 'start') return;
-    playUiCue('click');
     overlayMode = 'cover';
   };
 
@@ -450,10 +438,8 @@ export function mountSkiGame(
 
   const togglePause = (): void => {
     if (overlayMode === 'playing') {
-      playUiCue('click');
       pauseRun();
     } else if (overlayMode === 'paused') {
-      playUiCue('click');
       if (ui.dismissSubpageIfOpen()) return;
       resumeRun();
     }
@@ -520,36 +506,17 @@ export function mountSkiGame(
     onOpenBook: openBook,
     onCloseBook: closeBook,
     onSelectChapter: selectChapter,
-    onStart: (chapterNumber?: number) => {
-      playUiCue('click');
-      startRun(chapterNumber);
-    },
-    onStartEndless: () => {
-      playUiCue('click');
-      startEndlessRun();
-    },
-    onResume: () => {
-      playUiCue('click');
-      resumeRun();
-    },
-    onRestart: () => {
-      playUiCue('click');
-      restartRun();
-    },
-    onRetryLevel: () => {
-      playUiCue('click');
-      retryCampaignLevel();
-    },
-    onReturnToMenu: () => {
-      playUiCue('click');
-      returnToMenu();
-    },
+    onStart: startRun,
+    onStartEndless: startEndlessRun,
+    onResume: resumeRun,
+    onRestart: restartRun,
+    onRetryLevel: retryCampaignLevel,
+    onReturnToMenu: returnToMenu,
     onSelectSkier: (skierId: string) => {
       sim.setSkier(skierId);
     },
     onTogglePause: togglePause,
     onToggleMute: toggleMute,
-    onUiSound: playUiCue,
     onToggleBlizzard: toggleBlizzard,
     onToggleDebugDraw: toggleDebugDraw,
     onToggleTelemetry: toggleTelemetry,

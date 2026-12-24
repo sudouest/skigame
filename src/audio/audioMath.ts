@@ -3,7 +3,7 @@ import type { AudioBufferLike, AudioContextLike, AudioNodeLike, AudioParamLike }
 
 export const MIN_AUDIO_FREQ_HZ = 20;
 export const MAX_AUDIO_FREQ_HZ = 18000;
-export const MAX_AUDIO_GAIN = 1.5;
+export const MAX_AUDIO_GAIN = 2.0;
 export const MIN_AUDIO_TAU_SEC = 0.005;
 
 export function safeFreq(hz: number, maxHz = MAX_AUDIO_FREQ_HZ): number {

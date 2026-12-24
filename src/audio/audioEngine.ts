@@ -2,12 +2,18 @@ import { getDeliveryZoneDef } from '../content/deliveryZones';
 import { getPresentDef } from '../content/presents';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import { clamp, lerp } from '../core/math';
-import type { ReadonlySimState, SimEventMap } from '../sim/contracts';
+import type { ReadonlySimState, SimEventMap, SurfaceType } from '../sim/contracts';
 import { safeDisconnect, safeGain, safeTime, setTargetSafe } from './audioMath';
 import { HeliRotorSynth } from './heliRotorSynth';
 import { SampleBank } from './sampleBank';
 import { SfxSynth } from './sfxSynth';
 import { SkiSurfaceSynth } from './skiSurfaceSynth';
+import {
+  DEFAULT_SOUND_VOLUMES,
+  SOUND_VOLUME_KEYS,
+  clampSoundVolume,
+  createSoundVolumeMap,
+} from './soundMix';
 import type {
   AudioContextFactory,
   AudioContextLike,
@@ -17,7 +23,8 @@ import type {
   GainNodeLike,
   PickupSoundPreset,
   SoundId,
-  UiSoundKind,
+  SoundVolumeKey,
+  SoundVolumeMap,
 } from './types';
 
 interface CueBudget {
@@ -71,12 +78,14 @@ const SKI_LAND_WIPEOUT_SUPPRESS_MS = 120;
  * - Zero singletons, zero `src/sim/` changes, zero hot-loop heap allocations.
  * - Lazy `AudioContext` creation on user gesture (`unlock()`) with iOS silent-buffer unlock
  *   and Safari `'interrupted'` state recovery.
- * - 4-bus mix graph (`skiBus`, `heliBus`, `sfxBus`, `uiBus`) -> limiter -> `masterGain` -> destination.
+ * - 3-bus mix graph (`skiBus`, `heliBus`, `sfxBus`) -> limiter -> `masterGain` -> destination.
  */
 export class AudioEngine {
   private readonly contextFactory: AudioContextFactory;
   private readonly nowMs: () => number;
-  private readonly masterVolume: number;
+  private masterVolume: number;
+  private readonly soundVolumes: SoundVolumeMap;
+  private enabledFanfareIndices: number[] | null = null;
   private readonly unsubscribers: Unsubscribe[] = [];
 
   private readonly sampleBank: SampleBank;
@@ -88,7 +97,6 @@ export class AudioEngine {
   private skiBusGain: GainNodeLike | null = null;
   private heliBusGain: GainNodeLike | null = null;
   private sfxBusGain: GainNodeLike | null = null;
-  private uiBusGain: GainNodeLike | null = null;
   private compressor: DynamicsCompressorNodeLike | null = null;
   private masterGain: GainNodeLike | null = null;
 
@@ -132,13 +140,16 @@ export class AudioEngine {
     chapter_fanfare: createCueBudget(1000, 1, 5200),
     timeout_whiteout: createCueBudget(1000, 1, 1300),
     clock_tick: createCueBudget(0, 2, 40),
-    ui_click: createCueBudget(40, 2, 60),
   };
 
   constructor(eventBus: EventBus<SimEventMap>, options: AudioEngineOptions = {}) {
     this.muted = Boolean(options.initialMuted);
     this.pickupSoundPreset = options.initialPickupSoundPreset ?? 'sack_plop';
     this.masterVolume = safeGain(options.masterVolume ?? 1.0);
+    this.soundVolumes = createSoundVolumeMap(options.soundVolumes);
+    if (options.enabledFanfareIndices !== undefined) {
+      this.setEnabledFanfareIndices(options.enabledFanfareIndices);
+    }
     this.contextFactory = options.contextFactory ?? createDefaultAudioContextFactory();
     this.nowMs =
       options.nowMs ??
@@ -172,6 +183,7 @@ export class AudioEngine {
           carriedCount,
           isGlowing,
           this.currentTimeSec(),
+          this.soundVolumes.present_pickup,
         );
       }),
       eventBus.on('PRESENT_DELIVERED', (ev) => {
@@ -186,12 +198,15 @@ export class AudioEngine {
           countDelivered,
           this.currentTimeSec(),
           childCount,
+          this.soundVolumes.deliver_paper,
+          this.soundVolumes.child_cheer_solo,
+          this.soundVolumes.children_cheer_group,
         );
       }),
       eventBus.on('GOLDEN_GLOW_ACTIVATED', () => {
         if (!this.canPlayGameplayCue()) return;
         if (!this.tryAcquireVoice('golden_glow')) return;
-        this.sfxSynth.playGoldenGlow(this.currentTimeSec());
+        this.sfxSynth.playGoldenGlow(this.currentTimeSec(), this.soundVolumes.golden_glow);
       }),
       eventBus.on('PLAYER_WIPEOUT', (ev) => {
         const effect = ev.effect;
@@ -207,10 +222,10 @@ export class AudioEngine {
         const now = this.currentTimeSec();
         if (effect === 'stumble') {
           if (!this.tryAcquireVoice('impact_stumble')) return;
-          this.sfxSynth.playImpactStumble(now);
+          this.sfxSynth.playImpactStumble(now, this.soundVolumes.impact_stumble);
         } else {
           if (!this.tryAcquireVoice('impact_wipeout')) return;
-          this.sfxSynth.playImpactWipeout(now);
+          this.sfxSynth.playImpactWipeout(now, this.soundVolumes.impact_wipeout);
         }
       }),
       eventBus.on('PLAYER_RECOVERED', () => {
@@ -228,6 +243,7 @@ export class AudioEngine {
           distanceToPlayerM,
           edgeSide,
           this.currentTimeSec(),
+          this.soundVolumes.bear_roar,
         );
       }),
       eventBus.on('GOAL_REACHED', (ev) => {
@@ -240,12 +256,18 @@ export class AudioEngine {
           this.sampleBank,
           isCampaignFinale,
           this.currentTimeSec(),
+          undefined,
+          this.soundVolumes.chapter_fanfare,
+          this.enabledFanfareIndices,
         );
       }),
       eventBus.on('LEVEL_TIMED_OUT', () => {
         if (!this.canPlayGameplayCue()) return;
         if (!this.tryAcquireVoice('timeout_whiteout')) return;
-        this.sfxSynth.playTimeoutWhiteout(this.currentTimeSec());
+        this.sfxSynth.playTimeoutWhiteout(
+          this.currentTimeSec(),
+          this.soundVolumes.timeout_whiteout,
+        );
       }),
     );
   }
@@ -270,9 +292,6 @@ export class AudioEngine {
       const sfxBusGain = ctx.createGain();
       sfxBusGain.gain.value = 1;
 
-      const uiBusGain = ctx.createGain();
-      uiBusGain.gain.value = 1;
-
       const masterGain = ctx.createGain();
       const initialMaster = this.muted || this.suspended ? 0 : this.masterVolume;
       masterGain.gain.value = initialMaster;
@@ -294,13 +313,11 @@ export class AudioEngine {
       skiBusGain.connect(mixTarget);
       heliBusGain.connect(mixTarget);
       sfxBusGain.connect(mixTarget);
-      uiBusGain.connect(mixTarget);
 
       this.ctx = ctx;
       this.skiBusGain = skiBusGain;
       this.heliBusGain = heliBusGain;
       this.sfxBusGain = sfxBusGain;
-      this.uiBusGain = uiBusGain;
       this.compressor = compressor;
       this.masterGain = masterGain;
       this.lastSkiBusGain = 0;
@@ -329,7 +346,7 @@ export class AudioEngine {
 
       this.skiSurfaceSynth.init(ctx, skiBusGain);
       this.heliRotorSynth.init(ctx, heliBusGain);
-      this.sfxSynth.init(ctx, sfxBusGain, uiBusGain);
+      this.sfxSynth.init(ctx, sfxBusGain);
       this.sampleBank.preload(ctx);
     }
 
@@ -357,8 +374,56 @@ export class AudioEngine {
     this.pickupSoundPreset = preset;
   }
 
-  previewPresentPickup(isGlowing = false): void {
-    if (this.disposed) return;
+  getSoundVolume(key: SoundVolumeKey): number {
+    return this.soundVolumes[key];
+  }
+
+  setSoundVolume(key: SoundVolumeKey, volumeMul: number): void {
+    this.soundVolumes[key] = clampSoundVolume(volumeMul);
+  }
+
+  getSoundVolumes(): Readonly<SoundVolumeMap> {
+    return { ...this.soundVolumes };
+  }
+
+  resetSoundVolumes(): void {
+    for (let i = 0; i < SOUND_VOLUME_KEYS.length; i++) {
+      const key = SOUND_VOLUME_KEYS[i]!;
+      this.soundVolumes[key] = DEFAULT_SOUND_VOLUMES[key];
+    }
+  }
+
+  getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  setMasterVolume(volume: number): void {
+    this.masterVolume = safeGain(volume);
+    if (this.ctx && !this.suspended && this.ctx.state !== 'closed') {
+      this.syncMasterGain(this.currentTimeSec());
+    }
+  }
+
+  setEnabledFanfareIndices(indices: readonly number[] | null): void {
+    if (!indices || indices.length === 0) {
+      this.enabledFanfareIndices = null;
+      return;
+    }
+    const clean: number[] = [];
+    for (let i = 0; i < indices.length; i++) {
+      const n = indices[i];
+      if (typeof n === 'number' && Number.isFinite(n) && n >= 0) {
+        const floored = Math.floor(n);
+        if (!clean.includes(floored)) {
+          clean.push(floored);
+        }
+      }
+    }
+    this.enabledFanfareIndices = clean.length > 0 ? clean : null;
+  }
+
+  private ensureUnlockedForPreview(): boolean {
+    if (this.disposed) return false;
     if (!this.ctx) {
       this.unlock();
     }
@@ -369,11 +434,84 @@ export class AudioEngine {
       !this.ctx ||
       this.ctx.state === 'closed'
     ) {
-      return;
+      return false;
     }
     if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
       void this.ctx.resume().catch(() => {});
     }
+    return true;
+  }
+
+  previewPushOff(): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('push_off');
+    if (!this.tryAcquireVoice('push_off')) return;
+    this.sfxSynth.playPushOff(this.currentTimeSec(), this.soundVolumes.push_off);
+  }
+
+  previewSkiLand(speed = 18, surfaceType: SurfaceType = 'packed'): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('ski_land');
+    if (!this.tryAcquireVoice('ski_land')) return;
+    this.sfxSynth.playSkiLand(speed, surfaceType, this.currentTimeSec(), this.soundVolumes.ski_land);
+  }
+
+  previewImpactStumble(): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('impact_stumble');
+    if (!this.tryAcquireVoice('impact_stumble')) return;
+    this.sfxSynth.playImpactStumble(this.currentTimeSec(), this.soundVolumes.impact_stumble);
+  }
+
+  previewImpactWipeout(): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('impact_wipeout');
+    if (!this.tryAcquireVoice('impact_wipeout')) return;
+    this.sfxSynth.playImpactWipeout(this.currentTimeSec(), this.soundVolumes.impact_wipeout);
+  }
+
+  previewBearRoar(distanceM = 16, edgeSide: 'left' | 'right' | 'center' = 'center'): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('bear_roar');
+    if (!this.tryAcquireVoice('bear_roar')) return;
+    this.sfxSynth.playBearRoar(
+      this.sampleBank,
+      distanceM,
+      edgeSide,
+      this.currentTimeSec(),
+      this.soundVolumes.bear_roar,
+    );
+  }
+
+  previewGoldenGlow(): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('golden_glow');
+    if (!this.tryAcquireVoice('golden_glow')) return;
+    this.sfxSynth.playGoldenGlow(this.currentTimeSec(), this.soundVolumes.golden_glow);
+  }
+
+  previewClockTick(urgency01 = 0.5, isTock = false): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('clock_tick');
+    if (!this.tryAcquireVoice('clock_tick')) return;
+    this.sfxSynth.playClockTick(
+      urgency01,
+      isTock,
+      this.currentTimeSec(),
+      this.soundVolumes.clock_tick,
+    );
+  }
+
+  previewTimeoutWhiteout(): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('timeout_whiteout');
+    if (!this.tryAcquireVoice('timeout_whiteout')) return;
+    this.sfxSynth.playTimeoutWhiteout(this.currentTimeSec(), this.soundVolumes.timeout_whiteout);
+  }
+
+  previewPresentPickup(isGlowing = false, variantOverride?: number): void {
+    if (!this.ensureUnlockedForPreview()) return;
+    this.clearVoiceSlots('present_pickup');
     if (!this.tryAcquireVoice('present_pickup')) return;
     this.previewPickupCount = (this.previewPickupCount % 6) + 1;
     this.sfxSynth.playPresentPickup(
@@ -383,39 +521,38 @@ export class AudioEngine {
       this.previewPickupCount,
       isGlowing,
       this.currentTimeSec(),
+      this.soundVolumes.present_pickup,
+      variantOverride,
     );
   }
 
-  previewPresentDelivery(countDelivered = 4, childCount = 2): void {
-    if (this.disposed) return;
+  previewPresentDelivery(
+    countDelivered = 4,
+    childCount = 2,
+    mode: 'both' | 'paper' | 'cheer' = 'both',
+    clipIndex?: number,
+  ): void {
+    if (!this.ensureUnlockedForPreview()) return;
     const gen = ++this.previewDeliveryGeneration;
-    if (!this.ctx) {
-      this.unlock();
-    }
-    if (
-      this.disposed ||
-      this.suspended ||
-      this.muted ||
-      !this.ctx ||
-      this.ctx.state === 'closed'
-    ) {
-      return;
-    }
-    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
-      void this.ctx.resume().catch(() => {});
-    }
     this.sfxSynth.stopDeliveryCues(this.currentTimeSec());
     this.clearVoiceSlots('children_cheer');
 
     const playNow = (): void => {
       if (gen !== this.previewDeliveryGeneration || !this.canPlayGameplayCue()) return;
       if (!this.tryAcquireVoice('children_cheer')) return;
+      const paperVol = mode === 'cheer' ? 0 : this.soundVolumes.deliver_paper;
+      const soloVol = mode === 'paper' ? 0 : this.soundVolumes.child_cheer_solo;
+      const groupVol = mode === 'paper' ? 0 : this.soundVolumes.children_cheer_group;
       this.sfxSynth.playChildrenCheer(
         this.sampleBank,
         childCount <= 1 ? 'child_solo' : 'village_plaza',
         countDelivered,
         this.currentTimeSec(),
         childCount,
+        paperVol,
+        soloVol,
+        groupVol,
+        clipIndex,
       );
     };
 
@@ -426,24 +563,9 @@ export class AudioEngine {
     playNow();
   }
 
-  previewChapterFanfare(variantIndex: number): void {
-    if (this.disposed) return;
+  previewChapterFanfare(variantIndex?: number): void {
+    if (!this.ensureUnlockedForPreview()) return;
     const gen = ++this.previewFanfareGeneration;
-    if (!this.ctx) {
-      this.unlock();
-    }
-    if (
-      this.disposed ||
-      this.suspended ||
-      this.muted ||
-      !this.ctx ||
-      this.ctx.state === 'closed'
-    ) {
-      return;
-    }
-    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
-      void this.ctx.resume().catch(() => {});
-    }
     this.sfxSynth.stopFanfareCues(this.currentTimeSec());
     this.clearVoiceSlots('chapter_fanfare');
 
@@ -455,6 +577,8 @@ export class AudioEngine {
         false,
         this.currentTimeSec(),
         variantIndex,
+        this.soundVolumes.chapter_fanfare,
+        this.enabledFanfareIndices,
       );
     };
 
@@ -463,6 +587,20 @@ export class AudioEngine {
       return;
     }
     playNow();
+  }
+
+  stopAllPreviews(): void {
+    this.previewDeliveryGeneration++;
+    this.previewFanfareGeneration++;
+    this.clearVoiceSlots('children_cheer');
+    this.clearVoiceSlots('chapter_fanfare');
+    this.clearVoiceSlots('timeout_whiteout');
+    if (this.ctx && this.ctx.state !== 'closed') {
+      const now = this.currentTimeSec();
+      this.skiSurfaceSynth.silence(now);
+      this.heliRotorSynth.silence(now);
+      this.sfxSynth.stopLongCues(now);
+    }
   }
 
   setMuted(muted: boolean): void {
@@ -493,23 +631,6 @@ export class AudioEngine {
       }
       this.syncMasterGain(now);
     }
-  }
-
-  playUiSound(kind: UiSoundKind = 'click'): void {
-    if (
-      this.disposed ||
-      this.suspended ||
-      this.muted ||
-      !this.ctx ||
-      this.ctx.state === 'closed'
-    ) {
-      return;
-    }
-    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
-      void this.ctx.resume().catch(() => {});
-    }
-    if (!this.tryAcquireVoice('ui_click')) return;
-    this.sfxSynth.playUiClick(kind, this.currentTimeSec());
   }
 
   resetRunState(worldGeneration?: number): void {
@@ -583,8 +704,14 @@ export class AudioEngine {
         setTargetSafe(this.heliBusGain.gain, targetHeliBus, now, 0.03);
       }
 
-      this.skiSurfaceSynth.sync(simState, overlayMode, now);
-      this.heliRotorSynth.sync(simState, overlayMode, now);
+      this.skiSurfaceSynth.sync(
+        simState,
+        overlayMode,
+        now,
+        this.soundVolumes.ski_glide,
+        this.soundVolumes.ski_carve,
+      );
+      this.heliRotorSynth.sync(simState, overlayMode, now, this.soundVolumes.heli_rotor);
     }
 
     // Prime edge detector baselines on the very first sync after init or reset
@@ -628,7 +755,7 @@ export class AudioEngine {
       this.canPlayGameplayCue() &&
       this.tryAcquireVoice('push_off')
     ) {
-      this.sfxSynth.playPushOff(this.currentTimeSec());
+      this.sfxSynth.playPushOff(this.currentTimeSec(), this.soundVolumes.push_off);
     }
 
     // 2. ski_land edge detector (with transition, state, and wipeout/recovery suppression)
@@ -653,7 +780,12 @@ export class AudioEngine {
         this.canPlayGameplayCue() &&
         this.tryAcquireVoice('ski_land')
       ) {
-        this.sfxSynth.playSkiLand(speed, simState.surfaceSample.surfaceType, this.currentTimeSec());
+        this.sfxSynth.playSkiLand(
+          speed,
+          simState.surfaceSample.surfaceType,
+          this.currentTimeSec(),
+          this.soundVolumes.ski_land,
+        );
       }
       this.airborneSec = 0;
     }
@@ -718,7 +850,12 @@ export class AudioEngine {
           1,
         );
         if (this.canPlayGameplayCue() && this.tryAcquireVoice('clock_tick')) {
-          this.sfxSynth.playClockTick(urgency01, this.clockTickParity, this.currentTimeSec());
+          this.sfxSynth.playClockTick(
+            urgency01,
+            this.clockTickParity,
+            this.currentTimeSec(),
+            this.soundVolumes.clock_tick,
+          );
         }
         this.clockTickParity = !this.clockTickParity;
       }
@@ -756,13 +893,11 @@ export class AudioEngine {
     safeDisconnect(this.skiBusGain);
     safeDisconnect(this.heliBusGain);
     safeDisconnect(this.sfxBusGain);
-    safeDisconnect(this.uiBusGain);
     safeDisconnect(this.compressor);
     safeDisconnect(this.masterGain);
     this.skiBusGain = null;
     this.heliBusGain = null;
     this.sfxBusGain = null;
-    this.uiBusGain = null;
     this.compressor = null;
     this.masterGain = null;
 

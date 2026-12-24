@@ -94,7 +94,6 @@ export interface GameUICallbacks {
   onSelectSkier(skierId: string): void;
   onTogglePause(): void;
   onToggleMute?(): void;
-  onUiSound?(kind: 'click' | 'locked'): void;
   onToggleBlizzard(): void;
   onToggleDebugDraw(): void;
   onToggleTelemetry(): void;

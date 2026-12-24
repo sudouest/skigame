@@ -8,6 +8,7 @@ import type {
   PickupSampleManifest,
   PitchedSampleSpec,
   SampleManifest,
+  SoundVolumeMap,
 } from '../types';
 import { MockAudioContext, type MockAudioContextOptions } from './mockWebAudio';
 
@@ -21,6 +22,7 @@ function createHarness(
     deliveryPaperSamples?: readonly string[];
     soloCheerSamples?: readonly string[];
     fanfareSamples?: readonly string[];
+    soundVolumes?: Partial<Readonly<SoundVolumeMap>>;
     fetchFn?: AudioFetchFn;
   } = {},
 ) {
@@ -36,6 +38,7 @@ function createHarness(
     deliveryPaperSamples: options.deliveryPaperSamples,
     soloCheerSamples: options.soloCheerSamples,
     fanfareSamples: options.fanfareSamples,
+    soundVolumes: options.soundVolumes,
     fetchFn: options.fetchFn,
     nowMs: () => nowMs,
     contextFactory: () => {
@@ -60,22 +63,21 @@ function createHarness(
 }
 
 /**
- * Resolves the 4-bus + limiter + masterGain nodes created by AudioEngine.unlock().
+ * Resolves the 3-bus + limiter + masterGain nodes created by AudioEngine.unlock().
  * Allocation order inside unlock():
- *   gains[0]=skiBusGain, gains[1]=heliBusGain, gains[2]=sfxBusGain, gains[3]=uiBusGain, gains[4]=masterGain
- *   gains[5]=skiGlideGain, gains[6]=skiCarveGain
- *   gains[7]=heliOutputGain, gains[8]=heliChopGain, gains[9]=heliLfoDepth, gains[10]=heliTurbineGain
+ *   gains[0]=skiBusGain, gains[1]=heliBusGain, gains[2]=sfxBusGain, gains[3]=masterGain
+ *   gains[4]=skiGlideGain, gains[5]=skiCarveGain
+ *   gains[6]=heliOutputGain, gains[7]=heliChopGain, gains[8]=heliLfoDepth, gains[9]=heliTurbineGain
  */
 function getBusNodes(ctx: MockAudioContext) {
   return {
     skiBusGain: ctx.gains[0]!,
     heliBusGain: ctx.gains[1]!,
     sfxBusGain: ctx.gains[2]!,
-    uiBusGain: ctx.gains[3]!,
-    masterGain: ctx.gains[4]!,
-    skiGlideGain: ctx.gains[5]!,
-    skiCarveGain: ctx.gains[6]!,
-    heliOutputGain: ctx.gains[7]!,
+    masterGain: ctx.gains[3]!,
+    skiGlideGain: ctx.gains[4]!,
+    skiCarveGain: ctx.gains[5]!,
+    heliOutputGain: ctx.gains[6]!,
     skiGlideFilter: ctx.filters[0]!,
     skiCarveFilter: ctx.filters[1]!,
     heliRotorFilter: ctx.filters[2]!,
@@ -93,8 +95,6 @@ describe('AudioEngine', () => {
 
     expect(() => audio.unlock()).not.toThrow();
     expect(() => audio.sync(state, 'playing', 1 / 60)).not.toThrow();
-    expect(() => audio.playUiSound('click')).not.toThrow();
-    expect(() => audio.playUiSound('locked')).not.toThrow();
     expect(() => audio.setMuted(true)).not.toThrow();
     expect(audio.isMuted()).toBe(true);
     expect(() => audio.setSuspended(true)).not.toThrow();
@@ -117,7 +117,7 @@ describe('AudioEngine', () => {
     expect(eventBus.listenerCount()).toBe(0);
   });
 
-  it('lazily creates the 4-bus -> limiter -> masterGain graph on unlock() with iOS silent buffer', () => {
+  it('lazily creates the 3-bus -> limiter -> masterGain graph on unlock() with iOS silent buffer', () => {
     const { audio, ctx, getFactoryCalls } = createHarness();
     expect(getFactoryCalls()).toBe(0);
 
@@ -126,7 +126,7 @@ describe('AudioEngine', () => {
     expect(ctx.resumeCalls).toBe(1);
     expect(ctx.state).toBe('running');
 
-    const { skiBusGain, heliBusGain, sfxBusGain, uiBusGain, masterGain, compressor } = getBusNodes(ctx);
+    const { skiBusGain, heliBusGain, sfxBusGain, masterGain, compressor } = getBusNodes(ctx);
 
     // Verify compressor limiter settings
     expect(compressor.threshold.value).toBe(-8);
@@ -135,11 +135,10 @@ describe('AudioEngine', () => {
     expect(compressor.attack.value).toBeCloseTo(0.003, 5);
     expect(compressor.release.value).toBeCloseTo(0.15, 5);
 
-    // Verify 4-bus routing -> compressor -> masterGain -> destination
+    // Verify 3-bus routing -> compressor -> masterGain -> destination
     expect(skiBusGain.connections).toContain(compressor);
     expect(heliBusGain.connections).toContain(compressor);
     expect(sfxBusGain.connections).toContain(compressor);
-    expect(uiBusGain.connections).toContain(compressor);
     expect(compressor.connections).toContain(masterGain);
     expect(masterGain.connections).toContain(ctx.destination);
 
@@ -271,7 +270,7 @@ describe('AudioEngine', () => {
   it('modulates heli_rotor by rebase-invariant camera distance and phase envelopes, unaffected by wipeout ski ducking', () => {
     const { audio, ctx, eventBus } = createHarness();
     audio.unlock();
-    const { skiBusGain, heliBusGain, uiBusGain, heliOutputGain, heliLfoOsc, heliTurbineOsc } = getBusNodes(ctx);
+    const { skiBusGain, heliBusGain, heliOutputGain, heliLfoOsc, heliTurbineOsc } = getBusNodes(ctx);
 
     // Wipeout ducks skiBusGain (tau = 0.02s) WITHOUT cutting heliBusGain
     audio.sync(createStubSimState({ skierState: 'skiing', currSkier: { speed: 14, grounded: true } }), 'playing', 1 / 60);
@@ -395,7 +394,7 @@ describe('AudioEngine', () => {
     );
     expect(heliOutputGain.gain.value).toBe(0);
 
-    // Pausing ramps BOTH skiBusGain and heliBusGain to 0 (tau = 0.03s) while uiBusGain stays 1.0
+    // Pausing ramps BOTH skiBusGain and heliBusGain to 0 (tau = 0.03s)
     audio.sync(
       createStubSimState({
         skierState: 'airlift',
@@ -420,7 +419,6 @@ describe('AudioEngine', () => {
     expect(skiBusGain.gain.value).toBe(0);
     expect(heliBusGain.gain.value).toBe(0);
     expect(heliBusGain.gain.setTargetCalls.at(-1)?.timeConstant).toBeCloseTo(0.03, 5);
-    expect(uiBusGain.gain.value).toBe(1);
 
     audio.dispose();
   });
@@ -713,7 +711,6 @@ describe('AudioEngine', () => {
   it('plays all EventBus one-shot cues with tier scaling, panning, fallback without StereoPanner, and long-cue reset stop', () => {
     const { audio, ctx, eventBus, advanceMs } = createHarness();
     audio.unlock();
-    const { uiBusGain } = getBusNodes(ctx);
 
     // present_pickup (default 'sack_plop'): triangle bounce + sine cushion + ribbon zip (zero sawtooth), climbs with tierRank + carriedCount
     const osc0 = ctx.oscillators.length;
@@ -912,19 +909,6 @@ describe('AudioEngine', () => {
     expect(timeoutCueGain.disconnected).toBe(false);
     expect(timeoutCueGain.gain.value).toBe(0);
 
-    // ui_click ('click' vs 'locked') routes into uiBusGain
-    advanceMs(100);
-    const gainsBeforeUi = ctx.gains.length;
-    audio.playUiSound('click');
-    const clickEnvGain = ctx.gains[gainsBeforeUi]!;
-    expect(clickEnvGain.connections).toContain(uiBusGain);
-    const clickHz = ctx.oscillators.at(-1)!.frequency.setValueCalls[0]!.value;
-
-    advanceMs(100);
-    audio.playUiSound('locked');
-    const lockedHz = ctx.oscillators.at(-1)!.frequency.setValueCalls[0]!.value;
-    expect(lockedHz).toBeLessThan(clickHz);
-
     audio.dispose();
 
     // Bear roar fallback works cleanly when createStereoPanner is unavailable
@@ -948,18 +932,6 @@ describe('AudioEngine', () => {
   it('enforces cooldowns and overlapping voice caps accurately', () => {
     const { audio, ctx, eventBus, advanceMs } = createHarness();
     audio.unlock();
-
-    // ui_click cooldown (40ms)
-    const osc0 = ctx.oscillators.length;
-    audio.playUiSound('click');
-    const oscAfterFirst = ctx.oscillators.length;
-    expect(oscAfterFirst).toBeGreaterThan(osc0);
-    advanceMs(20); // blocked (< 40ms)
-    audio.playUiSound('click');
-    expect(ctx.oscillators.length).toBe(oscAfterFirst);
-    advanceMs(30); // total 50ms -> allowed
-    audio.playUiSound('click');
-    expect(ctx.oscillators.length).toBeGreaterThan(oscAfterFirst);
 
     // present_pickup cooldown (45ms) + voice cap (max 3 overlapping within 280ms)
     const emitPickup = (): void => {
@@ -1170,10 +1142,14 @@ describe('AudioEngine', () => {
       expect(h.audio.getPickupSoundPreset()).toBe(preset);
       h.advanceMs(350);
       const oscBefore = h.ctx.oscillators.length;
+      const gainsBefore = h.ctx.gains.length;
       const srcBefore = h.ctx.bufferSources.length;
       h.audio.previewPresentPickup(false);
       expect(h.ctx.oscillators.length).toBe(oscBefore);
       expect(h.ctx.bufferSources.length).toBe(srcBefore + 1);
+      if (preset === 'sack_plop') {
+        expect(h.ctx.gains[gainsBefore]!.gain.value).toBeCloseTo(0.096, 4);
+      }
 
       h.advanceMs(350);
       const srcBeforeGlow = h.ctx.bufferSources.length;
@@ -1293,6 +1269,7 @@ describe('AudioEngine', () => {
     const soloLengths: number[] = [];
     for (let i = 0; i < 3; i++) {
       h.advanceMs(3000);
+      const gainsBefore = h.ctx.gains.length;
       const srcBefore = h.ctx.bufferSources.length;
       h.eventBus.emit('PRESENT_DELIVERED', {
         deliveryZoneId: 'child_solo',
@@ -1305,6 +1282,8 @@ describe('AudioEngine', () => {
         worldZ: 0,
       });
       expect(h.ctx.bufferSources.length).toBe(srcBefore + 2);
+      const soloCheerGain = h.ctx.gains[gainsBefore + 2]!.gain.rampCalls.find((r) => r.kind === 'linear')?.value ?? 0;
+      expect(soloCheerGain).toBeCloseTo(0.048, 4);
       soloLengths.push(h.ctx.bufferSources[srcBefore + 1]!.buffer!.length);
     }
     expect(new Set(soloLengths).size).toBe(3);
@@ -1355,9 +1334,13 @@ describe('AudioEngine', () => {
 
     expect(new Set(groupLengths.slice(0, 3)).size).toBe(3);
     expect(groupLengths.every((l) => l >= 70100 && l <= 70400)).toBe(true);
+    expect(paperGains[0]!).toBeCloseTo(0.123, 4);
+    expect(paperGains[3]!).toBeCloseTo(0.141, 4);
     expect(paperGains[1]!).toBeGreaterThan(paperGains[0]!);
     expect(paperGains[2]!).toBeGreaterThan(paperGains[1]!);
     expect(paperGains[3]!).toBeGreaterThanOrEqual(paperGains[2]!);
+    expect(cheerGains[0]!).toBeCloseTo(0.051, 4);
+    expect(cheerGains[2]!).toBeCloseTo(0.066, 4);
     expect(cheerGains[1]!).toBeGreaterThan(cheerGains[0]!);
     expect(cheerGains[2]!).toBeGreaterThan(cheerGains[1]!);
 
@@ -1507,6 +1490,7 @@ describe('AudioEngine', () => {
     // GOAL_REACHED plays one of the 3 decoded fanfare BufferSources (0 procedural oscillators)
     const oscBefore = h.ctx.oscillators.length;
     const srcBefore = h.ctx.bufferSources.length;
+    const gainsBefore = h.ctx.gains.length;
     h.eventBus.emit('GOAL_REACHED', {
       levelNumber: 2,
       levelName: 'Sunlit Ridge',
@@ -1518,6 +1502,7 @@ describe('AudioEngine', () => {
     });
     expect(h.ctx.oscillators.length).toBe(oscBefore);
     expect(h.ctx.bufferSources.length).toBe(srcBefore + 1);
+    expect(h.ctx.gains[gainsBefore]!.gain.value).toBeCloseTo(0.136, 4);
     const goalLen = h.ctx.bufferSources[srcBefore]!.buffer!.length;
     expect([286650, 158760, 176400]).toContain(goalLen);
 
@@ -1664,7 +1649,6 @@ describe('AudioEngine', () => {
     expect(masterGain.gain.setTargetCalls.at(-1)?.timeConstant).toBeCloseTo(0.015, 5);
 
     const oscBeforeMutedOneshot = ctx.oscillators.length;
-    audio.playUiSound('click');
     eventBus.emit('PRESENT_PICKED_UP', {
       presentDefId: 'gift_classic',
       worldX: 0,
@@ -1690,7 +1674,13 @@ describe('AudioEngine', () => {
     audio.setMuted(false);
     expect(audio.isMuted()).toBe(false);
     expect(masterGain.gain.value).toBe(1);
-    audio.playUiSound('click');
+    eventBus.emit('GOLDEN_GLOW_ACTIVATED', {
+      source: 'slalom_gate',
+      durationSec: 6,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 0,
+    });
     expect(ctx.oscillators.length).toBeGreaterThan(oscBeforeMutedOneshot);
 
     // Tab hide suspends context & ramps masterGain to 0
@@ -1723,5 +1713,119 @@ describe('AudioEngine', () => {
     expect(ctx.bufferSources[2]!.stopCalls).toBe(1); // heli loop stopped
     expect(ctx.oscillators[0]!.stopCalls).toBe(1); // heli LFO stopped
     expect(ctx.oscillators[1]!.stopCalls).toBe(1); // heli turbine stopped
+  });
+
+  it('supports per-sound volume scaling, clamping, zero-muting, fanfare filtering, and mixer previews', async () => {
+    const h = createHarness({
+      soundVolumes: { ski_land: 1.5, bear_roar: 5.0, push_off: -1.0 },
+      fanfareSamples: ['f0.mp3', 'f1.mp3', 'f2.mp3'],
+      deliveryPaperSamples: ['paper.mp3'],
+      soloCheerSamples: ['solo0.mp3', 'solo1.mp3'],
+      sampleManifest: { children_cheer: ['group0.mp3', 'group1.mp3'] },
+      fetchFn: async (url) => ({
+        ok: true,
+        arrayBuffer: async () => new TextEncoder().encode(url).buffer,
+      }),
+    });
+    h.audio.unlock();
+    await h.audio.whenSamplesReady();
+
+    expect(h.audio.getSoundVolume('ski_land')).toBeCloseTo(1.5, 5);
+    expect(h.audio.getSoundVolume('bear_roar')).toBe(2.0);
+    expect(h.audio.getSoundVolume('push_off')).toBe(0);
+    expect(h.audio.getSoundVolumes().ski_glide).toBe(1.0);
+
+    // Zero volume skips allocating oscillators
+    const oscBeforePush = h.ctx.oscillators.length;
+    h.audio.previewPushOff();
+    expect(h.ctx.oscillators.length).toBe(oscBeforePush);
+
+    // Restoring volume plays push_off preview
+    h.audio.setSoundVolume('push_off', 1.2);
+    h.audio.previewPushOff();
+    expect(h.ctx.oscillators.length).toBeGreaterThan(oscBeforePush);
+
+    // Continuous loop volume scaling (ski_glide, ski_carve, heli_rotor)
+    const { skiGlideGain, skiCarveGain, heliOutputGain, masterGain } = getBusNodes(h.ctx);
+    h.audio.sync(
+      createStubSimState({
+        skierState: 'skiing',
+        currSkier: { speed: 16, grounded: true, carveAngleRad: 0.6 },
+      }),
+      'playing',
+      1 / 60,
+    );
+    const baseGlide = skiGlideGain.gain.value;
+    const baseCarve = skiCarveGain.gain.value;
+    expect(baseGlide).toBeGreaterThan(0);
+    expect(baseCarve).toBeGreaterThan(0);
+
+    h.audio.setSoundVolume('ski_glide', 0);
+    h.audio.setSoundVolume('ski_carve', 0.5);
+    h.audio.sync(
+      createStubSimState({
+        skierState: 'skiing',
+        currSkier: { speed: 16, grounded: true, carveAngleRad: 0.6 },
+      }),
+      'playing',
+      1 / 60,
+    );
+    expect(skiGlideGain.gain.value).toBe(0);
+    expect(skiCarveGain.gain.value).toBeCloseTo(baseCarve * 0.5, 4);
+
+    // Heli rotor volume scaling
+    h.audio.setSoundVolume('heli_rotor', 0.5);
+    h.audio.sync(
+      createStubSimState({
+        skierState: 'airlift',
+        currCamera: { posX: 0, posY: 0, posZ: 0 },
+        airlift: { active: true, phase: 'transit', phaseProgress: 0.5, heliX: 0, heliY: 12, heliZ: 0 },
+      }),
+      'playing',
+      1 / 60,
+    );
+    expect(heliOutputGain.gain.value).toBeCloseTo(0.2, 4);
+
+    // Master volume adjustment
+    h.audio.setMasterVolume(0.75);
+    expect(h.audio.getMasterVolume()).toBeCloseTo(0.75, 5);
+    expect(masterGain.gain.value).toBeCloseTo(0.75, 5);
+
+    // Independent delivery modes (paper only vs solo cheer clip vs group cheer clip)
+    h.audio.setSoundVolume('deliver_paper', 1.25);
+    const srcBeforePaperOnly = h.ctx.bufferSources.length;
+    h.audio.previewPresentDelivery(4, 1, 'paper');
+    expect(h.ctx.bufferSources.length).toBe(srcBeforePaperOnly + 1);
+
+    const srcBeforeSolo = h.ctx.bufferSources.length;
+    h.audio.previewPresentDelivery(4, 1, 'cheer', 1);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeSolo + 1);
+
+    // Fanfare filtering restricts random playback to enabled indices
+    h.audio.setEnabledFanfareIndices([2]);
+    const srcBeforeFanfare = h.ctx.bufferSources.length;
+    h.audio.previewChapterFanfare(undefined);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeFanfare + 1);
+
+    // stopAllPreviews silences loops cleanly
+    h.audio.stopAllPreviews();
+    expect(heliOutputGain.gain.value).toBe(0);
+
+    // resetSoundVolumes restores every key to 1.0
+    h.audio.resetSoundVolumes();
+    expect(h.audio.getSoundVolume('ski_land')).toBe(1.0);
+    expect(h.audio.getSoundVolume('ski_glide')).toBe(1.0);
+    expect(h.audio.getSoundVolume('deliver_paper')).toBe(1.0);
+
+    // Smoke-test remaining preview helpers
+    expect(() => h.audio.previewSkiLand(20, 'ice')).not.toThrow();
+    expect(() => h.audio.previewImpactStumble()).not.toThrow();
+    expect(() => h.audio.previewImpactWipeout()).not.toThrow();
+    expect(() => h.audio.previewBearRoar(15, 'left')).not.toThrow();
+    expect(() => h.audio.previewGoldenGlow()).not.toThrow();
+    expect(() => h.audio.previewClockTick(0.8, true)).not.toThrow();
+    expect(() => h.audio.previewTimeoutWhiteout()).not.toThrow();
+
+    h.audio.dispose();
   });
 });

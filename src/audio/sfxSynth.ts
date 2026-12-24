@@ -20,7 +20,6 @@ import type {
   GainNodeLike,
   OscillatorTypeLike,
   PickupSoundPreset,
-  UiSoundKind,
 } from './types';
 
 interface ActiveLongCue {
@@ -40,13 +39,12 @@ function hashString(str: string): number {
 
 /**
  * Pure Web Audio one-shot synthesizer & hybrid sample playback helper.
- * Produces warm storybook effects for all 12 one-shot cues and tracks stoppable long cues
+ * Produces warm storybook effects for all 11 one-shot cues and tracks stoppable long cues
  * (`chapter_fanfare`, `timeout_whiteout`) so run resets cut cleanly without leaks.
  */
 export class SfxSynth {
   private ctx: AudioContextLike | null = null;
   private sfxBus: GainNodeLike | null = null;
-  private uiBus: GainNodeLike | null = null;
   private bellBus: GainNodeLike | null = null;
   private reverbNode: ConvolverNodeLike | null = null;
   private reverbSendGain: GainNodeLike | null = null;
@@ -56,10 +54,9 @@ export class SfxSynth {
   private groupCheerSeq = 0;
   private deliveryPaperSeq = 0;
 
-  init(ctx: AudioContextLike, sfxBus: GainNodeLike, uiBus: GainNodeLike): void {
+  init(ctx: AudioContextLike, sfxBus: GainNodeLike): void {
     this.ctx = ctx;
     this.sfxBus = sfxBus;
-    this.uiBus = uiBus;
     this.shortNoiseBuffer = createShortWhiteNoiseBuffer(ctx, 0.65, 0x1337beef);
 
     // Dedicated bell bus routed dry + subtle stereo room reverb tail
@@ -89,10 +86,11 @@ export class SfxSynth {
   }
 
   /** `push_off`: crisp pole-plant click + pitched snow launch whoosh. */
-  playPushOff(nowSec: number): void {
+  playPushOff(nowSec: number, volumeMul = 1.0): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
 
     // Pole-plant click
@@ -103,7 +101,7 @@ export class SfxSynth {
 
     const clickGain = ctx.createGain();
     clickGain.gain.setValueAtTime(0.0001, t0);
-    clickGain.gain.linearRampToValueAtTime(safeGain(0.18), t0 + 0.005);
+    clickGain.gain.linearRampToValueAtTime(safeGain(0.18 * v), t0 + 0.005);
     clickGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
 
     clickOsc.connect(clickGain);
@@ -126,7 +124,7 @@ export class SfxSynth {
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, t0);
-      env.gain.linearRampToValueAtTime(safeGain(0.2), t0 + 0.035);
+      env.gain.linearRampToValueAtTime(safeGain(0.2 * v), t0 + 0.035);
       env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.23);
 
       noise.connect(filter);
@@ -138,10 +136,11 @@ export class SfxSynth {
   }
 
   /** `ski_land`: low snow thump + short filtered spray puff scaled by speed and surface. */
-  playSkiLand(speed: number, surfaceType: SurfaceType, nowSec: number): void {
+  playSkiLand(speed: number, surfaceType: SurfaceType, nowSec: number, volumeMul = 1.0): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
     const safeSpeed = Number.isFinite(speed) ? Math.max(0, speed) : 10;
     const intensity = clamp(safeSpeed / 22, 0.35, 1.0);
@@ -174,7 +173,7 @@ export class SfxSynth {
 
     const thumpGain = ctx.createGain();
     thumpGain.gain.setValueAtTime(0.0001, t0);
-    thumpGain.gain.linearRampToValueAtTime(safeGain(0.36 * intensity), t0 + 0.006);
+    thumpGain.gain.linearRampToValueAtTime(safeGain(0.36 * intensity * v), t0 + 0.006);
     thumpGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
 
     thumpOsc.connect(thumpGain);
@@ -194,7 +193,7 @@ export class SfxSynth {
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, t0);
-      env.gain.linearRampToValueAtTime(safeGain(0.27 * intensity), t0 + 0.012);
+      env.gain.linearRampToValueAtTime(safeGain(0.27 * intensity * v), t0 + 0.012);
       env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.15);
 
       noise.connect(filter);
@@ -218,43 +217,49 @@ export class SfxSynth {
     carriedCount: number,
     isGlowing: boolean,
     nowSec: number,
+    volumeMul = 1.0,
+    variantOverride?: number,
   ): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
 
     const safeRank = clamp(Math.round(Number.isFinite(tierRank) ? tierRank : 1), 1, 5);
     const safeCarried = clamp(Math.floor(Number.isFinite(carriedCount) ? carriedCount : 1), 0, 12);
     const stepNorm = clamp((safeRank - 1 + Math.floor(safeCarried * 0.55)) / 7, 0, 1);
-    const variantIdx = (safeCarried + safeRank) >>> 0;
+    const variantIdx =
+      variantOverride !== undefined && Number.isFinite(variantOverride)
+        ? Math.abs(Math.floor(variantOverride)) >>> 0
+        : (safeCarried + safeRank) >>> 0;
 
     // Sample-first playback for all 3 presets (zero procedural oscillators when decoded)
     const sample = sampleBank.getPickupBuffer(preset, variantIdx);
     if (sample) {
       let minRate = 0.96;
       let maxRate = 1.12;
-      let peakGain = 0.62;
+      let peakGain = 0.093;
       let glowDelaySec = 0.068;
       let glowRateMul = 1.1;
-      let glowGain = 0.44;
+      let glowGain = 0.066;
       if (preset === 'sleigh_shake') {
         minRate = 0.95;
         maxRate = 1.13;
-        peakGain = 0.56;
+        peakGain = 0.084;
         glowDelaySec = 0.072;
         glowRateMul = 1.12;
-        glowGain = 0.42;
+        glowGain = 0.063;
       } else if (preset === 'sack_plop') {
         minRate = 0.94;
         maxRate = 1.12;
-        peakGain = 0.64;
+        peakGain = 0.096;
         glowDelaySec = 0.075;
         glowRateMul = 1.09;
-        glowGain = 0.46;
+        glowGain = 0.069;
       }
       const rate = clamp(lerp(minRate, maxRate, stepNorm), 0.85, 1.3);
-      this.playPickupSample(ctx, bus, sample, t0, rate, peakGain);
+      this.playPickupSample(ctx, bus, sample, t0, rate, peakGain * v);
       if (isGlowing) {
         const sample2 = sampleBank.getPickupBuffer(preset, variantIdx + 1) ?? sample;
         this.playPickupSample(
@@ -263,7 +268,7 @@ export class SfxSynth {
           sample2,
           t0 + glowDelaySec,
           clamp(rate * glowRateMul, 0.9, 1.35),
-          glowGain,
+          glowGain * v,
         );
       }
       return;
@@ -271,7 +276,7 @@ export class SfxSynth {
 
     if (preset === 'sleigh_shake') {
       // Procedural sleigh-bell fallback: bright staggered metallic jingle bursts + tiny glint tones
-      this.playSleighShakeFallback(ctx, bus, stepNorm, isGlowing, t0);
+      this.playSleighShakeFallback(ctx, bus, stepNorm, isGlowing, t0, v);
       return;
     }
 
@@ -292,7 +297,7 @@ export class SfxSynth {
 
       const plopEnv = ctx.createGain();
       plopEnv.gain.setValueAtTime(0.0001, t0 + 0.032);
-      plopEnv.gain.linearRampToValueAtTime(safeGain(0.28), t0 + 0.039);
+      plopEnv.gain.linearRampToValueAtTime(safeGain(0.28 * v), t0 + 0.039);
       plopEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.165);
 
       plopOsc.connect(lp);
@@ -308,7 +313,7 @@ export class SfxSynth {
       thumpOsc.frequency.exponentialRampToValueAtTime(safeFreq(62), t0 + 0.1);
       const thumpEnv = ctx.createGain();
       thumpEnv.gain.setValueAtTime(0.0001, t0 + 0.035);
-      thumpEnv.gain.linearRampToValueAtTime(safeGain(0.18), t0 + 0.041);
+      thumpEnv.gain.linearRampToValueAtTime(safeGain(0.18 * v), t0 + 0.041);
       thumpEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.11);
       thumpOsc.connect(thumpEnv);
       thumpEnv.connect(bus);
@@ -327,7 +332,7 @@ export class SfxSynth {
         bp.frequency.exponentialRampToValueAtTime(safeFreq(2100), t0 + 0.052);
         const zipEnv = ctx.createGain();
         zipEnv.gain.setValueAtTime(0.0001, t0);
-        zipEnv.gain.linearRampToValueAtTime(safeGain(0.17), t0 + 0.012);
+        zipEnv.gain.linearRampToValueAtTime(safeGain(0.17 * v), t0 + 0.012);
         zipEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.058);
         zip.connect(bp);
         bp.connect(zipEnv);
@@ -343,7 +348,7 @@ export class SfxSynth {
         bonusOsc.frequency.exponentialRampToValueAtTime(safeFreq(fBounce * 1.5), t0 + 0.155);
         const bonusEnv = ctx.createGain();
         bonusEnv.gain.setValueAtTime(0.0001, t0 + 0.094);
-        bonusEnv.gain.linearRampToValueAtTime(safeGain(0.17), t0 + 0.102);
+        bonusEnv.gain.linearRampToValueAtTime(safeGain(0.17 * v), t0 + 0.102);
         bonusEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.21);
         bonusOsc.connect(bonusEnv);
         bonusEnv.connect(bus);
@@ -361,7 +366,7 @@ export class SfxSynth {
           swBp.frequency.exponentialRampToValueAtTime(safeFreq(4400), t0 + 0.14);
           const swEnv = ctx.createGain();
           swEnv.gain.setValueAtTime(0.0001, t0 + 0.06);
-          swEnv.gain.linearRampToValueAtTime(safeGain(0.12), t0 + 0.075);
+          swEnv.gain.linearRampToValueAtTime(safeGain(0.12 * v), t0 + 0.075);
           swEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.155);
           swish.connect(swBp);
           swBp.connect(swEnv);
@@ -387,7 +392,7 @@ export class SfxSynth {
 
     const popEnv = ctx.createGain();
     popEnv.gain.setValueAtTime(0.0001, t0 + 0.016);
-    popEnv.gain.linearRampToValueAtTime(safeGain(0.26), t0 + 0.022);
+    popEnv.gain.linearRampToValueAtTime(safeGain(0.26 * v), t0 + 0.022);
     popEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.092);
 
     popOsc.connect(popLp);
@@ -404,7 +409,7 @@ export class SfxSynth {
       ];
       for (let i = 0; i < crinkles.length; i++) {
         const c = crinkles[i]!;
-        this.playFilteredNoiseBurst(ctx, bus, c.freq, c.q, t0 + c.offset, c.dur, c.gain);
+        this.playFilteredNoiseBurst(ctx, bus, c.freq, c.q, t0 + c.offset, c.dur, c.gain * v);
       }
     }
 
@@ -416,7 +421,7 @@ export class SfxSynth {
 
       const hiEnv = ctx.createGain();
       hiEnv.gain.setValueAtTime(0.0001, t0 + 0.064);
-      hiEnv.gain.linearRampToValueAtTime(safeGain(0.16), t0 + 0.072);
+      hiEnv.gain.linearRampToValueAtTime(safeGain(0.16 * v), t0 + 0.072);
       hiEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.155);
 
       hiOsc.connect(hiEnv);
@@ -425,7 +430,7 @@ export class SfxSynth {
       hiOsc.stop(t0 + 0.165);
 
       if (this.shortNoiseBuffer) {
-        this.playFilteredNoiseBurst(ctx, bus, 4600, 4.5, t0 + 0.052, 0.07, 0.12);
+        this.playFilteredNoiseBurst(ctx, bus, 4600, 4.5, t0 + 0.052, 0.07, 0.12 * v);
       }
     }
   }
@@ -441,38 +446,58 @@ export class SfxSynth {
     countDelivered: number,
     nowSec: number,
     childCount = 2,
+    paperVolumeMul = 1.0,
+    soloCheerVolumeMul = 1.0,
+    groupCheerVolumeMul = 1.0,
+    cheerClipIndex?: number,
   ): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
     if (!ctx || !bus) return;
-    const t0 = safeTime(nowSec);
 
+    const isSoloChild = Number.isFinite(childCount) && childCount <= 1;
+    const paperV = Number.isFinite(paperVolumeMul) ? Math.max(0, paperVolumeMul) : 1.0;
+    const activeCheerRaw = isSoloChild ? soloCheerVolumeMul : groupCheerVolumeMul;
+    const cheerV = Number.isFinite(activeCheerRaw) ? Math.max(0, activeCheerRaw) : 1.0;
+    const paperEnabled = paperV > 0;
+    const cheerEnabled = cheerV > 0;
+    if (!paperEnabled && !cheerEnabled) return;
+
+    const t0 = safeTime(nowSec);
     const safeCount = clamp(Math.floor(Number.isFinite(countDelivered) ? countDelivered : 1), 1, 16);
     const hash = hashString(deliveryZoneId || 'village');
-    const isSoloChild = Number.isFinite(childCount) && childCount <= 1;
+    const hasExplicitClip = cheerClipIndex !== undefined && Number.isFinite(cheerClipIndex);
 
     let cheerSample: AudioBufferLike | null = null;
     let usingSoloBuffer = false;
     let cheerSeqUsed = 0;
-    if (isSoloChild) {
-      const soloBuf = sampleBank.getSoloCheerBuffer(this.soloCheerSeq);
-      if (soloBuf) {
-        cheerSample = soloBuf;
-        usingSoloBuffer = true;
-        cheerSeqUsed = this.soloCheerSeq;
-        this.soloCheerSeq = (this.soloCheerSeq + 1) >>> 0;
+    if (cheerEnabled) {
+      if (isSoloChild) {
+        const idx = hasExplicitClip ? Math.abs(Math.floor(cheerClipIndex)) >>> 0 : this.soloCheerSeq;
+        const soloBuf = sampleBank.getSoloCheerBuffer(idx);
+        if (soloBuf) {
+          cheerSample = soloBuf;
+          usingSoloBuffer = true;
+          cheerSeqUsed = idx;
+          if (!hasExplicitClip) {
+            this.soloCheerSeq = (this.soloCheerSeq + 1) >>> 0;
+          }
+        }
       }
-    }
-    if (!cheerSample && (!isSoloChild || !sampleBank.hasSoloCheerSpecs())) {
-      cheerSample = sampleBank.getBuffer('children_cheer', this.groupCheerSeq);
-      if (cheerSample) {
-        cheerSeqUsed = this.groupCheerSeq;
-        this.groupCheerSeq = (this.groupCheerSeq + 1) >>> 0;
+      if (!cheerSample && (!isSoloChild || !sampleBank.hasSoloCheerSpecs())) {
+        const idx = hasExplicitClip ? Math.abs(Math.floor(cheerClipIndex)) >>> 0 : this.groupCheerSeq;
+        cheerSample = sampleBank.getBuffer('children_cheer', idx);
+        if (cheerSample) {
+          cheerSeqUsed = idx;
+          if (!hasExplicitClip) {
+            this.groupCheerSeq = (this.groupCheerSeq + 1) >>> 0;
+          }
+        }
       }
     }
 
     const paperSeqUsed = this.deliveryPaperSeq;
-    const paperSample = sampleBank.getDeliveryPaperBuffer(paperSeqUsed);
+    const paperSample = paperEnabled ? sampleBank.getDeliveryPaperBuffer(paperSeqUsed) : null;
     if (paperSample) {
       this.deliveryPaperSeq = (this.deliveryPaperSeq + 1) >>> 0;
     }
@@ -495,7 +520,9 @@ export class SfxSynth {
         const fadeInSec = Math.min(0.012, effectiveDur * 0.15);
         const fadeOutSec = Math.min(0.22, effectiveDur * 0.3);
         const fadeOutStart = t0 + Math.max(fadeInSec, effectiveDur - fadeOutSec);
-        const paperPeakGain = safeGain(lerp(0.82, 0.94, clamp((safeCount - 1) / 10, 0, 1)));
+        const paperPeakGain = safeGain(
+          lerp(0.123, 0.141, clamp((safeCount - 1) / 10, 0, 1)) * paperV,
+        );
 
         const paperSrc = ctx.createBufferSource();
         paperSrc.buffer = paperSample;
@@ -527,8 +554,8 @@ export class SfxSynth {
         const cheerFadeOut = Math.min(0.2, cheerDur * 0.25);
         const cheerFadeStart = cheerStart + Math.max(cheerFadeIn, cheerDur - cheerFadeOut);
         const cheerPeakGain = usingSoloBuffer
-          ? safeGain(lerp(0.32, 0.4, clamp((safeCount - 1) / 8, 0, 1)))
-          : safeGain(lerp(0.34, 0.44, clamp((safeCount - 1) / 8, 0, 1)));
+          ? safeGain(lerp(0.048, 0.06, clamp((safeCount - 1) / 8, 0, 1)) * cheerV)
+          : safeGain(lerp(0.051, 0.066, clamp((safeCount - 1) / 8, 0, 1)) * cheerV);
 
         const cheerSrc = ctx.createBufferSource();
         cheerSrc.buffer = cheerSample;
@@ -556,12 +583,13 @@ export class SfxSynth {
     }
 
     // Procedural fallback: bright sleigh-bells + joyful chime cascade
+    const fallbackV = cheerEnabled ? cheerV : paperV;
     const transpose = 1.0 + ((hash % 3) - 1) * 0.04; // gentle key variation by zone
     const chord = [523.25, 659.25, 783.99, 1046.5, 1174.66];
     const noteCount = safeCount >= 3 ? 5 : 4;
     for (let i = 0; i < noteCount; i++) {
       const freq = chord[i]! * transpose;
-      this.playBellNote(ctx, bus, freq, t0 + i * 0.055, 0.32, 0.14);
+      this.playBellNote(ctx, bus, freq, t0 + i * 0.055, 0.32, 0.14 * fallbackV);
     }
 
     // Crisp festive sleigh-bell jingle bursts
@@ -580,7 +608,7 @@ export class SfxSynth {
 
         const env = ctx.createGain();
         env.gain.setValueAtTime(0.0001, start);
-        env.gain.linearRampToValueAtTime(safeGain(0.11), start + 0.008);
+        env.gain.linearRampToValueAtTime(safeGain(0.11 * fallbackV), start + 0.008);
         env.gain.exponentialRampToValueAtTime(0.0001, start + 0.11);
 
         noise.connect(bp);
@@ -593,25 +621,27 @@ export class SfxSynth {
   }
 
   /** `golden_glow`: sparkling ascending pentatonic harp/chime arpeggio (~0.45 s). */
-  playGoldenGlow(nowSec: number): void {
+  playGoldenGlow(nowSec: number, volumeMul = 1.0): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
 
     const notes = [587.33, 659.25, 783.99, 1046.5, 1174.66, 1567.98];
     for (let i = 0; i < notes.length; i++) {
       const start = t0 + i * 0.058;
       const dur = i === notes.length - 1 ? 0.28 : 0.18;
-      this.playBellNote(ctx, bus, notes[i]!, start, dur, 0.13);
+      this.playBellNote(ctx, bus, notes[i]!, start, dur, 0.13 * v);
     }
   }
 
   /** `impact_stumble`: muffled cartoon bonk + brief snow puff. */
-  playImpactStumble(nowSec: number): void {
+  playImpactStumble(nowSec: number, volumeMul = 1.0): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
 
     const osc = ctx.createOscillator();
@@ -625,7 +655,7 @@ export class SfxSynth {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(safeGain(0.28), t0 + 0.006);
+    gain.gain.linearRampToValueAtTime(safeGain(0.28 * v), t0 + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.13);
 
     osc.connect(lp);
@@ -646,7 +676,7 @@ export class SfxSynth {
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, t0);
-      env.gain.linearRampToValueAtTime(safeGain(0.14), t0 + 0.01);
+      env.gain.linearRampToValueAtTime(safeGain(0.14 * v), t0 + 0.01);
       env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
 
       noise.connect(bp);
@@ -658,10 +688,11 @@ export class SfxSynth {
   }
 
   /** `impact_wipeout`: bigger comic thud + tumble snow whoosh. */
-  playImpactWipeout(nowSec: number): void {
+  playImpactWipeout(nowSec: number, volumeMul = 1.0): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
 
     // Primary comic thud
@@ -672,7 +703,7 @@ export class SfxSynth {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(safeGain(0.38), t0 + 0.008);
+    gain.gain.linearRampToValueAtTime(safeGain(0.38 * v), t0 + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.25);
 
     osc.connect(gain);
@@ -688,7 +719,7 @@ export class SfxSynth {
 
     const bGain = ctx.createGain();
     bGain.gain.setValueAtTime(0.0001, t0 + 0.09);
-    bGain.gain.linearRampToValueAtTime(safeGain(0.2), t0 + 0.1);
+    bGain.gain.linearRampToValueAtTime(safeGain(0.2 * v), t0 + 0.1);
     bGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.23);
 
     bounce.connect(bGain);
@@ -709,7 +740,7 @@ export class SfxSynth {
 
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.0001, t0);
-      env.gain.linearRampToValueAtTime(safeGain(0.25), t0 + 0.025);
+      env.gain.linearRampToValueAtTime(safeGain(0.25 * v), t0 + 0.025);
       env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.38);
 
       noise.connect(lp);
@@ -729,10 +760,12 @@ export class SfxSynth {
     distanceToPlayerM: number,
     edgeSide: 'left' | 'right' | 'center',
     nowSec: number,
+    volumeMul = 1.0,
   ): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
 
     const safeDist = Number.isFinite(distanceToPlayerM) ? Math.max(0, distanceToPlayerM) : 32;
@@ -749,7 +782,7 @@ export class SfxSynth {
     }
 
     const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(safeGain(distAtten), t0);
+    masterGain.gain.setValueAtTime(safeGain(distAtten * v), t0);
     masterGain.connect(outNode);
 
     const sample = sampleBank.getBuffer('bear_roar', 0);
@@ -827,8 +860,8 @@ export class SfxSynth {
   }
 
   /**
-   * `chapter_fanfare`: sample-first random CC0 fanfare (`fanfare_1..3.mp3`), falling back to the
-   * joyful G-major wedding church-bell peal when no fanfare samples are decoded.
+   * `chapter_fanfare`: sample-first random CC0 chapter-end sting (`chapter_end_harp/sleigh/bell.mp3`),
+   * falling back to the joyful G-major wedding church-bell peal when no fanfare samples are decoded.
    * Tracked with tag `'fanfare'` for clean QA preview cutoff and reset cutoff.
    */
   playChapterFanfare(
@@ -836,23 +869,31 @@ export class SfxSynth {
     isCampaignFinale: boolean,
     nowSec: number,
     variantIndex?: number,
+    volumeMul = 1.0,
+    enabledVariantIndices?: readonly number[] | null,
   ): void {
     const ctx = this.ctx;
-    if (!ctx) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || v <= 0) return;
     const t0 = safeTime(nowSec);
 
     const fanfareCount = sampleBank.getFanfareCount();
     if (fanfareCount > 0 && this.sfxBus) {
-      const idx =
-        variantIndex !== undefined && Number.isFinite(variantIndex)
-          ? Math.abs(Math.floor(variantIndex)) % fanfareCount
-          : Math.floor(Math.random() * fanfareCount);
+      let idx: number;
+      if (variantIndex !== undefined && Number.isFinite(variantIndex)) {
+        idx = Math.abs(Math.floor(variantIndex)) % fanfareCount;
+      } else if (enabledVariantIndices && enabledVariantIndices.length > 0) {
+        const picked = enabledVariantIndices[Math.floor(Math.random() * enabledVariantIndices.length)]!;
+        idx = Math.abs(Math.floor(picked)) % fanfareCount;
+      } else {
+        idx = Math.floor(Math.random() * fanfareCount);
+      }
       const fanfareBuf = sampleBank.getFanfareBuffer(idx);
       if (fanfareBuf) {
         this.pruneExpiredLongCues(t0);
         const bus = this.sfxBus;
         const cueGain = ctx.createGain();
-        cueGain.gain.setValueAtTime(safeGain(0.68), t0);
+        cueGain.gain.setValueAtTime(safeGain(0.136 * v), t0);
         cueGain.connect(bus);
 
         const src = ctx.createBufferSource();
@@ -872,7 +913,7 @@ export class SfxSynth {
     this.pruneExpiredLongCues(t0);
 
     const cueGain = ctx.createGain();
-    cueGain.gain.setValueAtTime(1.0, t0);
+    cueGain.gain.setValueAtTime(safeGain(1.0 * v), t0);
     cueGain.connect(bus);
 
     const stoppables: Array<{ stop(when?: number): void }> = [];
@@ -953,15 +994,16 @@ export class SfxSynth {
   }
 
   /** `timeout_whiteout`: gentle descending dusk bell / wind-chime cadence. Tracked for clean reset cutoff. */
-  playTimeoutWhiteout(nowSec: number): void {
+  playTimeoutWhiteout(nowSec: number, volumeMul = 1.0): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
     this.pruneExpiredLongCues(t0);
 
     const cueGain = ctx.createGain();
-    cueGain.gain.setValueAtTime(1.0, t0);
+    cueGain.gain.setValueAtTime(safeGain(1.0 * v), t0);
     cueGain.connect(bus);
 
     const stoppables: Array<{ stop(when?: number): void }> = [];
@@ -1002,16 +1044,17 @@ export class SfxSynth {
   }
 
   /** `clock_tick`: alternating warm wooden tick/tock scaling smoothly with urgency in [0, 1]. */
-  playClockTick(urgency01: number, isTock: boolean, nowSec: number): void {
+  playClockTick(urgency01: number, isTock: boolean, nowSec: number, volumeMul = 1.0): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
-    if (!ctx || !bus) return;
+    const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
+    if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
     const u = Number.isFinite(urgency01) ? clamp(urgency01, 0, 1) : 0;
 
     const baseHz = isTock ? lerp(640, 920, u) : lerp(820, 1180, u);
     const decaySec = lerp(0.036, 0.022, u);
-    const gainLevel = safeGain(lerp(0.095, 0.23, u));
+    const gainLevel = safeGain(lerp(0.095, 0.23, u) * v);
 
     const bodyOsc = ctx.createOscillator();
     bodyOsc.type = 'triangle';
@@ -1033,75 +1076,6 @@ export class SfxSynth {
     env.connect(bus);
     bodyOsc.start(t0);
     bodyOsc.stop(t0 + decaySec + 0.006);
-  }
-
-  /** `ui_click`: soft carved-wood/parchment tap ('click') or lower dull tap ('locked') on `uiBusGain`. */
-  playUiClick(kind: UiSoundKind, nowSec: number): void {
-    const ctx = this.ctx;
-    const bus = this.uiBus;
-    if (!ctx || !bus) return;
-    const t0 = safeTime(nowSec);
-
-    if (kind === 'locked') {
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(safeFreq(210), t0);
-      osc.frequency.exponentialRampToValueAtTime(safeFreq(115), t0 + 0.055);
-
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(safeFreq(480), t0);
-
-      const env = ctx.createGain();
-      env.gain.setValueAtTime(0.0001, t0);
-      env.gain.linearRampToValueAtTime(safeGain(0.16), t0 + 0.004);
-      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
-
-      osc.connect(lp);
-      lp.connect(env);
-      env.connect(bus);
-      osc.start(t0);
-      osc.stop(t0 + 0.065);
-      return;
-    }
-
-    // Soft carved-wood / parchment click
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(safeFreq(520), t0);
-    osc.frequency.exponentialRampToValueAtTime(safeFreq(270), t0 + 0.032);
-
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t0);
-    env.gain.linearRampToValueAtTime(safeGain(0.14), t0 + 0.003);
-    env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.038);
-
-    osc.connect(env);
-    env.connect(bus);
-    osc.start(t0);
-    osc.stop(t0 + 0.042);
-
-    if (this.shortNoiseBuffer) {
-      const rustle = ctx.createBufferSource();
-      rustle.buffer = this.shortNoiseBuffer;
-      rustle.loop = false;
-
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(safeFreq(2200), t0);
-      bp.Q.setValueAtTime(safeQ(1.8), t0);
-
-      const nEnv = ctx.createGain();
-      nEnv.gain.setValueAtTime(0.0001, t0);
-      nEnv.gain.linearRampToValueAtTime(safeGain(0.045), t0 + 0.003);
-      nEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.025);
-
-      rustle.connect(bp);
-      bp.connect(nEnv);
-      nEnv.connect(bus);
-      rustle.start(t0);
-      rustle.stop(t0 + 0.03);
-    }
   }
 
   /** Stops any in-flight delivery cues (`children_cheer` / wrapping paper) without cutting fanfares. */
@@ -1153,7 +1127,6 @@ export class SfxSynth {
     this.bellBus = null;
     this.ctx = null;
     this.sfxBus = null;
-    this.uiBus = null;
     this.shortNoiseBuffer = null;
   }
 
@@ -1345,19 +1318,20 @@ export class SfxSynth {
     stepNorm: number,
     isGlowing: boolean,
     t0: number,
+    volumeMul = 1.0,
   ): void {
     const pitchScale = lerp(0.94, 1.12, stepNorm);
     if (this.shortNoiseBuffer) {
-      this.playFilteredNoiseBurst(ctx, dest, 3800 * pitchScale, 5.5, t0, 0.095, 0.16);
-      this.playFilteredNoiseBurst(ctx, dest, 5400 * pitchScale, 5.5, t0 + 0.024, 0.09, 0.14);
-      this.playFilteredNoiseBurst(ctx, dest, 7200 * pitchScale, 5.5, t0 + 0.052, 0.11, 0.12);
+      this.playFilteredNoiseBurst(ctx, dest, 3800 * pitchScale, 5.5, t0, 0.095, 0.16 * volumeMul);
+      this.playFilteredNoiseBurst(ctx, dest, 5400 * pitchScale, 5.5, t0 + 0.024, 0.09, 0.14 * volumeMul);
+      this.playFilteredNoiseBurst(ctx, dest, 7200 * pitchScale, 5.5, t0 + 0.052, 0.11, 0.12 * volumeMul);
       if (isGlowing) {
-        this.playFilteredNoiseBurst(ctx, dest, 6100 * pitchScale, 6.0, t0 + 0.088, 0.12, 0.13);
+        this.playFilteredNoiseBurst(ctx, dest, 6100 * pitchScale, 6.0, t0 + 0.088, 0.12, 0.13 * volumeMul);
       }
     }
-    this.playTone(ctx, dest, 'sine', 2600 * pitchScale, t0 + 0.008, 0.08, 0.045);
+    this.playTone(ctx, dest, 'sine', 2600 * pitchScale, t0 + 0.008, 0.08, 0.045 * volumeMul);
     if (isGlowing) {
-      this.playTone(ctx, dest, 'sine', 3450 * pitchScale, t0 + 0.068, 0.1, 0.045);
+      this.playTone(ctx, dest, 'sine', 3450 * pitchScale, t0 + 0.068, 0.1, 0.045 * volumeMul);
     }
   }
 

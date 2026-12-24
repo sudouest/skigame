@@ -3264,14 +3264,13 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(overlayEl.inert).toBe(false);
   });
 
-  it('wires top-bar mute button, Settings Sound row, dirty-checked muted sync, and UI sound cues', () => {
+  it('wires top-bar mute button, Settings Sound row, and dirty-checked muted sync', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);
     const eventBus = new EventBus<SimEventMap>();
     const sim = new SkiSimulation({ seed: 77, gameMode: 'campaign', campaignLevel: 1, eventBus });
 
     let muteToggles = 0;
-    const uiSounds: Array<'click' | 'locked'> = [];
     const callbacks: GameUICallbacks = {
       onStart: () => {},
       onResume: () => {},
@@ -3280,9 +3279,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       onTogglePause: () => {},
       onToggleMute: () => {
         muteToggles++;
-      },
-      onUiSound: (kind) => {
-        uiSounds.push(kind);
       },
       onToggleBlizzard: () => {},
       onToggleDebugDraw: () => {},
@@ -3295,9 +3291,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     const muteBtn = mountEl.findByClass('sg-btn-mute')[0]!;
     const soundToggleBtn = mountEl.findByClass('sg-btn-sound-toggle')[0]!;
-    const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
-    const skierCards = mountEl.findByClass('sg-skier-card');
-    const chapterStamps = mountEl.findByClass('sg-chapter-stamp');
 
     expect(muteBtn.attributes['data-input-ignore']).toBe('true');
     expect(muteBtn.dataset.muted).toBe('false');
@@ -3363,22 +3356,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     muteBtn.click();
     soundToggleBtn.click();
     expect(muteToggles).toBe(2);
-
-    // UI sound cues: UI-internal actions fire onUiSound; app-transition buttons defer to main.ts (no duplicates)
-    const settingsBackdrop = mountEl.findByClass('sg-settings-backdrop')[0]!;
-    const pauseBtn = mountEl.findByClass('sg-btn-pause')[0]!;
-    const startBtn = mountEl.findByClass('sg-cta-primary')[0]!;
-
-    settingsBtn.click(); // click (open settings)
-    settingsBackdrop.dispatch('click', { target: settingsBackdrop }); // click (close via backdrop)
-    settingsBtn.click(); // click (open settings again)
-    doc.dispatch('keydown', { key: 'Escape' }); // click (close via Escape)
-    skierCards[0]!.click(); // click
-    chapterStamps[0]!.click(); // click (Chapter 1 unlocked)
-    chapterStamps[1]!.click(); // locked (Chapter 2 locked)
-    pauseBtn.click(); // owned by main.ts (no duplicate onUiSound)
-    startBtn.click(); // owned by main.ts (no duplicate onUiSound)
-    expect(uiSounds).toEqual(['click', 'click', 'click', 'click', 'click', 'click', 'locked']);
 
     expect(muteBtn.listenerCount('click')).toBe(1);
     expect(soundToggleBtn.listenerCount('click')).toBe(1);

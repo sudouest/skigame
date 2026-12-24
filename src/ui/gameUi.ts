@@ -88,14 +88,12 @@ export class GameUI {
       if (this.settingsView.isOpen) {
         ev.preventDefault?.();
         ev.stopPropagation?.();
-        this.callbacks.onUiSound?.('click');
         this.settingsView.setOpen(false);
         return;
       }
       if (this.storybookView.isHelpOpen) {
         ev.preventDefault?.();
         ev.stopPropagation?.();
-        this.callbacks.onUiSound?.('click');
         this.storybookView.setHelpOpen(false);
         return;
       }
@@ -166,7 +164,6 @@ export class GameUI {
       onRetryLevel: callbacks.onRetryLevel,
       onReturnToMenu: callbacks.onReturnToMenu,
       onOpenHelpFromPause: () => this.storybookView.setHelpOpen(true, 'paused'),
-      onUiSound: callbacks.onUiSound,
       onCloseSubpages: () => this.closeSubpages(),
     });
 
@@ -182,7 +179,6 @@ export class GameUI {
         onStart: callbacks.onStart,
         onStartEndless: callbacks.onStartEndless,
         onSelectSkier: callbacks.onSelectSkier,
-        onUiSound: callbacks.onUiSound,
         onToggleDevMode: callbacks.onToggleDevMode,
         onToggleSettings: () => this.settingsView.setOpen(!this.settingsView.isOpen),
         onCloseSettings: () => this.settingsView.setOpen(false),
@@ -205,7 +201,6 @@ export class GameUI {
       {
         onSetTiltEnabled: callbacks.onSetTiltEnabled,
         onToggleMute: callbacks.onToggleMute,
-        onUiSound: callbacks.onUiSound,
         onShowToast: (msg) => this.showToastWarning(msg),
         onHideToast: () => this.hideToast(),
       },

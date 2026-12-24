@@ -122,7 +122,12 @@ export class HeliRotorSynth {
     this.initialized = true;
   }
 
-  sync(simState: ReadonlySimState, overlayMode: AudioOverlayMode, nowSec: number): void {
+  sync(
+    simState: ReadonlySimState,
+    overlayMode: AudioOverlayMode,
+    nowSec: number,
+    volumeMul = 1.0,
+  ): void {
     if (!this.initialized || !this.outputGain || !this.rotorFilter || !this.bladeLfo || !this.turbineOsc) {
       return;
     }
@@ -177,7 +182,7 @@ export class HeliRotorSynth {
         break;
     }
 
-    const targetGain = safeGain(0.4 * distFactor * phaseEnv);
+    const targetGain = safeGain(0.4 * distFactor * phaseEnv * Math.max(0, volumeMul));
     const targetRotorFreq = safeFreq(210 + 190 * distFactor + 55 * loadShift, 1400);
     const targetLfoFreq = Math.max(4, Math.min(28, 12.2 + 2.4 * loadShift));
     const targetTurbineFreq = safeFreq(104 + 18 * loadShift, 400);

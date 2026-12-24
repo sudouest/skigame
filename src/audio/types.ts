@@ -17,10 +17,27 @@ export type SoundId =
   | 'bear_roar'
   | 'chapter_fanfare'
   | 'timeout_whiteout'
-  | 'clock_tick'
-  | 'ui_click';
+  | 'clock_tick';
 
-export type UiSoundKind = 'click' | 'locked';
+export type SoundVolumeKey =
+  | 'ski_glide'
+  | 'ski_carve'
+  | 'heli_rotor'
+  | 'push_off'
+  | 'ski_land'
+  | 'impact_stumble'
+  | 'impact_wipeout'
+  | 'bear_roar'
+  | 'present_pickup'
+  | 'deliver_paper'
+  | 'child_cheer_solo'
+  | 'children_cheer_group'
+  | 'golden_glow'
+  | 'clock_tick'
+  | 'chapter_fanfare'
+  | 'timeout_whiteout';
+
+export type SoundVolumeMap = Record<SoundVolumeKey, number>;
 
 export type PickupSoundPreset = 'paper_pop' | 'sleigh_shake' | 'sack_plop';
 
@@ -164,4 +181,6 @@ export interface AudioEngineOptions {
   readonly fetchFn?: AudioFetchFn;
   readonly nowMs?: () => number;
   readonly masterVolume?: number;
+  readonly soundVolumes?: Partial<Readonly<SoundVolumeMap>>;
+  readonly enabledFanfareIndices?: readonly number[];
 }

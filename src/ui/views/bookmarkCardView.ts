@@ -25,7 +25,6 @@ export interface BookmarkCardCallbacks {
   readonly onRetryLevel?: () => void;
   readonly onReturnToMenu?: () => void;
   readonly onOpenHelpFromPause: () => void;
-  readonly onUiSound?: (kind: 'click' | 'locked') => void;
   readonly onCloseSubpages: () => void;
 }
 
@@ -87,7 +86,6 @@ export class BookmarkCardView {
 
   private readonly onBookmarkHelpClick = (): void => {
     this.bookmarkHelpBtn.blur?.();
-    this.callbacks.onUiSound?.('click');
     this.callbacks.onOpenHelpFromPause();
   };
 

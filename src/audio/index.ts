@@ -13,6 +13,21 @@ export {
   readSavedAudioMutedPref,
   writeSavedAudioMutedPref,
 } from './audioPref';
+export {
+  CHAPTER_FANFARE_VARIANT_OPTIONS,
+  DEFAULT_SOUND_VOLUMES,
+  GROUP_CHEER_CLIP_OPTIONS,
+  MAX_SOUND_VOLUME,
+  MIN_SOUND_VOLUME,
+  PICKUP_SOUND_PRESET_OPTIONS,
+  SOLO_CHEER_CLIP_OPTIONS,
+  SOUND_VOLUME_KEYS,
+  clampSoundVolume,
+  createSoundVolumeMap,
+  type ChapterFanfareVariantOption,
+  type CheerClipOption,
+  type PickupSoundPresetOption,
+} from './soundMix';
 export type {
   AudioBufferLike,
   AudioBufferSourceNodeLike,
@@ -38,6 +53,7 @@ export type {
   ConvolverNodeLike,
   SampleManifest,
   SoundId,
+  SoundVolumeKey,
+  SoundVolumeMap,
   StereoPannerNodeLike,
-  UiSoundKind,
 } from './types';

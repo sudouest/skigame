@@ -14,7 +14,6 @@ import {
 export interface SettingsDialogCallbacks {
   readonly onSetTiltEnabled: (enabled: boolean) => void;
   readonly onToggleMute?: () => void;
-  readonly onUiSound?: (kind: 'click' | 'locked') => void;
   readonly onShowToast: (message: string) => void;
   readonly onHideToast: () => void;
 }
@@ -48,7 +47,6 @@ export class SettingsDialogView {
 
   private readonly onCloseClick = (): void => {
     this.closeBtn.blur?.();
-    this.callbacks.onUiSound?.('click');
     this.setOpen(false);
   };
 
@@ -59,9 +57,6 @@ export class SettingsDialogView {
 
   private readonly onBackdropClick = (ev?: { target?: unknown }): void => {
     if (!ev || ev.target === this.backdropEl) {
-      if (this.open) {
-        this.callbacks.onUiSound?.('click');
-      }
       this.setOpen(false);
     }
   };
@@ -69,21 +64,18 @@ export class SettingsDialogView {
   private readonly onDragModeClick = (): void => {
     this.tiltFeedbackPending = false;
     this.callbacks.onHideToast();
-    this.callbacks.onUiSound?.('click');
     this.callbacks.onSetTiltEnabled(false);
     this.dragModeBtn.blur?.();
   };
 
   private readonly onTiltModeClick = (): void => {
     this.tiltFeedbackPending = true;
-    this.callbacks.onUiSound?.('click');
     this.callbacks.onSetTiltEnabled(true);
     this.tiltModeBtn.blur?.();
   };
 
   private readonly onFullscreenClick = (): void => {
     this.fullscreenBtn.blur?.();
-    this.callbacks.onUiSound?.('click');
     if (!this.fullscreenSupported) return;
     toggleDocumentFullscreen(this.ownerDoc);
   };
