@@ -32,9 +32,9 @@ Vitest runs headlessly in Node (`vite.config.ts`: `environment: 'node'`, `includ
 
 ```bash
 npm run typecheck   # Strict tsc on src/ AND scripts/*.ts (0 errors; enforces noUnusedLocals/noUnusedParameters)
-npm run test:fast   # 61/61 test files, 428/428 tests (excludes soak suites, 15 s timeout)
+npm run test:fast   # 61/61 test files, 429/429 tests (excludes soak suites, 15 s timeout)
 npm run test:soak   # 2/2 test files, 3/3 tests (--no-file-parallelism: soak50km.test.ts + clipmapStreaming.soak.test.ts)
-npm run test:run    # Full suite (63 test files, 431 tests)
+npm run test:run    # Full suite (63 test files, 432 tests)
 npm run build       # Production Vite bundle -> dist/
 npm run capture     # Headless Chromium WebGL2 screenshot CLI using playwright-core (scripts/captureFrames.ts)
 ```
