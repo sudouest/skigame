@@ -25,7 +25,7 @@ import {
 import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import { GameUI } from './gameUi';
-import { HUD_STYLES } from './styles';
+import { HUD_STYLES } from './__tests__/loadHudStyles';
 import { createLeakCheckStatus, createRenderTelemetryStats } from './types';
 
 class MockClassList {

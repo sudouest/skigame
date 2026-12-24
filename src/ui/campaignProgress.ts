@@ -1,15 +1,14 @@
 import { CAMPAIGN_LEVEL_COUNT } from '../content/campaignLevels';
 import { clamp } from '../core/math';
+import {
+  getDefaultStorage,
+  safeGetStorageItem,
+  safeSetStorageItem,
+  type StorageReader,
+  type StorageWriter,
+} from './storageUtils';
 
 export const CAMPAIGN_PROGRESS_STORAGE_KEY = 'skigame:campaignProgress';
-
-function getDefaultStorage(): Storage | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
 
 function clampChapter(level: number): number {
   if (!Number.isFinite(level)) return 1;
@@ -21,32 +20,29 @@ function clampChapter(level: number): number {
  * defaulting safely to `1` when unset, malformed, or storage throws.
  */
 export function readHighestUnlockedChapter(
-  storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
+  storage: StorageReader | null = getDefaultStorage(),
 ): number {
-  try {
-    if (!storage) return 1;
-    const raw = storage.getItem(CAMPAIGN_PROGRESS_STORAGE_KEY);
-    if (!raw) return 1;
-    const trimmed = raw.trim();
-    if (!trimmed) return 1;
+  const raw = safeGetStorageItem(CAMPAIGN_PROGRESS_STORAGE_KEY, storage);
+  if (!raw) return 1;
+  const trimmed = raw.trim();
+  if (!trimmed) return 1;
 
-    if (trimmed.startsWith('{')) {
+  if (trimmed.startsWith('{')) {
+    try {
       const parsed = JSON.parse(trimmed) as { highestUnlockedLevel?: unknown };
       if (parsed && typeof parsed.highestUnlockedLevel === 'number') {
         return clampChapter(parsed.highestUnlockedLevel);
       }
       if (parsed && typeof parsed.highestUnlockedLevel === 'string') {
-        const asNum = Number.parseInt(parsed.highestUnlockedLevel, 10);
-        return clampChapter(asNum);
+        return clampChapter(Number.parseInt(parsed.highestUnlockedLevel, 10));
       }
       return 1;
+    } catch {
+      return 1;
     }
-
-    const asNum = Number.parseInt(trimmed, 10);
-    return clampChapter(asNum);
-  } catch {
-    return 1;
   }
+
+  return clampChapter(Number.parseInt(trimmed, 10));
 }
 
 /**
@@ -54,17 +50,14 @@ export function readHighestUnlockedChapter(
  */
 export function writeHighestUnlockedChapter(
   level: number,
-  storage: Pick<Storage, 'setItem'> | null = getDefaultStorage(),
+  storage: StorageWriter | null = getDefaultStorage(),
 ): number {
   const clamped = clampChapter(level);
-  try {
-    storage?.setItem(
-      CAMPAIGN_PROGRESS_STORAGE_KEY,
-      JSON.stringify({ highestUnlockedLevel: clamped }),
-    );
-  } catch {
-    // Ignore storage failures in private browsing / restricted WebViews
-  }
+  safeSetStorageItem(
+    CAMPAIGN_PROGRESS_STORAGE_KEY,
+    JSON.stringify({ highestUnlockedLevel: clamped }),
+    storage,
+  );
   return clamped;
 }
 

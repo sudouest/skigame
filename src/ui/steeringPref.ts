@@ -1,5 +1,14 @@
 import type { TiltControlStatus } from '../core/input';
-import type { DeviceInputCapabilities } from './hudFormatting';
+import type { DeviceInputCapabilities } from './controlsCopy';
+import {
+  getDefaultStorage,
+  safeGetStorageItem,
+  safeRemoveStorageItem,
+  safeSetStorageItem,
+  type StorageReader,
+  type StorageRemover,
+  type StorageWriter,
+} from './storageUtils';
 import type { BookOpenSource } from './types';
 
 export const TILT_PREF_STORAGE_KEY = 'skigame:tiltSteering';
@@ -14,32 +23,19 @@ export interface AutoSteeringInput {
   readonly openSource: BookOpenSource;
 }
 
-function getDefaultStorage(): Storage | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Reads persisted steering preference (`'auto' | 'standard' | 'tilt'`),
  * staying backwards-compatible with legacy `'true'` / `'false'` entries.
  */
 export function readSavedSteeringPref(
-  storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
+  storage: StorageReader | null = getDefaultStorage(),
 ): SavedSteeringPref {
-  try {
-    if (!storage) return 'auto';
-    const raw = storage.getItem(TILT_PREF_STORAGE_KEY);
-    if (!raw) return 'auto';
-    const normalized = raw.trim().toLowerCase();
-    if (normalized === 'true' || normalized === 'tilt') return 'tilt';
-    if (normalized === 'false' || normalized === 'standard') return 'standard';
-    return 'auto';
-  } catch {
-    return 'auto';
-  }
+  const raw = safeGetStorageItem(TILT_PREF_STORAGE_KEY, storage);
+  if (!raw) return 'auto';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === 'tilt') return 'tilt';
+  if (normalized === 'false' || normalized === 'standard') return 'standard';
+  return 'auto';
 }
 
 /**
@@ -47,19 +43,14 @@ export function readSavedSteeringPref(
  */
 export function writeSavedSteeringPref(
   pref: SavedSteeringPref,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = getDefaultStorage(),
+  storage: (StorageWriter & StorageRemover) | null = getDefaultStorage(),
 ): void {
-  try {
-    if (!storage) return;
-    if (pref === 'tilt') {
-      storage.setItem(TILT_PREF_STORAGE_KEY, 'true');
-    } else if (pref === 'standard') {
-      storage.setItem(TILT_PREF_STORAGE_KEY, 'false');
-    } else {
-      storage.removeItem(TILT_PREF_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage failures in private browsing / restricted WebViews
+  if (pref === 'tilt') {
+    safeSetStorageItem(TILT_PREF_STORAGE_KEY, 'true', storage);
+  } else if (pref === 'standard') {
+    safeSetStorageItem(TILT_PREF_STORAGE_KEY, 'false', storage);
+  } else {
+    safeRemoveStorageItem(TILT_PREF_STORAGE_KEY, storage);
   }
 }
 
@@ -72,20 +63,15 @@ export function writeSavedSteeringPref(
 export function resolveAutoSteeringMode(input: AutoSteeringInput): ResolvedSteeringMode {
   const { savedPref, capabilities, tiltStatus, openSource } = input;
 
-  if (savedPref === 'standard') {
-    return 'standard';
-  }
+  if (savedPref === 'standard') return 'standard';
 
   if (savedPref === 'tilt') {
-    if (tiltStatus === 'unsupported' || tiltStatus === 'insecure') {
-      return 'standard';
-    }
-    return 'tilt';
+    return tiltStatus === 'unsupported' || tiltStatus === 'insecure' ? 'standard' : 'tilt';
   }
 
-  if (openSource === 'keyboard') return 'standard';
-  if (capabilities.hasKeyboard) return 'standard';
-  if (capabilities.definitivelyNoTilt) return 'standard';
+  if (openSource === 'keyboard' || capabilities.hasKeyboard || capabilities.definitivelyNoTilt) {
+    return 'standard';
+  }
   if (!capabilities.hasTouch) return 'standard';
   if (
     tiltStatus === 'unsupported' ||

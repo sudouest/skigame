@@ -42,7 +42,7 @@ import {
   COVER_CLASP_STRAP_SVG,
   getChapterStampCropPosition,
 } from '../storybookArt';
-import { HUD_STYLES } from '../styles';
+import { HUD_STYLES } from './loadHudStyles';
 import { createLeakCheckStatus } from '../types';
 
 function collectTsFiles(dir: string): string[] {

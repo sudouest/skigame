@@ -6,7 +6,7 @@ import { SkiSimulation } from '../../sim/skiSimulation';
 import { createStubSimState } from '../../test/simTestFixtures';
 import { GameUI } from '../gameUi';
 import type { DeviceInputCapabilities } from '../hudFormatting';
-import { HUD_STYLES } from '../styles';
+import { HUD_STYLES } from './loadHudStyles';
 import {
   createLeakCheckStatus,
   createRenderTelemetryStats,
