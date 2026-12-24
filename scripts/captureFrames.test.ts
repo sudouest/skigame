@@ -12,6 +12,7 @@ import {
   BUILTIN_SMOKE_SCENARIOS,
   buildChromiumArgs,
   buildChromiumLibraryPath,
+  buildPlaywrightEnv,
   decodePngToRgba,
   discoverChromiumBinary,
   loadCaptureScenarios,
@@ -250,7 +251,7 @@ describe('scripts/captureFrames horizontal PNG contact-sheet stitching', () => {
 });
 
 describe('scripts/captureFrames Chromium discovery, NixOS libs, and catalog fallback', () => {
-  it('discovers Chromium in priority order and formats args properly for chrome vs headless-shell', () => {
+  it('discovers Chromium in priority order and formats Playwright-compatible SwiftShader args', () => {
     const explicitHit = discoverChromiumBinary({
       explicitPath: '/custom/chrome',
       pathExists: (p) => p === '/custom/chrome',
@@ -259,7 +260,6 @@ describe('scripts/captureFrames Chromium discovery, NixOS libs, and catalog fall
     });
     expect(explicitHit?.binaryPath).toBe('/custom/chrome');
     expect(explicitHit?.isHeadlessShell).toBe(false);
-    expect(buildChromiumArgs('/custom/chrome', '/tmp/u')).toContain('--headless=new');
 
     const pwShellHit = discoverChromiumBinary({
       homeDir: '/home/tester',
@@ -273,8 +273,51 @@ describe('scripts/captureFrames Chromium discovery, NixOS libs, and catalog fall
         '/home/tester/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell',
     });
     expect(pwShellHit?.isHeadlessShell).toBe(true);
-    expect(buildChromiumArgs(pwShellHit!.binaryPath, '/tmp/u')).not.toContain('--headless=new');
-    expect(buildChromiumArgs(pwShellHit!.binaryPath, '/tmp/u')).toContain('--use-angle=swiftshader');
+
+    const args = buildChromiumArgs();
+    expect(args).toEqual(
+      expect.arrayContaining([
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+        '--ignore-gpu-blocklist',
+        '--hide-scrollbars',
+        '--mute-audio',
+      ]),
+    );
+    expect(args).not.toContain('--headless=new');
+    expect(args).not.toContain('--remote-debugging-port=0');
+    expect(args).not.toContain('about:blank');
+    expect(args.some((a) => a.startsWith('--user-data-dir'))).toBe(false);
+    expect(args.some((a) => !a.startsWith('-'))).toBe(false);
+  });
+
+  it('builds a strict Playwright env stripping undefined values and populating LD_LIBRARY_PATH', () => {
+    const tmpStore = fs.mkdtempSync(path.join(os.tmpdir(), 'skigame-pw-env-test-'));
+    try {
+      const nsprLib = path.join(tmpStore, 'abc-nspr-4.35', 'lib');
+      fs.mkdirSync(nsprLib, { recursive: true });
+      fs.writeFileSync(path.join(nsprLib, 'libnspr4.so'), '');
+
+      const env = buildPlaywrightEnv(
+        {
+          PATH: '/usr/bin',
+          EMPTY_VAR: undefined,
+          NIX_LD_LIBRARY_PATH: '/base/lib',
+        },
+        tmpStore,
+      );
+      expect(env.PATH).toBe('/usr/bin');
+      expect('EMPTY_VAR' in env).toBe(false);
+      expect(env.LD_LIBRARY_PATH?.split(path.delimiter)).toEqual(
+        expect.arrayContaining(['/base/lib', nsprLib]),
+      );
+    } finally {
+      fs.rmSync(tmpStore, { recursive: true, force: true });
+    }
   });
 
   it('scans a Nix store directory dynamically for missing Chromium shared libraries', () => {

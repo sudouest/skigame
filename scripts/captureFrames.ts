@@ -5,6 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+  type Request,
+} from 'playwright-core';
+import {
   CAPTURE_GROUPS,
   CAPTURE_VIEWPORTS,
   CAPTURE_VIEWPORT_IDS,
@@ -15,6 +23,7 @@ import {
   type CaptureScenarioSpec,
   type CaptureViewportId,
   type CaptureViewportPreset,
+  type CaptureWindowController,
 } from './captureTypes.ts';
 import {
   decodePngToRgba,
@@ -577,14 +586,33 @@ export function buildChromiumLibraryPath(
 }
 
 /**
- * Constructs verified SwiftShader WebGL2 headless Chromium launch arguments.
+ * Builds a strict `Record<string, string>` environment for `chromium.launch({ env })`,
+ * stripping `undefined` entries and populating `LD_LIBRARY_PATH` via `buildChromiumLibraryPath`.
  */
-export function buildChromiumArgs(binaryPath: string, userDataDir: string): string[] {
-  const args: string[] = [];
-  if (!isHeadlessShellBinary(binaryPath)) {
-    args.push('--headless=new');
+export function buildPlaywrightEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  nixStoreDir = '/nix/store',
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value !== undefined) {
+      env[key] = value;
+    }
   }
-  args.push(
+  const libPath = buildChromiumLibraryPath(baseEnv, nixStoreDir);
+  if (libPath) {
+    env.LD_LIBRARY_PATH = libPath;
+  }
+  return env;
+}
+
+/**
+ * Constructs verified SwiftShader WebGL2 headless Chromium launch arguments
+ * compatible with Playwright (Playwright manages `--remote-debugging-pipe`,
+ * `--user-data-dir`, headless mode, and initial pages).
+ */
+export function buildChromiumArgs(): string[] {
+  return [
     '--no-sandbox',
     '--disable-dev-shm-usage',
     '--disable-gpu',
@@ -594,15 +622,30 @@ export function buildChromiumArgs(binaryPath: string, userDataDir: string): stri
     '--ignore-gpu-blocklist',
     '--hide-scrollbars',
     '--mute-audio',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  );
-  return args;
+  ];
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          void promise.catch(() => undefined);
+          reject(new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 async function allocateFreePort(): Promise<number> {
@@ -706,277 +749,6 @@ async function startViteServer(requestedPort?: number): Promise<SpawnedViteServe
   return { baseUrl, stop };
 }
 
-interface SpawnedChromium {
-  readonly wsEndpoint: string;
-  readonly debugPort: number;
-  readonly stop: () => Promise<void>;
-}
-
-async function launchChromium(spec: ChromiumLaunchSpec): Promise<SpawnedChromium> {
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skigame-capture-chrome-'));
-  const args = buildChromiumArgs(spec.binaryPath, userDataDir);
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  const libPath = buildChromiumLibraryPath(env);
-  if (libPath) {
-    env.LD_LIBRARY_PATH = libPath;
-  }
-
-  const child = spawn(spec.binaryPath, args, {
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  const stop = async (): Promise<void> => {
-    if (child.exitCode === null) {
-      child.kill('SIGTERM');
-      await Promise.race([
-        new Promise<void>((resolve) => child.once('exit', () => resolve())),
-        sleep(1500).then(() => {
-          if (child.exitCode === null) {
-            child.kill('SIGKILL');
-          }
-        }),
-      ]);
-    }
-    fs.rmSync(userDataDir, { recursive: true, force: true });
-  };
-
-  let stderrBuf = '';
-  const wsEndpoint = await new Promise<string>((resolve, reject) => {
-    const cleanupListeners = (): void => {
-      clearTimeout(timer);
-      child.stderr?.off('data', onData);
-      child.off('error', onError);
-      child.off('exit', onExit);
-    };
-
-    const timer = setTimeout(() => {
-      cleanupListeners();
-      reject(new Error(`Timed out waiting for Chromium DevTools endpoint.\nStderr:\n${stderrBuf}`));
-    }, 20000);
-
-    const onData = (chunk: Buffer): void => {
-      stderrBuf += chunk.toString('utf8');
-      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
-      if (match?.[1]) {
-        cleanupListeners();
-        resolve(match[1]);
-      }
-    };
-
-    const onError = (err: Error): void => {
-      cleanupListeners();
-      reject(err);
-    };
-
-    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-      cleanupListeners();
-      reject(
-        new Error(
-          `Chromium exited before DevTools became ready (code=${code}, signal=${signal}).\nStderr:\n${stderrBuf}`,
-        ),
-      );
-    };
-
-    child.stderr?.on('data', onData);
-    child.once('error', onError);
-    child.once('exit', onExit);
-  }).catch(async (err) => {
-    await stop();
-    throw err;
-  });
-
-  const parsedUrl = new URL(wsEndpoint);
-  const debugPort = Number.parseInt(parsedUrl.port, 10);
-  return { wsEndpoint, debugPort, stop };
-}
-
-interface CdpMessage {
-  readonly id?: number;
-  readonly method?: string;
-  readonly params?: Record<string, unknown>;
-  readonly result?: Record<string, unknown>;
-  readonly error?: { readonly code?: number; readonly message?: string };
-}
-
-class CdpClient {
-  private readonly ws: WebSocket;
-  private nextId = 1;
-  private readonly pending = new Map<
-    number,
-    {
-      resolve: (val: Record<string, unknown>) => void;
-      reject: (err: Error) => void;
-      timer: ReturnType<typeof setTimeout>;
-    }
-  >();
-  private readonly eventListeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
-  private closed = false;
-
-  private constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.addEventListener('message', (event) => {
-      let msg: CdpMessage;
-      try {
-        msg = JSON.parse(String(event.data)) as CdpMessage;
-      } catch {
-        return;
-      }
-      if (typeof msg.id === 'number') {
-        const slot = this.pending.get(msg.id);
-        if (!slot) return;
-        this.pending.delete(msg.id);
-        clearTimeout(slot.timer);
-        if (msg.error) {
-          slot.reject(new Error(`CDP error (${msg.error.code ?? '?'}): ${msg.error.message ?? 'unknown'}`));
-        } else {
-          slot.resolve(msg.result ?? {});
-        }
-        return;
-      }
-      if (msg.method) {
-        const listeners = this.eventListeners.get(msg.method);
-        if (listeners) {
-          for (const fn of listeners) {
-            fn(msg.params ?? {});
-          }
-        }
-      }
-    });
-
-    ws.addEventListener('close', () => {
-      this.closed = true;
-      for (const [, slot] of this.pending) {
-        clearTimeout(slot.timer);
-        slot.reject(new Error('CDP WebSocket closed unexpectedly'));
-      }
-      this.pending.clear();
-    });
-  }
-
-  static async connect(wsUrl: string): Promise<CdpClient> {
-    const ws = new WebSocket(wsUrl);
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = (): void => {
-        clearTimeout(timer);
-        ws.removeEventListener('open', onOpen);
-        ws.removeEventListener('error', onError);
-        ws.removeEventListener('close', onClose);
-      };
-      const onOpen = (): void => {
-        cleanup();
-        resolve();
-      };
-      const onError = (): void => {
-        cleanup();
-        reject(new Error(`Failed to open CDP WebSocket at ${wsUrl}`));
-      };
-      const onClose = (): void => {
-        cleanup();
-        reject(new Error(`CDP WebSocket closed before opening at ${wsUrl}`));
-      };
-      const timer = setTimeout(() => {
-        cleanup();
-        try {
-          ws.close();
-        } catch {
-          // Ignore close errors after timeout
-        }
-        reject(new Error(`Timed out connecting to CDP at ${wsUrl}`));
-      }, 10000);
-      ws.addEventListener('open', onOpen, { once: true });
-      ws.addEventListener('error', onError, { once: true });
-      ws.addEventListener('close', onClose, { once: true });
-    });
-    return new CdpClient(ws);
-  }
-
-  on(method: string, handler: (params: Record<string, unknown>) => void): void {
-    let set = this.eventListeners.get(method);
-    if (!set) {
-      set = new Set();
-      this.eventListeners.set(method, set);
-    }
-    set.add(handler);
-  }
-
-  send(
-    method: string,
-    params: Record<string, unknown> = {},
-    timeoutMs = 30000,
-  ): Promise<Record<string, unknown>> {
-    if (this.closed) {
-      return Promise.reject(new Error(`CDP client already closed before '${method}'`));
-    }
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP command '${method}' timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evaluate<T>(expression: string, awaitPromise = true, timeoutMs = 45000): Promise<T> {
-    const res = await this.send(
-      'Runtime.evaluate',
-      {
-        expression,
-        awaitPromise,
-        returnByValue: true,
-      },
-      timeoutMs,
-    );
-    const exception = res.exceptionDetails as
-      | { text?: string; exception?: { description?: string } }
-      | undefined;
-    if (exception) {
-      const detail = exception.exception?.description || exception.text || 'Runtime evaluation error';
-      throw new Error(`Page evaluation failed: ${detail}`);
-    }
-    const result = res.result as { value?: T } | undefined;
-    return result?.value as T;
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      this.ws.close();
-    } catch {
-      // Ignore close errors
-    }
-  }
-}
-
-async function resolvePageTargetWsUrl(debugPort: number): Promise<string> {
-  const listUrl = `http://127.0.0.1:${debugPort}/json/list`;
-  const resp = await fetch(listUrl);
-  if (!resp.ok) {
-    throw new Error(`Failed to query CDP target list at ${listUrl} (HTTP ${resp.status})`);
-  }
-  const targets = (await resp.json()) as Array<{
-    readonly type?: string;
-    readonly webSocketDebuggerUrl?: string;
-  }>;
-  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-  if (pageTarget?.webSocketDebuggerUrl) {
-    return pageTarget.webSocketDebuggerUrl;
-  }
-  const createResp = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, {
-    method: 'PUT',
-  });
-  if (createResp.ok) {
-    const created = (await createResp.json()) as { readonly webSocketDebuggerUrl?: string };
-    if (created.webSocketDebuggerUrl) {
-      return created.webSocketDebuggerUrl;
-    }
-  }
-  throw new Error(`No inspectable CDP page target available on port ${debugPort}`);
-}
-
 function appendCaptureQueryParam(baseUrl: string): string {
   const u = new URL(validateHttpBaseUrl(baseUrl));
   u.searchParams.set('capture', '1');
@@ -1061,25 +833,36 @@ async function runCaptureCli(argv: readonly string[]): Promise<void> {
   fs.mkdirSync(outDirAbs, { recursive: true });
 
   let viteServer: SpawnedViteServer | null = null;
-  let chromium: SpawnedChromium | null = null;
-  let cdp: CdpClient | null = null;
-  let cleaningUp = false;
+  let browser: Browser | null = null;
+  let context: BrowserContext | null = null;
+  let cdpSession: CDPSession | null = null;
+  let cleanupPromise: Promise<void> | null = null;
 
-  const cleanup = async (): Promise<void> => {
-    if (cleaningUp) return;
-    cleaningUp = true;
-    cdp?.close();
-    cdp = null;
-    if (chromium) {
-      const c = chromium;
-      chromium = null;
-      await c.stop();
-    }
-    if (viteServer) {
-      const v = viteServer;
-      viteServer = null;
-      await v.stop();
-    }
+  const cleanup = (): Promise<void> => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      if (cdpSession) {
+        const session = cdpSession;
+        cdpSession = null;
+        await session.detach().catch(() => undefined);
+      }
+      if (context) {
+        const ctx = context;
+        context = null;
+        await ctx.close().catch(() => undefined);
+      }
+      if (browser) {
+        const b = browser;
+        browser = null;
+        await b.close().catch(() => undefined);
+      }
+      if (viteServer) {
+        const v = viteServer;
+        viteServer = null;
+        await v.stop();
+      }
+    })();
+    return cleanupPromise;
   };
 
   const onSignal = (sig: NodeJS.Signals): void => {
@@ -1104,73 +887,64 @@ async function runCaptureCli(argv: readonly string[]): Promise<void> {
     console.log(
       `[capture] Launching Chromium (${chromiumSpec.source}: ${chromiumSpec.binaryPath}) -> ${captureUrl}`,
     );
-    chromium = await launchChromium(chromiumSpec);
-    const pageWsUrl = await resolvePageTargetWsUrl(chromium.debugPort);
-    cdp = await CdpClient.connect(pageWsUrl);
-
-    const activeErrors: string[] = [];
-    const inFlightLocal = new Set<string>();
-
-    cdp.on('Runtime.exceptionThrown', (params) => {
-      const details = params.exceptionDetails as
-        | { text?: string; exception?: { description?: string } }
-        | undefined;
-      activeErrors.push(details?.exception?.description || details?.text || 'Uncaught page exception');
-    });
-    cdp.on('Log.entryAdded', (params) => {
-      const entry = params.entry as { level?: string; text?: string } | undefined;
-      if (entry?.level === 'error' && entry.text) {
-        activeErrors.push(entry.text);
-      }
-    });
-    cdp.on('Network.requestWillBeSent', (params) => {
-      const reqId = typeof params.requestId === 'string' ? params.requestId : null;
-      const req = params.request as { url?: string } | undefined;
-      if (reqId && req?.url && req.url.startsWith(localOrigin)) {
-        inFlightLocal.add(reqId);
-      }
-    });
-    cdp.on('Network.loadingFinished', (params) => {
-      const reqId = typeof params.requestId === 'string' ? params.requestId : null;
-      if (reqId) inFlightLocal.delete(reqId);
-    });
-    cdp.on('Network.loadingFailed', (params) => {
-      const reqId = typeof params.requestId === 'string' ? params.requestId : null;
-      if (reqId) inFlightLocal.delete(reqId);
-    });
-
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('Log.enable');
-    await cdp.send('Network.enable');
-    await cdp.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    browser = await chromium.launch({
+      executablePath: chromiumSpec.binaryPath,
+      args: buildChromiumArgs(),
+      env: buildPlaywrightEnv(),
+      headless: true,
+      handleSIGINT: false,
+      handleSIGTERM: false,
     });
 
     const initialVp = CAPTURE_VIEWPORTS.desktop;
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: initialVp.width,
-      height: initialVp.height,
+    context = await browser.newContext({
+      viewport: { width: initialVp.width, height: initialVp.height },
       deviceScaleFactor: initialVp.deviceScaleFactor,
-      mobile: initialVp.mobile,
+      isMobile: initialVp.mobile,
+      hasTouch: initialVp.mobile,
+      reducedMotion: 'reduce',
     });
-    let currentViewportKey = `${initialVp.width}x${initialVp.height}@${initialVp.deviceScaleFactor}`;
+    const page: Page = await context.newPage();
+    cdpSession = await context.newCDPSession(page);
 
-    await cdp.send('Page.navigate', { url: captureUrl });
+    const activeErrors: string[] = [];
+    const inFlightLocal = new Set<Request>();
+
+    page.on('pageerror', (err) => {
+      activeErrors.push(err.stack || err.message || String(err));
+    });
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        activeErrors.push(msg.text());
+      }
+    });
+    page.on('request', (req) => {
+      if (req.url().startsWith(localOrigin)) {
+        inFlightLocal.add(req);
+      }
+    });
+    page.on('requestfinished', (req) => {
+      inFlightLocal.delete(req);
+    });
+    page.on('requestfailed', (req) => {
+      inFlightLocal.delete(req);
+    });
+
+    let currentViewportKey = `${initialVp.width}x${initialVp.height}@${initialVp.deviceScaleFactor}:${initialVp.mobile}`;
+
+    await page.goto(captureUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
     // Wait for __SKIGAME_CAPTURE__.ready === true (and fail fast if boot error card rendered)
     const readyDeadline = Date.now() + 30000;
     let bootReady = false;
     while (Date.now() < readyDeadline) {
-      const probe = await cdp.evaluate<{ ready: boolean; bootError: string | null }>(
-        `(() => {
-          const cap = window.__SKIGAME_CAPTURE__;
-          if (cap && cap.ready === true) return { ready: true, bootError: null };
-          const alert = document.querySelector('[role="alert"]');
-          return { ready: false, bootError: alert ? alert.textContent : null };
-        })()`,
-        false,
-      );
+      const probe = await page.evaluate((): { ready: boolean; bootError: string | null } => {
+        const cap = (window as unknown as { __SKIGAME_CAPTURE__?: CaptureWindowController })
+          .__SKIGAME_CAPTURE__;
+        if (cap && cap.ready === true) return { ready: true, bootError: null };
+        const alert = document.querySelector('[role="alert"]');
+        return { ready: false, bootError: alert ? alert.textContent : null };
+      });
       if (probe?.bootError) {
         throw new Error(`App rendered boot error card: ${probe.bootError.trim()}`);
       }
@@ -1205,6 +979,22 @@ async function runCaptureCli(argv: readonly string[]): Promise<void> {
       0,
     );
     let completed = 0;
+    const screenshotOpts = { type: 'png', animations: 'allow', timeout: 30000 } as const;
+    const activeCdpSession = cdpSession;
+    const captureViewportPng = async (vp: CaptureViewportPreset): Promise<Buffer> => {
+      // Chromium applies Emulation.setDeviceMetricsOverride's deviceScaleFactor per CDP session:
+      // Playwright's internal session keeps initialVp's immutable (deviceScaleFactor, isMobile),
+      // so capture via our override CDPSession whenever DPR/mobile differs from initialVp.
+      if (vp.deviceScaleFactor !== initialVp.deviceScaleFactor || vp.mobile !== initialVp.mobile) {
+        const shot = await withTimeout(
+          activeCdpSession.send('Page.captureScreenshot', { format: 'png' }),
+          30000,
+          'Page.captureScreenshot',
+        );
+        return Buffer.from(shot.data, 'base64');
+      }
+      return page.screenshot(screenshotOpts);
+    };
 
     for (const scenario of selected) {
       const viewports = resolveScenarioViewports(scenario, args.viewportArg);
@@ -1212,25 +1002,36 @@ async function runCaptureCli(argv: readonly string[]): Promise<void> {
         const startedAt = Date.now();
         activeErrors.length = 0;
 
-        const vpKey = `${vp.width}x${vp.height}@${vp.deviceScaleFactor}`;
+        const vpKey = `${vp.width}x${vp.height}@${vp.deviceScaleFactor}:${vp.mobile}`;
         if (vpKey !== currentViewportKey) {
-          await cdp.send('Emulation.setDeviceMetricsOverride', {
+          await page.setViewportSize({ width: vp.width, height: vp.height });
+          await activeCdpSession.send('Emulation.setDeviceMetricsOverride', {
             width: vp.width,
             height: vp.height,
             deviceScaleFactor: vp.deviceScaleFactor,
             mobile: vp.mobile,
           });
-          await cdp.evaluate(
-            `window.__SKIGAME_CAPTURE__.setViewport(${vp.width}, ${vp.height})`,
-            false,
+          await page.evaluate(
+            ({ width, height }) => {
+              const cap = (window as unknown as { __SKIGAME_CAPTURE__?: CaptureWindowController })
+                .__SKIGAME_CAPTURE__;
+              if (!cap) throw new Error('window.__SKIGAME_CAPTURE__ is not initialized');
+              cap.setViewport(width, height);
+            },
+            { width: vp.width, height: vp.height },
           );
           currentViewportKey = vpKey;
         }
 
-        const applyRes = await cdp.evaluate<CaptureApplyResult>(
-          `window.__SKIGAME_CAPTURE__.applyScenario(${JSON.stringify(scenario)})`,
-          true,
+        const applyRes: CaptureApplyResult = await withTimeout(
+          page.evaluate((spec) => {
+            const cap = (window as unknown as { __SKIGAME_CAPTURE__?: CaptureWindowController })
+              .__SKIGAME_CAPTURE__;
+            if (!cap) throw new Error('window.__SKIGAME_CAPTURE__ is not initialized');
+            return cap.applyScenario(spec);
+          }, scenario),
           60000,
+          `applyScenario(${scenario.id})`,
         );
 
         const stripSpec = scenario.strip;
@@ -1243,24 +1044,34 @@ async function runCaptureCli(argv: readonly string[]): Promise<void> {
 
         if (isStrip && stripSpec) {
           const framePngs: Buffer[] = [];
-          const shot0 = await cdp.send('Page.captureScreenshot', { format: 'png' });
-          framePngs.push(Buffer.from(String(shot0.data ?? ''), 'base64'));
+          framePngs.push(await captureViewportPng(vp));
 
           for (let f = 1; f < stripSpec.frames; f++) {
-            const stepRes = await cdp.evaluate<CaptureApplyResult>(
-              `window.__SKIGAME_CAPTURE__.stepStripFrame(${stripSpec.stepTicksBetweenFrames}, ${stripSpec.steer ?? 0}, ${Boolean(stripSpec.brake)})`,
-              true,
+            const stepRes: CaptureApplyResult = await withTimeout(
+              page.evaluate(
+                ({ ticks, steer, brake }) => {
+                  const cap = (
+                    window as unknown as { __SKIGAME_CAPTURE__?: CaptureWindowController }
+                  ).__SKIGAME_CAPTURE__;
+                  if (!cap) throw new Error('window.__SKIGAME_CAPTURE__ is not initialized');
+                  return cap.stepStripFrame(ticks, steer, brake);
+                },
+                {
+                  ticks: stripSpec.stepTicksBetweenFrames,
+                  steer: stripSpec.steer ?? 0,
+                  brake: Boolean(stripSpec.brake),
+                },
+              ),
               45000,
+              `stepStripFrame(${scenario.id}, frame=${f})`,
             );
             finalTelemetry = stepRes.telemetry;
             totalFlushSteps += stepRes.flushSteps;
-            const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-            framePngs.push(Buffer.from(String(shot.data ?? ''), 'base64'));
+            framePngs.push(await captureViewportPng(vp));
           }
           finalPng = await stitchHorizontalStripPng(framePngs, 4);
         } else {
-          const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-          finalPng = Buffer.from(String(shot.data ?? ''), 'base64');
+          finalPng = await captureViewportPng(vp);
         }
 
         const fileName = `${scenario.id}__${vp.id}.png`;
