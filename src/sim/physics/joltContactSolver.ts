@@ -1533,115 +1533,77 @@ export class JoltContactSolver implements WorldContactSolver {
     return Math.abs(-rx * mdz + rz * mdx) <= CORRIDOR_HALF_WIDTH_M ? 1 : 0;
   }
 
+  private shouldSpawnBubbleSlot(
+    slotMap: Int32Array,
+    idx: number,
+    dx: number,
+    dz: number,
+    enterRadiusSq: number,
+    exitRadiusSq: number,
+  ): boolean {
+    const distSq = dx * dx + dz * dz;
+    const existingSlot = slotMap[idx]!;
+    if (existingSlot >= 0) {
+      if (distSq > exitRadiusSq) {
+        this.removeBubbleSlot(existingSlot);
+        slotMap[idx] = -1;
+      }
+      return false;
+    }
+    return distSq <= enterRadiusSq;
+  }
+
   private syncStaticBubble(skierX: number, skierZ: number, pools: EntityPools): void {
     const hazards = pools.hazards;
     for (let i = 0; i < hazards.count; i++) {
-      const dx = hazards.posX[i]! - skierX;
-      const dz = hazards.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
-      const existingSlot = this.hazardSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > BUBBLE_EXIT_RADIUS_SQ) {
-          this.removeBubbleSlot(existingSlot);
-          this.hazardSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= BUBBLE_ENTER_RADIUS_SQ) {
-        const def = getHazardDef(hazards.defIds[i]!);
-        const shapeKind = def?.collider.shape ?? 'cylinder';
-        const r = Math.max(0.1, hazards.radius[i]!);
-        const h = Math.max(0.2, hazards.height[i]!);
-        const shape =
-          shapeKind === 'box' ? this.getOrCreateBoxShape(r, h) : this.getOrCreateCylinderShape(r, h);
-        this.setQuatFromYawPitch(hazards.yawRad[i]!, 0, this.scratchQuat);
-        const slotIdx = this.addBubbleBody(
-          KIND_HAZARD,
-          i,
-          shape,
-          hazards.posX[i]!,
-          hazards.posY[i]!,
-          hazards.posZ[i]!,
-          h * 0.5,
-          this.scratchQuat,
-          this.jolt.EMotionType_Static,
-          this.worldSlot.staticLayer,
-          r,
-        );
-        this.hazardSlotToBubble[i] = slotIdx;
+      if (!this.shouldSpawnBubbleSlot(this.hazardSlotToBubble, i, hazards.posX[i]! - skierX, hazards.posZ[i]! - skierZ, BUBBLE_ENTER_RADIUS_SQ, BUBBLE_EXIT_RADIUS_SQ)) {
+        continue;
       }
+      const def = getHazardDef(hazards.defIds[i]!);
+      const r = Math.max(0.1, hazards.radius[i]!);
+      const h = Math.max(0.2, hazards.height[i]!);
+      const shape = (def?.collider.shape ?? 'cylinder') === 'box' ? this.getOrCreateBoxShape(r, h) : this.getOrCreateCylinderShape(r, h);
+      this.setQuatFromYawPitch(hazards.yawRad[i]!, 0, this.scratchQuat);
+      this.hazardSlotToBubble[i] = this.addBubbleBody(
+        KIND_HAZARD, i, shape, hazards.posX[i]!, hazards.posY[i]!, hazards.posZ[i]!, h * 0.5,
+        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, r,
+      );
     }
 
     const ramps = pools.ramps;
     for (let i = 0; i < ramps.count; i++) {
-      const dx = ramps.posX[i]! - skierX;
-      const dz = ramps.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
-      const existingSlot = this.rampSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > BUBBLE_EXIT_RADIUS_SQ) {
-          this.removeBubbleSlot(existingSlot);
-          this.rampSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= BUBBLE_ENTER_RADIUS_SQ) {
-        const w = Math.max(0.5, ramps.width[i]!);
-        const h = Math.max(0.2, ramps.height[i]!);
-        const l = Math.max(0.5, ramps.length[i]!);
-        const shape = this.getOrCreateRampWedgeShape(w, h, l);
-        this.setQuatFromYawPitch(ramps.yawRad[i]!, ramps.pitchRad[i]!, this.scratchQuat);
-        const slotIdx = this.addBubbleBody(
-          KIND_RAMP,
-          i,
-          shape,
-          ramps.posX[i]!,
-          ramps.posY[i]!,
-          ramps.posZ[i]!,
-          0,
-          this.scratchQuat,
-          this.jolt.EMotionType_Static,
-          this.worldSlot.staticLayer,
-          Math.hypot(w * 0.5, l * 0.5),
-        );
-        this.rampSlotToBubble[i] = slotIdx;
+      if (!this.shouldSpawnBubbleSlot(this.rampSlotToBubble, i, ramps.posX[i]! - skierX, ramps.posZ[i]! - skierZ, BUBBLE_ENTER_RADIUS_SQ, BUBBLE_EXIT_RADIUS_SQ)) {
+        continue;
       }
+      const w = Math.max(0.5, ramps.width[i]!);
+      const h = Math.max(0.2, ramps.height[i]!);
+      const l = Math.max(0.5, ramps.length[i]!);
+      const shape = this.getOrCreateRampWedgeShape(w, h, l);
+      this.setQuatFromYawPitch(ramps.yawRad[i]!, ramps.pitchRad[i]!, this.scratchQuat);
+      this.rampSlotToBubble[i] = this.addBubbleBody(
+        KIND_RAMP, i, shape, ramps.posX[i]!, ramps.posY[i]!, ramps.posZ[i]!, 0,
+        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, Math.hypot(w * 0.5, l * 0.5),
+      );
     }
 
     const structures = pools.structures;
     for (let i = 0; i < structures.count; i++) {
-      const dx = structures.posX[i]! - skierX;
-      const dz = structures.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
       const boundR = Math.max(0.5, structures.boundingRadius[i]!);
       const enterR = BUBBLE_ENTER_RADIUS_M + boundR;
       const exitR = BUBBLE_EXIT_RADIUS_M + boundR;
-      const existingSlot = this.structureSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > exitR * exitR) {
-          this.removeBubbleSlot(existingSlot);
-          this.structureSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= enterR * enterR) {
-        const hw = Math.max(0.2, structures.halfWidth[i]!);
-        const hd = Math.max(0.2, structures.halfDepth[i]!);
-        const h = Math.max(0.5, structures.height[i]!);
-        const skirt = Math.max(0, structures.skirtDepth[i]!);
-        const halfH = (h + skirt) * 0.5;
-        const centerOffsetY = (h - skirt) * 0.5;
-        const shape = this.getOrCreateOrientedBoxShape(hw, halfH, hd);
-        this.setQuatFromYawPitch(structures.yawRad[i]!, 0, this.scratchQuat);
-        const slotIdx = this.addBubbleBody(
-          KIND_STRUCTURE,
-          i,
-          shape,
-          structures.posX[i]!,
-          structures.posY[i]!,
-          structures.posZ[i]!,
-          centerOffsetY,
-          this.scratchQuat,
-          this.jolt.EMotionType_Static,
-          this.worldSlot.staticLayer,
-          boundR,
-        );
-        this.structureSlotToBubble[i] = slotIdx;
+      if (!this.shouldSpawnBubbleSlot(this.structureSlotToBubble, i, structures.posX[i]! - skierX, structures.posZ[i]! - skierZ, enterR * enterR, exitR * exitR)) {
+        continue;
       }
+      const hw = Math.max(0.2, structures.halfWidth[i]!);
+      const hd = Math.max(0.2, structures.halfDepth[i]!);
+      const h = Math.max(0.5, structures.height[i]!);
+      const skirt = Math.max(0, structures.skirtDepth[i]!);
+      const shape = this.getOrCreateOrientedBoxShape(hw, (h + skirt) * 0.5, hd);
+      this.setQuatFromYawPitch(structures.yawRad[i]!, 0, this.scratchQuat);
+      this.structureSlotToBubble[i] = this.addBubbleBody(
+        KIND_STRUCTURE, i, shape, structures.posX[i]!, structures.posY[i]!, structures.posZ[i]!, (h - skirt) * 0.5,
+        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, boundR,
+      );
     }
   }
 
@@ -1657,34 +1619,16 @@ export class JoltContactSolver implements WorldContactSolver {
       }
     }
     for (let i = 0; i < creatures.count; i++) {
-      const dx = creatures.posX[i]! - skierX;
-      const dz = creatures.posZ[i]! - skierZ;
-      const distSq = dx * dx + dz * dz;
-      const existingSlot = this.creatureSlotToBubble[i]!;
-      if (existingSlot >= 0) {
-        if (distSq > BUBBLE_EXIT_RADIUS_SQ) {
-          this.removeBubbleSlot(existingSlot);
-          this.creatureSlotToBubble[i] = -1;
-        }
-      } else if (distSq <= BUBBLE_ENTER_RADIUS_SQ) {
-        const r = Math.max(0.2, creatures.radius[i]!);
-        const h = Math.max(r * 2 + 0.1, creatures.height[i]!);
-        const shape = this.getOrCreateCapsuleShape(r, h);
-        const slotIdx = this.addBubbleBody(
-          KIND_CREATURE,
-          i,
-          shape,
-          creatures.posX[i]!,
-          creatures.posY[i]!,
-          creatures.posZ[i]!,
-          h * 0.5,
-          this.identityQuat,
-          this.jolt.EMotionType_Kinematic,
-          this.worldSlot.movingLayer,
-          r,
-        );
-        this.creatureSlotToBubble[i] = slotIdx;
+      if (!this.shouldSpawnBubbleSlot(this.creatureSlotToBubble, i, creatures.posX[i]! - skierX, creatures.posZ[i]! - skierZ, BUBBLE_ENTER_RADIUS_SQ, BUBBLE_EXIT_RADIUS_SQ)) {
+        continue;
       }
+      const r = Math.max(0.2, creatures.radius[i]!);
+      const h = Math.max(r * 2 + 0.1, creatures.height[i]!);
+      const shape = this.getOrCreateCapsuleShape(r, h);
+      this.creatureSlotToBubble[i] = this.addBubbleBody(
+        KIND_CREATURE, i, shape, creatures.posX[i]!, creatures.posY[i]!, creatures.posZ[i]!, h * 0.5,
+        this.identityQuat, this.jolt.EMotionType_Kinematic, this.worldSlot.movingLayer, r,
+      );
     }
   }
 
@@ -1900,19 +1844,9 @@ export class JoltContactSolver implements WorldContactSolver {
   }
 
   private getOrCreateBoxShape(radius: number, height: number): JoltNS.Shape {
-    const key = `box:${Math.round(radius * 1000)}:${Math.round(height * 1000)}`;
-    const cached = this.shapeCache.get(key);
-    if (cached) return cached;
-
     const halfH = Math.max(0.05, height * 0.5);
     const halfD = Math.min(radius, Math.max(0.25, halfH));
-    const convexR = Math.min(0.05, radius * 0.5, halfH * 0.5, halfD * 0.5);
-    const ext = new this.jolt.Vec3(radius, halfH, halfD);
-    const shape = new this.jolt.BoxShape(ext, convexR);
-    this.jolt.destroy(ext);
-    shape.AddRef();
-    this.shapeCache.set(key, shape);
-    return shape;
+    return this.getOrCreateOrientedBoxShape(radius, halfH, halfD);
   }
 
   private getOrCreateOrientedBoxShape(

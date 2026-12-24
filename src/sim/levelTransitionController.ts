@@ -1,5 +1,5 @@
 import type { EventBus } from '../core/eventBus';
-import { clamp, lerp, smoothstep, smootherstep } from '../core/math';
+import { clamp } from '../core/math';
 import { LEVEL_TRANSITION_TUNING, type GoalGateChoice } from '../content/campaignLevels';
 import type {
   CampaignController,
@@ -14,6 +14,13 @@ import {
   type PlayerIntent,
   type SimEventMap,
 } from './contracts';
+import {
+  evaluateAngelCameraWeight,
+  evaluateWhiteoutClosingIntensity,
+  evaluateWhiteoutOpeningFrame,
+  evaluateWhiteoutTailIntensity,
+  type WhiteoutOpeningSample,
+} from './transitionCurves';
 
 /**
  * Pure headless whiteout-and-angels and arrival-banner transition state machine
@@ -37,6 +44,11 @@ export class LevelTransitionController {
   private whiteoutTailSec = 0;
   private lastCommittedGoalSegmentId = -1;
   private readonly intentScratch = createMutablePlayerIntent();
+  private readonly openingSampleScratch: WhiteoutOpeningSample = {
+    whiteout: 0,
+    daylight: 0,
+    dropAltitudeM: 0,
+  };
 
   private readonly evLevelTimedOut = {
     levelNumber: 1,
@@ -88,9 +100,7 @@ export class LevelTransitionController {
 
   getAngelCameraWeight(campaignController: CampaignController): number {
     const tr = campaignController.state.transition;
-    if (tr.angelPhase !== 'descending') return 0;
-    if (this.phase === 'hold' || tr.angelProgress < 0.70) return 1;
-    return 1 - smootherstep(0.70, 1.0, tr.angelProgress);
+    return evaluateAngelCameraWeight(this.phase, tr.angelPhase, tr.angelProgress);
   }
 
   cancel(campaignController: CampaignController): void {
@@ -194,11 +204,10 @@ export class LevelTransitionController {
     return transition;
   }
 
-  beginChapterBanner(
+  private resetBannerState(
+    kind: LevelTransitionKind,
     campaignController: CampaignController,
-    kind: 'next' | 'replay' | 'restart' = 'next',
   ): void {
-    const c = campaignController.state;
     this.phase = 'opening';
     this.kind = kind;
     this.theme = 'dawn_banner';
@@ -212,6 +221,17 @@ export class LevelTransitionController {
     this.whiteoutTailActive = false;
     this.whiteoutTailElapsedSec = 0;
     this.whiteoutTailSec = 0;
+    campaignController.setTransitionWhiteout(0);
+    campaignController.setTransitionWhiteoutDaylight(0);
+    campaignController.setTransitionAngelState('none', 0, 0);
+  }
+
+  beginChapterBanner(
+    campaignController: CampaignController,
+    kind: 'next' | 'replay' | 'restart' = 'next',
+  ): void {
+    const c = campaignController.state;
+    this.resetBannerState(kind, campaignController);
     campaignController.setTransitionContext(
       kind,
       'dawn_banner',
@@ -222,9 +242,6 @@ export class LevelTransitionController {
       c.attemptNumber,
       campaignController.getSnapshot().score,
     );
-    campaignController.setTransitionWhiteout(0);
-    campaignController.setTransitionWhiteoutDaylight(0);
-    campaignController.setTransitionAngelState('none', 0, 0);
     campaignController.setTransitionFrame('opening', 'banner', 0);
   }
 
@@ -233,22 +250,7 @@ export class LevelTransitionController {
     transition: GoalGateTransition,
     campaignController: CampaignController,
   ): void {
-    this.phase = 'opening';
-    this.kind = transition.kind === 'enter_endless' ? 'endless' : choice;
-    this.theme = 'dawn_banner';
-    this.elapsedSec = 0;
-    this.closingSec = 0;
-    this.holdSec = 0;
-    this.openingSec = LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
-    this.angelDepartActive = false;
-    this.angelDepartElapsedSec = 0;
-    this.angelDepartSec = 0;
-    this.whiteoutTailActive = false;
-    this.whiteoutTailElapsedSec = 0;
-    this.whiteoutTailSec = 0;
-    campaignController.setTransitionWhiteout(0);
-    campaignController.setTransitionWhiteoutDaylight(0);
-    campaignController.setTransitionAngelState('none', 0, 0);
+    this.resetBannerState(transition.kind === 'enter_endless' ? 'endless' : choice, campaignController);
 
     if (transition.kind === 'enter_endless') {
       campaignController.setTransitionContext(
@@ -347,16 +349,11 @@ export class LevelTransitionController {
       campaignController.setTransitionAngelState('departing', 0, 0);
       return false;
     }
-    const openS = smoothstep(0.05, 1.0, openP);
-    const clearT = 1 - Math.pow(1 - openS, 1.4);
-    const whiteout = lerp(1, LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual, clearT);
-    const daylight = smootherstep(0.04, 0.40, openP);
-    const normDesc = clamp(openP / 0.96, 0, 1);
-    const dropAlt = LEVEL_TRANSITION_TUNING.angelDropHeightM * Math.pow(1 - normDesc, 2.35);
+    const sample = evaluateWhiteoutOpeningFrame(openP, this.openingSampleScratch);
     campaignController.setTransitionFrame('opening', 'angels', openP);
-    campaignController.setTransitionWhiteout(whiteout);
-    campaignController.setTransitionWhiteoutDaylight(daylight);
-    campaignController.setTransitionAngelState('descending', openP, dropAlt);
+    campaignController.setTransitionWhiteout(sample.whiteout);
+    campaignController.setTransitionWhiteoutDaylight(sample.daylight);
+    campaignController.setTransitionAngelState('descending', openP, sample.dropAltitudeM);
     return true;
   }
 
@@ -416,9 +413,7 @@ export class LevelTransitionController {
           0,
           1,
         );
-        const whiteout =
-          LEVEL_TRANSITION_TUNING.whiteoutTouchdownResidual * (1 - smoothstep(0, 1, tailP));
-        campaignController.setTransitionWhiteout(whiteout);
+        campaignController.setTransitionWhiteout(evaluateWhiteoutTailIntensity(tailP));
       }
     }
 
@@ -454,7 +449,7 @@ export class LevelTransitionController {
       return true;
     }
     campaignController.setTransitionFrame('closing', 'whiteout', closeP);
-    campaignController.setTransitionWhiteout(smootherstep(0, 1, closeP));
+    campaignController.setTransitionWhiteout(evaluateWhiteoutClosingIntensity(closeP));
     campaignController.setTransitionWhiteoutDaylight(0);
     return false;
   }

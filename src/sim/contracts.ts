@@ -1353,3 +1353,11 @@ export interface SimEventMap {
 }
 
 export type SimEvents = SimEventMap;
+
+export {
+  evaluateAngelCameraWeight,
+  evaluateWhiteoutClosingIntensity,
+  evaluateWhiteoutOpeningFrame,
+  evaluateWhiteoutTailIntensity,
+  type WhiteoutOpeningSample,
+} from './transitionCurves';

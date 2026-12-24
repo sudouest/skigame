@@ -174,6 +174,19 @@ export function evaluateAlpineUndulation(absX: number, absZ: number): number {
   );
 }
 
+export function aabbDistSqXZ(
+  wx: number,
+  wz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): number {
+  const dx = wx < minX ? minX - wx : wx > maxX ? wx - maxX : 0;
+  const dz = wz < minZ ? minZ - wz : wz > maxZ ? wz - maxZ : 0;
+  return dx * dx + dz * dz;
+}
+
 export function resolveLandscape(spine: SpineView): LandscapeProfile {
   return spine.landscape ?? getStageDef(spine.stageId)?.landscape ?? STAGE_SUNNY_BLUE.landscape;
 }

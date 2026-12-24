@@ -30,6 +30,68 @@ export type PoolSwapRemoveCallback = (
   movedFromIdx: number,
 ) => void;
 
+type NumericPoolCol = Float32Array | Int32Array | Uint8Array | Uint16Array | Int8Array;
+
+interface PoolCopySchema {
+  readonly numeric: readonly NumericPoolCol[];
+  readonly strings?: readonly string[][];
+}
+
+function swapRemovePoolRow(pool: { count: number }, schema: PoolCopySchema, idx: number): number {
+  const last = --pool.count;
+  if (idx !== last) {
+    const numCols = schema.numeric;
+    for (let c = 0; c < numCols.length; c++) {
+      const col = numCols[c]!;
+      col[idx] = col[last]!;
+    }
+    const strCols = schema.strings;
+    if (strCols !== undefined) {
+      for (let c = 0; c < strCols.length; c++) {
+        const col = strCols[c]!;
+        col[idx] = col[last]!;
+      }
+    }
+  }
+  return last;
+}
+
+function prunePoolBySegment(
+  pool: { count: number; readonly segmentIds: Int32Array },
+  schema: PoolCopySchema,
+  segmentId: number,
+  pruneKind?: PoolPruneKind,
+  onSwapRemove?: PoolSwapRemoveCallback,
+): void {
+  let i = 0;
+  while (i < pool.count) {
+    if (pool.segmentIds[i] === segmentId) {
+      const last = swapRemovePoolRow(pool, schema, i);
+      if (pruneKind !== undefined && onSwapRemove !== undefined) {
+        onSwapRemove(pruneKind, i, last);
+      }
+    } else {
+      i++;
+    }
+  }
+}
+
+function shiftPoolXYZ(
+  count: number,
+  x: Float32Array,
+  y: Float32Array,
+  z: Float32Array,
+  dx: number,
+  dy: number,
+  dz: number,
+): void {
+  for (let i = 0; i < count; i++) {
+    x[i] = x[i]! - dx;
+    y[i] = y[i]! - dy;
+    z[i] = z[i]! - dz;
+  }
+}
+
 export class HazardPool implements HazardPoolView {
   count = 0;
   readonly capacity: number;
@@ -47,6 +109,7 @@ export class HazardPool implements HazardPoolView {
   readonly height: Float32Array;
   readonly triggered: Uint8Array;
   readonly lethalFlags: Uint8Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_HAZARDS) {
     this.capacity = capacity;
@@ -64,6 +127,14 @@ export class HazardPool implements HazardPoolView {
     this.height = new Float32Array(capacity);
     this.triggered = new Uint8Array(capacity);
     this.lethalFlags = new Uint8Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ,
+        this.normalX, this.normalY, this.normalZ, this.yawRad,
+        this.scale, this.radius, this.height, this.triggered, this.lethalFlags,
+      ],
+    };
   }
 
   add(
@@ -101,48 +172,15 @@ export class HazardPool implements HazardPoolView {
   }
 
   pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
-    let i = 0;
-    while (i < this.count) {
-      if (this.segmentIds[i] === segmentId) {
-        const movedFromIdx = this.count - 1;
-        this.swapRemove(i);
-        onSwapRemove?.('hazard', i, movedFromIdx);
-      } else {
-        i++;
-      }
-    }
+    prunePoolBySegment(this, this.copySchema, segmentId, 'hazard', onSwapRemove);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.count; i++) {
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
-    }
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
   }
 
   clear(): void {
     this.count = 0;
-  }
-
-  private swapRemove(idx: number): void {
-    const last = --this.count;
-    if (idx !== last) {
-      this.defIds[idx] = this.defIds[last]!;
-      this.segmentIds[idx] = this.segmentIds[last]!;
-      this.posX[idx] = this.posX[last]!;
-      this.posY[idx] = this.posY[last]!;
-      this.posZ[idx] = this.posZ[last]!;
-      this.normalX[idx] = this.normalX[last]!;
-      this.normalY[idx] = this.normalY[last]!;
-      this.normalZ[idx] = this.normalZ[last]!;
-      this.yawRad[idx] = this.yawRad[last]!;
-      this.scale[idx] = this.scale[last]!;
-      this.radius[idx] = this.radius[last]!;
-      this.height[idx] = this.height[last]!;
-      this.triggered[idx] = this.triggered[last]!;
-      this.lethalFlags[idx] = this.lethalFlags[last]!;
-    }
   }
 }
 
@@ -159,6 +197,7 @@ export class PresentPool implements PresentPoolView {
   readonly normalZ: Float32Array;
   readonly bobPhase: Float32Array;
   readonly collected: Uint8Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_PRESENTS) {
     this.capacity = capacity;
@@ -172,6 +211,13 @@ export class PresentPool implements PresentPoolView {
     this.normalZ = new Float32Array(capacity);
     this.bobPhase = new Float32Array(capacity);
     this.collected = new Uint8Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ,
+        this.normalX, this.normalY, this.normalZ, this.bobPhase, this.collected,
+      ],
+    };
   }
 
   add(
@@ -201,34 +247,11 @@ export class PresentPool implements PresentPoolView {
   }
 
   pruneBySegment(segmentId: number): void {
-    let i = 0;
-    while (i < this.count) {
-      if (this.segmentIds[i] === segmentId) {
-        const last = --this.count;
-        if (i !== last) {
-          this.defIds[i] = this.defIds[last]!;
-          this.segmentIds[i] = this.segmentIds[last]!;
-          this.posX[i] = this.posX[last]!;
-          this.posY[i] = this.posY[last]!;
-          this.posZ[i] = this.posZ[last]!;
-          this.normalX[i] = this.normalX[last]!;
-          this.normalY[i] = this.normalY[last]!;
-          this.normalZ[i] = this.normalZ[last]!;
-          this.bobPhase[i] = this.bobPhase[last]!;
-          this.collected[i] = this.collected[last]!;
-        }
-      } else {
-        i++;
-      }
-    }
+    prunePoolBySegment(this, this.copySchema, segmentId);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.count; i++) {
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
-    }
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
   }
 
   clear(): void {
@@ -261,6 +284,7 @@ export class TossedPresentPool implements TossedPresentPoolView {
   private readonly arcHeight: Float32Array;
   private readonly durationSec: Float32Array;
   private readonly elapsedSec: Float32Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_TOSSED_PRESENTS) {
     this.capacity = capacity;
@@ -285,6 +309,15 @@ export class TossedPresentPool implements TossedPresentPoolView {
     this.arcHeight = new Float32Array(capacity);
     this.durationSec = new Float32Array(capacity);
     this.elapsedSec = new Float32Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.prevPosX, this.prevPosY, this.prevPosZ, this.posX, this.posY, this.posZ,
+        this.prevSpinRad, this.spinRad, this.progress, this.kind,
+        this.startX, this.startY, this.startZ, this.targetX, this.targetY, this.targetZ,
+        this.arcHeight, this.durationSec, this.elapsedSec,
+      ],
+    };
   }
 
   spawnArc(
@@ -378,20 +411,10 @@ export class TossedPresentPool implements TossedPresentPoolView {
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.count; i++) {
-      this.prevPosX[i] = this.prevPosX[i]! - dx;
-      this.prevPosY[i] = this.prevPosY[i]! - dy;
-      this.prevPosZ[i] = this.prevPosZ[i]! - dz;
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
-      this.startX[i] = this.startX[i]! - dx;
-      this.startY[i] = this.startY[i]! - dy;
-      this.startZ[i] = this.startZ[i]! - dz;
-      this.targetX[i] = this.targetX[i]! - dx;
-      this.targetY[i] = this.targetY[i]! - dy;
-      this.targetZ[i] = this.targetZ[i]! - dz;
-    }
+    shiftPoolXYZ(this.count, this.prevPosX, this.prevPosY, this.prevPosZ, dx, dy, dz);
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
+    shiftPoolXYZ(this.count, this.startX, this.startY, this.startZ, dx, dy, dz);
+    shiftPoolXYZ(this.count, this.targetX, this.targetY, this.targetZ, dx, dy, dz);
   }
 
   clear(): void {
@@ -399,29 +422,7 @@ export class TossedPresentPool implements TossedPresentPoolView {
   }
 
   private swapRemove(idx: number): void {
-    const last = --this.count;
-    if (idx !== last) {
-      this.defIds[idx] = this.defIds[last]!;
-      this.prevPosX[idx] = this.prevPosX[last]!;
-      this.prevPosY[idx] = this.prevPosY[last]!;
-      this.prevPosZ[idx] = this.prevPosZ[last]!;
-      this.posX[idx] = this.posX[last]!;
-      this.posY[idx] = this.posY[last]!;
-      this.posZ[idx] = this.posZ[last]!;
-      this.prevSpinRad[idx] = this.prevSpinRad[last]!;
-      this.spinRad[idx] = this.spinRad[last]!;
-      this.progress[idx] = this.progress[last]!;
-      this.kind[idx] = this.kind[last]!;
-      this.startX[idx] = this.startX[last]!;
-      this.startY[idx] = this.startY[last]!;
-      this.startZ[idx] = this.startZ[last]!;
-      this.targetX[idx] = this.targetX[last]!;
-      this.targetY[idx] = this.targetY[last]!;
-      this.targetZ[idx] = this.targetZ[last]!;
-      this.arcHeight[idx] = this.arcHeight[last]!;
-      this.durationSec[idx] = this.durationSec[last]!;
-      this.elapsedSec[idx] = this.elapsedSec[last]!;
-    }
+    swapRemovePoolRow(this, this.copySchema, idx);
   }
 }
 
@@ -439,6 +440,7 @@ export class DeliveryZonePool implements DeliveryZonePoolView {
   readonly deliveredCount: Uint16Array;
   readonly active: Uint8Array;
   readonly celebratingTimer: Float32Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_DELIVERY_ZONES) {
     this.capacity = capacity;
@@ -453,6 +455,13 @@ export class DeliveryZonePool implements DeliveryZonePoolView {
     this.deliveredCount = new Uint16Array(capacity);
     this.active = new Uint8Array(capacity);
     this.celebratingTimer = new Float32Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ, this.yawRad,
+        this.radius, this.lengthM, this.deliveredCount, this.active, this.celebratingTimer,
+      ],
+    };
   }
 
   add(
@@ -491,35 +500,11 @@ export class DeliveryZonePool implements DeliveryZonePoolView {
   }
 
   pruneBySegment(segmentId: number): void {
-    let i = 0;
-    while (i < this.count) {
-      if (this.segmentIds[i] === segmentId) {
-        const last = --this.count;
-        if (i !== last) {
-          this.defIds[i] = this.defIds[last]!;
-          this.segmentIds[i] = this.segmentIds[last]!;
-          this.posX[i] = this.posX[last]!;
-          this.posY[i] = this.posY[last]!;
-          this.posZ[i] = this.posZ[last]!;
-          this.yawRad[i] = this.yawRad[last]!;
-          this.radius[i] = this.radius[last]!;
-          this.lengthM[i] = this.lengthM[last]!;
-          this.deliveredCount[i] = this.deliveredCount[last]!;
-          this.active[i] = this.active[last]!;
-          this.celebratingTimer[i] = this.celebratingTimer[last]!;
-        }
-      } else {
-        i++;
-      }
-    }
+    prunePoolBySegment(this, this.copySchema, segmentId);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.count; i++) {
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
-    }
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
   }
 
   clear(): void {
@@ -557,6 +542,7 @@ export class CreaturePool implements CreaturePoolView {
   readonly telegraphed: Uint8Array;
   readonly patrolAnchorX: Float32Array;
   readonly patrolAnchorZ: Float32Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_CREATURES) {
     this.capacity = capacity;
@@ -586,6 +572,17 @@ export class CreaturePool implements CreaturePoolView {
     this.telegraphed = new Uint8Array(capacity);
     this.patrolAnchorX = new Float32Array(capacity);
     this.patrolAnchorZ = new Float32Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.prevPosX, this.prevPosY, this.prevPosZ,
+        this.posX, this.posY, this.posZ, this.normalX, this.normalY, this.normalZ,
+        this.prevHeadingRad, this.headingRad, this.groundY, this.stateCode,
+        this.stateTimer, this.telegraphProgress, this.radius, this.height,
+        this.hintSegId, this.hintS, this.patrolDir, this.telegraphed,
+        this.patrolAnchorX, this.patrolAnchorZ,
+      ],
+    };
   }
 
   add(
@@ -643,52 +640,13 @@ export class CreaturePool implements CreaturePoolView {
   }
 
   pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
-    let i = 0;
-    while (i < this.count) {
-      if (this.segmentIds[i] === segmentId) {
-        const last = --this.count;
-        if (i !== last) {
-          this.defIds[i] = this.defIds[last]!;
-          this.segmentIds[i] = this.segmentIds[last]!;
-          this.prevPosX[i] = this.prevPosX[last]!;
-          this.prevPosY[i] = this.prevPosY[last]!;
-          this.prevPosZ[i] = this.prevPosZ[last]!;
-          this.posX[i] = this.posX[last]!;
-          this.posY[i] = this.posY[last]!;
-          this.posZ[i] = this.posZ[last]!;
-          this.normalX[i] = this.normalX[last]!;
-          this.normalY[i] = this.normalY[last]!;
-          this.normalZ[i] = this.normalZ[last]!;
-          this.prevHeadingRad[i] = this.prevHeadingRad[last]!;
-          this.headingRad[i] = this.headingRad[last]!;
-          this.groundY[i] = this.groundY[last]!;
-          this.stateCode[i] = this.stateCode[last]!;
-          this.stateTimer[i] = this.stateTimer[last]!;
-          this.telegraphProgress[i] = this.telegraphProgress[last]!;
-          this.radius[i] = this.radius[last]!;
-          this.height[i] = this.height[last]!;
-          this.hintSegId[i] = this.hintSegId[last]!;
-          this.hintS[i] = this.hintS[last]!;
-          this.patrolDir[i] = this.patrolDir[last]!;
-          this.telegraphed[i] = this.telegraphed[last]!;
-          this.patrolAnchorX[i] = this.patrolAnchorX[last]!;
-          this.patrolAnchorZ[i] = this.patrolAnchorZ[last]!;
-        }
-        onSwapRemove?.('creature', i, last);
-      } else {
-        i++;
-      }
-    }
+    prunePoolBySegment(this, this.copySchema, segmentId, 'creature', onSwapRemove);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
+    shiftPoolXYZ(this.count, this.prevPosX, this.prevPosY, this.prevPosZ, dx, dy, dz);
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
     for (let i = 0; i < this.count; i++) {
-      this.prevPosX[i] = this.prevPosX[i]! - dx;
-      this.prevPosY[i] = this.prevPosY[i]! - dy;
-      this.prevPosZ[i] = this.prevPosZ[i]! - dz;
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
       this.groundY[i] = this.groundY[i]! - dy;
       this.patrolAnchorX[i] = this.patrolAnchorX[i]! - dx;
       this.patrolAnchorZ[i] = this.patrolAnchorZ[i]! - dz;
@@ -806,6 +764,7 @@ export class RampPool implements RampPoolView {
   readonly length: Float32Array;
   readonly height: Float32Array;
   readonly lipPitchBoostDeg: Float32Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_RAMPS) {
     this.capacity = capacity;
@@ -820,6 +779,13 @@ export class RampPool implements RampPoolView {
     this.length = new Float32Array(capacity);
     this.height = new Float32Array(capacity);
     this.lipPitchBoostDeg = new Float32Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ, this.yawRad,
+        this.pitchRad, this.width, this.length, this.height, this.lipPitchBoostDeg,
+      ],
+    };
   }
 
   add(
@@ -852,36 +818,11 @@ export class RampPool implements RampPoolView {
   }
 
   pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
-    let i = 0;
-    while (i < this.count) {
-      if (this.segmentIds[i] === segmentId) {
-        const last = --this.count;
-        if (i !== last) {
-          this.defIds[i] = this.defIds[last]!;
-          this.segmentIds[i] = this.segmentIds[last]!;
-          this.posX[i] = this.posX[last]!;
-          this.posY[i] = this.posY[last]!;
-          this.posZ[i] = this.posZ[last]!;
-          this.yawRad[i] = this.yawRad[last]!;
-          this.pitchRad[i] = this.pitchRad[last]!;
-          this.width[i] = this.width[last]!;
-          this.length[i] = this.length[last]!;
-          this.height[i] = this.height[last]!;
-          this.lipPitchBoostDeg[i] = this.lipPitchBoostDeg[last]!;
-        }
-        onSwapRemove?.('ramp', i, last);
-      } else {
-        i++;
-      }
-    }
+    prunePoolBySegment(this, this.copySchema, segmentId, 'ramp', onSwapRemove);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.count; i++) {
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
-    }
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
   }
 
   clear(): void {
@@ -906,6 +847,7 @@ export class StructurePool implements StructurePoolView {
   readonly lethalFlags: Uint8Array;
   readonly presentsDropped: Uint8Array;
   readonly speedRetention: Float32Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_STRUCTURES) {
     this.capacity = capacity;
@@ -923,6 +865,14 @@ export class StructurePool implements StructurePoolView {
     this.lethalFlags = new Uint8Array(capacity);
     this.presentsDropped = new Uint8Array(capacity);
     this.speedRetention = new Float32Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ, this.yawRad,
+        this.halfWidth, this.halfDepth, this.height, this.skirtDepth,
+        this.boundingRadius, this.lethalFlags, this.presentsDropped, this.speedRetention,
+      ],
+    };
   }
 
   add(
@@ -961,39 +911,11 @@ export class StructurePool implements StructurePoolView {
   }
 
   pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
-    let i = 0;
-    while (i < this.count) {
-      if (this.segmentIds[i] === segmentId) {
-        const last = --this.count;
-        if (i !== last) {
-          this.defIds[i] = this.defIds[last]!;
-          this.segmentIds[i] = this.segmentIds[last]!;
-          this.posX[i] = this.posX[last]!;
-          this.posY[i] = this.posY[last]!;
-          this.posZ[i] = this.posZ[last]!;
-          this.yawRad[i] = this.yawRad[last]!;
-          this.halfWidth[i] = this.halfWidth[last]!;
-          this.halfDepth[i] = this.halfDepth[last]!;
-          this.height[i] = this.height[last]!;
-          this.skirtDepth[i] = this.skirtDepth[last]!;
-          this.boundingRadius[i] = this.boundingRadius[last]!;
-          this.lethalFlags[i] = this.lethalFlags[last]!;
-          this.presentsDropped[i] = this.presentsDropped[last]!;
-          this.speedRetention[i] = this.speedRetention[last]!;
-        }
-        onSwapRemove?.('structure', i, last);
-      } else {
-        i++;
-      }
-    }
+    prunePoolBySegment(this, this.copySchema, segmentId, 'structure', onSwapRemove);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.count; i++) {
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
-    }
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
   }
 
   clear(): void {
@@ -1012,6 +934,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
   readonly halfWidth: Float32Array;
   readonly colorCode: Uint8Array;
   readonly passed: Uint8Array;
+  private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_SLALOM_GATES) {
     this.capacity = capacity;
@@ -1023,6 +946,12 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.halfWidth = new Float32Array(capacity);
     this.colorCode = new Uint8Array(capacity);
     this.passed = new Uint8Array(capacity);
+    this.copySchema = {
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ,
+        this.yawRad, this.halfWidth, this.colorCode, this.passed,
+      ],
+    };
   }
 
   add(
@@ -1048,32 +977,11 @@ export class SlalomGatePool implements SlalomGatePoolView {
   }
 
   pruneBySegment(segmentId: number): void {
-    let i = 0;
-    while (i < this.count) {
-      if (this.segmentIds[i] === segmentId) {
-        const last = --this.count;
-        if (i !== last) {
-          this.segmentIds[i] = this.segmentIds[last]!;
-          this.posX[i] = this.posX[last]!;
-          this.posY[i] = this.posY[last]!;
-          this.posZ[i] = this.posZ[last]!;
-          this.yawRad[i] = this.yawRad[last]!;
-          this.halfWidth[i] = this.halfWidth[last]!;
-          this.colorCode[i] = this.colorCode[last]!;
-          this.passed[i] = this.passed[last]!;
-        }
-      } else {
-        i++;
-      }
-    }
+    prunePoolBySegment(this, this.copySchema, segmentId);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
-    for (let i = 0; i < this.count; i++) {
-      this.posX[i] = this.posX[i]! - dx;
-      this.posY[i] = this.posY[i]! - dy;
-      this.posZ[i] = this.posZ[i]! - dz;
-    }
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
   }
 
   clear(): void {

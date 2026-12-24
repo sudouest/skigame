@@ -557,6 +557,16 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.spine.projectXZ(wx, wz, out);
   }
 
+  projectEdgeRangeXZ(
+    wx: number,
+    wz: number,
+    startEdge: number,
+    endEdge: number,
+    out: { s: number; x: number; distSq: number },
+  ): void {
+    this.spine.projectEdgeRangeXZ(wx, wz, startEdge, endEdge, out);
+  }
+
   evaluatePisteHeight(s: number, x: number, out: PisteHeightOut): void {
     this.spine.evaluatePisteHeight(s, x, out);
   }

@@ -425,8 +425,6 @@ export class SkiPhysics {
     const {
       skierDef,
       surfaceQuery,
-      terrain,
-      pools,
       contactSolver,
       forkBumper,
       surface,
@@ -438,13 +436,6 @@ export class SkiPhysics {
     const prevPosY = skier.posY;
     const prevPosZ = skier.posZ;
 
-    // Detect external teleport (e.g. test harnesses mutating currSkier directly)
-    const teleported =
-      Number.isNaN(this.lastSolverX) ||
-      Math.abs(skier.posX - this.lastSolverX) > 1e-4 ||
-      Math.abs(skier.posY - this.lastSolverY) > 1e-4 ||
-      Math.abs(skier.posZ - this.lastSolverZ) > 1e-4;
-
     const inGoalStage = Boolean(ctx.inGoalStage);
     if (!inGoalStage) {
       this.goalAtRest = false;
@@ -453,62 +444,7 @@ export class SkiPhysics {
       this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
     }
 
-    if (teleported) {
-      this.physicallyGrounded = skier.grounded;
-      this.airborneTimeSec = skier.grounded ? 0 : AIRBORNE_HYSTERESIS_SEC;
-      this.activeRampIndex = -1;
-      this.hasJoltContactNormal = false;
-      this.walkingActive = inGoalStage ? false : skier.walking;
-      this.walkStallTimerSec = 0;
-      this.tuckDwellSec = 0;
-      this.tuckAmount = 0;
-      this.goalAtRest = false;
-      this.goalGliding = false;
-      this.goalBrakeBlend = 0;
-      this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
-      this.pushBoostTimerSec = 0;
-      this.pushBoostTargetSpeedMps = 0;
-      this.pushTurnActive = false;
-      this.pushTurnTargetHeadingRad = 0;
-      this.pushTurnElapsedSec = 0;
-      this.invalidateSurfaceCache();
-    }
-
-    // 1. Sample surface metadata at start of step if invalidated or moved
-    if (
-      !surface.valid ||
-      surface.segmentId !== this.lastSampleSegId ||
-      Math.abs(skier.posX - this.lastSampleX) > 1e-6 ||
-      Math.abs(skier.posZ - this.lastSampleZ) > 1e-6
-    ) {
-      surfaceQuery.sampleSurface(
-        skier.posX,
-        skier.posZ,
-        surface.segmentId,
-        surface.s,
-        surface,
-      );
-      if (!this.hasJoltContactNormal) {
-        this.contactNormalX = surface.normalX;
-        this.contactNormalY = surface.normalY;
-        this.contactNormalZ = surface.normalZ;
-      }
-    }
-
-    // Defense-in-depth: clamp before Jolt step if externally forced below terrain
-    const preClamped = this.enforceFloorSafetyClamp(skier, surface);
-
-    // Sync Layer B rolling heightfield + active 50-60m obstacle/ramp/creature/bumper bubble
-    contactSolver.syncWorld(
-      skier.posX,
-      skier.posY,
-      skier.posZ,
-      dt,
-      terrain,
-      pools,
-      forkBumper,
-      false,
-    );
+    const syncPositionFirst = this.preparePhysicsStepPreamble(dt, skier, ctx, true, inGoalStage);
 
     if (inGoalStage && this.goalAtRest) {
       skier.velX = 0;
@@ -1090,7 +1026,7 @@ export class SkiPhysics {
     req.collideHazards = !inGoalStage;
     req.collideCreatures = !inGoalStage;
     req.isWipeoutTumble = false;
-    req.syncPositionFirst = teleported || preClamped;
+    req.syncPositionFirst = syncPositionFirst;
 
     const res = this.moveRes;
     contactSolver.stepCharacter(req, res);
@@ -1377,6 +1313,62 @@ export class SkiPhysics {
     this.wasTrackGrounded = trackGroundedNow;
   }
 
+  private preparePhysicsStepPreamble(
+    dt: number,
+    skier: MutableSkierPose,
+    ctx: PhysicsStepContext,
+    isSkiing: boolean,
+    inGoalStage: boolean,
+  ): boolean {
+    const { surfaceQuery, terrain, pools, contactSolver, forkBumper, surface } = ctx;
+    const teleported =
+      Number.isNaN(this.lastSolverX) ||
+      Math.abs(skier.posX - this.lastSolverX) > 1e-4 ||
+      Math.abs(skier.posY - this.lastSolverY) > 1e-4 ||
+      Math.abs(skier.posZ - this.lastSolverZ) > 1e-4;
+
+    if (teleported) {
+      this.physicallyGrounded = skier.grounded;
+      this.tuckDwellSec = 0;
+      this.tuckAmount = 0;
+      if (isSkiing) {
+        this.airborneTimeSec = skier.grounded ? 0 : AIRBORNE_HYSTERESIS_SEC;
+        this.activeRampIndex = -1;
+        this.hasJoltContactNormal = false;
+        this.walkingActive = inGoalStage ? false : skier.walking;
+        this.walkStallTimerSec = 0;
+        this.goalAtRest = false;
+        this.goalGliding = false;
+        this.goalBrakeBlend = 0;
+        this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
+        this.pushBoostTimerSec = 0;
+        this.pushBoostTargetSpeedMps = 0;
+        this.pushTurnActive = false;
+        this.pushTurnTargetHeadingRad = 0;
+        this.pushTurnElapsedSec = 0;
+      }
+      this.invalidateSurfaceCache();
+    }
+
+    if (
+      !surface.valid ||
+      surface.segmentId !== this.lastSampleSegId ||
+      Math.abs(skier.posX - this.lastSampleX) > 1e-6 ||
+      Math.abs(skier.posZ - this.lastSampleZ) > 1e-6
+    ) {
+      surfaceQuery.sampleSurface(skier.posX, skier.posZ, surface.segmentId, surface.s, surface);
+      if (isSkiing && !this.hasJoltContactNormal) {
+        this.contactNormalX = surface.normalX;
+        this.contactNormalY = surface.normalY;
+        this.contactNormalZ = surface.normalZ;
+      }
+    }
+
+    const preClamped = this.enforceFloorSafetyClamp(skier, surface);
+    contactSolver.syncWorld(skier.posX, skier.posY, skier.posZ, dt, terrain, pools, forkBumper, false);
+    return teleported || preClamped;
+  }
+
   /**
    * Solid 3D wipeout tumble step:
    * - Steps through Jolt `CharacterVirtual` with solid terrain, boulders, trees, ramps & walls.
@@ -1390,52 +1382,13 @@ export class SkiPhysics {
     skier: MutableSkierPose,
     ctx: PhysicsStepContext,
   ): void {
-    const { surfaceQuery, terrain, pools, contactSolver, forkBumper, surface } = ctx;
+    const { surfaceQuery, contactSolver, surface } = ctx;
     this.pushBoostTimerSec = 0;
     this.pushTurnActive = false;
     this.pushTurnTargetHeadingRad = 0;
     this.pushTurnElapsedSec = 0;
 
-    const teleported =
-      Number.isNaN(this.lastSolverX) ||
-      Math.abs(skier.posX - this.lastSolverX) > 1e-4 ||
-      Math.abs(skier.posY - this.lastSolverY) > 1e-4 ||
-      Math.abs(skier.posZ - this.lastSolverZ) > 1e-4;
-
-    if (teleported) {
-      this.physicallyGrounded = skier.grounded;
-      this.tuckDwellSec = 0;
-      this.tuckAmount = 0;
-      this.invalidateSurfaceCache();
-    }
-
-    if (
-      !surface.valid ||
-      surface.segmentId !== this.lastSampleSegId ||
-      Math.abs(skier.posX - this.lastSampleX) > 1e-6 ||
-      Math.abs(skier.posZ - this.lastSampleZ) > 1e-6
-    ) {
-      surfaceQuery.sampleSurface(
-        skier.posX,
-        skier.posZ,
-        surface.segmentId,
-        surface.s,
-        surface,
-      );
-    }
-
-    const preClamped = this.enforceFloorSafetyClamp(skier, surface);
-
-    contactSolver.syncWorld(
-      skier.posX,
-      skier.posY,
-      skier.posZ,
-      dt,
-      terrain,
-      pools,
-      forkBumper,
-      false,
-    );
+    const syncPositionFirst = this.preparePhysicsStepPreamble(dt, skier, ctx, false, false);
 
     const nx = surface.normalX;
     const ny = surface.normalY;
@@ -1499,7 +1452,7 @@ export class SkiPhysics {
     req.collideHazards = true;
     req.collideCreatures = true;
     req.isWipeoutTumble = true;
-    req.syncPositionFirst = teleported || preClamped;
+    req.syncPositionFirst = syncPositionFirst;
 
     const res = this.moveRes;
     contactSolver.stepCharacter(req, res);
