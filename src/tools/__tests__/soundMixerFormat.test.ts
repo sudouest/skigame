@@ -49,6 +49,7 @@ describe('soundMixerFormat', () => {
     const snippet = formatSoundMixerSnippet(state);
     expect(snippet).toContain('(none — all volumes at current 100% baseline)');
     expect(snippet).toContain('- present_pickup_preset: sack_plop');
+    expect(snippet).toContain('- golden_glow_preset: harp_pluck');
     expect(snippet).toContain('- chapter_fanfare_variants: [harp, sleigh, bell]');
     expect(snippet).toContain('- child_cheer_solo_clips: [1, 2, 3]');
     expect(snippet).toContain('- children_cheer_group_clips: [1, 2, 3]');
@@ -65,6 +66,7 @@ describe('soundMixerFormat', () => {
     state.volumes.bear_roar = 0.6;
     state.masterVolume = 0.8;
     state.pickupPreset = 'sleigh_shake';
+    state.goldenGlowPreset = 'celesta_gliss';
     state.enabledFanfareIndices = [0, 2];
     state.enabledSoloCheerClips = [0, 2];
     state.enabledGroupCheerClips = [1];
@@ -76,6 +78,7 @@ describe('soundMixerFormat', () => {
     expect(snippet).toContain('- bear_roar: 0.60 (60%, -4.4 dB)');
     expect(snippet).toContain('- master_monitor_volume: 0.80 (80%, -1.9 dB)');
     expect(snippet).toContain('- present_pickup_preset: sleigh_shake');
+    expect(snippet).toContain('- golden_glow_preset: celesta_gliss');
     expect(snippet).toContain('- chapter_fanfare_variants: [harp, bell]');
     expect(snippet).toContain('- child_cheer_solo_clips: [1, 3]');
     expect(snippet).toContain('- children_cheer_group_clips: [2]');
@@ -87,6 +90,7 @@ describe('soundMixerFormat', () => {
     const state = createDefaultMixerState();
     state.volumes.deliver_paper = 1.4;
     state.pickupPreset = 'paper_pop';
+    state.goldenGlowPreset = 'celesta_gliss';
     state.enabledFanfareIndices = [1];
     state.notes = 'Test note';
 
@@ -94,6 +98,7 @@ describe('soundMixerFormat', () => {
     const loaded = readSavedMixerState(storage);
     expect(loaded.volumes.deliver_paper).toBeCloseTo(1.4, 5);
     expect(loaded.pickupPreset).toBe('paper_pop');
+    expect(loaded.goldenGlowPreset).toBe('celesta_gliss');
     expect(loaded.enabledFanfareIndices).toEqual([1]);
     expect(loaded.notes).toBe('Test note');
 
@@ -103,6 +108,7 @@ describe('soundMixerFormat', () => {
         masterVolume: 9,
         volumes: { ski_land: -2, bear_roar: 3.5 },
         pickupPreset: 'invalid_preset',
+        goldenGlowPreset: 'invalid_glow',
         enabledFanfareIndices: [],
       }),
     );
@@ -111,6 +117,7 @@ describe('soundMixerFormat', () => {
     expect(sanitized.volumes.ski_land).toBe(0);
     expect(sanitized.volumes.bear_roar).toBe(2.0);
     expect(sanitized.pickupPreset).toBe('sack_plop');
+    expect(sanitized.goldenGlowPreset).toBe('harp_pluck');
     expect(sanitized.enabledFanfareIndices).toEqual([0, 1, 2]);
 
     clearSavedMixerState(storage);

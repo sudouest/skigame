@@ -11,13 +11,19 @@ import deliverPaper2Url from './assets/deliver_paper_2.mp3';
 import chapterEndBellUrl from './assets/chapter_end_bell.mp3';
 import chapterEndHarpUrl from './assets/chapter_end_harp.mp3';
 import chapterEndSleighUrl from './assets/chapter_end_sleigh.mp3';
+import goldenGlowHarpUrl from './assets/golden_glow_harp.mp3';
 import pickupPaper1Url from './assets/pickup_paper_1.mp3';
 import pickupPaper2Url from './assets/pickup_paper_2.mp3';
 import pickupSack1Url from './assets/pickup_sack_1.mp3';
 import pickupSack2Url from './assets/pickup_sack_2.mp3';
 import sleighPickup1Url from './assets/sleigh_pickup_1.mp3';
 import sleighPickup2Url from './assets/sleigh_pickup_2.mp3';
-import type { PickupSampleManifest, PitchedSampleSpec, SampleManifest } from './types';
+import type {
+  GoldenGlowSampleManifest,
+  PickupSampleManifest,
+  PitchedSampleSpec,
+  SampleManifest,
+} from './types';
 
 /**
  * Isolated cast-bronze bell strike from the reference video.
@@ -36,6 +42,14 @@ export const DEFAULT_FANFARE_SAMPLES: readonly string[] = [
   chapterEndSleighUrl,
   chapterEndBellUrl,
 ];
+
+/**
+ * Active in-game CC0 1.0 `golden_glow` sample (`harp_pluck`, calibrated runtime gain `0.098`).
+ * Additional audition candidates live in `goldenGlowAuditionAssets.ts` so they are omitted from `dist/`.
+ */
+export const DEFAULT_GOLDEN_GLOW_SAMPLES: GoldenGlowSampleManifest = {
+  harp_pluck: goldenGlowHarpUrl,
+};
 
 /**
  * Bundled CC0 1.0 round-robin acoustic foley clips for all 3 `present_pickup` presets.

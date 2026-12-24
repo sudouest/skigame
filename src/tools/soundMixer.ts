@@ -9,15 +9,18 @@ import {
   DEFAULT_PICKUP_SAMPLES,
   DEFAULT_SAMPLE_MANIFEST,
   DEFAULT_SOLO_CHEER_SAMPLES,
+  GOLDEN_GLOW_PRESET_OPTIONS,
   GROUP_CHEER_CLIP_OPTIONS,
   MAX_SOUND_VOLUME,
   MIN_SOUND_VOLUME,
   PICKUP_SOUND_PRESET_OPTIONS,
   SOLO_CHEER_CLIP_OPTIONS,
   clampSoundVolume,
+  type GoldenGlowPreset,
   type PickupSoundPreset,
   type SoundVolumeKey,
 } from '../audio';
+import { AUDITION_GOLDEN_GLOW_SAMPLES } from '../audio/goldenGlowAuditionAssets';
 import { EventBus } from '../core/eventBus';
 import { clamp, lerp } from '../core/math';
 import type { AirliftPhase, ReadonlySimState, SimEventMap, SurfaceType } from '../sim/contracts';
@@ -167,6 +170,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   const audio = new AudioEngine(eventBus, {
     initialMuted: false,
     initialPickupSoundPreset: state.pickupPreset,
+    initialGoldenGlowPreset: state.goldenGlowPreset,
     masterVolume: state.masterVolume,
     soundVolumes: state.volumes,
     enabledFanfareIndices: state.enabledFanfareIndices,
@@ -176,6 +180,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     deliveryPaperSamples: DEFAULT_DELIVERY_PAPER_SAMPLES,
     soloCheerSamples: DEFAULT_SOLO_CHEER_SAMPLES,
     fanfareSamples: DEFAULT_FANFARE_SAMPLES,
+    goldenGlowSamples: AUDITION_GOLDEN_GLOW_SAMPLES,
   });
 
   // Live mixer audition states (separate from persisted volumes)
@@ -271,7 +276,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   };
 
   const markSamplesReady = (): void => {
-    statusPill.textContent = 'Samples ready (18 clips)';
+    statusPill.textContent = 'Samples ready (22 clips)';
     statusPill.dataset.ready = 'true';
   };
 
@@ -321,12 +326,14 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     const defaults = createDefaultMixerState();
     state.masterVolume = defaults.masterVolume;
     state.pickupPreset = defaults.pickupPreset;
+    state.goldenGlowPreset = defaults.goldenGlowPreset;
     state.enabledFanfareIndices = [...defaults.enabledFanfareIndices];
     state.enabledSoloCheerClips = [...defaults.enabledSoloCheerClips];
     state.enabledGroupCheerClips = [...defaults.enabledGroupCheerClips];
     state.notes = '';
     audio.setMasterVolume(1.0);
     audio.setPickupSoundPreset('sack_plop');
+    audio.setGoldenGlowPreset('harp_pluck');
     audio.setEnabledFanfareIndices(state.enabledFanfareIndices);
     masterSlider.value = '100';
     masterValEl.textContent = '100%';
@@ -338,6 +345,9 @@ function mountSoundMixer(rootEl: HTMLElement): void {
     applyEngineLoopVolumes();
     for (const cb of pickupPresetButtons.entries()) {
       cb[1].classList.toggle('mx-btn-active', cb[0] === state.pickupPreset);
+    }
+    for (const cb of goldenGlowPresetButtons.entries()) {
+      cb[1].classList.toggle('mx-btn-active', cb[0] === state.goldenGlowPreset);
     }
     for (const item of fanfareCheckboxes) item.checked = true;
     for (const item of soloCheckboxes) item.checked = true;
@@ -695,6 +705,7 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   // --- Section 3: Presents, Deliveries & Gates ---
   const deliveryGrid = addSection('Presents, Deliveries & Gates');
   const pickupPresetButtons = new Map<PickupSoundPreset, HTMLButtonElement>();
+  const goldenGlowPresetButtons = new Map<GoldenGlowPreset, HTMLButtonElement>();
   const soloCheckboxes: HTMLInputElement[] = [];
   const groupCheckboxes: HTMLInputElement[] = [];
 
@@ -741,10 +752,10 @@ function mountSoundMixer(rootEl: HTMLElement): void {
   }
 
   {
-    const { card, headRight } = createCard(
+    const { card, controls, headRight } = createCard(
       'golden_glow',
       'Golden Glow Chime',
-      'Ascending pentatonic shimmer when skiing through a slalom gate (2× points).',
+      'Select & audition the slalom-gate golden glow chime (default: Solo Harp Pluck).',
     );
     headRight.appendChild(
       btn('Play', 'mx-btn mx-btn-sm mx-btn-amber', () => {
@@ -752,6 +763,24 @@ function mountSoundMixer(rootEl: HTMLElement): void {
         audio.previewGoldenGlow();
       }),
     );
+    for (const opt of GOLDEN_GLOW_PRESET_OPTIONS) {
+      const b = btn(
+        opt.label,
+        `mx-btn mx-btn-sm${state.goldenGlowPreset === opt.id ? ' mx-btn-active' : ''}`,
+        () => {
+          ensureUnlocked();
+          state.goldenGlowPreset = opt.id;
+          audio.setGoldenGlowPreset(opt.id);
+          for (const [id, button] of goldenGlowPresetButtons.entries()) {
+            button.classList.toggle('mx-btn-active', id === opt.id);
+          }
+          syncSnippetAndPersist();
+          audio.previewGoldenGlow(opt.id);
+        },
+      );
+      goldenGlowPresetButtons.set(opt.id, b);
+      controls.appendChild(b);
+    }
     deliveryGrid.appendChild(card);
   }
 

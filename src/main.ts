@@ -5,6 +5,7 @@ import {
   AudioEngine,
   DEFAULT_DELIVERY_PAPER_SAMPLES,
   DEFAULT_FANFARE_SAMPLES,
+  DEFAULT_GOLDEN_GLOW_SAMPLES,
   DEFAULT_HANDBELL_SAMPLES,
   DEFAULT_PICKUP_SAMPLES,
   DEFAULT_SAMPLE_MANIFEST,
@@ -132,6 +133,7 @@ export function mountSkiGame(
     deliveryPaperSamples: DEFAULT_DELIVERY_PAPER_SAMPLES,
     soloCheerSamples: DEFAULT_SOLO_CHEER_SAMPLES,
     fanfareSamples: DEFAULT_FANFARE_SAMPLES,
+    goldenGlowSamples: DEFAULT_GOLDEN_GLOW_SAMPLES,
   });
 
   const capabilities = detectDeviceInputCapabilities();

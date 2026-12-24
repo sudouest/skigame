@@ -1,23 +1,26 @@
 import {
   CHAPTER_FANFARE_VARIANT_OPTIONS,
   DEFAULT_SOUND_VOLUMES,
+  GOLDEN_GLOW_PRESET_OPTIONS,
   GROUP_CHEER_CLIP_OPTIONS,
   PICKUP_SOUND_PRESET_OPTIONS,
   SOLO_CHEER_CLIP_OPTIONS,
   SOUND_VOLUME_KEYS,
   clampSoundVolume,
   createSoundVolumeMap,
+  type GoldenGlowPreset,
   type PickupSoundPreset,
   type SoundVolumeKey,
   type SoundVolumeMap,
 } from '../audio';
 
-export const SOUND_MIXER_STORAGE_KEY = 'skigame.soundMixer.v2';
+export const SOUND_MIXER_STORAGE_KEY = 'skigame.soundMixer.v3';
 
 export interface SoundMixerState {
   masterVolume: number;
   volumes: SoundVolumeMap;
   pickupPreset: PickupSoundPreset;
+  goldenGlowPreset: GoldenGlowPreset;
   enabledFanfareIndices: number[];
   enabledSoloCheerClips: number[];
   enabledGroupCheerClips: number[];
@@ -30,12 +33,16 @@ const DEFAULT_GROUP_CLIPS = GROUP_CHEER_CLIP_OPTIONS.map((o) => o.index);
 const VALID_PICKUP_PRESETS = new Set<PickupSoundPreset>(
   PICKUP_SOUND_PRESET_OPTIONS.map((o) => o.id),
 );
+const VALID_GOLDEN_GLOW_PRESETS = new Set<GoldenGlowPreset>(
+  GOLDEN_GLOW_PRESET_OPTIONS.map((o) => o.id),
+);
 
 export function createDefaultMixerState(): SoundMixerState {
   return {
     masterVolume: 1.0,
     volumes: createSoundVolumeMap(),
     pickupPreset: 'sack_plop',
+    goldenGlowPreset: 'harp_pluck',
     enabledFanfareIndices: [...DEFAULT_FANFARE_INDICES],
     enabledSoloCheerClips: [...DEFAULT_SOLO_CLIPS],
     enabledGroupCheerClips: [...DEFAULT_GROUP_CLIPS],
@@ -100,6 +107,7 @@ export function formatSoundMixerSnippet(state: SoundMixerState): string {
   lines.push('');
   lines.push('Selections:');
   lines.push(`- present_pickup_preset: ${state.pickupPreset}`);
+  lines.push(`- golden_glow_preset: ${state.goldenGlowPreset}`);
   lines.push(`- chapter_fanfare_variants: [${fanfareIds}]`);
   lines.push(`- child_cheer_solo_clips: [${soloClips}]`);
   lines.push(`- children_cheer_group_clips: [${groupClips}]`);
@@ -172,10 +180,17 @@ export function readSavedMixerState(storage?: Storage | null): SoundMixerState {
         ? (parsed.pickupPreset as PickupSoundPreset)
         : 'sack_plop';
 
+    const goldenGlowPreset =
+      typeof parsed.goldenGlowPreset === 'string' &&
+      VALID_GOLDEN_GLOW_PRESETS.has(parsed.goldenGlowPreset as GoldenGlowPreset)
+        ? (parsed.goldenGlowPreset as GoldenGlowPreset)
+        : 'harp_pluck';
+
     return {
       masterVolume,
       volumes,
       pickupPreset: preset,
+      goldenGlowPreset,
       enabledFanfareIndices: sanitizeIndexList(
         parsed.enabledFanfareIndices,
         DEFAULT_FANFARE_INDICES,

@@ -41,6 +41,13 @@ export type SoundVolumeMap = Record<SoundVolumeKey, number>;
 
 export type PickupSoundPreset = 'paper_pop' | 'sleigh_shake' | 'sack_plop';
 
+export type GoldenGlowPreset =
+  | 'synth'
+  | 'celesta_gliss'
+  | 'wind_chime'
+  | 'sleigh_chime'
+  | 'harp_pluck';
+
 export type AudioContextStateLike = 'suspended' | 'running' | 'closed' | 'interrupted';
 
 export interface AudioParamLike {
@@ -168,13 +175,19 @@ export type SampleManifest = Readonly<Partial<Record<SoundId, readonly string[]>
 
 export type PickupSampleManifest = Readonly<Partial<Record<PickupSoundPreset, readonly string[]>>>;
 
+export type GoldenGlowSampleManifest = Readonly<
+  Partial<Record<Exclude<GoldenGlowPreset, 'synth'>, string>>
+>;
+
 export interface AudioEngineOptions {
   readonly initialMuted?: boolean;
   readonly initialPickupSoundPreset?: PickupSoundPreset;
+  readonly initialGoldenGlowPreset?: GoldenGlowPreset;
   readonly contextFactory?: AudioContextFactory;
   readonly sampleManifest?: SampleManifest;
   readonly handbellSamples?: readonly PitchedSampleSpec[];
   readonly pickupSamples?: PickupSampleManifest;
+  readonly goldenGlowSamples?: GoldenGlowSampleManifest;
   readonly deliveryPaperSamples?: readonly string[];
   readonly soloCheerSamples?: readonly string[];
   readonly fanfareSamples?: readonly string[];

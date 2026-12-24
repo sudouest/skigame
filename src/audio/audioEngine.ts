@@ -21,6 +21,7 @@ import type {
   AudioOverlayMode,
   DynamicsCompressorNodeLike,
   GainNodeLike,
+  GoldenGlowPreset,
   PickupSoundPreset,
   SoundId,
   SoundVolumeKey,
@@ -102,9 +103,11 @@ export class AudioEngine {
 
   private muted: boolean;
   private pickupSoundPreset: PickupSoundPreset;
+  private goldenGlowPreset: GoldenGlowPreset;
   private previewPickupCount = 0;
   private previewDeliveryGeneration = 0;
   private previewFanfareGeneration = 0;
+  private previewGoldenGlowGeneration = 0;
   private suspended = false;
   private disposed = false;
 
@@ -145,6 +148,7 @@ export class AudioEngine {
   constructor(eventBus: EventBus<SimEventMap>, options: AudioEngineOptions = {}) {
     this.muted = Boolean(options.initialMuted);
     this.pickupSoundPreset = options.initialPickupSoundPreset ?? 'sack_plop';
+    this.goldenGlowPreset = options.initialGoldenGlowPreset ?? 'harp_pluck';
     this.masterVolume = safeGain(options.masterVolume ?? 1.0);
     this.soundVolumes = createSoundVolumeMap(options.soundVolumes);
     if (options.enabledFanfareIndices !== undefined) {
@@ -165,6 +169,7 @@ export class AudioEngine {
       options.deliveryPaperSamples,
       options.soloCheerSamples,
       options.fanfareSamples,
+      options.goldenGlowSamples,
     );
 
     // Subscribe to SimEventMap — ALWAYS read scratch payload fields synchronously and never retain references
@@ -206,7 +211,12 @@ export class AudioEngine {
       eventBus.on('GOLDEN_GLOW_ACTIVATED', () => {
         if (!this.canPlayGameplayCue()) return;
         if (!this.tryAcquireVoice('golden_glow')) return;
-        this.sfxSynth.playGoldenGlow(this.currentTimeSec(), this.soundVolumes.golden_glow);
+        this.sfxSynth.playGoldenGlow(
+          this.currentTimeSec(),
+          this.soundVolumes.golden_glow,
+          this.sampleBank,
+          this.goldenGlowPreset,
+        );
       }),
       eventBus.on('PLAYER_WIPEOUT', (ev) => {
         const effect = ev.effect;
@@ -374,6 +384,14 @@ export class AudioEngine {
     this.pickupSoundPreset = preset;
   }
 
+  getGoldenGlowPreset(): GoldenGlowPreset {
+    return this.goldenGlowPreset;
+  }
+
+  setGoldenGlowPreset(preset: GoldenGlowPreset): void {
+    this.goldenGlowPreset = preset;
+  }
+
   getSoundVolume(key: SoundVolumeKey): number {
     return this.soundVolumes[key];
   }
@@ -483,11 +501,29 @@ export class AudioEngine {
     );
   }
 
-  previewGoldenGlow(): void {
+  previewGoldenGlow(presetOverride?: GoldenGlowPreset): void {
     if (!this.ensureUnlockedForPreview()) return;
+    const preset = presetOverride ?? this.goldenGlowPreset;
+    const gen = ++this.previewGoldenGlowGeneration;
+    this.sfxSynth.stopGoldenGlowCues(this.currentTimeSec());
     this.clearVoiceSlots('golden_glow');
-    if (!this.tryAcquireVoice('golden_glow')) return;
-    this.sfxSynth.playGoldenGlow(this.currentTimeSec(), this.soundVolumes.golden_glow);
+
+    const playNow = (): void => {
+      if (gen !== this.previewGoldenGlowGeneration || !this.canPlayGameplayCue()) return;
+      if (!this.tryAcquireVoice('golden_glow')) return;
+      this.sfxSynth.playGoldenGlow(
+        this.currentTimeSec(),
+        this.soundVolumes.golden_glow,
+        this.sampleBank,
+        preset,
+      );
+    };
+
+    if (preset !== 'synth' && !this.sampleBank.isReady()) {
+      void this.sampleBank.whenReady().then(playNow);
+      return;
+    }
+    playNow();
   }
 
   previewClockTick(urgency01 = 0.5, isTock = false): void {
@@ -592,8 +628,10 @@ export class AudioEngine {
   stopAllPreviews(): void {
     this.previewDeliveryGeneration++;
     this.previewFanfareGeneration++;
+    this.previewGoldenGlowGeneration++;
     this.clearVoiceSlots('children_cheer');
     this.clearVoiceSlots('chapter_fanfare');
+    this.clearVoiceSlots('golden_glow');
     this.clearVoiceSlots('timeout_whiteout');
     if (this.ctx && this.ctx.state !== 'closed') {
       const now = this.currentTimeSec();
@@ -636,6 +674,7 @@ export class AudioEngine {
   resetRunState(worldGeneration?: number): void {
     this.previewDeliveryGeneration++;
     this.previewFanfareGeneration++;
+    this.previewGoldenGlowGeneration++;
     this.lastWorldGeneration = worldGeneration ?? -1;
     this.hasSyncedState = false;
     this.wasPushOffReady = false;
@@ -651,6 +690,7 @@ export class AudioEngine {
 
     this.clearVoiceSlots('children_cheer');
     this.clearVoiceSlots('chapter_fanfare');
+    this.clearVoiceSlots('golden_glow');
     this.clearVoiceSlots('timeout_whiteout');
 
     if (this.ctx && this.ctx.state !== 'closed') {
@@ -877,6 +917,7 @@ export class AudioEngine {
     this.disposed = true;
     this.previewDeliveryGeneration++;
     this.previewFanfareGeneration++;
+    this.previewGoldenGlowGeneration++;
 
     for (let i = 0; i < this.unsubscribers.length; i++) {
       this.unsubscribers[i]!();

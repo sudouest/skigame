@@ -1,5 +1,10 @@
 import { clamp } from '../core/math';
-import type { PickupSoundPreset, SoundVolumeKey, SoundVolumeMap } from './types';
+import type {
+  GoldenGlowPreset,
+  PickupSoundPreset,
+  SoundVolumeKey,
+  SoundVolumeMap,
+} from './types';
 
 export const MIN_SOUND_VOLUME = 0;
 export const MAX_SOUND_VOLUME = 2.0;
@@ -71,6 +76,19 @@ export const PICKUP_SOUND_PRESET_OPTIONS: readonly PickupSoundPresetOption[] = [
   { id: 'sack_plop', label: 'Cloth Sack Plop' },
   { id: 'sleigh_shake', label: 'Sleigh Bell Shake' },
   { id: 'paper_pop', label: 'Paper Crinkle Pop' },
+];
+
+export interface GoldenGlowPresetOption {
+  readonly id: GoldenGlowPreset;
+  readonly label: string;
+}
+
+export const GOLDEN_GLOW_PRESET_OPTIONS: readonly GoldenGlowPresetOption[] = [
+  { id: 'harp_pluck', label: 'Solo Harp Pluck' },
+  { id: 'synth', label: 'Synth Arpeggio' },
+  { id: 'celesta_gliss', label: 'Celesta / Music Box' },
+  { id: 'wind_chime', label: 'Wind-Chime Brush' },
+  { id: 'sleigh_chime', label: 'Sleigh + Chime' },
 ];
 
 export interface ChapterFanfareVariantOption {

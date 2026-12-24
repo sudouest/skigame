@@ -18,12 +18,13 @@ import type {
   AudioNodeLike,
   ConvolverNodeLike,
   GainNodeLike,
+  GoldenGlowPreset,
   OscillatorTypeLike,
   PickupSoundPreset,
 } from './types';
 
 interface ActiveLongCue {
-  readonly tag: 'delivery' | 'fanfare' | 'other';
+  readonly tag: 'delivery' | 'fanfare' | 'golden_glow' | 'other';
   readonly stop: (nowSec: number) => void;
   readonly endTimeSec: number;
 }
@@ -620,13 +621,42 @@ export class SfxSynth {
     }
   }
 
-  /** `golden_glow`: sparkling ascending pentatonic harp/chime arpeggio (~0.45 s). */
-  playGoldenGlow(nowSec: number, volumeMul = 1.0): void {
+  /**
+   * `golden_glow`: plays the selected CC0 sample (default `'harp_pluck'` at calibrated `0.098 * v`
+   * gain = 70% of the initial `0.14` baseline), falling back to the ascending pentatonic synth
+   * arpeggio (~0.45 s) for `'synth'` or missing clips.
+   */
+  playGoldenGlow(
+    nowSec: number,
+    volumeMul = 1.0,
+    sampleBank?: SampleBank,
+    preset: GoldenGlowPreset = 'harp_pluck',
+  ): void {
     const ctx = this.ctx;
     const bus = this.sfxBus;
     const v = Number.isFinite(volumeMul) ? Math.max(0, volumeMul) : 1.0;
     if (!ctx || !bus || v <= 0) return;
     const t0 = safeTime(nowSec);
+
+    if (preset !== 'synth' && sampleBank) {
+      const sample = sampleBank.getGoldenGlowBuffer(preset);
+      if (sample) {
+        this.pruneExpiredLongCues(t0);
+        const cueGain = ctx.createGain();
+        cueGain.gain.setValueAtTime(safeGain(0.098 * v), t0);
+        cueGain.connect(bus);
+
+        const src = ctx.createBufferSource();
+        src.buffer = sample;
+        src.loop = false;
+        src.connect(cueGain);
+        src.start(t0);
+        const dur = sample.duration > 0 ? sample.duration : 1.2;
+        src.stop(t0 + dur + 0.04);
+        this.registerLongCue(cueGain, [src], t0 + dur + 0.06, 'golden_glow');
+        return;
+      }
+    }
 
     const notes = [587.33, 659.25, 783.99, 1046.5, 1174.66, 1567.98];
     for (let i = 0; i < notes.length; i++) {
@@ -1108,6 +1138,21 @@ export class SfxSynth {
     this.activeLongCues.length = writeIdx;
   }
 
+  /** Stops any in-flight `golden_glow` sample cues without cutting other cues. */
+  stopGoldenGlowCues(nowSec: number): void {
+    const t0 = safeTime(nowSec);
+    let writeIdx = 0;
+    for (let i = 0; i < this.activeLongCues.length; i++) {
+      const cue = this.activeLongCues[i]!;
+      if (cue.tag === 'golden_glow') {
+        cue.stop(t0);
+      } else {
+        this.activeLongCues[writeIdx++] = cue;
+      }
+    }
+    this.activeLongCues.length = writeIdx;
+  }
+
   /** Stops any in-flight long cues (`chapter_fanfare`, `timeout_whiteout`, deliveries) cleanly on reset. */
   stopLongCues(nowSec: number): void {
     const t0 = safeTime(nowSec);
@@ -1406,7 +1451,7 @@ export class SfxSynth {
     cueGain: GainNodeLike,
     stoppables: Array<{ stop(when?: number): void }>,
     endTimeSec: number,
-    tag: 'delivery' | 'fanfare' | 'other' = 'other',
+    tag: 'delivery' | 'fanfare' | 'golden_glow' | 'other' = 'other',
   ): void {
     let stopped = false;
     this.activeLongCues.push({

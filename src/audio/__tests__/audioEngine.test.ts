@@ -5,6 +5,8 @@ import { createStubSimState } from '../../test/simTestFixtures';
 import { AudioEngine } from '../audioEngine';
 import type {
   AudioFetchFn,
+  GoldenGlowPreset,
+  GoldenGlowSampleManifest,
   PickupSampleManifest,
   PitchedSampleSpec,
   SampleManifest,
@@ -15,10 +17,12 @@ import { MockAudioContext, type MockAudioContextOptions } from './mockWebAudio';
 function createHarness(
   options: {
     initialMuted?: boolean;
+    initialGoldenGlowPreset?: GoldenGlowPreset;
     ctxOptions?: MockAudioContextOptions;
     sampleManifest?: SampleManifest;
     handbellSamples?: readonly PitchedSampleSpec[];
     pickupSamples?: PickupSampleManifest;
+    goldenGlowSamples?: GoldenGlowSampleManifest;
     deliveryPaperSamples?: readonly string[];
     soloCheerSamples?: readonly string[];
     fanfareSamples?: readonly string[];
@@ -32,9 +36,11 @@ function createHarness(
   const eventBus = new EventBus<SimEventMap>();
   const audio = new AudioEngine(eventBus, {
     initialMuted: options.initialMuted,
+    initialGoldenGlowPreset: options.initialGoldenGlowPreset,
     sampleManifest: options.sampleManifest,
     handbellSamples: options.handbellSamples,
     pickupSamples: options.pickupSamples,
+    goldenGlowSamples: options.goldenGlowSamples,
     deliveryPaperSamples: options.deliveryPaperSamples,
     soloCheerSamples: options.soloCheerSamples,
     fanfareSamples: options.fanfareSamples,
@@ -1827,5 +1833,130 @@ describe('AudioEngine', () => {
     expect(() => h.audio.previewTimeoutWhiteout()).not.toThrow();
 
     h.audio.dispose();
+  });
+
+  it('preloads golden_glow samples, defaults to harp_pluck at calibrated 0.098 gain, stops overlaps, and waits for preload', async () => {
+    const mockLengths: Record<string, number> = {
+      '/skigame/assets/glow_celesta.mp3': 50715,
+      '/skigame/assets/glow_wind.mp3': 47628,
+      '/skigame/assets/glow_sleigh.mp3': 46746,
+      '/skigame/assets/glow_harp.mp3': 48510,
+    };
+    const h = createHarness({
+      goldenGlowSamples: {
+        celesta_gliss: '/skigame/assets/glow_celesta.mp3',
+        wind_chime: '/skigame/assets/glow_wind.mp3',
+        sleigh_chime: '/skigame/assets/glow_sleigh.mp3',
+        harp_pluck: '/skigame/assets/glow_harp.mp3',
+      },
+      fetchFn: async (url: string) => ({
+        ok: true,
+        async arrayBuffer() {
+          return new ArrayBuffer(mockLengths[url] ?? 48000);
+        },
+      }),
+    });
+    expect(h.audio.getGoldenGlowPreset()).toBe('harp_pluck');
+    h.audio.unlock();
+    await h.audio.whenSamplesReady();
+    expect(h.ctx.decodeCalls).toBe(4);
+
+    // Default 'harp_pluck' plays decoded harp sample at calibrated 0.098 gain with 0 oscillators
+    const oscBeforeHarp = h.ctx.oscillators.length;
+    const srcBeforeHarp = h.ctx.bufferSources.length;
+    const gainsBeforeHarp = h.ctx.gains.length;
+    h.eventBus.emit('GOLDEN_GLOW_ACTIVATED', {
+      source: 'slalom_gate',
+      durationSec: 6,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 0,
+    });
+    expect(h.ctx.oscillators.length).toBe(oscBeforeHarp);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeHarp + 1);
+    expect(h.ctx.bufferSources[srcBeforeHarp]!.buffer!.length).toBe(48510);
+    expect(h.ctx.gains[gainsBeforeHarp]!.gain.value).toBeCloseTo(0.098, 4);
+
+    // Switching to 'synth' uses procedural oscillators and zero new BufferSources
+    h.advanceMs(600);
+    h.audio.setGoldenGlowPreset('synth');
+    expect(h.audio.getGoldenGlowPreset()).toBe('synth');
+    const oscBeforeSynth = h.ctx.oscillators.length;
+    const srcBeforeSynth = h.ctx.bufferSources.length;
+    h.eventBus.emit('GOLDEN_GLOW_ACTIVATED', {
+      source: 'slalom_gate',
+      durationSec: 6,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 0,
+    });
+    expect(h.ctx.oscillators.length).toBeGreaterThan(oscBeforeSynth);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeSynth);
+
+    // Switching to 'celesta_gliss' plays decoded sample at calibrated 0.098 gain with 0 oscillators
+    h.advanceMs(600);
+    h.audio.setGoldenGlowPreset('celesta_gliss');
+    expect(h.audio.getGoldenGlowPreset()).toBe('celesta_gliss');
+    const oscBeforeSample = h.ctx.oscillators.length;
+    const srcBeforeSample = h.ctx.bufferSources.length;
+    const gainsBeforeSample = h.ctx.gains.length;
+    h.eventBus.emit('GOLDEN_GLOW_ACTIVATED', {
+      source: 'slalom_gate',
+      durationSec: 6,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 0,
+    });
+    expect(h.ctx.oscillators.length).toBe(oscBeforeSample);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeSample + 1);
+    expect(h.ctx.bufferSources[srcBeforeSample]!.buffer!.length).toBe(50715);
+    expect(h.ctx.gains[gainsBeforeSample]!.gain.value).toBeCloseTo(0.098, 4);
+
+    // Rapid previewGoldenGlow cuts the previous sample cleanly (no overlap)
+    h.audio.previewGoldenGlow('wind_chime');
+    const windSrc = h.ctx.bufferSources.at(-1)!;
+    const windGain = h.ctx.gains.at(-1)!;
+    expect(windSrc.buffer!.length).toBe(47628);
+
+    const stopsBeforeNext = windSrc.stopCalls;
+    h.audio.previewGoldenGlow('harp_pluck');
+    expect(windSrc.stopCalls).toBe(stopsBeforeNext + 1);
+    expect(windGain.gain.value).toBe(0);
+    const harpSrc = h.ctx.bufferSources.at(-1)!;
+    expect(harpSrc.buffer!.length).toBe(48510);
+
+    // resetRunState cuts active golden_glow sample cleanly
+    const stopsBeforeReset = harpSrc.stopCalls;
+    h.audio.resetRunState(2);
+    expect(harpSrc.stopCalls).toBe(stopsBeforeReset + 1);
+
+    // Switching back to 'synth' falls back cleanly to synth oscillators
+    h.audio.previewGoldenGlow('synth');
+    expect(h.ctx.oscillators.length).toBeGreaterThan(oscBeforeSample);
+    h.audio.dispose();
+
+    // Deferred previewGoldenGlow waits for preload before playing non-synth sample
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const deferred = createHarness({
+      initialGoldenGlowPreset: 'sleigh_chime',
+      goldenGlowSamples: { sleigh_chime: '/skigame/assets/glow_sleigh.mp3' },
+      fetchFn: async () => {
+        await gate;
+        return { ok: true, async arrayBuffer() { return new ArrayBuffer(46746); } };
+      },
+    });
+    const srcBeforeClick = deferred.ctx.bufferSources.length;
+    deferred.audio.previewGoldenGlow('sleigh_chime');
+    // Only silent unlock + 2 continuous loops while pending
+    expect(deferred.ctx.bufferSources.length).toBe(srcBeforeClick + 3);
+    releaseFetch();
+    await deferred.audio.whenSamplesReady();
+    await Promise.resolve();
+    expect(deferred.ctx.bufferSources.length).toBe(srcBeforeClick + 4);
+    expect(deferred.ctx.bufferSources.at(-1)!.buffer!.length).toBe(46746);
+    deferred.audio.dispose();
   });
 });

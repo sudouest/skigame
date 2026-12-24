@@ -2,6 +2,7 @@ export { AudioEngine } from './audioEngine';
 export {
   DEFAULT_DELIVERY_PAPER_SAMPLES,
   DEFAULT_FANFARE_SAMPLES,
+  DEFAULT_GOLDEN_GLOW_SAMPLES,
   DEFAULT_HANDBELL_SAMPLES,
   DEFAULT_PICKUP_SAMPLES,
   DEFAULT_SAMPLE_MANIFEST,
@@ -16,6 +17,7 @@ export {
 export {
   CHAPTER_FANFARE_VARIANT_OPTIONS,
   DEFAULT_SOUND_VOLUMES,
+  GOLDEN_GLOW_PRESET_OPTIONS,
   GROUP_CHEER_CLIP_OPTIONS,
   MAX_SOUND_VOLUME,
   MIN_SOUND_VOLUME,
@@ -26,6 +28,7 @@ export {
   createSoundVolumeMap,
   type ChapterFanfareVariantOption,
   type CheerClipOption,
+  type GoldenGlowPresetOption,
   type PickupSoundPresetOption,
 } from './soundMix';
 export type {
@@ -44,6 +47,8 @@ export type {
   BiquadFilterTypeLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,
+  GoldenGlowPreset,
+  GoldenGlowSampleManifest,
   OscillatorNodeLike,
   OscillatorTypeLike,
   PickupSampleManifest,
