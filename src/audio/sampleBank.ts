@@ -32,11 +32,13 @@ export class SampleBank {
   private readonly pickupSpecs: PickupSampleManifest;
   private readonly deliveryPaperUrls: readonly string[];
   private readonly soloCheerUrls: readonly string[];
+  private readonly fanfareUrls: readonly string[];
   private readonly fetchFn: AudioFetchFn | null;
   private readonly buffers = new Map<SoundId, AudioBufferLike[]>();
   private readonly pickupBuffers = new Map<PickupSoundPreset, AudioBufferLike[]>();
   private readonly deliveryPaperBuffers: AudioBufferLike[] = [];
   private readonly soloCheerBuffers: AudioBufferLike[] = [];
+  private readonly fanfareBuffers: AudioBufferLike[] = [];
   private readonly pitchedBuffers: DecodedPitchedSample[] = [];
   private preloadStarted = false;
   private ready = false;
@@ -50,12 +52,14 @@ export class SampleBank {
     pickupSamples: PickupSampleManifest = {},
     deliveryPaperSamples: readonly string[] = [],
     soloCheerSamples: readonly string[] = [],
+    fanfareSamples: readonly string[] = [],
   ) {
     this.manifest = manifest;
     this.handbellSpecs = handbellSamples;
     this.pickupSpecs = pickupSamples;
     this.deliveryPaperUrls = deliveryPaperSamples;
     this.soloCheerUrls = soloCheerSamples;
+    this.fanfareUrls = fanfareSamples;
     this.fetchFn = fetchFn ?? resolveDefaultFetch();
   }
 
@@ -96,6 +100,12 @@ export class SampleBank {
         if (!url) continue;
         tasks.push(this.loadSingle(ctx, fetcher, soundId, url));
       }
+    }
+
+    for (let i = 0; i < this.fanfareUrls.length; i++) {
+      const url = this.fanfareUrls[i];
+      if (!url) continue;
+      tasks.push(this.loadSingleFanfare(ctx, fetcher, url));
     }
 
     for (let i = 0; i < this.handbellSpecs.length; i++) {
@@ -173,6 +183,20 @@ export class SampleBank {
     return this.soloCheerBuffers[safeIdx % this.soloCheerBuffers.length] ?? null;
   }
 
+  getFanfareBuffer(index: number): AudioBufferLike | null {
+    if (this.disposed || this.fanfareBuffers.length === 0) return null;
+    const safeIdx = Number.isFinite(index) ? Math.abs(Math.floor(index)) : 0;
+    return this.fanfareBuffers[safeIdx % this.fanfareBuffers.length] ?? null;
+  }
+
+  getFanfareCount(): number {
+    return this.disposed ? 0 : this.fanfareBuffers.length;
+  }
+
+  hasFanfareSpecs(): boolean {
+    return this.fanfareUrls.length > 0;
+  }
+
   hasSamples(soundId: SoundId): boolean {
     if (this.disposed) return false;
     const list = this.buffers.get(soundId);
@@ -211,6 +235,7 @@ export class SampleBank {
     this.pickupBuffers.clear();
     this.deliveryPaperBuffers.length = 0;
     this.soloCheerBuffers.length = 0;
+    this.fanfareBuffers.length = 0;
     this.pitchedBuffers.length = 0;
   }
 
@@ -313,6 +338,24 @@ export class SampleBank {
       this.soloCheerBuffers.push(decoded);
     } catch {
       // Silently ignore missing files, network errors, or decode errors so procedural fallback runs
+    }
+  }
+
+  private async loadSingleFanfare(
+    ctx: AudioContextLike,
+    fetcher: AudioFetchFn,
+    url: string,
+  ): Promise<void> {
+    try {
+      const response = await fetcher(url);
+      if (this.disposed || !response || !response.ok) return;
+      const rawData = await response.arrayBuffer();
+      if (this.disposed || ctx.state === 'closed') return;
+      const decoded = await ctx.decodeAudioData(rawData);
+      if (this.disposed || !decoded) return;
+      this.fanfareBuffers.push(decoded);
+    } catch {
+      // Silently ignore missing files, network errors, or decode errors so bell fallback runs
     }
   }
 }

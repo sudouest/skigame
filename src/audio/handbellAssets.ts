@@ -8,6 +8,9 @@ import childrenCheer2Url from './assets/children_cheer_2.mp3';
 import childrenCheer3Url from './assets/children_cheer_3.mp3';
 import deliverPaper1Url from './assets/deliver_paper_1.mp3';
 import deliverPaper2Url from './assets/deliver_paper_2.mp3';
+import chapterEndBellUrl from './assets/chapter_end_bell.mp3';
+import chapterEndHarpUrl from './assets/chapter_end_harp.mp3';
+import chapterEndSleighUrl from './assets/chapter_end_sleigh.mp3';
 import pickupPaper1Url from './assets/pickup_paper_1.mp3';
 import pickupPaper2Url from './assets/pickup_paper_2.mp3';
 import pickupSack1Url from './assets/pickup_sack_1.mp3';
@@ -18,14 +21,24 @@ import type { PickupSampleManifest, PitchedSampleSpec, SampleManifest } from './
 
 /**
  * Isolated cast-bronze bell strike from the reference video.
- * DFT-verified strike pitch is ~372.0 Hz (~F#4); wedding church-bell peal notes stay in [0.53x..1.58x].
+ * DFT-verified strike pitch is ~372.0 Hz (~F#4); kept as procedural/bell-sample fallback.
  */
 export const DEFAULT_HANDBELL_SAMPLES: readonly PitchedSampleSpec[] = [
   { url: alpineBellUrl, rootHz: 372.0 },
 ];
 
 /**
- * Bundled CC0 1.0 round-robin acoustic foley clips for all 3 `present_pickup` audition presets.
+ * Bundled CC0 1.0 / reference-bell chapter-completion stings (`Harp`, `Sleigh + Chime`, `Village Bell`).
+ * One is chosen at random on `GOAL_REACHED`; all three can be previewed in the QA drawer.
+ */
+export const DEFAULT_FANFARE_SAMPLES: readonly string[] = [
+  chapterEndHarpUrl,
+  chapterEndSleighUrl,
+  chapterEndBellUrl,
+];
+
+/**
+ * Bundled CC0 1.0 round-robin acoustic foley clips for all 3 `present_pickup` presets.
  * See `src/audio/assets/CREDITS.md` for full source & processing notes.
  */
 export const DEFAULT_PICKUP_SAMPLES: PickupSampleManifest = {

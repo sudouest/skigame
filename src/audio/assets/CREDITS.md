@@ -1,11 +1,20 @@
 # Audio Asset Credits
 
-## Bundled Cast-Bronze Bell Sample (`alpine_bell.mp3`)
+## Bundled Cast-Bronze Bell Sample (`alpine_bell.mp3`, fallback)
 
-- **Asset:** `alpine_bell.mp3` (isolated single bronze bell strike)
+- **Asset:** `alpine_bell.mp3` (isolated single bronze bell strike; used as procedural/bell-sample fallback if `fanfare_*.mp3` clips are not loaded)
 - **Source:** User-provided reference video (`authenticated_video_d583e8063bc2ac6f74f1d6356f312f54bfea3d204784c0c2a18760907bf2e569.mp4`, Strike 1 at `2.705 s..5.205 s`)
 - **Measured Strike Pitch:** `~372.0 Hz` (~`F#4`)
 - **Processing:** Mono `44.1 kHz` resample, `-5 dB` pre-gain (`-2.7 dBFS` peak, zero clipping), `110 Hz` 2nd-order highpass, `3 ms` fade-in, `0.45 s` half-sine fade-out starting at `2.05 s`, encoded mono `44.1 kHz` MP3 @ `128 kbps` (`~40 KB`).
+
+## Bundled Chapter-Completion Stings (`chapter_end_harp.mp3`, `chapter_end_sleigh.mp3`, `chapter_end_bell.mp3`)
+
+- **Role:** One chosen at random on `GOAL_REACHED` (`chapter_fanfare`); all three can be previewed directly from the QA drawer (`Chapter SFX: Harp | Sleigh | Bell`).
+- **Assets & Sources:**
+  - `chapter_end_harp.mp3` (`2.50 s`, `41 KB`, peak `-3.5 dB`, `mean -18.1 dB`): *"harp flourish"* by `nathanmanaker` — <https://freesound.org/people/nathanmanaker/sounds/486952/> (**CC0 1.0**, <http://creativecommons.org/publicdomain/zero/1.0/>)
+  - `chapter_end_sleigh.mp3` (`2.84 s`, `46 KB`, peak `-3.2 dB`, `mean -20.7 dB`): layered VCSL `sleighbell2_shake1.wav` (**CC0 1.0**) + *"Windchime Chord 4 [D Major I Think]"* by `deadrobotmusic` — <https://freesound.org/people/deadrobotmusic/sounds/654709/> (**CC0 1.0**, <http://creativecommons.org/publicdomain/zero/1.0/>)
+  - `chapter_end_bell.mp3` (`3.25 s`, `53 KB`, peak `-3.4 dB`, `mean -20.9 dB`): 5-strike village bell motif (`G4 → B4 → D5 → G4 + G3`) rendered from `alpine_bell.mp3` (`372.0 Hz` user-provided reference bronze bell).
+- **Processing:** Mono `44.1 kHz`, gentle highpass (`60–120 Hz`), smooth half-sine fade-in/out, normalized via float32 WAV near `-3 dBFS` (zero clipping), encoded mono `44.1 kHz` MP3 @ `128 kbps`.
 
 ## Bundled `present_pickup` Foley Samples (All 3 Audition Presets)
 

@@ -160,6 +160,7 @@ export interface AudioEngineOptions {
   readonly pickupSamples?: PickupSampleManifest;
   readonly deliveryPaperSamples?: readonly string[];
   readonly soloCheerSamples?: readonly string[];
+  readonly fanfareSamples?: readonly string[];
   readonly fetchFn?: AudioFetchFn;
   readonly nowMs?: () => number;
   readonly masterVolume?: number;

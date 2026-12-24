@@ -24,7 +24,7 @@ import type {
 } from './types';
 
 interface ActiveLongCue {
-  readonly tag: 'delivery' | 'other';
+  readonly tag: 'delivery' | 'fanfare' | 'other';
   readonly stop: (nowSec: number) => void;
   readonly endTimeSec: number;
 }
@@ -827,15 +827,48 @@ export class SfxSynth {
   }
 
   /**
-   * `chapter_fanfare`: joyful G-major wedding church-bell peal (descending rounds,
-   * change-ringing cascades, and long overlapping bronze sustain through belfry reverb);
-   * extended soaring peal when `isCampaignFinale === true` (Ch. 12). Tracked for clean reset cutoff.
+   * `chapter_fanfare`: sample-first random CC0 fanfare (`fanfare_1..3.mp3`), falling back to the
+   * joyful G-major wedding church-bell peal when no fanfare samples are decoded.
+   * Tracked with tag `'fanfare'` for clean QA preview cutoff and reset cutoff.
    */
-  playChapterFanfare(sampleBank: SampleBank, isCampaignFinale: boolean, nowSec: number): void {
+  playChapterFanfare(
+    sampleBank: SampleBank,
+    isCampaignFinale: boolean,
+    nowSec: number,
+    variantIndex?: number,
+  ): void {
     const ctx = this.ctx;
+    if (!ctx) return;
+    const t0 = safeTime(nowSec);
+
+    const fanfareCount = sampleBank.getFanfareCount();
+    if (fanfareCount > 0 && this.sfxBus) {
+      const idx =
+        variantIndex !== undefined && Number.isFinite(variantIndex)
+          ? Math.abs(Math.floor(variantIndex)) % fanfareCount
+          : Math.floor(Math.random() * fanfareCount);
+      const fanfareBuf = sampleBank.getFanfareBuffer(idx);
+      if (fanfareBuf) {
+        this.pruneExpiredLongCues(t0);
+        const bus = this.sfxBus;
+        const cueGain = ctx.createGain();
+        cueGain.gain.setValueAtTime(safeGain(0.68), t0);
+        cueGain.connect(bus);
+
+        const src = ctx.createBufferSource();
+        src.buffer = fanfareBuf;
+        src.loop = false;
+        src.connect(cueGain);
+        src.start(t0);
+        const dur = fanfareBuf.duration > 0 ? fanfareBuf.duration : 6.5;
+        src.stop(t0 + dur + 0.05);
+        this.registerLongCue(cueGain, [src], t0 + dur + 0.08, 'fanfare');
+        return;
+      }
+    }
+
     const bus = this.bellBus ?? this.sfxBus;
     if (!ctx || !bus) return;
-    const t0 = safeTime(nowSec);
     this.pruneExpiredLongCues(t0);
 
     const cueGain = ctx.createGain();
@@ -1078,6 +1111,21 @@ export class SfxSynth {
     for (let i = 0; i < this.activeLongCues.length; i++) {
       const cue = this.activeLongCues[i]!;
       if (cue.tag === 'delivery') {
+        cue.stop(t0);
+      } else {
+        this.activeLongCues[writeIdx++] = cue;
+      }
+    }
+    this.activeLongCues.length = writeIdx;
+  }
+
+  /** Stops any in-flight fanfare previews without cutting delivery cues or timeout chimes. */
+  stopFanfareCues(nowSec: number): void {
+    const t0 = safeTime(nowSec);
+    let writeIdx = 0;
+    for (let i = 0; i < this.activeLongCues.length; i++) {
+      const cue = this.activeLongCues[i]!;
+      if (cue.tag === 'fanfare') {
         cue.stop(t0);
       } else {
         this.activeLongCues[writeIdx++] = cue;
@@ -1384,7 +1432,7 @@ export class SfxSynth {
     cueGain: GainNodeLike,
     stoppables: Array<{ stop(when?: number): void }>,
     endTimeSec: number,
-    tag: 'delivery' | 'other' = 'other',
+    tag: 'delivery' | 'fanfare' | 'other' = 'other',
   ): void {
     let stopped = false;
     this.activeLongCues.push({

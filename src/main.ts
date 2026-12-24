@@ -4,6 +4,7 @@ import joltWasmUrl from 'jolt-physics/jolt-physics.wasm.wasm?url';
 import {
   AudioEngine,
   DEFAULT_DELIVERY_PAPER_SAMPLES,
+  DEFAULT_FANFARE_SAMPLES,
   DEFAULT_HANDBELL_SAMPLES,
   DEFAULT_PICKUP_SAMPLES,
   DEFAULT_SAMPLE_MANIFEST,
@@ -11,7 +12,6 @@ import {
   clearSavedAudioMutedPref,
   readSavedAudioMutedPref,
   writeSavedAudioMutedPref,
-  type PickupSoundPreset,
   type UiSoundKind,
 } from './audio';
 import { CAMPAIGN_LEVEL_COUNT, PUSH_OFF_TUNING } from './content/campaignLevels';
@@ -266,6 +266,7 @@ export function mountSkiGame(
     pickupSamples: DEFAULT_PICKUP_SAMPLES,
     deliveryPaperSamples: DEFAULT_DELIVERY_PAPER_SAMPLES,
     soloCheerSamples: DEFAULT_SOLO_CHEER_SAMPLES,
+    fanfareSamples: DEFAULT_FANFARE_SAMPLES,
   });
 
   const capabilities = detectDeviceInputCapabilities();
@@ -771,19 +772,6 @@ export function mountSkiGame(
                 loop.requestStep(1);
               }
             },
-            onSelectPickupSound: (preset: PickupSoundPreset) => {
-              unlockAudioFromGesture();
-              audio.setPickupSoundPreset(preset);
-              audio.previewPresentPickup(false);
-            },
-            onPreviewPickupSound: (isGlowing: boolean) => {
-              unlockAudioFromGesture();
-              audio.previewPresentPickup(isGlowing);
-            },
-            onPreviewDeliverySound: (countDelivered: number, childCount?: number) => {
-              unlockAudioFromGesture();
-              audio.previewPresentDelivery(countDelivered, childCount);
-            },
             onResetSavedState: resetAllSavedState,
             onDisableDevMode: () => {
               setDevModeEnabled(false, true);
@@ -856,7 +844,6 @@ export function mountSkiGame(
     autoTimerEnabled: sim.getAutoTimerEnabled(),
     timeScale: 1,
     campaignLevel: sim.getCurrentCampaignLevel(),
-    pickupSoundPreset: audio.getPickupSoundPreset(),
   };
 
   let lastObservedTiltStatus = input.tiltStatus;
@@ -999,7 +986,6 @@ export function mountSkiGame(
         devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
         devPanelUpdateData.timeScale = loop.timeScale;
         devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
-        devPanelUpdateData.pickupSoundPreset = audio.getPickupSoundPreset();
         devPanel.update(devPanelUpdateData);
       }
     },
@@ -1151,7 +1137,6 @@ export function mountSkiGame(
         devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
         devPanelUpdateData.timeScale = loop.timeScale;
         devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
-        devPanelUpdateData.pickupSoundPreset = audio.getPickupSoundPreset();
         devPanel.update(devPanelUpdateData);
       }
     };

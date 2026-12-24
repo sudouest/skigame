@@ -96,6 +96,7 @@ export class AudioEngine {
   private pickupSoundPreset: PickupSoundPreset;
   private previewPickupCount = 0;
   private previewDeliveryGeneration = 0;
+  private previewFanfareGeneration = 0;
   private suspended = false;
   private disposed = false;
 
@@ -152,6 +153,7 @@ export class AudioEngine {
       options.pickupSamples,
       options.deliveryPaperSamples,
       options.soloCheerSamples,
+      options.fanfareSamples,
     );
 
     // Subscribe to SimEventMap — ALWAYS read scratch payload fields synchronously and never retain references
@@ -231,7 +233,8 @@ export class AudioEngine {
       eventBus.on('GOAL_REACHED', (ev) => {
         const isCampaignFinale = ev.isCampaignFinale;
         if (!this.canPlayGameplayCue()) return;
-        const durMs = isCampaignFinale ? 6600 : 5200;
+        const durMs =
+          this.sampleBank.getFanfareCount() > 0 ? 7000 : isCampaignFinale ? 6600 : 5200;
         if (!this.tryAcquireVoice('chapter_fanfare', durMs)) return;
         this.sfxSynth.playChapterFanfare(
           this.sampleBank,
@@ -423,6 +426,45 @@ export class AudioEngine {
     playNow();
   }
 
+  previewChapterFanfare(variantIndex: number): void {
+    if (this.disposed) return;
+    const gen = ++this.previewFanfareGeneration;
+    if (!this.ctx) {
+      this.unlock();
+    }
+    if (
+      this.disposed ||
+      this.suspended ||
+      this.muted ||
+      !this.ctx ||
+      this.ctx.state === 'closed'
+    ) {
+      return;
+    }
+    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
+      void this.ctx.resume().catch(() => {});
+    }
+    this.sfxSynth.stopFanfareCues(this.currentTimeSec());
+    this.clearVoiceSlots('chapter_fanfare');
+
+    const playNow = (): void => {
+      if (gen !== this.previewFanfareGeneration || !this.canPlayGameplayCue()) return;
+      if (!this.tryAcquireVoice('chapter_fanfare', 7000)) return;
+      this.sfxSynth.playChapterFanfare(
+        this.sampleBank,
+        false,
+        this.currentTimeSec(),
+        variantIndex,
+      );
+    };
+
+    if (!this.sampleBank.isReady()) {
+      void this.sampleBank.whenReady().then(playNow);
+      return;
+    }
+    playNow();
+  }
+
   setMuted(muted: boolean): void {
     const next = Boolean(muted);
     if (next === this.muted) return;
@@ -472,6 +514,7 @@ export class AudioEngine {
 
   resetRunState(worldGeneration?: number): void {
     this.previewDeliveryGeneration++;
+    this.previewFanfareGeneration++;
     this.lastWorldGeneration = worldGeneration ?? -1;
     this.hasSyncedState = false;
     this.wasPushOffReady = false;
@@ -696,6 +739,7 @@ export class AudioEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.previewDeliveryGeneration++;
+    this.previewFanfareGeneration++;
 
     for (let i = 0; i < this.unsubscribers.length; i++) {
       this.unsubscribers[i]!();

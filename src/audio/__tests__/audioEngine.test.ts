@@ -20,6 +20,7 @@ function createHarness(
     pickupSamples?: PickupSampleManifest;
     deliveryPaperSamples?: readonly string[];
     soloCheerSamples?: readonly string[];
+    fanfareSamples?: readonly string[];
     fetchFn?: AudioFetchFn;
   } = {},
 ) {
@@ -34,6 +35,7 @@ function createHarness(
     pickupSamples: options.pickupSamples,
     deliveryPaperSamples: options.deliveryPaperSamples,
     soloCheerSamples: options.soloCheerSamples,
+    fanfareSamples: options.fanfareSamples,
     fetchFn: options.fetchFn,
     nowMs: () => nowMs,
     contextFactory: () => {
@@ -1477,6 +1479,72 @@ describe('AudioEngine', () => {
     expect(deferred.ctx.bufferSources.length).toBe(srcBeforeClick + 5);
     expect(deferred.ctx.bufferSources.at(-1)!.buffer!.length).toBe(35101);
     deferred.audio.dispose();
+  });
+
+  it('plays a random CC0 fanfare on GOAL_REACHED, previews fanfares 0/1/2 without overlap, and stops cleanly on reset', async () => {
+    const mockLengths: Record<string, number> = {
+      '/skigame/assets/fanfare_1.mp3': 286650,
+      '/skigame/assets/fanfare_2.mp3': 158760,
+      '/skigame/assets/fanfare_3.mp3': 176400,
+    };
+    const h = createHarness({
+      fanfareSamples: [
+        '/skigame/assets/fanfare_1.mp3',
+        '/skigame/assets/fanfare_2.mp3',
+        '/skigame/assets/fanfare_3.mp3',
+      ],
+      fetchFn: async (url: string) => ({
+        ok: true,
+        async arrayBuffer() {
+          return new ArrayBuffer(mockLengths[url] ?? 158760);
+        },
+      }),
+    });
+    h.audio.unlock();
+    await h.audio.whenSamplesReady();
+    expect(h.ctx.decodeCalls).toBe(3);
+
+    // GOAL_REACHED plays one of the 3 decoded fanfare BufferSources (0 procedural oscillators)
+    const oscBefore = h.ctx.oscillators.length;
+    const srcBefore = h.ctx.bufferSources.length;
+    h.eventBus.emit('GOAL_REACHED', {
+      levelNumber: 2,
+      levelName: 'Sunlit Ridge',
+      isCampaignFinale: false,
+      levelScore: 1000,
+      totalScore: 2000,
+      levelDelivered: 5,
+      timeRemainingSec: 18,
+    });
+    expect(h.ctx.oscillators.length).toBe(oscBefore);
+    expect(h.ctx.bufferSources.length).toBe(srcBefore + 1);
+    const goalLen = h.ctx.bufferSources[srcBefore]!.buffer!.length;
+    expect([286650, 158760, 176400]).toContain(goalLen);
+
+    // previewChapterFanfare(0), (1), (2) play exact variants and stop the previous preview cleanly
+    h.audio.previewChapterFanfare(0);
+    const src0 = h.ctx.bufferSources.at(-1)!;
+    const gain0 = h.ctx.gains.at(-1)!;
+    expect(src0.buffer!.length).toBe(286650);
+
+    const stopsBefore1 = src0.stopCalls;
+    h.audio.previewChapterFanfare(1);
+    expect(src0.stopCalls).toBe(stopsBefore1 + 1);
+    expect(gain0.gain.value).toBe(0);
+    const src1 = h.ctx.bufferSources.at(-1)!;
+    expect(src1.buffer!.length).toBe(158760);
+
+    const stopsBefore2 = src1.stopCalls;
+    h.audio.previewChapterFanfare(2);
+    expect(src1.stopCalls).toBe(stopsBefore2 + 1);
+    const src2 = h.ctx.bufferSources.at(-1)!;
+    expect(src2.buffer!.length).toBe(176400);
+
+    // resetRunState() stops the in-flight fanfare cleanly
+    const stopsBeforeReset = src2.stopCalls;
+    h.audio.resetRunState(3);
+    expect(src2.stopCalls).toBe(stopsBeforeReset + 1);
+    h.audio.dispose();
   });
 
   it('preloads alpine_bell.mp3, selects nearest root for multi-root pitched samples, routes bell cues through stereo ConvolverNode reverb, fades/stops on reset, and degrades dry without Convolver', async () => {
