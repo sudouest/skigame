@@ -1,78 +1,32 @@
 import * as THREE from 'three';
+import {
+  ALPINE_BOULDER_ARCHETYPES,
+  ALPINE_SPIKY_ARCHETYPES,
+  computeOffPisteRockSnowChance,
+  CRAG_BOULDER_ARCHETYPES,
+  CRAG_SPIKY_ARCHETYPES,
+  pickOffPisteRockArchetype,
+  ROCK_ARCHETYPE_METRICS,
+  ROCK_ARCHETYPES,
+  type RockArchetype,
+  type RockArchetypeMetrics,
+} from '../../../content/sceneryRules';
 import type { StageRockStyle } from '../../../content/types';
 import { clamp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { computeSmoothNormals } from '../smoothNormals';
 
-export type RockArchetype =
-  | 'spiky_shard'
-  | 'shard_cluster'
-  | 'low_shards'
-  | 'large_boulder'
-  | 'rounded_stones'
-  | 'conical_cluster'
-  | 'flat_ledge';
-
-export const ROCK_ARCHETYPES: readonly RockArchetype[] = [
-  'spiky_shard',
-  'shard_cluster',
-  'low_shards',
-  'large_boulder',
-  'rounded_stones',
-  'conical_cluster',
-  'flat_ledge',
-];
-
-export interface RockArchetypeMetrics {
-  readonly canonicalRadius: number;
-  readonly canonicalHeight: number;
-  readonly baseDepth: number;
-  readonly slopeTiltFactor: number;
-}
-
-export const ROCK_ARCHETYPE_METRICS: Readonly<Record<RockArchetype, RockArchetypeMetrics>> = {
-  spiky_shard: {
-    canonicalRadius: 1.0,
-    canonicalHeight: 2.85,
-    baseDepth: 0.34,
-    slopeTiltFactor: 0.22,
-  },
-  shard_cluster: {
-    canonicalRadius: 1.0,
-    canonicalHeight: 2.0,
-    baseDepth: 0.32,
-    slopeTiltFactor: 0.25,
-  },
-  low_shards: {
-    canonicalRadius: 1.0,
-    canonicalHeight: 0.72,
-    baseDepth: 0.28,
-    slopeTiltFactor: 0.45,
-  },
-  large_boulder: {
-    canonicalRadius: 1.0,
-    canonicalHeight: 1.48,
-    baseDepth: 0.28,
-    slopeTiltFactor: 0.42,
-  },
-  rounded_stones: {
-    canonicalRadius: 1.0,
-    canonicalHeight: 0.86,
-    baseDepth: 0.24,
-    slopeTiltFactor: 0.55,
-  },
-  conical_cluster: {
-    canonicalRadius: 1.0,
-    canonicalHeight: 1.85,
-    baseDepth: 0.3,
-    slopeTiltFactor: 0.32,
-  },
-  flat_ledge: {
-    canonicalRadius: 1.0,
-    canonicalHeight: 0.56,
-    baseDepth: 0.24,
-    slopeTiltFactor: 0.6,
-  },
+export {
+  ALPINE_BOULDER_ARCHETYPES,
+  ALPINE_SPIKY_ARCHETYPES,
+  computeOffPisteRockSnowChance,
+  CRAG_BOULDER_ARCHETYPES,
+  CRAG_SPIKY_ARCHETYPES,
+  pickOffPisteRockArchetype,
+  ROCK_ARCHETYPE_METRICS,
+  ROCK_ARCHETYPES,
+  type RockArchetype,
+  type RockArchetypeMetrics,
 };
 
 export interface RockVariantGeometries {
@@ -114,29 +68,6 @@ export const LARGE_SPIKY_ARCHETYPES: readonly RockArchetype[] = [
   'shard_cluster',
 ];
 
-export const ALPINE_BOULDER_ARCHETYPES: readonly RockArchetype[] = [
-  'large_boulder',
-  'rounded_stones',
-  'flat_ledge',
-  'conical_cluster',
-];
-
-export const CRAG_BOULDER_ARCHETYPES: readonly RockArchetype[] = [
-  'conical_cluster',
-  'large_boulder',
-];
-
-export const ALPINE_SPIKY_ARCHETYPES: readonly RockArchetype[] = [
-  'shard_cluster',
-  'low_shards',
-  'spiky_shard',
-];
-
-export const CRAG_SPIKY_ARCHETYPES: readonly RockArchetype[] = [
-  'spiky_shard',
-  'shard_cluster',
-];
-
 /**
  * Selects a rock archetype deterministically for on-piste hazard defs (`boulder_small`, `boulder_large`),
  * kept strictly separated between boulder pistes (green/blue) and spiky pistes (black diamond).
@@ -160,43 +91,11 @@ export function pickHazardRockArchetype(
 }
 
 /**
- * Selects an off-piste rock archetype deterministically from scenery species, `[0, 1)` roll,
- * and stage rock style (`boulder` vs `spiky`).
- */
-export function pickOffPisteRockArchetype(
-  species: 'alpine_rock' | 'rock_crag',
-  roll01: number,
-  rockStyle: StageRockStyle = 'boulder',
-): RockArchetype {
-  const isCrag = species === 'rock_crag';
-  const pool =
-    rockStyle === 'spiky'
-      ? isCrag
-        ? CRAG_SPIKY_ARCHETYPES
-        : ALPINE_SPIKY_ARCHETYPES
-      : isCrag
-        ? CRAG_BOULDER_ARCHETYPES
-        : ALPINE_BOULDER_ARCHETYPES;
-  const safeRoll = Number.isFinite(roll01) ? clamp(roll01, 0, 0.999999) : 0;
-  const idx = Math.floor(safeRoll * pool.length);
-  return pool[idx]!;
-}
-
-/**
  * Computes snow-cap probability for on-piste rock hazards based on stage `frostedPineChance`.
  */
 export function computeOnPisteRockSnowChance(frostedPineChance: number): number {
   const safeFrosted = Number.isFinite(frostedPineChance) ? clamp(frostedPineChance, 0, 1) : 0.2;
   return clamp(0.25 + safeFrosted * 0.4, 0.25, 0.65);
-}
-
-/**
- * Computes snow-cap probability for off-piste scenery rocks from stage frostiness and local slope flatness.
- */
-export function computeOffPisteRockSnowChance(frostedPineChance: number, normalY: number): number {
-  const safeFrosted = Number.isFinite(frostedPineChance) ? clamp(frostedPineChance, 0, 1) : 0.2;
-  const safeNormalY = Number.isFinite(normalY) ? clamp(normalY, 0, 1) : 0.85;
-  return clamp(0.4 + safeFrosted * 0.42 + (safeNormalY - 0.82) * 0.6, 0.3, 0.88);
 }
 
 /**

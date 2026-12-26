@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applySceneryVariantProportions,
   CAMERA_CANOPY_CLEARANCE_SPECS,
   CAMERA_FRAMING_TUNING,
   CHARACTER_SCALE_TUNING,
   computeGateCameraClearHeightM,
   computeGateHalfSpanM,
+  computeOffPisteRockRenderedHeight,
   CREATURES,
   DEFAULT_GAMEPLAY_TUNING,
   DEFAULT_SCENERY_TIER_RULES,
@@ -13,12 +15,16 @@ import {
   DELIVERY_ZONES,
   FOLK_AFRAME_COLLIDER,
   FOLK_LOG_COLLIDER,
+  FROSTED_TREE_VARIANT_PROPORTIONS,
   GATE_CLEARANCE_SPECS,
   GATE_UPRIGHT_COLLIDER_SPECS,
   GOLDEN_GLOW_TUNING,
+  GREEN_TREE_VARIANT_PROPORTIONS,
   HAZARDS,
   LANTERN_POST_COLLIDER,
   LEGACY_CAMERA_FRAMING_TUNING,
+  OFF_PISTE_COLLISION_PISTE_WEIGHT_MAX,
+  OFF_PISTE_MAX_COLLIDER_RADIUS_M,
   OUTLINE_VISIBILITY_TUNING,
   PORTRAIT_FOV_TUNING,
   PRESENT_COMMON,
@@ -31,7 +37,10 @@ import {
   RAMP_STEEP,
   RECOVERY_AND_RESCUE_TUNING,
   resolveHazardCameraEnvelope,
+  resolveOffPisteImpactSpec,
+  resolveOffPisteSceneryCollider,
   SCENERY_SPAWN_SPECS,
+  SHRUB_VARIANT_PROPORTIONS,
   SKIER_ORDER,
   SKIERS,
   SKI_FEEL_TUNING,
@@ -816,5 +825,95 @@ describe('content registries & invariants', () => {
     expect(out.radius).toBeCloseTo(2.45, 5);
     expect(out.height).toBeCloseTo(4.6, 5);
     expect(out.topMarginM).toBeCloseTo(0.95, 5);
+  });
+
+  it('resolves off-piste scenery colliders and shared variant proportions across all 5 species', () => {
+    expect(OFF_PISTE_COLLISION_PISTE_WEIGHT_MAX).toBeGreaterThan(SCENERY_SPAWN_SPECS.pisteWeightMax);
+
+    const colOut = {
+      collisionRadius: 0,
+      collisionHeight: 0,
+      collisionEffect: 'none' as 'none' | 'stumble' | 'wipeout',
+    };
+    resolveOffPisteSceneryCollider('pine_green', 4.8, 5.2, 8.0, colOut);
+    expect(colOut.collisionEffect).toBe('wipeout');
+    expect(colOut.collisionRadius).toBeCloseTo(0.6, 5);
+    expect(colOut.collisionHeight).toBeCloseTo(6.8, 5);
+
+    resolveOffPisteSceneryCollider('pine_frosted', 10.0, 6.0, 9.0, colOut);
+    expect(colOut.collisionEffect).toBe('wipeout');
+    expect(colOut.collisionRadius).toBe(0.78);
+
+    resolveOffPisteSceneryCollider('rock_crag', 2.4, 2.5, 3.0, colOut, 'large_boulder');
+    expect(colOut.collisionEffect).toBe('wipeout');
+    expect(colOut.collisionRadius).toBeCloseTo(1.1, 5);
+    const cragRenderedH = computeOffPisteRockRenderedHeight('large_boulder', 2.5, 3.0);
+    expect(colOut.collisionHeight).toBeCloseTo(cragRenderedH * 0.88, 5);
+
+    // Low flat_ledge and tall spiky_shard match clamped rendered height rather than raw rule height
+    resolveOffPisteSceneryCollider('alpine_rock', 2.0, 2.0, 1.8, colOut, 'flat_ledge');
+    expect(colOut.collisionEffect).toBe('stumble');
+    expect(colOut.collisionRadius).toBeCloseTo(0.84, 5);
+    expect(colOut.collisionHeight).toBeCloseTo(
+      computeOffPisteRockRenderedHeight('flat_ledge', 2.0, 1.8) * 0.85,
+      5,
+    );
+    expect(colOut.collisionHeight).toBeLessThan(0.7);
+
+    resolveOffPisteSceneryCollider('alpine_rock', 2.5, 2.5, 1.3, colOut, 'spiky_shard');
+    expect(colOut.collisionHeight).toBeCloseTo(
+      computeOffPisteRockRenderedHeight('spiky_shard', 2.5, 1.3) * 0.85,
+      5,
+    );
+    expect(colOut.collisionHeight).toBeGreaterThan(2.4);
+
+    // Giant custom rock width clamps strictly at OFF_PISTE_MAX_COLLIDER_RADIUS_M
+    resolveOffPisteSceneryCollider('rock_crag', 6.0, 6.0, 4.0, colOut, 'spiky_shard');
+    expect(colOut.collisionRadius).toBe(OFF_PISTE_MAX_COLLIDER_RADIUS_M);
+
+    // All default tier rules stay strictly within OFF_PISTE_MAX_COLLIDER_RADIUS_M
+    for (const rule of DEFAULT_SCENERY_TIER_RULES) {
+      resolveOffPisteSceneryCollider(
+        rule.species,
+        rule.widthRange[1],
+        rule.widthRange[1],
+        rule.heightRange[1],
+        colOut,
+      );
+      expect(colOut.collisionRadius).toBeLessThanOrEqual(OFF_PISTE_MAX_COLLIDER_RADIUS_M);
+    }
+
+    expect(resolveOffPisteImpactSpec('pine_green')?.hazardId).toBe('off_piste_pine');
+    expect(resolveOffPisteImpactSpec('pine_frosted')?.effect).toBe('wipeout');
+    expect(resolveOffPisteImpactSpec('rock_crag')?.hazardId).toBe('off_piste_crag');
+    expect(resolveOffPisteImpactSpec('alpine_rock')?.effect).toBe('stumble');
+    expect(resolveOffPisteImpactSpec('snow_shrub')).toBeNull();
+
+    resolveOffPisteSceneryCollider('snow_shrub', 2.2, 2.4, 1.8, colOut);
+    expect(colOut.collisionEffect).toBe('none');
+    expect(colOut.collisionRadius).toBe(0);
+    expect(colOut.collisionHeight).toBe(0);
+
+    const dimOut = { width: 0, height: 0 };
+    applySceneryVariantProportions('pine_green', 0.0, 5.0, 8.0, dimOut);
+    expect(dimOut).toEqual({ width: 5.0, height: 8.0 });
+
+    const g1 = GREEN_TREE_VARIANT_PROPORTIONS[1]!;
+    applySceneryVariantProportions('pine_green', 0.25, 5.0, 8.0, dimOut);
+    expect(dimOut.height).toBeCloseTo(8.0 * g1.heightScale, 5);
+    expect(dimOut.width).toBeCloseTo(dimOut.height * g1.aspect, 5);
+
+    const f2 = FROSTED_TREE_VARIANT_PROPORTIONS[2]!;
+    applySceneryVariantProportions('pine_frosted', 0.5, 5.0, 8.0, dimOut);
+    expect(dimOut.height).toBeCloseTo(8.0 * f2.heightScale, 5);
+    expect(dimOut.width).toBeCloseTo(dimOut.height * f2.aspect, 5);
+
+    const s4 = SHRUB_VARIANT_PROPORTIONS[4]!;
+    applySceneryVariantProportions('snow_shrub', 0.99, 2.0, 1.6, dimOut);
+    expect(dimOut.height).toBeCloseTo(1.6 * s4.heightScale, 5);
+    expect(dimOut.width).toBeCloseTo(dimOut.height * s4.aspect, 5);
+
+    applySceneryVariantProportions('alpine_rock', 0.4, 2.2, 1.5, dimOut);
+    expect(dimOut).toEqual({ width: 2.2, height: 1.5 });
   });
 });

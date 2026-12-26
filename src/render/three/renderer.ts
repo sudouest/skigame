@@ -663,6 +663,7 @@ export class ThreeRenderer {
       this.lastOriginOffsetY = simState.rebase.offsetY;
       this.lastOriginOffsetZ = simState.rebase.offsetZ;
       this.smokeClockSec = simState.elapsedSec;
+      this.sceneryStreamer.attachStore(simState.scenery);
     } else {
       this.lastRebaseCount = 0;
       this.lastOriginOffsetX = 0;
@@ -854,7 +855,8 @@ export class ThreeRenderer {
       simState.activeWeather.windLateral,
     );
 
-    // 0. Inspect fieldRevision / dirtyRects for scenery invalidation BEFORE clipmapStore acks & clears dirtyRects!
+    // 0. Attach shared sim SceneryCellStore and inspect fieldRevision/dirtyRects BEFORE clipmapStore acks!
+    this.sceneryStreamer.attachStore(simState.scenery);
     this.sceneryStreamer.invalidateForFieldChange(simState.mountainField);
 
     // 1. Update toroidal CDLOD DataArrayTextures & CPU mirrors within budget
@@ -950,7 +952,7 @@ export class ThreeRenderer {
     this.dirLight.shadow.dispose();
     this.terrainClipmap.dispose();
     this.clipmapStore.reset();
-    this.sceneryStreamer.clearAll();
+    this.sceneryStreamer.detachAndClearOwned();
     this.landmarkStreamer.clearAll();
     this.skierRig.dispose();
     this.rescueHelicopter.dispose();

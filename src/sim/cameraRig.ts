@@ -10,6 +10,7 @@ import {
 import { getHazardDef } from '../content/hazards';
 import {
   CAMERA_FRAMING_TUNING,
+  PORTRAIT_FOV_TUNING,
   resolveActiveCameraFraming,
   type CameraFramingTuning,
 } from '../content/visibilityTuning';
@@ -41,6 +42,11 @@ const CAMERA_SKIER_HEAD_OFFSET_M = 1.55;
 const CAMERA_CANOPY_TOP_OFFSET_M = CAMERA_CANOPY_CLEARANCE_SPECS.canopyTopOffsetM;
 const CAMERA_OFF_PISTE_NORMAL_MIN = CAMERA_CANOPY_CLEARANCE_SPECS.offPisteMinNormalY;
 const CAMERA_OBSTACLE_LOOK_PITCH_RATIO = 0.28;
+const CAMERA_SKIER_FEET_MARGIN_M = 0.15;
+const CAMERA_SKIER_TOP_HEIGHT_M = 1.85;
+const CAMERA_MAX_FEET_BOTTOM_NDC = 0.68; // keeps feet >= 16% above bottom edge at min 52 deg vFOV
+const CAMERA_MAX_HEAD_TOP_NDC = 0.62; // keeps head below top HUD bar
+const CAMERA_MAX_PITCH_RAD = 1.35;
 
 interface CameraPushHysteresis {
   face: number;
@@ -560,16 +566,7 @@ export class CameraRig {
 
     const anchorSkierY = lerp(skier.posY, surface.groundY, this.angelDescentCamBlend);
     const trailDist = this.framing.resetTrailDistM + this.angelDescentCamBlend * 1.2;
-    const trailUphillSlope = surface.valid
-      ? Math.max(
-          0,
-          (fwdX * surface.normalX + fwdZ * surface.normalZ) / Math.max(0.35, surface.normalY),
-        )
-      : 0.22;
-    const slopeRise = Math.max(
-      computeUphillSlopeRise(surface, trailDist),
-      trailUphillSlope * trailDist,
-    );
+    const slopeRise = computeSlopeRiseForHeading(surface, fwdX, fwdZ, trailDist);
 
     let targetPosX = skier.posX - fwdX * trailDist;
     let targetPosZ = skier.posZ - fwdZ * trailDist;
@@ -664,11 +661,27 @@ export class CameraRig {
     const lookAheadM = this.framing.lookAheadM;
     const lookAtX = skier.posX + fwdX * lookAheadM;
     const baseLookAtY = anchorSkierY + tangentYOrDefault(surface) * lookAheadM + 0.6;
-    const lookAtY =
+    let lookAtY =
       baseLookAtY +
       this.angelDescentCamBlend * 0.85 -
       Math.max(0, this.obstacleLiftM - this.gateDuckM) * CAMERA_OBSTACLE_LOOK_PITCH_RATIO;
     const lookAtZ = skier.posZ + fwdZ * lookAheadM;
+    const framingGuardWeight = (1 - this.airliftCamBlend) * (1 - this.angelDescentCamBlend);
+    if (framingGuardWeight > 1e-4) {
+      const clampedLookY = clampLookAtYForSkierFraming(
+        targetPosX,
+        targetPosY,
+        targetPosZ,
+        skier.posX,
+        anchorSkierY,
+        skier.posZ,
+        lookAtX,
+        lookAtY,
+        lookAtZ,
+        PORTRAIT_FOV_TUNING.baseMinVerticalFovDeg,
+      );
+      lookAtY = lerp(lookAtY, clampedLookY, framingGuardWeight);
+    }
 
     this.currCamera.posX = targetPosX;
     this.currCamera.posY = targetPosY;
@@ -815,16 +828,7 @@ export class CameraRig {
       this.airLiftM +
       this.airliftCamBlend * 3.4 +
       this.angelDescentCamBlend * 0.35;
-    const trailUphillSlope = surface.valid
-      ? Math.max(
-          0,
-          (fwdX * surface.normalX + fwdZ * surface.normalZ) / Math.max(0.35, surface.normalY),
-        )
-      : 0.22;
-    const slopeRise = Math.max(
-      computeUphillSlopeRise(surface, trailDist),
-      trailUphillSlope * trailDist,
-    );
+    const slopeRise = computeSlopeRiseForHeading(surface, fwdX, fwdZ, trailDist);
 
     let desiredPosX = skier.posX - fwdX * trailDist;
     let desiredPosZ = skier.posZ - fwdZ * trailDist;
@@ -954,6 +958,17 @@ export class CameraRig {
       this.hardPushHysteresis.face = -1;
     }
 
+    this.currCamera.minHorizontalFovDeg = this.framing.minHorizontalFovDeg;
+    this.currCamera.speedFovBoostDeg = damp(
+      this.currCamera.speedFovBoostDeg,
+      speedRatio * this.framing.maxSpeedFovBoostDeg,
+      4.0,
+      dt,
+    );
+    const framingGuardWeight = (1 - this.airliftCamBlend) * (1 - this.angelDescentCamBlend);
+    const minVfovDeg =
+      PORTRAIT_FOV_TUNING.baseMinVerticalFovDeg + this.currCamera.speedFovBoostDeg * 0.6;
+
     // Look further ahead at high speed and pitch down over convex rollers so hazards & ramps read early
     const lookAheadM = this.framing.lookAheadM + lerp(2.0, 14.0, speedRatio);
     const desiredLookX = skier.posX + fwdX * lookAheadM;
@@ -977,7 +992,7 @@ export class CameraRig {
       0.45 -
       this.crestLookDropM -
       Math.max(0, this.obstacleLiftM - this.gateDuckM) * CAMERA_OBSTACLE_LOOK_PITCH_RATIO;
-    const desiredLookY =
+    let desiredLookY =
       airlift && this.airliftCamBlend > 0.01
         ? lerp(
             baseDesiredLookY,
@@ -985,23 +1000,47 @@ export class CameraRig {
             this.airliftCamBlend,
           )
         : baseDesiredLookY + this.angelDescentCamBlend * 0.85;
+    if (framingGuardWeight > 1e-4) {
+      const clampedDesiredLookY = clampLookAtYForSkierFraming(
+        desiredPosX,
+        desiredPosY,
+        desiredPosZ,
+        skier.posX,
+        anchorSkierY,
+        skier.posZ,
+        desiredLookX,
+        desiredLookY,
+        desiredLookZ,
+        minVfovDeg,
+      );
+      desiredLookY = lerp(desiredLookY, clampedDesiredLookY, framingGuardWeight);
+    }
 
     const lookLambda = 11.5;
     this.currCamera.lookAtX = damp(this.currCamera.lookAtX, desiredLookX, lookLambda, dt);
     this.currCamera.lookAtY = damp(this.currCamera.lookAtY, desiredLookY, lookLambda, dt);
     this.currCamera.lookAtZ = damp(this.currCamera.lookAtZ, desiredLookZ, lookLambda, dt);
 
+    if (framingGuardWeight > 1e-4) {
+      const clampedCurrLookY = clampLookAtYForSkierFraming(
+        this.currCamera.posX,
+        this.currCamera.posY,
+        this.currCamera.posZ,
+        skier.posX,
+        anchorSkierY,
+        skier.posZ,
+        this.currCamera.lookAtX,
+        this.currCamera.lookAtY,
+        this.currCamera.lookAtZ,
+        minVfovDeg,
+      );
+      this.currCamera.lookAtY = lerp(this.currCamera.lookAtY, clampedCurrLookY, framingGuardWeight);
+    }
+
     this.currCamera.rollRad = damp(
       this.currCamera.rollRad,
       -skier.carveAngleRad * 0.14,
       10.0,
-      dt,
-    );
-    this.currCamera.minHorizontalFovDeg = this.framing.minHorizontalFovDeg;
-    this.currCamera.speedFovBoostDeg = damp(
-      this.currCamera.speedFovBoostDeg,
-      speedRatio * this.framing.maxSpeedFovBoostDeg,
-      4.0,
       dt,
     );
   }
@@ -1025,6 +1064,83 @@ function computeUphillSlopeRise(surface: SurfaceSample, trailDist: number): numb
     : 0.975;
   const downhillY = Math.max(0, -tangentYOrDefault(surface));
   return (downhillY / horizTangent) * trailDist;
+}
+
+function computeSlopeRiseForHeading(
+  surface: SurfaceSample,
+  fwdX: number,
+  fwdZ: number,
+  trailDist: number,
+): number {
+  const trailUphillSlope = surface.valid
+    ? Math.max(
+        0,
+        (fwdX * surface.normalX + fwdZ * surface.normalZ) / Math.max(0.35, surface.normalY),
+      )
+    : 0.22;
+  const uphillSlope = surface.valid
+    ? clamp(
+        -(fwdX * surface.normalX + fwdZ * surface.normalZ) / Math.max(0.35, surface.normalY),
+        0,
+        1.2,
+      )
+    : 0;
+  const downhillFallbackWeight = 1 - smoothstep(0.02, 0.22, uphillSlope);
+  return Math.max(
+    computeUphillSlopeRise(surface, trailDist) * downhillFallbackWeight,
+    trailUphillSlope * trailDist,
+  );
+}
+
+/**
+ * Clamps camera `lookAtY` into the vertical pitch range that keeps the skier's feet and head
+ * comfortably inside the minimum vertical FOV frustum (zero allocations).
+ */
+export function clampLookAtYForSkierFraming(
+  camX: number,
+  camY: number,
+  camZ: number,
+  skierX: number,
+  anchorSkierY: number,
+  skierZ: number,
+  lookX: number,
+  lookY: number,
+  lookZ: number,
+  minVfovDeg: number,
+): number {
+  const lookDx = lookX - camX;
+  const lookDz = lookZ - camZ;
+  const lookDistXZ = Math.hypot(lookDx, lookDz);
+  if (lookDistXZ < 1e-3) return lookY;
+
+  const invDist = 1 / lookDistXZ;
+  const uX = lookDx * invDist;
+  const uZ = lookDz * invDist;
+  const skierForwardM = (skierX - camX) * uX + (skierZ - camZ) * uZ;
+  if (skierForwardM <= 0.5) return lookY;
+
+  const safeVfovDeg = Number.isFinite(minVfovDeg) ? clamp(minVfovDeg, 30, 140) : 52;
+  const tanHalfVfov = Math.tan((safeVfovDeg * Math.PI) / 360);
+  const maxFeetOffsetRad = Math.atan(tanHalfVfov * CAMERA_MAX_FEET_BOTTOM_NDC);
+  const maxHeadOffsetRad = Math.atan(tanHalfVfov * CAMERA_MAX_HEAD_TOP_NDC);
+
+  const feetAngleRad = Math.atan2(anchorSkierY - CAMERA_SKIER_FEET_MARGIN_M - camY, skierForwardM);
+  const headAngleRad = Math.atan2(anchorSkierY + CAMERA_SKIER_TOP_HEIGHT_M - camY, skierForwardM);
+
+  const maxCamPitchRad = clamp(
+    feetAngleRad + maxFeetOffsetRad,
+    -CAMERA_MAX_PITCH_RAD,
+    CAMERA_MAX_PITCH_RAD,
+  );
+  const minCamPitchRad = clamp(
+    headAngleRad - maxHeadOffsetRad,
+    -CAMERA_MAX_PITCH_RAD,
+    maxCamPitchRad,
+  );
+
+  const maxLookY = camY + Math.tan(maxCamPitchRad) * lookDistXZ;
+  const minLookY = camY + Math.tan(minCamPitchRad) * lookDistXZ;
+  return clamp(lookY, minLookY, maxLookY);
 }
 
 export function computeMinFrontFaceY(

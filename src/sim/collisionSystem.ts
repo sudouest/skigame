@@ -7,12 +7,21 @@ import { getDeliveryZoneDef } from '../content/deliveryZones';
 import type { GameplayTuning } from '../content/gameplayTuning';
 import { getHazardDef } from '../content/hazards';
 import { DEFAULT_PRESENT_ID, getPresentDef, PRESENT_COMMON } from '../content/presents';
+import {
+  OFF_PISTE_COLLISION_PISTE_WEIGHT_MAX,
+  OFF_PISTE_MAX_COLLIDER_RADIUS_M,
+  resolveOffPisteImpactSpec,
+} from '../content/sceneryRules';
 import type { SkierDef } from '../content/types';
 import {
+  SCENERY_CELL_SIZE_M,
   STRUCTURE_DROPS_ALL,
   STRUCTURE_RECOVERY_LOCAL,
+  type SceneryCellStore,
   type SimEventMap,
   type SurfaceSample,
+  type TerrainFieldView,
+  type TrailWindowView,
 } from './contracts';
 import type { EntityPools } from './entityPools';
 import type { WorldContactSolver } from './physics/worldContactSolver';
@@ -44,6 +53,9 @@ export interface CollisionSimState {
 export interface CollisionSystemDeps {
   readonly state: CollisionSimState;
   readonly pools: EntityPools;
+  readonly sceneryStore: SceneryCellStore;
+  readonly trailWindow: TrailWindowView;
+  readonly mountainField: TerrainFieldView;
   readonly contactSolver: WorldContactSolver;
   readonly eventBus: EventBus<SimEventMap>;
   readonly gameplayTuning: GameplayTuning;
@@ -65,6 +77,9 @@ export interface CollisionSystemDeps {
 export class CollisionSystem {
   private readonly state: CollisionSimState;
   private readonly pools: EntityPools;
+  private readonly sceneryStore: SceneryCellStore;
+  private readonly trailWindow: TrailWindowView;
+  private readonly mountainField: TerrainFieldView;
   private readonly contactSolver: WorldContactSolver;
   private readonly eventBus: EventBus<SimEventMap>;
   private readonly gameplayTuning: GameplayTuning;
@@ -76,6 +91,9 @@ export class CollisionSystem {
   private scatterRng: SeededRng;
   private skierDef: SkierDef;
   private hitHazardIndex = -1;
+  private lastOffPisteStumbleCellKey = -1;
+  private lastOffPisteStumbleItemIdx = -1;
+  private lastOffPisteStumblePopSeq = -1;
 
   private readonly evPickup = {
     presentDefId: '',
@@ -236,6 +254,9 @@ export class CollisionSystem {
   constructor(deps: CollisionSystemDeps) {
     this.state = deps.state;
     this.pools = deps.pools;
+    this.sceneryStore = deps.sceneryStore;
+    this.trailWindow = deps.trailWindow;
+    this.mountainField = deps.mountainField;
     this.contactSolver = deps.contactSolver;
     this.eventBus = deps.eventBus;
     this.gameplayTuning = deps.gameplayTuning;
@@ -261,6 +282,9 @@ export class CollisionSystem {
     this.hazardGrid.clear();
     this.presentGrid.clear();
     this.hitHazardIndex = -1;
+    this.lastOffPisteStumbleCellKey = -1;
+    this.lastOffPisteStumbleItemIdx = -1;
+    this.lastOffPisteStumblePopSeq = -1;
   }
 
   indexSegmentRange(startHazard: number, startPresent: number): void {
@@ -415,6 +439,9 @@ export class CollisionSystem {
     const hitStructure = this.checkSolidStructureCollisions(outcome.hitStructureIndex);
     if (!hitStructure && this.state.invulnerableTimerSec <= 0) {
       this.checkObstacleAndCreatureCollisions(
+        prevX,
+        prevY,
+        prevZ,
         outcome.hitHazardIndex,
         outcome.hitCreatureIndex,
       );
@@ -689,6 +716,9 @@ export class CollisionSystem {
   }
 
   private checkObstacleAndCreatureCollisions(
+    prevX: number,
+    prevY: number,
+    prevZ: number,
     sweptHazardIndex: number,
     sweptCreatureIndex: number,
   ): void {
@@ -772,6 +802,157 @@ export class CollisionSystem {
         }
       }
     }
+
+    // 3. Lazy off-piste scenery collisions (zero cost on groomed piste; reads shared SceneryCellStore)
+    if (
+      this.state.skierState === 'skiing' ||
+      this.state.skierState === 'recovering'
+    ) {
+      this.checkOffPisteSceneryCollisions(prevX, prevY, prevZ);
+    }
+  }
+
+  private checkOffPisteSceneryCollisions(prevX: number, prevY: number, prevZ: number): void {
+    if (this.state.surfaceSample.pisteWeight >= OFF_PISTE_COLLISION_PISTE_WEIGHT_MAX) {
+      this.lastOffPisteStumbleCellKey = -1;
+      this.lastOffPisteStumbleItemIdx = -1;
+      this.lastOffPisteStumblePopSeq = -1;
+      return;
+    }
+
+    this.sceneryStore.invalidateForFieldChange(this.mountainField);
+    this.sceneryStore.invalidateForLandmarkChange(this.trailWindow, this.mountainField);
+
+    const curr = this.state.currSkier;
+    const sx = curr.posX;
+    const sy = curr.posY;
+    const sz = curr.posZ;
+    const stepDx = sx - prevX;
+    const stepDy = sy - prevY;
+    const stepDz = sz - prevZ;
+    const stepLenSq = stepDx * stepDx + stepDz * stepDz;
+    const skierR = this.skierDef.stats.collisionRadius;
+    const skierH = this.skierDef.stats.skierHeight;
+    const pad = skierR + OFF_PISTE_MAX_COLLIDER_RADIUS_M;
+    const ox = this.mountainField.originOffsetX;
+    const oz = this.mountainField.originOffsetZ;
+
+    const minAbsX = Math.min(prevX, sx) + ox - pad;
+    const maxAbsX = Math.max(prevX, sx) + ox + pad;
+    const minAbsZ = Math.min(prevZ, sz) + oz - pad;
+    const maxAbsZ = Math.max(prevZ, sz) + oz + pad;
+    const minCx = Math.floor(minAbsX / SCENERY_CELL_SIZE_M);
+    const maxCx = Math.floor(maxAbsX / SCENERY_CELL_SIZE_M);
+    const minCz = Math.floor(minAbsZ / SCENERY_CELL_SIZE_M);
+    const maxCz = Math.floor(maxAbsZ / SCENERY_CELL_SIZE_M);
+
+    let latchStillOverlapping = false;
+    let bestT = Infinity;
+    let bestDistSq = Infinity;
+    let bestWipeout = false;
+    let bestSpecies: 'pine_green' | 'pine_frosted' | 'rock_crag' | 'alpine_rock' | 'snow_shrub' = 'snow_shrub';
+    let bestCellKey = -1;
+    let bestItemIdx = -1;
+    let bestPopSeq = -1;
+
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const rec = this.sceneryStore.ensureCollisionCell(
+          cx,
+          cz,
+          this.trailWindow,
+          this.mountainField,
+        );
+        const cellOx = rec.originX;
+        const cellOy = rec.originY;
+        const cellOz = rec.originZ;
+        const count = rec.itemCount;
+        for (let i = 0; i < count; i++) {
+          const item = rec.items[i]!;
+          if (item.collisionEffect === 'none' || item.collisionRadius <= 0) continue;
+
+          const ix = cellOx + item.localX;
+          const iy = cellOy + item.localY;
+          const iz = cellOz + item.localZ;
+          const combinedR = skierR + item.collisionRadius;
+          const rSq = combinedR * combinedR;
+          const relX = prevX - ix;
+          const relZ = prevZ - iz;
+          const c = relX * relX + relZ * relZ - rSq;
+          let tEnter = -1;
+          let distSq = relX * relX + relZ * relZ;
+          if (c <= 0) {
+            tEnter = 0;
+          } else if (stepLenSq > 1e-8) {
+            const b = relX * stepDx + relZ * stepDz;
+            if (b < 0) {
+              const disc = b * b - stepLenSq * c;
+              if (disc >= 0) {
+                const candidateT = (-b - Math.sqrt(disc)) / stepLenSq;
+                if (candidateT >= 0 && candidateT <= 1) {
+                  tEnter = candidateT;
+                  const nearX = prevX + stepDx * tEnter;
+                  const nearZ = prevZ + stepDz * tEnter;
+                  distSq = (ix - nearX) * (ix - nearX) + (iz - nearZ) * (iz - nearZ);
+                }
+              }
+            }
+          }
+          if (tEnter < 0) continue;
+          const nearY = prevY + stepDy * tEnter;
+          if (nearY > iy + item.collisionHeight || nearY + skierH < iy - 0.5) continue;
+
+          if (
+            item.collisionEffect === 'stumble' &&
+            rec.key === this.lastOffPisteStumbleCellKey &&
+            i === this.lastOffPisteStumbleItemIdx &&
+            rec.populationSeq === this.lastOffPisteStumblePopSeq
+          ) {
+            latchStillOverlapping = true;
+            continue;
+          }
+
+          const isWipeout = item.collisionEffect === 'wipeout';
+          if (
+            tEnter < bestT - 1e-4 ||
+            (Math.abs(tEnter - bestT) <= 1e-4 &&
+              ((isWipeout && !bestWipeout) ||
+                (isWipeout === bestWipeout && distSq < bestDistSq)))
+          ) {
+            bestT = tEnter;
+            bestDistSq = distSq;
+            bestWipeout = isWipeout;
+            bestSpecies = item.species;
+            bestCellKey = rec.key;
+            bestItemIdx = i;
+            bestPopSeq = rec.populationSeq;
+          }
+        }
+      }
+    }
+
+    if (!latchStillOverlapping) {
+      this.lastOffPisteStumbleCellKey = -1;
+      this.lastOffPisteStumbleItemIdx = -1;
+      this.lastOffPisteStumblePopSeq = -1;
+    }
+
+    if (bestCellKey < 0) return;
+
+    const spec = resolveOffPisteImpactSpec(bestSpecies);
+    if (!spec) return;
+    if (spec.effect === 'stumble') {
+      this.lastOffPisteStumbleCellKey = bestCellKey;
+      this.lastOffPisteStumbleItemIdx = bestItemIdx;
+      this.lastOffPisteStumblePopSeq = bestPopSeq;
+    }
+    this.triggerImpact(
+      spec.hazardId,
+      spec.effect,
+      spec.presentsDropped,
+      spec.speedRetention,
+      spec.recoveryMode,
+    );
   }
 
   private activateGoldenGlow(

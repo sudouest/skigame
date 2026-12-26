@@ -30,6 +30,7 @@ import {
   createInactiveAirliftState,
   createMutablePlayerIntent,
   createSurfaceSample,
+  SceneryCellStore,
   type CampaignTreeConfig,
   type CameraPose,
   type DebugDrawView,
@@ -40,6 +41,7 @@ import {
   type PushOffContext,
   type PushOffState,
   type ReadonlySimState,
+  type SceneryFieldView,
   type SimEventMap,
   type SurfaceSample,
   type TerrainFieldView,
@@ -176,6 +178,7 @@ interface MutableSimState {
 
   readonly trailWindow: TrailWindowView;
   readonly mountainField: TerrainFieldView;
+  readonly scenery: SceneryFieldView;
   readonly rebase: {
     rebaseCount: number;
     offsetX: number;
@@ -207,6 +210,7 @@ export class SkiSimulation {
   private readonly mountainField: MountainField;
   private readonly surfaceSampler: MountainSurfaceSampler;
   private readonly pools: EntityPools;
+  private readonly sceneryStore: SceneryCellStore;
   private readonly physics: SkiPhysics;
   private readonly contactSolver: WorldContactSolver;
   private readonly ownsContactSolver: boolean;
@@ -337,6 +341,7 @@ export class SkiSimulation {
       this.gameplayTuning.skiFeel.gravityMps2,
     );
     this.pools = new EntityPools();
+    this.sceneryStore = new SceneryCellStore({ managedBySimulation: true });
     this.physics = new SkiPhysics(this.gameplayTuning.skiFeel);
     if (options.contactSolver) {
       this.contactSolver = options.contactSolver;
@@ -450,6 +455,7 @@ export class SkiSimulation {
 
       trailWindow: this.trailWindow,
       mountainField: this.mountainField,
+      scenery: this.sceneryStore,
       rebase: {
         rebaseCount: 0,
         offsetX: 0,
@@ -468,6 +474,9 @@ export class SkiSimulation {
     this.collisionSystem = new CollisionSystem({
       state: this.state,
       pools: this.pools,
+      sceneryStore: this.sceneryStore,
+      trailWindow: this.trailWindow,
+      mountainField: this.mountainField,
       contactSolver: this.contactSolver,
       eventBus: this.eventBus,
       gameplayTuning: this.gameplayTuning,
@@ -968,6 +977,8 @@ export class SkiSimulation {
 
     // 4. Advance 4-slot TrailWindow, prune unchosen forks / old segments & update campaign state
     const activeSeg = this.stepTrailProgressionAndCampaign(dt, stepDistXZ);
+    this.sceneryStore.invalidateForFieldChange(this.mountainField);
+    this.sceneryStore.invalidateForLandmarkChange(this.trailWindow, this.mountainField);
 
     if (this.chapterStartGatePending && !this.awaitingStartPushOff) {
       if (this.levelTransition.getPhase() !== 'none' || inGoalAtStart) {
@@ -1284,6 +1295,7 @@ export class SkiSimulation {
     this.progressiveDifficulty = params.progressiveDifficulty;
 
     this.pools.clear();
+    this.sceneryStore.clearAll();
     this.collisionSystem.resetForWorld(params.runSeed);
     this.physics.reset();
     this.contactSolver.reset();
@@ -1677,6 +1689,7 @@ export class SkiSimulation {
     this.state.rebase.offsetY += dy;
     this.state.rebase.offsetZ += dz;
     this.mountainField.shiftOrigin(dx, dy, dz);
+    this.sceneryStore.handleWorldRebased(dx, dy, dz);
     this.state.rebase.lastDeltaX = dx;
     this.state.rebase.lastDeltaY = dy;
     this.state.rebase.lastDeltaZ = dz;

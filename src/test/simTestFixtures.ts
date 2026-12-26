@@ -1,5 +1,6 @@
 import {
   TERRAIN_FLAG_ON_PISTE,
+  SceneryCellStore,
   createInactiveAirliftState,
   createInactiveCampaignState,
   createInactivePushOffState,
@@ -24,6 +25,7 @@ import {
   type ReadonlySimState,
   type RebaseInfo,
   type RibbonPointOut,
+  type SceneryFieldView,
   type SegmentForkMeta,
   type SkiTrackPoolView,
   type SkierPose,
@@ -522,6 +524,10 @@ export function createStubRebaseInfo(overrides?: Partial<RebaseInfo>): RebaseInf
   };
 }
 
+export function createStubSceneryField(): SceneryFieldView {
+  return new SceneryCellStore({ managedBySimulation: false });
+}
+
 export type StubSimStateOverrides = Partial<
   Omit<
     ReadonlySimState,
@@ -601,6 +607,7 @@ export function createStubSimState(overrides?: StubSimStateOverrides): ReadonlyS
     activeWeather: createStubWeather(overrides?.activeWeather),
     trailWindow: createStubTrailWindow(overrides?.trailWindow),
     mountainField: overrides?.mountainField ?? createStubTerrainField(),
+    scenery: overrides?.scenery ?? createStubSceneryField(),
     rebase: createStubRebaseInfo(overrides?.rebase),
     entities: createStubEntityPools(overrides?.entities),
     debugDraw: createStubDebugDraw(overrides?.debugDraw),

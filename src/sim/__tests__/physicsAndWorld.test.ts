@@ -14,7 +14,7 @@ import { getStageDef } from '../../content/stages';
 import type { StageDef } from '../../content/types';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { degToRad } from '../../core/math';
-import { CameraRig } from '../cameraRig';
+import { CameraRig, clampLookAtYForSkierFraming } from '../cameraRig';
 import {
   createInactiveAirliftState,
   createMountainSampleOut,
@@ -580,7 +580,10 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
 
     let maxAbsX = 0;
     let sawOffPiste = false;
+    const stMut = sim.getState() as unknown as { invulnerableTimerSec: number };
     for (let i = 0; i < 240; i++) {
+      // Isolate open-mountain corridor-wall absence from off-piste tree/rock impacts & rescue
+      stMut.invulnerableTimerSec = 1.0;
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
       const st = sim.getState();
@@ -4192,5 +4195,63 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(maxSidewaysX).toBeLessThanOrEqual(1.505);
     expect(pool.rightBendX[gateIdx]!).toBe(0);
     expect(pool.rightBendZ[gateIdx]!).toBe(0);
+  });
+
+  it('clamps lookAtY to keep skier framed on steep uphill slopes without altering normal downhill framing', () => {
+    // Normal downhill lookAtY stays completely untouched
+    const downhillLookY = clampLookAtYForSkierFraming(0, 5.5, 9.0, 0, 0, 0, 0, -3.5, -18, 52);
+    expect(downhillLookY).toBeCloseTo(-3.5, 5);
+
+    // Steep upward slope lookAtY with canopy-lifted camera clamps sharply downward so feet stay inside vFOV
+    const uphillClampedY = clampLookAtYForSkierFraming(0, 9.8, 8.8, 0, 0, 0, 0, 12.0, -20, 52);
+    expect(uphillClampedY).toBeLessThan(0);
+
+    // Going uphill off-piste removes phantom downhill slopeRise compared to flat normal
+    const flatSurf = createSurfaceSample();
+    flatSurf.valid = true;
+    flatSurf.normalX = 0;
+    flatSurf.normalY = 1;
+    flatSurf.normalZ = 0;
+    flatSurf.tangentX = 0;
+    flatSurf.tangentY = -0.35;
+    flatSurf.tangentZ = -0.937;
+    flatSurf.pisteWeight = 0;
+
+    const uphillSurf = {
+      ...flatSurf,
+      normalX: 0,
+      normalY: Math.cos(degToRad(25)),
+      normalZ: Math.sin(degToRad(25)),
+    };
+    const skier = createMutableSkierPose();
+    skier.posX = 0;
+    skier.posY = 0;
+    skier.posZ = 0;
+    skier.headingRad = 0;
+    skier.speed = 14;
+    skier.grounded = true;
+
+    const flatQuery: SurfaceQueryView = {
+      evaluateHeight: () => 0,
+      sampleSurface: (_x, _z, _seg, _s, out) => {
+        Object.assign(out, flatSurf);
+        return out;
+      },
+    };
+    const uphillQuery: SurfaceQueryView = {
+      evaluateHeight: (_x, z) => -z * Math.tan(degToRad(25)),
+      sampleSurface: (_x, _z, _seg, _s, out) => {
+        Object.assign(out, uphillSurf);
+        return out;
+      },
+    };
+
+    const flatRig = new CameraRig();
+    const upRig = new CameraRig();
+    flatRig.reset(skier, flatSurf, flatQuery);
+    upRig.reset(skier, uphillSurf, uphillQuery);
+    // Uphill camera must NOT sit higher than flat-normal canopy-lifted camera from phantom downhill slopeRise
+    expect(upRig.currCamera.posY).toBeLessThanOrEqual(flatRig.currCamera.posY + 1e-4);
+    expect(upRig.currCamera.lookAtY).toBeLessThan(0);
   });
 });
