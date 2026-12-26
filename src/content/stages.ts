@@ -1,4 +1,9 @@
-import type { StageDef, StageRockStyle, WeatherProfile } from './types';
+import type {
+  StageDef,
+  StageRockStyle,
+  StageTerrainFeaturesSpec,
+  WeatherProfile,
+} from './types';
 
 export const WEATHER_SUNNY: WeatherProfile = {
   id: 'weather_sunny',
@@ -220,6 +225,22 @@ export const STAGE_POWDER_BOWL: StageDef = {
       rockStyle: 'boulder',
     },
   },
+  terrainFeatures: {
+    pisteFeatureWeights: {
+      halfpipe: 0.14,
+      splitShelf: 0.1,
+      bankedBerm: 0.06,
+    },
+    overhangWeights: {
+      timberSnowShed: 0.12,
+    },
+    sideSpurChance: 0.55,
+    sideSpurThemeWeights: {
+      powderGully: 0.5,
+      treeHalfpipe: 0.38,
+      shedShortcut: 0.12,
+    },
+  },
   forkTargets: ['sunny-blue', 'granite-gorge', 'icy-black'],
 };
 
@@ -387,6 +408,23 @@ export const STAGE_SUNNY_BLUE: StageDef = {
       rockStyle: 'boulder',
     },
   },
+  terrainFeatures: {
+    pisteFeatureWeights: {
+      halfpipe: 0.1,
+      bankedBerm: 0.12,
+      splitShelf: 0.06,
+      snowBridge: 0.09,
+    },
+    overhangWeights: {
+      timberSnowShed: 0.16,
+    },
+    sideSpurChance: 0.55,
+    sideSpurThemeWeights: {
+      treeHalfpipe: 0.42,
+      powderGully: 0.33,
+      shedShortcut: 0.25,
+    },
+  },
   forkTargets: ['powder-bowl', 'granite-gorge', 'icy-black'],
 };
 
@@ -552,6 +590,23 @@ export const STAGE_GRANITE_GORGE: StageDef = {
       groundMinRadius: 2.0,
       canopyMinRadius: 4.2,
       rockStyle: 'boulder',
+    },
+  },
+  terrainFeatures: {
+    pisteFeatureWeights: {
+      bankedBerm: 0.16,
+      snowBridge: 0.14,
+      halfpipe: 0.06,
+      splitShelf: 0.06,
+    },
+    overhangWeights: {
+      timberSnowShed: 0.22,
+    },
+    sideSpurChance: 0.6,
+    sideSpurThemeWeights: {
+      treeHalfpipe: 0.48,
+      shedShortcut: 0.37,
+      powderGully: 0.15,
     },
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'icy-black', 'blizzard-ridge'],
@@ -724,6 +779,24 @@ export const STAGE_ICY_BLACK: StageDef = {
       rockStyle: 'spiky',
     },
   },
+  terrainFeatures: {
+    pisteFeatureWeights: {
+      snowBridge: 0.13,
+      splitShelf: 0.11,
+      halfpipe: 0.1,
+      bankedBerm: 0.06,
+    },
+    overhangWeights: {
+      glacialIceArch: 0.24,
+      timberSnowShed: 0.06,
+    },
+    sideSpurChance: 0.65,
+    sideSpurThemeWeights: {
+      shedShortcut: 0.45,
+      treeHalfpipe: 0.4,
+      powderGully: 0.15,
+    },
+  },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'blizzard-ridge'],
 };
 
@@ -894,6 +967,24 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
       rockStyle: 'spiky',
     },
   },
+  terrainFeatures: {
+    pisteFeatureWeights: {
+      bankedBerm: 0.14,
+      snowBridge: 0.12,
+      splitShelf: 0.08,
+      halfpipe: 0.06,
+    },
+    overhangWeights: {
+      timberSnowShed: 0.18,
+      glacialIceArch: 0.18,
+    },
+    sideSpurChance: 0.6,
+    sideSpurThemeWeights: {
+      shedShortcut: 0.42,
+      powderGully: 0.3,
+      treeHalfpipe: 0.28,
+    },
+  },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black'],
 };
 
@@ -1001,6 +1092,61 @@ export function getStageDef(id: string): StageDef | undefined {
 export function resolveStageRockStyle(stage: StageDef | undefined): StageRockStyle {
   if (!stage) return 'boulder';
   return stage.layout.scenery.rockStyle ?? (stage.difficulty === 'black' ? 'spiky' : 'boulder');
+}
+
+export function sanitizeNonNegativeWeight(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export function sanitizeUnitProbability(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return value >= 1 ? 1 : value;
+}
+
+export function isValidStageTerrainFeaturesSpec(
+  spec: StageTerrainFeaturesSpec | undefined,
+): boolean {
+  if (spec === undefined) return true;
+  const checkProb = (v: number | undefined): boolean =>
+    v === undefined || (Number.isFinite(v) && v >= 0 && v <= 1);
+  const checkWeight = (v: number | undefined): boolean =>
+    v === undefined || (Number.isFinite(v) && v >= 0);
+
+  if (
+    !checkProb(spec.pisteFeatureChance) ||
+    !checkProb(spec.overhangChance) ||
+    !checkProb(spec.sideSpurChance)
+  ) {
+    return false;
+  }
+
+  const pf = spec.pisteFeatureWeights;
+  if (
+    pf !== undefined &&
+    (!checkWeight(pf.halfpipe) ||
+      !checkWeight(pf.bankedBerm) ||
+      !checkWeight(pf.splitShelf) ||
+      !checkWeight(pf.snowBridge))
+  ) {
+    return false;
+  }
+
+  const oh = spec.overhangWeights;
+  if (oh !== undefined && (!checkWeight(oh.timberSnowShed) || !checkWeight(oh.glacialIceArch))) {
+    return false;
+  }
+
+  const sp = spec.sideSpurThemeWeights;
+  if (
+    sp !== undefined &&
+    (!checkWeight(sp.treeHalfpipe) ||
+      !checkWeight(sp.powderGully) ||
+      !checkWeight(sp.shedShortcut))
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 export function getAllStages(): readonly StageDef[] {

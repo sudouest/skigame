@@ -110,6 +110,7 @@ export class PacingDirector {
   planDeliveryPositions(
     segment: TrailSegment,
     outPositions: number[],
+    blockedWindows?: readonly RampWindow[],
   ): void {
     outPositions.length = 0;
 
@@ -128,6 +129,44 @@ export class PacingDirector {
       ? Math.max(minStartS + 10, segment.fork.obstacleFreeStartS - 5)
       : segment.length - 20;
 
+    const hasBlocked = blockedWindows !== undefined && blockedWindows.length > 0;
+    const findBlockingWindow = (s: number): RampWindow | null => {
+      if (!hasBlocked) return null;
+      for (let i = 0; i < blockedWindows.length; i++) {
+        const bw = blockedWindows[i]!;
+        if (s >= bw.startS && s <= bw.endS) return bw;
+      }
+      return null;
+    };
+    const resolveUnblockedS = (s: number, lastS: number): number | null => {
+      const bw = findBlockingWindow(s);
+      if (bw === null) return s;
+      const beforeS = bw.startS - 2;
+      const afterS = bw.endS + 2;
+      const beforeGap = beforeS - lastS;
+      const afterGap = afterS - lastS;
+      const beforeOk =
+        beforeS >= minStartS &&
+        beforeS <= maxEndS &&
+        beforeGap >= 85 &&
+        beforeGap <= 240 &&
+        findBlockingWindow(beforeS) === null;
+      const afterOk =
+        afterS >= minStartS &&
+        afterS <= maxEndS &&
+        afterGap >= 85 &&
+        afterGap <= 240 &&
+        findBlockingWindow(afterS) === null;
+      if (beforeOk && afterOk) {
+        if (afterGap > 235) return beforeS;
+        if (beforeGap < 100) return afterS;
+        return Math.abs(s - beforeS) <= Math.abs(afterS - s) ? beforeS : afterS;
+      }
+      if (beforeOk) return beforeS;
+      if (afterOk) return afterS;
+      return null;
+    };
+
     let lastPlacedS = -prevGap;
     let targetGap = segRng.nextRange(minCadence, maxCadence);
     let candidateS = lastPlacedS + targetGap;
@@ -145,7 +184,23 @@ export class PacingDirector {
         }
       }
 
-      if (clampedS - lastPlacedS >= 145) {
+      if (hasBlocked) {
+        const resolved = resolveUnblockedS(clampedS, lastPlacedS);
+        if (resolved !== null) {
+          outPositions.push(resolved);
+          lastPlacedS = resolved;
+        } else {
+          const bw = findBlockingWindow(clampedS);
+          if (bw !== null) {
+            const jumpS = bw.endS + 2;
+            if (jumpS <= maxEndS && jumpS > candidateS) {
+              candidateS = jumpS;
+              continue;
+            }
+          }
+          break;
+        }
+      } else if (clampedS - lastPlacedS >= 145) {
         outPositions.push(clampedS);
         lastPlacedS = clampedS;
       }
@@ -155,13 +210,15 @@ export class PacingDirector {
 
     // Ensure gap through end of segment stays within cadence on the next segment
     const tailGap = segment.length - lastPlacedS;
-    if (tailGap > 188 && maxEndS - lastPlacedS >= minCadence) {
-      const safetyS = clamp(
-        lastPlacedS + segRng.nextRange(minCadence, Math.min(maxCadence, maxEndS - lastPlacedS)),
+    if (tailGap > 188 && maxEndS - lastPlacedS >= (hasBlocked ? 85 : minCadence)) {
+      const minStep = hasBlocked ? Math.min(minCadence, Math.max(85, maxEndS - lastPlacedS)) : minCadence;
+      const rawSafetyS = clamp(
+        lastPlacedS + segRng.nextRange(minStep, Math.min(maxCadence, maxEndS - lastPlacedS)),
         minStartS,
         maxEndS,
       );
-      if (safetyS - lastPlacedS >= minCadence) {
+      const safetyS = hasBlocked ? resolveUnblockedS(rawSafetyS, lastPlacedS) : rawSafetyS;
+      if (safetyS !== null && safetyS - lastPlacedS >= (hasBlocked ? 85 : minCadence)) {
         outPositions.push(safetyS);
         lastPlacedS = safetyS;
       }
@@ -403,14 +460,16 @@ export class LayoutEngine {
       ? segment.fork.obstacleFreeStartS - 2
       : segment.length - 12;
 
-    // 0. Optional Snow Bridge experiment deck spanning the recessed gorge cutout
-    if (segment.spine.pisteFeatureKind === 'snowBridge' && segment.startDistanceM === 0) {
+    // 0. Optional Snow Bridge deck spanning the recessed gorge cutout
+    if (segment.spine.pisteFeatureKind === 'snowBridge') {
+      const s0 = segment.spine.featureStartS;
+      const s1 = segment.spine.featureEndS;
       const offsetX = segment.spine.featureOffsetX;
-      segment.sampleSpineFrame(segment.spine.featureStartS, this.scratchFrame);
+      segment.sampleSpineFrame(s0, this.scratchFrame);
       const p0x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
       const p0y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
       const p0z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
-      segment.sampleSpineFrame(segment.spine.featureEndS, this.scratchFrame);
+      segment.sampleSpineFrame(s1, this.scratchFrame);
       const p1x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
       const p1y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
       const p1z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
@@ -443,7 +502,7 @@ export class LayoutEngine {
         DECK_SURFACE_PACKED,
       );
       if (bridgeIdx >= 0) {
-        this.rampWindows.push({ startS: 54, endS: 118 });
+        this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18 });
         const sinY = Math.sin(bridgeYaw);
         const cosY = Math.cos(bridgeYaw);
         const sinP = Math.sin(bridgePitch);
@@ -475,9 +534,10 @@ export class LayoutEngine {
       if (segment.spine.featureWithJumpOption) {
         const steepDef = getRampDef('ski_ramp_steep');
         if (steepDef) {
-          const jumpX = offsetX <= 0 ? 5.2 : -5.2;
-          const rampS = 70.0;
+          const rampS = s0 - 2.0;
           segment.sampleSpineFrame(rampS, this.scratchFrame);
+          const jumpMag = Math.min(5.2, Math.max(3.6, this.scratchFrame.halfWidth - 4.2));
+          const jumpX = offsetX <= 0 ? jumpMag : -jumpMag;
           const rampYaw = this.scratchFrame.yawRad;
           const rampPitch = this.scratchFrame.pitchRad;
           const rRightX = this.scratchFrame.rightX;
@@ -598,9 +658,8 @@ export class LayoutEngine {
 
     // 0a. Optional Timber Snow-Shed or Glacial Ice Arch overhang structure
     if (
-      (segment.spine.pisteFeatureKind === 'snowShed' ||
-        segment.spine.pisteFeatureKind === 'iceArch') &&
-      segment.startDistanceM === 0
+      segment.spine.pisteFeatureKind === 'snowShed' ||
+      segment.spine.pisteFeatureKind === 'iceArch'
     ) {
       presentCount += this.placeOverhangAlongSpan(
         segment,
@@ -635,7 +694,7 @@ export class LayoutEngine {
     }
 
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
-    this.pacing.planDeliveryPositions(segment, this.deliverySBuffer);
+    this.pacing.planDeliveryPositions(segment, this.deliverySBuffer, this.rampWindows);
     for (let i = 0; i < this.deliverySBuffer.length; i++) {
       const s = this.deliverySBuffer[i]!;
       if (this.isInsideRampWindow(s)) continue;
@@ -665,7 +724,8 @@ export class LayoutEngine {
         if (!rampDef) continue;
 
         const s = clamp(slotS + segRng.nextRange(-10, 10), minContentS + 10, maxHazardS - 30);
-        if (this.isInsideRampWindow(s)) continue;
+        const clearAfterM = rampDef.landingClearanceM ?? 28;
+        if (this.overlapsRampWindow(s - 6, s + clearAfterM + 6)) continue;
         segment.sampleSpineFrame(s, this.scratchFrame);
         const safeX = segment.sampleSafeX(s);
         const x = clamp(
@@ -674,8 +734,22 @@ export class LayoutEngine {
           this.scratchFrame.halfWidth - 3.5,
         );
         if (Math.abs(x) < this.scratchFrame.dividerHalfWidth + 2.5) continue;
+        if (
+          segment.spine.pisteFeatureKind === 'splitShelf' &&
+          s >= segment.spine.featureStartS - 6 &&
+          s <= segment.spine.featureEndS + 6 &&
+          Math.abs(x * segment.spine.featureHighSign) < 5.0
+        ) {
+          continue;
+        }
+        if (segment.spine.pisteFeatureKind === 'bankedBerm') {
+          const k = this.scratchFrame.curvature;
+          if (Math.abs(k) > 0.004 && x * (k >= 0 ? 1 : -1) > this.scratchFrame.halfWidth * 0.45) {
+            continue;
+          }
+        }
+        if (this.isInsideSpurMouth(segment, s, x, this.scratchFrame.halfWidth)) continue;
         if (segment.isNearCrestPocket(s)) continue;
-        const clearAfterM = rampDef.landingClearanceM ?? 28;
         if (this.overlapsDeliveryWindow(s - 10, s + clearAfterM + 10)) continue;
 
         this.samplePlacementSurface(segment, s, x, mountainField, false, segSpines);
@@ -684,6 +758,13 @@ export class LayoutEngine {
             this.scratchPlacement.posX,
             this.scratchPlacement.posZ,
             10,
+          ) ||
+          this.overlapsAttachedSideSpur(
+            segment,
+            this.scratchPlacement.posX,
+            this.scratchPlacement.posZ,
+            x * x,
+            rampDef.width * 0.5 + 2.0,
           )
         ) {
           continue;
@@ -1868,7 +1949,20 @@ export class LayoutEngine {
     segment.sampleSpineFrame(s, this.scratchFrame);
     const hw = this.scratchFrame.halfWidth;
     const safeX = segment.sampleSafeX(s);
-    const side: 1 | -1 = safeX >= 0 ? -1 : 1;
+    let side: 1 | -1 = safeX >= 0 ? -1 : 1;
+    if (segment.sideSpurs.length > 0) {
+      for (let i = 0; i < segment.sideSpurs.length; i++) {
+        const spur = segment.sideSpurs[i]!;
+        if (
+          spur.spine.sideSpurSideSign === side &&
+          s >= spur.parentStartS - 28 &&
+          s <= spur.parentEndS + 28
+        ) {
+          side = side === 1 ? -1 : 1;
+          break;
+        }
+      }
+    }
     const zoneYaw = this.scratchFrame.yawRad + side * 0.45;
 
     // Resolve landmark visual/collider spec before finalizing zoneX so multi-child plazas stay clear of cabin OBBs.
@@ -2128,7 +2222,8 @@ export class LayoutEngine {
       const candZ = this.scratchFrame.posZ + x * this.scratchFrame.rightZ;
       if (
         this.segmentOccupationGrid.hasOverlap(candX, candZ, minGap) ||
-        this.isInsideSlalomClearance(candX, candZ, hazardDef.collider.radius + 1.5)
+        this.isInsideSlalomClearance(candX, candZ, hazardDef.collider.radius + 1.5) ||
+        this.overlapsAttachedSideSpur(segment, candX, candZ, x * x, hazardDef.collider.radius + 2.2)
       ) {
         continue;
       }
@@ -2381,10 +2476,42 @@ export class LayoutEngine {
     return false;
   }
 
+  private overlapsAttachedSideSpur(
+    segment: TrailSegment,
+    wx: number,
+    wz: number,
+    parentDistSq: number,
+    extraMarginM: number,
+  ): boolean {
+    const spurs = segment.sideSpurs;
+    for (let i = 0; i < spurs.length; i++) {
+      const spur = spurs[i]!;
+      spur.projectXZ(wx, wz, this.arcProjScratch);
+      if (this.arcProjScratch.s <= 2 || this.arcProjScratch.s >= spur.length - 2) {
+        continue;
+      }
+      if (
+        Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + extraMarginM ||
+        this.arcProjScratch.distSq <= parentDistSq + 1.0
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private overlapsDeliveryWindow(startS: number, endS: number): boolean {
     for (let i = 0; i < this.deliverySBuffer.length; i++) {
       const ds = this.deliverySBuffer[i]!;
       if (ds >= startS && ds <= endS) return true;
+    }
+    return false;
+  }
+
+  private overlapsRampWindow(startS: number, endS: number): boolean {
+    for (let i = 0; i < this.rampWindows.length; i++) {
+      const rw = this.rampWindows[i]!;
+      if (rw.startS <= endS && rw.endS >= startS) return true;
     }
     return false;
   }

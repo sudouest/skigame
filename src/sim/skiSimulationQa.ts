@@ -641,9 +641,9 @@ function findFeatureInActiveWindow(
     if (sp.pisteFeatureKind === 'snowBridge') {
       if (sp.featureStartOnJumpLine) {
         const jumpX = sp.featureOffsetX <= 0 ? 5.2 : -5.2;
-        return { seg, s: 32, x: jumpX };
+        return { seg, s: Math.max(12, sp.featureStartS - 40), x: jumpX };
       }
-      return { seg, s: 54, x: sp.featureOffsetX };
+      return { seg, s: Math.max(12, sp.featureStartS - 18), x: sp.featureOffsetX };
     }
     if (sp.pisteFeatureKind === 'snowShed' || sp.pisteFeatureKind === 'iceArch') {
       return { seg, s: Math.max(24, sp.featureStartS - 20), x: 0 };

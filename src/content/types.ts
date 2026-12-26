@@ -192,6 +192,39 @@ export type NonChasmLandscapeArchetype =
 
 export type SideSpurTheme = 'treeHalfpipe' | 'powderGully' | 'shedShortcut';
 
+export interface StagePisteFeatureWeights {
+  readonly halfpipe?: number;
+  readonly bankedBerm?: number;
+  readonly splitShelf?: number;
+  readonly snowBridge?: number;
+}
+
+export interface StageOverhangWeights {
+  readonly timberSnowShed?: number;
+  readonly glacialIceArch?: number;
+}
+
+export interface StageSideSpurThemeWeights {
+  readonly treeHalfpipe?: number;
+  readonly powderGully?: number;
+  readonly shedShortcut?: number;
+}
+
+export interface StageTerrainFeaturesSpec {
+  /** Optional probability (0..1) of rolling a sculpted piste feature; defaults to clamp(sum(pisteFeatureWeights), 0, 1). */
+  readonly pisteFeatureChance?: number;
+  /** Non-negative weights for sculpted piste features (`halfpipe`, `bankedBerm`, `splitShelf`, `snowBridge`). */
+  readonly pisteFeatureWeights?: StagePisteFeatureWeights;
+  /** Optional probability (0..1) of rolling an overhang structure; defaults to clamp(sum(overhangWeights), 0, 1). */
+  readonly overhangChance?: number;
+  /** Non-negative weights for overhang structures (`timberSnowShed`, `glacialIceArch`). */
+  readonly overhangWeights?: StageOverhangWeights;
+  /** Probability (0..1) of attempting a convergent SideSpur pocket loop on an eligible segment. */
+  readonly sideSpurChance?: number;
+  /** Non-negative relative weights for SideSpur themes (`treeHalfpipe`, `powderGully`, `shedShortcut`). */
+  readonly sideSpurThemeWeights?: StageSideSpurThemeWeights;
+}
+
 export type TerrainExperimentSpec =
   | { readonly kind: 'halfpipe' }
   | { readonly kind: 'bankedBerm'; readonly forceCurveK?: number }
@@ -266,6 +299,7 @@ export interface StageDef {
   readonly weather: WeatherProfile;
   readonly palette: StagePalette;
   readonly layout: StageLayoutConfig;
+  readonly terrainFeatures?: StageTerrainFeaturesSpec;
   readonly forkTargets: readonly string[];
 }
 

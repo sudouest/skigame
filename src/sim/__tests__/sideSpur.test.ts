@@ -440,9 +440,13 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
   });
 
   it('tracks entry, full loop, and rejoin via ActiveTrackProjector without corrupting updateProgression or shifting existing seeds', () => {
-    // 1. Bit-exact determinism check: normal campaign/endless runs (no sideSpur experiment) are 100% unchanged
-    const winA = new TrailWindow(1042, 'sunny-blue', undefined, undefined, false);
-    const winB = new TrailWindow(1042, 'sunny-blue', undefined, undefined, false);
+    // 1. Bit-exact determinism check: isolated manual attachSideSpur does not mutate segment seeds/IDs
+    const plainStageResolver = (id: string) => {
+      const def = getStageDef(id);
+      return def ? { ...def, terrainFeatures: undefined } : undefined;
+    };
+    const winA = new TrailWindow(1042, 'sunny-blue', undefined, plainStageResolver, false);
+    const winB = new TrailWindow(1042, 'sunny-blue', undefined, plainStageResolver, false);
     expect(winA.curr.id).toBe(1);
     expect(winA.curr.seed).toBe(winB.curr.seed);
     expect(winA.curr.sideSpurs.length).toBe(0);
@@ -450,7 +454,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     expect(winA.nextRight?.id).toBe(winB.nextRight?.id);
 
     // Segments with an overlapping IslandDivider cleanly reject SideSpur attachment without mutating state
-    const winDiv = new TrailWindow(4242, 'sunny-blue', undefined, undefined, false);
+    const winDiv = new TrailWindow(4242, 'sunny-blue', undefined, plainStageResolver, false);
     expect(winDiv.curr.divider).not.toBeNull();
     expect(winDiv.attachSideSpur(winDiv.curr, { spurTheme: 'powderGully', sideSign: 1 })).toBeNull();
 
@@ -533,8 +537,9 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
   it('prunes spur pools in lockstep, enforces S6 onSegmentCreated ordering, and stays invariant across 128 m rebases', () => {
     // 1. S6 ordering: onSegmentCreated(spur) fires ONLY AFTER elevationSpines already contains spur
     let sawSpurCreated = false;
-    const winCheck = new TrailWindow(1042, 'sunny-blue', (seg) => {
-      if (seg.isSideSpur) {
+    let winCheck: TrailWindow | null = null;
+    winCheck = new TrailWindow(1042, 'sunny-blue', (seg) => {
+      if (seg.isSideSpur && winCheck !== null) {
         sawSpurCreated = true;
         expect(winCheck.elevationSpines.some((sp) => sp.id === seg.id)).toBe(true);
       }

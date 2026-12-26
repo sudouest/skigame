@@ -72,8 +72,11 @@ import {
   GOAL_STAGE_ID,
   GOAL_STATIC_SIGN_DEFS,
   isGoalSignId,
+  isValidStageTerrainFeaturesSpec,
   resolveGoalChoiceSignId,
   resolveGoalGateChoice,
+  sanitizeNonNegativeWeight,
+  sanitizeUnitProbability,
   STAGE_ORDER,
 } from './index';
 
@@ -758,5 +761,74 @@ describe('content registries & invariants', () => {
     expect(resolveGoalGateChoice(0)).toBe('next');
     expect(resolveGoalGateChoice(9.25)).toBe('next');
     expect(resolveGoalGateChoice(18.5)).toBe('restart');
+  });
+
+  it('defines finite non-negative per-stage terrainFeatures weights across all 5 playable stages and none on Goal Stage', () => {
+    const stages = getAllStages();
+    let totalHalfpipe = 0;
+    let totalBerm = 0;
+    let totalShelf = 0;
+    let totalBridge = 0;
+    let totalShed = 0;
+    let totalIceArch = 0;
+    let totalTreePipe = 0;
+    let totalPowderGully = 0;
+    let totalShedShortcut = 0;
+
+    for (const stage of stages) {
+      const tf = stage.terrainFeatures;
+      expect(tf, `${stage.id} terrainFeatures`).toBeDefined();
+      expect(isValidStageTerrainFeaturesSpec(tf), `${stage.id} valid spec`).toBe(true);
+      expect(tf!.sideSpurChance).toBeDefined();
+      expect(tf!.sideSpurChance!).toBeGreaterThan(0);
+      expect(tf!.sideSpurChance!).toBeLessThanOrEqual(1);
+
+      totalHalfpipe += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.halfpipe);
+      totalBerm += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.bankedBerm);
+      totalShelf += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.splitShelf);
+      totalBridge += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.snowBridge);
+      totalShed += sanitizeNonNegativeWeight(tf!.overhangWeights?.timberSnowShed);
+      totalIceArch += sanitizeNonNegativeWeight(tf!.overhangWeights?.glacialIceArch);
+      totalTreePipe += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.treeHalfpipe);
+      totalPowderGully += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.powderGully);
+      totalShedShortcut += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.shedShortcut);
+    }
+
+    expect(totalHalfpipe).toBeGreaterThan(0);
+    expect(totalBerm).toBeGreaterThan(0);
+    expect(totalShelf).toBeGreaterThan(0);
+    expect(totalBridge).toBeGreaterThan(0);
+    expect(totalShed).toBeGreaterThan(0);
+    expect(totalIceArch).toBeGreaterThan(0);
+    expect(totalTreePipe).toBeGreaterThan(0);
+    expect(totalPowderGully).toBeGreaterThan(0);
+    expect(totalShedShortcut).toBeGreaterThan(0);
+
+    // Goal Stage must never opt into terrain features
+    expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();
+
+    // Validator & sanitizers reject NaN, Infinity, negative weights, and out-of-range probabilities
+    expect(isValidStageTerrainFeaturesSpec(undefined)).toBe(true);
+    expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: -0.1 })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: 1.2 })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: Number.NaN })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureChance: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ overhangChance: -0.01 })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { halfpipe: -1 } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { snowBridge: Number.NaN } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ overhangWeights: { glacialIceArch: Number.POSITIVE_INFINITY } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ sideSpurThemeWeights: { powderGully: -0.5 } })).toBe(false);
+
+    expect(sanitizeNonNegativeWeight(undefined)).toBe(0);
+    expect(sanitizeNonNegativeWeight(-2)).toBe(0);
+    expect(sanitizeNonNegativeWeight(Number.NaN)).toBe(0);
+    expect(sanitizeNonNegativeWeight(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(sanitizeNonNegativeWeight(0.35)).toBe(0.35);
+
+    expect(sanitizeUnitProbability(undefined)).toBe(0);
+    expect(sanitizeUnitProbability(-0.2)).toBe(0);
+    expect(sanitizeUnitProbability(Number.NaN)).toBe(0);
+    expect(sanitizeUnitProbability(1.5)).toBe(1);
+    expect(sanitizeUnitProbability(0.45)).toBe(0.45);
   });
 });

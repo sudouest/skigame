@@ -23,13 +23,19 @@ export function createEmptyBranchSlots(): LookaheadBranchSlots {
  */
 export class TrailLookaheadTree {
   private readonly childrenByParentId = new Map<number, LookaheadBranchSlots>();
+  private readonly sideSpurByParentId = new Map<number, TrailSpine>();
   private readonly slotPool: LookaheadBranchSlots[] = [];
   private poolCursor = 0;
   private readonly _tier1Spines: TrailSpine[] = [];
+  private readonly _tier1SideSpurs: TrailSpine[] = [];
   private readonly _tier2Spines: TrailSpine[] = [];
 
   get tier1Spines(): readonly TrailSpine[] {
     return this._tier1Spines;
+  }
+
+  get tier1SideSpurs(): readonly TrailSpine[] {
+    return this._tier1SideSpurs;
   }
 
   get tier2Spines(): readonly TrailSpine[] {
@@ -38,9 +44,23 @@ export class TrailLookaheadTree {
 
   clear(): void {
     this.childrenByParentId.clear();
+    this.sideSpurByParentId.clear();
     this.poolCursor = 0;
     this._tier1Spines.length = 0;
+    this._tier1SideSpurs.length = 0;
     this._tier2Spines.length = 0;
+  }
+
+  setSideSpur(parentId: number, spur: TrailSpine | null): void {
+    if (spur === null) {
+      this.sideSpurByParentId.delete(parentId);
+    } else {
+      this.sideSpurByParentId.set(parentId, spur);
+    }
+  }
+
+  getSideSpur(parentId: number): TrailSpine | null {
+    return this.sideSpurByParentId.get(parentId) ?? null;
   }
 
   setChild(parentId: number, slot: LookaheadSlot, spine: TrailSpine | null): void {
@@ -88,8 +108,15 @@ export class TrailLookaheadTree {
 
   rebuildTier1List(activeNextSegmentIds: readonly number[]): void {
     this._tier1Spines.length = 0;
+    this._tier1SideSpurs.length = 0;
     for (let i = 0; i < activeNextSegmentIds.length; i++) {
       this.collectChildrenOf(activeNextSegmentIds[i]!, this._tier1Spines);
+    }
+    for (let i = 0; i < this._tier1Spines.length; i++) {
+      const spur = this.sideSpurByParentId.get(this._tier1Spines[i]!.id);
+      if (spur !== undefined) {
+        this._tier1SideSpurs.push(spur);
+      }
     }
   }
 

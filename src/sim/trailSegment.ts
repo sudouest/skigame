@@ -49,6 +49,7 @@ import {
   type CustomSpinePolyline,
   type HalfpipeFramingOut,
   type IslandDividerConfig,
+  type StageRolledTerrainFeature,
 } from './trailSpine';
 
 export {
@@ -187,6 +188,7 @@ export interface TrailSegmentConfig {
   readonly branchCampaignTree?: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty?: boolean;
   readonly difficultyOverrides?: LevelDifficultyModifiers | null;
+  readonly stageTerrainFeature?: StageRolledTerrainFeature | null;
   readonly customPolyline?: CustomSpinePolyline;
   readonly isSideSpur?: boolean;
   readonly sideSpurSideSign?: -1 | 1;
@@ -442,12 +444,31 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         } else if (this.spine.pisteFeatureKind === 'splitShelf') {
           const shelfEnv = this.spine.sampleFeatureEnvelope(s, 26);
           if (shelfEnv > 0.1) {
-            const shelfCenter = this.spine.featureHighSign * Math.min(maxX, Math.max(4.6, hw * 0.55));
+            const shelfCenter =
+              this.spine.featureHighSign * Math.min(maxX, Math.max(4.6, hw * 0.44));
             desiredX = lerp(desiredX, shelfCenter, shelfEnv);
           }
-        } else if (this.spine.pisteFeatureKind === 'snowBridge' && s >= 54 && s <= 120) {
-          const centerEnv = smootherstep(54, 64, s) * (1 - smootherstep(110, 120, s));
+        } else if (
+          this.spine.pisteFeatureKind === 'snowBridge' &&
+          s >= this.spine.featureStartS - 64 &&
+          s <= this.spine.featureEndS + 22
+        ) {
+          const s0 = this.spine.featureStartS;
+          const s1 = this.spine.featureEndS;
+          const centerEnv =
+            smootherstep(s0 - 64, s0 - 24, s) * (1 - smootherstep(s1 + 8, s1 + 22, s));
           desiredX = lerp(desiredX, this.spine.featureOffsetX, centerEnv);
+        } else if (
+          (this.spine.pisteFeatureKind === 'snowShed' ||
+            this.spine.pisteFeatureKind === 'iceArch') &&
+          s >= this.spine.featureStartS - 40 &&
+          s <= this.spine.featureEndS + 16
+        ) {
+          const s0 = this.spine.featureStartS;
+          const s1 = this.spine.featureEndS;
+          const ohEnv =
+            smootherstep(s0 - 40, s0 - 14, s) * (1 - smootherstep(s1 + 2, s1 + 16, s));
+          desiredX = lerp(desiredX, 0, ohEnv);
         }
 
         desiredX = clamp(desiredX, -maxX, maxX);
@@ -457,6 +478,17 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
 
         if (divHw > 0.1 && Math.abs(sx) < divHw + 2.6) {
           sx = laneSign * Math.min(maxX, divHw + 2.8);
+        } else if (
+          !this.isSideSpur &&
+          this.spine.pisteFeatureKind === 'snowBridge' &&
+          s >= this.spine.featureStartS - 28 &&
+          s <= this.spine.featureEndS + 10
+        ) {
+          const s0 = this.spine.featureStartS;
+          const s1 = this.spine.featureEndS;
+          const bridgeClampEnv =
+            smootherstep(s0 - 28, s0 - 10, s) * (1 - smootherstep(s1 + 2, s1 + 10, s));
+          sx = lerp(sx, clamp(this.spine.featureOffsetX, -maxX, maxX), bridgeClampEnv);
         }
         this.safeXs[i] = sx;
       }

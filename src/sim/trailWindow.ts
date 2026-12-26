@@ -21,6 +21,8 @@ import {
   getAllStages,
   getStageDef,
   GOAL_STAGE_ID,
+  sanitizeNonNegativeWeight,
+  sanitizeUnitProbability,
   STAGE_ORDER,
 } from '../content/stages';
 import type { SideSpurTheme, StageDef, TerrainExperimentSpec } from '../content/types';
@@ -28,6 +30,10 @@ import {
   createPisteHeightOut,
   createSpineFrameOut,
   createSpineProjectionOut,
+  GLACIAL_ICE_ARCH_DIMS,
+  OVERHANG_OPEN_SIDE_NEG_X,
+  OVERHANG_OPEN_SIDE_POS_X,
+  TIMBER_SNOW_SHED_DIMS,
   type ActiveTrackProjectionOut,
   type ActiveTrackProjector,
   type CampaignTreeConfig,
@@ -63,6 +69,7 @@ import {
   SIDE_SPUR_MIN_ISLAND_GAP_M,
   SIDE_SPUR_MIN_SPAN_M,
   TrailSpine,
+  type StageRolledTerrainFeature,
   type TrailSpineConfig,
 } from './trailSpine';
 
@@ -157,10 +164,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   private readonly avoidSpinesScratch: TrailSpine[] = [];
   private readonly builtH2Scratch: TrailSpine[] = [];
   private readonly promotedScratch: LookaheadBranchSlots = createEmptyBranchSlots();
+  private readonly promotedSpursScratch: LookaheadBranchSlots = createEmptyBranchSlots();
   private readonly activeNextIdsScratch: number[] = [];
   private readonly activeNextSegsScratch: TrailSegment[] = [];
   private readonly unchosenSegsScratch: TrailSegment[] = [];
   private readonly unchosenHorizonsScratch: TrailSpine[] = [];
+  private readonly unchosenHorizonSpursScratch: TrailSpine[] = [];
   private readonly justCreatedTier1IdsScratch = new Set<number>();
   private readonly prunedParentIdsScratch = new Set<number>();
   private readonly goalExitGhostIds = new Set<number>();
@@ -344,18 +353,15 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       isLevelEntry: useLevelEntry,
     });
     this.curr = curr;
-    if (this.terrainExperiment?.kind === 'sideSpur') {
-      this.tryCreateAndPushSideSpur(curr, {
-        spurTheme: this.terrainExperiment.spurTheme,
-        sideSign: this.terrainExperiment.sideSign,
-        startInsideSpur: this.terrainExperiment.startInsideSpur,
-      });
-    }
+    this.maybeAttachSideSpur(curr, true);
     // S6 ordering fix: build lookahead & rebuild elevationSpines + notify MountainField BEFORE firing onSegmentCreated
     this.promotedScratch.left = null;
     this.promotedScratch.center = null;
     this.promotedScratch.right = null;
-    this.ensureLookaheadBranches(this.promotedScratch);
+    this.promotedSpursScratch.left = null;
+    this.promotedSpursScratch.center = null;
+    this.promotedSpursScratch.right = null;
+    this.ensureLookaheadBranches(this.promotedScratch, this.promotedSpursScratch);
     this.rebuildElevationSpines();
     this.notifyTopologyChanged(true);
 
@@ -457,6 +463,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const tier1 = this.lookahead.tier1Spines;
     for (let i = 0; i < tier1.length; i++) {
       tier1[i]!.rebaseOrigin(deltaX, deltaY, deltaZ);
+    }
+    const tier1Spurs = this.lookahead.tier1SideSpurs;
+    for (let i = 0; i < tier1Spurs.length; i++) {
+      tier1Spurs[i]!.rebaseOrigin(deltaX, deltaY, deltaZ);
     }
     const tier2 = this.lookahead.tier2Spines;
     for (let i = 0; i < tier2.length; i++) {
@@ -715,18 +725,32 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       this.initialStageId = chosen.stageId;
     }
 
-    // Extract promoted Tier-1 children of the chosen segment before clearing the lookahead tree
+    // Extract promoted Tier-1 children & pre-built SideSpur spines before clearing the lookahead tree
     const promoted = this.lookahead.copyChildrenOf(chosen.id, this.promotedScratch);
+    this.promotedSpursScratch.left = promoted.left ? this.lookahead.getSideSpur(promoted.left.id) : null;
+    this.promotedSpursScratch.center = promoted.center
+      ? this.lookahead.getSideSpur(promoted.center.id)
+      : null;
+    this.promotedSpursScratch.right = promoted.right
+      ? this.lookahead.getSideSpur(promoted.right.id)
+      : null;
 
-    // Collect all unchosen active next segments and their Tier-1 lookahead subtrees
+    // Collect all unchosen active next segments and their Tier-1 lookahead subtrees (including spurs)
     this.unchosenSegsScratch.length = 0;
     this.unchosenHorizonsScratch.length = 0;
+    this.unchosenHorizonSpursScratch.length = 0;
     const activeNexts = this.collectActiveNextSegments(this.activeNextSegsScratch);
     for (let i = 0; i < activeNexts.length; i++) {
       const seg = activeNexts[i]!;
       if (seg === chosen) continue;
       this.unchosenSegsScratch.push(seg);
       this.lookahead.collectChildrenOf(seg.id, this.unchosenHorizonsScratch);
+    }
+    for (let i = 0; i < this.unchosenHorizonsScratch.length; i++) {
+      const hSpur = this.lookahead.getSideSpur(this.unchosenHorizonsScratch[i]!.id);
+      if (hSpur !== null) {
+        this.unchosenHorizonSpursScratch.push(hSpur);
+      }
     }
 
     this.dirtyRectScratch.length = 0;
@@ -790,6 +814,13 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     for (let i = 0; i < this.unchosenHorizonsScratch.length; i++) {
       archiveUnchosenHorizon(this.unchosenHorizonsScratch[i]!, !isGoalBranchExit);
     }
+    for (let i = 0; i < this.unchosenHorizonSpursScratch.length; i++) {
+      const hSpur = this.unchosenHorizonSpursScratch[i]!;
+      if (isGoalBranchExit) {
+        this.goalExitGhostIds.add(hSpur.id);
+      }
+      this._ghostSpines.push(hSpur);
+    }
 
     this.curr.slot = 'prev';
     for (let i = 0; i < this.curr.sideSpurs.length; i++) {
@@ -806,7 +837,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.nextRight = null;
     this.forkAnnouncedOnCurr = false;
 
-    this.ensureLookaheadBranches(promoted);
+    this.ensureLookaheadBranches(promoted, this.promotedSpursScratch);
     if (this.nextLeft) this.spawnedSegScratch.push(this.nextLeft);
     if (this.nextCenter) this.spawnedSegScratch.push(this.nextCenter);
     if (this.nextRight) this.spawnedSegScratch.push(this.nextRight);
@@ -1074,7 +1105,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     return child;
   }
 
-  private ensureLookaheadBranches(promoted: Readonly<LookaheadBranchSlots>): void {
+  private ensureLookaheadBranches(
+    promoted: Readonly<LookaheadBranchSlots>,
+    promotedSpurs: Readonly<LookaheadBranchSlots>,
+  ): void {
     this.lookahead.clear();
     this._lookaheadLandmarks.length = 0;
 
@@ -1083,7 +1117,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       return;
     }
 
-    this.ensureActiveNextSegments(promoted);
+    this.ensureActiveNextSegments(promoted, promotedSpurs);
     if (this.populateTier1Lookahead()) {
       return;
     }
@@ -1188,6 +1222,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.lookahead.setChild(segL.id, 'left', hLL);
     this.lookahead.setChild(segC.id, 'left', hC);
     this.lookahead.setChild(segR.id, 'left', hRL);
+    this.attachTier1LookaheadSideSpur(hLL);
+    this.attachTier1LookaheadSideSpur(hC);
+    this.attachTier1LookaheadSideSpur(hRL);
 
     if (segL.spine.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(segL.spine);
     if (segC.spine.macroNodes.useDownstreamExt) this.recordDownstreamExtDirtyRect(segC.spine);
@@ -1315,7 +1352,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.lookahead.rebuildTier2List();
   }
 
-  private ensureActiveNextSegments(promoted: Readonly<LookaheadBranchSlots>): void {
+  private ensureActiveNextSegments(
+    promoted: Readonly<LookaheadBranchSlots>,
+    promotedSpurs: Readonly<LookaheadBranchSlots>,
+  ): void {
     const endPose = this.curr.getEndPose();
     const currChildDepth = this.campaignTree ? this.curr.treeDepth + 1 : 0;
     if (this.curr.fork.hasFork) {
@@ -1366,12 +1406,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
             });
         this.nextLeft = segL;
         this.curr.nextLeftId = segL.id;
-        if (!promoted.left) this.recordSpineDirtyRect(segL.spine);
-        if (this.terrainExperiment?.kind === 'sideSpur') {
-          this.tryCreateAndPushSideSpur(segL, {
-            spurTheme: this.terrainExperiment.spurTheme,
-            sideSign: this.terrainExperiment.sideSign,
-          });
+        if (!promoted.left) {
+          this.recordSpineDirtyRect(segL.spine);
+          this.maybeAttachSideSpur(segL, false);
+        } else if (promotedSpurs.left !== null) {
+          this.wrapPromotedSideSpur(segL, promotedSpurs.left);
         }
       }
 
@@ -1415,12 +1454,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
             });
         this.nextRight = segR;
         this.curr.nextRightId = segR.id;
-        if (!promoted.right) this.recordSpineDirtyRect(segR.spine);
-        if (this.terrainExperiment?.kind === 'sideSpur') {
-          this.tryCreateAndPushSideSpur(segR, {
-            spurTheme: this.terrainExperiment.spurTheme,
-            sideSign: this.terrainExperiment.sideSign,
-          });
+        if (!promoted.right) {
+          this.recordSpineDirtyRect(segR.spine);
+          this.maybeAttachSideSpur(segR, false);
+        } else if (promotedSpurs.right !== null) {
+          this.wrapPromotedSideSpur(segR, promotedSpurs.right);
         }
       }
       this.curr.spine.setHasDownstreamChildren(true);
@@ -1468,12 +1506,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           });
       this.nextLeft = segNext;
       this.curr.nextLeftId = segNext.id;
-      if (!promoted.left) this.recordSpineDirtyRect(segNext.spine);
-      if (this.terrainExperiment?.kind === 'sideSpur') {
-        this.tryCreateAndPushSideSpur(segNext, {
-          spurTheme: this.terrainExperiment.spurTheme,
-          sideSign: this.terrainExperiment.sideSign,
-        });
+      if (!promoted.left) {
+        this.recordSpineDirtyRect(segNext.spine);
+        this.maybeAttachSideSpur(segNext, false);
+      } else if (promotedSpurs.left !== null) {
+        this.wrapPromotedSideSpur(segNext, promotedSpurs.left);
       }
       this.curr.spine.setHasDownstreamChildren(true);
     }
@@ -1610,6 +1647,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         lrBisector,
       );
       this.lookahead.setChild(nextL.id, 'right', createdLR);
+      this.attachTier1LookaheadSideSpur(createdLR);
       this.justCreatedTier1IdsScratch.add(createdLR.id);
     }
     if (nextR && hasNextRFork && !this.lookahead.getChild(nextR.id, 'left')) {
@@ -1626,6 +1664,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         t1CenterYaw - degToRad(26),
       );
       this.lookahead.setChild(nextR.id, 'left', createdRL);
+      this.attachTier1LookaheadSideSpur(createdRL);
       this.justCreatedTier1IdsScratch.add(createdRL.id);
     }
     if (nextL && hasNextLFork && !this.lookahead.getChild(nextL.id, 'left')) {
@@ -1646,6 +1685,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         llBisector,
       );
       this.lookahead.setChild(nextL.id, 'left', createdLL);
+      this.attachTier1LookaheadSideSpur(createdLL);
       this.justCreatedTier1IdsScratch.add(createdLL.id);
     }
     if (nextR && hasNextRFork && !this.lookahead.getChild(nextR.id, 'right')) {
@@ -1664,6 +1704,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         t1CenterYaw - degToRad(26),
       );
       this.lookahead.setChild(nextR.id, 'right', createdRR);
+      this.attachTier1LookaheadSideSpur(createdRR);
       this.justCreatedTier1IdsScratch.add(createdRR.id);
     }
 
@@ -1681,6 +1722,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       );
       this.lookahead.setChild(nextL.id, 'left', createdLL);
       this.lookahead.setChild(nextL.id, 'right', null);
+      this.attachTier1LookaheadSideSpur(createdLL);
       this.justCreatedTier1IdsScratch.add(createdLL.id);
     }
     if (nextR && !nextR.isGoalStage && !hasNextRFork && !this.lookahead.getChild(nextR.id, 'left')) {
@@ -1697,6 +1739,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       );
       this.lookahead.setChild(nextR.id, 'left', createdRL);
       this.lookahead.setChild(nextR.id, 'right', null);
+      this.attachTier1LookaheadSideSpur(createdRL);
       this.justCreatedTier1IdsScratch.add(createdRL.id);
     }
 
@@ -2215,10 +2258,20 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       }
     }
 
+    const segSeed = segRng.getState();
+    const stageTerrainFeature = this.rollStageTerrainFeature(
+      params.stage,
+      segSeed,
+      length,
+      isGoalStage,
+      isLevelEntry,
+      params.isForkChild,
+    );
+
     return {
       id,
       stage: params.stage,
-      seed: segRng.getState(),
+      seed: segSeed,
       length,
       startDistanceM,
       progressiveDifficulty: branchProg,
@@ -2255,7 +2308,194 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       branchProgressiveDifficulty: branchProg,
       difficultyOverrides: !isGoalStage && branchTree ? branchTree.modifiers : null,
       terrainExperiment: this.terrainExperiment,
+      stageTerrainFeature,
     };
+  }
+
+  private rollStageTerrainFeature(
+    stage: StageDef,
+    seed: number,
+    length: number,
+    isGoalStage: boolean,
+    isLevelEntry: boolean,
+    isForkChild: boolean,
+  ): StageRolledTerrainFeature | null {
+    if (this.terrainExperiment !== null || isGoalStage || isLevelEntry) {
+      return null;
+    }
+    const spec = stage.terrainFeatures;
+    if (!spec) {
+      return null;
+    }
+
+    // 1. Sculpted piste features via isolated forked sub-RNG (never draws from segment RNG)
+    const pf = spec.pisteFeatureWeights;
+    const wHalfpipe = length >= 220 ? sanitizeNonNegativeWeight(pf?.halfpipe) : 0;
+    const wBerm = length >= 200 ? sanitizeNonNegativeWeight(pf?.bankedBerm) : 0;
+    const wShelf = length >= 220 ? sanitizeNonNegativeWeight(pf?.splitShelf) : 0;
+    const wBridge = length >= 220 ? sanitizeNonNegativeWeight(pf?.snowBridge) : 0;
+    const totalPf = wHalfpipe + wBerm + wShelf + wBridge;
+    const pfChance =
+      spec.pisteFeatureChance !== undefined
+        ? sanitizeUnitProbability(spec.pisteFeatureChance)
+        : Math.min(1, totalPf);
+
+    if (totalPf > 0 && pfChance > 0) {
+      const featureRng = new SeededRng(seed).fork('terrain_feature');
+      if (featureRng.next() < pfChance) {
+        const pick = featureRng.next() * totalPf;
+        if (pick < wHalfpipe) {
+          return { kind: 'halfpipe' };
+        }
+        if (pick < wHalfpipe + wBerm) {
+          return { kind: 'bankedBerm' };
+        }
+        if (pick < wHalfpipe + wBerm + wShelf) {
+          return { kind: 'splitShelf', highSign: featureRng.nextBool(0.5) ? 1 : -1 };
+        }
+        const minStart = isForkChild ? 116 : 92;
+        const maxStart = Math.max(minStart, Math.min(148, length - 108));
+        const startS = Math.round(featureRng.nextRange(minStart, maxStart));
+        const endS = startS + 28;
+        const sideSign: -1 | 1 =
+          stage.landscape.left.archetype === 'chasm'
+            ? 1
+            : stage.landscape.right.archetype === 'chasm'
+              ? -1
+              : featureRng.nextBool(0.5)
+                ? -1
+                : 1;
+        return { kind: 'snowBridge', startS, endS, sideSign };
+      }
+    }
+
+    // 2. Overhang structures via isolated forked sub-RNG (strictly clear of piste features & seams)
+    if (length >= 220) {
+      const oh = spec.overhangWeights;
+      const wShed = sanitizeNonNegativeWeight(oh?.timberSnowShed);
+      const wArch = sanitizeNonNegativeWeight(oh?.glacialIceArch);
+      const totalOh = wShed + wArch;
+      const ohChance =
+        spec.overhangChance !== undefined
+          ? sanitizeUnitProbability(spec.overhangChance)
+          : Math.min(1, totalOh);
+
+      if (totalOh > 0 && ohChance > 0) {
+        const overhangRng = new SeededRng(seed).fork('overhang');
+        if (overhangRng.next() < ohChance) {
+          const isShed = overhangRng.next() * totalOh < wShed;
+          const span = isShed
+            ? TIMBER_SNOW_SHED_DIMS.halfLength * 2
+            : GLACIAL_ICE_ARCH_DIMS.halfLength * 2;
+          const minStart = 84;
+          const maxStart = Math.max(minStart, Math.min(136, length - 90 - span));
+          const startS = Math.round(overhangRng.nextRange(minStart, maxStart));
+          const endS = startS + span;
+          if (isShed) {
+            const leftChasm = stage.landscape.left.archetype === 'chasm';
+            const rightChasm = stage.landscape.right.archetype === 'chasm';
+            const openSideMask =
+              leftChasm && !rightChasm
+                ? OVERHANG_OPEN_SIDE_NEG_X
+                : rightChasm && !leftChasm
+                  ? OVERHANG_OPEN_SIDE_POS_X
+                  : overhangRng.nextBool(0.5)
+                    ? OVERHANG_OPEN_SIDE_POS_X
+                    : OVERHANG_OPEN_SIDE_NEG_X;
+            return { kind: 'snowShed', startS, endS, openSideMask };
+          }
+          return { kind: 'iceArch', startS, endS };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private resolveStageSideSpurOptions(
+    parent: TrailSpine,
+    isRootSegment: boolean,
+  ): SideSpurAttachOptions | null {
+    if (this.terrainExperiment !== null) {
+      if (this.terrainExperiment.kind === 'sideSpur') {
+        return {
+          spurTheme: this.terrainExperiment.spurTheme,
+          sideSign: this.terrainExperiment.sideSign,
+          startInsideSpur: isRootSegment ? this.terrainExperiment.startInsideSpur : undefined,
+        };
+      }
+      return null;
+    }
+
+    if (
+      parent.isGoalStage ||
+      parent.isLevelEntry ||
+      parent.isSideSpur ||
+      parent.length < 200 ||
+      parent.divider !== null ||
+      parent.pisteFeatureKind !== 'none'
+    ) {
+      return null;
+    }
+
+    const spec = parent.stage.terrainFeatures;
+    const chance = sanitizeUnitProbability(spec?.sideSpurChance);
+    if (chance <= 0) return null;
+
+    const spurRollRng = new SeededRng(parent.seed).fork('side_spur').fork('select');
+    if (!spurRollRng.nextBool(chance)) return null;
+
+    const tw = spec?.sideSpurThemeWeights;
+    const wPipe = sanitizeNonNegativeWeight(tw?.treeHalfpipe);
+    const wGully = sanitizeNonNegativeWeight(tw?.powderGully);
+    const wShed = sanitizeNonNegativeWeight(tw?.shedShortcut);
+    const total = wPipe + wGully + wShed;
+    let spurTheme: SideSpurTheme;
+    if (total > 0) {
+      const pick = spurRollRng.next() * total;
+      spurTheme =
+        pick < wPipe
+          ? 'treeHalfpipe'
+          : pick < wPipe + wGully
+            ? 'powderGully'
+            : 'shedShortcut';
+    } else {
+      spurTheme = SIDE_SPUR_THEMES[spurRollRng.nextInt(0, SIDE_SPUR_THEMES.length)]!;
+    }
+    return { spurTheme };
+  }
+
+  private attachTier1LookaheadSideSpur(parent: TrailSpine): void {
+    const opts = this.resolveStageSideSpurOptions(parent, false);
+    if (opts === null) return;
+    const spurSpine = this.createSideSpurSpine(parent, opts);
+    if (spurSpine !== null) {
+      this.lookahead.setSideSpur(parent.id, spurSpine);
+      this.recordSpineDirtyRect(spurSpine);
+    }
+  }
+
+  private maybeAttachSideSpur(parent: TrailSegment, isRootSegment: boolean): void {
+    const opts = this.resolveStageSideSpurOptions(parent.spine, isRootSegment);
+    if (opts === null) return;
+    this.tryCreateAndPushSideSpur(parent, opts);
+  }
+
+  private wrapPromotedSideSpur(parent: TrailSegment, spurSpine: TrailSpine): TrailSegment {
+    const cfg = this.segmentConfigFromSpine(spurSpine, parent.slot, parent.id);
+    const spur = new TrailSegment({
+      ...cfg,
+      parentId: parent.id,
+      parentSegmentId: parent.id,
+      isSideSpur: true,
+      sideSpurSideSign: spurSpine.sideSpurSideSign === -1 ? -1 : 1,
+      spurTheme: spurSpine.spurTheme,
+      parentStartS: spurSpine.parentStartS,
+      parentEndS: spurSpine.parentEndS,
+      featureStartInsideSpur: spurSpine.featureStartInsideSpur,
+    });
+    parent.sideSpurs.push(spur);
+    return spur;
   }
 
   private createHorizonSpine(params: {
@@ -2653,23 +2893,29 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     for (let i = 0; i < tier1.length; i++) {
       this._elevationSpines.push(tier1[i]!);
     }
+    const tier1Spurs = this.lookahead.tier1SideSpurs;
+    for (let i = 0; i < tier1Spurs.length; i++) {
+      this._elevationSpines.push(tier1Spurs[i]!);
+    }
     const tier2 = this.lookahead.tier2Spines;
     for (let i = 0; i < tier2.length; i++) {
       this._elevationSpines.push(tier2[i]!);
     }
   }
 
-  private tryCreateAndPushSideSpur(
-    parent: TrailSegment,
+  private createSideSpurSpine(
+    parent: TrailSpine,
     options?: SideSpurAttachOptions,
-  ): TrailSegment | null {
+  ): TrailSpine | null {
     if (parent.isGoalStage || parent.isLevelEntry || parent.isSideSpur) {
       return null;
     }
     const minStartS = 35;
-    const maxEndS = parent.length - 65;
-    const availSpan = maxEndS - minStartS;
-    if (availSpan < SIDE_SPUR_MIN_SPAN_M) {
+    const baseMaxEndS = parent.length - 65;
+    const extendedMaxEndS = parent.fork.hasFork ? parent.length - 54 : parent.length - 40;
+    const baseAvailSpan = baseMaxEndS - minStartS;
+    const extendedAvailSpan = extendedMaxEndS - minStartS;
+    if (extendedAvailSpan < SIDE_SPUR_MIN_SPAN_M) {
       return null;
     }
 
@@ -2710,7 +2956,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       return null;
     }
 
-    const maxSpan = Math.min(availSpan, SIDE_SPUR_MAX_SPAN_M);
+    const maxSpan = Math.min(Math.max(baseAvailSpan, SIDE_SPUR_MIN_SPAN_M), SIDE_SPUR_MAX_SPAN_M);
     const probeMidS = minStartS + 0.5 * maxSpan;
     parent.sampleSpineFrame(probeMidS, this.frameScratch);
     const probeMinIslandD = this.frameScratch.halfWidth + spurHalfWidth + SIDE_SPUR_MIN_ISLAND_GAP_M;
@@ -2728,21 +2974,44 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const desiredSpan = Math.round(
       maxSpan > minSpanForD ? spurRng.nextRange(minSpanForD, maxSpan) : maxSpan,
     );
-    const maxStartForDesired = maxEndS - desiredSpan;
+    const maxStartForDesired = baseMaxEndS - desiredSpan;
     const primaryStartS =
       maxStartForDesired > minStartS
         ? Math.round(spurRng.nextRange(minStartS, Math.min(maxStartForDesired, minStartS + 24)))
         : minStartS;
 
-    // Try up to 3 deterministic (sStart, span) anchors in [minStartS, maxEndS] before giving up
-    const spanStarts: [number, number][] = [[primaryStartS, desiredSpan]];
-    if (primaryStartS !== minStartS || desiredSpan !== maxSpan) {
-      spanStarts.push([minStartS, maxSpan]);
+    // Try primary Wave-3 anchors first (preserving exact determinism on non-fork segments),
+    // then post-separation fallback anchors that clear fork-child entry curvature (s in [0, 85]).
+    const spanStarts: [number, number][] = [];
+    const pushAnchor = (s0: number, span: number): void => {
+      const start = Math.round(s0);
+      const len = Math.round(span);
+      if (
+        start < minStartS ||
+        len < SIDE_SPUR_MIN_SPAN_M ||
+        start + len > extendedMaxEndS
+      ) {
+        return;
+      }
+      for (let i = 0; i < spanStarts.length; i++) {
+        if (spanStarts[i]![0] === start && spanStarts[i]![1] === len) return;
+      }
+      spanStarts.push([start, len]);
+    };
+
+    if (baseAvailSpan >= SIDE_SPUR_MIN_SPAN_M) {
+      pushAnchor(primaryStartS, desiredSpan);
+      pushAnchor(minStartS, maxSpan);
+      pushAnchor(Math.max(minStartS, Math.floor(baseMaxEndS - maxSpan)), maxSpan);
     }
-    const lateStartS = Math.max(minStartS, Math.floor(maxEndS - maxSpan));
-    if (lateStartS !== minStartS && lateStartS !== primaryStartS) {
-      spanStarts.push([lateStartS, maxSpan]);
-    }
+
+    const longSpan = Math.min(extendedAvailSpan, 200);
+    pushAnchor(Math.max(minStartS, extendedMaxEndS - longSpan), longSpan);
+    pushAnchor(65, Math.min(200, extendedMaxEndS - 65));
+    pushAnchor(78, Math.min(190, extendedMaxEndS - 78));
+    pushAnchor(90, Math.min(180, extendedMaxEndS - 90));
+    pushAnchor(102, Math.min(168, extendedMaxEndS - 102));
+    pushAnchor(Math.max(minStartS, extendedMaxEndS - SIDE_SPUR_MIN_SPAN_M), SIDE_SPUR_MIN_SPAN_M);
 
     const div = parent.divider;
     let poly = null;
@@ -2762,7 +3031,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           : clamp(Math.max(SIDE_SPUR_DEFAULT_PEAK_OFFSET_M, minIslandD + 3.5), 28.0, 42.0);
       for (let i = 0; i < sideCandidates.length; i++) {
         poly = createConvergentSideSpurPolyline({
-          parent: parent.spine,
+          parent,
           parentStartS: sStart,
           parentEndS: sEnd,
           sideSign: sideCandidates[i]!,
@@ -2782,9 +3051,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const chosenEndS = poly.parentEndS;
     parent.sampleSpineFrame(chosenStartS, this.frameScratch);
     const id = this.nextSideSpurId++;
-    const spur = new TrailSegment({
+    return new TrailSpine({
       id,
-      slot: parent.slot,
       stage: parent.stage,
       seed: spurRng.getState(),
       length: poly.length,
@@ -2795,9 +3063,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       startPitchRad: this.frameScratch.pitchRad,
       startHalfWidth: poly.lutHalfWidth[0]!,
       endHalfWidth: poly.endHalfWidth,
-      prevSegmentId: parent.id,
-      parentId: parent.id,
-      parentSegmentId: parent.id,
       hasFork: false,
       leftStageId: null,
       rightStageId: null,
@@ -2809,8 +3074,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       seamYawRad: this.frameScratch.yawRad,
       allowIslandDivider: false,
       hasUpstreamParent: true,
+      parentId: parent.id,
       startDistanceM: parent.startDistanceM + chosenStartS,
-      progressiveDifficulty: parent.spine.progressiveDifficulty,
+      progressiveDifficulty: parent.progressiveDifficulty,
       difficultyTuning: this.difficultyTuning,
       treeDepth: parent.treeDepth,
       isGoalStage: false,
@@ -2819,7 +3085,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       goalBranchChoice: null,
       branchCampaignTree: parent.branchCampaignTree,
       branchProgressiveDifficulty: parent.branchProgressiveDifficulty,
-      difficultyOverrides: parent.spine.difficultyOverrides,
+      difficultyOverrides: parent.difficultyOverrides,
       customPolyline: poly,
       isSideSpur: true,
       sideSpurSideSign: poly.sideSign,
@@ -2828,8 +3094,15 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       parentEndS: chosenEndS,
       featureStartInsideSpur: options?.startInsideSpur,
     });
+  }
 
-    parent.sideSpurs.push(spur);
+  private tryCreateAndPushSideSpur(
+    parent: TrailSegment,
+    options?: SideSpurAttachOptions,
+  ): TrailSegment | null {
+    const spurSpine = this.createSideSpurSpine(parent.spine, options);
+    if (spurSpine === null) return null;
+    const spur = this.wrapPromotedSideSpur(parent, spurSpine);
     this.recordSpineDirtyRect(spur.spine);
     return spur;
   }

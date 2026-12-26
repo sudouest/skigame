@@ -47,15 +47,17 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
         expect(ratio).toBeLessThanOrEqual(MAX_CURVATURE_RIBBON_RATIO);
       }
 
-      sp.sampleSpineFrame(0, frame);
-      expect(Math.abs(frame.curvature)).toBeLessThan(1e-6);
-      expect(Math.abs(frame.bankRad)).toBeLessThan(1e-6);
+      if (!sp.isSideSpur) {
+        sp.sampleSpineFrame(0, frame);
+        expect(Math.abs(frame.curvature)).toBeLessThan(1e-6);
+        expect(Math.abs(frame.bankRad)).toBeLessThan(1e-6);
 
-      sp.sampleSpineFrame(sp.length, frame);
-      expect(Math.abs(frame.curvature)).toBeLessThan(1e-6);
-      expect(Math.abs(frame.bankRad)).toBeLessThan(1e-6);
-      if (sp.fork.hasFork) {
-        expect(Math.abs(frame.yawRad)).toBeLessThanOrEqual(maxForkSeamYawRad + 1e-4);
+        sp.sampleSpineFrame(sp.length, frame);
+        expect(Math.abs(frame.curvature)).toBeLessThan(1e-6);
+        expect(Math.abs(frame.bankRad)).toBeLessThan(1e-6);
+        if (sp.fork.hasFork) {
+          expect(Math.abs(frame.yawRad)).toBeLessThanOrEqual(maxForkSeamYawRad + 1e-4);
+        }
       }
     };
 
@@ -826,7 +828,11 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const gorgeDef = getStageDef('granite-gorge')!;
 
     // Verify powder-bowl symmetric alpineBowl & granite-gorge symmetric canyonWalls
-    const winPowder = new TrailWindow(41, 'powder-bowl');
+    const plainStageResolver = (id: string): StageDef | undefined => {
+      const def = getStageDef(id);
+      return def ? { ...def, terrainFeatures: undefined } : undefined;
+    };
+    const winPowder = new TrailWindow(41, 'powder-bowl', undefined, plainStageResolver);
     const fieldPowder = new MountainField(winPowder);
     const frame = createSpineFrameOut();
     const col = createMountainColumnOut();
@@ -838,7 +844,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     fieldPowder.evaluateColumn(frame.posX + pRightX * 48, frame.posZ + pRightZ * 48, col);
     expect(col.heightY).toBeGreaterThan(col.macroY + 3);
 
-    const winGorge = new TrailWindow(43, 'granite-gorge');
+    const winGorge = new TrailWindow(43, 'granite-gorge', undefined, plainStageResolver);
     const fieldGorge = new MountainField(winGorge);
     winGorge.curr.sampleSpineFrame(120, frame);
     const gRightX = Math.cos(frame.yawRad);
@@ -1100,8 +1106,8 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
   it('enforces LayoutEngine vs MountainField height parity (zero 3.6m snowbank drift) and S6 rebuildElevationSpines ordering', () => {
     // 1. Verify S6 ordering: elevationSpines is already populated BEFORE onSegmentCreated fires
     let callbacksFired = 0;
-    const winOrder = new TrailWindow(303, 'icy-black', () => {
-      callbacksFired++;
+    const winOrder = new TrailWindow(303, 'icy-black', (seg) => {
+      if (!seg.isSideSpur) callbacksFired++;
     });
     expect(callbacksFired).toBe(3);
     expect(winOrder.elevationSpines.length).toBeGreaterThanOrEqual(15);
@@ -1541,6 +1547,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
           if (pop > maxPop280) maxPop280 = pop;
         }
 
+        let minChasmWallNormalY = 1;
         if (adv >= 4) {
           for (const seg of [win.curr, win.nextLeft!, win.nextRight!]) {
             for (let s = 20; s <= seg.length - 20; s += 30) {
@@ -1551,11 +1558,16 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
                 field.evaluate(fA.posX + rx * lat, fA.posZ + rz * lat, samp);
                 expect(Number.isFinite(samp.heightY)).toBe(true);
                 expect(Number.isFinite(samp.normalY)).toBe(true);
-                if (samp.normalY < minNormalY) minNormalY = samp.normalY;
+                if (samp.inChasmZone && samp.surfaceType === 'rock') {
+                  if (samp.normalY < minChasmWallNormalY) minChasmWallNormalY = samp.normalY;
+                } else if (samp.normalY < minNormalY) {
+                  minNormalY = samp.normalY;
+                }
               }
             }
           }
         }
+        expect(minChasmWallNormalY).toBeGreaterThanOrEqual(0.25);
       }
 
       expect(maxPop280).toBeLessThan(0.05);

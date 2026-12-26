@@ -228,15 +228,31 @@ describe('terrain geometry experiment spikes', () => {
   });
 
   it('does not leak terrainExperiment across TrailWindow.reset() calls (C4 fix)', () => {
-    const win = new TrailWindow(1042, 'sunny-blue');
-    win.reset(1042, 'sunny-blue', {
+    const plainStageResolver = (id: string) => {
+      const def = getStageDef(id);
+      return def ? { ...def, terrainFeatures: undefined } : undefined;
+    };
+    const winPlain = new TrailWindow(1042, 'sunny-blue', undefined, plainStageResolver);
+    winPlain.reset(1042, 'sunny-blue', {
       forkMode: 'lock',
       terrainExperiment: { kind: 'halfpipe' },
     });
-    expect(win.curr.spine.pisteFeatureKind).toBe('halfpipe');
+    expect(winPlain.curr.spine.pisteFeatureKind).toBe('halfpipe');
 
-    win.reset(1042, 'sunny-blue', { forkMode: 'lock' });
-    expect(win.curr.spine.pisteFeatureKind).toBe('none');
+    winPlain.reset(1042, 'sunny-blue', { forkMode: 'lock' });
+    expect(winPlain.curr.spine.pisteFeatureKind).toBe('none');
+
+    // Also verify live stage-weighted TrailWindow restores natural stage feature instead of sticking on halfpipe
+    const baseline = new TrailWindow(1042, 'sunny-blue');
+    baseline.reset(1042, 'sunny-blue', { forkMode: 'lock' });
+    const winLive = new TrailWindow(1042, 'sunny-blue');
+    winLive.reset(1042, 'sunny-blue', {
+      forkMode: 'lock',
+      terrainExperiment: { kind: 'halfpipe' },
+    });
+    expect(winLive.curr.spine.pisteFeatureKind).toBe('halfpipe');
+    winLive.reset(1042, 'sunny-blue', { forkMode: 'lock' });
+    expect(winLive.curr.spine.pisteFeatureKind).toBe(baseline.curr.spine.pisteFeatureKind);
   });
 
   it('rides across the offset snowBridge deck over the recessed gorge via Jolt physics', () => {

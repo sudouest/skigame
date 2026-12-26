@@ -2001,7 +2001,9 @@ export class SkiPhysics {
       return false;
     }
 
-    const rawBoostDeg = ramps.lipPitchBoostDeg[rampIdx]!;
+    const lipBoost =
+      skierDef.perk?.type === 'airBoost' ? lerp(1, skierDef.perk.value, 0.65) : 1.0;
+    const rawBoostDeg = ramps.lipPitchBoostDeg[rampIdx]! * lipBoost;
     const speed3d = Math.hypot(skier.velX, skier.velY, skier.velZ);
     const launchPitch = computeRampLaunchPitchRad(
       speed3d,
@@ -2012,9 +2014,7 @@ export class SkiPhysics {
     );
 
     const launchSpeed = Math.max(14, speed3d);
-    const lipBoost =
-      skierDef.perk?.type === 'airBoost' ? lerp(1, skierDef.perk.value, 0.65) : 1.0;
-    const desiredVelY = launchSpeed * Math.sin(launchPitch) * lipBoost;
+    const desiredVelY = launchSpeed * Math.sin(launchPitch);
     const finalVelY = Math.max(skier.velY, desiredVelY);
     const desiredHoriz = Math.sqrt(Math.max(0, launchSpeed * launchSpeed - finalVelY * finalVelY));
     const curHoriz = Math.max(1e-4, Math.hypot(skier.velX, skier.velZ));
