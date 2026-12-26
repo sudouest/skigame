@@ -919,7 +919,7 @@ export class CollisionSystem {
     const sy = curr.posY;
     const sz = curr.posZ;
     for (let i = 0; i < gates.count; i++) {
-      if (gates.passed[i] !== 0) continue;
+      if (gates.markerStyle[i] === 1 || gates.passed[i] !== 0) continue;
       const gx = gates.posX[i]!;
       const gy = gates.posY[i]!;
       const gz = gates.posZ[i]!;
@@ -928,7 +928,9 @@ export class CollisionSystem {
       const cdx = sx - gx;
       const cdz = sz - gz;
       if (cdx * cdx + cdz * cdz > maxR * maxR) continue;
-      if (Math.abs(sy - gy) > 7.5) continue;
+      const lY = gates.leftPosY[i]!;
+      const rY = gates.rightPosY[i]!;
+      if (sy < Math.min(lY, rY) - 1.5 || sy > Math.max(lY, rY) + 5.5) continue;
 
       const yaw = gates.yawRad[i]!;
       const fwdX = -Math.sin(yaw);

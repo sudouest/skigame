@@ -652,7 +652,12 @@ function findFeatureInActiveWindow(
   }
   if (feature === 'slalom') {
     const gates = host.pools.slalomGates;
-    return findFeatureInPool(segs, gates, host.projScratch, (i) => gates.passed[i] === 0);
+    return findFeatureInPool(
+      segs,
+      gates,
+      host.projScratch,
+      (i) => gates.markerStyle[i] === 0 && gates.passed[i] === 0,
+    );
   }
   if (feature === 'delivery') {
     const zones = host.pools.deliveryZones;

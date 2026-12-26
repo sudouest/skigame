@@ -8,13 +8,16 @@ import {
   createMutablePlayerIntent,
   createPisteHeightOut,
   createSpineFrameOut,
+  createSpineProjectionOut,
   createTerrainGridSampleOut,
   TERRAIN_FLAG_IN_CHASM,
   TERRAIN_FLAG_ON_PISTE,
 } from '../contracts';
+import { CreaturePool, SlalomGatePool } from '../entityPools';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
-import { TrailSpine } from '../trailSpine';
+import { TrailSegment } from '../trailSegment';
+import { computeHalfpipeFraming, HALFPIPE_FLOOR_HALF_W_M, TrailSpine } from '../trailSpine';
 import { TrailWindow } from '../trailWindow';
 
 function makeSpine(
@@ -147,7 +150,7 @@ describe('terrain geometry experiment spikes', () => {
     expect(maxPisteSlopeDeg, `maxPisteSlope at x=${maxPisteSlopeX.toFixed(1)} (hw=${frame.halfWidth.toFixed(1)})`).toBeLessThan(52);
   });
 
-  it('keeps halfpipe and splitShelf safely under 52 deg climbable slope with distinct splitShelf surfaces', () => {
+  it('keeps halfpipe under 65 deg (55-65 deg peak) and splitShelf under 52 deg with distinct splitShelf surfaces', () => {
     const halfpipe = makeSpine('sunny-blue', 1042, { kind: 'halfpipe' });
     const splitShelf = makeSpine('sunny-blue', 1337, { kind: 'splitShelf', highSign: -1 });
     expect(halfpipe.divider).toBeNull();
@@ -158,17 +161,22 @@ describe('terrain geometry experiment spikes', () => {
     expect(splitShelf.evaluatePisteSurface(90, 0)).toBe('powder'); // step lip
     expect(splitShelf.evaluatePisteSurface(90, 7)).toBe('ice'); // low right chute
 
-    for (const sp of [halfpipe, splitShelf]) {
+    const cases: ReadonlyArray<{ sp: TrailSpine; maxSlopeDeg: number }> = [
+      { sp: halfpipe, maxSlopeDeg: 65 },
+      { sp: splitShelf, maxSlopeDeg: 52 },
+    ];
+    for (const { sp, maxSlopeDeg } of cases) {
       const field = makeField(sp);
       const sample = createMountainSampleOut();
       const frame = createSpineFrameOut();
+      const cosLimit = Math.cos((maxSlopeDeg * Math.PI) / 180);
       for (let s = 20; s <= sp.featureEndS + 10; s += 10) {
         sp.sampleSpineFrame(s, frame);
         for (let x = -frame.halfWidth; x <= frame.halfWidth; x += 2) {
           const wx = frame.posX + x * frame.rightX;
           const wz = frame.posZ + x * frame.rightZ;
           field.evaluate(wx, wz, sample);
-          expect(sample.normalY).toBeGreaterThan(Math.cos((52 * Math.PI) / 180));
+          expect(sample.normalY).toBeGreaterThan(cosLimit);
         }
       }
     }
@@ -520,5 +528,364 @@ describe('terrain geometry experiment spikes', () => {
     expect(sawCenterIce).toBe(true);
     expect(sawCenterApproach).toBe(true);
     expect(sawShoulderChasm).toBe(true);
+  });
+
+  it('produces zero ice anywhere on halfpipe segments and hits 55-65 deg peak wall slope with unified 17.2m framing', () => {
+    const wideFraming = computeHalfpipeFraming(14.0);
+    expect(wideFraming.floorHalfW).toBeCloseTo(1.6, 5);
+    expect(wideFraming.pipeOuterX).toBeCloseTo(8.6, 5);
+    expect(wideFraming.wallRun).toBeCloseTo(7.0, 5);
+    expect(wideFraming.hWall).toBeCloseTo(5.08, 5);
+
+    const narrowFraming = computeHalfpipeFraming(8.5);
+    expect(narrowFraming.pipeOuterX).toBeCloseTo(7.9, 5);
+    expect(narrowFraming.wallRun).toBeCloseTo(6.3, 5);
+    expect(narrowFraming.hWall).toBeCloseTo(5.08 * (6.3 / 7.0), 5);
+
+    for (const stageId of ['sunny-blue', 'icy-black'] as const) {
+      const sp = makeSpine(stageId, 1042, { kind: 'halfpipe' });
+      const seg = new TrailSegment({
+        id: sp.id,
+        slot: 'curr',
+        stage: sp.stage,
+        seed: sp.seed,
+        length: sp.length,
+        startPosX: 0,
+        startPosY: 0,
+        startPosZ: 0,
+        startYawRad: 0,
+        startPitchRad: -0.25,
+        startHalfWidth: 14,
+        endHalfWidth: 14,
+        prevSegmentId: null,
+        hasFork: false,
+        leftStageId: null,
+        rightStageId: null,
+        isForkChild: false,
+        forkSide: 'none',
+        seamWorldX: 0,
+        seamWorldY: 0,
+        seamWorldZ: 0,
+        seamYawRad: 0,
+        existingSpine: sp,
+      });
+
+      // Zero elliptical ice patches on half-pipe segments (even on icy-black)
+      for (const patch of seg.patches) {
+        expect(patch.surfaceType, `${stageId} patch at s=${patch.s}`).not.toBe('ice');
+      }
+
+      const field = new MountainField({
+        get elevationSpines() {
+          return [seg];
+        },
+        collectSpinesInBounds(_minX, _maxX, _minZ, _maxZ, _pad, outSpines) {
+          outSpines.push(seg);
+        },
+      });
+      const frame = createSpineFrameOut();
+      const sample = createMountainSampleOut();
+
+      // Zero 'ice' anywhere across the entire segment
+      for (let s = 0; s <= seg.length; s += 6) {
+        seg.sampleSpineFrame(s, frame);
+        for (let x = -frame.halfWidth; x <= frame.halfWidth; x += 1.0) {
+          expect(seg.evaluatePisteSurface(s, x), `${stageId} s=${s} x=${x}`).not.toBe('ice');
+          const wx = frame.posX + x * frame.rightX;
+          const wz = frame.posZ + x * frame.rightZ;
+          field.evaluate(wx, wz, sample);
+          expect(sample.surfaceType, `${stageId} field s=${s} x=${x}`).not.toBe('ice');
+        }
+      }
+
+      // Powder coping lip band + packed trough/walls + peak wall slope in [55, 65] deg
+      let peakSlopeDeg = 0;
+      for (let s = 64; s <= 136; s += 12) {
+        seg.sampleSpineFrame(s, frame);
+        const framing = computeHalfpipeFraming(frame.halfWidth);
+        expect(seg.evaluatePisteSurface(s, 0)).toBe('packed');
+        expect(seg.evaluatePisteSurface(s, framing.floorHalfW + framing.wallRun * 0.5)).toBe('packed');
+        expect(seg.evaluatePisteSurface(s, framing.pipeOuterX)).toBe('powder');
+        expect(seg.evaluatePisteSurface(s, -framing.pipeOuterX)).toBe('powder');
+
+        for (let x = -framing.pipeOuterX; x <= framing.pipeOuterX; x += 0.25) {
+          const wx = frame.posX + x * frame.rightX;
+          const wz = frame.posZ + x * frame.rightZ;
+          field.evaluate(wx, wz, sample);
+          const slopeDeg = Math.acos(Math.min(1, Math.max(-1, sample.normalY))) * (180 / Math.PI);
+          if (slopeDeg > peakSlopeDeg) peakSlopeDeg = slopeDeg;
+        }
+      }
+      expect(peakSlopeDeg, `${stageId} peak wall slope`).toBeGreaterThanOrEqual(55);
+      expect(peakSlopeDeg, `${stageId} peak wall slope`).toBeLessThanOrEqual(65);
+    }
+  });
+
+  it('spawns distributed superpipe wall gift arcs, coping bonuses, tilted wall gates, coping pennants, center boulders, and floor-clamped bears', () => {
+    const sim = new SkiSimulation({
+      seed: 1042,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    sim.reset(1042, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: { kind: 'halfpipe' },
+    });
+
+    const st = sim.getState();
+    const currSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
+    const sp = currSeg.spine;
+    const proj = createSpineProjectionOut();
+
+    // 1. Wall gifts distributed cleanly across distinct s values + alternating walls + coping air bonus
+    const presents = st.entities.presents;
+    const pipeGiftSBuckets = new Set<number>();
+    let pipeGiftMinS = Infinity;
+    let pipeGiftMaxS = -Infinity;
+    let leftWallGifts = 0;
+    let rightWallGifts = 0;
+    let copingAirBonuses = 0;
+    for (let i = 0; i < presents.count; i++) {
+      if (presents.segmentIds[i] !== currSeg.id) continue;
+      const px = presents.posX[i]!;
+      const py = presents.posY[i]!;
+      const pz = presents.posZ[i]!;
+      sp.projectXZ(px, pz, proj);
+      if (proj.s < sp.featureStartS || proj.s > sp.featureEndS) continue;
+      pipeGiftSBuckets.add(Math.round(proj.s));
+      if (proj.s < pipeGiftMinS) pipeGiftMinS = proj.s;
+      if (proj.s > pipeGiftMaxS) pipeGiftMaxS = proj.s;
+      if (proj.signedX < -2.0) leftWallGifts++;
+      if (proj.signedX > 2.0) rightWallGifts++;
+      const gy = st.mountainField.evaluateHeight(px, pz);
+      if (
+        py - gy >= 1.4 &&
+        (presents.defIds[i] === 'gift_rare' || presents.defIds[i] === 'gift_deluxe')
+      ) {
+        copingAirBonuses++;
+      }
+    }
+    expect(pipeGiftSBuckets.size).toBeGreaterThanOrEqual(6);
+    expect(pipeGiftMaxS - pipeGiftMinS).toBeGreaterThan(40);
+    expect(leftWallGifts).toBeGreaterThanOrEqual(4);
+    expect(rightWallGifts).toBeGreaterThanOrEqual(4);
+    expect(copingAirBonuses).toBeGreaterThanOrEqual(1);
+
+    // 2. Coping marker pennants (markerStyle === 1) + tilted mid-wall slalom gates (|leftPosY - rightPosY| > 1.0)
+    const gates = st.entities.slalomGates;
+    let copingMarkerCount = 0;
+    let tiltedWallGateCount = 0;
+    let firstCopingIdx = -1;
+    let firstTiltedIdx = -1;
+    for (let i = 0; i < gates.count; i++) {
+      if (gates.segmentIds[i] !== currSeg.id) continue;
+      const gx = gates.posX[i]!;
+      const gz = gates.posZ[i]!;
+      sp.projectXZ(gx, gz, proj);
+      if (proj.s < sp.featureStartS || proj.s > sp.featureEndS) continue;
+
+      const yaw = gates.yawRad[i]!;
+      const halfW = gates.halfWidth[i]!;
+      const rx = Math.cos(yaw);
+      const rz = -Math.sin(yaw);
+      const expectedLeftY = st.mountainField.evaluateHeight(gx - rx * halfW, gz - rz * halfW);
+      const expectedRightY = st.mountainField.evaluateHeight(gx + rx * halfW, gz + rz * halfW);
+      expect(gates.leftPosY[i]!).toBeCloseTo(expectedLeftY, 2);
+      expect(gates.rightPosY[i]!).toBeCloseTo(expectedRightY, 2);
+
+      if (gates.markerStyle[i] === 1) {
+        copingMarkerCount++;
+        if (firstCopingIdx < 0) firstCopingIdx = i;
+      } else {
+        expect(Math.abs(gates.leftPosY[i]! - gates.rightPosY[i]!)).toBeGreaterThan(1.0);
+        tiltedWallGateCount++;
+        if (firstTiltedIdx < 0) firstTiltedIdx = i;
+      }
+    }
+    expect(copingMarkerCount).toBeGreaterThanOrEqual(5);
+    expect(tiltedWallGateCount).toBeGreaterThanOrEqual(1);
+    expect(firstCopingIdx).toBeGreaterThanOrEqual(0);
+    expect(firstTiltedIdx).toBeGreaterThanOrEqual(0);
+
+    // 3. Center split boulders aligned with safeX wall weave (safeX clears boulder by >= 2.5 + radius)
+    const hazards = st.entities.hazards;
+    let pipeCenterBoulders = 0;
+    for (let i = 0; i < hazards.count; i++) {
+      if (hazards.segmentIds[i] !== currSeg.id) continue;
+      sp.projectXZ(hazards.posX[i]!, hazards.posZ[i]!, proj);
+      if (proj.s < sp.featureStartS || proj.s > sp.featureEndS) continue;
+      if (hazards.defIds[i] === 'boulder_large' || hazards.defIds[i] === 'boulder_small') {
+        expect(Math.abs(proj.signedX)).toBeLessThan(0.5);
+        const safeX = currSeg.sampleSafeX(proj.s);
+        expect(Math.abs(safeX - proj.signedX)).toBeGreaterThanOrEqual(2.5 + hazards.radius[i]! - 0.05);
+        pipeCenterBoulders++;
+      }
+    }
+    expect(pipeCenterBoulders).toBeGreaterThanOrEqual(1);
+
+    // 4. seekFeatureForQA('slalom') skips markerStyle === 1 coping markers (even at index 0) and targets a scoring gate
+    expect(gates.markerStyle[0]).toBe(1);
+    sp.projectXZ(gates.posX[firstTiltedIdx]!, gates.posZ[firstTiltedIdx]!, proj);
+    const firstTiltedS = proj.s;
+    const firstTiltedX = proj.signedX;
+    expect(sim.seekFeatureForQA('slalom')).toBe(true);
+    const afterSeek = sim.getState();
+    expect(afterSeek.surfaceSample.s).toBeCloseTo(firstTiltedS - 18, 0);
+    expect(afterSeek.surfaceSample.x).toBeCloseTo(firstTiltedX, 0);
+
+    // 5. Passing through a coping marker pennant (markerStyle === 1) does NOT trigger Golden Glow,
+    // while passing through a tilted mid-wall gate (markerStyle === 0) DOES trigger Golden Glow
+    const internal = st as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      goldenGlowRemainingSec: number;
+    };
+    const cmYaw = gates.yawRad[firstCopingIdx]!;
+    const cmFwdX = -Math.sin(cmYaw);
+    const cmFwdZ = -Math.cos(cmYaw);
+    internal.goldenGlowRemainingSec = 0;
+    internal.currSkier.posX = gates.posX[firstCopingIdx]! - cmFwdX * 0.5;
+    internal.currSkier.posY = gates.posY[firstCopingIdx]!;
+    internal.currSkier.posZ = gates.posZ[firstCopingIdx]! - cmFwdZ * 0.5;
+    internal.currSkier.velX = cmFwdX * 26;
+    internal.currSkier.velY = -3;
+    internal.currSkier.velZ = cmFwdZ * 26;
+    sim.setPaused(false);
+    sim.savePreviousPoses();
+    sim.step(0.05, createMutablePlayerIntent());
+    expect(gates.passed[firstCopingIdx]).toBe(0);
+    expect(sim.getState().goldenGlowRemainingSec).toBe(0);
+
+    const tgYaw = gates.yawRad[firstTiltedIdx]!;
+    const tgFwdX = -Math.sin(tgYaw);
+    const tgFwdZ = -Math.cos(tgYaw);
+    internal.currSkier.posX = gates.posX[firstTiltedIdx]! - tgFwdX * 0.5;
+    internal.currSkier.posY =
+      0.5 * (gates.leftPosY[firstTiltedIdx]! + gates.rightPosY[firstTiltedIdx]!);
+    internal.currSkier.posZ = gates.posZ[firstTiltedIdx]! - tgFwdZ * 0.5;
+    internal.currSkier.velX = tgFwdX * 26;
+    internal.currSkier.velY = -3;
+    internal.currSkier.velZ = tgFwdZ * 26;
+    sim.savePreviousPoses();
+    sim.step(0.05, createMutablePlayerIntent());
+    expect(gates.passed[firstTiltedIdx]).toBe(1);
+    expect(sim.getState().goldenGlowRemainingSec).toBeGreaterThan(5.0);
+
+    // 6. Superpipe floor-clamped patrolling bears stay within |x| <= floorHalfW + 1.5 across active patrol
+    const creatures = sim.getState().entities.creatures;
+    const pipeBearIndices: number[] = [];
+    for (let i = 0; i < creatures.count; i++) {
+      if (creatures.segmentIds[i] !== currSeg.id) continue;
+      sp.projectXZ(creatures.posX[i]!, creatures.posZ[i]!, proj);
+      if (proj.s >= sp.featureStartS && proj.s <= sp.featureEndS) {
+        expect(creatures.patrolHalfWidth?.[i]).toBeCloseTo(HALFPIPE_FLOOR_HALF_W_M + 1.1, 4);
+        pipeBearIndices.push(i);
+      }
+    }
+    expect(pipeBearIndices.length).toBeGreaterThanOrEqual(1);
+
+    const bearIdx = pipeBearIndices[0]!;
+    // Position skier nearby (high on the wall) to wake the bear into full cross-trough patrol
+    sp.projectXZ(creatures.posX[bearIdx]!, creatures.posZ[bearIdx]!, proj);
+    const wakeFrame = createSpineFrameOut();
+    sp.sampleSpineFrame(Math.max(sp.featureStartS + 10, proj.s - 25), wakeFrame);
+    internal.currSkier.posX = wakeFrame.posX + 7.5 * wakeFrame.rightX;
+    internal.currSkier.posZ = wakeFrame.posZ + 7.5 * wakeFrame.rightZ;
+    internal.currSkier.posY = st.mountainField.evaluateHeight(
+      internal.currSkier.posX,
+      internal.currSkier.posZ,
+    );
+    internal.currSkier.velX = 0;
+    internal.currSkier.velY = 0;
+    internal.currSkier.velZ = 0;
+
+    let maxBearAbsX = 0;
+    let bearMovedX = false;
+    const initBearX = creatures.posX[bearIdx]!;
+    const intent = createMutablePlayerIntent();
+    intent.brake = true;
+    for (let tick = 0; tick < 180; tick++) {
+      sim.step(1 / 60, intent);
+      const bx = creatures.posX[bearIdx]!;
+      const bz = creatures.posZ[bearIdx]!;
+      if (Math.abs(bx - initBearX) > 1.2) bearMovedX = true;
+      sp.projectXZ(bx, bz, proj);
+      if (Math.abs(proj.signedX) > maxBearAbsX) maxBearAbsX = Math.abs(proj.signedX);
+      expect(Math.abs(proj.signedX)).toBeLessThanOrEqual(HALFPIPE_FLOOR_HALF_W_M + 1.5);
+    }
+    expect(bearMovedX).toBe(true);
+    expect(maxBearAbsX).toBeGreaterThan(HALFPIPE_FLOOR_HALF_W_M);
+
+    sim.dispose();
+  });
+
+  it('shifts leftPosY and rightPosY identically across 128 m rebases and preserves new columns on pruneBySegment', () => {
+    const gatePool = new SlalomGatePool(16);
+    gatePool.add(1, 10, 20, -30, 0.2, 2.6, 0, 18.2, 22.7, 1);
+    gatePool.add(2, 40, 50, -60, -0.3, 3.4, 1, 47.5, 53.1, 0);
+
+    gatePool.shiftOrigin(128, -128, -128);
+    expect(gatePool.posX[0]).toBeCloseTo(10 - 128, 4);
+    expect(gatePool.posY[0]).toBeCloseTo(20 + 128, 4);
+    expect(gatePool.posZ[0]).toBeCloseTo(-30 + 128, 4);
+    expect(gatePool.leftPosY[0]).toBeCloseTo(18.2 + 128, 4);
+    expect(gatePool.rightPosY[0]).toBeCloseTo(22.7 + 128, 4);
+    expect(gatePool.leftPosY[1]).toBeCloseTo(47.5 + 128, 4);
+    expect(gatePool.rightPosY[1]).toBeCloseTo(53.1 + 128, 4);
+
+    // Pruning segment 1 swaps slot 1 into slot 0 including leftPosY, rightPosY, markerStyle
+    gatePool.pruneBySegment(1);
+    expect(gatePool.count).toBe(1);
+    expect(gatePool.segmentIds[0]).toBe(2);
+    expect(gatePool.leftPosY[0]).toBeCloseTo(47.5 + 128, 4);
+    expect(gatePool.rightPosY[0]).toBeCloseTo(53.1 + 128, 4);
+    expect(gatePool.markerStyle[0]).toBe(0);
+
+    // CreaturePool preserves patrolHalfWidth on swap-remove prune
+    const creaturePool = new CreaturePool(8);
+    creaturePool.add('bear_patrol', 1, 0, 0, -10, 0, 1, 0, 0, 1.2, 1.85, 10, 1, 0);
+    creaturePool.add('bear_patrol', 2, 1, 0, -20, 0, 1, 0, 0, 1.2, 1.85, 20, -1, 2.7);
+    creaturePool.pruneBySegment(1);
+    expect(creaturePool.count).toBe(1);
+    expect(creaturePool.segmentIds[0]).toBe(2);
+    expect(creaturePool.patrolHalfWidth[0]).toBeCloseTo(2.7, 5);
+  });
+
+  it('carves cleanly up the 60 deg superpipe snow wall along the halfpipe chase line without wiping out', () => {
+    const sim = new SkiSimulation({
+      seed: 1042,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    sim.reset(1042, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: { kind: 'halfpipe' },
+    });
+    expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
+
+    const intent = createMutablePlayerIntent();
+    intent.pushOff = true;
+    sim.step(1 / 60, intent);
+    intent.pushOff = false;
+    intent.steer = 0.35;
+
+    let maxWallX = 0;
+    for (let tick = 0; tick < 52; tick++) {
+      sim.step(1 / 60, intent);
+      const st = sim.getState();
+      expect(st.skierState).toBe('skiing');
+      if (st.surfaceSample.x > maxWallX) maxWallX = st.surfaceSample.x;
+    }
+    expect(maxWallX).toBeGreaterThan(2.5);
+    sim.dispose();
   });
 });

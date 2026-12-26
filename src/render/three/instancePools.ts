@@ -1175,8 +1175,11 @@ export class InstancePools {
         slalomGates.posX[i]! * (0.47 * k) +
         slalomGates.posY[i]! * (0.83 * k) +
         slalomGates.posZ[i]! * (0.61 * k) +
+        slalomGates.leftPosY[i]! * (0.89 * k) +
+        slalomGates.rightPosY[i]! * (0.97 * k) +
         slalomGates.yawRad[i]! * (1.37 * k) +
         slalomGates.halfWidth[i]! * (1.91 * k) +
+        slalomGates.markerStyle[i]! * (11.3 * k) +
         slalomGates.passed[i]! * (17.3 * k) +
         (slalomGates.segmentIds[i] ?? 0) * (2.51 * k);
     }
@@ -1195,14 +1198,17 @@ export class InstancePools {
       pool.count = 0;
       for (let i = 0; i < gateLimit; i++) {
         const gx = slalomGates.posX[i]!;
-        const gy = slalomGates.posY[i]!;
         const gz = slalomGates.posZ[i]!;
+        const leftY = slalomGates.leftPosY[i]!;
+        const rightY = slalomGates.rightPosY[i]!;
         const yaw = slalomGates.yawRad[i]!;
         const halfW = slalomGates.halfWidth[i]!;
-        const isPassed = slalomGates.passed[i] === 1;
+        const isCopingMarker = slalomGates.markerStyle[i] === 1;
+        const isPassed = !isCopingMarker && slalomGates.passed[i] === 1;
         const rightX = Math.cos(yaw);
         const rightZ = -Math.sin(yaw);
         const tiltPitch = isPassed ? -0.14 : 0;
+        const poleScale = isCopingMarker ? 0.78 : 1;
 
         const absQx = Math.round((gx + simState.rebase.offsetX) * 2);
         const absQz = Math.round((gz + simState.rebase.offsetZ) * 2);
@@ -1222,10 +1228,10 @@ export class InstancePools {
 
         // Left post (+X pennant points inward toward gate center)
         if (pool.count < pool.capacity) {
-          _pos.set(gx - rightX * halfW, gy, gz - rightZ * halfW);
+          _pos.set(gx - rightX * halfW, leftY, gz - rightZ * halfW);
           _euler.set(tiltPitch, yaw, 0, 'YXZ');
           _quat.setFromEuler(_euler);
-          _scale.setScalar(1);
+          _scale.setScalar(poleScale);
           _mat4.compose(_pos, _quat, _scale);
           const dst = pool.count++;
           pool.body.setMatrixAt(dst, _mat4);
@@ -1235,10 +1241,10 @@ export class InstancePools {
         }
         // Right post (rotated PI so +X pennant mirrors inward toward gate center)
         if (pool.count < pool.capacity) {
-          _pos.set(gx + rightX * halfW, gy, gz + rightZ * halfW);
+          _pos.set(gx + rightX * halfW, rightY, gz + rightZ * halfW);
           _euler.set(-tiltPitch, yaw + Math.PI, 0, 'YXZ');
           _quat.setFromEuler(_euler);
-          _scale.setScalar(1);
+          _scale.setScalar(poleScale);
           _mat4.compose(_pos, _quat, _scale);
           const dst = pool.count++;
           pool.body.setMatrixAt(dst, _mat4);

@@ -368,6 +368,7 @@ function createEmptyCreaturesPool(): CreaturePoolView {
     stateTimer: new Float32Array(0),
     telegraphProgress: new Float32Array(0),
     radius: new Float32Array(0),
+    patrolHalfWidth: new Float32Array(0),
   };
 }
 
@@ -436,9 +437,12 @@ function createEmptySlalomGatesPool(): SlalomGatePoolView {
     posX: new Float32Array(0),
     posY: new Float32Array(0),
     posZ: new Float32Array(0),
+    leftPosY: new Float32Array(0),
+    rightPosY: new Float32Array(0),
     yawRad: new Float32Array(0),
     halfWidth: new Float32Array(0),
     colorCode: new Uint8Array(0),
+    markerStyle: new Uint8Array(0),
     passed: new Uint8Array(0),
   };
 }

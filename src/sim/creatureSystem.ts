@@ -129,7 +129,9 @@ export class CreatureSystem {
           const rightX = -fwdZ;
           const rightZ = fwdX;
 
-          const limitX = Math.max(4.0, this.sampleScratch.halfWidth * 0.78);
+          const customHalfW = creatures.patrolHalfWidth[i]!;
+          const limitX =
+            customHalfW > 0 ? customHalfW : Math.max(4.0, this.sampleScratch.halfWidth * 0.78);
           let dir = creatures.patrolDir[i]! >= 0 ? 1 : -1;
           if (this.sampleScratch.x >= limitX && dir > 0) {
             dir = -1;

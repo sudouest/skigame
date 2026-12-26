@@ -42,6 +42,54 @@ export const CORRIDOR_MAX_AMP_TO_RADIUS = 0.70;
 export const INNER_WALL_RAMP_LENGTH_M = 25;
 export const SEAM_NOSE_RADIUS_M = 1.5;
 export const MAX_CURVATURE_RIBBON_RATIO = 0.4;
+export const HALFPIPE_ENVELOPE_RAMP_M = 24;
+export const HALFPIPE_FLOOR_HALF_W_M = 1.6;
+export const HALFPIPE_MAX_OUTER_X_M = 8.6;
+export const HALFPIPE_WALL_EXPONENT = 2.15;
+export const HALFPIPE_REF_WALL_HEIGHT_M = 5.08;
+export const HALFPIPE_REF_WALL_RUN_M = 7.0;
+export const HALFPIPE_WEAVE_HALF_PERIOD_M = 40;
+
+export interface HalfpipeFramingOut {
+  floorHalfW: number;
+  pipeOuterX: number;
+  wallRun: number;
+  hWall: number;
+  copingInnerX: number;
+  copingOuterX: number;
+}
+
+export function createHalfpipeFramingOut(): HalfpipeFramingOut {
+  return {
+    floorHalfW: HALFPIPE_FLOOR_HALF_W_M,
+    pipeOuterX: HALFPIPE_MAX_OUTER_X_M,
+    wallRun: HALFPIPE_REF_WALL_RUN_M,
+    hWall: HALFPIPE_REF_WALL_HEIGHT_M,
+    copingInnerX: HALFPIPE_MAX_OUTER_X_M - 0.85,
+    copingOuterX: HALFPIPE_MAX_OUTER_X_M + 1.35,
+  };
+}
+
+/**
+ * Computes unified 17.2 m superpipe lateral framing for a trail half-width `hw`.
+ * Pass a preallocated `out` scratch in hot paths for zero heap allocations.
+ */
+export function computeHalfpipeFraming(
+  hw: number,
+  out: HalfpipeFramingOut = createHalfpipeFramingOut(),
+): HalfpipeFramingOut {
+  const floorHalfW = HALFPIPE_FLOOR_HALF_W_M;
+  const pipeOuterX = Math.min(hw - 0.6, HALFPIPE_MAX_OUTER_X_M);
+  const wallRun = clamp(pipeOuterX - floorHalfW, 5.2, HALFPIPE_REF_WALL_RUN_M);
+  const hWall = HALFPIPE_REF_WALL_HEIGHT_M * (wallRun / HALFPIPE_REF_WALL_RUN_M);
+  out.floorHalfW = floorHalfW;
+  out.pipeOuterX = pipeOuterX;
+  out.wallRun = wallRun;
+  out.hWall = hWall;
+  out.copingInnerX = pipeOuterX - 0.85;
+  out.copingOuterX = Math.min(hw - 0.15, pipeOuterX + 1.35);
+  return out;
+}
 const SAFE_CURVATURE_RATIO = 0.395;
 const COARSE_STRIDE = 8;
 const AVOID_EVAL_STEP_M = 6;
@@ -1074,6 +1122,7 @@ export class TrailSpine implements SpineView {
   private readonly scratchFrameB: SpineFrameOut = createSpineFrameOut();
   private readonly scratchFrameC: SpineFrameOut = createSpineFrameOut();
   private readonly halfWidthsScratch = { halfWidth: 0, dividerHalfWidth: 0 };
+  private readonly halfpipeFramingScratch: HalfpipeFramingOut = createHalfpipeFramingOut();
   private readonly localHeightScratch = {
     h: 0,
     inCorridor: true,
@@ -2448,9 +2497,12 @@ export class TrailSpine implements SpineView {
       return x < 0 ? this.divider.leftLaneSurface : this.divider.rightLaneSurface;
     }
     if (this.pisteFeatureKind === 'halfpipe') {
-      const env = this.sampleFeatureEnvelope(s, 22);
-      if (env > 0.25 && absX >= 10.6 && absX <= 12.1) {
-        return 'ice';
+      const env = this.sampleFeatureEnvelope(s, HALFPIPE_ENVELOPE_RAMP_M);
+      if (env > 0.25) {
+        const framing = computeHalfpipeFraming(hw, this.halfpipeFramingScratch);
+        if (absX >= framing.copingInnerX && absX <= framing.copingOuterX) {
+          return 'powder';
+        }
       }
     } else if (this.pisteFeatureKind === 'splitShelf') {
       const env = this.sampleFeatureEnvelope(s, 26);
@@ -2558,17 +2610,14 @@ export class TrailSpine implements SpineView {
     let inCutoutChasm = false;
     let cutoutChasmDepth = 0;
     if (this.pisteFeatureKind === 'halfpipe') {
-      const env = this.sampleFeatureEnvelope(s, 22);
+      const env = this.sampleFeatureEnvelope(s, HALFPIPE_ENVELOPE_RAMP_M);
       if (env > 1e-6) {
-        const floorHalfW = 2.0;
-        const wallOuterX = Math.min(hw - 0.5, 11.5);
-        const wallRun = Math.max(4.5, wallOuterX - floorHalfW);
-        const w = clamp((absX - floorHalfW) / wallRun, 0, 1);
-        const wp = Math.pow(w, 1.45);
+        const framing = computeHalfpipeFraming(hw, this.halfpipeFramingScratch);
+        const w = clamp((absX - framing.floorHalfW) / framing.wallRun, 0, 1);
+        const wp = Math.pow(w, HALFPIPE_WALL_EXPONENT);
         const phiPipe = wp * wp * (3 - 2 * wp);
-        const hWall = Math.min(5.4, 0.56 * wallRun);
         const outerFade = absX <= hw ? 1 : 1 - smoothstep(hw, hw + 10.0, absX);
-        h += env * hWall * (phiPipe - 0.37) * outerFade;
+        h += env * framing.hWall * (phiPipe - 0.37) * outerFade;
         bumpDamp = 1 - 0.92 * env;
       }
     } else if (this.pisteFeatureKind === 'bankedBerm') {

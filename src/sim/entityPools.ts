@@ -533,6 +533,7 @@ export class CreaturePool implements CreaturePoolView {
   readonly stateTimer: Float32Array;
   readonly telegraphProgress: Float32Array;
   readonly radius: Float32Array;
+  readonly patrolHalfWidth: Float32Array;
 
   // Non-authoritative query hint cache & patrol state per creature
   readonly height: Float32Array;
@@ -564,6 +565,7 @@ export class CreaturePool implements CreaturePoolView {
     this.stateTimer = new Float32Array(capacity);
     this.telegraphProgress = new Float32Array(capacity);
     this.radius = new Float32Array(capacity);
+    this.patrolHalfWidth = new Float32Array(capacity);
 
     this.height = new Float32Array(capacity);
     this.hintSegId = new Int32Array(capacity);
@@ -578,7 +580,7 @@ export class CreaturePool implements CreaturePoolView {
         this.segmentIds, this.prevPosX, this.prevPosY, this.prevPosZ,
         this.posX, this.posY, this.posZ, this.normalX, this.normalY, this.normalZ,
         this.prevHeadingRad, this.headingRad, this.groundY, this.stateCode,
-        this.stateTimer, this.telegraphProgress, this.radius, this.height,
+        this.stateTimer, this.telegraphProgress, this.radius, this.patrolHalfWidth, this.height,
         this.hintSegId, this.hintS, this.patrolDir, this.telegraphed,
         this.patrolAnchorX, this.patrolAnchorZ,
       ],
@@ -599,6 +601,7 @@ export class CreaturePool implements CreaturePoolView {
     height: number,
     hintS: number,
     patrolDir: 1 | -1,
+    patrolHalfWidth = 0,
   ): number {
     if (this.count >= this.capacity) return -1;
     const i = this.count++;
@@ -620,6 +623,7 @@ export class CreaturePool implements CreaturePoolView {
     this.stateTimer[i] = 0;
     this.telegraphProgress[i] = 0;
     this.radius[i] = radius;
+    this.patrolHalfWidth[i] = patrolHalfWidth;
     this.height[i] = height;
     this.hintSegId[i] = segmentId;
     this.hintS[i] = hintS;
@@ -930,9 +934,12 @@ export class SlalomGatePool implements SlalomGatePoolView {
   readonly posX: Float32Array;
   readonly posY: Float32Array;
   readonly posZ: Float32Array;
+  readonly leftPosY: Float32Array;
+  readonly rightPosY: Float32Array;
   readonly yawRad: Float32Array;
   readonly halfWidth: Float32Array;
   readonly colorCode: Uint8Array;
+  readonly markerStyle: Uint8Array;
   readonly passed: Uint8Array;
   private readonly copySchema: PoolCopySchema;
 
@@ -942,14 +949,18 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.posX = new Float32Array(capacity);
     this.posY = new Float32Array(capacity);
     this.posZ = new Float32Array(capacity);
+    this.leftPosY = new Float32Array(capacity);
+    this.rightPosY = new Float32Array(capacity);
     this.yawRad = new Float32Array(capacity);
     this.halfWidth = new Float32Array(capacity);
     this.colorCode = new Uint8Array(capacity);
+    this.markerStyle = new Uint8Array(capacity);
     this.passed = new Uint8Array(capacity);
     this.copySchema = {
       numeric: [
         this.segmentIds, this.posX, this.posY, this.posZ,
-        this.yawRad, this.halfWidth, this.colorCode, this.passed,
+        this.leftPosY, this.rightPosY,
+        this.yawRad, this.halfWidth, this.colorCode, this.markerStyle, this.passed,
       ],
     };
   }
@@ -962,6 +973,9 @@ export class SlalomGatePool implements SlalomGatePoolView {
     yawRad: number,
     halfWidth: number,
     colorCode: number,
+    leftPosY = posY,
+    rightPosY = posY,
+    markerStyle = 0,
   ): number {
     if (this.count >= this.capacity) return -1;
     const i = this.count++;
@@ -969,9 +983,12 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.posX[i] = posX;
     this.posY[i] = posY;
     this.posZ[i] = posZ;
+    this.leftPosY[i] = leftPosY;
+    this.rightPosY[i] = rightPosY;
     this.yawRad[i] = yawRad;
     this.halfWidth[i] = halfWidth;
     this.colorCode[i] = colorCode;
+    this.markerStyle[i] = markerStyle;
     this.passed[i] = 0;
     return i;
   }
@@ -982,6 +999,10 @@ export class SlalomGatePool implements SlalomGatePoolView {
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
     shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
+    for (let i = 0; i < this.count; i++) {
+      this.leftPosY[i] = this.leftPosY[i]! - dy;
+      this.rightPosY[i] = this.rightPosY[i]! - dy;
+    }
   }
 
   clear(): void {

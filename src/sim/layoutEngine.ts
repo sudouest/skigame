@@ -1,7 +1,7 @@
 import { clamp, degToRad } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
-import { GOAL_FINISH_ARCH_S } from '../content/campaignLevels';
+import { GOAL_FINISH_ARCH_S, type LevelDifficultyModifiers } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import {
@@ -57,6 +57,13 @@ import {
   computeRampLaunchPitchRad,
 } from './skiPhysics';
 import type { TrailSegment } from './trailSegment';
+import {
+  HALFPIPE_ENVELOPE_RAMP_M,
+  HALFPIPE_WEAVE_HALF_PERIOD_M,
+  computeHalfpipeFraming,
+  createHalfpipeFramingOut,
+  type HalfpipeFramingOut,
+} from './trailSpine';
 
 export interface LayoutBakeResult {
   readonly deliveryZoneCount: number;
@@ -199,6 +206,13 @@ export class LayoutEngine {
   private readonly scratchFrame: SpineFrameOut = createSpineFrameOut();
   private readonly scratchMountain: MountainSampleOut = createMountainSampleOut();
   private readonly scratchPiste: PisteHeightOut = createPisteHeightOut();
+  private readonly halfpipeFramingScratch: HalfpipeFramingOut = createHalfpipeFramingOut();
+  private readonly halfpipeCountsScratch = {
+    hazardCount: 0,
+    presentCount: 0,
+    creatureCount: 0,
+    slalomGateCount: 0,
+  };
   private readonly arcProjScratch: SpineProjectionOut = createSpineProjectionOut();
   private readonly scratchPlacement = {
     posX: 0,
@@ -563,30 +577,27 @@ export class LayoutEngine {
       }
     }
 
-    // 0b. Half-pipe clutter exclusion & sweeping wall-hit present lines
+    // 0b. Superpipe active choreography: coping pennants, tilted wall gates, wall-carve gift arcs,
+    // center split boulders aligned with safeX weave, and floor-clamped patrolling bears.
     if (segment.spine.pisteFeatureKind === 'halfpipe') {
-      const sStart = segment.spine.featureStartS;
-      const sEnd = segment.spine.featureEndS;
-      this.rampWindows.push({ startS: sStart - 6, endS: sEnd + 6 });
-      let wallIdx = 0;
-      for (let s = sStart + 28; s <= sEnd - 24; s += 14) {
-        const wallSign = (wallIdx & 1) === 0 ? 1 : -1;
-        this.samplePlacementSurface(segment, s, wallSign * 7.8, mountainField, true, segSpines);
-        const presentId = (wallIdx & 1) === 0 ? 'gift_classic' : 'gift_rare';
-        const pIdx = pools.presents.add(
-          presentId,
-          segment.id,
-          this.scratchPlacement.posX,
-          this.scratchPlacement.posY,
-          this.scratchPlacement.posZ,
-          segRng.nextRange(0, Math.PI * 2),
-          this.scratchPlacement.normalX,
-          this.scratchPlacement.normalY,
-          this.scratchPlacement.normalZ,
-        );
-        if (pIdx >= 0) presentCount++;
-        wallIdx++;
-      }
+      const counts = this.halfpipeCountsScratch;
+      counts.hazardCount = 0;
+      counts.presentCount = 0;
+      counts.creatureCount = 0;
+      counts.slalomGateCount = 0;
+      this.populateHalfpipeFeatures(
+        segment,
+        segRng,
+        pools,
+        mountainField,
+        segSpines,
+        overrides,
+        counts,
+      );
+      hazardCount += counts.hazardCount;
+      presentCount += counts.presentCount;
+      creatureCount += counts.creatureCount;
+      slalomGateCount += counts.slalomGateCount;
     }
 
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
@@ -716,14 +727,20 @@ export class LayoutEngine {
         }
 
         const colorCode = slalomGateCount & 1;
-        const idx = pools.slalomGates.add(
-          segment.id,
+        const idx = this.addSlalomGateWithPoleHeights(
+          segment,
+          pools,
+          s,
+          x,
           gx,
           gy,
           gz,
           this.scratchFrame.yawRad,
           gateHalfWidth,
           colorCode,
+          0,
+          mountainField,
+          segSpines,
         );
         if (idx >= 0) {
           const rx = this.scratchFrame.rightX;
@@ -975,6 +992,372 @@ export class LayoutEngine {
       this.scratchPlacement.normalX = 0;
       this.scratchPlacement.normalY = 1;
       this.scratchPlacement.normalZ = 0;
+    }
+  }
+
+  private sampleGroundHeightAtXZ(
+    segment: TrailSegment,
+    s: number,
+    lateralX: number,
+    wx: number,
+    wz: number,
+    mountainField: MountainFieldView | undefined,
+    candidateSpines?: readonly SpineView[],
+  ): number {
+    if (mountainField !== undefined) {
+      return mountainField.evaluateHeight(wx, wz, candidateSpines);
+    }
+    segment.evaluatePisteHeight(s, lateralX, this.scratchPiste);
+    return this.scratchPiste.heightY;
+  }
+
+  private addSlalomGateWithPoleHeights(
+    segment: TrailSegment,
+    pools: EntityPools,
+    s: number,
+    centerLateralX: number,
+    gx: number,
+    gy: number,
+    gz: number,
+    yawRad: number,
+    gateHalfWidth: number,
+    colorCode: number,
+    markerStyle: 0 | 1,
+    mountainField: MountainFieldView | undefined,
+    candidateSpines?: readonly SpineView[],
+  ): number {
+    const poleRightX = Math.cos(yawRad);
+    const poleRightZ = -Math.sin(yawRad);
+    const leftWx = gx - poleRightX * gateHalfWidth;
+    const leftWz = gz - poleRightZ * gateHalfWidth;
+    const rightWx = gx + poleRightX * gateHalfWidth;
+    const rightWz = gz + poleRightZ * gateHalfWidth;
+    const leftPosY = this.sampleGroundHeightAtXZ(
+      segment,
+      s,
+      centerLateralX - gateHalfWidth,
+      leftWx,
+      leftWz,
+      mountainField,
+      candidateSpines,
+    );
+    const rightPosY = this.sampleGroundHeightAtXZ(
+      segment,
+      s,
+      centerLateralX + gateHalfWidth,
+      rightWx,
+      rightWz,
+      mountainField,
+      candidateSpines,
+    );
+    return pools.slalomGates.add(
+      segment.id,
+      gx,
+      gy,
+      gz,
+      yawRad,
+      gateHalfWidth,
+      colorCode,
+      leftPosY,
+      rightPosY,
+      markerStyle,
+    );
+  }
+
+  private populateHalfpipeFeatures(
+    segment: TrailSegment,
+    segRng: SeededRng,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+    segSpines: readonly SpineView[] | undefined,
+    overrides: LevelDifficultyModifiers | null,
+    out: {
+      hazardCount: number;
+      presentCount: number;
+      creatureCount: number;
+      slalomGateCount: number;
+    },
+  ): void {
+    const sStart = segment.spine.featureStartS;
+    const sEnd = segment.spine.featureEndS;
+    this.rampWindows.push({ startS: sStart - 6, endS: sEnd + 6 });
+
+    const fullStartS = sStart + HALFPIPE_ENVELOPE_RAMP_M;
+    const fullEndS = sEnd - HALFPIPE_ENVELOPE_RAMP_M;
+    if (fullEndS <= fullStartS + 16) return;
+
+    // 1. 3D Coping Marker Pennant Pairs (markerStyle = 1, 0 extra draw calls) every 15-16 m
+    let pennantIdx = 0;
+    for (let s = sStart + 20; s <= sEnd - 18; s += 15.5) {
+      segment.sampleSpineFrame(s, this.scratchFrame);
+      const framing = computeHalfpipeFraming(
+        this.scratchFrame.halfWidth,
+        this.halfpipeFramingScratch,
+      );
+      const pennantHalfW = framing.pipeOuterX + 0.45;
+      this.samplePlacementSurface(segment, s, 0, mountainField, false, segSpines);
+      this.addSlalomGateWithPoleHeights(
+        segment,
+        pools,
+        s,
+        0,
+        this.scratchPlacement.posX,
+        this.scratchPlacement.posY,
+        this.scratchPlacement.posZ,
+        this.scratchFrame.yawRad,
+        pennantHalfW,
+        pennantIdx & 1,
+        1,
+        mountainField,
+        segSpines,
+      );
+      pennantIdx++;
+    }
+
+    // 2. 1-2 Tilted Mid-Wall Superpipe Slalom Gates (markerStyle = 0, halfWidth = 2.6 m)
+    const wallGateHalfW = 2.6;
+    const wallGateMaxCount = fullEndS - fullStartS >= 68 ? 2 : 1;
+    for (let g = 0; g < wallGateMaxCount; g++) {
+      const gateS =
+        g === 0
+          ? clamp(sStart + 43, fullStartS + 12, fullEndS - 10)
+          : clamp(sStart + 74.5, fullStartS + 44, fullEndS - 10);
+      const wallSign = (g & 1) === 0 ? 1 : -1;
+      segment.sampleSpineFrame(gateS, this.scratchFrame);
+      const framing = computeHalfpipeFraming(
+        this.scratchFrame.halfWidth,
+        this.halfpipeFramingScratch,
+      );
+      const gateOffset = clamp(
+        framing.floorHalfW + framing.wallRun * 0.56,
+        framing.floorHalfW + 1.1,
+        framing.pipeOuterX - wallGateHalfW - 0.35,
+      );
+      const gateX = wallSign * gateOffset;
+      this.samplePlacementSurface(segment, gateS, gateX, mountainField, false, segSpines);
+      const gx = this.scratchPlacement.posX;
+      const gy = this.scratchPlacement.posY;
+      const gz = this.scratchPlacement.posZ;
+      const idx = this.addSlalomGateWithPoleHeights(
+        segment,
+        pools,
+        gateS,
+        gateX,
+        gx,
+        gy,
+        gz,
+        this.scratchFrame.yawRad,
+        wallGateHalfW,
+        g & 1,
+        0,
+        mountainField,
+        segSpines,
+      );
+      if (idx >= 0) {
+        const poleRightX = Math.cos(this.scratchFrame.yawRad);
+        const poleRightZ = -Math.sin(this.scratchFrame.yawRad);
+        this.segmentOccupationGrid.insert(
+          idx,
+          gx - poleRightX * wallGateHalfW,
+          gz - poleRightZ * wallGateHalfW,
+          1.6,
+        );
+        this.segmentOccupationGrid.insert(
+          idx,
+          gx + poleRightX * wallGateHalfW,
+          gz + poleRightZ * wallGateHalfW,
+          1.6,
+        );
+        if (this.slalomClearanceCount < MAX_PLACED_SLALOM_PER_SEG) {
+          const c = this.slalomClearanceCount++;
+          this.slalomClearX[c] = gx;
+          this.slalomClearZ[c] = gz;
+          this.slalomClearR[c] = wallGateHalfW + 2.0;
+        }
+        out.slalomGateCount++;
+      }
+    }
+
+    // 3. Curved 4-Gift Wall-Carve Arcs (alternating left/right every 36-44 m) + Coping Air Bonuses
+    let arcIdx = 0;
+    let arcCenterS = sStart + 38;
+    const arcSpanS = 21;
+    while (arcCenterS <= fullEndS) {
+      const wallSign = (arcIdx & 1) === 0 ? 1 : -1;
+      for (let k = 0; k < 4; k++) {
+        const u = k / 3;
+        const sGift = clamp(arcCenterS + (u - 0.5) * arcSpanS, sStart + 24, sEnd - 16);
+        segment.sampleSpineFrame(sGift, this.scratchFrame);
+        const framing = computeHalfpipeFraming(
+          this.scratchFrame.halfWidth,
+          this.halfpipeFramingScratch,
+        );
+        const xGift =
+          wallSign *
+          (framing.floorHalfW + framing.wallRun * (0.34 + 0.52 * Math.sin(Math.PI * u)));
+        this.samplePlacementSurface(segment, sGift, xGift, mountainField, true, segSpines);
+        const presentId = k === 1 || k === 2 ? 'gift_classic' : 'gift_uncommon';
+        const pIdx = pools.presents.add(
+          presentId,
+          segment.id,
+          this.scratchPlacement.posX,
+          this.scratchPlacement.posY,
+          this.scratchPlacement.posZ,
+          segRng.nextRange(0, Math.PI * 2),
+          this.scratchPlacement.normalX,
+          this.scratchPlacement.normalY,
+          this.scratchPlacement.normalZ,
+        );
+        if (pIdx >= 0) out.presentCount++;
+      }
+
+      if ((arcIdx & 1) === 0) {
+        const sApex = clamp(arcCenterS, sStart + 24, sEnd - 18);
+        segment.sampleSpineFrame(sApex, this.scratchFrame);
+        const framing = computeHalfpipeFraming(
+          this.scratchFrame.halfWidth,
+          this.halfpipeFramingScratch,
+        );
+        const xApex = wallSign * (framing.pipeOuterX - 0.35);
+        this.samplePlacementSurface(segment, sApex, xApex, mountainField, false, segSpines);
+        const bonusId = ((arcIdx >> 1) & 1) === 0 ? 'gift_rare' : 'gift_deluxe';
+        const bIdx = pools.presents.add(
+          bonusId,
+          segment.id,
+          this.scratchPlacement.posX,
+          this.scratchPlacement.posY + 1.65,
+          this.scratchPlacement.posZ,
+          segRng.nextRange(0, Math.PI * 2),
+          0,
+          1,
+          0,
+        );
+        if (bIdx >= 0) out.presentCount++;
+      }
+
+      arcIdx++;
+      arcCenterS += segRng.nextRange(36, 44);
+    }
+
+    // 4. Center-Floor Split Boulders aligned with alternating wall-weaving safeX(s)
+    const largeBoulderDef = getHazardDef('boulder_large');
+    const smallBoulderDef = getHazardDef('boulder_small');
+    if (smallBoulderDef) {
+      let stationIdx = 0;
+      for (
+        let sNominal = sStart + 50;
+        sNominal <= fullEndS - 14;
+        sNominal += HALFPIPE_WEAVE_HALF_PERIOD_M
+      ) {
+        let bestS = clamp(sNominal, sStart + 44, fullEndS - 10);
+        let bestAbsSafeX = Math.abs(segment.sampleSafeX(bestS));
+        const scanStart = Math.max(sStart + 44, sNominal - 6);
+        const scanEnd = Math.min(fullEndS - 10, sNominal + 8);
+        for (let sCand = scanStart; sCand <= scanEnd; sCand += 2) {
+          const absSafeX = Math.abs(segment.sampleSafeX(sCand));
+          if (absSafeX > bestAbsSafeX) {
+            bestAbsSafeX = absSafeX;
+            bestS = sCand;
+          }
+        }
+
+        segment.sampleSpineFrame(bestS, this.scratchFrame);
+        const hw = this.scratchFrame.halfWidth;
+        const useLarge =
+          hw >= 11 &&
+          (stationIdx & 1) === 0 &&
+          largeBoulderDef !== undefined &&
+          bestAbsSafeX >= 2.5 + largeBoulderDef.collider.radius;
+        const boulderDef = useLarge ? largeBoulderDef : smallBoulderDef;
+        if (bestAbsSafeX < 2.5 + boulderDef.collider.radius) {
+          stationIdx++;
+          continue;
+        }
+
+        this.samplePlacementSurface(segment, bestS, 0, mountainField, true, segSpines);
+        const bx = this.scratchPlacement.posX;
+        const bz = this.scratchPlacement.posZ;
+        if (
+          !this.segmentOccupationGrid.hasOverlap(bx, bz, boulderDef.collider.radius + 2.4) &&
+          !this.isInsideSlalomClearance(bx, bz, boulderDef.collider.radius + 1.5)
+        ) {
+          const scale =
+            boulderDef.visual.kind === 'procedural' && boulderDef.visual.scale !== undefined
+              ? boulderDef.visual.scale
+              : 1.0;
+          const hIdx = pools.hazards.add(
+            boulderDef.id,
+            segment.id,
+            bx,
+            this.scratchPlacement.posY,
+            bz,
+            this.scratchPlacement.normalX,
+            this.scratchPlacement.normalY,
+            this.scratchPlacement.normalZ,
+            this.scratchFrame.yawRad + segRng.nextRange(-0.8, 0.8),
+            scale * segRng.nextRange(0.94, 1.06),
+            boulderDef.collider.radius,
+            boulderDef.collider.height,
+            boulderDef.lethal,
+          );
+          if (hIdx >= 0) {
+            this.segmentOccupationGrid.insert(hIdx, bx, bz, boulderDef.collider.radius + 1.8);
+            out.hazardCount++;
+          }
+        }
+        stationIdx++;
+      }
+    }
+
+    // 5. 1-2 Floor-Clamped Patrolling Bears (patrolHalfWidth = floorHalfW + 1.1)
+    const bearDef = getCreatureDef('bear_patrol');
+    if ((overrides === null || overrides.creaturesEnabled) && bearDef) {
+      const bearMaxCount = fullEndS - fullStartS >= 76 ? 2 : 1;
+      for (let b = 0; b < bearMaxCount; b++) {
+        const bearS =
+          b === 0
+            ? clamp(sStart + 65, fullStartS + 16, fullEndS - 10)
+            : clamp(sStart + 106, fullStartS + 56, fullEndS - 6);
+        segment.sampleSpineFrame(bearS, this.scratchFrame);
+        const framing = computeHalfpipeFraming(
+          this.scratchFrame.halfWidth,
+          this.halfpipeFramingScratch,
+        );
+        const patrolHalfW = framing.floorHalfW + 1.1;
+        const startSide = (b & 1) === 0 ? -1 : 1;
+        const bearX = startSide * framing.floorHalfW * 0.55;
+        this.samplePlacementSurface(segment, bearS, bearX, mountainField, true, segSpines);
+        const cx = this.scratchPlacement.posX;
+        const cz = this.scratchPlacement.posZ;
+        if (
+          !this.segmentOccupationGrid.hasOverlap(cx, cz, 4.5) &&
+          !this.isInsideSlalomClearance(cx, cz, 2.0)
+        ) {
+          const patrolDir: 1 | -1 = startSide > 0 ? -1 : 1;
+          const heading =
+            this.scratchFrame.yawRad + (startSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+          const cIdx = pools.creatures.add(
+            bearDef.id,
+            segment.id,
+            cx,
+            this.scratchPlacement.posY,
+            cz,
+            this.scratchPlacement.normalX,
+            this.scratchPlacement.normalY,
+            this.scratchPlacement.normalZ,
+            heading,
+            bearDef.collider.radius,
+            bearDef.collider.height,
+            bearS,
+            patrolDir,
+            patrolHalfW,
+          );
+          if (cIdx >= 0) {
+            this.segmentOccupationGrid.insert(cIdx, cx, cz, 4.0);
+            out.creatureCount++;
+          }
+        }
+      }
     }
   }
 

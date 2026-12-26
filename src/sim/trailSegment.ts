@@ -29,23 +29,33 @@ import {
   type TrailSlotRole,
 } from './contracts';
 import {
+  HALFPIPE_ENVELOPE_RAMP_M,
+  HALFPIPE_WEAVE_HALF_PERIOD_M,
   INNER_WALL_RAMP_LENGTH_M,
   MAX_CURVATURE_RIBBON_RATIO,
   POLYLINE_SPACING_M,
   SEAM_NOSE_RADIUS_M,
   SPINE_LUT_STEP_M,
   TrailSpine,
+  computeHalfpipeFraming,
+  createHalfpipeFramingOut,
   mapRibbonUtoX,
+  type HalfpipeFramingOut,
   type IslandDividerConfig,
 } from './trailSpine';
 
 export {
+  HALFPIPE_ENVELOPE_RAMP_M,
+  HALFPIPE_WEAVE_HALF_PERIOD_M,
   INNER_WALL_RAMP_LENGTH_M,
   MAX_CURVATURE_RIBBON_RATIO,
   POLYLINE_SPACING_M,
   SEAM_NOSE_RADIUS_M,
   SPINE_LUT_STEP_M,
+  computeHalfpipeFraming,
+  createHalfpipeFramingOut,
   mapRibbonUtoX,
+  type HalfpipeFramingOut,
   type IslandDividerConfig,
 };
 
@@ -305,13 +315,19 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         if (surfaceType) {
           this.spine.sampleSpineFrame(sCenter, this.scratchFrameA);
           const hw = this.scratchFrameA.halfWidth;
-          patches.push({
-            s: sCenter,
-            x: rng.nextRange(-hw * 0.65, hw * 0.65),
-            radiusS: rng.nextRange(7.5, 13.5),
-            radiusX: rng.nextRange(3.2, Math.min(7.5, hw * 0.55)),
-            surfaceType,
-          });
+          const x = rng.nextRange(-hw * 0.65, hw * 0.65);
+          const radiusS = rng.nextRange(7.5, 13.5);
+          const radiusX = rng.nextRange(3.2, Math.min(7.5, hw * 0.55));
+          // Zero ice anywhere on half-pipe segments, and keep sculpted halfpipe trough/walls free of random patches
+          if (
+            this.spine.pisteFeatureKind === 'halfpipe' &&
+            (surfaceType === 'ice' ||
+              (sCenter + radiusS >= this.spine.featureStartS &&
+                sCenter - radiusS <= this.spine.featureEndS))
+          ) {
+            continue;
+          }
+          patches.push({ s: sCenter, x, radiusS, radiusX, surfaceType });
         }
       }
     }
@@ -324,6 +340,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       let sx = config.initialSafeX ?? 0;
       let svx = 0;
       const laneSign = rng.nextBool(0.5) ? 1 : -1;
+      const halfpipeFraming = createHalfpipeFramingOut();
       const targetNodes = [
         rng.nextRange(-0.45, 0.45),
         rng.nextRange(-0.55, 0.55),
@@ -357,9 +374,14 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           const laneCenter = laneSign * clamp((minLaneX + maxX) * 0.5, minLaneX, maxX);
           desiredX = laneCenter;
         } else if (this.spine.pisteFeatureKind === 'halfpipe') {
-          const pipeEnv = this.spine.sampleFeatureEnvelope(s, 22);
-          if (pipeEnv > 0.1) {
-            desiredX = clamp(desiredX, -hw * 0.25, hw * 0.25);
+          const pipeEnv = this.spine.sampleFeatureEnvelope(s, HALFPIPE_ENVELOPE_RAMP_M);
+          if (pipeEnv > 0.05) {
+            computeHalfpipeFraming(hw, halfpipeFraming);
+            const weaveAmp = halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.42;
+            const weavePhase =
+              ((s - (this.spine.featureStartS + 20)) / HALFPIPE_WEAVE_HALF_PERIOD_M) * Math.PI;
+            const shapedWave = clamp(Math.sin(weavePhase) * 1.45, -1, 1);
+            desiredX = lerp(desiredX, shapedWave * weaveAmp, pipeEnv);
           }
         } else if (this.spine.pisteFeatureKind === 'splitShelf') {
           const shelfEnv = this.spine.sampleFeatureEnvelope(s, 26);

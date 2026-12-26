@@ -847,6 +847,8 @@ export interface CreaturePoolView {
   readonly stateTimer: ReadonlyNumericBuffer;
   readonly telegraphProgress: ReadonlyNumericBuffer;
   readonly radius: ReadonlyNumericBuffer;
+  /** Optional lateral patrol half-width override in meters (0 = default corridor width). */
+  readonly patrolHalfWidth?: ReadonlyNumericBuffer;
 }
 
 export interface SkiTrackPoolView {
@@ -910,7 +912,7 @@ export interface StructurePoolView {
   readonly speedRetention: ReadonlyNumericBuffer;
 }
 
-export const MAX_SLALOM_GATES = 64;
+export const MAX_SLALOM_GATES = 128;
 
 export interface SlalomGatePoolView {
   readonly count: number;
@@ -919,10 +921,14 @@ export interface SlalomGatePoolView {
   readonly posX: ReadonlyNumericBuffer;
   readonly posY: ReadonlyNumericBuffer;
   readonly posZ: ReadonlyNumericBuffer;
+  readonly leftPosY: ReadonlyNumericBuffer;
+  readonly rightPosY: ReadonlyNumericBuffer;
   readonly yawRad: ReadonlyNumericBuffer;
   readonly halfWidth: ReadonlyNumericBuffer;
   /** 0 = folk red, 1 = alpine blue. */
   readonly colorCode: ReadonlyNumericBuffer;
+  /** 0 = scoring gate, 1 = decorative coping pennant pair. */
+  readonly markerStyle: ReadonlyNumericBuffer;
   /** 0 = unpassed, 1 = passed. */
   readonly passed: ReadonlyNumericBuffer;
 }
