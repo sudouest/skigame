@@ -236,6 +236,8 @@ interface SlalomPolePoolPair {
   readonly outline: THREE.InstancedMesh;
   readonly phaseArray: Float32Array;
   readonly phaseAttr: THREE.InstancedBufferAttribute;
+  readonly bendArray: Float32Array;
+  readonly bendAttr: THREE.InstancedBufferAttribute;
   readonly capacity: number;
   count: number;
 }
@@ -374,6 +376,7 @@ export class InstancePools {
   private lastSlalomRebase = -1;
   private lastSlalomCount = -1;
   private lastSlalomChecksum = NaN;
+  private slalomBendDirty = false;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
@@ -533,9 +536,13 @@ export class InstancePools {
     const maxSlalomPoles = MAX_SLALOM_GATES * 2;
     const phaseArray = new Float32Array(maxSlalomPoles * 2);
     const phaseAttr = new THREE.InstancedBufferAttribute(phaseArray, 2);
+    const bendArray = new Float32Array(maxSlalomPoles * 2);
+    const bendAttr = new THREE.InstancedBufferAttribute(bendArray, 2);
+    bendAttr.setUsage(THREE.DynamicDrawUsage);
     const slalomInstGeo = createInstancedGeometryWithAttrs(
       gfx, this.slalomAssets.poleGeo, 'SlalomPolePool_InstGeo',
-      [['aFlagPhase', phaseAttr]], ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave'],
+      [['aFlagPhase', phaseAttr], ['aPoleBend', bendAttr]],
+      ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave', 'aPoleFlex'],
     );
     const [slalomBody, slalomOutline] = makeOutlinedPair(
       slalomInstGeo, maxSlalomPoles, 'SlalomPolePool', this.slalomAssets.toonMaterial,
@@ -548,6 +555,8 @@ export class InstancePools {
       outline: slalomOutline,
       phaseArray,
       phaseAttr,
+      bendArray,
+      bendAttr,
       capacity: maxSlalomPoles,
       count: 0,
     };
@@ -1119,12 +1128,12 @@ export class InstancePools {
         slalomGates.passed[i]! * (17.3 * k) +
         (slalomGates.segmentIds[i] ?? 0) * (2.51 * k);
     }
-    if (
+    const slalomRepacked =
       simState.worldGeneration !== this.lastSlalomWorldGen ||
       simState.rebase.rebaseCount !== this.lastSlalomRebase ||
       gateLimit !== this.lastSlalomCount ||
-      slalomChecksum !== this.lastSlalomChecksum
-    ) {
+      slalomChecksum !== this.lastSlalomChecksum;
+    if (slalomRepacked) {
       this.lastSlalomWorldGen = simState.worldGeneration;
       this.lastSlalomRebase = simState.rebase.rebaseCount;
       this.lastSlalomCount = gateLimit;
@@ -1138,10 +1147,8 @@ export class InstancePools {
         const gz = slalomGates.posZ[i]!;
         const yaw = slalomGates.yawRad[i]!;
         const halfW = slalomGates.halfWidth[i]!;
-        const isPassed = slalomGates.passed[i] === 1;
         const rightX = Math.cos(yaw);
         const rightZ = -Math.sin(yaw);
-        const tiltPitch = isPassed ? -0.14 : 0;
 
         const absQx = Math.round((gx + simState.rebase.offsetX) * 2);
         const absQz = Math.round((gz + simState.rebase.offsetZ) * 2);
@@ -1162,7 +1169,7 @@ export class InstancePools {
         // Left post (+X pennant points inward toward gate center)
         if (pool.count < pool.capacity) {
           _pos.set(gx - rightX * halfW, gy, gz - rightZ * halfW);
-          _euler.set(tiltPitch, yaw, 0, 'YXZ');
+          _euler.set(0, yaw, 0, 'YXZ');
           _quat.setFromEuler(_euler);
           _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
@@ -1175,7 +1182,7 @@ export class InstancePools {
         // Right post (rotated PI so +X pennant mirrors inward toward gate center)
         if (pool.count < pool.capacity) {
           _pos.set(gx + rightX * halfW, gy, gz + rightZ * halfW);
-          _euler.set(-tiltPitch, yaw + Math.PI, 0, 'YXZ');
+          _euler.set(0, yaw + Math.PI, 0, 'YXZ');
           _quat.setFromEuler(_euler);
           _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
@@ -1193,6 +1200,36 @@ export class InstancePools {
         markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
         markAttributeUploadRange(pool.phaseAttr, 0, pool.count * 2);
       }
+    }
+
+    // Update per-instance slalom pole spring-back bend attribute (left: +b, right: -b due to PI yaw)
+    {
+      const pool = this.slalomPole;
+      const bends = pool.bendArray;
+      let anyBending = false;
+      for (let i = 0; i < gateLimit; i++) {
+        const lbx = lerp(slalomGates.prevLeftBendX[i]!, slalomGates.leftBendX[i]!, t);
+        const lbz = lerp(slalomGates.prevLeftBendZ[i]!, slalomGates.leftBendZ[i]!, t);
+        const rbx = lerp(slalomGates.prevRightBendX[i]!, slalomGates.rightBendX[i]!, t);
+        const rbz = lerp(slalomGates.prevRightBendZ[i]!, slalomGates.rightBendZ[i]!, t);
+        const dstL = i * 2;
+        if (dstL < pool.capacity) {
+          bends[dstL * 2] = lbx;
+          bends[dstL * 2 + 1] = lbz;
+        }
+        const dstR = dstL + 1;
+        if (dstR < pool.capacity) {
+          bends[dstR * 2] = -rbx;
+          bends[dstR * 2 + 1] = -rbz;
+        }
+        if (lbx !== 0 || lbz !== 0 || rbx !== 0 || rbz !== 0) {
+          anyBending = true;
+        }
+      }
+      if ((anyBending || this.slalomBendDirty || slalomRepacked) && pool.count > 0) {
+        markAttributeUploadRange(pool.bendAttr, 0, pool.count * 2);
+      }
+      this.slalomBendDirty = anyBending;
     }
 
     // 4. Waiting / Cheering Children at DeliveryZones (shared DeliveryChildPlacementCache)

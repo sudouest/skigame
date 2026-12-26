@@ -12,7 +12,6 @@ import {
   createSpineFrameOut,
   createSpineProjectionOut,
   type SimEventMap,
-  type SpineForkMeta,
   type SpineFrameOut,
   type SpineProjectionOut,
   type SurfaceSample,
@@ -316,7 +315,6 @@ function applySkierPlacementAndReset(
   seg: TrailSegment,
   speedMps: number,
   stationary: boolean,
-  forkBumper: SpineForkMeta | null,
   syncWeather: boolean,
 ): void {
   const { state } = host;
@@ -353,7 +351,6 @@ function applySkierPlacementAndReset(
     1 / 60,
     host.mountainField,
     host.pools,
-    forkBumper,
     true,
   );
   host.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, curr.velX, curr.velY, curr.velZ);
@@ -500,7 +497,7 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
   curr.posZ = host.frameScratch.posZ;
   host.surfaceSampler.sampleSurface(curr.posX, curr.posZ, goalSeg.id, targetS, host.state.surfaceSample);
   curr.posY = host.state.surfaceSample.groundY;
-  applySkierPlacementAndReset(host, goalSeg, 18.0, false, null, false);
+  applySkierPlacementAndReset(host, goalSeg, 18.0, false, false);
 
   const s = host.state;
   if (
@@ -715,7 +712,6 @@ function placeSkierAtSegmentForQA(
     seg,
     speedMps,
     stationary,
-    host.collisionSystem.selectNearestForkBumper(curr.posX, curr.posZ),
     true,
   );
   host.debugDrawBuffer.update(host.trailWindow, host.pools, curr, surf);

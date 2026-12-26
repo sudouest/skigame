@@ -41,7 +41,6 @@ import {
   type PushOffState,
   type ReadonlySimState,
   type SimEventMap,
-  type SpineForkMeta,
   type SurfaceSample,
   type TerrainFieldView,
   type TrailWindowView,
@@ -228,7 +227,6 @@ export class SkiSimulation {
     readonly terrain: MountainField;
     readonly pools: EntityPools;
     readonly contactSolver: WorldContactSolver;
-    forkBumper: SpineForkMeta | null;
     readonly surface: SurfaceSample;
     readonly ramps: EntityPools['ramps'];
     readonly skiTracks: EntityPools['skiTracks'];
@@ -384,7 +382,6 @@ export class SkiSimulation {
       terrain: this.mountainField,
       pools: this.pools,
       contactSolver: this.contactSolver,
-      forkBumper: null,
       surface: surfaceSample,
       ramps: this.pools.ramps,
       skiTracks: this.pools.skiTracks,
@@ -471,7 +468,6 @@ export class SkiSimulation {
     this.collisionSystem = new CollisionSystem({
       state: this.state,
       pools: this.pools,
-      trailWindow: this.trailWindow,
       contactSolver: this.contactSolver,
       eventBus: this.eventBus,
       gameplayTuning: this.gameplayTuning,
@@ -501,9 +497,8 @@ export class SkiSimulation {
       eventBus: this.eventBus,
       gameplayTuning: this.gameplayTuning,
       initialSkierDef: this.skierDef,
-      selectNearestForkBumper: (wx, wz) => this.collisionSystem.selectNearestForkBumper(wx, wz),
-      findOverlappingStructure: (wx, wy, wz, extraRadius) =>
-        this.collisionSystem.findOverlappingStructure(wx, wy, wz, extraRadius),
+      findOverlappingStructure: (wx, wy, wz, extraRadius, recoveryModeFilter) =>
+        this.collisionSystem.findOverlappingStructure(wx, wy, wz, extraRadius, recoveryModeFilter),
       nudgeClearOfNearbyHazards: (curr) => {
         this.collisionSystem.nudgeClearOfNearbyHazards(curr);
       },
@@ -959,6 +954,7 @@ export class SkiSimulation {
     this.pools.tossedPresents.step(dt);
     this.pools.skiTracks.stepAges(dt);
     this.pools.deliveryZones.stepTimers(dt);
+    this.pools.slalomGates.stepBends(dt);
 
     // 3. Slalom gates, magnetic pickups, auto-toss delivery zones & obstacle collisions
     if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
@@ -966,6 +962,7 @@ export class SkiSimulation {
         this.collisionSystem.stepActiveCollisions(prevX, prevY, prevZ, this.stepOutcomeScratch);
       } else if (inGoalAtStart && !isClosing) {
         this.collisionSystem.checkDeliveryZones();
+        this.collisionSystem.checkSolidStructureCollisions(this.stepOutcomeScratch.hitStructureIndex);
       }
     }
 
@@ -1089,7 +1086,6 @@ export class SkiSimulation {
       dt,
       this.mountainField,
       this.pools,
-      this.collisionSystem.selectNearestForkBumper(curr.posX, curr.posZ),
       false,
     );
     this.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, 0, 0, 0);
@@ -1146,10 +1142,6 @@ export class SkiSimulation {
   ): void {
     const curr = this.state.currSkier;
     this.physicsStepCtx.skierDef = this.skierDef;
-    this.physicsStepCtx.forkBumper = this.collisionSystem.selectNearestForkBumper(
-      curr.posX,
-      curr.posZ,
-    );
     this.physicsStepCtx.invulnerable = this.state.invulnerableTimerSec > 0;
     this.physicsStepCtx.inGoalStage = inGoal;
 
@@ -1403,7 +1395,6 @@ export class SkiSimulation {
       1 / 60,
       this.mountainField,
       this.pools,
-      this.collisionSystem.selectNearestForkBumper(curr.posX, curr.posZ),
       true,
     );
     this.contactSolver.teleportCharacter(
@@ -1635,7 +1626,6 @@ export class SkiSimulation {
     this.stepOutcomeScratch.hitHazardIndex = -1;
     this.stepOutcomeScratch.hitCreatureIndex = -1;
     this.stepOutcomeScratch.hitStructureIndex = -1;
-    this.stepOutcomeScratch.hitForkBumper = false;
     this.stepOutcomeScratch.rampLaunched = false;
   }
 

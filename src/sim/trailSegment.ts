@@ -323,7 +323,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         rng.nextRange(-0.45, 0.45),
         rng.nextRange(-0.55, 0.55),
         rng.nextRange(-0.55, 0.55),
-        rng.nextRange(-0.45, 0.45),
+        spineFork.hasFork
+          ? laneSign * rng.nextRange(0.28, 0.55)
+          : rng.nextRange(-0.45, 0.45),
       ];
 
       for (let i = 0; i < this.safeCount; i++) {
@@ -344,7 +346,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         }
         if (spineFork.hasFork && s > this.length - 60) {
           const forkApproach = smoothstep(this.length - 60, this.length - 12, s);
-          desiredX = lerp(desiredX, laneSign * Math.min(8, maxX * 0.32), forkApproach);
+          desiredX = lerp(desiredX, laneSign * clamp(hw * 0.5, 5.5, maxX), forkApproach);
         }
 
         if (divHw > 0.1) {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeGateHalfSpanM } from '../../content/cameraClearance';
 import {
   BASE_CHILD_SLOT_SPREAD_M,
   CAMERA_FRAMING_TUNING,
@@ -30,7 +31,7 @@ import {
   type TerrainGridSampleOut,
 } from '../contracts';
 import { createStubSegmentView, createStubTrailWindow } from '../../test/simTestFixtures';
-import { EntityPools } from '../entityPools';
+import { EntityPools, SlalomGatePool } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { JoltContactSolver } from '../physics/joltContactSolver';
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
@@ -72,7 +73,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     simFox.dispose();
   });
 
-  it('reduces lateral ice drift with skier_nutcracker iceGrip perk vs skier_fox and handles V-wedge bumper deflection', () => {
+  it('reduces lateral ice drift with skier_nutcracker iceGrip perk vs skier_fox and has no invisible fork apex bumper deflection', () => {
     const simFox = new SkiSimulation({ seed: 10, skierId: 'skier_fox' });
     const simNutcracker = new SkiSimulation({ seed: 10, skierId: 'skier_nutcracker' });
 
@@ -101,12 +102,12 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     simFox.dispose();
     simNutcracker.dispose();
 
-    // Test V-wedge soft bumper nose deflection near fork seam
+    // Verify invisible fork apex bumper is removed (zero lateral nudge at seam apex)
     const simBumper = new SkiSimulation({ seed: 10 });
     const curr = simBumper.getState().trailWindow.curr;
     const fork = curr.fork;
     const internal = simBumper.getState() as unknown as {
-      currSkier: { posX: number; posY: number; posZ: number; velX: number; velZ: number };
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
       surfaceSample: ReturnType<typeof createSurfaceSample>;
     };
     const rightX = Math.cos(fork.seamYawRad);
@@ -114,6 +115,9 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     internal.currSkier.posX = fork.seamWorldX - rightX * 0.4;
     internal.currSkier.posY = fork.seamWorldY;
     internal.currSkier.posZ = fork.seamWorldZ - rightZ * 0.4;
+    internal.currSkier.velX = 0;
+    internal.currSkier.velY = 0;
+    internal.currSkier.velZ = 0;
     internal.surfaceSample.segmentId = curr.id;
     internal.surfaceSample.s = curr.length;
 
@@ -124,7 +128,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       simBumper.getState().currSkier.posX - fork.seamWorldX,
       simBumper.getState().currSkier.posZ - fork.seamWorldZ,
     );
-    expect(distFromNose).toBeGreaterThanOrEqual(fork.seamNoseRadius);
+    expect(distFromNose).toBeLessThan(fork.seamNoseRadius);
     simBumper.dispose();
   });
 
@@ -1227,11 +1231,23 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
   });
 
   it('triggers wipeout on building impact, prevents passing through before and during invulnerability, and recovers safely', () => {
+    const findCabinIdx = (s: SkiSimulation): number => {
+      const structs = s.getState().entities.structures;
+      for (let i = 0; i < structs.count; i++) {
+        if (structs.defIds[i] === 'building_folk_log' || structs.defIds[i] === 'building_folk_aframe') {
+          return i;
+        }
+      }
+      return -1;
+    };
     let sim: SkiSimulation | null = null;
+    let cabinIdx = -1;
     for (let seed = 1; seed <= 40; seed++) {
       const candidate = new SkiSimulation({ seed, startStageId: 'powder-bowl' });
-      if (candidate.getState().entities.structures.count > 0) {
+      const idx = findCabinIdx(candidate);
+      if (idx >= 0) {
         sim = candidate;
+        cabinIdx = idx;
         break;
       }
       candidate.dispose();
@@ -1241,12 +1257,12 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
 
     const st = activeSim.getState();
     const structures = st.entities.structures;
-    const targetDefId = structures.defIds[0]!;
-    const sx = structures.posX[0]!;
-    const sz = structures.posZ[0]!;
-    const sYaw = structures.yawRad[0]!;
-    const hw = structures.halfWidth[0]!;
-    const hd = structures.halfDepth[0]!;
+    const targetDefId = structures.defIds[cabinIdx]!;
+    const sx = structures.posX[cabinIdx]!;
+    const sz = structures.posZ[cabinIdx]!;
+    const sYaw = structures.yawRad[cabinIdx]!;
+    const hw = structures.halfWidth[cabinIdx]!;
+    const hd = structures.halfDepth[cabinIdx]!;
 
     expect(targetDefId === 'building_folk_log' || targetDefId === 'building_folk_aframe').toBe(true);
 
@@ -2553,7 +2569,6 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
         terrain,
         pools,
         contactSolver: solver,
-        forkBumper: null,
         surface,
         ramps: pools.ramps,
         skiTracks: pools.skiTracks,
@@ -3328,7 +3343,6 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
         terrain,
         pools,
         contactSolver: solver,
-        forkBumper: null,
         surface,
         ramps: pools.ramps,
         skiTracks: pools.skiTracks,
@@ -3890,5 +3904,293 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     const spireRig = new CameraRig();
     spireRig.reset(skier, onPisteSurf, flatOnPiste, 0, spirePools.structures, spirePools.hazards);
     expect(spireRig.currCamera.posY).toBeGreaterThanOrEqual(6.5);
+  });
+
+  it('makes lantern posts and all gate uprights wipeout with local recovery (no airlift) and no vertical camera surge', () => {
+    // 1. Lantern post collider (cameraLiftFlags === 0) causes NO vertical lift on CameraRig
+    const flatQuery: SurfaceQueryView = {
+      evaluateHeight: () => 0,
+      sampleSurface: (_x, _z, _segId, _s, out) => {
+        out.groundY = 0;
+        out.normalX = 0;
+        out.normalY = 1;
+        out.normalZ = 0;
+        out.tangentX = 0;
+        out.tangentY = -0.2;
+        out.tangentZ = -0.98;
+        out.pisteWeight = 1;
+        out.valid = true;
+        return out;
+      },
+    };
+    const surf = createSurfaceSample();
+    surf.valid = true;
+    surf.pisteWeight = 1;
+    surf.tangentY = -0.2;
+    surf.tangentZ = -0.98;
+    const skier = createMutableSkierPose();
+    skier.posX = 0;
+    skier.posY = 0;
+    skier.posZ = 0;
+    skier.headingRad = 0;
+    skier.speed = 18;
+    skier.grounded = true;
+    const baseRig = new CameraRig();
+    baseRig.reset(skier, surf, flatQuery);
+    const postPools = new EntityPools();
+    postPools.structures.add('landmark_lantern_post', 1, 0, 0, 4.5, 0, 0.28, 0.28, 5.24, 1.2, 0.4, true, 255, 0, 0, 0);
+    const postRig = new CameraRig();
+    postRig.reset(skier, surf, flatQuery, 0, postPools.structures);
+    expect(postRig.currCamera.posY).toBeCloseTo(baseRig.currCamera.posY, 4);
+
+    // 2. Live lantern post wipeout uses local stand-up recovery (never helicopter airlift)
+    const lanternSim = new SkiSimulation({ seed: 25, startStageId: 'sunny-blue', gameMode: 'endless' });
+    let lanternIdx = -1;
+    for (let i = 0; i < lanternSim.getState().entities.structures.count; i++) {
+      if (lanternSim.getState().entities.structures.defIds[i] === 'landmark_lantern_post') {
+        lanternIdx = i;
+        break;
+      }
+    }
+    expect(lanternIdx).toBeGreaterThanOrEqual(0);
+    const lSt = lanternSim.getState();
+    const lInt = lSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+      awaitingStartPushOff: boolean;
+    };
+    lInt.awaitingStartPushOff = false;
+    const lStruct = lSt.entities.structures;
+    const lx = lStruct.posX[lanternIdx]!;
+    const lz = lStruct.posZ[lanternIdx]!;
+    const lSurf = lanternSim.sampleSurface(lx, lz);
+    let lastHazardId = '';
+    lanternSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      lastHazardId = ev.hazardId;
+    });
+    lInt.currSkier.posX = lx;
+    lInt.currSkier.posY = lStruct.posY[lanternIdx]!;
+    lInt.currSkier.posZ = lz;
+    lInt.surfaceSample.segmentId = lSurf.segmentId;
+    lInt.surfaceSample.s = lSurf.s;
+    lanternSim.savePreviousPoses();
+    lanternSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(lastHazardId).toBe('landmark_lantern_post');
+    expect(lSt.skierState).toBe('wipeout');
+    expect(lSt.airlift.active).toBe(false);
+    for (let t = 0; t < 120; t++) {
+      lanternSim.savePreviousPoses();
+      lanternSim.step(FIXED_DT, createMutablePlayerIntent());
+      expect(lSt.airlift.active).toBe(false);
+    }
+    expect(lSt.skierState).toBe('skiing');
+    lanternSim.dispose();
+
+    // 3. Fork gate upright triggers wipeout + local recovery
+    const forkSim = new SkiSimulation({ seed: 10, startStageId: 'sunny-blue', gameMode: 'endless' });
+    const fSt = forkSim.getState();
+    const fCurr = fSt.trailWindow.curr;
+    const forkLm = fCurr.landmarks.find((lm) => lm.kind === 'forkArch');
+    expect(forkLm).toBeDefined();
+    const fHalfSpan = computeGateHalfSpanM(forkLm!.gateHalfWidth);
+    const fRx = Math.cos(forkLm!.yawRad);
+    const fRz = -Math.sin(forkLm!.yawRad);
+    const fPostX = forkLm!.worldX + fHalfSpan * fRx;
+    const fPostZ = forkLm!.worldZ + fHalfSpan * fRz;
+    const fInt = fSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+      awaitingStartPushOff: boolean;
+    };
+    fInt.awaitingStartPushOff = false;
+    let fHit = '';
+    forkSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      fHit = ev.hazardId;
+    });
+    fInt.currSkier.posX = fPostX;
+    fInt.currSkier.posY = forkLm!.worldY;
+    fInt.currSkier.posZ = fPostZ;
+    fInt.surfaceSample.segmentId = fCurr.id;
+    fInt.surfaceSample.s = forkLm!.s;
+    forkSim.savePreviousPoses();
+    forkSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(fHit).toBe('gate_upright_trail');
+    expect(fSt.skierState).toBe('wipeout');
+    expect(fSt.airlift.active).toBe(false);
+    forkSim.dispose();
+
+    // 4. Campaign Chapter start gate, Goal Finish arch & Goal choice gate uprights all wipeout with local recovery
+    const campSim = new SkiSimulation({ seed: 303, gameMode: 'campaign', campaignLevel: 1 });
+    const cSt = campSim.getState();
+    const cInt = cSt as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    (campSim as unknown as { awaitingStartPushOff: boolean }).awaitingStartPushOff = false;
+    const chGate = cSt.trailWindow.curr.landmarks.find((lm) => lm.kind === 'forkArch')!;
+    expect(chGate).toBeDefined();
+    const chSpan = computeGateHalfSpanM(chGate.gateHalfWidth);
+    let cHit = '';
+    campSim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      cHit = ev.hazardId;
+    });
+    cInt.currSkier.posX = chGate.worldX - chSpan * Math.cos(chGate.yawRad);
+    cInt.currSkier.posY = chGate.worldY;
+    cInt.currSkier.posZ = chGate.worldZ + chSpan * Math.sin(chGate.yawRad);
+    cInt.surfaceSample.segmentId = cSt.trailWindow.curr.id;
+    cInt.surfaceSample.s = chGate.s;
+    campSim.savePreviousPoses();
+    campSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(cHit).toBe('gate_upright_chapter');
+    expect(cSt.airlift.active).toBe(false);
+
+    // Jump to Goal Stage -> Finish arch upright wipeout
+    expect(campSim.jumpToGoalStageForQA()).toBe(true);
+    const finGate = cSt.trailWindow.curr.landmarks.find((lm) => lm.kind === 'forkArch')!;
+    expect(finGate).toBeDefined();
+    const finSpan = computeGateHalfSpanM(finGate.gateHalfWidth);
+    cHit = '';
+    cInt.currSkier.posX = finGate.worldX + finSpan * Math.cos(finGate.yawRad);
+    cInt.currSkier.posY = finGate.worldY;
+    cInt.currSkier.posZ = finGate.worldZ - finSpan * Math.sin(finGate.yawRad);
+    cInt.surfaceSample.segmentId = cSt.trailWindow.curr.id;
+    cInt.surfaceSample.s = finGate.s;
+    campSim.savePreviousPoses();
+    campSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(cHit).toBe('gate_upright_trail');
+    expect(cSt.airlift.active).toBe(false);
+
+    // Goal choice gate upright wipeout -> local stand-up at rest (speed 0) ready for push-off without entering gate
+    expect(campSim.jumpToGoalStageForQA()).toBe(true);
+    const choiceSeg = cSt.trailWindow.nextCenter!;
+    const choiceGate = choiceSeg.landmarks.find((lm) => lm.kind === 'forkArch')!;
+    expect(choiceGate).toBeDefined();
+    const chGateSpan = computeGateHalfSpanM(choiceGate.gateHalfWidth);
+    cHit = '';
+    cInt.currSkier.posX = choiceGate.worldX - chGateSpan * Math.cos(choiceGate.yawRad);
+    cInt.currSkier.posY = choiceGate.worldY;
+    cInt.currSkier.posZ = choiceGate.worldZ + chGateSpan * Math.sin(choiceGate.yawRad);
+    cInt.surfaceSample.segmentId = cSt.trailWindow.curr.id;
+    cInt.surfaceSample.s = cSt.trailWindow.curr.length;
+    campSim.savePreviousPoses();
+    campSim.step(FIXED_DT, createMutablePlayerIntent());
+    expect(cHit).toBe('gate_upright_chapter');
+    expect(cSt.skierState).toBe('wipeout');
+    expect(cSt.airlift.active).toBe(false);
+    for (let t = 0; t < 120; t++) {
+      campSim.savePreviousPoses();
+      campSim.step(FIXED_DT, createMutablePlayerIntent());
+      expect(cSt.airlift.active).toBe(false);
+    }
+    expect(cSt.skierState).toBe('skiing');
+    expect(cSt.campaign.inGoalStage).toBe(true);
+    expect(cSt.currSkier.speed).toBe(0);
+    campSim.dispose();
+  });
+
+  it('bends only the clipped slalom pole and springs back to zero without altering Golden Glow or speed', () => {
+    const sim = new SkiSimulation({ seed: 101, startStageId: 'sunny-blue' });
+    try {
+      const st = sim.getState();
+      const gates = st.entities.slalomGates;
+      expect(gates.count).toBeGreaterThan(0);
+      const gx = gates.posX[0]!;
+      const gy = gates.posY[0]!;
+      const gz = gates.posZ[0]!;
+      const gyaw = gates.yawRad[0]!;
+      const hw = gates.halfWidth[0]!;
+      const rX = Math.cos(gyaw);
+      const rZ = -Math.sin(gyaw);
+      const fX = -Math.sin(gyaw);
+      const fZ = -Math.cos(gyaw);
+
+      const internal = st as unknown as {
+        currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number; speed: number; headingRad: number };
+        surfaceSample: ReturnType<typeof createSurfaceSample>;
+        awaitingStartPushOff: boolean;
+      };
+      internal.awaitingStartPushOff = false;
+      const px = gx - rX * hw;
+      const pz = gz - rZ * hw;
+      const sClip = sim.sampleSurface(px, pz);
+      internal.currSkier.posX = px - fX * 0.6;
+      internal.currSkier.posY = gy;
+      internal.currSkier.posZ = pz - fZ * 0.6;
+      internal.currSkier.headingRad = gyaw;
+      internal.currSkier.velX = fX * 22;
+      internal.currSkier.velY = 0;
+      internal.currSkier.velZ = fZ * 22;
+      internal.currSkier.speed = 22;
+      internal.surfaceSample.segmentId = sClip.segmentId;
+      internal.surfaceSample.s = sClip.s;
+
+      const intent = createMutablePlayerIntent();
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+
+      // Left pole bends forward (-Z in gate-local space); right pole stays at exact 0
+      expect(gates.leftBendZ[0]!).toBeLessThan(-0.15);
+      expect(gates.rightBendX[0]!).toBe(0);
+      expect(gates.rightBendZ[0]!).toBe(0);
+      // Golden Glow & skier skiing state preserved cleanly (no wipeout/stumble)
+      expect(st.skierState).toBe('skiing');
+      expect(st.goldenGlowRemainingSec).toBeGreaterThan(5.0);
+      expect(st.currSkier.speed).toBeGreaterThan(15);
+
+      // Brake after clipping so the skier stays near gate 0 during the slower settle window
+      intent.brake = true;
+      intent.brakeAmount = 1;
+      let minBendZ = gates.leftBendZ[0]!;
+      let maxBendZ = gates.leftBendZ[0]!;
+      let bendAt300ms = 0;
+      for (let t = 0; t < 420; t++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        const bz = gates.leftBendZ[0]!;
+        if (bz < minBendZ) minBendZ = bz;
+        if (bz > maxBendZ) maxBendZ = bz;
+        if (t === 15) bendAt300ms = bz;
+      }
+      expect(minBendZ).toBeLessThanOrEqual(-1.60);
+      expect(bendAt300ms).toBeLessThan(-0.85);
+      expect(maxBendZ).toBeGreaterThan(0.30);
+      expect(gates.leftBendX[0]!).toBe(0);
+      expect(gates.leftBendZ[0]!).toBe(0);
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('flattens low-speed downhill slalom hits and caps sideways bends at the level limit', () => {
+    const pool = new SlalomGatePool(4);
+    const gateIdx = pool.add(1, 0, 0, 0, 0, 3.0, 0);
+    expect(gateIdx).toBe(0);
+
+    // Low-speed (6 m/s) downhill hit on left pole should still flatten near-flush downhill
+    expect(pool.triggerPoleBend(gateIdx, 0, 0, -1, 6)).toBe(true);
+    let minDownhillZ = pool.leftBendZ[gateIdx]!;
+    for (let t = 0; t < 420; t++) {
+      pool.stepBends(FIXED_DT);
+      if (pool.leftBendZ[gateIdx]! < minDownhillZ) minDownhillZ = pool.leftBendZ[gateIdx]!;
+    }
+    expect(minDownhillZ).toBeLessThanOrEqual(-1.60);
+    expect(pool.leftBendX[gateIdx]!).toBe(0);
+    expect(pool.leftBendZ[gateIdx]!).toBe(0);
+
+    // Purely sideways hit on right pole clamps at the level limit (<= 1.505 rad)
+    expect(pool.triggerPoleBend(gateIdx, 1, 1, 0, 24)).toBe(true);
+    let maxSidewaysX = pool.rightBendX[gateIdx]!;
+    for (let t = 0; t < 420; t++) {
+      pool.stepBends(FIXED_DT);
+      if (pool.rightBendX[gateIdx]! > maxSidewaysX) maxSidewaysX = pool.rightBendX[gateIdx]!;
+    }
+    expect(maxSidewaysX).toBeGreaterThan(1.45);
+    expect(maxSidewaysX).toBeLessThanOrEqual(1.505);
+    expect(pool.rightBendX[gateIdx]!).toBe(0);
+    expect(pool.rightBendZ[gateIdx]!).toBe(0);
   });
 });

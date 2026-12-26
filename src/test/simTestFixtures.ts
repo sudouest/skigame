@@ -425,6 +425,8 @@ function createEmptyStructuresPool(): StructurePoolView {
     lethalFlags: new Uint8Array(0),
     presentsDropped: new Uint8Array(0),
     speedRetention: new Float32Array(0),
+    recoveryModes: new Uint8Array(0),
+    cameraLiftFlags: new Uint8Array(0),
   };
 }
 
@@ -440,6 +442,14 @@ function createEmptySlalomGatesPool(): SlalomGatePoolView {
     halfWidth: new Float32Array(0),
     colorCode: new Uint8Array(0),
     passed: new Uint8Array(0),
+    prevLeftBendX: new Float32Array(0),
+    prevLeftBendZ: new Float32Array(0),
+    leftBendX: new Float32Array(0),
+    leftBendZ: new Float32Array(0),
+    prevRightBendX: new Float32Array(0),
+    prevRightBendZ: new Float32Array(0),
+    rightBendX: new Float32Array(0),
+    rightBendZ: new Float32Array(0),
   };
 }
 

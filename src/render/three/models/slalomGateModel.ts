@@ -17,6 +17,8 @@ import {
 
 export const SLALOM_GATE_ATLAS_SIZE = 1024;
 export const SLALOM_POLE_BASE_Y = -1.1;
+export const SLALOM_POLE_HINGE_Y = 0.06;
+export const SLALOM_POLE_MAX_BEND_RAD = 1.70;
 export const SLALOM_POLE_TOP_Y = 2.95;
 export const SLALOM_POLE_OUTWARD_LEAN_RAD = 0.068;
 export const SLALOM_PENNANT_LENGTH_M = 1.62;
@@ -99,13 +101,92 @@ export function evaluateSlalomFlagOffset(
   return { dx, dy, dz, dZdx };
 }
 
+/**
+ * Evaluates pole-local spring-back bend rotation about `SLALOM_POLE_HINGE_Y` in the vertical
+ * plane containing horizontal bend vector `(bendX, bendZ)` (radians). Grounded vertices
+ * (`flex <= 0.5`) and tiny angles remain unchanged.
+ */
+export function evaluateSlalomPoleBend(
+  px: number,
+  py: number,
+  pz: number,
+  flex: number,
+  bendX: number,
+  bendZ: number,
+): { readonly x: number; readonly y: number; readonly z: number } {
+  if (flex <= 0.5) return { x: px, y: py, z: pz };
+  const rawAngle = Math.hypot(bendX, bendZ);
+  if (rawAngle <= 1e-4) return { x: px, y: py, z: pz };
+  const theta = clamp(rawAngle, 0, SLALOM_POLE_MAX_BEND_RAD);
+  const dx = bendX / rawAngle;
+  const dz = bendZ / rawAngle;
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+
+  const rx = px;
+  const ry = py - SLALOM_POLE_HINGE_Y;
+  const rz = pz;
+  const along = rx * dx + rz * dz;
+  const perpX = rx - dx * along;
+  const perpZ = rz - dz * along;
+  const rAlong = along * c + ry * s;
+  const rY = -along * s + ry * c;
+  return {
+    x: perpX + dx * rAlong,
+    y: rY + SLALOM_POLE_HINGE_Y,
+    z: perpZ + dz * rAlong,
+  };
+}
+
 export const SLALOM_FLAG_FLUTTER_PARS_GLSL = /* glsl */ `
 attribute vec2 aFlagWave;
+attribute float aPoleFlex;
 #ifdef USE_INSTANCING
   attribute vec2 aFlagPhase;
+  attribute vec2 aPoleBend;
 #endif
 uniform float uFlagWindPhase;
 uniform float uFlagWindStrength;
+
+void applySlalomPoleBend(inout vec3 p, inout vec3 n, float flex, vec2 bend) {
+  if (flex <= 0.5) return;
+  float rawAngle = length(bend);
+  if (rawAngle <= 1e-4) return;
+  float theta = clamp(rawAngle, 0.0, ${SLALOM_POLE_MAX_BEND_RAD.toFixed(4)});
+  vec2 dir = bend / rawAngle;
+  float c = cos(theta);
+  float s = sin(theta);
+
+  vec3 rel = vec3(p.x, p.y - ${SLALOM_POLE_HINGE_Y.toFixed(4)}, p.z);
+  float along = rel.x * dir.x + rel.z * dir.y;
+  vec2 perp = rel.xz - dir * along;
+  float rAlong = along * c + rel.y * s;
+  float rY = -along * s + rel.y * c;
+  p = vec3(perp.x + dir.x * rAlong, rY + ${SLALOM_POLE_HINGE_Y.toFixed(4)}, perp.y + dir.y * rAlong);
+
+  float nAlong = n.x * dir.x + n.z * dir.y;
+  vec2 nPerp = n.xz - dir * nAlong;
+  float rnAlong = nAlong * c + n.y * s;
+  float rnY = -nAlong * s + n.y * c;
+  n = normalize(vec3(nPerp.x + dir.x * rnAlong, rnY, nPerp.y + dir.y * rnAlong));
+}
+
+void applySlalomPoleBendPosOnly(inout vec3 p, float flex, vec2 bend) {
+  if (flex <= 0.5) return;
+  float rawAngle = length(bend);
+  if (rawAngle <= 1e-4) return;
+  float theta = clamp(rawAngle, 0.0, ${SLALOM_POLE_MAX_BEND_RAD.toFixed(4)});
+  vec2 dir = bend / rawAngle;
+  float c = cos(theta);
+  float s = sin(theta);
+
+  vec3 rel = vec3(p.x, p.y - ${SLALOM_POLE_HINGE_Y.toFixed(4)}, p.z);
+  float along = rel.x * dir.x + rel.z * dir.y;
+  vec2 perp = rel.xz - dir * along;
+  float rAlong = along * c + rel.y * s;
+  float rY = -along * s + rel.y * c;
+  p = vec3(perp.x + dir.x * rAlong, rY + ${SLALOM_POLE_HINGE_Y.toFixed(4)}, perp.y + dir.y * rAlong);
+}
 
 vec3 computeSlalomFlagOffset(vec2 flagWave, vec2 flagAnim, out float dZdx) {
   float fw = clamp((flagWave.x - 0.05) / 0.95, 0.0, 1.0);
@@ -935,9 +1016,13 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
   const rTop = 0.126;
   const sBot = (SLALOM_POLE_BASE_Y + rBot * Math.sin(lean)) / Math.cos(lean);
   const sTop = SLALOM_POLE_TOP_Y;
-  const shaftLen = sTop - sBot;
-  const shaftMidS = (sBot + sTop) * 0.5;
-  const shaftCenter = poleAxisPos(shaftMidS);
+  const sStubTop = 0.08;
+  const sFlexBot = 0.05;
+  const radiusAtS = (s: number): number => rBot + ((rTop - rBot) * (s - sBot)) / (sTop - sBot);
+  const stubLen = sStubTop - sBot;
+  const stubCenter = poleAxisPos((sBot + sStubTop) * 0.5);
+  const flexShaftLen = sTop - sFlexBot;
+  const flexShaftCenter = poleAxisPos((sFlexBot + sTop) * 0.5);
 
   const lowerTrimPos = poleAxisPos(0.44);
   const midTrimPos = poleAxisPos(1.6);
@@ -964,13 +1049,107 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
     (pennantGeo.getAttribute('aFlagWave') as THREE.BufferAttribute).array as Float32Array,
   );
 
-  const parts: TexturedGeometryPart<SlalomGateTileName>[] = [
-    // 1. Main tapered round wooden pole shaft grounded below snowline
+  const rigidParts: TexturedGeometryPart<SlalomGateTileName>[] = [
+    // Fixed buried pole stub grounded below snowline (stays planted when upper pole bends)
     {
-      geometry: new THREE.CylinderGeometry(rTop, rBot, shaftLen, 12, 1, false),
+      geometry: new THREE.CylinderGeometry(radiusAtS(sStubTop), rBot, stubLen, 12, 1, false),
       tile: 'woodPost',
       groupTiles: { 0: 'woodPost', 1: 'woodFinial', 2: 'woodFinial' },
-      ...shaftCenter,
+      ...stubCenter,
+      rz: lean,
+    },
+    // Sculpted organic base snowdrift mound (level on ground at y = 0, symmetric in Z)
+    {
+      geometry: new THREE.CylinderGeometry(0.38, 0.44, 0.34, 10),
+      tile: 'snowCap',
+      tx: 0,
+      ty: -0.15,
+      tz: 0,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.29, 10, 7),
+      tile: 'snowCap',
+      tx: 0.02,
+      ty: 0.08,
+      tz: 0,
+      sx: 1.25,
+      sy: 0.68,
+      sz: 1.15,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.24, 9, 6),
+      tile: 'snowCap',
+      tx: -0.26,
+      ty: 0.05,
+      tz: 0,
+      sx: 1.15,
+      sy: 0.56,
+      sz: 1.0,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.23, 9, 6),
+      tile: 'snowCap',
+      tx: 0.25,
+      ty: 0.04,
+      tz: 0,
+      sx: 1.12,
+      sy: 0.54,
+      sz: 0.96,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.18, 8, 6),
+      tile: 'snowCap',
+      tx: -0.44,
+      ty: 0.0,
+      tz: 0,
+      sx: 1.0,
+      sy: 0.42,
+      sz: 0.88,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.17, 8, 6),
+      tile: 'snowCap',
+      tx: 0.41,
+      ty: -0.01,
+      tz: 0,
+      sx: 0.98,
+      sy: 0.4,
+      sz: 0.86,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.22, 9, 6),
+      tile: 'snowCap',
+      tx: -0.04,
+      ty: 0.04,
+      tz: 0.22,
+      sx: 1.18,
+      sy: 0.52,
+      sz: 0.92,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.22, 9, 6),
+      tile: 'snowCap',
+      tx: -0.04,
+      ty: 0.04,
+      tz: -0.22,
+      sx: 1.18,
+      sy: 0.52,
+      sz: 0.92,
+    },
+  ];
+  let rigidPartVerts = 0;
+  for (let i = 0; i < rigidParts.length; i++) {
+    const g = rigidParts[i]!.geometry;
+    rigidPartVerts += g.index ? g.index.count : (g.getAttribute('position') as THREE.BufferAttribute).count;
+  }
+
+  const flexParts: TexturedGeometryPart<SlalomGateTileName>[] = [
+    // 1. Flexible upper tapered round wooden pole shaft above hinge
+    {
+      geometry: new THREE.CylinderGeometry(rTop, radiusAtS(sFlexBot), flexShaftLen, 12, 1, false),
+      tile: 'woodPost',
+      groupTiles: { 0: 'woodPost', 1: 'woodFinial', 2: 'woodFinial' },
+      ...flexShaftCenter,
       rz: lean,
     },
     // 2. Lower decorative double gold-band sleeve
@@ -1076,84 +1255,6 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
       sy: 0.64,
       sz: 0.88,
     },
-    // 8. Sculpted organic base snowdrift mound (level on ground at y = 0, symmetric in Z)
-    {
-      geometry: new THREE.CylinderGeometry(0.38, 0.44, 0.34, 10),
-      tile: 'snowCap',
-      tx: 0,
-      ty: -0.15,
-      tz: 0,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.29, 10, 7),
-      tile: 'snowCap',
-      tx: 0.02,
-      ty: 0.08,
-      tz: 0,
-      sx: 1.25,
-      sy: 0.68,
-      sz: 1.15,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.24, 9, 6),
-      tile: 'snowCap',
-      tx: -0.26,
-      ty: 0.05,
-      tz: 0,
-      sx: 1.15,
-      sy: 0.56,
-      sz: 1.0,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.23, 9, 6),
-      tile: 'snowCap',
-      tx: 0.25,
-      ty: 0.04,
-      tz: 0,
-      sx: 1.12,
-      sy: 0.54,
-      sz: 0.96,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.18, 8, 6),
-      tile: 'snowCap',
-      tx: -0.44,
-      ty: 0.0,
-      tz: 0,
-      sx: 1.0,
-      sy: 0.42,
-      sz: 0.88,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.17, 8, 6),
-      tile: 'snowCap',
-      tx: 0.41,
-      ty: -0.01,
-      tz: 0,
-      sx: 0.98,
-      sy: 0.4,
-      sz: 0.86,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.22, 9, 6),
-      tile: 'snowCap',
-      tx: -0.04,
-      ty: 0.04,
-      tz: 0.22,
-      sx: 1.18,
-      sy: 0.52,
-      sz: 0.92,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.22, 9, 6),
-      tile: 'snowCap',
-      tx: -0.04,
-      ty: 0.04,
-      tz: -0.22,
-      sx: 1.18,
-      sy: 0.52,
-      sz: 0.92,
-    },
     // 9. Wavy triangular crimson-and-gold smiling-sun pennant LAST so its vertices occupy the exact tail for aFlagWave
     {
       geometry: pennantGeo,
@@ -1164,7 +1265,12 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
       tz: 0,
     },
   ];
-  const merged = buildMergedTexturedGeometry(parts, SLALOM_GATE_ATLAS_TILES, label, true);
+  const merged = buildMergedTexturedGeometry(
+    [...rigidParts, ...flexParts],
+    SLALOM_GATE_ATLAS_TILES,
+    label,
+    true,
+  );
   const totalVerts = (merged.getAttribute('position') as THREE.BufferAttribute).count;
   const pennantVerts = pennantWaveCopy.length / 2;
   const rigidVerts = Math.max(0, totalVerts - pennantVerts);
@@ -1175,6 +1281,10 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
   }
   mergedWave.set(pennantWaveCopy, rigidVerts * 2);
   merged.setAttribute('aFlagWave', new THREE.Float32BufferAttribute(mergedWave, 2));
+
+  const poleFlex = new Float32Array(totalVerts);
+  poleFlex.fill(1, Math.min(rigidPartVerts, totalVerts));
+  merged.setAttribute('aPoleFlex', new THREE.Float32BufferAttribute(poleFlex, 1));
   return merged;
 }
 
@@ -1210,8 +1320,10 @@ ${SLALOM_FLAG_FLUTTER_PARS_GLSL}`,
         `#include <beginnormal_vertex>
 #ifdef USE_INSTANCING
   vec2 slalomFlagAnim = aFlagPhase;
+  vec2 slalomPoleBend = aPoleBend;
 #else
   vec2 slalomFlagAnim = vec2(0.0, 1.0);
+  vec2 slalomPoleBend = vec2(0.0);
 #endif
 float slalomFlagDzDx = 0.0;
 vec3 slalomFlagDisp = computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);
@@ -1221,12 +1333,15 @@ if (abs(slalomFlagDzDx) > 1e-4 && abs(objectNormal.z) > 0.5) {
   objectNormal.x -= slalomFlagDzDx * faceSign * 0.95;
   objectNormal = normalize(objectNormal);
   vFlagFoldShade = clamp(slalomFlagDzDx * faceSign * 0.30, -0.22, 0.22);
-}`,
+}
+vec3 slalomBendDummyPos = vec3(0.0);
+applySlalomPoleBend(slalomBendDummyPos, objectNormal, aPoleFlex, slalomPoleBend);`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-transformed += slalomFlagDisp;`,
+transformed += slalomFlagDisp;
+applySlalomPoleBendPosOnly(transformed, aPoleFlex, slalomPoleBend);`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -1243,7 +1358,7 @@ varying float vFlagFoldShade;`,
 #include <opaque_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => 'slalom-gate-toon-flutter-v3';
+  mat.customProgramCacheKey = () => 'slalom-gate-toon-flutter-v5';
   gfx.markAsCache(mat, mat.name);
   return mat;
 }
@@ -1277,12 +1392,15 @@ function createSlalomGateOutlineMaterial(
       /* glsl */ `
   #ifdef USE_INSTANCING
     vec2 slalomFlagAnim = aFlagPhase;
+    vec2 slalomPoleBend = aPoleBend;
   #else
     vec2 slalomFlagAnim = vec2(0.0, 1.0);
+    vec2 slalomPoleBend = vec2(0.0);
   #endif
   float slalomFlagDzDx = 0.0;
   vec3 slalomFlagDisp = computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);
-  vec4 localPos = vec4(position + slalomFlagDisp, 1.0);`,
+  vec4 localPos = vec4(position + slalomFlagDisp, 1.0);
+  applySlalomPoleBend(localPos.xyz, smoothDir, aPoleFlex, slalomPoleBend);`,
     ),
     fragmentShader: SMOOTH_OUTLINE_FRAGMENT_SHADER,
   });
@@ -1314,14 +1432,17 @@ ${SLALOM_FLAG_FLUTTER_PARS_GLSL}`,
         `#include <begin_vertex>
 #ifdef USE_INSTANCING
   vec2 slalomFlagAnim = aFlagPhase;
+  vec2 slalomPoleBend = aPoleBend;
 #else
   vec2 slalomFlagAnim = vec2(0.0, 1.0);
+  vec2 slalomPoleBend = vec2(0.0);
 #endif
 float slalomFlagDzDx = 0.0;
-transformed += computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);`,
+transformed += computeSlalomFlagOffset(aFlagWave, slalomFlagAnim, slalomFlagDzDx);
+applySlalomPoleBendPosOnly(transformed, aPoleFlex, slalomPoleBend);`,
       );
   };
-  mat.customProgramCacheKey = () => 'slalom-gate-depth-flutter-v2';
+  mat.customProgramCacheKey = () => 'slalom-gate-depth-flutter-v4';
   gfx.markAsCache(mat, mat.name);
   return mat;
 }

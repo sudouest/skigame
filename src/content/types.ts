@@ -380,6 +380,10 @@ export interface LandmarkColliderSpec {
   readonly skirtDepth?: number;
   readonly offsetX?: number;
   readonly offsetZ?: number;
+  /** Recovery mode on impact (defaults to 'safeX' helicopter airlift for cabins). */
+  readonly recoveryMode?: 'local' | 'safeX';
+  /** Whether CameraRig should lift vertically over this structure (defaults to true). */
+  readonly cameraLiftOver?: boolean;
   readonly impact: {
     readonly effect: 'wipeout' | 'stumble';
     readonly presentsDropped: number | 'all';

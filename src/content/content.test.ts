@@ -14,8 +14,10 @@ import {
   FOLK_AFRAME_COLLIDER,
   FOLK_LOG_COLLIDER,
   GATE_CLEARANCE_SPECS,
+  GATE_UPRIGHT_COLLIDER_SPECS,
   GOLDEN_GLOW_TUNING,
   HAZARDS,
+  LANTERN_POST_COLLIDER,
   LEGACY_CAMERA_FRAMING_TUNING,
   OUTLINE_VISIBILITY_TUNING,
   PORTRAIT_FOV_TUNING,
@@ -290,7 +292,29 @@ describe('content registries & invariants', () => {
     expect(pine!.impact.presentsDropped).toBe('all');
     expect(bear!.impact.presentsDropped).toBe('all');
     expect(FOLK_LOG_COLLIDER.impact.presentsDropped).toBe('all');
+    expect(FOLK_LOG_COLLIDER.recoveryMode).toBe('safeX');
+    expect(FOLK_LOG_COLLIDER.cameraLiftOver).toBe(true);
     expect(FOLK_AFRAME_COLLIDER.impact.presentsDropped).toBe('all');
+    expect(FOLK_AFRAME_COLLIDER.recoveryMode).toBe('safeX');
+    expect(FOLK_AFRAME_COLLIDER.cameraLiftOver).toBe(true);
+
+    expect(LANTERN_POST_COLLIDER.impact.effect).toBe('wipeout');
+    expect(LANTERN_POST_COLLIDER.impact.presentsDropped).toBe('all');
+    expect(LANTERN_POST_COLLIDER.recoveryMode).toBe('local');
+    expect(LANTERN_POST_COLLIDER.cameraLiftOver).toBe(false);
+    expect(getDeliveryZoneDef('child_solo')?.landmarkCollider).toBe(LANTERN_POST_COLLIDER);
+    expect(getDeliveryZoneDef('sled_duo')?.landmarkCollider).toBe(LANTERN_POST_COLLIDER);
+
+    for (const spec of [
+      GATE_UPRIGHT_COLLIDER_SPECS.trailGate,
+      GATE_UPRIGHT_COLLIDER_SPECS.chapterGate,
+    ]) {
+      expect(spec.shape).toBe('box');
+      expect(spec.impact.effect).toBe('wipeout');
+      expect(spec.impact.presentsDropped).toBe('all');
+      expect(spec.recoveryMode).toBe('local');
+      expect(spec.cameraLiftOver).toBe(false);
+    }
     for (const def of [...Object.values(HAZARDS), ...Object.values(CREATURES)]) {
       if (def.impact.effect === 'wipeout') {
         expect(def.impact.presentsDropped).toBe('all');

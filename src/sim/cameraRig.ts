@@ -122,6 +122,7 @@ function computeTargetObstacleLiftM(
 
   if (structures && structures.count > 0) {
     for (let i = 0; i < structures.count; i++) {
+      if (structures.cameraLiftFlags[i] === 0) continue;
       const relX = structures.posX[i]! - skierX;
       const relZ = structures.posZ[i]! - skierZ;
       const proj = relX * rayX + relZ * rayZ;
@@ -395,6 +396,7 @@ function resolveCameraStructurePushOut(
 
       let bestFace = 0; // 0 = roof (+Y), 1 = +X, 2 = -X, 3 = +Z, 4 = -Z
       if (!forceRoof) {
+        const allowRoof = structures.cameraLiftFlags[i] !== 0;
         const skierDx = skierX - sx;
         const skierDz = skierZ - sz;
         const skierLX = skierDx * cosY - skierDz * sinY;
@@ -409,7 +411,13 @@ function resolveCameraStructurePushOut(
             ? hysteresis.face
             : -1;
 
-        let bestCost = (topY - pos.y) * 0.9 - (stickFace === 0 ? CAMERA_STRUCTURE_FACE_HYSTERESIS_M : 0);
+        let bestCost: number;
+        if (allowRoof) {
+          bestCost = (topY - pos.y) * 0.9 - (stickFace === 0 ? CAMERA_STRUCTURE_FACE_HYSTERESIS_M : 0);
+        } else {
+          bestFace = 1;
+          bestCost = Infinity;
+        }
 
         const costPosX =
           (limX - lx) * (1.0 - 0.25 * biasX) - (stickFace === 1 ? CAMERA_STRUCTURE_FACE_HYSTERESIS_M : 0);

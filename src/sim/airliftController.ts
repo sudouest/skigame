@@ -1,13 +1,15 @@
 import type { EventBus } from '../core/eventBus';
 import { clamp, lerp, lerpAngle, smootherstep, smoothstep } from '../core/math';
+import { GOAL_STOP_TARGET_S } from '../content/campaignLevels';
 import type { GameplayTuning } from '../content/gameplayTuning';
 import type { SkierDef } from '../content/types';
 import type { CameraRig } from './cameraRig';
 import {
   createSpineFrameOut,
+  STRUCTURE_RECOVERY_AIRLIFT,
+  STRUCTURE_RECOVERY_LOCAL,
   type AirliftPhase,
   type SimEventMap,
-  type SpineForkMeta,
   type SpineFrameOut,
   type SurfaceSample,
 } from './contracts';
@@ -72,12 +74,12 @@ export interface AirliftControllerDeps {
   readonly eventBus: EventBus<SimEventMap>;
   readonly gameplayTuning: GameplayTuning;
   readonly initialSkierDef: SkierDef;
-  readonly selectNearestForkBumper: (wx: number, wz: number) => SpineForkMeta | null;
   readonly findOverlappingStructure: (
     wx: number,
     wy: number,
     wz: number,
     extraRadius: number,
+    recoveryModeFilter?: number,
   ) => number;
   readonly nudgeClearOfNearbyHazards: (curr: { posX: number; posZ: number }) => void;
   readonly triggerRescueWipeout: (
@@ -102,7 +104,6 @@ export class AirliftController {
   private readonly cameraRig: CameraRig;
   private readonly eventBus: EventBus<SimEventMap>;
   private readonly gameplayTuning: GameplayTuning;
-  private readonly selectNearestForkBumper: AirliftControllerDeps['selectNearestForkBumper'];
   private readonly findOverlappingStructure: AirliftControllerDeps['findOverlappingStructure'];
   private readonly nudgeClearOfNearbyHazards: AirliftControllerDeps['nudgeClearOfNearbyHazards'];
   private readonly triggerRescueWipeout: AirliftControllerDeps['triggerRescueWipeout'];
@@ -142,7 +143,6 @@ export class AirliftController {
     this.eventBus = deps.eventBus;
     this.gameplayTuning = deps.gameplayTuning;
     this.skierDef = deps.initialSkierDef;
-    this.selectNearestForkBumper = deps.selectNearestForkBumper;
     this.findOverlappingStructure = deps.findOverlappingStructure;
     this.nudgeClearOfNearbyHazards = deps.nudgeClearOfNearbyHazards;
     this.triggerRescueWipeout = deps.triggerRescueWipeout;
@@ -619,7 +619,6 @@ export class AirliftController {
       1 / 60,
       this.mountainField,
       this.pools,
-      this.selectNearestForkBumper(curr.posX, curr.posZ),
       false,
     );
     this.contactSolver.teleportCharacter(
@@ -686,6 +685,54 @@ export class AirliftController {
     }
   }
 
+  private nudgeClearOfLocalStructures(curr: { posX: number; posY: number; posZ: number }): void {
+    const structures = this.pools.structures;
+    const skierHeight = this.skierDef.stats.skierHeight;
+    const minClear = this.skierDef.stats.collisionRadius + 0.95;
+
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < structures.count; i++) {
+        if (structures.recoveryModes[i] !== STRUCTURE_RECOVERY_LOCAL) continue;
+        const sx = structures.posX[i]!;
+        const sy = structures.posY[i]!;
+        const sz = structures.posZ[i]!;
+        const dx = curr.posX - sx;
+        const dz = curr.posZ - sz;
+        const hw = structures.halfWidth[i]!;
+        const hd = structures.halfDepth[i]!;
+        const maxR = Math.hypot(hw, hd) + minClear + 0.5;
+        if (dx * dx + dz * dz > maxR * maxR) continue;
+        if (
+          curr.posY > sy + structures.height[i]! + 0.5 ||
+          curr.posY + skierHeight < sy - structures.skirtDepth[i]!
+        ) {
+          continue;
+        }
+
+        const yaw = structures.yawRad[i]!;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        const lx = dx * cosY - dz * sinY;
+        const lz = dx * sinY + dz * cosY;
+        const limX = hw + minClear;
+        const limZ = hd + minClear;
+        if (Math.abs(lx) >= limX || Math.abs(lz) >= limZ) continue;
+
+        const side =
+          Math.abs(lx) > 0.15
+            ? lx >= 0
+              ? 1
+              : -1
+            : this.state.surfaceSample.x >= 0
+              ? -1
+              : 1;
+        const nextLX = side * limX;
+        curr.posX = sx + nextLX * cosY + lz * sinY;
+        curr.posZ = sz - nextLX * sinY + lz * cosY;
+      }
+    }
+  }
+
   private recoverFromWipeout(): void {
     this.chasmTrapTimerSec = 0;
     this.offPisteTrapTimerSec = 0;
@@ -695,22 +742,24 @@ export class AirliftController {
     const oldZ = curr.posZ;
     const surface = this.state.surfaceSample;
 
-    const nearStructure =
+    const nearAirliftStructure =
       this.findOverlappingStructure(
         curr.posX,
         curr.posY,
         curr.posZ,
         this.skierDef.stats.collisionRadius + 1.2,
+        STRUCTURE_RECOVERY_AIRLIFT,
       ) >= 0;
 
     const forceSafeX =
       this.wipeoutRecoveryMode === 'safeX' ||
       surface.inChasmZone ||
       surface.normalY < 0.72 ||
-      nearStructure;
+      nearAirliftStructure;
 
     if (!forceSafeX) {
       this.nudgeClearOfNearbyHazards(curr);
+      this.nudgeClearOfLocalStructures(curr);
       this.surfaceSampler.sampleSurface(
         curr.posX,
         curr.posZ,
@@ -727,7 +776,7 @@ export class AirliftController {
         curr.posX,
         curr.posY,
         curr.posZ,
-        this.skierDef.stats.collisionRadius + 1.0,
+        this.skierDef.stats.collisionRadius + 0.35,
       ) >= 0;
 
     const farOffPiste =
@@ -768,7 +817,12 @@ export class AirliftController {
       -this.state.surfaceSample.tangentX,
       -this.state.surfaceSample.tangentZ,
     );
-    const recoverSpeed = this.gameplayTuning.recoveryAndRescue.localRecoverSpeedMps;
+    const activeSeg = this.trailWindow.getActiveSegmentById(this.state.surfaceSample.segmentId);
+    const stopAtGoalChoice =
+      Boolean(activeSeg?.isGoalStage) && this.state.surfaceSample.s >= GOAL_STOP_TARGET_S;
+    const recoverSpeed = stopAtGoalChoice
+      ? 0
+      : this.gameplayTuning.recoveryAndRescue.localRecoverSpeedMps;
     curr.velX = this.state.surfaceSample.tangentX * recoverSpeed;
     curr.velY = this.state.surfaceSample.tangentY * recoverSpeed;
     curr.velZ = this.state.surfaceSample.tangentZ * recoverSpeed;
@@ -789,7 +843,6 @@ export class AirliftController {
       1 / 60,
       this.mountainField,
       this.pools,
-      this.selectNearestForkBumper(curr.posX, curr.posZ),
       false,
     );
     this.contactSolver.teleportCharacter(

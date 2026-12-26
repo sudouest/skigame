@@ -19,7 +19,6 @@ import type {
   PlayerIntent,
   ReadonlySurfaceSample,
   SkierPose,
-  SpineForkMeta,
   SurfaceQueryView,
   SurfaceSample,
   TerrainFieldView,
@@ -155,7 +154,6 @@ export interface PhysicsStepOutcome {
   hitHazardIndex: number;
   hitCreatureIndex: number;
   hitStructureIndex: number;
-  hitForkBumper: boolean;
   rampLaunched: boolean;
 }
 
@@ -168,7 +166,6 @@ export function createPhysicsStepOutcome(): PhysicsStepOutcome {
     hitHazardIndex: -1,
     hitCreatureIndex: -1,
     hitStructureIndex: -1,
-    hitForkBumper: false,
     rampLaunched: false,
   };
 }
@@ -179,7 +176,6 @@ export interface PhysicsStepContext {
   readonly terrain: TerrainFieldView;
   readonly pools: EntityPools;
   readonly contactSolver: WorldContactSolver;
-  readonly forkBumper: SpineForkMeta | null;
   readonly surface: SurfaceSample;
   readonly ramps: RampPool;
   readonly skiTracks: SkiTrackPool;
@@ -426,7 +422,6 @@ export class SkiPhysics {
       skierDef,
       surfaceQuery,
       contactSolver,
-      forkBumper,
       surface,
       ramps,
       skiTracks,
@@ -1067,7 +1062,7 @@ export class SkiPhysics {
       }
     }
 
-    // 8. Process Jolt swept contacts (hazards, creatures, structures, fork V-wedge bumper, >52 deg wall impacts)
+    // 8. Process Jolt swept contacts (hazards, creatures, structures, >52 deg wall impacts)
     for (let i = 0; i < res.contactCount; i++) {
       const c = res.contacts[i]!;
       if (c.kind === 'hazard' && outcome.hitHazardIndex < 0 && c.poolIndex >= 0) {
@@ -1076,8 +1071,6 @@ export class SkiPhysics {
         outcome.hitCreatureIndex = c.poolIndex;
       } else if (c.kind === 'structure' && outcome.hitStructureIndex < 0 && c.poolIndex >= 0) {
         outcome.hitStructureIndex = c.poolIndex;
-      } else if (c.kind === 'forkBumper') {
-        outcome.hitForkBumper = true;
       }
     }
     if (
@@ -1086,19 +1079,6 @@ export class SkiPhysics {
       res.groundPoolIndex >= 0
     ) {
       outcome.hitStructureIndex = res.groundPoolIndex;
-    }
-
-    // Soft fork V-wedge branch nudge & fallback push if teleported inside nose cylinder
-    if (forkBumper && forkBumper.hasFork) {
-      this.applyForkBumperNudge(
-        skier,
-        surface,
-        forkBumper,
-        surfaceQuery,
-        skierDef.stats.collisionRadius,
-        outcome.hitForkBumper,
-        contactSolver,
-      );
     }
 
     // 9. Enforce energy conservation & anti-climb on steep (> 52 deg) wall deflections
@@ -1320,7 +1300,7 @@ export class SkiPhysics {
     isSkiing: boolean,
     inGoalStage: boolean,
   ): boolean {
-    const { surfaceQuery, terrain, pools, contactSolver, forkBumper, surface } = ctx;
+    const { surfaceQuery, terrain, pools, contactSolver, surface } = ctx;
     const teleported =
       Number.isNaN(this.lastSolverX) ||
       Math.abs(skier.posX - this.lastSolverX) > 1e-4 ||
@@ -1365,7 +1345,7 @@ export class SkiPhysics {
     }
 
     const preClamped = this.enforceFloorSafetyClamp(skier, surface);
-    contactSolver.syncWorld(skier.posX, skier.posY, skier.posZ, dt, terrain, pools, forkBumper, false);
+    contactSolver.syncWorld(skier.posX, skier.posY, skier.posZ, dt, terrain, pools, false);
     return teleported || preClamped;
   }
 
@@ -1644,7 +1624,6 @@ export class SkiPhysics {
     out.hitHazardIndex = -1;
     out.hitCreatureIndex = -1;
     out.hitStructureIndex = -1;
-    out.hitForkBumper = false;
     out.rampLaunched = false;
   }
 
@@ -1785,56 +1764,5 @@ export class SkiPhysics {
       skier.velZ,
     );
     return true;
-  }
-
-  private applyForkBumperNudge(
-    skier: MutableSkierPose,
-    surface: SurfaceSample,
-    forkBumper: SpineForkMeta,
-    surfaceQuery: SurfaceQueryView,
-    skierRadius: number,
-    hitByJolt: boolean,
-    contactSolver: WorldContactSolver,
-  ): void {
-    const dx = skier.posX - forkBumper.seamWorldX;
-    const dz = skier.posZ - forkBumper.seamWorldZ;
-    const distXZ = Math.hypot(dx, dz);
-    const minClear = forkBumper.seamNoseRadius + skierRadius;
-    const clearanceY = skier.posY - Math.min(surface.groundY, forkBumper.seamWorldY);
-
-    if (!hitByJolt && !(distXZ < minClear && clearanceY < 1.65)) {
-      return;
-    }
-
-    const seamRightX = Math.cos(forkBumper.seamYawRad);
-    const seamRightZ = -Math.sin(forkBumper.seamYawRad);
-    const seamFwdX = -Math.sin(forkBumper.seamYawRad);
-    const seamFwdZ = -Math.cos(forkBumper.seamYawRad);
-    const latDot = dx * seamRightX + dz * seamRightZ;
-    const side = latDot < 0 ? -1 : 1;
-
-    if (distXZ < minClear && clearanceY < 1.65) {
-      const push = minClear - distXZ + 0.08;
-      skier.posX += (seamRightX * side * 0.92 + seamFwdX * 0.35) * push;
-      skier.posZ += (seamRightZ * side * 0.92 + seamFwdZ * 0.35) * push;
-      surfaceQuery.sampleSurface(skier.posX, skier.posZ, surface.segmentId, surface.s, surface);
-      skier.posY = Math.max(skier.posY, surface.groundY);
-    }
-
-    const vLat = skier.velX * seamRightX + skier.velZ * seamRightZ;
-    if (vLat * side < 4.5) {
-      const deltaV = 4.5 * side - vLat;
-      skier.velX += seamRightX * deltaV * 0.5;
-      skier.velZ += seamRightZ * deltaV * 0.5;
-    }
-    skier.headingRad = wrapAngle(skier.headingRad - side * 0.14);
-    contactSolver.teleportCharacter(
-      skier.posX,
-      skier.posY,
-      skier.posZ,
-      skier.velX,
-      skier.velY,
-      skier.velZ,
-    );
   }
 }

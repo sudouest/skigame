@@ -3,7 +3,6 @@ import { getHazardDef } from '../../content/hazards';
 import { clamp } from '../../core/math';
 import {
   createTerrainGridSampleOut,
-  type SpineForkMeta,
   type SpineView,
   type TerrainFieldView,
   type TerrainGridSampleOut,
@@ -81,8 +80,7 @@ const KIND_TERRAIN = 1;
 const KIND_RAMP = 2;
 const KIND_HAZARD = 3;
 const KIND_CREATURE = 4;
-const KIND_FORK_BUMPER = 5;
-const KIND_STRUCTURE = 6;
+const KIND_STRUCTURE = 5;
 
 const KIND_TABLE: readonly ContactBodyKind[] = [
   'none',
@@ -90,12 +88,9 @@ const KIND_TABLE: readonly ContactBodyKind[] = [
   'ramp',
   'hazard',
   'creature',
-  'forkBumper',
   'structure',
 ];
 
-const FORK_BUMPER_CLEARANCE_Y_M = 1.65;
-const FORK_BUMPER_SHAPE_HEIGHT_M = 3.2;
 const RAMP_SKIRT_DEPTH_M = 0.45;
 const MAX_BUBBLE_BODIES = 160;
 const BODY_ID_INDEX_MASK = 0x7fffff;
@@ -188,11 +183,6 @@ export class JoltContactSolver implements WorldContactSolver {
   private readonly rampSlotToBubble = new Int32Array(MAX_RAMPS).fill(-1);
   private readonly creatureSlotToBubble = new Int32Array(MAX_CREATURES).fill(-1);
   private readonly structureSlotToBubble = new Int32Array(MAX_STRUCTURES).fill(-1);
-  private forkBumperBubbleSlot = -1;
-  private forkBumperLastX = NaN;
-  private forkBumperLastY = NaN;
-  private forkBumperLastZ = NaN;
-  private forkBumperLastRadius = NaN;
   private lastBubbleSyncX = NaN;
   private lastBubbleSyncZ = NaN;
   private lastHazardCount = -1;
@@ -209,7 +199,6 @@ export class JoltContactSolver implements WorldContactSolver {
   private activeCollideHazards = true;
   private activeCollideCreatures = true;
   private activeIsWipeoutTumble = false;
-  private activeSkierPosY = 0;
   private preStepVelX = 0;
   private preStepVelY = 0;
   private preStepVelZ = 0;
@@ -393,9 +382,6 @@ export class JoltContactSolver implements WorldContactSolver {
       if (kindCode === KIND_CREATURE) {
         return this.activeCollideCreatures;
       }
-      if (kindCode === KIND_FORK_BUMPER) {
-        return this.activeSkierPosY < this.forkBumperLastY + FORK_BUMPER_CLEARANCE_Y_M;
-      }
       return false;
     };
 
@@ -539,7 +525,6 @@ export class JoltContactSolver implements WorldContactSolver {
     dt: number,
     terrain: TerrainFieldView,
     pools: EntityPools,
-    forkBumper: SpineForkMeta | null,
     forceTerrainRefresh = false,
   ): void {
     if (this.disposed) return;
@@ -629,10 +614,7 @@ export class JoltContactSolver implements WorldContactSolver {
     }
     this.updateActiveCreatures(dt, pools);
 
-    // 4. Sync fork V-wedge nose bumper cylinder (r = seamNoseRadius)
-    this.syncForkBumper(skierX, skierZ, forkBumper);
-
-    // 5. Fast proximity flag: only attach CharacterContactListenerJS when near obstacles/steep terrain
+    // 4. Fast proximity flag: only attach CharacterContactListenerJS when near obstacles/steep terrain
     let nearObs = false;
     for (let i = 0; i < this.activeBubbleIndices.length; i++) {
       const slot = this.bubbleSlots[this.activeBubbleIndices[i]!]!;
@@ -730,7 +712,6 @@ export class JoltContactSolver implements WorldContactSolver {
     this.activeCollideHazards = req.collideHazards;
     this.activeCollideCreatures = req.collideCreatures;
     this.activeIsWipeoutTumble = req.isWipeoutTumble;
-    this.activeSkierPosY = req.posY;
     this.preStepVelX = req.velX;
     this.preStepVelY = req.velY;
     this.preStepVelZ = req.velZ;
@@ -887,11 +868,6 @@ export class JoltContactSolver implements WorldContactSolver {
     if (!Number.isNaN(this.prevSyncSkierX)) {
       this.prevSyncSkierX -= dx;
       this.prevSyncSkierZ -= dz;
-    }
-    if (!Number.isNaN(this.forkBumperLastX)) {
-      this.forkBumperLastX -= dx;
-      this.forkBumperLastY -= dy;
-      this.forkBumperLastZ -= dz;
     }
   }
 
@@ -1661,69 +1637,6 @@ export class JoltContactSolver implements WorldContactSolver {
     }
   }
 
-  private syncForkBumper(
-    skierX: number,
-    skierZ: number,
-    forkBumper: SpineForkMeta | null,
-  ): void {
-    if (!forkBumper || !forkBumper.hasFork) {
-      if (this.forkBumperBubbleSlot >= 0) {
-        this.removeBubbleSlot(this.forkBumperBubbleSlot);
-        this.forkBumperBubbleSlot = -1;
-        this.forkBumperLastX = NaN;
-      }
-      return;
-    }
-
-    const dx = forkBumper.seamWorldX - skierX;
-    const dz = forkBumper.seamWorldZ - skierZ;
-    const distSq = dx * dx + dz * dz;
-
-    if (distSq > BUBBLE_EXIT_RADIUS_SQ) {
-      if (this.forkBumperBubbleSlot >= 0) {
-        this.removeBubbleSlot(this.forkBumperBubbleSlot);
-        this.forkBumperBubbleSlot = -1;
-        this.forkBumperLastX = NaN;
-      }
-      return;
-    }
-
-    if (distSq <= BUBBLE_ENTER_RADIUS_SQ) {
-      const r = Math.max(0.5, forkBumper.seamNoseRadius);
-      const changed =
-        this.forkBumperBubbleSlot < 0 ||
-        Math.abs(r - this.forkBumperLastRadius) > 1e-3 ||
-        Math.abs(forkBumper.seamWorldX - this.forkBumperLastX) > 1e-3 ||
-        Math.abs(forkBumper.seamWorldY - this.forkBumperLastY) > 1e-3 ||
-        Math.abs(forkBumper.seamWorldZ - this.forkBumperLastZ) > 1e-3;
-
-      if (changed) {
-        if (this.forkBumperBubbleSlot >= 0) {
-          this.removeBubbleSlot(this.forkBumperBubbleSlot);
-          this.forkBumperBubbleSlot = -1;
-        }
-        const shape = this.getOrCreateCylinderShape(r, FORK_BUMPER_SHAPE_HEIGHT_M);
-        this.forkBumperBubbleSlot = this.addBubbleBody(
-          KIND_FORK_BUMPER,
-          -1,
-          shape,
-          forkBumper.seamWorldX,
-          forkBumper.seamWorldY,
-          forkBumper.seamWorldZ,
-          FORK_BUMPER_SHAPE_HEIGHT_M * 0.5,
-          this.identityQuat,
-          this.jolt.EMotionType_Static,
-          this.worldSlot.staticLayer,
-          r,
-        );
-        this.forkBumperLastX = forkBumper.seamWorldX;
-        this.forkBumperLastY = forkBumper.seamWorldY;
-        this.forkBumperLastZ = forkBumper.seamWorldZ;
-        this.forkBumperLastRadius = r;
-      }
-    }
-  }
-
   private addBubbleBody(
     kindCode: number,
     poolIndex: number,
@@ -1818,8 +1731,6 @@ export class JoltContactSolver implements WorldContactSolver {
     this.rampSlotToBubble.fill(-1);
     this.creatureSlotToBubble.fill(-1);
     this.structureSlotToBubble.fill(-1);
-    this.forkBumperBubbleSlot = -1;
-    this.forkBumperLastX = NaN;
     this.lastBubbleSyncX = NaN;
     this.lastBubbleSyncZ = NaN;
     this.lastHazardCount = -1;

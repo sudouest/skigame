@@ -329,7 +329,7 @@ export class DebugOverlay3D {
       }
     }
 
-    // 6. Delivery zone circles + fork apex soft nose rings
+    // 6. Delivery zone circles
     let ringCount = 0;
     for (let i = 0; i < dbg.deliveryZoneCount && ringCount < MAX_DELIVERY_RINGS; i++) {
       const p = i * 3;
@@ -344,21 +344,6 @@ export class DebugOverlay3D {
       _mat4.compose(_pos, _quat, _scale);
       this.deliveryRings.setMatrixAt(ringCount, _mat4);
       this.deliveryRings.setColorAt(ringCount, _colDelivery);
-      ringCount++;
-    }
-    for (let i = 0; i < dbg.forkCount && ringCount < MAX_DELIVERY_RINGS; i++) {
-      const p = i * 3;
-      const r = Math.max(0.5, dbg.forkNoseRadii[i]!);
-      _pos.set(
-        dbg.forkApexPositions[p]!,
-        dbg.forkApexPositions[p + 1]! + 0.18,
-        dbg.forkApexPositions[p + 2]!,
-      );
-      _quat.identity();
-      _scale.set(r, 1, r);
-      _mat4.compose(_pos, _quat, _scale);
-      this.deliveryRings.setMatrixAt(ringCount, _mat4);
-      this.deliveryRings.setColorAt(ringCount, _colFork);
       ringCount++;
     }
 

@@ -265,7 +265,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain,
       pools,
       contactSolver: solver,
-      forkBumper: null,
       surface,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -350,7 +349,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: offGridHarness.terrain,
       pools,
       contactSolver: solverOffGrid,
-      forkBumper: null,
       surface: createSurfaceSample(),
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -402,7 +400,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: diagHarness.terrain,
       pools,
       contactSolver: solverDiag,
-      forkBumper: null,
       surface: createSurfaceSample(),
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -475,7 +472,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       const seg = st.trailWindow.curr;
       seg.sampleSpineFrame(Math.max(0, seg.length - 6), frameOut);
       const divY = mf.evaluateHeight(frameOut.posX, frameOut.posZ);
-      solver.syncWorld(frameOut.posX, divY, frameOut.posZ, FIXED_DT, mf, internals.pools, null, true);
+      solver.syncWorld(frameOut.posX, divY, frameOut.posZ, FIXED_DT, mf, internals.pools, true);
       let maxDivErrM = 0;
       for (let dz = -5; dz <= 5; dz += 0.5) {
         for (let dx = -5; dx <= 5; dx += 0.5) {
@@ -515,7 +512,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: uphillHarness.terrain,
       pools,
       contactSolver: solverUp,
-      forkBumper: null,
       surface: surfUp,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -568,7 +564,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: rockHarness.terrain,
       pools,
       contactSolver: solverRock,
-      forkBumper: null,
       surface: surfRock,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -643,7 +638,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain,
       pools,
       contactSolver: solver,
-      forkBumper: null,
       surface: surf,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -757,7 +751,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: icyHarness.terrain,
       pools: icyPools,
       contactSolver: icySolver,
-      forkBumper: null,
       surface: icySurf,
       ramps: icyPools.ramps,
       skiTracks: icyPools.skiTracks,
@@ -838,7 +831,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         terrain: harness.terrain,
         pools: rPools,
         contactSolver: rSolver,
-        forkBumper: null,
         surface: rSurf,
         ramps: rPools.ramps,
         skiTracks: rPools.skiTracks,
@@ -962,7 +954,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: crestHarness.terrain,
       pools,
       contactSolver: solver,
-      forkBumper: null,
       surface: surf,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -1028,7 +1019,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: tumbleHarness.terrain,
       pools: tumblePools,
       contactSolver: tumbleSolver,
-      forkBumper: null,
       surface: tumbleSurf,
       ramps: tumblePools.ramps,
       skiTracks: tumblePools.skiTracks,
@@ -1086,7 +1076,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
 
     try {
       // 1. Initial sync at origin (fieldRevision=1, dirtyRects=[])
-      solver.syncWorld(0, 0, 0, FIXED_DT, terrain, pools, null);
+      solver.syncWorld(0, 0, 0, FIXED_DT, terrain, pools);
       solver.samplePatchNormal(0, 0, patchOut);
       expect(patchOut.valid).toBe(true);
       expect(patchOut.heightY).toBeCloseTo(0, 3);
@@ -1094,7 +1084,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       // 2. Non-overlapping topology update (fieldRevision=2, 1 rect far away)
       dirtyRects.push({ minAbsX: 250, maxAbsX: 280, minAbsZ: 250, maxAbsZ: 280 });
       fieldRevision = 2;
-      solver.syncWorld(0, 0, 0, FIXED_DT, terrain, pools, null);
+      solver.syncWorld(0, 0, 0, FIXED_DT, terrain, pools);
 
       // 3. Renderer acknowledges dirty rects -> dirtyRects.length drops 1 -> 0
       terrain.ackDirtyRects();
@@ -1104,7 +1094,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       baseElevation = 2.5;
       dirtyRects.push({ minAbsX: -4, maxAbsX: 4, minAbsZ: -4, maxAbsZ: 4 });
       fieldRevision = 3;
-      solver.syncWorld(0, 0, 0, FIXED_DT, terrain, pools, null);
+      solver.syncWorld(0, 0, 0, FIXED_DT, terrain, pools);
 
       solver.samplePatchNormal(0, 0, patchOut);
       expect(patchOut.valid).toBe(true);
@@ -1141,7 +1131,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: sharpShoulderHarness.terrain,
       pools,
       contactSolver: solver,
-      forkBumper: null,
       surface: surf,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -1225,7 +1214,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain,
       pools,
       contactSolver: solver,
-      forkBumper: null,
       surface: surf,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -1297,7 +1285,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       terrain: ridgeHarness.terrain,
       pools,
       contactSolver: solver,
-      forkBumper: null,
       surface: surf,
       ramps: pools.ramps,
       skiTracks: pools.skiTracks,
@@ -1414,7 +1401,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         terrain: rockH.terrain,
         pools: rPools,
         contactSolver: rSolver,
-        forkBumper: null,
         surface: rSurf,
         ramps: rPools.ramps,
         skiTracks: rPools.skiTracks,
@@ -1467,7 +1453,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         terrain: flatIceHarness.terrain,
         pools: fPools,
         contactSolver: fSolver,
-        forkBumper: null,
         surface: fSurf,
         ramps: fPools.ramps,
         skiTracks: fPools.skiTracks,
@@ -1557,7 +1542,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         terrain: harness.terrain,
         pools,
         contactSolver: solver,
-        forkBumper: null,
         surface: surf,
         ramps: pools.ramps,
         skiTracks: pools.skiTracks,

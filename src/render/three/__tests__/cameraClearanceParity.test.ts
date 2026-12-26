@@ -7,10 +7,15 @@ import {
   computeGateHalfSpanM,
   computeMaxSceneryCanopyHeightM,
   GATE_CLEARANCE_SPECS,
+  GATE_UPRIGHT_COLLIDER_SPECS,
   resolveHazardCameraEnvelope,
   SCENERY_SPAWN_SPECS,
 } from '../../../content/cameraClearance';
-import { FOLK_AFRAME_COLLIDER, FOLK_LOG_COLLIDER } from '../../../content/deliveryZones';
+import {
+  FOLK_AFRAME_COLLIDER,
+  FOLK_LOG_COLLIDER,
+  LANTERN_POST_COLLIDER,
+} from '../../../content/deliveryZones';
 import { HAZARD_BOULDER_LARGE, HAZARD_PINE_TREE } from '../../../content/hazards';
 import { DEFAULT_SCENERY_TIER_RULES } from '../../../content/sceneryRules';
 import { getAllStages } from '../../../content/stages';
@@ -23,6 +28,7 @@ import {
 } from '../models/chapterGateModel';
 import { buildFolkAFrameGeometries } from '../models/folkAFrameModel';
 import { buildFolkCabinGeometries } from '../models/folkCabinModel';
+import { buildLanternPostGeometries } from '../models/lanternPostModel';
 import {
   buildRockGeometry,
   computeHazardRockScale,
@@ -218,5 +224,68 @@ describe('Camera clearance cross-layer parity', () => {
     expect(CAMERA_CANOPY_CLEARANCE_SPECS.offPisteMinNormalY).toBeLessThanOrEqual(
       SCENERY_SPAWN_SPECS.minNormalY,
     );
+  });
+
+  it('keeps lantern post and gate upright colliders aligned with procedural post geometry', () => {
+    const lanternSingle = buildLanternPostGeometries('single');
+    const lanternDouble = buildLanternPostGeometries('double');
+    try {
+      for (const geo of [lanternSingle.bodyGeo, lanternDouble.bodyGeo]) {
+        geo.computeBoundingBox();
+        const box = geo.boundingBox!;
+        expect(LANTERN_POST_COLLIDER.height).toBeGreaterThanOrEqual(box.max.y - 0.5);
+        expect(LANTERN_POST_COLLIDER.skirtDepth ?? 0).toBeGreaterThanOrEqual(-box.min.y - 0.1);
+        expect(LANTERN_POST_COLLIDER.halfWidth).toBeGreaterThanOrEqual(0.21);
+        expect(LANTERN_POST_COLLIDER.halfDepth).toBeGreaterThanOrEqual(0.21);
+      }
+    } finally {
+      lanternSingle.bodyGeo.dispose();
+      lanternSingle.glowGeo.dispose();
+      lanternSingle.glassGeo.dispose();
+      lanternDouble.bodyGeo.dispose();
+      lanternDouble.glowGeo.dispose();
+      lanternDouble.glassGeo.dispose();
+    }
+
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const materials = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const trailAssets = createTrailGateAssets(gfx, materials, outlineMat);
+    const chapterAssets = createChapterGateAssets(gfx, materials, outlineMat);
+    const trailGate = createTrailGateObject(gfx, trailAssets, 'powder-bowl', 'hanging');
+    const chapterGate = createChapterGateObject(gfx, chapterAssets, 'chapter_1');
+    try {
+      const halfSpan = computeGateHalfSpanM(12);
+      trailGate.setBadge('powder-bowl', 12, 'hanging');
+      trailGate.group.updateMatrixWorld(true);
+      const tLeft = trailGate.group.getObjectByName('TrailGateLeftPost')!;
+      const tRight = trailGate.group.getObjectByName('TrailGateRightPost')!;
+      expect(tLeft.position.x).toBeCloseTo(-halfSpan, 4);
+      expect(tRight.position.x).toBeCloseTo(halfSpan, 4);
+      const tPostMesh = trailGate.group.getObjectByName('TrailGateLeftPostMesh') as THREE.Mesh;
+      tPostMesh.geometry.computeBoundingBox();
+      expect(GATE_UPRIGHT_COLLIDER_SPECS.trailGate.halfWidth).toBeGreaterThanOrEqual(0.75);
+      expect(GATE_UPRIGHT_COLLIDER_SPECS.trailGate.halfDepth).toBeGreaterThanOrEqual(0.65);
+      expect(GATE_UPRIGHT_COLLIDER_SPECS.trailGate.height).toBeGreaterThanOrEqual(10.5);
+      expect(GATE_UPRIGHT_COLLIDER_SPECS.trailGate.height).toBeLessThanOrEqual(
+        tPostMesh.geometry.boundingBox!.max.y,
+      );
+
+      chapterGate.setConfig('chapter_1', 12, 'bear', 'owl', 'trussGable');
+      chapterGate.group.updateMatrixWorld(true);
+      const cLeft = chapterGate.group.getObjectByName('ChapterGateLeftPost')!;
+      const cRight = chapterGate.group.getObjectByName('ChapterGateRightPost')!;
+      expect(cLeft.position.x).toBeCloseTo(-halfSpan, 4);
+      expect(cRight.position.x).toBeCloseTo(halfSpan, 4);
+      expect(GATE_UPRIGHT_COLLIDER_SPECS.chapterGate.halfWidth).toBeGreaterThanOrEqual(1.0);
+      expect(GATE_UPRIGHT_COLLIDER_SPECS.chapterGate.halfDepth).toBeGreaterThanOrEqual(1.0);
+      expect(GATE_UPRIGHT_COLLIDER_SPECS.chapterGate.height).toBeGreaterThanOrEqual(10.5);
+    } finally {
+      gfx.disposeObject(trailGate.group);
+      gfx.disposeObject(chapterGate.group);
+      tracker.disposeAll();
+    }
+    expect(tracker.checkLeaks(20, true).totalLeaks).toBe(0);
   });
 });

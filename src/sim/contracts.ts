@@ -881,6 +881,8 @@ export interface RampPoolView {
 }
 
 export const STRUCTURE_DROPS_ALL = 255;
+export const STRUCTURE_RECOVERY_LOCAL = 0;
+export const STRUCTURE_RECOVERY_AIRLIFT = 1;
 
 export interface StructurePoolView {
   readonly count: number;
@@ -901,6 +903,10 @@ export interface StructurePoolView {
   /** Present drop count on impact (`STRUCTURE_DROPS_ALL` = 255 means drop all carried presents). */
   readonly presentsDropped: ReadonlyNumericBuffer;
   readonly speedRetention: ReadonlyNumericBuffer;
+  /** 0 = local stand-up recovery, 1 = helicopter airlift rescue. */
+  readonly recoveryModes: ReadonlyNumericBuffer;
+  /** 0 = lateral camera push-out only, 1 = lift camera vertically over structure. */
+  readonly cameraLiftFlags: ReadonlyNumericBuffer;
 }
 
 export const MAX_SLALOM_GATES = 64;
@@ -918,6 +924,15 @@ export interface SlalomGatePoolView {
   readonly colorCode: ReadonlyNumericBuffer;
   /** 0 = unpassed, 1 = passed. */
   readonly passed: ReadonlyNumericBuffer;
+  /** Gate-local horizontal pole bend radians (+X = gate right, +Z = gate back / -fwd). */
+  readonly prevLeftBendX: ReadonlyNumericBuffer;
+  readonly prevLeftBendZ: ReadonlyNumericBuffer;
+  readonly leftBendX: ReadonlyNumericBuffer;
+  readonly leftBendZ: ReadonlyNumericBuffer;
+  readonly prevRightBendX: ReadonlyNumericBuffer;
+  readonly prevRightBendZ: ReadonlyNumericBuffer;
+  readonly rightBendX: ReadonlyNumericBuffer;
+  readonly rightBendZ: ReadonlyNumericBuffer;
 }
 
 export interface EntityPoolViews {

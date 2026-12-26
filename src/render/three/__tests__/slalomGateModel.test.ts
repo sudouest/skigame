@@ -11,9 +11,12 @@ import {
   drawSlalomGateAtlas,
   evalSlalomPennantBounds,
   evaluateSlalomFlagOffset,
+  evaluateSlalomPoleBend,
   SLALOM_GATE_ATLAS_SIZE,
   SLALOM_GATE_ATLAS_TILES,
   SLALOM_POLE_BASE_Y,
+  SLALOM_POLE_HINGE_Y,
+  SLALOM_POLE_MAX_BEND_RAD,
   SLALOM_POLE_TOP_Y,
   type SlalomGateTileName,
 } from '../models/slalomGateModel';
@@ -169,6 +172,36 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(pole.boundingBox!.min.x).toBeLessThan(-0.35);
     expect(pole.getAttribute('aSmoothNormal')).toBeDefined();
 
+    const poleFlex = pole.getAttribute('aPoleFlex') as THREE.BufferAttribute;
+    expect(poleFlex).toBeDefined();
+    expect(poleFlex.itemSize).toBe(1);
+    expect(poleFlex.count).toBe(polePos.count);
+    let rigidFlexCount = 0;
+    let upperFlexCount = 0;
+    for (let i = 0; i < polePos.count; i++) {
+      const f = poleFlex.getX(i);
+      expect(f === 0 || f === 1).toBe(true);
+      if (f === 0) {
+        expect(polePos.getY(i)).toBeLessThan(0.35);
+        rigidFlexCount++;
+      } else {
+        upperFlexCount++;
+      }
+    }
+    expect(rigidFlexCount).toBeGreaterThan(0);
+    expect(upperFlexCount).toBeGreaterThan(0);
+
+    // Pure pole bend keeps grounded vertices fixed and rotates upper vertices around SLALOM_POLE_HINGE_Y
+    expect(evaluateSlalomPoleBend(0.1, -0.5, 0.2, 0, 0.9, -0.3)).toEqual({ x: 0.1, y: -0.5, z: 0.2 });
+    const bentHorizontal = evaluateSlalomPoleBend(0, SLALOM_POLE_HINGE_Y + 2.0, 0, 1, 0, -Math.PI * 0.5);
+    expect(bentHorizontal.y).toBeCloseTo(SLALOM_POLE_HINGE_Y, 3);
+    expect(bentHorizontal.z).toBeCloseTo(-2.0, 3);
+    expect(Math.abs(bentHorizontal.x)).toBeLessThan(1e-4);
+    const bentClamped = evaluateSlalomPoleBend(0, SLALOM_POLE_HINGE_Y + 2.0, 0, 1, 0, -2.5);
+    expect(bentClamped.y).toBeCloseTo(SLALOM_POLE_HINGE_Y + 2.0 * Math.cos(SLALOM_POLE_MAX_BEND_RAD), 3);
+    expect(bentClamped.z).toBeCloseTo(-2.0 * Math.sin(SLALOM_POLE_MAX_BEND_RAD), 3);
+    expect(Math.abs(bentClamped.x)).toBeLessThan(1e-4);
+
     pennant.dispose();
     pole.dispose();
   });
@@ -260,6 +293,9 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(toonShader.vertexShader).toContain('attribute vec2 aFlagWave');
     expect(toonShader.vertexShader).toContain('attribute vec2 aFlagPhase');
     expect(toonShader.vertexShader).toContain('transformed += slalomFlagDisp;');
+    expect(toonShader.vertexShader).toContain('attribute float aPoleFlex;');
+    expect(toonShader.vertexShader).toContain('attribute vec2 aPoleBend;');
+    expect(toonShader.vertexShader).toContain('applySlalomPoleBendPosOnly(transformed, aPoleFlex, slalomPoleBend);');
     expect(toonShader.vertexShader).toContain('vFlagFoldShade');
     expect(toonShader.fragmentShader).toContain('uniform vec3 uBiomeTint;');
     expect(toonShader.fragmentShader).toContain('vFlagFoldShade');
@@ -278,11 +314,13 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     );
     expect(depthShader.vertexShader).toContain('computeSlalomFlagOffset');
     expect(depthShader.vertexShader).toContain('transformed += computeSlalomFlagOffset(');
+    expect(depthShader.vertexShader).toContain('applySlalomPoleBendPosOnly(transformed, aPoleFlex, slalomPoleBend);');
     expect(depthShader.uniforms.uFlagWindPhase).toBe(assets.uFlagWindPhase);
     expect(depthShader.uniforms.uFlagWindStrength).toBe(assets.uFlagWindStrength);
 
     expect(assets.outlineMaterial.vertexShader).toContain('computeSlalomFlagOffset');
     expect(assets.outlineMaterial.vertexShader).toContain('vec4(position + slalomFlagDisp, 1.0)');
+    expect(assets.outlineMaterial.vertexShader).toContain('applySlalomPoleBend(localPos.xyz, smoothDir, aPoleFlex, slalomPoleBend);');
     expect(assets.outlineMaterial.uniforms.uFlagWindPhase).toBe(assets.uFlagWindPhase);
     expect(assets.outlineMaterial.uniforms.uFlagWindStrength).toBe(assets.uFlagWindStrength);
 
@@ -326,6 +364,10 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     const phaseAttr = pool.geometry.getAttribute('aFlagPhase') as THREE.InstancedBufferAttribute;
     expect(phaseAttr).toBeDefined();
     expect(phaseAttr.itemSize).toBe(2);
+    const bendAttr = pool.geometry.getAttribute('aPoleBend') as THREE.InstancedBufferAttribute;
+    expect(bendAttr).toBeDefined();
+    expect(bendAttr.itemSize).toBe(2);
+    expect(pool.geometry.getAttribute('aPoleFlex')).toBeDefined();
 
     const p0 = phaseAttr.getX(0);
     const p1 = phaseAttr.getX(1);
@@ -363,6 +405,41 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     sim.setPaused(true);
     renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
     expect(uPhase.value).toBe(playPhase);
+
+    // Clipping the left pole of gate 0 bends only instance 0 while keeping instance 1 upright
+    const g0 = sim.getState().entities.slalomGates;
+    const gx = g0.posX[0]!;
+    const gy = g0.posY[0]!;
+    const gz = g0.posZ[0]!;
+    const gyaw = g0.yawRad[0]!;
+    const hw = g0.halfWidth[0]!;
+    const rX = Math.cos(gyaw);
+    const rZ = -Math.sin(gyaw);
+    const fX = -Math.sin(gyaw);
+    const fZ = -Math.cos(gyaw);
+    const stMut = sim.getState() as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number; speed: number };
+      surfaceSample: { segmentId: number; s: number };
+    };
+    const px = gx - rX * hw;
+    const pz = gz - rZ * hw;
+    const sClip = sim.sampleSurface(px, pz);
+    stMut.currSkier.posX = px - fX * 0.5;
+    stMut.currSkier.posY = gy;
+    stMut.currSkier.posZ = pz - fZ * 0.5;
+    stMut.currSkier.velX = fX * 22;
+    stMut.currSkier.velY = 0;
+    stMut.currSkier.velZ = fZ * 22;
+    stMut.currSkier.speed = 22;
+    stMut.surfaceSample.segmentId = sClip.segmentId;
+    stMut.surfaceSample.s = sClip.s;
+    sim.setPaused(false);
+    sim.savePreviousPoses();
+    sim.step(1 / 60, intent);
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    expect(Math.hypot(bendAttr.getX(0), bendAttr.getY(0))).toBeGreaterThan(0.15);
+    expect(Math.hypot(bendAttr.getX(1), bendAttr.getY(1))).toBe(0);
+    sim.setPaused(true);
 
     expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
     renderer.dispose();

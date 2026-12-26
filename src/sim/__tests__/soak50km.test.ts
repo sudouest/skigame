@@ -298,6 +298,11 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
       for (let i = 0; i < camStructs.count; i++) {
         const dx = camX - camStructs.posX[i]!;
         const dz = camZ - camStructs.posZ[i]!;
+        const maxR =
+          camStructs.boundingRadius[i]! +
+          CAMERA_STRUCTURE_CLEARANCE_SPECS.hardHorizMarginM * Math.SQRT2 +
+          0.05;
+        if (dx * dx + dz * dz >= maxR * maxR) continue;
         const yaw = camStructs.yawRad[i]!;
         const cosY = Math.cos(yaw);
         const sinY = Math.sin(yaw);

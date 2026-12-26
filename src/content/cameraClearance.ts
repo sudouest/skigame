@@ -1,6 +1,6 @@
 import { clamp } from '../core/math';
 import { DEFAULT_SCENERY_TIER_RULES } from './sceneryRules';
-import type { HazardDef, SceneryTierRule } from './types';
+import type { HazardDef, LandmarkColliderSpec, SceneryTierRule } from './types';
 
 export interface GateClearanceSpecs {
   readonly defaultHalfSpanM: number;
@@ -68,6 +68,48 @@ export function computeGateCameraClearHeightM(halfSpanM: number): number {
     pivotY - signBottomDrop - GATE_CLEARANCE_SPECS.cameraClearanceMarginM,
   );
 }
+
+export interface GateUprightColliderSpecs {
+  readonly trailGate: LandmarkColliderSpec;
+  readonly chapterGate: LandmarkColliderSpec;
+}
+
+/**
+ * Shared gate upright OBB colliders matching procedural post bases in `trailGateModel.ts`
+ * and `chapterGateModel.ts`. Both use local stand-up recovery and lateral-only camera clearance.
+ */
+export const GATE_UPRIGHT_COLLIDER_SPECS: GateUprightColliderSpecs = {
+  trailGate: {
+    id: 'gate_upright_trail',
+    shape: 'box',
+    halfWidth: 0.81,
+    halfDepth: 0.72,
+    height: 10.64,
+    skirtDepth: 2.4,
+    recoveryMode: 'local',
+    cameraLiftOver: false,
+    impact: {
+      effect: 'wipeout',
+      presentsDropped: 'all',
+      speedRetention: 0,
+    },
+  },
+  chapterGate: {
+    id: 'gate_upright_chapter',
+    shape: 'box',
+    halfWidth: 1.15,
+    halfDepth: 1.1,
+    height: 10.8,
+    skirtDepth: 2.4,
+    recoveryMode: 'local',
+    cameraLiftOver: false,
+    impact: {
+      effect: 'wipeout',
+      presentsDropped: 'all',
+      speedRetention: 0,
+    },
+  },
+};
 
 export interface ScenerySpawnSpecs {
   readonly pisteWeightMax: number;

@@ -1,6 +1,10 @@
 import { clamp, degToRad } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
+import {
+  computeGateHalfSpanM,
+  GATE_UPRIGHT_COLLIDER_SPECS,
+} from '../content/cameraClearance';
 import { GOAL_FINISH_ARCH_S } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
@@ -36,6 +40,8 @@ import {
   createSpineFrameOut,
   createSpineProjectionOut,
   STRUCTURE_DROPS_ALL,
+  STRUCTURE_RECOVERY_AIRLIFT,
+  STRUCTURE_RECOVERY_LOCAL,
   type MountainFieldView,
   type MountainSampleOut,
   type PisteHeightOut,
@@ -271,6 +277,7 @@ export class LayoutEngine {
     }
 
     if (segment.isGoalStage) {
+      this.registerGateUprightStructures(segment, pools, false);
       let deliveryZoneCount = 0;
       const plazaDef = getDeliveryZoneDef('village_plaza');
       if (plazaDef) {
@@ -311,6 +318,7 @@ export class LayoutEngine {
     this.rampWindows.length = 0;
     this.placedRampCount = 0;
     this.slalomClearanceCount = 0;
+    this.registerGateUprightStructures(segment, pools, true);
 
     let deliveryZoneCount = 0;
     let hazardCount = 0;
@@ -903,10 +911,63 @@ export class LayoutEngine {
           ? STRUCTURE_DROPS_ALL
           : chosenCollider.impact.presentsDropped,
         chosenCollider.impact.speedRetention,
+        chosenCollider.recoveryMode === 'local'
+          ? STRUCTURE_RECOVERY_LOCAL
+          : STRUCTURE_RECOVERY_AIRLIFT,
+        chosenCollider.cameraLiftOver === false ? 0 : 1,
       );
     }
 
     return true;
+  }
+
+  private registerGateUprightStructures(
+    segment: TrailSegment,
+    pools: EntityPools,
+    markOccupationGrid: boolean,
+  ): void {
+    const landmarks = segment.landmarks;
+    for (let i = 0; i < landmarks.length; i++) {
+      const lm = landmarks[i]!;
+      if (lm.kind !== 'forkArch') continue;
+
+      const halfSpan = computeGateHalfSpanM(lm.gateHalfWidth);
+      const isChapterGate =
+        lm.visual.kind === 'procedural' && lm.visual.variant === 'chapter_gate';
+      const spec = isChapterGate
+        ? GATE_UPRIGHT_COLLIDER_SPECS.chapterGate
+        : GATE_UPRIGHT_COLLIDER_SPECS.trailGate;
+      const skirtDepth = spec.skirtDepth ?? 2.4;
+      const boundingRadius = Math.hypot(spec.halfWidth, spec.halfDepth);
+      const rightX = Math.cos(lm.yawRad);
+      const rightZ = -Math.sin(lm.yawRad);
+
+      for (let sideSign = -1; sideSign <= 1; sideSign += 2) {
+        const ux = lm.worldX + sideSign * halfSpan * rightX;
+        const uz = lm.worldZ + sideSign * halfSpan * rightZ;
+        const idx = pools.structures.add(
+          spec.id,
+          segment.id,
+          ux,
+          lm.worldY,
+          uz,
+          lm.yawRad,
+          spec.halfWidth,
+          spec.halfDepth,
+          spec.height,
+          skirtDepth,
+          boundingRadius,
+          true,
+          STRUCTURE_DROPS_ALL,
+          0,
+          STRUCTURE_RECOVERY_LOCAL,
+          0,
+        );
+        if (markOccupationGrid && idx >= 0) {
+          this.segmentOccupationGrid.insert(idx, ux, uz, boundingRadius + 1.5);
+        }
+      }
+    }
   }
 
   private placeHazardPattern(

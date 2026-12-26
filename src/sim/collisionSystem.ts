@@ -2,7 +2,6 @@ import type { EventBus } from '../core/eventBus';
 import { clamp, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
-import { GOAL_LANE_BOUNDARY_X } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import type { GameplayTuning } from '../content/gameplayTuning';
@@ -10,17 +9,14 @@ import { getHazardDef } from '../content/hazards';
 import { DEFAULT_PRESENT_ID, getPresentDef, PRESENT_COMMON } from '../content/presents';
 import type { SkierDef } from '../content/types';
 import {
-  createSpineFrameOut,
   STRUCTURE_DROPS_ALL,
+  STRUCTURE_RECOVERY_LOCAL,
   type SimEventMap,
-  type SpineForkMeta,
-  type SpineFrameOut,
   type SurfaceSample,
 } from './contracts';
 import type { EntityPools } from './entityPools';
 import type { WorldContactSolver } from './physics/worldContactSolver';
 import type { MutableSkierPose, PhysicsStepOutcome } from './skiPhysics';
-import type { TrailWindow } from './trailWindow';
 
 export type WipeoutRecoveryMode = 'local' | 'safeX';
 
@@ -48,7 +44,6 @@ export interface CollisionSimState {
 export interface CollisionSystemDeps {
   readonly state: CollisionSimState;
   readonly pools: EntityPools;
-  readonly trailWindow: TrailWindow;
   readonly contactSolver: WorldContactSolver;
   readonly eventBus: EventBus<SimEventMap>;
   readonly gameplayTuning: GameplayTuning;
@@ -70,7 +65,6 @@ export interface CollisionSystemDeps {
 export class CollisionSystem {
   private readonly state: CollisionSimState;
   private readonly pools: EntityPools;
-  private readonly trailWindow: TrailWindow;
   private readonly contactSolver: WorldContactSolver;
   private readonly eventBus: EventBus<SimEventMap>;
   private readonly gameplayTuning: GameplayTuning;
@@ -82,34 +76,6 @@ export class CollisionSystem {
   private scatterRng: SeededRng;
   private skierDef: SkierDef;
   private hitHazardIndex = -1;
-
-  private readonly bumperFrameScratch: SpineFrameOut = createSpineFrameOut();
-  private bestBumperScratch: SpineForkMeta | null = null;
-  private readonly goalBumperScratch: {
-    hasFork: boolean;
-    leftStageId: string | null;
-    rightStageId: string | null;
-    isForkChild: boolean;
-    forkSide: 'none' | 'left' | 'center' | 'right';
-    innerWallRampLength: number;
-    seamNoseRadius: number;
-    seamWorldX: number;
-    seamWorldY: number;
-    seamWorldZ: number;
-    seamYawRad: number;
-  } = {
-    hasFork: true,
-    leftStageId: null,
-    rightStageId: null,
-    isForkChild: false,
-    forkSide: 'none',
-    innerWallRampLength: 30,
-    seamNoseRadius: 1.4,
-    seamWorldX: 0,
-    seamWorldY: 0,
-    seamWorldZ: 0,
-    seamYawRad: 0,
-  };
 
   private readonly evPickup = {
     presentDefId: '',
@@ -270,7 +236,6 @@ export class CollisionSystem {
   constructor(deps: CollisionSystemDeps) {
     this.state = deps.state;
     this.pools = deps.pools;
-    this.trailWindow = deps.trailWindow;
     this.contactSolver = deps.contactSolver;
     this.eventBus = deps.eventBus;
     this.gameplayTuning = deps.gameplayTuning;
@@ -364,71 +329,19 @@ export class CollisionSystem {
     this.state.pendingDeliveryTimeSec = timeSec;
   }
 
-  selectNearestForkBumper(wx: number, wz: number): SpineForkMeta | null {
-    const currSeg = this.trailWindow.curr;
-    const prevSeg = this.trailWindow.prev;
-    const currFork = currSeg.fork;
-    const prevFork = prevSeg?.fork ?? null;
-    this.bestBumperScratch = currFork.hasFork ? currFork : null;
-    let bestDistSq = this.bestBumperScratch
-      ? (wx - this.bestBumperScratch.seamWorldX) * (wx - this.bestBumperScratch.seamWorldX) +
-        (wz - this.bestBumperScratch.seamWorldZ) * (wz - this.bestBumperScratch.seamWorldZ)
-      : Infinity;
-
-    if (prevFork && prevFork.hasFork) {
-      const dSq =
-        (wx - prevFork.seamWorldX) * (wx - prevFork.seamWorldX) +
-        (wz - prevFork.seamWorldZ) * (wz - prevFork.seamWorldZ);
-      if (dSq < bestDistSq) {
-        this.bestBumperScratch = prevFork;
-        bestDistSq = dSq;
-      }
-    }
-
-    bestDistSq = this.updateBestGoalBumper(currSeg, wx, wz, bestDistSq);
-    this.updateBestGoalBumper(prevSeg, wx, wz, bestDistSq);
-    return this.bestBumperScratch;
-  }
-
-  private updateBestGoalBumper(
-    seg: {
-      readonly isGoalStage: boolean;
-      readonly length: number;
-      sampleSpineFrame(s: number, out: SpineFrameOut): void;
-    } | null,
-    wx: number,
-    wz: number,
-    bestDistSq: number,
-  ): number {
-    if (!seg || !seg.isGoalStage) return bestDistSq;
-    seg.sampleSpineFrame(seg.length, this.bumperFrameScratch);
-    const endPose = this.bumperFrameScratch;
-    for (let sign = -1; sign <= 1; sign += 2) {
-      const bx = endPose.posX + sign * GOAL_LANE_BOUNDARY_X * endPose.rightX;
-      const by = endPose.posY + sign * GOAL_LANE_BOUNDARY_X * endPose.rightY;
-      const bz = endPose.posZ + sign * GOAL_LANE_BOUNDARY_X * endPose.rightZ;
-      const dSq = (wx - bx) * (wx - bx) + (wz - bz) * (wz - bz);
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        this.goalBumperScratch.seamWorldX = bx;
-        this.goalBumperScratch.seamWorldY = by;
-        this.goalBumperScratch.seamWorldZ = bz;
-        this.goalBumperScratch.seamYawRad = endPose.yawRad;
-        this.bestBumperScratch = this.goalBumperScratch;
-      }
-    }
-    return bestDistSq;
-  }
-
   findOverlappingStructure(
     wx: number,
     wy: number,
     wz: number,
     extraRadius: number,
+    recoveryModeFilter?: number,
   ): number {
     const structures = this.pools.structures;
     const skierHeight = this.skierDef.stats.skierHeight;
     for (let i = 0; i < structures.count; i++) {
+      if (recoveryModeFilter !== undefined && structures.recoveryModes[i] !== recoveryModeFilter) {
+        continue;
+      }
       const sx = structures.posX[i]!;
       const sy = structures.posY[i]!;
       const sz = structures.posZ[i]!;
@@ -471,7 +384,7 @@ export class CollisionSystem {
   }
 
   handlePhysicsOutcomeImpacts(outcome: Readonly<PhysicsStepOutcome>): boolean {
-    if (outcome.wallImpactKind === 'wall_crash') {
+    if (outcome.wallImpactKind === 'wall_crash' && outcome.hitStructureIndex < 0) {
       this.triggerImpact('wall_crash', 'wipeout', 'all', 0.15, 'safeX');
       return true;
     }
@@ -747,9 +660,9 @@ export class CollisionSystem {
     }
   }
 
-  private checkSolidStructureCollisions(sweptStructureIndex: number): boolean {
+  checkSolidStructureCollisions(sweptStructureIndex: number): boolean {
     const curr = this.state.currSkier;
-    // Solid Landmark Structures (buildings: swept Jolt contact + OBB overlap fallback; never disabled)
+    // Solid Landmark Structures (buildings, lantern posts, gate uprights: swept Jolt contact + OBB overlap fallback; never disabled)
     const structures = this.pools.structures;
     let hitStructIdx = sweptStructureIndex;
     if (hitStructIdx < 0 || hitStructIdx >= structures.count) {
@@ -767,7 +680,9 @@ export class CollisionSystem {
       const dropped: number | 'all' =
         rawDropped === undefined || rawDropped === STRUCTURE_DROPS_ALL ? 'all' : rawDropped;
       const retain = structures.speedRetention[hitStructIdx] ?? 0;
-      this.triggerImpact(defId, effect, dropped, retain, 'safeX');
+      const recoveryMode: WipeoutRecoveryMode =
+        structures.recoveryModes[hitStructIdx] === STRUCTURE_RECOVERY_LOCAL ? 'local' : 'safeX';
+      this.triggerImpact(defId, effect, dropped, retain, recoveryMode);
       return true;
     }
     return false;
@@ -881,13 +796,20 @@ export class CollisionSystem {
     const sx = curr.posX;
     const sy = curr.posY;
     const sz = curr.posZ;
+    const stepDx = sx - prevX;
+    const stepDz = sz - prevZ;
+    const stepLenSq = stepDx * stepDx + stepDz * stepDz;
+    const stepLen = Math.sqrt(stepLenSq);
+    const hitR = this.skierDef.stats.collisionRadius + 0.35;
+    const hitRSq = hitR * hitR;
+    const skierH = this.skierDef.stats.skierHeight;
+
     for (let i = 0; i < gates.count; i++) {
-      if (gates.passed[i] !== 0) continue;
       const gx = gates.posX[i]!;
       const gy = gates.posY[i]!;
       const gz = gates.posZ[i]!;
       const halfW = gates.halfWidth[i]!;
-      const maxR = halfW + 6.0;
+      const maxR = halfW + 6.0 + stepLen;
       const cdx = sx - gx;
       const cdz = sz - gz;
       if (cdx * cdx + cdz * cdz > maxR * maxR) continue;
@@ -899,16 +821,49 @@ export class CollisionSystem {
       const rightX = Math.cos(yaw);
       const rightZ = -Math.sin(yaw);
 
-      const prevLong = (prevX - gx) * fwdX + (prevZ - gz) * fwdZ;
-      const currLong = cdx * fwdX + cdz * fwdZ;
-      if (prevLong <= 0.25 && currLong >= 0 && currLong > prevLong) {
-        const t = clamp(-prevLong / Math.max(1e-4, currLong - prevLong), 0, 1);
-        const prevLat = (prevX - gx) * rightX + (prevZ - gz) * rightZ;
-        const currLat = cdx * rightX + cdz * rightZ;
-        const crossLat = lerp(prevLat, currLat, t);
-        if (Math.abs(crossLat) <= halfW + 0.55) {
-          gates.passed[i] = 1;
-          this.activateGoldenGlow('slalom_gate', gx, gy, gz);
+      if (gates.passed[i] === 0) {
+        const prevLong = (prevX - gx) * fwdX + (prevZ - gz) * fwdZ;
+        const currLong = cdx * fwdX + cdz * fwdZ;
+        if (prevLong <= 0.25 && currLong >= 0 && currLong > prevLong) {
+          const t = clamp(-prevLong / Math.max(1e-4, currLong - prevLong), 0, 1);
+          const prevLat = (prevX - gx) * rightX + (prevZ - gz) * rightZ;
+          const currLat = cdx * rightX + cdz * rightZ;
+          const crossLat = lerp(prevLat, currLat, t);
+          if (Math.abs(crossLat) <= halfW + 0.55) {
+            gates.passed[i] = 1;
+            this.activateGoldenGlow('slalom_gate', gx, gy, gz);
+          }
+        }
+      }
+
+      // Visual-only spring-back pole brush check (runs regardless of passed state; zero gameplay impact)
+      if (sy <= gy + 3.1 && sy + skierH >= gy - 0.5) {
+        for (let side = 0; side <= 1; side++) {
+          const sideSign = side === 0 ? -1 : 1;
+          const px = gx + sideSign * rightX * halfW;
+          const pz = gz + sideSign * rightZ * halfW;
+          let t = 0;
+          if (stepLenSq > 1e-8) {
+            t = clamp(((px - prevX) * stepDx + (pz - prevZ) * stepDz) / stepLenSq, 0, 1);
+          }
+          const nearX = prevX + stepDx * t;
+          const nearZ = prevZ + stepDz * t;
+          const ex = px - nearX;
+          const ez = pz - nearZ;
+          if (ex * ex + ez * ez <= hitRSq) {
+            let dirX: number;
+            let dirZ: number;
+            if (curr.speed >= 1.0 && (curr.velX * curr.velX + curr.velZ * curr.velZ) > 1e-4) {
+              dirX = curr.velX;
+              dirZ = curr.velZ;
+            } else {
+              dirX = px - sx;
+              dirZ = pz - sz;
+            }
+            const localDirX = dirX * rightX + dirZ * rightZ;
+            const localDirZ = -(dirX * fwdX + dirZ * fwdZ);
+            gates.triggerPoleBend(i, side as 0 | 1, localDirX, localDirZ, curr.speed);
+          }
         }
       }
     }
