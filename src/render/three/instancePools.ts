@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SCENERY_SPAWN_SPECS } from '../../content/cameraClearance';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
 import { getHazardDef, getRampDef } from '../../content/hazards';
@@ -714,12 +715,12 @@ export class InstancePools {
           let w: number;
           let h: number;
           if (prop) {
-            const baseH = 6.8 * hScale * prop.heightScale;
+            const baseH = SCENERY_SPAWN_SPECS.onPisteTreeBaseHeightM * hScale * prop.heightScale;
             w = baseH * prop.aspect;
             h = baseH;
           } else {
             w = 4.6 * hScale;
-            h = 6.8 * hScale;
+            h = SCENERY_SPAWN_SPECS.onPisteTreeBaseHeightM * hScale;
           }
           _pos.set(px, py, pz);
           _quat.identity();

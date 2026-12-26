@@ -242,6 +242,13 @@ export interface StageDef {
 
 export type HazardImpactEffect = 'wipeout' | 'stumble' | 'slow' | 'launch';
 
+export interface HazardCameraBounds {
+  readonly radius: number;
+  readonly height: number;
+  readonly topMarginM?: number;
+  readonly scaleMode?: 'instance' | 'fixed';
+}
+
 export interface HazardDef {
   readonly id: string;
   readonly name: string;
@@ -252,6 +259,8 @@ export interface HazardDef {
     /** Skier clears cleanly when (posY - groundY) > height. */
     readonly height: number;
   };
+  /** Optional visual sightline envelope for CameraRig when mesh/sprite exceeds the collider. */
+  readonly cameraBounds?: HazardCameraBounds;
   readonly impact: {
     readonly effect: HazardImpactEffect;
     readonly presentsDropped: number | 'all';

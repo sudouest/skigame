@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  computeGateHalfSpanM,
+  computeGateHangingSignScale,
+  GATE_CLEARANCE_SPECS,
+} from '../../../content/cameraClearance';
 import { getGoalSignDef, isGoalSignId } from '../../../content/campaignLevels';
 import { getStageDef } from '../../../content/stages';
 import { clamp } from '../../../core/math';
@@ -35,11 +40,11 @@ import {
 } from './proceduralModelUtils';
 
 export const TRAIL_GATE_ATLAS_SIZE = 1024;
-export const TRAIL_GATE_DEFAULT_HALF_SPAN = 10.0;
-export const TRAIL_GATE_MIN_HALF_SPAN = 6.2;
-export const TRAIL_GATE_MAX_HALF_SPAN = 13.2;
-export const TRAIL_GATE_BEAM_Y = 10.8;
-export const TRAIL_GATE_LOG_RADIUS = 0.96;
+export const TRAIL_GATE_DEFAULT_HALF_SPAN = GATE_CLEARANCE_SPECS.defaultHalfSpanM;
+export const TRAIL_GATE_MIN_HALF_SPAN = GATE_CLEARANCE_SPECS.minHalfSpanM;
+export const TRAIL_GATE_MAX_HALF_SPAN = GATE_CLEARANCE_SPECS.maxHalfSpanM;
+export const TRAIL_GATE_BEAM_Y = GATE_CLEARANCE_SPECS.beamY;
+export const TRAIL_GATE_LOG_RADIUS = GATE_CLEARANCE_SPECS.logRadiusM;
 
 export type TrailGateSignStyle = 'mounted' | 'hanging';
 export type TrailGateSignTileName = 'mountedFace' | 'hangingFace' | 'woodBack';
@@ -64,9 +69,10 @@ export const TRAIL_GATE_MOUNTED_Z = 1.18;
 
 export const TRAIL_GATE_HANGING_PIVOT_Y = TRAIL_GATE_BEAM_Y - TRAIL_GATE_LOG_RADIUS;
 export const TRAIL_GATE_HANGING_WIDTH = 9.0;
-export const TRAIL_GATE_HANGING_HEIGHT = 2.64;
+export const TRAIL_GATE_HANGING_HEIGHT = GATE_CLEARANCE_SPECS.hangingSignHeightM;
 export const TRAIL_GATE_HANGING_DEPTH = 0.34;
-export const TRAIL_GATE_HANGING_CENTER_Y = TRAIL_GATE_HANGING_PIVOT_Y - 2.14;
+export const TRAIL_GATE_HANGING_CENTER_Y =
+  TRAIL_GATE_HANGING_PIVOT_Y - GATE_CLEARANCE_SPECS.hangingSignPivotDropM;
 export const TRAIL_GATE_HANGING_Z = 0.16;
 export const TRAIL_GATE_HANGING_ANCHOR_X = 2.46;
 
@@ -75,7 +81,7 @@ export function computeMountedSignScale(halfSpan: number): number {
 }
 
 export function computeHangingSignScale(halfSpan: number): number {
-  return clamp(halfSpan / 7.5, 1.0, 1.35);
+  return computeGateHangingSignScale(halfSpan);
 }
 
 export type TrailGateBadgeShape = 'circle' | 'square' | 'diamond' | 'star' | 'none';
@@ -1696,10 +1702,7 @@ export function createTrailGateObject(
     group.userData.badgeShape = spec.badgeShape;
     group.userData.signStyle = currentStyle;
 
-    const halfSpan =
-      gateHalfWidth !== undefined
-        ? clamp(gateHalfWidth - 2.8, TRAIL_GATE_MIN_HALF_SPAN, TRAIL_GATE_MAX_HALF_SPAN)
-        : TRAIL_GATE_DEFAULT_HALF_SPAN;
+    const halfSpan = computeGateHalfSpanM(gateHalfWidth);
     beamHolder.scale.set(halfSpan / TRAIL_GATE_DEFAULT_HALF_SPAN, 1, 1);
     leftPostHolder.position.x = -halfSpan;
     rightPostHolder.position.x = halfSpan;

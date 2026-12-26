@@ -1,4 +1,14 @@
 import {
+  CAMERA_CANOPY_CLEARANCE_SPECS,
+  CAMERA_HAZARD_CLEARANCE_SPECS,
+  CAMERA_STRUCTURE_CLEARANCE_SPECS,
+  computeGateCameraClearHeightM,
+  computeGateHalfSpanM,
+  GATE_CLEARANCE_SPECS,
+  resolveHazardCameraEnvelope,
+} from '../content/cameraClearance';
+import { getHazardDef } from '../content/hazards';
+import {
   CAMERA_FRAMING_TUNING,
   resolveActiveCameraFraming,
   type CameraFramingTuning,
@@ -18,24 +28,19 @@ import {
   type TrailWindowView,
 } from './contracts';
 
-const CAMERA_STRUCTURE_SOFT_MARGIN_M = 1.45;
-const CAMERA_STRUCTURE_SOFT_TOP_MARGIN_M = 1.25;
-const CAMERA_STRUCTURE_HARD_MARGIN_M = 0.95;
-const CAMERA_STRUCTURE_HARD_TOP_MARGIN_M = 0.85;
-const CAMERA_STRUCTURE_FACE_HYSTERESIS_M = 0.45;
-const CAMERA_STRUCTURE_MATCH_EPS_M = 0.25;
+const CAMERA_STRUCTURE_SOFT_MARGIN_M = CAMERA_STRUCTURE_CLEARANCE_SPECS.softHorizMarginM;
+const CAMERA_STRUCTURE_SOFT_TOP_MARGIN_M = CAMERA_STRUCTURE_CLEARANCE_SPECS.softTopMarginM;
+const CAMERA_STRUCTURE_HARD_MARGIN_M = CAMERA_STRUCTURE_CLEARANCE_SPECS.hardHorizMarginM;
+const CAMERA_STRUCTURE_HARD_TOP_MARGIN_M = CAMERA_STRUCTURE_CLEARANCE_SPECS.hardTopMarginM;
+const CAMERA_STRUCTURE_FACE_HYSTERESIS_M = CAMERA_STRUCTURE_CLEARANCE_SPECS.faceHysteresisM;
+const CAMERA_STRUCTURE_MATCH_EPS_M = CAMERA_STRUCTURE_CLEARANCE_SPECS.matchEpsM;
 
 const CAMERA_MAX_OBSTACLE_LIFT_M = 7.0;
 const CAMERA_ANTICIPATE_AHEAD_M = 3.5;
 const CAMERA_SKIER_HEAD_OFFSET_M = 1.55;
-const CAMERA_CANOPY_TOP_OFFSET_M = 9.8;
-const CAMERA_OFF_PISTE_NORMAL_MIN = 0.65;
+const CAMERA_CANOPY_TOP_OFFSET_M = CAMERA_CANOPY_CLEARANCE_SPECS.canopyTopOffsetM;
+const CAMERA_OFF_PISTE_NORMAL_MIN = CAMERA_CANOPY_CLEARANCE_SPECS.offPisteMinNormalY;
 const CAMERA_OBSTACLE_LOOK_PITCH_RATIO = 0.28;
-
-const CAMERA_GATE_BEAM_UNDERSIDE_Y = 9.84;
-const CAMERA_GATE_HANGING_SIGN_DROP_M = 3.46;
-const CAMERA_GATE_CLEARANCE_MARGIN_M = 0.95;
-const CAMERA_GATE_MIN_CLEAR_Y = 3.6;
 
 interface CameraPushHysteresis {
   face: number;
@@ -45,22 +50,29 @@ interface CameraPushHysteresis {
 
 const _camPushScratch = { x: 0, y: 0, z: 0 };
 const _camSurfScratch = createSurfaceSample();
+const _hazardEnvScratch = { radius: 0, height: 0, topMarginM: 0 };
+
+function isOverheadClearanceLandmark(lm: SegmentLandmarkRequirement): boolean {
+  return (
+    lm.kind === 'forkArch' ||
+    (lm.overheadClearanceY !== undefined && Number.isFinite(lm.overheadClearanceY))
+  );
+}
 
 function computeGateHalfSpan(lm: SegmentLandmarkRequirement): number {
-  return lm.gateHalfWidth !== undefined && Number.isFinite(lm.gateHalfWidth)
-    ? clamp(lm.gateHalfWidth - 2.8, 6.2, 13.2)
-    : 10.0;
+  if (lm.gateHalfWidth !== undefined && Number.isFinite(lm.gateHalfWidth)) {
+    return computeGateHalfSpanM(lm.gateHalfWidth);
+  }
+  return lm.kind === 'forkArch'
+    ? GATE_CLEARANCE_SPECS.defaultHalfSpanM
+    : Math.max(lm.clearanceRadius, 4.0);
 }
 
 function computeGateClearY(lm: SegmentLandmarkRequirement, halfSpan: number): number {
-  const signScale = clamp(halfSpan / 7.5, 1.0, 1.35);
-  return (
-    lm.worldY +
-    Math.max(
-      CAMERA_GATE_MIN_CLEAR_Y,
-      CAMERA_GATE_BEAM_UNDERSIDE_Y - CAMERA_GATE_HANGING_SIGN_DROP_M * signScale - CAMERA_GATE_CLEARANCE_MARGIN_M,
-    )
-  );
+  if (lm.overheadClearanceY !== undefined && Number.isFinite(lm.overheadClearanceY)) {
+    return lm.worldY + lm.overheadClearanceY;
+  }
+  return lm.worldY + computeGateCameraClearHeightM(halfSpan);
 }
 
 function getTrailWindowSlot(
@@ -115,7 +127,8 @@ function computeTargetObstacleLiftM(
       const proj = relX * rayX + relZ * rayZ;
       if (proj < -CAMERA_ANTICIPATE_AHEAD_M || proj > camDist + 3.0) continue;
 
-      const effRadius = structures.boundingRadius[i]! + 1.1;
+      const effRadius =
+        structures.boundingRadius[i]! + CAMERA_STRUCTURE_CLEARANCE_SPECS.sightlineRadiusPadM;
       const perpDist = Math.abs(relX * rayZ - relZ * rayX);
       if (perpDist >= effRadius + 2.4) continue;
 
@@ -126,7 +139,10 @@ function computeTargetObstacleLiftM(
       const weight = latW * alongW;
       if (weight <= 1e-4) continue;
 
-      const topY = structures.posY[i]! + structures.height[i]! + 1.35;
+      const topY =
+        structures.posY[i]! +
+        structures.height[i]! +
+        CAMERA_STRUCTURE_CLEARANCE_SPECS.liftTopMarginM;
       const tEff = clamp(proj / safeCamDist, 0.52, 1.0);
       const reqCamY = Math.max(topY, skierHeadY + (topY - skierHeadY) / tEff);
       const lift = Math.max(0, reqCamY - baseDesiredCamY) * weight;
@@ -137,19 +153,21 @@ function computeTargetObstacleLiftM(
   if (hazards && hazards.count > 0) {
     for (let i = 0; i < hazards.count; i++) {
       const h = hazards.height[i]!;
-      if (h < 1.2) continue;
+      if (h < CAMERA_HAZARD_CLEARANCE_SPECS.minLiftHeightM) continue;
 
       const relX = hazards.posX[i]! - skierX;
       const relZ = hazards.posZ[i]! - skierZ;
       const proj = relX * rayX + relZ * rayZ;
       if (proj < -CAMERA_ANTICIPATE_AHEAD_M || proj > camDist + 3.0) continue;
 
-      const rawScale = hazards.scale[i]!;
-      const scale = rawScale > 0 ? rawScale : 1;
-      const isPine = hazards.defIds[i] === 'pine_tree';
-      const effR = isPine
-        ? Math.max(hazards.radius[i]!, 2.1 * scale)
-        : hazards.radius[i]! + 0.6;
+      const env = resolveHazardCameraEnvelope(
+        getHazardDef(hazards.defIds[i]!),
+        hazards.radius[i]!,
+        h,
+        hazards.scale[i]!,
+        _hazardEnvScratch,
+      );
+      const effR = env.radius;
       const perpDist = Math.abs(relX * rayZ - relZ * rayX);
       if (perpDist >= effR + 2.2) continue;
 
@@ -160,9 +178,7 @@ function computeTargetObstacleLiftM(
       const weight = latW * alongW;
       if (weight <= 1e-4) continue;
 
-      const visH = isPine ? Math.max(h, 7.2 * scale) : h;
-      const marginY = isPine ? 1.15 : 0.95;
-      const topY = hazards.posY[i]! + visH + marginY;
+      const topY = hazards.posY[i]! + env.height + env.topMarginM;
       const tEff = clamp(proj / safeCamDist, 0.54, 1.0);
       const reqCamY = Math.max(topY, skierHeadY + (topY - skierHeadY) / tEff);
       const lift = Math.max(0, reqCamY - baseDesiredCamY) * weight;
@@ -209,7 +225,11 @@ function computeTargetObstacleLiftM(
     }
   }
 
-  const offPisteFactor = smoothstep(0.35, 0.05, minPisteWeight);
+  const offPisteFactor = smoothstep(
+    CAMERA_CANOPY_CLEARANCE_SPECS.offPisteRampStartWeight,
+    CAMERA_CANOPY_CLEARANCE_SPECS.offPisteRampEndWeight,
+    minPisteWeight,
+  );
   if (offPisteFactor > 0.001 && minNormalY >= CAMERA_OFF_PISTE_NORMAL_MIN) {
     const canopyTopY = Math.max(desiredCamGroundY, midGroundY) + CAMERA_CANOPY_TOP_OFFSET_M;
     const canopyLift = Math.max(0, canopyTopY - baseDesiredCamY) * offPisteFactor;
@@ -234,7 +254,7 @@ function computeTargetGateDuckM(
     const landmarks = seg.landmarks;
     for (let i = 0; i < landmarks.length; i++) {
       const lm = landmarks[i]!;
-      if (lm.kind !== 'forkArch') continue;
+      if (!isOverheadClearanceLandmark(lm)) continue;
 
       const dx = camX - lm.worldX;
       const dz = camZ - lm.worldZ;
@@ -274,7 +294,7 @@ function applyHardGateCeiling(
     const landmarks = seg.landmarks;
     for (let i = 0; i < landmarks.length; i++) {
       const lm = landmarks[i]!;
-      if (lm.kind !== 'forkArch') continue;
+      if (!isOverheadClearanceLandmark(lm)) continue;
 
       const dx = camX - lm.worldX;
       const dz = camZ - lm.worldZ;
@@ -999,7 +1019,7 @@ function computeUphillSlopeRise(surface: SurfaceSample, trailDist: number): numb
   return (downhillY / horizTangent) * trailDist;
 }
 
-function computeMinFrontFaceY(
+export function computeMinFrontFaceY(
   skierPosY: number,
   camDx: number,
   camDz: number,

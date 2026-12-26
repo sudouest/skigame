@@ -3843,5 +3843,52 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       );
     }
     expect(airliftRig.currCamera.posY).toBeGreaterThan(airliftExpectedClearY + 1.5);
+
+    // 7. Generic non-forkArch landmark with overheadClearanceY ducks camera automatically,
+    // and boulder_large lifts above its authored spiky-spire visual envelope (4.6 m + 0.95 m)
+    const bridgeLm: SegmentLandmarkRequirement = {
+      id: 'bridge_arch_1',
+      kind: 'deliveryLandmark',
+      segmentId: 1,
+      s: 40,
+      x: 0,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 9.0,
+      yawRad: 0,
+      clearanceRadius: 6.0,
+      visual: {
+        kind: 'procedural',
+        preset: 'arch',
+        palette: ['#78350f', '#fbbf24', '#fef3c7'],
+        scale: 1.0,
+        variant: 'bridge',
+        outline: true,
+      },
+      overheadClearanceY: 4.1,
+    };
+    const bridgeWindow = createStubTrailWindow({
+      curr: createStubSegmentView({ landmarks: [bridgeLm] }),
+    });
+    const bridgeTreePools = new EntityPools();
+    bridgeTreePools.hazards.add('pine_tree', 1, 0, 0, 4.5, 0, 1, 0, 0, 1.0, 0.8, 6.5, true);
+    const bridgeRig = new CameraRig();
+    bridgeRig.reset(
+      skier,
+      onPisteSurf,
+      flatOnPiste,
+      0,
+      bridgeTreePools.structures,
+      bridgeTreePools.hazards,
+      bridgeWindow,
+    );
+    expect(bridgeRig.currCamera.posY).toBeLessThanOrEqual(4.1 + 1e-3);
+    expect(bridgeRig.currCamera.posY).toBeGreaterThanOrEqual(2.0);
+
+    const spirePools = new EntityPools();
+    spirePools.hazards.add('boulder_large', 1, 0, 0, 4.5, 0, 1, 0, 0, 1.85, 1.85, 2.35, true);
+    const spireRig = new CameraRig();
+    spireRig.reset(skier, onPisteSurf, flatOnPiste, 0, spirePools.structures, spirePools.hazards);
+    expect(spireRig.currCamera.posY).toBeGreaterThanOrEqual(6.5);
   });
 });

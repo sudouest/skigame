@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CAMERA_CANOPY_CLEARANCE_SPECS,
   CAMERA_FRAMING_TUNING,
   CHARACTER_SCALE_TUNING,
+  computeGateCameraClearHeightM,
+  computeGateHalfSpanM,
   CREATURES,
   DEFAULT_GAMEPLAY_TUNING,
   DEFAULT_SCENERY_TIER_RULES,
@@ -10,6 +13,7 @@ import {
   DELIVERY_ZONES,
   FOLK_AFRAME_COLLIDER,
   FOLK_LOG_COLLIDER,
+  GATE_CLEARANCE_SPECS,
   GOLDEN_GLOW_TUNING,
   HAZARDS,
   LEGACY_CAMERA_FRAMING_TUNING,
@@ -24,6 +28,8 @@ import {
   RAMP_STANDARD,
   RAMP_STEEP,
   RECOVERY_AND_RESCUE_TUNING,
+  resolveHazardCameraEnvelope,
+  SCENERY_SPAWN_SPECS,
   SKIER_ORDER,
   SKIERS,
   SKI_FEEL_TUNING,
@@ -758,5 +764,33 @@ describe('content registries & invariants', () => {
     expect(resolveGoalGateChoice(0)).toBe('next');
     expect(resolveGoalGateChoice(9.25)).toBe('next');
     expect(resolveGoalGateChoice(18.5)).toBe('restart');
+  });
+
+  it('exposes consistent shared camera clearance specs and hazard envelopes', () => {
+    expect(computeGateHalfSpanM(undefined)).toBe(GATE_CLEARANCE_SPECS.defaultHalfSpanM);
+    expect(computeGateHalfSpanM(10)).toBeCloseTo(7.2, 5);
+    expect(computeGateHalfSpanM(2)).toBe(GATE_CLEARANCE_SPECS.minHalfSpanM);
+    expect(computeGateHalfSpanM(30)).toBe(GATE_CLEARANCE_SPECS.maxHalfSpanM);
+    expect(computeGateCameraClearHeightM(7.2)).toBeCloseTo(5.43, 2);
+    expect(computeGateCameraClearHeightM(13.2)).toBeCloseTo(4.219, 2);
+    expect(CAMERA_CANOPY_CLEARANCE_SPECS.offPisteRampStartWeight).toBeGreaterThan(
+      SCENERY_SPAWN_SPECS.pisteWeightMax,
+    );
+    expect(CAMERA_CANOPY_CLEARANCE_SPECS.offPisteMinNormalY).toBeLessThanOrEqual(
+      SCENERY_SPAWN_SPECS.minNormalY,
+    );
+
+    const out = { radius: 0, height: 0, topMarginM: 0 };
+    const pine = getHazardDef('pine_tree')!;
+    resolveHazardCameraEnvelope(pine, pine.collider.radius, pine.collider.height, 1.2, out);
+    expect(out.radius).toBeCloseTo(2.1 * 1.2, 5);
+    expect(out.height).toBeCloseTo(7.2 * 1.2, 5);
+    expect(out.topMarginM).toBeCloseTo(1.15, 5);
+
+    const boulder = getHazardDef('boulder_large')!;
+    resolveHazardCameraEnvelope(boulder, boulder.collider.radius, boulder.collider.height, 1.85, out);
+    expect(out.radius).toBeCloseTo(2.45, 5);
+    expect(out.height).toBeCloseTo(4.6, 5);
+    expect(out.topMarginM).toBeCloseTo(0.95, 5);
   });
 });

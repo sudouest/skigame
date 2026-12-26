@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import {
+  CAMERA_STRUCTURE_CLEARANCE_SPECS,
+  computeGateCameraClearHeightM,
+  computeGateHalfSpanM,
+  GATE_CLEARANCE_SPECS,
+} from '../../content/cameraClearance';
 import { getAllStages } from '../../content/stages';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { angleDelta, clamp } from '../../core/math';
@@ -7,6 +13,7 @@ import {
   createSpineFrameOut,
   createSurfaceSample,
 } from '../contracts';
+import { computeMinFrontFaceY } from '../cameraRig';
 import { SkiSimulation } from '../skiSimulation';
 
 describe('50 km Headless PCG & Simulation Soak Test', () => {
@@ -31,6 +38,8 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     let maxActiveStructures = 0;
     let maxActiveSlalomGates = 0;
     let checkedStructureCount = 0;
+    let checkedGatePassCount = 0;
+    let ticksSinceAirlift = 999;
     let maxAbsVelY = 0;
     let maxUpwardVelY = 0;
     let maxSpeed3d = 0;
@@ -280,6 +289,111 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
 
       const absVy = Math.abs(post.currSkier.velY);
       if (absVy > maxAbsVelY) maxAbsVelY = absVy;
+
+      // Camera clearance invariants: never penetrate solid structure OBBs or clip overhead gates (outside airlift)
+      const camX = post.currCamera.posX;
+      const camY = post.currCamera.posY;
+      const camZ = post.currCamera.posZ;
+      const camStructs = post.entities.structures;
+      for (let i = 0; i < camStructs.count; i++) {
+        const dx = camX - camStructs.posX[i]!;
+        const dz = camZ - camStructs.posZ[i]!;
+        const yaw = camStructs.yawRad[i]!;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        const lx = dx * cosY - dz * sinY;
+        const lz = dx * sinY + dz * cosY;
+        const inXZ =
+          Math.abs(lx) <
+            camStructs.halfWidth[i]! + CAMERA_STRUCTURE_CLEARANCE_SPECS.hardHorizMarginM - 1e-2 &&
+          Math.abs(lz) <
+            camStructs.halfDepth[i]! + CAMERA_STRUCTURE_CLEARANCE_SPECS.hardHorizMarginM - 1e-2;
+        const inY =
+          camY >= camStructs.posY[i]! - camStructs.skirtDepth[i]! &&
+          camY <
+            camStructs.posY[i]! +
+              camStructs.height[i]! +
+              CAMERA_STRUCTURE_CLEARANCE_SPECS.hardTopMarginM -
+              1e-2;
+        if (inXZ && inY) {
+          throw new Error(
+            `Camera penetrated structure '${camStructs.defIds[i]}' at tick ${tick}`,
+          );
+        }
+      }
+
+      if (post.airlift.active) {
+        ticksSinceAirlift = 0;
+      } else {
+        ticksSinceAirlift++;
+      }
+
+      if (ticksSinceAirlift > 90 && post.currSkier.grounded) {
+        for (let slotIdx = 0; slotIdx < 5; slotIdx++) {
+          const seg =
+            slotIdx === 0
+              ? post.trailWindow.prev
+              : slotIdx === 1
+                ? post.trailWindow.curr
+                : slotIdx === 2
+                  ? post.trailWindow.nextLeft
+                  : slotIdx === 3
+                    ? post.trailWindow.nextCenter
+                    : post.trailWindow.nextRight;
+          if (!seg) continue;
+          const lms = seg.landmarks;
+          for (let i = 0; i < lms.length; i++) {
+            const lm = lms[i]!;
+            const isOverhead =
+              lm.kind === 'forkArch' ||
+              (lm.overheadClearanceY !== undefined && Number.isFinite(lm.overheadClearanceY));
+            if (!isOverhead) continue;
+            const dx = camX - lm.worldX;
+            const dz = camZ - lm.worldZ;
+            const cosY = Math.cos(lm.yawRad);
+            const sinY = Math.sin(lm.yawRad);
+            const camFwd = -dx * sinY - dz * cosY;
+            if (Math.abs(camFwd) >= 2.0) continue;
+            const halfSpan =
+              lm.gateHalfWidth !== undefined && Number.isFinite(lm.gateHalfWidth)
+                ? computeGateHalfSpanM(lm.gateHalfWidth)
+                : lm.kind === 'forkArch'
+                  ? GATE_CLEARANCE_SPECS.defaultHalfSpanM
+                  : Math.max(lm.clearanceRadius, 4.0);
+            const camRight = dx * cosY - dz * sinY;
+            if (Math.abs(camRight) >= halfSpan + 0.35) continue;
+            const clearY =
+              lm.overheadClearanceY !== undefined && Number.isFinite(lm.overheadClearanceY)
+                ? lm.worldY + lm.overheadClearanceY
+                : lm.worldY + computeGateCameraClearHeightM(halfSpan);
+            const minCamGroundY =
+              sim.sampleSurface(
+                camX,
+                camZ,
+                post.surfaceSample.segmentId,
+                post.surfaceSample.s,
+                sampleScratch,
+              ).groundY + 2.0;
+            const minFrontFaceY =
+              post.surfaceSample.valid && post.surfaceSample.normalY >= 0.2
+                ? computeMinFrontFaceY(
+                    post.currSkier.posY,
+                    camX - post.currSkier.posX,
+                    camZ - post.currSkier.posZ,
+                    post.surfaceSample,
+                  )
+                : -Infinity;
+            const allowedY = Math.max(clearY, minCamGroundY, minFrontFaceY);
+            const signBottomY = clearY + GATE_CLEARANCE_SPECS.cameraClearanceMarginM;
+            checkedGatePassCount++;
+            if (camY > allowedY + 0.05 || camY >= signBottomY) {
+              throw new Error(
+                `Camera exceeded overhead gate clearance at tick ${tick}: camY=${camY.toFixed(3)} clearY=${clearY.toFixed(3)} minCamGroundY=${minCamGroundY.toFixed(3)} minFrontFaceY=${minFrontFaceY.toFixed(3)} signBottomY=${signBottomY.toFixed(3)} ticksSinceAirlift=${ticksSinceAirlift} camFwd=${camFwd.toFixed(3)} camRight=${camRight.toFixed(3)} lm=${lm.id}`,
+              );
+            }
+          }
+        }
+      }
       if (post.currSkier.velY > maxUpwardVelY) maxUpwardVelY = post.currSkier.velY;
       if (post.currSkier.speed > maxSpeed3d) maxSpeed3d = post.currSkier.speed;
 
@@ -310,6 +424,7 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     expect(maxActiveZones).toBeLessThan(finalState.entities.deliveryZones.capacity);
     expect(maxActiveCreatures).toBeLessThan(finalState.entities.creatures.capacity);
     expect(checkedStructureCount).toBeGreaterThan(10);
+    expect(checkedGatePassCount).toBeGreaterThan(50);
     expect(maxActiveStructures).toBeLessThan(finalState.entities.structures.capacity);
     expect(maxActiveSlalomGates).toBeGreaterThan(0);
     expect(maxActiveSlalomGates).toBeLessThan(finalState.entities.slalomGates.capacity);

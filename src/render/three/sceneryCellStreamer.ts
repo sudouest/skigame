@@ -1,3 +1,4 @@
+import { SCENERY_SPAWN_SPECS } from '../../content/cameraClearance';
 import { DEFAULT_SCENERY_TIER_RULES } from '../../content/sceneryRules';
 import { getStageDef, resolveStageRockStyle, STAGE_SUNNY_BLUE } from '../../content/stages';
 import { clamp, lerp } from '../../core/math';
@@ -38,8 +39,8 @@ const SCENERY_CELL_HALF_EXTENT = 4; // 9 x 9 = 81 deterministic 32 m cells (288 
 const SCENERY_FORWARD_SHIFT_M = 48;
 const SCENERY_HYSTERESIS_CELLS = 0.2;
 const MAX_SCENERY_PER_CELL = 28;
-const SCENERY_PISTE_WEIGHT_MAX = 0.15;
-const SCENERY_MIN_NORMAL_Y = 0.72;
+const SCENERY_PISTE_WEIGHT_MAX = SCENERY_SPAWN_SPECS.pisteWeightMax;
+const SCENERY_MIN_NORMAL_Y = SCENERY_SPAWN_SPECS.minNormalY;
 const SPINE_BOUNDS_PAD_M = 310;
 const NEAR_PRIORITY_RADIUS_CELLS = 2;
 

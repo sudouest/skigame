@@ -694,6 +694,8 @@ export interface SegmentLandmarkRequirement {
   readonly forkSide?: 'left' | 'center' | 'right';
   /** Half-width in meters of the branch opening framed by this gate. */
   readonly gateHalfWidth?: number;
+  /** Optional overhead underside clearance above worldY (m) so CameraRig ducks under non-gate arches/bridges. */
+  readonly overheadClearanceY?: number;
 }
 
 /**
