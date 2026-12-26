@@ -6,9 +6,6 @@ import {
   createMountainSampleOut,
   createPisteHeightOut,
   createSpineProjectionOut,
-  TERRAIN_FLAG_IN_CHASM,
-  TERRAIN_FLAG_IN_DIVIDER,
-  TERRAIN_FLAG_ON_PISTE,
   type MountainColumnOut,
   type MountainSampleOut,
   type MountainSpineSource,
@@ -23,6 +20,7 @@ import {
 import { type SpineClearanceEntry, TerrainClearanceCache } from './terrainClearanceCache';
 import {
   accumulateCorridorSideScalar,
+  computeEffectivePisteWeight,
   computePisteHeightBlendW,
   copyProjection,
   createCorridorReliefAccum,
@@ -31,17 +29,20 @@ import {
   expandSpineBounds,
   finalizeCorridorRelief,
   GRID_SKIP_PROJ_EDGE_DIST_M,
+  isCorridorChasmZone,
   MACRO_FAR_BLEND_START_SQ,
   MACRO_WIN_OUT_M,
   MAX_ACCUMULATED_DIRTY_RECTS,
   NORMAL_SAMPLE_EPS_M,
   OUTER_RIM_END_M,
+  packTerrainColumnFlags,
   PISTE_AABB_PAD_M,
   PISTE_BARRIER_EPS,
   PISTE_GRID_AABB_PAD_M,
   PISTE_LONG_HANDOFF_M,
   populateFullPisteColumnOut,
   resetCorridorReliefAccum,
+  resolveChasmWipeoutDepth,
   resolveLandscape,
   ROCK_SLOPE_NORMAL_Y_THRESHOLD,
   writeGridTexelSurfaceWeights,
@@ -66,12 +67,16 @@ const _lerp = lerp;
 const _smootherstep = smootherstep;
 const _smoothstep = smoothstep;
 const _accumulateCorridorSideScalar = accumulateCorridorSideScalar;
+const _computeEffectivePisteWeight = computeEffectivePisteWeight;
 const _computePisteHeightBlendW = computePisteHeightBlendW;
 const _copyProjection = copyProjection;
 const _evaluateOuterValleyRim = evaluateOuterValleyRim;
 const _finalizeCorridorRelief = finalizeCorridorRelief;
+const _isCorridorChasmZone = isCorridorChasmZone;
+const _packTerrainColumnFlags = packTerrainColumnFlags;
 const _populateFullPisteColumnOut = populateFullPisteColumnOut;
 const _resetCorridorReliefAccum = resetCorridorReliefAccum;
+const _resolveChasmWipeoutDepth = resolveChasmWipeoutDepth;
 const _resolveLandscape = resolveLandscape;
 const _writeGridTexelSurfaceWeights = writeGridTexelSurfaceWeights;
 const _GRID_SKIP_PROJ_EDGE_DIST_M = GRID_SKIP_PROJ_EDGE_DIST_M;
@@ -122,12 +127,15 @@ export class MountainField implements TerrainFieldView {
     hasPiste: false,
     finalPisteH: 0,
     totalPisteW: 0,
+    materialPisteMask: 1,
     oneMinusReliefPisteW: 1,
     dominantPisteSpine: null as SpineView | null,
     dominantPisteS: 0,
     dominantPisteSignedX: 0,
     dominantPisteInDivider: false,
     dominantPisteDividerMask: 0,
+    dominantInCutoutChasm: false,
+    dominantCutoutChasmDepth: 0,
     pisteNearCount: 0,
     bestProjSpine: null as SpineView | null,
     bestProjDistSq: Infinity,
@@ -347,11 +355,11 @@ export class MountainField implements TerrainFieldView {
         out.secondaryStageIdx[idx] = secIdx;
         out.secondaryStageWeightU8[idx] = Math.round(_clamp(colOut.secondaryStageWeight, 0, 1) * 255);
 
-        let flags = 0;
-        if (colOut.onPiste) flags |= TERRAIN_FLAG_ON_PISTE;
-        if (colOut.inDivider) flags |= TERRAIN_FLAG_IN_DIVIDER;
-        if (colOut.inChasmZone) flags |= TERRAIN_FLAG_IN_CHASM;
-        out.flags[idx] = flags;
+        out.flags[idx] = _packTerrainColumnFlags(
+          colOut.onPiste,
+          colOut.inDivider,
+          colOut.inChasmZone,
+        );
       }
     }
 
@@ -453,8 +461,10 @@ export class MountainField implements TerrainFieldView {
     const p1 = this.pistePassOut;
     let fullCount = 0;
     let fullHSum = 0;
+    let fullMaskSum = 0;
     let barrierWSum = 0;
     let barrierHSum = 0;
+    let barrierMaskSum = 0;
     let oneMinusTotalPisteW = 1;
     let oneMinusReliefPisteW = 1;
     let maxPisteW = 0;
@@ -464,6 +474,8 @@ export class MountainField implements TerrainFieldView {
     let dominantPisteSignedX = 0;
     let dominantPisteInDivider = false;
     let dominantPisteDividerMask = 0;
+    let dominantInCutoutChasm = false;
+    let dominantCutoutChasmDepth = 0;
     let pisteNearCount = 0;
     let bestProjSpine: SpineView | null = null;
     let bestProjDistSq = Infinity;
@@ -522,6 +534,7 @@ export class MountainField implements TerrainFieldView {
           proj.longExt !== 0 ? proj.longExt * Math.tan(_clamp(proj.pitchRad, -1.2, 1.2)) : 0;
         sp.evaluatePisteHeight(proj.s, proj.signedX, this.pisteScratch);
         const pisteH = this.pisteScratch.heightY + extDeltaY;
+        const surfMask = this.pisteScratch.surfacePisteMask;
 
         // Interior-core barrier weight keeps active centerlines locked against foreign corridor edges.
         const coreW =
@@ -530,10 +543,12 @@ export class MountainField implements TerrainFieldView {
         if (coreW >= 1 - 1e-9) {
           fullCount++;
           fullHSum += pisteH;
+          fullMaskSum += surfMask;
         } else {
           const phi = pisteW / (1 - coreW + _PISTE_BARRIER_EPS);
           barrierWSum += phi;
           barrierHSum += phi * pisteH;
+          barrierMaskSum += phi * surfMask;
         }
         oneMinusTotalPisteW *= 1 - pisteW;
 
@@ -547,6 +562,8 @@ export class MountainField implements TerrainFieldView {
           dominantPisteSignedX = proj.signedX;
           dominantPisteInDivider = this.pisteScratch.inDivider;
           dominantPisteDividerMask = this.pisteScratch.dividerMask;
+          dominantInCutoutChasm = this.pisteScratch.inCutoutChasm;
+          dominantCutoutChasmDepth = this.pisteScratch.cutoutChasmDepth;
           _copyProjection(proj, this.nearestProjScratch);
         }
       }
@@ -561,6 +578,12 @@ export class MountainField implements TerrainFieldView {
         : barrierWSum > 1e-12
           ? barrierHSum / barrierWSum
           : 0;
+    p1.materialPisteMask =
+      fullCount > 0
+        ? fullMaskSum / fullCount
+        : barrierWSum > 1e-12
+          ? barrierMaskSum / barrierWSum
+          : 1;
     p1.isFullPiste = totalPisteW >= 1 - 1e-6;
     p1.oneMinusReliefPisteW = oneMinusReliefPisteW;
     p1.dominantPisteSpine = dominantPisteSpine;
@@ -568,6 +591,8 @@ export class MountainField implements TerrainFieldView {
     p1.dominantPisteSignedX = dominantPisteSignedX;
     p1.dominantPisteInDivider = dominantPisteInDivider;
     p1.dominantPisteDividerMask = dominantPisteDividerMask;
+    p1.dominantInCutoutChasm = dominantInCutoutChasm;
+    p1.dominantCutoutChasmDepth = dominantCutoutChasmDepth;
     p1.pisteNearCount = pisteNearCount;
     p1.bestProjSpine = bestProjSpine;
     p1.bestProjDistSq = bestProjDistSq;
@@ -598,11 +623,14 @@ export class MountainField implements TerrainFieldView {
     _populateFullPisteColumnOut(
       p1.finalPisteH,
       p1.totalPisteW,
+      p1.materialPisteMask,
       domSp,
       p1.dominantPisteS,
       p1.dominantPisteSignedX,
       p1.dominantPisteInDivider,
       p1.dominantPisteDividerMask,
+      p1.dominantInCutoutChasm,
+      p1.dominantCutoutChasmDepth,
       np,
       out,
     );
@@ -743,7 +771,8 @@ export class MountainField implements TerrainFieldView {
     const secondaryStageId = sec.stageIdx >= 0 ? (this._stageIdTable[sec.stageIdx] ?? null) : null;
     const secondaryStageWeight = secondaryStageId !== null ? sec.weight : 0;
 
-    const onPiste = heightBlendW >= 0.5;
+    const effectivePisteW = _computeEffectivePisteWeight(heightBlendW, p1.materialPisteMask);
+    const onPiste = effectivePisteW >= 0.5;
     let pisteSurfaceType: PisteSurfaceType = 'powder';
     let inDivider = false;
     let dividerMask = 0;
@@ -756,21 +785,29 @@ export class MountainField implements TerrainFieldView {
       dividerMask = p1.dominantPisteDividerMask;
     }
 
-    const inChasmZone =
-      !onPiste &&
-      relief.chasmD > 0.05 &&
-      relief.maxChasmWipeoutDepth > 0 &&
-      relief.chasmRelief < -3.0;
+    const corridorChasm = _isCorridorChasmZone(
+      onPiste,
+      relief.chasmD,
+      relief.maxChasmWipeoutDepth,
+      relief.chasmRelief,
+    );
+    const cutoutChasm = p1.totalPisteW > 0 && p1.dominantInCutoutChasm;
+    const inChasmZone = corridorChasm || cutoutChasm;
 
     out.heightY = heightY;
     out.macroY = macroY;
-    out.pisteWeight = heightBlendW;
+    out.pisteWeight = effectivePisteW;
     out.onPiste = onPiste;
     out.pisteSurfaceType = pisteSurfaceType;
     out.inDivider = inDivider;
     out.dividerMask = dividerMask;
     out.inChasmZone = inChasmZone;
-    out.chasmWipeoutDepth = inChasmZone ? relief.maxChasmWipeoutDepth : 0;
+    out.chasmWipeoutDepth = _resolveChasmWipeoutDepth(
+      corridorChasm,
+      relief.maxChasmWipeoutDepth,
+      cutoutChasm,
+      p1.dominantCutoutChasmDepth,
+    );
     out.chasmRelief = relief.chasmRelief;
     out.chasmDepthBelowSpine = Math.max(0, macroY - heightY);
     out.nearestSpineY = nearestSpineY;

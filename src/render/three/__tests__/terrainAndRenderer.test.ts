@@ -1974,8 +1974,8 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v6 shading + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v6');
+    // Fragment morph-band seam blending + high-craft storybook cel snow v7 shading + triplanar cliffs + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v7');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
@@ -1997,6 +1997,23 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(expandedFrag).toContain('float skySpecFresnel =');
     expect(expandedFrag).toContain('float bankCoolMix =');
     expect(expandedFrag).toContain('float windGlaze =');
+    expect(expandedFrag).toContain('float snowSlopeFade = smoothstep(0.66, 0.82, terrainNy);');
+    expect(expandedFrag).toContain('vec3 triRockGrad = vec3(0.0);');
+    expect(expandedFrag).toContain('vec3 triMacroXY =');
+    expect(expandedFrag).toContain('vec3 triMacroYZ =');
+    expect(expandedFrag).toContain('vec3 granitePerturb = -triRockGrad;');
+    // Verify triplanar sampling is gated strictly inside if (fragCliffRock > 0.01) and frequencies divide NOISE_ORIGIN_MOD_PERIOD/64
+    const cliffGuardIdx = expandedFrag.indexOf('if (fragCliffRock > 0.01)');
+    const triXYIdx = expandedFrag.indexOf('vec3 triMacroXY =');
+    const triYZIdx = expandedFrag.indexOf('vec3 triMacroYZ =');
+    const snowMaskIdx = expandedFrag.indexOf('float snowMask = 1.0 - fragCliffRock;');
+    expect(cliffGuardIdx).toBeGreaterThan(0);
+    expect(triXYIdx).toBeGreaterThan(cliffGuardIdx);
+    expect(triYZIdx).toBeGreaterThan(cliffGuardIdx);
+    expect(snowMaskIdx).toBeGreaterThan(triYZIdx);
+    for (const freq of [0.125, 0.25]) {
+      expect((NOISE_ORIGIN_MOD_PERIOD * freq) % 64).toBe(0);
+    }
     expect(expandedFrag).toContain('vec2 wpMacro =');
     expect(expandedFrag).toContain('float bermBand =');
     expect(expandedFrag).toContain('float cordK = 11.78097245;');

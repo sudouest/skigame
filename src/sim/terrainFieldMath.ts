@@ -14,12 +14,15 @@ import type {
   PisteSurfaceType,
   SideLandscapeSpec,
 } from '../content/types';
-import type {
-  MountainColumnOut,
-  SpineCorridorSideView,
-  SpineProjectionOut,
-  SpineView,
-  TerrainGridSampleOut,
+import {
+  TERRAIN_FLAG_IN_CHASM,
+  TERRAIN_FLAG_IN_DIVIDER,
+  TERRAIN_FLAG_ON_PISTE,
+  type MountainColumnOut,
+  type SpineCorridorSideView,
+  type SpineProjectionOut,
+  type SpineView,
+  type TerrainGridSampleOut,
 } from './contracts';
 
 export const PISTE_LONG_HANDOFF_M = 14;
@@ -350,21 +353,65 @@ export function finalizeCorridorRelief(
   out.maxChasmWipeoutDepth = acc.maxChasmWipeoutDepth;
 }
 
+export function computeEffectivePisteWeight(
+  geometricPisteW: number,
+  materialPisteMask: number,
+): number {
+  return _clamp(geometricPisteW * materialPisteMask, 0, 1);
+}
+
+export function isCorridorChasmZone(
+  onPiste: boolean,
+  chasmD: number,
+  maxChasmWipeoutDepth: number,
+  chasmRelief: number,
+): boolean {
+  return !onPiste && chasmD > 0.05 && maxChasmWipeoutDepth > 0 && chasmRelief < -3.0;
+}
+
+export function resolveChasmWipeoutDepth(
+  corridorChasm: boolean,
+  corridorDepth: number,
+  cutoutChasm: boolean,
+  cutoutDepth: number,
+): number {
+  const cDepth = corridorChasm ? corridorDepth : 0;
+  const cutDepth = cutoutChasm ? cutoutDepth : 0;
+  return cDepth >= cutDepth ? cDepth : cutDepth;
+}
+
+export function packTerrainColumnFlags(
+  onPiste: boolean,
+  inDivider: boolean,
+  inChasmZone: boolean,
+): number {
+  let flags = 0;
+  if (onPiste) flags |= TERRAIN_FLAG_ON_PISTE;
+  if (inDivider) flags |= TERRAIN_FLAG_IN_DIVIDER;
+  if (inChasmZone) flags |= TERRAIN_FLAG_IN_CHASM;
+  return flags;
+}
+
 export function populateFullPisteColumnOut(
   finalPisteH: number,
   totalPisteW: number,
+  materialPisteMask: number,
   domSpine: SpineView,
   domS: number,
   domSignedX: number,
   domInDivider: boolean,
   domDividerMask: number,
+  domInCutoutChasm: boolean,
+  domCutoutChasmDepth: number,
   nearestProj: SpineProjectionOut,
   out: MountainColumnOut,
 ): MountainColumnOut {
+  const effectivePisteW = computeEffectivePisteWeight(totalPisteW, materialPisteMask);
+  const onPiste = effectivePisteW >= 0.5;
   out.heightY = finalPisteH;
   out.macroY = nearestProj.spineY;
-  out.pisteWeight = totalPisteW;
-  out.onPiste = true;
+  out.pisteWeight = effectivePisteW;
+  out.onPiste = onPiste;
   out.pisteSurfaceType = domSpine.evaluatePisteSurfaceWithWidths
     ? domSpine.evaluatePisteSurfaceWithWidths(
         domS,
@@ -375,10 +422,10 @@ export function populateFullPisteColumnOut(
     : domSpine.evaluatePisteSurface(domS, domSignedX);
   out.inDivider = domInDivider;
   out.dividerMask = domDividerMask;
-  out.inChasmZone = false;
-  out.chasmWipeoutDepth = 0;
+  out.inChasmZone = domInCutoutChasm;
+  out.chasmWipeoutDepth = domInCutoutChasm ? domCutoutChasmDepth : 0;
   out.chasmRelief = 0;
-  out.chasmDepthBelowSpine = 0;
+  out.chasmDepthBelowSpine = Math.max(0, nearestProj.spineY - finalPisteH);
   out.nearestSpineY = nearestProj.spineY;
   out.nearestSegmentId = domSpine.id;
   out.nearestStageId = domSpine.stageId;

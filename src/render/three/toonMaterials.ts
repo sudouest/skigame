@@ -121,7 +121,7 @@ export function bindClipmapStoreToMaterial(
  * Creates the single cached 3x1 toon gradient DataTexture ([95, 185, 255])
  * and shared toon materials so CDLOD terrain, props, and beacons share compiled programs.
  *
- * `terrainMaterial` (`terrain-cdlod-snow-toon-v6`) combines:
+ * `terrainMaterial` (`terrain-cdlod-snow-toon-v7`) combines:
  * - Instanced CDLOD vertex displacement via `texelFetch(uHeightTex, ...)` (`R32F`, `NearestFilter`)
  *   with exact Strugar geomorphing (`ivec2(round(aPatchTex.xy))`, `int(round(aPatchTex.z))`, `distXZ`)
  * - Vertex normal reconstruction from `uNormalMaskTex` BEFORE `<defaultnormal_vertex>` so
@@ -129,10 +129,11 @@ export function bindClipmapStoreToMaterial(
  * - Fragment morph-band seam blending (`vMorph > 0.001 && fragLod < 4`) across `uNormalMaskTex`,
  *   `uAlbedoTex` (`SRGBColorSpace`), and `uFlowElevTex`
  * - High-craft storybook folk-tale cel snow shading: soft-knee 3-band cerulean/pastel-blue/ivory cel
- *   terminators, crisp cel-ribbon specular on wind-glazed crusts and corduroy crests, clean graphic
- *   ivory piste vs pastel-blue snowbanks, flowing calligraphic wind contour strokes, flat gouache
- *   paper-tooth micro-texture, sparse diamond-star crystal sparkle, glacier ice depth parallax, and
- *   alpine-tinted snow-dusted cliffs.
+ *   terminators, slope-faded planar snow patterns (`snowSlopeFade`) keeping steep snow walls smooth,
+ *   crisp cel-ribbon specular on wind-glazed crusts and corduroy crests, clean graphic ivory piste vs
+ *   pastel-blue snowbanks, flowing calligraphic wind contour strokes, flat gouache paper-tooth
+ *   micro-texture, sparse diamond-star crystal sparkle, glacier ice depth parallax, and
+ *   rebase-invariant triplanar stratified alpine granite cliffs (`triRockGrad`).
  */
 export function createSharedToonMaterials(gfx: GraphicsUtils): SharedToonMaterials {
   const gradientData = new Uint8Array([
@@ -630,24 +631,57 @@ float rockFullNy = 0.78;
 vec3 rockBaseNoise = terrainNoiseGrad(pWorld * 0.0625);
 vec3 rockDetailNoise = terrainNoiseGrad(pWorld * 0.25);
 float strataWave = sin(absYWorld * 0.78539816 + rockBaseNoise.x * 3.2);
-float strataFine = sin(absYWorld * 2.35619449 + rockDetailNoise.x * 2.4);
 float rockLipJitter = (rockDetailNoise.x - 0.5) * 0.035 + strataWave * 0.015;
 float lipEdgeGate = smoothstep(rockFullNy - 0.02, rockStartNy, terrainNy);
 float fragCliffRock = (1.0 - smoothstep(rockFullNy, rockStartNy, terrainNy + rockLipJitter * lipEdgeGate)) * offPisteRockMask;
 
 vec3 rockAlbedo = mix(uCliffColor, uCliffColor * vec3(0.86, 0.96, 1.12), 0.35);
+vec3 triRockGrad = vec3(0.0);
 if (fragCliffRock > 0.01) {
+  vec3 triW = max(abs(worldNorm) - vec3(0.22), vec3(0.001));
+  triW *= triW;
+  triW /= (triW.x + triW.y + triW.z);
+
+  // Exact 1/16-multiple frequencies (0.125, 0.25) divide NOISE_ORIGIN_MOD_PERIOD (1024) into
+  // integer multiples of terrainHash21's 64-cell wrap -> 0-pixel seams across 128 m rebases.
+  vec3 triMacroXZ = terrainNoiseGrad(pWorld * 0.125 + vec2(3.0, 19.0));
+  vec3 triMacroXY = terrainNoiseGrad(vec2(pWorld.x * 0.125, absYWorld * 0.25) + vec2(11.0, 5.0));
+  vec3 triMacroYZ = terrainNoiseGrad(vec2(pWorld.y * 0.125, absYWorld * 0.25) + vec2(23.0, 17.0));
+  vec3 triDetailXY = terrainNoiseGrad(vec2(pWorld.x * 0.25, absYWorld * 0.25) + vec2(31.0, 13.0));
+  vec3 triDetailYZ = terrainNoiseGrad(vec2(pWorld.y * 0.25, absYWorld * 0.25) + vec2(43.0, 7.0));
+
+  float triMacroVal = triMacroXZ.x * triW.y + triMacroXY.x * triW.z + triMacroYZ.x * triW.x;
+  float triDetailVal = rockDetailNoise.x * triW.y + triDetailXY.x * triW.z + triDetailYZ.x * triW.x;
+
+  vec3 triMacroGrad =
+    vec3(triMacroXZ.y * 0.125, 0.0, triMacroXZ.z * 0.125) * triW.y +
+    vec3(triMacroXY.y * 0.125, triMacroXY.z * 0.25, 0.0) * triW.z +
+    vec3(0.0, triMacroYZ.z * 0.25, triMacroYZ.y * 0.125) * triW.x;
+  vec3 triDetailGrad =
+    vec3(rockDetailNoise.y * 0.25, 0.0, rockDetailNoise.z * 0.25) * triW.y +
+    vec3(triDetailXY.y * 0.25, triDetailXY.z * 0.25, 0.0) * triW.z +
+    vec3(0.0, triDetailYZ.z * 0.25, triDetailYZ.y * 0.25) * triW.x;
+
+  float strataPhase1 = absYWorld * 0.78539816 + triMacroVal * 2.8;
+  float strataPhase2 = absYWorld * 2.35619449 + triDetailVal * 2.2;
+  float triStrataWave = sin(strataPhase1);
+  float triStrataFine = sin(strataPhase2);
+  float dStrataY = cos(strataPhase1) * (0.78539816 * 0.65)
+                 + cos(strataPhase2) * (2.35619449 * 0.25);
+  triRockGrad = triMacroGrad * 2.0 + triDetailGrad * 1.35 + vec3(0.0, dStrataY * 0.32, 0.0);
+
   float chasmRockDark = 1.0 - clamp(max(0.0, -relElev - 4.0) / 36.0, 0.0, 0.35);
-  float strataLedge = smoothstep(-0.35, 0.55, strataWave) * 0.14 - 0.06;
-  float crevice = smoothstep(0.65, 0.95, -strataFine) * 0.18;
-  float blockShade = (rockDetailNoise.x - 0.5) * 0.12;
-  float graniteShade = clamp(1.0 + strataLedge + blockShade - crevice, 0.68, 1.18) * chasmRockDark;
+  float strataLedge = smoothstep(-0.35, 0.55, triStrataWave) * 0.16 - 0.07;
+  float crevice = smoothstep(0.60, 0.94, -triStrataFine) * 0.20;
+  float blockShade = (triMacroVal - 0.5) * 0.14 + (triDetailVal - 0.5) * 0.12;
+  float graniteShade = clamp(1.0 + strataLedge + blockShade - crevice, 0.66, 1.20) * chasmRockDark;
   rockAlbedo *= graniteShade;
-  float ledgeDust = smoothstep(0.48, 0.84, strataWave) * smoothstep(0.55, 0.84, terrainNy) * 0.38;
+  float ledgeDust = smoothstep(0.48, 0.84, triStrataWave) * smoothstep(0.55, 0.84, terrainNy) * 0.38;
   rockAlbedo = mix(rockAlbedo, vec3(0.92, 0.96, 1.0), ledgeDust * (1.0 - fragCliffRock * 0.35));
 }
 
 float snowMask = 1.0 - fragCliffRock;
+float snowSlopeFade = smoothstep(0.66, 0.82, terrainNy);
 float snowRelief = 0.0;
 vec3 snowTroughTint = mix(uShadowSnowTint, vec3(0.74, 0.88, 1.0), 0.35);
 vec3 driftWarp = terrainNoiseGrad(pWorld * 0.0625 + vec2(7.0, 13.0));
@@ -662,7 +696,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * bankPastelTint, bank
 float macroFade = (1.0 - smoothstep(110.0, 220.0, viewDist))
   * mix(1.0, 0.24, smoothstep(0.25, 0.85, pisteW))
   * (1.0 - iceW * 0.85)
-  * snowMask;
+  * snowMask
+  * snowSlopeFade;
 vec2 macroDriftGradXZ = vec2(0.0);
 if (macroFade > 0.005) {
   vec2 warpOffset = vec2(driftWarp.x - 0.5, rockBaseNoise.x - 0.5) * 0.42;
@@ -696,7 +731,8 @@ float corduroyFade = (1.0 - smoothstep(24.0, 72.0, viewDist))
   * smoothstep(0.2, 0.65, pisteW)
   * (1.0 - iceW)
   * (1.0 - smoothstep(0.55, 0.85, powderW))
-  * snowMask;
+  * snowMask
+  * snowSlopeFade;
 float corduroySlope = 0.0;
 float corduroyCrest = 0.0;
 if (corduroyFade > 0.005) {
@@ -733,7 +769,7 @@ if (corduroyFade > 0.005) {
 }
 
 // D. Soft hand-sculpted wind sastrugi drifts (rational wind frame for exact 1024m wrap)
-float sastrugiFade = (1.0 - smoothstep(38.0, 120.0, viewDist)) * max(max(1.0 - smoothstep(0.2, 0.8, pisteW), powderW * 0.65), bermBand * 0.85) * (1.0 - iceW) * snowMask;
+float sastrugiFade = (1.0 - smoothstep(38.0, 120.0, viewDist)) * max(max(1.0 - smoothstep(0.2, 0.8, pisteW), powderW * 0.65), bermBand * 0.85) * (1.0 - iceW) * snowMask * snowSlopeFade;
 vec2 sastrugiGradXZ = vec2(0.0);
 if (sastrugiFade > 0.005) {
   vec2 wp1 = vec2(
@@ -758,7 +794,7 @@ if (sastrugiFade > 0.005) {
 }
 
 // E. Flat gouache paper-tooth micro-texture (1.0 & 2.0 cycles/m, zero bumpy 3D normals)
-float microFade = (1.0 - smoothstep(14.0, 34.0, viewDist)) * (1.0 - iceW * 0.75) * snowMask;
+float microFade = (1.0 - smoothstep(14.0, 34.0, viewDist)) * (1.0 - iceW * 0.75) * snowMask * snowSlopeFade;
 if (microFade > 0.005) {
   float microAA1 = clamp(1.0 - worldPixStep * 2.2, 0.0, 1.0);
   float microAA2 = clamp(1.0 - worldPixStep * 4.4, 0.0, 1.0);
@@ -770,7 +806,7 @@ if (microFade > 0.005) {
 
 // G. Subtle storybook flowing pastel-blue wind contour strokes (Concept Art Images 1 & 2, exact 1024m wrap invariant)
 float windContourDist = smoothstep(5.0, 14.0, viewDist) * (1.0 - smoothstep(55.0, 115.0, viewDist));
-float windContourZone = mix(1.0, 0.14, smoothstep(0.18, 0.78, pisteW)) * (1.0 - iceW) * snowMask;
+float windContourZone = mix(1.0, 0.14, smoothstep(0.18, 0.78, pisteW)) * (1.0 - iceW) * snowMask * snowSlopeFade;
 float windContourMask = 0.0;
 if (windContourDist * windContourZone > 0.01) {
   vec2 wpContour = vec2(
@@ -868,13 +904,10 @@ worldPerturb -= vec3(macroDriftGradXZ.x, 0.0, macroDriftGradXZ.y) * 0.18;
 worldPerturb -= vec3(sastrugiGradXZ.x, 0.0, sastrugiGradXZ.y) * 0.26;
 worldPerturb -= vec3(iceGradXZ.x, 0.0, iceGradXZ.y) * 0.16;
 
-// World-space stratified granite cliff normals (zero low-poly dFdx x dFdy triangle faceting)
+// World-space triplanar stratified granite cliff normals (zero vertical stretching or triangle faceting)
 if (fragCliffRock > 0.01) {
   float rockDistFade = 1.0 - smoothstep(80.0, 240.0, viewDist);
-  float dStrataY = cos(absYWorld * 0.78539816 + rockBaseNoise.x * 3.2) * 0.78539816 * 0.65
-                 + cos(absYWorld * 2.35619449 + rockDetailNoise.x * 2.4) * 2.35619449 * 0.25;
-  vec2 rockGradXZ = rockBaseNoise.yz * 0.0625 * 2.2 + rockDetailNoise.yz * 0.25 * 1.4;
-  vec3 granitePerturb = vec3(-rockGradXZ.x, -dStrataY * 0.32, -rockGradXZ.y);
+  vec3 granitePerturb = -triRockGrad;
   granitePerturb -= worldNorm * dot(granitePerturb, worldNorm);
   worldPerturb += granitePerturb * (fragCliffRock * 0.58 * rockDistFade);
 }
@@ -908,7 +941,7 @@ outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
 #include <opaque_fragment>`,
         );
     };
-    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v6';
+    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v7';
   };
 
   const terrainMaterial = new THREE.MeshToonMaterial({

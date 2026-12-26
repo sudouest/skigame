@@ -339,6 +339,12 @@ export interface PisteHeightOut {
   dividerHalfWidth: number;
   inDivider: boolean;
   dividerMask: number;
+  /** Material/piste-coverage mask in [0, 1]. Default 1.0; 0.0 on steep rock gorge cutouts. */
+  surfacePisteMask: number;
+  /** True inside a carved piste-interior chasm (e.g., snowBridge gorge cutout). */
+  inCutoutChasm: boolean;
+  /** Relative drop depth (m) for cutout chasm wipeout detection (0 when not in cutout chasm). */
+  cutoutChasmDepth: number;
 }
 
 export function createPisteHeightOut(): PisteHeightOut {
@@ -347,6 +353,9 @@ export function createPisteHeightOut(): PisteHeightOut {
     dividerHalfWidth: 0,
     inDivider: false,
     dividerMask: 0,
+    surfacePisteMask: 1,
+    inCutoutChasm: false,
+    cutoutChasmDepth: 0,
   };
 }
 

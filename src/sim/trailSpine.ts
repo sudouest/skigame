@@ -1080,6 +1080,9 @@ export class TrailSpine implements SpineView {
     inDivider: false,
     dividerMask: 0,
     isInnerFork: false,
+    surfacePisteMask: 1,
+    inCutoutChasm: false,
+    cutoutChasmDepth: 0,
   };
 
   constructor(config: TrailSpineConfig) {
@@ -2381,6 +2384,9 @@ export class TrailSpine implements SpineView {
     out.dividerHalfWidth = divHw;
     out.inDivider = this.localHeightScratch.inDivider;
     out.dividerMask = this.localHeightScratch.dividerMask;
+    out.surfacePisteMask = this.localHeightScratch.surfacePisteMask;
+    out.inCutoutChasm = this.localHeightScratch.inCutoutChasm;
+    out.cutoutChasmDepth = this.localHeightScratch.cutoutChasmDepth;
   }
 
   sampleHalfWidths(
@@ -2462,7 +2468,7 @@ export class TrailSpine implements SpineView {
       if (kT > 0.25 && xOut > hw * 0.82) {
         return 'powder';
       }
-    } else if (this.pisteFeatureKind === 'snowBridge' && absX <= hw && s >= 77 && s <= 94) {
+    } else if (this.pisteFeatureKind === 'snowBridge' && absX <= hw && s >= 78.5 && s <= 92.5) {
       return 'ice';
     }
     return 'packed';
@@ -2548,6 +2554,9 @@ export class TrailSpine implements SpineView {
     }
 
     let bumpDamp = 1;
+    let surfacePisteMask = 1;
+    let inCutoutChasm = false;
+    let cutoutChasmDepth = 0;
     if (this.pisteFeatureKind === 'halfpipe') {
       const env = this.sampleFeatureEnvelope(s, 22);
       if (env > 1e-6) {
@@ -2586,9 +2595,17 @@ export class TrailSpine implements SpineView {
         bumpDamp = 1 - 0.8 * env;
       }
     } else if (this.pisteFeatureKind === 'snowBridge') {
-      const gorgeEnv = smootherstep(71, 78, s) * (1 - smootherstep(93, 100, s));
-      if (gorgeEnv > 1e-6) {
-        h -= 11.5 * gorgeEnv;
+      if (s > 71 && s < 100) {
+        const gorgeEnv = smootherstep(71, 78, s) * (1 - smootherstep(93, 100, s));
+        if (gorgeEnv > 1e-6) {
+          h -= 11.5 * gorgeEnv;
+        }
+        const inWallLead = smootherstep(71.2, 72.5, s) * (1 - smootherstep(77.6, 78.6, s));
+        const inWallExit = smootherstep(92.4, 93.4, s) * (1 - smootherstep(98.5, 99.8, s));
+        const gorgeWallMask = clamp(inWallLead + inWallExit, 0, 1);
+        surfacePisteMask = 1 - gorgeWallMask;
+        inCutoutChasm = gorgeEnv > 0.02 || gorgeWallMask > 0.05;
+        cutoutChasmDepth = gorgeEnv > 0.35 ? 9.5 : 0;
       }
       const approachFlat = smootherstep(56, 66, s) * (1 - smootherstep(104, 114, s));
       bumpDamp = 1 - approachFlat;
@@ -2610,6 +2627,9 @@ export class TrailSpine implements SpineView {
     this.localHeightScratch.inCorridor = absX <= hw && !inDivider;
     this.localHeightScratch.inDivider = inDivider;
     this.localHeightScratch.dividerMask = dividerMask;
+    this.localHeightScratch.surfacePisteMask = surfacePisteMask;
+    this.localHeightScratch.inCutoutChasm = inCutoutChasm;
+    this.localHeightScratch.cutoutChasmDepth = cutoutChasmDepth;
     return h;
   }
 

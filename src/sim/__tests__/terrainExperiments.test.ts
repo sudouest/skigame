@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
 import { getStageDef } from '../../content/stages';
 import type { TerrainExperimentSpec } from '../../content/types';
-import { createMutablePlayerIntent } from '../contracts';
 import {
+  createMountainColumnOut,
   createMountainSampleOut,
+  createMutablePlayerIntent,
+  createPisteHeightOut,
   createSpineFrameOut,
   createTerrainGridSampleOut,
+  TERRAIN_FLAG_IN_CHASM,
+  TERRAIN_FLAG_ON_PISTE,
 } from '../contracts';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
@@ -80,8 +84,8 @@ describe('terrain geometry experiment spikes', () => {
       seamYawRad: 0,
       allowIslandDivider: false,
     });
-    const baseOut = { heightY: 0, dividerHalfWidth: 0, inDivider: false, dividerMask: 0 };
-    const expOut = { heightY: 0, dividerHalfWidth: 0, inDivider: false, dividerMask: 0 };
+    const baseOut = createPisteHeightOut();
+    const expOut = createPisteHeightOut();
 
     const specs: TerrainExperimentSpec[] = [
       { kind: 'halfpipe' },
@@ -350,5 +354,171 @@ describe('terrain geometry experiment spikes', () => {
     expect(finalState.carriedCount).toBeGreaterThanOrEqual(2);
     expect(finalState.surfaceSample.s).toBeGreaterThan(104);
     sim.dispose();
+  });
+
+  it('classifies snowBridge gorge walls as rock chasm cutouts, tight ice floor as on-piste chasm, and halfpipe walls as snow', () => {
+    const bridgeSp = makeSpine('sunny-blue', 3072, {
+      kind: 'snowBridge',
+      offsetX: -4.8,
+      withJumpOption: true,
+    });
+    const bridgeField = makeField(bridgeSp);
+    const frame = createSpineFrameOut();
+    const sample = createMountainSampleOut();
+    const col = createMountainColumnOut();
+
+    // Gorge walls (lead s=74.5 and exit s=96.5): rock cutout, off-piste material, inside chasm
+    for (const wallS of [74.5, 96.5]) {
+      bridgeSp.sampleSpineFrame(wallS, frame);
+      bridgeField.evaluate(frame.posX, frame.posZ, sample);
+      bridgeField.evaluateColumn(frame.posX, frame.posZ, col);
+      expect(sample.onPiste, `wall s=${wallS} onPiste`).toBe(false);
+      expect(sample.pisteWeight, `wall s=${wallS} pisteWeight`).toBeLessThan(0.05);
+      expect(sample.normalY, `wall s=${wallS} normalY`).toBeLessThan(0.72);
+      expect(sample.surfaceType, `wall s=${wallS} surfaceType`).toBe('rock');
+      expect(sample.inChasmZone, `wall s=${wallS} inChasmZone`).toBe(true);
+      expect(sample.chasmWipeoutDepth, `wall s=${wallS} chasmWipeoutDepth`).toBeGreaterThanOrEqual(9);
+      expect(sample.chasmDepthBelowSpine, `wall s=${wallS} depthBelowSpine`).toBeGreaterThan(2);
+      // Verify evaluateColumn (general finalizeColumnMetadata path) matches isFull fast path
+      expect(col.onPiste).toBe(sample.onPiste);
+      expect(col.pisteWeight).toBeCloseTo(sample.pisteWeight, 5);
+      expect(col.inChasmZone).toBe(sample.inChasmZone);
+      expect(col.chasmWipeoutDepth).toBe(sample.chasmWipeoutDepth);
+      expect(sample.chasmDepthBelowSpine).toBeCloseTo(Math.max(0, sample.macroY - sample.heightY), 5);
+      expect(col.chasmDepthBelowSpine).toBeCloseTo(Math.max(0, col.macroY - col.heightY), 5);
+      expect(col.chasmDepthBelowSpine).toBeGreaterThan(2);
+    }
+
+    // Gorge rim lip (s=72.2): inChasmZone=true prevents floating scenery trees, but chasmWipeoutDepth=0 avoids premature wipeout
+    bridgeSp.sampleSpineFrame(72.2, frame);
+    bridgeField.evaluate(frame.posX, frame.posZ, sample);
+    expect(sample.inChasmZone).toBe(true);
+    expect(sample.chasmWipeoutDepth).toBe(0);
+
+    // Tight turquoise ice basin floor (s=85, plus boundary check at 78.5..92.5)
+    bridgeSp.sampleSpineFrame(85, frame);
+    bridgeField.evaluate(frame.posX, frame.posZ, sample);
+    bridgeField.evaluateColumn(frame.posX, frame.posZ, col);
+    expect(sample.onPiste).toBe(true);
+    expect(sample.pisteWeight).toBeCloseTo(1, 4);
+    expect(sample.surfaceType).toBe('ice');
+    expect(sample.normalY).toBeGreaterThan(0.9);
+    expect(sample.inChasmZone).toBe(true);
+    expect(sample.chasmWipeoutDepth).toBeGreaterThanOrEqual(9);
+    expect(sample.chasmDepthBelowSpine).toBeGreaterThan(10);
+    expect(col.onPiste).toBe(true);
+    expect(col.inChasmZone).toBe(true);
+    expect(col.chasmWipeoutDepth).toBe(sample.chasmWipeoutDepth);
+
+    expect(bridgeSp.evaluatePisteSurface(78.0, 0)).not.toBe('ice');
+    expect(bridgeSp.evaluatePisteSurface(78.5, 0)).toBe('ice');
+    expect(bridgeSp.evaluatePisteSurface(92.5, 0)).toBe('ice');
+    expect(bridgeSp.evaluatePisteSurface(93.0, 0)).not.toBe('ice');
+
+    // Approaches outside gorge remain normal on-piste non-chasm snow
+    for (const flatS of [60, 110]) {
+      bridgeSp.sampleSpineFrame(flatS, frame);
+      bridgeField.evaluate(frame.posX, frame.posZ, sample);
+      expect(sample.onPiste).toBe(true);
+      expect(sample.pisteWeight).toBeCloseTo(1, 5);
+      expect(sample.inChasmZone).toBe(false);
+      expect(sample.chasmWipeoutDepth).toBe(0);
+      expect(sample.surfaceType).toBe('packed');
+    }
+
+    // Halfpipe snow walls stay 100% on-piste non-rock snow
+    const pipeSp = makeSpine('sunny-blue', 1042, { kind: 'halfpipe' });
+    const pipeField = makeField(pipeSp);
+    for (let s = 40; s <= 160; s += 20) {
+      pipeSp.sampleSpineFrame(s, frame);
+      for (const x of [-9, -6, 0, 6, 9]) {
+        const wx = frame.posX + x * frame.rightX;
+        const wz = frame.posZ + x * frame.rightZ;
+        pipeField.evaluate(wx, wz, sample);
+        expect(sample.onPiste, `halfpipe s=${s} x=${x} onPiste`).toBe(true);
+        expect(sample.surfaceType, `halfpipe s=${s} x=${x} surfaceType`).not.toBe('rock');
+        expect(sample.inChasmZone, `halfpipe s=${s} x=${x} inChasmZone`).toBe(false);
+      }
+    }
+  });
+
+  it('maintains bit-for-bit 1D Z-strip TerrainStripEvaluator vs MountainField.evaluate() parity across snowBridge s in [60, 110]', () => {
+    const sp = makeSpine('sunny-blue', 3072, {
+      kind: 'snowBridge',
+      offsetX: -4.8,
+      withJumpOption: true,
+    });
+    const field = makeField(sp);
+    const frame60 = createSpineFrameOut();
+    const frame85 = createSpineFrameOut();
+    const frame110 = createSpineFrameOut();
+    sp.sampleSpineFrame(60, frame60);
+    sp.sampleSpineFrame(85, frame85);
+    sp.sampleSpineFrame(110, frame110);
+
+    const zMin = Math.floor(Math.min(frame60.posZ, frame110.posZ)) - 2;
+    const zMax = Math.ceil(Math.max(frame60.posZ, frame110.posZ)) + 2;
+    const rows = Math.min(256, zMax - zMin + 1);
+    const stepM = 1.0;
+    const strip = createTerrainGridSampleOut(1, rows);
+    const sample = createMountainSampleOut();
+
+    // Test both interior isFull strip (centerline) and outer-shoulder general-path strip
+    const xOffsets = [0, frame85.halfWidth + 3.5];
+    let sawCenterWall = false;
+    let sawCenterIce = false;
+    let sawCenterApproach = false;
+    let sawShoulderChasm = false;
+
+    for (const xOff of xOffsets) {
+      const stripWx = Math.round(frame85.posX + xOff * frame85.rightX);
+      field.sampleColumnGrid(stripWx, zMin, 1, rows, stepM, 0, strip, true);
+
+      for (let r = 0; r < rows; r++) {
+        const wz = zMin + r * stepM;
+        field.evaluate(stripWx, wz, sample);
+        if (sample.nearestS < 60 || sample.nearestS > 110) continue;
+
+        const stripOnPiste = (strip.flags[r]! & TERRAIN_FLAG_ON_PISTE) !== 0;
+        const stripInChasm = (strip.flags[r]! & TERRAIN_FLAG_IN_CHASM) !== 0;
+
+        expect(stripOnPiste, `xOff=${xOff} s=${sample.nearestS.toFixed(1)} onPiste`).toBe(
+          sample.onPiste,
+        );
+        expect(stripInChasm, `xOff=${xOff} s=${sample.nearestS.toFixed(1)} inChasmZone`).toBe(
+          sample.inChasmZone,
+        );
+        expect(strip.pisteWeight[r]!, `xOff=${xOff} s=${sample.nearestS.toFixed(1)} pisteW`).toBeCloseTo(
+          sample.pisteWeight,
+          4,
+        );
+        const expectedIce = sample.pisteSurfaceType === 'ice' ? sample.pisteWeight : 0;
+        expect(strip.iceWeight[r]!, `xOff=${xOff} s=${sample.nearestS.toFixed(1)} iceW`).toBeCloseTo(
+          expectedIce,
+          4,
+        );
+        const heightTol = xOff === 0 ? 0.01 : 0.15;
+        expect(Math.abs(strip.heights[r]! - sample.heightY)).toBeLessThan(heightTol);
+
+        if (xOff === 0) {
+          if (!sample.onPiste && sample.inChasmZone && sample.surfaceType === 'rock') {
+            sawCenterWall = true;
+          }
+          if (sample.onPiste && sample.inChasmZone && sample.surfaceType === 'ice') {
+            sawCenterIce = true;
+          }
+          if (sample.onPiste && !sample.inChasmZone) {
+            sawCenterApproach = true;
+          }
+        } else if (sample.inChasmZone && !sample.onPiste && sample.pisteWeight < 0.5) {
+          sawShoulderChasm = true;
+        }
+      }
+    }
+
+    expect(sawCenterWall).toBe(true);
+    expect(sawCenterIce).toBe(true);
+    expect(sawCenterApproach).toBe(true);
+    expect(sawShoulderChasm).toBe(true);
   });
 });

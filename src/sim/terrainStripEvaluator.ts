@@ -2,9 +2,6 @@ import { clamp, lerp, smootherstep, smoothstep } from '../core/math';
 import {
   createPisteHeightOut,
   createSpineProjectionOut,
-  TERRAIN_FLAG_IN_CHASM,
-  TERRAIN_FLAG_IN_DIVIDER,
-  TERRAIN_FLAG_ON_PISTE,
   type PisteHeightOut,
   type SpineProjectionOut,
   type SpineView,
@@ -13,11 +10,13 @@ import {
 import {
   applyTerraceShaping,
   computeCorridorSmoothDenom,
+  computeEffectivePisteWeight,
   computePisteHeightBlendW,
   evaluateAlpineUndulation,
   evaluateOuterValleyRim,
   evaluateRimModulation,
   evaluateSideModulation,
+  isCorridorChasmZone,
   MACRO_DOWN_EXT_R0_SQ,
   MACRO_EDGE_SMOOTH_SQ,
   MACRO_FAR_BLEND_START_SQ,
@@ -27,6 +26,7 @@ import {
   MACRO_WIN_OUT_M,
   MACRO_WIN_OUT_SQ,
   OUTER_RIM_START_M,
+  packTerrainColumnFlags,
   PISTE_BARRIER_EPS,
   PISTE_GRID_AABB_PAD_M,
   PISTE_LONG_HANDOFF_M,
@@ -48,11 +48,14 @@ const _smootherstep = smootherstep;
 const _smoothstep = smoothstep;
 const _applyTerraceShaping = applyTerraceShaping;
 const _computeCorridorSmoothDenom = computeCorridorSmoothDenom;
+const _computeEffectivePisteWeight = computeEffectivePisteWeight;
 const _computePisteHeightBlendW = computePisteHeightBlendW;
 const _evaluateAlpineUndulation = evaluateAlpineUndulation;
 const _evaluateOuterValleyRim = evaluateOuterValleyRim;
 const _evaluateRimModulation = evaluateRimModulation;
 const _evaluateSideModulation = evaluateSideModulation;
+const _isCorridorChasmZone = isCorridorChasmZone;
+const _packTerrainColumnFlags = packTerrainColumnFlags;
 const _resolveLandscape = resolveLandscape;
 const _writeGridTexelSurfaceWeights = writeGridTexelSurfaceWeights;
 const _MACRO_DOWN_EXT_R0_SQ = MACRO_DOWN_EXT_R0_SQ;
@@ -77,6 +80,7 @@ export class TerrainStripEvaluator {
   private readonly stripHasPiste = new Uint8Array(256);
   private readonly stripFinalPisteH = new Float64Array(256);
   private readonly stripTotalPisteW = new Float64Array(256);
+  private readonly stripMaterialPisteMask = new Float64Array(256);
   private readonly stripOneMinusRelief = new Float64Array(256);
   private readonly stripDomSpine: (SpineView | null)[] = new Array(256).fill(null);
   private readonly stripDomS = new Float64Array(256);
@@ -89,6 +93,7 @@ export class TerrainStripEvaluator {
   private readonly stripDomFwdZ = new Float64Array(256);
   private readonly stripDomInDiv = new Uint8Array(256);
   private readonly stripDomDivMask = new Float32Array(256);
+  private readonly stripDomInCutoutChasm = new Uint8Array(256);
 
   private readonly stripPosD = new Float64Array(256);
   private readonly stripPosW = new Float64Array(256);
@@ -139,8 +144,10 @@ export class TerrainStripEvaluator {
 
   private readonly stripFullCount = new Uint8Array(256);
   private readonly stripFullHSum = new Float64Array(256);
+  private readonly stripFullMaskSum = new Float64Array(256);
   private readonly stripBarrierWSum = new Float64Array(256);
   private readonly stripBarrierHSum = new Float64Array(256);
+  private readonly stripBarrierMaskSum = new Float64Array(256);
   private readonly stripOneMinusTotalW = new Float64Array(256);
   private readonly stripMaxPisteW = new Float64Array(256);
   private readonly stripDomAbsX = new Float64Array(256);
@@ -172,6 +179,7 @@ export class TerrainStripEvaluator {
     const hasPisteArr = this.stripHasPiste;
     const finalPisteHArr = this.stripFinalPisteH;
     const totalPisteWArr = this.stripTotalPisteW;
+    const materialMaskArr = this.stripMaterialPisteMask;
     const oneMinusRelArr = this.stripOneMinusRelief;
     const domSpineArr = this.stripDomSpine;
     const domSArr = this.stripDomS;
@@ -184,10 +192,13 @@ export class TerrainStripEvaluator {
     const domFwdZArr = this.stripDomFwdZ;
     const domInDivArr = this.stripDomInDiv;
     const domDivMaskArr = this.stripDomDivMask;
+    const domInCutoutChasmArr = this.stripDomInCutoutChasm;
     const fullCountArr = this.stripFullCount;
     const fullHSumArr = this.stripFullHSum;
+    const fullMaskSumArr = this.stripFullMaskSum;
     const barrierWSumArr = this.stripBarrierWSum;
     const barrierHSumArr = this.stripBarrierHSum;
+    const barrierMaskSumArr = this.stripBarrierMaskSum;
     const oneMinusTotArr = this.stripOneMinusTotalW;
     const maxPisteWArr = this.stripMaxPisteW;
     const domAbsXArr = this.stripDomAbsX;
@@ -196,12 +207,16 @@ export class TerrainStripEvaluator {
       isFull[t] = 0;
       hasPisteArr[t] = 0;
       totalPisteWArr[t] = 0;
+      materialMaskArr[t] = 1;
       oneMinusRelArr[t] = 1;
       domSpineArr[t] = null;
+      domInCutoutChasmArr[t] = 0;
       fullCountArr[t] = 0;
       fullHSumArr[t] = 0;
+      fullMaskSumArr[t] = 0;
       barrierWSumArr[t] = 0;
       barrierHSumArr[t] = 0;
+      barrierMaskSumArr[t] = 0;
       oneMinusTotArr[t] = 1;
       maxPisteWArr[t] = 0;
       domAbsXArr[t] = Infinity;
@@ -293,6 +308,7 @@ export class TerrainStripEvaluator {
             proj.longExt !== 0 ? proj.longExt * Math.tan(_clamp(proj.pitchRad, -1.2, 1.2)) : 0;
           sp.evaluatePisteHeight(proj.s, proj.signedX, pisteOut);
           const pisteH = pisteOut.heightY + extDeltaY;
+          const surfMask = pisteOut.surfacePisteMask;
 
           const coreW =
             (1 - _smootherstep(proj.halfWidth * 0.25, proj.halfWidth + blendW, absSignedX)) *
@@ -300,10 +316,12 @@ export class TerrainStripEvaluator {
           if (coreW >= 1 - 1e-9) {
             fullCountArr[t] = fullCountArr[t]! + 1;
             fullHSumArr[t] = fullHSumArr[t]! + pisteH;
+            fullMaskSumArr[t] = fullMaskSumArr[t]! + surfMask;
           } else {
             const phi = pisteW / (1 - coreW + _PISTE_BARRIER_EPS);
             barrierWSumArr[t] = barrierWSumArr[t]! + phi;
             barrierHSumArr[t] = barrierHSumArr[t]! + phi * pisteH;
+            barrierMaskSumArr[t] = barrierMaskSumArr[t]! + phi * surfMask;
           }
           oneMinusTotArr[t] = oneMinusTotArr[t]! * (1 - pisteW);
 
@@ -324,6 +342,7 @@ export class TerrainStripEvaluator {
             domFwdZArr[t] = proj.forwardZ;
             domInDivArr[t] = pisteOut.inDivider ? 1 : 0;
             domDivMaskArr[t] = pisteOut.dividerMask;
+            domInCutoutChasmArr[t] = pisteOut.inCutoutChasm ? 1 : 0;
           }
         }
       }
@@ -337,6 +356,7 @@ export class TerrainStripEvaluator {
       if (fc > 0 || bw > 1e-12) {
         hasPisteArr[t] = 1;
         finalPisteHArr[t] = fc > 0 ? fullHSumArr[t]! / fc : barrierHSumArr[t]! / bw;
+        materialMaskArr[t] = fc > 0 ? fullMaskSumArr[t]! / fc : barrierMaskSumArr[t]! / bw;
       }
       if (tw >= 1 - 1e-6 && domSpineArr[t] !== null) {
         isFull[t] = 1;
@@ -617,7 +637,8 @@ export class TerrainStripEvaluator {
         const domSp = domSpineArr[t]!;
         const heightY = finalPisteHArr[t]!;
         const macroY = domSpineYArr[t]!;
-        const pw = _clamp(totalPisteWArr[t]!, 0, 1);
+        const pw = _computeEffectivePisteWeight(totalPisteWArr[t]!, materialMaskArr[t]!);
+        const onPiste = pw >= 0.5;
 
         out.heights[t] = heightY + oy - blockOriginY;
         out.macroY[t] = macroY + oy - blockOriginY;
@@ -652,9 +673,11 @@ export class TerrainStripEvaluator {
         out.secondaryStageIdx[t] = primIdx;
         out.secondaryStageWeightU8[t] = 0;
 
-        let flags = TERRAIN_FLAG_ON_PISTE;
-        if (domInDivArr[t] !== 0) flags |= TERRAIN_FLAG_IN_DIVIDER;
-        out.flags[t] = flags;
+        out.flags[t] = _packTerrainColumnFlags(
+          onPiste,
+          domInDivArr[t]! !== 0,
+          domInCutoutChasmArr[t]! !== 0,
+        );
         continue;
       }
 
@@ -721,9 +744,9 @@ export class TerrainStripEvaluator {
         offPisteDist = minEdgeDist < 1e6 ? minEdgeDist : 100;
       }
 
-      const pw = _clamp(heightBlendW, 0, 1);
+      const pw = _computeEffectivePisteWeight(heightBlendW, materialMaskArr[t]!);
       out.pisteWeight[t] = pw;
-      const onPiste = heightBlendW >= 0.5;
+      const onPiste = pw >= 0.5;
       let divMask = 0;
       let inDiv = false;
       if (totalPisteW > 0 && domSp !== null) {
@@ -776,12 +799,10 @@ export class TerrainStripEvaluator {
       out.secondaryStageIdx[t] = secW > 0 ? secIdx : primIdx;
       out.secondaryStageWeightU8[t] = (secW * 255 + 0.5) | 0;
 
-      const inChasmZone = !onPiste && chD > 0.05 && maxChasmDepth[t]! > 0 && chRelief < -3.0;
-      let flags = 0;
-      if (onPiste) flags |= TERRAIN_FLAG_ON_PISTE;
-      if (inDiv) flags |= TERRAIN_FLAG_IN_DIVIDER;
-      if (inChasmZone) flags |= TERRAIN_FLAG_IN_CHASM;
-      out.flags[t] = flags;
+      const corridorChasm = _isCorridorChasmZone(onPiste, chD, maxChasmDepth[t]!, chRelief);
+      const cutoutChasm = totalPisteW > 0 && domInCutoutChasmArr[t]! !== 0;
+      const inChasmZone = corridorChasm || cutoutChasm;
+      out.flags[t] = _packTerrainColumnFlags(onPiste, inDiv, inChasmZone);
     }
   }
 
