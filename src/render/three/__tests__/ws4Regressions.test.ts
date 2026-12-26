@@ -1,22 +1,26 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { EventBus } from '../../../core/eventBus';
+import { FIXED_DT } from '../../../core/fixedLoop';
+import { clamp } from '../../../core/math';
 import {
   createStubEntityPools,
   createStubSegmentView,
   createStubSimState,
   createStubTerrainField,
 } from '../../../test/simTestFixtures';
-import type {
-  MountainColumnOut,
-  MountainSampleOut,
-  ReadonlySimState,
-  SegmentLandmarkRequirement,
-  SimEventMap,
-  TerrainDirtyRect,
-  TerrainFieldView,
-  TerrainGridSampleOut,
+import {
+  createMutablePlayerIntent,
+  type MountainColumnOut,
+  type MountainSampleOut,
+  type ReadonlySimState,
+  type SegmentLandmarkRequirement,
+  type SimEventMap,
+  type TerrainDirtyRect,
+  type TerrainFieldView,
+  type TerrainGridSampleOut,
 } from '../../../sim/contracts';
+import { SkiSimulation } from '../../../sim/skiSimulation';
 import { createBillboardQuadGeometry, createCylindricalBillboardMaterial } from '../billboardMaterial';
 import { ClipmapDataStore } from '../clipmapDataStore';
 import { ContactShadows, DeliveryChildPlacementCache } from '../contactShadows';
@@ -830,5 +834,223 @@ describe('Wave B WS-4 Regression & Performance Invariants', () => {
     expect(testAttr.updateRanges[0]).toEqual({ start: 16, count: 16 });
 
     tracker.disposeAll();
+  });
+
+  it('SceneryCellStreamer is stale-while-revalidate across field/landmark invalidations, pruning, and floating-origin rebases', () => {
+    let clockMs = 0;
+    const streamer = new SceneryCellStreamer({
+      halfExtentCells: 2,
+      nowMs: () => {
+        clockMs += 1.0;
+        return clockMs;
+      },
+    });
+    const baseState = createStubSimState();
+
+    let rev = 1;
+    let ox = 0;
+    let oz = 0;
+    const dirty: TerrainDirtyRect[] = [];
+    const field = makeDynamicTerrainField({
+      heightFn: () => 0,
+      onPisteFn: () => false,
+      stageIdFn: () => 'powder-bowl',
+      getRev: () => rev,
+      getDirty: () => dirty,
+    });
+    Object.defineProperty(field, 'originOffsetX', { get: () => ox });
+    Object.defineProperty(field, 'originOffsetZ', { get: () => oz });
+
+    const countActiveItems = (): number => {
+      let n = 0;
+      streamer.forEachActiveScenery(() => {
+        n++;
+        return true;
+      });
+      return n;
+    };
+
+    const readFirstItem = (): [number, number, number] => {
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      streamer.forEachActiveScenery((ix, iy, iz, item) => {
+        x = ix + item.localX;
+        y = iy + item.localY;
+        z = iz + item.localZ;
+        return false;
+      });
+      return [x, y, z];
+    };
+
+    const baseLook: SegmentLandmarkRequirement = {
+      id: 'lm_look_rebase',
+      kind: 'deliveryLandmark',
+      segmentId: 77,
+      s: 0,
+      x: 0,
+      worldX: 12.3,
+      worldY: 0,
+      worldZ: -45.7,
+      yawRad: 0,
+      clearanceRadius: 5,
+      visual: { kind: 'procedural', preset: 'cabin', palette: ['#7f4f24'] },
+    };
+    const winWithLook = { ...baseState.trailWindow, lookaheadLandmarks: [baseLook] };
+
+    // 1. Populate all cells cleanly (1 cell per step under 0.5 ms budget)
+    for (let i = 0; i < 40 && (i === 0 || streamer.queuedCellCount > 0); i++) {
+      streamer.step(winWithLook, field, 0, 0, 0, -1, 0.5);
+    }
+    expect(streamer.queuedCellCount).toBe(0);
+    const totalCells = streamer.activeCellCount;
+    const initialCount = countActiveItems();
+    expect(totalCells).toBe(25);
+    expect(initialCount).toBeGreaterThan(50);
+
+    // 2. Full field invalidation preserves ALL cached trees while rebuilding 1 cell per frame
+    rev = 2;
+    dirty.push({ minAbsX: -300, maxAbsX: 300, minAbsZ: -300, maxAbsZ: 300 });
+    streamer.invalidateForFieldChange(field);
+    dirty.length = 0;
+    expect(streamer.queuedCellCount).toBe(totalCells);
+    expect(countActiveItems()).toBe(initialCount);
+
+    let drainedSteps = 0;
+    while (streamer.queuedCellCount > 0 && drainedSteps < totalCells + 5) {
+      streamer.step(winWithLook, field, 0, 0, 0, -1, 0.5);
+      drainedSteps++;
+      expect(countActiveItems()).toBe(initialCount);
+    }
+    expect(drainedSteps).toBe(totalCells);
+    expect(streamer.queuedCellCount).toBe(0);
+
+    // 3. Duplicate field + landmark invalidations never double-count pendingCellCount
+    rev = 3;
+    dirty.push({ minAbsX: -300, maxAbsX: 300, minAbsZ: -300, maxAbsZ: 300 });
+    streamer.invalidateForFieldChange(field);
+    dirty.length = 0;
+    expect(streamer.queuedCellCount).toBe(totalCells);
+
+    const overlappingSeg = createStubSegmentView({
+      id: 99,
+      landmarks: [{ ...baseLook, id: 'lm_overlap', worldX: 10, worldZ: -30, clearanceRadius: 200 }],
+    });
+    const winOverlap = { ...winWithLook, nextLeft: overlappingSeg };
+    streamer.step(winOverlap, field, 0, 0, 0, -1, 0.5);
+    expect(streamer.queuedCellCount).toBe(totalCells - 1);
+
+    // 4. handleWorldRebased translates populated-but-dirty cached cells cleanly
+    const beforeRebase = readFirstItem();
+    streamer.handleWorldRebased(16, -32, -128);
+    expect(countActiveItems()).toBeGreaterThan(0);
+    const afterRebase = readFirstItem();
+    expect(afterRebase[0]).toBeCloseTo(beforeRebase[0] - 16, 5);
+    expect(afterRebase[1]).toBeCloseTo(beforeRebase[1] + 32, 5);
+    expect(afterRebase[2]).toBeCloseTo(beforeRebase[2] + 128, 5);
+
+    // 5. Pruning dirty-but-populated cells drains queuedCellCount cleanly back to 0
+    for (let i = 0; i < 60 && streamer.queuedCellCount > 0; i++) {
+      streamer.step(winOverlap, field, 1200, -1200, 0, -1, 0.5);
+    }
+    expect(streamer.queuedCellCount).toBe(0);
+
+    // 6. Quantized lookSig prevents spurious invalidation across fractional floating-origin rebases
+    const revBeforeShift = streamer.sceneryRevision;
+    const dx = 128.1;
+    const dz = -128.3;
+    ox = dx;
+    oz = dz;
+    const shiftedLook: SegmentLandmarkRequirement = {
+      ...baseLook,
+      worldX: baseLook.worldX - dx,
+      worldZ: baseLook.worldZ - dz,
+    };
+    const shiftedWin = { ...winOverlap, lookaheadLandmarks: [shiftedLook] };
+    streamer.step(shiftedWin, field, 1200 - dx, -1200 - dz, 0, -1, 0.5);
+    expect(streamer.queuedCellCount).toBe(0);
+    expect(streamer.sceneryRevision).toBe(revBeforeShift);
+  });
+
+  it('keeps off-piste trees visible without sudden drops after passing through a fork gate', () => {
+    let clockMs = 0;
+    const sim = new SkiSimulation({
+      seed: 1337,
+      startStageId: 'powder-bowl',
+      gameMode: 'endless',
+      progressiveDifficulty: false,
+    });
+    const renderer = new ThreeRenderer(null, sim.eventBus, undefined, {
+      headless: true,
+      nowMs: () => {
+        clockMs += 0.5;
+        return clockMs;
+      },
+    });
+    const intent = createMutablePlayerIntent();
+
+    try {
+      // Drain initial clipmap and scenery streaming cleanly
+      for (let f = 0; f < 120; f++) {
+        renderer.sync(sim.getState(), 1, FIXED_DT, 50);
+        if (
+          renderer.clipmapStore.pendingWorkCount === 0 &&
+          renderer.sceneryStreamer.queuedCellCount === 0
+        ) {
+          break;
+        }
+      }
+
+      const staticBb = renderer.scene.getObjectByName(
+        'StaticSceneryBillboardPool',
+      ) as THREE.InstancedMesh;
+      expect(staticBb).toBeDefined();
+      expect(staticBb.count).toBeGreaterThan(50);
+
+      const startFieldRev = sim.getState().mountainField.fieldRevision;
+      let prevCount = staticBb.count;
+      let sawTopologyAdvance = false;
+      let framesAfterRev = 0;
+
+      for (let frame = 0; frame < 1500; frame++) {
+        const st0 = sim.getState();
+        const targetX = st0.trailWindow.curr.sampleSafeX(st0.surfaceSample.s + 14);
+        const downhillYaw = Math.atan2(
+          -st0.surfaceSample.tangentX,
+          -st0.surfaceSample.tangentZ,
+        );
+        const desiredYaw = downhillYaw - clamp((targetX - st0.surfaceSample.x) * 0.065, -0.55, 0.55);
+        let headingErr = desiredYaw - st0.currSkier.headingRad;
+        while (headingErr > Math.PI) headingErr -= Math.PI * 2;
+        while (headingErr < -Math.PI) headingErr += Math.PI * 2;
+        intent.steer = clamp(-headingErr * 2.2, -1, 1);
+
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        const st = sim.getState();
+        renderer.sync(st, 1, FIXED_DT, 5);
+
+        const currCount = staticBb.count;
+        expect(
+          currCount,
+          `frame ${frame} (fieldRev ${st.mountainField.fieldRevision}, dist ${st.distanceM.toFixed(1)}m) dropped from ${prevCount} to ${currCount}`,
+        ).toBeGreaterThanOrEqual(prevCount * 0.75);
+        prevCount = currCount;
+
+        if (st.mountainField.fieldRevision > startFieldRev) {
+          sawTopologyAdvance = true;
+          framesAfterRev++;
+          if (framesAfterRev >= 30) {
+            break;
+          }
+        }
+      }
+
+      expect(sawTopologyAdvance).toBe(true);
+      expect(framesAfterRev).toBeGreaterThanOrEqual(30);
+    } finally {
+      renderer.dispose();
+      sim.dispose();
+    }
   });
 });

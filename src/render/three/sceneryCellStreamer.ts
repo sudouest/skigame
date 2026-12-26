@@ -97,12 +97,15 @@ interface SceneryCellRecord {
   readonly items: TileSceneryItem[];
   itemCount: number;
   populated: boolean;
+  dirty: boolean;
   priority: number;
   distCellsSq: number;
 }
 
-const compareCellPriority = (a: SceneryCellRecord, b: SceneryCellRecord): number =>
-  a.priority - b.priority;
+const compareCellPriority = (a: SceneryCellRecord, b: SceneryCellRecord): number => {
+  if (a.populated !== b.populated) return a.populated ? 1 : -1;
+  return a.priority - b.priority;
+};
 
 const _colScratch: MountainColumnOut = createMountainColumnOut();
 const _sampleScratch: MountainSampleOut = createMountainSampleOut();
@@ -168,7 +171,6 @@ export class SceneryCellStreamer implements SceneryProvider {
   private lastFieldRevision = -1;
   private lastLmLookaheadLen = -1;
   private lastLmLookaheadSig = 0;
-  private pendingInvalidationDirty = false;
 
   constructor(options: SceneryCellStreamerOptions = {}) {
     this.nowMs = options.nowMs ?? (() => performance.now());
@@ -202,7 +204,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     this.lastFieldRevision = rev;
     const rects = terrainField.dirtyRects;
     for (const rec of this.cells.values()) {
-      if (!rec.populated) continue;
+      if (!rec.populated || rec.dirty) continue;
       if (rects.length === 0) {
         this.invalidateCellRecord(rec);
         continue;
@@ -273,12 +275,11 @@ export class SceneryCellStreamer implements SceneryProvider {
 
     // Stationary fast-path: skip rebuilding 9x9 Set and 243 hash lookups when neighborhood & cells are clean
     const neighborhoodMoved = centerCx !== this.lastCenterCx || centerCz !== this.lastCenterCz;
-    if (!neighborhoodMoved && this.pendingCellCount === 0 && !this.pendingInvalidationDirty) {
+    if (!neighborhoodMoved && this.pendingCellCount === 0) {
       return;
     }
 
-    let revisionDirty = this.pendingInvalidationDirty;
-    this.pendingInvalidationDirty = false;
+    let revisionDirty = false;
     this.pendingJobsScratch.length = 0;
 
     if (neighborhoodMoved) {
@@ -307,7 +308,8 @@ export class SceneryCellStreamer implements SceneryProvider {
         if (rec) {
           if (rec.populated && rec.itemCount > 0) {
             revisionDirty = true;
-          } else if (!rec.populated) {
+          }
+          if (rec.dirty) {
             this.pendingCellCount = Math.max(0, this.pendingCellCount - 1);
           }
           this.releaseRecord(rec);
@@ -334,14 +336,14 @@ export class SceneryCellStreamer implements SceneryProvider {
           }
           rec.priority = distSq;
           rec.distCellsSq = distCellsSq;
-          if (!rec.populated) {
+          if (rec.dirty) {
             this.pendingJobsScratch.push(rec);
           }
         }
       }
     } else if (this.pendingCellCount > 0) {
       for (const rec of this.cells.values()) {
-        if (!rec.populated) {
+        if (rec.dirty) {
           const dx = (rec.absCellX + 0.5) * SCENERY_CELL_SIZE_M - absFocusX;
           const dz = (rec.absCellZ + 0.5) * SCENERY_CELL_SIZE_M - absFocusZ;
           rec.priority = dx * dx + dz * dz;
@@ -358,8 +360,9 @@ export class SceneryCellStreamer implements SceneryProvider {
           break;
         }
         const rec = this.pendingJobsScratch[i]!;
+        const hadItems = rec.populated && rec.itemCount > 0;
         this.populateCell(rec, terrainField, trailWindow);
-        if (rec.itemCount > 0) {
+        if (hadItems || rec.itemCount > 0) {
           revisionDirty = true;
         }
       }
@@ -391,7 +394,6 @@ export class SceneryCellStreamer implements SceneryProvider {
     this.lastCenterCz = NaN;
     this.pendingCellCount = 0;
     this.lastFieldRevision = -1;
-    this.pendingInvalidationDirty = false;
     this.lastLmSegIds.fill(-2);
     this.lastLmLookaheadLen = -1;
     this.lastLmLookaheadSig = 0;
@@ -401,10 +403,8 @@ export class SceneryCellStreamer implements SceneryProvider {
   }
 
   private invalidateCellRecord(rec: SceneryCellRecord): void {
-    if (!rec.populated) return;
-    if (rec.itemCount > 0) this.pendingInvalidationDirty = true;
-    rec.populated = false;
-    rec.itemCount = 0;
+    if (!rec.populated || rec.dirty) return;
+    rec.dirty = true;
     this.pendingCellCount++;
   }
 
@@ -418,7 +418,7 @@ export class SceneryCellStreamer implements SceneryProvider {
       const r = Math.max(2.5, lm.clearanceRadius);
       const ax = lm.worldX + ox, az = lm.worldZ + oz;
       for (const rec of this.cells.values()) {
-        if (!rec.populated) continue;
+        if (!rec.populated || rec.dirty) continue;
         const cMinX = rec.absCellX * SCENERY_CELL_SIZE_M;
         const cMinZ = rec.absCellZ * SCENERY_CELL_SIZE_M;
         if (cMinX + SCENERY_CELL_SIZE_M >= ax - r && cMinX <= ax + r && cMinZ + SCENERY_CELL_SIZE_M >= az - r && cMinZ <= az + r) {
@@ -437,14 +437,19 @@ export class SceneryCellStreamer implements SceneryProvider {
     const look = trailWindow.lookaheadLandmarks;
     const lookLen = look?.length ?? 0;
     const ox = terrainField.originOffsetX, oz = terrainField.originOffsetZ;
-    let lookSig = 0;
+    let lookSig = 2166136261;
     if (look) {
       for (let i = 0; i < lookLen; i++) {
         const lm = look[i]!;
-        const k = i + 1;
-        lookSig += (lm.worldX + ox) * (0.71 * k) + (lm.worldZ + oz) * (1.13 * k) + lm.clearanceRadius * (2.31 * k);
+        const qx = Math.round((lm.worldX + ox) * 16) | 0;
+        const qz = Math.round((lm.worldZ + oz) * 16) | 0;
+        const qr = Math.round(lm.clearanceRadius * 16) | 0;
+        lookSig = Math.imul(lookSig ^ qx, 16777619);
+        lookSig = Math.imul(lookSig ^ qz, 16777619);
+        lookSig = Math.imul(lookSig ^ qr, 16777619);
       }
     }
+    lookSig = lookSig >>> 0;
     const prev = this.lastLmSegIds;
     if (
       ids0 === prev[0] && ids1 === prev[1] && ids2 === prev[2] &&
@@ -547,8 +552,9 @@ export class SceneryCellStreamer implements SceneryProvider {
     rec.originY = originY;
     rec.originZ = originZ;
     rec.itemCount = 0;
-    if (!rec.populated) {
-      rec.populated = true;
+    rec.populated = true;
+    if (rec.dirty) {
+      rec.dirty = false;
       this.pendingCellCount = Math.max(0, this.pendingCellCount - 1);
     }
 
@@ -757,6 +763,7 @@ export class SceneryCellStreamer implements SceneryProvider {
       items,
       itemCount: 0,
       populated: false,
+      dirty: false,
       priority: 0,
       distCellsSq: 0,
     };
@@ -772,6 +779,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     rec.originZ = 0;
     rec.itemCount = 0;
     rec.populated = false;
+    rec.dirty = true;
     rec.priority = 0;
     rec.distCellsSq = 0;
     return rec;
@@ -783,6 +791,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     rec.absCellZ = 0;
     rec.itemCount = 0;
     rec.populated = false;
+    rec.dirty = false;
     rec.priority = 0;
     rec.distCellsSq = 0;
     this.recordPool.push(rec);
