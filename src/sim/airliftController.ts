@@ -924,11 +924,30 @@ export class AirliftController {
     out: { x: number; y: number; z: number; segmentId: number; s: number },
   ): void {
     let seg = this.trailWindow.getActiveSegmentById(surface.segmentId);
-    if (!seg || seg.id === this.trailWindow.prev?.id) {
+    const prevId = this.trailWindow.prev?.id;
+    if (
+      !seg ||
+      seg.id === prevId ||
+      (seg.isSideSpur && seg.parentSegmentId === prevId)
+    ) {
       seg = this.trailWindow.curr;
     }
-    const targetS =
-      seg.id === surface.segmentId ? clamp(surface.s + 6, 0, Math.max(0, seg.length - 8)) : 8;
+    let targetS: number;
+    if (seg.isSideSpur && seg.id === surface.segmentId) {
+      if (surface.s + 6 >= seg.length - 8) {
+        const ownerParent =
+          seg.parentSegmentId !== null
+            ? (this.trailWindow.getActiveSegmentById(seg.parentSegmentId) ?? this.trailWindow.curr)
+            : this.trailWindow.curr;
+        targetS = clamp(seg.parentEndS + 4, 8, Math.max(8, ownerParent.length - 8));
+        seg = ownerParent;
+      } else {
+        targetS = clamp(surface.s + 6, 8, Math.max(8, seg.length - 10));
+      }
+    } else {
+      targetS =
+        seg.id === surface.segmentId ? clamp(surface.s + 6, 0, Math.max(0, seg.length - 8)) : 8;
+    }
     const safeX = seg.sampleSafeX(targetS);
     seg.sampleSpineFrame(targetS, this.recoverFrameScratch);
     let wx = this.recoverFrameScratch.posX + safeX * this.recoverFrameScratch.rightX;

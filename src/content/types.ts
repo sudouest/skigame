@@ -190,6 +190,8 @@ export type NonChasmLandscapeArchetype =
   | 'canyonWalls'
   | 'terracedCliffs';
 
+export type SideSpurTheme = 'treeHalfpipe' | 'powderGully' | 'shedShortcut';
+
 export type TerrainExperimentSpec =
   | { readonly kind: 'halfpipe' }
   | { readonly kind: 'bankedBerm'; readonly forceCurveK?: number }
@@ -205,7 +207,13 @@ export type TerrainExperimentSpec =
       readonly kind: 'snowShed';
       readonly openSideMask?: number;
     }
-  | { readonly kind: 'iceArch' };
+  | { readonly kind: 'iceArch' }
+  | {
+      readonly kind: 'sideSpur';
+      readonly spurTheme?: SideSpurTheme;
+      readonly sideSign?: -1 | 1;
+      readonly startInsideSpur?: boolean;
+    };
 
 export type SideLandscapeSpec =
   | (BaseSideLandscapeSpec & {

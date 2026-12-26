@@ -4,16 +4,30 @@ import type {
   TrailWindowView,
 } from '../../sim/contracts';
 
-/** Zero-alloc traversal over active trail segments (`prev`, `curr`, `nextLeft`, `nextCenter`, `nextRight`). */
+function visitSegmentAndSpurs(
+  seg: TerrainSegmentView | null,
+  visit: (seg: TerrainSegmentView) => void,
+): void {
+  if (!seg) return;
+  visit(seg);
+  const spurs = seg.sideSpurs;
+  if (spurs) {
+    for (let i = 0; i < spurs.length; i++) {
+      visit(spurs[i]!);
+    }
+  }
+}
+
+/** Zero-alloc traversal over active trail segments and attached `sideSpurs`. */
 export function forEachActiveSegment(
   trailWindow: TrailWindowView,
   visit: (seg: TerrainSegmentView) => void,
 ): void {
-  if (trailWindow.prev) visit(trailWindow.prev);
-  visit(trailWindow.curr);
-  if (trailWindow.nextLeft) visit(trailWindow.nextLeft);
-  if (trailWindow.nextCenter) visit(trailWindow.nextCenter);
-  if (trailWindow.nextRight) visit(trailWindow.nextRight);
+  visitSegmentAndSpurs(trailWindow.prev, visit);
+  visitSegmentAndSpurs(trailWindow.curr, visit);
+  visitSegmentAndSpurs(trailWindow.nextLeft, visit);
+  visitSegmentAndSpurs(trailWindow.nextCenter, visit);
+  visitSegmentAndSpurs(trailWindow.nextRight, visit);
 }
 
 function visitList(
@@ -25,15 +39,30 @@ function visitList(
   for (let i = 0; i < list.length; i++) visit(list[i]!, segmentSeed, isLookahead, i);
 }
 
-/** Zero-alloc traversal over all segment landmarks and lookahead landmarks in a `TrailWindowView`. */
+function visitSegmentAndSpurLandmarks(
+  seg: TerrainSegmentView | null,
+  visit: (lm: SegmentLandmarkRequirement, segmentSeed: number, isLookahead: boolean, index: number) => void,
+): void {
+  if (!seg) return;
+  visitList(seg.landmarks, seg.seed, false, visit);
+  const spurs = seg.sideSpurs;
+  if (spurs) {
+    for (let i = 0; i < spurs.length; i++) {
+      const spur = spurs[i]!;
+      visitList(spur.landmarks, spur.seed, false, visit);
+    }
+  }
+}
+
+/** Zero-alloc traversal over all segment landmarks, spur landmarks, and lookahead landmarks in a `TrailWindowView`. */
 export function forEachWindowLandmark(
   trailWindow: TrailWindowView,
   visit: (lm: SegmentLandmarkRequirement, segmentSeed: number, isLookahead: boolean, index: number) => void,
 ): void {
-  if (trailWindow.prev) visitList(trailWindow.prev.landmarks, trailWindow.prev.seed, false, visit);
-  visitList(trailWindow.curr.landmarks, trailWindow.curr.seed, false, visit);
-  if (trailWindow.nextLeft) visitList(trailWindow.nextLeft.landmarks, trailWindow.nextLeft.seed, false, visit);
-  if (trailWindow.nextCenter) visitList(trailWindow.nextCenter.landmarks, trailWindow.nextCenter.seed, false, visit);
-  if (trailWindow.nextRight) visitList(trailWindow.nextRight.landmarks, trailWindow.nextRight.seed, false, visit);
+  visitSegmentAndSpurLandmarks(trailWindow.prev, visit);
+  visitSegmentAndSpurLandmarks(trailWindow.curr, visit);
+  visitSegmentAndSpurLandmarks(trailWindow.nextLeft, visit);
+  visitSegmentAndSpurLandmarks(trailWindow.nextCenter, visit);
+  visitSegmentAndSpurLandmarks(trailWindow.nextRight, visit);
   if (trailWindow.lookaheadLandmarks) visitList(trailWindow.lookaheadLandmarks, 0, true, visit);
 }

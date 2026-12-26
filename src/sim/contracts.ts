@@ -8,11 +8,12 @@ import type {
   LandmarkYawPolicy,
   LandscapeProfile,
   PisteSurfaceType,
+  SideSpurTheme,
   SurfaceType,
   VisualSpec,
 } from '../content/types';
 
-export type { PisteSurfaceType, SurfaceType };
+export type { PisteSurfaceType, SideSpurTheme, SurfaceType };
 
 /**
  * Coordinate & Angle Conventions (Right-handed +Y up):
@@ -446,6 +447,7 @@ export interface SpineView {
   readonly treeDepth?: number;
   readonly isGoalStage?: boolean;
   readonly isFinaleGoalStage?: boolean;
+  readonly isSideSpur?: boolean;
   readonly fork: SpineForkMeta;
   readonly landscape?: LandscapeProfile;
   readonly boundsMinX: number;
@@ -729,6 +731,12 @@ export interface TerrainSegmentView {
   readonly nextRightId: number | null;
   readonly fork: SegmentForkMeta;
   readonly landmarks: readonly SegmentLandmarkRequirement[];
+  readonly sideSpurs?: readonly TerrainSegmentView[];
+  readonly isSideSpur?: boolean;
+  readonly parentSegmentId?: number | null;
+  readonly parentStartS?: number;
+  readonly parentEndS?: number;
+  readonly spurTheme?: SideSpurTheme | null;
 
   getChunkBounds(chunkIndex: number, out: ChunkRangeOut): void;
   sampleSpineFrame(s: number, out: SpineFrameOut): void;

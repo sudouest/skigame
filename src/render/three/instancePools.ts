@@ -26,6 +26,7 @@ import {
   TIMBER_SNOW_SHED_DIMS,
   type OverhangDefId,
   type ReadonlySimState,
+  type TerrainSegmentView,
   type TrailWindowView,
 } from '../../sim/contracts';
 import {
@@ -286,25 +287,36 @@ interface RockPoolVariants {
   readonly snowy: RockPoolPair;
 }
 
+function matchSegmentOrSpurStageId(
+  seg: TerrainSegmentView | null | undefined,
+  segmentId: number,
+): string | null {
+  if (!seg) return null;
+  if (seg.id === segmentId) return seg.stageId;
+  const spurs = seg.sideSpurs;
+  if (spurs) {
+    for (let i = 0; i < spurs.length; i++) {
+      const spur = spurs[i]!;
+      if (spur.id === segmentId) return spur.stageId;
+    }
+  }
+  return null;
+}
+
 function resolveSegmentStageId(
   trailWindow: TrailWindowView | undefined,
   segmentId: number,
   fallbackStageId: string,
 ): string {
   if (trailWindow) {
-    if (trailWindow.curr && trailWindow.curr.id === segmentId) return trailWindow.curr.stageId;
-    if (trailWindow.nextLeft && trailWindow.nextLeft.id === segmentId) {
-      return trailWindow.nextLeft.stageId;
-    }
-    if (trailWindow.nextCenter && trailWindow.nextCenter.id === segmentId) {
-      return trailWindow.nextCenter.stageId;
-    }
-    if (trailWindow.nextRight && trailWindow.nextRight.id === segmentId) {
-      return trailWindow.nextRight.stageId;
-    }
-    if (trailWindow.prev && trailWindow.prev.id === segmentId) {
-      return trailWindow.prev.stageId;
-    }
+    return (
+      matchSegmentOrSpurStageId(trailWindow.curr, segmentId) ??
+      matchSegmentOrSpurStageId(trailWindow.nextLeft, segmentId) ??
+      matchSegmentOrSpurStageId(trailWindow.nextCenter, segmentId) ??
+      matchSegmentOrSpurStageId(trailWindow.nextRight, segmentId) ??
+      matchSegmentOrSpurStageId(trailWindow.prev, segmentId) ??
+      fallbackStageId
+    );
   }
   return fallbackStageId;
 }

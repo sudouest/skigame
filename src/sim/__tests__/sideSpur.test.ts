@@ -1,0 +1,847 @@
+import { describe, expect, it } from 'vitest';
+import { getStageDef, STAGE_ORDER } from '../../content/stages';
+import type { SideSpurTheme } from '../../content/types';
+import { degToRad, wrapAngle } from '../../core/math';
+import {
+  createActiveTrackProjectionOut,
+  createMountainSampleOut,
+  createMutablePlayerIntent,
+  createPisteHeightOut,
+  createSpineFrameOut,
+  createSpineProjectionOut,
+  createSurfaceSample,
+  createTerrainGridSampleOut,
+  type SpineView,
+} from '../contracts';
+import { DebugDrawBuffer } from '../debugDrawBuffer';
+import { MountainField } from '../mountainField';
+import { SkiSimulation } from '../skiSimulation';
+import {
+  createConvergentSideSpurPolyline,
+  SIDE_SPUR_MAX_CURVATURE_RATIO,
+  SIDE_SPUR_MAX_PITCH_RAD,
+  SIDE_SPUR_MAX_YAW_RAD,
+  SIDE_SPUR_MIN_ISLAND_GAP_M,
+  SIDE_SPUR_MIN_PITCH_RAD,
+  TrailSpine,
+} from '../trailSpine';
+import { SIDE_SPUR_ID_BASE, TrailWindow } from '../trailWindow';
+
+function buildParentSpine(stageId: string, seed: number, length = 290): TrailSpine {
+  const stage = getStageDef(stageId)!;
+  return new TrailSpine({
+    id: 1,
+    stage,
+    seed,
+    length,
+    startPosX: 0,
+    startPosY: 0,
+    startPosZ: 0,
+    startYawRad: 0,
+    startPitchRad: -degToRad(0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1])),
+    startHalfWidth: 0.5 * (stage.terrain.halfWidth[0] + stage.terrain.halfWidth[1]),
+    hasFork: false,
+    leftStageId: null,
+    rightStageId: null,
+    isForkChild: false,
+    forkSide: 'none',
+    seamWorldX: 0,
+    seamWorldY: 0,
+    seamWorldZ: 0,
+    seamYawRad: 0,
+    allowIslandDivider: false,
+  });
+}
+
+describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
+  it('achieves machine-precision C1 convergence in X/Y/Z/yaw/pitch at sStart and sEnd', () => {
+    const parent = buildParentSpine('granite-gorge', 2048, 290);
+    const sStart = 42;
+    const sEnd = 217; // L_p = 175 m in [130, 180]
+    const poly = createConvergentSideSpurPolyline({
+      parent,
+      parentStartS: sStart,
+      parentEndS: sEnd,
+      sideSign: 1,
+      spurHalfWidth: 8.0,
+      spurSkirtWidth: 6.0,
+      initialPeakOffsetM: 28.0,
+      spurTheme: 'powderGully',
+    });
+    expect(poly).not.toBeNull();
+
+    const pStart = createSpineFrameOut();
+    const pEnd = createSpineFrameOut();
+    parent.sampleSpineFrame(sStart, pStart);
+    parent.sampleSpineFrame(sEnd, pEnd);
+
+    const spurSpine = new TrailSpine({
+      id: SIDE_SPUR_ID_BASE,
+      stage: parent.stage,
+      seed: 999,
+      length: poly!.length,
+      startPosX: pStart.posX,
+      startPosY: pStart.posY,
+      startPosZ: pStart.posZ,
+      startYawRad: pStart.yawRad,
+      startPitchRad: pStart.pitchRad,
+      startHalfWidth: poly!.lutHalfWidth[0]!,
+      endHalfWidth: poly!.endHalfWidth,
+      hasFork: false,
+      leftStageId: null,
+      rightStageId: null,
+      isForkChild: false,
+      forkSide: 'none',
+      seamWorldX: pStart.posX,
+      seamWorldY: pStart.posY,
+      seamWorldZ: pStart.posZ,
+      seamYawRad: pStart.yawRad,
+      parentId: parent.id,
+      customPolyline: poly!,
+      isSideSpur: true,
+      sideSpurSideSign: 1,
+      spurTheme: 'powderGully',
+      parentStartS: sStart,
+      parentEndS: sEnd,
+    });
+
+    const s0 = createSpineFrameOut();
+    const s1 = createSpineFrameOut();
+    spurSpine.sampleSpineFrame(0, s0);
+    spurSpine.sampleSpineFrame(spurSpine.length, s1);
+
+    // Exact machine-precision C1 convergence at sStart
+    expect(Math.abs(s0.posX - pStart.posX)).toBeLessThan(1e-12);
+    expect(Math.abs(s0.posY - pStart.posY)).toBeLessThan(1e-12);
+    expect(Math.abs(s0.posZ - pStart.posZ)).toBeLessThan(1e-12);
+    expect(Math.abs(wrapAngle(s0.yawRad - pStart.yawRad))).toBeLessThan(1e-6);
+    expect(Math.abs(s0.pitchRad - pStart.pitchRad)).toBeLessThan(1e-6);
+    expect(Math.abs(s0.bankRad - pStart.bankRad)).toBeLessThan(1e-6);
+
+    // Exact machine-precision C1 convergence at sEnd
+    expect(Math.abs(s1.posX - pEnd.posX)).toBeLessThan(1e-12);
+    expect(Math.abs(s1.posY - pEnd.posY)).toBeLessThan(1e-12);
+    expect(Math.abs(s1.posZ - pEnd.posZ)).toBeLessThan(1e-12);
+    expect(Math.abs(wrapAngle(s1.yawRad - pEnd.yawRad))).toBeLessThan(1e-6);
+    expect(Math.abs(s1.pitchRad - pEnd.pitchRad)).toBeLessThan(1e-6);
+    expect(Math.abs(s1.bankRad - pEnd.bankRad)).toBeLessThan(1e-6);
+
+    // Valid empty macroNodes (NEVER undefined) & valid empty inner corridor facing parent (-1 for right spur)
+    expect(spurSpine.isSideSpur).toBe(true);
+    expect(spurSpine.macroNodes).toBeDefined();
+    expect(spurSpine.macroNodes.count).toBe(0);
+    expect(spurSpine.macroNodes.upExtCount).toBe(0);
+    expect(spurSpine.macroNodes.downExtCount).toBe(0);
+    expect(spurSpine.macroNodes.useUpstreamExt).toBe(false);
+    expect(spurSpine.macroNodes.useDownstreamExt).toBe(false);
+    expect(spurSpine.corridorLeft.count).toBe(0);
+    expect(spurSpine.corridorLeft.boundsMinX).toBe(Infinity);
+    expect(spurSpine.corridorLeft.boundsMaxX).toBe(-Infinity);
+    expect(spurSpine.corridorRight.count).toBeGreaterThan(0);
+  });
+
+  it('enforces |k|*(hw+skirt) <= 0.395, |yaw| <= 60 deg, pitch in [-38, -5] deg, and pine-island gap across 200 seeds', () => {
+    const frame = createSpineFrameOut();
+    const midFrame = createSpineFrameOut();
+    let acceptedCount = 0;
+
+    for (let seed = 1; seed <= 200; seed++) {
+      const stageId = STAGE_ORDER[seed % STAGE_ORDER.length]!;
+      const parent = buildParentSpine(stageId, seed * 37 + 11, 290);
+      const sStart = 36 + (seed % 20);
+      const spanLp = 172 + (seed % 9); // [172, 180] in [130, 180]
+      const sEnd = sStart + spanLp;
+
+      // Always choose a non-chasm side
+      const sideSign: -1 | 1 =
+        parent.landscape.right.archetype === 'chasm'
+          ? -1
+          : parent.landscape.left.archetype === 'chasm'
+            ? 1
+            : seed % 2 === 0
+              ? 1
+              : -1;
+
+      parent.sampleSpineFrame(0.5 * (sStart + sEnd), midFrame);
+      const spurHw = seed % 3 === 0 ? 9.5 : 8.0;
+      const spurSkirt = seed % 3 === 0 ? 5.0 : 6.0;
+      const initialD = Math.max(28.0, midFrame.halfWidth + spurHw + 7.5);
+
+      const poly = createConvergentSideSpurPolyline({
+        parent,
+        parentStartS: sStart,
+        parentEndS: sEnd,
+        sideSign,
+        spurHalfWidth: spurHw,
+        spurSkirtWidth: spurSkirt,
+        initialPeakOffsetM: initialD,
+        spurTheme: seed % 3 === 0 ? 'treeHalfpipe' : 'powderGully',
+      });
+      if (!poly) continue;
+      acceptedCount++;
+
+      // Pine-island gap invariant
+      expect(poly.peakOffsetM).toBeGreaterThanOrEqual(
+        midFrame.halfWidth + spurHw + SIDE_SPUR_MIN_ISLAND_GAP_M - 1e-6,
+      );
+
+      for (let i = 0; i < poly.lutCount; i++) {
+        const k = poly.lutCurvature[i]!;
+        const hw = poly.lutHalfWidth[i]!;
+        const yaw = poly.lutYaw[i]!;
+        const pitch = poly.lutPitch[i]!;
+        const ratio = Math.abs(k) * (hw + poly.skirtWidth);
+        expect(ratio, `seed=${seed} stage=${stageId} i=${i}`).toBeLessThanOrEqual(
+          SIDE_SPUR_MAX_CURVATURE_RATIO + 1e-6,
+        );
+        expect(ratio).toBeLessThanOrEqual(0.395);
+        expect(Math.abs(yaw), `seed=${seed} i=${i}`).toBeLessThanOrEqual(
+          SIDE_SPUR_MAX_YAW_RAD + 1e-5,
+        );
+        expect(Math.abs(yaw)).toBeLessThanOrEqual(degToRad(60));
+        expect(pitch, `seed=${seed} i=${i}`).toBeGreaterThanOrEqual(SIDE_SPUR_MIN_PITCH_RAD - 1e-5);
+        expect(pitch, `seed=${seed} i=${i}`).toBeLessThanOrEqual(SIDE_SPUR_MAX_PITCH_RAD + 1e-5);
+      }
+
+      // Check sampleSpineFrame agrees at midpoint
+      parent.sampleSpineFrame(sStart, frame);
+      expect(Math.hypot(poly.lutPosX[0]! - frame.posX, poly.lutPosZ[0]! - frame.posZ)).toBeLessThan(
+        1e-9,
+      );
+    }
+
+    // Majority of 200 seeds across all 5 stages produce valid spurs (only steep icy-black/blizzard-ridge pitch dips abort)
+    expect(acceptedCount).toBeGreaterThanOrEqual(150);
+
+    // Abort cleanly when initialPeakOffsetM violates pine-island gap
+    const wideParent = buildParentSpine('powder-bowl', 77, 290);
+    const impossible = createConvergentSideSpurPolyline({
+      parent: wideParent,
+      parentStartS: 40,
+      parentEndS: 195,
+      sideSign: 1,
+      spurHalfWidth: 9.5,
+      spurSkirtWidth: 5.5,
+      initialPeakOffsetM: 22.0, // strictly below hw_parent + 9.5 + 6
+    });
+    expect(impossible).toBeNull();
+  });
+
+  it('produces zero height crease across overlap cores on a strongly banked curved parent', () => {
+    // Build a strongly curved, strongly banked parent spine (granite-gorge banked turn)
+    const stage = getStageDef('granite-gorge')!;
+    const bankedParent = new TrailSpine({
+      id: 1,
+      stage,
+      seed: 2048,
+      length: 290,
+      startPosX: 0,
+      startPosY: 0,
+      startPosZ: 0,
+      startYawRad: 0,
+      startPitchRad: -degToRad(18),
+      startHalfWidth: 12.5,
+      hasFork: false,
+      leftStageId: null,
+      rightStageId: null,
+      isForkChild: false,
+      forkSide: 'none',
+      seamWorldX: 0,
+      seamWorldY: 0,
+      seamWorldZ: 0,
+      seamYawRad: 0,
+      allowIslandDivider: false,
+    });
+
+    const sStart = 40;
+    const sEnd = 216;
+    const poly = createConvergentSideSpurPolyline({
+      parent: bankedParent,
+      parentStartS: sStart,
+      parentEndS: sEnd,
+      sideSign: 1,
+      spurHalfWidth: 8.0,
+      spurSkirtWidth: 6.0,
+      initialPeakOffsetM: 30.0,
+      spurTheme: 'powderGully',
+    });
+    expect(poly).not.toBeNull();
+
+    const fStart = createSpineFrameOut();
+    bankedParent.sampleSpineFrame(sStart, fStart);
+    const spurSpine = new TrailSpine({
+      id: SIDE_SPUR_ID_BASE,
+      stage,
+      seed: 1234,
+      length: poly!.length,
+      startPosX: fStart.posX,
+      startPosY: fStart.posY,
+      startPosZ: fStart.posZ,
+      startYawRad: fStart.yawRad,
+      startPitchRad: fStart.pitchRad,
+      startHalfWidth: poly!.lutHalfWidth[0]!,
+      endHalfWidth: poly!.endHalfWidth,
+      hasFork: false,
+      leftStageId: null,
+      rightStageId: null,
+      isForkChild: false,
+      forkSide: 'none',
+      seamWorldX: fStart.posX,
+      seamWorldY: fStart.posY,
+      seamWorldZ: fStart.posZ,
+      seamYawRad: fStart.yawRad,
+      parentId: bankedParent.id,
+      customPolyline: poly!,
+      isSideSpur: true,
+      sideSpurSideSign: 1,
+      spurTheme: 'powderGully',
+      parentStartS: sStart,
+      parentEndS: sEnd,
+    });
+
+    // Confirm parent actually has non-trivial banking across the overlap span
+    const pf = createSpineFrameOut();
+    let maxParentAbsBank = 0;
+    for (let s = sStart; s <= sStart + 30; s += 2) {
+      bankedParent.sampleSpineFrame(s, pf);
+      if (Math.abs(pf.bankRad) > maxParentAbsBank) maxParentAbsBank = Math.abs(pf.bankRad);
+    }
+    expect(maxParentAbsBank).toBeGreaterThan(0.02);
+
+    // Compare parent vs spur heights across BOTH entry and exit overlap cores (|d| <= hw_parent + 2)
+    const sFrame = createSpineFrameOut();
+    const pProj = createSpineProjectionOut();
+    const pHeight = createPisteHeightOut();
+    const sHeight = createPisteHeightOut();
+    const overlapInfo = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
+
+    let maxOverlapDiffM = 0;
+    let checkedPoints = 0;
+    for (let s = 0; s <= spurSpine.length; s += 2) {
+      spurSpine.sampleOverlapInfo(s, overlapInfo);
+      if (Math.abs(overlapInfo.parentD) > overlapInfo.parentHw + 2.0) continue;
+      // Confirm reliefRamp is identically 0 across overlap cores
+      expect(spurSpine.sampleSpurReliefRamp(s)).toBe(0);
+
+      spurSpine.sampleSpineFrame(s, sFrame);
+      for (let x = -4; x <= 4; x += 2) {
+        const wx = sFrame.posX + x * Math.cos(sFrame.yawRad);
+        const wz = sFrame.posZ - x * Math.sin(sFrame.yawRad);
+        bankedParent.projectXZ(wx, wz, pProj);
+        if (Math.abs(pProj.signedX) > pProj.halfWidth) continue;
+        bankedParent.evaluatePisteHeight(pProj.s, pProj.signedX, pHeight);
+        spurSpine.evaluatePisteHeight(s, x, sHeight);
+        const diff = Math.abs(pHeight.heightY - sHeight.heightY);
+        if (diff > maxOverlapDiffM) maxOverlapDiffM = diff;
+        checkedPoints++;
+      }
+    }
+    expect(checkedPoints).toBeGreaterThan(40);
+    expect(maxOverlapDiffM).toBeLessThan(0.18);
+
+    // Verify smooth MountainField evaluation (no sudden crease/step across fullHSum/fullCount transition)
+    const spines: SpineView[] = [bankedParent, spurSpine];
+    const field = new MountainField({
+      elevationSpines: spines,
+      collectSpinesInBounds(_minX, _maxX, _minZ, _maxZ, _pad, out) {
+        out.length = 0;
+        out.push(bankedParent, spurSpine);
+      },
+    });
+    const sample = createMountainSampleOut();
+    let maxStepSlope = 0;
+    for (const sProbe of [0, 6, 12, 18, 24, spurSpine.length - 24, spurSpine.length - 12, spurSpine.length]) {
+      spurSpine.sampleSpineFrame(sProbe, sFrame);
+      const r0X = Math.cos(sFrame.yawRad);
+      const r0Z = -Math.sin(sFrame.yawRad);
+      let prevH = NaN;
+      for (let lat = -10; lat <= 10; lat += 0.5) {
+        const wx = sFrame.posX + lat * r0X;
+        const wz = sFrame.posZ + lat * r0Z;
+        field.evaluate(wx, wz, sample);
+        if (Number.isFinite(prevH)) {
+          const stepSlope = Math.abs(sample.heightY - prevH) / 0.5;
+          if (stepSlope > maxStepSlope) maxStepSlope = stepSlope;
+        }
+        prevH = sample.heightY;
+      }
+    }
+    // No abrupt vertical cliff or crease across overlap cross-sections
+    expect(maxStepSlope).toBeLessThan(0.55);
+  });
+
+  it('keeps TerrainMacroCache valid and prevents ghost-spine pruning from corrupting prev.useDownstreamExt', () => {
+    const win = new TrailWindow(1042, 'sunny-blue', undefined, undefined, false);
+    const field = new MountainField(win);
+    win.reset(1042, 'sunny-blue', {
+      forkMode: 'lock',
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
+    });
+
+    expect(win.curr.sideSpurs.length).toBe(1);
+    const rootSpur = win.curr.sideSpurs[0]!;
+    expect(rootSpur.id).toBeGreaterThanOrEqual(SIDE_SPUR_ID_BASE);
+    expect(rootSpur.spine.isSideSpur).toBe(true);
+    expect(rootSpur.spine.macroNodes.count).toBe(0);
+    expect(rootSpur.spine.macroNodes.useDownstreamExt).toBe(false);
+
+    // Evaluate a 1D strip so TerrainMacroCache builds and validates against all elevationSpines
+    const grid = createTerrainGridSampleOut(64, 1);
+    field.sampleColumnGrid(-32, -80, 64, 1, 1.0, 0, grid, true);
+    const macroCache = (field as unknown as { macroCache: { valid: boolean } }).macroCache;
+    expect(macroCache.valid).toBe(true);
+
+    // Advance several segments so old parents + side spurs enter _ghostSpines and eventually prune
+    const frame = createSpineFrameOut();
+    for (let step = 0; step < 6; step++) {
+      const next = win.nextLeft!;
+      const advS = Math.min(next.length - 10, 65);
+      next.sampleSpineFrame(advS, frame);
+      win.updateProgression(next.id, advS, 40, frame.posX, frame.posZ);
+
+      // prev must NEVER have its useDownstreamExt re-enabled while curr is attached downstream!
+      expect(win.prev).not.toBeNull();
+      expect(win.prev!.spine.macroNodes.useDownstreamExt).toBe(false);
+
+      // No SideSpur ghost may ever have useDownstreamExt === true
+      for (const g of win.ghostSpines) {
+        if (g.isSideSpur) {
+          expect(g.macroNodes.useDownstreamExt).toBe(false);
+          expect(g.macroNodes.count).toBe(0);
+        }
+      }
+    }
+
+    // Force-prune a SideSpur ghost far away while keeping its parent ghost nearby, and verify
+    // the parent ghost (which still has a downstream child) does NOT get useDownstreamExt corrupted!
+    const internalWin = win as unknown as {
+      _ghostSpines: TrailSpine[];
+      pruneGhostSpines: (x: number, z: number) => void;
+    };
+    const spurGhost = internalWin._ghostSpines.find((g) => g.isSideSpur);
+    expect(spurGhost).toBeDefined();
+    const parentOfSpur =
+      internalWin._ghostSpines.find((g) => g.id === spurGhost!.parentId) ??
+      (win.prev?.id === spurGhost!.parentId ? win.prev.spine : undefined);
+    expect(parentOfSpur).toBeDefined();
+    expect(parentOfSpur!.macroNodes.useDownstreamExt).toBe(false);
+
+    // Shift ONLY the spur ghost far away so pruneGhostSpines prunes it while keeping its parent alive
+    spurGhost!.rebaseOrigin(5000, 0, 5000);
+    win.curr.sampleSpineFrame(10, frame);
+    internalWin.pruneGhostSpines(frame.posX, frame.posZ);
+
+    expect(internalWin._ghostSpines.includes(spurGhost!)).toBe(false);
+    expect(parentOfSpur!.macroNodes.useDownstreamExt).toBe(false);
+
+    // Macro cache remains valid after pruning
+    field.sampleColumnGrid(-32, Math.round(frame.posZ), 64, 1, 1.0, 0, grid, true);
+    expect(macroCache.valid).toBe(true);
+  });
+
+  it('tracks entry, full loop, and rejoin via ActiveTrackProjector without corrupting updateProgression or shifting existing seeds', () => {
+    // 1. Bit-exact determinism check: normal campaign/endless runs (no sideSpur experiment) are 100% unchanged
+    const winA = new TrailWindow(1042, 'sunny-blue', undefined, undefined, false);
+    const winB = new TrailWindow(1042, 'sunny-blue', undefined, undefined, false);
+    expect(winA.curr.id).toBe(1);
+    expect(winA.curr.seed).toBe(winB.curr.seed);
+    expect(winA.curr.sideSpurs.length).toBe(0);
+    expect(winA.nextLeft?.id).toBe(winB.nextLeft?.id);
+    expect(winA.nextRight?.id).toBe(winB.nextRight?.id);
+
+    // Segments with an overlapping IslandDivider cleanly reject SideSpur attachment without mutating state
+    const winDiv = new TrailWindow(4242, 'sunny-blue', undefined, undefined, false);
+    expect(winDiv.curr.divider).not.toBeNull();
+    expect(winDiv.attachSideSpur(winDiv.curr, { spurTheme: 'powderGully', sideSign: 1 })).toBeNull();
+
+    // Attaching a SideSpur manually must NOT touch nextSegmentId or change future main segment seeds/IDs!
+    const attached = winA.attachSideSpur(winA.curr, { spurTheme: 'powderGully', sideSign: 1 });
+    expect(attached).not.toBeNull();
+    expect(attached!.id).toBe(SIDE_SPUR_ID_BASE);
+    expect(attached!.treeDepth).toBe(winA.curr.treeDepth);
+
+    const frameA = createSpineFrameOut();
+    const frameB = createSpineFrameOut();
+    winA.nextLeft!.sampleSpineFrame(60, frameA);
+    winB.nextLeft!.sampleSpineFrame(60, frameB);
+    const advA = winA.updateProgression(winA.nextLeft!.id, 60, 40, frameA.posX, frameA.posZ);
+    const advB = winB.updateProgression(winB.nextLeft!.id, 60, 40, frameB.posX, frameB.posZ);
+    expect(winA.curr.id).toBe(winB.curr.id);
+    expect(winA.curr.seed).toBe(winB.curr.seed);
+    expect(winA.nextLeft?.id).toBe(winB.nextLeft?.id);
+    expect(winA.nextLeft?.seed).toBe(winB.nextLeft?.seed);
+    expect(advA.spawnedSegments.length).toBe(advB.spawnedSegments.length);
+
+    // 2. Full enter -> traverse -> rejoin ActiveTrackProjector lifecycle + updateProgression early return
+    const win = new TrailWindow(1042, 'sunny-blue');
+    win.reset(1042, 'sunny-blue', {
+      forkMode: 'lock',
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
+    });
+    const parent = win.curr;
+    const spur = parent.sideSpurs[0]!;
+    const projOut = createActiveTrackProjectionOut();
+    const sFrame = createSpineFrameOut();
+
+    // Start on parent upstream of split
+    let hintId = parent.id;
+    let hintS = spur.parentStartS - 10;
+    parent.sampleSpineFrame(hintS, sFrame);
+    win.projectActiveWindow(sFrame.posX, sFrame.posZ, hintId, hintS, projOut);
+    expect(projOut.segmentId).toBe(parent.id);
+
+    // At exact split mouth (spurS <= 8 m), stays cleanly on parent
+    spur.sampleSpineFrame(4, sFrame);
+    win.projectActiveWindow(sFrame.posX, sFrame.posZ, projOut.segmentId, projOut.s, projOut);
+    expect(projOut.segmentId).toBe(parent.id);
+
+    // Walk along the entire spur loop and confirm switch into spur, zero false progression, and clean rejoin!
+    let enteredSpur = false;
+    let spurTicks = 0;
+    let rejoinedParent = false;
+    for (let s = 10; s <= spur.length; s += 4) {
+      spur.sampleSpineFrame(Math.min(s, spur.length), sFrame);
+      win.projectActiveWindow(sFrame.posX, sFrame.posZ, hintId, hintS, projOut);
+      hintId = projOut.segmentId;
+      hintS = projOut.s;
+
+      if (projOut.segmentId === spur.id) {
+        enteredSpur = true;
+        spurTicks++;
+        // Calling updateProgression while on a SideSpur MUST return early with zero promotion/pruning
+        const adv = win.updateProgression(spur.id, projOut.s, 40, sFrame.posX, sFrame.posZ);
+        expect(adv.prunedIds.length).toBe(0);
+        expect(adv.spawnedSegments.length).toBe(0);
+        expect(adv.forkEntered).toBeNull();
+        expect(win.curr.id).toBe(parent.id);
+      } else if (enteredSpur && s >= spur.length - 8) {
+        expect(projOut.segmentId).toBe(parent.id);
+        rejoinedParent = true;
+      }
+    }
+    expect(enteredSpur).toBe(true);
+    expect(spurTicks).toBeGreaterThan(20);
+    expect(rejoinedParent).toBe(true);
+
+    // Cold findBestAcrossWindow (hintSegmentId = -1) at spur midpoint resolves directly to spur
+    spur.sampleSpineFrame(spur.length * 0.5, sFrame);
+    win.projectActiveWindow(sFrame.posX, sFrame.posZ, -1, 0, projOut);
+    expect(projOut.segmentId).toBe(spur.id);
+    expect(Math.abs(projOut.s - spur.length * 0.5)).toBeLessThan(1.5);
+  });
+
+  it('prunes spur pools in lockstep, enforces S6 onSegmentCreated ordering, and stays invariant across 128 m rebases', () => {
+    // 1. S6 ordering: onSegmentCreated(spur) fires ONLY AFTER elevationSpines already contains spur
+    let sawSpurCreated = false;
+    const winCheck = new TrailWindow(1042, 'sunny-blue', (seg) => {
+      if (seg.isSideSpur) {
+        sawSpurCreated = true;
+        expect(winCheck.elevationSpines.some((sp) => sp.id === seg.id)).toBe(true);
+      }
+    });
+    winCheck.reset(1042, 'sunny-blue', {
+      forkMode: 'lock',
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'shedShortcut', sideSign: 1 },
+    });
+    expect(sawSpurCreated).toBe(true);
+
+    // 2. Full SkiSimulation lockstep pool pruning & 128 m rebase invariance
+    const sim = new SkiSimulation({
+      seed: 1042,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'normal',
+      progressiveDifficulty: false,
+    });
+    sim.reset(1042, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'normal',
+      progressiveDifficulty: false,
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'shedShortcut', sideSign: 1 },
+    });
+
+    const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
+    const currSpur = tw.curr.sideSpurs[0]!;
+    expect(currSpur).toBeDefined();
+    expect(currSpur.spurTheme).toBe('shedShortcut');
+
+    // Confirm spur entities (presents, slalom pennants, pine island hazards, overhang) were baked under currSpur.id
+    const st0 = sim.getState();
+    const countForSeg = (ids: { readonly length: number; readonly [i: number]: number }, count: number, segId: number): number => {
+      let n = 0;
+      for (let i = 0; i < count; i++) {
+        if (ids[i] === segId) n++;
+      }
+      return n;
+    };
+    expect(countForSeg(st0.entities.overhangs.segmentIds, st0.entities.overhangs.count, currSpur.id)).toBe(1);
+    expect(countForSeg(st0.entities.presents.segmentIds, st0.entities.presents.count, currSpur.id)).toBeGreaterThanOrEqual(5);
+    expect(countForSeg(st0.entities.slalomGates.segmentIds, st0.entities.slalomGates.count, currSpur.id)).toBeGreaterThanOrEqual(3);
+    expect(countForSeg(st0.entities.hazards.segmentIds, st0.entities.hazards.count, currSpur.id)).toBeGreaterThanOrEqual(3);
+    expect(currSpur.landmarks.some((lm) => lm.id === `spur_beacon_${currSpur.id}`)).toBe(true);
+
+    // Check TerrainWindowView exposes sideSpurs and their landmarks cleanly across the sim/render contract seam
+    expect(st0.trailWindow.curr.sideSpurs?.some((sp) => sp.id === currSpur.id)).toBe(true);
+    expect(
+      st0.trailWindow.curr.sideSpurs?.some((sp) =>
+        sp.landmarks.some((lm) => lm.id === `spur_beacon_${currSpur.id}`),
+      ),
+    ).toBe(true);
+
+    // Check DebugDrawBuffer includes spur safeX points
+    const dbg = new DebugDrawBuffer();
+    dbg.enabled = true;
+    dbg.update(
+      tw,
+      (sim as unknown as { pools: Parameters<DebugDrawBuffer['update']>[1] }).pools,
+      st0.currSkier,
+      st0.surfaceSample,
+    );
+    let spurDebugPts = 0;
+    for (let i = 0; i < dbg.safePathPointCount; i++) {
+      if (dbg.safePathSegmentIds[i] === currSpur.id) spurDebugPts++;
+    }
+    expect(spurDebugPts).toBeGreaterThan(5);
+
+    // 128 m Rebase invariance: single exact shift of spur coordinates, landmarks, and terrain height!
+    const preFrame = createSpineFrameOut();
+    currSpur.sampleSpineFrame(currSpur.length * 0.5, preFrame);
+    const preHeight = st0.mountainField.evaluateHeight(preFrame.posX, preFrame.posZ);
+    const preLmX = currSpur.landmarks[0]!.worldX;
+    const preLmY = currSpur.landmarks[0]!.worldY;
+    const preLmZ = currSpur.landmarks[0]!.worldZ;
+
+    (sim as unknown as { performOriginRebase: (dx: number, dy: number, dz: number) => void }).performOriginRebase(
+      128,
+      -64,
+      -128,
+    );
+
+    const postFrame = createSpineFrameOut();
+    currSpur.sampleSpineFrame(currSpur.length * 0.5, postFrame);
+    expect(postFrame.posX).toBeCloseTo(preFrame.posX - 128, 6);
+    expect(postFrame.posY).toBeCloseTo(preFrame.posY + 64, 6);
+    expect(postFrame.posZ).toBeCloseTo(preFrame.posZ + 128, 6);
+    expect(currSpur.landmarks[0]!.worldX).toBeCloseTo(preLmX - 128, 6);
+    expect(currSpur.landmarks[0]!.worldY).toBeCloseTo(preLmY + 64, 6);
+    expect(currSpur.landmarks[0]!.worldZ).toBeCloseTo(preLmZ + 128, 6);
+    const postHeight = st0.mountainField.evaluateHeight(postFrame.posX, postFrame.posZ);
+    expect(postHeight).toBeCloseTo(preHeight + 64, 4);
+
+    // Lockstep pruning: advance twice so curr (and currSpur) is promoted to prev and then pruned!
+    // Also check unchosen fork branch's spur is pruned on first advance!
+    const unchosenSpurId = tw.nextRight?.sideSpurs[0]?.id ?? -1;
+    const pruneAndSync = (sim as unknown as { pruneAndSyncPools: (ids: readonly number[]) => void });
+    const f = createSpineFrameOut();
+    const firstNext = tw.nextLeft!;
+    firstNext.sampleSpineFrame(60, f);
+    const adv1 = tw.updateProgression(firstNext.id, 60, 40, f.posX, f.posZ);
+    if (unchosenSpurId >= 0) {
+      expect(adv1.prunedIds).toContain(unchosenSpurId);
+      expect(tw.ghostSpines.some((g) => g.id === unchosenSpurId)).toBe(true);
+    }
+    pruneAndSync.pruneAndSyncPools(adv1.prunedIds);
+
+    const secondNext = tw.nextLeft!;
+    secondNext.sampleSpineFrame(60, f);
+    const adv2 = tw.updateProgression(secondNext.id, 60, 40, f.posX, f.posZ);
+    expect(adv2.prunedIds).toContain(currSpur.id);
+    expect(tw.ghostSpines.some((g) => g.id === currSpur.id)).toBe(true);
+    pruneAndSync.pruneAndSyncPools(adv2.prunedIds);
+
+    const stAfter = sim.getState();
+    expect(countForSeg(stAfter.entities.overhangs.segmentIds, stAfter.entities.overhangs.count, currSpur.id)).toBe(0);
+    expect(countForSeg(stAfter.entities.presents.segmentIds, stAfter.entities.presents.count, currSpur.id)).toBe(0);
+    expect(countForSeg(stAfter.entities.slalomGates.segmentIds, stAfter.entities.slalomGates.count, currSpur.id)).toBe(0);
+    expect(countForSeg(stAfter.entities.hazards.segmentIds, stAfter.entities.hazards.count, currSpur.id)).toBe(0);
+    if (unchosenSpurId >= 0) {
+      expect(countForSeg(stAfter.entities.overhangs.segmentIds, stAfter.entities.overhangs.count, unchosenSpurId)).toBe(0);
+    }
+
+    sim.dispose();
+  });
+
+  it('resolves AirliftController.findSafeAirliftTarget safely on a SideSpur (mid-spur and exit-handback)', () => {
+    const sim = new SkiSimulation({
+      seed: 1042,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    sim.reset(1042, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
+    });
+
+    const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
+    const spur = tw.curr.sideSpurs[0]!;
+    const airlift = (sim as unknown as {
+      airliftController: {
+        findSafeAirliftTarget: (
+          surface: ReturnType<typeof createSurfaceSample>,
+          out: { x: number; y: number; z: number; segmentId: number; s: number },
+        ) => void;
+      };
+    }).airliftController;
+
+    // 1. Mid-spur wipeout -> drops cleanly onto the SPUR (not parent at spurS!)
+    const midS = spur.length * 0.5;
+    const surf = createSurfaceSample();
+    surf.segmentId = spur.id;
+    surf.s = midS;
+    surf.valid = true;
+
+    const target = { x: 0, y: 0, z: 0, segmentId: -1, s: 0 };
+    airlift.findSafeAirliftTarget(surf, target);
+
+    expect(target.segmentId).toBe(spur.id);
+    expect(target.s).toBeCloseTo(midS + 6, 4);
+
+    const spurFrame = createSpineFrameOut();
+    spur.sampleSpineFrame(target.s, spurFrame);
+    const parentFrame = createSpineFrameOut();
+    tw.curr.sampleSpineFrame(target.s, parentFrame);
+
+    const distToSpur = Math.hypot(target.x - spurFrame.posX, target.z - spurFrame.posZ);
+    const distToParentAtSpurS = Math.hypot(target.x - parentFrame.posX, target.z - parentFrame.posZ);
+    expect(distToSpur).toBeLessThan(spurFrame.halfWidth);
+    expect(distToParentAtSpurS).toBeGreaterThan(15);
+
+    // 2. Near-exit wipeout (spurS + 6 >= spur.length - 8) -> hands cleanly back onto parent past parentEndS
+    surf.segmentId = spur.id;
+    surf.s = spur.length - 10;
+    airlift.findSafeAirliftTarget(surf, target);
+    expect(target.segmentId).toBe(tw.curr.id);
+    expect(target.s).toBeCloseTo(spur.parentEndS + 4, 4);
+
+    sim.dispose();
+  });
+
+  it('bakes all 3 signature spur themes cleanly with pine-tree islands strictly outside spur corridors and supports QA seek', () => {
+    const themes: readonly SideSpurTheme[] = ['treeHalfpipe', 'powderGully', 'shedShortcut'];
+
+    for (const theme of themes) {
+      const sim = new SkiSimulation({
+        seed: 2048,
+        startStageId: 'granite-gorge',
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(2048, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'granite-gorge',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: {
+          kind: 'sideSpur',
+          spurTheme: theme,
+          sideSign: 1,
+          startInsideSpur: theme === 'treeHalfpipe',
+        },
+      });
+
+      const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
+      const spur = tw.curr.sideSpurs[0]!;
+      expect(spur, `theme=${theme}`).toBeDefined();
+      expect(spur.spurTheme).toBe(theme);
+
+      const st = sim.getState();
+      const proj = createSpineProjectionOut();
+      const parentProj = createSpineProjectionOut();
+
+      // Verify zero pine_tree hazards sit inside EITHER the spur or parent playable corridor
+      let pineIslandCount = 0;
+      let boulderCount = 0;
+      for (let i = 0; i < st.entities.hazards.count; i++) {
+        if (st.entities.hazards.segmentIds[i] !== spur.id) continue;
+        const defId = st.entities.hazards.defIds[i]!;
+        const hx = st.entities.hazards.posX[i]!;
+        const hz = st.entities.hazards.posZ[i]!;
+        spur.projectXZ(hx, hz, proj);
+        if (defId === 'pine_tree') {
+          expect(Math.abs(proj.signedX), `${theme} pine must stay outside spur corridor`).toBeGreaterThan(
+            proj.halfWidth + 1.5,
+          );
+          tw.curr.projectXZ(hx, hz, parentProj);
+          expect(
+            Math.abs(parentProj.signedX),
+            `${theme} pine must stay outside parent corridor`,
+          ).toBeGreaterThan(parentProj.halfWidth + 1.5);
+          pineIslandCount++;
+        } else if (defId === 'boulder_small' || defId === 'boulder_large') {
+          expect(defId).not.toBe('boulder_large');
+          boulderCount++;
+        }
+      }
+      expect(pineIslandCount, `${theme} pine island trees`).toBeGreaterThanOrEqual(3);
+
+      if (theme === 'powderGully') {
+        expect(boulderCount).toBe(0);
+        // Deep powder bowl surface inside gully
+        expect(spur.evaluatePisteSurface(spur.length * 0.5, 0)).toBe('powder');
+        // Slalom scoring gates + rare/deluxe presents
+        let scoringGates = 0;
+        for (let i = 0; i < st.entities.slalomGates.count; i++) {
+          if (
+            st.entities.slalomGates.segmentIds[i] === spur.id &&
+            st.entities.slalomGates.markerStyle[i] === 0
+          ) {
+            scoringGates++;
+          }
+        }
+        expect(scoringGates).toBeGreaterThanOrEqual(2);
+      } else if (theme === 'treeHalfpipe') {
+        expect(spur.spine.pisteFeatureKind).toBe('halfpipe');
+        // Zero ice anywhere on treeHalfpipe spur
+        for (let s = 0; s <= spur.length; s += 8) {
+          expect(spur.evaluatePisteSurface(s, 0)).not.toBe('ice');
+          expect(spur.evaluatePisteSurface(s, 5)).not.toBe('ice');
+        }
+        // Coping pennants + wall gifts present
+        let copingPennants = 0;
+        for (let i = 0; i < st.entities.slalomGates.count; i++) {
+          if (
+            st.entities.slalomGates.segmentIds[i] === spur.id &&
+            st.entities.slalomGates.markerStyle[i] === 1
+          ) {
+            copingPennants++;
+          }
+        }
+        expect(copingPennants).toBeGreaterThanOrEqual(4);
+      } else if (theme === 'shedShortcut') {
+        let spurOverhangs = 0;
+        for (let i = 0; i < st.entities.overhangs.count; i++) {
+          if (st.entities.overhangs.segmentIds[i] === spur.id) spurOverhangs++;
+        }
+        expect(spurOverhangs).toBe(1);
+      }
+
+      // QA seek works for both 'terrain-feature' and 'sideSpur'
+      expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
+      if (theme === 'treeHalfpipe') {
+        expect(sim.getState().surfaceSample.segmentId).toBe(spur.id);
+        // Step 36 ticks carving inside the treeHalfpipe spur cleanly without wipeout
+        const intent = createMutablePlayerIntent();
+        intent.pushOff = true;
+        sim.step(1 / 60, intent);
+        intent.pushOff = false;
+        intent.steer = 0.28;
+        for (let tick = 0; tick < 36; tick++) {
+          sim.step(1 / 60, intent);
+          expect(sim.getState().skierState).toBe('skiing');
+        }
+      } else {
+        expect(sim.seekFeatureForQA('sideSpur')).toBe(true);
+        expect(sim.getState().surfaceSample.segmentId).toBe(spur.id);
+      }
+
+      sim.dispose();
+    }
+  });
+});

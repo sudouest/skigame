@@ -44,7 +44,8 @@ export type QASeekFeature =
   | 'ice'
   | 'powder'
   | 'chapter-gate'
-  | 'terrain-feature';
+  | 'terrain-feature'
+  | 'sideSpur';
 
 export type QAWhiteoutPhase = 'closing' | 'hold' | 'opening-dawn' | 'opening-late';
 
@@ -417,8 +418,20 @@ export function seekFeatureForQA(
   let targetSeg = match.seg;
   let rawTargetS = match.s + resolvedOffsetM;
 
-  if (targetSeg.id !== host.trailWindow.curr.id) {
-    if (rawTargetS < 2 && targetSeg.prevSegmentId === host.trailWindow.curr.id) {
+  const isSpurOfCurr =
+    targetSeg.isSideSpur && targetSeg.parentSegmentId === host.trailWindow.curr.id;
+  if (targetSeg.id !== host.trailWindow.curr.id && !isSpurOfCurr) {
+    if (targetSeg.isSideSpur && targetSeg.parentSegmentId !== null) {
+      const parentSeg = host.trailWindow.getActiveSegmentById(targetSeg.parentSegmentId);
+      if (parentSeg && parentSeg.id !== host.trailWindow.curr.id) {
+        const promoteS = clamp(
+          Math.max(DEFAULT_FORK_PRUNE_DISTANCE_M + 5, targetSeg.parentStartS),
+          Math.min(DEFAULT_FORK_PRUNE_DISTANCE_M + 1, parentSeg.length),
+          parentSeg.length,
+        );
+        advanceTrailWindowToSegment(host, parentSeg, promoteS);
+      }
+    } else if (rawTargetS < 2 && targetSeg.prevSegmentId === host.trailWindow.curr.id) {
       targetSeg = host.trailWindow.curr;
       rawTargetS = targetSeg.length + rawTargetS;
     } else {
@@ -445,7 +458,8 @@ export function seekFeatureForQA(
     feature === 'ice' ||
     feature === 'powder' ||
     feature === 'chapter-gate' ||
-    feature === 'terrain-feature';
+    feature === 'terrain-feature' ||
+    feature === 'sideSpur';
 
   let lateralX = 0;
   if (preserveExactAlignment) {
@@ -541,6 +555,7 @@ function getDefaultFeatureOffsetM(feature: QASeekFeature): number {
     case 'ice':
     case 'powder':
     case 'terrain-feature':
+    case 'sideSpur':
       return 0;
   }
 }
@@ -577,9 +592,39 @@ function findFeatureInActiveWindow(
 ): { seg: TrailSegment; s: number; x: number } | null {
   const segs = collectActiveSegmentsForQA(host.trailWindow);
 
+  if (feature === 'sideSpur') {
+    for (let i = 0; i < segs.length; i++) {
+      const parent = segs[i]!;
+      if (parent.sideSpurs.length > 0) {
+        const spur = parent.sideSpurs[0]!;
+        const sTarget = Math.min(
+          spur.length - 28,
+          Math.max(20, spur.spine.spurReliefStartS + 14),
+        );
+        return { seg: spur, s: sTarget, x: 0 };
+      }
+    }
+    return null;
+  }
+
   if (feature === 'terrain-feature') {
     const seg = host.trailWindow.curr;
     const sp = seg.spine;
+    if (seg.sideSpurs.length > 0 && sp.pisteFeatureKind === 'none') {
+      const spur = seg.sideSpurs[0]!;
+      if (spur.spine.featureStartInsideSpur) {
+        const insideS = Math.min(
+          spur.length - 30,
+          Math.max(24, spur.spine.featureStartS + 14),
+        );
+        return { seg: spur, s: insideS, x: 0 };
+      }
+      return {
+        seg,
+        s: Math.max(12, spur.parentStartS - 18),
+        x: spur.spine.sideSpurSideSign * 3.5,
+      };
+    }
     if (sp.pisteFeatureKind === 'halfpipe') {
       return { seg, s: Math.min(sp.featureEndS - 24, sp.featureStartS + 32), x: 0 };
     }

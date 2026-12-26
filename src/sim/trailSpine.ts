@@ -16,6 +16,7 @@ import type {
   LandscapeProfile,
   PisteSurfaceType,
   SideLandscapeSpec,
+  SideSpurTheme,
   StageDef,
   TerrainExperimentSpec,
 } from '../content/types';
@@ -24,6 +25,7 @@ import {
   createSpineProjectionOut,
   GLACIAL_ICE_ARCH_DIMS,
   OVERHANG_OPEN_SIDE_BOTH,
+  OVERHANG_OPEN_SIDE_NEG_X,
   OVERHANG_OPEN_SIDE_POS_X,
   TIMBER_SNOW_SHED_DIMS,
   type CampaignTreeConfig,
@@ -53,6 +55,21 @@ export const HALFPIPE_WALL_EXPONENT = 2.15;
 export const HALFPIPE_REF_WALL_HEIGHT_M = 5.08;
 export const HALFPIPE_REF_WALL_RUN_M = 7.0;
 export const HALFPIPE_WEAVE_HALF_PERIOD_M = 40;
+export const SIDE_SPUR_DEFAULT_PEAK_OFFSET_M = 28.0;
+export const SIDE_SPUR_MIN_SPAN_M = 130;
+export const SIDE_SPUR_MAX_SPAN_M = 180;
+export const SIDE_SPUR_MIN_ISLAND_GAP_M = 6.0;
+export const SIDE_SPUR_OVERLAP_CORE_PAD_M = 2.0;
+export const SIDE_SPUR_RELIEF_MIN_START_M = 28.0;
+export const SIDE_SPUR_RELIEF_RAMP_M = 20.0;
+export const SIDE_SPUR_MAX_CURVATURE_RATIO = 0.385;
+export const SIDE_SPUR_MAX_YAW_RAD = degToRad(58);
+export const SIDE_SPUR_MIN_PITCH_RAD = -degToRad(38);
+export const SIDE_SPUR_MAX_PITCH_RAD = -degToRad(5);
+export const SIDE_SPUR_MAX_RETRIES = 4;
+export const SIDE_SPUR_RETRY_SCALE = 0.9;
+const SIDE_SPUR_SAMPLE_COUNT = 256;
+const SIDE_SPUR_POWDER_GULLY_DEPTH_M = 2.0;
 
 export interface HalfpipeFramingOut {
   floorHalfW: number;
@@ -948,6 +965,485 @@ export interface IslandDividerConfig {
   readonly rightLaneSurface: PisteSurfaceType;
 }
 
+export interface OverlapParentWaveParams {
+  readonly parentLength: number;
+  readonly mogulPhaseA: number;
+  readonly mogulPhaseB: number;
+  readonly mogulAmplitude: number;
+  readonly pisteWavePhaseA: number;
+  readonly pisteWavePhaseB: number;
+  readonly pisteWaveAmplitude: number;
+}
+
+export interface CustomSpinePolyline {
+  readonly length: number;
+  readonly lutStep: number;
+  readonly lutCount: number;
+  readonly lutPosX: Float64Array;
+  readonly lutPosY: Float64Array;
+  readonly lutPosZ: Float64Array;
+  readonly lutYaw: Float32Array;
+  readonly lutPitch: Float32Array;
+  readonly lutBank: Float32Array;
+  readonly lutCurvature: Float32Array;
+  readonly lutHalfWidth: Float32Array;
+  readonly lutDividerHalfWidth: Float32Array;
+  readonly skirtWidth: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly maxHalfWidth: number;
+  readonly endHalfWidth: number;
+  readonly peakOffsetM: number;
+  readonly sideSign: -1 | 1;
+  readonly parentStartS: number;
+  readonly parentEndS: number;
+  readonly reliefStartS: number;
+  readonly reliefEndS: number;
+  readonly reliefRampM: number;
+  readonly lutParentS?: Float32Array;
+  readonly lutParentD?: Float32Array;
+  readonly lutParentYaw?: Float32Array;
+  readonly lutParentPitch?: Float32Array;
+  readonly lutParentHw?: Float32Array;
+  readonly overlapParentWaves?: OverlapParentWaveParams;
+}
+
+export interface ConvergentSideSpurParams {
+  readonly parent: TrailSpine;
+  readonly parentStartS: number;
+  readonly parentEndS: number;
+  readonly sideSign: -1 | 1;
+  readonly spurHalfWidth?: number;
+  readonly spurSkirtWidth?: number;
+  readonly initialPeakOffsetM?: number;
+  readonly peakDeltaYM?: number;
+  readonly bankingFactor?: number;
+  readonly spurTheme?: SideSpurTheme | null;
+}
+
+// Module-private scratch arrays for zero-churn convergent SideSpur polyline generation.
+const SPUR_RAW_N = SIDE_SPUR_SAMPLE_COUNT + 1;
+const SPUR_P_POS_X = new Float64Array(SPUR_RAW_N);
+const SPUR_P_POS_Y = new Float64Array(SPUR_RAW_N);
+const SPUR_P_POS_Z = new Float64Array(SPUR_RAW_N);
+const SPUR_P_YAW = new Float32Array(SPUR_RAW_N);
+const SPUR_P_PITCH = new Float32Array(SPUR_RAW_N);
+const SPUR_P_BANK = new Float32Array(SPUR_RAW_N);
+const SPUR_P_RIGHT_Y = new Float32Array(SPUR_RAW_N);
+const SPUR_P_HW = new Float32Array(SPUR_RAW_N);
+const SPUR_P_R0_X = new Float64Array(SPUR_RAW_N);
+const SPUR_P_R0_Z = new Float64Array(SPUR_RAW_N);
+const SPUR_RAW_X = new Float64Array(SPUR_RAW_N);
+const SPUR_RAW_Y = new Float64Array(SPUR_RAW_N);
+const SPUR_RAW_Z = new Float64Array(SPUR_RAW_N);
+const SPUR_RAW_D = new Float32Array(SPUR_RAW_N);
+const SPUR_PRELIM_S = new Float64Array(SPUR_RAW_N);
+const SPUR_RAW_S = new Float64Array(SPUR_RAW_N);
+const SPUR_RAW_YAW = new Float32Array(SPUR_RAW_N);
+const SPUR_RAW_PITCH = new Float32Array(SPUR_RAW_N);
+const SPUR_RAW_K = new Float32Array(SPUR_RAW_N);
+const SPUR_FRAME_SCRATCH: SpineFrameOut = createSpineFrameOut();
+const SPUR_START_FRAME_SCRATCH: SpineFrameOut = createSpineFrameOut();
+const SPUR_MID_FRAME_SCRATCH: SpineFrameOut = createSpineFrameOut();
+const SPUR_END_FRAME_SCRATCH: SpineFrameOut = createSpineFrameOut();
+
+function evalCatmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
+/**
+ * Pure helper generating a C^1/C^2-convergent side-spur polyline splitting from `parent`
+ * at `parentStartS` and rejoining at `parentEndS` using an exact `b(u) = sin^2(pi u)` bell
+ * with coplanar banked-parent overlap elevation and an iterative `0.9x` peak-offset
+ * validation loop (up to 4 retries) enforcing curvature, yaw, pitch, and pine-island bounds.
+ */
+export function createConvergentSideSpurPolyline(
+  params: ConvergentSideSpurParams,
+): CustomSpinePolyline | null {
+  const { parent, parentStartS, parentEndS, sideSign } = params;
+  const spanLp = parentEndS - parentStartS;
+  if (
+    !Number.isFinite(parentStartS) ||
+    !Number.isFinite(parentEndS) ||
+    parentStartS < 0 ||
+    parentEndS > parent.length ||
+    spanLp < 60
+  ) {
+    return null;
+  }
+
+  const spurHalfWidth = params.spurHalfWidth ?? 8.0;
+  const spurSkirtWidth = params.spurSkirtWidth ?? 7.0;
+  const initialPeakOffsetM = params.initialPeakOffsetM ?? SIDE_SPUR_DEFAULT_PEAK_OFFSET_M;
+  const peakDeltaYM = params.peakDeltaYM ?? 0;
+  const bankingFactor = params.bankingFactor ?? parent.stage.terrain.bankingFactor;
+  const flattenSpurBank =
+    params.spurTheme === 'treeHalfpipe' || params.spurTheme === 'shedShortcut';
+
+  parent.sampleSpineFrame(parentStartS, SPUR_START_FRAME_SCRATCH);
+  parent.sampleSpineFrame(parentStartS + 0.5 * spanLp, SPUR_MID_FRAME_SCRATCH);
+  parent.sampleSpineFrame(parentEndS, SPUR_END_FRAME_SCRATCH);
+
+  const startHw = Math.min(spurHalfWidth, SPUR_START_FRAME_SCRATCH.halfWidth);
+  const endHw = Math.min(spurHalfWidth, SPUR_END_FRAME_SCRATCH.halfWidth);
+  const minIslandPeakOffset =
+    SPUR_MID_FRAME_SCRATCH.halfWidth + spurHalfWidth + SIDE_SPUR_MIN_ISLAND_GAP_M;
+
+  // Pre-sample parent frames once across the 256 intervals
+  for (let j = 0; j < SPUR_RAW_N; j++) {
+    const u = j / SIDE_SPUR_SAMPLE_COUNT;
+    const sp = parentStartS + u * spanLp;
+    parent.sampleSpineFrame(sp, SPUR_FRAME_SCRATCH);
+    SPUR_P_POS_X[j] = SPUR_FRAME_SCRATCH.posX;
+    SPUR_P_POS_Y[j] = SPUR_FRAME_SCRATCH.posY;
+    SPUR_P_POS_Z[j] = SPUR_FRAME_SCRATCH.posZ;
+    SPUR_P_YAW[j] = SPUR_FRAME_SCRATCH.yawRad;
+    SPUR_P_PITCH[j] = SPUR_FRAME_SCRATCH.pitchRad;
+    SPUR_P_BANK[j] = SPUR_FRAME_SCRATCH.bankRad;
+    SPUR_P_RIGHT_Y[j] = SPUR_FRAME_SCRATCH.rightY;
+    SPUR_P_HW[j] = SPUR_FRAME_SCRATCH.halfWidth;
+    SPUR_P_R0_X[j] = Math.cos(SPUR_FRAME_SCRATCH.yawRad);
+    SPUR_P_R0_Z[j] = -Math.sin(SPUR_FRAME_SCRATCH.yawRad);
+  }
+
+  let peakOffsetM = initialPeakOffsetM;
+  for (let attempt = 0; attempt <= SIDE_SPUR_MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      peakOffsetM *= SIDE_SPUR_RETRY_SCALE;
+    }
+    if (peakOffsetM < minIslandPeakOffset) {
+      return null;
+    }
+
+    // Pass 1: Preliminary XZ + coplanar banked-parent elevation to locate overlap cores
+    let firstClearIdx = -1;
+    let lastClearIdx = -1;
+    SPUR_PRELIM_S[0] = 0;
+    for (let j = 0; j < SPUR_RAW_N; j++) {
+      const u = j / SIDE_SPUR_SAMPLE_COUNT;
+      const sinPiU = Math.sin(Math.PI * u);
+      const b = sinPiU * sinPiU;
+      const d = sideSign * peakOffsetM * b;
+      SPUR_RAW_D[j] = d;
+      const wx = SPUR_P_POS_X[j]! + d * SPUR_P_R0_X[j]!;
+      const wz = SPUR_P_POS_Z[j]! + d * SPUR_P_R0_Z[j]!;
+      const wy0 = SPUR_P_POS_Y[j]! + d * SPUR_P_RIGHT_Y[j]!;
+      SPUR_RAW_X[j] = wx;
+      SPUR_RAW_Y[j] = wy0;
+      SPUR_RAW_Z[j] = wz;
+      if (j > 0) {
+        SPUR_PRELIM_S[j] =
+          SPUR_PRELIM_S[j - 1]! +
+          Math.hypot(
+            wx - SPUR_RAW_X[j - 1]!,
+            wy0 - SPUR_RAW_Y[j - 1]!,
+            wz - SPUR_RAW_Z[j - 1]!,
+          );
+      }
+      if (Math.abs(d) > SPUR_P_HW[j]! + SIDE_SPUR_OVERLAP_CORE_PAD_M) {
+        if (firstClearIdx < 0) firstClearIdx = j;
+        lastClearIdx = j;
+      }
+    }
+
+    if (firstClearIdx < 0 || lastClearIdx <= firstClearIdx) {
+      return null;
+    }
+
+    const prelimTotalLen = SPUR_PRELIM_S[SPUR_RAW_N - 1]!;
+    const prelimReliefStart = Math.max(SIDE_SPUR_RELIEF_MIN_START_M, SPUR_PRELIM_S[firstClearIdx]!);
+    const prelimReliefEnd = Math.min(
+      prelimTotalLen - SIDE_SPUR_RELIEF_MIN_START_M,
+      SPUR_PRELIM_S[lastClearIdx]!,
+    );
+    const prelimAvailSpan = prelimReliefEnd - prelimReliefStart;
+    const prelimRampM =
+      prelimAvailSpan > 2 ? Math.min(SIDE_SPUR_RELIEF_RAMP_M, prelimAvailSpan * 0.48) : 0;
+
+    // Pass 2: Final coplanar banked-parent overlap elevation + true 3D arc length
+    SPUR_RAW_S[0] = 0;
+    for (let j = 0; j < SPUR_RAW_N; j++) {
+      const sPre = SPUR_PRELIM_S[j]!;
+      const reliefRamp =
+        prelimRampM > 0
+          ? smootherstep(prelimReliefStart, prelimReliefStart + prelimRampM, sPre) *
+            (1 - smootherstep(prelimReliefEnd - prelimRampM, prelimReliefEnd, sPre))
+          : 0;
+      const d = SPUR_RAW_D[j]!;
+      const wy =
+        SPUR_P_POS_Y[j]! +
+        d * SPUR_P_RIGHT_Y[j]! * (1 - reliefRamp) +
+        peakDeltaYM * reliefRamp;
+      SPUR_RAW_Y[j] = wy;
+      if (j > 0) {
+        SPUR_RAW_S[j] =
+          SPUR_RAW_S[j - 1]! +
+          Math.hypot(
+            SPUR_RAW_X[j]! - SPUR_RAW_X[j - 1]!,
+            wy - SPUR_RAW_Y[j - 1]!,
+            SPUR_RAW_Z[j]! - SPUR_RAW_Z[j - 1]!,
+          );
+      }
+    }
+
+    const totalLen = SPUR_RAW_S[SPUR_RAW_N - 1]!;
+    if (totalLen < 60) continue;
+
+    // Pass 3: Compute C^1-exact tangents & curvature on the uniform 256-interval raw curve BEFORE
+    // allocating LUT arrays (avoids endpoint 1/h stub spikes and zero-allocates on rejected retries).
+    const lastRaw = SPUR_RAW_N - 1;
+    SPUR_RAW_YAW[0] = SPUR_START_FRAME_SCRATCH.yawRad;
+    SPUR_RAW_PITCH[0] = SPUR_START_FRAME_SCRATCH.pitchRad;
+    SPUR_RAW_YAW[lastRaw] = SPUR_END_FRAME_SCRATCH.yawRad;
+    SPUR_RAW_PITCH[lastRaw] = SPUR_END_FRAME_SCRATCH.pitchRad;
+
+    for (let j = 1; j < lastRaw; j++) {
+      const h0 = Math.max(1e-4, SPUR_RAW_S[j]! - SPUR_RAW_S[j - 1]!);
+      const h1 = Math.max(1e-4, SPUR_RAW_S[j + 1]! - SPUR_RAW_S[j]!);
+      const wPrev = -h1 / (h0 * (h0 + h1));
+      const wCurr = (h1 - h0) / (h0 * h1);
+      const wNext = h0 / (h1 * (h0 + h1));
+      const tx = wPrev * SPUR_RAW_X[j - 1]! + wCurr * SPUR_RAW_X[j]! + wNext * SPUR_RAW_X[j + 1]!;
+      const ty = wPrev * SPUR_RAW_Y[j - 1]! + wCurr * SPUR_RAW_Y[j]! + wNext * SPUR_RAW_Y[j + 1]!;
+      const tz = wPrev * SPUR_RAW_Z[j - 1]! + wCurr * SPUR_RAW_Z[j]! + wNext * SPUR_RAW_Z[j + 1]!;
+      const horizLen = Math.hypot(tx, tz);
+      SPUR_RAW_YAW[j] = wrapAngleFast(Math.atan2(-tx, -tz));
+      SPUR_RAW_PITCH[j] = Math.atan2(ty, Math.max(1e-6, horizLen));
+    }
+
+    let valid = true;
+    const maxAllowedKRatio = SIDE_SPUR_MAX_CURVATURE_RATIO;
+    const hwCheckDenom = spurHalfWidth + spurSkirtWidth;
+    for (let j = 0; j < SPUR_RAW_N; j++) {
+      let k: number;
+      if (j === 0) {
+        const h0 = Math.max(1e-4, SPUR_RAW_S[1]! - SPUR_RAW_S[0]!);
+        const h1 = Math.max(1e-4, SPUR_RAW_S[2]! - SPUR_RAW_S[1]!);
+        const dy1 = wrapAngleFast(SPUR_RAW_YAW[1]! - SPUR_RAW_YAW[0]!);
+        const dy2 = wrapAngleFast(SPUR_RAW_YAW[2]! - SPUR_RAW_YAW[0]!);
+        k = (dy1 * (h0 + h1)) / (h0 * h1) - (dy2 * h0) / ((h0 + h1) * h1);
+      } else if (j === lastRaw) {
+        const h1 = Math.max(1e-4, SPUR_RAW_S[lastRaw]! - SPUR_RAW_S[lastRaw - 1]!);
+        const h0 = Math.max(1e-4, SPUR_RAW_S[lastRaw - 1]! - SPUR_RAW_S[lastRaw - 2]!);
+        const dy1 = wrapAngleFast(SPUR_RAW_YAW[lastRaw]! - SPUR_RAW_YAW[lastRaw - 1]!);
+        const dy2 = wrapAngleFast(SPUR_RAW_YAW[lastRaw]! - SPUR_RAW_YAW[lastRaw - 2]!);
+        k = (dy1 * (h0 + h1)) / (h0 * h1) - (dy2 * h1) / ((h0 + h1) * h0);
+      } else {
+        const h0 = Math.max(1e-4, SPUR_RAW_S[j]! - SPUR_RAW_S[j - 1]!);
+        const h1 = Math.max(1e-4, SPUR_RAW_S[j + 1]! - SPUR_RAW_S[j]!);
+        const dy0 = wrapAngleFast(SPUR_RAW_YAW[j]! - SPUR_RAW_YAW[j - 1]!);
+        const dy1 = wrapAngleFast(SPUR_RAW_YAW[j + 1]! - SPUR_RAW_YAW[j]!);
+        k = ((dy0 * h1) / h0 + (dy1 * h0) / h1) / (h0 + h1);
+      }
+      SPUR_RAW_K[j] = k;
+
+      const yaw = SPUR_RAW_YAW[j]!;
+      const pitch = SPUR_RAW_PITCH[j]!;
+      if (
+        Math.abs(k) * hwCheckDenom > maxAllowedKRatio ||
+        Math.abs(yaw) > SIDE_SPUR_MAX_YAW_RAD ||
+        pitch < SIDE_SPUR_MIN_PITCH_RAD ||
+        pitch > SIDE_SPUR_MAX_PITCH_RAD
+      ) {
+        valid = false;
+        break;
+      }
+    }
+
+    if (!valid) {
+      continue;
+    }
+
+    const reliefStartS = Math.max(SIDE_SPUR_RELIEF_MIN_START_M, SPUR_RAW_S[firstClearIdx]!);
+    const reliefEndS = Math.min(
+      totalLen - SIDE_SPUR_RELIEF_MIN_START_M,
+      SPUR_RAW_S[lastClearIdx]!,
+    );
+    const availReliefSpan = reliefEndS - reliefStartS;
+    const reliefRampM =
+      availReliefSpan > 2 ? Math.min(SIDE_SPUR_RELIEF_RAMP_M, availReliefSpan * 0.48) : 0;
+
+    // Pass 4: Resample validated polyline by true 3D arc length onto 1.0 m LUT
+    const lutStep = SPINE_LUT_STEP_M;
+    const lutCount = Math.ceil(totalLen / lutStep) + 1;
+    const lastIdx = lutCount - 1;
+    const lutPosX = new Float64Array(lutCount);
+    const lutPosY = new Float64Array(lutCount);
+    const lutPosZ = new Float64Array(lutCount);
+    const lutYaw = new Float32Array(lutCount);
+    const lutPitch = new Float32Array(lutCount);
+    const lutBank = new Float32Array(lutCount);
+    const lutCurvature = new Float32Array(lutCount);
+    const lutHalfWidth = new Float32Array(lutCount);
+    const lutDividerHalfWidth = new Float32Array(lutCount);
+    const lutParentS = new Float32Array(lutCount);
+    const lutParentD = new Float32Array(lutCount);
+    const lutParentYaw = new Float32Array(lutCount);
+    const lutParentPitch = new Float32Array(lutCount);
+    const lutParentHw = new Float32Array(lutCount);
+    const lutParentRightY = new Float32Array(lutCount);
+
+    let j = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let maxHalfWidth = 0;
+
+    for (let i = 0; i < lutCount; i++) {
+      const s = i === lastIdx ? totalLen : i * lutStep;
+      while (j < SIDE_SPUR_SAMPLE_COUNT - 1 && SPUR_RAW_S[j + 1]! < s) {
+        j++;
+      }
+      const s0 = SPUR_RAW_S[j]!;
+      const s1 = SPUR_RAW_S[j + 1]!;
+      const t = s1 > s0 + 1e-9 ? clamp((s - s0) / (s1 - s0), 0, 1) : 0;
+
+      if (i === 0) {
+        lutPosX[0] = SPUR_START_FRAME_SCRATCH.posX;
+        lutPosY[0] = SPUR_START_FRAME_SCRATCH.posY;
+        lutPosZ[0] = SPUR_START_FRAME_SCRATCH.posZ;
+        lutYaw[0] = SPUR_START_FRAME_SCRATCH.yawRad;
+        lutPitch[0] = SPUR_START_FRAME_SCRATCH.pitchRad;
+        lutCurvature[0] = SPUR_RAW_K[0]!;
+      } else if (i === lastIdx) {
+        lutPosX[lastIdx] = SPUR_END_FRAME_SCRATCH.posX;
+        lutPosY[lastIdx] = SPUR_END_FRAME_SCRATCH.posY;
+        lutPosZ[lastIdx] = SPUR_END_FRAME_SCRATCH.posZ;
+        lutYaw[lastIdx] = SPUR_END_FRAME_SCRATCH.yawRad;
+        lutPitch[lastIdx] = SPUR_END_FRAME_SCRATCH.pitchRad;
+        lutCurvature[lastIdx] = SPUR_RAW_K[lastRaw]!;
+      } else {
+        const j0 = j > 0 ? j - 1 : 0;
+        const j1 = j;
+        const j2 = j + 1;
+        const j3 = j + 2 < SPUR_RAW_N ? j + 2 : SPUR_RAW_N - 1;
+        lutPosX[i] = evalCatmullRom(
+          SPUR_RAW_X[j0]!,
+          SPUR_RAW_X[j1]!,
+          SPUR_RAW_X[j2]!,
+          SPUR_RAW_X[j3]!,
+          t,
+        );
+        lutPosY[i] = evalCatmullRom(
+          SPUR_RAW_Y[j0]!,
+          SPUR_RAW_Y[j1]!,
+          SPUR_RAW_Y[j2]!,
+          SPUR_RAW_Y[j3]!,
+          t,
+        );
+        lutPosZ[i] = evalCatmullRom(
+          SPUR_RAW_Z[j0]!,
+          SPUR_RAW_Z[j1]!,
+          SPUR_RAW_Z[j2]!,
+          SPUR_RAW_Z[j3]!,
+          t,
+        );
+        const rawYaw0 = SPUR_RAW_YAW[j]!;
+        lutYaw[i] = wrapAngleFast(rawYaw0 + wrapAngleFast(SPUR_RAW_YAW[j + 1]! - rawYaw0) * t);
+        lutPitch[i] = lerp(SPUR_RAW_PITCH[j]!, SPUR_RAW_PITCH[j + 1]!, t);
+        lutCurvature[i] = lerp(SPUR_RAW_K[j]!, SPUR_RAW_K[j + 1]!, t);
+      }
+
+      const px = lutPosX[i]!;
+      const pz = lutPosZ[i]!;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+
+      const uInterp = (j + t) / SIDE_SPUR_SAMPLE_COUNT;
+      lutParentS[i] = parentStartS + uInterp * spanLp;
+      lutParentD[i] = lerp(SPUR_RAW_D[j]!, SPUR_RAW_D[j + 1]!, t);
+      const pYaw0 = SPUR_P_YAW[j]!;
+      lutParentYaw[i] = wrapAngleFast(pYaw0 + wrapAngleFast(SPUR_P_YAW[j + 1]! - pYaw0) * t);
+      lutParentPitch[i] = lerp(SPUR_P_PITCH[j]!, SPUR_P_PITCH[j + 1]!, t);
+      lutParentHw[i] = lerp(SPUR_P_HW[j]!, SPUR_P_HW[j + 1]!, t);
+      lutParentRightY[i] = lerp(SPUR_P_RIGHT_Y[j]!, SPUR_P_RIGHT_Y[j + 1]!, t);
+
+      let hw = spurHalfWidth;
+      if (s < 16 && startHw < spurHalfWidth) {
+        hw = lerp(startHw, spurHalfWidth, smoothstep(0, 16, s));
+      } else if (s > totalLen - 16 && endHw < spurHalfWidth) {
+        hw = lerp(spurHalfWidth, endHw, smoothstep(totalLen - 16, totalLen, s));
+      }
+      lutHalfWidth[i] = hw;
+      lutDividerHalfWidth[i] = 0;
+      if (hw > maxHalfWidth) maxHalfWidth = hw;
+    }
+
+    // Compute coplanar banked-parent overlap bank transitioning cleanly into spur bank
+    lutBank[0] = SPUR_START_FRAME_SCRATCH.bankRad;
+    lutBank[lastIdx] = SPUR_END_FRAME_SCRATCH.bankRad;
+    for (let i = 1; i < lastIdx; i++) {
+      const s = i * lutStep;
+      const reliefRamp =
+        reliefRampM > 0
+          ? smootherstep(reliefStartS, reliefStartS + reliefRampM, s) *
+            (1 - smootherstep(reliefEndS - reliefRampM, reliefEndS, s))
+          : 0;
+      const deltaYaw = wrapAngleFast(lutYaw[i]! - lutParentYaw[i]!);
+      const overlapRightY =
+        Math.cos(deltaYaw) * lutParentRightY[i]! +
+        Math.sin(deltaYaw) * Math.tan(clamp(lutParentPitch[i]!, -1.0, 1.0));
+      const overlapBank = Math.asin(
+        clamp(overlapRightY / Math.max(0.25, Math.cos(lutPitch[i]!)), -0.45, 0.45),
+      );
+      const spurOwnBank = flattenSpurBank
+        ? 0
+        : clamp(bankingFactor * 20.0 * lutCurvature[i]!, -0.26, 0.26);
+      lutBank[i] = lerp(overlapBank, spurOwnBank, reliefRamp);
+    }
+
+    return {
+      length: totalLen,
+      lutStep,
+      lutCount,
+      lutPosX,
+      lutPosY,
+      lutPosZ,
+      lutYaw,
+      lutPitch,
+      lutBank,
+      lutCurvature,
+      lutHalfWidth,
+      lutDividerHalfWidth,
+      skirtWidth: spurSkirtWidth,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      maxHalfWidth,
+      endHalfWidth: endHw,
+      peakOffsetM,
+      sideSign,
+      parentStartS,
+      parentEndS,
+      reliefStartS,
+      reliefEndS,
+      reliefRampM,
+      lutParentS,
+      lutParentD,
+      lutParentYaw,
+      lutParentPitch,
+      lutParentHw,
+      overlapParentWaves: parent.getOverlapWaveParams(),
+    };
+  }
+
+  return null;
+}
+
 export interface TrailSpineConfig {
   readonly id: number;
   readonly stage: StageDef;
@@ -998,6 +1494,13 @@ export interface TrailSpineConfig {
   readonly branchProgressiveDifficulty?: boolean;
   readonly difficultyOverrides?: LevelDifficultyModifiers | null;
   readonly terrainExperiment?: TerrainExperimentSpec | null;
+  readonly customPolyline?: CustomSpinePolyline;
+  readonly isSideSpur?: boolean;
+  readonly sideSpurSideSign?: -1 | 1;
+  readonly spurTheme?: SideSpurTheme | null;
+  readonly parentStartS?: number;
+  readonly parentEndS?: number;
+  readonly featureStartInsideSpur?: boolean;
 }
 
 interface MutableMacroNodes extends SpineMacroNodesView {
@@ -1049,6 +1552,15 @@ export class TrailSpine implements SpineView {
   readonly isGoalStage: boolean;
   readonly isFinaleGoalStage: boolean;
   readonly isLevelEntry: boolean;
+  readonly isSideSpur: boolean;
+  readonly sideSpurSideSign: -1 | 0 | 1;
+  readonly spurTheme: SideSpurTheme | null;
+  readonly parentStartS: number;
+  readonly parentEndS: number;
+  readonly spurReliefStartS: number;
+  readonly spurReliefEndS: number;
+  readonly spurReliefRampM: number;
+  readonly featureStartInsideSpur: boolean;
   readonly goalBranchChoice: GoalGateChoice | null;
   readonly branchCampaignTree: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty: boolean;
@@ -1089,6 +1601,12 @@ export class TrailSpine implements SpineView {
   private readonly lutCurvature: Float32Array;
   private readonly lutHalfWidth: Float32Array;
   private readonly lutDividerHalfWidth: Float32Array;
+  private readonly lutParentS: Float32Array | null;
+  private readonly lutParentD: Float32Array | null;
+  private readonly lutParentYaw: Float32Array | null;
+  private readonly lutParentPitch: Float32Array | null;
+  private readonly lutParentHw: Float32Array | null;
+  private readonly overlapParentWaves: OverlapParentWaveParams | null;
 
   // Lightweight ~3m spacing centerline polyline for O(1) XZ projections
   readonly polyCount: number;
@@ -1117,7 +1635,8 @@ export class TrailSpine implements SpineView {
     | 'splitShelf'
     | 'snowBridge'
     | 'snowShed'
-    | 'iceArch';
+    | 'iceArch'
+    | 'powderGully';
   readonly featureStartS: number;
   readonly featureEndS: number;
   readonly featureHighSign: -1 | 1;
@@ -1204,7 +1723,17 @@ export class TrailSpine implements SpineView {
       this.landscape = config.stage.landscape;
     }
     this.seed = config.seed;
-    this.length = Math.max(60, config.length);
+    const customPoly = config.customPolyline;
+    this.isSideSpur = Boolean(config.isSideSpur);
+    this.sideSpurSideSign = config.sideSpurSideSign ?? customPoly?.sideSign ?? 0;
+    this.spurTheme = config.spurTheme ?? null;
+    this.parentStartS = config.parentStartS ?? customPoly?.parentStartS ?? 0;
+    this.parentEndS = config.parentEndS ?? customPoly?.parentEndS ?? 0;
+    this.spurReliefStartS = customPoly?.reliefStartS ?? SIDE_SPUR_RELIEF_MIN_START_M;
+    this.spurReliefEndS = customPoly?.reliefEndS ?? Math.max(60, config.length) - SIDE_SPUR_RELIEF_MIN_START_M;
+    this.spurReliefRampM = customPoly?.reliefRampM ?? SIDE_SPUR_RELIEF_RAMP_M;
+    this.featureStartInsideSpur = Boolean(config.featureStartInsideSpur);
+    this.length = customPoly ? customPoly.length : Math.max(60, config.length);
     this.startDistanceM = Math.max(0, config.startDistanceM ?? 0);
     this.progressiveDifficulty = Boolean(config.progressiveDifficulty);
     this.treeDepth = config.treeDepth ?? 0;
@@ -1216,7 +1745,7 @@ export class TrailSpine implements SpineView {
     this.branchProgressiveDifficulty = Boolean(config.branchProgressiveDifficulty);
     this.difficultyOverrides = config.difficultyOverrides ?? null;
     const difficultyTuning = config.difficultyTuning ?? PROGRESSIVE_DIFFICULTY_TUNING;
-    this.skirtWidth = config.stage.terrain.skirtWidth;
+    this.skirtWidth = customPoly ? customPoly.skirtWidth : config.stage.terrain.skirtWidth;
     const extraHalfWidthM = this.isGoalStage
       ? 0
       : this.difficultyOverrides !== null
@@ -1230,7 +1759,9 @@ export class TrailSpine implements SpineView {
       ? GOAL_STAGE_HALF_WIDTH_M
       : 0.5 * (config.stage.terrain.halfWidth[0] + config.stage.terrain.halfWidth[1]) +
         extraHalfWidthM;
-    this.endHalfWidthValue = config.endHalfWidth ?? defaultHalfWidth;
+    this.endHalfWidthValue = customPoly
+      ? customPoly.endHalfWidth
+      : (config.endHalfWidth ?? defaultHalfWidth);
 
     this._fork = {
       hasFork: config.hasFork,
@@ -1271,6 +1802,7 @@ export class TrailSpine implements SpineView {
     if (
       !this.isGoalStage &&
       !this.isLevelEntry &&
+      !this.isSideSpur &&
       (terrainExperiment === null || terrainExperiment.kind === 'terracedCliffs') &&
       (config.allowIslandDivider ?? true) &&
       this.length >= 220 &&
@@ -1296,327 +1828,397 @@ export class TrailSpine implements SpineView {
     }
     this.divider = divider;
 
-    const isRootOnlyFeature =
-      terrainExperiment !== null &&
-      (terrainExperiment.kind === 'snowBridge' ||
-        terrainExperiment.kind === 'snowShed' ||
-        terrainExperiment.kind === 'iceArch');
-    const canApplyPisteFeature =
-      !this.isGoalStage &&
-      !this.isLevelEntry &&
-      terrainExperiment !== null &&
-      terrainExperiment.kind !== 'terracedCliffs' &&
-      (!isRootOnlyFeature || (!config.isForkChild && this.startDistanceM === 0));
-    this.pisteFeatureKind = canApplyPisteFeature ? terrainExperiment.kind : 'none';
-    if (this.pisteFeatureKind === 'halfpipe') {
-      this.featureStartS = 32;
-      this.featureEndS = Math.min(this.length - 76, 172);
+    if (this.isSideSpur) {
       this.featureHighSign = 1;
-    } else if (this.pisteFeatureKind === 'splitShelf') {
-      this.featureStartS = 38;
-      this.featureEndS = Math.min(this.length - 76, 174);
-      this.featureHighSign =
-        terrainExperiment !== null && terrainExperiment.kind === 'splitShelf'
-          ? (terrainExperiment.highSign ?? -1)
-          : -1;
-    } else if (this.pisteFeatureKind === 'bankedBerm') {
-      this.featureStartS = 40;
-      this.featureEndS = Math.min(this.length - 60, 160);
-      this.featureHighSign = 1;
-    } else if (this.pisteFeatureKind === 'snowBridge') {
-      this.featureStartS = 72;
-      this.featureEndS = 100;
-      this.featureHighSign = 1;
-    } else if (this.pisteFeatureKind === 'snowShed') {
-      this.featureStartS = 62;
-      this.featureEndS = 62 + TIMBER_SNOW_SHED_DIMS.halfLength * 2;
-      this.featureHighSign = 1;
-    } else if (this.pisteFeatureKind === 'iceArch') {
-      this.featureStartS = 68;
-      this.featureEndS = 68 + GLACIAL_ICE_ARCH_DIMS.halfLength * 2;
-      this.featureHighSign = 1;
-    } else {
-      this.featureStartS = 0;
-      this.featureEndS = 0;
-      this.featureHighSign = 1;
-    }
-    if (this.pisteFeatureKind === 'snowBridge' && terrainExperiment?.kind === 'snowBridge') {
-      this.featureOffsetX = terrainExperiment.offsetX ?? -4.8;
-      this.featureWithJumpOption = terrainExperiment.withJumpOption ?? true;
-      this.featureStartOnJumpLine = Boolean(terrainExperiment.startOnJumpLine);
-      this.featureOpenSideMask = 0;
-    } else if (this.pisteFeatureKind === 'snowShed' && terrainExperiment?.kind === 'snowShed') {
       this.featureOffsetX = 0;
       this.featureWithJumpOption = false;
       this.featureStartOnJumpLine = false;
-      this.featureOpenSideMask = terrainExperiment.openSideMask ?? OVERHANG_OPEN_SIDE_POS_X;
-    } else if (this.pisteFeatureKind === 'iceArch') {
-      this.featureOffsetX = 0;
-      this.featureWithJumpOption = false;
-      this.featureStartOnJumpLine = false;
-      this.featureOpenSideMask = OVERHANG_OPEN_SIDE_BOTH;
+      if (this.spurTheme === 'treeHalfpipe') {
+        this.pisteFeatureKind = 'halfpipe';
+        this.featureStartS = this.spurReliefStartS;
+        this.featureEndS = this.spurReliefEndS;
+        this.featureOpenSideMask = 0;
+      } else if (this.spurTheme === 'powderGully') {
+        this.pisteFeatureKind = 'powderGully';
+        this.featureStartS = this.spurReliefStartS;
+        this.featureEndS = this.spurReliefEndS;
+        this.featureOpenSideMask = 0;
+      } else if (this.spurTheme === 'shedShortcut') {
+        const isIcyStage =
+          config.stage.id === 'icy-black' || config.stage.id === 'blizzard-ridge';
+        const dims = isIcyStage ? GLACIAL_ICE_ARCH_DIMS : TIMBER_SNOW_SHED_DIMS;
+        const midS = 0.5 * (this.spurReliefStartS + this.spurReliefEndS);
+        this.pisteFeatureKind = isIcyStage ? 'iceArch' : 'snowShed';
+        this.featureStartS = Math.max(this.spurReliefStartS + 4, midS - dims.halfLength);
+        this.featureEndS = Math.min(this.spurReliefEndS - 4, midS + dims.halfLength);
+        this.featureOpenSideMask = isIcyStage
+          ? OVERHANG_OPEN_SIDE_BOTH
+          : this.sideSpurSideSign > 0
+            ? OVERHANG_OPEN_SIDE_NEG_X
+            : OVERHANG_OPEN_SIDE_POS_X;
+      } else {
+        this.pisteFeatureKind = 'none';
+        this.featureStartS = 0;
+        this.featureEndS = 0;
+        this.featureOpenSideMask = 0;
+      }
     } else {
-      this.featureOffsetX = 0;
-      this.featureWithJumpOption = false;
-      this.featureStartOnJumpLine = false;
-      this.featureOpenSideMask = 0;
-    }
-
-    // Generate smooth S-curve curvature lobes directly into shared build context
-    const ctx = SPINE_BUILD_CTX;
-    const isStraightFeatureRoot =
-      this.pisteFeatureKind === 'snowBridge' ||
-      this.pisteFeatureKind === 'snowShed' ||
-      this.pisteFeatureKind === 'iceArch';
-    const isForcedBermRoot =
-      terrainExperiment?.kind === 'bankedBerm' &&
-      terrainExperiment.forceCurveK !== undefined &&
-      !config.isForkChild &&
-      !this.isGoalStage &&
-      !this.isLevelEntry &&
-      this.startDistanceM === 0;
-    ctx.forceCurveOverride = isForcedBermRoot || isStraightFeatureRoot;
-    if (isStraightFeatureRoot) {
-      ctx.lobeCount = 0;
-    } else if (isForcedBermRoot && terrainExperiment.kind === 'bankedBerm') {
-      const safeMaxK = SAFE_CURVATURE_RATIO / Math.max(1, baseHalfWidth + this.skirtWidth);
-      ctx.lobeCount = 1;
-      ctx.lobeCenterS[0] = 85;
-      ctx.lobeInvSigma[0] = 1 / 28;
-      ctx.lobeAmp[0] = clamp(terrainExperiment.forceCurveK!, -safeMaxK, safeMaxK);
-    } else {
-      const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
-      const minK = config.stage.terrain.curveStrength[0];
-      const maxK = config.stage.terrain.curveStrength[1];
-      const startSign =
-        config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : rng.nextBool(0.5) ? 1 : -1;
-      ctx.lobeCount = lobeCount;
-      for (let i = 0; i < lobeCount; i++) {
-        const tCenter = (i + 0.5) / lobeCount;
-        ctx.lobeCenterS[i] = lerp(45, this.length - 70, tCenter) + rng.nextRange(-12, 12);
-        ctx.lobeInvSigma[i] = 1 / rng.nextRange(24, 38);
-        const sign = i % 2 === 0 ? startSign : -startSign;
-        ctx.lobeAmp[i] = sign * rng.nextRange(minK, maxK);
+      const isRootOnlyFeature =
+        terrainExperiment !== null &&
+        (terrainExperiment.kind === 'snowBridge' ||
+          terrainExperiment.kind === 'snowShed' ||
+          terrainExperiment.kind === 'iceArch');
+      const canApplyPisteFeature =
+        !this.isGoalStage &&
+        !this.isLevelEntry &&
+        terrainExperiment !== null &&
+        terrainExperiment.kind !== 'terracedCliffs' &&
+        terrainExperiment.kind !== 'sideSpur' &&
+        (!isRootOnlyFeature || (!config.isForkChild && this.startDistanceM === 0));
+      this.pisteFeatureKind = canApplyPisteFeature ? terrainExperiment.kind : 'none';
+      if (this.pisteFeatureKind === 'halfpipe') {
+        this.featureStartS = 32;
+        this.featureEndS = Math.min(this.length - 76, 172);
+        this.featureHighSign = 1;
+      } else if (this.pisteFeatureKind === 'splitShelf') {
+        this.featureStartS = 38;
+        this.featureEndS = Math.min(this.length - 76, 174);
+        this.featureHighSign =
+          terrainExperiment !== null && terrainExperiment.kind === 'splitShelf'
+            ? (terrainExperiment.highSign ?? -1)
+            : -1;
+      } else if (this.pisteFeatureKind === 'bankedBerm') {
+        this.featureStartS = 40;
+        this.featureEndS = Math.min(this.length - 60, 160);
+        this.featureHighSign = 1;
+      } else if (this.pisteFeatureKind === 'snowBridge') {
+        this.featureStartS = 72;
+        this.featureEndS = 100;
+        this.featureHighSign = 1;
+      } else if (this.pisteFeatureKind === 'snowShed') {
+        this.featureStartS = 62;
+        this.featureEndS = 62 + TIMBER_SNOW_SHED_DIMS.halfLength * 2;
+        this.featureHighSign = 1;
+      } else if (this.pisteFeatureKind === 'iceArch') {
+        this.featureStartS = 68;
+        this.featureEndS = 68 + GLACIAL_ICE_ARCH_DIMS.halfLength * 2;
+        this.featureHighSign = 1;
+      } else {
+        this.featureStartS = 0;
+        this.featureEndS = 0;
+        this.featureHighSign = 1;
+      }
+      if (this.pisteFeatureKind === 'snowBridge' && terrainExperiment?.kind === 'snowBridge') {
+        this.featureOffsetX = terrainExperiment.offsetX ?? -4.8;
+        this.featureWithJumpOption = terrainExperiment.withJumpOption ?? true;
+        this.featureStartOnJumpLine = Boolean(terrainExperiment.startOnJumpLine);
+        this.featureOpenSideMask = 0;
+      } else if (this.pisteFeatureKind === 'snowShed' && terrainExperiment?.kind === 'snowShed') {
+        this.featureOffsetX = 0;
+        this.featureWithJumpOption = false;
+        this.featureStartOnJumpLine = false;
+        this.featureOpenSideMask = terrainExperiment.openSideMask ?? OVERHANG_OPEN_SIDE_POS_X;
+      } else if (this.pisteFeatureKind === 'iceArch') {
+        this.featureOffsetX = 0;
+        this.featureWithJumpOption = false;
+        this.featureStartOnJumpLine = false;
+        this.featureOpenSideMask = OVERHANG_OPEN_SIDE_BOTH;
+      } else {
+        this.featureOffsetX = 0;
+        this.featureWithJumpOption = false;
+        this.featureStartOnJumpLine = false;
+        this.featureOpenSideMask = 0;
       }
     }
 
-    // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
-    const pitchScale = this.isGoalStage
-      ? 1.0
-      : this.difficultyOverrides !== null
-        ? clamp(this.difficultyOverrides.pitchScale, 0.5, 1.35)
-        : computeProgressivePitchScale(
-            this.startDistanceM,
-            this.progressiveDifficulty,
-            difficultyTuning,
-          );
-    const pitchMinDeg = config.stage.terrain.pitchDeg[0] * pitchScale;
-    const pitchMaxDeg = config.stage.terrain.pitchDeg[1] * pitchScale;
-    const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);
-    const rollerBoostDeg = clamp(config.stage.terrain.rollerAmplitude * 1.15, 1.2, 4.2);
-    const pitchSwingDeg = Math.max(2.5, (pitchMaxDeg - pitchMinDeg) * 0.5 + rollerBoostDeg);
-    const endPitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.45);
-    const endPitchTargetRad = -degToRad(endPitchDeg);
-    const rollerFreq = config.stage.terrain.rollerFrequency;
-    const pitchPhaseA = rng.nextRange(0, Math.PI * 2);
-    const pitchPhaseB = rng.nextRange(0, Math.PI * 2);
-    const pitchPhaseC = waveRng.nextRange(0, Math.PI * 2);
-
-    // Pre-integrate spine LUT
-    this.lutStep = SPINE_LUT_STEP_M;
-    this.lutCount = Math.ceil(this.length / this.lutStep) + 1;
-    this.lutPosX = new Float64Array(this.lutCount);
-    this.lutPosY = new Float64Array(this.lutCount);
-    this.lutPosZ = new Float64Array(this.lutCount);
-    this.lutYaw = new Float32Array(this.lutCount);
-    this.lutPitch = new Float32Array(this.lutCount);
-    this.lutBank = new Float32Array(this.lutCount);
-    this.lutCurvature = new Float32Array(this.lutCount);
-    this.lutHalfWidth = new Float32Array(this.lutCount);
-    this.lutDividerHalfWidth = new Float32Array(this.lutCount);
-
-    // Pre-filter avoidSpines once against this spine's generous reachable AABB so the LUT loop
-    // only tests ~3-6 nearby spines instead of all ~44 ghosts (cuts soak50km spine build time by ~5x).
-    const rawAvoidSpines = config.avoidSpines;
-    ctx.avoidSpines.length = 0;
     let minX = config.startPosX;
     let maxX = config.startPosX;
     let minZ = config.startPosZ;
     let maxZ = config.startPosZ;
     let maxHalfWidth = 0;
-    try {
-      let avoidCount = 0;
-      if (rawAvoidSpines && rawAvoidSpines.length > 0) {
-        const reachMinX = config.startPosX - this.length - 260;
-        const reachMaxX = config.startPosX + this.length + 260;
-        const reachMinZ = config.startPosZ - this.length - 260;
-        const reachMaxZ = config.startPosZ + 260;
-        for (let a = 0; a < rawAvoidSpines.length; a++) {
-          const other = rawAvoidSpines[a]!;
-          if (
-            other.boundsMaxX < reachMinX ||
-            other.boundsMinX > reachMaxX ||
-            other.boundsMaxZ < reachMinZ ||
-            other.boundsMinZ > reachMaxZ
-          ) {
-            continue;
-          }
-          ctx.avoidSpines.push(other);
-          avoidCount++;
-        }
-      }
-      ctx.avoidCount = avoidCount;
-      if (avoidCount > ctx.avoidInitSideSign.length) {
-        const cap = Math.max(64, avoidCount * 2);
-        ctx.avoidInitSideSign = new Int8Array(cap);
-        ctx.avoidIsTwin = new Uint8Array(cap);
-      }
-      let hasTwinInAvoid = false;
-      if (avoidCount > 0) {
-        const sR0X = Math.cos(config.startYawRad);
-        const sR0Z = -Math.sin(config.startYawRad);
-        for (let a = 0; a < avoidCount; a++) {
-          const other = ctx.avoidSpines[a]!;
-          other.projectXZ(config.startPosX, config.startPosZ, BUILD_AVOID_PROJ_SCRATCH);
-          const dot =
-            (config.startPosX - BUILD_AVOID_PROJ_SCRATCH.spineX) * sR0X +
-            (config.startPosZ - BUILD_AVOID_PROJ_SCRATCH.spineZ) * sR0Z;
-          ctx.avoidInitSideSign[a] = Math.abs(dot) > 1.0 ? (dot >= 0 ? -1 : 1) : 0;
-          const isTwin =
-            config.isForkChild &&
-            other.fork.isForkChild &&
-            (config.parentId != null && other.parentId != null
-              ? config.parentId === other.parentId
-              : Math.hypot(
-                  config.startPosX - other.lutPosX[0]!,
-                  config.startPosZ - other.lutPosZ[0]!,
-                ) <
-                Math.max(config.startHalfWidth, other.lutHalfWidth[0]!) * 4 + 4);
-          ctx.avoidIsTwin[a] = isTwin ? 1 : 0;
-          if (
-            isTwin &&
-            config.parentId != null &&
-            other.parentId != null &&
-            config.parentId === other.parentId
-          ) {
-            hasTwinInAvoid = true;
-          }
-        }
-      }
 
-      const sepSign = config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : 0;
-      const shellPushCapRad = clamp(
-        config.maxBranchYawRad ?? degToRad(52),
-        degToRad(24),
-        degToRad(56),
-      );
-      const isOuterWing = shellPushCapRad >= degToRad(52);
-      const isMidRib = !isOuterWing && shellPushCapRad >= degToRad(40) && shellPushCapRad < degToRad(45);
-      const isOuterInnerRib = !isOuterWing && shellPushCapRad >= degToRad(45);
-      const midBranchYawRad =
-        config.targetBranchYawRad !== undefined
-          ? clamp(config.targetBranchYawRad, -degToRad(49), degToRad(49))
-          : config.isForkChild && sepSign !== 0
-            ? clamp(config.seamYawRad * 0.75 + sepSign * degToRad(18), -degToRad(48), degToRad(48))
-            : clamp(config.startYawRad * 0.65, -degToRad(24), degToRad(24));
-      const leadsToGoalStage =
+    if (customPoly !== undefined) {
+      this.lutStep = customPoly.lutStep;
+      this.lutCount = customPoly.lutCount;
+      this.lutPosX = customPoly.lutPosX;
+      this.lutPosY = customPoly.lutPosY;
+      this.lutPosZ = customPoly.lutPosZ;
+      this.lutYaw = customPoly.lutYaw;
+      this.lutPitch = customPoly.lutPitch;
+      this.lutBank = customPoly.lutBank;
+      this.lutCurvature = customPoly.lutCurvature;
+      this.lutHalfWidth = customPoly.lutHalfWidth;
+      this.lutDividerHalfWidth = customPoly.lutDividerHalfWidth;
+      this.lutParentS = customPoly.lutParentS ?? null;
+      this.lutParentD = customPoly.lutParentD ?? null;
+      this.lutParentYaw = customPoly.lutParentYaw ?? null;
+      this.lutParentPitch = customPoly.lutParentPitch ?? null;
+      this.lutParentHw = customPoly.lutParentHw ?? null;
+      this.overlapParentWaves = customPoly.overlapParentWaves ?? null;
+      minX = customPoly.minX;
+      maxX = customPoly.maxX;
+      minZ = customPoly.minZ;
+      maxZ = customPoly.maxZ;
+      maxHalfWidth = customPoly.maxHalfWidth;
+    } else {
+      this.lutParentS = null;
+      this.lutParentD = null;
+      this.lutParentYaw = null;
+      this.lutParentPitch = null;
+      this.lutParentHw = null;
+      this.overlapParentWaves = null;
+
+      // Generate smooth S-curve curvature lobes directly into shared build context
+      const ctx = SPINE_BUILD_CTX;
+      const isStraightFeatureRoot =
+        this.pisteFeatureKind === 'snowBridge' ||
+        this.pisteFeatureKind === 'snowShed' ||
+        this.pisteFeatureKind === 'iceArch';
+      const isForcedBermRoot =
+        terrainExperiment?.kind === 'bankedBerm' &&
+        terrainExperiment.forceCurveK !== undefined &&
+        !config.isForkChild &&
         !this.isGoalStage &&
         !this.isLevelEntry &&
-        !config.hasFork &&
-        this.branchCampaignTree !== null &&
-        this.treeDepth >= this.branchCampaignTree.treeDepth;
-      const exitBranchYawRad = leadsToGoalStage
-        ? clamp(midBranchYawRad, -degToRad(16), degToRad(16))
-        : clamp(midBranchYawRad, -degToRad(35), degToRad(35));
-      const bisectorYawRad = config.bisectorYawRad ?? config.seamYawRad * 0.75;
-      const cousinDodgeRad = isMidRib ? degToRad(8) : isOuterInnerRib ? degToRad(9) : degToRad(23);
-      const maxPushAbsRad = isOuterWing
-        ? degToRad(55)
-        : isOuterInnerRib
-          ? degToRad(42)
-          : isMidRib
-            ? degToRad(25)
-            : degToRad(28);
-      const maxCousinPushLeftRad = isOuterWing
-        ? degToRad(55)
-        : Math.min(maxPushAbsRad, midBranchYawRad + cousinDodgeRad);
-      const maxCousinPushRightRad = isOuterWing
-        ? -degToRad(55)
-        : Math.max(-maxPushAbsRad, midBranchYawRad - cousinDodgeRad);
-      const maxTwinPushAbsRad = isMidRib ? degToRad(36) : degToRad(55);
+        this.startDistanceM === 0;
+      ctx.forceCurveOverride = isForcedBermRoot || isStraightFeatureRoot;
+      if (isStraightFeatureRoot) {
+        ctx.lobeCount = 0;
+      } else if (isForcedBermRoot && terrainExperiment.kind === 'bankedBerm') {
+        const safeMaxK = SAFE_CURVATURE_RATIO / Math.max(1, baseHalfWidth + this.skirtWidth);
+        ctx.lobeCount = 1;
+        ctx.lobeCenterS[0] = 85;
+        ctx.lobeInvSigma[0] = 1 / 28;
+        ctx.lobeAmp[0] = clamp(terrainExperiment.forceCurveK!, -safeMaxK, safeMaxK);
+      } else {
+        const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
+        const minK = config.stage.terrain.curveStrength[0];
+        const maxK = config.stage.terrain.curveStrength[1];
+        const startSign =
+          config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : rng.nextBool(0.5) ? 1 : -1;
+        ctx.lobeCount = lobeCount;
+        for (let i = 0; i < lobeCount; i++) {
+          const tCenter = (i + 0.5) / lobeCount;
+          ctx.lobeCenterS[i] = lerp(45, this.length - 70, tCenter) + rng.nextRange(-12, 12);
+          ctx.lobeInvSigma[i] = 1 / rng.nextRange(24, 38);
+          const sign = i % 2 === 0 ? startSign : -startSign;
+          ctx.lobeAmp[i] = sign * rng.nextRange(minK, maxK);
+        }
+      }
 
-      ctx.isGoalStage = this.isGoalStage;
-      ctx.isLevelEntry = this.isLevelEntry;
-      ctx.isForkChild = config.isForkChild;
-      ctx.hasFork = config.hasFork;
-      ctx.length = this.length;
-      ctx.skirtWidth = this.skirtWidth;
-      ctx.startHalfWidth = config.startHalfWidth;
-      ctx.baseHalfWidth = baseHalfWidth;
-      ctx.endHalfWidthValue = this.endHalfWidthValue;
-      ctx.hasDivider = divider !== null;
-      ctx.dividerStartS = divider !== null ? divider.startS : 0;
-      ctx.dividerEndS = divider !== null ? divider.endS : 0;
-      ctx.dividerMaxHalfWidth = divider !== null ? divider.maxHalfWidth : 0;
-      ctx.sepSign = sepSign;
-      ctx.midBranchYawRad = midBranchYawRad;
-      ctx.exitBranchYawRad = exitBranchYawRad;
-      ctx.leadsToGoalStage = leadsToGoalStage;
-      ctx.seamWorldX = config.seamWorldX;
-      ctx.seamWorldZ = config.seamWorldZ;
-      ctx.seamYawRad = config.seamYawRad;
-      const clampedBisectorRad = clamp(
-        bisectorYawRad,
-        config.seamYawRad - degToRad(14),
-        config.seamYawRad + degToRad(14),
-      );
-      ctx.clampedBisectorRad = clampedBisectorRad;
-      ctx.clampedBisectorRightX = Math.cos(clampedBisectorRad);
-      ctx.clampedBisectorRightZ = -Math.sin(clampedBisectorRad);
-      ctx.divEndS = hasTwinInAvoid
-        ? Math.min(115, this.length - 45)
-        : Math.min(165, this.length - 45);
-      ctx.startPitchRad = config.startPitchRad;
-      ctx.endPitchTargetRad = endPitchTargetRad;
-      ctx.basePitchDeg = basePitchDeg;
-      ctx.basePitchRad = basePitchDeg * DEG_TO_RAD;
-      ctx.entryCruisePitchRad = -degToRad(clamp(basePitchDeg * 0.65, 7.5, 10.5));
-      ctx.pitchSwingDeg = pitchSwingDeg;
-      ctx.rollerFreqTwoPi = rollerFreq * Math.PI * 2;
-      ctx.pitchPhaseA = pitchPhaseA;
-      ctx.pitchPhaseB = pitchPhaseB;
-      ctx.pitchPhaseC = pitchPhaseC;
-      ctx.startPosX = config.startPosX;
-      ctx.startPosY = config.startPosY;
-      ctx.startPosZ = config.startPosZ;
-      ctx.startYawRad = config.startYawRad;
-      ctx.bankFactor20 = config.stage.terrain.bankingFactor * 20.0;
-      ctx.maxTwinPushAbsRad = maxTwinPushAbsRad;
-      ctx.maxCousinPushLeftRad = maxCousinPushLeftRad;
-      ctx.maxCousinPushRightRad = maxCousinPushRightRad;
+      // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
+      const pitchScale = this.isGoalStage
+        ? 1.0
+        : this.difficultyOverrides !== null
+          ? clamp(this.difficultyOverrides.pitchScale, 0.5, 1.35)
+          : computeProgressivePitchScale(
+              this.startDistanceM,
+              this.progressiveDifficulty,
+              difficultyTuning,
+            );
+      const pitchMinDeg = config.stage.terrain.pitchDeg[0] * pitchScale;
+      const pitchMaxDeg = config.stage.terrain.pitchDeg[1] * pitchScale;
+      const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);
+      const rollerBoostDeg = clamp(config.stage.terrain.rollerAmplitude * 1.15, 1.2, 4.2);
+      const pitchSwingDeg = Math.max(2.5, (pitchMaxDeg - pitchMinDeg) * 0.5 + rollerBoostDeg);
+      const endPitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.45);
+      const endPitchTargetRad = -degToRad(endPitchDeg);
+      const rollerFreq = config.stage.terrain.rollerFrequency;
+      const pitchPhaseA = rng.nextRange(0, Math.PI * 2);
+      const pitchPhaseB = rng.nextRange(0, Math.PI * 2);
+      const pitchPhaseC = waveRng.nextRange(0, Math.PI * 2);
 
-      integrateSpineLut(
-        ctx,
-        this.lutCount,
-        this.lutStep,
-        this.lutPosX,
-        this.lutPosY,
-        this.lutPosZ,
-        this.lutYaw,
-        this.lutPitch,
-        this.lutBank,
-        this.lutCurvature,
-        this.lutHalfWidth,
-        this.lutDividerHalfWidth,
-      );
-      minX = ctx.outMinX;
-      maxX = ctx.outMaxX;
-      minZ = ctx.outMinZ;
-      maxZ = ctx.outMaxZ;
-      maxHalfWidth = ctx.outMaxHalfWidth;
-    } finally {
-      // Release spine references held in shared scratch array even if construction throws
+      // Pre-integrate spine LUT
+      this.lutStep = SPINE_LUT_STEP_M;
+      this.lutCount = Math.ceil(this.length / this.lutStep) + 1;
+      this.lutPosX = new Float64Array(this.lutCount);
+      this.lutPosY = new Float64Array(this.lutCount);
+      this.lutPosZ = new Float64Array(this.lutCount);
+      this.lutYaw = new Float32Array(this.lutCount);
+      this.lutPitch = new Float32Array(this.lutCount);
+      this.lutBank = new Float32Array(this.lutCount);
+      this.lutCurvature = new Float32Array(this.lutCount);
+      this.lutHalfWidth = new Float32Array(this.lutCount);
+      this.lutDividerHalfWidth = new Float32Array(this.lutCount);
+
+      // Pre-filter avoidSpines once against this spine's generous reachable AABB so the LUT loop
+      // only tests ~3-6 nearby spines instead of all ~44 ghosts (cuts soak50km spine build time by ~5x).
+      const rawAvoidSpines = config.avoidSpines;
       ctx.avoidSpines.length = 0;
+      try {
+        let avoidCount = 0;
+        if (rawAvoidSpines && rawAvoidSpines.length > 0) {
+          const reachMinX = config.startPosX - this.length - 260;
+          const reachMaxX = config.startPosX + this.length + 260;
+          const reachMinZ = config.startPosZ - this.length - 260;
+          const reachMaxZ = config.startPosZ + 260;
+          for (let a = 0; a < rawAvoidSpines.length; a++) {
+            const other = rawAvoidSpines[a]!;
+            if (
+              other.boundsMaxX < reachMinX ||
+              other.boundsMinX > reachMaxX ||
+              other.boundsMaxZ < reachMinZ ||
+              other.boundsMinZ > reachMaxZ
+            ) {
+              continue;
+            }
+            ctx.avoidSpines.push(other);
+            avoidCount++;
+          }
+        }
+        ctx.avoidCount = avoidCount;
+        if (avoidCount > ctx.avoidInitSideSign.length) {
+          const cap = Math.max(64, avoidCount * 2);
+          ctx.avoidInitSideSign = new Int8Array(cap);
+          ctx.avoidIsTwin = new Uint8Array(cap);
+        }
+        let hasTwinInAvoid = false;
+        if (avoidCount > 0) {
+          const sR0X = Math.cos(config.startYawRad);
+          const sR0Z = -Math.sin(config.startYawRad);
+          for (let a = 0; a < avoidCount; a++) {
+            const other = ctx.avoidSpines[a]!;
+            other.projectXZ(config.startPosX, config.startPosZ, BUILD_AVOID_PROJ_SCRATCH);
+            const dot =
+              (config.startPosX - BUILD_AVOID_PROJ_SCRATCH.spineX) * sR0X +
+              (config.startPosZ - BUILD_AVOID_PROJ_SCRATCH.spineZ) * sR0Z;
+            ctx.avoidInitSideSign[a] = Math.abs(dot) > 1.0 ? (dot >= 0 ? -1 : 1) : 0;
+            const isTwin =
+              config.isForkChild &&
+              other.fork.isForkChild &&
+              (config.parentId != null && other.parentId != null
+                ? config.parentId === other.parentId
+                : Math.hypot(
+                    config.startPosX - other.lutPosX[0]!,
+                    config.startPosZ - other.lutPosZ[0]!,
+                  ) <
+                  Math.max(config.startHalfWidth, other.lutHalfWidth[0]!) * 4 + 4);
+            ctx.avoidIsTwin[a] = isTwin ? 1 : 0;
+            if (
+              isTwin &&
+              config.parentId != null &&
+              other.parentId != null &&
+              config.parentId === other.parentId
+            ) {
+              hasTwinInAvoid = true;
+            }
+          }
+        }
+
+        const sepSign = config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : 0;
+        const shellPushCapRad = clamp(
+          config.maxBranchYawRad ?? degToRad(52),
+          degToRad(24),
+          degToRad(56),
+        );
+        const isOuterWing = shellPushCapRad >= degToRad(52);
+        const isMidRib = !isOuterWing && shellPushCapRad >= degToRad(40) && shellPushCapRad < degToRad(45);
+        const isOuterInnerRib = !isOuterWing && shellPushCapRad >= degToRad(45);
+        const midBranchYawRad =
+          config.targetBranchYawRad !== undefined
+            ? clamp(config.targetBranchYawRad, -degToRad(49), degToRad(49))
+            : config.isForkChild && sepSign !== 0
+              ? clamp(config.seamYawRad * 0.75 + sepSign * degToRad(18), -degToRad(48), degToRad(48))
+              : clamp(config.startYawRad * 0.65, -degToRad(24), degToRad(24));
+        const leadsToGoalStage =
+          !this.isGoalStage &&
+          !this.isLevelEntry &&
+          !config.hasFork &&
+          this.branchCampaignTree !== null &&
+          this.treeDepth >= this.branchCampaignTree.treeDepth;
+        const exitBranchYawRad = leadsToGoalStage
+          ? clamp(midBranchYawRad, -degToRad(16), degToRad(16))
+          : clamp(midBranchYawRad, -degToRad(35), degToRad(35));
+        const bisectorYawRad = config.bisectorYawRad ?? config.seamYawRad * 0.75;
+        const cousinDodgeRad = isMidRib ? degToRad(8) : isOuterInnerRib ? degToRad(9) : degToRad(23);
+        const maxPushAbsRad = isOuterWing
+          ? degToRad(55)
+          : isOuterInnerRib
+            ? degToRad(42)
+            : isMidRib
+              ? degToRad(25)
+              : degToRad(28);
+        const maxCousinPushLeftRad = isOuterWing
+          ? degToRad(55)
+          : Math.min(maxPushAbsRad, midBranchYawRad + cousinDodgeRad);
+        const maxCousinPushRightRad = isOuterWing
+          ? -degToRad(55)
+          : Math.max(-maxPushAbsRad, midBranchYawRad - cousinDodgeRad);
+        const maxTwinPushAbsRad = isMidRib ? degToRad(36) : degToRad(55);
+
+        ctx.isGoalStage = this.isGoalStage;
+        ctx.isLevelEntry = this.isLevelEntry;
+        ctx.isForkChild = config.isForkChild;
+        ctx.hasFork = config.hasFork;
+        ctx.length = this.length;
+        ctx.skirtWidth = this.skirtWidth;
+        ctx.startHalfWidth = config.startHalfWidth;
+        ctx.baseHalfWidth = baseHalfWidth;
+        ctx.endHalfWidthValue = this.endHalfWidthValue;
+        ctx.hasDivider = divider !== null;
+        ctx.dividerStartS = divider !== null ? divider.startS : 0;
+        ctx.dividerEndS = divider !== null ? divider.endS : 0;
+        ctx.dividerMaxHalfWidth = divider !== null ? divider.maxHalfWidth : 0;
+        ctx.sepSign = sepSign;
+        ctx.midBranchYawRad = midBranchYawRad;
+        ctx.exitBranchYawRad = exitBranchYawRad;
+        ctx.leadsToGoalStage = leadsToGoalStage;
+        ctx.seamWorldX = config.seamWorldX;
+        ctx.seamWorldZ = config.seamWorldZ;
+        ctx.seamYawRad = config.seamYawRad;
+        const clampedBisectorRad = clamp(
+          bisectorYawRad,
+          config.seamYawRad - degToRad(14),
+          config.seamYawRad + degToRad(14),
+        );
+        ctx.clampedBisectorRad = clampedBisectorRad;
+        ctx.clampedBisectorRightX = Math.cos(clampedBisectorRad);
+        ctx.clampedBisectorRightZ = -Math.sin(clampedBisectorRad);
+        ctx.divEndS = hasTwinInAvoid
+          ? Math.min(115, this.length - 45)
+          : Math.min(165, this.length - 45);
+        ctx.startPitchRad = config.startPitchRad;
+        ctx.endPitchTargetRad = endPitchTargetRad;
+        ctx.basePitchDeg = basePitchDeg;
+        ctx.basePitchRad = basePitchDeg * DEG_TO_RAD;
+        ctx.entryCruisePitchRad = -degToRad(clamp(basePitchDeg * 0.65, 7.5, 10.5));
+        ctx.pitchSwingDeg = pitchSwingDeg;
+        ctx.rollerFreqTwoPi = rollerFreq * Math.PI * 2;
+        ctx.pitchPhaseA = pitchPhaseA;
+        ctx.pitchPhaseB = pitchPhaseB;
+        ctx.pitchPhaseC = pitchPhaseC;
+        ctx.startPosX = config.startPosX;
+        ctx.startPosY = config.startPosY;
+        ctx.startPosZ = config.startPosZ;
+        ctx.startYawRad = config.startYawRad;
+        ctx.bankFactor20 = config.stage.terrain.bankingFactor * 20.0;
+        ctx.maxTwinPushAbsRad = maxTwinPushAbsRad;
+        ctx.maxCousinPushLeftRad = maxCousinPushLeftRad;
+        ctx.maxCousinPushRightRad = maxCousinPushRightRad;
+
+        integrateSpineLut(
+          ctx,
+          this.lutCount,
+          this.lutStep,
+          this.lutPosX,
+          this.lutPosY,
+          this.lutPosZ,
+          this.lutYaw,
+          this.lutPitch,
+          this.lutBank,
+          this.lutCurvature,
+          this.lutHalfWidth,
+          this.lutDividerHalfWidth,
+        );
+        minX = ctx.outMinX;
+        maxX = ctx.outMaxX;
+        minZ = ctx.outMinZ;
+        maxZ = ctx.outMaxZ;
+        maxHalfWidth = ctx.outMaxHalfWidth;
+      } finally {
+        // Release spine references held in shared scratch array even if construction throws
+        ctx.avoidSpines.length = 0;
+      }
     }
 
     let maxHalfWidthSlope = 0;
@@ -1630,7 +2232,7 @@ export class TrailSpine implements SpineView {
     this.maxHalfWidth = maxHalfWidth;
     this.maxHalfWidthSlope = maxHalfWidthSlope;
 
-    const boundsPad = maxHalfWidth + this.skirtWidth + 2;
+    const boundsPad = maxHalfWidth + Math.max(this.skirtWidth, customPoly ? 14 : 0) + 2;
     this._boundsMinX = minX - boundsPad;
     this._boundsMaxX = maxX + boundsPad;
     this._boundsMinZ = minZ - boundsPad;
@@ -1665,13 +2267,83 @@ export class TrailSpine implements SpineView {
       this.polyZ[i] = this.lutPosZ[idx]!;
     }
 
-    // Build Model 3 coarse ~16m midpoint-spaced macro nodes + open-leaf tangent extensions
+    // Build Model 3 coarse ~16m midpoint-spaced macro nodes + open-leaf tangent extensions.
+    // SideSpurs use a valid empty macroNodes struct (never undefined, preserving TerrainMacroCache)
+    // and an empty inner corridor facing the parent spine.
     const useUpstreamExt = !(config.hasUpstreamParent ?? false);
-    this._macroNodes = this.buildMacroNodes(useUpstreamExt);
+    this._macroNodes = this.isSideSpur
+      ? this.buildEmptyMacroNodes()
+      : this.buildMacroNodes(useUpstreamExt);
 
     // Build Model 3 curvature-clamped 2D side corridor kernel chains (zero caustics, |A|/R <= 0.82)
-    this._corridorLeft = this.buildCorridorSide(-1, this.landscape.left, useUpstreamExt);
-    this._corridorRight = this.buildCorridorSide(1, this.landscape.right, useUpstreamExt);
+    if (this.isSideSpur) {
+      const innerSideSign: -1 | 1 = this.sideSpurSideSign > 0 ? -1 : 1;
+      this._corridorLeft =
+        innerSideSign === -1
+          ? this.buildEmptyCorridorSide(-1)
+          : this.buildCorridorSide(-1, this.landscape.left, false);
+      this._corridorRight =
+        innerSideSign === 1
+          ? this.buildEmptyCorridorSide(1)
+          : this.buildCorridorSide(1, this.landscape.right, false);
+    } else {
+      this._corridorLeft = this.buildCorridorSide(-1, this.landscape.left, useUpstreamExt);
+      this._corridorRight = this.buildCorridorSide(1, this.landscape.right, useUpstreamExt);
+    }
+  }
+
+  getOverlapWaveParams(): OverlapParentWaveParams {
+    return {
+      parentLength: this.length,
+      mogulPhaseA: this.mogulPhaseA,
+      mogulPhaseB: this.mogulPhaseB,
+      mogulAmplitude: this.mogulAmplitude,
+      pisteWavePhaseA: this.pisteWavePhaseA,
+      pisteWavePhaseB: this.pisteWavePhaseB,
+      pisteWaveAmplitude: this.pisteWaveAmplitude,
+    };
+  }
+
+  /**
+   * Samples spur-to-parent lateral separation and half-widths at arc-length `s` (zero allocations).
+   */
+  sampleOverlapInfo(
+    s: number,
+    out: { parentS: number; parentD: number; parentHw: number; spurHw: number },
+  ): boolean {
+    if (!this.lutParentS || !this.lutParentD || !this.lutParentHw) {
+      return false;
+    }
+    const clampedS = clamp(s, 0, this.length);
+    let i0 = Math.floor(clampedS / this.lutStep);
+    const maxI0 = this.lutCount - 2;
+    if (i0 > maxI0) i0 = maxI0;
+    else if (i0 < 0) i0 = 0;
+    const i1 = i0 + 1;
+    const s0 = i0 * this.lutStep;
+    const s1 = i1 === this.lutCount - 1 ? this.length : i1 * this.lutStep;
+    const span = s1 - s0;
+    const t = span > 1e-6 ? clamp((clampedS - s0) / span, 0, 1) : 0;
+    out.parentS = lerp(this.lutParentS[i0]!, this.lutParentS[i1]!, t);
+    out.parentD = lerp(this.lutParentD[i0]!, this.lutParentD[i1]!, t);
+    out.parentHw = lerp(this.lutParentHw[i0]!, this.lutParentHw[i1]!, t);
+    out.spurHw = lerp(this.lutHalfWidth[i0]!, this.lutHalfWidth[i1]!, t);
+    return true;
+  }
+
+  getHalfpipeEnvelopeRampM(): number {
+    if (!this.isSideSpur) return HALFPIPE_ENVELOPE_RAMP_M;
+    const span = Math.max(0, this.featureEndS - this.featureStartS);
+    return Math.min(HALFPIPE_ENVELOPE_RAMP_M, Math.max(10, span * 0.35));
+  }
+
+  sampleSpurReliefRamp(s: number): number {
+    if (!this.isSideSpur) return 1;
+    if (this.spurReliefRampM <= 0 || this.spurReliefEndS <= this.spurReliefStartS + 1) return 0;
+    return (
+      smootherstep(this.spurReliefStartS, this.spurReliefStartS + this.spurReliefRampM, s) *
+      (1 - smootherstep(this.spurReliefEndS - this.spurReliefRampM, this.spurReliefEndS, s))
+    );
   }
 
   get fork(): SpineForkMeta {
@@ -1695,7 +2367,64 @@ export class TrailSpine implements SpineView {
    * Open-leaf spines keep straight-tangent downstream macro nodes so far horizons never flatten.
    */
   setHasDownstreamChildren(hasChildren: boolean): void {
+    if (this.isSideSpur) return;
     this._macroNodes.useDownstreamExt = !hasChildren;
+  }
+
+  private buildEmptyMacroNodes(): MutableMacroNodes {
+    return {
+      count: 0,
+      posX: new Float64Array(0),
+      posY: new Float64Array(0),
+      posZ: new Float64Array(0),
+      fwdX: new Float32Array(0),
+      fwdY: new Float32Array(0),
+      fwdZ: new Float32Array(0),
+      halfWidth: new Float32Array(0),
+      useUpstreamExt: false,
+      useDownstreamExt: false,
+      upExtCount: 0,
+      upExtX: new Float64Array(0),
+      upExtY: new Float64Array(0),
+      upExtZ: new Float64Array(0),
+      upExtFwdX: 0,
+      upExtFwdY: 0,
+      upExtFwdZ: -1,
+      upExtHalfWidth: 0,
+      upBoundsMinX: Infinity,
+      upBoundsMaxX: -Infinity,
+      upBoundsMinZ: Infinity,
+      upBoundsMaxZ: -Infinity,
+      downExtCount: 0,
+      downExtX: new Float64Array(0),
+      downExtY: new Float64Array(0),
+      downExtZ: new Float64Array(0),
+      downExtFwdX: 0,
+      downExtFwdY: 0,
+      downExtFwdZ: -1,
+      downExtHalfWidth: 0,
+      downBoundsMinX: Infinity,
+      downBoundsMaxX: -Infinity,
+      downBoundsMinZ: Infinity,
+      downBoundsMaxZ: -Infinity,
+    };
+  }
+
+  private buildEmptyCorridorSide(sideSign: -1 | 1): MutableCorridorSide {
+    return {
+      sideSign,
+      count: 0,
+      posX: new Float64Array(0),
+      posZ: new Float64Array(0),
+      radius: new Float32Array(0),
+      invRadiusSq: new Float32Array(0),
+      kernelWeight: new Float32Array(0),
+      ampMag: new Float32Array(0),
+      boundsMinX: Infinity,
+      boundsMaxX: -Infinity,
+      boundsMinZ: Infinity,
+      boundsMaxZ: -Infinity,
+    };
   }
 
   private buildMacroNodes(useUpstreamExt: boolean): MutableMacroNodes {
@@ -1945,7 +2674,11 @@ export class TrailSpine implements SpineView {
       radius[writeIdx] = rEff;
       invRadiusSq[writeIdx] = 1 / (rEff * rEff);
       ampMag[writeIdx] = amp;
-      forkEnvArr[writeIdx] = isInnerForkSide ? smootherstep(24, 84, s) : 1.0;
+      forkEnvArr[writeIdx] = this.isSideSpur
+        ? smootherstep(18, 52, s) * (1 - smootherstep(this.length - 52, this.length - 18, s))
+        : isInnerForkSide
+          ? smootherstep(24, 84, s)
+          : 1.0;
       writeIdx++;
 
       // Bounded chasm far rim over [farWallOffsetM, farWallOffsetM + 35]m (negative ampMag encodes positive far-rim lift!)
@@ -2536,12 +3269,17 @@ export class TrailSpine implements SpineView {
       return x < 0 ? this.divider.leftLaneSurface : this.divider.rightLaneSurface;
     }
     if (this.pisteFeatureKind === 'halfpipe') {
-      const env = this.sampleFeatureEnvelope(s, HALFPIPE_ENVELOPE_RAMP_M);
+      const env = this.sampleFeatureEnvelope(s, this.getHalfpipeEnvelopeRampM());
       if (env > 0.25) {
         const framing = computeHalfpipeFraming(hw, this.halfpipeFramingScratch);
         if (absX >= framing.copingInnerX && absX <= framing.copingOuterX) {
           return 'powder';
         }
+      }
+    } else if (this.pisteFeatureKind === 'powderGully') {
+      const env = this.sampleSpurReliefRamp(s);
+      if (env > 0.2 && absX <= hw) {
+        return 'powder';
       }
     } else if (this.pisteFeatureKind === 'splitShelf') {
       const env = this.sampleFeatureEnvelope(s, 26);
@@ -2648,8 +3386,9 @@ export class TrailSpine implements SpineView {
     let surfacePisteMask = 1;
     let inCutoutChasm = false;
     let cutoutChasmDepth = 0;
+    const spurReliefRamp = this.isSideSpur ? this.sampleSpurReliefRamp(s) : 1;
     if (this.pisteFeatureKind === 'halfpipe') {
-      const env = this.sampleFeatureEnvelope(s, HALFPIPE_ENVELOPE_RAMP_M);
+      const env = this.sampleFeatureEnvelope(s, this.getHalfpipeEnvelopeRampM());
       if (env > 1e-6) {
         const framing = computeHalfpipeFraming(hw, this.halfpipeFramingScratch);
         const w = clamp((absX - framing.floorHalfW) / framing.wallRun, 0, 1);
@@ -2658,6 +3397,15 @@ export class TrailSpine implements SpineView {
         const outerFade = absX <= hw ? 1 : 1 - smoothstep(hw, hw + 10.0, absX);
         h += env * framing.hWall * (phiPipe - 0.37) * outerFade;
         bumpDamp = 1 - 0.92 * env;
+      }
+    } else if (this.pisteFeatureKind === 'powderGully') {
+      const env = spurReliefRamp;
+      if (env > 1e-6) {
+        const uBowl = clamp(absX / Math.max(1, hw), 0, 1);
+        const oneMinusU2 = 1 - uBowl * uBowl;
+        const bowlProfile = oneMinusU2 * oneMinusU2;
+        h -= SIDE_SPUR_POWDER_GULLY_DEPTH_M * env * bowlProfile;
+        bumpDamp = 1 - 0.85 * env;
       }
     } else if (this.pisteFeatureKind === 'bankedBerm') {
       const signK = k >= 0 ? 1 : -1;
@@ -2704,16 +3452,78 @@ export class TrailSpine implements SpineView {
       bumpDamp = 1 - flatEnv;
     }
 
-    if (this.mogulAmplitude > 0.001 && corridorFade > 0) {
+    const waveEnv = this.isSideSpur ? spurReliefRamp : seamEnv;
+    if (this.mogulAmplitude > 0.001 && corridorFade > 0 && waveEnv > 0) {
       const m =
         Math.sin(s * 0.31 + this.mogulPhaseA) * Math.cos(x * 0.42 + this.mogulPhaseB);
-      h += this.mogulAmplitude * m * corridorFade * seamEnv * bumpDamp;
+      h += this.mogulAmplitude * m * corridorFade * waveEnv * bumpDamp;
     }
-    if (this.pisteWaveAmplitude > 0.001 && corridorFade > 0 && seamEnv > 0) {
+    if (this.pisteWaveAmplitude > 0.001 && corridorFade > 0 && waveEnv > 0) {
       const rollWave =
         Math.sin(s * 0.11 + this.pisteWavePhaseA + x * 0.07) * 0.55 +
         Math.cos(s * 0.075 + this.pisteWavePhaseB) * Math.sin(x * 0.095 + this.pisteWavePhaseA) * 0.45;
-      h += this.pisteWaveAmplitude * rollWave * corridorFade * seamEnv * (1 - dividerMask) * bumpDamp;
+      h += this.pisteWaveAmplitude * rollWave * corridorFade * waveEnv * (1 - dividerMask) * bumpDamp;
+    }
+
+    // Across banked/undulated parent overlap cores (spurReliefRamp < 1), mirror the parent's
+    // moguls & slope waves so MountainField's fullHSum/fullCount blend has zero crease.
+    if (
+      this.isSideSpur &&
+      spurReliefRamp < 1 - 1e-6 &&
+      this.overlapParentWaves !== null &&
+      this.lutParentS !== null &&
+      this.lutParentD !== null &&
+      this.lutParentYaw !== null &&
+      this.lutParentPitch !== null &&
+      this.lutParentHw !== null
+    ) {
+      const pw = this.overlapParentWaves;
+      let i0 = Math.floor(s / this.lutStep);
+      const maxI0 = this.lutCount - 2;
+      if (i0 > maxI0) i0 = maxI0;
+      else if (i0 < 0) i0 = 0;
+      const i1 = i0 + 1;
+      const s0 = i0 * this.lutStep;
+      const s1 = i1 === this.lutCount - 1 ? this.length : i1 * this.lutStep;
+      const span = s1 - s0;
+      const t = span > 1e-6 ? clamp((s - s0) / span, 0, 1) : 0;
+
+      const pS = lerp(this.lutParentS[i0]!, this.lutParentS[i1]!, t);
+      const pD = lerp(this.lutParentD[i0]!, this.lutParentD[i1]!, t);
+      const pYaw0 = this.lutParentYaw[i0]!;
+      const pYaw = wrapAngleFast(pYaw0 + wrapAngleFast(this.lutParentYaw[i1]! - pYaw0) * t);
+      const pPitch = lerp(this.lutParentPitch[i0]!, this.lutParentPitch[i1]!, t);
+      const pHw = lerp(this.lutParentHw[i0]!, this.lutParentHw[i1]!, t);
+      const sYaw0 = this.lutYaw[i0]!;
+      const sYaw = wrapAngleFast(sYaw0 + wrapAngleFast(this.lutYaw[i1]! - sYaw0) * t);
+      const deltaYaw = wrapAngleFast(sYaw - pYaw);
+      const cosP = Math.max(0.25, Math.cos(pPitch));
+      const spLocal = clamp(pS + (x * Math.sin(deltaYaw)) / cosP, 0, pw.parentLength);
+      const xpLocal = pD + x * Math.cos(deltaYaw);
+      const pSeamEnv =
+        smoothstep(2, 12, spLocal) *
+        (1 - smoothstep(pw.parentLength - 12, pw.parentLength - 2, spLocal));
+      const pCorridorFade = 1 - smoothstep(pHw * 0.72, pHw, Math.abs(xpLocal));
+      if (pCorridorFade > 0 && pSeamEnv > 0) {
+        let pH = 0;
+        if (pw.mogulAmplitude > 0.001) {
+          pH +=
+            pw.mogulAmplitude *
+            Math.sin(spLocal * 0.31 + pw.mogulPhaseA) *
+            Math.cos(xpLocal * 0.42 + pw.mogulPhaseB) *
+            pCorridorFade *
+            pSeamEnv;
+        }
+        if (pw.pisteWaveAmplitude > 0.001) {
+          const pRoll =
+            Math.sin(spLocal * 0.11 + pw.pisteWavePhaseA + xpLocal * 0.07) * 0.55 +
+            Math.cos(spLocal * 0.075 + pw.pisteWavePhaseB) *
+              Math.sin(xpLocal * 0.095 + pw.pisteWavePhaseA) *
+              0.45;
+          pH += pw.pisteWaveAmplitude * pRoll * pCorridorFade * pSeamEnv;
+        }
+        h += pH * (1 - spurReliefRamp);
+      }
     }
 
     this.localHeightScratch.h = h;

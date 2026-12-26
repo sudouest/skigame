@@ -183,5 +183,10 @@ export class DebugDrawBuffer implements DebugDrawView {
       this.chunkBoundaryLines[base + 4] = this.scratchRibbonR.posY + 0.1;
       this.chunkBoundaryLines[base + 5] = this.scratchRibbonR.posZ;
     }
+
+    const spurs = segment.sideSpurs;
+    for (let i = 0; i < spurs.length; i++) {
+      this.appendSegmentDebug(spurs[i]!);
+    }
   }
 }

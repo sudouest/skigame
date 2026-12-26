@@ -10,7 +10,13 @@ import { clamp, lerp, smootherstep, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
 import type { GoalGateChoice, LevelDifficultyModifiers } from '../content/campaignLevels';
-import type { LandscapeProfile, PisteSurfaceType, StageDef, VisualSpec } from '../content/types';
+import type {
+  LandscapeProfile,
+  PisteSurfaceType,
+  SideSpurTheme,
+  StageDef,
+  VisualSpec,
+} from '../content/types';
 import {
   createPisteHeightOut,
   createSpineFrameOut,
@@ -40,6 +46,7 @@ import {
   computeHalfpipeFraming,
   createHalfpipeFramingOut,
   mapRibbonUtoX,
+  type CustomSpinePolyline,
   type HalfpipeFramingOut,
   type IslandDividerConfig,
 } from './trailSpine';
@@ -180,6 +187,14 @@ export interface TrailSegmentConfig {
   readonly branchCampaignTree?: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty?: boolean;
   readonly difficultyOverrides?: LevelDifficultyModifiers | null;
+  readonly customPolyline?: CustomSpinePolyline;
+  readonly isSideSpur?: boolean;
+  readonly sideSpurSideSign?: -1 | 1;
+  readonly spurTheme?: SideSpurTheme | null;
+  readonly parentSegmentId?: number | null;
+  readonly parentStartS?: number;
+  readonly parentEndS?: number;
+  readonly featureStartInsideSpur?: boolean;
   /** Optional pre-computed horizon spine adopted directly with zero geometry recomputation. */
   readonly existingSpine?: TrailSpine;
 }
@@ -203,6 +218,12 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly isGoalStage: boolean;
   readonly isFinaleGoalStage: boolean;
   readonly isLevelEntry: boolean;
+  readonly isSideSpur: boolean;
+  readonly parentSegmentId: number | null;
+  readonly parentStartS: number;
+  readonly parentEndS: number;
+  readonly spurTheme: SideSpurTheme | null;
+  readonly sideSpurs: TrailSegment[] = [];
   readonly goalBranchChoice: GoalGateChoice | null;
   readonly branchCampaignTree: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty: boolean;
@@ -255,6 +276,12 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.isGoalStage = this.spine.isGoalStage;
     this.isFinaleGoalStage = this.spine.isFinaleGoalStage;
     this.isLevelEntry = this.spine.isLevelEntry;
+    this.isSideSpur = this.spine.isSideSpur;
+    this.parentSegmentId =
+      config.parentSegmentId ?? (this.spine.isSideSpur ? this.spine.parentId : null);
+    this.parentStartS = this.spine.parentStartS;
+    this.parentEndS = this.spine.parentEndS;
+    this.spurTheme = this.spine.spurTheme;
     this.goalBranchChoice = this.spine.goalBranchChoice;
     this.branchCampaignTree = this.spine.branchCampaignTree;
     this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
@@ -295,6 +322,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     if (
       !this.isGoalStage &&
       !this.isLevelEntry &&
+      !this.isSideSpur &&
       this.spine.pisteFeatureKind !== 'splitShelf' &&
       this.spine.pisteFeatureKind !== 'snowBridge'
     ) {
@@ -369,12 +397,40 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           desiredX = lerp(desiredX, laneSign * Math.min(8, maxX * 0.32), forkApproach);
         }
 
-        if (divHw > 0.1) {
+        if (this.isSideSpur) {
+          if (this.spine.pisteFeatureKind === 'halfpipe') {
+            const pipeEnv = this.spine.sampleFeatureEnvelope(
+              s,
+              this.spine.getHalfpipeEnvelopeRampM(),
+            );
+            if (pipeEnv > 0.05) {
+              computeHalfpipeFraming(hw, halfpipeFraming);
+              const weaveAmp = Math.min(
+                maxX,
+                halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.42,
+              );
+              const weavePhase =
+                ((s - (this.spine.featureStartS + 16)) / HALFPIPE_WEAVE_HALF_PERIOD_M) * Math.PI;
+              const shapedWave = clamp(Math.sin(weavePhase) * 1.35, -1, 1);
+              desiredX = shapedWave * weaveAmp * pipeEnv;
+            } else {
+              desiredX = 0;
+            }
+          } else if (this.spine.pisteFeatureKind === 'powderGully') {
+            const gullyEnv = this.spine.sampleSpurReliefRamp(s);
+            desiredX = Math.sin((s - this.spine.spurReliefStartS) * 0.085) * 2.0 * gullyEnv;
+          } else {
+            desiredX = 0;
+          }
+        } else if (divHw > 0.1) {
           const minLaneX = divHw + 2.8;
           const laneCenter = laneSign * clamp((minLaneX + maxX) * 0.5, minLaneX, maxX);
           desiredX = laneCenter;
         } else if (this.spine.pisteFeatureKind === 'halfpipe') {
-          const pipeEnv = this.spine.sampleFeatureEnvelope(s, HALFPIPE_ENVELOPE_RAMP_M);
+          const pipeEnv = this.spine.sampleFeatureEnvelope(
+            s,
+            this.spine.getHalfpipeEnvelopeRampM(),
+          );
           if (pipeEnv > 0.05) {
             computeHalfpipeFraming(hw, halfpipeFraming);
             const weaveAmp = halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.42;
@@ -580,6 +636,10 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       lm.worldX -= deltaX;
       lm.worldY -= deltaY;
       lm.worldZ -= deltaZ;
+    }
+
+    for (let i = 0; i < this.sideSpurs.length; i++) {
+      this.sideSpurs[i]!.rebaseOrigin(deltaX, deltaY, deltaZ);
     }
   }
 
