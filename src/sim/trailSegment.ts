@@ -6,7 +6,7 @@ import {
   getChapterSignId,
   resolveGoalChoiceSignId,
 } from '../content/campaignLevels';
-import { clamp, lerp, smoothstep } from '../core/math';
+import { clamp, lerp, smootherstep, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
 import type { GoalGateChoice, LevelDifficultyModifiers } from '../content/campaignLevels';
@@ -282,7 +282,12 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
 
     // Generate elliptical surface patches (ice / powder) avoiding immediate seam edges
     const patches: SurfacePatch[] = [];
-    if (!this.isGoalStage && !this.isLevelEntry) {
+    if (
+      !this.isGoalStage &&
+      !this.isLevelEntry &&
+      this.spine.pisteFeatureKind !== 'splitShelf' &&
+      this.spine.pisteFeatureKind !== 'snowBridge'
+    ) {
       const patchCandidateCount = Math.floor(this.length / 28);
       for (let i = 1; i < patchCandidateCount; i++) {
         const sCenter = i * 28 + rng.nextRange(-6, 6);
@@ -351,6 +356,20 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           const minLaneX = divHw + 2.8;
           const laneCenter = laneSign * clamp((minLaneX + maxX) * 0.5, minLaneX, maxX);
           desiredX = laneCenter;
+        } else if (this.spine.pisteFeatureKind === 'halfpipe') {
+          const pipeEnv = this.spine.sampleFeatureEnvelope(s, 22);
+          if (pipeEnv > 0.1) {
+            desiredX = clamp(desiredX, -hw * 0.25, hw * 0.25);
+          }
+        } else if (this.spine.pisteFeatureKind === 'splitShelf') {
+          const shelfEnv = this.spine.sampleFeatureEnvelope(s, 26);
+          if (shelfEnv > 0.1) {
+            const shelfCenter = this.spine.featureHighSign * Math.min(maxX, Math.max(4.6, hw * 0.55));
+            desiredX = lerp(desiredX, shelfCenter, shelfEnv);
+          }
+        } else if (this.spine.pisteFeatureKind === 'snowBridge' && s >= 54 && s <= 120) {
+          const centerEnv = smootherstep(54, 64, s) * (1 - smootherstep(110, 120, s));
+          desiredX = lerp(desiredX, this.spine.featureOffsetX, centerEnv);
         }
 
         desiredX = clamp(desiredX, -maxX, maxX);

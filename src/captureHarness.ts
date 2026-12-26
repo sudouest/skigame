@@ -206,6 +206,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
           forkMode,
           progressiveDifficulty: false,
           startStationary: true,
+          terrainExperiment: spec.terrainExperiment ?? null,
         });
       }
       deps.syncPostResetPresentation();

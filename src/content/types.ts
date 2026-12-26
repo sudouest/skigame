@@ -184,7 +184,23 @@ export interface BaseSideLandscapeSpec {
   readonly noiseFrequency: number;
 }
 
-export type NonChasmLandscapeArchetype = 'rollingHills' | 'alpineBowl' | 'canyonWalls';
+export type NonChasmLandscapeArchetype =
+  | 'rollingHills'
+  | 'alpineBowl'
+  | 'canyonWalls'
+  | 'terracedCliffs';
+
+export type TerrainExperimentSpec =
+  | { readonly kind: 'halfpipe' }
+  | { readonly kind: 'bankedBerm'; readonly forceCurveK?: number }
+  | { readonly kind: 'splitShelf'; readonly highSign?: -1 | 1 }
+  | { readonly kind: 'terracedCliffs' }
+  | {
+      readonly kind: 'snowBridge';
+      readonly offsetX?: number;
+      readonly withJumpOption?: boolean;
+      readonly startOnJumpLine?: boolean;
+    };
 
 export type SideLandscapeSpec =
   | (BaseSideLandscapeSpec & {

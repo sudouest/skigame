@@ -20,7 +20,7 @@ import {
   DEFAULT_STAGE_ID,
   WEATHER_BLIZZARD,
 } from '../content/stages';
-import type { SkierDef, WeatherProfile } from '../content/types';
+import type { SkierDef, TerrainExperimentSpec, WeatherProfile } from '../content/types';
 import type { CameraFramingTuning } from '../content/visibilityTuning';
 import { AirliftController, type MutableAirliftState } from './airliftController';
 import { CameraRig } from './cameraRig';
@@ -96,6 +96,7 @@ export interface SkiSimulationResetOptions {
   readonly gameMode?: GameMode;
   readonly campaignLevel?: number;
   readonly startStationary?: boolean;
+  readonly terrainExperiment?: TerrainExperimentSpec | null;
 }
 
 export interface SkiSimulationOptions {
@@ -856,6 +857,7 @@ export class SkiSimulation {
       maxTimeSec: this.daylightClock.getMaxClockSec(),
       initialClockSec: targetMode === 'sunset' ? this.daylightClock.getInitialClockSec() : 0,
       startStationary: options?.startStationary,
+      terrainExperiment: options?.terrainExperiment ?? null,
     });
   }
 
@@ -1275,6 +1277,7 @@ export class SkiSimulation {
     startWithLevelEntry?: boolean;
     startStationary?: boolean;
     startBannerKind?: 'next' | 'replay' | 'restart';
+    terrainExperiment?: TerrainExperimentSpec | null;
   }): void {
     if (!params.preserveTransition) {
       this.levelTransition.cancel(this.campaignController);
@@ -1347,6 +1350,7 @@ export class SkiSimulation {
       progressiveDifficulty: this.progressiveDifficulty,
       campaignTree: params.campaignTree,
       startWithLevelEntry: params.startWithLevelEntry,
+      terrainExperiment: params.terrainExperiment ?? null,
     });
     if (
       !params.preserveTransition &&

@@ -4,7 +4,13 @@ import { SpatialGrid } from '../core/spatialGrid';
 import { GOAL_FINISH_ARCH_S } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
-import { getHazardDef, getRampDef } from '../content/hazards';
+import {
+  getHazardDef,
+  getRampDef,
+  SNOW_BRIDGE_ARCH_DROP_M,
+  SNOW_BRIDGE_DEF_ID,
+  SNOW_BRIDGE_WIDTH_M,
+} from '../content/hazards';
 import {
   computeProgressiveObstacleSpacingScale,
   PROGRESSIVE_DIFFICULTY_TUNING,
@@ -365,10 +371,229 @@ export class LayoutEngine {
       ? segment.fork.obstacleFreeStartS - 2
       : segment.length - 12;
 
+    // 0. Optional Snow Bridge experiment deck spanning the recessed gorge cutout
+    if (segment.spine.pisteFeatureKind === 'snowBridge' && segment.startDistanceM === 0) {
+      const offsetX = segment.spine.featureOffsetX;
+      segment.sampleSpineFrame(segment.spine.featureStartS, this.scratchFrame);
+      const p0x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
+      const p0y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
+      const p0z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
+      segment.sampleSpineFrame(segment.spine.featureEndS, this.scratchFrame);
+      const p1x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
+      const p1y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
+      const p1z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
+
+      const dx = p1x - p0x;
+      const dy = p1y - p0y;
+      const dz = p1z - p0z;
+      const horizLen = Math.hypot(dx, dz);
+      const chordLen = Math.hypot(horizLen, dy);
+      const bridgeYaw = Math.atan2(-dx, -dz);
+      const bridgePitch = Math.atan2(dy, horizLen);
+      const bridgeLen = chordLen + 4.0;
+      const midX = 0.5 * (p0x + p1x);
+      const midY = 0.5 * (p0y + p1y);
+      const midZ = 0.5 * (p0z + p1z);
+
+      const bridgeIdx = pools.ramps.add(
+        SNOW_BRIDGE_DEF_ID,
+        segment.id,
+        midX,
+        midY,
+        midZ,
+        bridgeYaw,
+        bridgePitch,
+        SNOW_BRIDGE_WIDTH_M,
+        bridgeLen,
+        SNOW_BRIDGE_ARCH_DROP_M,
+        0,
+      );
+      if (bridgeIdx >= 0) {
+        rampCount++;
+        this.rampWindows.push({ startS: 54, endS: 118 });
+        const sinY = Math.sin(bridgeYaw);
+        const cosY = Math.cos(bridgeYaw);
+        const sinP = Math.sin(bridgePitch);
+        const cosP = Math.cos(bridgePitch);
+        const bNx = sinY * sinP;
+        const bNy = cosP;
+        const bNz = cosY * sinP;
+        const bridgeTs = [0.28, 0.5, 0.72];
+        for (let i = 0; i < bridgeTs.length; i++) {
+          const u = bridgeTs[i]!;
+          const px = p0x + dx * u;
+          const py = p0y + dy * u;
+          const pz = p0z + dz * u;
+          const pIdx = pools.presents.add(
+            'gift_classic',
+            segment.id,
+            px,
+            py,
+            pz,
+            segRng.nextRange(0, Math.PI * 2),
+            bNx,
+            bNy,
+            bNz,
+          );
+          if (pIdx >= 0) presentCount++;
+        }
+      }
+
+      if (segment.spine.featureWithJumpOption) {
+        const steepDef = getRampDef('ski_ramp_steep');
+        if (steepDef) {
+          const jumpX = offsetX <= 0 ? 5.2 : -5.2;
+          const rampS = 70.0;
+          segment.sampleSpineFrame(rampS, this.scratchFrame);
+          const rampYaw = this.scratchFrame.yawRad;
+          const rampPitch = this.scratchFrame.pitchRad;
+          const rRightX = this.scratchFrame.rightX;
+          const rRightZ = this.scratchFrame.rightZ;
+          this.samplePlacementSurface(segment, rampS, jumpX, mountainField, false, segSpines);
+          const rPosX = this.scratchPlacement.posX;
+          const rPosY = this.scratchPlacement.posY;
+          const rPosZ = this.scratchPlacement.posZ;
+          const rIdx = pools.ramps.add(
+            steepDef.id,
+            segment.id,
+            rPosX,
+            rPosY,
+            rPosZ,
+            rampYaw,
+            rampPitch,
+            steepDef.width,
+            steepDef.length,
+            steepDef.height,
+            steepDef.lipPitchBoostDeg,
+          );
+          if (rIdx >= 0) {
+            rampCount++;
+            // Integrate ballistic trajectory across the turquoise chasm and place 9-gift treasure cluster
+            const rCosY = Math.cos(rampYaw);
+            const rSinY = Math.sin(rampYaw);
+            const rCosP = Math.cos(rampPitch);
+            const rSinP = Math.sin(rampPitch);
+            const fwdX = -rSinY;
+            const fwdZ = -rCosY;
+            const halfL = steepDef.length * 0.5;
+            const pitchedHalfL = halfL * rCosP - steepDef.height * rSinP;
+            const lipX = rPosX + fwdX * pitchedHalfL;
+            const lipZ = rPosZ + fwdZ * pitchedHalfL;
+            const lipY = rPosY + steepDef.height * rCosP + halfL * rSinP;
+
+            const vLaunch = 24.0;
+            const launchPitch = computeRampLaunchPitchRad(
+              vLaunch,
+              rampPitch,
+              steepDef.height,
+              steepDef.length,
+              steepDef.lipPitchBoostDeg,
+            );
+            const cosLP = Math.cos(launchPitch);
+            let vx = fwdX * vLaunch * cosLP;
+            let vy = vLaunch * Math.sin(launchPitch);
+            let vz = fwdZ * vLaunch * cosLP;
+            let ax = lipX;
+            let ay = lipY;
+            let az = lipZ;
+            const dt = 1 / 60;
+            let stepCount = 0;
+            for (let k = 0; k < 96 && k < MAX_ARC_STEPS; k++) {
+              this.arcX[k] = ax;
+              this.arcY[k] = ay;
+              this.arcZ[k] = az;
+              stepCount = k + 1;
+              if (k > 10 && mountainField !== undefined) {
+                const gy = mountainField.evaluateHeight(ax, az, segSpines);
+                if (ay <= gy + 0.6) break;
+              }
+              vy -= this.gravityMps2 * dt;
+              const airSpd = Math.hypot(vx, vy, vz);
+              const airDrag = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * dt);
+              vx *= airDrag;
+              vy *= airDrag;
+              vz *= airDrag;
+              ax += vx * dt;
+              ay += vy * dt;
+              az += vz * dt;
+            }
+            if (stepCount >= 18) {
+              const lastIdx = stepCount - 1;
+              const mainFracs = [0.24, 0.37, 0.5, 0.63, 0.76];
+              const mainIds = ['gift_rare', 'gift_deluxe', 'gift_deluxe', 'gift_deluxe', 'gift_rare'];
+              for (let m = 0; m < mainFracs.length; m++) {
+                const k = Math.min(lastIdx, Math.round(mainFracs[m]! * lastIdx));
+                const pIdx = pools.presents.add(
+                  mainIds[m]!,
+                  segment.id,
+                  this.arcX[k]!,
+                  this.arcY[k]!,
+                  this.arcZ[k]!,
+                  segRng.nextRange(0, Math.PI * 2),
+                  0,
+                  1,
+                  0,
+                );
+                if (pIdx >= 0) presentCount++;
+              }
+              const wingFracs = [0.43, 0.57];
+              const wingIds = ['gift_rare', 'gift_deluxe'];
+              for (let w = 0; w < wingFracs.length; w++) {
+                const k = Math.min(lastIdx, Math.round(wingFracs[w]! * lastIdx));
+                for (const side of [-1, 1] as const) {
+                  const pIdx = pools.presents.add(
+                    wingIds[w]!,
+                    segment.id,
+                    this.arcX[k]! + side * 1.65 * rRightX,
+                    this.arcY[k]!,
+                    this.arcZ[k]! + side * 1.65 * rRightZ,
+                    segRng.nextRange(0, Math.PI * 2),
+                    0,
+                    1,
+                    0,
+                  );
+                  if (pIdx >= 0) presentCount++;
+                }
+              }
+            }
+            // Silence unused local warning for rCosY/rSinY if unused
+            void rCosY;
+          }
+        }
+      }
+    }
+
+    // 0b. Half-pipe clutter exclusion & sweeping wall-hit present lines
+    if (segment.spine.pisteFeatureKind === 'halfpipe') {
+      const sStart = segment.spine.featureStartS;
+      const sEnd = segment.spine.featureEndS;
+      this.rampWindows.push({ startS: sStart - 6, endS: sEnd + 6 });
+      let wallIdx = 0;
+      for (let s = sStart + 28; s <= sEnd - 24; s += 14) {
+        const wallSign = (wallIdx & 1) === 0 ? 1 : -1;
+        this.samplePlacementSurface(segment, s, wallSign * 7.8, mountainField, true, segSpines);
+        const presentId = (wallIdx & 1) === 0 ? 'gift_classic' : 'gift_rare';
+        const pIdx = pools.presents.add(
+          presentId,
+          segment.id,
+          this.scratchPlacement.posX,
+          this.scratchPlacement.posY,
+          this.scratchPlacement.posZ,
+          segRng.nextRange(0, Math.PI * 2),
+          this.scratchPlacement.normalX,
+          this.scratchPlacement.normalY,
+          this.scratchPlacement.normalZ,
+        );
+        if (pIdx >= 0) presentCount++;
+        wallIdx++;
+      }
+    }
+
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
     this.pacing.planDeliveryPositions(segment, this.deliverySBuffer);
     for (let i = 0; i < this.deliverySBuffer.length; i++) {
       const s = this.deliverySBuffer[i]!;
+      if (this.isInsideRampWindow(s)) continue;
       const rule = this.pickWeightedDeliveryRule(segment.stage.layout.deliveryZones, segRng);
       const def = rule ? getDeliveryZoneDef(rule.deliveryZoneId) : getDeliveryZoneDef('child_solo');
       if (!def) continue;
@@ -395,6 +620,7 @@ export class LayoutEngine {
         if (!rampDef) continue;
 
         const s = clamp(slotS + segRng.nextRange(-10, 10), minContentS + 10, maxHazardS - 30);
+        if (this.isInsideRampWindow(s)) continue;
         segment.sampleSpineFrame(s, this.scratchFrame);
         const safeX = segment.sampleSafeX(s);
         const x = clamp(
@@ -968,6 +1194,20 @@ export class LayoutEngine {
       x = clamp(x, minX, maxX);
       if (divHw > 0.1 && Math.abs(x) < divHw + 1.2) {
         continue;
+      }
+      if (
+        segment.spine.pisteFeatureKind === 'splitShelf' &&
+        s >= segment.spine.featureStartS - 4 &&
+        s <= segment.spine.featureEndS + 4 &&
+        Math.abs(x * segment.spine.featureHighSign) < 5.0
+      ) {
+        continue;
+      }
+      if (segment.spine.pisteFeatureKind === 'bankedBerm') {
+        const k = this.scratchFrame.curvature;
+        if (Math.abs(k) > 0.004 && x * (k >= 0 ? 1 : -1) > hw * 0.45) {
+          continue;
+        }
       }
 
       // Enforce hard safeX clearance for lethal hazards (>= 2.5m + collider radius)

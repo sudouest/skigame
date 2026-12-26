@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
 import { clamp, clampFinite, lerp, smoothstep } from '../../core/math';
 import { createMountainSampleOut, type ReadonlySimState, type SpineView } from '../../sim/contracts';
 import { evaluateSkiRampDeckY } from './models/skiRampModel';
@@ -197,6 +198,16 @@ function evaluateSkiRampHitY(
   if (Math.abs(localX) > w * 0.5 + 0.08) return Number.NaN;
 
   const zHoriz = dx * sinY + dz * cosY;
+  if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) {
+    if (cosP <= 0.15) return Number.NaN;
+    const localZ = zHoriz / cosP;
+    if (Math.abs(localZ) > l * 0.5 + 1.2) return Number.NaN;
+    const rampWorldY = ry - localZ * sinP;
+    if (rampWorldY >= bestY - 0.15 && Math.abs(rampWorldY - refY) <= 1.6) {
+      return rampWorldY;
+    }
+    return Number.NaN;
+  }
   const slope = h / Math.max(1e-4, l);
   const denom = cosP - slope * sinP;
   if (denom <= 0.15) return Number.NaN;
@@ -255,8 +266,12 @@ function evaluateSkierSurfaceInternal(
     const rampWorldY = evaluateSkiRampHitY(ramps, i, wx, wz, bestY, refY);
     if (Number.isFinite(rampWorldY)) {
       bestY = rampWorldY;
-      const slope = ramps.height[i]! / Math.max(1e-4, ramps.length[i]!);
-      _rampNormalVec.set(0, 1, slope).normalize();
+      if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) {
+        _rampNormalVec.set(0, 1, 0);
+      } else {
+        const slope = ramps.height[i]! / Math.max(1e-4, ramps.length[i]!);
+        _rampNormalVec.set(0, 1, slope).normalize();
+      }
       _rampEuler.set(ramps.pitchRad[i]!, ramps.yawRad[i]!, 0, 'YXZ');
       _rampNormalVec.applyEuler(_rampEuler);
       bestNx = _rampNormalVec.x;

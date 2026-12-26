@@ -33,6 +33,7 @@ export const CAPTURE_GROUPS: readonly CaptureGroup[] = [
   'tod',
   'vfx',
   'ui',
+  'terrain',
 ] as const;
 
 export interface CaptureViewportPreset {

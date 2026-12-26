@@ -1240,7 +1240,7 @@ export class SkiPhysics {
     this.syncSolverPose(skier.posX, skier.posY, skier.posZ);
 
     // 11. Populate pose metadata
-    skier.groundY = surface.groundY;
+    skier.groundY = this.activeRampIndex >= 0 ? skier.posY : surface.groundY;
     skier.normalX = this.activeRampIndex >= 0 ? this.contactNormalX : surface.normalX;
     skier.normalY = this.activeRampIndex >= 0 ? this.contactNormalY : surface.normalY;
     skier.normalZ = this.activeRampIndex >= 0 ? this.contactNormalZ : surface.normalZ;
@@ -1266,9 +1266,13 @@ export class SkiPhysics {
 
     // 12. Update ski track ribbon ring buffer (PRESERVING M2 cross-slope rightY tangent projection!)
     const stepDist = Math.hypot(skier.posX - prevPosX, skier.posZ - prevPosZ);
-    const trackNx = surface.normalX;
-    const trackNy = surface.normalY;
-    const trackNz = surface.normalZ;
+    const onBridge =
+      this.activeRampIndex >= 0 &&
+      this.activeRampIndex < ramps.count &&
+      ramps.lipPitchBoostDeg[this.activeRampIndex]! <= 0;
+    const trackNx = onBridge ? this.contactNormalX : surface.normalX;
+    const trackNy = onBridge ? this.contactNormalY : surface.normalY;
+    const trackNz = onBridge ? this.contactNormalZ : surface.normalZ;
     const rawTrackRightY = -(rightX * trackNx + rightZ * trackNz) / Math.max(0.35, trackNy);
     const trackRightLen = Math.hypot(rightX, rawTrackRightY, rightZ) || 1;
     const trackRightX = rightX / trackRightLen;
@@ -1276,14 +1280,18 @@ export class SkiPhysics {
     const trackRightZ = rightZ / trackRightLen;
 
     const trackGroundedNow =
-      skier.grounded && !skier.walking && this.activeRampIndex < 0 && res.groundKind !== 'structure';
+      skier.grounded &&
+      !skier.walking &&
+      (this.activeRampIndex < 0 || onBridge) &&
+      res.groundKind !== 'structure';
+    const trackBaseY = onBridge ? skier.posY : surface.groundY;
     if (trackGroundedNow) {
       this.trackAccumDist += stepDist;
       if (!this.wasTrackGrounded || this.trackAccumDist >= SKI_TRACK_SAMPLE_DIST_M) {
         this.trackAccumDist = 0;
         skiTracks.pushSample(
           skier.posX,
-          surface.groundY + 0.03,
+          trackBaseY + 0.03,
           skier.posZ,
           trackNx,
           trackNy,
@@ -1298,7 +1306,7 @@ export class SkiPhysics {
       // Break ski track ribbon cleanly on takeoff
       skiTracks.pushSample(
         prevPosX,
-        surface.groundY + 0.03,
+        trackBaseY + 0.03,
         prevPosZ,
         trackNx,
         trackNy,
@@ -1706,6 +1714,7 @@ export class SkiPhysics {
     ramps: RampPool,
     rampIdx: number,
   ): boolean {
+    if (ramps.lipPitchBoostDeg[rampIdx]! <= 0) return false;
     const yaw = ramps.yawRad[rampIdx]!;
     const fwdX = -Math.sin(yaw);
     const fwdZ = -Math.cos(yaw);
@@ -1730,6 +1739,7 @@ export class SkiPhysics {
     contactSolver: WorldContactSolver,
     skierDef: SkierDef,
   ): boolean {
+    if (ramps.lipPitchBoostDeg[rampIdx]! <= 0) return false;
     const yaw = ramps.yawRad[rampIdx]!;
     const fwdX = -Math.sin(yaw);
     const fwdZ = -Math.cos(yaw);

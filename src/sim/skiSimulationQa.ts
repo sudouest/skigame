@@ -43,7 +43,8 @@ export type QASeekFeature =
   | 'bear'
   | 'ice'
   | 'powder'
-  | 'chapter-gate';
+  | 'chapter-gate'
+  | 'terrain-feature';
 
 export type QAWhiteoutPhase = 'closing' | 'hold' | 'opening-dawn' | 'opening-late';
 
@@ -429,7 +430,8 @@ export function seekFeatureForQA(
     feature === 'slalom' ||
     feature === 'ice' ||
     feature === 'powder' ||
-    feature === 'chapter-gate';
+    feature === 'chapter-gate' ||
+    feature === 'terrain-feature';
 
   let lateralX = 0;
   if (preserveExactAlignment) {
@@ -524,6 +526,7 @@ function getDefaultFeatureOffsetM(feature: QASeekFeature): number {
       return -20;
     case 'ice':
     case 'powder':
+    case 'terrain-feature':
       return 0;
   }
 }
@@ -559,6 +562,32 @@ function findFeatureInActiveWindow(
   preferVillagePlaza: boolean,
 ): { seg: TrailSegment; s: number; x: number } | null {
   const segs = collectActiveSegmentsForQA(host.trailWindow);
+
+  if (feature === 'terrain-feature') {
+    const seg = host.trailWindow.curr;
+    const sp = seg.spine;
+    if (sp.pisteFeatureKind === 'halfpipe') {
+      return { seg, s: Math.min(sp.featureEndS - 24, sp.featureStartS + 32), x: 0 };
+    }
+    if (sp.pisteFeatureKind === 'bankedBerm') {
+      return { seg, s: 64, x: 0 };
+    }
+    if (sp.pisteFeatureKind === 'splitShelf') {
+      return {
+        seg,
+        s: Math.min(sp.featureEndS - 28, sp.featureStartS + 36),
+        x: sp.featureHighSign * 5.2,
+      };
+    }
+    if (sp.pisteFeatureKind === 'snowBridge') {
+      if (sp.featureStartOnJumpLine) {
+        const jumpX = sp.featureOffsetX <= 0 ? 5.2 : -5.2;
+        return { seg, s: 32, x: jumpX };
+      }
+      return { seg, s: 54, x: sp.featureOffsetX };
+    }
+    return { seg, s: 56, x: 0 };
+  }
 
   if (feature === 'chapter-gate') {
     for (let i = 0; i < segs.length; i++) {

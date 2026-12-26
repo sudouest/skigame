@@ -17,6 +17,7 @@ import type {
   PisteSurfaceType,
   SideLandscapeSpec,
   StageDef,
+  TerrainExperimentSpec,
 } from '../content/types';
 import {
   createSpineFrameOut,
@@ -112,6 +113,7 @@ const SPINE_BUILD_CTX = {
   lobeInvSigma: new Float64Array(4),
   lobeAmp: new Float64Array(4),
   lobeKByHalfStep: new Float64Array(1024),
+  forceCurveOverride: false,
   startPitchRad: 0.5,
   endPitchTargetRad: 0.5,
   basePitchDeg: 0.5,
@@ -330,23 +332,25 @@ function evalSpineCurvature(
     k += sepSign * sepAmp * sepEnv;
   }
 
-  let lobeK = rawLobeK * (ctx.isForkChild ? 0.48 : 0.72);
+  let lobeK = ctx.forceCurveOverride ? rawLobeK : rawLobeK * (ctx.isForkChild ? 0.48 : 0.72);
   if (ctx.isForkChild && sepSign !== 0 && s < 95 && lobeK * sepSign < 0) {
     lobeK *= smootherstep(45, 95, s);
   }
   k += lobeK;
 
-  const exitBlend = ctx.hasFork
-    ? smootherstep(len - 115, len - 25, s)
-    : ctx.leadsToGoalStage
-      ? smootherstep(len - 130, len - 25, s)
-      : 0;
-  const curTargetYaw = lerp(ctx.midBranchYawRad, ctx.exitBranchYawRad, exitBlend);
-  const yawErr = wrapAngleFast(curTargetYaw - curYaw);
-  const isInwardGuide = ctx.isForkChild && sepSign !== 0 && yawErr * sepSign < 0;
-  const guideEnv = isInwardGuide ? smootherstep(52, 88, s) : smootherstep(14, 38, s);
-  if (guideEnv > 0) {
-    k += clamp(yawErr * 0.03, -0.018, 0.018) * guideEnv;
+  if (!ctx.forceCurveOverride) {
+    const exitBlend = ctx.hasFork
+      ? smootherstep(len - 115, len - 25, s)
+      : ctx.leadsToGoalStage
+        ? smootherstep(len - 130, len - 25, s)
+        : 0;
+    const curTargetYaw = lerp(ctx.midBranchYawRad, ctx.exitBranchYawRad, exitBlend);
+    const yawErr = wrapAngleFast(curTargetYaw - curYaw);
+    const isInwardGuide = ctx.isForkChild && sepSign !== 0 && yawErr * sepSign < 0;
+    const guideEnv = isInwardGuide ? smootherstep(52, 88, s) : smootherstep(14, 38, s);
+    if (guideEnv > 0) {
+      k += clamp(yawErr * 0.03, -0.018, 0.018) * guideEnv;
+    }
   }
 
   const divEndS = ctx.divEndS;
@@ -941,6 +945,7 @@ export interface TrailSpineConfig {
   readonly branchCampaignTree?: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty?: boolean;
   readonly difficultyOverrides?: LevelDifficultyModifiers | null;
+  readonly terrainExperiment?: TerrainExperimentSpec | null;
 }
 
 interface MutableMacroNodes extends SpineMacroNodesView {
@@ -1047,12 +1052,19 @@ export class TrailSpine implements SpineView {
   private readonly _corridorLeft: MutableCorridorSide;
   private readonly _corridorRight: MutableCorridorSide;
 
-  private readonly mogulPhaseA: number;
+  readonly mogulPhaseA: number;
   private readonly mogulPhaseB: number;
   private readonly mogulAmplitude: number;
   private readonly pisteWavePhaseA: number;
   private readonly pisteWavePhaseB: number;
   private readonly pisteWaveAmplitude: number;
+  readonly pisteFeatureKind: 'none' | 'halfpipe' | 'bankedBerm' | 'splitShelf' | 'snowBridge';
+  readonly featureStartS: number;
+  readonly featureEndS: number;
+  readonly featureHighSign: -1 | 1;
+  readonly featureOffsetX: number;
+  readonly featureWithJumpOption: boolean;
+  readonly featureStartOnJumpLine: boolean;
   private readonly endYawRad: number;
   private readonly endPitchRad: number;
   private readonly endHalfWidthValue: number;
@@ -1075,7 +1087,58 @@ export class TrailSpine implements SpineView {
     this.parentId = config.parentId ?? null;
     this.stage = config.stage;
     this.stageId = config.stage.id;
-    this.landscape = config.stage.landscape;
+    const terrainExperiment = config.terrainExperiment ?? null;
+    if (terrainExperiment?.kind === 'terracedCliffs') {
+      const baseLand = config.stage.landscape;
+      this.landscape = {
+        left:
+          baseLand.left.archetype === 'chasm'
+            ? baseLand.left
+            : {
+                ...baseLand.left,
+                archetype: 'terracedCliffs',
+                reliefScale: 34,
+                transitionWidth: 12,
+                noiseFrequency: 0.014,
+              },
+        right:
+          baseLand.right.archetype === 'chasm'
+            ? baseLand.right
+            : {
+                ...baseLand.right,
+                archetype: 'terracedCliffs',
+                reliefScale: 34,
+                transitionWidth: 12,
+                noiseFrequency: 0.014,
+              },
+      };
+    } else if (
+      terrainExperiment?.kind === 'snowBridge' &&
+      !config.isForkChild &&
+      !(config.isGoalStage ?? false) &&
+      !(config.isLevelEntry ?? false) &&
+      (config.startDistanceM ?? 0) === 0
+    ) {
+      const baseLand = config.stage.landscape;
+      this.landscape = {
+        left: {
+          ...baseLand.left,
+          archetype: 'canyonWalls',
+          reliefScale: 24,
+          transitionWidth: 16,
+          noiseFrequency: 0.015,
+        },
+        right: {
+          ...baseLand.right,
+          archetype: 'canyonWalls',
+          reliefScale: 24,
+          transitionWidth: 16,
+          noiseFrequency: 0.015,
+        },
+      };
+    } else {
+      this.landscape = config.stage.landscape;
+    }
     this.seed = config.seed;
     this.length = Math.max(60, config.length);
     this.startDistanceM = Math.max(0, config.startDistanceM ?? 0);
@@ -1144,6 +1207,7 @@ export class TrailSpine implements SpineView {
     if (
       !this.isGoalStage &&
       !this.isLevelEntry &&
+      (terrainExperiment === null || terrainExperiment.kind === 'terracedCliffs') &&
       (config.allowIslandDivider ?? true) &&
       this.length >= 220 &&
       rng.nextBool(config.stage.layout.islandDividerChance)
@@ -1168,20 +1232,81 @@ export class TrailSpine implements SpineView {
     }
     this.divider = divider;
 
+    const canApplyPisteFeature =
+      !this.isGoalStage &&
+      !this.isLevelEntry &&
+      terrainExperiment !== null &&
+      terrainExperiment.kind !== 'terracedCliffs' &&
+      (terrainExperiment.kind !== 'snowBridge' ||
+        (!config.isForkChild && this.startDistanceM === 0));
+    this.pisteFeatureKind = canApplyPisteFeature ? terrainExperiment.kind : 'none';
+    if (this.pisteFeatureKind === 'halfpipe') {
+      this.featureStartS = 32;
+      this.featureEndS = Math.min(this.length - 76, 172);
+      this.featureHighSign = 1;
+    } else if (this.pisteFeatureKind === 'splitShelf') {
+      this.featureStartS = 38;
+      this.featureEndS = Math.min(this.length - 76, 174);
+      this.featureHighSign =
+        terrainExperiment !== null && terrainExperiment.kind === 'splitShelf'
+          ? (terrainExperiment.highSign ?? -1)
+          : -1;
+    } else if (this.pisteFeatureKind === 'bankedBerm') {
+      this.featureStartS = 40;
+      this.featureEndS = Math.min(this.length - 60, 160);
+      this.featureHighSign = 1;
+    } else if (this.pisteFeatureKind === 'snowBridge') {
+      this.featureStartS = 72;
+      this.featureEndS = 100;
+      this.featureHighSign = 1;
+    } else {
+      this.featureStartS = 0;
+      this.featureEndS = 0;
+      this.featureHighSign = 1;
+    }
+    if (this.pisteFeatureKind === 'snowBridge' && terrainExperiment?.kind === 'snowBridge') {
+      this.featureOffsetX = terrainExperiment.offsetX ?? -4.8;
+      this.featureWithJumpOption = terrainExperiment.withJumpOption ?? true;
+      this.featureStartOnJumpLine = Boolean(terrainExperiment.startOnJumpLine);
+    } else {
+      this.featureOffsetX = 0;
+      this.featureWithJumpOption = false;
+      this.featureStartOnJumpLine = false;
+    }
+
     // Generate smooth S-curve curvature lobes directly into shared build context
     const ctx = SPINE_BUILD_CTX;
-    const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
-    const minK = config.stage.terrain.curveStrength[0];
-    const maxK = config.stage.terrain.curveStrength[1];
-    const startSign =
-      config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : rng.nextBool(0.5) ? 1 : -1;
-    ctx.lobeCount = lobeCount;
-    for (let i = 0; i < lobeCount; i++) {
-      const tCenter = (i + 0.5) / lobeCount;
-      ctx.lobeCenterS[i] = lerp(45, this.length - 70, tCenter) + rng.nextRange(-12, 12);
-      ctx.lobeInvSigma[i] = 1 / rng.nextRange(24, 38);
-      const sign = i % 2 === 0 ? startSign : -startSign;
-      ctx.lobeAmp[i] = sign * rng.nextRange(minK, maxK);
+    const isStraightBridgeRoot = this.pisteFeatureKind === 'snowBridge';
+    const isForcedBermRoot =
+      terrainExperiment?.kind === 'bankedBerm' &&
+      terrainExperiment.forceCurveK !== undefined &&
+      !config.isForkChild &&
+      !this.isGoalStage &&
+      !this.isLevelEntry &&
+      this.startDistanceM === 0;
+    ctx.forceCurveOverride = isForcedBermRoot || isStraightBridgeRoot;
+    if (isStraightBridgeRoot) {
+      ctx.lobeCount = 0;
+    } else if (isForcedBermRoot && terrainExperiment.kind === 'bankedBerm') {
+      const safeMaxK = SAFE_CURVATURE_RATIO / Math.max(1, baseHalfWidth + this.skirtWidth);
+      ctx.lobeCount = 1;
+      ctx.lobeCenterS[0] = 85;
+      ctx.lobeInvSigma[0] = 1 / 28;
+      ctx.lobeAmp[0] = clamp(terrainExperiment.forceCurveK!, -safeMaxK, safeMaxK);
+    } else {
+      const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
+      const minK = config.stage.terrain.curveStrength[0];
+      const maxK = config.stage.terrain.curveStrength[1];
+      const startSign =
+        config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : rng.nextBool(0.5) ? 1 : -1;
+      ctx.lobeCount = lobeCount;
+      for (let i = 0; i < lobeCount; i++) {
+        const tCenter = (i + 0.5) / lobeCount;
+        ctx.lobeCenterS[i] = lerp(45, this.length - 70, tCenter) + rng.nextRange(-12, 12);
+        ctx.lobeInvSigma[i] = 1 / rng.nextRange(24, 38);
+        const sign = i % 2 === 0 ? startSign : -startSign;
+        ctx.lobeAmp[i] = sign * rng.nextRange(minK, maxK);
+      }
     }
 
     // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
@@ -1816,6 +1941,8 @@ export class TrailSpine implements SpineView {
       }
       case 'canyonWalls':
         return Math.max(spec.reliefScale / 0.8, spec.transitionWidth * 1.5, 28);
+      case 'terracedCliffs':
+        return Math.max(spec.reliefScale / 0.72, spec.transitionWidth * 1.5, 36);
       case 'alpineBowl':
         return Math.max(spec.reliefScale / 0.6, spec.transitionWidth * 1.45, 34);
       case 'rollingHills':
@@ -2242,12 +2369,13 @@ export class TrailSpine implements SpineView {
     const posY = this.lutPosY[i0]! + (this.lutPosY[i1]! - this.lutPosY[i0]!) * t;
     const pitchRad = this.lutPitch[i0]! + (this.lutPitch[i1]! - this.lutPitch[i0]!) * t;
     const bankRad = this.lutBank[i0]! + (this.lutBank[i1]! - this.lutBank[i0]!) * t;
+    const k = this.lutCurvature[i0]! + (this.lutCurvature[i1]! - this.lutCurvature[i0]!) * t;
     const hw = this.lutHalfWidth[i0]! + (this.lutHalfWidth[i1]! - this.lutHalfWidth[i0]!) * t;
     const divHw =
       this.lutDividerHalfWidth[i0]! +
       (this.lutDividerHalfWidth[i1]! - this.lutDividerHalfWidth[i0]!) * t;
     const rightY = Math.sin(bankRad) * Math.cos(pitchRad);
-    const coreH = this.computePisteCoreHeight(clampedS, x, hw, divHw);
+    const coreH = this.computePisteCoreHeight(clampedS, x, hw, divHw, k, rightY);
 
     out.heightY = posY + x * rightY + coreH;
     out.dividerHalfWidth = divHw;
@@ -2306,13 +2434,60 @@ export class TrailSpine implements SpineView {
     hw: number,
     divHw: number,
   ): PisteSurfaceType {
-    if (Math.abs(x) > hw || (divHw > 0.05 && Math.abs(x) < divHw)) {
+    const absX = Math.abs(x);
+    if (absX > hw || (divHw > 0.05 && absX < divHw)) {
       return 'powder';
     }
     if (divHw > 0.1 && this.divider && s >= this.divider.startS && s <= this.divider.endS) {
       return x < 0 ? this.divider.leftLaneSurface : this.divider.rightLaneSurface;
     }
+    if (this.pisteFeatureKind === 'halfpipe') {
+      const env = this.sampleFeatureEnvelope(s, 22);
+      if (env > 0.25 && absX >= 10.6 && absX <= 12.1) {
+        return 'ice';
+      }
+    } else if (this.pisteFeatureKind === 'splitShelf') {
+      const env = this.sampleFeatureEnvelope(s, 26);
+      if (env > 0.25) {
+        const xi = x * this.featureHighSign;
+        if (xi < -1.8) return 'ice';
+        if (xi <= 2.0) return 'powder';
+        return 'packed';
+      }
+    } else if (this.pisteFeatureKind === 'bankedBerm') {
+      const k = this.sampleCurvatureAtS(s);
+      const seamEnv = smoothstep(2, 12, s) * (1 - smoothstep(this.length - 12, this.length - 2, s));
+      const kT = smoothstep(0.0025, 0.0105, Math.abs(k)) * seamEnv;
+      const xOut = x * (k >= 0 ? 1 : -1);
+      if (kT > 0.25 && xOut > hw * 0.82) {
+        return 'powder';
+      }
+    } else if (this.pisteFeatureKind === 'snowBridge' && absX <= hw && s >= 77 && s <= 94) {
+      return 'ice';
+    }
     return 'packed';
+  }
+
+  sampleFeatureEnvelope(s: number, rampM: number): number {
+    if (this.featureEndS <= this.featureStartS + 1) return 0;
+    return (
+      smootherstep(this.featureStartS, this.featureStartS + rampM, s) *
+      (1 - smootherstep(this.featureEndS - rampM, this.featureEndS, s))
+    );
+  }
+
+  private sampleCurvatureAtS(s: number): number {
+    const clampedS = clamp(s, 0, this.length);
+    let i0 = Math.floor(clampedS / this.lutStep);
+    const maxI0 = this.lutCount - 2;
+    if (i0 > maxI0) i0 = maxI0;
+    else if (i0 < 0) i0 = 0;
+    const i1 = i0 + 1;
+    const s0 = i0 * this.lutStep;
+    const s1 = i1 === this.lutCount - 1 ? this.length : i1 * this.lutStep;
+    const span = s1 - s0;
+    const t = span > 1e-6 ? clamp((clampedS - s0) / span, 0, 1) : 0;
+    return this.lutCurvature[i0]! + (this.lutCurvature[i1]! - this.lutCurvature[i0]!) * t;
   }
 
   evaluateRibbonPoint(s: number, u: number, out: RibbonPointOut): void {
@@ -2347,7 +2522,14 @@ export class TrailSpine implements SpineView {
     return Math.min(this.skirtWidth, 0.005 * d * d);
   }
 
-  private computePisteCoreHeight(s: number, x: number, hw: number, divHw: number): number {
+  private computePisteCoreHeight(
+    s: number,
+    x: number,
+    hw: number,
+    divHw: number,
+    k: number,
+    rightY: number,
+  ): number {
     const absX = Math.abs(x);
     // Taper mogul bumps to 0 near seams for C0/C1-flush attachment across epsS derivative window
     const seamEnv = smoothstep(2, 12, s) * (1 - smoothstep(this.length - 12, this.length - 2, s));
@@ -2365,16 +2547,63 @@ export class TrailSpine implements SpineView {
       h += this.divider.maxHeight * dividerMask;
     }
 
+    let bumpDamp = 1;
+    if (this.pisteFeatureKind === 'halfpipe') {
+      const env = this.sampleFeatureEnvelope(s, 22);
+      if (env > 1e-6) {
+        const floorHalfW = 2.0;
+        const wallOuterX = Math.min(hw - 0.5, 11.5);
+        const wallRun = Math.max(4.5, wallOuterX - floorHalfW);
+        const w = clamp((absX - floorHalfW) / wallRun, 0, 1);
+        const wp = Math.pow(w, 1.45);
+        const phiPipe = wp * wp * (3 - 2 * wp);
+        const hWall = Math.min(5.4, 0.56 * wallRun);
+        const outerFade = absX <= hw ? 1 : 1 - smoothstep(hw, hw + 10.0, absX);
+        h += env * hWall * (phiPipe - 0.37) * outerFade;
+        bumpDamp = 1 - 0.92 * env;
+      }
+    } else if (this.pisteFeatureKind === 'bankedBerm') {
+      const signK = k >= 0 ? 1 : -1;
+      const xOut = x * signK;
+      if (xOut > 0 && seamEnv > 1e-6) {
+        const kT = smoothstep(0.0025, 0.0105, Math.abs(k)) * seamEnv;
+        if (kT > 1e-6) {
+          const v = clamp(xOut / Math.max(1, hw), 0, 1);
+          const phiBerm = v * v * v * (3 - 2 * v * Math.sqrt(v));
+          const sameBankSlope = Math.max(0, rightY * signK);
+          const hBermMax = Math.min(3.2, Math.max(0, ((0.78 - sameBankSlope) * hw) / 1.83));
+          const outerFade = xOut <= hw ? 1 : 1 - smoothstep(hw, hw + 12.0, xOut);
+          h += kT * hBermMax * phiBerm * outerFade;
+        }
+      }
+    } else if (this.pisteFeatureKind === 'splitShelf') {
+      const env = this.sampleFeatureEnvelope(s, 26);
+      if (env > 1e-6) {
+        const xi = x * this.featureHighSign;
+        const sigma = smoothstep(-2.7, 2.7, xi);
+        const outerFade = absX <= hw ? 1 : 1 - smoothstep(hw, hw + 8.0, absX);
+        h += env * 3.4 * (sigma - 0.5) * outerFade;
+        bumpDamp = 1 - 0.8 * env;
+      }
+    } else if (this.pisteFeatureKind === 'snowBridge') {
+      const gorgeEnv = smootherstep(71, 78, s) * (1 - smootherstep(93, 100, s));
+      if (gorgeEnv > 1e-6) {
+        h -= 11.5 * gorgeEnv;
+      }
+      const approachFlat = smootherstep(56, 66, s) * (1 - smootherstep(104, 114, s));
+      bumpDamp = 1 - approachFlat;
+    }
+
     if (this.mogulAmplitude > 0.001 && corridorFade > 0) {
       const m =
         Math.sin(s * 0.31 + this.mogulPhaseA) * Math.cos(x * 0.42 + this.mogulPhaseB);
-      h += this.mogulAmplitude * m * corridorFade * seamEnv;
+      h += this.mogulAmplitude * m * corridorFade * seamEnv * bumpDamp;
     }
     if (this.pisteWaveAmplitude > 0.001 && corridorFade > 0 && seamEnv > 0) {
       const rollWave =
         Math.sin(s * 0.11 + this.pisteWavePhaseA + x * 0.07) * 0.55 +
         Math.cos(s * 0.075 + this.pisteWavePhaseB) * Math.sin(x * 0.095 + this.pisteWavePhaseA) * 0.45;
-      h += this.pisteWaveAmplitude * rollWave * corridorFade * seamEnv * (1 - dividerMask);
+      h += this.pisteWaveAmplitude * rollWave * corridorFade * seamEnv * (1 - dividerMask) * bumpDamp;
     }
 
     this.localHeightScratch.h = h;
@@ -2390,6 +2619,8 @@ export class TrailSpine implements SpineView {
     hw: number,
     divHw: number,
     effectiveSkirt: number,
+    k: number,
+    rightY: number,
   ): number {
     const absX = Math.abs(x);
     const isInnerFork =
@@ -2398,7 +2629,7 @@ export class TrailSpine implements SpineView {
         (this._fork.forkSide === 'right' && x < -hw)) &&
       this._fork.isForkChild;
 
-    let h = this.computePisteCoreHeight(s, x, hw, divHw);
+    let h = this.computePisteCoreHeight(s, x, hw, divHw, k, rightY);
     if (absX > hw) {
       const excess = absX - hw;
       const denom = isInnerFork ? Math.max(1.5, effectiveSkirt) : Math.max(0.5, this.skirtWidth);
@@ -2424,7 +2655,15 @@ export class TrailSpine implements SpineView {
     this.sampleSpineFrame(s, this.scratchFrameA);
     const hw = this.scratchFrameA.halfWidth;
     const divHw = this.scratchFrameA.dividerHalfWidth;
-    const centerH = this.computeLocalHeight(s, x, hw, divHw, effectiveSkirt);
+    const centerH = this.computeLocalHeight(
+      s,
+      x,
+      hw,
+      divHw,
+      effectiveSkirt,
+      this.scratchFrameA.curvature,
+      this.scratchFrameA.rightY,
+    );
     const centerInCorridor = this.localHeightScratch.inCorridor;
     const centerInDivider = this.localHeightScratch.inDivider;
     const centerIsInnerFork = this.localHeightScratch.isInnerFork;
@@ -2448,6 +2687,8 @@ export class TrailSpine implements SpineView {
       this.scratchFrameB.halfWidth,
       this.scratchFrameB.dividerHalfWidth,
       effectiveSkirt,
+      this.scratchFrameB.curvature,
+      this.scratchFrameB.rightY,
     );
     const hSp = this.computeLocalHeight(
       sPlus,
@@ -2455,6 +2696,8 @@ export class TrailSpine implements SpineView {
       this.scratchFrameC.halfWidth,
       this.scratchFrameC.dividerHalfWidth,
       effectiveSkirt,
+      this.scratchFrameC.curvature,
+      this.scratchFrameC.rightY,
     );
 
     const dSx =
@@ -2474,8 +2717,24 @@ export class TrailSpine implements SpineView {
         (this.scratchFrameB.posZ + x * this.scratchFrameB.rightZ)) /
       spanS;
 
-    const hXm = this.computeLocalHeight(s, x - epsX, hw, divHw, effectiveSkirt);
-    const hXp = this.computeLocalHeight(s, x + epsX, hw, divHw, effectiveSkirt);
+    const hXm = this.computeLocalHeight(
+      s,
+      x - epsX,
+      hw,
+      divHw,
+      effectiveSkirt,
+      this.scratchFrameA.curvature,
+      this.scratchFrameA.rightY,
+    );
+    const hXp = this.computeLocalHeight(
+      s,
+      x + epsX,
+      hw,
+      divHw,
+      effectiveSkirt,
+      this.scratchFrameA.curvature,
+      this.scratchFrameA.rightY,
+    );
     const dXx = this.scratchFrameA.rightX;
     const dXy = this.scratchFrameA.rightY + (hXp - hXm) / (2 * epsX);
     const dXz = this.scratchFrameA.rightZ;

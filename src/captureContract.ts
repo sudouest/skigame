@@ -1,3 +1,5 @@
+import type { TerrainExperimentSpec } from './content/types';
+
 export type CaptureGroup =
   | 'weather'
   | 'biomes'
@@ -7,7 +9,8 @@ export type CaptureGroup =
   | 'landmarks'
   | 'tod'
   | 'vfx'
-  | 'ui';
+  | 'ui'
+  | 'terrain';
 
 export type CaptureViewportId =
   | 'desktop'
@@ -31,7 +34,8 @@ export type CaptureSeekFeature =
   | 'bear'
   | 'ice'
   | 'powder'
-  | 'chapter-gate';
+  | 'chapter-gate'
+  | 'terrain-feature';
 
 export type CaptureWhiteoutPhase = 'closing' | 'hold' | 'opening-dawn' | 'opening-late';
 export type CaptureForkMode = 'normal' | 'lock' | 'tour';
@@ -89,6 +93,7 @@ export interface CaptureScenarioInput {
   readonly warmupSteps?: readonly CaptureStepInput[];
   readonly strip?: CaptureStripSpec;
   readonly camera?: CaptureCameraOverride;
+  readonly terrainExperiment?: TerrainExperimentSpec;
 }
 
 export interface CaptureScenarioSpec extends CaptureScenarioInput {

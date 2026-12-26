@@ -11,6 +11,7 @@ import {
   type TerrainGridSampleOut,
 } from './contracts';
 import {
+  applyTerraceShaping,
   computeCorridorSmoothDenom,
   computePisteHeightBlendW,
   evaluateAlpineUndulation,
@@ -45,6 +46,7 @@ const _clamp = clamp;
 const _lerp = lerp;
 const _smootherstep = smootherstep;
 const _smoothstep = smoothstep;
+const _applyTerraceShaping = applyTerraceShaping;
 const _computeCorridorSmoothDenom = computeCorridorSmoothDenom;
 const _computePisteHeightBlendW = computePisteHeightBlendW;
 const _evaluateAlpineUndulation = evaluateAlpineUndulation;
@@ -94,6 +96,7 @@ export class TerrainStripEvaluator {
   private readonly stripNegW = new Float64Array(256);
   private readonly stripChasmD = new Float64Array(256);
   private readonly stripChasmW = new Float64Array(256);
+  private readonly stripTerraceD = new Float64Array(256);
   private readonly stripMaxChasmDepth = new Float32Array(256);
   private readonly stripSideD = new Float64Array(256);
   private readonly stripSideAmp = new Float64Array(256);
@@ -391,6 +394,7 @@ export class TerrainStripEvaluator {
     const negW = this.stripNegW;
     const chasmD = this.stripChasmD;
     const chasmW = this.stripChasmW;
+    const terraceD = this.stripTerraceD;
     const maxChasmDepth = this.stripMaxChasmDepth;
 
     for (let t = 0; t < len; t++) {
@@ -400,6 +404,7 @@ export class TerrainStripEvaluator {
       negW[t] = 0;
       chasmD[t] = 0;
       chasmW[t] = 0;
+      terraceD[t] = 0;
       maxChasmDepth[t] = 0;
     }
 
@@ -501,6 +506,7 @@ export class TerrainStripEvaluator {
         if (dirtyMin <= dirtyMax) {
           const spec = sideIdx === 0 ? landscape.left : landscape.right;
           const isChasm = spec.archetype === 'chasm';
+          const isTerraced = spec.archetype === 'terracedCliffs';
           const chasmDepth = spec.archetype === 'chasm' ? spec.chasmWipeoutDepth : 0;
           const modStride = stepM <= 1.0 ? 4 : stepM <= 4.0 ? 2 : 1;
           const sModArr = this.stripSideModKnot;
@@ -570,6 +576,8 @@ export class TerrainStripEvaluator {
                 if (chasmDepth > maxChasmDepth[t]!) {
                   maxChasmDepth[t] = chasmDepth;
                 }
+              } else if (isTerraced) {
+                terraceD[t] = terraceD[t]! + sd;
               }
             }
             if (rd > 1e-7) {
@@ -663,7 +671,13 @@ export class TerrainStripEvaluator {
 
       const td = posD[t]! + negD[t]!;
       const denom = _computeCorridorSmoothDenom(td);
-      const corridorDH = td > 1e-7 ? (posW[t]! + negW[t]!) / denom : 0;
+      let corridorDH = td > 1e-7 ? (posW[t]! + negW[t]!) / denom : 0;
+      const terD = terraceD[t]!;
+      if (terD > 1e-7 && corridorDH > 0) {
+        const absX = (isRow ? baseWx + t * stepM : baseWx) + ox;
+        const absZ = (isRow ? baseWz : baseWz + t * stepM) + oz;
+        corridorDH = _applyTerraceShaping(corridorDH, terD, denom, absX, absZ);
+      }
       const reliefOffMask = _clamp(oneMinusRelArr[t]!, 0, 1);
       const reliefFade = reliefOffMask * reliefOffMask;
       const chD = chasmD[t]!;

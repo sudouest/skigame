@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
-import { getHazardDef, getRampDef } from '../../content/hazards';
+import { getHazardDef, getRampDef, SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
 import { getPresentDef, PRESENT_COMMON, PRESENT_TIERS } from '../../content/presents';
 import { getStageDef, resolveStageRockStyle } from '../../content/stages';
 import type { PresentTier } from '../../content/types';
@@ -61,6 +61,10 @@ import {
   type SkiRampAssets,
   type SkiRampVariant,
 } from './models/skiRampModel';
+import {
+  createSnowBridgeAssets,
+  SNOW_BRIDGE_BASE_DIMS,
+} from './models/snowBridgeModel';
 import {
   computeSlalomWindStrength,
   createSlalomGateAssets,
@@ -340,6 +344,12 @@ export class InstancePools {
   private readonly presentGlowPoolList: readonly GlowBillboardPoolWrapper[];
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
+  private readonly snowBridgePool: {
+    readonly body: THREE.InstancedMesh;
+    readonly outline: THREE.InstancedMesh;
+    readonly capacity: number;
+    count: number;
+  };
   private readonly slalomAssets: SlalomGateAssets;
   private readonly slalomPole: SlalomPolePoolPair;
 
@@ -527,6 +537,24 @@ export class InstancePools {
       steep: makeRampTriplet('steep', 'RampSteepPool'),
     };
     this.rampPoolList = [this.rampPools.gentle, this.rampPools.standard, this.rampPools.steep];
+
+    const bridgeAssets = createSnowBridgeAssets(gfx, materials);
+    const [bridgeBody, bridgeOutline] = makeOutlinedPair(
+      bridgeAssets.bodyGeo,
+      16,
+      'SnowBridgePool',
+      bridgeAssets.toonMaterial,
+    );
+    bridgeBody.castShadow = true;
+    bridgeBody.receiveShadow = true;
+    bridgeOutline.castShadow = false;
+    bridgeOutline.receiveShadow = false;
+    this.snowBridgePool = {
+      body: bridgeBody,
+      outline: bridgeOutline,
+      capacity: 16,
+      count: 0,
+    };
 
     this.slalomAssets = createSlalomGateAssets(gfx, materials, outlineMat);
     const maxSlalomPoles = MAX_SLALOM_GATES * 2;
@@ -1062,9 +1090,29 @@ export class InstancePools {
       gentlePool.count = 0;
       standardPool.count = 0;
       steepPool.count = 0;
+      this.snowBridgePool.count = 0;
 
       for (let i = 0; i < rampLimit; i++) {
         const defId = ramps.defIds[i]!;
+        if (defId === SNOW_BRIDGE_DEF_ID) {
+          if (this.snowBridgePool.count >= this.snowBridgePool.capacity) continue;
+          const w = ramps.width[i]! > 0 ? ramps.width[i]! : SNOW_BRIDGE_BASE_DIMS.width;
+          const h = ramps.height[i]! > 0 ? ramps.height[i]! : SNOW_BRIDGE_BASE_DIMS.height;
+          const l = ramps.length[i]! > 0 ? ramps.length[i]! : SNOW_BRIDGE_BASE_DIMS.length;
+          _pos.set(ramps.posX[i]!, ramps.posY[i]!, ramps.posZ[i]!);
+          _euler.set(ramps.pitchRad[i]!, ramps.yawRad[i]!, 0, 'YXZ');
+          _quat.setFromEuler(_euler);
+          _scale.set(
+            w / SNOW_BRIDGE_BASE_DIMS.width,
+            h / SNOW_BRIDGE_BASE_DIMS.height,
+            l / SNOW_BRIDGE_BASE_DIMS.length,
+          );
+          _mat4.compose(_pos, _quat, _scale);
+          const dst = this.snowBridgePool.count++;
+          this.snowBridgePool.body.setMatrixAt(dst, _mat4);
+          this.snowBridgePool.outline.setMatrixAt(dst, _mat4);
+          continue;
+        }
         const def = getRampDef(defId);
         const variant = resolveSkiRampVariant(defId);
         const pool =
@@ -1100,6 +1148,20 @@ export class InstancePools {
           markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
           markAttributeUploadRange(pool.glow.instanceMatrix, 0, pool.count * 16);
         }
+      }
+      this.snowBridgePool.body.count = this.snowBridgePool.count;
+      this.snowBridgePool.outline.count = this.snowBridgePool.count;
+      if (this.snowBridgePool.count > 0) {
+        markAttributeUploadRange(
+          this.snowBridgePool.body.instanceMatrix,
+          0,
+          this.snowBridgePool.count * 16,
+        );
+        markAttributeUploadRange(
+          this.snowBridgePool.outline.instanceMatrix,
+          0,
+          this.snowBridgePool.count * 16,
+        );
       }
     }
 

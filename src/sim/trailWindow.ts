@@ -23,7 +23,7 @@ import {
   GOAL_STAGE_ID,
   STAGE_ORDER,
 } from '../content/stages';
-import type { StageDef } from '../content/types';
+import type { StageDef, TerrainExperimentSpec } from '../content/types';
 import {
   createPisteHeightOut,
   createSpineFrameOut,
@@ -71,6 +71,7 @@ export interface TrailWindowResetOptions {
   readonly forkMode?: TrailForkMode;
   readonly campaignTree?: CampaignTreeConfig | null;
   readonly startWithLevelEntry?: boolean;
+  readonly terrainExperiment?: TerrainExperimentSpec | null;
 }
 
 export interface SegmentInitData {
@@ -190,6 +191,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   };
 
   private forkAnnouncedOnCurr = false;
+  private terrainExperiment: TerrainExperimentSpec | null = null;
 
   constructor(
     seed: number | string = 1,
@@ -261,6 +263,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     if (options?.campaignTree !== undefined) {
       this.campaignTree = options.campaignTree;
     }
+    // Always reset unconditionally so capture/QA scenarios never leak across resets.
+    this.terrainExperiment = options?.terrainExperiment ?? null;
     this.rng = new SeededRng(seed);
     this.nextSegmentId = 1;
     this.prev = null;
@@ -2088,6 +2092,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       branchCampaignTree: branchTree,
       branchProgressiveDifficulty: branchProg,
       difficultyOverrides: !isGoalStage && branchTree ? branchTree.modifiers : null,
+      terrainExperiment: this.terrainExperiment,
     };
   }
 

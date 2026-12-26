@@ -23,6 +23,7 @@ const VALID_GROUPS = new Set<CaptureGroup>([
   'tod',
   'vfx',
   'ui',
+  'terrain',
 ]);
 
 const VALID_VIEWPORTS = new Set<CaptureViewportId>([

@@ -146,6 +146,11 @@ export function getHazardDef(id: string): HazardDef | undefined {
   return HAZARDS[id];
 }
 
+export const SNOW_BRIDGE_DEF_ID = 'snow_bridge';
+export const SNOW_BRIDGE_WIDTH_M = 6.2;
+export const SNOW_BRIDGE_ARCH_DROP_M = 5.5;
+export const SNOW_BRIDGE_LENGTH_M = 32.0;
+
 export function getRampDef(id: string): RampDef | undefined {
   return RAMPS[id];
 }

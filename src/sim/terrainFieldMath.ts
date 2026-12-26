@@ -1,4 +1,4 @@
-import { clamp, smootherstep } from '../core/math';
+import { clamp, smootherstep, smoothstep } from '../core/math';
 import { fbm2D, smoothRidgedNoise2D } from '../core/noise';
 import { getStageDef, STAGE_SUNNY_BLUE } from '../content/stages';
 
@@ -6,6 +6,7 @@ import { getStageDef, STAGE_SUNNY_BLUE } from '../content/stages';
 // live ESM getter lookups inside terrain inner loops.
 const _clamp = clamp;
 const _smootherstep = smootherstep;
+const _smoothstep = smoothstep;
 const _fbm2D = fbm2D;
 const _smoothRidgedNoise2D = smoothRidgedNoise2D;
 import type {
@@ -61,6 +62,7 @@ export interface CorridorReliefAccum {
   negW: number;
   chasmD: number;
   chasmW: number;
+  terraceD: number;
   maxChasmWipeoutDepth: number;
 }
 
@@ -72,6 +74,7 @@ export function createCorridorReliefAccum(): CorridorReliefAccum {
     negW: 0,
     chasmD: 0,
     chasmW: 0,
+    terraceD: 0,
     maxChasmWipeoutDepth: 0,
   };
 }
@@ -83,6 +86,7 @@ export function resetCorridorReliefAccum(acc: CorridorReliefAccum): void {
   acc.negW = 0;
   acc.chasmD = 0;
   acc.chasmW = 0;
+  acc.terraceD = 0;
   acc.maxChasmWipeoutDepth = 0;
 }
 
@@ -127,6 +131,8 @@ export function evaluateSideModulation(
   switch (side.archetype) {
     case 'canyonWalls':
       return 0.74 + 0.26 * _smoothRidgedNoise2D(nx, nz, 202, 3, 2.0, 0.5);
+    case 'terracedCliffs':
+      return 0.88 + 0.12 * _fbm2D(nx, nz, 101, 2, 2.0, 0.5);
     case 'alpineBowl':
       return 0.65 + 0.2 * _fbm2D(nx, nz, 101, 3, 2.0, 0.5);
     case 'chasm':
@@ -209,6 +215,43 @@ export function copyProjection(src: SpineProjectionOut, dst: SpineProjectionOut)
   dst.dividerHalfWidth = src.dividerHalfWidth;
 }
 
+const TERRACE_STEP_M = 6.0;
+const TERRACE_TREAD_FRAC = 0.54;
+const TERRACE_TREAD_SLOPE = 0.06;
+const TERRACE_WARP_FREQ = 0.01;
+const TERRACE_WARP_AMP = 0.1;
+
+/**
+ * Per-texel C1 geological staircase shaping for `terracedCliffs`:
+ * wide near-flat snow treads (54% of each 6 m step) alternating with sheer
+ * dark-granite risers, gated by `terraceD / denom` and `smoothstep` near base.
+ */
+export function applyTerraceShaping(
+  corridorDH: number,
+  terraceD: number,
+  denom: number,
+  absX: number,
+  absZ: number,
+): number {
+  if (terraceD <= 1e-7 || corridorDH <= 0) return corridorDH;
+  const wT = _clamp(terraceD / denom, 0, 1);
+  if (wT <= 1e-5) return corridorDH;
+  const baseFade = _smoothstep(0, TERRACE_STEP_M * 0.45, corridorDH);
+  if (baseFade <= 0) return corridorDH;
+  const phiWarp =
+    TERRACE_WARP_AMP *
+    _fbm2D(absX * TERRACE_WARP_FREQ, absZ * TERRACE_WARP_FREQ, 505, 2, 2.0, 0.5);
+  const u = corridorDH / TERRACE_STEP_M + phiWarp;
+  const k = Math.floor(u);
+  const f = u - k;
+  const riser = _smoothstep(TERRACE_TREAD_FRAC, 1.0, f);
+  const rawTerraced =
+    (k + TERRACE_TREAD_SLOPE * f + (1 - TERRACE_TREAD_SLOPE) * riser - phiWarp) *
+    TERRACE_STEP_M;
+  const terraced = rawTerraced > 0 ? rawTerraced : 0;
+  return corridorDH + (terraced - corridorDH) * wT * baseFade;
+}
+
 /**
  * Accumulates one corridor side (left or right) into `acc`.
  * Unifies the duplicated corridor kernel loops across scalar and 2D grid evaluation paths.
@@ -270,6 +313,8 @@ export function accumulateCorridorSideScalar(
       if (spec.chasmWipeoutDepth > acc.maxChasmWipeoutDepth) {
         acc.maxChasmWipeoutDepth = spec.chasmWipeoutDepth;
       }
+    } else if (spec.archetype === 'terracedCliffs') {
+      acc.terraceD += sideD;
     }
   }
   if (rimD > 1e-7) {
@@ -289,7 +334,10 @@ export function finalizeCorridorRelief(
 ): void {
   const totalD = acc.posD + acc.negD;
   const denom = computeCorridorSmoothDenom(totalD);
-  const corridorDH = totalD > 1e-7 ? (acc.posW + acc.negW) / denom : 0;
+  let corridorDH = totalD > 1e-7 ? (acc.posW + acc.negW) / denom : 0;
+  if (acc.terraceD > 1e-7 && corridorDH > 0) {
+    corridorDH = applyTerraceShaping(corridorDH, acc.terraceD, denom, absX, absZ);
+  }
   const reliefOffMask = _clamp(oneMinusReliefPisteW, 0, 1);
   // Quadratic relief fade over the full 9.5-11.5m shoulder keeps canyonWalls & chasms smooth at piste edges
   const reliefFade = reliefOffMask * reliefOffMask;

@@ -1,6 +1,7 @@
 import type JoltNS from 'jolt-physics/wasm';
 import { getHazardDef } from '../../content/hazards';
 import { clamp } from '../../core/math';
+import { SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
 import {
   createTerrainGridSampleOut,
   type SpineForkMeta,
@@ -1572,17 +1573,32 @@ export class JoltContactSolver implements WorldContactSolver {
 
     const ramps = pools.ramps;
     for (let i = 0; i < ramps.count; i++) {
-      if (!this.shouldSpawnBubbleSlot(this.rampSlotToBubble, i, ramps.posX[i]! - skierX, ramps.posZ[i]! - skierZ, BUBBLE_ENTER_RADIUS_SQ, BUBBLE_EXIT_RADIUS_SQ)) {
-        continue;
-      }
       const w = Math.max(0.5, ramps.width[i]!);
       const h = Math.max(0.2, ramps.height[i]!);
       const l = Math.max(0.5, ramps.length[i]!);
-      const shape = this.getOrCreateRampWedgeShape(w, h, l);
+      const isBridge = ramps.defIds[i] === SNOW_BRIDGE_DEF_ID;
+      const boundR = Math.hypot(w * 0.5, l * 0.5);
+      const enterR = BUBBLE_ENTER_RADIUS_M + (isBridge ? boundR : 0);
+      const exitR = BUBBLE_EXIT_RADIUS_M + (isBridge ? boundR : 0);
+      if (
+        !this.shouldSpawnBubbleSlot(
+          this.rampSlotToBubble,
+          i,
+          ramps.posX[i]! - skierX,
+          ramps.posZ[i]! - skierZ,
+          enterR * enterR,
+          exitR * exitR,
+        )
+      ) {
+        continue;
+      }
+      const shape = isBridge
+        ? this.getOrCreateBridgeDeckShape(w, l)
+        : this.getOrCreateRampWedgeShape(w, h, l);
       this.setQuatFromYawPitch(ramps.yawRad[i]!, ramps.pitchRad[i]!, this.scratchQuat);
       this.rampSlotToBubble[i] = this.addBubbleBody(
         KIND_RAMP, i, shape, ramps.posX[i]!, ramps.posY[i]!, ramps.posZ[i]!, 0,
-        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, Math.hypot(w * 0.5, l * 0.5),
+        this.scratchQuat, this.jolt.EMotionType_Static, this.worldSlot.staticLayer, boundR,
       );
     }
 
@@ -1917,6 +1933,55 @@ export class JoltContactSolver implements WorldContactSolver {
       res.Clear();
       J.destroy(hullSettings);
       throw new Error(`Failed to create Jolt Ramp ConvexHullShape: ${err}`);
+    }
+    const shape = res.Get();
+    shape.AddRef();
+    res.Clear();
+    J.destroy(hullSettings);
+
+    this.shapeCache.set(key, shape);
+    return shape;
+  }
+
+  private getOrCreateBridgeDeckShape(width: number, length: number): JoltNS.Shape {
+    const key = `bridge:${Math.round(width * 1000)}:${Math.round(length * 1000)}`;
+    const cached = this.shapeCache.get(key);
+    if (cached) return cached;
+
+    const J = this.jolt;
+    const hw = width * 0.5;
+    const hl = length * 0.5;
+    const apronZ = hl + 1.2;
+    const apronY = -0.22;
+    const soffitY = -1.1;
+
+    const hullSettings = new J.ConvexHullShapeSettings();
+    hullSettings.mMaxConvexRadius = 0.02;
+    const tv = new J.Vec3(0, 0, 0);
+    const push = (x: number, y: number, z: number): void => {
+      tv.Set(x, y, z);
+      hullSettings.mPoints.push_back(tv);
+    };
+    push(-hw, 0, hl);
+    push(hw, 0, hl);
+    push(-hw, 0, -hl);
+    push(hw, 0, -hl);
+    push(-hw, apronY, apronZ);
+    push(hw, apronY, apronZ);
+    push(-hw, apronY, -apronZ);
+    push(hw, apronY, -apronZ);
+    push(-hw, soffitY, hl);
+    push(hw, soffitY, hl);
+    push(-hw, soffitY, -hl);
+    push(hw, soffitY, -hl);
+    J.destroy(tv);
+
+    const res = hullSettings.Create();
+    if (!res.IsValid()) {
+      const err = res.GetError().c_str();
+      res.Clear();
+      J.destroy(hullSettings);
+      throw new Error(`Failed to create Jolt Bridge Deck ConvexHullShape: ${err}`);
     }
     const shape = res.Get();
     shape.AddRef();
