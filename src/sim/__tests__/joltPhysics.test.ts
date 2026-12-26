@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { getSkierDef } from '../../content/characters';
+import {
+  DEFAULT_GAMEPLAY_TUNING,
+  resolveGameplayTuning,
+  SKI_FEEL_TUNING,
+} from '../../content/gameplayTuning';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { degToRad } from '../../core/math';
 import {
@@ -23,6 +28,7 @@ import {
 } from '../physics/joltContactSolver';
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
 import {
+  computeDynamicMaxSlopeRad,
   createMutableSkierPose,
   createPhysicsStepOutcome,
   SkiPhysics,
@@ -1652,5 +1658,335 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     runStructureProbe();
     const freeAfter = runtime.getFreeMemory();
     expect(freeBefore - freeAfter).toBe(0);
+  });
+
+  it('rides 62 deg groomed snow walls at speed while capping slow/walk <= 52 deg, rock <= 42 deg, conserving uphill energy, stalling smoothly, and lazy-evaluating terrain', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const skierDef = getSkierDef('skier_fox')!;
+    const pools = new EntityPools();
+    const intent = createMutablePlayerIntent();
+    const outcome = createPhysicsStepOutcome();
+
+    // 1. Pure dynamic slope helper & tuning sanitizer bounds
+    expect(computeDynamicMaxSlopeRad(true, 'packed', 20, false, SKI_FEEL_TUNING)).toBeCloseTo(
+      degToRad(70),
+      5,
+    );
+    expect(computeDynamicMaxSlopeRad(true, 'packed', 8, false, SKI_FEEL_TUNING)).toBeCloseTo(
+      degToRad(52),
+      5,
+    );
+    expect(computeDynamicMaxSlopeRad(true, 'packed', 20, true, SKI_FEEL_TUNING)).toBeCloseTo(
+      degToRad(52),
+      5,
+    );
+    expect(computeDynamicMaxSlopeRad(false, 'powder', 22, false, SKI_FEEL_TUNING)).toBeCloseTo(
+      degToRad(52),
+      5,
+    );
+    expect(computeDynamicMaxSlopeRad(true, 'rock', 25, false, SKI_FEEL_TUNING)).toBeCloseTo(
+      degToRad(42),
+      5,
+    );
+    const sanitized = resolveGameplayTuning({
+      skiFeel: {
+        snowWallMaxSlopeDeg: 95,
+        snowWallMinSpeedMps: 14,
+        snowWallFullSpeedMps: 10,
+        rockMaxSlopeDeg: 60,
+        snowWallCarveFloor: -0.5,
+      },
+      recoveryAndRescue: {
+        chasmEarlyWipeoutDropM: -3,
+        steepRockFallSlopeDeg: 10,
+        canyonFallSpeedRetention: 2.0,
+        canyonFallTumbleSec: -1,
+      },
+    });
+    expect(sanitized.skiFeel.snowWallMaxSlopeDeg).toBe(74);
+    expect(sanitized.skiFeel.snowWallFullSpeedMps).toBe(14);
+    expect(sanitized.skiFeel.rockMaxSlopeDeg).toBe(52);
+    expect(sanitized.skiFeel.snowWallCarveFloor).toBe(0);
+    expect(sanitized.recoveryAndRescue.chasmEarlyWipeoutDropM).toBe(
+      DEFAULT_GAMEPLAY_TUNING.recoveryAndRescue.chasmEarlyWipeoutDropM,
+    );
+    expect(sanitized.recoveryAndRescue.steepRockFallSlopeDeg).toBe(30);
+    expect(sanitized.recoveryAndRescue.canyonFallSpeedRetention).toBe(1);
+    expect(sanitized.recoveryAndRescue.canyonFallTumbleSec).toBe(
+      DEFAULT_GAMEPLAY_TUNING.recoveryAndRescue.canyonFallTumbleSec,
+    );
+
+    // 2. 62 deg concave groomed snow superpipe wall: supported at speed (>= 17 m/s), zero wall penalties
+    const wallSlope62 = Math.tan(degToRad(62));
+    const concaveWallHeight = (x: number, z: number): number => {
+      const base = z * Math.tan(degToRad(8));
+      if (x <= 1.0) return base;
+      const u = Math.min((x - 1.0) / 4.0, 1.0);
+      const curved = x <= 5.0 ? 0.5 * wallSlope62 * ((x - 1.0) * (x - 1.0)) / 4.0 : 0.5 * wallSlope62 * 4.0 + (x - 5.0) * wallSlope62;
+      return base + (u >= 0 ? curved : 0);
+    };
+    const snowWallHarness = createAnalyticHarness({
+      heightAt: concaveWallHeight,
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    const solverSnow = new JoltContactSolver(runtime, {
+      skierRadius: skierDef.stats.collisionRadius,
+      skierHeight: skierDef.stats.skierHeight,
+    });
+    const physicsSnow = new SkiPhysics();
+    const pose = createMutableSkierPose();
+    const surf = createSurfaceSample();
+    const snowCtx: PhysicsStepContext = {
+      skierDef,
+      surfaceQuery: snowWallHarness.surfaceQuery,
+      terrain: snowWallHarness.terrain,
+      pools,
+      contactSolver: solverSnow,
+      forkBumper: null,
+      surface: surf,
+      ramps: pools.ramps,
+      skiTracks: pools.skiTracks,
+      invulnerable: false,
+    };
+    try {
+      // Ride fast (20 m/s) diagonally up onto the 62 deg groomed snow wall
+      pose.posX = 2.0;
+      pose.posZ = -2.0;
+      pose.posY = concaveWallHeight(2.0, -2.0);
+      pose.velX = 12.0;
+      pose.velY = 0;
+      pose.velZ = -16.0;
+      pose.headingRad = -Math.atan2(12.0, 16.0);
+      pose.grounded = true;
+      physicsSnow.reset();
+      solverSnow.reset();
+
+      let maxGroundedSlopeDeg = 0;
+      let sawWallPenalty = false;
+      for (let t = 0; t < 40; t++) {
+        intent.steer = 0.2;
+        physicsSnow.stepSkiing(FIXED_DT, intent, pose, snowCtx, outcome);
+        if (outcome.wallImpactKind !== 'none') sawWallPenalty = true;
+        if (pose.grounded) {
+          const slopeDeg = (Math.acos(Math.min(1, Math.max(-1, surf.normalY))) * 180) / Math.PI;
+          if (slopeDeg > maxGroundedSlopeDeg) maxGroundedSlopeDeg = slopeDeg;
+        }
+      }
+      expect(maxGroundedSlopeDeg).toBeGreaterThanOrEqual(61.0);
+      expect(sawWallPenalty).toBe(false);
+
+      // Slow speed (< 10 m/s) on the 62 deg groomed snow wall must NOT be supported or walkable
+      pose.posX = 7.0;
+      pose.posZ = -4.0;
+      pose.posY = concaveWallHeight(7.0, -4.0);
+      pose.velX = 0;
+      pose.velY = 0;
+      pose.velZ = -4.0;
+      pose.headingRad = 0;
+      pose.grounded = true;
+      pose.walking = false;
+      physicsSnow.reset();
+      solverSnow.reset();
+      intent.steer = 0;
+      for (let t = 0; t < 15; t++) {
+        physicsSnow.stepSkiing(FIXED_DT, intent, pose, snowCtx, outcome);
+        if (surf.normalY < Math.cos(degToRad(55))) {
+          expect(pose.grounded).toBe(false);
+          expect(pose.walking).toBe(false);
+        }
+      }
+
+      // Smooth snow-wall stall slide: riding straight up the 62 deg wall until speed stalls
+      // below snowWallMinSpeedMps slides smoothly back toward the trough with zero wall penalties
+      pose.posX = 2.5;
+      pose.posZ = -2.0;
+      pose.posY = concaveWallHeight(2.5, -2.0);
+      pose.velX = 13.5;
+      pose.velY = 4.0;
+      pose.velZ = -4.0;
+      pose.headingRad = -Math.atan2(13.5, 4.0);
+      pose.grounded = true;
+      physicsSnow.reset();
+      solverSnow.reset();
+      let stallPenalty = false;
+      let slidBackDown = false;
+      for (let t = 0; t < 70; t++) {
+        intent.steer = 0;
+        physicsSnow.stepSkiing(FIXED_DT, intent, pose, snowCtx, outcome);
+        if (outcome.wallImpactKind !== 'none') stallPenalty = true;
+        if (t > 15 && pose.velX < -1.0) slidBackDown = true;
+      }
+      expect(stallPenalty).toBe(false);
+      expect(slidBackDown).toBe(true);
+    } finally {
+      solverSnow.dispose();
+    }
+
+    // 3. Zero uphill energy pumping on a 60 deg groomed snow wall (zero downhill pitch)
+    const wallSlope60 = Math.tan(degToRad(60));
+    const flatBaseWall60 = (x: number, _z: number): number => {
+      if (x <= 1.0) return 0;
+      if (x <= 4.0) return 0.5 * wallSlope60 * ((x - 1.0) * (x - 1.0)) / 3.0;
+      return 0.5 * wallSlope60 * 3.0 + (x - 4.0) * wallSlope60;
+    };
+    const energyHarness = createAnalyticHarness({
+      heightAt: flatBaseWall60,
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    const solverEnergy = new JoltContactSolver(runtime, {
+      skierRadius: skierDef.stats.collisionRadius,
+      skierHeight: skierDef.stats.skierHeight,
+    });
+    const physicsEnergy = new SkiPhysics();
+    const energySurf = createSurfaceSample();
+    const energyCtx: PhysicsStepContext = {
+      skierDef,
+      surfaceQuery: energyHarness.surfaceQuery,
+      terrain: energyHarness.terrain,
+      pools,
+      contactSolver: solverEnergy,
+      forkBumper: null,
+      surface: energySurf,
+      ramps: pools.ramps,
+      skiTracks: pools.skiTracks,
+      invulnerable: false,
+    };
+    try {
+      pose.posX = 2.0;
+      pose.posZ = 0;
+      pose.posY = flatBaseWall60(2.0, 0);
+      pose.velX = 10.0;
+      pose.velY = 3.0;
+      pose.velZ = -16.0;
+      pose.headingRad = -Math.atan2(10.0, 16.0);
+      pose.grounded = true;
+      physicsEnergy.reset();
+      solverEnergy.reset();
+
+      const g = SKI_FEEL_TUNING.gravityMps2;
+      let prevEnergy = 0.5 * (pose.velX ** 2 + pose.velY ** 2 + pose.velZ ** 2) + g * pose.posY;
+      for (let t = 0; t < 40; t++) {
+        intent.steer = 0.7; // actively carve uphill into the steep snow wall
+        physicsEnergy.stepSkiing(FIXED_DT, intent, pose, energyCtx, outcome);
+        const curEnergy = 0.5 * (pose.velX ** 2 + pose.velY ** 2 + pose.velZ ** 2) + g * pose.posY;
+        if (t > 1) {
+          expect(curEnergy).toBeLessThanOrEqual(prevEnergy + 0.5);
+        }
+        prevEnergy = curEnergy;
+      }
+    } finally {
+      solverEnergy.dispose();
+    }
+
+    // 4. 46 deg rock slope is NEVER climbable even at 20 m/s & onPiste=true, and stepWipeout
+    // tumbles downhill with live momentum instead of braking dead under WIPEOUT_TUMBLE_MU
+    const rockTan46 = Math.tan(degToRad(46));
+    const rock46Harness = createAnalyticHarness({
+      heightAt: (_x, z) => z * rockTan46,
+      surfaceTypeAt: () => 'rock',
+      onPisteAt: () => true,
+    });
+    const solverRock46 = new JoltContactSolver(runtime, {
+      skierRadius: skierDef.stats.collisionRadius,
+      skierHeight: skierDef.stats.skierHeight,
+    });
+    const physicsRock46 = new SkiPhysics();
+    const rockSurf = createSurfaceSample();
+    const rockCtx: PhysicsStepContext = {
+      skierDef,
+      surfaceQuery: rock46Harness.surfaceQuery,
+      terrain: rock46Harness.terrain,
+      pools,
+      contactSolver: solverRock46,
+      forkBumper: null,
+      surface: rockSurf,
+      ramps: pools.ramps,
+      skiTracks: pools.skiTracks,
+      invulnerable: false,
+    };
+    try {
+      pose.posX = 0;
+      pose.posZ = 0;
+      pose.posY = 0;
+      pose.velX = 0;
+      pose.velY = -20 * Math.sin(degToRad(46));
+      pose.velZ = -20 * Math.cos(degToRad(46));
+      pose.headingRad = 0;
+      pose.grounded = true;
+      intent.steer = 0;
+      for (let t = 0; t < 10; t++) {
+        physicsRock46.stepSkiing(FIXED_DT, intent, pose, rockCtx, outcome);
+        expect(pose.grounded).toBe(false);
+      }
+
+      // Rock stepWipeout on 46 deg face keeps tumbling downhill cleanly (no dead-stop brake)
+      pose.posX = 0;
+      pose.posZ = -2;
+      pose.posY = -2 * rockTan46;
+      pose.velX = 0;
+      pose.velY = -6 * Math.sin(degToRad(46));
+      pose.velZ = -6 * Math.cos(degToRad(46));
+      pose.grounded = false;
+      physicsRock46.reset();
+      solverRock46.reset();
+      for (let t = 0; t < 40; t++) {
+        physicsRock46.stepWipeout(FIXED_DT, pose, rockCtx);
+      }
+      expect(pose.grounded).toBe(false);
+      expect(pose.speed).toBeGreaterThan(6.0);
+      expect(pose.posZ).toBeLessThan(-5.0);
+    } finally {
+      solverRock46.dispose();
+    }
+
+    // 5. Lazy ctx.terrain.evaluate invariant: 0 extra terrain.evaluate calls on gentle 15 deg snow
+    const gentleTan = Math.tan(degToRad(15));
+    const gentleHarness = createAnalyticHarness({
+      heightAt: (_x, z) => z * gentleTan,
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    let lazyEvalCalls = 0;
+    const countedTerrain: TerrainFieldView = {
+      ...gentleHarness.terrain,
+      evaluate(wx, wz, out, candidateSpines) {
+        lazyEvalCalls++;
+        return gentleHarness.terrain.evaluate(wx, wz, out, candidateSpines);
+      },
+    };
+    const solverGentle = new JoltContactSolver(runtime);
+    const physicsGentle = new SkiPhysics();
+    const gentleSurf = createSurfaceSample();
+    const gentleCtx: PhysicsStepContext = {
+      skierDef,
+      surfaceQuery: gentleHarness.surfaceQuery,
+      terrain: countedTerrain,
+      pools,
+      contactSolver: solverGentle,
+      forkBumper: null,
+      surface: gentleSurf,
+      ramps: pools.ramps,
+      skiTracks: pools.skiTracks,
+      invulnerable: false,
+    };
+    try {
+      pose.posX = 0;
+      pose.posZ = 0;
+      pose.posY = 0;
+      pose.velX = 0;
+      pose.velY = -22 * Math.sin(degToRad(15));
+      pose.velZ = -22 * Math.cos(degToRad(15));
+      pose.headingRad = 0;
+      pose.grounded = true;
+      intent.steer = 0;
+      for (let t = 0; t < 60; t++) {
+        physicsGentle.stepSkiing(FIXED_DT, intent, pose, gentleCtx, outcome);
+      }
+      expect(lazyEvalCalls).toBe(0);
+    } finally {
+      solverGentle.dispose();
+    }
   });
 });

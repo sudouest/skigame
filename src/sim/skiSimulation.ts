@@ -25,7 +25,7 @@ import type { CameraFramingTuning } from '../content/visibilityTuning';
 import { AirliftController, type MutableAirliftState } from './airliftController';
 import { CameraRig } from './cameraRig';
 import { CampaignController, type LevelStartSnapshot } from './campaignController';
-import { CollisionSystem } from './collisionSystem';
+import { CollisionSystem, resolveWipeoutDurationSec } from './collisionSystem';
 import {
   createInactiveAirliftState,
   createMutablePlayerIntent,
@@ -485,8 +485,8 @@ export class SkiSimulation {
           deliverCount,
           clockBonusPerGift,
         ),
-      onWipeoutStarted: (recoveryMode) => {
-        this.airliftController.onWipeoutStarted(recoveryMode);
+      onWipeoutStarted: (recoveryMode, tumbleDurationOverrideSec) => {
+        this.airliftController.onWipeoutStarted(recoveryMode, tumbleDurationOverrideSec);
       },
     });
 
@@ -508,8 +508,15 @@ export class SkiSimulation {
       nudgeClearOfNearbyHazards: (curr) => {
         this.collisionSystem.nudgeClearOfNearbyHazards(curr);
       },
-      triggerRescueWipeout: (hazardId, speedRetention) => {
-        this.collisionSystem.triggerImpact(hazardId, 'wipeout', 'all', speedRetention, 'safeX');
+      triggerRescueWipeout: (hazardId, speedRetention, tumbleDurationOverrideSec) => {
+        this.collisionSystem.triggerImpact(
+          hazardId,
+          'wipeout',
+          'all',
+          speedRetention,
+          'safeX',
+          tumbleDurationOverrideSec,
+        );
       },
     });
 
@@ -689,13 +696,16 @@ export class SkiSimulation {
       this.state.skierState === 'wipeout' &&
       this.state.airlift.active &&
       this.state.airlift.phase === 'approach';
-    const baseWipeoutDurationSec = isAirliftWipeout
-      ? rr.airliftTumbleSec
-      : def.stats.wipeoutRecoverySec;
-    const hasStumbleGuard = def.perk?.type === 'stumbleGuard';
-    this.state.wipeoutDurationSec = hasStumbleGuard
-      ? baseWipeoutDurationSec * rr.stumbleGuardWipeoutRecoveryScale
-      : baseWipeoutDurationSec;
+    const activeTumbleOverrideSec =
+      this.state.skierState === 'wipeout'
+        ? this.airliftController.getActiveTumbleDurationOverrideSec()
+        : undefined;
+    this.state.wipeoutDurationSec = resolveWipeoutDurationSec(
+      def,
+      rr,
+      isAirliftWipeout,
+      activeTumbleOverrideSec,
+    );
     this.state.invulnerableDurationSec = def.stats.invulnerableSec;
     if (this.state.wipeoutTimerSec > this.state.wipeoutDurationSec) {
       this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;

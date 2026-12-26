@@ -1264,6 +1264,14 @@ export interface ReadonlySimState {
   readonly debugDraw: DebugDrawView;
 }
 
+export type RescueWipeoutCause = 'chasm_fall' | 'off_piste' | 'steep_rock_fall';
+
+export type WipeoutCause =
+  | RescueWipeoutCause
+  | 'wall_crash'
+  | 'wall_scrape'
+  | 'hard_landing';
+
 export interface SimEventMap {
   PRESENT_PICKED_UP: {
     readonly presentDefId: string;

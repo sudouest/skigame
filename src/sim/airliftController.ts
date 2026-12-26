@@ -1,11 +1,12 @@
 import type { EventBus } from '../core/eventBus';
-import { clamp, lerp, lerpAngle, smootherstep, smoothstep } from '../core/math';
+import { clamp, degToRad, lerp, lerpAngle, smootherstep, smoothstep } from '../core/math';
 import type { GameplayTuning } from '../content/gameplayTuning';
 import type { SkierDef } from '../content/types';
 import type { CameraRig } from './cameraRig';
 import {
   createSpineFrameOut,
   type AirliftPhase,
+  type RescueWipeoutCause,
   type SimEventMap,
   type SpineForkMeta,
   type SpineFrameOut,
@@ -81,8 +82,9 @@ export interface AirliftControllerDeps {
   ) => number;
   readonly nudgeClearOfNearbyHazards: (curr: { posX: number; posZ: number }) => void;
   readonly triggerRescueWipeout: (
-    hazardId: 'chasm_fall' | 'off_piste',
+    hazardId: RescueWipeoutCause,
     speedRetention: number,
+    tumbleDurationOverrideSec?: number,
   ) => void;
 }
 
@@ -102,6 +104,7 @@ export class AirliftController {
   private readonly cameraRig: CameraRig;
   private readonly eventBus: EventBus<SimEventMap>;
   private readonly gameplayTuning: GameplayTuning;
+  private readonly steepRockFallCos: number;
   private readonly selectNearestForkBumper: AirliftControllerDeps['selectNearestForkBumper'];
   private readonly findOverlappingStructure: AirliftControllerDeps['findOverlappingStructure'];
   private readonly nudgeClearOfNearbyHazards: AirliftControllerDeps['nudgeClearOfNearbyHazards'];
@@ -109,7 +112,9 @@ export class AirliftController {
 
   private skierDef: SkierDef;
   private wipeoutRecoveryMode: 'local' | 'safeX' = 'local';
+  private activeTumbleDurationOverrideSec: number | undefined = undefined;
   private chasmTrapTimerSec = 0;
+  private steepRockSlipTimerSec = 0;
   private offPisteTrapTimerSec = 0;
   private phaseTimerSec = 0;
   private targetSegmentId = -1;
@@ -141,6 +146,9 @@ export class AirliftController {
     this.cameraRig = deps.cameraRig;
     this.eventBus = deps.eventBus;
     this.gameplayTuning = deps.gameplayTuning;
+    this.steepRockFallCos = Math.cos(
+      degToRad(deps.gameplayTuning.recoveryAndRescue.steepRockFallSlopeDeg),
+    );
     this.skierDef = deps.initialSkierDef;
     this.selectNearestForkBumper = deps.selectNearestForkBumper;
     this.findOverlappingStructure = deps.findOverlappingStructure;
@@ -154,7 +162,9 @@ export class AirliftController {
 
   resetAll(): void {
     this.wipeoutRecoveryMode = 'local';
+    this.activeTumbleDurationOverrideSec = undefined;
     this.chasmTrapTimerSec = 0;
+    this.steepRockSlipTimerSec = 0;
     this.offPisteTrapTimerSec = 0;
     this.phaseTimerSec = 0;
     this.targetSegmentId = -1;
@@ -164,11 +174,20 @@ export class AirliftController {
 
   resetTrapTimers(): void {
     this.chasmTrapTimerSec = 0;
+    this.steepRockSlipTimerSec = 0;
     this.offPisteTrapTimerSec = 0;
   }
 
-  onWipeoutStarted(recoveryMode: 'local' | 'safeX'): void {
+  getActiveTumbleDurationOverrideSec(): number | undefined {
+    return this.activeTumbleDurationOverrideSec;
+  }
+
+  onWipeoutStarted(
+    recoveryMode: 'local' | 'safeX',
+    tumbleDurationOverrideSec?: number,
+  ): void {
     this.wipeoutRecoveryMode = recoveryMode;
+    this.activeTumbleDurationOverrideSec = tumbleDurationOverrideSec;
     if (recoveryMode === 'safeX') {
       this.beginAirliftApproach(this.state.currSkier);
     }
@@ -181,10 +200,11 @@ export class AirliftController {
   ): boolean {
     const curr = this.state.currSkier;
     const surf = this.state.surfaceSample;
+    const rr = this.gameplayTuning.recoveryAndRescue;
     let triggeredWipeout = alreadyWipedOut;
 
-    // Relative-relief chasm fall hazard bypasses invulnerability and triggers safeX recovery.
-    // Also guard against stalling deep inside a macro-blended chasm bowl (prevents soft-locks!).
+    // Trigger 1: Early chasm lip fall (momentum canyon ragdoll) + deep-chasm stall trap guard.
+    // Bypasses invulnerability; jump safety guard protects low-speed bridge jumpers grazing a lip.
     const chasmDrop = surf.macroY - curr.posY;
     if (
       !suppressHazards &&
@@ -203,17 +223,79 @@ export class AirliftController {
       !suppressHazards &&
       !triggeredWipeout &&
       surf.inChasmZone &&
-      surf.chasmWipeoutDepth > 0 &&
-      (chasmDrop >= surf.chasmWipeoutDepth || this.chasmTrapTimerSec >= 1.0)
+      surf.chasmWipeoutDepth > 0
     ) {
-      this.chasmTrapTimerSec = 0;
-      this.triggerRescueWipeout('chasm_fall', 0.0);
-      triggeredWipeout = true;
+      const earlyDrop = Math.min(rr.chasmEarlyWipeoutDropM, surf.chasmWipeoutDepth);
+      const pastEarlyLip =
+        chasmDrop >= earlyDrop &&
+        (curr.grounded || curr.velY < -3.0 || chasmDrop >= 6.5);
+      if (pastEarlyLip || this.chasmTrapTimerSec >= 1.0) {
+        this.chasmTrapTimerSec = 0;
+        this.steepRockSlipTimerSec = 0;
+        this.triggerRescueWipeout(
+          'chasm_fall',
+          rr.canyonFallSpeedRetention,
+          rr.canyonFallTumbleSec,
+        );
+        triggeredWipeout = true;
+      }
+    }
+
+    // Trigger 2: Steep off-piste rock downhill slip fall (momentum canyon ragdoll).
+    if (
+      !suppressHazards &&
+      !triggeredWipeout &&
+      !surf.onPiste &&
+      surf.surfaceType === 'rock' &&
+      surf.normalY < this.steepRockFallCos &&
+      curr.posY - surf.groundY < 1.0
+    ) {
+      const tLen = Math.hypot(surf.tangentX, surf.tangentZ);
+      const rx = tLen > 1e-4 ? -surf.tangentZ / tLen : 1;
+      const rz = tLen > 1e-4 ? surf.tangentX / tLen : 0;
+      const vLatOut = curr.velX * rx + curr.velZ * rz;
+      const committedOffEdge =
+        Math.abs(surf.x) > surf.halfWidth + 2.5 ||
+        (!curr.grounded && curr.velY < -2.5) ||
+        surf.x * vLatOut > 0;
+      const fallLineDot =
+        curr.velX * surf.fallLineX +
+        curr.velY * surf.fallLineY +
+        curr.velZ * surf.fallLineZ;
+      if (committedOffEdge && (fallLineDot > 1.8 || !curr.grounded)) {
+        this.steepRockSlipTimerSec += dt;
+        if (this.steepRockSlipTimerSec >= rr.steepRockSlipDelaySec) {
+          this.steepRockSlipTimerSec = 0;
+          this.triggerRescueWipeout(
+            'steep_rock_fall',
+            rr.canyonFallSpeedRetention,
+            rr.canyonFallTumbleSec,
+          );
+          if (Math.hypot(curr.velX, curr.velZ) < 3.5) {
+            curr.velX = surf.fallLineX * 3.5;
+            curr.velY = Math.min(curr.velY, surf.fallLineY * 3.5);
+            curr.velZ = surf.fallLineZ * 3.5;
+            curr.speed = Math.hypot(curr.velX, curr.velY, curr.velZ);
+            this.contactSolver.teleportCharacter(
+              curr.posX,
+              curr.posY,
+              curr.posZ,
+              curr.velX,
+              curr.velY,
+              curr.velZ,
+            );
+          }
+          triggeredWipeout = true;
+        }
+      } else {
+        this.steepRockSlipTimerSec = 0;
+      }
+    } else {
+      this.steepRockSlipTimerSec = 0;
     }
 
     // Off-piste boundary rescue check: triggers helicopter airlift if far off-trail or bogged down off-piste
     if (!suppressHazards && this.state.invulnerableTimerSec <= 0) {
-      const rr = this.gameplayTuning.recoveryAndRescue;
       const edgeOvershoot = surf.valid ? Math.abs(surf.x) - surf.halfWidth : 0;
       if (
         !triggeredWipeout &&
@@ -687,7 +769,9 @@ export class AirliftController {
   }
 
   private recoverFromWipeout(): void {
+    this.activeTumbleDurationOverrideSec = undefined;
     this.chasmTrapTimerSec = 0;
+    this.steepRockSlipTimerSec = 0;
     this.offPisteTrapTimerSec = 0;
     const curr = this.state.currSkier;
     const oldX = curr.posX;

@@ -400,6 +400,27 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     ],
   },
   {
+    id: 'action-canyon-ragdoll',
+    group: 'action',
+    title: 'Canyon Momentum Ragdoll Strip',
+    description:
+      'Four-frame contact sheet plunging off the right-side chasm lip on Icy Black Diamond verifying early 4.5 m momentum-preserving ragdoll tumble without premature stand-up before helicopter hoist.',
+    seed: 2219,
+    gameMode: 'endless',
+    startStageId: 'icy-black',
+    forkMode: 'lock',
+    skierId: 'skier_fox',
+    overlayMode: 'playing',
+    clockElapsedRatio: 0.14,
+    hideHud: true,
+    warmupSteps: [
+      { ticks: 1, pushOff: true },
+      { ticks: 35, steer: 0 },
+      { ticks: 109, steer: 0.85 },
+    ],
+    strip: { frames: 4, stepTicksBetweenFrames: 14, steer: 0 },
+  },
+  {
     id: 'action-portrait-framing',
     group: 'action',
     title: 'Portrait Gameplay Framing Check',

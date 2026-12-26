@@ -15,21 +15,23 @@ import {
 } from '../content/campaignLevels';
 import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
 import type { SkierDef, SurfaceType } from '../content/types';
-import type {
-  PlayerIntent,
-  ReadonlySurfaceSample,
-  SkierPose,
-  SpineForkMeta,
-  SurfaceQueryView,
-  SurfaceSample,
-  TerrainFieldView,
+import {
+  createMountainSampleOut,
+  type MountainSampleOut,
+  type PlayerIntent,
+  type ReadonlySurfaceSample,
+  type SkierPose,
+  type SpineForkMeta,
+  type SurfaceQueryView,
+  type SurfaceSample,
+  type TerrainFieldView,
 } from './contracts';
 import type { EntityPools, RampPool, SkiTrackPool } from './entityPools';
 import {
-  COS_MAX_CLIMBABLE_SLOPE,
   createHeightPatchNormalOut,
   createWorldMoveRequest,
   createWorldMoveResult,
+  MAX_CLIMBABLE_SLOPE_RAD,
   type HeightPatchNormalOut,
   type WorldContactSolver,
   type WorldMoveRequest,
@@ -206,6 +208,30 @@ export function computeRampLaunchPitchRad(
   return clamp(rampPitchRad * 0.55 + degToRad(satBoostDeg), -0.35, 0.62);
 }
 
+/**
+ * Computes the material- and speed-aware max climbable slope angle (rad):
+ * - Rock: strictly capped at `feel.rockMaxSlopeDeg` (default 42 deg), never boosted by speed.
+ * - Groomed on-piste snow while skiing (not walking): ramps smoothly from 52 deg up to
+ *   `feel.snowWallMaxSlopeDeg` (default 70 deg) across `[snowWallMinSpeedMps, snowWallFullSpeedMps]`.
+ * - Walking or off-piste snow: strictly capped at `MAX_CLIMBABLE_SLOPE_RAD` (52 deg).
+ */
+export function computeDynamicMaxSlopeRad(
+  onPiste: boolean,
+  surfaceType: SurfaceType,
+  speed: number,
+  walkingActive: boolean,
+  feel: SkiFeelTuning,
+): number {
+  if (surfaceType === 'rock') {
+    return degToRad(feel.rockMaxSlopeDeg);
+  }
+  if (onPiste && !walkingActive) {
+    const t = smoothstep(feel.snowWallMinSpeedMps, feel.snowWallFullSpeedMps, speed);
+    return lerp(MAX_CLIMBABLE_SLOPE_RAD, degToRad(feel.snowWallMaxSlopeDeg), t);
+  }
+  return MAX_CLIMBABLE_SLOPE_RAD;
+}
+
 interface SurfaceDynamicsParams {
   muK: number;
   cAero: number;
@@ -230,6 +256,8 @@ interface SurfaceDynamicsParams {
  */
 export class SkiPhysics {
   private readonly feelTuning: SkiFeelTuning;
+  private readonly cosRockMaxSlope: number;
+  private readonly cosSnowWallMaxSlope: number;
   private activeRampIndex = -1;
   private trackAccumDist = 0;
   private wasTrackGrounded = true;
@@ -263,6 +291,7 @@ export class SkiPhysics {
   private readonly moveRes: WorldMoveResult = createWorldMoveResult();
   private readonly patchAheadScratch: HeightPatchNormalOut = createHeightPatchNormalOut();
   private readonly cliffAheadScratch: HeightPatchNormalOut = createHeightPatchNormalOut();
+  private readonly cliffAheadMountainScratch: MountainSampleOut = createMountainSampleOut();
   private readonly surfaceParamsScratch: SurfaceDynamicsParams = {
     muK: 0.03,
     cAero: 0.0055,
@@ -273,6 +302,8 @@ export class SkiPhysics {
 
   constructor(feelTuning: SkiFeelTuning = SKI_FEEL_TUNING) {
     this.feelTuning = feelTuning;
+    this.cosRockMaxSlope = Math.cos(degToRad(feelTuning.rockMaxSlopeDeg));
+    this.cosSnowWallMaxSlope = Math.cos(degToRad(feelTuning.snowWallMaxSlopeDeg));
   }
 
   reset(): void {
@@ -487,8 +518,20 @@ export class SkiPhysics {
       nz = 0;
     }
 
-    // Hard climbability invariant: > 52 deg surfaces are NEVER grounded
-    const climbableHere = ny >= COS_MAX_CLIMBABLE_SLOPE || this.activeRampIndex >= 0;
+    // Material-first dynamic slope ceiling: rock <= 42 deg, slow/off-piste/walk <= 52 deg,
+    // high-speed groomed snow walls up to snowWallMaxSlopeDeg (70 deg).
+    const surfaceType: SurfaceType = this.activeRampIndex >= 0 ? 'packed' : surface.surfaceType;
+    const preForceSpeed = Math.hypot(skier.velX, skier.velY, skier.velZ);
+    const activeMaxSlopeRad = computeDynamicMaxSlopeRad(
+      surface.onPiste,
+      surfaceType,
+      preForceSpeed,
+      this.walkingActive,
+      this.feelTuning,
+    );
+    const activeCosMaxSlope = Math.cos(activeMaxSlopeRad);
+
+    const climbableHere = ny >= activeCosMaxSlope || this.activeRampIndex >= 0;
     if (!climbableHere) {
       this.physicallyGrounded = false;
       skier.grounded = false;
@@ -503,7 +546,6 @@ export class SkiPhysics {
         preClearance < AIRBORNE_MICROHOP_CLEARANCE_M &&
         climbableHere);
 
-    const surfaceType: SurfaceType = this.activeRampIndex >= 0 ? 'packed' : surface.surfaceType;
     const params = this.computeSurfaceDynamics(surfaceType, surface.pisteWeight, skierDef);
     const effectivePointerDelta = intent.pointerSteerDelta;
     const manualSteer = clamp(intent.steer + intent.pointerSteerDelta * POINTER_STEER_GAIN, -1, 1);
@@ -654,26 +696,46 @@ export class SkiPhysics {
     const rightX = Math.cos(skier.headingRad);
     const rightZ = -Math.sin(skier.headingRad);
 
-    // Check if a non-climbable >52 deg cliff lies immediately ahead along travel direction
-    // (guards against cliff-crease projection injecting free upward velY before Jolt collides!)
+    // Check if a non-climbable cliff lies immediately ahead along travel direction.
+    // O(1) heightfield patch normal check runs first; lazily query `ctx.terrain.evaluate`
+    // ONLY when `normalY < cos(rockMaxSlopeDeg)` so flat/normal snow incurs zero extra cost.
     let cliffImmediatelyAhead = false;
-    if (this.physicallyGrounded && this.activeRampIndex < 0) {
+    let aheadMaxSlopeRad = activeMaxSlopeRad;
+    if (this.activeRampIndex < 0) {
       const hSpd = Math.hypot(skier.velX, skier.velZ);
-      if (hSpd > 2.0) {
-        const probeDist = Math.max(0.85, hSpd * dt * 1.6);
+      if (hSpd > 0.5) {
+        const probeDist = Math.max(0.85, hSpd * dt * 1.6 + skierDef.stats.collisionRadius);
         const dirX = skier.velX / hSpd;
         const dirZ = skier.velZ / hSpd;
+        const aheadX = skier.posX + dirX * probeDist;
+        const aheadZ = skier.posZ + dirZ * probeDist;
         const cliffAhead = contactSolver.samplePatchNormal(
-          skier.posX + dirX * probeDist,
-          skier.posZ + dirZ * probeDist,
+          aheadX,
+          aheadZ,
           this.cliffAheadScratch,
         );
-        if (
-          cliffAhead.valid &&
-          cliffAhead.normalY < COS_MAX_CLIMBABLE_SLOPE &&
-          skier.velX * cliffAhead.normalX + skier.velZ * cliffAhead.normalZ < -1.0
-        ) {
-          cliffImmediatelyAhead = true;
+        if (cliffAhead.valid && cliffAhead.normalY < this.cosRockMaxSlope) {
+          const aheadTerrain = ctx.terrain.evaluate(
+            aheadX,
+            aheadZ,
+            this.cliffAheadMountainScratch,
+          );
+          aheadMaxSlopeRad = computeDynamicMaxSlopeRad(
+            aheadTerrain.onPiste,
+            aheadTerrain.surfaceType,
+            preForceSpeed,
+            this.walkingActive,
+            this.feelTuning,
+          );
+          const aheadCosLimit = Math.cos(aheadMaxSlopeRad);
+          if (
+            this.physicallyGrounded &&
+            hSpd > 2.0 &&
+            cliffAhead.normalY < aheadCosLimit &&
+            skier.velX * cliffAhead.normalX + skier.velZ * cliffAhead.normalZ < -1.0
+          ) {
+            cliffImmediatelyAhead = true;
+          }
         }
       }
     }
@@ -735,7 +797,16 @@ export class SkiPhysics {
         // Pre-gravity norm-preserving 3D tangent-plane carve rotation (zero slip up to edge limit)
         const vTan = Math.hypot(vFwd, vLat);
         if (vFwd > 0.5 && vTan > 0.5 && surfaceType !== 'rock') {
-          const uphillCarveScale = 1 - smoothstep(0.0, 0.22, fHatY);
+          const baseUphillScale = 1 - smoothstep(0.0, 0.22, fHatY);
+          const wallCarveBlend = surface.onPiste
+            ? smoothstep(0.92, 0.72, ny) * smoothstep(8.0, 14.0, vTan)
+            : 0;
+          const wallUphillScale = lerp(
+            1.0,
+            this.feelTuning.snowWallCarveFloor,
+            smoothstep(0.0, 0.62, fHatY),
+          );
+          const uphillCarveScale = lerp(baseUphillScale, wallUphillScale, wallCarveBlend);
           const aCarveMax =
             this.feelTuning.carveGripAccelMps2 *
             params.effectiveGrip *
@@ -965,6 +1036,35 @@ export class SkiPhysics {
       skier.velZ *= airDragFactor;
     }
 
+    // Compute per-step dynamic slope ceiling for crest detachment and Jolt CharacterVirtual.
+    // When currently on snow approaching a steep rock/off-piste cliff, cap to MAX_CLIMBABLE_SLOPE_RAD
+    // (52 deg) so high-speed snow-wall boost cannot climb >52 deg cliffs while avoiding snagging on
+    // sub-52 deg heightfield staircase crease triangles before reaching the cliff face.
+    const preStepVelX = skier.velX;
+    const preStepVelY = skier.velY;
+    const preStepVelZ = skier.velZ;
+    const preStepSpeed = Math.hypot(preStepVelX, preStepVelY, preStepVelZ);
+    let stepMaxSlopeRad = computeDynamicMaxSlopeRad(
+      surface.onPiste,
+      surfaceType,
+      preStepSpeed,
+      this.walkingActive,
+      this.feelTuning,
+    );
+    if (aheadMaxSlopeRad < stepMaxSlopeRad) {
+      const aheadCap =
+        surfaceType === 'rock'
+          ? aheadMaxSlopeRad
+          : Math.max(aheadMaxSlopeRad, MAX_CLIMBABLE_SLOPE_RAD);
+      if (
+        aheadCap < stepMaxSlopeRad &&
+        (!this.physicallyGrounded || ny >= Math.cos(aheadCap) || cliffImmediatelyAhead)
+      ) {
+        stepMaxSlopeRad = aheadCap;
+      }
+    }
+    const stepCosMaxSlope = Math.cos(stepMaxSlopeRad);
+
     // 4. dt-invariant convex crest detachment & ramp lip check -> control Jolt StickToFloor!
     let stickStepDownM = 0;
     let pendingLipLaunchRampIdx = -1;
@@ -995,7 +1095,7 @@ export class SkiPhysics {
             CREST_DETACH_MIN_SPEED_MPS,
             this.feelTuning.gravityMps2 * Math.max(0.45, ahead.normalY) * CREST_LOOKAHEAD_SEC,
           );
-          if (ahead.normalY < COS_MAX_CLIMBABLE_SLOPE || vDotNAhead > detachThreshold) {
+          if (ahead.normalY < stepCosMaxSlope || vDotNAhead > detachThreshold) {
             detaching = true;
           }
         }
@@ -1004,11 +1104,6 @@ export class SkiPhysics {
     }
 
     // 6. Execute Layer B Jolt CharacterVirtual swept contact step
-    const preStepVelX = skier.velX;
-    const preStepVelY = skier.velY;
-    const preStepVelZ = skier.velZ;
-    const preStepSpeed = Math.hypot(preStepVelX, preStepVelY, preStepVelZ);
-
     const req = this.moveReq;
     req.dt = dt;
     req.posX = skier.posX;
@@ -1027,6 +1122,7 @@ export class SkiPhysics {
     req.collideCreatures = !inGoalStage;
     req.isWipeoutTumble = false;
     req.syncPositionFirst = syncPositionFirst;
+    req.maxSlopeAngleRad = stepMaxSlopeRad;
 
     const res = this.moveRes;
     contactSolver.stepCharacter(req, res);
@@ -1047,6 +1143,19 @@ export class SkiPhysics {
       surface,
     );
 
+    const postStepSpeed = Math.hypot(skier.velX, skier.velY, skier.velZ);
+    const postSurfaceType: SurfaceType =
+      res.groundKind === 'ramp' ? 'packed' : surface.surfaceType;
+    const postStepCosMaxSlope = Math.cos(
+      computeDynamicMaxSlopeRad(
+        surface.onPiste,
+        postSurfaceType,
+        postStepSpeed,
+        this.walkingActive,
+        this.feelTuning,
+      ),
+    );
+
     // Defense-in-depth floor safety clamp: recover immediately if capsule ever dropped >0.60m below groundY
     if (this.enforceFloorSafetyClamp(skier, surface)) {
       contactSolver.teleportCharacter(
@@ -1057,7 +1166,7 @@ export class SkiPhysics {
         skier.velY,
         skier.velZ,
       );
-      if (surface.normalY >= COS_MAX_CLIMBABLE_SLOPE) {
+      if (surface.normalY >= postStepCosMaxSlope) {
         res.isSupported = true;
         res.groundNormalX = surface.normalX;
         res.groundNormalY = surface.normalY;
@@ -1101,7 +1210,7 @@ export class SkiPhysics {
       );
     }
 
-    // 9. Enforce energy conservation & anti-climb on steep (> 52 deg) wall deflections
+    // 9. Enforce energy conservation & anti-climb on steep wall deflections
     const postSpeed = Math.hypot(skier.velX, skier.velY, skier.velZ);
     if (res.wallHit) {
       // Strictly prevent climbing steep cliffs or gaining upward KE from wall impact
@@ -1121,11 +1230,16 @@ export class SkiPhysics {
         skier.velZ *= s;
       }
 
-      if (!ctx.invulnerable && !inGoalStage) {
+      if (
+        !ctx.invulnerable &&
+        !inGoalStage &&
+        res.wallImpactSpeed >= this.feelTuning.wallScrapeSpeedMps &&
+        !this.isGroomedSnowWallTransition(skier, res, skierDef.stats.collisionRadius, ctx.terrain, preStepSpeed)
+      ) {
         if (res.wallImpactSpeed >= this.feelTuning.wallCrashSpeedMps) {
           outcome.wallImpactKind = 'wall_crash';
           outcome.wallImpactSpeed = res.wallImpactSpeed;
-        } else if (res.wallImpactSpeed >= this.feelTuning.wallScrapeSpeedMps) {
+        } else {
           outcome.wallImpactKind = 'wall_scrape';
           outcome.wallImpactSpeed = res.wallImpactSpeed;
         }
@@ -1138,9 +1252,13 @@ export class SkiPhysics {
       skier.velZ *= s;
     }
 
+    if (res.wallHit || (res.onSteepGround && res.groundKind === 'terrain')) {
+      this.clampSteepSlopePopOff(skier, res, preStepVelX, preStepVelY, preStepVelZ);
+    }
+
     // 10. Resolve grounded state, ramp deck latching, directional ramp lip launch & landing severity
     let nowSupported = res.isSupported;
-    if (nowSupported && res.groundKind === 'terrain' && surface.normalY < COS_MAX_CLIMBABLE_SLOPE) {
+    if (nowSupported && res.groundKind === 'terrain' && surface.normalY < postStepCosMaxSlope) {
       nowSupported = false;
     }
 
@@ -1219,7 +1337,7 @@ export class SkiPhysics {
       (!appliedRampLaunch &&
         this.airborneTimeSec < AIRBORNE_HYSTERESIS_SEC &&
         postClearance < AIRBORNE_MICROHOP_CLEARANCE_M &&
-        surface.normalY >= COS_MAX_CLIMBABLE_SLOPE);
+        surface.normalY >= postStepCosMaxSlope);
     skier.grounded = displayGrounded;
     skier.walking = this.walkingActive;
     skier.tuckAmount = this.physicallyGrounded ? this.tuckAmount : 0;
@@ -1402,9 +1520,17 @@ export class SkiPhysics {
     const ny = surface.normalY;
     const nz = surface.normalZ;
     const airborne = !this.physicallyGrounded || skier.posY > surface.groundY + 0.15;
+    const wipeoutMaxSlopeRad = computeDynamicMaxSlopeRad(
+      false,
+      surface.surfaceType,
+      0,
+      true,
+      this.feelTuning,
+    );
+    const wipeoutCosMaxSlope = Math.cos(wipeoutMaxSlopeRad);
 
     const gravity = this.feelTuning.gravityMps2;
-    if (!airborne && ny >= COS_MAX_CLIMBABLE_SLOPE) {
+    if (!airborne && ny >= wipeoutCosMaxSlope) {
       // Exact 3D tangential gravity: g_t = g - (g . n) n
       const gx = gravity * ny * nx;
       const gy = -gravity * (1 - ny * ny);
@@ -1455,12 +1581,13 @@ export class SkiPhysics {
     req.velY = skier.velY;
     req.velZ = skier.velZ;
     req.gravityY = -this.feelTuning.gravityMps2;
-    req.stickToFloorStepDownM = airborne ? 0 : 0.25;
+    req.stickToFloorStepDownM = airborne || ny < wipeoutCosMaxSlope ? 0 : 0.25;
     req.seatBiasMps = 0;
     req.collideHazards = true;
     req.collideCreatures = true;
     req.isWipeoutTumble = true;
     req.syncPositionFirst = syncPositionFirst;
+    req.maxSlopeAngleRad = wipeoutMaxSlopeRad;
 
     const res = this.moveRes;
     contactSolver.stepCharacter(req, res);
@@ -1471,7 +1598,7 @@ export class SkiPhysics {
     skier.velX = res.velX;
     skier.velY = res.velY;
     skier.velZ = res.velZ;
-    this.physicallyGrounded = res.isSupported && res.groundNormalY >= COS_MAX_CLIMBABLE_SLOPE;
+    this.physicallyGrounded = res.isSupported && res.groundNormalY >= wipeoutCosMaxSlope;
     skier.grounded = this.physicallyGrounded;
     skier.braking = false;
     skier.brakeAmount = 0;
@@ -1482,9 +1609,17 @@ export class SkiPhysics {
     this.walkStallTimerSec = 0;
     skier.walking = false;
 
-    // Damp bounce slightly on obstacle/wall tumble deflection
+    // Damp bounce on obstacle or sharp wall deflections, while preserving downhill momentum
+    // when continuously sliding/tumbling down steep rock faces.
     if (res.wallHit || res.contactCount > 0) {
-      const bleed = 0.82;
+      let hasObstacleContact = false;
+      for (let i = 0; i < res.contactCount; i++) {
+        if (res.contacts[i]!.kind !== 'terrain') {
+          hasObstacleContact = true;
+          break;
+        }
+      }
+      const bleed = hasObstacleContact || res.wallImpactSpeed > 2.5 ? 0.82 : Math.exp(-0.85 * dt);
       skier.velX *= bleed;
       skier.velY = Math.min(skier.velY, 0);
       skier.velZ *= bleed;
@@ -1497,6 +1632,9 @@ export class SkiPhysics {
       surface.s,
       surface,
     );
+    const postWipeoutCosMaxSlope = Math.cos(
+      computeDynamicMaxSlopeRad(false, surface.surfaceType, 0, true, this.feelTuning),
+    );
     if (this.enforceFloorSafetyClamp(skier, surface)) {
       contactSolver.teleportCharacter(
         skier.posX,
@@ -1506,7 +1644,7 @@ export class SkiPhysics {
         skier.velY,
         skier.velZ,
       );
-      if (surface.normalY >= COS_MAX_CLIMBABLE_SLOPE) {
+      if (surface.normalY >= postWipeoutCosMaxSlope) {
         this.physicallyGrounded = true;
         skier.grounded = true;
       }
@@ -1846,5 +1984,70 @@ export class SkiPhysics {
       skier.velY,
       skier.velZ,
     );
+  }
+
+  /**
+   * Inspects the actual wall-face material (stepping slightly into `-wallNormal`) so flat snow
+   * immediately in front of a rock cliff never masks rock `wall_scrape`/`wall_crash`, while
+   * stalling on a groomed snow transition suppresses spurious penalties.
+   */
+  private isGroomedSnowWallTransition(
+    skier: Readonly<MutableSkierPose>,
+    res: Readonly<WorldMoveResult>,
+    skierRadius: number,
+    terrain: TerrainFieldView,
+    preStepSpeed: number,
+  ): boolean {
+    if (res.groundKind !== 'terrain' && res.groundKind !== 'none') return false;
+    let wallProbeX = skier.posX - res.wallNormalX * (skierRadius + 0.35);
+    let wallProbeZ = skier.posZ - res.wallNormalZ * (skierRadius + 0.35);
+    for (let i = 0; i < res.contactCount; i++) {
+      const c = res.contacts[i]!;
+      if (c.kind === 'terrain') {
+        wallProbeX = c.posX - res.wallNormalX * 0.35;
+        wallProbeZ = c.posZ - res.wallNormalZ * 0.35;
+        break;
+      }
+    }
+    const wallTerrain = terrain.evaluate(wallProbeX, wallProbeZ, this.cliffAheadMountainScratch);
+    return (
+      wallTerrain.onPiste &&
+      wallTerrain.surfaceType !== 'rock' &&
+      (preStepSpeed < this.feelTuning.snowWallMinSpeedMps ||
+        res.wallNormalY >= this.cosSnowWallMaxSlope)
+    );
+  }
+
+  /**
+   * Strips residual uphill horizontal velocity into non-climbable steep slopes and caps `velY`
+   * to the tangent plane so Jolt's anti-climb steep-ground constraint never pops skiers upward.
+   */
+  private clampSteepSlopePopOff(
+    skier: MutableSkierPose,
+    res: Readonly<WorldMoveResult>,
+    preStepVelX: number,
+    preStepVelY: number,
+    preStepVelZ: number,
+  ): void {
+    const wnX = res.wallHit ? res.wallNormalX : res.groundNormalX;
+    const wnY = res.wallHit ? res.wallNormalY : res.groundNormalY;
+    const wnZ = res.wallHit ? res.wallNormalZ : res.groundNormalZ;
+    const hLen = Math.hypot(wnX, wnZ);
+    if (hLen > 1e-4) {
+      const hx = wnX / hLen;
+      const hz = wnZ / hLen;
+      const vIntoWallHoriz = skier.velX * hx + skier.velZ * hz;
+      if (vIntoWallHoriz < 0) {
+        skier.velX -= vIntoWallHoriz * hx;
+        skier.velZ -= vIntoWallHoriz * hz;
+      }
+    }
+    if (wnY > 0.2) {
+      const preDotN = Math.max(0, preStepVelX * wnX + preStepVelY * wnY + preStepVelZ * wnZ);
+      const maxTangentVelY = (preDotN - (skier.velX * wnX + skier.velZ * wnZ)) / wnY;
+      if (skier.velY > maxTangentVelY) {
+        skier.velY = maxTangentVelY;
+      }
+    }
   }
 }

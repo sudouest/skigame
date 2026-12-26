@@ -604,9 +604,10 @@ export class SkierRagdoll {
     prepareSkierSurfaceContext(anchorX, anchorZ, 4.5 * s, simState);
     this.cachedGroundValid.fill(0);
 
-    // Stand-up / gather phase begins at 62% of wipeout duration
-    const gatherBlend = smoothstep(0.62, 0.88, progress);
-    const standBlend = smoothstep(0.76, 1.0, progress);
+    // Stand-up / gather phase begins at 62% of wipeout duration (suppressed while awaiting helicopter hoist)
+    const suppressGather = simState.airlift.active && simState.airlift.phase === 'approach';
+    const gatherBlend = suppressGather ? 0 : smoothstep(0.62, 0.88, progress);
+    const standBlend = suppressGather ? 0 : smoothstep(0.76, 1.0, progress);
 
     // Update target stand-up pose around Jolt's anchor position only when gather motor is active
     if (gatherBlend > 1e-3) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../../core/fixedLoop';
-import { angleDelta, clamp } from '../../core/math';
+import { angleDelta, clamp, degToRad } from '../../core/math';
 import {
   createMutablePlayerIntent,
   createSpineFrameOut,
@@ -320,4 +320,276 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
 
     sim.dispose();
   }, 15_000);
+
+  it('triggers early 4.5 m chasm momentum ragdoll with jump guard and preserves canyon tumble duration across setSkier', () => {
+    const sim = new SkiSimulation({
+      seed: 100,
+      startStageId: 'icy-black',
+      gameMode: 'endless',
+      progressiveDifficulty: false,
+      skierId: 'skier_fox',
+    });
+    const st = sim.getState();
+    const currSeg = st.trailWindow.curr;
+    const frame = createSpineFrameOut();
+
+    // Locate right-side chasm column deep enough to test 5.0 m early lip drop (< 22 m full depth)
+    let chasmX = 0;
+    let chasmZ = 0;
+    let chasmSample = createSurfaceSample();
+    let found = false;
+    for (let s = 40; s <= 220 && !found; s += 20) {
+      currSeg.sampleSpineFrame(s, frame);
+      const rightX = Math.cos(frame.yawRad);
+      const rightZ = -Math.sin(frame.yawRad);
+      for (let off = 14; off <= 52; off += 4) {
+        const cx = frame.posX + rightX * (frame.halfWidth + off);
+        const cz = frame.posZ + rightZ * (frame.halfWidth + off);
+        const samp = sim.sampleSurface(cx, cz, currSeg.id, s);
+        if (samp.inChasmZone && samp.chasmWipeoutDepth >= 10 && samp.macroY - samp.groundY >= 12) {
+          chasmX = cx;
+          chasmZ = cz;
+          chasmSample = samp;
+          found = true;
+          break;
+        }
+      }
+    }
+    expect(found).toBe(true);
+
+    const internal = st as unknown as {
+      currSkier: {
+        posX: number;
+        posY: number;
+        posZ: number;
+        velX: number;
+        velY: number;
+        velZ: number;
+        grounded: boolean;
+      };
+      surfaceSample: { segmentId: number; s: number };
+    };
+    const wipeouts: string[] = [];
+    sim.eventBus.on('PLAYER_WIPEOUT', (ev) => wipeouts.push(ev.hazardId));
+    const intent = createMutablePlayerIntent();
+
+    // 1. Jump safety guard: airborne at 5.0 m drop (< 6.5 m) with gentle velY (-0.5 >= -3.0)
+    // does NOT trigger premature mid-air chasm_fall
+    internal.currSkier.posX = chasmX;
+    internal.currSkier.posZ = chasmZ;
+    internal.currSkier.posY = chasmSample.macroY - 5.0;
+    internal.currSkier.velX = 0;
+    internal.currSkier.velY = -0.5;
+    internal.currSkier.velZ = -12;
+    internal.currSkier.grounded = false;
+    internal.surfaceSample.segmentId = chasmSample.segmentId;
+    internal.surfaceSample.s = chasmSample.s;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, intent);
+    expect(wipeouts).toEqual([]);
+    expect(st.skierState).toBe('skiing');
+
+    // 2. Early 4.5 m chasm lip fall with downward velocity triggers chasm_fall immediately,
+    // retains ~75% velocity into tumble, and uses canyonFallTumbleSec (0.85 s)
+    internal.currSkier.posX = chasmX;
+    internal.currSkier.posZ = chasmZ;
+    internal.currSkier.posY = chasmSample.macroY - 5.0;
+    internal.currSkier.velX = 6;
+    internal.currSkier.velY = -6;
+    internal.currSkier.velZ = -12;
+    internal.currSkier.grounded = false;
+    internal.surfaceSample.segmentId = chasmSample.segmentId;
+    internal.surfaceSample.s = chasmSample.s;
+    const preSpeed = Math.hypot(6, -6, -12);
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, intent);
+
+    expect(wipeouts).toEqual(['chasm_fall']);
+    expect(st.skierState).toBe('wipeout');
+    expect(st.airlift.active).toBe(true);
+    expect(st.airlift.phase).toBe('approach');
+    expect(st.wipeoutDurationSec).toBeCloseTo(0.85, 4);
+    expect(st.currSkier.speed).toBeGreaterThan(preSpeed * 0.65);
+
+    // 3. Switching skier mid-canyon-fall preserves the 0.85 s canyon override (scaled by Badger's 0.85 stumbleGuard)
+    sim.setSkier('skier_badger');
+    expect(st.wipeoutDurationSec).toBeCloseTo(0.85 * 0.85, 4);
+
+    // 4. Completes helicopter airlift cleanly onto groomed trail
+    let recovered = false;
+    sim.eventBus.on('PLAYER_RECOVERED', () => {
+      recovered = true;
+    });
+    for (let t = 0; t < 160 && !recovered; t++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+    }
+    expect(recovered).toBe(true);
+    expect(st.skierState).toBe('skiing');
+    expect(st.surfaceSample.onPiste).toBe(true);
+    sim.dispose();
+  });
+
+  it('triggers steep_rock_fall on >=46 deg off-piste rock after slip grace with 3.5 m/s lip nudge and protects glancing shoulders', () => {
+    const sim = new SkiSimulation({
+      seed: 100,
+      startStageId: 'icy-black',
+      gameMode: 'endless',
+      progressiveDifficulty: false,
+      skierId: 'skier_fox',
+    });
+    const st = sim.getState();
+    const currSeg = st.trailWindow.curr;
+    const frame = createSpineFrameOut();
+
+    // Locate a steep (>= 47 deg) off-piste rock face on the left canyon wall (non-chasm)
+    const maxRockNy = Math.cos(degToRad(47));
+    let rockX = 0;
+    let rockZ = 0;
+    let rockSample = createSurfaceSample();
+    let found = false;
+    for (let s = 40; s <= 240 && !found; s += 10) {
+      currSeg.sampleSpineFrame(s, frame);
+      const rightX = Math.cos(frame.yawRad);
+      const rightZ = -Math.sin(frame.yawRad);
+      for (let off = 4; off <= 36; off += 2) {
+        const cx = frame.posX - rightX * (frame.halfWidth + off);
+        const cz = frame.posZ - rightZ * (frame.halfWidth + off);
+        const samp = sim.sampleSurface(cx, cz, currSeg.id, s);
+        if (
+          !samp.onPiste &&
+          !samp.inChasmZone &&
+          samp.surfaceType === 'rock' &&
+          samp.normalY < maxRockNy &&
+          Math.abs(samp.x) > samp.halfWidth + 2.5
+        ) {
+          rockX = cx;
+          rockZ = cz;
+          rockSample = samp;
+          found = true;
+          break;
+        }
+      }
+    }
+    expect(found).toBe(true);
+
+    const internal = st as unknown as {
+      currSkier: {
+        posX: number;
+        posY: number;
+        posZ: number;
+        velX: number;
+        velY: number;
+        velZ: number;
+        grounded: boolean;
+      };
+      surfaceSample: {
+        segmentId: number;
+        s: number;
+        x: number;
+        halfWidth: number;
+        onPiste: boolean;
+        surfaceType: 'packed' | 'powder' | 'ice' | 'rock';
+        normalY: number;
+        tangentX: number;
+        tangentZ: number;
+        fallLineX: number;
+        fallLineY: number;
+        fallLineZ: number;
+        groundY: number;
+      };
+    };
+    const wipeouts: string[] = [];
+    sim.eventBus.on('PLAYER_WIPEOUT', (ev) => wipeouts.push(ev.hazardId));
+    const intent = createMutablePlayerIntent();
+
+    // 1. Shoulder guard: glancing steep rock within |x| <= hw + 2.5 while turning back INWARD
+    // (surf.x * vLatOut < 0) and not dropping fast (velY >= -2.5) must NOT trigger steep_rock_fall
+    const airliftCtrl = (
+      sim as unknown as {
+        airliftController: {
+          checkChasmAndOffPisteRescue(dt: number, suppress: boolean, already: boolean): boolean;
+          resetTrapTimers(): void;
+        };
+      }
+    ).airliftController;
+    internal.surfaceSample.onPiste = false;
+    internal.surfaceSample.surfaceType = 'rock';
+    internal.surfaceSample.normalY = Math.cos(degToRad(48));
+    internal.surfaceSample.halfWidth = 10;
+    internal.surfaceSample.x = 11.5; // right shoulder, within hw + 2.5 (= 12.5)
+    internal.surfaceSample.tangentX = 0;
+    internal.surfaceSample.tangentZ = -1;
+    internal.surfaceSample.fallLineX = 0.7;
+    internal.surfaceSample.fallLineY = -0.7;
+    internal.surfaceSample.fallLineZ = 0;
+    internal.surfaceSample.groundY = 0;
+    internal.currSkier.posY = 0.1;
+    internal.currSkier.velX = -5.0; // steering inward toward trail (x * vLatOut < 0)
+    internal.currSkier.velY = -1.0; // not plunging fast (> -2.5)
+    internal.currSkier.velZ = -10.0;
+    internal.currSkier.grounded = false;
+    for (let t = 0; t < 25; t++) {
+      airliftCtrl.checkChasmAndOffPisteRescue(FIXED_DT, false, false);
+    }
+    expect(wipeouts).toEqual([]);
+    airliftCtrl.resetTrapTimers();
+
+    // 2. Creeping over the steep off-piste rock lip (< 3.5 m/s) triggers steep_rock_fall after ~0.22 s
+    // and imparts a >= 3.5 m/s downhill fall-line nudge so the ragdoll pitches into the canyon
+    internal.currSkier.posX = rockX;
+    internal.currSkier.posZ = rockZ;
+    internal.currSkier.posY = rockSample.groundY + 0.05;
+    internal.currSkier.velX = 0;
+    internal.currSkier.velY = 0;
+    internal.currSkier.velZ = 0;
+    internal.currSkier.grounded = false;
+    internal.surfaceSample.segmentId = rockSample.segmentId;
+    internal.surfaceSample.s = rockSample.s;
+
+    let speedAtTrigger = 0;
+    let triggerTick = -1;
+    for (let t = 0; t < 40; t++) {
+      // Keep skier near the steep rock face while creeping before trigger
+      if (wipeouts.length === 0) {
+        internal.currSkier.posX = rockX;
+        internal.currSkier.posZ = rockZ;
+        internal.currSkier.posY = rockSample.groundY + 0.05;
+        internal.currSkier.velX = 0;
+        internal.currSkier.velY = 0;
+        internal.currSkier.velZ = 0;
+      }
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+      if (wipeouts.length > 0) {
+        triggerTick = t + 1;
+        speedAtTrigger = st.currSkier.speed;
+        break;
+      }
+    }
+
+    expect(wipeouts).toEqual(['steep_rock_fall']);
+    // Respects ~0.22 s slip grace (13-14 ticks at 60 Hz, not tick 1)
+    expect(triggerTick).toBeGreaterThanOrEqual(12);
+    expect(triggerTick).toBeLessThanOrEqual(18);
+    expect(st.wipeoutDurationSec).toBeCloseTo(0.85, 4);
+    expect(st.airlift.active).toBe(true);
+    expect(st.airlift.phase).toBe('approach');
+    // Creeping over lip received the 3.5 m/s fall-line downhill nudge
+    expect(speedAtTrigger).toBeGreaterThanOrEqual(3.4);
+
+    // Recovers cleanly onto safeX via helicopter airlift
+    let recovered = false;
+    sim.eventBus.on('PLAYER_RECOVERED', () => {
+      recovered = true;
+    });
+    for (let t = 0; t < 180 && !recovered; t++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+    }
+    expect(recovered).toBe(true);
+    expect(st.skierState).toBe('skiing');
+    expect(st.surfaceSample.onPiste).toBe(true);
+    sim.dispose();
+  });
 });

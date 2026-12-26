@@ -770,7 +770,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
 
     // Step through tumble recovery and verify prevSkier/currSkier snap onto safeX with no ghosting
     let sawRecover = false;
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 160; i++) {
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
       if (recovered && !sawRecover) {

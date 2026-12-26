@@ -53,6 +53,8 @@ export interface WorldMoveRequest {
   collideCreatures: boolean;
   isWipeoutTumble: boolean;
   syncPositionFirst: boolean;
+  /** Per-step dynamic max climbable slope angle (rad) applied to Jolt CharacterVirtual. */
+  maxSlopeAngleRad: number;
 }
 
 export interface WorldMoveResult {
@@ -105,6 +107,7 @@ export function createWorldMoveRequest(): WorldMoveRequest {
     collideCreatures: true,
     isWipeoutTumble: false,
     syncPositionFirst: false,
+    maxSlopeAngleRad: MAX_CLIMBABLE_SLOPE_RAD,
   };
 }
 

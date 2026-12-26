@@ -5,7 +5,7 @@ import { SpatialGrid } from '../core/spatialGrid';
 import { GOAL_LANE_BOUNDARY_X } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
-import type { GameplayTuning } from '../content/gameplayTuning';
+import type { GameplayTuning, RecoveryAndRescueTuning } from '../content/gameplayTuning';
 import { getHazardDef } from '../content/hazards';
 import { DEFAULT_PRESENT_ID, getPresentDef, PRESENT_COMMON } from '../content/presents';
 import type { SkierDef } from '../content/types';
@@ -23,6 +23,33 @@ import type { MutableSkierPose, PhysicsStepOutcome } from './skiPhysics';
 import type { TrailWindow } from './trailWindow';
 
 export type WipeoutRecoveryMode = 'local' | 'safeX';
+
+/**
+ * Resolves effective wipeout tumble duration from skier stats, airlift rescue tuning,
+ * optional canyon/steep-rock tumble override, and `stumbleGuard` scaling.
+ */
+export function resolveWipeoutDurationSec(
+  skierDef: SkierDef,
+  rr: RecoveryAndRescueTuning,
+  isAirliftRescue: boolean,
+  tumbleDurationOverrideSec?: number,
+): number {
+  const validOverrideSec =
+    tumbleDurationOverrideSec !== undefined &&
+    Number.isFinite(tumbleDurationOverrideSec) &&
+    tumbleDurationOverrideSec > 0
+      ? tumbleDurationOverrideSec
+      : undefined;
+  const baseDurationSec =
+    validOverrideSec !== undefined
+      ? validOverrideSec
+      : isAirliftRescue
+        ? rr.airliftTumbleSec
+        : skierDef.stats.wipeoutRecoverySec;
+  return skierDef.perk?.type === 'stumbleGuard'
+    ? baseDurationSec * rr.stumbleGuardWipeoutRecoveryScale
+    : baseDurationSec;
+}
 
 export interface CollisionSimState {
   skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
@@ -59,7 +86,10 @@ export interface CollisionSystemDeps {
     deliverCount: number,
     clockBonusPerGift: number,
   ) => number;
-  readonly onWipeoutStarted: (recoveryMode: WipeoutRecoveryMode) => void;
+  readonly onWipeoutStarted: (
+    recoveryMode: WipeoutRecoveryMode,
+    tumbleDurationOverrideSec?: number,
+  ) => void;
 }
 
 /**
@@ -514,6 +544,7 @@ export class CollisionSystem {
     presentsDropped: number | 'all',
     speedRetention: number,
     recoveryMode: WipeoutRecoveryMode,
+    tumbleDurationOverrideSec?: number,
   ): void {
     const curr = this.state.currSkier;
     const hasStumbleGuard = this.skierDef.perk?.type === 'stumbleGuard';
@@ -589,15 +620,21 @@ export class CollisionSystem {
     this.state.skierState = 'wipeout';
     const rr = this.gameplayTuning.recoveryAndRescue;
     const isAirliftRescue = recoveryMode === 'safeX';
-    const baseWipeoutDurationSec = isAirliftRescue
-      ? rr.airliftTumbleSec
-      : this.skierDef.stats.wipeoutRecoverySec;
-    this.state.wipeoutDurationSec = hasStumbleGuard
-      ? baseWipeoutDurationSec * rr.stumbleGuardWipeoutRecoveryScale
-      : baseWipeoutDurationSec;
+    const validOverrideSec =
+      tumbleDurationOverrideSec !== undefined &&
+      Number.isFinite(tumbleDurationOverrideSec) &&
+      tumbleDurationOverrideSec > 0
+        ? tumbleDurationOverrideSec
+        : undefined;
+    this.state.wipeoutDurationSec = resolveWipeoutDurationSec(
+      this.skierDef,
+      rr,
+      isAirliftRescue,
+      validOverrideSec,
+    );
     this.state.wipeoutTimerSec = this.state.wipeoutDurationSec;
 
-    this.onWipeoutStarted(recoveryMode);
+    this.onWipeoutStarted(recoveryMode, validOverrideSec);
 
     this.evWipeout.hazardId = hazardId;
     this.evWipeout.effect = 'wipeout';

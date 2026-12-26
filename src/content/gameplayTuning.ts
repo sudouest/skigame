@@ -122,6 +122,16 @@ export interface RecoveryAndRescueTuning {
   readonly localRecoverSpeedMps: number;
   /** Forward speed (m/s) restored when dropped off by the rescue helicopter. */
   readonly airliftRecoverSpeedMps: number;
+  /** Drop (m) below `macroY` inside a chasm zone that triggers early momentum canyon ragdoll. */
+  readonly chasmEarlyWipeoutDropM: number;
+  /** Steep off-piste rock slope angle (deg) where sustained slipping triggers `steep_rock_fall`. */
+  readonly steepRockFallSlopeDeg: number;
+  /** Sustained slip grace seconds on steep off-piste rock before `steep_rock_fall` triggers. */
+  readonly steepRockSlipDelaySec: number;
+  /** Fraction ([0, 1]) of 3D velocity preserved into canyon / steep-rock wipeout tumbles. */
+  readonly canyonFallSpeedRetention: number;
+  /** Tumble duration (seconds) before helicopter hoist begins on canyon / steep-rock falls. */
+  readonly canyonFallTumbleSec: number;
 }
 
 export const RECOVERY_AND_RESCUE_TUNING: RecoveryAndRescueTuning = {
@@ -138,6 +148,11 @@ export const RECOVERY_AND_RESCUE_TUNING: RecoveryAndRescueTuning = {
   initialRunSpeedMps: 14.0,
   localRecoverSpeedMps: 10.0,
   airliftRecoverSpeedMps: 11.0,
+  chasmEarlyWipeoutDropM: 4.5,
+  steepRockFallSlopeDeg: 46,
+  steepRockSlipDelaySec: 0.22,
+  canyonFallSpeedRetention: 0.75,
+  canyonFallTumbleSec: 0.85,
 };
 
 /**
@@ -169,6 +184,16 @@ export interface SkiFeelTuning {
   readonly landingHardStumbleMps: number;
   /** Hard-surface/rock landing normal impact speed (m/s) that causes a full wipeout. */
   readonly landingHardWipeoutMps: number;
+  /** Dynamic max climbable slope angle (deg) on groomed snow at full carving speed. */
+  readonly snowWallMaxSlopeDeg: number;
+  /** Speed (m/s) where groomed-snow dynamic slope support begins ramping above 52 deg. */
+  readonly snowWallMinSpeedMps: number;
+  /** Speed (m/s) where groomed-snow dynamic slope support reaches `snowWallMaxSlopeDeg`. */
+  readonly snowWallFullSpeedMps: number;
+  /** Strict max climbable slope angle (deg) on rock surfaces (never boosted by speed). */
+  readonly rockMaxSlopeDeg: number;
+  /** Minimum `uphillCarveScale` preserved when carving diagonally up a steep groomed snow wall at speed. */
+  readonly snowWallCarveFloor: number;
 }
 
 export const SKI_FEEL_TUNING: SkiFeelTuning = {
@@ -184,6 +209,11 @@ export const SKI_FEEL_TUNING: SkiFeelTuning = {
   landingPisteWipeoutMps: 36.0,
   landingHardStumbleMps: 16.0,
   landingHardWipeoutMps: 24.0,
+  snowWallMaxSlopeDeg: 70,
+  snowWallMinSpeedMps: 10.0,
+  snowWallFullSpeedMps: 17.0,
+  rockMaxSlopeDeg: 42,
+  snowWallCarveFloor: 0.45,
 };
 
 /**
@@ -475,6 +505,30 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
       rr?.airliftRecoverSpeedMps,
       RECOVERY_AND_RESCUE_TUNING.airliftRecoverSpeedMps,
     ),
+    chasmEarlyWipeoutDropM: positiveFiniteOr(
+      rr?.chasmEarlyWipeoutDropM,
+      RECOVERY_AND_RESCUE_TUNING.chasmEarlyWipeoutDropM,
+    ),
+    steepRockFallSlopeDeg: clampFinite(
+      rr?.steepRockFallSlopeDeg,
+      30,
+      75,
+      RECOVERY_AND_RESCUE_TUNING.steepRockFallSlopeDeg,
+    ),
+    steepRockSlipDelaySec: nonNegativeFiniteOr(
+      rr?.steepRockSlipDelaySec,
+      RECOVERY_AND_RESCUE_TUNING.steepRockSlipDelaySec,
+    ),
+    canyonFallSpeedRetention: clampFinite(
+      rr?.canyonFallSpeedRetention,
+      0,
+      1,
+      RECOVERY_AND_RESCUE_TUNING.canyonFallSpeedRetention,
+    ),
+    canyonFallTumbleSec: positiveFiniteOr(
+      rr?.canyonFallTumbleSec,
+      RECOVERY_AND_RESCUE_TUNING.canyonFallTumbleSec,
+    ),
   };
 
   const sf = overrides.skiFeel;
@@ -508,6 +562,32 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     0.95,
     SKI_FEEL_TUNING.brakeDriftFactor,
   );
+  const snowWallMaxSlopeDeg = clampFinite(
+    sf?.snowWallMaxSlopeDeg,
+    52,
+    74,
+    SKI_FEEL_TUNING.snowWallMaxSlopeDeg,
+  );
+  const snowWallMinSpeedMps = nonNegativeFiniteOr(
+    sf?.snowWallMinSpeedMps,
+    SKI_FEEL_TUNING.snowWallMinSpeedMps,
+  );
+  const snowWallFullSpeedMps = Math.max(
+    snowWallMinSpeedMps,
+    positiveFiniteOr(sf?.snowWallFullSpeedMps, SKI_FEEL_TUNING.snowWallFullSpeedMps),
+  );
+  const rockMaxSlopeDeg = clampFinite(
+    sf?.rockMaxSlopeDeg,
+    30,
+    52,
+    SKI_FEEL_TUNING.rockMaxSlopeDeg,
+  );
+  const snowWallCarveFloor = clampFinite(
+    sf?.snowWallCarveFloor,
+    0,
+    1,
+    SKI_FEEL_TUNING.snowWallCarveFloor,
+  );
   const skiFeel: SkiFeelTuning = {
     gravityMps2: positiveFiniteOr(sf?.gravityMps2, SKI_FEEL_TUNING.gravityMps2),
     baseTurnRateRadPerSec: positiveFiniteOr(
@@ -530,6 +610,11 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     landingPisteWipeoutMps,
     landingHardStumbleMps,
     landingHardWipeoutMps,
+    snowWallMaxSlopeDeg,
+    snowWallMinSpeedMps,
+    snowWallFullSpeedMps,
+    rockMaxSlopeDeg,
+    snowWallCarveFloor,
   };
 
   return {

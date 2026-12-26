@@ -1,6 +1,6 @@
 import type JoltNS from 'jolt-physics/wasm';
 import { getHazardDef } from '../../content/hazards';
-import { clamp } from '../../core/math';
+import { clamp, degToRad } from '../../core/math';
 import { SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
 import {
   createTerrainGridSampleOut,
@@ -66,6 +66,8 @@ const ADAPTIVE_CURV_1M_IN_M = 0.07;
 // 2D gradient magnitude threshold on fine 0.5m grid for steep-slope listener activation (> 40 deg at ANY angle)
 const STEEP_GRAD_SQ_05M = 0.176; // (0.5 * tan(40 deg))^2
 const MIN_WALL_IMPACT_SPEED_MPS = 0.25;
+const MIN_DYNAMIC_SLOPE_RAD = degToRad(30);
+const MAX_DYNAMIC_SLOPE_RAD = degToRad(74);
 
 const INIT_COARSE_N = 17;
 
@@ -211,6 +213,8 @@ export class JoltContactSolver implements WorldContactSolver {
   private activeCollideCreatures = true;
   private activeIsWipeoutTumble = false;
   private activeSkierPosY = 0;
+  private activeMaxSlopeAngleRad = MAX_CLIMBABLE_SLOPE_RAD;
+  private activeCosMaxSlope = COS_MAX_CLIMBABLE_SLOPE;
   private preStepVelX = 0;
   private preStepVelY = 0;
   private preStepVelZ = 0;
@@ -411,7 +415,7 @@ export class JoltContactSolver implements WorldContactSolver {
       impactSpeed: number,
     ): void => {
       if (kindCode === KIND_TERRAIN) {
-        if (ny >= COS_MAX_CLIMBABLE_SLOPE) return;
+        if (ny >= this.activeCosMaxSlope) return;
         if (!out.wallHit || impactSpeed >= out.wallImpactSpeed) {
           out.wallHit = true;
           out.wallNormalX = nx;
@@ -502,7 +506,7 @@ export class JoltContactSolver implements WorldContactSolver {
 
       const nBase = normPtr >> 2;
       const ny = heapF32[nBase + 1]!;
-      if (kindCode === KIND_TERRAIN && ny >= COS_MAX_CLIMBABLE_SLOPE) return;
+      if (kindCode === KIND_TERRAIN && ny >= this.activeCosMaxSlope) return;
 
       const nx = heapF32[nBase]!;
       const nz = heapF32[nBase + 2]!;
@@ -695,6 +699,16 @@ export class JoltContactSolver implements WorldContactSolver {
   stepCharacter(req: WorldMoveRequest, out: WorldMoveResult): void {
     if (this.disposed) return;
 
+    const rawReqMax = Number.isFinite(req.maxSlopeAngleRad)
+      ? req.maxSlopeAngleRad
+      : MAX_CLIMBABLE_SLOPE_RAD;
+    const reqMax = clamp(rawReqMax, MIN_DYNAMIC_SLOPE_RAD, MAX_DYNAMIC_SLOPE_RAD);
+    if (Math.abs(reqMax - this.activeMaxSlopeAngleRad) > 1e-5) {
+      this.character.SetMaxSlopeAngle(reqMax);
+      this.activeMaxSlopeAngleRad = reqMax;
+      this.activeCosMaxSlope = Math.cos(reqMax);
+    }
+
     if (req.syncPositionFirst) {
       this.scratchRVec3.Set(req.posX, req.posY, req.posZ);
       this.character.SetPosition(this.scratchRVec3);
@@ -788,7 +802,7 @@ export class JoltContactSolver implements WorldContactSolver {
         if (this.bodyKindByIndex[bIdx] !== KIND_TERRAIN) continue;
         const sn = c.mSurfaceNormal;
         const sny = sn.GetY();
-        if (sny < COS_MAX_CLIMBABLE_SLOPE) {
+        if (sny < this.activeCosMaxSlope) {
           const snx = sn.GetX();
           const snz = sn.GetZ();
           const closing = Math.max(0, -(req.velX * snx + req.velY * sny + req.velZ * snz));
@@ -827,7 +841,7 @@ export class JoltContactSolver implements WorldContactSolver {
         out.groundPoolIndex = -1;
       }
 
-      if (out.groundNormalY < COS_MAX_CLIMBABLE_SLOPE) {
+      if (out.groundNormalY < this.activeCosMaxSlope) {
         out.isSupported = false;
         out.onSteepGround = true;
       }
@@ -978,6 +992,11 @@ export class JoltContactSolver implements WorldContactSolver {
     this.lastStructureCount = -1;
     this.hasNearbyObstacle = false;
     this.patchHasSteepSlope = false;
+    if (Math.abs(this.activeMaxSlopeAngleRad - MAX_CLIMBABLE_SLOPE_RAD) > 1e-5) {
+      this.character.SetMaxSlopeAngle(MAX_CLIMBABLE_SLOPE_RAD);
+    }
+    this.activeMaxSlopeAngleRad = MAX_CLIMBABLE_SLOPE_RAD;
+    this.activeCosMaxSlope = COS_MAX_CLIMBABLE_SLOPE;
     this.runtime.physicsSystem.OptimizeBroadPhase();
   }
 
