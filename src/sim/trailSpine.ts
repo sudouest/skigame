@@ -23,11 +23,6 @@ import type {
 import {
   createSpineFrameOut,
   createSpineProjectionOut,
-  GLACIAL_ICE_ARCH_DIMS,
-  OVERHANG_OPEN_SIDE_BOTH,
-  OVERHANG_OPEN_SIDE_NEG_X,
-  OVERHANG_OPEN_SIDE_POS_X,
-  TIMBER_SNOW_SHED_DIMS,
   type CampaignTreeConfig,
   type PisteHeightOut,
   type RibbonPointOut,
@@ -1110,8 +1105,7 @@ export function createConvergentSideSpurPolyline(
   const initialPeakOffsetM = params.initialPeakOffsetM ?? SIDE_SPUR_DEFAULT_PEAK_OFFSET_M;
   const peakDeltaYM = params.peakDeltaYM ?? 0;
   const bankingFactor = params.bankingFactor ?? parent.stage.terrain.bankingFactor;
-  const flattenSpurBank =
-    params.spurTheme === 'treeHalfpipe' || params.spurTheme === 'shedShortcut';
+  const flattenSpurBank = params.spurTheme === 'treeHalfpipe';
 
   parent.sampleSpineFrame(parentStartS, SPUR_START_FRAME_SCRATCH);
   parent.sampleSpineFrame(parentStartS + 0.5 * spanLp, SPUR_MID_FRAME_SCRATCH);
@@ -1485,17 +1479,6 @@ export type StageRolledTerrainFeature =
       readonly startS: number;
       readonly endS: number;
       readonly sideSign: -1 | 1;
-    }
-  | {
-      readonly kind: 'snowShed';
-      readonly startS: number;
-      readonly endS: number;
-      readonly openSideMask: number;
-    }
-  | {
-      readonly kind: 'iceArch';
-      readonly startS: number;
-      readonly endS: number;
     };
 
 export interface TrailSpineConfig {
@@ -1689,8 +1672,6 @@ export class TrailSpine implements SpineView {
     | 'bankedBerm'
     | 'splitShelf'
     | 'snowBridge'
-    | 'snowShed'
-    | 'iceArch'
     | 'powderGully';
   readonly featureStartS: number;
   readonly featureEndS: number;
@@ -1698,7 +1679,6 @@ export class TrailSpine implements SpineView {
   readonly featureOffsetX: number;
   readonly featureWithJumpOption: boolean;
   readonly featureStartOnJumpLine: boolean;
-  readonly featureOpenSideMask: number;
   private readonly endYawRad: number;
   private readonly endPitchRad: number;
   private readonly endHalfWidthValue: number;
@@ -1892,36 +1872,17 @@ export class TrailSpine implements SpineView {
         this.pisteFeatureKind = 'halfpipe';
         this.featureStartS = this.spurReliefStartS;
         this.featureEndS = this.spurReliefEndS;
-        this.featureOpenSideMask = 0;
       } else if (this.spurTheme === 'powderGully') {
         this.pisteFeatureKind = 'powderGully';
         this.featureStartS = this.spurReliefStartS;
         this.featureEndS = this.spurReliefEndS;
-        this.featureOpenSideMask = 0;
-      } else if (this.spurTheme === 'shedShortcut') {
-        const isIcyStage =
-          config.stage.id === 'icy-black' || config.stage.id === 'blizzard-ridge';
-        const dims = isIcyStage ? GLACIAL_ICE_ARCH_DIMS : TIMBER_SNOW_SHED_DIMS;
-        const midS = 0.5 * (this.spurReliefStartS + this.spurReliefEndS);
-        this.pisteFeatureKind = isIcyStage ? 'iceArch' : 'snowShed';
-        this.featureStartS = Math.max(this.spurReliefStartS + 4, midS - dims.halfLength);
-        this.featureEndS = Math.min(this.spurReliefEndS - 4, midS + dims.halfLength);
-        this.featureOpenSideMask = isIcyStage
-          ? OVERHANG_OPEN_SIDE_BOTH
-          : this.sideSpurSideSign > 0
-            ? OVERHANG_OPEN_SIDE_NEG_X
-            : OVERHANG_OPEN_SIDE_POS_X;
       } else {
         this.pisteFeatureKind = 'none';
         this.featureStartS = 0;
         this.featureEndS = 0;
-        this.featureOpenSideMask = 0;
       }
     } else if (terrainExperiment !== null) {
-      const isRootOnlyFeature =
-        terrainExperiment.kind === 'snowBridge' ||
-        terrainExperiment.kind === 'snowShed' ||
-        terrainExperiment.kind === 'iceArch';
+      const isRootOnlyFeature = terrainExperiment.kind === 'snowBridge';
       const canApplyPisteFeature =
         !this.isGoalStage &&
         !this.isLevelEntry &&
@@ -1946,14 +1907,6 @@ export class TrailSpine implements SpineView {
         this.featureStartS = 72;
         this.featureEndS = 100;
         this.featureHighSign = 1;
-      } else if (this.pisteFeatureKind === 'snowShed') {
-        this.featureStartS = 62;
-        this.featureEndS = 62 + TIMBER_SNOW_SHED_DIMS.halfLength * 2;
-        this.featureHighSign = 1;
-      } else if (this.pisteFeatureKind === 'iceArch') {
-        this.featureStartS = 68;
-        this.featureEndS = 68 + GLACIAL_ICE_ARCH_DIMS.halfLength * 2;
-        this.featureHighSign = 1;
       } else {
         this.featureStartS = 0;
         this.featureEndS = 0;
@@ -1963,22 +1916,10 @@ export class TrailSpine implements SpineView {
         this.featureOffsetX = terrainExperiment.offsetX ?? -4.8;
         this.featureWithJumpOption = terrainExperiment.withJumpOption ?? true;
         this.featureStartOnJumpLine = Boolean(terrainExperiment.startOnJumpLine);
-        this.featureOpenSideMask = 0;
-      } else if (this.pisteFeatureKind === 'snowShed' && terrainExperiment.kind === 'snowShed') {
-        this.featureOffsetX = 0;
-        this.featureWithJumpOption = false;
-        this.featureStartOnJumpLine = false;
-        this.featureOpenSideMask = terrainExperiment.openSideMask ?? OVERHANG_OPEN_SIDE_POS_X;
-      } else if (this.pisteFeatureKind === 'iceArch') {
-        this.featureOffsetX = 0;
-        this.featureWithJumpOption = false;
-        this.featureStartOnJumpLine = false;
-        this.featureOpenSideMask = OVERHANG_OPEN_SIDE_BOTH;
       } else {
         this.featureOffsetX = 0;
         this.featureWithJumpOption = false;
         this.featureStartOnJumpLine = false;
-        this.featureOpenSideMask = 0;
       }
     } else {
       const sf = config.stageTerrainFeature ?? null;
@@ -1990,7 +1931,6 @@ export class TrailSpine implements SpineView {
       let fHighSign: -1 | 1 = 1;
       let fOffsetX = 0;
       let fJump = false;
-      let fOpenMask = 0;
 
       if (eligibleBase && !blockedByDivider) {
         if (sf.kind === 'halfpipe' && this.length >= 220) {
@@ -2020,28 +1960,6 @@ export class TrailSpine implements SpineView {
             fOffsetX = sf.sideSign * clamp(baseHalfWidth - 6.0, 3.4, 4.8);
             fJump = true;
           }
-        } else if (
-          sf.kind === 'snowShed' &&
-          this.length >= 220 &&
-          sf.startS >= 72 &&
-          sf.endS <= this.length - 80 &&
-          sf.endS > sf.startS + 10
-        ) {
-          appliedKind = 'snowShed';
-          fStart = sf.startS;
-          fEnd = sf.endS;
-          fOpenMask = sf.openSideMask;
-        } else if (
-          sf.kind === 'iceArch' &&
-          this.length >= 220 &&
-          sf.startS >= 72 &&
-          sf.endS <= this.length - 80 &&
-          sf.endS > sf.startS + 10
-        ) {
-          appliedKind = 'iceArch';
-          fStart = sf.startS;
-          fEnd = sf.endS;
-          fOpenMask = OVERHANG_OPEN_SIDE_BOTH;
         }
       }
 
@@ -2052,7 +1970,6 @@ export class TrailSpine implements SpineView {
       this.featureOffsetX = fOffsetX;
       this.featureWithJumpOption = fJump;
       this.featureStartOnJumpLine = false;
-      this.featureOpenSideMask = fOpenMask;
     }
 
     let minX = config.startPosX;
@@ -2094,10 +2011,7 @@ export class TrailSpine implements SpineView {
 
       // Generate smooth S-curve curvature lobes directly into shared build context
       const ctx = SPINE_BUILD_CTX;
-      const isStraightFeatureKind =
-        this.pisteFeatureKind === 'snowBridge' ||
-        this.pisteFeatureKind === 'snowShed' ||
-        this.pisteFeatureKind === 'iceArch';
+      const isStraightFeatureKind = this.pisteFeatureKind === 'snowBridge';
       const isStraightFeatureRoot = terrainExperiment !== null && isStraightFeatureKind;
       const useLocalStraightNotch = !isStraightFeatureRoot && isStraightFeatureKind;
       const isForcedBermRoot =
@@ -2109,11 +2023,7 @@ export class TrailSpine implements SpineView {
         this.startDistanceM === 0;
       ctx.forceCurveOverride = isForcedBermRoot || isStraightFeatureRoot;
       ctx.hasStraightFeatureSpan = useLocalStraightNotch;
-      ctx.straightSpanStartS = useLocalStraightNotch
-        ? this.pisteFeatureKind === 'snowBridge'
-          ? Math.max(76, this.featureStartS - 20)
-          : this.featureStartS
-        : 0;
+      ctx.straightSpanStartS = useLocalStraightNotch ? Math.max(76, this.featureStartS - 20) : 0;
       ctx.straightSpanEndS = useLocalStraightNotch ? this.featureEndS : 0;
       if (isStraightFeatureRoot) {
         ctx.lobeCount = 0;
@@ -3588,11 +3498,6 @@ export class TrailSpine implements SpineView {
       const approachFlat =
         smootherstep(s0 - 32, s0 - 10, s) * (1 - smootherstep(s1 + 4, s1 + 14, s));
       bumpDamp = 1 - approachFlat;
-    } else if (this.pisteFeatureKind === 'snowShed' || this.pisteFeatureKind === 'iceArch') {
-      const flatEnv =
-        smootherstep(this.featureStartS - 12, this.featureStartS - 2, s) *
-        (1 - smootherstep(this.featureEndS + 2, this.featureEndS + 12, s));
-      bumpDamp = 1 - flatEnv;
     }
 
     const waveEnv = this.isSideSpur ? spurReliefRamp : seamEnv;

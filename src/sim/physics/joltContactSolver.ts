@@ -2,21 +2,11 @@ import type JoltNS from 'jolt-physics/wasm';
 import { getHazardDef } from '../../content/hazards';
 import { clamp, degToRad } from '../../core/math';
 import {
-  computeColonnadePostZOffsets,
   createTerrainGridSampleOut,
   DECK_MIN_GUARDRAIL_HEIGHT_M,
   DECK_MIN_SLAB_THICKNESS_M,
-  GLACIAL_ICE_ARCH_DEF_ID,
-  GLACIAL_ICE_ARCH_DIMS,
-  GLACIAL_ICE_ARCH_SIDE_BAY_HALF_LENGTH_M,
-  GLACIAL_ICE_ARCH_SPRING_HEIGHT_M,
-  OVERHANG_OPEN_SIDE_NEG_X,
-  OVERHANG_OPEN_SIDE_POS_X,
   SNOW_BRIDGE_APRON_DROP_M,
   SNOW_BRIDGE_APRON_FLARE_M,
-  SNOW_SHED_MIN_ROOF_THICKNESS_M,
-  TIMBER_SNOW_SHED_DIMS,
-  TIMBER_SNOW_SHED_ROOF_RISE_M,
   type SpineForkMeta,
   type SpineView,
   type TerrainFieldView,
@@ -26,7 +16,6 @@ import {
   MAX_CREATURES,
   MAX_DECKS,
   MAX_HAZARDS,
-  MAX_OVERHANGS,
   MAX_RAMPS,
   MAX_STRUCTURES,
   type EntityPools,
@@ -102,7 +91,6 @@ const KIND_CREATURE = 4;
 const KIND_FORK_BUMPER = 5;
 const KIND_STRUCTURE = 6;
 const KIND_DECK = 7;
-const KIND_OVERHANG = 8;
 
 const KIND_TABLE: readonly ContactBodyKind[] = [
   'none',
@@ -113,7 +101,6 @@ const KIND_TABLE: readonly ContactBodyKind[] = [
   'forkBumper',
   'structure',
   'deck',
-  'overhang',
 ];
 
 const FORK_BUMPER_CLEARANCE_Y_M = 1.65;
@@ -211,7 +198,6 @@ export class JoltContactSolver implements WorldContactSolver {
   private readonly creatureSlotToBubble = new Int32Array(MAX_CREATURES).fill(-1);
   private readonly structureSlotToBubble = new Int32Array(MAX_STRUCTURES).fill(-1);
   private readonly deckSlotToBubble = new Int32Array(MAX_DECKS).fill(-1);
-  private readonly overhangSlotToBubble = new Int32Array(MAX_OVERHANGS).fill(-1);
   private forkBumperBubbleSlot = -1;
   private forkBumperLastX = NaN;
   private forkBumperLastY = NaN;
@@ -224,7 +210,6 @@ export class JoltContactSolver implements WorldContactSolver {
   private lastCreatureCount = -1;
   private lastStructureCount = -1;
   private lastDeckCount = -1;
-  private lastOverhangCount = -1;
   private prunedBodiesRemoved = 0;
   private hasNearbyObstacle = false;
   private patchHasSteepSlope = false;
@@ -411,8 +396,7 @@ export class JoltContactSolver implements WorldContactSolver {
         kindCode === KIND_TERRAIN ||
         kindCode === KIND_RAMP ||
         kindCode === KIND_STRUCTURE ||
-        kindCode === KIND_DECK ||
-        kindCode === KIND_OVERHANG
+        kindCode === KIND_DECK
       ) {
         return true;
       }
@@ -453,19 +437,6 @@ export class JoltContactSolver implements WorldContactSolver {
           out.wallNormalY = ny;
           out.wallNormalZ = nz;
           out.wallImpactSpeed = Math.max(out.wallImpactSpeed, impactSpeed);
-        }
-      } else if (kindCode === KIND_OVERHANG) {
-        if (ny < -0.5) {
-          // Downward-facing overhang soffit/ceiling contact clips velY smoothly and NEVER triggers wallHit
-          out.ceilingHit = true;
-        } else if (ny < this.activeCosMaxSlope && impactSpeed > MIN_WALL_IMPACT_SPEED_MPS) {
-          if (!out.wallHit || impactSpeed >= out.wallImpactSpeed) {
-            out.wallHit = true;
-            out.wallNormalX = nx;
-            out.wallNormalY = ny;
-            out.wallNormalZ = nz;
-            out.wallImpactSpeed = Math.max(out.wallImpactSpeed, impactSpeed);
-          }
         }
       }
       // Note: KIND_DECK is explicitly excluded from out.wallHit so >= 0.55m bridge curbs guide smoothly!
@@ -651,13 +622,12 @@ export class JoltContactSolver implements WorldContactSolver {
       );
     }
 
-    // 2. Sync active 50-60m static body bubble (hazards, ramps, structures, decks, overhangs)
+    // 2. Sync active 50-60m static body bubble (hazards, ramps, structures, decks)
     const poolCountChanged =
       pools.hazards.count !== this.lastHazardCount ||
       pools.ramps.count !== this.lastRampCount ||
       pools.structures.count !== this.lastStructureCount ||
-      pools.decks.count !== this.lastDeckCount ||
-      pools.overhangs.count !== this.lastOverhangCount;
+      pools.decks.count !== this.lastDeckCount;
     const dxB = skierX - this.lastBubbleSyncX;
     const dzB = skierZ - this.lastBubbleSyncZ;
     if (
@@ -672,7 +642,6 @@ export class JoltContactSolver implements WorldContactSolver {
       this.lastRampCount = pools.ramps.count;
       this.lastStructureCount = pools.structures.count;
       this.lastDeckCount = pools.decks.count;
-      this.lastOverhangCount = pools.overhangs.count;
     }
 
     // 3. Always sync patrolling creature bubble (bears can approach a stationary skier)
@@ -778,7 +747,6 @@ export class JoltContactSolver implements WorldContactSolver {
     out.wallNormalY = 1;
     out.wallNormalZ = 0;
     out.wallImpactSpeed = 0;
-    out.ceilingHit = false;
     out.contactCount = 0;
 
     const needListener = this.hasNearbyObstacle || this.patchHasSteepSlope || req.isWipeoutTumble;
@@ -984,10 +952,6 @@ export class JoltContactSolver implements WorldContactSolver {
         map = this.deckSlotToBubble;
         if (this.lastDeckCount > 0) this.lastDeckCount--;
         break;
-      case 'overhang':
-        map = this.overhangSlotToBubble;
-        if (this.lastOverhangCount > 0) this.lastOverhangCount--;
-        break;
     }
     const remSlot = map[removedIdx]!;
     if (remSlot >= 0) {
@@ -1023,9 +987,6 @@ export class JoltContactSolver implements WorldContactSolver {
     if (this.lastDeckCount > pools.decks.count) {
       this.lastDeckCount = pools.decks.count;
     }
-    if (this.lastOverhangCount > pools.overhangs.count) {
-      this.lastOverhangCount = pools.overhangs.count;
-    }
     if (this.prunedBodiesRemoved > 0) {
       this.prunedBodiesRemoved = 0;
       this.runtime.physicsSystem.OptimizeBroadPhase();
@@ -1055,7 +1016,6 @@ export class JoltContactSolver implements WorldContactSolver {
     this.lastCreatureCount = -1;
     this.lastStructureCount = -1;
     this.lastDeckCount = -1;
-    this.lastOverhangCount = -1;
     this.hasNearbyObstacle = false;
     this.patchHasSteepSlope = false;
     if (Math.abs(this.activeMaxSlopeAngleRad - MAX_CLIMBABLE_SLOPE_RAD) > 1e-5) {
@@ -1703,7 +1663,6 @@ export class JoltContactSolver implements WorldContactSolver {
     }
 
     this.syncDecks(skierX, skierZ, pools);
-    this.syncOverhangs(skierX, skierZ, pools);
   }
 
   private syncDecks(skierX: number, skierZ: number, pools: EntityPools): void {
@@ -1737,54 +1696,6 @@ export class JoltContactSolver implements WorldContactSolver {
         decks.posX[i]!,
         decks.posY[i]!,
         decks.posZ[i]!,
-        0,
-        this.scratchQuat,
-        this.jolt.EMotionType_Static,
-        this.worldSlot.staticLayer,
-        boundR,
-      );
-    }
-  }
-
-  private syncOverhangs(skierX: number, skierZ: number, pools: EntityPools): void {
-    const overhangs = pools.overhangs;
-    for (let i = 0; i < overhangs.count; i++) {
-      const hw = Math.max(1.0, overhangs.halfWidth[i]!);
-      const hl = Math.max(1.0, overhangs.halfLength[i]!);
-      const clearH = Math.max(2.5, overhangs.clearanceHeight[i]!);
-      const roofT = Math.max(SNOW_SHED_MIN_ROOF_THICKNESS_M, overhangs.roofThickness[i]!);
-      const openSideMask = overhangs.openSideMask[i]!;
-      const boundR = Math.hypot(hw + 1.5, hl + 1.5);
-      const enterR = BUBBLE_ENTER_RADIUS_M + boundR;
-      const exitR = BUBBLE_EXIT_RADIUS_M + boundR;
-      if (
-        !this.shouldSpawnBubbleSlot(
-          this.overhangSlotToBubble,
-          i,
-          overhangs.posX[i]! - skierX,
-          overhangs.posZ[i]! - skierZ,
-          enterR * enterR,
-          exitR * exitR,
-        )
-      ) {
-        continue;
-      }
-      const shape = this.getOrCreateOverhangCompoundShape(
-        overhangs.defIds[i]!,
-        hw,
-        hl,
-        clearH,
-        roofT,
-        openSideMask,
-      );
-      this.setQuatFromYawPitch(overhangs.yawRad[i]!, overhangs.pitchRad[i]!, this.scratchQuat);
-      this.overhangSlotToBubble[i] = this.addBubbleBody(
-        KIND_OVERHANG,
-        i,
-        shape,
-        overhangs.posX[i]!,
-        overhangs.posY[i]!,
-        overhangs.posZ[i]!,
         0,
         this.scratchQuat,
         this.jolt.EMotionType_Static,
@@ -2006,7 +1917,6 @@ export class JoltContactSolver implements WorldContactSolver {
     this.creatureSlotToBubble.fill(-1);
     this.structureSlotToBubble.fill(-1);
     this.deckSlotToBubble.fill(-1);
-    this.overhangSlotToBubble.fill(-1);
     this.forkBumperBubbleSlot = -1;
     this.forkBumperLastX = NaN;
     this.lastBubbleSyncX = NaN;
@@ -2016,7 +1926,6 @@ export class JoltContactSolver implements WorldContactSolver {
     this.lastCreatureCount = -1;
     this.lastStructureCount = -1;
     this.lastDeckCount = -1;
-    this.lastOverhangCount = -1;
     this.prunedBodiesRemoved = 0;
     this.hasNearbyObstacle = false;
   }
@@ -2130,7 +2039,6 @@ export class JoltContactSolver implements WorldContactSolver {
         py: number,
         pz: number,
         rx?: number,
-        rz?: number,
       ) => void,
     ) => void,
   ): JoltNS.Shape {
@@ -2151,7 +2059,6 @@ export class JoltContactSolver implements WorldContactSolver {
         py: number,
         pz: number,
         rx = 0,
-        rz = 0,
       ): void => {
         const subShape = this.getOrCreateOrientedBoxShape(
           Math.max(0.05, hx),
@@ -2162,9 +2069,6 @@ export class JoltContactSolver implements WorldContactSolver {
         if (rx !== 0) {
           const hr = rx * 0.5;
           rot.Set(Math.sin(hr), 0, 0, Math.cos(hr));
-        } else if (rz !== 0) {
-          const hr = rz * 0.5;
-          rot.Set(0, 0, Math.sin(hr), Math.cos(hr));
         } else {
           rot.Set(0, 0, 0, 1);
         }
@@ -2228,9 +2132,9 @@ export class JoltContactSolver implements WorldContactSolver {
         const midZ = hl + 0.5 * apronLength - apronHalfT * sinA;
 
         // +Z entry apron (tilted downward along +Z -> rx = +alpha)
-        addBox(apronHalfW, apronHalfT, slopeLen * 0.5, 0, midY, midZ, alpha, 0);
+        addBox(apronHalfW, apronHalfT, slopeLen * 0.5, 0, midY, midZ, alpha);
         // -Z exit apron (tilted downward along -Z -> rx = -alpha)
-        addBox(apronHalfW, apronHalfT, slopeLen * 0.5, 0, midY, -midZ, -alpha, 0);
+        addBox(apronHalfW, apronHalfT, slopeLen * 0.5, 0, midY, -midZ, -alpha);
       }
 
       // 3. Solid vertical guardrail curbs (>= 0.55 m tall above deck -> ny = 0 vertical guide face)
@@ -2243,130 +2147,6 @@ export class JoltContactSolver implements WorldContactSolver {
         const railHalfL = Math.max(0.25, hl - 0.3);
         addBox(railHalfW, railHalfH, railHalfL, -railCenterX, railCenterY, 0);
         addBox(railHalfW, railHalfH, railHalfL, railCenterX, railCenterY, 0);
-      }
-    });
-  }
-
-  /**
-   * Builds a solid `StaticCompoundShape` for an overhang structure (`timber_snow_shed` or
-   * `glacial_ice_arch`) from thick `>= 0.85 m` solid `BoxShape` slabs (never single-sided meshes!).
-   */
-  private getOrCreateOverhangCompoundShape(
-    defId: string,
-    halfWidth: number,
-    halfLength: number,
-    clearanceHeight: number,
-    roofThickness: number,
-    openSideMask: number,
-  ): JoltNS.Shape {
-    const effRoofT = Math.max(SNOW_SHED_MIN_ROOF_THICKNESS_M, roofThickness);
-    const key = `oh:${defId}:${Math.round(halfWidth * 1000)}:${Math.round(halfLength * 1000)}:${Math.round(clearanceHeight * 1000)}:${Math.round(effRoofT * 1000)}:${openSideMask}`;
-    return this.createCachedStaticCompound(key, `Overhang(${defId})`, (addBox) => {
-      const isIceArch = defId === GLACIAL_ICE_ARCH_DEF_ID;
-      const openNegX = (openSideMask & OVERHANG_OPEN_SIDE_NEG_X) !== 0;
-      const openPosX = (openSideMask & OVERHANG_OPEN_SIDE_POS_X) !== 0;
-
-      if (isIceArch) {
-        const pillarT = GLACIAL_ICE_ARCH_DIMS.pillarThickness;
-        const foundY = -GLACIAL_ICE_ARCH_DIMS.foundationDepth;
-        const springY = Math.min(GLACIAL_ICE_ARCH_SPRING_HEIGHT_M, clearanceHeight * 0.55);
-        const bayHalfL = Math.min(GLACIAL_ICE_ARCH_SIDE_BAY_HALF_LENGTH_M, halfLength * 0.62);
-        const clearHW = Math.max(
-          2.0,
-          halfWidth * (GLACIAL_ICE_ARCH_DIMS.clearHalfWidth / GLACIAL_ICE_ARCH_DIMS.halfWidth),
-        );
-        const halfRoofT = effRoofT * 0.5;
-        const roofHalfL = halfLength + 0.25;
-
-        // 1. 3-slab faceted vaulted ice roof (crown + 2 tilted haunches, all ny <= -0.78 < -0.5)
-        const crownHW = clearHW * 0.44;
-        addBox(crownHW, halfRoofT, roofHalfL, 0, clearanceHeight + halfRoofT, 0);
-
-        const haunchDx = clearHW - crownHW;
-        const haunchDy = Math.max(0.25, clearanceHeight - springY);
-        const haunchLen = Math.hypot(haunchDx, haunchDy) + 0.2;
-        const haunchAngle = Math.atan2(haunchDy, haunchDx);
-        const cosH = Math.cos(haunchAngle);
-        const sinH = Math.sin(haunchAngle);
-        const midXAbs = 0.5 * (crownHW + clearHW);
-        const midY = 0.5 * (clearanceHeight + springY);
-        // Right haunch (+X): slopes downward to +X -> rz = -haunchAngle, outward top normal (+sinH, +cosH)
-        addBox(
-          haunchLen * 0.5,
-          halfRoofT,
-          roofHalfL,
-          midXAbs + halfRoofT * sinH,
-          midY + halfRoofT * cosH,
-          0,
-          0,
-          -haunchAngle,
-        );
-        // Left haunch (-X): slopes downward to -X -> rz = +haunchAngle, outward top normal (-sinH, +cosH)
-        addBox(
-          haunchLen * 0.5,
-          halfRoofT,
-          roofHalfL,
-          -(midXAbs + halfRoofT * sinH),
-          midY + halfRoofT * cosH,
-          0,
-          0,
-          haunchAngle,
-        );
-
-        // 2. Corner buttress piers (leaving arched side bay open when side bit set) or solid walls
-        const pierH = springY + 0.55 - foundY;
-        const pierMidY = foundY + pierH * 0.5;
-        const pierLenZ = Math.max(2.6, halfLength - bayHalfL);
-        const pierCenterZ = bayHalfL + pierLenZ * 0.5;
-        for (const side of [-1, 1] as const) {
-          const isOpen = side < 0 ? openNegX : openPosX;
-          if (isOpen) {
-            addBox(pillarT * 0.5, pierH * 0.5, pierLenZ * 0.5, side * halfWidth, pierMidY, -pierCenterZ);
-            addBox(pillarT * 0.5, pierH * 0.5, pierLenZ * 0.5, side * halfWidth, pierMidY, pierCenterZ);
-          } else {
-            addBox(pillarT * 0.5, pierH * 0.5, halfLength, side * halfWidth, pierMidY, 0);
-          }
-        }
-        return;
-      }
-
-      // Timber snow shed: sloped heavy timber+snow roof (>= 0.85m thick) + retaining wall / 6m colonnade
-      const wallT = TIMBER_SNOW_SHED_DIMS.pillarThickness;
-      const foundY = -TIMBER_SNOW_SHED_DIMS.foundationDepth;
-      const rise = TIMBER_SNOW_SHED_ROOF_RISE_M;
-      const slopeDir = openNegX && !openPosX ? 1 : !openNegX && openPosX ? -1 : -1;
-      const slopeAngle = openNegX === openPosX ? 0 : Math.atan2(rise, Math.max(1.0, halfWidth * 2));
-      const cosS = Math.cos(slopeAngle);
-      const sinS = Math.sin(slopeAngle);
-      const halfRoofT = effRoofT * 0.5;
-      const eaveHalfW = (halfWidth + 1.15) / Math.max(0.5, cosS);
-      const roofHalfL = halfLength + 0.95;
-      const midSoffitY = clearanceHeight + (slopeAngle > 0 ? rise * 0.5 : 0);
-      // slopeDir === -1 means -X is uphill (high), +X is valley (low) -> rz = -slopeAngle
-      const rz = slopeDir < 0 ? -slopeAngle : slopeAngle;
-      const roofCx = (slopeDir < 0 ? 1 : -1) * halfRoofT * sinS;
-      const roofCy = midSoffitY + halfRoofT * cosS;
-      addBox(eaveHalfW, halfRoofT, roofHalfL, roofCx, roofCy, 0, 0, rz);
-
-      const postZs = computeColonnadePostZOffsets(halfLength, TIMBER_SNOW_SHED_DIMS.postSpacing);
-      for (const side of [-1, 1] as const) {
-        const isOpen = side < 0 ? openNegX : openPosX;
-        const sideTopY =
-          slopeAngle === 0
-            ? clearanceHeight
-            : side === slopeDir
-              ? clearanceHeight + rise
-              : clearanceHeight;
-        if (!isOpen) {
-          const wallH = sideTopY + 0.45 - foundY;
-          addBox(wallT * 0.5, wallH * 0.5, halfLength + 0.4, side * halfWidth, foundY + wallH * 0.5, 0);
-        } else {
-          const postH = sideTopY - foundY;
-          const postMidY = foundY + postH * 0.5;
-          for (let i = 0; i < postZs.length; i++) {
-            addBox(wallT * 0.5, postH * 0.5, wallT * 0.5, side * halfWidth, postMidY, postZs[i]!);
-          }
-        }
       }
     });
   }

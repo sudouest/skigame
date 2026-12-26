@@ -18,7 +18,6 @@ import {
   type HazardPoolView,
   type MountainColumnOut,
   type MountainSampleOut,
-  type OverhangPoolView,
   type PresentPoolView,
   type PushOffState,
   type RampPoolView,
@@ -469,26 +468,6 @@ function createEmptyDecksPool(): RideableDeckPoolView {
   };
 }
 
-function createEmptyOverhangsPool(): OverhangPoolView {
-  return {
-    count: 0,
-    capacity: 1,
-    defIds: [],
-    segmentIds: new Int32Array(0),
-    posX: new Float32Array(0),
-    posY: new Float32Array(0),
-    posZ: new Float32Array(0),
-    yawRad: new Float32Array(0),
-    pitchRad: new Float32Array(0),
-    halfWidth: new Float32Array(0),
-    halfLength: new Float32Array(0),
-    clearanceHeight: new Float32Array(0),
-    roofThickness: new Float32Array(0),
-    pillarThickness: new Float32Array(0),
-    openSideMask: new Uint8Array(0),
-  };
-}
-
 export function createStubEntityPools(overrides?: Partial<EntityPoolViews>): EntityPoolViews {
   return {
     hazards: overrides?.hazards ?? createEmptyHazardsPool(),
@@ -501,7 +480,6 @@ export function createStubEntityPools(overrides?: Partial<EntityPoolViews>): Ent
     structures: overrides?.structures ?? createEmptyStructuresPool(),
     slalomGates: overrides?.slalomGates ?? createEmptySlalomGatesPool(),
     decks: overrides?.decks ?? createEmptyDecksPool(),
-    overhangs: overrides?.overhangs ?? createEmptyOverhangsPool(),
   };
 }
 

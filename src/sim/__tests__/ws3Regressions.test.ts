@@ -537,7 +537,7 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
     expect(internal.activeBubbleIndices.length).toBe(9);
 
     const swapCb = (
-      kind: 'hazard' | 'ramp' | 'creature' | 'structure' | 'deck' | 'overhang',
+      kind: 'hazard' | 'ramp' | 'creature' | 'structure' | 'deck',
       removedIdx: number,
       movedFromIdx: number,
     ) => solver.onPoolSlotRemoved(kind, removedIdx, movedFromIdx);

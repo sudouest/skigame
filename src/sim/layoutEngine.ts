@@ -42,15 +42,9 @@ import {
   createSpineFrameOut,
   createSpineProjectionOut,
   DECK_SURFACE_PACKED,
-  GLACIAL_ICE_ARCH_DEF_ID,
-  GLACIAL_ICE_ARCH_DIMS,
-  OVERHANG_OPEN_SIDE_BOTH,
-  OVERHANG_OPEN_SIDE_POS_X,
   SNOW_BRIDGE_APRON_LENGTH_M,
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
   STRUCTURE_DROPS_ALL,
-  TIMBER_SNOW_SHED_DEF_ID,
-  TIMBER_SNOW_SHED_DIMS,
   type MountainFieldView,
   type MountainSampleOut,
   type PisteHeightOut,
@@ -656,20 +650,6 @@ export class LayoutEngine {
       }
     }
 
-    // 0a. Optional Timber Snow-Shed or Glacial Ice Arch overhang structure
-    if (
-      segment.spine.pisteFeatureKind === 'snowShed' ||
-      segment.spine.pisteFeatureKind === 'iceArch'
-    ) {
-      presentCount += this.placeOverhangAlongSpan(
-        segment,
-        segRng,
-        pools,
-        mountainField,
-        segSpines,
-      );
-    }
-
     // 0b. Superpipe active choreography: coping pennants, tilted wall gates, wall-carve gift arcs,
     // center split boulders aligned with safeX weave, and floor-clamped patrolling bears.
     if (segment.spine.pisteFeatureKind === 'halfpipe') {
@@ -1179,97 +1159,6 @@ export class LayoutEngine {
     );
   }
 
-  private placeOverhangAlongSpan(
-    segment: TrailSegment,
-    segRng: SeededRng,
-    pools: EntityPools,
-    mountainField: MountainFieldView | undefined,
-    segSpines: readonly SpineView[] | undefined,
-  ): number {
-    const isIceArch = segment.spine.pisteFeatureKind === 'iceArch';
-    const defId = isIceArch ? GLACIAL_ICE_ARCH_DEF_ID : TIMBER_SNOW_SHED_DEF_ID;
-    const dims = isIceArch ? GLACIAL_ICE_ARCH_DIMS : TIMBER_SNOW_SHED_DIMS;
-    const sStart = segment.spine.featureStartS;
-    const sEnd = segment.spine.featureEndS;
-    if (sEnd <= sStart + 4) return 0;
-
-    segment.sampleSpineFrame(sStart, this.scratchFrame);
-    const p0x = this.scratchFrame.posX;
-    const p0z = this.scratchFrame.posZ;
-    const p0y = mountainField
-      ? mountainField.evaluateHeight(p0x, p0z, segSpines)
-      : this.scratchFrame.posY;
-
-    segment.sampleSpineFrame(sEnd, this.scratchFrame);
-    const p1x = this.scratchFrame.posX;
-    const p1z = this.scratchFrame.posZ;
-    const p1y = mountainField
-      ? mountainField.evaluateHeight(p1x, p1z, segSpines)
-      : this.scratchFrame.posY;
-
-    const dx = p1x - p0x;
-    const dy = p1y - p0y;
-    const dz = p1z - p0z;
-    const horizLen = Math.hypot(dx, dz);
-    const yawRad = Math.atan2(-dx, -dz);
-    const pitchRad = Math.atan2(dy, Math.max(1e-4, horizLen));
-    const midX = 0.5 * (p0x + p1x);
-    const midZ = 0.5 * (p0z + p1z);
-    const midGroundY = mountainField
-      ? mountainField.evaluateHeight(midX, midZ, segSpines)
-      : 0.5 * (p0y + p1y);
-    const midY = Math.max(0.5 * (p0y + p1y), midGroundY);
-    const openSideMask =
-      segment.spine.featureOpenSideMask ||
-      (isIceArch ? OVERHANG_OPEN_SIDE_BOTH : OVERHANG_OPEN_SIDE_POS_X);
-
-    const ohIdx = pools.overhangs.add(
-      defId,
-      segment.id,
-      midX,
-      midY,
-      midZ,
-      yawRad,
-      pitchRad,
-      dims.halfWidth,
-      dims.halfLength,
-      dims.clearanceHeight,
-      dims.roofThickness,
-      dims.pillarThickness,
-      openSideMask,
-    );
-    if (ohIdx < 0) return 0;
-
-    let addedPresents = 0;
-    this.rampWindows.push({ startS: sStart - 12, endS: sEnd + 12 });
-    const giftFracs = isIceArch ? [0.25, 0.5, 0.75] : [0.2, 0.4, 0.6, 0.8];
-    for (let g = 0; g < giftFracs.length; g++) {
-      const gs = sStart + (sEnd - sStart) * giftFracs[g]!;
-      segment.sampleSpineFrame(gs, this.scratchFrame);
-      this.samplePlacementSurface(segment, gs, 0, mountainField, true, segSpines);
-      const giftId = segment.isSideSpur
-        ? g === 1 || g === 2
-          ? 'gift_deluxe'
-          : 'gift_rare'
-        : isIceArch
-          ? 'gift_rare'
-          : 'gift_classic';
-      const pIdx = pools.presents.add(
-        giftId,
-        segment.id,
-        this.scratchPlacement.posX,
-        this.scratchPlacement.posY,
-        this.scratchPlacement.posZ,
-        segRng.nextRange(0, Math.PI * 2),
-        this.scratchPlacement.normalX,
-        this.scratchPlacement.normalY,
-        this.scratchPlacement.normalZ,
-      );
-      if (pIdx >= 0) addedPresents++;
-    }
-    return addedPresents;
-  }
-
   private bakeSideSpur(
     spur: TrailSegment,
     pools: EntityPools,
@@ -1581,30 +1470,6 @@ export class LayoutEngine {
         );
         if (pIdx >= 0) presentCount++;
         ribbonIdx++;
-      }
-    } else if (theme === 'shedShortcut') {
-      presentCount += this.placeOverhangAlongSpan(spur, spurRng, pools, mountainField, segSpines);
-      // Lead-in & exit bonus gifts framing the snow-shed / ice-arch shortcut portals
-      const portalGifts = [
-        spur.spine.featureStartS - 8,
-        spur.spine.featureEndS + 8,
-      ];
-      for (let i = 0; i < portalGifts.length; i++) {
-        const gs = clamp(portalGifts[i]!, 24, spur.length - 20);
-        spur.sampleSpineFrame(gs, this.scratchFrame);
-        this.samplePlacementSurface(spur, gs, 0, mountainField, true, segSpines);
-        const pIdx = pools.presents.add(
-          'gift_rare',
-          spur.id,
-          this.scratchPlacement.posX,
-          this.scratchPlacement.posY,
-          this.scratchPlacement.posZ,
-          spurRng.nextRange(0, Math.PI * 2),
-          this.scratchPlacement.normalX,
-          this.scratchPlacement.normalY,
-          this.scratchPlacement.normalZ,
-        );
-        if (pIdx >= 0) presentCount++;
       }
     }
 

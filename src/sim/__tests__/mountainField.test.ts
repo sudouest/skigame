@@ -27,6 +27,11 @@ import {
   TrailWindow,
 } from '../trailWindow';
 
+const plainStageResolver = (id: string): StageDef | undefined => {
+  const def = getStageDef(id);
+  return def ? { ...def, terrainFeatures: undefined } : undefined;
+};
+
 describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
   it('enforces broad downhill fall-line invariant (|yaw| <= 60 deg, seam <= 48 deg, |k|*(hw+skirt) <= 0.4) across 65+ segments', () => {
     const trailWin = new TrailWindow(9001, 'icy-black');
@@ -497,7 +502,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const col = createMountainColumnOut();
 
     // 1. Icy Black: canyonWalls left (with rock normalY < 0.72), chasm right with farWallOffsetM=75
-    const winBlack = new TrailWindow(100, 'icy-black');
+    const winBlack = new TrailWindow(100, 'icy-black', undefined, plainStageResolver);
     const fieldBlack = new MountainField(winBlack);
     const frame = createSpineFrameOut();
     winBlack.curr.sampleSpineFrame(120, frame);
@@ -536,7 +541,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     expect(sample.heightY).toBeGreaterThan(frame.posY - 12);
 
     // 2. RollingHills + Outer Valley Funneling (> 110m off-piste)
-    const winBlue = new TrailWindow(200, 'sunny-blue');
+    const winBlue = new TrailWindow(200, 'sunny-blue', undefined, plainStageResolver);
     const fieldBlue = new MountainField(winBlue);
     winBlue.curr.sampleSpineFrame(120, frame);
     const bRightX = Math.cos(frame.yawRad);
@@ -828,10 +833,6 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const gorgeDef = getStageDef('granite-gorge')!;
 
     // Verify powder-bowl symmetric alpineBowl & granite-gorge symmetric canyonWalls
-    const plainStageResolver = (id: string): StageDef | undefined => {
-      const def = getStageDef(id);
-      return def ? { ...def, terrainFeatures: undefined } : undefined;
-    };
     const winPowder = new TrailWindow(41, 'powder-bowl', undefined, plainStageResolver);
     const fieldPowder = new MountainField(winPowder);
     const frame = createSpineFrameOut();

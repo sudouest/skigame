@@ -769,11 +769,8 @@ describe('content registries & invariants', () => {
     let totalBerm = 0;
     let totalShelf = 0;
     let totalBridge = 0;
-    let totalShed = 0;
-    let totalIceArch = 0;
     let totalTreePipe = 0;
     let totalPowderGully = 0;
-    let totalShedShortcut = 0;
 
     for (const stage of stages) {
       const tf = stage.terrainFeatures;
@@ -787,22 +784,16 @@ describe('content registries & invariants', () => {
       totalBerm += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.bankedBerm);
       totalShelf += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.splitShelf);
       totalBridge += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.snowBridge);
-      totalShed += sanitizeNonNegativeWeight(tf!.overhangWeights?.timberSnowShed);
-      totalIceArch += sanitizeNonNegativeWeight(tf!.overhangWeights?.glacialIceArch);
       totalTreePipe += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.treeHalfpipe);
       totalPowderGully += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.powderGully);
-      totalShedShortcut += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.shedShortcut);
     }
 
     expect(totalHalfpipe).toBeGreaterThan(0);
     expect(totalBerm).toBeGreaterThan(0);
     expect(totalShelf).toBeGreaterThan(0);
     expect(totalBridge).toBeGreaterThan(0);
-    expect(totalShed).toBeGreaterThan(0);
-    expect(totalIceArch).toBeGreaterThan(0);
     expect(totalTreePipe).toBeGreaterThan(0);
     expect(totalPowderGully).toBeGreaterThan(0);
-    expect(totalShedShortcut).toBeGreaterThan(0);
 
     // Goal Stage must never opt into terrain features
     expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();
@@ -813,11 +804,10 @@ describe('content registries & invariants', () => {
     expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: 1.2 })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: Number.NaN })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ pisteFeatureChance: Number.POSITIVE_INFINITY })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ overhangChance: -0.01 })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { halfpipe: -1 } })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { snowBridge: Number.NaN } })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ overhangWeights: { glacialIceArch: Number.POSITIVE_INFINITY } })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ sideSpurThemeWeights: { powderGully: -0.5 } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ sideSpurThemeWeights: { treeHalfpipe: Number.POSITIVE_INFINITY } })).toBe(false);
 
     expect(sanitizeNonNegativeWeight(undefined)).toBe(0);
     expect(sanitizeNonNegativeWeight(-2)).toBe(0);

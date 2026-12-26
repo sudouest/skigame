@@ -14,8 +14,6 @@ import { angleDelta, clamp, degToRad } from '../../core/math';
 import {
   createMutablePlayerIntent,
   createSpineFrameOut,
-  GLACIAL_ICE_ARCH_DEF_ID,
-  TIMBER_SNOW_SHED_DEF_ID,
 } from '../contracts';
 import { SkiSimulation } from '../skiSimulation';
 import type { TrailSegment } from '../trailSegment';
@@ -42,7 +40,7 @@ function assertSegmentAndSpurGeometry(seg: TrailSegment): void {
 
   // Mutual exclusion & conflict guards
   const kind = seg.spine.pisteFeatureKind;
-  if (kind === 'snowBridge' || kind === 'halfpipe' || kind === 'splitShelf' || kind === 'snowShed' || kind === 'iceArch') {
+  if (kind === 'snowBridge' || kind === 'halfpipe' || kind === 'splitShelf') {
     expect(seg.divider).toBeNull();
     expect(seg.length).toBeGreaterThanOrEqual(220);
   }
@@ -85,10 +83,9 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();
   });
 
-  it('spawns halfpipe, bankedBerm, splitShelf, snowBridge, timber_snow_shed, glacial_ice_arch, and all 3 SideSpur themes naturally across Endless & Campaign rollouts without conflicts', () => {
+  it('spawns halfpipe, bankedBerm, splitShelf, snowBridge, and both SideSpur themes naturally across Endless & Campaign rollouts without conflicts', () => {
     const seenFeatureKinds = new Set<string>();
     const seenDeckDefIds = new Set<string>();
-    const seenOverhangDefIds = new Set<string>();
     const seenSpurThemes = new Set<SideSpurTheme>();
     let checkedMainSegments = 0;
     let checkedLevelEntries = 0;
@@ -110,7 +107,6 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
       const inspectActiveWindow = (): void => {
         const st = sim.getState();
         const decks = st.entities.decks;
-        const overhangs = st.entities.overhangs;
         const segs = [tw.prev, tw.curr, tw.nextLeft, tw.nextCenter, tw.nextRight];
         for (const seg of segs) {
           if (!seg || checkedIds.has(seg.id)) continue;
@@ -119,7 +115,7 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
           assertSegmentAndSpurGeometry(seg);
           seenFeatureKinds.add(seg.spine.pisteFeatureKind);
 
-          // Verify matching entity pool backing for snowBridge decks & overhangs
+          // Verify matching entity pool backing for snowBridge decks
           let segDecks = 0;
           for (let i = 0; i < decks.count; i++) {
             if (decks.segmentIds[i] === seg.id) {
@@ -127,40 +123,15 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
               seenDeckDefIds.add(decks.defIds[i]!);
             }
           }
-          let segOverhangs = 0;
-          for (let i = 0; i < overhangs.count; i++) {
-            if (overhangs.segmentIds[i] === seg.id) {
-              segOverhangs++;
-              seenOverhangDefIds.add(overhangs.defIds[i]!);
-            }
-          }
           if (seg.spine.pisteFeatureKind === 'snowBridge') {
             expect(segDecks).toBe(1);
-            expect(segOverhangs).toBe(0);
-          } else if (
-            seg.spine.pisteFeatureKind === 'snowShed' ||
-            seg.spine.pisteFeatureKind === 'iceArch'
-          ) {
-            expect(segOverhangs).toBe(1);
-            expect(segDecks).toBe(0);
           } else {
             expect(segDecks).toBe(0);
-            expect(segOverhangs).toBe(0);
           }
 
           for (const spur of seg.sideSpurs) {
             if (spur.spurTheme) {
               seenSpurThemes.add(spur.spurTheme);
-            }
-            if (spur.spurTheme === 'shedShortcut') {
-              let spurOh = 0;
-              for (let i = 0; i < overhangs.count; i++) {
-                if (overhangs.segmentIds[i] === spur.id) {
-                  spurOh++;
-                  seenOverhangDefIds.add(overhangs.defIds[i]!);
-                }
-              }
-              expect(spurOh).toBe(1);
             }
           }
         }
@@ -228,19 +199,14 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     expect(checkedGoalStages).toBe(4);
     expect(campaignPlayableFeatures).toBeGreaterThan(0);
 
-    // Every single new feature & SideSpur theme spawned naturally with zero terrainExperiment override!
+    // Every single sculpted piste feature & SideSpur theme spawned naturally with zero terrainExperiment override!
     expect(seenFeatureKinds.has('halfpipe')).toBe(true);
     expect(seenFeatureKinds.has('bankedBerm')).toBe(true);
     expect(seenFeatureKinds.has('splitShelf')).toBe(true);
     expect(seenFeatureKinds.has('snowBridge')).toBe(true);
-    expect(seenFeatureKinds.has('snowShed')).toBe(true);
-    expect(seenFeatureKinds.has('iceArch')).toBe(true);
     expect(seenDeckDefIds.has(SNOW_BRIDGE_DEF_ID)).toBe(true);
-    expect(seenOverhangDefIds.has(TIMBER_SNOW_SHED_DEF_ID)).toBe(true);
-    expect(seenOverhangDefIds.has(GLACIAL_ICE_ARCH_DEF_ID)).toBe(true);
     expect(seenSpurThemes.has('treeHalfpipe')).toBe(true);
     expect(seenSpurThemes.has('powderGully')).toBe(true);
-    expect(seenSpurThemes.has('shedShortcut')).toBe(true);
   });
 
   it('traverses live-spawned terrain features cleanly along safeX with 0 feature/terrain wipeout traps', () => {
@@ -319,8 +285,6 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
       { kind: 'bankedBerm', forceCurveK: 0.011 },
       { kind: 'splitShelf', highSign: 1 },
       { kind: 'snowBridge', offsetX: -4.2, withJumpOption: true },
-      { kind: 'snowShed' },
-      { kind: 'iceArch' },
       { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
     ];
 

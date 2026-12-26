@@ -231,14 +231,10 @@ export const STAGE_POWDER_BOWL: StageDef = {
       splitShelf: 0.1,
       bankedBerm: 0.06,
     },
-    overhangWeights: {
-      timberSnowShed: 0.12,
-    },
     sideSpurChance: 0.55,
     sideSpurThemeWeights: {
-      powderGully: 0.5,
-      treeHalfpipe: 0.38,
-      shedShortcut: 0.12,
+      powderGully: 0.57,
+      treeHalfpipe: 0.43,
     },
   },
   forkTargets: ['sunny-blue', 'granite-gorge', 'icy-black'],
@@ -415,14 +411,10 @@ export const STAGE_SUNNY_BLUE: StageDef = {
       splitShelf: 0.06,
       snowBridge: 0.09,
     },
-    overhangWeights: {
-      timberSnowShed: 0.16,
-    },
     sideSpurChance: 0.55,
     sideSpurThemeWeights: {
-      treeHalfpipe: 0.42,
-      powderGully: 0.33,
-      shedShortcut: 0.25,
+      treeHalfpipe: 0.56,
+      powderGully: 0.44,
     },
   },
   forkTargets: ['powder-bowl', 'granite-gorge', 'icy-black'],
@@ -599,14 +591,10 @@ export const STAGE_GRANITE_GORGE: StageDef = {
       halfpipe: 0.06,
       splitShelf: 0.06,
     },
-    overhangWeights: {
-      timberSnowShed: 0.22,
-    },
     sideSpurChance: 0.6,
     sideSpurThemeWeights: {
-      treeHalfpipe: 0.48,
-      shedShortcut: 0.37,
-      powderGully: 0.15,
+      treeHalfpipe: 0.76,
+      powderGully: 0.24,
     },
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'icy-black', 'blizzard-ridge'],
@@ -786,15 +774,10 @@ export const STAGE_ICY_BLACK: StageDef = {
       halfpipe: 0.1,
       bankedBerm: 0.06,
     },
-    overhangWeights: {
-      glacialIceArch: 0.24,
-      timberSnowShed: 0.06,
-    },
     sideSpurChance: 0.65,
     sideSpurThemeWeights: {
-      shedShortcut: 0.45,
-      treeHalfpipe: 0.4,
-      powderGully: 0.15,
+      treeHalfpipe: 0.73,
+      powderGully: 0.27,
     },
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'blizzard-ridge'],
@@ -974,15 +957,10 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
       splitShelf: 0.08,
       halfpipe: 0.06,
     },
-    overhangWeights: {
-      timberSnowShed: 0.18,
-      glacialIceArch: 0.18,
-    },
     sideSpurChance: 0.6,
     sideSpurThemeWeights: {
-      shedShortcut: 0.42,
-      powderGully: 0.3,
-      treeHalfpipe: 0.28,
+      powderGully: 0.52,
+      treeHalfpipe: 0.48,
     },
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black'],
@@ -1112,11 +1090,7 @@ export function isValidStageTerrainFeaturesSpec(
   const checkWeight = (v: number | undefined): boolean =>
     v === undefined || (Number.isFinite(v) && v >= 0);
 
-  if (
-    !checkProb(spec.pisteFeatureChance) ||
-    !checkProb(spec.overhangChance) ||
-    !checkProb(spec.sideSpurChance)
-  ) {
+  if (!checkProb(spec.pisteFeatureChance) || !checkProb(spec.sideSpurChance)) {
     return false;
   }
 
@@ -1131,18 +1105,8 @@ export function isValidStageTerrainFeaturesSpec(
     return false;
   }
 
-  const oh = spec.overhangWeights;
-  if (oh !== undefined && (!checkWeight(oh.timberSnowShed) || !checkWeight(oh.glacialIceArch))) {
-    return false;
-  }
-
   const sp = spec.sideSpurThemeWeights;
-  if (
-    sp !== undefined &&
-    (!checkWeight(sp.treeHalfpipe) ||
-      !checkWeight(sp.powderGully) ||
-      !checkWeight(sp.shedShortcut))
-  ) {
+  if (sp !== undefined && (!checkWeight(sp.treeHalfpipe) || !checkWeight(sp.powderGully))) {
     return false;
   }
 

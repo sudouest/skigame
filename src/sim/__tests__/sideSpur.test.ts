@@ -546,7 +546,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     });
     winCheck.reset(1042, 'sunny-blue', {
       forkMode: 'lock',
-      terrainExperiment: { kind: 'sideSpur', spurTheme: 'shedShortcut', sideSign: 1 },
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
     });
     expect(sawSpurCreated).toBe(true);
 
@@ -563,15 +563,15 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       startStageId: 'sunny-blue',
       forkMode: 'normal',
       progressiveDifficulty: false,
-      terrainExperiment: { kind: 'sideSpur', spurTheme: 'shedShortcut', sideSign: 1 },
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
     });
 
     const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
     const currSpur = tw.curr.sideSpurs[0]!;
     expect(currSpur).toBeDefined();
-    expect(currSpur.spurTheme).toBe('shedShortcut');
+    expect(currSpur.spurTheme).toBe('powderGully');
 
-    // Confirm spur entities (presents, slalom pennants, pine island hazards, overhang) were baked under currSpur.id
+    // Confirm spur entities (presents, slalom pennants, pine island hazards) were baked under currSpur.id
     const st0 = sim.getState();
     const countForSeg = (ids: { readonly length: number; readonly [i: number]: number }, count: number, segId: number): number => {
       let n = 0;
@@ -580,7 +580,6 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       }
       return n;
     };
-    expect(countForSeg(st0.entities.overhangs.segmentIds, st0.entities.overhangs.count, currSpur.id)).toBe(1);
     expect(countForSeg(st0.entities.presents.segmentIds, st0.entities.presents.count, currSpur.id)).toBeGreaterThanOrEqual(5);
     expect(countForSeg(st0.entities.slalomGates.segmentIds, st0.entities.slalomGates.count, currSpur.id)).toBeGreaterThanOrEqual(3);
     expect(countForSeg(st0.entities.hazards.segmentIds, st0.entities.hazards.count, currSpur.id)).toBeGreaterThanOrEqual(3);
@@ -656,12 +655,11 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     pruneAndSync.pruneAndSyncPools(adv2.prunedIds);
 
     const stAfter = sim.getState();
-    expect(countForSeg(stAfter.entities.overhangs.segmentIds, stAfter.entities.overhangs.count, currSpur.id)).toBe(0);
     expect(countForSeg(stAfter.entities.presents.segmentIds, stAfter.entities.presents.count, currSpur.id)).toBe(0);
     expect(countForSeg(stAfter.entities.slalomGates.segmentIds, stAfter.entities.slalomGates.count, currSpur.id)).toBe(0);
     expect(countForSeg(stAfter.entities.hazards.segmentIds, stAfter.entities.hazards.count, currSpur.id)).toBe(0);
     if (unchosenSpurId >= 0) {
-      expect(countForSeg(stAfter.entities.overhangs.segmentIds, stAfter.entities.overhangs.count, unchosenSpurId)).toBe(0);
+      expect(countForSeg(stAfter.entities.presents.segmentIds, stAfter.entities.presents.count, unchosenSpurId)).toBe(0);
     }
 
     sim.dispose();
@@ -727,8 +725,8 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     sim.dispose();
   });
 
-  it('bakes all 3 signature spur themes cleanly with pine-tree islands strictly outside spur corridors and supports QA seek', () => {
-    const themes: readonly SideSpurTheme[] = ['treeHalfpipe', 'powderGully', 'shedShortcut'];
+  it('bakes both signature spur themes cleanly with pine-tree islands strictly outside spur corridors and supports QA seek', () => {
+    const themes: readonly SideSpurTheme[] = ['treeHalfpipe', 'powderGully'];
 
     for (const theme of themes) {
       const sim = new SkiSimulation({
@@ -819,12 +817,6 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
           }
         }
         expect(copingPennants).toBeGreaterThanOrEqual(4);
-      } else if (theme === 'shedShortcut') {
-        let spurOverhangs = 0;
-        for (let i = 0; i < st.entities.overhangs.count; i++) {
-          if (st.entities.overhangs.segmentIds[i] === spur.id) spurOverhangs++;
-        }
-        expect(spurOverhangs).toBe(1);
       }
 
       // QA seek works for both 'terrain-feature' and 'sideSpur'

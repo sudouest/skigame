@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { getSkierDef } from '../../content/characters';
-import { SKI_FEEL_TUNING } from '../../content/gameplayTuning';
 import {
   SNOW_BRIDGE_ARCH_DROP_M,
   SNOW_BRIDGE_DEF_ID,
@@ -15,21 +14,12 @@ import { CameraRig } from '../cameraRig';
 import {
   createDeckSurfaceOut,
   createMutablePlayerIntent,
-  createOverhangObbSampleOut,
   createSurfaceSample,
   DECK_MIN_GUARDRAIL_HEIGHT_M,
   DECK_SURFACE_PACKED,
   evaluateDeckSurfaceAt,
-  findOverhangContainingPoint,
-  GLACIAL_ICE_ARCH_DEF_ID,
-  GLACIAL_ICE_ARCH_DIMS,
-  OVERHANG_OPEN_SIDE_BOTH,
-  OVERHANG_OPEN_SIDE_NONE,
-  OVERHANG_OPEN_SIDE_POS_X,
   SNOW_BRIDGE_APRON_LENGTH_M,
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
-  TIMBER_SNOW_SHED_DEF_ID,
-  TIMBER_SNOW_SHED_DIMS,
   type PoolPruneKind,
   type SurfaceQueryView,
   type TerrainFieldView,
@@ -37,7 +27,6 @@ import {
 import { EntityPools } from '../entityPools';
 import { JoltContactSolver } from '../physics/joltContactSolver';
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
-import { createWorldMoveRequest, createWorldMoveResult } from '../physics/worldContactSolver';
 import {
   createMutableSkierPose,
   createPhysicsStepOutcome,
@@ -151,45 +140,39 @@ function makeAnalyticHarness(
   return { terrain, surfaceQuery };
 }
 
-describe('Phase C: RideableDeckPool & OverhangZone (snow-sheds & ice arches)', () => {
-  it('enforces exact 0 B Jolt WASM memory leak for KIND_DECK + KIND_OVERHANG lifecycles and swap-remove pruning', () => {
+describe('RideableDeckPool (snowBridge)', () => {
+  it('enforces exact 0 B Jolt WASM memory leak for KIND_DECK lifecycles and swap-remove pruning', () => {
     const runtime = getRuntime();
     expect(runtime.getActiveWorldSlotCount()).toBe(0);
 
     const runBatch = (): void => {
       const intent = createMutablePlayerIntent();
-      for (const experiment of [
-        { kind: 'snowBridge' as const, offsetX: -4.8, withJumpOption: true },
-        { kind: 'snowShed' as const },
-        { kind: 'iceArch' as const },
-      ]) {
-        const sim = new SkiSimulation({
-          seed: 3100,
-          startStageId: experiment.kind === 'iceArch' ? 'icy-black' : 'sunny-blue',
-          gameMode: 'endless',
-          forkMode: 'lock',
-          progressiveDifficulty: false,
-          physicsRuntime: runtime,
-        });
-        sim.reset(3100, 'skier_fox', {
-          gameMode: 'endless',
-          startStageId: experiment.kind === 'iceArch' ? 'icy-black' : 'sunny-blue',
-          forkMode: 'lock',
-          progressiveDifficulty: false,
-          terrainExperiment: experiment,
-        });
-        sim.seekFeatureForQA('terrain-feature');
-        intent.pushOff = true;
+      const sim = new SkiSimulation({
+        seed: 3100,
+        startStageId: 'sunny-blue',
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        physicsRuntime: runtime,
+      });
+      sim.reset(3100, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'sunny-blue',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+      });
+      sim.seekFeatureForQA('terrain-feature');
+      intent.pushOff = true;
+      sim.step(FIXED_DT, intent);
+      intent.pushOff = false;
+      for (let t = 0; t < 45; t++) {
+        sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
-        intent.pushOff = false;
-        for (let t = 0; t < 45; t++) {
-          sim.savePreviousPoses();
-          sim.step(FIXED_DT, intent);
-        }
-        sim.dispose();
       }
+      sim.dispose();
 
-      // Direct JoltContactSolver deck + overhang add, swap-remove prune, rebase, reset, dispose
+      // Direct JoltContactSolver deck add, swap-remove prune, rebase, reset, dispose
       const solver = new JoltContactSolver(runtime);
       const { terrain } = makeAnalyticHarness(() => 0);
       const pools = new EntityPools();
@@ -223,36 +206,6 @@ describe('Phase C: RideableDeckPool & OverhangZone (snow-sheds & ice arches)', (
         SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
         DECK_SURFACE_PACKED,
       );
-      pools.overhangs.add(
-        TIMBER_SNOW_SHED_DEF_ID,
-        1,
-        0,
-        0,
-        -12,
-        0,
-        -0.18,
-        TIMBER_SNOW_SHED_DIMS.halfWidth,
-        TIMBER_SNOW_SHED_DIMS.halfLength,
-        TIMBER_SNOW_SHED_DIMS.clearanceHeight,
-        TIMBER_SNOW_SHED_DIMS.roofThickness,
-        TIMBER_SNOW_SHED_DIMS.pillarThickness,
-        OVERHANG_OPEN_SIDE_POS_X,
-      );
-      pools.overhangs.add(
-        GLACIAL_ICE_ARCH_DEF_ID,
-        2,
-        0,
-        -4,
-        -28,
-        0,
-        -0.2,
-        GLACIAL_ICE_ARCH_DIMS.halfWidth,
-        GLACIAL_ICE_ARCH_DIMS.halfLength,
-        GLACIAL_ICE_ARCH_DIMS.clearanceHeight,
-        GLACIAL_ICE_ARCH_DIMS.roofThickness,
-        GLACIAL_ICE_ARCH_DIMS.pillarThickness,
-        OVERHANG_OPEN_SIDE_BOTH,
-      );
 
       solver.syncWorld(0, 0, -10, FIXED_DT, terrain, pools, null, true);
       const swapCb = (kind: PoolPruneKind, removedIdx: number, movedFromIdx: number) =>
@@ -260,7 +213,6 @@ describe('Phase C: RideableDeckPool & OverhangZone (snow-sheds & ice arches)', (
       pools.pruneBySegment(1, swapCb);
       solver.finalizePoolsPruned(pools);
       expect(pools.decks.count).toBe(1);
-      expect(pools.overhangs.count).toBe(1);
 
       pools.shiftOrigin(0, 0, -128);
       solver.shiftOrigin(0, 0, -128);
@@ -385,243 +337,7 @@ describe('Phase C: RideableDeckPool & OverhangZone (snow-sheds & ice arches)', (
     solver.dispose();
   });
 
-  it('clips upward jumps against overhang roofs with ceilingHit = true, velY <= 0, wallHit = false, and zero wipeout', () => {
-    const runtime = getRuntime();
-    const skierDef = getSkierDef('skier_fox')!;
-
-    for (const defId of [TIMBER_SNOW_SHED_DEF_ID, GLACIAL_ICE_ARCH_DEF_ID] as const) {
-      const dims = defId === GLACIAL_ICE_ARCH_DEF_ID ? GLACIAL_ICE_ARCH_DIMS : TIMBER_SNOW_SHED_DIMS;
-      const solver = new JoltContactSolver(runtime);
-      const physics = new SkiPhysics();
-      const { terrain, surfaceQuery } = makeAnalyticHarness(() => 0);
-
-      const pools = new EntityPools();
-      pools.overhangs.add(
-        defId,
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        dims.halfWidth,
-        dims.halfLength,
-        dims.clearanceHeight,
-        dims.roofThickness,
-        dims.pillarThickness,
-        defId === GLACIAL_ICE_ARCH_DEF_ID ? OVERHANG_OPEN_SIDE_BOTH : OVERHANG_OPEN_SIDE_POS_X,
-      );
-
-      // 1. Direct JoltContactSolver ceiling probe: jumping vertically into roof soffit
-      solver.syncWorld(0, 3.0, 0, FIXED_DT, terrain, pools, null, true);
-      const req = createWorldMoveRequest();
-      const res = createWorldMoveResult();
-      req.dt = FIXED_DT;
-      req.posX = 0;
-      req.posY = dims.clearanceHeight - 1.9; // capsule height 1.7m -> head 0.2m below soffit
-      req.posZ = 0;
-      req.velX = 0;
-      req.velY = 14.0;
-      req.velZ = -8.0;
-      req.gravityY = -22.0;
-      req.syncPositionFirst = true;
-
-      let sawCeilingHit = false;
-      for (let t = 0; t < 6; t++) {
-        solver.stepCharacter(req, res);
-        expect(res.wallHit).toBe(false);
-        if (res.ceilingHit) {
-          sawCeilingHit = true;
-        }
-        req.posX = res.posX;
-        req.posY = res.posY;
-        req.posZ = res.posZ;
-        req.velX = res.velX;
-        req.velY = res.velY;
-        req.velZ = res.velZ;
-        req.syncPositionFirst = false;
-      }
-      expect(sawCeilingHit).toBe(true);
-
-      // 2. Full SkiPhysics jump into ceiling -> velY clipped <= 0, zero wallImpact / zero wipeout
-      const skier = createMutableSkierPose();
-      skier.posX = 0;
-      skier.posY = dims.clearanceHeight - 2.0;
-      skier.posZ = 2;
-      skier.velX = 0;
-      skier.velY = 14.0;
-      skier.velZ = -10.0;
-      skier.grounded = false;
-
-      const surface = createSurfaceSample();
-      const outcome = createPhysicsStepOutcome();
-      const intent = createMutablePlayerIntent();
-      const ctx = {
-        skierDef,
-        surfaceQuery,
-        terrain,
-        pools,
-        contactSolver: solver,
-        forkBumper: null,
-        surface,
-        ramps: pools.ramps,
-        skiTracks: pools.skiTracks,
-        invulnerable: false,
-        inGoalStage: false,
-      };
-
-      let clippedAfterCeiling = false;
-      for (let t = 0; t < 12; t++) {
-        const prevVy = skier.velY;
-        physics.stepSkiing(FIXED_DT, intent, skier, ctx, outcome);
-        expect(outcome.wallImpactKind).toBe('none');
-        expect(skier.posY + 1.65).toBeLessThanOrEqual(dims.clearanceHeight + 0.9);
-        if (prevVy > 2.0 && skier.velY <= 0) {
-          clippedAfterCeiling = true;
-        }
-      }
-      expect(clippedAfterCeiling).toBe(true);
-
-      // 3. Lateral open colonnade bay pass-through vs solid retaining wall / pier block
-      if (defId === TIMBER_SNOW_SHED_DEF_ID) {
-        // -X side is solid granite retaining wall -> wallHit = true
-        req.posX = -(dims.halfWidth - 1.1);
-        req.posY = 0.2;
-        req.posZ = 0;
-        req.velX = -15.0;
-        req.velY = 0;
-        req.velZ = 0;
-        req.syncPositionFirst = true;
-        let sawWallHit = false;
-        for (let t = 0; t < 6; t++) {
-          solver.stepCharacter(req, res);
-          if (res.wallHit) sawWallHit = true;
-          req.posX = res.posX;
-          req.posY = res.posY;
-          req.posZ = res.posZ;
-          req.velX = res.velX;
-          req.velY = res.velY;
-          req.velZ = res.velZ;
-          req.syncPositionFirst = false;
-        }
-        expect(sawWallHit).toBe(true);
-        expect(res.posX).toBeGreaterThan(-(dims.halfWidth - 0.1));
-
-        // SkiPhysics at 8 m/s (< snowWallMinSpeedMps = 10 m/s) with wallScrapeSpeedMps = 6.0 into the granite
-        // retaining wall on on-piste snow MUST report a real wall impact (never masked as a groomed snow transition!)
-        const lowScrapePhysics = new SkiPhysics({
-          ...SKI_FEEL_TUNING,
-          wallScrapeSpeedMps: 6.0,
-        });
-        const wallSkier = createMutableSkierPose();
-        wallSkier.posX = -(dims.halfWidth - 1.2);
-        wallSkier.posY = 0;
-        wallSkier.posZ = 0;
-        wallSkier.velX = -8.0;
-        wallSkier.velY = 0;
-        wallSkier.velZ = 0;
-        wallSkier.speed = 8.0;
-        wallSkier.headingRad = Math.PI * 0.5;
-        wallSkier.grounded = true;
-        let sawOverhangWallImpact = false;
-        for (let t = 0; t < 8; t++) {
-          lowScrapePhysics.stepSkiing(FIXED_DT, intent, wallSkier, ctx, outcome);
-          if (outcome.wallImpactKind !== 'none') {
-            sawOverhangWallImpact = true;
-            break;
-          }
-        }
-        expect(sawOverhangWallImpact).toBe(true);
-
-        // +X side at z = 0 sits cleanly in the open 6 m colonnade bay -> passes outside freely!
-        req.posX = dims.halfWidth - 1.5;
-        req.posY = 0.2;
-        req.posZ = 0;
-        req.velX = 14.0;
-        req.velY = 0;
-        req.velZ = 0;
-        req.syncPositionFirst = true;
-        for (let t = 0; t < 18; t++) {
-          solver.stepCharacter(req, res);
-          expect(res.wallHit).toBe(false);
-          req.posX = res.posX;
-          req.posY = res.posY;
-          req.posZ = res.posZ;
-          req.velX = res.velX;
-          req.velY = res.velY;
-          req.velZ = res.velZ;
-          req.syncPositionFirst = false;
-        }
-        expect(res.posX).toBeGreaterThan(dims.halfWidth + 1.0);
-      }
-
-      solver.dispose();
-    }
-  });
-
-  it('clamps CameraRig <= ceilingYAtCamXZ - 0.9 m on -28 deg overhang slopes and eliminates phantom gorge crestLiftM on snowBridge', () => {
-    const pitchRad = -degToRad(28);
-    const tanSlope = Math.tan(-pitchRad);
-    const { surfaceQuery } = makeAnalyticHarness((_x, z) => z * tanSlope);
-
-    for (const defId of [TIMBER_SNOW_SHED_DEF_ID, GLACIAL_ICE_ARCH_DEF_ID] as const) {
-      const dims = defId === GLACIAL_ICE_ARCH_DEF_ID ? GLACIAL_ICE_ARCH_DIMS : TIMBER_SNOW_SHED_DIMS;
-      const pools = new EntityPools();
-      pools.overhangs.add(
-        defId,
-        1,
-        0,
-        0,
-        0,
-        0,
-        pitchRad,
-        dims.halfWidth,
-        dims.halfLength,
-        dims.clearanceHeight,
-        dims.roofThickness,
-        dims.pillarThickness,
-        defId === GLACIAL_ICE_ARCH_DEF_ID ? OVERHANG_OPEN_SIDE_BOTH : OVERHANG_OPEN_SIDE_POS_X,
-      );
-
-      const rig = new CameraRig();
-      const skier = createMutableSkierPose();
-      const surf = createSurfaceSample();
-      const ohSample = createOverhangObbSampleOut();
-
-      skier.posX = 0;
-      skier.posZ = dims.halfLength + 24;
-      skier.posY = skier.posZ * tanSlope;
-      skier.velX = 0;
-      skier.velZ = -20;
-      skier.velY = -20 * tanSlope;
-      skier.speed = Math.hypot(skier.velY, skier.velZ);
-      skier.headingRad = 0;
-      skier.grounded = true;
-      surfaceQuery.sampleSurface(skier.posX, skier.posZ, 1, 0, surf);
-      rig.reset(skier, surf, surfaceQuery, 0, pools.decks, pools.overhangs);
-
-      let camSamplesInsideOverhang = 0;
-      for (let tick = 0; tick < 180; tick++) {
-        skier.posZ += skier.velZ * FIXED_DT;
-        skier.posY = skier.posZ * tanSlope;
-        surfaceQuery.sampleSurface(skier.posX, skier.posZ, 1, 0, surf);
-        rig.update(FIXED_DT, skier, surf, surfaceQuery, undefined, 0, pools.decks, pools.overhangs);
-
-        const cam = rig.currCamera;
-        if (findOverhangContainingPoint(cam.posX, cam.posZ, pools.overhangs, ohSample)) {
-          camSamplesInsideOverhang++;
-          const camLocalZ = (cam.posZ - 0) / Math.cos(pitchRad);
-          const expectedCeilingYAtCamXZ =
-            0 + dims.clearanceHeight - camLocalZ * Math.sin(pitchRad);
-          const actualCamGroundY = cam.posZ * tanSlope;
-          expect(cam.posY).toBeLessThanOrEqual(expectedCeilingYAtCamXZ - 0.9 + 1e-3);
-          expect(cam.posY).toBeGreaterThanOrEqual(actualCamGroundY + 1.4 - 1e-3);
-        }
-      }
-      expect(camSamplesInsideOverhang).toBeGreaterThan(25);
-    }
-
-    // Verify snowBridge eliminates phantom gorge crestLiftM:
+  it('eliminates phantom gorge crestLiftM on snowBridge via deck-aware CameraRig probes', () => {
     // (a) Analytic constant-slope (-14 deg) terrain with -11.5 m gorge spanned by snowBridge deck -> crestLiftM ≈ 0
     {
       const slopeRad = -degToRad(14);
@@ -731,7 +447,7 @@ describe('Phase C: RideableDeckPool & OverhangZone (snow-sheds & ice arches)', (
     sim.dispose();
   });
 
-  it('keeps wipeout tumbles grounded atop snowBridge and makes AirliftController nudge hoists outside overhangs & recover bridge stumbles locally', () => {
+  it('keeps wipeout tumbles grounded atop snowBridge and recovers bridge stumbles locally while rescuing deep gorge falls', () => {
     const runtime = getRuntime();
     const { terrain, surfaceQuery } = makeAnalyticHarness(
       (_x, z) => (z > -14 && z < 14 ? -11.0 : 0),
@@ -882,218 +598,5 @@ describe('Phase C: RideableDeckPool & OverhangZone (snow-sheds & ice arches)', (
     }
     expect(triggeredChasmRescue).toBe(true);
     sim.dispose();
-
-    // 3. AirliftController overhang hoist exclusion: open +X side AND fully closed overhang
-    const ohSample = createOverhangObbSampleOut();
-    for (const openSideMask of [OVERHANG_OPEN_SIDE_POS_X, OVERHANG_OPEN_SIDE_NONE] as const) {
-      const ohSim = new SkiSimulation({
-        seed: 3180,
-        startStageId: 'granite-gorge',
-        gameMode: 'endless',
-        forkMode: 'lock',
-        progressiveDifficulty: false,
-      });
-      ohSim.reset(3180, 'skier_fox', {
-        gameMode: 'endless',
-        startStageId: 'granite-gorge',
-        forkMode: 'lock',
-        progressiveDifficulty: false,
-        terrainExperiment: { kind: 'snowShed', openSideMask },
-      });
-
-      const ohInt = ohSim as unknown as {
-        airliftController: AirliftController;
-        pools: EntityPools;
-        state: {
-          currSkier: ReturnType<typeof createMutableSkierPose>;
-          surfaceSample: ReturnType<typeof createSurfaceSample>;
-          skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
-        };
-        surfaceSampler: SurfaceQueryView;
-        contactSolver: JoltContactSolver;
-        physics: SkiPhysics;
-      };
-      expect(ohInt.pools.overhangs.count).toBe(1);
-      const ohX = ohInt.pools.overhangs.posX[0]!;
-      const ohY = ohInt.pools.overhangs.posY[0]!;
-      const ohZ = ohInt.pools.overhangs.posZ[0]!;
-
-      // Exit start push-off state before simulating in-run rescue wipeout inside the overhang
-      intent.pushOff = true;
-      ohSim.step(FIXED_DT, intent);
-      intent.pushOff = false;
-
-      // Place skier right inside the overhang interior and initiate helicopter airlift rescue
-      const c = ohInt.state.currSkier;
-      c.posX = ohX;
-      c.posY = ohY;
-      c.posZ = ohZ;
-      ohInt.surfaceSampler.sampleSurface(c.posX, c.posZ, 0, 76, ohInt.state.surfaceSample);
-      ohInt.contactSolver.teleportCharacter(c.posX, c.posY, c.posZ, 0, 0, 0);
-      ohInt.physics.syncSolverPose(c.posX, c.posY, c.posZ);
-
-      ohInt.state.skierState = 'wipeout';
-      (ohInt.state as unknown as { wipeoutTimerSec: number; wipeoutDurationSec: number }).wipeoutTimerSec = 0.15;
-      (ohInt.state as unknown as { wipeoutTimerSec: number; wipeoutDurationSec: number }).wipeoutDurationSec = 0.15;
-      ohInt.airliftController.onWipeoutStarted('safeX', 0.15);
-      const stAfterApproach = ohSim.getState();
-      expect(stAfterApproach.airlift.active).toBe(true);
-      expect(stAfterApproach.airlift.phase).toBe('approach');
-      expect(
-        findOverhangContainingPoint(
-          stAfterApproach.airlift.targetX,
-          stAfterApproach.airlift.targetZ,
-          ohInt.pools.overhangs,
-          ohSample,
-        ),
-      ).toBe(false);
-
-      if (openSideMask === OVERHANG_OPEN_SIDE_POS_X) {
-        // Should preferentially exit toward open +X valley side!
-        expect(stAfterApproach.airlift.targetX).toBeGreaterThan(
-          ohX + TIMBER_SNOW_SHED_DIMS.halfWidth,
-        );
-      }
-
-      // Step through hoist/transit/dropoff to confirm carry lift & target dropoff stay outside overhang OBB
-      let sawCarry = false;
-      for (let t = 0; t < 240; t++) {
-        ohSim.step(FIXED_DT, intent);
-        const st = ohSim.getState();
-        if (
-          st.airlift.phase === 'hoist' ||
-          st.airlift.phase === 'transit' ||
-          st.airlift.phase === 'dropoff'
-        ) {
-          sawCarry = true;
-          expect(
-            findOverhangContainingPoint(
-              st.airlift.targetX,
-              st.airlift.targetZ,
-              ohInt.pools.overhangs,
-              ohSample,
-            ),
-          ).toBe(false);
-          expect(
-            findOverhangContainingPoint(
-              st.airlift.heliX,
-              st.airlift.heliZ,
-              ohInt.pools.overhangs,
-              ohSample,
-            ),
-          ).toBe(false);
-        }
-        if (st.skierState === 'skiing' && sawCarry) break;
-      }
-      expect(sawCarry).toBe(true);
-      const finalSt = ohSim.getState();
-      expect(
-        findOverhangContainingPoint(
-          finalSt.currSkier.posX,
-          finalSt.currSkier.posZ,
-          ohInt.pools.overhangs,
-          ohSample,
-        ),
-      ).toBe(false);
-      ohSim.dispose();
-    }
-  });
-
-  it('spawns snowShed and iceArch experiments cleanly and navigates capture scenario warmups without wipeout', () => {
-    const scenarios = [
-      {
-        name: 'snowShed-interior',
-        stageId: 'granite-gorge',
-        seed: 3180,
-        experiment: { kind: 'snowShed' as const },
-        expectedDefId: TIMBER_SNOW_SHED_DEF_ID,
-        interiorTicks: 92,
-      },
-      {
-        name: 'snowShed-blizzard',
-        stageId: 'blizzard-ridge',
-        seed: 3180,
-        experiment: { kind: 'snowShed' as const },
-        expectedDefId: TIMBER_SNOW_SHED_DEF_ID,
-        interiorTicks: 92,
-      },
-      {
-        name: 'iceArch-chase',
-        stageId: 'icy-black',
-        seed: 3290,
-        experiment: { kind: 'iceArch' as const },
-        expectedDefId: GLACIAL_ICE_ARCH_DEF_ID,
-        interiorTicks: 75,
-      },
-    ] as const;
-
-    const ohSample = createOverhangObbSampleOut();
-    for (const sc of scenarios) {
-      const sim = new SkiSimulation({
-        seed: sc.seed,
-        startStageId: sc.stageId,
-        gameMode: 'endless',
-        forkMode: 'lock',
-        progressiveDifficulty: false,
-      });
-      sim.reset(sc.seed, 'skier_fox', {
-        gameMode: 'endless',
-        startStageId: sc.stageId,
-        forkMode: 'lock',
-        progressiveDifficulty: false,
-        terrainExperiment: sc.experiment,
-      });
-      expect(sim.getState().entities.overhangs.count).toBe(1);
-      expect(sim.getState().entities.overhangs.defIds[0]).toBe(sc.expectedDefId);
-
-      // Verify guiding overhang presents span distinct interior localZ positions (not stacked at sEnd!)
-      const initState = sim.getState();
-      const interiorGiftLocalZs: number[] = [];
-      for (let i = 0; i < initState.entities.presents.count; i++) {
-        if (
-          findOverhangContainingPoint(
-            initState.entities.presents.posX[i]!,
-            initState.entities.presents.posZ[i]!,
-            initState.entities.overhangs,
-            ohSample,
-          )
-        ) {
-          interiorGiftLocalZs.push(ohSample.localZ);
-        }
-      }
-      const expectedGiftCount = sc.experiment.kind === 'iceArch' ? 3 : 4;
-      expect(interiorGiftLocalZs.length).toBe(expectedGiftCount);
-      interiorGiftLocalZs.sort((a, b) => a - b);
-      for (let i = 1; i < interiorGiftLocalZs.length; i++) {
-        expect(interiorGiftLocalZs[i]! - interiorGiftLocalZs[i - 1]!).toBeGreaterThan(3.5);
-      }
-
-      expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
-
-      const intent = createMutablePlayerIntent();
-      intent.pushOff = true;
-      sim.step(FIXED_DT, intent);
-      intent.pushOff = false;
-
-      let enteredInterior = false;
-      for (let t = 0; t < sc.interiorTicks + 40; t++) {
-        sim.step(FIXED_DT, intent);
-        const st = sim.getState();
-        expect(st.skierState, `${sc.name} tick ${t}`).toBe('skiing');
-        if (
-          findOverhangContainingPoint(
-            st.currSkier.posX,
-            st.currSkier.posZ,
-            st.entities.overhangs,
-            ohSample,
-          )
-        ) {
-          enteredInterior = true;
-        }
-      }
-      expect(enteredInterior, `${sc.name} entered overhang interior`).toBe(true);
-      expect(sim.getState().carriedCount).toBeGreaterThanOrEqual(1);
-      sim.dispose();
-    }
   });
 });

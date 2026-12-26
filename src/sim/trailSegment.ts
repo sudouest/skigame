@@ -458,17 +458,6 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           const centerEnv =
             smootherstep(s0 - 64, s0 - 24, s) * (1 - smootherstep(s1 + 8, s1 + 22, s));
           desiredX = lerp(desiredX, this.spine.featureOffsetX, centerEnv);
-        } else if (
-          (this.spine.pisteFeatureKind === 'snowShed' ||
-            this.spine.pisteFeatureKind === 'iceArch') &&
-          s >= this.spine.featureStartS - 40 &&
-          s <= this.spine.featureEndS + 16
-        ) {
-          const s0 = this.spine.featureStartS;
-          const s1 = this.spine.featureEndS;
-          const ohEnv =
-            smootherstep(s0 - 40, s0 - 14, s) * (1 - smootherstep(s1 + 2, s1 + 16, s));
-          desiredX = lerp(desiredX, 0, ohEnv);
         }
 
         desiredX = clamp(desiredX, -maxX, maxX);

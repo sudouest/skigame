@@ -30,10 +30,6 @@ import {
   createPisteHeightOut,
   createSpineFrameOut,
   createSpineProjectionOut,
-  GLACIAL_ICE_ARCH_DIMS,
-  OVERHANG_OPEN_SIDE_NEG_X,
-  OVERHANG_OPEN_SIDE_POS_X,
-  TIMBER_SNOW_SHED_DIMS,
   type ActiveTrackProjectionOut,
   type ActiveTrackProjector,
   type CampaignTreeConfig,
@@ -79,7 +75,7 @@ export const GHOST_SPINE_PRUNE_DISTANCE_M = 960;
 export const SIDE_SPUR_ID_BASE = 100_000;
 const SIDE_SPUR_HYSTERESIS_SQ = 0.5;
 const SIDE_SPUR_HANDBACK_M = 8.0;
-const SIDE_SPUR_THEMES: readonly SideSpurTheme[] = ['treeHalfpipe', 'powderGully', 'shedShortcut'];
+const SIDE_SPUR_THEMES: readonly SideSpurTheme[] = ['treeHalfpipe', 'powderGully'];
 const GOAL_EXIT_GHOST_PRUNE_DISTANCE_M = 520;
 const TOPOLOGY_DIRTY_PAD_M = 300;
 
@@ -2369,46 +2365,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       }
     }
 
-    // 2. Overhang structures via isolated forked sub-RNG (strictly clear of piste features & seams)
-    if (length >= 220) {
-      const oh = spec.overhangWeights;
-      const wShed = sanitizeNonNegativeWeight(oh?.timberSnowShed);
-      const wArch = sanitizeNonNegativeWeight(oh?.glacialIceArch);
-      const totalOh = wShed + wArch;
-      const ohChance =
-        spec.overhangChance !== undefined
-          ? sanitizeUnitProbability(spec.overhangChance)
-          : Math.min(1, totalOh);
-
-      if (totalOh > 0 && ohChance > 0) {
-        const overhangRng = new SeededRng(seed).fork('overhang');
-        if (overhangRng.next() < ohChance) {
-          const isShed = overhangRng.next() * totalOh < wShed;
-          const span = isShed
-            ? TIMBER_SNOW_SHED_DIMS.halfLength * 2
-            : GLACIAL_ICE_ARCH_DIMS.halfLength * 2;
-          const minStart = 84;
-          const maxStart = Math.max(minStart, Math.min(136, length - 90 - span));
-          const startS = Math.round(overhangRng.nextRange(minStart, maxStart));
-          const endS = startS + span;
-          if (isShed) {
-            const leftChasm = stage.landscape.left.archetype === 'chasm';
-            const rightChasm = stage.landscape.right.archetype === 'chasm';
-            const openSideMask =
-              leftChasm && !rightChasm
-                ? OVERHANG_OPEN_SIDE_NEG_X
-                : rightChasm && !leftChasm
-                  ? OVERHANG_OPEN_SIDE_POS_X
-                  : overhangRng.nextBool(0.5)
-                    ? OVERHANG_OPEN_SIDE_POS_X
-                    : OVERHANG_OPEN_SIDE_NEG_X;
-            return { kind: 'snowShed', startS, endS, openSideMask };
-          }
-          return { kind: 'iceArch', startS, endS };
-        }
-      }
-    }
-
     return null;
   }
 
@@ -2448,17 +2404,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const tw = spec?.sideSpurThemeWeights;
     const wPipe = sanitizeNonNegativeWeight(tw?.treeHalfpipe);
     const wGully = sanitizeNonNegativeWeight(tw?.powderGully);
-    const wShed = sanitizeNonNegativeWeight(tw?.shedShortcut);
-    const total = wPipe + wGully + wShed;
+    const total = wPipe + wGully;
     let spurTheme: SideSpurTheme;
     if (total > 0) {
       const pick = spurRollRng.next() * total;
-      spurTheme =
-        pick < wPipe
-          ? 'treeHalfpipe'
-          : pick < wPipe + wGully
-            ? 'powderGully'
-            : 'shedShortcut';
+      spurTheme = pick < wPipe ? 'treeHalfpipe' : 'powderGully';
     } else {
       spurTheme = SIDE_SPUR_THEMES[spurRollRng.nextInt(0, SIDE_SPUR_THEMES.length)]!;
     }

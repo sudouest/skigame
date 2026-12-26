@@ -292,7 +292,6 @@ export function setWhiteoutPhaseForQA(host: SkiSimulationQaHost, phase: QAWhiteo
     host.surfaceSampler,
     angelWeight,
     host.pools.decks,
-    host.pools.overhangs,
   );
   host.debugDrawBuffer.update(host.trailWindow, host.pools, curr, state.surfaceSample);
   host.syncPushOffState();
@@ -370,7 +369,6 @@ function applySkierPlacementAndReset(
     host.surfaceSampler,
     0,
     host.pools.decks,
-    host.pools.overhangs,
   );
 
   const thresh = host.rebaseThresholdM;
@@ -644,9 +642,6 @@ function findFeatureInActiveWindow(
         return { seg, s: Math.max(12, sp.featureStartS - 40), x: jumpX };
       }
       return { seg, s: Math.max(12, sp.featureStartS - 18), x: sp.featureOffsetX };
-    }
-    if (sp.pisteFeatureKind === 'snowShed' || sp.pisteFeatureKind === 'iceArch') {
-      return { seg, s: Math.max(24, sp.featureStartS - 20), x: 0 };
     }
     return { seg, s: 56, x: 0 };
   }

@@ -898,7 +898,6 @@ export class ThreeRenderer {
       camFwdX,
       camFwdZ,
       sceneryBudgetMs,
-      simState.entities.overhangs,
     );
 
     this.instancePools.sync(

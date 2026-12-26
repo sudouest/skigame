@@ -1163,7 +1163,7 @@ export class SkiPhysics {
     skier.posY = res.posY;
     skier.posZ = res.posZ;
     skier.velX = res.velX;
-    skier.velY = res.ceilingHit ? Math.min(res.velY, 0) : res.velY;
+    skier.velY = res.velY;
     skier.velZ = res.velZ;
 
     // 7. Re-sample terrain metadata at post-step world XZ
@@ -1657,7 +1657,7 @@ export class SkiPhysics {
     skier.posY = res.posY;
     skier.posZ = res.posZ;
     skier.velX = res.velX;
-    skier.velY = res.ceilingHit ? Math.min(res.velY, 0) : res.velY;
+    skier.velY = res.velY;
     skier.velZ = res.velZ;
     this.physicallyGrounded = res.isSupported && res.groundNormalY >= wipeoutCosMaxSlope;
     this.activeDeckIndex =
@@ -1678,11 +1678,7 @@ export class SkiPhysics {
       let hasObstacleContact = false;
       for (let i = 0; i < res.contactCount; i++) {
         const c = res.contacts[i]!;
-        if (
-          c.kind !== 'terrain' &&
-          c.kind !== 'deck' &&
-          !(c.kind === 'overhang' && c.normalY < -0.5)
-        ) {
+        if (c.kind !== 'terrain' && c.kind !== 'deck') {
           hasObstacleContact = true;
           break;
         }
@@ -2104,9 +2100,6 @@ export class SkiPhysics {
     let foundTerrainContact = false;
     for (let i = 0; i < res.contactCount; i++) {
       const c = res.contacts[i]!;
-      if (c.kind === 'overhang' && c.normalY >= -0.5) {
-        return false;
-      }
       if (!foundTerrainContact && c.kind === 'terrain') {
         wallProbeX = c.posX - res.wallNormalX * 0.35;
         wallProbeZ = c.posZ - res.wallNormalZ * 0.35;

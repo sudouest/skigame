@@ -1030,7 +1030,6 @@ export class SkiSimulation {
       this.state.airlift,
       this.levelTransition.getAngelCameraWeight(this.campaignController),
       this.pools.decks,
-      this.pools.overhangs,
     );
 
     // 7. Translation-only 128m World Floating Origin Rebase
@@ -1114,7 +1113,6 @@ export class SkiSimulation {
       this.state.airlift,
       this.levelTransition.getAngelCameraWeight(this.campaignController),
       this.pools.decks,
-      this.pools.overhangs,
     );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
     this.syncPushOffState();
@@ -1436,7 +1434,6 @@ export class SkiSimulation {
       this.surfaceSampler,
       0,
       this.pools.decks,
-      this.pools.overhangs,
     );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
     this.syncPushOffState();
@@ -1576,7 +1573,6 @@ export class SkiSimulation {
       this.surfaceSampler,
       1.0,
       this.pools.decks,
-      this.pools.overhangs,
     );
 
     this.campaignController.setTransitionContext(

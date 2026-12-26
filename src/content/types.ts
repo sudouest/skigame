@@ -190,7 +190,7 @@ export type NonChasmLandscapeArchetype =
   | 'canyonWalls'
   | 'terracedCliffs';
 
-export type SideSpurTheme = 'treeHalfpipe' | 'powderGully' | 'shedShortcut';
+export type SideSpurTheme = 'treeHalfpipe' | 'powderGully';
 
 export interface StagePisteFeatureWeights {
   readonly halfpipe?: number;
@@ -199,15 +199,9 @@ export interface StagePisteFeatureWeights {
   readonly snowBridge?: number;
 }
 
-export interface StageOverhangWeights {
-  readonly timberSnowShed?: number;
-  readonly glacialIceArch?: number;
-}
-
 export interface StageSideSpurThemeWeights {
   readonly treeHalfpipe?: number;
   readonly powderGully?: number;
-  readonly shedShortcut?: number;
 }
 
 export interface StageTerrainFeaturesSpec {
@@ -215,13 +209,9 @@ export interface StageTerrainFeaturesSpec {
   readonly pisteFeatureChance?: number;
   /** Non-negative weights for sculpted piste features (`halfpipe`, `bankedBerm`, `splitShelf`, `snowBridge`). */
   readonly pisteFeatureWeights?: StagePisteFeatureWeights;
-  /** Optional probability (0..1) of rolling an overhang structure; defaults to clamp(sum(overhangWeights), 0, 1). */
-  readonly overhangChance?: number;
-  /** Non-negative weights for overhang structures (`timberSnowShed`, `glacialIceArch`). */
-  readonly overhangWeights?: StageOverhangWeights;
   /** Probability (0..1) of attempting a convergent SideSpur pocket loop on an eligible segment. */
   readonly sideSpurChance?: number;
-  /** Non-negative relative weights for SideSpur themes (`treeHalfpipe`, `powderGully`, `shedShortcut`). */
+  /** Non-negative relative weights for SideSpur themes (`treeHalfpipe`, `powderGully`). */
   readonly sideSpurThemeWeights?: StageSideSpurThemeWeights;
 }
 
@@ -236,11 +226,6 @@ export type TerrainExperimentSpec =
       readonly withJumpOption?: boolean;
       readonly startOnJumpLine?: boolean;
     }
-  | {
-      readonly kind: 'snowShed';
-      readonly openSideMask?: number;
-    }
-  | { readonly kind: 'iceArch' }
   | {
       readonly kind: 'sideSpur';
       readonly spurTheme?: SideSpurTheme;

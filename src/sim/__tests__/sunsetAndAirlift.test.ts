@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RECOVERY_AND_RESCUE_TUNING } from '../../content/gameplayTuning';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { angleDelta, clamp, degToRad } from '../../core/math';
 import {
@@ -342,11 +343,16 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
       currSeg.sampleSpineFrame(s, frame);
       const rightX = Math.cos(frame.yawRad);
       const rightZ = -Math.sin(frame.yawRad);
-      for (let off = 14; off <= 52; off += 4) {
+      for (let off = 14; off <= 28; off += 4) {
         const cx = frame.posX + rightX * (frame.halfWidth + off);
         const cz = frame.posZ + rightZ * (frame.halfWidth + off);
         const samp = sim.sampleSurface(cx, cz, currSeg.id, s);
-        if (samp.inChasmZone && samp.chasmWipeoutDepth >= 10 && samp.macroY - samp.groundY >= 12) {
+        if (
+          samp.inChasmZone &&
+          samp.chasmWipeoutDepth >= 10 &&
+          samp.macroY - samp.groundY >= 12 &&
+          Math.abs(samp.x) - samp.halfWidth < RECOVERY_AND_RESCUE_TUNING.offPisteHardRescueM - 2
+        ) {
           chasmX = cx;
           chasmZ = cz;
           chasmSample = samp;
