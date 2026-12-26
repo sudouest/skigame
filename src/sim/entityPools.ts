@@ -1,19 +1,30 @@
 import {
+  GLACIAL_ICE_ARCH_DEF_ID,
+  GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M,
+  MAX_DECKS,
+  MAX_OVERHANGS,
   MAX_RAMPS,
   MAX_SLALOM_GATES,
+  SNOW_SHED_MIN_ROOF_THICKNESS_M,
+  TIMBER_SNOW_SHED_DEF_ID,
+  TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M,
   type CreaturePoolView,
   type DeliveryZonePoolView,
   type EntityPoolViews,
   type HazardPoolView,
+  type OverhangDefId,
+  type OverhangPoolView,
+  type PoolPruneKind,
   type PresentPoolView,
   type RampPoolView,
+  type RideableDeckPoolView,
   type SkiTrackPoolView,
   type SlalomGatePoolView,
   type StructurePoolView,
   type TossedPresentPoolView,
 } from './contracts';
 
-export { MAX_RAMPS, MAX_SLALOM_GATES };
+export { MAX_DECKS, MAX_OVERHANGS, MAX_RAMPS, MAX_SLALOM_GATES, type PoolPruneKind };
 
 export const MAX_HAZARDS = 512;
 export const MAX_PRESENTS = 640;
@@ -23,7 +34,6 @@ export const MAX_CREATURES = 48;
 export const MAX_SKI_TRACKS = 256;
 export const MAX_STRUCTURES = 64;
 
-export type PoolPruneKind = 'hazard' | 'ramp' | 'creature' | 'structure';
 export type PoolSwapRemoveCallback = (
   kind: PoolPruneKind,
   removedIdx: number,
@@ -1010,6 +1020,188 @@ export class SlalomGatePool implements SlalomGatePoolView {
   }
 }
 
+export class RideableDeckPool implements RideableDeckPoolView {
+  count = 0;
+  readonly capacity: number;
+  readonly defIds: string[];
+  readonly segmentIds: Int32Array;
+  readonly posX: Float32Array;
+  readonly posY: Float32Array;
+  readonly posZ: Float32Array;
+  readonly yawRad: Float32Array;
+  readonly pitchRad: Float32Array;
+  readonly width: Float32Array;
+  readonly length: Float32Array;
+  readonly archDrop: Float32Array;
+  readonly apronLength: Float32Array;
+  readonly guardrailHeight: Float32Array;
+  readonly surfaceTypeCode: Uint8Array;
+  private readonly copySchema: PoolCopySchema;
+
+  constructor(capacity = MAX_DECKS) {
+    this.capacity = capacity;
+    this.defIds = new Array<string>(capacity).fill('');
+    this.segmentIds = new Int32Array(capacity);
+    this.posX = new Float32Array(capacity);
+    this.posY = new Float32Array(capacity);
+    this.posZ = new Float32Array(capacity);
+    this.yawRad = new Float32Array(capacity);
+    this.pitchRad = new Float32Array(capacity);
+    this.width = new Float32Array(capacity);
+    this.length = new Float32Array(capacity);
+    this.archDrop = new Float32Array(capacity);
+    this.apronLength = new Float32Array(capacity);
+    this.guardrailHeight = new Float32Array(capacity);
+    this.surfaceTypeCode = new Uint8Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ, this.yawRad, this.pitchRad,
+        this.width, this.length, this.archDrop, this.apronLength,
+        this.guardrailHeight, this.surfaceTypeCode,
+      ],
+    };
+  }
+
+  add(
+    defId: string,
+    segmentId: number,
+    posX: number,
+    posY: number,
+    posZ: number,
+    yawRad: number,
+    pitchRad: number,
+    width: number,
+    length: number,
+    archDrop: number,
+    apronLength: number,
+    guardrailHeight: number,
+    surfaceTypeCode = 0,
+  ): number {
+    if (this.count >= this.capacity) return -1;
+    const i = this.count++;
+    this.defIds[i] = defId;
+    this.segmentIds[i] = segmentId;
+    this.posX[i] = posX;
+    this.posY[i] = posY;
+    this.posZ[i] = posZ;
+    this.yawRad[i] = yawRad;
+    this.pitchRad[i] = pitchRad;
+    this.width[i] = width;
+    this.length[i] = length;
+    this.archDrop[i] = archDrop;
+    this.apronLength[i] = apronLength;
+    this.guardrailHeight[i] = guardrailHeight;
+    this.surfaceTypeCode[i] = surfaceTypeCode;
+    return i;
+  }
+
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
+    prunePoolBySegment(this, this.copySchema, segmentId, 'deck', onSwapRemove);
+  }
+
+  shiftOrigin(dx: number, dy: number, dz: number): void {
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
+  }
+
+  clear(): void {
+    this.count = 0;
+  }
+}
+
+export class OverhangPool implements OverhangPoolView {
+  count = 0;
+  readonly capacity: number;
+  readonly defIds: OverhangDefId[];
+  readonly segmentIds: Int32Array;
+  readonly posX: Float32Array;
+  readonly posY: Float32Array;
+  readonly posZ: Float32Array;
+  readonly yawRad: Float32Array;
+  readonly pitchRad: Float32Array;
+  readonly halfWidth: Float32Array;
+  readonly halfLength: Float32Array;
+  readonly clearanceHeight: Float32Array;
+  readonly roofThickness: Float32Array;
+  readonly pillarThickness: Float32Array;
+  readonly openSideMask: Uint8Array;
+  private readonly copySchema: PoolCopySchema;
+
+  constructor(capacity = MAX_OVERHANGS) {
+    this.capacity = capacity;
+    this.defIds = new Array<OverhangDefId>(capacity).fill(TIMBER_SNOW_SHED_DEF_ID);
+    this.segmentIds = new Int32Array(capacity);
+    this.posX = new Float32Array(capacity);
+    this.posY = new Float32Array(capacity);
+    this.posZ = new Float32Array(capacity);
+    this.yawRad = new Float32Array(capacity);
+    this.pitchRad = new Float32Array(capacity);
+    this.halfWidth = new Float32Array(capacity);
+    this.halfLength = new Float32Array(capacity);
+    this.clearanceHeight = new Float32Array(capacity);
+    this.roofThickness = new Float32Array(capacity);
+    this.pillarThickness = new Float32Array(capacity);
+    this.openSideMask = new Uint8Array(capacity);
+    this.copySchema = {
+      strings: [this.defIds],
+      numeric: [
+        this.segmentIds, this.posX, this.posY, this.posZ, this.yawRad, this.pitchRad,
+        this.halfWidth, this.halfLength, this.clearanceHeight,
+        this.roofThickness, this.pillarThickness, this.openSideMask,
+      ],
+    };
+  }
+
+  add(
+    defId: OverhangDefId,
+    segmentId: number,
+    posX: number,
+    posY: number,
+    posZ: number,
+    yawRad: number,
+    pitchRad: number,
+    halfWidth: number,
+    halfLength: number,
+    clearanceHeight: number,
+    roofThickness: number,
+    pillarThickness: number,
+    openSideMask: number,
+  ): number {
+    if (this.count >= this.capacity) return -1;
+    const minClearH =
+      defId === GLACIAL_ICE_ARCH_DEF_ID
+        ? GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M
+        : TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M;
+    const i = this.count++;
+    this.defIds[i] = defId;
+    this.segmentIds[i] = segmentId;
+    this.posX[i] = posX;
+    this.posY[i] = posY;
+    this.posZ[i] = posZ;
+    this.yawRad[i] = yawRad;
+    this.pitchRad[i] = pitchRad;
+    this.halfWidth[i] = Math.max(2.0, halfWidth);
+    this.halfLength[i] = Math.max(2.0, halfLength);
+    this.clearanceHeight[i] = Math.max(minClearH, clearanceHeight);
+    this.roofThickness[i] = Math.max(SNOW_SHED_MIN_ROOF_THICKNESS_M, roofThickness);
+    this.pillarThickness[i] = Math.max(0.4, pillarThickness);
+    this.openSideMask[i] = openSideMask & 3;
+    return i;
+  }
+
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
+    prunePoolBySegment(this, this.copySchema, segmentId, 'overhang', onSwapRemove);
+  }
+
+  shiftOrigin(dx: number, dy: number, dz: number): void {
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
+  }
+
+  clear(): void {
+    this.count = 0;
+  }
+}
+
 export class EntityPools implements EntityPoolViews {
   readonly hazards = new HazardPool();
   readonly presents = new PresentPool();
@@ -1020,6 +1212,8 @@ export class EntityPools implements EntityPoolViews {
   readonly ramps = new RampPool();
   readonly structures = new StructurePool();
   readonly slalomGates = new SlalomGatePool();
+  readonly decks = new RideableDeckPool();
+  readonly overhangs = new OverhangPool();
 
   capturePreviousPoses(): void {
     this.tossedPresents.capturePrevious();
@@ -1034,6 +1228,8 @@ export class EntityPools implements EntityPoolViews {
     this.ramps.pruneBySegment(segmentId, onSwapRemove);
     this.structures.pruneBySegment(segmentId, onSwapRemove);
     this.slalomGates.pruneBySegment(segmentId);
+    this.decks.pruneBySegment(segmentId, onSwapRemove);
+    this.overhangs.pruneBySegment(segmentId, onSwapRemove);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
@@ -1046,6 +1242,8 @@ export class EntityPools implements EntityPoolViews {
     this.ramps.shiftOrigin(dx, dy, dz);
     this.structures.shiftOrigin(dx, dy, dz);
     this.slalomGates.shiftOrigin(dx, dy, dz);
+    this.decks.shiftOrigin(dx, dy, dz);
+    this.overhangs.shiftOrigin(dx, dy, dz);
   }
 
   clear(): void {
@@ -1058,5 +1256,7 @@ export class EntityPools implements EntityPoolViews {
     this.ramps.clear();
     this.structures.clear();
     this.slalomGates.clear();
+    this.decks.clear();
+    this.overhangs.clear();
   }
 }

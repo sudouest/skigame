@@ -256,14 +256,20 @@ describe('terrain geometry experiment spikes', () => {
     });
 
     const state = sim.getState();
+    const decks = state.entities.decks;
     const ramps = state.entities.ramps;
     let bridgeIdx = -1;
+    let bridgeInRamps = -1;
     let steepIdx = -1;
+    for (let i = 0; i < decks.count; i++) {
+      if (decks.defIds[i] === SNOW_BRIDGE_DEF_ID) bridgeIdx = i;
+    }
     for (let i = 0; i < ramps.count; i++) {
-      if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) bridgeIdx = i;
+      if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) bridgeInRamps = i;
       if (ramps.defIds[i] === 'ski_ramp_steep') steepIdx = i;
     }
     expect(bridgeIdx).toBeGreaterThanOrEqual(0);
+    expect(bridgeInRamps).toBe(-1);
     expect(steepIdx).toBeGreaterThanOrEqual(0);
     expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
@@ -315,14 +321,20 @@ describe('terrain geometry experiment spikes', () => {
       },
     });
 
+    const decks = sim.getState().entities.decks;
     const ramps = sim.getState().entities.ramps;
     let hasBridge = false;
+    let hasBridgeInRamps = false;
     let hasSteep = false;
+    for (let i = 0; i < decks.count; i++) {
+      if (decks.defIds[i] === SNOW_BRIDGE_DEF_ID) hasBridge = true;
+    }
     for (let i = 0; i < ramps.count; i++) {
-      if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) hasBridge = true;
+      if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) hasBridgeInRamps = true;
       if (ramps.defIds[i] === 'ski_ramp_steep') hasSteep = true;
     }
     expect(hasBridge).toBe(true);
+    expect(hasBridgeInRamps).toBe(false);
     expect(hasSteep).toBe(true);
     expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 

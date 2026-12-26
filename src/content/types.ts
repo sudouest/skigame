@@ -200,7 +200,12 @@ export type TerrainExperimentSpec =
       readonly offsetX?: number;
       readonly withJumpOption?: boolean;
       readonly startOnJumpLine?: boolean;
-    };
+    }
+  | {
+      readonly kind: 'snowShed';
+      readonly openSideMask?: number;
+    }
+  | { readonly kind: 'iceArch' };
 
 export type SideLandscapeSpec =
   | (BaseSideLandscapeSpec & {

@@ -889,6 +889,539 @@ export interface RampPoolView {
   readonly height: ReadonlyNumericBuffer;
 }
 
+export const MAX_DECKS = 16;
+export const MAX_OVERHANGS = 16;
+
+export type PoolPruneKind =
+  | 'hazard'
+  | 'ramp'
+  | 'creature'
+  | 'structure'
+  | 'deck'
+  | 'overhang';
+
+export const DECK_SURFACE_PACKED = 0;
+export const DECK_SURFACE_POWDER = 1;
+export const DECK_SURFACE_ICE = 2;
+
+export function decodeDeckSurfaceType(code: number): PisteSurfaceType {
+  if (code === DECK_SURFACE_POWDER) return 'powder';
+  if (code === DECK_SURFACE_ICE) return 'ice';
+  return 'packed';
+}
+
+/** Visual & Jolt guardrail curb height (m) above `y = 0` (`>= 0.55 m > capRadius = 0.45 m`). */
+export const SNOW_BRIDGE_GUARDRAIL_HEIGHT_M = 0.58;
+/** Minimum physical bridge guardrail curb height (m) guaranteeing `ny = 0` against `70 deg` snow-wall riding. */
+export const DECK_MIN_GUARDRAIL_HEIGHT_M = 0.55;
+/** Minimum solid deck slab thickness (m) required by Jolt `BoxShape` colliders. */
+export const DECK_MIN_SLAB_THICKNESS_M = 0.75;
+/** Longitudinal length (m) of the flared entry and exit snow aprons on `snowBridge`. */
+export const SNOW_BRIDGE_APRON_LENGTH_M = 1.4;
+/** Vertical drop (m) from deck top (`y = 0`) to the outer tip of each flared entry/exit apron. */
+export const SNOW_BRIDGE_APRON_DROP_M = 0.22;
+/** Additional outer lateral flare (m) at the far tip of each snow bridge apron. */
+export const SNOW_BRIDGE_APRON_FLARE_M = 0.65;
+
+export type OverhangDefId = 'timber_snow_shed' | 'glacial_ice_arch';
+
+export const TIMBER_SNOW_SHED_DEF_ID: OverhangDefId = 'timber_snow_shed';
+export const GLACIAL_ICE_ARCH_DEF_ID: OverhangDefId = 'glacial_ice_arch';
+
+/** Lateral open-side bitmask constants shared between visual models and WS3B Jolt colliders. */
+export const OVERHANG_OPEN_SIDE_NONE = 0;
+export const OVERHANG_OPEN_SIDE_NEG_X = 1;
+export const OVERHANG_OPEN_SIDE_POS_X = 2;
+export const OVERHANG_OPEN_SIDE_BOTH = 3;
+
+/** Minimum solid roof thickness (m) required by Jolt `BoxShape` ceiling colliders (`EBackFaceMode_IgnoreBackFaces`). */
+export const SNOW_SHED_MIN_ROOF_THICKNESS_M = 0.85;
+/** Minimum soffit overhead clearance (m) for `'timber_snow_shed'` on steep `-28°` runs. */
+export const TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M = 5.8;
+/** Minimum apex overhead clearance (m) for `'glacial_ice_arch'` on steep `-28°` runs. */
+export const GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M = 6.5;
+
+export interface OverhangModelDimensions {
+  readonly defId: OverhangDefId;
+  /** Half-width (m) from trail centerline to retaining-wall / colonnade / pier centerline. */
+  readonly halfWidth: number;
+  /** Half-length (m) along the trail axis (`+Z` entry portal to `-Z` exit portal). */
+  readonly halfLength: number;
+  /** Minimum overhead clearance height (m) at the ceiling soffit (`>= 5.8` shed, `>= 6.5` arch apex). */
+  readonly clearanceHeight: number;
+  /** Solid structural roof slab thickness (m) (`>= 0.85`). */
+  readonly roofThickness: number;
+  /** Structural wall / colonnade / pier thickness (m) matching Jolt lateral colliders. */
+  readonly pillarThickness: number;
+  /** Center-to-center spacing (m) along Z for valley-side colonnade posts (`0` for arched bays). */
+  readonly postSpacing: number;
+  /** Bitmask of open lateral sides: `1` = `-X` open, `2` = `+X` open, `3` = both sides open. */
+  readonly openSideMask: number;
+  /** Foundation burial depth (m, extending to `-foundationDepth`) below `y = 0`. */
+  readonly foundationDepth: number;
+  /** Clear interior corridor half-width (m) between opposing inner wall/pier faces. */
+  readonly clearHalfWidth: number;
+}
+
+/** Roof upward rise (m) from the valley-side eave (`+X`) to the uphill stone wall (`-X`). */
+export const TIMBER_SNOW_SHED_ROOF_RISE_M = 1.65;
+
+/** Canonical dimensions for `'timber_snow_shed'` (30 m long, 15 m span, 6 m colonnade bays). */
+export const TIMBER_SNOW_SHED_DIMS: OverhangModelDimensions = {
+  defId: TIMBER_SNOW_SHED_DEF_ID,
+  halfWidth: 7.5,
+  halfLength: 15.0,
+  clearanceHeight: 6.0,
+  roofThickness: 1.05,
+  pillarThickness: 1.1,
+  postSpacing: 6.0,
+  openSideMask: OVERHANG_OPEN_SIDE_POS_X,
+  foundationDepth: 2.2,
+  clearHalfWidth: 6.95,
+};
+
+/** Springline height (m) where the faceted glacier vault curves inward above the granite piers. */
+export const GLACIAL_ICE_ARCH_SPRING_HEIGHT_M = 3.2;
+/** Half-length (m) of the open arched side bay on both `-X` and `+X` flanks (`openSideMask = 3`). */
+export const GLACIAL_ICE_ARCH_SIDE_BAY_HALF_LENGTH_M = 5.0;
+/** Exponent shaping the high-shouldered glacier vault curve (`sin(t)^p`) for wide corridor headroom. */
+export const GLACIAL_ICE_ARCH_VAULT_POWER = 0.72;
+
+/** Canonical dimensions for `'glacial_ice_arch'` (17 m span, 18 m length, 6.8 m apex, open both sides). */
+export const GLACIAL_ICE_ARCH_DIMS: OverhangModelDimensions = {
+  defId: GLACIAL_ICE_ARCH_DEF_ID,
+  halfWidth: 8.5,
+  halfLength: 9.0,
+  clearanceHeight: 6.8,
+  roofThickness: 1.45,
+  pillarThickness: 2.2,
+  postSpacing: 0,
+  openSideMask: OVERHANG_OPEN_SIDE_BOTH,
+  foundationDepth: 2.2,
+  clearHalfWidth: 7.4,
+};
+
+export const OVERHANG_MODEL_DIMS: Readonly<Record<OverhangDefId, OverhangModelDimensions>> = {
+  timber_snow_shed: TIMBER_SNOW_SHED_DIMS,
+  glacial_ice_arch: GLACIAL_ICE_ARCH_DIMS,
+};
+
+/**
+ * Computes symmetric Z offsets along `[-halfLength, +halfLength]` spaced at `postSpacing`
+ * so visual colonnade posts and WS3B Jolt post colliders share exact coordinates.
+ */
+export function computeColonnadePostZOffsets(halfLength: number, postSpacing: number): number[] {
+  const safeHalfLen = Math.max(0, halfLength);
+  const safeStep = Math.max(1, postSpacing);
+  const bayCount = Math.max(1, Math.round((safeHalfLen * 2) / safeStep));
+  const actualStep = (safeHalfLen * 2) / bayCount;
+  const offsets: number[] = [];
+  for (let i = 0; i <= bayCount; i++) {
+    const z = -safeHalfLen + i * actualStep;
+    offsets.push(Math.abs(z) < 1e-6 ? 0 : z);
+  }
+  return offsets;
+}
+
+/** Exact Z offsets (`[-15, -9, -3, 3, 9, 15]`) of the 6 canonical valley-side colonnade posts. */
+export const TIMBER_SNOW_SHED_POST_Z_OFFSETS: readonly number[] = computeColonnadePostZOffsets(
+  TIMBER_SNOW_SHED_DIMS.halfLength,
+  TIMBER_SNOW_SHED_DIMS.postSpacing,
+);
+
+/**
+ * Evaluates the exact ceiling soffit height (m) of `'timber_snow_shed'` at `localX`.
+ * Lowest at the valley-side colonnade (`+halfWidth` -> clamped `clearanceHeight >= 5.8 m`),
+ * rising toward `-halfWidth`.
+ */
+export function evaluateTimberSnowShedCeilingY(
+  localX: number,
+  dims: OverhangModelDimensions = TIMBER_SNOW_SHED_DIMS,
+): number {
+  const hw = Math.max(1e-4, dims.halfWidth);
+  const clearH = Math.max(TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M, dims.clearanceHeight);
+  const uFromValley = (hw - localX) / (2 * hw);
+  return clearH + TIMBER_SNOW_SHED_ROOF_RISE_M * uFromValley;
+}
+
+/**
+ * Evaluates the exact vaulted soffit height (m) of `'glacial_ice_arch'` at `localX`.
+ * Reaches clamped `clearanceHeight >= 6.5 m` (`6.8 m` canonical) at `localX = 0` and curves
+ * smoothly down to the springline.
+ */
+export function evaluateGlacialIceArchCeilingY(
+  localX: number,
+  dims: OverhangModelDimensions = GLACIAL_ICE_ARCH_DIMS,
+): number {
+  const clearHW = Math.max(1e-4, dims.clearHalfWidth);
+  const clearH = Math.max(GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M, dims.clearanceHeight);
+  const ratio = Math.min(1, Math.abs(localX) / clearHW);
+  const sinT = Math.sqrt(Math.max(0, 1 - ratio * ratio));
+  const springY = Math.min(GLACIAL_ICE_ARCH_SPRING_HEIGHT_M, clearH * 0.55);
+  return springY + (clearH - springY) * Math.pow(sinT, GLACIAL_ICE_ARCH_VAULT_POWER);
+}
+
+export interface RideableDeckPoolView {
+  readonly count: number;
+  readonly capacity: number;
+  readonly defIds: readonly string[];
+  readonly segmentIds: ReadonlyNumericBuffer;
+  readonly posX: ReadonlyNumericBuffer;
+  readonly posY: ReadonlyNumericBuffer;
+  readonly posZ: ReadonlyNumericBuffer;
+  /** Heading around +Y where 0 rad faces -Z (THREE.Object3D.rotation.y). */
+  readonly yawRad: ReadonlyNumericBuffer;
+  /** Signed downhill slope pitch (Euler 'YXZ' X-rotation, < 0 downhill). */
+  readonly pitchRad: ReadonlyNumericBuffer;
+  readonly width: ReadonlyNumericBuffer;
+  readonly length: ReadonlyNumericBuffer;
+  readonly archDrop: ReadonlyNumericBuffer;
+  readonly apronLength: ReadonlyNumericBuffer;
+  readonly guardrailHeight: ReadonlyNumericBuffer;
+  /** 0 = packed, 1 = powder, 2 = ice. */
+  readonly surfaceTypeCode: ReadonlyNumericBuffer;
+}
+
+export interface OverhangPoolView {
+  readonly count: number;
+  readonly capacity: number;
+  readonly defIds: readonly OverhangDefId[];
+  readonly segmentIds: ReadonlyNumericBuffer;
+  readonly posX: ReadonlyNumericBuffer;
+  readonly posY: ReadonlyNumericBuffer;
+  readonly posZ: ReadonlyNumericBuffer;
+  /** Heading around +Y where 0 rad faces -Z (THREE.Object3D.rotation.y). */
+  readonly yawRad: ReadonlyNumericBuffer;
+  /** Signed downhill slope pitch (Euler 'YXZ' X-rotation, < 0 downhill). */
+  readonly pitchRad: ReadonlyNumericBuffer;
+  readonly halfWidth: ReadonlyNumericBuffer;
+  readonly halfLength: ReadonlyNumericBuffer;
+  readonly clearanceHeight: ReadonlyNumericBuffer;
+  readonly roofThickness: ReadonlyNumericBuffer;
+  readonly pillarThickness: ReadonlyNumericBuffer;
+  /** Bitmask: 0 = closed both sides, 1 = -X open, 2 = +X open, 3 = both open. */
+  readonly openSideMask: ReadonlyNumericBuffer;
+}
+
+export interface YawPitchLocalOut {
+  localX: number;
+  /** Horizontal projection along local +Z (uphill/behind origin) prior to `/ cosP`. */
+  zHoriz: number;
+  /** Sloped local Z coordinate along the pitched plane (`zHoriz / cosP`). */
+  localZ: number;
+  /** World Y on the local `y = 0` pitched plane at `(wx, wz)`. */
+  planeY: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  cosY: number;
+  sinY: number;
+  cosP: number;
+  sinP: number;
+  valid: boolean;
+}
+
+export function createYawPitchLocalOut(): YawPitchLocalOut {
+  return {
+    localX: 0,
+    zHoriz: 0,
+    localZ: 0,
+    planeY: 0,
+    normalX: 0,
+    normalY: 1,
+    normalZ: 0,
+    cosY: 1,
+    sinY: 0,
+    cosP: 1,
+    sinP: 0,
+    valid: false,
+  };
+}
+
+/**
+ * Projects a world `(wx, wz)` column into an oriented `'YXZ'` yaw/pitch frame
+ * anchored at `(originX, originY, originZ)`. Zero allocations.
+ */
+export function projectPointIntoYawPitchFrame(
+  wx: number,
+  wz: number,
+  originX: number,
+  originY: number,
+  originZ: number,
+  yawRad: number,
+  pitchRad: number,
+  out: YawPitchLocalOut,
+): boolean {
+  const cosP = Math.cos(pitchRad);
+  if (cosP <= 0.15) {
+    out.valid = false;
+    return false;
+  }
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  const sinP = Math.sin(pitchRad);
+  const dx = wx - originX;
+  const dz = wz - originZ;
+  const localX = dx * cosY - dz * sinY;
+  const zHoriz = dx * sinY + dz * cosY;
+  const localZ = zHoriz / cosP;
+
+  out.localX = localX;
+  out.zHoriz = zHoriz;
+  out.localZ = localZ;
+  out.planeY = originY - localZ * sinP;
+  out.normalX = sinY * sinP;
+  out.normalY = cosP;
+  out.normalZ = cosY * sinP;
+  out.cosY = cosY;
+  out.sinY = sinY;
+  out.cosP = cosP;
+  out.sinP = sinP;
+  out.valid = true;
+  return true;
+}
+
+/** Inverse XZ rotation from local `(localX, zHoriz)` back to world `(x, z)`. Zero allocations. */
+export function localYawXZToWorldXZ(
+  originX: number,
+  originZ: number,
+  yawRad: number,
+  localX: number,
+  zHoriz: number,
+  out: { x: number; z: number },
+): void {
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  out.x = originX + localX * cosY + zHoriz * sinY;
+  out.z = originZ - localX * sinY + zHoriz * cosY;
+}
+
+export interface DeckSurfaceOut {
+  hit: boolean;
+  deckIndex: number;
+  heightY: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  surfaceType: PisteSurfaceType;
+}
+
+export function createDeckSurfaceOut(): DeckSurfaceOut {
+  return {
+    hit: false,
+    deckIndex: -1,
+    heightY: 0,
+    normalX: 0,
+    normalY: 1,
+    normalZ: 0,
+    surfaceType: 'packed',
+  };
+}
+
+const _sharedYawPitchScratch: YawPitchLocalOut = createYawPitchLocalOut();
+
+/**
+ * Shared pure zero-alloc rideable-deck top-surface evaluator (main deck + flared entry/exit aprons).
+ * When `refY` is finite, requires `refY in [deckY - maxBelowDeckM, deckY + maxAboveDeckM]` so a
+ * skier fallen beneath a bridge into the gorge is never treated as standing on the deck.
+ * Pass `Number.NaN` for pure XZ column queries (e.g., look-ahead crest probes).
+ */
+export function evaluateDeckSurfaceAt(
+  wx: number,
+  wz: number,
+  refY: number,
+  decks: RideableDeckPoolView | undefined,
+  out: DeckSurfaceOut,
+  maxBelowDeckM = 1.6,
+  maxAboveDeckM = Infinity,
+): boolean {
+  out.hit = false;
+  out.deckIndex = -1;
+  if (!decks || decks.count <= 0) return false;
+
+  const hasRefY = Number.isFinite(refY);
+  let bestY = Number.NEGATIVE_INFINITY;
+  let bestIdx = -1;
+  let bestNx = 0;
+  let bestNy = 1;
+  let bestNz = 0;
+
+  for (let i = 0; i < decks.count; i++) {
+    const w = decks.width[i]!;
+    const l = decks.length[i]!;
+    const apronL = Math.max(0, decks.apronLength[i]!);
+    const hw = w * 0.5;
+    const hl = l * 0.5;
+    const maxSpan = hw + SNOW_BRIDGE_APRON_FLARE_M + hl + apronL + 1.0;
+    const ox = decks.posX[i]!;
+    const oz = decks.posZ[i]!;
+    const dx = wx - ox;
+    const dz = wz - oz;
+    if (dx * dx + dz * dz > maxSpan * maxSpan) continue;
+
+    if (
+      !projectPointIntoYawPitchFrame(
+        wx,
+        wz,
+        ox,
+        decks.posY[i]!,
+        oz,
+        decks.yawRad[i]!,
+        decks.pitchRad[i]!,
+        _sharedYawPitchScratch,
+      )
+    ) {
+      continue;
+    }
+
+    const absZ = Math.abs(_sharedYawPitchScratch.localZ);
+    if (absZ > hl + apronL) continue;
+
+    let localY = 0;
+    let allowedHalfW = hw + 0.08;
+    if (absZ > hl && apronL > 1e-4) {
+      const t = (absZ - hl) / apronL;
+      localY = -SNOW_BRIDGE_APRON_DROP_M * t;
+      allowedHalfW = hw + SNOW_BRIDGE_APRON_FLARE_M * t + 0.08;
+    }
+    if (Math.abs(_sharedYawPitchScratch.localX) > allowedHalfW) continue;
+
+    const worldY = _sharedYawPitchScratch.planeY + localY * _sharedYawPitchScratch.cosP;
+    if (hasRefY && (refY < worldY - maxBelowDeckM || refY > worldY + maxAboveDeckM)) {
+      continue;
+    }
+
+    if (worldY > bestY) {
+      bestY = worldY;
+      bestIdx = i;
+      bestNx = _sharedYawPitchScratch.normalX;
+      bestNy = _sharedYawPitchScratch.normalY;
+      bestNz = _sharedYawPitchScratch.normalZ;
+    }
+  }
+
+  if (bestIdx < 0) return false;
+  out.hit = true;
+  out.deckIndex = bestIdx;
+  out.heightY = bestY;
+  out.normalX = bestNx;
+  out.normalY = bestNy;
+  out.normalZ = bestNz;
+  out.surfaceType = decodeDeckSurfaceType(decks.surfaceTypeCode[bestIdx]!);
+  return true;
+}
+
+export interface OverhangObbSampleOut {
+  inside: boolean;
+  overhangIndex: number;
+  localX: number;
+  localZ: number;
+  zHoriz: number;
+  floorY: number;
+  /** Pitched roof plane height at `(wx, wz)`: `posY + clearanceHeight - localZ * sin(pitchRad)`. */
+  ceilingY: number;
+  openSideMask: number;
+}
+
+export function createOverhangObbSampleOut(): OverhangObbSampleOut {
+  return {
+    inside: false,
+    overhangIndex: -1,
+    localX: 0,
+    localZ: 0,
+    zHoriz: 0,
+    floorY: 0,
+    ceilingY: 0,
+    openSideMask: 0,
+  };
+}
+
+/**
+ * Evaluates world `(wx, wz)` in overhang `index`'s rotated yaw/pitch OBB frame. Zero allocations.
+ * `padZNeg` extends the downhill (`-Z`) exit side; `padZPos` extends the uphill (`+Z`) entry side.
+ */
+export function evaluateOverhangLocalAt(
+  overhangs: OverhangPoolView,
+  index: number,
+  wx: number,
+  wz: number,
+  out: OverhangObbSampleOut,
+  padX = 0,
+  padZNeg = 0,
+  padZPos = 0,
+): boolean {
+  const hw = overhangs.halfWidth[index]!;
+  const hl = overhangs.halfLength[index]!;
+  const ox = overhangs.posX[index]!;
+  const oy = overhangs.posY[index]!;
+  const oz = overhangs.posZ[index]!;
+  const maxR = hw + hl + Math.max(padX, padZNeg, padZPos) + 2.0;
+  const dx = wx - ox;
+  const dz = wz - oz;
+  if (dx * dx + dz * dz > maxR * maxR) {
+    out.inside = false;
+    out.overhangIndex = -1;
+    return false;
+  }
+
+  if (
+    !projectPointIntoYawPitchFrame(
+      wx,
+      wz,
+      ox,
+      oy,
+      oz,
+      overhangs.yawRad[index]!,
+      overhangs.pitchRad[index]!,
+      _sharedYawPitchScratch,
+    )
+  ) {
+    out.inside = false;
+    out.overhangIndex = -1;
+    return false;
+  }
+
+  const lx = _sharedYawPitchScratch.localX;
+  const lz = _sharedYawPitchScratch.localZ;
+  const inside =
+    Math.abs(lx) <= hw + padX && lz >= -hl - padZNeg && lz <= hl + padZPos;
+
+  out.inside = inside;
+  out.overhangIndex = inside ? index : -1;
+  out.localX = lx;
+  out.localZ = lz;
+  out.zHoriz = _sharedYawPitchScratch.zHoriz;
+  out.floorY = _sharedYawPitchScratch.planeY;
+  out.ceilingY = oy + overhangs.clearanceHeight[index]! - lz * _sharedYawPitchScratch.sinP;
+  out.openSideMask = overhangs.openSideMask[index]!;
+  return inside;
+}
+
+/**
+ * Finds the first overhang whose expanded OBB contains `(wx, wz)` and populates `out`.
+ * Zero allocations.
+ */
+export function findOverhangContainingPoint(
+  wx: number,
+  wz: number,
+  overhangs: OverhangPoolView | undefined,
+  out: OverhangObbSampleOut,
+  padX = 0,
+  padZNeg = 0,
+  padZPos = 0,
+): boolean {
+  out.inside = false;
+  out.overhangIndex = -1;
+  if (!overhangs || overhangs.count <= 0) return false;
+
+  for (let i = 0; i < overhangs.count; i++) {
+    if (evaluateOverhangLocalAt(overhangs, i, wx, wz, out, padX, padZNeg, padZPos)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const STRUCTURE_DROPS_ALL = 255;
 
 export interface StructurePoolView {
@@ -943,6 +1476,8 @@ export interface EntityPoolViews {
   readonly ramps: RampPoolView;
   readonly structures: StructurePoolView;
   readonly slalomGates: SlalomGatePoolView;
+  readonly decks: RideableDeckPoolView;
+  readonly overhangs: OverhangPoolView;
 }
 
 export interface DebugDrawView {

@@ -285,7 +285,14 @@ export function setWhiteoutPhaseForQA(host: SkiSimulationQaHost, phase: QAWhiteo
   host.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, curr.velX, curr.velY, curr.velZ);
   host.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
   const angelWeight = evaluateAngelCameraWeight(tr.phase, tr.angelPhase, tr.angelProgress);
-  host.cameraRig.reset(curr, state.surfaceSample, host.surfaceSampler, angelWeight);
+  host.cameraRig.reset(
+    curr,
+    state.surfaceSample,
+    host.surfaceSampler,
+    angelWeight,
+    host.pools.decks,
+    host.pools.overhangs,
+  );
   host.debugDrawBuffer.update(host.trailWindow, host.pools, curr, state.surfaceSample);
   host.syncPushOffState();
 }
@@ -356,7 +363,14 @@ function applySkierPlacementAndReset(
   if (syncWeather) {
     host.syncWeatherImmediate(seg.stage.weather);
   }
-  host.cameraRig.reset(curr, surf, host.surfaceSampler);
+  host.cameraRig.reset(
+    curr,
+    surf,
+    host.surfaceSampler,
+    0,
+    host.pools.decks,
+    host.pools.overhangs,
+  );
 
   const thresh = host.rebaseThresholdM;
   if (Math.abs(curr.posX) >= thresh || Math.abs(curr.posY) >= thresh || Math.abs(curr.posZ) >= thresh) {
@@ -585,6 +599,9 @@ function findFeatureInActiveWindow(
         return { seg, s: 32, x: jumpX };
       }
       return { seg, s: 54, x: sp.featureOffsetX };
+    }
+    if (sp.pisteFeatureKind === 'snowShed' || sp.pisteFeatureKind === 'iceArch') {
+      return { seg, s: Math.max(24, sp.featureStartS - 20), x: 0 };
     }
     return { seg, s: 56, x: 0 };
   }

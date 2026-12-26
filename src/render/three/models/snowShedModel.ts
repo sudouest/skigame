@@ -1,4 +1,28 @@
 import * as THREE from 'three';
+import {
+  computeColonnadePostZOffsets,
+  evaluateGlacialIceArchCeilingY,
+  evaluateTimberSnowShedCeilingY,
+  GLACIAL_ICE_ARCH_DEF_ID,
+  GLACIAL_ICE_ARCH_DIMS,
+  GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M,
+  GLACIAL_ICE_ARCH_SIDE_BAY_HALF_LENGTH_M,
+  GLACIAL_ICE_ARCH_SPRING_HEIGHT_M,
+  GLACIAL_ICE_ARCH_VAULT_POWER,
+  OVERHANG_MODEL_DIMS,
+  OVERHANG_OPEN_SIDE_BOTH,
+  OVERHANG_OPEN_SIDE_NEG_X,
+  OVERHANG_OPEN_SIDE_NONE,
+  OVERHANG_OPEN_SIDE_POS_X,
+  SNOW_SHED_MIN_ROOF_THICKNESS_M,
+  TIMBER_SNOW_SHED_DEF_ID,
+  TIMBER_SNOW_SHED_DIMS,
+  TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M,
+  TIMBER_SNOW_SHED_POST_Z_OFFSETS,
+  TIMBER_SNOW_SHED_ROOF_RISE_M,
+  type OverhangDefId,
+  type OverhangModelDimensions,
+} from '../../../sim/contracts';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {
@@ -24,143 +48,30 @@ import {
 } from './proceduralModelUtils';
 import { buildHexahedronPrismGeometry, drawFrostedGraniteMasonryTile } from './snowBridgeModel';
 
-export type OverhangDefId = 'timber_snow_shed' | 'glacial_ice_arch';
-
-export const TIMBER_SNOW_SHED_DEF_ID: OverhangDefId = 'timber_snow_shed';
-export const GLACIAL_ICE_ARCH_DEF_ID: OverhangDefId = 'glacial_ice_arch';
-
-/** Lateral open-side bitmask constants shared between visual models and WS3B Jolt colliders. */
-export const OVERHANG_OPEN_SIDE_NONE = 0;
-export const OVERHANG_OPEN_SIDE_NEG_X = 1;
-export const OVERHANG_OPEN_SIDE_POS_X = 2;
-export const OVERHANG_OPEN_SIDE_BOTH = 3;
-
-/** Minimum solid roof thickness (m) required by Jolt `BoxShape` ceiling colliders (`EBackFaceMode_IgnoreBackFaces`). */
-export const SNOW_SHED_MIN_ROOF_THICKNESS_M = 0.85;
-/** Minimum soffit overhead clearance (m) for `'timber_snow_shed'` on steep `-28°` runs. */
-export const TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M = 5.8;
-/** Minimum apex overhead clearance (m) for `'glacial_ice_arch'` on steep `-28°` runs. */
-export const GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M = 6.5;
-
-export interface OverhangModelDimensions {
-  readonly defId: OverhangDefId;
-  /** Half-width (m) from trail centerline to retaining-wall / colonnade / pier centerline. */
-  readonly halfWidth: number;
-  /** Half-length (m) along the trail axis (`+Z` entry portal to `-Z` exit portal). */
-  readonly halfLength: number;
-  /** Minimum overhead clearance height (m) at the ceiling soffit (`>= 5.8` shed, `>= 6.5` arch apex). */
-  readonly clearanceHeight: number;
-  /** Solid structural roof slab thickness (m) (`>= 0.85`). */
-  readonly roofThickness: number;
-  /** Structural wall / colonnade / pier thickness (m) matching Jolt lateral colliders. */
-  readonly pillarThickness: number;
-  /** Center-to-center spacing (m) along Z for valley-side colonnade posts (`0` for arched bays). */
-  readonly postSpacing: number;
-  /** Bitmask of open lateral sides: `1` = `-X` open, `2` = `+X` open, `3` = both sides open. */
-  readonly openSideMask: number;
-  /** Foundation burial depth (m, extending to `-foundationDepth`) below `y = 0`. */
-  readonly foundationDepth: number;
-  /** Clear interior corridor half-width (m) between opposing inner wall/pier faces. */
-  readonly clearHalfWidth: number;
-}
-
-/** Roof upward rise (m) from the valley-side eave (`+X`) to the uphill stone wall (`-X`). */
-export const TIMBER_SNOW_SHED_ROOF_RISE_M = 1.65;
-
-/** Canonical dimensions for `'timber_snow_shed'` (30 m long, 15 m span, 6 m colonnade bays). */
-export const TIMBER_SNOW_SHED_DIMS: OverhangModelDimensions = {
-  defId: TIMBER_SNOW_SHED_DEF_ID,
-  halfWidth: 7.5,
-  halfLength: 15.0,
-  clearanceHeight: 6.0,
-  roofThickness: 1.05,
-  pillarThickness: 1.1,
-  postSpacing: 6.0,
-  openSideMask: OVERHANG_OPEN_SIDE_POS_X,
-  foundationDepth: 2.2,
-  clearHalfWidth: 6.95,
+export {
+  computeColonnadePostZOffsets,
+  evaluateGlacialIceArchCeilingY,
+  evaluateTimberSnowShedCeilingY,
+  GLACIAL_ICE_ARCH_DEF_ID,
+  GLACIAL_ICE_ARCH_DIMS,
+  GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M,
+  GLACIAL_ICE_ARCH_SIDE_BAY_HALF_LENGTH_M,
+  GLACIAL_ICE_ARCH_SPRING_HEIGHT_M,
+  GLACIAL_ICE_ARCH_VAULT_POWER,
+  OVERHANG_MODEL_DIMS,
+  OVERHANG_OPEN_SIDE_BOTH,
+  OVERHANG_OPEN_SIDE_NEG_X,
+  OVERHANG_OPEN_SIDE_NONE,
+  OVERHANG_OPEN_SIDE_POS_X,
+  SNOW_SHED_MIN_ROOF_THICKNESS_M,
+  TIMBER_SNOW_SHED_DEF_ID,
+  TIMBER_SNOW_SHED_DIMS,
+  TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M,
+  TIMBER_SNOW_SHED_POST_Z_OFFSETS,
+  TIMBER_SNOW_SHED_ROOF_RISE_M,
+  type OverhangDefId,
+  type OverhangModelDimensions,
 };
-
-/** Springline height (m) where the faceted glacier vault curves inward above the granite piers. */
-export const GLACIAL_ICE_ARCH_SPRING_HEIGHT_M = 3.2;
-/** Half-length (m) of the open arched side bay on both `-X` and `+X` flanks (`openSideMask = 3`). */
-export const GLACIAL_ICE_ARCH_SIDE_BAY_HALF_LENGTH_M = 5.0;
-/** Exponent shaping the high-shouldered glacier vault curve (`sin(t)^p`) for wide corridor headroom. */
-export const GLACIAL_ICE_ARCH_VAULT_POWER = 0.72;
-
-/** Canonical dimensions for `'glacial_ice_arch'` (17 m span, 18 m length, 6.8 m apex, open both sides). */
-export const GLACIAL_ICE_ARCH_DIMS: OverhangModelDimensions = {
-  defId: GLACIAL_ICE_ARCH_DEF_ID,
-  halfWidth: 8.5,
-  halfLength: 9.0,
-  clearanceHeight: 6.8,
-  roofThickness: 1.45,
-  pillarThickness: 2.2,
-  postSpacing: 0,
-  openSideMask: OVERHANG_OPEN_SIDE_BOTH,
-  foundationDepth: 2.2,
-  clearHalfWidth: 7.4,
-};
-
-export const OVERHANG_MODEL_DIMS: Readonly<Record<OverhangDefId, OverhangModelDimensions>> = {
-  timber_snow_shed: TIMBER_SNOW_SHED_DIMS,
-  glacial_ice_arch: GLACIAL_ICE_ARCH_DIMS,
-};
-
-/**
- * Computes symmetric Z offsets along `[-halfLength, +halfLength]` spaced at `postSpacing`
- * so visual colonnade posts and WS3B Jolt post colliders share exact coordinates.
- */
-export function computeColonnadePostZOffsets(halfLength: number, postSpacing: number): number[] {
-  const safeHalfLen = Math.max(0, halfLength);
-  const safeStep = Math.max(1, postSpacing);
-  const bayCount = Math.max(1, Math.round((safeHalfLen * 2) / safeStep));
-  const actualStep = (safeHalfLen * 2) / bayCount;
-  const offsets: number[] = [];
-  for (let i = 0; i <= bayCount; i++) {
-    const z = -safeHalfLen + i * actualStep;
-    offsets.push(Math.abs(z) < 1e-6 ? 0 : z);
-  }
-  return offsets;
-}
-
-/** Exact Z offsets (`[-15, -9, -3, 3, 9, 15]`) of the 6 canonical valley-side colonnade posts. */
-export const TIMBER_SNOW_SHED_POST_Z_OFFSETS: readonly number[] = computeColonnadePostZOffsets(
-  TIMBER_SNOW_SHED_DIMS.halfLength,
-  TIMBER_SNOW_SHED_DIMS.postSpacing,
-);
-
-/**
- * Evaluates the exact ceiling soffit height (m) of `'timber_snow_shed'` at `localX`.
- * Lowest at the valley-side colonnade (`+halfWidth` -> clamped `clearanceHeight >= 5.8 m`),
- * rising toward `-halfWidth`.
- */
-export function evaluateTimberSnowShedCeilingY(
-  localX: number,
-  dims: OverhangModelDimensions = TIMBER_SNOW_SHED_DIMS,
-): number {
-  const hw = Math.max(1e-4, dims.halfWidth);
-  const clearH = Math.max(TIMBER_SNOW_SHED_MIN_CLEARANCE_HEIGHT_M, dims.clearanceHeight);
-  const uFromValley = (hw - localX) / (2 * hw);
-  return clearH + TIMBER_SNOW_SHED_ROOF_RISE_M * uFromValley;
-}
-
-/**
- * Evaluates the exact vaulted soffit height (m) of `'glacial_ice_arch'` at `localX`.
- * Reaches clamped `clearanceHeight >= 6.5 m` (`6.8 m` canonical) at `localX = 0` and curves
- * smoothly down to the springline.
- */
-export function evaluateGlacialIceArchCeilingY(
-  localX: number,
-  dims: OverhangModelDimensions = GLACIAL_ICE_ARCH_DIMS,
-): number {
-  const clearHW = Math.max(1e-4, dims.clearHalfWidth);
-  const clearH = Math.max(GLACIAL_ICE_ARCH_MIN_CLEARANCE_HEIGHT_M, dims.clearanceHeight);
-  const ratio = Math.min(1, Math.abs(localX) / clearHW);
-  const sinT = Math.sqrt(Math.max(0, 1 - ratio * ratio));
-  const springY = Math.min(GLACIAL_ICE_ARCH_SPRING_HEIGHT_M, clearH * 0.55);
-  return springY + (clearH - springY) * Math.pow(sinT, GLACIAL_ICE_ARCH_VAULT_POWER);
-}
 
 export const SNOW_SHED_ATLAS_SIZE = 1024;
 

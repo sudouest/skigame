@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
-import { getHazardDef, getRampDef, SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
+import { getHazardDef, getRampDef } from '../../content/hazards';
 import { getPresentDef, PRESENT_COMMON, PRESENT_TIERS } from '../../content/presents';
 import { getStageDef, resolveStageRockStyle } from '../../content/stages';
 import type { PresentTier } from '../../content/types';
@@ -16,8 +16,15 @@ import { FIXED_DT } from '../../core/fixedLoop';
 import { clamp, lerp, lerpAngle } from '../../core/math';
 import { hashCoords2DU32 } from '../../core/rng';
 import {
+  GLACIAL_ICE_ARCH_DEF_ID,
+  GLACIAL_ICE_ARCH_DIMS,
+  MAX_DECKS,
+  MAX_OVERHANGS,
   MAX_RAMPS,
   MAX_SLALOM_GATES,
+  OVERHANG_OPEN_SIDE_NEG_X,
+  TIMBER_SNOW_SHED_DIMS,
+  type OverhangDefId,
   type ReadonlySimState,
   type TrailWindowView,
 } from '../../sim/contracts';
@@ -65,6 +72,7 @@ import {
   createSnowBridgeAssets,
   SNOW_BRIDGE_BASE_DIMS,
 } from './models/snowBridgeModel';
+import { createSnowShedAssets } from './models/snowShedModel';
 import {
   computeSlalomWindStrength,
   createSlalomGateAssets,
@@ -253,6 +261,17 @@ interface RampPoolTriplet {
   count: number;
 }
 
+interface OverhangPoolTriplet {
+  readonly body: THREE.InstancedMesh;
+  readonly outline: THREE.InstancedMesh;
+  readonly glow: THREE.InstancedMesh;
+  readonly baseHalfW: number;
+  readonly baseHalfL: number;
+  readonly baseClearH: number;
+  readonly capacity: number;
+  count: number;
+}
+
 interface RockPoolPair {
   readonly body: THREE.InstancedMesh;
   readonly outline: THREE.InstancedMesh;
@@ -350,6 +369,8 @@ export class InstancePools {
     readonly capacity: number;
     count: number;
   };
+  private readonly overhangPools: Readonly<Record<OverhangDefId, OverhangPoolTriplet>>;
+  private readonly overhangPoolList: readonly OverhangPoolTriplet[];
   private readonly slalomAssets: SlalomGateAssets;
   private readonly slalomPole: SlalomPolePoolPair;
 
@@ -379,6 +400,16 @@ export class InstancePools {
   private lastRampCount = -1;
   private lastRampDefHash = 0;
   private lastRampChecksum = NaN;
+  private lastDeckWorldGen = -1;
+  private lastDeckRebase = -1;
+  private lastDeckCount = -1;
+  private lastDeckDefHash = 0;
+  private lastDeckChecksum = NaN;
+  private lastOverhangWorldGen = -1;
+  private lastOverhangRebase = -1;
+  private lastOverhangCount = -1;
+  private lastOverhangDefHash = 0;
+  private lastOverhangChecksum = NaN;
   private lastSlalomWorldGen = -1;
   private lastSlalomRebase = -1;
   private lastSlalomCount = -1;
@@ -541,7 +572,7 @@ export class InstancePools {
     const bridgeAssets = createSnowBridgeAssets(gfx, materials);
     const [bridgeBody, bridgeOutline] = makeOutlinedPair(
       bridgeAssets.bodyGeo,
-      16,
+      MAX_DECKS,
       'SnowBridgePool',
       bridgeAssets.toonMaterial,
     );
@@ -552,9 +583,67 @@ export class InstancePools {
     this.snowBridgePool = {
       body: bridgeBody,
       outline: bridgeOutline,
-      capacity: 16,
+      capacity: MAX_DECKS,
       count: 0,
     };
+
+    const snowShedAssets = createSnowShedAssets(gfx, materials, outlineMat);
+    const makeOverhangTriplet = (
+      defId: OverhangDefId,
+      baseName: string,
+      baseHalfW: number,
+      baseHalfL: number,
+      baseClearH: number,
+    ): OverhangPoolTriplet => {
+      const geos = snowShedAssets.variants[defId];
+      const [body, outline] = makeOutlinedPair(
+        geos.bodyGeo,
+        MAX_OVERHANGS,
+        baseName,
+        snowShedAssets.toonMaterial,
+      );
+      body.castShadow = true;
+      body.receiveShadow = true;
+      outline.castShadow = false;
+      outline.receiveShadow = false;
+      const glow = makePoolMesh(
+        geos.glowGeo,
+        snowShedAssets.glowMaterial,
+        MAX_OVERHANGS,
+        `${baseName}_Glow`,
+        false,
+      );
+      return {
+        body,
+        outline,
+        glow,
+        baseHalfW,
+        baseHalfL,
+        baseClearH,
+        capacity: MAX_OVERHANGS,
+        count: 0,
+      };
+    };
+    this.overhangPools = {
+      timber_snow_shed: makeOverhangTriplet(
+        'timber_snow_shed',
+        'TimberSnowShedPool',
+        TIMBER_SNOW_SHED_DIMS.halfWidth,
+        TIMBER_SNOW_SHED_DIMS.halfLength,
+        TIMBER_SNOW_SHED_DIMS.clearanceHeight,
+      ),
+      glacial_ice_arch: makeOverhangTriplet(
+        'glacial_ice_arch',
+        'GlacialIceArchPool',
+        GLACIAL_ICE_ARCH_DIMS.halfWidth,
+        GLACIAL_ICE_ARCH_DIMS.halfLength,
+        GLACIAL_ICE_ARCH_DIMS.clearanceHeight,
+      ),
+    };
+    this.overhangPoolList = [
+      this.overhangPools.timber_snow_shed,
+      this.overhangPools.glacial_ice_arch,
+    ];
 
     this.slalomAssets = createSlalomGateAssets(gfx, materials, outlineMat);
     const maxSlalomPoles = MAX_SLALOM_GATES * 2;
@@ -1090,29 +1179,9 @@ export class InstancePools {
       gentlePool.count = 0;
       standardPool.count = 0;
       steepPool.count = 0;
-      this.snowBridgePool.count = 0;
 
       for (let i = 0; i < rampLimit; i++) {
         const defId = ramps.defIds[i]!;
-        if (defId === SNOW_BRIDGE_DEF_ID) {
-          if (this.snowBridgePool.count >= this.snowBridgePool.capacity) continue;
-          const w = ramps.width[i]! > 0 ? ramps.width[i]! : SNOW_BRIDGE_BASE_DIMS.width;
-          const h = ramps.height[i]! > 0 ? ramps.height[i]! : SNOW_BRIDGE_BASE_DIMS.height;
-          const l = ramps.length[i]! > 0 ? ramps.length[i]! : SNOW_BRIDGE_BASE_DIMS.length;
-          _pos.set(ramps.posX[i]!, ramps.posY[i]!, ramps.posZ[i]!);
-          _euler.set(ramps.pitchRad[i]!, ramps.yawRad[i]!, 0, 'YXZ');
-          _quat.setFromEuler(_euler);
-          _scale.set(
-            w / SNOW_BRIDGE_BASE_DIMS.width,
-            h / SNOW_BRIDGE_BASE_DIMS.height,
-            l / SNOW_BRIDGE_BASE_DIMS.length,
-          );
-          _mat4.compose(_pos, _quat, _scale);
-          const dst = this.snowBridgePool.count++;
-          this.snowBridgePool.body.setMatrixAt(dst, _mat4);
-          this.snowBridgePool.outline.setMatrixAt(dst, _mat4);
-          continue;
-        }
         const def = getRampDef(defId);
         const variant = resolveSkiRampVariant(defId);
         const pool =
@@ -1148,6 +1217,58 @@ export class InstancePools {
           markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
           markAttributeUploadRange(pool.glow.instanceMatrix, 0, pool.count * 16);
         }
+      }
+    }
+
+    // 3a. Rideable Decks (dirty-tracked; arched snow bridges)
+    const decks = simState.entities.decks;
+    const deckLimit = Math.min(decks.count, this.snowBridgePool.capacity);
+    let deckChecksum = 0;
+    let deckDefHash = 0;
+    for (let i = 0; i < deckLimit; i++) {
+      const k = i + 1;
+      deckDefHash = (Math.imul(deckDefHash, 31) ^ hashStringU32(decks.defIds[i]!)) >>> 0;
+      deckChecksum +=
+        decks.posX[i]! * (0.43 * k) +
+        decks.posY[i]! * (0.89 * k) +
+        decks.posZ[i]! * (0.61 * k) +
+        decks.pitchRad[i]! * (1.31 * k) +
+        decks.yawRad[i]! * (1.97 * k) +
+        decks.width[i]! * (0.29 * k) +
+        decks.archDrop[i]! * (0.53 * k) +
+        decks.length[i]! * (0.79 * k);
+    }
+    if (
+      simState.worldGeneration !== this.lastDeckWorldGen ||
+      simState.rebase.rebaseCount !== this.lastDeckRebase ||
+      deckLimit !== this.lastDeckCount ||
+      deckDefHash !== this.lastDeckDefHash ||
+      deckChecksum !== this.lastDeckChecksum
+    ) {
+      this.lastDeckWorldGen = simState.worldGeneration;
+      this.lastDeckRebase = simState.rebase.rebaseCount;
+      this.lastDeckCount = deckLimit;
+      this.lastDeckDefHash = deckDefHash;
+      this.lastDeckChecksum = deckChecksum;
+
+      this.snowBridgePool.count = 0;
+      for (let i = 0; i < deckLimit; i++) {
+        if (this.snowBridgePool.count >= this.snowBridgePool.capacity) break;
+        const w = decks.width[i]! > 0 ? decks.width[i]! : SNOW_BRIDGE_BASE_DIMS.width;
+        const h = decks.archDrop[i]! > 0 ? decks.archDrop[i]! : SNOW_BRIDGE_BASE_DIMS.height;
+        const l = decks.length[i]! > 0 ? decks.length[i]! : SNOW_BRIDGE_BASE_DIMS.length;
+        _pos.set(decks.posX[i]!, decks.posY[i]!, decks.posZ[i]!);
+        _euler.set(decks.pitchRad[i]!, decks.yawRad[i]!, 0, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.set(
+          w / SNOW_BRIDGE_BASE_DIMS.width,
+          h / SNOW_BRIDGE_BASE_DIMS.height,
+          l / SNOW_BRIDGE_BASE_DIMS.length,
+        );
+        _mat4.compose(_pos, _quat, _scale);
+        const dst = this.snowBridgePool.count++;
+        this.snowBridgePool.body.setMatrixAt(dst, _mat4);
+        this.snowBridgePool.outline.setMatrixAt(dst, _mat4);
       }
       this.snowBridgePool.body.count = this.snowBridgePool.count;
       this.snowBridgePool.outline.count = this.snowBridgePool.count;
@@ -1259,6 +1380,83 @@ export class InstancePools {
         markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
         markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
         markAttributeUploadRange(pool.phaseAttr, 0, pool.count * 2);
+      }
+    }
+
+    // 3c. Overhangs (dirty-tracked; timber snow-sheds & glacial ice arches)
+    const overhangs = simState.entities.overhangs;
+    const ohLimit = Math.min(overhangs.count, MAX_OVERHANGS);
+    let ohChecksum = 0;
+    let ohDefHash = 0;
+    for (let i = 0; i < ohLimit; i++) {
+      const k = i + 1;
+      ohDefHash = (Math.imul(ohDefHash, 31) ^ hashStringU32(overhangs.defIds[i]!)) >>> 0;
+      ohChecksum +=
+        overhangs.posX[i]! * (0.41 * k) +
+        overhangs.posY[i]! * (0.83 * k) +
+        overhangs.posZ[i]! * (0.59 * k) +
+        overhangs.yawRad[i]! * (1.27 * k) +
+        overhangs.pitchRad[i]! * (1.73 * k) +
+        overhangs.halfWidth[i]! * (0.31 * k) +
+        overhangs.halfLength[i]! * (0.67 * k) +
+        overhangs.clearanceHeight[i]! * (1.03 * k) +
+        overhangs.openSideMask[i]! * (3.17 * k);
+    }
+    if (
+      simState.worldGeneration !== this.lastOverhangWorldGen ||
+      simState.rebase.rebaseCount !== this.lastOverhangRebase ||
+      ohLimit !== this.lastOverhangCount ||
+      ohDefHash !== this.lastOverhangDefHash ||
+      ohChecksum !== this.lastOverhangChecksum
+    ) {
+      this.lastOverhangWorldGen = simState.worldGeneration;
+      this.lastOverhangRebase = simState.rebase.rebaseCount;
+      this.lastOverhangCount = ohLimit;
+      this.lastOverhangDefHash = ohDefHash;
+      this.lastOverhangChecksum = ohChecksum;
+
+      for (let p = 0; p < this.overhangPoolList.length; p++) {
+        this.overhangPoolList[p]!.count = 0;
+      }
+
+      for (let i = 0; i < ohLimit; i++) {
+        const defId = overhangs.defIds[i]!;
+        const isIceArch = defId === GLACIAL_ICE_ARCH_DEF_ID;
+        const pool = isIceArch
+          ? this.overhangPools.glacial_ice_arch
+          : this.overhangPools.timber_snow_shed;
+        if (pool.count >= pool.capacity) continue;
+
+        const hw = overhangs.halfWidth[i]! > 0 ? overhangs.halfWidth[i]! : pool.baseHalfW;
+        const hl = overhangs.halfLength[i]! > 0 ? overhangs.halfLength[i]! : pool.baseHalfL;
+        const clearH =
+          overhangs.clearanceHeight[i]! > 0 ? overhangs.clearanceHeight[i]! : pool.baseClearH;
+        const yaw = overhangs.yawRad[i]!;
+        const pitch = overhangs.pitchRad[i]!;
+        const flipSides = !isIceArch && overhangs.openSideMask[i]! === OVERHANG_OPEN_SIDE_NEG_X;
+
+        _pos.set(overhangs.posX[i]!, overhangs.posY[i]!, overhangs.posZ[i]!);
+        _euler.set(flipSides ? -pitch : pitch, flipSides ? yaw + Math.PI : yaw, 0, 'YXZ');
+        _quat.setFromEuler(_euler);
+        _scale.set(hw / pool.baseHalfW, clearH / pool.baseClearH, hl / pool.baseHalfL);
+        _mat4.compose(_pos, _quat, _scale);
+
+        const dst = pool.count++;
+        pool.body.setMatrixAt(dst, _mat4);
+        pool.outline.setMatrixAt(dst, _mat4);
+        pool.glow.setMatrixAt(dst, _mat4);
+      }
+
+      for (let p = 0; p < this.overhangPoolList.length; p++) {
+        const pool = this.overhangPoolList[p]!;
+        pool.body.count = pool.count;
+        pool.outline.count = pool.count;
+        pool.glow.count = pool.count;
+        if (pool.count > 0) {
+          markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
+          markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
+          markAttributeUploadRange(pool.glow.instanceMatrix, 0, pool.count * 16);
+        }
       }
     }
 

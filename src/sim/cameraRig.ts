@@ -4,12 +4,20 @@ import {
   type CameraFramingTuning,
 } from '../content/visibilityTuning';
 import { clamp, damp, lerp, lerpAngle } from '../core/math';
-import type {
-  AirliftState,
-  CameraPose,
-  SkierPose,
-  SurfaceQueryView,
-  SurfaceSample,
+import {
+  createDeckSurfaceOut,
+  createOverhangObbSampleOut,
+  evaluateDeckSurfaceAt,
+  findOverhangContainingPoint,
+  type AirliftState,
+  type CameraPose,
+  type DeckSurfaceOut,
+  type OverhangObbSampleOut,
+  type OverhangPoolView,
+  type RideableDeckPoolView,
+  type SkierPose,
+  type SurfaceQueryView,
+  type SurfaceSample,
 } from './contracts';
 
 export interface MutableCameraPose {
@@ -55,10 +63,36 @@ export class CameraRig {
   private walkCameraBlend = 0;
   private airliftCamBlend = 0;
   private angelDescentCamBlend = 0;
+  private overhangDuckBlend = 0;
   private initialized = false;
+  private readonly deckScratch: DeckSurfaceOut = createDeckSurfaceOut();
+  private readonly ohSkierScratch: OverhangObbSampleOut = createOverhangObbSampleOut();
+  private readonly ohCamScratch: OverhangObbSampleOut = createOverhangObbSampleOut();
 
   constructor(framingTuning: CameraFramingTuning = CAMERA_FRAMING_TUNING) {
     this.framing = resolveActiveCameraFraming(framingTuning);
+  }
+
+  getCrestLiftM(): number {
+    return this.crestLiftM;
+  }
+
+  private evaluateEffectiveGroundY(
+    wx: number,
+    wz: number,
+    refY: number,
+    surfaceQuery: SurfaceQueryView,
+    decks?: RideableDeckPoolView,
+  ): number {
+    const terrainY = surfaceQuery.evaluateHeight(wx, wz);
+    if (
+      decks &&
+      decks.count > 0 &&
+      evaluateDeckSurfaceAt(wx, wz, refY, decks, this.deckScratch, 1.8)
+    ) {
+      return Math.max(terrainY, this.deckScratch.heightY);
+    }
+    return terrainY;
   }
 
   reset(
@@ -66,6 +100,8 @@ export class CameraRig {
     surface: SurfaceSample,
     surfaceQuery?: SurfaceQueryView,
     angelDescentCamWeight = 0,
+    decks?: RideableDeckPoolView,
+    overhangs?: OverhangPoolView,
   ): void {
     this.initialized = true;
     this.chaseHeadingRad = skier.headingRad;
@@ -76,16 +112,40 @@ export class CameraRig {
     this.airliftCamBlend = 0;
     this.angelDescentCamBlend = clamp(angelDescentCamWeight, 0, 1);
 
+    const skierInDuckZone =
+      overhangs !== undefined &&
+      overhangs.count > 0 &&
+      findOverhangContainingPoint(
+        skier.posX,
+        skier.posZ,
+        overhangs,
+        this.ohSkierScratch,
+        2.0,
+        10.0,
+        10.0,
+      );
+    this.overhangDuckBlend = skierInDuckZone ? 1 : 0;
+
     const fwdX = -Math.sin(this.chaseHeadingRad);
     const fwdZ = -Math.cos(this.chaseHeadingRad);
 
-    const anchorSkierY = lerp(skier.posY, surface.groundY, this.angelDescentCamBlend);
-    const trailDist = this.framing.resetTrailDistM + this.angelDescentCamBlend * 1.2;
-    const trailUphillSlope = surface.valid
-      ? Math.max(
-          0,
-          (fwdX * surface.normalX + fwdZ * surface.normalZ) / Math.max(0.35, surface.normalY),
-        )
+    const skierOnDeck =
+      decks !== undefined &&
+      decks.count > 0 &&
+      evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckScratch, 1.8);
+    const baseGroundY = skierOnDeck
+      ? Math.max(surface.groundY, this.deckScratch.heightY)
+      : surface.groundY;
+    const anchorSkierY = lerp(skier.posY, baseGroundY, this.angelDescentCamBlend);
+    const rawTrailDist = this.framing.resetTrailDistM + this.angelDescentCamBlend * 1.2;
+    const trailDist = lerp(rawTrailDist, Math.min(rawTrailDist, 6.2), this.overhangDuckBlend);
+    const rawBaseHeight = this.framing.resetBaseHeightM + this.angelDescentCamBlend * 0.35;
+    const baseHeight = lerp(rawBaseHeight, 2.2, this.overhangDuckBlend);
+    const baseNx = skierOnDeck ? this.deckScratch.normalX : surface.normalX;
+    const baseNy = skierOnDeck ? this.deckScratch.normalY : surface.normalY;
+    const baseNz = skierOnDeck ? this.deckScratch.normalZ : surface.normalZ;
+    const trailUphillSlope = surface.valid || skierOnDeck
+      ? Math.max(0, (fwdX * baseNx + fwdZ * baseNz) / Math.max(0.35, baseNy))
       : 0.22;
     const slopeRise = Math.max(
       computeUphillSlopeRise(surface, trailDist),
@@ -94,18 +154,35 @@ export class CameraRig {
 
     const targetPosX = skier.posX - fwdX * trailDist;
     const targetPosZ = skier.posZ - fwdZ * trailDist;
-    let targetPosY =
-      Math.max(anchorSkierY, surface.groundY) +
-      slopeRise +
-      this.framing.resetBaseHeightM +
-      this.angelDescentCamBlend * 0.35;
-    if (surfaceQuery) {
-      targetPosY = Math.max(
-        targetPosY,
-        surfaceQuery.evaluateHeight(targetPosX, targetPosZ) + 2.6,
+    const camUnderOverhang =
+      overhangs !== undefined &&
+      overhangs.count > 0 &&
+      findOverhangContainingPoint(
+        targetPosX,
+        targetPosZ,
+        overhangs,
+        this.ohCamScratch,
+        0.6,
+        0.9,
+        0.9,
       );
+    if (camUnderOverhang) {
+      this.overhangDuckBlend = 1;
     }
-    if (surface.valid && surface.normalY >= 0.20) {
+
+    let targetPosY = Math.max(anchorSkierY, baseGroundY) + slopeRise + baseHeight;
+    let camGroundY = baseGroundY;
+    if (surfaceQuery) {
+      camGroundY = this.evaluateEffectiveGroundY(
+        targetPosX,
+        targetPosZ,
+        Number.NaN,
+        surfaceQuery,
+        decks,
+      );
+      targetPosY = Math.max(targetPosY, camGroundY + (camUnderOverhang ? 1.4 : 2.6));
+    }
+    if (!camUnderOverhang && this.overhangDuckBlend < 0.05 && surface.valid && surface.normalY >= 0.20) {
       targetPosY = Math.max(
         targetPosY,
         computeMinFrontFaceY(
@@ -114,6 +191,12 @@ export class CameraRig {
           targetPosZ - skier.posZ,
           surface,
         ),
+      );
+    }
+    if (camUnderOverhang) {
+      targetPosY = Math.max(
+        camGroundY + 1.4,
+        Math.min(targetPosY, this.ohCamScratch.ceilingY - 0.9),
       );
     }
 
@@ -171,9 +254,11 @@ export class CameraRig {
     surfaceQuery: SurfaceQueryView,
     airlift?: AirliftState,
     angelDescentCamWeight = 0,
+    decks?: RideableDeckPoolView,
+    overhangs?: OverhangPoolView,
   ): void {
     if (!this.initialized) {
-      this.reset(skier, surface, surfaceQuery, angelDescentCamWeight);
+      this.reset(skier, surface, surfaceQuery, angelDescentCamWeight, decks, overhangs);
       return;
     }
 
@@ -190,6 +275,38 @@ export class CameraRig {
       dt,
     );
 
+    // Anticipatory overhang OBB duck when skier approaches/traverses an overhang OR camera XZ is inside OBB
+    const hasOverhangs = overhangs !== undefined && overhangs.count > 0;
+    const skierInOverhangZone =
+      hasOverhangs &&
+      findOverhangContainingPoint(
+        skier.posX,
+        skier.posZ,
+        overhangs,
+        this.ohSkierScratch,
+        2.0,
+        10.0,
+        10.0,
+      );
+    const prevCamInOverhang =
+      hasOverhangs &&
+      findOverhangContainingPoint(
+        this.currCamera.posX,
+        this.currCamera.posZ,
+        overhangs,
+        this.ohCamScratch,
+        0.6,
+        0.9,
+        0.9,
+      );
+    const targetDuck = skierInOverhangZone || prevCamInOverhang ? 1 : 0;
+    this.overhangDuckBlend = damp(
+      this.overhangDuckBlend,
+      targetDuck,
+      targetDuck > this.overhangDuckBlend ? 8.5 : 5.0,
+      dt,
+    );
+
     // Blend chase yaw smoothly between downhill tangent and skier carving heading
     // (tracks skier heading closely while walking so uphill/sideways recovery stays framed)
     this.walkCameraBlend = damp(this.walkCameraBlend, skier.walking ? 1 : 0, 4.0, dt);
@@ -203,30 +320,47 @@ export class CameraRig {
     const fwdX = -Math.sin(this.chaseHeadingRad);
     const fwdZ = -Math.cos(this.chaseHeadingRad);
 
+    // Deck-aware skier base surface & normal (eliminates phantom gorge crestLiftM & airLiftM!)
+    const skierOnDeck =
+      decks !== undefined &&
+      decks.count > 0 &&
+      evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckScratch, 1.8);
+    const baseGroundY = skierOnDeck
+      ? Math.max(surface.groundY, this.deckScratch.heightY)
+      : surface.groundY;
+    const baseNx = skierOnDeck ? this.deckScratch.normalX : surface.normalX;
+    const baseNy = skierOnDeck ? this.deckScratch.normalY : surface.normalY;
+    const baseNz = skierOnDeck ? this.deckScratch.normalZ : surface.normalZ;
+
     // Dual-distance Look-Ahead Crest Elevation Probe (25m + 45m) + airtime lift for downhill sightlines
     const horizVel = Math.hypot(skier.velX, skier.velZ);
     const probeDirX = horizVel > 3.0 ? skier.velX / horizVel : -Math.sin(skier.headingRad);
     const probeDirZ = horizVel > 3.0 ? skier.velZ / horizVel : -Math.cos(skier.headingRad);
     const probeNearM = 25.0;
     const probeFarM = 45.0;
-    const aheadNearY = surfaceQuery.evaluateHeight(
+    const aheadNearY = this.evaluateEffectiveGroundY(
       skier.posX + probeDirX * probeNearM,
       skier.posZ + probeDirZ * probeNearM,
+      Number.NaN,
+      surfaceQuery,
+      decks,
     );
-    const aheadFarY = surfaceQuery.evaluateHeight(
+    const aheadFarY = this.evaluateEffectiveGroundY(
       skier.posX + probeDirX * probeFarM,
       skier.posZ + probeDirZ * probeFarM,
+      Number.NaN,
+      surfaceQuery,
+      decks,
     );
-    const probeSlope = surface.valid
+    const probeSlope = surface.valid || skierOnDeck
       ? clamp(
-          -(probeDirX * surface.normalX + probeDirZ * surface.normalZ) /
-            Math.max(0.35, surface.normalY),
+          -(probeDirX * baseNx + probeDirZ * baseNz) / Math.max(0.35, baseNy),
           -1.2,
           0.8,
         )
       : tangentYOrDefault(surface);
-    const nearDrop = Math.max(0, surface.groundY + probeSlope * probeNearM - aheadNearY);
-    const farDrop = Math.max(0, surface.groundY + probeSlope * probeFarM - aheadFarY);
+    const nearDrop = Math.max(0, baseGroundY + probeSlope * probeNearM - aheadNearY);
+    const farDrop = Math.max(0, baseGroundY + probeSlope * probeFarM - aheadFarY);
     const crestDrop = Math.max(nearDrop, farDrop * 0.65);
     // Raise camera and pitch look-at down into landing pocket when approaching convex brow
     const targetCrestLift = clamp((crestDrop - 0.25) * 0.8, 0, 5.0);
@@ -234,32 +368,33 @@ export class CameraRig {
     this.crestLiftM = damp(this.crestLiftM, targetCrestLift, 4.5, dt);
     this.crestLookDropM = damp(this.crestLookDropM, targetLookDrop, 4.5, dt);
 
-    const anchorSkierY = lerp(skier.posY, surface.groundY, this.angelDescentCamBlend);
-    const airClearance = Math.max(0, skier.posY - surface.groundY);
+    const anchorSkierY = lerp(skier.posY, baseGroundY, this.angelDescentCamBlend);
+    const airClearance = Math.max(0, skier.posY - baseGroundY);
     const targetAirLift = !skier.grounded
       ? clamp(airClearance * 0.28, 0, 1.8) * (1 - this.angelDescentCamBlend)
       : 0;
     this.airLiftM = damp(this.airLiftM, targetAirLift, 4.0, dt);
 
     const speedRatio = clamp((skier.speed - 12) / 24, 0, 1);
-    const trailDist =
+    const rawTrailDist =
       lerp(this.framing.trailDistMinM, this.framing.trailDistMaxM, speedRatio) +
       lerp(0.3, 1.4, speedRatio) +
       this.airliftCamBlend * 5.8 +
       this.angelDescentCamBlend * 1.2;
+    const trailDist = lerp(rawTrailDist, Math.min(rawTrailDist, 6.2), this.overhangDuckBlend);
+
     const speedHeightBoost = lerp(0.55, 1.85, speedRatio);
-    const baseHeight =
+    const rawBaseHeight =
       lerp(this.framing.baseHeightMinM, this.framing.baseHeightMaxM, speedRatio) +
       speedHeightBoost +
       this.crestLiftM +
       this.airLiftM +
       this.airliftCamBlend * 3.4 +
       this.angelDescentCamBlend * 0.35;
-    const trailUphillSlope = surface.valid
-      ? Math.max(
-          0,
-          (fwdX * surface.normalX + fwdZ * surface.normalZ) / Math.max(0.35, surface.normalY),
-        )
+    const baseHeight = lerp(rawBaseHeight, 2.2, this.overhangDuckBlend);
+
+    const trailUphillSlope = surface.valid || skierOnDeck
+      ? Math.max(0, (fwdX * baseNx + fwdZ * baseNz) / Math.max(0.35, baseNy))
       : 0.22;
     const slopeRise = Math.max(
       computeUphillSlopeRise(surface, trailDist),
@@ -268,26 +403,71 @@ export class CameraRig {
 
     const desiredPosX = skier.posX - fwdX * trailDist;
     const desiredPosZ = skier.posZ - fwdZ * trailDist;
-    const desiredCamGroundY = surfaceQuery.evaluateHeight(desiredPosX, desiredPosZ);
-    const slopeAnchorY = Math.max(anchorSkierY, surface.groundY) + slopeRise + baseHeight;
-    const terrainClearanceY = desiredCamGroundY + Math.max(2.6, baseHeight * 0.72);
-    const desiredPosY = Math.max(slopeAnchorY, terrainClearanceY);
+    const desiredCamGroundY = this.evaluateEffectiveGroundY(
+      desiredPosX,
+      desiredPosZ,
+      Number.NaN,
+      surfaceQuery,
+      decks,
+    );
+    const slopeAnchorY = Math.max(anchorSkierY, baseGroundY) + slopeRise + baseHeight;
+    const desiredClearanceMin = lerp(2.6, 1.4, this.overhangDuckBlend);
+    const terrainClearanceY =
+      desiredCamGroundY + Math.max(desiredClearanceMin, baseHeight * lerp(0.72, 0.55, this.overhangDuckBlend));
+    let desiredPosY = Math.max(slopeAnchorY, terrainClearanceY);
+    if (
+      hasOverhangs &&
+      findOverhangContainingPoint(
+        desiredPosX,
+        desiredPosZ,
+        overhangs,
+        this.ohCamScratch,
+        0.6,
+        0.9,
+        0.9,
+      )
+    ) {
+      desiredPosY = Math.max(
+        desiredCamGroundY + 1.4,
+        Math.min(desiredPosY, this.ohCamScratch.ceilingY - 0.9),
+      );
+    }
 
     const posLambda = 9.0;
     this.currCamera.posX = damp(this.currCamera.posX, desiredPosX, posLambda, dt);
     this.currCamera.posY = damp(this.currCamera.posY, desiredPosY, posLambda * 0.85, dt);
     this.currCamera.posZ = damp(this.currCamera.posZ, desiredPosZ, posLambda, dt);
 
-    const actualCamGroundY = surfaceQuery.evaluateHeight(
+    const actualCamGroundY = this.evaluateEffectiveGroundY(
       this.currCamera.posX,
       this.currCamera.posZ,
+      Number.NaN,
+      surfaceQuery,
+      decks,
     );
-    const minCamY = actualCamGroundY + 2.0;
+    const camUnderOverhang =
+      hasOverhangs &&
+      findOverhangContainingPoint(
+        this.currCamera.posX,
+        this.currCamera.posZ,
+        overhangs,
+        this.ohCamScratch,
+        0.6,
+        0.9,
+        0.9,
+      );
+    const minCamFloorOffset = camUnderOverhang ? 1.4 : lerp(2.0, 1.4, this.overhangDuckBlend);
+    const minCamY = actualCamGroundY + minCamFloorOffset;
     if (this.currCamera.posY < minCamY) {
       this.currCamera.posY = minCamY;
     }
 
-    if (surface.valid && surface.normalY >= 0.20) {
+    if (
+      !camUnderOverhang &&
+      this.overhangDuckBlend < 0.05 &&
+      surface.valid &&
+      surface.normalY >= 0.20
+    ) {
       const minFrontFaceY = computeMinFrontFaceY(
         anchorSkierY,
         this.currCamera.posX - skier.posX,
@@ -299,17 +479,27 @@ export class CameraRig {
       }
     }
 
+    if (camUnderOverhang) {
+      const ceilingYAtCamXZ = this.ohCamScratch.ceilingY;
+      this.currCamera.posY = Math.max(
+        actualCamGroundY + 1.4,
+        Math.min(this.currCamera.posY, ceilingYAtCamXZ - 0.9),
+      );
+    }
+
     // Look further ahead at high speed and pitch down over convex rollers so hazards & ramps read early
     const lookAheadM = this.framing.lookAheadM + lerp(2.0, 14.0, speedRatio);
     const desiredLookX = skier.posX + fwdX * lookAheadM;
     const desiredLookZ = skier.posZ + fwdZ * lookAheadM;
-    const aheadLookY = surfaceQuery.evaluateHeight(desiredLookX, desiredLookZ);
-    const lookSlope = surface.valid
-      ? clamp(
-          -(fwdX * surface.normalX + fwdZ * surface.normalZ) / Math.max(0.35, surface.normalY),
-          -1.2,
-          0.8,
-        )
+    const aheadLookY = this.evaluateEffectiveGroundY(
+      desiredLookX,
+      desiredLookZ,
+      Number.NaN,
+      surfaceQuery,
+      decks,
+    );
+    const lookSlope = surface.valid || skierOnDeck
+      ? clamp(-(fwdX * baseNx + fwdZ * baseNz) / Math.max(0.35, baseNy), -1.2, 0.8)
       : tangentYOrDefault(surface);
 
     const linearLookY = anchorSkierY + lookSlope * lookAheadM;

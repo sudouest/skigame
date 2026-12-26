@@ -18,7 +18,9 @@ import {
 } from '../../content/visibilityTuning';
 import { clamp, finiteOr, lerp } from '../../core/math';
 import {
+  createDeckSurfaceOut,
   createMountainSampleOut,
+  evaluateDeckSurfaceAt,
   type ReadonlySimState,
   type TerrainFieldView,
 } from '../../sim/contracts';
@@ -50,6 +52,7 @@ const _scale = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _normal = new THREE.Vector3();
 const _mountainScratch = createMountainSampleOut();
+const _deckScratch = createDeckSurfaceOut();
 const _childPoseScratch = createBillboardAnimPose('child_idle_0');
 
 /**
@@ -191,6 +194,8 @@ export class ContactShadows {
   private lastPresentFieldRef: TerrainFieldView | undefined = undefined;
   private lastPresentCount = -1;
   private lastPresentChecksum = NaN;
+  private lastPresentDeckCount = -1;
+  private lastPresentDeckChecksum = NaN;
   private activeCount = 0;
 
   constructor(
@@ -425,6 +430,7 @@ diffuseColor.a *= vShadowAlpha;`,
       }
     }
     const presents = simState.entities.presents;
+    const decks = simState.entities.decks;
     const presentLimit = Math.min(presents.count, MAX_CACHED_PRESENTS);
     const pFieldRev = mountainField ? mountainField.fieldRevision : -1;
     let presentChecksum = 0;
@@ -434,30 +440,69 @@ diffuseColor.a *= vShadowAlpha;`,
         presents.posX[i]! * (0.37 * k) + presents.posY[i]! * (0.91 * k) + presents.posZ[i]! * (0.61 * k) +
         (presents.normalX[i] ?? 0) * (1.23 * k) + (presents.normalY[i] ?? 0) * (1.67 * k) + (presents.normalZ[i] ?? 0) * (2.09 * k);
     }
+    let deckChecksum = 0;
+    for (let i = 0; i < decks.count; i++) {
+      const k = i + 1;
+      deckChecksum +=
+        decks.posX[i]! * (0.43 * k) +
+        decks.posY[i]! * (0.83 * k) +
+        decks.posZ[i]! * (0.59 * k) +
+        decks.yawRad[i]! * (1.31 * k) +
+        decks.pitchRad[i]! * (1.73 * k) +
+        decks.width[i]! * (2.11 * k) +
+        decks.length[i]! * (2.57 * k);
+    }
     if (
       simState.worldGeneration !== this.lastPresentWorldGen || simState.rebase.rebaseCount !== this.lastPresentRebase ||
       pFieldRev !== this.lastPresentFieldRev || mountainField !== this.lastPresentFieldRef ||
-      presentLimit !== this.lastPresentCount || presentChecksum !== this.lastPresentChecksum
+      presentLimit !== this.lastPresentCount || presentChecksum !== this.lastPresentChecksum ||
+      decks.count !== this.lastPresentDeckCount || deckChecksum !== this.lastPresentDeckChecksum
     ) {
       this.lastPresentWorldGen = simState.worldGeneration; this.lastPresentRebase = simState.rebase.rebaseCount;
       this.lastPresentFieldRev = pFieldRev; this.lastPresentFieldRef = mountainField;
       this.lastPresentCount = presentLimit; this.lastPresentChecksum = presentChecksum;
+      this.lastPresentDeckCount = decks.count; this.lastPresentDeckChecksum = deckChecksum;
       for (let i = 0; i < presentLimit; i++) {
         const px = presents.posX[i]!, py = presents.posY[i]!, pz = presents.posZ[i]!;
         let nx = presents.normalX[i] ?? 0, ny = presents.normalY[i] ?? 0, nz = presents.normalZ[i] ?? 0;
         let shadowY = py, airClearance = 0;
+        let surfY = Number.NaN;
+        let surfNx = 0, surfNy = 1, surfNz = 0;
         if (mountainField) {
           mountainField.evaluate(px, pz, _mountainScratch);
-          const drop = Number.isFinite(_mountainScratch.heightY) ? py - _mountainScratch.heightY : 0;
+          if (Number.isFinite(_mountainScratch.heightY)) {
+            surfY = _mountainScratch.heightY;
+            surfNx = _mountainScratch.normalX;
+            surfNy = _mountainScratch.normalY;
+            surfNz = _mountainScratch.normalZ;
+          }
+        }
+        if (
+          decks.count > 0 &&
+          evaluateDeckSurfaceAt(px, pz, py, decks, _deckScratch, 0.35, 25.0) &&
+          (!Number.isFinite(surfY) || _deckScratch.heightY >= surfY)
+        ) {
+          surfY = _deckScratch.heightY;
+          surfNx = _deckScratch.normalX;
+          surfNy = _deckScratch.normalY;
+          surfNz = _deckScratch.normalZ;
+        }
+        if (Number.isFinite(surfY)) {
+          const drop = py - surfY;
           if (drop > 0.2 && drop < 25) {
-            shadowY = _mountainScratch.heightY; airClearance = drop;
-            nx = _mountainScratch.normalX; ny = _mountainScratch.normalY; nz = _mountainScratch.normalZ;
+            shadowY = surfY;
+            airClearance = drop;
+            nx = surfNx;
+            ny = surfNy;
+            nz = surfNz;
+          } else if (Math.abs(drop) <= 0.2) {
+            shadowY = surfY;
           }
         }
         if (!(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz) && nx * nx + ny * ny + nz * nz > 1e-6)) {
-          nx = mountainField ? _mountainScratch.normalX : 0;
-          ny = mountainField ? _mountainScratch.normalY : 1;
-          nz = mountainField ? _mountainScratch.normalZ : 0;
+          nx = Number.isFinite(surfY) ? surfNx : 0;
+          ny = Number.isFinite(surfY) ? surfNy : 1;
+          nz = Number.isFinite(surfY) ? surfNz : 0;
         }
         this.presentShadowY[i] = shadowY; this.presentAirClearance[i] = airClearance;
         this.presentNormX[i] = nx; this.presentNormY[i] = ny; this.presentNormZ[i] = nz;

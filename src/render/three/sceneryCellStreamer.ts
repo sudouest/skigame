@@ -7,8 +7,12 @@ import { SpatialGrid } from '../../core/spatialGrid';
 import {
   createMountainColumnOut,
   createMountainSampleOut,
+  createOverhangObbSampleOut,
+  findOverhangContainingPoint,
+  MAX_OVERHANGS,
   type MountainColumnOut,
   type MountainSampleOut,
+  type OverhangPoolView,
   type SegmentLandmarkRequirement,
   type SpineView,
   type TerrainFieldView,
@@ -145,6 +149,11 @@ export class SceneryCellStreamer implements SceneryProvider {
   };
   private readonly canopyGridScratch = new SpatialGrid<number>(8);
   private readonly rngScratch = new SeededRng(1);
+  private readonly overhangScratch = createOverhangObbSampleOut();
+  private readonly prevOverhangAabbs = new Float64Array(MAX_OVERHANGS * 4);
+  private prevOverhangAabbCount = 0;
+  private lastOverhangCount = -1;
+  private lastOverhangSig = NaN;
   private readonly envSignalScratch: SceneryEnvSignal = {
     minNormalY: 1,
     distFromTrail: 0,
@@ -235,6 +244,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     camFwdX = 0,
     camFwdZ = -1,
     budgetMs = DEFAULT_SCENERY_STREAM_BUDGET_MS,
+    overhangs?: OverhangPoolView,
   ): void {
     const startMs = this.nowMs();
     const clampedBudgetMs = Math.max(0.5, budgetMs);
@@ -257,6 +267,7 @@ export class SceneryCellStreamer implements SceneryProvider {
 
     this.invalidateForFieldChange(terrainField);
     this.invalidateForLandmarkChange(trailWindow, terrainField);
+    this.invalidateForOverhangChange(overhangs, terrainField);
 
     const fwdLen = Math.hypot(camFwdX, camFwdZ);
     const fx = fwdLen > 1e-4 ? camFwdX / fwdLen : 0;
@@ -357,7 +368,7 @@ export class SceneryCellStreamer implements SceneryProvider {
           break;
         }
         const rec = this.pendingJobsScratch[i]!;
-        this.populateCell(rec, terrainField, trailWindow);
+        this.populateCell(rec, terrainField, trailWindow, overhangs);
         if (rec.itemCount > 0) {
           revisionDirty = true;
         }
@@ -394,6 +405,9 @@ export class SceneryCellStreamer implements SceneryProvider {
     this.lastLmSegIds.fill(-2);
     this.lastLmLookaheadLen = -1;
     this.lastLmLookaheadSig = 0;
+    this.lastOverhangCount = -1;
+    this.lastOverhangSig = NaN;
+    this.prevOverhangAabbCount = 0;
     for (const rec of this.cells.values()) this.releaseRecord(rec);
     this.cells.clear();
     this._sceneryRevision++;
@@ -476,6 +490,97 @@ export class SceneryCellStreamer implements SceneryProvider {
     }
   }
 
+  private invalidateCellsOverlappingAabb(
+    minAbsX: number,
+    maxAbsX: number,
+    minAbsZ: number,
+    maxAbsZ: number,
+  ): void {
+    for (const rec of this.cells.values()) {
+      if (!rec.populated) continue;
+      const cMinX = rec.absCellX * SCENERY_CELL_SIZE_M;
+      const cMinZ = rec.absCellZ * SCENERY_CELL_SIZE_M;
+      if (
+        cMinX + SCENERY_CELL_SIZE_M >= minAbsX &&
+        cMinX <= maxAbsX &&
+        cMinZ + SCENERY_CELL_SIZE_M >= minAbsZ &&
+        cMinZ <= maxAbsZ
+      ) {
+        this.invalidateCellRecord(rec);
+      }
+    }
+  }
+
+  private invalidateForOverhangChange(
+    overhangs: OverhangPoolView | undefined,
+    terrainField: TerrainFieldView,
+  ): void {
+    const count = overhangs ? Math.min(overhangs.count, MAX_OVERHANGS) : 0;
+    const ox = terrainField.originOffsetX;
+    const oz = terrainField.originOffsetZ;
+    let sig = 0;
+    if (overhangs && count > 0) {
+      for (let i = 0; i < count; i++) {
+        const k = i + 1;
+        sig +=
+          (overhangs.posX[i]! + ox) * (0.53 * k) +
+          (overhangs.posZ[i]! + oz) * (0.97 * k) +
+          overhangs.yawRad[i]! * (1.41 * k) +
+          overhangs.halfWidth[i]! * (1.91 * k) +
+          overhangs.halfLength[i]! * (2.39 * k) +
+          (overhangs.segmentIds[i] ?? 0) * (3.13 * k);
+      }
+    }
+
+    if (count === this.lastOverhangCount && sig === this.lastOverhangSig) {
+      return;
+    }
+
+    const hadPrev = this.lastOverhangCount >= 0;
+    this.lastOverhangCount = count;
+    this.lastOverhangSig = sig;
+
+    if (hadPrev && this.cells.size > 0) {
+      for (let i = 0; i < this.prevOverhangAabbCount; i++) {
+        const b = i * 4;
+        this.invalidateCellsOverlappingAabb(
+          this.prevOverhangAabbs[b]!,
+          this.prevOverhangAabbs[b + 1]!,
+          this.prevOverhangAabbs[b + 2]!,
+          this.prevOverhangAabbs[b + 3]!,
+        );
+      }
+    }
+
+    this.prevOverhangAabbCount = count;
+    if (!overhangs || count <= 0) return;
+
+    const margin = 1.5;
+    for (let i = 0; i < count; i++) {
+      const absX = overhangs.posX[i]! + ox;
+      const absZ = overhangs.posZ[i]! + oz;
+      const yaw = overhangs.yawRad[i]!;
+      const absCosY = Math.abs(Math.cos(yaw));
+      const absSinY = Math.abs(Math.sin(yaw));
+      const hw = overhangs.halfWidth[i]! + margin;
+      const hl = overhangs.halfLength[i]! + margin;
+      const extX = absCosY * hw + absSinY * hl;
+      const extZ = absSinY * hw + absCosY * hl;
+      const minAbsX = absX - extX;
+      const maxAbsX = absX + extX;
+      const minAbsZ = absZ - extZ;
+      const maxAbsZ = absZ + extZ;
+      const b = i * 4;
+      this.prevOverhangAabbs[b] = minAbsX;
+      this.prevOverhangAabbs[b + 1] = maxAbsX;
+      this.prevOverhangAabbs[b + 2] = minAbsZ;
+      this.prevOverhangAabbs[b + 3] = maxAbsZ;
+      if (hadPrev && this.cells.size > 0) {
+        this.invalidateCellsOverlappingAabb(minAbsX, maxAbsX, minAbsZ, maxAbsZ);
+      }
+    }
+  }
+
   /**
    * Emits near-field cells first, followed by outer cells so static billboard packing prioritizes
    * foreground scenery if ever approaching `MAX_STATIC_BILLBOARDS`.
@@ -524,6 +629,7 @@ export class SceneryCellStreamer implements SceneryProvider {
     rec: SceneryCellRecord,
     terrainField: TerrainFieldView,
     trailWindow: TrailWindowView,
+    overhangs?: OverhangPoolView,
   ): void {
     const cellSize = SCENERY_CELL_SIZE_M;
     const absOriginX = rec.absCellX * cellSize;
@@ -603,6 +709,15 @@ export class SceneryCellStreamer implements SceneryProvider {
       const localZ = this.rngScratch.nextRange(0, cellSize);
       const wx = originX + localX;
       const wz = originZ + localZ;
+
+      // Exclude trees/rocks inside any overhang rotated OBB (+1.5 m clearance margin)
+      if (
+        overhangs &&
+        overhangs.count > 0 &&
+        findOverhangContainingPoint(wx, wz, overhangs, this.overhangScratch, 1.5, 1.5, 1.5)
+      ) {
+        continue;
+      }
 
       terrainField.evaluate(wx, wz, _sampleScratch, spines);
       if (

@@ -4,6 +4,12 @@ import {
   SNOW_BRIDGE_LENGTH_M,
   SNOW_BRIDGE_WIDTH_M,
 } from '../../../content/hazards';
+import {
+  SNOW_BRIDGE_APRON_DROP_M,
+  SNOW_BRIDGE_APRON_FLARE_M,
+  SNOW_BRIDGE_APRON_LENGTH_M,
+  SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+} from '../../../sim/contracts';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import { buildLoftedSnowProfileGeometry } from './gateModelPrimitives';
@@ -32,10 +38,12 @@ export const SNOW_BRIDGE_WING_SKIRT_HALF_WIDTH_M = 4.8;
 export const SNOW_BRIDGE_WING_SKIRT_DROP_M = 5.5;
 /** Longitudinal length (m) of each sculpted snow-drift abutment transition mound. */
 export const SNOW_BRIDGE_ABUTMENT_MOUND_LENGTH_M = 3.5;
-/** Visual height (m) of the top timber guardrail above the y = 0 riding surface. */
-export const SNOW_BRIDGE_GUARDRAIL_HEIGHT_M = 0.58;
-/** Longitudinal length (m) of the flared entry and exit snow aprons. */
-export const SNOW_BRIDGE_APRON_LENGTH_M = 1.4;
+export {
+  SNOW_BRIDGE_APRON_DROP_M,
+  SNOW_BRIDGE_APRON_FLARE_M,
+  SNOW_BRIDGE_APRON_LENGTH_M,
+  SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+};
 
 export type SnowBridgeTileName = 'snowDeck' | 'timber' | 'stone' | 'underside';
 
@@ -240,7 +248,7 @@ function buildApronWedgeGeometry(
   dirZ: 1 | -1,
 ): THREE.BufferGeometry {
   const hw = width * 0.5;
-  const hwOuter = hw + 0.65;
+  const hwOuter = hw + SNOW_BRIDGE_APRON_FLARE_M;
   const z0 = 0;
   const z1 = dirZ * length;
   const botY = -0.48;
@@ -412,12 +420,12 @@ export function buildSnowBridgeGeometry(): THREE.BufferGeometry {
 
   // 2. Flared entry (+Z) and exit (-Z) snow aprons matching Jolt convex hull collider
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -0.22, 1),
+    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, 1),
     tz: hl,
     tile: 'snowDeck',
   });
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -0.22, -1),
+    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, -1),
     tz: -hl,
     tile: 'snowDeck',
   });

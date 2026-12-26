@@ -5,7 +5,15 @@ import { getStageDef, STAGE_SUNNY_BLUE } from '../../content/stages';
 import type { WeatherPrecipitationStyle } from '../../content/types';
 import { clamp, clampFinite, finiteOr, lerp, smootherstep } from '../../core/math';
 import { SeededRng } from '../../core/rng';
-import type { ReadonlySimState, SpineView } from '../../sim/contracts';
+import {
+  createOverhangObbSampleOut,
+  findOverhangContainingPoint,
+  TIMBER_SNOW_SHED_DEF_ID,
+  TIMBER_SNOW_SHED_ROOF_RISE_M,
+  type OverhangPoolView,
+  type ReadonlySimState,
+  type SpineView,
+} from '../../sim/contracts';
 import snowSpritesUrl from './assets/snowSprites.png?w=256&h=256&cols=2&rows=2&dilate=4&format=webp';
 import { AtmosphereLighting } from './atmosphereLighting';
 import type { ClipmapDataStore } from './clipmapDataStore';
@@ -459,7 +467,7 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
   return tex;
 }
 
-export const SNOW_GPU_STREAK_CACHE_KEY = 'snow-vfx-gpu-streak-v1';
+export const SNOW_GPU_STREAK_CACHE_KEY = 'snow-vfx-gpu-streak-v2';
 
 export interface SnowGpuStreakUniforms {
   readonly uTime: { value: number };
@@ -480,6 +488,10 @@ export interface SnowGpuStreakUniforms {
   readonly uBlizzardDim: { value: number };
   readonly uWhiteout: { value: number };
   readonly uPortraitScale: { value: number };
+  readonly uShelterCount: { value: number };
+  readonly uShelterCenter: { value: [THREE.Vector3, THREE.Vector3] };
+  readonly uShelterTrig: { value: [THREE.Vector4, THREE.Vector4] };
+  readonly uShelterHalfExtents: { value: [THREE.Vector3, THREE.Vector3] };
 }
 
 function createSnowGpuStreakUniforms(): SnowGpuStreakUniforms {
@@ -502,6 +514,10 @@ function createSnowGpuStreakUniforms(): SnowGpuStreakUniforms {
     uBlizzardDim: { value: 0 },
     uWhiteout: { value: 0 },
     uPortraitScale: { value: 1 },
+    uShelterCount: { value: 0 },
+    uShelterCenter: { value: [new THREE.Vector3(), new THREE.Vector3()] },
+    uShelterTrig: { value: [new THREE.Vector4(1, 0, 1, 0), new THREE.Vector4(1, 0, 1, 0)] },
+    uShelterHalfExtents: { value: [new THREE.Vector3(), new THREE.Vector3()] },
   };
 }
 
@@ -538,6 +554,10 @@ uniform float uFogDensity;
 uniform float uBlizzardDim;
 uniform float uWhiteout;
 uniform float uPortraitScale;
+uniform float uShelterCount;
+uniform vec3 uShelterCenter[2];
+uniform vec4 uShelterTrig[2];
+uniform vec3 uShelterHalfExtents[2];
 varying float vParticleAlpha;
 varying vec3 vParticleTint;
 
@@ -572,6 +592,26 @@ vec3 sRelPos = snowWrapBox(
   sBoxSize
 );
 vec3 sWorldCenter = uCenterPos + sRelPos;
+
+float sShelterVis = 1.0;
+if (uShelterCount > 0.5) {
+  for (int si = 0; si < 2; si++) {
+    if (float(si) >= uShelterCount) break;
+    vec3 dS = sWorldCenter - uShelterCenter[si];
+    vec4 sTrig = uShelterTrig[si];
+    vec3 sExt = uShelterHalfExtents[si];
+    float sLx = dS.x * sTrig.x - dS.z * sTrig.y;
+    float sZHoriz = dS.x * sTrig.y + dS.z * sTrig.x;
+    float sCosP = max(abs(sTrig.z), 0.15);
+    float sLz = sZHoriz / sCosP;
+    float sFloorY = uShelterCenter[si].y - sLz * sTrig.w;
+    float sRelY = sWorldCenter.y - sFloorY;
+    float sInX = 1.0 - snowSmootherstep(sExt.x - 0.5, sExt.x + 0.35, abs(sLx));
+    float sInZ = 1.0 - snowSmootherstep(sExt.z - 0.75, sExt.z + 0.75, abs(sLz));
+    float sInY = snowSmootherstep(-1.5, -0.25, sRelY) * (1.0 - snowSmootherstep(sExt.y - 0.35, sExt.y + 0.45, sRelY));
+    sShelterVis *= (1.0 - sInX * sInZ * sInY);
+  }
+}
 
 vec3 sToCam = uCamPos - sWorldCenter;
 float sDist = length(sToCam);
@@ -693,7 +733,7 @@ sAxY = cross(sAxZ, sAxX);
 
 float sStreakSoften = 1.0 - clamp((sStretch - 2.2) * 0.08, 0.0, 0.22);
 float sAlpha = clamp(
-  uStyleAlpha * sParticleAlphaScale * sBoxFade * sNearFade * sFarFade * sFogFade * sTwinkle * sStreakSoften,
+  uStyleAlpha * sParticleAlphaScale * sBoxFade * sNearFade * sFarFade * sFogFade * sTwinkle * sStreakSoften * sShelterVis,
   0.0,
   1.0
 );
@@ -823,6 +863,7 @@ export class SnowVfx {
   private readonly spindriftMat: THREE.MeshBasicMaterial;
   private readonly clipmapStore: ClipmapDataStore | null;
   private readonly sdSpinesScratch: SpineView[] = [];
+  private readonly sdOverhangScratch = createOverhangObbSampleOut();
   private lastSdFlipCurlU: boolean | null = null;
   private lastSdUvFilledCount = 0;
 
@@ -1147,6 +1188,7 @@ export class SnowVfx {
     const baseWindZ = -_camRight.z * 16.5 * whiteout;
 
     // 4. Update GPU toroidal snow volume uniforms (O(1) CPU, 0 B/frame GPU bufferSubData)
+    this.updateShelterUniforms(simState.entities.overhangs, centerX, centerZ);
     if (targetCount > 0) {
       const fallMult =
         style === 'sunny'
@@ -1420,6 +1462,34 @@ export class SnowVfx {
       this.sdPy[i] = wy;
       this.sdPz[i] = wz;
 
+      // Reject ground-skimming spindrift curls inside sheltered overhang interiors
+      const overhangs = simState.entities.overhangs;
+      if (
+        overhangs.count > 0 &&
+        findOverhangContainingPoint(wx, wz, overhangs, this.sdOverhangScratch, 0.25, 0.5, 0.5) &&
+        wy < this.sdOverhangScratch.ceilingY + 0.5
+      ) {
+        const mo = i * 16;
+        matArr[mo] = 0;
+        matArr[mo + 1] = 0;
+        matArr[mo + 2] = 0;
+        matArr[mo + 3] = 0;
+        matArr[mo + 4] = 0;
+        matArr[mo + 5] = 0;
+        matArr[mo + 6] = 0;
+        matArr[mo + 7] = 0;
+        matArr[mo + 8] = 0;
+        matArr[mo + 9] = 0;
+        matArr[mo + 10] = 0;
+        matArr[mo + 11] = 0;
+        matArr[mo + 12] = wx;
+        matArr[mo + 13] = wy;
+        matArr[mo + 14] = wz;
+        matArr[mo + 15] = 1;
+        sdAlphaArr[i] = 0;
+        continue;
+      }
+
       const toCamXRaw = camPosX - wx;
       const toCamYRaw = camPosY - wy;
       const toCamZRaw = camPosZ - wz;
@@ -1519,6 +1589,70 @@ export class SnowVfx {
     this.spindriftMesh.count = targetCount;
     markAttributeUploadRange(this.spindriftMesh.instanceMatrix, 0, targetCount * 16);
     markAttributeUploadRange(this.sdAlphaAttr, 0, targetCount);
+  }
+
+  private updateShelterUniforms(
+    overhangs: OverhangPoolView,
+    refX: number,
+    refZ: number,
+  ): void {
+    const u = this.snowGpuUniforms;
+    const count = overhangs.count;
+    if (count <= 0) {
+      u.uShelterCount.value = 0;
+      return;
+    }
+
+    let best0Idx = -1;
+    let best0DistSq = 95 * 95;
+    let best1Idx = -1;
+    let best1DistSq = 95 * 95;
+
+    for (let i = 0; i < count; i++) {
+      const dx = overhangs.posX[i]! - refX;
+      const dz = overhangs.posZ[i]! - refZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < best0DistSq) {
+        best1Idx = best0Idx;
+        best1DistSq = best0DistSq;
+        best0Idx = i;
+        best0DistSq = distSq;
+      } else if (distSq < best1DistSq) {
+        best1Idx = i;
+        best1DistSq = distSq;
+      }
+    }
+
+    let outCount = 0;
+    const indices0 = best0Idx;
+    const indices1 = best1Idx;
+    for (let slot = 0; slot < 2; slot++) {
+      const idx = slot === 0 ? indices0 : indices1;
+      if (idx < 0) continue;
+      const yaw = overhangs.yawRad[idx]!;
+      const pitch = overhangs.pitchRad[idx]!;
+      u.uShelterCenter.value[outCount]!.set(
+        overhangs.posX[idx]!,
+        overhangs.posY[idx]!,
+        overhangs.posZ[idx]!,
+      );
+      u.uShelterTrig.value[outCount]!.set(
+        Math.cos(yaw),
+        Math.sin(yaw),
+        Math.cos(pitch),
+        Math.sin(pitch),
+      );
+      const shelterClearH =
+        overhangs.clearanceHeight[idx]! +
+        (overhangs.defIds[idx] === TIMBER_SNOW_SHED_DEF_ID ? TIMBER_SNOW_SHED_ROOF_RISE_M * 0.5 : 0);
+      u.uShelterHalfExtents.value[outCount]!.set(
+        overhangs.halfWidth[idx]!,
+        shelterClearH,
+        overhangs.halfLength[idx]!,
+      );
+      outCount++;
+    }
+    u.uShelterCount.value = outCount;
   }
 
   dispose(): void {

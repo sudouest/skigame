@@ -4,8 +4,17 @@ import type { GameplayTuning } from '../content/gameplayTuning';
 import type { SkierDef } from '../content/types';
 import type { CameraRig } from './cameraRig';
 import {
+  createDeckSurfaceOut,
+  createOverhangObbSampleOut,
   createSpineFrameOut,
+  evaluateDeckSurfaceAt,
+  evaluateOverhangLocalAt,
+  localYawXZToWorldXZ,
+  OVERHANG_OPEN_SIDE_NEG_X,
+  OVERHANG_OPEN_SIDE_POS_X,
   type AirliftPhase,
+  type DeckSurfaceOut,
+  type OverhangObbSampleOut,
   type RescueWipeoutCause,
   type SimEventMap,
   type SpineForkMeta,
@@ -128,6 +137,16 @@ export class AirliftController {
 
   private readonly recoverFrameScratch: SpineFrameOut = createSpineFrameOut();
   private readonly structurePushScratch: { x: number; z: number } = { x: 0, z: 0 };
+  private readonly overhangPushScratch: { x: number; z: number } = { x: 0, z: 0 };
+  private readonly targetScratch: {
+    x: number;
+    y: number;
+    z: number;
+    segmentId: number;
+    s: number;
+  } = { x: 0, y: 0, z: 0, segmentId: -1, s: 0 };
+  private readonly deckScratch: DeckSurfaceOut = createDeckSurfaceOut();
+  private readonly overhangScratch: OverhangObbSampleOut = createOverhangObbSampleOut();
   private readonly evRecovered = {
     worldX: 0,
     worldY: 0,
@@ -203,12 +222,25 @@ export class AirliftController {
     const rr = this.gameplayTuning.recoveryAndRescue;
     let triggeredWipeout = alreadyWipedOut;
 
+    const onDeck =
+      this.pools.decks.count > 0 &&
+      evaluateDeckSurfaceAt(
+        curr.posX,
+        curr.posZ,
+        curr.posY,
+        this.pools.decks,
+        this.deckScratch,
+        1.4,
+        2.5,
+      );
+
     // Trigger 1: Early chasm lip fall (momentum canyon ragdoll) + deep-chasm stall trap guard.
-    // Bypasses invulnerability; jump safety guard protects low-speed bridge jumpers grazing a lip.
+    // Bypasses invulnerability; deck & jump guards protect bridge riders and low-speed bridge jumpers.
     const chasmDrop = surf.macroY - curr.posY;
     if (
       !suppressHazards &&
       !triggeredWipeout &&
+      !onDeck &&
       surf.inChasmZone &&
       surf.chasmWipeoutDepth > 0 &&
       chasmDrop >= surf.chasmWipeoutDepth * CHASM_TRAP_DEPTH_FRACTION &&
@@ -222,6 +254,7 @@ export class AirliftController {
     if (
       !suppressHazards &&
       !triggeredWipeout &&
+      !onDeck &&
       surf.inChasmZone &&
       surf.chasmWipeoutDepth > 0
     ) {
@@ -245,6 +278,7 @@ export class AirliftController {
     if (
       !suppressHazards &&
       !triggeredWipeout &&
+      !onDeck &&
       !surf.onPiste &&
       surf.surfaceType === 'rock' &&
       surf.normalY < this.steepRockFallCos &&
@@ -381,8 +415,14 @@ export class AirliftController {
         this.skierDef.stats.collisionRadius + 0.5,
         this.structurePushScratch,
       );
-      nx = this.structurePushScratch.x;
-      nz = this.structurePushScratch.z;
+      this.pushOutsideOverhangs(
+        this.structurePushScratch.x,
+        this.structurePushScratch.z,
+        this.overhangPushScratch,
+        true,
+      );
+      nx = this.overhangPushScratch.x;
+      nz = this.overhangPushScratch.z;
       ny = cruiseY + Math.sin(u * Math.PI) * 1.4;
       targetHeliPitch = -0.22 * Math.sin(u * Math.PI);
       const dirX = a.targetX - a.startX;
@@ -508,6 +548,86 @@ export class AirliftController {
     a.flareActive = false;
   }
 
+  private pushOutsideOverhangs(
+    x: number,
+    z: number,
+    out: { x: number; z: number },
+    allowOpenSide = true,
+  ): boolean {
+    let curX = x;
+    let curZ = z;
+    let moved = false;
+    const overhangs = this.pools.overhangs;
+    for (let i = 0; i < overhangs.count; i++) {
+      if (
+        !evaluateOverhangLocalAt(
+          overhangs,
+          i,
+          curX,
+          curZ,
+          this.overhangScratch,
+          1.0,
+          2.0,
+          2.0,
+        )
+      ) {
+        continue;
+      }
+      const hw = overhangs.halfWidth[i]!;
+      const hl = overhangs.halfLength[i]!;
+      const cosP = Math.max(0.15, Math.cos(overhangs.pitchRad[i]!));
+      const lx = this.overhangScratch.localX;
+      const zH = this.overhangScratch.zHoriz;
+      const openMask = this.overhangScratch.openSideMask;
+
+      const portalPosZ = (hl + 3.5) * cosP;
+      const portalNegZ = -(hl + 3.5) * cosP;
+      let bestCost = Math.abs(portalPosZ - zH);
+      let nextLx = lx;
+      let nextZH = portalPosZ;
+
+      const negZCost = Math.abs(portalNegZ - zH);
+      if (negZCost < bestCost) {
+        bestCost = negZCost;
+        nextLx = lx;
+        nextZH = portalNegZ;
+      }
+
+      if (allowOpenSide && (openMask & OVERHANG_OPEN_SIDE_NEG_X) !== 0) {
+        const sideNegX = -(hw + 3.5);
+        const c = Math.abs(sideNegX - lx);
+        if (c < bestCost) {
+          bestCost = c;
+          nextLx = sideNegX;
+          nextZH = zH;
+        }
+      }
+      if (allowOpenSide && (openMask & OVERHANG_OPEN_SIDE_POS_X) !== 0) {
+        const sidePosX = hw + 3.5;
+        const c = Math.abs(sidePosX - lx);
+        if (c < bestCost) {
+          nextLx = sidePosX;
+          nextZH = zH;
+        }
+      }
+
+      localYawXZToWorldXZ(
+        overhangs.posX[i]!,
+        overhangs.posZ[i]!,
+        overhangs.yawRad[i]!,
+        nextLx,
+        nextZH,
+        out,
+      );
+      curX = out.x;
+      curZ = out.z;
+      moved = true;
+    }
+    out.x = curX;
+    out.z = curZ;
+    return moved;
+  }
+
   private beginAirliftApproach(curr: MutableSkierPose): void {
     const surf = this.state.surfaceSample;
     const rightX = Math.cos(curr.headingRad);
@@ -516,25 +636,29 @@ export class AirliftController {
     const fwdZ = surf.valid ? surf.tangentZ : -Math.cos(curr.headingRad);
     const side = surf.x >= 0 ? 1 : -1;
 
-    this.approachStartX = curr.posX + rightX * side * 18 - fwdX * 14;
+    this.pushOutsideOverhangs(curr.posX, curr.posZ, this.overhangPushScratch, true);
+    const pickupX = this.overhangPushScratch.x;
+    const pickupZ = this.overhangPushScratch.z;
+
+    this.approachStartX = pickupX + rightX * side * 18 - fwdX * 14;
     this.approachStartY = curr.posY + 24;
-    this.approachStartZ = curr.posZ + rightZ * side * 18 - fwdZ * 14;
+    this.approachStartZ = pickupZ + rightZ * side * 18 - fwdZ * 14;
 
     const a = this.state.airlift;
     a.active = true;
     a.phase = 'approach';
     a.progress = 0;
     a.phaseProgress = 0;
-    a.startX = curr.posX;
+    a.startX = pickupX;
     a.startY = curr.posY;
-    a.startZ = curr.posZ;
-    a.targetX = curr.posX;
+    a.startZ = pickupZ;
+    a.targetX = pickupX;
     a.targetY = curr.posY;
-    a.targetZ = curr.posZ;
+    a.targetZ = pickupZ;
     a.heliX = this.approachStartX;
     a.heliY = this.approachStartY;
     a.heliZ = this.approachStartZ;
-    a.heliYawRad = Math.atan2(-(curr.posX - a.heliX), -(curr.posZ - a.heliZ));
+    a.heliYawRad = Math.atan2(-(pickupX - a.heliX), -(pickupZ - a.heliZ));
     a.heliPitchRad = -0.22;
     a.heliBankRad = 0.16 * -side;
     a.cableLengthM = 0;
@@ -547,18 +671,22 @@ export class AirliftController {
     const u = clamp(1 - this.state.wipeoutTimerSec / dur, 0, 1);
     const s = smootherstep(0, 1, u);
 
-    a.startX = curr.posX;
+    this.pushOutsideOverhangs(curr.posX, curr.posZ, this.overhangPushScratch, true);
+    const pickupX = this.overhangPushScratch.x;
+    const pickupZ = this.overhangPushScratch.z;
+
+    a.startX = pickupX;
     a.startY = curr.posY;
-    a.startZ = curr.posZ;
+    a.startZ = pickupZ;
     a.phase = 'approach';
     a.progress = 0;
     a.phaseProgress = u;
-    a.heliX = lerp(this.approachStartX, curr.posX, s);
+    a.heliX = lerp(this.approachStartX, pickupX, s);
     a.heliY = lerp(this.approachStartY, curr.posY + AIRLIFT_HELI_OFFSET_Y_M + 2.5, s);
-    a.heliZ = lerp(this.approachStartZ, curr.posZ, s);
+    a.heliZ = lerp(this.approachStartZ, pickupZ, s);
 
-    const dirX = curr.posX - a.heliX;
-    const dirZ = curr.posZ - a.heliZ;
+    const dirX = pickupX - a.heliX;
+    const dirZ = pickupZ - a.heliZ;
     if (dirX * dirX + dirZ * dirZ > 0.25) {
       const targetYaw = Math.atan2(-dirX, -dirZ);
       a.heliYawRad = lerpAngle(a.heliYawRad, targetYaw, clamp(dt * 6, 0, 1));
@@ -626,23 +754,46 @@ export class AirliftController {
     this.targetSegmentId = targetSegmentId;
     this.targetS = targetS;
 
+    this.pushOutsideOverhangs(curr.posX, curr.posZ, this.overhangPushScratch, true);
+    const startX = this.overhangPushScratch.x;
+    const startZ = this.overhangPushScratch.z;
+    const startY =
+      startX !== curr.posX || startZ !== curr.posZ
+        ? this.mountainField.evaluateHeight(startX, startZ)
+        : curr.posY;
+
+    this.pushOutsideOverhangs(targetX, targetZ, this.overhangPushScratch, false);
+    const safeTargetX = this.overhangPushScratch.x;
+    const safeTargetZ = this.overhangPushScratch.z;
+    const safeTargetY =
+      safeTargetX !== targetX || safeTargetZ !== targetZ
+        ? this.mountainField.evaluateHeight(safeTargetX, safeTargetZ)
+        : targetY;
+
     a.active = true;
     a.phase = 'hoist';
     a.progress = 0;
     a.phaseProgress = 0;
-    a.startX = curr.posX;
-    a.startY = curr.posY;
-    a.startZ = curr.posZ;
-    a.targetX = targetX;
-    a.targetY = targetY;
-    a.targetZ = targetZ;
-    if (a.heliY < curr.posY + 2.0) {
-      a.heliX = curr.posX;
-      a.heliY = curr.posY + AIRLIFT_HELI_OFFSET_Y_M + 1.5;
-      a.heliZ = curr.posZ;
+    a.startX = startX;
+    a.startY = startY;
+    a.startZ = startZ;
+    a.targetX = safeTargetX;
+    a.targetY = safeTargetY;
+    a.targetZ = safeTargetZ;
+    if (a.heliY < startY + 2.0) {
+      a.heliX = startX;
+      a.heliY = startY + AIRLIFT_HELI_OFFSET_Y_M + 1.5;
+      a.heliZ = startZ;
+    } else {
+      a.heliX = startX;
+      a.heliZ = startZ;
     }
-    a.cableLengthM = Math.max(1.5, a.heliY - (curr.posY + 1.1));
+    a.cableLengthM = Math.max(1.5, a.heliY - (startY + 1.1));
     a.flareActive = true;
+
+    curr.posX = startX;
+    curr.posY = startY;
+    curr.posZ = startZ;
 
     curr.grounded = false;
     curr.walking = false;
@@ -768,6 +919,42 @@ export class AirliftController {
     }
   }
 
+  private findSafeAirliftTarget(
+    surface: SurfaceSample,
+    out: { x: number; y: number; z: number; segmentId: number; s: number },
+  ): void {
+    let seg = this.trailWindow.getActiveSegmentById(surface.segmentId);
+    if (!seg || seg.id === this.trailWindow.prev?.id) {
+      seg = this.trailWindow.curr;
+    }
+    const targetS =
+      seg.id === surface.segmentId ? clamp(surface.s + 6, 0, Math.max(0, seg.length - 8)) : 8;
+    const safeX = seg.sampleSafeX(targetS);
+    seg.sampleSpineFrame(targetS, this.recoverFrameScratch);
+    let wx = this.recoverFrameScratch.posX + safeX * this.recoverFrameScratch.rightX;
+    let wz = this.recoverFrameScratch.posZ + safeX * this.recoverFrameScratch.rightZ;
+
+    if (this.pushOutsideOverhangs(wx, wz, this.overhangPushScratch, false)) {
+      wx = this.overhangPushScratch.x;
+      wz = this.overhangPushScratch.z;
+    }
+
+    this.surfaceSampler.sampleSurface(wx, wz, seg.id, targetS, this.state.surfaceSample);
+    let wy = this.state.surfaceSample.groundY;
+    if (
+      this.pools.decks.count > 0 &&
+      evaluateDeckSurfaceAt(wx, wz, Number.NaN, this.pools.decks, this.deckScratch)
+    ) {
+      wy = Math.max(wy, this.deckScratch.heightY);
+    }
+
+    out.x = wx;
+    out.y = wy;
+    out.z = wz;
+    out.segmentId = seg.id;
+    out.s = targetS;
+  }
+
   private recoverFromWipeout(): void {
     this.activeTumbleDurationOverrideSec = undefined;
     this.chasmTrapTimerSec = 0;
@@ -787,12 +974,24 @@ export class AirliftController {
         this.skierDef.stats.collisionRadius + 1.2,
       ) >= 0;
 
+    const onDeck =
+      this.pools.decks.count > 0 &&
+      evaluateDeckSurfaceAt(
+        curr.posX,
+        curr.posZ,
+        curr.posY,
+        this.pools.decks,
+        this.deckScratch,
+        1.4,
+        2.5,
+      );
+
     const forceSafeX =
       this.wipeoutRecoveryMode === 'safeX' ||
-      surface.inChasmZone ||
-      surface.normalY < 0.72 ||
+      (!onDeck && (surface.inChasmZone || surface.normalY < 0.72)) ||
       nearStructure;
 
+    let recoveredOnDeck = false;
     if (!forceSafeX) {
       this.nudgeClearOfNearbyHazards(curr);
       this.surfaceSampler.sampleSurface(
@@ -802,7 +1001,20 @@ export class AirliftController {
         surface.s,
         this.state.surfaceSample,
       );
-      curr.posY = this.state.surfaceSample.groundY;
+      recoveredOnDeck =
+        this.pools.decks.count > 0 &&
+        evaluateDeckSurfaceAt(
+          curr.posX,
+          curr.posZ,
+          curr.posY,
+          this.pools.decks,
+          this.deckScratch,
+          1.6,
+          2.5,
+        );
+      curr.posY = recoveredOnDeck
+        ? Math.max(this.state.surfaceSample.groundY, this.deckScratch.heightY)
+        : this.state.surfaceSample.groundY;
     }
 
     const postLocalNearStructure =
@@ -815,6 +1027,7 @@ export class AirliftController {
       ) >= 0;
 
     const farOffPiste =
+      !recoveredOnDeck &&
       this.state.surfaceSample.valid &&
       Math.abs(this.state.surfaceSample.x) >
         this.state.surfaceSample.halfWidth +
@@ -822,32 +1035,34 @@ export class AirliftController {
 
     if (
       forceSafeX ||
-      this.state.surfaceSample.inChasmZone ||
-      this.state.surfaceSample.normalY < 0.72 ||
+      (!recoveredOnDeck &&
+        (this.state.surfaceSample.inChasmZone || this.state.surfaceSample.normalY < 0.72)) ||
       postLocalNearStructure ||
       farOffPiste
     ) {
-      let seg = this.trailWindow.getActiveSegmentById(surface.segmentId);
-      if (!seg || seg.id === this.trailWindow.prev?.id) {
-        seg = this.trailWindow.curr;
-      }
-      const targetS =
-        seg.id === surface.segmentId ? clamp(surface.s + 6, 0, Math.max(0, seg.length - 8)) : 8;
-      const safeX = seg.sampleSafeX(targetS);
-      seg.sampleSpineFrame(targetS, this.recoverFrameScratch);
-      const wx = this.recoverFrameScratch.posX + safeX * this.recoverFrameScratch.rightX;
-      const wz = this.recoverFrameScratch.posZ + safeX * this.recoverFrameScratch.rightZ;
-
-      this.surfaceSampler.sampleSurface(wx, wz, seg.id, targetS, this.state.surfaceSample);
-      const wy = this.state.surfaceSample.groundY;
-      this.startAirliftCarry(wx, wy, wz, seg.id, targetS);
+      this.findSafeAirliftTarget(surface, this.targetScratch);
+      this.startAirliftCarry(
+        this.targetScratch.x,
+        this.targetScratch.y,
+        this.targetScratch.z,
+        this.targetScratch.segmentId,
+        this.targetScratch.s,
+      );
       return;
     }
 
-    curr.groundY = this.state.surfaceSample.groundY;
-    curr.normalX = this.state.surfaceSample.normalX;
-    curr.normalY = this.state.surfaceSample.normalY;
-    curr.normalZ = this.state.surfaceSample.normalZ;
+    curr.groundY = recoveredOnDeck
+      ? this.deckScratch.heightY
+      : this.state.surfaceSample.groundY;
+    curr.normalX = recoveredOnDeck
+      ? this.deckScratch.normalX
+      : this.state.surfaceSample.normalX;
+    curr.normalY = recoveredOnDeck
+      ? this.deckScratch.normalY
+      : this.state.surfaceSample.normalY;
+    curr.normalZ = recoveredOnDeck
+      ? this.deckScratch.normalZ
+      : this.state.surfaceSample.normalZ;
     curr.headingRad = Math.atan2(
       -this.state.surfaceSample.tangentX,
       -this.state.surfaceSample.tangentZ,
@@ -895,7 +1110,14 @@ export class AirliftController {
     const jumpDist = Math.hypot(curr.posX - oldX, curr.posY - oldY, curr.posZ - oldZ);
     if (jumpDist > 18) {
       copySkierPose(curr, this.state.prevSkier);
-      this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler);
+      this.cameraRig.reset(
+        curr,
+        this.state.surfaceSample,
+        this.surfaceSampler,
+        0,
+        this.pools.decks,
+        this.pools.overhangs,
+      );
     }
 
     this.evRecovered.worldX = curr.posX;

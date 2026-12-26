@@ -15,7 +15,9 @@ export type ContactBodyKind =
   | 'hazard'
   | 'creature'
   | 'forkBumper'
-  | 'structure';
+  | 'structure'
+  | 'deck'
+  | 'overhang';
 
 export const MAX_CONTACT_EVENTS_PER_STEP = 16;
 
@@ -76,6 +78,7 @@ export interface WorldMoveResult {
   wallNormalY: number;
   wallNormalZ: number;
   wallImpactSpeed: number;
+  ceilingHit: boolean;
   contactCount: number;
   readonly contacts: readonly ContactEvent[];
 }
@@ -145,6 +148,7 @@ export function createWorldMoveResult(): WorldMoveResult {
     wallNormalY: 1,
     wallNormalZ: 0,
     wallImpactSpeed: 0,
+    ceilingHit: false,
     contactCount: 0,
     contacts,
   };
