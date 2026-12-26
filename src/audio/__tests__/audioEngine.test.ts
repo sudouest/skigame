@@ -190,8 +190,8 @@ describe('AudioEngine', () => {
     });
     audio.sync(packedStraight, 'playing', 1 / 60);
     expect(skiBusGain.gain.value).toBe(1);
-    expect(skiGlideGain.gain.value).toBeGreaterThan(0.04);
-    expect(skiGlideGain.gain.value).toBeLessThan(0.12);
+    expect(skiGlideGain.gain.value).toBeGreaterThan(0.014);
+    expect(skiGlideGain.gain.value).toBeLessThan(0.042);
     expect(skiCarveGain.gain.value).toBe(0);
     const packedFreq = skiGlideFilter.frequency.value;
 
@@ -234,7 +234,7 @@ describe('AudioEngine', () => {
       'playing',
       1 / 60,
     );
-    expect(skiCarveGain.gain.value).toBeGreaterThan(0.1);
+    expect(skiCarveGain.gain.value).toBeGreaterThan(0.035);
     expect(skiGlideGain.gain.value).toBeLessThan(skiCarveGain.gain.value);
     const iceCarveQ = skiCarveFilter.Q.value;
 
@@ -258,7 +258,7 @@ describe('AudioEngine', () => {
       1 / 60,
     );
     expect(skiBusGain.gain.value).toBe(1);
-    expect(skiGlideGain.gain.value).toBeGreaterThan(0.03);
+    expect(skiGlideGain.gain.value).toBeGreaterThan(0.01);
 
     // Silenced when airborne, walking, or in wipeout/airlift
     audio.sync(
@@ -1617,7 +1617,7 @@ describe('AudioEngine', () => {
       'playing',
       1 / 60,
     );
-    expect(skiGlideGain.gain.value).toBeGreaterThan(0.04);
+    expect(skiGlideGain.gain.value).toBeGreaterThan(0.014);
 
     // Unmute ramps masterGain back to 1 and re-enables one-shots
     audio.setMuted(false);

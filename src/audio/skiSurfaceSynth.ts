@@ -149,7 +149,9 @@ export class SkiSurfaceSynth {
     }
 
     const targetGlideGain = safeGain(
-      (0.015 + 0.085 * Math.pow(speedNorm, 0.82)) * glideSurfaceScale * Math.max(0, glideVolumeMul),
+      (0.00525 + 0.02975 * Math.pow(speedNorm, 0.82)) *
+        glideSurfaceScale *
+        Math.max(0, glideVolumeMul),
     );
     const targetGlideFreq = safeFreq(glideFreq, 7000);
     const targetGlideQ = safeQ(glideQ);
@@ -192,7 +194,9 @@ export class SkiSurfaceSynth {
       }
 
       const targetCarveGain = safeGain(
-        (0.03 + 0.31 * Math.pow(carveNorm, 0.82)) * carveSurfaceScale * Math.max(0, carveVolumeMul),
+        (0.0105 + 0.1085 * Math.pow(carveNorm, 0.82)) *
+          carveSurfaceScale *
+          Math.max(0, carveVolumeMul),
       );
       const targetCarveFreq = safeFreq(carveFreq, 7000);
       const targetCarveQ = safeQ(carveQ);
