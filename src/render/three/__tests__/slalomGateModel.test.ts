@@ -4,10 +4,16 @@ import { EventBus } from '../../../core/eventBus';
 import { createMutablePlayerIntent, type SimEventMap } from '../../../sim/contracts';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import {
+  buildCopingMarkerPoleGeometry,
   buildSlalomPennantGeometry,
   buildSlalomPoleGeometry,
   computeSlalomWindStrength,
+  COPING_MARKER_BASE_Y,
+  COPING_MARKER_PENNANT_LENGTH_M,
+  createCopingMarkerModelAsset,
+  createCopingMarkerObject,
   createSlalomGateAssets,
+  drawCopingMarkerAtlas,
   drawSlalomGateAtlas,
   evalSlalomPennantBounds,
   evaluateSlalomFlagOffset,
@@ -372,5 +378,130 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
     expect(stats.activeTextures + stats.cachedTextures).toBe(0);
     sim.dispose();
+  });
+
+  it('builds sleek snow-park coping marker pole (~1.65–1.85 m, cobalt-blue & gold, castShadow=false on outline, 0 GPU leaks)', () => {
+    // 1. Verify cobalt-blue & warm-gold boundary pennant artwork contains NO red scoring cloth
+    const recordedColors: string[] = [];
+    const recGrad = {
+      addColorStop: (_offset: number, color: string) => {
+        recordedColors.push(color);
+      },
+    };
+    const recTarget: Record<string, unknown> = {
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      lineJoin: 'round',
+      lineCap: 'round',
+      createLinearGradient: () => recGrad,
+      createRadialGradient: () => recGrad,
+    };
+    const recCtx = new Proxy(recTarget, {
+      set(obj, prop, value) {
+        if ((prop === 'fillStyle' || prop === 'strokeStyle') && typeof value === 'string') {
+          recordedColors.push(value);
+        }
+        obj[prop as string] = value;
+        return true;
+      },
+      get(obj, prop) {
+        if (prop in obj) return obj[prop as string];
+        return (...args: unknown[]) => {
+          for (const arg of args) {
+            if (typeof arg === 'number') {
+              expect(Number.isFinite(arg)).toBe(true);
+            }
+          }
+          return undefined;
+        };
+      },
+    }) as unknown as CanvasRenderingContext2D;
+
+    expect(() => drawCopingMarkerAtlas(recCtx)).not.toThrow();
+    expect(recordedColors).toContain('#226ad1');
+    expect(recordedColors).toContain('#174da8');
+    expect(recordedColors).toContain('#f8ca4d');
+    expect(recordedColors).not.toContain('#da3329');
+    expect(recordedColors).not.toContain('#c4231d');
+    expect(recordedColors).not.toContain('#9e1714');
+
+    // 2. Verify sleek geometry bounds (~1.65–1.85 m tall), finite attributes, and pinned aFlagWave
+    const copingGeo = buildCopingMarkerPoleGeometry('TestCopingMarkerPole');
+    const pos = copingGeo.getAttribute('position') as THREE.BufferAttribute;
+    const norm = copingGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const uv = copingGeo.getAttribute('uv') as THREE.BufferAttribute;
+    const smooth = copingGeo.getAttribute('aSmoothNormal') as THREE.BufferAttribute;
+    const flagWave = copingGeo.getAttribute('aFlagWave') as THREE.BufferAttribute;
+    expect(pos.count).toBeGreaterThan(0);
+    expect(smooth).toBeDefined();
+    expect(flagWave).toBeDefined();
+    expect(flagWave.itemSize).toBe(2);
+    expect(flagWave.count).toBe(pos.count);
+
+    let rigidVerts = 0;
+    let pennantVerts = 0;
+    for (let i = 0; i < pos.count; i++) {
+      expect(Number.isFinite(pos.getX(i))).toBe(true);
+      expect(Number.isFinite(pos.getY(i))).toBe(true);
+      expect(Number.isFinite(pos.getZ(i))).toBe(true);
+      expect(Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i))).toBeCloseTo(1, 3);
+      expect(uv.getX(i)).toBeGreaterThanOrEqual(0);
+      expect(uv.getX(i)).toBeLessThanOrEqual(1);
+      expect(uv.getY(i)).toBeGreaterThanOrEqual(0);
+      expect(uv.getY(i)).toBeLessThanOrEqual(1);
+      const u = flagWave.getX(i);
+      if (pos.getY(i) < 0.8 || pos.getY(i) > 1.56) {
+        expect(u).toBe(0);
+        rigidVerts++;
+      } else if (u > 0.05) {
+        pennantVerts++;
+      }
+    }
+    expect(rigidVerts).toBeGreaterThan(0);
+    expect(pennantVerts).toBeGreaterThan(0);
+
+    copingGeo.computeBoundingBox();
+    const box = copingGeo.boundingBox!;
+    expect(box.min.y).toBeCloseTo(COPING_MARKER_BASE_Y, 2);
+    expect(box.max.y).toBeGreaterThanOrEqual(1.65);
+    expect(box.max.y).toBeLessThanOrEqual(1.85);
+    expect(box.max.y).toBeLessThan(SLALOM_POLE_TOP_Y);
+    expect(box.max.x).toBeGreaterThan(COPING_MARKER_PENNANT_LENGTH_M - 0.12);
+    expect(box.max.x).toBeLessThan(COPING_MARKER_PENNANT_LENGTH_M + 0.08);
+    expect(box.min.x).toBeGreaterThan(-0.4);
+    copingGeo.dispose();
+
+    // 3. Verify asset caching, outline castShadow=false, shader hooks, and 0 GPU leaks at age > 20s
+    let nowSec = 0;
+    const tracker = new GraphicsTracker({ nowSec: () => nowSec });
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const shared = createSharedToonMaterials(gfx);
+    const baseOutline = createSmoothOutlineMaterial(gfx);
+    const asset = createCopingMarkerModelAsset(gfx, shared, baseOutline);
+    const instance = createCopingMarkerObject(gfx, asset, 'ParkCopingMarker_0');
+    scene.add(instance.group);
+
+    expect(instance.bodyMesh.castShadow).toBe(true);
+    expect(instance.bodyMesh.customDepthMaterial).toBe(asset.depthMaterial);
+    expect(instance.outlineMesh.castShadow).toBe(false);
+    expect(instance.outlineMesh.receiveShadow).toBe(false);
+    expect(asset.toonMaterial.name).toBe('CopingMarkerToonMaterial');
+    expect(asset.outlineMaterial.name).toBe('CopingMarkerOutlineMaterial');
+    expect(asset.depthMaterial.name).toBe('CopingMarkerDepthMaterial');
+    expect(asset.outlineMaterial.uniforms.uOutlineWidth).toBe(baseOutline.uniforms.uOutlineWidth);
+
+    nowSec = 25;
+    expect(tracker.checkLeaks(20, true, scene).totalLeaks).toBe(0);
+
+    gfx.disposeObject(instance.group);
+    tracker.markAllForContextRestore();
+    tracker.disposeAll();
+    const stats = tracker.getStats();
+    expect(stats.activeObjects + stats.cachedObjects).toBe(0);
+    expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
+    expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
+    expect(stats.activeTextures + stats.cachedTextures).toBe(0);
   });
 });

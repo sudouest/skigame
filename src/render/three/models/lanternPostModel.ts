@@ -10,8 +10,11 @@ import {
   type ColoredGeometryPart,
   createProceduralCanvasTexture,
   makeAtlasTile,
+  pushOutwardQuadUv,
+  pushOutwardTriUv,
   type TexturedGeometryPart,
   type TileMappingSpec,
+  type Vec3Tuple,
 } from './proceduralModelUtils';
 
 export type LanternPostVariant = 'single' | 'double';
@@ -24,6 +27,9 @@ export const LANTERN_ARM_REACH_X = 2.16;
 export const LANTERN_HANG_X = 1.88;
 export const LANTERN_SCALE = 0.84;
 export const LANTERN_BODY_CENTER_Y = 3.5544;
+export const TRAILHEAD_ARROW_SIGN_Y = 2.72;
+export const TRAILHEAD_ARROW_TILT_RAD = 0.14;
+export const TRAILHEAD_ARROW_TIP_X = -1.84;
 
 export interface LanternPostTuning {
   readonly postHeightM: number;
@@ -764,6 +770,246 @@ function appendArmAndLanternParts(
 }
 
 /**
+ * Builds a closed, outward-wound pentagonal wooden trailhead arrow plank pointing along `-X`
+ * (`groups[0]` front/back/bevel faces -> `woodHorizontal`, `groups[1]` square tail -> `woodEnd`).
+ */
+function buildTrailheadArrowPlankGeometry(
+  xTail: number,
+  xShoulder: number,
+  xTip: number,
+  halfHeight: number,
+  halfThickness: number,
+): THREE.BufferGeometry {
+  const ft0: Vec3Tuple = [xTail, halfHeight, halfThickness];
+  const ft1: Vec3Tuple = [xShoulder, halfHeight, halfThickness];
+  const ft2: Vec3Tuple = [xTip, 0, halfThickness];
+  const ft3: Vec3Tuple = [xShoulder, -halfHeight, halfThickness];
+  const ft4: Vec3Tuple = [xTail, -halfHeight, halfThickness];
+
+  const bk0: Vec3Tuple = [xTail, halfHeight, -halfThickness];
+  const bk1: Vec3Tuple = [xShoulder, halfHeight, -halfThickness];
+  const bk2: Vec3Tuple = [xTip, 0, -halfThickness];
+  const bk3: Vec3Tuple = [xShoulder, -halfHeight, -halfThickness];
+  const bk4: Vec3Tuple = [xTail, -halfHeight, -halfThickness];
+
+  const centroid: Vec3Tuple = [(xTail + xShoulder + xTip) / 3, 0, 0];
+  const spanX = Math.max(1e-4, xTail - xTip);
+  const uShoulder = (xTail - xShoulder) / spanX;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  // Group 0: woodHorizontal (front, back, top, bottom, and angled arrowhead bevel faces)
+  pushOutwardQuadUv(
+    positions, uvs,
+    ft4, [0, 0], ft3, [uShoulder, 0], ft1, [uShoulder, 1], ft0, [0, 1],
+    centroid,
+  );
+  pushOutwardTriUv(
+    positions, uvs,
+    ft3, [uShoulder, 0], ft2, [1, 0.5], ft1, [uShoulder, 1],
+    centroid,
+  );
+  pushOutwardQuadUv(
+    positions, uvs,
+    bk3, [uShoulder, 0], bk4, [0, 0], bk0, [0, 1], bk1, [uShoulder, 1],
+    centroid,
+  );
+  pushOutwardTriUv(
+    positions, uvs,
+    bk1, [uShoulder, 1], bk2, [1, 0.5], bk3, [uShoulder, 0],
+    centroid,
+  );
+  pushOutwardQuadUv(
+    positions, uvs,
+    ft0, [0, 0.15], ft1, [uShoulder, 0.15], bk1, [uShoulder, 0.85], bk0, [0, 0.85],
+    centroid,
+  );
+  pushOutwardQuadUv(
+    positions, uvs,
+    ft1, [uShoulder, 0.15], ft2, [1, 0.15], bk2, [1, 0.85], bk1, [uShoulder, 0.85],
+    centroid,
+  );
+  pushOutwardQuadUv(
+    positions, uvs,
+    ft2, [1, 0.15], ft3, [uShoulder, 0.15], bk3, [uShoulder, 0.85], bk2, [1, 0.85],
+    centroid,
+  );
+  pushOutwardQuadUv(
+    positions, uvs,
+    ft3, [uShoulder, 0.15], ft4, [0, 0.15], bk4, [0, 0.85], bk3, [uShoulder, 0.85],
+    centroid,
+  );
+  const horizontalVertCount = positions.length / 3;
+
+  // Group 1: woodEnd (square tail end cap)
+  pushOutwardQuadUv(
+    positions, uvs,
+    ft4, [0, 0], bk4, [1, 0], bk0, [1, 1], ft0, [0, 1],
+    centroid,
+  );
+  const endVertCount = positions.length / 3 - horizontalVertCount;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  geo.addGroup(0, horizontalVertCount, 0);
+  geo.addGroup(horizontalVertCount, endVertCount, 1);
+  return geo;
+}
+
+const ARROW_PLANK_GROUP_TILES: Readonly<
+  Record<number, LanternPostTileName | TileMappingSpec<LanternPostTileName>>
+> = {
+  0: 'woodHorizontal',
+  1: 'woodEnd',
+};
+
+/**
+ * Appends an angled wooden trailhead arrow sign board on the `-X` side of the post (pointing
+ * outward into an off-piste SideSpur chute opposite the `+X` overhanging lantern arm), with
+ * wrought-iron mounting straps, sculpted snow cap cushions, and dual-sided golden chevron inlay.
+ */
+function appendTrailheadArrowSignParts(
+  tuning: LanternPostTuning,
+  bodyParts: TexturedGeometryPart<LanternPostTileName>[],
+  glowParts: ColoredGeometryPart[],
+): void {
+  const w = tuning.woodThicknessScale;
+  const signScale = Math.max(0.7, Math.min(1.25, tuning.armLengthM / LANTERN_ARM_REACH_X));
+  const armY = tuning.postHeightM - (0.385 + 0.135 * w);
+  const signY = Math.max(1.15, Math.min(TRAILHEAD_ARROW_SIGN_Y, armY - 1.25));
+  const tilt = TRAILHEAD_ARROW_TILT_RAD;
+  const cosT = Math.cos(tilt);
+  const sinT = Math.sin(tilt);
+
+  const xTail = 0.24 * w;
+  const xShoulder = -1.24 * signScale;
+  const xTip = TRAILHEAD_ARROW_TIP_X * signScale;
+  const hh = 0.28 * signScale;
+  const ht = 0.068 * w;
+
+  const signToPost = (lx: number, ly: number, lz = 0) => ({
+    tx: lx * cosT - ly * sinT,
+    ty: signY + lx * sinT + ly * cosT,
+    tz: lz,
+  });
+
+  // 1. Carved pointed wooden trailhead arrow board reusing cedar horizontal/end-grain atlas tiles
+  bodyParts.push({
+    geometry: buildTrailheadArrowPlankGeometry(xTail, xShoulder, xTip, hh, ht),
+    tile: 'woodHorizontal',
+    groupTiles: ARROW_PLANK_GROUP_TILES,
+    tx: 0,
+    ty: signY,
+    tz: 0,
+    rz: tilt,
+  });
+
+  // 2. Forged wrought-iron mounting straps & through-bolts fastening the sign board to the post
+  const strapW = 0.45 * w;
+  for (const dy of [-0.16 * signScale, 0.16 * signScale] as const) {
+    bodyParts.push(
+      {
+        geometry: new THREE.BoxGeometry(strapW, 0.06 * w, strapW),
+        tile: 'wroughtIron',
+        tx: 0,
+        ty: signY + dy,
+        tz: 0,
+      },
+      {
+        geometry: new THREE.CylinderGeometry(0.032 * w, 0.032 * w, strapW + 0.05, 8),
+        tile: 'wroughtIron',
+        tx: 0,
+        ty: signY + dy,
+        tz: 0,
+        rx: Math.PI * 0.5,
+      },
+    );
+  }
+
+  // 3. Sculpted alpine snow cushions perched along the angled top edge of the wooden arrow plank
+  bodyParts.push(
+    {
+      geometry: new THREE.SphereGeometry(0.14 * signScale, 9, 6),
+      tile: 'snowCap',
+      ...signToPost(-0.52 * signScale, hh + 0.035),
+      rz: tilt,
+      sx: 1.85,
+      sy: 0.44,
+      sz: 0.62 * w,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.115 * signScale, 8, 6),
+      tile: 'snowCap',
+      ...signToPost(-0.96 * signScale, hh + 0.025, 0.012 * w),
+      rz: tilt,
+      sx: 1.55,
+      sy: 0.4,
+      sz: 0.58 * w,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.1 * signScale, 8, 6),
+      tile: 'snowCap',
+      ...signToPost(-1.32 * signScale, hh * 0.66 + 0.02, -0.01 * w),
+      rz: tilt + 0.36,
+      sx: 1.35,
+      sy: 0.36,
+      sz: 0.54 * w,
+    },
+  );
+
+  // 4. Dual-sided warm-gold directional arrow chevron in unlit glowGeo (staggered depths -> zero Z-fighting)
+  const chevronColor = '#fde047';
+  const accentColor = '#fff7cc';
+  const armAngle = Math.atan2(0.18 * signScale, 0.5 * signScale);
+  const armLen = Math.hypot(0.5 * signScale, 0.18 * signScale);
+  for (const faceSign of [-1, 1] as const) {
+    const zBase = faceSign * (ht + 0.014);
+    glowParts.push(
+      // Horizontal shaft bar
+      {
+        geometry: new THREE.BoxGeometry(0.84 * signScale, 0.1 * signScale, 0.01),
+        color: chevronColor,
+        ...signToPost(-0.74 * signScale, 0, zBase),
+        rz: tilt,
+      },
+      // Upper arrowhead wing
+      {
+        geometry: new THREE.BoxGeometry(armLen, 0.095 * signScale, 0.012),
+        color: accentColor,
+        ...signToPost(-1.26 * signScale, 0.09 * signScale, zBase),
+        rz: tilt + armAngle,
+      },
+      // Lower arrowhead wing
+      {
+        geometry: new THREE.BoxGeometry(armLen, 0.095 * signScale, 0.014),
+        color: accentColor,
+        ...signToPost(-1.26 * signScale, -0.09 * signScale, zBase),
+        rz: tilt - armAngle,
+      },
+    );
+  }
+}
+
+function finalizeLanternPostGeometries(
+  bodyParts: TexturedGeometryPart<LanternPostTileName>[],
+  glowParts: ColoredGeometryPart[],
+  glassParts: ColoredGeometryPart[],
+  namePrefix: string,
+): LanternPostGeometries {
+  const bodyGeo = buildMergedTexturedGeometry(
+    bodyParts,
+    LANTERN_POST_ATLAS_TILES,
+    `${namePrefix}BodyGeo`,
+    true,
+  );
+  const glowGeo = buildMergedColoredGeometry(glowParts, `${namePrefix}GlowGeo`, false);
+  const glassGeo = buildMergedColoredGeometry(glassParts, `${namePrefix}GlassGeo`, false);
+  return { bodyGeo, glowGeo, glassGeo };
+}
+
+/**
  * Builds the modular 3D single or double hanging wooden lantern post geometries:
  * textured wood/iron/snow (`bodyGeo`), unlit mullions & candle/flame (`glowGeo`),
  * and translucent glowing glass shell (`glassGeo`).
@@ -787,28 +1033,31 @@ export function buildLanternPostGeometries(
   }
 
   const suffix = variant === 'double' ? 'Double' : 'Single';
-  const bodyGeo = buildMergedTexturedGeometry(
-    bodyParts,
-    LANTERN_POST_ATLAS_TILES,
-    `LanternPost${suffix}BodyGeo`,
-    true,
-  );
-  const glowGeo = buildMergedColoredGeometry(
-    glowParts,
-    `LanternPost${suffix}GlowGeo`,
-    false,
-  );
-  const glassGeo = buildMergedColoredGeometry(
-    glassParts,
-    `LanternPost${suffix}GlassGeo`,
-    false,
-  );
+  return finalizeLanternPostGeometries(bodyParts, glowParts, glassParts, `LanternPost${suffix}`);
+}
 
-  return {
-    bodyGeo,
-    glowGeo,
-    glassGeo,
-  };
+/**
+ * Builds the trailhead lantern post geometries combining the single hanging lantern post with
+ * an angled wooden directional arrow sign pointing outward (`-X`) into off-piste SideSpur chutes.
+ */
+export function buildTrailheadLanternPostGeometries(
+  tuning?: Partial<LanternPostTuning>,
+): LanternPostGeometries {
+  const resolved = resolveLanternPostTuning(tuning);
+  const bodyParts: TexturedGeometryPart<LanternPostTileName>[] = [];
+  const glowParts: ColoredGeometryPart[] = [];
+  const glassParts: ColoredGeometryPart[] = [];
+
+  appendVerticalPostParts(bodyParts, resolved);
+  appendArmAndLanternParts(1, true, resolved, bodyParts, glowParts, glassParts);
+  appendTrailheadArrowSignParts(resolved, bodyParts, glowParts);
+
+  return finalizeLanternPostGeometries(
+    bodyParts,
+    glowParts,
+    glassParts,
+    'TrailheadLanternPost',
+  );
 }
 
 export interface LanternPostAssets {
@@ -821,28 +1070,24 @@ export interface LanternPostAssets {
   readonly double: LanternPostGeometries;
 }
 
-/**
- * Builds, paints, and caches all shared GPU textures, materials, and geometries for both
- * single and double hanging lantern posts under `GraphicsUtils`.
- */
-export function createLanternPostAssets(
+export interface TrailheadLanternPostAsset {
+  readonly atlasTexture: THREE.Texture;
+  readonly toonMaterial: THREE.MeshToonMaterial;
+  readonly glassMaterial: THREE.MeshBasicMaterial;
+  readonly beaconGlowMaterial: THREE.MeshBasicMaterial;
+  readonly outlineMaterial: THREE.Material | undefined;
+  readonly geometries: LanternPostGeometries;
+}
+
+function createSharedLanternPostMaterials(
   gfx: GraphicsUtils,
   materials: SharedToonMaterials,
-  outlineMaterial?: THREE.Material,
-): LanternPostAssets {
-  const single = buildLanternPostGeometries('single');
-  const double = buildLanternPostGeometries('double');
-  for (const geo of [
-    single.bodyGeo,
-    single.glowGeo,
-    single.glassGeo,
-    double.bodyGeo,
-    double.glowGeo,
-    double.glassGeo,
-  ]) {
-    gfx.markAsCache(geo, geo.name);
-  }
-
+): {
+  readonly atlasTexture: THREE.Texture;
+  readonly toonMaterial: THREE.MeshToonMaterial;
+  readonly glassMaterial: THREE.MeshBasicMaterial;
+  readonly beaconGlowMaterial: THREE.MeshBasicMaterial;
+} {
   const atlasTexture = createProceduralCanvasTexture(
     gfx,
     LANTERN_POST_ATLAS_SIZE,
@@ -875,10 +1120,142 @@ export function createLanternPostAssets(
     toonMaterial,
     glassMaterial,
     beaconGlowMaterial: materials.beaconGlowMaterial,
+  };
+}
+
+/**
+ * Builds, paints, and caches all shared GPU textures, materials, and geometries for both
+ * single and double hanging lantern posts under `GraphicsUtils`.
+ */
+export function createLanternPostAssets(
+  gfx: GraphicsUtils,
+  materials: SharedToonMaterials,
+  outlineMaterial?: THREE.Material,
+): LanternPostAssets {
+  const single = buildLanternPostGeometries('single');
+  const double = buildLanternPostGeometries('double');
+  for (const geo of [
+    single.bodyGeo,
+    single.glowGeo,
+    single.glassGeo,
+    double.bodyGeo,
+    double.glowGeo,
+    double.glassGeo,
+  ]) {
+    gfx.markAsCache(geo, geo.name);
+  }
+
+  const sharedMats = createSharedLanternPostMaterials(gfx, materials);
+
+  return {
+    ...sharedMats,
     outlineMaterial,
     single,
     double,
   };
+}
+
+/**
+ * Builds and caches the directional wooden trailhead arrow lantern post asset under `GraphicsUtils`.
+ * Reuses `sharedAssets` atlas/materials directly when provided (zero extra textures/materials).
+ */
+export function createTrailheadLanternPostAsset(
+  gfx: GraphicsUtils,
+  materials: SharedToonMaterials,
+  outlineMaterial?: THREE.Material,
+  sharedAssets?: LanternPostAssets,
+): TrailheadLanternPostAsset {
+  const geometries = buildTrailheadLanternPostGeometries();
+  for (const geo of [geometries.bodyGeo, geometries.glowGeo, geometries.glassGeo]) {
+    gfx.markAsCache(geo, geo.name);
+  }
+
+  const sharedMats = sharedAssets
+    ? {
+        atlasTexture: sharedAssets.atlasTexture,
+        toonMaterial: sharedAssets.toonMaterial,
+        glassMaterial: sharedAssets.glassMaterial,
+        beaconGlowMaterial: sharedAssets.beaconGlowMaterial,
+      }
+    : createSharedLanternPostMaterials(gfx, materials);
+
+  return {
+    ...sharedMats,
+    outlineMaterial: outlineMaterial ?? sharedAssets?.outlineMaterial,
+    geometries,
+  };
+}
+
+function assembleLanternPostObject(
+  gfx: GraphicsUtils,
+  geos: LanternPostGeometries,
+  mats: {
+    readonly toonMaterial: THREE.MeshToonMaterial;
+    readonly glassMaterial: THREE.MeshBasicMaterial;
+    readonly beaconGlowMaterial: THREE.MeshBasicMaterial;
+    readonly outlineMaterial: THREE.Material | undefined;
+  },
+  groupName: string,
+  meshPrefix: string,
+  index: number,
+  enableSideFlip: boolean,
+): {
+  readonly group: THREE.Group;
+  readonly pivot: THREE.Group;
+  readonly setSideFacing: (lateralX: number) => void;
+} {
+  const group = new THREE.Group();
+  group.name = `${groupName}_${index}`;
+
+  const pivot = new THREE.Group();
+  pivot.name = `${meshPrefix}Pivot_${index}`;
+  group.add(pivot);
+
+  const bodyMesh = gfx.createMesh(
+    geos.bodyGeo,
+    mats.toonMaterial,
+    `${meshPrefix}Body_${index}`,
+  );
+  bodyMesh.castShadow = true;
+  pivot.add(bodyMesh);
+
+  if (mats.outlineMaterial) {
+    const outlineMesh = gfx.createMesh(
+      geos.bodyGeo,
+      mats.outlineMaterial,
+      `${meshPrefix}Outline_${index}`,
+    );
+    outlineMesh.castShadow = false;
+    pivot.add(outlineMesh);
+  }
+
+  const glowMesh = gfx.createMesh(
+    geos.glowGeo,
+    mats.beaconGlowMaterial,
+    `${meshPrefix}Glow_${index}`,
+  );
+  glowMesh.castShadow = false;
+  pivot.add(glowMesh);
+
+  const glassMesh = gfx.createMesh(
+    geos.glassGeo,
+    mats.glassMaterial,
+    `${meshPrefix}Glass_${index}`,
+  );
+  glassMesh.castShadow = false;
+  glassMesh.receiveShadow = false;
+  glassMesh.renderOrder = 1;
+  pivot.add(glassMesh);
+
+  const setSideFacing = (lateralX: number): void => {
+    if (enableSideFlip) {
+      pivot.rotation.y = Number.isFinite(lateralX) && lateralX >= 0 ? Math.PI : 0;
+    } else {
+      pivot.rotation.y = 0;
+    }
+  };
+
+  return { group, pivot, setSideFacing };
 }
 
 /**
@@ -897,59 +1274,66 @@ export function createLanternPostObject(
 } {
   const tag = variant === 'double' ? 'Double' : 'Single';
   const geos = variant === 'double' ? assets.double : assets.single;
-
-  const group = new THREE.Group();
-  group.name = `PooledDeliveryLantern${tag}_${index}`;
-
-  const pivot = new THREE.Group();
-  pivot.name = `LanternPost${tag}Pivot_${index}`;
-  group.add(pivot);
-
-  const bodyMesh = gfx.createMesh(
-    geos.bodyGeo,
-    assets.toonMaterial,
-    `LanternPost${tag}Body_${index}`,
+  return assembleLanternPostObject(
+    gfx,
+    geos,
+    assets,
+    `PooledDeliveryLantern${tag}`,
+    `LanternPost${tag}`,
+    index,
+    variant === 'single',
   );
-  bodyMesh.castShadow = true;
-  pivot.add(bodyMesh);
+}
 
-  if (assets.outlineMaterial) {
-    const outlineMesh = gfx.createMesh(
-      geos.bodyGeo,
-      assets.outlineMaterial,
-      `LanternPost${tag}Outline_${index}`,
-    );
-    outlineMesh.castShadow = false;
-    pivot.add(outlineMesh);
-  }
-
-  const glowMesh = gfx.createMesh(
-    geos.glowGeo,
-    assets.beaconGlowMaterial,
-    `LanternPost${tag}Glow_${index}`,
+/**
+ * Instantiates a pooled directional wooden trailhead arrow lantern post (`setSideFacing(lm.x)`
+ * flips the hanging lantern inward over the main trail while pointing the angled wooden arrow
+ * sign outward into the left or right SideSpur entrance chute).
+ */
+export function createTrailheadLanternPostObject(
+  gfx: GraphicsUtils,
+  asset: TrailheadLanternPostAsset,
+  index = 0,
+): {
+  readonly group: THREE.Group;
+  readonly pivot: THREE.Group;
+  readonly setSideFacing: (lateralX: number) => void;
+} {
+  return assembleLanternPostObject(
+    gfx,
+    asset.geometries,
+    asset,
+    'PooledTrailheadLanternPost',
+    'TrailheadLanternPost',
+    index,
+    true,
   );
-  glowMesh.castShadow = false;
-  pivot.add(glowMesh);
+}
 
-  const glassMesh = gfx.createMesh(
-    geos.glassGeo,
-    assets.glassMaterial,
-    `LanternPost${tag}Glass_${index}`,
-  );
-  glassMesh.castShadow = false;
-  glassMesh.receiveShadow = false;
-  glassMesh.renderOrder = 1;
-  pivot.add(glassMesh);
-
-  const setSideFacing = (lateralX: number): void => {
-    if (variant === 'single') {
-      pivot.rotation.y = Number.isFinite(lateralX) && lateralX >= 0 ? Math.PI : 0;
-    } else {
-      pivot.rotation.y = 0;
-    }
+/**
+ * Creates a pooled `LandmarkModelDef` descriptor (`proc:lantern:trailhead`) for SideSpur
+ * off-piste entrance trailhead arrow lantern posts, sharing atlas/materials with delivery lanterns.
+ */
+export function createTrailheadLanternPostLandmarkDef(
+  gfx: GraphicsUtils,
+  materials: SharedToonMaterials,
+  outlineMaterial?: THREE.Material,
+  sharedAssets?: LanternPostAssets,
+): LandmarkModelDef {
+  const asset = createTrailheadLanternPostAsset(gfx, materials, outlineMaterial, sharedAssets);
+  return {
+    id: 'proc:lantern:trailhead',
+    poolCapacity: 8,
+    yawPolicy: 'none',
+    createInstance: (index) => {
+      const obj = createTrailheadLanternPostObject(gfx, asset, index);
+      gfx.markAsCache(obj.group, obj.group.name);
+      return {
+        group: obj.group,
+        configure: (lm) => obj.setSideFacing(lm.x),
+      };
+    },
   };
-
-  return { group, pivot, setSideFacing };
 }
 
 /**

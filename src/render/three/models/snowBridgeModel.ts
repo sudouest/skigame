@@ -62,7 +62,7 @@ export interface SnowBridgeAssets {
 
 /**
  * Paints coursed frosted-granite masonry blocks dusted with snow along mortar ledges,
- * clipped strictly to `tile`. Shared by `snowBridgeModel` and `snowShedModel`.
+ * clipped strictly to `tile`.
  */
 export function drawFrostedGraniteMasonryTile(
   ctx: CanvasRenderingContext2D,
@@ -314,8 +314,9 @@ function buildApronWedgeGeometry(
 
 /**
  * Builds a battered frosted-granite gorge-wall wing skirt anchored inside an abutment pier
- * (`|x| = hw + 0.35`) and tapering out to `±SNOW_BRIDGE_WING_SKIRT_HALF_WIDTH_M` (`±4.8 m`)
- * while dropping `SNOW_BRIDGE_WING_SKIRT_DROP_M` (`-5.5 m`) below the abutment lip.
+ * (`|x| = hw + 0.25`) and tapering cleanly into the canyon walls out to
+ * `±SNOW_BRIDGE_WING_SKIRT_HALF_WIDTH_M` (`±4.8 m`) while dropping
+ * `SNOW_BRIDGE_WING_SKIRT_DROP_M` (`-5.5 m`) below the tucked abutment shoulder.
  * Group `0`: snow-dusted top shoulder; Group `1`: granite masonry faces.
  */
 function buildGorgeWingSkirtGeometry(
@@ -324,18 +325,18 @@ function buildGorgeWingSkirtGeometry(
   side: -1 | 1,
   dir: -1 | 1,
 ): THREE.BufferGeometry {
-  const xIn = side * (hw + 0.35);
-  const xOutTop = side * (SNOW_BRIDGE_WING_SKIRT_HALF_WIDTH_M - 0.32);
+  const xIn = side * (hw + 0.25);
+  const xOutTop = side * (hw + 0.62);
   const xOutBot = side * SNOW_BRIDGE_WING_SKIRT_HALF_WIDTH_M;
 
-  const yTopIn = -0.15;
-  const yTopOut = -0.85;
+  const yTopIn = -0.45;
+  const yTopOut = -1.35;
   const yBot = yTopIn - SNOW_BRIDGE_WING_SKIRT_DROP_M;
 
-  const zGorgeIn = dir * (hl - 4.8);
-  const zBackIn = dir * (hl - 0.2);
-  const zGorgeOut = dir * (hl - 3.4);
-  const zBackOut = dir * (hl + 0.6);
+  const zGorgeIn = dir * (hl - 3.6);
+  const zBackIn = dir * (hl - 0.35);
+  const zGorgeOut = dir * (hl - 2.4);
+  const zBackOut = dir * (hl + 0.45);
 
   return buildHexahedronPrismGeometry(
     [xIn, yBot, zGorgeIn],
@@ -353,15 +354,16 @@ function buildGorgeWingSkirtGeometry(
 }
 
 /**
- * Builds a smooth sculpted `3.5 m` snow-drift abutment mound lofted along local X
- * (rotated along Z at placement) via the shared `buildLoftedSnowProfileGeometry` primitive.
+ * Builds a low, flush-tucked `3.5 m` snow-drift abutment transition shoulder lofted along
+ * local X (rotated along Z at placement) via `buildLoftedSnowProfileGeometry`. Stays strictly
+ * below the deck/trail snow plane so the abutment blends smoothly without protruding lumps.
  */
 function buildAbutmentSnowMoundGeometry(lengthM: number): THREE.BufferGeometry {
   const xSlices = 10;
   const ringCount = 8;
   const halfLen = lengthM * 0.5;
-  const maxHalfW = 0.62;
-  const yBot = -0.52;
+  const maxHalfW = 0.34;
+  const yBot = -0.54;
 
   return buildLoftedSnowProfileGeometry(
     xSlices,
@@ -371,8 +373,8 @@ function buildAbutmentSnowMoundGeometry(lengthM: number): THREE.BufferGeometry {
       const x = -halfLen + u * lengthM;
       const env = Math.sin(Math.PI * u);
       const shaped = Math.pow(Math.max(0, env), 0.75);
-      const halfW = maxHalfW * (0.22 + 0.78 * shaped);
-      const yTop = -0.22 + 0.64 * shaped;
+      const halfW = maxHalfW * (0.24 + 0.76 * shaped);
+      const yTop = -0.34 + 0.22 * shaped;
       const yMid = 0.5 * (yBot + yTop);
       const ry = 0.5 * (yTop - yBot);
 
@@ -386,8 +388,8 @@ function buildAbutmentSnowMoundGeometry(lengthM: number): THREE.BufferGeometry {
       outUv[0] = u;
       outUv[1] = 0.5 + 0.5 * sinT;
     },
-    { x: -halfLen, y: -0.37, u: 0 },
-    { x: halfLen, y: -0.37, u: 1 },
+    { x: -halfLen, y: -0.44, u: 0 },
+    { x: halfLen, y: -0.44, u: 1 },
   );
 }
 
@@ -567,11 +569,11 @@ export function buildSnowBridgeGeometry(): THREE.BufferGeometry {
     });
   }
 
-  // 7. Proud frosted granite abutment piers, stepped pilasters & flared wing-wall curbs
+  // 7. Frosted granite abutment piers, stepped pilasters & tucked bridgehead curbs
   for (const dir of [-1, 1] as const) {
-    // Heavy main masonry pier jutting proud in front of the snow/ice gorge wall
+    // Main masonry pier aligned cleanly with the flared snow apron edge
     parts.push({
-      geometry: new THREE.BoxGeometry(w + 1.8, 9.9, 4.4),
+      geometry: new THREE.BoxGeometry(w + 1.3, 9.9, 4.4),
       ty: -5.05,
       tz: dir * (hl - 2.8),
       tile: 'stone',
@@ -579,7 +581,7 @@ export function buildSnowBridgeGeometry(): THREE.BufferGeometry {
     });
     // Snow-dusted top coping cap
     parts.push({
-      geometry: new THREE.BoxGeometry(w + 2.1, 0.36, 4.7),
+      geometry: new THREE.BoxGeometry(w + 1.5, 0.36, 4.7),
       ty: -0.22,
       tz: dir * (hl - 2.8),
       tile: 'snowDeck',
@@ -588,61 +590,61 @@ export function buildSnowBridgeGeometry(): THREE.BufferGeometry {
     for (const side of [-1, 1] as const) {
       // Stepped stone side pilasters framing the springing of the arch
       parts.push({
-        geometry: new THREE.BoxGeometry(1.1, 8.8, 2.6),
-        tx: side * (hw + 0.55),
+        geometry: new THREE.BoxGeometry(0.96, 8.8, 2.5),
+        tx: side * (hw + 0.42),
         ty: -5.6,
         tz: dir * (hl - 3.6),
         tile: 'stone',
       });
       parts.push({
-        geometry: new THREE.BoxGeometry(1.24, 0.26, 2.74),
-        tx: side * (hw + 0.55),
-        ty: -1.05,
+        geometry: new THREE.BoxGeometry(1.08, 0.24, 2.64),
+        tx: side * (hw + 0.42),
+        ty: -1.08,
         tz: dir * (hl - 3.6),
         tile: 'snowDeck',
       });
 
-      // Flared stone-and-timber wing-wall curbs widening outward at each bridgehead
+      // Compact, subtly beveled stone bridgehead curbs hugging the railing ends inside the apron
       parts.push({
-        geometry: new THREE.BoxGeometry(0.46, 0.62, 2.6),
-        tx: side * (hw + 0.45),
-        ty: 0.14,
-        tz: dir * (hl + 0.35),
-        ry: side * dir * 0.38,
+        geometry: new THREE.BoxGeometry(0.34, 0.46, 1.45),
+        tx: side * (hw + 0.08),
+        ty: 0.05,
+        tz: dir * (hl + 0.14),
+        ry: side * dir * 0.1,
         tile: 'stone',
         groupTiles: { 2: 'snowDeck' },
       });
       parts.push({
-        geometry: new THREE.BoxGeometry(0.52, 0.14, 2.7),
-        tx: side * (hw + 0.45),
-        ty: 0.48,
-        tz: dir * (hl + 0.35),
-        ry: side * dir * 0.38,
+        geometry: new THREE.BoxGeometry(0.38, 0.1, 1.52),
+        tx: side * (hw + 0.08),
+        ty: 0.31,
+        tz: dir * (hl + 0.14),
+        ry: side * dir * 0.1,
         tile: 'snowDeck',
       });
 
-      // Frosted-granite gorge-wall wing skirt (±4.8 m lateral, -5.5 m drop) merged into stone/snowDeck
+      // Frosted-granite gorge-wall wing skirt (±4.8 m deep lateral anchor, -5.5 m drop) hugging the pier
       parts.push({
         geometry: buildGorgeWingSkirtGeometry(hw, hl, side, dir),
         tile: 'stone',
         groupTiles: { 0: 'snowDeck', 1: 'stone' },
       });
 
-      // Stepped lower granite buttress shoulder reinforcing the wing skirt against the gorge wall
+      // Stepped lower granite buttress shoulder tucked deep into the gorge wall below the lip
       parts.push({
-        geometry: new THREE.BoxGeometry(0.92, 2.4, 2.5),
-        tx: side * (SNOW_BRIDGE_WING_SKIRT_HALF_WIDTH_M - 0.52),
-        ty: -2.45,
-        tz: dir * (hl - 2.2),
+        geometry: new THREE.BoxGeometry(0.74, 2.2, 2.1),
+        tx: side * (hw + 1.02),
+        ty: -2.95,
+        tz: dir * (hl - 1.55),
         tile: 'stone',
         groupTiles: { 2: 'snowDeck' },
       });
 
-      // Smooth 3.5 m snow-drift abutment mound flanking the flared curb & wing skirt shoulder
+      // Flush-tucked 3.5 m snow-drift abutment shoulder blending cleanly below the snow line
       parts.push({
         geometry: buildAbutmentSnowMoundGeometry(SNOW_BRIDGE_ABUTMENT_MOUND_LENGTH_M),
-        tx: side * (SNOW_BRIDGE_WING_SKIRT_HALF_WIDTH_M - 0.62),
-        tz: dir * (hl + 0.15),
+        tx: side * (hw + 0.8),
+        tz: dir * (hl - 0.15),
         ry: Math.PI * 0.5,
         tile: 'snowDeck',
       });

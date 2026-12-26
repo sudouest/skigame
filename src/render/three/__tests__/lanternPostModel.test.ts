@@ -23,6 +23,11 @@ import { LandmarkStreamer } from '../landmarkStreamer';
 import { createProceduralMeshAssets } from '../meshFactory';
 import {
   buildLanternPostGeometries,
+  buildTrailheadLanternPostGeometries,
+  createLanternPostAssets,
+  createTrailheadLanternPostAsset,
+  createTrailheadLanternPostLandmarkDef,
+  createTrailheadLanternPostObject,
   DEFAULT_LANTERN_POST_TUNING,
   drawLanternPostAtlas,
   LANTERN_BODY_CENTER_Y,
@@ -31,6 +36,8 @@ import {
   LANTERN_POST_ATLAS_TILES,
   LANTERN_SCALE,
   resolveLanternPostTuning,
+  TRAILHEAD_ARROW_SIGN_Y,
+  TRAILHEAD_ARROW_TIP_X,
   type LanternPostTileName,
 } from '../models/lanternPostModel';
 import { createSmoothOutlineMaterial } from '../outlineShader';
@@ -604,5 +611,125 @@ describe('Single & Double Hanging Wooden Lantern Post 3D Models', () => {
     expect(rStats.cachedGeometries).toBe(0);
     expect(rStats.cachedMaterials).toBe(0);
     expect(rStats.cachedTextures).toBe(0);
+  });
+
+  it('builds directional wooden trailhead arrow lantern post reusing cedar/snow textures, enforcing castShadow=false on outline/glow, and leaking 0 GPU resources', () => {
+    const single = buildLanternPostGeometries('single');
+    const trailhead = buildTrailheadLanternPostGeometries();
+
+    assertFiniteGeometry(trailhead.bodyGeo, true);
+    assertFiniteGeometry(trailhead.glowGeo, false);
+    assertFiniteGeometry(trailhead.glassGeo, false);
+
+    trailhead.bodyGeo.computeBoundingBox();
+    const box = trailhead.bodyGeo.boundingBox!;
+    expect(box.min.y).toBeLessThanOrEqual(-1.0);
+    expect(box.max.y).toBeGreaterThanOrEqual(5.2);
+    expect(box.max.y).toBeLessThanOrEqual(5.7);
+    // Overhanging +X lantern arm AND angled -X wooden trailhead arrow board
+    expect(box.max.x).toBeGreaterThan(2.0);
+    expect(box.min.x).toBeLessThan(TRAILHEAD_ARROW_TIP_X + 0.15);
+
+    // Arrow tip extends along -X and angles slightly downward below TRAILHEAD_ARROW_SIGN_Y
+    const bodyPos = trailhead.bodyGeo.getAttribute('position') as THREE.BufferAttribute;
+    let tipMinX = Infinity;
+    let tipYAtMinX = 0;
+    for (let i = 0; i < bodyPos.count; i++) {
+      const px = bodyPos.getX(i);
+      if (px < tipMinX) {
+        tipMinX = px;
+        tipYAtMinX = bodyPos.getY(i);
+      }
+    }
+    expect(tipMinX).toBeLessThan(-1.7);
+    expect(tipYAtMinX).toBeLessThan(TRAILHEAD_ARROW_SIGN_Y - 0.15);
+    expect(tipYAtMinX).toBeGreaterThan(1.5);
+
+    // Dual-sided golden chevron inlay adds symmetric +-Z vertices in glowGeo while glassGeo matches single
+    expect(trailhead.glowGeo.getAttribute('position').count).toBeGreaterThan(
+      single.glowGeo.getAttribute('position').count,
+    );
+    expect(trailhead.glassGeo.getAttribute('position').count).toBe(
+      single.glassGeo.getAttribute('position').count,
+    );
+
+    const glowPos = trailhead.glowGeo.getAttribute('position') as THREE.BufferAttribute;
+    let posZArrowVerts = 0;
+    let negZArrowVerts = 0;
+    for (let i = 0; i < glowPos.count; i++) {
+      if (glowPos.getX(i) < -0.3) {
+        const pz = glowPos.getZ(i);
+        expect(Math.abs(pz)).toBeGreaterThan(0.072);
+        if (pz > 0) posZArrowVerts++;
+        else negZArrowVerts++;
+      }
+    }
+    expect(posZArrowVerts).toBeGreaterThan(0);
+    expect(posZArrowVerts).toBe(negZArrowVerts);
+
+    for (const g of [
+      single.bodyGeo,
+      single.glowGeo,
+      single.glassGeo,
+      trailhead.bodyGeo,
+      trailhead.glowGeo,
+      trailhead.glassGeo,
+    ]) {
+      g.dispose();
+    }
+
+    // Asset caching, shared-texture reuse, shadow policy, side flip, landmark def, and 0 GPU leaks at age > 20s
+    let nowSec = 0;
+    const tracker = new GraphicsTracker({ nowSec: () => nowSec });
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const mats = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const baseAssets = createLanternPostAssets(gfx, mats, outlineMat);
+    const trailheadAsset = createTrailheadLanternPostAsset(gfx, mats, outlineMat, baseAssets);
+
+    // Reuses exact same atlas texture & materials from delivery lantern assets (0 extra GPU textures/materials)
+    expect(trailheadAsset.atlasTexture).toBe(baseAssets.atlasTexture);
+    expect(trailheadAsset.toonMaterial).toBe(baseAssets.toonMaterial);
+    expect(trailheadAsset.glassMaterial).toBe(baseAssets.glassMaterial);
+
+    const obj = createTrailheadLanternPostObject(gfx, trailheadAsset, 0);
+    scene.add(obj.group);
+
+    obj.setSideFacing(-12);
+    expect(obj.pivot.rotation.y).toBe(0);
+    obj.setSideFacing(12);
+    expect(obj.pivot.rotation.y).toBeCloseTo(Math.PI, 6);
+
+    const body = obj.group.getObjectByName('TrailheadLanternPostBody_0') as THREE.Mesh;
+    const outline = obj.group.getObjectByName('TrailheadLanternPostOutline_0') as THREE.Mesh;
+    const glow = obj.group.getObjectByName('TrailheadLanternPostGlow_0') as THREE.Mesh;
+    const glass = obj.group.getObjectByName('TrailheadLanternPostGlass_0') as THREE.Mesh;
+    expect(body.castShadow).toBe(true);
+    expect(outline.castShadow).toBe(false);
+    expect(glow.castShadow).toBe(false);
+    expect(glass.castShadow).toBe(false);
+    expect(glass.receiveShadow).toBe(false);
+    expect(glass.renderOrder).toBe(1);
+
+    const lmDef = createTrailheadLanternPostLandmarkDef(gfx, mats, outlineMat, baseAssets);
+    expect(lmDef.id).toBe('proc:lantern:trailhead');
+    expect(lmDef.poolCapacity).toBe(8);
+    expect(lmDef.yawPolicy).toBe('none');
+    const lmInst = lmDef.createInstance(0);
+    scene.add(lmInst.group);
+
+    nowSec = 25;
+    expect(tracker.checkLeaks(20, true, scene).totalLeaks).toBe(0);
+
+    gfx.disposeObject(obj.group);
+    gfx.disposeObject(lmInst.group);
+    tracker.markAllForContextRestore();
+    tracker.disposeAll();
+    const stats = tracker.getStats();
+    expect(stats.activeObjects + stats.cachedObjects).toBe(0);
+    expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
+    expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
+    expect(stats.activeTextures + stats.cachedTextures).toBe(0);
   });
 });

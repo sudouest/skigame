@@ -125,6 +125,57 @@ describe('RescueHelicopter & Sunset Lighting Renderers', () => {
     expect(stats.activeTextures + stats.cachedTextures).toBe(0);
   });
 
+  it('offsets orange rescue flare smoke laterally/downhill (~0.9–1.2 m) with softer opacity and per-instance alpha fade', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const materials = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const heli = new RescueHelicopter(gfx, materials, outlineMat);
+
+    const camera = new THREE.PerspectiveCamera(60, 1.6, 0.2, 500);
+    camera.position.set(20, 10, -20);
+    camera.lookAt(20, 2, -35);
+
+    const baseState = makeSimState(0.2, true);
+    // Helicopter far above ground so ONLY flare smoke emits (zero downwash snow puffs)
+    const flareOnlyState: ReadonlySimState = {
+      ...baseState,
+      surfaceSample: { ...baseState.surfaceSample, groundY: 2, x: 12 },
+      airlift: { ...baseState.airlift, heliY: 40, flareActive: true },
+    };
+
+    heli.sync(flareOnlyState, 1.0, 0.05, camera);
+    expect(heli.fxMesh.count).toBeGreaterThan(0);
+
+    const fxMat = heli.fxMesh.material as THREE.MeshBasicMaterial;
+    expect(fxMat.opacity).toBeGreaterThan(0.45);
+    expect(fxMat.opacity).toBeLessThan(0.68);
+
+    const alphaAttr = heli.fxMesh.geometry.getAttribute(
+      'aParticleAlpha',
+    ) as THREE.InstancedBufferAttribute;
+    expect(alphaAttr).toBeDefined();
+
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < heli.fxMesh.count; i++) {
+      heli.fxMesh.getMatrixAt(i, mat);
+      pos.setFromMatrixPosition(mat);
+      const horizDist = Math.hypot(
+        pos.x - flareOnlyState.airlift.startX,
+        pos.z - flareOnlyState.airlift.startZ,
+      );
+      expect(horizDist).toBeGreaterThan(0.75);
+      expect(horizDist).toBeLessThan(1.55);
+      expect(pos.z).toBeLessThan(flareOnlyState.airlift.startZ);
+      expect(alphaAttr.getX(i)).toBeGreaterThan(0.25);
+      expect(alphaAttr.getX(i)).toBeLessThan(0.8);
+    }
+
+    heli.dispose();
+    tracker.disposeAll();
+  });
+
   it('transitions fog/sky/sun from cerulean day to deep night and syncs SkyDome night & clock uniforms across sunsetProgress 0 -> 1', () => {
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);

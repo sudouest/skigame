@@ -10,11 +10,18 @@ import {
 import type { SharedToonMaterials } from './toonMaterials';
 
 const MAX_HELI_FX_PARTICLES = 72;
+const FLARE_LATERAL_OFFSET_M = 0.9;
+const FLARE_DOWNHILL_OFFSET_M = 0.55;
 
 const _quat = new THREE.Quaternion();
 
 function heliFxSizeCurve(u: number): number {
-  return (0.65 + Math.sin(u * Math.PI) * 1.15) * (1 - u * 0.45);
+  return (0.5 + Math.sin(u * Math.PI) * 1.0) * (1 - u * 0.35);
+}
+
+function heliFxAlphaCurve(u: number): number {
+  const rise = 0.42 + 0.58 * Math.min(1, u * 4.0);
+  return rise * (1 - u) * (1 - 0.25 * u);
 }
 
 /**
@@ -146,7 +153,7 @@ export class RescueHelicopter {
     const fxTex = createSoftPuffTexture(this.gfx, {
       name: 'HeliFxPuffTex',
       size: 32,
-      maxAlpha: 235,
+      maxAlpha: 215,
       alphaGain: 1.0,
       cache: false,
     });
@@ -156,8 +163,10 @@ export class RescueHelicopter {
       matName: 'RescueHeliFxMat',
       capacity: MAX_HELI_FX_PARTICLES,
       texture: fxTex,
-      opacity: 0.78,
+      opacity: 0.64,
       fog: true,
+      enablePerInstanceAlpha: true,
+      customProgramCacheKey: 'rescue-heli-fx-alpha-v1',
     });
     this.fxMesh = this.fxPool.mesh;
     this.fxPx = this.fxPool.px;
@@ -211,21 +220,38 @@ export class RescueHelicopter {
 
       if (dt > 0) {
         if (a.flareActive) {
-          this.flareAccum += dt * 26;
+          // Offset flare emitter laterally & downhill (~1.05 m) from skier center along the
+          // camera-to-skier horizontal frame so smoke reads vividly without obscuring ragdoll.
+          const toX = a.startX - camera.position.x;
+          const toZ = a.startZ - camera.position.z;
+          const toLen = Math.hypot(toX, toZ);
+          const fwdX = toLen > 1e-3 ? toX / toLen : 0;
+          const fwdZ = toLen > 1e-3 ? toZ / toLen : -1;
+          const latSign = simState.surfaceSample.x < 0 ? -1 : 1;
+          const sideX = -fwdZ * latSign;
+          const sideZ = fwdX * latSign;
+          const flareOriginX =
+            a.startX + sideX * FLARE_LATERAL_OFFSET_M + fwdX * FLARE_DOWNHILL_OFFSET_M;
+          const flareOriginZ =
+            a.startZ + sideZ * FLARE_LATERAL_OFFSET_M + fwdZ * FLARE_DOWNHILL_OFFSET_M;
+
+          this.flareAccum += dt * 24;
           while (this.flareAccum >= 1) {
             this.flareAccum -= 1;
+            const driftSide = 0.5 + this.nextRand() * 0.55;
+            const driftFwd = 0.25 + this.nextRand() * 0.45;
             this.emitParticle(
-              a.startX + (this.nextRand() - 0.5) * 0.55,
-              a.startY + 0.35,
-              a.startZ + (this.nextRand() - 0.5) * 0.55,
-              (this.nextRand() - 0.5) * 1.6,
-              3.4 + this.nextRand() * 2.2,
-              (this.nextRand() - 0.5) * 1.6,
-              0.72 + this.nextRand() * 0.35,
-              0.75 + this.nextRand() * 0.65,
+              flareOriginX + (this.nextRand() - 0.5) * 0.34,
+              a.startY + 0.2,
+              flareOriginZ + (this.nextRand() - 0.5) * 0.34,
+              sideX * driftSide + fwdX * driftFwd + (this.nextRand() - 0.5) * 0.85,
+              3.6 + this.nextRand() * 2.1,
+              sideZ * driftSide + fwdZ * driftFwd + (this.nextRand() - 0.5) * 0.85,
+              0.78 + this.nextRand() * 0.34,
+              0.54 + this.nextRand() * 0.42,
               1.0,
-              0.45,
-              0.16,
+              0.47,
+              0.15,
             );
           }
         }
@@ -283,7 +309,7 @@ export class RescueHelicopter {
 
   private stepAndWriteParticles(dt: number, camera: THREE.Camera): void {
     _quat.copy(camera.quaternion);
-    this.fxPool.step(dt, _quat, 2.2, 0, heliFxSizeCurve);
+    this.fxPool.step(dt, _quat, 2.2, 0, heliFxSizeCurve, heliFxAlphaCurve);
   }
 
   private nextRand(): number {

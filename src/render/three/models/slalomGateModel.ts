@@ -22,6 +22,12 @@ export const SLALOM_POLE_OUTWARD_LEAN_RAD = 0.068;
 export const SLALOM_PENNANT_LENGTH_M = 1.62;
 export const SLALOM_PENNANT_BOX_HEIGHT_M = 1.08;
 
+export const COPING_MARKER_BASE_Y = -0.85;
+export const COPING_MARKER_TOP_Y = 1.56;
+export const COPING_MARKER_OUTWARD_LEAN_RAD = 0.045;
+export const COPING_MARKER_PENNANT_LENGTH_M = 1.06;
+export const COPING_MARKER_PENNANT_BOX_HEIGHT_M = 0.56;
+
 export type SlalomGateTileName =
   | 'woodPost'
   | 'woodTrim'
@@ -506,149 +512,230 @@ function drawSmilingSunEmblem(
   }
 }
 
+interface PennantTileFrame {
+  readonly toX: (tx: number) => number;
+  readonly toY: (ty: number) => number;
+  readonly steps: number;
+  readonly topOuter: readonly Pt2D[];
+  readonly botOuter: readonly Pt2D[];
+  readonly topInnerRaw: readonly Pt2D[];
+  readonly botInnerRaw: readonly Pt2D[];
+  readonly tipCutoffIdx: number;
+  readonly tipInnerPt: Pt2D;
+  readonly traceInnerPath: (ctx: CanvasRenderingContext2D) => void;
+  readonly strokeBorders: (
+    ctx: CanvasRenderingContext2D,
+    innerColor: string,
+    outerColor: string,
+  ) => void;
+}
+
+function buildPennantTileFrame(tile: AtlasTileRect, insetPx: number): PennantTileFrame {
+  const pad = 4;
+  const innerX = tile.px + pad;
+  const innerW = tile.pw - pad * 2;
+  const innerY = tile.py + pad;
+  const innerH = tile.ph - pad * 2;
+  const toX = (tx: number): number => innerX + tx * innerW;
+  const toY = (ty: number): number => innerY + (1 - ty) * innerH;
+
+  const steps = 40;
+  const topOuter: Pt2D[] = [];
+  const botOuter: Pt2D[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const b = evalSlalomPennantBounds(u);
+    topOuter.push({ x: toX(u), y: toY(b.topTy) });
+    botOuter.push({ x: toX(u), y: toY(b.botTy) });
+  }
+
+  // Inward normal-offset inner contour (flush at u=0 pole edge, meeting cleanly at sharp tip)
+  const topInnerRaw: Pt2D[] = [];
+  const botInnerRaw: Pt2D[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const i0 = Math.max(0, i - 1);
+    const i1 = Math.min(steps, i + 1);
+
+    const tdx = topOuter[i1]!.x - topOuter[i0]!.x;
+    const tdy = topOuter[i1]!.y - topOuter[i0]!.y;
+    const tLen = Math.hypot(tdx, tdy) || 1;
+    const tnx = -tdy / tLen;
+    const tny = tdx / tLen;
+
+    const bdx = botOuter[i1]!.x - botOuter[i0]!.x;
+    const bdy = botOuter[i1]!.y - botOuter[i0]!.y;
+    const bLen = Math.hypot(bdx, bdy) || 1;
+    const bnx = bdy / bLen;
+    const bny = -bdx / bLen;
+
+    topInnerRaw.push({
+      x: i === 0 ? toX(0) : Math.max(toX(0), topOuter[i]!.x + tnx * insetPx),
+      y: topOuter[i]!.y + tny * insetPx,
+    });
+    botInnerRaw.push({
+      x: i === 0 ? toX(0) : Math.max(toX(0), botOuter[i]!.x + bnx * insetPx),
+      y: botOuter[i]!.y + bny * insetPx,
+    });
+  }
+
+  let tipCutoffIdx = steps;
+  let tipInnerPt: Pt2D = {
+    x: topInnerRaw[steps]!.x,
+    y: (topInnerRaw[steps]!.y + botInnerRaw[steps]!.y) * 0.5,
+  };
+  for (let i = 0; i < steps; i++) {
+    const hit = segmentIntersect2D(
+      topInnerRaw[i]!,
+      topInnerRaw[i + 1]!,
+      botInnerRaw[i]!,
+      botInnerRaw[i + 1]!,
+    );
+    if (hit) {
+      tipCutoffIdx = i;
+      tipInnerPt = hit;
+      break;
+    }
+    if (topInnerRaw[i + 1]!.y >= botInnerRaw[i + 1]!.y) {
+      tipCutoffIdx = i;
+      tipInnerPt = {
+        x: (topInnerRaw[i]!.x + topInnerRaw[i + 1]!.x) * 0.5,
+        y: (topInnerRaw[i]!.y + botInnerRaw[i]!.y) * 0.5,
+      };
+      break;
+    }
+  }
+
+  const traceInnerPath = (ctx: CanvasRenderingContext2D): void => {
+    ctx.beginPath();
+    ctx.moveTo(topInnerRaw[0]!.x, topInnerRaw[0]!.y);
+    for (let i = 1; i <= tipCutoffIdx; i++) {
+      ctx.lineTo(topInnerRaw[i]!.x, topInnerRaw[i]!.y);
+    }
+    ctx.lineTo(tipInnerPt.x, tipInnerPt.y);
+    for (let i = tipCutoffIdx; i >= 0; i--) {
+      ctx.lineTo(botInnerRaw[i]!.x, botInnerRaw[i]!.y);
+    }
+    ctx.closePath();
+  };
+
+  const strokeBorders = (
+    ctx: CanvasRenderingContext2D,
+    innerColor: string,
+    outerColor: string,
+  ): void => {
+    // Crisp inner ink line along gold/cloth border (open at u=0 pole edge)
+    ctx.strokeStyle = innerColor;
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(topInnerRaw[0]!.x, topInnerRaw[0]!.y);
+    for (let i = 1; i <= tipCutoffIdx; i++) {
+      ctx.lineTo(topInnerRaw[i]!.x, topInnerRaw[i]!.y);
+    }
+    ctx.lineTo(tipInnerPt.x, tipInnerPt.y);
+    for (let i = tipCutoffIdx; i >= 0; i--) {
+      ctx.lineTo(botInnerRaw[i]!.x, botInnerRaw[i]!.y);
+    }
+    ctx.stroke();
+
+    // Crisp outer ink border along outer top, tip, and bottom edges
+    ctx.strokeStyle = outerColor;
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(topOuter[0]!.x, topOuter[0]!.y + 2);
+    for (let i = 1; i <= steps; i++) {
+      ctx.lineTo(topOuter[i]!.x, topOuter[i]!.y + 2);
+    }
+    for (let i = steps; i >= 0; i--) {
+      ctx.lineTo(botOuter[i]!.x, botOuter[i]!.y - 2);
+    }
+    ctx.stroke();
+  };
+
+  return {
+    toX,
+    toY,
+    steps,
+    topOuter,
+    botOuter,
+    topInnerRaw,
+    botInnerRaw,
+    tipCutoffIdx,
+    tipInnerPt,
+    traceInnerPath,
+    strokeBorders,
+  };
+}
+
+function paintGoldBannerBase(ctx: CanvasRenderingContext2D, tile: AtlasTileRect): void {
+  const goldGrad = ctx.createLinearGradient(tile.px, tile.py, tile.px, tile.py + tile.ph);
+  goldGrad.addColorStop(0, '#f6be32');
+  goldGrad.addColorStop(0.55, '#eaab25');
+  goldGrad.addColorStop(1, '#dd951b');
+  ctx.fillStyle = goldGrad;
+  ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+}
+
+function paintClothFoldRibbons(
+  ctx: CanvasRenderingContext2D,
+  toX: (tx: number) => number,
+  toY: (ty: number) => number,
+  shadowColor: string,
+  highlightColor: string,
+): void {
+  ctx.fillStyle = shadowColor;
+  for (const [x0, y0, x1, y1, w] of [
+    [0.14, 0.92, 0.34, 0.14, 34],
+    [0.44, 0.88, 0.66, 0.22, 30],
+  ] as const) {
+    ctx.beginPath();
+    ctx.moveTo(toX(x0), toY(y0));
+    ctx.lineTo(toX(x0) + w, toY(y0));
+    ctx.lineTo(toX(x1) + w * 0.7, toY(y1));
+    ctx.lineTo(toX(x1), toY(y1));
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = highlightColor;
+  for (const [x0, y0, x1, y1, w] of [
+    [0.24, 0.9, 0.45, 0.18, 28],
+    [0.56, 0.82, 0.78, 0.34, 22],
+  ] as const) {
+    ctx.beginPath();
+    ctx.moveTo(toX(x0), toY(y0));
+    ctx.lineTo(toX(x0) + w, toY(y0));
+    ctx.lineTo(toX(x1) + w * 0.65, toY(y1));
+    ctx.lineTo(toX(x1), toY(y1));
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 function paintSunBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
   paintTile(ctx, t, (tile) => {
-    const pad = 4;
-    const innerX = tile.px + pad;
-    const innerW = tile.pw - pad * 2;
-    const innerY = tile.py + pad;
-    const innerH = tile.ph - pad * 2;
-    const toX = (tx: number): number => innerX + tx * innerW;
-    const toY = (ty: number): number => innerY + (1 - ty) * innerH;
-
-    // Base fill in golden trim hue for clean mipmap bleed at edges
-    const goldGrad = ctx.createLinearGradient(tile.px, tile.py, tile.px, tile.py + tile.ph);
-    goldGrad.addColorStop(0, '#f6be32');
-    goldGrad.addColorStop(0.55, '#eaab25');
-    goldGrad.addColorStop(1, '#dd951b');
-    ctx.fillStyle = goldGrad;
-    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
-
-    const steps = 40;
-    const topOuter: Pt2D[] = [];
-    const botOuter: Pt2D[] = [];
-    for (let i = 0; i <= steps; i++) {
-      const u = i / steps;
-      const b = evalSlalomPennantBounds(u);
-      topOuter.push({ x: toX(u), y: toY(b.topTy) });
-      botOuter.push({ x: toX(u), y: toY(b.botTy) });
-    }
-
-    // Inward normal-offset crimson contour (flush at u=0 pole edge, meeting cleanly at sharp tip)
-    const insetPx = 23;
-    const topInnerRaw: Pt2D[] = [];
-    const botInnerRaw: Pt2D[] = [];
-    for (let i = 0; i <= steps; i++) {
-      const i0 = Math.max(0, i - 1);
-      const i1 = Math.min(steps, i + 1);
-
-      const tdx = topOuter[i1]!.x - topOuter[i0]!.x;
-      const tdy = topOuter[i1]!.y - topOuter[i0]!.y;
-      const tLen = Math.hypot(tdx, tdy) || 1;
-      const tnx = -tdy / tLen;
-      const tny = tdx / tLen;
-
-      const bdx = botOuter[i1]!.x - botOuter[i0]!.x;
-      const bdy = botOuter[i1]!.y - botOuter[i0]!.y;
-      const bLen = Math.hypot(bdx, bdy) || 1;
-      const bnx = bdy / bLen;
-      const bny = -bdx / bLen;
-
-      topInnerRaw.push({
-        x: i === 0 ? toX(0) : Math.max(toX(0), topOuter[i]!.x + tnx * insetPx),
-        y: topOuter[i]!.y + tny * insetPx,
-      });
-      botInnerRaw.push({
-        x: i === 0 ? toX(0) : Math.max(toX(0), botOuter[i]!.x + bnx * insetPx),
-        y: botOuter[i]!.y + bny * insetPx,
-      });
-    }
-
-    let tipCutoffIdx = steps;
-    let tipInnerPt: Pt2D = {
-      x: topInnerRaw[steps]!.x,
-      y: (topInnerRaw[steps]!.y + botInnerRaw[steps]!.y) * 0.5,
-    };
-    for (let i = 0; i < steps; i++) {
-      const hit = segmentIntersect2D(
-        topInnerRaw[i]!,
-        topInnerRaw[i + 1]!,
-        botInnerRaw[i]!,
-        botInnerRaw[i + 1]!,
-      );
-      if (hit) {
-        tipCutoffIdx = i;
-        tipInnerPt = hit;
-        break;
-      }
-      if (topInnerRaw[i + 1]!.y >= botInnerRaw[i + 1]!.y) {
-        tipCutoffIdx = i;
-        tipInnerPt = {
-          x: (topInnerRaw[i]!.x + topInnerRaw[i + 1]!.x) * 0.5,
-          y: (topInnerRaw[i]!.y + botInnerRaw[i]!.y) * 0.5,
-        };
-        break;
-      }
-    }
-
-    const traceInnerCrimsonPath = (): void => {
-      ctx.beginPath();
-      ctx.moveTo(topInnerRaw[0]!.x, topInnerRaw[0]!.y);
-      for (let i = 1; i <= tipCutoffIdx; i++) {
-        ctx.lineTo(topInnerRaw[i]!.x, topInnerRaw[i]!.y);
-      }
-      ctx.lineTo(tipInnerPt.x, tipInnerPt.y);
-      for (let i = tipCutoffIdx; i >= 0; i--) {
-        ctx.lineTo(botInnerRaw[i]!.x, botInnerRaw[i]!.y);
-      }
-      ctx.closePath();
-    };
+    paintGoldBannerBase(ctx, tile);
+    const frame = buildPennantTileFrame(tile, 23);
+    const { toX, toY } = frame;
 
     // Clip to inner crimson cloth and paint rich scarlet-crimson fill & soft cloth folds
     ctx.save();
-    traceInnerCrimsonPath();
+    frame.traceInnerPath(ctx);
     ctx.clip();
 
-    const redGrad = ctx.createLinearGradient(
-      toX(0),
-      toY(0.95),
-      toX(0.92),
-      toY(0.1),
-    );
+    const redGrad = ctx.createLinearGradient(toX(0), toY(0.95), toX(0.92), toY(0.1));
     redGrad.addColorStop(0, '#da3329');
     redGrad.addColorStop(0.55, '#c4231d');
     redGrad.addColorStop(1, '#9e1714');
     ctx.fillStyle = redGrad;
     ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
 
-    // Soft painterly diagonal cloth-fold shadow & highlight ribbons
-    ctx.fillStyle = 'rgba(115, 16, 14, 0.34)';
-    for (const [x0, y0, x1, y1, w] of [
-      [0.14, 0.92, 0.34, 0.14, 34],
-      [0.44, 0.88, 0.66, 0.22, 30],
-    ] as const) {
-      ctx.beginPath();
-      ctx.moveTo(toX(x0), toY(y0));
-      ctx.lineTo(toX(x0) + w, toY(y0));
-      ctx.lineTo(toX(x1) + w * 0.7, toY(y1));
-      ctx.lineTo(toX(x1), toY(y1));
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    ctx.fillStyle = 'rgba(242, 82, 58, 0.24)';
-    for (const [x0, y0, x1, y1, w] of [
-      [0.24, 0.9, 0.45, 0.18, 28],
-      [0.56, 0.82, 0.78, 0.34, 22],
-    ] as const) {
-      ctx.beginPath();
-      ctx.moveTo(toX(x0), toY(y0));
-      ctx.lineTo(toX(x0) + w, toY(y0));
-      ctx.lineTo(toX(x1) + w * 0.65, toY(y1));
-      ctx.lineTo(toX(x1), toY(y1));
-      ctx.closePath();
-      ctx.fill();
-    }
+    paintClothFoldRibbons(
+      ctx,
+      toX,
+      toY,
+      'rgba(115, 16, 14, 0.34)',
+      'rgba(242, 82, 58, 0.24)',
+    );
 
     // Pole-edge contact shadow (u in [0, 0.08])
     const poleAo = ctx.createLinearGradient(toX(0), 0, toX(0.09), 0);
@@ -664,32 +751,95 @@ function paintSunBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): vo
     drawSmilingSunEmblem(ctx, toX(sunTx), toY(sunTy));
     ctx.restore();
 
-    // Crisp inner maroon ink line along gold/crimson border (open at u=0 pole edge)
-    ctx.strokeStyle = '#591910';
+    frame.strokeBorders(ctx, '#591910', '#4d1c0c');
+  });
+}
+
+/**
+ * Paints a crisp cobalt-blue & warm-gold alpine boundary chevron pennant (zero red cloth,
+ * zero sun emblem) so snow-park halfpipe coping markers read cleanly apart from scoring gates.
+ */
+function paintCopingBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+  paintTile(ctx, t, (tile) => {
+    paintGoldBannerBase(ctx, tile);
+    const frame = buildPennantTileFrame(tile, 22);
+    const { toX, toY } = frame;
+
+    ctx.save();
+    frame.traceInnerPath(ctx);
+    ctx.clip();
+
+    // Rich alpine cobalt-blue cloth gradient
+    const blueGrad = ctx.createLinearGradient(toX(0), toY(0.95), toX(0.92), toY(0.1));
+    blueGrad.addColorStop(0, '#226ad1');
+    blueGrad.addColorStop(0.55, '#174da8');
+    blueGrad.addColorStop(1, '#0f367d');
+    ctx.fillStyle = blueGrad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    // Twin crisp alpine boundary chevrons (warm gold primary + ice-white accent stripe)
+    const traceChevron = (uBase: number, uApex: number, bandW: number): void => {
+      ctx.beginPath();
+      ctx.moveTo(toX(uBase), toY(0.96));
+      ctx.lineTo(toX(uBase + bandW), toY(0.96));
+      ctx.lineTo(toX(uApex + bandW), toY(0.5));
+      ctx.lineTo(toX(uBase + bandW), toY(0.04));
+      ctx.lineTo(toX(uBase), toY(0.04));
+      ctx.lineTo(toX(uApex), toY(0.5));
+      ctx.closePath();
+    };
+
+    const goldStripe = ctx.createLinearGradient(toX(0.18), toY(0.92), toX(0.56), toY(0.08));
+    goldStripe.addColorStop(0, '#ffd764');
+    goldStripe.addColorStop(0.55, '#f2b732');
+    goldStripe.addColorStop(1, '#d9931a');
+    traceChevron(0.2, 0.42, 0.125);
+    ctx.fillStyle = goldStripe;
+    ctx.fill();
+    ctx.strokeStyle = '#12274d';
     ctx.lineWidth = 4.5;
-    ctx.beginPath();
-    ctx.moveTo(topInnerRaw[0]!.x, topInnerRaw[0]!.y);
-    for (let i = 1; i <= tipCutoffIdx; i++) {
-      ctx.lineTo(topInnerRaw[i]!.x, topInnerRaw[i]!.y);
-    }
-    ctx.lineTo(tipInnerPt.x, tipInnerPt.y);
-    for (let i = tipCutoffIdx; i >= 0; i--) {
-      ctx.lineTo(botInnerRaw[i]!.x, botInnerRaw[i]!.y);
-    }
     ctx.stroke();
 
-    // Crisp dark chestnut outer ink border along outer top, tip, and bottom edges
-    ctx.strokeStyle = '#4d1c0c';
-    ctx.lineWidth = 9;
-    ctx.beginPath();
-    ctx.moveTo(topOuter[0]!.x, topOuter[0]!.y + 2);
-    for (let i = 1; i <= steps; i++) {
-      ctx.lineTo(topOuter[i]!.x, topOuter[i]!.y + 2);
-    }
-    for (let i = steps; i >= 0; i--) {
-      ctx.lineTo(botOuter[i]!.x, botOuter[i]!.y - 2);
-    }
+    // Subtle companion ice-white park boundary chevron ahead of the gold band
+    traceChevron(0.39, 0.59, 0.055);
+    ctx.fillStyle = '#e8f4ff';
+    ctx.fill();
+    ctx.strokeStyle = '#173466';
+    ctx.lineWidth = 3.2;
     ctx.stroke();
+
+    // Bold alpine diamond-pip accent near pole hoist
+    const pipCx = toX(0.145);
+    const pipCy = toY(0.5);
+    ctx.beginPath();
+    ctx.moveTo(pipCx, pipCy - 24);
+    ctx.lineTo(pipCx + 20, pipCy);
+    ctx.lineTo(pipCx, pipCy + 24);
+    ctx.lineTo(pipCx - 20, pipCy);
+    ctx.closePath();
+    ctx.fillStyle = '#f8ca4d';
+    ctx.fill();
+    ctx.strokeStyle = '#12274d';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    paintClothFoldRibbons(
+      ctx,
+      toX,
+      toY,
+      'rgba(10, 26, 66, 0.32)',
+      'rgba(116, 184, 255, 0.22)',
+    );
+
+    // Pole-edge contact shadow
+    const poleAo = ctx.createLinearGradient(toX(0), 0, toX(0.09), 0);
+    poleAo.addColorStop(0, 'rgba(10, 22, 54, 0.54)');
+    poleAo.addColorStop(1, 'rgba(10, 22, 54, 0)');
+    ctx.fillStyle = poleAo;
+    ctx.fillRect(tile.px, tile.py, toX(0.1) - tile.px, tile.ph);
+    ctx.restore();
+
+    frame.strokeBorders(ctx, '#142a52', '#122446');
   });
 }
 
@@ -713,11 +863,10 @@ function paintBannerEdgeTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): v
   });
 }
 
-/**
- * Paints the shared 1024x1024 procedural storybook slalom gate atlas (carved wood shaft,
- * double gold trim bands, wood finial, snow cap/drift, and crimson-and-gold smiling sun pennant).
- */
-export function drawSlalomGateAtlas(ctx: CanvasRenderingContext2D): void {
+function drawPoleAtlasWithBanner(
+  ctx: CanvasRenderingContext2D,
+  paintBanner: (ctx: CanvasRenderingContext2D, tile: AtlasTileRect) => void,
+): void {
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -726,10 +875,26 @@ export function drawSlalomGateAtlas(ctx: CanvasRenderingContext2D): void {
   paintWoodTrimTile(ctx, SLALOM_GATE_ATLAS_TILES.woodTrim);
   paintWoodFinialTile(ctx, SLALOM_GATE_ATLAS_TILES.woodFinial);
   paintSnowCapTile(ctx, SLALOM_GATE_ATLAS_TILES.snowCap);
-  paintSunBannerTile(ctx, SLALOM_GATE_ATLAS_TILES.sunBanner);
+  paintBanner(ctx, SLALOM_GATE_ATLAS_TILES.sunBanner);
   paintBannerEdgeTile(ctx, SLALOM_GATE_ATLAS_TILES.bannerEdge);
 
   ctx.restore();
+}
+
+/**
+ * Paints the shared 1024x1024 procedural storybook slalom gate atlas (carved wood shaft,
+ * double gold trim bands, wood finial, snow cap/drift, and crimson-and-gold smiling sun pennant).
+ */
+export function drawSlalomGateAtlas(ctx: CanvasRenderingContext2D): void {
+  drawPoleAtlasWithBanner(ctx, paintSunBannerTile);
+}
+
+/**
+ * Paints the 1024x1024 snow-park coping marker atlas reusing the carved wood, gold trim,
+ * wood finial, snow cap, and banner edge tiles with a cobalt-blue & warm-gold alpine boundary pennant.
+ */
+export function drawCopingMarkerAtlas(ctx: CanvasRenderingContext2D): void {
+  drawPoleAtlasWithBanner(ctx, paintCopingBannerTile);
 }
 
 /**
@@ -909,14 +1074,32 @@ function poleAxisPos(
   s: number,
   localX = 0,
   localZ = 0,
+  lean = SLALOM_POLE_OUTWARD_LEAN_RAD,
 ): { readonly tx: number; readonly ty: number; readonly tz: number } {
-  const cos = Math.cos(SLALOM_POLE_OUTWARD_LEAN_RAD);
-  const sin = Math.sin(SLALOM_POLE_OUTWARD_LEAN_RAD);
+  const cos = Math.cos(lean);
+  const sin = Math.sin(lean);
   return {
     tx: localX * cos - s * sin,
     ty: localX * sin + s * cos,
     tz: localZ,
   };
+}
+
+function attachPennantFlagWave(
+  merged: THREE.BufferGeometry,
+  pennantWaveCopy: Float32Array,
+): THREE.BufferGeometry {
+  const totalVerts = (merged.getAttribute('position') as THREE.BufferAttribute).count;
+  const pennantVerts = pennantWaveCopy.length / 2;
+  const rigidVerts = Math.max(0, totalVerts - pennantVerts);
+  const mergedWave = new Float32Array(totalVerts * 2);
+  for (let i = 0; i < rigidVerts; i++) {
+    mergedWave[i * 2] = 0;
+    mergedWave[i * 2 + 1] = 0.5;
+  }
+  mergedWave.set(pennantWaveCopy, rigidVerts * 2);
+  merged.setAttribute('aFlagWave', new THREE.Float32BufferAttribute(mergedWave, 2));
+  return merged;
 }
 
 function makePoleRingGeometry(radius: number, tube: number): THREE.BufferGeometry {
@@ -1165,17 +1348,190 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
     },
   ];
   const merged = buildMergedTexturedGeometry(parts, SLALOM_GATE_ATLAS_TILES, label, true);
-  const totalVerts = (merged.getAttribute('position') as THREE.BufferAttribute).count;
-  const pennantVerts = pennantWaveCopy.length / 2;
-  const rigidVerts = Math.max(0, totalVerts - pennantVerts);
-  const mergedWave = new Float32Array(totalVerts * 2);
-  for (let i = 0; i < rigidVerts; i++) {
-    mergedWave[i * 2] = 0;
-    mergedWave[i * 2 + 1] = 0.5;
-  }
-  mergedWave.set(pennantWaveCopy, rigidVerts * 2);
-  merged.setAttribute('aFlagWave', new THREE.Float32BufferAttribute(mergedWave, 2));
-  return merged;
+  return attachPennantFlagWave(merged, pennantWaveCopy);
+}
+
+/**
+ * Builds a sleek, shorter snow-park coping boundary marker pole (`~1.78 m` tall above snow,
+ * grounded to `-0.85 m`) with slim turned timber shaft, gold trim sleeves, compact snow collar,
+ * snow-dusted finial, and a cobalt-blue & warm-gold alpine boundary pennant with pinned `aFlagWave`.
+ */
+export function buildCopingMarkerPoleGeometry(
+  label = 'CopingMarkerPole_Geo',
+): THREE.BufferGeometry {
+  const lean = COPING_MARKER_OUTWARD_LEAN_RAD;
+  const rBot = 0.088;
+  const rTop = 0.068;
+  const sBot = (COPING_MARKER_BASE_Y + rBot * Math.sin(lean)) / Math.cos(lean);
+  const sTop = COPING_MARKER_TOP_Y;
+  const shaftLen = sTop - sBot;
+  const shaftMidS = (sBot + sTop) * 0.5;
+  const axis = (s: number, lx = 0, lz = 0) => poleAxisPos(s, lx, lz, lean);
+
+  const pennantGeo = buildSlalomPennantGeometry(
+    COPING_MARKER_PENNANT_LENGTH_M,
+    COPING_MARKER_PENNANT_BOX_HEIGHT_M,
+    0.046,
+    lean,
+  );
+  const pennantWaveCopy = new Float32Array(
+    (pennantGeo.getAttribute('aFlagWave') as THREE.BufferAttribute).array as Float32Array,
+  );
+
+  const parts: TexturedGeometryPart<SlalomGateTileName>[] = [
+    // 1. Sleek tapered timber shaft grounded cleanly below coping snowline
+    {
+      geometry: new THREE.CylinderGeometry(rTop, rBot, shaftLen, 10, 1, false),
+      tile: 'woodPost',
+      groupTiles: { 0: 'woodPost', 1: 'woodFinial', 2: 'woodFinial' },
+      ...axis(shaftMidS),
+      rz: lean,
+    },
+    // 2. Lower & mid gold trim sleeves + crisp carved collar ring
+    {
+      geometry: new THREE.CylinderGeometry(0.083, 0.085, 0.13, 10, 1, false),
+      tile: 'woodTrim',
+      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      ...axis(0.32),
+      rz: lean,
+    },
+    {
+      geometry: new THREE.CylinderGeometry(0.077, 0.079, 0.14, 10, 1, false),
+      tile: 'woodTrim',
+      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      ...axis(0.84),
+      rz: lean,
+    },
+    {
+      geometry: makePoleRingGeometry(0.079, 0.017),
+      tile: 'woodFinial',
+      ...axis(0.93),
+      rz: lean,
+    },
+    // 3. Upper collar & sleek turned finial + snow puff (top ~1.79 m)
+    {
+      geometry: makePoleRingGeometry(0.073, 0.016),
+      tile: 'woodFinial',
+      ...axis(1.5),
+      rz: lean,
+    },
+    {
+      geometry: new THREE.CylinderGeometry(0.074, 0.075, 0.07, 10, 1, false),
+      tile: 'woodTrim',
+      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      ...axis(1.54),
+      rz: lean,
+    },
+    {
+      geometry: new THREE.CylinderGeometry(0.052, 0.062, 0.07, 10, 1, false),
+      tile: 'woodFinial',
+      ...axis(1.6),
+      rz: lean,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.088, 10, 8),
+      tile: 'woodFinial',
+      ...axis(1.69),
+      rz: lean,
+      sy: 0.96,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.076, 8, 6),
+      tile: 'snowCap',
+      ...axis(1.755, -0.008, 0),
+      rz: lean,
+      sx: 1.06,
+      sy: 0.58,
+      sz: 0.96,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.05, 7, 5),
+      tile: 'snowCap',
+      ...axis(1.72, -0.058, 0),
+      rz: lean,
+      sx: 0.92,
+      sy: 0.66,
+      sz: 0.86,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.048, 7, 5),
+      tile: 'snowCap',
+      ...axis(1.725, 0.052, 0),
+      rz: lean,
+      sx: 0.9,
+      sy: 0.64,
+      sz: 0.86,
+    },
+    // 4. Compact organic base snow collar seated cleanly on the halfpipe coping lip
+    {
+      geometry: new THREE.CylinderGeometry(0.22, 0.27, 0.24, 10),
+      tile: 'snowCap',
+      tx: 0,
+      ty: -0.1,
+      tz: 0,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.17, 9, 6),
+      tile: 'snowCap',
+      tx: 0.01,
+      ty: 0.05,
+      tz: 0,
+      sx: 1.2,
+      sy: 0.62,
+      sz: 1.1,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.135, 8, 6),
+      tile: 'snowCap',
+      tx: -0.15,
+      ty: 0.025,
+      tz: 0,
+      sx: 1.12,
+      sy: 0.52,
+      sz: 0.96,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.13, 8, 6),
+      tile: 'snowCap',
+      tx: 0.14,
+      ty: 0.02,
+      tz: 0,
+      sx: 1.1,
+      sy: 0.5,
+      sz: 0.94,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.125, 8, 6),
+      tile: 'snowCap',
+      tx: -0.02,
+      ty: 0.02,
+      tz: 0.13,
+      sx: 1.12,
+      sy: 0.48,
+      sz: 0.9,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.125, 8, 6),
+      tile: 'snowCap',
+      tx: -0.02,
+      ty: 0.02,
+      tz: -0.13,
+      sx: 1.12,
+      sy: 0.48,
+      sz: 0.9,
+    },
+    // 5. Cobalt-blue & warm-gold alpine boundary pennant LAST for exact tail aFlagWave alignment
+    {
+      geometry: pennantGeo,
+      tile: 'sunBanner',
+      groupTiles: { 0: 'sunBanner', 1: 'bannerEdge' },
+      tx: -0.048,
+      ty: 1.21,
+      tz: 0,
+    },
+  ];
+  const merged = buildMergedTexturedGeometry(parts, SLALOM_GATE_ATLAS_TILES, label, true);
+  return attachPennantFlagWave(merged, pennantWaveCopy);
 }
 
 function createSlalomGateToonMaterial(
@@ -1184,6 +1540,7 @@ function createSlalomGateToonMaterial(
   materials: SharedToonMaterials,
   uFlagWindPhase: { value: number },
   uFlagWindStrength: { value: number },
+  materialName = 'SlalomGateToonMaterial',
 ): THREE.MeshToonMaterial {
   const mat = new THREE.MeshToonMaterial({
     color: 0xffffff,
@@ -1191,7 +1548,7 @@ function createSlalomGateToonMaterial(
     vertexColors: false,
     gradientMap: materials.gradientMap,
   });
-  mat.name = 'SlalomGateToonMaterial';
+  mat.name = materialName;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeTint = materials.sharedUniforms.uBiomeTint;
     shader.uniforms.uBlizzardDim = materials.sharedUniforms.uBlizzardDim;
@@ -1253,6 +1610,7 @@ function createSlalomGateOutlineMaterial(
   uFlagWindPhase: { value: number },
   uFlagWindStrength: { value: number },
   baseOutlineMaterial?: THREE.Material,
+  materialName = 'SlalomGateOutlineMaterial',
 ): THREE.ShaderMaterial {
   // Merge fog first, then assign shared uniform objects directly so UniformsUtils.merge never clones them
   const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog]);
@@ -1266,7 +1624,7 @@ function createSlalomGateOutlineMaterial(
   uniforms.uFlagWindStrength = uFlagWindStrength;
 
   const mat = new THREE.ShaderMaterial({
-    name: 'SlalomGateOutlineMaterial',
+    name: materialName,
     uniforms,
     side: THREE.BackSide,
     depthWrite: true,
@@ -1294,11 +1652,12 @@ function createSlalomGateDepthMaterial(
   gfx: GraphicsUtils,
   uFlagWindPhase: { value: number },
   uFlagWindStrength: { value: number },
+  materialName = 'SlalomGateDepthMaterial',
 ): THREE.MeshDepthMaterial {
   const mat = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
   });
-  mat.name = 'SlalomGateDepthMaterial';
+  mat.name = materialName;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFlagWindPhase = uFlagWindPhase;
     shader.uniforms.uFlagWindStrength = uFlagWindStrength;
@@ -1336,22 +1695,29 @@ export interface SlalomGateAssets {
   readonly poleGeo: THREE.BufferGeometry;
 }
 
-/**
- * Builds and caches shared storybook slalom gate pole geometry, canvas atlas,
- * and synchronized wind-fluttering toon, outline, and shadow-depth materials.
- */
-export function createSlalomGateAssets(
+export type CopingMarkerModelAsset = SlalomGateAssets;
+
+function createBannerPoleAssets(
   gfx: GraphicsUtils,
   materials: SharedToonMaterials,
+  spec: {
+    readonly atlasLabel: string;
+    readonly drawAtlas: (ctx: CanvasRenderingContext2D) => void;
+    readonly fallbackRgba: readonly [number, number, number, number];
+    readonly toonMatName: string;
+    readonly outlineMatName: string;
+    readonly depthMatName: string;
+    readonly poleGeo: THREE.BufferGeometry;
+  },
   baseOutlineMaterial?: THREE.Material,
 ): SlalomGateAssets {
   const atlasTexture = createProceduralCanvasTexture(
     gfx,
     SLALOM_GATE_ATLAS_SIZE,
     SLALOM_GATE_ATLAS_SIZE,
-    drawSlalomGateAtlas,
-    'SlalomGateAtlasTex',
-    [164, 101, 48, 255],
+    spec.drawAtlas,
+    spec.atlasLabel,
+    spec.fallbackRgba,
   );
   const uFlagWindPhase = { value: 0 };
   const uFlagWindStrength = { value: 0 };
@@ -1361,20 +1727,22 @@ export function createSlalomGateAssets(
     materials,
     uFlagWindPhase,
     uFlagWindStrength,
+    spec.toonMatName,
   );
   const outlineMaterial = createSlalomGateOutlineMaterial(
     gfx,
     uFlagWindPhase,
     uFlagWindStrength,
     baseOutlineMaterial,
+    spec.outlineMatName,
   );
   const depthMaterial = createSlalomGateDepthMaterial(
     gfx,
     uFlagWindPhase,
     uFlagWindStrength,
+    spec.depthMatName,
   );
-  const poleGeo = buildSlalomPoleGeometry('SlalomPole_Geo');
-  gfx.markAsCache(poleGeo, poleGeo.name);
+  gfx.markAsCache(spec.poleGeo, spec.poleGeo.name);
 
   return {
     atlasTexture,
@@ -1383,6 +1751,85 @@ export function createSlalomGateAssets(
     depthMaterial,
     uFlagWindPhase,
     uFlagWindStrength,
-    poleGeo,
+    poleGeo: spec.poleGeo,
   };
+}
+
+/**
+ * Builds and caches shared storybook slalom gate pole geometry, canvas atlas,
+ * and synchronized wind-fluttering toon, outline, and shadow-depth materials.
+ */
+export function createSlalomGateAssets(
+  gfx: GraphicsUtils,
+  materials: SharedToonMaterials,
+  baseOutlineMaterial?: THREE.Material,
+): SlalomGateAssets {
+  return createBannerPoleAssets(
+    gfx,
+    materials,
+    {
+      atlasLabel: 'SlalomGateAtlasTex',
+      drawAtlas: drawSlalomGateAtlas,
+      fallbackRgba: [164, 101, 48, 255],
+      toonMatName: 'SlalomGateToonMaterial',
+      outlineMatName: 'SlalomGateOutlineMaterial',
+      depthMatName: 'SlalomGateDepthMaterial',
+      poleGeo: buildSlalomPoleGeometry('SlalomPole_Geo'),
+    },
+    baseOutlineMaterial,
+  );
+}
+
+/**
+ * Builds and caches the sleek snow-park coping boundary marker pole asset (`~1.79 m` tall,
+ * cobalt-blue & warm-gold alpine boundary pennant with synchronized wind-fluttering toon,
+ * outline, and shadow-depth materials) visually distinct from red scoring slalom gates.
+ */
+export function createCopingMarkerModelAsset(
+  gfx: GraphicsUtils,
+  materials: SharedToonMaterials,
+  baseOutlineMaterial?: THREE.Material,
+): CopingMarkerModelAsset {
+  return createBannerPoleAssets(
+    gfx,
+    materials,
+    {
+      atlasLabel: 'CopingMarkerAtlasTex',
+      drawAtlas: drawCopingMarkerAtlas,
+      fallbackRgba: [34, 106, 209, 255],
+      toonMatName: 'CopingMarkerToonMaterial',
+      outlineMatName: 'CopingMarkerOutlineMaterial',
+      depthMatName: 'CopingMarkerDepthMaterial',
+      poleGeo: buildCopingMarkerPoleGeometry('CopingMarkerPole_Geo'),
+    },
+    baseOutlineMaterial,
+  );
+}
+
+/**
+ * Instantiates a single tracked coping marker pole group (`bodyMesh` casts shadows with
+ * synchronized flutter depth material; `outlineMesh` strictly enforces `castShadow = false`).
+ */
+export function createCopingMarkerObject(
+  gfx: GraphicsUtils,
+  asset: CopingMarkerModelAsset,
+  labelPrefix = 'CopingMarker',
+): {
+  readonly group: THREE.Group;
+  readonly bodyMesh: THREE.Mesh;
+  readonly outlineMesh: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+  group.name = `${labelPrefix}Group`;
+
+  const bodyMesh = gfx.createMesh(asset.poleGeo, asset.toonMaterial, `${labelPrefix}Body`);
+  bodyMesh.castShadow = true;
+  bodyMesh.customDepthMaterial = asset.depthMaterial;
+
+  const outlineMesh = gfx.createMesh(asset.poleGeo, asset.outlineMaterial, `${labelPrefix}Outline`);
+  outlineMesh.castShadow = false;
+  outlineMesh.receiveShadow = false;
+
+  group.add(bodyMesh, outlineMesh);
+  return { group, bodyMesh, outlineMesh };
 }
