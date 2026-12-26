@@ -239,7 +239,7 @@ export const PUSH_OFF_TUNING: PushOffTuning = {
   turnEaseInSec: 0.08,
   turnCompleteThresholdRad: degToRad(0.75),
   maxTurnDurationSec: 0.9,
-  manualSteerOverrideThreshold: 0.45,
+  manualSteerOverrideThreshold: 0.35,
 };
 
 export const GOAL_STAGE_MOTION_TUNING: GoalStageMotionTuning = {

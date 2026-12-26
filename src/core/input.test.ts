@@ -325,6 +325,20 @@ describe('InputManager', () => {
     expect(state.steer).toBeGreaterThan(0.5);
     expect(state.hasSteered).toBe(true);
 
+    // Extreme tilt remains capped at <= 0.6
+    now += 200;
+    sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 0, gamma: 45 });
+    input.sampleFrameInto(state);
+    expect(state.steer).toBeLessThanOrEqual(0.6);
+    expect(state.steer).toBeCloseTo(0.6, 3);
+
+    // Subtle tilt (5 deg -> ~0.105 >= 0.08) latches hasSteered during active play
+    input.resetHasSteered();
+    now += 200;
+    sensorWindow.dispatch('deviceorientation', { alpha: 0, beta: 0, gamma: 5 });
+    input.sampleFrameInto(state, true);
+    expect(state.hasSteered).toBe(true);
+
     // Quick screen tap while tilt is active is ignored cleanly
     pointerTarget.dispatch('pointerdown', { pointerId: 4, clientX: 300, clientY: 300, isPrimary: true });
     now += 60;

@@ -60,7 +60,8 @@ export interface TiltPermissionHost {
 export interface TiltInputOptions {
   readonly deadzoneDeg?: number;
   readonly maxTiltDeg?: number;
-  readonly curveExponent?: number;
+  readonly maxSteer?: number;
+  readonly curveSoftness?: number;
   readonly orientationSmoothTauSec?: number;
   readonly motionSmoothTauSec?: number;
   readonly noSensorTimeoutMs?: number;
@@ -146,8 +147,9 @@ export function detectIOSAccelerometerSign(host: TiltPermissionHost | null): 1 |
 
 /**
  * Projects a device-local downward gravity vector `(gx, gy, gz)` onto the current
- * screen-right axis, returning a signed lateral tilt angle in `[-PI/2, +PI/2]` radians
- * where positive means tilting the right edge of the screen downward (steer right).
+ * screen-right axis, returning a pitch-compensated signed lateral tilt angle in
+ * `[-PI/2, +PI/2]` radians across handheld viewing angles, where positive means
+ * tilting the right edge of the screen downward (steer right).
  */
 export function projectGravityToLateralTiltRad(
   gx: number,
@@ -166,25 +168,32 @@ export function projectGravityToLateralTiltRad(
   const invMag = 1 / mag;
   const ux = gx * invMag;
   const uy = gy * invMag;
+  const uz = gz * invMag;
 
   let lateralG: number;
+  let screenUpG: number;
   switch (screenAngle) {
     case 90:
       lateralG = -uy;
+      screenUpG = ux;
       break;
     case 180:
       lateralG = -ux;
+      screenUpG = -uy;
       break;
     case 270:
       lateralG = uy;
+      screenUpG = -ux;
       break;
     case 0:
     default:
       lateralG = ux;
+      screenUpG = uy;
       break;
   }
 
-  return Math.asin(clamp(lateralG, -1, 1));
+  const refG = Math.max(Math.abs(screenUpG), Math.abs(uz));
+  return Math.atan2(lateralG, refG);
 }
 
 const _orientGravOut = { gx: 0, gy: 0, gz: 0 };
@@ -259,22 +268,29 @@ export function computeTiltFromAcceleration(
 
 /**
  * Maps a signed lateral tilt angle (relative to level horizon 0 rad) into normalized
- * steering `[-1, 1]` with deadzone rejection and a gentle non-linear response curve.
+ * steering `[-maxSteer, +maxSteer]` with deadzone rejection and soft-saturating `tanh` shaping.
+ * Setting `curveSoftness <= 0` falls back to linear response.
  */
 export function mapTiltRadToSteer(
   tiltRad: number,
   deadzoneRad: number,
   maxTiltRad: number,
-  curveExponent: number,
+  curveSoftness = 1.4,
+  maxSteer = 0.6,
 ): number {
   const absTilt = Math.abs(tiltRad);
-  if (absTilt <= deadzoneRad) {
+  const clampedMaxSteer = Number.isFinite(maxSteer) ? clamp(maxSteer, 0, 1) : 0.6;
+  if (absTilt <= deadzoneRad || clampedMaxSteer <= 0) {
     return 0;
   }
   const span = Math.max(1e-4, maxTiltRad - deadzoneRad);
   const norm = clamp((absTilt - deadzoneRad) / span, 0, 1);
-  const curved = Math.pow(norm, curveExponent);
-  return tiltRad >= 0 ? curved : -curved;
+  const curved =
+    Number.isFinite(curveSoftness) && curveSoftness > 1e-4
+      ? Math.tanh(curveSoftness * norm) / Math.tanh(curveSoftness)
+      : norm;
+  const scaled = curved * clampedMaxSteer;
+  return tiltRad >= 0 ? scaled : -scaled;
 }
 
 /**
@@ -285,7 +301,8 @@ export function mapTiltRadToSteer(
 export class TiltInputController {
   private readonly deadzoneRad: number;
   private readonly maxTiltRad: number;
-  private readonly curveExponent: number;
+  private readonly maxSteer: number;
+  private readonly curveSoftness: number;
   private readonly orientationSmoothTauSec: number;
   private readonly motionSmoothTauSec: number;
   private readonly noSensorTimeoutMs: number;
@@ -305,8 +322,7 @@ export class TiltInputController {
   private lastOrientationEventMs = -Infinity;
   private lastSampleMs = -Infinity;
 
-  private hasFilteredTilt = false;
-  private filteredTiltRad = 0;
+  private hasFilteredSteer = false;
   private steerValue = 0;
 
   private readonly onDeviceOrientationListener = (ev: unknown): void => {
@@ -320,11 +336,12 @@ export class TiltInputController {
   };
 
   constructor(options: TiltInputOptions = {}) {
-    this.deadzoneRad = (options.deadzoneDeg ?? 3.0) * DEG_TO_RAD;
-    this.maxTiltRad = (options.maxTiltDeg ?? 26.0) * DEG_TO_RAD;
-    this.curveExponent = options.curveExponent ?? 1.35;
-    this.orientationSmoothTauSec = options.orientationSmoothTauSec ?? 0.045;
-    this.motionSmoothTauSec = options.motionSmoothTauSec ?? 0.085;
+    this.deadzoneRad = (options.deadzoneDeg ?? 1.6) * DEG_TO_RAD;
+    this.maxTiltRad = (options.maxTiltDeg ?? 32.0) * DEG_TO_RAD;
+    this.maxSteer = Number.isFinite(options.maxSteer) ? clamp(options.maxSteer!, 0, 1) : 0.6;
+    this.curveSoftness = options.curveSoftness ?? 1.4;
+    this.orientationSmoothTauSec = options.orientationSmoothTauSec ?? 0.02;
+    this.motionSmoothTauSec = options.motionSmoothTauSec ?? 0.045;
     this.noSensorTimeoutMs = options.noSensorTimeoutMs ?? 1800;
     this.overrideGravitySign = options.accelGravitySign ?? null;
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -442,8 +459,7 @@ export class TiltInputController {
     this.enabledAtMs = this.nowMs();
     this.lastOrientationEventMs = -Infinity;
     this.lastSampleMs = -Infinity;
-    this.hasFilteredTilt = false;
-    this.filteredTiltRad = 0;
+    this.hasFilteredSteer = false;
     this.steerValue = 0;
 
     this.attachSensorListeners(host);
@@ -455,8 +471,7 @@ export class TiltInputController {
     this.pendingEnablePromise = null;
     this.detachSensorListeners();
     this._enabled = false;
-    this.hasFilteredTilt = false;
-    this.filteredTiltRad = 0;
+    this.hasFilteredSteer = false;
     this.lastOrientationEventMs = -Infinity;
     this.lastSampleMs = -Infinity;
     this.steerValue = 0;
@@ -472,11 +487,11 @@ export class TiltInputController {
     this.lastSampleMs = -Infinity;
     if (!this._enabled) return;
 
-    if (this.listenersAttached && this._status === 'active' && this.hasFilteredTilt) {
+    if (this.listenersAttached && this._status === 'active' && this.hasFilteredSteer) {
       return;
     }
 
-    this.hasFilteredTilt = false;
+    this.hasFilteredSteer = false;
     if (this.listenersAttached && this._status !== 'no-sensor') {
       this._status = 'waiting';
       this.enabledAtMs = this.nowMs();
@@ -484,7 +499,7 @@ export class TiltInputController {
   }
 
   handleOrientationChange(): void {
-    this.hasFilteredTilt = false;
+    this.hasFilteredSteer = false;
     this.lastSampleMs = -Infinity;
     this.steerValue = 0;
     if (this._enabled && this.listenersAttached && this._status !== 'no-sensor') {
@@ -563,23 +578,23 @@ export class TiltInputController {
     nowMs: number,
     tauSec: number,
   ): void {
-    if (!this.hasFilteredTilt || !Number.isFinite(this.lastSampleMs)) {
-      this.filteredTiltRad = rawTiltRad;
-      this.hasFilteredTilt = true;
+    const rawSteer = mapTiltRadToSteer(
+      rawTiltRad,
+      this.deadzoneRad,
+      this.maxTiltRad,
+      this.curveSoftness,
+      this.maxSteer,
+    );
+    if (!this.hasFilteredSteer || !Number.isFinite(this.lastSampleMs)) {
+      this.steerValue = rawSteer;
+      this.hasFilteredSteer = true;
     } else {
       const dtSec = clamp((nowMs - this.lastSampleMs) * 0.001, 0, 0.25);
       const alpha = dtSec > 0 ? 1 - Math.exp(-dtSec / Math.max(1e-4, tauSec)) : 0;
-      this.filteredTiltRad += (rawTiltRad - this.filteredTiltRad) * alpha;
+      this.steerValue += (rawSteer - this.steerValue) * alpha;
     }
     this.lastSampleMs = nowMs;
-
     this._status = 'active';
-    this.steerValue = mapTiltRadToSteer(
-      this.filteredTiltRad,
-      this.deadzoneRad,
-      this.maxTiltRad,
-      this.curveExponent,
-    );
   }
 
   private computeBaseStatus(): TiltControlStatus {

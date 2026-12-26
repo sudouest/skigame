@@ -198,6 +198,7 @@ const MIN_SWIPE_FORWARD_RATIO = -0.25;
 const MIN_SWIPE_NORM_SPEED = 0.45;
 const MAX_SWIPE_NORM_SPEED = 4.2;
 const KEYBOARD_STEER_SCALE = 0.5;
+const TILT_STEER_ACTIVITY_THRESHOLD = 0.08;
 
 interface ActivePointerTrack {
   startX: number;
@@ -748,7 +749,9 @@ export class InputManager {
     const steer = keySteer !== 0 ? keySteer : tiltActive ? tiltSteer : 0;
     if (
       recordTiltSteer &&
-      (this.pendingSteerActivity || keySteer !== 0 || (tiltActive && Math.abs(tiltSteer) >= 0.12))
+      (this.pendingSteerActivity ||
+        keySteer !== 0 ||
+        (tiltActive && Math.abs(tiltSteer) >= TILT_STEER_ACTIVITY_THRESHOLD))
     ) {
       this._hasSteered = true;
     }

@@ -6,6 +6,7 @@ import {
   detectIOSAccelerometerSign,
   mapTiltRadToSteer,
   normalizeScreenAngle,
+  projectGravityToLateralTiltRad,
   readScreenOrientationDeg,
   type TiltPermissionHost,
 } from './tiltInput';
@@ -196,31 +197,64 @@ describe('tiltInput pure math & platform normalization', () => {
     expect(computeTiltFromAcceleration(18, 18, 0, 0, -1)).toBeNull();
   });
 
-  it('maps tilt angles with deadzone and response curve cleanly around level 0 deg', () => {
+  it('maps tilt angles with deadzone, soft-saturating tanh curve, maxSteer cap, and linear fallback', () => {
     const d2r = Math.PI / 180;
-    expect(mapTiltRadToSteer(2 * d2r, 3 * d2r, 26 * d2r, 1.35)).toBe(0);
-    expect(mapTiltRadToSteer(-2.5 * d2r, 3 * d2r, 26 * d2r, 1.35)).toBe(0);
-    expect(mapTiltRadToSteer(26 * d2r, 3 * d2r, 26 * d2r, 1.35)).toBeCloseTo(1, 6);
-    expect(mapTiltRadToSteer(-35 * d2r, 3 * d2r, 26 * d2r, 1.35)).toBeCloseTo(-1, 6);
-    const mid = mapTiltRadToSteer(14.5 * d2r, 3 * d2r, 26 * d2r, 1.35);
-    expect(mid).toBeGreaterThan(0.3);
-    expect(mid).toBeLessThan(0.5);
+    const dz = 1.6 * d2r;
+    const maxTilt = 32 * d2r;
+    expect(mapTiltRadToSteer(1.5 * d2r, dz, maxTilt)).toBe(0);
+    expect(mapTiltRadToSteer(-1.5 * d2r, dz, maxTilt)).toBe(0);
+    expect(mapTiltRadToSteer(32 * d2r, dz, maxTilt)).toBeCloseTo(0.6, 6);
+    expect(mapTiltRadToSteer(-45 * d2r, dz, maxTilt)).toBeCloseTo(-0.6, 6);
+
+    // Crisp subtle tilt response and soft-saturating compression near max tilt
+    const subtle = mapTiltRadToSteer(5 * d2r, dz, maxTilt);
+    expect(subtle).toBeGreaterThan(0.09);
+    expect(subtle).toBeLessThan(0.12);
+    const lowStep = mapTiltRadToSteer(8 * d2r, dz, maxTilt) - mapTiltRadToSteer(3 * d2r, dz, maxTilt);
+    const highStep = mapTiltRadToSteer(32 * d2r, dz, maxTilt) - mapTiltRadToSteer(27 * d2r, dz, maxTilt);
+    expect(lowStep).toBeGreaterThan(highStep);
+
+    // Linear fallback when curveSoftness <= 0
+    expect(mapTiltRadToSteer(16.8 * d2r, dz, maxTilt, 0, 0.6)).toBeCloseTo(0.3, 6);
   });
 
-  it('keeps lateral tilt steering accurate across forward and upright pitches in portrait and landscape', () => {
+  it('compensates lateral tilt sensitivity across upright pitches in portrait and landscape', () => {
     const deg = 180 / Math.PI;
+    const d2r = Math.PI / 180;
 
-    // Portrait (0 deg): gamma=20 stays ~+20 deg lateral across beta=0, 45, and 80 deg
+    // Portrait (0 deg): pitch compensation keeps beta=45 close to full gamma response while beta=80 narrows cleanly
     expect(computeTiltFromOrientation(0, 20, 0)! * deg).toBeCloseTo(20, 4);
-    expect(computeTiltFromOrientation(45, 20, 0)! * deg).toBeCloseTo(14.0, 1);
-    expect(computeTiltFromOrientation(80, 20, 0)! * deg).toBeCloseTo(3.4, 1);
+    expect(computeTiltFromOrientation(45, 20, 0)! * deg).toBeCloseTo(18.9, 1);
+    expect(computeTiltFromOrientation(80, 20, 0)! * deg).toBeCloseTo(3.5, 1);
+
+    // Steering-wheel roll at 45 deg and 80 deg upright portrait pitch stays responsive
+    const roll = 20 * d2r;
+    const beta45 = 45 * d2r;
+    const beta80 = 80 * d2r;
+    expect(
+      projectGravityToLateralTiltRad(
+        Math.sin(beta45) * Math.sin(roll),
+        -Math.sin(beta45) * Math.cos(roll),
+        -Math.cos(beta45),
+        0,
+      )! * deg,
+    ).toBeCloseTo(18.9, 1);
+    expect(
+      projectGravityToLateralTiltRad(
+        Math.sin(beta80) * Math.sin(roll),
+        -Math.sin(beta80) * Math.cos(roll),
+        -Math.cos(beta80),
+        0,
+      )! * deg,
+    ).toBeCloseTo(20.0, 1);
 
     // Upside-down portrait (180 deg)
-    expect(computeTiltFromOrientation(-50, -20, 180)! * deg).toBeGreaterThan(10);
+    expect(computeTiltFromOrientation(-50, -20, 180)! * deg).toBeGreaterThan(15);
 
-    // Landscape 90 & 270 deg with upright beta tilt
-    expect(computeTiltFromOrientation(20, -45, 90)! * deg).toBeCloseTo(20, 4);
-    expect(computeTiltFromOrientation(20, 45, 270)! * deg).toBeCloseTo(-20, 4);
+    // Landscape 90 & 270 deg: flat hold matches exact angle, pitched hold receives mild compensation
+    expect(computeTiltFromOrientation(20, 0, 90)! * deg).toBeCloseTo(20, 4);
+    expect(computeTiltFromOrientation(20, -45, 90)! * deg).toBeCloseTo(27.2, 1);
+    expect(computeTiltFromOrientation(20, 45, 270)! * deg).toBeCloseTo(-27.2, 1);
   });
 });
 
@@ -419,5 +453,32 @@ describe('TiltInputController lifecycle, permissions, and fallback', () => {
     expect(ctrl.sampleSteer()).toBe(0);
     ctrl.disable();
     expect(ctrl.sampleSteer()).toBe(0);
+  });
+
+  it('responds immediately to subtle tilts, caps authority at maxSteer, and avoids hard-tilt release windup', async () => {
+    let now = 1000;
+    const host = new MockTiltHost();
+    const ctrl = new TiltInputController({ nowMs: () => now });
+    ctrl.attach(host);
+    expect(await ctrl.enable()).toBe('waiting');
+
+    // Immediate subtle-tilt response (zero deadzone dwell after post-curve smoothing)
+    host.dispatch('deviceorientation', { alpha: 0, beta: 0, gamma: 0 });
+    now += 16;
+    host.dispatch('deviceorientation', { alpha: 0, beta: 0, gamma: 4 });
+    expect(ctrl.sampleSteer()).toBeGreaterThan(0.02);
+
+    // Hold extreme tilt past maxTiltDeg: capped strictly at <= 0.6 and settles near 0.6
+    for (let i = 0; i < 8; i++) {
+      now += 25;
+      host.dispatch('deviceorientation', { alpha: 0, beta: 0, gamma: 45 });
+      expect(ctrl.sampleSteer()).toBeLessThanOrEqual(0.6);
+    }
+    expect(ctrl.sampleSteer()).toBeCloseTo(0.6, 3);
+
+    // Leveling back to 0 deg drops steering immediately (no unclamped windup hang at max)
+    now += 16;
+    host.dispatch('deviceorientation', { alpha: 0, beta: 0, gamma: 0 });
+    expect(ctrl.sampleSteer()).toBeLessThan(0.4);
   });
 });
