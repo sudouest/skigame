@@ -1017,6 +1017,9 @@ export class SkiSimulation {
       this.surfaceSampler,
       this.state.airlift,
       this.levelTransition.getAngelCameraWeight(this.campaignController),
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
     );
 
     // 7. Translation-only 128m World Floating Origin Rebase
@@ -1099,6 +1102,9 @@ export class SkiSimulation {
       this.surfaceSampler,
       this.state.airlift,
       this.levelTransition.getAngelCameraWeight(this.campaignController),
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
     );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
     this.syncPushOffState();
@@ -1412,7 +1418,15 @@ export class SkiSimulation {
 
     this.state.activeStageId = this.trailWindow.curr.stageId;
     this.syncWeatherImmediate(this.trailWindow.curr.stage.weather);
-    this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler);
+    this.cameraRig.reset(
+      curr,
+      this.state.surfaceSample,
+      this.surfaceSampler,
+      0,
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
+    );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
     this.syncPushOffState();
   }
@@ -1545,7 +1559,15 @@ export class SkiSimulation {
     copySkierPose(curr, this.state.prevSkier);
     this.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, 0, 0, 0);
     this.physics.syncSolverPose(curr.posX, curr.posY, curr.posZ);
-    this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler, 1.0);
+    this.cameraRig.reset(
+      curr,
+      this.state.surfaceSample,
+      this.surfaceSampler,
+      1.0,
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
+    );
 
     this.campaignController.setTransitionContext(
       'timeout',

@@ -811,7 +811,15 @@ export class AirliftController {
     const jumpDist = Math.hypot(curr.posX - oldX, curr.posY - oldY, curr.posZ - oldZ);
     if (jumpDist > 18) {
       copySkierPose(curr, this.state.prevSkier);
-      this.cameraRig.reset(curr, this.state.surfaceSample, this.surfaceSampler);
+      this.cameraRig.reset(
+        curr,
+        this.state.surfaceSample,
+        this.surfaceSampler,
+        0,
+        this.pools.structures,
+        this.pools.hazards,
+        this.trailWindow,
+      );
     }
 
     this.evRecovered.worldX = curr.posX;

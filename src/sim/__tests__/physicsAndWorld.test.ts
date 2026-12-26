@@ -15,18 +15,21 @@ import { FIXED_DT } from '../../core/fixedLoop';
 import { degToRad } from '../../core/math';
 import { CameraRig } from '../cameraRig';
 import {
+  createInactiveAirliftState,
   createMountainSampleOut,
   createMutablePlayerIntent,
   createSpineFrameOut,
   createSurfaceSample,
   type MountainColumnOut,
   type MountainSampleOut,
+  type SegmentLandmarkRequirement,
   type SpineView,
   type SurfaceQueryView,
   type SurfaceSample,
   type TerrainFieldView,
   type TerrainGridSampleOut,
 } from '../contracts';
+import { createStubSegmentView, createStubTrailWindow } from '../../test/simTestFixtures';
 import { EntityPools } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { JoltContactSolver } from '../physics/joltContactSolver';
@@ -3429,5 +3432,416 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       cleanCarve.dispose();
       hockeyStop.dispose();
     }
+  });
+
+  it('pushes CameraRig cleanly outside cabin OBBs (axis-aligned, yaw-rotated, roof-lift, reset, and terrain-safe)', () => {
+    const flatQuery: SurfaceQueryView = {
+      evaluateHeight: () => 0,
+      sampleSurface: (_x, _z, _segId, _s, out) => {
+        out.groundY = 0;
+        out.normalX = 0;
+        out.normalY = 1;
+        out.normalZ = 0;
+        out.tangentX = 0;
+        out.tangentY = -0.2;
+        out.tangentZ = -0.98;
+        out.valid = true;
+        return out;
+      },
+    };
+    const surf: SurfaceSample = createSurfaceSample();
+    surf.valid = true;
+    surf.groundY = 0;
+    surf.normalX = 0;
+    surf.normalY = 1;
+    surf.normalZ = 0;
+    surf.tangentX = 0;
+    surf.tangentY = -0.2;
+    surf.tangentZ = -0.98;
+    surf.pisteWeight = 1;
+
+    const skier = createMutableSkierPose();
+    skier.posX = 0;
+    skier.posY = 0;
+    skier.posZ = 0;
+    skier.headingRad = 0;
+    skier.speed = 18;
+    skier.grounded = true;
+
+    const isInsidePaddedObb = (
+      px: number,
+      py: number,
+      pz: number,
+      pools: EntityPools,
+      margin: number,
+      topMargin: number,
+    ): boolean => {
+      for (let i = 0; i < pools.structures.count; i++) {
+        const s = pools.structures;
+        const dx = px - s.posX[i]!;
+        const dz = pz - s.posZ[i]!;
+        const yaw = s.yawRad[i]!;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        const lx = dx * cosY - dz * sinY;
+        const lz = dx * sinY + dz * cosY;
+        const inXZ = Math.abs(lx) < s.halfWidth[i]! + margin - 1e-3 && Math.abs(lz) < s.halfDepth[i]! + margin - 1e-3;
+        const inY = py >= s.posY[i]! - s.skirtDepth[i]! && py < s.posY[i]! + s.height[i]! + topMargin - 1e-3;
+        if (inXZ && inY) return true;
+      }
+      return false;
+    };
+
+    // 1. reset() directly overlapping an axis-aligned cabin pushes camera trail-inward/outside and above terrain
+    const pools = new EntityPools();
+    pools.structures.add('cabin_a', 1, 1.5, 0, 9.0, 0, 2.55, 3.3, 5.4, 2.0, Math.hypot(2.55, 3.3), true, 255, 0);
+    const rig = new CameraRig();
+    rig.reset(skier, surf, flatQuery, 0, pools.structures);
+    expect(isInsidePaddedObb(rig.currCamera.posX, rig.currCamera.posY, rig.currCamera.posZ, pools, 0.95, 0.85)).toBe(false);
+    expect(rig.currCamera.posY).toBeGreaterThanOrEqual(2.0);
+    // Skier is at x=0 (left of cabin center 1.5), so lateral push favors -X (skier/trail side) or roof
+    expect(rig.currCamera.posX <= -1.9 || rig.currCamera.posY >= 6.2).toBe(true);
+
+    // 1b. Empty structures pool leaves camera unchanged, and explicit roof-lift lifts above topY
+    const emptyPools = new EntityPools();
+    rig.reset(skier, surf, flatQuery, 0, emptyPools.structures);
+    const baseCamZ = rig.currCamera.posZ;
+    expect(baseCamZ).toBeGreaterThan(7);
+
+    const lowRoofPools = new EntityPools();
+    lowRoofPools.structures.add('cabin_roof', 1, 0, 0, 8.8, 0, 4.0, 4.0, 3.0, 2.0, Math.hypot(4, 4), true, 255, 0);
+    const roofRig = new CameraRig();
+    roofRig.update(FIXED_DT, skier, surf, flatQuery, undefined, 0, lowRoofPools.structures); // uninitialized forwards structures
+    expect(isInsidePaddedObb(roofRig.currCamera.posX, roofRig.currCamera.posY, roofRig.currCamera.posZ, lowRoofPools, 0.95, 0.85)).toBe(false);
+    expect(roofRig.currCamera.posY).toBeGreaterThanOrEqual(3.85);
+
+    // 2. Yaw-rotated cabins (both +0.55 and -0.55) never trap camera inside OBB
+    for (const yaw of [0.55, -0.55]) {
+      const rotPools = new EntityPools();
+      rotPools.structures.add('cabin_rot', 1, 0.5, 0, 9.0, yaw, 2.6, 3.0, 6.2, 2.0, Math.hypot(2.6, 3.0), true, 255, 0);
+      rig.reset(skier, surf, flatQuery, 0);
+      for (let step = 0; step < 30; step++) {
+        rig.capturePrevious();
+        rig.update(FIXED_DT, skier, surf, flatQuery, undefined, 0, rotPools.structures);
+        expect(isInsidePaddedObb(rig.currCamera.posX, rig.currCamera.posY, rig.currCamera.posZ, rotPools, 0.95, 0.85)).toBe(false);
+        expect(rig.currCamera.posY).toBeGreaterThanOrEqual(2.0);
+      }
+    }
+
+    // 2b. Adjacent cabins (pass-2 resolution) keep camera outside both OBBs
+    const twinPools = new EntityPools();
+    twinPools.structures.add('cabin_l', 1, -2.2, 0, 9.0, 0, 2.2, 3.0, 6.0, 2.0, Math.hypot(2.2, 3.0), true, 255, 0);
+    twinPools.structures.add('cabin_r', 1, 2.2, 0, 9.0, 0, 2.2, 3.0, 6.0, 2.0, Math.hypot(2.2, 3.0), true, 255, 0);
+    rig.reset(skier, surf, flatQuery, 0, twinPools.structures);
+    expect(isInsidePaddedObb(rig.currCamera.posX, rig.currCamera.posY, rig.currCamera.posZ, twinPools, 0.95, 0.85)).toBe(false);
+
+    // 2c. Steep cross-slope after push-out still keeps camera above terrain & outside cabin
+    const steepQuery: SurfaceQueryView = {
+      evaluateHeight: (x, z) => z * 0.28 + Math.abs(x) * 0.35,
+      sampleSurface: flatQuery.sampleSurface,
+    };
+    const steepRig = new CameraRig();
+    steepRig.reset(skier, surf, steepQuery, 0, pools.structures);
+    expect(isInsidePaddedObb(steepRig.currCamera.posX, steepRig.currCamera.posY, steepRig.currCamera.posZ, pools, 0.95, 0.85)).toBe(false);
+    expect(steepRig.currCamera.posY).toBeGreaterThanOrEqual(
+      steepQuery.evaluateHeight(steepRig.currCamera.posX, steepRig.currCamera.posZ) + 2.0,
+    );
+
+    // 2d. Continuous skier-side bias avoids abrupt 1-frame side flip crossing local centerline
+    const crossRig = new CameraRig();
+    const crossPools = new EntityPools();
+    crossPools.structures.add('cabin_c', 1, 0, 0, 9.0, 0, 2.55, 3.3, 9.0, 2.0, Math.hypot(2.55, 3.3), true, 255, 0);
+    const crossSkier = { ...skier, posX: -0.05 };
+    crossRig.reset(crossSkier, surf, flatQuery, 0, crossPools.structures);
+    const xBefore = crossRig.currCamera.posX;
+    crossSkier.posX = 0.05;
+    crossRig.capturePrevious();
+    crossRig.update(FIXED_DT, crossSkier, surf, flatQuery, undefined, 0, crossPools.structures);
+    expect(Math.abs(crossRig.currCamera.posX - xBefore)).toBeLessThan(1.0);
+
+    // 3. Rebase shift preserves camera delta continuity (< 2m step)
+    const preZ = rig.currCamera.posZ;
+    rig.shiftOrigin(0, 0, -128);
+    expect(rig.currCamera.posZ).toBeCloseTo(preZ + 128, 4);
+    expect(Math.abs(rig.prevCamera.posZ - rig.currCamera.posZ)).toBeLessThan(2.0);
+
+    // 4. Full SkiSimulation run sweeping beside a village_plaza cabin keeps chase camera outside OBB
+    const sim = new SkiSimulation({ seed: 1042, startStageId: 'powder-bowl', gameMode: 'endless' });
+    const found = sim.seekFeatureForQA('delivery', -22, { stationary: false, initialSpeedMps: 18 });
+    expect(found).toBe(true);
+    const intent = createMutablePlayerIntent();
+    for (let t = 0; t < 180; t++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+      const st = sim.getState();
+      const s = st.entities.structures;
+      for (let i = 0; i < s.count; i++) {
+        const dx = st.currCamera.posX - s.posX[i]!;
+        const dz = st.currCamera.posZ - s.posZ[i]!;
+        const yaw = s.yawRad[i]!;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        const lx = dx * cosY - dz * sinY;
+        const lz = dx * sinY + dz * cosY;
+        const inXZ = Math.abs(lx) < s.halfWidth[i]! + 0.95 - 1e-2 && Math.abs(lz) < s.halfDepth[i]! + 0.95 - 1e-2;
+        const inY = st.currCamera.posY >= s.posY[i]! - s.skirtDepth[i]! && st.currCamera.posY < s.posY[i]! + s.height[i]! + 0.85 - 1e-2;
+        expect(inXZ && inY).toBe(false);
+      }
+    }
+    sim.dispose();
+  });
+
+  it('lifts CameraRig smoothly over pine trees, cabins, and off-piste canopies, ducks under forkArch gates, and preserves lift across rebases', () => {
+    const makeFlatQuery = (pisteWeight: number, normalY = 1): SurfaceQueryView => ({
+      evaluateHeight: () => 0,
+      sampleSurface: (_x, _z, _segId, _s, out) => {
+        out.groundY = 0;
+        out.normalX = 0;
+        out.normalY = normalY;
+        out.normalZ = normalY < 1 ? Math.sqrt(1 - normalY * normalY) : 0;
+        out.tangentX = 0;
+        out.tangentY = -0.2;
+        out.tangentZ = -0.98;
+        out.pisteWeight = pisteWeight;
+        out.valid = true;
+        return out;
+      },
+    });
+    const makeSurf = (pisteWeight = 1, normalY = 1): SurfaceSample => {
+      const s = createSurfaceSample();
+      s.valid = true;
+      s.groundY = 0;
+      s.normalX = 0;
+      s.normalY = normalY;
+      s.normalZ = normalY < 1 ? Math.sqrt(1 - normalY * normalY) : 0;
+      s.tangentX = 0;
+      s.tangentY = -0.2;
+      s.tangentZ = -0.98;
+      s.pisteWeight = pisteWeight;
+      return s;
+    };
+
+    const skier = createMutableSkierPose();
+    skier.posX = 0;
+    skier.posY = 0;
+    skier.posZ = 0;
+    skier.headingRad = 0;
+    skier.speed = 18;
+    skier.grounded = true;
+
+    const flatOnPiste = makeFlatQuery(1);
+    const onPisteSurf = makeSurf(1);
+
+    // Baseline unobstructed camera height
+    const baseRig = new CameraRig();
+    baseRig.reset(skier, onPisteSurf, flatOnPiste);
+    for (let i = 0; i < 60; i++) {
+      baseRig.update(FIXED_DT, skier, onPisteSurf, flatOnPiste);
+    }
+    const baselineY = baseRig.currCamera.posY;
+
+    // 1. On-piste pine_tree (height 6.5 m) between skier and camera lifts >= 7.5 m and settles after passing
+    const treePools = new EntityPools();
+    treePools.hazards.add('pine_tree', 1, 0, 0, 4.5, 0, 1, 0, 0, 1.0, 0.8, 6.5, true);
+    const treeRig = new CameraRig();
+    treeRig.reset(skier, onPisteSurf, flatOnPiste, 0, treePools.structures, treePools.hazards);
+    expect(treeRig.currCamera.posY).toBeGreaterThanOrEqual(7.5);
+    for (let i = 0; i < 60; i++) {
+      treeRig.capturePrevious();
+      treeRig.update(FIXED_DT, skier, onPisteSurf, flatOnPiste, undefined, 0, treePools.structures, treePools.hazards);
+    }
+    expect(treeRig.currCamera.posY).toBeGreaterThanOrEqual(7.5);
+    const elevatedY = treeRig.currCamera.posY;
+    // Clear the tree (skier has skied past it) and verify smooth settle back toward baseline
+    treePools.hazards.clear();
+    for (let i = 0; i < 180; i++) {
+      treeRig.capturePrevious();
+      treeRig.update(FIXED_DT, skier, onPisteSurf, flatOnPiste, undefined, 0, treePools.structures, treePools.hazards);
+    }
+    expect(treeRig.currCamera.posY).toBeLessThan(elevatedY - 1.5);
+    expect(Math.abs(treeRig.currCamera.posY - baselineY)).toBeLessThan(0.5);
+
+    // 2. Cabin (height 5.4 m) strictly between skier and camera (no OBB overlap) lifts >= 6.8 m
+    const cabinPools = new EntityPools();
+    cabinPools.structures.add('folk_log', 1, 0, 0, 4.5, 0, 2.55, 2.0, 5.4, 2.0, Math.hypot(2.55, 2.0), true, 255, 0);
+    const cabinRig = new CameraRig();
+    cabinRig.reset(skier, onPisteSurf, flatOnPiste, 0, cabinPools.structures);
+    expect(cabinRig.currCamera.posZ).toBeGreaterThan(7.5);
+    expect(cabinRig.currCamera.posY).toBeGreaterThanOrEqual(6.8);
+    for (let i = 0; i < 60; i++) {
+      cabinRig.capturePrevious();
+      cabinRig.update(FIXED_DT, skier, onPisteSurf, flatOnPiste, undefined, 0, cabinPools.structures);
+    }
+    expect(cabinRig.currCamera.posY).toBeGreaterThanOrEqual(6.8);
+
+    // 3. Off-piste forest canopy lift (pisteWeight = 0, normalY = 1) lifts toward ~9.8 m; on-piste stays normal
+    const offPisteQuery = makeFlatQuery(0, 1);
+    const offPisteSurf = makeSurf(0, 1);
+    const canopyRig = new CameraRig();
+    canopyRig.reset(skier, offPisteSurf, offPisteQuery);
+    for (let i = 0; i < 90; i++) {
+      canopyRig.capturePrevious();
+      canopyRig.update(FIXED_DT, skier, offPisteSurf, offPisteQuery);
+    }
+    expect(canopyRig.currCamera.posY).toBeGreaterThan(baselineY + 2.5);
+    expect(canopyRig.currCamera.posY).toBeCloseTo(9.8, 0);
+
+    // 4. forkArch gate pass-under (gateHalfWidth 10 and 16) ducks below gateClearY while staying >= groundY + 2.0 m
+    for (const gateHalfWidth of [10, 16]) {
+      const halfSpan = Math.min(13.2, Math.max(6.2, gateHalfWidth - 2.8));
+      const signScale = Math.min(1.35, Math.max(1.0, halfSpan / 7.5));
+      const expectedClearY = Math.max(3.6, 9.84 - 3.46 * signScale - 0.95);
+
+      const gateLm: SegmentLandmarkRequirement = {
+        id: `gate_${gateHalfWidth}`,
+        kind: 'forkArch',
+        segmentId: 1,
+        s: 50,
+        x: 0,
+        worldX: 0,
+        worldY: 0,
+        worldZ: 9.0,
+        yawRad: 0,
+        clearanceRadius: 4.5,
+        visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f', '#fbbf24', '#fef3c7'], scale: 1.0, variant: 'fork_arch', outline: true },
+        gateHalfWidth,
+      };
+      const gateWindow = createStubTrailWindow({
+        curr: createStubSegmentView({ landmarks: [gateLm] }),
+      });
+
+      // Tree directly between skier and camera would otherwise push camera well above gateClearY
+      const gateTreePools = new EntityPools();
+      gateTreePools.hazards.add('pine_tree', 1, 0, 0, 4.5, 0, 1, 0, 0, 1.0, 0.8, 6.5, true);
+      const gateRig = new CameraRig();
+      gateRig.reset(skier, onPisteSurf, flatOnPiste, 0, gateTreePools.structures, gateTreePools.hazards, gateWindow);
+      expect(gateRig.currCamera.posY).toBeLessThanOrEqual(expectedClearY + 1e-3);
+      expect(gateRig.currCamera.posY).toBeGreaterThanOrEqual(2.0);
+      for (let i = 0; i < 45; i++) {
+        gateRig.capturePrevious();
+        gateRig.update(
+          FIXED_DT,
+          skier,
+          onPisteSurf,
+          flatOnPiste,
+          undefined,
+          0,
+          gateTreePools.structures,
+          gateTreePools.hazards,
+          gateWindow,
+        );
+        if (Math.abs(gateRig.currCamera.posZ - gateLm.worldZ) < 2.2) {
+          expect(gateRig.currCamera.posY).toBeLessThanOrEqual(expectedClearY + 1e-3);
+        }
+        expect(gateRig.currCamera.posY).toBeGreaterThanOrEqual(2.0);
+      }
+
+      // Far outside gate width (|camRight| > halfSpan + 3) does NOT duck
+      const farGateLm: SegmentLandmarkRequirement = {
+        ...gateLm,
+        id: `gate_far_${gateHalfWidth}`,
+        worldX: halfSpan + 4.5,
+      };
+      const farGateWindow = createStubTrailWindow({
+        curr: createStubSegmentView({ landmarks: [farGateLm] }),
+      });
+      const farGateRig = new CameraRig();
+      farGateRig.reset(skier, onPisteSurf, flatOnPiste, 0, gateTreePools.structures, gateTreePools.hazards, farGateWindow);
+      expect(farGateRig.currCamera.posY).toBeGreaterThanOrEqual(7.5);
+    }
+
+    // 5. Origin rebase preserves elevated lift smoothly with zero jump
+    const rebasePools = new EntityPools();
+    rebasePools.hazards.add('pine_tree', 1, 0, 0, 4.5, 0, 1, 0, 0, 1.0, 0.8, 6.5, true);
+    treeRig.reset(skier, onPisteSurf, flatOnPiste, 0, rebasePools.structures, rebasePools.hazards);
+    const elevatedPreRebaseY = treeRig.currCamera.posY;
+    expect(elevatedPreRebaseY).toBeGreaterThan(baselineY + 2.0);
+    treeRig.capturePrevious();
+    treeRig.shiftOrigin(0, 12, -128);
+    expect(treeRig.currCamera.posY).toBeCloseTo(elevatedPreRebaseY - 12, 4);
+    expect(treeRig.prevCamera.posY).toBeCloseTo(elevatedPreRebaseY - 12, 4);
+    rebasePools.hazards.shiftOrigin(0, 12, -128);
+    const shiftedSkier = { ...skier, posY: skier.posY - 12, posZ: skier.posZ + 128 };
+    const shiftedSurf = makeSurf(1);
+    shiftedSurf.groundY = -12;
+    const shiftedQuery: SurfaceQueryView = {
+      evaluateHeight: () => -12,
+      sampleSurface: (_x, _z, _segId, _s, out) => {
+        out.groundY = -12;
+        out.normalX = 0;
+        out.normalY = 1;
+        out.normalZ = 0;
+        out.tangentX = 0;
+        out.tangentY = -0.2;
+        out.tangentZ = -0.98;
+        out.pisteWeight = 1;
+        out.valid = true;
+        return out;
+      },
+    };
+    treeRig.update(
+      FIXED_DT,
+      shiftedSkier,
+      shiftedSurf,
+      shiftedQuery,
+      undefined,
+      0,
+      rebasePools.structures,
+      rebasePools.hazards,
+    );
+    expect(Math.abs(treeRig.currCamera.posY - (elevatedPreRebaseY - 12))).toBeLessThan(0.25);
+
+    // 6. Active helicopter airlift smoothly suppresses forkArch gate ceiling so camera is not slammed down
+    const airliftGateHalfWidth = 10;
+    const airliftHalfSpan = Math.min(13.2, Math.max(6.2, airliftGateHalfWidth - 2.8));
+    const airliftSignScale = Math.min(1.35, Math.max(1.0, airliftHalfSpan / 7.5));
+    const airliftExpectedClearY = Math.max(3.6, 9.84 - 3.46 * airliftSignScale - 0.95);
+    const airliftGateLm: SegmentLandmarkRequirement = {
+      id: 'gate_airlift_10',
+      kind: 'forkArch',
+      segmentId: 1,
+      s: 50,
+      x: 0,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 9.0,
+      yawRad: 0,
+      clearanceRadius: 4.5,
+      visual: {
+        kind: 'procedural',
+        preset: 'arch',
+        palette: ['#78350f', '#fbbf24', '#fef3c7'],
+        scale: 1.0,
+        variant: 'fork_arch',
+        outline: true,
+      },
+      gateHalfWidth: airliftGateHalfWidth,
+    };
+    const airliftGateWindow = createStubTrailWindow({
+      curr: createStubSegmentView({ landmarks: [airliftGateLm] }),
+    });
+    const airliftState = {
+      ...createInactiveAirliftState(),
+      active: true,
+      phase: 'transit' as const,
+      heliY: 16,
+    };
+    const airliftRig = new CameraRig();
+    airliftRig.reset(skier, onPisteSurf, flatOnPiste);
+    for (let i = 0; i < 45; i++) {
+      airliftRig.capturePrevious();
+      airliftRig.update(
+        FIXED_DT,
+        skier,
+        onPisteSurf,
+        flatOnPiste,
+        airliftState,
+        0,
+        undefined,
+        undefined,
+        airliftGateWindow,
+      );
+    }
+    expect(airliftRig.currCamera.posY).toBeGreaterThan(airliftExpectedClearY + 1.5);
   });
 });
