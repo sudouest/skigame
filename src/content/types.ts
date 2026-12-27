@@ -16,7 +16,11 @@ export type ProceduralVisualPreset =
   | 'skier'
   | 'bear'
   | 'child'
-  | 'cabin';
+  | 'cabin'
+  | 'sled'
+  | 'shed'
+  | 'fence'
+  | 'prop';
 
 export type VisualSpec =
   | {

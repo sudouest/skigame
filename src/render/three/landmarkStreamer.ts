@@ -49,8 +49,8 @@ export interface LandmarkStreamerOptions {
   readonly registry?: LandmarkModelRegistry;
 }
 
-const MAX_ACTIVE_LANDMARKS = 48;
-const MAX_SMOKE_EMITTERS = 12;
+const MAX_ACTIVE_LANDMARKS = 128;
+const MAX_SMOKE_EMITTERS = 48;
 const MAX_SMOKE_PUFFS = MAX_SMOKE_EMITTERS * CABIN_SMOKE_PUFFS_PER_CABIN;
 
 const _smokeMat4 = new THREE.Matrix4();

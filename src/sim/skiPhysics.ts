@@ -14,6 +14,12 @@ import {
   PUSH_OFF_TUNING,
 } from '../content/campaignLevels';
 import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
+import {
+  createGoalVillageRailSampleOut,
+  sampleGoalVillageRailSide,
+  type GoalStageThemeId,
+  type GoalVillageLayout,
+} from '../content/goalVillage';
 import type { SkierDef, SurfaceType } from '../content/types';
 import type {
   PlayerIntent,
@@ -181,6 +187,8 @@ export interface PhysicsStepContext {
   readonly skiTracks: SkiTrackPool;
   readonly invulnerable: boolean;
   readonly inGoalStage?: boolean;
+  readonly goalThemeId?: GoalStageThemeId;
+  readonly goalVillageLayout?: GoalVillageLayout | null;
 }
 
 /**
@@ -439,7 +447,7 @@ export class SkiPhysics {
       this.goalTargetSpeedMps = GOAL_STAGE_MOTION_TUNING.glideTargetSpeedMps;
     }
 
-    const syncPositionFirst = this.preparePhysicsStepPreamble(dt, skier, ctx, true, inGoalStage);
+    let syncPositionFirst = this.preparePhysicsStepPreamble(dt, skier, ctx, true, inGoalStage);
 
     if (inGoalStage && this.goalAtRest) {
       skier.velX = 0;
@@ -696,19 +704,27 @@ export class SkiPhysics {
       const rHatZ = fHatX * ny - fHatY * nx;
 
       if (inGoalStage) {
-        this.stepGoalStageMotion(
-          dt,
-          brakeAmount,
-          surface,
-          trailYaw,
-          fHatX,
-          fHatY,
-          fHatZ,
-          rHatX,
-          rHatY,
-          rHatZ,
-          skier,
-        );
+        if (
+          this.stepGoalStageMotion(
+            dt,
+            brakeAmount,
+            ctx.goalThemeId ?? 'none',
+            ctx.goalVillageLayout ?? null,
+            ctx.surfaceQuery,
+            surface,
+            trailYaw,
+            fHatX,
+            fHatY,
+            fHatZ,
+            rHatX,
+            rHatY,
+            rHatZ,
+            skier,
+            contactSolver,
+          )
+        ) {
+          syncPositionFirst = true;
+        }
       } else {
         // Project current 3D velocity into tangent plane (strictly energy-conserving: ||v_t|| <= ||v||)
       let vFwd = skier.velX * fHatX + skier.velY * fHatY + skier.velZ * fHatZ;
@@ -1495,9 +1511,14 @@ export class SkiPhysics {
     this.syncSolverPose(skier.posX, skier.posY, skier.posZ);
   }
 
+  private readonly railSampleScratch = createGoalVillageRailSampleOut();
+
   private stepGoalStageMotion(
     dt: number,
     brakeAmount: number,
+    goalThemeId: GoalStageThemeId,
+    goalVillageLayout: GoalVillageLayout | null,
+    surfaceQuery: SurfaceQueryView,
     surface: SurfaceSample,
     trailYaw: number,
     fHatX: number,
@@ -1507,7 +1528,8 @@ export class SkiPhysics {
     rHatY: number,
     rHatZ: number,
     skier: MutableSkierPose,
-  ): void {
+    contactSolver: WorldContactSolver,
+  ): boolean {
     const tuning = GOAL_STAGE_MOTION_TUNING;
     this.tuckDwellSec = 0;
     this.tuckAmount = 0;
@@ -1539,17 +1561,34 @@ export class SkiPhysics {
         this.goalBrakeBlend = 0;
       } else {
         const remDist = GOAL_STOP_TARGET_S - surface.s;
-        const decel =
-          remDist > 2.0
-            ? clamp((vFwd * vFwd) / (2 * remDist), tuning.minCoastDecelMps2, tuning.maxCoastDecelMps2)
-            : tuning.postTargetDecelMps2;
-        vFwd = vFwd > 0 ? Math.max(0, vFwd - decel * dt) : Math.min(0, vFwd + decel * dt);
-        vLat *= Math.exp(-10.0 * dt);
-        const targetBrake = clamp(smoothstep(0.15, 2.2, Math.abs(vFwd)) * 0.85, 0, 0.85);
-        this.goalBrakeBlend = lerp(this.goalBrakeBlend, targetBrake, 1 - Math.exp(-8.0 * dt));
-        if (this.goalBrakeBlend > skier.brakeAmount) {
-          skier.brakeAmount = this.goalBrakeBlend;
-          skier.braking = this.goalBrakeBlend > 0.08;
+        const reqDecel =
+          remDist > 2.0 ? (vFwd * vFwd) / (2 * remDist) : tuning.postTargetDecelMps2;
+        if (remDist > 2.0 && reqDecel < tuning.brakeEngageDecelMps2) {
+          // Coast naturally through the finish arch until crisp village snowplow braking engages
+          if (vFwd > 12.0) {
+            vFwd = Math.max(12.0, vFwd - 0.25 * dt);
+          } else if (
+            surface.s < 42.0 &&
+            vFwd > tuning.stopSnapSpeedMps &&
+            vFwd < tuning.minCoastApproachSpeedMps
+          ) {
+            vFwd = Math.min(tuning.minCoastApproachSpeedMps, vFwd + 3.5 * dt);
+          }
+          vLat *= Math.exp(-8.0 * dt);
+          this.goalBrakeBlend = lerp(this.goalBrakeBlend, 0, 1 - Math.exp(-8.0 * dt));
+        } else {
+          const decel =
+            remDist > 2.0
+              ? clamp(reqDecel, tuning.minCoastDecelMps2, tuning.maxCoastDecelMps2)
+              : tuning.postTargetDecelMps2;
+          vFwd = vFwd > 0 ? Math.max(0, vFwd - decel * dt) : Math.min(0, vFwd + decel * dt);
+          vLat *= Math.exp(-10.0 * dt);
+          const targetBrake = clamp(smoothstep(0.15, 2.2, Math.abs(vFwd)) * 0.85, 0, 0.85);
+          this.goalBrakeBlend = lerp(this.goalBrakeBlend, targetBrake, 1 - Math.exp(-8.0 * dt));
+          if (this.goalBrakeBlend > skier.brakeAmount) {
+            skier.brakeAmount = this.goalBrakeBlend;
+            skier.braking = this.goalBrakeBlend > 0.08;
+          }
         }
       }
     } else {
@@ -1573,25 +1612,131 @@ export class SkiPhysics {
     skier.velY = fHatY * vFwd + rHatY * vLat;
     skier.velZ = fHatZ * vFwd + rHatZ * vLat;
 
-    const lateralLimitM = Math.min(
-      tuning.lateralSoftLimitM,
-      Math.max(6.0, surface.halfWidth - 2.0),
-    );
-    if (Math.abs(surface.x) > lateralLimitM) {
-      const tRightX = -surface.tangentZ;
-      const tRightZ = surface.tangentX;
-      const rLen = Math.hypot(tRightX, tRightZ);
-      if (rLen > 1e-4) {
-        const rx = tRightX / rLen;
-        const rz = tRightZ / rLen;
-        const outVel = skier.velX * rx + skier.velZ * rz;
-        if (surface.x * outVel > 0) {
-          skier.velX -= rx * outVel;
-          skier.velZ -= rz * outVel;
-          skier.headingRad = lerpAngle(skier.headingRad, trailYaw, 1 - Math.exp(-6.0 * dt));
+    // Enforce solid organic railing polylines on left and right (skier is free everywhere else!)
+    let railClamped = false;
+    if (goalThemeId === 'alpine_village' && goalVillageLayout && !this.goalAtRest) {
+      const railClearanceM =
+        surface.s <= 115 ? 1.15 : lerp(1.15, 3.3, smoothstep(115, 124, surface.s));
+      const leftRailSample = sampleGoalVillageRailSide(
+        goalVillageLayout.leftRail,
+        surface.s,
+        this.railSampleScratch,
+      );
+      let hitSign: -1 | 0 | 1 = 0;
+      let boundaryX = 0;
+      let dHalfWds = 0;
+      if (leftRailSample.active && surface.x < leftRailSample.x + railClearanceM) {
+        hitSign = -1;
+        boundaryX = leftRailSample.x + railClearanceM;
+        dHalfWds = -leftRailSample.slopeDxDs;
+      } else {
+        const rightRailSample = sampleGoalVillageRailSide(
+          goalVillageLayout.rightRail,
+          surface.s,
+          this.railSampleScratch,
+        );
+        if (rightRailSample.active && surface.x > rightRailSample.x - railClearanceM) {
+          hitSign = 1;
+          boundaryX = rightRailSample.x - railClearanceM;
+          dHalfWds = rightRailSample.slopeDxDs;
+        }
+      }
+
+      if (hitSign !== 0) {
+        const nx = surface.normalX;
+        const ny = surface.normalY;
+        const nz = surface.normalZ;
+        const preSpeed = Math.hypot(skier.velX, skier.velY, skier.velZ);
+        const fenceYawAngle = Math.atan(dHalfWds);
+        const deltaTrail = angleDelta(trailYaw, skier.headingRad);
+        const outwardDelta = -hitSign * deltaTrail;
+
+        if (outwardDelta > fenceYawAngle) {
+          const clampedHeading = wrapAngle(trailYaw - hitSign * fenceYawAngle);
+          skier.headingRad = clampedHeading;
+          const cfX = -Math.sin(clampedHeading);
+          const cfZ = -Math.cos(clampedHeading);
+          const cfY = -(cfX * nx + cfZ * nz) / Math.max(0.35, ny);
+          const cfLen = Math.hypot(cfX, cfY, cfZ) || 1;
+          const tangentMag = Math.hypot(vFwd, vLat) * (vFwd >= 0 ? 1 : -1);
+          skier.velX = (cfX / cfLen) * tangentMag;
+          skier.velY = (cfY / cfLen) * tangentMag;
+          skier.velZ = (cfZ / cfLen) * tangentMag;
+        }
+
+        const tRightX = -surface.tangentZ;
+        const tRightZ = surface.tangentX;
+        const rLen = Math.hypot(tRightX, tRightZ);
+        if (rLen > 1e-4) {
+          const rx = tRightX / rLen;
+          const rz = tRightZ / rLen;
+          const penetration = hitSign === -1 ? boundaryX - surface.x : surface.x - boundaryX;
+          if (vFwd > 0.5) {
+            const restoreSpeed = -hitSign * clamp(penetration * 2.2, 0, 3.0);
+            skier.velX += rx * restoreSpeed;
+            skier.velZ += rz * restoreSpeed;
+            const nLenSq = nx * nx + ny * ny + nz * nz;
+            if (nLenSq > 1e-6) {
+              const sProj = (skier.velX * nx + skier.velY * ny + skier.velZ * nz) / nLenSq;
+              skier.velX -= sProj * nx;
+              skier.velY -= sProj * ny;
+              skier.velZ -= sProj * nz;
+            }
+            const postSpeed = Math.hypot(skier.velX, skier.velY, skier.velZ);
+            if (postSpeed > preSpeed && postSpeed > 1e-6) {
+              const clampScale = preSpeed / postSpeed;
+              skier.velX *= clampScale;
+              skier.velY *= clampScale;
+              skier.velZ *= clampScale;
+            }
+          }
+          // Hard anti-tunneling clamp so fast skiers never punch through into the village or sleigh
+          if (penetration > 0.15) {
+            const pushDist = (boundaryX - surface.x);
+            skier.posX += rx * pushDist;
+            skier.posZ += rz * pushDist;
+            if (skier.grounded) {
+              skier.posY = surfaceQuery.evaluateHeight(skier.posX, skier.posZ);
+            }
+            contactSolver.teleportCharacter(
+              skier.posX,
+              skier.posY,
+              skier.posZ,
+              skier.velX,
+              skier.velY,
+              skier.velZ,
+            );
+            this.syncSolverPose(skier.posX, skier.posY, skier.posZ);
+            railClamped = true;
+          }
         }
       }
     }
+
+    // Wide outer mountain-edge soft limit outside any village railings (speed-preserving tangent slide)
+    const baseLimitM = Math.min(
+      tuning.lateralSoftLimitM,
+      Math.max(8.0, surface.halfWidth - 2.0),
+    );
+    if (Math.abs(surface.x) > baseLimitM && !this.goalAtRest) {
+      const signX = Math.sign(surface.x);
+      const deltaTrail = angleDelta(trailYaw, skier.headingRad);
+      if (-signX * deltaTrail > 0) {
+        skier.headingRad = wrapAngle(trailYaw);
+        const nx = surface.normalX;
+        const ny = surface.normalY;
+        const nz = surface.normalZ;
+        const cfX = -Math.sin(trailYaw);
+        const cfZ = -Math.cos(trailYaw);
+        const cfY = -(cfX * nx + cfZ * nz) / Math.max(0.35, ny);
+        const cfLen = Math.hypot(cfX, cfY, cfZ) || 1;
+        const tangentMag = Math.hypot(vFwd, vLat) * (vFwd >= 0 ? 1 : -1);
+        skier.velX = (cfX / cfLen) * tangentMag;
+        skier.velY = (cfY / cfLen) * tangentMag;
+        skier.velZ = (cfZ / cfLen) * tangentMag;
+      }
+    }
+    return railClamped;
   }
 
   private enforceFloorSafetyClamp(

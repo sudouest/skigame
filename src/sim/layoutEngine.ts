@@ -33,6 +33,7 @@ import {
   type StageDeliveryRule,
   type StageRampRule,
   type StageSpawnRule,
+  type VisualSpec,
 } from '../content/types';
 import {
   createMountainSampleOut,
@@ -300,6 +301,44 @@ export class LayoutEngine {
         );
         if (idx >= 0) {
           deliveryZoneCount = 1;
+        }
+      }
+      if (segment.goalThemeId === 'alpine_village' && segment.goalVillageLayout) {
+        const villageLandmarks = segment.goalVillageLayout.landmarks;
+        for (let i = 0; i < villageLandmarks.length; i++) {
+          const lmSpec = villageLandmarks[i]!;
+          segment.sampleSpineFrame(lmSpec.s, this.scratchFrame);
+          this.samplePlacementSurface(segment, lmSpec.s, lmSpec.x, mountainField, false, segSpines);
+          const landmarkReq: SegmentLandmarkRequirement = {
+            id: `goal_village_${segment.id}_${lmSpec.id}`,
+            kind: 'deliveryLandmark',
+            segmentId: segment.id,
+            s: lmSpec.s,
+            x: lmSpec.x,
+            worldX: this.scratchPlacement.posX,
+            worldY: this.scratchPlacement.posY,
+            worldZ: this.scratchPlacement.posZ,
+            yawRad: this.scratchFrame.yawRad,
+            clearanceRadius: lmSpec.clearanceRadius,
+            visual: lmSpec.visual,
+            yawPolicy: lmSpec.yawPolicy,
+          };
+          segment.addLandmarkRequirement(landmarkReq);
+          if (lmSpec.collider) {
+            const scale =
+              lmSpec.visual.kind === 'procedural' || lmSpec.visual.kind === 'mesh'
+                ? clamp(lmSpec.visual.scale ?? 1, 0.5, 2)
+                : 1;
+            this.registerLandmarkCollider(
+              segment.id,
+              landmarkReq,
+              lmSpec.visual,
+              lmSpec.yawPolicy,
+              lmSpec.collider,
+              scale,
+              pools,
+            );
+          }
         }
       }
       return {
@@ -875,50 +914,70 @@ export class LayoutEngine {
     );
 
     if (chosenCollider) {
-      const meshYawOffset = chosenVisual.kind === 'mesh' ? chosenVisual.yawOffset : undefined;
-      const resolvedYaw = resolveLandmarkWorldYaw(
-        landmarkReq.yawRad,
-        landmarkReq.x,
-        chosenYawPolicy,
-        meshYawOffset,
-      );
-      const cosY = Math.cos(resolvedYaw);
-      const sinY = Math.sin(resolvedYaw);
-      const offX = chosenCollider.offsetX ?? 0;
-      const offZ = chosenCollider.offsetZ ?? 0;
-      const centerX = landmarkReq.worldX + (offX * cosY + offZ * sinY) * scale;
-      const centerZ = landmarkReq.worldZ + (-offX * sinY + offZ * cosY) * scale;
-      const halfW = chosenCollider.halfWidth * scale;
-      const halfD = chosenCollider.halfDepth * scale;
-      const height = chosenCollider.height * scale;
-      const skirtDepth = (chosenCollider.skirtDepth ?? 1.5) * scale;
-      const boundingRadius = Math.hypot(halfW, halfD);
-
-      pools.structures.add(
-        chosenCollider.id,
+      this.registerLandmarkCollider(
         segment.id,
-        centerX,
-        landmarkReq.worldY,
-        centerZ,
-        resolvedYaw,
-        halfW,
-        halfD,
-        height,
-        skirtDepth,
-        boundingRadius,
-        chosenCollider.impact.effect !== 'stumble',
-        chosenCollider.impact.presentsDropped === 'all'
-          ? STRUCTURE_DROPS_ALL
-          : chosenCollider.impact.presentsDropped,
-        chosenCollider.impact.speedRetention,
-        chosenCollider.recoveryMode === 'local'
-          ? STRUCTURE_RECOVERY_LOCAL
-          : STRUCTURE_RECOVERY_AIRLIFT,
-        chosenCollider.cameraLiftOver === false ? 0 : 1,
+        landmarkReq,
+        chosenVisual,
+        chosenYawPolicy,
+        chosenCollider,
+        scale,
+        pools,
       );
     }
 
     return true;
+  }
+
+  private registerLandmarkCollider(
+    segmentId: number,
+    landmarkReq: SegmentLandmarkRequirement,
+    visual: VisualSpec,
+    yawPolicy: LandmarkYawPolicy,
+    collider: LandmarkColliderSpec,
+    scale: number,
+    pools: EntityPools,
+  ): void {
+    const meshYawOffset = visual.kind === 'mesh' ? visual.yawOffset : undefined;
+    const resolvedYaw = resolveLandmarkWorldYaw(
+      landmarkReq.yawRad,
+      landmarkReq.x,
+      yawPolicy,
+      meshYawOffset,
+    );
+    const cosY = Math.cos(resolvedYaw);
+    const sinY = Math.sin(resolvedYaw);
+    const offX = collider.offsetX ?? 0;
+    const offZ = collider.offsetZ ?? 0;
+    const centerX = landmarkReq.worldX + (offX * cosY + offZ * sinY) * scale;
+    const centerZ = landmarkReq.worldZ + (-offX * sinY + offZ * cosY) * scale;
+    const halfW = collider.halfWidth * scale;
+    const halfD = collider.halfDepth * scale;
+    const height = collider.height * scale;
+    const skirtDepth = (collider.skirtDepth ?? 1.5) * scale;
+    const boundingRadius = Math.hypot(halfW, halfD);
+
+    pools.structures.add(
+      collider.id,
+      segmentId,
+      centerX,
+      landmarkReq.worldY,
+      centerZ,
+      resolvedYaw,
+      halfW,
+      halfD,
+      height,
+      skirtDepth,
+      boundingRadius,
+      collider.impact.effect !== 'stumble',
+      collider.impact.presentsDropped === 'all'
+        ? STRUCTURE_DROPS_ALL
+        : collider.impact.presentsDropped,
+      collider.impact.speedRetention,
+      collider.recoveryMode === 'local'
+        ? STRUCTURE_RECOVERY_LOCAL
+        : STRUCTURE_RECOVERY_AIRLIFT,
+      collider.cameraLiftOver === false ? 0 : 1,
+    );
   }
 
   private registerGateUprightStructures(

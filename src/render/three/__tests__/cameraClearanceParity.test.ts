@@ -16,6 +16,12 @@ import {
   FOLK_LOG_COLLIDER,
   LANTERN_POST_COLLIDER,
 } from '../../../content/deliveryZones';
+import {
+  VILLAGE_CHURCH_COLLIDER,
+  VILLAGE_COTTAGE_COLLIDER,
+  VILLAGE_GRAND_CHALET_COLLIDER,
+  VILLAGE_TIMBER_HOUSE_COLLIDER,
+} from '../../../content/goalVillage';
 import { HAZARD_BOULDER_LARGE, HAZARD_PINE_TREE } from '../../../content/hazards';
 import { DEFAULT_SCENERY_TIER_RULES } from '../../../content/sceneryRules';
 import { getAllStages } from '../../../content/stages';
@@ -29,6 +35,10 @@ import {
 import { buildFolkAFrameGeometries } from '../models/folkAFrameModel';
 import { buildFolkCabinGeometries } from '../models/folkCabinModel';
 import { buildLanternPostGeometries } from '../models/lanternPostModel';
+import { buildVillageChurchGeometries } from '../models/villageChurchModel';
+import { buildVillageCottageGeometries } from '../models/villageCottageModel';
+import { buildVillageGrandChaletGeometries } from '../models/villageGrandChaletModel';
+import { buildVillageTimberHouseGeometries } from '../models/villageTimberHouseModel';
 import {
   buildRockGeometry,
   computeHazardRockScale,
@@ -114,18 +124,28 @@ describe('Camera clearance cross-layer parity', () => {
   it('keeps folk cabin and A-frame meshes within collider + CameraRig lift envelope', () => {
     const cabin = buildFolkCabinGeometries();
     const aframe = buildFolkAFrameGeometries();
+    const villageCottage = buildVillageCottageGeometries();
+    const villageChurch = buildVillageChurchGeometries();
+    const villageTimber = buildVillageTimberHouseGeometries();
+    const villageChalet = buildVillageGrandChaletGeometries();
     try {
       const checks = [
         { name: 'folk_log', geo: cabin.cabinGeo, collider: FOLK_LOG_COLLIDER },
         { name: 'folk_aframe', geo: aframe.chaletGeo, collider: FOLK_AFRAME_COLLIDER },
+        { name: 'village_cottage', geo: villageCottage.cottageGeo, collider: VILLAGE_COTTAGE_COLLIDER },
+        { name: 'village_church', geo: villageChurch.churchGeo, collider: VILLAGE_CHURCH_COLLIDER },
+        { name: 'village_timber_house', geo: villageTimber.houseGeo, collider: VILLAGE_TIMBER_HOUSE_COLLIDER },
+        { name: 'village_grand_chalet', geo: villageChalet.chaletGeo, collider: VILLAGE_GRAND_CHALET_COLLIDER },
       ];
       for (const { name, geo, collider } of checks) {
         geo.computeBoundingBox();
         const box = geo.boundingBox!;
-        expect(
-          box.max.y,
-          `${name} peak ${box.max.y.toFixed(3)} exceeds lift envelope`,
-        ).toBeLessThanOrEqual(collider.height + CAMERA_STRUCTURE_CLEARANCE_SPECS.liftTopMarginM);
+        if (collider.cameraLiftOver !== false) {
+          expect(
+            box.max.y,
+            `${name} peak ${box.max.y.toFixed(3)} exceeds lift envelope`,
+          ).toBeLessThanOrEqual(collider.height + CAMERA_STRUCTURE_CLEARANCE_SPECS.liftTopMarginM);
+        }
 
         const offX = collider.offsetX ?? 0;
         const offZ = collider.offsetZ ?? 0;
@@ -149,6 +169,14 @@ describe('Camera clearance cross-layer parity', () => {
       cabin.cabinSmokeGeo.dispose();
       aframe.chaletGeo.dispose();
       aframe.chaletGlowGeo.dispose();
+      villageCottage.cottageGeo.dispose();
+      villageCottage.cottageGlowGeo.dispose();
+      villageChurch.churchGeo.dispose();
+      villageChurch.churchGlowGeo.dispose();
+      villageTimber.houseGeo.dispose();
+      villageTimber.houseGlowGeo.dispose();
+      villageChalet.chaletGeo.dispose();
+      villageChalet.chaletGlowGeo.dispose();
     }
   });
 

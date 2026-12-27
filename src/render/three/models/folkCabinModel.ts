@@ -1022,7 +1022,7 @@ export function createFolkCabinLandmarkDef(
   const { cabinGeo, cabinGlowGeo } = buildFolkCabinGeometries();
   return createFolkBuildingLandmarkDef(gfx, materials, outlineMaterial, {
     id: 'proc:cabin:folk_log',
-    poolCapacity: 8,
+    poolCapacity: 18,
     smokeAnchors: [FOLK_CABIN_SMOKE_ANCHOR],
     buildingGeo: cabinGeo,
     glowGeo: cabinGlowGeo,

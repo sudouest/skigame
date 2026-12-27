@@ -529,6 +529,7 @@ export class CameraRig {
   private walkCameraBlend = 0;
   private airliftCamBlend = 0;
   private angelDescentCamBlend = 0;
+  private goalVistaBlend = 0;
   private readonly hardPushHysteresis: CameraPushHysteresis = {
     face: -1,
     structX: 0,
@@ -559,6 +560,7 @@ export class CameraRig {
     this.walkCameraBlend = skier.walking ? 1 : 0;
     this.airliftCamBlend = 0;
     this.angelDescentCamBlend = clamp(angelDescentCamWeight, 0, 1);
+    this.goalVistaBlend = 0;
     this.hardPushHysteresis.face = -1;
 
     const fwdX = -Math.sin(this.chaseHeadingRad);
@@ -736,6 +738,7 @@ export class CameraRig {
     structures?: StructurePoolView,
     hazards?: HazardPoolView,
     trailWindow?: TrailWindowView,
+    goalVistaWeight = 0,
   ): void {
     if (!this.initialized) {
       this.reset(
@@ -760,6 +763,12 @@ export class CameraRig {
       this.angelDescentCamBlend,
       clamp(angelDescentCamWeight, 0, 1),
       4.5,
+      dt,
+    );
+    this.goalVistaBlend = damp(
+      this.goalVistaBlend,
+      clamp(goalVistaWeight, 0, 1),
+      2.6,
       dt,
     );
 
@@ -819,7 +828,8 @@ export class CameraRig {
       lerp(this.framing.trailDistMinM, this.framing.trailDistMaxM, speedRatio) +
       lerp(0.3, 1.4, speedRatio) +
       this.airliftCamBlend * 5.8 +
-      this.angelDescentCamBlend * 1.2;
+      this.angelDescentCamBlend * 1.2 +
+      this.goalVistaBlend * 5.2;
     const speedHeightBoost = lerp(0.55, 1.85, speedRatio);
     const baseHeight =
       lerp(this.framing.baseHeightMinM, this.framing.baseHeightMaxM, speedRatio) +
@@ -827,7 +837,8 @@ export class CameraRig {
       this.crestLiftM +
       this.airLiftM +
       this.airliftCamBlend * 3.4 +
-      this.angelDescentCamBlend * 0.35;
+      this.angelDescentCamBlend * 0.35 +
+      this.goalVistaBlend * 0.85;
     const slopeRise = computeSlopeRiseForHeading(surface, fwdX, fwdZ, trailDist);
 
     let desiredPosX = skier.posX - fwdX * trailDist;
@@ -959,9 +970,13 @@ export class CameraRig {
     }
 
     this.currCamera.minHorizontalFovDeg = this.framing.minHorizontalFovDeg;
+    const targetFovBoost = Math.max(
+      speedRatio * this.framing.maxSpeedFovBoostDeg,
+      this.goalVistaBlend * 7.5,
+    );
     this.currCamera.speedFovBoostDeg = damp(
       this.currCamera.speedFovBoostDeg,
-      speedRatio * this.framing.maxSpeedFovBoostDeg,
+      targetFovBoost,
       4.0,
       dt,
     );

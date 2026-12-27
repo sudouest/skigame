@@ -162,6 +162,24 @@ export function setCarriedPresentsCountForQA(host: SkiSimulationQaHost, count: n
   host.collisionSystem.recomputePendingTotals();
 }
 
+export function setLevelScoreForQA(
+  host: SkiSimulationQaHost,
+  levelScore: number,
+  deliveredCount?: number,
+): void {
+  if (host.isDisposed() || !host.campaignController.state.active) return;
+  const clamped = Math.max(0, Math.round(Number.isFinite(levelScore) ? levelScore : 0));
+  const s = host.state;
+  const snapshot = host.campaignController.getSnapshot();
+  s.score = snapshot.score + clamped;
+  if (deliveredCount !== undefined && Number.isFinite(deliveredCount)) {
+    s.deliveredTotal = snapshot.deliveredTotal + Math.max(0, Math.round(deliveredCount));
+  } else if (clamped > 0 && s.deliveredTotal === snapshot.deliveredTotal) {
+    s.deliveredTotal = snapshot.deliveredTotal + Math.max(1, Math.round(clamped / 250));
+  }
+  host.campaignController.syncTotals(s.score, s.deliveredTotal, s.goldenPickupsTotal);
+}
+
 export function setGoldenGlowForQA(host: SkiSimulationQaHost, durationSec: number): void {
   if (host.isDisposed()) return;
   const sec = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);

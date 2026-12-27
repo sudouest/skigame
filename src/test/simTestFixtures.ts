@@ -117,6 +117,8 @@ export function createStubSegmentView(overrides?: StubSegmentViewOverrides): Ter
     treeDepth: 0,
     isGoalStage: false,
     isFinaleGoalStage: false,
+    goalThemeId: 'none',
+    goalVillageLayout: null,
     isLevelEntry: false,
     goalBranchChoice: null,
     prevSegmentId: null,

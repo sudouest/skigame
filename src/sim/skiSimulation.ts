@@ -15,6 +15,7 @@ import {
   type GameplayTuning,
   type PartialGameplayTuning,
 } from '../content/gameplayTuning';
+import type { GoalStageThemeId, GoalVillageLayout } from '../content/goalVillage';
 import {
   DEFAULT_ENTRY_STAGE_ID,
   DEFAULT_STAGE_ID,
@@ -72,6 +73,7 @@ import {
   setCarriedPresentsCountForQA as runSetCarriedPresentsCountForQA,
   setClockElapsedRatioForQA as runSetClockElapsedRatioForQA,
   setGoldenGlowForQA as runSetGoldenGlowForQA,
+  setLevelScoreForQA as runSetLevelScoreForQA,
   setWhiteoutPhaseForQA as runSetWhiteoutPhaseForQA,
   triggerImpactForQA,
   type QASeekFeature,
@@ -236,6 +238,8 @@ export class SkiSimulation {
     readonly skiTracks: EntityPools['skiTracks'];
     invulnerable: boolean;
     inGoalStage: boolean;
+    goalThemeId: GoalStageThemeId;
+    goalVillageLayout: GoalVillageLayout | null;
   };
 
   private readonly state: MutableSimState;
@@ -392,6 +396,8 @@ export class SkiSimulation {
       skiTracks: this.pools.skiTracks,
       invulnerable: false,
       inGoalStage: false,
+      goalThemeId: 'none',
+      goalVillageLayout: null,
     };
 
     const clockEnabled = gameMode === 'campaign' || gameMode === 'sunset';
@@ -824,6 +830,10 @@ export class SkiSimulation {
     return runJumpToGoalStageForQA(this.qaHost);
   }
 
+  setLevelScoreForQA(levelScore: number, deliveredCount?: number): void {
+    runSetLevelScoreForQA(this.qaHost, levelScore, deliveredCount);
+  }
+
   reset(
     seed: number | string = this.baseSeed,
     skierId?: string,
@@ -1017,7 +1027,14 @@ export class SkiSimulation {
     // 5. Weather transition
     this.updateWeather(dt, activeSeg ?? this.trailWindow.curr);
 
-    // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift / angel framing
+    // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift / angel / Goal vista framing
+    const goalVistaWeight =
+      this.state.gameMode === 'campaign' &&
+      this.campaignController.state.inGoalStage &&
+      !this.goalPushedOff &&
+      (activeSeg?.goalThemeId ?? this.trailWindow.curr.goalThemeId) === 'alpine_village'
+        ? 1
+        : 0;
     this.cameraRig.update(
       dt,
       curr,
@@ -1028,6 +1045,7 @@ export class SkiSimulation {
       this.pools.structures,
       this.pools.hazards,
       this.trailWindow,
+      goalVistaWeight,
     );
 
     // 7. Translation-only 128m World Floating Origin Rebase
@@ -1155,6 +1173,15 @@ export class SkiSimulation {
     this.physicsStepCtx.skierDef = this.skierDef;
     this.physicsStepCtx.invulnerable = this.state.invulnerableTimerSec > 0;
     this.physicsStepCtx.inGoalStage = inGoal;
+    if (inGoal) {
+      const seg = this.trailWindow.getActiveSegmentById(this.state.surfaceSample.segmentId);
+      this.physicsStepCtx.goalThemeId = seg?.goalThemeId ?? this.trailWindow.curr.goalThemeId;
+      this.physicsStepCtx.goalVillageLayout =
+        seg?.goalVillageLayout ?? this.trailWindow.curr.goalVillageLayout ?? null;
+    } else {
+      this.physicsStepCtx.goalThemeId = 'none';
+      this.physicsStepCtx.goalVillageLayout = null;
+    }
 
     if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
       this.physics.stepSkiing(

@@ -6,6 +6,12 @@ import {
   getChapterSignId,
   resolveGoalChoiceSignId,
 } from '../content/campaignLevels';
+import {
+  generateGoalVillageLayout,
+  resolveGoalStageTheme,
+  type GoalStageThemeId,
+  type GoalVillageLayout,
+} from '../content/goalVillage';
 import { clamp, lerp, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
@@ -192,6 +198,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly treeDepth: number;
   readonly isGoalStage: boolean;
   readonly isFinaleGoalStage: boolean;
+  readonly goalThemeId: GoalStageThemeId;
+  readonly goalVillageLayout: GoalVillageLayout | null;
   readonly isLevelEntry: boolean;
   readonly goalBranchChoice: GoalGateChoice | null;
   readonly branchCampaignTree: CampaignTreeConfig | null;
@@ -244,9 +252,16 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.treeDepth = this.spine.treeDepth;
     this.isGoalStage = this.spine.isGoalStage;
     this.isFinaleGoalStage = this.spine.isFinaleGoalStage;
+    this.branchCampaignTree = this.spine.branchCampaignTree;
+    this.goalThemeId = this.isGoalStage
+      ? resolveGoalStageTheme(this.branchCampaignTree?.levelNumber)
+      : 'none';
+    this.goalVillageLayout =
+      this.isGoalStage && this.goalThemeId === 'alpine_village'
+        ? generateGoalVillageLayout(this.branchCampaignTree?.levelNumber ?? 1, this.seed)
+        : null;
     this.isLevelEntry = this.spine.isLevelEntry;
     this.goalBranchChoice = this.spine.goalBranchChoice;
-    this.branchCampaignTree = this.spine.branchCampaignTree;
     this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
     this.skirtWidth = this.spine.skirtWidth;
     this.chunkCount = Math.ceil(this.length / this.chunkLength);

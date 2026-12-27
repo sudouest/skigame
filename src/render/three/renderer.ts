@@ -19,6 +19,8 @@ import {
 } from './clipmapDataStore';
 import { ContactShadows, DeliveryChildPlacementCache } from './contactShadows';
 import { DebugOverlay3D } from './debugOverlay';
+import { GoalSpectatorPlacementCache } from './goalSpectatorsCache';
+import { GoalVillageRailings } from './goalVillageRailings';
 import { GoldenGlowShockwaveVfx } from './goldenGlowShockwaveVfx';
 import {
   GraphicsTracker,
@@ -161,6 +163,8 @@ export class ThreeRenderer {
   private readonly instancePools: InstancePools;
   private readonly tossedPresents: TossedPresents;
   private readonly deliveryChildCache = new DeliveryChildPlacementCache();
+  private readonly goalSpectatorCache = new GoalSpectatorPlacementCache();
+  private readonly goalVillageRailings: GoalVillageRailings;
   private readonly contactShadows: ContactShadows;
   private readonly skiTracks: SkiTracks;
   private readonly snowVfx: SnowVfx;
@@ -338,6 +342,13 @@ export class ThreeRenderer {
       outlineMaterial: this.outlineMaterial,
     });
     this.scene.add(this.landmarkStreamer.rootGroup);
+
+    this.goalVillageRailings = new GoalVillageRailings(
+      this.gfx,
+      this.sharedMaterials,
+      this.outlineMaterial,
+    );
+    this.scene.add(this.goalVillageRailings.rootGroup);
 
     this.instancePools = new InstancePools(
       this.gfx,
@@ -675,6 +686,8 @@ export class ThreeRenderer {
     this.clipmapStore.reset();
     this.sceneryStreamer.clearAll();
     this.landmarkStreamer.clearAll();
+    this.goalVillageRailings.reset();
+    this.goalSpectatorCache.reset();
     this.carveSprayVfx.reset();
     this.stumbleBurstVfx.reset();
     this.goldenGlowShockwaveVfx.reset();
@@ -788,7 +801,7 @@ export class ThreeRenderer {
     this.backpackStack.sync(simState, frameDtSec);
 
     this.tossedPresents.sync(simState, alpha);
-    this.contactShadows.sync(simState, alpha, this.deliveryChildCache);
+    this.contactShadows.sync(simState, alpha, this.deliveryChildCache, this.goalSpectatorCache);
     this.skiTracks.sync(simState, simState.paused ? 0 : frameDtSec);
     this.snowVfx.sync(
       simState,
@@ -854,6 +867,7 @@ export class ThreeRenderer {
       this.camera,
       simState.activeWeather.windLateral,
     );
+    this.goalVillageRailings.sync(simState);
 
     // 0. Attach shared sim SceneryCellStore and inspect fieldRevision/dirtyRects BEFORE clipmapStore acks!
     this.sceneryStreamer.attachStore(simState.scenery);
@@ -909,6 +923,7 @@ export class ThreeRenderer {
       this.camera,
       frameDtSec,
       this.deliveryChildCache,
+      this.goalSpectatorCache,
     );
 
     if (renderFrame && this.renderer && !this.contextLost) {
@@ -954,6 +969,8 @@ export class ThreeRenderer {
     this.clipmapStore.reset();
     this.sceneryStreamer.detachAndClearOwned();
     this.landmarkStreamer.clearAll();
+    this.goalVillageRailings.reset();
+    this.goalSpectatorCache.reset();
     this.skierRig.dispose();
     this.rescueHelicopter.dispose();
     this.transitionAngels.dispose();

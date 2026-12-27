@@ -29,6 +29,10 @@ import {
 } from './characterSpriteAtlas';
 import { DeliveryChildPlacementCache } from './contactShadows';
 import {
+  evaluateGoalSpectatorTimer,
+  GoalSpectatorPlacementCache,
+} from './goalSpectatorsCache';
+import {
   createInstancedGeometryWithAttrs,
   hashStringU32,
   markAttributeUploadRange,
@@ -599,6 +603,7 @@ export class InstancePools {
     camera?: THREE.Camera,
     frameDtSec?: number,
     deliveryChildCache?: DeliveryChildPlacementCache,
+    goalSpectatorCache?: GoalSpectatorPlacementCache,
   ): void {
     const t = clamp(alpha, 0, 1);
     const elapsed = simState.elapsedSec;
@@ -1276,6 +1281,47 @@ export class InstancePools {
         flipX,
       );
       charBbCount++;
+    }
+
+    // 4b. Goal Stage Village cheering spectators (0 extra draw calls — shares characterBillboards pool!)
+    if (goalSpectatorCache) {
+      goalSpectatorCache.sync(simState);
+      const inGoalStage = Boolean(simState.campaign.active && simState.campaign.inGoalStage);
+      for (let k = 0; k < goalSpectatorCache.count; k++) {
+        if (charBbCount >= this.characterBillboards.capacity) break;
+        const spec = goalSpectatorCache.specs[k]!;
+        const timer = evaluateGoalSpectatorTimer(elapsed, spec.phaseOffset, inGoalStage);
+        evaluateChildAnimPose(
+          elapsed + spec.phaseOffset,
+          timer,
+          0,
+          _childPoseScratch,
+          spec.flipX,
+          spec.variant,
+        );
+        const finalChildScale = spec.scale * childScaleMult;
+        _pos.set(
+          goalSpectatorCache.posX[k]!,
+          goalSpectatorCache.posY[k]! + _childPoseScratch.offsetY * childScaleMult,
+          goalSpectatorCache.posZ[k]!,
+        );
+        _quat.identity();
+        _scale.set(
+          CHILD_SPRITE_BASE_WIDTH_M * finalChildScale * _childPoseScratch.scaleX,
+          CHILD_SPRITE_BASE_HEIGHT_M * finalChildScale * _childPoseScratch.scaleY,
+          1,
+        );
+        _mat4.compose(_pos, _quat, _scale);
+        this.characterBillboards.mesh.setMatrixAt(charBbCount, _mat4);
+        this.characterBillboards.tiltArray[charBbCount] = _childPoseScratch.tiltRad;
+        writeUvRect(
+          this.characterBillboards.uvRectArray,
+          charBbCount,
+          CHARACTER_ATLAS_FRAMES[_childPoseScratch.frame],
+          spec.flipX,
+        );
+        charBbCount++;
+      }
     }
 
     // 5. World-Space Creatures (interpolated prev -> curr with alpha, dispatched by CreatureDef)

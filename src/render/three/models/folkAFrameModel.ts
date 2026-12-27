@@ -967,7 +967,7 @@ export function createFolkAFrameLandmarkDef(
   const { chaletGeo, chaletGlowGeo } = buildFolkAFrameGeometries();
   return createFolkBuildingLandmarkDef(gfx, materials, outlineMaterial, {
     id: 'proc:cabin:folk_aframe',
-    poolCapacity: 8,
+    poolCapacity: 12,
     smokeAnchors: [FOLK_AFRAME_SMOKE_ANCHOR],
     buildingGeo: chaletGeo,
     glowGeo: chaletGlowGeo,

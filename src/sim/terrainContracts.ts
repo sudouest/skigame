@@ -1,4 +1,5 @@
 import type { GoalGateChoice } from '../content/campaignLevels';
+import type { GoalStageThemeId, GoalVillageLayout } from '../content/goalVillage';
 import { DEFAULT_STAGE_ID } from '../content/stages';
 import type {
   LandmarkYawPolicy,
@@ -517,6 +518,8 @@ export interface TerrainSegmentView {
   readonly treeDepth: number;
   readonly isGoalStage: boolean;
   readonly isFinaleGoalStage: boolean;
+  readonly goalThemeId?: GoalStageThemeId;
+  readonly goalVillageLayout?: GoalVillageLayout | null;
   readonly isLevelEntry: boolean;
   readonly goalBranchChoice: GoalGateChoice | null;
   readonly chunkLength: number;

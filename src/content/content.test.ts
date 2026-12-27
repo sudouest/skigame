@@ -88,9 +88,15 @@ import {
   GOAL_SIGN_DEFS,
   GOAL_STAGE_ID,
   GOAL_STATIC_SIGN_DEFS,
+  computeGoalVillageFenceHalfWidth,
+  computeGoalVillageFenceSlope,
+  generateGoalVillageLayout,
   isGoalSignId,
   resolveGoalChoiceSignId,
   resolveGoalGateChoice,
+  resolveGoalStageTheme,
+  sampleGoalVillageRailSide,
+  createGoalVillageRailSampleOut,
   STAGE_ORDER,
 } from './index';
 
@@ -797,6 +803,237 @@ describe('content registries & invariants', () => {
     expect(resolveGoalGateChoice(0)).toBe('next');
     expect(resolveGoalGateChoice(9.25)).toBe('next');
     expect(resolveGoalGateChoice(18.5)).toBe('restart');
+  });
+
+  it('resolves Alpine Village Goal Stage themes for Ch 1-12 with V-funnel stagger, rapid growth, zero sled/lanterns, and building grandeur progression', () => {
+    expect(DELIVERY_ZONES).toBeDefined();
+    expect(Object.keys(DELIVERY_ZONES)).toHaveLength(3);
+
+    for (let ch = 1; ch <= 12; ch++) {
+      expect(resolveGoalStageTheme(ch)).toBe('alpine_village');
+    }
+    for (const ch of [0, -1, 13, 99, Number.NaN, Infinity, undefined, null]) {
+      expect(resolveGoalStageTheme(ch)).toBe('none');
+    }
+
+    // Legacy compatibility helpers track generated Ch 2 railing cleanly
+    expect(computeGoalVillageFenceHalfWidth(124.2)).toBeCloseTo(24.7, 1);
+    expect(Number.isFinite(computeGoalVillageFenceSlope(100))).toBe(true);
+
+    // Determinism & seed randomness
+    const ch2A = generateGoalVillageLayout(2, 1337);
+    const ch2B = generateGoalVillageLayout(2, 1337);
+    const ch2C = generateGoalVillageLayout(2, 9999);
+    expect(ch2A).toEqual(ch2B);
+    expect(ch2A.landmarks.map((l) => `${l.s.toFixed(2)}:${l.x.toFixed(2)}`)).not.toEqual(
+      ch2C.landmarks.map((l) => `${l.s.toFixed(2)}:${l.x.toFixed(2)}`),
+    );
+
+    const obbOffsets: ReadonlyArray<readonly [number, number]> = [
+      [-1, -1],
+      [1, -1],
+      [1, 1],
+      [-1, 1],
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ];
+    const sample = createGoalVillageRailSampleOut();
+    const seeds = [101, 4242, 7777, 1337, 99991, 1438137473];
+    const ratioByCh: Record<number, number> = { 3: 0, 6: 0, 12: 0 };
+
+    for (const seed of seeds) {
+      const countByCh = new Map<number, number>();
+      for (let ch = 1; ch <= 12; ch++) {
+        const layout = generateGoalVillageLayout(ch, seed);
+        countByCh.set(ch, layout.buildingCount);
+
+        // Zero sled, cargo shed, or pole lanterns anywhere in village
+        for (const lm of layout.landmarks) {
+          expect(lm.id, `ch${ch} s${seed} no sled`).not.toContain('goal_sled');
+          expect(lm.id, `ch${ch} s${seed} no shed`).not.toContain('goal_cargo_shed');
+          expect(lm.id, `ch${ch} s${seed} no lantern`).not.toContain('lantern');
+          if (lm.visual.kind === 'procedural') {
+            expect(lm.visual.preset, `ch${ch} s${seed} no lantern preset`).not.toBe('lantern');
+            expect(lm.visual.preset, `ch${ch} s${seed} no sled preset`).not.toBe('sled');
+            expect(lm.visual.preset, `ch${ch} s${seed} no shed preset`).not.toBe('shed');
+          }
+        }
+
+        // Strictly increasing s on both organic railings
+        for (const rail of [layout.leftRail, layout.rightRail]) {
+          expect(rail.s.length).toBeGreaterThanOrEqual(8);
+          for (let i = 1; i < rail.s.length; i++) {
+            expect(rail.s[i]!).toBeGreaterThan(rail.s[i - 1]!);
+          }
+        }
+
+        // Exact rotated OBB-vs-railing clearance across all 12 chapters
+        for (const lm of layout.landmarks) {
+          if (!lm.collider) continue;
+          const side: -1 | 1 = lm.x < 0 ? -1 : 1;
+          const rail = side === -1 ? layout.leftRail : layout.rightRail;
+          const yaw = typeof lm.yawPolicy === 'number' ? lm.yawPolicy : 0;
+          const scale = lm.visual.kind === 'procedural' || lm.visual.kind === 'mesh' ? (lm.visual.scale ?? 1) : 1;
+          const cosY = Math.cos(yaw);
+          const sinY = Math.sin(yaw);
+          const offX = lm.collider.offsetX ?? 0;
+          const offZ = lm.collider.offsetZ ?? 0;
+          for (const [sx, sz] of obbOffsets) {
+            const lx = (offX + sx * lm.collider.halfWidth) * scale;
+            const lz = (offZ + sz * lm.collider.halfDepth) * scale;
+            const cornerX = lm.x + lx * cosY + lz * sinY;
+            const cornerS = lm.s + lx * sinY - lz * cosY;
+            expect(cornerS, `ch${ch} s${seed} ${lm.id} gate margin`).toBeLessThanOrEqual(122.0);
+            if (cornerS < rail.s[0]!) {
+              expect(
+                side * cornerX,
+                `ch${ch} s${seed} ${lm.id} upstream shoulder`,
+              ).toBeGreaterThanOrEqual(Math.abs(rail.x[0]!) + 0.65);
+            } else {
+              sampleGoalVillageRailSide(rail, cornerS, sample);
+              expect(sample.active, `ch${ch} s${seed} ${lm.id} rail sample`).toBe(true);
+              expect(
+                side * (cornerX - sample.x),
+                `ch${ch} s${seed} ${lm.id} OBB rail margin`,
+              ).toBeGreaterThanOrEqual(0.65);
+            }
+          }
+        }
+
+        const buildings = layout.landmarks.filter((lm) => lm.id.startsWith('building_'));
+        expect(buildings.length).toBe(layout.buildingCount);
+
+        // V-funnel non-occlusion invariant for front-row buildings on each side
+        for (const prefix of ['building_L_', 'building_R_'] as const) {
+          const sideFront = buildings
+            .filter((b) => b.id.startsWith(prefix))
+            .sort((a, b) => b.s - a.s);
+          let prevAbsX = -Infinity;
+          let prevRay = -Infinity;
+          for (const b of sideFront) {
+            const absX = Math.abs(b.x);
+            if (Number.isFinite(prevAbsX)) {
+              expect(absX, `ch${ch} s${seed} ${b.id} V-funnel wider`).toBeGreaterThanOrEqual(prevAbsX);
+            }
+            if (b.s >= 72.0) {
+              const ray = absX / Math.max(8, b.s - 54.5);
+              if (Number.isFinite(prevRay)) {
+                expect(ray, `ch${ch} s${seed} ${b.id} camera ray`).toBeGreaterThanOrEqual(prevRay + 0.06);
+              }
+              prevRay = ray;
+            }
+            prevAbsX = absX;
+          }
+        }
+
+        // Building unlock rules, strict church cap (<= 1 per side), and pool headroom
+        const byVariant = new Map<string, number>();
+        let churchL = 0;
+        let churchR = 0;
+        for (const b of buildings) {
+          const v = b.visual.kind === 'procedural' ? (b.visual.variant ?? '') : '';
+          byVariant.set(v, (byVariant.get(v) ?? 0) + 1);
+          if (v === 'village_church') {
+            if (b.x < 0) churchL++;
+            else churchR++;
+          }
+        }
+        expect(churchL, `ch${ch} s${seed} church L <= 1`).toBeLessThanOrEqual(1);
+        expect(churchR, `ch${ch} s${seed} church R <= 1`).toBeLessThanOrEqual(1);
+
+        if (ch <= 2) {
+          expect(byVariant.get('village_timber_house') ?? 0, `ch${ch} no house2`).toBe(0);
+        } else {
+          expect(byVariant.get('village_timber_house') ?? 0, `ch${ch} house2 debut`).toBeGreaterThanOrEqual(1);
+        }
+        if (ch <= 3) {
+          expect(byVariant.get('village_church') ?? 0, `ch${ch} no church`).toBe(0);
+        } else {
+          expect(byVariant.get('village_church') ?? 0, `ch${ch} church debut`).toBeGreaterThanOrEqual(1);
+        }
+        if (ch <= 5) {
+          expect(byVariant.get('village_grand_chalet') ?? 0, `ch${ch} no chalet`).toBe(0);
+        } else {
+          expect(byVariant.get('village_grand_chalet') ?? 0, `ch${ch} chalet debut`).toBeGreaterThanOrEqual(1);
+        }
+
+        expect(byVariant.get('folk_log') ?? 0, `ch${ch} s${seed} folk_log`).toBeLessThanOrEqual(18);
+        expect(byVariant.get('village_cottage') ?? 0, `ch${ch} s${seed} cottage`).toBeLessThanOrEqual(14);
+        expect(byVariant.get('folk_aframe') ?? 0, `ch${ch} s${seed} aframe`).toBeLessThanOrEqual(12);
+        expect(byVariant.get('village_timber_house') ?? 0, `ch${ch} s${seed} timber`).toBeLessThanOrEqual(20);
+        expect(byVariant.get('village_grand_chalet') ?? 0, `ch${ch} s${seed} chalet`).toBeLessThanOrEqual(20);
+        expect(byVariant.get('village_church') ?? 0, `ch${ch} s${seed} church`).toBeLessThanOrEqual(4);
+
+        if (ch === 3 || ch === 6 || ch === 12) {
+          const nonChurch = buildings.length - (byVariant.get('village_church') ?? 0);
+          const grandCount =
+            (byVariant.get('village_timber_house') ?? 0) +
+            (byVariant.get('village_grand_chalet') ?? 0);
+          ratioByCh[ch] = (ratioByCh[ch] ?? 0) + grandCount / Math.max(1, nonChurch);
+        }
+
+        if (ch === 12) {
+          const minFrontS = Math.min(...buildings.map((b) => b.s));
+          expect(minFrontS, `ch12 s${seed} fills nearly entire stage`).toBeLessThanOrEqual(24.0);
+        }
+
+        // Pairwise building & spectator clearance checks on Ch 1, 3, 6, 12
+        if (ch === 1 || ch === 3 || ch === 6 || ch === 12) {
+          const nonBuildingProps = layout.landmarks.filter(
+            (lm) =>
+              lm.id.startsWith('mailbox_') ||
+              lm.id.startsWith('firewood_') ||
+              lm.id.startsWith('festive_pine_'),
+          );
+          for (let i = 0; i < buildings.length; i++) {
+            const a = buildings[i]!;
+            for (let j = i + 1; j < buildings.length; j++) {
+              const b = buildings[j]!;
+              expect(
+                Math.hypot(a.s - b.s, a.x - b.x),
+                `ch${ch} s${seed} ${a.id} vs ${b.id}`,
+              ).toBeGreaterThanOrEqual(7.0);
+            }
+          }
+          let behindCount = 0;
+          let frontCount = 0;
+          for (const spec of layout.spectators) {
+            const rail = spec.x < 0 ? layout.leftRail : layout.rightRail;
+            sampleGoalVillageRailSide(rail, spec.s, sample);
+            const isBehind = sample.active && (spec.x < 0 ? spec.x < sample.x : spec.x > sample.x);
+            if (isBehind) {
+              behindCount++;
+              for (const prop of nonBuildingProps) {
+                expect(
+                  Math.hypot(spec.s - prop.s, spec.x - prop.x),
+                  `ch${ch} s${seed} kid vs ${prop.id}`,
+                ).toBeGreaterThanOrEqual(1.3);
+              }
+            } else {
+              frontCount++;
+            }
+          }
+          expect(behindCount, `ch${ch} s${seed} behind kids`).toBeGreaterThan(frontCount);
+          expect(frontCount, `ch${ch} s${seed} front kids`).toBeGreaterThanOrEqual(1);
+        }
+      }
+
+      expect(countByCh.get(1), `s${seed} ch1 >= 6`).toBeGreaterThanOrEqual(6);
+      expect(countByCh.get(6), `s${seed} ch6 >= 16`).toBeGreaterThanOrEqual(16);
+      expect(countByCh.get(12), `s${seed} ch12 >= 30`).toBeGreaterThanOrEqual(30);
+      expect(countByCh.get(1)!).toBeLessThan(countByCh.get(3)!);
+      expect(countByCh.get(3)!).toBeLessThan(countByCh.get(6)!);
+      expect(countByCh.get(6)!).toBeLessThan(countByCh.get(12)!);
+    }
+
+    const avg3 = ratioByCh[3]! / seeds.length;
+    const avg6 = ratioByCh[6]! / seeds.length;
+    const avg12 = ratioByCh[12]! / seeds.length;
+    expect(avg6).toBeGreaterThan(avg3);
+    expect(avg12).toBeGreaterThan(avg6);
+    expect(avg12).toBeGreaterThanOrEqual(0.7);
   });
 
   it('exposes consistent shared camera clearance specs and hazard envelopes', () => {

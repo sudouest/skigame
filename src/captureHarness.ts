@@ -240,6 +240,9 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         applyAtmosphereAndFlags();
       }
 
+      if (spec.levelScore !== undefined) {
+        sim.setLevelScoreForQA(spec.levelScore, spec.deliveredCount);
+      }
       if (spec.carriedPresentsCount !== undefined) {
         sim.setCarriedPresentsCountForQA(spec.carriedPresentsCount);
       }
@@ -313,7 +316,11 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         // Dismiss any open Help / Settings modal from prior scenario
       }
       ui.resetRunState();
-      deps.syncUiForCapture(0);
+      const uiAdvance =
+        spec.uiAdvanceSec !== undefined && Number.isFinite(spec.uiAdvanceSec) && spec.uiAdvanceSec > 0
+          ? spec.uiAdvanceSec
+          : 0;
+      deps.syncUiForCapture(uiAdvance);
 
       if (spec.subpage === 'help') {
         const selector = targetOverlay === 'paused' ? '.sg-bookmark-help' : '.sg-help-btn';

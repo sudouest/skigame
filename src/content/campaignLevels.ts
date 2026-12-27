@@ -68,6 +68,8 @@ export interface GoalChoiceGateSpec {
 export interface GoalStageMotionTuning {
   readonly minCoastDecelMps2: number;
   readonly maxCoastDecelMps2: number;
+  readonly brakeEngageDecelMps2: number;
+  readonly minCoastApproachSpeedMps: number;
   readonly postTargetDecelMps2: number;
   readonly stopSnapSpeedMps: number;
   readonly glideTargetSpeedMps: number;
@@ -245,6 +247,8 @@ export const PUSH_OFF_TUNING: PushOffTuning = {
 export const GOAL_STAGE_MOTION_TUNING: GoalStageMotionTuning = {
   minCoastDecelMps2: 4.2,
   maxCoastDecelMps2: 14.5,
+  brakeEngageDecelMps2: 8.5,
+  minCoastApproachSpeedMps: 10.5,
   postTargetDecelMps2: 9.0,
   stopSnapSpeedMps: 0.08,
   glideTargetSpeedMps: 11.5,
