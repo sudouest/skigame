@@ -25,6 +25,7 @@ import type { WorldContactSolver } from './physics/worldContactSolver';
 import { copySkierPose, type MutableSkierPose, type SkiPhysics } from './skiPhysics';
 import type { MountainSurfaceSampler } from './surfaceSampler';
 import type { TrailSegment } from './trailSegment';
+import { createSpurPeelOffRangeOut, findSpurPeelOffRange } from './trailSpine';
 import { DEFAULT_FORK_PRUNE_DISTANCE_M, type TrailWindow } from './trailWindow';
 import {
   evaluateAngelCameraWeight,
@@ -607,6 +608,8 @@ function getDefaultFeatureOffsetM(feature: QASeekFeature): number {
   }
 }
 
+const QA_SPUR_PEEL_SCRATCH = createSpurPeelOffRangeOut();
+
 function collectActiveSegmentsForQA(trailWindow: TrailWindow): TrailSegment[] {
   const segs: TrailSegment[] = [trailWindow.curr];
   if (trailWindow.nextLeft) segs.push(trailWindow.nextLeft);
@@ -666,10 +669,11 @@ function findFeatureInActiveWindow(
         );
         return { seg: spur, s: insideS, x: 0 };
       }
+      const peel = findSpurPeelOffRange(spur.spine, QA_SPUR_PEEL_SCRATCH);
       return {
         seg,
-        s: Math.max(12, spur.parentStartS - 18),
-        x: spur.spine.sideSpurSideSign * 3.5,
+        s: Math.max(12, peel.entryPeelParentS - 22),
+        x: spur.spine.sideSpurSideSign * Math.min(5.0, peel.entryPeelParentHw * 0.4),
       };
     }
     if (sp.pisteFeatureKind === 'halfpipe') {

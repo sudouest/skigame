@@ -19,6 +19,8 @@ import { SkiSimulation } from '../skiSimulation';
 import {
   computeHalfpipeCadence,
   createConvergentSideSpurPolyline,
+  createSpurPeelOffRangeOut,
+  findSpurPeelOffRange,
   HALFPIPE_FLOOR_HALF_W_M,
   SIDE_SPUR_MAX_CURVATURE_RATIO,
   SIDE_SPUR_MAX_PITCH_RAD,
@@ -900,8 +902,9 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       expect(beacon!.visual.variant).toBe('trailhead');
     }
     expect(beacon!.yawPolicy).toBe('none');
+    const peel = findSpurPeelOffRange(spur.spine);
     const entryFrame = createSpineFrameOut();
-    parent.sampleSpineFrame(spur.parentStartS, entryFrame);
+    parent.sampleSpineFrame(Math.max(spur.parentStartS, peel.entryPeelParentS - 8.0), entryFrame);
     expect(beacon!.yawRad).toBeCloseTo(entryFrame.yawRad + 0.45, 5);
 
     // Phase-locked treeHalfpipe choreography: unified ~54-58 m cadence, sweeping 32 m wall arcs,
@@ -931,7 +934,9 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       spur.projectXZ(st.entities.slalomGates.posX[i]!, st.entities.slalomGates.posZ[i]!, proj);
       if (proj.s < spur.spine.featureStartS || proj.s > spur.spine.featureEndS) continue;
       if (st.entities.slalomGates.markerStyle[i] === 1) {
-        copingS.push(proj.s);
+        if (st.entities.slalomGates.halfWidth[i]! > 6.0) {
+          copingS.push(proj.s);
+        }
       } else {
         expect(st.entities.slalomGates.halfWidth[i]!).toBeCloseTo(2.8, 4);
         tiltedWallGates++;
@@ -1054,5 +1059,168 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     expect(passedWallGates).toBeGreaterThanOrEqual(2);
 
     sim.dispose();
+  });
+
+  it('keeps 100% of SideSpur blue marker poles strictly outside the parent trail and anchors lantern + breadcrumbs to the real peel-off mouth across seeds and themes', () => {
+    const cases: ReadonlyArray<{
+      seed: number;
+      stageId: string;
+      theme: SideSpurTheme;
+      sideSign?: -1 | 1;
+    }> = [
+      { seed: 1042, stageId: 'sunny-blue', theme: 'powderGully', sideSign: 1 },
+      { seed: 1042, stageId: 'sunny-blue', theme: 'powderGully', sideSign: -1 },
+      { seed: 2048, stageId: 'granite-gorge', theme: 'treeHalfpipe', sideSign: 1 },
+      { seed: 2048, stageId: 'granite-gorge', theme: 'powderGully', sideSign: -1 },
+      { seed: 3141, stageId: 'sunny-blue', theme: 'treeHalfpipe', sideSign: 1 },
+      { seed: 3141, stageId: 'sunny-blue', theme: 'treeHalfpipe', sideSign: -1 },
+      { seed: 4096, stageId: 'powder-bowl', theme: 'treeHalfpipe', sideSign: 1 },
+      { seed: 4096, stageId: 'powder-bowl', theme: 'powderGully', sideSign: 1 },
+      { seed: 1042, stageId: 'blizzard-ridge', theme: 'treeHalfpipe' },
+      { seed: 1042, stageId: 'blizzard-ridge', theme: 'powderGully' },
+      { seed: 2048, stageId: 'icy-black', theme: 'treeHalfpipe' },
+      { seed: 2048, stageId: 'icy-black', theme: 'powderGully' },
+    ];
+
+    const peelOut = createSpurPeelOffRangeOut();
+    const parentProj = createSpineProjectionOut();
+    const spurProj = createSpineProjectionOut();
+    const overlap = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
+
+    for (const c of cases) {
+      const sim = new SkiSimulation({
+        seed: c.seed,
+        startStageId: c.stageId,
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(c.seed, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: c.stageId,
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: {
+          kind: 'sideSpur',
+          spurTheme: c.theme,
+          sideSign: c.sideSign,
+        },
+      });
+
+      const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
+      const parent = tw.curr;
+      const spur = parent.sideSpurs[0]!;
+      const label = `seed=${c.seed} stage=${c.stageId} theme=${c.theme} side=${c.sideSign ?? 'auto'}`;
+      expect(spur, label).toBeDefined();
+      const sideSign: -1 | 1 = spur.spine.sideSpurSideSign < 0 ? -1 : 1;
+
+      const peel = findSpurPeelOffRange(spur.spine, peelOut);
+      expect(peel).toBe(peelOut);
+      expect(peel.entryPeelS, label).toBeGreaterThan(0);
+      expect(peel.exitRejoinS, label).toBeGreaterThan(peel.entryPeelS + 20);
+
+      const st = sim.getState();
+      const gates = st.entities.slalomGates;
+      let blueGateCount = 0;
+      const copingS: number[] = [];
+      for (let i = 0; i < gates.count; i++) {
+        if (gates.segmentIds[i] !== spur.id || gates.markerStyle[i] !== 1) continue;
+        blueGateCount++;
+        const gx = gates.posX[i]!;
+        const gz = gates.posZ[i]!;
+        const yaw = gates.yawRad[i]!;
+        const hw = gates.halfWidth[i]!;
+        if (hw > 6.0) {
+          spur.projectXZ(gx, gz, spurProj);
+          copingS.push(spurProj.s);
+        }
+
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        const leftWx = gx - cosY * hw;
+        const leftWz = gz + sinY * hw;
+        const rightWx = gx + cosY * hw;
+        const rightWz = gz - sinY * hw;
+
+        parent.projectXZ(leftWx, leftWz, parentProj);
+        expect(
+          Math.abs(parentProj.signedX),
+          `${label} gate#${i} left pole encroaches parent corridor`,
+        ).toBeGreaterThan(parentProj.halfWidth + 1.4);
+
+        parent.projectXZ(rightWx, rightWz, parentProj);
+        expect(
+          Math.abs(parentProj.signedX),
+          `${label} gate#${i} right pole encroaches parent corridor`,
+        ).toBeGreaterThan(parentProj.halfWidth + 1.4);
+      }
+
+      // Every spur emits at least its entry + exit mouth blue marker pairs; treeHalfpipe adds coping pairs
+      expect(blueGateCount, `${label} blueGateCount`).toBeGreaterThanOrEqual(2);
+      if (c.theme === 'treeHalfpipe') {
+        copingS.sort((a, b) => a - b);
+        expect(copingS.length, `${label} copingCount`).toBeGreaterThanOrEqual(5);
+        for (let k = 1; k < copingS.length; k++) {
+          const spacing = copingS[k]! - copingS[k - 1]!;
+          expect(spacing, `${label} coping spacing`).toBeGreaterThanOrEqual(22);
+          expect(spacing, `${label} coping spacing`).toBeLessThanOrEqual(26);
+        }
+      }
+
+      // Directional trailhead wooden arrow lantern sits at the outer main-trail edge near peel-off
+      const beacon = spur.landmarks.find((lm) => lm.id === `spur_beacon_${spur.id}`);
+      expect(beacon, `${label} beacon`).toBeDefined();
+      parent.projectXZ(beacon!.worldX, beacon!.worldZ, parentProj);
+      const expectedLanternParentS = Math.max(spur.parentStartS, peel.entryPeelParentS - 8.0);
+      expect(Math.abs(parentProj.s - expectedLanternParentS), `${label} lantern parentS`).toBeLessThan(2.5);
+      expect(parentProj.signedX * sideSign, `${label} lantern outer edge`).toBeGreaterThan(
+        parentProj.halfWidth + 0.5,
+      );
+      expect(parentProj.signedX * sideSign, `${label} lantern near edge`).toBeLessThan(
+        parentProj.halfWidth + 2.0,
+      );
+
+      // First 3 entry breadcrumb gifts sit around [peel.entryPeelS - 4, +5, +14], near real peel-off mouth
+      const spurGifts: Array<{ s: number; x: number; z: number }> = [];
+      for (let i = 0; i < st.entities.presents.count; i++) {
+        if (st.entities.presents.segmentIds[i] !== spur.id) continue;
+        const px = st.entities.presents.posX[i]!;
+        const pz = st.entities.presents.posZ[i]!;
+        spur.projectXZ(px, pz, spurProj);
+        spurGifts.push({ s: spurProj.s, x: px, z: pz });
+      }
+      spurGifts.sort((a, b) => a.s - b.s);
+      expect(spurGifts.length, `${label} spur gifts`).toBeGreaterThanOrEqual(3);
+      for (let k = 0; k < 3; k++) {
+        const gift = spurGifts[k]!;
+        const expectedOffset = k === 0 ? -4 : k === 1 ? 5 : 14;
+        const expectedS = clamp(peel.entryPeelS + expectedOffset, 4, Math.max(4, spur.length - 24));
+        expect(Math.abs(gift.s - expectedS), `${label} crumb#${k} s`).toBeLessThan(1.5);
+        expect(spur.spine.sampleOverlapInfo(gift.s, overlap)).toBe(true);
+        // Never down the center of the main trail: |parentD| is near parentHw (at least parentHw * 0.5)
+        expect(Math.abs(overlap.parentD), `${label} crumb#${k} |parentD|`).toBeGreaterThan(
+          Math.max(4.0, overlap.parentHw * 0.5),
+        );
+        parent.projectXZ(gift.x, gift.z, parentProj);
+        expect(parentProj.signedX * sideSign, `${label} crumb#${k} parent signedX`).toBeGreaterThan(
+          Math.max(4.0, parentProj.halfWidth * 0.5),
+        );
+      }
+
+      // QA seek for non-startInsideSpur lands upstream of real peel-off mouth on the main trail
+      expect(sim.seekFeatureForQA('terrain-feature'), `${label} QA seek`).toBe(true);
+      const afterSeek = sim.getState();
+      parent.projectXZ(afterSeek.currSkier.posX, afterSeek.currSkier.posZ, parentProj);
+      expect(
+        Math.abs(parentProj.s - Math.max(12, peel.entryPeelParentS - 22)),
+        `${label} QA s`,
+      ).toBeLessThan(2.5);
+      expect(
+        Math.abs(parentProj.signedX - sideSign * Math.min(5.0, peel.entryPeelParentHw * 0.4)),
+        `${label} QA signedX`,
+      ).toBeLessThan(1.5);
+
+      sim.dispose();
+    }
   });
 });

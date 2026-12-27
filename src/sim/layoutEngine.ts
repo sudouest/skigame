@@ -74,8 +74,11 @@ import {
   computeHalfpipeFraming,
   createHalfpipeCadenceOut,
   createHalfpipeFramingOut,
+  createSpurPeelOffRangeOut,
+  findSpurPeelOffRange,
   type HalfpipeCadenceOut,
   type HalfpipeFramingOut,
+  type SpurPeelOffRangeOut,
 } from './trailSpine';
 
 export interface LayoutBakeResult {
@@ -292,6 +295,7 @@ export class LayoutEngine {
     parentHw: 0,
     spurHw: 0,
   };
+  private readonly spurPeelScratch: SpurPeelOffRangeOut = createSpurPeelOffRangeOut();
   private readonly arcProjScratch: SpineProjectionOut = createSpineProjectionOut();
   private readonly scratchPlacement = {
     posX: 0,
@@ -1224,6 +1228,47 @@ export class LayoutEngine {
     );
   }
 
+  private isPoleClearOfParent(
+    parentSpine: SpineView | null,
+    wx: number,
+    wz: number,
+    marginM = 1.5,
+  ): boolean {
+    if (parentSpine === null) return true;
+    parentSpine.projectXZ(wx, wz, this.arcProjScratch);
+    return Math.abs(this.arcProjScratch.signedX) > this.arcProjScratch.halfWidth + marginM;
+  }
+
+  private areGatePolesClearOfParent(
+    spur: TrailSegment,
+    parentSpine: SpineView | null,
+    s: number,
+    gx: number,
+    gz: number,
+    yawRad: number,
+    halfWidth: number,
+    marginM = 1.5,
+  ): boolean {
+    if (spur.spine.sampleOverlapInfo(s, this.overlapInfoScratch)) {
+      if (
+        Math.abs(this.overlapInfoScratch.parentD) <
+        this.overlapInfoScratch.parentHw + halfWidth + marginM - 0.5
+      ) {
+        return false;
+      }
+    }
+    const cosY = Math.cos(yawRad);
+    const sinY = Math.sin(yawRad);
+    const leftWx = gx - cosY * halfWidth;
+    const leftWz = gz + sinY * halfWidth;
+    const rightWx = gx + cosY * halfWidth;
+    const rightWz = gz - sinY * halfWidth;
+    return (
+      this.isPoleClearOfParent(parentSpine, leftWx, leftWz, marginM) &&
+      this.isPoleClearOfParent(parentSpine, rightWx, rightWz, marginM)
+    );
+  }
+
   private bakeSideSpur(
     spur: TrailSegment,
     pools: EntityPools,
@@ -1243,49 +1288,38 @@ export class LayoutEngine {
     let slalomGateCount = 0;
 
     const sideSign: -1 | 1 = spur.spine.sideSpurSideSign < 0 ? -1 : 1;
+    let parentSpine: SpineView | null = null;
+    if (segSpines !== undefined && spur.parentSegmentId !== null) {
+      for (let i = 0; i < segSpines.length; i++) {
+        if (segSpines[i]!.id === spur.parentSegmentId) {
+          parentSpine = segSpines[i]!;
+          break;
+        }
+      }
+    }
+    const peel = findSpurPeelOffRange(spur.spine, this.spurPeelScratch);
 
-    // 1. Entrance beacon at parentStartS - 6 m on the spur-side edge of the parent trail
-    spur.sampleSpineFrame(0, this.scratchFrame);
-    const hasOverlapStart = spur.spine.sampleOverlapInfo(0, this.overlapInfoScratch);
-    const parentStartHw = hasOverlapStart ? this.overlapInfoScratch.parentHw : 14.0;
-    const f0Yaw = this.scratchFrame.yawRad;
-    const f0FwdX = -Math.sin(f0Yaw);
-    const f0FwdZ = -Math.cos(f0Yaw);
-    const f0RightX = Math.cos(f0Yaw);
-    const f0RightZ = -Math.sin(f0Yaw);
-
-    const beaconBackM = 6.0;
-    const beaconBaseX = this.scratchFrame.posX - f0FwdX * beaconBackM;
-    const beaconBaseZ = this.scratchFrame.posZ - f0FwdZ * beaconBackM;
-    const beaconEdgeX = sideSign * Math.max(4.0, parentStartHw - 2.4);
-    const beaconWx = beaconBaseX + beaconEdgeX * f0RightX;
-    const beaconWz = beaconBaseZ + beaconEdgeX * f0RightZ;
-    const beaconWy = mountainField
-      ? mountainField.evaluateHeight(beaconWx, beaconWz, segSpines)
-      : this.scratchFrame.posY;
-    const beaconYaw = f0Yaw - sideSign * 0.34;
-    this.addSlalomGateWithPoleHeights(
-      spur,
-      pools,
-      0,
-      beaconEdgeX,
-      beaconWx,
-      beaconWy,
-      beaconWz,
-      beaconYaw,
-      3.0,
-      0,
-      1,
-      mountainField,
-      segSpines,
-    );
-
-    // Directional trailhead wooden arrow lantern post on outer spur-side edge at parentStartS - 6 m
-    // (yawPolicy='none' with yawRad = f0Yaw + sideSign * 0.45 aims the wooden arrow INTO the side spur
-    // while setSideFacing(lm.x) overhangs the warm hanging lantern inward over the main trail).
-    const lanternEdgeX = sideSign * (parentStartHw + 0.9);
-    const lanternWx = beaconBaseX + lanternEdgeX * f0RightX;
-    const lanternWz = beaconBaseZ + lanternEdgeX * f0RightZ;
+    // 1. Directional trailhead wooden arrow lantern post anchored to the real peel-off point
+    // (yawPolicy='none' with yawRad = frameYaw + sideSign * 0.45 aims the wooden arrow INTO the
+    // side spur while setSideFacing(lm.x) overhangs the warm hanging lantern inward over the main trail).
+    const lanternSpurS = Math.max(0, peel.entryPeelS - 8.0);
+    const lanternParentS = Math.max(spur.parentStartS, peel.entryPeelParentS - 8.0);
+    let lanternParentHw = peel.entryPeelParentHw;
+    if (parentSpine !== null) {
+      parentSpine.sampleSpineFrame(lanternParentS, this.scratchFrame);
+      lanternParentHw = this.scratchFrame.halfWidth;
+    } else {
+      spur.sampleSpineFrame(lanternSpurS, this.scratchFrame);
+      if (spur.spine.sampleOverlapInfo(lanternSpurS, this.overlapInfoScratch)) {
+        lanternParentHw = this.overlapInfoScratch.parentHw;
+      }
+    }
+    const frameYaw = this.scratchFrame.yawRad;
+    const frameRightX = Math.cos(frameYaw);
+    const frameRightZ = -Math.sin(frameYaw);
+    const lanternEdgeX = sideSign * (lanternParentHw + 0.9);
+    const lanternWx = this.scratchFrame.posX + lanternEdgeX * frameRightX;
+    const lanternWz = this.scratchFrame.posZ + lanternEdgeX * frameRightZ;
     const lanternWy = mountainField
       ? mountainField.evaluateHeight(lanternWx, lanternWz, segSpines)
       : this.scratchFrame.posY;
@@ -1293,12 +1327,12 @@ export class LayoutEngine {
       id: `spur_beacon_${spur.id}`,
       kind: 'deliveryLandmark',
       segmentId: spur.id,
-      s: 0,
+      s: lanternSpurS,
       x: lanternEdgeX,
       worldX: lanternWx,
       worldY: lanternWy,
       worldZ: lanternWz,
-      yawRad: f0Yaw + sideSign * 0.45,
+      yawRad: frameYaw + sideSign * 0.45,
       clearanceRadius: 3.4,
       visual: {
         kind: 'procedural',
@@ -1312,49 +1346,88 @@ export class LayoutEngine {
       segmentSeed: spur.seed,
     });
 
-    // Entry mouth framing pennant pair (s = 14 m) & rejoin exit pennant pair (s = length - 16 m)
-    const entryMouthS = Math.min(14, spur.length * 0.15);
-    spur.sampleSpineFrame(entryMouthS, this.scratchFrame);
-    this.samplePlacementSurface(spur, entryMouthS, 0, mountainField, false, segSpines);
-    this.addSlalomGateWithPoleHeights(
-      spur,
-      pools,
-      entryMouthS,
-      0,
-      this.scratchPlacement.posX,
-      this.scratchPlacement.posY,
-      this.scratchPlacement.posZ,
-      this.scratchFrame.yawRad,
-      Math.min(4.2, this.scratchFrame.halfWidth * 0.52),
-      1,
-      1,
-      mountainField,
-      segSpines,
-    );
+    // Entry mouth framing pennant pair (markerStyle = 1) strictly once BOTH poles clear parent by >= 1.5 m
+    let entryMouthS = peel.entryPeelS;
+    const entryMouthMaxS = spur.length * 0.45;
+    for (let s = peel.entryPeelS; s <= entryMouthMaxS; s += 1.0) {
+      spur.sampleSpineFrame(s, this.scratchFrame);
+      const mouthHalfW = Math.min(4.2, this.scratchFrame.halfWidth * 0.52);
+      if (
+        this.areGatePolesClearOfParent(
+          spur,
+          parentSpine,
+          s,
+          this.scratchFrame.posX,
+          this.scratchFrame.posZ,
+          this.scratchFrame.yawRad,
+          mouthHalfW,
+          1.5,
+        )
+      ) {
+        entryMouthS = s;
+        this.samplePlacementSurface(spur, s, 0, mountainField, false, segSpines);
+        this.addSlalomGateWithPoleHeights(
+          spur,
+          pools,
+          s,
+          0,
+          this.scratchPlacement.posX,
+          this.scratchPlacement.posY,
+          this.scratchPlacement.posZ,
+          this.scratchFrame.yawRad,
+          mouthHalfW,
+          1,
+          1,
+          mountainField,
+          segSpines,
+        );
+        break;
+      }
+    }
 
-    const exitMouthS = Math.max(entryMouthS + 20, spur.length - 16);
-    spur.sampleSpineFrame(exitMouthS, this.scratchFrame);
-    this.samplePlacementSurface(spur, exitMouthS, 0, mountainField, false, segSpines);
-    this.addSlalomGateWithPoleHeights(
-      spur,
-      pools,
-      exitMouthS,
-      0,
-      this.scratchPlacement.posX,
-      this.scratchPlacement.posY,
-      this.scratchPlacement.posZ,
-      this.scratchFrame.yawRad,
-      Math.min(4.2, this.scratchFrame.halfWidth * 0.52),
-      0,
-      1,
-      mountainField,
-      segSpines,
-    );
+    // Rejoin exit framing pennant pair (markerStyle = 1) strictly once BOTH poles clear parent by >= 1.5 m
+    const exitMouthMinS = spur.length * 0.55;
+    for (let s = peel.exitRejoinS; s >= exitMouthMinS; s -= 1.0) {
+      if (s <= entryMouthS + 20) break;
+      spur.sampleSpineFrame(s, this.scratchFrame);
+      const mouthHalfW = Math.min(4.2, this.scratchFrame.halfWidth * 0.52);
+      if (
+        this.areGatePolesClearOfParent(
+          spur,
+          parentSpine,
+          s,
+          this.scratchFrame.posX,
+          this.scratchFrame.posZ,
+          this.scratchFrame.yawRad,
+          mouthHalfW,
+          1.5,
+        )
+      ) {
+        this.samplePlacementSurface(spur, s, 0, mountainField, false, segSpines);
+        this.addSlalomGateWithPoleHeights(
+          spur,
+          pools,
+          s,
+          0,
+          this.scratchPlacement.posX,
+          this.scratchPlacement.posY,
+          this.scratchPlacement.posZ,
+          this.scratchFrame.yawRad,
+          mouthHalfW,
+          0,
+          1,
+          mountainField,
+          segSpines,
+        );
+        break;
+      }
+    }
 
-    // 3 curved entry breadcrumb gifts beckoning skiers from the beacon into the spur mouth
-    const crumbSs = [7, 15, 23];
-    for (let i = 0; i < crumbSs.length; i++) {
-      const cs = crumbSs[i]!;
+    // 3 curved entry breadcrumb gifts beckoning skiers from the peel-off mouth into the spur
+    const maxCrumbS = Math.max(4, spur.length - 24);
+    for (let i = 0; i < 3; i++) {
+      const offsetS = i === 0 ? -4 : i === 1 ? 5 : 14;
+      const cs = clamp(peel.entryPeelS + offsetS, 4, maxCrumbS);
       if (cs >= spur.length - 20) break;
       spur.sampleSpineFrame(cs, this.scratchFrame);
       this.samplePlacementSurface(spur, cs, 0, mountainField, true, segSpines);
@@ -1373,15 +1446,6 @@ export class LayoutEngine {
     }
 
     // 2. Distinct pine-tree island separating main trail and spur where gap >= 4.5 m
-    let parentSpine: SpineView | null = null;
-    if (segSpines !== undefined && spur.parentSegmentId !== null) {
-      for (let i = 0; i < segSpines.length; i++) {
-        if (segSpines[i]!.id === spur.parentSegmentId) {
-          parentSpine = segSpines[i]!;
-          break;
-        }
-      }
-    }
     const pineDef = getHazardDef('pine_tree');
     if (pineDef) {
       const baseScale =
@@ -1495,6 +1559,7 @@ export class LayoutEngine {
         segSpines,
         spur.spine.difficultyOverrides,
         counts,
+        parentSpine,
       );
       hazardCount += counts.hazardCount;
       presentCount += counts.presentCount;
@@ -1587,6 +1652,7 @@ export class LayoutEngine {
       creatureCount: number;
       slalomGateCount: number;
     },
+    parentSpine: SpineView | null = null,
   ): void {
     const sStart = segment.spine.featureStartS;
     const sEnd = segment.spine.featureEndS;
@@ -1597,10 +1663,10 @@ export class LayoutEngine {
     const fullEndS = sEnd - rampM;
     if (fullEndS <= fullStartS + 12) return;
 
-    // 1. 3D Coping Marker Pennant Pairs (markerStyle = 1, wider-spaced ~24-28 m along wall apexes)
+    // 1. 3D Coping Marker Pennant Pairs (markerStyle = 1, wider-spaced ~24 m along wall apexes)
     let pennantIdx = 0;
     const pennantPad = segment.isSideSpur ? 14 : 18;
-    const pennantStep = segment.isSideSpur ? 26.0 : 24.0;
+    const pennantStep = 24.0;
     for (let s = sStart + pennantPad; s <= sEnd - (pennantPad - 2); s += pennantStep) {
       segment.sampleSpineFrame(s, this.scratchFrame);
       const framing = computeHalfpipeFraming(
@@ -1608,6 +1674,21 @@ export class LayoutEngine {
         this.halfpipeFramingScratch,
       );
       const pennantHalfW = framing.pipeOuterX + 0.45;
+      if (
+        segment.isSideSpur &&
+        !this.areGatePolesClearOfParent(
+          segment,
+          parentSpine,
+          s,
+          this.scratchFrame.posX,
+          this.scratchFrame.posZ,
+          this.scratchFrame.yawRad,
+          pennantHalfW,
+          1.5,
+        )
+      ) {
+        continue;
+      }
       this.samplePlacementSurface(segment, s, 0, mountainField, false, segSpines);
       this.addSlalomGateWithPoleHeights(
         segment,
@@ -2471,9 +2552,10 @@ export class LayoutEngine {
       const spur = spurs[i]!;
       const side = spur.spine.sideSpurSideSign;
       if (side === 0 || x * side < hw * 0.25) continue;
+      const peel = findSpurPeelOffRange(spur.spine, this.spurPeelScratch);
       if (
-        (s >= spur.parentStartS - 14 && s <= spur.parentStartS + 34) ||
-        (s >= spur.parentEndS - 34 && s <= spur.parentEndS + 14)
+        (s >= peel.entryPeelParentS - 18 && s <= peel.entryPeelParentS + 26) ||
+        (s >= peel.exitRejoinParentS - 26 && s <= peel.exitRejoinParentS + 18)
       ) {
         return true;
       }

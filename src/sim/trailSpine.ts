@@ -167,6 +167,100 @@ export function computeHalfpipeCadence(
   out.stationStepS = step;
   return out;
 }
+
+export interface SpurPeelOffRangeOut {
+  entryPeelS: number;
+  entryPeelParentS: number;
+  entryPeelParentHw: number;
+  exitRejoinS: number;
+  exitRejoinParentS: number;
+  exitRejoinParentHw: number;
+}
+
+export function createSpurPeelOffRangeOut(): SpurPeelOffRangeOut {
+  return {
+    entryPeelS: 0,
+    entryPeelParentS: 0,
+    entryPeelParentHw: 14.0,
+    exitRejoinS: 0,
+    exitRejoinParentS: 0,
+    exitRejoinParentHw: 14.0,
+  };
+}
+
+const SPUR_PEEL_OVERLAP_SCRATCH = {
+  parentS: 0.5,
+  parentD: 0.5,
+  parentHw: 14.0,
+  spurHw: 8.0,
+};
+
+/**
+ * Finds the entry peel-off (`entryPeelS`) and exit rejoin (`exitRejoinS`) arc-lengths along a
+ * convergent `SideSpur` where its centerline clears the inner main-trail core
+ * (`|parentD| >= max(4.0, parentHw - 3.5)`), together with the corresponding parent arc-lengths
+ * and half-widths. Pass a preallocated `out` scratch in hot paths for zero heap allocations.
+ */
+export function findSpurPeelOffRange(
+  spur: TrailSpine,
+  out: SpurPeelOffRangeOut = createSpurPeelOffRangeOut(),
+): SpurPeelOffRangeOut {
+  const overlap = SPUR_PEEL_OVERLAP_SCRATCH;
+  const len = spur.length;
+  const entryMaxS = len * 0.45;
+  let entryFound = false;
+  let entryPeelS = Math.min(14, len * 0.15);
+  let entryPeelParentS = spur.parentStartS;
+  let entryPeelParentHw = 14.0;
+
+  for (let s = 0; s <= entryMaxS; s += 1.0) {
+    if (!spur.sampleOverlapInfo(s, overlap)) {
+      break;
+    }
+    if (Math.abs(overlap.parentD) >= Math.max(4.0, overlap.parentHw - 3.5)) {
+      entryPeelS = s;
+      entryPeelParentS = overlap.parentS;
+      entryPeelParentHw = overlap.parentHw;
+      entryFound = true;
+      break;
+    }
+  }
+  if (!entryFound && spur.sampleOverlapInfo(entryPeelS, overlap)) {
+    entryPeelParentS = overlap.parentS;
+    entryPeelParentHw = overlap.parentHw;
+  }
+
+  const exitMinS = len * 0.55;
+  let exitFound = false;
+  let exitRejoinS = Math.max(entryPeelS + 20, len - 16);
+  let exitRejoinParentS = spur.parentEndS;
+  let exitRejoinParentHw = 14.0;
+
+  for (let s = len; s >= exitMinS; s -= 1.0) {
+    if (!spur.sampleOverlapInfo(s, overlap)) {
+      break;
+    }
+    if (Math.abs(overlap.parentD) >= Math.max(4.0, overlap.parentHw - 3.5)) {
+      exitRejoinS = s;
+      exitRejoinParentS = overlap.parentS;
+      exitRejoinParentHw = overlap.parentHw;
+      exitFound = true;
+      break;
+    }
+  }
+  if (!exitFound && spur.sampleOverlapInfo(exitRejoinS, overlap)) {
+    exitRejoinParentS = overlap.parentS;
+    exitRejoinParentHw = overlap.parentHw;
+  }
+
+  out.entryPeelS = entryPeelS;
+  out.entryPeelParentS = entryPeelParentS;
+  out.entryPeelParentHw = entryPeelParentHw;
+  out.exitRejoinS = exitRejoinS;
+  out.exitRejoinParentS = exitRejoinParentS;
+  out.exitRejoinParentHw = exitRejoinParentHw;
+  return out;
+}
 const SAFE_CURVATURE_RATIO = 0.395;
 const COARSE_STRIDE = 8;
 const AVOID_EVAL_STEP_M = 6;
