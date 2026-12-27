@@ -13,6 +13,7 @@ import {
   TERRAIN_FLAG_IN_CHASM,
   TERRAIN_FLAG_ON_PISTE,
 } from '../contracts';
+import { createCrevasseLipsOut, evaluateCrevasseLipsAtX } from '../crevasseFissure';
 import { CreaturePool, SlalomGatePool } from '../entityPools';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
@@ -439,7 +440,7 @@ describe('terrain geometry experiment spikes', () => {
     sim.dispose();
   });
 
-  it('classifies snowBridge gorge walls as rock chasm cutouts, tight ice floor as on-piste chasm, and halfpipe walls as snow', () => {
+  it('carves a jagged V-throated glacial crevasse slicing through both flanks with bridge/jump lip locks and keeps halfpipe walls as snow', () => {
     const bridgeSp = makeSpine('sunny-blue', 3072, {
       kind: 'snowBridge',
       offsetX: -4.8,
@@ -449,20 +450,45 @@ describe('terrain geometry experiment spikes', () => {
     const frame = createSpineFrameOut();
     const sample = createMountainSampleOut();
     const col = createMountainColumnOut();
+    const cell1x1 = createTerrainGridSampleOut(1, 1);
 
-    // Gorge walls (lead s=74.5 and exit s=96.5): rock cutout, off-piste material, inside chasm
+    // 1. Verify jagged fractured lip variation in open gorge while anchoring bridge abutment & jump kicker footprints
+    const cc = bridgeSp.crevasseCutout!;
+    expect(cc).toBeDefined();
+    const lipsA = createCrevasseLipsOut();
+    const lipsB = createCrevasseLipsOut();
+    const leadSamples: number[] = [];
+    for (let dx = -24; dx <= 24; dx += 1) {
+      evaluateCrevasseLipsAtX(cc, dx, lipsA);
+      leadSamples.push(lipsA.dsLead);
+    }
+    const leadSpread = Math.max(...leadSamples) - Math.min(...leadSamples);
+    expect(leadSpread).toBeGreaterThan(2.5);
+    // Bridge abutment footprint stays snugly locked near ±(halfSpanS - 0.55)
+    evaluateCrevasseLipsAtX(cc, cc.bridgeOffsetX, lipsA);
+    evaluateCrevasseLipsAtX(cc, cc.bridgeOffsetX + 2.0, lipsB);
+    expect(Math.abs(lipsA.dsLead - (-cc.halfSpanS + 0.55))).toBeLessThan(0.5);
+    expect(Math.abs(lipsA.dsExit - (cc.halfSpanS - 0.55))).toBeLessThan(0.5);
+    expect(Math.abs(lipsB.dsLead - (-cc.halfSpanS + 0.55))).toBeLessThan(0.5);
+    // Jump kicker lip stays downstream of ramp launch edge (dsLead >= -halfSpanS + 0.9)
+    evaluateCrevasseLipsAtX(cc, cc.jumpX, lipsA);
+    expect(lipsA.dsLead).toBeGreaterThanOrEqual(-cc.halfSpanS + 0.9);
+
+    // 2. Steep glacial ice walls (lead s=74.5 and exit s=96.5): off-piste chasm with iceWeight > 0.85
     for (const wallS of [74.5, 96.5]) {
       bridgeSp.sampleSpineFrame(wallS, frame);
       bridgeField.evaluate(frame.posX, frame.posZ, sample);
       bridgeField.evaluateColumn(frame.posX, frame.posZ, col);
+      bridgeField.sampleColumnGrid(frame.posX, frame.posZ, 1, 1, 0.5, 0, cell1x1, true);
       expect(sample.onPiste, `wall s=${wallS} onPiste`).toBe(false);
       expect(sample.pisteWeight, `wall s=${wallS} pisteWeight`).toBeLessThan(0.05);
       expect(sample.normalY, `wall s=${wallS} normalY`).toBeLessThan(0.72);
-      expect(sample.surfaceType, `wall s=${wallS} surfaceType`).toBe('rock');
       expect(sample.inChasmZone, `wall s=${wallS} inChasmZone`).toBe(true);
       expect(sample.chasmWipeoutDepth, `wall s=${wallS} chasmWipeoutDepth`).toBeGreaterThanOrEqual(9);
       expect(sample.chasmDepthBelowSpine, `wall s=${wallS} depthBelowSpine`).toBeGreaterThan(2);
-      // Verify evaluateColumn (general finalizeColumnMetadata path) matches isFull fast path
+      expect(cell1x1.iceWeight[0]!, `wall s=${wallS} iceWeight`).toBeGreaterThan(0.85);
+      expect(cell1x1.pisteWeight[0]!, `wall s=${wallS} grid pisteWeight`).toBeLessThan(0.05);
+      // Verify evaluateColumn matches evaluate
       expect(col.onPiste).toBe(sample.onPiste);
       expect(col.pisteWeight).toBeCloseTo(sample.pisteWeight, 5);
       expect(col.inChasmZone).toBe(sample.inChasmZone);
@@ -472,41 +498,48 @@ describe('terrain geometry experiment spikes', () => {
       expect(col.chasmDepthBelowSpine).toBeGreaterThan(2);
     }
 
-    // Gorge rim lip (s=72.2): inChasmZone=true prevents floating scenery trees, but chasmWipeoutDepth=0 avoids premature wipeout
-    bridgeSp.sampleSpineFrame(72.2, frame);
-    bridgeField.evaluate(frame.posX, frame.posZ, sample);
-    expect(sample.inChasmZone).toBe(true);
-    expect(sample.chasmWipeoutDepth).toBe(0);
-
-    // Tight turquoise ice basin floor (s=85, plus boundary check at 78.5..92.5)
-    bridgeSp.sampleSpineFrame(85, frame);
+    // 3. Deep narrow V-throat (s=86): far deeper than the legacy -11.5m flat floor, glacial ice wall encoded
+    bridgeSp.sampleSpineFrame(86, frame);
     bridgeField.evaluate(frame.posX, frame.posZ, sample);
     bridgeField.evaluateColumn(frame.posX, frame.posZ, col);
-    expect(sample.onPiste).toBe(true);
-    expect(sample.pisteWeight).toBeCloseTo(1, 4);
-    expect(sample.surfaceType).toBe('ice');
-    expect(sample.normalY).toBeGreaterThan(0.9);
+    bridgeField.sampleColumnGrid(frame.posX, frame.posZ, 1, 1, 0.5, 0, cell1x1, true);
+    expect(sample.onPiste).toBe(false);
+    expect(sample.pisteWeight).toBeLessThan(0.05);
     expect(sample.inChasmZone).toBe(true);
     expect(sample.chasmWipeoutDepth).toBeGreaterThanOrEqual(9);
-    expect(sample.chasmDepthBelowSpine).toBeGreaterThan(10);
-    expect(col.onPiste).toBe(true);
+    expect(sample.chasmDepthBelowSpine).toBeGreaterThan(22);
+    expect(cell1x1.iceWeight[0]!).toBeGreaterThan(0.85);
     expect(col.inChasmZone).toBe(true);
     expect(col.chasmWipeoutDepth).toBe(sample.chasmWipeoutDepth);
 
-    expect(bridgeSp.evaluatePisteSurface(78.0, 0)).not.toBe('ice');
-    expect(bridgeSp.evaluatePisteSurface(78.5, 0)).toBe('ice');
-    expect(bridgeSp.evaluatePisteSurface(92.5, 0)).toBe('ice');
-    expect(bridgeSp.evaluatePisteSurface(93.0, 0)).not.toBe('ice');
+    // 4. Cross-flank fissure carving beyond ±halfWidth (zero bathtub end-caps) and clean far taper past ±78m
+    for (const side of [-1, 1] as const) {
+      for (const extraX of [8, 20]) {
+        const dx = side * (frame.halfWidth + extraX);
+        evaluateCrevasseLipsAtX(cc, dx, lipsA);
+        const midDs = 0.5 * (lipsA.dsLead + lipsA.dsExit);
+        const wx = cc.originX + cc.fwdX * midDs + cc.rightX * dx;
+        const wz = cc.originZ + cc.fwdZ * midDs + cc.rightZ * dx;
+        const expectedSpineY = cc.originY + midDs * cc.pitchSlope;
+        const minDropBelowSpine = extraX === 8 ? 14 : 8;
+        bridgeField.evaluate(wx, wz, sample);
+        bridgeField.sampleColumnGrid(wx, wz, 1, 1, 0.5, 0, cell1x1, true);
+        expect(sample.heightY, `flank dx=${dx.toFixed(1)}`).toBeLessThan(
+          expectedSpineY - minDropBelowSpine,
+        );
+        expect(sample.inChasmZone, `flank dx=${dx.toFixed(1)} chasm`).toBe(true);
+        expect(cell1x1.iceWeight[0]!, `flank dx=${dx.toFixed(1)} iceWeight`).toBeGreaterThan(0.85);
+      }
+      const farDx = side * 78;
+      const wxFar = cc.originX + cc.rightX * farDx;
+      const wzFar = cc.originZ + cc.rightZ * farDx;
+      bridgeField.evaluate(wxFar, wzFar, sample);
+      bridgeField.sampleColumnGrid(wxFar, wzFar, 1, 1, 0.5, 0, cell1x1, true);
+      expect(sample.inChasmZone, `far dx=${farDx} chasm`).toBe(false);
+      expect(cell1x1.iceWeight[0]!, `far dx=${farDx} iceWeight`).toBe(0);
+    }
 
-    // Organic glacial creek shoreline rounds off boxy rectangular corners at |x| -> hw
-    bridgeSp.sampleSpineFrame(85, frame);
-    const cornerX = frame.halfWidth - 1.2;
-    expect(bridgeSp.evaluatePisteSurface(78.5, cornerX)).not.toBe('ice');
-    expect(bridgeSp.evaluatePisteSurface(78.5, -cornerX)).not.toBe('ice');
-    expect(bridgeSp.evaluatePisteSurface(92.5, cornerX)).not.toBe('ice');
-    expect(bridgeSp.evaluatePisteSurface(92.5, -cornerX)).not.toBe('ice');
-
-    // Approaches outside gorge remain normal on-piste non-chasm snow
+    // 5. Approaches outside crevasse remain normal on-piste non-chasm snow
     for (const flatS of [60, 110]) {
       bridgeSp.sampleSpineFrame(flatS, frame);
       bridgeField.evaluate(frame.posX, frame.posZ, sample);
@@ -517,7 +550,7 @@ describe('terrain geometry experiment spikes', () => {
       expect(sample.surfaceType).toBe('packed');
     }
 
-    // Halfpipe snow walls stay 100% on-piste non-rock snow
+    // 6. Halfpipe snow walls stay 100% on-piste non-rock snow
     const pipeSp = makeSpine('sunny-blue', 1042, { kind: 'halfpipe' });
     const pipeField = makeField(pipeSp);
     for (let s = 40; s <= 160; s += 20) {
@@ -533,7 +566,7 @@ describe('terrain geometry experiment spikes', () => {
     }
   });
 
-  it('maintains bit-for-bit 1D Z-strip TerrainStripEvaluator vs MountainField.evaluate() parity across snowBridge s in [60, 110]', () => {
+  it('maintains 1D Z-strip TerrainStripEvaluator vs MountainField parity and 128m rebase invariance across snowBridge flanks', () => {
     const sp = makeSpine('sunny-blue', 3072, {
       kind: 'snowBridge',
       offsetX: -4.8,
@@ -552,14 +585,16 @@ describe('terrain geometry experiment spikes', () => {
     const rows = Math.min(256, zMax - zMin + 1);
     const stepM = 1.0;
     const strip = createTerrainGridSampleOut(1, rows);
+    const cell1x1 = createTerrainGridSampleOut(1, 1);
     const sample = createMountainSampleOut();
 
-    // Test both interior isFull strip (centerline) and outer-shoulder general-path strip
-    const xOffsets = [0, frame85.halfWidth + 3.5];
+    // Test centerline, shoulder, and deep carved flank strip
+    const xOffsets = [0, frame85.halfWidth + 3.5, frame85.halfWidth + 18.0];
     let sawCenterWall = false;
-    let sawCenterIce = false;
+    let sawCenterThroatIce = false;
     let sawCenterApproach = false;
     let sawShoulderChasm = false;
+    let sawFlankCrevasseIce = false;
 
     for (const xOff of xOffsets) {
       const stripWx = Math.round(frame85.posX + xOff * frame85.rightX);
@@ -583,34 +618,76 @@ describe('terrain geometry experiment spikes', () => {
           sample.pisteWeight,
           4,
         );
-        const expectedIce = sample.pisteSurfaceType === 'ice' ? sample.pisteWeight : 0;
-        expect(strip.iceWeight[r]!, `xOff=${xOff} s=${sample.nearestS.toFixed(1)} iceW`).toBeCloseTo(
-          expectedIce,
-          4,
-        );
         const heightTol = xOff === 0 ? 0.01 : 0.15;
         expect(Math.abs(strip.heights[r]! - sample.heightY)).toBeLessThan(heightTol);
 
+        // Cross-check strip iceWeight directly against 2D sampleColumnGrid path
+        if (stripInChasm || strip.iceWeight[r]! > 0) {
+          field.sampleColumnGrid(stripWx, wz, 1, 1, 0.5, 0, cell1x1, true);
+          expect(strip.iceWeight[r]!, `xOff=${xOff} s=${sample.nearestS.toFixed(1)} iceW`).toBeCloseTo(
+            cell1x1.iceWeight[0]!,
+            4,
+          );
+        }
+
         if (xOff === 0) {
-          if (!sample.onPiste && sample.inChasmZone && sample.surfaceType === 'rock') {
+          if (!sample.onPiste && sample.inChasmZone && sample.normalY < 0.72) {
             sawCenterWall = true;
           }
-          if (sample.onPiste && sample.inChasmZone && sample.surfaceType === 'ice') {
-            sawCenterIce = true;
+          if (sample.inChasmZone && sample.chasmDepthBelowSpine > 20 && strip.iceWeight[r]! > 0.85) {
+            sawCenterThroatIce = true;
           }
           if (sample.onPiste && !sample.inChasmZone) {
             sawCenterApproach = true;
           }
-        } else if (sample.inChasmZone && !sample.onPiste && sample.pisteWeight < 0.5) {
-          sawShoulderChasm = true;
+        } else if (xOff < frame85.halfWidth + 10) {
+          if (sample.inChasmZone && !sample.onPiste && sample.pisteWeight < 0.5) {
+            sawShoulderChasm = true;
+          }
+        } else if (sample.inChasmZone && strip.iceWeight[r]! > 0.85) {
+          sawFlankCrevasseIce = true;
         }
       }
     }
 
     expect(sawCenterWall).toBe(true);
-    expect(sawCenterIce).toBe(true);
+    expect(sawCenterThroatIce).toBe(true);
     expect(sawCenterApproach).toBe(true);
     expect(sawShoulderChasm).toBe(true);
+    expect(sawFlankCrevasseIce).toBe(true);
+
+    // 128m rebase invariance check across centerline wall, deep throat, and carved flank
+    const probePts: Array<{ wx: number; wz: number }> = [
+      { wx: frame85.posX, wz: frame85.posZ },
+      { wx: frame85.posX + (frame85.halfWidth + 14) * frame85.rightX, wz: frame85.posZ + (frame85.halfWidth + 14) * frame85.rightZ },
+      { wx: frame60.posX, wz: frame60.posZ },
+    ];
+    const pre = probePts.map((pt) => {
+      const sOut = createMountainSampleOut();
+      const gOut = createTerrainGridSampleOut(1, 1);
+      field.evaluate(pt.wx, pt.wz, sOut);
+      field.sampleColumnGrid(pt.wx, pt.wz, 1, 1, 0.5, 0, gOut, true);
+      return { wx: pt.wx, wz: pt.wz, sample: sOut, iceW: gOut.iceWeight[0]! };
+    });
+
+    const dx = 128;
+    const dy = -16;
+    const dz = -128;
+    sp.rebaseOrigin(dx, dy, dz);
+    field.shiftOrigin(dx, dy, dz);
+
+    const postS = createMountainSampleOut();
+    const postG = createTerrainGridSampleOut(1, 1);
+    for (const p of pre) {
+      field.evaluate(p.wx - dx, p.wz - dz, postS);
+      field.sampleColumnGrid(p.wx, p.wz, 1, 1, 0.5, 0, postG, true);
+      expect(postS.heightY).toBeCloseTo(p.sample.heightY - dy, 5);
+      expect(postS.normalX).toBeCloseTo(p.sample.normalX, 5);
+      expect(postS.normalY).toBeCloseTo(p.sample.normalY, 5);
+      expect(postS.normalZ).toBeCloseTo(p.sample.normalZ, 5);
+      expect(postS.inChasmZone).toBe(p.sample.inChasmZone);
+      expect(postG.iceWeight[0]!).toBeCloseTo(p.iceW, 5);
+    }
   });
 
   it('produces zero ice anywhere on halfpipe segments and hits 40-52 deg smooth U-bowl peak wall slope with unified 21.6m framing', () => {

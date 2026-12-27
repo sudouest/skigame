@@ -27,12 +27,18 @@ import {
   type PisteHeightOut,
   type RibbonPointOut,
   type SpineCorridorSideView,
+  type SpineCrevasseCutoutView,
   type SpineForkMeta,
   type SpineFrameOut,
   type SpineMacroNodesView,
   type SpineProjectionOut,
   type SpineView,
 } from './contracts';
+import {
+  buildCrevasseCutout,
+  rebaseCrevasseCutout,
+  type MutableCrevasseCutout,
+} from './crevasseFissure';
 
 export const POLYLINE_SPACING_M = 3.0;
 export const SPINE_LUT_STEP_M = 1.0;
@@ -1837,6 +1843,7 @@ export class TrailSpine implements SpineView {
   // Precomputed Model 3 curvature-clamped 2D side corridor kernel chains
   private readonly _corridorLeft: MutableCorridorSide;
   private readonly _corridorRight: MutableCorridorSide;
+  private readonly _crevasseCutout: MutableCrevasseCutout | null;
 
   readonly mogulPhaseA: number;
   private readonly mogulPhaseB: number;
@@ -2511,6 +2518,29 @@ export class TrailSpine implements SpineView {
       this._corridorLeft = this.buildCorridorSide(-1, this.landscape.left, useUpstreamExt);
       this._corridorRight = this.buildCorridorSide(1, this.landscape.right, useUpstreamExt);
     }
+
+    if (this.pisteFeatureKind === 'snowBridge') {
+      const midS = 0.5 * (this.featureStartS + this.featureEndS);
+      const halfSpanS = 0.5 * (this.featureEndS - this.featureStartS);
+      this.sampleSpineFrame(midS, this.scratchFrameA);
+      this._crevasseCutout = buildCrevasseCutout(
+        this.scratchFrameA.posX,
+        this.scratchFrameA.posY,
+        this.scratchFrameA.posZ,
+        this.scratchFrameA.yawRad,
+        this.scratchFrameA.pitchRad,
+        halfSpanS,
+        this.scratchFrameA.halfWidth,
+        this.featureOffsetX,
+        this.featureWithJumpOption,
+        this.mogulPhaseA,
+        this.mogulPhaseB,
+        this.pisteWavePhaseA,
+        this.pisteWavePhaseB,
+      );
+    } else {
+      this._crevasseCutout = null;
+    }
   }
 
   getOverlapWaveParams(): OverlapParentWaveParams {
@@ -2581,6 +2611,10 @@ export class TrailSpine implements SpineView {
 
   get corridorRight(): SpineCorridorSideView {
     return this._corridorRight;
+  }
+
+  get crevasseCutout(): SpineCrevasseCutoutView | undefined {
+    return this._crevasseCutout ?? undefined;
   }
 
   /**
@@ -3091,6 +3125,9 @@ export class TrailSpine implements SpineView {
 
     this.rebaseCorridorSide(this._corridorLeft, deltaX, deltaZ);
     this.rebaseCorridorSide(this._corridorRight, deltaX, deltaZ);
+    if (this._crevasseCutout !== null) {
+      rebaseCrevasseCutout(this._crevasseCutout, deltaX, deltaY, deltaZ);
+    }
 
     this._fork.seamWorldX -= deltaX;
     this._fork.seamWorldY -= deltaY;
@@ -3518,42 +3555,6 @@ export class TrailSpine implements SpineView {
       if (kT > 0.25 && xOut > hw * 0.82) {
         return 'powder';
       }
-    } else if (
-      this.pisteFeatureKind === 'snowBridge' &&
-      absX <= hw &&
-      s >= this.featureStartS + 5.8 &&
-      s <= this.featureEndS - 6.8
-    ) {
-      // Soften boxy rectangular gorge corners with deterministic glacial creek shoreline jitter
-      // while keeping x = 0 anchored cleanly to [featureStartS + 6.5, featureEndS - 7.5].
-      const uLat = clamp(absX / Math.max(1, hw), 0, 1);
-      const edgeSin = Math.sin(uLat * Math.PI * 0.5);
-      const cornerRound = 2.6 * uLat * uLat * uLat;
-      const leadWave =
-        (0.55 * Math.sin(x * 0.42 + this.mogulPhaseA) +
-          0.32 * Math.cos(x * 0.87 - this.pisteWavePhaseB)) *
-        edgeSin;
-      const exitWave =
-        (0.55 * Math.sin(x * 0.39 + this.pisteWavePhaseA) +
-          0.32 * Math.cos(x * 0.81 + this.mogulPhaseB)) *
-        edgeSin;
-      const localStartS = Math.max(
-        this.featureStartS + 6.0,
-        this.featureStartS + 6.5 + cornerRound + leadWave,
-      );
-      const localEndS = Math.min(
-        this.featureEndS - 7.0,
-        this.featureEndS - 7.5 - cornerRound + exitWave,
-      );
-      const midS = 0.5 * (this.featureStartS + this.featureEndS);
-      const sideSign = x >= 0 ? 1 : -1;
-      const bankWiggle =
-        0.95 * Math.sin((s - midS) * 0.48 + this.mogulPhaseB * sideSign) +
-        0.48 * Math.cos((s - midS) * 1.07 + this.pisteWavePhaseA * sideSign);
-      const maxIceAbsX = Math.max(2.0, hw - 0.9 + bankWiggle);
-      if (s >= localStartS && s <= localEndS && absX <= maxIceAbsX) {
-        return 'ice';
-      }
     }
     return 'packed';
   }
@@ -3693,20 +3694,6 @@ export class TrailSpine implements SpineView {
     } else if (this.pisteFeatureKind === 'snowBridge') {
       const s0 = this.featureStartS;
       const s1 = this.featureEndS;
-      if (s > s0 - 1 && s < s1) {
-        const gorgeEnv = smootherstep(s0 - 1, s0 + 6, s) * (1 - smootherstep(s1 - 7, s1, s));
-        if (gorgeEnv > 1e-6) {
-          h -= 11.5 * gorgeEnv;
-        }
-        const inWallLead =
-          smootherstep(s0 - 0.8, s0 + 0.5, s) * (1 - smootherstep(s0 + 5.6, s0 + 6.6, s));
-        const inWallExit =
-          smootherstep(s1 - 7.6, s1 - 6.6, s) * (1 - smootherstep(s1 - 1.5, s1 - 0.2, s));
-        const gorgeWallMask = clamp(inWallLead + inWallExit, 0, 1);
-        surfacePisteMask = 1 - gorgeWallMask;
-        inCutoutChasm = gorgeEnv > 0.02 || gorgeWallMask > 0.05;
-        cutoutChasmDepth = gorgeEnv > 0.35 ? 9.5 : 0;
-      }
       const approachFlat =
         smootherstep(s0 - 32, s0 - 10, s) * (1 - smootherstep(s1 + 4, s1 + 14, s));
       bumpDamp = 1 - approachFlat;

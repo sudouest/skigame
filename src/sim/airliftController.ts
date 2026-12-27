@@ -1017,9 +1017,22 @@ export class AirliftController {
     curr.velX = this.state.surfaceSample.tangentX * recoverSpeed;
     curr.velY = this.state.surfaceSample.tangentY * recoverSpeed;
     curr.velZ = this.state.surfaceSample.tangentZ * recoverSpeed;
-    curr.speed = recoverSpeed;
+    if (recoveredOnDeck) {
+      const vDotN =
+        curr.velX * curr.normalX + curr.velY * curr.normalY + curr.velZ * curr.normalZ;
+      curr.velX -= vDotN * curr.normalX;
+      curr.velY -= vDotN * curr.normalY;
+      curr.velZ -= vDotN * curr.normalZ;
+    }
+    curr.speed = Math.hypot(curr.velX, curr.velY, curr.velZ);
     curr.carveAngleRad = 0;
-    curr.pitchRad = Math.asin(clamp(this.state.surfaceSample.tangentY, -0.9, 0.9));
+    curr.pitchRad = Math.asin(
+      clamp(
+        curr.speed > 1e-4 ? curr.velY / curr.speed : this.state.surfaceSample.tangentY,
+        -0.9,
+        0.9,
+      ),
+    );
     curr.grounded = true;
     curr.braking = false;
     curr.brakeAmount = 0;

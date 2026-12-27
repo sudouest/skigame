@@ -33,6 +33,7 @@ import {
   type SegmentForkMeta,
   type SegmentLandmarkRequirement,
   type SpineCorridorSideView,
+  type SpineCrevasseCutoutView,
   type SpineFrameOut,
   type SpineMacroNodesView,
   type SpineProjectionOut,
@@ -647,6 +648,10 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
 
   get corridorRight(): SpineCorridorSideView {
     return this.spine.corridorRight;
+  }
+
+  get crevasseCutout(): SpineCrevasseCutoutView | undefined {
+    return this.spine.crevasseCutout;
   }
 
   get boundsMinX(): number {

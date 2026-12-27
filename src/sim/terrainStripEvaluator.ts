@@ -7,6 +7,7 @@ import {
   type SpineView,
   type TerrainGridSampleOut,
 } from './contracts';
+import { createCrevasseEvalOut, evaluateCrevasseCutout } from './crevasseFissure';
 import {
   applyTerraceShaping,
   computeCorridorSmoothDenom,
@@ -51,6 +52,7 @@ const _computeCorridorSmoothDenom = computeCorridorSmoothDenom;
 const _computeEffectivePisteWeight = computeEffectivePisteWeight;
 const _computePisteHeightBlendW = computePisteHeightBlendW;
 const _evaluateAlpineUndulation = evaluateAlpineUndulation;
+const _evaluateCrevasseCutout = evaluateCrevasseCutout;
 const _evaluateOuterValleyRim = evaluateOuterValleyRim;
 const _evaluateRimModulation = evaluateRimModulation;
 const _evaluateSideModulation = evaluateSideModulation;
@@ -75,6 +77,8 @@ export class TerrainStripEvaluator {
   private readonly internStageId: (stageId: string) => number;
   private readonly projScratch: SpineProjectionOut = createSpineProjectionOut();
   private readonly pisteScratch: PisteHeightOut = createPisteHeightOut();
+  private readonly crevasseScratch = createCrevasseEvalOut();
+  private readonly crevasseAccum = createCrevasseEvalOut();
 
   private readonly stripIsFullPiste = new Uint8Array(256);
   private readonly stripHasPiste = new Uint8Array(256);
@@ -621,6 +625,8 @@ export class TerrainStripEvaluator {
 
     // ── Final Assembly into TerrainGridSampleOut ──
     const spineStageIdx = macroCache.spineStageIdx;
+    const crevasseSpines = macroCache.stripCrevasseSpines;
+    const hasCrevasse = crevasseSpines.length > 0;
     // Clear unused scratch reference hints (kValid/kSumW/kSecond/kSecondDSq are updated in evalMacroKnotIfNeeded)
     void kValid;
     void kSumW;
@@ -635,15 +641,31 @@ export class TerrainStripEvaluator {
 
       if (isFull[t] !== 0) {
         const domSp = domSpineArr[t]!;
-        const heightY = finalPisteHArr[t]!;
+        let heightY = finalPisteHArr[t]!;
         const macroY = domSpineYArr[t]!;
-        const pw = _computeEffectivePisteWeight(totalPisteWArr[t]!, materialMaskArr[t]!);
+        let matMask = materialMaskArr[t]!;
+        let inCutoutChasm = domInCutoutChasmArr[t]! !== 0;
+        let crevasseIceW = 0;
+        let crevasseWallMask = 0;
+        if (hasCrevasse) {
+          const wx = isRow ? baseWx + t * stepM : baseWx;
+          const wz = isRow ? baseWz : baseWz + t * stepM;
+          if (this.applyCrevasseAtPoint(wx, wz, heightY, crevasseSpines, domSp.id, totalPisteWArr[t]!)) {
+            const c = this.crevasseAccum;
+            heightY = c.heightY;
+            matMask *= c.surfacePisteMask;
+            inCutoutChasm = inCutoutChasm || c.inChasmZone;
+            crevasseIceW = c.crevasseIceWeight;
+            crevasseWallMask = c.wallMask;
+          }
+        }
+        const pw = _computeEffectivePisteWeight(totalPisteWArr[t]!, matMask);
         const onPiste = pw >= 0.5;
 
         out.heights[t] = heightY + oy - blockOriginY;
         out.macroY[t] = macroY + oy - blockOriginY;
         out.pisteWeight[t] = pw;
-        const surfType = domSp.evaluatePisteSurfaceWithWidths
+        let surfType = domSp.evaluatePisteSurfaceWithWidths
           ? domSp.evaluatePisteSurfaceWithWidths(
               domSArr[t]!,
               domSignedXArr[t]!,
@@ -651,7 +673,8 @@ export class TerrainStripEvaluator {
               domDivHalfWArr[t]!,
             )
           : domSp.evaluatePisteSurface(domSArr[t]!, domSignedXArr[t]!);
-        _writeGridTexelSurfaceWeights(pw, surfType, out, t);
+        if (crevasseWallMask > 0.5) surfType = 'ice';
+        _writeGridTexelSurfaceWeights(pw, surfType, out, t, crevasseIceW);
         out.dividerMask[t] = _clamp(domDivMaskArr[t]! * pw, 0, 1);
 
         const idx2 = t * 2;
@@ -676,7 +699,7 @@ export class TerrainStripEvaluator {
         out.flags[t] = _packTerrainColumnFlags(
           onPiste,
           domInDivArr[t]! !== 0,
-          domInCutoutChasmArr[t]! !== 0,
+          inCutoutChasm,
         );
         continue;
       }
@@ -723,12 +746,29 @@ export class TerrainStripEvaluator {
       const totalPisteW = totalPisteWArr[t]!;
       const pisteTargetH = hasPisteArr[t] !== 0 ? finalPisteHArr[t]! : macroY;
       const heightBlendW = _computePisteHeightBlendW(totalPisteW);
-      const heightY = _lerp(macroY, pisteTargetH, heightBlendW) + offPisteRelief;
+      let heightY = _lerp(macroY, pisteTargetH, heightBlendW) + offPisteRelief;
+
+      const domSp = domSpineArr[t] ?? null;
+      let matMask = materialMaskArr[t]!;
+      let crevasseInChasm = false;
+      let crevasseIceW = 0;
+      let crevasseWallMask = 0;
+      if (hasCrevasse) {
+        const wx = isRow ? baseWx + t * stepM : baseWx;
+        const wz = isRow ? baseWz : baseWz + t * stepM;
+        if (this.applyCrevasseAtPoint(wx, wz, heightY, crevasseSpines, domSp ? domSp.id : -1, totalPisteW)) {
+          const c = this.crevasseAccum;
+          heightY = c.heightY;
+          matMask *= c.surfacePisteMask;
+          crevasseInChasm = c.inChasmZone;
+          crevasseIceW = c.crevasseIceWeight;
+          crevasseWallMask = c.wallMask;
+        }
+      }
 
       out.heights[t] = heightY + oy - blockOriginY;
       out.macroY[t] = macroY + oy - blockOriginY;
 
-      const domSp = domSpineArr[t] ?? null;
       const cIdx = kClosest[kNear]!;
       const closestSp = cIdx >= 0 ? allSpines[cIdx]! : allSpines[0]!;
       const nearestSpine = domSp ?? closestSp;
@@ -744,13 +784,13 @@ export class TerrainStripEvaluator {
         offPisteDist = minEdgeDist < 1e6 ? minEdgeDist : 100;
       }
 
-      const pw = _computeEffectivePisteWeight(heightBlendW, materialMaskArr[t]!);
+      const pw = _computeEffectivePisteWeight(heightBlendW, matMask);
       out.pisteWeight[t] = pw;
       const onPiste = pw >= 0.5;
       let divMask = 0;
       let inDiv = false;
       if (totalPisteW > 0 && domSp !== null) {
-        const surfType = domSp.evaluatePisteSurfaceWithWidths
+        let surfType = domSp.evaluatePisteSurfaceWithWidths
           ? domSp.evaluatePisteSurfaceWithWidths(
               domSArr[t]!,
               domSignedXArr[t]!,
@@ -758,12 +798,12 @@ export class TerrainStripEvaluator {
               domDivHalfWArr[t]!,
             )
           : domSp.evaluatePisteSurface(domSArr[t]!, domSignedXArr[t]!);
-        _writeGridTexelSurfaceWeights(pw, surfType, out, t);
+        if (crevasseWallMask > 0.5) surfType = 'ice';
+        _writeGridTexelSurfaceWeights(pw, surfType, out, t, crevasseIceW);
         inDiv = domInDivArr[t] !== 0;
         divMask = domDivMaskArr[t]!;
       } else {
-        out.iceWeight[t] = 0;
-        out.powderWeight[t] = 1;
+        _writeGridTexelSurfaceWeights(pw, 'powder', out, t, crevasseIceW);
       }
       out.dividerMask[t] = _clamp(divMask * pw, 0, 1);
 
@@ -800,10 +840,57 @@ export class TerrainStripEvaluator {
       out.secondaryStageWeightU8[t] = (secW * 255 + 0.5) | 0;
 
       const corridorChasm = _isCorridorChasmZone(onPiste, chD, maxChasmDepth[t]!, chRelief);
-      const cutoutChasm = totalPisteW > 0 && domInCutoutChasmArr[t]! !== 0;
+      const cutoutChasm = (totalPisteW > 0 && domInCutoutChasmArr[t]! !== 0) || crevasseInChasm;
       const inChasmZone = corridorChasm || cutoutChasm;
       out.flags[t] = _packTerrainColumnFlags(onPiste, inDiv, inChasmZone);
     }
+  }
+
+  private applyCrevasseAtPoint(
+    wx: number,
+    wz: number,
+    baseHeightY: number,
+    crevasseSpines: readonly SpineView[],
+    domSpineId: number,
+    totalPisteW: number,
+  ): boolean {
+    const scratch = this.crevasseScratch;
+    const acc = this.crevasseAccum;
+    let hitAny = false;
+    let curH = baseHeightY;
+
+    for (let i = 0; i < crevasseSpines.length; i++) {
+      const sp = crevasseSpines[i]!;
+      const cc = sp.crevasseCutout;
+      if (cc === undefined) continue;
+      const foreignPisteW = domSpineId >= 0 && domSpineId !== sp.id ? totalPisteW : 0;
+      if (!_evaluateCrevasseCutout(cc, wx, wz, curH, foreignPisteW, scratch)) continue;
+      if (!hitAny) {
+        hitAny = true;
+        acc.heightY = scratch.heightY;
+        acc.wallMask = scratch.wallMask;
+        acc.surfacePisteMask = scratch.surfacePisteMask;
+        acc.crevasseIceWeight = scratch.crevasseIceWeight;
+        acc.inChasmZone = scratch.inChasmZone;
+        acc.chasmWipeoutDepth = scratch.chasmWipeoutDepth;
+      } else {
+        if (scratch.heightY < acc.heightY) acc.heightY = scratch.heightY;
+        if (scratch.wallMask > acc.wallMask) acc.wallMask = scratch.wallMask;
+        if (scratch.surfacePisteMask < acc.surfacePisteMask) {
+          acc.surfacePisteMask = scratch.surfacePisteMask;
+        }
+        if (scratch.crevasseIceWeight > acc.crevasseIceWeight) {
+          acc.crevasseIceWeight = scratch.crevasseIceWeight;
+        }
+        if (scratch.inChasmZone) acc.inChasmZone = true;
+        if (scratch.chasmWipeoutDepth > acc.chasmWipeoutDepth) {
+          acc.chasmWipeoutDepth = scratch.chasmWipeoutDepth;
+        }
+      }
+      curH = acc.heightY;
+    }
+
+    return hitAny;
   }
 
   private buildStripNearNodes(

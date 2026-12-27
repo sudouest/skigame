@@ -625,7 +625,9 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
         const absDiff = Math.abs(col.macroY - col.nearestSpineY);
         if (absDiff > maxAbsMacroDiff) maxAbsMacroDiff = absDiff;
         expect(absDiff).toBeLessThan(12.0);
-        expect(Math.abs(col.heightY - pisteOut.heightY)).toBeLessThan(0.15);
+        if (!col.inChasmZone) {
+          expect(Math.abs(col.heightY - pisteOut.heightY)).toBeLessThan(0.15);
+        }
       }
       trailWin.updateProgression(trailWin.nextLeft!.id, 45);
     }
@@ -1554,18 +1556,40 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
         }
 
         let minChasmWallNormalY = 1;
+        let minCrevasseWallNormalY = 1;
         if (adv >= 4) {
+          const allSpines = win.elevationSpines;
           for (const seg of [win.curr, win.nextLeft!, win.nextRight!]) {
             for (let s = 20; s <= seg.length - 20; s += 30) {
               seg.sampleSpineFrame(s, fA);
               const rx = Math.cos(fA.yawRad);
               const rz = -Math.sin(fA.yawRad);
               for (let lat = -260; lat <= 260; lat += 4) {
-                field.evaluate(fA.posX + rx * lat, fA.posZ + rz * lat, samp);
+                const wx = fA.posX + rx * lat;
+                const wz = fA.posZ + rz * lat;
+                field.evaluate(wx, wz, samp);
                 expect(Number.isFinite(samp.heightY)).toBe(true);
                 expect(Number.isFinite(samp.normalY)).toBe(true);
                 if (samp.inChasmZone && samp.surfaceType === 'rock') {
-                  if (samp.normalY < minChasmWallNormalY) minChasmWallNormalY = samp.normalY;
+                  let inCrevasse = false;
+                  for (let k = 0; k < allSpines.length; k++) {
+                    const cc = allSpines[k]!.crevasseCutout;
+                    if (
+                      cc !== undefined &&
+                      wx >= cc.boundsMinX &&
+                      wx <= cc.boundsMaxX &&
+                      wz >= cc.boundsMinZ &&
+                      wz <= cc.boundsMaxZ
+                    ) {
+                      inCrevasse = true;
+                      break;
+                    }
+                  }
+                  if (inCrevasse) {
+                    if (samp.normalY < minCrevasseWallNormalY) minCrevasseWallNormalY = samp.normalY;
+                  } else if (samp.normalY < minChasmWallNormalY) {
+                    minChasmWallNormalY = samp.normalY;
+                  }
                 } else if (samp.normalY < minNormalY) {
                   minNormalY = samp.normalY;
                 }
@@ -1574,6 +1598,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
           }
         }
         expect(minChasmWallNormalY).toBeGreaterThanOrEqual(0.25);
+        expect(minCrevasseWallNormalY).toBeGreaterThanOrEqual(0.12);
       }
 
       expect(maxPop280).toBeLessThan(0.05);

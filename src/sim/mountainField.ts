@@ -18,6 +18,7 @@ import {
   type TerrainGridSampleOut,
   type WorldDirtyRect,
 } from './contracts';
+import { createCrevasseEvalOut, evaluateCrevasseCutout } from './crevasseFissure';
 import { type SpineClearanceEntry, TerrainClearanceCache } from './terrainClearanceCache';
 import {
   accumulateCorridorSideScalar,
@@ -71,6 +72,7 @@ const _accumulateCorridorSideScalar = accumulateCorridorSideScalar;
 const _computeEffectivePisteWeight = computeEffectivePisteWeight;
 const _computePisteHeightBlendW = computePisteHeightBlendW;
 const _copyProjection = copyProjection;
+const _evaluateCrevasseCutout = evaluateCrevasseCutout;
 const _evaluateOuterValleyRim = evaluateOuterValleyRim;
 const _finalizeCorridorRelief = finalizeCorridorRelief;
 const _isCorridorChasmZone = isCorridorChasmZone;
@@ -120,6 +122,9 @@ export class MountainField implements TerrainFieldView {
   private readonly evalSpinesScratch: SpineView[] = [];
   private readonly reliefAccum = createCorridorReliefAccum();
   private readonly reliefOut = createCorridorReliefOut();
+  private readonly crevasseEvalScratch = createCrevasseEvalOut();
+  private readonly crevasseAccumScratch = createCrevasseEvalOut();
+  private lastGridCrevasseIceWeight = 0;
   private readonly boundsScratch = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
   private interiorSinglePisteSpine: SpineView | null = null;
 
@@ -332,7 +337,13 @@ export class MountainField implements TerrainFieldView {
 
         const pw = _clamp(colOut.pisteWeight, 0, 1);
         out.pisteWeight[idx] = pw;
-        _writeGridTexelSurfaceWeights(pw, colOut.pisteSurfaceType, out, idx);
+        _writeGridTexelSurfaceWeights(
+          pw,
+          colOut.pisteSurfaceType,
+          out,
+          idx,
+          this.lastGridCrevasseIceWeight,
+        );
         out.dividerMask[idx] = _clamp(colOut.dividerMask * pw, 0, 1);
 
         const idx2 = idx * 2;
@@ -599,20 +610,78 @@ export class MountainField implements TerrainFieldView {
     p1.bestProjDistSq = bestProjDistSq;
   }
 
+  private applyCrevassePass(
+    wx: number,
+    wz: number,
+    baseHeightY: number,
+    spines: readonly SpineView[],
+    domSpineId: number,
+    totalPisteW: number,
+  ): boolean {
+    const scratch = this.crevasseEvalScratch;
+    const acc = this.crevasseAccumScratch;
+    let hitAny = false;
+    let curH = baseHeightY;
+
+    for (let i = 0; i < spines.length; i++) {
+      const sp = spines[i]!;
+      const cc = sp.crevasseCutout;
+      if (cc === undefined) continue;
+      const foreignPisteW = domSpineId >= 0 && domSpineId !== sp.id ? totalPisteW : 0;
+      if (!_evaluateCrevasseCutout(cc, wx, wz, curH, foreignPisteW, scratch)) continue;
+      if (!hitAny) {
+        hitAny = true;
+        acc.heightY = scratch.heightY;
+        acc.wallMask = scratch.wallMask;
+        acc.surfacePisteMask = scratch.surfacePisteMask;
+        acc.crevasseIceWeight = scratch.crevasseIceWeight;
+        acc.inChasmZone = scratch.inChasmZone;
+        acc.chasmWipeoutDepth = scratch.chasmWipeoutDepth;
+      } else {
+        if (scratch.heightY < acc.heightY) acc.heightY = scratch.heightY;
+        if (scratch.wallMask > acc.wallMask) acc.wallMask = scratch.wallMask;
+        if (scratch.surfacePisteMask < acc.surfacePisteMask) {
+          acc.surfacePisteMask = scratch.surfacePisteMask;
+        }
+        if (scratch.crevasseIceWeight > acc.crevasseIceWeight) {
+          acc.crevasseIceWeight = scratch.crevasseIceWeight;
+        }
+        if (scratch.inChasmZone) acc.inChasmZone = true;
+        if (scratch.chasmWipeoutDepth > acc.chasmWipeoutDepth) {
+          acc.chasmWipeoutDepth = scratch.chasmWipeoutDepth;
+        }
+      }
+      curH = acc.heightY;
+    }
+
+    return hitAny;
+  }
+
   private tryPopulateFullPiste(
+    wx: number,
+    wz: number,
+    crevasseSpines: readonly SpineView[],
     includeMetadata: boolean,
     skipMacroOnFullPiste: boolean,
     out: MountainColumnOut,
   ): boolean {
     const p1 = this.pistePassOut;
     if (!p1.isFullPiste || p1.dominantPisteSpine === null) return false;
+    const domSp = p1.dominantPisteSpine;
+    const crevasseHit =
+      crevasseSpines.length > 0 &&
+      this.applyCrevassePass(wx, wz, p1.finalPisteH, crevasseSpines, domSp.id, p1.totalPisteW);
+    const c = this.crevasseAccumScratch;
+    this.lastGridCrevasseIceWeight = crevasseHit ? c.crevasseIceWeight : 0;
+    const finalH = crevasseHit ? c.heightY : p1.finalPisteH;
     if (!includeMetadata) {
-      out.heightY = p1.finalPisteH;
+      out.heightY = finalH;
       return true;
     }
-    const domSp = p1.dominantPisteSpine;
     const np = this.nearestProjScratch;
     if (
+      !crevasseHit &&
+      domSp.crevasseCutout === undefined &&
       p1.pisteNearCount === 1 &&
       Math.abs(p1.dominantPisteSignedX) <= np.halfWidth - 0.75 &&
       p1.dominantPisteS >= 1.0 &&
@@ -621,20 +690,29 @@ export class MountainField implements TerrainFieldView {
       this.interiorSinglePisteSpine = domSp;
     }
     if (!skipMacroOnFullPiste) return false;
+    const effMask = crevasseHit ? p1.materialPisteMask * c.surfacePisteMask : p1.materialPisteMask;
+    const inCutout = p1.dominantInCutoutChasm || (crevasseHit && c.inChasmZone);
+    const cutDepth = Math.max(
+      p1.dominantCutoutChasmDepth,
+      crevasseHit ? c.chasmWipeoutDepth : 0,
+    );
     _populateFullPisteColumnOut(
-      p1.finalPisteH,
+      finalH,
       p1.totalPisteW,
-      p1.materialPisteMask,
+      effMask,
       domSp,
       p1.dominantPisteS,
       p1.dominantPisteSignedX,
       p1.dominantPisteInDivider,
       p1.dominantPisteDividerMask,
-      p1.dominantInCutoutChasm,
-      p1.dominantCutoutChasmDepth,
+      inCutout,
+      cutDepth,
       np,
       out,
     );
+    if (crevasseHit && c.wallMask > 0.5) {
+      out.pisteSurfaceType = 'ice';
+    }
     return true;
   }
 
@@ -750,6 +828,10 @@ export class MountainField implements TerrainFieldView {
     fallbackFwdY: number,
     fallbackFwdZ: number,
     includeDownhillY: boolean,
+    crevasseSurfaceMask = 1,
+    crevasseInChasm = false,
+    crevasseWipeoutDepth = 0,
+    crevasseWallMask = 0,
   ): MountainColumnOut {
     const p1 = this.pistePassOut;
     const mOut = this.macroCache.macroOut;
@@ -772,7 +854,10 @@ export class MountainField implements TerrainFieldView {
     const secondaryStageId = sec.stageIdx >= 0 ? (this._stageIdTable[sec.stageIdx] ?? null) : null;
     const secondaryStageWeight = secondaryStageId !== null ? sec.weight : 0;
 
-    const effectivePisteW = _computeEffectivePisteWeight(heightBlendW, p1.materialPisteMask);
+    const effectivePisteW = _computeEffectivePisteWeight(
+      heightBlendW,
+      p1.materialPisteMask * crevasseSurfaceMask,
+    );
     const onPiste = effectivePisteW >= 0.5;
     let pisteSurfaceType: PisteSurfaceType = 'powder';
     let inDivider = false;
@@ -785,6 +870,9 @@ export class MountainField implements TerrainFieldView {
       inDivider = p1.dominantPisteInDivider;
       dividerMask = p1.dominantPisteDividerMask;
     }
+    if (crevasseWallMask > 0.5) {
+      pisteSurfaceType = 'ice';
+    }
 
     const corridorChasm = _isCorridorChasmZone(
       onPiste,
@@ -792,7 +880,12 @@ export class MountainField implements TerrainFieldView {
       relief.maxChasmWipeoutDepth,
       relief.chasmRelief,
     );
-    const cutoutChasm = p1.totalPisteW > 0 && p1.dominantInCutoutChasm;
+    const domCutoutChasm = p1.totalPisteW > 0 && p1.dominantInCutoutChasm;
+    const cutoutChasm = domCutoutChasm || crevasseInChasm;
+    const cutoutDepth = Math.max(
+      domCutoutChasm ? p1.dominantCutoutChasmDepth : 0,
+      crevasseInChasm ? crevasseWipeoutDepth : 0,
+    );
     const inChasmZone = corridorChasm || cutoutChasm;
 
     out.heightY = heightY;
@@ -807,7 +900,7 @@ export class MountainField implements TerrainFieldView {
       corridorChasm,
       relief.maxChasmWipeoutDepth,
       cutoutChasm,
-      p1.dominantCutoutChasmDepth,
+      cutoutDepth,
     );
     out.chasmRelief = relief.chasmRelief;
     out.chasmDepthBelowSpine = Math.max(0, macroY - heightY);
@@ -833,6 +926,7 @@ export class MountainField implements TerrainFieldView {
     includeMetadata: boolean,
   ): MountainColumnOut {
     this.interiorSinglePisteSpine = null;
+    this.lastGridCrevasseIceWeight = 0;
     if (allSpines.length === 0) {
       return this.populateEmptyFallback(wx, wz, out);
     }
@@ -840,8 +934,9 @@ export class MountainField implements TerrainFieldView {
       return this.evaluateColumnCore(wx, wz, out, allSpines, includeMetadata, true);
     }
 
+    const crevasseSpines = this.macroCache.stripCrevasseSpines;
     this.evaluatePistePass(wx, wz, this.macroCache.stripPisteSpines, _PISTE_GRID_AABB_PAD_M, true);
-    if (this.tryPopulateFullPiste(includeMetadata, true, out)) {
+    if (this.tryPopulateFullPiste(wx, wz, crevasseSpines, includeMetadata, true, out)) {
       return out;
     }
 
@@ -857,7 +952,20 @@ export class MountainField implements TerrainFieldView {
     const macroY = mOut.macroY;
     const pisteTargetH = p1.hasPiste ? p1.finalPisteH : macroY;
     const heightBlendW = _computePisteHeightBlendW(p1.totalPisteW);
-    const heightY = _lerp(macroY, pisteTargetH, heightBlendW) + this.reliefOut.offPisteRelief;
+    const baseHeightY = _lerp(macroY, pisteTargetH, heightBlendW) + this.reliefOut.offPisteRelief;
+    const crevasseHit =
+      crevasseSpines.length > 0 &&
+      this.applyCrevassePass(
+        wx,
+        wz,
+        baseHeightY,
+        crevasseSpines,
+        p1.dominantPisteSpine?.id ?? -1,
+        p1.totalPisteW,
+      );
+    const c = this.crevasseAccumScratch;
+    this.lastGridCrevasseIceWeight = crevasseHit ? c.crevasseIceWeight : 0;
+    const heightY = crevasseHit ? c.heightY : baseHeightY;
 
     if (!includeMetadata) {
       this.macroCache.clearStageWeights();
@@ -934,6 +1042,10 @@ export class MountainField implements TerrainFieldView {
       0,
       fallbackFwdZ,
       false,
+      crevasseHit ? c.surfacePisteMask : 1,
+      crevasseHit && c.inChasmZone,
+      crevasseHit ? c.chasmWipeoutDepth : 0,
+      crevasseHit ? c.wallMask : 0,
     );
   }
 
@@ -946,6 +1058,7 @@ export class MountainField implements TerrainFieldView {
     skipMacroOnFullPiste: boolean,
   ): MountainColumnOut {
     this.interiorSinglePisteSpine = null;
+    this.lastGridCrevasseIceWeight = 0;
     const allSpines = this.spineSource.elevationSpines;
     const hasCandidates = Boolean(candidateSpines && candidateSpines.length > 0);
     const spines = hasCandidates ? candidateSpines! : allSpines;
@@ -956,7 +1069,7 @@ export class MountainField implements TerrainFieldView {
 
     this.clearanceCache.syncIfNeeded(allSpines, this._fieldRevision);
     this.evaluatePistePass(wx, wz, spines, _PISTE_AABB_PAD_M, false);
-    if (this.tryPopulateFullPiste(includeMetadata, skipMacroOnFullPiste, out)) {
+    if (this.tryPopulateFullPiste(wx, wz, spines, includeMetadata, skipMacroOnFullPiste, out)) {
       return out;
     }
 
@@ -1002,7 +1115,18 @@ export class MountainField implements TerrainFieldView {
     const macroY = mOut.macroY;
     const pisteTargetH = p1.hasPiste ? p1.finalPisteH : macroY;
     const heightBlendW = _computePisteHeightBlendW(p1.totalPisteW);
-    const heightY = _lerp(macroY, pisteTargetH, heightBlendW) + this.reliefOut.offPisteRelief;
+    const baseHeightY = _lerp(macroY, pisteTargetH, heightBlendW) + this.reliefOut.offPisteRelief;
+    const crevasseHit = this.applyCrevassePass(
+      wx,
+      wz,
+      baseHeightY,
+      spines,
+      p1.dominantPisteSpine?.id ?? -1,
+      p1.totalPisteW,
+    );
+    const c = this.crevasseAccumScratch;
+    this.lastGridCrevasseIceWeight = crevasseHit ? c.crevasseIceWeight : 0;
+    const heightY = crevasseHit ? c.heightY : baseHeightY;
 
     if (!includeMetadata) {
       this.macroCache.clearStageWeights();
@@ -1037,6 +1161,10 @@ export class MountainField implements TerrainFieldView {
       np.forwardY,
       np.forwardZ,
       true,
+      crevasseHit ? c.surfacePisteMask : 1,
+      crevasseHit && c.inChasmZone,
+      crevasseHit ? c.chasmWipeoutDepth : 0,
+      crevasseHit ? c.wallMask : 0,
     );
   }
 

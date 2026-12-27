@@ -445,7 +445,14 @@ export function writeGridTexelSurfaceWeights(
   surfType: PisteSurfaceType,
   out: TerrainGridSampleOut,
   idx: number,
+  crevasseIceWeight = 0,
 ): void {
+  if (crevasseIceWeight > 0) {
+    const pisteIce = pisteWeight > 0 && surfType === 'ice' ? pisteWeight : 0;
+    out.iceWeight[idx] = crevasseIceWeight > pisteIce ? crevasseIceWeight : pisteIce;
+    out.powderWeight[idx] = (1 - pisteWeight) * (1 - crevasseIceWeight);
+    return;
+  }
   if (pisteWeight > 0) {
     if (surfType === 'ice') {
       out.iceWeight[idx] = pisteWeight;
@@ -534,6 +541,13 @@ export function expandSpineBounds(sp: SpineView, out: SpineBoundsOut, init = fal
     if (cr.boundsMaxX > maxX) maxX = cr.boundsMaxX;
     if (cr.boundsMinZ < minZ) minZ = cr.boundsMinZ;
     if (cr.boundsMaxZ > maxZ) maxZ = cr.boundsMaxZ;
+  }
+  const cc = sp.crevasseCutout;
+  if (cc !== undefined && cc.boundsMinX <= cc.boundsMaxX) {
+    if (cc.boundsMinX < minX) minX = cc.boundsMinX;
+    if (cc.boundsMaxX > maxX) maxX = cc.boundsMaxX;
+    if (cc.boundsMinZ < minZ) minZ = cc.boundsMinZ;
+    if (cc.boundsMaxZ > maxZ) maxZ = cc.boundsMaxZ;
   }
   out.minX = minX;
   out.maxX = maxX;

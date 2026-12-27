@@ -245,6 +245,30 @@ export interface SpineCorridorSideView {
   readonly boundsMaxZ: number;
 }
 
+export interface SpineCrevasseCutoutView {
+  readonly originX: number;
+  readonly originY: number;
+  readonly originZ: number;
+  readonly fwdX: number;
+  readonly fwdZ: number;
+  readonly rightX: number;
+  readonly rightZ: number;
+  readonly pitchSlope: number;
+  readonly halfSpanS: number;
+  readonly pisteHalfWidth: number;
+  readonly bridgeOffsetX: number;
+  readonly jumpX: number;
+  readonly lateralExtentM: number;
+  readonly phaseA: number;
+  readonly phaseB: number;
+  readonly phaseC: number;
+  readonly phaseD: number;
+  readonly boundsMinX: number;
+  readonly boundsMaxX: number;
+  readonly boundsMinZ: number;
+  readonly boundsMaxZ: number;
+}
+
 export interface SpineView {
   readonly id: number;
   readonly stageId: string;
@@ -266,6 +290,7 @@ export interface SpineView {
   readonly macroNodes?: SpineMacroNodesView;
   readonly corridorLeft?: SpineCorridorSideView;
   readonly corridorRight?: SpineCorridorSideView;
+  readonly crevasseCutout?: SpineCrevasseCutoutView;
 
   sampleSpineFrame(s: number, out: SpineFrameOut): void;
   projectXZ(wx: number, wz: number, out: SpineProjectionOut): void;

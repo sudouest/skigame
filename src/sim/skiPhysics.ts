@@ -514,13 +514,37 @@ export class SkiPhysics {
     // Use Jolt's actual supporting triangle normal when grounded (avoids smeared 1m central-diff
     // crease normals projecting horizontal speed upward into a >52 deg cliff!).
     const decks = ctx.pools.decks;
-    const onActiveDeck = this.activeDeckIndex >= 0 && this.activeDeckIndex < decks.count;
+    const deckAtPose =
+      decks.count > 0 &&
+      evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckSurfaceScratch) &&
+      this.deckSurfaceScratch.heightY > surface.groundY;
+    const onDeckAtPose =
+      deckAtPose && Math.abs(skier.posY - this.deckSurfaceScratch.heightY) <= 0.35;
+    const trackedDeckValid = this.activeDeckIndex >= 0 && this.activeDeckIndex < decks.count;
+    const activeDeckIdx = trackedDeckValid
+      ? this.activeDeckIndex
+      : onDeckAtPose
+        ? this.deckSurfaceScratch.deckIndex
+        : -1;
+    const onActiveDeck = activeDeckIdx >= 0;
     const useJoltNormal =
       this.hasJoltContactNormal &&
       (this.physicallyGrounded || this.activeRampIndex >= 0 || onActiveDeck);
-    let nx = useJoltNormal ? this.contactNormalX : surface.normalX;
-    let ny = useJoltNormal ? this.contactNormalY : surface.normalY;
-    let nz = useJoltNormal ? this.contactNormalZ : surface.normalZ;
+    let nx = useJoltNormal
+      ? this.contactNormalX
+      : onDeckAtPose
+        ? this.deckSurfaceScratch.normalX
+        : surface.normalX;
+    let ny = useJoltNormal
+      ? this.contactNormalY
+      : onDeckAtPose
+        ? this.deckSurfaceScratch.normalY
+        : surface.normalY;
+    let nz = useJoltNormal
+      ? this.contactNormalZ
+      : onDeckAtPose
+        ? this.deckSurfaceScratch.normalZ
+        : surface.normalZ;
     const nLen = Math.hypot(nx, ny, nz);
     if (nLen > 1e-5) {
       nx /= nLen;
@@ -535,7 +559,7 @@ export class SkiPhysics {
     // Material-first dynamic slope ceiling: rock <= 42 deg, slow/off-piste/walk <= 52 deg,
     // high-speed groomed snow walls up to snowWallMaxSlopeDeg (70 deg).
     const surfaceType: SurfaceType = onActiveDeck
-      ? decodeDeckSurfaceType(decks.surfaceTypeCode[this.activeDeckIndex]!)
+      ? decodeDeckSurfaceType(decks.surfaceTypeCode[activeDeckIdx]!)
       : this.activeRampIndex >= 0
         ? 'packed'
         : surface.surfaceType;
@@ -558,14 +582,7 @@ export class SkiPhysics {
       this.walkStallTimerSec = 0;
     }
 
-    let preEffectiveGroundY = surface.groundY;
-    if (
-      decks.count > 0 &&
-      evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckSurfaceScratch) &&
-      this.deckSurfaceScratch.heightY > preEffectiveGroundY
-    ) {
-      preEffectiveGroundY = this.deckSurfaceScratch.heightY;
-    }
+    const preEffectiveGroundY = deckAtPose ? this.deckSurfaceScratch.heightY : surface.groundY;
     const preClearance = skier.posY - preEffectiveGroundY;
     const effectiveGrounded =
       this.physicallyGrounded ||

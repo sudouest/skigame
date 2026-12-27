@@ -129,6 +129,7 @@ export class TerrainMacroCache {
   readonly stripCorridorSpines: SpineView[] = [];
   readonly stripCorridorClear: (SpineClearanceEntry | undefined)[] = [];
   readonly stripCorridorLandscape: LandscapeProfile[] = [];
+  readonly stripCrevasseSpines: SpineView[] = [];
 
   // Shared zero-alloc evaluation outputs & stage-weight accumulators
   readonly macroOut: MacroEvalOut = {
@@ -402,6 +403,7 @@ export class TerrainMacroCache {
     const corrList = this.stripCorridorSpines;
     const corrClear = this.stripCorridorClear;
     const corrLand = this.stripCorridorLandscape;
+    const crevasseList = this.stripCrevasseSpines;
 
     pisteList.length = 0;
     pisteStageIdx.length = 0;
@@ -411,6 +413,7 @@ export class TerrainMacroCache {
     corrList.length = 0;
     corrClear.length = 0;
     corrLand.length = 0;
+    crevasseList.length = 0;
 
     const n = allSpines.length;
     if (!this.valid) return;
@@ -475,6 +478,17 @@ export class TerrainMacroCache {
           corrClear.push(clearanceCache.get(sp.id));
           corrLand.push(_resolveLandscape(sp));
         }
+      }
+
+      const cc = sp.crevasseCutout;
+      if (
+        cc !== undefined &&
+        cc.boundsMaxX >= minX &&
+        cc.boundsMinX <= maxX &&
+        cc.boundsMaxZ >= minZ &&
+        cc.boundsMinZ <= maxZ
+      ) {
+        crevasseList.push(sp);
       }
     }
 
