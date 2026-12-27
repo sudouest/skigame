@@ -7,6 +7,7 @@ import type { CameraRig } from './cameraRig';
 import {
   createDeckSurfaceOut,
   createSpineFrameOut,
+  createSurfaceSample,
   evaluateDeckSurfaceAt,
   STRUCTURE_RECOVERY_AIRLIFT,
   STRUCTURE_RECOVERY_LOCAL,
@@ -27,6 +28,7 @@ import {
   type SkiPhysics,
 } from './skiPhysics';
 import type { MountainSurfaceSampler } from './surfaceSampler';
+import type { TrailSegment } from './trailSegment';
 import type { TrailWindow } from './trailWindow';
 
 const AIRLIFT_DEPART_SEC = 1.25;
@@ -131,6 +133,8 @@ export class AirliftController {
   private departOriginZ = 0;
 
   private readonly recoverFrameScratch: SpineFrameOut = createSpineFrameOut();
+  private readonly verifySurfaceScratch: SurfaceSample = createSurfaceSample();
+  private readonly lookaheadSurfaceScratch: SurfaceSample = createSurfaceSample();
   private readonly structurePushScratch: { x: number; z: number } = { x: 0, z: 0 };
   private readonly targetScratch: {
     x: number;
@@ -699,7 +703,14 @@ export class AirliftController {
 
     curr.posX = a.targetX;
     curr.posZ = a.targetZ;
-    curr.posY = this.state.surfaceSample.groundY;
+    let landY = this.state.surfaceSample.groundY;
+    if (
+      this.pools.decks.count > 0 &&
+      evaluateDeckSurfaceAt(a.targetX, a.targetZ, Number.NaN, this.pools.decks, this.deckScratch)
+    ) {
+      landY = Math.max(landY, this.deckScratch.heightY);
+    }
+    curr.posY = landY;
     curr.groundY = this.state.surfaceSample.groundY;
     curr.normalX = this.state.surfaceSample.normalX;
     curr.normalY = this.state.surfaceSample.normalY;
@@ -796,6 +807,45 @@ export class AirliftController {
     }
   }
 
+  private isSafeAirliftDropAt(seg: TrailSegment, candS: number, candX: number): boolean {
+    seg.sampleSpineFrame(candS, this.recoverFrameScratch);
+    const wx = this.recoverFrameScratch.posX + candX * this.recoverFrameScratch.rightX;
+    const wz = this.recoverFrameScratch.posZ + candX * this.recoverFrameScratch.rightZ;
+    this.surfaceSampler.sampleSurface(wx, wz, seg.id, candS, this.verifySurfaceScratch);
+    const s = this.verifySurfaceScratch;
+    if (
+      s.inChasmZone ||
+      s.chasmWipeoutDepth > 0 ||
+      !s.onPiste ||
+      s.surfaceType === 'rock' ||
+      s.normalY < 0.68
+    ) {
+      return false;
+    }
+    if (
+      this.findOverlappingStructure(
+        wx,
+        s.groundY,
+        wz,
+        this.skierDef.stats.collisionRadius + 1.2,
+        STRUCTURE_RECOVERY_AIRLIFT,
+      ) >= 0
+    ) {
+      return false;
+    }
+    const lookS = Math.min(Math.max(0, seg.length - 4), candS + 4);
+    const lookX = seg.sampleSafeX(lookS);
+    seg.sampleSpineFrame(lookS, this.recoverFrameScratch);
+    const lwx = this.recoverFrameScratch.posX + lookX * this.recoverFrameScratch.rightX;
+    const lwz = this.recoverFrameScratch.posZ + lookX * this.recoverFrameScratch.rightZ;
+    this.surfaceSampler.sampleSurface(lwx, lwz, seg.id, lookS, this.lookaheadSurfaceScratch);
+    const look = this.lookaheadSurfaceScratch;
+    if (look.inChasmZone || look.chasmWipeoutDepth > 0) {
+      return false;
+    }
+    return true;
+  }
+
   private findSafeAirliftTarget(
     surface: SurfaceSample,
     out: { x: number; y: number; z: number; segmentId: number; s: number },
@@ -825,7 +875,53 @@ export class AirliftController {
       targetS =
         seg.id === surface.segmentId ? clamp(surface.s + 6, 0, Math.max(0, seg.length - 8)) : 8;
     }
-    const safeX = seg.sampleSafeX(targetS);
+
+    if (!seg.isSideSpur && seg.spine.pisteFeatureKind === 'crevasse') {
+      const noDropStartS = seg.spine.featureStartS - 16;
+      const safeExitS = Math.min(Math.max(0, seg.length - 8), seg.spine.featureEndS + 14);
+      if (targetS >= noDropStartS && targetS < safeExitS) {
+        targetS = safeExitS;
+      }
+    }
+
+    let safeX = seg.sampleSafeX(targetS);
+    if (!this.isSafeAirliftDropAt(seg, targetS, safeX)) {
+      const maxS = Math.max(0, seg.length - 8);
+      let found = false;
+      for (let step = 0; step <= 12; step++) {
+        const candS = Math.min(maxS, targetS + step * 4);
+        const candSafeX = seg.sampleSafeX(candS);
+        if (this.isSafeAirliftDropAt(seg, candS, candSafeX)) {
+          targetS = candS;
+          safeX = candSafeX;
+          found = true;
+          break;
+        }
+        if (seg.divider === null && Math.abs(candSafeX) > 0.25) {
+          if (this.isSafeAirliftDropAt(seg, candS, 0)) {
+            targetS = candS;
+            safeX = 0;
+            found = true;
+            break;
+          }
+        }
+        if (candS >= maxS) break;
+      }
+      if (!found) {
+        const nextSeg =
+          this.trailWindow.nextCenter ?? this.trailWindow.nextLeft ?? this.trailWindow.nextRight;
+        if (nextSeg && nextSeg.id !== seg.id && nextSeg.length >= 16) {
+          const nextS = Math.min(12, nextSeg.length - 4);
+          const nextSafeX = nextSeg.sampleSafeX(nextS);
+          if (this.isSafeAirliftDropAt(nextSeg, nextS, nextSafeX)) {
+            seg = nextSeg;
+            targetS = nextS;
+            safeX = nextSafeX;
+          }
+        }
+      }
+    }
+
     seg.sampleSpineFrame(targetS, this.recoverFrameScratch);
     const wx = this.recoverFrameScratch.posX + safeX * this.recoverFrameScratch.rightX;
     const wz = this.recoverFrameScratch.posZ + safeX * this.recoverFrameScratch.rightZ;

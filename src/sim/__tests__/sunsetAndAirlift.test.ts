@@ -598,4 +598,174 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     expect(st.surfaceSample.onPiste).toBe(true);
     sim.dispose();
   });
+
+  it('always airlifts failed crevasse jumps well past the opposite rim onto solid piste snow', () => {
+    for (const offsetX of [4.2, -4.2] as const) {
+      const sim = new SkiSimulation({
+        seed: 3072,
+        startStageId: 'sunny-blue',
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(3072, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'sunny-blue',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: { kind: 'crevasse', crossing: 'jump', offsetX },
+      });
+      expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
+
+      const st = sim.getState();
+      const currSeg = (sim as unknown as {
+        trailWindow: { curr: { id: number; spine: { featureStartS: number; featureEndS: number } } };
+      }).trailWindow.curr;
+      const featureStartS = currSeg.spine.featureStartS;
+      const featureEndS = currSeg.spine.featureEndS;
+
+      const intent = createMutablePlayerIntent();
+      const wipeouts: string[] = [];
+      let recovered = false;
+      let recoveryS = -1;
+      sim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+        wipeouts.push(ev.hazardId);
+      });
+      sim.eventBus.on('PLAYER_RECOVERED', () => {
+        recovered = true;
+        recoveryS = st.surfaceSample.s;
+      });
+
+      // Approach slowly by braking intermittently so the skier launches short and hits the crevasse wall
+      let fellInCrevasse = false;
+      for (let t = 0; t < 360 && !fellInCrevasse; t++) {
+        intent.pushOff = t === 0;
+        const speed = st.currSkier.speed;
+        const beforeCrevasse = st.surfaceSample.s < featureStartS + 2;
+        intent.brake = beforeCrevasse && speed > 10.5;
+        intent.brakeAmount = intent.brake ? 0.9 : 0;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        if (wipeouts.length > 0 && st.airlift.active) {
+          fellInCrevasse = true;
+        }
+      }
+      expect(fellInCrevasse, `offsetX=${offsetX} should crash into crevasse`).toBe(true);
+      expect(wipeouts[0]).toBe('chasm_fall');
+
+      // Wait for helicopter airlift recovery
+      intent.pushOff = false;
+      intent.brake = false;
+      intent.brakeAmount = 0;
+      for (let t = 0; t < 240 && !recovered; t++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+      }
+      expect(recovered, `offsetX=${offsetX} should recover`).toBe(true);
+      expect(st.skierState).toBe('skiing');
+      expect(st.surfaceSample.onPiste).toBe(true);
+      expect(st.surfaceSample.inChasmZone).toBe(false);
+      expect(st.surfaceSample.chasmWipeoutDepth).toBe(0);
+      expect(st.surfaceSample.s).toBeGreaterThanOrEqual(featureEndS + 12);
+
+      // Continue skiing for 3 seconds after dropoff: zero second wipeouts, clean downhill progress
+      const wipeoutsAfterRecovery = wipeouts.length;
+      for (let t = 0; t < 180; t++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        expect(st.skierState, `offsetX=${offsetX} tick=${t}`).toBe('skiing');
+        expect(st.surfaceSample.inChasmZone, `offsetX=${offsetX} tick=${t} chasm`).toBe(false);
+      }
+      expect(wipeouts.length).toBe(wipeoutsAfterRecovery);
+      expect(st.surfaceSample.s).toBeGreaterThan(recoveryS + 15);
+      sim.dispose();
+    }
+  });
+
+  it('sweeps findSafeAirliftTarget across bridge and jump crevasse positions without dropping back into the chasm', () => {
+    const cases = [
+      { kind: 'crevasse' as const, crossing: 'jump' as const, offsetX: 4.2 },
+      { kind: 'crevasse' as const, crossing: 'bridge' as const, offsetX: -4.8 },
+    ];
+    for (const exp of cases) {
+      const sim = new SkiSimulation({
+        seed: 3072,
+        startStageId: 'sunny-blue',
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(3072, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'sunny-blue',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: exp,
+      });
+
+      const internal = sim as unknown as {
+        trailWindow: {
+          curr: {
+            id: number;
+            length: number;
+            spine: { featureStartS: number; featureEndS: number };
+            sampleSafeX: (s: number) => number;
+            sampleSpineFrame: (s: number, out: ReturnType<typeof createSpineFrameOut>) => void;
+          };
+        };
+        airliftController: {
+          findSafeAirliftTarget: (
+            surface: ReturnType<typeof createSurfaceSample>,
+            out: { x: number; y: number; z: number; segmentId: number; s: number },
+          ) => void;
+        };
+        surfaceSampler: {
+          sampleSurface: (
+            wx: number,
+            wz: number,
+            segId: number,
+            s: number,
+            out: ReturnType<typeof createSurfaceSample>,
+          ) => void;
+        };
+      };
+      const curr = internal.trailWindow.curr;
+      const frame = createSpineFrameOut();
+      const surf = createSurfaceSample();
+      const checkSurf = createSurfaceSample();
+      const lookSurf = createSurfaceSample();
+      const target = { x: 0, y: 0, z: 0, segmentId: -1, s: 0 };
+
+      for (let s = curr.spine.featureStartS - 12; s <= curr.spine.featureEndS + 8; s += 4) {
+        surf.valid = true;
+        surf.segmentId = curr.id;
+        surf.s = s;
+        internal.airliftController.findSafeAirliftTarget(surf, target);
+
+        expect(target.segmentId, `${exp.crossing} s=${s}`).toBe(curr.id);
+        expect(target.s, `${exp.crossing} s=${s}`).toBeGreaterThanOrEqual(curr.spine.featureEndS + 12);
+
+        internal.surfaceSampler.sampleSurface(target.x, target.z, target.segmentId, target.s, checkSurf);
+        expect(checkSurf.onPiste, `${exp.crossing} s=${s} onPiste`).toBe(true);
+        expect(checkSurf.inChasmZone, `${exp.crossing} s=${s} inChasmZone`).toBe(false);
+        expect(checkSurf.chasmWipeoutDepth, `${exp.crossing} s=${s} wipeoutDepth`).toBe(0);
+        expect(checkSurf.surfaceType, `${exp.crossing} s=${s} surfaceType`).not.toBe('rock');
+        expect(checkSurf.normalY, `${exp.crossing} s=${s} normalY`).toBeGreaterThanOrEqual(0.68);
+
+        const lookS = Math.min(curr.length - 4, target.s + 4);
+        const lookX = curr.sampleSafeX(lookS);
+        curr.sampleSpineFrame(lookS, frame);
+        internal.surfaceSampler.sampleSurface(
+          frame.posX + lookX * frame.rightX,
+          frame.posZ + lookX * frame.rightZ,
+          curr.id,
+          lookS,
+          lookSurf,
+        );
+        expect(lookSurf.inChasmZone, `${exp.crossing} s=${s} lookahead`).toBe(false);
+      }
+
+      sim.dispose();
+    }
+  });
 });
