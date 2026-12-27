@@ -83,7 +83,7 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();
   });
 
-  it('spawns halfpipe, bankedBerm, splitShelf, snowBridge, and both SideSpur themes naturally across Endless & Campaign rollouts without conflicts', () => {
+  it('spawns bankedBerm, splitShelf, snowBridge on main trails and halfpipes exclusively in SideSpurs across Endless & Campaign rollouts without conflicts', () => {
     const seenFeatureKinds = new Set<string>();
     const seenDeckDefIds = new Set<string>();
     const seenSpurThemes = new Set<SideSpurTheme>();
@@ -199,8 +199,9 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     expect(checkedGoalStages).toBe(4);
     expect(campaignPlayableFeatures).toBeGreaterThan(0);
 
-    // Every single sculpted piste feature & SideSpur theme spawned naturally with zero terrainExperiment override!
-    expect(seenFeatureKinds.has('halfpipe')).toBe(true);
+    // Wave 5B: main trails spawn bankedBerm, splitShelf, snowBridge (NEVER main-trail halfpipe),
+    // while halfpipes live exclusively in SideSpurs (`treeHalfpipe`) alongside `powderGully`.
+    expect(seenFeatureKinds.has('halfpipe')).toBe(false);
     expect(seenFeatureKinds.has('bankedBerm')).toBe(true);
     expect(seenFeatureKinds.has('splitShelf')).toBe(true);
     expect(seenFeatureKinds.has('snowBridge')).toBe(true);

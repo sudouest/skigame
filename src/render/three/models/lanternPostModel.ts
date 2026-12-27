@@ -1337,15 +1337,20 @@ export function createTrailheadLanternPostLandmarkDef(
 }
 
 /**
- * Creates and registers pooled `LandmarkModelDef` descriptors for both the single-arm
- * (`proc:lantern:single`) and double-arm (`proc:lantern:double`) hanging lantern posts,
- * sharing one atlas texture and shared toon/glass materials across both variants.
+ * Creates and registers pooled `LandmarkModelDef` descriptors for the single-arm
+ * (`proc:lantern:single`), double-arm (`proc:lantern:double`), and SideSpur directional
+ * trailhead arrow (`proc:lantern:trailhead`) hanging lantern posts, sharing one atlas texture
+ * and shared toon/glass materials across all variants.
  */
 export function createLanternPostLandmarkDefs(
   gfx: GraphicsUtils,
   materials: SharedToonMaterials,
   outlineMaterial?: THREE.Material,
-): { readonly single: LandmarkModelDef; readonly double: LandmarkModelDef } {
+): {
+  readonly single: LandmarkModelDef;
+  readonly double: LandmarkModelDef;
+  readonly trailhead: LandmarkModelDef;
+} {
   const assets = createLanternPostAssets(gfx, materials, outlineMaterial);
 
   const single: LandmarkModelDef = {
@@ -1375,5 +1380,7 @@ export function createLanternPostLandmarkDefs(
     },
   };
 
-  return { single, double };
+  const trailhead = createTrailheadLanternPostLandmarkDef(gfx, materials, outlineMaterial, assets);
+
+  return { single, double, trailhead };
 }

@@ -788,12 +788,21 @@ describe('content registries & invariants', () => {
       totalPowderGully += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.powderGully);
     }
 
-    expect(totalHalfpipe).toBeGreaterThan(0);
+    // Wave 5B: halfpipes live exclusively inside SideSpurs (`treeHalfpipe`), never on main trails.
+    expect(totalHalfpipe).toBe(0);
     expect(totalBerm).toBeGreaterThan(0);
     expect(totalShelf).toBeGreaterThan(0);
     expect(totalBridge).toBeGreaterThan(0);
     expect(totalTreePipe).toBeGreaterThan(0);
     expect(totalPowderGully).toBeGreaterThan(0);
+
+    // 2x average segment lengths (~500-620 m) across all 5 playable stages; Goal Stage stays [200, 200]
+    for (const stage of stages) {
+      expect(stage.layout.forkIntervalM[0]).toBeGreaterThanOrEqual(500);
+      expect(stage.layout.forkIntervalM[1]).toBeLessThanOrEqual(620);
+      expect(stage.layout.forkIntervalM[1]).toBeGreaterThan(stage.layout.forkIntervalM[0]);
+    }
+    expect(getStageDef(GOAL_STAGE_ID)?.layout.forkIntervalM).toEqual([200, 200]);
 
     // Goal Stage must never opt into terrain features
     expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();

@@ -50,9 +50,9 @@ export const HALFPIPE_WALL_EXPONENT = 2.15;
 export const HALFPIPE_REF_WALL_HEIGHT_M = 5.08;
 export const HALFPIPE_REF_WALL_RUN_M = 7.0;
 export const HALFPIPE_WEAVE_HALF_PERIOD_M = 40;
-export const SIDE_SPUR_DEFAULT_PEAK_OFFSET_M = 28.0;
-export const SIDE_SPUR_MIN_SPAN_M = 130;
-export const SIDE_SPUR_MAX_SPAN_M = 180;
+export const SIDE_SPUR_DEFAULT_PEAK_OFFSET_M = 46.0;
+export const SIDE_SPUR_MIN_SPAN_M = 240;
+export const SIDE_SPUR_MAX_SPAN_M = 360;
 export const SIDE_SPUR_MIN_ISLAND_GAP_M = 6.0;
 export const SIDE_SPUR_OVERLAP_CORE_PAD_M = 2.0;
 export const SIDE_SPUR_RELIEF_MIN_START_M = 28.0;
@@ -63,8 +63,8 @@ export const SIDE_SPUR_MIN_PITCH_RAD = -degToRad(38);
 export const SIDE_SPUR_MAX_PITCH_RAD = -degToRad(5);
 export const SIDE_SPUR_MAX_RETRIES = 4;
 export const SIDE_SPUR_RETRY_SCALE = 0.9;
-const SIDE_SPUR_SAMPLE_COUNT = 256;
-const SIDE_SPUR_POWDER_GULLY_DEPTH_M = 2.0;
+const SIDE_SPUR_SAMPLE_COUNT = 320;
+const SIDE_SPUR_POWDER_GULLY_DEPTH_M = 2.5;
 
 export interface HalfpipeFramingOut {
   floorHalfW: number;
@@ -176,7 +176,7 @@ const SPINE_BUILD_CTX = {
   lobeCenterS: new Float64Array(4),
   lobeInvSigma: new Float64Array(4),
   lobeAmp: new Float64Array(4),
-  lobeKByHalfStep: new Float64Array(1024),
+  lobeKByHalfStep: new Float64Array(2048),
   forceCurveOverride: false,
   startPitchRad: 0.5,
   endPitchTargetRad: 0.5,
@@ -553,24 +553,23 @@ function evalSpineAvoidRepulsion(
   for (let a = 0; a < avoidCount; a++) {
     const other = avoidSpines[a]!;
     if (
-      (px < other.boundsMinX - 240 && lookX < other.boundsMinX - 240) ||
-      (px > other.boundsMaxX + 240 && lookX > other.boundsMaxX + 240) ||
-      (pz < other.boundsMinZ - 240 && lookZ < other.boundsMinZ - 240) ||
-      (pz > other.boundsMaxZ + 240 && lookZ > other.boundsMaxZ + 240)
+      (px < other.boundsMinX - 480 && lookX < other.boundsMinX - 480) ||
+      (px > other.boundsMaxX + 480 && lookX > other.boundsMaxX + 480) ||
+      (pz < other.boundsMinZ - 480 && lookZ < other.boundsMinZ - 480) ||
+      (pz > other.boundsMaxZ + 480 && lookZ > other.boundsMaxZ + 480)
     ) {
       continue;
     }
     other.projectXZ(px, pz, avoidProjScratch);
-    // Exact triangle-inequality early-out: dist(p, other) >= 330m implies dist(look, other) >= 282m,
-    // strictly outside both the 200m vertical coupling edge distance and lateral avoidance buffer.
-    if (avoidProjScratch.distSq >= 330 * 330) {
+    // Exact triangle-inequality early-out outside both vertical coupling and lateral avoidance buffers.
+    if (avoidProjScratch.distSq >= 520 * 520) {
       continue;
     }
     other.projectXZ(lookX, lookZ, avoidLookProjScratch);
 
     const isTwin = ctx.avoidIsTwin[a]! !== 0;
 
-    const maxLongExt = isTwin ? 55 : 75;
+    const maxLongExt = isTwin ? 55 : 320;
     const maxVertDownExt = isTwin ? 55 : MACRO_LEAF_EXTENSION_M;
     const curLatValid = Math.abs(avoidProjScratch.longExt) <= maxLongExt;
     const lookLatValid = Math.abs(avoidLookProjScratch.longExt) <= maxLongExt;
@@ -585,9 +584,12 @@ function evalSpineAvoidRepulsion(
     const vertProj = useLookVert ? avoidLookProjScratch : avoidProjScratch;
     const vertDist = Math.sqrt(vertProj.distSq);
     const vertEdgeDist = Math.max(8, vertDist - hw - vertProj.halfWidth);
-    if (vertEdgeDist < 200) {
-      const prox = 1 - smootherstep(45, 200, vertEdgeDist);
-      const safeDy = Math.min(52, vertEdgeDist * 0.3);
+    const vertMaxDist = isTwin ? 200 : 480;
+    if (vertEdgeDist < vertMaxDist) {
+      const prox = 1 - smootherstep(isTwin ? 45 : 140, vertMaxDist, vertEdgeDist);
+      const safeDy = isTwin
+        ? Math.min(52, vertEdgeDist * 0.3)
+        : Math.min(100, vertEdgeDist * 0.34);
       const otherY =
         vertProj.spineY + vertProj.longExt * Math.tan(clamp(vertProj.pitchRad, -1.0, 1.0));
       const refY = useLookVert ? py - AVOID_LOOKAHEAD_M * tanBasePitch : py;
@@ -637,7 +639,7 @@ function evalSpineAvoidRepulsion(
             : -1;
 
     const dyAbs = Math.abs(py - activeProj.spineY);
-    const verticalClear = isTwin ? Math.min(72, dyAbs * 0.72) : Math.min(96, dyAbs * 0.65);
+    const verticalClear = isTwin ? Math.min(140, dyAbs * 0.75) : Math.min(380, dyAbs * 1.05);
     const targetBase = isTwin
       ? Math.max(SIBLING_TARGET_CLEARANCE_M, verticalClear)
       : Math.max(COUSIN_TARGET_CLEARANCE_M, verticalClear);
@@ -1036,6 +1038,8 @@ export interface ConvergentSideSpurParams {
   readonly spurHalfWidth?: number;
   readonly spurSkirtWidth?: number;
   readonly initialPeakOffsetM?: number;
+  /** Signed gentle S-curve meander amplitude (`meanderAmpM * sin^2(pi u) * sin(2 pi u)`). */
+  readonly meanderAmpM?: number;
   readonly peakDeltaYM?: number;
   readonly bankingFactor?: number;
   readonly spurTheme?: SideSpurTheme | null;
@@ -1133,13 +1137,24 @@ export function createConvergentSideSpurPolyline(
     SPUR_P_R0_Z[j] = -Math.sin(SPUR_FRAME_SCRATCH.yawRad);
   }
 
+  const defaultMeanderScale = clamp((spanLp - 140) / 100, 0, 1);
+  const defaultMeanderSign = (((parent.seed >>> 3) ^ Math.round(parentStartS)) & 1) === 0 ? 1 : -1;
+  const requestedMeanderM =
+    params.meanderAmpM !== undefined && Number.isFinite(params.meanderAmpM)
+      ? params.meanderAmpM
+      : defaultMeanderSign * 7.5 * defaultMeanderScale;
+
   let peakOffsetM = initialPeakOffsetM;
+  let meanderAmpM = requestedMeanderM;
   for (let attempt = 0; attempt <= SIDE_SPUR_MAX_RETRIES; attempt++) {
     if (attempt > 0) {
       const scaled = peakOffsetM * SIDE_SPUR_RETRY_SCALE;
+      meanderAmpM *= SIDE_SPUR_RETRY_SCALE;
       if (scaled < minIslandPeakOffset) {
         if (peakOffsetM > minIslandPeakOffset + 1e-3) {
           peakOffsetM = minIslandPeakOffset;
+        } else if (Math.abs(meanderAmpM) > 0.25) {
+          meanderAmpM = 0;
         } else {
           return null;
         }
@@ -1151,6 +1166,14 @@ export function createConvergentSideSpurPolyline(
       return null;
     }
 
+    // Ensure the S-curve meander never dips back into the parent corridor mid-loop
+    const maxSafeMeander = Math.max(
+      0,
+      (0.75 * peakOffsetM - (SPUR_MID_FRAME_SCRATCH.halfWidth + SIDE_SPUR_OVERLAP_CORE_PAD_M + 2.0)) /
+        0.65,
+    );
+    const effMeanderM = clamp(meanderAmpM, -maxSafeMeander, maxSafeMeander);
+
     // Pass 1: Preliminary XZ + coplanar banked-parent elevation to locate overlap cores
     let firstClearIdx = -1;
     let lastClearIdx = -1;
@@ -1159,7 +1182,7 @@ export function createConvergentSideSpurPolyline(
       const u = j / SIDE_SPUR_SAMPLE_COUNT;
       const sinPiU = Math.sin(Math.PI * u);
       const b = sinPiU * sinPiU;
-      const d = sideSign * peakOffsetM * b;
+      const d = sideSign * peakOffsetM * b + effMeanderM * b * Math.sin(TWO_PI * u);
       SPUR_RAW_D[j] = d;
       const wx = SPUR_P_POS_X[j]! + d * SPUR_P_R0_X[j]!;
       const wz = SPUR_P_POS_Z[j]! + d * SPUR_P_R0_Z[j]!;
@@ -3343,10 +3366,39 @@ export class TrailSpine implements SpineView {
     } else if (
       this.pisteFeatureKind === 'snowBridge' &&
       absX <= hw &&
-      s >= this.featureStartS + 6.5 &&
-      s <= this.featureEndS - 7.5
+      s >= this.featureStartS + 5.8 &&
+      s <= this.featureEndS - 6.8
     ) {
-      return 'ice';
+      // Soften boxy rectangular gorge corners with deterministic glacial creek shoreline jitter
+      // while keeping x = 0 anchored cleanly to [featureStartS + 6.5, featureEndS - 7.5].
+      const uLat = clamp(absX / Math.max(1, hw), 0, 1);
+      const edgeSin = Math.sin(uLat * Math.PI * 0.5);
+      const cornerRound = 2.6 * uLat * uLat * uLat;
+      const leadWave =
+        (0.55 * Math.sin(x * 0.42 + this.mogulPhaseA) +
+          0.32 * Math.cos(x * 0.87 - this.pisteWavePhaseB)) *
+        edgeSin;
+      const exitWave =
+        (0.55 * Math.sin(x * 0.39 + this.pisteWavePhaseA) +
+          0.32 * Math.cos(x * 0.81 + this.mogulPhaseB)) *
+        edgeSin;
+      const localStartS = Math.max(
+        this.featureStartS + 6.0,
+        this.featureStartS + 6.5 + cornerRound + leadWave,
+      );
+      const localEndS = Math.min(
+        this.featureEndS - 7.0,
+        this.featureEndS - 7.5 - cornerRound + exitWave,
+      );
+      const midS = 0.5 * (this.featureStartS + this.featureEndS);
+      const sideSign = x >= 0 ? 1 : -1;
+      const bankWiggle =
+        0.95 * Math.sin((s - midS) * 0.48 + this.mogulPhaseB * sideSign) +
+        0.48 * Math.cos((s - midS) * 1.07 + this.pisteWavePhaseA * sideSign);
+      const maxIceAbsX = Math.max(2.0, hw - 0.9 + bankWiggle);
+      if (s >= localStartS && s <= localEndS && absX <= maxIceAbsX) {
+        return 'ice';
+      }
     }
     return 'packed';
   }
@@ -3452,7 +3504,12 @@ export class TrailSpine implements SpineView {
         const uBowl = clamp(absX / Math.max(1, hw), 0, 1);
         const oneMinusU2 = 1 - uBowl * uBowl;
         const bowlProfile = oneMinusU2 * oneMinusU2;
-        h -= SIDE_SPUR_POWDER_GULLY_DEPTH_M * env * bowlProfile;
+        const pillowWave =
+          0.42 *
+          Math.sin(s * 0.165 + this.pisteWavePhaseA) *
+          Math.cos(x * 0.28 + this.pisteWavePhaseB) *
+          bowlProfile;
+        h += (-SIDE_SPUR_POWDER_GULLY_DEPTH_M * bowlProfile + pillowWave) * env;
         bumpDamp = 1 - 0.85 * env;
       }
     } else if (this.pisteFeatureKind === 'bankedBerm') {

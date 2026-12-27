@@ -523,12 +523,12 @@ describe('Single & Double Hanging Wooden Lantern Post 3D Models', () => {
     expect(recycledObj?.name).toBe(flippedObj?.name);
     expect(recycledObj?.children[0]?.rotation.y).toBe(0);
 
-    // Verify all 24 pooled instances (12 single + 12 double) share the exact same atlas texture & materials
+    // Verify all 32 pooled instances (12 single + 12 double + 8 trailhead) share the exact same atlas texture & materials
     expect(tracker.getStats().cachedTextures).toBeGreaterThanOrEqual(1);
     const sharedToonMat = Array.from(singleMaterials)[0] as THREE.MeshToonMaterial;
-    expect(tracker.getMaterialRefCount(sharedToonMat)).toBe(24);
-    expect(tracker.getTextureRefCount(sharedToonMat.map!)).toBe(24);
-    expect(tracker.getMaterialRefCount(Array.from(glassMaterials)[0]!)).toBe(24);
+    expect(tracker.getMaterialRefCount(sharedToonMat)).toBe(32);
+    expect(tracker.getTextureRefCount(sharedToonMat.map!)).toBe(32);
+    expect(tracker.getMaterialRefCount(Array.from(glassMaterials)[0]!)).toBe(32);
 
     // Restore initial window to verify all mesh policies cleanly
     landmarkStreamer.sync(window);
@@ -718,6 +718,62 @@ describe('Single & Double Hanging Wooden Lantern Post 3D Models', () => {
     expect(lmDef.yawPolicy).toBe('none');
     const lmInst = lmDef.createInstance(0);
     scene.add(lmInst.group);
+
+    // Verify default registry wires `proc:lantern:trailhead` and LandmarkStreamer orients the
+    // wooden arrow (-X local) INTO both left and right SideSpurs while overhanging the lantern over the main trail.
+    const meshAssets = createProceduralMeshAssets(gfx);
+    const registry = createDefaultLandmarkRegistry(gfx, mats, meshAssets, outlineMat);
+    expect(registry.resolve('proc:lantern:trailhead')).toBeDefined();
+    const streamer = new LandmarkStreamer(gfx, mats, meshAssets, {
+      outlineMaterial: outlineMat,
+      registry,
+    });
+    scene.add(streamer.rootGroup);
+    const f0Yaw = 0.22;
+    const trailRight = new THREE.Vector3(Math.cos(f0Yaw), 0, -Math.sin(f0Yaw));
+    const trailFwd = new THREE.Vector3(-Math.sin(f0Yaw), 0, -Math.cos(f0Yaw));
+    for (const sideSign of [-1, 1] as const) {
+      const req: SegmentLandmarkRequirement = {
+        id: `spur_beacon_test_${sideSign}`,
+        kind: 'deliveryLandmark',
+        segmentId: 100001,
+        s: 0,
+        x: sideSign * 16.5,
+        worldX: sideSign * 16.5,
+        worldY: 0,
+        worldZ: -50,
+        yawRad: f0Yaw + sideSign * 0.45,
+        clearanceRadius: 3.4,
+        visual: {
+          kind: 'procedural',
+          preset: 'lantern',
+          variant: 'trailhead',
+          palette: ['#78350f', '#fbbf24', '#fef3c7'],
+          scale: 1.0,
+          outline: true,
+        },
+        yawPolicy: 'none',
+        segmentSeed: 42,
+      };
+      streamer.sync(
+        createStubTrailWindow({
+          curr: createMockLanternSegment(1, 50, [req]),
+        }),
+      );
+      const activeObj = streamer.rootGroup.children.find(
+        (c) => c.visible && c.name.startsWith('PooledTrailheadLanternPost_'),
+      );
+      expect(activeObj).toBeDefined();
+      activeObj!.updateMatrixWorld(true);
+      const pivotObj = activeObj!.children[0]!;
+      const worldQuat = new THREE.Quaternion();
+      pivotObj.getWorldQuaternion(worldQuat);
+      const worldArrowDir = new THREE.Vector3(-1, 0, 0).applyQuaternion(worldQuat);
+      // Arrow points outward into the spur AND downhill along the spur chute
+      expect(worldArrowDir.dot(trailRight) * sideSign).toBeGreaterThan(0.8);
+      expect(worldArrowDir.dot(trailFwd)).toBeGreaterThan(0.35);
+      streamer.clearAll();
+    }
 
     nowSec = 25;
     expect(tracker.checkLeaks(20, true, scene).totalLeaks).toBe(0);

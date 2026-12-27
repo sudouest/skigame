@@ -162,7 +162,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     hideHud: true,
     warmupSteps: [
       { ticks: 1, pushOff: true },
-      { ticks: 99, steer: 0 },
+      { ticks: 105, steer: 0 },
     ],
     strip: { frames: 3, stepTicksBetweenFrames: 8, steer: 0 },
   },

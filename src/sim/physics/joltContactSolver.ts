@@ -5,6 +5,7 @@ import {
   createTerrainGridSampleOut,
   DECK_MIN_GUARDRAIL_HEIGHT_M,
   DECK_MIN_SLAB_THICKNESS_M,
+  MACRO_SPINE_QUERY_PAD_M,
   SNOW_BRIDGE_APRON_DROP_M,
   SNOW_BRIDGE_APRON_FLARE_M,
   type SpineForkMeta,
@@ -1139,7 +1140,7 @@ export class JoltContactSolver implements WorldContactSolver {
       maxWx + 1,
       baseWz - 1,
       maxWz + 1,
-      340,
+      MACRO_SPINE_QUERY_PAD_M + 30,
       this.spinesScratch,
     );
     const spines = this.spinesScratch.length > 0 ? this.spinesScratch : undefined;

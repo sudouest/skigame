@@ -6,6 +6,7 @@ import {
   createMountainSampleOut,
   createPisteHeightOut,
   createSpineProjectionOut,
+  MACRO_SPINE_QUERY_PAD_M,
   type MountainColumnOut,
   type MountainSampleOut,
   type MountainSpineSource,
@@ -1118,7 +1119,7 @@ export class MountainField implements TerrainFieldView {
           wx + _NORMAL_SAMPLE_EPS_M,
           wz - _NORMAL_SAMPLE_EPS_M,
           wz + _NORMAL_SAMPLE_EPS_M,
-          310,
+          MACRO_SPINE_QUERY_PAD_M,
           this.evalSpinesScratch,
         );
         evalSpines = this.evalSpinesScratch;

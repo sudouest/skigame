@@ -7,6 +7,7 @@ import { SpatialGrid } from '../../core/spatialGrid';
 import {
   createMountainColumnOut,
   createMountainSampleOut,
+  MACRO_SPINE_QUERY_PAD_M,
   type MountainColumnOut,
   type MountainSampleOut,
   type SegmentLandmarkRequirement,
@@ -40,7 +41,7 @@ const SCENERY_HYSTERESIS_CELLS = 0.2;
 const MAX_SCENERY_PER_CELL = 28;
 const SCENERY_PISTE_WEIGHT_MAX = 0.15;
 const SCENERY_MIN_NORMAL_Y = 0.72;
-const SPINE_BOUNDS_PAD_M = 310;
+const SPINE_BOUNDS_PAD_M = MACRO_SPINE_QUERY_PAD_M;
 const NEAR_PRIORITY_RADIUS_CELLS = 2;
 
 const CELL_KEY_BIAS = 0x800000;

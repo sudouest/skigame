@@ -1,4 +1,4 @@
-import { smootherstep } from '../core/math';
+import { clamp, smootherstep } from '../core/math';
 import {
   createSpineProjectionOut,
   type SpineCorridorSideView,
@@ -221,6 +221,7 @@ export class TerrainClearanceCache {
     other: SpineView,
   ): void {
     const xs = mn.downExtX;
+    const ys = mn.downExtY;
     const zs = mn.downExtZ;
     const pad = DOWN_EXT_OVERLAP_PAD_M;
     for (let k = 0; k < mn.downExtCount; k++) {
@@ -237,11 +238,17 @@ export class TerrainClearanceCache {
         continue;
       }
       other.projectXZ(nx, nz, this.projScratch);
-      if (Math.abs(this.projScratch.longExt) > 120) continue;
+      if (Math.abs(this.projScratch.longExt) > 360) continue;
       const d = Math.sqrt(this.projScratch.distSq);
-      const hi = this.projScratch.halfWidth + 145;
+      const otherY =
+        this.projScratch.spineY +
+        clamp(this.projScratch.longExt, -160, 160) *
+          Math.tan(clamp(this.projScratch.pitchRad, -1.0, 1.0));
+      const dyAbs = Math.abs(ys[k]! - otherY);
+      const vertExtra = Math.min(350, dyAbs * 1.45);
+      const hi = this.projScratch.halfWidth + 165 + vertExtra;
       if (d >= hi) continue;
-      const lo = this.projScratch.halfWidth + 65;
+      const lo = this.projScratch.halfWidth + 85 + vertExtra * 0.85;
       const atten = smootherstep(lo, hi, d);
       const next = cur * atten;
       outClear[k] = next < 1e-4 ? 0 : next;

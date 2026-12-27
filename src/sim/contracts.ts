@@ -1166,7 +1166,9 @@ export interface StructurePoolView {
   readonly speedRetention: ReadonlyNumericBuffer;
 }
 
-export const MAX_SLALOM_GATES = 128;
+export const MAX_SLALOM_GATES = 192;
+/** Minimum XZ spine query pad (`>= MACRO_WIN_OUT_M + 10`) for exact `MountainField` evaluation parity. */
+export const MACRO_SPINE_QUERY_PAD_M = 410;
 
 export interface SlalomGatePoolView {
   readonly count: number;

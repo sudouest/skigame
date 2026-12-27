@@ -241,20 +241,20 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     const st = sim.getState();
     const intent = createMutablePlayerIntent();
 
-    // Each underlying spine uses the proven 250-320m length, while progressiveDifficulty chains
-    // two same-stage segments straight through (hasFork: false -> hasFork: true) for ~2x longer trails
+    // Each underlying spine spans 500-620m, while progressiveDifficulty chains
+    // two same-stage segments straight through (hasFork: false -> hasFork: true)
     const startSeg = st.trailWindow.curr;
     const secondHalf = st.trailWindow.nextLeft;
-    expect(startSeg.length).toBeGreaterThanOrEqual(250);
-    expect(startSeg.length).toBeLessThanOrEqual(320);
+    expect(startSeg.length).toBeGreaterThanOrEqual(500);
+    expect(startSeg.length).toBeLessThanOrEqual(620);
     expect(startSeg.fork.hasFork).toBe(false);
     expect(secondHalf).not.toBeNull();
     expect(st.trailWindow.nextRight).toBeNull();
     expect(secondHalf!.stageId).toBe('powder-bowl');
     expect(secondHalf!.fork.hasFork).toBe(true);
     const chainedRunLen = startSeg.length + secondHalf!.length;
-    expect(chainedRunLen).toBeGreaterThanOrEqual(500);
-    expect(chainedRunLen).toBeLessThanOrEqual(640);
+    expect(chainedRunLen).toBeGreaterThanOrEqual(1000);
+    expect(chainedRunLen).toBeLessThanOrEqual(1240);
 
     const frame = createSpineFrameOut();
     startSeg.sampleSpineFrame(60, frame);
@@ -308,9 +308,9 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     }
 
     expect(st.distanceM).toBeGreaterThanOrEqual(14000);
-    // ~550-620m between forks across 14 km (~22-26 forks) and zero velocity spikes across seams
-    expect(forkCount).toBeGreaterThanOrEqual(18);
-    expect(forkCount).toBeLessThanOrEqual(34);
+    // ~1050-1200m between chained forks across 14 km (~11-14 forks) and zero velocity spikes across seams
+    expect(forkCount).toBeGreaterThanOrEqual(10);
+    expect(forkCount).toBeLessThanOrEqual(18);
     expect(maxAbsVelY).toBeLessThan(48);
     // Early < 2.4km trails never jump straight into icy-black or blizzard-ridge
     expect(earlyForkStages.has('icy-black')).toBe(false);

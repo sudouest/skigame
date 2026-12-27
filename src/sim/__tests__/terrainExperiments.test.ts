@@ -352,6 +352,48 @@ describe('terrain geometry experiment spikes', () => {
     expect(hasBridge).toBe(true);
     expect(hasBridgeInRamps).toBe(false);
     expect(hasSteep).toBe(true);
+
+    // Wave 5B: zero gifts on the snowBridge deck; exactly 3 parabolic airborne gifts
+    // (gift_rare -> gift_deluxe apex -> gift_rare, spaced ~5-6 m along trajectory) over the gorge.
+    const stInit = sim.getState();
+    const currSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
+    const presents = stInit.entities.presents;
+    const projInit = createSpineProjectionOut();
+    const gorgeAirborne: Array<{ defId: string; x: number; y: number; z: number; s: number }> = [];
+    let deckGifts = 0;
+    for (let i = 0; i < presents.count; i++) {
+      if (presents.segmentIds[i] !== currSeg.id) continue;
+      const px = presents.posX[i]!;
+      const py = presents.posY[i]!;
+      const pz = presents.posZ[i]!;
+      currSeg.spine.projectXZ(px, pz, projInit);
+      if (
+        projInit.s < currSeg.spine.featureStartS - 2 ||
+        projInit.s > currSeg.spine.featureEndS + 2
+      ) {
+        continue;
+      }
+      if (Math.abs(projInit.signedX - currSeg.spine.featureOffsetX) <= 3.0) {
+        deckGifts++;
+      } else {
+        const gy = stInit.mountainField.evaluateHeight(px, pz);
+        if (py - gy > 2.0) {
+          gorgeAirborne.push({ defId: presents.defIds[i]!, x: px, y: py, z: pz, s: projInit.s });
+        }
+      }
+    }
+    expect(deckGifts).toBe(0);
+    expect(gorgeAirborne).toHaveLength(3);
+    gorgeAirborne.sort((a, b) => a.s - b.s);
+    expect(gorgeAirborne.map((g) => g.defId)).toEqual(['gift_rare', 'gift_deluxe', 'gift_rare']);
+    for (let i = 1; i < gorgeAirborne.length; i++) {
+      const a = gorgeAirborne[i - 1]!;
+      const b = gorgeAirborne[i]!;
+      const dist3d = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      expect(dist3d).toBeGreaterThanOrEqual(4.5);
+      expect(dist3d).toBeLessThanOrEqual(6.8);
+    }
+
     expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
     const intent = createMutablePlayerIntent();
@@ -450,6 +492,14 @@ describe('terrain geometry experiment spikes', () => {
     expect(bridgeSp.evaluatePisteSurface(78.5, 0)).toBe('ice');
     expect(bridgeSp.evaluatePisteSurface(92.5, 0)).toBe('ice');
     expect(bridgeSp.evaluatePisteSurface(93.0, 0)).not.toBe('ice');
+
+    // Organic glacial creek shoreline rounds off boxy rectangular corners at |x| -> hw
+    bridgeSp.sampleSpineFrame(85, frame);
+    const cornerX = frame.halfWidth - 1.2;
+    expect(bridgeSp.evaluatePisteSurface(78.5, cornerX)).not.toBe('ice');
+    expect(bridgeSp.evaluatePisteSurface(78.5, -cornerX)).not.toBe('ice');
+    expect(bridgeSp.evaluatePisteSurface(92.5, cornerX)).not.toBe('ice');
+    expect(bridgeSp.evaluatePisteSurface(92.5, -cornerX)).not.toBe('ice');
 
     // Approaches outside gorge remain normal on-piste non-chasm snow
     for (const flatS of [60, 110]) {

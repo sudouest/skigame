@@ -69,7 +69,9 @@ import {
 } from './models/snowBridgeModel';
 import {
   computeSlalomWindStrength,
+  createCopingMarkerModelAsset,
   createSlalomGateAssets,
+  type CopingMarkerModelAsset,
   type SlalomGateAssets,
 } from './models/slalomGateModel';
 import {
@@ -94,17 +96,17 @@ import type { SharedToonMaterials } from './toonMaterials';
 export const MAX_ROCKS_PER_VARIANT = 512;
 export const MAX_STATIC_ROCKS_PER_VARIANT = 320;
 export const PRESENT_POOL_CAPACITIES: Readonly<Record<PresentTier, number>> = {
-  common: 320,
-  uncommon: 256,
-  classic: 192,
-  rare: 128,
-  deluxe: 64,
+  common: 512,
+  uncommon: 384,
+  classic: 256,
+  rare: 192,
+  deluxe: 128,
 };
 const MAX_DELUXE_HALOS = 512;
 const MAX_DELUXE_SPARKLES = 1280;
 const MAX_GLOW_RINGS = 1024;
 const GLOW_SPARKLES_STANDARD_COUNT = 3;
-const MAX_DYNAMIC_BILLBOARDS = 512;
+const MAX_DYNAMIC_BILLBOARDS = 1024;
 export const MAX_CHARACTER_BILLBOARDS = 256;
 export const MAX_STATIC_BILLBOARDS = 4096;
 
@@ -245,6 +247,16 @@ interface SlalomPolePoolPair {
   count: number;
 }
 
+function commitBannerPolePool(pool: SlalomPolePoolPair): void {
+  pool.body.count = pool.count;
+  pool.outline.count = pool.count;
+  if (pool.count > 0) {
+    markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
+    markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
+    markAttributeUploadRange(pool.phaseAttr, 0, pool.count * 2);
+  }
+}
+
 interface RampPoolTriplet {
   readonly body: THREE.InstancedMesh;
   readonly outline: THREE.InstancedMesh;
@@ -365,6 +377,8 @@ export class InstancePools {
   };
   private readonly slalomAssets: SlalomGateAssets;
   private readonly slalomPole: SlalomPolePoolPair;
+  private readonly copingMarkerAssets: CopingMarkerModelAsset;
+  private readonly copingMarkerPole: SlalomPolePoolPair;
 
   private readonly dynamicBillboards: BillboardMeshWrapper;
   private readonly characterBillboards: BillboardMeshWrapper;
@@ -593,6 +607,28 @@ export class InstancePools {
       outline: slalomOutline,
       phaseArray,
       phaseAttr,
+      capacity: maxSlalomPoles,
+      count: 0,
+    };
+
+    this.copingMarkerAssets = createCopingMarkerModelAsset(gfx, materials, outlineMat);
+    const copingPhaseArray = new Float32Array(maxSlalomPoles * 2);
+    const copingPhaseAttr = new THREE.InstancedBufferAttribute(copingPhaseArray, 2);
+    const copingInstGeo = createInstancedGeometryWithAttrs(
+      gfx, this.copingMarkerAssets.poleGeo, 'CopingMarkerPool_InstGeo',
+      [['aFlagPhase', copingPhaseAttr]], ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave'],
+    );
+    const [copingBody, copingOutline] = makeOutlinedPair(
+      copingInstGeo, maxSlalomPoles, 'CopingMarkerPool', this.copingMarkerAssets.toonMaterial,
+      copingInstGeo, this.copingMarkerAssets.outlineMaterial,
+    );
+    copingBody.customDepthMaterial = this.copingMarkerAssets.depthMaterial;
+
+    this.copingMarkerPole = {
+      body: copingBody,
+      outline: copingOutline,
+      phaseArray: copingPhaseArray,
+      phaseAttr: copingPhaseAttr,
       capacity: maxSlalomPoles,
       count: 0,
     };
@@ -879,6 +915,8 @@ export class InstancePools {
     }
     this.slalomAssets.uFlagWindPhase.value = this.slalomWindPhaseRad;
     this.slalomAssets.uFlagWindStrength.value = this.slalomWindStrength;
+    this.copingMarkerAssets.uFlagWindPhase.value = this.slalomWindPhaseRad;
+    this.copingMarkerAssets.uFlagWindStrength.value = this.slalomWindStrength;
 
     const glowStrength = computeGoldenGlowStrength(simState.goldenGlowRemainingSec);
     this.presentAssets.uGoldenGlow.value = glowStrength;
@@ -1244,8 +1282,10 @@ export class InstancePools {
       this.lastSlalomCount = gateLimit;
       this.lastSlalomChecksum = slalomChecksum;
 
-      const pool = this.slalomPole;
-      pool.count = 0;
+      const slalomPool = this.slalomPole;
+      const copingPool = this.copingMarkerPole;
+      slalomPool.count = 0;
+      copingPool.count = 0;
       for (let i = 0; i < gateLimit; i++) {
         const gx = slalomGates.posX[i]!;
         const gz = slalomGates.posZ[i]!;
@@ -1255,10 +1295,10 @@ export class InstancePools {
         const halfW = slalomGates.halfWidth[i]!;
         const isCopingMarker = slalomGates.markerStyle[i] === 1;
         const isPassed = !isCopingMarker && slalomGates.passed[i] === 1;
+        const pool = isCopingMarker ? copingPool : slalomPool;
         const rightX = Math.cos(yaw);
         const rightZ = -Math.sin(yaw);
         const tiltPitch = isPassed ? -0.14 : 0;
-        const poleScale = isCopingMarker ? 0.78 : 1;
 
         const absQx = Math.round((gx + simState.rebase.offsetX) * 2);
         const absQz = Math.round((gz + simState.rebase.offsetZ) * 2);
@@ -1281,7 +1321,7 @@ export class InstancePools {
           _pos.set(gx - rightX * halfW, leftY, gz - rightZ * halfW);
           _euler.set(tiltPitch, yaw, 0, 'YXZ');
           _quat.setFromEuler(_euler);
-          _scale.setScalar(poleScale);
+          _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
           const dst = pool.count++;
           pool.body.setMatrixAt(dst, _mat4);
@@ -1294,7 +1334,7 @@ export class InstancePools {
           _pos.set(gx + rightX * halfW, rightY, gz + rightZ * halfW);
           _euler.set(-tiltPitch, yaw + Math.PI, 0, 'YXZ');
           _quat.setFromEuler(_euler);
-          _scale.setScalar(poleScale);
+          _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
           const dst = pool.count++;
           pool.body.setMatrixAt(dst, _mat4);
@@ -1303,13 +1343,8 @@ export class InstancePools {
           pool.phaseArray[dst * 2 + 1] = rightSpeed;
         }
       }
-      pool.body.count = pool.count;
-      pool.outline.count = pool.count;
-      if (pool.count > 0) {
-        markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
-        markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
-        markAttributeUploadRange(pool.phaseAttr, 0, pool.count * 2);
-      }
+      commitBannerPolePool(slalomPool);
+      commitBannerPolePool(copingPool);
     }
 
     // 4. Waiting / Cheering Children at DeliveryZones (shared DeliveryChildPlacementCache)

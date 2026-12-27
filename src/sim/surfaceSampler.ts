@@ -2,6 +2,7 @@ import { clamp, lerp } from '../core/math';
 import {
   createActiveTrackProjectionOut,
   createMountainSampleOut,
+  MACRO_SPINE_QUERY_PAD_M,
   type ActiveTrackProjectionOut,
   type ActiveTrackProjector,
   type MountainFieldView,
@@ -12,7 +13,7 @@ import {
 } from './contracts';
 
 const SPINE_CACHE_RADIUS_M = 10;
-const SPINE_CACHE_PAD_M = 330; // > 310m + 10*sqrt(2) = 324.1m -> exact superset of MountainField.evaluate()!
+const SPINE_CACHE_PAD_M = MACRO_SPINE_QUERY_PAD_M + 20; // > MACRO_SPINE_QUERY_PAD_M + 10*sqrt(2) -> exact superset of MountainField.evaluate()!
 
 /**
  * Acyclic zero-allocation surface query composer bridging `ActiveTrackProjector`

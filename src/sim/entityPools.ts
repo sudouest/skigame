@@ -18,13 +18,13 @@ import {
 
 export { MAX_DECKS, MAX_RAMPS, MAX_SLALOM_GATES, type PoolPruneKind };
 
-export const MAX_HAZARDS = 512;
-export const MAX_PRESENTS = 640;
+export const MAX_HAZARDS = 1024;
+export const MAX_PRESENTS = 1024;
 export const MAX_TOSSED_PRESENTS = 64;
-export const MAX_DELIVERY_ZONES = 48;
-export const MAX_CREATURES = 48;
+export const MAX_DELIVERY_ZONES = 64;
+export const MAX_CREATURES = 64;
 export const MAX_SKI_TRACKS = 256;
-export const MAX_STRUCTURES = 64;
+export const MAX_STRUCTURES = 96;
 
 export type PoolSwapRemoveCallback = (
   kind: PoolPruneKind,

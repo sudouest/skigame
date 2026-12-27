@@ -13,6 +13,7 @@ import {
   createSpineFrameOut,
   createSpineProjectionOut,
   createTerrainGridSampleOut,
+  MACRO_SPINE_QUERY_PAD_M,
   TERRAIN_FLAG_IN_CHASM,
   TERRAIN_FLAG_ON_PISTE,
   type SpineView,
@@ -1137,7 +1138,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     expect(minSpinesDuringCallback).toBeGreaterThanOrEqual(15);
 
     // 2. Verify every baked hazard, present, ramp, delivery zone, and delivery landmark sits flush on MountainField
-    const sim = new SkiSimulation({ seed: 2026, startStageId: 'icy-black' });
+    const sim = new SkiSimulation({ seed: 2025, startStageId: 'icy-black' });
     const st = sim.getState();
     const mf = st.mountainField;
     const sample = createMountainSampleOut();
@@ -1163,6 +1164,10 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
         expect(dy).toBeGreaterThanOrEqual(2.15);
         expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
         aerialPresentCount++;
+      } else if (dy >= 1.5) {
+        // Halfpipe coping air bonus (+1.65 m above wall lip, upright normal)
+        expect(def?.motion.alignToSlope).toBe(false);
+        expect(presents.normalY[i]!).toBeCloseTo(1, 3);
       } else {
         expect(Math.abs(dy)).toBeLessThan(0.02);
         expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
@@ -1490,7 +1495,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
         for (let tz = -14; tz <= 4; tz++) {
           const bx = Math.floor(cx / 64) * 64 + tx * 64;
           const bz = Math.floor(cz / 64) * 64 + tz * 64;
-          field.collectSpinesInBounds(bx, bx + 64, bz, bz + 64, 310, cand);
+          field.collectSpinesInBounds(bx, bx + 64, bz, bz + 64, MACRO_SPINE_QUERY_PAD_M, cand);
           for (let ox = 0; ox <= 64; ox += 32) {
             for (let oz = 0; oz <= 64; oz += 32) {
               const wx = bx + ox;

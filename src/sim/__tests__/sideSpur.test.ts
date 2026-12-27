@@ -18,11 +18,14 @@ import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
 import {
   createConvergentSideSpurPolyline,
+  HALFPIPE_FLOOR_HALF_W_M,
   SIDE_SPUR_MAX_CURVATURE_RATIO,
   SIDE_SPUR_MAX_PITCH_RAD,
+  SIDE_SPUR_MAX_SPAN_M,
   SIDE_SPUR_MAX_YAW_RAD,
   SIDE_SPUR_MIN_ISLAND_GAP_M,
   SIDE_SPUR_MIN_PITCH_RAD,
+  SIDE_SPUR_MIN_SPAN_M,
   TrailSpine,
 } from '../trailSpine';
 import { SIDE_SPUR_ID_BASE, TrailWindow } from '../trailWindow';
@@ -840,5 +843,106 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
 
       sim.dispose();
     }
+  });
+
+  it('builds 240-360 m S-curved SideSpurs with 18-26 m pine islands, trailhead arrow landmarks, 5-7 treeHalfpipe gift arcs, and trough bears', () => {
+    const sim = new SkiSimulation({
+      seed: 3141,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    sim.reset(3141, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: {
+        kind: 'sideSpur',
+        spurTheme: 'treeHalfpipe',
+        sideSign: 1,
+      },
+    });
+
+    const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
+    const parent = tw.curr;
+    const spur = parent.sideSpurs[0]!;
+    expect(spur).toBeDefined();
+
+    // Longer 240-360 m parent span with 18-26 m pine island clearance
+    const spanLp = spur.parentEndS - spur.parentStartS;
+    expect(spanLp).toBeGreaterThanOrEqual(SIDE_SPUR_MIN_SPAN_M);
+    expect(spanLp).toBeLessThanOrEqual(SIDE_SPUR_MAX_SPAN_M);
+
+    const midOverlap = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
+    spur.spine.sampleOverlapInfo(spur.length * 0.5, midOverlap);
+    const islandWidth = Math.abs(midOverlap.parentD) - midOverlap.parentHw - midOverlap.spurHw;
+    expect(islandWidth).toBeGreaterThanOrEqual(16);
+    expect(islandWidth).toBeLessThanOrEqual(28);
+
+    // S-curve meander produces non-zero quarter-span asymmetry while preserving exact C1 endpoints
+    const q1Overlap = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
+    const q3Overlap = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
+    spur.spine.sampleOverlapInfo(spur.length * 0.25, q1Overlap);
+    spur.spine.sampleOverlapInfo(spur.length * 0.75, q3Overlap);
+    expect(Math.abs(Math.abs(q1Overlap.parentD) - Math.abs(q3Overlap.parentD))).toBeGreaterThan(2.0);
+
+    // Entrance beacon wired to Wave 5A directional trailhead arrow lantern post
+    const beacon = spur.landmarks.find((lm) => lm.id === `spur_beacon_${spur.id}`);
+    expect(beacon).toBeDefined();
+    expect(beacon!.visual.kind).toBe('procedural');
+    if (beacon!.visual.kind === 'procedural') {
+      expect(beacon!.visual.preset).toBe('lantern');
+      expect(beacon!.visual.variant).toBe('trailhead');
+    }
+    expect(beacon!.yawPolicy).toBe('none');
+    const entryFrame = createSpineFrameOut();
+    parent.sampleSpineFrame(spur.parentStartS, entryFrame);
+    expect(beacon!.yawRad).toBeCloseTo(entryFrame.yawRad + 0.45, 5);
+
+    // Rich treeHalfpipe choreography: 5-7 alternating wall gift arcs (>= 20 presents), wider-spaced
+    // coping markers (~24-28 m), dense pine island, and >= 1 floor-clamped trough bear
+    const st = sim.getState();
+    let spurPresents = 0;
+    for (let i = 0; i < st.entities.presents.count; i++) {
+      if (st.entities.presents.segmentIds[i] === spur.id) spurPresents++;
+    }
+    expect(spurPresents).toBeGreaterThanOrEqual(20);
+
+    const copingS: number[] = [];
+    const proj = createSpineProjectionOut();
+    for (let i = 0; i < st.entities.slalomGates.count; i++) {
+      if (
+        st.entities.slalomGates.segmentIds[i] === spur.id &&
+        st.entities.slalomGates.markerStyle[i] === 1
+      ) {
+        spur.projectXZ(st.entities.slalomGates.posX[i]!, st.entities.slalomGates.posZ[i]!, proj);
+        if (proj.s >= spur.spine.featureStartS && proj.s <= spur.spine.featureEndS) {
+          copingS.push(proj.s);
+        }
+      }
+    }
+    copingS.sort((a, b) => a - b);
+    expect(copingS.length).toBeGreaterThanOrEqual(5);
+    for (let i = 1; i < copingS.length; i++) {
+      const spacing = copingS[i]! - copingS[i - 1]!;
+      expect(spacing).toBeGreaterThanOrEqual(22);
+      expect(spacing).toBeLessThanOrEqual(30);
+    }
+
+    let spurBears = 0;
+    for (let i = 0; i < st.entities.creatures.count; i++) {
+      if (st.entities.creatures.segmentIds[i] === spur.id) {
+        expect(st.entities.creatures.patrolHalfWidth?.[i]).toBeCloseTo(
+          HALFPIPE_FLOOR_HALF_W_M + 1.1,
+          4,
+        );
+        spurBears++;
+      }
+    }
+    expect(spurBears).toBeGreaterThanOrEqual(1);
+
+    sim.dispose();
   });
 });

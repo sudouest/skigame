@@ -64,6 +64,7 @@ export function createDefaultLandmarkRegistry(
   const lanternDefs = createLanternPostLandmarkDefs(gfx, materials, outlineMaterial);
   registry.register(lanternDefs.single);
   registry.register(lanternDefs.double);
+  registry.register(lanternDefs.trailhead);
   registry.alias('proc:lantern', 'proc:lantern:single');
   registry.alias('proc:arch:lantern_arch', 'proc:lantern:double');
   registry.alias('proc:arch', 'proc:lantern:double');

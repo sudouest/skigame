@@ -1,4 +1,4 @@
-import { clamp, degToRad } from '../core/math';
+import { clamp, degToRad, lerp } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
 import { GOAL_FINISH_ARCH_S, type LevelDifficultyModifiers } from '../content/campaignLevels';
@@ -42,6 +42,7 @@ import {
   createSpineFrameOut,
   createSpineProjectionOut,
   DECK_SURFACE_PACKED,
+  MACRO_SPINE_QUERY_PAD_M,
   SNOW_BRIDGE_APRON_LENGTH_M,
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
   STRUCTURE_DROPS_ALL,
@@ -250,6 +251,7 @@ const AERIAL_ARC_STEEP = [
   'gift_rare',
   'gift_classic',
 ] as const;
+const HALFPIPE_BEAR_OFFSETS_M = [0, 8, -8, 15, -15, 22, -22] as const;
 
 /**
  * Multi-track declarative layout engine baking placements once via trackToWorld(s, x)
@@ -347,7 +349,7 @@ export class LayoutEngine {
         segment.boundsMaxX,
         segment.boundsMinZ,
         segment.boundsMaxZ,
-        340,
+        MACRO_SPINE_QUERY_PAD_M + 30,
         this.bakeSpinesScratch,
       );
       if (this.bakeSpinesScratch.length > 0) {
@@ -496,33 +498,8 @@ export class LayoutEngine {
         DECK_SURFACE_PACKED,
       );
       if (bridgeIdx >= 0) {
+        // Pure safe/fast bridge crossing: zero gifts on the snowBridge deck
         this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18 });
-        const sinY = Math.sin(bridgeYaw);
-        const cosY = Math.cos(bridgeYaw);
-        const sinP = Math.sin(bridgePitch);
-        const cosP = Math.cos(bridgePitch);
-        const bNx = sinY * sinP;
-        const bNy = cosP;
-        const bNz = cosY * sinP;
-        const bridgeTs = [0.28, 0.5, 0.72];
-        for (let i = 0; i < bridgeTs.length; i++) {
-          const u = bridgeTs[i]!;
-          const px = p0x + dx * u;
-          const py = p0y + dy * u;
-          const pz = p0z + dz * u;
-          const pIdx = pools.presents.add(
-            'gift_classic',
-            segment.id,
-            px,
-            py,
-            pz,
-            segRng.nextRange(0, Math.PI * 2),
-            bNx,
-            bNy,
-            bNz,
-          );
-          if (pIdx >= 0) presentCount++;
-        }
       }
 
       if (segment.spine.featureWithJumpOption) {
@@ -534,8 +511,6 @@ export class LayoutEngine {
           const jumpX = offsetX <= 0 ? jumpMag : -jumpMag;
           const rampYaw = this.scratchFrame.yawRad;
           const rampPitch = this.scratchFrame.pitchRad;
-          const rRightX = this.scratchFrame.rightX;
-          const rRightZ = this.scratchFrame.rightZ;
           this.samplePlacementSurface(segment, rampS, jumpX, mountainField, false, segSpines);
           const rPosX = this.scratchPlacement.posX;
           const rPosY = this.scratchPlacement.posY;
@@ -555,7 +530,8 @@ export class LayoutEngine {
           );
           if (rIdx >= 0) {
             rampCount++;
-            // Integrate ballistic trajectory across the turquoise chasm and place 9-gift treasure cluster
+            // Integrate ballistic trajectory across the turquoise chasm and place a clean
+            // 3-gift parabolic aerial arc (gift_rare -> gift_deluxe apex -> gift_rare, ~5.5 m apart).
             const rCosY = Math.cos(rampYaw);
             const rSinY = Math.sin(rampYaw);
             const rCosP = Math.cos(rampPitch);
@@ -606,12 +582,39 @@ export class LayoutEngine {
             }
             if (stepCount >= 18) {
               const lastIdx = stepCount - 1;
-              const mainFracs = [0.24, 0.37, 0.5, 0.63, 0.76];
-              const mainIds = ['gift_rare', 'gift_deluxe', 'gift_deluxe', 'gift_deluxe', 'gift_rare'];
-              for (let m = 0; m < mainFracs.length; m++) {
-                const k = Math.min(lastIdx, Math.round(mainFracs[m]! * lastIdx));
+              const midK = clamp(Math.round(0.46 * lastIdx), 4, lastIdx - 4);
+              const targetSpacingM = 5.5;
+
+              let prevK = midK;
+              let distBack = 0;
+              while (prevK > 2 && distBack < targetSpacingM) {
+                const prev = prevK - 1;
+                distBack += Math.hypot(
+                  this.arcX[prevK]! - this.arcX[prev]!,
+                  this.arcY[prevK]! - this.arcY[prev]!,
+                  this.arcZ[prevK]! - this.arcZ[prev]!,
+                );
+                prevK = prev;
+              }
+
+              let nextK = midK;
+              let distFwd = 0;
+              while (nextK < lastIdx - 2 && distFwd < targetSpacingM) {
+                const next = nextK + 1;
+                distFwd += Math.hypot(
+                  this.arcX[next]! - this.arcX[nextK]!,
+                  this.arcY[next]! - this.arcY[nextK]!,
+                  this.arcZ[next]! - this.arcZ[nextK]!,
+                );
+                nextK = next;
+              }
+
+              const arcIndices = [prevK, midK, nextK] as const;
+              const arcGiftIds = ['gift_rare', 'gift_deluxe', 'gift_rare'] as const;
+              for (let m = 0; m < 3; m++) {
+                const k = arcIndices[m]!;
                 const pIdx = pools.presents.add(
-                  mainIds[m]!,
+                  arcGiftIds[m]!,
                   segment.id,
                   this.arcX[k]!,
                   this.arcY[k]!,
@@ -623,28 +626,7 @@ export class LayoutEngine {
                 );
                 if (pIdx >= 0) presentCount++;
               }
-              const wingFracs = [0.43, 0.57];
-              const wingIds = ['gift_rare', 'gift_deluxe'];
-              for (let w = 0; w < wingFracs.length; w++) {
-                const k = Math.min(lastIdx, Math.round(wingFracs[w]! * lastIdx));
-                for (const side of [-1, 1] as const) {
-                  const pIdx = pools.presents.add(
-                    wingIds[w]!,
-                    segment.id,
-                    this.arcX[k]! + side * 1.65 * rRightX,
-                    this.arcY[k]!,
-                    this.arcZ[k]! + side * 1.65 * rRightZ,
-                    segRng.nextRange(0, Math.PI * 2),
-                    0,
-                    1,
-                    0,
-                  );
-                  if (pIdx >= 0) presentCount++;
-                }
-              }
             }
-            // Silence unused local warning for rCosY/rSinY if unused
-            void rCosY;
           }
         }
       }
@@ -1214,7 +1196,9 @@ export class LayoutEngine {
       segSpines,
     );
 
-    // Guiding wooden hanging lantern post on outer spur-side edge at parentStartS - 6 m
+    // Directional trailhead wooden arrow lantern post on outer spur-side edge at parentStartS - 6 m
+    // (yawPolicy='none' with yawRad = f0Yaw + sideSign * 0.45 aims the wooden arrow INTO the side spur
+    // while setSideFacing(lm.x) overhangs the warm hanging lantern inward over the main trail).
     const lanternEdgeX = sideSign * (parentStartHw + 0.9);
     const lanternWx = beaconBaseX + lanternEdgeX * f0RightX;
     const lanternWz = beaconBaseZ + lanternEdgeX * f0RightZ;
@@ -1235,12 +1219,12 @@ export class LayoutEngine {
       visual: {
         kind: 'procedural',
         preset: 'lantern',
-        variant: 'single',
+        variant: 'trailhead',
         palette: ['#78350f', '#fbbf24', '#fef3c7'],
         scale: 1.0,
         outline: true,
       },
-      yawPolicy: 'faceTrail',
+      yawPolicy: 'none',
       segmentSeed: spur.seed,
     });
 
@@ -1320,76 +1304,94 @@ export class LayoutEngine {
         pineDef.visual.kind === 'procedural' && pineDef.visual.scale !== undefined
           ? pineDef.visual.scale
           : 1.0;
-      for (let s = 22; s <= spur.length - 22; s += 8.0) {
-        if (!spur.spine.sampleOverlapInfo(s, this.overlapInfoScratch)) continue;
-        const absD = Math.abs(this.overlapInfoScratch.parentD);
-        const parentHw = this.overlapInfoScratch.parentHw;
-        const spurHw = this.overlapInfoScratch.spurHw;
-        const gap = absD - parentHw - spurHw;
-        if (gap < 4.5) continue;
-
-        spur.sampleSpineFrame(s, this.scratchFrame);
-        const islandMidX = -sideSign * (spurHw + 0.5 * gap);
-        const maxJitter = Math.max(0, 0.5 * gap - 2.15);
-        const treeSlots = gap >= 9.5 ? 2 : 1;
-        for (let k = 0; k < treeSlots; k++) {
-          const offset =
-            treeSlots === 2
-              ? (k === 0 ? -1 : 1) * Math.min(maxJitter, 2.2)
-              : spurRng.nextRange(-maxJitter, maxJitter);
-          const treeX = islandMidX + offset;
-          if (Math.abs(treeX) < spurHw + 2.0) continue;
-          const wx = this.scratchFrame.posX + treeX * this.scratchFrame.rightX;
-          const wz = this.scratchFrame.posZ + treeX * this.scratchFrame.rightZ;
-          if (this.segmentOccupationGrid.hasOverlap(wx, wz, 3.2)) continue;
-          spur.projectXZ(wx, wz, this.arcProjScratch);
-          if (Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + 1.8) {
-            continue;
-          }
-          if (parentSpine !== null) {
-            parentSpine.projectXZ(wx, wz, this.arcProjScratch);
-            if (Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + 1.8) {
-              continue;
+      const vNoseEndS = Math.min(spur.length * 0.34, 96);
+      let s = 18;
+      let rowIdx = 0;
+      while (s <= spur.length - 18) {
+        const isVNose = s <= vNoseEndS;
+        const stepS = isVNose ? 5.8 : 7.8;
+        if (spur.spine.sampleOverlapInfo(s, this.overlapInfoScratch)) {
+          const absD = Math.abs(this.overlapInfoScratch.parentD);
+          const parentHw = this.overlapInfoScratch.parentHw;
+          const spurHw = this.overlapInfoScratch.spurHw;
+          const gap = absD - parentHw - spurHw;
+          if (gap >= 4.2) {
+            spur.sampleSpineFrame(s, this.scratchFrame);
+            const islandMidX = -sideSign * (spurHw + 0.5 * gap);
+            const maxHalfSpread = Math.max(0, 0.5 * gap - 2.15);
+            const treeSlots = gap >= 18.0 ? 3 : gap >= 9.5 ? 2 : 1;
+            const staggerDir = (rowIdx & 1) === 0 ? 1 : -1;
+            for (let k = 0; k < treeSlots; k++) {
+              let offset: number;
+              if (treeSlots === 3) {
+                const slotT = k - 1; // -1, 0, +1 across widened 18-26 m island spine
+                offset =
+                  slotT * Math.min(maxHalfSpread, Math.max(3.6, maxHalfSpread * 0.78)) +
+                  spurRng.nextRange(-1.1, 1.1);
+              } else if (treeSlots === 2) {
+                offset =
+                  (k === 0 ? -1 : 1) * Math.min(maxHalfSpread, Math.max(2.4, maxHalfSpread * 0.65)) +
+                  staggerDir * spurRng.nextRange(-0.8, 0.8);
+              } else {
+                offset = spurRng.nextRange(-maxHalfSpread, maxHalfSpread);
+              }
+              const treeX = islandMidX + clamp(offset, -maxHalfSpread, maxHalfSpread);
+              if (Math.abs(treeX) < spurHw + 2.0) continue;
+              const wx = this.scratchFrame.posX + treeX * this.scratchFrame.rightX;
+              const wz = this.scratchFrame.posZ + treeX * this.scratchFrame.rightZ;
+              if (this.segmentOccupationGrid.hasOverlap(wx, wz, isVNose ? 2.8 : 3.0)) continue;
+              spur.projectXZ(wx, wz, this.arcProjScratch);
+              if (Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + 1.8) {
+                continue;
+              }
+              if (parentSpine !== null) {
+                parentSpine.projectXZ(wx, wz, this.arcProjScratch);
+                if (Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + 1.8) {
+                  continue;
+                }
+              }
+              if (mountainField !== undefined) {
+                const m = mountainField.evaluate(wx, wz, this.scratchMountain, segSpines);
+                if (
+                  m.inChasmZone ||
+                  m.normalY < 0.7 ||
+                  Math.abs(m.nearestSignedX) <= m.nearestHalfWidth + 1.5
+                ) {
+                  continue;
+                }
+                this.scratchPlacement.posX = wx;
+                this.scratchPlacement.posY = m.heightY;
+                this.scratchPlacement.posZ = wz;
+                this.scratchPlacement.normalX = m.normalX;
+                this.scratchPlacement.normalY = m.normalY;
+                this.scratchPlacement.normalZ = m.normalZ;
+              } else {
+                this.samplePlacementSurface(spur, s, treeX, mountainField, true, segSpines);
+              }
+              const hIdx = pools.hazards.add(
+                pineDef.id,
+                spur.id,
+                this.scratchPlacement.posX,
+                this.scratchPlacement.posY,
+                this.scratchPlacement.posZ,
+                this.scratchPlacement.normalX,
+                this.scratchPlacement.normalY,
+                this.scratchPlacement.normalZ,
+                spurRng.nextRange(0, Math.PI * 2),
+                baseScale * spurRng.nextRange(0.92, 1.15),
+                pineDef.collider.radius,
+                pineDef.collider.height,
+                pineDef.lethal,
+              );
+              if (hIdx >= 0) {
+                this.segmentOccupationGrid.insert(hIdx, wx, wz, isVNose ? 2.6 : 2.9);
+                hazardCount++;
+              }
             }
-          }
-          if (mountainField !== undefined) {
-            const m = mountainField.evaluate(wx, wz, this.scratchMountain, segSpines);
-            if (
-              m.inChasmZone ||
-              m.normalY < 0.7 ||
-              Math.abs(m.nearestSignedX) <= m.nearestHalfWidth + 1.5
-            ) {
-              continue;
-            }
-            this.scratchPlacement.posX = wx;
-            this.scratchPlacement.posY = m.heightY;
-            this.scratchPlacement.posZ = wz;
-            this.scratchPlacement.normalX = m.normalX;
-            this.scratchPlacement.normalY = m.normalY;
-            this.scratchPlacement.normalZ = m.normalZ;
-          } else {
-            this.samplePlacementSurface(spur, s, treeX, mountainField, true, segSpines);
-          }
-          const hIdx = pools.hazards.add(
-            pineDef.id,
-            spur.id,
-            this.scratchPlacement.posX,
-            this.scratchPlacement.posY,
-            this.scratchPlacement.posZ,
-            this.scratchPlacement.normalX,
-            this.scratchPlacement.normalY,
-            this.scratchPlacement.normalZ,
-            spurRng.nextRange(0, Math.PI * 2),
-            baseScale * spurRng.nextRange(0.92, 1.12),
-            pineDef.collider.radius,
-            pineDef.collider.height,
-            pineDef.lethal,
-          );
-          if (hIdx >= 0) {
-            this.segmentOccupationGrid.insert(hIdx, wx, wz, 3.0);
-            hazardCount++;
+            rowIdx++;
           }
         }
+        s += stepS;
       }
     }
 
@@ -1418,15 +1420,16 @@ export class LayoutEngine {
       const gullyStart = spur.spine.spurReliefStartS;
       const gullyEnd = spur.spine.spurReliefEndS;
       const gullySpan = gullyEnd - gullyStart;
-      // 2-3 slalom flag gates weaving cleanly through the sunken powder bowl (zero boulders!)
-      const gateCount = gullySpan >= 72 ? 3 : 2;
+      // 3-5 slalom flag gates weaving cleanly through the long sunken powder bowl (zero boulders!)
+      const gateCount = clamp(Math.round(gullySpan / 46), 2, 5);
       const gateHalfW = 3.2;
       for (let g = 0; g < gateCount; g++) {
         const u = (g + 0.5) / gateCount;
         const gs = clamp(gullyStart + u * gullySpan, gullyStart + 10, gullyEnd - 10);
         spur.sampleSpineFrame(gs, this.scratchFrame);
         const maxCx = Math.max(0.5, this.scratchFrame.halfWidth - gateHalfW - 1.2);
-        const gxLat = clamp(spur.sampleSafeX(gs), -maxCx, maxCx);
+        const weaveShift = ((g & 1) === 0 ? -1 : 1) * Math.min(1.6, maxCx * 0.45);
+        const gxLat = clamp(spur.sampleSafeX(gs) + weaveShift, -maxCx, maxCx);
         this.samplePlacementSurface(spur, gs, gxLat, mountainField, false, segSpines);
         const idx = this.addSlalomGateWithPoleHeights(
           spur,
@@ -1446,13 +1449,14 @@ export class LayoutEngine {
         if (idx >= 0) slalomGateCount++;
       }
 
-      // Rare/deluxe glowing present ribbon down the sunken deep-powder bowl
-      const giftOrder = ['gift_classic', 'gift_rare', 'gift_deluxe', 'gift_rare'] as const;
+      // Rich rare/deluxe glowing present ribbon weaving through the undulating powder bowl
+      const giftOrder = ['gift_rare', 'gift_classic', 'gift_deluxe', 'gift_rare', 'gift_classic'] as const;
       let ribbonIdx = 0;
-      for (let gs = gullyStart + 8; gs <= gullyEnd - 8; gs += 11.0) {
+      for (let gs = gullyStart + 8; gs <= gullyEnd - 8; gs += 11.5) {
         spur.sampleSpineFrame(gs, this.scratchFrame);
+        const ribbonWeave = Math.sin((gs - gullyStart) * 0.055) * 1.85;
         const xLat = clamp(
-          spur.sampleSafeX(gs),
+          spur.sampleSafeX(gs) + ribbonWeave,
           -(this.scratchFrame.halfWidth - 2.0),
           this.scratchFrame.halfWidth - 2.0,
         );
@@ -1506,10 +1510,11 @@ export class LayoutEngine {
     const fullEndS = sEnd - rampM;
     if (fullEndS <= fullStartS + 12) return;
 
-    // 1. 3D Coping Marker Pennant Pairs (markerStyle = 1, 0 extra draw calls) every 15-16 m
+    // 1. 3D Coping Marker Pennant Pairs (markerStyle = 1, wider-spaced ~24-28 m along wall apexes)
     let pennantIdx = 0;
-    const pennantPad = segment.isSideSpur ? 12 : 20;
-    for (let s = sStart + pennantPad; s <= sEnd - (pennantPad - 2); s += 15.5) {
+    const pennantPad = segment.isSideSpur ? 14 : 18;
+    const pennantStep = segment.isSideSpur ? 26.0 : 24.0;
+    for (let s = sStart + pennantPad; s <= sEnd - (pennantPad - 2); s += pennantStep) {
       segment.sampleSpineFrame(s, this.scratchFrame);
       const framing = computeHalfpipeFraming(
         this.scratchFrame.halfWidth,
@@ -1535,19 +1540,25 @@ export class LayoutEngine {
       pennantIdx++;
     }
 
-    // 2. 1-2 Tilted Mid-Wall Superpipe Slalom Gates (markerStyle = 0, halfWidth = 2.6 m)
+    // 2. 1-3 Tilted Mid-Wall Superpipe Slalom Gates (markerStyle = 0, halfWidth = 2.6 m)
+    const fullSpan = fullEndS - fullStartS;
     const wallGateHalfW = 2.6;
-    const wallGateMaxCount = fullEndS - fullStartS >= 68 ? 2 : 1;
-    const gateMinS = Math.min(fullStartS + 12, 0.5 * (fullStartS + fullEndS));
-    const gateMaxS = Math.max(gateMinS, fullEndS - 10);
+    const wallGateMaxCount = segment.isSideSpur
+      ? clamp(Math.floor(fullSpan / 58), 1, 3)
+      : fullSpan >= 68
+        ? 2
+        : 1;
+    const gateMinS = Math.min(fullStartS + 14, 0.5 * (fullStartS + fullEndS));
+    const gateMaxS = Math.max(gateMinS, fullEndS - 12);
     for (let g = 0; g < wallGateMaxCount; g++) {
-      const gateS =
-        g === 0
-          ? clamp(
-              segment.isSideSpur ? 0.5 * (fullStartS + fullEndS) : sStart + 43,
-              gateMinS,
-              gateMaxS,
-            )
+      const gateS = segment.isSideSpur
+        ? clamp(
+            lerp(gateMinS, gateMaxS, (g + 0.5) / wallGateMaxCount),
+            gateMinS,
+            gateMaxS,
+          )
+        : g === 0
+          ? clamp(sStart + 43, gateMinS, gateMaxS)
           : clamp(sStart + 74.5, Math.min(fullStartS + 44, gateMaxS), gateMaxS);
       const wallSign = (g & 1) === 0 ? 1 : -1;
       segment.sampleSpineFrame(gateS, this.scratchFrame);
@@ -1605,13 +1616,9 @@ export class LayoutEngine {
       }
     }
 
-    // 3. Curved 4-Gift Wall-Carve Arcs (alternating left/right every 36-44 m) + Coping Air Bonuses
-    let arcIdx = 0;
-    let arcCenterS = segment.isSideSpur ? fullStartS + 6 : sStart + 38;
+    // 3. Curved 4-Gift Wall-Carve Arcs (5-7 alternating arcs on long SideSpur pipes) + Coping Air Bonuses
     const arcSpanS = segment.isSideSpur ? 18 : 21;
-    const arcStepMin = segment.isSideSpur ? 28 : 36;
-    const arcStepMax = segment.isSideSpur ? 34 : 44;
-    while (arcCenterS <= fullEndS) {
+    const placeWallCarveArc = (arcIdx: number, arcCenterS: number): void => {
       const wallSign = (arcIdx & 1) === 0 ? 1 : -1;
       for (let k = 0; k < 4; k++) {
         const u = k / 3;
@@ -1671,9 +1678,31 @@ export class LayoutEngine {
         );
         if (bIdx >= 0) out.presentCount++;
       }
+    };
 
-      arcIdx++;
-      arcCenterS += segRng.nextRange(arcStepMin, arcStepMax);
+    if (segment.isSideSpur && fullSpan >= 100) {
+      const targetArcs = clamp(Math.round(fullSpan / 32), 5, 7);
+      const firstArcS = fullStartS + 10;
+      const lastArcS = fullEndS - 10;
+      for (let a = 0; a < targetArcs; a++) {
+        const u = targetArcs > 1 ? a / (targetArcs - 1) : 0.5;
+        const centerS = clamp(
+          lerp(firstArcS, lastArcS, u) + segRng.nextRange(-2.2, 2.2),
+          firstArcS,
+          lastArcS,
+        );
+        placeWallCarveArc(a, centerS);
+      }
+    } else {
+      let arcIdx = 0;
+      let arcCenterS = segment.isSideSpur ? fullStartS + 6 : sStart + 38;
+      const arcStepMin = segment.isSideSpur ? 26 : 36;
+      const arcStepMax = segment.isSideSpur ? 32 : 44;
+      while (arcCenterS <= fullEndS) {
+        placeWallCarveArc(arcIdx, arcCenterS);
+        arcIdx++;
+        arcCenterS += segRng.nextRange(arcStepMin, arcStepMax);
+      }
     }
 
     // 4. Center-Floor Split Boulders aligned with alternating wall-weaving safeX(s)
@@ -1750,52 +1779,70 @@ export class LayoutEngine {
       }
     }
 
-    // 5. 1-2 Floor-Clamped Patrolling Bears (patrolHalfWidth = floorHalfW + 1.1) on main-run superpipes
+    // 5. 1-2 Floor-Clamped Patrolling Bears (patrolHalfWidth = floorHalfW + 1.1) inside halfpipe troughs
     const bearDef = getCreatureDef('bear_patrol');
-    if (!segment.isSideSpur && (overrides === null || overrides.creaturesEnabled) && bearDef) {
-      const bearMaxCount = fullEndS - fullStartS >= 76 ? 2 : 1;
+    if ((overrides === null || overrides.creaturesEnabled) && bearDef) {
+      const bearMaxCount = segment.isSideSpur
+        ? fullSpan >= 105
+          ? 2
+          : 1
+        : fullSpan >= 76
+          ? 2
+          : 1;
+      const bearMinS = fullStartS + (segment.isSideSpur ? 18 : 16);
+      const bearMaxS = Math.max(bearMinS, fullEndS - (segment.isSideSpur ? 14 : 6));
       for (let b = 0; b < bearMaxCount; b++) {
-        const bearS =
-          b === 0
-            ? clamp(sStart + 65, fullStartS + 16, fullEndS - 10)
-            : clamp(sStart + 106, fullStartS + 56, fullEndS - 6);
-        segment.sampleSpineFrame(bearS, this.scratchFrame);
-        const framing = computeHalfpipeFraming(
-          this.scratchFrame.halfWidth,
-          this.halfpipeFramingScratch,
-        );
-        const patrolHalfW = framing.floorHalfW + 1.1;
+        const nominalS = segment.isSideSpur
+          ? clamp(
+              lerp(fullStartS + 26, fullEndS - 18, bearMaxCount === 1 ? 0.5 : b === 0 ? 0.36 : 0.68),
+              bearMinS,
+              bearMaxS,
+            )
+          : b === 0
+            ? clamp(sStart + 65, bearMinS, fullEndS - 10)
+            : clamp(sStart + 106, fullStartS + 56, bearMaxS);
         const startSide = (b & 1) === 0 ? -1 : 1;
-        const bearX = startSide * framing.floorHalfW * 0.55;
-        this.samplePlacementSurface(segment, bearS, bearX, mountainField, true, segSpines);
-        const cx = this.scratchPlacement.posX;
-        const cz = this.scratchPlacement.posZ;
-        if (
-          !this.segmentOccupationGrid.hasOverlap(cx, cz, 4.5) &&
-          !this.isInsideSlalomClearance(cx, cz, 2.0)
-        ) {
-          const patrolDir: 1 | -1 = startSide > 0 ? -1 : 1;
-          const heading =
-            this.scratchFrame.yawRad + (startSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
-          const cIdx = pools.creatures.add(
-            bearDef.id,
-            segment.id,
-            cx,
-            this.scratchPlacement.posY,
-            cz,
-            this.scratchPlacement.normalX,
-            this.scratchPlacement.normalY,
-            this.scratchPlacement.normalZ,
-            heading,
-            bearDef.collider.radius,
-            bearDef.collider.height,
-            bearS,
-            patrolDir,
-            patrolHalfW,
+        const maxAttempts = segment.isSideSpur ? HALFPIPE_BEAR_OFFSETS_M.length : 1;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const bearS = clamp(nominalS + HALFPIPE_BEAR_OFFSETS_M[attempt]!, bearMinS, bearMaxS);
+          segment.sampleSpineFrame(bearS, this.scratchFrame);
+          const framing = computeHalfpipeFraming(
+            this.scratchFrame.halfWidth,
+            this.halfpipeFramingScratch,
           );
-          if (cIdx >= 0) {
-            this.segmentOccupationGrid.insert(cIdx, cx, cz, 4.0);
-            out.creatureCount++;
+          const patrolHalfW = framing.floorHalfW + 1.1;
+          const bearX = startSide * framing.floorHalfW * 0.55;
+          this.samplePlacementSurface(segment, bearS, bearX, mountainField, true, segSpines);
+          const cx = this.scratchPlacement.posX;
+          const cz = this.scratchPlacement.posZ;
+          if (
+            !this.segmentOccupationGrid.hasOverlap(cx, cz, 4.5) &&
+            !this.isInsideSlalomClearance(cx, cz, 2.0)
+          ) {
+            const patrolDir: 1 | -1 = startSide > 0 ? -1 : 1;
+            const heading =
+              this.scratchFrame.yawRad + (startSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+            const cIdx = pools.creatures.add(
+              bearDef.id,
+              segment.id,
+              cx,
+              this.scratchPlacement.posY,
+              cz,
+              this.scratchPlacement.normalX,
+              this.scratchPlacement.normalY,
+              this.scratchPlacement.normalZ,
+              heading,
+              bearDef.collider.radius,
+              bearDef.collider.height,
+              bearS,
+              patrolDir,
+              patrolHalfW,
+            );
+            if (cIdx >= 0) {
+              this.segmentOccupationGrid.insert(cIdx, cx, cz, 4.0);
+              out.creatureCount++;
+            }
+            break;
           }
         }
       }
@@ -2191,7 +2238,7 @@ export class LayoutEngine {
         lipX + boxPad,
         lipZ - boxPad,
         lipZ + boxPad,
-        340,
+        MACRO_SPINE_QUERY_PAD_M + 30,
         this.rampSpinesScratch,
       );
       if (this.rampSpinesScratch.length > 0) {

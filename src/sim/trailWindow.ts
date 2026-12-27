@@ -2222,10 +2222,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         0.5 * (params.stage.terrain.halfWidth[0] + params.stage.terrain.halfWidth[1]) +
         nextExtraHw;
     } else {
-      // Each trail segment matches proven 250-320m geometry (or campaign override range)
+      // Each trail segment spans 500-620m (or campaign override range)
       const range = branchTree?.segmentLengthRangeM;
-      const minLen = range ? range[0] : Math.max(250, params.stage.layout.forkIntervalM[0]);
-      const maxLen = range ? range[1] : Math.min(320, params.stage.layout.forkIntervalM[1]);
+      const minLen = range ? range[0] : Math.max(500, params.stage.layout.forkIntervalM[0]);
+      const maxLen = range ? range[1] : Math.min(620, params.stage.layout.forkIntervalM[1]);
       length = Math.round(segRng.nextRange(minLen, Math.max(minLen + 10, maxLen)));
       const nextDistM = startDistanceM + length;
       const nextExtraHw = this.computeExtraHalfWidth(nextDistM, branchTree, branchProg);
@@ -2350,7 +2350,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           return { kind: 'splitShelf', highSign: featureRng.nextBool(0.5) ? 1 : -1 };
         }
         const minStart = isForkChild ? 116 : 92;
-        const maxStart = Math.max(minStart, Math.min(148, length - 108));
+        const maxStart = Math.max(minStart, Math.min(Math.round(length * 0.52), length - 108));
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
         const endS = startS + 28;
         const sideSign: -1 | 1 =
@@ -2857,7 +2857,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     parent: TrailSpine,
     options?: SideSpurAttachOptions,
   ): TrailSpine | null {
-    if (parent.isGoalStage || parent.isLevelEntry || parent.isSideSpur) {
+    if (
+      parent.isGoalStage ||
+      parent.isLevelEntry ||
+      parent.isSideSpur ||
+      parent.divider !== null
+    ) {
       return null;
     }
     const minStartS = 35;
@@ -2907,30 +2912,33 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     }
 
     const maxSpan = Math.min(Math.max(baseAvailSpan, SIDE_SPUR_MIN_SPAN_M), SIDE_SPUR_MAX_SPAN_M);
-    const probeMidS = minStartS + 0.5 * maxSpan;
+    const probeMidS = Math.min(parent.length - 80, minStartS + 0.5 * maxSpan);
     parent.sampleSpineFrame(probeMidS, this.frameScratch);
     const probeMinIslandD = this.frameScratch.halfWidth + spurHalfWidth + SIDE_SPUR_MIN_ISLAND_GAP_M;
     const probePeakD =
       options?.peakOffsetM !== undefined
         ? options.peakOffsetM
-        : clamp(Math.max(SIDE_SPUR_DEFAULT_PEAK_OFFSET_M, probeMinIslandD + 3.5), 28.0, 42.0);
+        : clamp(Math.max(SIDE_SPUR_DEFAULT_PEAK_OFFSET_M, probeMinIslandD + 14.0), 42.0, 52.0);
 
-    // Choose L_p inside [130, 180] m scaled smoothly to peak offset so curvature 2*pi^2*D/L_p^2 stays well within 0.385
+    // Choose L_p inside [240, 360] m scaled smoothly to peak offset so curvature stays well within 0.385
     const minSpanForD = clamp(
-      Math.round(150 + Math.max(0, probePeakD - 26.0) * 3.5),
+      Math.round(SIDE_SPUR_MIN_SPAN_M + Math.max(0, probePeakD - 42.0) * 4.5),
       SIDE_SPUR_MIN_SPAN_M,
       maxSpan,
     );
     const desiredSpan = Math.round(
       maxSpan > minSpanForD ? spurRng.nextRange(minSpanForD, maxSpan) : maxSpan,
     );
+    const meanderSign: -1 | 1 = spurRng.nextBool(0.5) ? 1 : -1;
+    const meanderAmpM = meanderSign * spurRng.nextRange(6.0, 9.0);
     const maxStartForDesired = baseMaxEndS - desiredSpan;
+    const prefStartMin = Math.min(55, Math.max(minStartS, maxStartForDesired));
     const primaryStartS =
-      maxStartForDesired > minStartS
-        ? Math.round(spurRng.nextRange(minStartS, Math.min(maxStartForDesired, minStartS + 24)))
-        : minStartS;
+      maxStartForDesired > prefStartMin
+        ? Math.round(spurRng.nextRange(prefStartMin, Math.min(maxStartForDesired, prefStartMin + 45)))
+        : Math.max(minStartS, maxStartForDesired);
 
-    // Try primary Wave-3 anchors first (preserving exact determinism on non-fork segments),
+    // Try primary anchors first (spanning e.g. [55..400] on 500-620 m segments),
     // then post-separation fallback anchors that clear fork-child entry curvature (s in [0, 85]).
     const spanStarts: [number, number][] = [];
     const pushAnchor = (s0: number, span: number): void => {
@@ -2951,34 +2959,30 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
     if (baseAvailSpan >= SIDE_SPUR_MIN_SPAN_M) {
       pushAnchor(primaryStartS, desiredSpan);
+      pushAnchor(55, Math.min(maxSpan, baseMaxEndS - 55));
       pushAnchor(minStartS, maxSpan);
       pushAnchor(Math.max(minStartS, Math.floor(baseMaxEndS - maxSpan)), maxSpan);
     }
 
-    const longSpan = Math.min(extendedAvailSpan, 200);
+    const longSpan = Math.min(extendedAvailSpan, SIDE_SPUR_MAX_SPAN_M);
     pushAnchor(Math.max(minStartS, extendedMaxEndS - longSpan), longSpan);
-    pushAnchor(65, Math.min(200, extendedMaxEndS - 65));
-    pushAnchor(78, Math.min(190, extendedMaxEndS - 78));
-    pushAnchor(90, Math.min(180, extendedMaxEndS - 90));
-    pushAnchor(102, Math.min(168, extendedMaxEndS - 102));
+    pushAnchor(85, Math.min(340, extendedMaxEndS - 85));
+    pushAnchor(105, Math.min(310, extendedMaxEndS - 105));
+    pushAnchor(125, Math.min(280, extendedMaxEndS - 125));
+    pushAnchor(145, Math.min(250, extendedMaxEndS - 145));
     pushAnchor(Math.max(minStartS, extendedMaxEndS - SIDE_SPUR_MIN_SPAN_M), SIDE_SPUR_MIN_SPAN_M);
 
-    const div = parent.divider;
     let poly = null;
     for (let c = 0; c < spanStarts.length && poly === null; c++) {
       const sStart = spanStarts[c]![0];
       const span = spanStarts[c]![1];
       const sEnd = sStart + span;
-      // Reject spans overlapping an active IslandDivider
-      if (div !== null && div.startS < sEnd + 12 && div.endS > sStart - 12) {
-        continue;
-      }
       parent.sampleSpineFrame(sStart + 0.5 * span, this.frameScratch);
       const minIslandD = this.frameScratch.halfWidth + spurHalfWidth + SIDE_SPUR_MIN_ISLAND_GAP_M;
       const initialPeakOffsetM =
         options?.peakOffsetM !== undefined
           ? options.peakOffsetM
-          : clamp(Math.max(SIDE_SPUR_DEFAULT_PEAK_OFFSET_M, minIslandD + 3.5), 28.0, 42.0);
+          : clamp(Math.max(SIDE_SPUR_DEFAULT_PEAK_OFFSET_M, minIslandD + 14.0), 42.0, 52.0);
       for (let i = 0; i < sideCandidates.length; i++) {
         poly = createConvergentSideSpurPolyline({
           parent,
@@ -2988,6 +2992,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           spurHalfWidth,
           spurSkirtWidth,
           initialPeakOffsetM,
+          meanderAmpM,
           spurTheme: theme,
         });
         if (poly !== null) break;

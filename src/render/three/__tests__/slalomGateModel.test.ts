@@ -303,31 +303,54 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     tracker.disposeAll();
   });
 
-  it('mounts SlalomPolePool with flutter phase clock, depth material, and 0 GPU leaks', () => {
+  it('mounts SlalomPolePool and CopingMarkerPool with split routing, flutter phase clock, depth materials, and 0 GPU leaks', () => {
     const sim = new SkiSimulation({ seed: 101, startStageId: 'sunny-blue' });
     const eventBus = new EventBus<SimEventMap>();
     const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });
 
-    expect(sim.getState().entities.slalomGates.count).toBeGreaterThan(0);
+    const gates0 = sim.getState().entities.slalomGates;
+    expect(gates0.count).toBeGreaterThan(0);
+    let scoringGateCount = 0;
+    let copingMarkerGateCount = 0;
+    for (let i = 0; i < gates0.count; i++) {
+      if (gates0.markerStyle[i] === 1) copingMarkerGateCount++;
+      else scoringGateCount++;
+    }
+    expect(scoringGateCount).toBeGreaterThan(0);
 
     // Start screen (paused === true, tickCount === 0): flags still flutter gently
     renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
 
     const pool = renderer.scene.getObjectByName('SlalomPolePool') as THREE.InstancedMesh;
     const outlinePool = renderer.scene.getObjectByName('SlalomPolePool_Outline') as THREE.InstancedMesh;
+    const copingPool = renderer.scene.getObjectByName('CopingMarkerPool') as THREE.InstancedMesh;
+    const copingOutlinePool = renderer.scene.getObjectByName('CopingMarkerPool_Outline') as THREE.InstancedMesh;
     expect(pool).toBeDefined();
     expect(outlinePool).toBeDefined();
+    expect(copingPool).toBeDefined();
+    expect(copingOutlinePool).toBeDefined();
     expect(pool.frustumCulled).toBe(false);
     expect(outlinePool.frustumCulled).toBe(false);
+    expect(copingPool.frustumCulled).toBe(false);
+    expect(copingOutlinePool.frustumCulled).toBe(false);
     expect(pool.castShadow).toBe(true);
     expect(outlinePool.castShadow).toBe(false);
-    expect(pool.count).toBe(sim.getState().entities.slalomGates.count * 2);
+    expect(copingPool.castShadow).toBe(true);
+    expect(copingOutlinePool.castShadow).toBe(false);
+    expect(pool.count).toBe(scoringGateCount * 2);
     expect(outlinePool.count).toBe(pool.count);
+    expect(copingPool.count).toBe(copingMarkerGateCount * 2);
+    expect(copingOutlinePool.count).toBe(copingPool.count);
 
     expect(pool.customDepthMaterial).toBeDefined();
     expect(pool.customDepthMaterial!.name).toBe('SlalomGateDepthMaterial');
     const outlineMat = outlinePool.material as THREE.ShaderMaterial;
     expect(outlineMat.name).toBe('SlalomGateOutlineMaterial');
+    expect(copingPool.customDepthMaterial).toBeDefined();
+    expect(copingPool.customDepthMaterial!.name).toBe('CopingMarkerDepthMaterial');
+    const copingOutlineMat = copingOutlinePool.material as THREE.ShaderMaterial;
+    expect(copingOutlineMat.name).toBe('CopingMarkerOutlineMaterial');
+    expect(copingPool.material).not.toBe(pool.material);
 
     const phaseAttr = pool.geometry.getAttribute('aFlagPhase') as THREE.InstancedBufferAttribute;
     expect(phaseAttr).toBeDefined();
@@ -365,10 +388,34 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     const playPhase = uPhase.value;
     expect(playPhase).toBeGreaterThan(startPhase1);
 
-    // Pausing mid-run (tickCount > 0) freezes wind phase cleanly
+    // Pausing mid-run (tickCount > 0) freezes wind phase cleanly on both pools
     sim.setPaused(true);
     renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
     expect(uPhase.value).toBe(playPhase);
+    expect((copingOutlineMat.uniforms.uFlagWindPhase as { value: number }).value).toBe(playPhase);
+
+    // Reset into a treeHalfpipe SideSpur and confirm markerStyle === 1 routes strictly into CopingMarkerPool
+    sim.reset(3141, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'treeHalfpipe', sideSign: 1 },
+    });
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    const pipeGates = sim.getState().entities.slalomGates;
+    let pipeScoring = 0;
+    let pipeCoping = 0;
+    for (let i = 0; i < pipeGates.count; i++) {
+      if (pipeGates.markerStyle[i] === 1) pipeCoping++;
+      else pipeScoring++;
+    }
+    expect(pipeCoping).toBeGreaterThan(0);
+    expect(pipeScoring).toBeGreaterThan(0);
+    expect(pool.count).toBe(pipeScoring * 2);
+    expect(outlinePool.count).toBe(pipeScoring * 2);
+    expect(copingPool.count).toBe(pipeCoping * 2);
+    expect(copingOutlinePool.count).toBe(pipeCoping * 2);
 
     expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
     renderer.dispose();

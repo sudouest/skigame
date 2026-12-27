@@ -117,7 +117,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
     biomeTint: '#ffffff',
   },
   layout: {
-    forkIntervalM: [270, 350],
+    forkIntervalM: [510, 610],
     islandDividerChance: 0.15,
     deliveryCadenceM: [155, 210],
     obstacles: [
@@ -227,9 +227,8 @@ export const STAGE_POWDER_BOWL: StageDef = {
   },
   terrainFeatures: {
     pisteFeatureWeights: {
-      halfpipe: 0.14,
-      splitShelf: 0.1,
-      bankedBerm: 0.06,
+      splitShelf: 0.16,
+      bankedBerm: 0.14,
     },
     sideSpurChance: 0.55,
     sideSpurThemeWeights: {
@@ -296,7 +295,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
     biomeTint: '#ffffff',
   },
   layout: {
-    forkIntervalM: [280, 360],
+    forkIntervalM: [520, 620],
     islandDividerChance: 0.25,
     deliveryCadenceM: [155, 220],
     obstacles: [
@@ -406,10 +405,9 @@ export const STAGE_SUNNY_BLUE: StageDef = {
   },
   terrainFeatures: {
     pisteFeatureWeights: {
-      halfpipe: 0.1,
-      bankedBerm: 0.12,
-      splitShelf: 0.06,
-      snowBridge: 0.09,
+      bankedBerm: 0.15,
+      splitShelf: 0.09,
+      snowBridge: 0.13,
     },
     sideSpurChance: 0.55,
     sideSpurThemeWeights: {
@@ -476,7 +474,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
     biomeTint: '#eaf3ff',
   },
   layout: {
-    forkIntervalM: [260, 340],
+    forkIntervalM: [500, 600],
     islandDividerChance: 0.4,
     deliveryCadenceM: [155, 215],
     obstacles: [
@@ -586,10 +584,9 @@ export const STAGE_GRANITE_GORGE: StageDef = {
   },
   terrainFeatures: {
     pisteFeatureWeights: {
-      bankedBerm: 0.16,
-      snowBridge: 0.14,
-      halfpipe: 0.06,
-      splitShelf: 0.06,
+      bankedBerm: 0.18,
+      snowBridge: 0.16,
+      splitShelf: 0.08,
     },
     sideSpurChance: 0.6,
     sideSpurThemeWeights: {
@@ -659,7 +656,7 @@ export const STAGE_ICY_BLACK: StageDef = {
     biomeTint: '#d8ebff',
   },
   layout: {
-    forkIntervalM: [260, 340],
+    forkIntervalM: [500, 600],
     islandDividerChance: 0.45,
     deliveryCadenceM: [155, 215],
     obstacles: [
@@ -769,10 +766,9 @@ export const STAGE_ICY_BLACK: StageDef = {
   },
   terrainFeatures: {
     pisteFeatureWeights: {
-      snowBridge: 0.13,
-      splitShelf: 0.11,
-      halfpipe: 0.1,
-      bankedBerm: 0.06,
+      snowBridge: 0.17,
+      splitShelf: 0.14,
+      bankedBerm: 0.09,
     },
     sideSpurChance: 0.65,
     sideSpurThemeWeights: {
@@ -842,7 +838,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
     biomeTint: '#c9dff7',
   },
   layout: {
-    forkIntervalM: [260, 330],
+    forkIntervalM: [500, 590],
     islandDividerChance: 0.35,
     deliveryCadenceM: [155, 210],
     obstacles: [
@@ -952,10 +948,9 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
   },
   terrainFeatures: {
     pisteFeatureWeights: {
-      bankedBerm: 0.14,
-      snowBridge: 0.12,
-      splitShelf: 0.08,
-      halfpipe: 0.06,
+      bankedBerm: 0.16,
+      snowBridge: 0.14,
+      splitShelf: 0.1,
     },
     sideSpurChance: 0.6,
     sideSpurThemeWeights: {

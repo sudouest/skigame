@@ -2078,9 +2078,13 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(st.goldenGlowRemainingSec).toBe(0);
 
     // Cleanly crossing between the poles activates 6.0s Golden Glow
-    internal.currSkier.posX = gx - gfwdX * 0.5;
-    internal.currSkier.posY = gy;
-    internal.currSkier.posZ = gz - gfwdZ * 0.5;
+    // Re-read gate coordinates in case the outside pass triggered a 128 m origin rebase.
+    const gx2 = gates.posX[0]!;
+    const gy2 = gates.posY[0]!;
+    const gz2 = gates.posZ[0]!;
+    internal.currSkier.posX = gx2 - gfwdX * 0.5;
+    internal.currSkier.posY = gy2;
+    internal.currSkier.posZ = gz2 - gfwdZ * 0.5;
     internal.currSkier.velX = gfwdX * 30;
     internal.currSkier.velY = -4;
     internal.currSkier.velZ = gfwdZ * 30;
@@ -2730,8 +2734,23 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       const fwdZ = -Math.cos(yaw);
       const rightX = Math.cos(yaw);
       const rightZ = -Math.sin(yaw);
-      const ox = zx + rightX * (rad * latFraction) - fwdX * (speed * FIXED_DT);
-      const oz = zz + rightZ * (rad * latFraction) - fwdZ * (speed * FIXED_DT);
+      // Pick the lateral side of the delivery circle clear of adjacent village cabins
+      const structs = st.entities.structures;
+      const minStructDist = (candX: number, candZ: number): number => {
+        let best = Infinity;
+        for (let i = 0; i < structs.count; i++) {
+          const d = Math.hypot(structs.posX[i]! - candX, structs.posZ[i]! - candZ);
+          if (d < best) best = d;
+        }
+        return best;
+      };
+      const negX = zx - rightX * (rad * latFraction) - fwdX * (speed * FIXED_DT);
+      const negZ = zz - rightZ * (rad * latFraction) - fwdZ * (speed * FIXED_DT);
+      const posX = zx + rightX * (rad * latFraction) - fwdX * (speed * FIXED_DT);
+      const posZ = zz + rightZ * (rad * latFraction) - fwdZ * (speed * FIXED_DT);
+      const useNeg = minStructDist(negX, negZ) >= minStructDist(posX, posZ);
+      const ox = useNeg ? negX : posX;
+      const oz = useNeg ? negZ : posZ;
       const zSurf = sim.sampleSurface(ox, oz);
       const fDotN = fwdX * zSurf.normalX + fwdZ * zSurf.normalZ;
       const rawFx = fwdX - fDotN * zSurf.normalX;
