@@ -26,6 +26,7 @@ import {
   STAGE_ORDER,
 } from '../content/stages';
 import type {
+  CrevasseBridgeStyle,
   CrevasseCrossingKind,
   SideSpurTheme,
   StageDef,
@@ -2359,13 +2360,14 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
         const endS = startS + 28;
         const crossing: CrevasseCrossingKind = featureRng.nextBool(0.5) ? 'bridge' : 'jump';
+        const bridgeStyle: CrevasseBridgeStyle = featureRng.nextBool(0.5) ? 'suspension' : 'arch';
         const offsetFrac =
           stage.landscape.left.archetype === 'chasm'
             ? featureRng.nextRange(0.15, 0.95)
             : stage.landscape.right.archetype === 'chasm'
               ? featureRng.nextRange(-0.95, -0.15)
               : featureRng.nextRange(-0.95, 0.95);
-        return { kind: 'crevasse', crossing, startS, endS, offsetFrac };
+        return { kind: 'crevasse', crossing, bridgeStyle, startS, endS, offsetFrac };
       }
     }
 

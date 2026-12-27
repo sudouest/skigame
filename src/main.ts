@@ -690,6 +690,9 @@ export function mountSkiGame(
             },
             onResetFeature: () => {
               if (activeFeatureId !== 'none') {
+                if (parseQaBootParams(windowSearch).seed === null) {
+                  currentSeed = (Math.imul(currentSeed, 1664525) + 1013904223) >>> 0;
+                }
                 launchQaFeature(activeFeatureId, sim.getStartStageId());
               }
             },

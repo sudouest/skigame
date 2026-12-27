@@ -66,6 +66,9 @@ import {
   type SkiRampVariant,
 } from './models/skiRampModel';
 import {
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
+} from '../../content/hazards';
+import {
   createSnowBridgeAssets,
   SNOW_BRIDGE_BASE_DIMS,
 } from './models/snowBridgeModel';
@@ -374,7 +377,13 @@ export class InstancePools {
   private readonly presentGlowPoolList: readonly GlowBillboardPoolWrapper[];
   private readonly rampPools: Readonly<Record<SkiRampVariant, RampPoolTriplet>>;
   private readonly rampPoolList: readonly RampPoolTriplet[];
-  private readonly snowBridgePool: {
+  private readonly suspensionBridgePool: {
+    readonly body: THREE.InstancedMesh;
+    readonly outline: THREE.InstancedMesh;
+    readonly capacity: number;
+    count: number;
+  };
+  private readonly archBridgePool: {
     readonly body: THREE.InstancedMesh;
     readonly outline: THREE.InstancedMesh;
     readonly capacity: number;
@@ -577,19 +586,36 @@ export class InstancePools {
     this.rampPoolList = [this.rampPools.gentle, this.rampPools.standard, this.rampPools.steep];
 
     const bridgeAssets = createSnowBridgeAssets(gfx, materials);
-    const [bridgeBody, bridgeOutline] = makeOutlinedPair(
-      bridgeAssets.bodyGeo,
+    const [suspBody, suspOutline] = makeOutlinedPair(
+      bridgeAssets.suspensionBodyGeo,
       MAX_DECKS,
-      'SnowBridgePool',
+      'SuspensionBridgePool',
       bridgeAssets.toonMaterial,
     );
-    bridgeBody.castShadow = true;
-    bridgeBody.receiveShadow = true;
-    bridgeOutline.castShadow = false;
-    bridgeOutline.receiveShadow = false;
-    this.snowBridgePool = {
-      body: bridgeBody,
-      outline: bridgeOutline,
+    suspBody.castShadow = true;
+    suspBody.receiveShadow = true;
+    suspOutline.castShadow = false;
+    suspOutline.receiveShadow = false;
+    this.suspensionBridgePool = {
+      body: suspBody,
+      outline: suspOutline,
+      capacity: MAX_DECKS,
+      count: 0,
+    };
+
+    const [archBody, archOutline] = makeOutlinedPair(
+      bridgeAssets.archBodyGeo,
+      MAX_DECKS,
+      'ArchBridgePool',
+      bridgeAssets.toonMaterial,
+    );
+    archBody.castShadow = true;
+    archBody.receiveShadow = true;
+    archOutline.castShadow = false;
+    archOutline.receiveShadow = false;
+    this.archBridgePool = {
+      body: archBody,
+      outline: archOutline,
       capacity: MAX_DECKS,
       count: 0,
     };
@@ -1205,9 +1231,9 @@ export class InstancePools {
       }
     }
 
-    // 3a. Rideable Decks (dirty-tracked; arched snow bridges)
+    // 3a. Rideable Decks (dirty-tracked; suspension & timber arch crevasse bridges)
     const decks = simState.entities.decks;
-    const deckLimit = Math.min(decks.count, this.snowBridgePool.capacity);
+    const deckLimit = Math.min(decks.count, MAX_DECKS);
     let deckChecksum = 0;
     let deckDefHash = 0;
     for (let i = 0; i < deckLimit; i++) {
@@ -1236,9 +1262,14 @@ export class InstancePools {
       this.lastDeckDefHash = deckDefHash;
       this.lastDeckChecksum = deckChecksum;
 
-      this.snowBridgePool.count = 0;
+      this.suspensionBridgePool.count = 0;
+      this.archBridgePool.count = 0;
       for (let i = 0; i < deckLimit; i++) {
-        if (this.snowBridgePool.count >= this.snowBridgePool.capacity) break;
+        const pool =
+          decks.defIds[i] === SNOW_BRIDGE_SUSPENSION_DEF_ID
+            ? this.suspensionBridgePool
+            : this.archBridgePool;
+        if (pool.count >= pool.capacity) continue;
         const w = decks.width[i]! > 0 ? decks.width[i]! : SNOW_BRIDGE_BASE_DIMS.width;
         const h = decks.archDrop[i]! > 0 ? decks.archDrop[i]! : SNOW_BRIDGE_BASE_DIMS.height;
         const l = decks.length[i]! > 0 ? decks.length[i]! : SNOW_BRIDGE_BASE_DIMS.length;
@@ -1251,22 +1282,36 @@ export class InstancePools {
           l / SNOW_BRIDGE_BASE_DIMS.length,
         );
         _mat4.compose(_pos, _quat, _scale);
-        const dst = this.snowBridgePool.count++;
-        this.snowBridgePool.body.setMatrixAt(dst, _mat4);
-        this.snowBridgePool.outline.setMatrixAt(dst, _mat4);
+        const dst = pool.count++;
+        pool.body.setMatrixAt(dst, _mat4);
+        pool.outline.setMatrixAt(dst, _mat4);
       }
-      this.snowBridgePool.body.count = this.snowBridgePool.count;
-      this.snowBridgePool.outline.count = this.snowBridgePool.count;
-      if (this.snowBridgePool.count > 0) {
+      this.suspensionBridgePool.body.count = this.suspensionBridgePool.count;
+      this.suspensionBridgePool.outline.count = this.suspensionBridgePool.count;
+      if (this.suspensionBridgePool.count > 0) {
         markAttributeUploadRange(
-          this.snowBridgePool.body.instanceMatrix,
+          this.suspensionBridgePool.body.instanceMatrix,
           0,
-          this.snowBridgePool.count * 16,
+          this.suspensionBridgePool.count * 16,
         );
         markAttributeUploadRange(
-          this.snowBridgePool.outline.instanceMatrix,
+          this.suspensionBridgePool.outline.instanceMatrix,
           0,
-          this.snowBridgePool.count * 16,
+          this.suspensionBridgePool.count * 16,
+        );
+      }
+      this.archBridgePool.body.count = this.archBridgePool.count;
+      this.archBridgePool.outline.count = this.archBridgePool.count;
+      if (this.archBridgePool.count > 0) {
+        markAttributeUploadRange(
+          this.archBridgePool.body.instanceMatrix,
+          0,
+          this.archBridgePool.count * 16,
+        );
+        markAttributeUploadRange(
+          this.archBridgePool.outline.instanceMatrix,
+          0,
+          this.archBridgePool.count * 16,
         );
       }
     }

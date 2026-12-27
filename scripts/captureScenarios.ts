@@ -1344,7 +1344,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'suspension', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 86, steer: 0 },
@@ -1353,9 +1353,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'terrain-snowbridge-overview',
     group: 'bridges',
-    title: 'Crevasse (Bridge) Arch Overview',
+    title: 'Crevasse (Suspension Bridge) Overview',
     description:
-      'Elevated canyon-corridor 3/4 view framing the offset arched bridge, proud granite abutments, and fluted glacial crevasse.',
+      'Elevated canyon-corridor 3/4 view framing the alpine rope suspension bridge with gable towers, guy-ropes, X-laced mesh, and sagging planks.',
     seed: 3072,
     gameMode: 'endless',
     startStageId: 'sunny-blue',
@@ -1365,7 +1365,38 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'suspension', offsetX: -4.8 },
+    warmupSteps: [
+      { ticks: 1, pushOff: true },
+      { ticks: 86, steer: 0 },
+    ],
+    camera: {
+      mode: 'skier-relative',
+      offsetX: 11.5,
+      offsetY: 11.5,
+      offsetZ: 18,
+      lookAtOffsetX: 3.5,
+      lookAtOffsetY: -2.0,
+      lookAtOffsetZ: -6,
+      fovDeg: 58,
+    },
+  },
+  {
+    id: 'bridge-arch-overview',
+    group: 'bridges',
+    title: 'Crevasse (Timber Arch Bridge) Overview',
+    description:
+      'Elevated canyon-corridor 3/4 view framing the camelback timber arch bridge with carved snow-capped portals, wrought-iron tie plates, and X-braced spandrel trusses.',
+    seed: 3072,
+    gameMode: 'endless',
+    startStageId: 'sunny-blue',
+    forkMode: 'lock',
+    skierId: 'skier_fox',
+    overlayMode: 'playing',
+    clockElapsedRatio: 0.14,
+    hideHud: true,
+    seekFeature: 'terrain-feature',
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'arch', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 86, steer: 0 },
@@ -1417,7 +1448,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'arch', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1445,7 +1476,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'suspension', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1473,7 +1504,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'arch', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1501,7 +1532,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'arch', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 86, steer: 0 },
@@ -1523,7 +1554,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.58,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'suspension', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1552,7 +1583,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     blizzardEnabled: true,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'arch', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 80, steer: 0 },

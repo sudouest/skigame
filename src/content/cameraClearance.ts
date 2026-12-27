@@ -227,3 +227,19 @@ export function resolveHazardCameraEnvelope(
   out.topMarginM = topMarginM;
   return out;
 }
+
+export interface BridgePortalClearanceSpecs {
+  readonly portalZOffsetFromEndM: number;
+  readonly lintelUndersideY: number;
+  readonly roofPeakY: number;
+  readonly clearInnerHalfWidthM: number;
+  readonly cameraClearY: number;
+}
+
+export const BRIDGE_PORTAL_CLEARANCE_SPECS: BridgePortalClearanceSpecs = {
+  portalZOffsetFromEndM: 0.8,
+  lintelUndersideY: 5.55,
+  roofPeakY: 8.05,
+  clearInnerHalfWidthM: 2.35,
+  cameraClearY: 4.35,
+};

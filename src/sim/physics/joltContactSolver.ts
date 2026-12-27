@@ -5,6 +5,7 @@ import {
   createTerrainGridSampleOut,
   DECK_MIN_GUARDRAIL_HEIGHT_M,
   DECK_MIN_SLAB_THICKNESS_M,
+  getDeckCamberM,
   MACRO_SPINE_QUERY_PAD_M,
   SNOW_BRIDGE_APRON_DROP_M,
   SNOW_BRIDGE_APRON_FLARE_M,
@@ -1664,7 +1665,8 @@ export class JoltContactSolver implements WorldContactSolver {
       ) {
         continue;
       }
-      const shape = this.getOrCreateDeckCompoundShape(w, l, apronLen, guardrailH);
+      const camberM = getDeckCamberM(decks.defIds[i]!);
+      const shape = this.getOrCreateDeckCompoundShape(w, l, apronLen, guardrailH, camberM);
       this.setQuatFromYawPitch(decks.yawRad[i]!, decks.pitchRad[i]!, this.scratchQuat);
       this.deckSlotToBubble[i] = this.addBubbleBody(
         KIND_DECK,
@@ -2019,17 +2021,65 @@ export class JoltContactSolver implements WorldContactSolver {
     length: number,
     apronLength: number,
     guardrailHeight: number,
+    camberM = 0,
   ): JoltNS.Shape {
     const effRailH = guardrailHeight > 0 ? Math.max(DECK_MIN_GUARDRAIL_HEIGHT_M, guardrailHeight) : 0;
-    const key = `deck:${Math.round(width * 1000)}:${Math.round(length * 1000)}:${Math.round(apronLength * 1000)}:${Math.round(effRailH * 1000)}`;
+    const key = `deck:${Math.round(width * 1000)}:${Math.round(length * 1000)}:${Math.round(apronLength * 1000)}:${Math.round(effRailH * 1000)}:${Math.round(camberM * 1000)}`;
     return this.createCachedStaticCompound(key, 'Deck', (addBox) => {
       const hw = width * 0.5;
       const hl = length * 0.5;
       const slabThick = Math.max(DECK_MIN_SLAB_THICKNESS_M, 0.9);
       const slabHalfT = slabThick * 0.5;
+      const railBelowDeck = 0.2;
+      const railHalfH = (effRailH + railBelowDeck) * 0.5;
+      const railCenterY = (effRailH - railBelowDeck) * 0.5;
+      const railHalfW = 0.13;
+      const railCenterX = Math.max(railHalfW, hw - 0.11);
 
-      // 1. Primary solid snow riding slab (exact top face y = 0, bottom y = -slabThick)
-      addBox(hw, slabHalfT, hl, 0, -slabHalfT, 0);
+      if (Math.abs(camberM) <= 1e-4) {
+        // 1. Primary flat solid snow riding slab (exact top face y = 0, bottom y = -slabThick)
+        addBox(hw, slabHalfT, hl, 0, -slabHalfT, 0);
+
+        // 3. Solid vertical guardrail curbs (>= 0.55 m tall above deck -> ny = 0 vertical guide face)
+        if (effRailH > 0) {
+          const railHalfL = Math.max(0.25, hl - 0.3);
+          addBox(railHalfW, railHalfH, railHalfL, -railCenterX, railCenterY, 0);
+          addBox(railHalfW, railHalfH, railHalfL, railCenterX, railCenterY, 0);
+        }
+      } else {
+        // Curved parabolic deck (sagging suspension or camelback timber arch) subdivided into 12 smooth segments
+        const segCount = 12;
+        const dz = length / segCount;
+        for (let k = 0; k < segCount; k++) {
+          const z0 = -hl + k * dz;
+          const z1 = z0 + dz;
+          const u0 = z0 / hl;
+          const u1 = z1 / hl;
+          const y0 = camberM * (1 - u0 * u0);
+          const y1 = camberM * (1 - u1 * u1);
+          const zm = 0.5 * (z0 + z1);
+          const ym = 0.5 * (y0 + y1);
+          const segLen = Math.hypot(dz, y1 - y0) + 0.08;
+          const rx = Math.atan2(y0 - y1, dz);
+          const cosRx = Math.cos(rx);
+          const sinRx = Math.sin(rx);
+          addBox(
+            hw,
+            slabHalfT,
+            segLen * 0.5,
+            0,
+            ym - slabHalfT * cosRx,
+            zm - slabHalfT * sinRx,
+            rx,
+          );
+          if (effRailH > 0) {
+            const ryOff = railCenterY * cosRx;
+            const rzOff = railCenterY * sinRx;
+            addBox(railHalfW, railHalfH, segLen * 0.5, -railCenterX, ym + ryOff, zm + rzOff, rx);
+            addBox(railHalfW, railHalfH, segLen * 0.5, railCenterX, ym + ryOff, zm + rzOff, rx);
+          }
+        }
+      }
 
       // 2. Solid tilted entry (+Z) and exit (-Z) snow aprons flush at z = ±hl, y = 0
       if (apronLength > 0.05) {
@@ -2047,18 +2097,6 @@ export class JoltContactSolver implements WorldContactSolver {
         addBox(apronHalfW, apronHalfT, slopeLen * 0.5, 0, midY, midZ, alpha);
         // -Z exit apron (tilted downward along -Z -> rx = -alpha)
         addBox(apronHalfW, apronHalfT, slopeLen * 0.5, 0, midY, -midZ, -alpha);
-      }
-
-      // 3. Solid vertical guardrail curbs (>= 0.55 m tall above deck -> ny = 0 vertical guide face)
-      if (effRailH > 0) {
-        const railBelowDeck = 0.2;
-        const railHalfH = (effRailH + railBelowDeck) * 0.5;
-        const railCenterY = (effRailH - railBelowDeck) * 0.5;
-        const railHalfW = 0.13;
-        const railCenterX = Math.max(railHalfW, hw - 0.11);
-        const railHalfL = Math.max(0.25, hl - 0.3);
-        addBox(railHalfW, railHalfH, railHalfL, -railCenterX, railCenterY, 0);
-        addBox(railHalfW, railHalfH, railHalfL, railCenterX, railCenterY, 0);
       }
     });
   }

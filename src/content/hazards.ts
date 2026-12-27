@@ -160,6 +160,14 @@ export function getHazardDef(id: string): HazardDef | undefined {
 }
 
 export const SNOW_BRIDGE_DEF_ID = 'snow_bridge';
+export const SNOW_BRIDGE_SUSPENSION_DEF_ID = 'snow_bridge_suspension';
+export const SNOW_BRIDGE_ARCH_DEF_ID = 'snow_bridge_arch';
+export const CREVASSE_BRIDGE_DEF_IDS = [
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
+  SNOW_BRIDGE_ARCH_DEF_ID,
+] as const;
+export const SNOW_BRIDGE_SUSPENSION_CAMBER_M = -1.35;
+export const SNOW_BRIDGE_ARCH_CAMBER_M = 1.15;
 export const SNOW_BRIDGE_WIDTH_M = 6.2;
 export const SNOW_BRIDGE_ARCH_DROP_M = 5.5;
 export const SNOW_BRIDGE_LENGTH_M = 32.0;

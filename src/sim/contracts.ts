@@ -3,7 +3,14 @@ import type {
   GoalGateChoice,
   LevelDifficultyModifiers,
 } from '../content/campaignLevels';
+import {
+  SNOW_BRIDGE_ARCH_CAMBER_M,
+  SNOW_BRIDGE_ARCH_DEF_ID,
+  SNOW_BRIDGE_SUSPENSION_CAMBER_M,
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
+} from '../content/hazards';
 import type { PisteSurfaceType, SurfaceType } from '../content/types';
+import { clamp } from '../core/math';
 import {
   DEFAULT_SCENERY_STREAM_BUDGET_MS,
   packSceneryCellKey,
@@ -395,6 +402,16 @@ export const SNOW_BRIDGE_APRON_DROP_M = 0.22;
 /** Additional outer lateral flare (m) at the far tip of each snow bridge apron. */
 export const SNOW_BRIDGE_APRON_FLARE_M = 0.65;
 
+export function getDeckCamberM(defId: string): number {
+  if (defId === SNOW_BRIDGE_SUSPENSION_DEF_ID) return SNOW_BRIDGE_SUSPENSION_CAMBER_M;
+  if (defId === SNOW_BRIDGE_ARCH_DEF_ID) return SNOW_BRIDGE_ARCH_CAMBER_M;
+  return 0;
+}
+
+export function hasBridgePortals(defId: string): boolean {
+  return defId === SNOW_BRIDGE_SUSPENSION_DEF_ID || defId === SNOW_BRIDGE_ARCH_DEF_ID;
+}
+
 export interface RideableDeckPoolView {
   readonly count: number;
   readonly capacity: number;
@@ -577,14 +594,45 @@ export function evaluateDeckSurfaceAt(
 
     let localY = 0;
     let allowedHalfW = hw + 0.08;
+    let worldY = _sharedYawPitchScratch.planeY;
+    let candNx = _sharedYawPitchScratch.normalX;
+    let candNy = _sharedYawPitchScratch.normalY;
+    let candNz = _sharedYawPitchScratch.normalZ;
     if (absZ > hl && apronL > 1e-4) {
       const t = (absZ - hl) / apronL;
       localY = -SNOW_BRIDGE_APRON_DROP_M * t;
       allowedHalfW = hw + SNOW_BRIDGE_APRON_FLARE_M * t + 0.08;
+      worldY = _sharedYawPitchScratch.planeY + localY * _sharedYawPitchScratch.cosP;
+    } else {
+      const camberM = getDeckCamberM(decks.defIds[i]!);
+      if (Math.abs(camberM) > 1e-4) {
+        const u0 = _sharedYawPitchScratch.localZ / hl;
+        const y0 = camberM * (1 - u0 * u0);
+        const lzRefined = clamp(
+          (_sharedYawPitchScratch.zHoriz - y0 * _sharedYawPitchScratch.sinP) /
+            _sharedYawPitchScratch.cosP,
+          -hl,
+          hl,
+        );
+        const u = lzRefined / hl;
+        localY = camberM * (1 - u * u);
+        worldY =
+          decks.posY[i]! +
+          localY * _sharedYawPitchScratch.cosP -
+          lzRefined * _sharedYawPitchScratch.sinP;
+        const dydz = (-2 * camberM * lzRefined) / (hl * hl);
+        const invN = 1 / Math.hypot(1, dydz);
+        const lny = invN;
+        const lnz = -dydz * invN;
+        const py = lny * _sharedYawPitchScratch.cosP - lnz * _sharedYawPitchScratch.sinP;
+        const pz = lny * _sharedYawPitchScratch.sinP + lnz * _sharedYawPitchScratch.cosP;
+        candNx = pz * _sharedYawPitchScratch.sinY;
+        candNy = py;
+        candNz = pz * _sharedYawPitchScratch.cosY;
+      }
     }
     if (Math.abs(_sharedYawPitchScratch.localX) > allowedHalfW) continue;
 
-    const worldY = _sharedYawPitchScratch.planeY + localY * _sharedYawPitchScratch.cosP;
     if (hasRefY && (refY < worldY - maxBelowDeckM || refY > worldY + maxAboveDeckM)) {
       continue;
     }
@@ -592,9 +640,9 @@ export function evaluateDeckSurfaceAt(
     if (worldY > bestY) {
       bestY = worldY;
       bestIdx = i;
-      bestNx = _sharedYawPitchScratch.normalX;
-      bestNy = _sharedYawPitchScratch.normalY;
-      bestNz = _sharedYawPitchScratch.normalZ;
+      bestNx = candNx;
+      bestNy = candNy;
+      bestNz = candNz;
     }
   }
 

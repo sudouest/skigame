@@ -197,6 +197,7 @@ export type NonChasmLandscapeArchetype =
 export type SideSpurTheme = 'treeHalfpipe' | 'powderGully';
 
 export type CrevasseCrossingKind = 'bridge' | 'jump';
+export type CrevasseBridgeStyle = 'suspension' | 'arch';
 
 export interface StagePisteFeatureWeights {
   readonly halfpipe?: number;
@@ -229,6 +230,7 @@ export type TerrainExperimentSpec =
   | {
       readonly kind: 'crevasse';
       readonly crossing?: CrevasseCrossingKind;
+      readonly bridgeStyle?: CrevasseBridgeStyle;
       readonly offsetX?: number;
     }
   | {

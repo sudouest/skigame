@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
+import {
+  SNOW_BRIDGE_ARCH_DEF_ID,
+  SNOW_BRIDGE_DEF_ID,
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
+} from '../../content/hazards';
 import { getStageDef } from '../../content/stages';
 import type { TerrainExperimentSpec } from '../../content/types';
 import {
@@ -261,65 +265,72 @@ describe('terrain geometry experiment spikes', () => {
     expect(winLive.curr.spine.pisteFeatureKind).toBe(baseline.curr.spine.pisteFeatureKind);
   });
 
-  it('rides across the offset snowBridge deck over the recessed gorge via Jolt physics', () => {
-    const sim = new SkiSimulation({
-      seed: 3072,
-      startStageId: 'sunny-blue',
-      gameMode: 'endless',
-      forkMode: 'lock',
-      progressiveDifficulty: false,
-    });
-    sim.reset(3072, 'skier_fox', {
-      gameMode: 'endless',
-      startStageId: 'sunny-blue',
-      forkMode: 'lock',
-      progressiveDifficulty: false,
-      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
-    });
+  it('rides across both suspension and timber arch crevasse bridges via Jolt physics', () => {
+    for (const [bridgeStyle, expectedDefId] of [
+      ['suspension', SNOW_BRIDGE_SUSPENSION_DEF_ID],
+      ['arch', SNOW_BRIDGE_ARCH_DEF_ID],
+    ] as const) {
+      const sim = new SkiSimulation({
+        seed: 3072,
+        startStageId: 'sunny-blue',
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(3072, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'sunny-blue',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle, offsetX: -4.8 },
+      });
 
-    const state = sim.getState();
-    const decks = state.entities.decks;
-    const ramps = state.entities.ramps;
-    let bridgeIdx = -1;
-    let bridgeInRamps = -1;
-    let steepIdx = -1;
-    for (let i = 0; i < decks.count; i++) {
-      if (decks.defIds[i] === SNOW_BRIDGE_DEF_ID) bridgeIdx = i;
-    }
-    for (let i = 0; i < ramps.count; i++) {
-      if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) bridgeInRamps = i;
-      if (ramps.defIds[i] === 'ski_ramp_steep') steepIdx = i;
-    }
-    expect(bridgeIdx).toBeGreaterThanOrEqual(0);
-    expect(bridgeInRamps).toBe(-1);
-    expect(steepIdx).toBe(-1);
-    expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
-
-    const intent = createMutablePlayerIntent();
-    intent.pushOff = true;
-    sim.step(1 / 60, intent);
-    intent.pushOff = false;
-
-    let ticksHighOverGorge = 0;
-    let maxDeckClearance = 0;
-    for (let tick = 0; tick < 160; tick++) {
-      sim.step(1 / 60, intent);
-      const st = sim.getState();
-      const s = st.surfaceSample.s;
-      const terrainH = st.mountainField.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
-      const clearance = st.currSkier.posY - terrainH;
-      if (s >= 77 && s <= 94 && st.currSkier.grounded && clearance >= 6.0) {
-        ticksHighOverGorge++;
-        if (clearance > maxDeckClearance) maxDeckClearance = clearance;
+      const state = sim.getState();
+      const decks = state.entities.decks;
+      const ramps = state.entities.ramps;
+      let bridgeIdx = -1;
+      let bridgeInRamps = -1;
+      let steepIdx = -1;
+      for (let i = 0; i < decks.count; i++) {
+        if (decks.defIds[i] === expectedDefId) bridgeIdx = i;
       }
-      expect(st.skierState).toBe('skiing');
-    }
+      for (let i = 0; i < ramps.count; i++) {
+        if (ramps.defIds[i] === expectedDefId || ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) {
+          bridgeInRamps = i;
+        }
+        if (ramps.defIds[i] === 'ski_ramp_steep') steepIdx = i;
+      }
+      expect(bridgeIdx, bridgeStyle).toBeGreaterThanOrEqual(0);
+      expect(bridgeInRamps, bridgeStyle).toBe(-1);
+      expect(steepIdx, bridgeStyle).toBe(-1);
+      expect(sim.seekFeatureForQA('terrain-feature'), bridgeStyle).toBe(true);
 
-    const finalState = sim.getState();
-    expect(ticksHighOverGorge).toBeGreaterThanOrEqual(15);
-    expect(maxDeckClearance).toBeGreaterThanOrEqual(6.0);
-    expect(finalState.surfaceSample.s).toBeGreaterThan(102);
-    sim.dispose();
+      const intent = createMutablePlayerIntent();
+      intent.pushOff = true;
+      sim.step(1 / 60, intent);
+      intent.pushOff = false;
+
+      let ticksHighOverGorge = 0;
+      let maxDeckClearance = 0;
+      for (let tick = 0; tick < 160; tick++) {
+        sim.step(1 / 60, intent);
+        const st = sim.getState();
+        const s = st.surfaceSample.s;
+        const terrainH = st.mountainField.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
+        const clearance = st.currSkier.posY - terrainH;
+        if (s >= 77 && s <= 94 && st.currSkier.grounded && clearance >= 6.0) {
+          ticksHighOverGorge++;
+          if (clearance > maxDeckClearance) maxDeckClearance = clearance;
+        }
+        expect(st.skierState, `${bridgeStyle} tick=${tick}`).toBe('skiing');
+      }
+
+      const finalState = sim.getState();
+      expect(ticksHighOverGorge, bridgeStyle).toBeGreaterThanOrEqual(15);
+      expect(maxDeckClearance, bridgeStyle).toBeGreaterThanOrEqual(6.0);
+      expect(finalState.surfaceSample.s, bridgeStyle).toBeGreaterThan(102);
+      sim.dispose();
+    }
   });
 
   it('launches off the crevasse jump ramp with no bridge and zero presents', () => {
@@ -344,11 +355,25 @@ describe('terrain geometry experiment spikes', () => {
     let hasBridgeInRamps = false;
     let hasSteep = false;
     for (let i = 0; i < decks.count; i++) {
-      if (decks.defIds[i] === SNOW_BRIDGE_DEF_ID) hasBridge = true;
+      const id = decks.defIds[i];
+      if (
+        id === SNOW_BRIDGE_DEF_ID ||
+        id === SNOW_BRIDGE_SUSPENSION_DEF_ID ||
+        id === SNOW_BRIDGE_ARCH_DEF_ID
+      ) {
+        hasBridge = true;
+      }
     }
     for (let i = 0; i < ramps.count; i++) {
-      if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) hasBridgeInRamps = true;
-      if (ramps.defIds[i] === 'ski_ramp_steep') hasSteep = true;
+      const id = ramps.defIds[i];
+      if (
+        id === SNOW_BRIDGE_DEF_ID ||
+        id === SNOW_BRIDGE_SUSPENSION_DEF_ID ||
+        id === SNOW_BRIDGE_ARCH_DEF_ID
+      ) {
+        hasBridgeInRamps = true;
+      }
+      if (id === 'ski_ramp_steep') hasSteep = true;
     }
     expect(hasBridge).toBe(false);
     expect(hasBridgeInRamps).toBe(false);

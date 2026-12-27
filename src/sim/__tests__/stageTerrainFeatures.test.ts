@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { getCampaignLevelDef } from '../../content/campaignLevels';
-import { SNOW_BRIDGE_DEF_ID } from '../../content/hazards';
+import {
+  SNOW_BRIDGE_ARCH_DEF_ID,
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
+} from '../../content/hazards';
 import {
   getAllStages,
   getStageDef,
@@ -245,7 +248,8 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     expect(seenFeatureKinds.has('crevasse')).toBe(true);
     expect(seenCrevasseCrossings.has('bridge')).toBe(true);
     expect(seenCrevasseCrossings.has('jump')).toBe(true);
-    expect(seenDeckDefIds.has(SNOW_BRIDGE_DEF_ID)).toBe(true);
+    expect(seenDeckDefIds.has(SNOW_BRIDGE_SUSPENSION_DEF_ID)).toBe(true);
+    expect(seenDeckDefIds.has(SNOW_BRIDGE_ARCH_DEF_ID)).toBe(true);
     expect(seenSpurThemes.has('treeHalfpipe')).toBe(true);
     expect(seenSpurThemes.has('powderGully')).toBe(true);
   });

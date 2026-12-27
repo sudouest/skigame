@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { BRIDGE_PORTAL_CLEARANCE_SPECS } from '../../content/cameraClearance';
 import { getSkierDef } from '../../content/characters';
 import {
+  SNOW_BRIDGE_ARCH_CAMBER_M,
+  SNOW_BRIDGE_ARCH_DEF_ID,
   SNOW_BRIDGE_ARCH_DROP_M,
   SNOW_BRIDGE_DEF_ID,
   SNOW_BRIDGE_LENGTH_M,
+  SNOW_BRIDGE_SUSPENSION_CAMBER_M,
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
   SNOW_BRIDGE_WIDTH_M,
 } from '../../content/hazards';
 import { FIXED_DT } from '../../core/fixedLoop';
@@ -15,9 +20,12 @@ import {
   createDeckSurfaceOut,
   createMutablePlayerIntent,
   createSurfaceSample,
+  createYawPitchLocalOut,
   DECK_MIN_GUARDRAIL_HEIGHT_M,
   DECK_SURFACE_PACKED,
   evaluateDeckSurfaceAt,
+  hasBridgePortals,
+  projectPointIntoYawPitchFrame,
   SNOW_BRIDGE_APRON_LENGTH_M,
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
   type PoolPruneKind,
@@ -160,7 +168,7 @@ describe('RideableDeckPool (snowBridge)', () => {
         startStageId: 'sunny-blue',
         forkMode: 'lock',
         progressiveDifficulty: false,
-        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'arch', offsetX: -4.8 },
       });
       sim.seekFeatureForQA('terrain-feature');
       intent.pushOff = true;
@@ -407,56 +415,58 @@ describe('RideableDeckPool (snowBridge)', () => {
     }
 
     // (b) Live SkiSimulation snowBridge run: crestLiftM stays far below the phantom gorge spike (> 3.5 m)
-    const sim = new SkiSimulation({
-      seed: 3072,
-      startStageId: 'sunny-blue',
-      gameMode: 'endless',
-      forkMode: 'lock',
-      progressiveDifficulty: false,
-    });
-    sim.reset(3072, 'skier_fox', {
-      gameMode: 'endless',
-      startStageId: 'sunny-blue',
-      forkMode: 'lock',
-      progressiveDifficulty: false,
-      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
-    });
-    expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
+    for (const bridgeStyle of ['arch', 'suspension'] as const) {
+      const sim = new SkiSimulation({
+        seed: 3072,
+        startStageId: 'sunny-blue',
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(3072, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'sunny-blue',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle, offsetX: -4.8 },
+      });
+      expect(sim.seekFeatureForQA('terrain-feature'), bridgeStyle).toBe(true);
 
-    const internal = sim as unknown as {
-      cameraRig: CameraRig;
-      surfaceSampler: SurfaceQueryView;
-    };
-    const rigNoDecksLive = new CameraRig();
-    const initSt = sim.getState();
-    rigNoDecksLive.reset(initSt.currSkier, initSt.surfaceSample, internal.surfaceSampler);
+      const internal = sim as unknown as {
+        cameraRig: CameraRig;
+        surfaceSampler: SurfaceQueryView;
+      };
+      const rigNoDecksLive = new CameraRig();
+      const initSt = sim.getState();
+      rigNoDecksLive.reset(initSt.currSkier, initSt.surfaceSample, internal.surfaceSampler);
 
-    const intent = createMutablePlayerIntent();
-    intent.pushOff = true;
-    sim.step(FIXED_DT, intent);
-    intent.pushOff = false;
-
-    let approachTicks = 0;
-    let maxApproachCrestLift = 0;
-    let maxNoDecksCrestLift = 0;
-    for (let tick = 0; tick < 110; tick++) {
+      const intent = createMutablePlayerIntent();
+      intent.pushOff = true;
       sim.step(FIXED_DT, intent);
-      const st = sim.getState();
-      rigNoDecksLive.update(FIXED_DT, st.currSkier, st.surfaceSample, internal.surfaceSampler);
-      // While approaching the gorge (s = 55..75), +25m probe lands directly on the bridge span (s = 80..100)
-      if (st.surfaceSample.s >= 55 && st.surfaceSample.s <= 75) {
-        approachTicks++;
-        maxApproachCrestLift = Math.max(maxApproachCrestLift, Math.abs(internal.cameraRig.getCrestLiftM()));
-        maxNoDecksCrestLift = Math.max(maxNoDecksCrestLift, Math.abs(rigNoDecksLive.getCrestLiftM()));
+      intent.pushOff = false;
+
+      let approachTicks = 0;
+      let maxApproachCrestLift = 0;
+      let maxNoDecksCrestLift = 0;
+      for (let tick = 0; tick < 110; tick++) {
+        sim.step(FIXED_DT, intent);
+        const st = sim.getState();
+        rigNoDecksLive.update(FIXED_DT, st.currSkier, st.surfaceSample, internal.surfaceSampler);
+        // While approaching the gorge (s = 55..75), +25m probe lands directly on the bridge span (s = 80..100)
+        if (st.surfaceSample.s >= 55 && st.surfaceSample.s <= 75) {
+          approachTicks++;
+          maxApproachCrestLift = Math.max(maxApproachCrestLift, Math.abs(internal.cameraRig.getCrestLiftM()));
+          maxNoDecksCrestLift = Math.max(maxNoDecksCrestLift, Math.abs(rigNoDecksLive.getCrestLiftM()));
+        }
       }
+      expect(approachTicks, bridgeStyle).toBeGreaterThanOrEqual(20);
+      // Without decks, the recessed -11.5m gorge causes a massive phantom crestLiftM spike (> 3.0m)
+      expect(maxNoDecksCrestLift, bridgeStyle).toBeGreaterThan(3.0);
+      // With deck-aware probes, phantom gorge crestLiftM is eliminated (only gentle background hill curvature remains)
+      expect(maxApproachCrestLift, bridgeStyle).toBeLessThan(1.0);
+      expect(maxNoDecksCrestLift - maxApproachCrestLift, bridgeStyle).toBeGreaterThan(2.5);
+      sim.dispose();
     }
-    expect(approachTicks).toBeGreaterThanOrEqual(20);
-    // Without decks, the recessed -11.5m gorge causes a massive phantom crestLiftM spike (> 3.0m)
-    expect(maxNoDecksCrestLift).toBeGreaterThan(3.0);
-    // With deck-aware probes, phantom gorge crestLiftM is eliminated (only gentle background hill curvature remains)
-    expect(maxApproachCrestLift).toBeLessThan(1.0);
-    expect(maxNoDecksCrestLift - maxApproachCrestLift).toBeGreaterThan(2.5);
-    sim.dispose();
   });
 
   it('keeps wipeout tumbles grounded atop snowBridge and recovers bridge stumbles locally while rescuing deep gorge falls', () => {
@@ -532,7 +542,7 @@ describe('RideableDeckPool (snowBridge)', () => {
       startStageId: 'sunny-blue',
       forkMode: 'lock',
       progressiveDifficulty: false,
-      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle: 'arch', offsetX: -4.8 },
     });
     const simInternal = sim as unknown as {
       airliftController: AirliftController;
@@ -614,6 +624,7 @@ describe('RideableDeckPool (snowBridge)', () => {
 
   it('keeps CameraRig smooth without sky-jumps or yaw flips across snowBridge (straight + steered)', () => {
     const runBridgeCrossing = (
+      bridgeStyle: 'suspension' | 'arch',
       steerFn?: (s: number, headingRad: number) => number,
     ): {
       maxDeltaCamY: number;
@@ -621,6 +632,7 @@ describe('RideableDeckPool (snowBridge)', () => {
       maxDeltaYaw: number;
       onDeckTicks: number;
       spanTicks: number;
+      portalPassTicks: number;
     } => {
       const sim = new SkiSimulation({
         seed: 3072,
@@ -634,12 +646,13 @@ describe('RideableDeckPool (snowBridge)', () => {
         startStageId: 'sunny-blue',
         forkMode: 'lock',
         progressiveDifficulty: false,
-        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
+        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle, offsetX: -4.8 },
       });
       expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
       const simInternal = sim as unknown as { pools: EntityPools };
       const deckScratch = createDeckSurfaceOut();
+      const portalScratch = createYawPitchLocalOut();
       const intent = createMutablePlayerIntent();
       intent.pushOff = true;
       sim.savePreviousPoses();
@@ -656,6 +669,7 @@ describe('RideableDeckPool (snowBridge)', () => {
       let maxDeltaYaw = 0;
       let onDeckTicks = 0;
       let spanTicks = 0;
+      let portalPassTicks = 0;
 
       for (let tick = 0; tick < 300; tick++) {
         const pre = sim.getState();
@@ -691,24 +705,69 @@ describe('RideableDeckPool (snowBridge)', () => {
           ) {
             onDeckTicks++;
           }
+          const decks = simInternal.pools.decks;
+          const lintelYLocal = BRIDGE_PORTAL_CLEARANCE_SPECS.lintelUndersideY;
+          for (let d = 0; d < decks.count; d++) {
+            if (!hasBridgePortals(decks.defIds[d]!)) continue;
+            if (
+              !projectPointIntoYawPitchFrame(
+                st.currCamera.posX,
+                st.currCamera.posZ,
+                decks.posX[d]!,
+                decks.posY[d]!,
+                decks.posZ[d]!,
+                decks.yawRad[d]!,
+                decks.pitchRad[d]!,
+                portalScratch,
+              )
+            ) {
+              continue;
+            }
+            const hw = decks.width[d]! * 0.5;
+            const hl = decks.length[d]! * 0.5;
+            const portalZ = Math.max(0, hl - BRIDGE_PORTAL_CLEARANCE_SPECS.portalZOffsetFromEndM);
+            if (Math.abs(portalScratch.localX) > hw + 1.25) continue;
+            for (const pz of [portalZ, -portalZ]) {
+              const lintelZHoriz = pz * portalScratch.cosP + lintelYLocal * portalScratch.sinP;
+              if (Math.abs(lintelZHoriz - portalScratch.zHoriz) <= 1.8) {
+                const lintelWorldY =
+                  decks.posY[d]! + lintelYLocal * portalScratch.cosP - pz * portalScratch.sinP;
+                portalPassTicks++;
+                expect(
+                  st.currCamera.posY,
+                  `${bridgeStyle} tick=${tick} pz=${pz}`,
+                ).toBeLessThanOrEqual(lintelWorldY - 0.85);
+              }
+            }
+          }
         }
         if (s > 128) break;
       }
 
       sim.dispose();
-      return { maxDeltaCamY, maxCamMinusSkierY, maxDeltaYaw, onDeckTicks, spanTicks };
+      return {
+        maxDeltaCamY,
+        maxCamMinusSkierY,
+        maxDeltaYaw,
+        onDeckTicks,
+        spanTicks,
+        portalPassTicks,
+      };
     };
 
-    // Straight crossing across the entire bridge + near/far gorge walls (s = 50 -> 125)
-    const straight = runBridgeCrossing();
-    expect(straight.spanTicks).toBeGreaterThan(100);
-    expect(straight.onDeckTicks).toBeGreaterThan(50);
-    expect(straight.maxDeltaCamY).toBeLessThan(0.75);
-    expect(straight.maxCamMinusSkierY).toBeLessThan(13.0);
-    expect(straight.maxDeltaYaw).toBeLessThan(0.08);
+    // Straight crossing across BOTH bridge styles (suspension & arch) + near/far gorge walls
+    for (const style of ['suspension', 'arch'] as const) {
+      const straight = runBridgeCrossing(style);
+      expect(straight.spanTicks, style).toBeGreaterThan(100);
+      expect(straight.onDeckTicks, style).toBeGreaterThan(50);
+      expect(straight.portalPassTicks, style).toBeGreaterThanOrEqual(4);
+      expect(straight.maxDeltaCamY, style).toBeLessThan(0.75);
+      expect(straight.maxCamMinusSkierY, style).toBeLessThan(13.0);
+      expect(straight.maxDeltaYaw, style).toBeLessThan(0.08);
+    }
 
     // Slightly steered (~10 deg) approach & crossing over the narrow 6.2 m bridge
-    const steered = runBridgeCrossing((s, headingRad) => {
+    const steered = runBridgeCrossing('arch', (s, headingRad) => {
       const targetHeading = s < 86 ? degToRad(10) : -degToRad(10);
       return Math.max(-0.5, Math.min(0.5, (headingRad - targetHeading) * 2.5));
     });
@@ -717,6 +776,54 @@ describe('RideableDeckPool (snowBridge)', () => {
     expect(steered.maxDeltaCamY).toBeLessThan(0.75);
     expect(steered.maxCamMinusSkierY).toBeLessThan(13.0);
     expect(steered.maxDeltaYaw).toBeLessThan(0.08);
+
+    // Curved camber height & normal parity in evaluateDeckSurfaceAt for both designs
+    const curvePools = new EntityPools();
+    const curveOut = createDeckSurfaceOut();
+    curvePools.decks.add(
+      SNOW_BRIDGE_SUSPENSION_DEF_ID,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      SNOW_BRIDGE_WIDTH_M,
+      SNOW_BRIDGE_LENGTH_M,
+      SNOW_BRIDGE_ARCH_DROP_M,
+      SNOW_BRIDGE_APRON_LENGTH_M,
+      SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+      DECK_SURFACE_PACKED,
+    );
+    expect(evaluateDeckSurfaceAt(0, 0, Number.NaN, curvePools.decks, curveOut)).toBe(true);
+    expect(curveOut.heightY).toBeCloseTo(SNOW_BRIDGE_SUSPENSION_CAMBER_M, 4);
+    expect(curveOut.normalZ).toBeCloseTo(0, 4);
+    expect(evaluateDeckSurfaceAt(0, SNOW_BRIDGE_LENGTH_M * 0.5, Number.NaN, curvePools.decks, curveOut)).toBe(true);
+    expect(curveOut.heightY).toBeCloseTo(0, 4);
+    expect(curveOut.normalZ).toBeLessThan(-0.1);
+
+    curvePools.clear();
+    curvePools.decks.add(
+      SNOW_BRIDGE_ARCH_DEF_ID,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      SNOW_BRIDGE_WIDTH_M,
+      SNOW_BRIDGE_LENGTH_M,
+      SNOW_BRIDGE_ARCH_DROP_M,
+      SNOW_BRIDGE_APRON_LENGTH_M,
+      SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+      DECK_SURFACE_PACKED,
+    );
+    expect(evaluateDeckSurfaceAt(0, 0, Number.NaN, curvePools.decks, curveOut)).toBe(true);
+    expect(curveOut.heightY).toBeCloseTo(SNOW_BRIDGE_ARCH_CAMBER_M, 4);
+    expect(curveOut.normalZ).toBeCloseTo(0, 4);
+    expect(evaluateDeckSurfaceAt(0, SNOW_BRIDGE_LENGTH_M * 0.5, Number.NaN, curvePools.decks, curveOut)).toBe(true);
+    expect(curveOut.heightY).toBeCloseTo(0, 4);
+    expect(curveOut.normalZ).toBeGreaterThan(0.1);
 
     // Analytic far-wall 180 deg reversed tangent + pisteWeight=0 check (on deck & airborne over chasm)
     const slopeRad = -degToRad(14);

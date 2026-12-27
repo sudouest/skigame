@@ -283,7 +283,7 @@ describe('captureScenarios catalog', () => {
 
   it('spawns a bridge deck for every bridges scenario and crosses cleanly in bridge-crossing-strip', () => {
     const bridgeScenarios = CAPTURE_SCENARIOS.filter((s) => s.group === 'bridges');
-    expect(bridgeScenarios.length).toBe(9);
+    expect(bridgeScenarios.length).toBe(10);
 
     const sim = new SkiSimulation();
     const intent = createMutablePlayerIntent();

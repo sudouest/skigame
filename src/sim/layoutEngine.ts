@@ -11,8 +11,9 @@ import { getDeliveryZoneDef } from '../content/deliveryZones';
 import {
   getHazardDef,
   getRampDef,
+  SNOW_BRIDGE_ARCH_DEF_ID,
   SNOW_BRIDGE_ARCH_DROP_M,
-  SNOW_BRIDGE_DEF_ID,
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
   SNOW_BRIDGE_WIDTH_M,
 } from '../content/hazards';
 import {
@@ -557,8 +558,12 @@ export class LayoutEngine {
         const midY = 0.5 * (p0y + p1y);
         const midZ = 0.5 * (p0z + p1z);
 
+        const deckDefId =
+          segment.spine.featureBridgeStyle === 'suspension'
+            ? SNOW_BRIDGE_SUSPENSION_DEF_ID
+            : SNOW_BRIDGE_ARCH_DEF_ID;
         const bridgeIdx = pools.decks.add(
-          SNOW_BRIDGE_DEF_ID,
+          deckDefId,
           segment.id,
           midX,
           midY,

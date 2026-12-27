@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
+  BRIDGE_PORTAL_CLEARANCE_SPECS,
   CAMERA_CANOPY_CLEARANCE_SPECS,
   CAMERA_STRUCTURE_CLEARANCE_SPECS,
   computeGateCameraClearHeightM,
@@ -45,6 +46,11 @@ import {
   LARGE_BOULDER_ARCHETYPES,
   LARGE_SPIKY_ARCHETYPES,
 } from '../models/rockModels';
+import {
+  buildSuspensionBridgeGeometry,
+  buildTimberArchBridgeGeometry,
+  SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+} from '../models/snowBridgeModel';
 import { createTrailGateAssets, createTrailGateObject } from '../models/trailGateModel';
 import { createSmoothOutlineMaterial } from '../outlineShader';
 import { TREE_FRAME_PROPORTIONS } from '../spriteAtlas';
@@ -315,5 +321,39 @@ describe('Camera clearance cross-layer parity', () => {
       tracker.disposeAll();
     }
     expect(tracker.checkLeaks(20, true).totalLeaks).toBe(0);
+  });
+
+  it('keeps both crevasse bridge portals clear overhead across the inner riding corridor', () => {
+    const suspensionGeo = buildSuspensionBridgeGeometry();
+    const archGeo = buildTimberArchBridgeGeometry();
+    const innerHalfW = BRIDGE_PORTAL_CLEARANCE_SPECS.clearInnerHalfWidthM - 0.1;
+    const minCheckY = SNOW_BRIDGE_GUARDRAIL_HEIGHT_M + 0.8;
+    const minAllowedOverheadY = BRIDGE_PORTAL_CLEARANCE_SPECS.lintelUndersideY - 0.05;
+    try {
+      for (const [label, geo] of [
+        ['suspension', suspensionGeo],
+        ['arch', archGeo],
+      ] as const) {
+        const pos = geo.getAttribute('position');
+        expect(pos, label).toBeDefined();
+        let sawOverhead = false;
+        let lowestOverhead = Infinity;
+        for (let i = 0; i < pos!.count; i++) {
+          const x = pos!.getX(i);
+          const y = pos!.getY(i);
+          if (Math.abs(x) <= innerHalfW && y > minCheckY) {
+            sawOverhead = true;
+            if (y < lowestOverhead) lowestOverhead = y;
+          }
+        }
+        expect(sawOverhead, `${label} should have overhead portal vertices`).toBe(true);
+        expect(lowestOverhead, `${label} lowestOverhead=${lowestOverhead.toFixed(3)}`).toBeGreaterThanOrEqual(
+          minAllowedOverheadY,
+        );
+      }
+    } finally {
+      suspensionGeo.dispose();
+      archGeo.dispose();
+    }
   });
 });

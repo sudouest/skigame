@@ -13,6 +13,7 @@ import {
   type ProgressiveDifficultyTuning,
 } from '../content/gameplayTuning';
 import type {
+  CrevasseBridgeStyle,
   CrevasseCrossingKind,
   LandscapeProfile,
   PisteSurfaceType,
@@ -1662,6 +1663,7 @@ export type StageRolledTerrainFeature =
   | {
       readonly kind: 'crevasse';
       readonly crossing: CrevasseCrossingKind;
+      readonly bridgeStyle: CrevasseBridgeStyle;
       readonly startS: number;
       readonly endS: number;
       readonly offsetFrac: number;
@@ -1865,6 +1867,7 @@ export class TrailSpine implements SpineView {
   readonly featureHighSign: -1 | 1;
   readonly featureOffsetX: number;
   readonly featureCrevasseCrossing: CrevasseCrossingKind;
+  readonly featureBridgeStyle: CrevasseBridgeStyle;
   private readonly endYawRad: number;
   private readonly endPitchRad: number;
   private readonly endHalfWidthValue: number;
@@ -2053,6 +2056,7 @@ export class TrailSpine implements SpineView {
       this.featureHighSign = 1;
       this.featureOffsetX = 0;
       this.featureCrevasseCrossing = 'bridge';
+      this.featureBridgeStyle = 'arch';
       if (this.spurTheme === 'treeHalfpipe') {
         this.pisteFeatureKind = 'halfpipe';
         this.featureStartS = this.spurReliefStartS;
@@ -2099,12 +2103,18 @@ export class TrailSpine implements SpineView {
       }
       if (this.pisteFeatureKind === 'crevasse' && terrainExperiment.kind === 'crevasse') {
         this.featureCrevasseCrossing = terrainExperiment.crossing ?? 'bridge';
+        this.featureBridgeStyle =
+          terrainExperiment.bridgeStyle ??
+          (new SeededRng(config.seed).fork('crevasse_bridge_style').nextBool(0.5)
+            ? 'suspension'
+            : 'arch');
         const maxOff = Math.max(0, baseHalfWidth - 5.0);
         const defaultOff = this.featureCrevasseCrossing === 'bridge' ? -4.8 : 4.2;
         this.featureOffsetX = clamp(terrainExperiment.offsetX ?? defaultOff, -maxOff, maxOff);
       } else {
         this.featureOffsetX = 0;
         this.featureCrevasseCrossing = 'bridge';
+        this.featureBridgeStyle = 'arch';
       }
     } else {
       const sf = config.stageTerrainFeature ?? null;
@@ -2116,6 +2126,7 @@ export class TrailSpine implements SpineView {
       let fHighSign: -1 | 1 = 1;
       let fOffsetX = 0;
       let fCrossing: CrevasseCrossingKind = 'bridge';
+      let fBridgeStyle: CrevasseBridgeStyle = 'arch';
 
       if (eligibleBase && !blockedByDivider) {
         if (sf.kind === 'halfpipe' && this.length >= 220) {
@@ -2142,6 +2153,7 @@ export class TrailSpine implements SpineView {
           fStart = sf.startS;
           fEnd = sf.endS;
           fCrossing = sf.crossing;
+          fBridgeStyle = sf.bridgeStyle;
           const maxOff = Math.min(5.2, Math.max(0, baseHalfWidth - 5.2));
           fOffsetX = clamp(sf.offsetFrac * maxOff, -maxOff, maxOff);
         }
@@ -2153,6 +2165,7 @@ export class TrailSpine implements SpineView {
       this.featureHighSign = fHighSign;
       this.featureOffsetX = fOffsetX;
       this.featureCrevasseCrossing = fCrossing;
+      this.featureBridgeStyle = fBridgeStyle;
     }
 
     let minX = config.startPosX;

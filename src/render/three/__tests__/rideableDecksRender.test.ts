@@ -28,7 +28,7 @@ import { ThreeRenderer } from '../renderer';
 import { evaluateSkierSurface, createSkierSurfaceEvalOut } from '../skierRagdoll';
 
 describe('Render: RideableDeckPool, ContactShadows, SkierRagdoll & 0 GPU Leaks', () => {
-  it('maintains 0 GPU leaks across ThreeRenderer headless lifecycles with snowBridge', () => {
+  it('maintains 0 GPU leaks across ThreeRenderer headless lifecycles with both crevasse bridge designs', () => {
     let nowSec = 0;
     const bus = new EventBus<SimEventMap>();
     const renderer = new ThreeRenderer(null, bus, undefined, {
@@ -44,39 +44,44 @@ describe('Render: RideableDeckPool, ContactShadows, SkierRagdoll & 0 GPU Leaks',
       forkMode: 'lock',
       progressiveDifficulty: false,
     });
-    sim.reset(3180, 'skier_fox', {
-      gameMode: 'endless',
-      startStageId: 'granite-gorge',
-      forkMode: 'lock',
-      progressiveDifficulty: false,
-      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
-    });
-    sim.seekFeatureForQA('terrain-feature');
     const intent = createMutablePlayerIntent();
-    intent.pushOff = true;
-    sim.step(FIXED_DT, intent);
-    intent.pushOff = false;
 
-    for (let frame = 0; frame < 8; frame++) {
-      sim.savePreviousPoses();
+    for (const [bridgeStyle, poolName] of [
+      ['suspension', 'SuspensionBridgePool'],
+      ['arch', 'ArchBridgePool'],
+    ] as const) {
+      sim.reset(3180, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'granite-gorge',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', bridgeStyle, offsetX: -4.8 },
+      });
+      sim.seekFeatureForQA('terrain-feature');
+      intent.pushOff = true;
       sim.step(FIXED_DT, intent);
-      nowSec += FIXED_DT;
-      renderer.sync(sim.getState(), 1.0, FIXED_DT, 4.0, false);
+      intent.pushOff = false;
+
+      for (let frame = 0; frame < 8; frame++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        nowSec += FIXED_DT;
+        renderer.sync(sim.getState(), 1.0, FIXED_DT, 4.0, false);
+      }
+
+      const bridgeMesh = renderer.scene.getObjectByName(poolName) as THREE.InstancedMesh | undefined;
+      const bridgeOutline = renderer.scene.getObjectByName(`${poolName}_Outline`) as THREE.InstancedMesh | undefined;
+
+      expect(bridgeMesh, poolName).toBeDefined();
+      expect(bridgeOutline, `${poolName}_Outline`).toBeDefined();
+      expect(bridgeMesh!.frustumCulled).toBe(false);
+      expect(bridgeMesh!.castShadow).toBe(true);
+      expect(bridgeMesh!.receiveShadow).toBe(true);
+      expect(bridgeOutline!.frustumCulled).toBe(false);
+      expect(bridgeOutline!.castShadow).toBe(false);
+      expect(bridgeMesh!.count).toBe(1);
+      expect(bridgeOutline!.count).toBe(1);
     }
-
-    // Inspect SnowBridgePool InstancedMesh invariants in scene
-    const bridgeMesh = renderer.scene.getObjectByName('SnowBridgePool') as THREE.InstancedMesh | undefined;
-    const bridgeOutline = renderer.scene.getObjectByName('SnowBridgePool_Outline') as THREE.InstancedMesh | undefined;
-
-    expect(bridgeMesh).toBeDefined();
-    expect(bridgeOutline).toBeDefined();
-    expect(bridgeMesh!.frustumCulled).toBe(false);
-    expect(bridgeMesh!.castShadow).toBe(true);
-    expect(bridgeMesh!.receiveShadow).toBe(true);
-    expect(bridgeOutline!.frustumCulled).toBe(false);
-    expect(bridgeOutline!.castShadow).toBe(false);
-    expect(bridgeMesh!.count).toBe(1);
-    expect(bridgeOutline!.count).toBe(1);
 
     sim.dispose();
 

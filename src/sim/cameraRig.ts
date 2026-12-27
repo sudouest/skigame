@@ -1,4 +1,5 @@
 import {
+  BRIDGE_PORTAL_CLEARANCE_SPECS,
   CAMERA_CANOPY_CLEARANCE_SPECS,
   CAMERA_HAZARD_CLEARANCE_SPECS,
   CAMERA_STRUCTURE_CLEARANCE_SPECS,
@@ -18,7 +19,10 @@ import { clamp, damp, lerp, lerpAngle, smoothstep } from '../core/math';
 import {
   createDeckSurfaceOut,
   createSurfaceSample,
+  createYawPitchLocalOut,
   evaluateDeckSurfaceAt,
+  hasBridgePortals,
+  projectPointIntoYawPitchFrame,
   type AirliftState,
   type CameraPose,
   type DeckSurfaceOut,
@@ -61,6 +65,7 @@ interface CameraPushHysteresis {
 const _camPushScratch = { x: 0, y: 0, z: 0 };
 const _camSurfScratch = createSurfaceSample();
 const _hazardEnvScratch = { radius: 0, height: 0, topMarginM: 0 };
+const _portalProjScratch = createYawPitchLocalOut();
 
 function isOverheadClearanceLandmark(lm: SegmentLandmarkRequirement): boolean {
   return (
@@ -278,35 +283,86 @@ function computeTargetGateDuckM(
   camY: number,
   camZ: number,
   trailWindow: TrailWindowView | undefined,
+  decks?: RideableDeckPoolView,
 ): number {
-  if (!trailWindow) return 0;
   let maxDuck = 0;
 
-  for (let slotIdx = 0; slotIdx < 5; slotIdx++) {
-    const seg = getTrailWindowSlot(trailWindow, slotIdx);
-    if (!seg) continue;
-    const landmarks = seg.landmarks;
-    for (let i = 0; i < landmarks.length; i++) {
-      const lm = landmarks[i]!;
-      if (!isOverheadClearanceLandmark(lm)) continue;
+  if (trailWindow) {
+    for (let slotIdx = 0; slotIdx < 5; slotIdx++) {
+      const seg = getTrailWindowSlot(trailWindow, slotIdx);
+      if (!seg) continue;
+      const landmarks = seg.landmarks;
+      for (let i = 0; i < landmarks.length; i++) {
+        const lm = landmarks[i]!;
+        if (!isOverheadClearanceLandmark(lm)) continue;
 
-      const dx = camX - lm.worldX;
-      const dz = camZ - lm.worldZ;
-      const cosY = Math.cos(lm.yawRad);
-      const sinY = Math.sin(lm.yawRad);
-      const camRight = dx * cosY - dz * sinY;
-      const camFwd = -dx * sinY - dz * cosY;
-      if (camFwd <= -18.0 || camFwd >= 5.5) continue;
+        const dx = camX - lm.worldX;
+        const dz = camZ - lm.worldZ;
+        const cosY = Math.cos(lm.yawRad);
+        const sinY = Math.sin(lm.yawRad);
+        const camRight = dx * cosY - dz * sinY;
+        const camFwd = -dx * sinY - dz * cosY;
+        if (camFwd <= -18.0 || camFwd >= 5.5) continue;
 
-      const halfSpan = computeGateHalfSpan(lm);
-      if (Math.abs(camRight) >= halfSpan + 2.5) continue;
+        const halfSpan = computeGateHalfSpan(lm);
+        if (Math.abs(camRight) >= halfSpan + 2.5) continue;
 
-      const latW = 1 - smoothstep(halfSpan + 0.5, halfSpan + 2.5, Math.abs(camRight));
-      const bodyW =
-        smoothstep(-18.0, -5.5, camFwd) * (1 - smoothstep(1.5, 5.5, camFwd));
-      const gateClearY = computeGateClearY(lm, halfSpan);
-      const duck = Math.max(0, camY - gateClearY) * latW * bodyW;
-      if (duck > maxDuck) maxDuck = duck;
+        const latW = 1 - smoothstep(halfSpan + 0.5, halfSpan + 2.5, Math.abs(camRight));
+        const bodyW =
+          smoothstep(-18.0, -5.5, camFwd) * (1 - smoothstep(1.5, 5.5, camFwd));
+        const gateClearY = computeGateClearY(lm, halfSpan);
+        const duck = Math.max(0, camY - gateClearY) * latW * bodyW;
+        if (duck > maxDuck) maxDuck = duck;
+      }
+    }
+  }
+
+  if (decks && decks.count > 0) {
+    const lintelYLocal = BRIDGE_PORTAL_CLEARANCE_SPECS.lintelUndersideY;
+    const headroomM = lintelYLocal - BRIDGE_PORTAL_CLEARANCE_SPECS.cameraClearY;
+    for (let i = 0; i < decks.count; i++) {
+      if (!hasBridgePortals(decks.defIds[i]!)) continue;
+      const ox = decks.posX[i]!;
+      const oy = decks.posY[i]!;
+      const oz = decks.posZ[i]!;
+      const hl = decks.length[i]! * 0.5;
+      const maxR = hl + 20.0;
+      const dx = camX - ox;
+      const dz = camZ - oz;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      if (
+        !projectPointIntoYawPitchFrame(
+          camX,
+          camZ,
+          ox,
+          oy,
+          oz,
+          decks.yawRad[i]!,
+          decks.pitchRad[i]!,
+          _portalProjScratch,
+        )
+      ) {
+        continue;
+      }
+      const portalZ = Math.max(0, hl - BRIDGE_PORTAL_CLEARANCE_SPECS.portalZOffsetFromEndM);
+      const halfSpan = decks.width[i]! * 0.5 + 1.25;
+      const absRight = Math.abs(_portalProjScratch.localX);
+      if (absRight >= halfSpan + 2.2) continue;
+      const latW = 1 - smoothstep(halfSpan, halfSpan + 2.2, absRight);
+      for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+        const pz = sideIdx === 0 ? portalZ : -portalZ;
+        const lintelZHoriz =
+          pz * _portalProjScratch.cosP + lintelYLocal * _portalProjScratch.sinP;
+        const camFwd = lintelZHoriz - _portalProjScratch.zHoriz;
+        if (camFwd <= -16.0 || camFwd >= 4.5) continue;
+        const lintelWorldY =
+          oy + lintelYLocal * _portalProjScratch.cosP - pz * _portalProjScratch.sinP;
+        const portalClearY = lintelWorldY - headroomM;
+        const bodyW =
+          smoothstep(-16.0, -3.5, camFwd) * (1 - smoothstep(1.8, 4.5, camFwd));
+        const duck = Math.max(0, camY - portalClearY) * latW * bodyW;
+        if (duck > maxDuck) maxDuck = duck;
+      }
     }
   }
 
@@ -318,32 +374,80 @@ function applyHardGateCeiling(
   camY: number,
   camZ: number,
   trailWindow: TrailWindowView | undefined,
+  decks?: RideableDeckPoolView,
 ): number {
-  if (!trailWindow) return camY;
   let outY = camY;
 
-  for (let slotIdx = 0; slotIdx < 5; slotIdx++) {
-    const seg = getTrailWindowSlot(trailWindow, slotIdx);
-    if (!seg) continue;
-    const landmarks = seg.landmarks;
-    for (let i = 0; i < landmarks.length; i++) {
-      const lm = landmarks[i]!;
-      if (!isOverheadClearanceLandmark(lm)) continue;
+  if (trailWindow) {
+    for (let slotIdx = 0; slotIdx < 5; slotIdx++) {
+      const seg = getTrailWindowSlot(trailWindow, slotIdx);
+      if (!seg) continue;
+      const landmarks = seg.landmarks;
+      for (let i = 0; i < landmarks.length; i++) {
+        const lm = landmarks[i]!;
+        if (!isOverheadClearanceLandmark(lm)) continue;
 
-      const dx = camX - lm.worldX;
-      const dz = camZ - lm.worldZ;
-      const cosY = Math.cos(lm.yawRad);
-      const sinY = Math.sin(lm.yawRad);
-      const camRight = dx * cosY - dz * sinY;
-      const camFwd = -dx * sinY - dz * cosY;
-      if (Math.abs(camFwd) >= 2.2) continue;
+        const dx = camX - lm.worldX;
+        const dz = camZ - lm.worldZ;
+        const cosY = Math.cos(lm.yawRad);
+        const sinY = Math.sin(lm.yawRad);
+        const camRight = dx * cosY - dz * sinY;
+        const camFwd = -dx * sinY - dz * cosY;
+        if (Math.abs(camFwd) >= 2.2) continue;
 
-      const halfSpan = computeGateHalfSpan(lm);
-      if (Math.abs(camRight) >= halfSpan + 0.4) continue;
+        const halfSpan = computeGateHalfSpan(lm);
+        if (Math.abs(camRight) >= halfSpan + 0.4) continue;
 
-      const gateClearY = computeGateClearY(lm, halfSpan);
-      if (outY > gateClearY) {
-        outY = gateClearY;
+        const gateClearY = computeGateClearY(lm, halfSpan);
+        if (outY > gateClearY) {
+          outY = gateClearY;
+        }
+      }
+    }
+  }
+
+  if (decks && decks.count > 0) {
+    const lintelYLocal = BRIDGE_PORTAL_CLEARANCE_SPECS.lintelUndersideY;
+    const headroomM = lintelYLocal - BRIDGE_PORTAL_CLEARANCE_SPECS.cameraClearY;
+    for (let i = 0; i < decks.count; i++) {
+      if (!hasBridgePortals(decks.defIds[i]!)) continue;
+      const ox = decks.posX[i]!;
+      const oy = decks.posY[i]!;
+      const oz = decks.posZ[i]!;
+      const hl = decks.length[i]! * 0.5;
+      const maxR = hl + 20.0;
+      const dx = camX - ox;
+      const dz = camZ - oz;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      if (
+        !projectPointIntoYawPitchFrame(
+          camX,
+          camZ,
+          ox,
+          oy,
+          oz,
+          decks.yawRad[i]!,
+          decks.pitchRad[i]!,
+          _portalProjScratch,
+        )
+      ) {
+        continue;
+      }
+      const portalZ = Math.max(0, hl - BRIDGE_PORTAL_CLEARANCE_SPECS.portalZOffsetFromEndM);
+      const halfSpan = decks.width[i]! * 0.5 + 1.25;
+      if (Math.abs(_portalProjScratch.localX) >= halfSpan + 0.5) continue;
+      for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+        const pz = sideIdx === 0 ? portalZ : -portalZ;
+        const lintelZHoriz =
+          pz * _portalProjScratch.cosP + lintelYLocal * _portalProjScratch.sinP;
+        const camFwd = lintelZHoriz - _portalProjScratch.zHoriz;
+        if (Math.abs(camFwd) >= 2.8) continue;
+        const lintelWorldY =
+          oy + lintelYLocal * _portalProjScratch.cosP - pz * _portalProjScratch.sinP;
+        const portalClearY = lintelWorldY - headroomM;
+        if (outY > portalClearY) {
+          outY = portalClearY;
+        }
       }
     }
   }
@@ -667,15 +771,17 @@ export class CameraRig {
       decks.count > 0 &&
       evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckScratch, 1.8);
     const deckIdx = skierOnDeck ? this.deckScratch.deckIndex : -1;
+    const deckYaw = deckIdx >= 0 ? decks!.yawRad[deckIdx]! : 0;
     const deckPitch = deckIdx >= 0 ? decks!.pitchRad[deckIdx]! : 0;
     const baseGroundY = skierOnDeck
       ? Math.max(surface.groundY, this.deckScratch.heightY)
       : surface.groundY;
     const anchorSkierY = lerp(skier.posY, baseGroundY, this.angelDescentCamBlend);
     const trailDist = this.framing.resetTrailDistM + this.angelDescentCamBlend * 1.2;
-    const baseNx = skierOnDeck ? this.deckScratch.normalX : surface.normalX;
-    const baseNy = skierOnDeck ? this.deckScratch.normalY : surface.normalY;
-    const baseNz = skierOnDeck ? this.deckScratch.normalZ : surface.normalZ;
+    const sinDeckP = skierOnDeck ? Math.sin(deckPitch) : 0;
+    const baseNx = skierOnDeck ? Math.sin(deckYaw) * sinDeckP : surface.normalX;
+    const baseNy = skierOnDeck ? Math.cos(deckPitch) : surface.normalY;
+    const baseNz = skierOnDeck ? Math.cos(deckYaw) * sinDeckP : surface.normalZ;
     const initAirClearance = Math.max(0, skier.posY - baseGroundY);
     const elevatedOverChasm =
       !skierOnDeck && surface.inChasmZone && (!skier.grounded || initAirClearance > 0.5);
@@ -749,13 +855,20 @@ export class CameraRig {
     this.obstacleLiftM = initObstacleLift;
     targetPosY += initObstacleLift;
 
-    const initGateDuck = computeTargetGateDuckM(targetPosX, targetPosY, targetPosZ, trailWindow);
+    const initGateDuck = computeTargetGateDuckM(
+      targetPosX,
+      targetPosY,
+      targetPosZ,
+      trailWindow,
+      decks,
+    );
     this.gateDuckM = initGateDuck;
     targetPosY = applyHardGateCeiling(
       targetPosX,
       targetPosY - initGateDuck,
       targetPosZ,
       trailWindow,
+      decks,
     );
 
     if (surfaceQuery) {
@@ -945,9 +1058,10 @@ export class CameraRig {
     const baseGroundY = skierOnDeck
       ? Math.max(surface.groundY, this.deckScratch.heightY)
       : surface.groundY;
-    const baseNx = skierOnDeck ? this.deckScratch.normalX : surface.normalX;
-    const baseNy = skierOnDeck ? this.deckScratch.normalY : surface.normalY;
-    const baseNz = skierOnDeck ? this.deckScratch.normalZ : surface.normalZ;
+    const sinDeckP = skierOnDeck ? Math.sin(deckPitch) : 0;
+    const baseNx = skierOnDeck ? Math.sin(deckYaw) * sinDeckP : surface.normalX;
+    const baseNy = skierOnDeck ? Math.cos(deckPitch) : surface.normalY;
+    const baseNz = skierOnDeck ? Math.cos(deckYaw) * sinDeckP : surface.normalZ;
     const airClearance = Math.max(0, skier.posY - baseGroundY);
     const elevatedOverChasm =
       !skierOnDeck && surface.inChasmZone && (!skier.grounded || airClearance > 0.5);
@@ -1109,7 +1223,7 @@ export class CameraRig {
     const airliftGateFactor = 1 - this.airliftCamBlend;
     const targetGateDuck =
       airliftGateFactor > 1e-4
-        ? computeTargetGateDuckM(desiredPosX, desiredPosY, desiredPosZ, trailWindow) *
+        ? computeTargetGateDuckM(desiredPosX, desiredPosY, desiredPosZ, trailWindow, decks) *
           airliftGateFactor
         : 0;
     const duckLambda = targetGateDuck > this.gateDuckM ? 9.0 : 3.5;
@@ -1163,6 +1277,7 @@ export class CameraRig {
         this.currCamera.posY,
         this.currCamera.posZ,
         trailWindow,
+        decks,
       );
       this.currCamera.posY = lerp(this.currCamera.posY, hardGateY, gateCeilingWeight);
     }
