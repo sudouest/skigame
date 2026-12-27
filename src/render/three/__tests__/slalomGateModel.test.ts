@@ -355,6 +355,7 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
       else scoringGateCount++;
     }
     expect(scoringGateCount).toBeGreaterThan(0);
+    expect(copingMarkerGateCount).toBe(0);
 
     // Start screen (paused === true, tickCount === 0): flags still flutter gently
     renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
@@ -377,8 +378,8 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(copingOutlinePool.castShadow).toBe(false);
     expect(pool.count).toBe(scoringGateCount * 2);
     expect(outlinePool.count).toBe(pool.count);
-    expect(copingPool.count).toBe(copingMarkerGateCount * 2);
-    expect(copingOutlinePool.count).toBe(copingPool.count);
+    expect(copingPool.count).toBe(0);
+    expect(copingOutlinePool.count).toBe(0);
 
     expect(pool.customDepthMaterial).toBeDefined();
     expect(pool.customDepthMaterial!.name).toBe('SlalomGateDepthMaterial');
@@ -436,7 +437,9 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(uPhase.value).toBe(playPhase);
     expect((copingOutlineMat.uniforms.uFlagWindPhase as { value: number }).value).toBe(playPhase);
 
-    // Reset into a treeHalfpipe SideSpur and confirm markerStyle === 1 routes strictly into CopingMarkerPool
+    // Reset into a treeHalfpipe SideSpur and confirm default gameplay spawns zero markerStyle === 1
+    // coping markers (copingPool.count === 0), then inject a synthetic markerStyle === 1 gate to
+    // verify CopingMarkerPool split routing and synchronized wind-phase freezing.
     sim.reset(3141, 'skier_fox', {
       gameMode: 'endless',
       startStageId: 'sunny-blue',
@@ -452,12 +455,66 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
       if (pipeGates.markerStyle[i] === 1) pipeCoping++;
       else pipeScoring++;
     }
-    expect(pipeCoping).toBeGreaterThan(0);
+    expect(pipeCoping).toBe(0);
     expect(pipeScoring).toBeGreaterThan(0);
     expect(pool.count).toBe(pipeScoring * 2);
     expect(outlinePool.count).toBe(pipeScoring * 2);
-    expect(copingPool.count).toBe(pipeCoping * 2);
-    expect(copingOutlinePool.count).toBe(pipeCoping * 2);
+    expect(copingPool.count).toBe(0);
+    expect(copingOutlinePool.count).toBe(0);
+
+    // Inject a synthetic markerStyle === 1 gate into sim's slalomGates pool and verify split routing
+    const slalomPool = (
+      sim as unknown as {
+        pools: {
+          slalomGates: {
+            add: (
+              segmentId: number,
+              posX: number,
+              posY: number,
+              posZ: number,
+              yawRad: number,
+              halfWidth: number,
+              colorCode: number,
+              leftPosY?: number,
+              rightPosY?: number,
+              markerStyle?: number,
+            ) => number;
+          };
+        };
+      }
+    ).pools.slalomGates;
+    const synthIdx = slalomPool.add(
+      pipeGates.segmentIds[0]!,
+      pipeGates.posX[0]!,
+      pipeGates.posY[0]!,
+      pipeGates.posZ[0]! - 12,
+      pipeGates.yawRad[0]!,
+      8.5,
+      0,
+      pipeGates.leftPosY[0]!,
+      pipeGates.rightPosY[0]!,
+      1,
+    );
+    expect(synthIdx).toBeGreaterThanOrEqual(0);
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    expect(pool.count).toBe(pipeScoring * 2);
+    expect(outlinePool.count).toBe(pipeScoring * 2);
+    expect(copingPool.count).toBe(2);
+    expect(copingOutlinePool.count).toBe(2);
+
+    // Verify wind-phase advances while playing and freezes cleanly on CopingMarkerPool when paused
+    const copingPhaseUniform = copingOutlineMat.uniforms.uFlagWindPhase as { value: number };
+    const phaseBeforeStep = copingPhaseUniform.value;
+    sim.setPaused(false);
+    sim.step(1 / 60, intent);
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    const phaseAfterStep = copingPhaseUniform.value;
+    expect(phaseAfterStep).toBeGreaterThan(phaseBeforeStep);
+    expect(uPhase.value).toBe(phaseAfterStep);
+    sim.setPaused(true);
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    expect(copingPhaseUniform.value).toBe(phaseAfterStep);
+    expect(uPhase.value).toBe(phaseAfterStep);
 
     // Clipping the left pole of gate 0 bends only instance 0 while keeping instance 1 upright
     const g0 = sim.getState().entities.slalomGates;

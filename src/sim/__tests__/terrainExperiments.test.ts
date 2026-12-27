@@ -714,7 +714,7 @@ describe('terrain geometry experiment spikes', () => {
     }
   });
 
-  it('spawns distributed superpipe wall gift arcs, coping bonuses, tilted wall gates, coping pennants, center boulders, and floor-clamped bears', () => {
+  it('spawns de-cluttered superpipe 3-gift wall arcs, high-wall bonuses, alternate-arc tilted wall gates, zero coping markers, zero boulders when creatures are enabled, and at most one floor-clamped bear', () => {
     const sim = new SkiSimulation({
       seed: 1042,
       startStageId: 'sunny-blue',
@@ -747,7 +747,7 @@ describe('terrain geometry experiment spikes', () => {
       arcCenters.push(cadence.firstStationS + a * cadence.stationStepS);
     }
 
-    // 1. Wall gifts distributed cleanly across distinct s values + alternating walls + high-wall bonus
+    // 1. 3-gift wall arcs distributed across distinct s values + alternating walls + high-wall bonuses
     const presents = st.entities.presents;
     const pipeGiftSBuckets = new Set<number>();
     let pipeGiftMinS = Infinity;
@@ -775,19 +775,21 @@ describe('terrain geometry experiment spikes', () => {
         highWallBonuses++;
       }
     }
-    expect(pipeGiftSBuckets.size).toBeGreaterThanOrEqual(6);
+    expect(pipeGiftSBuckets.size).toBeGreaterThanOrEqual(cadence.stationCount * 3);
     expect(pipeGiftMaxS - pipeGiftMinS).toBeGreaterThan(40);
-    expect(leftWallGifts).toBeGreaterThanOrEqual(4);
-    expect(rightWallGifts).toBeGreaterThanOrEqual(4);
-    expect(highWallBonuses).toBeGreaterThanOrEqual(1);
+    expect(leftWallGifts).toBeGreaterThanOrEqual(Math.floor(cadence.stationCount / 2) * 3);
+    expect(rightWallGifts).toBeGreaterThanOrEqual(Math.ceil(cadence.stationCount / 2) * 3);
+    expect(highWallBonuses).toBe(Math.ceil(cadence.stationCount / 2));
 
-    // 2. Coping marker pennants (markerStyle === 1) + phase-locked tilted mid-wall slalom gates
+    // 2. Zero coping marker pennants (markerStyle === 1) + alternate-arc tilted mid-wall slalom gates
     const gates = st.entities.slalomGates;
     let copingMarkerCount = 0;
     let tiltedWallGateCount = 0;
-    let firstCopingIdx = -1;
     let firstTiltedIdx = -1;
     for (let i = 0; i < gates.count; i++) {
+      if (gates.markerStyle[i] === 1) {
+        copingMarkerCount++;
+      }
       if (gates.segmentIds[i] !== currSeg.id) continue;
       const gx = gates.posX[i]!;
       const gz = gates.posZ[i]!;
@@ -803,27 +805,22 @@ describe('terrain geometry experiment spikes', () => {
       expect(gates.leftPosY[i]!).toBeCloseTo(expectedLeftY, 2);
       expect(gates.rightPosY[i]!).toBeCloseTo(expectedRightY, 2);
 
-      if (gates.markerStyle[i] === 1) {
-        copingMarkerCount++;
-        if (firstCopingIdx < 0) firstCopingIdx = i;
-      } else {
-        expect(halfW).toBeCloseTo(2.8, 4);
-        expect(Math.abs(gates.leftPosY[i]! - gates.rightPosY[i]!)).toBeGreaterThan(1.0);
-        // Gate feeds directly into its phase-locked arc station (s = arcCenterS - 6, matching wallSign)
-        const expectedArcS = arcCenters[tiltedWallGateCount]!;
-        const expectedWallSign = (tiltedWallGateCount & 1) === 0 ? 1 : -1;
-        expect(proj.s).toBeCloseTo(expectedArcS - 6, 0);
-        expect(Math.sign(proj.signedX)).toBe(expectedWallSign);
-        tiltedWallGateCount++;
-        if (firstTiltedIdx < 0) firstTiltedIdx = i;
-      }
+      expect(gates.markerStyle[i]).toBe(0);
+      expect(halfW).toBeCloseTo(2.8, 4);
+      expect(Math.abs(gates.leftPosY[i]! - gates.rightPosY[i]!)).toBeGreaterThan(1.0);
+      // Gate feeds directly into every OTHER arc station (`a = 0, 2, ...`, `s = arcCenterS - 6`, wallSign = +1)
+      const expectedArcIdx = tiltedWallGateCount * 2;
+      const expectedArcS = arcCenters[expectedArcIdx]!;
+      expect(proj.s).toBeCloseTo(expectedArcS - 6, 0);
+      expect(Math.sign(proj.signedX)).toBe(1);
+      if (firstTiltedIdx < 0) firstTiltedIdx = i;
+      tiltedWallGateCount++;
     }
-    expect(copingMarkerCount).toBeGreaterThanOrEqual(5);
-    expect(tiltedWallGateCount).toBe(cadence.stationCount);
-    expect(firstCopingIdx).toBeGreaterThanOrEqual(0);
+    expect(copingMarkerCount).toBe(0);
+    expect(tiltedWallGateCount).toBe(Math.ceil(cadence.stationCount / 2));
     expect(firstTiltedIdx).toBeGreaterThanOrEqual(0);
 
-    // 3. Center split boulders strictly at arcCenterS stations (never in trough crossovers!)
+    // 3. Zero boulders inside standalone halfpipe when creatures are enabled
     const hazards = st.entities.hazards;
     let pipeCenterBoulders = 0;
     for (let i = 0; i < hazards.count; i++) {
@@ -831,19 +828,76 @@ describe('terrain geometry experiment spikes', () => {
       sp.projectXZ(hazards.posX[i]!, hazards.posZ[i]!, proj);
       if (proj.s < sp.featureStartS || proj.s > sp.featureEndS) continue;
       if (hazards.defIds[i] === 'boulder_large' || hazards.defIds[i] === 'boulder_small') {
-        expect(Math.abs(proj.signedX)).toBeLessThan(0.5);
-        const minArcDist = Math.min(...arcCenters.map((cs) => Math.abs(proj.s - cs)));
-        expect(minArcDist).toBeLessThan(1.0);
-        const safeX = currSeg.sampleSafeX(proj.s);
-        expect(Math.abs(safeX - proj.signedX)).toBeGreaterThanOrEqual(2.5 + hazards.radius[i]! - 0.05);
         pipeCenterBoulders++;
       }
     }
-    expect(pipeCenterBoulders).toBeGreaterThanOrEqual(1);
+    expect(pipeCenterBoulders).toBe(0);
 
-    // 4. seekFeatureForQA('slalom') skips markerStyle === 1 coping markers (even at index 0) and targets a scoring gate
-    expect(gates.markerStyle[0]).toBe(1);
-    sp.projectXZ(gates.posX[firstTiltedIdx]!, gates.posZ[firstTiltedIdx]!, proj);
+    // 4. Inject a synthetic markerStyle === 1 gate at slot 0 (shifting existing gates up by 1) so
+    // we non-tautologically verify the engine contract without cluttering gameplay:
+    // - seekFeatureForQA('slalom') skips markerStyle === 1 at slot 0 and targets the first scoring gate
+    // - passing through a markerStyle === 1 gate does NOT trigger Golden Glow
+    const gatePool = (sim as unknown as { pools: { slalomGates: SlalomGatePool } }).pools
+      .slalomGates;
+    const oldGateCount = gatePool.count;
+    const synthFrame = createSpineFrameOut();
+    const synthS = sp.featureStartS + 14;
+    sp.sampleSpineFrame(synthS, synthFrame);
+    const synthHalfW = 9.0;
+    const synthRx = Math.cos(synthFrame.yawRad);
+    const synthRz = -Math.sin(synthFrame.yawRad);
+    const synthY = st.mountainField.evaluateHeight(synthFrame.posX, synthFrame.posZ);
+    const synthLeftY = st.mountainField.evaluateHeight(
+      synthFrame.posX - synthRx * synthHalfW,
+      synthFrame.posZ - synthRz * synthHalfW,
+    );
+    const synthRightY = st.mountainField.evaluateHeight(
+      synthFrame.posX + synthRx * synthHalfW,
+      synthFrame.posZ + synthRz * synthHalfW,
+    );
+    expect(
+      gatePool.add(
+        currSeg.id,
+        synthFrame.posX,
+        synthY,
+        synthFrame.posZ,
+        synthFrame.yawRad,
+        synthHalfW,
+        0,
+        synthLeftY,
+        synthRightY,
+        1,
+      ),
+    ).toBe(oldGateCount);
+    for (let i = oldGateCount; i > 0; i--) {
+      gatePool.segmentIds[i] = gatePool.segmentIds[i - 1]!;
+      gatePool.posX[i] = gatePool.posX[i - 1]!;
+      gatePool.posY[i] = gatePool.posY[i - 1]!;
+      gatePool.posZ[i] = gatePool.posZ[i - 1]!;
+      gatePool.leftPosY[i] = gatePool.leftPosY[i - 1]!;
+      gatePool.rightPosY[i] = gatePool.rightPosY[i - 1]!;
+      gatePool.yawRad[i] = gatePool.yawRad[i - 1]!;
+      gatePool.halfWidth[i] = gatePool.halfWidth[i - 1]!;
+      gatePool.colorCode[i] = gatePool.colorCode[i - 1]!;
+      gatePool.markerStyle[i] = gatePool.markerStyle[i - 1]!;
+      gatePool.passed[i] = gatePool.passed[i - 1]!;
+    }
+    gatePool.segmentIds[0] = currSeg.id;
+    gatePool.posX[0] = synthFrame.posX;
+    gatePool.posY[0] = synthY;
+    gatePool.posZ[0] = synthFrame.posZ;
+    gatePool.leftPosY[0] = synthLeftY;
+    gatePool.rightPosY[0] = synthRightY;
+    gatePool.yawRad[0] = synthFrame.yawRad;
+    gatePool.halfWidth[0] = synthHalfW;
+    gatePool.colorCode[0] = 0;
+    gatePool.markerStyle[0] = 1;
+    gatePool.passed[0] = 0;
+
+    const syntheticCopingIdx = 0;
+    const shiftedFirstTiltedIdx = firstTiltedIdx + 1;
+    expect(gates.markerStyle[syntheticCopingIdx]).toBe(1);
+    sp.projectXZ(gates.posX[shiftedFirstTiltedIdx]!, gates.posZ[shiftedFirstTiltedIdx]!, proj);
     const firstTiltedS = proj.s;
     const firstTiltedX = proj.signedX;
     expect(sim.seekFeatureForQA('slalom')).toBe(true);
@@ -851,45 +905,47 @@ describe('terrain geometry experiment spikes', () => {
     expect(afterSeek.surfaceSample.s).toBeCloseTo(firstTiltedS - 18, 0);
     expect(afterSeek.surfaceSample.x).toBeCloseTo(firstTiltedX, 0);
 
-    // 5. Passing through a coping marker pennant (markerStyle === 1) does NOT trigger Golden Glow,
+    // 5. Passing through the synthetic markerStyle === 1 gate does NOT trigger Golden Glow,
     // while passing through a tilted mid-wall gate (markerStyle === 0) DOES trigger Golden Glow
     const internal = st as unknown as {
       currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
       goldenGlowRemainingSec: number;
     };
-    const cmYaw = gates.yawRad[firstCopingIdx]!;
+    const cmYaw = gates.yawRad[syntheticCopingIdx]!;
     const cmFwdX = -Math.sin(cmYaw);
     const cmFwdZ = -Math.cos(cmYaw);
     internal.goldenGlowRemainingSec = 0;
-    internal.currSkier.posX = gates.posX[firstCopingIdx]! - cmFwdX * 0.5;
-    internal.currSkier.posY = gates.posY[firstCopingIdx]!;
-    internal.currSkier.posZ = gates.posZ[firstCopingIdx]! - cmFwdZ * 0.5;
+    internal.currSkier.posX = gates.posX[syntheticCopingIdx]! - cmFwdX * 0.5;
+    internal.currSkier.posY = gates.posY[syntheticCopingIdx]!;
+    internal.currSkier.posZ = gates.posZ[syntheticCopingIdx]! - cmFwdZ * 0.5;
     internal.currSkier.velX = cmFwdX * 26;
     internal.currSkier.velY = -3;
     internal.currSkier.velZ = cmFwdZ * 26;
     sim.setPaused(false);
     sim.savePreviousPoses();
     sim.step(0.05, createMutablePlayerIntent());
-    expect(gates.passed[firstCopingIdx]).toBe(0);
+    expect(gates.passed[syntheticCopingIdx]).toBe(0);
     expect(sim.getState().goldenGlowRemainingSec).toBe(0);
 
-    const tgYaw = gates.yawRad[firstTiltedIdx]!;
+    const tgYaw = gates.yawRad[shiftedFirstTiltedIdx]!;
     const tgFwdX = -Math.sin(tgYaw);
     const tgFwdZ = -Math.cos(tgYaw);
-    internal.currSkier.posX = gates.posX[firstTiltedIdx]! - tgFwdX * 0.5;
+    internal.currSkier.posX = gates.posX[shiftedFirstTiltedIdx]! - tgFwdX * 0.5;
     internal.currSkier.posY =
-      0.5 * (gates.leftPosY[firstTiltedIdx]! + gates.rightPosY[firstTiltedIdx]!);
-    internal.currSkier.posZ = gates.posZ[firstTiltedIdx]! - tgFwdZ * 0.5;
+      0.5 * (gates.leftPosY[shiftedFirstTiltedIdx]! + gates.rightPosY[shiftedFirstTiltedIdx]!);
+    internal.currSkier.posZ = gates.posZ[shiftedFirstTiltedIdx]! - tgFwdZ * 0.5;
     internal.currSkier.velX = tgFwdX * 26;
     internal.currSkier.velY = -3;
     internal.currSkier.velZ = tgFwdZ * 26;
     sim.savePreviousPoses();
     sim.step(0.05, createMutablePlayerIntent());
-    expect(gates.passed[firstTiltedIdx]).toBe(1);
+    expect(gates.passed[shiftedFirstTiltedIdx]).toBe(1);
     expect(sim.getState().goldenGlowRemainingSec).toBeGreaterThan(5.0);
 
-    // 6. Superpipe floor-clamped patrolling bears stay within |x| <= floorHalfW * 0.85 + 0.5 across active patrol
+    // 6. Superpipe spawns at most 1 floor-clamped patrolling bear at the middle station
+    // staying within |x| <= floorHalfW * 0.85 + 0.5 across active patrol
     const expectedBearPatrolHalfW = HALFPIPE_FLOOR_HALF_W_M * 0.85;
+    const expectedMidArcS = arcCenters[Math.floor(cadence.stationCount / 2)]!;
     const creatures = sim.getState().entities.creatures;
     const pipeBearIndices: number[] = [];
     for (let i = 0; i < creatures.count; i++) {
@@ -897,12 +953,12 @@ describe('terrain geometry experiment spikes', () => {
       sp.projectXZ(creatures.posX[i]!, creatures.posZ[i]!, proj);
       if (proj.s >= sp.featureStartS && proj.s <= sp.featureEndS) {
         expect(creatures.patrolHalfWidth?.[i]).toBeCloseTo(expectedBearPatrolHalfW, 4);
-        const minArcDist = Math.min(...arcCenters.map((cs) => Math.abs(proj.s - cs)));
-        expect(minArcDist).toBeLessThan(1.0);
+        expect(Math.abs(proj.s - expectedMidArcS)).toBeLessThan(1.0);
         pipeBearIndices.push(i);
       }
     }
     expect(pipeBearIndices.length).toBeGreaterThanOrEqual(1);
+    expect(pipeBearIndices.length).toBeLessThanOrEqual(1);
 
     const bearIdx = pipeBearIndices[0]!;
     // Position skier nearby (high on the wall) to wake the bear into full cross-trough patrol

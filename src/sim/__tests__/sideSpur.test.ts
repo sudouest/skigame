@@ -588,7 +588,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       return n;
     };
     expect(countForSeg(st0.entities.presents.segmentIds, st0.entities.presents.count, currSpur.id)).toBeGreaterThanOrEqual(5);
-    expect(countForSeg(st0.entities.slalomGates.segmentIds, st0.entities.slalomGates.count, currSpur.id)).toBeGreaterThanOrEqual(3);
+    expect(countForSeg(st0.entities.slalomGates.segmentIds, st0.entities.slalomGates.count, currSpur.id)).toBeGreaterThanOrEqual(2);
     expect(countForSeg(st0.entities.hazards.segmentIds, st0.entities.hazards.count, currSpur.id)).toBeGreaterThanOrEqual(3);
     expect(currSpur.landmarks.some((lm) => lm.id === `spur_beacon_${currSpur.id}`)).toBe(true);
 
@@ -795,35 +795,42 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
         expect(boulderCount).toBe(0);
         // Deep powder bowl surface inside gully
         expect(spur.evaluatePisteSurface(spur.length * 0.5, 0)).toBe('powder');
-        // Slalom scoring gates + rare/deluxe presents
+        // Widely-spaced red scoring slalom gates (2-3) + zero blue markerStyle === 1 flags
         let scoringGates = 0;
+        let blueMarkers = 0;
         for (let i = 0; i < st.entities.slalomGates.count; i++) {
-          if (
-            st.entities.slalomGates.segmentIds[i] === spur.id &&
-            st.entities.slalomGates.markerStyle[i] === 0
-          ) {
-            scoringGates++;
-          }
+          if (st.entities.slalomGates.segmentIds[i] !== spur.id) continue;
+          if (st.entities.slalomGates.markerStyle[i] === 0) scoringGates++;
+          else if (st.entities.slalomGates.markerStyle[i] === 1) blueMarkers++;
         }
         expect(scoringGates).toBeGreaterThanOrEqual(2);
+        expect(scoringGates).toBeLessThanOrEqual(3);
+        expect(blueMarkers).toBe(0);
       } else if (theme === 'treeHalfpipe') {
+        expect(boulderCount).toBe(0);
         expect(spur.spine.pisteFeatureKind).toBe('halfpipe');
         // Zero ice anywhere on treeHalfpipe spur
         for (let s = 0; s <= spur.length; s += 8) {
           expect(spur.evaluatePisteSurface(s, 0)).not.toBe('ice');
           expect(spur.evaluatePisteSurface(s, 5)).not.toBe('ice');
         }
-        // Coping pennants + wall gifts present
-        let copingPennants = 0;
+        // Zero blue coping pennants + alternate-arc red tilted wall gates
+        const cadence = computeHalfpipeCadence(
+          spur.spine.featureStartS,
+          spur.spine.featureEndS,
+          spur.spine.getHalfpipeEnvelopeRampM(),
+          true,
+        );
+        let blueMarkers = 0;
+        let tiltedWallGates = 0;
         for (let i = 0; i < st.entities.slalomGates.count; i++) {
-          if (
-            st.entities.slalomGates.segmentIds[i] === spur.id &&
-            st.entities.slalomGates.markerStyle[i] === 1
-          ) {
-            copingPennants++;
-          }
+          if (st.entities.slalomGates.segmentIds[i] !== spur.id) continue;
+          if (st.entities.slalomGates.markerStyle[i] === 1) blueMarkers++;
+          else if (st.entities.slalomGates.markerStyle[i] === 0) tiltedWallGates++;
         }
-        expect(copingPennants).toBeGreaterThanOrEqual(4);
+        expect(blueMarkers).toBe(0);
+        expect(tiltedWallGates).toBe(Math.ceil(cadence.stationCount / 2));
+        expect(tiltedWallGates).toBeGreaterThanOrEqual(2);
       }
 
       // QA seek works for both 'terrain-feature' and 'sideSpur'
@@ -907,8 +914,9 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     parent.sampleSpineFrame(Math.max(spur.parentStartS, peel.entryPeelParentS - 8.0), entryFrame);
     expect(beacon!.yawRad).toBeCloseTo(entryFrame.yawRad + 0.45, 5);
 
-    // Phase-locked treeHalfpipe choreography: unified ~54-58 m cadence, sweeping 32 m wall arcs,
-    // aligned tilted wall gates, wider-spaced coping markers (~24-28 m), and floor-clamped trough bears
+    // Phase-locked de-cluttered treeHalfpipe choreography: unified ~54-58 m cadence, sweeping 3-gift
+    // 32 m wall arcs, alternate-arc tilted wall gates, zero blue coping markers, zero boulders,
+    // and at most 1 floor-clamped trough bear at the middle station.
     const cadence = computeHalfpipeCadence(
       spur.spine.featureStartS,
       spur.spine.featureEndS,
@@ -924,32 +932,35 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     for (let i = 0; i < st.entities.presents.count; i++) {
       if (st.entities.presents.segmentIds[i] === spur.id) spurPresents++;
     }
-    expect(spurPresents).toBeGreaterThanOrEqual(cadence.stationCount * 4 + 1);
+    expect(spurPresents).toBeGreaterThanOrEqual(cadence.stationCount * 3);
 
-    const copingS: number[] = [];
+    let blueMarkerCount = 0;
     let tiltedWallGates = 0;
     const proj = createSpineProjectionOut();
     for (let i = 0; i < st.entities.slalomGates.count; i++) {
+      if (st.entities.slalomGates.markerStyle[i] === 1) {
+        blueMarkerCount++;
+      }
       if (st.entities.slalomGates.segmentIds[i] !== spur.id) continue;
       spur.projectXZ(st.entities.slalomGates.posX[i]!, st.entities.slalomGates.posZ[i]!, proj);
       if (proj.s < spur.spine.featureStartS || proj.s > spur.spine.featureEndS) continue;
-      if (st.entities.slalomGates.markerStyle[i] === 1) {
-        if (st.entities.slalomGates.halfWidth[i]! > 6.0) {
-          copingS.push(proj.s);
-        }
-      } else {
-        expect(st.entities.slalomGates.halfWidth[i]!).toBeCloseTo(2.8, 4);
-        tiltedWallGates++;
+      expect(st.entities.slalomGates.markerStyle[i]).toBe(0);
+      expect(st.entities.slalomGates.halfWidth[i]!).toBeCloseTo(2.8, 4);
+      tiltedWallGates++;
+    }
+    expect(blueMarkerCount).toBe(0);
+    expect(tiltedWallGates).toBe(Math.ceil(cadence.stationCount / 2));
+    expect(tiltedWallGates).toBeGreaterThanOrEqual(2);
+
+    let spurBoulders = 0;
+    for (let i = 0; i < st.entities.hazards.count; i++) {
+      if (st.entities.hazards.segmentIds[i] !== spur.id) continue;
+      const defId = st.entities.hazards.defIds[i];
+      if (defId === 'boulder_small' || defId === 'boulder_large') {
+        spurBoulders++;
       }
     }
-    copingS.sort((a, b) => a - b);
-    expect(copingS.length).toBeGreaterThanOrEqual(5);
-    expect(tiltedWallGates).toBe(cadence.stationCount);
-    for (let i = 1; i < copingS.length; i++) {
-      const spacing = copingS[i]! - copingS[i - 1]!;
-      expect(spacing).toBeGreaterThanOrEqual(22);
-      expect(spacing).toBeLessThanOrEqual(30);
-    }
+    expect(spurBoulders).toBe(0);
 
     let spurBears = 0;
     for (let i = 0; i < st.entities.creatures.count; i++) {
@@ -962,6 +973,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       }
     }
     expect(spurBears).toBeGreaterThanOrEqual(1);
+    expect(spurBears).toBeLessThanOrEqual(1);
 
     sim.dispose();
   });
@@ -1061,7 +1073,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     sim.dispose();
   });
 
-  it('keeps 100% of SideSpur blue marker poles strictly outside the parent trail and anchors lantern + breadcrumbs to the real peel-off mouth across seeds and themes', () => {
+  it('spawns zero blue marker flags, keeps generous entry/mouth clearance, anchors lantern + breadcrumbs, and declutters choreography across all 12 stage/theme/side cases', () => {
     const cases: ReadonlyArray<{
       seed: number;
       stageId: string;
@@ -1121,51 +1133,44 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
 
       const st = sim.getState();
       const gates = st.entities.slalomGates;
-      let blueGateCount = 0;
-      const copingS: number[] = [];
+      let anyBlueGateCount = 0;
+      const spurScoringGateS: number[] = [];
+      let tiltedWallGates = 0;
       for (let i = 0; i < gates.count; i++) {
-        if (gates.segmentIds[i] !== spur.id || gates.markerStyle[i] !== 1) continue;
-        blueGateCount++;
+        if (gates.markerStyle[i] === 1) {
+          anyBlueGateCount++;
+        }
         const gx = gates.posX[i]!;
         const gz = gates.posZ[i]!;
-        const yaw = gates.yawRad[i]!;
-        const hw = gates.halfWidth[i]!;
-        if (hw > 6.0) {
+        if (gates.segmentIds[i] === parent.id) {
+          parent.projectXZ(gx, gz, parentProj);
+          const inEntryMouth =
+            parentProj.s >= peel.entryPeelParentS - 18 &&
+            parentProj.s <= peel.entryPeelParentS + 26;
+          const inExitMouth =
+            parentProj.s >= peel.exitRejoinParentS - 26 &&
+            parentProj.s <= peel.exitRejoinParentS + 18;
+          expect(
+            inEntryMouth || inExitMouth,
+            `${label} main-trail gate#${i} at parentS=${parentProj.s.toFixed(1)} encroaches spur mouth`,
+          ).toBe(false);
+        } else if (gates.segmentIds[i] === spur.id && gates.markerStyle[i] === 0) {
           spur.projectXZ(gx, gz, spurProj);
-          copingS.push(spurProj.s);
-        }
-
-        const cosY = Math.cos(yaw);
-        const sinY = Math.sin(yaw);
-        const leftWx = gx - cosY * hw;
-        const leftWz = gz + sinY * hw;
-        const rightWx = gx + cosY * hw;
-        const rightWz = gz - sinY * hw;
-
-        parent.projectXZ(leftWx, leftWz, parentProj);
-        expect(
-          Math.abs(parentProj.signedX),
-          `${label} gate#${i} left pole encroaches parent corridor`,
-        ).toBeGreaterThan(parentProj.halfWidth + 1.4);
-
-        parent.projectXZ(rightWx, rightWz, parentProj);
-        expect(
-          Math.abs(parentProj.signedX),
-          `${label} gate#${i} right pole encroaches parent corridor`,
-        ).toBeGreaterThan(parentProj.halfWidth + 1.4);
-      }
-
-      // Every spur emits at least its entry + exit mouth blue marker pairs; treeHalfpipe adds coping pairs
-      expect(blueGateCount, `${label} blueGateCount`).toBeGreaterThanOrEqual(2);
-      if (c.theme === 'treeHalfpipe') {
-        copingS.sort((a, b) => a - b);
-        expect(copingS.length, `${label} copingCount`).toBeGreaterThanOrEqual(5);
-        for (let k = 1; k < copingS.length; k++) {
-          const spacing = copingS[k]! - copingS[k - 1]!;
-          expect(spacing, `${label} coping spacing`).toBeGreaterThanOrEqual(22);
-          expect(spacing, `${label} coping spacing`).toBeLessThanOrEqual(26);
+          spurScoringGateS.push(spurProj.s);
+          if (
+            c.theme === 'treeHalfpipe' &&
+            spurProj.s >= spur.spine.featureStartS &&
+            spurProj.s <= spur.spine.featureEndS
+          ) {
+            tiltedWallGates++;
+          }
         }
       }
+
+      // ZERO blue markerStyle === 1 flags spawned anywhere in the simulation
+      expect(anyBlueGateCount, `${label} zero blue marker flags`).toBe(0);
+      spurScoringGateS.sort((a, b) => a - b);
+      expect(spurScoringGateS.length, `${label} scoring gates`).toBeGreaterThanOrEqual(2);
 
       // Directional trailhead wooden arrow lantern sits at the outer main-trail edge near peel-off
       const beacon = spur.landmarks.find((lm) => lm.id === `spur_beacon_${spur.id}`);
@@ -1205,6 +1210,47 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
         expect(parentProj.signedX * sideSign, `${label} crumb#${k} parent signedX`).toBeGreaterThan(
           Math.max(4.0, parentProj.halfWidth * 0.5),
         );
+      }
+
+      // Generous entry clearance: first scoring slalom gate sits >= 25 m downstream of last entry breadcrumb
+      const lastCrumbS = spurGifts[2]!.s;
+      expect(
+        spurScoringGateS[0]! - lastCrumbS,
+        `${label} entry clearance before first scoring gate`,
+      ).toBeGreaterThanOrEqual(25);
+
+      // Theme-specific de-cluttered choreography invariants
+      let spurBoulders = 0;
+      for (let i = 0; i < st.entities.hazards.count; i++) {
+        if (st.entities.hazards.segmentIds[i] !== spur.id) continue;
+        const defId = st.entities.hazards.defIds[i];
+        if (defId === 'boulder_small' || defId === 'boulder_large') {
+          spurBoulders++;
+        }
+      }
+      expect(spurBoulders, `${label} spur boulders`).toBe(0);
+
+      if (c.theme === 'treeHalfpipe') {
+        const cadence = computeHalfpipeCadence(
+          spur.spine.featureStartS,
+          spur.spine.featureEndS,
+          spur.spine.getHalfpipeEnvelopeRampM(),
+          true,
+        );
+        expect(tiltedWallGates, `${label} tiltedWallGates`).toBe(
+          Math.ceil(cadence.stationCount / 2),
+        );
+        expect(tiltedWallGates, `${label} tiltedWallGates >= 2`).toBeGreaterThanOrEqual(2);
+        expect(spurGifts.length, `${label} spurPresents`).toBeGreaterThanOrEqual(
+          cadence.stationCount * 3,
+        );
+        let spurBears = 0;
+        for (let i = 0; i < st.entities.creatures.count; i++) {
+          if (st.entities.creatures.segmentIds[i] === spur.id) spurBears++;
+        }
+        expect(spurBears, `${label} spurBears <= 1`).toBeLessThanOrEqual(1);
+      } else {
+        expect(spurScoringGateS.length, `${label} powderGully scoring gates <= 3`).toBeLessThanOrEqual(3);
       }
 
       // QA seek for non-startInsideSpur lands upstream of real peel-off mouth on the main trail
