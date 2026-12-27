@@ -16,6 +16,8 @@ import {
   getChapterSignId,
   resolveGoalChoiceSignId,
 } from '../../content/campaignLevels';
+import { GOLDEN_GLOW_TUNING } from '../../content/gameplayTuning';
+import { getPresentDef } from '../../content/presents';
 import { GOAL_STAGE_ID } from '../../content/stages';
 import { FIXED_DT } from '../../core/fixedLoop';
 import {
@@ -30,6 +32,8 @@ import {
   createTerrainGridSampleOut,
   type SimEventMap,
 } from '../contracts';
+import { EntityPools } from '../entityPools';
+import { LayoutEngine } from '../layoutEngine';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
 import { TrailWindow } from '../trailWindow';
@@ -1753,6 +1757,122 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
           }
         }
       }
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('computes exact double-value chapter Smax (levelMaxScore) across traversed segments without double-counting and ticks goalStageElapsedSec', () => {
+    const ctrl = new CampaignController();
+    ctrl.startLevel(1337, 1, 'start');
+    ctrl.recordTraversedSegmentMaxScore(10, 600);
+    ctrl.recordTraversedSegmentMaxScore(10, 600); // dedup same segment immediately
+    ctrl.recordTraversedSegmentMaxScore(11, 1400);
+    ctrl.recordTraversedSegmentMaxScore(10, 600); // dedup non-adjacent repeat
+    ctrl.recordTraversedSegmentMaxScore(12, Number.NaN);
+    ctrl.recordTraversedSegmentMaxScore(13, -50);
+    expect(ctrl.state.levelMaxScore).toBe(2000);
+    ctrl.stepActiveMetrics(0.5, 10, 1);
+    expect(ctrl.state.levelElapsedSec).toBeCloseTo(0.5, 5);
+    expect(ctrl.state.goalStageElapsedSec).toBe(0);
+
+    expect(ctrl.latchGoalReached(12, 500, 3, 1, 98765)).toBe(true);
+    ctrl.recordTraversedSegmentMaxScore(99, 9999); // ignored inside Goal Stage
+    expect(ctrl.state.levelMaxScore).toBe(2000);
+    expect(ctrl.state.goalStageSeed).toBe(98765);
+    ctrl.stepActiveMetrics(0.75, 0, 3);
+    expect(ctrl.state.levelElapsedSec).toBeCloseTo(0.5, 5);
+    expect(ctrl.state.goalStageElapsedSec).toBeCloseTo(0.75, 5);
+
+    // Replay resets levelMaxScore and goalStageElapsedSec cleanly
+    ctrl.prepareReplay();
+    expect(ctrl.state.levelMaxScore).toBe(0);
+    expect(ctrl.state.goalStageElapsedSec).toBe(0);
+
+    // LayoutEngine.bakeSegment matches exact sum of 2x basePoints across all spawned presents (entry, piste, aerial, goal)
+    const win = new TrailWindow(4242, 'sunny-blue', undefined, undefined, false, undefined, 'normal', {
+      levelNumber: 1,
+      treeDepth: 2,
+      startStageId: 'sunny-blue',
+      allowedStageIds: ['sunny-blue', 'powder-bowl'],
+      modifiers: { extraHalfWidthM: 0, pitchScale: 1, obstacleSpacingScale: 1, creaturesEnabled: false },
+      isFinaleLevel: false,
+    });
+    const field = new MountainField(win);
+    const engine = new LayoutEngine(4242);
+    const pools = new EntityPools();
+    const expectedDoublePts = (segId: number): number => {
+      let sum = 0;
+      for (let i = 0; i < pools.presents.count; i++) {
+        if (pools.presents.segmentIds[i] === segId) {
+          const def = getPresentDef(pools.presents.defIds[i]!);
+          if (def) {
+            sum += Math.round(def.basePoints * GOLDEN_GLOW_TUNING.pointMultiplier);
+          }
+        }
+      }
+      return sum;
+    };
+
+    const entryBake = engine.bakeSegment(win.curr, pools, field);
+    expect(entryBake.presentCount).toBeGreaterThan(0);
+    expect(entryBake.maxDoublePresentPoints).toBe(expectedDoublePts(win.curr.id));
+    expect(win.curr.maxDoublePresentPoints).toBe(entryBake.maxDoublePresentPoints);
+
+    const frame = createSpineFrameOut();
+    for (let hop = 0; hop < 6 && !win.curr.isGoalStage; hop++) {
+      const next = win.nextLeft ?? win.nextCenter;
+      if (!next) break;
+      const bake = engine.bakeSegment(next, pools, field);
+      expect(bake.maxDoublePresentPoints).toBe(expectedDoublePts(next.id));
+      expect(next.maxDoublePresentPoints).toBe(bake.maxDoublePresentPoints);
+      if (next.isGoalStage) {
+        expect(bake.presentCount).toBe(0);
+        expect(bake.maxDoublePresentPoints).toBe(0);
+      }
+      const advS = Math.max(45, next.length * 0.45);
+      next.sampleSpineFrame(advS, frame);
+      win.updateProgression(next.id, advS, 40, frame.posX, frame.posZ);
+    }
+
+    // End-to-end SkiSimulation verification
+    const sim = new SkiSimulation({ seed: 2026, gameMode: 'campaign', campaignLevel: 1 });
+    try {
+      const st = sim.getState();
+      const neutral = createMutablePlayerIntent();
+      let entryExpected = 0;
+      for (let i = 0; i < st.entities.presents.count; i++) {
+        if (st.entities.presents.segmentIds[i] === st.trailWindow.curr.id) {
+          const def = getPresentDef(st.entities.presents.defIds[i]!);
+          if (def) entryExpected += Math.round(def.basePoints * GOLDEN_GLOW_TUNING.pointMultiplier);
+        }
+      }
+      expect(entryExpected).toBeGreaterThan(0);
+      expect(st.campaign.levelMaxScore).toBe(entryExpected);
+
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      expect(st.campaign.inGoalStage).toBe(true);
+      expect(st.campaign.levelMaxScore).toBeGreaterThan(entryExpected);
+      expect(st.campaign.goalStageSeed).toBe(st.trailWindow.curr.seed);
+      const frozenElapsed = st.campaign.levelElapsedSec;
+      const startGoalElapsed = st.campaign.goalStageElapsedSec;
+      for (let i = 0; i < 60; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      expect(st.campaign.goalStageElapsedSec).toBeGreaterThan(startGoalElapsed + 0.8);
+      expect(st.campaign.levelElapsedSec).toBeCloseTo(frozenElapsed, 5);
+
+      sim.startCampaignLevel(2, 'next');
+      expect(st.campaign.goalStageElapsedSec).toBe(0);
+      expect(st.campaign.levelNumber).toBe(2);
+      let ch2EntryExpected = 0;
+      for (let i = 0; i < st.entities.presents.count; i++) {
+        if (st.entities.presents.segmentIds[i] === st.trailWindow.curr.id) {
+          const def = getPresentDef(st.entities.presents.defIds[i]!);
+          if (def) ch2EntryExpected += Math.round(def.basePoints * GOLDEN_GLOW_TUNING.pointMultiplier);
+        }
+      }
+      expect(st.campaign.levelMaxScore).toBe(ch2EntryExpected);
     } finally {
       sim.dispose();
     }

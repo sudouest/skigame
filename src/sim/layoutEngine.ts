@@ -17,6 +17,7 @@ import {
 } from '../content/hazards';
 import {
   computeProgressiveObstacleSpacingScale,
+  GOLDEN_GLOW_TUNING,
   PROGRESSIVE_DIFFICULTY_TUNING,
   SKI_FEEL_TUNING,
   type ProgressiveDifficultyTuning,
@@ -79,6 +80,7 @@ export interface LayoutBakeResult {
   readonly deliveryZoneCount: number;
   readonly hazardCount: number;
   readonly presentCount: number;
+  readonly maxDoublePresentPoints: number;
   readonly creatureCount: number;
   readonly rampCount: number;
   readonly slalomGateCount: number;
@@ -268,6 +270,7 @@ export class LayoutEngine {
   private readonly pacing: PacingDirector;
   private readonly difficultyTuning: ProgressiveDifficultyTuning;
   private readonly gravityMps2: number;
+  private readonly goldenGlowPointMultiplier: number;
   private rng: SeededRng;
 
   private readonly segmentOccupationGrid = new SpatialGrid<number>(12);
@@ -326,11 +329,16 @@ export class LayoutEngine {
     pacing?: PacingDirector,
     difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
     gravityMps2 = SKI_FEEL_TUNING.gravityMps2,
+    goldenGlowPointMultiplier = GOLDEN_GLOW_TUNING.pointMultiplier,
   ) {
     this.rng = new SeededRng(seed);
     this.pacing = pacing ?? new PacingDirector(seed);
     this.difficultyTuning = difficultyTuning;
     this.gravityMps2 = gravityMps2;
+    this.goldenGlowPointMultiplier =
+      Number.isFinite(goldenGlowPointMultiplier) && goldenGlowPointMultiplier > 0
+        ? goldenGlowPointMultiplier
+        : GOLDEN_GLOW_TUNING.pointMultiplier;
   }
 
   reset(seed: number | string): void {
@@ -428,10 +436,12 @@ export class LayoutEngine {
           }
         }
       }
+      segment.maxDoublePresentPoints = 0;
       return {
         deliveryZoneCount,
         hazardCount: 0,
         presentCount: 0,
+        maxDoublePresentPoints: 0,
         creatureCount: 0,
         rampCount: 0,
         slalomGateCount: 0,
@@ -442,6 +452,7 @@ export class LayoutEngine {
       return this.bakeSideSpur(segment, pools, mountainField, segSpines);
     }
 
+    const startPresentIdx = pools.presents.count;
     const overrides = segment.spine.difficultyOverrides;
     const segRng = this.rng.fork(segment.id * 97 + 13);
     this.segmentOccupationGrid.clear();
@@ -488,10 +499,13 @@ export class LayoutEngine {
           }
         }
       }
+      const maxDoublePresentPoints = this.computeBakedDoublePresentPoints(pools, startPresentIdx);
+      segment.maxDoublePresentPoints = maxDoublePresentPoints;
       return {
         deliveryZoneCount,
         hazardCount,
         presentCount,
+        maxDoublePresentPoints,
         creatureCount,
         rampCount,
         slalomGateCount,
@@ -1057,14 +1071,34 @@ export class LayoutEngine {
       }
     }
 
+    const maxDoublePresentPoints = this.computeBakedDoublePresentPoints(pools, startPresentIdx);
+    segment.maxDoublePresentPoints = maxDoublePresentPoints;
     return {
       deliveryZoneCount,
       hazardCount,
       presentCount,
+      maxDoublePresentPoints,
       creatureCount,
       rampCount,
       slalomGateCount,
     };
+  }
+
+  private computeBakedDoublePresentPoints(
+    pools: EntityPools,
+    startPresentIdx: number,
+  ): number {
+    let sum = 0;
+    const endIdx = pools.presents.count;
+    for (let i = startPresentIdx; i < endIdx; i++) {
+      const defId = pools.presents.defIds[i];
+      if (!defId) continue;
+      const def = getPresentDef(defId);
+      if (def) {
+        sum += Math.round(def.basePoints * this.goldenGlowPointMultiplier);
+      }
+    }
+    return sum;
   }
 
   /**
@@ -1194,6 +1228,7 @@ export class LayoutEngine {
     mountainField: MountainFieldView | undefined,
     segSpines: readonly SpineView[] | undefined,
   ): LayoutBakeResult {
+    const startPresentIdx = pools.presents.count;
     const spurRng = new SeededRng(spur.seed).fork('spur_layout');
     this.segmentOccupationGrid.clear();
     this.rampWindows.length = 0;
@@ -1524,10 +1559,13 @@ export class LayoutEngine {
       }
     }
 
+    const maxDoublePresentPoints = this.computeBakedDoublePresentPoints(pools, startPresentIdx);
+    spur.maxDoublePresentPoints = maxDoublePresentPoints;
     return {
       deliveryZoneCount: 0,
       hazardCount,
       presentCount,
+      maxDoublePresentPoints,
       creatureCount,
       rampCount: 0,
       slalomGateCount,
@@ -2457,7 +2495,9 @@ export class LayoutEngine {
         ny,
         nz,
       );
-      if (addedIdx >= 0) placed++;
+      if (addedIdx >= 0) {
+        placed++;
+      }
     }
     return placed;
   }

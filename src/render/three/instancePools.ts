@@ -30,10 +30,7 @@ import {
   CHILD_SPRITE_BASE_WIDTH_M,
 } from './characterSpriteAtlas';
 import { DeliveryChildPlacementCache } from './contactShadows';
-import {
-  evaluateGoalSpectatorTimer,
-  GoalSpectatorPlacementCache,
-} from './goalSpectatorsCache';
+import { GoalSpectatorPlacementCache } from './goalSpectatorsCache';
 import {
   createInstancedGeometryWithAttrs,
   hashStringU32,
@@ -80,6 +77,7 @@ import {
   type SlalomGateAssets,
 } from './models/slalomGateModel';
 import {
+  applyVolumePreservingSquash,
   CHILD_SLOT_SPREAD_M,
   createBillboardAnimPose,
   evaluateChildAnimPose,
@@ -1444,22 +1442,29 @@ export class InstancePools {
       charBbCount++;
     }
 
-    // 4b. Goal Stage Village cheering spectators (0 extra draw calls — shares characterBillboards pool!)
+    // 4b. Goal Stage Village cheering & idling spectators (0 extra draw calls — shares characterBillboards pool!)
     if (goalSpectatorCache) {
       goalSpectatorCache.sync(simState);
-      const inGoalStage = Boolean(simState.campaign.active && simState.campaign.inGoalStage);
       for (let k = 0; k < goalSpectatorCache.count; k++) {
         if (charBbCount >= this.characterBillboards.capacity) break;
         const spec = goalSpectatorCache.specs[k]!;
-        const timer = evaluateGoalSpectatorTimer(elapsed, spec.phaseOffset, inGoalStage);
+        const timer = goalSpectatorCache.cheerTimer[k]!;
+        const flipX = goalSpectatorCache.facingFlipX[k]! !== 0;
+        const walkSpeed = goalSpectatorCache.idleWalkSpeed01[k]!;
+        const animClock = elapsed * (1 + walkSpeed * 0.75) + spec.phaseOffset;
         evaluateChildAnimPose(
-          elapsed + spec.phaseOffset,
+          animClock,
           timer,
           0,
           _childPoseScratch,
-          spec.flipX,
+          flipX,
           spec.variant,
         );
+        if (timer <= 0) {
+          _childPoseScratch.offsetY = goalSpectatorCache.idleBobY[k]!;
+          applyVolumePreservingSquash(goalSpectatorCache.idleSquashY[k]!, _childPoseScratch);
+          _childPoseScratch.tiltRad = goalSpectatorCache.idleTiltRad[k]!;
+        }
         const finalChildScale = spec.scale * childScaleMult;
         _pos.set(
           goalSpectatorCache.posX[k]!,
@@ -1479,7 +1484,7 @@ export class InstancePools {
           this.characterBillboards.uvRectArray,
           charBbCount,
           CHARACTER_ATLAS_FRAMES[_childPoseScratch.frame],
-          spec.flipX,
+          flipX,
         );
         charBbCount++;
       }

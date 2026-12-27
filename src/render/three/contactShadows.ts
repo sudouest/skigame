@@ -26,10 +26,7 @@ import {
 } from '../../sim/contracts';
 import { CHILD_SHADOW_RADIUS_M } from './characterSpriteAtlas';
 import { hashStringU32, markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
-import {
-  evaluateGoalSpectatorTimer,
-  type GoalSpectatorPlacementCache,
-} from './goalSpectatorsCache';
+import type { GoalSpectatorPlacementCache } from './goalSpectatorsCache';
 import {
   computeGoldenGlowStrength,
   evaluatePresentHoverClearance,
@@ -417,26 +414,26 @@ diffuseColor.a *= vShadowAlpha;`,
       );
     }
 
-    // 4b. Goal Stage Village cheering spectator children (0 steady-state terrain evals)
+    // 4b. Goal Stage Village cheering & idling spectator children (0 steady-state terrain evals)
     if (goalSpectatorCache) {
       goalSpectatorCache.sync(simState);
-      const inGoalStage = Boolean(simState.campaign.active && simState.campaign.inGoalStage);
       for (let k = 0; k < goalSpectatorCache.count; k++) {
         if (this.activeCount >= MAX_SHADOWS) break;
         const spec = goalSpectatorCache.specs[k]!;
-        const celebTimer = evaluateGoalSpectatorTimer(
-          simState.elapsedSec,
-          spec.phaseOffset,
-          inGoalStage,
-        );
-        evaluateChildAnimPose(
-          simState.elapsedSec + spec.phaseOffset,
-          celebTimer,
-          0,
-          _childPoseScratch,
-          spec.flipX,
-          spec.variant,
-        );
+        const celebTimer = goalSpectatorCache.cheerTimer[k]!;
+        const flipX = goalSpectatorCache.facingFlipX[k]! !== 0;
+        let offsetY = goalSpectatorCache.idleBobY[k]!;
+        if (celebTimer > 0) {
+          evaluateChildAnimPose(
+            simState.elapsedSec + spec.phaseOffset,
+            celebTimer,
+            0,
+            _childPoseScratch,
+            flipX,
+            spec.variant,
+          );
+          offsetY = _childPoseScratch.offsetY;
+        }
         this.pushShadow(
           goalSpectatorCache.posX[k]!,
           goalSpectatorCache.posY[k]!,
@@ -445,7 +442,7 @@ diffuseColor.a *= vShadowAlpha;`,
           goalSpectatorCache.normY[k]!,
           goalSpectatorCache.normZ[k]!,
           CHILD_SHADOW_RADIUS_M * spec.scale * childScaleMult,
-          _childPoseScratch.offsetY * childScaleMult * 2.2,
+          offsetY * childScaleMult * 2.2,
           0.52,
         );
       }

@@ -24,8 +24,27 @@ import type {
   TimeoutSoundPreset,
 } from './types';
 
+export interface GoalCheerPlayOut {
+  clipIndex: number;
+  durationSec: number;
+}
+
+export function createGoalCheerPlayOut(): GoalCheerPlayOut {
+  return { clipIndex: -1, durationSec: 0 };
+}
+
+export const GOAL_VILLAGE_CHEER_STEREO_PAN = 0.45;
+
 interface ActiveLongCue {
-  readonly tag: 'delivery' | 'fanfare' | 'golden_glow' | 'timeout' | 'whiteout_angels' | 'other';
+  readonly tag:
+    | 'delivery'
+    | 'goal_cheer_left'
+    | 'goal_cheer_right'
+    | 'fanfare'
+    | 'golden_glow'
+    | 'timeout'
+    | 'whiteout_angels'
+    | 'other';
   readonly stop: (nowSec: number) => void;
   readonly endTimeSec: number;
 }
@@ -623,6 +642,104 @@ export class SfxSynth {
   }
 
   /**
+   * Plays one randomly selected multi-child group cheer clip during Goal Stage village
+   * cheering bursts, trimmed cleanly to `maxDurationSec` with a smooth linear fade-out
+   * and mixed at standalone crowd gain.
+   */
+  playGoalVillageCheer(
+    sampleBank: SampleBank,
+    cheerRatio: number,
+    nowSec: number,
+    maxDurationSec: number,
+    groupCheerVolumeMul = 1.0,
+    cheerClipIndex?: number,
+    randomFn: () => number = Math.random,
+    isCrossfadeIn = false,
+    continuous = false,
+    side: -1 | 0 | 1 = 0,
+    out?: GoalCheerPlayOut,
+  ): boolean {
+    const ctx = this.ctx;
+    const bus = this.sfxBus;
+    if (!ctx || !bus) return false;
+
+    const ratio = Number.isFinite(cheerRatio) ? clamp(cheerRatio, 0, 1) : 0;
+    const cheerV = Number.isFinite(groupCheerVolumeMul) ? Math.max(0, groupCheerVolumeMul) : 1.0;
+    if (ratio <= 0 || cheerV <= 0) return false;
+
+    const clipCount = sampleBank.getBufferCount('children_cheer');
+    if (clipCount <= 0) return false;
+
+    const hasExplicitClip = cheerClipIndex !== undefined && Number.isFinite(cheerClipIndex);
+    const chosenIdx = hasExplicitClip
+      ? Math.abs(Math.floor(cheerClipIndex)) % clipCount
+      : Math.floor(clamp(randomFn(), 0, 0.999999) * clipCount);
+    const cheerSample = sampleBank.getBuffer('children_cheer', chosenIdx);
+    if (!cheerSample) return false;
+
+    const t0 = safeTime(nowSec);
+    this.pruneExpiredLongCues(t0);
+
+    const cheerRate = clamp(1.0 + ((chosenIdx % 5) - 2) * 0.01, 0.98, 1.02);
+    const fullDur = cheerSample.duration > 0 ? cheerSample.duration / cheerRate : 1.65;
+    const capDur =
+      !continuous && Number.isFinite(maxDurationSec) && maxDurationSec > 0
+        ? maxDurationSec
+        : fullDur;
+    const effectiveDur = Math.max(0.25, Math.min(fullDur, capDur));
+    const isFinalInBurst = !continuous && capDur <= fullDur + 0.25;
+    const fadeIn = isCrossfadeIn
+      ? Math.min(0.20, effectiveDur * 0.25)
+      : Math.min(0.08, effectiveDur * 0.15);
+    const fadeOut = isFinalInBurst
+      ? Math.min(0.65, effectiveDur * 0.48)
+      : Math.min(0.28, effectiveDur * 0.30);
+    const fadeStart = t0 + Math.max(fadeIn, effectiveDur - fadeOut);
+    const peakGain = safeGain(lerp(0.075, 0.115, ratio) * cheerV);
+
+    const panVal =
+      side < 0
+        ? -GOAL_VILLAGE_CHEER_STEREO_PAN
+        : side > 0
+          ? GOAL_VILLAGE_CHEER_STEREO_PAN
+          : 0;
+    const cueGain = ctx.createGain();
+    cueGain.gain.setValueAtTime(1.0, t0);
+    if (panVal !== 0 && typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(panVal, t0);
+      cueGain.connect(panner);
+      panner.connect(bus);
+    } else {
+      cueGain.connect(bus);
+    }
+
+    const cheerSrc = ctx.createBufferSource();
+    cheerSrc.buffer = cheerSample;
+    cheerSrc.loop = false;
+    cheerSrc.playbackRate.setValueAtTime(cheerRate, t0);
+
+    const cheerGain = ctx.createGain();
+    cheerGain.gain.setValueAtTime(0.0001, t0);
+    cheerGain.gain.linearRampToValueAtTime(peakGain, t0 + fadeIn);
+    cheerGain.gain.setValueAtTime(peakGain, fadeStart);
+    cheerGain.gain.linearRampToValueAtTime(0.0001, t0 + effectiveDur);
+
+    cheerSrc.connect(cheerGain);
+    cheerGain.connect(cueGain);
+    cheerSrc.start(t0);
+    cheerSrc.stop(t0 + effectiveDur + 0.04);
+
+    const cueTag = side > 0 ? 'goal_cheer_right' : 'goal_cheer_left';
+    this.registerLongCue(cueGain, [cheerSrc], t0 + effectiveDur + 0.06, cueTag, 0.09, 0.36);
+    if (out) {
+      out.clipIndex = chosenIdx;
+      out.durationSec = effectiveDur;
+    }
+    return true;
+  }
+
+  /**
    * `golden_glow`: plays the selected CC0 sample (default `'harp_pluck'` at calibrated `0.098 * v`
    * gain = 70% of the initial `0.14` baseline), falling back to the ascending pentatonic synth
    * arpeggio (~0.45 s) for `'synth'` or missing clips.
@@ -1119,6 +1236,27 @@ export class SfxSynth {
     bodyOsc.stop(t0 + decaySec + 0.006);
   }
 
+  /** Stops any in-flight Goal Stage village cheering cues for one side (or both when omitted). */
+  stopGoalVillageCheerCues(nowSec: number, side?: -1 | 1): void {
+    const t0 = safeTime(nowSec);
+    let writeIdx = 0;
+    for (let i = 0; i < this.activeLongCues.length; i++) {
+      const cue = this.activeLongCues[i]!;
+      const match =
+        side === -1
+          ? cue.tag === 'goal_cheer_left'
+          : side === 1
+            ? cue.tag === 'goal_cheer_right'
+            : cue.tag === 'goal_cheer_left' || cue.tag === 'goal_cheer_right';
+      if (match) {
+        cue.stop(t0);
+      } else {
+        this.activeLongCues[writeIdx++] = cue;
+      }
+    }
+    this.activeLongCues.length = writeIdx;
+  }
+
   /** Stops any in-flight delivery cues (`children_cheer` / wrapping paper) without cutting fanfares. */
   stopDeliveryCues(nowSec: number): void {
     const t0 = safeTime(nowSec);
@@ -1492,7 +1630,7 @@ export class SfxSynth {
     cueGain: GainNodeLike,
     stoppables: Array<{ stop(when?: number): void }>,
     endTimeSec: number,
-    tag: 'delivery' | 'fanfare' | 'golden_glow' | 'timeout' | 'whiteout_angels' | 'other' = 'other',
+    tag: ActiveLongCue['tag'] = 'other',
     fadeTauSec = 0.015,
     stopDelaySec = 0.05,
   ): void {

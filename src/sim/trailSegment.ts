@@ -263,6 +263,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly landmarks: SegmentLandmarkRequirement[] = [];
   readonly patches: readonly SurfacePatch[];
   readonly crestBrows: readonly number[];
+  maxDoublePresentPoints = 0;
 
   // Safe path spline LUT
   private readonly safeStep = SAFE_PATH_STEP_M;

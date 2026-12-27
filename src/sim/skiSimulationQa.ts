@@ -329,6 +329,17 @@ function advanceTrailWindowToSegment(host: SkiSimulationQaHost, seg: TrailSegmen
   if (res.prunedIds.length > 0) {
     host.pruneAndSyncPools(res.prunedIds);
   }
+  if (
+    host.state.gameMode === 'campaign' &&
+    host.campaignController.state.active &&
+    !host.campaignController.state.inGoalStage &&
+    !host.trailWindow.curr.isGoalStage
+  ) {
+    host.campaignController.recordTraversedSegmentMaxScore(
+      host.trailWindow.curr.id,
+      host.trailWindow.curr.maxDoublePresentPoints,
+    );
+  }
 }
 
 function applySkierPlacementAndReset(
@@ -517,6 +528,13 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
     }
   }
 
+  if (!host.trailWindow.curr.isGoalStage) {
+    host.campaignController.recordTraversedSegmentMaxScore(
+      host.trailWindow.curr.id,
+      host.trailWindow.curr.maxDoublePresentPoints,
+    );
+  }
+
   for (let hop = 0; hop < 16 && !host.trailWindow.curr.isGoalStage; hop++) {
     const target = host.trailWindow.nextCenter ?? host.trailWindow.nextLeft;
     if (!target) break;
@@ -526,6 +544,15 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
   if (!host.trailWindow.curr.isGoalStage) return false;
 
   const goalSeg = host.trailWindow.curr;
+  if (goalSeg.prevSegmentId !== null) {
+    const prevOfGoal = host.trailWindow.getActiveSegmentById(goalSeg.prevSegmentId);
+    if (prevOfGoal && !prevOfGoal.isGoalStage) {
+      host.campaignController.recordTraversedSegmentMaxScore(
+        prevOfGoal.id,
+        prevOfGoal.maxDoublePresentPoints,
+      );
+    }
+  }
   const targetS = 6.0;
   goalSeg.sampleSpineFrame(targetS, host.frameScratch);
   const curr = host.state.currSkier;
@@ -542,6 +569,7 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
       s.score,
       s.deliveredTotal,
       s.goldenPickupsTotal,
+      goalSeg.seed,
     )
   ) {
     s.clockDrainRate = 0;

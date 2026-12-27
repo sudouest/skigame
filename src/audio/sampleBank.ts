@@ -195,6 +195,11 @@ export class SampleBank {
     return list[safeIdx % list.length] ?? null;
   }
 
+  getBufferCount(soundId: SoundId): number {
+    if (this.disposed) return 0;
+    return this.buffers.get(soundId)?.length ?? 0;
+  }
+
   getPickupBuffer(preset: PickupSoundPreset, variantIndex = 0): AudioBufferLike | null {
     if (this.disposed) return null;
     const list = this.pickupBuffers.get(preset);

@@ -344,6 +344,7 @@ export class SkiSimulation {
       this.pacingDirector,
       this.gameplayTuning.progressiveDifficulty,
       this.gameplayTuning.skiFeel.gravityMps2,
+      this.gameplayTuning.goldenGlow.pointMultiplier,
     );
     this.pools = new EntityPools();
     this.sceneryStore = new SceneryCellStore({ managedBySimulation: true });
@@ -1246,6 +1247,17 @@ export class SkiSimulation {
     if (windowResult.prunedIds.length > 0) {
       this.pruneAndSyncPools(windowResult.prunedIds);
     }
+    if (
+      this.state.gameMode === 'campaign' &&
+      this.campaignController.state.active &&
+      !this.campaignController.state.inGoalStage &&
+      !this.trailWindow.curr.isGoalStage
+    ) {
+      this.campaignController.recordTraversedSegmentMaxScore(
+        this.trailWindow.curr.id,
+        this.trailWindow.curr.maxDoublePresentPoints,
+      );
+    }
 
     // Update activeStageId continuously when on active segment
     const activeSeg = this.trailWindow.getActiveSegmentById(this.state.surfaceSample.segmentId);
@@ -1264,12 +1276,22 @@ export class SkiSimulation {
           this.state.airlift.phase === 'approach'
         )
       ) {
+        if (activeSeg.prevSegmentId !== null) {
+          const prevOfGoal = this.trailWindow.getActiveSegmentById(activeSeg.prevSegmentId);
+          if (prevOfGoal && !prevOfGoal.isGoalStage) {
+            this.campaignController.recordTraversedSegmentMaxScore(
+              prevOfGoal.id,
+              prevOfGoal.maxDoublePresentPoints,
+            );
+          }
+        }
         if (
           this.campaignController.latchGoalReached(
             this.state.timeRemainingSec,
             this.state.score,
             this.state.deliveredTotal,
             this.state.goldenPickupsTotal,
+            activeSeg.seed,
           )
         ) {
           this.state.skierState = 'skiing';
@@ -1298,7 +1320,7 @@ export class SkiSimulation {
             ? this.trailWindow.prev.id
             : -1;
         if (this.levelTransition.canCommitGoalSegment(goalSegId)) {
-          this.commitSeamlessGoalGate(goalSegId, activeSeg.goalBranchChoice);
+          this.commitSeamlessGoalGate(goalSegId, activeSeg.goalBranchChoice, activeSeg);
         }
       }
 
@@ -1402,6 +1424,12 @@ export class SkiSimulation {
       startWithLevelEntry: params.startWithLevelEntry,
       terrainExperiment: params.terrainExperiment ?? null,
     });
+    if (params.gameMode === 'campaign' && !this.trailWindow.curr.isGoalStage) {
+      this.campaignController.recordTraversedSegmentMaxScore(
+        this.trailWindow.curr.id,
+        this.trailWindow.curr.maxDoublePresentPoints,
+      );
+    }
     if (
       !params.preserveTransition &&
       params.gameMode === 'campaign' &&
@@ -1524,7 +1552,11 @@ export class SkiSimulation {
     this.eventBus.emit('GOAL_REACHED', this.evGoalReached);
   }
 
-  private commitSeamlessGoalGate(goalSegmentId: number, choice: GoalGateChoice): void {
+  private commitSeamlessGoalGate(
+    goalSegmentId: number,
+    choice: GoalGateChoice,
+    entrySeg?: TrailSegment,
+  ): void {
     const transition = this.levelTransition.resolveSeamlessGoalGate(
       goalSegmentId,
       choice,
@@ -1536,6 +1568,12 @@ export class SkiSimulation {
         goldenPickupsTotal: this.state.goldenPickupsTotal,
       },
     );
+    if (transition.kind !== 'enter_endless' && entrySeg && !entrySeg.isGoalStage) {
+      this.campaignController.recordTraversedSegmentMaxScore(
+        entrySeg.id,
+        entrySeg.maxDoublePresentPoints,
+      );
+    }
 
     this.state.carriedCount = 0;
     this.state.carriedPresentDefIds.fill('');

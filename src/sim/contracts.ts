@@ -903,10 +903,13 @@ export interface CampaignState {
   readonly endlessUnlockedFromFinale: boolean;
   readonly levelStartScore: number;
   readonly levelScore: number;
+  readonly levelMaxScore: number;
   readonly levelDelivered: number;
   readonly levelGoldenPickups: number;
   readonly levelDistanceM: number;
   readonly levelElapsedSec: number;
+  readonly goalStageElapsedSec: number;
+  readonly goalStageSeed: number;
   readonly goalTimeRemainingSec: number;
   readonly transition: LevelTransitionState;
 }
@@ -926,10 +929,13 @@ export function createInactiveCampaignState(): CampaignState {
     endlessUnlockedFromFinale: false,
     levelStartScore: 0,
     levelScore: 0,
+    levelMaxScore: 0,
     levelDelivered: 0,
     levelGoldenPickups: 0,
     levelDistanceM: 0,
     levelElapsedSec: 0,
+    goalStageElapsedSec: 0,
+    goalStageSeed: 0,
     goalTimeRemainingSec: 0,
     transition: createInactiveLevelTransitionState(),
   };

@@ -88,14 +88,27 @@ import {
   GOAL_SIGN_DEFS,
   GOAL_STAGE_ID,
   GOAL_STATIC_SIGN_DEFS,
+  computeGoalVillageCheerRatio,
+  computeGoalVillageDutyWindow,
   computeGoalVillageFenceHalfWidth,
   computeGoalVillageFenceSlope,
+  computeGoalVillageSideCheerRatio,
+  createGoalVillageCheerTimelineSample,
+  createGoalVillageDutyWindowOut,
   generateGoalVillageLayout,
+  GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC,
+  GOAL_VILLAGE_CHEER_HOP_CYCLE_SEC,
+  GOAL_VILLAGE_CHEER_MIN_HOPS,
+  GOAL_VILLAGE_CHEER_PROPORTIONALITY_K,
+  GOAL_VILLAGE_CHEER_WELCOME_MAX_OFFSET_SEC,
+  GOAL_VILLAGE_CHEER_WINDOW_MAX_SEC,
+  GOAL_VILLAGE_CHEER_WINDOW_MIN_SEC,
   isGoalSignId,
   isValidStageTerrainFeaturesSpec,
   resolveGoalChoiceSignId,
   resolveGoalGateChoice,
   resolveGoalStageTheme,
+  sampleGoalVillageCheerTimeline,
   sampleGoalVillageRailSide,
   createGoalVillageRailSampleOut,
   sanitizeNonNegativeWeight,
@@ -886,6 +899,90 @@ describe('content registries & invariants', () => {
     for (const ch of [0, -1, 13, 99, Number.NaN, Infinity, undefined, null]) {
       expect(resolveGoalStageTheme(ch)).toBe('none');
     }
+
+    // Proportionality constant k = 1.0 and exact Sact / Smax ratio scaling (overall + per-side 0.5*k)
+    expect(GOAL_VILLAGE_CHEER_PROPORTIONALITY_K).toBe(1.0);
+    expect(computeGoalVillageCheerRatio(0, 4000, 2)).toBe(0);
+    expect(computeGoalVillageCheerRatio(-100, 4000, 2)).toBe(0);
+    expect(computeGoalVillageCheerRatio(2000, 4000, 2)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageCheerRatio(4000, 4000, 2)).toBeCloseTo(1.0, 6);
+    expect(computeGoalVillageCheerRatio(9000, 4000, 2)).toBe(1.0);
+    expect(computeGoalVillageCheerRatio(1000, 4000, 2, 2.0)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageCheerRatio(2250, 0, 2)).toBeCloseTo(0.5, 6);
+
+    expect(computeGoalVillageSideCheerRatio(0, 4000, 2)).toBe(0);
+    expect(computeGoalVillageSideCheerRatio(2000, 4000, 2)).toBeCloseTo(0.25, 6);
+    expect(computeGoalVillageSideCheerRatio(4000, 4000, 2)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageSideCheerRatio(4000, 4000, 2, 2.0)).toBeCloseTo(1.0, 6);
+
+    // Shared M/N duty-cycle window helper preserves exact activeSec / windowSec === ratio
+    const dutyOut = createGoalVillageDutyWindowOut();
+    computeGoalVillageDutyWindow(0, 0.5, 0.45, dutyOut);
+    expect(dutyOut.activeSec).toBe(0);
+    expect(dutyOut.windowSec).toBe(0);
+
+    for (const r of [0.25, 0.5, 0.75, 1.0]) {
+      for (const u of [0, 0.35, 0.7, 1.0]) {
+        computeGoalVillageDutyWindow(r, u, 0.45, dutyOut);
+        expect(dutyOut.windowSec).toBeGreaterThanOrEqual(GOAL_VILLAGE_CHEER_WINDOW_MIN_SEC);
+        expect(dutyOut.windowSec).toBeLessThanOrEqual(GOAL_VILLAGE_CHEER_WINDOW_MAX_SEC);
+        expect(dutyOut.activeSec / dutyOut.windowSec).toBeCloseTo(r, 6);
+      }
+    }
+
+    // Tiny ratio stretches N cleanly to preserve exact M/N without clipped micro-bursts
+    computeGoalVillageDutyWindow(0.05, 0.2, 0.45, dutyOut);
+    expect(dutyOut.activeSec).toBeCloseTo(0.45, 6);
+    expect(dutyOut.windowSec).toBeCloseTo(9.0, 6);
+    expect(dutyOut.activeSec / dutyOut.windowSec).toBeCloseTo(0.05, 6);
+
+    // Independent per-side deterministic M/N timelines obey entry delay, offset bounds, exact ratio, prompt welcome, and large-t safety
+    const tl = createGoalVillageCheerTimelineSample();
+    const tlRight = createGoalVillageCheerTimelineSample();
+    sampleGoalVillageCheerTimeline(0.1, 1337, 1.0, tl, -1);
+    expect(tl.active).toBe(false);
+    sampleGoalVillageCheerTimeline(10.0, 1337, 0, tl, 1);
+    expect(tl.active).toBe(false);
+    for (const r of [0.05, 0.15, 0.25, 0.5, 1.0]) {
+      let promptWelcomeCount = 0;
+      for (const side of [-1, 1] as const) {
+        const seenCycles = new Set<number>();
+        let t = GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC + 0.001;
+        for (let k = 0; k < 16; k++) {
+          sampleGoalVillageCheerTimeline(t, 1337, r, tl, side);
+          expect(tl.activeSec / tl.windowSec).toBeCloseTo(r, 6);
+          expect(tl.burstStartSec).toBeGreaterThanOrEqual(0);
+          expect(tl.burstStartSec + tl.activeSec).toBeLessThanOrEqual(tl.windowSec + 1e-6);
+          if (k === 0 && r < 1.0 && tl.burstStartSec <= GOAL_VILLAGE_CHEER_WELCOME_MAX_OFFSET_SEC + 1e-6) {
+            promptWelcomeCount++;
+          }
+          const hops = tl.activeSec / GOAL_VILLAGE_CHEER_HOP_CYCLE_SEC;
+          expect(Math.abs(hops - Math.round(hops))).toBeLessThan(1e-6);
+          expect(Math.round(hops)).toBeGreaterThanOrEqual(GOAL_VILLAGE_CHEER_MIN_HOPS);
+          expect(tl.continuous).toBe(r === 1.0);
+          if (r === 1.0) expect(tl.active).toBe(true);
+          seenCycles.add(tl.cycleIndex);
+          t += tl.windowSec;
+        }
+        expect(seenCycles.size).toBe(16);
+      }
+      if (r < 1.0) {
+        expect(promptWelcomeCount).toBeGreaterThanOrEqual(1);
+      }
+    }
+    // Left and Right schedules differ independently for the same seed
+    sampleGoalVillageCheerTimeline(GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC + 1.0, 1337, 0.25, tl, -1);
+    sampleGoalVillageCheerTimeline(GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC + 1.0, 1337, 0.25, tlRight, 1);
+    expect(
+      tl.windowSec !== tlRight.windowSec || tl.burstStartSec !== tlRight.burstStartSec,
+    ).toBe(true);
+
+    const tlLargeA = createGoalVillageCheerTimelineSample();
+    const tlLargeB = createGoalVillageCheerTimelineSample();
+    sampleGoalVillageCheerTimeline(50000.25, 777, 0.25, tlLargeA, -1);
+    sampleGoalVillageCheerTimeline(50000.25, 777, 0.25, tlLargeB, -1);
+    expect(tlLargeA).toEqual(tlLargeB);
+    expect(tlLargeA.activeSec / tlLargeA.windowSec).toBeCloseTo(0.25, 6);
 
     // Legacy compatibility helpers track generated Ch 2 railing cleanly
     expect(computeGoalVillageFenceHalfWidth(124.2)).toBeCloseTo(24.7, 1);

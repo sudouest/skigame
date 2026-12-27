@@ -1,9 +1,282 @@
 import { clamp, lerp } from '../core/math';
 import { SeededRng } from '../core/rng';
+import { getCampaignLevelDef } from './campaignLevels';
 import { FOLK_AFRAME_COLLIDER, FOLK_LOG_COLLIDER } from './deliveryZones';
 import type { LandmarkColliderSpec, LandmarkYawPolicy, VisualSpec } from './types';
 
 export type GoalStageThemeId = 'none' | 'alpine_village';
+export type GoalVillageSide = -1 | 1;
+
+export const GOAL_VILLAGE_FULL_SCORE_BY_LEVEL: Readonly<Record<number, number>> = {
+  1: 3000,
+  2: 4500,
+  3: 5000,
+};
+
+export const GOAL_VILLAGE_CHEER_PROPORTIONALITY_K = 1.0;
+export const GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC = 0.35;
+/** Must match `CHILD_HOP_CONFIG.cycleDurationSec` in `src/render/three/spriteAnimation.ts`. */
+export const GOAL_VILLAGE_CHEER_HOP_CYCLE_SEC = 0.68;
+export const GOAL_VILLAGE_CHEER_MIN_HOPS = 2;
+export const GOAL_VILLAGE_CHEER_MIN_BURST_SEC =
+  GOAL_VILLAGE_CHEER_HOP_CYCLE_SEC * GOAL_VILLAGE_CHEER_MIN_HOPS;
+export const GOAL_VILLAGE_CHEER_CYCLE_RING_LEN = 16;
+export const GOAL_VILLAGE_CHEER_WELCOME_MAX_OFFSET_SEC = 0.40;
+
+/**
+ * Resolves the chapter score benchmark that represents full village cheering energy (`ratio = 1`).
+ * Used only as a fallback when exact chapter `levelMaxScore` is unavailable (`<= 0`).
+ */
+export function resolveGoalVillageFullScore(levelNumber?: number | null): number {
+  if (levelNumber !== null && levelNumber !== undefined && Number.isFinite(levelNumber)) {
+    const rounded = Math.round(levelNumber);
+    const explicit = GOAL_VILLAGE_FULL_SCORE_BY_LEVEL[rounded];
+    if (explicit !== undefined) return explicit;
+    const def = getCampaignLevelDef(rounded);
+    if (def) return Math.max(2500, 1500 * def.treeDepth);
+  }
+  return 4500;
+}
+
+/**
+ * Maps a chapter's actual score (`levelScore`) against its max possible double-value score
+ * (`levelMaxScore`) using proportionality constant `k` (`GOAL_VILLAGE_CHEER_PROPORTIONALITY_K`):
+ * `M / N = clamp(k * (levelScore / levelMaxScore), 0, 1)`.
+ */
+export function computeGoalVillageCheerRatio(
+  levelScore: number,
+  levelMaxScore: number,
+  levelNumber?: number | null,
+  k: number = GOAL_VILLAGE_CHEER_PROPORTIONALITY_K,
+): number {
+  if (!Number.isFinite(levelScore) || levelScore <= 0) {
+    return 0;
+  }
+  const safeK = Number.isFinite(k) && k > 0 ? k : 0;
+  if (safeK <= 0) {
+    return 0;
+  }
+  const sMax =
+    Number.isFinite(levelMaxScore) && levelMaxScore > 0
+      ? levelMaxScore
+      : resolveGoalVillageFullScore(levelNumber);
+  return clamp((safeK * levelScore) / sMax, 0, 1);
+}
+
+/**
+ * Maps chapter score (`levelScore`) against double-value max score (`levelMaxScore`) to the
+ * per-side duty-cycle ratio `0.5 * (M / N) = clamp(0.5 * k * (levelScore / levelMaxScore), 0, 1)`.
+ * Evaluating `0.5 * k` before clamping lets raising `k` above `1` scale per-side duty up to `1.0`.
+ */
+export function computeGoalVillageSideCheerRatio(
+  levelScore: number,
+  levelMaxScore: number,
+  levelNumber?: number | null,
+  k: number = GOAL_VILLAGE_CHEER_PROPORTIONALITY_K,
+): number {
+  if (!Number.isFinite(levelScore) || levelScore <= 0) {
+    return 0;
+  }
+  const safeK = Number.isFinite(k) && k > 0 ? k : 0;
+  if (safeK <= 0) {
+    return 0;
+  }
+  const sMax =
+    Number.isFinite(levelMaxScore) && levelMaxScore > 0
+      ? levelMaxScore
+      : resolveGoalVillageFullScore(levelNumber);
+  return clamp((0.5 * safeK * levelScore) / sMax, 0, 1);
+}
+
+export const GOAL_VILLAGE_CHEER_WINDOW_MIN_SEC = 6.0;
+export const GOAL_VILLAGE_CHEER_WINDOW_MAX_SEC = 10.0;
+
+export interface GoalVillageDutyWindowOut {
+  activeSec: number;
+  windowSec: number;
+}
+
+export function createGoalVillageDutyWindowOut(): GoalVillageDutyWindowOut {
+  return { activeSec: 0, windowSec: 0 };
+}
+
+/**
+ * Computes an `(M, N)` active/window duration pair such that `M / N === cheerRatio`
+ * with `N` chosen in `[6.0, 10.0]` seconds (stretching `N = minBurstSec / cheerRatio`
+ * at very small scores to preserve exact `M / N` without clipped micro-bursts).
+ */
+export function computeGoalVillageDutyWindow(
+  cheerRatio: number,
+  unitRandom01: number,
+  minBurstSec: number,
+  out: GoalVillageDutyWindowOut,
+): GoalVillageDutyWindowOut {
+  const r = Number.isFinite(cheerRatio) ? clamp(cheerRatio, 0, 1) : 0;
+  if (r <= 0) {
+    out.activeSec = 0;
+    out.windowSec = 0;
+    return out;
+  }
+  const u = Number.isFinite(unitRandom01) ? clamp(unitRandom01, 0, 1) : 0.5;
+  const baseN = lerp(GOAL_VILLAGE_CHEER_WINDOW_MIN_SEC, GOAL_VILLAGE_CHEER_WINDOW_MAX_SEC, u);
+  const rawM = r * baseN;
+  const safeMin = Number.isFinite(minBurstSec) && minBurstSec > 0 ? minBurstSec : 0;
+  if (safeMin > 0 && rawM < safeMin) {
+    out.activeSec = safeMin;
+    out.windowSec = safeMin / r;
+  } else {
+    out.activeSec = rawM;
+    out.windowSec = baseN;
+  }
+  return out;
+}
+
+export interface GoalVillageCheerTimelineSample {
+  active: boolean;
+  continuous: boolean;
+  cycleIndex: number;
+  cycleElapsedSec: number;
+  burstStartSec: number;
+  burstElapsedSec: number;
+  timelineElapsedSec: number;
+  activeSec: number;
+  windowSec: number;
+  remainingActiveSec: number;
+}
+
+export function createGoalVillageCheerTimelineSample(): GoalVillageCheerTimelineSample {
+  return {
+    active: false,
+    continuous: false,
+    cycleIndex: -1,
+    cycleElapsedSec: 0,
+    burstStartSec: 0,
+    burstElapsedSec: 0,
+    timelineElapsedSec: 0,
+    activeSec: 0,
+    windowSec: 0,
+    remainingActiveSec: 0,
+  };
+}
+
+function hashGoalCheerCycleUnit(seed: number, slot: number): number {
+  let h = ((seed | 0) ^ Math.imul((slot | 0) + 1, 0x9e3779b1)) >>> 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function evaluateGoalCheerCycleSlot(
+  sideSeed: number,
+  slot: number,
+  sideCheerRatio: number,
+  outDuty: GoalVillageDutyWindowOut,
+): void {
+  const uN = hashGoalCheerCycleUnit(sideSeed, slot * 2);
+  computeGoalVillageDutyWindow(sideCheerRatio, uN, GOAL_VILLAGE_CHEER_MIN_BURST_SEC, outDuty);
+  const wholeHops = Math.max(
+    GOAL_VILLAGE_CHEER_MIN_HOPS,
+    Math.round(outDuty.activeSec / GOAL_VILLAGE_CHEER_HOP_CYCLE_SEC),
+  );
+  outDuty.activeSec = wholeHops * GOAL_VILLAGE_CHEER_HOP_CYCLE_SEC;
+  outDuty.windowSec = sideCheerRatio >= 1 - 1e-6 ? outDuty.activeSec : outDuty.activeSec / sideCheerRatio;
+}
+
+const _timelineDutyScratch = createGoalVillageDutyWindowOut();
+
+/**
+ * Pure, deterministic, zero-alloc per-side `M / N` timeline driving Goal Stage
+ * village children jumping and stereo-panned group cheering audio in strict lockstep.
+ * Left (`side = -1`) and Right (`side = 1`) run independent randomized schedules with
+ * random burst start offsets in `[0, N - activeSec]` and a prompt cycle-0 welcome on one side.
+ */
+export function sampleGoalVillageCheerTimeline(
+  goalElapsedSec: number,
+  seed: number,
+  sideCheerRatio: number,
+  out: GoalVillageCheerTimelineSample,
+  side: GoalVillageSide = -1,
+): GoalVillageCheerTimelineSample {
+  const r = Number.isFinite(sideCheerRatio) ? clamp(sideCheerRatio, 0, 1) : 0;
+  const t = (Number.isFinite(goalElapsedSec) ? goalElapsedSec : 0) - GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC;
+  if (r <= 0 || t < 0) {
+    out.active = false;
+    out.continuous = false;
+    out.cycleIndex = -1;
+    out.cycleElapsedSec = 0;
+    out.burstStartSec = 0;
+    out.burstElapsedSec = 0;
+    out.timelineElapsedSec = 0;
+    out.activeSec = 0;
+    out.windowSec = 0;
+    out.remainingActiveSec = 0;
+    return out;
+  }
+
+  const sideSeed = ((seed | 0) ^ (side < 0 ? 0x27d4eb2d : 0x165667b1)) | 0;
+  const welcomeSide: GoalVillageSide = hashGoalCheerCycleUnit(seed, 0x7f4a) < 0.5 ? -1 : 1;
+
+  let ringPeriodSec = 0;
+  for (let i = 0; i < GOAL_VILLAGE_CHEER_CYCLE_RING_LEN; i++) {
+    evaluateGoalCheerCycleSlot(sideSeed, i, r, _timelineDutyScratch);
+    ringPeriodSec += _timelineDutyScratch.windowSec;
+  }
+  if (ringPeriodSec <= 0) {
+    out.active = false;
+    out.continuous = false;
+    out.cycleIndex = -1;
+    out.cycleElapsedSec = 0;
+    out.burstStartSec = 0;
+    out.burstElapsedSec = 0;
+    out.timelineElapsedSec = 0;
+    out.activeSec = 0;
+    out.windowSec = 0;
+    out.remainingActiveSec = 0;
+    return out;
+  }
+
+  const ringIndex = Math.floor(t / ringPeriodSec);
+  let rem = t - ringIndex * ringPeriodSec;
+  const continuous = r >= 1 - 1e-6;
+
+  for (let i = 0; i < GOAL_VILLAGE_CHEER_CYCLE_RING_LEN; i++) {
+    evaluateGoalCheerCycleSlot(sideSeed, i, r, _timelineDutyScratch);
+    const activeSec = _timelineDutyScratch.activeSec;
+    const windowSec = _timelineDutyScratch.windowSec;
+    if (rem < windowSec || i === GOAL_VILLAGE_CHEER_CYCLE_RING_LEN - 1) {
+      const clampedRem = Math.min(Math.max(0, rem), Math.max(0, windowSec - 1e-6));
+      const slack = Math.max(0, windowSec - activeSec);
+      const uOffset = hashGoalCheerCycleUnit(sideSeed, i * 2 + 1);
+      const isPromptWelcome = ringIndex === 0 && i === 0 && side === welcomeSide;
+      const burstStartSec = continuous
+        ? 0
+        : isPromptWelcome
+          ? uOffset * Math.min(GOAL_VILLAGE_CHEER_WELCOME_MAX_OFFSET_SEC, slack)
+          : uOffset * slack;
+      const active =
+        continuous || (clampedRem >= burstStartSec && clampedRem < burstStartSec + activeSec);
+      const burstElapsedSec = active ? (continuous ? clampedRem : clampedRem - burstStartSec) : 0;
+
+      out.active = active;
+      out.continuous = continuous;
+      out.cycleIndex = ringIndex * GOAL_VILLAGE_CHEER_CYCLE_RING_LEN + i;
+      out.cycleElapsedSec = clampedRem;
+      out.burstStartSec = burstStartSec;
+      out.burstElapsedSec = burstElapsedSec;
+      out.timelineElapsedSec = t;
+      out.activeSec = activeSec;
+      out.windowSec = windowSec;
+      out.remainingActiveSec = active ? Math.max(0, activeSec - burstElapsedSec) : 0;
+      return out;
+    }
+    rem -= windowSec;
+  }
+
+  return out;
+}
 
 /**
  * Resolves the decorative Goal Stage theme for a campaign chapter number.

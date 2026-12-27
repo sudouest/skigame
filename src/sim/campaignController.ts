@@ -62,10 +62,13 @@ export interface MutableCampaignState {
   endlessUnlockedFromFinale: boolean;
   levelStartScore: number;
   levelScore: number;
+  levelMaxScore: number;
   levelDelivered: number;
   levelGoldenPickups: number;
   levelDistanceM: number;
   levelElapsedSec: number;
+  goalStageElapsedSec: number;
+  goalStageSeed: number;
   goalTimeRemainingSec: number;
   readonly transition: MutableLevelTransitionState;
 }
@@ -145,6 +148,8 @@ export class CampaignController {
     goldenPickupsTotal: 0,
   };
   private treeConfigCache: CampaignTreeConfig | null = null;
+  private readonly countedMaxScoreSegmentIds = new Set<number>();
+  private lastCountedMaxScoreSegmentId = -1;
 
   get levelDef(): CampaignLevelDef {
     return this.activeLevelDef;
@@ -266,12 +271,17 @@ export class CampaignController {
     this.state.endlessUnlockedFromFinale = endlessUnlockedFromFinale;
     this.state.levelStartScore = 0;
     this.state.levelScore = 0;
+    this.state.levelMaxScore = 0;
     this.state.levelDelivered = 0;
     this.state.levelGoldenPickups = 0;
     this.state.levelDistanceM = 0;
     this.state.levelElapsedSec = 0;
+    this.state.goalStageElapsedSec = 0;
+    this.state.goalStageSeed = 0;
     this.state.goalTimeRemainingSec = 0;
     this.treeConfigCache = null;
+    this.countedMaxScoreSegmentIds.clear();
+    this.lastCountedMaxScoreSegmentId = -1;
     if (!preserveTransition) {
       this.clearTransition();
     }
@@ -297,6 +307,7 @@ export class CampaignController {
       : 0;
 
     const safeAttempt = Math.max(1, Math.round(attemptNumber));
+    const levelSeed = deriveCampaignLevelSeed(this.baseSeed, def.levelNumber, safeAttempt);
     this.state.active = true;
     this.state.levelNumber = def.levelNumber;
     this.state.totalLevels = CAMPAIGN_LEVEL_COUNT;
@@ -310,11 +321,16 @@ export class CampaignController {
     this.state.endlessUnlockedFromFinale = false;
     this.state.levelStartScore = this.snapshot.score;
     this.state.levelScore = 0;
+    this.state.levelMaxScore = 0;
     this.state.levelDelivered = 0;
     this.state.levelGoldenPickups = 0;
     this.state.levelDistanceM = 0;
     this.state.levelElapsedSec = 0;
+    this.state.goalStageElapsedSec = 0;
+    this.state.goalStageSeed = levelSeed | 0;
     this.state.goalTimeRemainingSec = 0;
+    this.countedMaxScoreSegmentIds.clear();
+    this.lastCountedMaxScoreSegmentId = -1;
     if (!preserveTransition) {
       this.clearTransition();
     }
@@ -329,7 +345,6 @@ export class CampaignController {
       isFinaleLevel: def.levelNumber === CAMPAIGN_LEVEL_COUNT,
     };
 
-    const levelSeed = deriveCampaignLevelSeed(this.baseSeed, def.levelNumber, safeAttempt);
     return {
       levelDef: def,
       levelSeed,
@@ -356,6 +371,22 @@ export class CampaignController {
     this.state.levelGoldenPickups = Math.max(0, goldenPickupsTotal - this.snapshot.goldenPickupsTotal);
   }
 
+  recordTraversedSegmentMaxScore(segmentId: number, maxDoublePresentPoints: number): void {
+    if (!this.state.active || this.state.inGoalStage || segmentId === this.lastCountedMaxScoreSegmentId) {
+      return;
+    }
+    this.lastCountedMaxScoreSegmentId = segmentId;
+    if (
+      !Number.isFinite(maxDoublePresentPoints) ||
+      maxDoublePresentPoints <= 0 ||
+      this.countedMaxScoreSegmentIds.has(segmentId)
+    ) {
+      return;
+    }
+    this.countedMaxScoreSegmentIds.add(segmentId);
+    this.state.levelMaxScore += maxDoublePresentPoints;
+  }
+
   stepActiveMetrics(dt: number, deltaDistM: number, activeDepth?: number): void {
     if (!this.state.active) return;
     if (activeDepth !== undefined && activeDepth > 0) {
@@ -364,6 +395,8 @@ export class CampaignController {
     if (!this.state.inGoalStage) {
       this.state.levelElapsedSec += dt;
       this.state.levelDistanceM += deltaDistM;
+    } else {
+      this.state.goalStageElapsedSec += dt;
     }
   }
 
@@ -376,12 +409,17 @@ export class CampaignController {
     totalScore: number,
     deliveredTotal: number,
     goldenPickupsTotal: number,
+    goalSegmentSeed?: number,
   ): boolean {
     if (!this.state.active || this.state.inGoalStage) {
       return false;
     }
     this.state.inGoalStage = true;
     this.state.currentDepth = this.state.treeDepth + 1;
+    this.state.goalStageElapsedSec = 0;
+    if (goalSegmentSeed !== undefined && Number.isFinite(goalSegmentSeed)) {
+      this.state.goalStageSeed = goalSegmentSeed | 0;
+    }
     this.state.goalTimeRemainingSec = Math.max(0, timeRemainingSec);
     this.state.campaignCompleted = this.state.levelNumber >= CAMPAIGN_LEVEL_COUNT;
     this.syncTotals(totalScore, deliveredTotal, goldenPickupsTotal);

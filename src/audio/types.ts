@@ -207,6 +207,7 @@ export interface AudioEngineOptions {
   readonly fanfareSamples?: readonly string[];
   readonly fetchFn?: AudioFetchFn;
   readonly nowMs?: () => number;
+  readonly randomFn?: () => number;
   readonly masterVolume?: number;
   readonly soundVolumes?: Partial<Readonly<SoundVolumeMap>>;
   readonly enabledFanfareIndices?: readonly number[];

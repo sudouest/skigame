@@ -1,4 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import {
+  computeGoalVillageSideCheerRatio,
+  createGoalVillageCheerTimelineSample,
+  GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC,
+  sampleGoalVillageCheerTimeline,
+} from '../../content/goalVillage';
+import { GOAL_VILLAGE_CHEER_STEREO_PAN } from '../sfxSynth';
 import { EventBus } from '../../core/eventBus';
 import type { ReadonlySimState, SimEventMap } from '../../sim/contracts';
 import { createStubSimState } from '../../test/simTestFixtures';
@@ -32,6 +39,7 @@ function createHarness(
     fanfareSamples?: readonly string[];
     soundVolumes?: Partial<Readonly<SoundVolumeMap>>;
     fetchFn?: AudioFetchFn;
+    randomFn?: () => number;
   } = {},
 ) {
   let nowMs = 1000;
@@ -52,6 +60,7 @@ function createHarness(
     fanfareSamples: options.fanfareSamples,
     soundVolumes: options.soundVolumes,
     fetchFn: options.fetchFn,
+    randomFn: options.randomFn,
     nowMs: () => nowMs,
     contextFactory: () => {
       factoryCalls++;
@@ -2093,5 +2102,270 @@ describe('AudioEngine', () => {
     expect(deferred.ctx.bufferSources.length).toBe(srcBeforeClick + 4);
     expect(deferred.ctx.bufferSources.at(-1)!.buffer!.length).toBe(209475);
     deferred.audio.dispose();
+  });
+
+  it('synchronizes independent Left/Right M/N group children_cheer bursts with stereo panning, linear fade-out, Sact/Smax scaling, and clean stop isolation', async () => {
+    const cheerLengths: Record<string, number> = {
+      '/skigame/assets/children_cheer_1.mp3': 70101,
+      '/skigame/assets/children_cheer_2.mp3': 70202,
+      '/skigame/assets/children_cheer_3.mp3': 70303,
+    };
+    const S_MAX = 4500;
+    const GOAL_SEED = 1337;
+    const makeRng = () => {
+      let seed = 42;
+      return () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      };
+    };
+
+    const leftScratch = createGoalVillageCheerTimelineSample();
+    const rightScratch = createGoalVillageCheerTimelineSample();
+    const runGoalScenario = async (
+      levelScore: number,
+      durationSec: number,
+      supportStereoPanner = true,
+    ) => {
+      const h = createHarness({
+        ctxOptions: { supportStereoPanner },
+        sampleManifest: {
+          children_cheer: Object.keys(cheerLengths),
+        },
+        fetchFn: async (url: string) => ({
+          ok: true,
+          async arrayBuffer() {
+            return new ArrayBuffer(cheerLengths[url] ?? 70101);
+          },
+        }),
+        randomFn: makeRng(),
+      });
+      h.audio.unlock();
+      await h.audio.whenSamplesReady();
+
+      const sideCheerRatio = computeGoalVillageSideCheerRatio(levelScore, S_MAX, 2);
+      let goalElapsedSec = 0;
+      const dt = 0.05;
+      const steps = Math.round(durationSec / dt);
+      const triggers: Array<{
+        leftActive: boolean;
+        rightActive: boolean;
+        pan: number | null;
+        bufferLen: number;
+      }> = [];
+      let prevSrcCount = 0;
+      let prevPanCount = 0;
+      let prevLeftActive = false;
+      let prevRightActive = false;
+      let sawSingleSideStopIsolation = false;
+      let latestState = createStubSimState({
+        campaign: {
+          active: true,
+          inGoalStage: true,
+          levelNumber: 2,
+          levelScore,
+          levelMaxScore: S_MAX,
+          goalStageElapsedSec: 0,
+          goalStageSeed: GOAL_SEED,
+        },
+      });
+      const sideSources: Record<'left' | 'right', Array<{ src: (typeof h.ctx.bufferSources)[number] }>> = {
+        left: [],
+        right: [],
+      };
+      for (let i = 0; i < steps; i++) {
+        latestState = createStubSimState({
+          elapsedSec: goalElapsedSec,
+          campaign: {
+            active: true,
+            inGoalStage: true,
+            levelNumber: 2,
+            levelScore,
+            levelMaxScore: S_MAX,
+            goalStageElapsedSec: goalElapsedSec,
+            goalStageSeed: GOAL_SEED,
+          },
+        });
+        sampleGoalVillageCheerTimeline(goalElapsedSec, GOAL_SEED, sideCheerRatio, leftScratch, -1);
+        sampleGoalVillageCheerTimeline(goalElapsedSec, GOAL_SEED, sideCheerRatio, rightScratch, 1);
+        const prevLeftStops = sideSources.left.map((e) => e.src.stopCalls);
+        const prevRightStops = sideSources.right.map((e) => e.src.stopCalls);
+        h.audio.sync(latestState, 'playing', dt);
+        const currCheerSources = h.ctx.bufferSources.filter(
+          (s) => s.buffer !== null && [70101, 70202, 70303].includes(s.buffer.length),
+        );
+        if (currCheerSources.length > prevSrcCount) {
+          for (let j = prevSrcCount; j < currCheerSources.length; j++) {
+            const panVal = supportStereoPanner
+              ? (h.ctx.panners[prevPanCount + (j - prevSrcCount)]?.pan.value ?? null)
+              : null;
+            triggers.push({
+              leftActive: leftScratch.active,
+              rightActive: rightScratch.active,
+              pan: panVal,
+              bufferLen: currCheerSources[j]!.buffer!.length,
+            });
+            if (panVal !== null && panVal < 0) {
+              sideSources.left.push({ src: currCheerSources[j]! });
+            } else if (panVal !== null && panVal > 0) {
+              sideSources.right.push({ src: currCheerSources[j]! });
+            }
+          }
+          prevSrcCount = currCheerSources.length;
+          prevPanCount = h.ctx.panners.length;
+        }
+        // Check that one side ending while the other is active does NOT prematurely stop the active side's source
+        if (prevLeftActive && !leftScratch.active && rightScratch.active && prevRightStops.length > 0) {
+          expect(
+            prevRightStops.every((sc, idx) => sideSources.right[idx]!.src.stopCalls === sc),
+          ).toBe(true);
+          sawSingleSideStopIsolation = true;
+        }
+        if (prevRightActive && !rightScratch.active && leftScratch.active && prevLeftStops.length > 0) {
+          expect(
+            prevLeftStops.every((sc, idx) => sideSources.left[idx]!.src.stopCalls === sc),
+          ).toBe(true);
+          sawSingleSideStopIsolation = true;
+        }
+        prevLeftActive = leftScratch.active;
+        prevRightActive = rightScratch.active;
+        goalElapsedSec += dt;
+        h.advanceMs(dt * 1000);
+      }
+
+      const cheerSources = h.ctx.bufferSources.filter(
+        (s) => s.buffer !== null && [70101, 70202, 70303].includes(s.buffer.length),
+      );
+      const cheerGains = h.ctx.gains.filter((g) =>
+        g.gain.rampCalls.some((c) => c.kind === 'linear' && c.value >= 0.07 && c.value <= 0.12),
+      );
+      const totalDurSec = cheerSources.reduce((sum, s) => {
+        const stopAt = s.stoppedAt ?? 0;
+        const startAt = s.startedAt ?? 0;
+        return sum + Math.max(0, stopAt - startAt);
+      }, 0);
+      return {
+        h,
+        state: latestState,
+        cheerSources,
+        cheerGains,
+        totalDurSec,
+        triggers,
+        sawSingleSideStopIsolation,
+      };
+    };
+
+    // Score 0 -> zero cheer playback across 10s
+    const zero = await runGoalScenario(0, 10);
+    expect(zero.cheerSources).toHaveLength(0);
+    zero.h.audio.dispose();
+
+    // r = 0.25, 0.5, 1.0 -> strictly increasing total cheering duration & distinct Left/Right pans
+    const low = await runGoalScenario(Math.round(0.25 * S_MAX), 30);
+    const mid = await runGoalScenario(Math.round(0.5 * S_MAX), 30);
+    const full = await runGoalScenario(S_MAX, 30);
+
+    // Prompt arrival welcome: first cheer begins quickly (<= 0.80 s)
+    expect(full.cheerSources[0]!.startedAt ?? 0).toBeGreaterThanOrEqual(
+      GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC - 1e-6,
+    );
+    expect(full.cheerSources[0]!.startedAt ?? 0).toBeLessThanOrEqual(0.80);
+
+    // Strict per-side lockstep & stereo panning (-0.45 left, +0.45 right)
+    for (const sc of [low, mid, full]) {
+      expect(sc.triggers.length).toBeGreaterThan(0);
+      let sawLeft = false;
+      let sawRight = false;
+      for (const tr of sc.triggers) {
+        if (tr.pan !== null && tr.pan < 0) {
+          expect(tr.pan).toBeCloseTo(-GOAL_VILLAGE_CHEER_STEREO_PAN, 5);
+          expect(tr.leftActive).toBe(true);
+          sawLeft = true;
+        } else {
+          expect(tr.pan).toBeCloseTo(GOAL_VILLAGE_CHEER_STEREO_PAN, 5);
+          expect(tr.rightActive).toBe(true);
+          sawRight = true;
+        }
+      }
+      expect(sawLeft).toBe(true);
+      expect(sawRight).toBe(true);
+    }
+
+    expect(mid.totalDurSec).toBeGreaterThan(low.totalDurSec);
+    expect(full.totalDurSec).toBeGreaterThan(mid.totalDurSec);
+    expect(full.sawSingleSideStopIsolation).toBe(true);
+
+    // Per-side audible gain >= 0.075 and smooth linear fade-out (no abrupt exponential cut)
+    for (const g of full.cheerGains) {
+      const peak = Math.max(...g.gain.rampCalls.map((c) => c.value));
+      expect(peak).toBeGreaterThanOrEqual(0.075);
+      const fadeOutRamp = g.gain.rampCalls[g.gain.rampCalls.length - 1]!;
+      expect(fadeOutRamp.kind).toBe('linear');
+      expect(fadeOutRamp.value).toBeCloseTo(0.0001, 5);
+      expect(g.gain.rampCalls.some((c) => c.kind === 'exponential')).toBe(false);
+    }
+    // Finite burst final clip has generous linear fade-out >= 0.45s
+    const lowFinalGain = low.cheerGains[low.cheerGains.length - 1]!;
+    const lowFadeStart = lowFinalGain.gain.setValueCalls[lowFinalGain.gain.setValueCalls.length - 1]!.startTime;
+    const lowFadeEnd = lowFinalGain.gain.rampCalls[lowFinalGain.gain.rampCalls.length - 1]!.endTime;
+    expect(lowFadeEnd - lowFadeStart).toBeGreaterThanOrEqual(0.45);
+    expect(lowFinalGain.gain.rampCalls[lowFinalGain.gain.rampCalls.length - 1]!.kind).toBe('linear');
+
+    // No back-to-back clip repeats within each side
+    for (const sideSign of [-1, 1]) {
+      const sideClips = full.triggers.filter((tr) => tr.pan !== null && Math.sign(tr.pan) === sideSign);
+      for (let i = 1; i < sideClips.length; i++) {
+        expect(sideClips[i]!.bufferLen).not.toBe(sideClips[i - 1]!.bufferLen);
+      }
+    }
+
+    // Leaving Goal Stage fades out smoothly (stopDelay >= 0.30s, not instant 50ms chop) and halts triggers
+    const lastActive = full.cheerSources[full.cheerSources.length - 1]!;
+    const stopsBeforeExit = lastActive.stopCalls;
+    const exitNowSec = full.h.ctx.currentTime;
+    const countBeforeExit = full.cheerSources.length;
+    const exitState = createStubSimState({
+      campaign: { active: true, inGoalStage: false, levelNumber: 3, levelScore: 0 },
+    });
+    full.h.audio.sync(exitState, 'playing', 0.05);
+    expect(lastActive.stopCalls).toBeGreaterThan(stopsBeforeExit);
+    expect((lastActive.stoppedAt ?? 0) - exitNowSec).toBeGreaterThanOrEqual(0.30);
+    for (let i = 0; i < 40; i++) {
+      full.h.audio.sync(exitState, 'playing', 0.05);
+      full.h.advanceMs(50);
+    }
+    const countAfterExit = full.h.ctx.bufferSources.filter(
+      (s) => s.buffer !== null && [70101, 70202, 70303].includes(s.buffer.length),
+    ).length;
+    expect(countAfterExit).toBe(countBeforeExit);
+    low.h.audio.dispose();
+    mid.h.audio.dispose();
+    full.h.audio.dispose();
+
+    // Pausing stops active cheer smoothly
+    const paused = await runGoalScenario(S_MAX, 3);
+    expect(paused.cheerSources.length).toBeGreaterThanOrEqual(1);
+    const activeBeforePause = paused.cheerSources[paused.cheerSources.length - 1]!;
+    const stopsBeforePause = activeBeforePause.stopCalls;
+    const pauseNowSec = paused.h.ctx.currentTime;
+    paused.h.audio.sync(paused.state, 'paused', 0.05);
+    expect(activeBeforePause.stopCalls).toBeGreaterThan(stopsBeforePause);
+    expect((activeBeforePause.stoppedAt ?? 0) - pauseNowSec).toBeGreaterThanOrEqual(0.30);
+    paused.h.audio.dispose();
+
+    // Muting stops active cheer smoothly
+    const muted = await runGoalScenario(S_MAX, 3);
+    expect(muted.cheerSources.length).toBeGreaterThanOrEqual(1);
+    const activeBeforeMute = muted.cheerSources[muted.cheerSources.length - 1]!;
+    const stopsBeforeMute = activeBeforeMute.stopCalls;
+    muted.h.audio.setMuted(true);
+    expect(activeBeforeMute.stopCalls).toBeGreaterThan(stopsBeforeMute);
+    muted.h.audio.dispose();
+
+    // Fallback without StereoPannerNode works cleanly centered
+    const noPan = await runGoalScenario(S_MAX, 4, false);
+    expect(noPan.cheerSources.length).toBeGreaterThanOrEqual(1);
+    expect(noPan.h.ctx.panners).toHaveLength(0);
+    noPan.h.audio.dispose();
   });
 });

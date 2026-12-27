@@ -1,5 +1,13 @@
 import { LEVEL_TRANSITION_TUNING } from '../content/campaignLevels';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
+import {
+  computeGoalVillageCheerRatio,
+  computeGoalVillageSideCheerRatio,
+  createGoalVillageCheerTimelineSample,
+  sampleGoalVillageCheerTimeline,
+  type GoalVillageCheerTimelineSample,
+  type GoalVillageSide,
+} from '../content/goalVillage';
 import { getPresentDef } from '../content/presents';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
 import { clamp, lerp } from '../core/math';
@@ -7,7 +15,7 @@ import type { ReadonlySimState, SimEventMap, SurfaceType } from '../sim/contract
 import { safeDisconnect, safeGain, safeTime, setTargetSafe } from './audioMath';
 import { HeliRotorSynth } from './heliRotorSynth';
 import { SampleBank } from './sampleBank';
-import { SfxSynth } from './sfxSynth';
+import { createGoalCheerPlayOut, SfxSynth } from './sfxSynth';
 import { SkiSurfaceSynth } from './skiSurfaceSynth';
 import {
   DEFAULT_SOUND_VOLUMES,
@@ -29,6 +37,26 @@ import type {
   SoundVolumeMap,
   TimeoutSoundPreset,
 } from './types';
+
+interface GoalCheerSideChannel {
+  readonly side: GoalVillageSide;
+  readonly timelineScratch: GoalVillageCheerTimelineSample;
+  activeBurst: boolean;
+  lastCycleIndex: number;
+  nextClipAtTimelineSec: number;
+  lastClipIdx: number;
+}
+
+function createGoalCheerSideChannel(side: GoalVillageSide): GoalCheerSideChannel {
+  return {
+    side,
+    timelineScratch: createGoalVillageCheerTimelineSample(),
+    activeBurst: false,
+    lastCycleIndex: -1,
+    nextClipAtTimelineSec: 0,
+    lastClipIdx: -1,
+  };
+}
 
 interface CueBudget {
   readonly cooldownMs: number;
@@ -75,6 +103,8 @@ const CLOCK_CRIT_THRESHOLD_SEC = 5.0;
 const CLOCK_MIN_INTERVAL_REMAINING_SEC = 1.5;
 const SKI_LAND_MIN_AIRBORNE_SEC = 0.14;
 const SKI_LAND_WIPEOUT_SUPPRESS_MS = 120;
+const GOAL_CHEER_CROSSFADE_SEC = 0.25;
+const GOAL_CHEER_MIN_CHAIN_TAIL_SEC = 0.40;
 
 /**
  * Dependency-injected Web Audio engine for `skigame`.
@@ -86,6 +116,7 @@ const SKI_LAND_WIPEOUT_SUPPRESS_MS = 120;
 export class AudioEngine {
   private readonly contextFactory: AudioContextFactory;
   private readonly nowMs: () => number;
+  private readonly randomFn: () => number;
   private masterVolume: number;
   private readonly soundVolumes: SoundVolumeMap;
   private enabledFanfareIndices: number[] | null = null;
@@ -136,6 +167,14 @@ export class AudioEngine {
   private wasAboveClockWarn = false;
   private prevTransitionAngelPhase: ReadonlySimState['campaign']['transition']['angelPhase'] = 'none';
 
+  // Independent Left/Right Goal Stage village M/N cheering schedulers (zero hot-loop heap allocs)
+  private readonly goalCheerChannels: readonly [GoalCheerSideChannel, GoalCheerSideChannel] = [
+    createGoalCheerSideChannel(-1),
+    createGoalCheerSideChannel(1),
+  ];
+  private readonly goalCheerPlayOutScratch = createGoalCheerPlayOut();
+  private inGoalVillageCheer = false;
+
   // Pre-allocated cooldown & voice cap trackers
   private readonly budgets: Record<Exclude<SoundId, 'ski_glide' | 'ski_carve' | 'heli_rotor'>, CueBudget> = {
     push_off: createCueBudget(250, 1, 240),
@@ -168,6 +207,7 @@ export class AudioEngine {
         typeof performance !== 'undefined' && typeof performance.now === 'function'
           ? performance.now()
           : Date.now());
+    this.randomFn = options.randomFn ?? Math.random;
     this.sampleBank = new SampleBank(
       options.sampleManifest,
       options.fetchFn,
@@ -722,6 +762,9 @@ export class AudioEngine {
     const next = Boolean(muted);
     if (next === this.muted) return;
     this.muted = next;
+    if (next && this.inGoalVillageCheer) {
+      this.stopAndResetGoalVillageCheer();
+    }
     if (this.ctx && !this.suspended && this.ctx.state !== 'closed') {
       this.syncMasterGain(this.currentTimeSec());
     }
@@ -731,6 +774,9 @@ export class AudioEngine {
     if (this.disposed) return;
     const next = Boolean(suspended);
     this.suspended = next;
+    if (next && this.inGoalVillageCheer) {
+      this.stopAndResetGoalVillageCheer();
+    }
     if (!this.ctx || this.ctx.state === 'closed') return;
 
     const now = this.currentTimeSec();
@@ -767,6 +813,7 @@ export class AudioEngine {
     this.clockTickParity = false;
     this.wasAboveClockWarn = false;
     this.prevTransitionAngelPhase = 'none';
+    this.stopAndResetGoalVillageCheer();
 
     this.clearVoiceSlots('children_cheer');
     this.clearVoiceSlots('chapter_fanfare');
@@ -801,6 +848,7 @@ export class AudioEngine {
     this.lastClockTickIntervalSec = 0;
     this.clockTickParity = false;
     this.wasAboveClockWarn = simState.timeRemainingSec > CLOCK_WARN_THRESHOLD_SEC;
+    this.stopAndResetGoalVillageCheer();
 
     if (this.ctx && this.ctx.state !== 'closed') {
       const now = this.currentTimeSec();
@@ -882,12 +930,16 @@ export class AudioEngine {
       this.lastClockTickIntervalSec = 0;
       this.clockTickParity = false;
       this.wasAboveClockWarn = simState.timeRemainingSec > CLOCK_WARN_THRESHOLD_SEC;
+      this.stopAndResetGoalVillageCheer();
       this.prevTransitionAngelPhase = simState.campaign.transition.angelPhase;
       return;
     }
 
     // Pause / cover / start / gameover: reset clock accumulator & parity so unpausing never double-ticks
     if (!isPlayingActive) {
+      if (this.inGoalVillageCheer) {
+        this.stopAndResetGoalVillageCheer();
+      }
       this.clockTickAccumSec = 0;
       this.lastClockTickIntervalSec = 0;
       this.clockTickParity = false;
@@ -1041,6 +1093,113 @@ export class AudioEngine {
     }
     this.prevTransitionAngelPhase = angelPhase;
 
+    // 4. Independent Left/Right Goal Stage village cheering on shared per-side M/N timelines
+    const inGoalStage = Boolean(simState.campaign.active && simState.campaign.inGoalStage);
+    if (!inGoalStage) {
+      if (this.inGoalVillageCheer) {
+        this.stopAndResetGoalVillageCheer();
+      }
+    } else {
+      this.inGoalVillageCheer = true;
+      const overallCheerRatio = computeGoalVillageCheerRatio(
+        simState.campaign.levelScore,
+        simState.campaign.levelMaxScore,
+        simState.campaign.levelNumber,
+      );
+      const sideCheerRatio = computeGoalVillageSideCheerRatio(
+        simState.campaign.levelScore,
+        simState.campaign.levelMaxScore,
+        simState.campaign.levelNumber,
+      );
+      const clipCount = this.sampleBank.getBufferCount('children_cheer');
+      if (
+        sideCheerRatio <= 0 ||
+        !this.canPlayGameplayCue() ||
+        clipCount <= 0 ||
+        this.soundVolumes.children_cheer_group <= 0
+      ) {
+        for (let c = 0; c < 2; c++) {
+          const ch = this.goalCheerChannels[c]!;
+          if (ch.activeBurst) {
+            if (this.ctx && this.ctx.state !== 'closed') {
+              this.sfxSynth.stopGoalVillageCheerCues(this.currentTimeSec(), ch.side);
+            }
+            ch.activeBurst = false;
+            ch.lastCycleIndex = -1;
+            ch.nextClipAtTimelineSec = 0;
+          }
+        }
+      } else {
+        for (let c = 0; c < 2; c++) {
+          const ch = this.goalCheerChannels[c]!;
+          const otherCh = this.goalCheerChannels[1 - c]!;
+          const sample = sampleGoalVillageCheerTimeline(
+            simState.campaign.goalStageElapsedSec,
+            simState.campaign.goalStageSeed,
+            sideCheerRatio,
+            ch.timelineScratch,
+            ch.side,
+          );
+          if (!sample.active) {
+            if (ch.activeBurst) {
+              if (this.ctx && this.ctx.state !== 'closed') {
+                this.sfxSynth.stopGoalVillageCheerCues(this.currentTimeSec(), ch.side);
+              }
+              ch.activeBurst = false;
+              ch.nextClipAtTimelineSec = 0;
+            }
+          } else {
+            const startedNewBurst = sample.continuous
+              ? !ch.activeBurst
+              : !ch.activeBurst || sample.cycleIndex !== ch.lastCycleIndex;
+            const dueForChain =
+              !startedNewBurst &&
+              sample.timelineElapsedSec + 1e-6 >= ch.nextClipAtTimelineSec;
+            const remainingM = sample.remainingActiveSec;
+            const shouldPlay = startedNewBurst
+              ? sample.continuous || remainingM >= 0.25
+              : dueForChain && (sample.continuous || remainingM >= GOAL_CHEER_MIN_CHAIN_TAIL_SEC);
+
+            if (shouldPlay) {
+              let chosenIdx = Math.floor(clamp(this.randomFn(), 0, 0.999999) * clipCount);
+              for (let tries = 0; tries < clipCount; tries++) {
+                const clashesSelf = clipCount > 1 && chosenIdx === ch.lastClipIdx;
+                const clashesOther =
+                  clipCount > 2 && otherCh.activeBurst && chosenIdx === otherCh.lastClipIdx;
+                if (!clashesSelf && !clashesOther) break;
+                chosenIdx = (chosenIdx + 1) % clipCount;
+              }
+              const played = this.sfxSynth.playGoalVillageCheer(
+                this.sampleBank,
+                overallCheerRatio,
+                this.currentTimeSec(),
+                remainingM,
+                this.soundVolumes.children_cheer_group,
+                chosenIdx,
+                this.randomFn,
+                !startedNewBurst,
+                sample.continuous,
+                ch.side,
+                this.goalCheerPlayOutScratch,
+              );
+              if (played) {
+                ch.lastClipIdx = this.goalCheerPlayOutScratch.clipIndex;
+                ch.activeBurst = true;
+                ch.lastCycleIndex = sample.cycleIndex;
+                ch.nextClipAtTimelineSec =
+                  sample.timelineElapsedSec +
+                  Math.max(0.2, this.goalCheerPlayOutScratch.durationSec - GOAL_CHEER_CROSSFADE_SEC);
+              }
+            } else if (startedNewBurst) {
+              ch.activeBurst = true;
+              ch.lastCycleIndex = sample.cycleIndex;
+              ch.nextClipAtTimelineSec = sample.timelineElapsedSec + remainingM + 0.05;
+            }
+          }
+        }
+      }
+    }
+
     this.wasPushOffReady = simState.pushOff.ready;
     this.wasGrounded = curr.grounded;
     this.prevSkierState = simState.skierState;
@@ -1049,6 +1208,19 @@ export class AudioEngine {
   /** Test/diagnostic helper resolving once optional sample preloading finishes. */
   whenSamplesReady(): Promise<void> {
     return this.sampleBank.whenReady();
+  }
+
+  private stopAndResetGoalVillageCheer(): void {
+    this.inGoalVillageCheer = false;
+    for (let c = 0; c < 2; c++) {
+      const ch = this.goalCheerChannels[c]!;
+      ch.activeBurst = false;
+      ch.lastCycleIndex = -1;
+      ch.nextClipAtTimelineSec = 0;
+    }
+    if (this.ctx && this.ctx.state !== 'closed') {
+      this.sfxSynth.stopGoalVillageCheerCues(this.currentTimeSec());
+    }
   }
 
   dispose(): void {
