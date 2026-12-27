@@ -17,7 +17,12 @@ import { CreaturePool, SlalomGatePool } from '../entityPools';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
 import { TrailSegment } from '../trailSegment';
-import { computeHalfpipeFraming, HALFPIPE_FLOOR_HALF_W_M, TrailSpine } from '../trailSpine';
+import {
+  computeHalfpipeCadence,
+  computeHalfpipeFraming,
+  HALFPIPE_FLOOR_HALF_W_M,
+  TrailSpine,
+} from '../trailSpine';
 import { TrailWindow } from '../trailWindow';
 
 function makeSpine(
@@ -150,7 +155,7 @@ describe('terrain geometry experiment spikes', () => {
     expect(maxPisteSlopeDeg, `maxPisteSlope at x=${maxPisteSlopeX.toFixed(1)} (hw=${frame.halfWidth.toFixed(1)})`).toBeLessThan(52);
   });
 
-  it('keeps halfpipe under 65 deg (55-65 deg peak) and splitShelf under 52 deg with distinct splitShelf surfaces', () => {
+  it('keeps halfpipe under 52 deg (smooth U-bowl) and splitShelf under 52 deg with distinct splitShelf surfaces', () => {
     const halfpipe = makeSpine('sunny-blue', 1042, { kind: 'halfpipe' });
     const splitShelf = makeSpine('sunny-blue', 1337, { kind: 'splitShelf', highSign: -1 });
     expect(halfpipe.divider).toBeNull();
@@ -162,7 +167,7 @@ describe('terrain geometry experiment spikes', () => {
     expect(splitShelf.evaluatePisteSurface(90, 7)).toBe('ice'); // low right chute
 
     const cases: ReadonlyArray<{ sp: TrailSpine; maxSlopeDeg: number }> = [
-      { sp: halfpipe, maxSlopeDeg: 65 },
+      { sp: halfpipe, maxSlopeDeg: 52 },
       { sp: splitShelf, maxSlopeDeg: 52 },
     ];
     for (const { sp, maxSlopeDeg } of cases) {
@@ -608,17 +613,24 @@ describe('terrain geometry experiment spikes', () => {
     expect(sawShoulderChasm).toBe(true);
   });
 
-  it('produces zero ice anywhere on halfpipe segments and hits 55-65 deg peak wall slope with unified 17.2m framing', () => {
+  it('produces zero ice anywhere on halfpipe segments and hits 40-52 deg smooth U-bowl peak wall slope with unified 21.6m framing', () => {
     const wideFraming = computeHalfpipeFraming(14.0);
-    expect(wideFraming.floorHalfW).toBeCloseTo(1.6, 5);
-    expect(wideFraming.pipeOuterX).toBeCloseTo(8.6, 5);
-    expect(wideFraming.wallRun).toBeCloseTo(7.0, 5);
-    expect(wideFraming.hWall).toBeCloseTo(5.08, 5);
+    expect(wideFraming.floorHalfW).toBeCloseTo(2.8, 5);
+    expect(wideFraming.pipeOuterX).toBeCloseTo(10.8, 5);
+    expect(wideFraming.wallRun).toBeCloseTo(8.0, 5);
+    expect(wideFraming.hWall).toBeCloseTo(4.15, 5);
+
+    const spurFraming = computeHalfpipeFraming(11.4);
+    expect(spurFraming.floorHalfW).toBeCloseTo(2.8, 5);
+    expect(spurFraming.pipeOuterX).toBeCloseTo(10.8, 5);
+    expect(spurFraming.wallRun).toBeCloseTo(8.0, 5);
+    expect(spurFraming.hWall).toBeCloseTo(4.15, 5);
 
     const narrowFraming = computeHalfpipeFraming(8.5);
     expect(narrowFraming.pipeOuterX).toBeCloseTo(7.9, 5);
-    expect(narrowFraming.wallRun).toBeCloseTo(6.3, 5);
-    expect(narrowFraming.hWall).toBeCloseTo(5.08 * (6.3 / 7.0), 5);
+    expect(narrowFraming.floorHalfW).toBeCloseTo(2.7, 5);
+    expect(narrowFraming.wallRun).toBeCloseTo(5.2, 5);
+    expect(narrowFraming.hWall).toBeCloseTo(4.15 * (5.2 / 8.0), 5);
 
     for (const stageId of ['sunny-blue', 'icy-black'] as const) {
       const sp = makeSpine(stageId, 1042, { kind: 'halfpipe' });
@@ -676,7 +688,8 @@ describe('terrain geometry experiment spikes', () => {
         }
       }
 
-      // Powder coping lip band + packed trough/walls + peak wall slope in [55, 65] deg
+      // Powder coping lip band + packed trough/walls + smooth U-bowl peak 3D wall slope in [40, 52] deg
+      // (~43.5 deg pure lateral wall; combines with stage pitch & banking up to ~51 deg on icy-black, always < 52 deg)
       let peakSlopeDeg = 0;
       for (let s = 64; s <= 136; s += 12) {
         seg.sampleSpineFrame(s, frame);
@@ -694,8 +707,10 @@ describe('terrain geometry experiment spikes', () => {
           if (slopeDeg > peakSlopeDeg) peakSlopeDeg = slopeDeg;
         }
       }
-      expect(peakSlopeDeg, `${stageId} peak wall slope`).toBeGreaterThanOrEqual(55);
-      expect(peakSlopeDeg, `${stageId} peak wall slope`).toBeLessThanOrEqual(65);
+      expect(peakSlopeDeg, `${stageId} peak wall slope`).toBeGreaterThanOrEqual(40);
+      expect(peakSlopeDeg, `${stageId} peak wall slope`).toBeLessThanOrEqual(
+        stageId === 'sunny-blue' ? 50 : 52,
+      );
     }
   });
 
@@ -720,14 +735,26 @@ describe('terrain geometry experiment spikes', () => {
     const sp = currSeg.spine;
     const proj = createSpineProjectionOut();
 
-    // 1. Wall gifts distributed cleanly across distinct s values + alternating walls + coping air bonus
+    const cadence = computeHalfpipeCadence(
+      sp.featureStartS,
+      sp.featureEndS,
+      sp.getHalfpipeEnvelopeRampM(),
+      currSeg.isSideSpur,
+    );
+    expect(cadence.stationCount).toBeGreaterThanOrEqual(2);
+    const arcCenters: number[] = [];
+    for (let a = 0; a < cadence.stationCount; a++) {
+      arcCenters.push(cadence.firstStationS + a * cadence.stationStepS);
+    }
+
+    // 1. Wall gifts distributed cleanly across distinct s values + alternating walls + high-wall bonus
     const presents = st.entities.presents;
     const pipeGiftSBuckets = new Set<number>();
     let pipeGiftMinS = Infinity;
     let pipeGiftMaxS = -Infinity;
     let leftWallGifts = 0;
     let rightWallGifts = 0;
-    let copingAirBonuses = 0;
+    let highWallBonuses = 0;
     for (let i = 0; i < presents.count; i++) {
       if (presents.segmentIds[i] !== currSeg.id) continue;
       const px = presents.posX[i]!;
@@ -742,19 +769,19 @@ describe('terrain geometry experiment spikes', () => {
       if (proj.signedX > 2.0) rightWallGifts++;
       const gy = st.mountainField.evaluateHeight(px, pz);
       if (
-        py - gy >= 1.4 &&
+        py - gy >= 0.6 &&
         (presents.defIds[i] === 'gift_rare' || presents.defIds[i] === 'gift_deluxe')
       ) {
-        copingAirBonuses++;
+        highWallBonuses++;
       }
     }
     expect(pipeGiftSBuckets.size).toBeGreaterThanOrEqual(6);
     expect(pipeGiftMaxS - pipeGiftMinS).toBeGreaterThan(40);
     expect(leftWallGifts).toBeGreaterThanOrEqual(4);
     expect(rightWallGifts).toBeGreaterThanOrEqual(4);
-    expect(copingAirBonuses).toBeGreaterThanOrEqual(1);
+    expect(highWallBonuses).toBeGreaterThanOrEqual(1);
 
-    // 2. Coping marker pennants (markerStyle === 1) + tilted mid-wall slalom gates (|leftPosY - rightPosY| > 1.0)
+    // 2. Coping marker pennants (markerStyle === 1) + phase-locked tilted mid-wall slalom gates
     const gates = st.entities.slalomGates;
     let copingMarkerCount = 0;
     let tiltedWallGateCount = 0;
@@ -780,17 +807,23 @@ describe('terrain geometry experiment spikes', () => {
         copingMarkerCount++;
         if (firstCopingIdx < 0) firstCopingIdx = i;
       } else {
+        expect(halfW).toBeCloseTo(2.8, 4);
         expect(Math.abs(gates.leftPosY[i]! - gates.rightPosY[i]!)).toBeGreaterThan(1.0);
+        // Gate feeds directly into its phase-locked arc station (s = arcCenterS - 6, matching wallSign)
+        const expectedArcS = arcCenters[tiltedWallGateCount]!;
+        const expectedWallSign = (tiltedWallGateCount & 1) === 0 ? 1 : -1;
+        expect(proj.s).toBeCloseTo(expectedArcS - 6, 0);
+        expect(Math.sign(proj.signedX)).toBe(expectedWallSign);
         tiltedWallGateCount++;
         if (firstTiltedIdx < 0) firstTiltedIdx = i;
       }
     }
     expect(copingMarkerCount).toBeGreaterThanOrEqual(5);
-    expect(tiltedWallGateCount).toBeGreaterThanOrEqual(1);
+    expect(tiltedWallGateCount).toBe(cadence.stationCount);
     expect(firstCopingIdx).toBeGreaterThanOrEqual(0);
     expect(firstTiltedIdx).toBeGreaterThanOrEqual(0);
 
-    // 3. Center split boulders aligned with safeX wall weave (safeX clears boulder by >= 2.5 + radius)
+    // 3. Center split boulders strictly at arcCenterS stations (never in trough crossovers!)
     const hazards = st.entities.hazards;
     let pipeCenterBoulders = 0;
     for (let i = 0; i < hazards.count; i++) {
@@ -799,6 +832,8 @@ describe('terrain geometry experiment spikes', () => {
       if (proj.s < sp.featureStartS || proj.s > sp.featureEndS) continue;
       if (hazards.defIds[i] === 'boulder_large' || hazards.defIds[i] === 'boulder_small') {
         expect(Math.abs(proj.signedX)).toBeLessThan(0.5);
+        const minArcDist = Math.min(...arcCenters.map((cs) => Math.abs(proj.s - cs)));
+        expect(minArcDist).toBeLessThan(1.0);
         const safeX = currSeg.sampleSafeX(proj.s);
         expect(Math.abs(safeX - proj.signedX)).toBeGreaterThanOrEqual(2.5 + hazards.radius[i]! - 0.05);
         pipeCenterBoulders++;
@@ -853,14 +888,17 @@ describe('terrain geometry experiment spikes', () => {
     expect(gates.passed[firstTiltedIdx]).toBe(1);
     expect(sim.getState().goldenGlowRemainingSec).toBeGreaterThan(5.0);
 
-    // 6. Superpipe floor-clamped patrolling bears stay within |x| <= floorHalfW + 1.5 across active patrol
+    // 6. Superpipe floor-clamped patrolling bears stay within |x| <= floorHalfW * 0.85 + 0.5 across active patrol
+    const expectedBearPatrolHalfW = HALFPIPE_FLOOR_HALF_W_M * 0.85;
     const creatures = sim.getState().entities.creatures;
     const pipeBearIndices: number[] = [];
     for (let i = 0; i < creatures.count; i++) {
       if (creatures.segmentIds[i] !== currSeg.id) continue;
       sp.projectXZ(creatures.posX[i]!, creatures.posZ[i]!, proj);
       if (proj.s >= sp.featureStartS && proj.s <= sp.featureEndS) {
-        expect(creatures.patrolHalfWidth?.[i]).toBeCloseTo(HALFPIPE_FLOOR_HALF_W_M + 1.1, 4);
+        expect(creatures.patrolHalfWidth?.[i]).toBeCloseTo(expectedBearPatrolHalfW, 4);
+        const minArcDist = Math.min(...arcCenters.map((cs) => Math.abs(proj.s - cs)));
+        expect(minArcDist).toBeLessThan(1.0);
         pipeBearIndices.push(i);
       }
     }
@@ -893,10 +931,10 @@ describe('terrain geometry experiment spikes', () => {
       if (Math.abs(bx - initBearX) > 1.2) bearMovedX = true;
       sp.projectXZ(bx, bz, proj);
       if (Math.abs(proj.signedX) > maxBearAbsX) maxBearAbsX = Math.abs(proj.signedX);
-      expect(Math.abs(proj.signedX)).toBeLessThanOrEqual(HALFPIPE_FLOOR_HALF_W_M + 1.5);
+      expect(Math.abs(proj.signedX)).toBeLessThanOrEqual(HALFPIPE_FLOOR_HALF_W_M + 0.35);
     }
     expect(bearMovedX).toBe(true);
-    expect(maxBearAbsX).toBeGreaterThan(HALFPIPE_FLOOR_HALF_W_M);
+    expect(maxBearAbsX).toBeGreaterThan(expectedBearPatrolHalfW * 0.75);
 
     sim.dispose();
   });

@@ -266,7 +266,8 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
       const headingErr = angleDelta(st.currSkier.headingRad, desiredYaw);
       intent.steer = clamp(-headingErr * 2.6, -1, 1);
       const shouldTrimSpeed =
-        Math.abs(headingErr) > 0.22 || Math.abs(latErr) > 2.2 || st.currSkier.speed > 24;
+        st.currSkier.speed > 8 &&
+        (Math.abs(headingErr) > 0.22 || Math.abs(latErr) > 2.2 || st.currSkier.speed > 24);
       intent.brake = shouldTrimSpeed;
       intent.brakeAmount = shouldTrimSpeed ? 0.55 : 0;
 

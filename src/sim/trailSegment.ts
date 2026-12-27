@@ -49,10 +49,13 @@ import {
   SEAM_NOSE_RADIUS_M,
   SPINE_LUT_STEP_M,
   TrailSpine,
+  computeHalfpipeCadence,
   computeHalfpipeFraming,
+  createHalfpipeCadenceOut,
   createHalfpipeFramingOut,
   mapRibbonUtoX,
   type CustomSpinePolyline,
+  type HalfpipeCadenceOut,
   type HalfpipeFramingOut,
   type IslandDividerConfig,
   type StageRolledTerrainFeature,
@@ -66,9 +69,12 @@ export {
   POLYLINE_SPACING_M,
   SEAM_NOSE_RADIUS_M,
   SPINE_LUT_STEP_M,
+  computeHalfpipeCadence,
   computeHalfpipeFraming,
+  createHalfpipeCadenceOut,
   createHalfpipeFramingOut,
   mapRibbonUtoX,
+  type HalfpipeCadenceOut,
   type HalfpipeFramingOut,
   type IslandDividerConfig,
 };
@@ -387,6 +393,16 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       let svx = 0;
       const laneSign = rng.nextBool(0.5) ? 1 : -1;
       const halfpipeFraming = createHalfpipeFramingOut();
+      const halfpipeCadence = createHalfpipeCadenceOut();
+      if (this.spine.pisteFeatureKind === 'halfpipe') {
+        computeHalfpipeCadence(
+          this.spine.featureStartS,
+          this.spine.featureEndS,
+          this.spine.getHalfpipeEnvelopeRampM(),
+          this.isSideSpur,
+          halfpipeCadence,
+        );
+      }
       const targetNodes = [
         rng.nextRange(-0.45, 0.45),
         rng.nextRange(-0.55, 0.55),
@@ -427,11 +443,18 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
               computeHalfpipeFraming(hw, halfpipeFraming);
               const weaveAmp = Math.min(
                 maxX,
-                halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.42,
+                halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.48,
               );
-              const weavePhase =
-                ((s - (this.spine.featureStartS + 16)) / HALFPIPE_WEAVE_HALF_PERIOD_M) * Math.PI;
-              const shapedWave = clamp(Math.sin(weavePhase) * 1.35, -1, 1);
+              const stepS =
+                halfpipeCadence.stationCount > 0
+                  ? halfpipeCadence.stationStepS
+                  : HALFPIPE_WEAVE_HALF_PERIOD_M;
+              const phaseOriginS =
+                halfpipeCadence.stationCount > 0
+                  ? halfpipeCadence.firstStationS
+                  : this.spine.featureStartS + 16;
+              const weavePhase = ((s + 6 - phaseOriginS) / stepS) * Math.PI;
+              const shapedWave = clamp(Math.cos(weavePhase) * 1.35, -1, 1);
               desiredX = shapedWave * weaveAmp * pipeEnv;
             } else {
               desiredX = 0;
@@ -453,10 +476,20 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           );
           if (pipeEnv > 0.05) {
             computeHalfpipeFraming(hw, halfpipeFraming);
-            const weaveAmp = halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.42;
-            const weavePhase =
-              ((s - (this.spine.featureStartS + 20)) / HALFPIPE_WEAVE_HALF_PERIOD_M) * Math.PI;
-            const shapedWave = clamp(Math.sin(weavePhase) * 1.45, -1, 1);
+            const weaveAmp = Math.min(
+              maxX,
+              halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.48,
+            );
+            const stepS =
+              halfpipeCadence.stationCount > 0
+                ? halfpipeCadence.stationStepS
+                : HALFPIPE_WEAVE_HALF_PERIOD_M;
+            const phaseOriginS =
+              halfpipeCadence.stationCount > 0
+                ? halfpipeCadence.firstStationS
+                : this.spine.featureStartS + 20;
+            const weavePhase = ((s + 6 - phaseOriginS) / stepS) * Math.PI;
+            const shapedWave = clamp(Math.cos(weavePhase) * 1.45, -1, 1);
             desiredX = lerp(desiredX, shapedWave * weaveAmp, pipeEnv);
           }
         } else if (this.spine.pisteFeatureKind === 'splitShelf') {

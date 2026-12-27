@@ -1679,6 +1679,8 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         snowWallFullSpeedMps: 10,
         rockMaxSlopeDeg: 60,
         snowWallCarveFloor: -0.5,
+        bankFlowAlignRatePerSec: 99,
+        bankTurnRateBoost: -0.4,
       },
       recoveryAndRescue: {
         chasmEarlyWipeoutDropM: -3,
@@ -1691,6 +1693,8 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     expect(sanitized.skiFeel.snowWallFullSpeedMps).toBe(14);
     expect(sanitized.skiFeel.rockMaxSlopeDeg).toBe(52);
     expect(sanitized.skiFeel.snowWallCarveFloor).toBe(0);
+    expect(sanitized.skiFeel.bankFlowAlignRatePerSec).toBe(6.0);
+    expect(sanitized.skiFeel.bankTurnRateBoost).toBe(0);
     expect(sanitized.recoveryAndRescue.chasmEarlyWipeoutDropM).toBe(
       DEFAULT_GAMEPLAY_TUNING.recoveryAndRescue.chasmEarlyWipeoutDropM,
     );
@@ -1967,6 +1971,193 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       expect(lazyEvalCalls).toBe(0);
     } finally {
       solverGentle.dispose();
+    }
+  });
+
+  it('applies bankFlowAlignRatePerSec smoothly downhill on a 43 deg groomed snow bank with zero flat-snow effect and zero uphill energy pumping', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const skierDef = getSkierDef('skier_fox')!;
+    const pools = new EntityPools();
+    const outcomeA = createPhysicsStepOutcome();
+    const outcomeB = createPhysicsStepOutcome();
+
+    const defaultFeel = SKI_FEEL_TUNING;
+    const disabledBankFeel = resolveGameplayTuning({
+      skiFeel: {
+        bankFlowAlignRatePerSec: 0,
+        bankTurnRateBoost: 0,
+      },
+    }).skiFeel;
+
+    // 1. Zero effect on gentle/flat groomed snow (12 deg -> ny = cos(12 deg) = 0.978 > 0.95 -> bankWeight === 0)
+    const gentleTan12 = Math.tan(degToRad(12));
+    const flatHarness = createAnalyticHarness({
+      heightAt: (_x, z) => z * gentleTan12,
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    const solverFlatA = new JoltContactSolver(runtime, {
+      skierRadius: skierDef.stats.collisionRadius,
+      skierHeight: skierDef.stats.skierHeight,
+    });
+    const solverFlatB = new JoltContactSolver(runtime, {
+      skierRadius: skierDef.stats.collisionRadius,
+      skierHeight: skierDef.stats.skierHeight,
+    });
+    try {
+      const physA = new SkiPhysics(defaultFeel);
+      const physB = new SkiPhysics(disabledBankFeel);
+      const poseA = createMutableSkierPose();
+      const poseB = createMutableSkierPose();
+      const surfA = createSurfaceSample();
+      const surfB = createSurfaceSample();
+      for (const p of [poseA, poseB]) {
+        p.posX = 0;
+        p.posZ = 0;
+        p.posY = 0;
+        p.velX = 4.5;
+        p.velY = -18 * Math.sin(degToRad(12));
+        p.velZ = -18 * Math.cos(degToRad(12));
+        p.headingRad = 0;
+        p.grounded = true;
+      }
+      const ctxA: PhysicsStepContext = {
+        skierDef,
+        surfaceQuery: flatHarness.surfaceQuery,
+        terrain: flatHarness.terrain,
+        pools,
+        contactSolver: solverFlatA,
+        surface: surfA,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+      const ctxB: PhysicsStepContext = {
+        ...ctxA,
+        contactSolver: solverFlatB,
+        surface: surfB,
+      };
+      const intent = createMutablePlayerIntent();
+      for (let t = 0; t < 40; t++) {
+        intent.steer = t < 20 ? 0 : 0.4;
+        physA.stepSkiing(FIXED_DT, intent, poseA, ctxA, outcomeA);
+        physB.stepSkiing(FIXED_DT, intent, poseB, ctxB, outcomeB);
+      }
+      expect(poseA.headingRad).toBeCloseTo(poseB.headingRad, 10);
+      expect(poseA.posX).toBeCloseTo(poseB.posX, 10);
+      expect(poseA.posZ).toBeCloseTo(poseB.posZ, 10);
+      expect(poseA.velX).toBeCloseTo(poseB.velX, 10);
+      expect(poseA.velZ).toBeCloseTo(poseB.velZ, 10);
+    } finally {
+      solverFlatA.dispose();
+      solverFlatB.dispose();
+    }
+
+    // 2. Smooth passive downhill heading alignment on a 43 deg groomed snow bank (zero longitudinal pitch)
+    // with zero speed/energy injection, plus zero uphill energy pumping when carving uphill into the bank
+    const bankTan43 = Math.tan(degToRad(43));
+    const bankHarness = createAnalyticHarness({
+      heightAt: (x, _z) => x * bankTan43,
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    const solverBankA = new JoltContactSolver(runtime, {
+      skierRadius: skierDef.stats.collisionRadius,
+      skierHeight: skierDef.stats.skierHeight,
+    });
+    const solverBankB = new JoltContactSolver(runtime, {
+      skierRadius: skierDef.stats.collisionRadius,
+      skierHeight: skierDef.stats.skierHeight,
+    });
+    try {
+      const physA = new SkiPhysics(defaultFeel);
+      const physB = new SkiPhysics(disabledBankFeel);
+      const poseA = createMutableSkierPose();
+      const poseB = createMutableSkierPose();
+      const surfA = createSurfaceSample();
+      const surfB = createSurfaceSample();
+      for (const p of [poseA, poseB]) {
+        p.posX = 8.0;
+        p.posZ = 0;
+        p.posY = 8.0 * bankTan43;
+        p.velX = 0;
+        p.velY = 0;
+        p.velZ = -18.0;
+        p.headingRad = 0;
+        p.grounded = true;
+      }
+      const ctxA: PhysicsStepContext = {
+        skierDef,
+        surfaceQuery: bankHarness.surfaceQuery,
+        terrain: bankHarness.terrain,
+        pools,
+        contactSolver: solverBankA,
+        surface: surfA,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+      const ctxB: PhysicsStepContext = {
+        ...ctxA,
+        contactSolver: solverBankB,
+        surface: surfB,
+      };
+
+      const g = defaultFeel.gravityMps2;
+      const intent = createMutablePlayerIntent();
+      intent.steer = 0;
+      let prevEnergyA =
+        0.5 * (poseA.velX ** 2 + poseA.velY ** 2 + poseA.velZ ** 2) + g * poseA.posY;
+      let prevHeadingA = poseA.headingRad;
+
+      for (let t = 0; t < 30; t++) {
+        physA.stepSkiing(FIXED_DT, intent, poseA, ctxA, outcomeA);
+        physB.stepSkiing(FIXED_DT, intent, poseB, ctxB, outcomeB);
+
+        const curEnergyA =
+          0.5 * (poseA.velX ** 2 + poseA.velY ** 2 + poseA.velZ ** 2) + g * poseA.posY;
+        if (t > 1) {
+          expect(curEnergyA).toBeLessThanOrEqual(prevEnergyA + 0.2);
+          // Heading smoothly turns left/downhill (positive headingRad) without reversing
+          expect(poseA.headingRad).toBeGreaterThanOrEqual(prevHeadingA - 1e-6);
+        }
+        prevEnergyA = curEnergyA;
+        prevHeadingA = poseA.headingRad;
+      }
+
+      // Passive bank flow aligns heading smoothly downhill while disabled bank flow leaves heading fixed at 0
+      expect(poseB.headingRad).toBeCloseTo(0, 5);
+      expect(poseA.headingRad).toBeGreaterThan(0.15);
+      expect(poseA.headingRad).toBeLessThan(1.2);
+
+      // 3. Zero uphill energy pumping when actively steering uphill into the 43 deg groomed snow bank
+      physA.reset();
+      solverBankA.reset();
+      poseA.posX = 4.0;
+      poseA.posZ = 0;
+      poseA.posY = 4.0 * bankTan43;
+      poseA.velX = 9.0;
+      poseA.velY = 9.0 * bankTan43;
+      poseA.velZ = -14.0;
+      poseA.headingRad = -Math.atan2(9.0, 14.0);
+      poseA.carveAngleRad = 0;
+      poseA.grounded = true;
+
+      let prevUpEnergy =
+        0.5 * (poseA.velX ** 2 + poseA.velY ** 2 + poseA.velZ ** 2) + g * poseA.posY;
+      for (let t = 0; t < 40; t++) {
+        intent.steer = 0.5;
+        physA.stepSkiing(FIXED_DT, intent, poseA, ctxA, outcomeA);
+        const curUpEnergy =
+          0.5 * (poseA.velX ** 2 + poseA.velY ** 2 + poseA.velZ ** 2) + g * poseA.posY;
+        if (t > 1) {
+          expect(curUpEnergy).toBeLessThanOrEqual(prevUpEnergy + 0.35);
+        }
+        prevUpEnergy = curUpEnergy;
+      }
+    } finally {
+      solverBankA.dispose();
+      solverBankB.dispose();
     }
   });
 });

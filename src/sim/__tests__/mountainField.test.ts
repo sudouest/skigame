@@ -1164,8 +1164,8 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
         expect(dy).toBeGreaterThanOrEqual(2.15);
         expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
         aerialPresentCount++;
-      } else if (dy >= 1.5) {
-        // Halfpipe coping air bonus (+1.65 m above wall lip, upright normal)
+      } else if (dy >= 0.65 && dy <= 0.85) {
+        // Halfpipe high-wall bonus (+0.75 m above wall line, upright normal)
         expect(def?.motion.alignToSlope).toBe(false);
         expect(presents.normalY[i]!).toBeCloseTo(1, 3);
       } else {

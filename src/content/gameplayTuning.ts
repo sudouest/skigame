@@ -194,6 +194,10 @@ export interface SkiFeelTuning {
   readonly rockMaxSlopeDeg: number;
   /** Minimum `uphillCarveScale` preserved when carving diagonally up a steep groomed snow wall at speed. */
   readonly snowWallCarveFloor: number;
+  /** Rate (rad/s) at which heading passively aligns downhill toward velocity on banked groomed snow walls. */
+  readonly bankFlowAlignRatePerSec: number;
+  /** Fractional yaw turn-rate bonus applied on banked groomed snow walls (`0` on flat snow). */
+  readonly bankTurnRateBoost: number;
 }
 
 export const SKI_FEEL_TUNING: SkiFeelTuning = {
@@ -213,7 +217,9 @@ export const SKI_FEEL_TUNING: SkiFeelTuning = {
   snowWallMinSpeedMps: 10.0,
   snowWallFullSpeedMps: 17.0,
   rockMaxSlopeDeg: 42,
-  snowWallCarveFloor: 0.45,
+  snowWallCarveFloor: 0.65,
+  bankFlowAlignRatePerSec: 1.8,
+  bankTurnRateBoost: 0.22,
 };
 
 /**
@@ -588,6 +594,18 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     1,
     SKI_FEEL_TUNING.snowWallCarveFloor,
   );
+  const bankFlowAlignRatePerSec = clampFinite(
+    sf?.bankFlowAlignRatePerSec,
+    0,
+    6.0,
+    SKI_FEEL_TUNING.bankFlowAlignRatePerSec,
+  );
+  const bankTurnRateBoost = clampFinite(
+    sf?.bankTurnRateBoost,
+    0,
+    1.0,
+    SKI_FEEL_TUNING.bankTurnRateBoost,
+  );
   const skiFeel: SkiFeelTuning = {
     gravityMps2: positiveFiniteOr(sf?.gravityMps2, SKI_FEEL_TUNING.gravityMps2),
     baseTurnRateRadPerSec: positiveFiniteOr(
@@ -615,6 +633,8 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     snowWallFullSpeedMps,
     rockMaxSlopeDeg,
     snowWallCarveFloor,
+    bankFlowAlignRatePerSec,
+    bankTurnRateBoost,
   };
 
   return {

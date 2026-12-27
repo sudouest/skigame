@@ -44,12 +44,12 @@ export const INNER_WALL_RAMP_LENGTH_M = 25;
 export const SEAM_NOSE_RADIUS_M = 1.5;
 export const MAX_CURVATURE_RIBBON_RATIO = 0.4;
 export const HALFPIPE_ENVELOPE_RAMP_M = 24;
-export const HALFPIPE_FLOOR_HALF_W_M = 1.6;
-export const HALFPIPE_MAX_OUTER_X_M = 8.6;
-export const HALFPIPE_WALL_EXPONENT = 2.15;
-export const HALFPIPE_REF_WALL_HEIGHT_M = 5.08;
-export const HALFPIPE_REF_WALL_RUN_M = 7.0;
-export const HALFPIPE_WEAVE_HALF_PERIOD_M = 40;
+export const HALFPIPE_FLOOR_HALF_W_M = 2.8;
+export const HALFPIPE_MAX_OUTER_X_M = 10.8;
+export const HALFPIPE_WALL_EXPONENT = 1.5;
+export const HALFPIPE_REF_WALL_HEIGHT_M = 4.15;
+export const HALFPIPE_REF_WALL_RUN_M = 8.0;
+export const HALFPIPE_WEAVE_HALF_PERIOD_M = 56;
 export const SIDE_SPUR_DEFAULT_PEAK_OFFSET_M = 46.0;
 export const SIDE_SPUR_MIN_SPAN_M = 240;
 export const SIDE_SPUR_MAX_SPAN_M = 360;
@@ -87,15 +87,16 @@ export function createHalfpipeFramingOut(): HalfpipeFramingOut {
 }
 
 /**
- * Computes unified 17.2 m superpipe lateral framing for a trail half-width `hw`.
+ * Computes unified 21.6 m U-bowl superpipe lateral framing for a trail half-width `hw`,
+ * gracefully adapting narrower corridors while keeping wall transitions smooth.
  * Pass a preallocated `out` scratch in hot paths for zero heap allocations.
  */
 export function computeHalfpipeFraming(
   hw: number,
   out: HalfpipeFramingOut = createHalfpipeFramingOut(),
 ): HalfpipeFramingOut {
-  const floorHalfW = HALFPIPE_FLOOR_HALF_W_M;
   const pipeOuterX = Math.min(hw - 0.6, HALFPIPE_MAX_OUTER_X_M);
+  const floorHalfW = Math.min(HALFPIPE_FLOOR_HALF_W_M, Math.max(1.6, pipeOuterX - 5.2));
   const wallRun = clamp(pipeOuterX - floorHalfW, 5.2, HALFPIPE_REF_WALL_RUN_M);
   const hWall = HALFPIPE_REF_WALL_HEIGHT_M * (wallRun / HALFPIPE_REF_WALL_RUN_M);
   out.floorHalfW = floorHalfW;
@@ -104,6 +105,66 @@ export function computeHalfpipeFraming(
   out.hWall = hWall;
   out.copingInnerX = pipeOuterX - 0.85;
   out.copingOuterX = Math.min(hw - 0.15, pipeOuterX + 1.35);
+  return out;
+}
+
+export interface HalfpipeCadenceOut {
+  stationCount: number;
+  firstStationS: number;
+  stationStepS: number;
+}
+
+export function createHalfpipeCadenceOut(): HalfpipeCadenceOut {
+  return {
+    stationCount: 0,
+    firstStationS: 0,
+    stationStepS: HALFPIPE_WEAVE_HALF_PERIOD_M,
+  };
+}
+
+/**
+ * Computes the unified alternating wall-arc station cadence (`arcCenterS = firstStationS + i * stationStepS`,
+ * `wallSign = (i & 1) === 0 ? 1 : -1`) shared by `TrailSegment.generateSafeXs` and
+ * `LayoutEngine.populateHalfpipeFeatures` so gifts, tilted wall gates, boulders, bears, and `safeX`
+ * stay strictly phase-locked with clean crossover midpoints.
+ */
+export function computeHalfpipeCadence(
+  featureStartS: number,
+  featureEndS: number,
+  rampM: number,
+  isSideSpur: boolean,
+  out: HalfpipeCadenceOut = createHalfpipeCadenceOut(),
+): HalfpipeCadenceOut {
+  const fullStartS = featureStartS + rampM;
+  const fullEndS = featureEndS - rampM;
+  const fullSpan = fullEndS - fullStartS;
+  if (fullSpan <= 12) {
+    out.stationCount = 0;
+    out.firstStationS = fullStartS;
+    out.stationStepS = HALFPIPE_WEAVE_HALF_PERIOD_M;
+    return out;
+  }
+
+  const pad = isSideSpur ? 6 : 14;
+  const minS = fullStartS + pad;
+  const maxS = fullEndS - pad;
+  const usableSpan = maxS - minS;
+
+  if (usableSpan < 40) {
+    out.stationCount = 1;
+    out.firstStationS = 0.5 * (fullStartS + fullEndS);
+    out.stationStepS = HALFPIPE_WEAVE_HALF_PERIOD_M;
+    return out;
+  }
+
+  const targetStep = HALFPIPE_WEAVE_HALF_PERIOD_M;
+  const minStep = 53.5;
+  const count = Math.max(2, Math.floor(usableSpan / minStep) + 1);
+  const step = (count - 1) * targetStep <= usableSpan ? targetStep : usableSpan / (count - 1);
+  const totalArcSpan = (count - 1) * step;
+  out.stationCount = count;
+  out.firstStationS = 0.5 * (minS + maxS) - 0.5 * totalArcSpan;
+  out.stationStepS = step;
   return out;
 }
 const SAFE_CURVATURE_RATIO = 0.395;

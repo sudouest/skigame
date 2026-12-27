@@ -2891,8 +2891,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const theme: SideSpurTheme =
       options?.spurTheme ?? SIDE_SPUR_THEMES[spurRng.nextInt(0, SIDE_SPUR_THEMES.length)]!;
 
-    const spurHalfWidth = theme === 'treeHalfpipe' ? 9.5 : 8.0;
-    const spurSkirtWidth = theme === 'treeHalfpipe' ? 5.0 : 6.0;
+    const spurHalfWidth = theme === 'treeHalfpipe' ? 11.4 : 8.0;
+    const spurSkirtWidth = theme === 'treeHalfpipe' ? 4.2 : 6.0;
 
     const preferredSide: -1 | 1 =
       options?.sideSign !== undefined

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getStageDef, STAGE_ORDER } from '../../content/stages';
 import type { SideSpurTheme } from '../../content/types';
-import { degToRad, wrapAngle } from '../../core/math';
+import { clamp, degToRad, wrapAngle } from '../../core/math';
 import {
   createActiveTrackProjectionOut,
   createMountainSampleOut,
@@ -17,6 +17,7 @@ import { DebugDrawBuffer } from '../debugDrawBuffer';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
 import {
+  computeHalfpipeCadence,
   createConvergentSideSpurPolyline,
   HALFPIPE_FLOOR_HALF_W_M,
   SIDE_SPUR_MAX_CURVATURE_RATIO,
@@ -150,9 +151,9 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
 
     for (let seed = 1; seed <= 200; seed++) {
       const stageId = STAGE_ORDER[seed % STAGE_ORDER.length]!;
-      const parent = buildParentSpine(stageId, seed * 37 + 11, 290);
-      const sStart = 36 + (seed % 20);
-      const spanLp = 172 + (seed % 9); // [172, 180] in [130, 180]
+      const parent = buildParentSpine(stageId, seed * 37 + 11, 520);
+      const sStart = 50 + (seed % 30);
+      const spanLp = 250 + (seed % 100); // [250, 349] in [240, 360]
       const sEnd = sStart + spanLp;
 
       // Always choose a non-chasm side
@@ -166,9 +167,10 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
               : -1;
 
       parent.sampleSpineFrame(0.5 * (sStart + sEnd), midFrame);
-      const spurHw = seed % 3 === 0 ? 9.5 : 8.0;
-      const spurSkirt = seed % 3 === 0 ? 5.0 : 6.0;
-      const initialD = Math.max(28.0, midFrame.halfWidth + spurHw + 7.5);
+      const isPipe = seed % 2 === 0;
+      const spurHw = isPipe ? 11.4 : 8.0;
+      const spurSkirt = isPipe ? 4.2 : 6.0;
+      const initialD = Math.min(52.0, Math.max(46.0, midFrame.halfWidth + spurHw + 20.0));
 
       const poly = createConvergentSideSpurPolyline({
         parent,
@@ -178,7 +180,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
         spurHalfWidth: spurHw,
         spurSkirtWidth: spurSkirt,
         initialPeakOffsetM: initialD,
-        spurTheme: seed % 3 === 0 ? 'treeHalfpipe' : 'powderGully',
+        spurTheme: isPipe ? 'treeHalfpipe' : 'powderGully',
       });
       if (!poly) continue;
       acceptedCount++;
@@ -845,7 +847,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     }
   });
 
-  it('builds 240-360 m S-curved SideSpurs with 18-26 m pine islands, trailhead arrow landmarks, 5-7 treeHalfpipe gift arcs, and trough bears', () => {
+  it('builds 240-360 m S-curved SideSpurs with widened 21.6 m treeHalfpipe bowls, trailhead arrow landmarks, phase-locked gift arcs, and floor-clamped bears', () => {
     const sim = new SkiSimulation({
       seed: 3141,
       startStageId: 'sunny-blue',
@@ -870,18 +872,19 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     const spur = parent.sideSpurs[0]!;
     expect(spur).toBeDefined();
 
-    // Longer 240-360 m parent span with 18-26 m pine island clearance
+    // Longer 240-360 m parent span with widened 11.4 m treeHalfpipe corridor & healthy pine island
     const spanLp = spur.parentEndS - spur.parentStartS;
     expect(spanLp).toBeGreaterThanOrEqual(SIDE_SPUR_MIN_SPAN_M);
     expect(spanLp).toBeLessThanOrEqual(SIDE_SPUR_MAX_SPAN_M);
 
     const midOverlap = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
     spur.spine.sampleOverlapInfo(spur.length * 0.5, midOverlap);
+    expect(midOverlap.spurHw).toBeCloseTo(11.4, 3);
     const islandWidth = Math.abs(midOverlap.parentD) - midOverlap.parentHw - midOverlap.spurHw;
     expect(islandWidth).toBeGreaterThanOrEqual(16);
     expect(islandWidth).toBeLessThanOrEqual(28);
 
-    // S-curve meander produces non-zero quarter-span asymmetry while preserving exact C1 endpoints
+    // S-curve meander stays active on treeHalfpipe (quarter-span asymmetry while preserving exact C1 endpoints)
     const q1Overlap = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
     const q3Overlap = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
     spur.spine.sampleOverlapInfo(spur.length * 0.25, q1Overlap);
@@ -901,30 +904,42 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     parent.sampleSpineFrame(spur.parentStartS, entryFrame);
     expect(beacon!.yawRad).toBeCloseTo(entryFrame.yawRad + 0.45, 5);
 
-    // Rich treeHalfpipe choreography: 5-7 alternating wall gift arcs (>= 20 presents), wider-spaced
-    // coping markers (~24-28 m), dense pine island, and >= 1 floor-clamped trough bear
+    // Phase-locked treeHalfpipe choreography: unified ~54-58 m cadence, sweeping 32 m wall arcs,
+    // aligned tilted wall gates, wider-spaced coping markers (~24-28 m), and floor-clamped trough bears
+    const cadence = computeHalfpipeCadence(
+      spur.spine.featureStartS,
+      spur.spine.featureEndS,
+      spur.spine.getHalfpipeEnvelopeRampM(),
+      true,
+    );
+    expect(cadence.stationCount).toBeGreaterThanOrEqual(3);
+    expect(cadence.stationStepS).toBeGreaterThanOrEqual(53.5);
+    expect(cadence.stationStepS).toBeLessThanOrEqual(58);
+
     const st = sim.getState();
     let spurPresents = 0;
     for (let i = 0; i < st.entities.presents.count; i++) {
       if (st.entities.presents.segmentIds[i] === spur.id) spurPresents++;
     }
-    expect(spurPresents).toBeGreaterThanOrEqual(20);
+    expect(spurPresents).toBeGreaterThanOrEqual(cadence.stationCount * 4 + 1);
 
     const copingS: number[] = [];
+    let tiltedWallGates = 0;
     const proj = createSpineProjectionOut();
     for (let i = 0; i < st.entities.slalomGates.count; i++) {
-      if (
-        st.entities.slalomGates.segmentIds[i] === spur.id &&
-        st.entities.slalomGates.markerStyle[i] === 1
-      ) {
-        spur.projectXZ(st.entities.slalomGates.posX[i]!, st.entities.slalomGates.posZ[i]!, proj);
-        if (proj.s >= spur.spine.featureStartS && proj.s <= spur.spine.featureEndS) {
-          copingS.push(proj.s);
-        }
+      if (st.entities.slalomGates.segmentIds[i] !== spur.id) continue;
+      spur.projectXZ(st.entities.slalomGates.posX[i]!, st.entities.slalomGates.posZ[i]!, proj);
+      if (proj.s < spur.spine.featureStartS || proj.s > spur.spine.featureEndS) continue;
+      if (st.entities.slalomGates.markerStyle[i] === 1) {
+        copingS.push(proj.s);
+      } else {
+        expect(st.entities.slalomGates.halfWidth[i]!).toBeCloseTo(2.8, 4);
+        tiltedWallGates++;
       }
     }
     copingS.sort((a, b) => a - b);
     expect(copingS.length).toBeGreaterThanOrEqual(5);
+    expect(tiltedWallGates).toBe(cadence.stationCount);
     for (let i = 1; i < copingS.length; i++) {
       const spacing = copingS[i]! - copingS[i - 1]!;
       expect(spacing).toBeGreaterThanOrEqual(22);
@@ -935,13 +950,108 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     for (let i = 0; i < st.entities.creatures.count; i++) {
       if (st.entities.creatures.segmentIds[i] === spur.id) {
         expect(st.entities.creatures.patrolHalfWidth?.[i]).toBeCloseTo(
-          HALFPIPE_FLOOR_HALF_W_M + 1.1,
+          HALFPIPE_FLOOR_HALF_W_M * 0.85,
           4,
         );
         spurBears++;
       }
     }
     expect(spurBears).toBeGreaterThanOrEqual(1);
+
+    sim.dispose();
+  });
+
+  it('connects alternating left-right wall carves cleanly through an S-curved treeHalfpipe spur under 0.5x steering cap', () => {
+    const sim = new SkiSimulation({
+      seed: 3141,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    sim.reset(3141, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: {
+        kind: 'sideSpur',
+        spurTheme: 'treeHalfpipe',
+        sideSign: 1,
+        startInsideSpur: true,
+      },
+    });
+
+    const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
+    const spur = tw.curr.sideSpurs[0]!;
+    expect(spur).toBeDefined();
+    expect(spur.spurTheme).toBe('treeHalfpipe');
+
+    // Confirm real S-curve meander is present on this treeHalfpipe spur
+    const q1 = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
+    const q3 = { parentS: 0, parentD: 0, parentHw: 0, spurHw: 0 };
+    spur.spine.sampleOverlapInfo(spur.length * 0.25, q1);
+    spur.spine.sampleOverlapInfo(spur.length * 0.75, q3);
+    expect(Math.abs(Math.abs(q1.parentD) - Math.abs(q3.parentD))).toBeGreaterThan(2.0);
+
+    expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
+    expect(sim.getState().surfaceSample.segmentId).toBe(spur.id);
+
+    const intent = createMutablePlayerIntent();
+    intent.pushOff = true;
+    sim.step(1 / 60, intent);
+    intent.pushOff = false;
+
+    const frame = createSpineFrameOut();
+    const proj = createSpineProjectionOut();
+    let minWallX = Infinity;
+    let maxWallX = -Infinity;
+    let traversedFullPipe = false;
+
+    for (let tick = 0; tick < 900; tick++) {
+      const st = sim.getState();
+      expect(st.skierState, `tick=${tick}`).toBe('skiing');
+      spur.projectXZ(st.currSkier.posX, st.currSkier.posZ, proj);
+
+      if (proj.s >= spur.spine.featureStartS && proj.s <= spur.spine.featureEndS) {
+        if (proj.signedX < minWallX) minWallX = proj.signedX;
+        if (proj.signedX > maxWallX) maxWallX = proj.signedX;
+      }
+      if (proj.s >= spur.spine.featureEndS + 4) {
+        traversedFullPipe = true;
+        break;
+      }
+
+      // Simple lookahead steering controller strictly capped to |intent.steer| <= 0.5 (keyboard/tilt cap)
+      const lookaheadS = Math.min(spur.length - 2, proj.s + 15);
+      const targetX = spur.sampleSafeX(lookaheadS);
+      spur.sampleSpineFrame(lookaheadS, frame);
+      const tx = frame.posX + targetX * frame.rightX;
+      const tz = frame.posZ + targetX * frame.rightZ;
+      const desiredYaw = Math.atan2(-(tx - st.currSkier.posX), -(tz - st.currSkier.posZ));
+      const yawErr = wrapAngle(desiredYaw - st.currSkier.headingRad);
+      intent.steer = clamp(-yawErr * 1.35, -0.5, 0.5);
+      expect(Math.abs(intent.steer)).toBeLessThanOrEqual(0.5);
+
+      sim.step(1 / 60, intent);
+    }
+
+    const finalState = sim.getState();
+    let passedWallGates = 0;
+    for (let i = 0; i < finalState.entities.slalomGates.count; i++) {
+      if (
+        finalState.entities.slalomGates.segmentIds[i] === spur.id &&
+        finalState.entities.slalomGates.markerStyle[i] === 0 &&
+        finalState.entities.slalomGates.passed[i] === 1
+      ) {
+        passedWallGates++;
+      }
+    }
+    expect(traversedFullPipe).toBe(true);
+    expect(minWallX).toBeLessThan(-4.5);
+    expect(maxWallX).toBeGreaterThan(4.5);
+    expect(finalState.carriedCount).toBeGreaterThanOrEqual(6);
+    expect(passedWallGates).toBeGreaterThanOrEqual(2);
 
     sim.dispose();
   });

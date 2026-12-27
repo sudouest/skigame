@@ -610,6 +610,14 @@ export class SkiPhysics {
     }
 
     // 2. Steering & continuous angular restoring torque (replaces hard +/-80 deg union-clamp snaps)
+    const isGroomedBank =
+      effectiveGrounded &&
+      !this.walkingActive &&
+      !inGoalStage &&
+      surface.onPiste &&
+      surfaceType !== 'rock';
+    const bankWeight = isGroomedBank ? smoothstep(0.95, 0.72, ny) : 0;
+    const bankTurnScale = 1 + this.feelTuning.bankTurnRateBoost * bankWeight;
     const airTurnScale = effectiveGrounded
       ? 1.0
       : 0.58 * (skierDef.perk?.type === 'airBoost' ? 1.25 : 1.0);
@@ -619,7 +627,12 @@ export class SkiPhysics {
         : params.surfaceTurnScale
       : 1.0;
     const responsiveness = effectiveGrounded && !this.walkingActive ? skierDef.handling.turnRate : 1.0;
-    const baseTurnRateRad = this.feelTuning.baseTurnRateRadPerSec * airTurnScale * surfaceTurnScale * responsiveness;
+    const baseTurnRateRad =
+      this.feelTuning.baseTurnRateRadPerSec *
+      airTurnScale *
+      surfaceTurnScale *
+      responsiveness *
+      bankTurnScale;
     const turnRateRad = inGoalStage
       ? baseTurnRateRad *
         lerp(
@@ -1047,6 +1060,28 @@ export class SkiPhysics {
           skier.velZ *= hs;
         }
       }
+
+        // Gentle passive bank-flow heading weathervane: when gravity curves velocity back downhill
+        // along a banked groomed snow wall, smoothly align heading toward 3D tangent velocity
+        // without fighting active uphill steering or snowplow braking (zero speed/energy change
+        // and zero effect on flat snow, rock, goal stage, or walking).
+        if (
+          !this.walkingActive &&
+          bankWeight > 1e-4 &&
+          this.feelTuning.bankFlowAlignRatePerSec > 0 &&
+          vFwd > 5.0 &&
+          rHatY * vLat < 0
+        ) {
+          const uphillSteer = rHatY > 0 ? Math.max(0, steerInput) : Math.max(0, -steerInput);
+          const assistScale = (1 - brakeAmount) * clamp(1 - uphillSteer * 2.0, 0, 1);
+          if (assistScale > 1e-4) {
+            const slipAngle = Math.atan2(vLat, vFwd);
+            const maxAlign =
+              this.feelTuning.bankFlowAlignRatePerSec * bankWeight * assistScale * dt;
+            const alignStep = clamp(slipAngle, -maxAlign, maxAlign);
+            skier.headingRad = wrapAngle(skier.headingRad - alignStep);
+          }
+        }
 
         // Safe local fall-line stall pivot when stalling nose-up (disabled while walking or about to walk, in chasms, or steering)
         if (
