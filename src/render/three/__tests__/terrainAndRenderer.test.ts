@@ -1974,8 +1974,8 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v8 shading + triplanar cliffs + glacial crevasse ice walls + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v8');
+    // Fragment morph-band seam blending + high-craft storybook cel snow v9 shading + triplanar cliffs + interfingering rock-to-ice crevasse walls + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v9');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
@@ -2020,8 +2020,18 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(expandedFrag).toContain('vec3 triIceGrad = vec3(0.0);');
     expect(expandedFrag).toContain('float throatSunVis =');
     expect(expandedFrag).toContain('float throatSkyVis =');
+    expect(expandedFrag).toContain('float rockToIceBlend =');
+    expect(expandedFrag).toContain('float rockInterfingerIce =');
+    expect(expandedFrag).toContain('float frostZone =');
+    expect(expandedFrag).toContain('float frostVeins =');
+    expect(expandedFrag).toContain('float rockIceOverlapShadow =');
+    expect(expandedFrag).toContain('float iceSeamLip =');
     expect(expandedFrag).toContain(
-      'fragCliffRock *= (1.0 - smoothstep(0.02, 0.20, max(fragCrevasseIce, crevasseRaw)));',
+      'float snowLipRockSuppress = 1.0 - smoothstep(0.02, 0.20, max(fragCrevasseIce, snowLipBase));',
+    );
+    expect(expandedFrag).toContain('float rockSeamKeep = 1.0 - fragCrevasseIce;');
+    expect(expandedFrag).toContain(
+      'float fragCliffRock = baseCliffRock * mix(snowLipRockSuppress, rockSeamKeep, rockToIceBlend);',
     );
     expect(expandedFrag).toContain('vec2 wpMacro =');
     expect(expandedFrag).toContain('float bermBand =');

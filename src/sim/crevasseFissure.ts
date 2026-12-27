@@ -95,7 +95,7 @@ export function buildCrevasseCutout(
   const jumpMag = Math.min(5.2, Math.max(3.6, pisteHalfWidth - 4.2));
   const jumpX = withJumpOption ? (bridgeOffsetX <= 0 ? jumpMag : -jumpMag) : Number.NaN;
 
-  const padS = halfSpanS + 14;
+  const padS = halfSpanS + 18;
   const padX = CREVASSE_LATERAL_EXTENT_M + 4;
   const extX = Math.abs(fwdX) * padS + Math.abs(rightX) * padX;
   const extZ = Math.abs(fwdZ) * padS + Math.abs(rightZ) * padX;
@@ -238,7 +238,13 @@ export function evaluateCrevasseCutout(
   const dFromLead = ds - dsLead;
   const dFromExit = dsExit - ds;
   const dEdge = dFromLead < dFromExit ? dFromLead : dFromExit;
-  if (dEdge <= -1.6) {
+  const localSpineY = c.originY + ds * c.pitchSlope;
+  const elevAboveSpine = baseTerrainY - localSpineY;
+  const flankWallRamp =
+    _smoothstep(c.pisteHalfWidth + 0.5, c.pisteHalfWidth + 5.0, Math.abs(dx)) *
+    _smoothstep(0.8, 3.2, elevAboveSpine);
+  const outerCutoff = flankWallRamp > 1e-4 ? -4.8 : -1.6;
+  if (dEdge <= outerCutoff) {
     return false;
   }
 
@@ -250,13 +256,20 @@ export function evaluateCrevasseCutout(
 
   if (dEdge <= 0) {
     const inRim = dEdge > -0.45 && lateralDepthFade > 0.05 && foreignGuard > 0.5;
+    const flankFrostW =
+      flankWallRamp > 1e-4
+        ? _clamp(_smoothstep(-4.4, 0.0, dEdge) * 0.44 * flankWallRamp * lateralDepthFade * foreignGuard, 0, 1)
+        : 0;
+    if (!inRim && flankFrostW <= 1e-4) {
+      return false;
+    }
     out.heightY = baseTerrainY;
     out.wallMask = 0;
     out.surfacePisteMask = 1;
-    out.crevasseIceWeight = 0;
+    out.crevasseIceWeight = flankFrostW;
     out.inChasmZone = inRim;
     out.chasmWipeoutDepth = 0;
-    return inRim;
+    return true;
   }
 
   const localSpan = dsExit - dsLead;
@@ -277,7 +290,6 @@ export function evaluateCrevasseCutout(
     (1 - bridgeLock * 0.85);
   const dEff = dEdge + fluteRib * 0.65 > 0 ? dEdge + fluteRib * 0.65 : 0;
 
-  const localSpineY = c.originY + ds * c.pitchSlope;
   const rawTargetDepth = CREVASSE_MAX_DEPTH_M * (0.45 + 0.55 * lateralDepthFade);
   const uncappedAbyssY =
     baseTerrainY < localSpineY - rawTargetDepth ? baseTerrainY : localSpineY - rawTargetDepth;
@@ -297,13 +309,17 @@ export function evaluateCrevasseCutout(
   const cutMask = _clamp(rawProfile * lateralDepthFade * foreignGuard, 0, 1);
 
   const carvedY = baseTerrainY - actualDrop * cutMask;
-  const iceWallMask = _clamp(_smoothstep(0.25, 1.35, dEff) * lateralDepthFade * foreignGuard, 0, 1);
+  const snowLipMask = _smoothstep(0.25, 1.35, dEff);
+  const flankIceRamp = 0.44 + 0.56 * _smoothstep(0.0, 4.0, dEff);
+  const iceWeightCombined = _lerp(snowLipMask, flankIceRamp, flankWallRamp);
+  const iceWallMask = _clamp(snowLipMask * lateralDepthFade * foreignGuard, 0, 1);
+  const crevasseIceW = _clamp(iceWeightCombined * lateralDepthFade * foreignGuard, 0, 1);
   const dropBelowBase = baseTerrainY - carvedY;
 
   out.heightY = carvedY;
   out.wallMask = iceWallMask;
   out.surfacePisteMask = 1 - iceWallMask;
-  out.crevasseIceWeight = iceWallMask;
+  out.crevasseIceWeight = crevasseIceW;
   out.inChasmZone = lateralDepthFade > 0.05 && foreignGuard > 0.5;
   out.chasmWipeoutDepth = out.inChasmZone && dropBelowBase >= 3.5 ? CREVASSE_WIPEOUT_DEPTH_M : 0;
   return true;
