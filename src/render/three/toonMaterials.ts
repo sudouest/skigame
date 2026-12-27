@@ -697,6 +697,8 @@ float rockIceOverlapShadow = 0.0;
 float iceSeamLip = 0.0;
 float highFlankFactor = 0.0;
 float seamStrataLock = 0.0;
+float snowCollar = 0.0;
+float collarUndercut = 0.0;
 vec3 triIceGrad = vec3(0.0);
 vec3 crevasseIceAlbedo = vec3(0.0);
 if (crevasseRaw > 0.005) {
@@ -746,19 +748,34 @@ if (crevasseRaw > 0.005) {
 
     float upperFrostFade = 1.0 - smoothstep(9.0, 19.0, relElev + glacierLineJitter) * 0.55;
     frostZone = smoothstep(0.04, 0.46, iceW) * rockToIceBlend * upperFrostFade;
-    frostVeins = smoothstep(0.76, 0.89, sharpCrack) * smoothstep(0.08, 0.42, iceW) * rockToIceBlend * upperFrostFade;
+    float seamVeinGate = smoothstep(0.18, 0.44, rockEdgeSignal) * (1.0 - smoothstep(0.50, 0.62, rockEdgeSignal));
+    frostVeins = smoothstep(0.74, 0.90, sharpCrack) * smoothstep(0.35, 0.78, vertRidge) * seamVeinGate * rockToIceBlend * upperFrostFade;
     frostLedge = smoothstep(0.56, 0.76, strataLock) * smoothstep(0.28, 0.62, terrainNy) * max(frostZone, highFlankFactor * smoothstep(0.12, 0.45, iceW) * 0.85);
     rockIceOverlapShadow = smoothstep(0.38, 0.445, rockEdgeSignal) * (1.0 - rockInterfingerIce) * rockToIceBlend;
     iceSeamLip = smoothstep(0.46, 0.50, rockEdgeSignal) * (1.0 - smoothstep(0.52, 0.60, rockEdgeSignal)) * rockToIceBlend;
+
+    float collarBand = smoothstep(0.32, 0.43, rockEdgeSignal) * (1.0 - smoothstep(0.47, 0.56, rockEdgeSignal));
+    float collarSlope = smoothstep(0.16, 0.54, terrainNy + (strataLock - 0.5) * 0.22);
+    float collarBreakup = 0.48 * colVal + 0.30 * rimJag1.x + 0.22 * strataLock;
+    float collarRaw = collarBand * (0.30 + 0.70 * collarSlope) * (0.18 + 1.10 * collarBreakup) * rockToIceBlend;
+    snowCollar = smoothstep(0.52, 0.60, collarRaw);
+    float collarUnderBand = smoothstep(0.45, 0.51, rockEdgeSignal) * (1.0 - smoothstep(0.55, 0.66, rockEdgeSignal));
+    collarUndercut = collarUnderBand * smoothstep(0.28, 0.58, collarBreakup) * (0.35 + 0.65 * collarSlope) * rockToIceBlend;
   }
 
   fragCrevasseIce = mix(snowLipIce, rockInterfingerIce, rockToIceBlend);
   corniceUndercut *= (1.0 - rockToIceBlend);
+  corniceUndercut = max(corniceUndercut, collarUndercut * 0.85);
 }
 
 float snowLipRockSuppress = 1.0 - smoothstep(0.02, 0.20, max(fragCrevasseIce, snowLipBase));
 float rockSeamKeep = 1.0 - fragCrevasseIce;
 float fragCliffRock = baseCliffRock * mix(snowLipRockSuppress, rockSeamKeep, rockToIceBlend);
+if (snowCollar > 0.005) {
+  float collarKeep = 1.0 - snowCollar;
+  fragCliffRock *= collarKeep;
+  fragCrevasseIce *= collarKeep;
+}
 
 vec3 rockAlbedo = mix(uCliffColor, uCliffColor * vec3(0.86, 0.96, 1.12), 0.35);
 vec3 triRockGrad = vec3(0.0);
@@ -808,7 +825,7 @@ if (fragCliffRock > 0.01) {
     rockAlbedo = mix(rockAlbedo, glaciatedSlate, frostZone * 0.75);
     float cleftDepthShade = smoothstep(0.42, 0.92, iceW) * highFlankFactor * 0.24;
     rockAlbedo *= (1.0 - cleftDepthShade) * (1.0 - rockIceOverlapShadow * 0.34);
-    float rimeAmt = clamp(frostVeins * 0.58 + frostLedge * 0.54, 0.0, 0.80);
+    float rimeAmt = clamp(frostVeins * 0.36 + frostLedge * 0.52, 0.0, 0.76);
     vec3 frostCol = mix(vec3(0.56, 0.82, 0.98), vec3(0.84, 0.92, 0.99), highFlankFactor * 0.65);
     rockAlbedo = mix(rockAlbedo, frostCol, rimeAmt);
   }
@@ -879,7 +896,7 @@ if (fragCrevasseIce > 0.01) {
 }
 
 float snowMask = 1.0 - fragCliffRock;
-float pisteIceW = iceW * (1.0 - fragCrevasseIce);
+float pisteIceW = iceW * (1.0 - fragCrevasseIce) * (1.0 - smoothstep(0.02, 0.20, crevasseRaw));
 float snowSlopeFade = smoothstep(0.66, 0.82, terrainNy);
 float snowRelief = 0.0;
 vec3 snowTroughTint = mix(uShadowSnowTint, vec3(0.74, 0.88, 1.0), 0.35);
@@ -890,6 +907,9 @@ float worldPixStep = max(length(dFdx(pWorld)), length(dFdy(pWorld)));
 float bankCoolMix = (1.0 - smoothstep(0.22, 0.82, pisteW)) * (1.0 - pisteIceW) * snowMask;
 vec3 bankPastelTint = mix(mix(uShadowSnowTint, vec3(0.84, 0.93, 1.0), 0.52), uShadowSnowTint, uNightProgress * 0.45);
 diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * bankPastelTint, bankCoolMix * 0.24);
+if (snowCollar > 0.005) {
+  diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, vec3(0.95, 0.98, 1.0), 0.35), snowCollar);
+}
 
 // A. Macro wind-sculpted storybook snowdrifts (0.0625 cycles/m, domain-warped, visible out to 220m)
 float macroFade = (1.0 - smoothstep(110.0, 220.0, viewDist))
@@ -1161,7 +1181,7 @@ outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
 #include <opaque_fragment>`,
         );
     };
-    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v10';
+    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v11';
   };
 
   const terrainMaterial = new THREE.MeshToonMaterial({

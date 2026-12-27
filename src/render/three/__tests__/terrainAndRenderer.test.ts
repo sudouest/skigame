@@ -1974,8 +1974,8 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v10 shading + triplanar cliffs + elevation-aware interfingering rock-to-ice crevasse walls + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v10');
+    // Fragment morph-band seam blending + high-craft storybook cel snow v11 shading + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v11');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
@@ -2030,6 +2030,10 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(expandedFrag).toContain('float highWallFingerOpen =');
     expect(expandedFrag).toContain('float cleftDepthShade =');
     expect(expandedFrag).toContain('float highIceSnowCrust =');
+    expect(expandedFrag).toContain('float snowCollar =');
+    expect(expandedFrag).toContain('float collarUndercut =');
+    expect(expandedFrag).toContain('float collarSlope =');
+    expect(expandedFrag).toContain('float collarBreakup =');
     expect(expandedFrag).toContain(
       'float snowLipRockSuppress = 1.0 - smoothstep(0.02, 0.20, max(fragCrevasseIce, snowLipBase));',
     );
