@@ -154,59 +154,10 @@ export function resolveQaFeaturePreset(
   return FEATURE_ALIASES[key] ?? null;
 }
 
-export type QaCameraPresetId = 'chase' | 'overview' | 'side' | 'abutment' | 'under';
-
-export interface QaCameraPresetSpec {
-  readonly id: QaCameraPresetId;
-  readonly label: string;
-  readonly title: string;
-}
-
-export const QA_CAMERA_PRESETS: readonly QaCameraPresetSpec[] = [
-  { id: 'chase', label: 'Chase', title: 'Normal chase camera [Shift+C]' },
-  { id: 'overview', label: '3/4', title: 'Elevated 3/4 canyon overview [C]' },
-  { id: 'side', label: 'Side', title: 'Side arch elevation profile [C]' },
-  { id: 'abutment', label: 'Lip', title: 'Entry abutment & apron close-up [C]' },
-  { id: 'under', label: 'Under', title: 'Gorge-floor underside vault view [C]' },
-];
-
-const CAMERA_ALIASES: Readonly<Record<string, QaCameraPresetId>> = {
-  chase: 'chase',
-  overview: 'overview',
-  '3/4': 'overview',
-  '34': 'overview',
-  side: 'side',
-  arch: 'side',
-  profile: 'side',
-  abutment: 'abutment',
-  lip: 'abutment',
-  closeup: 'abutment',
-  under: 'under',
-  underside: 'under',
-  gorge: 'under',
-};
-
-export function nextQaCameraPreset(current: QaCameraPresetId): QaCameraPresetId {
-  for (let i = 0; i < QA_CAMERA_PRESETS.length; i++) {
-    if (QA_CAMERA_PRESETS[i]!.id === current) {
-      return QA_CAMERA_PRESETS[(i + 1) % QA_CAMERA_PRESETS.length]!.id;
-    }
-  }
-  return 'chase';
-}
-
-export function resolveQaCameraPreset(
-  raw: string | null | undefined,
-): QaCameraPresetId | null {
-  if (!raw) return null;
-  const key = raw.trim().toLowerCase();
-  return CAMERA_ALIASES[key] ?? null;
-}
-
 export interface QaBootParams {
   readonly feature: QaFeaturePresetId | null;
   readonly stage: string | null;
-  readonly camera: QaCameraPresetId | null;
+  readonly inspect: boolean;
   readonly tod: number | null;
   readonly blizzard: boolean | null;
   readonly debug: boolean | null;
@@ -225,14 +176,14 @@ function parseBoolFlag(raw: string | null): boolean | null {
 
 /**
  * Parses URL deep-link query parameters for instant visual QA boots
- * (e.g. `?feature=bridge&stage=sunny-blue&cam=side&tod=0.58&blizzard=1&debug=1&seed=3072`).
+ * (e.g. `?feature=bridge&stage=sunny-blue&inspect=1&tod=0.58&blizzard=1&debug=1&seed=3072`).
  */
 export function parseQaBootParams(search: string): QaBootParams {
   if (!search) {
     return {
       feature: null,
       stage: null,
-      camera: null,
+      inspect: false,
       tod: null,
       blizzard: null,
       debug: null,
@@ -252,7 +203,11 @@ export function parseQaBootParams(search: string): QaBootParams {
       ? rawStage
       : null;
 
-  const camera = resolveQaCameraPreset(params.get('cam') ?? params.get('camera'));
+  const inspectFlag = parseBoolFlag(params.get('inspect'));
+  const rawCam = (params.get('cam') ?? params.get('camera'))?.trim().toLowerCase() ?? null;
+  const inspect =
+    inspectFlag === true ||
+    (inspectFlag === null && (rawCam === 'inspect' || rawCam === '1' || rawCam === 'true'));
 
   let tod: number | null = null;
   const rawTod = params.get('tod');
@@ -281,7 +236,7 @@ export function parseQaBootParams(search: string): QaBootParams {
   const hasAny =
     feature !== null ||
     stage !== null ||
-    camera !== null ||
+    inspect ||
     tod !== null ||
     blizzard !== null ||
     debug !== null ||
@@ -291,7 +246,7 @@ export function parseQaBootParams(search: string): QaBootParams {
   return {
     feature,
     stage,
-    camera,
+    inspect,
     tod,
     blizzard,
     debug,

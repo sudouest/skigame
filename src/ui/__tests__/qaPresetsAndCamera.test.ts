@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../core/eventBus';
-import { QaInspectCamera, type InspectPointerTarget } from '../../qaInspectCamera';
+import {
+  QaInspectCamera,
+  type InspectKeyboardTarget,
+  type InspectPointerTarget,
+} from '../../qaInspectCamera';
 import { DebugOverlay3D } from '../../render/three/debugOverlay';
 import { GraphicsTracker } from '../../render/three/graphicsTracker';
 import { GraphicsUtils } from '../../render/three/graphicsUtils';
@@ -16,14 +20,11 @@ import { SkiSimulation } from '../../sim/skiSimulation';
 import { createStubEntityPools, createStubSimState } from '../../test/simTestFixtures';
 import {
   getQaFeaturePreset,
-  nextQaCameraPreset,
   parseQaBootParams,
-  QA_CAMERA_PRESETS,
-  resolveQaCameraPreset,
   resolveQaFeaturePreset,
 } from '../qaPresets';
 
-class MockCaptureTarget implements InspectPointerTarget {
+class MockCaptureTarget implements InspectPointerTarget, InspectKeyboardTarget {
   private readonly listeners = new Map<
     string,
     Array<{ fn: (ev: unknown) => void; capture: boolean }>
@@ -123,7 +124,7 @@ function createBridgeSim(seed = 3072): SkiSimulation {
 }
 
 describe('qaPresets & URL boot params', () => {
-  it('resolves feature and camera preset aliases case-insensitively and cycles camera presets', () => {
+  it('resolves feature preset aliases case-insensitively', () => {
     expect(resolveQaFeaturePreset('bridge')).toBe('snowBridge');
     expect(resolveQaFeaturePreset('SNOW-BRIDGE')).toBe('snowBridge');
     expect(resolveQaFeaturePreset('snowBridge')).toBe('snowBridge');
@@ -139,39 +140,20 @@ describe('qaPresets & URL boot params', () => {
     expect(resolveQaFeaturePreset('none')).toBe('none');
     expect(resolveQaFeaturePreset('unknown')).toBeNull();
     expect(resolveQaFeaturePreset('')).toBeNull();
-
-    expect(resolveQaCameraPreset('chase')).toBe('chase');
-    expect(resolveQaCameraPreset('3/4')).toBe('overview');
-    expect(resolveQaCameraPreset('34')).toBe('overview');
-    expect(resolveQaCameraPreset('OVERVIEW')).toBe('overview');
-    expect(resolveQaCameraPreset('arch')).toBe('side');
-    expect(resolveQaCameraPreset('profile')).toBe('side');
-    expect(resolveQaCameraPreset('lip')).toBe('abutment');
-    expect(resolveQaCameraPreset('closeup')).toBe('abutment');
-    expect(resolveQaCameraPreset('gorge')).toBe('under');
-    expect(resolveQaCameraPreset('underside')).toBe('under');
-    expect(resolveQaCameraPreset('nope')).toBeNull();
-
-    const cycled: string[] = [];
-    let cur = QA_CAMERA_PRESETS[0]!.id;
-    for (let i = 0; i < QA_CAMERA_PRESETS.length; i++) {
-      cur = nextQaCameraPreset(cur);
-      cycled.push(cur);
-    }
-    expect(cycled).toEqual(['overview', 'side', 'abutment', 'under', 'chase']);
   });
 
-  it('parses valid URL boot params, clamps tod, rejects invalid stages/seeds, and flags hasAny', () => {
+  it('parses valid URL boot params including inspect flag, clamps tod, rejects invalid stages/seeds, and flags hasAny', () => {
     expect(parseQaBootParams('').hasAny).toBe(false);
+    expect(parseQaBootParams('').inspect).toBe(false);
     expect(parseQaBootParams('?foo=bar').hasAny).toBe(false);
 
     const parsed = parseQaBootParams(
-      '?feature=bridge&stage=granite-gorge&cam=side&tod=0.58&blizzard=1&debug=true&seed=3072&qa=open',
+      '?feature=bridge&stage=granite-gorge&inspect=1&tod=0.58&blizzard=1&debug=true&seed=3072&qa=open',
     );
     expect(parsed).toEqual({
       feature: 'snowBridge',
       stage: 'granite-gorge',
-      camera: 'side',
+      inspect: true,
       tod: 0.58,
       blizzard: true,
       debug: true,
@@ -182,69 +164,95 @@ describe('qaPresets & URL boot params', () => {
 
     const clamped = parseQaBootParams('?tod=2.5&blizzard=0&debug=false&stage=goal-basin&seed=1.5');
     expect(clamped.tod).toBe(1);
+    expect(clamped.inspect).toBe(false);
     expect(clamped.blizzard).toBe(false);
     expect(clamped.debug).toBe(false);
     expect(clamped.stage).toBeNull();
     expect(clamped.seed).toBeNull();
     expect(clamped.hasAny).toBe(true);
 
-    const negTod = parseQaBootParams('?tod=-0.4&camera=under');
+    const negTod = parseQaBootParams('?tod=-0.4&cam=inspect');
     expect(negTod.tod).toBe(0);
-    expect(negTod.camera).toBe('under');
+    expect(negTod.inspect).toBe(true);
+    expect(parseQaBootParams('?inspect=true').inspect).toBe(true);
+    expect(parseQaBootParams('?inspect=0&cam=inspect').inspect).toBe(false);
   });
 });
 
 describe('QaInspectCamera', () => {
-  it('anchors all presets to the snow bridge deck, keeps under above gorge floor, and clears on chase', () => {
+  it('enters seamlessly at live gameplay camera without FOV override, resets view, and clears on exit', () => {
     const sim = createBridgeSim();
     const cam = new QaInspectCamera();
     const renderer = makeMockRenderer();
     const st = sim.getState();
 
-    expect(st.entities.decks.count).toBeGreaterThan(0);
-    const deckY = st.entities.decks.posY[0]!;
+    expect(cam.isActive).toBe(false);
+    cam.enter(st, renderer);
+    expect(cam.isActive).toBe(true);
+    expect(renderer.setCameraOverride).toHaveBeenCalledTimes(1);
 
-    for (const preset of ['overview', 'side', 'abutment', 'under'] as const) {
-      cam.setPreset(preset, st, renderer);
-      expect(cam.currentPreset).toBe(preset);
-      expect(renderer.setCameraOverride).toHaveBeenCalled();
-      const pose = renderer.getActive()!;
-      expect(Number.isFinite(pose.posX)).toBe(true);
-      expect(Number.isFinite(pose.posY)).toBe(true);
-      expect(Number.isFinite(pose.posZ)).toBe(true);
-      expect(Number.isFinite(pose.lookAtX)).toBe(true);
-      expect(Number.isFinite(pose.lookAtY)).toBe(true);
-      expect(Number.isFinite(pose.lookAtZ)).toBe(true);
+    const entered = { ...renderer.getActive()! };
+    expect(entered.posX).toBeCloseTo(st.currCamera.posX, 4);
+    expect(entered.posY).toBeCloseTo(st.currCamera.posY, 4);
+    expect(entered.posZ).toBeCloseTo(st.currCamera.posZ, 4);
+    expect(entered.lookAtX).toBeCloseTo(st.currCamera.lookAtX, 4);
+    expect(entered.lookAtY).toBeCloseTo(st.currCamera.lookAtY, 4);
+    expect(entered.lookAtZ).toBeCloseTo(st.currCamera.lookAtZ, 4);
+    expect(entered.fovDeg).toBeUndefined();
 
-      if (preset === 'under') {
-        expect(pose.posY).toBeLessThan(deckY);
-        const gorgeFloorY = st.mountainField.evaluateHeight(pose.posX, pose.posZ);
-        expect(pose.posY).toBeGreaterThan(gorgeFloorY + 1.0);
-      }
-    }
+    // Move camera via orbit and fly, then resetView restores exact live camera pose
+    const target = new MockCaptureTarget();
+    const kb = new MockCaptureTarget();
+    cam.attach(target, kb);
+    target.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 200, clientY: 200 });
+    target.dispatch('pointermove', { pointerId: 1, button: 0, clientX: 320, clientY: 140 });
+    target.dispatch('pointerup', { pointerId: 1, button: 0, clientX: 320, clientY: 140 });
+    kb.dispatch('keydown', { code: 'KeyW', key: 'w' });
+    cam.sync(st, renderer, 0.05);
+    kb.dispatch('keyup', { code: 'KeyW', key: 'w' });
 
-    cam.setPreset('chase', st, renderer);
-    expect(cam.currentPreset).toBe('chase');
+    const moved = renderer.getActive()!;
+    expect(Math.hypot(moved.posX - entered.posX, moved.posZ - entered.posZ)).toBeGreaterThan(0.5);
+
+    cam.resetView(st, renderer);
+    const resetPose = renderer.getActive()!;
+    expect(resetPose.posX).toBeCloseTo(entered.posX, 4);
+    expect(resetPose.posY).toBeCloseTo(entered.posY, 4);
+    expect(resetPose.posZ).toBeCloseTo(entered.posZ, 4);
+    expect(resetPose.lookAtX).toBeCloseTo(entered.lookAtX, 4);
+    expect(resetPose.lookAtY).toBeCloseTo(entered.lookAtY, 4);
+    expect(resetPose.lookAtZ).toBeCloseTo(entered.lookAtZ, 4);
+
+    cam.exit(renderer);
+    expect(cam.isActive).toBe(false);
     expect(renderer.clearCameraOverride).toHaveBeenCalledTimes(1);
     expect(renderer.getActive()).toBeNull();
 
+    cam.detach();
     sim.dispose();
   });
 
-  it('handles orbit, pan, wheel zoom clamping, pinch zoom, and UI-safe capture-phase event isolation', () => {
+  it('handles orbit, pan, wheel zoom [1.5, 160], simultaneous 2-finger pinch+pan, and UI pass-through', () => {
     const sim = createBridgeSim();
     const cam = new QaInspectCamera();
     const renderer = makeMockRenderer();
     const target = new MockCaptureTarget();
-    cam.attach(target);
+    const kb = new MockCaptureTarget();
+    cam.attach(target, kb);
     const st = sim.getState();
 
-    // While in chase mode, pointer events must pass straight through untouched
-    const chaseStop = vi.fn();
-    target.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100, stopPropagation: chaseStop });
-    expect(chaseStop).not.toHaveBeenCalled();
+    // While inactive, pointer events pass straight through untouched
+    const inactiveStop = vi.fn();
+    target.dispatch('pointerdown', {
+      pointerId: 1,
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+      stopPropagation: inactiveStop,
+    });
+    expect(inactiveStop).not.toHaveBeenCalled();
 
-    cam.setPreset('side', st, renderer);
+    cam.enter(st, renderer);
     const initial = { ...renderer.getActive()! };
 
     // Events targeting data-input-ignore="true" UI elements must NOT be swallowed
@@ -280,7 +288,21 @@ describe('QaInspectCamera', () => {
     const panned = { ...renderer.getActive()! };
     expect(
       Math.hypot(panned.lookAtX - orbited.lookAtX, panned.lookAtY - orbited.lookAtY, panned.lookAtZ - orbited.lookAtZ),
-    ).toBeGreaterThan(0.2);
+    ).toBeGreaterThan(0.1);
+
+    // Middle-drag pans target
+    target.dispatch('pointerdown', { pointerId: 4, button: 1, clientX: 150, clientY: 150 });
+    target.dispatch('pointermove', { pointerId: 4, button: 1, clientX: 200, clientY: 180 });
+    target.dispatch('pointerup', { pointerId: 4, button: 1, clientX: 200, clientY: 180 });
+    cam.sync(st, renderer);
+    const middlePanned = { ...renderer.getActive()! };
+    expect(
+      Math.hypot(
+        middlePanned.lookAtX - panned.lookAtX,
+        middlePanned.lookAtY - panned.lookAtY,
+        middlePanned.lookAtZ - panned.lookAtZ,
+      ),
+    ).toBeGreaterThan(0.1);
 
     // Shift+left-drag also pans target
     target.dispatch('pointerdown', { pointerId: 3, button: 0, shiftKey: true, clientX: 100, clientY: 100 });
@@ -290,15 +312,15 @@ describe('QaInspectCamera', () => {
     const shiftPanned = { ...renderer.getActive()! };
     expect(
       Math.hypot(
-        shiftPanned.lookAtX - panned.lookAtX,
-        shiftPanned.lookAtY - panned.lookAtY,
-        shiftPanned.lookAtZ - panned.lookAtZ,
+        shiftPanned.lookAtX - middlePanned.lookAtX,
+        shiftPanned.lookAtY - middlePanned.lookAtY,
+        shiftPanned.lookAtZ - middlePanned.lookAtZ,
       ),
     ).toBeGreaterThan(0.1);
 
-    // Wheel zoom clamps cleanly within [4, 90] m
+    // Wheel zoom clamps cleanly within [1.5, 160] m
     const wheelPrevent = vi.fn();
-    target.dispatch('wheel', { deltaY: -10000, preventDefault: wheelPrevent });
+    target.dispatch('wheel', { deltaY: -20000, preventDefault: wheelPrevent });
     expect(wheelPrevent).toHaveBeenCalled();
     cam.sync(st, renderer);
     const zoomedIn = renderer.getActive()!;
@@ -308,9 +330,9 @@ describe('QaInspectCamera', () => {
         zoomedIn.posY - zoomedIn.lookAtY,
         zoomedIn.posZ - zoomedIn.lookAtZ,
       ),
-    ).toBeCloseTo(4.0, 2);
+    ).toBeCloseTo(1.5, 2);
 
-    target.dispatch('wheel', { deltaY: 10000, preventDefault: wheelPrevent });
+    target.dispatch('wheel', { deltaY: 20000, preventDefault: wheelPrevent });
     cam.sync(st, renderer);
     const zoomedOut = renderer.getActive()!;
     expect(
@@ -319,11 +341,11 @@ describe('QaInspectCamera', () => {
         zoomedOut.posY - zoomedOut.lookAtY,
         zoomedOut.posZ - zoomedOut.lookAtZ,
       ),
-    ).toBeCloseTo(90.0, 2);
+    ).toBeCloseTo(160.0, 2);
 
-    // 2-pointer pinch zoom reduces distance when pointers move apart
-    cam.setPreset('side', st, renderer);
-    const beforePinch = renderer.getActive()!;
+    // 2-finger pinch zoom + simultaneous pan
+    cam.resetView(st, renderer);
+    const beforePinch = { ...renderer.getActive()! };
     const distBefore = Math.hypot(
       beforePinch.posX - beforePinch.lookAtX,
       beforePinch.posY - beforePinch.lookAtY,
@@ -331,9 +353,11 @@ describe('QaInspectCamera', () => {
     );
     target.dispatch('pointerdown', { pointerId: 10, button: 0, clientX: 100, clientY: 100 });
     target.dispatch('pointerdown', { pointerId: 11, button: 0, clientX: 200, clientY: 100 });
-    target.dispatch('pointermove', { pointerId: 11, button: 0, clientX: 300, clientY: 100 });
-    target.dispatch('pointerup', { pointerId: 10, button: 0, clientX: 100, clientY: 100 });
-    target.dispatch('pointerup', { pointerId: 11, button: 0, clientX: 300, clientY: 100 });
+    // Move both fingers right (+40) and spread apart (width 100 -> 200)
+    target.dispatch('pointermove', { pointerId: 10, button: 0, clientX: 90, clientY: 100 });
+    target.dispatch('pointermove', { pointerId: 11, button: 0, clientX: 290, clientY: 100 });
+    target.dispatch('pointerup', { pointerId: 10, button: 0, clientX: 90, clientY: 100 });
+    target.dispatch('pointerup', { pointerId: 11, button: 0, clientX: 290, clientY: 100 });
     cam.sync(st, renderer);
     const afterPinch = renderer.getActive()!;
     const distAfter = Math.hypot(
@@ -342,50 +366,148 @@ describe('QaInspectCamera', () => {
       afterPinch.posZ - afterPinch.lookAtZ,
     );
     expect(distAfter).toBeCloseTo(distBefore * 0.5, 1);
+    expect(
+      Math.hypot(
+        afterPinch.lookAtX - beforePinch.lookAtX,
+        afterPinch.lookAtY - beforePinch.lookAtY,
+        afterPinch.lookAtZ - beforePinch.lookAtZ,
+      ),
+    ).toBeGreaterThan(0.05);
 
     cam.detach();
     expect(target.totalListenerCount()).toBe(0);
+    expect(kb.totalListenerCount()).toBe(0);
     sim.dispose();
   });
 
-  it('shifts target across WORLD_REBASED, re-anchors on worldGeneration change, and falls back to skier without decks', () => {
+  it('supports WASD/Arrows/Q/E/Shift keyboard free-fly, blocks propagation, respects editable targets, and clears inputs', () => {
+    const cam = new QaInspectCamera();
+    const renderer = makeMockRenderer();
+    const target = new MockCaptureTarget();
+    const kb = new MockCaptureTarget();
+    cam.attach(target, kb);
+
+    const st = createStubSimState({
+      worldGeneration: 1,
+      rebase: { rebaseCount: 0, offsetX: 0, offsetY: 0, offsetZ: 0 },
+      currCamera: { posX: 0, posY: 8, posZ: 12, lookAtX: 0, lookAtY: 2, lookAtZ: 0 },
+    });
+
+    // While inactive, key events pass through untouched
+    const inactiveStop = vi.fn();
+    kb.dispatch('keydown', { code: 'KeyW', key: 'w', stopPropagation: inactiveStop });
+    expect(inactiveStop).not.toHaveBeenCalled();
+
+    cam.enter(st, renderer);
+    const start = { ...renderer.getActive()! };
+
+    // Editable targets and modifier combos pass through
+    const editStop = vi.fn();
+    kb.dispatch('keydown', { code: 'KeyW', key: 'w', target: { tagName: 'INPUT' }, stopPropagation: editStop });
+    kb.dispatch('keydown', { code: 'KeyD', key: 'd', ctrlKey: true, stopPropagation: editStop });
+    expect(editStop).not.toHaveBeenCalled();
+
+    // Forward fly (KeyW) moves both camera and lookAt together and stops propagation
+    const moveStop = vi.fn();
+    const movePrevent = vi.fn();
+    kb.dispatch('keydown', { code: 'KeyW', key: 'w', stopPropagation: moveStop, preventDefault: movePrevent });
+    expect(moveStop).toHaveBeenCalledTimes(1);
+    expect(movePrevent).toHaveBeenCalledTimes(1);
+    cam.sync(st, renderer, 0.1);
+    const afterFwd = { ...renderer.getActive()! };
+    expect(afterFwd.lookAtZ).toBeLessThan(start.lookAtZ - 0.5);
+    expect(afterFwd.posZ).toBeLessThan(start.posZ - 0.5);
+
+    // Fast boost (ShiftLeft) increases speed noticeably
+    kb.dispatch('keydown', { code: 'ShiftLeft', key: 'Shift' });
+    cam.sync(st, renderer, 0.1);
+    const afterFast = { ...renderer.getActive()! };
+    const normDelta = Math.hypot(
+      afterFwd.lookAtX - start.lookAtX,
+      afterFwd.lookAtY - start.lookAtY,
+      afterFwd.lookAtZ - start.lookAtZ,
+    );
+    const fastDelta = Math.hypot(
+      afterFast.lookAtX - afterFwd.lookAtX,
+      afterFast.lookAtY - afterFwd.lookAtY,
+      afterFast.lookAtZ - afterFwd.lookAtZ,
+    );
+    expect(fastDelta).toBeGreaterThan(normDelta * 2.0);
+    kb.dispatch('keyup', { code: 'ShiftLeft', key: 'Shift' });
+    kb.dispatch('keyup', { code: 'KeyW', key: 'w' });
+
+    // Up/Down (KeyE / KeyQ) and Strafe (ArrowRight / KeyA)
+    kb.dispatch('keydown', { code: 'KeyE', key: 'e' });
+    cam.sync(st, renderer, 0.05);
+    const afterUp = { ...renderer.getActive()! };
+    expect(afterUp.lookAtY).toBeGreaterThan(afterFast.lookAtY + 0.3);
+    kb.dispatch('keyup', { code: 'KeyE', key: 'e' });
+
+    kb.dispatch('keydown', { code: 'KeyQ', key: 'q' });
+    cam.sync(st, renderer, 0.05);
+    const afterDown = { ...renderer.getActive()! };
+    expect(afterDown.lookAtY).toBeLessThan(afterUp.lookAtY - 0.3);
+    kb.dispatch('keyup', { code: 'KeyQ', key: 'q' });
+
+    kb.dispatch('keydown', { code: 'ArrowRight', key: 'ArrowRight' });
+    cam.sync(st, renderer, 0.05);
+    const afterRight = { ...renderer.getActive()! };
+    expect(afterRight.lookAtX).toBeGreaterThan(afterDown.lookAtX + 0.3);
+
+    // clearInputs() halts motion immediately
+    cam.clearInputs();
+    cam.sync(st, renderer, 0.1);
+    const afterClear = renderer.getActive()!;
+    expect(afterClear.lookAtX).toBeCloseTo(afterRight.lookAtX, 5);
+    expect(afterClear.lookAtY).toBeCloseTo(afterRight.lookAtY, 5);
+    expect(afterClear.lookAtZ).toBeCloseTo(afterRight.lookAtZ, 5);
+
+    cam.detach();
+    expect(target.totalListenerCount()).toBe(0);
+    expect(kb.totalListenerCount()).toBe(0);
+  });
+
+  it('shifts target across WORLD_REBASED and re-anchors on worldGeneration change', () => {
     const cam = new QaInspectCamera();
     const renderer = makeMockRenderer();
 
     const baseState = createStubSimState({
       worldGeneration: 1,
-      rebase: { rebaseCount: 0, offsetX: 0, offsetY: 0, offsetZ: 0 },
+      rebase: { rebaseCount: 0, offsetX: 0, offsetZ: 0, offsetY: 0 },
+      currCamera: { posX: 2, posY: 11, posZ: 2, lookAtX: 2, lookAtY: 5, lookAtZ: -10 },
       currSkier: { posX: 2, posY: 5, posZ: -10, headingRad: 0 },
       entities: createStubEntityPools(),
     });
-    cam.setPreset('overview', baseState, renderer);
-    const anchoredSkier = { ...renderer.getActive()! };
-    expect(anchoredSkier.lookAtX).toBeCloseTo(2, 5);
-    expect(anchoredSkier.lookAtY).toBeCloseTo(6, 5);
-    expect(anchoredSkier.lookAtZ).toBeCloseTo(-10, 5);
+    cam.enter(baseState, renderer);
+    const anchored = { ...renderer.getActive()! };
+    expect(anchored.lookAtX).toBeCloseTo(2, 5);
+    expect(anchored.lookAtY).toBeCloseTo(5, 5);
+    expect(anchored.lookAtZ).toBeCloseTo(-10, 5);
 
     const rebasedState = createStubSimState({
       worldGeneration: 1,
       rebase: { rebaseCount: 1, offsetX: 10, offsetY: -4, offsetZ: -20 },
+      currCamera: { posX: -8, posY: 15, posZ: 22, lookAtX: -8, lookAtY: 9, lookAtZ: 10 },
       currSkier: { posX: -8, posY: 9, posZ: 10, headingRad: 0 },
       entities: createStubEntityPools(),
     });
     cam.sync(rebasedState, renderer);
     const afterRebase = { ...renderer.getActive()! };
     expect(afterRebase.lookAtX).toBeCloseTo(-8, 5);
-    expect(afterRebase.lookAtY).toBeCloseTo(10, 5);
+    expect(afterRebase.lookAtY).toBeCloseTo(9, 5);
     expect(afterRebase.lookAtZ).toBeCloseTo(10, 5);
 
     const newWorldState = createStubSimState({
       worldGeneration: 2,
       rebase: { rebaseCount: 0, offsetX: 0, offsetY: 0, offsetZ: 0 },
+      currCamera: { posX: 50, posY: 18, posZ: -28, lookAtX: 50, lookAtY: 12, lookAtZ: -40 },
       currSkier: { posX: 50, posY: 12, posZ: -40, headingRad: 0 },
       entities: createStubEntityPools(),
     });
     cam.sync(newWorldState, renderer);
     const reanchored = renderer.getActive()!;
     expect(reanchored.lookAtX).toBeCloseTo(50, 5);
-    expect(reanchored.lookAtY).toBeCloseTo(13, 5);
+    expect(reanchored.lookAtY).toBeCloseTo(12, 5);
     expect(reanchored.lookAtZ).toBeCloseTo(-40, 5);
   });
 });

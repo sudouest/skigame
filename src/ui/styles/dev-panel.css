@@ -36,6 +36,12 @@
   background: var(--sg-paper-bright);
 }
 
+.sg-dev-toggle[data-inspect='true'] {
+  background: var(--sg-steer-pine);
+  border-color: #244731;
+  color: #FFFFFF;
+}
+
 .sg-dev-card {
   width: min(272px, calc(100vw - 24px));
   max-height: calc(100dvh - 88px);
@@ -131,6 +137,9 @@
 .sg-dev-feature-row { display: flex; align-items: center; gap: 6px; }
 .sg-dev-feature-row .sg-dev-select { flex: 1; min-width: 0; }
 .sg-dev-reset-feature-btn { flex: 0 0 auto; padding: 5px 8px; }
+.sg-dev-inspect-row { display: flex; align-items: center; gap: 6px; }
+.sg-dev-inspect-btn { flex: 1; font-weight: 800; }
+.sg-dev-inspect-reset-btn { flex: 0 0 auto; padding: 5px 8px; }
 .sg-dev-seg { display: flex; gap: 4px; }
 .sg-dev-speed-row { display: flex; gap: 4px; align-items: stretch; }
 .sg-dev-speed-row .sg-dev-seg { flex: 1; }

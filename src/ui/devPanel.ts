@@ -18,13 +18,7 @@ import {
   setInputIgnore,
   type SegmentedButtonHandle,
 } from './domUtils';
-import {
-  nextQaCameraPreset,
-  QA_CAMERA_PRESETS,
-  QA_FEATURE_PRESETS,
-  type QaCameraPresetId,
-  type QaFeaturePresetId,
-} from './qaPresets';
+import { QA_FEATURE_PRESETS, type QaFeaturePresetId } from './qaPresets';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import {
   getDefaultStorage,
@@ -114,7 +108,8 @@ export interface DevPanelCallbacks {
   onStepSingleTick(): void;
   onSelectFeature?(featureId: QaFeaturePresetId): void;
   onResetFeature?(): void;
-  onSelectCameraPreset?(preset: QaCameraPresetId): void;
+  onToggleInspectMode?(): void;
+  onResetInspectCamera?(): void;
   onDisableDevMode?(): void;
   onResetSavedState?(): void;
   onSelectCampaignLevel?(levelNumber: number): void;
@@ -130,7 +125,7 @@ export interface DevPanelUpdateData {
   readonly timeScale: number;
   readonly campaignLevel?: number;
   readonly selectedFeatureId?: QaFeaturePresetId;
-  readonly cameraPreset?: QaCameraPresetId;
+  readonly inspectModeActive?: boolean;
 }
 
 /**
@@ -158,7 +153,8 @@ export class DevPanel {
   private readonly jumpGoalBtn: HTMLButtonElement | null = null;
   private readonly featureSelect: HTMLSelectElement | null = null;
   private readonly resetFeatureBtn: HTMLButtonElement | null = null;
-  private readonly camButtons: SegmentedButtonHandle<QaCameraPresetId>[] = [];
+  private readonly inspectToggleBtn: HTMLButtonElement | null = null;
+  private readonly inspectResetBtn: HTMLButtonElement | null = null;
 
   private open = false;
   private disposed = false;
@@ -168,8 +164,7 @@ export class DevPanel {
   private lastFeatureId: QaFeaturePresetId = 'none';
   private lastAppliedFeatureId: QaFeaturePresetId | '' = '';
   private lastResetFeatureDisabled: boolean | null = null;
-  private lastCameraPreset: QaCameraPresetId = 'chase';
-  private lastAppliedCameraPreset: QaCameraPresetId | '' = '';
+  private lastInspectActive: boolean | null = null;
   private lastStageFlow: TrailForkMode | '' = '';
   private autoTimerChecked = true;
   private lastAutoTimerEnabled: boolean | null = null;
@@ -224,6 +219,16 @@ export class DevPanel {
   private readonly onResetFeatureClick = (): void => {
     this.resetFeatureBtn?.blur?.();
     this.callbacks.onResetFeature?.();
+  };
+
+  private readonly onInspectToggleClick = (): void => {
+    this.inspectToggleBtn?.blur?.();
+    this.callbacks.onToggleInspectMode?.();
+  };
+
+  private readonly onInspectResetClick = (): void => {
+    this.inspectResetBtn?.blur?.();
+    this.callbacks.onResetInspectCamera?.();
   };
 
   private readonly onTimerSwitchClick = (): void => {
@@ -288,11 +293,9 @@ export class DevPanel {
       this.callbacks.onStepSingleTick();
       return;
     }
-    if ((code === 'KeyC' || key === 'c' || key === 'C') && !e.repeat && this.callbacks.onSelectCameraPreset) {
+    if ((code === 'KeyI' || key === 'i' || key === 'I') && !e.repeat && this.callbacks.onToggleInspectMode) {
       e.preventDefault?.();
-      this.callbacks.onSelectCameraPreset(
-        e.shiftKey ? 'chase' : nextQaCameraPreset(this.lastCameraPreset),
-      );
+      this.callbacks.onToggleInspectMode();
       return;
     }
     if (
@@ -413,29 +416,43 @@ export class DevPanel {
     }
 
     let camRow: HTMLDivElement | null = null;
-    if (typeof callbacks.onSelectCameraPreset === 'function') {
+    if (typeof callbacks.onToggleInspectMode === 'function') {
       camRow = createEl(doc, 'div', 'sg-dev-row');
-      const camSeg = createEl(doc, 'div', 'sg-dev-seg');
-      this.camButtons = createSegmentedButtonGroup(
+      const inspectControls = createEl(doc, 'div', 'sg-dev-inspect-row');
+      const inspectBtn = createBtn(
         doc,
-        camSeg,
-        'sg-dev-btn',
-        QA_CAMERA_PRESETS.map((opt) => ({
-          value: opt.id,
-          label: opt.label,
-          dataKey: 'cam',
-          dataValue: opt.id,
-          active: opt.id === 'chase',
-        })),
-        (preset) => this.callbacks.onSelectCameraPreset?.(preset),
+        'sg-dev-btn sg-dev-inspect-btn',
+        'Enter Inspect',
+        this.onInspectToggleClick,
       );
-      for (let i = 0; i < this.camButtons.length; i++) {
-        setAttr(this.camButtons[i]!.btn, 'title', QA_CAMERA_PRESETS[i]!.title);
+      inspectBtn.dataset.active = 'false';
+      setAttr(inspectBtn, 'aria-pressed', 'false');
+      setAttr(inspectBtn, 'title', 'Freeze gameplay & move camera freely [I]');
+      inspectControls.appendChild(inspectBtn);
+      this.inspectToggleBtn = inspectBtn;
+
+      if (typeof callbacks.onResetInspectCamera === 'function') {
+        const resetCamBtn = createBtn(
+          doc,
+          'sg-dev-btn sg-dev-inspect-reset-btn',
+          'Reset View',
+          this.onInspectResetClick,
+        );
+        resetCamBtn.disabled = true;
+        setAttr(resetCamBtn, 'title', 'Reset camera to current gameplay view');
+        inspectControls.appendChild(resetCamBtn);
+        this.inspectResetBtn = resetCamBtn;
       }
+
       camRow.append(
-        createEl(doc, 'span', 'sg-dev-label', 'Inspect Cam'),
-        camSeg,
-        createEl(doc, 'div', 'sg-dev-hint', 'Drag: orbit · Right/Shift-drag: pan · Wheel: zoom · [C]'),
+        createEl(doc, 'span', 'sg-dev-label', 'Inspect Mode'),
+        inspectControls,
+        createEl(
+          doc,
+          'div',
+          'sg-dev-hint',
+          'Drag: orbit · Right/Shift/2-finger: pan · Wheel/pinch: zoom · WASD/QE: fly · [I]',
+        ),
       );
     }
 
@@ -573,16 +590,20 @@ export class DevPanel {
       }
     }
 
-    const cameraPreset = data.cameraPreset ?? 'chase';
-    this.lastCameraPreset = cameraPreset;
-    if (this.camButtons.length > 0 && cameraPreset !== this.lastAppliedCameraPreset) {
-      this.lastAppliedCameraPreset = cameraPreset;
-      for (let i = 0; i < this.camButtons.length; i++) {
-        const entry = this.camButtons[i]!;
-        const activeStr = String(entry.value === cameraPreset);
-        entry.btn.dataset.active = activeStr;
-        setAttr(entry.btn, 'aria-pressed', activeStr);
+    const inspectActive = Boolean(data.inspectModeActive);
+    if (inspectActive !== this.lastInspectActive) {
+      this.lastInspectActive = inspectActive;
+      const activeStr = String(inspectActive);
+      if (this.inspectToggleBtn) {
+        this.inspectToggleBtn.textContent = inspectActive ? 'Exit Inspect' : 'Enter Inspect';
+        this.inspectToggleBtn.dataset.active = activeStr;
+        setAttr(this.inspectToggleBtn, 'aria-pressed', activeStr);
       }
+      if (this.inspectResetBtn) {
+        this.inspectResetBtn.disabled = !inspectActive;
+      }
+      this.toggleBtn.textContent = inspectActive ? 'QA · Inspect' : 'QA';
+      this.toggleBtn.dataset.inspect = activeStr;
     }
 
     if (stageFlow !== this.lastStageFlow) {
@@ -665,6 +686,8 @@ export class DevPanel {
     this.stageSelect.removeEventListener('change', this.onStageChange);
     this.featureSelect?.removeEventListener('change', this.onFeatureChange);
     this.resetFeatureBtn?.removeEventListener('click', this.onResetFeatureClick);
+    this.inspectToggleBtn?.removeEventListener('click', this.onInspectToggleClick);
+    this.inspectResetBtn?.removeEventListener('click', this.onInspectResetClick);
     this.campaignSelect?.removeEventListener('change', this.onCampaignChange);
     this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
@@ -672,7 +695,6 @@ export class DevPanel {
     this.resetSavedBtn?.removeEventListener('click', this.onResetSavedClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);
 
-    disposeSegmentedButtons(this.camButtons);
     disposeSegmentedButtons(this.flowButtons);
     disposeSegmentedButtons(this.speedButtons);
 

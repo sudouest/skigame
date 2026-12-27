@@ -61,7 +61,6 @@ import {
   type MutableLeakCheckStatus,
   type MutableRenderTelemetryStats,
   type OverlayMode,
-  type QaCameraPresetId,
   type QaFeaturePresetId,
   type SavedSteeringPref,
 } from './ui';
@@ -360,9 +359,35 @@ export function mountSkiGame(
     }
   };
 
+  let inspectFrozeTimeScale = false;
+  let preInspectTimeScale = 1;
+
+  const setInspectMode = (active: boolean): void => {
+    if (active && !qaCamera.isActive) {
+      preInspectTimeScale = loop.timeScale;
+      inspectFrozeTimeScale = overlayMode === 'playing' && loop.timeScale > 0;
+      if (inspectFrozeTimeScale) {
+        loop.setTimeScale(0);
+      }
+      input.resetHeldInputs();
+      clearIntent();
+      qaCamera.enter(sim.getState(), renderer);
+      return;
+    }
+    if (!active && qaCamera.isActive) {
+      qaCamera.exit(renderer);
+      if (inspectFrozeTimeScale && loop.timeScale === 0) {
+        loop.setTimeScale(preInspectTimeScale);
+      }
+      inspectFrozeTimeScale = false;
+      input.resetHeldInputs();
+      clearIntent();
+    }
+  };
+
   const clearQaInspect = (): void => {
+    setInspectMode(false);
     activeFeatureId = 'none';
-    qaCamera.setPreset('chase', sim.getState(), renderer);
   };
 
   const launchQaFeature = (featureId: QaFeaturePresetId, stageIdOverride?: string): void => {
@@ -491,6 +516,10 @@ export function mountSkiGame(
   };
 
   const togglePause = (): void => {
+    if (qaCamera.isActive) {
+      setInspectMode(false);
+      return;
+    }
     if (overlayMode === 'playing') {
       pauseRun();
     } else if (overlayMode === 'paused') {
@@ -664,8 +693,11 @@ export function mountSkiGame(
                 launchQaFeature(activeFeatureId, sim.getStartStageId());
               }
             },
-            onSelectCameraPreset: (preset: QaCameraPresetId) => {
-              qaCamera.setPreset(preset, sim.getState(), renderer);
+            onToggleInspectMode: () => {
+              setInspectMode(!qaCamera.isActive);
+            },
+            onResetInspectCamera: () => {
+              qaCamera.resetView(sim.getState(), renderer);
             },
             onSelectStageFlow: (flow: TrailForkMode) => {
               clearQaInspect();
@@ -765,7 +797,7 @@ export function mountSkiGame(
     timeScale: 1,
     campaignLevel: sim.getCurrentCampaignLevel(),
     selectedFeatureId: activeFeatureId as QaFeaturePresetId,
-    cameraPreset: qaCamera.currentPreset,
+    inspectModeActive: qaCamera.isActive,
   };
 
   const syncHudAndDevPanel = (
@@ -795,7 +827,7 @@ export function mountSkiGame(
       devPanelUpdateData.timeScale = loop.timeScale;
       devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
       devPanelUpdateData.selectedFeatureId = activeFeatureId;
-      devPanelUpdateData.cameraPreset = qaCamera.currentPreset;
+      devPanelUpdateData.inspectModeActive = qaCamera.isActive;
       devPanel.update(devPanelUpdateData);
     }
   };
@@ -809,7 +841,8 @@ export function mountSkiGame(
     onBeforeFrame: (rawDtSec: number) => {
       lastRawDtSec = rawDtSec;
       const simStateBeforeInput = sim.getState();
-      const isActivelyPlaying = overlayMode === 'playing' && !simStateBeforeInput.paused;
+      const isActivelyPlaying =
+        overlayMode === 'playing' && !simStateBeforeInput.paused && !qaCamera.isActive;
       input.sampleFrameInto(inputFrame, isActivelyPlaying);
       if (inputFrame.lastInputSource !== 'none') {
         lastInputSource = inputFrame.lastInputSource;
@@ -859,7 +892,7 @@ export function mountSkiGame(
         setPlaybackState('gameover');
       }
 
-      if (overlayMode !== 'playing' || simState.paused) {
+      if (overlayMode !== 'playing' || simState.paused || qaCamera.isActive) {
         clearIntent();
         return;
       }
@@ -899,7 +932,7 @@ export function mountSkiGame(
     },
     onRender: (alpha: number, frameDtSec: number) => {
       const simState = sim.getState();
-      qaCamera.sync(simState, renderer);
+      qaCamera.sync(simState, renderer, lastRawDtSec);
       renderer.sync(simState, alpha, frameDtSec);
       audio.sync(simState, overlayMode, frameDtSec);
 
@@ -928,7 +961,7 @@ export function mountSkiGame(
   loop.pause();
   syncDevPanel(devModeEnabled);
 
-  qaCamera.attach(viewportEl);
+  qaCamera.attach(viewportEl, window);
   input.attach(window, viewportEl);
   if (
     savedSteeringPref === 'tilt' &&
@@ -948,9 +981,10 @@ export function mountSkiGame(
   };
 
   const handleBlur = (): void => {
+    qaCamera.clearInputs();
     input.resetHeldInputs();
     clearIntent();
-    if (overlayMode === 'playing') {
+    if (overlayMode === 'playing' && !qaCamera.isActive) {
       pauseRun();
     }
   };
@@ -958,10 +992,11 @@ export function mountSkiGame(
   const handleVisibilityChange = (): void => {
     if (document.hidden) {
       audio.setSuspended(true);
+      qaCamera.clearInputs();
       input.resetHeldInputs();
       clearIntent();
       wakeLock.release();
-      if (overlayMode === 'playing') {
+      if (overlayMode === 'playing' && !qaCamera.isActive) {
         pauseRun();
       }
     } else if (!captureModeActive) {
@@ -1026,8 +1061,8 @@ export function mountSkiGame(
       if (qaBoot.debug !== null) {
         sim.setDebugDrawEnabled(qaBoot.debug);
       }
-      if (qaBoot.camera) {
-        qaCamera.setPreset(qaBoot.camera, sim.getState(), renderer);
+      if (qaBoot.inspect) {
+        setInspectMode(true);
       }
       if (qaBoot.qaOpen) {
         (devPanel as DevPanel | null)?.setOpen(true);
