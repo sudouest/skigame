@@ -7,10 +7,10 @@ import {
   SNOW_BRIDGE_WIDTH_M,
 } from '../../content/hazards';
 import { FIXED_DT } from '../../core/fixedLoop';
-import { degToRad } from '../../core/math';
+import { degToRad, wrapAngle } from '../../core/math';
 import { createStubTerrainField } from '../../test/simTestFixtures';
 import { AirliftController } from '../airliftController';
-import { CameraRig } from '../cameraRig';
+import { CameraRig, computeMinFrontFaceY } from '../cameraRig';
 import {
   createDeckSurfaceOut,
   createMutablePlayerIntent,
@@ -610,5 +610,312 @@ describe('RideableDeckPool (snowBridge)', () => {
     }
     expect(triggeredChasmRescue).toBe(true);
     sim.dispose();
+  });
+
+  it('keeps CameraRig smooth without sky-jumps or yaw flips across snowBridge (straight + steered)', () => {
+    const runBridgeCrossing = (
+      steerFn?: (s: number, headingRad: number) => number,
+    ): {
+      maxDeltaCamY: number;
+      maxCamMinusSkierY: number;
+      maxDeltaYaw: number;
+      onDeckTicks: number;
+      spanTicks: number;
+    } => {
+      const sim = new SkiSimulation({
+        seed: 3072,
+        startStageId: 'sunny-blue',
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(3072, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'sunny-blue',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+      });
+      expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
+
+      const simInternal = sim as unknown as { pools: EntityPools };
+      const deckScratch = createDeckSurfaceOut();
+      const intent = createMutablePlayerIntent();
+      intent.pushOff = true;
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+      intent.pushOff = false;
+
+      const initCam = sim.getState().currCamera;
+      let prevCamYaw = Math.atan2(
+        -(initCam.lookAtX - initCam.posX),
+        -(initCam.lookAtZ - initCam.posZ),
+      );
+      let maxDeltaCamY = 0;
+      let maxCamMinusSkierY = Number.NEGATIVE_INFINITY;
+      let maxDeltaYaw = 0;
+      let onDeckTicks = 0;
+      let spanTicks = 0;
+
+      for (let tick = 0; tick < 300; tick++) {
+        const pre = sim.getState();
+        intent.steer = steerFn ? steerFn(pre.surfaceSample.s, pre.currSkier.headingRad) : 0;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+
+        const st = sim.getState();
+        const s = st.surfaceSample.s;
+        const camYaw = Math.atan2(
+          -(st.currCamera.lookAtX - st.currCamera.posX),
+          -(st.currCamera.lookAtZ - st.currCamera.posZ),
+        );
+        const deltaYaw = Math.abs(wrapAngle(camYaw - prevCamYaw));
+        prevCamYaw = camYaw;
+
+        if (s >= 50 && s <= 125) {
+          spanTicks++;
+          const deltaCamY = Math.abs(st.currCamera.posY - st.prevCamera.posY);
+          const camMinusSkierY = st.currCamera.posY - st.currSkier.posY;
+          if (deltaCamY > maxDeltaCamY) maxDeltaCamY = deltaCamY;
+          if (camMinusSkierY > maxCamMinusSkierY) maxCamMinusSkierY = camMinusSkierY;
+          if (deltaYaw > maxDeltaYaw) maxDeltaYaw = deltaYaw;
+          if (
+            evaluateDeckSurfaceAt(
+              st.currSkier.posX,
+              st.currSkier.posZ,
+              st.currSkier.posY,
+              simInternal.pools.decks,
+              deckScratch,
+              1.8,
+            )
+          ) {
+            onDeckTicks++;
+          }
+        }
+        if (s > 128) break;
+      }
+
+      sim.dispose();
+      return { maxDeltaCamY, maxCamMinusSkierY, maxDeltaYaw, onDeckTicks, spanTicks };
+    };
+
+    // Straight crossing across the entire bridge + near/far gorge walls (s = 50 -> 125)
+    const straight = runBridgeCrossing();
+    expect(straight.spanTicks).toBeGreaterThan(100);
+    expect(straight.onDeckTicks).toBeGreaterThan(50);
+    expect(straight.maxDeltaCamY).toBeLessThan(0.75);
+    expect(straight.maxCamMinusSkierY).toBeLessThan(13.0);
+    expect(straight.maxDeltaYaw).toBeLessThan(0.08);
+
+    // Slightly steered (~10 deg) approach & crossing over the narrow 6.2 m bridge
+    const steered = runBridgeCrossing((s, headingRad) => {
+      const targetHeading = s < 86 ? degToRad(10) : -degToRad(10);
+      return Math.max(-0.5, Math.min(0.5, (headingRad - targetHeading) * 2.5));
+    });
+    expect(steered.spanTicks).toBeGreaterThan(100);
+    expect(steered.onDeckTicks).toBeGreaterThan(50);
+    expect(steered.maxDeltaCamY).toBeLessThan(0.75);
+    expect(steered.maxCamMinusSkierY).toBeLessThan(13.0);
+    expect(steered.maxDeltaYaw).toBeLessThan(0.08);
+
+    // Analytic far-wall 180 deg reversed tangent + pisteWeight=0 check (on deck & airborne over chasm)
+    const slopeRad = -degToRad(14);
+    const { surfaceQuery: farWallQuery } = makeAnalyticHarness(
+      (_x, z) => (z > -14 && z < 14 ? -11.5 : z * Math.tan(-slopeRad)),
+      {
+        onPisteAt: (_x, z) => z <= -14 || z >= 14,
+        inChasmAt: (_x, z) => z > -14 && z < 14,
+      },
+    );
+    const decks = new EntityPools().decks;
+    decks.add(
+      SNOW_BRIDGE_DEF_ID,
+      1,
+      0,
+      0,
+      0,
+      0,
+      slopeRad,
+      SNOW_BRIDGE_WIDTH_M,
+      SNOW_BRIDGE_LENGTH_M,
+      SNOW_BRIDGE_ARCH_DROP_M,
+      SNOW_BRIDGE_APRON_LENGTH_M,
+      SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+      DECK_SURFACE_PACKED,
+    );
+
+    const farWallSurf = createSurfaceSample();
+    farWallSurf.valid = true;
+    farWallSurf.groundY = -11.5;
+    farWallSurf.normalX = 0;
+    farWallSurf.normalY = 0.28;
+    farWallSurf.normalZ = 0.96; // 74 deg far gorge wall facing +Z
+    farWallSurf.tangentX = 0;
+    farWallSurf.tangentY = -0.95;
+    farWallSurf.tangentZ = 0.30; // 180 deg reversed downhill tangent into the gorge
+    farWallSurf.pisteWeight = 0;
+    farWallSurf.onPiste = false;
+    farWallSurf.inChasmZone = true;
+
+    const sk = createMutableSkierPose();
+    sk.posX = 0;
+    sk.posY = 0;
+    sk.posZ = 0;
+    sk.velZ = -18;
+    sk.speed = 18;
+    sk.headingRad = 0;
+    sk.grounded = true;
+
+    const deckRig = new CameraRig();
+    deckRig.reset(sk, farWallSurf, farWallQuery, 0, undefined, undefined, undefined, decks);
+    expect(deckRig.currCamera.posY - sk.posY).toBeLessThan(12.0);
+    for (let t = 0; t < 20; t++) {
+      deckRig.capturePrevious();
+      deckRig.update(FIXED_DT, sk, farWallSurf, farWallQuery, undefined, 0, undefined, undefined, undefined, 0, decks);
+      const yaw = Math.atan2(
+        -(deckRig.currCamera.lookAtX - deckRig.currCamera.posX),
+        -(deckRig.currCamera.lookAtZ - deckRig.currCamera.posZ),
+      );
+      expect(Math.abs(wrapAngle(yaw))).toBeLessThan(0.08);
+      expect(deckRig.currCamera.posY - sk.posY).toBeLessThan(12.0);
+    }
+
+    // Airborne over the same reversed-tangent gorge wall (no deck)
+    sk.grounded = false;
+    sk.posY = 2.5;
+    const airRig = new CameraRig();
+    airRig.reset(sk, farWallSurf, farWallQuery);
+    expect(airRig.currCamera.posY - sk.posY).toBeLessThan(12.0);
+    for (let t = 0; t < 20; t++) {
+      airRig.capturePrevious();
+      airRig.update(FIXED_DT, sk, farWallSurf, farWallQuery);
+      const yaw = Math.atan2(
+        -(airRig.currCamera.lookAtX - airRig.currCamera.posX),
+        -(airRig.currCamera.lookAtZ - airRig.currCamera.posZ),
+      );
+      expect(Math.abs(wrapAngle(yaw))).toBeLessThan(0.08);
+      expect(airRig.currCamera.posY - sk.posY).toBeLessThan(12.0);
+    }
+  });
+
+  it('keeps CameraRig smooth when launching off the alternate snowBridge steep kicker over the gorge', () => {
+    const sim = new SkiSimulation({
+      seed: 3072,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    sim.reset(3072, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'sunny-blue',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: {
+        kind: 'snowBridge',
+        offsetX: -4.8,
+        withJumpOption: true,
+        startOnJumpLine: true,
+      },
+    });
+    expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
+
+    const intent = createMutablePlayerIntent();
+    intent.pushOff = true;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, intent);
+    intent.pushOff = false;
+
+    let maxDeltaCamY = 0;
+    let maxCamMinusSkierY = Number.NEGATIVE_INFINITY;
+    let airborneChasmTicks = 0;
+    let spanTicks = 0;
+
+    for (let tick = 0; tick < 350; tick++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+      const st = sim.getState();
+      const s = st.surfaceSample.s;
+      if (s >= 60 && s <= 115) {
+        spanTicks++;
+        const deltaCamY = Math.abs(st.currCamera.posY - st.prevCamera.posY);
+        const camMinusSkierY = st.currCamera.posY - st.currSkier.posY;
+        if (deltaCamY > maxDeltaCamY) maxDeltaCamY = deltaCamY;
+        if (camMinusSkierY > maxCamMinusSkierY) maxCamMinusSkierY = camMinusSkierY;
+        if (!st.currSkier.grounded && st.surfaceSample.inChasmZone) {
+          airborneChasmTicks++;
+        }
+      }
+      if (s > 118) break;
+    }
+
+    expect(spanTicks).toBeGreaterThan(80);
+    expect(airborneChasmTicks).toBeGreaterThan(30);
+    expect(maxDeltaCamY).toBeLessThan(0.85);
+    expect(maxCamMinusSkierY).toBeLessThan(14.0);
+    sim.dispose();
+  });
+
+  it('caps computeMinFrontFaceY on steep cliffs and supports optional deck normal overrides', () => {
+    // 1. Backwards-compatible 4-arg call unchanged on normal ski slopes (ny >= 0.48)
+    const normalSurf = createSurfaceSample();
+    normalSurf.valid = true;
+    const slopeRad = degToRad(28);
+    normalSurf.normalX = 0;
+    normalSurf.normalY = Math.cos(slopeRad);
+    normalSurf.normalZ = -Math.sin(slopeRad);
+
+    const skierY = 100;
+    const camDx = 0;
+    const camDz = 11;
+    const k = 0.14;
+    const b = -(camDx * normalSurf.normalX + camDz * normalSurf.normalZ);
+    const hSq = camDx * camDx + camDz * camDz;
+    const a = normalSurf.normalY * normalSurf.normalY - k * k;
+    const expectedExact =
+      (b * normalSurf.normalY + k * Math.sqrt(b * b + a * hSq)) / a;
+    const expectedSafe = Math.max(-6.0, Math.min(26.0, b / normalSurf.normalY)) + 2.2;
+    const expectedNormalY = skierY + Math.max(expectedExact, expectedSafe);
+
+    expect(computeMinFrontFaceY(skierY, camDx, camDz, normalSurf)).toBeCloseTo(
+      expectedNormalY,
+      10,
+    );
+
+    // 2. Steep cliff normals (ny = 0.20..0.30) never blow up via 1/(ny^2 - k^2); capped at skierY + 28.2
+    const cliffSurf = createSurfaceSample();
+    cliffSurf.valid = true;
+    for (const ny of [0.20, 0.24, 0.28, 0.30]) {
+      cliffSurf.normalX = 0;
+      cliffSurf.normalY = ny;
+      cliffSurf.normalZ = -Math.sqrt(1 - ny * ny);
+      const minY = computeMinFrontFaceY(skierY, camDx, camDz, cliffSurf);
+      expect(Number.isFinite(minY)).toBe(true);
+      expect(minY).toBeLessThanOrEqual(skierY + 28.2 + 1e-9);
+      expect(minY).toBeCloseTo(skierY + 28.2, 6);
+    }
+
+    // 3. Optional trailing deck normal override uses smooth deck normal instead of steep underlying cliff
+    const deckPitch = -degToRad(14);
+    const deckNx = 0;
+    const deckNy = Math.cos(deckPitch);
+    const deckNz = Math.sin(deckPitch);
+    const deckOverriddenY = computeMinFrontFaceY(
+      skierY,
+      camDx,
+      camDz,
+      cliffSurf,
+      deckNx,
+      deckNy,
+      deckNz,
+    );
+    const deckSurf = createSurfaceSample();
+    deckSurf.valid = true;
+    deckSurf.normalX = deckNx;
+    deckSurf.normalY = deckNy;
+    deckSurf.normalZ = deckNz;
+    const pureDeckY = computeMinFrontFaceY(skierY, camDx, camDz, deckSurf);
+    expect(deckOverriddenY).toBeCloseTo(pureDeckY, 10);
+    expect(deckOverriddenY).toBeLessThan(skierY + 8.0);
   });
 });

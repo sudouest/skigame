@@ -118,6 +118,9 @@ function computeTargetObstacleLiftM(
   structures: StructurePoolView | undefined,
   hazards: HazardPoolView | undefined,
   trailWindow: TrailWindowView | undefined,
+  skierOnDeck = false,
+  decks?: RideableDeckPoolView,
+  deckScratch?: DeckSurfaceOut,
 ): number {
   const toCamX = camX - skierX;
   const toCamZ = camZ - skierZ;
@@ -197,8 +200,9 @@ function computeTargetObstacleLiftM(
     }
   }
 
-  let minPisteWeight = surface.pisteWeight;
-  let minNormalY = surface.valid ? surface.normalY : 1;
+  const ignoreSkierOffPiste = skierOnDeck || surface.inChasmZone;
+  let minPisteWeight = ignoreSkierOffPiste ? 1 : surface.pisteWeight;
+  let minNormalY = ignoreSkierOffPiste ? 1 : surface.valid ? surface.normalY : 1;
   let midGroundY = desiredCamGroundY;
   // Avoid false off-piste canopy lift from the PISTE_LONG_HANDOFF_M upstream fade behind s = 0
   // on any start segment (campaign level-entry or endless) where trailWindow.prev is null while on-piste.
@@ -212,27 +216,46 @@ function computeTargetObstacleLiftM(
     const midZ = (skierZ + camZ) * 0.5;
     _camSurfScratch.pisteWeight = 1;
     _camSurfScratch.normalY = 1;
+    _camSurfScratch.inChasmZone = false;
     _camSurfScratch.valid = false;
     surfaceQuery.sampleSurface(midX, midZ, surface.segmentId, surface.s, _camSurfScratch);
-    if (_camSurfScratch.pisteWeight < minPisteWeight) {
-      minPisteWeight = _camSurfScratch.pisteWeight;
-    }
-    if (_camSurfScratch.valid && _camSurfScratch.normalY < minNormalY) {
-      minNormalY = _camSurfScratch.normalY;
+    const midOnDeck =
+      decks !== undefined &&
+      decks.count > 0 &&
+      deckScratch !== undefined &&
+      evaluateDeckSurfaceAt(midX, midZ, Number.NaN, decks, deckScratch, 1.8);
+    if (!_camSurfScratch.inChasmZone && !midOnDeck) {
+      if (_camSurfScratch.pisteWeight < minPisteWeight) {
+        minPisteWeight = _camSurfScratch.pisteWeight;
+      }
+      if (_camSurfScratch.valid && _camSurfScratch.normalY < minNormalY) {
+        minNormalY = _camSurfScratch.normalY;
+      }
     }
     midGroundY = _camSurfScratch.valid
       ? _camSurfScratch.groundY
       : surfaceQuery.evaluateHeight(midX, midZ);
+    if (midOnDeck && deckScratch !== undefined) {
+      midGroundY = Math.max(midGroundY, deckScratch.heightY);
+    }
 
     _camSurfScratch.pisteWeight = 1;
     _camSurfScratch.normalY = 1;
+    _camSurfScratch.inChasmZone = false;
     _camSurfScratch.valid = false;
     surfaceQuery.sampleSurface(camX, camZ, surface.segmentId, surface.s, _camSurfScratch);
-    if (_camSurfScratch.pisteWeight < minPisteWeight) {
-      minPisteWeight = _camSurfScratch.pisteWeight;
-    }
-    if (_camSurfScratch.valid && _camSurfScratch.normalY < minNormalY) {
-      minNormalY = _camSurfScratch.normalY;
+    const camOnDeck =
+      decks !== undefined &&
+      decks.count > 0 &&
+      deckScratch !== undefined &&
+      evaluateDeckSurfaceAt(camX, camZ, Number.NaN, decks, deckScratch, 1.8);
+    if (!_camSurfScratch.inChasmZone && !camOnDeck) {
+      if (_camSurfScratch.pisteWeight < minPisteWeight) {
+        minPisteWeight = _camSurfScratch.pisteWeight;
+      }
+      if (_camSurfScratch.valid && _camSurfScratch.normalY < minNormalY) {
+        minNormalY = _camSurfScratch.normalY;
+      }
     }
   }
 
@@ -328,6 +351,31 @@ function applyHardGateCeiling(
   return outY;
 }
 
+function computeEffectiveMinFrontFaceY(
+  anchorSkierY: number,
+  baseGroundY: number,
+  camDx: number,
+  camDz: number,
+  skier: SkierPose,
+  surface: SurfaceSample,
+  skierOnDeck: boolean,
+  baseNx: number,
+  baseNy: number,
+  baseNz: number,
+): number {
+  if (!(surface.valid || skierOnDeck) || baseNy < 0.20) {
+    return Number.NEGATIVE_INFINITY;
+  }
+  const airClearance = Math.max(0, skier.posY - baseGroundY);
+  if (!skierOnDeck && (!skier.grounded || airClearance > 0.5)) {
+    if (airClearance > 0.5 && (surface.inChasmZone || baseNy < 0.55)) {
+      return Number.NEGATIVE_INFINITY;
+    }
+    return computeMinFrontFaceY(baseGroundY, camDx, camDz, surface, baseNx, baseNy, baseNz);
+  }
+  return computeMinFrontFaceY(anchorSkierY, camDx, camDz, surface, baseNx, baseNy, baseNz);
+}
+
 function clampCameraHeightForTerrain(
   pos: { x: number; y: number; z: number },
   anchorSkierY: number,
@@ -337,6 +385,11 @@ function clampCameraHeightForTerrain(
   minGroundClearance: number,
   decks?: RideableDeckPoolView,
   deckScratch?: DeckSurfaceOut,
+  skierOnDeck = false,
+  baseGroundY = surface.groundY,
+  baseNx = surface.normalX,
+  baseNy = surface.normalY,
+  baseNz = surface.normalZ,
 ): void {
   if (surfaceQuery) {
     let groundY = surfaceQuery.evaluateHeight(pos.x, pos.z);
@@ -353,16 +406,20 @@ function clampCameraHeightForTerrain(
       pos.y = minGroundY;
     }
   }
-  if (surface.valid && surface.normalY >= 0.20) {
-    const minFrontFaceY = computeMinFrontFaceY(
-      anchorSkierY,
-      pos.x - skier.posX,
-      pos.z - skier.posZ,
-      surface,
-    );
-    if (pos.y < minFrontFaceY) {
-      pos.y = minFrontFaceY;
-    }
+  const minFrontFaceY = computeEffectiveMinFrontFaceY(
+    anchorSkierY,
+    baseGroundY,
+    pos.x - skier.posX,
+    pos.z - skier.posZ,
+    skier,
+    surface,
+    skierOnDeck,
+    baseNx,
+    baseNy,
+    baseNz,
+  );
+  if (pos.y < minFrontFaceY) {
+    pos.y = minFrontFaceY;
   }
 }
 
@@ -609,6 +666,8 @@ export class CameraRig {
       decks !== undefined &&
       decks.count > 0 &&
       evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckScratch, 1.8);
+    const deckIdx = skierOnDeck ? this.deckScratch.deckIndex : -1;
+    const deckPitch = deckIdx >= 0 ? decks!.pitchRad[deckIdx]! : 0;
     const baseGroundY = skierOnDeck
       ? Math.max(surface.groundY, this.deckScratch.heightY)
       : surface.groundY;
@@ -617,15 +676,24 @@ export class CameraRig {
     const baseNx = skierOnDeck ? this.deckScratch.normalX : surface.normalX;
     const baseNy = skierOnDeck ? this.deckScratch.normalY : surface.normalY;
     const baseNz = skierOnDeck ? this.deckScratch.normalZ : surface.normalZ;
+    const initAirClearance = Math.max(0, skier.posY - baseGroundY);
+    const elevatedOverChasm =
+      !skierOnDeck && surface.inChasmZone && (!skier.grounded || initAirClearance > 0.5);
+    const slopeRiseFallbackRatio = skierOnDeck
+      ? Math.max(0, -Math.sin(deckPitch)) / Math.max(0.45, Math.cos(deckPitch))
+      : elevatedOverChasm
+        ? 0.22
+        : undefined;
     const slopeRise = computeSlopeRiseForHeading(
       surface,
       fwdX,
       fwdZ,
       trailDist,
-      surface.valid || skierOnDeck,
+      !elevatedOverChasm && (surface.valid || skierOnDeck),
       baseNx,
       baseNy,
       baseNz,
+      slopeRiseFallbackRatio,
     );
 
     let targetPosX = skier.posX - fwdX * trailDist;
@@ -641,17 +709,21 @@ export class CameraRig {
     if (surfaceQuery) {
       targetPosY = Math.max(targetPosY, targetGroundY + 2.6);
     }
-    if (surface.valid && surface.normalY >= 0.20) {
-      targetPosY = Math.max(
-        targetPosY,
-        computeMinFrontFaceY(
-          anchorSkierY,
-          targetPosX - skier.posX,
-          targetPosZ - skier.posZ,
-          surface,
-        ),
-      );
-    }
+    targetPosY = Math.max(
+      targetPosY,
+      computeEffectiveMinFrontFaceY(
+        anchorSkierY,
+        baseGroundY,
+        targetPosX - skier.posX,
+        targetPosZ - skier.posZ,
+        skier,
+        surface,
+        skierOnDeck,
+        baseNx,
+        baseNy,
+        baseNz,
+      ),
+    );
 
     const obstacleBlend = (1 - this.airliftCamBlend) * (1 - this.angelDescentCamBlend);
     const initObstacleLift =
@@ -669,6 +741,9 @@ export class CameraRig {
             structures,
             hazards,
             trailWindow,
+            skierOnDeck,
+            decks,
+            this.deckScratch,
           ) * obstacleBlend
         : 0;
     this.obstacleLiftM = initObstacleLift;
@@ -686,17 +761,21 @@ export class CameraRig {
     if (surfaceQuery) {
       targetPosY = Math.max(targetPosY, targetGroundY + 2.6);
     }
-    if (surface.valid && surface.normalY >= 0.20) {
-      targetPosY = Math.max(
-        targetPosY,
-        computeMinFrontFaceY(
-          anchorSkierY,
-          targetPosX - skier.posX,
-          targetPosZ - skier.posZ,
-          surface,
-        ),
-      );
-    }
+    targetPosY = Math.max(
+      targetPosY,
+      computeEffectiveMinFrontFaceY(
+        anchorSkierY,
+        baseGroundY,
+        targetPosX - skier.posX,
+        targetPosZ - skier.posZ,
+        skier,
+        surface,
+        skierOnDeck,
+        baseNx,
+        baseNy,
+        baseNz,
+      ),
+    );
 
     if (structures && structures.count > 0) {
       _camPushScratch.x = targetPosX;
@@ -722,6 +801,11 @@ export class CameraRig {
           2.6,
           decks,
           this.deckScratch,
+          skierOnDeck,
+          baseGroundY,
+          baseNx,
+          baseNy,
+          baseNz,
         );
         targetPosX = _camPushScratch.x;
         targetPosY = _camPushScratch.y;
@@ -731,7 +815,12 @@ export class CameraRig {
 
     const lookAheadM = this.framing.lookAheadM;
     const lookAtX = skier.posX + fwdX * lookAheadM;
-    const baseLookAtY = anchorSkierY + tangentYOrDefault(surface) * lookAheadM + 0.6;
+    const initLookSlope = skierOnDeck
+      ? Math.sin(deckPitch)
+      : elevatedOverChasm
+        ? -0.22
+        : tangentYOrDefault(surface);
+    const baseLookAtY = anchorSkierY + initLookSlope * lookAheadM + 0.6;
     let lookAtY =
       baseLookAtY +
       this.angelDescentCamBlend * 0.85 -
@@ -843,11 +932,36 @@ export class CameraRig {
       dt,
     );
 
+    // Deck-aware skier base surface, normal, yaw & pitch (eliminates phantom gorge spikes & yaw flips)
+    const skierOnDeck =
+      decks !== undefined &&
+      decks.count > 0 &&
+      evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckScratch, 1.8);
+    const deckIdx = skierOnDeck ? this.deckScratch.deckIndex : -1;
+    const deckYaw = deckIdx >= 0 ? decks!.yawRad[deckIdx]! : 0;
+    const deckPitch = deckIdx >= 0 ? decks!.pitchRad[deckIdx]! : 0;
+    const deckCenterX = deckIdx >= 0 ? decks!.posX[deckIdx]! : 0;
+    const deckCenterZ = deckIdx >= 0 ? decks!.posZ[deckIdx]! : 0;
+    const baseGroundY = skierOnDeck
+      ? Math.max(surface.groundY, this.deckScratch.heightY)
+      : surface.groundY;
+    const baseNx = skierOnDeck ? this.deckScratch.normalX : surface.normalX;
+    const baseNy = skierOnDeck ? this.deckScratch.normalY : surface.normalY;
+    const baseNz = skierOnDeck ? this.deckScratch.normalZ : surface.normalZ;
+    const airClearance = Math.max(0, skier.posY - baseGroundY);
+    const elevatedOverChasm =
+      !skierOnDeck && surface.inChasmZone && (!skier.grounded || airClearance > 0.5);
+
     // Blend chase yaw smoothly between downhill tangent and skier carving heading
     // (tracks skier heading closely while walking so uphill/sideways recovery stays framed)
     this.walkCameraBlend = damp(this.walkCameraBlend, skier.walking ? 1 : 0, 4.0, dt);
-    const downhillYaw = Math.atan2(-surface.tangentX, -surface.tangentZ);
-    const baseHeadingWeight = lerp(0.55, 0.36, clamp(surface.pisteWeight, 0, 1));
+    const downhillYaw = skierOnDeck
+      ? deckYaw
+      : elevatedOverChasm
+        ? this.chaseHeadingRad
+        : Math.atan2(-surface.tangentX, -surface.tangentZ);
+    const effectivePisteWeight = skierOnDeck ? 1 : clamp(surface.pisteWeight, 0, 1);
+    const baseHeadingWeight = lerp(0.55, 0.36, effectivePisteWeight);
     const headingWeight = lerp(baseHeadingWeight, 1.0, this.walkCameraBlend);
     const targetYaw = lerpAngle(downhillYaw, skier.headingRad, headingWeight);
     const yawAlpha = 1 - Math.exp(-6.8 * dt);
@@ -856,45 +970,56 @@ export class CameraRig {
     const fwdX = -Math.sin(this.chaseHeadingRad);
     const fwdZ = -Math.cos(this.chaseHeadingRad);
 
-    // Deck-aware skier base surface & normal (eliminates phantom gorge crestLiftM & airLiftM!)
-    const skierOnDeck =
-      decks !== undefined &&
-      decks.count > 0 &&
-      evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckScratch, 1.8);
-    const baseGroundY = skierOnDeck
-      ? Math.max(surface.groundY, this.deckScratch.heightY)
-      : surface.groundY;
-    const baseNx = skierOnDeck ? this.deckScratch.normalX : surface.normalX;
-    const baseNy = skierOnDeck ? this.deckScratch.normalY : surface.normalY;
-    const baseNz = skierOnDeck ? this.deckScratch.normalZ : surface.normalZ;
-
     // Dual-distance Look-Ahead Crest Elevation Probe (25m + 45m) + airtime lift for downhill sightlines
     const horizVel = Math.hypot(skier.velX, skier.velZ);
     const probeDirX = horizVel > 3.0 ? skier.velX / horizVel : -Math.sin(skier.headingRad);
     const probeDirZ = horizVel > 3.0 ? skier.velZ / horizVel : -Math.cos(skier.headingRad);
     const probeNearM = 25.0;
     const probeFarM = 45.0;
+    const deckFwdX = skierOnDeck ? -Math.sin(deckYaw) : 0;
+    const deckFwdZ = skierOnDeck ? -Math.cos(deckYaw) : 0;
+    const followDeckAxis =
+      skierOnDeck && probeDirX * deckFwdX + probeDirZ * deckFwdZ > 0.5;
+    const deckAlongM = followDeckAxis
+      ? (skier.posX - deckCenterX) * deckFwdX + (skier.posZ - deckCenterZ) * deckFwdZ
+      : 0;
+    const aheadNearX = followDeckAxis
+      ? deckCenterX + deckFwdX * (deckAlongM + probeNearM)
+      : skier.posX + probeDirX * probeNearM;
+    const aheadNearZ = followDeckAxis
+      ? deckCenterZ + deckFwdZ * (deckAlongM + probeNearM)
+      : skier.posZ + probeDirZ * probeNearM;
+    const aheadFarX = followDeckAxis
+      ? deckCenterX + deckFwdX * (deckAlongM + probeFarM)
+      : skier.posX + probeDirX * probeFarM;
+    const aheadFarZ = followDeckAxis
+      ? deckCenterZ + deckFwdZ * (deckAlongM + probeFarM)
+      : skier.posZ + probeDirZ * probeFarM;
     const aheadNearY = this.evaluateEffectiveGroundY(
-      skier.posX + probeDirX * probeNearM,
-      skier.posZ + probeDirZ * probeNearM,
+      aheadNearX,
+      aheadNearZ,
       Number.NaN,
       surfaceQuery,
       decks,
     );
     const aheadFarY = this.evaluateEffectiveGroundY(
-      skier.posX + probeDirX * probeFarM,
-      skier.posZ + probeDirZ * probeFarM,
+      aheadFarX,
+      aheadFarZ,
       Number.NaN,
       surfaceQuery,
       decks,
     );
-    const probeSlope = surface.valid || skierOnDeck
-      ? clamp(
-          -(probeDirX * baseNx + probeDirZ * baseNz) / Math.max(0.35, baseNy),
-          -1.2,
-          0.8,
-        )
-      : tangentYOrDefault(surface);
+    const probeSlopeDirX = followDeckAxis ? deckFwdX : probeDirX;
+    const probeSlopeDirZ = followDeckAxis ? deckFwdZ : probeDirZ;
+    const probeSlope = elevatedOverChasm
+      ? -0.22
+      : surface.valid || skierOnDeck
+        ? clamp(
+            -(probeSlopeDirX * baseNx + probeSlopeDirZ * baseNz) / Math.max(0.35, baseNy),
+            -1.2,
+            0.8,
+          )
+        : tangentYOrDefault(surface);
     const nearDrop = Math.max(0, baseGroundY + probeSlope * probeNearM - aheadNearY);
     const farDrop = Math.max(0, baseGroundY + probeSlope * probeFarM - aheadFarY);
     const crestDrop = Math.max(nearDrop, farDrop * 0.65);
@@ -905,7 +1030,6 @@ export class CameraRig {
     this.crestLookDropM = damp(this.crestLookDropM, targetLookDrop, 4.5, dt);
 
     const anchorSkierY = lerp(skier.posY, baseGroundY, this.angelDescentCamBlend);
-    const airClearance = Math.max(0, skier.posY - baseGroundY);
     const targetAirLift = !skier.grounded
       ? clamp(airClearance * 0.28, 0, 1.8) * (1 - this.angelDescentCamBlend)
       : 0;
@@ -927,15 +1051,21 @@ export class CameraRig {
       this.airliftCamBlend * 3.4 +
       this.angelDescentCamBlend * 0.35 +
       this.goalVistaBlend * 0.85;
+    const slopeRiseFallbackRatio = skierOnDeck
+      ? Math.max(0, -Math.sin(deckPitch)) / Math.max(0.45, Math.cos(deckPitch))
+      : elevatedOverChasm
+        ? 0.22
+        : undefined;
     const slopeRise = computeSlopeRiseForHeading(
       surface,
       fwdX,
       fwdZ,
       trailDist,
-      surface.valid || skierOnDeck,
+      !elevatedOverChasm && (surface.valid || skierOnDeck),
       baseNx,
       baseNy,
       baseNz,
+      slopeRiseFallbackRatio,
     );
 
     let desiredPosX = skier.posX - fwdX * trailDist;
@@ -967,6 +1097,9 @@ export class CameraRig {
             structures,
             hazards,
             trailWindow,
+            skierOnDeck,
+            decks,
+            this.deckScratch,
           ) * obstacleBlend
         : 0;
     const liftLambda = targetObstacleLift > this.obstacleLiftM ? 6.5 : 2.2;
@@ -1006,6 +1139,11 @@ export class CameraRig {
           Math.max(2.6, baseHeight * 0.72),
           decks,
           this.deckScratch,
+          skierOnDeck,
+          baseGroundY,
+          baseNx,
+          baseNy,
+          baseNz,
         );
         desiredPosX = _camPushScratch.x;
         desiredPosY = _camPushScratch.y;
@@ -1041,16 +1179,20 @@ export class CameraRig {
       this.currCamera.posY = minCamY;
     }
 
-    if (surface.valid && surface.normalY >= 0.20) {
-      const minFrontFaceY = computeMinFrontFaceY(
-        anchorSkierY,
-        this.currCamera.posX - skier.posX,
-        this.currCamera.posZ - skier.posZ,
-        surface,
-      );
-      if (this.currCamera.posY < minFrontFaceY) {
-        this.currCamera.posY = minFrontFaceY;
-      }
+    const minFrontFaceY = computeEffectiveMinFrontFaceY(
+      anchorSkierY,
+      baseGroundY,
+      this.currCamera.posX - skier.posX,
+      this.currCamera.posZ - skier.posZ,
+      skier,
+      surface,
+      skierOnDeck,
+      baseNx,
+      baseNy,
+      baseNz,
+    );
+    if (this.currCamera.posY < minFrontFaceY) {
+      this.currCamera.posY = minFrontFaceY;
     }
 
     if (structures && structures.count > 0) {
@@ -1077,6 +1219,11 @@ export class CameraRig {
           2.0,
           decks,
           this.deckScratch,
+          skierOnDeck,
+          baseGroundY,
+          baseNx,
+          baseNy,
+          baseNz,
         );
         this.currCamera.posX = _camPushScratch.x;
         this.currCamera.posY = _camPushScratch.y;
@@ -1105,16 +1252,24 @@ export class CameraRig {
     const lookAheadM = this.framing.lookAheadM + lerp(2.0, 14.0, speedRatio);
     const desiredLookX = skier.posX + fwdX * lookAheadM;
     const desiredLookZ = skier.posZ + fwdZ * lookAheadM;
+    const aheadLookProbeX = followDeckAxis
+      ? deckCenterX + deckFwdX * (deckAlongM + lookAheadM)
+      : desiredLookX;
+    const aheadLookProbeZ = followDeckAxis
+      ? deckCenterZ + deckFwdZ * (deckAlongM + lookAheadM)
+      : desiredLookZ;
     const aheadLookY = this.evaluateEffectiveGroundY(
-      desiredLookX,
-      desiredLookZ,
+      aheadLookProbeX,
+      aheadLookProbeZ,
       Number.NaN,
       surfaceQuery,
       decks,
     );
-    const lookSlope = surface.valid || skierOnDeck
-      ? clamp(-(fwdX * baseNx + fwdZ * baseNz) / Math.max(0.35, baseNy), -1.2, 0.8)
-      : tangentYOrDefault(surface);
+    const lookSlope = elevatedOverChasm
+      ? -0.22
+      : surface.valid || skierOnDeck
+        ? clamp(-(fwdX * baseNx + fwdZ * baseNz) / Math.max(0.35, baseNy), -1.2, 0.8)
+        : tangentYOrDefault(surface);
 
     const linearLookY = anchorSkierY + lookSlope * lookAheadM;
     const terrainLookY =
@@ -1209,13 +1364,14 @@ function computeSlopeRiseForHeading(
   normalX = surface.normalX,
   normalY = surface.normalY,
   normalZ = surface.normalZ,
+  fallbackSlopeRatio?: number,
 ): number {
   const trailUphillSlope = surfaceValid
     ? Math.max(
         0,
         (fwdX * normalX + fwdZ * normalZ) / Math.max(0.35, normalY),
       )
-    : 0.22;
+    : (fallbackSlopeRatio ?? 0.22);
   const uphillSlope = surfaceValid
     ? clamp(
         -(fwdX * normalX + fwdZ * normalZ) / Math.max(0.35, normalY),
@@ -1224,8 +1380,12 @@ function computeSlopeRiseForHeading(
       )
     : 0;
   const downhillFallbackWeight = 1 - smoothstep(0.02, 0.22, uphillSlope);
+  const downhillRise =
+    fallbackSlopeRatio !== undefined
+      ? fallbackSlopeRatio * trailDist
+      : computeUphillSlopeRise(surface, trailDist);
   return Math.max(
-    computeUphillSlopeRise(surface, trailDist) * downhillFallbackWeight,
+    downhillRise * downhillFallbackWeight,
     trailUphillSlope * trailDist,
   );
 }
@@ -1286,13 +1446,19 @@ export function computeMinFrontFaceY(
   camDx: number,
   camDz: number,
   surface: SurfaceSample,
+  normalX = surface.normalX,
+  normalY = surface.normalY,
+  normalZ = surface.normalZ,
 ): number {
   const k = 0.14;
-  const ny = surface.normalY;
-  const b = -(camDx * surface.normalX + camDz * surface.normalZ);
+  const ny = normalY;
+  const b = -(camDx * normalX + camDz * normalZ);
   const hSq = camDx * camDx + camDz * camDz;
   const a = ny * ny - k * k;
-  const exactOffsetY = (b * ny + k * Math.sqrt(b * b + a * hSq)) / a;
-  const safePlaneOffset = clamp(b / ny, -6.0, 26.0) + 2.2;
+  const safePlaneOffset = clamp(b / Math.max(0.15, ny), -6.0, 26.0) + 2.2;
+  const exactOffsetY =
+    a > 1e-4
+      ? Math.min((b * ny + k * Math.sqrt(Math.max(0, b * b + a * hSq))) / a, 28.2)
+      : 28.2;
   return skierPosY + Math.max(exactOffsetY, safePlaneOffset);
 }
