@@ -18,6 +18,13 @@ import {
   setInputIgnore,
   type SegmentedButtonHandle,
 } from './domUtils';
+import {
+  nextQaCameraPreset,
+  QA_CAMERA_PRESETS,
+  QA_FEATURE_PRESETS,
+  type QaCameraPresetId,
+  type QaFeaturePresetId,
+} from './qaPresets';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import {
   getDefaultStorage,
@@ -105,6 +112,9 @@ export interface DevPanelCallbacks {
   onSetAutoTimerEnabled(enabled: boolean): void;
   onSetTimeScale(scale: number): void;
   onStepSingleTick(): void;
+  onSelectFeature?(featureId: QaFeaturePresetId): void;
+  onResetFeature?(): void;
+  onSelectCameraPreset?(preset: QaCameraPresetId): void;
   onDisableDevMode?(): void;
   onResetSavedState?(): void;
   onSelectCampaignLevel?(levelNumber: number): void;
@@ -119,6 +129,8 @@ export interface DevPanelUpdateData {
   readonly autoTimerEnabled: boolean;
   readonly timeScale: number;
   readonly campaignLevel?: number;
+  readonly selectedFeatureId?: QaFeaturePresetId;
+  readonly cameraPreset?: QaCameraPresetId;
 }
 
 /**
@@ -144,12 +156,20 @@ export class DevPanel {
   private readonly disableBtn: HTMLButtonElement | null = null;
   private readonly campaignSelect: HTMLSelectElement | null = null;
   private readonly jumpGoalBtn: HTMLButtonElement | null = null;
+  private readonly featureSelect: HTMLSelectElement | null = null;
+  private readonly resetFeatureBtn: HTMLButtonElement | null = null;
+  private readonly camButtons: SegmentedButtonHandle<QaCameraPresetId>[] = [];
 
   private open = false;
   private disposed = false;
   private lastSelectedStageId = '';
   private lastCampaignLevel = -1;
   private lastJumpGoalDisabled: boolean | null = null;
+  private lastFeatureId: QaFeaturePresetId = 'none';
+  private lastAppliedFeatureId: QaFeaturePresetId | '' = '';
+  private lastResetFeatureDisabled: boolean | null = null;
+  private lastCameraPreset: QaCameraPresetId = 'chase';
+  private lastAppliedCameraPreset: QaCameraPresetId | '' = '';
   private lastStageFlow: TrailForkMode | '' = '';
   private autoTimerChecked = true;
   private lastAutoTimerEnabled: boolean | null = null;
@@ -192,6 +212,18 @@ export class DevPanel {
   private readonly onJumpGoalClick = (): void => {
     this.jumpGoalBtn?.blur?.();
     this.callbacks.onJumpToGoal?.();
+  };
+
+  private readonly onFeatureChange = (): void => {
+    if (!this.featureSelect) return;
+    const nextFeatureId = this.featureSelect.value as QaFeaturePresetId;
+    this.featureSelect.blur?.();
+    this.callbacks.onSelectFeature?.(nextFeatureId);
+  };
+
+  private readonly onResetFeatureClick = (): void => {
+    this.resetFeatureBtn?.blur?.();
+    this.callbacks.onResetFeature?.();
   };
 
   private readonly onTimerSwitchClick = (): void => {
@@ -254,6 +286,23 @@ export class DevPanel {
     if ((code === 'Period' || key === '.') && this.lastTimeScale === 0 && this.lastOverlayMode === 'playing') {
       e.preventDefault?.();
       this.callbacks.onStepSingleTick();
+      return;
+    }
+    if ((code === 'KeyC' || key === 'c' || key === 'C') && !e.repeat && this.callbacks.onSelectCameraPreset) {
+      e.preventDefault?.();
+      this.callbacks.onSelectCameraPreset(
+        e.shiftKey ? 'chase' : nextQaCameraPreset(this.lastCameraPreset),
+      );
+      return;
+    }
+    if (
+      (code === 'KeyR' || key === 'r' || key === 'R') &&
+      !e.repeat &&
+      this.callbacks.onResetFeature &&
+      this.lastFeatureId !== 'none'
+    ) {
+      e.preventDefault?.();
+      this.callbacks.onResetFeature();
     }
   };
 
@@ -333,6 +382,63 @@ export class DevPanel {
     this.stageSelect.addEventListener('change', this.onStageChange);
     stageRow.append(stageLabel, this.stageSelect);
 
+    let featureRow: HTMLDivElement | null = null;
+    if (typeof callbacks.onSelectFeature === 'function' || typeof callbacks.onResetFeature === 'function') {
+      featureRow = createEl(doc, 'div', 'sg-dev-row');
+      const hasFeatureSelect = typeof callbacks.onSelectFeature === 'function';
+      const featLabel = createEl(doc, hasFeatureSelect ? 'label' : 'span', 'sg-dev-label', 'Feature');
+      const featControls = createEl(doc, 'div', 'sg-dev-feature-row');
+      if (hasFeatureSelect) {
+        const selectEl = createEl(doc, 'select', 'sg-dev-select');
+        selectEl.id = 'sg-dev-feature-select';
+        setAttr(featLabel, 'for', selectEl.id);
+        setAttr(selectEl, 'aria-label', 'Terrain Feature');
+        for (const preset of QA_FEATURE_PRESETS) {
+          const opt = createEl(doc, 'option', undefined, preset.label);
+          opt.value = preset.id;
+          selectEl.appendChild(opt);
+        }
+        selectEl.addEventListener('change', this.onFeatureChange);
+        featControls.appendChild(selectEl);
+        this.featureSelect = selectEl;
+      }
+      if (typeof callbacks.onResetFeature === 'function') {
+        const resetBtn = createBtn(doc, 'sg-dev-btn sg-dev-reset-feature-btn', 'Reset', this.onResetFeatureClick);
+        resetBtn.disabled = true;
+        setAttr(resetBtn, 'title', 'Re-approach feature [R]');
+        featControls.appendChild(resetBtn);
+        this.resetFeatureBtn = resetBtn;
+      }
+      featureRow.append(featLabel, featControls);
+    }
+
+    let camRow: HTMLDivElement | null = null;
+    if (typeof callbacks.onSelectCameraPreset === 'function') {
+      camRow = createEl(doc, 'div', 'sg-dev-row');
+      const camSeg = createEl(doc, 'div', 'sg-dev-seg');
+      this.camButtons = createSegmentedButtonGroup(
+        doc,
+        camSeg,
+        'sg-dev-btn',
+        QA_CAMERA_PRESETS.map((opt) => ({
+          value: opt.id,
+          label: opt.label,
+          dataKey: 'cam',
+          dataValue: opt.id,
+          active: opt.id === 'chase',
+        })),
+        (preset) => this.callbacks.onSelectCameraPreset?.(preset),
+      );
+      for (let i = 0; i < this.camButtons.length; i++) {
+        setAttr(this.camButtons[i]!.btn, 'title', QA_CAMERA_PRESETS[i]!.title);
+      }
+      camRow.append(
+        createEl(doc, 'span', 'sg-dev-label', 'Inspect Cam'),
+        camSeg,
+        createEl(doc, 'div', 'sg-dev-hint', 'Drag: orbit · Right/Shift-drag: pan · Wheel: zoom · [C]'),
+      );
+    }
+
     const flowRow = createEl(doc, 'div', 'sg-dev-row');
     const flowSeg = createEl(doc, 'div', 'sg-dev-seg');
     this.flowButtons = createSegmentedButtonGroup(
@@ -387,7 +493,10 @@ export class DevPanel {
 
     this.cardEl.append(headerEl, this.metaEl);
     if (campaignRow) this.cardEl.appendChild(campaignRow);
-    this.cardEl.append(stageRow, flowRow, timerRow, speedRow);
+    this.cardEl.appendChild(stageRow);
+    if (featureRow) this.cardEl.appendChild(featureRow);
+    if (camRow) this.cardEl.appendChild(camRow);
+    this.cardEl.append(flowRow, timerRow, speedRow);
 
     if (typeof callbacks.onResetSavedState === 'function' || typeof callbacks.onDisableDevMode === 'function') {
       const footerEl = createEl(doc, 'div', 'sg-dev-footer');
@@ -447,6 +556,32 @@ export class DevPanel {
       if (jumpDisabled !== this.lastJumpGoalDisabled) {
         this.lastJumpGoalDisabled = jumpDisabled;
         this.jumpGoalBtn.disabled = jumpDisabled;
+      }
+    }
+
+    const featureId = data.selectedFeatureId ?? 'none';
+    this.lastFeatureId = featureId;
+    if (this.featureSelect && featureId !== this.lastAppliedFeatureId) {
+      this.lastAppliedFeatureId = featureId;
+      this.featureSelect.value = featureId;
+    }
+    if (this.resetFeatureBtn) {
+      const resetDisabled = featureId === 'none';
+      if (resetDisabled !== this.lastResetFeatureDisabled) {
+        this.lastResetFeatureDisabled = resetDisabled;
+        this.resetFeatureBtn.disabled = resetDisabled;
+      }
+    }
+
+    const cameraPreset = data.cameraPreset ?? 'chase';
+    this.lastCameraPreset = cameraPreset;
+    if (this.camButtons.length > 0 && cameraPreset !== this.lastAppliedCameraPreset) {
+      this.lastAppliedCameraPreset = cameraPreset;
+      for (let i = 0; i < this.camButtons.length; i++) {
+        const entry = this.camButtons[i]!;
+        const activeStr = String(entry.value === cameraPreset);
+        entry.btn.dataset.active = activeStr;
+        setAttr(entry.btn, 'aria-pressed', activeStr);
       }
     }
 
@@ -528,6 +663,8 @@ export class DevPanel {
     this.toggleBtn.removeEventListener('click', this.onToggleClick);
     this.closeBtn.removeEventListener('click', this.onCloseClick);
     this.stageSelect.removeEventListener('change', this.onStageChange);
+    this.featureSelect?.removeEventListener('change', this.onFeatureChange);
+    this.resetFeatureBtn?.removeEventListener('click', this.onResetFeatureClick);
     this.campaignSelect?.removeEventListener('change', this.onCampaignChange);
     this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
@@ -535,6 +672,7 @@ export class DevPanel {
     this.resetSavedBtn?.removeEventListener('click', this.onResetSavedClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);
 
+    disposeSegmentedButtons(this.camButtons);
     disposeSegmentedButtons(this.flowButtons);
     disposeSegmentedButtons(this.speedButtons);
 

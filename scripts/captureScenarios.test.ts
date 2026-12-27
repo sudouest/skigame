@@ -24,6 +24,7 @@ const VALID_GROUPS = new Set<CaptureGroup>([
   'vfx',
   'ui',
   'terrain',
+  'bridges',
 ]);
 
 const VALID_VIEWPORTS = new Set<CaptureViewportId>([
@@ -274,6 +275,69 @@ describe('captureScenarios catalog', () => {
         expect(st.currSkier.speed, `frame ${frame}`).toBeGreaterThanOrEqual(24);
         expect(st.goldenGlowRemainingSec, `frame ${frame}`).toBe(0);
         expect(st.invulnerableTimerSec, `frame ${frame}`).toBe(0);
+      }
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('spawns a bridge deck for every bridges scenario and crosses cleanly in bridge-crossing-strip', () => {
+    const bridgeScenarios = CAPTURE_SCENARIOS.filter((s) => s.group === 'bridges');
+    expect(bridgeScenarios.length).toBe(9);
+
+    const sim = new SkiSimulation();
+    const intent = createMutablePlayerIntent();
+    try {
+      for (const scenario of bridgeScenarios) {
+        sim.reset(scenario.seed ?? 3072, scenario.skierId ?? 'skier_fox', {
+          gameMode: 'endless',
+          startStageId: scenario.startStageId ?? 'sunny-blue',
+          forkMode: scenario.forkMode ?? 'lock',
+          progressiveDifficulty: false,
+          startStationary: true,
+          terrainExperiment: scenario.terrainExperiment ?? null,
+        });
+        expect(
+          sim.seekFeatureForQA(scenario.seekFeature ?? 'terrain-feature', scenario.targetDistanceOffsetM, {
+            stationary: !scenario.warmupSteps?.some((step) => step.pushOff) && !scenario.strip,
+          }),
+          scenario.id,
+        ).toBe(true);
+        expect(sim.getState().entities.decks.count, scenario.id).toBeGreaterThanOrEqual(1);
+
+        if (scenario.id === 'bridge-crossing-strip') {
+          for (const step of scenario.warmupSteps ?? []) {
+            for (let t = 0; t < step.ticks; t++) {
+              intent.steer = step.steer ?? 0;
+              intent.pointerSteerDelta = 0;
+              intent.brake = Boolean(step.brake);
+              intent.brakeAmount = step.brake ? 1.0 : undefined;
+              intent.pushOff = Boolean(step.pushOff && t === 0);
+              intent.pushOffDir = 0;
+              intent.pushOffPower = 0.75;
+              sim.step(FIXED_DT, intent);
+            }
+          }
+
+          const strip = scenario.strip!;
+          for (let frame = 0; frame < strip.frames; frame++) {
+            if (frame > 0) {
+              for (let t = 0; t < strip.stepTicksBetweenFrames; t++) {
+                intent.steer = strip.steer ?? 0;
+                intent.pointerSteerDelta = 0;
+                intent.brake = Boolean(strip.brake);
+                intent.brakeAmount = strip.brake ? 1.0 : undefined;
+                intent.pushOff = false;
+                intent.pushOffDir = 0;
+                intent.pushOffPower = 0.75;
+                sim.step(FIXED_DT, intent);
+              }
+            }
+            const st = sim.getState();
+            expect(st.skierState, `frame ${frame}`).toBe('skiing');
+            expect(st.currSkier.grounded, `frame ${frame}`).toBe(true);
+          }
+        }
       }
     } finally {
       sim.dispose();

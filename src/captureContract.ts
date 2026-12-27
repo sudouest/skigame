@@ -10,7 +10,8 @@ export type CaptureGroup =
   | 'tod'
   | 'vfx'
   | 'ui'
-  | 'terrain';
+  | 'terrain'
+  | 'bridges';
 
 export type CaptureViewportId =
   | 'desktop'
@@ -42,7 +43,7 @@ export type CaptureForkMode = 'normal' | 'lock' | 'tour';
 export type CaptureOverlayMode = 'cover' | 'start' | 'playing' | 'paused' | 'gameover';
 
 export interface CaptureCameraOverride {
-  readonly mode: 'skier-relative' | 'world';
+  readonly mode: 'skier-relative' | 'world' | 'deck-relative';
   readonly offsetX: number;
   readonly offsetY: number;
   readonly offsetZ: number;

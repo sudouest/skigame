@@ -786,7 +786,18 @@ export class ThreeRenderer {
       simState.prevSkier.posY + (simState.currSkier.posY - simState.prevSkier.posY) * t;
     const interpSkierZ =
       simState.prevSkier.posZ + (simState.currSkier.posZ - simState.prevSkier.posZ) * t;
-    this.updateDirectionalShadowFrustum(interpSkierX, interpSkierY, interpSkierZ, camFwdX, camFwdZ);
+    if (this.cameraOverrideActive) {
+      this.updateDirectionalShadowFrustum(
+        this.cameraOverride.lookAtX,
+        this.cameraOverride.lookAtY,
+        this.cameraOverride.lookAtZ,
+        0,
+        0,
+        0,
+      );
+    } else {
+      this.updateDirectionalShadowFrustum(interpSkierX, interpSkierY, interpSkierZ, camFwdX, camFwdZ);
+    }
 
     this.presentAssets.uPresentTime.value = simState.elapsedSec;
     this.skierRig.sync(simState, alpha, simState.paused ? 0 : frameDtSec);
@@ -1059,10 +1070,11 @@ export class ThreeRenderer {
     skierZ: number,
     camFwdX: number,
     camFwdZ: number,
+    forwardBiasM = SHADOW_FORWARD_BIAS_M,
   ): void {
-    const absFocusX = skierX + camFwdX * SHADOW_FORWARD_BIAS_M + this.lastOriginOffsetX;
+    const absFocusX = skierX + camFwdX * forwardBiasM + this.lastOriginOffsetX;
     const absFocusY = skierY + SHADOW_VERTICAL_BIAS_M + this.lastOriginOffsetY;
-    const absFocusZ = skierZ + camFwdZ * SHADOW_FORWARD_BIAS_M + this.lastOriginOffsetZ;
+    const absFocusZ = skierZ + camFwdZ * forwardBiasM + this.lastOriginOffsetZ;
 
     const projRight =
       absFocusX * LIGHT_RIGHT_X + absFocusY * LIGHT_RIGHT_Y + absFocusZ * LIGHT_RIGHT_Z;

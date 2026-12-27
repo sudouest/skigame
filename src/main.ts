@@ -28,6 +28,7 @@ import {
 } from './core/input';
 import { Profiler, type ProfilerSnapshot } from './core/profiler';
 import { ScreenWakeLock } from './core/screenWakeLock';
+import { QaInspectCamera } from './qaInspectCamera';
 import { ThreeRenderer } from './render/three';
 import {
   createMutablePlayerIntent,
@@ -44,7 +45,9 @@ import {
   createLeakCheckStatus,
   createRenderTelemetryStats,
   detectDeviceInputCapabilities,
+  getQaFeaturePreset,
   isChapterUnlocked,
+  parseQaBootParams,
   readHighestUnlockedChapter,
   readSavedDevModePref,
   readSavedSteeringPref,
@@ -58,6 +61,8 @@ import {
   type MutableLeakCheckStatus,
   type MutableRenderTelemetryStats,
   type OverlayMode,
+  type QaCameraPresetId,
+  type QaFeaturePresetId,
   type SavedSteeringPref,
 } from './ui';
 
@@ -126,6 +131,8 @@ export function mountSkiGame(
     physicsRuntime,
   });
   const renderer = new ThreeRenderer(viewportEl, eventBus);
+  const qaCamera = new QaInspectCamera();
+  let activeFeatureId: QaFeaturePresetId = 'none';
   const audio = new AudioEngine(eventBus, {
     initialMuted: readSavedAudioMutedPref(),
     sampleManifest: DEFAULT_SAMPLE_MANIFEST,
@@ -353,7 +360,47 @@ export function mountSkiGame(
     }
   };
 
+  const clearQaInspect = (): void => {
+    activeFeatureId = 'none';
+    qaCamera.setPreset('chase', sim.getState(), renderer);
+  };
+
+  const launchQaFeature = (featureId: QaFeaturePresetId, stageIdOverride?: string): void => {
+    const preset = getQaFeaturePreset(featureId);
+    if (featureId === 'none' || !preset.experiment) {
+      clearQaInspect();
+      applyStageWalkthroughReset(stageIdOverride ?? sim.getStartStageId(), sim.getForkMode());
+      return;
+    }
+    const curState = sim.getState();
+    const targetStageId =
+      stageIdOverride !== undefined
+        ? stageIdOverride
+        : activeFeatureId === 'none' &&
+            (curState.gameMode === 'campaign' || overlayMode === 'cover' || overlayMode === 'start')
+          ? (preset.defaultStageId ?? sim.getStartStageId())
+          : sim.getStartStageId();
+    activeFeatureId = featureId;
+    transitionRun(
+      () => {
+        sim.reset(currentSeed, sim.getState().skierId, {
+          gameMode: 'endless',
+          startStageId: targetStageId,
+          forkMode: 'lock',
+          progressiveDifficulty: false,
+          startStationary: true,
+          terrainExperiment: preset.experiment,
+        });
+        sim.seekFeatureForQA('terrain-feature', undefined, { stationary: true });
+        return true;
+      },
+      'play',
+      { resetSteerHint: false },
+    );
+  };
+
   const startRun = (chapterNumber?: number): void => {
+    clearQaInspect();
     const requested =
       typeof chapterNumber === 'number' && Number.isFinite(chapterNumber)
         ? Math.floor(chapterNumber)
@@ -378,6 +425,7 @@ export function mountSkiGame(
   };
 
   const startEndlessRun = (): void => {
+    clearQaInspect();
     transitionRun(() => {
       currentSeed += 1;
       sim.startEndlessMode(currentSeed);
@@ -402,6 +450,7 @@ export function mountSkiGame(
   };
 
   const restartRun = (): void => {
+    clearQaInspect();
     transitionRun(() => {
       currentSeed += 1;
       if (sim.getState().gameMode === 'campaign') {
@@ -417,6 +466,7 @@ export function mountSkiGame(
   };
 
   const returnToMenu = (targetOverlay: 'start' | 'cover' = 'start'): void => {
+    clearQaInspect();
     const targetLevel = isChapterUnlocked(selectedChapter, highestUnlockedChapter, devModeEnabled)
       ? selectedChapter
       : 1;
@@ -536,6 +586,7 @@ export function mountSkiGame(
   const ui = new GameUI(hudRootEl, eventBus, uiCallbacks, capabilities);
 
   const resetAllSavedState = (): void => {
+    clearQaInspect();
     clearAllSavedState();
     clearSavedAudioMutedPref();
     audio.setMuted(false);
@@ -580,12 +631,14 @@ export function mountSkiGame(
           hudRootEl,
           {
             onSelectCampaignLevel: (levelNumber: number) => {
+              clearQaInspect();
               selectedChapter = levelNumber;
               transitionRun(() => {
                 sim.startCampaignLevel(levelNumber, 'qa');
               }, 'preserveStartOrPlay');
             },
             onJumpToGoal: () => {
+              clearQaInspect();
               const switchedMode = !sim.getState().campaign.active;
               if (switchedMode) {
                 sim.startCampaignLevel(sim.getCurrentCampaignLevel(), 'qa');
@@ -597,9 +650,25 @@ export function mountSkiGame(
               }
             },
             onSelectStage: (stageId: string) => {
-              applyStageWalkthroughReset(stageId, sim.getForkMode());
+              if (activeFeatureId !== 'none') {
+                launchQaFeature(activeFeatureId, stageId);
+              } else {
+                applyStageWalkthroughReset(stageId, sim.getForkMode());
+              }
+            },
+            onSelectFeature: (featureId: QaFeaturePresetId) => {
+              launchQaFeature(featureId);
+            },
+            onResetFeature: () => {
+              if (activeFeatureId !== 'none') {
+                launchQaFeature(activeFeatureId, sim.getStartStageId());
+              }
+            },
+            onSelectCameraPreset: (preset: QaCameraPresetId) => {
+              qaCamera.setPreset(preset, sim.getState(), renderer);
             },
             onSelectStageFlow: (flow: TrailForkMode) => {
+              clearQaInspect();
               sim.setAutoTimerEnabled(flow === 'normal');
               applyStageWalkthroughReset(sim.getStartStageId(), flow);
             },
@@ -629,6 +698,7 @@ export function mountSkiGame(
     devPanel?.dispose();
     devPanel = null;
     ui.setClockScrubEnabled(false);
+    clearQaInspect();
 
     if (loop.timeScale !== 1) {
       loop.setTimeScale(1);
@@ -694,6 +764,8 @@ export function mountSkiGame(
     autoTimerEnabled: sim.getAutoTimerEnabled(),
     timeScale: 1,
     campaignLevel: sim.getCurrentCampaignLevel(),
+    selectedFeatureId: activeFeatureId as QaFeaturePresetId,
+    cameraPreset: qaCamera.currentPreset,
   };
 
   const syncHudAndDevPanel = (
@@ -722,6 +794,8 @@ export function mountSkiGame(
       devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
       devPanelUpdateData.timeScale = loop.timeScale;
       devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
+      devPanelUpdateData.selectedFeatureId = activeFeatureId;
+      devPanelUpdateData.cameraPreset = qaCamera.currentPreset;
       devPanel.update(devPanelUpdateData);
     }
   };
@@ -825,6 +899,7 @@ export function mountSkiGame(
     },
     onRender: (alpha: number, frameDtSec: number) => {
       const simState = sim.getState();
+      qaCamera.sync(simState, renderer);
       renderer.sync(simState, alpha, frameDtSec);
       audio.sync(simState, overlayMode, frameDtSec);
 
@@ -853,6 +928,7 @@ export function mountSkiGame(
   loop.pause();
   syncDevPanel(devModeEnabled);
 
+  qaCamera.attach(viewportEl);
   input.attach(window, viewportEl);
   if (
     savedSteeringPref === 'tilt' &&
@@ -907,6 +983,59 @@ export function mountSkiGame(
   handleResize();
   loop.start();
 
+  if (!hasCaptureQueryParam(windowSearch)) {
+    const qaBoot = parseQaBootParams(windowSearch);
+    if (qaBoot.hasAny) {
+      const rawDev = new URLSearchParams(
+        windowSearch.startsWith('?') ? windowSearch.slice(1) : windowSearch,
+      )
+        .get('dev')
+        ?.trim()
+        .toLowerCase();
+      if (rawDev !== '0' && rawDev !== 'false' && !devModeEnabled) {
+        setDevModeEnabled(true, false);
+      }
+      if (qaBoot.seed !== null) {
+        currentSeed = qaBoot.seed;
+      }
+      if (qaBoot.feature && qaBoot.feature !== 'none') {
+        launchQaFeature(qaBoot.feature, qaBoot.stage ?? undefined);
+      } else if (qaBoot.stage) {
+        transitionRun(
+          () => {
+            sim.reset(currentSeed, sim.getState().skierId, {
+              gameMode: 'endless',
+              startStageId: qaBoot.stage!,
+              forkMode: 'lock',
+              progressiveDifficulty: false,
+              startStationary: true,
+            });
+          },
+          'play',
+          { resetSteerHint: false },
+        );
+      }
+      if (qaBoot.tod !== null) {
+        sim.setAutoTimerEnabled(false);
+        sim.setClockElapsedRatioForQA(qaBoot.tod);
+      }
+      if (qaBoot.blizzard !== null) {
+        sim.setBlizzardEnabled(qaBoot.blizzard);
+        sim.syncWeatherImmediateForQA();
+      }
+      if (qaBoot.debug !== null) {
+        sim.setDebugDrawEnabled(qaBoot.debug);
+      }
+      if (qaBoot.camera) {
+        qaCamera.setPreset(qaBoot.camera, sim.getState(), renderer);
+      }
+      if (qaBoot.qaOpen) {
+        (devPanel as DevPanel | null)?.setOpen(true);
+      }
+      renderer.snapAtmosphere();
+    }
+  }
+
   // Dev-only / `?capture=1` deterministic visual frame-capture harness
   const disposeCaptureHarness = captureEnabled
     ? installCaptureHarness({
@@ -948,6 +1077,7 @@ export function mountSkiGame(
         },
         onEnterCaptureMode: () => {
           captureModeActive = true;
+          clearQaInspect();
           removeGestureUnlockListeners();
         },
       })
@@ -965,6 +1095,7 @@ export function mountSkiGame(
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       wakeLock.dispose();
+      qaCamera.detach();
       input.detach();
       devPanel?.dispose();
       devPanel = null;

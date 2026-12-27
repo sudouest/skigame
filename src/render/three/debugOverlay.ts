@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { ReadonlySimState } from '../../sim/contracts';
+import {
+  SNOW_BRIDGE_APRON_DROP_M,
+  SNOW_BRIDGE_APRON_FLARE_M,
+  type ReadonlySimState,
+} from '../../sim/contracts';
 import type { GraphicsUtils } from './graphicsUtils';
 
 const MAX_LINE_VERTICES = 4096;
@@ -21,6 +25,31 @@ const _colChunk = new THREE.Color('#38bdf8');
 const _colNormal = new THREE.Color('#4ade80');
 const _colDownhill = new THREE.Color('#60a5fa');
 const _colVelocity = new THREE.Color('#fde047');
+const _colDeck = new THREE.Color('#2dd4bf');
+const _colGuardrail = new THREE.Color('#fbbf24');
+
+const _deckPtA = { x: 0, y: 0, z: 0 };
+const _deckPtB = { x: 0, y: 0, z: 0 };
+
+function projectDeckLocal(
+  ox: number,
+  oy: number,
+  oz: number,
+  cosY: number,
+  sinY: number,
+  cosP: number,
+  sinP: number,
+  lx: number,
+  ly: number,
+  lz: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const y1 = ly * cosP - lz * sinP;
+  const z1 = ly * sinP + lz * cosP;
+  out.x = ox + lx * cosY + z1 * sinY;
+  out.y = oy + y1;
+  out.z = oz - lx * sinY + z1 * cosY;
+}
 
 /**
  * Dev-mode visualizer rendering `DebugDrawView` buffers (`safeX(s)` path, collider cylinders/heights,
@@ -297,6 +326,77 @@ export class DebugOverlay3D {
       this.pushSegment(x10, botY, z10, x10, topY, z10, _colLethal);
       this.pushSegment(x11, botY, z11, x11, topY, z11, _colLethal);
       this.pushSegment(x01, botY, z01, x01, topY, z01, _colLethal);
+    }
+
+    // 4c. Rideable decks (snow bridges): main deck, centerline, flared aprons & guardrails
+    const decks = simState.entities.decks;
+    for (let i = 0; i < decks.count; i++) {
+      const ox = decks.posX[i]!;
+      const oy = decks.posY[i]!;
+      const oz = decks.posZ[i]!;
+      const yaw = decks.yawRad[i]!;
+      const pitch = decks.pitchRad[i]!;
+      const hw = decks.width[i]! * 0.5;
+      const hl = decks.length[i]! * 0.5;
+      const apronL = Math.max(0, decks.apronLength[i]!);
+      const guardH = decks.guardrailHeight[i]!;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const cosP = Math.cos(pitch);
+      const sinP = Math.sin(pitch);
+
+      const pushDeckLine = (
+        ax: number,
+        ay: number,
+        az: number,
+        bx: number,
+        by: number,
+        bz: number,
+        col: THREE.Color,
+      ): void => {
+        projectDeckLocal(ox, oy, oz, cosY, sinY, cosP, sinP, ax, ay, az, _deckPtA);
+        projectDeckLocal(ox, oy, oz, cosY, sinY, cosP, sinP, bx, by, bz, _deckPtB);
+        this.pushSegment(
+          _deckPtA.x,
+          _deckPtA.y,
+          _deckPtA.z,
+          _deckPtB.x,
+          _deckPtB.y,
+          _deckPtB.z,
+          col,
+        );
+      };
+
+      const topY = 0.04;
+      // Main deck perimeter & centerline
+      pushDeckLine(-hw, topY, -hl, hw, topY, -hl, _colDeck);
+      pushDeckLine(hw, topY, -hl, hw, topY, hl, _colDeck);
+      pushDeckLine(hw, topY, hl, -hw, topY, hl, _colDeck);
+      pushDeckLine(-hw, topY, hl, -hw, topY, -hl, _colDeck);
+      pushDeckLine(0, topY, -hl, 0, topY, hl, _colDeck);
+
+      // Flared entry (+hl) and exit (-hl) aprons
+      if (apronL > 1e-4) {
+        const hwOuter = hw + SNOW_BRIDGE_APRON_FLARE_M;
+        const tipY = topY - SNOW_BRIDGE_APRON_DROP_M;
+        pushDeckLine(-hw, topY, hl, -hwOuter, tipY, hl + apronL, _colDeck);
+        pushDeckLine(hw, topY, hl, hwOuter, tipY, hl + apronL, _colDeck);
+        pushDeckLine(-hwOuter, tipY, hl + apronL, hwOuter, tipY, hl + apronL, _colDeck);
+
+        pushDeckLine(-hw, topY, -hl, -hwOuter, tipY, -(hl + apronL), _colDeck);
+        pushDeckLine(hw, topY, -hl, hwOuter, tipY, -(hl + apronL), _colDeck);
+        pushDeckLine(-hwOuter, tipY, -(hl + apronL), hwOuter, tipY, -(hl + apronL), _colDeck);
+      }
+
+      // Guardrail curb top lines & end posts
+      if (guardH > 0.05) {
+        pushDeckLine(-hw, guardH, -hl, -hw, guardH, hl, _colGuardrail);
+        pushDeckLine(hw, guardH, -hl, hw, guardH, hl, _colGuardrail);
+        pushDeckLine(-hw, topY, -hl, -hw, guardH, -hl, _colGuardrail);
+        pushDeckLine(-hw, topY, hl, -hw, guardH, hl, _colGuardrail);
+        pushDeckLine(hw, topY, -hl, hw, guardH, -hl, _colGuardrail);
+        pushDeckLine(hw, topY, hl, hw, guardH, hl, _colGuardrail);
+      }
     }
 
     this.linePosAttr.needsUpdate = true;

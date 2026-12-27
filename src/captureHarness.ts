@@ -113,19 +113,37 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       );
       return;
     }
-    const sk = sim.getState().currSkier;
-    const cosH = Math.cos(sk.headingRad);
-    const sinH = Math.sin(sk.headingRad);
-    const posX = sk.posX + activeCameraOverride.offsetX * cosH + activeCameraOverride.offsetZ * sinH;
-    const posY = sk.posY + activeCameraOverride.offsetY;
-    const posZ = sk.posZ - activeCameraOverride.offsetX * sinH + activeCameraOverride.offsetZ * cosH;
+    let originX: number;
+    let originY: number;
+    let originZ: number;
+    let yawRad: number;
+    const decks = sim.getState().entities.decks;
+    if (activeCameraOverride.mode === 'deck-relative' && decks.count > 0) {
+      originX = decks.posX[0]!;
+      originY = decks.posY[0]!;
+      originZ = decks.posZ[0]!;
+      yawRad = decks.yawRad[0]!;
+    } else {
+      const sk = sim.getState().currSkier;
+      originX = sk.posX;
+      originY = sk.posY;
+      originZ = sk.posZ;
+      yawRad = sk.headingRad;
+    }
+    const cosH = Math.cos(yawRad);
+    const sinH = Math.sin(yawRad);
+    const posX =
+      originX + activeCameraOverride.offsetX * cosH + activeCameraOverride.offsetZ * sinH;
+    const posY = originY + activeCameraOverride.offsetY;
+    const posZ =
+      originZ - activeCameraOverride.offsetX * sinH + activeCameraOverride.offsetZ * cosH;
     const lookAtX =
-      sk.posX +
+      originX +
       activeCameraOverride.lookAtOffsetX * cosH +
       activeCameraOverride.lookAtOffsetZ * sinH;
-    const lookAtY = sk.posY + activeCameraOverride.lookAtOffsetY;
+    const lookAtY = originY + activeCameraOverride.lookAtOffsetY;
     const lookAtZ =
-      sk.posZ -
+      originZ -
       activeCameraOverride.lookAtOffsetX * sinH +
       activeCameraOverride.lookAtOffsetZ * cosH;
     renderer.setCameraOverride(posX, posY, posZ, lookAtX, lookAtY, lookAtZ, activeCameraOverride.fovDeg);

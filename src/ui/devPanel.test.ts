@@ -550,6 +550,102 @@ describe('DevPanel', () => {
     expect(HUD_STYLES).toMatch(/\.sg-modal-banner\s*\{[^}]*pointer-events:\s*auto/);
     expect(HUD_STYLES).toMatch(/\.sg-modal-banner\s*\{[^}]*touch-action:\s*manipulation/);
   });
+
+  it('wires Feature selector, Reset button/R hotkey, Inspect Cam buttons/C+Shift+C hotkeys, and disposes cleanly', () => {
+    const doc = new MockDocument();
+    const mount = doc.createElement('div');
+    const kb = new MockKeyboardTarget();
+
+    const onSelectFeature = vi.fn();
+    const onResetFeature = vi.fn();
+    const onSelectCameraPreset = vi.fn();
+
+    const panel = new DevPanel(
+      mount as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+        onSelectFeature,
+        onResetFeature,
+        onSelectCameraPreset,
+      },
+      kb,
+    );
+
+    const featureSelect = mount
+      .findAllByClass('sg-dev-select')
+      .find((el) => el.id === 'sg-dev-feature-select')!;
+    const resetBtn = mount.findByClass('sg-dev-reset-feature-btn')!;
+    const camBtns = mount.findAllByClass('sg-dev-btn').filter((b) => Boolean(b.dataset.cam));
+
+    expect(featureSelect).toBeDefined();
+    expect(resetBtn.disabled).toBe(true);
+    expect(camBtns.map((b) => b.dataset.cam)).toEqual([
+      'chase',
+      'overview',
+      'side',
+      'abutment',
+      'under',
+    ]);
+
+    // R hotkey does nothing while feature is 'none'
+    kb.dispatch('keydown', { code: 'KeyR', key: 'r' });
+    expect(onResetFeature).not.toHaveBeenCalled();
+
+    // Selecting a feature calls onSelectFeature
+    featureSelect.value = 'snowBridge';
+    featureSelect.dispatch('change');
+    expect(onSelectFeature).toHaveBeenCalledWith('snowBridge');
+
+    // Update enables Reset button & updates active camera button
+    panel.update({
+      simState: makeMockSimState(),
+      overlayMode: 'playing',
+      selectedStageId: 'sunny-blue',
+      stageFlow: 'lock',
+      autoTimerEnabled: false,
+      timeScale: 1,
+      selectedFeatureId: 'snowBridge',
+      cameraPreset: 'side',
+    });
+    expect(featureSelect.value).toBe('snowBridge');
+    expect(resetBtn.disabled).toBe(false);
+    expect(camBtns.find((b) => b.dataset.cam === 'side')!.dataset.active).toBe('true');
+    expect(camBtns.find((b) => b.dataset.cam === 'chase')!.dataset.active).toBe('false');
+
+    // Reset button and R hotkey trigger onResetFeature
+    resetBtn.dispatch('click');
+    expect(onResetFeature).toHaveBeenCalledTimes(1);
+    kb.dispatch('keydown', { code: 'KeyR', key: 'r' });
+    expect(onResetFeature).toHaveBeenCalledTimes(2);
+
+    // Camera button click, C hotkey cycle, and Shift+C chase reset
+    camBtns.find((b) => b.dataset.cam === 'under')!.dispatch('click');
+    expect(onSelectCameraPreset).toHaveBeenLastCalledWith('under');
+
+    kb.dispatch('keydown', { code: 'KeyC', key: 'c' });
+    expect(onSelectCameraPreset).toHaveBeenLastCalledWith('abutment');
+
+    kb.dispatch('keydown', { code: 'KeyC', key: 'C', shiftKey: true });
+    expect(onSelectCameraPreset).toHaveBeenLastCalledWith('chase');
+
+    // Editable targets and modifier combos are ignored
+    const callsBefore = onSelectCameraPreset.mock.calls.length;
+    kb.dispatch('keydown', { code: 'KeyC', key: 'c', target: { tagName: 'SELECT' } });
+    kb.dispatch('keydown', { code: 'KeyC', key: 'c', ctrlKey: true });
+    expect(onSelectCameraPreset.mock.calls.length).toBe(callsBefore);
+
+    panel.dispose();
+    expect(featureSelect.listenerCount('change')).toBe(0);
+    expect(resetBtn.listenerCount('click')).toBe(0);
+    for (const btn of camBtns) {
+      expect(btn.listenerCount('click')).toBe(0);
+    }
+    expect(kb.listenerCount('keydown')).toBe(0);
+  });
 });
 
 describe('GameUI sunset timer scrubbing', () => {

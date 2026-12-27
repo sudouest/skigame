@@ -37,6 +37,7 @@ export interface KeyboardInputEvent {
   readonly key?: string;
   readonly repeat?: boolean;
   readonly target?: KeyboardInputTargetLike | null;
+  readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
   readonly metaKey?: boolean;
   readonly altKey?: boolean;
