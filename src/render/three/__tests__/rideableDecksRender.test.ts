@@ -49,7 +49,7 @@ describe('Render: RideableDeckPool, ContactShadows, SkierRagdoll & 0 GPU Leaks',
       startStageId: 'granite-gorge',
       forkMode: 'lock',
       progressiveDifficulty: false,
-      terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     });
     sim.seekFeatureForQA('terrain-feature');
     const intent = createMutablePlayerIntent();

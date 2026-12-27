@@ -689,14 +689,9 @@ function findFeatureInActiveWindow(
         x: sp.featureHighSign * 5.2,
       };
     }
-    if (sp.pisteFeatureKind === 'snowBridge') {
-      if (sp.featureStartOnJumpLine) {
-        seg.sampleSpineFrame(Math.max(0, sp.featureStartS - 2), host.frameScratch);
-        const jumpMag = Math.min(5.2, Math.max(3.6, host.frameScratch.halfWidth - 4.2));
-        const jumpX = sp.featureOffsetX <= 0 ? jumpMag : -jumpMag;
-        return { seg, s: Math.max(12, sp.featureStartS - 40), x: jumpX };
-      }
-      return { seg, s: Math.max(12, sp.featureStartS - 18), x: sp.featureOffsetX };
+    if (sp.pisteFeatureKind === 'crevasse') {
+      const leadS = sp.featureCrevasseCrossing === 'jump' ? 40 : 18;
+      return { seg, s: Math.max(12, sp.featureStartS - leadS), x: sp.featureOffsetX };
     }
     return { seg, s: 56, x: 0 };
   }

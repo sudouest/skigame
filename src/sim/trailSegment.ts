@@ -349,7 +349,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       !this.isLevelEntry &&
       !this.isSideSpur &&
       this.spine.pisteFeatureKind !== 'splitShelf' &&
-      this.spine.pisteFeatureKind !== 'snowBridge'
+      this.spine.pisteFeatureKind !== 'crevasse'
     ) {
       const patchCandidateCount = Math.floor(this.length / 28);
       for (let i = 1; i < patchCandidateCount; i++) {
@@ -501,7 +501,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
             desiredX = lerp(desiredX, shelfCenter, shelfEnv);
           }
         } else if (
-          this.spine.pisteFeatureKind === 'snowBridge' &&
+          this.spine.pisteFeatureKind === 'crevasse' &&
           s >= this.spine.featureStartS - 64 &&
           s <= this.spine.featureEndS + 22
         ) {
@@ -521,7 +521,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           sx = laneSign * Math.min(maxX, divHw + 2.8);
         } else if (
           !this.isSideSpur &&
-          this.spine.pisteFeatureKind === 'snowBridge' &&
+          this.spine.pisteFeatureKind === 'crevasse' &&
           s >= this.spine.featureStartS - 28 &&
           s <= this.spine.featureEndS + 10
         ) {

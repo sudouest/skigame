@@ -841,7 +841,7 @@ describe('content registries & invariants', () => {
       totalHalfpipe += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.halfpipe);
       totalBerm += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.bankedBerm);
       totalShelf += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.splitShelf);
-      totalBridge += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.snowBridge);
+      totalBridge += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.crevasse);
       totalTreePipe += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.treeHalfpipe);
       totalPowderGully += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.powderGully);
     }
@@ -872,7 +872,7 @@ describe('content registries & invariants', () => {
     expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: Number.NaN })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ pisteFeatureChance: Number.POSITIVE_INFINITY })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { halfpipe: -1 } })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { snowBridge: Number.NaN } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { crevasse: Number.NaN } })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ sideSpurThemeWeights: { powderGully: -0.5 } })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ sideSpurThemeWeights: { treeHalfpipe: Number.POSITIVE_INFINITY } })).toBe(false);
 

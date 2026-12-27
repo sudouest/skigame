@@ -25,7 +25,12 @@ import {
   sanitizeUnitProbability,
   STAGE_ORDER,
 } from '../content/stages';
-import type { SideSpurTheme, StageDef, TerrainExperimentSpec } from '../content/types';
+import type {
+  CrevasseCrossingKind,
+  SideSpurTheme,
+  StageDef,
+  TerrainExperimentSpec,
+} from '../content/types';
 import {
   createPisteHeightOut,
   createSpineFrameOut,
@@ -2329,8 +2334,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const wHalfpipe = length >= 220 ? sanitizeNonNegativeWeight(pf?.halfpipe) : 0;
     const wBerm = length >= 200 ? sanitizeNonNegativeWeight(pf?.bankedBerm) : 0;
     const wShelf = length >= 220 ? sanitizeNonNegativeWeight(pf?.splitShelf) : 0;
-    const wBridge = length >= 220 ? sanitizeNonNegativeWeight(pf?.snowBridge) : 0;
-    const totalPf = wHalfpipe + wBerm + wShelf + wBridge;
+    const wCrevasse = length >= 220 ? sanitizeNonNegativeWeight(pf?.crevasse) : 0;
+    const totalPf = wHalfpipe + wBerm + wShelf + wCrevasse;
     const pfChance =
       spec.pisteFeatureChance !== undefined
         ? sanitizeUnitProbability(spec.pisteFeatureChance)
@@ -2353,15 +2358,14 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         const maxStart = Math.max(minStart, Math.min(Math.round(length * 0.52), length - 108));
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
         const endS = startS + 28;
-        const sideSign: -1 | 1 =
+        const crossing: CrevasseCrossingKind = featureRng.nextBool(0.5) ? 'bridge' : 'jump';
+        const offsetFrac =
           stage.landscape.left.archetype === 'chasm'
-            ? 1
+            ? featureRng.nextRange(0.15, 0.95)
             : stage.landscape.right.archetype === 'chasm'
-              ? -1
-              : featureRng.nextBool(0.5)
-                ? -1
-                : 1;
-        return { kind: 'snowBridge', startS, endS, sideSign };
+              ? featureRng.nextRange(-0.95, -0.15)
+              : featureRng.nextRange(-0.95, 0.95);
+        return { kind: 'crevasse', crossing, startS, endS, offsetFrac };
       }
     }
 

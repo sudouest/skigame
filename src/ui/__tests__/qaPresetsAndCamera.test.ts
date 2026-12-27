@@ -21,6 +21,7 @@ import { createStubEntityPools, createStubSimState } from '../../test/simTestFix
 import {
   getQaFeaturePreset,
   parseQaBootParams,
+  QA_FEATURE_PRESETS,
   resolveQaFeaturePreset,
 } from '../qaPresets';
 
@@ -110,7 +111,7 @@ function createBridgeSim(seed = 3072): SkiSimulation {
     forkMode: 'lock',
     progressiveDifficulty: false,
   });
-  const preset = getQaFeaturePreset('snowBridge');
+  const preset = getQaFeaturePreset('crevasseBridge');
   sim.reset(seed, 'skier_fox', {
     gameMode: 'endless',
     startStageId: 'sunny-blue',
@@ -124,13 +125,26 @@ function createBridgeSim(seed = 3072): SkiSimulation {
 }
 
 describe('qaPresets & URL boot params', () => {
+  it('exposes exactly two Crevasse presets (Bridge and Jump) with no Snow Bridge or Center entries', () => {
+    const crevassePresets = QA_FEATURE_PRESETS.filter((p) => p.label.includes('Crevasse'));
+    expect(crevassePresets.map((p) => [p.id, p.label])).toEqual([
+      ['crevasseBridge', 'Crevasse (Bridge)'],
+      ['crevasseJump', 'Crevasse (Jump)'],
+    ]);
+    expect(QA_FEATURE_PRESETS.some((p) => p.label.includes('Snow Bridge'))).toBe(false);
+    expect(QA_FEATURE_PRESETS.some((p) => p.label.includes('Center'))).toBe(false);
+  });
+
   it('resolves feature preset aliases case-insensitively', () => {
-    expect(resolveQaFeaturePreset('bridge')).toBe('snowBridge');
-    expect(resolveQaFeaturePreset('SNOW-BRIDGE')).toBe('snowBridge');
-    expect(resolveQaFeaturePreset('snowBridge')).toBe('snowBridge');
-    expect(resolveQaFeaturePreset('jump')).toBe('snowBridgeJump');
-    expect(resolveQaFeaturePreset('bridge-jump')).toBe('snowBridgeJump');
-    expect(resolveQaFeaturePreset('bridge-center')).toBe('snowBridgeCenter');
+    expect(resolveQaFeaturePreset('crevasse')).toBe('crevasseBridge');
+    expect(resolveQaFeaturePreset('crevasse-bridge')).toBe('crevasseBridge');
+    expect(resolveQaFeaturePreset('bridge')).toBe('crevasseBridge');
+    expect(resolveQaFeaturePreset('SNOW-BRIDGE')).toBe('crevasseBridge');
+    expect(resolveQaFeaturePreset('snowBridge')).toBe('crevasseBridge');
+    expect(resolveQaFeaturePreset('crevasse-jump')).toBe('crevasseJump');
+    expect(resolveQaFeaturePreset('jump')).toBe('crevasseJump');
+    expect(resolveQaFeaturePreset('bridge-jump')).toBe('crevasseJump');
+    expect(resolveQaFeaturePreset('bridge-center')).toBeNull();
     expect(resolveQaFeaturePreset('half-pipe')).toBe('halfpipe');
     expect(resolveQaFeaturePreset('berm')).toBe('bankedBerm');
     expect(resolveQaFeaturePreset('shelf')).toBe('splitShelf');
@@ -151,7 +165,7 @@ describe('qaPresets & URL boot params', () => {
       '?feature=bridge&stage=granite-gorge&inspect=1&tod=0.58&blizzard=1&debug=true&seed=3072&qa=open',
     );
     expect(parsed).toEqual({
-      feature: 'snowBridge',
+      feature: 'crevasseBridge',
       stage: 'granite-gorge',
       inspect: true,
       tod: 0.58,

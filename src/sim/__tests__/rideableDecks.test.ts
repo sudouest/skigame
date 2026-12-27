@@ -160,7 +160,7 @@ describe('RideableDeckPool (snowBridge)', () => {
         startStageId: 'sunny-blue',
         forkMode: 'lock',
         progressiveDifficulty: false,
-        terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
       });
       sim.seekFeatureForQA('terrain-feature');
       intent.pushOff = true;
@@ -419,7 +419,7 @@ describe('RideableDeckPool (snowBridge)', () => {
       startStageId: 'sunny-blue',
       forkMode: 'lock',
       progressiveDifficulty: false,
-      terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     });
     expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
@@ -532,7 +532,7 @@ describe('RideableDeckPool (snowBridge)', () => {
       startStageId: 'sunny-blue',
       forkMode: 'lock',
       progressiveDifficulty: false,
-      terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     });
     const simInternal = sim as unknown as {
       airliftController: AirliftController;
@@ -634,7 +634,7 @@ describe('RideableDeckPool (snowBridge)', () => {
         startStageId: 'sunny-blue',
         forkMode: 'lock',
         progressiveDifficulty: false,
-        terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+        terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
       });
       expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
@@ -811,12 +811,7 @@ describe('RideableDeckPool (snowBridge)', () => {
       startStageId: 'sunny-blue',
       forkMode: 'lock',
       progressiveDifficulty: false,
-      terrainExperiment: {
-        kind: 'snowBridge',
-        offsetX: -4.8,
-        withJumpOption: true,
-        startOnJumpLine: true,
-      },
+      terrainExperiment: { kind: 'crevasse', crossing: 'jump', offsetX: 4.2 },
     });
     expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 

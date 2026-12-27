@@ -13,6 +13,7 @@ import {
   type ProgressiveDifficultyTuning,
 } from '../content/gameplayTuning';
 import type {
+  CrevasseCrossingKind,
   LandscapeProfile,
   PisteSurfaceType,
   SideLandscapeSpec,
@@ -1659,10 +1660,11 @@ export type StageRolledTerrainFeature =
   | { readonly kind: 'bankedBerm' }
   | { readonly kind: 'splitShelf'; readonly highSign: -1 | 1 }
   | {
-      readonly kind: 'snowBridge';
+      readonly kind: 'crevasse';
+      readonly crossing: CrevasseCrossingKind;
       readonly startS: number;
       readonly endS: number;
-      readonly sideSign: -1 | 1;
+      readonly offsetFrac: number;
     };
 
 export interface TrailSpineConfig {
@@ -1856,14 +1858,13 @@ export class TrailSpine implements SpineView {
     | 'halfpipe'
     | 'bankedBerm'
     | 'splitShelf'
-    | 'snowBridge'
+    | 'crevasse'
     | 'powderGully';
   readonly featureStartS: number;
   readonly featureEndS: number;
   readonly featureHighSign: -1 | 1;
   readonly featureOffsetX: number;
-  readonly featureWithJumpOption: boolean;
-  readonly featureStartOnJumpLine: boolean;
+  readonly featureCrevasseCrossing: CrevasseCrossingKind;
   private readonly endYawRad: number;
   private readonly endPitchRad: number;
   private readonly endHalfWidthValue: number;
@@ -1916,7 +1917,7 @@ export class TrailSpine implements SpineView {
               },
       };
     } else if (
-      terrainExperiment?.kind === 'snowBridge' &&
+      terrainExperiment?.kind === 'crevasse' &&
       !config.isForkChild &&
       !(config.isGoalStage ?? false) &&
       !(config.isLevelEntry ?? false) &&
@@ -2051,8 +2052,7 @@ export class TrailSpine implements SpineView {
     if (this.isSideSpur) {
       this.featureHighSign = 1;
       this.featureOffsetX = 0;
-      this.featureWithJumpOption = false;
-      this.featureStartOnJumpLine = false;
+      this.featureCrevasseCrossing = 'bridge';
       if (this.spurTheme === 'treeHalfpipe') {
         this.pisteFeatureKind = 'halfpipe';
         this.featureStartS = this.spurReliefStartS;
@@ -2067,7 +2067,7 @@ export class TrailSpine implements SpineView {
         this.featureEndS = 0;
       }
     } else if (terrainExperiment !== null) {
-      const isRootOnlyFeature = terrainExperiment.kind === 'snowBridge';
+      const isRootOnlyFeature = terrainExperiment.kind === 'crevasse';
       const canApplyPisteFeature =
         !this.isGoalStage &&
         !this.isLevelEntry &&
@@ -2088,7 +2088,7 @@ export class TrailSpine implements SpineView {
         this.featureStartS = 40;
         this.featureEndS = Math.min(this.length - 60, 160);
         this.featureHighSign = 1;
-      } else if (this.pisteFeatureKind === 'snowBridge') {
+      } else if (this.pisteFeatureKind === 'crevasse') {
         this.featureStartS = 72;
         this.featureEndS = 100;
         this.featureHighSign = 1;
@@ -2097,14 +2097,14 @@ export class TrailSpine implements SpineView {
         this.featureEndS = 0;
         this.featureHighSign = 1;
       }
-      if (this.pisteFeatureKind === 'snowBridge' && terrainExperiment.kind === 'snowBridge') {
-        this.featureOffsetX = terrainExperiment.offsetX ?? -4.8;
-        this.featureWithJumpOption = terrainExperiment.withJumpOption ?? true;
-        this.featureStartOnJumpLine = Boolean(terrainExperiment.startOnJumpLine);
+      if (this.pisteFeatureKind === 'crevasse' && terrainExperiment.kind === 'crevasse') {
+        this.featureCrevasseCrossing = terrainExperiment.crossing ?? 'bridge';
+        const maxOff = Math.max(0, baseHalfWidth - 5.0);
+        const defaultOff = this.featureCrevasseCrossing === 'bridge' ? -4.8 : 4.2;
+        this.featureOffsetX = clamp(terrainExperiment.offsetX ?? defaultOff, -maxOff, maxOff);
       } else {
         this.featureOffsetX = 0;
-        this.featureWithJumpOption = false;
-        this.featureStartOnJumpLine = false;
+        this.featureCrevasseCrossing = 'bridge';
       }
     } else {
       const sf = config.stageTerrainFeature ?? null;
@@ -2115,7 +2115,7 @@ export class TrailSpine implements SpineView {
       let fEnd = 0;
       let fHighSign: -1 | 1 = 1;
       let fOffsetX = 0;
-      let fJump = false;
+      let fCrossing: CrevasseCrossingKind = 'bridge';
 
       if (eligibleBase && !blockedByDivider) {
         if (sf.kind === 'halfpipe' && this.length >= 220) {
@@ -2132,19 +2132,18 @@ export class TrailSpine implements SpineView {
           fStart = 40;
           fEnd = Math.min(this.length - 60, 160);
         } else if (
-          sf.kind === 'snowBridge' &&
+          sf.kind === 'crevasse' &&
           this.length >= 220 &&
           sf.startS >= 72 &&
           sf.endS <= this.length - 80 &&
           sf.endS - sf.startS >= 24
         ) {
-          appliedKind = 'snowBridge';
+          appliedKind = 'crevasse';
           fStart = sf.startS;
           fEnd = sf.endS;
-          if (baseHalfWidth >= 10.5) {
-            fOffsetX = sf.sideSign * clamp(baseHalfWidth - 6.0, 3.4, 4.8);
-            fJump = true;
-          }
+          fCrossing = sf.crossing;
+          const maxOff = Math.min(5.2, Math.max(0, baseHalfWidth - 5.2));
+          fOffsetX = clamp(sf.offsetFrac * maxOff, -maxOff, maxOff);
         }
       }
 
@@ -2153,8 +2152,7 @@ export class TrailSpine implements SpineView {
       this.featureEndS = fEnd;
       this.featureHighSign = fHighSign;
       this.featureOffsetX = fOffsetX;
-      this.featureWithJumpOption = fJump;
-      this.featureStartOnJumpLine = false;
+      this.featureCrevasseCrossing = fCrossing;
     }
 
     let minX = config.startPosX;
@@ -2196,7 +2194,7 @@ export class TrailSpine implements SpineView {
 
       // Generate smooth S-curve curvature lobes directly into shared build context
       const ctx = SPINE_BUILD_CTX;
-      const isStraightFeatureKind = this.pisteFeatureKind === 'snowBridge';
+      const isStraightFeatureKind = this.pisteFeatureKind === 'crevasse';
       const isStraightFeatureRoot = terrainExperiment !== null && isStraightFeatureKind;
       const useLocalStraightNotch = !isStraightFeatureRoot && isStraightFeatureKind;
       const isForcedBermRoot =
@@ -2519,10 +2517,14 @@ export class TrailSpine implements SpineView {
       this._corridorRight = this.buildCorridorSide(1, this.landscape.right, useUpstreamExt);
     }
 
-    if (this.pisteFeatureKind === 'snowBridge') {
+    if (this.pisteFeatureKind === 'crevasse') {
       const midS = 0.5 * (this.featureStartS + this.featureEndS);
       const halfSpanS = 0.5 * (this.featureEndS - this.featureStartS);
       this.sampleSpineFrame(midS, this.scratchFrameA);
+      const bridgeOff =
+        this.featureCrevasseCrossing === 'bridge' ? this.featureOffsetX : Number.NaN;
+      const jumpOff =
+        this.featureCrevasseCrossing === 'jump' ? this.featureOffsetX : Number.NaN;
       this._crevasseCutout = buildCrevasseCutout(
         this.scratchFrameA.posX,
         this.scratchFrameA.posY,
@@ -2531,8 +2533,8 @@ export class TrailSpine implements SpineView {
         this.scratchFrameA.pitchRad,
         halfSpanS,
         this.scratchFrameA.halfWidth,
-        this.featureOffsetX,
-        this.featureWithJumpOption,
+        bridgeOff,
+        jumpOff,
         this.mogulPhaseA,
         this.mogulPhaseB,
         this.pisteWavePhaseA,
@@ -3691,7 +3693,7 @@ export class TrailSpine implements SpineView {
         h += env * 3.4 * (sigma - 0.5) * outerFade;
         bumpDamp = 1 - 0.8 * env;
       }
-    } else if (this.pisteFeatureKind === 'snowBridge') {
+    } else if (this.pisteFeatureKind === 'crevasse') {
       const s0 = this.featureStartS;
       const s1 = this.featureEndS;
       const approachFlat =

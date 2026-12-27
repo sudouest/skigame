@@ -274,7 +274,7 @@ describe('terrain geometry experiment spikes', () => {
       startStageId: 'sunny-blue',
       forkMode: 'lock',
       progressiveDifficulty: false,
-      terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+      terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     });
 
     const state = sim.getState();
@@ -292,7 +292,7 @@ describe('terrain geometry experiment spikes', () => {
     }
     expect(bridgeIdx).toBeGreaterThanOrEqual(0);
     expect(bridgeInRamps).toBe(-1);
-    expect(steepIdx).toBeGreaterThanOrEqual(0);
+    expect(steepIdx).toBe(-1);
     expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
     const intent = createMutablePlayerIntent();
@@ -322,7 +322,7 @@ describe('terrain geometry experiment spikes', () => {
     sim.dispose();
   });
 
-  it('launches off the alternate steep kicker over the gorge collecting airborne presents', () => {
+  it('launches off the crevasse jump ramp with no bridge and zero presents', () => {
     const sim = new SkiSimulation({
       seed: 3072,
       startStageId: 'sunny-blue',
@@ -335,12 +335,7 @@ describe('terrain geometry experiment spikes', () => {
       startStageId: 'sunny-blue',
       forkMode: 'lock',
       progressiveDifficulty: false,
-      terrainExperiment: {
-        kind: 'snowBridge',
-        offsetX: -4.8,
-        withJumpOption: true,
-        startOnJumpLine: true,
-      },
+      terrainExperiment: { kind: 'crevasse', crossing: 'jump', offsetX: 4.2 },
     });
 
     const decks = sim.getState().entities.decks;
@@ -355,50 +350,27 @@ describe('terrain geometry experiment spikes', () => {
       if (ramps.defIds[i] === SNOW_BRIDGE_DEF_ID) hasBridgeInRamps = true;
       if (ramps.defIds[i] === 'ski_ramp_steep') hasSteep = true;
     }
-    expect(hasBridge).toBe(true);
+    expect(hasBridge).toBe(false);
     expect(hasBridgeInRamps).toBe(false);
     expect(hasSteep).toBe(true);
 
-    // Wave 5B: zero gifts on the snowBridge deck; exactly 3 parabolic airborne gifts
-    // (gift_rare -> gift_deluxe apex -> gift_rare, spaced ~5-6 m along trajectory) over the gorge.
+    // Zero presents anywhere across the crevasse jump corridor [featureStartS - 18, featureEndS + 22]
     const stInit = sim.getState();
     const currSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
     const presents = stInit.entities.presents;
     const projInit = createSpineProjectionOut();
-    const gorgeAirborne: Array<{ defId: string; x: number; y: number; z: number; s: number }> = [];
-    let deckGifts = 0;
+    let crevassePresents = 0;
     for (let i = 0; i < presents.count; i++) {
       if (presents.segmentIds[i] !== currSeg.id) continue;
-      const px = presents.posX[i]!;
-      const py = presents.posY[i]!;
-      const pz = presents.posZ[i]!;
-      currSeg.spine.projectXZ(px, pz, projInit);
+      currSeg.spine.projectXZ(presents.posX[i]!, presents.posZ[i]!, projInit);
       if (
-        projInit.s < currSeg.spine.featureStartS - 2 ||
-        projInit.s > currSeg.spine.featureEndS + 2
+        projInit.s >= currSeg.spine.featureStartS - 18 &&
+        projInit.s <= currSeg.spine.featureEndS + 22
       ) {
-        continue;
-      }
-      if (Math.abs(projInit.signedX - currSeg.spine.featureOffsetX) <= 3.0) {
-        deckGifts++;
-      } else {
-        const gy = stInit.mountainField.evaluateHeight(px, pz);
-        if (py - gy > 2.0) {
-          gorgeAirborne.push({ defId: presents.defIds[i]!, x: px, y: py, z: pz, s: projInit.s });
-        }
+        crevassePresents++;
       }
     }
-    expect(deckGifts).toBe(0);
-    expect(gorgeAirborne).toHaveLength(3);
-    gorgeAirborne.sort((a, b) => a.s - b.s);
-    expect(gorgeAirborne.map((g) => g.defId)).toEqual(['gift_rare', 'gift_deluxe', 'gift_rare']);
-    for (let i = 1; i < gorgeAirborne.length; i++) {
-      const a = gorgeAirborne[i - 1]!;
-      const b = gorgeAirborne[i]!;
-      const dist3d = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-      expect(dist3d).toBeGreaterThanOrEqual(4.5);
-      expect(dist3d).toBeLessThanOrEqual(6.8);
-    }
+    expect(crevassePresents).toBe(0);
 
     expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
@@ -435,16 +407,21 @@ describe('terrain geometry experiment spikes', () => {
     );
     expect(airTicksOverGorge).toBeGreaterThanOrEqual(10);
     expect(maxAirClearance).toBeGreaterThanOrEqual(10.0);
-    expect(finalState.carriedCount).toBeGreaterThanOrEqual(2);
+    expect(finalState.carriedCount).toBe(0);
     expect(finalState.surfaceSample.s).toBeGreaterThan(104);
     sim.dispose();
   });
 
   it('carves a jagged V-throated glacial crevasse slicing through both flanks with bridge/jump lip locks and keeps halfpipe walls as snow', () => {
     const bridgeSp = makeSpine('sunny-blue', 3072, {
-      kind: 'snowBridge',
+      kind: 'crevasse',
+      crossing: 'bridge',
       offsetX: -4.8,
-      withJumpOption: true,
+    });
+    const jumpSp = makeSpine('sunny-blue', 3072, {
+      kind: 'crevasse',
+      crossing: 'jump',
+      offsetX: 4.2,
     });
     const bridgeField = makeField(bridgeSp);
     const frame = createSpineFrameOut();
@@ -452,9 +429,14 @@ describe('terrain geometry experiment spikes', () => {
     const col = createMountainColumnOut();
     const cell1x1 = createTerrainGridSampleOut(1, 1);
 
-    // 1. Verify jagged fractured lip variation in open gorge while anchoring bridge abutment & jump kicker footprints
+    // 1. Verify jagged fractured lip variation in open gorge while anchoring bridge OR jump lip footprints
     const cc = bridgeSp.crevasseCutout!;
+    const ccJump = jumpSp.crevasseCutout!;
     expect(cc).toBeDefined();
+    expect(ccJump).toBeDefined();
+    expect(Number.isNaN(cc.jumpX)).toBe(true);
+    expect(Number.isNaN(ccJump.bridgeOffsetX)).toBe(true);
+    expect(ccJump.jumpX).toBeCloseTo(4.2, 5);
     const lipsA = createCrevasseLipsOut();
     const lipsB = createCrevasseLipsOut();
     const leadSamples: number[] = [];
@@ -471,8 +453,8 @@ describe('terrain geometry experiment spikes', () => {
     expect(Math.abs(lipsA.dsExit - (cc.halfSpanS - 0.55))).toBeLessThan(0.5);
     expect(Math.abs(lipsB.dsLead - (-cc.halfSpanS + 0.55))).toBeLessThan(0.5);
     // Jump kicker lip stays downstream of ramp launch edge (dsLead >= -halfSpanS + 0.9)
-    evaluateCrevasseLipsAtX(cc, cc.jumpX, lipsA);
-    expect(lipsA.dsLead).toBeGreaterThanOrEqual(-cc.halfSpanS + 0.9);
+    evaluateCrevasseLipsAtX(ccJump, ccJump.jumpX, lipsA);
+    expect(lipsA.dsLead).toBeGreaterThanOrEqual(-ccJump.halfSpanS + 0.9);
 
     // 2. Steep glacial ice walls (lead s=74.5 and exit s=96.5): off-piste chasm with iceWeight > 0.85
     for (const wallS of [74.5, 96.5]) {
@@ -566,11 +548,11 @@ describe('terrain geometry experiment spikes', () => {
     }
   });
 
-  it('maintains 1D Z-strip TerrainStripEvaluator vs MountainField parity and 128m rebase invariance across snowBridge flanks', () => {
+  it('maintains 1D Z-strip TerrainStripEvaluator vs MountainField parity and 128m rebase invariance across crevasse flanks', () => {
     const sp = makeSpine('sunny-blue', 3072, {
-      kind: 'snowBridge',
+      kind: 'crevasse',
+      crossing: 'bridge',
       offsetX: -4.8,
-      withJumpOption: true,
     });
     const field = makeField(sp);
     const frame60 = createSpineFrameOut();

@@ -1332,9 +1332,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'terrain-snowbridge-chase',
     group: 'bridges',
-    title: 'Snow Bridge Chase View',
+    title: 'Crevasse (Bridge) Chase View',
     description:
-      'Offset left snow bridge with proud granite abutments, flared wing aprons, and open timber railings beside the alternate right-side steep kicker and 9-gift aerial treasure arc.',
+      'Offset left arched bridge with proud granite abutments, flared wing aprons, and open timber railings spanning the fluted glacial crevasse.',
     seed: 3072,
     gameMode: 'endless',
     startStageId: 'sunny-blue',
@@ -1344,7 +1344,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 86, steer: 0 },
@@ -1353,9 +1353,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'terrain-snowbridge-overview',
     group: 'bridges',
-    title: 'Snow Bridge Arch Overview',
+    title: 'Crevasse (Bridge) Arch Overview',
     description:
-      'Elevated canyon-corridor 3/4 view framing the offset arched bridge, proud granite abutments, turquoise gorge floor, and right-side steep kicker with 9-gift aerial cluster.',
+      'Elevated canyon-corridor 3/4 view framing the offset arched bridge, proud granite abutments, and fluted glacial crevasse.',
     seed: 3072,
     gameMode: 'endless',
     startStageId: 'sunny-blue',
@@ -1365,7 +1365,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 86, steer: 0 },
@@ -1384,9 +1384,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'terrain-snowbridge-jump',
     group: 'bridges',
-    title: 'Snow Bridge Alternate Big Air Jump',
+    title: 'Crevasse (Jump) Big Air',
     description:
-      'Alternate risk/reward line launching off the right-side steep kicker soaring over the turquoise gorge through the 9-present aerial treasure cluster beside the offset snow bridge.',
+      'Crevasse with an offset steep kicker ramp only (no bridge, no presents) launching the skier cleanly across the fluted glacial crevasse.',
     seed: 3072,
     gameMode: 'endless',
     startStageId: 'sunny-blue',
@@ -1396,12 +1396,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: {
-      kind: 'snowBridge',
-      offsetX: -4.8,
-      withJumpOption: true,
-      startOnJumpLine: true,
-    },
+    terrainExperiment: { kind: 'crevasse', crossing: 'jump', offsetX: 4.2 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 131, steer: 0 },
@@ -1410,7 +1405,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'bridge-side-arch',
     group: 'bridges',
-    title: 'Snow Bridge Side Arch Profile',
+    title: 'Crevasse (Bridge) Side Arch Profile',
     description:
       'Deck-relative side elevation framing the full arched stone ribs, spandrel struts, timber deck stringer, frosted granite abutments, and gorge depth.',
     seed: 3072,
@@ -1422,7 +1417,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1438,7 +1433,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'bridge-abutment-closeup',
     group: 'bridges',
-    title: 'Snow Bridge Entry Abutment Close-Up',
+    title: 'Crevasse (Bridge) Entry Abutment Close-Up',
     description:
       'Close-up inspection of the flared entry snow apron, bridgehead curbs, snow-drift transition shoulder, granite wing skirts, and open timber railings.',
     seed: 3072,
@@ -1450,7 +1445,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1466,7 +1461,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'bridge-underside',
     group: 'bridges',
-    title: 'Snow Bridge Gorge Underside Vault',
+    title: 'Crevasse (Bridge) Gorge Underside Vault',
     description:
       'Low gorge-floor angle looking up into the shaded arched vault soffit, timber spandrel struts, cross-joist beam ends, and granite abutment piers.',
     seed: 3072,
@@ -1478,7 +1473,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1494,7 +1489,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'bridge-crossing-strip',
     group: 'bridges',
-    title: 'Snow Bridge Crossing Strip',
+    title: 'Crevasse (Bridge) Crossing Strip',
     description:
       'Three-frame chase contact sheet skiing straight onto and across the snow bridge deck to verify deck contact, rail clearance, and smooth apron entry.',
     seed: 3072,
@@ -1506,7 +1501,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.14,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 86, steer: 0 },
@@ -1516,7 +1511,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'bridge-dusk-gorge',
     group: 'bridges',
-    title: 'Snow Bridge Dusk (Granite Gorge)',
+    title: 'Crevasse (Bridge) Dusk (Granite Gorge)',
     description:
       'Deck-relative twilight 3/4 view in Granite Gorge checking dusk lighting, warm timber vs cool granite contrast, fog harmony, and arch silhouette.',
     seed: 3072,
@@ -1528,7 +1523,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     clockElapsedRatio: 0.58,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [{ ticks: 4 }],
     camera: {
       mode: 'deck-relative',
@@ -1544,7 +1539,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'bridge-blizzard',
     group: 'bridges',
-    title: 'Snow Bridge Blizzard Approach',
+    title: 'Crevasse (Bridge) Blizzard Approach',
     description:
       'Chase approach onto the snow bridge in Blizzard Ridge with heavy blizzard enabled to verify silhouette contrast, railings, and entry readability through storm fog.',
     seed: 3072,
@@ -1557,7 +1552,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     blizzardEnabled: true,
     hideHud: true,
     seekFeature: 'terrain-feature',
-    terrainExperiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    terrainExperiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
     warmupSteps: [
       { ticks: 1, pushOff: true },
       { ticks: 80, steer: 0 },

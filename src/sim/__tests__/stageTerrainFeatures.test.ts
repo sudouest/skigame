@@ -14,6 +14,7 @@ import { angleDelta, clamp, degToRad } from '../../core/math';
 import {
   createMutablePlayerIntent,
   createSpineFrameOut,
+  createSpineProjectionOut,
 } from '../contracts';
 import { SkiSimulation } from '../skiSimulation';
 import type { TrailSegment } from '../trailSegment';
@@ -40,7 +41,7 @@ function assertSegmentAndSpurGeometry(seg: TrailSegment): void {
 
   // Mutual exclusion & conflict guards
   const kind = seg.spine.pisteFeatureKind;
-  if (kind === 'snowBridge' || kind === 'halfpipe' || kind === 'splitShelf') {
+  if (kind === 'crevasse' || kind === 'halfpipe' || kind === 'splitShelf') {
     expect(seg.divider).toBeNull();
     expect(seg.length).toBeGreaterThanOrEqual(220);
   }
@@ -83,8 +84,9 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();
   });
 
-  it('spawns bankedBerm, splitShelf, snowBridge on main trails and halfpipes exclusively in SideSpurs across Endless & Campaign rollouts without conflicts', () => {
+  it('spawns bankedBerm, splitShelf, crevasse (bridge + jump) on main trails and halfpipes exclusively in SideSpurs across Endless & Campaign rollouts without conflicts', () => {
     const seenFeatureKinds = new Set<string>();
+    const seenCrevasseCrossings = new Set<string>();
     const seenDeckDefIds = new Set<string>();
     const seenSpurThemes = new Set<SideSpurTheme>();
     let checkedMainSegments = 0;
@@ -103,10 +105,13 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
       const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
       const checkedIds = new Set<number>();
       const frame = createSpineFrameOut();
+      const proj = createSpineProjectionOut();
 
       const inspectActiveWindow = (): void => {
         const st = sim.getState();
         const decks = st.entities.decks;
+        const ramps = st.entities.ramps;
+        const presents = st.entities.presents;
         const segs = [tw.prev, tw.curr, tw.nextLeft, tw.nextCenter, tw.nextRight];
         for (const seg of segs) {
           if (!seg || checkedIds.has(seg.id)) continue;
@@ -115,7 +120,7 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
           assertSegmentAndSpurGeometry(seg);
           seenFeatureKinds.add(seg.spine.pisteFeatureKind);
 
-          // Verify matching entity pool backing for snowBridge decks
+          // Verify matching exclusive entity pool backing for crevasse bridge vs jump variants
           let segDecks = 0;
           for (let i = 0; i < decks.count; i++) {
             if (decks.segmentIds[i] === seg.id) {
@@ -123,8 +128,41 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
               seenDeckDefIds.add(decks.defIds[i]!);
             }
           }
-          if (seg.spine.pisteFeatureKind === 'snowBridge') {
-            expect(segDecks).toBe(1);
+          if (seg.spine.pisteFeatureKind === 'crevasse') {
+            seenCrevasseCrossings.add(seg.spine.featureCrevasseCrossing);
+            let crevasseRamps = 0;
+            for (let i = 0; i < ramps.count; i++) {
+              if (ramps.segmentIds[i] !== seg.id) continue;
+              seg.spine.projectXZ(ramps.posX[i]!, ramps.posZ[i]!, proj);
+              if (
+                proj.s >= seg.spine.featureStartS - 18 &&
+                proj.s <= seg.spine.featureEndS + 22
+              ) {
+                crevasseRamps++;
+                if (seg.spine.featureCrevasseCrossing === 'jump') {
+                  expect(ramps.defIds[i]).toBe('ski_ramp_steep');
+                }
+              }
+            }
+            if (seg.spine.featureCrevasseCrossing === 'bridge') {
+              expect(segDecks).toBe(1);
+              expect(crevasseRamps).toBe(0);
+            } else {
+              expect(segDecks).toBe(0);
+              expect(crevasseRamps).toBe(1);
+              let crevassePresents = 0;
+              for (let i = 0; i < presents.count; i++) {
+                if (presents.segmentIds[i] !== seg.id) continue;
+                seg.spine.projectXZ(presents.posX[i]!, presents.posZ[i]!, proj);
+                if (
+                  proj.s >= seg.spine.featureStartS - 18 &&
+                  proj.s <= seg.spine.featureEndS + 22
+                ) {
+                  crevassePresents++;
+                }
+              }
+              expect(crevassePresents).toBe(0);
+            }
           } else {
             expect(segDecks).toBe(0);
           }
@@ -199,12 +237,14 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     expect(checkedGoalStages).toBe(4);
     expect(campaignPlayableFeatures).toBeGreaterThan(0);
 
-    // Wave 5B: main trails spawn bankedBerm, splitShelf, snowBridge (NEVER main-trail halfpipe),
+    // Main trails spawn bankedBerm, splitShelf, crevasse (bridge + jump, NEVER main-trail halfpipe),
     // while halfpipes live exclusively in SideSpurs (`treeHalfpipe`) alongside `powderGully`.
     expect(seenFeatureKinds.has('halfpipe')).toBe(false);
     expect(seenFeatureKinds.has('bankedBerm')).toBe(true);
     expect(seenFeatureKinds.has('splitShelf')).toBe(true);
-    expect(seenFeatureKinds.has('snowBridge')).toBe(true);
+    expect(seenFeatureKinds.has('crevasse')).toBe(true);
+    expect(seenCrevasseCrossings.has('bridge')).toBe(true);
+    expect(seenCrevasseCrossings.has('jump')).toBe(true);
     expect(seenDeckDefIds.has(SNOW_BRIDGE_DEF_ID)).toBe(true);
     expect(seenSpurThemes.has('treeHalfpipe')).toBe(true);
     expect(seenSpurThemes.has('powderGully')).toBe(true);
@@ -286,7 +326,8 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
       { kind: 'halfpipe' },
       { kind: 'bankedBerm', forceCurveK: 0.011 },
       { kind: 'splitShelf', highSign: 1 },
-      { kind: 'snowBridge', offsetX: -4.2, withJumpOption: true },
+      { kind: 'crevasse', crossing: 'bridge', offsetX: -4.2 },
+      { kind: 'crevasse', crossing: 'jump', offsetX: 3.5 },
       { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
     ];
 

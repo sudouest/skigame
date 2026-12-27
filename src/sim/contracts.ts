@@ -388,7 +388,7 @@ export const SNOW_BRIDGE_GUARDRAIL_HEIGHT_M = 0.58;
 export const DECK_MIN_GUARDRAIL_HEIGHT_M = 0.55;
 /** Minimum solid deck slab thickness (m) required by Jolt `BoxShape` colliders. */
 export const DECK_MIN_SLAB_THICKNESS_M = 0.75;
-/** Longitudinal length (m) of the flared entry and exit snow aprons on `snowBridge`. */
+/** Longitudinal length (m) of the flared entry and exit snow aprons on crevasse bridges. */
 export const SNOW_BRIDGE_APRON_LENGTH_M = 1.4;
 /** Vertical drop (m) from deck top (`y = 0`) to the outer tip of each flared entry/exit apron. */
 export const SNOW_BRIDGE_APRON_DROP_M = 0.22;

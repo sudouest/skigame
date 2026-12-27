@@ -597,9 +597,9 @@ describe('DevPanel', () => {
     expect(onResetFeature).not.toHaveBeenCalled();
 
     // Selecting a feature calls onSelectFeature
-    featureSelect.value = 'snowBridge';
+    featureSelect.value = 'crevasseBridge';
     featureSelect.dispatch('change');
-    expect(onSelectFeature).toHaveBeenCalledWith('snowBridge');
+    expect(onSelectFeature).toHaveBeenCalledWith('crevasseBridge');
 
     // Update enables Reset button & activates Inspect Mode UI + collapsed badge
     panel.update({
@@ -609,10 +609,10 @@ describe('DevPanel', () => {
       stageFlow: 'lock',
       autoTimerEnabled: false,
       timeScale: 0,
-      selectedFeatureId: 'snowBridge',
+      selectedFeatureId: 'crevasseBridge',
       inspectModeActive: true,
     });
-    expect(featureSelect.value).toBe('snowBridge');
+    expect(featureSelect.value).toBe('crevasseBridge');
     expect(resetBtn.disabled).toBe(false);
     expect(inspectBtn.textContent).toBe('Exit Inspect');
     expect(inspectBtn.dataset.active).toBe('true');

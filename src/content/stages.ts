@@ -407,7 +407,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
     pisteFeatureWeights: {
       bankedBerm: 0.15,
       splitShelf: 0.09,
-      snowBridge: 0.13,
+      crevasse: 0.13,
     },
     sideSpurChance: 0.55,
     sideSpurThemeWeights: {
@@ -585,7 +585,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
   terrainFeatures: {
     pisteFeatureWeights: {
       bankedBerm: 0.18,
-      snowBridge: 0.16,
+      crevasse: 0.16,
       splitShelf: 0.08,
     },
     sideSpurChance: 0.6,
@@ -766,7 +766,7 @@ export const STAGE_ICY_BLACK: StageDef = {
   },
   terrainFeatures: {
     pisteFeatureWeights: {
-      snowBridge: 0.17,
+      crevasse: 0.17,
       splitShelf: 0.14,
       bankedBerm: 0.09,
     },
@@ -949,7 +949,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
   terrainFeatures: {
     pisteFeatureWeights: {
       bankedBerm: 0.16,
-      snowBridge: 0.14,
+      crevasse: 0.14,
       splitShelf: 0.1,
     },
     sideSpurChance: 0.6,
@@ -1095,7 +1095,7 @@ export function isValidStageTerrainFeaturesSpec(
     (!checkWeight(pf.halfpipe) ||
       !checkWeight(pf.bankedBerm) ||
       !checkWeight(pf.splitShelf) ||
-      !checkWeight(pf.snowBridge))
+      !checkWeight(pf.crevasse))
   ) {
     return false;
   }

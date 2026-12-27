@@ -530,71 +530,66 @@ export class LayoutEngine {
       ? segment.fork.obstacleFreeStartS - 2
       : segment.length - 12;
 
-    // 0. Optional Snow Bridge deck spanning the recessed gorge cutout
-    if (segment.spine.pisteFeatureKind === 'snowBridge') {
+    // 0. Crevasse crossing: strictly either a bridge deck OR a jump ramp (never both, zero presents)
+    if (segment.spine.pisteFeatureKind === 'crevasse') {
       const s0 = segment.spine.featureStartS;
       const s1 = segment.spine.featureEndS;
       const offsetX = segment.spine.featureOffsetX;
-      segment.sampleSpineFrame(s0, this.scratchFrame);
-      const p0x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
-      const p0y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
-      const p0z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
-      segment.sampleSpineFrame(s1, this.scratchFrame);
-      const p1x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
-      const p1y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
-      const p1z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
+      if (segment.spine.featureCrevasseCrossing === 'bridge') {
+        segment.sampleSpineFrame(s0, this.scratchFrame);
+        const p0x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
+        const p0y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
+        const p0z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
+        segment.sampleSpineFrame(s1, this.scratchFrame);
+        const p1x = this.scratchFrame.posX + offsetX * this.scratchFrame.rightX;
+        const p1y = this.scratchFrame.posY + offsetX * this.scratchFrame.rightY;
+        const p1z = this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ;
 
-      const dx = p1x - p0x;
-      const dy = p1y - p0y;
-      const dz = p1z - p0z;
-      const horizLen = Math.hypot(dx, dz);
-      const chordLen = Math.hypot(horizLen, dy);
-      const bridgeYaw = Math.atan2(-dx, -dz);
-      const bridgePitch = Math.atan2(dy, horizLen);
-      const bridgeLen = chordLen + 4.0;
-      const midX = 0.5 * (p0x + p1x);
-      const midY = 0.5 * (p0y + p1y);
-      const midZ = 0.5 * (p0z + p1z);
+        const dx = p1x - p0x;
+        const dy = p1y - p0y;
+        const dz = p1z - p0z;
+        const horizLen = Math.hypot(dx, dz);
+        const chordLen = Math.hypot(horizLen, dy);
+        const bridgeYaw = Math.atan2(-dx, -dz);
+        const bridgePitch = Math.atan2(dy, horizLen);
+        const bridgeLen = chordLen + 4.0;
+        const midX = 0.5 * (p0x + p1x);
+        const midY = 0.5 * (p0y + p1y);
+        const midZ = 0.5 * (p0z + p1z);
 
-      const bridgeIdx = pools.decks.add(
-        SNOW_BRIDGE_DEF_ID,
-        segment.id,
-        midX,
-        midY,
-        midZ,
-        bridgeYaw,
-        bridgePitch,
-        SNOW_BRIDGE_WIDTH_M,
-        bridgeLen,
-        SNOW_BRIDGE_ARCH_DROP_M,
-        SNOW_BRIDGE_APRON_LENGTH_M,
-        SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
-        DECK_SURFACE_PACKED,
-      );
-      if (bridgeIdx >= 0) {
-        // Pure safe/fast bridge crossing: zero gifts on the snowBridge deck
-        this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18 });
-      }
-
-      if (segment.spine.featureWithJumpOption) {
+        const bridgeIdx = pools.decks.add(
+          SNOW_BRIDGE_DEF_ID,
+          segment.id,
+          midX,
+          midY,
+          midZ,
+          bridgeYaw,
+          bridgePitch,
+          SNOW_BRIDGE_WIDTH_M,
+          bridgeLen,
+          SNOW_BRIDGE_ARCH_DROP_M,
+          SNOW_BRIDGE_APRON_LENGTH_M,
+          SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+          DECK_SURFACE_PACKED,
+        );
+        if (bridgeIdx >= 0) {
+          this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18 });
+        }
+      } else {
+        this.rampWindows.push({ startS: s0 - 18, endS: s1 + 22 });
         const steepDef = getRampDef('ski_ramp_steep');
         if (steepDef) {
           const rampS = s0 - 2.0;
           segment.sampleSpineFrame(rampS, this.scratchFrame);
-          const jumpMag = Math.min(5.2, Math.max(3.6, this.scratchFrame.halfWidth - 4.2));
-          const jumpX = offsetX <= 0 ? jumpMag : -jumpMag;
           const rampYaw = this.scratchFrame.yawRad;
           const rampPitch = this.scratchFrame.pitchRad;
-          this.samplePlacementSurface(segment, rampS, jumpX, mountainField, false, segSpines);
-          const rPosX = this.scratchPlacement.posX;
-          const rPosY = this.scratchPlacement.posY;
-          const rPosZ = this.scratchPlacement.posZ;
+          this.samplePlacementSurface(segment, rampS, offsetX, mountainField, false, segSpines);
           const rIdx = pools.ramps.add(
             steepDef.id,
             segment.id,
-            rPosX,
-            rPosY,
-            rPosZ,
+            this.scratchPlacement.posX,
+            this.scratchPlacement.posY,
+            this.scratchPlacement.posZ,
             rampYaw,
             rampPitch,
             steepDef.width,
@@ -604,103 +599,6 @@ export class LayoutEngine {
           );
           if (rIdx >= 0) {
             rampCount++;
-            // Integrate ballistic trajectory across the turquoise chasm and place a clean
-            // 3-gift parabolic aerial arc (gift_rare -> gift_deluxe apex -> gift_rare, ~5.5 m apart).
-            const rCosY = Math.cos(rampYaw);
-            const rSinY = Math.sin(rampYaw);
-            const rCosP = Math.cos(rampPitch);
-            const rSinP = Math.sin(rampPitch);
-            const fwdX = -rSinY;
-            const fwdZ = -rCosY;
-            const halfL = steepDef.length * 0.5;
-            const pitchedHalfL = halfL * rCosP - steepDef.height * rSinP;
-            const lipX = rPosX + fwdX * pitchedHalfL;
-            const lipZ = rPosZ + fwdZ * pitchedHalfL;
-            const lipY = rPosY + steepDef.height * rCosP + halfL * rSinP;
-
-            const vLaunch = 24.0;
-            const launchPitch = computeRampLaunchPitchRad(
-              vLaunch,
-              rampPitch,
-              steepDef.height,
-              steepDef.length,
-              steepDef.lipPitchBoostDeg,
-            );
-            const cosLP = Math.cos(launchPitch);
-            let vx = fwdX * vLaunch * cosLP;
-            let vy = vLaunch * Math.sin(launchPitch);
-            let vz = fwdZ * vLaunch * cosLP;
-            let ax = lipX;
-            let ay = lipY;
-            let az = lipZ;
-            const dt = 1 / 60;
-            let stepCount = 0;
-            for (let k = 0; k < 96 && k < MAX_ARC_STEPS; k++) {
-              this.arcX[k] = ax;
-              this.arcY[k] = ay;
-              this.arcZ[k] = az;
-              stepCount = k + 1;
-              if (k > 10 && mountainField !== undefined) {
-                const gy = mountainField.evaluateHeight(ax, az, segSpines);
-                if (ay <= gy + 0.6) break;
-              }
-              vy -= this.gravityMps2 * dt;
-              const airSpd = Math.hypot(vx, vy, vz);
-              const airDrag = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * dt);
-              vx *= airDrag;
-              vy *= airDrag;
-              vz *= airDrag;
-              ax += vx * dt;
-              ay += vy * dt;
-              az += vz * dt;
-            }
-            if (stepCount >= 18) {
-              const lastIdx = stepCount - 1;
-              const midK = clamp(Math.round(0.46 * lastIdx), 4, lastIdx - 4);
-              const targetSpacingM = 5.5;
-
-              let prevK = midK;
-              let distBack = 0;
-              while (prevK > 2 && distBack < targetSpacingM) {
-                const prev = prevK - 1;
-                distBack += Math.hypot(
-                  this.arcX[prevK]! - this.arcX[prev]!,
-                  this.arcY[prevK]! - this.arcY[prev]!,
-                  this.arcZ[prevK]! - this.arcZ[prev]!,
-                );
-                prevK = prev;
-              }
-
-              let nextK = midK;
-              let distFwd = 0;
-              while (nextK < lastIdx - 2 && distFwd < targetSpacingM) {
-                const next = nextK + 1;
-                distFwd += Math.hypot(
-                  this.arcX[next]! - this.arcX[nextK]!,
-                  this.arcY[next]! - this.arcY[nextK]!,
-                  this.arcZ[next]! - this.arcZ[nextK]!,
-                );
-                nextK = next;
-              }
-
-              const arcIndices = [prevK, midK, nextK] as const;
-              const arcGiftIds = ['gift_rare', 'gift_deluxe', 'gift_rare'] as const;
-              for (let m = 0; m < 3; m++) {
-                const k = arcIndices[m]!;
-                const pIdx = pools.presents.add(
-                  arcGiftIds[m]!,
-                  segment.id,
-                  this.arcX[k]!,
-                  this.arcY[k]!,
-                  this.arcZ[k]!,
-                  segRng.nextRange(0, Math.PI * 2),
-                  0,
-                  1,
-                  0,
-                );
-                if (pIdx >= 0) presentCount++;
-              }
-            }
           }
         }
       }

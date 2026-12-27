@@ -196,11 +196,13 @@ export type NonChasmLandscapeArchetype =
 
 export type SideSpurTheme = 'treeHalfpipe' | 'powderGully';
 
+export type CrevasseCrossingKind = 'bridge' | 'jump';
+
 export interface StagePisteFeatureWeights {
   readonly halfpipe?: number;
   readonly bankedBerm?: number;
   readonly splitShelf?: number;
-  readonly snowBridge?: number;
+  readonly crevasse?: number;
 }
 
 export interface StageSideSpurThemeWeights {
@@ -211,7 +213,7 @@ export interface StageSideSpurThemeWeights {
 export interface StageTerrainFeaturesSpec {
   /** Optional probability (0..1) of rolling a sculpted piste feature; defaults to clamp(sum(pisteFeatureWeights), 0, 1). */
   readonly pisteFeatureChance?: number;
-  /** Non-negative weights for sculpted piste features (`halfpipe`, `bankedBerm`, `splitShelf`, `snowBridge`). */
+  /** Non-negative weights for sculpted piste features (`halfpipe`, `bankedBerm`, `splitShelf`, `crevasse`). */
   readonly pisteFeatureWeights?: StagePisteFeatureWeights;
   /** Probability (0..1) of attempting a convergent SideSpur pocket loop on an eligible segment. */
   readonly sideSpurChance?: number;
@@ -225,10 +227,9 @@ export type TerrainExperimentSpec =
   | { readonly kind: 'splitShelf'; readonly highSign?: -1 | 1 }
   | { readonly kind: 'terracedCliffs' }
   | {
-      readonly kind: 'snowBridge';
+      readonly kind: 'crevasse';
+      readonly crossing?: CrevasseCrossingKind;
       readonly offsetX?: number;
-      readonly withJumpOption?: boolean;
-      readonly startOnJumpLine?: boolean;
     }
   | {
       readonly kind: 'sideSpur';

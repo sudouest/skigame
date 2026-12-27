@@ -303,7 +303,12 @@ describe('captureScenarios catalog', () => {
           }),
           scenario.id,
         ).toBe(true);
-        expect(sim.getState().entities.decks.count, scenario.id).toBeGreaterThanOrEqual(1);
+        if (scenario.id === 'terrain-snowbridge-jump') {
+          expect(sim.getState().entities.decks.count, scenario.id).toBe(0);
+          expect(sim.getState().entities.ramps.count, scenario.id).toBeGreaterThanOrEqual(1);
+        } else {
+          expect(sim.getState().entities.decks.count, scenario.id).toBeGreaterThanOrEqual(1);
+        }
 
         if (scenario.id === 'bridge-crossing-strip') {
           for (const step of scenario.warmupSteps ?? []) {

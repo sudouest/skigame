@@ -81,7 +81,7 @@ export function buildCrevasseCutout(
   halfSpanS: number,
   pisteHalfWidth: number,
   bridgeOffsetX: number,
-  withJumpOption: boolean,
+  jumpOffsetX: number,
   phaseA: number,
   phaseB: number,
   phaseC: number,
@@ -92,8 +92,6 @@ export function buildCrevasseCutout(
   const rightX = Math.cos(yawRad);
   const rightZ = -Math.sin(yawRad);
   const pitchSlope = Math.tan(_clamp(pitchRad, -1.2, 1.2));
-  const jumpMag = Math.min(5.2, Math.max(3.6, pisteHalfWidth - 4.2));
-  const jumpX = withJumpOption ? (bridgeOffsetX <= 0 ? jumpMag : -jumpMag) : Number.NaN;
 
   const padS = halfSpanS + 18;
   const padX = CREVASSE_LATERAL_EXTENT_M + 4;
@@ -112,7 +110,7 @@ export function buildCrevasseCutout(
     halfSpanS,
     pisteHalfWidth,
     bridgeOffsetX,
-    jumpX,
+    jumpX: jumpOffsetX,
     lateralExtentM: CREVASSE_LATERAL_EXTENT_M,
     phaseA,
     phaseB,
@@ -157,8 +155,12 @@ export function evaluateCrevasseLipsAtX(
     1,
   );
   const widthScale = 1 - _smootherstep(0.10, 0.96, flankU) * 0.86;
-  const bridgeLock = 1 - _smoothstep(2.8, 5.8, Math.abs(dx - c.bridgeOffsetX));
-  const jumpLock = Number.isFinite(c.jumpX) ? 1 - _smoothstep(2.4, 5.0, Math.abs(dx - c.jumpX)) : 0;
+  const bridgeLock = Number.isFinite(c.bridgeOffsetX)
+    ? 1 - _smoothstep(2.8, 5.8, Math.abs(dx - c.bridgeOffsetX))
+    : 0;
+  const jumpLock = Number.isFinite(c.jumpX)
+    ? 1 - _smoothstep(2.4, 5.0, Math.abs(dx - c.jumpX))
+    : 0;
   const anchorLock = bridgeLock > jumpLock ? bridgeLock : jumpLock;
 
   const flankFactor = _smoothstep(c.pisteHalfWidth * 0.65, c.pisteHalfWidth + 18, absDx);

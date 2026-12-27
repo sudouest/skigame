@@ -4,9 +4,8 @@ import { clamp } from '../core/math';
 
 export type QaFeaturePresetId =
   | 'none'
-  | 'snowBridge'
-  | 'snowBridgeJump'
-  | 'snowBridgeCenter'
+  | 'crevasseBridge'
+  | 'crevasseJump'
   | 'halfpipe'
   | 'bankedBerm'
   | 'splitShelf'
@@ -28,27 +27,16 @@ export const QA_FEATURE_PRESETS: readonly QaFeaturePreset[] = [
     experiment: null,
   },
   {
-    id: 'snowBridge',
-    label: 'Snow Bridge',
+    id: 'crevasseBridge',
+    label: 'Crevasse (Bridge)',
     defaultStageId: 'sunny-blue',
-    experiment: { kind: 'snowBridge', offsetX: -4.8, withJumpOption: true },
+    experiment: { kind: 'crevasse', crossing: 'bridge', offsetX: -4.8 },
   },
   {
-    id: 'snowBridgeJump',
-    label: 'Snow Bridge (Jump)',
+    id: 'crevasseJump',
+    label: 'Crevasse (Jump)',
     defaultStageId: 'sunny-blue',
-    experiment: {
-      kind: 'snowBridge',
-      offsetX: -4.8,
-      withJumpOption: true,
-      startOnJumpLine: true,
-    },
-  },
-  {
-    id: 'snowBridgeCenter',
-    label: 'Snow Bridge (Center)',
-    defaultStageId: 'sunny-blue',
-    experiment: { kind: 'snowBridge', offsetX: 0, withJumpOption: false },
+    experiment: { kind: 'crevasse', crossing: 'jump', offsetX: 4.2 },
   },
   {
     id: 'halfpipe',
@@ -100,29 +88,30 @@ export const QA_FEATURE_PRESETS: readonly QaFeaturePreset[] = [
 
 const FEATURE_PRESET_BY_ID: Readonly<Record<QaFeaturePresetId, QaFeaturePreset>> = {
   none: QA_FEATURE_PRESETS[0]!,
-  snowBridge: QA_FEATURE_PRESETS[1]!,
-  snowBridgeJump: QA_FEATURE_PRESETS[2]!,
-  snowBridgeCenter: QA_FEATURE_PRESETS[3]!,
-  halfpipe: QA_FEATURE_PRESETS[4]!,
-  bankedBerm: QA_FEATURE_PRESETS[5]!,
-  splitShelf: QA_FEATURE_PRESETS[6]!,
-  terracedCliffs: QA_FEATURE_PRESETS[7]!,
-  sideSpurPipe: QA_FEATURE_PRESETS[8]!,
-  sideSpurGully: QA_FEATURE_PRESETS[9]!,
+  crevasseBridge: QA_FEATURE_PRESETS[1]!,
+  crevasseJump: QA_FEATURE_PRESETS[2]!,
+  halfpipe: QA_FEATURE_PRESETS[3]!,
+  bankedBerm: QA_FEATURE_PRESETS[4]!,
+  splitShelf: QA_FEATURE_PRESETS[5]!,
+  terracedCliffs: QA_FEATURE_PRESETS[6]!,
+  sideSpurPipe: QA_FEATURE_PRESETS[7]!,
+  sideSpurGully: QA_FEATURE_PRESETS[8]!,
 };
 
 const FEATURE_ALIASES: Readonly<Record<string, QaFeaturePresetId>> = {
   none: 'none',
-  bridge: 'snowBridge',
-  snowbridge: 'snowBridge',
-  'snow-bridge': 'snowBridge',
-  'bridge-jump': 'snowBridgeJump',
-  'snowbridge-jump': 'snowBridgeJump',
-  snowbridgejump: 'snowBridgeJump',
-  jump: 'snowBridgeJump',
-  'bridge-center': 'snowBridgeCenter',
-  'snowbridge-center': 'snowBridgeCenter',
-  snowbridgecenter: 'snowBridgeCenter',
+  crevasse: 'crevasseBridge',
+  'crevasse-bridge': 'crevasseBridge',
+  crevassebridge: 'crevasseBridge',
+  bridge: 'crevasseBridge',
+  snowbridge: 'crevasseBridge',
+  'snow-bridge': 'crevasseBridge',
+  'crevasse-jump': 'crevasseJump',
+  crevassejump: 'crevasseJump',
+  'bridge-jump': 'crevasseJump',
+  'snowbridge-jump': 'crevasseJump',
+  snowbridgejump: 'crevasseJump',
+  jump: 'crevasseJump',
   halfpipe: 'halfpipe',
   'half-pipe': 'halfpipe',
   berm: 'bankedBerm',
