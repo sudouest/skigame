@@ -83,6 +83,9 @@ export interface CaptureScenarioInput {
   readonly blizzardEnabled?: boolean;
   readonly hideHud?: boolean;
   readonly jumpToGoalStage?: boolean;
+  readonly levelScore?: number;
+  readonly deliveredCount?: number;
+  readonly uiAdvanceSec?: number;
   readonly seekFeature?: CaptureSeekFeature;
   readonly targetDistanceOffsetM?: number;
   readonly carriedPresentsCount?: number;

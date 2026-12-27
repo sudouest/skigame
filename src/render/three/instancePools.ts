@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SCENERY_SPAWN_SPECS } from '../../content/cameraClearance';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
 import { getHazardDef, getRampDef } from '../../content/hazards';
@@ -29,6 +30,10 @@ import {
   CHILD_SPRITE_BASE_WIDTH_M,
 } from './characterSpriteAtlas';
 import { DeliveryChildPlacementCache } from './contactShadows';
+import {
+  evaluateGoalSpectatorTimer,
+  GoalSpectatorPlacementCache,
+} from './goalSpectatorsCache';
 import {
   createInstancedGeometryWithAttrs,
   hashStringU32,
@@ -243,6 +248,8 @@ interface SlalomPolePoolPair {
   readonly outline: THREE.InstancedMesh;
   readonly phaseArray: Float32Array;
   readonly phaseAttr: THREE.InstancedBufferAttribute;
+  readonly bendArray: Float32Array;
+  readonly bendAttr: THREE.InstancedBufferAttribute;
   readonly capacity: number;
   count: number;
 }
@@ -415,6 +422,7 @@ export class InstancePools {
   private lastSlalomRebase = -1;
   private lastSlalomCount = -1;
   private lastSlalomChecksum = NaN;
+  private slalomBendDirty = false;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
@@ -592,9 +600,13 @@ export class InstancePools {
     const maxSlalomPoles = MAX_SLALOM_GATES * 2;
     const phaseArray = new Float32Array(maxSlalomPoles * 2);
     const phaseAttr = new THREE.InstancedBufferAttribute(phaseArray, 2);
+    const bendArray = new Float32Array(maxSlalomPoles * 2);
+    const bendAttr = new THREE.InstancedBufferAttribute(bendArray, 2);
+    bendAttr.setUsage(THREE.DynamicDrawUsage);
     const slalomInstGeo = createInstancedGeometryWithAttrs(
       gfx, this.slalomAssets.poleGeo, 'SlalomPolePool_InstGeo',
-      [['aFlagPhase', phaseAttr]], ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave'],
+      [['aFlagPhase', phaseAttr], ['aPoleBend', bendAttr]],
+      ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave', 'aPoleFlex'],
     );
     const [slalomBody, slalomOutline] = makeOutlinedPair(
       slalomInstGeo, maxSlalomPoles, 'SlalomPolePool', this.slalomAssets.toonMaterial,
@@ -607,6 +619,8 @@ export class InstancePools {
       outline: slalomOutline,
       phaseArray,
       phaseAttr,
+      bendArray,
+      bendAttr,
       capacity: maxSlalomPoles,
       count: 0,
     };
@@ -614,9 +628,12 @@ export class InstancePools {
     this.copingMarkerAssets = createCopingMarkerModelAsset(gfx, materials, outlineMat);
     const copingPhaseArray = new Float32Array(maxSlalomPoles * 2);
     const copingPhaseAttr = new THREE.InstancedBufferAttribute(copingPhaseArray, 2);
+    const copingBendArray = new Float32Array(maxSlalomPoles * 2);
+    const copingBendAttr = new THREE.InstancedBufferAttribute(copingBendArray, 2);
     const copingInstGeo = createInstancedGeometryWithAttrs(
       gfx, this.copingMarkerAssets.poleGeo, 'CopingMarkerPool_InstGeo',
-      [['aFlagPhase', copingPhaseAttr]], ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave'],
+      [['aFlagPhase', copingPhaseAttr], ['aPoleBend', copingBendAttr]],
+      ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave', 'aPoleFlex'],
     );
     const [copingBody, copingOutline] = makeOutlinedPair(
       copingInstGeo, maxSlalomPoles, 'CopingMarkerPool', this.copingMarkerAssets.toonMaterial,
@@ -629,6 +646,8 @@ export class InstancePools {
       outline: copingOutline,
       phaseArray: copingPhaseArray,
       phaseAttr: copingPhaseAttr,
+      bendArray: copingBendArray,
+      bendAttr: copingBendAttr,
       capacity: maxSlalomPoles,
       count: 0,
     };
@@ -671,6 +690,7 @@ export class InstancePools {
     camera?: THREE.Camera,
     frameDtSec?: number,
     deliveryChildCache?: DeliveryChildPlacementCache,
+    goalSpectatorCache?: GoalSpectatorPlacementCache,
   ): void {
     const t = clamp(alpha, 0, 1);
     const elapsed = simState.elapsedSec;
@@ -796,12 +816,12 @@ export class InstancePools {
           let w: number;
           let h: number;
           if (prop) {
-            const baseH = 6.8 * hScale * prop.heightScale;
+            const baseH = SCENERY_SPAWN_SPECS.onPisteTreeBaseHeightM * hScale * prop.heightScale;
             w = baseH * prop.aspect;
             h = baseH;
           } else {
             w = 4.6 * hScale;
-            h = 6.8 * hScale;
+            h = SCENERY_SPAWN_SPECS.onPisteTreeBaseHeightM * hScale;
           }
           _pos.set(px, py, pz);
           _quat.identity();
@@ -1271,12 +1291,12 @@ export class InstancePools {
         slalomGates.passed[i]! * (17.3 * k) +
         (slalomGates.segmentIds[i] ?? 0) * (2.51 * k);
     }
-    if (
+    const slalomRepacked =
       simState.worldGeneration !== this.lastSlalomWorldGen ||
       simState.rebase.rebaseCount !== this.lastSlalomRebase ||
       gateLimit !== this.lastSlalomCount ||
-      slalomChecksum !== this.lastSlalomChecksum
-    ) {
+      slalomChecksum !== this.lastSlalomChecksum;
+    if (slalomRepacked) {
       this.lastSlalomWorldGen = simState.worldGeneration;
       this.lastSlalomRebase = simState.rebase.rebaseCount;
       this.lastSlalomCount = gateLimit;
@@ -1294,11 +1314,9 @@ export class InstancePools {
         const yaw = slalomGates.yawRad[i]!;
         const halfW = slalomGates.halfWidth[i]!;
         const isCopingMarker = slalomGates.markerStyle[i] === 1;
-        const isPassed = !isCopingMarker && slalomGates.passed[i] === 1;
         const pool = isCopingMarker ? copingPool : slalomPool;
         const rightX = Math.cos(yaw);
         const rightZ = -Math.sin(yaw);
-        const tiltPitch = isPassed ? -0.14 : 0;
 
         const absQx = Math.round((gx + simState.rebase.offsetX) * 2);
         const absQz = Math.round((gz + simState.rebase.offsetZ) * 2);
@@ -1319,7 +1337,7 @@ export class InstancePools {
         // Left post (+X pennant points inward toward gate center)
         if (pool.count < pool.capacity) {
           _pos.set(gx - rightX * halfW, leftY, gz - rightZ * halfW);
-          _euler.set(tiltPitch, yaw, 0, 'YXZ');
+          _euler.set(0, yaw, 0, 'YXZ');
           _quat.setFromEuler(_euler);
           _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
@@ -1332,7 +1350,7 @@ export class InstancePools {
         // Right post (rotated PI so +X pennant mirrors inward toward gate center)
         if (pool.count < pool.capacity) {
           _pos.set(gx + rightX * halfW, rightY, gz + rightZ * halfW);
-          _euler.set(-tiltPitch, yaw + Math.PI, 0, 'YXZ');
+          _euler.set(0, yaw + Math.PI, 0, 'YXZ');
           _quat.setFromEuler(_euler);
           _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
@@ -1345,6 +1363,39 @@ export class InstancePools {
       }
       commitBannerPolePool(slalomPool);
       commitBannerPolePool(copingPool);
+    }
+
+    // Update per-instance slalom pole spring-back bend attribute (left: +b, right: -b due to PI yaw)
+    {
+      const pool = this.slalomPole;
+      const bends = pool.bendArray;
+      let anyBending = false;
+      let slalomDst = 0;
+      for (let i = 0; i < gateLimit; i++) {
+        if (slalomGates.markerStyle[i] === 1) continue;
+        const lbx = lerp(slalomGates.prevLeftBendX[i]!, slalomGates.leftBendX[i]!, t);
+        const lbz = lerp(slalomGates.prevLeftBendZ[i]!, slalomGates.leftBendZ[i]!, t);
+        const rbx = lerp(slalomGates.prevRightBendX[i]!, slalomGates.rightBendX[i]!, t);
+        const rbz = lerp(slalomGates.prevRightBendZ[i]!, slalomGates.rightBendZ[i]!, t);
+        const dstL = slalomDst;
+        if (dstL < pool.capacity) {
+          bends[dstL * 2] = lbx;
+          bends[dstL * 2 + 1] = lbz;
+        }
+        const dstR = slalomDst + 1;
+        if (dstR < pool.capacity) {
+          bends[dstR * 2] = -rbx;
+          bends[dstR * 2 + 1] = -rbz;
+        }
+        slalomDst += 2;
+        if (lbx !== 0 || lbz !== 0 || rbx !== 0 || rbz !== 0) {
+          anyBending = true;
+        }
+      }
+      if ((anyBending || this.slalomBendDirty || slalomRepacked) && pool.count > 0) {
+        markAttributeUploadRange(pool.bendAttr, 0, pool.count * 2);
+      }
+      this.slalomBendDirty = anyBending;
     }
 
     // 4. Waiting / Cheering Children at DeliveryZones (shared DeliveryChildPlacementCache)
@@ -1391,6 +1442,47 @@ export class InstancePools {
         flipX,
       );
       charBbCount++;
+    }
+
+    // 4b. Goal Stage Village cheering spectators (0 extra draw calls — shares characterBillboards pool!)
+    if (goalSpectatorCache) {
+      goalSpectatorCache.sync(simState);
+      const inGoalStage = Boolean(simState.campaign.active && simState.campaign.inGoalStage);
+      for (let k = 0; k < goalSpectatorCache.count; k++) {
+        if (charBbCount >= this.characterBillboards.capacity) break;
+        const spec = goalSpectatorCache.specs[k]!;
+        const timer = evaluateGoalSpectatorTimer(elapsed, spec.phaseOffset, inGoalStage);
+        evaluateChildAnimPose(
+          elapsed + spec.phaseOffset,
+          timer,
+          0,
+          _childPoseScratch,
+          spec.flipX,
+          spec.variant,
+        );
+        const finalChildScale = spec.scale * childScaleMult;
+        _pos.set(
+          goalSpectatorCache.posX[k]!,
+          goalSpectatorCache.posY[k]! + _childPoseScratch.offsetY * childScaleMult,
+          goalSpectatorCache.posZ[k]!,
+        );
+        _quat.identity();
+        _scale.set(
+          CHILD_SPRITE_BASE_WIDTH_M * finalChildScale * _childPoseScratch.scaleX,
+          CHILD_SPRITE_BASE_HEIGHT_M * finalChildScale * _childPoseScratch.scaleY,
+          1,
+        );
+        _mat4.compose(_pos, _quat, _scale);
+        this.characterBillboards.mesh.setMatrixAt(charBbCount, _mat4);
+        this.characterBillboards.tiltArray[charBbCount] = _childPoseScratch.tiltRad;
+        writeUvRect(
+          this.characterBillboards.uvRectArray,
+          charBbCount,
+          CHARACTER_ATLAS_FRAMES[_childPoseScratch.frame],
+          spec.flipX,
+        );
+        charBbCount++;
+      }
     }
 
     // 5. World-Space Creatures (interpolated prev -> curr with alpha, dispatched by CreatureDef)

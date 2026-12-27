@@ -143,6 +143,7 @@ export interface InputFrameState {
   readonly toggleDebugPressed: boolean;
   readonly toggleProfilerPressed: boolean;
   readonly togglePausePressed: boolean;
+  readonly toggleMutePressed: boolean;
   readonly hasSteered: boolean;
 }
 
@@ -160,6 +161,7 @@ export interface MutableInputFrameState {
   toggleDebugPressed: boolean;
   toggleProfilerPressed: boolean;
   togglePausePressed: boolean;
+  toggleMutePressed: boolean;
   hasSteered: boolean;
 }
 
@@ -178,6 +180,7 @@ export function createInputFrameState(): MutableInputFrameState {
     toggleDebugPressed: false,
     toggleProfilerPressed: false,
     togglePausePressed: false,
+    toggleMutePressed: false,
     hasSteered: false,
   };
 }
@@ -241,6 +244,7 @@ export class InputManager {
   private pendingDebugToggle = false;
   private pendingProfilerToggle = false;
   private pendingPauseToggle = false;
+  private pendingMuteToggle = false;
   private accumulatedDragPx = 0;
   private pendingSteerActivity = false;
   private _hasSteered = false;
@@ -471,6 +475,7 @@ export class InputManager {
     this.pendingDebugToggle = false;
     this.pendingProfilerToggle = false;
     this.pendingPauseToggle = false;
+    this.pendingMuteToggle = false;
     this.accumulatedDragPx = 0;
     this.pendingSteerActivity = false;
   }
@@ -524,6 +529,11 @@ export class InputManager {
         break;
       case 'pause':
         if (!event.repeat) this.pendingPauseToggle = true;
+        break;
+      case 'mute':
+        if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          this.pendingMuteToggle = true;
+        }
         break;
       default:
         break;
@@ -782,6 +792,7 @@ export class InputManager {
     out.toggleDebugPressed = this.pendingDebugToggle;
     out.toggleProfilerPressed = this.pendingProfilerToggle;
     out.togglePausePressed = this.pendingPauseToggle;
+    out.toggleMutePressed = this.pendingMuteToggle;
     out.hasSteered = this._hasSteered;
 
     this.accumulatedDragPx = 0;
@@ -792,6 +803,7 @@ export class InputManager {
     this.pendingDebugToggle = false;
     this.pendingProfilerToggle = false;
     this.pendingPauseToggle = false;
+    this.pendingMuteToggle = false;
 
     return out;
   }
@@ -838,7 +850,17 @@ export class InputManager {
 
   private normalizeKeyIdentifier(
     event: KeyboardInputEvent,
-  ): 'pushOff' | 'left' | 'right' | 'brake' | 'blizzard' | 'debug' | 'profiler' | 'pause' | null {
+  ):
+    | 'pushOff'
+    | 'left'
+    | 'right'
+    | 'brake'
+    | 'blizzard'
+    | 'debug'
+    | 'profiler'
+    | 'pause'
+    | 'mute'
+    | null {
     const code = event.code;
     if (code) {
       switch (code) {
@@ -864,6 +886,8 @@ export class InputManager {
           return 'profiler';
         case 'Escape':
           return 'pause';
+        case 'KeyM':
+          return 'mute';
         default:
           break;
       }
@@ -893,6 +917,8 @@ export class InputManager {
         return 'profiler';
       case 'escape':
         return 'pause';
+      case 'm':
+        return 'mute';
       default:
         return null;
     }

@@ -9,6 +9,8 @@ export const FOLK_LOG_COLLIDER: LandmarkColliderSpec = {
   skirtDepth: 2.0,
   offsetX: 0,
   offsetZ: -0.4,
+  recoveryMode: 'safeX',
+  cameraLiftOver: true,
   impact: {
     effect: 'wipeout',
     presentsDropped: 'all',
@@ -25,6 +27,26 @@ export const FOLK_AFRAME_COLLIDER: LandmarkColliderSpec = {
   skirtDepth: 2.0,
   offsetX: -0.15,
   offsetZ: 0,
+  recoveryMode: 'safeX',
+  cameraLiftOver: true,
+  impact: {
+    effect: 'wipeout',
+    presentsDropped: 'all',
+    speedRetention: 0,
+  },
+};
+
+export const LANTERN_POST_COLLIDER: LandmarkColliderSpec = {
+  id: 'landmark_lantern_post',
+  shape: 'box',
+  halfWidth: 0.28,
+  halfDepth: 0.28,
+  height: 5.24,
+  skirtDepth: 1.2,
+  offsetX: 0,
+  offsetZ: 0,
+  recoveryMode: 'local',
+  cameraLiftOver: false,
   impact: {
     effect: 'wipeout',
     presentsDropped: 'all',
@@ -56,6 +78,7 @@ export const DELIVERY_CHILD_SOLO: DeliveryZoneDef = {
     variant: 'single',
     outline: true,
   },
+  landmarkCollider: LANTERN_POST_COLLIDER,
   requiredSceneryId: 'delivery_lantern',
 };
 
@@ -91,6 +114,7 @@ export const DELIVERY_SLED_DUO: DeliveryZoneDef = {
     variant: 'double',
     outline: true,
   },
+  landmarkCollider: LANTERN_POST_COLLIDER,
   requiredSceneryId: 'delivery_lantern_double',
 };
 

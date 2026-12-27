@@ -3085,12 +3085,14 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     // BUG-UI-06: Settings modal manages focus, sets overlay aria-hidden/inert, traps Tab, restores focus on close
     const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
     const settingsCloseBtn = mountEl.findByClass('sg-settings-close')[0]!;
+    const soundToggleInSettings = mountEl.findByClass('sg-btn-sound-toggle')[0]!;
     const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
     settingsBtn.focus();
     settingsBtn.click();
     expect(overlayEl.attributes['aria-hidden']).toBe('true');
     expect(overlayEl.inert).toBe(true);
     expect(doc.activeElement).toBe(settingsCloseBtn);
+    soundToggleInSettings.focus();
     let tabPrevented = false;
     doc.dispatch('keydown', {
       key: 'Tab',
@@ -3260,5 +3262,106 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     ui.dispose();
     expect(overlayEl.attributes['aria-hidden']).toBeUndefined();
     expect(overlayEl.inert).toBe(false);
+  });
+
+  it('wires top-bar mute button, Settings Sound row, and dirty-checked muted sync', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 77, gameMode: 'campaign', campaignLevel: 1, eventBus });
+
+    let muteToggles = 0;
+    const callbacks: GameUICallbacks = {
+      onStart: () => {},
+      onResume: () => {},
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleMute: () => {
+        muteToggles++;
+      },
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    };
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
+    const createdAtInit = doc.createdCount;
+
+    const muteBtn = mountEl.findByClass('sg-btn-mute')[0]!;
+    const soundToggleBtn = mountEl.findByClass('sg-btn-sound-toggle')[0]!;
+
+    expect(muteBtn.attributes['data-input-ignore']).toBe('true');
+    expect(muteBtn.dataset.muted).toBe('false');
+    expect(muteBtn.attributes['aria-pressed']).toBe('false');
+    expect(muteBtn.attributes['aria-label']).toBe('Mute sound');
+    expect(soundToggleBtn.textContent).toBe('On');
+    expect(soundToggleBtn.dataset.active).toBe('true');
+    expect(soundToggleBtn.attributes['aria-label']).toBe('Toggle sound');
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4.0,
+      simMs: 1.0,
+      renderMs: 2.5,
+      streamMs: 0.5,
+      avgFrameMs: 16.6,
+      avgSimMs: 1.0,
+      avgRenderMs: 2.5,
+      maxFrameMs: 8.0,
+      maxSimMs: 2.0,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const syncMuted = (muted: boolean): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          muted,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'playing',
+        },
+        0.016,
+      );
+    };
+
+    // Sync muted = true updates both HUD button & Settings row cleanly with zero DOM allocs
+    syncMuted(true);
+    expect(muteBtn.dataset.muted).toBe('true');
+    expect(muteBtn.attributes['aria-pressed']).toBe('true');
+    expect(muteBtn.attributes['aria-label']).toBe('Unmute sound');
+    expect(soundToggleBtn.textContent).toBe('Muted');
+    expect(soundToggleBtn.dataset.active).toBe('false');
+    expect(soundToggleBtn.attributes['aria-pressed']).toBe('false');
+    expect(soundToggleBtn.attributes['aria-label']).toBe('Toggle sound');
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    // Sync muted = false restores both controls
+    syncMuted(false);
+    expect(muteBtn.dataset.muted).toBe('false');
+    expect(soundToggleBtn.textContent).toBe('On');
+    expect(soundToggleBtn.dataset.active).toBe('true');
+
+    // Clicking both controls triggers onToggleMute
+    muteBtn.click();
+    soundToggleBtn.click();
+    expect(muteToggles).toBe(2);
+
+    expect(muteBtn.listenerCount('click')).toBe(1);
+    expect(soundToggleBtn.listenerCount('click')).toBe(1);
+    ui.dispose();
+    expect(muteBtn.listenerCount('click')).toBe(0);
+    expect(soundToggleBtn.listenerCount('click')).toBe(0);
+    sim.dispose();
   });
 });

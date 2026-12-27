@@ -13,6 +13,7 @@ import {
 
 export interface SettingsDialogCallbacks {
   readonly onSetTiltEnabled: (enabled: boolean) => void;
+  readonly onToggleMute?: () => void;
   readonly onShowToast: (message: string) => void;
   readonly onHideToast: () => void;
 }
@@ -26,6 +27,8 @@ export class SettingsDialogView {
   private readonly callbacks: SettingsDialogCallbacks;
   private readonly fullscreenSupported: boolean;
   private readonly closeBtn: HTMLButtonElement;
+  private readonly soundRowEl: HTMLDivElement;
+  private readonly soundToggleBtn: HTMLButtonElement;
   private readonly steerRowEl: HTMLDivElement;
   private readonly steerSegmentEl: HTMLDivElement;
   private readonly dragModeBtn: HTMLButtonElement;
@@ -43,7 +46,13 @@ export class SettingsDialogView {
   private lastTiltStatus: TiltControlStatus | '' = '';
 
   private readonly onCloseClick = (): void => {
+    this.closeBtn.blur?.();
     this.setOpen(false);
+  };
+
+  private readonly onSoundToggleClick = (): void => {
+    this.soundToggleBtn.blur?.();
+    this.callbacks.onToggleMute?.();
   };
 
   private readonly onBackdropClick = (ev?: { target?: unknown }): void => {
@@ -102,6 +111,22 @@ export class SettingsDialogView {
     setAttr(this.closeBtn, 'aria-label', 'Close settings');
     header.append(createEl(doc, 'h2', 'sg-settings-title', 'Settings'), this.closeBtn);
 
+    this.soundRowEl = createEl(doc, 'div', 'sg-settings-row sg-settings-sound-row');
+    this.soundToggleBtn = createBtn(
+      doc,
+      'sg-help-fs-btn sg-btn-sound-toggle',
+      'On',
+      this.onSoundToggleClick,
+    );
+    this.soundToggleBtn.dataset.muted = 'false';
+    this.soundToggleBtn.dataset.active = 'true';
+    setAttr(this.soundToggleBtn, 'aria-pressed', 'true');
+    setAttr(this.soundToggleBtn, 'aria-label', 'Toggle sound');
+    this.soundRowEl.append(
+      createEl(doc, 'span', 'sg-settings-label', 'Sound'),
+      this.soundToggleBtn,
+    );
+
     this.steerRowEl = createEl(doc, 'div', 'sg-settings-row');
     this.steerSegmentEl = createEl(doc, 'div', 'sg-steer-segment');
 
@@ -142,7 +167,7 @@ export class SettingsDialogView {
     }
     this.fullscreenRowEl.append(createEl(doc, 'span', 'sg-settings-label', 'Display'), this.fullscreenBtn);
 
-    modal.append(header, this.steerRowEl, this.fullscreenRowEl);
+    modal.append(header, this.soundRowEl, this.steerRowEl, this.fullscreenRowEl);
     this.backdropEl.appendChild(modal);
   }
 
@@ -152,6 +177,15 @@ export class SettingsDialogView {
 
   get isSteerToggleHidden(): boolean {
     return this.steerToggleHidden;
+  }
+
+  setMuted(muted: boolean): void {
+    const mutedStr = String(muted);
+    const soundOnStr = String(!muted);
+    this.soundToggleBtn.textContent = muted ? 'Muted' : 'On';
+    this.soundToggleBtn.dataset.muted = mutedStr;
+    this.soundToggleBtn.dataset.active = soundOnStr;
+    setAttr(this.soundToggleBtn, 'aria-pressed', soundOnStr);
   }
 
   resetTransient(): void {
@@ -258,7 +292,7 @@ export class SettingsDialogView {
   }
 
   trapFocus(ev: { shiftKey?: boolean; preventDefault?: () => void }): void {
-    const focusables: HTMLButtonElement[] = [this.closeBtn];
+    const focusables: HTMLButtonElement[] = [this.closeBtn, this.soundToggleBtn];
     if (!this.steerRowEl.classList.contains('sg-hidden')) {
       focusables.push(this.dragModeBtn, this.tiltModeBtn);
     }
@@ -281,6 +315,7 @@ export class SettingsDialogView {
   dispose(): void {
     this.setOpen(false, false);
     this.returnFocusEl = null;
+    this.soundToggleBtn.removeEventListener('click', this.onSoundToggleClick);
     this.dragModeBtn.removeEventListener('click', this.onDragModeClick);
     this.tiltModeBtn.removeEventListener('click', this.onTiltModeClick);
     this.closeBtn.removeEventListener('click', this.onCloseClick);

@@ -1,5 +1,6 @@
 import {
   TERRAIN_FLAG_ON_PISTE,
+  SceneryCellStore,
   createInactiveAirliftState,
   createInactiveCampaignState,
   createInactivePushOffState,
@@ -25,6 +26,7 @@ import {
   type RebaseInfo,
   type RibbonPointOut,
   type RideableDeckPoolView,
+  type SceneryFieldView,
   type SegmentForkMeta,
   type SkiTrackPoolView,
   type SkierPose,
@@ -116,6 +118,8 @@ export function createStubSegmentView(overrides?: StubSegmentViewOverrides): Ter
     treeDepth: 0,
     isGoalStage: false,
     isFinaleGoalStage: false,
+    goalThemeId: 'none',
+    goalVillageLayout: null,
     isLevelEntry: false,
     goalBranchChoice: null,
     prevSegmentId: null,
@@ -427,6 +431,8 @@ function createEmptyStructuresPool(): StructurePoolView {
     lethalFlags: new Uint8Array(0),
     presentsDropped: new Uint8Array(0),
     speedRetention: new Float32Array(0),
+    recoveryModes: new Uint8Array(0),
+    cameraLiftFlags: new Uint8Array(0),
   };
 }
 
@@ -445,6 +451,14 @@ function createEmptySlalomGatesPool(): SlalomGatePoolView {
     colorCode: new Uint8Array(0),
     markerStyle: new Uint8Array(0),
     passed: new Uint8Array(0),
+    prevLeftBendX: new Float32Array(0),
+    prevLeftBendZ: new Float32Array(0),
+    leftBendX: new Float32Array(0),
+    leftBendZ: new Float32Array(0),
+    prevRightBendX: new Float32Array(0),
+    prevRightBendZ: new Float32Array(0),
+    rightBendX: new Float32Array(0),
+    rightBendZ: new Float32Array(0),
   };
 }
 
@@ -538,6 +552,10 @@ export function createStubRebaseInfo(overrides?: Partial<RebaseInfo>): RebaseInf
   };
 }
 
+export function createStubSceneryField(): SceneryFieldView {
+  return new SceneryCellStore({ managedBySimulation: false });
+}
+
 export type StubSimStateOverrides = Partial<
   Omit<
     ReadonlySimState,
@@ -617,6 +635,7 @@ export function createStubSimState(overrides?: StubSimStateOverrides): ReadonlyS
     activeWeather: createStubWeather(overrides?.activeWeather),
     trailWindow: createStubTrailWindow(overrides?.trailWindow),
     mountainField: overrides?.mountainField ?? createStubTerrainField(),
+    scenery: overrides?.scenery ?? createStubSceneryField(),
     rebase: createStubRebaseInfo(overrides?.rebase),
     entities: createStubEntityPools(overrides?.entities),
     debugDraw: createStubDebugDraw(overrides?.debugDraw),

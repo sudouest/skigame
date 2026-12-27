@@ -1547,4 +1547,214 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       sim.dispose();
     }
   });
+
+  it('bakes scaling Alpine Village landmarks on all Ch 1-12 Goal Stages, enforces organic railing barriers with free snow roaming, and launches all 3 choice gates wipeout-free', () => {
+    const sim = new SkiSimulation({
+      seed: 1042,
+      gameMode: 'campaign',
+      campaignLevel: 2,
+    });
+    try {
+      const neutral = createMutablePlayerIntent();
+      const st = sim.getState();
+
+      // (a) All Ch 1-12 bake alpine_village + zero sled/lanterns + <= 1 church/side, growing Ch 1 < Ch 6 < Ch 12
+      const countsByLevel = new Map<number, number>();
+      for (let lvl = 1; lvl <= CAMPAIGN_LEVEL_COUNT; lvl++) {
+        sim.startCampaignLevel(lvl, 'qa');
+        expect(sim.jumpToGoalStageForQA()).toBe(true);
+        const goalSeg = st.trailWindow.curr;
+        expect(goalSeg.isGoalStage).toBe(true);
+        expect(goalSeg.goalThemeId).toBe('alpine_village');
+        expect(goalSeg.goalVillageLayout).toBeDefined();
+        expect(goalSeg.landmarks.some((lm) => lm.id.includes('goal_sled'))).toBe(false);
+        expect(goalSeg.landmarks.some((lm) => lm.id.includes('lantern'))).toBe(false);
+        const churchesL = goalSeg.goalVillageLayout!.landmarks.filter(
+          (lm) => lm.visual.kind === 'procedural' && lm.visual.variant === 'village_church' && lm.x < 0,
+        ).length;
+        const churchesR = goalSeg.goalVillageLayout!.landmarks.filter(
+          (lm) => lm.visual.kind === 'procedural' && lm.visual.variant === 'village_church' && lm.x > 0,
+        ).length;
+        expect(churchesL).toBeLessThanOrEqual(1);
+        expect(churchesR).toBeLessThanOrEqual(1);
+        countsByLevel.set(lvl, goalSeg.goalVillageLayout!.buildingCount);
+      }
+      expect(countsByLevel.get(1)!).toBeGreaterThanOrEqual(6);
+      expect(countsByLevel.get(1)!).toBeLessThan(countsByLevel.get(6)!);
+      expect(countsByLevel.get(6)!).toBeLessThan(countsByLevel.get(12)!);
+      expect(countsByLevel.get(12)!).toBeGreaterThanOrEqual(30);
+
+      // (b) Badger (v=18 via QA jump) stops near GOAL_STOP_TARGET_S in < 5.0 s
+      sim.setSkier('skier_badger');
+      sim.startCampaignLevel(1, 'qa');
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      let stopTicks = -1;
+      for (let i = 0; i < 360; i++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+        if (st.pushOff.ready) {
+          stopTicks = i + 1;
+          break;
+        }
+      }
+      expect(stopTicks).toBeGreaterThan(0);
+      expect(stopTicks * FIXED_DT).toBeLessThan(5.0);
+      expect(st.surfaceSample.s).toBeGreaterThanOrEqual(64);
+      expect(st.surfaceSample.s).toBeLessThanOrEqual(73);
+      expect(st.skierState).toBe('skiing');
+
+      // Fast arrival (Jackalope boosted into Goal Stage via 38 m/s velocity)
+      sim.setSkier('skier_jackalope');
+      sim.startCampaignLevel(2, 'qa');
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      let fastStopTicks = -1;
+      for (let i = 0; i < 420; i++) {
+        if (i === 0) {
+          const sf = st.surfaceSample;
+          const m = st.currSkier as { velX: number; velY: number; velZ: number; speed: number };
+          m.velX = sf.tangentX * 38;
+          m.velY = sf.tangentY * 38;
+          m.velZ = sf.tangentZ * 38;
+          m.speed = 38;
+        }
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, neutral);
+        if (st.pushOff.ready) {
+          fastStopTicks = i + 1;
+          break;
+        }
+      }
+      expect(fastStopTicks).toBeGreaterThan(0);
+      expect(st.surfaceSample.s).toBeGreaterThanOrEqual(64);
+      expect(st.surfaceSample.s).toBeLessThanOrEqual(73);
+      expect(st.skierState).toBe('skiing');
+
+      // (c) Off-center arrival (x = +/-15 m) stays wipeout-free & is allowed to stay off-center (no forced centering!)
+      for (const offsetSign of [-1, 1]) {
+        sim.setSkier('skier_fox');
+        sim.startCampaignLevel(2, 'qa');
+        expect(sim.jumpToGoalStageForQA()).toBe(true);
+        const frame = createSpineFrameOut();
+        st.trailWindow.curr.sampleSpineFrame(6, frame);
+        const startX = frame.posX + offsetSign * 15 * frame.rightX;
+        const startZ = frame.posZ + offsetSign * 15 * frame.rightZ;
+        const m = st.currSkier as { posX: number; posY: number; posZ: number };
+        const surf = sim.sampleSurface(startX, startZ, st.trailWindow.curr.id, 6);
+        m.posX = startX;
+        m.posY = surf.groundY;
+        m.posZ = startZ;
+        let sawWipeout = false;
+        for (let i = 0; i < 420 && !st.pushOff.ready; i++) {
+          sim.savePreviousPoses();
+          sim.step(FIXED_DT, neutral);
+          if (st.skierState !== 'skiing') sawWipeout = true;
+        }
+        expect(sawWipeout, `off-center ${offsetSign * 15}m caused wipeout`).toBe(false);
+        expect(st.pushOff.ready).toBe(true);
+        expect(Math.abs(st.surfaceSample.x)).toBeGreaterThan(6.0);
+        expect(st.surfaceSample.s).toBeGreaterThanOrEqual(64);
+        expect(st.surfaceSample.s).toBeLessThanOrEqual(73);
+      }
+
+      // (d) Organic railing prevents skiing into Ch 12 left sleigh / right village even at hard steer
+      sim.setSkier('skier_fox');
+      sim.startCampaignLevel(12, 'qa');
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      const layout12 = st.trailWindow.curr.goalVillageLayout!;
+      for (let i = 0; i < 360 && !st.pushOff.ready; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: -0.9, pushOffPower: 1.0 });
+      for (let i = 0; i < 300 && st.campaign.inGoalStage; i++) {
+        sim.step(FIXED_DT, { ...neutral, steer: -1.0 });
+        expect(st.skierState).toBe('skiing');
+        const rail = layout12.leftRail;
+        const s = st.surfaceSample.s;
+        if (s >= rail.s[0]! && s <= rail.s[rail.s.length - 1]!) {
+          let railX = rail.x[0]!;
+          for (let j = 0; j < rail.s.length - 1; j++) {
+            if (s >= rail.s[j]! && s <= rail.s[j + 1]!) {
+              const t = (s - rail.s[j]!) / (rail.s[j + 1]! - rail.s[j]!);
+              railX = rail.x[j]! + (rail.x[j + 1]! - rail.x[j]!) * t;
+              break;
+            }
+          }
+          expect(st.surfaceSample.x).toBeGreaterThanOrEqual(railX + 0.5);
+        }
+      }
+
+      // Hard-right steering on Ch 12 stays safely inside right organic railing & outer Choice Gate pillar
+      sim.setSkier('skier_fox');
+      sim.startCampaignLevel(12, 'qa');
+      expect(sim.jumpToGoalStageForQA()).toBe(true);
+      const layout12R = st.trailWindow.curr.goalVillageLayout!;
+      for (let i = 0; i < 360 && !st.pushOff.ready; i++) {
+        sim.step(FIXED_DT, neutral);
+      }
+      sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: 0.9, pushOffPower: 1.0 });
+      for (let i = 0; i < 300 && st.campaign.inGoalStage; i++) {
+        sim.step(FIXED_DT, { ...neutral, steer: 1.0 });
+        expect(st.skierState).toBe('skiing');
+        const rail = layout12R.rightRail;
+        const s = st.surfaceSample.s;
+        if (s >= rail.s[0]! && s <= rail.s[rail.s.length - 1]!) {
+          let railX = rail.x[0]!;
+          for (let j = 0; j < rail.s.length - 1; j++) {
+            if (s >= rail.s[j]! && s <= rail.s[j + 1]!) {
+              const t = (s - rail.s[j]!) / (rail.s[j + 1]! - rail.s[j]!);
+              railX = rail.x[j]! + (rail.x[j + 1]! - rail.x[j]!) * t;
+              break;
+            }
+          }
+          expect(st.surfaceSample.x).toBeLessThanOrEqual(railX - 0.5);
+        }
+      }
+
+      // (e) All 3 Choice Gate launches complete wipeout-free across Ch 1, 2, 6, 12
+      for (const ch of [1, 2, 6, 12]) {
+        const choices: ReadonlyArray<{
+          label: string;
+          targetX: number;
+          pushDir: number;
+          expectedLevel: number | null;
+        }> = [
+          { label: 'replay', targetX: -18.5, pushDir: -0.45, expectedLevel: ch },
+          { label: 'next', targetX: 0.0, pushDir: 0.0, expectedLevel: ch === 12 ? null : ch + 1 },
+          { label: 'restart', targetX: 18.5, pushDir: 0.45, expectedLevel: 1 },
+        ];
+        for (const choice of choices) {
+          sim.setSkier('skier_fox');
+          sim.startCampaignLevel(ch, 'qa');
+          expect(sim.jumpToGoalStageForQA()).toBe(true);
+          for (let i = 0; i < 360 && !st.pushOff.ready; i++) {
+            sim.step(FIXED_DT, neutral);
+          }
+          expect(st.pushOff.ready).toBe(true);
+          let sawWipeout = false;
+          sim.step(FIXED_DT, { ...neutral, pushOff: true, pushOffDir: choice.pushDir, pushOffPower: 0.8 });
+          for (let i = 0; i < 500; i++) {
+            const steer = st.campaign.inGoalStage
+              ? Math.max(-0.9, Math.min(0.9, (choice.targetX - st.surfaceSample.x) * 0.12))
+              : 0;
+            sim.step(FIXED_DT, { ...neutral, steer });
+            if (st.skierState !== 'skiing') sawWipeout = true;
+            if (!st.campaign.inGoalStage && st.surfaceSample.s > 8 && !st.trailWindow.curr.isGoalStage) {
+              break;
+            }
+          }
+          expect(sawWipeout, `Ch ${ch} choice gate ${choice.label} caused wipeout`).toBe(false);
+          expect(st.campaign.inGoalStage, `Ch ${ch} choice gate ${choice.label} exited goal`).toBe(false);
+          if (choice.expectedLevel !== null) {
+            expect(st.campaign.levelNumber, `Ch ${ch} choice gate ${choice.label} level`).toBe(
+              choice.expectedLevel,
+            );
+          } else {
+            expect(st.gameMode).toBe('endless');
+          }
+        }
+      }
+    } finally {
+      sim.dispose();
+    }
+  });
 });

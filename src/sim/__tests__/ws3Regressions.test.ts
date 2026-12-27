@@ -335,11 +335,11 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
       const solver = new JoltContactSolver(runtime);
       const pools = new EntityPools();
       const stepField = makeHeightField(tc.heightFn);
-      solver.syncWorld(0, 0, 0, FIXED_DT, stepField, pools, null, true);
+      solver.syncWorld(0, 0, 0, FIXED_DT, stepField, pools, true);
       for (let i = 1; i <= 10; i++) {
         const [x, z] = tc.move(i);
         const gy = tc.heightFn(x, z);
-        solver.syncWorld(x, gy, z, FIXED_DT, stepField, pools, null, false);
+        solver.syncWorld(x, gy, z, FIXED_DT, stepField, pools, false);
       }
       const s = solver as unknown as {
         hfShape: { GetPosition: (c: number, r: number) => { GetY: () => number } };
@@ -364,18 +364,18 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
       activeBubbleIndices: number[];
       hasNearbyObstacle: boolean;
     };
-    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, null, true);
+    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, true);
     expect(internal.activeBubbleIndices.length).toBe(0);
 
     // Bear patrols right up to stationary skier at z=-1; skier moves 0m (< BUBBLE_RESYNC_DIST_M)
     pools.creatures.posZ[0] = -1;
-    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, null, false);
+    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, false);
     expect(internal.activeBubbleIndices.length).toBe(1);
     expect(internal.hasNearbyObstacle).toBe(true);
 
     // Bear patrols back outside exit hysteresis radius; bubble cleans up cleanly
     pools.creatures.posZ[0] = -65;
-    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, null, false);
+    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, false);
     expect(internal.activeBubbleIndices.length).toBe(0);
     expect(internal.hasNearbyObstacle).toBe(false);
     solver.dispose();
@@ -522,7 +522,7 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
     pools.structures.add('building_folk_aframe', 1, -12, 0, -18, 0, 3, 3, 5, 2, 4.5, true, 5, 0);
     pools.structures.add('building_folk_aframe', 2, 12, 0, -20, 0, 3, 3, 5, 2, 4.5, true, 5, 0);
 
-    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, null, true);
+    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, true);
 
     const internal = solver as unknown as {
       activeBubbleIndices: number[];
@@ -552,7 +552,7 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
 
     // Add a second segment-1 hazard at the tail so slot 0's swap-remove pulls another segment-1 body
     pools.hazards.add('rock_small', 1, -3, 0, -9, 0, 1.0, 0, 1, 0, 1.2, 1.2, true);
-    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, null, false);
+    solver.syncWorld(0, 0, 0, FIXED_DT, field, pools, false);
     expect(internal.activeBubbleIndices.length).toBe(10);
 
     // Multi-segment prune (segments 1 and 3 together in one batch before finalizePoolsPruned)

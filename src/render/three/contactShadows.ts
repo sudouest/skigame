@@ -27,6 +27,10 @@ import {
 import { CHILD_SHADOW_RADIUS_M } from './characterSpriteAtlas';
 import { hashStringU32, markAttributeUploadRange, type GraphicsUtils } from './graphicsUtils';
 import {
+  evaluateGoalSpectatorTimer,
+  type GoalSpectatorPlacementCache,
+} from './goalSpectatorsCache';
+import {
   computeGoldenGlowStrength,
   evaluatePresentHoverClearance,
   PRESENT_VISUAL_METRICS,
@@ -311,6 +315,7 @@ diffuseColor.a *= vShadowAlpha;`,
     simState: ReadonlySimState,
     alpha: number,
     deliveryChildCache?: DeliveryChildPlacementCache,
+    goalSpectatorCache?: GoalSpectatorPlacementCache,
   ): void {
     const t = clamp(alpha, 0, 1);
     this.activeCount = 0;
@@ -410,6 +415,40 @@ diffuseColor.a *= vShadowAlpha;`,
         _childPoseScratch.offsetY * childScaleMult * 2.2,
         0.52,
       );
+    }
+
+    // 4b. Goal Stage Village cheering spectator children (0 steady-state terrain evals)
+    if (goalSpectatorCache) {
+      goalSpectatorCache.sync(simState);
+      const inGoalStage = Boolean(simState.campaign.active && simState.campaign.inGoalStage);
+      for (let k = 0; k < goalSpectatorCache.count; k++) {
+        if (this.activeCount >= MAX_SHADOWS) break;
+        const spec = goalSpectatorCache.specs[k]!;
+        const celebTimer = evaluateGoalSpectatorTimer(
+          simState.elapsedSec,
+          spec.phaseOffset,
+          inGoalStage,
+        );
+        evaluateChildAnimPose(
+          simState.elapsedSec + spec.phaseOffset,
+          celebTimer,
+          0,
+          _childPoseScratch,
+          spec.flipX,
+          spec.variant,
+        );
+        this.pushShadow(
+          goalSpectatorCache.posX[k]!,
+          goalSpectatorCache.posY[k]!,
+          goalSpectatorCache.posZ[k]!,
+          goalSpectatorCache.normX[k]!,
+          goalSpectatorCache.normY[k]!,
+          goalSpectatorCache.normZ[k]!,
+          CHILD_SHADOW_RADIUS_M * spec.scale * childScaleMult,
+          _childPoseScratch.offsetY * childScaleMult * 2.2,
+          0.52,
+        );
+      }
     }
 
     // 5. Uncollected presents (cached ground projection + live per-tier & Golden Glow hover clearance)

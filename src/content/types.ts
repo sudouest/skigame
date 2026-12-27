@@ -16,7 +16,11 @@ export type ProceduralVisualPreset =
   | 'skier'
   | 'bear'
   | 'child'
-  | 'cabin';
+  | 'cabin'
+  | 'sled'
+  | 'shed'
+  | 'fence'
+  | 'prop';
 
 export type VisualSpec =
   | {
@@ -290,6 +294,13 @@ export interface StageDef {
 
 export type HazardImpactEffect = 'wipeout' | 'stumble' | 'slow' | 'launch';
 
+export interface HazardCameraBounds {
+  readonly radius: number;
+  readonly height: number;
+  readonly topMarginM?: number;
+  readonly scaleMode?: 'instance' | 'fixed';
+}
+
 export interface HazardDef {
   readonly id: string;
   readonly name: string;
@@ -300,6 +311,8 @@ export interface HazardDef {
     /** Skier clears cleanly when (posY - groundY) > height. */
     readonly height: number;
   };
+  /** Optional visual sightline envelope for CameraRig when mesh/sprite exceeds the collider. */
+  readonly cameraBounds?: HazardCameraBounds;
   readonly impact: {
     readonly effect: HazardImpactEffect;
     readonly presentsDropped: number | 'all';
@@ -419,6 +432,10 @@ export interface LandmarkColliderSpec {
   readonly skirtDepth?: number;
   readonly offsetX?: number;
   readonly offsetZ?: number;
+  /** Recovery mode on impact (defaults to 'safeX' helicopter airlift for cabins). */
+  readonly recoveryMode?: 'local' | 'safeX';
+  /** Whether CameraRig should lift vertically over this structure (defaults to true). */
+  readonly cameraLiftOver?: boolean;
   readonly impact: {
     readonly effect: 'wipeout' | 'stumble';
     readonly presentsDropped: number | 'all';

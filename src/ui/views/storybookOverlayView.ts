@@ -240,8 +240,11 @@ export class StorybookOverlayView {
 
   private readonly onCoverBackClick = (): void => {
     this.coverBackTabBtn.blur?.();
-    if (this.helpOpen) this.setHelpOpen(false);
-    else this.triggerCloseBook();
+    if (this.helpOpen) {
+      this.setHelpOpen(false);
+    } else {
+      this.triggerCloseBook();
+    }
   };
 
   private readonly onHelpBtnClick = (): void => {
@@ -250,6 +253,7 @@ export class StorybookOverlayView {
   };
 
   private readonly onSettingsBtnClick = (): void => {
+    this.settingsBtn.blur?.();
     this.callbacks.onToggleSettings();
   };
 

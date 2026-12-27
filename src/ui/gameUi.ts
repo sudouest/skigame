@@ -57,6 +57,7 @@ export class GameUI {
   private lastOriginOffsetX = 0;
   private lastOriginOffsetY = 0;
   private lastOriginOffsetZ = 0;
+  private lastMuted: boolean | null = null;
   private disposed = false;
 
   private readonly onWindowResize = (): void => {
@@ -138,6 +139,7 @@ export class GameUI {
 
     this.topBarView = new TopBarView(doc, prefersReducedMotion, {
       onTogglePause: callbacks.onTogglePause,
+      onToggleMute: callbacks.onToggleMute,
       onScrubClockRatio: callbacks.onScrubClockRatio,
     });
     this.deliveryPopups = new DeliveryPopupPool(doc, prefersReducedMotion);
@@ -198,6 +200,7 @@ export class GameUI {
       this.storybookView.settingsBtn,
       {
         onSetTiltEnabled: callbacks.onSetTiltEnabled,
+        onToggleMute: callbacks.onToggleMute,
         onShowToast: (msg) => this.showToastWarning(msg),
         onHideToast: () => this.hideToast(),
       },
@@ -320,6 +323,13 @@ export class GameUI {
 
     const inGoalStage = Boolean(simState.campaign.active && simState.campaign.inGoalStage);
     this.topBarView.update(simState, overlayMode, inGoalStage, dt);
+
+    const muted = Boolean(data.muted);
+    if (muted !== this.lastMuted) {
+      this.lastMuted = muted;
+      this.topBarView.setMuted(muted);
+      this.settingsView.setMuted(muted);
+    }
 
     const overlayChanged = overlayMode !== this.lastOverlayMode;
     const nextTiltSelected = this.settingsView.syncSteering(tiltEnabled, tiltStatus, overlayChanged);

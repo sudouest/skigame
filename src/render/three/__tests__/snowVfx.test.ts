@@ -959,8 +959,8 @@ describe('SnowVfx world-space storybook weather spike', () => {
       expect(snowVfx.spindriftMesh.count).toBe(MAX_SPINDRIFT_PARTICLES);
 
       // Fully warm & refine L0 around (0, 0)
-      for (let step = 0; step < 30 && clipStore.getUnrefinedRowCount(0) > 0; step++) {
-        clipStore.update(mf, 0, groundY, 0, null, 20);
+      for (let step = 0; step < 120 && clipStore.getUnrefinedRowCount(0) > 0; step++) {
+        clipStore.update(mf, 0, groundY, 0, null, 50);
       }
       expect(clipStore.getUnrefinedRowCount(0)).toBe(0);
 

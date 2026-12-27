@@ -40,6 +40,13 @@ export const HAZARD_BOULDER_LARGE: HazardDef = {
     radius: 1.85,
     height: 2.35,
   },
+  // Covers Black Diamond spiky_shard spires that render up to ~4.48 m tall despite the 2.35 m collider.
+  cameraBounds: {
+    radius: 2.45,
+    height: 4.6,
+    topMarginM: 0.95,
+    scaleMode: 'fixed',
+  },
   impact: {
     effect: 'wipeout',
     presentsDropped: 'all',
@@ -63,6 +70,12 @@ export const HAZARD_PINE_TREE: HazardDef = {
     shape: 'cylinder',
     radius: 0.8,
     height: 6.5,
+  },
+  cameraBounds: {
+    radius: 2.1,
+    height: 7.2,
+    topMarginM: 1.15,
+    scaleMode: 'instance',
   },
   impact: {
     effect: 'wipeout',

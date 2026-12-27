@@ -1,7 +1,9 @@
+import { clamp, lerp } from '../core/math';
 import {
   MAX_DECKS,
   MAX_RAMPS,
   MAX_SLALOM_GATES,
+  STRUCTURE_RECOVERY_AIRLIFT,
   type CreaturePoolView,
   type DeliveryZonePoolView,
   type EntityPoolViews,
@@ -24,7 +26,7 @@ export const MAX_TOSSED_PRESENTS = 64;
 export const MAX_DELIVERY_ZONES = 64;
 export const MAX_CREATURES = 64;
 export const MAX_SKI_TRACKS = 256;
-export const MAX_STRUCTURES = 96;
+export const MAX_STRUCTURES = 128;
 
 export type PoolSwapRemoveCallback = (
   kind: PoolPruneKind,
@@ -853,6 +855,8 @@ export class StructurePool implements StructurePoolView {
   readonly lethalFlags: Uint8Array;
   readonly presentsDropped: Uint8Array;
   readonly speedRetention: Float32Array;
+  readonly recoveryModes: Uint8Array;
+  readonly cameraLiftFlags: Uint8Array;
   private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_STRUCTURES) {
@@ -871,12 +875,15 @@ export class StructurePool implements StructurePoolView {
     this.lethalFlags = new Uint8Array(capacity);
     this.presentsDropped = new Uint8Array(capacity);
     this.speedRetention = new Float32Array(capacity);
+    this.recoveryModes = new Uint8Array(capacity);
+    this.cameraLiftFlags = new Uint8Array(capacity);
     this.copySchema = {
       strings: [this.defIds],
       numeric: [
         this.segmentIds, this.posX, this.posY, this.posZ, this.yawRad,
         this.halfWidth, this.halfDepth, this.height, this.skirtDepth,
-        this.boundingRadius, this.lethalFlags, this.presentsDropped, this.speedRetention,
+        this.boundingRadius, this.lethalFlags, this.presentsDropped,
+        this.speedRetention, this.recoveryModes, this.cameraLiftFlags,
       ],
     };
   }
@@ -896,6 +903,8 @@ export class StructurePool implements StructurePoolView {
     lethal: boolean,
     presentsDropped: number,
     speedRetention: number,
+    recoveryMode: number = STRUCTURE_RECOVERY_AIRLIFT,
+    cameraLift: number = 1,
   ): number {
     if (this.count >= this.capacity) return -1;
     const i = this.count++;
@@ -913,6 +922,8 @@ export class StructurePool implements StructurePoolView {
     this.lethalFlags[i] = lethal ? 1 : 0;
     this.presentsDropped[i] = presentsDropped;
     this.speedRetention[i] = speedRetention;
+    this.recoveryModes[i] = recoveryMode;
+    this.cameraLiftFlags[i] = cameraLift;
     return i;
   }
 
@@ -929,6 +940,19 @@ export class StructurePool implements StructurePoolView {
   }
 }
 
+const SLALOM_BEND_OMEGA = 3.8;
+const SLALOM_BEND_ZETA = 0.32;
+const SLALOM_BEND_MAX_LEVEL_RAD = 1.50;
+const SLALOM_BEND_MAX_DOWNHILL_RAD = 1.68;
+const SLALOM_BEND_KICK_RAD = 0.48;
+const SLALOM_BEND_COOLDOWN_SEC = 0.22;
+
+function slalomMaxBendRad(bz: number, mag: number): number {
+  if (mag <= 1e-6 || bz >= 0) return SLALOM_BEND_MAX_LEVEL_RAD;
+  const downhillT = clamp(-bz / mag, 0, 1);
+  return lerp(SLALOM_BEND_MAX_LEVEL_RAD, SLALOM_BEND_MAX_DOWNHILL_RAD, downhillT);
+}
+
 export class SlalomGatePool implements SlalomGatePoolView {
   count = 0;
   readonly capacity: number;
@@ -943,6 +967,22 @@ export class SlalomGatePool implements SlalomGatePoolView {
   readonly colorCode: Uint8Array;
   readonly markerStyle: Uint8Array;
   readonly passed: Uint8Array;
+  readonly prevLeftBendX: Float32Array;
+  readonly prevLeftBendZ: Float32Array;
+  readonly leftBendX: Float32Array;
+  readonly leftBendZ: Float32Array;
+  readonly prevRightBendX: Float32Array;
+  readonly prevRightBendZ: Float32Array;
+  readonly rightBendX: Float32Array;
+  readonly rightBendZ: Float32Array;
+  private readonly leftBendVelX: Float32Array;
+  private readonly leftBendVelZ: Float32Array;
+  private readonly rightBendVelX: Float32Array;
+  private readonly rightBendVelZ: Float32Array;
+  private readonly leftHitCooldown: Float32Array;
+  private readonly rightHitCooldown: Float32Array;
+  private anyBendActive = false;
+  private prevBendNeedsZeroSync = false;
   private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_SLALOM_GATES) {
@@ -958,11 +998,29 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.colorCode = new Uint8Array(capacity);
     this.markerStyle = new Uint8Array(capacity);
     this.passed = new Uint8Array(capacity);
+    this.prevLeftBendX = new Float32Array(capacity);
+    this.prevLeftBendZ = new Float32Array(capacity);
+    this.leftBendX = new Float32Array(capacity);
+    this.leftBendZ = new Float32Array(capacity);
+    this.prevRightBendX = new Float32Array(capacity);
+    this.prevRightBendZ = new Float32Array(capacity);
+    this.rightBendX = new Float32Array(capacity);
+    this.rightBendZ = new Float32Array(capacity);
+    this.leftBendVelX = new Float32Array(capacity);
+    this.leftBendVelZ = new Float32Array(capacity);
+    this.rightBendVelX = new Float32Array(capacity);
+    this.rightBendVelZ = new Float32Array(capacity);
+    this.leftHitCooldown = new Float32Array(capacity);
+    this.rightHitCooldown = new Float32Array(capacity);
     this.copySchema = {
       numeric: [
         this.segmentIds, this.posX, this.posY, this.posZ,
         this.leftPosY, this.rightPosY,
         this.yawRad, this.halfWidth, this.colorCode, this.markerStyle, this.passed,
+        this.prevLeftBendX, this.prevLeftBendZ, this.leftBendX, this.leftBendZ,
+        this.prevRightBendX, this.prevRightBendZ, this.rightBendX, this.rightBendZ,
+        this.leftBendVelX, this.leftBendVelZ, this.rightBendVelX, this.rightBendVelZ,
+        this.leftHitCooldown, this.rightHitCooldown,
       ],
     };
   }
@@ -992,7 +1050,187 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.colorCode[i] = colorCode;
     this.markerStyle[i] = markerStyle;
     this.passed[i] = 0;
+    this.prevLeftBendX[i] = 0;
+    this.prevLeftBendZ[i] = 0;
+    this.leftBendX[i] = 0;
+    this.leftBendZ[i] = 0;
+    this.prevRightBendX[i] = 0;
+    this.prevRightBendZ[i] = 0;
+    this.rightBendX[i] = 0;
+    this.rightBendZ[i] = 0;
+    this.leftBendVelX[i] = 0;
+    this.leftBendVelZ[i] = 0;
+    this.rightBendVelX[i] = 0;
+    this.rightBendVelZ[i] = 0;
+    this.leftHitCooldown[i] = 0;
+    this.rightHitCooldown[i] = 0;
     return i;
+  }
+
+  capturePreviousBends(): void {
+    if (!this.anyBendActive && !this.prevBendNeedsZeroSync) return;
+    const n = this.count;
+    for (let i = 0; i < n; i++) {
+      this.prevLeftBendX[i] = this.leftBendX[i]!;
+      this.prevLeftBendZ[i] = this.leftBendZ[i]!;
+      this.prevRightBendX[i] = this.rightBendX[i]!;
+      this.prevRightBendZ[i] = this.rightBendZ[i]!;
+    }
+    if (!this.anyBendActive) {
+      this.prevBendNeedsZeroSync = false;
+    }
+  }
+
+  triggerPoleBend(
+    idx: number,
+    side: 0 | 1,
+    localDirX: number,
+    localDirZ: number,
+    skierSpeedMps: number,
+  ): boolean {
+    if (idx < 0 || idx >= this.count) return false;
+    const cooldownArr = side === 0 ? this.leftHitCooldown : this.rightHitCooldown;
+    if (cooldownArr[idx]! > 0) return false;
+
+    const dirLen = Math.hypot(localDirX, localDirZ);
+    const dx = dirLen > 1e-4 ? localDirX / dirLen : 0;
+    const dz = dirLen > 1e-4 ? localDirZ / dirLen : -1;
+
+    const bendX = side === 0 ? this.leftBendX : this.rightBendX;
+    const bendZ = side === 0 ? this.leftBendZ : this.rightBendZ;
+    const velX = side === 0 ? this.leftBendVelX : this.rightBendVelX;
+    const velZ = side === 0 ? this.leftBendVelZ : this.rightBendVelZ;
+
+    const impulse = lerp(12.5, 22.0, clamp((skierSpeedMps - 4) / 20, 0, 1));
+    let nx = bendX[idx]! + dx * SLALOM_BEND_KICK_RAD;
+    let nz = bendZ[idx]! + dz * SLALOM_BEND_KICK_RAD;
+    const bMag = Math.hypot(nx, nz);
+    const maxRad = slalomMaxBendRad(nz, bMag);
+    if (bMag > maxRad) {
+      const s = maxRad / bMag;
+      nx *= s;
+      nz *= s;
+    }
+    bendX[idx] = nx;
+    bendZ[idx] = nz;
+    velX[idx] = velX[idx]! + dx * impulse;
+    velZ[idx] = velZ[idx]! + dz * impulse;
+    cooldownArr[idx] = SLALOM_BEND_COOLDOWN_SEC;
+    this.anyBendActive = true;
+    return true;
+  }
+
+  stepBends(dt: number): void {
+    const n = this.count;
+    if (!this.anyBendActive || n === 0 || dt <= 0) return;
+    const substeps = dt > 0.025 ? 2 : 1;
+    const subDt = dt / substeps;
+    const k = SLALOM_BEND_OMEGA * SLALOM_BEND_OMEGA;
+    const c = 2 * SLALOM_BEND_ZETA * SLALOM_BEND_OMEGA;
+    let stillActive = false;
+
+    for (let i = 0; i < n; i++) {
+      const lc = this.leftHitCooldown[i]!;
+      if (lc > 0) {
+        const nextLc = Math.max(0, lc - dt);
+        this.leftHitCooldown[i] = nextLc;
+        if (nextLc > 0) stillActive = true;
+      }
+      const rc = this.rightHitCooldown[i]!;
+      if (rc > 0) {
+        const nextRc = Math.max(0, rc - dt);
+        this.rightHitCooldown[i] = nextRc;
+        if (nextRc > 0) stillActive = true;
+      }
+
+      if (
+        this.leftBendX[i] !== 0 ||
+        this.leftBendZ[i] !== 0 ||
+        this.leftBendVelX[i] !== 0 ||
+        this.leftBendVelZ[i] !== 0
+      ) {
+        let bx = this.leftBendX[i]!;
+        let bz = this.leftBendZ[i]!;
+        let vx = this.leftBendVelX[i]!;
+        let vz = this.leftBendVelZ[i]!;
+        for (let s = 0; s < substeps; s++) {
+          vx += (-k * bx - c * vx) * subDt;
+          vz += (-k * bz - c * vz) * subDt;
+          bx += vx * subDt;
+          bz += vz * subDt;
+          const mag = Math.hypot(bx, bz);
+          const maxRad = slalomMaxBendRad(bz, mag);
+          if (mag > maxRad) {
+            const sc = maxRad / mag;
+            bx *= sc;
+            bz *= sc;
+            const outV = (vx * bx + vz * bz) / maxRad;
+            if (outV > 0) {
+              vx -= (bx / maxRad) * outV;
+              vz -= (bz / maxRad) * outV;
+            }
+          }
+        }
+        if (Math.hypot(bx, bz) < 1e-3 && Math.hypot(vx, vz) < 1e-2) {
+          this.leftBendX[i] = 0;
+          this.leftBendZ[i] = 0;
+          this.leftBendVelX[i] = 0;
+          this.leftBendVelZ[i] = 0;
+        } else {
+          this.leftBendX[i] = bx;
+          this.leftBendZ[i] = bz;
+          this.leftBendVelX[i] = vx;
+          this.leftBendVelZ[i] = vz;
+          stillActive = true;
+        }
+      }
+
+      if (
+        this.rightBendX[i] !== 0 ||
+        this.rightBendZ[i] !== 0 ||
+        this.rightBendVelX[i] !== 0 ||
+        this.rightBendVelZ[i] !== 0
+      ) {
+        let bx = this.rightBendX[i]!;
+        let bz = this.rightBendZ[i]!;
+        let vx = this.rightBendVelX[i]!;
+        let vz = this.rightBendVelZ[i]!;
+        for (let s = 0; s < substeps; s++) {
+          vx += (-k * bx - c * vx) * subDt;
+          vz += (-k * bz - c * vz) * subDt;
+          bx += vx * subDt;
+          bz += vz * subDt;
+          const mag = Math.hypot(bx, bz);
+          const maxRad = slalomMaxBendRad(bz, mag);
+          if (mag > maxRad) {
+            const sc = maxRad / mag;
+            bx *= sc;
+            bz *= sc;
+            const outV = (vx * bx + vz * bz) / maxRad;
+            if (outV > 0) {
+              vx -= (bx / maxRad) * outV;
+              vz -= (bz / maxRad) * outV;
+            }
+          }
+        }
+        if (Math.hypot(bx, bz) < 1e-3 && Math.hypot(vx, vz) < 1e-2) {
+          this.rightBendX[i] = 0;
+          this.rightBendZ[i] = 0;
+          this.rightBendVelX[i] = 0;
+          this.rightBendVelZ[i] = 0;
+        } else {
+          this.rightBendX[i] = bx;
+          this.rightBendZ[i] = bz;
+          this.rightBendVelX[i] = vx;
+          this.rightBendVelZ[i] = vz;
+          stillActive = true;
+        }
+      }
+    }
+    if (!stillActive) {
+      this.anyBendActive = false;
+      this.prevBendNeedsZeroSync = true;
+    }
   }
 
   pruneBySegment(segmentId: number): void {
@@ -1009,6 +1247,8 @@ export class SlalomGatePool implements SlalomGatePoolView {
 
   clear(): void {
     this.count = 0;
+    this.anyBendActive = false;
+    this.prevBendNeedsZeroSync = false;
   }
 }
 
@@ -1116,6 +1356,7 @@ export class EntityPools implements EntityPoolViews {
   capturePreviousPoses(): void {
     this.tossedPresents.capturePrevious();
     this.creatures.capturePrevious();
+    this.slalomGates.capturePreviousBends();
   }
 
   pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {

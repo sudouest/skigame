@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { computeGateHalfSpanM, GATE_CLEARANCE_SPECS } from '../../../content/cameraClearance';
 import { getGoalSignDef } from '../../../content/campaignLevels';
 import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
@@ -44,10 +45,10 @@ export const CHAPTER_GATE_ATLAS_PAD_PX = 12;
 export const CHAPTER_GATE_SIGN_TEX_W = 1024;
 export const CHAPTER_GATE_SIGN_TEX_H = 512;
 
-export const CHAPTER_GATE_DEFAULT_HALF_SPAN = 10.0;
-export const CHAPTER_GATE_MIN_HALF_SPAN = 6.2;
-export const CHAPTER_GATE_MAX_HALF_SPAN = 13.2;
-export const CHAPTER_GATE_BEAM_Y = 10.8;
+export const CHAPTER_GATE_DEFAULT_HALF_SPAN = GATE_CLEARANCE_SPECS.defaultHalfSpanM;
+export const CHAPTER_GATE_MIN_HALF_SPAN = GATE_CLEARANCE_SPECS.minHalfSpanM;
+export const CHAPTER_GATE_MAX_HALF_SPAN = GATE_CLEARANCE_SPECS.maxHalfSpanM;
+export const CHAPTER_GATE_BEAM_Y = GATE_CLEARANCE_SPECS.beamY;
 export const CHAPTER_GATE_BEAM_HALF_H = 0.725;
 export const CHAPTER_GATE_BEAM_HALF_D = 0.58;
 export const CHAPTER_GATE_SIGN_BASE_W = 9.6;
@@ -3274,14 +3275,7 @@ export function createChapterGateObject(
       gfx.assignMaterial(plaqueNodes.mesh, signMat);
     }
 
-    const halfSpan =
-      gateHalfWidth !== undefined
-        ? clamp(
-            gateHalfWidth - 2.8,
-            CHAPTER_GATE_MIN_HALF_SPAN,
-            CHAPTER_GATE_MAX_HALF_SPAN,
-          )
-        : CHAPTER_GATE_DEFAULT_HALF_SPAN;
+    const halfSpan = computeGateHalfSpanM(gateHalfWidth);
     leftPostHolder.position.x = -halfSpan;
     rightPostHolder.position.x = halfSpan;
 

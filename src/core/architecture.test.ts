@@ -11,6 +11,8 @@ const DOM_GLOBALS = new Set([
   'HTMLElement',
   'requestAnimationFrame',
   'cancelAnimationFrame',
+  'AudioContext',
+  'webkitAudioContext',
 ]);
 const SINGLETON_METHOD = `${'get'}${'Instance'}`;
 
@@ -182,8 +184,8 @@ describe('architectural boundaries', () => {
     };
   });
 
-  it('prevents src/core/ from importing three or game layers (sim, render, ui, content, tools)', () => {
-    const forbiddenLayers = new Set(['sim', 'render', 'ui', 'content', 'tools']);
+  it('prevents src/core/ from importing three or game layers (sim, render, ui, audio, content, tools)', () => {
+    const forbiddenLayers = new Set(['sim', 'render', 'ui', 'audio', 'content', 'tools']);
     const violations: string[] = [];
 
     for (const file of parsedFiles) {
@@ -202,8 +204,8 @@ describe('architectural boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('prevents src/content/ from importing three, DOM globals, or runtime layers (sim, render, ui, tools)', () => {
-    const forbiddenLayers = new Set(['sim', 'render', 'ui', 'tools']);
+  it('prevents src/content/ from importing three, DOM globals, or runtime layers (sim, render, ui, audio, tools)', () => {
+    const forbiddenLayers = new Set(['sim', 'render', 'ui', 'audio', 'tools']);
     const violations: string[] = [];
 
     for (const file of parsedFiles) {
@@ -225,8 +227,8 @@ describe('architectural boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('prevents src/sim/ from importing three, render, ui, tools, or referencing DOM globals', () => {
-    const forbiddenLayers = new Set(['render', 'ui', 'tools']);
+  it('prevents src/sim/ from importing three, render, ui, audio, tools, or referencing DOM globals', () => {
+    const forbiddenLayers = new Set(['render', 'ui', 'audio', 'tools']);
     const violations: string[] = [];
 
     for (const file of parsedFiles) {
@@ -269,8 +271,8 @@ describe('architectural boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('restricts src/render/ production files to src/sim/contracts.ts and forbids ui/tools imports', () => {
-    const forbiddenLayers = new Set(['ui', 'tools']);
+  it('restricts src/render/ production files to src/sim/contracts.ts and forbids ui/audio/tools imports', () => {
+    const forbiddenLayers = new Set(['ui', 'audio', 'tools']);
     const violations: string[] = [];
 
     for (const file of parsedFiles) {
@@ -292,12 +294,38 @@ describe('architectural boundaries', () => {
     expect(violations).toEqual([]);
   });
 
-  it('restricts src/ui/ production files to src/sim/contracts.ts and forbids three/render/tools imports', () => {
-    const forbiddenLayers = new Set(['render', 'tools']);
+  it('restricts src/ui/ production files to src/sim/contracts.ts and forbids three/render/audio/tools imports', () => {
+    const forbiddenLayers = new Set(['render', 'audio', 'tools']);
     const violations: string[] = [];
 
     for (const file of parsedFiles) {
       if (file.layer !== 'ui' || isTestFile(file.relPath)) continue;
+      for (const spec of extractModuleSpecifiers(file.sourceFile)) {
+        if (spec === 'three' || spec.startsWith('three/')) {
+          violations.push(`${file.relPath} imports '${spec}'`);
+        }
+        const targetLayer = resolveImportLayer(file.filePath, spec);
+        if (targetLayer && forbiddenLayers.has(targetLayer)) {
+          violations.push(`${file.relPath} imports '${spec}' (layer '${targetLayer}')`);
+        }
+        if (targetLayer === 'sim') {
+          const targetFile = resolveRelativeTsFile(file.filePath, spec);
+          if (targetFile !== SIM_CONTRACTS_PATH) {
+            violations.push(`${file.relPath} imports non-contract sim module '${spec}'`);
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('restricts src/audio/ production files to src/sim/contracts.ts and forbids three/render/ui/tools imports', () => {
+    const forbiddenLayers = new Set(['render', 'ui', 'tools']);
+    const violations: string[] = [];
+
+    for (const file of parsedFiles) {
+      if (file.layer !== 'audio' || isTestFile(file.relPath)) continue;
       for (const spec of extractModuleSpecifiers(file.sourceFile)) {
         if (spec === 'three' || spec.startsWith('three/')) {
           violations.push(`${file.relPath} imports '${spec}'`);
@@ -379,8 +407,10 @@ describe('architectural boundaries', () => {
         'const a = globalThis.window;',
         'const b = self.document;',
         "const c = globalThis['requestAnimationFrame'];",
-        'const ok = { window: 1 };',
-        'const ok2 = ok.window;',
+        'const d = globalThis.AudioContext;',
+        'const e = window.webkitAudioContext;',
+        'const ok = { window: 1, AudioContext: 2 };',
+        'const ok2 = ok.window + ok.AudioContext;',
       ].join('\n'),
       ts.ScriptTarget.ES2022,
       true,
@@ -389,6 +419,9 @@ describe('architectural boundaries', () => {
       'globalThis.window',
       'self.document',
       "globalThis['requestAnimationFrame']",
+      'globalThis.AudioContext',
+      'window',
+      'window.webkitAudioContext',
     ]);
   });
 });

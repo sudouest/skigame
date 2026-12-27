@@ -11,6 +11,11 @@ import { createFolkAFrameLandmarkDef } from './models/folkAFrameModel';
 import { createFolkCabinLandmarkDef } from './models/folkCabinModel';
 import { createLanternPostLandmarkDefs } from './models/lanternPostModel';
 import { createTrailGateLandmarkDef } from './models/trailGateModel';
+import { createVillageChurchLandmarkDef } from './models/villageChurchModel';
+import { createVillageCottageLandmarkDef } from './models/villageCottageModel';
+import { createVillageGrandChaletLandmarkDef } from './models/villageGrandChaletModel';
+import { createVillagePropsLandmarkDefs } from './models/villagePropsModel';
+import { createVillageTimberHouseLandmarkDef } from './models/villageTimberHouseModel';
 import type { SharedToonMaterials } from './toonMaterials';
 
 export type { ChimneyEmitterAnchor, LandmarkInstanceHandle, LandmarkModelDef };
@@ -71,7 +76,16 @@ export function createDefaultLandmarkRegistry(
 
   registry.register(createFolkCabinLandmarkDef(gfx, materials, outlineMaterial));
   registry.register(createFolkAFrameLandmarkDef(gfx, materials, outlineMaterial));
+  registry.register(createVillageCottageLandmarkDef(gfx, materials, outlineMaterial));
+  registry.register(createVillageTimberHouseLandmarkDef(gfx, materials, outlineMaterial));
+  registry.register(createVillageGrandChaletLandmarkDef(gfx, materials, outlineMaterial));
+  registry.register(createVillageChurchLandmarkDef(gfx, materials, outlineMaterial));
   registry.alias('proc:cabin', 'proc:cabin:folk_log');
+
+  const villageProps = createVillagePropsLandmarkDefs(gfx, materials, outlineMaterial);
+  registry.register(villageProps.festivePine);
+  registry.register(villageProps.mailbox);
+  registry.register(villageProps.firewoodPile);
 
   return registry;
 }

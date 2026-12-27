@@ -6,6 +6,12 @@ import {
   getChapterSignId,
   resolveGoalChoiceSignId,
 } from '../content/campaignLevels';
+import {
+  generateGoalVillageLayout,
+  resolveGoalStageTheme,
+  type GoalStageThemeId,
+  type GoalVillageLayout,
+} from '../content/goalVillage';
 import { clamp, lerp, smootherstep, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
@@ -219,6 +225,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly treeDepth: number;
   readonly isGoalStage: boolean;
   readonly isFinaleGoalStage: boolean;
+  readonly goalThemeId: GoalStageThemeId;
+  readonly goalVillageLayout: GoalVillageLayout | null;
   readonly isLevelEntry: boolean;
   readonly isSideSpur: boolean;
   readonly parentSegmentId: number | null;
@@ -277,6 +285,14 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.treeDepth = this.spine.treeDepth;
     this.isGoalStage = this.spine.isGoalStage;
     this.isFinaleGoalStage = this.spine.isFinaleGoalStage;
+    this.branchCampaignTree = this.spine.branchCampaignTree;
+    this.goalThemeId = this.isGoalStage
+      ? resolveGoalStageTheme(this.branchCampaignTree?.levelNumber)
+      : 'none';
+    this.goalVillageLayout =
+      this.isGoalStage && this.goalThemeId === 'alpine_village'
+        ? generateGoalVillageLayout(this.branchCampaignTree?.levelNumber ?? 1, this.seed)
+        : null;
     this.isLevelEntry = this.spine.isLevelEntry;
     this.isSideSpur = this.spine.isSideSpur;
     this.parentSegmentId =
@@ -285,7 +301,6 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.parentEndS = this.spine.parentEndS;
     this.spurTheme = this.spine.spurTheme;
     this.goalBranchChoice = this.spine.goalBranchChoice;
-    this.branchCampaignTree = this.spine.branchCampaignTree;
     this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
     this.skirtWidth = this.spine.skirtWidth;
     this.chunkCount = Math.ceil(this.length / this.chunkLength);
@@ -375,7 +390,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         rng.nextRange(-0.45, 0.45),
         rng.nextRange(-0.55, 0.55),
         rng.nextRange(-0.55, 0.55),
-        rng.nextRange(-0.45, 0.45),
+        spineFork.hasFork
+          ? laneSign * rng.nextRange(0.28, 0.55)
+          : rng.nextRange(-0.45, 0.45),
       ];
 
       for (let i = 0; i < this.safeCount; i++) {
@@ -396,7 +413,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         }
         if (spineFork.hasFork && s > this.length - 60) {
           const forkApproach = smoothstep(this.length - 60, this.length - 12, s);
-          desiredX = lerp(desiredX, laneSign * Math.min(8, maxX * 0.32), forkApproach);
+          desiredX = lerp(desiredX, laneSign * clamp(hw * 0.5, 5.5, maxX), forkApproach);
         }
 
         if (this.isSideSpur) {

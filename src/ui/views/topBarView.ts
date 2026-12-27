@@ -23,7 +23,7 @@ import {
   type SunsetBarVisualState,
   type SunsetHeatTier,
 } from '../sunsetPalette';
-import { PAUSE_PLAY_ICON_SVG, SUN_EMBLEM_SVG, svgUse } from '../svgSpriteSheet';
+import { PAUSE_PLAY_ICON_SVG, SOUND_MUTE_ICON_SVG, SUN_EMBLEM_SVG, svgUse } from '../svgSpriteSheet';
 import type { OverlayMode } from '../types';
 
 type SvgAttrEl = { setAttribute?: (name: string, val: string) => void };
@@ -40,6 +40,7 @@ const SCORE_BUMP_OPTIONS: KeyframeAnimationOptions = {
 
 export interface TopBarCallbacks {
   readonly onTogglePause: () => void;
+  readonly onToggleMute?: () => void;
   readonly onScrubClockRatio?: (elapsedRatio01: number) => void;
 }
 
@@ -67,6 +68,7 @@ export class TopBarView {
   private readonly sunFaceEl: SvgAttrEl | null;
   private readonly sunCheekEls: SvgAttrEl[] = [];
   private readonly sunDetailEls: SvgAttrEl[] = [];
+  private readonly muteBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
 
   private readonly sunsetVisualScratch: SunsetBarVisualState = createSunsetBarVisualState();
@@ -99,6 +101,11 @@ export class TopBarView {
   private lastRimGlowQ = -1;
   private lastVignetteQ = -1;
   private lastProgressAriaNum = 100;
+
+  private readonly onMuteClick = (): void => {
+    this.muteBtn.blur?.();
+    this.callbacks.onToggleMute?.();
+  };
 
   private readonly onPauseClick = (): void => {
     this.pauseBtn.blur?.();
@@ -246,11 +253,23 @@ export class TopBarView {
     this.distanceValueEl = createEl(doc, 'span', 'sg-distance-value', '0 m');
     this.distanceSegEl.append(distanceIcon, this.distanceValueEl);
 
+    const hudActions = createEl(doc, 'div', 'sg-hud-actions');
+
+    this.muteBtn = createBtn(doc, 'sg-icon-btn sg-btn-mute', undefined, this.onMuteClick);
+    this.muteBtn.dataset.muted = 'false';
+    setInputIgnore(this.muteBtn);
+    setAttr(this.muteBtn, 'aria-label', 'Mute sound');
+    setAttr(this.muteBtn, 'aria-pressed', 'false');
+    setAttr(this.muteBtn, 'title', 'Toggle Sound [M]');
+    this.muteBtn.innerHTML = SOUND_MUTE_ICON_SVG;
+
     this.pauseBtn = createBtn(doc, 'sg-icon-btn sg-btn-pause', undefined, this.onPauseClick);
     this.pauseBtn.dataset.paused = 'false';
     setAttr(this.pauseBtn, 'aria-label', 'Pause');
     setAttr(this.pauseBtn, 'title', 'Pause [Esc]');
     this.pauseBtn.innerHTML = PAUSE_PLAY_ICON_SVG;
+
+    hudActions.append(this.muteBtn, this.pauseBtn);
 
     this.hudBarEl.append(
       flourishLeft,
@@ -258,10 +277,17 @@ export class TopBarView {
       this.barDividerEl,
       this.sunsetTrackWrapEl,
       this.distanceSegEl,
-      this.pauseBtn,
+      hudActions,
       flourishRight,
     );
     this.topBarEl.append(this.hudBarEl);
+  }
+
+  setMuted(muted: boolean): void {
+    const mutedStr = String(muted);
+    this.muteBtn.dataset.muted = mutedStr;
+    setAttr(this.muteBtn, 'aria-pressed', mutedStr);
+    setAttr(this.muteBtn, 'aria-label', muted ? 'Unmute sound' : 'Mute sound');
   }
 
   setOverlayState(showOverlay: boolean, paused: boolean): void {
@@ -561,6 +587,7 @@ export class TopBarView {
 
   dispose(): void {
     this.setClockScrubEnabled(false);
+    this.muteBtn.removeEventListener('click', this.onMuteClick);
     this.pauseBtn.removeEventListener('click', this.onPauseClick);
   }
 

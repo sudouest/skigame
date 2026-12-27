@@ -30,6 +30,7 @@ export interface CaptureHarnessDeps {
   setOverlayMode(mode: OverlayMode): void;
   setTelemetryVisible(visible: boolean): void;
   setDevPanelForCapture(open: boolean): void;
+  onEnterCaptureMode?(): void;
 }
 
 function waitForMs(ms: number): Promise<void> {
@@ -172,6 +173,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       ui.setViewportSize(width, height);
     },
     async applyScenario(spec: CaptureScenarioInput): Promise<CaptureApplyResult> {
+      deps.onEnterCaptureMode?.();
       loop.stop();
       loop.setTimeScale(0);
       loop.pause();
@@ -239,6 +241,9 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         applyAtmosphereAndFlags();
       }
 
+      if (spec.levelScore !== undefined) {
+        sim.setLevelScoreForQA(spec.levelScore, spec.deliveredCount);
+      }
       if (spec.carriedPresentsCount !== undefined) {
         sim.setCarriedPresentsCountForQA(spec.carriedPresentsCount);
       }
@@ -312,7 +317,11 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         // Dismiss any open Help / Settings modal from prior scenario
       }
       ui.resetRunState();
-      deps.syncUiForCapture(0);
+      const uiAdvance =
+        spec.uiAdvanceSec !== undefined && Number.isFinite(spec.uiAdvanceSec) && spec.uiAdvanceSec > 0
+          ? spec.uiAdvanceSec
+          : 0;
+      deps.syncUiForCapture(uiAdvance);
 
       if (spec.subpage === 'help') {
         const selector = targetOverlay === 'paused' ? '.sg-bookmark-help' : '.sg-help-btn';

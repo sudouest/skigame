@@ -12,8 +12,8 @@ import {
   type SurfaceSample,
 } from './contracts';
 
-const SPINE_CACHE_RADIUS_M = 10;
-const SPINE_CACHE_PAD_M = MACRO_SPINE_QUERY_PAD_M + 20; // > MACRO_SPINE_QUERY_PAD_M + 10*sqrt(2) -> exact superset of MountainField.evaluate()!
+const SPINE_CACHE_RADIUS_M = 16;
+const SPINE_CACHE_PAD_M = MACRO_SPINE_QUERY_PAD_M + 26; // > MACRO_SPINE_QUERY_PAD_M + 16*sqrt(2) -> exact superset of MountainField.evaluate()!
 
 /**
  * Acyclic zero-allocation surface query composer bridging `ActiveTrackProjector`

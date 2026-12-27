@@ -15,6 +15,7 @@ import {
   type GameplayTuning,
   type PartialGameplayTuning,
 } from '../content/gameplayTuning';
+import type { GoalStageThemeId, GoalVillageLayout } from '../content/goalVillage';
 import {
   DEFAULT_ENTRY_STAGE_ID,
   DEFAULT_STAGE_ID,
@@ -30,6 +31,7 @@ import {
   createInactiveAirliftState,
   createMutablePlayerIntent,
   createSurfaceSample,
+  SceneryCellStore,
   type CampaignTreeConfig,
   type CameraPose,
   type DebugDrawView,
@@ -40,8 +42,8 @@ import {
   type PushOffContext,
   type PushOffState,
   type ReadonlySimState,
+  type SceneryFieldView,
   type SimEventMap,
-  type SpineForkMeta,
   type SurfaceSample,
   type TerrainFieldView,
   type TrailWindowView,
@@ -71,6 +73,7 @@ import {
   setCarriedPresentsCountForQA as runSetCarriedPresentsCountForQA,
   setClockElapsedRatioForQA as runSetClockElapsedRatioForQA,
   setGoldenGlowForQA as runSetGoldenGlowForQA,
+  setLevelScoreForQA as runSetLevelScoreForQA,
   setWhiteoutPhaseForQA as runSetWhiteoutPhaseForQA,
   triggerImpactForQA,
   type QASeekFeature,
@@ -178,6 +181,7 @@ interface MutableSimState {
 
   readonly trailWindow: TrailWindowView;
   readonly mountainField: TerrainFieldView;
+  readonly scenery: SceneryFieldView;
   readonly rebase: {
     rebaseCount: number;
     offsetX: number;
@@ -209,6 +213,7 @@ export class SkiSimulation {
   private readonly mountainField: MountainField;
   private readonly surfaceSampler: MountainSurfaceSampler;
   private readonly pools: EntityPools;
+  private readonly sceneryStore: SceneryCellStore;
   private readonly physics: SkiPhysics;
   private readonly contactSolver: WorldContactSolver;
   private readonly ownsContactSolver: boolean;
@@ -229,12 +234,13 @@ export class SkiSimulation {
     readonly terrain: MountainField;
     readonly pools: EntityPools;
     readonly contactSolver: WorldContactSolver;
-    forkBumper: SpineForkMeta | null;
     readonly surface: SurfaceSample;
     readonly ramps: EntityPools['ramps'];
     readonly skiTracks: EntityPools['skiTracks'];
     invulnerable: boolean;
     inGoalStage: boolean;
+    goalThemeId: GoalStageThemeId;
+    goalVillageLayout: GoalVillageLayout | null;
   };
 
   private readonly state: MutableSimState;
@@ -340,6 +346,7 @@ export class SkiSimulation {
       this.gameplayTuning.skiFeel.gravityMps2,
     );
     this.pools = new EntityPools();
+    this.sceneryStore = new SceneryCellStore({ managedBySimulation: true });
     this.physics = new SkiPhysics(this.gameplayTuning.skiFeel);
     if (options.contactSolver) {
       this.contactSolver = options.contactSolver;
@@ -385,12 +392,13 @@ export class SkiSimulation {
       terrain: this.mountainField,
       pools: this.pools,
       contactSolver: this.contactSolver,
-      forkBumper: null,
       surface: surfaceSample,
       ramps: this.pools.ramps,
       skiTracks: this.pools.skiTracks,
       invulnerable: false,
       inGoalStage: false,
+      goalThemeId: 'none',
+      goalVillageLayout: null,
     };
 
     const clockEnabled = gameMode === 'campaign' || gameMode === 'sunset';
@@ -454,6 +462,7 @@ export class SkiSimulation {
 
       trailWindow: this.trailWindow,
       mountainField: this.mountainField,
+      scenery: this.sceneryStore,
       rebase: {
         rebaseCount: 0,
         offsetX: 0,
@@ -472,7 +481,9 @@ export class SkiSimulation {
     this.collisionSystem = new CollisionSystem({
       state: this.state,
       pools: this.pools,
+      sceneryStore: this.sceneryStore,
       trailWindow: this.trailWindow,
+      mountainField: this.mountainField,
       contactSolver: this.contactSolver,
       eventBus: this.eventBus,
       gameplayTuning: this.gameplayTuning,
@@ -502,9 +513,8 @@ export class SkiSimulation {
       eventBus: this.eventBus,
       gameplayTuning: this.gameplayTuning,
       initialSkierDef: this.skierDef,
-      selectNearestForkBumper: (wx, wz) => this.collisionSystem.selectNearestForkBumper(wx, wz),
-      findOverlappingStructure: (wx, wy, wz, extraRadius) =>
-        this.collisionSystem.findOverlappingStructure(wx, wy, wz, extraRadius),
+      findOverlappingStructure: (wx, wy, wz, extraRadius, recoveryModeFilter) =>
+        this.collisionSystem.findOverlappingStructure(wx, wy, wz, extraRadius, recoveryModeFilter),
       nudgeClearOfNearbyHazards: (curr) => {
         this.collisionSystem.nudgeClearOfNearbyHazards(curr);
       },
@@ -831,6 +841,10 @@ export class SkiSimulation {
     return runJumpToGoalStageForQA(this.qaHost);
   }
 
+  setLevelScoreForQA(levelScore: number, deliveredCount?: number): void {
+    runSetLevelScoreForQA(this.qaHost, levelScore, deliveredCount);
+  }
+
   reset(
     seed: number | string = this.baseSeed,
     skierId?: string,
@@ -971,6 +985,7 @@ export class SkiSimulation {
     this.pools.tossedPresents.step(dt);
     this.pools.skiTracks.stepAges(dt);
     this.pools.deliveryZones.stepTimers(dt);
+    this.pools.slalomGates.stepBends(dt);
 
     // 3. Slalom gates, magnetic pickups, auto-toss delivery zones & obstacle collisions
     if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
@@ -978,11 +993,14 @@ export class SkiSimulation {
         this.collisionSystem.stepActiveCollisions(prevX, prevY, prevZ, this.stepOutcomeScratch);
       } else if (inGoalAtStart && !isClosing) {
         this.collisionSystem.checkDeliveryZones();
+        this.collisionSystem.checkSolidStructureCollisions(this.stepOutcomeScratch.hitStructureIndex);
       }
     }
 
     // 4. Advance 4-slot TrailWindow, prune unchosen forks / old segments & update campaign state
     const activeSeg = this.stepTrailProgressionAndCampaign(dt, stepDistXZ);
+    this.sceneryStore.invalidateForFieldChange(this.mountainField);
+    this.sceneryStore.invalidateForLandmarkChange(this.trailWindow, this.mountainField);
 
     if (this.chapterStartGatePending && !this.awaitingStartPushOff) {
       if (this.levelTransition.getPhase() !== 'none' || inGoalAtStart) {
@@ -1021,7 +1039,14 @@ export class SkiSimulation {
     // 5. Weather transition
     this.updateWeather(dt, activeSeg ?? this.trailWindow.curr);
 
-    // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift / angel framing
+    // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift / angel / Goal vista framing
+    const goalVistaWeight =
+      this.state.gameMode === 'campaign' &&
+      this.campaignController.state.inGoalStage &&
+      !this.goalPushedOff &&
+      (activeSeg?.goalThemeId ?? this.trailWindow.curr.goalThemeId) === 'alpine_village'
+        ? 1
+        : 0;
     this.cameraRig.update(
       dt,
       curr,
@@ -1029,6 +1054,10 @@ export class SkiSimulation {
       this.surfaceSampler,
       this.state.airlift,
       this.levelTransition.getAngelCameraWeight(this.campaignController),
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
+      goalVistaWeight,
       this.pools.decks,
     );
 
@@ -1099,7 +1128,6 @@ export class SkiSimulation {
       dt,
       this.mountainField,
       this.pools,
-      this.collisionSystem.selectNearestForkBumper(curr.posX, curr.posZ),
       false,
     );
     this.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, 0, 0, 0);
@@ -1112,6 +1140,10 @@ export class SkiSimulation {
       this.surfaceSampler,
       this.state.airlift,
       this.levelTransition.getAngelCameraWeight(this.campaignController),
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
+      0,
       this.pools.decks,
     );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
@@ -1154,12 +1186,17 @@ export class SkiSimulation {
   ): void {
     const curr = this.state.currSkier;
     this.physicsStepCtx.skierDef = this.skierDef;
-    this.physicsStepCtx.forkBumper = this.collisionSystem.selectNearestForkBumper(
-      curr.posX,
-      curr.posZ,
-    );
     this.physicsStepCtx.invulnerable = this.state.invulnerableTimerSec > 0;
     this.physicsStepCtx.inGoalStage = inGoal;
+    if (inGoal) {
+      const seg = this.trailWindow.getActiveSegmentById(this.state.surfaceSample.segmentId);
+      this.physicsStepCtx.goalThemeId = seg?.goalThemeId ?? this.trailWindow.curr.goalThemeId;
+      this.physicsStepCtx.goalVillageLayout =
+        seg?.goalVillageLayout ?? this.trailWindow.curr.goalVillageLayout ?? null;
+    } else {
+      this.physicsStepCtx.goalThemeId = 'none';
+      this.physicsStepCtx.goalVillageLayout = null;
+    }
 
     if (this.state.skierState === 'skiing' || this.state.skierState === 'recovering') {
       this.physics.stepSkiing(
@@ -1301,6 +1338,7 @@ export class SkiSimulation {
     this.progressiveDifficulty = params.progressiveDifficulty;
 
     this.pools.clear();
+    this.sceneryStore.clearAll();
     this.collisionSystem.resetForWorld(params.runSeed);
     this.physics.reset();
     this.contactSolver.reset();
@@ -1413,7 +1451,6 @@ export class SkiSimulation {
       1 / 60,
       this.mountainField,
       this.pools,
-      this.collisionSystem.selectNearestForkBumper(curr.posX, curr.posZ),
       true,
     );
     this.contactSolver.teleportCharacter(
@@ -1433,6 +1470,9 @@ export class SkiSimulation {
       this.state.surfaceSample,
       this.surfaceSampler,
       0,
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
       this.pools.decks,
     );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
@@ -1572,6 +1612,9 @@ export class SkiSimulation {
       this.state.surfaceSample,
       this.surfaceSampler,
       1.0,
+      this.pools.structures,
+      this.pools.hazards,
+      this.trailWindow,
       this.pools.decks,
     );
 
@@ -1641,7 +1684,6 @@ export class SkiSimulation {
     this.stepOutcomeScratch.hitHazardIndex = -1;
     this.stepOutcomeScratch.hitCreatureIndex = -1;
     this.stepOutcomeScratch.hitStructureIndex = -1;
-    this.stepOutcomeScratch.hitForkBumper = false;
     this.stepOutcomeScratch.rampLaunched = false;
   }
 
@@ -1693,6 +1735,7 @@ export class SkiSimulation {
     this.state.rebase.offsetY += dy;
     this.state.rebase.offsetZ += dz;
     this.mountainField.shiftOrigin(dx, dy, dz);
+    this.sceneryStore.handleWorldRebased(dx, dy, dz);
     this.state.rebase.lastDeltaX = dx;
     this.state.rebase.lastDeltaY = dy;
     this.state.rebase.lastDeltaZ = dz;

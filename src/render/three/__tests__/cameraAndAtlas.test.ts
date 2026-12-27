@@ -6,8 +6,18 @@ import {
   OUTLINE_VISIBILITY_TUNING,
   PORTRAIT_FOV_TUNING,
 } from '../../../content/visibilityTuning';
+import { FIXED_DT } from '../../../core/fixedLoop';
 import { degToRad, radToDeg } from '../../../core/math';
-import type { CameraPose } from '../../../sim/contracts';
+import { CameraRig } from '../../../sim/cameraRig';
+import {
+  createMutablePlayerIntent,
+  createSurfaceSample,
+  type CameraPose,
+  type SurfaceQueryView,
+  type SurfaceSample,
+} from '../../../sim/contracts';
+import { createMutableSkierPose } from '../../../sim/skiPhysics';
+import { SkiSimulation } from '../../../sim/skiSimulation';
 import { computeVerticalFovDeg, syncPerspectiveCamera } from '../cameraSync';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
@@ -452,6 +462,176 @@ describe('Responsive Camera Sync, Toon Materials, and 2.5D Atlas Dilation', () =
       } else {
         Reflect.deleteProperty(globalThis, 'Image');
       }
+    }
+  });
+
+  it('keeps skier framed inside vertical frustum on steep uphill off-piste slopes and concave alpine bowls across viewports', () => {
+    const viewports = [
+      { label: 'desktop-16:9', aspect: 16 / 9 },
+      { label: 'ipad-4:3', aspect: 4 / 3 },
+      { label: 'portrait-9:16', aspect: 9 / 16 },
+    ] as const;
+    const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.2, 500);
+    const feetVec = new THREE.Vector3();
+    const headVec = new THREE.Vector3();
+
+    const checkProjectedBounds = (
+      label: string,
+      pose: CameraPose,
+      skierX: number,
+      skierY: number,
+      skierZ: number,
+      minFeetNdc: number,
+      maxHeadNdc: number,
+    ): void => {
+      for (const vp of viewports) {
+        syncPerspectiveCamera(camera, pose, pose, 1.0, vp.aspect);
+        camera.updateMatrixWorld();
+        feetVec.set(skierX, skierY, skierZ).project(camera);
+        headVec.set(skierX, skierY + 1.85, skierZ).project(camera);
+        expect(feetVec.z, `${label}/${vp.label} feet in front`).toBeLessThan(1);
+        expect(feetVec.z, `${label}/${vp.label} feet past near`).toBeGreaterThan(-1);
+        expect(feetVec.y, `${label}/${vp.label} feet ndcY`).toBeGreaterThanOrEqual(minFeetNdc);
+        expect(headVec.y, `${label}/${vp.label} head ndcY`).toBeLessThanOrEqual(maxHeadNdc);
+      }
+    };
+
+    // 1. Synthetic +25 deg uphill off-piste slope with canopy lift active (both skiing and walking)
+    const slopeRad = degToRad(25);
+    const tanSlope = Math.tan(slopeRad);
+    const nx = 0;
+    const ny = Math.cos(slopeRad);
+    const nz = Math.sin(slopeRad);
+    const makeUphillSurf = (z: number, walking = false): SurfaceSample => {
+      const s = createSurfaceSample();
+      s.valid = true;
+      s.groundY = -z * tanSlope;
+      s.normalX = nx;
+      s.normalY = ny;
+      s.normalZ = nz;
+      s.tangentX = 0;
+      s.tangentY = -0.24;
+      s.tangentZ = -0.97;
+      s.pisteWeight = 0;
+      s.onPiste = false;
+      if (walking) s.x = 24;
+      return s;
+    };
+    const uphillQuery: SurfaceQueryView = {
+      evaluateHeight: (_wx, wz) => -wz * tanSlope,
+      sampleSurface: (_wx, wz, _segId, _s, out) => {
+        Object.assign(out, makeUphillSurf(wz));
+        return out;
+      },
+    };
+    const skierUphill = createMutableSkierPose();
+    skierUphill.posX = 0;
+    skierUphill.posY = 0;
+    skierUphill.posZ = 0;
+    skierUphill.headingRad = 0;
+    skierUphill.speed = 14;
+    skierUphill.grounded = true;
+
+    const rig = new CameraRig();
+    rig.reset(skierUphill, makeUphillSurf(0), uphillQuery);
+    checkProjectedBounds('uphill-reset', rig.currCamera, 0, 0, 0, -0.74, 0.7);
+    for (let i = 0; i < 120; i++) {
+      const walking = i >= 60;
+      const z = -i * 0.12;
+      skierUphill.posZ = z;
+      skierUphill.posY = -z * tanSlope;
+      skierUphill.speed = walking ? 2.5 : 14;
+      skierUphill.walking = walking;
+      rig.capturePrevious();
+      rig.update(FIXED_DT, skierUphill, makeUphillSurf(z, walking), uphillQuery);
+      checkProjectedBounds(
+        `uphill-tick-${i}`,
+        rig.currCamera,
+        skierUphill.posX,
+        skierUphill.posY,
+        skierUphill.posZ,
+        -0.74,
+        0.7,
+      );
+    }
+
+    // 2. Concave rising alpine bowl: y(z) = 0.025 * z^2 (slopes sharply upward ahead of skier)
+    const bowlQuery: SurfaceQueryView = {
+      evaluateHeight: (_wx, wz) => 0.025 * wz * wz,
+      sampleSurface: (_wx, wz, _segId, _s, out) => {
+        const dyDz = 0.05 * wz;
+        const invLen = 1 / Math.hypot(1, dyDz);
+        out.groundY = 0.025 * wz * wz;
+        out.normalX = 0;
+        out.normalY = invLen;
+        out.normalZ = -dyDz * invLen;
+        out.tangentX = 0;
+        out.tangentY = -0.22;
+        out.tangentZ = -0.975;
+        out.pisteWeight = 0;
+        out.onPiste = false;
+        out.valid = true;
+        return out;
+      },
+    };
+    const bowlSkier = createMutableSkierPose();
+    bowlSkier.posX = 0;
+    bowlSkier.posZ = -4;
+    bowlSkier.posY = bowlQuery.evaluateHeight(0, -4);
+    bowlSkier.headingRad = 0;
+    bowlSkier.speed = 12;
+    bowlSkier.grounded = true;
+    const bowlSurf = createSurfaceSample();
+    bowlQuery.sampleSurface(0, -4, 1, 0, bowlSurf);
+    const bowlRig = new CameraRig();
+    bowlRig.reset(bowlSkier, bowlSurf, bowlQuery);
+    checkProjectedBounds('bowl-reset', bowlRig.currCamera, bowlSkier.posX, bowlSkier.posY, bowlSkier.posZ, -0.74, 0.7);
+    for (let i = 0; i < 120; i++) {
+      const z = -4 - i * 0.1;
+      bowlSkier.posZ = z;
+      bowlSkier.posY = bowlQuery.evaluateHeight(0, z);
+      bowlQuery.sampleSurface(0, z, 1, 0, bowlSurf);
+      bowlRig.capturePrevious();
+      bowlRig.update(FIXED_DT, bowlSkier, bowlSurf, bowlQuery);
+      checkProjectedBounds(
+        `bowl-tick-${i}`,
+        bowlRig.currCamera,
+        bowlSkier.posX,
+        bowlSkier.posY,
+        bowlSkier.posZ,
+        -0.74,
+        0.7,
+      );
+    }
+
+    // 3. Live SkiSimulation carving off-piste uphill keeps projected skier inside [-0.80, +0.75]
+    const sim = new SkiSimulation({ seed: 55, startStageId: 'sunny-blue' });
+    try {
+      const intent = createMutablePlayerIntent();
+      intent.steer = -1; // carve off-piste left up hillside
+      const stMut = sim.getState() as unknown as { invulnerableTimerSec: number };
+      let offPisteSamples = 0;
+      for (let i = 0; i < 200; i++) {
+        stMut.invulnerableTimerSec = 1.0;
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        const st = sim.getState();
+        if (st.surfaceSample.pisteWeight < 0.35) {
+          offPisteSamples++;
+          checkProjectedBounds(
+            `live-tick-${i}`,
+            st.currCamera,
+            st.currSkier.posX,
+            st.currSkier.posY,
+            st.currSkier.posZ,
+            -0.8,
+            0.75,
+          );
+        }
+      }
+      expect(offPisteSamples).toBeGreaterThan(20);
+    } finally {
+      sim.dispose();
     }
   });
 });

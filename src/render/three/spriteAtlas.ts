@@ -1,6 +1,12 @@
 /// <reference types="vite/client" />
 /// <reference path="../../vite-env.d.ts" />
 import * as THREE from 'three';
+import {
+  FROSTED_TREE_VARIANT_PROPORTIONS,
+  GREEN_TREE_VARIANT_PROPORTIONS,
+  SHRUB_VARIANT_PROPORTIONS,
+  type SceneryVariantProportion,
+} from '../../content/sceneryRules';
 import bushSpritesUrl from './assets/bushSprites.png?w=640&h=128&cols=5&rows=1&dilate=4&format=webp';
 import treeSpritesUrl from './assets/treeSprites.png?w=1024&h=256&cols=8&rows=1&dilate=4&format=webp';
 import type { GraphicsUtils } from './graphicsUtils';
@@ -154,24 +160,25 @@ export const SHRUB_FRAMES: readonly BillboardFrameName[] = [
   'bush_mossy_mound',
 ];
 
+function buildFrameProportions(
+  frames: readonly BillboardFrameName[],
+  table: readonly (SceneryVariantProportion | null)[],
+): Partial<Record<BillboardFrameName, TreeFrameProportion>> {
+  const out: Partial<Record<BillboardFrameName, TreeFrameProportion>> = {};
+  for (let i = 0; i < frames.length; i++) {
+    const prop = table[i];
+    if (prop) out[frames[i]!] = prop;
+  }
+  return out;
+}
+
 export const TREE_FRAME_PROPORTIONS: Readonly<Partial<Record<BillboardFrameName, TreeFrameProportion>>> = {
-  tree_swirling_evergreen: { aspect: 200 / 496, heightScale: 1.08 },
-  tree_scalloped_pine: { aspect: 240 / 359, heightScale: 0.93 },
-  tree_nordic_cone: { aspect: 240 / 382, heightScale: 0.9 },
-  tree_zigzag_folly: { aspect: 192 / 496, heightScale: 1.05 },
-  tree_tall_forest_pine: { aspect: 210 / 496, heightScale: 1.08 },
-  tree_wide_snow_pine: { aspect: 240 / 359, heightScale: 0.93 },
-  tree_layered_spruce: { aspect: 240 / 355, heightScale: 0.9 },
-  tree_slender_fir: { aspect: 207 / 496, heightScale: 1.03 },
+  ...buildFrameProportions(GREEN_TREE_FRAMES, GREEN_TREE_VARIANT_PROPORTIONS),
+  ...buildFrameProportions(FROSTED_TREE_FRAMES, FROSTED_TREE_VARIANT_PROPORTIONS),
 };
 
-export const SHRUB_FRAME_PROPORTIONS: Readonly<Partial<Record<BillboardFrameName, TreeFrameProportion>>> = {
-  snow_shrub: { aspect: 240 / 158, heightScale: 0.94 },
-  bush_red_berry: { aspect: 240 / 164, heightScale: 0.96 },
-  bush_spiky_tuft: { aspect: 195 / 240, heightScale: 1.15 },
-  bush_dwarf_pine: { aspect: 240 / 208, heightScale: 1.08 },
-  bush_mossy_mound: { aspect: 240 / 124, heightScale: 0.8 },
-};
+export const SHRUB_FRAME_PROPORTIONS: Readonly<Partial<Record<BillboardFrameName, TreeFrameProportion>>> =
+  buildFrameProportions(SHRUB_FRAMES, SHRUB_VARIANT_PROPORTIONS);
 
 const GREEN_TREE_SET = new Set<string>(GREEN_TREE_FRAMES);
 const FROSTED_TREE_SET = new Set<string>(FROSTED_TREE_FRAMES);

@@ -93,6 +93,7 @@ export interface GameUICallbacks {
   onReturnToMenu?(): void;
   onSelectSkier(skierId: string): void;
   onTogglePause(): void;
+  onToggleMute?(): void;
   onToggleBlizzard(): void;
   onToggleDebugDraw(): void;
   onToggleTelemetry(): void;
@@ -122,6 +123,7 @@ export interface GameUIUpdateData {
   readonly hasSteered: boolean;
   readonly debugDrawEnabled: boolean;
   readonly telemetryVisible: boolean;
+  readonly muted?: boolean;
   readonly tiltEnabled: boolean;
   readonly tiltStatus: TiltControlStatus;
   readonly lastInputSource?: 'none' | 'keyboard' | 'touch';

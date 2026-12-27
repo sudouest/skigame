@@ -1,5 +1,5 @@
 import { degToRad } from '../../core/math';
-import type { SpineForkMeta, TerrainFieldView } from '../contracts';
+import type { TerrainFieldView } from '../contracts';
 import type { EntityPools, PoolPruneKind } from '../entityPools';
 
 export type { PoolPruneKind };
@@ -14,7 +14,6 @@ export type ContactBodyKind =
   | 'ramp'
   | 'hazard'
   | 'creature'
-  | 'forkBumper'
   | 'structure'
   | 'deck';
 
@@ -174,7 +173,6 @@ export interface WorldContactSolver {
     dt: number,
     terrain: TerrainFieldView,
     pools: EntityPools,
-    forkBumper: SpineForkMeta | null,
     forceTerrainRefresh?: boolean,
   ): void;
 

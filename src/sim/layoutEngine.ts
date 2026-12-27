@@ -1,6 +1,10 @@
 import { clamp, degToRad, lerp } from '../core/math';
 import { SeededRng } from '../core/rng';
 import { SpatialGrid } from '../core/spatialGrid';
+import {
+  computeGateHalfSpanM,
+  GATE_UPRIGHT_COLLIDER_SPECS,
+} from '../content/cameraClearance';
 import { GOAL_FINISH_ARCH_S, type LevelDifficultyModifiers } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
@@ -35,6 +39,7 @@ import {
   type StageDeliveryRule,
   type StageRampRule,
   type StageSpawnRule,
+  type VisualSpec,
 } from '../content/types';
 import {
   createMountainSampleOut,
@@ -46,6 +51,8 @@ import {
   SNOW_BRIDGE_APRON_LENGTH_M,
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
   STRUCTURE_DROPS_ALL,
+  STRUCTURE_RECOVERY_AIRLIFT,
+  STRUCTURE_RECOVERY_LOCAL,
   type MountainFieldView,
   type MountainSampleOut,
   type PisteHeightOut,
@@ -358,6 +365,7 @@ export class LayoutEngine {
     }
 
     if (segment.isGoalStage) {
+      this.registerGateUprightStructures(segment, pools, false);
       let deliveryZoneCount = 0;
       const plazaDef = getDeliveryZoneDef('village_plaza');
       if (plazaDef) {
@@ -382,6 +390,44 @@ export class LayoutEngine {
           deliveryZoneCount = 1;
         }
       }
+      if (segment.goalThemeId === 'alpine_village' && segment.goalVillageLayout) {
+        const villageLandmarks = segment.goalVillageLayout.landmarks;
+        for (let i = 0; i < villageLandmarks.length; i++) {
+          const lmSpec = villageLandmarks[i]!;
+          segment.sampleSpineFrame(lmSpec.s, this.scratchFrame);
+          this.samplePlacementSurface(segment, lmSpec.s, lmSpec.x, mountainField, false, segSpines);
+          const landmarkReq: SegmentLandmarkRequirement = {
+            id: `goal_village_${segment.id}_${lmSpec.id}`,
+            kind: 'deliveryLandmark',
+            segmentId: segment.id,
+            s: lmSpec.s,
+            x: lmSpec.x,
+            worldX: this.scratchPlacement.posX,
+            worldY: this.scratchPlacement.posY,
+            worldZ: this.scratchPlacement.posZ,
+            yawRad: this.scratchFrame.yawRad,
+            clearanceRadius: lmSpec.clearanceRadius,
+            visual: lmSpec.visual,
+            yawPolicy: lmSpec.yawPolicy,
+          };
+          segment.addLandmarkRequirement(landmarkReq);
+          if (lmSpec.collider) {
+            const scale =
+              lmSpec.visual.kind === 'procedural' || lmSpec.visual.kind === 'mesh'
+                ? clamp(lmSpec.visual.scale ?? 1, 0.5, 2)
+                : 1;
+            this.registerLandmarkCollider(
+              segment.id,
+              landmarkReq,
+              lmSpec.visual,
+              lmSpec.yawPolicy,
+              lmSpec.collider,
+              scale,
+              pools,
+            );
+          }
+        }
+      }
       return {
         deliveryZoneCount,
         hazardCount: 0,
@@ -402,6 +448,7 @@ export class LayoutEngine {
     this.rampWindows.length = 0;
     this.placedRampCount = 0;
     this.slalomClearanceCount = 0;
+    this.registerGateUprightStructures(segment, pools, true);
 
     let deliveryZoneCount = 0;
     let hazardCount = 0;
@@ -1977,46 +2024,119 @@ export class LayoutEngine {
     );
 
     if (chosenCollider) {
-      const meshYawOffset = chosenVisual.kind === 'mesh' ? chosenVisual.yawOffset : undefined;
-      const resolvedYaw = resolveLandmarkWorldYaw(
-        landmarkReq.yawRad,
-        landmarkReq.x,
-        chosenYawPolicy,
-        meshYawOffset,
-      );
-      const cosY = Math.cos(resolvedYaw);
-      const sinY = Math.sin(resolvedYaw);
-      const offX = chosenCollider.offsetX ?? 0;
-      const offZ = chosenCollider.offsetZ ?? 0;
-      const centerX = landmarkReq.worldX + (offX * cosY + offZ * sinY) * scale;
-      const centerZ = landmarkReq.worldZ + (-offX * sinY + offZ * cosY) * scale;
-      const halfW = chosenCollider.halfWidth * scale;
-      const halfD = chosenCollider.halfDepth * scale;
-      const height = chosenCollider.height * scale;
-      const skirtDepth = (chosenCollider.skirtDepth ?? 1.5) * scale;
-      const boundingRadius = Math.hypot(halfW, halfD);
-
-      pools.structures.add(
-        chosenCollider.id,
+      this.registerLandmarkCollider(
         segment.id,
-        centerX,
-        landmarkReq.worldY,
-        centerZ,
-        resolvedYaw,
-        halfW,
-        halfD,
-        height,
-        skirtDepth,
-        boundingRadius,
-        chosenCollider.impact.effect !== 'stumble',
-        chosenCollider.impact.presentsDropped === 'all'
-          ? STRUCTURE_DROPS_ALL
-          : chosenCollider.impact.presentsDropped,
-        chosenCollider.impact.speedRetention,
+        landmarkReq,
+        chosenVisual,
+        chosenYawPolicy,
+        chosenCollider,
+        scale,
+        pools,
       );
     }
 
     return true;
+  }
+
+  private registerLandmarkCollider(
+    segmentId: number,
+    landmarkReq: SegmentLandmarkRequirement,
+    visual: VisualSpec,
+    yawPolicy: LandmarkYawPolicy,
+    collider: LandmarkColliderSpec,
+    scale: number,
+    pools: EntityPools,
+  ): void {
+    const meshYawOffset = visual.kind === 'mesh' ? visual.yawOffset : undefined;
+    const resolvedYaw = resolveLandmarkWorldYaw(
+      landmarkReq.yawRad,
+      landmarkReq.x,
+      yawPolicy,
+      meshYawOffset,
+    );
+    const cosY = Math.cos(resolvedYaw);
+    const sinY = Math.sin(resolvedYaw);
+    const offX = collider.offsetX ?? 0;
+    const offZ = collider.offsetZ ?? 0;
+    const centerX = landmarkReq.worldX + (offX * cosY + offZ * sinY) * scale;
+    const centerZ = landmarkReq.worldZ + (-offX * sinY + offZ * cosY) * scale;
+    const halfW = collider.halfWidth * scale;
+    const halfD = collider.halfDepth * scale;
+    const height = collider.height * scale;
+    const skirtDepth = (collider.skirtDepth ?? 1.5) * scale;
+    const boundingRadius = Math.hypot(halfW, halfD);
+
+    pools.structures.add(
+      collider.id,
+      segmentId,
+      centerX,
+      landmarkReq.worldY,
+      centerZ,
+      resolvedYaw,
+      halfW,
+      halfD,
+      height,
+      skirtDepth,
+      boundingRadius,
+      collider.impact.effect !== 'stumble',
+      collider.impact.presentsDropped === 'all'
+        ? STRUCTURE_DROPS_ALL
+        : collider.impact.presentsDropped,
+      collider.impact.speedRetention,
+      collider.recoveryMode === 'local'
+        ? STRUCTURE_RECOVERY_LOCAL
+        : STRUCTURE_RECOVERY_AIRLIFT,
+      collider.cameraLiftOver === false ? 0 : 1,
+    );
+  }
+
+  private registerGateUprightStructures(
+    segment: TrailSegment,
+    pools: EntityPools,
+    markOccupationGrid: boolean,
+  ): void {
+    const landmarks = segment.landmarks;
+    for (let i = 0; i < landmarks.length; i++) {
+      const lm = landmarks[i]!;
+      if (lm.kind !== 'forkArch') continue;
+
+      const halfSpan = computeGateHalfSpanM(lm.gateHalfWidth);
+      const isChapterGate =
+        lm.visual.kind === 'procedural' && lm.visual.variant === 'chapter_gate';
+      const spec = isChapterGate
+        ? GATE_UPRIGHT_COLLIDER_SPECS.chapterGate
+        : GATE_UPRIGHT_COLLIDER_SPECS.trailGate;
+      const skirtDepth = spec.skirtDepth ?? 2.4;
+      const boundingRadius = Math.hypot(spec.halfWidth, spec.halfDepth);
+      const rightX = Math.cos(lm.yawRad);
+      const rightZ = -Math.sin(lm.yawRad);
+
+      for (let sideSign = -1; sideSign <= 1; sideSign += 2) {
+        const ux = lm.worldX + sideSign * halfSpan * rightX;
+        const uz = lm.worldZ + sideSign * halfSpan * rightZ;
+        const idx = pools.structures.add(
+          spec.id,
+          segment.id,
+          ux,
+          lm.worldY,
+          uz,
+          lm.yawRad,
+          spec.halfWidth,
+          spec.halfDepth,
+          spec.height,
+          skirtDepth,
+          boundingRadius,
+          true,
+          STRUCTURE_DROPS_ALL,
+          0,
+          STRUCTURE_RECOVERY_LOCAL,
+          0,
+        );
+        if (markOccupationGrid && idx >= 0) {
+          this.segmentOccupationGrid.insert(idx, ux, uz, boundingRadius + 1.5);
+        }
+      }
+    }
   }
 
   private placeHazardPattern(

@@ -12,7 +12,6 @@ import {
   createSpineFrameOut,
   createSpineProjectionOut,
   type SimEventMap,
-  type SpineForkMeta,
   type SpineFrameOut,
   type SpineProjectionOut,
   type SurfaceSample,
@@ -165,6 +164,24 @@ export function setCarriedPresentsCountForQA(host: SkiSimulationQaHost, count: n
   host.collisionSystem.recomputePendingTotals();
 }
 
+export function setLevelScoreForQA(
+  host: SkiSimulationQaHost,
+  levelScore: number,
+  deliveredCount?: number,
+): void {
+  if (host.isDisposed() || !host.campaignController.state.active) return;
+  const clamped = Math.max(0, Math.round(Number.isFinite(levelScore) ? levelScore : 0));
+  const s = host.state;
+  const snapshot = host.campaignController.getSnapshot();
+  s.score = snapshot.score + clamped;
+  if (deliveredCount !== undefined && Number.isFinite(deliveredCount)) {
+    s.deliveredTotal = snapshot.deliveredTotal + Math.max(0, Math.round(deliveredCount));
+  } else if (clamped > 0 && s.deliveredTotal === snapshot.deliveredTotal) {
+    s.deliveredTotal = snapshot.deliveredTotal + Math.max(1, Math.round(clamped / 250));
+  }
+  host.campaignController.syncTotals(s.score, s.deliveredTotal, s.goldenPickupsTotal);
+}
+
 export function setGoldenGlowForQA(host: SkiSimulationQaHost, durationSec: number): void {
   if (host.isDisposed()) return;
   const sec = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
@@ -291,6 +308,9 @@ export function setWhiteoutPhaseForQA(host: SkiSimulationQaHost, phase: QAWhiteo
     state.surfaceSample,
     host.surfaceSampler,
     angelWeight,
+    host.pools.structures,
+    host.pools.hazards,
+    host.trailWindow,
     host.pools.decks,
   );
   host.debugDrawBuffer.update(host.trailWindow, host.pools, curr, state.surfaceSample);
@@ -316,7 +336,6 @@ function applySkierPlacementAndReset(
   seg: TrailSegment,
   speedMps: number,
   stationary: boolean,
-  forkBumper: SpineForkMeta | null,
   syncWeather: boolean,
 ): void {
   const { state } = host;
@@ -353,7 +372,6 @@ function applySkierPlacementAndReset(
     1 / 60,
     host.mountainField,
     host.pools,
-    forkBumper,
     true,
   );
   host.contactSolver.teleportCharacter(curr.posX, curr.posY, curr.posZ, curr.velX, curr.velY, curr.velZ);
@@ -368,6 +386,9 @@ function applySkierPlacementAndReset(
     surf,
     host.surfaceSampler,
     0,
+    host.pools.structures,
+    host.pools.hazards,
+    host.trailWindow,
     host.pools.decks,
   );
 
@@ -512,7 +533,7 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
   curr.posZ = host.frameScratch.posZ;
   host.surfaceSampler.sampleSurface(curr.posX, curr.posZ, goalSeg.id, targetS, host.state.surfaceSample);
   curr.posY = host.state.surfaceSample.groundY;
-  applySkierPlacementAndReset(host, goalSeg, 18.0, false, null, false);
+  applySkierPlacementAndReset(host, goalSeg, 18.0, false, false);
 
   const s = host.state;
   if (
@@ -790,7 +811,6 @@ function placeSkierAtSegmentForQA(
     seg,
     speedMps,
     stationary,
-    host.collisionSystem.selectNearestForkBumper(curr.posX, curr.posZ),
     true,
   );
   host.debugDrawBuffer.update(host.trailWindow, host.pools, curr, surf);

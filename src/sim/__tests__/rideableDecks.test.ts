@@ -207,7 +207,7 @@ describe('RideableDeckPool (snowBridge)', () => {
         DECK_SURFACE_PACKED,
       );
 
-      solver.syncWorld(0, 0, -10, FIXED_DT, terrain, pools, null, true);
+      solver.syncWorld(0, 0, -10, FIXED_DT, terrain, pools, true);
       const swapCb = (kind: PoolPruneKind, removedIdx: number, movedFromIdx: number) =>
         solver.onPoolSlotRemoved(kind, removedIdx, movedFromIdx);
       pools.pruneBySegment(1, swapCb);
@@ -216,7 +216,7 @@ describe('RideableDeckPool (snowBridge)', () => {
 
       pools.shiftOrigin(0, 0, -128);
       solver.shiftOrigin(0, 0, -128);
-      solver.syncWorld(0, 0, 118, FIXED_DT, terrain, pools, null, false);
+      solver.syncWorld(0, 0, 118, FIXED_DT, terrain, pools, false);
       solver.reset();
       solver.dispose();
     };
@@ -376,7 +376,7 @@ describe('RideableDeckPool (snowBridge)', () => {
       sk.headingRad = 0;
       sk.grounded = true;
       gorgeQuery.sampleSurface(sk.posX, sk.posZ, 1, 0, sSurf);
-      rigWithDecks.reset(sk, sSurf, gorgeQuery, 0, deckPools.decks);
+      rigWithDecks.reset(sk, sSurf, gorgeQuery, 0, undefined, undefined, undefined, deckPools.decks);
       rigNoDecks.reset(sk, sSurf, gorgeQuery);
 
       let maxWithDecks = 0;
@@ -385,7 +385,19 @@ describe('RideableDeckPool (snowBridge)', () => {
         sk.posZ += sk.velZ * FIXED_DT;
         sk.posY = sk.posZ * slopeTan;
         gorgeQuery.sampleSurface(sk.posX, sk.posZ, 1, 0, sSurf);
-        rigWithDecks.update(FIXED_DT, sk, sSurf, gorgeQuery, undefined, 0, deckPools.decks);
+        rigWithDecks.update(
+          FIXED_DT,
+          sk,
+          sSurf,
+          gorgeQuery,
+          undefined,
+          0,
+          undefined,
+          undefined,
+          undefined,
+          0,
+          deckPools.decks,
+        );
         rigNoDecks.update(FIXED_DT, sk, sSurf, gorgeQuery);
         maxWithDecks = Math.max(maxWithDecks, rigWithDecks.getCrestLiftM());
         maxWithoutDecks = Math.max(maxWithoutDecks, rigNoDecks.getCrestLiftM());

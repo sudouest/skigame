@@ -451,3 +451,14 @@ export const SUN_EMBLEM_SVG =
 export const PAUSE_PLAY_ICON_SVG =
   '<span class="sg-icon-pause"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/></svg></span>' +
   '<span class="sg-icon-play"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.2 2.6L13 8L4.2 13.4Z"/></svg></span>';
+
+export const SOUND_MUTE_ICON_SVG =
+  '<span class="sg-icon-sound-on"><svg viewBox="0 0 16 16" aria-hidden="true">' +
+  '<path fill="currentColor" d="M2.2 5.6H5.2L8.9 2.6V13.4L5.2 10.4H2.2C1.7 10.4 1.4 10.1 1.4 9.6V6.4C1.4 5.9 1.7 5.6 2.2 5.6Z"/>' +
+  '<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M11 5.4C12 6.2 12.5 7.1 12.5 8C12.5 8.9 12 9.8 11 10.6"/>' +
+  '<path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M13 3.7C14.3 4.8 15 6.3 15 8C15 9.7 14.3 11.2 13 12.3"/>' +
+  '</svg></span>' +
+  '<span class="sg-icon-sound-off"><svg viewBox="0 0 16 16" aria-hidden="true">' +
+  '<path fill="currentColor" d="M2.2 5.6H5.2L8.9 2.6V13.4L5.2 10.4H2.2C1.7 10.4 1.4 10.1 1.4 9.6V6.4C1.4 5.9 1.7 5.6 2.2 5.6Z"/>' +
+  '<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M11 5.5L14.8 10.5M14.8 5.5L11 10.5"/>' +
+  '</svg></span>';
