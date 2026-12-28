@@ -254,6 +254,56 @@ export function createTexturedToonMaterial(
 }
 
 /**
+ * Creates and caches a textured `MeshToonMaterial` for the crevasse snow bridges that lifts
+ * luminance strictly on the `snowDeck` (`u in [0, 0.25], v in [0.5, 1]`) and `snowCap`
+ * (`u in [0.75, 1], v in [0.5, 1]`) atlas quadrants so bridge snow harmonizes with the terrain
+ * snow shader while keeping timber, rope, stone, and iron rich and grounded.
+ */
+export function createSnowBridgeToonMaterial(
+  gfx: GraphicsUtils,
+  map: THREE.Texture,
+  gradientMap: THREE.DataTexture,
+  sharedUniforms: SharedLightingUniforms,
+  label: string,
+): THREE.MeshToonMaterial {
+  const mat = new THREE.MeshToonMaterial({
+    color: 0xffffff,
+    map,
+    vertexColors: false,
+    gradientMap,
+  });
+  mat.name = label;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBiomeTint = sharedUniforms.uBiomeTint;
+    shader.uniforms.uBlizzardDim = sharedUniforms.uBlizzardDim;
+    shader.uniforms.uNightProgress = sharedUniforms.uNightProgress;
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform vec3 uBiomeTint;
+uniform float uBlizzardDim;
+uniform float uNightProgress;`,
+      )
+      .replace('#include <shadowmap_pars_fragment>', FAST_PCF_2X2_SHADOW_PARS_FRAGMENT)
+      .replace(
+        '#include <opaque_fragment>',
+        `#ifdef USE_MAP
+  float snowTileMask = step(0.5, vMapUv.y) * max(1.0 - step(0.25, vMapUv.x), step(0.75, vMapUv.x));
+  float snowGain = mix(1.46, 1.24, uNightProgress);
+  outgoingLight *= mix(1.0, snowGain, snowTileMask);
+#endif
+outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
+#include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'toon-snow-bridge-v1';
+  gfx.markAsCache(mat, label);
+  return mat;
+}
+
+/**
  * Binds `ClipmapDataStore`'s 4 `DataArrayTexture`s to `materials.clipmapUniforms` and registers
  * them on `materials.terrainMaterial.userData.trackedTextures` so `GraphicsTracker` ref-counts
  * and disposes all 4 GPU array textures with zero leaks.
