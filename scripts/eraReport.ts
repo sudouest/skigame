@@ -858,8 +858,15 @@ export async function runEraCli(
     return 0;
   }
 
-  const loaded = customLoadModule ? await customLoadModule() : await loadEraMetricsViaVite();
+  let loaded:
+    | {
+        readonly module: EraMetricsModule;
+        readonly bundleDataUrl?: string;
+        readonly close: () => Promise<void>;
+      }
+    | undefined;
   try {
+    loaded = customLoadModule ? await customLoadModule() : await loadEraMetricsViaVite();
     const validStageIds = loaded.module.getAvailableStageIds();
     if (!args.allStages) {
       validateStageIds(args.stages, validStageIds);
@@ -895,7 +902,7 @@ export async function runEraCli(
     writeStderr(`[eraReport] Error: ${(err as Error).message}\n`);
     return 1;
   } finally {
-    await loaded.close();
+    await loaded?.close();
   }
 }
 

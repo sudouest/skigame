@@ -4,7 +4,7 @@
  *
  * Strictly headless: zero Jolt WASM, zero Three.js, zero DOM, zero Math.random().
  */
-import { clamp, degToRad, radToDeg } from '../../src/core/math';
+import { clamp, degToRad, lerp, radToDeg, smoothstep } from '../../src/core/math';
 import { SeededRng } from '../../src/core/rng';
 import {
   CAMPAIGN_LEVELS,
@@ -790,7 +790,7 @@ export function validateSegmentSightlines(
     cumTimeLut[i] = cumTimeLut[i - 1]! + (sCur - sPrev) / Math.max(4.0, avgV);
   }
 
-  // Precompute start-frame tangent for smooth upstream extrapolation when skierS - 10 < 0
+  // Precompute start-frame tangent & smooth upstream fork-approach blending when prevSegment exists
   segment.sampleSpineFrame(0, _frameScratch);
   const startPosX = _frameScratch.posX;
   const startPosZ = _frameScratch.posZ;
@@ -801,6 +801,34 @@ export function validateSegmentSightlines(
   const startSafeX = segment.sampleSafeX(0);
   const startSpeedMps = speedLut[0]!;
 
+  // Project this segment's safeX entry point into prevSegment's exit frame so camera position
+  // blends smoothly across 2-way fork seams (zero lateral teleport when prev.safeX chose the sibling).
+  let prevEntryLatX = startSafeX;
+  let prevStartPosX = startPosX;
+  let prevStartPosZ = startPosZ;
+  let prevStartFwdX = startFwdX;
+  let prevStartFwdZ = startFwdZ;
+  let prevStartRightX = startRightX;
+  let prevStartRightZ = startRightZ;
+  let prevStartSafeX = startSafeX;
+  if (prevSegment !== null) {
+    const childEntryX = startPosX + startSafeX * startRightX;
+    const childEntryZ = startPosZ + startSafeX * startRightZ;
+    prevSegment.sampleSpineFrame(prevSegment.length, _frameScratch);
+    prevEntryLatX =
+      (childEntryX - _frameScratch.posX) * _frameScratch.rightX +
+      (childEntryZ - _frameScratch.posZ) * _frameScratch.rightZ;
+
+    prevSegment.sampleSpineFrame(0, _frameScratch);
+    prevStartPosX = _frameScratch.posX;
+    prevStartPosZ = _frameScratch.posZ;
+    prevStartFwdX = _frameScratch.forwardX;
+    prevStartFwdZ = _frameScratch.forwardZ;
+    prevStartRightX = _frameScratch.rightX;
+    prevStartRightZ = _frameScratch.rightZ;
+    prevStartSafeX = prevSegment.sampleSafeX(0);
+  }
+
   // Cache evaluated camera poses on a 2 m grid covering [-140, segment.length]
   const minGridS = -140;
   const gridCount = Math.ceil((segment.length - minGridS) / profileStepM) + 1;
@@ -808,6 +836,7 @@ export function validateSegmentSightlines(
   const camXCache = new Float64Array(gridCount);
   const camYCache = new Float64Array(gridCount);
   const camZCache = new Float64Array(gridCount);
+  const forkBlendSpanM = 50.0;
 
   const sampleCamWorldAtCamS = (camS: number, out: { x: number; y: number; z: number }): void => {
     let refSpineY = Number.NEGATIVE_INFINITY;
@@ -818,14 +847,23 @@ export function validateSegmentSightlines(
       out.x = _frameScratch.posX + sx * _frameScratch.rightX;
       out.z = _frameScratch.posZ + sx * _frameScratch.rightZ;
       refSpineY = _frameScratch.posY + sx * _frameScratch.rightY;
-    } else if (camS < 0 && prevSegment !== null && prevSegment.length + camS >= 0) {
+    } else if (camS < 0 && prevSegment !== null) {
       const prevS = prevSegment.length + camS;
-      prevSegment.sampleSpineFrame(prevS, _frameScratch);
-      const sx = prevSegment.sampleSafeX(prevS);
-      out.x = _frameScratch.posX + sx * _frameScratch.rightX;
-      out.z = _frameScratch.posZ + sx * _frameScratch.rightZ;
-      refSpineY = _frameScratch.posY + sx * _frameScratch.rightY;
-      activeCrevasse = prevSegment.crevasseCutout;
+      if (prevS >= 0) {
+        prevSegment.sampleSpineFrame(prevS, _frameScratch);
+        const blendStart = Math.max(0, prevSegment.length - forkBlendSpanM);
+        const approachT = smoothstep(blendStart, prevSegment.length, prevS);
+        const sx = lerp(prevSegment.sampleSafeX(prevS), prevEntryLatX, approachT);
+        out.x = _frameScratch.posX + sx * _frameScratch.rightX;
+        out.z = _frameScratch.posZ + sx * _frameScratch.rightZ;
+        refSpineY = _frameScratch.posY + sx * _frameScratch.rightY;
+        activeCrevasse = prevSegment.crevasseCutout;
+      } else {
+        // Past the upstream start of prevSegment: extrapolate cleanly along prevSegment's start frame
+        out.x = prevStartPosX + prevStartFwdX * prevS + prevStartSafeX * prevStartRightX;
+        out.z = prevStartPosZ + prevStartFwdZ * prevS + prevStartSafeX * prevStartRightZ;
+        activeCrevasse = undefined;
+      }
     } else if (camS < 0) {
       // MountainField extends root spines smoothly 224 m upstream via tangent leaf extension
       out.x = startPosX + startFwdX * camS + startSafeX * startRightX;
@@ -1160,12 +1198,26 @@ export function detectCorridorPinchesFromInput(
   for (let s = 2; s <= input.lengthM - 2; s += 4) {
     crossSectionS.push(s);
   }
-  const blockerCrossS = new Set<number>();
+  // Collect blocker centers AND exact interval-intersection midpoints for every longitudinally
+  // overlapping pair so staggered full-width walls (even of unequal radii) are always sampled.
+  const halfSlop = PINCH_LONGITUDINAL_SLOP_M * 0.5;
+  const wallCheckSet = new Set<number>();
   for (let i = 0; i < input.blockers.length; i++) {
-    const b = input.blockers[i]!;
-    const roundedS = Math.round(b.s * 2) / 2;
-    blockerCrossS.add(roundedS);
+    const a = input.blockers[i]!;
+    wallCheckSet.add(Math.round(a.s * 4) / 4);
+    const ra = a.halfDepthS + halfSlop;
+    for (let j = i + 1; j < input.blockers.length; j++) {
+      const b = input.blockers[j]!;
+      const rb = b.halfDepthS + halfSlop;
+      const overlapLo = Math.max(a.s - ra, b.s - rb);
+      const overlapHi = Math.min(a.s + ra, b.s + rb);
+      if (overlapLo <= overlapHi) {
+        const midS = clamp(0.5 * (overlapLo + overlapHi), 0, input.lengthM);
+        wallCheckSet.add(Math.round(midS * 4) / 4);
+      }
+    }
   }
+  const sortedWallCheckS = [...wallCheckSet].sort((a, b) => a - b);
 
   let navigableFracSum = 0;
   let navigableFracCount = 0;
@@ -1183,7 +1235,7 @@ export function detectCorridorPinchesFromInput(
     }
     for (let i = 0; i < input.blockers.length; i++) {
       const b = input.blockers[i]!;
-      if (Math.abs(b.s - s) <= b.halfDepthS + PINCH_LONGITUDINAL_SLOP_M * 0.5) {
+      if (Math.abs(b.s - s) <= b.halfDepthS + halfSlop) {
         intervals.push({ lo: b.x - b.halfWidthX, hi: b.x + b.halfWidthX });
       }
     }
@@ -1213,8 +1265,9 @@ export function detectCorridorPinchesFromInput(
     evaluateSection(crossSectionS[i]!, false);
   }
   const reportedWallS: number[] = [];
-  for (const s of blockerCrossS) {
-    // Deduplicate nearby cross-sections belonging to the same wall cluster
+  for (let i = 0; i < sortedWallCheckS.length; i++) {
+    const s = sortedWallCheckS[i]!;
+    // Deduplicate nearby cross-sections belonging to the same wall cluster (sorted ascending)
     const prevWallCount = impassableWalls;
     evaluateSection(s, true);
     if (impassableWalls > prevWallCount) {
@@ -1349,6 +1402,7 @@ export function validateSegmentPinchWalls(
   pools: EntityPools,
   mountainField: MountainField,
   candidateSpines?: readonly SpineView[],
+  skierRadiusM: number = SKIER_COLLISION_RADIUS_M,
 ): CorridorPinchAnalysisResult {
   const blockers: CorridorBlocker[] = [];
 
@@ -1439,34 +1493,18 @@ export function validateSegmentPinchWalls(
     });
   }
 
-  // Collect rideable decks on this segment so bridge crossings aren't flagged as unbridged crevasses
-  const segDeckIndices: number[] = [];
-  for (let i = 0; i < pools.decks.count; i++) {
-    if (pools.decks.segmentIds[i] === segment.id) {
-      segDeckIndices.push(i);
-    }
-  }
+  // Reuse authoritative pitched-deck evaluator so bridge crossings are never flagged as unbridged crevasses
   const crevasseCutout = segment.crevasseCutout;
   const isUnbridgedCrevasseAt =
     crevasseCutout === undefined
       ? undefined
       : (wx: number, wz: number): boolean => {
           if (!isPointAtCrevasseCutout(crevasseCutout, wx, wz, 0.5)) return false;
-          for (let k = 0; k < segDeckIndices.length; k++) {
-            const dIdx = segDeckIndices[k]!;
-            const dx = wx - pools.decks.posX[dIdx]!;
-            const dz = wz - pools.decks.posZ[dIdx]!;
-            const yaw = pools.decks.yawRad[dIdx]!;
-            const cosY = Math.cos(yaw);
-            const sinY = Math.sin(yaw);
-            const lx = dx * cosY - dz * sinY;
-            const lz = dx * sinY + dz * cosY;
-            if (
-              Math.abs(lx) <= pools.decks.width[dIdx]! * 0.5 + 0.5 &&
-              Math.abs(lz) <= pools.decks.length[dIdx]! * 0.5 + 1.0
-            ) {
-              return false;
-            }
+          if (
+            pools.decks.count > 0 &&
+            evaluateDeckSurfaceAt(wx, wz, Number.NaN, pools.decks, _deckScratch, 0.5)
+          ) {
+            return false;
           }
           return true;
         };
@@ -1492,6 +1530,7 @@ export function validateSegmentPinchWalls(
     isUnbridgedCrevasseAt,
     blockers,
     presents,
+    skierRadiusM,
   });
 }
 
@@ -1998,25 +2037,23 @@ export function runStageEra(
   const features = new FeatureAccumulator();
   const forkContrast = new ForkContrastAccumulator();
 
-  for (let sIdx = 0; sIdx < seeds; sIdx++) {
-    const runSeed = seedRng.nextInt(1, 0x7fffffff);
-    harness.resetWorld(runSeed, stageId, {
-      forkMode: 'normal',
-      progressiveDifficulty: false,
-      campaignTree: null,
-      startWithLevelEntry: false,
-    });
-
-    const curr = harness.trailWindow.curr;
-    const nextLeft = harness.trailWindow.nextLeft;
-    const nextRight = harness.trailWindow.nextRight;
-    const currBake = harness.bakeResults.get(curr.id);
-
-    const segSpines = collectCandidateSpines(curr, harness.mountainField);
-    const geom = measureSegmentGeometry(curr);
-    const currPos = collectSegmentEntityPositions(curr, harness.pools);
-    const pinch = validateSegmentPinchWalls(curr, harness.pools, harness.mountainField, segSpines);
-    const sight = validateSegmentSightlines(curr, harness.pools, harness.mountainField, {
+  const evaluatePureSegment = (
+    seg: TrailSegment,
+    prevSeg: TrailSegment | null,
+  ): SegmentEntityPositions => {
+    const bake = harness.bakeResults.get(seg.id);
+    const segSpines = collectCandidateSpines(seg, harness.mountainField);
+    const geom = measureSegmentGeometry(seg);
+    const pos = collectSegmentEntityPositions(seg, harness.pools);
+    const pinch = validateSegmentPinchWalls(
+      seg,
+      harness.pools,
+      harness.mountainField,
+      segSpines,
+      skierDef.stats.collisionRadius,
+    );
+    const sight = validateSegmentSightlines(seg, harness.pools, harness.mountainField, {
+      prevSegment: prevSeg,
       skierDef,
       candidateSpines: segSpines,
     });
@@ -2041,13 +2078,13 @@ export function runStageEra(
       minStraddlingGapM = pinch.minStraddlingGapM;
     }
 
-    entityTotals.hazards += currBake?.hazardCount ?? currPos.hazards.length;
-    entityTotals.lethalHazards += currPos.lethalHazards.length;
-    entityTotals.presents += currBake?.presentCount ?? currPos.presents.length;
-    entityTotals.ramps += currBake?.rampCount ?? currPos.ramps.length;
-    entityTotals.slalomGates += currBake?.slalomGateCount ?? currPos.slalomGates.length;
-    entityTotals.deliveryZones += currBake?.deliveryZoneCount ?? currPos.deliveryZones.length;
-    creaturesTotal += currBake?.creatureCount ?? 0;
+    entityTotals.hazards += bake?.hazardCount ?? pos.hazards.length;
+    entityTotals.lethalHazards += pos.lethalHazards.length;
+    entityTotals.presents += bake?.presentCount ?? pos.presents.length;
+    entityTotals.ramps += bake?.rampCount ?? pos.ramps.length;
+    entityTotals.slalomGates += bake?.slalomGateCount ?? pos.slalomGates.length;
+    entityTotals.deliveryZones += bake?.deliveryZoneCount ?? pos.deliveryZones.length;
+    creaturesTotal += bake?.creatureCount ?? 0;
 
     for (let i = 0; i < pinch.safeXClearancesM.length; i++) {
       safeXClearancesAll.push(pinch.safeXClearancesM[i]!);
@@ -2073,29 +2110,70 @@ export function runStageEra(
       sampleViolations.push(sight.violations[i]!);
     }
 
-    features.recordSegment(curr);
+    features.recordSegment(seg);
+    return pos;
+  };
 
-    // Fork contrast & cross-seam transition analysis using already-baked nextLeft / nextRight
-    if (nextLeft && nextRight) {
-      if (curr.fork.hasFork) {
-        const leftBake = harness.bakeResults.get(nextLeft.id);
-        const rightBake = harness.bakeResults.get(nextRight.id);
-        if (leftBake && rightBake) {
-          forkContrast.recordFork(nextLeft, leftBake, nextRight, rightBake);
-        }
+  for (let sIdx = 0; sIdx < seeds; sIdx++) {
+    const runSeed = seedRng.nextInt(1, 0x7fffffff);
+
+    // 1. Pure single-stage locked 3-segment chain (S0 -> S1 -> S2):
+    // Evaluating S1 and S2 (both startDistanceM > 0, strictly same stageId) eliminates
+    // startDistanceM === 0 forced opening slalom bias, eliminates cross-stage spacing/Gini
+    // contamination, and measures genuine same-stage feature streaks (> 2 possible).
+    harness.resetWorld(runSeed, stageId, {
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      campaignTree: null,
+      startWithLevelEntry: false,
+    });
+    const seg0 = harness.trailWindow.curr;
+    const seg1 =
+      (sIdx & 1) === 0
+        ? (harness.trailWindow.nextLeft ?? harness.trailWindow.nextRight)
+        : (harness.trailWindow.nextRight ?? harness.trailWindow.nextLeft);
+
+    if (seg1 !== null) {
+      harness.advanceToChild(seg1);
+      const pos1 = evaluatePureSegment(seg1, harness.trailWindow.prev);
+      const seg2 =
+        ((sIdx >> 1) & 1) === 0
+          ? (harness.trailWindow.nextLeft ?? harness.trailWindow.nextRight)
+          : (harness.trailWindow.nextRight ?? harness.trailWindow.nextLeft);
+
+      if (seg2 !== null) {
+        const pos2 = evaluatePureSegment(seg2, seg1);
+        appendEntityGapsAlongChain([pos1, pos2], [seg1.length, seg2.length], entityGaps);
+        features.recordTransition(seg0, seg1);
+        features.recordTransition(seg1, seg2);
+        features.recordSequenceStreaks([seg0, seg1, seg2]);
+      } else {
+        appendEntityGapsAlongChain([pos1], [seg1.length], entityGaps);
+        features.recordTransition(seg0, seg1);
+        features.recordSequenceStreaks([seg0, seg1]);
       }
-      features.recordTransition(curr, nextLeft);
-      features.recordTransition(curr, nextRight);
-
-      // Pair curr with one alternating branch so sparse classes (deliveryZones, ramps, slalom)
-      // accumulate real cross-seam inter-event gaps and streak lengths
-      const chosenChild = (sIdx & 1) === 0 ? nextLeft : nextRight;
-      const childPos = collectSegmentEntityPositions(chosenChild, harness.pools);
-      appendEntityGapsAlongChain([currPos, childPos], [curr.length, chosenChild.length], entityGaps);
-      features.recordSequenceStreaks([curr, chosenChild]);
     } else {
-      appendEntityGapsAlongChain([currPos], [curr.length], entityGaps);
-      features.recordSequenceStreaks([curr]);
+      const pos0 = evaluatePureSegment(seg0, null);
+      appendEntityGapsAlongChain([pos0], [seg0.length], entityGaps);
+      features.recordSequenceStreaks([seg0]);
+    }
+
+    // 2. Real outgoing fork contrast (forkMode: 'normal') comparing nextLeft vs nextRight
+    harness.resetWorld(runSeed, stageId, {
+      forkMode: 'normal',
+      progressiveDifficulty: false,
+      campaignTree: null,
+      startWithLevelEntry: false,
+    });
+    const normalCurr = harness.trailWindow.curr;
+    const nextLeft = harness.trailWindow.nextLeft;
+    const nextRight = harness.trailWindow.nextRight;
+    if (normalCurr.fork.hasFork && nextLeft && nextRight) {
+      const leftBake = harness.bakeResults.get(nextLeft.id);
+      const rightBake = harness.bakeResults.get(nextRight.id);
+      if (leftBake && rightBake) {
+        forkContrast.recordFork(nextLeft, leftBake, nextRight, rightBake);
+      }
     }
   }
 
@@ -2278,7 +2356,13 @@ export function runCampaignLevelEra(
       const segSpines = collectCandidateSpines(seg, harness.mountainField);
       const geom = measureSegmentGeometry(seg);
       const bake = harness.bakeResults.get(seg.id);
-      const pinch = validateSegmentPinchWalls(seg, harness.pools, harness.mountainField, segSpines);
+      const pinch = validateSegmentPinchWalls(
+        seg,
+        harness.pools,
+        harness.mountainField,
+        segSpines,
+        skierDef.stats.collisionRadius,
+      );
       const sight = validateSegmentSightlines(seg, harness.pools, harness.mountainField, {
         prevSegment: harness.trailWindow.prev,
         skierDef,
@@ -2535,7 +2619,13 @@ function evaluateSmoothnessSample(
       const bake = harness.bakeResults.get(seg.id);
       const geom = measureSegmentGeometry(seg);
       const segSpines = collectCandidateSpines(seg, harness.mountainField);
-      const pinch = validateSegmentPinchWalls(seg, harness.pools, harness.mountainField, segSpines);
+      const pinch = validateSegmentPinchWalls(
+        seg,
+        harness.pools,
+        harness.mountainField,
+        segSpines,
+        SKIER_FOX.stats.collisionRadius,
+      );
       const sight = validateSegmentSightlines(seg, harness.pools, harness.mountainField, {
         prevSegment: harness.trailWindow.curr,
         candidateSpines: segSpines,
