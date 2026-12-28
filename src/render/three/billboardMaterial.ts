@@ -3,6 +3,50 @@ import type { GraphicsUtils } from './graphicsUtils';
 import type { SharedLightingUniforms } from './toonMaterials';
 
 /**
+ * Locks WebGL framebuffer alpha writes OFF (`colorMask(true, true, true, false)`) while
+ * rendering `alphaToCoverage` cutout meshes so hardware MSAA `SAMPLE_ALPHA_TO_COVERAGE`
+ * still anti-aliases silhouette edges using `gl_FragColor.a` without writing fractional
+ * alpha into Three.js's `alpha: true` WebGL2 drawing buffer (which otherwise lets the bright
+ * CSS page background bleed through distant fogged pine silhouettes as glowing white outlines).
+ */
+function onBeforeRenderAlphaToCoverageMask(
+  renderer: THREE.WebGLRenderer,
+  _scene: THREE.Scene,
+  _camera: THREE.Camera,
+  _geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+): void {
+  if (material.alphaToCoverage && material.colorWrite) {
+    const colorBuf = renderer.state?.buffers?.color;
+    colorBuf?.setMask(true);
+    colorBuf?.setLocked(true);
+    renderer.getContext().colorMask(true, true, true, false);
+  }
+}
+
+function onAfterRenderAlphaToCoverageMask(
+  renderer: THREE.WebGLRenderer,
+  _scene: THREE.Scene,
+  _camera: THREE.Camera,
+  _geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+): void {
+  if (material.alphaToCoverage && material.colorWrite) {
+    renderer.state?.buffers?.color?.setLocked(false);
+    renderer.getContext().colorMask(true, true, true, true);
+  }
+}
+
+/**
+ * Attaches zero-allocation `onBeforeRender` / `onAfterRender` hooks that keep the WebGL
+ * drawing buffer alpha channel locked at `1.0` during `alphaToCoverage` billboard draws.
+ */
+export function attachAlphaToCoverageOpaqueMask(mesh: THREE.Object3D): void {
+  mesh.onBeforeRender = onBeforeRenderAlphaToCoverageMask;
+  mesh.onAfterRender = onAfterRenderAlphaToCoverageMask;
+}
+
+/**
  * Builds a ground-pivoted unit billboard plane (`x in [-0.5, 0.5]`, `y in [0, 1]`)
  * so instance world positions place the bottom of trees, children, and bears flush on terrain.
  */

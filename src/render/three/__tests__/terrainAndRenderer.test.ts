@@ -2060,6 +2060,10 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(expandedFrag).toContain('float bankCoolMix =');
     expect(expandedFrag).toContain('float windGlaze =');
     expect(expandedFrag).toContain('float snowSlopeFade = smoothstep(0.66, 0.82, terrainNy);');
+    expect(expandedFrag).toContain('mediump float rockStartNy = 0.78;');
+    expect(expandedFrag).toContain('mediump float rockFullNy = 0.70;');
+    expect(expandedFrag).toContain('mediump float crevasseFlankCap =');
+    expect(expandedFrag).toContain('mediump float cordSlopeFade =');
     expect(expandedFrag).toContain('vec3 triRockGrad = vec3(0.0);');
     expect(expandedFrag).toContain('vec3 triMacroXY =');
     expect(expandedFrag).toContain('vec3 triMacroYZ =');
@@ -2213,6 +2217,10 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(renderer.dirLight.castShadow).toBe(true);
     expect(renderer.dirLight.shadow.mapSize.x).toBe(1024);
     expect(renderer.dirLight.shadow.mapSize.y).toBe(1024);
+    expect(renderer.dirLight.shadow.bias).toBeLessThanOrEqual(-0.001);
+    expect(renderer.dirLight.shadow.bias).toBeGreaterThanOrEqual(-0.003);
+    expect(renderer.dirLight.shadow.normalBias).toBeGreaterThanOrEqual(0.14);
+    expect(renderer.dirLight.shadow.normalBias).toBeLessThanOrEqual(0.22);
     expect(renderer.dirLight.shadow.camera.left).toBe(-36);
     expect(renderer.dirLight.shadow.camera.right).toBe(36);
     expect(renderer.dirLight.shadow.camera.top).toBe(44);

@@ -788,9 +788,10 @@ float absYWorld = vTerrainWorldPos.y + uNoiseOriginModY;
 float viewDist = length(vViewPosition);
 
 // Continuous per-pixel cliff rock base mask (canonical 0.5m normals eliminate LOD rock-mask creases)
+// Aligned with sim ROCK_SLOPE_NORMAL_Y_THRESHOLD (0.74) & SCENERY_SPAWN_SPECS.minNormalY (0.78).
 mediump float offPisteRockMask = 1.0 - smoothstep(0.35, 0.65, pisteW);
-mediump float rockStartNy = 0.87;
-mediump float rockFullNy = 0.78;
+mediump float rockStartNy = 0.78;
+mediump float rockFullNy = 0.70;
 mediump float rockBaseVal = 0.5;
 mediump float rockDetailVal = 0.5;
 if (detailActive) {
@@ -810,11 +811,14 @@ if (offPisteRockMask > 0.005) {
 }
 
 // Off-piste / sub-rim glacial crevasse ice detection (0 on normal piste ice patches & normal granite cliffs)
-mediump float highSnowShift = smoothstep(0.8, 3.0, relElev) * 0.36;
+mediump float highSnowShift = smoothstep(-0.1, 1.4, relElev) * 0.60;
+mediump float crevasseFlankCap = 1.0 - smoothstep(1.2, 4.2, relElev);
 mediump float crevasseRaw = smoothstep(0.02, 0.36, iceW)
-  * max(1.0 - smoothstep(0.35, 0.78, pisteW), smoothstep(-0.6, -2.4, relElev));
+  * max(1.0 - smoothstep(0.35, 0.78, pisteW), smoothstep(-0.6, -2.4, relElev))
+  * crevasseFlankCap;
 mediump float snowLipBase = smoothstep(0.06 + highSnowShift, 0.38 + highSnowShift, iceW)
-  * max(1.0 - smoothstep(0.35, 0.78, pisteW), smoothstep(-0.6, -2.4, relElev));
+  * max(1.0 - smoothstep(0.35, 0.78, pisteW), smoothstep(-0.6, -2.4, relElev))
+  * crevasseFlankCap;
 mediump float rockToIceBlend = smoothstep(-0.5, 2.2, relElev) * baseCliffRock;
 mediump float fragCrevasseIce = 0.0;
 mediump float crevasseDepth = clamp(max(0.0, -relElev) / 24.0, 0.0, 1.0);
@@ -835,12 +839,12 @@ if (crevasseRaw > 0.005) {
     // Exact 1/16-multiple frequencies (0.5, 1.0) -> 0-pixel seams across 128 m rebases
     mediump float rimJag1Val = terrainNoiseVal(pWorld * 0.5 + vec2(17.0, 41.0));
     mediump float rimJag2Val = terrainNoiseVal(pWorld * 1.0 + vec2(53.0, 11.0));
-    mediump float rimNoise = (rimJag1Val - 0.5) * 0.36 + (rimJag2Val - 0.5) * 0.16;
+    mediump float rimNoise = (rimJag1Val - 0.5) * 0.24 + (rimJag2Val - 0.5) * 0.10;
     mediump float edgeBand = smoothstep(0.04, 0.24, snowLipBase) * (1.0 - smoothstep(0.68, 0.94, snowLipBase));
     mediump float rimSignal = snowLipBase + rimNoise * edgeBand;
-    // Sub-pixel fractured snow-to-ice lip edge (attenuated high above glacier surface so perched cliff snow stays snow)
-    mediump float highSnowCapKeep = 1.0 - smoothstep(4.5, 13.0, relElev + (rockBaseVal - 0.5) * 3.0);
-    mediump float snowLipIce = smoothstep(0.24, 0.36, rimSignal) * highSnowCapKeep;
+    // Fractured snow-to-ice lip recessed cleanly below flanking snowbank crests
+    mediump float highSnowCapKeep = 1.0 - smoothstep(-0.2, 1.4, relElev + (rockBaseVal - 0.5) * 0.9);
+    mediump float snowLipIce = smoothstep(0.20, 0.48, rimSignal) * highSnowCapKeep;
     // Crisp deep-cerulean overhanging snow cornice cast-shadow band immediately beneath the fractured rim
     corniceUndercut = snowLipIce * (1.0 - smoothstep(0.42, 0.74, rimSignal));
 
@@ -864,33 +868,33 @@ if (crevasseRaw > 0.005) {
 
       mediump float strataLock = sin(absYWorld * 0.78539816 + rockBaseVal * 3.2) * 0.5 + 0.5;
       seamStrataLock = strataLock;
-      mediump float glacierLineJitter = (vertRidge - 0.5) * 2.6 + (strataLock - 0.5) * 1.8;
-      highFlankFactor = smoothstep(1.8, 11.5, relElev + glacierLineJitter) * rockToIceBlend;
+      mediump float glacierLineJitter = (vertRidge - 0.5) * 1.1 + (strataLock - 0.5) * 0.8;
+      highFlankFactor = smoothstep(-0.2, 2.2, relElev + glacierLineJitter) * rockToIceBlend;
 
-      mediump float fingerField = (vertRidge - 0.5) * 0.28 + (sharpCrack - 0.5) * 0.16 + (strataLock - 0.5) * 0.14;
+      mediump float fingerField = (vertRidge - 0.5) * 0.14 + (sharpCrack - 0.5) * 0.07 + (strataLock - 0.5) * 0.08;
       mediump float highWallFingerOpen = smoothstep(0.08, 0.35, highFlankFactor) * (1.0 - smoothstep(0.88, 1.0, highFlankFactor));
       mediump float fingerEnv = max(
         smoothstep(0.06, 0.22, iceW) * (1.0 - smoothstep(0.76, 0.94, iceW)),
         highWallFingerOpen * smoothstep(0.18, 0.45, iceW)
       );
-      mediump float rockEdgeSignal = iceW + fingerField * fingerEnv - highFlankFactor * 0.62;
-      rockInterfingerIce = smoothstep(0.44, 0.485, rockEdgeSignal);
+      mediump float rockEdgeSignal = iceW + fingerField * fingerEnv - highFlankFactor * 0.95;
+      rockInterfingerIce = smoothstep(0.34, 0.60, rockEdgeSignal);
 
-      mediump float upperFrostFade = 1.0 - smoothstep(9.0, 19.0, relElev + glacierLineJitter) * 0.55;
+      mediump float upperFrostFade = 1.0 - smoothstep(2.0, 5.5, relElev + glacierLineJitter) * 0.80;
       frostZone = smoothstep(0.04, 0.46, iceW) * rockToIceBlend * upperFrostFade;
       mediump float seamVeinGate = smoothstep(0.18, 0.44, rockEdgeSignal) * (1.0 - smoothstep(0.50, 0.62, rockEdgeSignal));
       frostVeins = smoothstep(0.74, 0.90, sharpCrack) * smoothstep(0.35, 0.78, vertRidge) * seamVeinGate * rockToIceBlend * upperFrostFade;
-      frostLedge = smoothstep(0.56, 0.76, strataLock) * smoothstep(0.28, 0.62, terrainNy) * max(frostZone, highFlankFactor * smoothstep(0.12, 0.45, iceW) * 0.85);
-      rockIceOverlapShadow = smoothstep(0.38, 0.445, rockEdgeSignal) * (1.0 - rockInterfingerIce) * rockToIceBlend;
-      iceSeamLip = smoothstep(0.46, 0.50, rockEdgeSignal) * (1.0 - smoothstep(0.52, 0.60, rockEdgeSignal)) * rockToIceBlend;
+      frostLedge = smoothstep(0.56, 0.76, strataLock) * smoothstep(0.28, 0.62, terrainNy) * max(frostZone, highFlankFactor * smoothstep(0.12, 0.45, iceW) * 0.55);
+      rockIceOverlapShadow = smoothstep(0.34, 0.48, rockEdgeSignal) * (1.0 - rockInterfingerIce) * rockToIceBlend;
+      iceSeamLip = smoothstep(0.46, 0.56, rockEdgeSignal) * (1.0 - smoothstep(0.58, 0.70, rockEdgeSignal)) * rockToIceBlend * 0.50;
 
-      mediump float collarBand = smoothstep(0.32, 0.43, rockEdgeSignal) * (1.0 - smoothstep(0.47, 0.56, rockEdgeSignal));
+      mediump float collarBand = smoothstep(0.30, 0.44, rockEdgeSignal) * (1.0 - smoothstep(0.48, 0.64, rockEdgeSignal));
       mediump float collarSlope = smoothstep(0.16, 0.54, terrainNy + (strataLock - 0.5) * 0.22);
       mediump float collarBreakup = 0.48 * colVal + 0.30 * rimJag1Val + 0.22 * strataLock;
       mediump float collarRaw = collarBand * (0.30 + 0.70 * collarSlope) * (0.18 + 1.10 * collarBreakup) * rockToIceBlend;
-      snowCollar = smoothstep(0.52, 0.60, collarRaw);
-      mediump float collarUnderBand = smoothstep(0.45, 0.51, rockEdgeSignal) * (1.0 - smoothstep(0.55, 0.66, rockEdgeSignal));
-      collarUndercut = collarUnderBand * smoothstep(0.28, 0.58, collarBreakup) * (0.35 + 0.65 * collarSlope) * rockToIceBlend;
+      snowCollar = smoothstep(0.44, 0.72, collarRaw) * 0.45;
+      mediump float collarUnderBand = smoothstep(0.44, 0.52, rockEdgeSignal) * (1.0 - smoothstep(0.56, 0.68, rockEdgeSignal));
+      collarUndercut = collarUnderBand * smoothstep(0.28, 0.58, collarBreakup) * (0.35 + 0.65 * collarSlope) * rockToIceBlend * 0.60;
     }
 
     fragCrevasseIce = mix(snowLipIce, rockInterfingerIce, rockToIceBlend);
@@ -1091,13 +1095,16 @@ if (detailActive && bermBand > 0.005) {
 }
 
 // C. Stylized dual-harmonic flow-aligned groomed corduroy on piste (C^1 32m tiled phase, fwidth AA)
-mediump float corduroyFade = (1.0 - smoothstep(24.0, 72.0, viewDist))
+// Attenuated smoothly on steep curved slopes/berms so banked walls stay sculptural rather than ribbed.
+mediump float cordSlopeFade = smoothstep(0.84, 0.94, terrainNy);
+mediump float corduroyFade = (1.0 - smoothstep(18.0, 54.0, viewDist))
   * smoothstep(0.2, 0.65, pisteW)
   * (1.0 - pisteIceW)
   * (1.0 - fragCrevasseIce)
   * (1.0 - smoothstep(0.55, 0.85, powderW))
   * snowMask
-  * snowSlopeFade;
+  * snowSlopeFade
+  * cordSlopeFade;
 mediump float corduroySlope = 0.0;
 mediump float corduroyCrest = 0.0;
 if (detailActive && corduroyFade > 0.005) {
@@ -1145,17 +1152,17 @@ if (detailActive && corduroyFade > 0.005) {
     const mediump float cordOffSin = 0.52268723; // sin(0.55)
     mediump float cordSin2 = (sumS2 * cordOffCos - sumC2 * cordOffSin) * invRms;
     mediump float cordCos2 = (sumC2 * cordOffCos + sumS2 * cordOffSin) * invRms;
-    cordVal += 0.24 * cordSin2 * cordAA2;
-    cordCos += 0.48 * cordCos2 * cordAA2;
+    cordVal += 0.14 * cordSin2 * cordAA2;
+    cordCos += 0.24 * cordCos2 * cordAA2;
   }
   mediump float cordMod = 0.72 + 0.28 * rockDetailVal;
   mediump float cordAmt = corduroyFade * cordAA * cordMod;
   corduroySlope = cordCos * cordAmt;
   corduroyCrest = cordVal * cordAmt;
-  mediump float troughMask = saturate(-cordVal) * 0.052 * cordAmt;
+  mediump float troughMask = saturate(-cordVal) * 0.032 * cordAmt;
   snowCol = mix(snowCol, snowCol * snowTroughTint, troughMask);
-  snowCol *= (1.0 + saturate(cordVal) * 0.018 * cordAmt);
-  snowRelief += cordVal * 0.20 * cordAmt;
+  snowCol *= (1.0 + saturate(cordVal) * 0.011 * cordAmt);
+  snowRelief += cordVal * 0.11 * cordAmt;
 }
 
 // D. Soft hand-sculpted wind sastrugi drifts (rational wind frame for exact 1024m wrap)
@@ -1244,7 +1251,7 @@ mediump float glazeVal = (detailActive && snowMask > 0.01 && specDistFade > 0.00
 mediump float windGlaze = smoothstep(0.34, 0.78, glazeVal * 0.70 + rockDetailVal * 0.30);
 mediump float crestExpose = smoothstep(0.95, 1.05, terrainAO);
 
-mediump float pisteSpec = 0.36 + 0.24 * windGlaze + 0.26 * saturate(corduroyCrest) - 0.16 * saturate(-corduroyCrest);
+mediump float pisteSpec = 0.36 + 0.24 * windGlaze + 0.14 * saturate(corduroyCrest) - 0.08 * saturate(-corduroyCrest);
 mediump float offPisteSpec = mix(0.14, 0.44, windGlaze) + 0.16 * crestExpose;
 mediump float snowSpecVal = mix(offPisteSpec, pisteSpec, smoothstep(0.25, 0.75, pisteW));
 snowSpecVal = mix(snowSpecVal, 0.14 + 0.10 * windGlaze, smoothstep(0.30, 0.80, powderW));
@@ -1299,7 +1306,7 @@ if (detailActive) {
   mediump float snowWallFade = 1.0 - fragCrevasseIce;
   if (abs(corduroySlope) > 1e-4) {
     mediump vec2 flowRightN = vec2(-flowDir.y, flowDir.x);
-    worldPerturb += vec3(flowRightN.x, 0.0, flowRightN.y) * (corduroySlope * 0.09 * snowWallFade);
+    worldPerturb += vec3(flowRightN.x, 0.0, flowRightN.y) * (corduroySlope * 0.042 * snowWallFade);
   }
   worldPerturb -= vec3(macroDriftGradXZ.x, 0.0, macroDriftGradXZ.y) * (0.18 * snowWallFade);
   worldPerturb -= vec3(sastrugiGradXZ.x, 0.0, sastrugiGradXZ.y) * (0.26 * snowWallFade);

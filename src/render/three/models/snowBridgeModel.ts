@@ -474,8 +474,8 @@ function buildApronWedgeGeometry(
   const hwOuter = hw + SNOW_BRIDGE_APRON_FLARE_M;
   const z0 = 0;
   const z1 = dirZ * length;
-  const botY0 = -0.42;
-  const botY1 = endDropY - 0.08;
+  const botY0 = -0.44;
+  const botY1 = endDropY - 0.24;
 
   const centroid: Vec3Tuple = [0, 0.5 * (botY0 + endDropY) - 0.2, dirZ * length * 0.5];
   const positions: number[] = [];
@@ -516,11 +516,18 @@ function buildSnowDriftStripGeometry(
   evalInnerX: (z: number) => number,
   outerH: number,
   innerH: number,
+  endTaperM = 0,
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
   const dz = (zEnd - zStart) / segments;
   const sinkY = -0.04;
+  const evalEndWeight = (z: number): number => {
+    if (endTaperM <= 1e-4) return 1;
+    const dEdge = Math.min(z - zStart, zEnd - z);
+    const t = Math.max(0, Math.min(1, dEdge / endTaperM));
+    return t * t * (3 - 2 * t);
+  };
 
   for (let i = 0; i < segments; i++) {
     const z0 = zStart + i * dz;
@@ -528,15 +535,23 @@ function buildSnowDriftStripGeometry(
     const zm = 0.5 * (z0 + z1);
     const y0 = evalDeckY(z0);
     const y1 = evalDeckY(z1);
-    const ix0 = evalInnerX(z0);
-    const ix1 = evalInnerX(z1);
+    const ew0 = evalEndWeight(z0);
+    const ew1 = evalEndWeight(z1);
+    const rawIx0 = evalInnerX(z0);
+    const rawIx1 = evalInnerX(z1);
+    const ix0 = outerX + (rawIx0 - outerX) * (0.18 + 0.82 * ew0);
+    const ix1 = outerX + (rawIx1 - outerX) * (0.18 + 0.82 * ew1);
+    const oh0 = outerH * (0.15 + 0.85 * ew0);
+    const oh1 = outerH * (0.15 + 0.85 * ew1);
+    const ih0 = innerH * ew0;
+    const ih1 = innerH * ew1;
     const v0 = i / segments;
     const v1 = (i + 1) / segments;
 
-    const o0t: Vec3Tuple = [outerX, y0 + outerH, z0];
-    const o1t: Vec3Tuple = [outerX, y1 + outerH, z1];
-    const i0t: Vec3Tuple = [ix0, y0 + innerH, z0];
-    const i1t: Vec3Tuple = [ix1, y1 + innerH, z1];
+    const o0t: Vec3Tuple = [outerX, y0 + oh0, z0];
+    const o1t: Vec3Tuple = [outerX, y1 + oh1, z1];
+    const i0t: Vec3Tuple = [ix0, y0 + ih0, z0];
+    const i1t: Vec3Tuple = [ix1, y1 + ih1, z1];
     const o0b: Vec3Tuple = [outerX, y0 + sinkY, z0];
     const o1b: Vec3Tuple = [outerX, y1 + sinkY, z1];
     const i0b: Vec3Tuple = [ix0, y0 + sinkY, z0];
@@ -590,7 +605,7 @@ function pushSnowGablePortalParts(
   const postX = hw - 0.14; // ±2.96 m
   const postW = style === 'arch' ? 0.54 : 0.48;
   const postDepth = style === 'arch' ? 0.54 : 0.48;
-  const footY = -0.85; // buried beneath snow rim so zero floating
+  const footY = -1.35; // buried deeply beneath snow rim so zero floating on steep pitches
   const beamH = 0.46;
   const beamCenterY = lintelBotY + beamH * 0.5;
   const postTopY = lintelBotY + beamH + 0.14;
@@ -609,9 +624,9 @@ function pushSnowGablePortalParts(
 
     // Tight stone plinth shoe hugging post base
     parts.push({
-      geometry: new THREE.BoxGeometry(postW + 0.24, 0.96, postDepth + 0.24),
+      geometry: new THREE.BoxGeometry(postW + 0.24, 1.45, postDepth + 0.24),
       tx: px,
-      ty: -0.26,
+      ty: -0.50,
       tz: portalZ,
       tile: 'stone',
       groupTiles: { 2: 'snowCap' },
@@ -624,12 +639,12 @@ function pushSnowGablePortalParts(
       tile: 'snowCap',
     });
 
-    // Outward A-frame buttress strut seated on a stone shoe
+    // Outward A-frame buttress strut seated solidly on a proud stone base pad
     const buttressBaseX = side * (postX + 1.05);
     const buttressTopX = px;
     parts.push({
       geometry: buildBoxBetween(
-        [buttressBaseX, -0.58, portalZ],
+        [buttressBaseX, -0.95, portalZ],
         [buttressTopX, 3.45, portalZ],
         0.34,
         0.36,
@@ -637,28 +652,42 @@ function pushSnowGablePortalParts(
       tile: 'timber',
     });
     parts.push({
-      geometry: new THREE.BoxGeometry(0.58, 0.72, 0.58),
+      geometry: new THREE.BoxGeometry(0.68, 1.35, 0.68),
       tx: buttressBaseX,
-      ty: -0.34,
+      ty: -0.45,
       tz: portalZ,
       tile: 'stone',
       groupTiles: { 2: 'snowCap' },
     });
+    parts.push({
+      geometry: new THREE.BoxGeometry(0.74, 0.10, 0.74),
+      tx: buttressBaseX,
+      ty: 0.275,
+      tz: portalZ,
+      tile: 'snowCap',
+    });
 
     if (style === 'suspension') {
-      // Fore-aft leaning kick brace on entry/exit face
+      // Fore-aft leaning kick brace on entry/exit face seated in a visible frosted-granite base pad
       const braceZ = portalZ + dir * 1.15;
       parts.push({
-        geometry: buildBoxBetween([px, -0.58, braceZ], [px, 2.85, portalZ], 0.30, 0.30),
+        geometry: buildBoxBetween([px, -0.95, braceZ], [px, 2.85, portalZ], 0.30, 0.30),
         tile: 'timber',
       });
       parts.push({
-        geometry: new THREE.BoxGeometry(0.54, 0.65, 0.54),
+        geometry: new THREE.BoxGeometry(0.66, 1.30, 0.66),
         tx: px,
-        ty: -0.38,
+        ty: -0.45,
         tz: braceZ,
         tile: 'stone',
         groupTiles: { 2: 'snowCap' },
+      });
+      parts.push({
+        geometry: new THREE.BoxGeometry(0.72, 0.09, 0.72),
+        tx: px,
+        ty: 0.245,
+        tz: braceZ,
+        tile: 'snowCap',
       });
 
       // 45° corner knee brace staying strictly outside clearInnerHalfWidthM
@@ -855,14 +884,14 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
 
   const parts: TexturedGeometryPart<SnowBridgeTileName>[] = [];
 
-  // 1. Flush entry (+Z) and exit (-Z) snow aprons matching Jolt convex hull collider
+  // 1. Flush entry (+Z) and exit (-Z) snow aprons matching Jolt convex hull & evaluateDeckSurfaceAt
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -0.34, 1),
+    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, 1),
     tz: hl,
     tile: 'snowCap',
   });
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -0.34, -1),
+    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, -1),
     tz: -hl,
     tile: 'snowCap',
   });
@@ -891,23 +920,24 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
     });
   }
 
-  // Continuous 3D sculpted meandering snowdrift pillows along both outer plank banks
+  // Subtle 3D sculpted snowdrift fillets tucked strictly along both outer rail edges
   for (const side of [-1, 1] as const) {
     parts.push({
       geometry: buildSnowDriftStripGeometry(
-        -hl + 0.2,
-        hl - 0.2,
+        -portalZ + 0.35,
+        portalZ - 0.35,
         16,
         side,
         evalDeckY,
         side * (hw - 0.04),
         (z) => {
           const driftW =
-            1.6 + 0.34 * Math.sin(z * 0.38 + side * 1.45) + 0.16 * Math.cos(z * 0.82 - side * 0.6);
+            0.40 + 0.09 * Math.sin(z * 0.38 + side * 1.45) + 0.05 * Math.cos(z * 0.82 - side * 0.6);
           return side * (hw - driftW);
         },
-        0.14,
-        0.015,
+        0.085,
+        0.008,
+        1.6,
       ),
       tile: 'snowCap',
     });
@@ -938,11 +968,20 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
     const pz = dir * portalZ;
     pushSnowGablePortalParts(parts, hw, pz, 'suspension', dir);
 
-    // Concealed stone footing ledge under portal threshold so zero gap into crevasse lip
+    // Clean proud cedar threshold sill beam bridging portal line to snow apron (zero snow gap)
     parts.push({
-      geometry: new THREE.BoxGeometry(w + 1.2, 2.2, 1.8),
-      ty: -1.18,
-      tz: pz + dir * 0.35,
+      geometry: new THREE.BoxGeometry(w + 0.16, 0.24, 0.84),
+      ty: -0.075,
+      tz: dir * (hl - 0.46),
+      tile: 'timber',
+      groupTiles: { 2: 'timber', 3: 'darkTimber' },
+    });
+
+    // Concealed stone footing ledge cleanly beneath planks & stringers so zero clipping through deck
+    parts.push({
+      geometry: new THREE.BoxGeometry(w + 1.2, 2.2, 1.9),
+      ty: -1.52,
+      tz: pz + dir * 0.45,
       tile: 'stone',
       groupTiles: { 2: 'snowCap' },
     });
@@ -1080,6 +1119,106 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
 }
 
 /**
+ * Subdivides a quad into `(uSegs × vSegs)` tiles, each mapping `[0, 1] × [0, 1]` UV
+ * into the atlas tile so large masonry pier walls display properly proportioned granite
+ * courses without texture stretching or cross-tile atlas bleed.
+ */
+function pushTiledOutwardQuadUv(
+  positions: number[],
+  uvs: number[],
+  p00: Vec3Tuple,
+  p10: Vec3Tuple,
+  p11: Vec3Tuple,
+  p01: Vec3Tuple,
+  uSegs: number,
+  vSegs: number,
+  centroid: Vec3Tuple,
+): void {
+  const bilerp = (u: number, v: number): Vec3Tuple => {
+    const iu = 1 - u;
+    const iv = 1 - v;
+    return [
+      iu * iv * p00[0] + u * iv * p10[0] + u * v * p11[0] + iu * v * p01[0],
+      iu * iv * p00[1] + u * iv * p10[1] + u * v * p11[1] + iu * v * p01[1],
+      iu * iv * p00[2] + u * iv * p10[2] + u * v * p11[2] + iu * v * p01[2],
+    ];
+  };
+  for (let iv = 0; iv < vSegs; iv++) {
+    const v0 = iv / vSegs;
+    const v1 = (iv + 1) / vSegs;
+    for (let iu = 0; iu < uSegs; iu++) {
+      const u0 = iu / uSegs;
+      const u1 = (iu + 1) / uSegs;
+      pushOutwardQuadUv(
+        positions,
+        uvs,
+        bilerp(u0, v0),
+        [0, 0],
+        bilerp(u1, v0),
+        [1, 0],
+        bilerp(u1, v1),
+        [1, 1],
+        bilerp(u0, v1),
+        [0, 1],
+        centroid,
+      );
+    }
+  }
+}
+
+/**
+ * Builds a battered frosted-granite abutment prism spanning `[-width/2, +width/2]` in X,
+ * `[botY, topY]` in Y, and sloping from `[zFrontTop, zBackTop]` at `topY` to
+ * `[zFrontBot, zBackBot]` at `botY`.
+ * Battering the downhill gorge-facing wall outward tracks pitched terrain slopes (`-14°..-32°`)
+ * so the pier base seats deeply into the cliff with zero overhanging stone corners.
+ */
+function buildBatteredGranitePierGeometry(
+  width: number,
+  topY: number,
+  botY: number,
+  zFrontTop: number,
+  zFrontBot: number,
+  zBackTop: number,
+  zBackBot: number,
+): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const zMin = Math.min(zFrontTop, zFrontBot, zBackTop, zBackBot);
+  const zMax = Math.max(zFrontTop, zFrontBot, zBackTop, zBackBot);
+  const centroid: Vec3Tuple = [0, 0.5 * (topY + botY), 0.5 * (zMin + zMax)];
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  const lft: Vec3Tuple = [-hw, topY, zFrontTop];
+  const rft: Vec3Tuple = [hw, topY, zFrontTop];
+  const lbt: Vec3Tuple = [-hw, topY, zBackTop];
+  const rbt: Vec3Tuple = [hw, topY, zBackTop];
+  const lfb: Vec3Tuple = [-hw, botY, zFrontBot];
+  const rfb: Vec3Tuple = [hw, botY, zFrontBot];
+  const lbb: Vec3Tuple = [-hw, botY, zBackBot];
+  const rbb: Vec3Tuple = [hw, botY, zBackBot];
+
+  const heightM = Math.max(0.5, Math.abs(topY - botY));
+  const depthM = Math.max(0.5, 0.5 * (Math.abs(zBackTop - zFrontTop) + Math.abs(zBackBot - zFrontBot)));
+  const xTiles = Math.max(1, Math.round(width / 2.6));
+  const yTiles = Math.max(1, Math.round(heightM / 2.6));
+  const zTiles = Math.max(1, Math.round(depthM / 2.6));
+
+  pushTiledOutwardQuadUv(positions, uvs, lft, rft, rbt, lbt, xTiles, zTiles, centroid);
+  pushTiledOutwardQuadUv(positions, uvs, lfb, rfb, rbb, lbb, xTiles, zTiles, centroid);
+  pushTiledOutwardQuadUv(positions, uvs, lfb, rfb, rft, lft, xTiles, yTiles, centroid);
+  pushTiledOutwardQuadUv(positions, uvs, rbb, lbb, lbt, rbt, xTiles, yTiles, centroid);
+  pushTiledOutwardQuadUv(positions, uvs, lbb, lfb, lft, lbt, zTiles, yTiles, centroid);
+  pushTiledOutwardQuadUv(positions, uvs, rfb, rbb, rbt, rft, zTiles, yTiles, centroid);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Design 2 (Image 2): Alpine Timber Arch Bridge (`camberM = +1.15 m`).
  * Twin snow-capped timber arch-portal gateways with wrought-iron tie plates,
  * smooth camelback snow-dusted plank deck, deep curved timber arch ribs,
@@ -1104,14 +1243,14 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
 
   const parts: TexturedGeometryPart<SnowBridgeTileName>[] = [];
 
-  // 1. Flush entry (+Z) and exit (-Z) snow aprons matching Jolt convex hull collider
+  // 1. Flush entry (+Z) and exit (-Z) snow aprons matching Jolt convex hull & evaluateDeckSurfaceAt
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -0.34, 1),
+    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, 1),
     tz: hl,
     tile: 'snowCap',
   });
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -0.34, -1),
+    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, -1),
     tz: -hl,
     tile: 'snowCap',
   });
@@ -1164,8 +1303,8 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
     });
   }
 
-  // 3. Sweeping outer curved timber arch ribs + twin inner dark ribs extending deep into cliff walls
-  const archSpanHalf = hl + 3.0;
+  // 3. Sweeping outer curved timber arch ribs + twin inner dark ribs terminating strictly inside the granite piers
+  const archSpanHalf = 15.8;
   const archSegs = 20;
   const aDz = (archSpanHalf * 2) / archSegs;
   for (let i = 0; i < archSegs; i++) {
@@ -1195,7 +1334,7 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
       });
     }
   }
-  for (const bz of [-11.5, -7.5, -3.5, 0, 3.5, 7.5, 11.5]) {
+  for (const bz of [-10.8, -7.2, -3.6, 0, 3.6, 7.2, 10.8]) {
     parts.push({
       geometry: new THREE.BoxGeometry(w - 0.6, 0.26, 0.28),
       ty: evalLowerArchY(bz),
@@ -1311,14 +1450,53 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
     }
   }
 
-  // 6. Twin carved snow-capped timber arch-portal gateways + substantial frosted-granite springer piers
+  // 6. Twin carved snow-capped timber arch-portal gateways + substantial battered frosted-granite abutment piers
+  //    Seat all 4 curved arch ribs & outer X-truss bays strictly inside the masonry on pitched bridges (-14°..-32°).
+  const pierW = w + 1.15;
   for (const dir of [-1, 1] as const) {
     const pz = dir * portalZ;
     pushSnowGablePortalParts(parts, hw, pz, 'arch', dir);
+
+    // Upper abutment wall directly beneath deck & portal plinth (|z| in [13.9, 16.3], top flush under deck slab)
     parts.push({
-      geometry: new THREE.BoxGeometry(w + 0.85, 6.2, 4.2),
-      ty: -3.35,
-      tz: dir * (hl + 1.15),
+      geometry: buildBatteredGranitePierGeometry(
+        pierW,
+        -0.44,
+        -2.25,
+        dir * 13.9,
+        dir * 13.9,
+        dir * 16.3,
+        dir * 16.6,
+      ),
+      tile: 'stone',
+    });
+
+    // Proud springer corbel & battered main masonry pier catching all 4 arch ribs
+    // and plunging deeply (-14.5 m) into both gorge walls; downhill (-1) face starts slightly
+    // recessed at -12.4 and batters backward to -18.6 to track steep pitched terrain (-14°..-32°).
+    const frontTopZ = dir === -1 ? -12.4 : 11.8;
+    const frontBotZ = dir === -1 ? -18.6 : 13.0;
+    const backBotZ = dir === -1 ? -24.0 : 22.5;
+    parts.push({
+      geometry: buildBatteredGranitePierGeometry(
+        pierW + 0.20,
+        -1.78,
+        -14.5,
+        frontTopZ,
+        frontBotZ,
+        dir * 21.8,
+        backBotZ,
+      ),
+      tile: 'stone',
+    });
+
+    // Crisp stone coping cap ledge crowning the proud springer corbel shelf
+    const capFrontZ = Math.abs(frontTopZ) - 0.14;
+    const capBackZ = 14.05;
+    parts.push({
+      geometry: new THREE.BoxGeometry(pierW + 0.34, 0.24, capBackZ - capFrontZ),
+      ty: -1.78,
+      tz: dir * 0.5 * (capFrontZ + capBackZ),
       tile: 'stone',
       groupTiles: { 2: 'snowCap' },
     });

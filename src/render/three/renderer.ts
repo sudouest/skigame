@@ -294,8 +294,10 @@ export class ThreeRenderer {
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     this.dirLight.shadow.intensity = 0.78;
-    this.dirLight.shadow.bias = -0.0005;
-    this.dirLight.shadow.normalBias = 0.09;
+    // Calibrated for the 1024x1024 2x2 PCF frustum (72m x 88m, 250m depth): clears grazing
+    // self-shadow acne striping on pitched snow aprons without detaching skier/prop shadows.
+    this.dirLight.shadow.bias = -0.0012;
+    this.dirLight.shadow.normalBias = 0.15;
     this.dirLight.shadow.camera.left = -SHADOW_HALF_WIDTH_M;
     this.dirLight.shadow.camera.right = SHADOW_HALF_WIDTH_M;
     this.dirLight.shadow.camera.top = SHADOW_HALF_HEIGHT_M;

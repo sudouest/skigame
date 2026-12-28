@@ -25,6 +25,7 @@ import {
   type TerrainSegmentView,
   type TrailWindowView,
 } from '../../sim/contracts';
+import { attachAlphaToCoverageOpaqueMask } from './billboardMaterial';
 import {
   CHARACTER_ATLAS_FRAMES,
   CHILD_SPRITE_BASE_HEIGHT_M,
@@ -185,6 +186,7 @@ function createBillboardPoolMesh(
   mesh.frustumCulled = false;
   mesh.renderOrder = 5;
   mesh.count = 0;
+  attachAlphaToCoverageOpaqueMask(mesh);
 
   return { mesh, uvRectArray, uvRectAttr, tiltArray, tiltAttr, capacity };
 }
@@ -1462,14 +1464,15 @@ export class InstancePools {
             : this.archBridgePool;
         if (pool.count >= pool.capacity) continue;
         const w = decks.width[i]! > 0 ? decks.width[i]! : SNOW_BRIDGE_BASE_DIMS.width;
-        const h = decks.archDrop[i]! > 0 ? decks.archDrop[i]! : SNOW_BRIDGE_BASE_DIMS.height;
         const l = decks.length[i]! > 0 ? decks.length[i]! : SNOW_BRIDGE_BASE_DIMS.length;
         _pos.set(decks.posX[i]!, decks.posY[i]!, decks.posZ[i]!);
         _euler.set(decks.pitchRad[i]!, decks.yawRad[i]!, 0, 'YXZ');
         _quat.setFromEuler(_euler);
+        // Keep Y scale strictly 1.0 so deck camber, apron drop (-SNOW_BRIDGE_APRON_DROP_M),
+        // guardrail curb height, and portal overhead clearance stay 1:1 with Jolt physics bounds.
         _scale.set(
           w / SNOW_BRIDGE_BASE_DIMS.width,
-          h / SNOW_BRIDGE_BASE_DIMS.height,
+          1,
           l / SNOW_BRIDGE_BASE_DIMS.length,
         );
         _mat4.compose(_pos, _quat, _scale);

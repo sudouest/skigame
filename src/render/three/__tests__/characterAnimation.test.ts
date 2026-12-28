@@ -19,7 +19,11 @@ import {
   createStubSimState,
   createStubTerrainField,
 } from '../../../test/simTestFixtures';
-import { createBillboardQuadGeometry, createCylindricalBillboardMaterial } from '../billboardMaterial';
+import {
+  attachAlphaToCoverageOpaqueMask,
+  createBillboardQuadGeometry,
+  createCylindricalBillboardMaterial,
+} from '../billboardMaterial';
 import {
   CHARACTER_ATLAS_COLS,
   CHARACTER_ATLAS_FRAMES,
@@ -43,6 +47,7 @@ import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { InstancePools } from '../instancePools';
 import { createProceduralMeshAssets } from '../meshFactory';
+import { createSmoothOutlineMaterial } from '../outlineShader';
 import type { SceneryProvider } from '../sceneryCellStreamer';
 import {
   applyVolumePreservingSquash,
@@ -470,8 +475,98 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
     expect(expandedVert).toContain('attribute float aTilt;');
     expect(expandedVert).toContain('bbRotX');
     expect(expandedVert).toContain('bbRotY');
+    expect(expandedVert).toContain('vFogDepth = - mvPosition.z;');
     expect(expandedFrag).toContain('uniform vec3 uBiomeTint;');
     expect(expandedFrag).toContain('uniform float uBlizzardDim;');
+    // FogExp2 must run AFTER biome tint, blizzard dim, and colorspace conversion so distant trees converge to fogColor
+    const tintIdx = expandedFrag.indexOf('uBlizzardDim');
+    const fogMixIdx = expandedFrag.indexOf('gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );');
+    expect(tintIdx).toBeGreaterThan(0);
+    expect(fogMixIdx).toBeGreaterThan(tintIdx);
+
+    // Smooth-normal 3D outlines must also compute vFogDepth and attenuate cleanly into FogExp2 fogColor
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    expect(outlineMat.fog).toBe(true);
+    const expandedOutVert = expandThreeShaderIncludes(outlineMat.vertexShader);
+    const expandedOutFrag = expandThreeShaderIncludes(outlineMat.fragmentShader);
+    expect(expandedOutVert).toContain('vFogDepth = - mvPosition.z;');
+    const outColorSpaceIdx = expandedOutFrag.indexOf('linearToOutputTexel');
+    const outFogMixIdx = expandedOutFrag.indexOf(
+      'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );',
+    );
+    expect(outColorSpaceIdx).toBeGreaterThan(0);
+    expect(outFogMixIdx).toBeGreaterThan(outColorSpaceIdx);
+
+    // alphaToCoverage billboard pools must lock Three.js color buffer state and mask backbuffer alpha writes off during draw
+    const stateOps: string[] = [];
+    const colorMaskCalls: Array<[boolean, boolean, boolean, boolean]> = [];
+    const mockRenderer = {
+      state: {
+        buffers: {
+          color: {
+            setMask: (v: boolean) => {
+              stateOps.push(`setMask:${v}`);
+            },
+            setLocked: (v: boolean) => {
+              stateOps.push(`setLocked:${v}`);
+            },
+          },
+        },
+      },
+      getContext: () => ({
+        colorMask: (r: boolean, g: boolean, b: boolean, a: boolean) => {
+          stateOps.push(`colorMask:${r},${g},${b},${a}`);
+          colorMaskCalls.push([r, g, b, a]);
+        },
+      }),
+    } as unknown as THREE.WebGLRenderer;
+    const dummyScene = new THREE.Scene();
+    const dummyCam = new THREE.PerspectiveCamera();
+    const dummyGeo = createBillboardQuadGeometry(gfx);
+
+    const probeObj = new THREE.Object3D();
+    attachAlphaToCoverageOpaqueMask(probeObj);
+    probeObj.onBeforeRender(mockRenderer, dummyScene, dummyCam, dummyGeo, msaaMat, null as never);
+    probeObj.onAfterRender(mockRenderer, dummyScene, dummyCam, dummyGeo, msaaMat, null as never);
+    expect(stateOps).toEqual([
+      'setMask:true',
+      'setLocked:true',
+      'colorMask:true,true,true,false',
+      'setLocked:false',
+      'colorMask:true,true,true,true',
+    ]);
+    expect(colorMaskCalls).toEqual([
+      [true, true, true, false],
+      [true, true, true, true],
+    ]);
+
+    // Non-MSAA billboards (alphaToCoverage === false) must leave colorMask and lock state untouched
+    stateOps.length = 0;
+    colorMaskCalls.length = 0;
+    probeObj.onBeforeRender(mockRenderer, dummyScene, dummyCam, dummyGeo, mat, null as never);
+    probeObj.onAfterRender(mockRenderer, dummyScene, dummyCam, dummyGeo, mat, null as never);
+    expect(stateOps).toEqual([]);
+    expect(colorMaskCalls).toEqual([]);
+
+    // Verify all 3 InstancePools billboard pools wire the opaque-alpha mask hook
+    const assets = createProceduralMeshAssets(gfx);
+    const pools = new InstancePools(gfx, mats, outlineMat, msaaMat, dummyGeo, assets, msaaMat);
+    for (const poolName of [
+      'StaticSceneryBillboardPool',
+      'DynamicBillboardPool',
+      'CharacterBillboardPool',
+    ] as const) {
+      const poolMesh = pools.rootGroup.getObjectByName(poolName) as THREE.InstancedMesh;
+      expect(poolMesh, poolName).toBeDefined();
+      colorMaskCalls.length = 0;
+      poolMesh.onBeforeRender(mockRenderer, dummyScene, dummyCam, poolMesh.geometry, msaaMat, null as never);
+      poolMesh.onAfterRender(mockRenderer, dummyScene, dummyCam, poolMesh.geometry, msaaMat, null as never);
+      expect(colorMaskCalls, `${poolName} colorMask sequence`).toEqual([
+        [true, true, true, false],
+        [true, true, true, true],
+      ]);
+    }
+    gfx.disposeObject(pools.rootGroup);
 
     tracker.disposeAll();
   });

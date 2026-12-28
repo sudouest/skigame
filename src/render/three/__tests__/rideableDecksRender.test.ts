@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
+  SNOW_BRIDGE_ARCH_DEF_ID,
   SNOW_BRIDGE_ARCH_DROP_M,
   SNOW_BRIDGE_DEF_ID,
   SNOW_BRIDGE_LENGTH_M,
+  SNOW_BRIDGE_SUSPENSION_DEF_ID,
   SNOW_BRIDGE_WIDTH_M,
 } from '../../../content/hazards';
 import { EventBus } from '../../../core/eventBus';
@@ -11,6 +13,7 @@ import { FIXED_DT } from '../../../core/fixedLoop';
 import {
   createMutablePlayerIntent,
   DECK_SURFACE_PACKED,
+  SNOW_BRIDGE_APRON_DROP_M,
   SNOW_BRIDGE_APRON_LENGTH_M,
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
   type SimEventMap,
@@ -21,11 +24,22 @@ import {
   createStubSimState,
   createStubTerrainField,
 } from '../../../test/simTestFixtures';
+import { createBillboardQuadGeometry, createCylindricalBillboardMaterial } from '../billboardMaterial';
 import { ContactShadows } from '../contactShadows';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
+import { InstancePools } from '../instancePools';
+import { createProceduralMeshAssets } from '../meshFactory';
+import {
+  buildSuspensionBridgeGeometry,
+  buildTimberArchBridgeGeometry,
+  SNOW_BRIDGE_BASE_DIMS,
+} from '../models/snowBridgeModel';
+import { createSmoothOutlineMaterial } from '../outlineShader';
 import { ThreeRenderer } from '../renderer';
 import { evaluateSkierSurface, createSkierSurfaceEvalOut } from '../skierRagdoll';
+import { createCartoonSpriteAtlasTexture } from '../spriteAtlas';
+import { createSharedToonMaterials } from '../toonMaterials';
 
 describe('Render: RideableDeckPool, ContactShadows, SkierRagdoll & 0 GPU Leaks', () => {
   it('maintains 0 GPU leaks across ThreeRenderer headless lifecycles with both crevasse bridge designs', () => {
@@ -156,5 +170,117 @@ describe('Render: RideableDeckPool, ContactShadows, SkierRagdoll & 0 GPU Leaks',
 
     gfx.disposeObject(contactShadows.instancedMesh);
     tracker.disposeAll();
+  });
+
+  it('seats Timber Arch piers deeply in -Y and ±Z, matches -SNOW_BRIDGE_APRON_DROP_M on both bridge aprons, and keeps InstancePools bridge Y scale locked at 1.0', () => {
+    const suspensionGeo = buildSuspensionBridgeGeometry();
+    const archGeo = buildTimberArchBridgeGeometry();
+    const hl = SNOW_BRIDGE_BASE_DIMS.length * 0.5;
+    const apronTipZ = hl + SNOW_BRIDGE_APRON_LENGTH_M;
+
+    try {
+      // 1. Both suspension and timber arch aprons terminate vertically at -SNOW_BRIDGE_APRON_DROP_M (-0.22 m)
+      for (const [label, geo] of [
+        ['suspension', suspensionGeo],
+        ['arch', archGeo],
+      ] as const) {
+        const pos = geo.getAttribute('position')!;
+        for (const dir of [-1, 1] as const) {
+          let maxTipY = -Infinity;
+          for (let i = 0; i < pos.count; i++) {
+            const x = pos.getX(i);
+            const y = pos.getY(i);
+            const z = pos.getZ(i);
+            if (Math.abs(z - dir * apronTipZ) < 0.03 && Math.abs(x) <= SNOW_BRIDGE_BASE_DIMS.width * 0.5 + 0.7 && y > -0.35 && y < 0.05) {
+              if (y > maxTipY) maxTipY = y;
+            }
+          }
+          expect(maxTipY, `${label} dir=${dir} apron tip top Y`).toBeCloseTo(
+            -SNOW_BRIDGE_APRON_DROP_M,
+            3,
+          );
+        }
+      }
+
+      // 2. Timber Arch battered granite piers extend deeply in -Y (<= -14 m) and ±Z (|z| >= 21.5 m)
+      archGeo.computeBoundingBox();
+      const box = archGeo.boundingBox!;
+      expect(box.min.y).toBeLessThanOrEqual(-14.0);
+      expect(box.min.z).toBeLessThanOrEqual(-22.0);
+      expect(box.max.z).toBeGreaterThanOrEqual(21.5);
+    } finally {
+      suspensionGeo.dispose();
+      archGeo.dispose();
+    }
+
+    // 3. InstancePools preserves scale.y === 1.0 even when deck archDrop differs from SNOW_BRIDGE_BASE_DIMS.height
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const mats = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const atlas = createCartoonSpriteAtlasTexture(gfx);
+    const bbMat = createCylindricalBillboardMaterial(gfx, atlas, mats.sharedUniforms, false);
+    const bbQuad = createBillboardQuadGeometry(gfx);
+    const assets = createProceduralMeshAssets(gfx);
+    const instancePools = new InstancePools(gfx, mats, outlineMat, bbMat, bbQuad, assets);
+    try {
+      const pools = new EntityPools();
+      pools.decks.add(
+        SNOW_BRIDGE_ARCH_DEF_ID,
+        1,
+        0,
+        0,
+        0,
+        0,
+        -0.3,
+        SNOW_BRIDGE_WIDTH_M * 1.1,
+        SNOW_BRIDGE_LENGTH_M * 1.05,
+        SNOW_BRIDGE_ARCH_DROP_M * 1.6, // intentionally non-default archDrop
+        SNOW_BRIDGE_APRON_LENGTH_M,
+        SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+        DECK_SURFACE_PACKED,
+      );
+      pools.decks.add(
+        SNOW_BRIDGE_SUSPENSION_DEF_ID,
+        1,
+        20,
+        0,
+        0,
+        0,
+        -0.25,
+        SNOW_BRIDGE_WIDTH_M,
+        SNOW_BRIDGE_LENGTH_M,
+        SNOW_BRIDGE_ARCH_DROP_M * 0.7, // intentionally non-default archDrop
+        SNOW_BRIDGE_APRON_LENGTH_M,
+        SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+        DECK_SURFACE_PACKED,
+      );
+      const simState = createStubSimState({ entities: pools });
+      instancePools.sync(simState, 1.0, { sceneryRevision: 0, forEachActiveScenery: () => {} });
+
+      const mat = new THREE.Matrix4();
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const scale = new THREE.Vector3();
+
+      const archMesh = instancePools.rootGroup.getObjectByName('ArchBridgePool') as THREE.InstancedMesh;
+      expect(archMesh.count).toBe(1);
+      archMesh.getMatrixAt(0, mat);
+      mat.decompose(pos, quat, scale);
+      expect(scale.x).toBeCloseTo(1.1, 4);
+      expect(scale.y).toBeCloseTo(1.0, 5);
+      expect(scale.z).toBeCloseTo(1.05, 4);
+
+      const suspMesh = instancePools.rootGroup.getObjectByName('SuspensionBridgePool') as THREE.InstancedMesh;
+      expect(suspMesh.count).toBe(1);
+      suspMesh.getMatrixAt(0, mat);
+      mat.decompose(pos, quat, scale);
+      expect(scale.x).toBeCloseTo(1.0, 4);
+      expect(scale.y).toBeCloseTo(1.0, 5);
+      expect(scale.z).toBeCloseTo(1.0, 4);
+    } finally {
+      gfx.disposeObject(instancePools.rootGroup);
+      tracker.disposeAll();
+    }
   });
 });
