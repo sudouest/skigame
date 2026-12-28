@@ -101,7 +101,7 @@ const CAPTURE_GESTURE_OPTIONS = { capture: true } as const;
 
 /**
  * Coordinates automatic tilt activation when initially opening the storybook,
- * recovering cleanly when a swipe `pointerup` loses WebKit user-gesture activation
+ * recovering cleanly when the initial open-book gesture loses WebKit user-gesture activation
  * by retrying on `touchend` and, if still blocked, on the next valid `click`.
  */
 export class AutoTiltController {

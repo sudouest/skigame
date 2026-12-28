@@ -5,7 +5,7 @@ import {
   getCampaignLevelDef,
 } from '../../content/campaignLevels';
 import { getSelectableSkiers } from '../../content/characters';
-import { isEditableKeyboardTarget, type TiltControlStatus } from '../../core/input';
+import type { TiltControlStatus } from '../../core/input';
 import { clampFinite } from '../../core/math';
 import { isChapterUnlocked } from '../campaignProgress';
 import {
@@ -32,9 +32,6 @@ const COVER_OPEN_ANIM_MS = 460;
 const COVER_CLOSE_ANIM_MS = 460;
 const PAGE_TURN_ANIM_MS = 460;
 const BOOK_EXIT_ANIM_MS = 440;
-const BOOK_SWIPE_MIN_DX_PX = 56;
-const BOOK_SWIPE_AXIS_RATIO = 1.35;
-const BOOK_SWIPE_MAX_MS = 700;
 const STAMP_SHAKE_KEYFRAMES: Keyframe[] = [
   { transform: 'translateX(0)' },
   { transform: 'translateX(-3px)', offset: 0.25 },
@@ -61,7 +58,6 @@ export interface StorybookOverlayCallbacks {
   readonly onSyncBookmarkHelpExpanded: (expanded: boolean) => void;
   readonly onShowToast: (message: string) => void;
   readonly getOverlayMode: () => OverlayMode | '';
-  readonly isSettingsOpen: () => boolean;
 }
 
 export class StorybookOverlayView {
@@ -130,121 +126,12 @@ export class StorybookOverlayView {
   private lastSelectedSkierId = '';
   private lastHelpKey = '';
 
-  private readonly activeBookSwipePointers = new Set<number>();
-  private bookSwipePointerId: number | null = null;
-  private bookSwipeStartX = 0;
-  private bookSwipeStartY = 0;
-  private bookSwipeStartMs = 0;
-  private suppressBookClickUntilMs = 0;
   private disposed = false;
 
   private readonly onCoverActivate = (ev?: { stopPropagation?: () => void }): void => {
     ev?.stopPropagation?.();
-    if (nowMs() < this.suppressBookClickUntilMs) return;
     this.coverOpenBtn.blur?.();
     this.triggerOpenBook('pointer');
-  };
-
-  private readonly onOverlayClickCapture = (ev?: {
-    stopPropagation?: () => void;
-    preventDefault?: () => void;
-  }): void => {
-    if (nowMs() < this.suppressBookClickUntilMs) {
-      this.suppressBookClickUntilMs = 0;
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-    }
-  };
-
-  private readonly onBookSwipePointerDown = (ev?: {
-    pointerId?: number;
-    pointerType?: string;
-    button?: number;
-    clientX?: number;
-    clientY?: number;
-    target?: unknown;
-  }): void => {
-    this.suppressBookClickUntilMs = 0;
-    if (!ev || !this.isBookSwipeEnabled()) {
-      this.cancelBookSwipeCandidate();
-      return;
-    }
-    const pid = ev.pointerId ?? 0;
-    if (ev.pointerType === 'mouse' && ev.button !== undefined && ev.button !== 0) return;
-    if (isEditableKeyboardTarget(ev.target)) return;
-    this.activeBookSwipePointers.add(pid);
-    if (this.activeBookSwipePointers.size > 1) {
-      this.cancelBookSwipeCandidate();
-      return;
-    }
-    if (typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return;
-    this.bookSwipePointerId = pid;
-    this.bookSwipeStartX = ev.clientX;
-    this.bookSwipeStartY = ev.clientY;
-    this.bookSwipeStartMs = nowMs();
-  };
-
-  private readonly onBookSwipePointerMove = (ev?: {
-    pointerId?: number;
-    clientX?: number;
-    clientY?: number;
-  }): void => {
-    if (!ev || this.bookSwipePointerId === null) return;
-    if ((ev.pointerId ?? 0) !== this.bookSwipePointerId) return;
-    if (!this.isBookSwipeEnabled()) {
-      this.cancelBookSwipeCandidate();
-      return;
-    }
-    if (typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return;
-    const dx = ev.clientX - this.bookSwipeStartX;
-    const dy = ev.clientY - this.bookSwipeStartY;
-    if (Math.abs(dy) >= 24 && Math.abs(dy) > Math.abs(dx)) {
-      this.cancelBookSwipeCandidate();
-    }
-  };
-
-  private readonly onBookSwipePointerUp = (ev?: {
-    pointerId?: number;
-    clientX?: number;
-    clientY?: number;
-  }): void => {
-    if (!ev) return;
-    const pid = ev.pointerId ?? 0;
-    this.activeBookSwipePointers.delete(pid);
-    if (this.bookSwipePointerId === null || pid !== this.bookSwipePointerId) return;
-
-    const startX = this.bookSwipeStartX;
-    const startY = this.bookSwipeStartY;
-    const elapsedMs = nowMs() - this.bookSwipeStartMs;
-    this.cancelBookSwipeCandidate();
-
-    if (!this.isBookSwipeEnabled() || elapsedMs > BOOK_SWIPE_MAX_MS) return;
-    if (typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return;
-
-    const dx = ev.clientX - startX;
-    const dy = ev.clientY - startY;
-    if (Math.abs(dx) < BOOK_SWIPE_MIN_DX_PX || Math.abs(dx) < Math.abs(dy) * BOOK_SWIPE_AXIS_RATIO) {
-      return;
-    }
-    const dir: 'left' | 'right' = dx < 0 ? 'left' : 'right';
-    const shouldSuppressClick =
-      this.handleBookSwipe(dir) || (this.callbacks.getOverlayMode() === 'cover' && dir === 'right');
-    if (shouldSuppressClick) {
-      this.suppressBookClickUntilMs = nowMs() + 350;
-    }
-  };
-
-  private readonly onBookSwipeWindowBlur = (): void => {
-    this.resetBookSwipe();
-  };
-
-  private readonly onBookSwipePointerCancel = (ev?: { pointerId?: number }): void => {
-    if (ev && ev.pointerId !== undefined) {
-      this.activeBookSwipePointers.delete(ev.pointerId);
-    } else {
-      this.activeBookSwipePointers.clear();
-    }
-    this.cancelBookSwipeCandidate();
   };
 
   private readonly onCoverBackClick = (): void => {
@@ -323,7 +210,6 @@ export class StorybookOverlayView {
     this.bannerTouchPointerId = null;
     if (this.disposed || typeof this.callbacks.onToggleDevMode !== 'function') return;
     if (Math.hypot(dx, dy) >= 24) return;
-    if (nowMs() < this.suppressBookClickUntilMs) return;
     this.suppressBannerClickUntilMs = nowMs() + 450;
     this.recordBannerTap();
   };
@@ -642,7 +528,6 @@ export class StorybookOverlayView {
     this.bookExitVeilEl = createEl(doc, 'div', 'sg-book-exit-veil sg-hidden');
     setAttr(this.bookExitVeilEl, 'aria-hidden', 'true');
 
-    this.bindSwipeListeners(true);
     this.syncChapterStamps();
   }
 
@@ -796,7 +681,6 @@ export class StorybookOverlayView {
   }
 
   syncOverlayTransition(prevMode: OverlayMode | '', nextMode: OverlayMode): void {
-    this.resetBookSwipe();
     this.closeBookActivated = false;
     this.clearCoverOpenTimer();
     this.clearCoverCloseTimer();
@@ -947,9 +831,6 @@ export class StorybookOverlayView {
       this.activeStampShakeAnim = null;
     }
     this.lastShakenChapterBtn = null;
-    this.bindSwipeListeners(false);
-    this.resetBookSwipe();
-    this.suppressBookClickUntilMs = 0;
 
     for (const entry of this.skierClickHandlers) entry.btn.removeEventListener('click', entry.handler);
     this.skierClickHandlers.length = 0;
@@ -971,74 +852,6 @@ export class StorybookOverlayView {
       this.modalBannerEl.removeEventListener('pointerup', this.onBannerPointerUp as EventListener);
       this.modalBannerEl.removeEventListener('pointercancel', this.onBannerPointerCancel as EventListener);
     }
-  }
-
-  private bindSwipeListeners(add: boolean): void {
-    const m = add ? 'addEventListener' : 'removeEventListener';
-    if (typeof this.overlayEl[m] === 'function') {
-      this.overlayEl[m]('pointerdown', this.onBookSwipePointerDown as EventListener);
-      this.overlayEl[m]('pointermove', this.onBookSwipePointerMove as EventListener);
-      this.overlayEl[m]('pointerup', this.onBookSwipePointerUp as EventListener);
-      this.overlayEl[m]('pointercancel', this.onBookSwipePointerCancel as EventListener);
-      this.overlayEl[m]('click', this.onOverlayClickCapture as EventListener, true);
-    }
-    if (typeof window !== 'undefined') {
-      if (add && typeof window.addEventListener === 'function') {
-        window.addEventListener('pointerup', this.onBookSwipePointerUp as EventListener);
-        window.addEventListener('pointercancel', this.onBookSwipePointerCancel as EventListener);
-        window.addEventListener('blur', this.onBookSwipeWindowBlur);
-      } else if (!add && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('pointerup', this.onBookSwipePointerUp as EventListener);
-        window.removeEventListener('pointercancel', this.onBookSwipePointerCancel as EventListener);
-        window.removeEventListener('blur', this.onBookSwipeWindowBlur);
-      }
-    }
-  }
-
-  private isBookSwipeEnabled(): boolean {
-    if (this.disposed || this.callbacks.isSettingsOpen()) return false;
-    const mode = this.callbacks.getOverlayMode();
-    return this.helpOpen || mode === 'cover' || mode === 'start';
-  }
-
-  private cancelBookSwipeCandidate(): void {
-    this.bookSwipePointerId = null;
-    this.bookSwipeStartX = 0;
-    this.bookSwipeStartY = 0;
-    this.bookSwipeStartMs = 0;
-  }
-
-  private resetBookSwipe(): void {
-    this.activeBookSwipePointers.clear();
-    this.cancelBookSwipeCandidate();
-  }
-
-  private handleBookSwipe(dir: 'left' | 'right'): boolean {
-    const mode = this.callbacks.getOverlayMode();
-    if (dir === 'left') {
-      if (this.helpOpen) return false;
-      if (mode === 'cover') {
-        if (this.coverActivated || typeof this.callbacks.onOpenBook !== 'function') return false;
-        this.triggerOpenBook('pointer');
-        return true;
-      }
-      if (mode === 'start') {
-        this.setHelpOpen(true, 'start');
-        return true;
-      }
-      return false;
-    }
-
-    if (this.helpOpen) {
-      this.setHelpOpen(false);
-      return true;
-    }
-    if (mode === 'start') {
-      if (this.closeBookActivated || typeof this.callbacks.onCloseBook !== 'function') return false;
-      this.triggerCloseBook();
-      return true;
-    }
-    return false;
   }
 
   private clearBookExitVeil(): void {

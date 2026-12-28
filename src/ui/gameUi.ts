@@ -195,7 +195,6 @@ export class GameUI {
         onSyncBookmarkHelpExpanded: (expanded) => this.bookmarkView.setHelpExpanded(expanded),
         onShowToast: (msg) => this.showToastWarning(msg),
         getOverlayMode: () => this.lastOverlayMode,
-        isSettingsOpen: () => this.settingsView.isOpen,
       },
     );
 
