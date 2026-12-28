@@ -45,7 +45,8 @@ export type QASeekFeature =
   | 'powder'
   | 'chapter-gate'
   | 'terrain-feature'
-  | 'sideSpur';
+  | 'sideSpur'
+  | 'present';
 
 export type QAWhiteoutPhase = 'closing' | 'hold' | 'opening-dawn' | 'opening-late';
 
@@ -490,7 +491,8 @@ export function seekFeatureForQA(
     feature === 'powder' ||
     feature === 'chapter-gate' ||
     feature === 'terrain-feature' ||
-    feature === 'sideSpur';
+    feature === 'sideSpur' ||
+    feature === 'present';
 
   let lateralX = 0;
   if (preserveExactAlignment) {
@@ -593,6 +595,8 @@ function getDefaultFeatureOffsetM(feature: QASeekFeature): number {
     case 'slalom':
     case 'bear':
       return -18;
+    case 'present':
+      return -12;
     case 'fork':
       return -32;
     case 'divider':
@@ -782,6 +786,28 @@ function findFeatureInActiveWindow(
   }
   if (feature === 'bear') {
     return findFeatureInPool(segs, host.pools.creatures, host.projScratch);
+  }
+  if (feature === 'present') {
+    const presents = host.pools.presents;
+    const isHoveringTier = (defId: string): boolean =>
+      defId === 'gift_deluxe' ||
+      defId === 'gift_rare' ||
+      defId === 'gift_classic' ||
+      defId === 'gift_uncommon';
+    for (let pass = 0; pass < 3; pass++) {
+      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+        const seg = segs[sIdx]!;
+        for (let i = 0; i < presents.count; i++) {
+          if (presents.segmentIds[i] !== seg.id || presents.collected[i] !== 0) continue;
+          const defId = presents.defIds[i] ?? '';
+          if (pass === 0 && !isHoveringTier(defId)) continue;
+          seg.projectXZ(presents.posX[i]!, presents.posZ[i]!, host.projScratch);
+          if (pass < 2 && host.projScratch.s < 18) continue;
+          return { seg, s: host.projScratch.s, x: host.projScratch.signedX };
+        }
+      }
+    }
+    return null;
   }
   return null;
 }

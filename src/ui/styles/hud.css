@@ -462,6 +462,63 @@
   line-height: 1;
 }
 
+/* World-Space "Bag Full!" Callout Above Skier */
+.sg-bagfull-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+}
+
+.sg-world-bagfull {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: 50% 100%;
+  will-change: transform, opacity;
+}
+
+.sg-world-bagfull-badge {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 6px 14px 5px;
+  border-radius: 13px;
+  border: 2.5px solid var(--sg-wood);
+  background: linear-gradient(180deg, #FBF4E4 0%, #F5E6CA 60%, #EEDDC0 100%);
+  box-shadow:
+    0 3px 0 rgba(84, 54, 32, 0.88),
+    0 7px 14px rgba(59, 35, 19, 0.24),
+    inset 0 0 0 1.5px #C8A16E,
+    inset 0 1px 0 rgba(255, 252, 242, 0.88);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.sg-world-bagfull-title {
+  font-family: var(--sg-font-display);
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: 0.01em;
+  color: #9A3022;
+  text-shadow: 0 1px 0 rgba(255, 252, 242, 0.92);
+}
+
+.sg-world-bagfull-sub {
+  font-family: var(--sg-font-ui);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #6B3819;
+}
+
 /* Minimal Rare Toast Pill */
 .sg-toast-pill {
   position: absolute;
@@ -872,6 +929,9 @@
   .sg-world-delivery-points { font-size: 20px; }
   .sg-world-delivery-sun { width: 16px; height: 16px; }
   .sg-world-delivery-time { font-size: 17px; }
+  .sg-world-bagfull-badge { padding: 5px 11px 4px; border-radius: 11px; }
+  .sg-world-bagfull-title { font-size: 16px; }
+  .sg-world-bagfull-sub { font-size: 9px; }
   .sg-transition-card { width: min(360px, 100%); padding: 11px 14px 10px; }
   .sg-transition-kicker { font-size: 10px; letter-spacing: 0.11em; }
   .sg-transition-title { font-size: 17px; }

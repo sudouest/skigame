@@ -362,6 +362,47 @@ export class CarveSprayVfx {
     this.pool.step(safeDt, _quat, 0, 14.0, carveSizeCurve, carveAlphaCurve);
   }
 
+  /**
+   * Emits a crisp cel-soft snow puff when the skier bumps past an uncollectible present
+   * while carrying a full bag. Zero allocations.
+   */
+  triggerPresentBumpPuff(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    blizzardDim = 0,
+  ): void {
+    const dLen = Math.hypot(dirX, dirZ);
+    const kx = dLen > 1e-4 ? dirX / dLen : 1;
+    const kz = dLen > 1e-4 ? dirZ / dLen : 0;
+    const dim = 1 - clampFinite(blizzardDim, 0, 1, 0) * 0.35;
+    const count = 14;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + this.nextRange(-0.25, 0.25);
+      const radSpeed = this.nextRange(1.6, 3.6);
+      const kickBias = this.nextRange(1.0, 2.6);
+      const shade = this.nextRange(0.88, 1.0) * dim;
+      this.spawnParticle(
+        x + Math.cos(ang) * 0.3 + kx * 0.12,
+        y + 0.24 + this.nextRange(0, 0.16),
+        z + Math.sin(ang) * 0.3 + kz * 0.12,
+        Math.cos(ang) * radSpeed + kx * kickBias,
+        this.nextRange(1.8, 3.6),
+        Math.sin(ang) * radSpeed + kz * kickBias,
+        this.nextRange(0.36, 0.56),
+        this.nextRange(0.38, 0.68),
+        1.0,
+        3.2,
+        0.55,
+        0.36 * shade,
+        0.56 * shade,
+        0.86 * shade,
+      );
+    }
+  }
+
   shiftOrigin(dx: number, dy: number, dz: number): void {
     this.pool.shiftOrigin(dx, dy, dz);
   }

@@ -313,6 +313,7 @@ diffuseColor.a *= vShadowAlpha;`,
     alpha: number,
     deliveryChildCache?: DeliveryChildPlacementCache,
     goalSpectatorCache?: GoalSpectatorPlacementCache,
+    bagFullBlend?: number,
   ): void {
     const t = clamp(alpha, 0, 1);
     this.activeCount = 0;
@@ -545,20 +546,62 @@ diffuseColor.a *= vShadowAlpha;`,
       }
     }
 
+    const resolvedBagFull =
+      bagFullBlend !== undefined && Number.isFinite(bagFullBlend)
+        ? clamp(bagFullBlend, 0, 1)
+        : simState.maxCarryCapacity > 0 && simState.carriedCount >= simState.maxCarryCapacity
+          ? 1
+          : 0;
+    const activeLoot = 1 - resolvedBagFull;
+    const pDeflected = presents.deflected;
+    const pPrevX = presents.prevPosX;
+    const pPrevY = presents.prevPosY;
+    const pPrevZ = presents.prevPosZ;
+    const pDeflectP = presents.deflectProgress;
     for (let i = 0; i < presentLimit; i++) {
       if (this.activeCount >= MAX_SHADOWS) break;
       if (presents.collected[i]! !== 0) continue;
-      const px = presents.posX[i]!, pz = presents.posZ[i]!;
+      const isDeflected = pDeflected !== undefined && pDeflected[i] === 1;
+      const isHopping =
+        isDeflected && pDeflectP !== undefined && pDeflectP[i]! > 0 && pDeflectP[i]! < 1;
+      const isSettling =
+        isDeflected &&
+        pPrevX !== undefined &&
+        pPrevZ !== undefined &&
+        (Math.abs(presents.posX[i]! - pPrevX[i]!) > 1e-4 ||
+          Math.abs(presents.posZ[i]! - pPrevZ[i]!) > 1e-4);
+      const isDeflectedMoving = isHopping || isSettling;
+      const px =
+        isDeflectedMoving && pPrevX !== undefined
+          ? lerp(pPrevX[i]!, presents.posX[i]!, t)
+          : presents.posX[i]!;
+      const py =
+        isDeflectedMoving && pPrevY !== undefined
+          ? lerp(pPrevY[i]!, presents.posY[i]!, t)
+          : presents.posY[i]!;
+      const pz =
+        isDeflectedMoving && pPrevZ !== undefined
+          ? lerp(pPrevZ[i]!, presents.posZ[i]!, t)
+          : presents.posZ[i]!;
       const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
       const aheadDist = glowStrength > 0 ? (px - skX) * trailFwdX + (pz - skZ) * trailFwdZ : 0;
-      const presentGlowStrength = glowStrength > 0 && aheadDist >= -8.0 ? glowStrength : 0;
-      const totalClearance =
-        this.presentAirClearance[i]! +
-        evaluatePresentHoverClearance(def, presents.bobPhase[i]!, simState.elapsedSec, presentGlowStrength);
+      const presentGlowStrength =
+        activeLoot > 0.02 && glowStrength > 0 && aheadDist >= -8.0 ? glowStrength * activeLoot : 0;
+      const totalClearance = isDeflectedMoving
+        ? Math.max(0, py - this.presentShadowY[i]!)
+        : this.presentAirClearance[i]! +
+          evaluatePresentHoverClearance(
+            def,
+            presents.bobPhase[i]!,
+            simState.elapsedSec,
+            presentGlowStrength,
+            resolvedBagFull,
+          );
       this.pushShadow(
         px, this.presentShadowY[i]!, pz,
         this.presentNormX[i]!, this.presentNormY[i]!, this.presentNormZ[i]!,
-        PRESENT_VISUAL_METRICS[def.tier].shadowRadiusM, totalClearance,
+        PRESENT_VISUAL_METRICS[def.tier].shadowRadiusM * lerp(1.0, 0.86, resolvedBagFull),
+        totalClearance,
         totalClearance <= 0.05 ? 0.48 : 0.44,
       );
     }

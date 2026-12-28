@@ -6,7 +6,7 @@ import {
   type VisibilityTuning,
 } from '../../content/visibilityTuning';
 import type { EventBus, Unsubscribe } from '../../core/eventBus';
-import { clampFinite, finiteOr } from '../../core/math';
+import { clampFinite, damp, finiteOr } from '../../core/math';
 import type { Profiler } from '../../core/profiler';
 import type { ReadonlySimState, SimEvents } from '../../sim/contracts';
 import { BackpackStack } from './backpackStack';
@@ -187,6 +187,7 @@ export class ThreeRenderer {
   private lastActiveStageId = '';
   private lastRootSegmentSeed = -1;
   private smokeClockSec = 0;
+  private bagFullBlend = 0;
   private contextLost = false;
   private disposed = false;
   private cameraOverrideActive = false;
@@ -362,6 +363,7 @@ export class ThreeRenderer {
       undefined,
       this.presentAssets,
     );
+    this.instancePools.syncOutlineAspect(this.aspect, this.visibilityTuning.outline);
     this.scene.add(this.instancePools.rootGroup);
 
     this.skierRig = new SkierRig(
@@ -451,6 +453,21 @@ export class ThreeRenderer {
       }),
       eventBus.on('PRESENT_PICKED_UP', (ev) => {
         this.backpackStack.triggerPickupPop(ev.carriedCount - 1);
+      }),
+      eventBus.on('PRESENT_PICKUP_BLOCKED', (ev) => {
+        const heading = this.skierRig.rootGroup.rotation.y;
+        const rightX = Math.cos(heading);
+        const rightZ = -Math.sin(heading);
+        const sideDot = ev.deflectDirX * rightX + ev.deflectDirZ * rightZ;
+        this.backpackStack.triggerFullBump(sideDot >= 0 ? -1 : 1);
+        this.carveSprayVfx.triggerPresentBumpPuff(
+          ev.worldX,
+          ev.worldY,
+          ev.worldZ,
+          ev.deflectDirX,
+          ev.deflectDirZ,
+          this.sharedMaterials.sharedUniforms.uBlizzardDim.value,
+        );
       }),
       eventBus.on('PRESENT_DELIVERED', () => {
         this.skierRig.triggerDeliveryCheer();
@@ -654,6 +671,7 @@ export class ThreeRenderer {
       this.aspect,
       this.visibilityTuning.outline,
     );
+    this.instancePools.syncOutlineAspect(this.aspect, this.visibilityTuning.outline);
 
     if (this.renderer) {
       const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
@@ -694,6 +712,13 @@ export class ThreeRenderer {
     this.skiTracks.reset();
     this.snowVfx.reset();
     this.skierRig.reset();
+    this.backpackStack.reset();
+    this.bagFullBlend =
+      simState &&
+      simState.maxCarryCapacity > 0 &&
+      simState.carriedCount >= simState.maxCarryCapacity
+        ? 1
+        : 0;
     this.rescueHelicopter.reset();
     this.transitionAngels.reset();
     this.whiteoutStormVfx.resetIfInactive(simState);
@@ -799,6 +824,23 @@ export class ThreeRenderer {
       this.updateDirectionalShadowFrustum(interpSkierX, interpSkierY, interpSkierZ, camFwdX, camFwdZ);
     }
 
+    const bagFullTarget =
+      simState.maxCarryCapacity > 0 && simState.carriedCount >= simState.maxCarryCapacity ? 1 : 0;
+    if (frameDtSec <= 0 || simState.tickCount === 0) {
+      this.bagFullBlend = bagFullTarget;
+    } else if (!simState.paused) {
+      const rate = bagFullTarget > this.bagFullBlend ? 11.0 : 18.0;
+      this.bagFullBlend = damp(
+        this.bagFullBlend,
+        bagFullTarget,
+        rate,
+        clampFinite(frameDtSec, 0, 0.1, 0),
+      );
+      if (Math.abs(bagFullTarget - this.bagFullBlend) < 1e-3) {
+        this.bagFullBlend = bagFullTarget;
+      }
+    }
+
     this.presentAssets.uPresentTime.value = simState.elapsedSec;
     this.skierRig.sync(simState, alpha, simState.paused ? 0 : frameDtSec);
     this.rescueHelicopter.sync(simState, alpha, simState.paused ? 0 : frameDtSec, this.camera);
@@ -812,7 +854,13 @@ export class ThreeRenderer {
     this.backpackStack.sync(simState, frameDtSec);
 
     this.tossedPresents.sync(simState, alpha);
-    this.contactShadows.sync(simState, alpha, this.deliveryChildCache, this.goalSpectatorCache);
+    this.contactShadows.sync(
+      simState,
+      alpha,
+      this.deliveryChildCache,
+      this.goalSpectatorCache,
+      this.bagFullBlend,
+    );
     this.skiTracks.sync(simState, simState.paused ? 0 : frameDtSec);
     this.snowVfx.sync(
       simState,
@@ -935,6 +983,7 @@ export class ThreeRenderer {
       frameDtSec,
       this.deliveryChildCache,
       this.goalSpectatorCache,
+      this.bagFullBlend,
     );
 
     if (renderFrame && this.renderer && !this.contextLost) {

@@ -31,7 +31,7 @@ import {
   type TerrainGridSampleOut,
 } from '../contracts';
 import { createStubSegmentView, createStubTrailWindow } from '../../test/simTestFixtures';
-import { EntityPools, SlalomGatePool } from '../entityPools';
+import { EntityPools, PresentPool, SlalomGatePool } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { JoltContactSolver } from '../physics/joltContactSolver';
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
@@ -4272,5 +4272,152 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     // Uphill camera must NOT sit higher than flat-normal canopy-lifted camera from phantom downhill slopeRise
     expect(upRig.currCamera.posY).toBeLessThanOrEqual(flatRig.currCamera.posY + 1e-4);
     expect(upRig.currCamera.lookAtY).toBeLessThan(0);
+  });
+
+  it('deflects uncollectible presents once when full, settles onto terrain, survives rebase, and aligns swap-remove columns', () => {
+    const sim = new SkiSimulation({ seed: 12, startStageId: 'sunny-blue' });
+    const blockedEvents: Array<{
+      presentDefId: string;
+      worldX: number;
+      worldZ: number;
+      deflectDirX: number;
+      deflectDirZ: number;
+    }> = [];
+    sim.eventBus.on('PRESENT_PICKUP_BLOCKED', (ev) => {
+      blockedEvents.push({
+        presentDefId: ev.presentDefId,
+        worldX: ev.worldX,
+        worldZ: ev.worldZ,
+        deflectDirX: ev.deflectDirX,
+        deflectDirZ: ev.deflectDirZ,
+      });
+    });
+
+    const st = sim.getState();
+    sim.setCarriedPresentsCountForQA(st.maxCarryCapacity);
+    expect(st.entities.presents.count).toBeGreaterThan(0);
+
+    // Pick first uncollected present and place skier right on top of it
+    const pIdx = 0;
+    const origX = st.entities.presents.posX[pIdx]!;
+    const origY = st.entities.presents.posY[pIdx]!;
+    const origZ = st.entities.presents.posZ[pIdx]!;
+    const internal = st as unknown as {
+      currSkier: {
+        posX: number;
+        posY: number;
+        posZ: number;
+        velX: number;
+        velY: number;
+        velZ: number;
+        speed: number;
+      };
+      surfaceSample: ReturnType<typeof createSurfaceSample>;
+    };
+    const surf = sim.sampleSurface(origX, origZ);
+    internal.currSkier.posX = origX;
+    internal.currSkier.posY = origY;
+    internal.currSkier.posZ = origZ;
+    internal.currSkier.velX = 0;
+    internal.currSkier.velY = 0;
+    internal.currSkier.velZ = 0;
+    internal.currSkier.speed = 0;
+    internal.surfaceSample.segmentId = surf.segmentId;
+    internal.surfaceSample.s = surf.s;
+
+    const zeroIntent = createMutablePlayerIntent();
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, zeroIntent);
+    expect(blockedEvents.length).toBeGreaterThanOrEqual(1);
+    const firstForSlot = blockedEvents[0]!;
+    expect(st.entities.presents.collected[pIdx]).toBe(0);
+    expect(st.entities.presents.deflected?.[pIdx]).toBe(1);
+    expect(st.entities.presents.deflectProgress?.[pIdx] ?? 0).toBeGreaterThan(0);
+    expect(Math.hypot(firstForSlot.deflectDirX, firstForSlot.deflectDirZ)).toBeCloseTo(1, 3);
+
+    // Repeated steps near the same present must NOT re-emit for slot 0
+    const countAfterFirst = blockedEvents.length;
+    for (let k = 0; k < 45; k++) {
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, zeroIntent);
+    }
+    expect(blockedEvents.length).toBe(countAfterFirst);
+    expect(st.entities.presents.collected[pIdx]).toBe(0);
+    expect(st.entities.presents.deflectProgress?.[pIdx]).toBe(1);
+
+    const landedX = st.entities.presents.posX[pIdx]!;
+    const landedY = st.entities.presents.posY[pIdx]!;
+    const landedZ = st.entities.presents.posZ[pIdx]!;
+    const movedDist = Math.hypot(landedX - origX, landedZ - origZ);
+    expect(movedDist).toBeGreaterThan(1.5);
+    const groundAtLand = st.mountainField.evaluateHeight(landedX, landedZ);
+    expect(Math.abs(landedY - groundAtLand)).toBeLessThan(0.25);
+
+    // Emptying the bag allows collecting the deflected present from the outer edge of its NEW landing spot
+    sim.setCarriedPresentsCountForQA(0);
+    const edgeDirX = firstForSlot.deflectDirX;
+    const edgeDirZ = firstForSlot.deflectDirZ;
+    internal.currSkier.posX = landedX + edgeDirX * 1.9;
+    internal.currSkier.posZ = landedZ + edgeDirZ * 1.9;
+    internal.currSkier.posY = st.mountainField.evaluateHeight(
+      internal.currSkier.posX,
+      internal.currSkier.posZ,
+    );
+    internal.currSkier.velX = 0;
+    internal.currSkier.velY = 0;
+    internal.currSkier.velZ = 0;
+    internal.currSkier.speed = 0;
+    sim.savePreviousPoses();
+    sim.step(FIXED_DT, zeroIntent);
+    expect(st.entities.presents.collected[pIdx]).toBe(1);
+
+    // maxCarryCapacity === 0 must NOT emit PRESENT_PICKUP_BLOCKED
+    const blockedBeforeZeroCap = blockedEvents.length;
+    (st as unknown as { maxCarryCapacity: number }).maxCarryCapacity = 0;
+    (st as unknown as { carriedCount: number }).carriedCount = 0;
+    const pIdx2 = 1;
+    if (st.entities.presents.count > pIdx2) {
+      const p2x = st.entities.presents.posX[pIdx2]!;
+      const p2y = st.entities.presents.posY[pIdx2]!;
+      const p2z = st.entities.presents.posZ[pIdx2]!;
+      internal.currSkier.posX = p2x;
+      internal.currSkier.posY = p2y;
+      internal.currSkier.posZ = p2z;
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, zeroIntent);
+      expect(blockedEvents.length).toBe(blockedBeforeZeroCap);
+    }
+
+    sim.dispose();
+
+    // Unit test PresentPool.shiftOrigin mid-hop + pruneBySegment swap-remove column alignment
+    const pool = new PresentPool(8);
+    const a = pool.add('gift_common', 1, 0, 0, -10, 0.2);
+    const b = pool.add('gift_deluxe', 2, 5, 1, -20, 0.9);
+    pool.triggerDeflect(b, 7.5, 1.0, -22, 0, 1, 0, 0.8, 0.4, 12);
+    pool.stepDeflections(0.1);
+    const midX = pool.posX[b]!;
+    const midY = pool.posY[b]!;
+    const midZ = pool.posZ[b]!;
+    expect(midY).toBeGreaterThan(1.1);
+    pool.shiftOrigin(128, -16, -64);
+    expect(pool.posX[b]).toBeCloseTo(midX - 128, 4);
+    expect(pool.posY[b]).toBeCloseTo(midY + 16, 4);
+    expect(pool.posZ[b]).toBeCloseTo(midZ + 64, 4);
+    pool.stepDeflections(0.4);
+    expect(pool.posX[b]).toBeCloseTo(7.5 - 128, 4);
+    expect(pool.posY[b]).toBeCloseTo(1.0 + 16, 4);
+    expect(pool.posZ[b]).toBeCloseTo(-22 + 64, 4);
+    expect(pool.deflectProgress[b]).toBe(1);
+
+    // Pruning segment 1 swaps slot `b` down into index `a` (0) — all deflected columns must stay intact
+    pool.pruneBySegment(1);
+    expect(pool.count).toBe(1);
+    expect(pool.defIds[a]).toBe('gift_deluxe');
+    expect(pool.deflected[a]).toBe(1);
+    expect(pool.deflectProgress[a]).toBe(1);
+    expect(pool.posX[a]).toBeCloseTo(7.5 - 128, 4);
+    expect(pool.posY[a]).toBeCloseTo(1.0 + 16, 4);
+    expect(pool.posZ[a]).toBeCloseTo(-22 + 64, 4);
   });
 });

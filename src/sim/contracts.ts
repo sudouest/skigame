@@ -264,6 +264,17 @@ export interface PresentPoolView {
   readonly bobPhase: ReadonlyNumericBuffer;
   /** 0 = available in world, 1 = collected. */
   readonly collected: ReadonlyNumericBuffer;
+  /** 0 = untouched, 1 = bumped/deflected while bag was full. */
+  readonly deflected?: ReadonlyNumericBuffer;
+  readonly prevPosX?: ReadonlyNumericBuffer;
+  readonly prevPosY?: ReadonlyNumericBuffer;
+  readonly prevPosZ?: ReadonlyNumericBuffer;
+  readonly prevDeflectSpinRad?: ReadonlyNumericBuffer;
+  readonly deflectSpinRad?: ReadonlyNumericBuffer;
+  /** 0 = untouched, (0, 1) = hopping aside, 1 = landed on snow. */
+  readonly deflectProgress?: ReadonlyNumericBuffer;
+  readonly deflectAxisX?: ReadonlyNumericBuffer;
+  readonly deflectAxisZ?: ReadonlyNumericBuffer;
 }
 
 export interface TossedPresentPoolView {
@@ -1079,6 +1090,19 @@ export interface SimEventMap {
     readonly lockedPoints: number;
     readonly timeBonusSec: number;
     readonly isGlowing: boolean;
+    readonly carriedCount: number;
+    readonly maxCapacity: number;
+  };
+  PRESENT_PICKUP_BLOCKED: {
+    readonly presentDefId: string;
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldZ: number;
+    readonly skierX: number;
+    readonly skierY: number;
+    readonly skierZ: number;
+    readonly deflectDirX: number;
+    readonly deflectDirZ: number;
     readonly carriedCount: number;
     readonly maxCapacity: number;
   };

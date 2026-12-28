@@ -17,6 +17,9 @@ import {
   SCENERY_CELL_SIZE_M,
   STRUCTURE_DROPS_ALL,
   STRUCTURE_RECOVERY_LOCAL,
+  createDeckSurfaceOut,
+  createMountainSampleOut,
+  evaluateDeckSurfaceAt,
   type SceneryCellStore,
   type SimEventMap,
   type SurfaceSample,
@@ -136,6 +139,21 @@ export class CollisionSystem {
     carriedCount: 0,
     maxCapacity: 0,
   };
+  private readonly evPickupBlocked = {
+    presentDefId: '',
+    worldX: 0,
+    worldY: 0,
+    worldZ: 0,
+    skierX: 0,
+    skierY: 0,
+    skierZ: 0,
+    deflectDirX: 1,
+    deflectDirZ: 0,
+    carriedCount: 0,
+    maxCapacity: 0,
+  };
+  private readonly deflectSampleScratch = createMountainSampleOut();
+  private readonly deflectDeckScratch = createDeckSurfaceOut();
   private readonly evDelivered = {
     deliveryZoneId: '',
     countDelivered: 0,
@@ -235,7 +253,6 @@ export class CollisionSystem {
 
   private readonly visitPresentPickup = (idx: number, _distSq: number): void => {
     if (this.pools.presents.collected[idx] !== 0) return;
-    if (this.state.carriedCount >= this.state.maxCarryCapacity) return;
     const defId = this.pools.presents.defIds[idx];
     if (!defId) return;
     const def = getPresentDef(defId);
@@ -251,6 +268,12 @@ export class CollisionSystem {
     const skierCenterY = this.state.currSkier.posY + 0.85;
     const presentCenterY = py + 0.35;
     if (dx * dx + dz * dz <= r * r && Math.abs(skierCenterY - presentCenterY) <= 1.45) {
+      if (this.state.maxCarryCapacity > 0 && this.state.carriedCount >= this.state.maxCarryCapacity) {
+        if (this.pools.presents.deflected[idx] !== 0) return;
+        this.deflectBlockedPresent(idx, def.id, px, py, pz);
+        return;
+      }
+
       this.pools.presents.collected[idx] = 1;
       const isGlowing = this.state.goldenGlowRemainingSec > 0;
       const lockedPoints = isGlowing
@@ -280,6 +303,87 @@ export class CollisionSystem {
       this.eventBus.emit('PRESENT_PICKED_UP', this.evPickup);
     }
   };
+
+  private deflectBlockedPresent(
+    idx: number,
+    defId: string,
+    px: number,
+    py: number,
+    pz: number,
+  ): void {
+    const curr = this.state.currSkier;
+    const h = curr.headingRad;
+    const fwdX = -Math.sin(h);
+    const fwdZ = -Math.cos(h);
+    const rightX = Math.cos(h);
+    const rightZ = -Math.sin(h);
+
+    const lat = (px - curr.posX) * rightX + (pz - curr.posZ) * rightZ;
+    const side = Math.abs(lat) > 0.15 ? (lat >= 0 ? 1 : -1) : (idx & 1) === 0 ? 1 : -1;
+    const sideDist = 2.6 + (idx % 3) * 0.25;
+    const fwdDist = clamp(curr.speed * 0.06, 0.5, 1.4);
+
+    const targetX = px + rightX * side * sideDist + fwdX * fwdDist;
+    const targetZ = pz + rightZ * side * sideDist + fwdZ * fwdDist;
+
+    this.mountainField.evaluate(targetX, targetZ, this.deflectSampleScratch);
+    let landY = this.deflectSampleScratch.heightY;
+    let landNx = this.deflectSampleScratch.normalX;
+    let landNy = this.deflectSampleScratch.normalY;
+    let landNz = this.deflectSampleScratch.normalZ;
+
+    if (
+      this.pools.decks.count > 0 &&
+      evaluateDeckSurfaceAt(targetX, targetZ, py, this.pools.decks, this.deflectDeckScratch, 0.35, 25.0) &&
+      (!Number.isFinite(landY) || this.deflectDeckScratch.heightY >= landY)
+    ) {
+      landY = this.deflectDeckScratch.heightY;
+      landNx = this.deflectDeckScratch.normalX;
+      landNy = this.deflectDeckScratch.normalY;
+      landNz = this.deflectDeckScratch.normalZ;
+    }
+
+    if (!Number.isFinite(landY)) {
+      landY = py;
+      landNx = 0;
+      landNy = 1;
+      landNz = 0;
+    }
+
+    const arcHeight = 0.68;
+    const durationSec = clamp(0.34 + Math.max(0, py - landY) * 0.06, 0.34, 0.54);
+    const spinRate = side * 14.0;
+    this.pools.presents.triggerDeflect(
+      idx,
+      targetX,
+      landY,
+      targetZ,
+      landNx,
+      landNy,
+      landNz,
+      arcHeight,
+      durationSec,
+      spinRate,
+    );
+    // Index the landing coordinates so emptying the bag lets the player collect near its new outer edge.
+    this.presentGrid.insert(idx, targetX, targetZ, 2.8);
+
+    const dx = targetX - px;
+    const dz = targetZ - pz;
+    const dLen = Math.hypot(dx, dz);
+    this.evPickupBlocked.presentDefId = defId;
+    this.evPickupBlocked.worldX = px;
+    this.evPickupBlocked.worldY = py;
+    this.evPickupBlocked.worldZ = pz;
+    this.evPickupBlocked.skierX = curr.posX;
+    this.evPickupBlocked.skierY = curr.posY;
+    this.evPickupBlocked.skierZ = curr.posZ;
+    this.evPickupBlocked.deflectDirX = dLen > 1e-4 ? dx / dLen : rightX * side;
+    this.evPickupBlocked.deflectDirZ = dLen > 1e-4 ? dz / dLen : rightZ * side;
+    this.evPickupBlocked.carriedCount = this.state.carriedCount;
+    this.evPickupBlocked.maxCapacity = this.state.maxCarryCapacity;
+    this.eventBus.emit('PRESENT_PICKUP_BLOCKED', this.evPickupBlocked);
+  }
 
   constructor(deps: CollisionSystemDeps) {
     this.state = deps.state;

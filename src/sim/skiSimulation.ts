@@ -991,6 +991,7 @@ export class SkiSimulation {
       this.eventBus,
     );
     this.pools.tossedPresents.step(dt);
+    this.pools.presents.stepDeflections(dt);
     this.pools.skiTracks.stepAges(dt);
     this.pools.deliveryZones.stepTimers(dt);
     this.pools.slalomGates.stepBends(dt);

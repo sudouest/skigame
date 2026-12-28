@@ -14,6 +14,7 @@ import {
 import { isFullscreenSupported, nowMs, setAttr, setInputIgnore } from './domUtils';
 import { SVG_SPRITE_SHEET_HTML } from './svgSpriteSheet';
 import type { GameUICallbacks, GameUIUpdateData, OverlayMode } from './types';
+import { BagFullCalloutView } from './views/bagFullCalloutView';
 import { BookmarkCardView } from './views/bookmarkCardView';
 import { BottomMessageViews } from './views/bottomMessageViews';
 import { DeliveryPopupPool } from './views/deliveryPopupPool';
@@ -41,6 +42,7 @@ export class GameUI {
 
   private readonly topBarView: TopBarView;
   private readonly deliveryPopups: DeliveryPopupPool;
+  private readonly bagFullCallout: BagFullCalloutView;
   private readonly wipeoutBanner: WipeoutBannerView;
   private readonly bottomMessages: BottomMessageViews;
   private readonly telemetryPanel: TelemetryPanelView;
@@ -143,6 +145,7 @@ export class GameUI {
       onScrubClockRatio: callbacks.onScrubClockRatio,
     });
     this.deliveryPopups = new DeliveryPopupPool(doc, prefersReducedMotion);
+    this.bagFullCallout = new BagFullCalloutView(doc, prefersReducedMotion);
     this.wipeoutBanner = new WipeoutBannerView(doc);
     this.bottomMessages = new BottomMessageViews(doc, capabilities, prefersReducedMotion);
     this.telemetryPanel = new TelemetryPanelView(doc);
@@ -215,6 +218,7 @@ export class GameUI {
     this.rootEl.append(
       this.topBarView.sunsetVignetteEl,
       this.deliveryPopups.el,
+      this.bagFullCallout.el,
       this.topBarView.topBarEl,
       this.wipeoutBanner.el,
       this.bottomMessages.transitionVeilEl,
@@ -262,7 +266,20 @@ export class GameUI {
     if (helpSync) this.settingsView.setStatus(helpSync.statusText, helpSync.statusTone);
 
     this.unsubscribers.push(
-      eventBus.on('PRESENT_DELIVERED', (ev) => this.deliveryPopups.spawn(ev)),
+      eventBus.on('PRESENT_DELIVERED', (ev) => {
+        this.deliveryPopups.spawn(ev);
+        this.bagFullCallout.clearOnDelivery();
+      }),
+      eventBus.on('PRESENT_PICKED_UP', (ev) => {
+        if (ev.maxCapacity > 0 && ev.carriedCount >= ev.maxCapacity) {
+          this.bagFullCallout.triggerFilled();
+        }
+      }),
+      eventBus.on('PRESENT_PICKUP_BLOCKED', (ev) => {
+        if (ev.maxCapacity > 0 && ev.carriedCount >= ev.maxCapacity) {
+          this.bagFullCallout.triggerBlocked();
+        }
+      }),
       eventBus.on('WORLD_REBASED', (ev) => {
         if (ev.rebaseCount > this.lastRebaseCount) {
           const dx = ev.totalOffsetX - this.lastOriginOffsetX;
@@ -349,6 +366,12 @@ export class GameUI {
     const isActivelyPlaying = overlayMode === 'playing' && !simState.paused;
     const isPlayingOrPaused = overlayMode === 'playing' || overlayMode === 'paused';
     this.deliveryPopups.update(isPlayingOrPaused, isActivelyPlaying ? dt : 0, projectWorldToScreen);
+    this.bagFullCallout.update(
+      simState,
+      isPlayingOrPaused,
+      isActivelyPlaying ? dt : 0,
+      projectWorldToScreen,
+    );
 
     if (this.toastTimerSec > 0) {
       if (dt > 0) {
@@ -377,6 +400,7 @@ export class GameUI {
 
   setViewportSize(widthPx: number, heightPx: number): void {
     this.deliveryPopups.setViewportSize(widthPx, heightPx);
+    this.bagFullCallout.setViewportSize(widthPx, heightPx);
   }
 
   dispose(): void {
@@ -418,6 +442,7 @@ export class GameUI {
     this.wipeoutBanner.reset();
     this.bottomMessages.reset(preserveTransition);
     this.deliveryPopups.reset();
+    this.bagFullCallout.reset();
     this.lastRebaseCount = rebase ? rebase.rebaseCount : 0;
     this.lastOriginOffsetX = rebase ? rebase.offsetX : 0;
     this.lastOriginOffsetY = rebase ? rebase.offsetY : 0;
@@ -474,6 +499,10 @@ export class GameUI {
     const winW = typeof window !== 'undefined' ? window.innerWidth : 0;
     const winH = typeof window !== 'undefined' ? window.innerHeight : 0;
     this.deliveryPopups.setViewportSize(
+      positiveFiniteOr(rawW, positiveFiniteOr(winW, 1280)),
+      positiveFiniteOr(rawH, positiveFiniteOr(winH, 720)),
+    );
+    this.bagFullCallout.setViewportSize(
       positiveFiniteOr(rawW, positiveFiniteOr(winW, 1280)),
       positiveFiniteOr(rawH, positiveFiniteOr(winH, 720)),
     );

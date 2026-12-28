@@ -228,7 +228,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, callbacks);
     const createdAtInit = doc.createdCount;
-    expect(eventBus.listenerCount()).toBe(2);
+    expect(eventBus.listenerCount()).toBe(4);
     expect(mountEl.children.length).toBe(1);
 
     // Unified carved-wood parchment HUD bar (score | sunset progress bar | pause); zero carry/numeric-clock/legacy chrome
@@ -3363,5 +3363,182 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(muteBtn.listenerCount('click')).toBe(0);
     expect(soundToggleBtn.listenerCount('click')).toBe(0);
     sim.dispose();
+  });
+
+  it('shows storybook "Bag Full!" callout on filled/blocked events with cooldown, delivery clear, zero DOM allocs, and reduced motion', () => {
+    const { ui, doc, mountEl, eventBus, sim, createdAtInit, stepUi, dispose } = createHarness();
+    const layer = mountEl.findByClass('sg-bagfull-layer')[0]!;
+    const callout = mountEl.findByClass('sg-world-bagfull')[0]!;
+    const title = mountEl.findByClass('sg-world-bagfull-title')[0]!;
+    const sub = mountEl.findByClass('sg-world-bagfull-sub')[0]!;
+    const proj: WorldToScreenProjector = (_wx, _wy, _wz, out) => {
+      out.x = 500;
+      out.y = 320;
+      out.visible = true;
+      return true;
+    };
+
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+    sim.setCarriedPresentsCountForQA(sim.getState().maxCarryCapacity);
+
+    // 1. Final pickup filling the bag -> "Bag Full!" + "Deliver!"
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_classic',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -5,
+      lockedPoints: 200,
+      timeBonusSec: 3,
+      isGlowing: false,
+      carriedCount: sim.getState().maxCarryCapacity,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0.15, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(false);
+    expect(callout.dataset.kind).toBe('filled');
+    expect(title.textContent).toBe('Bag Full!');
+    expect(sub.classList.contains('sg-hidden')).toBe(false);
+    expect(sub.textContent).toBe('Deliver!');
+    expect(callout.style.transform).toContain('scale(');
+
+    // 2. Rapid blocked contact inside 1.6s cooldown does NOT overwrite active filled callout
+    eventBus.emit('PRESENT_PICKUP_BLOCKED', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -8,
+      skierX: 0,
+      skierY: 0,
+      skierZ: -7,
+      deflectDirX: 1,
+      deflectDirZ: 0,
+      carriedCount: sim.getState().maxCarryCapacity,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0.1, proj);
+    expect(callout.dataset.kind).toBe('filled');
+    expect(sub.classList.contains('sg-hidden')).toBe(false);
+
+    // 3. After cooldown expires (> 1.6s total), blocked contact pops compact "Bag Full!" without sub-line
+    stepUi(1.6, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+    eventBus.emit('PRESENT_PICKUP_BLOCKED', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -12,
+      skierX: 0,
+      skierY: 0,
+      skierZ: -11,
+      deflectDirX: -1,
+      deflectDirZ: 0,
+      carriedCount: sim.getState().maxCarryCapacity,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0.12, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(false);
+    expect(callout.dataset.kind).toBe('blocked');
+    expect(title.textContent).toBe('Bag Full!');
+    expect(sub.classList.contains('sg-hidden')).toBe(true);
+    expect(callout.style.transform).toContain('rotate(');
+
+    // 4. Delivery immediately clears callout and resets cooldown
+    eventBus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'child_solo',
+      countDelivered: 12,
+      pointsAwarded: 1200,
+      totalScore: 1200,
+      timeBonusSec: 12,
+      worldX: 0,
+      worldY: 0,
+      worldZ: -20,
+    });
+    stepUi(0.016, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+
+    // 5. Dropping carriedCount below maxCarryCapacity also clears any active callout
+    eventBus.emit('PRESENT_PICKUP_BLOCKED', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -12,
+      skierX: 0,
+      skierY: 0,
+      skierZ: -11,
+      deflectDirX: 1,
+      deflectDirZ: 0,
+      carriedCount: sim.getState().maxCarryCapacity,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0.05, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(false);
+    sim.setCarriedPresentsCountForQA(3);
+    stepUi(0.016, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+    expect(doc.createdCount).toBe(createdAtInit);
+    expect(ui).toBeDefined();
+    dispose();
+    expect(eventBus.listenerCount()).toBe(0);
+
+    // 6. Reduced motion omits scale/rotate transforms
+    const prevWin = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      matchMedia: () => ({ matches: true }),
+    };
+    try {
+      const rmDoc = new MockDocument();
+      const rmMount = new MockElement('div', rmDoc);
+      const rmBus = new EventBus<SimEventMap>();
+      const rmUi = new GameUI(rmMount as unknown as HTMLElement, rmBus, {
+        onStart: () => {},
+        onResume: () => {},
+        onRestart: () => {},
+        onSelectSkier: () => {},
+        onTogglePause: () => {},
+        onToggleBlizzard: () => {},
+        onToggleDebugDraw: () => {},
+        onToggleTelemetry: () => {},
+        onSetTiltEnabled: () => {},
+      });
+      rmBus.emit('PRESENT_PICKUP_BLOCKED', {
+        presentDefId: 'gift_common',
+        worldX: 0,
+        worldY: 0,
+        worldZ: -10,
+        skierX: 0,
+        skierY: 0,
+        skierZ: -9,
+        deflectDirX: 1,
+        deflectDirZ: 0,
+        carriedCount: 12,
+        maxCapacity: 12,
+      });
+      rmUi.update(
+        {
+          simState: createStubSimState({ carriedCount: 12, maxCarryCapacity: 12 }),
+          profiler: {
+            frameMs: 4, simMs: 1, renderMs: 2, streamMs: 1,
+            avgFrameMs: 16, avgSimMs: 1, avgRenderMs: 2, maxFrameMs: 8, maxSimMs: 2,
+            fps: 60, simSteps: 1,
+          },
+          renderStats: createRenderTelemetryStats(),
+          leakStatus: createLeakCheckStatus(),
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'playing',
+          projectWorldToScreen: proj,
+        },
+        0.15,
+      );
+      const rmCallout = rmMount.findByClass('sg-world-bagfull')[0]!;
+      expect(rmCallout.style.transform).not.toContain('scale(');
+      expect(rmCallout.style.transform).not.toContain('rotate(');
+      rmUi.dispose();
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWin;
+    }
   });
 });

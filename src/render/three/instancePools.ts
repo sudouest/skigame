@@ -12,6 +12,7 @@ import {
   resolveChildSlotSpreadMultiplier,
   resolveCreatureScaleMultiplier,
   type CharacterScaleTuning,
+  type OutlineVisibilityTuning,
 } from '../../content/visibilityTuning';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { clamp, lerp, lerpAngle } from '../../core/math';
@@ -96,6 +97,10 @@ import {
   TREE_FRAME_PROPORTIONS,
   type AtlasFrameRect,
 } from './spriteAtlas';
+import {
+  createSmoothOutlineMaterial,
+  syncOutlineMaterialForAspect,
+} from './outlineShader';
 import type { SceneryProvider, TileSceneryItem } from './sceneryCellStreamer';
 import type { SharedToonMaterials } from './toonMaterials';
 
@@ -134,6 +139,8 @@ const _zAxis = new THREE.Vector3(0, 0, 1);
 const _normal = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _scale = new THREE.Vector3();
+const _presentOutlineBaseColor = new THREE.Color('#182235');
+const _presentOutlineFrostColor = new THREE.Color('#8ea4bc');
 const _childPoseScratch = createBillboardAnimPose('child_idle_0');
 const _creaturePoseScratch = createBillboardAnimPose('bear_walk');
 const _creatureMetricsScratch: CreatureAnimMetrics = {
@@ -369,6 +376,10 @@ export class InstancePools {
   private readonly rockPools: Readonly<Record<RockArchetype, RockPoolVariants>>;
   private readonly rockPoolList: readonly RockPoolPair[];
   private readonly presentAssets: PresentModelAssets;
+  private readonly presentOutlineMaterial: THREE.ShaderMaterial;
+  private presentOutlineBaseWidth = 0.045;
+  private presentOutlineBaseMin = 0.0025;
+  private presentOutlineBaseMax = 0.016;
   private readonly presentPools: Readonly<Record<PresentTier, PresentPoolPair>>;
   private readonly presentPoolList: readonly PresentPoolPair[];
   private readonly presentDeluxeHalos: GlowBillboardPoolWrapper;
@@ -403,6 +414,7 @@ export class InstancePools {
   private lastSceneryRevision = -1;
   private lastSceneryProvider: SceneryProvider | null = null;
   private lastPresentElapsedSec = -1;
+  private presentSpinTimeSec = 0;
   private glowSpinOffsetRad = 0;
   private glowRingSpinRad = 0;
   private slalomWindPhaseRad = 0;
@@ -543,6 +555,10 @@ export class InstancePools {
     this.rockPoolList = rockList;
 
     this.presentAssets = presentAssets ?? createPresentModelAssets(gfx, materials);
+    this.presentOutlineMaterial = createSmoothOutlineMaterial(gfx);
+    this.presentOutlineMaterial.name = 'PresentOutlineMaterial';
+    gfx.markAsCache(this.presentOutlineMaterial, 'PresentOutlineMaterial');
+    this.syncOutlineAspect(16 / 9);
     const presentPoolsMap = {} as Record<PresentTier, PresentPoolPair>;
     const presentList: PresentPoolPair[] = [];
     for (let i = 0; i < PRESENT_TIERS.length; i++) {
@@ -556,6 +572,7 @@ export class InstancePools {
       ]);
       const [body, outline] = makeOutlinedPair(
         instGeo, cap, `PresentPool_${tier}`, this.presentAssets.trailMaterials[tier], baseGeo,
+        this.presentOutlineMaterial,
       );
       const pair: PresentPoolPair = { body, outline, glowArray, glowAttr, capacity: cap, count: 0 };
       presentPoolsMap[tier] = pair;
@@ -707,6 +724,16 @@ export class InstancePools {
     );
   }
 
+  syncOutlineAspect(aspect: number, outlineTuning?: OutlineVisibilityTuning): void {
+    syncOutlineMaterialForAspect(this.presentOutlineMaterial, aspect, outlineTuning);
+    const uW = this.presentOutlineMaterial.uniforms.uOutlineWidth?.value;
+    const uMin = this.presentOutlineMaterial.uniforms.uMinClipOffset?.value;
+    const uMax = this.presentOutlineMaterial.uniforms.uMaxClipOffset?.value;
+    this.presentOutlineBaseWidth = typeof uW === 'number' && Number.isFinite(uW) ? uW : 0.045;
+    this.presentOutlineBaseMin = typeof uMin === 'number' && Number.isFinite(uMin) ? uMin : 0.0025;
+    this.presentOutlineBaseMax = typeof uMax === 'number' && Number.isFinite(uMax) ? uMax : 0.016;
+  }
+
   sync(
     simState: ReadonlySimState,
     alpha: number,
@@ -715,6 +742,7 @@ export class InstancePools {
     frameDtSec?: number,
     deliveryChildCache?: DeliveryChildPlacementCache,
     goalSpectatorCache?: GoalSpectatorPlacementCache,
+    bagFullBlend?: number,
   ): void {
     const t = clamp(alpha, 0, 1);
     const elapsed = simState.elapsedSec;
@@ -937,6 +965,32 @@ export class InstancePools {
       : 0;
     this.lastPresentElapsedSec = elapsed;
 
+    const resolvedBagFull =
+      bagFullBlend !== undefined && Number.isFinite(bagFullBlend)
+        ? clamp(bagFullBlend, 0, 1)
+        : simState.maxCarryCapacity > 0 && simState.carriedCount >= simState.maxCarryCapacity
+          ? 1
+          : 0;
+    const activeLoot = 1 - resolvedBagFull;
+    this.presentAssets.uBagFull.value = resolvedBagFull;
+
+    const uOutW = this.presentOutlineMaterial.uniforms.uOutlineWidth;
+    const uOutMin = this.presentOutlineMaterial.uniforms.uMinClipOffset;
+    const uOutMax = this.presentOutlineMaterial.uniforms.uMaxClipOffset;
+    const uOutCol = this.presentOutlineMaterial.uniforms.uOutlineColor;
+    if (uOutW) uOutW.value = this.presentOutlineBaseWidth * activeLoot;
+    if (uOutMin) uOutMin.value = this.presentOutlineBaseMin * activeLoot;
+    if (uOutMax) uOutMax.value = this.presentOutlineBaseMax * activeLoot;
+    if (uOutCol?.value instanceof THREE.Color) {
+      uOutCol.value.copy(_presentOutlineBaseColor).lerp(_presentOutlineFrostColor, resolvedBagFull);
+    }
+
+    if (isInitialOrReset) {
+      this.presentSpinTimeSec = elapsed;
+    } else if (!simState.paused && glowDt > 0) {
+      this.presentSpinTimeSec += glowDt * activeLoot;
+    }
+
     const targetWind = computeSlalomWindStrength(simState.activeWeather.windLateral);
     const rawDt =
       frameDtSec !== undefined && Number.isFinite(frameDtSec) && frameDtSec > 0
@@ -964,12 +1018,13 @@ export class InstancePools {
 
     const glowStrength = computeGoldenGlowStrength(simState.goldenGlowRemainingSec);
     this.presentAssets.uGoldenGlow.value = glowStrength;
-    if (glowStrength > 0 && !simState.paused) {
+    if (glowStrength > 0 && activeLoot > 0.001 && !simState.paused) {
       const spinDt = isInitialOrReset ? clamp(elapsed, 0, 2.0) : glowDt;
       if (spinDt > 0) {
         this.glowSpinOffsetRad =
-          (this.glowSpinOffsetRad + spinDt * PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC) % (Math.PI * 2);
-        this.glowRingSpinRad = (this.glowRingSpinRad + spinDt * 6.4) % (Math.PI * 2);
+          (this.glowSpinOffsetRad + spinDt * PRESENT_GOLDEN_GLOW_SPIN_RAD_PER_SEC * activeLoot) %
+          (Math.PI * 2);
+        this.glowRingSpinRad = (this.glowRingSpinRad + spinDt * 6.4 * activeLoot) % (Math.PI * 2);
       }
     }
 
@@ -980,16 +1035,44 @@ export class InstancePools {
 
     const fogDistM = simState.activeWeather.fogDistanceM;
     const presents = simState.entities.presents;
+    const pDeflected = presents.deflected;
+    const pPrevX = presents.prevPosX;
+    const pPrevY = presents.prevPosY;
+    const pPrevZ = presents.prevPosZ;
+    const pPrevSpin = presents.prevDeflectSpinRad;
+    const pSpin = presents.deflectSpinRad;
+    const pDeflectP = presents.deflectProgress;
+    const pAxisX = presents.deflectAxisX;
+    const pAxisZ = presents.deflectAxisZ;
     for (let i = 0; i < presents.count; i++) {
       if (presents.collected[i]! !== 0) continue;
       const def = getPresentDef(presents.defIds[i]!) ?? PRESENT_COMMON;
       const pool = this.presentPools[def.tier];
       const bobPhase = presents.bobPhase[i]!;
-      const px = presents.posX[i]!;
-      const py = presents.posY[i]!;
-      const pz = presents.posZ[i]!;
+      const isDeflected = pDeflected !== undefined && pDeflected[i] === 1;
+      const px =
+        isDeflected && pPrevX !== undefined
+          ? lerp(pPrevX[i]!, presents.posX[i]!, t)
+          : presents.posX[i]!;
+      const py =
+        isDeflected && pPrevY !== undefined
+          ? lerp(pPrevY[i]!, presents.posY[i]!, t)
+          : presents.posY[i]!;
+      const pz =
+        isDeflected && pPrevZ !== undefined
+          ? lerp(pPrevZ[i]!, presents.posZ[i]!, t)
+          : presents.posZ[i]!;
+      const deflectP = isDeflected && pDeflectP !== undefined ? pDeflectP[i]! : 0;
+      const deflectSpin =
+        isDeflected && pPrevSpin !== undefined && pSpin !== undefined
+          ? lerp(pPrevSpin[i]!, pSpin[i]!, t)
+          : 0;
+      const axisX = isDeflected && pAxisX !== undefined ? pAxisX[i]! : 0;
+      const axisZ = isDeflected && pAxisZ !== undefined ? pAxisZ[i]! : 1;
+
       const aheadDist = (px - skierPosX) * trailFwdX + (pz - skierPosZ) * trailFwdZ;
-      const presentGlowStrength = glowStrength > 0 && aheadDist >= -8.0 ? glowStrength : 0;
+      const presentGlowStrength =
+        activeLoot > 0.02 && glowStrength > 0 && aheadDist >= -8.0 ? glowStrength * activeLoot : 0;
 
       evaluatePresentWorldPose(
         def,
@@ -1000,12 +1083,17 @@ export class InstancePools {
         presents.normalY[i] ?? 1,
         presents.normalZ[i] ?? 0,
         bobPhase,
-        elapsed,
+        this.presentSpinTimeSec,
         _pos,
         _quat,
         _scale,
         presentGlowStrength,
         this.glowSpinOffsetRad,
+        resolvedBagFull,
+        deflectP,
+        deflectSpin,
+        axisX,
+        axisZ,
       );
 
       if (pool.count < pool.capacity) {
@@ -1017,7 +1105,9 @@ export class InstancePools {
       }
 
       const showGoldenAura = presentGlowStrength > 0.01;
-      if (def.effects.hasGoldenHalo || def.effects.hasRisingSparkles || showGoldenAura) {
+      const showDeluxeHalo = def.effects.hasGoldenHalo && activeLoot > 0.02;
+      const showDeluxeSparkles = def.effects.hasRisingSparkles && activeLoot > 0.02;
+      if (showDeluxeHalo || showDeluxeSparkles || showGoldenAura) {
         const metrics = PRESENT_VISUAL_METRICS[def.tier];
         const toCamX = _camPos.x - _pos.x;
         const toCamY = _camPos.y - (_pos.y + metrics.centerY);
@@ -1031,7 +1121,7 @@ export class InstancePools {
         const dirY = camDist > 1e-4 ? toCamY * invDist : 0;
         const dirZ = camDist > 1e-4 ? toCamZ * invDist : 1;
 
-        if (def.effects.hasGoldenHalo) {
+        if (showDeluxeHalo) {
           const boost = showGoldenAura ? 1 + 0.28 * presentGlowStrength : 1.0;
           if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
             const hIdx = this.presentDeluxeHalos.count++;
@@ -1044,7 +1134,8 @@ export class InstancePools {
             _scale.setScalar(hScale);
             _mat4.compose(_vfxPos, _camQuat, _scale);
             this.presentDeluxeHalos.mesh.setMatrixAt(hIdx, _mat4);
-            this.presentDeluxeHalos.alphaArray[hIdx] = Math.min(1, 0.38 * boost) * fogVis;
+            this.presentDeluxeHalos.alphaArray[hIdx] =
+              Math.min(1, 0.38 * boost) * activeLoot * fogVis;
           }
           if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
             const hIdx = this.presentDeluxeHalos.count++;
@@ -1057,7 +1148,8 @@ export class InstancePools {
             _scale.setScalar(cScale);
             _mat4.compose(_vfxPos, _camQuat, _scale);
             this.presentDeluxeHalos.mesh.setMatrixAt(hIdx, _mat4);
-            this.presentDeluxeHalos.alphaArray[hIdx] = Math.min(1, 0.62 * boost) * fogVis;
+            this.presentDeluxeHalos.alphaArray[hIdx] =
+              Math.min(1, 0.62 * boost) * activeLoot * fogVis;
           }
         } else if (showGoldenAura) {
           if (this.presentDeluxeHalos.count < this.presentDeluxeHalos.capacity) {
@@ -1102,15 +1194,17 @@ export class InstancePools {
           }
         }
 
-        const sparkleCount = def.effects.hasRisingSparkles
+        const sparkleCount = showDeluxeSparkles
           ? DELUXE_SPARKLES_PER_PRESENT
           : showGoldenAura
             ? GLOW_SPARKLES_STANDARD_COUNT
             : 0;
         if (sparkleCount > 0) {
-          const riseHeight = def.effects.hasRisingSparkles ? 2.15 : 0.75 + metrics.centerY;
-          const baseRadius = def.effects.hasRisingSparkles ? 0.44 : 0.42;
-          const alphaMul = def.effects.hasRisingSparkles ? 0.92 : 0.78 * presentGlowStrength;
+          const riseHeight = showDeluxeSparkles ? 2.15 : 0.75 + metrics.centerY;
+          const baseRadius = showDeluxeSparkles ? 0.44 : 0.42;
+          const alphaMul = showDeluxeSparkles
+            ? 0.92 * activeLoot
+            : 0.78 * presentGlowStrength;
           for (let k = 0; k < sparkleCount; k++) {
             if (this.presentDeluxeSparkles.count >= this.presentDeluxeSparkles.capacity) break;
             const sIdx = this.presentDeluxeSparkles.count++;
@@ -1138,13 +1232,16 @@ export class InstancePools {
       }
     }
 
+    const hidePresentOutlines = resolvedBagFull >= 0.96;
     for (let p = 0; p < this.presentPoolList.length; p++) {
       const pool = this.presentPoolList[p]!;
       pool.body.count = pool.count;
-      pool.outline.count = pool.count;
+      pool.outline.count = hidePresentOutlines ? 0 : pool.count;
       if (pool.count > 0) {
         markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
-        markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
+        if (pool.outline.count > 0) {
+          markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.outline.count * 16);
+        }
         markAttributeUploadRange(pool.glowAttr, 0, pool.count);
       }
     }

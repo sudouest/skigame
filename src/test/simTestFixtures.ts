@@ -313,6 +313,15 @@ function createEmptyPresentsPool(): PresentPoolView {
     normalZ: new Float32Array(0),
     bobPhase: new Float32Array(0),
     collected: new Uint8Array(0),
+    deflected: new Uint8Array(0),
+    prevPosX: new Float32Array(0),
+    prevPosY: new Float32Array(0),
+    prevPosZ: new Float32Array(0),
+    prevDeflectSpinRad: new Float32Array(0),
+    deflectSpinRad: new Float32Array(0),
+    deflectProgress: new Float32Array(0),
+    deflectAxisX: new Float32Array(0),
+    deflectAxisZ: new Float32Array(0),
   };
 }
 

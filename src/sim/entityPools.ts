@@ -201,6 +201,28 @@ export class PresentPool implements PresentPoolView {
   readonly normalZ: Float32Array;
   readonly bobPhase: Float32Array;
   readonly collected: Uint8Array;
+  readonly deflected: Uint8Array;
+  readonly prevPosX: Float32Array;
+  readonly prevPosY: Float32Array;
+  readonly prevPosZ: Float32Array;
+  readonly prevDeflectSpinRad: Float32Array;
+  readonly deflectSpinRad: Float32Array;
+  readonly deflectProgress: Float32Array;
+  readonly deflectAxisX: Float32Array;
+  readonly deflectAxisZ: Float32Array;
+
+  private readonly deflectStartX: Float32Array;
+  private readonly deflectStartY: Float32Array;
+  private readonly deflectStartZ: Float32Array;
+  private readonly deflectTargetX: Float32Array;
+  private readonly deflectTargetY: Float32Array;
+  private readonly deflectTargetZ: Float32Array;
+  private readonly deflectArcHeight: Float32Array;
+  private readonly deflectDurationSec: Float32Array;
+  private readonly deflectElapsedSec: Float32Array;
+  private readonly deflectSpinRate: Float32Array;
+  private anyDeflectActive = false;
+  private deflectPrevSyncNeeded = false;
   private readonly copySchema: PoolCopySchema;
 
   constructor(capacity = MAX_PRESENTS) {
@@ -215,11 +237,38 @@ export class PresentPool implements PresentPoolView {
     this.normalZ = new Float32Array(capacity);
     this.bobPhase = new Float32Array(capacity);
     this.collected = new Uint8Array(capacity);
+    this.deflected = new Uint8Array(capacity);
+    this.prevPosX = new Float32Array(capacity);
+    this.prevPosY = new Float32Array(capacity);
+    this.prevPosZ = new Float32Array(capacity);
+    this.prevDeflectSpinRad = new Float32Array(capacity);
+    this.deflectSpinRad = new Float32Array(capacity);
+    this.deflectProgress = new Float32Array(capacity);
+    this.deflectAxisX = new Float32Array(capacity);
+    this.deflectAxisZ = new Float32Array(capacity).fill(1);
+
+    this.deflectStartX = new Float32Array(capacity);
+    this.deflectStartY = new Float32Array(capacity);
+    this.deflectStartZ = new Float32Array(capacity);
+    this.deflectTargetX = new Float32Array(capacity);
+    this.deflectTargetY = new Float32Array(capacity);
+    this.deflectTargetZ = new Float32Array(capacity);
+    this.deflectArcHeight = new Float32Array(capacity);
+    this.deflectDurationSec = new Float32Array(capacity);
+    this.deflectElapsedSec = new Float32Array(capacity);
+    this.deflectSpinRate = new Float32Array(capacity);
     this.copySchema = {
       strings: [this.defIds],
       numeric: [
         this.segmentIds, this.posX, this.posY, this.posZ,
         this.normalX, this.normalY, this.normalZ, this.bobPhase, this.collected,
+        this.deflected, this.prevPosX, this.prevPosY, this.prevPosZ,
+        this.prevDeflectSpinRad, this.deflectSpinRad, this.deflectProgress,
+        this.deflectAxisX, this.deflectAxisZ,
+        this.deflectStartX, this.deflectStartY, this.deflectStartZ,
+        this.deflectTargetX, this.deflectTargetY, this.deflectTargetZ,
+        this.deflectArcHeight, this.deflectDurationSec, this.deflectElapsedSec,
+        this.deflectSpinRate,
       ],
     };
   }
@@ -242,12 +291,138 @@ export class PresentPool implements PresentPoolView {
     this.posX[i] = posX;
     this.posY[i] = posY;
     this.posZ[i] = posZ;
+    this.prevPosX[i] = posX;
+    this.prevPosY[i] = posY;
+    this.prevPosZ[i] = posZ;
     this.normalX[i] = normalX;
     this.normalY[i] = normalY;
     this.normalZ[i] = normalZ;
     this.bobPhase[i] = bobPhase;
     this.collected[i] = 0;
+    this.deflected[i] = 0;
+    this.prevDeflectSpinRad[i] = 0;
+    this.deflectSpinRad[i] = 0;
+    this.deflectProgress[i] = 0;
+    this.deflectAxisX[i] = 0;
+    this.deflectAxisZ[i] = 1;
+    this.deflectStartX[i] = posX;
+    this.deflectStartY[i] = posY;
+    this.deflectStartZ[i] = posZ;
+    this.deflectTargetX[i] = posX;
+    this.deflectTargetY[i] = posY;
+    this.deflectTargetZ[i] = posZ;
+    this.deflectArcHeight[i] = 0;
+    this.deflectDurationSec[i] = 0;
+    this.deflectElapsedSec[i] = 0;
+    this.deflectSpinRate[i] = 0;
     return i;
+  }
+
+  triggerDeflect(
+    idx: number,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    landNx: number,
+    landNy: number,
+    landNz: number,
+    arcHeight: number,
+    durationSec: number,
+    spinRate: number,
+  ): void {
+    if (idx < 0 || idx >= this.count) return;
+    const sx = this.posX[idx]!;
+    const sy = this.posY[idx]!;
+    const sz = this.posZ[idx]!;
+    const dx = targetX - sx;
+    const dz = targetZ - sz;
+    const hLen = Math.hypot(dx, dz);
+    const dirX = hLen > 1e-4 ? dx / hLen : 1;
+    const dirZ = hLen > 1e-4 ? dz / hLen : 0;
+
+    this.deflected[idx] = 1;
+    this.prevPosX[idx] = sx;
+    this.prevPosY[idx] = sy;
+    this.prevPosZ[idx] = sz;
+    this.deflectStartX[idx] = sx;
+    this.deflectStartY[idx] = sy;
+    this.deflectStartZ[idx] = sz;
+    this.deflectTargetX[idx] = targetX;
+    this.deflectTargetY[idx] = targetY;
+    this.deflectTargetZ[idx] = targetZ;
+    this.normalX[idx] = landNx;
+    this.normalY[idx] = landNy;
+    this.normalZ[idx] = landNz;
+    // Unit horizontal tumble axis perpendicular to kick direction
+    this.deflectAxisX[idx] = dirZ;
+    this.deflectAxisZ[idx] = -dirX;
+    this.deflectArcHeight[idx] = Math.max(0.15, arcHeight);
+    this.deflectDurationSec[idx] = Math.max(0.15, durationSec);
+    this.deflectElapsedSec[idx] = 0;
+    this.deflectSpinRate[idx] = spinRate;
+    this.prevDeflectSpinRad[idx] = 0;
+    this.deflectSpinRad[idx] = 0;
+    this.deflectProgress[idx] = 0.001;
+    this.anyDeflectActive = true;
+    this.deflectPrevSyncNeeded = true;
+  }
+
+  capturePrevious(): void {
+    if (!this.anyDeflectActive && !this.deflectPrevSyncNeeded) return;
+    for (let i = 0; i < this.count; i++) {
+      if (this.deflected[i] !== 1) continue;
+      this.prevPosX[i] = this.posX[i]!;
+      this.prevPosY[i] = this.posY[i]!;
+      this.prevPosZ[i] = this.posZ[i]!;
+      this.prevDeflectSpinRad[i] = this.deflectSpinRad[i]!;
+    }
+    if (!this.anyDeflectActive) {
+      this.deflectPrevSyncNeeded = false;
+    }
+  }
+
+  stepDeflections(dt: number): void {
+    if (!this.anyDeflectActive || dt <= 0) return;
+    let stillHopping = false;
+    for (let i = 0; i < this.count; i++) {
+      if (this.deflected[i] !== 1 || this.deflectProgress[i]! >= 1) continue;
+      const elapsed = this.deflectElapsedSec[i]! + dt;
+      this.deflectElapsedSec[i] = elapsed;
+      const dur = Math.max(0.15, this.deflectDurationSec[i]!);
+      const p = clamp(elapsed / dur, 0, 1);
+      const sx = this.deflectStartX[i]!;
+      const sy = this.deflectStartY[i]!;
+      const sz = this.deflectStartZ[i]!;
+      const tx = this.deflectTargetX[i]!;
+      const ty = this.deflectTargetY[i]!;
+      const tz = this.deflectTargetZ[i]!;
+
+      if (p >= 1) {
+        this.posX[i] = tx;
+        this.posY[i] = ty;
+        this.posZ[i] = tz;
+        this.deflectProgress[i] = 1;
+        this.deflectPrevSyncNeeded = true;
+        continue;
+      }
+
+      let lift = 0;
+      if (p <= 0.78) {
+        const sp = p / 0.78;
+        lift = 4 * this.deflectArcHeight[i]! * sp * (1 - sp);
+      } else {
+        const bp = (p - 0.78) / 0.22;
+        lift = 4 * (this.deflectArcHeight[i]! * 0.2) * bp * (1 - bp);
+      }
+      const hEase = 1 - (1 - p) * (1 - p);
+      this.posX[i] = sx + (tx - sx) * hEase;
+      this.posY[i] = sy + (ty - sy) * p + lift;
+      this.posZ[i] = sz + (tz - sz) * hEase;
+      this.deflectSpinRad[i] = this.deflectSpinRad[i]! + this.deflectSpinRate[i]! * dt;
+      this.deflectProgress[i] = p;
+      stillHopping = true;
+    }
+    this.anyDeflectActive = stillHopping;
   }
 
   pruneBySegment(segmentId: number): void {
@@ -256,10 +431,31 @@ export class PresentPool implements PresentPoolView {
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
     shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
+    shiftPoolXYZ(this.count, this.prevPosX, this.prevPosY, this.prevPosZ, dx, dy, dz);
+    shiftPoolXYZ(
+      this.count,
+      this.deflectStartX,
+      this.deflectStartY,
+      this.deflectStartZ,
+      dx,
+      dy,
+      dz,
+    );
+    shiftPoolXYZ(
+      this.count,
+      this.deflectTargetX,
+      this.deflectTargetY,
+      this.deflectTargetZ,
+      dx,
+      dy,
+      dz,
+    );
   }
 
   clear(): void {
     this.count = 0;
+    this.anyDeflectActive = false;
+    this.deflectPrevSyncNeeded = false;
   }
 }
 
@@ -1354,6 +1550,7 @@ export class EntityPools implements EntityPoolViews {
   readonly decks = new RideableDeckPool();
 
   capturePreviousPoses(): void {
+    this.presents.capturePrevious();
     this.tossedPresents.capturePrevious();
     this.creatures.capturePrevious();
     this.slalomGates.capturePreviousBends();

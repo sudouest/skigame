@@ -12,6 +12,7 @@ import type { ReadonlySimState, SimEvents } from '../../../sim/contracts';
 import { createStubEntityPools, createStubSimState } from '../../../test/simTestFixtures';
 import { BackpackStack } from '../backpackStack';
 import { createBillboardQuadGeometry } from '../billboardMaterial';
+import { CarveSprayVfx } from '../carveSprayVfx';
 import { ContactShadows } from '../contactShadows';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
@@ -446,7 +447,7 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     expect(presentAssets.deluxeToonMaterial.customProgramCacheKey()).toBe('present-rim-toon-v2');
     for (const tier of PRESENT_TIERS) {
       expect(presentAssets.trailMaterials[tier].customProgramCacheKey()).toBe(
-        'present-rim-toon-instanced-glow-v2',
+        'present-rim-toon-instanced-glow-v3',
       );
       expect(presentAssets.carriedMaterials[tier].customProgramCacheKey()).toBe(
         'present-rim-toon-v2',
@@ -503,8 +504,20 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     presentAssets.uGoldenGlow.value = 1.0;
     expect(baseShader.uniforms.uGoldenGlow!.value).toBe(1.0);
     expect(trailCommonShader.uniforms.uGoldenGlow!.value).toBe(1.0);
+    // Trail shader binds persistent uBagFull uniform with luminance-scaled frost wash; carried materials stay immune
+    expect(trailCommonShader.uniforms.uBagFull).toBe(presentAssets.uBagFull);
+    expect(trailCommonShader.fragmentShader).toContain('uniform float uBagFull;');
+    expect(trailCommonShader.fragmentShader).toContain('frostWash');
+    expect(trailCommonShader.fragmentShader).not.toContain('vec3(0.42, 0.52, 0.64)');
+    expect(carriedCommonShader.uniforms.uBagFull).toBeUndefined();
+    expect(carriedCommonShader.fragmentShader).not.toContain('uniform float uBagFull;');
     // Carried presents must never emit Golden Glow rim shader highlight
     expect(carriedCommonShader.uniforms.uGoldenGlow!.value).toBe(0);
+    presentAssets.uBagFull.value = 1.0;
+    const trailRestoredShader = compileRim(presentAssets.trailMaterials.deluxe, true, true);
+    expect(trailRestoredShader.uniforms.uBagFull).toBe(presentAssets.uBagFull);
+    expect(trailRestoredShader.uniforms.uBagFull!.value).toBe(1.0);
+    presentAssets.uBagFull.value = 0;
     expect(rareShader.uniforms.uPresentTime!.value).toBe(4.25);
     expect(deluxeShader.uniforms.uPresentTime!.value).toBe(4.25);
     expect(baseShaderRestored.uniforms.uGoldenGlow).toBe(presentAssets.uGoldenGlow);
@@ -997,6 +1010,199 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     expect(pLow.y).toBeGreaterThan(pRest.y);
     expect(pLow.distanceTo(pRest)).toBeLessThan(0.03);
     expect(qLow.angleTo(qRest)).toBeLessThan(0.15);
+
+    tracker.disposeAll();
+  }, 15_000);
+
+  it('mutes trail presents to frosted dormant state, hides present outlines, tracks deflection hops, and triggers backpack bump + snow puff', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const shared = createSharedToonMaterials(gfx);
+    const sharedOutlineMat = createSmoothOutlineMaterial(gfx);
+    const bbMat = new THREE.MeshBasicMaterial();
+    gfx.markAsCache(bbMat, 'TestBagFullBbMat');
+    const bbQuad = createBillboardQuadGeometry(gfx);
+    const assets = createProceduralMeshAssets(gfx);
+    const presentAssets = createPresentModelAssets(gfx, shared);
+    const pools = new InstancePools(
+      gfx,
+      shared,
+      sharedOutlineMat,
+      bbMat,
+      bbQuad,
+      assets,
+      undefined,
+      undefined,
+      undefined,
+      presentAssets,
+    );
+
+    const allIds = getAllPresents().map((p) => p.id);
+    const baseState = createPresentSimState(allIds, 2.0, 180);
+    const camera = new THREE.PerspectiveCamera(60, 1.5, 0.25, 500);
+    camera.position.set(0, 4, 6);
+    camera.lookAt(0, 1, -16);
+    camera.updateMatrixWorld();
+
+    // Non-full baseline keeps vibrant uBagFull = 0 and outlines enabled
+    const openState: ReadonlySimState = {
+      ...baseState,
+      goldenGlowRemainingSec: 5.0,
+      carriedCount: 3,
+      maxCarryCapacity: 12,
+    };
+    pools.sync(openState, 1.0, emptyScenery, camera, 1 / 60);
+    expect(presentAssets.uBagFull.value).toBe(0);
+    const deluxePool = pools.rootGroup.getObjectByName('PresentPool_deluxe') as THREE.InstancedMesh;
+    const deluxeOutline = pools.rootGroup.getObjectByName('PresentPool_deluxe_Outline') as THREE.InstancedMesh;
+    const haloPool = pools.rootGroup.getObjectByName('PresentDeluxeHaloPool') as THREE.InstancedMesh;
+    const sparklePool = pools.rootGroup.getObjectByName('PresentDeluxeSparklePool') as THREE.InstancedMesh;
+    const glowRingPool = pools.rootGroup.getObjectByName('PresentGlowRingPool') as THREE.InstancedMesh;
+    expect(deluxeOutline.count).toBe(1);
+    expect(haloPool.count).toBeGreaterThan(0);
+    expect(sparklePool.count).toBeGreaterThan(0);
+    expect(glowRingPool.count).toBeGreaterThan(0);
+    // Dedicated present outline material keeps rock/skier outline material untouched
+    expect(deluxeOutline.material).not.toBe(sharedOutlineMat);
+    const sharedWidthBefore = sharedOutlineMat.uniforms.uOutlineWidth!.value as number;
+
+    // Full bag: dormant settled pose, shrink ~0.86x, zero VFX, zero present outlines, zero shadow hover clearance
+    const fullState: ReadonlySimState = {
+      ...baseState,
+      goldenGlowRemainingSec: 5.0,
+      carriedCount: 12,
+      maxCarryCapacity: 12,
+    };
+    pools.sync(fullState, 1.0, emptyScenery, camera, 0, undefined, undefined, 1.0);
+    expect(presentAssets.uBagFull.value).toBe(1);
+    expect(sharedOutlineMat.uniforms.uOutlineWidth!.value).toBe(sharedWidthBefore);
+    expect(haloPool.count).toBe(0);
+    expect(sparklePool.count).toBe(0);
+    expect(glowRingPool.count).toBe(0);
+    for (const tier of PRESENT_TIERS) {
+      const pOutline = pools.rootGroup.getObjectByName(`PresentPool_${tier}_Outline`) as THREE.InstancedMesh;
+      expect(pOutline.count).toBe(0);
+    }
+
+    const m = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    deluxePool.getMatrixAt(0, m);
+    m.decompose(pos, quat, scl);
+    expect(scl.x).toBeCloseTo(0.86, 2);
+    expect(pos.y).toBeLessThan(0.05);
+
+    // ContactShadows uses 0 hover clearance when full
+    const shadows = new ContactShadows(gfx);
+    shadows.sync(fullState, 1.0, undefined, undefined, 1.0);
+    shadows.instancedMesh.getMatrixAt(1 + allIds.indexOf('gift_deluxe'), m);
+    m.decompose(pos, quat, scl);
+    expect(pos.y).toBeCloseTo(0.035, 2);
+
+    // Deflected mid-hop interpolation moves smoothly with alpha
+    const n = allIds.length;
+    const prevX = new Float32Array(n);
+    const currX = new Float32Array(n);
+    currX[0] = 2.0;
+    const deflected = new Uint8Array(n);
+    deflected[0] = 1;
+    const deflectProg = new Float32Array(n);
+    deflectProg[0] = 0.5;
+    const hopNormalX = new Float32Array(fullState.entities.presents.normalX);
+    const hopNormalY = new Float32Array(fullState.entities.presents.normalY);
+    const hopNormalZ = new Float32Array(fullState.entities.presents.normalZ);
+    hopNormalX[0] = 0;
+    hopNormalY[0] = 1;
+    hopNormalZ[0] = 0;
+    const hopState: ReadonlySimState = {
+      ...fullState,
+      entities: {
+        ...fullState.entities,
+        presents: {
+          ...fullState.entities.presents,
+          posX: currX,
+          prevPosX: prevX,
+          prevPosY: new Float32Array(n),
+          prevPosZ: new Float32Array(fullState.entities.presents.posZ),
+          normalX: hopNormalX,
+          normalY: hopNormalY,
+          normalZ: hopNormalZ,
+          deflected,
+          deflectProgress: deflectProg,
+          prevDeflectSpinRad: new Float32Array(n),
+          deflectSpinRad: new Float32Array(n).fill(1.0),
+          deflectAxisX: new Float32Array(n),
+          deflectAxisZ: new Float32Array(n).fill(1),
+        },
+      },
+    };
+    const commonPool = pools.rootGroup.getObjectByName('PresentPool_common') as THREE.InstancedMesh;
+    pools.sync(hopState, 0.5, emptyScenery, camera, 0, undefined, undefined, 1.0);
+    commonPool.getMatrixAt(0, m);
+    // Transformed center of mass must sit right at interpolated x = 1.0 while tilted mid-hop
+    const hopCom = new THREE.Vector3(0, PRESENT_VISUAL_METRICS.common.centerY, 0).applyMatrix4(m);
+    expect(hopCom.x).toBeCloseTo(1.0, 3);
+    expect(hopCom.y).toBeCloseTo(PRESENT_VISUAL_METRICS.common.centerY * 0.86, 3);
+    m.decompose(pos, quat, scl);
+    const hopUp = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
+    expect(Math.abs(hopUp.x)).toBeGreaterThan(0.3);
+
+    // BackpackStack full teeter + bump shudder + reset
+    const bpAnchor = new THREE.Group();
+    const backpack = new BackpackStack(gfx, shared, presentAssets, bpAnchor);
+    const bpIds = new Array<string>(12).fill('gift_common');
+    const bpBase: ReadonlySimState = {
+      ...fullState,
+      carriedCount: 12,
+      maxCarryCapacity: 12,
+      carriedPresentDefIds: bpIds,
+    };
+    backpack.sync(bpBase, 0);
+    const bpCommon = bpAnchor.getObjectByName('BackpackStack_common') as THREE.InstancedMesh;
+    const bpM0 = new THREE.Matrix4();
+    const bpM1 = new THREE.Matrix4();
+    bpCommon.getMatrixAt(10, bpM0);
+    backpack.triggerFullBump(1);
+    backpack.sync(bpBase, 1 / 60);
+    bpCommon.getMatrixAt(10, bpM1);
+    expect(bpM1.equals(bpM0)).toBe(false);
+    backpack.reset();
+
+    // CarveSprayVfx bump puff spawns cel-soft particles into existing pool
+    const spray = new CarveSprayVfx(gfx, scene);
+    spray.triggerPresentBumpPuff(0, 0, -10, 1, 0, 0);
+    spray.update(1 / 60, openState.currSkier, 'packed', 0, camera, 1);
+    expect(spray.instancedMesh.count).toBe(14);
+    spray.dispose();
+
+    // Full ThreeRenderer leak check after PRESENT_PICKUP_BLOCKED event
+    const sim = new SkiSimulation({ seed: 321, startStageId: 'sunny-blue' });
+    const eventBus = new EventBus<SimEvents>();
+    const renderer = new ThreeRenderer(null, eventBus, undefined, {
+      headless: true,
+      initialWidth: 640,
+      initialHeight: 360,
+    });
+    sim.setCarriedPresentsCountForQA(sim.getState().maxCarryCapacity);
+    eventBus.emit('PRESENT_PICKUP_BLOCKED', {
+      presentDefId: 'gift_classic',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -10,
+      skierX: 0,
+      skierY: 0,
+      skierZ: -9,
+      deflectDirX: 1,
+      deflectDirZ: -0.2,
+      carriedCount: sim.getState().maxCarryCapacity,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
+    renderer.dispose();
+    sim.dispose();
 
     tracker.disposeAll();
   }, 15_000);

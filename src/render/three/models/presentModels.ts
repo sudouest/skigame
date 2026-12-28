@@ -1386,8 +1386,10 @@ export interface PresentToonMaterialOptions {
   readonly rimIntensity: number;
   readonly uPresentTime: { value: number };
   readonly uGoldenGlow: { value: number };
+  readonly uBagFull?: { value: number };
   readonly label: string;
   readonly enablePerInstanceGlow?: boolean;
+  readonly enableBagFullMute?: boolean;
 }
 
 const PRESENT_RIM_VARIANT_SPECS = [
@@ -1408,12 +1410,15 @@ export function createPresentToonMaterial(
     rimIntensity,
     uPresentTime,
     uGoldenGlow,
+    uBagFull,
     label,
     enablePerInstanceGlow = false,
+    enableBagFullMute = false,
   } = opts;
   // Allocate persistent uniform wrappers outside onBeforeCompile so context-restore preserves live bindings.
   const uRimColor = { value: new THREE.Color(rimColorHex) };
   const uRimIntensity = { value: rimIntensity };
+  const resolvedBagFull = enableBagFullMute ? (uBagFull ?? { value: 0 }) : null;
 
   const mat = new THREE.MeshToonMaterial({
     color: 0xffffff,
@@ -1429,6 +1434,9 @@ export function createPresentToonMaterial(
     shader.uniforms.uRimIntensity = uRimIntensity;
     shader.uniforms.uPresentTime = uPresentTime;
     shader.uniforms.uGoldenGlow = uGoldenGlow;
+    if (resolvedBagFull) {
+      shader.uniforms.uBagFull = resolvedBagFull;
+    }
 
     if (enablePerInstanceGlow) {
       shader.vertexShader = shader.vertexShader
@@ -1445,16 +1453,34 @@ vGoldenGlow = aGoldenGlow;`,
         );
     }
 
+    const bagFullUniformGlsl = resolvedBagFull ? '\nuniform float uBagFull;' : '';
     const goldenGlowCommon = `uniform vec3 uBiomeTint;
 uniform float uBlizzardDim;
 uniform vec3 uRimColor;
 uniform float uRimIntensity;
 uniform float uPresentTime;
-uniform float uGoldenGlow;${enablePerInstanceGlow ? '\nvarying float vGoldenGlow;' : ''}`;
+uniform float uGoldenGlow;${bagFullUniformGlsl}${enablePerInstanceGlow ? '\nvarying float vGoldenGlow;' : ''}`;
+
+    const bagFullInitGlsl = resolvedBagFull
+      ? `float bagFull = clamp(uBagFull, 0.0, 1.0);
+float activeLoot = 1.0 - bagFull;`
+      : `float activeLoot = 1.0;`;
 
     const goldenGlowEval = enablePerInstanceGlow
-      ? `float goldenGlow = uGoldenGlow * clamp(vGoldenGlow, 0.0, 1.0);`
-      : `float goldenGlow = uGoldenGlow;`;
+      ? `float goldenGlow = uGoldenGlow * clamp(vGoldenGlow, 0.0, 1.0) * activeLoot;`
+      : `float goldenGlow = uGoldenGlow * activeLoot;`;
+
+    const bagFullMuteGlsl = resolvedBagFull
+      ? `
+if (bagFull > 0.001) {
+  float luma = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722));
+  vec3 desat = mix(outgoingLight, vec3(luma), 0.48 * bagFull);
+  // Luminance-scaled cool frost wash keeps 3-band cel shading intact and avoids glowing at midnight.
+  vec3 frostMul = mix(vec3(1.0), vec3(0.84, 0.94, 1.12), 0.65 * bagFull);
+  vec3 frostWash = vec3(luma) * vec3(0.76, 0.88, 1.08);
+  outgoingLight = mix(desat * frostMul, frostWash, 0.20 * bagFull);
+}`
+      : '';
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -1465,22 +1491,29 @@ ${goldenGlowCommon}`,
       .replace(
         '#include <opaque_fragment>',
         `outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
+${bagFullInitGlsl}
 float rimViewLen = length(vViewPosition);
 vec3 rimViewDir = rimViewLen > 1e-4 ? (vViewPosition / rimViewLen) : vec3(0.0, 0.0, 1.0);
 float rimInvNdv = clamp(1.0 - clamp(dot(normalize(normal), rimViewDir), 0.0, 1.0), 0.0, 1.0);
 float rimFresnel = rimInvNdv * rimInvNdv * rimInvNdv;
 float rimPulse = 0.88 + 0.12 * sin(uPresentTime * 2.8);
-outgoingLight += uRimColor * (rimFresnel * uRimIntensity * rimPulse);
+outgoingLight += uRimColor * (rimFresnel * uRimIntensity * rimPulse * activeLoot);
 ${goldenGlowEval}
 if (goldenGlow > 0.001) {
   float goldenPulse = 0.84 + 0.16 * sin(uPresentTime * 6.5);
   outgoingLight += vec3(1.0, 0.84, 0.28) * ((rimFresnel * 1.15 + 0.18) * goldenGlow * goldenPulse);
-}
+}${bagFullMuteGlsl}
 #include <opaque_fragment>`,
       );
   };
   mat.customProgramCacheKey = () =>
-    enablePerInstanceGlow ? 'present-rim-toon-instanced-glow-v2' : 'present-rim-toon-v2';
+    enablePerInstanceGlow
+      ? enableBagFullMute
+        ? 'present-rim-toon-instanced-glow-v3'
+        : 'present-rim-toon-instanced-glow-v2'
+      : enableBagFullMute
+        ? 'present-rim-toon-muted-v1'
+        : 'present-rim-toon-v2';
   gfx.markAsCache(mat, label);
   return mat;
 }
@@ -1538,6 +1571,7 @@ export interface PresentModelAssets {
   readonly glowRingTexture: THREE.DataTexture;
   readonly uPresentTime: { value: number };
   readonly uGoldenGlow: { value: number };
+  readonly uBagFull: { value: number };
   readonly baseToonMaterial: THREE.MeshToonMaterial;
   readonly rareToonMaterial: THREE.MeshToonMaterial;
   readonly deluxeToonMaterial: THREE.MeshToonMaterial;
@@ -1568,11 +1602,18 @@ export function evaluatePresentHoverClearance(
   bobPhase: number,
   elapsedSec: number,
   goldenGlowStrength = 0,
+  bagFullBlend = 0,
 ): number {
-  const safeGlow = Number.isFinite(goldenGlowStrength) ? clamp(goldenGlowStrength, 0, 1) : 0;
+  const safeBagFull = Number.isFinite(bagFullBlend) ? clamp(bagFullBlend, 0, 1) : 0;
+  const activeFactor = 1 - safeBagFull;
+  if (activeFactor <= 0) return 0;
+  const safeGlow =
+    (Number.isFinite(goldenGlowStrength) ? clamp(goldenGlowStrength, 0, 1) : 0) * activeFactor;
   const safeTime = Number.isFinite(elapsedSec) ? elapsedSec : 0;
   const safePhase = Number.isFinite(bobPhase) ? bobPhase : 0;
-  const baseBobY = def.motion.alignToSlope ? 0 : evaluatePresentBobY(def, safePhase, safeTime);
+  const baseBobY = def.motion.alignToSlope
+    ? 0
+    : evaluatePresentBobY(def, safePhase, safeTime) * activeFactor;
   const glowBobY =
     safeGlow > 0.001
       ? safeGlow *
@@ -1602,12 +1643,15 @@ export function createPresentModelAssets(
   const glowRingTexture = createPresentGlowRingTexture(gfx);
   const uPresentTime = { value: 0 };
   const uGoldenGlow = { value: 0 };
+  const uBagFull = { value: 0 };
 
   const uNoGlow = { value: 0 };
   const makeTierGroup = (
     prefix: string,
     glowUniform: { value: number },
     enablePerInstanceGlow: boolean,
+    bagFullUniform?: { value: number },
+    enableBagFullMute = false,
   ): {
     base: THREE.MeshToonMaterial;
     rare: THREE.MeshToonMaterial;
@@ -1624,8 +1668,10 @@ export function createPresentModelAssets(
         rimIntensity: spec.rimIntensity,
         uPresentTime,
         uGoldenGlow: glowUniform,
+        uBagFull: bagFullUniform,
         label: `Present${prefix}${spec.suffix}`,
         enablePerInstanceGlow,
+        enableBagFullMute,
       });
     }
     return {
@@ -1641,7 +1687,7 @@ export function createPresentModelAssets(
   };
 
   const sharedMats = makeTierGroup('', uGoldenGlow, false);
-  const trailMats = makeTierGroup('Trail', uGoldenGlow, true);
+  const trailMats = makeTierGroup('Trail', uGoldenGlow, true, uBagFull, true);
   const carriedMats = makeTierGroup('Carried', uNoGlow, false);
   const baseToonMaterial = sharedMats.base;
   const rareToonMaterial = sharedMats.rare;
@@ -1687,6 +1733,7 @@ export function createPresentModelAssets(
     glowRingTexture,
     uPresentTime,
     uGoldenGlow,
+    uBagFull,
     baseToonMaterial,
     rareToonMaterial,
     deluxeToonMaterial,
@@ -1723,10 +1770,28 @@ const _poseYawQuat = new THREE.Quaternion();
 const _poseRestQuat = new THREE.Quaternion();
 const _poseGlowQuat = new THREE.Quaternion();
 const _poseEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _poseTumbleAxis = new THREE.Vector3();
+const _poseTumbleQuat = new THREE.Quaternion();
+const _poseBaseQuat = new THREE.Quaternion();
+const _posePivotBase = new THREE.Vector3();
+const _posePivotRot = new THREE.Vector3();
+
+function computeSlopeNormalInto(nx: number, ny: number, nz: number, out: THREE.Vector3): void {
+  if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
+    out.set(nx, ny, nz);
+    const lenSq = out.lengthSq();
+    if (Number.isFinite(lenSq) && lenSq > 1e-6) {
+      out.multiplyScalar(1 / Math.sqrt(lenSq));
+      return;
+    }
+  }
+  out.set(0, 1, 0);
+}
 
 /**
  * Computes world transform `(outPos, outQuat, outScale)` for a world present and returns its
- * live hover clearance above the snow surface (0 for stationary Tier 1 parcels). Zero allocations.
+ * live hover clearance above the snow surface (0 for stationary Tier 1 parcels or dormant full-bag state).
+ * Zero allocations.
  */
 export function evaluatePresentWorldPose(
   def: PresentDef,
@@ -1743,70 +1808,119 @@ export function evaluatePresentWorldPose(
   outScale: THREE.Vector3,
   goldenGlowStrength = 0,
   glowSpinOffsetRad = 0,
+  bagFullBlend = 0,
+  deflectProgress = 0,
+  deflectSpinRad = 0,
+  deflectAxisX = 0,
+  deflectAxisZ = 1,
 ): number {
   const scale = def.visual.kind === 'procedural' && def.visual.scale ? def.visual.scale : 1.0;
   const safeGlow = Number.isFinite(goldenGlowStrength) ? clamp(goldenGlowStrength, 0, 1) : 0;
   const safeSpinOffset = Number.isFinite(glowSpinOffsetRad) ? glowSpinOffsetRad : 0;
   const safeTime = Number.isFinite(elapsedSec) ? elapsedSec : 0;
   const safePhase = Number.isFinite(bobPhase) ? bobPhase : 0;
+  const safeBagFull = Number.isFinite(bagFullBlend) ? clamp(bagFullBlend, 0, 1) : 0;
+  const activeFactor = 1 - safeBagFull;
+  const effectiveGlow = safeGlow * activeFactor;
+  const safeDeflectP = Number.isFinite(deflectProgress) ? clamp(deflectProgress, 0, 1) : 0;
+  const isHopping = safeDeflectP > 0 && safeDeflectP < 1;
+  const safeDeflectSpin = Number.isFinite(deflectSpinRad) ? deflectSpinRad : 0;
 
+  const dormantScale = lerp(1.0, 0.86, safeBagFull);
   const pulseFactor =
-    safeGlow > 0.001 ? 1 + 0.055 * safeGlow * Math.sin(safeTime * 6.0 + safePhase) : 1.0;
-  outScale.setScalar(scale * pulseFactor);
+    effectiveGlow > 0.001 ? 1 + 0.055 * effectiveGlow * Math.sin(safeTime * 6.0 + safePhase) : 1.0;
+  const finalScale = scale * pulseFactor * dormantScale;
+  outScale.setScalar(finalScale);
 
-  if (def.motion.alignToSlope) {
-    if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
-      _poseNormal.set(nx, ny, nz);
-      const lenSq = _poseNormal.lengthSq();
-      if (Number.isFinite(lenSq) && lenSq > 1e-6) {
-        _poseNormal.multiplyScalar(1 / Math.sqrt(lenSq));
-      } else {
-        _poseNormal.set(0, 1, 0);
-      }
-    } else {
-      _poseNormal.set(0, 1, 0);
-    }
-
+  const needSlopeNormal = def.motion.alignToSlope || safeBagFull > 0.001 || safeDeflectP > 0;
+  if (needSlopeNormal) {
+    computeSlopeNormalInto(nx, ny, nz, _poseNormal);
     if (_poseNormal.y < -0.999) {
       _poseTiltQuat.set(1, 0, 0, 0);
     } else {
       _poseTiltQuat.setFromUnitVectors(_poseUp, _poseNormal);
     }
-    _poseYawQuat.setFromAxisAngle(_poseYAxis, safePhase);
-    _poseRestQuat.copy(_poseTiltQuat).multiply(_poseYawQuat);
+  }
 
-    const sink = PRESENT_VISUAL_METRICS[def.tier].slopeSinkM * scale * (1 - safeGlow);
-    if (safeGlow <= 0.001) {
+  let bobY = 0;
+  if (def.motion.alignToSlope) {
+    _poseYawQuat.setFromAxisAngle(_poseYAxis, safePhase + safeDeflectSpin);
+    _poseRestQuat.copy(_poseTiltQuat).multiply(_poseYawQuat);
+    const sink = isHopping
+      ? 0
+      : PRESENT_VISUAL_METRICS[def.tier].slopeSinkM * scale * (1 - effectiveGlow);
+
+    if (effectiveGlow <= 0.001 || isHopping) {
       outQuat.copy(_poseRestQuat);
       outPos.set(
         px - _poseNormal.x * sink,
         py - _poseNormal.y * sink,
         pz - _poseNormal.z * sink,
       );
-      return 0;
+      bobY = 0;
+    } else {
+      bobY = evaluatePresentHoverClearance(def, safePhase, safeTime, safeGlow, safeBagFull);
+      _poseEuler.set(0, safePhase + safeSpinOffset + safeDeflectSpin, 0, 'YXZ');
+      _poseGlowQuat.setFromEuler(_poseEuler);
+      outQuat.slerpQuaternions(_poseRestQuat, _poseGlowQuat, effectiveGlow);
+      outPos.set(
+        px - _poseNormal.x * sink,
+        py - _poseNormal.y * sink + bobY,
+        pz - _poseNormal.z * sink,
+      );
     }
+  } else {
+    bobY = isHopping
+      ? 0
+      : evaluatePresentHoverClearance(def, safePhase, safeTime, safeGlow, safeBagFull);
+    const baseYaw =
+      def.motion.spinSpeedRad === 0
+        ? safePhase
+        : safeTime * def.motion.spinSpeedRad + safePhase;
+    const yaw = baseYaw + safeSpinOffset + safeDeflectSpin;
 
-    const glowBobY = evaluatePresentHoverClearance(def, safePhase, safeTime, safeGlow);
-    _poseEuler.set(0, safePhase + safeSpinOffset, 0, 'YXZ');
+    _poseEuler.set(0, yaw, 0, 'YXZ');
     _poseGlowQuat.setFromEuler(_poseEuler);
-    outQuat.slerpQuaternions(_poseRestQuat, _poseGlowQuat, safeGlow);
-    outPos.set(
-      px - _poseNormal.x * sink,
-      py - _poseNormal.y * sink + glowBobY,
-      pz - _poseNormal.z * sink,
-    );
-    return glowBobY;
+    if (safeBagFull > 0.001) {
+      _poseYawQuat.setFromAxisAngle(_poseYAxis, yaw);
+      _poseRestQuat.copy(_poseTiltQuat).multiply(_poseYawQuat);
+      outQuat.slerpQuaternions(_poseGlowQuat, _poseRestQuat, safeBagFull);
+      const sink = isHopping ? 0 : 0.03 * scale * safeBagFull;
+      outPos.set(
+        px - _poseNormal.x * sink,
+        py - _poseNormal.y * sink + bobY,
+        pz - _poseNormal.z * sink,
+      );
+    } else {
+      outQuat.copy(_poseGlowQuat);
+      outPos.set(px, py + bobY, pz);
+    }
   }
 
-  const bobY = evaluatePresentHoverClearance(def, safePhase, safeTime, safeGlow);
-  const baseYaw =
-    def.motion.spinSpeedRad === 0
-      ? safePhase
-      : safeTime * def.motion.spinSpeedRad + safePhase;
-  const yaw = baseYaw + safeSpinOffset;
+  if (isHopping) {
+    _poseTumbleAxis.set(
+      Number.isFinite(deflectAxisX) ? deflectAxisX : 0,
+      0,
+      Number.isFinite(deflectAxisZ) ? deflectAxisZ : 1,
+    );
+    const axisLenSq = _poseTumbleAxis.lengthSq();
+    if (axisLenSq > 1e-6) {
+      _poseTumbleAxis.multiplyScalar(1 / Math.sqrt(axisLenSq));
+    } else {
+      _poseTumbleAxis.set(0, 0, 1);
+    }
+    const tumbleAngle = Math.sin(safeDeflectP * Math.PI) * 0.72;
+    _poseBaseQuat.copy(outQuat);
+    _poseTumbleQuat.setFromAxisAngle(_poseTumbleAxis, tumbleAngle);
+    outQuat.copy(_poseTumbleQuat).multiply(_poseBaseQuat);
 
-  _poseEuler.set(0, yaw, 0, 'YXZ');
-  outQuat.setFromEuler(_poseEuler);
-  outPos.set(px, py + bobY, pz);
+    const comY = PRESENT_VISUAL_METRICS[def.tier].centerY * finalScale;
+    _posePivotBase.set(0, comY, 0).applyQuaternion(_poseBaseQuat);
+    _posePivotRot.set(0, comY, 0).applyQuaternion(outQuat);
+    outPos.x += _posePivotBase.x - _posePivotRot.x;
+    outPos.y += _posePivotBase.y - _posePivotRot.y;
+    outPos.z += _posePivotBase.z - _posePivotRot.z;
+  }
+
   return bobY;
 }
