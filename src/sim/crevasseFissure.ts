@@ -202,6 +202,35 @@ export function evaluateCrevasseLipsAtX(
 }
 
 /**
+ * Returns `true` when world XZ lies inside the crevasse cutout lips expanded by `lipPadM`.
+ * Zero-allocation; reuses module-private `lipsScratch`.
+ */
+export function isPointAtCrevasseCutout(
+  c: SpineCrevasseCutoutView,
+  wx: number,
+  wz: number,
+  lipPadM = 3.0,
+): boolean {
+  if (
+    wx < c.boundsMinX - lipPadM ||
+    wx > c.boundsMaxX + lipPadM ||
+    wz < c.boundsMinZ - lipPadM ||
+    wz > c.boundsMaxZ + lipPadM
+  ) {
+    return false;
+  }
+  const rx = wx - c.originX;
+  const rz = wz - c.originZ;
+  const dx = rx * c.rightX + rz * c.rightZ;
+  if (Math.abs(dx) >= c.lateralExtentM) {
+    return false;
+  }
+  const ds = rx * c.fwdX + rz * c.fwdZ;
+  evaluateCrevasseLipsAtX(c, dx, lipsScratch);
+  return ds >= lipsScratch.dsLead - lipPadM && ds <= lipsScratch.dsExit + lipPadM;
+}
+
+/**
  * Carves the deep V-throated, vertically fluted glacial crevasse fissure directly into
  * `baseTerrainY` across both the piste and flanking mountainsides (suppressed smoothly
  * across foreign sibling pistes via `foreignPisteW`).

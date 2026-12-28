@@ -93,6 +93,8 @@ export interface AirliftControllerDeps {
     speedRetention: number,
     tumbleDurationOverrideSec?: number,
   ) => void;
+  readonly isAtCrevasseChapterReplay?: (wx: number, wz: number) => boolean;
+  readonly triggerCrevasseChapterReplay?: () => void;
 }
 
 /**
@@ -115,6 +117,8 @@ export class AirliftController {
   private readonly findOverlappingStructure: AirliftControllerDeps['findOverlappingStructure'];
   private readonly nudgeClearOfNearbyHazards: AirliftControllerDeps['nudgeClearOfNearbyHazards'];
   private readonly triggerRescueWipeout: AirliftControllerDeps['triggerRescueWipeout'];
+  private readonly isAtCrevasseChapterReplay?: AirliftControllerDeps['isAtCrevasseChapterReplay'];
+  private readonly triggerCrevasseChapterReplay?: AirliftControllerDeps['triggerCrevasseChapterReplay'];
 
   private skierDef: SkierDef;
   private wipeoutRecoveryMode: 'local' | 'safeX' = 'local';
@@ -169,6 +173,8 @@ export class AirliftController {
     this.findOverlappingStructure = deps.findOverlappingStructure;
     this.nudgeClearOfNearbyHazards = deps.nudgeClearOfNearbyHazards;
     this.triggerRescueWipeout = deps.triggerRescueWipeout;
+    this.isAtCrevasseChapterReplay = deps.isAtCrevasseChapterReplay;
+    this.triggerCrevasseChapterReplay = deps.triggerCrevasseChapterReplay;
   }
 
   setSkierDef(skierDef: SkierDef): void {
@@ -197,6 +203,16 @@ export class AirliftController {
     return this.activeTumbleDurationOverrideSec;
   }
 
+  private tryTriggerCrevasseChapterReplay(wx: number, wz: number): boolean {
+    if (!this.isAtCrevasseChapterReplay?.(wx, wz)) {
+      return false;
+    }
+    this.resetTrapTimers();
+    this.resetAirliftState();
+    this.triggerCrevasseChapterReplay?.();
+    return true;
+  }
+
   onWipeoutStarted(
     recoveryMode: 'local' | 'safeX',
     tumbleDurationOverrideSec?: number,
@@ -204,7 +220,10 @@ export class AirliftController {
     this.wipeoutRecoveryMode = recoveryMode;
     this.activeTumbleDurationOverrideSec = tumbleDurationOverrideSec;
     if (recoveryMode === 'safeX') {
-      this.beginAirliftApproach(this.state.currSkier);
+      const curr = this.state.currSkier;
+      if (!this.tryTriggerCrevasseChapterReplay(curr.posX, curr.posZ)) {
+        this.beginAirliftApproach(curr);
+      }
     }
   }
 
@@ -354,6 +373,18 @@ export class AirliftController {
 
   stepWipeoutRecovery(dt: number): void {
     const curr = this.state.currSkier;
+    if (this.wipeoutRecoveryMode === 'local' && !this.state.airlift.active) {
+      const surf = this.state.surfaceSample;
+      const rr = this.gameplayTuning.recoveryAndRescue;
+      if (
+        surf.inChasmZone &&
+        surf.chasmWipeoutDepth > 0 &&
+        surf.macroY - curr.posY >= Math.min(rr.chasmEarlyWipeoutDropM, surf.chasmWipeoutDepth) &&
+        this.tryTriggerCrevasseChapterReplay(curr.posX, curr.posZ)
+      ) {
+        return;
+      }
+    }
     if (this.state.airlift.active && this.state.airlift.phase === 'approach') {
       this.stepAirliftApproach(dt, curr);
     }
@@ -1099,6 +1130,9 @@ export class AirliftController {
       postLocalNearStructure ||
       farOffPiste
     ) {
+      if (this.tryTriggerCrevasseChapterReplay(curr.posX, curr.posZ)) {
+        return;
+      }
       this.findSafeAirliftTarget(surface, this.targetScratch);
       this.startAirliftCarry(
         this.targetScratch.x,

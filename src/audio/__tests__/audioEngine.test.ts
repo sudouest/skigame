@@ -2078,6 +2078,42 @@ describe('AudioEngine', () => {
     h.audio.stopAllPreviews();
     expect(seqHorn.stopCalls).toBe(seqHornStops + 1);
     expect(seqAngels.stopCalls).toBe(seqAngelsStops + 1);
+
+    // 9. LEVEL_CREVASSE_FALL plays alpine_horn and preserves echo across crevasse world swap
+    h.advanceMs(2700);
+    const srcBeforeCrevHorn = h.ctx.bufferSources.length;
+    h.eventBus.emit('LEVEL_CREVASSE_FALL', {
+      levelNumber: 5,
+      attemptNumber: 1,
+      revertedScore: 250,
+    });
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeCrevHorn + 1);
+    const crevHornSrc = h.ctx.bufferSources[srcBeforeCrevHorn]!;
+    expect(crevHornSrc.buffer!.length).toBe(110250);
+    const crevHornStopsBeforeSwap = crevHornSrc.stopCalls;
+    const srcBeforeCrevAngels = h.ctx.bufferSources.length;
+    h.audio.sync(
+      {
+        ...baseState,
+        worldGeneration: 4,
+        campaign: {
+          ...baseState.campaign,
+          transition: {
+            ...baseState.campaign.transition,
+            active: true,
+            theme: 'whiteout_angels',
+            kind: 'crevasse',
+            phase: 'hold',
+            angelPhase: 'descending',
+          },
+        },
+      },
+      'playing',
+      1 / 60,
+    );
+    expect(crevHornSrc.stopCalls).toBe(crevHornStopsBeforeSwap);
+    expect(h.ctx.bufferSources.length).toBe(srcBeforeCrevAngels + 1);
+    expect(h.ctx.bufferSources[srcBeforeCrevAngels]!.buffer!.length).toBe(209475);
     h.audio.dispose();
 
     // Deferred previewTimeoutWhiteout waits for preload before playing non-synth sample

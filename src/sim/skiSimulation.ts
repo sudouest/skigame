@@ -49,6 +49,7 @@ import {
   type TrailWindowView,
 } from './contracts';
 import { CreatureSystem } from './creatureSystem';
+import { isPointAtCrevasseCutout } from './crevasseFissure';
 import { DaylightClockController } from './daylightClockController';
 import { DebugDrawBuffer } from './debugDrawBuffer';
 import { EntityPools, type PoolPruneKind } from './entityPools';
@@ -528,6 +529,12 @@ export class SkiSimulation {
           'safeX',
           tumbleDurationOverrideSec,
         );
+      },
+      isAtCrevasseChapterReplay: (wx, wz) => this.isCrevasseChapterReplayEligible(wx, wz),
+      triggerCrevasseChapterReplay: () => {
+        if (!this.levelTransition.isClosing() && !this.levelTransition.isHolding()) {
+          this.levelTransition.beginCrevasseReplay(this.campaignController, this.eventBus);
+        }
       },
     });
 
@@ -1219,7 +1226,9 @@ export class SkiSimulation {
     } else if (this.state.skierState === 'wipeout') {
       // Solid 3D wipeout tumble through Jolt (3D tangential gravity + tumble friction + solid deflection)
       this.physics.stepWipeout(dt, curr, this.physicsStepCtx);
-      this.airliftController.stepWipeoutRecovery(dt);
+      if (!this.levelTransition.isClosing()) {
+        this.airliftController.stepWipeoutRecovery(dt);
+      }
     } else if (this.state.skierState === 'airlift') {
       this.airliftController.stepAirliftCarry(dt);
     }
@@ -1622,8 +1631,42 @@ export class SkiSimulation {
     this.levelTransition.beginArrivalBanner(choice, transition, this.campaignController);
   }
 
+  private isCrevasseChapterReplayEligible(wx: number, wz: number): boolean {
+    if (
+      this.state.gameMode !== 'campaign' ||
+      !this.campaignController.state.active ||
+      this.campaignController.state.inGoalStage
+    ) {
+      return false;
+    }
+    return this.isPointAtActiveCrevasse(wx, wz);
+  }
+
+  private isPointAtActiveCrevasse(wx: number, wz: number): boolean {
+    const tw = this.trailWindow;
+    const lipPadM = 3.0;
+    if (tw.curr.crevasseCutout && isPointAtCrevasseCutout(tw.curr.crevasseCutout, wx, wz, lipPadM)) {
+      return true;
+    }
+    if (tw.prev?.crevasseCutout && isPointAtCrevasseCutout(tw.prev.crevasseCutout, wx, wz, lipPadM)) {
+      return true;
+    }
+    if (tw.nextLeft?.crevasseCutout && isPointAtCrevasseCutout(tw.nextLeft.crevasseCutout, wx, wz, lipPadM)) {
+      return true;
+    }
+    if (tw.nextCenter?.crevasseCutout && isPointAtCrevasseCutout(tw.nextCenter.crevasseCutout, wx, wz, lipPadM)) {
+      return true;
+    }
+    if (tw.nextRight?.crevasseCutout && isPointAtCrevasseCutout(tw.nextRight.crevasseCutout, wx, wz, lipPadM)) {
+      return true;
+    }
+    return false;
+  }
+
   private executePendingWorldSwap(): void {
-    const retry = this.campaignController.prepareTimeoutRetry(true);
+    const replayKind: 'timeout' | 'crevasse' =
+      this.levelTransition.getKind() === 'crevasse' ? 'crevasse' : 'timeout';
+    const retry = this.campaignController.prepareRestart(replayKind, true);
     this.rebuildWorldInPlace({
       runSeed: retry.levelSeed,
       startStageId: retry.levelDef.startStageId,
@@ -1659,7 +1702,7 @@ export class SkiSimulation {
     );
 
     this.campaignController.setTransitionContext(
-      'timeout',
+      replayKind,
       'whiteout_angels',
       'angels',
       retry.levelDef.levelNumber,
@@ -1681,7 +1724,7 @@ export class SkiSimulation {
       retry.levelDef.levelNumber,
       retry.levelDef.name,
       this.campaignController.state.attemptNumber,
-      'timeout',
+      replayKind,
     );
   }
 

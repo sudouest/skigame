@@ -55,6 +55,11 @@ export class LevelTransitionController {
     attemptNumber: 1,
     revertedScore: 0,
   };
+  private readonly evLevelCrevasseFall = {
+    levelNumber: 1,
+    attemptNumber: 1,
+    revertedScore: 0,
+  };
   private readonly evGoalGateEntered: {
     choice: 'next' | 'replay' | 'restart';
     fromLevel: number;
@@ -95,7 +100,9 @@ export class LevelTransitionController {
   }
 
   getTimeoutClosingIntent(): PlayerIntent | null {
-    return this.phase === 'closing' && this.kind === 'timeout' ? this.intentScratch : null;
+    return this.phase === 'closing' && (this.kind === 'timeout' || this.kind === 'crevasse')
+      ? this.intentScratch
+      : null;
   }
 
   getAngelCameraWeight(campaignController: CampaignController): number {
@@ -133,17 +140,39 @@ export class LevelTransitionController {
     campaignController: CampaignController,
     eventBus: EventBus<SimEventMap>,
   ): void {
+    this.beginWhiteoutReplay('timeout', campaignController, eventBus);
+  }
+
+  beginCrevasseReplay(
+    campaignController: CampaignController,
+    eventBus: EventBus<SimEventMap>,
+  ): void {
+    this.beginWhiteoutReplay('crevasse', campaignController, eventBus);
+  }
+
+  private beginWhiteoutReplay(
+    kind: 'timeout' | 'crevasse',
+    campaignController: CampaignController,
+    eventBus: EventBus<SimEventMap>,
+  ): void {
     const c = campaignController.state;
     const snap = campaignController.getSnapshot();
     const nextAttempt = Math.max(1, c.attemptNumber) + 1;
 
-    this.evLevelTimedOut.levelNumber = c.levelNumber;
-    this.evLevelTimedOut.attemptNumber = c.attemptNumber;
-    this.evLevelTimedOut.revertedScore = snap.score;
-    eventBus.emit('LEVEL_TIMED_OUT', this.evLevelTimedOut);
+    if (kind === 'timeout') {
+      this.evLevelTimedOut.levelNumber = c.levelNumber;
+      this.evLevelTimedOut.attemptNumber = c.attemptNumber;
+      this.evLevelTimedOut.revertedScore = snap.score;
+      eventBus.emit('LEVEL_TIMED_OUT', this.evLevelTimedOut);
+    } else {
+      this.evLevelCrevasseFall.levelNumber = c.levelNumber;
+      this.evLevelCrevasseFall.attemptNumber = c.attemptNumber;
+      this.evLevelCrevasseFall.revertedScore = snap.score;
+      eventBus.emit('LEVEL_CREVASSE_FALL', this.evLevelCrevasseFall);
+    }
 
     this.phase = 'closing';
-    this.kind = 'timeout';
+    this.kind = kind;
     this.theme = 'whiteout_angels';
     this.elapsedSec = 0;
     this.closingSec = LEVEL_TRANSITION_TUNING.timeoutClosingSec;
@@ -162,7 +191,7 @@ export class LevelTransitionController {
     this.intentScratch.brakeAmount = 0.55;
 
     campaignController.setTransitionContext(
-      'timeout',
+      kind,
       'whiteout_angels',
       'whiteout',
       c.levelNumber,

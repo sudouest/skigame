@@ -861,7 +861,7 @@ export function createInactiveAirliftState(): AirliftState {
 }
 
 export type GameMode = 'campaign' | 'endless' | 'sunset';
-export type LevelStartReason = 'start' | 'next' | 'replay' | 'restart' | 'timeout' | 'qa';
+export type LevelStartReason = 'start' | 'next' | 'replay' | 'restart' | 'timeout' | 'crevasse' | 'qa';
 
 export interface CampaignTreeConfig {
   readonly levelNumber: number;
@@ -889,7 +889,8 @@ export type LevelTransitionKind =
   | 'replay'
   | 'restart'
   | 'endless'
-  | 'timeout';
+  | 'timeout'
+  | 'crevasse';
 
 export interface LevelTransitionState {
   readonly active: boolean;
@@ -1160,6 +1161,11 @@ export interface SimEventMap {
     readonly enteredEndless: boolean;
   };
   LEVEL_TIMED_OUT: {
+    readonly levelNumber: number;
+    readonly attemptNumber: number;
+    readonly revertedScore: number;
+  };
+  LEVEL_CREVASSE_FALL: {
     readonly levelNumber: number;
     readonly attemptNumber: number;
     readonly revertedScore: number;

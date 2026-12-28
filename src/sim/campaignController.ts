@@ -426,7 +426,10 @@ export class CampaignController {
     return true;
   }
 
-  prepareRestart(reason: 'timeout' | 'replay', preserveTransition = false): CampaignStartResult {
+  prepareRestart(
+    reason: 'timeout' | 'crevasse' | 'replay',
+    preserveTransition = false,
+  ): CampaignStartResult {
     const nextAttempt = Math.max(1, this.state.attemptNumber) + 1;
     const carried: LevelStartSnapshot = {
       score: this.snapshot.score,

@@ -288,6 +288,49 @@ describe('LevelTransitionController', () => {
     expect(campaign.state.transition.whiteoutDaylight).toBe(0);
   });
 
+  it('runs whiteout-and-angels replay lifecycle for crevasse wipeouts with LEVEL_CREVASSE_FALL', () => {
+    const campaign = new CampaignController();
+    campaign.startLevel(99, 5, 'next', { score: 400, deliveredTotal: 3, goldenPickupsTotal: 1 });
+    const bus = new EventBus<SimEventMap>();
+    const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
+    const timedOutEvents: Array<SimEventMap['LEVEL_TIMED_OUT']> = [];
+    bus.on('LEVEL_CREVASSE_FALL', (ev) => crevasseEvents.push(ev));
+    bus.on('LEVEL_TIMED_OUT', (ev) => timedOutEvents.push(ev));
+
+    const ctrl = new LevelTransitionController();
+    ctrl.beginCrevasseReplay(campaign, bus);
+
+    expect(crevasseEvents).toHaveLength(1);
+    expect(timedOutEvents).toHaveLength(0);
+    expect(crevasseEvents[0]).toEqual({
+      levelNumber: 5,
+      attemptNumber: 1,
+      revertedScore: 400,
+    });
+    expect(ctrl.getKind()).toBe('crevasse');
+    expect(ctrl.isClosing()).toBe(true);
+    expect(ctrl.blocksStartPushOff()).toBe(true);
+    expect(ctrl.getTimeoutClosingIntent()?.brake).toBe(true);
+    expect(campaign.state.transition.kind).toBe('crevasse');
+    expect(campaign.state.transition.theme).toBe('whiteout_angels');
+    expect(campaign.state.transition.attemptNumber).toBe(2);
+
+    const onSwap = vi.fn();
+    expect(ctrl.stepClosing(LEVEL_TRANSITION_TUNING.timeoutClosingSec + 0.01, campaign, onSwap)).toBe(true);
+    expect(onSwap).toHaveBeenCalledTimes(1);
+    expect(ctrl.getPhase()).toBe('hold');
+    expect(campaign.state.transition.angelPhase).toBe('descending');
+
+    ctrl.stepHold(LEVEL_TRANSITION_TUNING.timeoutHoldSec + 0.01, campaign);
+    expect(ctrl.getPhase()).toBe('opening');
+    ctrl.stepOpening(LEVEL_TRANSITION_TUNING.timeoutOpeningSec + 0.01, campaign);
+    expect(ctrl.getPhase()).toBe('awaiting_push_off');
+    expect(ctrl.blocksStartPushOff()).toBe(false);
+    expect(ctrl.beginDismissIfAwaiting(campaign)).toBe(true);
+    ctrl.stepDismissing(LEVEL_TRANSITION_TUNING.timeoutDismissSec + 0.01, campaign);
+    expect(ctrl.getPhase()).toBe('none');
+  });
+
   it('deduplicates seamless goal gates and emits GOAL_GATE_ENTERED for next, replay, restart, and finale endless', () => {
     const campaign = new CampaignController();
     const bus = new EventBus<SimEventMap>();

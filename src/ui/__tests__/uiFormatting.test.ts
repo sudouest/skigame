@@ -6,7 +6,7 @@ import { LEVEL_TRANSITION_TUNING, getCampaignLevelDef } from '../../content/camp
 import { getAllSkiers, getSelectableSkiers } from '../../content/characters';
 import { createInactiveLevelTransitionState } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
-import { BOTTOM_MESSAGE_PRESENTATIONS } from '../bottomMessageMotion';
+import { BOTTOM_MESSAGE_PRESENTATIONS, getTransitionMessageId } from '../bottomMessageMotion';
 import {
   buildControlsHelpModel,
   buildStorybookControlsCards,
@@ -805,6 +805,26 @@ describe('UI formatting & architectural isolation', () => {
         snapshotScore: 1250,
       }),
     ).toEqual(expectedTimeoutCopy);
+
+    const expectedCrevasseCopy = {
+      kicker: 'INTO THE CREVASSE',
+      title: 'Chapter 3 · Sunlit Valley',
+      subtitle: 'Replaying chapter · Try 2 · Score 1,250',
+    };
+    const crevasseState = {
+      ...base,
+      kind: 'crevasse' as const,
+      stage: 'whiteout' as const,
+      levelNumber: 3,
+      levelName: 'Sunlit Valley',
+      attemptNumber: 2,
+      snapshotScore: 1250,
+    };
+    expect(getTransitionMessageId(crevasseState)).toBe('timeout');
+    expect(formatLevelTransitionCopy(crevasseState)).toEqual(expectedCrevasseCopy);
+    expect(formatLevelTransitionCopy({ ...crevasseState, stage: 'angels' })).toEqual(
+      expectedCrevasseCopy,
+    );
 
     expect(formatLevelTransitionCopy({ ...base, kind: 'endless', stage: 'banner' })).toEqual({
       kicker: 'STORY COMPLETE',

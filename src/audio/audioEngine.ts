@@ -314,6 +314,16 @@ export class AudioEngine {
           this.timeoutSoundPreset,
         );
       }),
+      eventBus.on('LEVEL_CREVASSE_FALL', () => {
+        if (!this.canPlayGameplayCue()) return;
+        if (!this.tryAcquireVoice('timeout_whiteout')) return;
+        this.sfxSynth.playTimeoutWhiteout(
+          this.currentTimeSec(),
+          this.soundVolumes.timeout_whiteout,
+          this.sampleBank,
+          this.timeoutSoundPreset,
+        );
+      }),
     );
   }
 
@@ -878,7 +888,9 @@ export class AudioEngine {
     if (this.hasSyncedState && simState.worldGeneration !== this.lastWorldGeneration) {
       const tr = simState.campaign.transition;
       const isTimeoutWorldSwap =
-        tr.active && tr.theme === 'whiteout_angels' && tr.kind === 'timeout';
+        tr.active &&
+        tr.theme === 'whiteout_angels' &&
+        (tr.kind === 'timeout' || tr.kind === 'crevasse');
       if (isTimeoutWorldSwap) {
         this.resetForTimeoutWorldSwap(simState);
       } else {

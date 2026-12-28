@@ -151,6 +151,7 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
 export function getTransitionMessageId(tr: LevelTransitionState): BottomMessageId {
   switch (tr.kind) {
     case 'timeout':
+    case 'crevasse':
       return 'timeout';
     case 'replay':
       return 'banner_replay';

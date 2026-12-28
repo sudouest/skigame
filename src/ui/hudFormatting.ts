@@ -242,6 +242,12 @@ export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionC
         title: tr.levelName ? `Chapter ${levelNum} · ${tr.levelName}` : `Chapter ${levelNum}`,
         subtitle: `Back to first light · Try ${attempt} · Score ${formatScore(tr.snapshotScore)}`,
       };
+    case 'crevasse':
+      return {
+        kicker: 'INTO THE CREVASSE',
+        title: tr.levelName ? `Chapter ${levelNum} · ${tr.levelName}` : `Chapter ${levelNum}`,
+        subtitle: `Replaying chapter · Try ${attempt} · Score ${formatScore(tr.snapshotScore)}`,
+      };
     case 'endless':
       return {
         kicker: 'STORY COMPLETE',

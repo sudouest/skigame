@@ -1906,4 +1906,198 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       sim.dispose();
     }
   });
+
+  it('replays the chapter with whiteout_angels on Campaign crevasse wipeout while keeping side-chasm airlift', () => {
+    // 1. Find a deterministic Campaign Level 8 seed whose first playable segment has a crevasse
+    let crevasseSeed = -1;
+    let sideChasmSeed = -1;
+    for (let seed = 1; seed <= 80 && (crevasseSeed < 0 || sideChasmSeed < 0); seed++) {
+      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
+      try {
+        const nextL = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
+        if (nextL) {
+          if (crevasseSeed < 0 && nextL.crevasseCutout !== undefined) {
+            crevasseSeed = seed;
+          } else if (
+            sideChasmSeed < 0 &&
+            nextL.crevasseCutout === undefined &&
+            nextL.stageId === 'icy-black'
+          ) {
+            sideChasmSeed = seed;
+          }
+        }
+      } finally {
+        probe.dispose();
+      }
+    }
+    expect(crevasseSeed).toBeGreaterThan(0);
+    expect(sideChasmSeed).toBeGreaterThan(0);
+
+    // 2. Crevasse wipeout in Campaign triggers whiteout_angels replay (zero helicopter airlift)
+    const sim = new SkiSimulation({ seed: crevasseSeed, gameMode: 'campaign', campaignLevel: 8 });
+    try {
+      const st = sim.getState();
+      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft!;
+      const cc = crevSeg.crevasseCutout!;
+      const wipeouts: string[] = [];
+      const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
+      const timedOutEvents: Array<SimEventMap['LEVEL_TIMED_OUT']> = [];
+      const startedEvents: Array<SimEventMap['LEVEL_STARTED']> = [];
+      sim.eventBus.on('PLAYER_WIPEOUT', (ev) => wipeouts.push(ev.hazardId));
+      sim.eventBus.on('LEVEL_CREVASSE_FALL', (ev) => crevasseEvents.push(ev));
+      sim.eventBus.on('LEVEL_TIMED_OUT', (ev) => timedOutEvents.push(ev));
+      sim.eventBus.on('LEVEL_STARTED', (ev) => startedEvents.push(ev));
+
+      const startScore = st.campaign.levelStartScore;
+      sim.setLevelScoreForQA(450, 3);
+      expect(st.score).toBe(startScore + 450);
+
+      // Advance progression onto the crevasse segment and drop cleanly into the fissure off-bridge/ramp
+      const anchorX = Number.isFinite(cc.bridgeOffsetX)
+        ? cc.bridgeOffsetX
+        : Number.isFinite(cc.jumpX)
+          ? cc.jumpX
+          : 0;
+      const lat =
+        anchorX >= 0
+          ? Math.max(-cc.pisteHalfWidth + 2, anchorX - 7)
+          : Math.min(cc.pisteHalfWidth - 2, anchorX + 7);
+      const wx = cc.originX + lat * cc.rightX;
+      const wz = cc.originZ + lat * cc.rightZ;
+      const samp = sim.sampleSurface(wx, wz, crevSeg.id, crevSeg.length * 0.5);
+      expect(samp.inChasmZone).toBe(true);
+      expect(samp.chasmWipeoutDepth).toBeGreaterThan(0);
+
+      const internal = st as unknown as {
+        currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+        surfaceSample: ReturnType<typeof sim.sampleSurface>;
+      };
+      (sim as unknown as { awaitingStartPushOff: boolean }).awaitingStartPushOff = false;
+      internal.currSkier.posX = wx;
+      internal.currSkier.posZ = wz;
+      internal.currSkier.posY =
+        Math.min(samp.macroY, samp.nearestSpineY) - (samp.chasmWipeoutDepth + 1.5);
+      internal.currSkier.velX = 0;
+      internal.currSkier.velY = -5;
+      internal.currSkier.velZ = 0;
+      internal.surfaceSample.segmentId = crevSeg.id;
+      internal.surfaceSample.s = samp.s;
+      internal.surfaceSample.inChasmZone = samp.inChasmZone;
+      internal.surfaceSample.chasmWipeoutDepth = samp.chasmWipeoutDepth;
+      internal.surfaceSample.macroY = samp.macroY;
+      internal.surfaceSample.nearestSpineY = samp.nearestSpineY;
+
+      const phasesSeen = new Set<string>();
+      const intent = createMutablePlayerIntent();
+      for (let t = 0; t < 360; t++) {
+        sim.savePreviousPoses();
+        sim.step(FIXED_DT, intent);
+        expect(st.airlift.active).toBe(false);
+        if (st.campaign.transition.active) {
+          phasesSeen.add(st.campaign.transition.phase);
+          expect(st.campaign.transition.theme).toBe('whiteout_angels');
+          expect(st.campaign.transition.kind).toBe('crevasse');
+        }
+        if (st.campaign.transition.phase === 'awaiting_push_off') {
+          break;
+        }
+      }
+
+      expect(wipeouts).toEqual(['chasm_fall']);
+      expect(crevasseEvents).toHaveLength(1);
+      expect(timedOutEvents).toHaveLength(0);
+      expect(phasesSeen.has('closing')).toBe(true);
+      expect(phasesSeen.has('hold')).toBe(true);
+      expect(phasesSeen.has('opening')).toBe(true);
+      expect(phasesSeen.has('awaiting_push_off')).toBe(true);
+      expect(st.campaign.attemptNumber).toBe(2);
+      expect(st.score).toBe(startScore);
+      expect(startedEvents).toHaveLength(1);
+      expect(startedEvents[0]!.reason).toBe('crevasse');
+      expect(st.skierState).toBe('skiing');
+      expect(st.pushOff.ready).toBe(true);
+
+      // Pushing off exits awaiting_push_off and resumes skiing cleanly
+      intent.pushOff = true;
+      intent.pushOffPower = 0.75;
+      sim.savePreviousPoses();
+      sim.step(FIXED_DT, intent);
+      expect(st.pushOff.ready).toBe(false);
+      expect(st.skierState).toBe('skiing');
+      expect(st.airlift.active).toBe(false);
+    } finally {
+      sim.dispose();
+    }
+
+    // 3. Regular side-chasm fall outside any crevasse in Campaign STILL triggers helicopter airlift
+    const sideSim = new SkiSimulation({
+      seed: sideChasmSeed,
+      gameMode: 'campaign',
+      campaignLevel: 8,
+    });
+    try {
+      const st = sideSim.getState();
+      const seg = st.trailWindow.nextLeft!;
+      const frame = createSpineFrameOut();
+      let found = false;
+      let cx = 0;
+      let cz = 0;
+      let cs = sideSim.sampleSurface(0, 0);
+      for (let s = 40; s <= Math.min(220, seg.length - 40) && !found; s += 20) {
+        seg.sampleSpineFrame(s, frame);
+        const rx = Math.cos(frame.yawRad);
+        const rz = -Math.sin(frame.yawRad);
+        for (let off = 24; off <= 56; off += 8) {
+          const qx = frame.posX + rx * (frame.halfWidth + off);
+          const qz = frame.posZ + rz * (frame.halfWidth + off);
+          const q = sideSim.sampleSurface(qx, qz, seg.id, s);
+          if (q.inChasmZone && q.chasmWipeoutDepth > 0 && q.macroY - q.groundY >= q.chasmWipeoutDepth + 3) {
+            cx = qx;
+            cz = qz;
+            cs = q;
+            found = true;
+            break;
+          }
+        }
+      }
+      expect(found).toBe(true);
+
+      const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
+      sideSim.eventBus.on('LEVEL_CREVASSE_FALL', (ev) => crevasseEvents.push(ev));
+
+      const internal = st as unknown as {
+        currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number };
+        surfaceSample: ReturnType<typeof sideSim.sampleSurface>;
+      };
+      (sideSim as unknown as { awaitingStartPushOff: boolean }).awaitingStartPushOff = false;
+      internal.currSkier.posX = cx;
+      internal.currSkier.posZ = cz;
+      internal.currSkier.posY =
+        Math.min(cs.macroY, cs.nearestSpineY) - (cs.chasmWipeoutDepth + 1.0);
+      internal.currSkier.velX = 0;
+      internal.currSkier.velY = -5;
+      internal.currSkier.velZ = 0;
+      internal.surfaceSample.segmentId = seg.id;
+      internal.surfaceSample.s = cs.s;
+      internal.surfaceSample.inChasmZone = cs.inChasmZone;
+      internal.surfaceSample.chasmWipeoutDepth = cs.chasmWipeoutDepth;
+      internal.surfaceSample.macroY = cs.macroY;
+      internal.surfaceSample.nearestSpineY = cs.nearestSpineY;
+
+      let sawAirlift = false;
+      const intent = createMutablePlayerIntent();
+      for (let t = 0; t < 120; t++) {
+        sideSim.savePreviousPoses();
+        sideSim.step(FIXED_DT, intent);
+        if (st.airlift.active) {
+          sawAirlift = true;
+          break;
+        }
+      }
+      expect(sawAirlift).toBe(true);
+      expect(crevasseEvents).toHaveLength(0);
+    } finally {
+      sideSim.dispose();
+    }
+  });
 });
