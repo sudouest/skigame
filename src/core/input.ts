@@ -331,6 +331,10 @@ export class InputManager {
     return this.tilt.requiresExplicitPermission;
   }
 
+  get tiltPermissionGestureBlocked(): boolean {
+    return this.tilt.lastPermissionWasGestureError;
+  }
+
   enableTilt(): Promise<TiltControlStatus> {
     return this.tilt.enable();
   }

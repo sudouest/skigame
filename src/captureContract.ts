@@ -81,6 +81,7 @@ export interface CaptureScenarioInput {
   readonly devPanelOpen?: boolean;
   readonly debugDraw?: boolean;
   readonly telemetryVisible?: boolean;
+  readonly fpsDisplayVisible?: boolean;
   readonly clockElapsedRatio?: number;
   readonly blizzardEnabled?: boolean;
   readonly hideHud?: boolean;

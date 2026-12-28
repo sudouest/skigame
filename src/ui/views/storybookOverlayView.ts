@@ -111,6 +111,10 @@ export class StorybookOverlayView {
 
   private bannerTapCount = 0;
   private lastBannerTapMs = 0;
+  private bannerTouchPointerId: number | null = null;
+  private bannerTouchStartX = 0;
+  private bannerTouchStartY = 0;
+  private suppressBannerClickUntilMs = 0;
   private helpOpen = false;
   private helpOrigin: 'start' | 'paused' = 'start';
   private coverActivated = false;
@@ -269,8 +273,7 @@ export class StorybookOverlayView {
     this.callbacks.onStartEndless?.();
   };
 
-  private readonly onBannerClick = (): void => {
-    if (this.disposed || typeof this.callbacks.onToggleDevMode !== 'function') return;
+  private recordBannerTap(): void {
     const now = nowMs();
     this.bannerTapCount =
       this.bannerTapCount > 0 && now - this.lastBannerTapMs <= DEV_UNLOCK_TAP_MAX_GAP_MS
@@ -280,8 +283,57 @@ export class StorybookOverlayView {
     if (this.bannerTapCount >= DEV_UNLOCK_TAP_COUNT) {
       this.bannerTapCount = 0;
       this.lastBannerTapMs = 0;
-      this.callbacks.onToggleDevMode();
+      this.callbacks.onToggleDevMode?.();
     }
+  }
+
+  private readonly onBannerPointerDown = (ev?: {
+    pointerId?: number;
+    pointerType?: string;
+    clientX?: number;
+    clientY?: number;
+  }): void => {
+    if (this.disposed || !ev || ev.pointerType !== 'touch') return;
+    const pid = ev.pointerId ?? 0;
+    if (this.bannerTouchPointerId !== null && this.bannerTouchPointerId !== pid) {
+      this.bannerTouchPointerId = null;
+      return;
+    }
+    this.bannerTouchPointerId = pid;
+    this.bannerTouchStartX = typeof ev.clientX === 'number' ? ev.clientX : 0;
+    this.bannerTouchStartY = typeof ev.clientY === 'number' ? ev.clientY : 0;
+  };
+
+  private readonly onBannerPointerUp = (ev?: {
+    pointerId?: number;
+    pointerType?: string;
+    clientX?: number;
+    clientY?: number;
+  }): void => {
+    if (!ev || ev.pointerType !== 'touch') return;
+    const pid = ev.pointerId ?? 0;
+    if (this.bannerTouchPointerId === null || pid !== this.bannerTouchPointerId) return;
+    const dx = (typeof ev.clientX === 'number' ? ev.clientX : this.bannerTouchStartX) - this.bannerTouchStartX;
+    const dy = (typeof ev.clientY === 'number' ? ev.clientY : this.bannerTouchStartY) - this.bannerTouchStartY;
+    this.bannerTouchPointerId = null;
+    if (this.disposed || typeof this.callbacks.onToggleDevMode !== 'function') return;
+    if (Math.hypot(dx, dy) >= 24) return;
+    if (nowMs() < this.suppressBookClickUntilMs) return;
+    this.suppressBannerClickUntilMs = nowMs() + 450;
+    this.recordBannerTap();
+  };
+
+  private readonly onBannerPointerCancel = (): void => {
+    this.bannerTouchPointerId = null;
+  };
+
+  private readonly onBannerClick = (): void => {
+    if (this.disposed || typeof this.callbacks.onToggleDevMode !== 'function') return;
+    if (nowMs() < this.suppressBannerClickUntilMs) {
+      this.suppressBannerClickUntilMs = 0;
+      return;
+    }
+    this.recordBannerTap();
   };
 
   constructor(
@@ -356,6 +408,9 @@ export class StorybookOverlayView {
     this.modalBannerEl = createEl(doc, 'div', 'sg-modal-banner');
     if (typeof callbacks.onToggleDevMode === 'function') {
       this.modalBannerEl.addEventListener('click', this.onBannerClick);
+      this.modalBannerEl.addEventListener('pointerdown', this.onBannerPointerDown as EventListener);
+      this.modalBannerEl.addEventListener('pointerup', this.onBannerPointerUp as EventListener);
+      this.modalBannerEl.addEventListener('pointercancel', this.onBannerPointerCancel as EventListener);
     }
     const bannerArtWrap = createEl(doc, 'div', 'sg-banner-art-wrap');
     bannerArtWrap.append(
@@ -593,6 +648,8 @@ export class StorybookOverlayView {
   resetBannerTaps(): void {
     this.bannerTapCount = 0;
     this.lastBannerTapMs = 0;
+    this.bannerTouchPointerId = null;
+    this.suppressBannerClickUntilMs = 0;
   }
 
   triggerOpenBook(source: BookOpenSource = 'pointer'): void {
@@ -898,6 +955,9 @@ export class StorybookOverlayView {
     this.endlessStartBtn.removeEventListener('click', this.onEndlessStartClick);
     if (typeof this.callbacks.onToggleDevMode === 'function') {
       this.modalBannerEl.removeEventListener('click', this.onBannerClick);
+      this.modalBannerEl.removeEventListener('pointerdown', this.onBannerPointerDown as EventListener);
+      this.modalBannerEl.removeEventListener('pointerup', this.onBannerPointerUp as EventListener);
+      this.modalBannerEl.removeEventListener('pointercancel', this.onBannerPointerCancel as EventListener);
     }
   }
 

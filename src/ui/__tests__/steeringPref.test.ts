@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { InputEventTarget, TiltControlStatus } from '../../core/input';
 import type { DeviceInputCapabilities } from '../hudFormatting';
 import {
+  AutoTiltController,
   TILT_PREF_STORAGE_KEY,
   readSavedSteeringPref,
   resolveAutoSteeringMode,
@@ -221,5 +223,251 @@ describe('steeringPref persistence & auto selection', () => {
         openSource: 'pointer',
       }),
     ).toBe('standard');
+  });
+});
+
+function createMockGestureTarget() {
+  const listeners = new Map<string, Set<(ev: unknown) => void>>();
+  const target: InputEventTarget & {
+    dispatch(type: string, ev?: unknown): void;
+    listenerCount(type: string): number;
+  } = {
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatch(type: string, ev?: unknown) {
+      for (const fn of Array.from(listeners.get(type) ?? [])) {
+        fn(ev);
+      }
+    },
+    listenerCount(type: string) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+  return target;
+}
+
+describe('AutoTiltController', () => {
+  it('retries on touchend when initial swipe pointerup loses user gesture without saving standard', async () => {
+    const gestureTarget = createMockGestureTarget();
+    let tiltEnabled = false;
+    let tiltStatus: TiltControlStatus = 'inactive';
+    let gestureBlocked = false;
+    const onPersistStandard = vi.fn();
+    const disableTilt = vi.fn(() => {
+      tiltEnabled = false;
+      tiltStatus = 'inactive';
+      gestureBlocked = false;
+    });
+    const enableTilt = vi
+      .fn<() => Promise<TiltControlStatus>>()
+      .mockImplementationOnce(async () => {
+        tiltStatus = 'denied';
+        gestureBlocked = true;
+        return 'denied';
+      })
+      .mockImplementationOnce(async () => {
+        tiltEnabled = true;
+        tiltStatus = 'waiting';
+        gestureBlocked = false;
+        return 'waiting';
+      });
+
+    const controller = new AutoTiltController({
+      capabilities: phoneCaps,
+      getSavedPref: () => 'auto',
+      onPersistStandard,
+      isTiltEnabled: () => tiltEnabled,
+      getTiltStatus: () => tiltStatus,
+      isPermissionGestureBlocked: () => gestureBlocked,
+      enableTilt,
+      disableTilt,
+      gestureTarget,
+    });
+
+    controller.attemptOnOpenBook('pointer');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(enableTilt).toHaveBeenCalledTimes(1);
+    expect(onPersistStandard).not.toHaveBeenCalled();
+    expect(disableTilt).toHaveBeenCalledTimes(1);
+    expect(controller.isRetryPending).toBe(true);
+    expect(gestureTarget.listenerCount('touchend')).toBe(1);
+    expect(gestureTarget.listenerCount('click')).toBe(1);
+
+    gestureTarget.dispatch('touchend');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(enableTilt).toHaveBeenCalledTimes(2);
+    expect(tiltEnabled).toBe(true);
+    expect(controller.isRetryPending).toBe(false);
+    expect(gestureTarget.listenerCount('touchend')).toBe(0);
+    expect(gestureTarget.listenerCount('click')).toBe(0);
+    controller.dispose();
+  });
+
+  it('falls back to the next valid click when touchend is also gesture-blocked and ignores settings/dev-dock clicks', async () => {
+    const gestureTarget = createMockGestureTarget();
+    let tiltEnabled = false;
+    let tiltStatus: TiltControlStatus = 'inactive';
+    let gestureBlocked = false;
+    const onPersistStandard = vi.fn();
+    const disableTilt = vi.fn(() => {
+      tiltEnabled = false;
+      tiltStatus = 'inactive';
+      gestureBlocked = false;
+    });
+    const enableTilt = vi
+      .fn<() => Promise<TiltControlStatus>>()
+      .mockImplementationOnce(async () => {
+        tiltStatus = 'denied';
+        gestureBlocked = true;
+        return 'denied';
+      })
+      .mockImplementationOnce(async () => {
+        tiltStatus = 'denied';
+        gestureBlocked = true;
+        return 'denied';
+      })
+      .mockImplementationOnce(async () => {
+        tiltEnabled = true;
+        tiltStatus = 'waiting';
+        gestureBlocked = false;
+        return 'waiting';
+      });
+
+    const controller = new AutoTiltController({
+      capabilities: phoneCaps,
+      getSavedPref: () => 'auto',
+      onPersistStandard,
+      isTiltEnabled: () => tiltEnabled,
+      getTiltStatus: () => tiltStatus,
+      isPermissionGestureBlocked: () => gestureBlocked,
+      enableTilt,
+      disableTilt,
+      gestureTarget,
+      shouldIgnoreClickTarget: (t) =>
+        Boolean((t as { ignored?: boolean } | undefined)?.ignored),
+    });
+
+    controller.attemptOnOpenBook('pointer');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    gestureTarget.dispatch('touchend');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(enableTilt).toHaveBeenCalledTimes(2);
+    expect(controller.isRetryPending).toBe(true);
+    expect(gestureTarget.listenerCount('touchend')).toBe(0);
+    expect(gestureTarget.listenerCount('click')).toBe(1);
+
+    // Ignored click inside settings/dev-dock does not consume retry
+    gestureTarget.dispatch('click', { target: { ignored: true } });
+    expect(enableTilt).toHaveBeenCalledTimes(2);
+    expect(controller.isRetryPending).toBe(true);
+
+    // Next valid click activates tilt
+    gestureTarget.dispatch('click', { target: { ignored: false } });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(enableTilt).toHaveBeenCalledTimes(3);
+    expect(onPersistStandard).not.toHaveBeenCalled();
+    expect(tiltEnabled).toBe(true);
+    expect(controller.isRetryPending).toBe(false);
+    expect(gestureTarget.listenerCount('click')).toBe(0);
+    controller.dispose();
+  });
+
+  it('persists standard and disarms retries on explicit user denial', async () => {
+    const gestureTarget = createMockGestureTarget();
+    let tiltStatus: TiltControlStatus = 'inactive';
+    const onPersistStandard = vi.fn();
+    const disableTilt = vi.fn(() => {
+      tiltStatus = 'inactive';
+    });
+    const enableTilt = vi.fn<() => Promise<TiltControlStatus>>(async () => {
+      tiltStatus = 'denied';
+      return 'denied';
+    });
+
+    const controller = new AutoTiltController({
+      capabilities: phoneCaps,
+      getSavedPref: () => 'auto',
+      onPersistStandard,
+      isTiltEnabled: () => false,
+      getTiltStatus: () => tiltStatus,
+      isPermissionGestureBlocked: () => false,
+      enableTilt,
+      disableTilt,
+      gestureTarget,
+    });
+
+    controller.attemptOnOpenBook('pointer');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onPersistStandard).toHaveBeenCalledTimes(1);
+    expect(disableTilt).toHaveBeenCalledTimes(1);
+    expect(controller.isAutoActivated).toBe(false);
+    expect(controller.isRetryPending).toBe(false);
+    expect(gestureTarget.listenerCount('touchend')).toBe(0);
+    expect(gestureTarget.listenerCount('click')).toBe(0);
+    controller.dispose();
+  });
+
+  it('cleans up retry listeners on cancelAutoTilt, reset, and dispose', async () => {
+    const gestureTarget = createMockGestureTarget();
+    const createController = () =>
+      new AutoTiltController({
+        capabilities: phoneCaps,
+        getSavedPref: () => 'auto',
+        onPersistStandard: vi.fn(),
+        isTiltEnabled: () => false,
+        getTiltStatus: () => 'inactive',
+        isPermissionGestureBlocked: () => true,
+        enableTilt: async () => 'denied',
+        disableTilt: vi.fn(),
+        gestureTarget,
+      });
+
+    const c1 = createController();
+    c1.attemptOnOpenBook('pointer');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(gestureTarget.listenerCount('touchend')).toBe(1);
+    expect(gestureTarget.listenerCount('click')).toBe(1);
+    c1.cancelAutoTilt();
+    expect(gestureTarget.listenerCount('touchend')).toBe(0);
+    expect(gestureTarget.listenerCount('click')).toBe(0);
+
+    c1.reset();
+    c1.attemptOnOpenBook('pointer');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(gestureTarget.listenerCount('click')).toBe(1);
+    c1.reset();
+    expect(gestureTarget.listenerCount('touchend')).toBe(0);
+    expect(gestureTarget.listenerCount('click')).toBe(0);
+
+    c1.attemptOnOpenBook('pointer');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(gestureTarget.listenerCount('click')).toBe(1);
+    c1.dispose();
+    expect(gestureTarget.listenerCount('touchend')).toBe(0);
+    expect(gestureTarget.listenerCount('click')).toBe(0);
   });
 });

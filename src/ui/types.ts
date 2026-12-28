@@ -123,6 +123,8 @@ export interface GameUIUpdateData {
   readonly hasSteered: boolean;
   readonly debugDrawEnabled: boolean;
   readonly telemetryVisible: boolean;
+  readonly fpsDisplayVisible?: boolean;
+  readonly displayFps?: number;
   readonly muted?: boolean;
   readonly tiltEnabled: boolean;
   readonly tiltStatus: TiltControlStatus;

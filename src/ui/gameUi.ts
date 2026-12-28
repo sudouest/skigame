@@ -18,6 +18,7 @@ import { BagFullCalloutView } from './views/bagFullCalloutView';
 import { BookmarkCardView } from './views/bookmarkCardView';
 import { BottomMessageViews } from './views/bottomMessageViews';
 import { DeliveryPopupPool } from './views/deliveryPopupPool';
+import { FpsBadgeView } from './views/fpsBadgeView';
 import { SettingsDialogView } from './views/settingsDialogView';
 import { StorybookOverlayView } from './views/storybookOverlayView';
 import { TelemetryPanelView } from './views/telemetryPanelView';
@@ -45,6 +46,7 @@ export class GameUI {
   private readonly bagFullCallout: BagFullCalloutView;
   private readonly wipeoutBanner: WipeoutBannerView;
   private readonly bottomMessages: BottomMessageViews;
+  private readonly fpsBadge: FpsBadgeView;
   private readonly telemetryPanel: TelemetryPanelView;
   private readonly storybookView: StorybookOverlayView;
   private readonly bookmarkView: BookmarkCardView;
@@ -148,6 +150,7 @@ export class GameUI {
     this.bagFullCallout = new BagFullCalloutView(doc, prefersReducedMotion);
     this.wipeoutBanner = new WipeoutBannerView(doc);
     this.bottomMessages = new BottomMessageViews(doc, capabilities, prefersReducedMotion);
+    this.fpsBadge = new FpsBadgeView(doc);
     this.telemetryPanel = new TelemetryPanelView(doc);
 
     this.toastEl = doc.createElement('div');
@@ -223,6 +226,7 @@ export class GameUI {
       this.wipeoutBanner.el,
       this.bottomMessages.transitionVeilEl,
       this.bottomMessages.bottomStackEl,
+      this.fpsBadge.el,
       this.telemetryPanel.el,
       this.bookmarkView.pauseScrimEl,
       this.overlayEl,
@@ -384,6 +388,7 @@ export class GameUI {
       }
     }
 
+    this.fpsBadge.update(Boolean(data.fpsDisplayVisible), data.displayFps ?? data.profiler.fps);
     this.telemetryPanel.update(data);
     this.updateOverlay(data);
   }

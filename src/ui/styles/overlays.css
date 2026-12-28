@@ -85,12 +85,12 @@
 
 .sg-cover-back-tab {
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 8px;
+  left: 10px;
   z-index: 8;
-  width: 68px;
-  height: 54px;
-  padding: 0;
+  width: 64px;
+  height: 44px;
+  padding: 4px;
   border: none;
   border-radius: 10px;
   background: transparent;
@@ -101,13 +101,15 @@
   justify-content: center;
   cursor: pointer;
   appearance: none;
+  box-sizing: border-box;
   touch-action: manipulation;
+  filter: drop-shadow(0 2px 3px rgba(74, 42, 16, 0.22));
   transition: transform 0.14s ease, filter 0.14s ease;
 }
 
 .sg-cover-back-tab:hover {
-  filter: brightness(1.06) drop-shadow(0 2px 4px rgba(78, 52, 31, 0.25));
-  transform: translateX(-1px);
+  filter: brightness(1.06) drop-shadow(0 3px 5px rgba(74, 42, 16, 0.3));
+  transform: translateX(-2px);
 }
 
 .sg-cover-back-tab:active { transform: translate(-2px, 1px) scale(0.96); }
@@ -869,7 +871,7 @@
 
   .sg-help-page { padding: 16px 28px 18px; scroll-padding-top: 62px; overflow-y: auto; overflow-x: hidden; }
   .sg-help-banner-wrap { padding-inline: 72px; }
-  .sg-cover-back-tab { top: 2px; left: 2px; width: 74px; height: 58px; padding: 0; }
+  .sg-cover-back-tab { top: 12px; left: 14px; width: 78px; height: 46px; padding: 4px; }
 
   .sg-help-panels {
     display: grid;
@@ -933,7 +935,7 @@
     height: min(94dvh, 420px);
   }
 
-  .sg-cover-back-tab { width: 52px; height: 42px; }
+  .sg-cover-back-tab { top: 6px; left: 6px; width: 52px; height: 40px; padding: 3px; }
   .sg-menu-page, .sg-help-page { padding: 10px 18px 12px 58px; scroll-padding-top: 46px; overflow-y: auto; }
   .sg-help-page { padding-top: 14px; }
   .sg-help-banner-wrap { padding-inline: 12px; }

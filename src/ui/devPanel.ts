@@ -104,6 +104,7 @@ export interface DevPanelCallbacks {
   onSelectStage(stageId: string): void;
   onSelectStageFlow(flow: TrailForkMode): void;
   onSetAutoTimerEnabled(enabled: boolean): void;
+  onSetFpsDisplayEnabled?(enabled: boolean): void;
   onSetTimeScale(scale: number): void;
   onStepSingleTick(): void;
   onSelectFeature?(featureId: QaFeaturePresetId): void;
@@ -122,6 +123,7 @@ export interface DevPanelUpdateData {
   readonly selectedStageId: string;
   readonly stageFlow: TrailForkMode;
   readonly autoTimerEnabled: boolean;
+  readonly fpsDisplayEnabled?: boolean;
   readonly timeScale: number;
   readonly campaignLevel?: number;
   readonly selectedFeatureId?: QaFeaturePresetId;
@@ -145,6 +147,7 @@ export class DevPanel {
   private readonly stageSelect: HTMLSelectElement;
   private readonly flowButtons: SegmentedButtonHandle<TrailForkMode>[];
   private readonly timerSwitchBtn: HTMLButtonElement;
+  private readonly fpsSwitchBtn: HTMLButtonElement | null = null;
   private readonly speedButtons: SegmentedButtonHandle<number>[];
   private readonly stepBtn: HTMLButtonElement;
   private readonly resetSavedBtn: HTMLButtonElement | null = null;
@@ -168,6 +171,8 @@ export class DevPanel {
   private lastStageFlow: TrailForkMode | '' = '';
   private autoTimerChecked = true;
   private lastAutoTimerEnabled: boolean | null = null;
+  private fpsDisplayChecked = false;
+  private lastFpsDisplayEnabled: boolean | null = null;
   private lastTimeScale = 1;
   private lastAppliedTimeScale: number | null = null;
   private lastNonZeroTimeScale = 1;
@@ -234,6 +239,11 @@ export class DevPanel {
   private readonly onTimerSwitchClick = (): void => {
     this.timerSwitchBtn.blur?.();
     this.callbacks.onSetAutoTimerEnabled(!this.autoTimerChecked);
+  };
+
+  private readonly onFpsSwitchClick = (): void => {
+    this.fpsSwitchBtn?.blur?.();
+    this.callbacks.onSetFpsDisplayEnabled?.(!this.fpsDisplayChecked);
   };
 
   private readonly onStepClick = (): void => {
@@ -486,6 +496,23 @@ export class DevPanel {
     timerToggleLine.append(createEl(doc, 'span', 'sg-dev-label', 'Auto Timer'), this.timerSwitchBtn);
     timerRow.append(timerToggleLine, createEl(doc, 'div', 'sg-dev-hint', 'Drag sun on top bar to set time'));
 
+    let fpsRow: HTMLDivElement | null = null;
+    if (typeof callbacks.onSetFpsDisplayEnabled === 'function') {
+      fpsRow = createEl(doc, 'div', 'sg-dev-row');
+      const fpsToggleLine = createEl(doc, 'div', 'sg-dev-toggle-row');
+      const fpsBtn = createBtn(doc, 'sg-dev-switch sg-dev-fps-switch', undefined, this.onFpsSwitchClick);
+      fpsBtn.dataset.checked = 'false';
+      setAttr(fpsBtn, 'role', 'switch');
+      setAttr(fpsBtn, 'aria-label', 'FPS Display');
+      setAttr(fpsBtn, 'aria-checked', 'false');
+      const fpsThumb = createEl(doc, 'span', 'sg-dev-switch-thumb');
+      setAttr(fpsThumb, 'aria-hidden', 'true');
+      fpsBtn.appendChild(fpsThumb);
+      fpsToggleLine.append(createEl(doc, 'span', 'sg-dev-label', 'FPS Display'), fpsBtn);
+      fpsRow.appendChild(fpsToggleLine);
+      this.fpsSwitchBtn = fpsBtn;
+    }
+
     const speedRow = createEl(doc, 'div', 'sg-dev-row');
     const speedControls = createEl(doc, 'div', 'sg-dev-speed-row');
     const speedSeg = createEl(doc, 'div', 'sg-dev-seg');
@@ -513,7 +540,9 @@ export class DevPanel {
     this.cardEl.appendChild(stageRow);
     if (featureRow) this.cardEl.appendChild(featureRow);
     if (camRow) this.cardEl.appendChild(camRow);
-    this.cardEl.append(flowRow, timerRow, speedRow);
+    this.cardEl.append(flowRow, timerRow);
+    if (fpsRow) this.cardEl.appendChild(fpsRow);
+    this.cardEl.appendChild(speedRow);
 
     if (typeof callbacks.onResetSavedState === 'function' || typeof callbacks.onDisableDevMode === 'function') {
       const footerEl = createEl(doc, 'div', 'sg-dev-footer');
@@ -624,6 +653,17 @@ export class DevPanel {
       setAttr(this.timerSwitchBtn, 'aria-checked', checkedStr);
     }
 
+    if (this.fpsSwitchBtn) {
+      const fpsEnabled = Boolean(data.fpsDisplayEnabled);
+      this.fpsDisplayChecked = fpsEnabled;
+      if (fpsEnabled !== this.lastFpsDisplayEnabled) {
+        this.lastFpsDisplayEnabled = fpsEnabled;
+        const checkedStr = String(fpsEnabled);
+        this.fpsSwitchBtn.dataset.checked = checkedStr;
+        setAttr(this.fpsSwitchBtn, 'aria-checked', checkedStr);
+      }
+    }
+
     if (timeScale !== this.lastAppliedTimeScale) {
       this.lastAppliedTimeScale = timeScale;
       for (let i = 0; i < this.speedButtons.length; i++) {
@@ -691,6 +731,7 @@ export class DevPanel {
     this.campaignSelect?.removeEventListener('change', this.onCampaignChange);
     this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
+    this.fpsSwitchBtn?.removeEventListener('click', this.onFpsSwitchClick);
     this.stepBtn.removeEventListener('click', this.onStepClick);
     this.resetSavedBtn?.removeEventListener('click', this.onResetSavedClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);

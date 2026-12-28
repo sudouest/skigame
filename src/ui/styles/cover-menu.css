@@ -487,8 +487,8 @@
   flex-shrink: 0;
 }
 
-.sg-banner-art-wrap { position: relative; width: 100%; }
-.sg-banner-backdrop { width: 100%; }
+.sg-banner-art-wrap { position: relative; width: 100%; pointer-events: none; }
+.sg-banner-backdrop { width: 100%; pointer-events: none; }
 .sg-banner-backdrop svg { filter: drop-shadow(0 2px 3px rgba(59, 35, 19, 0.22)); }
 
 .sg-modal-title {
@@ -507,6 +507,7 @@
   color: #3D2412;
   text-shadow: 0 1px 0 rgba(255, 252, 245, 0.8);
   white-space: nowrap;
+  pointer-events: none;
 }
 
 /* =====================================================================

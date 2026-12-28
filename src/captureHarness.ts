@@ -29,6 +29,7 @@ export interface CaptureHarnessDeps {
   getOverlayMode(): OverlayMode;
   setOverlayMode(mode: OverlayMode): void;
   setTelemetryVisible(visible: boolean): void;
+  setFpsDisplayVisible?(visible: boolean): void;
   setDevPanelForCapture(open: boolean): void;
   onEnterCaptureMode?(): void;
 }
@@ -240,6 +241,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         }
         sim.setDebugDrawEnabled(Boolean(spec.debugDraw));
         deps.setTelemetryVisible(Boolean(spec.telemetryVisible));
+        deps.setFpsDisplayVisible?.(Boolean(spec.fpsDisplayVisible));
       };
       applyAtmosphereAndFlags();
 

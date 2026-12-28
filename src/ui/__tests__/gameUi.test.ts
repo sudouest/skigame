@@ -6,6 +6,7 @@ import { SkiSimulation } from '../../sim/skiSimulation';
 import { createStubSimState } from '../../test/simTestFixtures';
 import { GameUI } from '../gameUi';
 import type { DeviceInputCapabilities } from '../hudFormatting';
+import { SVG_SPRITE_SHEET_HTML } from '../svgSpriteSheet';
 import { HUD_STYLES } from './loadHudStyles';
 import {
   createLeakCheckStatus,
@@ -2788,11 +2789,13 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     const sim = new SkiSimulation({ seed: 55, gameMode: 'campaign', campaignLevel: 1, eventBus });
 
     let openBookCalls = 0;
+    const openBookSources: Array<string | undefined> = [];
     let closeBookCalls = 0;
     const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
       onStart: () => {},
-      onOpenBook: () => {
+      onOpenBook: (source) => {
         openBookCalls++;
+        openBookSources.push(source);
       },
       onCloseBook: () => {
         closeBookCalls++;
@@ -2942,6 +2945,13 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     // Cover -> swipe left opens book
     swipe(280, 200, 120, 205);
     expect(openBookCalls).toBe(2);
+    expect(openBookSources).toEqual(['pointer', 'pointer']);
+
+    // Straight arrow back symbol has no pine-bough/berry ornamentation
+    const backSymMatch = SVG_SPRITE_SHEET_HTML.match(/<symbol id="sg-sym-cover-back"[\s\S]*?<\/symbol>/);
+    expect(backSymMatch).not.toBeNull();
+    expect(backSymMatch![0]).not.toContain('#467257');
+    expect(backSymMatch![0]).not.toContain('#B93B30');
 
     // Main menu: swipe ignored while Settings popover is open
     updateMode('start');

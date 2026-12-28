@@ -644,6 +644,32 @@
   display: block;
 }
 
+/* Compact FPS Badge (Opt-in via QA menu) */
+.sg-fps-badge {
+  position: absolute;
+  top: max(62px, calc(env(safe-area-inset-top) + 54px));
+  left: max(10px, calc(env(safe-area-inset-left) + 6px));
+  z-index: 30;
+  pointer-events: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 2px solid var(--sg-wood);
+  background: rgba(247, 238, 219, 0.92);
+  color: var(--sg-ink);
+  font-family: var(--sg-font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  box-shadow: var(--sg-shadow-chip);
+  white-space: nowrap;
+}
+
+.sg-fps-badge[data-tier='good'] { color: var(--sg-pine); }
+.sg-fps-badge[data-tier='warn'] { color: #9A5A12; }
+.sg-fps-badge[data-tier='low'] { color: var(--sg-vermilion); }
+
 /* Telemetry Panel (Opt-in [P]) */
 .sg-telemetry {
   position: absolute;

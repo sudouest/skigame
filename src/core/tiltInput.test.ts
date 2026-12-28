@@ -300,6 +300,7 @@ describe('TiltInputController lifecycle, permissions, and fallback', () => {
     const deniedStatus = await ctrl.enable();
     expect(deniedStatus).toBe('denied');
     expect(ctrl.enabled).toBe(false);
+    expect(ctrl.lastPermissionWasGestureError).toBe(false);
 
     // Granted test -> waiting -> active on first finite sensor sample
     host.DeviceOrientationEvent.requestPermission = async () => 'granted';
@@ -307,6 +308,7 @@ describe('TiltInputController lifecycle, permissions, and fallback', () => {
     const okStatus = await ctrl.enable();
     expect(okStatus).toBe('waiting');
     expect(ctrl.enabled).toBe(true);
+    expect(ctrl.lastPermissionWasGestureError).toBe(false);
     expect(host.listenerCount('deviceorientation')).toBe(1);
     expect(host.listenerCount('devicemotion')).toBe(1);
     expect(host.screenListenerCount('change')).toBe(1);
@@ -392,11 +394,16 @@ describe('TiltInputController lifecycle, permissions, and fallback', () => {
       requestPermission: () => Promise.reject(new Error('blocked')),
     };
     expect(await ctrl.enable()).toBe('denied');
+    expect(ctrl.lastPermissionWasGestureError).toBe(true);
+
+    ctrl.disable();
+    expect(ctrl.lastPermissionWasGestureError).toBe(false);
 
     host.DeviceMotionEvent = {
       requestPermission: async () => 'granted',
     };
     expect(await ctrl.enable()).toBe('waiting');
+    expect(ctrl.lastPermissionWasGestureError).toBe(false);
   });
 
   it('falls back to devicemotion when deviceorientation is absent and detects insecure/no-sensor states', async () => {

@@ -38,6 +38,7 @@ import {
 import { JoltRuntime, type JoltModule } from './sim/physics/joltRuntime';
 import { SkiSimulation, type TrailForkMode } from './sim/skiSimulation';
 import {
+  AutoTiltController,
   DevPanel,
   GameUI,
   clearAllSavedState,
@@ -51,7 +52,6 @@ import {
   readHighestUnlockedChapter,
   readSavedDevModePref,
   readSavedSteeringPref,
-  resolveAutoSteeringMode,
   resolveDevModeEnabled,
   writeHighestUnlockedChapter,
   writeSavedDevModePref,
@@ -179,9 +179,31 @@ export function mountSkiGame(
   let highestUnlockedChapter = readHighestUnlockedChapter();
   let selectedChapter = 1;
   let savedSteeringPref: SavedSteeringPref = readSavedSteeringPref();
-  let autoTiltAttempted = false;
-  let tiltActivatedAutomatically = false;
+  const autoTilt = new AutoTiltController({
+    capabilities,
+    getSavedPref: () => savedSteeringPref,
+    onPersistStandard: () => {
+      savedSteeringPref = 'standard';
+      writeSavedSteeringPref('standard');
+    },
+    isTiltEnabled: () => input.tiltEnabled,
+    getTiltStatus: () => input.tiltStatus,
+    isPermissionGestureBlocked: () => input.tiltPermissionGestureBlocked,
+    enableTilt: () => input.enableTilt(),
+    disableTilt: () => input.disableTilt(),
+    gestureTarget: typeof window !== 'undefined' ? window : null,
+    shouldIgnoreClickTarget: (target: unknown) => {
+      const closest = (target as { closest?: (selector: string) => unknown } | null)?.closest;
+      return typeof closest === 'function'
+        ? closest.call(target, '.sg-settings-backdrop, .sg-dev-dock') != null
+        : false;
+    },
+  });
   let telemetryVisible = false;
+  let fpsDisplayVisible = false;
+  let fpsSampleFrames = 0;
+  let fpsSampleSec = 0;
+  let measuredDisplayFps = 0;
   let lastObservedWorldGeneration = sim.getState().worldGeneration;
   let lastRawDtSec = FIXED_DT;
   let lastInputSource: 'none' | 'keyboard' | 'touch' = 'none';
@@ -320,32 +342,7 @@ export function mountSkiGame(
   const openBook = (source: BookOpenSource = 'pointer'): void => {
     if (overlayMode !== 'cover') return;
     overlayMode = 'start'; // Open book immediately (behind any iOS permission dialog)
-
-    if (autoTiltAttempted || input.tiltEnabled) return;
-    autoTiltAttempted = true;
-
-    const targetMode = resolveAutoSteeringMode({
-      savedPref: savedSteeringPref,
-      capabilities,
-      tiltStatus: input.tiltStatus,
-      openSource: source,
-    });
-    if (targetMode !== 'tilt') return;
-
-    tiltActivatedAutomatically = true;
-    // Called synchronously inside the user tap gesture so iOS requestPermission() succeeds
-    void input.enableTilt().then((status) => {
-      if (disposed || !tiltActivatedAutomatically) return;
-      if (status === 'denied') {
-        tiltActivatedAutomatically = false;
-        savedSteeringPref = 'standard';
-        writeSavedSteeringPref('standard');
-        input.disableTilt(); // Resets status from 'denied' to 'inactive' so no error badge/toast appears
-      } else if (status === 'insecure' || status === 'unsupported') {
-        tiltActivatedAutomatically = false;
-        input.disableTilt();
-      }
-    });
+    autoTilt.attemptOnOpenBook(source);
   };
 
   const closeBook = (): void => {
@@ -549,8 +546,8 @@ export function mountSkiGame(
   };
 
   const setTiltEnabled = (enabled: boolean): void => {
-    autoTiltAttempted = true;
-    tiltActivatedAutomatically = false;
+    autoTilt.markAttempted();
+    autoTilt.cancelAutoTilt();
     if (enabled) {
       // Invoke enableTilt() synchronously inside the UI click handler for iOS gesture activation
       void input.enableTilt().then((status) => {
@@ -622,8 +619,8 @@ export function mountSkiGame(
     highestUnlockedChapter = 1;
     selectedChapter = 1;
     savedSteeringPref = 'auto';
-    autoTiltAttempted = false;
-    tiltActivatedAutomatically = false;
+    autoTilt.reset();
+    fpsDisplayVisible = false;
     input.disableTilt();
     lastObservedTiltStatus = input.tiltStatus;
     if (loop.timeScale !== 1) {
@@ -710,6 +707,9 @@ export function mountSkiGame(
             onSetAutoTimerEnabled: (autoEnabled: boolean) => {
               sim.setAutoTimerEnabled(autoEnabled);
             },
+            onSetFpsDisplayEnabled: (fpsEnabled: boolean) => {
+              fpsDisplayVisible = fpsEnabled;
+            },
             onSetTimeScale: (scale: number) => {
               loop.setTimeScale(scale);
             },
@@ -732,6 +732,7 @@ export function mountSkiGame(
 
     devPanel?.dispose();
     devPanel = null;
+    fpsDisplayVisible = false;
     ui.setClockScrubEnabled(false);
     clearQaInspect();
 
@@ -781,6 +782,8 @@ export function mountSkiGame(
     hasSteered: false,
     debugDrawEnabled: false,
     telemetryVisible: false,
+    fpsDisplayVisible: false,
+    displayFps: 0,
     muted: audio.isMuted(),
     tiltEnabled: false,
     tiltStatus: input.tiltStatus,
@@ -797,6 +800,7 @@ export function mountSkiGame(
     selectedStageId: sim.getStartStageId(),
     stageFlow: sim.getForkMode(),
     autoTimerEnabled: sim.getAutoTimerEnabled(),
+    fpsDisplayEnabled: false,
     timeScale: 1,
     campaignLevel: sim.getCurrentCampaignLevel(),
     selectedFeatureId: activeFeatureId as QaFeaturePresetId,
@@ -812,6 +816,8 @@ export function mountSkiGame(
     uiUpdateData.hasSteered = input.hasSteered;
     uiUpdateData.debugDrawEnabled = simState.debugDraw.enabled;
     uiUpdateData.telemetryVisible = telemetryVisible;
+    uiUpdateData.fpsDisplayVisible = fpsDisplayVisible;
+    uiUpdateData.displayFps = measuredDisplayFps > 0 ? measuredDisplayFps : profilerSnapshot.fps;
     uiUpdateData.muted = audio.isMuted();
     uiUpdateData.tiltEnabled = input.tiltEnabled;
     uiUpdateData.tiltStatus = input.tiltStatus;
@@ -827,6 +833,7 @@ export function mountSkiGame(
       devPanelUpdateData.selectedStageId = sim.getStartStageId();
       devPanelUpdateData.stageFlow = sim.getForkMode();
       devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
+      devPanelUpdateData.fpsDisplayEnabled = fpsDisplayVisible;
       devPanelUpdateData.timeScale = loop.timeScale;
       devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
       devPanelUpdateData.selectedFeatureId = activeFeatureId;
@@ -843,6 +850,17 @@ export function mountSkiGame(
     profiler,
     onBeforeFrame: (rawDtSec: number) => {
       lastRawDtSec = rawDtSec;
+      if (rawDtSec > 0) {
+        fpsSampleFrames += 1;
+        fpsSampleSec += rawDtSec;
+        if (fpsSampleSec >= 0.25) {
+          measuredDisplayFps = fpsSampleFrames / fpsSampleSec;
+          fpsSampleFrames = 0;
+          fpsSampleSec = 0;
+        } else if (measuredDisplayFps === 0) {
+          measuredDisplayFps = 1 / rawDtSec;
+        }
+      }
       const simStateBeforeInput = sim.getState();
       const isActivelyPlaying =
         overlayMode === 'playing' && !simStateBeforeInput.paused && !qaCamera.isActive;
@@ -853,8 +871,8 @@ export function mountSkiGame(
 
       const curTiltStatus = input.tiltStatus;
       if (curTiltStatus !== lastObservedTiltStatus) {
-        if (curTiltStatus === 'no-sensor' && tiltActivatedAutomatically) {
-          tiltActivatedAutomatically = false;
+        if (curTiltStatus === 'no-sensor' && autoTilt.isAutoActivated) {
+          autoTilt.cancelAutoTilt();
           input.disableTilt(); // Silent fallback to Standard without warning badge/toast
         }
         lastObservedTiltStatus = input.tiltStatus;
@@ -862,15 +880,14 @@ export function mountSkiGame(
 
       // If auto-tilt was chosen (e.g. iPad with keyboard-only Bluetooth pairing) and the user
       // steers/pushes off with a physical keyboard key, silently drop auto-tilt back to Standard.
-      if (
-        savedSteeringPref === 'auto' &&
-        tiltActivatedAutomatically &&
-        input.tiltEnabled &&
-        inputFrame.lastInputSource === 'keyboard'
-      ) {
-        tiltActivatedAutomatically = false;
-        input.disableTilt();
-        lastObservedTiltStatus = input.tiltStatus;
+      if (savedSteeringPref === 'auto' && inputFrame.lastInputSource === 'keyboard') {
+        if (autoTilt.isAutoActivated && input.tiltEnabled) {
+          autoTilt.cancelAutoTilt();
+          input.disableTilt();
+          lastObservedTiltStatus = input.tiltStatus;
+        } else if (autoTilt.isRetryPending) {
+          autoTilt.cancelAutoTilt();
+        }
       }
 
       // Process mode/debug/pause toggles regardless of pause state
@@ -971,7 +988,7 @@ export function mountSkiGame(
     !input.tiltRequiresPermission &&
     input.tiltStatus === 'inactive'
   ) {
-    autoTiltAttempted = true;
+    autoTilt.markAttempted();
     void input.enableTilt();
   }
 
@@ -1107,6 +1124,12 @@ export function mountSkiGame(
         setTelemetryVisible: (visible: boolean) => {
           telemetryVisible = visible;
         },
+        setFpsDisplayVisible: (visible: boolean) => {
+          fpsDisplayVisible = visible;
+          if (visible && measuredDisplayFps <= 0) {
+            measuredDisplayFps = 60;
+          }
+        },
         setDevPanelForCapture: (open: boolean) => {
           setDevModeEnabled(open, false);
           if (open) {
@@ -1133,6 +1156,7 @@ export function mountSkiGame(
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       wakeLock.dispose();
+      autoTilt.dispose();
       qaCamera.detach();
       input.detach();
       devPanel?.dispose();

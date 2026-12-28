@@ -313,6 +313,7 @@ export class TiltInputController {
   private listenersAttached = false;
   private _enabled = false;
   private _status: TiltControlStatus = 'unsupported';
+  private _lastPermissionWasGestureError = false;
   private gravitySign: 1 | -1 = -1;
   private requestGeneration = 0;
   private pendingEnablePromise: Promise<TiltControlStatus> | null = null;
@@ -366,6 +367,10 @@ export class TiltInputController {
     );
   }
 
+  get lastPermissionWasGestureError(): boolean {
+    return this._lastPermissionWasGestureError;
+  }
+
   attach(host: TiltPermissionHost): void {
     this.detach();
     this.host = host;
@@ -390,6 +395,7 @@ export class TiltInputController {
     }
 
     const gen = ++this.requestGeneration;
+    this._lastPermissionWasGestureError = false;
     const base = this.computeBaseStatus();
     if (base === 'unsupported' || base === 'insecure') {
       this._enabled = false;
@@ -434,11 +440,14 @@ export class TiltInputController {
             (res) => res.status === 'fulfilled' && res.value === 'granted',
           );
           if (!anyGranted) {
+            const anyFulfilled = settled.some((res) => res.status === 'fulfilled');
+            this._lastPermissionWasGestureError = !anyFulfilled;
             this.detachSensorListeners();
             this._enabled = false;
             this._status = 'denied';
             return 'denied';
           }
+          this._lastPermissionWasGestureError = false;
           return this.activateListeners(host);
         })
         .finally(() => {
@@ -471,6 +480,7 @@ export class TiltInputController {
     this.pendingEnablePromise = null;
     this.detachSensorListeners();
     this._enabled = false;
+    this._lastPermissionWasGestureError = false;
     this.hasFilteredSteer = false;
     this.lastOrientationEventMs = -Infinity;
     this.lastSampleMs = -Infinity;

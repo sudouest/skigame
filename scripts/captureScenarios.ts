@@ -1226,6 +1226,28 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
       { ticks: 48, steer: 0 },
     ],
   },
+  {
+    id: 'ui-qa-fps',
+    group: 'ui',
+    title: 'QA Drawer with FPS Display Enabled',
+    description:
+      'Active run with the collapsible QA drawer open and the compact FPS badge enabled to verify switch alignment and badge placement without overlapping the top bar.',
+    viewports: ['desktop', 'portrait'],
+    seed: DEFAULT_SEED,
+    gameMode: 'campaign',
+    campaignLevel: 1,
+    startStageId: 'powder-bowl',
+    skierId: 'skier_badger',
+    overlayMode: 'playing',
+    devPanelOpen: true,
+    fpsDisplayVisible: true,
+    clockElapsedRatio: 0.18,
+    hideHud: false,
+    warmupSteps: [
+      { ticks: 1, pushOff: true },
+      { ticks: 60, steer: 0 },
+    ],
+  },
 
   // ── Terrain Geometry Spikes ───────────────────────────────────────────────
   {

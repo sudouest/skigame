@@ -832,8 +832,139 @@ describe('GameUI sunset timer scrubbing', () => {
 
       ui.dispose();
       expect(banner.listenerCount('click')).toBe(0);
+      expect(banner.listenerCount('pointerdown')).toBe(0);
+      expect(banner.listenerCount('pointerup')).toBe(0);
+      expect(banner.listenerCount('pointercancel')).toBe(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('triggers 5-tap dev mode unlock from rapid touch pointerup while deduplicating trailing clicks and ignoring drags', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(2000);
+      expect(HUD_STYLES).toMatch(/\.sg-banner-art-wrap\s*\{[^}]*pointer-events:\s*none/);
+      expect(HUD_STYLES).toMatch(/\.sg-banner-backdrop\s*\{[^}]*pointer-events:\s*none/);
+      expect(HUD_STYLES).toMatch(/\.sg-modal-title\s*\{[^}]*pointer-events:\s*none/);
+
+      const doc = new MockDocument();
+      const mount = doc.createElement('div');
+      const bus = new EventBus<SimEventMap>();
+      const onToggleDevMode = vi.fn();
+
+      const ui = new GameUI(mount as unknown as HTMLElement, bus, {
+        ...makeBaseCallbacks(),
+        onToggleDevMode,
+      });
+
+      const banner = mount.findByClass('sg-modal-banner')!;
+      expect(banner.listenerCount('pointerdown')).toBe(1);
+      expect(banner.listenerCount('pointerup')).toBe(1);
+      expect(banner.listenerCount('pointercancel')).toBe(1);
+
+      const tapTouch = (dx = 0, dy = 0): void => {
+        banner.dispatch('pointerdown', { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 50 });
+        banner.dispatch('pointerup', {
+          pointerId: 1,
+          pointerType: 'touch',
+          clientX: 100 + dx,
+          clientY: 50 + dy,
+        });
+      };
+
+      // Drag >= 24px is ignored
+      tapTouch(30, 0);
+      expect(onToggleDevMode).not.toHaveBeenCalled();
+
+      // 4 touch taps with trailing synthetic clicks must NOT double-count to 8 and toggle early
+      for (let i = 0; i < 4; i++) {
+        tapTouch();
+        banner.dispatch('click');
+        vi.advanceTimersByTime(100);
+      }
+      expect(onToggleDevMode).not.toHaveBeenCalled();
+
+      // 5th touch tap triggers once; its trailing synthetic click is suppressed
+      tapTouch();
+      banner.dispatch('click');
+      expect(onToggleDevMode).toHaveBeenCalledTimes(1);
+
+      ui.dispose();
+      expect(banner.listenerCount('click')).toBe(0);
+      expect(banner.listenerCount('pointerdown')).toBe(0);
+      expect(banner.listenerCount('pointerup')).toBe(0);
+      expect(banner.listenerCount('pointercancel')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders FpsBadgeView hidden by default, updates rounded FPS tiers without DOM allocs, and falls back to profiler.fps', () => {
+    let createdCount = 0;
+    const origCreate = MockDocument.prototype.createElement;
+    MockDocument.prototype.createElement = function (tag: string): MockElement {
+      createdCount++;
+      return origCreate.call(this, tag);
+    };
+    try {
+      const doc = new MockDocument();
+      const mount = doc.createElement('div');
+      const bus = new EventBus<SimEventMap>();
+      const ui = new GameUI(mount as unknown as HTMLElement, bus, makeBaseCallbacks());
+      const badge = mount.findByClass('sg-fps-badge')!;
+      expect(badge.classList.contains('sg-hidden')).toBe(true);
+      const countAfterInit = createdCount;
+
+      const updateFps = (visible: boolean, displayFps: number | undefined, profilerFps = 42): void => {
+        ui.update(
+          {
+            simState: makeMockSimState(),
+            profiler: { ...ZERO_PROFILER, fps: profilerFps },
+            renderStats: createRenderTelemetryStats(),
+            leakStatus: createLeakCheckStatus(),
+            hasSteered: true,
+            debugDrawEnabled: false,
+            telemetryVisible: false,
+            fpsDisplayVisible: visible,
+            ...(displayFps !== undefined ? { displayFps } : {}),
+            tiltEnabled: false,
+            tiltStatus: 'inactive',
+            overlayMode: 'playing',
+          },
+          0.016,
+        );
+      };
+
+      updateFps(true, 59.6);
+      expect(badge.classList.contains('sg-hidden')).toBe(false);
+      expect(badge.textContent).toBe('60 FPS');
+      expect(badge.dataset.tier).toBe('good');
+
+      updateFps(true, 35.2);
+      expect(badge.textContent).toBe('35 FPS');
+      expect(badge.dataset.tier).toBe('warn');
+
+      updateFps(true, 22.1);
+      expect(badge.textContent).toBe('22 FPS');
+      expect(badge.dataset.tier).toBe('low');
+
+      updateFps(true, 0, 0);
+      expect(badge.textContent).toBe('-- FPS');
+      expect(badge.dataset.tier).toBe('idle');
+
+      // Falls back to profiler.fps when displayFps is omitted
+      updateFps(true, undefined, 47.8);
+      expect(badge.textContent).toBe('48 FPS');
+      expect(badge.dataset.tier).toBe('warn');
+
+      updateFps(false, 60);
+      expect(badge.classList.contains('sg-hidden')).toBe(true);
+      expect(createdCount).toBe(countAfterInit);
+
+      ui.dispose();
+    } finally {
+      MockDocument.prototype.createElement = origCreate;
     }
   });
 
@@ -1109,5 +1240,65 @@ describe('GameUI sunset timer scrubbing', () => {
     expect(stageSelect.id).toBe('sg-dev-stage-select');
     expect(labels.some((lbl) => lbl.getAttribute('for') === stageSelect.id)).toBe(true);
     panel.dispose();
+  });
+
+  it('mounts FPS Display switch only when callback is provided, toggles it, and disposes cleanly', () => {
+    const doc = new MockDocument();
+    const mountWithout = doc.createElement('div');
+    const panelWithout = new DevPanel(
+      mountWithout as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+      },
+      null,
+    );
+    expect(mountWithout.findByClass('sg-dev-fps-switch')).toBeNull();
+    panelWithout.dispose();
+
+    const mountWith = doc.createElement('div');
+    const onSetFpsDisplayEnabled = vi.fn();
+    const panelWith = new DevPanel(
+      mountWith as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetFpsDisplayEnabled,
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+      },
+      null,
+    );
+    const fpsSwitch = mountWith.findByClass('sg-dev-fps-switch')!;
+    expect(fpsSwitch.getAttribute('role')).toBe('switch');
+    expect(fpsSwitch.getAttribute('aria-label')).toBe('FPS Display');
+    expect(fpsSwitch.dataset.checked).toBe('false');
+    expect(fpsSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(fpsSwitch.listenerCount('click')).toBe(1);
+
+    fpsSwitch.dispatch('click');
+    expect(onSetFpsDisplayEnabled).toHaveBeenLastCalledWith(true);
+
+    panelWith.update({
+      simState: makeMockSimState(),
+      overlayMode: 'playing',
+      selectedStageId: 'powder-bowl',
+      stageFlow: 'normal',
+      autoTimerEnabled: true,
+      fpsDisplayEnabled: true,
+      timeScale: 1,
+    });
+    expect(fpsSwitch.dataset.checked).toBe('true');
+    expect(fpsSwitch.getAttribute('aria-checked')).toBe('true');
+
+    fpsSwitch.dispatch('click');
+    expect(onSetFpsDisplayEnabled).toHaveBeenLastCalledWith(false);
+
+    panelWith.dispose();
+    expect(fpsSwitch.listenerCount('click')).toBe(0);
   });
 });
