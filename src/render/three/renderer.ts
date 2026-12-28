@@ -961,6 +961,9 @@ export class ThreeRenderer {
     this.snowVfx.flushDeferredSpindrift(simState);
 
     // 2. Rebuild 1-draw-call CDLOD quadtree patch list & clipmap uniforms
+    const activeFogDensity = this.snowVfx.fog.density;
+    const terrainMaxDrawDistM =
+      activeFogDensity > 1e-4 ? (1.6 / activeFogDensity) * 2.4 : undefined;
     this.terrainClipmap.update(
       this.clipmapStore,
       interpSkierX,
@@ -969,6 +972,7 @@ export class ThreeRenderer {
       simState.mountainField.originOffsetY,
       simState.mountainField.originOffsetZ,
       this.camera,
+      terrainMaxDrawDistM,
     );
 
     // 3. Stream decoupled 32m deterministic off-piste scenery cells using remaining budget

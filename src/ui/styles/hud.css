@@ -10,7 +10,6 @@
     rgba(229, 111, 74, 0.28) 84%,
     rgba(201, 69, 52, 0.56) 100%
   );
-  will-change: opacity;
   z-index: 1;
 }
 

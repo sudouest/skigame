@@ -175,7 +175,7 @@ export class TopBarView {
     this.callbacks = callbacks;
     this.prefersReducedMotion = prefersReducedMotion;
 
-    this.sunsetVignetteEl = createEl(doc, 'div', 'sg-sunset-vignette');
+    this.sunsetVignetteEl = createEl(doc, 'div', 'sg-sunset-vignette sg-hidden');
     this.sunsetVignetteEl.dataset.urgency = 'normal';
 
     this.topBarEl = createEl(doc, 'div', 'sg-topbar sg-hidden');
@@ -341,6 +341,7 @@ export class TopBarView {
 
     this.sunsetVignetteEl.dataset.urgency = 'normal';
     this.sunsetVignetteEl.style.opacity = '0';
+    this.sunsetVignetteEl.classList.add('sg-hidden');
     this.sunsetTrackWrapEl.dataset.urgency = 'normal';
     this.sunsetTrackWrapEl.dataset.heat = 'cool';
     this.sunsetWarmthEl.style.opacity = '0';
@@ -532,6 +533,7 @@ export class TopBarView {
       if (vignetteQ !== this.lastVignetteQ) {
         this.lastVignetteQ = vignetteQ;
         this.sunsetVignetteEl.style.opacity = (vignetteQ / 250).toFixed(3);
+        this.sunsetVignetteEl.classList.toggle('sg-hidden', vignetteQ === 0);
       }
 
       const ariaPctNum = Math.round((1 - this.displayedSunProgress) * 100);
@@ -578,6 +580,7 @@ export class TopBarView {
       if (this.lastVignetteQ !== 0) {
         this.lastVignetteQ = 0;
         this.sunsetVignetteEl.style.opacity = '0';
+        this.sunsetVignetteEl.classList.add('sg-hidden');
       }
       if (this.lastClockUrgency !== 'normal') {
         this.lastClockUrgency = 'normal';

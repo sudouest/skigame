@@ -167,6 +167,7 @@ export class TerrainClipmap {
     this.mesh.frustumCulled = false;
     this.mesh.receiveShadow = true;
     this.mesh.castShadow = false;
+    this.mesh.renderOrder = -10;
     this.mesh.count = 0;
 
     // Initialize all instance matrices to identity once so built-in Three.js USE_INSTANCING
@@ -200,6 +201,7 @@ export class TerrainClipmap {
     originOffsetY: number,
     originOffsetZ: number,
     camera?: THREE.Camera | null,
+    maxDrawDistM?: number,
   ): void {
     this.curStore = store;
     this.curOriginOffsetX = originOffsetX;
@@ -283,11 +285,16 @@ export class TerrainClipmap {
       return;
     }
 
+    const drawRange4 =
+      maxDrawDistM !== undefined && Number.isFinite(maxDrawDistM)
+        ? Math.min(effRange4, Math.max(this.effectiveRanges[rootLevel - 1]! + 16, maxDrawDistM))
+        : effRange4;
+
     // Traverse L4 root grid in expanding Chebyshev rings from focus cell so near patches always emit first
-    const rootMinX = Math.floor((this.curAbsFocusX - effRange4) / rootSizeM);
-    const rootMaxX = Math.floor((this.curAbsFocusX + effRange4) / rootSizeM);
-    const rootMinZ = Math.floor((this.curAbsFocusZ - effRange4) / rootSizeM);
-    const rootMaxZ = Math.floor((this.curAbsFocusZ + effRange4) / rootSizeM);
+    const rootMinX = Math.floor((this.curAbsFocusX - drawRange4) / rootSizeM);
+    const rootMaxX = Math.floor((this.curAbsFocusX + drawRange4) / rootSizeM);
+    const rootMinZ = Math.floor((this.curAbsFocusZ - drawRange4) / rootSizeM);
+    const rootMaxZ = Math.floor((this.curAbsFocusZ + drawRange4) / rootSizeM);
     const cx = Math.floor(this.curAbsFocusX / rootSizeM);
     const cz = Math.floor(this.curAbsFocusZ / rootSizeM);
     const maxRing = Math.max(cx - rootMinX, rootMaxX - cx, cz - rootMinZ, rootMaxZ - cz);
@@ -303,7 +310,7 @@ export class TerrainClipmap {
           const minDistXZ = aabbMinDistXZ(
             this.curAbsFocusX, this.curAbsFocusZ, minAbsX, minAbsX + rootSizeM, minAbsZ, minAbsZ + rootSizeM,
           );
-          if (minDistXZ > effRange4) continue;
+          if (minDistXZ > drawRange4) continue;
           const tx0 = rx * CLIPMAP_PATCH_QUADS, tz0 = rz * CLIPMAP_PATCH_QUADS;
           if (!store.isRectCommitted(rootLevel, tx0, tx0 + CLIPMAP_PATCH_QUADS, tz0, tz0 + CLIPMAP_PATCH_QUADS)) continue;
           this.selectNode(rootLevel, rx, rz, minAbsX, minAbsX + rootSizeM, minAbsZ, minAbsZ + rootSizeM, minDistXZ);

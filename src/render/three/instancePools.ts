@@ -183,6 +183,7 @@ function createBillboardPoolMesh(
 
   const mesh = gfx.createInstancedMesh(instGeo, billboardMat, capacity, label);
   mesh.frustumCulled = false;
+  mesh.renderOrder = 5;
   mesh.count = 0;
 
   return { mesh, uvRectArray, uvRectAttr, tiltArray, tiltAttr, capacity };

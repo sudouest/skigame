@@ -198,16 +198,18 @@ void main() {
   float sunFade = clamp(1.0 - nightP * 1.9, 0.0, 1.0);
   float aboveHorizon = smoothstep(-0.16, -0.02, elev);
 
-  float sd2 = sunDot * sunDot;
-  float sd4 = sd2 * sd2;
-  float sd8 = sd4 * sd4;
-  float sd16 = sd8 * sd8;
-  float sd32 = sd16 * sd16;
-  float outerHalo = sd8 * sd2 * 0.16;
-  float innerHalo = sd32 * sd32 * 0.28;
-  float sunDisc = smoothstep(0.9968, 0.9989, sunDot) * 0.58;
-  vec3 sunWarm = mix(uSunColor, vec3(1.0, 0.98, 0.90), 0.45);
-  skyCol += sunWarm * (outerHalo + innerHalo + sunDisc) * clearSky * sunFade * aboveHorizon;
+  if (sunFade > 0.002 && clearSky > 0.002 && aboveHorizon > 0.002) {
+    float sd2 = sunDot * sunDot;
+    float sd4 = sd2 * sd2;
+    float sd8 = sd4 * sd4;
+    float sd16 = sd8 * sd8;
+    float sd32 = sd16 * sd16;
+    float outerHalo = sd8 * sd2 * 0.16;
+    float innerHalo = sd32 * sd32 * 0.28;
+    float sunDisc = smoothstep(0.9968, 0.9989, sunDot) * 0.58;
+    vec3 sunWarm = mix(uSunColor, vec3(1.0, 0.98, 0.90), 0.45);
+    skyCol += sunWarm * (outerHalo + innerHalo + sunDisc) * clearSky * sunFade * aboveHorizon;
+  }
 
   // Panoramic 1:1 isotropic spherical projection (180 deg across 2048px == 45 deg across 512px -> zero circular squash!)
   float horizLen = length(vec2(dir.x, dir.z));
@@ -218,19 +220,24 @@ void main() {
   float bandMask = smoothstep(-0.24, -0.15, lat) * (1.0 - smoothstep(0.42, 0.54, lat));
 
   // Stylized folk-art clouds floating right-to-left
-  float uCloud = fract(baseU * 2.0 + 0.5 + uSkyTime * uCloudDriftSpeed);
-  vec4 cloudSample = texture2D(uCloudTex, vec2(uCloud, clamp(vSkyBand, 0.0, 1.0)));
-
-  vec3 cloudModDay = vec3(1.0);
-  vec3 cloudModDusk = vec3(0.46, 0.46, 0.72);
-  vec3 cloudModNight = vec3(0.024, 0.082, 0.205);
-  vec3 cloudMod = nightP < 0.46
-    ? mix(cloudModDay, cloudModDusk, nightP / 0.46)
-    : mix(cloudModDusk, cloudModNight, (nightP - 0.46) / 0.54);
-  vec3 cloudSrgb = cloudSample.a > 0.002 ? clamp(cloudSample.rgb / cloudSample.a, 0.0, 1.0) : vec3(1.0);
-  vec3 cloudLinear = pow(max(cloudSrgb, vec3(1e-5)), vec3(2.2));
-  vec3 cloudCol = cloudLinear * cloudMod;
-  float cloudAlpha = cloudSample.a * bandMask * mix(0.96, 0.48, smoothstep(0.32, 1.0, nightP)) * (1.0 - uBlizzardDim * 0.62);
+  float cloudAlpha = 0.0;
+  vec3 cloudCol = vec3(0.0);
+  if (bandMask > 0.002) {
+    float uCloud = fract(baseU * 2.0 + 0.5 + uSkyTime * uCloudDriftSpeed);
+    vec4 cloudSample = texture2D(uCloudTex, vec2(uCloud, clamp(vSkyBand, 0.0, 1.0)));
+    if (cloudSample.a > 0.002) {
+      vec3 cloudModDay = vec3(1.0);
+      vec3 cloudModDusk = vec3(0.46, 0.46, 0.72);
+      vec3 cloudModNight = vec3(0.024, 0.082, 0.205);
+      vec3 cloudMod = nightP < 0.46
+        ? mix(cloudModDay, cloudModDusk, nightP / 0.46)
+        : mix(cloudModDusk, cloudModNight, (nightP - 0.46) / 0.54);
+      vec3 cloudSrgb = clamp(cloudSample.rgb / cloudSample.a, 0.0, 1.0);
+      vec3 cloudLinear = pow(max(cloudSrgb, vec3(1e-5)), vec3(2.2));
+      cloudCol = cloudLinear * cloudMod;
+      cloudAlpha = cloudSample.a * bandMask * mix(0.96, 0.48, smoothstep(0.32, 1.0, nightP)) * (1.0 - uBlizzardDim * 0.62);
+    }
+  }
 
   // Layer 3: Progressive 3-tier Folk-Art Starfield (appears gradually & thickens as night deepens)
   vec3 starAccum = vec3(0.0);

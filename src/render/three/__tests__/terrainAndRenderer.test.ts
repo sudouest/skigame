@@ -649,6 +649,7 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(clipMesh.frustumCulled).toBe(false);
     expect(clipMesh.receiveShadow).toBe(true);
     expect(clipMesh.castShadow).toBe(false);
+    expect(clipMesh.renderOrder).toBe(-10);
     expect(clipMesh.count).toBe(renderer.terrainClipmap.patchCount);
     expect(clipMesh.count).toBeGreaterThan(20);
     expect(clipMesh.count).toBeLessThanOrEqual(MAX_CLIPMAP_PATCHES);
@@ -740,9 +741,13 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(staticBbPool.count).toBeGreaterThan(0);
     expect(staticBbPool.count).toBeLessThanOrEqual(MAX_STATIC_BILLBOARDS);
     expect(dynBbPool.frustumCulled).toBe(false);
+    expect(dynBbPool.renderOrder).toBe(5);
     expect(charBbPool.frustumCulled).toBe(false);
     expect(charBbPool.castShadow).toBe(false);
+    expect(charBbPool.renderOrder).toBe(5);
     expect(staticBbPool.frustumCulled).toBe(false);
+    expect(staticBbPool.renderOrder).toBe(5);
+    expect(staticBbPool.renderOrder).toBeLessThan(renderer.skyDome.mesh.renderOrder);
 
     const forkArches: THREE.Object3D[] = [];
     renderer.scene.traverse((obj) => {
@@ -1090,6 +1095,24 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(clipmap.effectiveRanges[0]!).toBe(0);
     expect(clipmap.patchCountsByLod[0]!).toBe(0);
     assertZeroCracksAcrossAllSharedBorders('extreme-scroll-lag-44m');
+
+    // Scenario D: Fog-clamped maxDrawDistM prunes outer L4 patches without altering L0..L3 ranges or seams
+    store.update(simState.mountainField, fx0, fy0, fz0, null, 50);
+    clipmap.update(store, fx0, fz0, ox, oy, oz, null);
+    const fullL4Patches = clipmap.patchCountsByLod[4]!;
+    const fullEffRanges = [
+      clipmap.effectiveRanges[0]!,
+      clipmap.effectiveRanges[1]!,
+      clipmap.effectiveRanges[2]!,
+      clipmap.effectiveRanges[3]!,
+    ];
+    clipmap.update(store, fx0, fz0, ox, oy, oz, null, 300);
+    expect(clipmap.patchCountsByLod[4]!).toBeLessThan(fullL4Patches);
+    expect(clipmap.effectiveRanges[0]!).toBe(fullEffRanges[0]);
+    expect(clipmap.effectiveRanges[1]!).toBe(fullEffRanges[1]);
+    expect(clipmap.effectiveRanges[2]!).toBe(fullEffRanges[2]);
+    expect(clipmap.effectiveRanges[3]!).toBe(fullEffRanges[3]);
+    assertZeroCracksAcrossAllSharedBorders('fog-clamped-L4');
 
     clipmap.dispose();
     tracker.disposeAll();
@@ -2067,6 +2090,9 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(expandedFrag).toContain('float sparkleGate = smoothstep(0.10, 0.38, ndl)');
     expect(expandedFrag).toContain('vec3 iceSpecColor =');
     expect(expandedFrag).toContain('vec3 snowEx =');
+    expect(expandedFrag).toContain('float terrainNoiseVal(vec2 uv)');
+    expect(expandedFrag).toContain('terrainFogVis');
+    expect(expandedFrag).toContain('if (fade1 > 0.005)');
     expect(expandedFrag).toContain('outgoingLight += reflectedLight.directSpecular;');
     expect(expandedFrag).not.toContain('microGradXZ');
     const expandedFragNoComments = expandedFrag.replace(/\/\/[^\n]*/g, '');

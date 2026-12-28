@@ -641,6 +641,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(parseFloat(sunHalo.style.opacity ?? '-1')).toBe(0);
     expect(sunsetWrap.dataset.heat).toBe('cool');
     expect(sunsetWrap.dataset.urgency).toBe('normal');
+    expect(vignette.classList.contains('sg-hidden')).toBe(true);
     const initialHudBorder = hudBar.style.borderColor;
     const initialTrackBorder = sunsetTrack.style.borderColor;
     const coolHaloBg = sunHalo.style.background;
@@ -699,6 +700,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(sunsetWrap.dataset.heat).toBe('critical');
     expect(sunsetWrap.dataset.urgency).toBe('critical');
     expect(parseFloat(vignette.style.opacity ?? '0')).toBeGreaterThan(0.4);
+    expect(vignette.classList.contains('sg-hidden')).toBe(false);
 
     // Adding delivery time glides smoothly toward 50% rather than jumping in 1 frame
     internal.timeRemainingSec = 45.0;
@@ -711,17 +713,20 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(parseFloat(sunHalo.style.opacity ?? '1')).toBeLessThan(0.4);
     expect(sunsetWrap.dataset.heat).toBe('cool');
     expect(sunsetWrap.dataset.urgency).toBe('normal');
+    expect(vignette.classList.contains('sg-hidden')).toBe(true);
 
     internal.timeRemainingSec = 75.0;
     for (let f = 0; f < 75; f++) stepUi(0.016);
     expect(parseFloat(sunHalo.style.opacity ?? '1')).toBeLessThan(0.05);
     expect(sunsetRimGlow.style.opacity).toBe('0');
+    expect(vignette.classList.contains('sg-hidden')).toBe(true);
 
     // Disabling sunset clock hides progress bar + divider while preserving score bar
     internal.clockEnabled = false;
     stepUi(0.016);
     expect(sunsetWrap.classList.contains('sg-hidden')).toBe(true);
     expect(divider.classList.contains('sg-hidden')).toBe(true);
+    expect(vignette.classList.contains('sg-hidden')).toBe(true);
 
     // Summary strip shows Golden Gifts on Sundown modal
     internal.goldenPickupsTotal = 7;
