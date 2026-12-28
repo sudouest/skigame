@@ -2014,8 +2014,8 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v14 shading + 4-tap PCF + 64x64 noise LUT + mediump FP16 math + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v14');
+    // Fragment morph-band seam blending + high-craft storybook cel snow v15 shading + 4-tap PCF + 64x64 noise LUT + mediump FP16 math + piste-path pruning + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v15');
     expect(expandedFrag).toContain('#define getShadow _threeGetShadow');
     expect(expandedFrag).toContain('#undef getShadow');
     expect(expandedFrag).toContain('vec2 texelPos = shadowCoord.xy * shadowMapSize - 0.5;');
@@ -2032,7 +2032,16 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
-    expect(expandedFrag).toContain('if (morphW > 0.001 && fragLod < 4)');
+    expect(expandedFrag).toContain('if (detailActive && morphW > 0.02 && fragLod < 4)');
+    expect(expandedFrag).toContain('mediump float rockDetailVal = 0.5;');
+    expect(expandedFrag).toContain('mediump vec3 rockDetailNoise = terrainNoiseGrad(pWorld * 0.25);');
+    expect(expandedFrag).toContain('if (material.cliffRock > 0.01)');
+    expect(expandedFrag).toContain('mediump vec3 glintView = normalize(mix(halfVec, gView, 0.18));');
+    expect(expandedFrag).toContain('vec2 dPdx = dFdx(pWorld);');
+    expect(expandedFrag).toContain('vec2 dPdy = dFdy(pWorld);');
+    expect(expandedFrag).toContain('sqrt(max(dot(dPdx, dPdx), dot(dPdy, dPdy)))');
+    expect(expandedFrag).toContain('(1.0 - smoothstep(0.18, 0.78, pisteW))');
+    expect(expandedFrag).toContain('(1.0 - smoothstep(0.25, 0.85, pisteW))');
     expect(expandedFrag).toContain('uniform mediump vec3 uShadowSnowTint;');
     expect(expandedFrag).toContain('uniform mediump vec3 uSkyTopColor;');
     expect(expandedFrag).toContain('uniform mediump vec3 uCliffColor;');
