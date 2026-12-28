@@ -226,15 +226,17 @@ export const STAGE_POWDER_BOWL: StageDef = {
     },
   },
   terrainFeatures: {
-    pisteFeatureWeights: {
-      splitShelf: 0.16,
-      bankedBerm: 0.14,
+    macroFeatureWeights: {
+      none: 0.26,
+      islandDivider: 0.15,
+      splitShelf: 0.19,
+      sideSpur: 0.4,
     },
-    sideSpurChance: 0.55,
     sideSpurThemeWeights: {
       powderGully: 0.57,
       treeHalfpipe: 0.43,
     },
+    bankedBermChance: 0.28,
   },
   forkTargets: ['sunny-blue', 'granite-gorge', 'icy-black'],
 };
@@ -296,7 +298,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
   },
   layout: {
     forkIntervalM: [520, 620],
-    islandDividerChance: 0.25,
+    islandDividerChance: 0.2,
     deliveryCadenceM: [155, 220],
     obstacles: [
       {
@@ -404,16 +406,18 @@ export const STAGE_SUNNY_BLUE: StageDef = {
     },
   },
   terrainFeatures: {
-    pisteFeatureWeights: {
-      bankedBerm: 0.15,
-      splitShelf: 0.09,
-      crevasse: 0.13,
+    macroFeatureWeights: {
+      none: 0.18,
+      islandDivider: 0.2,
+      crevasse: 0.18,
+      splitShelf: 0.12,
+      sideSpur: 0.32,
     },
-    sideSpurChance: 0.55,
     sideSpurThemeWeights: {
       treeHalfpipe: 0.56,
       powderGully: 0.44,
     },
+    bankedBermChance: 0.32,
   },
   forkTargets: ['powder-bowl', 'granite-gorge', 'icy-black'],
 };
@@ -475,7 +479,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
   },
   layout: {
     forkIntervalM: [500, 600],
-    islandDividerChance: 0.4,
+    islandDividerChance: 0.22,
     deliveryCadenceM: [155, 215],
     obstacles: [
       {
@@ -583,16 +587,18 @@ export const STAGE_GRANITE_GORGE: StageDef = {
     },
   },
   terrainFeatures: {
-    pisteFeatureWeights: {
-      bankedBerm: 0.18,
-      crevasse: 0.16,
-      splitShelf: 0.08,
+    macroFeatureWeights: {
+      none: 0.14,
+      islandDivider: 0.22,
+      crevasse: 0.24,
+      splitShelf: 0.12,
+      sideSpur: 0.28,
     },
-    sideSpurChance: 0.6,
     sideSpurThemeWeights: {
       treeHalfpipe: 0.76,
       powderGully: 0.24,
     },
+    bankedBermChance: 0.38,
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'icy-black', 'blizzard-ridge'],
 };
@@ -657,7 +663,7 @@ export const STAGE_ICY_BLACK: StageDef = {
   },
   layout: {
     forkIntervalM: [500, 600],
-    islandDividerChance: 0.45,
+    islandDividerChance: 0.22,
     deliveryCadenceM: [155, 215],
     obstacles: [
       {
@@ -765,16 +771,18 @@ export const STAGE_ICY_BLACK: StageDef = {
     },
   },
   terrainFeatures: {
-    pisteFeatureWeights: {
-      crevasse: 0.17,
-      splitShelf: 0.14,
-      bankedBerm: 0.09,
+    macroFeatureWeights: {
+      none: 0.12,
+      islandDivider: 0.22,
+      crevasse: 0.26,
+      splitShelf: 0.16,
+      sideSpur: 0.24,
     },
-    sideSpurChance: 0.65,
     sideSpurThemeWeights: {
       treeHalfpipe: 0.73,
       powderGully: 0.27,
     },
+    bankedBermChance: 0.35,
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'blizzard-ridge'],
 };
@@ -839,7 +847,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
   },
   layout: {
     forkIntervalM: [500, 590],
-    islandDividerChance: 0.35,
+    islandDividerChance: 0.2,
     deliveryCadenceM: [155, 210],
     obstacles: [
       {
@@ -947,16 +955,18 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
     },
   },
   terrainFeatures: {
-    pisteFeatureWeights: {
-      bankedBerm: 0.16,
-      crevasse: 0.14,
-      splitShelf: 0.1,
+    macroFeatureWeights: {
+      none: 0.14,
+      islandDivider: 0.2,
+      crevasse: 0.24,
+      splitShelf: 0.14,
+      sideSpur: 0.28,
     },
-    sideSpurChance: 0.6,
     sideSpurThemeWeights: {
       powderGully: 0.52,
       treeHalfpipe: 0.48,
     },
+    bankedBermChance: 0.38,
   },
   forkTargets: ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black'],
 };
@@ -1085,17 +1095,19 @@ export function isValidStageTerrainFeaturesSpec(
   const checkWeight = (v: number | undefined): boolean =>
     v === undefined || (Number.isFinite(v) && v >= 0);
 
-  if (!checkProb(spec.pisteFeatureChance) || !checkProb(spec.sideSpurChance)) {
+  if (!checkProb(spec.bankedBermChance)) {
     return false;
   }
 
-  const pf = spec.pisteFeatureWeights;
+  const mw = spec.macroFeatureWeights;
   if (
-    pf !== undefined &&
-    (!checkWeight(pf.halfpipe) ||
-      !checkWeight(pf.bankedBerm) ||
-      !checkWeight(pf.splitShelf) ||
-      !checkWeight(pf.crevasse))
+    mw !== undefined &&
+    (!checkWeight(mw.none) ||
+      !checkWeight(mw.islandDivider) ||
+      !checkWeight(mw.crevasse) ||
+      !checkWeight(mw.splitShelf) ||
+      !checkWeight(mw.sideSpur) ||
+      !checkWeight(mw.halfpipe))
   ) {
     return false;
   }

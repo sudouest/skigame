@@ -823,10 +823,12 @@ describe('content registries & invariants', () => {
 
   it('defines finite non-negative per-stage terrainFeatures weights across all 5 playable stages and none on Goal Stage', () => {
     const stages = getAllStages();
+    let totalNone = 0;
+    let totalDivider = 0;
     let totalHalfpipe = 0;
-    let totalBerm = 0;
     let totalShelf = 0;
-    let totalBridge = 0;
+    let totalCrevasse = 0;
+    let totalSideSpur = 0;
     let totalTreePipe = 0;
     let totalPowderGully = 0;
 
@@ -834,23 +836,44 @@ describe('content registries & invariants', () => {
       const tf = stage.terrainFeatures;
       expect(tf, `${stage.id} terrainFeatures`).toBeDefined();
       expect(isValidStageTerrainFeaturesSpec(tf), `${stage.id} valid spec`).toBe(true);
-      expect(tf!.sideSpurChance).toBeDefined();
-      expect(tf!.sideSpurChance!).toBeGreaterThan(0);
-      expect(tf!.sideSpurChance!).toBeLessThanOrEqual(1);
+      expect(tf!.bankedBermChance).toBeDefined();
+      expect(tf!.bankedBermChance!).toBeGreaterThan(0);
+      expect(tf!.bankedBermChance!).toBeLessThanOrEqual(1);
 
-      totalHalfpipe += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.halfpipe);
-      totalBerm += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.bankedBerm);
-      totalShelf += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.splitShelf);
-      totalBridge += sanitizeNonNegativeWeight(tf!.pisteFeatureWeights?.crevasse);
+      const mw = tf!.macroFeatureWeights;
+      expect(mw, `${stage.id} macroFeatureWeights`).toBeDefined();
+      const wNone = sanitizeNonNegativeWeight(mw?.none);
+      const wDivider = sanitizeNonNegativeWeight(mw?.islandDivider);
+      const wHalfpipe = sanitizeNonNegativeWeight(mw?.halfpipe);
+      const wShelf = sanitizeNonNegativeWeight(mw?.splitShelf);
+      const wCrevasse = sanitizeNonNegativeWeight(mw?.crevasse);
+      const wSideSpur = sanitizeNonNegativeWeight(mw?.sideSpur);
+      expect(
+        wNone + wDivider + wHalfpipe + wShelf + wCrevasse + wSideSpur,
+        `${stage.id} macroFeatureWeights sum`,
+      ).toBeCloseTo(1.0, 5);
+      expect(wDivider, `${stage.id} divider weight synced`).toBeCloseTo(
+        stage.layout.islandDividerChance,
+        5,
+      );
+
+      totalNone += wNone;
+      totalDivider += wDivider;
+      totalHalfpipe += wHalfpipe;
+      totalShelf += wShelf;
+      totalCrevasse += wCrevasse;
+      totalSideSpur += wSideSpur;
       totalTreePipe += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.treeHalfpipe);
       totalPowderGully += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.powderGully);
     }
 
-    // Wave 5B: halfpipes live exclusively inside SideSpurs (`treeHalfpipe`), never on main trails.
+    // Halfpipes live exclusively inside SideSpurs (`treeHalfpipe`), never on main trails.
     expect(totalHalfpipe).toBe(0);
-    expect(totalBerm).toBeGreaterThan(0);
+    expect(totalNone).toBeGreaterThan(0);
+    expect(totalDivider).toBeGreaterThan(0);
     expect(totalShelf).toBeGreaterThan(0);
-    expect(totalBridge).toBeGreaterThan(0);
+    expect(totalCrevasse).toBeGreaterThan(0);
+    expect(totalSideSpur).toBeGreaterThan(0);
     expect(totalTreePipe).toBeGreaterThan(0);
     expect(totalPowderGully).toBeGreaterThan(0);
 
@@ -867,12 +890,14 @@ describe('content registries & invariants', () => {
 
     // Validator & sanitizers reject NaN, Infinity, negative weights, and out-of-range probabilities
     expect(isValidStageTerrainFeaturesSpec(undefined)).toBe(true);
-    expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: -0.1 })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: 1.2 })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ sideSpurChance: Number.NaN })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureChance: Number.POSITIVE_INFINITY })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { halfpipe: -1 } })).toBe(false);
-    expect(isValidStageTerrainFeaturesSpec({ pisteFeatureWeights: { crevasse: Number.NaN } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ bankedBermChance: -0.1 })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ bankedBermChance: 1.2 })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ bankedBermChance: Number.NaN })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ bankedBermChance: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ macroFeatureWeights: { halfpipe: -1 } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ macroFeatureWeights: { crevasse: Number.NaN } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ macroFeatureWeights: { islandDivider: -0.2 } })).toBe(false);
+    expect(isValidStageTerrainFeaturesSpec({ macroFeatureWeights: { sideSpur: Number.POSITIVE_INFINITY } })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ sideSpurThemeWeights: { powderGully: -0.5 } })).toBe(false);
     expect(isValidStageTerrainFeaturesSpec({ sideSpurThemeWeights: { treeHalfpipe: Number.POSITIVE_INFINITY } })).toBe(false);
 

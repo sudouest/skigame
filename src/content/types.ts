@@ -199,11 +199,18 @@ export type SideSpurTheme = 'treeHalfpipe' | 'powderGully';
 export type CrevasseCrossingKind = 'bridge' | 'jump';
 export type CrevasseBridgeStyle = 'suspension' | 'arch';
 
-export interface StagePisteFeatureWeights {
-  readonly halfpipe?: number;
-  readonly bankedBerm?: number;
-  readonly splitShelf?: number;
+/**
+ * Tier 1 — Mutually exclusive macro segment feature weights (pick at most 1 per segment).
+ * Geometrically ineligible candidates (e.g. `sideSpur` when the only legal fork side is a
+ * `chasm`, or `islandDivider` when disallowed) are filtered out *before* normalizing weights.
+ */
+export interface StageMacroFeatureWeights {
+  readonly none?: number;
+  readonly islandDivider?: number;
   readonly crevasse?: number;
+  readonly splitShelf?: number;
+  readonly sideSpur?: number;
+  readonly halfpipe?: number;
 }
 
 export interface StageSideSpurThemeWeights {
@@ -212,14 +219,12 @@ export interface StageSideSpurThemeWeights {
 }
 
 export interface StageTerrainFeaturesSpec {
-  /** Optional probability (0..1) of rolling a sculpted piste feature; defaults to clamp(sum(pisteFeatureWeights), 0, 1). */
-  readonly pisteFeatureChance?: number;
-  /** Non-negative weights for sculpted piste features (`halfpipe`, `bankedBerm`, `splitShelf`, `crevasse`). */
-  readonly pisteFeatureWeights?: StagePisteFeatureWeights;
-  /** Probability (0..1) of attempting a convergent SideSpur pocket loop on an eligible segment. */
-  readonly sideSpurChance?: number;
-  /** Non-negative relative weights for SideSpur themes (`treeHalfpipe`, `powderGully`). */
+  /** Tier 1: Single mutually-exclusive weighted roll for the segment's headline macro feature. */
+  readonly macroFeatureWeights?: StageMacroFeatureWeights;
+  /** Relative theme weights when `sideSpur` wins the Tier 1 roll (`treeHalfpipe`, `powderGully`). */
   readonly sideSpurThemeWeights?: StageSideSpurThemeWeights;
+  /** Tier 3 (additive, orthogonal): independent probability (0..1) of enabling banked outer-edge curve berms. */
+  readonly bankedBermChance?: number;
 }
 
 export type TerrainExperimentSpec =
@@ -267,6 +272,7 @@ export interface StageBadge {
 
 export interface StageLayoutConfig {
   readonly forkIntervalM: readonly [min: number, max: number];
+  /** Standalone fallback divider probability when `terrainFeatures` is absent; live rollouts use `terrainFeatures.macroFeatureWeights.islandDivider`. */
   readonly islandDividerChance: number;
   readonly deliveryCadenceM: readonly [min: number, max: number];
   readonly obstacles: readonly StageSpawnRule[];

@@ -223,7 +223,7 @@ describe('captureScenarios catalog', () => {
 
     try {
       sim.reset(
-        scenario!.seed ?? 4420,
+        scenario!.seed ?? 4434,
         scenario!.skierId ?? 'skier_jackalope',
         resetOptions as Parameters<SkiSimulation['reset']>[2],
       );

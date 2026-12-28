@@ -679,7 +679,7 @@ function findFeatureInActiveWindow(
     if (sp.pisteFeatureKind === 'halfpipe') {
       return { seg, s: Math.min(sp.featureEndS - 24, sp.featureStartS + 32), x: 0 };
     }
-    if (sp.pisteFeatureKind === 'bankedBerm') {
+    if (sp.hasBankedBerms && sp.pisteFeatureKind === 'none') {
       return { seg, s: 64, x: 0 };
     }
     if (sp.pisteFeatureKind === 'splitShelf') {

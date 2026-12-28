@@ -1311,6 +1311,8 @@ export class SkiSimulation {
       if (
         this.state.gameMode === 'campaign' &&
         this.campaignController.state.inGoalStage &&
+        this.state.skierState !== 'wipeout' &&
+        this.state.skierState !== 'airlift' &&
         activeSeg &&
         activeSeg.goalBranchChoice !== null
       ) {

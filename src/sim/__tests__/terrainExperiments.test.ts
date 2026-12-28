@@ -263,6 +263,7 @@ describe('terrain geometry experiment spikes', () => {
     expect(winLive.curr.spine.pisteFeatureKind).toBe('halfpipe');
     winLive.reset(1042, 'sunny-blue', { forkMode: 'lock' });
     expect(winLive.curr.spine.pisteFeatureKind).toBe(baseline.curr.spine.pisteFeatureKind);
+    expect(winLive.curr.spine.hasBankedBerms).toBe(baseline.curr.spine.hasBankedBerms);
   });
 
   it('rides across both suspension and timber arch crevasse bridges via Jolt physics', () => {
@@ -1143,5 +1144,108 @@ describe('terrain geometry experiment spikes', () => {
     }
     expect(maxWallX).toBeGreaterThan(2.5);
     sim.dispose();
+  });
+
+  it('damps additive bankedBerms smoothly across splitShelf, crevasse, and attached SideSpur mouths', () => {
+    const stage = getStageDef('granite-gorge')!;
+    const makePairedSpines = (
+      macro:
+        | { readonly kind: 'none' }
+        | { readonly kind: 'splitShelf'; readonly highSign: -1 | 1 }
+        | {
+            readonly kind: 'crevasse';
+            readonly crossing: 'bridge' | 'jump';
+            readonly bridgeStyle: 'arch' | 'suspension';
+            readonly startS: number;
+            readonly endS: number;
+            readonly offsetFrac: number;
+          },
+      seed = 404,
+      length = 520,
+    ) => {
+      const baseCfg = {
+        id: 1,
+        stage,
+        seed,
+        length,
+        startPosX: 0,
+        startPosY: 0,
+        startPosZ: 0,
+        startYawRad: 0,
+        startPitchRad: -0.25,
+        startHalfWidth: 12.5,
+        hasFork: false,
+        leftStageId: null,
+        rightStageId: null,
+        isForkChild: false,
+        forkSide: 'none' as const,
+        seamWorldX: 0,
+        seamWorldY: 0,
+        seamWorldZ: 0,
+        seamYawRad: 0,
+        allowIslandDivider: false,
+      };
+      return {
+        plain: new TrailSpine({ ...baseCfg, stageTerrainFeature: { macro, bankedBerm: false } }),
+        berm: new TrailSpine({ ...baseCfg, stageTerrainFeature: { macro, bankedBerm: true } }),
+      };
+    };
+
+    const hPlain = createPisteHeightOut();
+    const hBerm = createPisteHeightOut();
+    const frame = createSpineFrameOut();
+
+    // 1. splitShelf interior (s = 115, midway between featureStartS=48 and featureEndS=184)
+    const shelfPair = makePairedSpines({ kind: 'splitShelf', highSign: 1 });
+    expect(shelfPair.berm.pisteFeatureKind).toBe('splitShelf');
+    expect(shelfPair.berm.hasBankedBerms).toBe(true);
+    for (const x of [-10, -5, 0, 5, 10]) {
+      shelfPair.plain.evaluatePisteHeight(115, x, hPlain);
+      shelfPair.berm.evaluatePisteHeight(115, x, hBerm);
+      expect(hBerm.heightY).toBeCloseTo(hPlain.heightY, 6);
+    }
+
+    // 2. crevasse interior (s = 110..138)
+    const crevPair = makePairedSpines({
+      kind: 'crevasse',
+      crossing: 'bridge',
+      bridgeStyle: 'arch',
+      startS: 110,
+      endS: 138,
+      offsetFrac: 0,
+    });
+    expect(crevPair.berm.pisteFeatureKind).toBe('crevasse');
+    expect(crevPair.berm.hasBankedBerms).toBe(true);
+    for (const s of [102, 110, 124, 138, 141]) {
+      for (const x of [-10, 0, 10]) {
+        crevPair.plain.evaluatePisteHeight(s, x, hPlain);
+        crevPair.berm.evaluatePisteHeight(s, x, hBerm);
+        expect(hBerm.heightY).toBeCloseTo(hPlain.heightY, 6);
+      }
+    }
+
+    // 3. Attached SideSpur mouth damp suppresses berm only on spur side inside [startS, endS]
+    const spurPair = makePairedSpines({ kind: 'none' }, 909, 520);
+    let apexS = -1;
+    let apexK = 0;
+    for (let s = 80; s <= 420; s += 4) {
+      spurPair.berm.sampleSpineFrame(s, frame);
+      if (Math.abs(frame.curvature) > Math.abs(apexK)) {
+        apexK = frame.curvature;
+        apexS = s;
+      }
+    }
+    expect(Math.abs(apexK)).toBeGreaterThan(0.004);
+    const outSide: -1 | 1 = apexK >= 0 ? 1 : -1;
+    spurPair.berm.sampleSpineFrame(apexS, frame);
+    const outerX = outSide * frame.halfWidth * 0.9;
+    spurPair.plain.evaluatePisteHeight(apexS, outerX, hPlain);
+    spurPair.berm.evaluatePisteHeight(apexS, outerX, hBerm);
+    expect(hBerm.heightY - hPlain.heightY).toBeGreaterThan(0.05);
+
+    spurPair.berm.setAttachedSpurBermDamp(apexS - 40, apexS + 40, outSide);
+    spurPair.berm.evaluatePisteHeight(apexS, outerX, hBerm);
+    expect(hBerm.heightY).toBeCloseTo(hPlain.heightY, 6);
+    expect(spurPair.berm.hasActiveBermAt(apexS, outerX, apexK, frame.halfWidth)).toBe(false);
   });
 });

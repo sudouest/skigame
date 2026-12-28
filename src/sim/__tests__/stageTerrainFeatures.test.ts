@@ -38,19 +38,24 @@ function assertSegmentAndSpurGeometry(seg: TrailSegment): void {
 
   if (seg.isGoalStage || seg.isLevelEntry) {
     expect(seg.spine.pisteFeatureKind).toBe('none');
+    expect(seg.spine.hasBankedBerms).toBe(false);
+    expect(seg.divider).toBeNull();
     expect(seg.sideSpurs.length).toBe(0);
     return;
   }
 
-  // Mutual exclusion & conflict guards
+  // Strict Tier-1 mutual exclusion: at most ONE of { divider, pisteFeatureKind, sideSpur } active
   const kind = seg.spine.pisteFeatureKind;
+  const activeTier1Count =
+    (seg.divider !== null ? 1 : 0) +
+    (kind !== 'none' ? 1 : 0) +
+    (seg.sideSpurs.length > 0 ? 1 : 0);
+  expect(activeTier1Count).toBeLessThanOrEqual(1);
+
   if (kind === 'crevasse' || kind === 'halfpipe' || kind === 'splitShelf') {
-    expect(seg.divider).toBeNull();
     expect(seg.length).toBeGreaterThanOrEqual(220);
   }
   if (seg.sideSpurs.length > 0) {
-    expect(kind).toBe('none');
-    expect(seg.divider).toBeNull();
     expect(seg.length).toBeGreaterThanOrEqual(200);
     for (const spur of seg.sideSpurs) {
       expect(spur.parentStartS).toBeGreaterThanOrEqual(35);
@@ -74,21 +79,24 @@ function assertSegmentAndSpurGeometry(seg: TrailSegment): void {
   }
 }
 
-describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
+describe('3-tier segment composition: unified Tier 1 macro features + additive bankedBerms', () => {
   it('validates finite non-negative terrainFeatures bounds across every stage and forbids them on Goal Stage', () => {
     for (const stage of getAllStages()) {
       expect(isValidStageTerrainFeaturesSpec(stage.terrainFeatures)).toBe(true);
       expect(stage.terrainFeatures).toBeDefined();
-      const chance = stage.terrainFeatures!.sideSpurChance ?? 0;
-      expect(Number.isFinite(chance)).toBe(true);
-      expect(chance).toBeGreaterThanOrEqual(0);
-      expect(chance).toBeLessThanOrEqual(1);
+      expect(stage.terrainFeatures!.macroFeatureWeights).toBeDefined();
+      const bermChance = stage.terrainFeatures!.bankedBermChance ?? 0;
+      expect(Number.isFinite(bermChance)).toBe(true);
+      expect(bermChance).toBeGreaterThan(0);
+      expect(bermChance).toBeLessThanOrEqual(1);
     }
     expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();
   });
 
-  it('spawns bankedBerm, splitShelf, crevasse (bridge + jump) on main trails and halfpipes exclusively in SideSpurs across Endless & Campaign rollouts without conflicts', () => {
-    const seenFeatureKinds = new Set<string>();
+  it('spawns unified Tier-1 macro features cleanly with orthogonal bankedBerms across Endless & Campaign rollouts', () => {
+    const seenMacroFeatures = new Set<string>();
+    let seenBankedBerm = false;
+    const seenBermPairedWithMacro = new Set<string>();
     const seenCrevasseCrossings = new Set<string>();
     const seenDeckDefIds = new Set<string>();
     const seenSpurThemes = new Set<SideSpurTheme>();
@@ -96,7 +104,7 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
     let checkedLevelEntries = 0;
     let checkedGoalStages = 0;
 
-    // 1. Seeded Endless rollout (NO terrainExperiment override!) across all stages via tour + normal modes
+    // 1. Seeded Endless rollout (NO terrainExperiment override!) across all stages via normal mode
     for (const startStageId of STAGE_ORDER) {
       const sim = new SkiSimulation({
         seed: 2026 + STAGE_ORDER.indexOf(startStageId) * 31,
@@ -121,7 +129,19 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
           checkedIds.add(seg.id);
           checkedMainSegments++;
           assertSegmentAndSpurGeometry(seg);
-          seenFeatureKinds.add(seg.spine.pisteFeatureKind);
+          const macroKind =
+            seg.divider !== null
+              ? 'islandDivider'
+              : seg.sideSpurs.length > 0
+                ? 'sideSpur'
+                : seg.spine.pisteFeatureKind;
+          seenMacroFeatures.add(macroKind);
+          if (seg.spine.hasBankedBerms) {
+            seenBankedBerm = true;
+            if (macroKind !== 'none') {
+              seenBermPairedWithMacro.add(macroKind);
+            }
+          }
 
           // Verify matching exclusive entity pool backing for crevasse bridge vs jump variants
           let segDecks = 0;
@@ -195,57 +215,76 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
       sim.dispose();
     }
 
-    // 2. Campaign rollout (Levels 1, 5, 8, 12): verify isLevelEntry & isGoalStage NEVER get features/spurs,
-    // while playable campaign segments DO spawn live features!
+    // 2. Campaign rollout (Levels 1, 5, 8, 9, 10, 11, 12 across multiple seeds): verify isLevelEntry &
+    // isGoalStage NEVER get features/spurs, while playable late-level segments DO spawn crevasses cleanly!
     let campaignPlayableFeatures = 0;
-    for (const levelNumber of [1, 5, 8, 12]) {
+    let lateCampaignCrevasses = 0;
+    for (const levelNumber of [1, 5, 8, 9, 10, 11, 12]) {
       const lvl = getCampaignLevelDef(levelNumber)!;
-      const sim = new SkiSimulation({
-        seed: 700 + levelNumber * 17,
-        gameMode: 'campaign',
-        campaignLevel: levelNumber,
-      });
-      const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
-      const frame = createSpineFrameOut();
-      expect(tw.curr.isLevelEntry).toBe(true);
-      checkedLevelEntries++;
-      assertSegmentAndSpurGeometry(tw.curr);
-
-      for (let hop = 0; hop < lvl.treeDepth + 2 && !tw.curr.isGoalStage; hop++) {
-        const next = tw.nextCenter ?? tw.nextLeft;
-        if (!next) break;
-        const advS = Math.min(next.length - 10, 55);
-        next.sampleSpineFrame(advS, frame);
-        const res = tw.updateProgression(next.id, advS, 40, frame.posX, frame.posZ);
-        if (res.prunedIds.length > 0) {
-          (sim as unknown as { pruneAndSyncPools: (ids: readonly number[]) => void }).pruneAndSyncPools(
-            res.prunedIds,
-          );
+      const seedCount = levelNumber >= 8 ? 3 : 1;
+      for (let sIdx = 0; sIdx < seedCount; sIdx++) {
+        const sim = new SkiSimulation({
+          seed: 700 + levelNumber * 17 + sIdx * 97,
+          gameMode: 'campaign',
+          campaignLevel: levelNumber,
+        });
+        const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
+        const frame = createSpineFrameOut();
+        expect(tw.curr.isLevelEntry).toBe(true);
+        if (sIdx === 0 && (levelNumber === 1 || levelNumber === 5 || levelNumber === 8 || levelNumber === 12)) {
+          checkedLevelEntries++;
         }
         assertSegmentAndSpurGeometry(tw.curr);
-        if (tw.curr.isGoalStage) {
-          checkedGoalStages++;
-        } else if (
-          !tw.curr.isLevelEntry &&
-          (tw.curr.spine.pisteFeatureKind !== 'none' || tw.curr.sideSpurs.length > 0)
-        ) {
-          campaignPlayableFeatures++;
+
+        for (let hop = 0; hop < lvl.treeDepth + 2 && !tw.curr.isGoalStage; hop++) {
+          const next = tw.nextCenter ?? tw.nextLeft;
+          if (!next) break;
+          const advS = Math.min(next.length - 10, 55);
+          next.sampleSpineFrame(advS, frame);
+          const res = tw.updateProgression(next.id, advS, 40, frame.posX, frame.posZ);
+          if (res.prunedIds.length > 0) {
+            (sim as unknown as { pruneAndSyncPools: (ids: readonly number[]) => void }).pruneAndSyncPools(
+              res.prunedIds,
+            );
+          }
+          assertSegmentAndSpurGeometry(tw.curr);
+          if (tw.curr.isGoalStage) {
+            if (sIdx === 0 && (levelNumber === 1 || levelNumber === 5 || levelNumber === 8 || levelNumber === 12)) {
+              checkedGoalStages++;
+            }
+          } else if (!tw.curr.isLevelEntry) {
+            if (
+              tw.curr.divider !== null ||
+              tw.curr.spine.pisteFeatureKind !== 'none' ||
+              tw.curr.sideSpurs.length > 0 ||
+              tw.curr.spine.hasBankedBerms
+            ) {
+              campaignPlayableFeatures++;
+            }
+            if (levelNumber >= 8 && tw.curr.spine.pisteFeatureKind === 'crevasse') {
+              lateCampaignCrevasses++;
+            }
+          }
         }
+        sim.dispose();
       }
-      sim.dispose();
     }
 
     expect(checkedMainSegments).toBeGreaterThan(100);
     expect(checkedLevelEntries).toBe(4);
     expect(checkedGoalStages).toBe(4);
     expect(campaignPlayableFeatures).toBeGreaterThan(0);
+    expect(lateCampaignCrevasses).toBeGreaterThanOrEqual(4);
 
-    // Main trails spawn bankedBerm, splitShelf, crevasse (bridge + jump, NEVER main-trail halfpipe),
-    // while halfpipes live exclusively in SideSpurs (`treeHalfpipe`) alongside `powderGully`.
-    expect(seenFeatureKinds.has('halfpipe')).toBe(false);
-    expect(seenFeatureKinds.has('bankedBerm')).toBe(true);
-    expect(seenFeatureKinds.has('splitShelf')).toBe(true);
-    expect(seenFeatureKinds.has('crevasse')).toBe(true);
+    // Main trails spawn unified Tier-1 features (NEVER main-trail halfpipe) and pair orthogonally with bankedBerms
+    expect(seenMacroFeatures.has('halfpipe')).toBe(false);
+    expect(seenMacroFeatures.has('none')).toBe(true);
+    expect(seenMacroFeatures.has('islandDivider')).toBe(true);
+    expect(seenMacroFeatures.has('splitShelf')).toBe(true);
+    expect(seenMacroFeatures.has('crevasse')).toBe(true);
+    expect(seenMacroFeatures.has('sideSpur')).toBe(true);
+    expect(seenBankedBerm).toBe(true);
+    expect(seenBermPairedWithMacro.size).toBeGreaterThanOrEqual(2);
     expect(seenCrevasseCrossings.has('bridge')).toBe(true);
     expect(seenCrevasseCrossings.has('jump')).toBe(true);
     expect(seenDeckDefIds.has(SNOW_BRIDGE_SUSPENSION_DEF_ID)).toBe(true);
@@ -291,8 +330,19 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
               : st.trailWindow.curr;
       const tw = (sim as unknown as { trailWindow: TrailWindow }).trailWindow;
       const fullSeg = tw.getActiveSegmentById(activeSeg.id);
-      if (fullSeg && fullSeg.spine.pisteFeatureKind !== 'none') {
-        traversedKinds.add(fullSeg.spine.pisteFeatureKind);
+      if (fullSeg) {
+        if (fullSeg.spine.pisteFeatureKind !== 'none') {
+          traversedKinds.add(fullSeg.spine.pisteFeatureKind);
+        }
+        if (fullSeg.divider !== null) {
+          traversedKinds.add('islandDivider');
+        }
+        if (fullSeg.sideSpurs.length > 0) {
+          traversedKinds.add('sideSpur');
+        }
+        if (fullSeg.spine.hasBankedBerms) {
+          traversedKinds.add('bankedBerm');
+        }
       }
 
       const lookAheadS = clamp(st.surfaceSample.s + 14, 0, activeSeg.length);
@@ -309,7 +359,14 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
       const desiredYaw = downhillYaw - clamp(latErr * 0.11, -0.65, 0.65);
       const headingErr = angleDelta(st.currSkier.headingRad, desiredYaw);
       intent.steer = clamp(-headingErr * 2.6, -1, 1);
+      const approachingCrevasseJump =
+        fullSeg !== null &&
+        fullSeg.spine.pisteFeatureKind === 'crevasse' &&
+        fullSeg.spine.featureCrevasseCrossing === 'jump' &&
+        st.surfaceSample.s >= fullSeg.spine.featureStartS - 45 &&
+        st.surfaceSample.s <= fullSeg.spine.featureEndS + 10;
       const shouldTrimSpeed =
+        !approachingCrevasseJump &&
         st.currSkier.speed > 8 &&
         (Math.abs(headingErr) > 0.22 || Math.abs(latErr) > 2.2 || st.currSkier.speed > 24);
       intent.brake = shouldTrimSpeed;
@@ -343,11 +400,16 @@ describe('Wave 4: Per-stage terrain feature weights & live enablement', () => {
 
       expect(winA.curr.seed).toBe(winB.curr.seed);
       expect(winA.curr.spine.pisteFeatureKind).toBe(winB.curr.spine.pisteFeatureKind);
+      expect(winA.curr.spine.hasBankedBerms).toBe(winB.curr.spine.hasBankedBerms);
 
       if (exp.kind === 'sideSpur') {
         expect(winA.curr.spine.pisteFeatureKind).toBe('none');
         expect(winA.curr.sideSpurs).toHaveLength(1);
         expect(winA.curr.sideSpurs[0]!.spurTheme).toBe('powderGully');
+      } else if (exp.kind === 'bankedBerm') {
+        expect(winA.curr.spine.pisteFeatureKind).toBe('none');
+        expect(winA.curr.spine.hasBankedBerms).toBe(true);
+        expect(winA.curr.sideSpurs).toHaveLength(0);
       } else {
         expect(winA.curr.spine.pisteFeatureKind).toBe(exp.kind);
         // Non-sideSpur experiments must never allow stage weights to attach an unrequested SideSpur

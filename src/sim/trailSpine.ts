@@ -430,11 +430,15 @@ function evalSpinePitchFromWave(
   pitchBiasRad: number,
 ): number {
   let effectiveWave = wave;
+  let effectivePitchBias = pitchBiasRad;
   if (ctx.hasStraightFeatureSpan) {
     const flatNotch =
       smootherstep(ctx.straightSpanStartS - 16, ctx.straightSpanStartS - 4, s) *
       (1 - smootherstep(ctx.straightSpanEndS + 4, ctx.straightSpanEndS + 16, s));
     effectiveWave *= 1 - flatNotch;
+    if (effectivePitchBias > 0) {
+      effectivePitchBias *= 1 - flatNotch;
+    }
   }
   const rawPitchRad = -clamp(ctx.basePitchDeg + ctx.pitchSwingDeg * effectiveWave, 4, 41) * DEG_TO_RAD;
   // G1: Delayed fork pitch divergence over smootherstep(18, 56, s) for smooth V-wedge slope
@@ -443,7 +447,7 @@ function evalSpinePitchFromWave(
   let p = lerp(ctx.startPitchRad, rawPitchRad, startBlend);
   p = lerp(p, ctx.endPitchTargetRad, endBlend);
   // Apply smooth mountain-coherent neighbor elevation bias strictly after G1 lock (s > 18m)
-  p += pitchBiasRad * startBlend;
+  p += effectivePitchBias * startBlend;
   return clamp(p, -degToRad(40), -degToRad(4.5));
 }
 
@@ -1656,9 +1660,10 @@ export function createConvergentSideSpurPolyline(
   return null;
 }
 
-export type StageRolledTerrainFeature =
+export type StageRolledMacroFeature =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'islandDivider' }
   | { readonly kind: 'halfpipe' }
-  | { readonly kind: 'bankedBerm' }
   | { readonly kind: 'splitShelf'; readonly highSign: -1 | 1 }
   | {
       readonly kind: 'crevasse';
@@ -1667,7 +1672,13 @@ export type StageRolledTerrainFeature =
       readonly startS: number;
       readonly endS: number;
       readonly offsetFrac: number;
-    };
+    }
+  | { readonly kind: 'sideSpur'; readonly spurTheme: SideSpurTheme };
+
+export interface StageRolledTerrainFeature {
+  readonly macro: StageRolledMacroFeature;
+  readonly bankedBerm: boolean;
+}
 
 export interface TrailSpineConfig {
   readonly id: number;
@@ -1858,10 +1869,14 @@ export class TrailSpine implements SpineView {
   readonly pisteFeatureKind:
     | 'none'
     | 'halfpipe'
-    | 'bankedBerm'
     | 'splitShelf'
     | 'crevasse'
     | 'powderGully';
+  readonly hasBankedBerms: boolean;
+  readonly rolledSideSpurTheme: SideSpurTheme | null;
+  private spurBermDampStartS = 0;
+  private spurBermDampEndS = 0;
+  private spurBermDampSideSign: -1 | 0 | 1 = 0;
   readonly featureStartS: number;
   readonly featureEndS: number;
   readonly featureHighSign: -1 | 1;
@@ -2022,16 +2037,25 @@ export class TrailSpine implements SpineView {
         extraHalfWidthM;
 
     // Optional Model B inline IslandDivider (placed safely away from start & fork runway)
+    const sf = config.stageTerrainFeature ?? null;
+    let wantsDivider = false;
+    if (!this.isGoalStage && !this.isLevelEntry && !this.isSideSpur && this.length >= 220) {
+      if (terrainExperiment !== null) {
+        wantsDivider =
+          terrainExperiment.kind === 'terracedCliffs' &&
+          (config.allowIslandDivider ?? true) &&
+          rng.nextBool(config.stage.layout.islandDividerChance);
+      } else if (sf !== null) {
+        wantsDivider = sf.macro.kind === 'islandDivider' && (config.allowIslandDivider ?? true);
+      } else {
+        wantsDivider =
+          (config.allowIslandDivider ?? true) &&
+          rng.nextBool(config.stage.layout.islandDividerChance);
+      }
+    }
+
     let divider: IslandDividerConfig | null = null;
-    if (
-      !this.isGoalStage &&
-      !this.isLevelEntry &&
-      !this.isSideSpur &&
-      (terrainExperiment === null || terrainExperiment.kind === 'terracedCliffs') &&
-      (config.allowIslandDivider ?? true) &&
-      this.length >= 220 &&
-      rng.nextBool(config.stage.layout.islandDividerChance)
-    ) {
+    if (wantsDivider) {
       const divStart = rng.nextRange(55, 85);
       const divLen = rng.nextRange(75, Math.min(115, this.length - divStart - 75));
       if (divLen >= 65) {
@@ -2042,9 +2066,9 @@ export class TrailSpine implements SpineView {
         divider = {
           startS: divStart,
           endS: divStart + divLen,
-          // G3: Flattened IslandDivider (maxHeight 1.35m, maxHalfWidth [3.0, 3.8]m -> <= 42 deg slope)
+          // G3: Flattened IslandDivider (maxHeight 1.25m, maxHalfWidth [3.0, 3.8]m -> <= 42 deg slope)
           maxHalfWidth: rng.nextRange(3.0, 3.8),
-          maxHeight: 1.35,
+          maxHeight: 1.25,
           leftLaneSurface: iceLeft ? primarySurface : secondarySurface,
           rightLaneSurface: iceLeft ? secondarySurface : primarySurface,
         };
@@ -2053,6 +2077,8 @@ export class TrailSpine implements SpineView {
     this.divider = divider;
 
     if (this.isSideSpur) {
+      this.hasBankedBerms = false;
+      this.rolledSideSpurTheme = null;
       this.featureHighSign = 1;
       this.featureOffsetX = 0;
       this.featureCrevasseCrossing = 'bridge';
@@ -2071,55 +2097,66 @@ export class TrailSpine implements SpineView {
         this.featureEndS = 0;
       }
     } else if (terrainExperiment !== null) {
-      const isRootOnlyFeature = terrainExperiment.kind === 'crevasse';
-      const canApplyPisteFeature =
-        !this.isGoalStage &&
-        !this.isLevelEntry &&
-        terrainExperiment.kind !== 'terracedCliffs' &&
-        terrainExperiment.kind !== 'sideSpur' &&
-        (!isRootOnlyFeature || (!config.isForkChild && this.startDistanceM === 0));
-      this.pisteFeatureKind = canApplyPisteFeature ? terrainExperiment.kind : 'none';
-      if (this.pisteFeatureKind === 'halfpipe') {
-        this.featureStartS = 32;
-        this.featureEndS = Math.min(this.length - 76, 172);
-        this.featureHighSign = 1;
-      } else if (this.pisteFeatureKind === 'splitShelf') {
-        this.featureStartS = 38;
-        this.featureEndS = Math.min(this.length - 76, 174);
-        this.featureHighSign =
-          terrainExperiment.kind === 'splitShelf' ? (terrainExperiment.highSign ?? -1) : -1;
-      } else if (this.pisteFeatureKind === 'bankedBerm') {
-        this.featureStartS = 40;
-        this.featureEndS = Math.min(this.length - 60, 160);
-        this.featureHighSign = 1;
-      } else if (this.pisteFeatureKind === 'crevasse') {
-        this.featureStartS = 72;
-        this.featureEndS = 100;
-        this.featureHighSign = 1;
-      } else {
+      this.rolledSideSpurTheme = null;
+      if (terrainExperiment.kind === 'bankedBerm') {
+        this.pisteFeatureKind = 'none';
+        this.hasBankedBerms = !this.isGoalStage && !this.isLevelEntry;
         this.featureStartS = 0;
         this.featureEndS = 0;
         this.featureHighSign = 1;
-      }
-      if (this.pisteFeatureKind === 'crevasse' && terrainExperiment.kind === 'crevasse') {
-        this.featureCrevasseCrossing = terrainExperiment.crossing ?? 'bridge';
-        this.featureBridgeStyle =
-          terrainExperiment.bridgeStyle ??
-          (new SeededRng(config.seed).fork('crevasse_bridge_style').nextBool(0.5)
-            ? 'suspension'
-            : 'arch');
-        const maxOff = Math.max(0, baseHalfWidth - 5.0);
-        const defaultOff = this.featureCrevasseCrossing === 'bridge' ? -4.8 : 4.2;
-        this.featureOffsetX = clamp(terrainExperiment.offsetX ?? defaultOff, -maxOff, maxOff);
-      } else {
         this.featureOffsetX = 0;
         this.featureCrevasseCrossing = 'bridge';
         this.featureBridgeStyle = 'arch';
+      } else {
+        this.hasBankedBerms = false;
+        const isRootOnlyFeature = terrainExperiment.kind === 'crevasse';
+        const canApplyPisteFeature =
+          !this.isGoalStage &&
+          !this.isLevelEntry &&
+          terrainExperiment.kind !== 'terracedCliffs' &&
+          terrainExperiment.kind !== 'sideSpur' &&
+          (!isRootOnlyFeature || (!config.isForkChild && this.startDistanceM === 0));
+        this.pisteFeatureKind = canApplyPisteFeature ? terrainExperiment.kind : 'none';
+        if (this.pisteFeatureKind === 'halfpipe') {
+          this.featureStartS = 32;
+          this.featureEndS = Math.min(this.length - 76, 172);
+          this.featureHighSign = 1;
+        } else if (this.pisteFeatureKind === 'splitShelf') {
+          this.featureStartS = 38;
+          this.featureEndS = Math.min(this.length - 76, 174);
+          this.featureHighSign =
+            terrainExperiment.kind === 'splitShelf' ? (terrainExperiment.highSign ?? -1) : -1;
+        } else if (this.pisteFeatureKind === 'crevasse') {
+          this.featureStartS = 72;
+          this.featureEndS = 100;
+          this.featureHighSign = 1;
+        } else {
+          this.featureStartS = 0;
+          this.featureEndS = 0;
+          this.featureHighSign = 1;
+        }
+        if (this.pisteFeatureKind === 'crevasse' && terrainExperiment.kind === 'crevasse') {
+          this.featureCrevasseCrossing = terrainExperiment.crossing ?? 'bridge';
+          this.featureBridgeStyle =
+            terrainExperiment.bridgeStyle ??
+            (new SeededRng(config.seed).fork('crevasse_bridge_style').nextBool(0.5)
+              ? 'suspension'
+              : 'arch');
+          const maxOff = Math.max(0, baseHalfWidth - 5.0);
+          const defaultOff = this.featureCrevasseCrossing === 'bridge' ? -4.8 : 4.2;
+          this.featureOffsetX = clamp(terrainExperiment.offsetX ?? defaultOff, -maxOff, maxOff);
+        } else {
+          this.featureOffsetX = 0;
+          this.featureCrevasseCrossing = 'bridge';
+          this.featureBridgeStyle = 'arch';
+        }
       }
-    } else {
-      const sf = config.stageTerrainFeature ?? null;
-      const eligibleBase = !this.isGoalStage && !this.isLevelEntry && sf !== null;
-      const blockedByDivider = sf !== null && this.divider !== null && sf.kind !== 'bankedBerm';
+    } else if (sf !== null) {
+      const eligibleBase = !this.isGoalStage && !this.isLevelEntry;
+      this.hasBankedBerms = eligibleBase && sf.bankedBerm && this.length >= 200;
+      const macro = sf.macro;
+      this.rolledSideSpurTheme =
+        eligibleBase && macro.kind === 'sideSpur' ? macro.spurTheme : null;
       let appliedKind: TrailSpine['pisteFeatureKind'] = 'none';
       let fStart = 0;
       let fEnd = 0;
@@ -2128,34 +2165,30 @@ export class TrailSpine implements SpineView {
       let fCrossing: CrevasseCrossingKind = 'bridge';
       let fBridgeStyle: CrevasseBridgeStyle = 'arch';
 
-      if (eligibleBase && !blockedByDivider) {
-        if (sf.kind === 'halfpipe' && this.length >= 220) {
+      if (eligibleBase) {
+        if (macro.kind === 'halfpipe' && this.length >= 220) {
           appliedKind = 'halfpipe';
           fStart = 58;
           fEnd = Math.min(this.length - 76, 192);
-        } else if (sf.kind === 'splitShelf' && this.length >= 220) {
+        } else if (macro.kind === 'splitShelf' && this.length >= 220) {
           appliedKind = 'splitShelf';
           fStart = 48;
           fEnd = Math.min(this.length - 76, 184);
-          fHighSign = sf.highSign;
-        } else if (sf.kind === 'bankedBerm' && this.length >= 200) {
-          appliedKind = 'bankedBerm';
-          fStart = 40;
-          fEnd = Math.min(this.length - 60, 160);
+          fHighSign = macro.highSign;
         } else if (
-          sf.kind === 'crevasse' &&
+          macro.kind === 'crevasse' &&
           this.length >= 220 &&
-          sf.startS >= 72 &&
-          sf.endS <= this.length - 80 &&
-          sf.endS - sf.startS >= 24
+          macro.startS >= 72 &&
+          macro.endS <= this.length - 80 &&
+          macro.endS - macro.startS >= 24
         ) {
           appliedKind = 'crevasse';
-          fStart = sf.startS;
-          fEnd = sf.endS;
-          fCrossing = sf.crossing;
-          fBridgeStyle = sf.bridgeStyle;
+          fStart = macro.startS;
+          fEnd = macro.endS;
+          fCrossing = macro.crossing;
+          fBridgeStyle = macro.bridgeStyle;
           const maxOff = Math.min(5.2, Math.max(0, baseHalfWidth - 5.2));
-          fOffsetX = clamp(sf.offsetFrac * maxOff, -maxOff, maxOff);
+          fOffsetX = clamp(macro.offsetFrac * maxOff, -maxOff, maxOff);
         }
       }
 
@@ -2166,6 +2199,16 @@ export class TrailSpine implements SpineView {
       this.featureOffsetX = fOffsetX;
       this.featureCrevasseCrossing = fCrossing;
       this.featureBridgeStyle = fBridgeStyle;
+    } else {
+      this.pisteFeatureKind = 'none';
+      this.hasBankedBerms = false;
+      this.rolledSideSpurTheme = null;
+      this.featureStartS = 0;
+      this.featureEndS = 0;
+      this.featureHighSign = 1;
+      this.featureOffsetX = 0;
+      this.featureCrevasseCrossing = 'bridge';
+      this.featureBridgeStyle = 'arch';
     }
 
     let minX = config.startPosX;
@@ -2219,7 +2262,11 @@ export class TrailSpine implements SpineView {
         this.startDistanceM === 0;
       ctx.forceCurveOverride = isForcedBermRoot || isStraightFeatureRoot;
       ctx.hasStraightFeatureSpan = useLocalStraightNotch;
-      ctx.straightSpanStartS = useLocalStraightNotch ? Math.max(76, this.featureStartS - 20) : 0;
+      ctx.straightSpanStartS = useLocalStraightNotch
+        ? this.featureCrevasseCrossing === 'jump'
+          ? Math.max(60, this.featureStartS - 38)
+          : Math.max(76, this.featureStartS - 20)
+        : 0;
       ctx.straightSpanEndS = useLocalStraightNotch ? this.featureEndS : 0;
       if (isStraightFeatureRoot) {
         ctx.lobeCount = 0;
@@ -3562,16 +3609,53 @@ export class TrailSpine implements SpineView {
         if (xi <= 2.0) return 'powder';
         return 'packed';
       }
-    } else if (this.pisteFeatureKind === 'bankedBerm') {
+    }
+    if (this.hasBankedBerms) {
       const k = this.sampleCurvatureAtS(s);
       const seamEnv = smoothstep(2, 12, s) * (1 - smoothstep(this.length - 12, this.length - 2, s));
-      const kT = smoothstep(0.0025, 0.0105, Math.abs(k)) * seamEnv;
+      const kT = this.sampleBermKT(s, k, seamEnv);
       const xOut = x * (k >= 0 ? 1 : -1);
       if (kT > 0.25 && xOut > hw * 0.82) {
         return 'powder';
       }
     }
     return 'packed';
+  }
+
+  setAttachedSpurBermDamp(startS: number, endS: number, sideSign: -1 | 1): void {
+    this.spurBermDampStartS = startS;
+    this.spurBermDampEndS = endS;
+    this.spurBermDampSideSign = sideSign;
+  }
+
+  private sampleBermKT(s: number, k: number, seamEnv: number): number {
+    if (!this.hasBankedBerms || seamEnv <= 1e-6) return 0;
+    let kT = smoothstep(0.0025, 0.0105, Math.abs(k)) * seamEnv;
+    if (kT <= 1e-6) return 0;
+    if (this.pisteFeatureKind === 'splitShelf') {
+      kT *= 1 - this.sampleFeatureEnvelope(s, 26);
+    } else if (this.pisteFeatureKind === 'crevasse') {
+      const s0 = this.featureStartS;
+      const s1 = this.featureEndS;
+      const approachFlat =
+        smootherstep(s0 - 32, s0 - 10, s) * (1 - smootherstep(s1 + 4, s1 + 14, s));
+      kT *= 1 - approachFlat;
+    }
+    if (this.spurBermDampSideSign !== 0 && (k >= 0 ? 1 : -1) === this.spurBermDampSideSign) {
+      const spurEnv =
+        smootherstep(this.spurBermDampStartS - 24, this.spurBermDampStartS, s) *
+        (1 - smootherstep(this.spurBermDampEndS, this.spurBermDampEndS + 24, s));
+      kT *= 1 - spurEnv;
+    }
+    return kT;
+  }
+
+  hasActiveBermAt(s: number, x: number, k: number, hw: number): boolean {
+    if (!this.hasBankedBerms || Math.abs(k) <= 0.004 || x * (k >= 0 ? 1 : -1) <= hw * 0.45) {
+      return false;
+    }
+    const seamEnv = smoothstep(2, 12, s) * (1 - smoothstep(this.length - 12, this.length - 2, s));
+    return this.sampleBermKT(s, k, seamEnv) > 0.18;
   }
 
   sampleFeatureEnvelope(s: number, rampM: number): number {
@@ -3644,16 +3728,19 @@ export class TrailSpine implements SpineView {
     let h = 0;
     let inDivider = false;
     let dividerMask = 0;
-    if (divHw > 0.001 && absX < divHw && this.divider) {
-      inDivider = true;
-      const tDiv = 1 - absX / divHw;
-      const heightScale = divHw / Math.max(0.01, this.divider.maxHalfWidth);
-      const hermite = tDiv * tDiv * (3 - 2 * tDiv);
-      dividerMask = clamp(heightScale * hermite, 0, 1);
-      h += this.divider.maxHeight * dividerMask;
+    let bumpDamp = 1;
+    if (divHw > 0.001 && this.divider) {
+      const divEnv = clamp(divHw / Math.max(0.01, this.divider.maxHalfWidth), 0, 1);
+      bumpDamp *= 1 - 0.9 * divEnv;
+      if (absX < divHw) {
+        inDivider = true;
+        const tDiv = 1 - absX / divHw;
+        const hermite = tDiv * tDiv * (3 - 2 * tDiv);
+        dividerMask = clamp(divEnv * hermite, 0, 1);
+        h += this.divider.maxHeight * dividerMask;
+      }
     }
 
-    let bumpDamp = 1;
     let surfacePisteMask = 1;
     let inCutoutChasm = false;
     let cutoutChasmDepth = 0;
@@ -3667,7 +3754,7 @@ export class TrailSpine implements SpineView {
         const phiPipe = wp * wp * (3 - 2 * wp);
         const outerFade = absX <= hw ? 1 : 1 - smoothstep(hw, hw + 10.0, absX);
         h += env * framing.hWall * (phiPipe - 0.37) * outerFade;
-        bumpDamp = 1 - 0.92 * env;
+        bumpDamp *= 1 - 0.92 * env;
       }
     } else if (this.pisteFeatureKind === 'powderGully') {
       const env = spurReliefRamp;
@@ -3681,21 +3768,7 @@ export class TrailSpine implements SpineView {
           Math.cos(x * 0.28 + this.pisteWavePhaseB) *
           bowlProfile;
         h += (-SIDE_SPUR_POWDER_GULLY_DEPTH_M * bowlProfile + pillowWave) * env;
-        bumpDamp = 1 - 0.85 * env;
-      }
-    } else if (this.pisteFeatureKind === 'bankedBerm') {
-      const signK = k >= 0 ? 1 : -1;
-      const xOut = x * signK;
-      if (xOut > 0 && seamEnv > 1e-6) {
-        const kT = smoothstep(0.0025, 0.0105, Math.abs(k)) * seamEnv;
-        if (kT > 1e-6) {
-          const v = clamp(xOut / Math.max(1, hw), 0, 1);
-          const phiBerm = v * v * v * (3 - 2 * v * Math.sqrt(v));
-          const sameBankSlope = Math.max(0, rightY * signK);
-          const hBermMax = Math.min(3.2, Math.max(0, ((0.78 - sameBankSlope) * hw) / 1.83));
-          const outerFade = xOut <= hw ? 1 : 1 - smoothstep(hw, hw + 12.0, xOut);
-          h += kT * hBermMax * phiBerm * outerFade;
-        }
+        bumpDamp *= 1 - 0.85 * env;
       }
     } else if (this.pisteFeatureKind === 'splitShelf') {
       const env = this.sampleFeatureEnvelope(s, 26);
@@ -3704,14 +3777,30 @@ export class TrailSpine implements SpineView {
         const sigma = smoothstep(-2.7, 2.7, xi);
         const outerFade = absX <= hw ? 1 : 1 - smoothstep(hw, hw + 8.0, absX);
         h += env * 3.4 * (sigma - 0.5) * outerFade;
-        bumpDamp = 1 - 0.8 * env;
+        bumpDamp *= 1 - 0.8 * env;
       }
     } else if (this.pisteFeatureKind === 'crevasse') {
       const s0 = this.featureStartS;
       const s1 = this.featureEndS;
       const approachFlat =
         smootherstep(s0 - 32, s0 - 10, s) * (1 - smootherstep(s1 + 4, s1 + 14, s));
-      bumpDamp = 1 - approachFlat;
+      bumpDamp *= 1 - approachFlat;
+    }
+
+    if (this.hasBankedBerms && seamEnv > 1e-6) {
+      const kT = this.sampleBermKT(s, k, seamEnv);
+      if (kT > 1e-6) {
+        const signK = k >= 0 ? 1 : -1;
+        const xOut = x * signK;
+        if (xOut > 0) {
+          const v = clamp(xOut / Math.max(1, hw), 0, 1);
+          const phiBerm = v * v * v * (3 - 2 * v * Math.sqrt(v));
+          const sameBankSlope = Math.max(0, rightY * signK);
+          const hBermMax = Math.min(3.2, Math.max(0, ((0.78 - sameBankSlope) * hw) / 1.83));
+          const outerFade = xOut <= hw ? 1 : 1 - smoothstep(hw, hw + 12.0, xOut);
+          h += kT * hBermMax * phiBerm * outerFade;
+        }
+      }
     }
 
     const waveEnv = this.isSideSpur ? spurReliefRamp : seamEnv;
@@ -3724,7 +3813,7 @@ export class TrailSpine implements SpineView {
       const rollWave =
         Math.sin(s * 0.11 + this.pisteWavePhaseA + x * 0.07) * 0.55 +
         Math.cos(s * 0.075 + this.pisteWavePhaseB) * Math.sin(x * 0.095 + this.pisteWavePhaseA) * 0.45;
-      h += this.pisteWaveAmplitude * rollWave * corridorFade * waveEnv * (1 - dividerMask) * bumpDamp;
+      h += this.pisteWaveAmplitude * rollWave * corridorFade * waveEnv * bumpDamp;
     }
 
     // Across banked/undulated parent overlap cores (spurReliefRamp < 1), mirror the parent's

@@ -1038,6 +1038,28 @@ export class AirliftController {
         surface.s,
         this.state.surfaceSample,
       );
+      if (this.trailWindow.curr.isGoalStage) {
+        const postSeg = this.trailWindow.getActiveSegmentById(this.state.surfaceSample.segmentId);
+        if (postSeg !== null && postSeg.goalBranchChoice !== null) {
+          const goalSeg = this.trailWindow.curr;
+          const backS = Math.max(GOAL_STOP_TARGET_S, goalSeg.length - 3.0);
+          goalSeg.sampleSpineFrame(backS, this.recoverFrameScratch);
+          const f = this.recoverFrameScratch;
+          const rawLat = (curr.posX - f.posX) * f.rightX + (curr.posZ - f.posZ) * f.rightZ;
+          const maxLat = Math.max(0, f.halfWidth - 2.0);
+          const lat = clamp(rawLat, -maxLat, maxLat);
+          curr.posX = f.posX + lat * f.rightX;
+          curr.posZ = f.posZ + lat * f.rightZ;
+          this.nudgeClearOfLocalStructures(curr);
+          this.surfaceSampler.sampleSurface(
+            curr.posX,
+            curr.posZ,
+            goalSeg.id,
+            backS,
+            this.state.surfaceSample,
+          );
+        }
+      }
       recoveredOnDeck =
         this.pools.decks.count > 0 &&
         evaluateDeckSurfaceAt(

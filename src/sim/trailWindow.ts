@@ -2261,6 +2261,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     }
 
     const segSeed = segRng.getState();
+    const resolvedHasFork = isGoalStage || isLevelEntry ? false : params.hasFork;
+    const resolvedAllowDivider = isLevelEntry ? false : (params.allowIslandDivider ?? true);
     const stageTerrainFeature = this.rollStageTerrainFeature(
       params.stage,
       segSeed,
@@ -2268,6 +2270,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       isGoalStage,
       isLevelEntry,
       params.isForkChild,
+      params.forkSide,
+      resolvedHasFork,
+      resolvedAllowDivider,
     );
 
     return {
@@ -2321,6 +2326,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     isGoalStage: boolean,
     isLevelEntry: boolean,
     isForkChild: boolean,
+    forkSide: 'none' | 'left' | 'center' | 'right',
+    hasFork: boolean,
+    allowIslandDivider: boolean,
   ): StageRolledTerrainFeature | null {
     if (this.terrainExperiment !== null || isGoalStage || isLevelEntry) {
       return null;
@@ -2330,31 +2338,44 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       return null;
     }
 
-    // 1. Sculpted piste features via isolated forked sub-RNG (never draws from segment RNG)
-    const pf = spec.pisteFeatureWeights;
-    const wHalfpipe = length >= 220 ? sanitizeNonNegativeWeight(pf?.halfpipe) : 0;
-    const wBerm = length >= 200 ? sanitizeNonNegativeWeight(pf?.bankedBerm) : 0;
-    const wShelf = length >= 220 ? sanitizeNonNegativeWeight(pf?.splitShelf) : 0;
-    const wCrevasse = length >= 220 ? sanitizeNonNegativeWeight(pf?.crevasse) : 0;
-    const totalPf = wHalfpipe + wBerm + wShelf + wCrevasse;
-    const pfChance =
-      spec.pisteFeatureChance !== undefined
-        ? sanitizeUnitProbability(spec.pisteFeatureChance)
-        : Math.min(1, totalPf);
+    // Tier 3 (additive, orthogonal): banked outer-edge curve berms on isolated sub-RNG
+    const bermChance = sanitizeUnitProbability(spec.bankedBermChance);
+    const bankedBerm =
+      bermChance > 0 && length >= 200
+        ? new SeededRng(seed).fork('banked_berm').nextBool(bermChance)
+        : false;
 
-    if (totalPf > 0 && pfChance > 0) {
+    // Tier 1 (mutually exclusive): pre-filter geometrically ineligible candidates BEFORE normalizing
+    const mw = spec.macroFeatureWeights;
+    const wNone = sanitizeNonNegativeWeight(mw?.none);
+    const wDivider =
+      allowIslandDivider && length >= 220 ? sanitizeNonNegativeWeight(mw?.islandDivider) : 0;
+    const wCrevasse = length >= 220 ? sanitizeNonNegativeWeight(mw?.crevasse) : 0;
+    const wShelf = length >= 220 ? sanitizeNonNegativeWeight(mw?.splitShelf) : 0;
+    const wHalfpipe = length >= 220 ? sanitizeNonNegativeWeight(mw?.halfpipe) : 0;
+    const leftNonChasm = stage.landscape.left.archetype !== 'chasm';
+    const rightNonChasm = stage.landscape.right.archetype !== 'chasm';
+    const allowLeft = leftNonChasm && (!isForkChild || forkSide === 'left');
+    const allowRight = rightNonChasm && (!isForkChild || forkSide === 'right');
+    const maxSpurEndS = hasFork ? length - 54 : length - 40;
+    const sideSpurEligible =
+      length >= 200 && (allowLeft || allowRight) && maxSpurEndS - 35 >= SIDE_SPUR_MIN_SPAN_M;
+    const wSideSpur = sideSpurEligible ? sanitizeNonNegativeWeight(mw?.sideSpur) : 0;
+    const totalMacro = wNone + wDivider + wCrevasse + wShelf + wHalfpipe + wSideSpur;
+
+    let macro: StageRolledTerrainFeature['macro'] = { kind: 'none' };
+    if (totalMacro > 0) {
       const featureRng = new SeededRng(seed).fork('terrain_feature');
-      if (featureRng.next() < pfChance) {
-        const pick = featureRng.next() * totalPf;
-        if (pick < wHalfpipe) {
-          return { kind: 'halfpipe' };
-        }
-        if (pick < wHalfpipe + wBerm) {
-          return { kind: 'bankedBerm' };
-        }
-        if (pick < wHalfpipe + wBerm + wShelf) {
-          return { kind: 'splitShelf', highSign: featureRng.nextBool(0.5) ? 1 : -1 };
-        }
+      let pick = featureRng.next() * totalMacro;
+      if (pick < wNone) {
+        macro = { kind: 'none' };
+      } else if ((pick -= wNone) < wDivider) {
+        macro = { kind: 'islandDivider' };
+      } else if ((pick -= wDivider) < wHalfpipe) {
+        macro = { kind: 'halfpipe' };
+      } else if ((pick -= wHalfpipe) < wShelf) {
+        macro = { kind: 'splitShelf', highSign: featureRng.nextBool(0.5) ? 1 : -1 };
+      } else if ((pick -= wShelf) < wCrevasse) {
         const minStart = isForkChild ? 116 : 92;
         const maxStart = Math.max(minStart, Math.min(Math.round(length * 0.52), length - 108));
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
@@ -2367,11 +2388,23 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
             : stage.landscape.right.archetype === 'chasm'
               ? featureRng.nextRange(-0.95, -0.15)
               : featureRng.nextRange(-0.95, 0.95);
-        return { kind: 'crevasse', crossing, bridgeStyle, startS, endS, offsetFrac };
+        macro = { kind: 'crevasse', crossing, bridgeStyle, startS, endS, offsetFrac };
+      } else {
+        const tw = spec.sideSpurThemeWeights;
+        const wPipe = sanitizeNonNegativeWeight(tw?.treeHalfpipe);
+        const wGully = sanitizeNonNegativeWeight(tw?.powderGully);
+        const totalTheme = wPipe + wGully;
+        const spurTheme: SideSpurTheme =
+          totalTheme > 0
+            ? featureRng.next() * totalTheme < wPipe
+              ? 'treeHalfpipe'
+              : 'powderGully'
+            : SIDE_SPUR_THEMES[featureRng.nextInt(0, SIDE_SPUR_THEMES.length)]!;
+        macro = { kind: 'sideSpur', spurTheme };
       }
     }
 
-    return null;
+    return { macro, bankedBerm };
   }
 
   private resolveStageSideSpurOptions(
@@ -2393,32 +2426,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       parent.isGoalStage ||
       parent.isLevelEntry ||
       parent.isSideSpur ||
-      parent.length < 200 ||
-      parent.divider !== null ||
-      parent.pisteFeatureKind !== 'none'
+      parent.rolledSideSpurTheme === null
     ) {
       return null;
     }
 
-    const spec = parent.stage.terrainFeatures;
-    const chance = sanitizeUnitProbability(spec?.sideSpurChance);
-    if (chance <= 0) return null;
-
-    const spurRollRng = new SeededRng(parent.seed).fork('side_spur').fork('select');
-    if (!spurRollRng.nextBool(chance)) return null;
-
-    const tw = spec?.sideSpurThemeWeights;
-    const wPipe = sanitizeNonNegativeWeight(tw?.treeHalfpipe);
-    const wGully = sanitizeNonNegativeWeight(tw?.powderGully);
-    const total = wPipe + wGully;
-    let spurTheme: SideSpurTheme;
-    if (total > 0) {
-      const pick = spurRollRng.next() * total;
-      spurTheme = pick < wPipe ? 'treeHalfpipe' : 'powderGully';
-    } else {
-      spurTheme = SIDE_SPUR_THEMES[spurRollRng.nextInt(0, SIDE_SPUR_THEMES.length)]!;
-    }
-    return { spurTheme };
+    return { spurTheme: parent.rolledSideSpurTheme };
   }
 
   private attachTier1LookaheadSideSpur(parent: TrailSpine): void {
@@ -3010,6 +3023,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
     const chosenStartS = poly.parentStartS;
     const chosenEndS = poly.parentEndS;
+    parent.setAttachedSpurBermDamp(chosenStartS, chosenEndS, poly.sideSign);
     parent.sampleSpineFrame(chosenStartS, this.frameScratch);
     const id = this.nextSideSpurId++;
     return new TrailSpine({

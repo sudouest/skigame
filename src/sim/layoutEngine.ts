@@ -681,11 +681,15 @@ export class LayoutEngine {
         ) {
           continue;
         }
-        if (segment.spine.pisteFeatureKind === 'bankedBerm') {
-          const k = this.scratchFrame.curvature;
-          if (Math.abs(k) > 0.004 && x * (k >= 0 ? 1 : -1) > this.scratchFrame.halfWidth * 0.45) {
-            continue;
-          }
+        if (
+          segment.spine.hasActiveBermAt(
+            s,
+            x,
+            this.scratchFrame.curvature,
+            this.scratchFrame.halfWidth,
+          )
+        ) {
+          continue;
         }
         if (this.isInsideSpurMouth(segment, s, x, this.scratchFrame.halfWidth)) continue;
         if (segment.isNearCrestPocket(s)) continue;
@@ -753,7 +757,7 @@ export class LayoutEngine {
           continue;
         }
         const s = clamp(slotS + segRng.nextRange(-8, 8), minContentS + 8, maxHazardS - 14);
-        if (this.isInsideRampWindow(s)) continue;
+        if (this.overlapsRampWindow(s - 6, s + 6)) continue;
         if (this.isInSpurMouthSpan(segment, s)) continue;
         if (this.overlapsDeliveryWindow(s - 12, s + 12)) continue;
 
@@ -2007,11 +2011,8 @@ export class LayoutEngine {
       ) {
         continue;
       }
-      if (segment.spine.pisteFeatureKind === 'bankedBerm') {
-        const k = this.scratchFrame.curvature;
-        if (Math.abs(k) > 0.004 && x * (k >= 0 ? 1 : -1) > hw * 0.45) {
-          continue;
-        }
+      if (segment.spine.hasActiveBermAt(s, x, this.scratchFrame.curvature, hw)) {
+        continue;
       }
       if (this.isInsideSpurMouth(segment, s, x, hw)) {
         continue;

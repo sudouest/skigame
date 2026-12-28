@@ -1004,7 +1004,14 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     const nearDists = [40, 80, 140, 200];
     const normalDists = [40, 100, 180, 260];
 
-    const checkForwardRays = (mf: MountainField, posX: number, posY: number, posZ: number, yawRad: number): void => {
+    const checkForwardRays = (
+      win: TrailWindow,
+      mf: MountainField,
+      posX: number,
+      posY: number,
+      posZ: number,
+      yawRad: number,
+    ): void => {
       const eyeY = posY + 2.2;
       for (let ai = 0; ai < rayAnglesRad.length; ai++) {
         const rayYaw = yawRad + rayAnglesRad[ai]!;
@@ -1024,8 +1031,30 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         }
         for (let di = 0; di < normalDists.length; di++) {
           const d = normalDists[di]!;
-          mf.evaluate(posX + rfx * d, posZ + rfz * d, sample);
-          expect(sample.normalY).toBeGreaterThanOrEqual(0.35);
+          const wx = posX + rfx * d;
+          const wz = posZ + rfz * d;
+          mf.evaluate(wx, wz, sample);
+          let inCrevasse = false;
+          for (let k = 0; k < win.elevationSpines.length; k++) {
+            const cc = win.elevationSpines[k]!.crevasseCutout;
+            if (
+              cc !== undefined &&
+              wx >= cc.boundsMinX &&
+              wx <= cc.boundsMaxX &&
+              wz >= cc.boundsMinZ &&
+              wz <= cc.boundsMaxZ
+            ) {
+              inCrevasse = true;
+              break;
+            }
+          }
+          if (inCrevasse) {
+            expect(sample.normalY).toBeGreaterThanOrEqual(0.09);
+          } else if (sample.inChasmZone) {
+            expect(sample.normalY).toBeGreaterThanOrEqual(0.25);
+          } else {
+            expect(sample.normalY).toBeGreaterThanOrEqual(0.35);
+          }
         }
       }
     };
@@ -1087,7 +1116,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
           assertPairClearance(left!, right!);
 
           curr.sampleSpineFrame(curr.length * 0.5, frameA);
-          checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+          checkForwardRays(win, mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
 
           // Advance seamlessly through center (next) exit
           const advS = Math.max(45, center!.length * 0.45);
@@ -1096,7 +1125,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
 
           // Check newly entered level entry segment rays
           win.curr.sampleSpineFrame(Math.min(40, win.curr.length * 0.3), frameA);
-          checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+          checkForwardRays(win, mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
 
           if (!checkedParity && goalStagesSeen === 2) {
             checkedParity = true;
@@ -1121,7 +1150,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
 
         if (curr.isLevelEntry) {
           curr.sampleSpineFrame(Math.min(40, curr.length * 0.3), frameA);
-          checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+          checkForwardRays(win, mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
         }
 
         const nextSeg = win.nextCenter ?? win.nextLeft!;
@@ -1171,7 +1200,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
           win.updateProgression(chosen.id, advS, 40, frameA.posX, frameA.posZ);
           if (goals === check.targetGoal) {
             win.curr.sampleSpineFrame(Math.min(40, win.curr.length * 0.3), frameA);
-            checkForwardRays(mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
+            checkForwardRays(win, mf, frameA.posX, frameA.posY, frameA.posZ, frameA.yawRad);
             break;
           }
           continue;

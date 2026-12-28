@@ -205,6 +205,7 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     const timeAtCrash = st.timeRemainingSec;
 
     for (let t = 0; t < 240; t++) {
+      intent.brake = phasesSeen.has('dropoff');
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
       if (st.airlift.active) {

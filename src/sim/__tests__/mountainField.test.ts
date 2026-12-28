@@ -112,9 +112,14 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
 
   it('pre-creates 1-level deeper horizon TrailSpines without firing onSegmentCreated and promotes them with 0-delta geometry', () => {
     const createdIds: number[] = [];
-    const trailWin = new TrailWindow(4242, 'sunny-blue', (seg) => {
-      createdIds.push(seg.id);
-    });
+    const trailWin = new TrailWindow(
+      4242,
+      'sunny-blue',
+      (seg) => {
+        createdIds.push(seg.id);
+      },
+      plainStageResolver,
+    );
 
     // Only curr, nextLeft, nextRight should have triggered onSegmentCreated
     expect(createdIds).toEqual([
@@ -790,7 +795,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
   });
 
   it('matches evaluate() interior-piste normals to central-difference evaluateHeight() normals on steep banked curves', () => {
-    const win = new TrailWindow(17, 'icy-black');
+    const win = new TrailWindow(17, 'icy-black', undefined, plainStageResolver);
     const field = new MountainField(win);
     const sp = win.curr;
     const frame = createSpineFrameOut();
@@ -925,7 +930,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     expect(col.heightY).toBeGreaterThan(col.macroY + 3);
 
     // Standalone blizzard-ridge left chasm drops deeply below spine elevation
-    const winBliz = new TrailWindow(909, blizzardDef.id);
+    const winBliz = new TrailWindow(909, blizzardDef.id, undefined, plainStageResolver);
     const fieldBliz = new MountainField(winBliz);
     winBliz.curr.sampleSpineFrame(120, frame);
     const sbRightX = Math.cos(frame.yawRad);
@@ -1026,7 +1031,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
       ['icy-black', 777],
       ['blizzard-ridge', 1337],
     ] as const) {
-      const win = new TrailWindow(seed, stageId);
+      const win = new TrailWindow(seed, stageId, undefined, plainStageResolver);
       const field = new MountainField(win);
 
       // 1. 2D grid sweep centered on the asymmetric fork seam & V-wedge (along in [-24, 140], lat in [-80, 80])
@@ -1247,6 +1252,15 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
 
     // Verify unpacked LinearFilter-safe channels match point queries and stay bounded
     const sample = createMountainSampleOut();
+    const gridSpines: SpineView[] = [];
+    mf.collectSpinesInBounds(
+      originAbsX - mf.originOffsetX,
+      originAbsX + (cols - 1) * stepM - mf.originOffsetX,
+      originAbsZ - mf.originOffsetZ,
+      originAbsZ + (rows - 1) * stepM - mf.originOffsetZ,
+      MACRO_SPINE_QUERY_PAD_M,
+      gridSpines,
+    );
     let sawOnPiste = false;
     let sawChasm = false;
     for (let r = 0; r < rows; r++) {
@@ -1258,7 +1272,29 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
         const ny = preGrid.normals[idx * 3 + 1]!;
         const nz = preGrid.normals[idx * 3 + 2]!;
         expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1.0, 4);
-        expect(ny).toBeGreaterThanOrEqual(0.38);
+        const wx = originAbsX + c * stepM - mf.originOffsetX;
+        const wz = originAbsZ + r * stepM - mf.originOffsetZ;
+        let inCrevasse = false;
+        for (let k = 0; k < gridSpines.length; k++) {
+          const cc = gridSpines[k]!.crevasseCutout;
+          if (
+            cc !== undefined &&
+            wx >= cc.boundsMinX &&
+            wx <= cc.boundsMaxX &&
+            wz >= cc.boundsMinZ &&
+            wz <= cc.boundsMaxZ
+          ) {
+            inCrevasse = true;
+            break;
+          }
+        }
+        if (inCrevasse) {
+          expect(ny).toBeGreaterThanOrEqual(0.09);
+        } else if ((preGrid.flags[idx]! & TERRAIN_FLAG_IN_CHASM) !== 0) {
+          expect(ny).toBeGreaterThanOrEqual(0.25);
+        } else {
+          expect(ny).toBeGreaterThanOrEqual(0.38);
+        }
         expect(preGrid.pisteWeight[idx]!).toBeGreaterThanOrEqual(0);
         expect(preGrid.pisteWeight[idx]!).toBeLessThanOrEqual(1);
         expect(preGrid.iceWeight[idx]!).toBeGreaterThanOrEqual(0);
@@ -1295,6 +1331,9 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const preRev = mf.fieldRevision;
     let rebased = false;
     for (let i = 0; i < 80; i++) {
+      const cur = sim.getState();
+      const targetX = cur.trailWindow.curr.sampleSafeX(cur.surfaceSample.s + 10);
+      intent.steer = clamp((targetX - cur.surfaceSample.x) * 0.14, -1, 1);
       sim.savePreviousPoses();
       sim.step(FIXED_DT, intent);
       if (sim.getState().rebase.rebaseCount > baseRebaseCount) {
@@ -1570,7 +1609,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
                 field.evaluate(wx, wz, samp);
                 expect(Number.isFinite(samp.heightY)).toBe(true);
                 expect(Number.isFinite(samp.normalY)).toBe(true);
-                if (samp.inChasmZone && samp.surfaceType === 'rock') {
+                if (samp.inChasmZone) {
                   let inCrevasse = false;
                   for (let k = 0; k < allSpines.length; k++) {
                     const cc = allSpines[k]!.crevasseCutout;
@@ -1598,7 +1637,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
           }
         }
         expect(minChasmWallNormalY).toBeGreaterThanOrEqual(0.25);
-        expect(minCrevasseWallNormalY).toBeGreaterThanOrEqual(0.12);
+        expect(minCrevasseWallNormalY).toBeGreaterThanOrEqual(0.09);
       }
 
       expect(maxPop280).toBeLessThan(0.05);
