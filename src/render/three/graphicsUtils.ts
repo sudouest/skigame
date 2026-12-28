@@ -195,6 +195,10 @@ export class GraphicsUtils {
     this.tracker.assignGeometry(object, geometry);
   }
 
+  syncCustomMaterials(object: THREE.Object3D): void {
+    this.tracker.syncCustomMaterials(object);
+  }
+
   markAsCache<T extends CacheableTarget>(target: T, label?: string): T {
     if ((target as THREE.BufferGeometry).isBufferGeometry) {
       this.tracker.markGeometryAsCache(target as THREE.BufferGeometry, label);
@@ -243,6 +247,9 @@ export class GraphicsUtils {
       if (srcInst.customDistanceMaterial) {
         inst.customDistanceMaterial = srcInst.customDistanceMaterial;
       }
+      if (srcInst.customDepthMaterial || srcInst.customDistanceMaterial) {
+        this.tracker.syncCustomMaterials(inst);
+      }
       cloned = inst;
     } else if ((source as THREE.Mesh).isMesh) {
       const srcMesh = source as THREE.Mesh;
@@ -250,6 +257,9 @@ export class GraphicsUtils {
       if (srcMesh.customDepthMaterial) clonedMesh.customDepthMaterial = srcMesh.customDepthMaterial;
       if (srcMesh.customDistanceMaterial) {
         clonedMesh.customDistanceMaterial = srcMesh.customDistanceMaterial;
+      }
+      if (srcMesh.customDepthMaterial || srcMesh.customDistanceMaterial) {
+        this.tracker.syncCustomMaterials(clonedMesh);
       }
       cloned = clonedMesh;
     } else if ((source as THREE.LineSegments).isLineSegments) {

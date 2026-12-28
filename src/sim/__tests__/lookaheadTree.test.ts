@@ -86,6 +86,14 @@ describe('TrailLookaheadTree', () => {
     expect(tree.tier2Spines).toHaveLength(0);
     expect(tree.hasChildren(1)).toBe(false);
     expect(tree.hasChildren(hLL.id)).toBe(false);
+    const slotPool = (tree as unknown as {
+      slotPool: Array<{ left: unknown; center: unknown; right: unknown }>;
+    }).slotPool;
+    for (let i = 0; i < slotPool.length; i++) {
+      expect(slotPool[i]!.left).toBeNull();
+      expect(slotPool[i]!.center).toBeNull();
+      expect(slotPool[i]!.right).toBeNull();
+    }
 
     const fresh = fakeSpine(300);
     tree.setChild(1, 'left', fresh);

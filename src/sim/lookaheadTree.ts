@@ -45,6 +45,12 @@ export class TrailLookaheadTree {
   clear(): void {
     this.childrenByParentId.clear();
     this.sideSpurByParentId.clear();
+    for (let i = 0; i < this.slotPool.length; i++) {
+      const slot = this.slotPool[i]!;
+      slot.left = null;
+      slot.center = null;
+      slot.right = null;
+    }
     this.poolCursor = 0;
     this._tier1Spines.length = 0;
     this._tier1SideSpurs.length = 0;

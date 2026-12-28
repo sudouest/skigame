@@ -654,6 +654,7 @@ export class InstancePools {
       slalomInstGeo, this.slalomAssets.outlineMaterial,
     );
     slalomBody.customDepthMaterial = this.slalomAssets.depthMaterial;
+    gfx.syncCustomMaterials(slalomBody);
 
     this.slalomPole = {
       body: slalomBody,
@@ -681,6 +682,7 @@ export class InstancePools {
       copingInstGeo, this.copingMarkerAssets.outlineMaterial,
     );
     copingBody.customDepthMaterial = this.copingMarkerAssets.depthMaterial;
+    gfx.syncCustomMaterials(copingBody);
 
     this.copingMarkerPole = {
       body: copingBody,
@@ -1686,5 +1688,15 @@ export class InstancePools {
     }
 
     markBillboardPool(this.characterBillboards, charBbCount);
+  }
+
+  resetTransientRefs(): void {
+    this.fallbackChildCache.reset();
+    this.lastSceneryProvider = null;
+    this.lastSceneryRevision = -1;
+    this.lastHazardWorldGen = -1;
+    this.lastRampWorldGen = -1;
+    this.lastDeckWorldGen = -1;
+    this.lastSlalomWorldGen = -1;
   }
 }

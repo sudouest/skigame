@@ -68,62 +68,87 @@ export class TerrainClearanceCache {
     this.downRecomputedIdsScratch.clear();
     this.addedSpinesScratch.length = 0;
     this.removedSpinesScratch.length = 0;
-
-    for (let i = 0; i < allSpines.length; i++) {
-      this.activeIdsScratch.add(allSpines[i]!.id);
+    if (forceFull) {
+      this.clearScaleCache.clear();
     }
-    for (const [id, entry] of this.clearScaleCache.entries()) {
-      if (!this.activeIdsScratch.has(id)) {
-        this.removedSpinesScratch.push(entry.spine);
-        this.clearScaleCache.delete(id);
+
+    try {
+      for (let i = 0; i < allSpines.length; i++) {
+        this.activeIdsScratch.add(allSpines[i]!.id);
       }
-    }
-
-    let needFullRebuild = forceFull;
-    for (let i = 0; i < allSpines.length; i++) {
-      const sp = allSpines[i]!;
-      const left = sp.corridorLeft;
-      const right = sp.corridorRight;
-      if (!left || !right) continue;
-      const mn = sp.macroNodes;
-      const downLen = mn ? mn.downExtCount : 0;
-      const downActive = mn ? mn.useDownstreamExt : false;
-
-      let entry = this.clearScaleCache.get(sp.id);
-      if (!entry) {
-        entry = {
-          spine: sp,
-          left: new Float32Array(left.count),
-          right: new Float32Array(right.count),
-          downExt: downLen > 0 ? new Float32Array(downLen) : null,
-          downExtActive: downActive,
-        };
-        this.clearScaleCache.set(sp.id, entry);
-        this.addedSpinesScratch.push(sp);
-        this.addedIdsScratch.add(sp.id);
-      } else if (entry.left.length !== left.count || entry.right.length !== right.count) {
-        entry = {
-          spine: sp,
-          left: new Float32Array(left.count),
-          right: new Float32Array(right.count),
-          downExt: downLen > 0 ? new Float32Array(downLen) : null,
-          downExtActive: downActive,
-        };
-        this.clearScaleCache.set(sp.id, entry);
-        needFullRebuild = true;
-      } else if (downActive && !entry.downExtActive && entry.downExt && mn) {
-        // Open-leaf extension just re-enabled on a ghost spine: compute its cross-spine clearance
-        entry.downExtActive = true;
-        this.computeDownExtClearance(sp, mn, entry.downExt, allSpines);
-        this.downRecomputedIdsScratch.add(sp.id);
-      } else {
-        entry.downExtActive = downActive;
+      for (const [id, entry] of this.clearScaleCache.entries()) {
+        if (!this.activeIdsScratch.has(id)) {
+          this.removedSpinesScratch.push(entry.spine);
+          this.clearScaleCache.delete(id);
+        }
       }
-    }
 
-    if (needFullRebuild) {
+      let needFullRebuild = forceFull;
       for (let i = 0; i < allSpines.length; i++) {
         const sp = allSpines[i]!;
+        const left = sp.corridorLeft;
+        const right = sp.corridorRight;
+        if (!left || !right) continue;
+        const mn = sp.macroNodes;
+        const downLen = mn ? mn.downExtCount : 0;
+        const downActive = mn ? mn.useDownstreamExt : false;
+
+        let entry = this.clearScaleCache.get(sp.id);
+        if (!entry) {
+          entry = {
+            spine: sp,
+            left: new Float32Array(left.count),
+            right: new Float32Array(right.count),
+            downExt: downLen > 0 ? new Float32Array(downLen) : null,
+            downExtActive: downActive,
+          };
+          this.clearScaleCache.set(sp.id, entry);
+          this.addedSpinesScratch.push(sp);
+          this.addedIdsScratch.add(sp.id);
+        } else if (
+          entry.spine !== sp ||
+          (entry.downExt ? entry.downExt.length : 0) !== downLen ||
+          entry.left.length !== left.count ||
+          entry.right.length !== right.count
+        ) {
+          entry = {
+            spine: sp,
+            left: new Float32Array(left.count),
+            right: new Float32Array(right.count),
+            downExt: downLen > 0 ? new Float32Array(downLen) : null,
+            downExtActive: downActive,
+          };
+          this.clearScaleCache.set(sp.id, entry);
+          needFullRebuild = true;
+        } else if (downActive && !entry.downExtActive && entry.downExt && mn) {
+          // Open-leaf extension just re-enabled on a ghost spine: compute its cross-spine clearance
+          entry.downExtActive = true;
+          this.computeDownExtClearance(sp, mn, entry.downExt, allSpines);
+          this.downRecomputedIdsScratch.add(sp.id);
+        } else {
+          entry.downExtActive = downActive;
+        }
+      }
+
+      if (needFullRebuild) {
+        for (let i = 0; i < allSpines.length; i++) {
+          const sp = allSpines[i]!;
+          const left = sp.corridorLeft;
+          const right = sp.corridorRight;
+          if (!left || !right) continue;
+          const entry = this.clearScaleCache.get(sp.id)!;
+          this.computeSideClearance(sp, left, entry.left, allSpines);
+          this.computeSideClearance(sp, right, entry.right, allSpines);
+          if (entry.downExt && sp.macroNodes?.useDownstreamExt) {
+            this.computeDownExtClearance(sp, sp.macroNodes, entry.downExt, allSpines);
+          }
+        }
+        return;
+      }
+
+      // 1. Newly added spines: compute full clearance against allSpines
+      for (let i = 0; i < this.addedSpinesScratch.length; i++) {
+        const sp = this.addedSpinesScratch[i]!;
         const left = sp.corridorLeft;
         const right = sp.corridorRight;
         if (!left || !right) continue;
@@ -134,46 +159,37 @@ export class TerrainClearanceCache {
           this.computeDownExtClearance(sp, sp.macroNodes, entry.downExt, allSpines);
         }
       }
-      return;
-    }
 
-    // 1. Newly added spines: compute full clearance against allSpines
-    for (let i = 0; i < this.addedSpinesScratch.length; i++) {
-      const sp = this.addedSpinesScratch[i]!;
-      const left = sp.corridorLeft;
-      const right = sp.corridorRight;
-      if (!left || !right) continue;
-      const entry = this.clearScaleCache.get(sp.id)!;
-      this.computeSideClearance(sp, left, entry.left, allSpines);
-      this.computeSideClearance(sp, right, entry.right, allSpines);
-      if (entry.downExt && sp.macroNodes?.useDownstreamExt) {
-        this.computeDownExtClearance(sp, sp.macroNodes, entry.downExt, allSpines);
+      // 2. Existing spines: recompute only if corridor/downExt AABB overlapped a removed spine;
+      //    otherwise incrementally multiply in any newly added spine whose AABB overlaps.
+      const remCount = this.removedSpinesScratch.length;
+      const addCount = this.addedSpinesScratch.length;
+      if (remCount === 0 && addCount === 0) return;
+
+      for (let i = 0; i < allSpines.length; i++) {
+        const sp = allSpines[i]!;
+        if (this.addedIdsScratch.has(sp.id)) continue;
+        const left = sp.corridorLeft;
+        const right = sp.corridorRight;
+        if (!left || !right) continue;
+        const entry = this.clearScaleCache.get(sp.id)!;
+
+        this.updateExistingSideClearance(sp, left, entry.left, allSpines);
+        this.updateExistingSideClearance(sp, right, entry.right, allSpines);
+        if (
+          entry.downExt &&
+          sp.macroNodes?.useDownstreamExt &&
+          !this.downRecomputedIdsScratch.has(sp.id)
+        ) {
+          this.updateExistingDownExtClearance(sp, sp.macroNodes, entry.downExt, allSpines);
+        }
       }
-    }
-
-    // 2. Existing spines: recompute only if corridor/downExt AABB overlapped a removed spine;
-    //    otherwise incrementally multiply in any newly added spine whose AABB overlaps.
-    const remCount = this.removedSpinesScratch.length;
-    const addCount = this.addedSpinesScratch.length;
-    if (remCount === 0 && addCount === 0) return;
-
-    for (let i = 0; i < allSpines.length; i++) {
-      const sp = allSpines[i]!;
-      if (this.addedIdsScratch.has(sp.id)) continue;
-      const left = sp.corridorLeft;
-      const right = sp.corridorRight;
-      if (!left || !right) continue;
-      const entry = this.clearScaleCache.get(sp.id)!;
-
-      this.updateExistingSideClearance(sp, left, entry.left, allSpines);
-      this.updateExistingSideClearance(sp, right, entry.right, allSpines);
-      if (
-        entry.downExt &&
-        sp.macroNodes?.useDownstreamExt &&
-        !this.downRecomputedIdsScratch.has(sp.id)
-      ) {
-        this.updateExistingDownExtClearance(sp, sp.macroNodes, entry.downExt, allSpines);
-      }
+    } finally {
+      this.activeIdsScratch.clear();
+      this.addedIdsScratch.clear();
+      this.downRecomputedIdsScratch.clear();
+      this.addedSpinesScratch.length = 0;
+      this.removedSpinesScratch.length = 0;
     }
   }
 

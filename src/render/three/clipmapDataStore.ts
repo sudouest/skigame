@@ -501,6 +501,7 @@ export class ClipmapDataStore {
     this.anchorInitialized = false;
     this.lastWorldSeed = -1;
     this.lastFieldRevision = -1;
+    this.stageTableRef = null;
     for (let L = 0; L < CLIPMAP_LAYERS; L++) {
       this.layerMinRelY[L] = -120;
       this.layerMaxRelY[L] = 120;

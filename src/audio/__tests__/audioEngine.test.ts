@@ -2404,4 +2404,41 @@ describe('AudioEngine', () => {
     expect(noPan.h.ctx.panners).toHaveLength(0);
     noPan.h.audio.dispose();
   });
+
+  it('tags fallback chapter fanfare so stopFanfareCues stops overlapping previews, and disconnects long cues on onended', async () => {
+    const { audio, ctx, advanceMs } = createHarness();
+    audio.unlock();
+    await audio.whenSamplesReady();
+
+    // No fanfare MP3s loaded -> procedural/handbell fallback path
+    const oscBeforeFirst = ctx.oscillators.length;
+    const srcBeforeFirst = ctx.bufferSources.length;
+    const gainsBeforeFirst = ctx.gains.length;
+    audio.previewChapterFanfare();
+    const firstOscs = ctx.oscillators.slice(oscBeforeFirst);
+    const firstSources = ctx.bufferSources.slice(srcBeforeFirst);
+    const firstCueGain = ctx.gains[gainsBeforeFirst]!;
+    expect(firstOscs.length).toBeGreaterThan(0);
+
+    // Calling previewChapterFanfare() again calls stopFanfareCues(), stopping the first fallback fanfare
+    advanceMs(50);
+    const stopsBeforeSecond = firstOscs[0]!.stopCalls;
+    audio.previewChapterFanfare();
+    expect(firstOscs[0]!.stopCalls).toBeGreaterThan(stopsBeforeSecond);
+
+    // Trigger resetRunState: cueGain remains connected during fade-out, then disconnects once all sources fire onended
+    expect(firstCueGain.disconnected).toBe(false);
+    audio.resetRunState(2);
+    expect(firstCueGain.disconnected).toBe(false);
+    for (const osc of firstOscs) {
+      osc.onended?.();
+    }
+    for (const src of firstSources) {
+      src.onended?.();
+    }
+    expect(firstCueGain.disconnected).toBe(true);
+    expect(firstOscs[0]!.disconnected).toBe(true);
+
+    audio.dispose();
+  });
 });

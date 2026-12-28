@@ -16,6 +16,7 @@ import {
   type SkierVariant,
 } from './models/skierModels';
 import {
+  clearSkierSurfaceContext,
   createSkiConformedPoseOut,
   prepareSkierSurfaceContext,
   SkierRagdoll,
@@ -305,6 +306,7 @@ export class SkierRig {
   }
 
   reset(): void {
+    clearSkierSurfaceContext();
     this.ragdoll.reset();
     this.wasWipeout = false;
     this.wasAirlift = false;
@@ -948,28 +950,32 @@ export class SkierRig {
     const skiCarveRoll = -carveAngleRad * 0.35;
 
     prepareSkierSurfaceContext(posX, posZ, 3.0 * s, simState);
-    solveConformedSkiPose(
-      lBindWx,
-      lBindWz,
-      headingRad + leftSkiYaw,
-      s,
-      skiCarveRoll,
-      posY,
-      simState,
-      _leftSkiOut,
-      true,
-    );
-    solveConformedSkiPose(
-      rBindWx,
-      rBindWz,
-      headingRad + rightSkiYaw,
-      s,
-      skiCarveRoll,
-      posY,
-      simState,
-      _rightSkiOut,
-      true,
-    );
+    try {
+      solveConformedSkiPose(
+        lBindWx,
+        lBindWz,
+        headingRad + leftSkiYaw,
+        s,
+        skiCarveRoll,
+        posY,
+        simState,
+        _leftSkiOut,
+        true,
+      );
+      solveConformedSkiPose(
+        rBindWx,
+        rBindWz,
+        headingRad + rightSkiYaw,
+        s,
+        skiCarveRoll,
+        posY,
+        simState,
+        _rightSkiOut,
+        true,
+      );
+    } finally {
+      clearSkierSurfaceContext();
+    }
 
     const skiYOffset = 0.22 * Math.sin(this.skiBankRad);
     const lAirLocalY = 0.04 - skiYOffset + wb * leftLift * 0.13;
@@ -1679,6 +1685,7 @@ export class SkierRig {
   }
 
   dispose(): void {
+    clearSkierSurfaceContext();
     this.gfx.disposeObject(this.rootGroup);
   }
 }

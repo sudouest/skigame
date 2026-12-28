@@ -260,6 +260,7 @@ export class GoalSpectatorPlacementCache {
   private lastMotionRebaseCount = -1;
 
   reset(): void {
+    this.specs.fill(undefined as unknown as GoalSpectatorSpec);
     this.count = 0;
     this.roamClockSec.fill(0);
     this.lastWorldGen = -1;

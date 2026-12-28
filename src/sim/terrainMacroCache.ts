@@ -209,6 +209,19 @@ export class TerrainMacroCache {
     this.cacheOriginZ += dz;
   }
 
+  clearTransientRefs(): void {
+    this.farDownClearScratch.length = 0;
+    this.stripPisteSpines.length = 0;
+    this.stripNearSpines.length = 0;
+    this.stripNearDownClear.length = 0;
+    this.stripCorridorSpines.length = 0;
+    this.stripCorridorClear.length = 0;
+    this.stripCorridorLandscape.length = 0;
+    this.stripCrevasseSpines.length = 0;
+    this.macroOut.closestSpine = null;
+    this.macroOut.secondClosestSpine = null;
+  }
+
   ensureCache(
     allSpines: readonly SpineView[],
     fieldRevision: number,
@@ -243,6 +256,7 @@ export class TerrainMacroCache {
 
     if (n === 0) {
       this.valid = false;
+      this.farDownClearScratch.length = 0;
       return;
     }
 
@@ -252,6 +266,7 @@ export class TerrainMacroCache {
       const mn = sp.macroNodes;
       if (mn === undefined) {
         this.valid = false;
+        this.farDownClearScratch.length = 0;
         return;
       }
       totalNodes += mn.count;

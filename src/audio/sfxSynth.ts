@@ -35,6 +35,27 @@ export function createGoalCheerPlayOut(): GoalCheerPlayOut {
 
 export const GOAL_VILLAGE_CHEER_STEREO_PAN = 0.45;
 
+type StoppableAudioNode = {
+  stop(when?: number): void;
+  disconnect?(): void;
+  onended?: (() => void) | null;
+};
+
+function attachDisconnectOnEnded(
+  src: { onended?: (() => void) | null; disconnect?(): void },
+  extraNodes?: AudioNodeLike[],
+): void {
+  src.onended = () => {
+    src.onended = null;
+    safeDisconnect(src as AudioNodeLike);
+    if (extraNodes) {
+      for (let i = 0; i < extraNodes.length; i++) {
+        safeDisconnect(extraNodes[i]!);
+      }
+    }
+  };
+}
+
 interface ActiveLongCue {
   readonly tag:
     | 'delivery'
@@ -76,6 +97,10 @@ export class SfxSynth {
   private deliveryPaperSeq = 0;
 
   init(ctx: AudioContextLike, sfxBus: GainNodeLike): void {
+    if (this.ctx === ctx && this.sfxBus === sfxBus) return;
+    if (this.ctx) {
+      this.dispose();
+    }
     this.ctx = ctx;
     this.sfxBus = sfxBus;
     this.shortNoiseBuffer = createShortWhiteNoiseBuffer(ctx, 0.65, 0x1337beef);
@@ -529,7 +554,8 @@ export class SfxSynth {
       cueGain.gain.setValueAtTime(1.0, t0);
       cueGain.connect(bus);
 
-      const stoppables: Array<{ stop(when?: number): void }> = [];
+      const stoppables: StoppableAudioNode[] = [];
+      const extraNodes: AudioNodeLike[] = [];
       let maxEndSec = t0;
 
       // Layer A: Wrapping-paper unwrapping proportional to parcel count (0.55..2.75 s)
@@ -561,6 +587,7 @@ export class SfxSynth {
         paperSrc.start(t0);
         paperSrc.stop(t0 + effectiveDur + 0.02);
         stoppables.push(paperSrc);
+        extraNodes.push(paperGain);
         if (t0 + effectiveDur > maxEndSec) {
           maxEndSec = t0 + effectiveDur;
         }
@@ -594,12 +621,13 @@ export class SfxSynth {
         cheerSrc.start(cheerStart);
         cheerSrc.stop(cheerStart + cheerDur + 0.02);
         stoppables.push(cheerSrc);
+        extraNodes.push(cheerGain);
         if (cheerStart + cheerDur > maxEndSec) {
           maxEndSec = cheerStart + cheerDur;
         }
       }
 
-      this.registerLongCue(cueGain, stoppables, maxEndSec + 0.04, 'delivery');
+      this.registerLongCue(cueGain, stoppables, maxEndSec + 0.04, 'delivery', 0.015, 0.05, extraNodes);
       return;
     }
 
@@ -705,11 +733,13 @@ export class SfxSynth {
           : 0;
     const cueGain = ctx.createGain();
     cueGain.gain.setValueAtTime(1.0, t0);
+    let panner: AudioNodeLike | null = null;
     if (panVal !== 0 && typeof ctx.createStereoPanner === 'function') {
-      const panner = ctx.createStereoPanner();
-      panner.pan.setValueAtTime(panVal, t0);
-      cueGain.connect(panner);
-      panner.connect(bus);
+      const stereoPanner = ctx.createStereoPanner();
+      stereoPanner.pan.setValueAtTime(panVal, t0);
+      cueGain.connect(stereoPanner);
+      stereoPanner.connect(bus);
+      panner = stereoPanner;
     } else {
       cueGain.connect(bus);
     }
@@ -731,7 +761,8 @@ export class SfxSynth {
     cheerSrc.stop(t0 + effectiveDur + 0.04);
 
     const cueTag = side > 0 ? 'goal_cheer_right' : 'goal_cheer_left';
-    this.registerLongCue(cueGain, [cheerSrc], t0 + effectiveDur + 0.06, cueTag, 0.09, 0.36);
+    const extraNodes: AudioNodeLike[] = panner ? [cheerGain, panner] : [cheerGain];
+    this.registerLongCue(cueGain, [cheerSrc], t0 + effectiveDur + 0.06, cueTag, 0.09, 0.36, extraNodes);
     if (out) {
       out.clipIndex = chosenIdx;
       out.durationSec = effectiveDur;
@@ -956,7 +987,7 @@ export class SfxSynth {
     cueGain.gain.setValueAtTime(safeGain(1.0 * v), t0);
     cueGain.connect(bus);
 
-    const stoppables: Array<{ stop(when?: number): void }> = [];
+    const stoppables: StoppableAudioNode[] = [];
 
     const bellNotes = isCampaignFinale
       ? [
@@ -1030,7 +1061,7 @@ export class SfxSynth {
     }
 
     const totalDur = isCampaignFinale ? 6.6 : 5.2;
-    this.registerLongCue(cueGain, stoppables, t0 + totalDur);
+    this.registerLongCue(cueGain, stoppables, t0 + totalDur, 'fanfare');
   }
 
   /**
@@ -1343,6 +1374,9 @@ export class SfxSynth {
 
   dispose(): void {
     this.stopLongCues(this.ctx ? this.ctx.currentTime : 0);
+    if (this.reverbNode) {
+      this.reverbNode.buffer = null;
+    }
     safeDisconnect(this.reverbSendGain);
     safeDisconnect(this.reverbNode);
     safeDisconnect(this.bellBus);
@@ -1362,7 +1396,7 @@ export class SfxSynth {
     attackSec: number,
     durationSec: number,
     peakGain: number,
-    stoppables?: Array<{ stop(when?: number): void }>,
+    stoppables?: StoppableAudioNode[],
   ): void {
     const osc = ctx.createOscillator();
     osc.type = 'sine';
@@ -1379,7 +1413,11 @@ export class SfxSynth {
     env.connect(dest);
     osc.start(startSec);
     osc.stop(startSec + dur + 0.01);
-    stoppables?.push(osc);
+    if (stoppables) {
+      stoppables.push(osc);
+    } else {
+      attachDisconnectOnEnded(osc, [env]);
+    }
   }
 
   /**
@@ -1395,7 +1433,7 @@ export class SfxSynth {
     startSec: number,
     durationSec: number,
     peakGain: number,
-    stoppables?: Array<{ stop(when?: number): void }>,
+    stoppables?: StoppableAudioNode[],
   ): void {
     const selection = sampleBank.getNearestPitched(freqHz);
     if (selection) {
@@ -1533,6 +1571,7 @@ export class SfxSynth {
 
     src.connect(gain);
     gain.connect(dest);
+    attachDisconnectOnEnded(src, [gain]);
     src.start(startSec);
   }
 
@@ -1586,6 +1625,7 @@ export class SfxSynth {
     noise.connect(bp);
     bp.connect(env);
     env.connect(dest);
+    attachDisconnectOnEnded(noise, [bp, env]);
     noise.start(startSec);
     noise.stop(startSec + Math.max(0.02, durationSec) + 0.01);
   }
@@ -1597,7 +1637,7 @@ export class SfxSynth {
     startSec: number,
     durationSec: number,
     peakGain: number,
-  ): { stop(when?: number): void } {
+  ): StoppableAudioNode {
     return this.playTone(ctx, dest, 'sine', freqHz, startSec, durationSec, peakGain);
   }
 
@@ -1609,7 +1649,7 @@ export class SfxSynth {
     startSec: number,
     durationSec: number,
     peakGain: number,
-  ): { stop(when?: number): void } {
+  ): StoppableAudioNode {
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(safeFreq(freqHz), startSec);
@@ -1621,6 +1661,7 @@ export class SfxSynth {
 
     osc.connect(env);
     env.connect(dest);
+    attachDisconnectOnEnded(osc, [env]);
     osc.start(startSec);
     osc.stop(startSec + Math.max(0.025, durationSec) + 0.01);
     return osc;
@@ -1628,14 +1669,16 @@ export class SfxSynth {
 
   private registerLongCue(
     cueGain: GainNodeLike,
-    stoppables: Array<{ stop(when?: number): void }>,
+    stoppables: StoppableAudioNode[],
     endTimeSec: number,
     tag: ActiveLongCue['tag'] = 'other',
     fadeTauSec = 0.015,
     stopDelaySec = 0.05,
+    extraNodesToDisconnect?: AudioNodeLike[],
   ): void {
     let stopped = false;
-    this.activeLongCues.push({
+    let remaining = stoppables.length;
+    const entry: ActiveLongCue = {
       tag,
       endTimeSec,
       stop: (now: number) => {
@@ -1647,7 +1690,33 @@ export class SfxSynth {
           safeStop(stoppables[i], now + stopDelaySec);
         }
       },
-    });
+    };
+    const finalize = (): void => {
+      const idx = this.activeLongCues.indexOf(entry);
+      if (idx >= 0) {
+        this.activeLongCues.splice(idx, 1);
+      }
+      safeDisconnect(cueGain);
+      if (extraNodesToDisconnect) {
+        for (let i = 0; i < extraNodesToDisconnect.length; i++) {
+          safeDisconnect(extraNodesToDisconnect[i]!);
+        }
+      }
+    };
+    if (remaining > 0) {
+      for (let i = 0; i < stoppables.length; i++) {
+        const src = stoppables[i]!;
+        src.onended = () => {
+          src.onended = null;
+          safeDisconnect(src as unknown as AudioNodeLike);
+          remaining--;
+          if (remaining <= 0) {
+            finalize();
+          }
+        };
+      }
+    }
+    this.activeLongCues.push(entry);
   }
 
   private pruneExpiredLongCues(nowSec: number): void {

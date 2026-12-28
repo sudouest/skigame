@@ -1270,11 +1270,21 @@ export class MountainField implements TerrainFieldView {
       !out.onPiste && out.normalY < _ROCK_SLOPE_NORMAL_Y_THRESHOLD ? 'rock' : out.pisteSurfaceType;
   }
 
+  clearTransientRefs(): void {
+    this.evalSpinesScratch.length = 0;
+    this.interiorSinglePisteSpine = null;
+    this.pistePassOut.dominantPisteSpine = null;
+    this.pistePassOut.bestProjSpine = null;
+    this.macroCache.clearTransientRefs();
+    this.stripEvaluator.clearTransientRefs();
+  }
+
   private handleTopologyChange(
     isReset: boolean,
     worldDirtyRects: readonly WorldDirtyRect[],
   ): void {
     this._fieldRevision++;
+    this.clearTransientRefs();
     if (isReset) {
       this._dirtyRects.length = 0;
       const spines = this.spineSource.elevationSpines;
@@ -1366,7 +1376,6 @@ export class MountainField implements TerrainFieldView {
     const existing = this.stageIdToIndex.get(stageId);
     if (existing !== undefined) return existing;
     if (this._stageIdTable.length >= 256) {
-      this.stageIdToIndex.set(stageId, 255);
       return 255;
     }
     const nextIdx = this._stageIdTable.length;

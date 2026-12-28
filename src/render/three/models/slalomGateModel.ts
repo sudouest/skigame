@@ -1949,6 +1949,7 @@ export function createCopingMarkerObject(
   const bodyMesh = gfx.createMesh(asset.poleGeo, asset.toonMaterial, `${labelPrefix}Body`);
   bodyMesh.castShadow = true;
   bodyMesh.customDepthMaterial = asset.depthMaterial;
+  gfx.syncCustomMaterials(bodyMesh);
 
   const outlineMesh = gfx.createMesh(asset.poleGeo, asset.outlineMaterial, `${labelPrefix}Outline`);
   outlineMesh.castShadow = false;

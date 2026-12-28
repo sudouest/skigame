@@ -186,16 +186,26 @@ function createAngelSpriteTexture(): THREE.Texture {
   tex.flipY = false;
   tex.needsUpdate = true;
 
-  let disposed = false;
+  // Separate lexical helpers so tex's dispose listener never pins temporary canvas or Image bitmaps.
+  const loadState = { disposed: false };
   tex.addEventListener('dispose', () => {
-    disposed = true;
+    loadState.disposed = true;
   });
 
+  paintInitialAngelFallback(tex, atlasPixels);
+  loadAngelSpriteSheetAsync(tex, atlasPixels, angelSpritesUrl, loadState);
+
+  return tex;
+}
+
+function paintInitialAngelFallback(
+  tex: THREE.DataTexture,
+  atlasPixels: Uint8Array,
+): void {
   const canvas = document.createElement('canvas');
   canvas.width = ANGEL_RUNTIME_WIDTH;
   canvas.height = ANGEL_RUNTIME_HEIGHT;
   const ctx = canvas.getContext('2d');
-
   // Paint immediate procedural angel silhouettes before async PNG decode finishes (BUG-ENT-10).
   if (ctx) {
     drawAngelFallbackCells(ctx, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
@@ -208,14 +218,30 @@ function createAngelSpriteTexture(): THREE.Texture {
       2,
     );
   }
+}
 
-  const isDisposed = (): boolean => disposed;
+function loadAngelSpriteSheetAsync(
+  tex: THREE.DataTexture,
+  atlasPixels: Uint8Array,
+  url: string,
+  state: { disposed: boolean },
+): void {
+  const isDisposed = (): boolean => state.disposed;
   const img = new Image();
   img.decoding = 'async';
+  const clearHandlers = (): void => {
+    img.onload = null;
+    img.onerror = null;
+  };
   img.onload = () => {
-    if (disposed || !ctx) return;
+    clearHandlers();
+    if (state.disposed) return;
     decodeImageForAtlasDraw(img, isDisposed, (source) => {
-      ctx.clearRect(0, 0, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
+      const canvas = document.createElement('canvas');
+      canvas.width = ANGEL_RUNTIME_WIDTH;
+      canvas.height = ANGEL_RUNTIME_HEIGHT;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
       ctx.drawImage(source, 0, 0, ANGEL_RUNTIME_WIDTH, ANGEL_RUNTIME_HEIGHT);
       uploadCanvasToFlippedDataTexture(
         ctx,
@@ -229,10 +255,9 @@ function createAngelSpriteTexture(): THREE.Texture {
   };
   img.onerror = () => {
     // Procedural fallback cells are already painted and uploaded.
+    clearHandlers();
   };
-  img.src = angelSpritesUrl;
-
-  return tex;
+  img.src = url;
 }
 
 function createAngelSpriteMaterial(

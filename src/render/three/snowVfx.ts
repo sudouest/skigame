@@ -403,6 +403,23 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.flipY = false;
 
+  // Separate lexical helpers so tex's dispose listener never pins temporary canvas or Image bitmaps.
+  drawInitialSnowFallback(tex, atlasPixels);
+
+  const loadState = { disposed: false };
+  tex.addEventListener('dispose', () => {
+    loadState.disposed = true;
+  });
+  loadSnowSpriteSheetAsync(tex, atlasPixels, snowSpritesUrl, loadState);
+
+  gfx.markAsCache(tex, 'SnowSpritesAtlasTex');
+  return tex;
+}
+
+function drawInitialSnowFallback(
+  tex: THREE.DataTexture,
+  atlasPixels: Uint8Array,
+): void {
   const canvas = document.createElement('canvas');
   canvas.width = SNOW_RUNTIME_ATLAS_SIZE;
   canvas.height = SNOW_RUNTIME_ATLAS_SIZE;
@@ -426,21 +443,32 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
   } else {
     tex.needsUpdate = true;
   }
+}
 
-  let disposed = false;
-  tex.addEventListener('dispose', () => {
-    disposed = true;
-  });
-
+function loadSnowSpriteSheetAsync(
+  tex: THREE.DataTexture,
+  atlasPixels: Uint8Array,
+  url: string,
+  state: { disposed: boolean },
+): void {
   const img = new Image();
   img.decoding = 'async';
+  const clearHandlers = (): void => {
+    img.onload = null;
+    img.onerror = null;
+  };
   img.onload = () => {
-    if (!ctx) return;
+    clearHandlers();
+    if (state.disposed) return;
     decodeImageForAtlasDraw(
       img,
-      () => disposed,
+      () => state.disposed,
       (source) => {
-        ctx.clearRect(0, 0, SNOW_RUNTIME_ATLAS_SIZE, SNOW_RUNTIME_ATLAS_SIZE);
+        const canvas = document.createElement('canvas');
+        canvas.width = SNOW_RUNTIME_ATLAS_SIZE;
+        canvas.height = SNOW_RUNTIME_ATLAS_SIZE;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
         ctx.drawImage(source, 0, 0, SNOW_RUNTIME_ATLAS_SIZE, SNOW_RUNTIME_ATLAS_SIZE);
         uploadCanvasToFlippedDataTexture(
           ctx,
@@ -455,11 +483,9 @@ function createSnowSpriteTexture(gfx: GraphicsUtils): THREE.DataTexture {
   };
   img.onerror = () => {
     // Keep immediate procedural fallback atlas silently if image decode fails.
+    clearHandlers();
   };
-  img.src = snowSpritesUrl;
-
-  gfx.markAsCache(tex, 'SnowSpritesAtlasTex');
-  return tex;
+  img.src = url;
 }
 
 export const SNOW_GPU_STREAK_CACHE_KEY = 'snow-vfx-gpu-streak-v1';
@@ -1019,6 +1045,7 @@ export class SnowVfx {
     this.lastSdFlipCurlU = null;
     this.lastSdUvFilledCount = 0;
     this.hasPendingSpindrift = false;
+    this.sdSpinesScratch.length = 0;
   }
 
   /**
@@ -1522,9 +1549,11 @@ export class SnowVfx {
     this.spindriftMesh.count = targetCount;
     markAttributeUploadRange(this.spindriftMesh.instanceMatrix, 0, targetCount * 16);
     markAttributeUploadRange(this.sdAlphaAttr, 0, targetCount);
+    this.sdSpinesScratch.length = 0;
   }
 
   dispose(): void {
+    this.sdSpinesScratch.length = 0;
     this.gfx.disposeObject(this.instancedMesh);
     this.gfx.disposeObject(this.spindriftMesh);
   }

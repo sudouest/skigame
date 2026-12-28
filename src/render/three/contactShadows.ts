@@ -82,6 +82,18 @@ export class DeliveryChildPlacementCache {
   private lastDefHash = 0;
   private lastChecksum = NaN;
 
+  reset(): void {
+    this.count = 0;
+    this.lastWorldGen = -1;
+    this.lastRebaseCount = -1;
+    this.lastFieldRev = -1;
+    this.lastFieldRef = undefined;
+    this.lastZoneCount = -1;
+    this.lastSpreadM = NaN;
+    this.lastDefHash = 0;
+    this.lastChecksum = NaN;
+  }
+
   sync(simState: ReadonlySimState, childSpreadM: number): void {
     const zones = simState.entities.deliveryZones;
     const field = simState.mountainField;
@@ -611,5 +623,19 @@ diffuseColor.a *= vShadowAlpha;`,
       markAttributeUploadRange(this.instancedMesh.instanceMatrix, 0, this.activeCount * 16);
       markAttributeUploadRange(this.shadowAlphaAttr, 0, this.activeCount);
     }
+  }
+
+  reset(): void {
+    this.activeCount = 0;
+    this.instancedMesh.count = 0;
+    this.lastPresentWorldGen = -1;
+    this.lastPresentRebase = -1;
+    this.lastPresentFieldRev = -1;
+    this.lastPresentFieldRef = undefined;
+    this.lastPresentCount = -1;
+    this.lastPresentChecksum = NaN;
+    this.lastPresentDeckCount = -1;
+    this.lastPresentDeckChecksum = NaN;
+    this.fallbackChildCache.reset();
   }
 }

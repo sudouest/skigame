@@ -2160,4 +2160,74 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       solverBankB.dispose();
     }
   });
+
+  it('releases body-owned deck compounds, caps shapeCache at 128, and leaks 0 B WASM across repeated reset() cycles without dispose()', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    expect(runtime.getActiveWorldSlotCount()).toBe(0);
+
+    const { terrain } = createAnalyticHarness({
+      heightAt: () => 0,
+      surfaceTypeAt: () => 'packed',
+    });
+    const solver = new JoltContactSolver(runtime, {
+      skierRadius: 0.45,
+      skierHeight: 1.7,
+    });
+    const shapeCache = (solver as unknown as { shapeCache: Map<string, unknown> }).shapeCache;
+    const pools = new EntityPools();
+    const runBatch = (): void => {
+      for (let cycle = 0; cycle < 4; cycle++) {
+        pools.clear();
+        // 16 distinct curved bridge deck lengths (body-owned, never cached in shapeCache)
+        for (let b = 0; b < 16; b++) {
+          const deckDefId = b % 2 === 0 ? 'snow_bridge_suspension' : 'snow_bridge_arch';
+          const len = 18.0 + b * 0.137 + cycle * 0.041;
+          pools.decks.add(deckDefId, 1, b * 0.25, 0, -10 - (b % 4) * 2, 0, 0, 6.0, len, 1.5, 2.5, 0.8);
+        }
+        // 150 distinct scaled village building OBBs (exceeds MAX_SHAPE_CACHE_ENTRIES = 128)
+        for (let s = 0; s < 150; s++) {
+          const scale = 0.85 + s * 0.002 + cycle * 0.0003;
+          pools.structures.add(
+            'folk_cabin',
+            1,
+            (s % 10) * 1.5,
+            0,
+            -6 - Math.floor(s / 10) * 1.2,
+            0,
+            2.2 * scale,
+            2.0 * scale,
+            4.5 * scale,
+            0.5 * scale,
+            3.5 * scale,
+            false,
+            0,
+            0.5,
+          );
+        }
+        solver.syncWorld(0, 0, -10, FIXED_DT, terrain, pools, true);
+        expect(shapeCache.size).toBeLessThanOrEqual(128);
+        // Prune all decks & structures while bodies are live, then reset without disposing
+        pools.decks.pruneBySegment(1, (kind, rm, mv) => solver.onPoolSlotRemoved(kind, rm, mv));
+        pools.structures.pruneBySegment(1, (kind, rm, mv) => solver.onPoolSlotRemoved(kind, rm, mv));
+        solver.finalizePoolsPruned(pools);
+        solver.reset();
+        expect(shapeCache.size).toBe(0);
+      }
+    };
+
+    try {
+      // Warm up Jolt's internal broadphase/allocator pools once
+      runBatch();
+      const freeBefore = runtime.getFreeMemory();
+
+      runBatch();
+      runBatch();
+      const freeAfter = runtime.getFreeMemory();
+      expect(freeBefore - freeAfter).toBe(0);
+      expect(shapeCache.size).toBe(0);
+    } finally {
+      solver.dispose();
+    }
+    expect(runtime.getActiveWorldSlotCount()).toBe(0);
+  });
 });

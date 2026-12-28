@@ -310,6 +310,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.dirtyRectScratch.length = 0;
     this.goalExitGhostIds.clear();
     this.forkAnnouncedOnCurr = false;
+    this.clearTransientScratches();
+    this.spawnedSegScratch.length = 0;
+    this.advanceResultScratch.forkEntered = null;
 
     const stage = this.requireStage(startStageId);
     const useLevelEntry = options?.startWithLevelEntry ?? this.campaignTree !== null;
@@ -860,7 +863,24 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       this.notifySegmentAndSpursCreated(this.spawnedSegScratch[i]!);
     }
 
+    this.clearTransientScratches();
     return this.advanceResultScratch;
+  }
+
+  private clearTransientScratches(): void {
+    this.avoidSpinesScratch.length = 0;
+    this.builtH2Scratch.length = 0;
+    this.promotedScratch.left = null;
+    this.promotedScratch.center = null;
+    this.promotedScratch.right = null;
+    this.promotedSpursScratch.left = null;
+    this.promotedSpursScratch.center = null;
+    this.promotedSpursScratch.right = null;
+    this.activeNextSegsScratch.length = 0;
+    this.unchosenSegsScratch.length = 0;
+    this.unchosenHorizonsScratch.length = 0;
+    this.unchosenHorizonSpursScratch.length = 0;
+    this.bestChildScratch.seg = null;
   }
 
   private buildGoalBranchConfigs(fromLevel: number): {
@@ -1352,6 +1372,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     hC.setHasDownstreamChildren(true);
     hRL.setHasDownstreamChildren(true);
     this.lookahead.rebuildTier2List();
+    this.avoidSpinesScratch.length = 0;
+    this.builtH2Scratch.length = 0;
   }
 
   private ensureActiveNextSegments(
@@ -1763,6 +1785,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     }
 
     this.rebuildTier1ListFromActiveNexts();
+    this.avoidSpinesScratch.length = 0;
     return false;
   }
 
@@ -2016,6 +2039,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     }
 
     this.lookahead.rebuildTier2List();
+    this.avoidSpinesScratch.length = 0;
+    this.builtH2Scratch.length = 0;
   }
 
   private spawnGoalHorizon2Apron(

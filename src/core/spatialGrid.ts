@@ -212,6 +212,9 @@ export class SpatialGrid<T> {
   }
 
   clear(): void {
+    for (let i = 0; i < this.activeEntryCount; i++) {
+      this.entries[i]!.item = undefined as unknown as T;
+    }
     this.activeEntryCount = 0;
     this.originOffsetX = 0;
     this.originOffsetZ = 0;

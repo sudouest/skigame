@@ -87,6 +87,7 @@ const KEY_RIGHT = 1 << 3;
 const KEY_UP = 1 << 4;
 const KEY_DOWN = 1 << 5;
 const KEY_FAST = 1 << 6;
+const MAX_POINTER_POOL_SIZE = 16;
 
 const CAPTURE_LISTENER_OPTS = { capture: true } as const;
 const CAPTURE_NON_PASSIVE_OPTS = { capture: true, passive: false } as const;
@@ -274,21 +275,26 @@ export class QaInspectCamera {
     if (!ev) return;
     const id = ev.pointerId ?? 0;
     const entry = this.activePointers.get(id);
-    if (entry) {
-      ev.stopPropagation?.();
-      this.activePointers.delete(id);
+    if (!entry) return;
+    ev.stopPropagation?.();
+    this.activePointers.delete(id);
+    if (this.pointerPool.length < MAX_POINTER_POOL_SIZE) {
       this.pointerPool.push(entry);
-      if (this.activePointers.size >= 2) {
-        this.measurePinchInto();
-        this.lastPinchDist = this.pinchScratch.dist;
-        this.lastPinchMidX = this.pinchScratch.midX;
-        this.lastPinchMidY = this.pinchScratch.midY;
-        this.hasLastPinchMid = this.pinchScratch.valid;
-      } else {
-        this.lastPinchDist = 0;
-        this.hasLastPinchMid = false;
-      }
     }
+    if (this.activePointers.size >= 2) {
+      this.measurePinchInto();
+      this.lastPinchDist = this.pinchScratch.dist;
+      this.lastPinchMidX = this.pinchScratch.midX;
+      this.lastPinchMidY = this.pinchScratch.midY;
+      this.hasLastPinchMid = this.pinchScratch.valid;
+    } else {
+      this.lastPinchDist = 0;
+      this.hasLastPinchMid = false;
+    }
+  };
+
+  private readonly onWindowBlur = (): void => {
+    this.clearInputs();
   };
 
   private readonly onWheel = (raw: unknown): void => {
@@ -376,6 +382,9 @@ export class QaInspectCamera {
       this.keyboardTarget = keyboardTarget;
       keyboardTarget.addEventListener('keydown', this.onKeyDown, CAPTURE_LISTENER_OPTS);
       keyboardTarget.addEventListener('keyup', this.onKeyUp, CAPTURE_LISTENER_OPTS);
+      keyboardTarget.addEventListener('pointerup', this.onPointerUp, CAPTURE_LISTENER_OPTS);
+      keyboardTarget.addEventListener('pointercancel', this.onPointerUp, CAPTURE_LISTENER_OPTS);
+      keyboardTarget.addEventListener('blur', this.onWindowBlur, CAPTURE_LISTENER_OPTS);
     }
   }
 
@@ -399,10 +408,14 @@ export class QaInspectCamera {
     if (k) {
       k.removeEventListener('keydown', this.onKeyDown, CAPTURE_LISTENER_OPTS);
       k.removeEventListener('keyup', this.onKeyUp, CAPTURE_LISTENER_OPTS);
+      k.removeEventListener('pointerup', this.onPointerUp, CAPTURE_LISTENER_OPTS);
+      k.removeEventListener('pointercancel', this.onPointerUp, CAPTURE_LISTENER_OPTS);
+      k.removeEventListener('blur', this.onWindowBlur, CAPTURE_LISTENER_OPTS);
       this.keyboardTarget = null;
     }
 
     this.clearInputs();
+    this.pointerPool.length = 0;
   }
 
   enter(simState: ReadonlySimState, renderer: InspectCameraRendererTarget): void {

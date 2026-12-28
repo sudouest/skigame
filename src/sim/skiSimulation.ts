@@ -595,6 +595,10 @@ export class SkiSimulation {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.sceneryStore.clearAll();
+    this.pools.clear();
+    this.layoutEngine.reset(0);
+    this.mountainField.clearTransientRefs();
     if (this.ownsContactSolver) {
       this.contactSolver.dispose();
     }

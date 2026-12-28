@@ -359,6 +359,8 @@ export class LayoutEngine {
     this.rng = new SeededRng(seed);
     this.pacing.reset(seed);
     this.segmentOccupationGrid.clear();
+    this.bakeSpinesScratch.length = 0;
+    this.rampSpinesScratch.length = 0;
   }
 
   pruneSegment(segmentId: number): void {
@@ -366,6 +368,18 @@ export class LayoutEngine {
   }
 
   bakeSegment(
+    segment: TrailSegment,
+    pools: EntityPools,
+    mountainField?: MountainFieldView,
+  ): LayoutBakeResult {
+    try {
+      return this.bakeSegmentInner(segment, pools, mountainField);
+    } finally {
+      this.bakeSpinesScratch.length = 0;
+    }
+  }
+
+  private bakeSegmentInner(
     segment: TrailSegment,
     pools: EntityPools,
     mountainField?: MountainFieldView,
@@ -2101,6 +2115,20 @@ export class LayoutEngine {
   }
 
   private placeRampAerialPresents(
+    segment: TrailSegment,
+    ramp: PlacedRampRecord,
+    rng: SeededRng,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+  ): number {
+    try {
+      return this.placeRampAerialPresentsInner(segment, ramp, rng, pools, mountainField);
+    } finally {
+      this.rampSpinesScratch.length = 0;
+    }
+  }
+
+  private placeRampAerialPresentsInner(
     segment: TrailSegment,
     ramp: PlacedRampRecord,
     rng: SeededRng,

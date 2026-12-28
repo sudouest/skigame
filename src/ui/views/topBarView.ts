@@ -101,6 +101,7 @@ export class TopBarView {
   private lastRimGlowQ = -1;
   private lastVignetteQ = -1;
   private lastProgressAriaNum = 100;
+  private activeScoreBumpAnim: Animation | null = null;
 
   private readonly onMuteClick = (): void => {
     this.muteBtn.blur?.();
@@ -386,7 +387,12 @@ export class TopBarView {
     if (safeScore > this.lastTrackedScore && !this.prefersReducedMotion) {
       const anim = (this.scoreValueEl as HTMLElement & { animate?: Element['animate'] }).animate;
       if (typeof anim === 'function') {
-        anim.call(this.scoreValueEl, SCORE_BUMP_KEYFRAMES, SCORE_BUMP_OPTIONS);
+        if (this.activeScoreBumpAnim) {
+          this.activeScoreBumpAnim.cancel?.();
+          this.activeScoreBumpAnim = null;
+        }
+        const created = anim.call(this.scoreValueEl, SCORE_BUMP_KEYFRAMES, SCORE_BUMP_OPTIONS);
+        this.activeScoreBumpAnim = created ?? null;
       }
     }
     this.lastTrackedScore = safeScore;
@@ -586,6 +592,10 @@ export class TopBarView {
   }
 
   dispose(): void {
+    if (this.activeScoreBumpAnim) {
+      this.activeScoreBumpAnim.cancel?.();
+      this.activeScoreBumpAnim = null;
+    }
     this.setClockScrubEnabled(false);
     this.muteBtn.removeEventListener('click', this.onMuteClick);
     this.pauseBtn.removeEventListener('click', this.onPauseClick);

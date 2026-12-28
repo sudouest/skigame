@@ -160,6 +160,10 @@ export class TerrainStripEvaluator {
     this.internStageId = internStageId;
   }
 
+  clearTransientRefs(): void {
+    this.stripDomSpine.fill(null);
+  }
+
   sampleStrip1DFast(
     baseWx: number,
     baseWz: number,
@@ -843,6 +847,9 @@ export class TerrainStripEvaluator {
       const cutoutChasm = (totalPisteW > 0 && domInCutoutChasmArr[t]! !== 0) || crevasseInChasm;
       const inChasmZone = corridorChasm || cutoutChasm;
       out.flags[t] = _packTerrainColumnFlags(onPiste, inDiv, inChasmZone);
+    }
+    for (let t = 0; t < len; t++) {
+      domSpineArr[t] = null;
     }
   }
 

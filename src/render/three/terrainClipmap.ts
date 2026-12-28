@@ -129,7 +129,7 @@ export class TerrainClipmap {
   private activePatchCount = 0;
 
   // Per-frame quadtree traversal context (avoids closures/allocations)
-  private curStore!: ClipmapDataStore;
+  private curStore: ClipmapDataStore | null = null;
   private curAbsFocusX = 0;
   private curAbsFocusZ = 0;
   private curOriginOffsetX = 0;
@@ -319,6 +319,7 @@ export class TerrainClipmap {
   }
 
   dispose(): void {
+    this.curStore = null;
     this.gfx.disposeObject(this.mesh);
   }
 
@@ -352,8 +353,9 @@ export class TerrainClipmap {
     if (this.activePatchCount >= MAX_CLIPMAP_PATCHES) return;
 
     if (this.curUseFrustum && minDistXZ > ALWAYS_KEEP_NEAR_DIST_M) {
-      const minLocalY = this.curRingYOffset + this.curStore.getLayerMinRelY(level) - FRUSTUM_Y_PAD_M;
-      const maxLocalY = this.curRingYOffset + this.curStore.getLayerMaxRelY(level) + FRUSTUM_Y_PAD_M;
+      const store = this.curStore!;
+      const minLocalY = this.curRingYOffset + store.getLayerMinRelY(level) - FRUSTUM_Y_PAD_M;
+      const maxLocalY = this.curRingYOffset + store.getLayerMaxRelY(level) + FRUSTUM_Y_PAD_M;
       _nodeBox.min.set(
         minAbsX - this.curOriginOffsetX,
         minLocalY,

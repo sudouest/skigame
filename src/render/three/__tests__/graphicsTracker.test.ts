@@ -264,4 +264,41 @@ describe('GraphicsTracker & GraphicsUtils', () => {
     expect(stats.cachedMaterials).toBe(0);
     expect(stats.cachedTextures).toBe(0);
   });
+
+  it('tracks and disposes customDepthMaterial and customDistanceMaterial across create and cloneObject', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshBasicMaterial();
+    const depthMat = new THREE.MeshDepthMaterial();
+    const distMat = new THREE.MeshDistanceMaterial();
+    let depthDisposed = 0;
+    let distDisposed = 0;
+    depthMat.addEventListener('dispose', () => { depthDisposed++; });
+    distMat.addEventListener('dispose', () => { distDisposed++; });
+
+    const mesh = gfx.createMesh(geo, mat, 'CustomMatMesh');
+    mesh.customDepthMaterial = depthMat;
+    mesh.customDistanceMaterial = distMat;
+    tracker.syncCustomMaterials(mesh);
+    expect(tracker.getMaterialRefCount(depthMat)).toBe(1);
+    expect(tracker.getMaterialRefCount(distMat)).toBe(1);
+
+    const cloned = gfx.cloneObject(mesh, 'CustomMatClone');
+    expect(tracker.getMaterialRefCount(depthMat)).toBe(2);
+    expect(tracker.getMaterialRefCount(distMat)).toBe(2);
+
+    gfx.disposeObject(mesh);
+    expect(tracker.getMaterialRefCount(depthMat)).toBe(1);
+    expect(tracker.getMaterialRefCount(distMat)).toBe(1);
+    expect(depthDisposed).toBe(0);
+    expect(distDisposed).toBe(0);
+
+    gfx.disposeObject(cloned);
+    expect(tracker.getMaterialRefCount(depthMat)).toBe(0);
+    expect(tracker.getMaterialRefCount(distMat)).toBe(0);
+    expect(depthDisposed).toBe(1);
+    expect(distDisposed).toBe(1);
+    expect(tracker.getStats().activeMaterials).toBe(0);
+  });
 });

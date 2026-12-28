@@ -706,6 +706,9 @@ export class ThreeRenderer {
     this.landmarkStreamer.clearAll();
     this.goalVillageRailings.reset();
     this.goalSpectatorCache.reset();
+    this.deliveryChildCache.reset();
+    this.contactShadows.reset();
+    this.instancePools.resetTransientRefs();
     this.carveSprayVfx.reset();
     this.stumbleBurstVfx.reset();
     this.goldenGlowShockwaveVfx.reset();
@@ -1031,6 +1034,9 @@ export class ThreeRenderer {
     this.landmarkStreamer.clearAll();
     this.goalVillageRailings.reset();
     this.goalSpectatorCache.reset();
+    this.deliveryChildCache.reset();
+    this.contactShadows.reset();
+    this.instancePools.resetTransientRefs();
     this.skierRig.dispose();
     this.rescueHelicopter.dispose();
     this.transitionAngels.dispose();

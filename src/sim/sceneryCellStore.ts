@@ -661,6 +661,8 @@ export class SceneryCellStore implements SceneryFieldView {
     for (const rec of this.cells.values()) {
       this.releaseRecord(rec);
     }
+    this.candidateSpinesScratch.length = 0;
+    this.pendingJobsScratch.length = 0;
     this.cells.clear();
     this._sceneryRevision++;
   }
@@ -755,6 +757,18 @@ export class SceneryCellStore implements SceneryFieldView {
   }
 
   private populateCell(
+    rec: SceneryCellRecord,
+    terrainField: TerrainFieldView,
+    trailWindow: TrailWindowView,
+  ): void {
+    try {
+      this.populateCellInner(rec, terrainField, trailWindow);
+    } finally {
+      this.candidateSpinesScratch.length = 0;
+    }
+  }
+
+  private populateCellInner(
     rec: SceneryCellRecord,
     terrainField: TerrainFieldView,
     trailWindow: TrailWindowView,

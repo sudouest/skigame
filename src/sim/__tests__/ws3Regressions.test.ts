@@ -841,19 +841,22 @@ describe('WS-3 Terrain, Spline, Layout & Rebase Regressions', () => {
     expect(landingViolations).toBe(0);
   });
 
-  it('BUG-TERR-08: MountainField.internStageId safely caps _stageIdTable at 256 entries without overflow', () => {
+  it('BUG-TERR-08: MountainField.internStageId safely caps _stageIdTable and stageIdToIndex at 256 entries without overflow', () => {
     const field = new MountainField(makeSpineSource([]));
     const intern = (field as unknown as { internStageId: (id: string) => number }).internStageId.bind(
       field,
     );
-    for (let i = 0; i < 260; i++) {
+    const stageIdToIndex = (field as unknown as { stageIdToIndex: Map<string, number> }).stageIdToIndex;
+    for (let i = 0; i < 400; i++) {
       const idx = intern(`synthetic_stage_${i}`);
       expect(idx).toBeGreaterThanOrEqual(0);
       expect(idx).toBeLessThanOrEqual(255);
     }
     expect(field.stageIdTable.length).toBe(256);
-    expect(intern('synthetic_stage_258')).toBe(255);
+    expect(stageIdToIndex.size).toBeLessThanOrEqual(256);
+    expect(intern('synthetic_stage_398')).toBe(255);
     expect(field.stageIdTable.length).toBe(256);
+    expect(stageIdToIndex.size).toBeLessThanOrEqual(256);
   });
 
   it('PERF-TERR-03: MountainField.shiftOrigin translates TerrainMacroCache in place (O(1) cache hit, zero height/flow drift) and is a safe no-op when uninitialized', () => {
@@ -957,5 +960,38 @@ describe('WS-3 Terrain, Spline, Layout & Rebase Regressions', () => {
     expect(maxHeightDiff).toBeLessThan(1e-5);
     expect(maxFlowDiff).toBeLessThan(1e-5);
     expect(maxFreshDiff).toBeLessThan(1e-5);
+  });
+
+  it('TerrainClearanceCache.rebuild(forceFull=true) replaces colliding reset segment IDs and clears scratch arrays', () => {
+    const winA = new TrailWindow();
+    winA.reset(101, 'sunny-blue', { startWithLevelEntry: true });
+    const spineA = winA.elevationSpines[0]!;
+
+    const winB = new TrailWindow();
+    winB.reset(202, 'sunny-blue', { startWithLevelEntry: true });
+    const spineB = winB.elevationSpines[0]!;
+    expect(spineB.id).toBe(spineA.id);
+    expect(spineB).not.toBe(spineA);
+
+    const field = new MountainField(winA);
+    const cache = (field as unknown as {
+      clearanceCache: {
+        get: (id: number) => { spine: unknown } | undefined;
+        rebuild: (spines: readonly typeof spineA[], rev: number, forceFull: boolean) => void;
+        addedSpinesScratch: unknown[];
+        removedSpinesScratch: unknown[];
+      };
+    }).clearanceCache;
+
+    cache.rebuild([spineA], 1, true);
+    expect(cache.get(spineA.id)?.spine).toBe(spineA);
+    expect(cache.addedSpinesScratch).toHaveLength(0);
+    expect(cache.removedSpinesScratch).toHaveLength(0);
+
+    // Colliding ID with forceFull=true must replace entry.spine instead of pinning spineA
+    cache.rebuild([spineB], 2, true);
+    expect(cache.get(spineB.id)?.spine).toBe(spineB);
+    expect(cache.addedSpinesScratch).toHaveLength(0);
+    expect(cache.removedSpinesScratch).toHaveLength(0);
   });
 });

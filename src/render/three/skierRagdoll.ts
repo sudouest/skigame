@@ -426,6 +426,13 @@ export function solveConformedSkiPose(
   return out;
 }
 
+/** Clears module-level surface context scratch references so pruned spines can be GC'd. */
+export function clearSkierSurfaceContext(): void {
+  _spinesScratch.length = 0;
+  _activeSpines = undefined;
+  _nearbyRampCount = 0;
+}
+
 /**
  * 7-particle Verlet ragdoll with per-particle snow collision, tumbling skis,
  * and late-wipeout gather & push-up motorization for seamless stand-up recovery.
@@ -470,6 +477,7 @@ export class SkierRagdoll {
   }
 
   reset(): void {
+    clearSkierSurfaceContext();
     this.active = false;
     this.torsoSpinVel = 0;
     this.lastSubstepDt = RAGDOLL_MAX_SUBSTEP_DT;
@@ -596,7 +604,11 @@ export class SkierRagdoll {
 
     // Enforce initial ground clearance immediately on activation
     prepareSkierSurfaceContext(initial.pelvis.x, initial.pelvis.z, 4.5 * s, simState);
-    this.enforceGroundContacts(simState, s, initial.pelvis.y, 0.0, true);
+    try {
+      this.enforceGroundContacts(simState, s, initial.pelvis.y, 0.0, true);
+    } finally {
+      clearSkierSurfaceContext();
+    }
   }
 
   step(
@@ -615,44 +627,45 @@ export class SkierRagdoll {
 
     // Pre-collect spines & nearby ramps once for the entire ragdoll step (PERF-ENT-03)
     prepareSkierSurfaceContext(anchorX, anchorZ, 4.5 * s, simState);
-    this.cachedGroundValid.fill(0);
+    try {
+      this.cachedGroundValid.fill(0);
 
-    // Stand-up / gather phase begins at 62% of wipeout duration (suppressed while awaiting helicopter hoist)
-    const suppressGather = simState.airlift.active && simState.airlift.phase === 'approach';
-    const gatherBlend = suppressGather ? 0 : smoothstep(0.62, 0.88, progress);
-    const standBlend = suppressGather ? 0 : smoothstep(0.76, 1.0, progress);
+      // Stand-up / gather phase begins at 62% of wipeout duration (suppressed while awaiting helicopter hoist)
+      const suppressGather = simState.airlift.active && simState.airlift.phase === 'approach';
+      const gatherBlend = suppressGather ? 0 : smoothstep(0.62, 0.88, progress);
+      const standBlend = suppressGather ? 0 : smoothstep(0.76, 1.0, progress);
 
-    // Update target stand-up pose around Jolt's anchor position only when gather motor is active
-    if (gatherBlend > 1e-3) {
-      this.computeGatherTargets(
-        simState,
-        s,
-        anchorX,
-        anchorY,
-        anchorZ,
-        headingRad,
-        gatherBlend,
-        standBlend,
-      );
-    }
-
-    // Skip integration on sub-0.1ms frames so Float32 (pos - prev) ULP quantization never kills or explodes velocity
-    if (safeDt > 1e-4) {
-      const substeps = Math.max(1, Math.ceil(safeDt / RAGDOLL_MAX_SUBSTEP_DT));
-      const h = safeDt / substeps;
-      // Rescale Verlet (pos - prev) displacement when substep duration changes (BUG-ENT-01)
-      if (this.lastSubstepDt > 1e-6 && Math.abs(h - this.lastSubstepDt) > 1e-7) {
-        const velScale = h / this.lastSubstepDt;
-        for (let i = 0; i < RAGDOLL_PARTICLE_COUNT; i++) {
-          const b = i * 3;
-          this.prev[b] = this.pos[b]! - (this.pos[b]! - this.prev[b]!) * velScale;
-          this.prev[b + 1] = this.pos[b + 1]! - (this.pos[b + 1]! - this.prev[b + 1]!) * velScale;
-          this.prev[b + 2] = this.pos[b + 2]! - (this.pos[b + 2]! - this.prev[b + 2]!) * velScale;
-        }
+      // Update target stand-up pose around Jolt's anchor position only when gather motor is active
+      if (gatherBlend > 1e-3) {
+        this.computeGatherTargets(
+          simState,
+          s,
+          anchorX,
+          anchorY,
+          anchorZ,
+          headingRad,
+          gatherBlend,
+          standBlend,
+        );
       }
-      this.lastSubstepDt = h;
 
-      const airDamp = Math.exp(-1.15 * h);
+      // Skip integration on sub-0.1ms frames so Float32 (pos - prev) ULP quantization never kills or explodes velocity
+      if (safeDt > 1e-4) {
+        const substeps = Math.max(1, Math.ceil(safeDt / RAGDOLL_MAX_SUBSTEP_DT));
+        const h = safeDt / substeps;
+        // Rescale Verlet (pos - prev) displacement when substep duration changes (BUG-ENT-01)
+        if (this.lastSubstepDt > 1e-6 && Math.abs(h - this.lastSubstepDt) > 1e-7) {
+          const velScale = h / this.lastSubstepDt;
+          for (let i = 0; i < RAGDOLL_PARTICLE_COUNT; i++) {
+            const b = i * 3;
+            this.prev[b] = this.pos[b]! - (this.pos[b]! - this.prev[b]!) * velScale;
+            this.prev[b + 1] = this.pos[b + 1]! - (this.pos[b + 1]! - this.prev[b + 1]!) * velScale;
+            this.prev[b + 2] = this.pos[b + 2]! - (this.pos[b + 2]! - this.prev[b + 2]!) * velScale;
+          }
+        }
+        this.lastSubstepDt = h;
+
+        const airDamp = Math.exp(-1.15 * h);
       const anchorK = lerp(18.0, 44.0, standBlend);
 
       for (let step = 0; step < substeps; step++) {
@@ -722,8 +735,11 @@ export class SkierRagdoll {
       }
     }
 
-    // 3. Convert solved 7-particle state into SkierRoot local transforms
-    return this.buildRigOutput(simState, s, anchorX, anchorY, anchorZ, headingRad, safeDt, gatherBlend, standBlend);
+      // 3. Convert solved 7-particle state into SkierRoot local transforms
+      return this.buildRigOutput(simState, s, anchorX, anchorY, anchorZ, headingRad, safeDt, gatherBlend, standBlend);
+    } finally {
+      clearSkierSurfaceContext();
+    }
   }
 
   private setParticle(idx: number, v: THREE.Vector3): void {

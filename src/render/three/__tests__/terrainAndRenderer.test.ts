@@ -2496,4 +2496,43 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(stats.activeMaterials).toBe(0);
     expect(stats.activeTextures).toBe(0);
   });
+
+  it('clears retained MountainField, SceneryProvider, spectator specs, and spindrift scratches on resetForNewRun() and dispose()', () => {
+    const bus = new EventBus<SimEvents>();
+    const renderer = new ThreeRenderer(null, bus, undefined, { headless: true });
+    const sim = new SkiSimulation({ seed: 77, startStageId: 'sunny-blue' });
+    const st = sim.getState();
+
+    renderer.sync(st, 1, 1 / 60, 50, false);
+    const internals = renderer as unknown as {
+      deliveryChildCache: { lastFieldRef: unknown };
+      contactShadows: { lastPresentFieldRef: unknown; fallbackChildCache: { lastFieldRef: unknown } };
+      instancePools: { lastSceneryProvider: unknown; fallbackChildCache: { lastFieldRef: unknown } };
+      goalSpectatorCache: { specs: unknown[] };
+      snowVfx: { sdSpinesScratch: unknown[] };
+    };
+    expect(internals.deliveryChildCache.lastFieldRef).toBeDefined();
+    expect(internals.contactShadows.lastPresentFieldRef).toBeDefined();
+    expect(internals.instancePools.lastSceneryProvider).not.toBeNull();
+
+    renderer.resetForNewRun(st);
+    expect(internals.deliveryChildCache.lastFieldRef).toBeUndefined();
+    expect(internals.contactShadows.lastPresentFieldRef).toBeUndefined();
+    expect(internals.contactShadows.fallbackChildCache.lastFieldRef).toBeUndefined();
+    expect(internals.instancePools.lastSceneryProvider).toBeNull();
+    expect(internals.instancePools.fallbackChildCache.lastFieldRef).toBeUndefined();
+    expect(internals.snowVfx.sdSpinesScratch).toHaveLength(0);
+    expect(internals.goalSpectatorCache.specs.every((sp) => sp === undefined)).toBe(true);
+
+    renderer.sync(st, 1, 1 / 60, 50, false);
+    expect(internals.deliveryChildCache.lastFieldRef).toBeDefined();
+
+    renderer.dispose();
+    expect(internals.deliveryChildCache.lastFieldRef).toBeUndefined();
+    expect(internals.contactShadows.lastPresentFieldRef).toBeUndefined();
+    expect(internals.instancePools.lastSceneryProvider).toBeNull();
+    expect(internals.snowVfx.sdSpinesScratch).toHaveLength(0);
+    expect(internals.goalSpectatorCache.specs.every((sp) => sp === undefined)).toBe(true);
+    sim.dispose();
+  });
 });

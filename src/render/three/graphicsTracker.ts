@@ -24,6 +24,8 @@ interface ObjectEntry {
   label: string;
   geometry: THREE.BufferGeometry | null;
   materials: THREE.Material[];
+  customDepthMaterial: THREE.Material | null;
+  customDistanceMaterial: THREE.Material | null;
   cached: boolean;
   createdAtSec: number;
   snapshotSeenCount: number;
@@ -229,12 +231,16 @@ export class GraphicsTracker {
     label: string,
     geometry: THREE.BufferGeometry | null,
     materials: THREE.Material[],
+    customDepthMaterial: THREE.Material | null = null,
+    customDistanceMaterial: THREE.Material | null = null,
   ): void {
     this.objects.set(obj, {
       kind,
       label,
       geometry,
       materials,
+      customDepthMaterial,
+      customDistanceMaterial,
       cached: false,
       createdAtSec: this.nowSec(),
       snapshotSeenCount: 0,
@@ -311,7 +317,41 @@ export class GraphicsTracker {
       for (let i = 0; i < materials.length; i++) {
         this.acquireMaterial(materials[i]!, `${nodeLabel}:Material`);
       }
-      this.trackObjectEntry(node, kind, nodeLabel, geometry, materials);
+      const customDepthMaterial = (node as THREE.Mesh).customDepthMaterial ?? null;
+      const customDistanceMaterial = (node as THREE.Mesh).customDistanceMaterial ?? null;
+      if (customDepthMaterial) {
+        this.acquireMaterial(customDepthMaterial, `${nodeLabel}:CustomDepthMaterial`);
+      }
+      if (customDistanceMaterial) {
+        this.acquireMaterial(customDistanceMaterial, `${nodeLabel}:CustomDistanceMaterial`);
+      }
+      this.trackObjectEntry(
+        node,
+        kind,
+        nodeLabel,
+        geometry,
+        materials,
+        customDepthMaterial,
+        customDistanceMaterial,
+      );
+    }
+  }
+
+  /** Reconciles customDepthMaterial / customDistanceMaterial ref-counts after direct assignment or cloning. */
+  syncCustomMaterials(object: THREE.Object3D): void {
+    const entry = this.objects.get(object);
+    if (!entry) return;
+    const nextDepth = (object as THREE.Mesh).customDepthMaterial ?? null;
+    const nextDist = (object as THREE.Mesh).customDistanceMaterial ?? null;
+    if (nextDepth !== entry.customDepthMaterial) {
+      if (nextDepth) this.acquireMaterial(nextDepth, `${entry.label}:CustomDepthMaterial`);
+      if (entry.customDepthMaterial) this.releaseMaterial(entry.customDepthMaterial);
+      entry.customDepthMaterial = nextDepth;
+    }
+    if (nextDist !== entry.customDistanceMaterial) {
+      if (nextDist) this.acquireMaterial(nextDist, `${entry.label}:CustomDistanceMaterial`);
+      if (entry.customDistanceMaterial) this.releaseMaterial(entry.customDistanceMaterial);
+      entry.customDistanceMaterial = nextDist;
     }
   }
 
@@ -412,6 +452,15 @@ export class GraphicsTracker {
       for (let i = 0; i < entry.materials.length; i++) {
         this.markMaterialAsCache(entry.materials[i]!, `${entry.label}:Material`);
       }
+      if (entry.customDepthMaterial) {
+        this.markMaterialAsCache(entry.customDepthMaterial, `${entry.label}:CustomDepthMaterial`);
+      }
+      if (entry.customDistanceMaterial) {
+        this.markMaterialAsCache(
+          entry.customDistanceMaterial,
+          `${entry.label}:CustomDistanceMaterial`,
+        );
+      }
     }
   }
 
@@ -434,6 +483,12 @@ export class GraphicsTracker {
       }
       for (let i = 0; i < entry.materials.length; i++) {
         this.releaseMaterial(entry.materials[i]!);
+      }
+      if (entry.customDepthMaterial) {
+        this.releaseMaterial(entry.customDepthMaterial);
+      }
+      if (entry.customDistanceMaterial) {
+        this.releaseMaterial(entry.customDistanceMaterial);
       }
 
       if ((node as THREE.InstancedMesh).isInstancedMesh) {

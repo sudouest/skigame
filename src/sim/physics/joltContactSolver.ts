@@ -104,6 +104,7 @@ const KIND_TABLE: readonly ContactBodyKind[] = [
 
 const RAMP_SKIRT_DEPTH_M = 0.45;
 const MAX_BUBBLE_BODIES = 192;
+const MAX_SHAPE_CACHE_ENTRIES = 128;
 const BODY_ID_INDEX_MASK = 0x7fffff;
 
 interface BubbleBodySlot {
@@ -261,14 +262,9 @@ export class JoltContactSolver implements WorldContactSolver {
     this.scratchQuat = this.scope.track(new J.Quat(0, 0, 0, 1));
     this.identityQuat = this.scope.track(new J.Quat(0, 0, 0, 1));
 
-    // Release cached shapes in strict LIFO order during teardown so compound shapes release
-    // before any sub-shapes they reference (and after all bodies referencing them are destroyed).
+    // Release cached shapes in strict LIFO order during teardown so no stale refs linger.
     this.scope.onDispose(() => {
-      const shapes = Array.from(this.shapeCache.values());
-      for (let i = shapes.length - 1; i >= 0; i--) {
-        shapes[i]!.Release();
-      }
-      this.shapeCache.clear();
+      this.releaseShapeCache();
     });
 
     // 1. Build persistent rolling 64x64 @ 0.5m HeightFieldShape
@@ -600,13 +596,17 @@ export class JoltContactSolver implements WorldContactSolver {
       Math.abs(skierY - this.patchCenterY) > 64.0;
 
     if (needHeightRefresh) {
-      this.updateHeightFieldPatch(
-        skierX,
-        skierY,
-        skierZ,
-        terrain,
-        forceTerrainRefresh || dirtyOverlapsPatch,
-      );
+      try {
+        this.updateHeightFieldPatch(
+          skierX,
+          skierY,
+          skierZ,
+          terrain,
+          forceTerrainRefresh || dirtyOverlapsPatch,
+        );
+      } finally {
+        this.spinesScratch.length = 0;
+      }
     }
 
     // 2. Sync active 50-60m static body bubble (hazards, ramps, structures, decks)
@@ -980,6 +980,8 @@ export class JoltContactSolver implements WorldContactSolver {
   reset(): void {
     if (this.disposed) return;
     this.clearBubbleBodies();
+    this.releaseShapeCache();
+    this.spinesScratch.length = 0;
     this.patchInitialized = false;
     this.patchExactMask.fill(0);
     this.lastFieldRevision = -1;
@@ -1007,6 +1009,7 @@ export class JoltContactSolver implements WorldContactSolver {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.spinesScratch.length = 0;
     this.currentPools = null;
     this.currentResult = null;
     this.scope.dispose();
@@ -1666,21 +1669,25 @@ export class JoltContactSolver implements WorldContactSolver {
         continue;
       }
       const camberM = getDeckCamberM(decks.defIds[i]!);
-      const shape = this.getOrCreateDeckCompoundShape(w, l, apronLen, guardrailH, camberM);
-      this.setQuatFromYawPitch(decks.yawRad[i]!, decks.pitchRad[i]!, this.scratchQuat);
-      this.deckSlotToBubble[i] = this.addBubbleBody(
-        KIND_DECK,
-        i,
-        shape,
-        decks.posX[i]!,
-        decks.posY[i]!,
-        decks.posZ[i]!,
-        0,
-        this.scratchQuat,
-        this.jolt.EMotionType_Static,
-        this.worldSlot.staticLayer,
-        boundR,
-      );
+      const shape = this.createDeckCompoundShape(w, l, apronLen, guardrailH, camberM);
+      try {
+        this.setQuatFromYawPitch(decks.yawRad[i]!, decks.pitchRad[i]!, this.scratchQuat);
+        this.deckSlotToBubble[i] = this.addBubbleBody(
+          KIND_DECK,
+          i,
+          shape,
+          decks.posX[i]!,
+          decks.posY[i]!,
+          decks.posZ[i]!,
+          0,
+          this.scratchQuat,
+          this.jolt.EMotionType_Static,
+          this.worldSlot.staticLayer,
+          boundR,
+        );
+      } finally {
+        shape.Release();
+      }
     }
   }
 
@@ -1844,6 +1851,27 @@ export class JoltContactSolver implements WorldContactSolver {
     this.hasNearbyObstacle = false;
   }
 
+  private releaseShapeCache(): void {
+    const shapes = Array.from(this.shapeCache.values());
+    for (let i = shapes.length - 1; i >= 0; i--) {
+      shapes[i]!.Release();
+    }
+    this.shapeCache.clear();
+  }
+
+  private cacheShape(key: string, shape: JoltNS.Shape): JoltNS.Shape {
+    while (this.shapeCache.size >= MAX_SHAPE_CACHE_ENTRIES) {
+      const oldest = this.shapeCache.entries().next();
+      if (oldest.done) break;
+      const [oldKey, oldShape] = oldest.value;
+      this.shapeCache.delete(oldKey);
+      oldShape.Release();
+    }
+    shape.AddRef();
+    this.shapeCache.set(key, shape);
+    return shape;
+  }
+
   private getOrCreateCylinderShape(radius: number, height: number): JoltNS.Shape {
     const key = `cyl:${Math.round(radius * 1000)}:${Math.round(height * 1000)}`;
     const cached = this.shapeCache.get(key);
@@ -1852,9 +1880,7 @@ export class JoltContactSolver implements WorldContactSolver {
     const halfH = Math.max(0.05, height * 0.5);
     const convexR = Math.min(0.05, halfH * 0.5, radius * 0.5);
     const shape = new this.jolt.CylinderShape(halfH, radius, convexR);
-    shape.AddRef();
-    this.shapeCache.set(key, shape);
-    return shape;
+    return this.cacheShape(key, shape);
   }
 
   private getOrCreateBoxShape(radius: number, height: number): JoltNS.Shape {
@@ -1876,9 +1902,7 @@ export class JoltContactSolver implements WorldContactSolver {
     const ext = new this.jolt.Vec3(halfWidth, halfHeight, halfDepth);
     const shape = new this.jolt.BoxShape(ext, convexR);
     this.jolt.destroy(ext);
-    shape.AddRef();
-    this.shapeCache.set(key, shape);
-    return shape;
+    return this.cacheShape(key, shape);
   }
 
   private getOrCreateCapsuleShape(radius: number, height: number): JoltNS.Shape {
@@ -1888,9 +1912,7 @@ export class JoltContactSolver implements WorldContactSolver {
 
     const halfCyl = Math.max(0.05, height * 0.5 - radius);
     const shape = new this.jolt.CapsuleShape(halfCyl, radius);
-    shape.AddRef();
-    this.shapeCache.set(key, shape);
-    return shape;
+    return this.cacheShape(key, shape);
   }
 
   private getOrCreateRampWedgeShape(width: number, height: number, length: number): JoltNS.Shape {
@@ -1937,32 +1959,41 @@ export class JoltContactSolver implements WorldContactSolver {
     res.Clear();
     J.destroy(hullSettings);
 
+    // shape already holds our +1 ref from above so res.Clear() cannot free it before caching.
+    while (this.shapeCache.size >= MAX_SHAPE_CACHE_ENTRIES) {
+      const oldest = this.shapeCache.entries().next();
+      if (oldest.done) break;
+      const [oldKey, oldShape] = oldest.value;
+      this.shapeCache.delete(oldKey);
+      oldShape.Release();
+    }
     this.shapeCache.set(key, shape);
     return shape;
   }
 
-  private createCachedStaticCompound(
-    key: string,
-    label: string,
-    populate: (
-      addBox: (
-        hx: number,
-        hy: number,
-        hz: number,
-        px: number,
-        py: number,
-        pz: number,
-        rx?: number,
-      ) => void,
-    ) => void,
+  /**
+   * Builds a body-owned solid `StaticCompoundShape` for a rideable deck (e.g. arched snow bridge)
+   * without inserting continuous-dimension bridge shapes into `shapeCache`:
+   * - Thick `>= 0.75 m` solid `BoxShape` riding slab with top surface flush at `y = 0`.
+   * - Tilted solid `>= 0.75 m` entry (`+Z`) and exit (`-Z`) snow aprons matching visual wedges.
+   * - Vertical `>= 0.55 m` (`> capRadius = 0.45 m`) guardrail curbs guaranteeing `ny = 0` so
+   *   high-speed `70 deg` snow-wall skiers are guided smoothly without ever stepping over.
+   * Caller MUST call `shape.Release()` once attached to a body (or on error).
+   */
+  private createDeckCompoundShape(
+    width: number,
+    length: number,
+    apronLength: number,
+    guardrailHeight: number,
+    camberM = 0,
   ): JoltNS.Shape {
-    const cached = this.shapeCache.get(key);
-    if (cached) return cached;
-
+    const effRailH = guardrailHeight > 0 ? Math.max(DECK_MIN_GUARDRAIL_HEIGHT_M, guardrailHeight) : 0;
     const J = this.jolt;
     const compoundSettings = new J.StaticCompoundShapeSettings();
+    const ext = new J.Vec3(0, 0, 0);
     const pos = new J.Vec3(0, 0, 0);
     const rot = new J.Quat(0, 0, 0, 1);
+    const subShapes: JoltNS.Shape[] = [];
 
     try {
       const addBox = (
@@ -1974,11 +2005,14 @@ export class JoltContactSolver implements WorldContactSolver {
         pz: number,
         rx = 0,
       ): void => {
-        const subShape = this.getOrCreateOrientedBoxShape(
-          Math.max(0.05, hx),
-          Math.max(0.05, hy),
-          Math.max(0.05, hz),
-        );
+        const clampedHx = Math.max(0.05, hx);
+        const clampedHy = Math.max(0.05, hy);
+        const clampedHz = Math.max(0.05, hz);
+        const convexR = Math.min(0.05, clampedHx * 0.5, clampedHy * 0.5, clampedHz * 0.5);
+        ext.Set(clampedHx, clampedHy, clampedHz);
+        const subShape = new J.BoxShape(ext, convexR);
+        subShape.AddRef();
+        subShapes.push(subShape);
         pos.Set(px, py, pz);
         if (rx !== 0) {
           const hr = rx * 0.5;
@@ -1989,43 +2023,6 @@ export class JoltContactSolver implements WorldContactSolver {
         compoundSettings.AddShapeShape(pos, rot, subShape, 0);
       };
 
-      populate(addBox);
-
-      const res = compoundSettings.Create();
-      if (!res.IsValid()) {
-        const err = res.GetError().c_str();
-        res.Clear();
-        throw new Error(`Failed to create Jolt ${label} StaticCompoundShape: ${err}`);
-      }
-      const shape = res.Get();
-      shape.AddRef();
-      res.Clear();
-      this.shapeCache.set(key, shape);
-      return shape;
-    } finally {
-      J.destroy(pos);
-      J.destroy(rot);
-      J.destroy(compoundSettings);
-    }
-  }
-
-  /**
-   * Builds a solid `StaticCompoundShape` for a rideable deck (e.g. arched snow bridge):
-   * - Thick `>= 0.75 m` solid `BoxShape` riding slab with top surface flush at `y = 0`.
-   * - Tilted solid `>= 0.75 m` entry (`+Z`) and exit (`-Z`) snow aprons matching visual wedges.
-   * - Vertical `>= 0.55 m` (`> capRadius = 0.45 m`) guardrail curbs guaranteeing `ny = 0` so
-   *   high-speed `70 deg` snow-wall skiers are guided smoothly without ever stepping over.
-   */
-  private getOrCreateDeckCompoundShape(
-    width: number,
-    length: number,
-    apronLength: number,
-    guardrailHeight: number,
-    camberM = 0,
-  ): JoltNS.Shape {
-    const effRailH = guardrailHeight > 0 ? Math.max(DECK_MIN_GUARDRAIL_HEIGHT_M, guardrailHeight) : 0;
-    const key = `deck:${Math.round(width * 1000)}:${Math.round(length * 1000)}:${Math.round(apronLength * 1000)}:${Math.round(effRailH * 1000)}:${Math.round(camberM * 1000)}`;
-    return this.createCachedStaticCompound(key, 'Deck', (addBox) => {
       const hw = width * 0.5;
       const hl = length * 0.5;
       const slabThick = Math.max(DECK_MIN_SLAB_THICKNESS_M, 0.9);
@@ -2098,7 +2095,26 @@ export class JoltContactSolver implements WorldContactSolver {
         // -Z exit apron (tilted downward along -Z -> rx = -alpha)
         addBox(apronHalfW, apronHalfT, slopeLen * 0.5, 0, midY, -midZ, -alpha);
       }
-    });
+
+      const res = compoundSettings.Create();
+      if (!res.IsValid()) {
+        const err = res.GetError().c_str();
+        res.Clear();
+        throw new Error(`Failed to create Jolt Deck StaticCompoundShape: ${err}`);
+      }
+      const shape = res.Get();
+      shape.AddRef();
+      res.Clear();
+      return shape;
+    } finally {
+      J.destroy(ext);
+      J.destroy(pos);
+      J.destroy(rot);
+      J.destroy(compoundSettings);
+      for (let i = subShapes.length - 1; i >= 0; i--) {
+        subShapes[i]!.Release();
+      }
+    }
   }
 
   private setQuatFromYawPitch(yawRad: number, pitchRad: number, out: JoltNS.Quat): void {

@@ -3551,4 +3551,84 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       (globalThis as { window?: unknown }).window = prevWin;
     }
   });
+
+  it('clears book swipe pointers on window pointerup and blur outside overlayEl', () => {
+    const doc = new MockDocument();
+    const mount = new MockElement('div', doc);
+    const bus = new EventBus<SimEventMap>();
+    const winListeners = new Map<string, Set<(ev?: unknown) => void>>();
+    const mockWin = {
+      matchMedia: () => ({ matches: true }),
+      addEventListener(type: string, fn: (ev?: unknown) => void): void {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev?: unknown) => void): void {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string, ev?: unknown): void {
+        for (const fn of winListeners.get(type) ?? []) fn(ev);
+      },
+    };
+    const prevWin = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = mockWin;
+    try {
+      const opened: string[] = [];
+      const ui = new GameUI(mount as unknown as HTMLElement, bus, {
+        onOpenBook: () => opened.push('open'),
+        onStart: () => {},
+        onResume: () => {},
+        onRestart: () => {},
+        onSelectSkier: () => {},
+        onTogglePause: () => {},
+        onToggleBlizzard: () => {},
+        onToggleDebugDraw: () => {},
+        onToggleTelemetry: () => {},
+        onSetTiltEnabled: () => {},
+      });
+      ui.update(
+        {
+          simState: createStubSimState(),
+          profiler: {
+            frameMs: 4, simMs: 1, renderMs: 2, streamMs: 1,
+            avgFrameMs: 16, avgSimMs: 1, avgRenderMs: 2, maxFrameMs: 8, maxSimMs: 2,
+            fps: 60, simSteps: 1,
+          },
+          renderStats: createRenderTelemetryStats(),
+          leakStatus: createLeakCheckStatus(),
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'cover',
+        },
+        0.016,
+      );
+      const overlayEl = mount.findByClass('sg-overlay')[0]!;
+
+      // Pointer down on overlay, released outside (dispatched only on window) with small dx so cover stays active
+      overlayEl.dispatch('pointerdown', { pointerId: 11, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 });
+      mockWin.dispatch('pointerup', { pointerId: 11, clientX: 380, clientY: 300 });
+      expect(opened).toEqual([]);
+
+      // Second pointer down + window blur must clear pointerId 12 so pointerId 13 swipe still opens the book
+      overlayEl.dispatch('pointerdown', { pointerId: 12, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 });
+      mockWin.dispatch('blur');
+      overlayEl.dispatch('pointerdown', { pointerId: 13, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 });
+      overlayEl.dispatch('pointerup', { pointerId: 13, clientX: 200, clientY: 300 });
+      expect(opened).toEqual(['open']);
+
+      ui.dispose();
+      expect(winListeners.get('pointerup')?.size ?? 0).toBe(0);
+      expect(winListeners.get('pointercancel')?.size ?? 0).toBe(0);
+      expect(winListeners.get('blur')?.size ?? 0).toBe(0);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWin;
+    }
+  });
 });

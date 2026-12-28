@@ -108,6 +108,7 @@ export class StorybookOverlayView {
   private bookExitTimerId: ReturnType<typeof setTimeout> | null = null;
   private shakeTimerId: ReturnType<typeof setTimeout> | null = null;
   private lastShakenChapterBtn: HTMLButtonElement | null = null;
+  private activeStampShakeAnim: Animation | null = null;
 
   private bannerTapCount = 0;
   private lastBannerTapMs = 0;
@@ -231,6 +232,10 @@ export class StorybookOverlayView {
     if (shouldSuppressClick) {
       this.suppressBookClickUntilMs = nowMs() + 350;
     }
+  };
+
+  private readonly onBookSwipeWindowBlur = (): void => {
+    this.resetBookSwipe();
   };
 
   private readonly onBookSwipePointerCancel = (ev?: { pointerId?: number }): void => {
@@ -937,6 +942,11 @@ export class StorybookOverlayView {
     this.clearPageTurnTimer();
     this.clearBookExitVeil();
     this.shakeTimerId = clearTimer(this.shakeTimerId);
+    if (this.activeStampShakeAnim) {
+      this.activeStampShakeAnim.cancel?.();
+      this.activeStampShakeAnim = null;
+    }
+    this.lastShakenChapterBtn = null;
     this.bindSwipeListeners(false);
     this.resetBookSwipe();
     this.suppressBookClickUntilMs = 0;
@@ -945,6 +955,8 @@ export class StorybookOverlayView {
     this.skierClickHandlers.length = 0;
     for (const entry of this.chapterClickHandlers) entry.btn.removeEventListener('click', entry.handler);
     this.chapterClickHandlers.length = 0;
+    this.skierButtons.clear();
+    this.chapterButtons.clear();
 
     this.coverBookEl.removeEventListener('click', this.onCoverActivate);
     this.coverOpenBtn.removeEventListener('click', this.onCoverActivate);
@@ -963,12 +975,24 @@ export class StorybookOverlayView {
 
   private bindSwipeListeners(add: boolean): void {
     const m = add ? 'addEventListener' : 'removeEventListener';
-    if (typeof this.overlayEl[m] !== 'function') return;
-    this.overlayEl[m]('pointerdown', this.onBookSwipePointerDown as EventListener);
-    this.overlayEl[m]('pointermove', this.onBookSwipePointerMove as EventListener);
-    this.overlayEl[m]('pointerup', this.onBookSwipePointerUp as EventListener);
-    this.overlayEl[m]('pointercancel', this.onBookSwipePointerCancel as EventListener);
-    this.overlayEl[m]('click', this.onOverlayClickCapture as EventListener, true);
+    if (typeof this.overlayEl[m] === 'function') {
+      this.overlayEl[m]('pointerdown', this.onBookSwipePointerDown as EventListener);
+      this.overlayEl[m]('pointermove', this.onBookSwipePointerMove as EventListener);
+      this.overlayEl[m]('pointerup', this.onBookSwipePointerUp as EventListener);
+      this.overlayEl[m]('pointercancel', this.onBookSwipePointerCancel as EventListener);
+      this.overlayEl[m]('click', this.onOverlayClickCapture as EventListener, true);
+    }
+    if (typeof window !== 'undefined') {
+      if (add && typeof window.addEventListener === 'function') {
+        window.addEventListener('pointerup', this.onBookSwipePointerUp as EventListener);
+        window.addEventListener('pointercancel', this.onBookSwipePointerCancel as EventListener);
+        window.addEventListener('blur', this.onBookSwipeWindowBlur);
+      } else if (!add && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pointerup', this.onBookSwipePointerUp as EventListener);
+        window.removeEventListener('pointercancel', this.onBookSwipePointerCancel as EventListener);
+        window.removeEventListener('blur', this.onBookSwipeWindowBlur);
+      }
+    }
   }
 
   private isBookSwipeEnabled(): boolean {
@@ -1055,7 +1079,12 @@ export class StorybookOverlayView {
       if (btn && !this.prefersReducedMotion) {
         const anim = (btn as HTMLElement & { animate?: Element['animate'] }).animate;
         if (typeof anim === 'function') {
-          anim.call(btn, STAMP_SHAKE_KEYFRAMES, STAMP_SHAKE_OPTIONS);
+          if (this.activeStampShakeAnim) {
+            this.activeStampShakeAnim.cancel?.();
+            this.activeStampShakeAnim = null;
+          }
+          const created = anim.call(btn, STAMP_SHAKE_KEYFRAMES, STAMP_SHAKE_OPTIONS);
+          this.activeStampShakeAnim = created ?? null;
         } else {
           if (this.lastShakenChapterBtn && this.lastShakenChapterBtn !== btn) {
             this.lastShakenChapterBtn.classList.remove('sg-stamp-locked-shake');

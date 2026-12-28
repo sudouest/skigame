@@ -34,12 +34,6 @@ export interface CaptureHarnessDeps {
   onEnterCaptureMode?(): void;
 }
 
-function waitForMs(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => {
     if (typeof requestAnimationFrame === 'function') {
@@ -53,6 +47,7 @@ function nextAnimationFrame(): Promise<void> {
 async function waitForFontsAndImages(timeoutMs = 2500): Promise<void> {
   if (typeof document === 'undefined') return;
   const tasks: Promise<unknown>[] = [];
+  const cleanups: Array<() => void> = [];
   const docFonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts;
   if (docFonts?.ready) {
     tasks.push(docFonts.ready.catch(() => undefined));
@@ -64,9 +59,17 @@ async function waitForFontsAndImages(timeoutMs = 2500): Promise<void> {
     if (!img.complete) {
       tasks.push(
         new Promise<void>((resolve) => {
-          const done = (): void => resolve();
-          img.addEventListener('load', done, { once: true });
-          img.addEventListener('error', done, { once: true });
+          const cleanup = (): void => {
+            img.removeEventListener('load', done);
+            img.removeEventListener('error', done);
+          };
+          const done = (): void => {
+            cleanup();
+            resolve();
+          };
+          cleanups.push(cleanup);
+          img.addEventListener('load', done);
+          img.addEventListener('error', done);
         }),
       );
     } else if (typeof img.decode === 'function') {
@@ -74,7 +77,23 @@ async function waitForFontsAndImages(timeoutMs = 2500): Promise<void> {
     }
   }
   if (tasks.length > 0) {
-    await Promise.race([Promise.all(tasks), waitForMs(timeoutMs)]);
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        Promise.all(tasks),
+        new Promise<void>((resolve) => {
+          timerId = setTimeout(() => {
+            timerId = null;
+            resolve();
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+      for (let i = 0; i < cleanups.length; i++) {
+        cleanups[i]!();
+      }
+    }
   }
 }
 
