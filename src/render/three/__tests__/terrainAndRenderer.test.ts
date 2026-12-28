@@ -99,6 +99,7 @@ import {
 import {
   bindClipmapStoreToMaterial,
   createSharedToonMaterials,
+  createTexturedToonMaterial,
   NOISE_ORIGIN_MOD_PERIOD,
   positiveMod,
 } from '../toonMaterials';
@@ -2013,8 +2014,12 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v11 shading + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v11');
+    // Fragment morph-band seam blending + high-craft storybook cel snow v12 shading + 4-tap PCF + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v12');
+    expect(expandedFrag).toContain('#define getShadow _threeGetShadow');
+    expect(expandedFrag).toContain('#undef getShadow');
+    expect(expandedFrag).toContain('vec2 texelPos = shadowCoord.xy * shadowMapSize - 0.5;');
+    expect(expandedFrag).toContain('shadow = mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
@@ -2108,6 +2113,42 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(mockShader.uniforms.uNightProgress).toBe(mats.sharedUniforms.uNightProgress);
     expect(mockShader.uniforms.uNoiseOriginModXZ).toBe(mats.sharedUniforms.uNoiseOriginModXZ);
     expect(mockShader.uniforms.uNoiseOriginModY).toBe(mats.sharedUniforms.uNoiseOriginModY);
+
+    // Verify propToonMaterial & createTexturedToonMaterial also expand cleanly with 4-tap PCF override
+    const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    gfx.markAsCache(dummyTex, 'DummyTexturedToonTestTex');
+    const texturedToonMat = createTexturedToonMaterial(
+      gfx,
+      dummyTex,
+      mats.gradientMap,
+      mats.sharedUniforms,
+      'TestTexturedToonMaterial',
+    );
+    expect(mats.propToonMaterial.customProgramCacheKey()).toBe('toon-biome-blizzard-v2');
+    expect(texturedToonMat.customProgramCacheKey()).toBe('toon-textured-biome-blizzard-v2');
+    for (const toonMat of [mats.propToonMaterial, texturedToonMat]) {
+      const mShader = {
+        uniforms: {} as Record<string, THREE.IUniform>,
+        vertexShader: toonShader.vertexShader,
+        fragmentShader: toonShader.fragmentShader,
+      };
+      toonMat.onBeforeCompile(
+        mShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+        {} as THREE.WebGLRenderer,
+      );
+      const expVert = expandThreeShaderIncludes(mShader.vertexShader);
+      const expFrag = expandThreeShaderIncludes(mShader.fragmentShader);
+      expect(expVert).not.toMatch(/#include\s+</);
+      expect(expFrag).not.toMatch(/#include\s+</);
+      expect(countChar(expVert, '{')).toBe(countChar(expVert, '}'));
+      expect(countChar(expFrag, '{')).toBe(countChar(expFrag, '}'));
+      expect(countChar(expVert, '(')).toBe(countChar(expVert, ')'));
+      expect(countChar(expFrag, '(')).toBe(countChar(expFrag, ')'));
+      expect(expFrag).toContain('#define getShadow _threeGetShadow');
+      expect(expFrag).toContain('#undef getShadow');
+      expect(expFrag).toContain('vec2 texelPos = shadowCoord.xy * shadowMapSize - 0.5;');
+      expect(expFrag).toContain('shadow = mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );');
+    }
     tracker.disposeAll();
 
     // 2. Verify ThreeRenderer wires SkyDome, high-res texel-snapped directional shadows, CarveSprayVfx, and WORLD_REBASED

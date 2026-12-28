@@ -42,12 +42,48 @@ export interface SharedToonMaterials {
 }
 
 /**
- * Patches a `MeshToonMaterial` with shared `uBiomeTint` and `uBlizzardDim` uniforms.
+ * Overrides Three.js `0.181.0`'s built-in 16-tap `PCFSoftShadowMap` software filter
+ * with a 4-tap `2×2` bilinear PCF filter on `USE_SHADOWMAP` toon materials, cutting
+ * directional shadow texture fetches by 75% while keeping smooth shadow edges.
+ */
+const FAST_PCF_2X2_SHADOW_PARS_FRAGMENT = /* glsl */ `
+#define getShadow _threeGetShadow
+#include <shadowmap_pars_fragment>
+#undef getShadow
+#ifdef USE_SHADOWMAP
+float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+#if defined( SHADOWMAP_TYPE_PCF_SOFT )
+  float shadow = 1.0;
+  shadowCoord.xyz /= shadowCoord.w;
+  shadowCoord.z += shadowBias;
+  bool inFrustum = shadowCoord.x >= 0.0 && shadowCoord.x <= 1.0 && shadowCoord.y >= 0.0 && shadowCoord.y <= 1.0;
+  bool frustumTest = inFrustum && shadowCoord.z <= 1.0;
+  if ( frustumTest ) {
+    vec2 texelSize = vec2( 1.0 ) / shadowMapSize;
+    vec2 texelPos = shadowCoord.xy * shadowMapSize - 0.5;
+    vec2 f = fract( texelPos );
+    vec2 uv = ( floor( texelPos ) + 0.5 ) * texelSize;
+    float s00 = texture2DCompare( shadowMap, uv, shadowCoord.z );
+    float s10 = texture2DCompare( shadowMap, uv + vec2( texelSize.x, 0.0 ), shadowCoord.z );
+    float s01 = texture2DCompare( shadowMap, uv + vec2( 0.0, texelSize.y ), shadowCoord.z );
+    float s11 = texture2DCompare( shadowMap, uv + texelSize, shadowCoord.z );
+    shadow = mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );
+  }
+  return mix( 1.0, shadow, shadowIntensity );
+#else
+  return _threeGetShadow( shadowMap, shadowMapSize, shadowIntensity, shadowBias, shadowRadius, shadowCoord );
+#endif
+}
+#endif`;
+
+/**
+ * Patches a `MeshToonMaterial` with shared `uBiomeTint` and `uBlizzardDim` uniforms
+ * and the 4-tap `2×2` bilinear PCF shadow filter override.
  */
 export function patchToonTint(
   mat: THREE.MeshToonMaterial,
   sharedUniforms: SharedLightingUniforms,
-  cacheKey = 'toon-biome-blizzard-v1',
+  cacheKey = 'toon-biome-blizzard-v2',
 ): void {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeTint = sharedUniforms.uBiomeTint;
@@ -60,6 +96,7 @@ export function patchToonTint(
 uniform vec3 uBiomeTint;
 uniform float uBlizzardDim;`,
       )
+      .replace('#include <shadowmap_pars_fragment>', FAST_PCF_2X2_SHADOW_PARS_FRAGMENT)
       .replace(
         '#include <opaque_fragment>',
         `outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
@@ -87,7 +124,7 @@ export function createTexturedToonMaterial(
     gradientMap,
   });
   mat.name = label;
-  patchToonTint(mat, sharedUniforms, 'toon-textured-biome-blizzard-v1');
+  patchToonTint(mat, sharedUniforms, 'toon-textured-biome-blizzard-v2');
   gfx.markAsCache(mat, label);
   return mat;
 }
@@ -121,7 +158,7 @@ export function bindClipmapStoreToMaterial(
  * Creates the single cached 3x1 toon gradient DataTexture ([95, 185, 255])
  * and shared toon materials so CDLOD terrain, props, and beacons share compiled programs.
  *
- * `terrainMaterial` (`terrain-cdlod-snow-toon-v8`) combines:
+ * `terrainMaterial` (`terrain-cdlod-snow-toon-v12`) combines:
  * - Instanced CDLOD vertex displacement via `texelFetch(uHeightTex, ...)` (`R32F`, `NearestFilter`)
  *   with exact Strugar geomorphing (`ivec2(round(aPatchTex.xy))`, `int(round(aPatchTex.z))`, `distXZ`)
  * - Vertex normal reconstruction from `uNormalMaskTex` BEFORE `<defaultnormal_vertex>` so
@@ -189,7 +226,7 @@ export function createSharedToonMaterials(gfx: GraphicsUtils): SharedToonMateria
   };
 
   const applyToonTint = (mat: THREE.MeshToonMaterial): void => {
-    patchToonTint(mat, sharedUniforms, 'toon-biome-blizzard-v1');
+    patchToonTint(mat, sharedUniforms, 'toon-biome-blizzard-v2');
   };
 
   const patchTerrainCdlodToon = (mat: THREE.MeshToonMaterial): void => {
@@ -384,6 +421,7 @@ vec3 terrainNoiseGrad(vec2 uv) {
   return vec3(val, grad);
 }`,
         )
+        .replace('#include <shadowmap_pars_fragment>', FAST_PCF_2X2_SHADOW_PARS_FRAGMENT)
         .replace(
           '#include <lights_toon_pars_fragment>',
           `varying vec3 vViewPosition;
@@ -1258,7 +1296,7 @@ outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
 #include <opaque_fragment>`,
         );
     };
-    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v11';
+    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v12';
   };
 
   const terrainMaterial = new THREE.MeshToonMaterial({

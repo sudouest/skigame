@@ -262,7 +262,8 @@ export class ThreeRenderer {
       this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.NoToneMapping;
-      // 9-tap bilinear 3x3 PCFSoftShadowMap eliminates staircase shadows cleanly on modern GPUs.
+      // Three.js's built-in 16-tap PCFSoftShadowMap is overridden with a 4-tap 2x2 bilinear PCF
+      // filter in toonMaterials.ts to keep smooth shadow edges at 4x lower texture bandwidth.
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.shadowMap.autoUpdate = true;
