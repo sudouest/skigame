@@ -6,8 +6,8 @@ import cloudSpritesUrl from '../assets/cloudSprites.png?pad=0&format=webp';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { makeHeadlessFallbackTexture } from './proceduralModelUtils';
 
-export const FOLK_SKY_TEX_WIDTH = 4096;
-export const FOLK_SKY_TEX_HEIGHT = 1024;
+export const FOLK_SKY_TEX_WIDTH = 2048;
+export const FOLK_SKY_TEX_HEIGHT = 512;
 export const CLOUD_SPRITE_SHEET_WIDTH = 1024;
 export const CLOUD_SPRITE_SHEET_HEIGHT = 256;
 const DESIGN_WIDTH = 2048;
@@ -466,7 +466,7 @@ export function selectCloudClustersForSky(
 }
 
 /**
- * Paints the seamless 4096x1024 panoramic stylized folk-art cloud layer using extracted
+ * Paints the seamless 2048x512 panoramic stylized folk-art cloud layer using extracted
  * artwork sprites (or immediate procedural silhouettes until `cloudSprites.png` finishes loading).
  * Clusters near the horizontal edges are drawn wrapped modulo 2048px logical space for zero azimuth seams.
  */
@@ -480,7 +480,6 @@ export function drawFolkSkyClouds(
 
   ctx.save();
   ctx.clearRect(0, 0, FOLK_SKY_TEX_WIDTH, FOLK_SKY_TEX_HEIGHT);
-  ctx.scale(2, 2);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
@@ -539,9 +538,9 @@ export function createFolkSkyTextures(gfx: GraphicsUtils): FolkSkyTextures {
   } else {
     const canvas = document.createElement('canvas');
     const hasAsyncImage = typeof Image !== 'undefined';
-    // Keep full 4096x1024 dimensions so WebGL2 texStorage2D allocates matching immutable storage once,
-    // while setting source.dataReady = false to skip the boot-time 16 MiB texSubImage2D transfer and
-    // redundant procedural paint until cloudSprites finishes decoding (or errors) (PERF-ENT-04).
+    // Keep native 2048x512 dimensions (matching DESIGN_WIDTH = 2048) so WebGL2 texStorage2D allocates
+    // immutable storage once (4 MiB vs 16 MiB), while source.dataReady = false skips the boot-time
+    // texSubImage2D transfer and redundant procedural paint until cloudSprites decodes (or errors) (PERF-ENT-04).
     canvas.width = FOLK_SKY_TEX_WIDTH;
     canvas.height = FOLK_SKY_TEX_HEIGHT;
     const ctx = canvas.getContext('2d');

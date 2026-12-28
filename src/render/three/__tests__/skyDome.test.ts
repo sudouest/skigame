@@ -120,8 +120,8 @@ function makeSkySimState(sunsetProgress: number, stageId: 'sunny-blue' | 'powder
 
 describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
   it('paints procedural cloud panoramas with strictly finite coordinates and consistent clockwise union winding', () => {
-    expect(FOLK_SKY_TEX_WIDTH).toBe(4096);
-    expect(FOLK_SKY_TEX_HEIGHT).toBe(1024);
+    expect(FOLK_SKY_TEX_WIDTH).toBe(2048);
+    expect(FOLK_SKY_TEX_HEIGHT).toBe(512);
 
     const cloudArcCcwCalls: boolean[] = [];
     const baseCloudCtx = createRecordingCanvas2DContext();
@@ -176,6 +176,13 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(skyDome.material.fragmentShader).toContain('evalStarTier(baseU, lat, 30.0');
     expect(skyDome.material.fragmentShader).toContain('evalStarTier(baseU, lat, 52.0');
     expect(skyDome.material.fragmentShader).toContain('evalStarTier(baseU, lat, 96.0');
+    expect(skyDome.material.fragmentShader).toContain('if (inCloudElev || needStars)');
+    expect(skyDome.material.fragmentShader).toContain('if (max(ad.x, ad.y) > 1.0)');
+    expect(skyDome.material.fragmentShader).toContain('if (diagStrength > 0.001)');
+    expect(skyDome.material.fragmentShader).toContain('if (distSq >= pinRad * pinRad)');
+    expect(skyDome.material.fragmentShader).toContain('if (intensity <= 0.001)');
+    expect(skyDome.material.fragmentShader).toContain('0.305306011');
+    expect(skyDome.material.fragmentShader).not.toContain('pow(');
 
     const cam = new THREE.PerspectiveCamera(60, 1.6, 0.25, 500);
     cam.position.set(12, 24, -40);
@@ -507,7 +514,7 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
     expect(nonZeroGutterPixels).toBe(0);
   });
 
-  it('defers 4096x1024 sky canvas allocation/upload until cloudSprites.png decodes (single upload) and falls back cleanly on error', () => {
+  it('defers 2048x512 sky canvas allocation/upload until cloudSprites.png decodes (single upload) and falls back cleanly on error', () => {
     const drawImageCalls: Array<[number, number, number, number, number, number, number, number]> = [];
     const createdCanvases: Array<{ width: number; height: number; getContext: (kind: string) => unknown }> = [];
 
@@ -588,8 +595,8 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
       expect(cloudTex.colorSpace).toBe(THREE.NoColorSpace);
       expect(cloudTex.generateMipmaps).toBe(false);
       expect(createdCanvases).toHaveLength(1);
-      // Full 4096x1024 dimensions match WebGL2 immutable texStorage2D, while dataReady=false skips
-      // the boot-time 16 MiB GPU upload until cloudSprites decodes (PERF-ENT-04)
+      // Native 2048x512 dimensions match WebGL2 immutable texStorage2D (4 MiB), while dataReady=false skips
+      // the boot-time GPU upload until cloudSprites decodes (PERF-ENT-04)
       expect(createdCanvases[0]!.width).toBe(FOLK_SKY_TEX_WIDTH);
       expect(createdCanvases[0]!.height).toBe(FOLK_SKY_TEX_HEIGHT);
       expect(cloudTex.source.dataReady).toBe(false);
@@ -618,7 +625,7 @@ describe('Folk-Art SkyDome & Day-to-Night Progression', () => {
       expect(drawImageCalls.length).toBeGreaterThanOrEqual(10);
       expect(cloudTex.version).toBe(versionBeforeValid + 1);
 
-      // Error fallback paints procedural clouds at full 4096x1024 and marks dataReady=true
+      // Error fallback paints procedural clouds at native 2048x512 and marks dataReady=true
       cloudTex.source.dataReady = false;
       const versionBeforeError = cloudTex.version;
       cloudImg.onerror?.();
