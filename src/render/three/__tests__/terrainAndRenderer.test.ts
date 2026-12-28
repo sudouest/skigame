@@ -2014,12 +2014,15 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v12 shading + 4-tap PCF + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v12');
+    // Fragment morph-band seam blending + high-craft storybook cel snow v13 shading + 4-tap PCF + 64x64 noise LUT + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v13');
     expect(expandedFrag).toContain('#define getShadow _threeGetShadow');
     expect(expandedFrag).toContain('#undef getShadow');
     expect(expandedFrag).toContain('vec2 texelPos = shadowCoord.xy * shadowMapSize - 0.5;');
     expect(expandedFrag).toContain('shadow = mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );');
+    expect(expandedFrag).toContain('uniform sampler2D uNoiseLutTex;');
+    expect(expandedFrag).toContain('texelFetch(uNoiseLutTex, ivec2(i) & 63, 0)');
+    expect(expandedFrag).not.toContain('float terrainHash21(');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
@@ -2113,6 +2116,41 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(mockShader.uniforms.uNightProgress).toBe(mats.sharedUniforms.uNightProgress);
     expect(mockShader.uniforms.uNoiseOriginModXZ).toBe(mats.sharedUniforms.uNoiseOriginModXZ);
     expect(mockShader.uniforms.uNoiseOriginModY).toBe(mats.sharedUniforms.uNoiseOriginModY);
+    expect(mockShader.uniforms.uNoiseLutTex?.value).toBe(mats.terrainNoiseLutTex);
+
+    // Verify 64x64 RGBA8 terrain noise LUT texture settings, distribution, and toroidal C^1 corner parity
+    const lut = mats.terrainNoiseLutTex;
+    expect(lut.image.width).toBe(64);
+    expect(lut.image.height).toBe(64);
+    expect(lut.minFilter).toBe(THREE.NearestFilter);
+    expect(lut.magFilter).toBe(THREE.NearestFilter);
+    expect(lut.wrapS).toBe(THREE.RepeatWrapping);
+    expect(lut.wrapT).toBe(THREE.RepeatWrapping);
+    expect(lut.colorSpace).toBe(THREE.NoColorSpace);
+    expect(lut.generateMipmaps).toBe(false);
+    expect(lut.flipY).toBe(false);
+    const lutData = lut.image.data as Uint8Array;
+    let lutMin = 255;
+    let lutMax = 0;
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        const i = (y * 64 + x) * 4;
+        const r = lutData[i]!;
+        const g = lutData[i + 1]!;
+        const b = lutData[i + 2]!;
+        const a = lutData[i + 3]!;
+        const rRight = lutData[(y * 64 + ((x + 1) & 63)) * 4]!;
+        const rUp = lutData[(((y + 1) & 63) * 64 + x) * 4]!;
+        const rDiag = lutData[(((y + 1) & 63) * 64 + ((x + 1) & 63)) * 4]!;
+        expect(g).toBe(rRight);
+        expect(b).toBe(rUp);
+        expect(a).toBe(rDiag);
+        if (r < lutMin) lutMin = r;
+        if (r > lutMax) lutMax = r;
+      }
+    }
+    expect(lutMin).toBeLessThan(16);
+    expect(lutMax).toBeGreaterThan(240);
 
     // Verify propToonMaterial & createTexturedToonMaterial also expand cleanly with 4-tap PCF override
     const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);

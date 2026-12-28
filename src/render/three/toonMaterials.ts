@@ -14,6 +14,63 @@ export type { SharedLightingUniforms };
  * 128 m floating-origin rebases and 1024 m modulo wraps.
  */
 export const NOISE_ORIGIN_MOD_PERIOD = 1024;
+export const TERRAIN_NOISE_LUT_SIZE = 64;
+
+/**
+ * Exact CPU mirror of the legacy period-64 GLSL `terrainHash21(cell)` hash used to
+ * pre-bake the 64×64 RGBA8 corner-hash LUT texture once at startup.
+ */
+export function terrainHash21Cpu(cx: number, cy: number): number {
+  const mx = ((cx % TERRAIN_NOISE_LUT_SIZE) + TERRAIN_NOISE_LUT_SIZE) % TERRAIN_NOISE_LUT_SIZE;
+  const my = ((cy % TERRAIN_NOISE_LUT_SIZE) + TERRAIN_NOISE_LUT_SIZE) % TERRAIN_NOISE_LUT_SIZE;
+  const f1x = mx * 0.1031;
+  const f1y = my * 0.1030;
+  let px = f1x - Math.floor(f1x);
+  let py = f1y - Math.floor(f1y);
+  const d = px * (py + 33.33) + py * (px + 33.33);
+  px += d;
+  py += d;
+  const out = (px + py) * px;
+  return out - Math.floor(out);
+}
+
+function createTerrainNoiseLutTexture(gfx: GraphicsUtils): THREE.DataTexture {
+  const size = TERRAIN_NOISE_LUT_SIZE;
+  const mask = size - 1;
+  const base = new Uint8Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      base[y * size + x] = Math.round(terrainHash21Cpu(x, y) * 255);
+    }
+  }
+
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const yNext = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xNext = (x + 1) & mask;
+      const outIdx = (y * size + x) * 4;
+      data[outIdx] = base[y * size + x]!;
+      data[outIdx + 1] = base[y * size + xNext]!;
+      data[outIdx + 2] = base[yNext * size + x]!;
+      data[outIdx + 3] = base[yNext * size + xNext]!;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.name = 'TerrainNoiseLut64x64';
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.flipY = false;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  gfx.markAsCache(tex, 'TerrainNoiseLut64x64');
+  return tex;
+}
 
 export function positiveMod(value: number, period: number): number {
   return ((value % period) + period) % period;
@@ -32,6 +89,7 @@ export interface ClipmapShaderUniforms {
 
 export interface SharedToonMaterials {
   readonly gradientMap: THREE.DataTexture;
+  readonly terrainNoiseLutTex: THREE.DataTexture;
   readonly sharedUniforms: SharedLightingUniforms;
   readonly clipmapUniforms: ClipmapShaderUniforms;
   readonly terrainMaterial: THREE.MeshToonMaterial;
@@ -146,6 +204,7 @@ export function bindClipmapStoreToMaterial(
   materials.clipmapUniforms.uFlowElevTex.value = store.flowElevTex;
 
   materials.terrainMaterial.userData.trackedTextures = [
+    materials.terrainNoiseLutTex,
     store.heightTex,
     store.normalMaskTex,
     store.albedoTex,
@@ -158,7 +217,7 @@ export function bindClipmapStoreToMaterial(
  * Creates the single cached 3x1 toon gradient DataTexture ([95, 185, 255])
  * and shared toon materials so CDLOD terrain, props, and beacons share compiled programs.
  *
- * `terrainMaterial` (`terrain-cdlod-snow-toon-v12`) combines:
+ * `terrainMaterial` (`terrain-cdlod-snow-toon-v13`) combines:
  * - Instanced CDLOD vertex displacement via `texelFetch(uHeightTex, ...)` (`R32F`, `NearestFilter`)
  *   with exact Strugar geomorphing (`ivec2(round(aPatchTex.xy))`, `int(round(aPatchTex.z))`, `distXZ`)
  * - Vertex normal reconstruction from `uNormalMaskTex` BEFORE `<defaultnormal_vertex>` so
@@ -194,6 +253,9 @@ export function createSharedToonMaterials(gfx: GraphicsUtils): SharedToonMateria
   gradientMap.unpackAlignment = 1;
   gradientMap.needsUpdate = true;
   gfx.markAsCache(gradientMap, 'ToonGradientMap');
+
+  const terrainNoiseLutTex = createTerrainNoiseLutTexture(gfx);
+  const terrainNoiseLutUniform = { value: terrainNoiseLutTex };
 
   const sharedUniforms: SharedLightingUniforms = {
     uBiomeTint: { value: new THREE.Color(1, 1, 1) },
@@ -244,6 +306,7 @@ export function createSharedToonMaterials(gfx: GraphicsUtils): SharedToonMateria
       shader.uniforms.uNormalMaskTex = clipmapUniforms.uNormalMaskTex;
       shader.uniforms.uAlbedoTex = clipmapUniforms.uAlbedoTex;
       shader.uniforms.uFlowElevTex = clipmapUniforms.uFlowElevTex;
+      shader.uniforms.uNoiseLutTex = terrainNoiseLutUniform;
       shader.uniforms.uFocusLocalXZ = clipmapUniforms.uFocusLocalXZ;
       shader.uniforms.uLayerOriginModXZ = clipmapUniforms.uLayerOriginModXZ;
       shader.uniforms.uLayerInvSpan = clipmapUniforms.uLayerInvSpan;
@@ -347,6 +410,7 @@ uniform float uNoiseOriginModY;
 uniform highp sampler2DArray uNormalMaskTex;
 uniform highp sampler2DArray uAlbedoTex;
 uniform highp sampler2DArray uFlowElevTex;
+uniform sampler2D uNoiseLutTex;
 uniform vec2 uLayerOriginModXZ[5];
 uniform float uLayerInvSpan[5];
 varying vec3 vTerrainWorldPos;
@@ -358,20 +422,6 @@ vec2 cdlodFragLayerUv(vec2 localXZ, int layerIdx) {
   return (localXZ + uLayerOriginModXZ[layerIdx]) * uLayerInvSpan[layerIdx] + vec2(0.5 / 256.0);
 }
 
-float terrainHash21(vec2 cell) {
-  vec2 p = mod(cell, 64.0);
-  p = fract(p * vec2(0.1031, 0.1030));
-  p += dot(p, p.yx + 33.33);
-  return fract((p.x + p.y) * p.x);
-}
-
-vec3 terrainHash23(vec2 cell) {
-  vec2 p = mod(cell, 64.0);
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yxz + 33.33);
-  return fract((p3.xxy + p3.yzz) * p3.zyx);
-}
-
 // Period-256 lattice hash for diamond-dust crystal sparkle (2, 4, 8 cycles/m divide 1024m * freq cleanly into 256).
 vec3 terrainHash23Wide(vec2 cell) {
   vec2 p = mod(cell, 256.0);
@@ -380,42 +430,30 @@ vec3 terrainHash23Wide(vec2 cell) {
   return fract((p3.xxy + p3.yzz) * p3.zyx);
 }
 
-// Period-64 scalar smooth value noise returning [0..1] without gradient math.
+// Period-64 scalar smooth value noise returning [0..1] via pre-baked 64x64 RGBA8 corner-hash LUT.
 float terrainNoiseVal(vec2 uv) {
   vec2 i = floor(uv);
-  vec2 f = fract(uv);
+  vec2 f = uv - i;
   vec2 u = f * f * (3.0 - 2.0 * f);
-
-  float a = terrainHash21(i);
-  float b = terrainHash21(i + vec2(1.0, 0.0));
-  float c = terrainHash21(i + vec2(0.0, 1.0));
-  float d = terrainHash21(i + vec2(1.0, 1.0));
-
-  float k0 = a;
-  float k1 = b - a;
-  float k2 = c - a;
-  float k3 = a - b - c + d;
-
+  vec4 h = texelFetch(uNoiseLutTex, ivec2(i) & 63, 0);
+  float k0 = h.x;
+  float k1 = h.y - h.x;
+  float k2 = h.z - h.x;
+  float k3 = h.x - h.y - h.z + h.w;
   return k0 + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
 }
 
-// Period-64 smooth value noise returning vec3(value [0..1], dVal/du, dVal/dv).
+// Period-64 smooth value noise returning vec3(value [0..1], dVal/du, dVal/dv) via 64x64 LUT.
 vec3 terrainNoiseGrad(vec2 uv) {
   vec2 i = floor(uv);
-  vec2 f = fract(uv);
+  vec2 f = uv - i;
   vec2 u = f * f * (3.0 - 2.0 * f);
   vec2 du = 6.0 * f * (1.0 - f);
-
-  float a = terrainHash21(i);
-  float b = terrainHash21(i + vec2(1.0, 0.0));
-  float c = terrainHash21(i + vec2(0.0, 1.0));
-  float d = terrainHash21(i + vec2(1.0, 1.0));
-
-  float k0 = a;
-  float k1 = b - a;
-  float k2 = c - a;
-  float k3 = a - b - c + d;
-
+  vec4 h = texelFetch(uNoiseLutTex, ivec2(i) & 63, 0);
+  float k0 = h.x;
+  float k1 = h.y - h.x;
+  float k2 = h.z - h.x;
+  float k3 = h.x - h.y - h.z + h.w;
   float val = k0 + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
   vec2 grad = du * vec2(k1 + k3 * u.y, k2 + k3 * u.x);
   return vec3(val, grad);
@@ -1296,7 +1334,7 @@ outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
 #include <opaque_fragment>`,
         );
     };
-    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v12';
+    mat.customProgramCacheKey = () => 'terrain-cdlod-snow-toon-v13';
   };
 
   const terrainMaterial = new THREE.MeshToonMaterial({
@@ -1305,6 +1343,7 @@ outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
     gradientMap,
   });
   terrainMaterial.name = 'SharedTerrainClipmapToonMaterial';
+  terrainMaterial.userData.trackedTextures = [terrainNoiseLutTex];
   patchTerrainCdlodToon(terrainMaterial);
   gfx.markAsCache(terrainMaterial, 'SharedTerrainClipmapToonMaterial');
 
@@ -1330,6 +1369,7 @@ outgoingLight *= mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
 
   return {
     gradientMap,
+    terrainNoiseLutTex,
     sharedUniforms,
     clipmapUniforms,
     terrainMaterial,

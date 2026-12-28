@@ -237,11 +237,13 @@ describe('GraphicsTracker & GraphicsUtils', () => {
     expect(tracker.isTracked(clipmap.mesh)).toBe(true);
     expect(tracker.isCached(clipmap.geometry)).toBe(true);
     expect(tracker.isCached(shared.terrainMaterial)).toBe(true);
+    expect(tracker.isCached(shared.terrainNoiseLutTex)).toBe(true);
     expect(tracker.isCached(store.heightTex)).toBe(true);
     expect(tracker.isCached(store.normalMaskTex)).toBe(true);
     expect(tracker.isCached(store.albedoTex)).toBe(true);
     expect(tracker.isCached(store.flowElevTex)).toBe(true);
 
+    expect(tracker.getTextureRefCount(shared.terrainNoiseLutTex)).toBe(1);
     expect(tracker.getTextureRefCount(store.heightTex)).toBe(1);
     expect(tracker.getTextureRefCount(store.normalMaskTex)).toBe(1);
     expect(tracker.getTextureRefCount(store.albedoTex)).toBe(1);
