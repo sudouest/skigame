@@ -11,7 +11,7 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:fast": "vitest run --exclude '**/soak*.test.ts' --exclude '**/*.soak.test.ts' --testTimeout=15000",
-    "test:soak": "vitest run --no-file-parallelism src/sim/__tests__/soak50km.test.ts src/render/three/__tests__/clipmapStreaming.soak.test.ts",
+    "test:soak": "vitest run --no-file-parallelism src/sim/__tests__/soak50km.test.ts src/render/three/__tests__/clipmapStreaming.soak.test.ts src/render/three/__tests__/memoryStability.soak.test.ts",
     "import:sprite": "node scripts/importSpriteStrip.ts",
     "capture": "node scripts/captureFrames.ts"
   },

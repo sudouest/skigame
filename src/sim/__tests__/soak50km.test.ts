@@ -14,6 +14,7 @@ import {
   createSurfaceSample,
 } from '../contracts';
 import { computeMinFrontFaceY } from '../cameraRig';
+import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
 import { SkiSimulation } from '../skiSimulation';
 
 describe('50 km Headless PCG & Simulation Soak Test', () => {
@@ -37,6 +38,20 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     let maxActiveCreatures = 0;
     let maxActiveStructures = 0;
     let maxActiveSlalomGates = 0;
+    let maxActiveRamps = 0;
+    let maxActiveDecks = 0;
+    let maxActiveTossed = 0;
+    let maxCachedSceneryCells = 0;
+    let maxShapeCacheSize = 0;
+    let wasmAfterWarmup: number | null = null;
+    const runtime = resolveDefaultPhysicsRuntime();
+    const simInternals = sim as unknown as {
+      sceneryStore: { cachedCellCount: number };
+      contactSolver: { shapeCache?: Map<string, unknown> };
+      pacingDirector: { endDeliveryGapBySegment: Map<number, number> };
+      mountainField: { clearanceCache: { clearScaleCache: Map<number, unknown> } };
+      trailWindow: { goalExitGhostIds: Set<number> };
+    };
     let checkedStructureCount = 0;
     let checkedGatePassCount = 0;
     let ticksSinceAirlift = 999;
@@ -412,6 +427,19 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
       if (post.entities.slalomGates.count > maxActiveSlalomGates) {
         maxActiveSlalomGates = post.entities.slalomGates.count;
       }
+      if (post.entities.ramps.count > maxActiveRamps) maxActiveRamps = post.entities.ramps.count;
+      if (post.entities.decks.count > maxActiveDecks) maxActiveDecks = post.entities.decks.count;
+      if (post.entities.tossedPresents.count > maxActiveTossed) {
+        maxActiveTossed = post.entities.tossedPresents.count;
+      }
+      if (simInternals.sceneryStore.cachedCellCount > maxCachedSceneryCells) {
+        maxCachedSceneryCells = simInternals.sceneryStore.cachedCellCount;
+      }
+      const shapeSize = simInternals.contactSolver.shapeCache?.size ?? 0;
+      if (shapeSize > maxShapeCacheSize) maxShapeCacheSize = shapeSize;
+      if (wasmAfterWarmup === null && runtime && post.distanceM >= 10_000) {
+        wasmAfterWarmup = runtime.getFreeMemory();
+      }
     }
 
     const finalState = sim.getState();
@@ -433,6 +461,17 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     expect(maxActiveStructures).toBeLessThan(finalState.entities.structures.capacity);
     expect(maxActiveSlalomGates).toBeGreaterThan(0);
     expect(maxActiveSlalomGates).toBeLessThan(finalState.entities.slalomGates.capacity);
+    expect(maxActiveRamps).toBeLessThan(finalState.entities.ramps.capacity);
+    expect(maxActiveDecks).toBeLessThan(finalState.entities.decks.capacity);
+    expect(maxActiveTossed).toBeLessThan(finalState.entities.tossedPresents.capacity);
+    expect(maxCachedSceneryCells).toBeLessThanOrEqual(100);
+    expect(maxShapeCacheSize).toBeLessThanOrEqual(128);
+    expect(simInternals.pacingDirector.endDeliveryGapBySegment.size).toBeLessThanOrEqual(24);
+    expect(simInternals.mountainField.clearanceCache.clearScaleCache.size).toBeLessThanOrEqual(80);
+    expect(simInternals.trailWindow.goalExitGhostIds.size).toBeLessThanOrEqual(64);
+    if (runtime && wasmAfterWarmup !== null) {
+      expect(wasmAfterWarmup - runtime.getFreeMemory()).toBeLessThanOrEqual(64 * 1024);
+    }
 
     // Verify Delivery Zone cadence across 50 km stays strictly bounded
     expect(deliveryCadences.length).toBeGreaterThan(150);
@@ -446,6 +485,9 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
     expect(maxUpwardVelY).toBeLessThan(20);
     expect(maxSpeed3d).toBeLessThan(56);
 
+    sim.reset(99999);
+    // sim.reset() clears shapeCache and immediately runs tick-0 syncWorld() for spawn-area bodies
+    expect(simInternals.contactSolver.shapeCache?.size ?? 0).toBeLessThanOrEqual(16);
     sim.dispose();
   }, 45_000);
 });
