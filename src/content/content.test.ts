@@ -826,7 +826,6 @@ describe('content registries & invariants', () => {
     let totalNone = 0;
     let totalDivider = 0;
     let totalHalfpipe = 0;
-    let totalShelf = 0;
     let totalCrevasse = 0;
     let totalSideSpur = 0;
     let totalTreePipe = 0;
@@ -845,22 +844,18 @@ describe('content registries & invariants', () => {
       const wNone = sanitizeNonNegativeWeight(mw?.none);
       const wDivider = sanitizeNonNegativeWeight(mw?.islandDivider);
       const wHalfpipe = sanitizeNonNegativeWeight(mw?.halfpipe);
-      const wShelf = sanitizeNonNegativeWeight(mw?.splitShelf);
       const wCrevasse = sanitizeNonNegativeWeight(mw?.crevasse);
       const wSideSpur = sanitizeNonNegativeWeight(mw?.sideSpur);
       expect(
-        wNone + wDivider + wHalfpipe + wShelf + wCrevasse + wSideSpur,
+        wNone + wDivider + wHalfpipe + wCrevasse + wSideSpur,
         `${stage.id} macroFeatureWeights sum`,
       ).toBeCloseTo(1.0, 5);
-      expect(wDivider, `${stage.id} divider weight synced`).toBeCloseTo(
-        stage.layout.islandDividerChance,
-        5,
-      );
+      // Authoritative divider weight lives in terrainFeatures; avoid redundant stage-level layout drift
+      expect(stage.layout.islandDividerChance, `${stage.id} no duplicate divider chance`).toBeUndefined();
 
       totalNone += wNone;
       totalDivider += wDivider;
       totalHalfpipe += wHalfpipe;
-      totalShelf += wShelf;
       totalCrevasse += wCrevasse;
       totalSideSpur += wSideSpur;
       totalTreePipe += sanitizeNonNegativeWeight(tf!.sideSpurThemeWeights?.treeHalfpipe);
@@ -871,7 +866,6 @@ describe('content registries & invariants', () => {
     expect(totalHalfpipe).toBe(0);
     expect(totalNone).toBeGreaterThan(0);
     expect(totalDivider).toBeGreaterThan(0);
-    expect(totalShelf).toBeGreaterThan(0);
     expect(totalCrevasse).toBeGreaterThan(0);
     expect(totalSideSpur).toBeGreaterThan(0);
     expect(totalTreePipe).toBeGreaterThan(0);
@@ -1239,6 +1233,7 @@ describe('content registries & invariants', () => {
     expect(CAMERA_CANOPY_CLEARANCE_SPECS.offPisteRampStartWeight).toBeGreaterThan(
       SCENERY_SPAWN_SPECS.pisteWeightMax,
     );
+    expect(SCENERY_SPAWN_SPECS.minNormalY).toBeCloseTo(0.78, 5);
     expect(CAMERA_CANOPY_CLEARANCE_SPECS.offPisteMinNormalY).toBeLessThanOrEqual(
       SCENERY_SPAWN_SPECS.minNormalY,
     );

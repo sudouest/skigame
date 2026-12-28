@@ -118,7 +118,6 @@ export const STAGE_POWDER_BOWL: StageDef = {
   },
   layout: {
     forkIntervalM: [510, 610],
-    islandDividerChance: 0.15,
     deliveryCadenceM: [155, 210],
     obstacles: [
       {
@@ -227,10 +226,9 @@ export const STAGE_POWDER_BOWL: StageDef = {
   },
   terrainFeatures: {
     macroFeatureWeights: {
-      none: 0.26,
-      islandDivider: 0.15,
-      splitShelf: 0.19,
-      sideSpur: 0.4,
+      none: 0.32,
+      islandDivider: 0.19,
+      sideSpur: 0.49,
     },
     sideSpurThemeWeights: {
       powderGully: 0.57,
@@ -298,7 +296,6 @@ export const STAGE_SUNNY_BLUE: StageDef = {
   },
   layout: {
     forkIntervalM: [520, 620],
-    islandDividerChance: 0.2,
     deliveryCadenceM: [155, 220],
     obstacles: [
       {
@@ -407,11 +404,10 @@ export const STAGE_SUNNY_BLUE: StageDef = {
   },
   terrainFeatures: {
     macroFeatureWeights: {
-      none: 0.18,
-      islandDivider: 0.2,
-      crevasse: 0.18,
-      splitShelf: 0.12,
-      sideSpur: 0.32,
+      none: 0.2,
+      islandDivider: 0.23,
+      crevasse: 0.21,
+      sideSpur: 0.36,
     },
     sideSpurThemeWeights: {
       treeHalfpipe: 0.56,
@@ -479,7 +475,6 @@ export const STAGE_GRANITE_GORGE: StageDef = {
   },
   layout: {
     forkIntervalM: [500, 600],
-    islandDividerChance: 0.22,
     deliveryCadenceM: [155, 215],
     obstacles: [
       {
@@ -588,11 +583,10 @@ export const STAGE_GRANITE_GORGE: StageDef = {
   },
   terrainFeatures: {
     macroFeatureWeights: {
-      none: 0.14,
-      islandDivider: 0.22,
-      crevasse: 0.24,
-      splitShelf: 0.12,
-      sideSpur: 0.28,
+      none: 0.16,
+      islandDivider: 0.25,
+      crevasse: 0.27,
+      sideSpur: 0.32,
     },
     sideSpurThemeWeights: {
       treeHalfpipe: 0.76,
@@ -663,7 +657,6 @@ export const STAGE_ICY_BLACK: StageDef = {
   },
   layout: {
     forkIntervalM: [500, 600],
-    islandDividerChance: 0.22,
     deliveryCadenceM: [155, 215],
     obstacles: [
       {
@@ -772,11 +765,10 @@ export const STAGE_ICY_BLACK: StageDef = {
   },
   terrainFeatures: {
     macroFeatureWeights: {
-      none: 0.12,
-      islandDivider: 0.22,
-      crevasse: 0.26,
-      splitShelf: 0.16,
-      sideSpur: 0.24,
+      none: 0.14,
+      islandDivider: 0.26,
+      crevasse: 0.31,
+      sideSpur: 0.29,
     },
     sideSpurThemeWeights: {
       treeHalfpipe: 0.73,
@@ -847,7 +839,6 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
   },
   layout: {
     forkIntervalM: [500, 590],
-    islandDividerChance: 0.2,
     deliveryCadenceM: [155, 210],
     obstacles: [
       {
@@ -956,11 +947,10 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
   },
   terrainFeatures: {
     macroFeatureWeights: {
-      none: 0.14,
-      islandDivider: 0.2,
-      crevasse: 0.24,
-      splitShelf: 0.14,
-      sideSpur: 0.28,
+      none: 0.16,
+      islandDivider: 0.23,
+      crevasse: 0.28,
+      sideSpur: 0.33,
     },
     sideSpurThemeWeights: {
       powderGully: 0.52,
@@ -1030,7 +1020,6 @@ export const STAGE_GOAL_BASIN: StageDef = {
   },
   layout: {
     forkIntervalM: [200, 200],
-    islandDividerChance: 0,
     deliveryCadenceM: [200, 200],
     obstacles: [],
     presents: [],
@@ -1105,7 +1094,6 @@ export function isValidStageTerrainFeaturesSpec(
     (!checkWeight(mw.none) ||
       !checkWeight(mw.islandDivider) ||
       !checkWeight(mw.crevasse) ||
-      !checkWeight(mw.splitShelf) ||
       !checkWeight(mw.sideSpur) ||
       !checkWeight(mw.halfpipe))
   ) {

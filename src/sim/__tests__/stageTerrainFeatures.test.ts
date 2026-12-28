@@ -52,7 +52,7 @@ function assertSegmentAndSpurGeometry(seg: TrailSegment): void {
     (seg.sideSpurs.length > 0 ? 1 : 0);
   expect(activeTier1Count).toBeLessThanOrEqual(1);
 
-  if (kind === 'crevasse' || kind === 'halfpipe' || kind === 'splitShelf') {
+  if (kind === 'crevasse' || kind === 'halfpipe') {
     expect(seg.length).toBeGreaterThanOrEqual(220);
   }
   if (seg.sideSpurs.length > 0) {
@@ -280,7 +280,6 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     expect(seenMacroFeatures.has('halfpipe')).toBe(false);
     expect(seenMacroFeatures.has('none')).toBe(true);
     expect(seenMacroFeatures.has('islandDivider')).toBe(true);
-    expect(seenMacroFeatures.has('splitShelf')).toBe(true);
     expect(seenMacroFeatures.has('crevasse')).toBe(true);
     expect(seenMacroFeatures.has('sideSpur')).toBe(true);
     expect(seenBankedBerm).toBe(true);
@@ -386,7 +385,6 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     const experiments: readonly TerrainExperimentSpec[] = [
       { kind: 'halfpipe' },
       { kind: 'bankedBerm', forceCurveK: 0.011 },
-      { kind: 'splitShelf', highSign: 1 },
       { kind: 'crevasse', crossing: 'bridge', offsetX: -4.2 },
       { kind: 'crevasse', crossing: 'jump', offsetX: 3.5 },
       { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
@@ -432,5 +430,55 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     expect(winWithFeatures.curr.length).toBe(winNoFeatures.curr.length);
     expect(winWithFeatures.nextLeft?.seed).toBe(winNoFeatures.nextLeft?.seed);
     expect(winWithFeatures.nextRight?.seed).toBe(winNoFeatures.nextRight?.seed);
+  });
+
+  it('re-rolls from remaining eligible non-sideSpur Tier-1 features when createSideSpurSpine polyline generation fails', () => {
+    const baseStage = getStageDef('sunny-blue')!;
+    const forcedSpurFallbackStage: StageDef = {
+      ...baseStage,
+      terrainFeatures: {
+        macroFeatureWeights: {
+          none: 0,
+          islandDivider: 0.5,
+          crevasse: 0.5,
+          sideSpur: 0.99,
+        },
+        sideSpurThemeWeights: {
+          powderGully: 0.5,
+          treeHalfpipe: 0.5,
+        },
+        bankedBermChance: 0,
+      },
+    };
+
+    const win = new TrailWindow(
+      42,
+      forcedSpurFallbackStage.id,
+      undefined,
+      (id) => (id === forcedSpurFallbackStage.id ? forcedSpurFallbackStage : getStageDef(id)),
+      false,
+    );
+
+    // Stub createSideSpurSpine to simulate polyline generation failure across many seeds
+    const internal = win as unknown as {
+      createSideSpurSpine: () => null;
+    };
+    internal.createSideSpurSpine = () => null;
+
+    const seenFallbacks = new Set<string>();
+    for (let seed = 1; seed <= 40; seed++) {
+      win.reset(seed, forcedSpurFallbackStage.id, { forkMode: 'lock' });
+      const seg = win.curr;
+      expect(seg.sideSpurs).toHaveLength(0);
+      const kind =
+        seg.divider !== null ? 'islandDivider' : seg.spine.pisteFeatureKind;
+      // Must never silently collapse to 'none' when eligible non-sideSpur Tier-1 weights > 0
+      expect(kind).not.toBe('none');
+      seenFallbacks.add(kind);
+    }
+
+    // Both remaining Tier-1 features (islandDivider & crevasse) should be sampled fairly
+    expect(seenFallbacks.has('islandDivider')).toBe(true);
+    expect(seenFallbacks.has('crevasse')).toBe(true);
   });
 });

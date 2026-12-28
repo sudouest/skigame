@@ -28,6 +28,7 @@ import {
   createCorridorReliefAccum,
   createCorridorReliefOut,
   evaluateOuterValleyRim,
+  evaluateSpinePistePowderWeight,
   expandSpineBounds,
   finalizeCorridorRelief,
   GRID_SKIP_PROJ_EDGE_DIST_M,
@@ -74,6 +75,7 @@ const _computePisteHeightBlendW = computePisteHeightBlendW;
 const _copyProjection = copyProjection;
 const _evaluateCrevasseCutout = evaluateCrevasseCutout;
 const _evaluateOuterValleyRim = evaluateOuterValleyRim;
+const _evaluateSpinePistePowderWeight = evaluateSpinePistePowderWeight;
 const _finalizeCorridorRelief = finalizeCorridorRelief;
 const _isCorridorChasmZone = isCorridorChasmZone;
 const _packTerrainColumnFlags = packTerrainColumnFlags;
@@ -134,6 +136,7 @@ export class MountainField implements TerrainFieldView {
     finalPisteH: 0,
     totalPisteW: 0,
     materialPisteMask: 1,
+    pistePowderWeight: 0,
     oneMinusReliefPisteW: 1,
     dominantPisteSpine: null as SpineView | null,
     dominantPisteS: 0,
@@ -322,6 +325,8 @@ export class MountainField implements TerrainFieldView {
         const idx = rowOff + c;
 
         this.evaluateGridColumnCore(wx, wz, colOut, allSpines, true);
+        const gridPistePowderW = this.pistePassOut.pistePowderWeight;
+        const gridCrevasseIceW = this.lastGridCrevasseIceWeight;
 
         out.heights[idx] = colOut.heightY + oy - blockOriginY;
         out.macroY[idx] = colOut.macroY + oy - blockOriginY;
@@ -342,7 +347,8 @@ export class MountainField implements TerrainFieldView {
           colOut.pisteSurfaceType,
           out,
           idx,
-          this.lastGridCrevasseIceWeight,
+          gridCrevasseIceW,
+          gridPistePowderW,
         );
         out.dividerMask[idx] = _clamp(colOut.dividerMask * pw, 0, 1);
 
@@ -474,13 +480,15 @@ export class MountainField implements TerrainFieldView {
     let fullCount = 0;
     let fullHSum = 0;
     let fullMaskSum = 0;
+    let fullPowderSum = 0;
     let barrierWSum = 0;
     let barrierHSum = 0;
     let barrierMaskSum = 0;
+    let barrierPowderSum = 0;
     let oneMinusTotalPisteW = 1;
     let oneMinusReliefPisteW = 1;
     let maxPisteW = 0;
-    let dominantAbsX = Infinity;
+    let dominantNormAbsX = Infinity;
     let dominantPisteSpine: SpineView | null = null;
     let dominantPisteS = 0;
     let dominantPisteSignedX = 0;
@@ -547,6 +555,13 @@ export class MountainField implements TerrainFieldView {
         sp.evaluatePisteHeight(proj.s, proj.signedX, this.pisteScratch);
         const pisteH = this.pisteScratch.heightY + extDeltaY;
         const surfMask = this.pisteScratch.surfacePisteMask;
+        const spinePowderW = _evaluateSpinePistePowderWeight(
+          sp,
+          proj.s,
+          proj.signedX,
+          proj.halfWidth,
+          proj.dividerHalfWidth,
+        );
 
         // Interior-core barrier weight keeps active centerlines locked against foreign corridor edges.
         const coreW =
@@ -556,19 +571,22 @@ export class MountainField implements TerrainFieldView {
           fullCount++;
           fullHSum += pisteH;
           fullMaskSum += surfMask;
+          fullPowderSum += spinePowderW;
         } else {
           const phi = pisteW / (1 - coreW + _PISTE_BARRIER_EPS);
           barrierWSum += phi;
           barrierHSum += phi * pisteH;
           barrierMaskSum += phi * surfMask;
+          barrierPowderSum += phi * spinePowderW;
         }
         oneMinusTotalPisteW *= 1 - pisteW;
 
+        const normAbsX = absSignedX / Math.max(1, proj.halfWidth);
         const betterWeight = pisteW > maxPisteW + 1e-6;
-        const tiedCloser = Math.abs(pisteW - maxPisteW) <= 1e-6 && absSignedX < dominantAbsX;
+        const tiedCloser = Math.abs(pisteW - maxPisteW) <= 1e-6 && normAbsX < dominantNormAbsX;
         if (betterWeight || tiedCloser) {
           maxPisteW = pisteW;
-          dominantAbsX = absSignedX;
+          dominantNormAbsX = normAbsX;
           dominantPisteSpine = sp;
           dominantPisteS = proj.s;
           dominantPisteSignedX = proj.signedX;
@@ -596,6 +614,12 @@ export class MountainField implements TerrainFieldView {
         : barrierWSum > 1e-12
           ? barrierMaskSum / barrierWSum
           : 1;
+    p1.pistePowderWeight =
+      fullCount > 0
+        ? fullPowderSum / fullCount
+        : barrierWSum > 1e-12
+          ? barrierPowderSum / barrierWSum
+          : 0;
     p1.isFullPiste = totalPisteW >= 1 - 1e-6;
     p1.oneMinusReliefPisteW = oneMinusReliefPisteW;
     p1.dominantPisteSpine = dominantPisteSpine;

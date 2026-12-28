@@ -11,6 +11,7 @@ const _smoothstep = smoothstep;
 export const CREVASSE_LATERAL_EXTENT_M = 74.0;
 export const CREVASSE_MAX_DEPTH_M = 32.0;
 export const CREVASSE_WIPEOUT_DEPTH_M = 9.5;
+export const CREVASSE_JUMP_LEAD_INSET_M = 1.05;
 
 export interface MutableCrevasseCutout extends SpineCrevasseCutoutView {
   originX: number;
@@ -185,7 +186,7 @@ export function evaluateCrevasseLipsAtX(
   let dsLead = meander - halfW + 0.55 + jagLead;
   let dsExit = meander + halfW - 0.55 + jagExit;
   if (jumpLock > 0.01) {
-    const minJumpLead = -c.halfSpanS + 1.05;
+    const minJumpLead = -c.halfSpanS + CREVASSE_JUMP_LEAD_INSET_M;
     dsLead = _lerp(dsLead, dsLead > minJumpLead ? dsLead : minJumpLead, jumpLock);
   }
   if (dsExit - dsLead < 3.0) {

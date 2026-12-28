@@ -25,6 +25,7 @@ const CREATURE_RESAMPLE_DIST_SQ = CREATURE_RESAMPLE_DIST_M * CREATURE_RESAMPLE_D
  */
 export class CreatureSystem {
   private readonly sampleScratch: SurfaceSample = createSurfaceSample();
+  private readonly dividerProbeScratch: SurfaceSample = createSurfaceSample();
   private readonly telegraphPayloadScratch: {
     creatureDefId: string;
     soundId: string;
@@ -137,6 +138,25 @@ export class CreatureSystem {
             dir = -1;
           } else if (this.sampleScratch.x <= -limitX && dir < 0) {
             dir = 1;
+          }
+          // Prevent patrolling bears from crossing raised IslandDivider center mounds
+          // (bounce away when inside divider or within divHw + 0.8 m heading inward).
+          if (this.sampleScratch.inDivider) {
+            dir = this.sampleScratch.x >= 0 ? 1 : -1;
+          } else if (this.sampleScratch.x * dir < 0 && Math.abs(this.sampleScratch.x) <= 6.5) {
+            const probeDist = Math.max(0.8, def.behavior.crossSpeed * dt + 0.8);
+            const probeX = cx + rightX * (dir * probeDist);
+            const probeZ = cz + rightZ * (dir * probeDist);
+            surfaceQuery.sampleSurface(
+              probeX,
+              probeZ,
+              this.sampleScratch.segmentId,
+              this.sampleScratch.s,
+              this.dividerProbeScratch,
+            );
+            if (this.dividerProbeScratch.valid && this.dividerProbeScratch.inDivider) {
+              dir = this.sampleScratch.x >= 0 ? 1 : -1;
+            }
           }
           creatures.patrolDir[i] = dir;
 

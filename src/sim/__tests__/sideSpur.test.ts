@@ -461,7 +461,17 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
     expect(winA.nextRight?.id).toBe(winB.nextRight?.id);
 
     // Segments with an overlapping IslandDivider cleanly reject SideSpur attachment without mutating state
-    const winDiv = new TrailWindow(4242, 'sunny-blue', undefined, plainStageResolver, false);
+    const dividerFallbackResolver = (id: string) => {
+      const def = getStageDef(id);
+      return def
+        ? {
+            ...def,
+            terrainFeatures: undefined,
+            layout: { ...def.layout, islandDividerChance: 0.2 },
+          }
+        : undefined;
+    };
+    const winDiv = new TrailWindow(4242, 'sunny-blue', undefined, dividerFallbackResolver, false);
     expect(winDiv.curr.divider).not.toBeNull();
     expect(winDiv.attachSideSpur(winDiv.curr, { spurTheme: 'powderGully', sideSign: 1 })).toBeNull();
 
@@ -936,6 +946,8 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
 
     let blueMarkerCount = 0;
     let tiltedWallGates = 0;
+    let leftWallGates = 0;
+    let rightWallGates = 0;
     const proj = createSpineProjectionOut();
     for (let i = 0; i < st.entities.slalomGates.count; i++) {
       if (st.entities.slalomGates.markerStyle[i] === 1) {
@@ -946,11 +958,16 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       if (proj.s < spur.spine.featureStartS || proj.s > spur.spine.featureEndS) continue;
       expect(st.entities.slalomGates.markerStyle[i]).toBe(0);
       expect(st.entities.slalomGates.halfWidth[i]!).toBeCloseTo(2.8, 4);
+      if (proj.signedX < -2.0) leftWallGates++;
+      if (proj.signedX > 2.0) rightWallGates++;
       tiltedWallGates++;
     }
     expect(blueMarkerCount).toBe(0);
     expect(tiltedWallGates).toBe(Math.ceil(cadence.stationCount / 2));
     expect(tiltedWallGates).toBeGreaterThanOrEqual(2);
+    // Verify tilted halfpipe slalom gates genuinely alternate both -1 (left) and +1 (right) walls
+    expect(leftWallGates).toBeGreaterThanOrEqual(1);
+    expect(rightWallGates).toBeGreaterThanOrEqual(1);
 
     let spurBoulders = 0;
     for (let i = 0; i < st.entities.hazards.count; i++) {
@@ -1268,5 +1285,68 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
 
       sim.dispose();
     }
+  });
+
+  it('maintains smooth pisteWeight, powderWeight, and height gradients across the SideSpur fork apron (zero rectangular/L-seam)', () => {
+    const win = new TrailWindow(1042, 'sunny-blue', undefined, undefined, false);
+    const field = new MountainField(win);
+    win.reset(1042, 'sunny-blue', {
+      forkMode: 'lock',
+      terrainExperiment: { kind: 'sideSpur', spurTheme: 'powderGully', sideSign: 1 },
+    });
+
+    const parent = win.curr;
+    const spur = parent.sideSpurs[0]!;
+    expect(spur).toBeDefined();
+    const peel = findSpurPeelOffRange(spur.spine, createSpurPeelOffRangeOut());
+    const peelFrame = createSpineFrameOut();
+    parent.sampleSpineFrame(peel.entryPeelParentS, peelFrame);
+
+    // Sample an 80x100 m region spanning the full entry fork apron (both 2D grid & 1D strip path)
+    const cols = 80;
+    const rows = 100;
+    const step = 1.0;
+    const ox = Math.floor(peelFrame.posX) - 20;
+    const oz = Math.floor(peelFrame.posZ) - 70;
+    const grid = createTerrainGridSampleOut(cols, rows);
+    field.sampleColumnGrid(ox, oz, cols, rows, step, 0, grid, false);
+
+    const strip = createTerrainGridSampleOut(cols, 1);
+    let maxPisteWStep = 0;
+    let maxPowderWStep = 0;
+    let maxHeightStep = 0;
+    let maxStripPowderDiff = 0;
+
+    for (let r = 0; r < rows; r++) {
+      field.sampleColumnGrid(ox, oz + r * step, cols, 1, step, 0, strip, true);
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        const diffPod = Math.abs(strip.powderWeight[c]! - grid.powderWeight[i]!);
+        if (diffPod > maxStripPowderDiff) maxStripPowderDiff = diffPod;
+
+        if (c + 1 < cols) {
+          const dPw = Math.abs(grid.pisteWeight[i + 1]! - grid.pisteWeight[i]!);
+          const dPod = Math.abs(grid.powderWeight[i + 1]! - grid.powderWeight[i]!);
+          const dH = Math.abs(grid.heights[i + 1]! - grid.heights[i]!);
+          if (dPw > maxPisteWStep) maxPisteWStep = dPw;
+          if (dPod > maxPowderWStep) maxPowderWStep = dPod;
+          if (dH > maxHeightStep) maxHeightStep = dH;
+        }
+        if (r + 1 < rows) {
+          const dPw = Math.abs(grid.pisteWeight[i + cols]! - grid.pisteWeight[i]!);
+          const dPod = Math.abs(grid.powderWeight[i + cols]! - grid.powderWeight[i]!);
+          const dH = Math.abs(grid.heights[i + cols]! - grid.heights[i]!);
+          if (dPw > maxPisteWStep) maxPisteWStep = dPw;
+          if (dPod > maxPowderWStep) maxPowderWStep = dPod;
+          if (dH > maxHeightStep) maxHeightStep = dH;
+        }
+      }
+    }
+
+    // Smooth continuous transitions across the fork apron (previously maxPowderWStep hit 1.000!)
+    expect(maxPisteWStep).toBeLessThan(0.2);
+    expect(maxPowderWStep).toBeLessThan(0.22);
+    expect(maxHeightStep).toBeLessThan(0.8);
+    expect(maxStripPowderDiff).toBeLessThan(1e-4);
   });
 });

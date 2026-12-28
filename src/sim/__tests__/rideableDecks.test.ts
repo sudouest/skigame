@@ -1020,4 +1020,80 @@ describe('RideableDeckPool (snowBridge)', () => {
     expect(deckOverriddenY).toBeCloseTo(pureDeckY, 10);
     expect(deckOverriddenY).toBeLessThan(skierY + 8.0);
   });
+
+  it('keeps CameraRig bridge portal clearance anchored to unscaled lintelUndersideY regardless of archDrop', () => {
+    const runWithArchDrop = (archDrop: number): number => {
+      const decks = new EntityPools().decks;
+      const deckLen = 32;
+      const portalZ = deckLen * 0.5 - BRIDGE_PORTAL_CLEARANCE_SPECS.portalZOffsetFromEndM;
+      decks.add(
+        SNOW_BRIDGE_ARCH_DEF_ID,
+        1,
+        0,
+        0,
+        -portalZ,
+        0,
+        0,
+        SNOW_BRIDGE_WIDTH_M,
+        deckLen,
+        archDrop,
+        SNOW_BRIDGE_APRON_LENGTH_M,
+        SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+        DECK_SURFACE_PACKED,
+      );
+
+      const rig = new CameraRig();
+      const skier = createMutableSkierPose();
+      // Place skier just past the entry portal (z = -9.5) so the trailing camera sits directly under z = 0
+      skier.posX = 0;
+      skier.posY = 0;
+      skier.posZ = -9.5;
+      skier.groundY = 0;
+      skier.headingRad = 0;
+      skier.speed = 12;
+      skier.grounded = true;
+
+      const surf = createSurfaceSample();
+      surf.valid = true;
+      surf.onPiste = true;
+      surf.pisteWeight = 1;
+      surf.groundY = 0;
+      surf.macroY = 0;
+      surf.normalX = 0;
+      surf.normalY = 1;
+      surf.normalZ = 0;
+      surf.tangentX = 0;
+      surf.tangentY = 0;
+      surf.tangentZ = -1;
+
+      const { surfaceQuery: flatQuery } = makeAnalyticHarness(() => 0);
+      rig.reset(skier, surf, flatQuery, 0, undefined, undefined, undefined, decks);
+      for (let t = 0; t < 120; t++) {
+        rig.capturePrevious();
+        rig.update(
+          FIXED_DT,
+          skier,
+          surf,
+          flatQuery,
+          undefined,
+          0,
+          undefined,
+          undefined,
+          undefined,
+          0,
+          decks,
+        );
+      }
+      return rig.currCamera.posY;
+    };
+
+    const lowCamY = runWithArchDrop(3.6);
+    const stdCamY = runWithArchDrop(SNOW_BRIDGE_ARCH_DROP_M);
+    const deepCamY = runWithArchDrop(7.5);
+
+    // Matches InstancePools scale.y = 1 lock: portal clearance stays 1:1 with Jolt & BRIDGE_PORTAL_CLEARANCE_SPECS.
+    expect(lowCamY).toBeLessThanOrEqual(BRIDGE_PORTAL_CLEARANCE_SPECS.cameraClearY + 0.05);
+    expect(stdCamY).toBeCloseTo(lowCamY, 4);
+    expect(deepCamY).toBeCloseTo(stdCamY, 4);
+  });
 });

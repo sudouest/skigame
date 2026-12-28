@@ -63,6 +63,7 @@ import {
   type SpineProjectionOut,
   type SpineView,
 } from './contracts';
+import { CREVASSE_JUMP_LEAD_INSET_M } from './crevasseFissure';
 import type { EntityPools } from './entityPools';
 import {
   AIR_DRAG_LINEAR,
@@ -144,15 +145,17 @@ export class PacingDirector {
       if (!hasBlocked) return null;
       for (let i = 0; i < blockedWindows.length; i++) {
         const bw = blockedWindows[i]!;
-        if (s >= bw.startS && s <= bw.endS) return bw;
+        const pad = bw.deliveryPadM ?? 2;
+        if (s > bw.startS - pad && s < bw.endS + pad) return bw;
       }
       return null;
     };
     const resolveUnblockedS = (s: number, lastS: number): number | null => {
       const bw = findBlockingWindow(s);
       if (bw === null) return s;
-      const beforeS = bw.startS - 2;
-      const afterS = bw.endS + 2;
+      const pad = bw.deliveryPadM ?? 2;
+      const beforeS = bw.startS - pad;
+      const afterS = bw.endS + pad;
       const beforeGap = beforeS - lastS;
       const afterGap = afterS - lastS;
       const beforeOk =
@@ -202,7 +205,7 @@ export class PacingDirector {
         } else {
           const bw = findBlockingWindow(clampedS);
           if (bw !== null) {
-            const jumpS = bw.endS + 2;
+            const jumpS = bw.endS + (bw.deliveryPadM ?? 2);
             if (jumpS <= maxEndS && jumpS > candidateS) {
               candidateS = jumpS;
               continue;
@@ -241,6 +244,7 @@ export class PacingDirector {
 interface RampWindow {
   readonly startS: number;
   readonly endS: number;
+  readonly deliveryPadM?: number;
 }
 
 interface PlacedRampRecord {
@@ -254,6 +258,10 @@ interface PlacedRampRecord {
 
 const MAX_PLACED_RAMPS_PER_SEG = 24;
 const MAX_PLACED_SLALOM_PER_SEG = 24;
+
+function computePitchedRampHalfLengthM(length: number, height: number, pitchRad: number): number {
+  return length * 0.5 * Math.cos(pitchRad) - height * Math.sin(pitchRad);
+}
 const MAX_ARC_STEPS = 160;
 const AERIAL_PRESENT_MIN_CLEARANCE_M = 2.25;
 const AERIAL_ARC_GENTLE = ['gift_uncommon', 'gift_classic', 'gift_uncommon'] as const;
@@ -592,14 +600,46 @@ export class LayoutEngine {
           DECK_SURFACE_PACKED,
         );
         if (bridgeIdx >= 0) {
-          this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18 });
+          this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18, deliveryPadM: 14 });
         }
       } else {
-        this.rampWindows.push({ startS: s0 - 18, endS: s1 + 22 });
+        this.rampWindows.push({ startS: s0 - 18, endS: s1 + 22, deliveryPadM: 14 });
         const steepDef = getRampDef('ski_ramp_steep');
         if (steepDef) {
-          const rampS = s0 - 2.0;
+          const midS = 0.5 * (s0 + s1);
+          const halfSpanS = 0.5 * (s1 - s0);
+          const minJumpLeadDs = -halfSpanS + CREVASSE_JUMP_LEAD_INSET_M;
+          segment.sampleSpineFrame(s0 - 2.0, this.scratchFrame);
+          const approxCosP = Math.max(0.5, Math.cos(this.scratchFrame.pitchRad));
+          const approxPitchedHalfL = computePitchedRampHalfLengthM(
+            steepDef.length,
+            steepDef.height,
+            this.scratchFrame.pitchRad,
+          );
+          const maxCenterDs = minJumpLeadDs - 0.15 - approxPitchedHalfL;
+          let rampS = clamp(midS + maxCenterDs / approxCosP, Math.max(12, s0 - 12.0), s0 - 2.0);
           segment.sampleSpineFrame(rampS, this.scratchFrame);
+          const cc = segment.spine.crevasseCutout;
+          if (cc !== undefined) {
+            const cosP = Math.max(0.5, Math.cos(this.scratchFrame.pitchRad));
+            const pitchedHalfL = computePitchedRampHalfLengthM(
+              steepDef.length,
+              steepDef.height,
+              this.scratchFrame.pitchRad,
+            );
+            const fwdX = -Math.sin(this.scratchFrame.yawRad);
+            const fwdZ = -Math.cos(this.scratchFrame.yawRad);
+            const lipX =
+              this.scratchFrame.posX + offsetX * this.scratchFrame.rightX + fwdX * pitchedHalfL;
+            const lipZ =
+              this.scratchFrame.posZ + offsetX * this.scratchFrame.rightZ + fwdZ * pitchedHalfL;
+            const lipDs = (lipX - cc.originX) * cc.fwdX + (lipZ - cc.originZ) * cc.fwdZ;
+            const overhang = lipDs - (minJumpLeadDs - 0.15);
+            if (overhang > 0) {
+              rampS = Math.max(12, rampS - overhang / cosP - 0.05);
+              segment.sampleSpineFrame(rampS, this.scratchFrame);
+            }
+          }
           const rampYaw = this.scratchFrame.yawRad;
           const rampPitch = this.scratchFrame.pitchRad;
           this.samplePlacementSurface(segment, rampS, offsetX, mountainField, false, segSpines);
@@ -687,14 +727,6 @@ export class LayoutEngine {
           this.scratchFrame.halfWidth - 3.5,
         );
         if (Math.abs(x) < this.scratchFrame.dividerHalfWidth + 2.5) continue;
-        if (
-          segment.spine.pisteFeatureKind === 'splitShelf' &&
-          s >= segment.spine.featureStartS - 6 &&
-          s <= segment.spine.featureEndS + 6 &&
-          Math.abs(x * segment.spine.featureHighSign) < 5.0
-        ) {
-          continue;
-        }
         if (
           segment.spine.hasActiveBermAt(
             s,
@@ -789,6 +821,23 @@ export class LayoutEngine {
         if (divHw > 0.1 && Math.abs(x) < divHw + gateHalfWidth + 1.0) {
           x = clamp(sideSign * (divHw + gateHalfWidth + 1.2), -maxCenterX, maxCenterX);
           if (Math.abs(x) < divHw + gateHalfWidth + 0.8) continue;
+        }
+        const gateK = this.scratchFrame.curvature;
+        if (this.slalomGateHitsBerm(segment, s, x, gateHalfWidth, gateK, hw)) {
+          const bermSign = gateK >= 0 ? 1 : -1;
+          const maxSafeBermX = hw * 0.45 - gateHalfWidth - 0.1;
+          const nudgedX = clamp(
+            bermSign > 0 ? Math.min(x, maxSafeBermX) : Math.max(x, -maxSafeBermX),
+            -maxCenterX,
+            maxCenterX,
+          );
+          if (
+            this.slalomGateHitsBerm(segment, s, nudgedX, gateHalfWidth, gateK, hw) ||
+            (divHw > 0.1 && Math.abs(nudgedX) < divHw + gateHalfWidth + 0.8)
+          ) {
+            continue;
+          }
+          x = nudgedX;
         }
 
         this.samplePlacementSurface(segment, s, x, mountainField, false, segSpines);
@@ -908,6 +957,9 @@ export class LayoutEngine {
             laneDir,
             segRng,
           );
+          if (segment.spine.hasActiveBermAt(s, x, this.scratchFrame.curvature, hw)) {
+            continue;
+          }
           const candX = this.scratchFrame.posX + x * this.scratchFrame.rightX;
           const candZ = this.scratchFrame.posZ + x * this.scratchFrame.rightZ;
           if (this.segmentOccupationGrid.hasOverlap(candX, candZ, 2.6)) {
@@ -1487,13 +1539,19 @@ export class LayoutEngine {
     if (cadence.stationCount <= 0) return;
 
     // 2. Phase-locked Tilted Mid-Wall Slalom Gates (markerStyle = 0, halfWidth = 2.8 m)
-    // Spawn on every OTHER arc (`(a & 1) === 0`, ~112 m spacing, 2-3 crisp gates per pipe)
-    // feeding directly into each even arc's sweeping wall-carve gift line.
+    // Spawn on alternating walls (+1, -1, +1...) on matching-parity arc stations so every
+    // gate feeds directly into that station's safeX weave & sweeping wall-carve gift line.
     const wallGateHalfW = 2.8;
-    for (let a = 0; a < cadence.stationCount; a++) {
-      if ((a & 1) !== 0) continue;
+    const gateCount = Math.ceil(cadence.stationCount / 2);
+    for (let g = 0; g < gateCount; g++) {
+      const a =
+        (g & 1) === 0
+          ? g * 2
+          : g * 2 + 1 < cadence.stationCount
+            ? g * 2 + 1
+            : g * 2 - 1;
       const arcCenterS = cadence.firstStationS + a * cadence.stationStepS;
-      const wallSign = 1;
+      const wallSign = (g & 1) === 0 ? 1 : -1;
       const gateS = clamp(arcCenterS - 6, fullStartS, fullEndS);
       segment.sampleSpineFrame(gateS, this.scratchFrame);
       const framing = computeHalfpipeFraming(
@@ -1599,18 +1657,18 @@ export class LayoutEngine {
           this.halfpipeFramingScratch,
         );
         const xApex = wallSign * (framing.floorHalfW + framing.wallRun * 0.8);
-        this.samplePlacementSurface(segment, sApex, xApex, mountainField, false, segSpines);
+        this.samplePlacementSurface(segment, sApex, xApex, mountainField, true, segSpines);
         const bonusId = ((a >> 1) & 1) === 0 ? 'gift_rare' : 'gift_deluxe';
         const bIdx = pools.presents.add(
           bonusId,
           segment.id,
           this.scratchPlacement.posX,
-          this.scratchPlacement.posY + 0.75,
+          this.scratchPlacement.posY + 0.18,
           this.scratchPlacement.posZ,
           segRng.nextRange(0, Math.PI * 2),
-          0,
-          1,
-          0,
+          this.scratchPlacement.normalX,
+          this.scratchPlacement.normalY,
+          this.scratchPlacement.normalZ,
         );
         if (bIdx >= 0) out.presentCount++;
       }
@@ -1714,6 +1772,35 @@ export class LayoutEngine {
     }
   }
 
+  private slalomGateHitsBerm(
+    segment: TrailSegment,
+    s: number,
+    candX: number,
+    gateHalfWidth: number,
+    k: number,
+    hw: number,
+  ): boolean {
+    return (
+      segment.spine.hasActiveBermAt(s, candX, k, hw) ||
+      segment.spine.hasActiveBermAt(s, candX - gateHalfWidth, k, hw) ||
+      segment.spine.hasActiveBermAt(s, candX + gateHalfWidth, k, hw)
+    );
+  }
+
+  private isSideBlockedBySpur(segment: TrailSegment, s: number, candSide: 1 | -1): boolean {
+    for (let i = 0; i < segment.sideSpurs.length; i++) {
+      const spur = segment.sideSpurs[i]!;
+      if (
+        spur.spine.sideSpurSideSign === candSide &&
+        s >= spur.parentStartS - 28 &&
+        s <= spur.parentEndS + 28
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private placeDeliveryZone(
     segment: TrailSegment,
     def: DeliveryZoneDef,
@@ -1725,19 +1812,18 @@ export class LayoutEngine {
   ): boolean {
     segment.sampleSpineFrame(s, this.scratchFrame);
     const hw = this.scratchFrame.halfWidth;
+    const k = this.scratchFrame.curvature;
     const safeX = segment.sampleSafeX(s);
     let side: 1 | -1 = safeX >= 0 ? -1 : 1;
-    if (segment.sideSpurs.length > 0) {
-      for (let i = 0; i < segment.sideSpurs.length; i++) {
-        const spur = segment.sideSpurs[i]!;
-        if (
-          spur.spine.sideSpurSideSign === side &&
-          s >= spur.parentStartS - 28 &&
-          s <= spur.parentEndS + 28
-        ) {
-          side = side === 1 ? -1 : 1;
-          break;
-        }
+    if (this.isSideBlockedBySpur(segment, s, side)) {
+      side = side === 1 ? -1 : 1;
+    }
+    if (segment.spine.hasActiveBermAt(s, side * (hw * 0.85), k, hw)) {
+      const innerSide: 1 | -1 = side === 1 ? -1 : 1;
+      if (!this.isSideBlockedBySpur(segment, s, innerSide)) {
+        side = innerSide;
+      } else {
+        return false;
       }
     }
     const zoneYaw = this.scratchFrame.yawRad + side * 0.45;
@@ -1795,6 +1881,13 @@ export class LayoutEngine {
         zoneX = clamp(landmarkX - side * requiredZoneClearance, -(hw - 2.4), hw - 2.4);
       }
       clearanceRadius = Math.max(clearanceRadius, structExtentR + 0.5);
+    }
+
+    if (
+      segment.spine.hasActiveBermAt(s, zoneX, k, hw) ||
+      segment.spine.hasActiveBermAt(s, landmarkX, k, hw)
+    ) {
+      return false;
     }
 
     this.samplePlacementSurface(segment, s, zoneX, mountainField, false, candidateSpines);
@@ -2017,14 +2110,6 @@ export class LayoutEngine {
       if (divHw > 0.1 && Math.abs(x) < divHw + 1.2) {
         continue;
       }
-      if (
-        segment.spine.pisteFeatureKind === 'splitShelf' &&
-        s >= segment.spine.featureStartS - 4 &&
-        s <= segment.spine.featureEndS + 4 &&
-        Math.abs(x * segment.spine.featureHighSign) < 5.0
-      ) {
-        continue;
-      }
       if (segment.spine.hasActiveBermAt(s, x, this.scratchFrame.curvature, hw)) {
         continue;
       }
@@ -2145,7 +2230,11 @@ export class LayoutEngine {
     const fwdX = -sinY;
     const fwdZ = -cosY;
     const halfL = rampDef.length * 0.5;
-    const pitchedHalfL = halfL * cosP - rampDef.height * sinP;
+    const pitchedHalfL = computePitchedRampHalfLengthM(
+      rampDef.length,
+      rampDef.height,
+      ramp.pitchRad,
+    );
     const lipX = ramp.posX + fwdX * pitchedHalfL;
     const lipZ = ramp.posZ + fwdZ * pitchedHalfL;
     const lipY = ramp.posY + rampDef.height * cosP + halfL * sinP;

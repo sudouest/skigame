@@ -17,7 +17,11 @@ import {
   TERRAIN_FLAG_IN_CHASM,
   TERRAIN_FLAG_ON_PISTE,
 } from '../contracts';
-import { createCrevasseLipsOut, evaluateCrevasseLipsAtX } from '../crevasseFissure';
+import {
+  CREVASSE_JUMP_LEAD_INSET_M,
+  createCrevasseLipsOut,
+  evaluateCrevasseLipsAtX,
+} from '../crevasseFissure';
 import { CreaturePool, SlalomGatePool } from '../entityPools';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
@@ -103,7 +107,6 @@ describe('terrain geometry experiment spikes', () => {
     const specs: TerrainExperimentSpec[] = [
       { kind: 'halfpipe' },
       { kind: 'bankedBerm', forceCurveK: 0.0115 },
-      { kind: 'splitShelf', highSign: -1 },
     ];
 
     const frame = createSpineFrameOut();
@@ -129,7 +132,7 @@ describe('terrain geometry experiment spikes', () => {
     }
   });
 
-  it('reaches full apex curvature for forced bankedBerm (C1 fix) and stays climbable on backside (C3 fix)', () => {
+  it('reaches full apex curvature for forced bankedBerm (C1 fix), stays climbable on backside, and is C1 smooth across xOut = hw', () => {
     const exp = makeSpine('granite-gorge', 2048, { kind: 'bankedBerm', forceCurveK: 0.0115 });
     const frame = createSpineFrameOut();
     exp.sampleSpineFrame(85, frame);
@@ -158,36 +161,37 @@ describe('terrain geometry experiment spikes', () => {
     }
     baseField.evaluate(baseFrame.posX + 23.4 * baseFrame.rightX, baseFrame.posZ + 23.4 * baseFrame.rightZ, baseSample);
     expect(maxPisteSlopeDeg, `maxPisteSlope at x=${maxPisteSlopeX.toFixed(1)} (hw=${frame.halfWidth.toFixed(1)})`).toBeLessThan(52);
+
+    // Verify C1 continuity across the outer berm crest xOut = hw (zero knife-edge ridge)
+    const signK = frame.curvature >= 0 ? 1 : -1;
+    const hw = frame.halfWidth;
+    const eps = 0.02;
+    const hL = createPisteHeightOut();
+    const hC = createPisteHeightOut();
+    const hR = createPisteHeightOut();
+    exp.evaluatePisteHeight(85, signK * (hw - eps), hL);
+    exp.evaluatePisteHeight(85, signK * hw, hC);
+    exp.evaluatePisteHeight(85, signK * (hw + eps), hR);
+    const dLeft = (hC.heightY - hL.heightY) / eps;
+    const dRight = (hR.heightY - hC.heightY) / eps;
+    expect(Math.abs(dRight - dLeft)).toBeLessThan(0.03);
   });
 
-  it('keeps halfpipe under 52 deg (smooth U-bowl) and splitShelf under 52 deg with distinct splitShelf surfaces', () => {
+  it('keeps halfpipe under 52 deg (smooth U-bowl)', () => {
     const halfpipe = makeSpine('sunny-blue', 1042, { kind: 'halfpipe' });
-    const splitShelf = makeSpine('sunny-blue', 1337, { kind: 'splitShelf', highSign: -1 });
     expect(halfpipe.divider).toBeNull();
-    expect(splitShelf.divider).toBeNull();
 
-    // Split shelf surface contrast at s = 90
-    expect(splitShelf.evaluatePisteSurface(90, -7)).toBe('packed'); // high left shelf
-    expect(splitShelf.evaluatePisteSurface(90, 0)).toBe('powder'); // step lip
-    expect(splitShelf.evaluatePisteSurface(90, 7)).toBe('ice'); // low right chute
-
-    const cases: ReadonlyArray<{ sp: TrailSpine; maxSlopeDeg: number }> = [
-      { sp: halfpipe, maxSlopeDeg: 52 },
-      { sp: splitShelf, maxSlopeDeg: 52 },
-    ];
-    for (const { sp, maxSlopeDeg } of cases) {
-      const field = makeField(sp);
-      const sample = createMountainSampleOut();
-      const frame = createSpineFrameOut();
-      const cosLimit = Math.cos((maxSlopeDeg * Math.PI) / 180);
-      for (let s = 20; s <= sp.featureEndS + 10; s += 10) {
-        sp.sampleSpineFrame(s, frame);
-        for (let x = -frame.halfWidth; x <= frame.halfWidth; x += 2) {
-          const wx = frame.posX + x * frame.rightX;
-          const wz = frame.posZ + x * frame.rightZ;
-          field.evaluate(wx, wz, sample);
-          expect(sample.normalY).toBeGreaterThan(cosLimit);
-        }
+    const field = makeField(halfpipe);
+    const sample = createMountainSampleOut();
+    const frame = createSpineFrameOut();
+    const cosLimit = Math.cos((52 * Math.PI) / 180);
+    for (let s = 20; s <= halfpipe.featureEndS + 10; s += 10) {
+      halfpipe.sampleSpineFrame(s, frame);
+      for (let x = -frame.halfWidth; x <= frame.halfWidth; x += 2) {
+        const wx = frame.posX + x * frame.rightX;
+        const wz = frame.posZ + x * frame.rightZ;
+        field.evaluate(wx, wz, sample);
+        expect(sample.normalY).toBeGreaterThan(cosLimit);
       }
     }
   });
@@ -409,10 +413,14 @@ describe('terrain geometry experiment spikes', () => {
     let airTicksOverGorge = 0;
     let bestMidTick = -1;
     let bestMidDist = Infinity;
+    let carriedBeforeCrevasse = -1;
     for (let tick = 0; tick < 220; tick++) {
       sim.step(1 / 60, intent);
       const st = sim.getState();
       const s = st.surfaceSample.s;
+      if (carriedBeforeCrevasse < 0 && s >= currSeg.spine.featureStartS - 18) {
+        carriedBeforeCrevasse = st.carriedCount;
+      }
       const terrainH = st.mountainField.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
       const clearance = st.currSkier.posY - terrainH;
       if (s >= 75 && s <= 95 && !st.currSkier.grounded) {
@@ -433,7 +441,9 @@ describe('terrain geometry experiment spikes', () => {
     );
     expect(airTicksOverGorge).toBeGreaterThanOrEqual(10);
     expect(maxAirClearance).toBeGreaterThanOrEqual(10.0);
-    expect(finalState.carriedCount).toBe(0);
+    // Zero presents picked up anywhere inside the crevasse jump corridor
+    expect(carriedBeforeCrevasse).toBeGreaterThanOrEqual(0);
+    expect(finalState.carriedCount).toBe(carriedBeforeCrevasse);
     expect(finalState.surfaceSample.s).toBeGreaterThan(104);
     sim.dispose();
   });
@@ -853,10 +863,10 @@ describe('terrain geometry experiment spikes', () => {
       if (proj.signedX < -2.0) leftWallGifts++;
       if (proj.signedX > 2.0) rightWallGifts++;
       const gy = st.mountainField.evaluateHeight(px, pz);
-      if (
-        py - gy >= 0.6 &&
-        (presents.defIds[i] === 'gift_rare' || presents.defIds[i] === 'gift_deluxe')
-      ) {
+      if (presents.defIds[i] === 'gift_rare' || presents.defIds[i] === 'gift_deluxe') {
+        // High-wall bonus gifts are grounded at groundY + 0.18 with local wall normal (no +0.75 m hover)
+        expect(py - gy).toBeCloseTo(0.18, 2);
+        expect(presents.normalY[i]!).toBeLessThan(0.99);
         highWallBonuses++;
       }
     }
@@ -1146,12 +1156,12 @@ describe('terrain geometry experiment spikes', () => {
     sim.dispose();
   });
 
-  it('damps additive bankedBerms smoothly across splitShelf, crevasse, and attached SideSpur mouths', () => {
+  it('damps additive bankedBerms smoothly across islandDivider, crevasse, and attached SideSpur mouths', () => {
     const stage = getStageDef('granite-gorge')!;
     const makePairedSpines = (
       macro:
         | { readonly kind: 'none' }
-        | { readonly kind: 'splitShelf'; readonly highSign: -1 | 1 }
+        | { readonly kind: 'islandDivider' }
         | {
             readonly kind: 'crevasse';
             readonly crossing: 'bridge' | 'jump';
@@ -1162,6 +1172,7 @@ describe('terrain geometry experiment spikes', () => {
           },
       seed = 404,
       length = 520,
+      allowIslandDivider = false,
     ) => {
       const baseCfg = {
         id: 1,
@@ -1183,7 +1194,7 @@ describe('terrain geometry experiment spikes', () => {
         seamWorldY: 0,
         seamWorldZ: 0,
         seamYawRad: 0,
-        allowIslandDivider: false,
+        allowIslandDivider,
       };
       return {
         plain: new TrailSpine({ ...baseCfg, stageTerrainFeature: { macro, bankedBerm: false } }),
@@ -1195,14 +1206,19 @@ describe('terrain geometry experiment spikes', () => {
     const hBerm = createPisteHeightOut();
     const frame = createSpineFrameOut();
 
-    // 1. splitShelf interior (s = 115, midway between featureStartS=48 and featureEndS=184)
-    const shelfPair = makePairedSpines({ kind: 'splitShelf', highSign: 1 });
-    expect(shelfPair.berm.pisteFeatureKind).toBe('splitShelf');
-    expect(shelfPair.berm.hasBankedBerms).toBe(true);
+    // 1. islandDivider interior: banked berm damps smoothly to 0 across [startS, endS]
+    const divPair = makePairedSpines({ kind: 'islandDivider' }, 909, 520, true);
+    expect(divPair.berm.divider).not.toBeNull();
+    expect(divPair.berm.hasBankedBerms).toBe(true);
+    const divMidS = 0.5 * (divPair.berm.divider!.startS + divPair.berm.divider!.endS);
+    divPair.berm.sampleSpineFrame(divMidS, frame);
     for (const x of [-10, -5, 0, 5, 10]) {
-      shelfPair.plain.evaluatePisteHeight(115, x, hPlain);
-      shelfPair.berm.evaluatePisteHeight(115, x, hBerm);
+      divPair.plain.evaluatePisteHeight(divMidS, x, hPlain);
+      divPair.berm.evaluatePisteHeight(divMidS, x, hBerm);
       expect(hBerm.heightY).toBeCloseTo(hPlain.heightY, 6);
+      expect(divPair.berm.hasActiveBermAt(divMidS, x, frame.curvature, frame.halfWidth)).toBe(
+        false,
+      );
     }
 
     // 2. crevasse interior (s = 110..138)
@@ -1247,5 +1263,207 @@ describe('terrain geometry experiment spikes', () => {
     spurPair.berm.evaluatePisteHeight(apexS, outerX, hBerm);
     expect(hBerm.heightY).toBeCloseTo(hPlain.heightY, 6);
     expect(spurPair.berm.hasActiveBermAt(apexS, outerX, apexK, frame.halfWidth)).toBe(false);
+  });
+
+  it('keeps slalomGates, deliveryZones/landmarks, and presents off active outer bankedBerms', () => {
+    const sim = new SkiSimulation({
+      seed: 2048,
+      startStageId: 'granite-gorge',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    sim.reset(2048, 'skier_fox', {
+      gameMode: 'endless',
+      startStageId: 'granite-gorge',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+      terrainExperiment: { kind: 'bankedBerm', forceCurveK: 0.0115 },
+    });
+    try {
+      const st = sim.getState();
+      const seg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
+      const sp = seg.spine;
+      const proj = createSpineProjectionOut();
+      const frame = createSpineFrameOut();
+
+      const gates = st.entities.slalomGates;
+      for (let i = 0; i < gates.count; i++) {
+        if (gates.segmentIds[i] !== seg.id) continue;
+        sp.projectXZ(gates.posX[i]!, gates.posZ[i]!, proj);
+        sp.sampleSpineFrame(proj.s, frame);
+        const hw = frame.halfWidth;
+        const k = frame.curvature;
+        const gHw = gates.halfWidth[i]!;
+        expect(sp.hasActiveBermAt(proj.s, proj.signedX, k, hw)).toBe(false);
+        expect(sp.hasActiveBermAt(proj.s, proj.signedX - gHw, k, hw)).toBe(false);
+        expect(sp.hasActiveBermAt(proj.s, proj.signedX + gHw, k, hw)).toBe(false);
+      }
+
+      const zones = st.entities.deliveryZones;
+      for (let i = 0; i < zones.count; i++) {
+        if (zones.segmentIds[i] !== seg.id) continue;
+        sp.projectXZ(zones.posX[i]!, zones.posZ[i]!, proj);
+        sp.sampleSpineFrame(proj.s, frame);
+        expect(sp.hasActiveBermAt(proj.s, proj.signedX, frame.curvature, frame.halfWidth)).toBe(
+          false,
+        );
+      }
+      for (const lm of seg.landmarks) {
+        if (lm.kind !== 'deliveryLandmark') continue;
+        sp.sampleSpineFrame(lm.s, frame);
+        expect(sp.hasActiveBermAt(lm.s, lm.x, frame.curvature, frame.halfWidth)).toBe(false);
+      }
+
+      const presents = st.entities.presents;
+      for (let i = 0; i < presents.count; i++) {
+        if (presents.segmentIds[i] !== seg.id) continue;
+        // Skip floating aerial ramp arc presents (which are well above ground)
+        const gy = st.mountainField.evaluateHeight(presents.posX[i]!, presents.posZ[i]!);
+        if (presents.posY[i]! - gy > 1.5) continue;
+        sp.projectXZ(presents.posX[i]!, presents.posZ[i]!, proj);
+        sp.sampleSpineFrame(proj.s, frame);
+        expect(sp.hasActiveBermAt(proj.s, proj.signedX, frame.curvature, frame.halfWidth)).toBe(
+          false,
+        );
+      }
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('pulls crevasse jump kicker back on steep icy-black pitches so lip never overhangs fracture rim, and pads delivery plazas +/-14m', () => {
+    for (const stageId of ['sunny-blue', 'granite-gorge', 'icy-black', 'blizzard-ridge'] as const) {
+      const sim = new SkiSimulation({
+        seed: 3072,
+        startStageId: stageId,
+        gameMode: 'endless',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+      });
+      sim.reset(3072, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: stageId,
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: { kind: 'crevasse', crossing: 'jump', offsetX: 3.2 },
+      });
+      try {
+        const st = sim.getState();
+        const seg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
+        const cc = seg.spine.crevasseCutout!;
+        expect(cc).toBeDefined();
+
+        const ramps = st.entities.ramps;
+        let foundKicker = false;
+        const minJumpLeadDs = -cc.halfSpanS + CREVASSE_JUMP_LEAD_INSET_M;
+        for (let i = 0; i < ramps.count; i++) {
+          if (ramps.segmentIds[i] !== seg.id || ramps.defIds[i] !== 'ski_ramp_steep') continue;
+          const cosP = Math.cos(ramps.pitchRad[i]!);
+          const sinP = Math.sin(ramps.pitchRad[i]!);
+          const pitchedHalfL = ramps.length[i]! * 0.5 * cosP - ramps.height[i]! * sinP;
+          const fwdX = -Math.sin(ramps.yawRad[i]!);
+          const fwdZ = -Math.cos(ramps.yawRad[i]!);
+          const lipX = ramps.posX[i]! + fwdX * pitchedHalfL;
+          const lipZ = ramps.posZ[i]! + fwdZ * pitchedHalfL;
+          const lipDs = (lipX - cc.originX) * cc.fwdX + (lipZ - cc.originZ) * cc.fwdZ;
+          if (lipDs > -cc.halfSpanS - 14 && lipDs < cc.halfSpanS) {
+            foundKicker = true;
+            expect(lipDs, `${stageId} lipDs`).toBeLessThanOrEqual(minJumpLeadDs - 0.14);
+          }
+        }
+        expect(foundKicker, `${stageId} kicker`).toBe(true);
+
+        // Verify delivery plazas respect +/-14m padding outside crevasse blocked window [s0-18, s1+22]
+        const proj = createSpineProjectionOut();
+        const zones = st.entities.deliveryZones;
+        for (let i = 0; i < zones.count; i++) {
+          if (zones.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(zones.posX[i]!, zones.posZ[i]!, proj);
+          const insidePaddedCrevasse =
+            proj.s > seg.spine.featureStartS - 18 - 14 + 0.5 &&
+            proj.s < seg.spine.featureEndS + 22 + 14 - 0.5;
+          expect(insidePaddedCrevasse, `${stageId} delivery s=${proj.s.toFixed(1)}`).toBe(false);
+        }
+      } finally {
+        sim.dispose();
+      }
+    }
+
+    // Verify BOTH positive and negative neighbor pitch biases are damped across the crevasse straight notch
+    const stage = getStageDef('sunny-blue')!;
+    const makeNeighbor = (id: number, startY: number): TrailSpine =>
+      new TrailSpine({
+        id,
+        stage,
+        seed: 777,
+        length: 260,
+        startPosX: 46,
+        startPosY: startY,
+        startPosZ: 0,
+        startYawRad: 0,
+        startPitchRad: -0.25,
+        startHalfWidth: 14,
+        hasFork: false,
+        leftStageId: null,
+        rightStageId: null,
+        isForkChild: false,
+        forkSide: 'none',
+        seamWorldX: 46,
+        seamWorldY: startY,
+        seamWorldZ: 0,
+        seamYawRad: 0,
+        allowIslandDivider: false,
+      });
+
+    const buildCrevasseWithAvoid = (avoidSpines: readonly TrailSpine[]): TrailSpine =>
+      new TrailSpine({
+        id: 10,
+        stage,
+        seed: 3072,
+        length: 260,
+        startPosX: 0,
+        startPosY: 0,
+        startPosZ: 0,
+        startYawRad: 0,
+        startPitchRad: -0.25,
+        startHalfWidth: 14,
+        hasFork: false,
+        leftStageId: null,
+        rightStageId: null,
+        isForkChild: false,
+        forkSide: 'none',
+        seamWorldX: 0,
+        seamWorldY: 0,
+        seamWorldZ: 0,
+        seamYawRad: 0,
+        allowIslandDivider: false,
+        avoidSpines,
+        stageTerrainFeature: {
+          macro: {
+            kind: 'crevasse',
+            crossing: 'bridge',
+            bridgeStyle: 'arch',
+            startS: 100,
+            endS: 128,
+            offsetFrac: 0,
+          },
+          bankedBerm: false,
+        },
+      });
+
+    const neutral = buildCrevasseWithAvoid([]);
+    const highNeighbor = buildCrevasseWithAvoid([makeNeighbor(11, 25)]);
+    const lowNeighbor = buildCrevasseWithAvoid([makeNeighbor(12, -25)]);
+
+    const fNeutral = createSpineFrameOut();
+    const fHigh = createSpineFrameOut();
+    const fLow = createSpineFrameOut();
+    const midS = 0.5 * (neutral.featureStartS + neutral.featureEndS);
+    neutral.sampleSpineFrame(midS, fNeutral);
+    highNeighbor.sampleSpineFrame(midS, fHigh);
+    lowNeighbor.sampleSpineFrame(midS, fLow);
+    expect(Math.abs(fHigh.pitchRad - fNeutral.pitchRad)).toBeLessThan(1e-4);
+    expect(Math.abs(fLow.pitchRad - fNeutral.pitchRad)).toBeLessThan(1e-4);
   });
 });

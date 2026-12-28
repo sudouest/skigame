@@ -18,6 +18,7 @@ interface MockSurfaceOptions {
   readonly slopeZ?: number;
   readonly baseY?: number;
   readonly halfWidth?: number;
+  readonly dividerHalfWidth?: number;
 }
 
 function createCountingSurfaceQuery(options: MockSurfaceOptions = {}) {
@@ -25,6 +26,7 @@ function createCountingSurfaceQuery(options: MockSurfaceOptions = {}) {
   const slopeZ = options.slopeZ ?? 0;
   const baseY = options.baseY ?? 0;
   const halfWidth = options.halfWidth ?? 12;
+  const dividerHalfWidth = options.dividerHalfWidth ?? 0;
 
   const nLen = Math.hypot(-slopeX, 1, -slopeZ);
   const nx = -slopeX / nLen;
@@ -60,7 +62,7 @@ function createCountingSurfaceQuery(options: MockSurfaceOptions = {}) {
       out.surfaceType = 'packed';
       out.onPiste = true;
       out.pisteWeight = 1;
-      out.inDivider = false;
+      out.inDivider = dividerHalfWidth > 0 && Math.abs(posX) < dividerHalfWidth;
       out.inChasmZone = false;
       out.chasmWipeoutDepth = 0;
       out.nearestSpineY = out.groundY;
@@ -213,5 +215,31 @@ describe('CreatureSystem sleep gating and single-sample patrol', () => {
 
     expect(getSampleCount()).toBe(2);
     expect(pool.posY[idx]!).toBeCloseTo(surfaceQuery.evaluateHeight(pool.posX[idx]!, pool.posZ[idx]!), 4);
+  });
+
+  it('bounces patrolling bears away from raised IslandDivider center mounds without crossing |x| <= divHw + 0.8', () => {
+    const divHw = 3.5;
+    const system = new CreatureSystem();
+    const pool = new CreaturePool();
+    const bus = new EventBus<SimEventMap>();
+    const { surfaceQuery } = createCountingSurfaceQuery({ halfWidth: 15, dividerHalfWidth: divHw });
+
+    // Start bear in right lane moving left toward the raised center divider
+    const idx = pool.add('bear_patrol', 1, 7.0, 0, -25, 0, 1, 0, 0, 1.2, 1.85, 25, -1);
+    pool.stateCode[idx] = CREATURE_PHASE_ATTACK;
+
+    let minAbsX = Infinity;
+    let bouncedRight = false;
+    for (let t = 0; t < 180; t++) {
+      system.step(FIXED_DT, 0, 0, 0, pool, surfaceQuery, bus);
+      const x = pool.posX[idx]!;
+      if (Math.abs(x) < minAbsX) minAbsX = Math.abs(x);
+      if (pool.patrolDir[idx] === 1 && x > divHw) {
+        bouncedRight = true;
+      }
+      expect(x).toBeGreaterThan(divHw + 0.65);
+    }
+    expect(bouncedRight).toBe(true);
+    expect(minAbsX).toBeGreaterThan(divHw + 0.65);
   });
 });

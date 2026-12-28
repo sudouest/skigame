@@ -147,7 +147,9 @@ describe('qaPresets & URL boot params', () => {
     expect(resolveQaFeaturePreset('bridge-center')).toBeNull();
     expect(resolveQaFeaturePreset('half-pipe')).toBe('halfpipe');
     expect(resolveQaFeaturePreset('berm')).toBe('bankedBerm');
-    expect(resolveQaFeaturePreset('shelf')).toBe('splitShelf');
+    expect(resolveQaFeaturePreset('shelf')).toBeNull();
+    expect(resolveQaFeaturePreset('split-shelf')).toBeNull();
+    expect(QA_FEATURE_PRESETS.some((p) => (p.id as string) === 'splitShelf')).toBe(false);
     expect(resolveQaFeaturePreset('cliffs')).toBe('terracedCliffs');
     expect(resolveQaFeaturePreset('spur-pipe')).toBe('sideSpurPipe');
     expect(resolveQaFeaturePreset('spur-gully')).toBe('sideSpurGully');

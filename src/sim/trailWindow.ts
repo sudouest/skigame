@@ -223,6 +223,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
   private forkAnnouncedOnCurr = false;
   private terrainExperiment: TerrainExperimentSpec | null = null;
+  private readonly prebuiltSideSpurs = new Map<number, TrailSpine>();
 
   constructor(
     seed: number | string = 1,
@@ -309,6 +310,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this._elevationSpines.length = 0;
     this.dirtyRectScratch.length = 0;
     this.goalExitGhostIds.clear();
+    this.prebuiltSideSpurs.clear();
     this.forkAnnouncedOnCurr = false;
     this.clearTransientScratches();
     this.spawnedSegScratch.length = 0;
@@ -1036,6 +1038,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     maxBranchYawRad: number,
     targetBranchYawRad: number,
     bisectorYawRad: number,
+    prebuildSpur = false,
   ): TrailSpine {
     const pEnd = parent.getEndPose();
     const bhw = 0.5 * pEnd.halfWidth;
@@ -1074,7 +1077,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       treeDepth: childDepth,
       isGoalStage: false,
       isFinaleGoalStage: false,
-    });
+    }, prebuildSpur);
     this.recordSpineDirtyRect(child);
     return child;
   }
@@ -1085,6 +1088,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     maxBranchYawRad: number,
     targetBranchYawRad: number,
     bisectorYawRad: number,
+    prebuildSpur = false,
   ): TrailSpine {
     const pEnd = parent.getEndPose();
     const childIsGoal = this.isNextChildGoalStage(parent.treeDepth, parent.isGoalStage);
@@ -1122,7 +1126,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       treeDepth: childDepth,
       isGoalStage: childIsGoal,
       isFinaleGoalStage: childIsGoal && (this.campaignTree?.isFinaleLevel ?? false),
-    });
+    }, prebuildSpur);
     this.recordSpineDirtyRect(child);
     return child;
   }
@@ -1221,7 +1225,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         branchCampaignTree: branchTree,
         branchProgressiveDifficulty: branchProg,
         branchInitialStageId: seg.stageId,
-      });
+      }, true);
       sp.setHasDownstreamChildren(false);
       this.recordSpineDirtyRect(sp);
       return sp;
@@ -1669,6 +1673,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         lrMaxYaw,
         lrTargetYaw,
         lrBisector,
+        true,
       );
       this.lookahead.setChild(nextL.id, 'right', createdLR);
       this.attachTier1LookaheadSideSpur(createdLR);
@@ -1686,6 +1691,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         degToRad(38),
         t1CenterYaw - degToRad(14),
         t1CenterYaw - degToRad(26),
+        true,
       );
       this.lookahead.setChild(nextR.id, 'left', createdRL);
       this.attachTier1LookaheadSideSpur(createdRL);
@@ -1707,6 +1713,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         llMaxYaw,
         llTargetYaw,
         llBisector,
+        true,
       );
       this.lookahead.setChild(nextL.id, 'left', createdLL);
       this.attachTier1LookaheadSideSpur(createdLL);
@@ -1726,6 +1733,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         degToRad(55),
         t1CenterYaw - degToRad(38),
         t1CenterYaw - degToRad(26),
+        true,
       );
       this.lookahead.setChild(nextR.id, 'right', createdRR);
       this.attachTier1LookaheadSideSpur(createdRR);
@@ -1743,6 +1751,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         degToRad(44),
         nextR ? t1CenterYaw + degToRad(24) : t1CenterYaw,
         t1CenterYaw,
+        true,
       );
       this.lookahead.setChild(nextL.id, 'left', createdLL);
       this.lookahead.setChild(nextL.id, 'right', null);
@@ -1760,6 +1769,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         degToRad(44),
         t1CenterYaw - degToRad(24),
         t1CenterYaw,
+        true,
       );
       this.lookahead.setChild(nextR.id, 'left', createdRL);
       this.lookahead.setChild(nextR.id, 'right', null);
@@ -2354,6 +2364,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     forkSide: 'none' | 'left' | 'center' | 'right',
     hasFork: boolean,
     allowIslandDivider: boolean,
+    excludeSideSpur = false,
   ): StageRolledTerrainFeature | null {
     if (this.terrainExperiment !== null || isGoalStage || isLevelEntry) {
       return null;
@@ -2376,7 +2387,6 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const wDivider =
       allowIslandDivider && length >= 220 ? sanitizeNonNegativeWeight(mw?.islandDivider) : 0;
     const wCrevasse = length >= 220 ? sanitizeNonNegativeWeight(mw?.crevasse) : 0;
-    const wShelf = length >= 220 ? sanitizeNonNegativeWeight(mw?.splitShelf) : 0;
     const wHalfpipe = length >= 220 ? sanitizeNonNegativeWeight(mw?.halfpipe) : 0;
     const leftNonChasm = stage.landscape.left.archetype !== 'chasm';
     const rightNonChasm = stage.landscape.right.archetype !== 'chasm';
@@ -2384,13 +2394,21 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const allowRight = rightNonChasm && (!isForkChild || forkSide === 'right');
     const maxSpurEndS = hasFork ? length - 54 : length - 40;
     const sideSpurEligible =
-      length >= 200 && (allowLeft || allowRight) && maxSpurEndS - 35 >= SIDE_SPUR_MIN_SPAN_M;
+      !excludeSideSpur &&
+      length >= 200 &&
+      (allowLeft || allowRight) &&
+      maxSpurEndS - 35 >= SIDE_SPUR_MIN_SPAN_M;
     const wSideSpur = sideSpurEligible ? sanitizeNonNegativeWeight(mw?.sideSpur) : 0;
-    const totalMacro = wNone + wDivider + wCrevasse + wShelf + wHalfpipe + wSideSpur;
+    const totalMacro = wNone + wDivider + wCrevasse + wHalfpipe + wSideSpur;
 
     let macro: StageRolledTerrainFeature['macro'] = { kind: 'none' };
     if (totalMacro > 0) {
       const featureRng = new SeededRng(seed).fork('terrain_feature');
+      // On sideSpur fallback re-roll, advance past the initial correlated draw (which selected
+      // sideSpur) so the fallback pick over remaining eligible Tier-1 features is unbiased.
+      if (excludeSideSpur) {
+        featureRng.next();
+      }
       let pick = featureRng.next() * totalMacro;
       if (pick < wNone) {
         macro = { kind: 'none' };
@@ -2398,9 +2416,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         macro = { kind: 'islandDivider' };
       } else if ((pick -= wDivider) < wHalfpipe) {
         macro = { kind: 'halfpipe' };
-      } else if ((pick -= wHalfpipe) < wShelf) {
-        macro = { kind: 'splitShelf', highSign: featureRng.nextBool(0.5) ? 1 : -1 };
-      } else if ((pick -= wShelf) < wCrevasse) {
+      } else if ((pick -= wHalfpipe) < wCrevasse) {
         const minStart = isForkChild ? 116 : 92;
         const maxStart = Math.max(minStart, Math.min(Math.round(length * 0.52), length - 108));
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
@@ -2432,6 +2448,46 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     return { macro, bankedBerm };
   }
 
+  private resolveSpineWithSideSpurFallback(
+    cfg: TrailSpineConfig,
+    prebuildSpur: boolean,
+  ): TrailSpine {
+    const spine = new TrailSpine(cfg);
+    if (
+      !prebuildSpur ||
+      this.terrainExperiment !== null ||
+      cfg.stageTerrainFeature?.macro.kind !== 'sideSpur' ||
+      spine.rolledSideSpurTheme === null
+    ) {
+      return spine;
+    }
+
+    const spurSpine = this.createSideSpurSpine(spine, {
+      spurTheme: spine.rolledSideSpurTheme,
+    });
+    if (spurSpine !== null) {
+      this.prebuiltSideSpurs.set(spine.id, spurSpine);
+      return spine;
+    }
+
+    const fallbackFeature = this.rollStageTerrainFeature(
+      cfg.stage,
+      cfg.seed,
+      cfg.length,
+      cfg.isGoalStage ?? false,
+      cfg.isLevelEntry ?? false,
+      cfg.isForkChild,
+      cfg.forkSide,
+      cfg.hasFork,
+      cfg.allowIslandDivider ?? true,
+      true,
+    );
+    return new TrailSpine({
+      ...cfg,
+      stageTerrainFeature: fallbackFeature,
+    });
+  }
+
   private resolveStageSideSpurOptions(
     parent: TrailSpine,
     isRootSegment: boolean,
@@ -2460,6 +2516,13 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   }
 
   private attachTier1LookaheadSideSpur(parent: TrailSpine): void {
+    const prebuilt = this.prebuiltSideSpurs.get(parent.id);
+    if (prebuilt !== undefined) {
+      this.prebuiltSideSpurs.delete(parent.id);
+      this.lookahead.setSideSpur(parent.id, prebuilt);
+      this.recordSpineDirtyRect(prebuilt);
+      return;
+    }
     const opts = this.resolveStageSideSpurOptions(parent, false);
     if (opts === null) return;
     const spurSpine = this.createSideSpurSpine(parent, opts);
@@ -2470,6 +2533,13 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   }
 
   private maybeAttachSideSpur(parent: TrailSegment, isRootSegment: boolean): void {
+    const prebuilt = this.prebuiltSideSpurs.get(parent.id);
+    if (prebuilt !== undefined) {
+      this.prebuiltSideSpurs.delete(parent.id);
+      this.wrapPromotedSideSpur(parent, prebuilt);
+      this.recordSpineDirtyRect(prebuilt);
+      return;
+    }
     const opts = this.resolveStageSideSpurOptions(parent.spine, isRootSegment);
     if (opts === null) return;
     this.tryCreateAndPushSideSpur(parent, opts);
@@ -2524,9 +2594,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     branchCampaignTree?: CampaignTreeConfig | null;
     branchProgressiveDifficulty?: boolean;
     branchInitialStageId?: string;
-  }): TrailSpine {
+  }, prebuildSpur = false): TrailSpine {
     const cfg = this.buildSpineConfig(params);
-    return new TrailSpine(cfg);
+    return this.resolveSpineWithSideSpurFallback(cfg, prebuildSpur);
   }
 
   private createSegment(params: {
@@ -2564,8 +2634,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     branchInitialStageId?: string;
   }): TrailSegment {
     const cfg = this.buildSpineConfig({ ...params, parentId: params.prevSegmentId });
+    const spine = this.resolveSpineWithSideSpurFallback(cfg, true);
     const segConfig: TrailSegmentConfig = {
       ...cfg,
+      existingSpine: spine,
       slot: params.slot,
       prevSegmentId: params.prevSegmentId,
       initialSafeX: params.initialSafeX,

@@ -669,9 +669,19 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
       expect(st.surfaceSample.chasmWipeoutDepth).toBe(0);
       expect(st.surfaceSample.s).toBeGreaterThanOrEqual(featureEndS + 12);
 
-      // Continue skiing for 3 seconds after dropoff: zero second wipeouts, clean downhill progress
+      // Continue skiing along safeX for 3 seconds after dropoff: zero second wipeouts, clean downhill progress
       const wipeoutsAfterRecovery = wipeouts.length;
+      const seg = st.trailWindow.curr;
       for (let t = 0; t < 180; t++) {
+        const lookS = Math.min(seg.length, st.surfaceSample.s + 12);
+        const targetX = seg.sampleSafeX(lookS);
+        const latErr = targetX - st.surfaceSample.x;
+        const downhillYaw = Math.atan2(-st.surfaceSample.tangentX, -st.surfaceSample.tangentZ);
+        const desiredYaw = downhillYaw - Math.max(-0.55, Math.min(0.55, latErr * 0.11));
+        let yawDiff = desiredYaw - st.currSkier.headingRad;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        intent.steer = Math.max(-1, Math.min(1, -yawDiff * 2.5));
         sim.savePreviousPoses();
         sim.step(FIXED_DT, intent);
         expect(st.skierState, `offsetX=${offsetX} tick=${t}`).toBe('skiing');

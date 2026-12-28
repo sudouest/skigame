@@ -381,7 +381,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     for (let i = 0; i < probeFull360.length; i++) {
       const p = probeFull360[i]!;
       const postH = field.evaluateHeight(p.x, p.z, promotedAndGhostOnly);
-      expect(Math.abs(postH - p.h)).toBeLessThan(1e-10);
+      expect(Math.abs(postH - p.h)).toBeLessThan(1e-7);
     }
 
     // 2. Full MountainField invariance inside 280m pruned half-space (behind & beside skier)

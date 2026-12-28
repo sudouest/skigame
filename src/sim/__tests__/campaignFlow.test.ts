@@ -2100,4 +2100,91 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       sideSim.dispose();
     }
   });
+
+  it('never triggers false crevasse chapter replay for safeX wipeouts on bridge decks or shallow approach lips', () => {
+    // Find a Campaign Level 8 seed whose first playable segment has a crevasse bridge
+    let bridgeSeed = -1;
+    for (let seed = 1; seed <= 120 && bridgeSeed < 0; seed++) {
+      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
+      try {
+        const nextL = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
+        if (
+          nextL &&
+          nextL.crevasseCutout !== undefined &&
+          nextL.spine.featureCrevasseCrossing === 'bridge'
+        ) {
+          bridgeSeed = seed;
+        }
+      } finally {
+        probe.dispose();
+      }
+    }
+    expect(bridgeSeed).toBeGreaterThan(0);
+
+    const sim = new SkiSimulation({ seed: bridgeSeed, gameMode: 'campaign', campaignLevel: 8 });
+    try {
+      const st = sim.getState();
+      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft!;
+      const cc = crevSeg.crevasseCutout!;
+      const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
+      sim.eventBus.on('LEVEL_CREVASSE_FALL', (ev) => crevasseEvents.push(ev));
+
+      const decks = st.entities.decks;
+      let bridgeIdx = -1;
+      for (let i = 0; i < decks.count; i++) {
+        if (decks.segmentIds[i] === crevSeg.id) {
+          bridgeIdx = i;
+          break;
+        }
+      }
+      expect(bridgeIdx).toBeGreaterThanOrEqual(0);
+
+      const simInternals = sim as unknown as {
+        airliftController: {
+          onWipeoutStarted: (mode: 'local' | 'safeX') => void;
+          resetAll: () => void;
+        };
+      };
+      const internalState = st as unknown as {
+        currSkier: { posX: number; posY: number; posZ: number };
+        surfaceSample: ReturnType<typeof sim.sampleSurface>;
+      };
+
+      // Case 1: Skier standing on bridge deck gets a 'safeX' wipeout -> must airlift, NEVER replay chapter!
+      const bx = decks.posX[bridgeIdx]!;
+      const by = decks.posY[bridgeIdx]!;
+      const bz = decks.posZ[bridgeIdx]!;
+      const deckSurf = sim.sampleSurface(bx, bz, crevSeg.id, crevSeg.spine.featureStartS + 14);
+      internalState.currSkier.posX = bx;
+      internalState.currSkier.posY = by;
+      internalState.currSkier.posZ = bz;
+      Object.assign(internalState.surfaceSample, deckSurf);
+      internalState.surfaceSample.valid = true;
+      // Even if macroY sits above deck Y, !onDeck must block crevasse chapter replay
+      internalState.surfaceSample.macroY = by + 5.0;
+
+      simInternals.airliftController.onWipeoutStarted('safeX');
+      expect(crevasseEvents).toHaveLength(0);
+      expect(st.campaign.transition.active).toBe(false);
+      expect(st.airlift.active).toBe(true);
+
+      // Case 2: Skier on approach lip (inside lipPadM of crevasse cutout, shallow depth < 1.8m) -> must NOT replay!
+      simInternals.airliftController.resetAll();
+      const lipX = cc.originX - (cc.halfSpanS + 0.5) * cc.fwdX;
+      const lipZ = cc.originZ - (cc.halfSpanS + 0.5) * cc.fwdZ;
+      const lipSurf = sim.sampleSurface(lipX, lipZ, crevSeg.id, crevSeg.spine.featureStartS - 1);
+      internalState.currSkier.posX = lipX;
+      internalState.currSkier.posY = lipSurf.macroY - 0.5;
+      internalState.currSkier.posZ = lipZ;
+      Object.assign(internalState.surfaceSample, lipSurf);
+      internalState.surfaceSample.valid = true;
+
+      simInternals.airliftController.onWipeoutStarted('safeX');
+      expect(crevasseEvents).toHaveLength(0);
+      expect(st.campaign.transition.active).toBe(false);
+      expect(st.airlift.active).toBe(true);
+    } finally {
+      sim.dispose();
+    }
+  });
 });

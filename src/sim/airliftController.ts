@@ -203,7 +203,39 @@ export class AirliftController {
     return this.activeTumbleDurationOverrideSec;
   }
 
+  private isSkierOnRideableDeck(
+    curr: { posX: number; posY: number; posZ: number },
+    padLateralM = 1.4,
+    padHeightM = 2.5,
+  ): boolean {
+    return (
+      this.pools.decks.count > 0 &&
+      evaluateDeckSurfaceAt(
+        curr.posX,
+        curr.posZ,
+        curr.posY,
+        this.pools.decks,
+        this.deckScratch,
+        padLateralM,
+        padHeightM,
+      )
+    );
+  }
+
   private tryTriggerCrevasseChapterReplay(wx: number, wz: number): boolean {
+    const curr = this.state.currSkier;
+    if (this.isSkierOnRideableDeck(curr)) {
+      return false;
+    }
+    const surf = this.state.surfaceSample;
+    if (!surf.valid) {
+      return false;
+    }
+    const rr = this.gameplayTuning.recoveryAndRescue;
+    const chasmDrop = surf.macroY - curr.posY;
+    if (chasmDrop < rr.chasmEarlyWipeoutDropM && curr.posY >= surf.macroY - 1.8) {
+      return false;
+    }
     if (!this.isAtCrevasseChapterReplay?.(wx, wz)) {
       return false;
     }
@@ -237,17 +269,7 @@ export class AirliftController {
     const rr = this.gameplayTuning.recoveryAndRescue;
     let triggeredWipeout = alreadyWipedOut;
 
-    const onDeck =
-      this.pools.decks.count > 0 &&
-      evaluateDeckSurfaceAt(
-        curr.posX,
-        curr.posZ,
-        curr.posY,
-        this.pools.decks,
-        this.deckScratch,
-        1.4,
-        2.5,
-      );
+    const onDeck = this.isSkierOnRideableDeck(curr);
 
     // Trigger 1: Early chasm lip fall (momentum canyon ragdoll) + deep-chasm stall trap guard.
     // Bypasses invulnerability; deck & jump guards protect bridge riders and low-speed bridge jumpers.
@@ -1041,17 +1063,7 @@ export class AirliftController {
         STRUCTURE_RECOVERY_AIRLIFT,
       ) >= 0;
 
-    const onDeck =
-      this.pools.decks.count > 0 &&
-      evaluateDeckSurfaceAt(
-        curr.posX,
-        curr.posZ,
-        curr.posY,
-        this.pools.decks,
-        this.deckScratch,
-        1.4,
-        2.5,
-      );
+    const onDeck = this.isSkierOnRideableDeck(curr);
 
     const forceSafeX =
       this.wipeoutRecoveryMode === 'safeX' ||
@@ -1091,17 +1103,7 @@ export class AirliftController {
           );
         }
       }
-      recoveredOnDeck =
-        this.pools.decks.count > 0 &&
-        evaluateDeckSurfaceAt(
-          curr.posX,
-          curr.posZ,
-          curr.posY,
-          this.pools.decks,
-          this.deckScratch,
-          1.6,
-          2.5,
-        );
+      recoveredOnDeck = this.isSkierOnRideableDeck(curr, 1.6, 2.5);
       curr.posY = recoveredOnDeck
         ? Math.max(this.state.surfaceSample.groundY, this.deckScratch.heightY)
         : this.state.surfaceSample.groundY;

@@ -208,7 +208,6 @@ export interface StageMacroFeatureWeights {
   readonly none?: number;
   readonly islandDivider?: number;
   readonly crevasse?: number;
-  readonly splitShelf?: number;
   readonly sideSpur?: number;
   readonly halfpipe?: number;
 }
@@ -230,7 +229,6 @@ export interface StageTerrainFeaturesSpec {
 export type TerrainExperimentSpec =
   | { readonly kind: 'halfpipe' }
   | { readonly kind: 'bankedBerm'; readonly forceCurveK?: number }
-  | { readonly kind: 'splitShelf'; readonly highSign?: -1 | 1 }
   | { readonly kind: 'terracedCliffs' }
   | {
       readonly kind: 'crevasse';
@@ -272,8 +270,8 @@ export interface StageBadge {
 
 export interface StageLayoutConfig {
   readonly forkIntervalM: readonly [min: number, max: number];
-  /** Standalone fallback divider probability when `terrainFeatures` is absent; live rollouts use `terrainFeatures.macroFeatureWeights.islandDivider`. */
-  readonly islandDividerChance: number;
+  /** Optional standalone fallback divider probability when `terrainFeatures` is absent; live stages author `terrainFeatures.macroFeatureWeights.islandDivider`. */
+  readonly islandDividerChance?: number;
   readonly deliveryCadenceM: readonly [min: number, max: number];
   readonly obstacles: readonly StageSpawnRule[];
   readonly presents: readonly StageSpawnRule[];

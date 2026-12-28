@@ -348,7 +348,6 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       !this.isGoalStage &&
       !this.isLevelEntry &&
       !this.isSideSpur &&
-      this.spine.pisteFeatureKind !== 'splitShelf' &&
       this.spine.pisteFeatureKind !== 'crevasse'
     ) {
       const patchCandidateCount = Math.floor(this.length / 28);
@@ -492,13 +491,6 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
             const weavePhase = ((s + 6 - phaseOriginS) / stepS) * Math.PI;
             const shapedWave = clamp(Math.cos(weavePhase) * 1.45, -1, 1);
             desiredX = lerp(desiredX, shapedWave * weaveAmp, pipeEnv);
-          }
-        } else if (this.spine.pisteFeatureKind === 'splitShelf') {
-          const shelfEnv = this.spine.sampleFeatureEnvelope(s, 26);
-          if (shelfEnv > 0.1) {
-            const shelfCenter =
-              this.spine.featureHighSign * Math.min(maxX, Math.max(4.6, hw * 0.44));
-            desiredX = lerp(desiredX, shelfCenter, shelfEnv);
           }
         } else if (
           this.spine.pisteFeatureKind === 'crevasse' &&
@@ -792,6 +784,35 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       }
     }
     return 'packed';
+  }
+
+  evaluatePistePowderWeight(
+    s: number,
+    x: number,
+    hw: number,
+    divHw: number,
+  ): number {
+    const clampedS = clamp(s, 0, this.length);
+    let pw = this.spine.evaluatePistePowderWeight(clampedS, x, hw, divHw);
+    if (this.patches.length === 0 || pw >= 1) {
+      return pw;
+    }
+    const div = this.spine.divider;
+    if (divHw > 0.1 && div !== null && clampedS >= div.startS && clampedS <= div.endS) {
+      return pw;
+    }
+    for (let i = 0; i < this.patches.length; i++) {
+      const p = this.patches[i]!;
+      if (p.surfaceType !== 'powder') continue;
+      const ds = (clampedS - p.s) / p.radiusS;
+      const dx = (x - p.x) / p.radiusX;
+      const rSq = ds * ds + dx * dx;
+      if (rSq < 1.0) {
+        const patchW = 1 - smoothstep(0.55, 1.0, Math.sqrt(rSq));
+        if (patchW > pw) pw = patchW;
+      }
+    }
+    return pw;
   }
 
   sampleSafeX(s: number): number {

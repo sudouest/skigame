@@ -119,7 +119,7 @@ export interface ScenerySpawnSpecs {
 
 export const SCENERY_SPAWN_SPECS: ScenerySpawnSpecs = {
   pisteWeightMax: 0.15,
-  minNormalY: 0.72,
+  minNormalY: 0.78,
   onPisteTreeBaseHeightM: 6.8,
 };
 

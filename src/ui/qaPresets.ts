@@ -8,7 +8,6 @@ export type QaFeaturePresetId =
   | 'crevasseJump'
   | 'halfpipe'
   | 'bankedBerm'
-  | 'splitShelf'
   | 'terracedCliffs'
   | 'sideSpurPipe'
   | 'sideSpurGully';
@@ -51,12 +50,6 @@ export const QA_FEATURE_PRESETS: readonly QaFeaturePreset[] = [
     experiment: { kind: 'bankedBerm', forceCurveK: 0.0115 },
   },
   {
-    id: 'splitShelf',
-    label: 'Split Shelf',
-    defaultStageId: 'sunny-blue',
-    experiment: { kind: 'splitShelf', highSign: -1 },
-  },
-  {
     id: 'terracedCliffs',
     label: 'Terraced Cliffs',
     defaultStageId: 'sunny-blue',
@@ -92,10 +85,9 @@ const FEATURE_PRESET_BY_ID: Readonly<Record<QaFeaturePresetId, QaFeaturePreset>>
   crevasseJump: QA_FEATURE_PRESETS[2]!,
   halfpipe: QA_FEATURE_PRESETS[3]!,
   bankedBerm: QA_FEATURE_PRESETS[4]!,
-  splitShelf: QA_FEATURE_PRESETS[5]!,
-  terracedCliffs: QA_FEATURE_PRESETS[6]!,
-  sideSpurPipe: QA_FEATURE_PRESETS[7]!,
-  sideSpurGully: QA_FEATURE_PRESETS[8]!,
+  terracedCliffs: QA_FEATURE_PRESETS[5]!,
+  sideSpurPipe: QA_FEATURE_PRESETS[6]!,
+  sideSpurGully: QA_FEATURE_PRESETS[7]!,
 };
 
 const FEATURE_ALIASES: Readonly<Record<string, QaFeaturePresetId>> = {
@@ -117,9 +109,6 @@ const FEATURE_ALIASES: Readonly<Record<string, QaFeaturePresetId>> = {
   berm: 'bankedBerm',
   bankedberm: 'bankedBerm',
   'banked-berm': 'bankedBerm',
-  shelf: 'splitShelf',
-  splitshelf: 'splitShelf',
-  'split-shelf': 'splitShelf',
   cliffs: 'terracedCliffs',
   terracedcliffs: 'terracedCliffs',
   'terraced-cliffs': 'terracedCliffs',

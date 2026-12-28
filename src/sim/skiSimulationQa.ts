@@ -686,13 +686,6 @@ function findFeatureInActiveWindow(
     if (sp.hasBankedBerms && sp.pisteFeatureKind === 'none') {
       return { seg, s: 64, x: 0 };
     }
-    if (sp.pisteFeatureKind === 'splitShelf') {
-      return {
-        seg,
-        s: Math.min(sp.featureEndS - 28, sp.featureStartS + 36),
-        x: sp.featureHighSign * 5.2,
-      };
-    }
     if (sp.pisteFeatureKind === 'crevasse') {
       const leadS = sp.featureCrevasseCrossing === 'jump' ? 40 : 18;
       return { seg, s: Math.max(12, sp.featureStartS - leadS), x: sp.featureOffsetX };

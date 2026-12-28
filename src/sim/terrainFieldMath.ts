@@ -55,7 +55,7 @@ export const ALPINE_UNDULATION_FREQ = 0.0085;
 export const CORRIDOR_SMAX_EPS_SQ = 0.02;
 
 export const NORMAL_SAMPLE_EPS_M = 0.5;
-export const ROCK_SLOPE_NORMAL_Y_THRESHOLD = 0.72;
+export const ROCK_SLOPE_NORMAL_Y_THRESHOLD = 0.74;
 export const MAX_ACCUMULATED_DIRTY_RECTS = 32;
 
 export interface CorridorReliefAccum {
@@ -440,13 +440,69 @@ export function populateFullPisteColumnOut(
   return out;
 }
 
+export interface SpinePowderWeightView extends SpineView {
+  evaluatePistePowderWeight?(
+    s: number,
+    x: number,
+    halfWidth: number,
+    dividerHalfWidth: number,
+  ): number;
+}
+
+/**
+ * Evaluates a spine's continuous [0, 1] piste-interior powder weight without snapping
+ * off-piste shoulder samples (`|x| > hw`) to 1.0, allowing `1 - pisteWeight` to blend
+ * smoothly across the piste-to-off-piste apron.
+ */
+export function evaluateSpinePistePowderWeight(
+  sp: SpineView,
+  s: number,
+  signedX: number,
+  halfWidth: number,
+  dividerHalfWidth: number,
+): number {
+  const pwSp = sp as SpinePowderWeightView;
+  if (pwSp.evaluatePistePowderWeight !== undefined) {
+    return pwSp.evaluatePistePowderWeight(s, signedX, halfWidth, dividerHalfWidth);
+  }
+  if (Math.abs(signedX) > halfWidth) return 0;
+  const surf = sp.evaluatePisteSurfaceWithWidths
+    ? sp.evaluatePisteSurfaceWithWidths(s, signedX, halfWidth, dividerHalfWidth)
+    : sp.evaluatePisteSurface(s, signedX);
+  return surf === 'powder' ? 1 : 0;
+}
+
 export function writeGridTexelSurfaceWeights(
   pisteWeight: number,
   surfType: PisteSurfaceType,
   out: TerrainGridSampleOut,
   idx: number,
   crevasseIceWeight = 0,
+  pistePowderWeight?: number,
 ): void {
+  if (pistePowderWeight !== undefined) {
+    const ppw = _clamp(pistePowderWeight, 0, 1);
+    const basePowder = 1 - pisteWeight * (1 - ppw);
+    if (crevasseIceWeight > 0) {
+      const pisteIce = pisteWeight > 0 && surfType === 'ice' ? pisteWeight : 0;
+      out.iceWeight[idx] = crevasseIceWeight > pisteIce ? crevasseIceWeight : pisteIce;
+      out.powderWeight[idx] = basePowder * (1 - crevasseIceWeight);
+      return;
+    }
+    if (pisteWeight > 0) {
+      if (surfType === 'ice') {
+        out.iceWeight[idx] = pisteWeight;
+        out.powderWeight[idx] = 1 - pisteWeight;
+      } else {
+        out.iceWeight[idx] = 0;
+        out.powderWeight[idx] = basePowder;
+      }
+    } else {
+      out.iceWeight[idx] = 0;
+      out.powderWeight[idx] = 1;
+    }
+    return;
+  }
   if (crevasseIceWeight > 0) {
     const pisteIce = pisteWeight > 0 && surfType === 'ice' ? pisteWeight : 0;
     out.iceWeight[idx] = crevasseIceWeight > pisteIce ? crevasseIceWeight : pisteIce;
