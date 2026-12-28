@@ -457,6 +457,7 @@ function createEmptySlalomGatesPool(): SlalomGatePoolView {
     rightPosY: new Float32Array(0),
     yawRad: new Float32Array(0),
     halfWidth: new Float32Array(0),
+    tiltRad: new Float32Array(0),
     colorCode: new Uint8Array(0),
     markerStyle: new Uint8Array(0),
     passed: new Uint8Array(0),

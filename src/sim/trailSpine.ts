@@ -269,6 +269,265 @@ export function findSpurPeelOffRange(
   out.exitRejoinParentHw = exitRejoinParentHw;
   return out;
 }
+
+export interface SpurSeparatedRangeOut {
+  startS: number;
+  endS: number;
+  valid: boolean;
+}
+
+export function createSpurSeparatedRangeOut(): SpurSeparatedRangeOut {
+  return {
+    startS: 0,
+    endS: 0,
+    valid: false,
+  };
+}
+
+const SPUR_SEP_OVERLAP_SCRATCH = {
+  parentS: 0.5,
+  parentD: 0.5,
+  parentHw: 14.0,
+  spurHw: 8.0,
+};
+
+/**
+ * Finds the contiguous arc-length range `[startS, endS]` along a convergent `SideSpur`
+ * where its playable corridor is separated from the parent corridor by at least `minGapM`.
+ * Pass a preallocated `out` scratch in hot paths for zero heap allocations.
+ */
+export function findSpurSeparatedRange(
+  spur: TrailSpine,
+  minGapM = 1.5,
+  out: SpurSeparatedRangeOut = createSpurSeparatedRangeOut(),
+): SpurSeparatedRangeOut {
+  const scratch = SPUR_SEP_OVERLAP_SCRATCH;
+  const len = spur.length;
+  let found = false;
+  let startS = 0;
+  let endS = 0;
+
+  for (let s = 0; s <= len; s += 1.0) {
+    if (!spur.sampleOverlapInfo(s, scratch)) {
+      if (s === 0) {
+        const fbStart = spur.spurReliefStartS + 10;
+        const fbEnd = spur.spurReliefEndS - 10;
+        out.startS = fbStart;
+        out.endS = fbEnd;
+        out.valid = fbEnd > fbStart;
+        return out;
+      }
+      break;
+    }
+    const gap = Math.abs(scratch.parentD) - scratch.parentHw - scratch.spurHw;
+    if (gap >= minGapM) {
+      if (!found) {
+        found = true;
+        startS = s;
+      }
+      endS = s;
+    }
+  }
+
+  out.startS = startS;
+  out.endS = endS;
+  out.valid = found && endS > startS;
+  return out;
+}
+
+export interface SideSpurWeavePathOut {
+  startS: number;
+  endS: number;
+  halfPeriodM: number;
+  phaseOriginS: number;
+  startSign: -1 | 1;
+  amplitudeFrac: number;
+}
+
+export function createSideSpurWeavePathOut(): SideSpurWeavePathOut {
+  return {
+    startS: 0,
+    endS: 0,
+    halfPeriodM: 46,
+    phaseOriginS: 0,
+    startSign: 1,
+    amplitudeFrac: 0.7,
+  };
+}
+
+const SPUR_WEAVE_PEEL_SCRATCH: SpurPeelOffRangeOut = createSpurPeelOffRangeOut();
+const SPUR_WEAVE_SEP_SCRATCH: SpurSeparatedRangeOut = createSpurSeparatedRangeOut();
+
+/**
+ * Computes the deterministic, isolated weaving path shared between `TrailSegment`'s `safeX`
+ * spline and `LayoutEngine.bakeSideSpur`'s left/right present placements.
+ * Pass a preallocated `out` scratch in hot paths for zero heap allocations.
+ */
+export function computeSideSpurWeavePath(
+  spur: TrailSpine,
+  out: SideSpurWeavePathOut = createSideSpurWeavePathOut(),
+): SideSpurWeavePathOut {
+  const rng = new SeededRng(spur.seed).fork('spur_weave');
+  const peel = findSpurPeelOffRange(spur, SPUR_WEAVE_PEEL_SCRATCH);
+  const sep = findSpurSeparatedRange(spur, 1.5, SPUR_WEAVE_SEP_SCRATCH);
+
+  const startS = Math.max(14, Math.min(spur.length - 36, peel.entryPeelS + 4));
+  const endS = Math.max(startS + 20, Math.min(spur.length - 16, peel.exitRejoinS - 6));
+  const sepSpan = sep.valid ? sep.endS - sep.startS : Math.max(40, endS - startS);
+
+  const maxHalfPeriod = Math.min(54, Math.max(34, sepSpan * 0.48));
+  const minHalfPeriod = Math.max(30, Math.min(maxHalfPeriod, 44));
+  const halfPeriodM =
+    maxHalfPeriod > minHalfPeriod ? rng.nextRange(minHalfPeriod, maxHalfPeriod) : maxHalfPeriod;
+
+  out.startS = startS;
+  out.endS = endS;
+  out.halfPeriodM = halfPeriodM;
+  out.startSign = rng.nextBool(0.5) ? 1 : -1;
+  out.phaseOriginS = startS - rng.nextRange(0, halfPeriodM * 0.65);
+  out.amplitudeFrac = rng.nextRange(0.64, 0.72);
+  return out;
+}
+
+/**
+ * Evaluates the lateral weaving centerline offset (meters) at arc-length `s` and spur half-width `hw`.
+ */
+export function evaluateSideSpurWeaveX(
+  path: Readonly<SideSpurWeavePathOut>,
+  s: number,
+  hw: number,
+  isHalfpipe = false,
+): number {
+  const phase = ((s - path.phaseOriginS) / path.halfPeriodM) * Math.PI;
+  if (isHalfpipe) {
+    const framing = computeHalfpipeFraming(hw, HALFPIPE_WEAVE_FRAMING_SCRATCH);
+    const rawX = path.startSign * Math.sin(phase) * (path.amplitudeFrac * framing.pipeOuterX);
+    const edgeLimit = Math.max(framing.floorHalfW + 1.0, framing.pipeOuterX - 1.35);
+    return clamp(rawX, -edgeLimit, edgeLimit);
+  }
+  const rawX = path.startSign * Math.sin(phase) * (path.amplitudeFrac * hw);
+  const edgeLimit = Math.max(hw / 3 + 0.5, hw - 1.35);
+  return clamp(rawX, -edgeLimit, edgeLimit);
+}
+
+/**
+ * Returns the lateral third lane (`-1` left, `0` center, `+1` right) at quarter-period station `stationIdx`
+ * (`s = path.phaseOriginS + stationIdx * (path.halfPeriodM * 0.5)`).
+ */
+export function getSideSpurWeaveStationLane(
+  path: Readonly<SideSpurWeavePathOut>,
+  stationIdx: number,
+): -1 | 0 | 1 {
+  const mod = ((stationIdx % 4) + 4) % 4;
+  if (mod === 0 || mod === 2) return 0;
+  if (mod === 1) return path.startSign;
+  return path.startSign === 1 ? -1 : 1;
+}
+
+export interface HalfpipeWeavePathOut {
+  startS: number;
+  endS: number;
+  fullStartS: number;
+  fullEndS: number;
+  halfPeriodM: number;
+  quarterPeriodM: number;
+  firstStationS: number;
+  phaseOriginS: number;
+  startSign: -1 | 1;
+  startsOnWall: boolean;
+  amplitudeFrac: number;
+}
+
+export function createHalfpipeWeavePathOut(): HalfpipeWeavePathOut {
+  return {
+    startS: 0,
+    endS: 0,
+    fullStartS: 0,
+    fullEndS: 0,
+    halfPeriodM: 48,
+    quarterPeriodM: 24,
+    firstStationS: 0,
+    phaseOriginS: 0,
+    startSign: 1,
+    startsOnWall: false,
+    amplitudeFrac: 0.68,
+  };
+}
+
+const HALFPIPE_WEAVE_FRAMING_SCRATCH: HalfpipeFramingOut = createHalfpipeFramingOut();
+
+/**
+ * Computes the deterministic, isolated weaving path shared between `TrailSegment`'s `safeX`
+ * spline and `LayoutEngine.populateHalfpipeFeatures` for ordinary (non-spur) halfpipes.
+ * Pass a preallocated `out` scratch in hot paths for zero heap allocations.
+ */
+export function computeHalfpipeWeavePath(
+  spine: TrailSpine,
+  out: HalfpipeWeavePathOut = createHalfpipeWeavePathOut(),
+): HalfpipeWeavePathOut {
+  const rng = new SeededRng(spine.seed).fork('halfpipe_weave');
+  const rampM = spine.getHalfpipeEnvelopeRampM();
+  const fullStartS = spine.featureStartS + rampM;
+  const fullEndS = spine.featureEndS - rampM;
+  const startS = Math.min(fullEndS, spine.featureStartS + 10);
+  const endS = Math.max(startS, spine.featureEndS - 10);
+  const fullSpan = Math.max(24, fullEndS - fullStartS);
+  const maxHalfPeriod = Math.min(52, Math.max(32, fullSpan / 1.65));
+  const minHalfPeriod = Math.min(maxHalfPeriod, 44);
+  const halfPeriodM =
+    maxHalfPeriod > minHalfPeriod ? rng.nextRange(minHalfPeriod, maxHalfPeriod) : maxHalfPeriod;
+  const quarterPeriodM = halfPeriodM * 0.5;
+  const midS = 0.5 * (fullStartS + fullEndS);
+  const startSign: -1 | 1 = rng.nextBool(0.5) ? 1 : -1;
+  const startsOnWall = rng.nextBool(0.5);
+  const maxJitter = Math.max(0, Math.min(2.5, (fullSpan - 3 * quarterPeriodM) * 0.4));
+  const firstStationS =
+    midS - 1.5 * quarterPeriodM + (maxJitter > 0 ? rng.nextRange(-maxJitter, maxJitter) : 0);
+  const phaseOriginS = startsOnWall ? firstStationS - quarterPeriodM : firstStationS;
+  const amplitudeFrac = rng.nextRange(0.64, 0.72);
+
+  out.startS = startS;
+  out.endS = endS;
+  out.fullStartS = fullStartS;
+  out.fullEndS = fullEndS;
+  out.halfPeriodM = halfPeriodM;
+  out.quarterPeriodM = quarterPeriodM;
+  out.firstStationS = firstStationS;
+  out.phaseOriginS = phaseOriginS;
+  out.startSign = startSign;
+  out.startsOnWall = startsOnWall;
+  out.amplitudeFrac = amplitudeFrac;
+  return out;
+}
+
+/**
+ * Evaluates the lateral weaving offset (meters) across an ordinary halfpipe bowl at arc-length `s`.
+ */
+export function evaluateHalfpipeWeaveX(
+  path: Readonly<HalfpipeWeavePathOut>,
+  s: number,
+  hw: number,
+): number {
+  const framing = computeHalfpipeFraming(hw, HALFPIPE_WEAVE_FRAMING_SCRATCH);
+  const phase = ((s - path.phaseOriginS) / path.halfPeriodM) * Math.PI;
+  const rawX = path.startSign * Math.sin(phase) * (path.amplitudeFrac * framing.pipeOuterX);
+  const edgeLimit = Math.max(framing.floorHalfW + 1.0, framing.pipeOuterX - 1.35);
+  return clamp(rawX, -edgeLimit, edgeLimit);
+}
+
+/**
+ * Returns the lateral third lane (`-1` left, `0` center, `+1` right) at quarter-period station `stationIdx`.
+ */
+export function getHalfpipeWeaveStationLane(
+  path: Readonly<HalfpipeWeavePathOut>,
+  stationIdx: number,
+): -1 | 0 | 1 {
+  const quarterIdx = (path.startsOnWall ? 1 : 0) + stationIdx;
+  const mod = ((quarterIdx % 4) + 4) % 4;
+  if (mod === 0 || mod === 2) return 0;
+  if (mod === 1) return path.startSign;
+  return (path.startSign === 1 ? -1 : 1);
+}
 const SAFE_CURVATURE_RATIO = 0.395;
 const COARSE_STRIDE = 8;
 const AVOID_EVAL_STEP_M = 6;

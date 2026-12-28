@@ -1138,7 +1138,9 @@ export class CollisionSystem {
       if (cdx * cdx + cdz * cdz > maxR * maxR) continue;
       const lY = gates.leftPosY[i]!;
       const rY = gates.rightPosY[i]!;
-      if (sy < Math.min(lY, rY) - 1.5 || sy > Math.max(lY, rY) + 5.5) continue;
+      const minGateY = Math.min(gy, lY, rY);
+      const maxGateY = Math.max(gy, lY, rY);
+      if (sy < minGateY - 1.5 || sy > maxGateY + 5.5) continue;
 
       const yaw = gates.yawRad[i]!;
       const fwdX = -Math.sin(yaw);

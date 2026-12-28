@@ -77,6 +77,7 @@ import {
   computeSlalomWindStrength,
   createCopingMarkerModelAsset,
   createSlalomGateAssets,
+  SLALOM_POLE_OUTWARD_LEAN_RAD,
   type CopingMarkerModelAsset,
   type SlalomGateAssets,
 } from './models/slalomGateModel';
@@ -1521,6 +1522,7 @@ export class InstancePools {
         slalomGates.rightPosY[i]! * (0.97 * k) +
         slalomGates.yawRad[i]! * (1.37 * k) +
         slalomGates.halfWidth[i]! * (1.91 * k) +
+        (slalomGates.tiltRad[i] ?? 0) * (3.17 * k) +
         slalomGates.markerStyle[i]! * (11.3 * k) +
         slalomGates.passed[i]! * (17.3 * k) +
         (slalomGates.segmentIds[i] ?? 0) * (2.51 * k);
@@ -1547,6 +1549,10 @@ export class InstancePools {
         const rightY = slalomGates.rightPosY[i]!;
         const yaw = slalomGates.yawRad[i]!;
         const halfW = slalomGates.halfWidth[i]!;
+        const tiltRad = slalomGates.tiltRad[i] ?? 0;
+        const hasTilt = Math.abs(tiltRad) > 1e-4;
+        const leftRoll = hasTilt ? tiltRad - SLALOM_POLE_OUTWARD_LEAN_RAD : 0;
+        const rightRoll = hasTilt ? -tiltRad - SLALOM_POLE_OUTWARD_LEAN_RAD : 0;
         const isCopingMarker = slalomGates.markerStyle[i] === 1;
         const pool = isCopingMarker ? copingPool : slalomPool;
         const rightX = Math.cos(yaw);
@@ -1571,7 +1577,7 @@ export class InstancePools {
         // Left post (+X pennant points inward toward gate center)
         if (pool.count < pool.capacity) {
           _pos.set(gx - rightX * halfW, leftY, gz - rightZ * halfW);
-          _euler.set(0, yaw, 0, 'YXZ');
+          _euler.set(0, yaw, leftRoll, 'YXZ');
           _quat.setFromEuler(_euler);
           _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
@@ -1584,7 +1590,7 @@ export class InstancePools {
         // Right post (rotated PI so +X pennant mirrors inward toward gate center)
         if (pool.count < pool.capacity) {
           _pos.set(gx + rightX * halfW, rightY, gz + rightZ * halfW);
-          _euler.set(0, yaw + Math.PI, 0, 'YXZ');
+          _euler.set(0, yaw + Math.PI, rightRoll, 'YXZ');
           _quat.setFromEuler(_euler);
           _scale.setScalar(1);
           _mat4.compose(_pos, _quat, _scale);
