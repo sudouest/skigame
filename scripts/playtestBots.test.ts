@@ -437,6 +437,90 @@ describe('Monotonic skill separation, Risk-vs-Safe EV, dynamic stage ranking, an
     expect(kinds.has('non_finite')).toBe(true);
   });
 
+  it('avoids false tight_clock on all-crevasse failures and catches partial-timeout seeds', () => {
+    // 1. All-crevasse failure (0 timeouts) must NOT emit tight_clock or impossible_clock
+    const crevasseOnly: PlaytestRunMetrics[] = [
+      makeSyntheticRun({
+        personaId: 'expert',
+        levelNumber: 8,
+        seed: 1001,
+        completed: false,
+        failureReason: 'crevasse',
+        clockMarginSec: 24.0,
+      }),
+      makeSyntheticRun({
+        personaId: 'average',
+        levelNumber: 8,
+        seed: 1001,
+        completed: false,
+        failureReason: 'crevasse',
+        clockMarginSec: 19.0,
+      }),
+    ];
+    const crevasseFlags = detectPlaytestFlags(crevasseOnly, evaluateSkillSeparation(crevasseOnly));
+    expect(
+      crevasseFlags.filter((f) => f.kind === 'tight_clock' || f.kind === 'impossible_clock'),
+    ).toEqual([]);
+
+    // 2. Partial timeouts (even when completed seed has generous margin >= 5s) MUST emit tight_clock
+    const partialTimeouts: PlaytestRunMetrics[] = [
+      makeSyntheticRun({
+        personaId: 'expert',
+        levelNumber: 11,
+        seed: 1001,
+        completed: false,
+        failureReason: 'timeout',
+        clockMarginSec: 0,
+      }),
+      makeSyntheticRun({
+        personaId: 'expert',
+        levelNumber: 11,
+        seed: 1102,
+        completed: false,
+        failureReason: 'timeout',
+        clockMarginSec: 0,
+      }),
+      makeSyntheticRun({
+        personaId: 'expert',
+        levelNumber: 11,
+        seed: 1203,
+        completed: true,
+        failureReason: 'none',
+        clockMarginSec: 14.0,
+      }),
+      makeSyntheticRun({
+        personaId: 'average',
+        levelNumber: 11,
+        seed: 1001,
+        completed: false,
+        failureReason: 'timeout',
+        clockMarginSec: 0,
+      }),
+      makeSyntheticRun({
+        personaId: 'average',
+        levelNumber: 11,
+        seed: 1102,
+        completed: true,
+        failureReason: 'none',
+        clockMarginSec: 9.5,
+      }),
+    ];
+    const partialFlags = detectPlaytestFlags(
+      partialTimeouts,
+      evaluateSkillSeparation(partialTimeouts),
+    );
+    const expertTight = partialFlags.find(
+      (f) => f.kind === 'tight_clock' && f.personaId === 'expert' && f.levelNumber === 11,
+    );
+    const avgTight = partialFlags.find(
+      (f) => f.kind === 'tight_clock' && f.personaId === 'average' && f.levelNumber === 11,
+    );
+    expect(expertTight).toBeDefined();
+    expect(expertTight?.message).toContain('2/3 timeouts');
+    expect(avgTight).toBeDefined();
+    expect(avgTight?.message).toContain('1/2 timeouts');
+  });
+
   it('ranks stages dynamically from STAGE_ORDER and routes fork policies accurately', () => {
     const firstStage = STAGE_ORDER[0]!;
     const lastStage = STAGE_ORDER[STAGE_ORDER.length - 1]!;

@@ -1102,13 +1102,14 @@ function checkMonotonicityForScope(
   levelNumber: number | null,
   outAnomalies: SkillSeparationAnomaly[],
 ): void {
-  const eps = 1e-6;
+  const compEps = 1e-6;
+  const wipeEps = 0.01;
   const novice = statsByPersona.novice;
   const average = statsByPersona.average;
   const expert = statsByPersona.expert;
   const scopeTag = scope === 'level' && levelNumber !== null ? `L${levelNumber}` : 'overall';
 
-  if (expert && average && expert.completionRate + eps < average.completionRate) {
+  if (expert && average && expert.completionRate + compEps < average.completionRate) {
     outAnomalies.push({
       scope,
       levelNumber,
@@ -1116,7 +1117,7 @@ function checkMonotonicityForScope(
       message: `${scopeTag}: completion(expert=${(expert.completionRate * 100).toFixed(1)}%) < average(${(average.completionRate * 100).toFixed(1)}%)`,
     });
   }
-  if (average && novice && average.completionRate + eps < novice.completionRate) {
+  if (average && novice && average.completionRate + compEps < novice.completionRate) {
     outAnomalies.push({
       scope,
       levelNumber,
@@ -1128,7 +1129,7 @@ function checkMonotonicityForScope(
     expert &&
     novice &&
     !average &&
-    expert.completionRate + eps < novice.completionRate
+    expert.completionRate + compEps < novice.completionRate
   ) {
     outAnomalies.push({
       scope,
@@ -1137,7 +1138,7 @@ function checkMonotonicityForScope(
       message: `${scopeTag}: completion(expert=${(expert.completionRate * 100).toFixed(1)}%) < novice(${(novice.completionRate * 100).toFixed(1)}%)`,
     });
   }
-  if (novice && expert && novice.meanWipeoutsPerKm + eps < expert.meanWipeoutsPerKm) {
+  if (novice && expert && novice.meanWipeoutsPerKm + wipeEps < expert.meanWipeoutsPerKm) {
     outAnomalies.push({
       scope,
       levelNumber,
@@ -1415,7 +1416,7 @@ export function detectPlaytestFlags(
     if (expertRuns.length > 0) {
       const expAgg = aggregatePersonaRuns('expert', expertRuns);
       const expTimeouts = expertRuns.filter((r) => r.failureReason === 'timeout').length;
-      if (expAgg.completionRate === 0 && expTimeouts > 0) {
+      if (expAgg.completedCount === 0 && expTimeouts > 0) {
         flags.push({
           severity: 'error',
           kind: 'impossible_clock',
@@ -1423,7 +1424,18 @@ export function detectPlaytestFlags(
           personaId: 'expert',
           message: `L${lvl}: impossible clock margin for expert (0/${expertRuns.length} completed, ${expTimeouts} timeouts)`,
         });
-      } else if (expAgg.meanClockMarginSec < thresholds.expertTightClockMarginSec) {
+      } else if (expTimeouts > 0) {
+        flags.push({
+          severity: 'warn',
+          kind: 'tight_clock',
+          levelNumber: lvl,
+          personaId: 'expert',
+          message: `L${lvl}: tight clock margin for expert (${expTimeouts}/${expertRuns.length} timeouts, completed mean=${expAgg.meanClockMarginSec.toFixed(1)}s, min=${expAgg.minClockMarginSec.toFixed(1)}s)`,
+        });
+      } else if (
+        expAgg.completedCount > 0 &&
+        expAgg.meanClockMarginSec < thresholds.expertTightClockMarginSec
+      ) {
         flags.push({
           severity: 'warn',
           kind: 'tight_clock',
@@ -1444,8 +1456,21 @@ export function detectPlaytestFlags(
 
     if (avgRuns.length > 0) {
       const avgAgg = aggregatePersonaRuns('average', avgRuns);
-      if (
-        avgAgg.completionRate > 0 &&
+      const avgTimeouts = avgRuns.filter((r) => r.failureReason === 'timeout').length;
+      if (avgTimeouts > 0) {
+        const compDetail =
+          avgAgg.completedCount > 0
+            ? `, completed mean=${avgAgg.meanClockMarginSec.toFixed(1)}s, min=${avgAgg.minClockMarginSec.toFixed(1)}s`
+            : '';
+        flags.push({
+          severity: 'warn',
+          kind: 'tight_clock',
+          levelNumber: lvl,
+          personaId: 'average',
+          message: `L${lvl}: tight clock margin for average (${avgTimeouts}/${avgRuns.length} timeouts${compDetail})`,
+        });
+      } else if (
+        avgAgg.completedCount > 0 &&
         avgAgg.meanClockMarginSec < thresholds.averageTightClockMarginSec
       ) {
         flags.push({
@@ -1842,10 +1867,11 @@ function computePersonaControl(
     suppressTacticalDetours = true;
   }
 
-  // 2. Crevasse / rideable bridge deck alignment guard
+  // 2. Crevasse / rideable bridge deck alignment guard (active segment only so unpruned sibling forks cannot pull sideways)
   const decks = state.entities.decks;
   if (!suppressTacticalDetours && decks.count > 0) {
     for (let i = 0; i < decks.count; i++) {
+      if (decks.segmentIds[i] !== activeSeg.id) continue;
       const dx = decks.posX[i]! - obs.posX;
       const dz = decks.posZ[i]! - obs.posZ;
       const ahead = dx * fwdX + dz * fwdZ;
@@ -2368,33 +2394,49 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     let safeWipes = 0;
     let safeDrops = 0;
 
-    let currentSegIsRisky = isRiskyStageId(sim.getState().activeStageId);
     let prevGrounded = true;
     let rampCooldownTicks = 0;
+
+    const isInsideSpurBelly = (seg: TerrainSegmentView, s: number): boolean => {
+      if (!seg.isSideSpur) return false;
+      const minBellyS = Math.min(45, seg.length * 0.35);
+      const maxBellyS = Math.max(minBellyS, seg.length * 0.78);
+      return s >= minBellyS && s <= maxBellyS;
+    };
+
+    const isStateOnRiskySegment = (st: ReadonlySimState): boolean => {
+      const seg = findSegmentById(st, st.surfaceSample.segmentId);
+      if (seg.isSideSpur) {
+        return isInsideSpurBelly(seg, st.surfaceSample.s) || seenEnteredSpurIds.has(seg.id);
+      }
+      return isRiskyStageId(seg.stageId);
+    };
 
     sim.eventBus.on('WORLD_REBASED', (ev) => {
       delayRing.shiftOrigin(ev.deltaX, ev.deltaY, ev.deltaZ);
     });
 
     sim.eventBus.on('PLAYER_WIPEOUT', (ev) => {
+      const isRisky = isStateOnRiskySegment(sim.getState());
       if (ev.effect === 'wipeout') {
         wipeouts++;
-        if (currentSegIsRisky) riskyWipes++;
+        if (isRisky) riskyWipes++;
         else safeWipes++;
       } else {
         stumbles++;
       }
       presentsDroppedFromWipeouts += ev.presentsDropped;
-      if (currentSegIsRisky) riskyDrops += ev.presentsDropped;
+      if (isRisky) riskyDrops += ev.presentsDropped;
       else safeDrops += ev.presentsDropped;
     });
 
     sim.eventBus.on('PRESENT_PICKED_UP', (ev) => {
+      const isRisky = isStateOnRiskySegment(sim.getState());
       const tier = resolvePresentTier(ev.presentDefId);
       if (tier === 'rare' || tier === 'deluxe') {
         highTierGiftsCollected++;
       }
-      if (currentSegIsRisky) riskyPickupPts += ev.lockedPoints;
+      if (isRisky) riskyPickupPts += ev.lockedPoints;
       else safePickupPts += ev.lockedPoints;
     });
 
@@ -2520,8 +2562,6 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
         intent,
       );
 
-      const prevSkierX = pre.currSkier.posX;
-      const prevSkierZ = pre.currSkier.posZ;
       const awaitingPushOff = pre.pushOff.ready && pre.pushOff.context === 'start';
 
       sim.savePreviousPoses();
@@ -2548,7 +2588,7 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
         break;
       }
 
-      // Segment classification (risky = intense stage OR side spur)
+      // Segment classification (risky = intense stage OR genuinely entered side spur belly)
       const activeSeg = findSegmentById(post, post.surfaceSample.segmentId);
       if (!activeSeg.isSideSpur && !seenMainSegIds.has(activeSeg.id)) {
         seenMainSegIds.add(activeSeg.id);
@@ -2561,24 +2601,20 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
       }
       if (activeSeg.isSideSpur) {
         seenAvailableSpurIds.add(activeSeg.id);
-        // Count as genuinely entered when inside the separated spur belly (past overlap mouth)
-        const minBellyS = Math.min(45, activeSeg.length * 0.35);
-        const maxBellyS = Math.max(minBellyS, activeSeg.length * 0.78);
-        if (post.surfaceSample.s >= minBellyS && post.surfaceSample.s <= maxBellyS) {
+        if (isInsideSpurBelly(activeSeg, post.surfaceSample.s)) {
           seenEnteredSpurIds.add(activeSeg.id);
         }
       }
-      currentSegIsRisky =
-        Boolean(activeSeg.isSideSpur) || isRiskyStageId(activeSeg.stageId);
+      const stepIsRisky = isStateOnRiskySegment(post);
       if (!activeSeg.isGoalStage) {
-        if (currentSegIsRisky) visitedRiskySegIds.add(activeSeg.id);
+        if (stepIsRisky) visitedRiskySegIds.add(activeSeg.id);
         else visitedSafeSegIds.add(activeSeg.id);
       }
 
       const deltaDist = Math.max(0, post.distanceM - prevDistM);
       prevDistM = post.distanceM;
       if (!post.campaign.inGoalStage) {
-        if (currentSegIsRisky) riskyDist += deltaDist;
+        if (stepIsRisky) riskyDist += deltaDist;
         else safeDist += deltaDist;
       }
 
@@ -2611,7 +2647,8 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
           const rx = ramps.posX[r]!;
           const rz = ramps.posZ[r]!;
           const hitR = Math.max(ramps.width[r]!, ramps.length[r]!) * 0.75 + 2.5;
-          const dPrev = Math.hypot(prevSkierX - rx, prevSkierZ - rz);
+          // Use post.prevSkier (shifted identically with currSkier across WORLD_REBASED)
+          const dPrev = Math.hypot(post.prevSkier.posX - rx, post.prevSkier.posZ - rz);
           const dCurr = Math.hypot(post.currSkier.posX - rx, post.currSkier.posZ - rz);
           if (Math.min(dPrev, dCurr) <= hitR) {
             rampsHit++;
