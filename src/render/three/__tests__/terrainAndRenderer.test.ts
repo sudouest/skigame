@@ -2014,23 +2014,29 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v13 shading + 4-tap PCF + 64x64 noise LUT + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v13');
+    // Fragment morph-band seam blending + high-craft storybook cel snow v14 shading + 4-tap PCF + 64x64 noise LUT + mediump FP16 math + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v14');
     expect(expandedFrag).toContain('#define getShadow _threeGetShadow');
     expect(expandedFrag).toContain('#undef getShadow');
     expect(expandedFrag).toContain('vec2 texelPos = shadowCoord.xy * shadowMapSize - 0.5;');
     expect(expandedFrag).toContain('shadow = mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );');
-    expect(expandedFrag).toContain('uniform sampler2D uNoiseLutTex;');
+    expect(expandedFrag).toContain('uniform mediump sampler2D uNoiseLutTex;');
     expect(expandedFrag).toContain('texelFetch(uNoiseLutTex, ivec2(i) & 63, 0)');
     expect(expandedFrag).not.toContain('float terrainHash21(');
+    expect(expandedFrag).toContain('mediump float terrainNoiseVal(vec2 uv)');
+    expect(expandedFrag).toContain('mediump vec3 terrainNoiseGrad(vec2 uv)');
+    expect(expandedFrag).toContain('mediump vec3 snowCol = albSample.rgb;');
+    expect(expandedFrag).toContain('mediump vec3 lambertDiffuse = material.diffuseColor * RECIPROCAL_PI;');
+    expect(expandedFrag).toContain('highp float viewDist;');
+    expect(expandedFrag).toContain('highp vec2 pWorld;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
-    expect(expandedFrag).toContain('if (vMorph > 0.001 && fragLod < 4)');
-    expect(expandedFrag).toContain('uniform vec3 uShadowSnowTint;');
-    expect(expandedFrag).toContain('uniform vec3 uSkyTopColor;');
-    expect(expandedFrag).toContain('uniform vec3 uCliffColor;');
-    expect(expandedFrag).toContain('uniform float uNightProgress;');
+    expect(expandedFrag).toContain('if (morphW > 0.001 && fragLod < 4)');
+    expect(expandedFrag).toContain('uniform mediump vec3 uShadowSnowTint;');
+    expect(expandedFrag).toContain('uniform mediump vec3 uSkyTopColor;');
+    expect(expandedFrag).toContain('uniform mediump vec3 uCliffColor;');
+    expect(expandedFrag).toContain('uniform mediump float uNightProgress;');
     expect(expandedFrag).toContain('uniform vec2 uNoiseOriginModXZ;');
     expect(expandedFrag).toContain('uniform float uNoiseOriginModY;');
     expect(expandedFrag).toContain('vec3 terrainHash23Wide(vec2 cell)');
