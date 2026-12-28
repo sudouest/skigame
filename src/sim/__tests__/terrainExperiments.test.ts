@@ -411,10 +411,15 @@ describe('terrain geometry experiment spikes', () => {
     let airTicksOverGorge = 0;
     let bestMidTick = -1;
     let bestMidDist = Infinity;
+    let carriedBeforeCrevasse = -1;
+    const crevasseCorridorStartS = currSeg.spine.featureStartS - 18;
     for (let tick = 0; tick < 220; tick++) {
       sim.step(1 / 60, intent);
       const st = sim.getState();
       const s = st.surfaceSample.s;
+      if (carriedBeforeCrevasse < 0 && s >= crevasseCorridorStartS) {
+        carriedBeforeCrevasse = st.carriedCount;
+      }
       const terrainH = st.mountainField.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
       const clearance = st.currSkier.posY - terrainH;
       if (s >= 75 && s <= 95 && !st.currSkier.grounded) {
@@ -431,11 +436,12 @@ describe('terrain geometry experiment spikes', () => {
 
     const finalState = sim.getState();
     console.log(
-      `[snowBridge jump] bestMidTick=${bestMidTick}, maxAirClearance=${maxAirClearance.toFixed(2)}, carried=${finalState.carriedCount}, finalS=${finalState.surfaceSample.s.toFixed(1)}`,
+      `[snowBridge jump] bestMidTick=${bestMidTick}, maxAirClearance=${maxAirClearance.toFixed(2)}, carried=${finalState.carriedCount}, beforeCrevasse=${carriedBeforeCrevasse}, finalS=${finalState.surfaceSample.s.toFixed(1)}`,
     );
     expect(airTicksOverGorge).toBeGreaterThanOrEqual(10);
     expect(maxAirClearance).toBeGreaterThanOrEqual(10.0);
-    expect(finalState.carriedCount).toBe(0);
+    expect(carriedBeforeCrevasse).toBeGreaterThanOrEqual(0);
+    expect(finalState.carriedCount).toBe(carriedBeforeCrevasse);
     expect(finalState.surfaceSample.s).toBeGreaterThan(104);
     sim.dispose();
   });
@@ -919,7 +925,7 @@ describe('terrain geometry experiment spikes', () => {
       thirdAlignedGateCount++;
     }
     expect(copingMarkerCount).toBe(0);
-    expect(thirdAlignedGateCount).toBeGreaterThanOrEqual(1);
+    expect(thirdAlignedGateCount).toBe(1);
     expect(firstScoringGateIdx).toBeGreaterThanOrEqual(0);
 
     // 3. Zero boulders inside standalone halfpipe when creatures are enabled
@@ -1285,7 +1291,7 @@ describe('terrain geometry experiment spikes', () => {
         }
         segPipeGates++;
       }
-      expect(segPipeGates, `${label} >= 1 scoring gate`).toBeGreaterThanOrEqual(1);
+      expect(segPipeGates, `${label} === 1 scoring gate`).toBe(1);
 
       const presents = st.entities.presents;
       let leftGifts = 0;

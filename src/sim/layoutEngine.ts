@@ -770,7 +770,7 @@ export class LayoutEngine {
 
     // 2b. Mid-trail Slalom Flag Gates (trigger 6s Golden Glow on clean passage)
     if (maxHazardS > minContentS + 32) {
-      const gateSlotSpan = 58;
+      const gateSlotSpan = 116;
       const gateHalfWidth = STANDARD_SLALOM_GATE_HALF_WIDTH_M;
       for (let slotS = minContentS + 18; slotS < maxHazardS - 18; slotS += gateSlotSpan) {
         const forceOpening = segment.startDistanceM === 0 && slalomGateCount === 0 && slotS >= 36;
@@ -1318,105 +1318,60 @@ export class LayoutEngine {
       const kMin = Math.ceil((gateMinS - weavePath.phaseOriginS) / quarterM);
       const kMax = Math.floor((gateMaxS - weavePath.phaseOriginS) / quarterM);
       let curK = kMin;
-      while (curK <= kMax && slalomGateCount < 3) {
-        if (kMax - curK >= 3 && slalomGateCount <= 1) {
-          const useWallPair = spurRng.nextBool(1 / 3);
-          const curLane = getSideSpurWeaveStationLane(weavePath, curK);
-          const kA = useWallPair ? (curLane !== 0 ? curK : curK + 1) : curK;
-          const kB = useWallPair ? (curLane !== 0 ? curK + 2 : curK + 3) : curK + 3;
-          const gsA = weavePath.phaseOriginS + kA * quarterM;
-          const idxA = this.placeThirdAlignedGate(
-            spur,
-            pools,
-            gsA,
-            getSideSpurWeaveStationLane(weavePath, kA),
-            sampleSpurEffHalfW(gsA),
-            slalomGateCount & 1,
-            mountainField,
-            segSpines,
-            parentSpine,
-          );
-          if (idxA >= 0) slalomGateCount++;
-          const gsB = weavePath.phaseOriginS + kB * quarterM;
-          const idxB = this.placeThirdAlignedGate(
-            spur,
-            pools,
-            gsB,
-            getSideSpurWeaveStationLane(weavePath, kB),
-            sampleSpurEffHalfW(gsB),
-            slalomGateCount & 1,
-            mountainField,
-            segSpines,
-            parentSpine,
-          );
-          if (idxB >= 0) slalomGateCount++;
-          curK = kB + 3;
-        } else if (slalomGateCount === 2 && kMax - curK >= 2) {
-          const targetLane = (spurRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
-          let pickedK = curK;
-          const limitK = Math.min(kMax, curK + 3);
-          for (let k = curK; k <= limitK; k++) {
-            if (getSideSpurWeaveStationLane(weavePath, k) === targetLane) {
-              pickedK = k;
-              break;
-            }
+      while (curK <= kMax && slalomGateCount < 2) {
+        const targetLane = (spurRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
+        let match0 = -1;
+        let match1 = -1;
+        const limitK = Math.min(kMax, curK + 3);
+        for (let k = curK; k <= limitK; k++) {
+          if (getSideSpurWeaveStationLane(weavePath, k) === targetLane) {
+            if (match0 < 0) match0 = k;
+            else if (match1 < 0) match1 = k;
           }
-          const gs = weavePath.phaseOriginS + pickedK * quarterM;
-          const idx = this.placeThirdAlignedGate(
-            spur,
-            pools,
-            gs,
-            getSideSpurWeaveStationLane(weavePath, pickedK),
-            sampleSpurEffHalfW(gs),
-            slalomGateCount & 1,
-            mountainField,
-            segSpines,
-            parentSpine,
-          );
-          if (idx >= 0) slalomGateCount++;
-          break;
-        } else if (slalomGateCount === 0) {
-          const lane = (spurRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
-          const baseS = 0.5 * (gateMinS + gateMaxS);
-          for (let attempt = 0; attempt < 3; attempt++) {
-            const offset = attempt === 0 ? 0 : attempt === 1 ? -14 : 14;
-            const gs = clamp(baseS + offset, gateMinS, gateMaxS);
-            const idx = this.placeThirdAlignedGate(
-              spur,
-              pools,
-              gs,
-              lane,
-              sampleSpurEffHalfW(gs),
-              slalomGateCount & 1,
-              mountainField,
-              segSpines,
-              parentSpine,
-            );
-            if (idx >= 0) {
-              slalomGateCount++;
-              break;
-            }
-          }
-          break;
-        } else {
-          break;
         }
-      }
-      if (slalomGateCount === 0) {
-        const lane = (spurRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
-        const gs = 0.5 * (gateMinS + gateMaxS);
+        const pickedK =
+          match1 >= 0 && spurRng.nextBool(0.5) ? match1 : match0 >= 0 ? match0 : curK;
+        const gs = weavePath.phaseOriginS + pickedK * quarterM;
         const idx = this.placeThirdAlignedGate(
           spur,
           pools,
           gs,
-          lane,
+          getSideSpurWeaveStationLane(weavePath, pickedK),
           sampleSpurEffHalfW(gs),
           slalomGateCount & 1,
           mountainField,
           segSpines,
           parentSpine,
         );
-        if (idx >= 0) slalomGateCount++;
+        if (idx >= 0) {
+          slalomGateCount++;
+          curK = pickedK + 5;
+        } else {
+          curK = pickedK + 1;
+        }
+      }
+      if (slalomGateCount === 0) {
+        const lane = (spurRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
+        const baseS = 0.5 * (gateMinS + gateMaxS);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const offset = attempt === 0 ? 0 : attempt === 1 ? -14 : 14;
+          const gs = clamp(baseS + offset, gateMinS, gateMaxS);
+          const idx = this.placeThirdAlignedGate(
+            spur,
+            pools,
+            gs,
+            lane,
+            sampleSpurEffHalfW(gs),
+            slalomGateCount & 1,
+            mountainField,
+            segSpines,
+            parentSpine,
+          );
+          if (idx >= 0) {
+            slalomGateCount++;
+            break;
+          }
+        }
       }
     }
 
@@ -1645,46 +1600,45 @@ export class LayoutEngine {
     // 1. Deterministic weave path shared with `TrailSegment.safeX`
     const weavePath = computeHalfpipeWeavePath(segment.spine, this.halfpipeWeaveScratch);
 
-    // 2. 2x Slalom Gates placed strictly within the left, center, or right third of the bowl
-    //    (1/3 wall pair [left+right], 2/3 center+wall pair => exact 1/3 each across seeds)
+    // 2. Single 2x Slalom Gate placed strictly within the left, center, or right third of the bowl
+    //    (uniform 1/3 each across seeds)
     const fullSpan = fullEndS - fullStartS;
-    const gateCount = fullSpan >= 60 ? 2 : 1;
-    const useWallPair = gateCount === 2 && segRng.nextBool(1 / 3);
-    for (let g = 0; g < gateCount; g++) {
-      let gateS: number;
-      let lane: -1 | 0 | 1;
-      if (gateCount === 1) {
-        gateS = 0.5 * (fullStartS + fullEndS);
-        lane = (segRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
-      } else {
-        const stationIdx = useWallPair
-          ? (weavePath.startsOnWall ? 0 : 1) + g * 2
-          : g === 0
-            ? 0
-            : 3;
-        gateS = weavePath.firstStationS + stationIdx * weavePath.quarterPeriodM;
-        lane = getHalfpipeWeaveStationLane(weavePath, stationIdx);
+    const targetLane = (segRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
+    let gateS: number;
+    if (fullSpan >= 60) {
+      let match0 = -1;
+      let match1 = -1;
+      for (let k = 0; k < 4; k++) {
+        if (getHalfpipeWeaveStationLane(weavePath, k) === targetLane) {
+          if (match0 < 0) match0 = k;
+          else match1 = k;
+        }
       }
-      gateS = clamp(gateS, fullStartS + 1, fullEndS - 1);
-      segment.sampleSpineFrame(gateS, this.scratchFrame);
-      const framing = computeHalfpipeFraming(
-        this.scratchFrame.halfWidth,
-        this.halfpipeFramingScratch,
-      );
-      const idx = this.placeThirdAlignedGate(
-        segment,
-        pools,
-        gateS,
-        lane,
-        framing.pipeOuterX,
-        out.slalomGateCount & 1,
-        mountainField,
-        segSpines,
-        null,
-      );
-      if (idx >= 0) {
-        out.slalomGateCount++;
-      }
+      const pickedStation =
+        match1 >= 0 && segRng.nextBool(0.5) ? match1 : match0 >= 0 ? match0 : 0;
+      gateS = weavePath.firstStationS + pickedStation * weavePath.quarterPeriodM;
+    } else {
+      gateS = 0.5 * (fullStartS + fullEndS);
+    }
+    gateS = clamp(gateS, fullStartS + 1, fullEndS - 1);
+    segment.sampleSpineFrame(gateS, this.scratchFrame);
+    const framing = computeHalfpipeFraming(
+      this.scratchFrame.halfWidth,
+      this.halfpipeFramingScratch,
+    );
+    const idx = this.placeThirdAlignedGate(
+      segment,
+      pools,
+      gateS,
+      targetLane,
+      framing.pipeOuterX,
+      out.slalomGateCount & 1,
+      mountainField,
+      segSpines,
+      null,
+    );
+    if (idx >= 0) {
+      out.slalomGateCount++;
     }
 
     // 3. Floor-clamped patrolling bear (or fallback small boulder when creatures are disabled)
@@ -1790,7 +1744,7 @@ export class LayoutEngine {
       (overrides === null || overrides.creaturesEnabled) && bearDef !== undefined;
 
     if (creaturesAllowed) {
-      const minCandS = Math.min(primaryS, fullStartS + 10);
+      const minCandS = Math.min(primaryS, fullStartS + (segment.isSideSpur ? 10 : 16));
       const maxCandS = Math.max(primaryS, fullEndS - 10);
       for (let c = 0; c < fallbackCount; c++) {
         const offsetS = c === 0 ? 0 : c === 1 ? fallbackOffset1 : fallbackOffset2;
@@ -1807,7 +1761,7 @@ export class LayoutEngine {
         const cx = this.scratchPlacement.posX;
         const cz = this.scratchPlacement.posZ;
         if (
-          !this.segmentOccupationGrid.hasOverlap(cx, cz, 4.5) &&
+          !this.segmentOccupationGrid.hasOverlap(cx, cz, 2.6) &&
           !this.isInsideSlalomClearance(cx, cz, 2.0)
         ) {
           const patrolDir: 1 | -1 = startSide > 0 ? -1 : 1;

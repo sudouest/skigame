@@ -1313,6 +1313,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
       // ZERO blue markerStyle === 1 flags spawned anywhere in the simulation
       expect(anyBlueGateCount, `${label} zero blue marker flags`).toBe(0);
       expect(spurGateCount, `${label} >= 1 third-aligned 2x gate`).toBeGreaterThanOrEqual(1);
+      expect(spurGateCount, `${label} <= 2 third-aligned 2x gates`).toBeLessThanOrEqual(2);
 
       expect(spur.landmarks, `${label} zero spur landmarks`).toHaveLength(0);
 
@@ -1569,6 +1570,7 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
         }
       }
       expect(spurGateCount, `${label} >= 1 gate`).toBeGreaterThanOrEqual(1);
+      expect(spurGateCount, `${label} <= 2 gates`).toBeLessThanOrEqual(2);
 
       const giftS: number[] = [];
       let leftCount = 0;
