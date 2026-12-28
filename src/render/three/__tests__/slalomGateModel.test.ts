@@ -114,6 +114,9 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
   it('builds watertight pennant & pole geometry with pinned rigid aFlagWave weights', () => {
     const pennant = buildSlalomPennantGeometry();
     const pole = buildSlalomPoleGeometry('TestSlalomPole');
+    expect((pole.getAttribute('position') as THREE.BufferAttribute).count / 3).toBeLessThanOrEqual(
+      680,
+    );
 
     for (const g of [pennant, pole]) {
       const pos = g.getAttribute('position') as THREE.BufferAttribute;
@@ -610,6 +613,7 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     // 2. Verify sleek geometry bounds (~1.65–1.85 m tall), finite attributes, and pinned aFlagWave
     const copingGeo = buildCopingMarkerPoleGeometry('TestCopingMarkerPole');
     const pos = copingGeo.getAttribute('position') as THREE.BufferAttribute;
+    expect(pos.count / 3).toBeLessThanOrEqual(580);
     const norm = copingGeo.getAttribute('normal') as THREE.BufferAttribute;
     const uv = copingGeo.getAttribute('uv') as THREE.BufferAttribute;
     const smooth = copingGeo.getAttribute('aSmoothNormal') as THREE.BufferAttribute;

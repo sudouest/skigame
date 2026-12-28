@@ -988,8 +988,8 @@ export function buildSlalomPennantGeometry(
   thicknessM = 0.064,
   rootLeanRad = 0,
 ): THREE.BufferGeometry {
-  const uSegs = 20;
-  const vSegs = 4;
+  const uSegs = 8;
+  const vSegs = 2;
   const stride = vSegs + 1;
   const vertCount = (uSegs + 1) * stride;
 
@@ -1191,9 +1191,7 @@ function attachPennantFlagWave(
 }
 
 function makePoleRingGeometry(radius: number, tube: number): THREE.BufferGeometry {
-  const geo = new THREE.TorusGeometry(radius, tube, 8, 14);
-  geo.rotateX(Math.PI * 0.5);
-  return geo;
+  return new THREE.CylinderGeometry(radius + tube, radius + tube, tube * 2, 8, 1, false);
 }
 
 /**
@@ -1225,9 +1223,6 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
 
   const snowCrownPos = poleAxisPos(3.31, -0.015, 0);
   const snowOuterLipPos = poleAxisPos(3.25, -0.108, 0);
-  const snowInnerCheekPos = poleAxisPos(3.26, 0.088, 0);
-  const snowFrontCheekPos = poleAxisPos(3.27, -0.02, 0.082);
-  const snowBackCheekPos = poleAxisPos(3.27, -0.02, -0.082);
 
   const pennantGeo = buildSlalomPennantGeometry(
     SLALOM_PENNANT_LENGTH_M,
@@ -1242,7 +1237,7 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
   const rigidParts: TexturedGeometryPart<SlalomGateTileName>[] = [
     // Fixed buried pole stub grounded below snowline (stays planted when upper pole bends)
     {
-      geometry: new THREE.CylinderGeometry(radiusAtS(sStubTop), rBot, stubLen, 12, 1, false),
+      geometry: new THREE.CylinderGeometry(radiusAtS(sStubTop), rBot, stubLen, 8, 1, false),
       tile: 'woodPost',
       groupTiles: { 0: 'woodPost', 1: 'woodFinial', 2: 'woodFinial' },
       ...stubCenter,
@@ -1250,81 +1245,41 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
     },
     // Sculpted organic base snowdrift mound (level on ground at y = 0, symmetric in Z)
     {
-      geometry: new THREE.CylinderGeometry(0.38, 0.44, 0.34, 10),
+      geometry: new THREE.CylinderGeometry(0.38, 0.44, 0.34, 8, 1, true),
       tile: 'snowCap',
       tx: 0,
       ty: -0.15,
       tz: 0,
     },
     {
-      geometry: new THREE.SphereGeometry(0.29, 10, 7),
+      geometry: new THREE.SphereGeometry(0.31, 7, 4),
       tile: 'snowCap',
-      tx: 0.02,
-      ty: 0.08,
+      tx: 0.0,
+      ty: 0.06,
+      tz: 0,
+      sx: 1.32,
+      sy: 0.68,
+      sz: 1.24,
+    },
+    {
+      geometry: new THREE.SphereGeometry(0.24, 6, 4),
+      tile: 'snowCap',
+      tx: -0.28,
+      ty: 0.03,
       tz: 0,
       sx: 1.25,
-      sy: 0.68,
-      sz: 1.15,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.24, 9, 6),
-      tile: 'snowCap',
-      tx: -0.26,
-      ty: 0.05,
-      tz: 0,
-      sx: 1.15,
       sy: 0.56,
-      sz: 1.0,
+      sz: 1.05,
     },
     {
-      geometry: new THREE.SphereGeometry(0.23, 9, 6),
+      geometry: new THREE.SphereGeometry(0.23, 6, 4),
       tile: 'snowCap',
-      tx: 0.25,
-      ty: 0.04,
+      tx: 0.26,
+      ty: 0.02,
       tz: 0,
-      sx: 1.12,
+      sx: 1.2,
       sy: 0.54,
-      sz: 0.96,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.18, 8, 6),
-      tile: 'snowCap',
-      tx: -0.44,
-      ty: 0.0,
-      tz: 0,
-      sx: 1.0,
-      sy: 0.42,
-      sz: 0.88,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.17, 8, 6),
-      tile: 'snowCap',
-      tx: 0.41,
-      ty: -0.01,
-      tz: 0,
-      sx: 0.98,
-      sy: 0.4,
-      sz: 0.86,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.22, 9, 6),
-      tile: 'snowCap',
-      tx: -0.04,
-      ty: 0.04,
-      tz: 0.22,
-      sx: 1.18,
-      sy: 0.52,
-      sz: 0.92,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.22, 9, 6),
-      tile: 'snowCap',
-      tx: -0.04,
-      ty: 0.04,
-      tz: -0.22,
-      sx: 1.18,
-      sy: 0.52,
-      sz: 0.92,
+      sz: 1.0,
     },
   ];
   let rigidPartVerts = 0;
@@ -1336,7 +1291,7 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
   const flexParts: TexturedGeometryPart<SlalomGateTileName>[] = [
     // 1. Flexible upper tapered round wooden pole shaft above hinge
     {
-      geometry: new THREE.CylinderGeometry(rTop, radiusAtS(sFlexBot), flexShaftLen, 12, 1, false),
+      geometry: new THREE.CylinderGeometry(rTop, radiusAtS(sFlexBot), flexShaftLen, 8, 1, false),
       tile: 'woodPost',
       groupTiles: { 0: 'woodPost', 1: 'woodFinial', 2: 'woodFinial' },
       ...flexShaftCenter,
@@ -1344,17 +1299,17 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
     },
     // 2. Lower decorative double gold-band sleeve
     {
-      geometry: new THREE.CylinderGeometry(0.15, 0.152, 0.2, 12, 1, false),
+      geometry: new THREE.CylinderGeometry(0.15, 0.152, 0.2, 8, 1, true),
       tile: 'woodTrim',
-      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      groupTiles: { 0: 'woodTrim' },
       ...lowerTrimPos,
       rz: lean,
     },
     // 3. Mid decorative double gold-band sleeve
     {
-      geometry: new THREE.CylinderGeometry(0.141, 0.143, 0.22, 12, 1, false),
+      geometry: new THREE.CylinderGeometry(0.141, 0.143, 0.22, 8, 1, true),
       tile: 'woodTrim',
-      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      groupTiles: { 0: 'woodTrim' },
       ...midTrimPos,
       rz: lean,
     },
@@ -1373,9 +1328,9 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
       rz: lean,
     },
     {
-      geometry: new THREE.CylinderGeometry(0.133, 0.134, 0.1, 12, 1, false),
+      geometry: new THREE.CylinderGeometry(0.133, 0.134, 0.1, 8, 1, true),
       tile: 'woodTrim',
-      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      groupTiles: { 0: 'woodTrim' },
       ...upperTrimPos,
       rz: lean,
     },
@@ -1387,13 +1342,13 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
     },
     // 6. Turned finial neck & plump ball finial
     {
-      geometry: new THREE.CylinderGeometry(0.088, 0.104, 0.1, 10, 1, false),
+      geometry: new THREE.CylinderGeometry(0.088, 0.104, 0.1, 8, 1, true),
       tile: 'woodFinial',
       ...finialNeckPos,
       rz: lean,
     },
     {
-      geometry: new THREE.SphereGeometry(0.156, 12, 10),
+      geometry: new THREE.SphereGeometry(0.156, 8, 5),
       tile: 'woodFinial',
       ...finialBallPos,
       rz: lean,
@@ -1401,49 +1356,22 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
     },
     // 7. Sculpted puffy snow cap draped on finial ball (symmetric in Z)
     {
-      geometry: new THREE.SphereGeometry(0.136, 10, 8),
+      geometry: new THREE.SphereGeometry(0.148, 7, 4),
       tile: 'snowCap',
       ...snowCrownPos,
       rz: lean,
-      sx: 1.08,
-      sy: 0.62,
-      sz: 0.96,
+      sx: 1.18,
+      sy: 0.66,
+      sz: 1.1,
     },
     {
-      geometry: new THREE.SphereGeometry(0.088, 8, 6),
+      geometry: new THREE.SphereGeometry(0.095, 6, 4),
       tile: 'snowCap',
       ...snowOuterLipPos,
       rz: lean,
-      sx: 0.95,
+      sx: 1.0,
       sy: 0.72,
-      sz: 0.88,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.08, 8, 6),
-      tile: 'snowCap',
-      ...snowInnerCheekPos,
-      rz: lean,
-      sx: 0.92,
-      sy: 0.68,
-      sz: 0.86,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.084, 8, 6),
-      tile: 'snowCap',
-      ...snowFrontCheekPos,
-      rz: lean,
-      sx: 0.96,
-      sy: 0.64,
-      sz: 0.88,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.084, 8, 6),
-      tile: 'snowCap',
-      ...snowBackCheekPos,
-      rz: lean,
-      sx: 0.96,
-      sy: 0.64,
-      sz: 0.88,
+      sz: 0.96,
     },
     // 9. Wavy triangular crimson-and-gold smiling-sun pennant LAST so its vertices occupy the exact tail for aFlagWave
     {
@@ -1494,7 +1422,7 @@ export function buildCopingMarkerPoleGeometry(
   const parts: TexturedGeometryPart<SlalomGateTileName>[] = [
     // 1. Sleek tapered timber shaft grounded cleanly below coping snowline
     {
-      geometry: new THREE.CylinderGeometry(rTop, rBot, shaftLen, 10, 1, false),
+      geometry: new THREE.CylinderGeometry(rTop, rBot, shaftLen, 8, 1, false),
       tile: 'woodPost',
       groupTiles: { 0: 'woodPost', 1: 'woodFinial', 2: 'woodFinial' },
       ...axis(shaftMidS),
@@ -1502,16 +1430,16 @@ export function buildCopingMarkerPoleGeometry(
     },
     // 2. Lower & mid gold trim sleeves + crisp carved collar ring
     {
-      geometry: new THREE.CylinderGeometry(0.083, 0.085, 0.13, 10, 1, false),
+      geometry: new THREE.CylinderGeometry(0.083, 0.085, 0.13, 8, 1, true),
       tile: 'woodTrim',
-      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      groupTiles: { 0: 'woodTrim' },
       ...axis(0.32),
       rz: lean,
     },
     {
-      geometry: new THREE.CylinderGeometry(0.077, 0.079, 0.14, 10, 1, false),
+      geometry: new THREE.CylinderGeometry(0.077, 0.079, 0.14, 8, 1, true),
       tile: 'woodTrim',
-      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      groupTiles: { 0: 'woodTrim' },
       ...axis(0.84),
       rz: lean,
     },
@@ -1529,72 +1457,54 @@ export function buildCopingMarkerPoleGeometry(
       rz: lean,
     },
     {
-      geometry: new THREE.CylinderGeometry(0.074, 0.075, 0.07, 10, 1, false),
+      geometry: new THREE.CylinderGeometry(0.074, 0.075, 0.07, 8, 1, true),
       tile: 'woodTrim',
-      groupTiles: { 0: 'woodTrim', 1: 'woodFinial', 2: 'woodFinial' },
+      groupTiles: { 0: 'woodTrim' },
       ...axis(1.54),
       rz: lean,
     },
     {
-      geometry: new THREE.CylinderGeometry(0.052, 0.062, 0.07, 10, 1, false),
+      geometry: new THREE.CylinderGeometry(0.052, 0.062, 0.07, 8, 1, true),
       tile: 'woodFinial',
       ...axis(1.6),
       rz: lean,
     },
     {
-      geometry: new THREE.SphereGeometry(0.088, 10, 8),
+      geometry: new THREE.SphereGeometry(0.088, 8, 5),
       tile: 'woodFinial',
       ...axis(1.69),
       rz: lean,
       sy: 0.96,
     },
     {
-      geometry: new THREE.SphereGeometry(0.076, 8, 6),
+      geometry: new THREE.SphereGeometry(0.084, 7, 4),
       tile: 'snowCap',
       ...axis(1.755, -0.008, 0),
       rz: lean,
-      sx: 1.06,
-      sy: 0.58,
-      sz: 0.96,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.05, 7, 5),
-      tile: 'snowCap',
-      ...axis(1.72, -0.058, 0),
-      rz: lean,
-      sx: 0.92,
-      sy: 0.66,
-      sz: 0.86,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.048, 7, 5),
-      tile: 'snowCap',
-      ...axis(1.725, 0.052, 0),
-      rz: lean,
-      sx: 0.9,
-      sy: 0.64,
-      sz: 0.86,
+      sx: 1.15,
+      sy: 0.62,
+      sz: 1.06,
     },
     // 4. Compact organic base snow collar seated cleanly on the halfpipe coping lip
     {
-      geometry: new THREE.CylinderGeometry(0.22, 0.27, 0.24, 10),
+      geometry: new THREE.CylinderGeometry(0.22, 0.27, 0.24, 8, 1, true),
       tile: 'snowCap',
       tx: 0,
       ty: -0.1,
       tz: 0,
     },
     {
-      geometry: new THREE.SphereGeometry(0.17, 9, 6),
+      geometry: new THREE.SphereGeometry(0.18, 7, 4),
       tile: 'snowCap',
       tx: 0.01,
       ty: 0.05,
       tz: 0,
-      sx: 1.2,
+      sx: 1.24,
       sy: 0.62,
-      sz: 1.1,
+      sz: 1.14,
     },
     {
-      geometry: new THREE.SphereGeometry(0.135, 8, 6),
+      geometry: new THREE.SphereGeometry(0.135, 6, 4),
       tile: 'snowCap',
       tx: -0.15,
       ty: 0.025,
@@ -1604,7 +1514,7 @@ export function buildCopingMarkerPoleGeometry(
       sz: 0.96,
     },
     {
-      geometry: new THREE.SphereGeometry(0.13, 8, 6),
+      geometry: new THREE.SphereGeometry(0.13, 6, 4),
       tile: 'snowCap',
       tx: 0.14,
       ty: 0.02,
@@ -1612,26 +1522,6 @@ export function buildCopingMarkerPoleGeometry(
       sx: 1.1,
       sy: 0.5,
       sz: 0.94,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.125, 8, 6),
-      tile: 'snowCap',
-      tx: -0.02,
-      ty: 0.02,
-      tz: 0.13,
-      sx: 1.12,
-      sy: 0.48,
-      sz: 0.9,
-    },
-    {
-      geometry: new THREE.SphereGeometry(0.125, 8, 6),
-      tile: 'snowCap',
-      tx: -0.02,
-      ty: 0.02,
-      tz: -0.13,
-      sx: 1.12,
-      sy: 0.48,
-      sz: 0.9,
     },
     // 5. Cobalt-blue & warm-gold alpine boundary pennant LAST for exact tail aFlagWave alignment
     {

@@ -675,8 +675,8 @@
   position: absolute;
   top: max(68px, calc(env(safe-area-inset-top) + 58px));
   right: max(12px, env(safe-area-inset-right));
-  width: min(290px, calc(100% - 24px));
-  background: var(--sg-paper);
+  width: min(278px, calc(100% - 24px));
+  background: rgba(247, 238, 219, 0.92);
   color: var(--sg-ink);
   border: var(--sg-border);
   border-radius: 14px;
@@ -687,7 +687,8 @@
   box-shadow: var(--sg-shadow-modal);
   font-variant-numeric: tabular-nums;
   box-sizing: border-box;
-  z-index: 5;
+  pointer-events: none;
+  z-index: 25;
 }
 
 .sg-tele-title {

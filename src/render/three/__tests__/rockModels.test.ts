@@ -350,6 +350,9 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
       const snowyStats = assertValidRockGeometry(variant.snowy, archetype, true);
       expect(snowyStats.vertCount).toBeGreaterThan(bareStats.vertCount);
     }
+    expect(assets.variants.rounded_stones.snowy.getAttribute('position').count / 3).toBeLessThanOrEqual(260);
+    expect(assets.variants.conical_cluster.snowy.getAttribute('position').count / 3).toBeLessThanOrEqual(280);
+    expect(assets.variants.shard_cluster.snowy.getAttribute('position').count / 3).toBeLessThanOrEqual(220);
 
     // Distinct concept-art height ordering: Spiky Shard tallest, Flat Ledge lowest
     const hSpiky = ROCK_ARCHETYPE_METRICS.spiky_shard.canonicalHeight;
@@ -601,7 +604,7 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
     ) as THREE.InstancedMesh;
     expect(staticBbMesh.count).toBe(offPisteBillboards);
 
-    const getPoolCounts = (): Map<string, number> => {
+    const getOnPistePoolCounts = (): Map<string, number> => {
       const m = new Map<string, number>();
       for (const archetype of ROCK_ARCHETYPES) {
         for (const snowState of ['bare', 'snowy'] as const) {
@@ -617,8 +620,33 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
       }
       return m;
     };
+    const getOffPistePoolCounts = (): Map<string, number> => {
+      const m = new Map<string, number>();
+      for (const archetype of ROCK_ARCHETYPES) {
+        for (const snowState of ['bare', 'snowy'] as const) {
+          const key = `RockPool_${archetype}_${snowState}`;
+          const mesh = pools.rootGroup.getObjectByName(`OffPiste${key}`) as THREE.InstancedMesh;
+          const outline = pools.rootGroup.getObjectByName(`OffPiste${key}_Outline`) as THREE.InstancedMesh;
+          expect(outline.count).toBeLessThanOrEqual(mesh.count);
+          expect(mesh.castShadow).toBe(false);
+          expect(mesh.frustumCulled).toBe(false);
+          expect(outline.castShadow).toBe(false);
+          m.set(key, mesh.count);
+        }
+      }
+      return m;
+    };
+    const getPoolCounts = (): Map<string, number> => {
+      const onPiste = getOnPistePoolCounts();
+      const offPiste = getOffPistePoolCounts();
+      const m = new Map<string, number>();
+      for (const [k, v] of onPiste) {
+        m.set(k, v + offPiste.get(k)!);
+      }
+      return m;
+    };
 
-    const staticOnlyCounts = getPoolCounts();
+    const staticOnlyCounts = getOffPistePoolCounts();
     let sumStatic = 0;
     let sumStaticSpiky = 0;
     for (const [k, c] of staticOnlyCounts) {
@@ -629,6 +657,7 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
     }
     expect(sumStatic).toBe(offPisteRocksTotal);
     expect(sumStaticSpiky).toBe(0);
+    for (const c of getOnPistePoolCounts().values()) expect(c).toBe(0);
     expect(MAX_ROCKS_PER_VARIANT).toBeGreaterThan(MAX_STATIC_ROCKS_PER_VARIANT);
 
     // Add 2 dynamic hazard boulders WITHOUT changing sceneryRevision -> static counts stay preserved
@@ -741,7 +770,70 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
       },
     };
     pools.sync(noHazardsState, 0.5, sameRevProvider);
-    expect(getPoolCounts().get('RockPool_large_boulder_snowy')).toBe(1);
+    const sameRevBody = pools.rootGroup.getObjectByName(
+      'OffPisteRockPool_large_boulder_snowy',
+    ) as THREE.InstancedMesh;
+    const sameRevOutline = pools.rootGroup.getObjectByName(
+      'OffPisteRockPool_large_boulder_snowy_Outline',
+    ) as THREE.InstancedMesh;
+    expect(sameRevBody.count).toBe(1);
+    expect(sameRevOutline.count).toBe(1);
+
+    // Off-piste rock outline pruning: far ahead (> 110m) and far behind (< -28m) keep body but drop outline
+    const prunedCamera = new THREE.PerspectiveCamera(60, 1.5, 0.25, 500);
+    prunedCamera.position.set(0, 4, 6);
+    prunedCamera.lookAt(0, 1, -16);
+    prunedCamera.updateMatrixWorld();
+
+    const farOffPisteProvider: SceneryProvider = {
+      sceneryRevision: sameRevProvider.sceneryRevision + 1,
+      forEachActiveScenery(visitor) {
+        visitor(0, 0, -130, {
+          kind: 'rock',
+          localX: 0,
+          localY: 0,
+          localZ: 0,
+          width: 2.2,
+          height: 1.6,
+          frame: 'alpine_rock',
+          flipX: false,
+          rockArchetype: 'large_boulder',
+          rockSnowy: true,
+          yawRad: 0.5,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+        });
+      },
+    };
+    pools.sync(noHazardsState, 0.5, farOffPisteProvider, prunedCamera);
+    expect(sameRevBody.count).toBe(1);
+    expect(sameRevOutline.count).toBe(0);
+
+    const farBehindOffPisteProvider: SceneryProvider = {
+      sceneryRevision: farOffPisteProvider.sceneryRevision + 1,
+      forEachActiveScenery(visitor) {
+        visitor(0, 0, 45, {
+          kind: 'rock',
+          localX: 0,
+          localY: 0,
+          localZ: 0,
+          width: 2.2,
+          height: 1.6,
+          frame: 'alpine_rock',
+          flipX: false,
+          rockArchetype: 'large_boulder',
+          rockSnowy: true,
+          yawRad: 0.5,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+        });
+      },
+    };
+    pools.sync(noHazardsState, 0.5, farBehindOffPisteProvider, prunedCamera);
+    expect(sameRevBody.count).toBe(1);
+    expect(sameRevOutline.count).toBe(0);
 
     // Degenerate / non-finite hazard normals and NaN yaw produce strictly finite instance matrices
     const degenerateNormalsState: ReadonlySimState = {
@@ -886,11 +978,15 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
           const mesh = pools.rootGroup.getObjectByName(
             `RockPool_${archetype}_${snowState}`,
           ) as THREE.InstancedMesh;
-          if (boulderSet.has(archetype)) boulderPoolSum += mesh.count;
-          if (spikySet.has(archetype)) spikyPoolSum += mesh.count;
-          if (archetype === 'low_shards') lowShardsCount += mesh.count;
+          const offPisteMesh = pools.rootGroup.getObjectByName(
+            `OffPisteRockPool_${archetype}_${snowState}`,
+          ) as THREE.InstancedMesh;
+          const totalCount = mesh.count + offPisteMesh.count;
+          if (boulderSet.has(archetype)) boulderPoolSum += totalCount;
+          if (spikySet.has(archetype)) spikyPoolSum += totalCount;
+          if (archetype === 'low_shards') lowShardsCount += totalCount;
           if (archetype === 'spiky_shard' || archetype === 'shard_cluster') {
-            largeSpikyCount += mesh.count;
+            largeSpikyCount += totalCount;
           }
         }
       }
@@ -1184,7 +1280,10 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
         const mesh = rPools.rootGroup.getObjectByName(
           `RockPool_${archetype}_${snowState}`,
         ) as THREE.InstancedMesh;
-        afterForkTotalRocks += mesh.count;
+        const offPisteMesh = rPools.rootGroup.getObjectByName(
+          `OffPisteRockPool_${archetype}_${snowState}`,
+        ) as THREE.InstancedMesh;
+        afterForkTotalRocks += mesh.count + offPisteMesh.count;
       }
     }
     expect(afterForkTotalRocks).toBeGreaterThan(0);

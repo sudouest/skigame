@@ -115,6 +115,10 @@ export interface ThreeRendererStats {
   readonly triangles: number;
   readonly geometries: number;
   readonly textures: number;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly pixelRatio: number;
+  readonly antialias: boolean;
   readonly activeChunks: number;
   readonly queuedChunks: number;
   readonly contextLost: boolean;
@@ -148,6 +152,7 @@ export class ThreeRenderer {
   private readonly profiler: Profiler | undefined;
   private readonly maxPixelRatio: number;
   private readonly renderer: THREE.WebGLRenderer | null;
+  private readonly antialiasEnabled: boolean;
 
   private readonly sharedMaterials: SharedToonMaterials;
   private readonly outlineMaterial: THREE.ShaderMaterial;
@@ -274,7 +279,8 @@ export class ThreeRenderer {
       this.renderer = null;
     }
 
-    const antialiasEnabled = Boolean(this.renderer?.getContextAttributes()?.antialias === true);
+    this.antialiasEnabled = Boolean(this.renderer?.getContextAttributes()?.antialias === true);
+    const antialiasEnabled = this.antialiasEnabled;
 
     // Lighting + high-res 2048x2048 texel-snapped soft directional shadow camera
     this.hemiLight = new THREE.HemisphereLight('#bce0fd', '#72a3d4', 0.85);
@@ -977,6 +983,7 @@ export class ThreeRenderer {
       camFwdZ,
       sceneryBudgetMs,
     );
+    this.profiler?.recordStreamMs(Math.max(0, this.nowMs() - clipStartMs));
 
     this.instancePools.sync(
       simState,
@@ -1012,6 +1019,10 @@ export class ThreeRenderer {
       triangles: this.renderer?.info.render.triangles ?? 0,
       geometries: this.renderer?.info.memory.geometries ?? 0,
       textures: this.renderer?.info.memory.textures ?? 0,
+      canvasWidth: this.renderer?.domElement.width ?? 0,
+      canvasHeight: this.renderer?.domElement.height ?? 0,
+      pixelRatio: this.renderer ? this.renderer.getPixelRatio() : 1,
+      antialias: this.antialiasEnabled,
       activeChunks: this.terrainClipmap.patchCount,
       queuedChunks: this.clipmapStore.pendingWorkCount + this.sceneryStreamer.queuedCellCount,
       contextLost: this.contextLost,

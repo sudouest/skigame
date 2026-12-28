@@ -563,11 +563,10 @@ function buildSpikyShard(builder: RockMeshBuilder, snowy: boolean): void {
 
   // Sharp secondary shard on right flank
   builder.emitFacetedLobe(
-    5,
+    4,
     [
-      { y: -0.32, rx: 0.25, rz: 0.22, radialWeights: [1.02, 0.9, 1.06, 0.92, 1.0] },
-      { y: 0.0, rx: 0.33, rz: 0.28, radialWeights: [1.05, 0.88, 1.06, 0.94, 1.0] },
-      { y: 0.62, rx: 0.18, rz: 0.16, offsetX: 0.03, twist: 0.18 },
+      { y: -0.3, rx: 0.25, rz: 0.22, radialWeights: [1.02, 0.9, 1.06, 0.94] },
+      { y: 0.0, rx: 0.33, rz: 0.28, radialWeights: [1.05, 0.88, 1.06, 0.94] },
     ],
     { x: 0.06, y: 1.28, z: 0.0 },
     { tx: 0.44, tz: 0.06, rz: -0.1, ry: 0.35 },
@@ -577,11 +576,10 @@ function buildSpikyShard(builder: RockMeshBuilder, snowy: boolean): void {
 
   // Front-left angular buttress lobe
   builder.emitFacetedLobe(
-    5,
+    4,
     [
       { y: -0.3, rx: 0.26, rz: 0.24 },
-      { y: 0.0, rx: 0.35, rz: 0.31, radialWeights: [1.08, 0.9, 1.02, 0.94, 1.04] },
-      { y: 0.42, rx: 0.21, rz: 0.19, offsetX: 0.04, offsetZ: -0.03 },
+      { y: 0.0, rx: 0.35, rz: 0.31, radialWeights: [1.08, 0.9, 1.02, 0.94] },
     ],
     { x: 0.08, y: 0.72, z: -0.06 },
     { tx: -0.32, tz: 0.24, ry: -0.45 },
@@ -591,11 +589,10 @@ function buildSpikyShard(builder: RockMeshBuilder, snowy: boolean): void {
 
   // Rear heel buttress for full 360-degree silhouette depth
   builder.emitFacetedLobe(
-    5,
+    4,
     [
       { y: -0.3, rx: 0.25, rz: 0.24 },
       { y: 0.0, rx: 0.32, rz: 0.3 },
-      { y: 0.48, rx: 0.18, rz: 0.17, offsetZ: 0.04 },
     ],
     { x: 0.0, y: 0.88, z: 0.08 },
     { tx: 0.04, tz: -0.34, ry: 0.7 },
@@ -606,7 +603,7 @@ function buildSpikyShard(builder: RockMeshBuilder, snowy: boolean): void {
   if (snowy) {
     // Snow saddle pillow tucked in the notch between main spire and right shard
     builder.emitFacetedPolyhedron(
-      1,
+      0,
       (x, y, z) => {
         const sy = y < 0 ? y * 0.48 : y * 0.65;
         return [x * 0.2, sy * 0.16, z * 0.18];
@@ -618,7 +615,7 @@ function buildSpikyShard(builder: RockMeshBuilder, snowy: boolean): void {
 
     // Angled frosted snow ridge cap clinging along the windward left shoulder of main spire
     builder.emitFacetedLobe(
-      5,
+      4,
       [
         { y: 0.0, rx: 0.11, rz: 0.11 },
         { y: 0.32, rx: 0.15, rz: 0.14, offsetX: 0.03 },
@@ -674,25 +671,38 @@ function buildShardCluster(builder: RockMeshBuilder, snowy: boolean): void {
 
   for (let i = 0; i < shards.length; i++) {
     const s = shards[i]!;
+    const rings: LobeRingSpec[] =
+      i === 0
+        ? [
+            { y: -0.32, rx: s.rBase * 0.82, rz: s.rBase * 0.74, twist: s.twist },
+            {
+              y: 0.0,
+              rx: s.rBase,
+              rz: s.rBase * 0.88,
+              twist: s.twist,
+              radialWeights: [1.05, 0.9, 1.06, 0.93],
+            },
+            {
+              y: s.height * 0.54,
+              rx: s.rBase * 0.56,
+              rz: s.rBase * 0.48,
+              offsetX: 0.02,
+              twist: s.twist + 0.12,
+            },
+          ]
+        : [
+            { y: -0.32, rx: s.rBase * 0.82, rz: s.rBase * 0.74, twist: s.twist },
+            {
+              y: 0.0,
+              rx: s.rBase,
+              rz: s.rBase * 0.88,
+              twist: s.twist,
+              radialWeights: [1.05, 0.9, 1.06, 0.93],
+            },
+          ];
     builder.emitFacetedLobe(
-      5,
-      [
-        { y: -0.32, rx: s.rBase * 0.82, rz: s.rBase * 0.74, twist: s.twist },
-        {
-          y: 0.0,
-          rx: s.rBase,
-          rz: s.rBase * 0.88,
-          twist: s.twist,
-          radialWeights: [1.05, 0.9, 1.06, 0.93, 1.0],
-        },
-        {
-          y: s.height * 0.54,
-          rx: s.rBase * 0.56,
-          rz: s.rBase * 0.48,
-          offsetX: 0.02,
-          twist: s.twist + 0.12,
-        },
-      ],
+      4,
+      rings,
       { x: 0.02, y: s.height, z: 0 },
       { tx: s.tx, tz: s.tz, rx: s.rx, ry: s.ry, rz: s.rz },
       'rock',
@@ -703,7 +713,7 @@ function buildShardCluster(builder: RockMeshBuilder, snowy: boolean): void {
   if (snowy) {
     // Central snow pillow nestled between the shard bases
     builder.emitFacetedPolyhedron(
-      1,
+      0,
       (x, y, z) => [x * 0.3, (y < 0 ? y * 0.45 : y * 0.7) * 0.2, z * 0.28],
       { tx: 0.0, ty: 0.26, tz: 0.06 },
       'snow',
@@ -770,25 +780,38 @@ function buildLowShards(builder: RockMeshBuilder, snowy: boolean): void {
 
   for (let i = 0; i < shards.length; i++) {
     const s = shards[i]!;
+    const rings: LobeRingSpec[] =
+      i === 0
+        ? [
+            { y: -0.28, rx: s.rBase * 0.82, rz: s.rBase * 0.74, twist: s.twist },
+            {
+              y: 0.0,
+              rx: s.rBase,
+              rz: s.rBase * 0.88,
+              twist: s.twist,
+              radialWeights: [1.05, 0.9, 1.06, 0.93],
+            },
+            {
+              y: s.height * 0.56,
+              rx: s.rBase * 0.54,
+              rz: s.rBase * 0.46,
+              offsetX: 0.02,
+              twist: s.twist + 0.12,
+            },
+          ]
+        : [
+            { y: -0.28, rx: s.rBase * 0.82, rz: s.rBase * 0.74, twist: s.twist },
+            {
+              y: 0.0,
+              rx: s.rBase,
+              rz: s.rBase * 0.88,
+              twist: s.twist,
+              radialWeights: [1.05, 0.9, 1.06, 0.93],
+            },
+          ];
     builder.emitFacetedLobe(
-      5,
-      [
-        { y: -0.28, rx: s.rBase * 0.82, rz: s.rBase * 0.74, twist: s.twist },
-        {
-          y: 0.0,
-          rx: s.rBase,
-          rz: s.rBase * 0.88,
-          twist: s.twist,
-          radialWeights: [1.05, 0.9, 1.06, 0.93, 1.0],
-        },
-        {
-          y: s.height * 0.56,
-          rx: s.rBase * 0.54,
-          rz: s.rBase * 0.46,
-          offsetX: 0.02,
-          twist: s.twist + 0.12,
-        },
-      ],
+      4,
+      rings,
       { x: 0.02, y: s.height, z: 0 },
       { tx: s.tx, tz: s.tz, rx: s.rx, ry: s.ry, rz: s.rz },
       'rock',
@@ -799,7 +822,7 @@ function buildLowShards(builder: RockMeshBuilder, snowy: boolean): void {
   if (snowy) {
     // Snow drifts anchored into the central base saddle and outer shard flanks, staying below the 0.72m tip
     builder.emitFacetedPolyhedron(
-      1,
+      0,
       (x, y, z) => [x * 0.26, (y < 0 ? y * 0.45 : y * 0.75) * 0.13, z * 0.24],
       { tx: 0.0, ty: 0.18, tz: 0.04 },
       'snow',
@@ -860,28 +883,26 @@ function buildLargeBoulder(builder: RockMeshBuilder, snowy: boolean): void {
   if (snowy) {
     // Watertight sculpted snow blanket cap hugging the boulder crown, leaving dark slate flanks exposed
     builder.emitFacetedLobe(
-      10,
+      7,
       [
         // Inner base buried comfortably inside the stone interior so zero z-fighting or floating gaps
         { y: 0.72, rx: 0.5, rz: 0.46 },
         // Outer scalloped snow eaves proud of upper stone shoulder
         {
-          y: 0.96,
+          y: 0.98,
           rx: 0.88,
           rz: 0.8,
           twist: 0.15,
-          radialWeights: [1.04, 0.94, 1.08, 0.96, 1.02, 0.93, 1.06, 0.97, 1.03, 0.95],
+          radialWeights: [1.04, 0.94, 1.08, 0.96, 1.02, 0.93, 1.06],
         },
         // Upper soft bevel shoulder
         {
-          y: 1.24,
-          rx: 0.7,
-          rz: 0.64,
+          y: 1.28,
+          rx: 0.64,
+          rz: 0.58,
           twist: 0.2,
-          radialWeights: [1.02, 0.96, 1.04, 0.95, 1.01, 0.96, 1.03, 0.97, 1.02, 0.96],
+          radialWeights: [1.02, 0.96, 1.04, 0.95, 1.01, 0.96, 1.03],
         },
-        // Inner crown ring
-        { y: 1.34, rx: 0.36, rz: 0.32, offsetX: -0.04, offsetZ: 0.02 },
       ],
       { x: -0.04, y: 1.38, z: 0.02 },
       undefined,
@@ -933,7 +954,7 @@ function buildRoundedStones(builder: RockMeshBuilder, snowy: boolean): void {
   for (let i = 0; i < cobbles.length; i++) {
     const c = cobbles[i]!;
     builder.emitFacetedPolyhedron(
-      1,
+      0,
       (x, y, z) => {
         // Soft cobble smoothing + deeper lower root into ground
         const ang = Math.atan2(z, x);
@@ -958,20 +979,20 @@ function buildRoundedStones(builder: RockMeshBuilder, snowy: boolean): void {
       readonly rz: number;
       readonly rotY: number;
     }> = [
-      { x: -0.06, y: 0.54, z: -0.1, rx: 0.32, ry: 0.058, rz: 0.28, rotY: 0.3 },
-      { x: 0.38, y: 0.405, z: -0.2, rx: 0.23, ry: 0.062, rz: 0.21, rotY: -0.5 },
-      { x: 0.56, y: 0.31, z: 0.14, rx: 0.26, ry: 0.058, rz: 0.22, rotY: 0.8 },
-      { x: -0.44, y: 0.255, z: 0.34, rx: 0.27, ry: 0.052, rz: 0.2, rotY: 0.25 },
+      { x: -0.06, y: 0.5, z: -0.1, rx: 0.32, ry: 0.058, rz: 0.28, rotY: 0.3 },
+      { x: 0.38, y: 0.385, z: -0.2, rx: 0.23, ry: 0.062, rz: 0.21, rotY: -0.5 },
+      { x: 0.56, y: 0.29, z: 0.14, rx: 0.26, ry: 0.058, rz: 0.22, rotY: 0.8 },
+      { x: -0.44, y: 0.235, z: 0.34, rx: 0.27, ry: 0.052, rz: 0.2, rotY: 0.25 },
       // Saddle drift between central and front cobbles
-      { x: 0.02, y: 0.22, z: 0.18, rx: 0.22, ry: 0.08, rz: 0.18, rotY: 0.0 },
+      { x: 0.02, y: 0.2, z: 0.18, rx: 0.22, ry: 0.08, rz: 0.18, rotY: 0.0 },
     ];
 
     for (const p of pillows) {
       builder.emitFacetedPolyhedron(
-        1,
+        0,
         (x, y, z) => {
           const rSq = x * x + z * z;
-          const sy = (y < 0 ? y * 0.5 : y * 0.85) * p.ry - rSq * p.ry * 0.9;
+          const sy = (y < 0 ? y * 0.95 : y * 0.85) * p.ry - rSq * p.ry * 0.9;
           return [x * p.rx, sy, z * p.rz];
         },
         { tx: p.x, ty: p.y, tz: p.z, ry: p.rotY },
@@ -1014,22 +1035,34 @@ function buildConicalCluster(builder: RockMeshBuilder, snowy: boolean): void {
 
   for (let i = 0; i < cones.length; i++) {
     const c = cones[i]!;
+    const rings: LobeRingSpec[] =
+      i === 0
+        ? [
+            { y: -0.32, rx: c.rBase * 0.85, rz: c.rBase * 0.8, twist: c.twist },
+            {
+              y: 0.0,
+              rx: c.rBase,
+              rz: c.rBase * 0.92,
+              twist: c.twist,
+              radialWeights: [1.03, 0.95, 1.04, 0.96, 1.01],
+            },
+            { y: c.height * 0.5, rx: c.rBase * 0.74, rz: c.rBase * 0.68, twist: c.twist + 0.08 },
+            { y: c.height * 0.86, rx: c.rBase * 0.4, rz: c.rBase * 0.36, twist: c.twist + 0.14 },
+          ]
+        : [
+            { y: -0.32, rx: c.rBase * 0.85, rz: c.rBase * 0.8, twist: c.twist },
+            {
+              y: 0.0,
+              rx: c.rBase,
+              rz: c.rBase * 0.92,
+              twist: c.twist,
+              radialWeights: [1.03, 0.95, 1.04, 0.96, 1.01],
+            },
+            { y: c.height * 0.66, rx: c.rBase * 0.58, rz: c.rBase * 0.53, twist: c.twist + 0.1 },
+          ];
     builder.emitFacetedLobe(
-      7,
-      [
-        { y: -0.32, rx: c.rBase * 0.85, rz: c.rBase * 0.8, twist: c.twist },
-        {
-          y: 0.0,
-          rx: c.rBase,
-          rz: c.rBase * 0.92,
-          twist: c.twist,
-          radialWeights: [1.03, 0.95, 1.04, 0.96, 1.02, 0.95, 1.01],
-        },
-        { y: c.height * 0.48, rx: c.rBase * 0.74, rz: c.rBase * 0.68, twist: c.twist + 0.08 },
-        // Blunt domed shoulder before tip
-        { y: c.height * 0.84, rx: c.rBase * 0.42, rz: c.rBase * 0.38, twist: c.twist + 0.14 },
-        { y: c.height * 0.96, rx: c.rBase * 0.19, rz: c.rBase * 0.17, twist: c.twist + 0.14 },
-      ],
+      5,
+      rings,
       { x: 0, y: c.height, z: 0 },
       { tx: c.tx, tz: c.tz, rx: c.rx, ry: c.ry, rz: c.rz },
       'rock',
@@ -1047,21 +1080,21 @@ function buildConicalCluster(builder: RockMeshBuilder, snowy: boolean): void {
       readonly ry: number;
       readonly rz: number;
     }> = [
-      { x: -0.05, y: 1.76, z: -0.08, rx: 0.21, ry: 0.14, rz: 0.19 },
-      { x: -0.53, y: 1.12, z: 0.08, rx: 0.17, ry: 0.1, rz: 0.16 },
-      { x: 0.46, y: 1.2, z: -0.11, rx: 0.18, ry: 0.11, rz: 0.17 },
+      { x: -0.05, y: 1.72, z: -0.08, rx: 0.21, ry: 0.14, rz: 0.19 },
+      { x: -0.53, y: 1.08, z: 0.08, rx: 0.17, ry: 0.1, rz: 0.16 },
+      { x: 0.46, y: 1.16, z: -0.11, rx: 0.18, ry: 0.11, rz: 0.17 },
       // Crevice drift tucked in front saddle
-      { x: 0.08, y: 0.56, z: 0.26, rx: 0.2, ry: 0.11, rz: 0.17 },
+      { x: 0.08, y: 0.54, z: 0.26, rx: 0.2, ry: 0.11, rz: 0.17 },
     ];
 
     for (let i = 0; i < caps.length; i++) {
       const cap = caps[i]!;
       const droop = i < 3 ? 1.35 : 0.45;
       builder.emitFacetedPolyhedron(
-        1,
+        0,
         (x, y, z) => {
           const rSq = x * x + z * z;
-          const sy = (y < 0 ? y * 0.5 : y * 0.85) * cap.ry - rSq * cap.ry * droop;
+          const sy = (y < 0 ? y * 0.9 : y * 0.85) * cap.ry - rSq * cap.ry * droop;
           return [x * cap.rx, sy, z * cap.rz];
         },
         { tx: cap.x, ty: cap.y, tz: cap.z },
@@ -1077,11 +1110,11 @@ function buildConicalCluster(builder: RockMeshBuilder, snowy: boolean): void {
 function buildFlatLedge(builder: RockMeshBuilder, snowy: boolean): void {
   const metrics = ROCK_ARCHETYPE_METRICS.flat_ledge;
 
-  // Broad, flat-topped irregular 10-sided faceted slab matching concept #6
-  const edgeWeights = [1.02, 0.94, 1.05, 0.9, 0.98, 1.06, 0.93, 1.0, 0.92, 1.04];
+  // Broad, flat-topped irregular 7-sided faceted slab matching concept #6
+  const edgeWeights = [1.02, 0.94, 1.05, 0.9, 0.98, 1.06, 0.93];
 
   builder.emitFacetedLobe(
-    10,
+    7,
     [
       // Grounded root pad beneath snow surface
       { y: -0.24, rx: 0.56, rz: 0.44, radialWeights: edgeWeights },
@@ -1091,8 +1124,6 @@ function buildFlatLedge(builder: RockMeshBuilder, snowy: boolean): void {
       { y: 0.3, rx: 1.0, rz: 0.78, radialWeights: edgeWeights },
       // Beveled upper plateau edge
       { y: 0.5, rx: 0.9, rz: 0.7, radialWeights: edgeWeights },
-      // Subtle inner plateau ring so top isn't a single star fan
-      { y: 0.55, rx: 0.46, rz: 0.36, offsetX: -0.03, offsetZ: 0.02 },
     ],
     { x: -0.02, y: metrics.canonicalHeight, z: 0.01 },
     undefined,
@@ -1103,20 +1134,18 @@ function buildFlatLedge(builder: RockMeshBuilder, snowy: boolean): void {
   if (snowy) {
     // Broad sculpted snow blanket covering ~72% of the plateau, leaving crisp dark stone edge exposed
     builder.emitFacetedLobe(
-      10,
+      7,
       [
         // Inner base cleanly buried inside the plateau slab (zero z-fighting)
         { y: 0.44, rx: 0.48, rz: 0.38 },
         // Outer scalloped snow rim proud of the top plateau
         {
-          y: 0.57,
+          y: 0.59,
           rx: 0.74,
           rz: 0.57,
           twist: 0.1,
-          radialWeights: [1.03, 0.93, 1.06, 0.94, 1.01, 0.95, 1.05, 0.92, 1.02, 0.96],
+          radialWeights: [1.03, 0.93, 1.06, 0.94, 1.01, 0.95, 1.05],
         },
-        // Gentle upper pillow swell
-        { y: 0.63, rx: 0.54, rz: 0.42, offsetX: -0.03, offsetZ: 0.02 },
       ],
       { x: -0.03, y: 0.65, z: 0.02 },
       undefined,

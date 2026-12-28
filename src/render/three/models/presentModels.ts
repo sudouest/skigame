@@ -1052,7 +1052,7 @@ function appendSculptedBowParts(
 ): void {
   // Center bow knot
   parts.push({
-    geometry: new THREE.DodecahedronGeometry(knotR, 0),
+    geometry: new THREE.OctahedronGeometry(knotR, 0),
     tile,
     tx: 0,
     ty: topY + knotR * 0.72,
@@ -1063,7 +1063,7 @@ function appendSculptedBowParts(
   if (loopCount === 2) {
     for (const side of [-1, 1] as const) {
       parts.push({
-        geometry: buildRibbonLoopGeometry(loopLen, loopHeight, ribbonW, 0.024, 10),
+        geometry: buildRibbonLoopGeometry(loopLen, loopHeight, ribbonW, 0.024, 4),
         tile,
         tx: 0,
         ty: topY + knotR * 0.3,
@@ -1075,7 +1075,7 @@ function appendSculptedBowParts(
     const angles = [0.42, Math.PI - 0.42, Math.PI + 0.42, -0.42];
     for (let i = 0; i < angles.length; i++) {
       parts.push({
-        geometry: buildRibbonLoopGeometry(loopLen, loopHeight, ribbonW, 0.028, 10),
+        geometry: buildRibbonLoopGeometry(loopLen, loopHeight, ribbonW, 0.028, 4),
         tile,
         tx: 0,
         ty: topY + knotR * 0.35,
@@ -1227,12 +1227,12 @@ export function buildPresentTierGeometry(
 
       parts.push(
         {
-          geometry: buildBeveledCylinderGeometry(bodyR, bodyH, 0.032, 20),
+          geometry: buildBeveledCylinderGeometry(bodyR, bodyH, 0.032, 12),
           tile: 'royalBlueWrap',
           ty: bodyH * 0.5,
         },
         {
-          geometry: buildBeveledCylinderGeometry(lidR, lidH, 0.028, 20),
+          geometry: buildBeveledCylinderGeometry(lidR, lidH, 0.028, 12),
           tile: 'royalBlueWrap',
           ty: lidCenterY,
         },
@@ -1243,13 +1243,13 @@ export function buildPresentTierGeometry(
         const yaw = i * (Math.PI * 0.5);
         parts.push(
           {
-            geometry: buildCurvedCylinderRibbonGeometry(bodyR - 0.002, bodyH - 0.06, 0.34, 0.013, 4),
+            geometry: buildCurvedCylinderRibbonGeometry(bodyR - 0.002, bodyH - 0.06, 0.34, 0.013, 2),
             tile: 'rareWinterRibbon',
             ty: bodyH * 0.5,
             ry: yaw,
           },
           {
-            geometry: buildCurvedCylinderRibbonGeometry(lidR - 0.002, lidH - 0.05, 0.32, 0.013, 4),
+            geometry: buildCurvedCylinderRibbonGeometry(lidR - 0.002, lidH - 0.05, 0.32, 0.013, 2),
             tile: 'rareWinterRibbon',
             ty: lidCenterY,
             ry: yaw,
@@ -1361,7 +1361,7 @@ export function buildPresentTierGeometry(
         },
         // Gold pedestal base + upright faceted 3D 5-pointed star finial (top tip ~2.03m)
         {
-          geometry: buildBeveledCylinderGeometry(0.11, 0.08, 0.02, 12),
+          geometry: buildBeveledCylinderGeometry(0.11, 0.08, 0.02, 8),
           tile: 'deluxeGoldTrim',
           ty: 1.515,
         },

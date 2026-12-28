@@ -697,14 +697,27 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
         const rockOutline = poolsRoot.getObjectByName(
           `RockPool_${archetype}_${snowState}_Outline`,
         ) as THREE.InstancedMesh;
+        const offPisteRockPool = poolsRoot.getObjectByName(
+          `OffPisteRockPool_${archetype}_${snowState}`,
+        ) as THREE.InstancedMesh;
+        const offPisteRockOutline = poolsRoot.getObjectByName(
+          `OffPisteRockPool_${archetype}_${snowState}_Outline`,
+        ) as THREE.InstancedMesh;
         expect(rockPool).toBeDefined();
         expect(rockOutline).toBeDefined();
+        expect(offPisteRockPool).toBeDefined();
+        expect(offPisteRockOutline).toBeDefined();
         expect(rockPool.frustumCulled).toBe(false);
         expect(rockPool.castShadow).toBe(true);
         expect(rockOutline.frustumCulled).toBe(false);
         expect(rockOutline.castShadow).toBe(false);
         expect(rockOutline.count).toBe(rockPool.count);
-        totalRockPoolCount += rockPool.count;
+        expect(offPisteRockPool.frustumCulled).toBe(false);
+        expect(offPisteRockPool.castShadow).toBe(false);
+        expect(offPisteRockOutline.frustumCulled).toBe(false);
+        expect(offPisteRockOutline.castShadow).toBe(false);
+        expect(offPisteRockOutline.count).toBeLessThanOrEqual(offPisteRockPool.count);
+        totalRockPoolCount += rockPool.count + offPisteRockPool.count;
       }
     }
     expect(totalRockPoolCount).toBe(2 + offPisteRockCount);
@@ -1569,7 +1582,10 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
         const rockPool = pools.rootGroup.getObjectByName(
           `RockPool_${archetype}_${snowState}`,
         ) as THREE.InstancedMesh;
-        packedRockCount += rockPool.count;
+        const offPisteRockPool = pools.rootGroup.getObjectByName(
+          `OffPisteRockPool_${archetype}_${snowState}`,
+        ) as THREE.InstancedMesh;
+        packedRockCount += rockPool.count + offPisteRockPool.count;
       }
     }
     expect(packedRockCount).toBe(rockItems + dynamicRockHazards);
@@ -2094,8 +2110,12 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
         const rockPool = poolsRoot.getObjectByName(
           `RockPool_${archetype}_${snowState}`,
         ) as THREE.InstancedMesh;
+        const offPisteRockPool = poolsRoot.getObjectByName(
+          `OffPisteRockPool_${archetype}_${snowState}`,
+        ) as THREE.InstancedMesh;
         expect(rockPool.castShadow).toBe(true);
-        activeRockInstances += rockPool.count;
+        expect(offPisteRockPool.castShadow).toBe(false);
+        activeRockInstances += rockPool.count + offPisteRockPool.count;
       }
     }
     expect(activeRockInstances).toBeGreaterThanOrEqual(2);

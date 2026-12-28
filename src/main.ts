@@ -129,7 +129,7 @@ export function mountSkiGame(
     blizzardEnabled: false,
     physicsRuntime,
   });
-  const renderer = new ThreeRenderer(viewportEl, eventBus);
+  const renderer = new ThreeRenderer(viewportEl, eventBus, profiler);
   const qaCamera = new QaInspectCamera();
   let activeFeatureId: QaFeaturePresetId = 'none';
   const audio = new AudioEngine(eventBus, {
@@ -245,6 +245,10 @@ export function mountSkiGame(
     renderStats.triangles = stats.triangles;
     renderStats.geometries = stats.geometries;
     renderStats.textures = stats.textures;
+    renderStats.canvasWidth = stats.canvasWidth;
+    renderStats.canvasHeight = stats.canvasHeight;
+    renderStats.pixelRatio = stats.pixelRatio;
+    renderStats.antialias = stats.antialias;
     renderStats.activeChunks = stats.activeChunks;
     renderStats.queuedChunks = stats.queuedChunks;
     renderStats.activeObjects = g.activeObjects;
@@ -534,8 +538,8 @@ export function mountSkiGame(
     sim.setDebugDrawEnabled(!sim.getState().debugDraw.enabled);
   };
 
-  const toggleTelemetry = (): void => {
-    telemetryVisible = !telemetryVisible;
+  const setTelemetryVisible = (visible: boolean): void => {
+    telemetryVisible = visible;
     if (telemetryVisible) {
       refreshRenderStats();
       if (!leakStatus.hasRun) {
@@ -543,6 +547,10 @@ export function mountSkiGame(
       }
       telemetrySampleAccumSec = 0;
     }
+  };
+
+  const toggleTelemetry = (): void => {
+    setTelemetryVisible(!telemetryVisible);
   };
 
   const setTiltEnabled = (enabled: boolean): void => {
@@ -621,6 +629,7 @@ export function mountSkiGame(
     savedSteeringPref = 'auto';
     autoTilt.reset();
     fpsDisplayVisible = false;
+    telemetryVisible = false;
     input.disableTilt();
     lastObservedTiltStatus = input.tiltStatus;
     if (loop.timeScale !== 1) {
@@ -710,6 +719,7 @@ export function mountSkiGame(
             onSetFpsDisplayEnabled: (fpsEnabled: boolean) => {
               fpsDisplayVisible = fpsEnabled;
             },
+            onSetTelemetryEnabled: setTelemetryVisible,
             onSetTimeScale: (scale: number) => {
               loop.setTimeScale(scale);
             },
@@ -733,6 +743,7 @@ export function mountSkiGame(
     devPanel?.dispose();
     devPanel = null;
     fpsDisplayVisible = false;
+    telemetryVisible = false;
     ui.setClockScrubEnabled(false);
     clearQaInspect();
 
@@ -801,6 +812,7 @@ export function mountSkiGame(
     stageFlow: sim.getForkMode(),
     autoTimerEnabled: sim.getAutoTimerEnabled(),
     fpsDisplayEnabled: false,
+    telemetryEnabled: false,
     timeScale: 1,
     campaignLevel: sim.getCurrentCampaignLevel(),
     selectedFeatureId: activeFeatureId as QaFeaturePresetId,
@@ -834,6 +846,7 @@ export function mountSkiGame(
       devPanelUpdateData.stageFlow = sim.getForkMode();
       devPanelUpdateData.autoTimerEnabled = sim.getAutoTimerEnabled();
       devPanelUpdateData.fpsDisplayEnabled = fpsDisplayVisible;
+      devPanelUpdateData.telemetryEnabled = telemetryVisible;
       devPanelUpdateData.timeScale = loop.timeScale;
       devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
       devPanelUpdateData.selectedFeatureId = activeFeatureId;
@@ -1121,9 +1134,7 @@ export function mountSkiGame(
         setOverlayMode: (mode: OverlayMode) => {
           overlayMode = mode;
         },
-        setTelemetryVisible: (visible: boolean) => {
-          telemetryVisible = visible;
-        },
+        setTelemetryVisible,
         setFpsDisplayVisible: (visible: boolean) => {
           fpsDisplayVisible = visible;
           if (visible && measuredDisplayFps <= 0) {

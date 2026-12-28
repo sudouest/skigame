@@ -10,6 +10,10 @@ export interface RenderTelemetryStats {
   readonly triangles: number;
   readonly geometries: number;
   readonly textures: number;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly pixelRatio: number;
+  readonly antialias: boolean;
   readonly activeChunks: number;
   readonly queuedChunks: number;
   readonly activeObjects: number;
@@ -24,6 +28,10 @@ export interface MutableRenderTelemetryStats {
   triangles: number;
   geometries: number;
   textures: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  pixelRatio: number;
+  antialias: boolean;
   activeChunks: number;
   queuedChunks: number;
   activeObjects: number;
@@ -39,6 +47,10 @@ export function createRenderTelemetryStats(): MutableRenderTelemetryStats {
     triangles: 0,
     geometries: 0,
     textures: 0,
+    canvasWidth: 0,
+    canvasHeight: 0,
+    pixelRatio: 1,
+    antialias: false,
     activeChunks: 0,
     queuedChunks: 0,
     activeObjects: 0,

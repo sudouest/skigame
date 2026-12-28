@@ -1301,4 +1301,200 @@ describe('GameUI sunset timer scrubbing', () => {
     panelWith.dispose();
     expect(fpsSwitch.listenerCount('click')).toBe(0);
   });
+
+  it('mounts Telemetry switch only when callback is provided, toggles it, and disposes cleanly', () => {
+    const doc = new MockDocument();
+    const mountWithout = doc.createElement('div');
+    const panelWithout = new DevPanel(
+      mountWithout as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+      },
+      null,
+    );
+    expect(mountWithout.findByClass('sg-dev-telemetry-switch')).toBeNull();
+    panelWithout.dispose();
+
+    const mountWith = doc.createElement('div');
+    const onSetTelemetryEnabled = vi.fn();
+    const panelWith = new DevPanel(
+      mountWith as unknown as HTMLElement,
+      {
+        onSelectStage: vi.fn(),
+        onSelectStageFlow: vi.fn(),
+        onSetAutoTimerEnabled: vi.fn(),
+        onSetTelemetryEnabled,
+        onSetTimeScale: vi.fn(),
+        onStepSingleTick: vi.fn(),
+      },
+      null,
+    );
+    const telemetrySwitch = mountWith.findByClass('sg-dev-telemetry-switch')!;
+    expect(telemetrySwitch.getAttribute('role')).toBe('switch');
+    expect(telemetrySwitch.getAttribute('aria-label')).toBe('Telemetry Panel');
+    expect(telemetrySwitch.dataset.checked).toBe('false');
+    expect(telemetrySwitch.getAttribute('aria-checked')).toBe('false');
+    expect(telemetrySwitch.listenerCount('click')).toBe(1);
+
+    telemetrySwitch.dispatch('click');
+    expect(onSetTelemetryEnabled).toHaveBeenLastCalledWith(true);
+
+    panelWith.update({
+      simState: makeMockSimState(),
+      overlayMode: 'playing',
+      selectedStageId: 'powder-bowl',
+      stageFlow: 'normal',
+      autoTimerEnabled: true,
+      telemetryEnabled: true,
+      timeScale: 1,
+    });
+    expect(telemetrySwitch.dataset.checked).toBe('true');
+    expect(telemetrySwitch.getAttribute('aria-checked')).toBe('true');
+
+    telemetrySwitch.dispatch('click');
+    expect(onSetTelemetryEnabled).toHaveBeenLastCalledWith(false);
+
+    panelWith.dispose();
+    expect(telemetrySwitch.listenerCount('click')).toBe(0);
+  });
+
+  it('renders TelemetryPanelView with displayFps, CPU timings, simSteps, canvas metrics, and zero DOM allocs', () => {
+    let createdCount = 0;
+    const origCreate = MockDocument.prototype.createElement;
+    MockDocument.prototype.createElement = function (tag: string): MockElement {
+      createdCount++;
+      return origCreate.call(this, tag);
+    };
+    try {
+      const doc = new MockDocument();
+      const mount = doc.createElement('div');
+      const bus = new EventBus<SimEventMap>();
+      const ui = new GameUI(mount as unknown as HTMLElement, bus, {
+        onStart: vi.fn(),
+        onResume: vi.fn(),
+        onRestart: vi.fn(),
+        onSelectSkier: vi.fn(),
+        onTogglePause: vi.fn(),
+        onToggleBlizzard: vi.fn(),
+        onToggleDebugDraw: vi.fn(),
+        onToggleTelemetry: vi.fn(),
+        onSetTiltEnabled: vi.fn(),
+      });
+      const panel = mount.findByClass('sg-telemetry')!;
+      expect(panel.classList.contains('sg-hidden')).toBe(true);
+      const countAfterInit = createdCount;
+
+      const rowMap = (): Map<string, string> => {
+        const out = new Map<string, string>();
+        for (const row of panel.findAllByClass('sg-tele-row')) {
+          const key = row.findByClass('sg-tele-key')?.textContent ?? '';
+          const val = row.findByClass('sg-tele-val')?.textContent ?? '';
+          out.set(key, val);
+        }
+        return out;
+      };
+
+      ui.update(
+        {
+          simState: makeMockSimState(),
+          profiler: {
+            frameMs: 5.4,
+            simMs: 1.8,
+            renderMs: 2.9,
+            streamMs: 0.7,
+            avgFrameMs: 6.2,
+            avgSimMs: 1.5,
+            avgRenderMs: 2.7,
+            maxFrameMs: 9.0,
+            maxSimMs: 2.2,
+            fps: 161.3,
+            simSteps: 2,
+          },
+          renderStats: {
+            ...createRenderTelemetryStats(),
+            drawCalls: 42,
+            triangles: 18450,
+            canvasWidth: 2732,
+            canvasHeight: 2048,
+            pixelRatio: 2,
+            antialias: true,
+          },
+          leakStatus: createLeakCheckStatus(),
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: true,
+          displayFps: 30.2,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'playing',
+        },
+        0.033,
+      );
+
+      expect(panel.classList.contains('sg-hidden')).toBe(false);
+      let rows = rowMap();
+      expect(rows.get('FPS')).toBe('30.2');
+      expect(rows.get('CPU (cur/avg)')).toBe('5.40 / 6.20 ms');
+      expect(rows.get('Sim/Rnd/Strm')).toBe('1.80/2.90/0.70 (2x)');
+      expect(rows.get('Canvas')).toBe('2732×2048 @2x AA');
+      expect(rows.get('Draws / Tris')).toBe('42 / 18.4k');
+
+      // Fallback to profiler.fps when displayFps omitted, fractional DPR without AA
+      ui.update(
+        {
+          simState: makeMockSimState(),
+          profiler: { ...ZERO_PROFILER, fps: 47.8, simSteps: 1 },
+          renderStats: {
+            ...createRenderTelemetryStats(),
+            drawCalls: 30,
+            triangles: 900,
+            canvasWidth: 1688,
+            canvasHeight: 780,
+            pixelRatio: 1.5,
+            antialias: false,
+          },
+          leakStatus: createLeakCheckStatus(),
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: true,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'playing',
+        },
+        0.016,
+      );
+      rows = rowMap();
+      expect(rows.get('FPS')).toBe('47.8');
+      expect(rows.get('Sim/Rnd/Strm')).toBe('0.00/0.00/0.00 (1x)');
+      expect(rows.get('Canvas')).toBe('1688×780 @1.50x');
+      expect(rows.get('Draws / Tris')).toBe('30 / 900');
+
+      // Headless / 0x0 canvas renders em dash
+      ui.update(
+        {
+          simState: makeMockSimState(),
+          profiler: ZERO_PROFILER,
+          renderStats: createRenderTelemetryStats(),
+          leakStatus: createLeakCheckStatus(),
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: true,
+          tiltEnabled: false,
+          tiltStatus: 'inactive',
+          overlayMode: 'playing',
+        },
+        0.016,
+      );
+      expect(rowMap().get('Canvas')).toBe('—');
+      expect(createdCount).toBe(countAfterInit);
+
+      ui.dispose();
+    } finally {
+      MockDocument.prototype.createElement = origCreate;
+    }
+  });
 });

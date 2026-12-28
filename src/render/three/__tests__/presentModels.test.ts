@@ -422,6 +422,9 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
     for (const tier of PRESENT_TIERS) {
       const geo = buildPresentTierGeometry(tier);
       assertClosedOutwardGeometry(geo, true);
+      const triCount = (geo.getAttribute('position') as THREE.BufferAttribute).count / 3;
+      if (tier === 'common') expect(triCount).toBeLessThanOrEqual(220);
+      if (tier === 'rare') expect(triCount).toBeLessThanOrEqual(600);
       geo.computeBoundingBox();
       const bb = geo.boundingBox!;
       heights[tier] = bb.max.y - bb.min.y;
@@ -605,6 +608,7 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
 
     for (const tier of PRESENT_TIERS) {
       expect(poolOf(tier).count).toBe(1);
+      expect(poolOf(tier).castShadow).toBe(true);
     }
     expect(haloPool.count).toBe(DELUXE_HALOS_PER_PRESENT);
     expect(sparklePool.count).toBe(DELUXE_SPARKLES_PER_PRESENT);
@@ -941,12 +945,15 @@ describe('5-tier collectible present models, shaders, animations, and Deluxe VFX
       presentAssets,
     );
 
-    const state = createPresentSimState(['gift_common', 'gift_common'], 1.0, 120);
-    // Present 0 ahead of skier (-Z), Present 1 well behind skier (+Z, aheadDist < -8)
+    const state = createPresentSimState(['gift_common', 'gift_common', 'gift_common'], 1.0, 120);
+    // Present 0 ahead of skier (-Z), Present 1 slightly behind camera (z=20, camAhead=-14 > -24),
+    // Present 2 far behind camera (z=40, camAhead=-34 < -24) so it is culled from PresentPool_common.
     (state.entities.presents.posX as Float32Array)[0] = 0;
     (state.entities.presents.posZ as Float32Array)[0] = -14;
     (state.entities.presents.posX as Float32Array)[1] = 0;
     (state.entities.presents.posZ as Float32Array)[1] = 20;
+    (state.entities.presents.posX as Float32Array)[2] = 0;
+    (state.entities.presents.posZ as Float32Array)[2] = 40;
 
     const camera = new THREE.PerspectiveCamera(60, 1.5, 0.25, 500);
     camera.position.set(0, 4, 6);

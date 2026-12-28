@@ -9,6 +9,7 @@ export class TelemetryPanelView {
   private readonly fpsEl: HTMLSpanElement;
   private readonly frameEl: HTMLSpanElement;
   private readonly timingsEl: HTMLSpanElement;
+  private readonly canvasEl: HTMLSpanElement;
   private readonly drawsEl: HTMLSpanElement;
   private readonly chunksEl: HTMLSpanElement;
   private readonly rebasesEl: HTMLSpanElement;
@@ -18,8 +19,8 @@ export class TelemetryPanelView {
   private readonly leakEl: HTMLSpanElement;
 
   private lastVisible = false;
-  private readonly lastNums = new Int32Array(22).fill(-1);
-  private readonly scratch = new Int32Array(22);
+  private readonly lastNums = new Int32Array(27).fill(-1);
+  private readonly scratch = new Int32Array(27);
 
   constructor(doc: Document) {
     this.el = doc.createElement('div');
@@ -33,8 +34,9 @@ export class TelemetryPanelView {
       addLabeledValue(doc, this.el, 'sg-tele-row', 'span', 'sg-tele-key', 'sg-tele-val', label, '—');
 
     this.fpsEl = row('FPS');
-    this.frameEl = row('Frame (cur/avg)');
-    this.timingsEl = row('Sim / Rnd / Strm');
+    this.frameEl = row('CPU (cur/avg)');
+    this.timingsEl = row('Sim/Rnd/Strm');
+    this.canvasEl = row('Canvas');
     this.drawsEl = row('Draws / Tris');
     this.chunksEl = row('Chunks (act/q)');
     this.rebasesEl = row('Origin Rebases');
@@ -53,8 +55,10 @@ export class TelemetryPanelView {
     if (!visible) return;
 
     const { profiler, renderStats, leakStatus, simState } = data;
+    const displayFps =
+      data.displayFps !== undefined && data.displayFps > 0 ? data.displayFps : profiler.fps;
     const t = this.scratch;
-    t[0] = Math.round(nonNegativeFiniteOr(profiler.fps, 0) * 10);
+    t[0] = Math.round(nonNegativeFiniteOr(displayFps, 0) * 10);
     t[1] = Math.round(nonNegativeFiniteOr(profiler.frameMs, 0) * 100);
     t[2] = Math.round(nonNegativeFiniteOr(profiler.avgFrameMs, 0) * 100);
     t[3] = Math.round(nonNegativeFiniteOr(profiler.simMs, 0) * 100);
@@ -76,6 +80,11 @@ export class TelemetryPanelView {
     t[19] = leakStatus.detachedObjects;
     t[20] = leakStatus.uncollectedResources;
     t[21] = leakStatus.untrackedSceneObjects;
+    t[22] = Math.round(nonNegativeFiniteOr(profiler.simSteps, 0));
+    t[23] = Math.round(nonNegativeFiniteOr(renderStats.canvasWidth, 0));
+    t[24] = Math.round(nonNegativeFiniteOr(renderStats.canvasHeight, 0));
+    t[25] = Math.round(nonNegativeFiniteOr(renderStats.pixelRatio, 1) * 100);
+    t[26] = renderStats.antialias ? 1 : 0;
 
     let dirty = false;
     for (let i = 0; i < t.length; i++) {
@@ -88,7 +97,13 @@ export class TelemetryPanelView {
 
     this.fpsEl.textContent = (t[0]! / 10).toFixed(1);
     this.frameEl.textContent = `${(t[1]! / 100).toFixed(2)} / ${(t[2]! / 100).toFixed(2)} ms`;
-    this.timingsEl.textContent = `${(t[3]! / 100).toFixed(2)} / ${(t[4]! / 100).toFixed(2)} / ${(t[5]! / 100).toFixed(2)}`;
+    this.timingsEl.textContent = `${(t[3]! / 100).toFixed(2)}/${(t[4]! / 100).toFixed(2)}/${(t[5]! / 100).toFixed(2)} (${t[22]}x)`;
+    if (t[23]! > 0 && t[24]! > 0) {
+      const dprLabel = t[25]! % 100 === 0 ? `${t[25]! / 100}` : (t[25]! / 100).toFixed(2);
+      this.canvasEl.textContent = `${t[23]}×${t[24]} @${dprLabel}x${t[26] ? ' AA' : ''}`;
+    } else {
+      this.canvasEl.textContent = '—';
+    }
     this.drawsEl.textContent = `${t[6]} / ${formatTrianglesCount(t[7]!)}`;
     this.chunksEl.textContent = `${t[8]} / ${t[9]}`;
     this.rebasesEl.textContent = `${t[10]}`;

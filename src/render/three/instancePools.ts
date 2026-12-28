@@ -106,6 +106,13 @@ import type { SharedToonMaterials } from './toonMaterials';
 
 export const MAX_ROCKS_PER_VARIANT = 512;
 export const MAX_STATIC_ROCKS_PER_VARIANT = 320;
+export const OFF_PISTE_ROCK_OUTLINE_MAX_DIST_M = 110;
+export const OFF_PISTE_ROCK_OUTLINE_BEHIND_M = 28;
+export const PRESENT_CULL_BEHIND_M = 24;
+export const PRESENT_CULL_FOG_MULT = 1.45;
+const OFF_PISTE_ROCK_OUTLINE_MAX_DIST_SQ =
+  OFF_PISTE_ROCK_OUTLINE_MAX_DIST_M * OFF_PISTE_ROCK_OUTLINE_MAX_DIST_M;
+const MAX_DYNAMIC_ROCKS_PER_VARIANT = MAX_ROCKS_PER_VARIANT - MAX_STATIC_ROCKS_PER_VARIANT;
 export const PRESENT_POOL_CAPACITIES: Readonly<Record<PresentTier, number>> = {
   common: 512,
   uncommon: 384,
@@ -286,14 +293,25 @@ interface RockPoolPair {
   readonly body: THREE.InstancedMesh;
   readonly outline: THREE.InstancedMesh;
   readonly capacity: number;
-  readonly staticCapacity: number;
-  staticCount: number;
-  dynamicCount: number;
+  count: number;
 }
 
 interface RockPoolVariants {
   readonly bare: RockPoolPair;
   readonly snowy: RockPoolPair;
+}
+
+interface OffPisteRockPoolPair {
+  readonly body: THREE.InstancedMesh;
+  readonly outline: THREE.InstancedMesh;
+  readonly capacity: number;
+  count: number;
+  outlineCount: number;
+}
+
+interface OffPisteRockPoolVariants {
+  readonly bare: OffPisteRockPoolPair;
+  readonly snowy: OffPisteRockPoolPair;
 }
 
 function matchSegmentOrSpurStageId(
@@ -375,6 +393,12 @@ export class InstancePools {
 
   private readonly rockPools: Readonly<Record<RockArchetype, RockPoolVariants>>;
   private readonly rockPoolList: readonly RockPoolPair[];
+  private readonly offPisteRockPools: Readonly<Record<RockArchetype, OffPisteRockPoolVariants>>;
+  private readonly offPisteRockPoolList: readonly OffPisteRockPoolPair[];
+  private sceneryCamX = 0;
+  private sceneryCamZ = 0;
+  private sceneryFwdX = 0;
+  private sceneryFwdZ = -1;
   private readonly presentAssets: PresentModelAssets;
   private readonly presentOutlineMaterial: THREE.ShaderMaterial;
   private presentOutlineBaseWidth = 0.045;
@@ -450,10 +474,12 @@ export class InstancePools {
     item: TileSceneryItem,
   ): boolean => {
     if (item.kind === 'rock') {
-      const variants = this.rockPools[item.rockArchetype];
+      const variants = this.offPisteRockPools[item.rockArchetype];
       const pool = item.rockSnowy ? variants.snowy : variants.bare;
-      if (pool.staticCount < pool.staticCapacity) {
-        _pos.set(ox + item.localX, oy + item.localY, oz + item.localZ);
+      if (pool.count < pool.capacity) {
+        const wx = ox + item.localX;
+        const wz = oz + item.localZ;
+        _pos.set(wx, oy + item.localY, wz);
         composeRockQuaternion(
           item.normalX,
           item.normalY,
@@ -464,9 +490,19 @@ export class InstancePools {
         );
         computeOffPisteRockScale(item.rockArchetype, item.width, item.height, _scale);
         _mat4.compose(_pos, _quat, _scale);
-        pool.body.setMatrixAt(pool.staticCount, _mat4);
-        pool.outline.setMatrixAt(pool.staticCount, _mat4);
-        pool.staticCount++;
+        pool.body.setMatrixAt(pool.count, _mat4);
+        pool.count++;
+        const dx = wx - this.sceneryCamX;
+        const dz = wz - this.sceneryCamZ;
+        const distSq = dx * dx + dz * dz;
+        const ahead = dx * this.sceneryFwdX + dz * this.sceneryFwdZ;
+        if (
+          distSq <= OFF_PISTE_ROCK_OUTLINE_MAX_DIST_SQ &&
+          ahead >= -OFF_PISTE_ROCK_OUTLINE_BEHIND_M
+        ) {
+          pool.outline.setMatrixAt(pool.outlineCount, _mat4);
+          pool.outlineCount++;
+        }
       }
       return true;
     }
@@ -527,32 +563,66 @@ export class InstancePools {
       bodyMaterial: THREE.Material = materials.propToonMaterial,
       outlineGeo: THREE.BufferGeometry = geo,
       outlineMaterial: THREE.Material = outlineMat,
+      castShadow = true,
     ): [THREE.InstancedMesh, THREE.InstancedMesh] => [
-      makePoolMesh(geo, bodyMaterial, cap, name, true),
+      makePoolMesh(geo, bodyMaterial, cap, name, castShadow),
       makePoolMesh(outlineGeo, outlineMaterial, cap, `${name}_Outline`, false),
     ];
 
     const rockPoolsMap = {} as Record<RockArchetype, RockPoolVariants>;
     const rockList: RockPoolPair[] = [];
+    const offPisteRockPoolsMap = {} as Record<RockArchetype, OffPisteRockPoolVariants>;
+    const offPisteRockList: OffPisteRockPoolPair[] = [];
     for (let i = 0; i < ROCK_ARCHETYPES.length; i++) {
       const archetype = ROCK_ARCHETYPES[i]!;
       const geos = assets.rockModels.variants[archetype];
       const makeRockPool = (snowy: boolean): RockPoolPair => {
         const geo = snowy ? geos.snowy : geos.bare;
         const [body, outline] = makeOutlinedPair(
-          geo, MAX_ROCKS_PER_VARIANT, `RockPool_${archetype}_${snowy ? 'snowy' : 'bare'}`,
+          geo,
+          MAX_DYNAMIC_ROCKS_PER_VARIANT,
+          `RockPool_${archetype}_${snowy ? 'snowy' : 'bare'}`,
         );
         const pair: RockPoolPair = {
-          body, outline, capacity: MAX_ROCKS_PER_VARIANT,
-          staticCapacity: MAX_STATIC_ROCKS_PER_VARIANT, staticCount: 0, dynamicCount: 0,
+          body,
+          outline,
+          capacity: MAX_DYNAMIC_ROCKS_PER_VARIANT,
+          count: 0,
         };
         rockList.push(pair);
         return pair;
       };
+      const makeOffPisteRockPool = (snowy: boolean): OffPisteRockPoolPair => {
+        const geo = snowy ? geos.snowy : geos.bare;
+        const [body, outline] = makeOutlinedPair(
+          geo,
+          MAX_STATIC_ROCKS_PER_VARIANT,
+          `OffPisteRockPool_${archetype}_${snowy ? 'snowy' : 'bare'}`,
+          materials.propToonMaterial,
+          geo,
+          outlineMat,
+          false,
+        );
+        const pair: OffPisteRockPoolPair = {
+          body,
+          outline,
+          capacity: MAX_STATIC_ROCKS_PER_VARIANT,
+          count: 0,
+          outlineCount: 0,
+        };
+        offPisteRockList.push(pair);
+        return pair;
+      };
       rockPoolsMap[archetype] = { bare: makeRockPool(false), snowy: makeRockPool(true) };
+      offPisteRockPoolsMap[archetype] = {
+        bare: makeOffPisteRockPool(false),
+        snowy: makeOffPisteRockPool(true),
+      };
     }
     this.rockPools = rockPoolsMap;
     this.rockPoolList = rockList;
+    this.offPisteRockPools = offPisteRockPoolsMap;
+    this.offPisteRockPoolList = offPisteRockList;
 
     this.presentAssets = presentAssets ?? createPresentModelAssets(gfx, materials);
     this.presentOutlineMaterial = createSmoothOutlineMaterial(gfx);
@@ -784,7 +854,7 @@ export class InstancePools {
     const camRightX = -camFwdZ;
     const camRightZ = camFwdX;
 
-    // 1. Static Off-Trail Scenery FIRST so static 3D rocks occupy [0..staticCount) cleanly
+    // 1. Static Off-Trail Scenery (dedicated non-shadow-casting rock pools with distance-culled outlines)
     const sceneryDirty =
       sceneryProvider !== this.lastSceneryProvider ||
       sceneryProvider.sceneryRevision !== this.lastSceneryRevision;
@@ -792,15 +862,32 @@ export class InstancePools {
       this.lastSceneryProvider = sceneryProvider;
       this.lastSceneryRevision = sceneryProvider.sceneryRevision;
       this.staticPackCount = 0;
-      for (let p = 0; p < this.rockPoolList.length; p++) {
-        this.rockPoolList[p]!.staticCount = 0;
+      for (let p = 0; p < this.offPisteRockPoolList.length; p++) {
+        const pool = this.offPisteRockPoolList[p]!;
+        pool.count = 0;
+        pool.outlineCount = 0;
       }
+      this.sceneryCamX = _camPos.x;
+      this.sceneryCamZ = _camPos.z;
+      this.sceneryFwdX = camFwdX;
+      this.sceneryFwdZ = camFwdZ;
       sceneryProvider.forEachActiveScenery(this.packStaticSceneryVisitor);
 
+      for (let p = 0; p < this.offPisteRockPoolList.length; p++) {
+        const pool = this.offPisteRockPoolList[p]!;
+        pool.body.count = pool.count;
+        pool.outline.count = pool.outlineCount;
+        if (pool.count > 0) {
+          markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
+        }
+        if (pool.outlineCount > 0) {
+          markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.outlineCount * 16);
+        }
+      }
       markBillboardPool(this.staticBillboards, this.staticPackCount);
     }
 
-    // 2. Hazards (dirty-tracked; on-piste 3D rock variants packed at [staticCount..total), pine_tree billboards)
+    // 2. Hazards (dirty-tracked; on-piste 3D rock variants cast shadows & keep outlines, pine_tree billboards)
     const hazards = simState.entities.hazards;
     const tw = simState.trailWindow;
     let hazardChecksum =
@@ -830,7 +917,7 @@ export class InstancePools {
       hazardDefHash !== this.lastHazardDefHash ||
       hazardChecksum !== this.lastHazardChecksum;
 
-    if (sceneryDirty || hazardsChanged) {
+    if (hazardsChanged) {
       this.lastHazardWorldGen = simState.worldGeneration;
       this.lastHazardRebase = simState.rebase.rebaseCount;
       this.lastHazardCount = hazards.count;
@@ -839,7 +926,7 @@ export class InstancePools {
       this.lastHazardChecksum = hazardChecksum;
 
       for (let p = 0; p < this.rockPoolList.length; p++) {
-        this.rockPoolList[p]!.dynamicCount = 0;
+        this.rockPoolList[p]!.count = 0;
       }
       let dynBbCount = 0;
 
@@ -920,30 +1007,25 @@ export class InstancePools {
         _pos.set(px, py - sinkY, pz);
         _mat4.compose(_pos, _quat, _scale);
 
-        const dst = pool.staticCount + pool.dynamicCount;
+        const dst = pool.count;
         if (dst < pool.capacity) {
           pool.body.setMatrixAt(dst, _mat4);
           pool.outline.setMatrixAt(dst, _mat4);
-          pool.dynamicCount++;
+          pool.count++;
         }
       }
 
       for (let p = 0; p < this.rockPoolList.length; p++) {
         const pool = this.rockPoolList[p]!;
-        const total = pool.staticCount + pool.dynamicCount;
-        pool.body.count = total;
-        pool.outline.count = total;
-        if (sceneryDirty && total > 0) {
-          markAttributeUploadRange(pool.body.instanceMatrix, 0, total * 16);
-          markAttributeUploadRange(pool.outline.instanceMatrix, 0, total * 16);
-        } else if (hazardsChanged && pool.dynamicCount > 0) {
-          markAttributeUploadRange(pool.body.instanceMatrix, pool.staticCount * 16, pool.dynamicCount * 16);
-          markAttributeUploadRange(pool.outline.instanceMatrix, pool.staticCount * 16, pool.dynamicCount * 16);
+        pool.body.count = pool.count;
+        pool.outline.count = pool.count;
+        if (pool.count > 0) {
+          markAttributeUploadRange(pool.body.instanceMatrix, 0, pool.count * 16);
+          markAttributeUploadRange(pool.outline.instanceMatrix, 0, pool.count * 16);
         }
       }
 
-      if (hazardsChanged) markBillboardPool(this.dynamicBillboards, dynBbCount);
-      else this.dynamicBillboards.mesh.count = dynBbCount;
+      markBillboardPool(this.dynamicBillboards, dynBbCount);
     }
 
     // 3. Presents (5 tiered collectible boxes + Golden Glow / Deluxe additive halo & rising sparkles)
@@ -1036,6 +1118,8 @@ export class InstancePools {
     const skierPosZ = lerp(simState.prevSkier.posZ, simState.currSkier.posZ, t);
 
     const fogDistM = simState.activeWeather.fogDistanceM;
+    const maxPresentDistM = Math.max(fogDistM, 65) * PRESENT_CULL_FOG_MULT;
+    const maxPresentDistSq = maxPresentDistM * maxPresentDistM;
     const presents = simState.entities.presents;
     const pDeflected = presents.deflected;
     const pPrevX = presents.prevPosX;
@@ -1071,6 +1155,13 @@ export class InstancePools {
           : 0;
       const axisX = isDeflected && pAxisX !== undefined ? pAxisX[i]! : 0;
       const axisZ = isDeflected && pAxisZ !== undefined ? pAxisZ[i]! : 1;
+
+      const dxCam = px - _camPos.x;
+      const dzCam = pz - _camPos.z;
+      const camAhead = dxCam * camFwdX + dzCam * camFwdZ;
+      if (camAhead < -PRESENT_CULL_BEHIND_M || dxCam * dxCam + dzCam * dzCam > maxPresentDistSq) {
+        continue;
+      }
 
       const aheadDist = (px - skierPosX) * trailFwdX + (pz - skierPosZ) * trailFwdZ;
       const presentGlowStrength =

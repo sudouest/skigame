@@ -105,6 +105,7 @@ export interface DevPanelCallbacks {
   onSelectStageFlow(flow: TrailForkMode): void;
   onSetAutoTimerEnabled(enabled: boolean): void;
   onSetFpsDisplayEnabled?(enabled: boolean): void;
+  onSetTelemetryEnabled?(enabled: boolean): void;
   onSetTimeScale(scale: number): void;
   onStepSingleTick(): void;
   onSelectFeature?(featureId: QaFeaturePresetId): void;
@@ -124,6 +125,7 @@ export interface DevPanelUpdateData {
   readonly stageFlow: TrailForkMode;
   readonly autoTimerEnabled: boolean;
   readonly fpsDisplayEnabled?: boolean;
+  readonly telemetryEnabled?: boolean;
   readonly timeScale: number;
   readonly campaignLevel?: number;
   readonly selectedFeatureId?: QaFeaturePresetId;
@@ -148,6 +150,7 @@ export class DevPanel {
   private readonly flowButtons: SegmentedButtonHandle<TrailForkMode>[];
   private readonly timerSwitchBtn: HTMLButtonElement;
   private readonly fpsSwitchBtn: HTMLButtonElement | null = null;
+  private readonly telemetrySwitchBtn: HTMLButtonElement | null = null;
   private readonly speedButtons: SegmentedButtonHandle<number>[];
   private readonly stepBtn: HTMLButtonElement;
   private readonly resetSavedBtn: HTMLButtonElement | null = null;
@@ -173,6 +176,8 @@ export class DevPanel {
   private lastAutoTimerEnabled: boolean | null = null;
   private fpsDisplayChecked = false;
   private lastFpsDisplayEnabled: boolean | null = null;
+  private telemetryChecked = false;
+  private lastTelemetryEnabled: boolean | null = null;
   private lastTimeScale = 1;
   private lastAppliedTimeScale: number | null = null;
   private lastNonZeroTimeScale = 1;
@@ -244,6 +249,11 @@ export class DevPanel {
   private readonly onFpsSwitchClick = (): void => {
     this.fpsSwitchBtn?.blur?.();
     this.callbacks.onSetFpsDisplayEnabled?.(!this.fpsDisplayChecked);
+  };
+
+  private readonly onTelemetrySwitchClick = (): void => {
+    this.telemetrySwitchBtn?.blur?.();
+    this.callbacks.onSetTelemetryEnabled?.(!this.telemetryChecked);
   };
 
   private readonly onStepClick = (): void => {
@@ -513,6 +523,31 @@ export class DevPanel {
       this.fpsSwitchBtn = fpsBtn;
     }
 
+    let telemetryRow: HTMLDivElement | null = null;
+    if (typeof callbacks.onSetTelemetryEnabled === 'function') {
+      telemetryRow = createEl(doc, 'div', 'sg-dev-row');
+      const telemetryToggleLine = createEl(doc, 'div', 'sg-dev-toggle-row');
+      const telemetryBtn = createBtn(
+        doc,
+        'sg-dev-switch sg-dev-telemetry-switch',
+        undefined,
+        this.onTelemetrySwitchClick,
+      );
+      telemetryBtn.dataset.checked = 'false';
+      setAttr(telemetryBtn, 'role', 'switch');
+      setAttr(telemetryBtn, 'aria-label', 'Telemetry Panel');
+      setAttr(telemetryBtn, 'aria-checked', 'false');
+      const telemetryThumb = createEl(doc, 'span', 'sg-dev-switch-thumb');
+      setAttr(telemetryThumb, 'aria-hidden', 'true');
+      telemetryBtn.appendChild(telemetryThumb);
+      telemetryToggleLine.append(
+        createEl(doc, 'span', 'sg-dev-label', 'Telemetry'),
+        telemetryBtn,
+      );
+      telemetryRow.appendChild(telemetryToggleLine);
+      this.telemetrySwitchBtn = telemetryBtn;
+    }
+
     const speedRow = createEl(doc, 'div', 'sg-dev-row');
     const speedControls = createEl(doc, 'div', 'sg-dev-speed-row');
     const speedSeg = createEl(doc, 'div', 'sg-dev-seg');
@@ -542,6 +577,7 @@ export class DevPanel {
     if (camRow) this.cardEl.appendChild(camRow);
     this.cardEl.append(flowRow, timerRow);
     if (fpsRow) this.cardEl.appendChild(fpsRow);
+    if (telemetryRow) this.cardEl.appendChild(telemetryRow);
     this.cardEl.appendChild(speedRow);
 
     if (typeof callbacks.onResetSavedState === 'function' || typeof callbacks.onDisableDevMode === 'function') {
@@ -664,6 +700,17 @@ export class DevPanel {
       }
     }
 
+    if (this.telemetrySwitchBtn) {
+      const telemetryEnabled = Boolean(data.telemetryEnabled);
+      this.telemetryChecked = telemetryEnabled;
+      if (telemetryEnabled !== this.lastTelemetryEnabled) {
+        this.lastTelemetryEnabled = telemetryEnabled;
+        const checkedStr = String(telemetryEnabled);
+        this.telemetrySwitchBtn.dataset.checked = checkedStr;
+        setAttr(this.telemetrySwitchBtn, 'aria-checked', checkedStr);
+      }
+    }
+
     if (timeScale !== this.lastAppliedTimeScale) {
       this.lastAppliedTimeScale = timeScale;
       for (let i = 0; i < this.speedButtons.length; i++) {
@@ -732,6 +779,7 @@ export class DevPanel {
     this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
     this.fpsSwitchBtn?.removeEventListener('click', this.onFpsSwitchClick);
+    this.telemetrySwitchBtn?.removeEventListener('click', this.onTelemetrySwitchClick);
     this.stepBtn.removeEventListener('click', this.onStepClick);
     this.resetSavedBtn?.removeEventListener('click', this.onResetSavedClick);
     this.disableBtn?.removeEventListener('click', this.onDisableClick);
