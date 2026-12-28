@@ -62,10 +62,10 @@ export const CAMERA_NEAR_M = 0.25;
 export const CAMERA_FAR_M = 750;
 export const DEFAULT_TERRAIN_STREAM_BUDGET_MS = 5;
 
-const SHADOW_MAP_SIZE = 2048;
-const SHADOW_HALF_WIDTH_M = 48;
-const SHADOW_HALF_HEIGHT_M = 56;
-const SHADOW_FORWARD_BIAS_M = 28;
+const SHADOW_MAP_SIZE = 1024;
+const SHADOW_HALF_WIDTH_M = 36;
+const SHADOW_HALF_HEIGHT_M = 44;
+const SHADOW_FORWARD_BIAS_M = 22;
 const SHADOW_VERTICAL_BIAS_M = -6;
 const SHADOW_LIGHT_DISTANCE_M = 110;
 const SHADOW_CAMERA_NEAR_M = 10;
@@ -283,7 +283,7 @@ export class ThreeRenderer {
     this.antialiasEnabled = Boolean(this.renderer?.getContextAttributes()?.antialias === true);
     const antialiasEnabled = this.antialiasEnabled;
 
-    // Lighting + high-res 2048x2048 texel-snapped soft directional shadow camera
+    // Lighting + 1024x1024 texel-snapped soft directional shadow camera
     this.hemiLight = new THREE.HemisphereLight('#bce0fd', '#72a3d4', 0.85);
     this.dirLight = new THREE.DirectionalLight('#fff6d6', 1.15);
     this.dirLight.position.set(
@@ -295,7 +295,7 @@ export class ThreeRenderer {
     this.dirLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     this.dirLight.shadow.intensity = 0.78;
     this.dirLight.shadow.bias = -0.0005;
-    this.dirLight.shadow.normalBias = 0.06;
+    this.dirLight.shadow.normalBias = 0.09;
     this.dirLight.shadow.camera.left = -SHADOW_HALF_WIDTH_M;
     this.dirLight.shadow.camera.right = SHADOW_HALF_WIDTH_M;
     this.dirLight.shadow.camera.top = SHADOW_HALF_HEIGHT_M;

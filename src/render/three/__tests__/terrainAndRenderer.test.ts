@@ -2211,12 +2211,12 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     renderer.sync(simState, 0.5, 1 / 60, 50);
 
     expect(renderer.dirLight.castShadow).toBe(true);
-    expect(renderer.dirLight.shadow.mapSize.x).toBe(2048);
-    expect(renderer.dirLight.shadow.mapSize.y).toBe(2048);
-    expect(renderer.dirLight.shadow.camera.left).toBe(-48);
-    expect(renderer.dirLight.shadow.camera.right).toBe(48);
-    expect(renderer.dirLight.shadow.camera.top).toBe(56);
-    expect(renderer.dirLight.shadow.camera.bottom).toBe(-56);
+    expect(renderer.dirLight.shadow.mapSize.x).toBe(1024);
+    expect(renderer.dirLight.shadow.mapSize.y).toBe(1024);
+    expect(renderer.dirLight.shadow.camera.left).toBe(-36);
+    expect(renderer.dirLight.shadow.camera.right).toBe(36);
+    expect(renderer.dirLight.shadow.camera.top).toBe(44);
+    expect(renderer.dirLight.shadow.camera.bottom).toBe(-44);
     expect(renderer.dirLight.target.parent).toBe(renderer.scene);
 
     const poolsRoot = renderer.scene.getObjectByName('InstancePoolsRoot')!;
