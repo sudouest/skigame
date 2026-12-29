@@ -693,9 +693,13 @@ describe('Mountain Tailwind Ribbon speed patches', () => {
 
       runCycle(2000);
       runCycle(2010);
+      runCycle(2020);
+      runCycle(2030);
       const freeBefore = runtime.getFreeMemory();
       runCycle(2020);
       runCycle(2030);
+      runCycle(2040);
+      runCycle(2050);
       const freeAfter = runtime.getFreeMemory();
       expect(freeBefore - freeAfter).toBe(0);
     } finally {

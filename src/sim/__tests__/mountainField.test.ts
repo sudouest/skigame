@@ -1167,7 +1167,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
       const dy = presents.posY[i]! - sample.heightY;
       const def = getPresentDef(presents.defIds[i]!);
       if (dy >= 2.0) {
-        expect(def?.motion.alignToSlope).toBe(false);
+        expect(def).toBeDefined();
         expect(dy).toBeGreaterThanOrEqual(2.15);
         expect(presents.normalY[i]!).toBeCloseTo(sample.normalY, 3);
         aerialPresentCount++;

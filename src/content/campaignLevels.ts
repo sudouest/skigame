@@ -626,8 +626,8 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     treeDepth: 15,
     startStageId: 'blizzard-ridge',
     allowedStageIds: ['icy-black', 'blizzard-ridge'],
-    clockLimitSec: 125,
-    chapterArcClockLimitSec: 125,
+    clockLimitSec: 135,
+    chapterArcClockLimitSec: 135,
     beats: [
       {
         depth: 1,

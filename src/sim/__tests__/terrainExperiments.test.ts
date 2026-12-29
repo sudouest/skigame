@@ -850,6 +850,7 @@ describe('terrain geometry experiment spikes', () => {
     let leftWallGifts = 0;
     let rightWallGifts = 0;
     let highWallBonuses = 0;
+    let halfpipeDeluxeCount = 0;
     for (let i = 0; i < presents.count; i++) {
       if (presents.segmentIds[i] !== currSeg.id) continue;
       const px = presents.posX[i]!;
@@ -863,10 +864,14 @@ describe('terrain geometry experiment spikes', () => {
       if (proj.signedX < -2.0) leftWallGifts++;
       if (proj.signedX > 2.0) rightWallGifts++;
       const gy = st.mountainField.evaluateHeight(px, pz);
-      if (presents.defIds[i] === 'gift_rare' || presents.defIds[i] === 'gift_deluxe') {
+      const framing = computeHalfpipeFraming(proj.halfWidth);
+      const isHighWallApex = Math.abs(proj.signedX) > framing.floorHalfW + framing.wallRun * 0.74;
+      if (isHighWallApex) {
         // High-wall bonus gifts are grounded at groundY + 0.18 with local wall normal (no +0.75 m hover)
         expect(py - gy).toBeCloseTo(0.18, 2);
         expect(presents.normalY[i]!).toBeLessThan(0.99);
+        expect(['gift_classic', 'gift_rare', 'gift_deluxe']).toContain(presents.defIds[i]);
+        if (presents.defIds[i] === 'gift_deluxe') halfpipeDeluxeCount++;
         highWallBonuses++;
       }
     }
@@ -875,6 +880,7 @@ describe('terrain geometry experiment spikes', () => {
     expect(leftWallGifts).toBeGreaterThanOrEqual(Math.floor(cadence.stationCount / 2) * 3);
     expect(rightWallGifts).toBeGreaterThanOrEqual(Math.ceil(cadence.stationCount / 2) * 3);
     expect(highWallBonuses).toBe(Math.ceil(cadence.stationCount / 2));
+    expect(halfpipeDeluxeCount).toBeLessThanOrEqual(1);
 
     // 2. Zero coping marker pennants (markerStyle === 1) + alternate-arc tilted mid-wall slalom gates
     const gates = st.entities.slalomGates;

@@ -1163,7 +1163,6 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
 
     const contracts = [
       { kind: 'big_air' as const, label: 'BIG AIR', steepnessPip: 3 as const, curvesPip: 2 as const, stuntsPip: 3 as const },
-      { kind: 'gift_rush' as const, label: '2× GIFTS', steepnessPip: 2 as const, curvesPip: 3 as const, stuntsPip: 2 as const },
       { kind: 'safe_breather' as const, label: 'BREATHER', steepnessPip: 1 as const, curvesPip: 1 as const, stuntsPip: 1 as const },
       { kind: 'express_cut' as const, label: 'EXPRESS', steepnessPip: 3 as const, curvesPip: 1 as const, stuntsPip: 2 as const },
     ];
@@ -1204,10 +1203,10 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
 
       opSignatures.add(`${beginPathCount}:${mountedSubVecOps}:${hangingSubVecOps}`);
     }
-    // Each of the 4 contract kinds draws its own distinct icon silhouette
-    expect(opSignatures.size).toBe(4);
+    // Each of the 3 contract kinds draws its own distinct icon silhouette
+    expect(opSignatures.size).toBe(3);
 
-    // Verify lazy cache keying across all 4 kinds + userData metadata + LandmarkStreamer reconciliation + 0 GPU leaks
+    // Verify lazy cache keying across all 3 kinds + unflavored baseline + userData metadata + LandmarkStreamer reconciliation + 0 GPU leaks
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const mats = createSharedToonMaterials(gfx);
@@ -1223,14 +1222,14 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       const contractMats = contracts.map((c) =>
         gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', c)),
       );
-      expect(new Set([matBase, ...contractMats]).size).toBe(5);
+      expect(new Set([matBase, ...contractMats]).size).toBe(4);
       expect(
         gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', contracts[0])),
       ).toBe(contractMats[0]);
 
       // Verify group.userData preserves forkContractKind & forkContractLabel
       const gateObj = createTrailGateObject(gfx, gateAssets, 'icy-black', 'mounted');
-      gateObj.setBadge('icy-black', 12, 'hanging', contracts[2]);
+      gateObj.setBadge('icy-black', 12, 'hanging', contracts[1]);
       expect(gateObj.group.userData.forkContractKind).toBe('safe_breather');
       expect(gateObj.group.userData.forkContractLabel).toBe('BREATHER');
       gateObj.setBadge('icy-black', 12, 'mounted', null);

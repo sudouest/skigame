@@ -329,22 +329,22 @@ function computePitchedRampHalfLengthM(length: number, height: number, pitchRad:
 }
 const MAX_ARC_STEPS = 160;
 const AERIAL_PRESENT_MIN_CLEARANCE_M = 2.25;
-const AERIAL_ARC_GENTLE = ['gift_uncommon', 'gift_classic', 'gift_uncommon'] as const;
-const AERIAL_ARC_GENTLE_HIGH = ['gift_uncommon', 'gift_rare', 'gift_uncommon'] as const;
-const AERIAL_ARC_STANDARD = ['gift_uncommon', 'gift_classic', 'gift_rare', 'gift_classic'] as const;
+const AERIAL_ARC_GENTLE = ['gift_common', 'gift_uncommon', 'gift_common'] as const;
+const AERIAL_ARC_GENTLE_HIGH = ['gift_common', 'gift_classic', 'gift_common'] as const;
+const AERIAL_ARC_STANDARD = ['gift_common', 'gift_uncommon', 'gift_classic', 'gift_uncommon'] as const;
 const AERIAL_ARC_STEEP = [
+  'gift_uncommon',
   'gift_classic',
   'gift_rare',
-  'gift_deluxe',
-  'gift_rare',
   'gift_classic',
+  'gift_uncommon',
 ] as const;
 const POWDER_GULLY_GIFT_ORDER = [
-  'gift_rare',
+  'gift_common',
+  'gift_uncommon',
   'gift_classic',
-  'gift_deluxe',
-  'gift_rare',
-  'gift_classic',
+  'gift_uncommon',
+  'gift_common',
 ] as const;
 
 /**
@@ -1237,10 +1237,10 @@ export class LayoutEngine {
           continue;
         }
         const rawCount = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
-        const cappedCount = Math.min(rawCount, 3);
+        const cappedCount = Math.min(rawCount, 2);
         const count =
           densityMult !== 1.0
-            ? clamp(Math.round(cappedCount * Math.sqrt(densityMult)), 1, 3)
+            ? clamp(Math.round(cappedCount * Math.sqrt(densityMult)), 1, 2)
             : cappedCount;
         const baseStepS = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * 1.25;
         const stepS =
@@ -1253,7 +1253,7 @@ export class LayoutEngine {
           const s = cursorS + i * stepS;
           if (s >= maxPresentS) break;
           if (this.isInsideRampWindow(s)) continue;
-          if (this.overlapsSetpieceWindow(s - 18, s + 18)) continue;
+          if (this.overlapsSetpieceWindow(s - 34, s + 34)) continue;
           segment.sampleSpineFrame(s, this.scratchFrame);
           const hw = this.scratchFrame.halfWidth;
           const x = this.sampleBandX(
@@ -1289,19 +1289,23 @@ export class LayoutEngine {
             presentCount++;
           }
         }
-        const rawGap = segRng.nextRange(50, 76);
+        const rawGap =
+          segment.stage.pacingRole === 'breather'
+            ? segRng.nextRange(98, 144)
+            : segRng.nextRange(68, 102);
         cursorS +=
-          count * stepS + (densityMult !== 1.0 ? clamp(rawGap / densityMult, 44, 96) : rawGap);
+          count * stepS + (densityMult !== 1.0 ? clamp(rawGap / densityMult, 60, 165) : rawGap);
       }
     }
 
     // 4B. Floating Aerial Present Arcs along ballistic kicker trajectories
     const aerialTierShift = composedBudget ? composedBudget.presentTierShift : 0;
+    const aerialRng = segRng.fork('aerial_presents');
     for (let i = 0; i < this.placedRampCount; i++) {
       presentCount += this.placeRampAerialPresents(
         segment,
         this.placedRamps[i]!,
-        segRng,
+        aerialRng,
         pools,
         mountainField,
         aerialTierShift,
@@ -1818,6 +1822,7 @@ export class LayoutEngine {
 
       // Un-crowded glowing present ribbon weaving through the undulating powder bowl
       let ribbonIdx = 0;
+      let gullyHasDeluxe = false;
       const ribbonStart = Math.max(gullyStart + 20, peel.entryPeelS + 26);
       const ribbonEnd = gullyEnd - 16;
       for (let gs = ribbonStart; gs <= ribbonEnd; gs += 19.0) {
@@ -1829,11 +1834,17 @@ export class LayoutEngine {
           this.scratchFrame.halfWidth - 2.0,
         );
         this.samplePlacementSurface(spur, gs, xLat, mountainField, true, segSpines);
-        const baseDefId = POWDER_GULLY_GIFT_ORDER[ribbonIdx % POWDER_GULLY_GIFT_ORDER.length]!;
-        const giftDefId =
-          this.pacingFlags.forks || this.pacingFlags.bag2zone
-            ? promotePresentDefId(baseDefId, 1)
-            : baseDefId;
+        const patternIdx = ribbonIdx % POWDER_GULLY_GIFT_ORDER.length;
+        let giftDefId: string = POWDER_GULLY_GIFT_ORDER[patternIdx]!;
+        if (patternIdx === 2) {
+          const highlightRoll = spurRng.next();
+          if (!gullyHasDeluxe && highlightRoll < 0.16) {
+            giftDefId = 'gift_deluxe';
+            gullyHasDeluxe = true;
+          } else if (highlightRoll < 0.46) {
+            giftDefId = 'gift_rare';
+          }
+        }
         const pIdx = pools.presents.add(
           giftDefId,
           spur.id,
@@ -1974,8 +1985,13 @@ export class LayoutEngine {
     }
 
     // 3. Sweeping 3-Gift Mid-Wall Carve Arcs (32 m chord on spurs, 28 m on standalone)
-    // + Smooth High-Wall Bonus Gifts on alternate arcs (`0.80 * wallRun`, `groundY + 0.75 m`)
+    // + Smooth High-Wall Bonus Gifts on alternate arcs (`0.80 * wallRun`, `groundY + 0.18 m`)
     const arcSpanS = segment.isSideSpur ? 32 : 28;
+    const allowCenterClassicUpgrade =
+      segment.isSideSpur ||
+      segment.stage.pacingRole === 'intense' ||
+      segment.stage.difficulty === 'black';
+    let halfpipeHasDeluxe = false;
     for (let a = 0; a < cadence.stationCount; a++) {
       const arcCenterS = cadence.firstStationS + a * cadence.stationStepS;
       const wallSign = (a & 1) === 0 ? 1 : -1;
@@ -1995,11 +2011,12 @@ export class LayoutEngine {
           wallSign *
           (framing.floorHalfW + framing.wallRun * (0.22 + 0.48 * Math.sin(Math.PI * u)));
         this.samplePlacementSurface(segment, sGift, xGift, mountainField, true, segSpines);
-        const basePresentId = k === 1 ? 'gift_classic' : 'gift_uncommon';
         const presentId =
-          segment.isSideSpur && (this.pacingFlags.forks || this.pacingFlags.bag2zone)
-            ? promotePresentDefId(basePresentId, 1)
-            : basePresentId;
+          k === 1
+            ? allowCenterClassicUpgrade && segRng.nextBool(0.4)
+              ? 'gift_classic'
+              : 'gift_uncommon'
+            : 'gift_common';
         const pIdx = pools.presents.add(
           presentId,
           segment.id,
@@ -2023,7 +2040,14 @@ export class LayoutEngine {
         );
         const xApex = wallSign * (framing.floorHalfW + framing.wallRun * 0.8);
         this.samplePlacementSurface(segment, sApex, xApex, mountainField, true, segSpines);
-        const bonusId = ((a >> 1) & 1) === 0 ? 'gift_rare' : 'gift_deluxe';
+        const bonusRoll = segRng.next();
+        let bonusId: string = 'gift_classic';
+        if (!halfpipeHasDeluxe && bonusRoll < 0.15) {
+          bonusId = 'gift_deluxe';
+          halfpipeHasDeluxe = true;
+        } else if (bonusRoll < 0.5) {
+          bonusId = 'gift_rare';
+        }
         const bIdx = pools.presents.add(
           bonusId,
           segment.id,
@@ -3172,7 +3196,13 @@ export class LayoutEngine {
         nz = m.normalZ;
       }
 
-      const aerialDefId = tierShift > 0 ? promotePresentDefId(tiers[i]!, tierShift) : tiers[i]!;
+      let baseDefId: string = tiers[i]!;
+      if (rampDef.id === 'ski_ramp_steep' && i === 2 && rng.nextBool(0.28)) {
+        baseDefId = 'gift_deluxe';
+      } else if (rampDef.id === 'ski_ramp_standard' && i === 2 && rng.nextBool(0.12)) {
+        baseDefId = 'gift_deluxe';
+      }
+      const aerialDefId = tierShift > 0 ? promotePresentDefId(baseDefId, tierShift) : baseDefId;
       const addedIdx = pools.presents.add(
         aerialDefId,
         segment.id,
@@ -3442,11 +3472,22 @@ export class LayoutEngine {
     if (setpiece.kind === 'berm_apex_ribbon') {
       const apexS = setpiece.anchorS;
       tryAddGate(apexS - 26, segment.sampleSafeX(apexS - 26), 0);
-      const ribbonTiers = ['gift_uncommon', 'gift_rare', 'gift_classic'] as const;
-      for (let i = 0; i < ribbonTiers.length; i++) {
+      for (let i = 0; i < 3; i++) {
         const gs = apexS - 14 + i * 14;
-        const arcPush = Math.sin((i / (ribbonTiers.length - 1)) * Math.PI) * 1.8 * setpiece.directionSign;
-        tryAddGift(gs, segment.sampleSafeX(gs) + arcPush, ribbonTiers[i]!);
+        const arcPush = Math.sin((i / 2) * Math.PI) * 1.8 * setpiece.directionSign;
+        let giftId: string = 'gift_common';
+        if (i === 1) {
+          const centerRoll = rng.next();
+          giftId =
+            centerRoll < 0.05
+              ? 'gift_deluxe'
+              : centerRoll < 0.2
+                ? 'gift_rare'
+                : centerRoll < 0.68
+                  ? 'gift_classic'
+                  : 'gift_uncommon';
+        }
+        tryAddGift(gs, segment.sampleSafeX(gs) + arcPush, giftId);
       }
       tryAddFramingPine(apexS - 8, -setpiece.directionSign as 1 | -1);
       tryAddFramingPine(apexS + 20, -setpiece.directionSign as 1 | -1);
@@ -3523,21 +3564,24 @@ export class LayoutEngine {
         }
       }
     } else if (setpiece.kind === 'crevasse_vista_sprint') {
+      const finalSprintGift = rng.nextBool(0.25) ? 'gift_rare' : 'gift_classic';
       if (segment.spine.pisteFeatureKind === 'crevasse') {
         const s0 = segment.spine.featureStartS;
         const alignX = segment.spine.featureOffsetX;
         // Stay strictly upstream of the crevasse rampWindow (which starts at s0 - 18)
         // so all 3 sprint approach gifts spawn cleanly outside rampWindows & cutout.
         tryAddGate(s0 - 46, alignX, 0);
-        tryAddGift(s0 - 36, alignX, 'gift_uncommon');
-        tryAddGift(s0 - 29, alignX, 'gift_classic');
-        tryAddGift(s0 - 22, alignX, 'gift_rare');
+        tryAddGift(s0 - 36, alignX, 'gift_common');
+        tryAddGift(s0 - 29, alignX, 'gift_uncommon');
+        tryAddGift(s0 - 22, alignX, finalSprintGift);
       } else {
         const midS = setpiece.anchorS;
         tryAddGate(midS - 30, segment.sampleSafeX(midS - 30), 0);
         for (let i = 0; i < 3; i++) {
           const gs = midS - 14 + i * 14;
-          tryAddGift(gs, segment.sampleSafeX(gs), i === 1 ? 'gift_rare' : 'gift_classic');
+          const sprintGift =
+            i === 0 ? 'gift_common' : i === 1 ? 'gift_uncommon' : finalSprintGift;
+          tryAddGift(gs, segment.sampleSafeX(gs), sprintGift);
         }
       }
     } else if (setpiece.kind === 'twin_lane_cabin') {
@@ -3547,8 +3591,18 @@ export class LayoutEngine {
       for (let i = 0; i < 2; i++) {
         const gs = delivS - 48 + i * 18;
         const safeX = segment.sampleSafeX(gs);
-        tryAddGift(gs, safeX, i === 1 ? 'gift_uncommon' : 'gift_common');
-        tryAddGift(gs, safeX + bonusDir * 3.8, i === 1 ? 'gift_rare' : 'gift_classic');
+        tryAddGift(gs, safeX, 'gift_common');
+        let bonusGift: string = 'gift_uncommon';
+        if (i === 1) {
+          const bonusRoll = rng.next();
+          bonusGift =
+            bonusRoll < 0.05
+              ? 'gift_deluxe'
+              : bonusRoll < 0.25
+                ? 'gift_rare'
+                : 'gift_classic';
+        }
+        tryAddGift(gs, safeX + bonusDir * 3.8, bonusGift);
       }
     } else {
       // 'forest_slalom_weave' — at most 2 crisp gates >= 60 m apart with weaving gifts & framing pines
@@ -3560,10 +3614,12 @@ export class LayoutEngine {
         const safeX = segment.sampleSafeX(gs);
         tryAddGate(gs, safeX + side * 1.1, i);
         const giftS = baseS + 20 + i * 22;
+        const weaveGift =
+          i === 0 ? 'gift_common' : rng.nextBool(0.45) ? 'gift_classic' : 'gift_uncommon';
         tryAddGift(
           giftS,
           segment.sampleSafeX(giftS) - side * 1.2,
-          i === 1 ? 'gift_rare' : 'gift_classic',
+          weaveGift,
         );
         const pineS = baseS + 10 + i * 36;
         tryAddFramingPine(pineS, side);

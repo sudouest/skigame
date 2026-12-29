@@ -26,6 +26,7 @@ import {
   createMutablePlayerIntent,
   createSpineFrameOut,
   createSpineProjectionOut,
+  type CampaignTreeConfig,
 } from '../contracts';
 import { EntityPools } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
@@ -38,6 +39,7 @@ import {
   composeSegmentBudget,
   computeSegmentZoneBlueprint,
   estimateApproachSpeedMps,
+  getForkContractBudget,
   getForkContractInfo,
   isLethalHazardForbiddenByDirector,
   planSegmentMicroSetpieces,
@@ -72,6 +74,7 @@ function createStandaloneWorld(
   opts?: {
     readonly forkMode?: 'normal' | 'lock' | 'tour';
     readonly progressiveDifficulty?: boolean;
+    readonly campaignTree?: CampaignTreeConfig | null;
   },
 ): {
   readonly pools: EntityPools;
@@ -84,6 +87,7 @@ function createStandaloneWorld(
   layoutEngine.setPacingMode(pacingMode);
   let mf: MountainField | undefined;
   let ready = false;
+  const campaignTree = opts?.campaignTree ?? null;
   const trailWindow = new TrailWindow(
     seed,
     startStageId,
@@ -96,7 +100,7 @@ function createStandaloneWorld(
     opts?.progressiveDifficulty ?? false,
     PROGRESSIVE_DIFFICULTY_TUNING,
     opts?.forkMode ?? 'normal',
-    null,
+    campaignTree,
     pacingMode,
   );
   mf = new MountainField(trailWindow);
@@ -107,6 +111,7 @@ function createStandaloneWorld(
   trailWindow.reset(seed, startStageId, {
     forkMode: opts?.forkMode ?? 'normal',
     progressiveDifficulty: opts?.progressiveDifficulty ?? false,
+    ...(campaignTree !== null ? { campaignTree } : {}),
     pacingMode,
   });
   return { pools, layoutEngine, trailWindow, mountainField: mf };
@@ -506,7 +511,7 @@ describe('B2 (`director`) — 4-State Tension-Release Envelope & Lethal-Free Pea
 });
 
 describe('B3 (`forks`) — Progressive Endless Segment-1 Forks & Telegraphed Fork Contracts', () => {
-  it('enables Progressive Endless Segment-1 forks with distinct L/R ForkContractInfo exposed on segments and forkArch landmarks', () => {
+  it('enables Progressive Endless Segment-1 forks with optional L/R ForkContractInfo exposed on segments and forkArch landmarks', () => {
     const baselineWorld = createStandaloneWorld(303, 'powder-bowl', 'baseline', {
       forkMode: 'normal',
       progressiveDifficulty: true,
@@ -515,40 +520,80 @@ describe('B3 (`forks`) — Progressive Endless Segment-1 Forks & Telegraphed For
     // Straight continuation sits in nextLeft while nextRight stays null in baseline progressive Segment 1
     expect(baselineWorld.trailWindow.nextRight).toBeNull();
 
-    const forksWorld = createStandaloneWorld(303, 'powder-bowl', 'forks', {
-      forkMode: 'normal',
-      progressiveDifficulty: true,
-    });
-    const curr = forksWorld.trailWindow.curr;
-    expect(curr.fork.hasFork).toBe(true);
-    expect(forksWorld.trailWindow.nextLeft).not.toBeNull();
-    expect(forksWorld.trailWindow.nextRight).not.toBeNull();
+    let sawUnflavored = false;
+    let sawFlavored = false;
+    for (let seed = 300; seed < 330; seed++) {
+      const forksWorld = createStandaloneWorld(seed, 'powder-bowl', 'forks', {
+        forkMode: 'normal',
+        progressiveDifficulty: true,
+      });
+      const curr = forksWorld.trailWindow.curr;
+      expect(curr.fork.hasFork).toBe(true);
+      expect(forksWorld.trailWindow.nextLeft).not.toBeNull();
+      expect(forksWorld.trailWindow.nextRight).not.toBeNull();
 
-    const leftContract = forksWorld.trailWindow.nextLeft!.forkContract;
-    const rightContract = forksWorld.trailWindow.nextRight!.forkContract;
-    expect(leftContract).toBeDefined();
-    expect(rightContract).toBeDefined();
-    expect(leftContract!.kind).not.toBe(rightContract!.kind);
-    expect(curr.fork.leftContract).toEqual(leftContract);
-    expect(curr.fork.rightContract).toEqual(rightContract);
+      const leftContract = forksWorld.trailWindow.nextLeft!.forkContract;
+      const rightContract = forksWorld.trailWindow.nextRight!.forkContract;
+      if (leftContract !== null && rightContract !== null) {
+        expect(leftContract.kind).not.toBe(rightContract.kind);
+      }
+      if (leftContract === null || rightContract === null) sawUnflavored = true;
+      if (leftContract !== null || rightContract !== null) sawFlavored = true;
 
-    const forkArches = curr.landmarks.filter((lm) => lm.kind === 'forkArch');
-    expect(forkArches).toHaveLength(2);
-    const leftArch = forkArches.find((lm) => lm.forkSide === 'left');
-    const rightArch = forkArches.find((lm) => lm.forkSide === 'right');
-    expect(leftArch?.forkContract).toEqual(leftContract);
-    expect(rightArch?.forkContract).toEqual(rightContract);
+      expect(curr.fork.leftContract ?? null).toEqual(leftContract);
+      expect(curr.fork.rightContract ?? null).toEqual(rightContract);
 
-    // Direct check of assignForkContracts across all stage pairs
-    const rng = new SeededRng(99);
-    for (const sA of STAGE_ORDER) {
-      for (const sB of STAGE_ORDER) {
-        const pair = assignForkContracts(getStageDef(sA)!, getStageDef(sB)!, rng);
-        expect(pair.left.kind).not.toBe(pair.right.kind);
+      const forkArches = curr.landmarks.filter((lm) => lm.kind === 'forkArch');
+      expect(forkArches).toHaveLength(2);
+      const leftArch = forkArches.find((lm) => lm.forkSide === 'left');
+      const rightArch = forkArches.find((lm) => lm.forkSide === 'right');
+      expect(leftArch?.forkContract ?? null).toEqual(leftContract);
+      expect(rightArch?.forkContract ?? null).toEqual(rightContract);
+    }
+    expect(sawUnflavored).toBe(true);
+    expect(sawFlavored).toBe(true);
+  });
+
+  it('keeps unflavored (null) fork branches common (>=45%), emits zero gift_rush, surfaces null-vs-null forks, and keeps non-null pairs distinct across 200 forks', () => {
+    const rng = new SeededRng(2026);
+    const totalForks = 200;
+    let nullBranches = 0;
+    let bothNullForks = 0;
+    const seenKinds = new Set<string>();
+
+    for (let i = 0; i < totalForks; i++) {
+      const sA = STAGE_ORDER[i % STAGE_ORDER.length]!;
+      const sB = STAGE_ORDER[(Math.floor(i / STAGE_ORDER.length) + i) % STAGE_ORDER.length]!;
+      const pair = assignForkContracts(getStageDef(sA)!, getStageDef(sB)!, rng);
+
+      if (pair.left === null) {
+        nullBranches++;
+      } else {
+        expect(pair.left.kind as string).not.toBe('gift_rush');
         expect(pair.left.steepnessPip).toBeGreaterThanOrEqual(1);
         expect(pair.left.steepnessPip).toBeLessThanOrEqual(3);
+        seenKinds.add(pair.left.kind);
+      }
+      if (pair.right === null) {
+        nullBranches++;
+      } else {
+        expect(pair.right.kind as string).not.toBe('gift_rush');
+        expect(pair.right.steepnessPip).toBeGreaterThanOrEqual(1);
+        expect(pair.right.steepnessPip).toBeLessThanOrEqual(3);
+        seenKinds.add(pair.right.kind);
+      }
+      if (pair.left === null && pair.right === null) {
+        bothNullForks++;
+      }
+      if (pair.left !== null && pair.right !== null) {
+        expect(pair.left.kind).not.toBe(pair.right.kind);
       }
     }
+
+    const nullBranchRate = nullBranches / (totalForks * 2);
+    expect(nullBranchRate).toBeGreaterThanOrEqual(0.45);
+    expect(bothNullForks).toBeGreaterThan(0);
+    expect(seenKinds).toEqual(new Set(['big_air', 'safe_breather', 'express_cut']));
   });
 });
 
@@ -701,9 +746,18 @@ describe('B5 (`chapter-arc`) — Kishōtenketsu Beats on Ch 1, Ch 6, Ch 12 & Mul
     expect(resolveChapterBeatForDepth(ch6.beats, 1)?.role).toBe('ki');
     expect(resolveChapterBeatForDepth(ch6.beats, 4)?.role).toBe('ketsu');
 
-    // Budget clamps: slalomGateChanceMult <= 1.25, presentDensityMult <= 1.15, and steep express_cut pitch <= 1.0
+    // Budget clamps: slalomGateChanceMult <= 1.25, presentDensityMult <= 1.05, presentTierShift === 0 on all 3 contracts, and steep express_cut pitch <= 1.0
+    const bigAir = getForkContractInfo('big_air');
+    const safeBreather = getForkContractInfo('safe_breather');
     const express = getForkContractInfo('express_cut');
-    const giftRush = getForkContractInfo('gift_rush');
+    for (const contract of [bigAir, safeBreather, express]) {
+      const cb = getForkContractBudget(contract);
+      expect(cb.presentTierShift).toBe(0);
+      expect(cb.presentDensityMult).toBeLessThanOrEqual(1.05);
+    }
+    expect(getForkContractBudget(bigAir).rampChanceMult).toBe(1.85);
+    expect(getForkContractBudget(bigAir).preferSteepRamps).toBe(true);
+
     const gentleExpress = composeSegmentBudget(express, null, 15.0);
     const steepExpressIcy = composeSegmentBudget(express, null, 30.5);
     const steepExpressBlizz = composeSegmentBudget(express, null, 29.0);
@@ -711,11 +765,11 @@ describe('B5 (`chapter-arc`) — Kishōtenketsu Beats on Ch 1, Ch 6, Ch 12 & Mul
     expect(steepExpressIcy.pitchScaleMult).toBeLessThanOrEqual(1.0);
     expect(steepExpressBlizz.pitchScaleMult).toBeLessThanOrEqual(1.0);
 
-    const giftRushBudget = composeSegmentBudget(giftRush, ch12.beats![5], 30.5);
-    expect(giftRushBudget.slalomGateChanceMult).toBeLessThanOrEqual(1.25);
-    expect(giftRushBudget.presentDensityMult).toBeLessThanOrEqual(1.15);
-    expect(giftRushBudget.presentTierShift).toBeGreaterThanOrEqual(1);
-    expect(giftRushBudget.pitchScaleMult).toBeLessThanOrEqual(1.0);
+    const bigAirBudget = composeSegmentBudget(bigAir, ch12.beats![5], 30.5);
+    expect(bigAirBudget.slalomGateChanceMult).toBeLessThanOrEqual(1.25);
+    expect(bigAirBudget.presentDensityMult).toBeLessThanOrEqual(1.15);
+    expect(bigAirBudget.presentTierShift).toBe(0);
+    expect(bigAirBudget.pitchScaleMult).toBeLessThanOrEqual(1.0);
 
     // Baseline clock limits remain completely untouched when pacingMode === 'baseline'
     for (const lvl of CAMPAIGN_LEVELS) {
@@ -746,7 +800,7 @@ describe('B5 (`chapter-arc`) — Kishōtenketsu Beats on Ch 1, Ch 6, Ch 12 & Mul
     }
   });
 
-  it('enforces >= 55 m minimum gap between scoring slalom gates across baseline, setpieces, and all, and keeps all-mode present density <= 26/km', () => {
+  it('enforces >= 55 m minimum gap between scoring slalom gates across baseline, setpieces, and all, and keeps all-mode present density in 8-16/km', () => {
     const proj = createSpineProjectionOut();
     let totalAllPresents = 0;
     let totalAllLengthM = 0;
@@ -802,9 +856,123 @@ describe('B5 (`chapter-arc`) — Kishōtenketsu Beats on Ch 1, Ch 6, Ch 12 & Mul
 
     expect(totalSlalomPairsChecked).toBeGreaterThan(20);
     const allPresentsPerKm = totalAllPresents / (totalAllLengthM / 1000);
-    expect(allPresentsPerKm).toBeGreaterThanOrEqual(10);
-    expect(allPresentsPerKm).toBeLessThanOrEqual(26);
+    expect(allPresentsPerKm).toBeGreaterThanOrEqual(8);
+    expect(allPresentsPerKm).toBeLessThanOrEqual(16);
   });
+
+  it('maintains thinned ~8-16 presents/km density and rare ~0.5-5 Royal Gifts (gift_deluxe) per full chapter across L1, L6, and L12', () => {
+    const frame = createSpineFrameOut();
+    const seeds = [1001, 1002, 1003, 1004, 1005];
+
+    for (const mode of ['all', 'baseline'] as const) {
+      for (const levelNumber of [1, 6, 12] as const) {
+        const lvl = getCampaignLevelDef(levelNumber)!;
+        let totalMainPresents = 0;
+        let totalCommon = 0;
+        let totalUncommon = 0;
+        let totalClassic = 0;
+        let totalRare = 0;
+        let totalDeluxe = 0;
+        let totalLengthM = 0;
+
+        for (const seed of seeds) {
+          const campaignConfig: CampaignTreeConfig = {
+            levelNumber: lvl.levelNumber,
+            treeDepth: lvl.treeDepth,
+            startStageId: lvl.startStageId,
+            allowedStageIds: lvl.allowedStageIds,
+            modifiers: lvl.modifiers,
+            isFinaleLevel: lvl.levelNumber === CAMPAIGN_LEVELS.length,
+            ...(lvl.beats ? { beats: lvl.beats } : {}),
+            ...(lvl.segmentLengthRangeM ? { segmentLengthRangeM: lvl.segmentLengthRangeM } : {}),
+          };
+          const { pools, layoutEngine, trailWindow } = createStandaloneWorld(
+            seed,
+            lvl.startStageId,
+            mode,
+            {
+              forkMode: 'normal',
+              progressiveDifficulty: false,
+              campaignTree: campaignConfig,
+            },
+          );
+
+          const countedSegIds = new Set<number>();
+          const tallyTier = (defId: string | undefined): void => {
+            if (defId === 'gift_common') totalCommon++;
+            else if (defId === 'gift_uncommon') totalUncommon++;
+            else if (defId === 'gift_classic') totalClassic++;
+            else if (defId === 'gift_rare') totalRare++;
+            else if (defId === 'gift_deluxe') totalDeluxe++;
+          };
+          const countSeg = (seg: typeof trailWindow.curr): void => {
+            if (countedSegIds.has(seg.id)) return;
+            countedSegIds.add(seg.id);
+            if (!seg.isGoalStage) {
+              totalLengthM += seg.length;
+            }
+            for (let i = 0; i < pools.presents.count; i++) {
+              if (pools.presents.segmentIds[i] !== seg.id) continue;
+              totalMainPresents++;
+              tallyTier(pools.presents.defIds[i]);
+            }
+            for (const spur of seg.sideSpurs) {
+              for (let i = 0; i < pools.presents.count; i++) {
+                if (pools.presents.segmentIds[i] !== spur.id) continue;
+                tallyTier(pools.presents.defIds[i]);
+              }
+            }
+          };
+
+          countSeg(trailWindow.curr);
+          for (let hop = 0; hop < lvl.treeDepth + 4 && !trailWindow.curr.isGoalStage; hop++) {
+            const next =
+              (hop & 1) === 0
+                ? (trailWindow.nextLeft ?? trailWindow.nextRight ?? trailWindow.nextCenter)
+                : (trailWindow.nextRight ?? trailWindow.nextLeft ?? trailWindow.nextCenter);
+            if (!next) break;
+            const advS = Math.min(next.length * 0.5, DEFAULT_FORK_PRUNE_DISTANCE_M + 5);
+            next.sampleSpineFrame(advS, frame);
+            const res = trailWindow.updateProgression(
+              next.id,
+              advS,
+              DEFAULT_FORK_PRUNE_DISTANCE_M,
+              frame.posX,
+              frame.posZ,
+            );
+            countSeg(trailWindow.curr);
+            for (const pid of res.prunedIds) {
+              pools.pruneBySegment(pid);
+              layoutEngine.pruneSegment(pid);
+            }
+          }
+        }
+
+        const presPerKm = totalMainPresents / (totalLengthM / 1000);
+        const meanDeluxePerLevel = totalDeluxe / seeds.length;
+        expect(
+          presPerKm,
+          `[${mode}] L${levelNumber} pres/km=${presPerKm.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(8);
+        expect(
+          presPerKm,
+          `[${mode}] L${levelNumber} pres/km=${presPerKm.toFixed(2)}`,
+        ).toBeLessThanOrEqual(16);
+        expect(
+          meanDeluxePerLevel,
+          `[${mode}] L${levelNumber} mean gift_deluxe/level=${meanDeluxePerLevel.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(0.5);
+        expect(
+          meanDeluxePerLevel,
+          `[${mode}] L${levelNumber} mean gift_deluxe/level=${meanDeluxePerLevel.toFixed(2)}`,
+        ).toBeLessThanOrEqual(5.0);
+        expect(totalCommon).toBeGreaterThan(totalUncommon);
+        expect(totalUncommon).toBeGreaterThan(totalClassic);
+        expect(totalClassic).toBeGreaterThan(totalRare);
+        expect(totalRare).toBeGreaterThan(totalDeluxe);
+      }
+    }
+  }, 15_000);
 
   it('spans >= 3,600 m (L1), >= 5,500 m (L6), and >= 7,500 m (L12) course lengths', () => {
     const l1Era = runCampaignLevelEra(getCampaignLevelDef(1)!, { seeds: 2, pacing: 'all' });

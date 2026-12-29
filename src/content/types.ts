@@ -543,7 +543,6 @@ export function resolvePacingExperimentMode(
 
 export type ForkContractKind =
   | 'big_air'
-  | 'gift_rush'
   | 'safe_breather'
   | 'express_cut';
 

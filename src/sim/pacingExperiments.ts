@@ -2,7 +2,7 @@
  * Toggleable Track B Pacing Experiments (pure headless, zero DOM / zero Three.js):
  * - B1 (`bag2zone`): Deterministic Tier-1 shuffle-bag cooldown ring (length 2) + 2-zone 500-620 m blueprints.
  * - B2 (`director`): Precomputed 4-state Tension-Release Director (`BuildUp -> SustainPeak -> PeakFade -> RelaxVista`).
- * - B3 (`forks`): Telegraphed L/R Fork Contracts (`big_air`, `gift_rush`, `safe_breather`, `express_cut`) + Progressive Endless Segment-1 forks.
+ * - B3 (`forks`): Telegraphed L/R Fork Contracts (`big_air`, `safe_breather`, `express_cut`, or unflavored `null`) + Progressive Endless Segment-1 forks.
  * - B4 (`setpieces`): 5 terrain-coupled 60-120 m micro-setpieces + analytical "fake player" speed & jump reachability estimator.
  * - B5 (`chapter-arc`): Kishōtenketsu (`Ki -> Shō -> Ten -> Ketsu`) beat resolution and budget composition.
  */
@@ -576,13 +576,6 @@ export const FORK_CONTRACT_CATALOG: Readonly<Record<ForkContractKind, ForkContra
     curvesPip: 2,
     stuntsPip: 3,
   },
-  gift_rush: {
-    kind: 'gift_rush',
-    label: '2× GIFTS',
-    steepnessPip: 2,
-    curvesPip: 3,
-    stuntsPip: 3,
-  },
   safe_breather: {
     kind: 'safe_breather',
     label: 'BREATHER',
@@ -606,7 +599,7 @@ export interface ForkContractBudget {
   readonly preferSteepRamps: boolean;
   readonly slalomGateChanceMult: number;
   readonly presentDensityMult: number;
-  /** Whole-tier promotion shift applied to selected presents on high-reward risk contracts. */
+  /** Whole-tier promotion shift applied to selected presents when non-zero. */
   readonly presentTierShift: number;
   readonly obstacleSpacingMult: number;
   readonly deliveryCadenceMult: number;
@@ -616,24 +609,13 @@ const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> =
   big_air: {
     pitchScaleMult: 1.03,
     curveStrengthMult: 0.96,
-    rampChanceMult: 1.9,
+    rampChanceMult: 1.85,
     preferSteepRamps: true,
     slalomGateChanceMult: 1.15,
-    presentDensityMult: 1.08,
-    presentTierShift: 1,
+    presentDensityMult: 1.0,
+    presentTierShift: 0,
     obstacleSpacingMult: 1.0,
     deliveryCadenceMult: 0.98,
-  },
-  gift_rush: {
-    pitchScaleMult: 1.01,
-    curveStrengthMult: 1.05,
-    rampChanceMult: 1.25,
-    preferSteepRamps: false,
-    slalomGateChanceMult: 1.25,
-    presentDensityMult: 1.15,
-    presentTierShift: 2,
-    obstacleSpacingMult: 0.94,
-    deliveryCadenceMult: 0.9,
   },
   safe_breather: {
     pitchScaleMult: 0.9,
@@ -641,7 +623,7 @@ const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> =
     rampChanceMult: 0.65,
     preferSteepRamps: false,
     slalomGateChanceMult: 0.8,
-    presentDensityMult: 0.82,
+    presentDensityMult: 0.85,
     presentTierShift: 0,
     obstacleSpacingMult: 1.32,
     deliveryCadenceMult: 0.88,
@@ -652,7 +634,7 @@ const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> =
     rampChanceMult: 1.25,
     preferSteepRamps: false,
     slalomGateChanceMult: 1.15,
-    presentDensityMult: 1.05,
+    presentDensityMult: 0.95,
     presentTierShift: 0,
     obstacleSpacingMult: 1.12,
     deliveryCadenceMult: 1.02,
@@ -690,47 +672,88 @@ function stageRiskScore(stage: StageDef): number {
 }
 
 /**
- * Assigns strictly distinct Left vs. Right `ForkContractInfo` contracts for a 2-way fork.
- * Risky/intense branches receive high-EV contracts (`big_air` / `gift_rush`) while breather
- * branches receive `safe_breather` (or contrasting `express_cut`), ensuring genuine risk-vs-safe payoff.
+ * Assigns optional Left vs. Right `ForkContractInfo` contracts for a 2-way fork so unflavored
+ * (`null`) branches stay common (~50–60% of branches) and flavored emblems feel special.
+ * Whenever both sides are non-null, `left.kind !== right.kind` strictly holds.
  */
 export function assignForkContracts(
   leftStage: StageDef,
   rightStage: StageDef,
   rng: SeededRng,
-): { readonly left: ForkContractInfo; readonly right: ForkContractInfo } {
+): { readonly left: ForkContractInfo | null; readonly right: ForkContractInfo | null } {
   const leftRisk = stageRiskScore(leftStage);
   const rightRisk = stageRiskScore(rightStage);
   const leftIntense = leftStage.pacingRole === 'intense' || leftStage.difficulty === 'black';
   const rightIntense = rightStage.pacingRole === 'intense' || rightStage.difficulty === 'black';
 
-  let leftKind: ForkContractKind;
-  let rightKind: ForkContractKind;
+  let leftKind: ForkContractKind | null = null;
+  let rightKind: ForkContractKind | null = null;
+  const roll = rng.next();
 
   if (leftIntense !== rightIntense) {
-    const riskKind: ForkContractKind = rng.nextBool(0.55) ? 'gift_rush' : 'big_air';
-    const safeKind: ForkContractKind = 'safe_breather';
-    if (leftIntense) {
-      leftKind = riskKind;
-      rightKind = safeKind;
+    // 45% intense gets big_air/express_cut & breather is null;
+    // 35% breather gets safe_breather & intense is null;
+    // 20% contrasted (big_air/express_cut vs safe_breather).
+    if (roll < 0.45) {
+      const riskKind: ForkContractKind = rng.nextBool(0.55) ? 'big_air' : 'express_cut';
+      if (leftIntense) {
+        leftKind = riskKind;
+      } else {
+        rightKind = riskKind;
+      }
+    } else if (roll < 0.8) {
+      if (leftIntense) {
+        rightKind = 'safe_breather';
+      } else {
+        leftKind = 'safe_breather';
+      }
     } else {
-      leftKind = safeKind;
-      rightKind = riskKind;
+      const riskKind: ForkContractKind = rng.nextBool(0.55) ? 'big_air' : 'express_cut';
+      if (leftIntense) {
+        leftKind = riskKind;
+        rightKind = 'safe_breather';
+      } else {
+        leftKind = 'safe_breather';
+        rightKind = riskKind;
+      }
     }
-  } else if (leftIntense && rightIntense) {
-    // Both intense: pair two distinct high-payoff tactical styles
-    const pairs: readonly (readonly [ForkContractKind, ForkContractKind])[] = [
-      ['gift_rush', 'big_air'],
-      ['big_air', 'express_cut'],
-      ['gift_rush', 'express_cut'],
-    ];
-    const pair = pairs[rng.nextInt(0, pairs.length)]!;
+  } else if (roll < 0.35) {
+    // 35% both null (classic clean stage choice)
+    leftKind = null;
+    rightKind = null;
+  } else if (roll < 0.85) {
+    // 50% one branch gets stage-matching flavor & other is null
+    if (leftIntense) {
+      const flavor: ForkContractKind = rng.nextBool(0.55) ? 'big_air' : 'express_cut';
+      if (rng.nextBool(0.5)) {
+        leftKind = flavor;
+      } else {
+        rightKind = flavor;
+      }
+    } else {
+      const flavor: ForkContractKind = rng.nextBool(0.5) ? 'big_air' : 'safe_breather';
+      let flavorOnLeft: boolean;
+      if (leftRisk > rightRisk + 1e-3) {
+        flavorOnLeft = flavor === 'big_air';
+      } else if (rightRisk > leftRisk + 1e-3) {
+        flavorOnLeft = flavor === 'safe_breather';
+      } else {
+        flavorOnLeft = rng.nextBool(0.5);
+      }
+      if (flavorOnLeft) {
+        leftKind = flavor;
+      } else {
+        rightKind = flavor;
+      }
+    }
+  } else if (leftIntense) {
+    // 15% two distinct intense flavors
     const swap = rng.nextBool(0.5);
-    leftKind = swap ? pair[1] : pair[0];
-    rightKind = swap ? pair[0] : pair[1];
+    leftKind = swap ? 'express_cut' : 'big_air';
+    rightKind = swap ? 'big_air' : 'express_cut';
   } else {
-    // Both breathers (e.g. Segment 1 Endless powder-bowl vs sunny-blue): pair breather vs high-payoff/express
-    const activeKind: ForkContractKind = rng.nextBool(0.6) ? 'gift_rush' : 'big_air';
+    // 15% two distinct breather flavors
+    const activeKind: ForkContractKind = rng.nextBool(0.7) ? 'big_air' : 'express_cut';
     if (leftRisk > rightRisk + 1e-3) {
       leftKind = activeKind;
       rightKind = 'safe_breather';
@@ -745,8 +768,8 @@ export function assignForkContracts(
   }
 
   return {
-    left: FORK_CONTRACT_CATALOG[leftKind],
-    right: FORK_CONTRACT_CATALOG[rightKind],
+    left: leftKind ? FORK_CONTRACT_CATALOG[leftKind] : null,
+    right: rightKind ? FORK_CONTRACT_CATALOG[rightKind] : null,
   };
 }
 
@@ -755,7 +778,7 @@ const PRESENT_IDS_BY_RANK: readonly string[] = [...getAllPresents()]
   .map((p) => p.id);
 
 /**
- * Promotes a present ID upward by `tierShift` tiers (e.g., on `gift_rush` / `big_air` branches).
+ * Promotes a present ID upward by `tierShift` tiers when a positive shift is configured.
  */
 export function promotePresentDefId(defId: string, tierShift: number): string {
   if (tierShift <= 0) return defId;

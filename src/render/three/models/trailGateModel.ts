@@ -1347,7 +1347,6 @@ interface CrestInnerRect {
 
 const CONTRACT_CREST_PALETTES: Readonly<Record<ForkContractKind, ContractCrestPalette>> = {
   big_air: { fillTop: '#f59e0b', fillBot: '#b45309', innerGlow: 'rgba(254, 240, 138, 0.34)' },
-  gift_rush: { fillTop: '#dc2626', fillBot: '#991b1b', innerGlow: 'rgba(254, 243, 199, 0.28)' },
   safe_breather: { fillTop: '#16a34a', fillBot: '#14532d', innerGlow: 'rgba(187, 247, 208, 0.26)' },
   express_cut: { fillTop: '#0ea5e9', fillBot: '#0369a1', innerGlow: 'rgba(224, 242, 254, 0.30)' },
 };
@@ -1679,175 +1678,6 @@ function drawBigAirCrest(
   ctx.fill();
 
   drawInkedSparkle(ctx, cx - 58 * s, cy - 16 * s, 14 * s, '#ffffff', 4.5 * s);
-}
-
-/**
- * Draws a chunky ink-outlined wrapped gift silhouette (reused for hero crest & flank accents).
- */
-function drawWrappedGiftBox(
-  ctx: CanvasRenderingContext2D,
-  gx: number,
-  gy: number,
-  boxW: number,
-  boxH: number,
-  inkW: number,
-  bodyTopColor: string,
-  bodyBotColor: string,
-): void {
-  const halfW = boxW * 0.5;
-  const halfH = boxH * 0.5;
-  const lidH = boxH * 0.34;
-  const lidOverhang = boxW * 0.08;
-  const ribW = boxW * 0.24;
-  const ribH = boxH * 0.28;
-  const topY = gy - halfH;
-  const bodyY = topY + lidH * 0.62;
-  const bodyH = boxH - lidH * 0.62;
-  const cornerR = Math.max(3.5, boxW * 0.075);
-
-  // Plump twin bow loops on top of lid
-  const bowY = topY - lidH * 0.1;
-  const bowSpread = boxW * 0.41;
-  const bowH = boxH * 0.44;
-  const ribbonGrad = ctx.createLinearGradient(gx, bowY - bowH, gx, gy + halfH);
-  ribbonGrad.addColorStop(0, CONTRACT_CREAM);
-  ribbonGrad.addColorStop(0.32, '#fef08a');
-  ribbonGrad.addColorStop(1, '#f59e0b');
-
-  for (const dir of [-1, 1] as const) {
-    const traceLoop = (): void => {
-      ctx.beginPath();
-      ctx.moveTo(gx, bowY + 3);
-      ctx.bezierCurveTo(
-        gx + dir * bowSpread * 0.48,
-        bowY - bowH * 1.15,
-        gx + dir * bowSpread * 1.22,
-        bowY - bowH * 0.6,
-        gx + dir * bowSpread * 0.92,
-        bowY + 3,
-      );
-      ctx.closePath();
-    };
-    fillInkedPath(ctx, traceLoop, ribbonGrad, inkW * 1.85);
-
-    ctx.fillStyle = '#92400e';
-    ctx.beginPath();
-    ctx.ellipse(gx + dir * bowSpread * 0.55, bowY - bowH * 0.26, bowSpread * 0.22, bowH * 0.16, dir * -0.25, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Main wrapped box body + horizontal cross-ribbon
-  const bodyGrad = ctx.createLinearGradient(gx, bodyY, gx, bodyY + bodyH);
-  bodyGrad.addColorStop(0, bodyTopColor);
-  bodyGrad.addColorStop(1, bodyBotColor);
-  drawRoundedRectPath(ctx, gx - halfW, bodyY, boxW, bodyH, cornerR);
-  ctx.fillStyle = bodyGrad;
-  ctx.fill();
-
-  const hRibY = bodyY + (bodyH - ribH) * 0.52;
-  ctx.fillStyle = ribbonGrad;
-  ctx.fillRect(gx - halfW + 1, hRibY, boxW - 2, ribH);
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = inkW * 0.72;
-  ctx.beginPath();
-  ctx.moveTo(gx - halfW, hRibY);
-  ctx.lineTo(gx + halfW, hRibY);
-  ctx.moveTo(gx - halfW, hRibY + ribH);
-  ctx.lineTo(gx + halfW, hRibY + ribH);
-  ctx.stroke();
-
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = inkW;
-  drawRoundedRectPath(ctx, gx - halfW, bodyY, boxW, bodyH, cornerR);
-  ctx.stroke();
-
-  // Overhanging gift lid + vertical gold ribbon
-  const lidW = boxW + lidOverhang * 2;
-  drawRoundedRectPath(ctx, gx - lidW * 0.5, topY, lidW, lidH, cornerR * 0.9);
-  ctx.fillStyle = bodyTopColor;
-  ctx.fill();
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = inkW;
-  ctx.stroke();
-
-  ctx.fillStyle = ribbonGrad;
-  ctx.fillRect(gx - ribW * 0.5, topY, ribW, boxH);
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = inkW * 0.76;
-  ctx.strokeRect(gx - ribW * 0.5, topY, ribW, boxH);
-
-  // Center bow knot + specular glint
-  const knotR = Math.max(4.5, ribW * 0.48);
-  ctx.fillStyle = CONTRACT_INK;
-  ctx.beginPath();
-  ctx.arc(gx, bowY + 2, knotR + inkW * 0.55, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#fef08a';
-  ctx.beginPath();
-  ctx.arc(gx, bowY + 2, knotR, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(gx - knotR * 0.28, bowY + 2 - knotR * 0.28, knotR * 0.34, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-/**
- * Draws the `gift_rush` storybook crest: chunky cream-and-crimson wrapped present box with
- * bold gold cross-ribbon + plump twin bow loops, flanked by symmetrical ribboned gift-sparkle
- * medallions so it immediately reads "bonus presents" without text.
- */
-function drawGiftRushCrest(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  flankInnerX: number,
-  flankOuterX: number,
-  s: number,
-): void {
-  const span = flankOuterX - flankInnerX;
-
-  for (const dir of [-1, 1] as const) {
-    const x0 = cx + dir * flankInnerX;
-    const xMid = cx + dir * (flankInnerX + span * 0.44);
-    const xTip = cx + dir * flankOuterX;
-
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(x0, cy);
-        ctx.bezierCurveTo(x0 + dir * span * 0.22, cy - 24 * s, x0 + dir * span * 0.66, cy + 24 * s, xTip - dir * 16 * s, cy - 6 * s);
-      },
-      12.5 * s,
-      5.8 * s,
-      CONTRACT_GOLD,
-      2 * s,
-    );
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(x0 + dir * 4 * s, cy + 14 * s);
-        ctx.quadraticCurveTo(x0 + dir * span * 0.24, cy + 34 * s, xMid - dir * 12 * s, cy + 24 * s);
-      },
-      10 * s,
-      4.5 * s,
-      CONTRACT_GOLD_BRIGHT,
-    );
-
-    drawWrappedGiftBox(ctx, xMid, cy + 6 * s, 50 * s, 40 * s, 4.4 * s, '#fee2e2', '#ef4444');
-    drawInkedSparkle(ctx, xTip - dir * 10 * s, cy - 16 * s, 15.5 * s, CONTRACT_CREAM, 4.6 * s);
-    drawInkedSparkle(ctx, xMid + dir * 38 * s, cy + 20 * s, 10.5 * s, CONTRACT_GOLD_BRIGHT, 3.6 * s);
-  }
-
-  // Hero chunky cream-and-crimson wrapped present inside the central crimson crest
-  drawWrappedGiftBox(ctx, cx, cy + 12 * s, 94 * s, 56 * s, 5.5 * s, '#ffffff', CONTRACT_WARM_CREAM);
-
-  for (const dir of [-1, 1] as const) {
-    drawInkedSparkle(ctx, cx + dir * 82 * s, cy - 12 * s, 16 * s, '#ffffff', 4.6 * s);
-    drawInkedSparkle(ctx, cx + dir * 86 * s, cy + 20 * s, 10 * s, CONTRACT_GOLD_BRIGHT, 3.5 * s);
-  }
 }
 
 /**
@@ -2217,9 +2047,6 @@ function drawForkContractSubBadge(
   switch (contract.kind) {
     case 'big_air':
       drawBigAirCrest(ctx, centerX, centerY, flankInnerX, flankOuterX, s);
-      break;
-    case 'gift_rush':
-      drawGiftRushCrest(ctx, centerX, centerY, flankInnerX, flankOuterX, s);
       break;
     case 'safe_breather':
       drawSafeBreatherCrest(ctx, centerX, centerY, innerRect, flankInnerX, flankOuterX, s);

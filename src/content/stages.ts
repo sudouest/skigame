@@ -152,7 +152,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
     presents: [
       {
         targetId: 'gift_common',
-        weight: 0.44,
+        weight: 0.568,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [4, 6],
@@ -161,7 +161,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
       },
       {
         targetId: 'gift_uncommon',
-        weight: 0.28,
+        weight: 0.26,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [3, 5],
@@ -170,7 +170,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
       },
       {
         targetId: 'gift_classic',
-        weight: 0.17,
+        weight: 0.115,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [2, 3],
@@ -179,7 +179,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
       },
       {
         targetId: 'gift_rare',
-        weight: 0.08,
+        weight: 0.035,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [1, 2],
@@ -188,7 +188,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
       },
       {
         targetId: 'gift_deluxe',
-        weight: 0.03,
+        weight: 0.022,
         pattern: 'sequence',
         band: 'nearEdge',
         countRange: [1, 1],
@@ -331,7 +331,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
     presents: [
       {
         targetId: 'gift_common',
-        weight: 0.4,
+        weight: 0.536,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [4, 6],
@@ -349,7 +349,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
       },
       {
         targetId: 'gift_classic',
-        weight: 0.19,
+        weight: 0.125,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [2, 3],
@@ -358,7 +358,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
       },
       {
         targetId: 'gift_rare',
-        weight: 0.1,
+        weight: 0.043,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [1, 2],
@@ -367,7 +367,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
       },
       {
         targetId: 'gift_deluxe',
-        weight: 0.04,
+        weight: 0.026,
         pattern: 'sequence',
         band: 'nearEdge',
         countRange: [1, 1],
@@ -511,7 +511,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
     presents: [
       {
         targetId: 'gift_common',
-        weight: 0.34,
+        weight: 0.495,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [3, 5],
@@ -520,7 +520,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
       },
       {
         targetId: 'gift_uncommon',
-        weight: 0.26,
+        weight: 0.27,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [3, 4],
@@ -529,7 +529,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
       },
       {
         targetId: 'gift_classic',
-        weight: 0.21,
+        weight: 0.145,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [2, 3],
@@ -538,7 +538,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
       },
       {
         targetId: 'gift_rare',
-        weight: 0.13,
+        weight: 0.059,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [1, 2],
@@ -547,7 +547,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
       },
       {
         targetId: 'gift_deluxe',
-        weight: 0.06,
+        weight: 0.031,
         pattern: 'sequence',
         band: 'nearEdge',
         countRange: [1, 1],
@@ -694,7 +694,7 @@ export const STAGE_ICY_BLACK: StageDef = {
     presents: [
       {
         targetId: 'gift_common',
-        weight: 0.3,
+        weight: 0.464,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [3, 5],
@@ -703,7 +703,7 @@ export const STAGE_ICY_BLACK: StageDef = {
       },
       {
         targetId: 'gift_uncommon',
-        weight: 0.25,
+        weight: 0.27,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [3, 4],
@@ -712,7 +712,7 @@ export const STAGE_ICY_BLACK: StageDef = {
       },
       {
         targetId: 'gift_classic',
-        weight: 0.21,
+        weight: 0.16,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [2, 3],
@@ -721,7 +721,7 @@ export const STAGE_ICY_BLACK: StageDef = {
       },
       {
         targetId: 'gift_rare',
-        weight: 0.15,
+        weight: 0.069,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [1, 2],
@@ -730,7 +730,7 @@ export const STAGE_ICY_BLACK: StageDef = {
       },
       {
         targetId: 'gift_deluxe',
-        weight: 0.09,
+        weight: 0.037,
         pattern: 'sequence',
         band: 'nearEdge',
         countRange: [1, 1],
@@ -877,7 +877,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
     presents: [
       {
         targetId: 'gift_common',
-        weight: 0.28,
+        weight: 0.433,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [3, 5],
@@ -886,7 +886,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
       },
       {
         targetId: 'gift_uncommon',
-        weight: 0.24,
+        weight: 0.27,
         pattern: 'sequence',
         band: 'onPath',
         countRange: [3, 4],
@@ -895,7 +895,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
       },
       {
         targetId: 'gift_classic',
-        weight: 0.21,
+        weight: 0.175,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [2, 3],
@@ -904,7 +904,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
       },
       {
         targetId: 'gift_rare',
-        weight: 0.16,
+        weight: 0.08,
         pattern: 'sequence',
         band: 'slalom',
         countRange: [1, 2],
@@ -913,7 +913,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
       },
       {
         targetId: 'gift_deluxe',
-        weight: 0.11,
+        weight: 0.042,
         pattern: 'sequence',
         band: 'nearEdge',
         countRange: [1, 1],

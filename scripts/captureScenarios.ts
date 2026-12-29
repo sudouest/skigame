@@ -661,11 +661,11 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'gate-fork-contracts',
     group: 'gates',
-    title: 'Fork Contract Icons (Gift Rush & Safe Breather)',
+    title: 'Fork Contract Icons (Unflavored Clean Gate & Safe Breather)',
     description:
-      'Paired fork trail gates under pacingMode=forks (seed 1882) verifying chunky storybook iconography on hanging (gift_rush) and mounted (safe_breather) faces with zero detail text across desktop and portrait mobile viewports.',
+      'Paired fork trail gates under pacingMode=forks (seed 1876) verifying a clean unflavored mounted gate (Blizzard Ridge) alongside a hanging Safe Breather storybook emblem (Powder Bowl) with zero detail text across desktop and portrait mobile viewports.',
     viewports: ['desktop', 'portrait'],
-    seed: 1882,
+    seed: 1876,
     gameMode: 'endless',
     startStageId: 'granite-gorge',
     forkMode: 'normal',
@@ -684,9 +684,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     group: 'gates',
     title: 'Fork Contract Icons Alt (Express Cut & Big Air)',
     description:
-      'Paired intense fork trail gates under pacingMode=forks (Campaign Level 8, seed 1000) verifying chunky storybook iconography on mounted (express_cut) and hanging (big_air) faces so all 4 contract emblems are inspected across desktop and portrait mobile viewports.',
+      'Paired intense fork trail gates under pacingMode=forks (Campaign Level 8, seed 1003) verifying chunky storybook iconography on mounted (express_cut) and hanging (big_air) faces so all 3 contract emblems plus the unflavored gate are inspected across desktop and portrait mobile viewports.',
     viewports: ['desktop', 'portrait'],
-    seed: 1000,
+    seed: 1003,
     gameMode: 'campaign',
     campaignLevel: 8,
     forkMode: 'normal',

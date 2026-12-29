@@ -316,8 +316,8 @@ describe('content registries & invariants', () => {
       'Royal Gift',
     ]);
     expect(allPresents.map((p) => p.tier)).toEqual(PRESENT_TIERS);
-    expect(allPresents.map((p) => p.basePoints)).toEqual([50, 100, 200, 300, 500]);
-    expect(allPresents.map((p) => p.timeBonusSec)).toEqual([2, 4, 6, 9, 12]);
+    expect(allPresents.map((p) => p.basePoints)).toEqual([50, 100, 200, 350, 600]);
+    expect(allPresents.map((p) => p.timeBonusSec)).toEqual([3, 5, 7, 10, 15]);
 
     for (let i = 0; i < allPresents.length; i++) {
       const p = allPresents[i]!;
