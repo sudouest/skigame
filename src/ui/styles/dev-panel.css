@@ -132,8 +132,6 @@
   cursor: pointer;
 }
 
-.sg-dev-campaign-row { display: flex; align-items: center; gap: 6px; }
-.sg-dev-campaign-row .sg-dev-select { flex: 1; }
 .sg-dev-feature-row { display: flex; align-items: center; gap: 6px; }
 .sg-dev-feature-row .sg-dev-select { flex: 1; min-width: 0; }
 .sg-dev-reset-feature-btn { flex: 0 0 auto; padding: 5px 8px; }

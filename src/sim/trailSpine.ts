@@ -3,6 +3,7 @@ import { SeededRng } from '../core/rng';
 import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_WIDEN_RAMP_M,
+  resolveLevelEntryHalfWidthM,
   type GoalGateChoice,
   type LevelDifficultyModifiers,
 } from '../content/campaignLevels';
@@ -57,6 +58,13 @@ export const INNER_WALL_RAMP_LENGTH_M = 25;
 export const SEAM_NOSE_RADIUS_M = 1.5;
 export const MAX_CURVATURE_RIBBON_RATIO = 0.4;
 export const HALFPIPE_ENVELOPE_RAMP_M = 24;
+
+export interface NarrowPinchSpan {
+  readonly startS: number;
+  readonly endS: number;
+  readonly rampM: number;
+  readonly targetHalfWidth: number;
+}
 export const HALFPIPE_FLOOR_HALF_W_M = 2.8;
 export const HALFPIPE_MAX_OUTER_X_M = 10.8;
 export const HALFPIPE_WALL_EXPONENT = 1.5;
@@ -588,6 +596,11 @@ const SPINE_BUILD_CTX = {
   dividerStartS: 0.5,
   dividerEndS: 0.5,
   dividerMaxHalfWidth: 0.5,
+  pinchCount: 0,
+  pinchStartS: new Float64Array(2),
+  pinchEndS: new Float64Array(2),
+  pinchRampM: new Float64Array(2),
+  pinchTargetHw: new Float64Array(2),
   sepSign: 0,
   midBranchYawRad: 0.5,
   exitBranchYawRad: 0.5,
@@ -658,6 +671,40 @@ function evalSpineDividerHalfWidth(ctx: SpineBuildContext, s: number): number {
   return ctx.dividerMaxHalfWidth * rampIn * rampOut;
 }
 
+function evalSpineNarrowPinch(ctx: SpineBuildContext, s: number, hw: number): number {
+  const count = ctx.pinchCount;
+  if (count === 0) return hw;
+  for (let i = 0; i < count; i++) {
+    const startS = ctx.pinchStartS[i]!;
+    const endS = ctx.pinchEndS[i]!;
+    if (s <= startS || s >= endS) continue;
+    const ramp = Math.min(ctx.pinchRampM[i]!, 0.45 * (endS - startS));
+    const env =
+      smootherstep(startS, startS + ramp, s) * (1 - smootherstep(endS - ramp, endS, s));
+    const target = ctx.pinchTargetHw[i]!;
+    if (target < hw) {
+      hw = lerp(hw, target, env);
+    }
+  }
+  return hw;
+}
+
+function evalSpineNarrowPinchEnv(ctx: SpineBuildContext, s: number): number {
+  const count = ctx.pinchCount;
+  if (count === 0) return 0;
+  let maxEnv = 0;
+  for (let i = 0; i < count; i++) {
+    const startS = ctx.pinchStartS[i]!;
+    const endS = ctx.pinchEndS[i]!;
+    if (s <= startS || s >= endS) continue;
+    const ramp = Math.min(ctx.pinchRampM[i]!, 0.45 * (endS - startS));
+    const env =
+      smootherstep(startS, startS + ramp, s) * (1 - smootherstep(endS - ramp, endS, s));
+    if (env > maxEnv) maxEnv = env;
+  }
+  return maxEnv;
+}
+
 function evalSpineHalfWidth(ctx: SpineBuildContext, s: number): number {
   if (ctx.isGoalStage) {
     return lerp(
@@ -675,6 +722,7 @@ function evalSpineHalfWidth(ctx: SpineBuildContext, s: number): number {
     hw = lerp(ctx.startHalfWidth, ctx.baseHalfWidth, smoothstep(0, 28, s));
   }
   hw += evalSpineDividerHalfWidth(ctx, s);
+  hw = evalSpineNarrowPinch(ctx, s, hw);
   if (ctx.hasFork) {
     if (s > ctx.length - 75) {
       const widen = smoothstep(ctx.length - 75, ctx.length - 8, s);
@@ -920,6 +968,11 @@ function evalSpineCurvature(
       const goalRestoreT = smoothstep(degToRad(26), FORK_RESTORE_START_RAD, absYaw);
       k -= yawSign * 0.014 * forkBlend * goalRestoreT;
     }
+  }
+
+  const pinchEnv = evalSpineNarrowPinchEnv(ctx, s);
+  if (pinchEnv > 0) {
+    k *= 1 - 0.65 * pinchEnv;
   }
 
   k *= startEnv * endEnv;
@@ -2075,6 +2128,7 @@ export class TrailSpine implements SpineView {
   readonly maxHalfWidthSlope: number;
   readonly skirtWidth: number;
   readonly divider: IslandDividerConfig | null;
+  readonly narrowPinches: readonly NarrowPinchSpan[];
 
   private readonly _fork: {
     hasFork: boolean;
@@ -2304,10 +2358,14 @@ export class TrailSpine implements SpineView {
         ? 0.2
         : clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
 
+    const rolledHalfWidth =
+      rng.nextRange(config.stage.terrain.halfWidth[0], config.stage.terrain.halfWidth[1]) +
+      extraHalfWidthM;
     const baseHalfWidth = this.isGoalStage
       ? GOAL_STAGE_HALF_WIDTH_M
-      : rng.nextRange(config.stage.terrain.halfWidth[0], config.stage.terrain.halfWidth[1]) +
-        extraHalfWidthM;
+      : this.isLevelEntry
+        ? resolveLevelEntryHalfWidthM(config.branchCampaignTree?.entryHalfWidthM, rolledHalfWidth)
+        : rolledHalfWidth;
 
     // Optional Model B inline IslandDivider (placed safely away from start & fork runway)
     const sf = config.stageTerrainFeature ?? null;
@@ -2482,6 +2540,84 @@ export class TrailSpine implements SpineView {
     } else {
       this.tier1CooldownHistory = [];
     }
+
+    const pinchSpec = config.stage.terrain.narrowPinch;
+    const narrowPinches: NarrowPinchSpan[] = [];
+    if (
+      customPoly === undefined &&
+      pinchSpec !== undefined &&
+      !this.isGoalStage &&
+      !this.isLevelEntry &&
+      !this.isSideSpur &&
+      terrainExperiment === null &&
+      this.pisteFeatureKind !== 'crevasse' &&
+      this.pisteFeatureKind !== 'halfpipe' &&
+      this.length >= 260
+    ) {
+      const pinchRng = new SeededRng(config.seed).fork('narrow_pinch');
+      let winMinS = config.isForkChild ? 85 : 70;
+      let winMaxS = config.hasFork ? this.length - 105 : this.length - 75;
+      if (divider !== null) {
+        winMinS = Math.max(winMinS, divider.endS + 26);
+      }
+      const hasSideSpur = this.rolledSideSpurTheme !== null;
+      if (hasSideSpur) {
+        // Keep side-spur peel-off mouth [55..145] and rejoin mouth [300..460] at full width.
+        winMinS = Math.max(winMinS, 165);
+        winMaxS = Math.min(winMaxS, 295);
+      }
+      const availLen = winMaxS - winMinS;
+      const minSpan = Math.min(pinchSpec.spanM[0], pinchSpec.spanM[1]);
+      const maxTargetCap = baseHalfWidth - 1.5;
+      if (availLen >= minSpan && maxTargetCap >= 2.8 && maxTargetCap < baseHalfWidth - 0.8) {
+        const minCount = clamp(Math.floor(pinchSpec.countRange[0]), 1, 2);
+        const maxCount = clamp(Math.floor(pinchSpec.countRange[1]), minCount, 2);
+        const desiredCount = hasSideSpur ? 1 : pinchRng.nextInt(minCount, maxCount + 1);
+        const gapM = 60;
+        const actualCount = desiredCount >= 2 && availLen >= 2 * minSpan + gapM ? 2 : 1;
+        if (actualCount === 1) {
+          const spanCap = Math.min(pinchSpec.spanM[1], availLen);
+          const span = pinchRng.nextRange(minSpan, Math.max(minSpan, spanCap));
+          const startS = pinchRng.nextRange(winMinS, Math.max(winMinS, winMaxS - span));
+          const rawTarget = pinchRng.nextRange(
+            pinchSpec.minHalfWidth[0],
+            pinchSpec.minHalfWidth[1],
+          );
+          const targetHw = clamp(rawTarget, 2.8, maxTargetCap);
+          if (targetHw < baseHalfWidth - 0.8) {
+            narrowPinches.push({
+              startS,
+              endS: startS + span,
+              rampM: Math.min(pinchSpec.rampM, span * 0.45),
+              targetHalfWidth: targetHw,
+            });
+          }
+        } else {
+          const slotLen = (availLen - gapM) * 0.5;
+          for (let p = 0; p < 2; p++) {
+            const slotMin = winMinS + p * (slotLen + gapM);
+            const slotMax = slotMin + slotLen;
+            const spanCap = Math.min(pinchSpec.spanM[1], slotLen);
+            const span = pinchRng.nextRange(minSpan, Math.max(minSpan, spanCap));
+            const startS = pinchRng.nextRange(slotMin, Math.max(slotMin, slotMax - span));
+            const rawTarget = pinchRng.nextRange(
+              pinchSpec.minHalfWidth[0],
+              pinchSpec.minHalfWidth[1],
+            );
+            const targetHw = clamp(rawTarget, 2.8, maxTargetCap);
+            if (targetHw < baseHalfWidth - 0.8) {
+              narrowPinches.push({
+                startS,
+                endS: startS + span,
+                rampM: Math.min(pinchSpec.rampM, span * 0.45),
+                targetHalfWidth: targetHw,
+              });
+            }
+          }
+        }
+      }
+    }
+    this.narrowPinches = narrowPinches;
 
     let minX = config.startPosX;
     let maxX = config.startPosX;
@@ -2734,6 +2870,15 @@ export class TrailSpine implements SpineView {
         ctx.dividerStartS = divider !== null ? divider.startS : 0;
         ctx.dividerEndS = divider !== null ? divider.endS : 0;
         ctx.dividerMaxHalfWidth = divider !== null ? divider.maxHalfWidth : 0;
+        const pCount = Math.min(2, this.narrowPinches.length);
+        ctx.pinchCount = pCount;
+        for (let pi = 0; pi < pCount; pi++) {
+          const p = this.narrowPinches[pi]!;
+          ctx.pinchStartS[pi] = p.startS;
+          ctx.pinchEndS[pi] = p.endS;
+          ctx.pinchRampM[pi] = p.rampM;
+          ctx.pinchTargetHw[pi] = p.targetHalfWidth;
+        }
         ctx.sepSign = sepSign;
         ctx.midBranchYawRad = midBranchYawRad;
         ctx.exitBranchYawRad = exitBranchYawRad;
@@ -2793,6 +2938,7 @@ export class TrailSpine implements SpineView {
       } finally {
         // Release spine references held in shared scratch array even if construction throws
         ctx.avoidSpines.length = 0;
+        ctx.pinchCount = 0;
       }
     }
 
@@ -4003,6 +4149,14 @@ export class TrailSpine implements SpineView {
         smootherstep(this.spurBermDampStartS - 24, this.spurBermDampStartS, s) *
         (1 - smootherstep(this.spurBermDampEndS, this.spurBermDampEndS + 24, s));
       kT *= 1 - spurEnv;
+    }
+    for (let i = 0; i < this.narrowPinches.length; i++) {
+      const p = this.narrowPinches[i]!;
+      if (s <= p.startS - 12 || s >= p.endS + 12) continue;
+      const pEnv =
+        smootherstep(p.startS - 12, p.startS + p.rampM * 0.5, s) *
+        (1 - smootherstep(p.endS - p.rampM * 0.5, p.endS + 12, s));
+      kT *= 1 - pEnv;
     }
     return kT;
   }

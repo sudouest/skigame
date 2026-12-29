@@ -338,6 +338,7 @@ export class CampaignController {
     this.treeConfigCache = {
       levelNumber: def.levelNumber,
       treeDepth: def.treeDepth,
+      ...(def.entryHalfWidthM !== undefined ? { entryHalfWidthM: def.entryHalfWidthM } : {}),
       startStageId: def.startStageId,
       allowedStageIds: def.allowedStageIds,
       modifiers: def.modifiers,

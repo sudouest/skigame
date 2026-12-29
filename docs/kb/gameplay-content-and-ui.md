@@ -4,6 +4,9 @@ scope: Campaign/Endless modes, stages, 6 skiers (4 selectable + 2 preserved), 5 
 tags: [gameplay, content, stages, campaign, characters, hazards, presents, delivery-zones, input, tilt, ui, hud]
 source_files:
   - src/content/types.ts
+  - src/content/baseStages.ts
+  - src/content/offPisteThemes.ts
+  - src/content/campaignStages.ts
   - src/content/stages.ts
   - src/content/campaignLevels.ts
   - src/content/characters.ts
@@ -38,7 +41,7 @@ source_files:
   - src/ui/styles/overlays.css
   - src/ui/styles/dev-panel.css
   - index.html
-last_verified: 2026-12-24
+last_verified: 2026-12-29
 ---
 
 # Gameplay Loop, Content Registries, Input & HUD/UI
@@ -60,8 +63,11 @@ last_verified: 2026-12-24
 
 Pure data modules with zero `three`, DOM, or `sim` dependencies (`src/content/content.test.ts` validates all invariants).
 
-### Stages & Weather (`src/content/stages.ts`)
+### Stages, Derivation & Weather (`src/content/baseStages.ts`, `offPisteThemes.ts`, `campaignStages.ts`, `stages.ts`)
 Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `DEFAULT_STAGE_ID` (`'sunny-blue'`), `STAGE_ORDER`, and `GOAL_STAGE_ID`.
+
+- **Registry split:** `getAllStages()` returns the 5 canonical **Endless Slopes** base stages (`STAGE_ORDER`); `getAllRegisteredStages()` returns all 37 playable stages (5 base + 32 dedicated campaign stages); `getStageDef(id)` resolves all 38 (including `goal-basin`).
+- **Single-level derivation (`deriveStage()`):** Acyclic DAG `types.ts` → `baseStages.ts` & `offPisteThemes.ts` → `campaignStages.ts` → `stages.ts` → `campaignLevels.ts`. Each campaign stage derives 1 hop from a base archetype (`baseStageId` guard prevents multi-level chains), applies its chapter's `OffPisteThemeDef` (`landscape` + `scenery`), keeps its base stage's gameplay/weather/palette references, and sets unique `id`, `shortName` (fork signs), and chapter-scoped `forkTargets`.
 
 | Weather Profile | Snow Particles | Wind Lateral | Fog Min / Max (m) | `blizzardDim` |
 | :--- | :---: | :---: | :---: | :---: |
@@ -70,7 +76,7 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
 | `weather_blizzard` | `240` | `12.5 m/s` | `68 / 125` (floor `65 m`) | `0.35` |
 
 ### Campaign Levels (`src/content/campaignLevels.ts`)
-12 levels (`CAMPAIGN_LEVEL_COUNT = 12`) across 4 bands (`badger`, `gnome`, `fox`, `jackalope`), plus canonical `GOAL_FINISH_SIGN_DEF`, `GOAL_CHOICE_GATE_SPECS`, `GOAL_STAGE_LENGTH_M = 125`, `LEVEL_ENTRY_LENGTH_M = 175`, `GOAL_STAGE_MOTION_TUNING`, `PUSH_OFF_TUNING`, `LEVEL_TRANSITION_TUNING`, and `ENDLESS_DAY_NIGHT_CYCLE_SEC = 240`.
+12 levels (`CAMPAIGN_LEVEL_COUNT = 12`) across 4 bands (`badger`, `gnome`, `fox`, `jackalope`), each wired to its own dedicated campaign stage IDs (no Endless base IDs or cross-chapter stage sharing). See [piste-elements-and-parameters.md](./piste-elements-and-parameters.md) §7 for the full 32-stage table. Also defines canonical `GOAL_FINISH_SIGN_DEF`, `GOAL_CHOICE_GATE_SPECS`, `GOAL_STAGE_LENGTH_M = 125`, `LEVEL_ENTRY_LENGTH_M = 175`, `GOAL_STAGE_MOTION_TUNING`, `PUSH_OFF_TUNING`, `LEVEL_TRANSITION_TUNING`, and `ENDLESS_DAY_NIGHT_CYCLE_SEC = 240`.
 
 ### Skier Characters (`src/content/characters.ts`)
 
@@ -130,7 +136,7 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
   - **In-Run Overlays:** Pooled World-Space Delivery Popups (`DeliveryPopupPool`, `4` slots), Wipeout / Helicopter Airlift Banner (`WipeoutBannerView`), Push-Off Prompt & Level Transition Veil/Card (`BottomMessageViews`, driven by `bottomMessageMotion.ts` and `evaluateTransitionVisuals` / `formatLevelTransitionCopy` in `src/ui/hudFormatting.ts`).
   - **Storybook Overlays & Modals (`cover` / `start` / `paused` / `gameover`):** Boots to `overlayMode = 'cover'` (`StorybookOverlayView`); opens to chapter selector & 4-skier selector (selectable couriers only), mode launch buttons (Alpine Journey / Endless Slopes), pause bookmark card (`BookmarkCardView`), tilt steering & device-aware controls help (`SettingsDialogView`, `controlsCopy.ts`), telemetry & leak panel (`TelemetryPanelView`), and 5-tap QA mode unlock.
 - **`hudFormatting.ts`:** Pure formatting helpers (dead/test-only exports `StageDisplayInfo`, `CreatureBeaconDisplay`, `formatSunsetClock`, `getBadgeSymbol`, `formatStageDisplay`, and `formatCreatureEdgeBeacon` were removed; internally used helpers `formatTimeBonusTag`, `computeSunsetWarmth`, and `formatCampaignBandLabel` are kept).
-- **`DevPanel` (`src/ui/devPanel.ts`):** Collapsible QA drawer enabled via `?dev=1|0`, `localStorage`, or dev build default. Supports jumping to any campaign level or Goal Stage, switching Endless stage + `forkMode` (`normal` / `lock` / `tour`), freezing auto-timer, scrubbing daylight clock ratio, slow-motion time scales (`0`, `0.25`, `0.5`, `1`), and single-tick stepping.
+- **`DevPanel` (`src/ui/devPanel.ts`):** Collapsible QA drawer enabled via `?dev=1|0`, `localStorage`, or dev build default. Supports jumping to any campaign level, switching stages via a level-scoped Stage dropdown (`Level Entry (Start)`, the chapter's dedicated stages, and `Finish Basin (Goal)` — or the 5 base stages in Endless Slopes), toggling `forkMode` (`normal` / `lock` / `tour`), freezing auto-timer, scrubbing daylight clock ratio, slow-motion time scales (`0`, `0.25`, `0.5`, `1`), and single-tick stepping.
 
 ---
 

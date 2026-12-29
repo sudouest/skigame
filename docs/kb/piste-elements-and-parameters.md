@@ -1,9 +1,12 @@
 ---
 title: Piste Elements, Features & Parametric Reference
-scope: Complete player-organized inventory of everything that shapes, borders, and populates a piste, with parametric knobs and comparison across all 5 playable pistes plus Finish Basin
+scope: Complete player-organized inventory of everything that shapes, borders, and populates a piste, with parametric knobs and comparison across all 5 Endless base pistes, 32 derived campaign stages, and Finish Basin
 tags: [pistes, stages, features, obstacles, presents, delivery-zones, creatures, scenery, landscape, weather, parameters, inventory]
 source_files:
   - src/content/types.ts
+  - src/content/baseStages.ts
+  - src/content/offPisteThemes.ts
+  - src/content/campaignStages.ts
   - src/content/stages.ts
   - src/content/sceneryRules.ts
   - src/content/hazards.ts
@@ -31,7 +34,7 @@ last_verified: 2026-12-29
 
 This document inventories everything that defines, shapes, borders, and populates a piste in `skigame`, organized in the way a player experiences a run — from the snow under their skis out to the valley walls, set-pieces, interactive elements, and weather.
 
-Where an item has a parametric knob in the stage/content definitions, the corresponding parameter is noted alongside it (primarily defined in `src/content/types.ts`, `src/content/stages.ts`, `src/content/sceneryRules.ts`, `src/content/hazards.ts`, `src/content/deliveryZones.ts`, `src/content/presents.ts`, `src/content/creatures.ts`, `src/content/campaignLevels.ts`, `src/content/goalVillage.ts`, and `src/content/gameplayTuning.ts`).
+Where an item has a parametric knob in the stage/content definitions, the corresponding parameter is noted alongside it (primarily defined in `src/content/types.ts`, `src/content/baseStages.ts`, `src/content/offPisteThemes.ts`, `src/content/campaignStages.ts`, `src/content/stages.ts`, `src/content/sceneryRules.ts`, `src/content/hazards.ts`, `src/content/deliveryZones.ts`, `src/content/presents.ts`, `src/content/creatures.ts`, `src/content/campaignLevels.ts`, `src/content/goalVillage.ts`, and `src/content/gameplayTuning.ts`).
 
 ---
 
@@ -59,6 +62,7 @@ Where an item has a parametric knob in the stage/content definitions, the corres
   - **Rollers & Crests (`rollerFrequency`, `rollerAmplitude`):** Downhill wave hills that create natural undulations and blind convex crest brows (which automatically keep lethal obstacles clear just past the drop-off).
 - **Width, Winding & Banking:**
   - **Corridor Half-Width (`halfWidth` `[min, max]`):** How wide the playable groomed trail is (from narrow `8.5 m` chutes to wide `20 m` bowls and `30 m` finish plazas).
+  - **Localized Narrow Pinches (`narrowPinch`):** Optional stage-level pinch zones (`minHalfWidth`, `spanM`, `countRange`, `rampM`) that smoothly narrow open stretches down to `3.0–4.0 m` half-width (`6–8 m` total) with `smootherstep` entry/exit tapers, damped curvature and berms, centered `safeX`, and no static hazards, deliveries, ramps, slalom gates, or bears inside the pinch core (while keeping centered single-file presents and speed patches). Skipped on goal/entry/side-spur/crevasse/halfpipe/experiment segments, cleared after dividers, and constrained inside `[165..295]` when a side spur is attached so spur mouths stay full width.
   - **Outer Shoulder (`skirtWidth`):** Transition envelope beyond the piste edge (also constrains maximum safe curvature).
   - **Curvature (`curveStrength` `[min, max]`):** Strength of the 3 sweeping S-curve lobes generated per segment.
   - **Turn Banking (`bankingFactor`):** How much the groomed piste naturally tilts inward around turns.
@@ -86,15 +90,13 @@ Where an item has a parametric knob in the stage/content definitions, the corres
        - **Suspension Bridge (`suspension`):** Gently sagging deck (`-1.35 m` camber) with cables and rustic planks.
        - **Timber Arch Bridge (`arch`):** Crowned arched deck (`+1.15 m` camber) on timber supports.
      - **Big-Air Jump Crossing (`jump`):** A steep kicker ramp positioned at the lip to launch straight over the abyss.
-3. **Split Shelf (`splitShelf`):**
-   - Splits the piste lengthwise into two stepped terraces (`3.4 m` height difference, left or right side higher): an upper packed-snow shelf, a powdery transition lip, and a lower glacier-ice trough.
-4. **Side Spur Loop (`sideSpur`):**
+3. **Side Spur Loop (`sideSpur`):**
    - A bonus side path that peels off a non-chasm flank of the piste, curves around a dense **pine-tree island**, and smoothly rejoins `240–360 m` downhill. Stocked with weaving higher-tier presents and tilted 2× gates. Configured by `sideSpurThemeWeights`:
      - **Tree-Lined Halfpipe Spur (`treeHalfpipe`):** A sculpted U-bowl superpipe pocket with wall-tilted 2× gates, weaving gifts, and up to one floor-patrolling bear.
      - **Powder Gully Spur (`powderGully`):** A `2.5 m`-deep pillowy powder trough with weaving gifts and 2× gates.
-5. **Main-Piste Halfpipe (`halfpipe`):**
+4. **Main-Piste Halfpipe (`halfpipe`):**
    - A full U-bowl superpipe (up to `4.15 m`-tall curved walls topped with a powder lip) carved straight into the main run, featuring a wall/center-aligned 2× gate, full-bowl weaving presents, and a floor-clamped bear (or small boulder if bears are off).
-   - *Note:* Fully implemented and parametrically supported in `macroFeatureWeights`, though currently set to `0`/omitted on the 5 default stages.
+   - *Note:* Fully implemented and parametrically supported in `macroFeatureWeights`, though currently set to `0`/omitted on the 5 default stages. *(Legacy `splitShelf` was removed.)*
 
 ### B. Additive Curve Feature *(independent roll via `bankedBermChance`, can stack with other features)*
 
@@ -115,7 +117,7 @@ Left and right sides are tuned **independently**, allowing either symmetrical va
   2. **Alpine Bowl (`alpineBowl`):** Broad, sweeping upward valley flanks.
   3. **Canyon Walls (`canyonWalls`):** Tall, rugged ridged granite cliffs enclosing the piste.
   4. **Chasm / Abyss (`chasm`):** A steep drop-off beside the trail that triggers helicopter rescue if you fall below `chasmWipeoutDepth` (with an optional opposite canyon rim at `farWallOffsetM`).
-  5. **Terraced Cliffs (`terracedCliffs`):** Stepped geological staircase cliffs alternating flat snow ledges (`6 m` steps) with sheer dark-granite risers. *(Implemented in `src/sim/terrainFieldMath.ts` and valid in `LandscapeProfile`, currently unused by the 5 default stages.)*
+  5. **Terraced Cliffs (`terracedCliffs`):** Stepped geological staircase cliffs alternating flat snow ledges (`6 m` steps) with sheer dark-granite risers. *(Implemented in `src/sim/terrainFieldMath.ts` and valid in `LandscapeProfile`; unused by the 5 Endless base stages, active in Campaign Chapters 3, 5, 7, 9, and 10.)*
 - **Per-Side Shape Tuning:** Vertical height/depth scale (`reliefScale`), shoulder width (`transitionWidth`), and noise ruggedness (`noiseFrequency`).
 
 ### B. Off-Piste Trees, Shrubs & Rocks (`StageDef.layout.scenery`)
@@ -217,13 +219,52 @@ Configured by `weight`, `band`, `spacingM`, and `maxPerSegment` (and toggleable 
 
 | Piste | Rating / Role | Pitch / Half-Width | Left & Right Sides | Weather & Rock Style | Signature Features (Weights / Berm %) | Off-Piste Mix (Tree / Rock / Shrub / Frost) |
 | :--- | :--- | :---: | :--- | :--- | :--- | :---: |
-| **Powder Bowl Meadow** | Green ● · Breather | `11–19°` · `16–20 m` | Alpine Bowl / Alpine Bowl | Sunny · `boulder` | Side Spur `40%`, Split Shelf `19%`, Divider `15%`, None `26%` · Berms `28%` | `0.65 / 0.15 / 0.28` · `12%` frost |
-| **Sunny Blue Run** | Blue ■ · Breather | `13–22°` · `14–18 m` | Rolling Hills / Rolling Hills | Sunny · `boulder` | Side Spur `32%`, Divider `20%`, Crevasse `18%`, Split Shelf `12%`, None `18%` · Berms `32%` | `0.55 / 0.25 / 0.22` · `20%` frost |
-| **Granite Gorge** | Blue ■ · Intense | `19–29°` · `11–14 m` | Canyon Walls / Canyon Walls | Crisp Mtn · `boulder` | Side Spur `28%`, Crevasse `24%`, Divider `22%`, Split Shelf `12%`, None `14%` · Berms `38%` | `0.32 / 0.72 / 0.12` · `45%` frost |
-| **Icy Black Diamond** | Black ◆ · Intense | `25–36°` · `8.5–11.5 m` | Canyon Walls / Chasm (`22 m`) | Crisp Mtn · `spiky` | Crevasse `26%`, Side Spur `24%`, Divider `22%`, Split Shelf `16%`, None `12%` · Berms `35%` | `0.35 / 0.55 / 0.10` · `65%` frost |
-| **Blizzard Ridge** | Black ◆ · Intense | `24–34°` · `9.5–12.5 m` | Chasm (`22 m`) / Alpine Bowl | Blizzard · `spiky` | Side Spur `28%`, Crevasse `24%`, Divider `20%`, Split Shelf `14%`, None `14%` · Berms `38%` | `0.28 / 0.65 / 0.08` · `85%` frost |
+| **Powder Bowl Meadow** | Green ● · Breather | `11–19°` · `16–20 m` | Alpine Bowl / Alpine Bowl | Sunny · `boulder` | Side Spur `49%`, Divider `19%`, None `32%` · Berms `28%` | `0.65 / 0.15 / 0.28` · `12%` frost |
+| **Sunny Blue Run** | Blue ■ · Breather | `13–22°` · `14–18 m` | Rolling Hills / Rolling Hills | Sunny · `boulder` | Side Spur `36%`, Divider `23%`, Crevasse `21%`, None `20%` · Berms `32%` | `0.55 / 0.25 / 0.22` · `20%` frost |
+| **Granite Gorge** | Blue ■ · Intense | `19–29°` · `11–14 m` | Canyon Walls / Canyon Walls | Crisp Mtn · `boulder` | Side Spur `32%`, Crevasse `27%`, Divider `25%`, None `16%` · Berms `38%` | `0.32 / 0.72 / 0.12` · `45%` frost |
+| **Icy Black Diamond** | Black ◆ · Intense | `25–36°` · `8.5–11.5 m` | Canyon Walls / Chasm (`22 m`) | Crisp Mtn · `spiky` | Crevasse `31%`, Side Spur `29%`, Divider `26%`, None `14%` · Berms `35%` | `0.35 / 0.55 / 0.10` · `65%` frost |
+| **Blizzard Ridge** | Black ◆ · Intense | `24–34°` · `9.5–12.5 m` | Chasm (`22 m`) / Alpine Bowl | Blizzard · `spiky` | Side Spur `33%`, Crevasse `28%`, Divider `23%`, None `16%` · Berms `38%` | `0.28 / 0.65 / 0.08` · `85%` frost |
 
 *(Plus the non-forking **Finish Basin** (`goal-basin`): `1–1.5°`, `30 m` half-width, alpine bowls, sunny weather, and the growing Alpine Village.)*
+
+---
+
+## 7. Campaign Stages & Single-Level Derivation Architecture
+
+**Endless Slopes** stays on the 5 canonical base stages (`STAGE_ORDER` / `getAllStages()`). **Alpine Journey** uses **32 dedicated campaign stages** (`2–3` per chapter) derived 1 hop from those base archetypes via `deriveStage()` so every stage has its own real unique `stage.id`, clean fork signage, and chapter-consistent off-piste landscape & scenery — while keeping each base stage's gameplay, weather, and visual palette untouched.
+
+### Acyclic Module DAG (`src/content/`)
+
+`types.ts` → `baseStages.ts` & `offPisteThemes.ts` → `campaignStages.ts` → `stages.ts` → `campaignLevels.ts`
+
+- **`baseStages.ts`:** 5 canonical Endless archetypes (`BASE_STAGES`), weather profiles, `goal-basin`, and pure depth-1 `deriveStage(baseStage, spec)` (throws if given an already-derived stage).
+- **`offPisteThemes.ts`:** 12 reusable `{ landscape, scenery }` off-piste theme presets.
+- **`campaignStages.ts`:** 32 derived campaign stages (`CAMPAIGN_STAGES`), each with `baseStageId`, distinct `shortName` for fork signs, chapter-scoped `forkTargets`, and its chapter's `offPisteTheme`.
+- **`stages.ts`:** Re-exports base stages and registers all 37 playable stages in `STAGES` (`getStageDef(id)` resolves all 38 including `goal-basin`). `getAllStages()` stays on the 5 Endless base stages; `getAllRegisteredStages()` returns all 37 playable stages (used by `MountainField` pre-interning and `cameraClearanceParity.test.ts`).
+
+### The 12 Chapters & 32 Dedicated Campaign Stages
+
+All 12 campaign levels set `modifiers.extraHalfWidthM = 0` so `stage.terrain.halfWidth` is the single source of truth for corridor width, and author an explicit `entryHalfWidthM` for the 175 m `isLevelEntry` opening runway (smoothly tapering into Depth 1's stage width over its final ~48 m; Endless Slopes `progressiveDifficulty` stays untouched).
+
+| Ch | Chapter | Entry `hw` | Dedicated Stages (`id` ← base · half-width) | Flanking Landscape (`Left / Right`) | Off-Piste Scenery (`Tree / Rock / Shrub / Frost · Style`) |
+| :-: | :--- | :-: | :--- | :--- | :--- |
+| **1** | Morning Meadow | `21 m` | `meadow-bowl` ← `powder-bowl` (`19–23`), `meadow-cruiser` ← `sunny-blue` (`15.5–19.5`) | `rollingHills (10, 30)` / `rollingHills (12, 30)` | `0.42 / 0.08 / 0.40 / 0%` · `boulder` |
+| **2** | Pinecrest Trail | `10 m` | `pinecrest-glade` ← `powder-bowl` (`15.5–19.5`), `pinecrest-trail` ← `sunny-blue` (`9–11.5`, entry `startStageId`) | `alpineBowl (22, 24)` / `canyonWalls (19, 24)` | `0.92 / 0.16 / 0.22 / 35%` · `boulder` |
+| **3** | Sunlit Valley | `10 m` | `sunlit-basin` ← `powder-bowl` (`9.5–12`), `sunlit-valley` ← `sunny-blue` (`9–11.5`), `sunlit-cut` ← `granite-gorge` (`8.5–11`) | `terracedCliffs (18, 24)` / `alpineBowl (22, 26)` | `0.28 / 0.24 / 0.46 / 78%` · `boulder` |
+| **4** | Cedar Ridge | `17 m` | `cedar-hollow` ← `powder-bowl` (`15.5–19.5`), `cedar-ridge` ← `sunny-blue` (`15.5–19.5`), `cedar-gully` ← `granite-gorge` (`9–11.5`) | `canyonWalls (24, 20)` / `rollingHills (15, 26)` | `0.76 / 0.38 / 0.16 / 18%` · `boulder` |
+| **5** | Granite Switchback | `13.5 m` | `switchback-bench` ← `sunny-blue` (`15.5–19.5`), `granite-switchback` ← `granite-gorge` (`12–14.5`), `switchback-drop` ← `icy-black` (`8.5–11`) | `terracedCliffs (28, 16)` / `terracedCliffs (26, 17)` | `0.26 / 0.72 / 0.06 / 72%` · `spiky` |
+| **6** | Gorge Descent | `10.5 m` | `gorge-runout` ← `sunny-blue` (`15.5–19.5`), `gorge-descent` ← `granite-gorge` (`9.5–12`), **`gorge-crevasse`** ← `icy-black` (`9–11.5`) | `canyonWalls (30, 15)` / `canyonWalls (32, 15)` | `0.40 / 0.76 / 0.10 / 42%` · `boulder` |
+| **7** | Alpine Spire | `16.5 m` | `spire-traverse` ← `sunny-blue` (`15.5–19.5`), `alpine-spire` ← `granite-gorge` (`15.5–19.5`), `spire-plunge` ← `icy-black` (`8.5–11`) | `terracedCliffs (35, 13)` / `alpineBowl (28, 20)` | `0.58 / 0.52 / 0.08 / 80%` · `spiky` |
+| **8** | Glacier Chute | `10 m` | `glacier-moraine` ← `granite-gorge` (`15.5–19.5`), `glacier-chute` ← `icy-black` (`8.5–11`), `glacier-squall` ← `blizzard-ridge` (`12–14.5`) | `canyonWalls (30, 16)` / `chasm (36, 16, drop 22, rim 75)` | `0.14 / 0.82 / 0.00 / 95%` · `boulder` |
+| **9** | Frostbite Run | `10 m` | `frostbite-ledge` ← `granite-gorge` (`9.5–12`), `frostbite-run` ← `icy-black` (`8.5–11`), **`frostbite-crevasse`** ← `blizzard-ridge` (`9–11.5`) | `chasm (36, 16, drop 22, rim 80)` / `terracedCliffs (34, 13)` | `0.44 / 0.58 / 0.04 / 92%` · `spiky` |
+| **10** | Razorback Pass | `10 m` | `razorback-shelf` ← `granite-gorge` (`15.5–19.5`), `razorback-pass` ← `icy-black` (`8.5–11`), `razorback-storm` ← `blizzard-ridge` (`15.5–19.5`) | `terracedCliffs (38, 12)` / `chasm (40, 15, drop 22, rim 70)` | `0.10 / 0.90 / 0.00 / 98%` · `spiky` |
+| **11** | Whiteout Wall | `17 m` | `whiteout-ice` ← `icy-black` (`8.5–11`), `whiteout-wall` ← `blizzard-ridge` (`15.5–19.5`) | `chasm (40, 15, drop 22, rim 85)` / `canyonWalls (38, 14)` | `0.34 / 0.56 / 0.00 / 100%` · `spiky` |
+| **12** | Sunset Summit | `15 m` | **`summit-crevasse`** ← `icy-black` (`8.5–11`), `sunset-summit` ← `blizzard-ridge` (`13.5–16.5`) | `canyonWalls (40, 14)` / `chasm (42, 15, drop 22, rim 90)` | `0.08 / 0.92 / 0.00 / 100%` · `spiky` |
+
+- **Campaign width variation:** Width is decoupled from difficulty: Level 1 is all extra-wide/wide, Level 2 opens narrow (`entryHalfWidthM: 10`, `startStageId: 'pinecrest-trail'`) and forks between wide `pinecrest-glade` and narrow `pinecrest-trail`, Levels 3 and 9 are all-narrow gauntlets, and Chapters 7–12 include wide blue and wide black runs (`razorback-storm`, `whiteout-wall`) alongside narrow chutes.
+- **Localized narrow pinches:** Five green/blue non-chasm, non-crevasse campaign stages add `terrain.narrowPinch` (`1–2` pinches per eligible segment, `28 m` taper ramps): `pinecrest-trail` (`3.0–3.5 m` hw, `90–130 m`), `sunlit-basin` (`3.0–3.5 m` hw, `90–130 m`), `sunlit-valley` (`3.2–3.8 m` hw, `85–125 m`), `cedar-gully` (`3.2–3.8 m` hw, `85–125 m`), and `gorge-descent` (`3.5–4.0 m` hw, `80–115 m`). All other 27 campaign stages and all 5 Endless base stages omit `narrowPinch`.
+
+- **Campaign crevasse restriction:** Glacial crevasses are restricted to the 3 bolded non-start fork-branch stages above (`gorge-crevasse` in Ch 6, `frostbite-crevasse` in Ch 9, and `summit-crevasse` in Ch 12), each guaranteeing a crevasse on every playable segment (`macroFeatureWeights: { crevasse: 1 }`). In `rollStageTerrainFeature()`, all `B5` chapter-arc beat overrides (`none`, `islandDivider`, `crevasse`, `sideSpur`) are guarded by positive stage weight and `B1` Tier-1 cooldown only suppresses a beat override when more than one macro feature is eligible (falling back to `crevasse` on consecutive crevasse-stage segments). All other 29 campaign stages set `crevasse: 0`, and Endless Slopes base stages remain unchanged.
 
 ---
 

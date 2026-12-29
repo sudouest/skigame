@@ -1,7 +1,7 @@
 import './styles/dev-panel.css';
 
-import { getAllCampaignLevels } from '../content/campaignLevels';
-import { getAllStages, getStageDef } from '../content/stages';
+import { getAllCampaignLevels, getCampaignLevelDef } from '../content/campaignLevels';
+import { getAllStages, getStageDef, GOAL_STAGE_ID } from '../content/stages';
 import {
   isEditableKeyboardTarget,
   type InputEventTarget,
@@ -40,6 +40,7 @@ import type { OverlayMode } from './types';
 
 export const DEV_TIME_SCALES = [0, 0.25, 0.5, 1] as const;
 export const DEV_MODE_STORAGE_KEY = 'skigame:devMode';
+export const QA_LEVEL_ENTRY_STAGE_VALUE = '__level_entry__';
 const SAVED_STATE_STORAGE_KEYS = [
   CAMPAIGN_PROGRESS_STORAGE_KEY,
   TILT_PREF_STORAGE_KEY,
@@ -124,7 +125,6 @@ export interface DevPanelCallbacks {
   onDisableDevMode?(): void;
   onResetSavedState?(): void;
   onSelectCampaignLevel?(levelNumber: number): void;
-  onJumpToGoal?(): void;
 }
 
 export interface DevPanelUpdateData {
@@ -166,7 +166,6 @@ export class DevPanel {
   private readonly resetSavedBtn: HTMLButtonElement | null = null;
   private readonly disableBtn: HTMLButtonElement | null = null;
   private readonly campaignSelect: HTMLSelectElement | null = null;
-  private readonly jumpGoalBtn: HTMLButtonElement | null = null;
   private readonly featureSelect: HTMLSelectElement | null = null;
   private readonly resetFeatureBtn: HTMLButtonElement | null = null;
   private readonly pacingSelect: HTMLSelectElement | null = null;
@@ -177,7 +176,9 @@ export class DevPanel {
   private disposed = false;
   private lastSelectedStageId = '';
   private lastCampaignLevel = -1;
-  private lastJumpGoalDisabled: boolean | null = null;
+  private lastStageListLevel = -1;
+  private goalOptionEl: HTMLOptionElement | null = null;
+  private lastGoalOptionDisabled: boolean | null = null;
   private lastFeatureId: QaFeaturePresetId = 'none';
   private lastAppliedFeatureId: QaFeaturePresetId | '' = '';
   private lastResetFeatureDisabled: boolean | null = null;
@@ -196,6 +197,7 @@ export class DevPanel {
   private lastOverlayMode: OverlayMode = 'start';
   private lastStepDisabled: boolean | null = null;
   private lastMetaActiveStageId = '';
+  private lastMetaIsLevelEntry: boolean | null = null;
   private lastMetaHasFork: boolean | null = null;
   private lastMetaNextA = '';
   private lastMetaNextB = '';
@@ -224,11 +226,6 @@ export class DevPanel {
     if (Number.isFinite(lvl) && lvl >= 1) {
       this.callbacks.onSelectCampaignLevel?.(lvl);
     }
-  };
-
-  private readonly onJumpGoalClick = (): void => {
-    this.jumpGoalBtn?.blur?.();
-    this.callbacks.onJumpToGoal?.();
   };
 
   private readonly onFeatureChange = (): void => {
@@ -382,32 +379,21 @@ export class DevPanel {
     this.metaEl = createEl(doc, 'div', 'sg-dev-meta', '—');
 
     let campaignRow: HTMLDivElement | null = null;
-    if (typeof callbacks.onSelectCampaignLevel === 'function' || typeof callbacks.onJumpToGoal === 'function') {
+    if (typeof callbacks.onSelectCampaignLevel === 'function') {
       campaignRow = createEl(doc, 'div', 'sg-dev-row');
-      const hasCampaignSelect = typeof callbacks.onSelectCampaignLevel === 'function';
-      const campLabel = createEl(doc, hasCampaignSelect ? 'label' : 'span', 'sg-dev-label', 'Campaign');
-      const campControls = createEl(doc, 'div', 'sg-dev-campaign-row');
-      if (hasCampaignSelect) {
-        const selectEl = createEl(doc, 'select', 'sg-dev-select');
-        selectEl.id = 'sg-dev-campaign-select';
-        setAttr(campLabel, 'for', selectEl.id);
-        setAttr(selectEl, 'aria-label', 'Campaign Level');
-        for (const lvl of getAllCampaignLevels()) {
-          const opt = createEl(doc, 'option', undefined, `Lv ${lvl.levelNumber}: ${lvl.name}`);
-          opt.value = String(lvl.levelNumber);
-          selectEl.appendChild(opt);
-        }
-        selectEl.addEventListener('change', this.onCampaignChange);
-        campControls.appendChild(selectEl);
-        this.campaignSelect = selectEl;
+      const campLabel = createEl(doc, 'label', 'sg-dev-label', 'Campaign');
+      const selectEl = createEl(doc, 'select', 'sg-dev-select');
+      selectEl.id = 'sg-dev-campaign-select';
+      setAttr(campLabel, 'for', selectEl.id);
+      setAttr(selectEl, 'aria-label', 'Campaign Level');
+      for (const lvl of getAllCampaignLevels()) {
+        const opt = createEl(doc, 'option', undefined, `Lv ${lvl.levelNumber}: ${lvl.name}`);
+        opt.value = String(lvl.levelNumber);
+        selectEl.appendChild(opt);
       }
-      if (typeof callbacks.onJumpToGoal === 'function') {
-        const goalBtn = createBtn(doc, 'sg-dev-btn', 'Goal', this.onJumpGoalClick);
-        setAttr(goalBtn, 'title', 'Jump to Goal Stage');
-        campControls.appendChild(goalBtn);
-        this.jumpGoalBtn = goalBtn;
-      }
-      campaignRow.append(campLabel, campControls);
+      selectEl.addEventListener('change', this.onCampaignChange);
+      this.campaignSelect = selectEl;
+      campaignRow.append(campLabel, selectEl);
     }
 
     const stageRow = createEl(doc, 'div', 'sg-dev-row');
@@ -416,11 +402,7 @@ export class DevPanel {
     this.stageSelect.id = 'sg-dev-stage-select';
     setAttr(stageLabel, 'for', this.stageSelect.id);
     setAttr(this.stageSelect, 'aria-label', 'Stage');
-    for (const s of getAllStages()) {
-      const opt = createEl(doc, 'option', undefined, s.name);
-      opt.value = s.id;
-      this.stageSelect.appendChild(opt);
-    }
+    this.populateStageOptions(this.campaignSelect ? 1 : 0);
     this.stageSelect.addEventListener('change', this.onStageChange);
     stageRow.append(stageLabel, this.stageSelect);
 
@@ -660,23 +642,28 @@ export class DevPanel {
     this.lastTimeScale = timeScale;
     if (timeScale > 0) this.lastNonZeroTimeScale = timeScale;
 
-    if (selectedStageId !== this.lastSelectedStageId) {
-      this.lastSelectedStageId = selectedStageId;
-      this.stageSelect.value = selectedStageId;
-    }
-
     const activeLvl =
       data.campaignLevel ?? (simState.campaign.active ? simState.campaign.levelNumber : 0);
     if (this.campaignSelect && activeLvl > 0 && activeLvl !== this.lastCampaignLevel) {
       this.lastCampaignLevel = activeLvl;
       this.campaignSelect.value = String(activeLvl);
     }
-    if (this.jumpGoalBtn) {
-      const jumpDisabled = overlayMode === 'gameover';
-      if (jumpDisabled !== this.lastJumpGoalDisabled) {
-        this.lastJumpGoalDisabled = jumpDisabled;
-        this.jumpGoalBtn.disabled = jumpDisabled;
+
+    const stageListLevel = this.campaignSelect ? (activeLvl > 0 ? activeLvl : 0) : 0;
+    if (stageListLevel !== this.lastStageListLevel) {
+      this.populateStageOptions(stageListLevel);
+    }
+    if (this.goalOptionEl) {
+      const goalDisabled = overlayMode === 'gameover';
+      if (goalDisabled !== this.lastGoalOptionDisabled) {
+        this.lastGoalOptionDisabled = goalDisabled;
+        this.goalOptionEl.disabled = goalDisabled;
       }
+    }
+
+    if (selectedStageId !== this.lastSelectedStageId) {
+      this.lastSelectedStageId = selectedStageId;
+      this.stageSelect.value = selectedStageId;
     }
 
     const featureId = data.selectedFeatureId ?? 'none';
@@ -773,6 +760,7 @@ export class DevPanel {
 
     const activeStageId = simState.activeStageId;
     const curr = simState.trailWindow.curr;
+    const isLevelEntry = Boolean(curr.isLevelEntry);
     const hasFork = curr.fork.hasFork;
     const nextA = hasFork
       ? (curr.fork.leftStageId ?? activeStageId)
@@ -780,15 +768,19 @@ export class DevPanel {
     const nextB = hasFork ? (curr.fork.rightStageId ?? activeStageId) : '';
     if (
       activeStageId !== this.lastMetaActiveStageId ||
+      isLevelEntry !== this.lastMetaIsLevelEntry ||
       hasFork !== this.lastMetaHasFork ||
       nextA !== this.lastMetaNextA ||
       nextB !== this.lastMetaNextB
     ) {
       this.lastMetaActiveStageId = activeStageId;
+      this.lastMetaIsLevelEntry = isLevelEntry;
       this.lastMetaHasFork = hasFork;
       this.lastMetaNextA = nextA;
       this.lastMetaNextB = nextB;
-      const activeName = getStageDef(activeStageId)?.name ?? activeStageId;
+      const activeName = isLevelEntry
+        ? 'Level Entry'
+        : (getStageDef(activeStageId)?.name ?? activeStageId);
       const statusText = hasFork
         ? `${activeName} · Next: L ${getStageDef(nextA)?.name ?? nextA} · R ${getStageDef(nextB)?.name ?? nextB}`
         : `${activeName} · Next: ${getStageDef(nextA)?.name ?? nextA}`;
@@ -821,7 +813,6 @@ export class DevPanel {
     this.inspectToggleBtn?.removeEventListener('click', this.onInspectToggleClick);
     this.inspectResetBtn?.removeEventListener('click', this.onInspectResetClick);
     this.campaignSelect?.removeEventListener('change', this.onCampaignChange);
-    this.jumpGoalBtn?.removeEventListener('click', this.onJumpGoalClick);
     this.timerSwitchBtn.removeEventListener('click', this.onTimerSwitchClick);
     this.fpsSwitchBtn?.removeEventListener('click', this.onFpsSwitchClick);
     this.telemetrySwitchBtn?.removeEventListener('click', this.onTelemetrySwitchClick);
@@ -834,6 +825,58 @@ export class DevPanel {
 
     if (this.dockEl.parentElement === this.mountEl) {
       this.mountEl.removeChild(this.dockEl);
+    }
+  }
+
+  private populateStageOptions(stageListLevel: number): void {
+    while (this.stageSelect.children.length > 0) {
+      this.stageSelect.removeChild(this.stageSelect.children[this.stageSelect.children.length - 1]!);
+    }
+    this.lastStageListLevel = stageListLevel;
+    this.goalOptionEl = null;
+    this.lastGoalOptionDisabled = null;
+    this.lastSelectedStageId = '';
+
+    const doc = this.mountEl.ownerDocument;
+    if (stageListLevel > 0) {
+      const levelDef = getCampaignLevelDef(stageListLevel);
+      if (levelDef) {
+        const entryOpt = createEl(doc, 'option', undefined, 'Level Entry (Start)');
+        entryOpt.value = QA_LEVEL_ENTRY_STAGE_VALUE;
+        this.stageSelect.appendChild(entryOpt);
+
+        const seen = new Set<string>();
+        for (const stageId of levelDef.allowedStageIds) {
+          if (seen.has(stageId)) continue;
+          seen.add(stageId);
+          const opt = createEl(doc, 'option', undefined, getStageDef(stageId)?.name ?? stageId);
+          opt.value = stageId;
+          this.stageSelect.appendChild(opt);
+        }
+        if (!seen.has(levelDef.startStageId)) {
+          const opt = createEl(
+            doc,
+            'option',
+            undefined,
+            getStageDef(levelDef.startStageId)?.name ?? levelDef.startStageId,
+          );
+          opt.value = levelDef.startStageId;
+          this.stageSelect.appendChild(opt);
+        }
+
+        const goalLabel = `${getStageDef(GOAL_STAGE_ID)?.name ?? 'Finish Basin'} (Goal)`;
+        const goalOpt = createEl(doc, 'option', undefined, goalLabel);
+        goalOpt.value = GOAL_STAGE_ID;
+        this.stageSelect.appendChild(goalOpt);
+        this.goalOptionEl = goalOpt;
+        return;
+      }
+    }
+
+    for (const s of getAllStages()) {
+      const opt = createEl(doc, 'option', undefined, s.name);
+      opt.value = s.id;
+      this.stageSelect.appendChild(opt);
     }
   }
 

@@ -414,6 +414,7 @@ export class LayoutEngine {
   };
   private readonly deliverySBuffer: number[] = [];
   private readonly rampWindows: RampWindow[] = [];
+  private readonly deliveryBlockedWindows: RampWindow[] = [];
   private readonly setpieceWindows: RampWindow[] = [];
   private readonly steepRampRanges: RampWindow[] = [];
   private readonly placedRamps: PlacedRampRecord[] = Array.from(
@@ -607,6 +608,7 @@ export class LayoutEngine {
     const segRng = this.rng.fork(segment.id * 97 + 13);
     this.segmentOccupationGrid.clear();
     this.rampWindows.length = 0;
+    this.deliveryBlockedWindows.length = 0;
     this.setpieceWindows.length = 0;
     this.steepRampRanges.length = 0;
     this.placedRampCount = 0;
@@ -850,16 +852,29 @@ export class LayoutEngine {
     }
 
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
+    this.deliveryBlockedWindows.length = 0;
+    for (let i = 0; i < this.rampWindows.length; i++) {
+      this.deliveryBlockedWindows.push(this.rampWindows[i]!);
+    }
+    const narrowPinches = segment.narrowPinches;
+    for (let i = 0; i < narrowPinches.length; i++) {
+      const p = narrowPinches[i]!;
+      this.deliveryBlockedWindows.push({
+        startS: p.startS - 6,
+        endS: p.endS + 6,
+        deliveryPadM: 10,
+      });
+    }
     this.pacing.planDeliveryPositions(
       segment,
       this.deliverySBuffer,
-      this.rampWindows,
+      this.deliveryBlockedWindows,
       zoneBlueprint,
       composedBudget ? composedBudget.deliveryCadenceMult : 1.0,
     );
     for (let i = 0; i < this.deliverySBuffer.length; i++) {
       const s = this.deliverySBuffer[i]!;
-      if (this.isInsideRampWindow(s)) continue;
+      if (this.isInsideRampWindow(s) || this.isInsideNarrowPinch(segment, s, 6)) continue;
       const rule = this.pickWeightedDeliveryRule(segment.stage.layout.deliveryZones, segRng);
       const def = rule ? getDeliveryZoneDef(rule.deliveryZoneId) : getDeliveryZoneDef('child_solo');
       if (!def) continue;
@@ -897,7 +912,7 @@ export class LayoutEngine {
       const plannedSetpieces = planSegmentMicroSetpieces(
         segment,
         this.deliverySBuffer,
-        this.rampWindows,
+        this.deliveryBlockedWindows,
         preferredSetpiece,
         setpieceRng,
       );
@@ -974,6 +989,7 @@ export class LayoutEngine {
           clearAfterM = Math.max(clearAfterM, reach.requiredClearanceM);
         }
         if (this.overlapsRampWindow(s - 6, s + clearAfterM + 6)) continue;
+        if (this.overlapsNarrowPinch(segment, s - 6, s + clearAfterM + 6, 6)) continue;
         if (this.overlapsSetpieceWindow(s - 6, s + clearAfterM + 6)) continue;
         segment.sampleSpineFrame(s, this.scratchFrame);
         const safeX = segment.sampleSafeX(s);
@@ -1081,6 +1097,7 @@ export class LayoutEngine {
         const s = clamp(slotS + segRng.nextRange(-6, 6), minContentS + 8, maxHazardS - 14);
         if (this.hasNearbySlalomGateS(s)) continue;
         if (this.overlapsRampWindow(s - 6, s + 6)) continue;
+        if (this.isInsideNarrowPinch(segment, s, 4)) continue;
         if (this.overlapsSetpieceWindow(s - 4, s + 4)) continue;
         if (this.isInSpurMouthSpan(segment, s)) continue;
         if (this.overlapsDeliveryWindow(s - 12, s + 12)) continue;
@@ -1262,9 +1279,11 @@ export class LayoutEngine {
           if (s >= maxPresentS) break;
           if (this.isInsideRampWindow(s)) continue;
           if (this.overlapsSetpieceWindow(s - 34, s + 34)) continue;
+          const inPinch = this.isInsideNarrowPinch(segment, s, 0);
+          if (i > 0 && inPinch) continue;
           segment.sampleSpineFrame(s, this.scratchFrame);
           const hw = this.scratchFrame.halfWidth;
-          const x = this.sampleBandX(
+          let x = this.sampleBandX(
             segment,
             s,
             hw,
@@ -1273,6 +1292,10 @@ export class LayoutEngine {
             laneDir,
             segRng,
           );
+          if (inPinch) {
+            const pinchMaxX = Math.max(0.4, hw - 1.6);
+            x = clamp(x, -pinchMaxX, pinchMaxX);
+          }
           if (segment.spine.hasActiveBermAt(s, x, this.scratchFrame.curvature, hw)) {
             continue;
           }
@@ -1342,6 +1365,7 @@ export class LayoutEngine {
           if (
             (!isProg || overrides !== null || absDist >= 650) &&
             !this.isInsideRampWindow(s) &&
+            !this.isInsideNarrowPinch(segment, s, 10) &&
             !this.isInsideSetpieceWindow(s) &&
             !isLethalHazardForbiddenByDirector(tensionEnvelope, s)
           ) {
@@ -3011,6 +3035,7 @@ export class LayoutEngine {
       if (s >= maxS) break;
       if (
         this.isInsideRampWindow(s) ||
+        this.isInsideNarrowPinchCore(segment, s) ||
         this.isInsideSetpieceWindow(s) ||
         (hazardDef.lethal &&
           (segment.isNearCrestPocket(s) || isLethalHazardForbiddenByDirector(tensionEnvelope, s)))
@@ -3477,6 +3502,7 @@ export class LayoutEngine {
     const tryAddGate = (s: number, x: number, colorCode: number): boolean => {
       if (s <= 24 || s >= segment.length - 28) return false;
       if (this.hasNearbySlalomGateS(s)) return false;
+      if (this.isInsideNarrowPinch(segment, s, 4)) return false;
       if (this.isInSpurMouthSpan(segment, s)) return false;
       segment.sampleSpineFrame(s, this.scratchFrame);
       const hw = this.scratchFrame.halfWidth;
@@ -3533,6 +3559,7 @@ export class LayoutEngine {
         segment.isNearCrestPocket(s) ||
         segment.isNearCrestPocket(Math.max(0, s - 14)) ||
         this.overlapsRampWindow(s - 3, s + 3) ||
+        this.isInsideNarrowPinchCore(segment, s) ||
         isLethalHazardForbiddenByDirector(tensionEnvelope, s)
       ) {
         return false;
@@ -3616,6 +3643,7 @@ export class LayoutEngine {
       if (
         rampDef &&
         !this.overlapsRampWindow(kickerS - 4, kickerS + clearAfter) &&
+        !this.overlapsNarrowPinch(segment, kickerS - 4, kickerS + clearAfter, 6) &&
         !this.overlapsDeliveryWindow(kickerS - 10, kickerS + clearAfter + 10)
       ) {
         segment.sampleSpineFrame(kickerS, this.scratchFrame);
@@ -3786,6 +3814,39 @@ export class LayoutEngine {
     for (let i = 0; i < this.rampWindows.length; i++) {
       const rw = this.rampWindows[i]!;
       if (s >= rw.startS && s <= rw.endS) return true;
+    }
+    return false;
+  }
+
+  private isInsideNarrowPinch(segment: TrailSegment, s: number, padM: number): boolean {
+    const pinches = segment.narrowPinches;
+    for (let i = 0; i < pinches.length; i++) {
+      const p = pinches[i]!;
+      if (s >= p.startS - padM && s <= p.endS + padM) return true;
+    }
+    return false;
+  }
+
+  private isInsideNarrowPinchCore(segment: TrailSegment, s: number): boolean {
+    const pinches = segment.narrowPinches;
+    for (let i = 0; i < pinches.length; i++) {
+      const p = pinches[i]!;
+      const inset = p.rampM * 0.3;
+      if (s >= p.startS + inset && s <= p.endS - inset) return true;
+    }
+    return false;
+  }
+
+  private overlapsNarrowPinch(
+    segment: TrailSegment,
+    startS: number,
+    endS: number,
+    padM: number,
+  ): boolean {
+    const pinches = segment.narrowPinches;
+    for (let i = 0; i < pinches.length; i++) {
+      const p = pinches[i]!;
+      if (p.startS - padM <= endS && p.endS + padM >= startS) return true;
     }
     return false;
   }

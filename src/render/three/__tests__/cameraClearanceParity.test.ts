@@ -25,7 +25,7 @@ import {
 } from '../../../content/goalVillage';
 import { HAZARD_BOULDER_LARGE, HAZARD_PINE_TREE } from '../../../content/hazards';
 import { DEFAULT_SCENERY_TIER_RULES } from '../../../content/sceneryRules';
-import { getAllStages } from '../../../content/stages';
+import { getAllRegisteredStages } from '../../../content/stages';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import {
@@ -244,7 +244,7 @@ describe('Camera clearance cross-layer parity', () => {
   it('keeps off-piste canopy clearance aligned with scenery rules across all stages', () => {
     const defaultMaxCanopy = computeMaxSceneryCanopyHeightM(DEFAULT_SCENERY_TIER_RULES);
     expect(CAMERA_CANOPY_CLEARANCE_SPECS.canopyTopOffsetM).toBeGreaterThanOrEqual(defaultMaxCanopy);
-    for (const stage of getAllStages()) {
+    for (const stage of getAllRegisteredStages()) {
       const rules = stage.layout.scenery.tierRules ?? DEFAULT_SCENERY_TIER_RULES;
       const maxH = computeMaxSceneryCanopyHeightM(rules);
       expect(

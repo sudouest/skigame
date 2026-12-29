@@ -14,6 +14,7 @@ import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,
   LEVEL_ENTRY_LENGTH_M,
+  resolveLevelEntryHalfWidthM,
   type GoalGateChoice,
 } from '../content/campaignLevels';
 import {
@@ -358,9 +359,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
     const stage = this.requireStage(startStageId);
     const useLevelEntry = options?.startWithLevelEntry ?? this.campaignTree !== null;
-    const startHalfWidth =
+    const defaultStartHalfWidth =
       0.5 * (stage.terrain.halfWidth[0] + stage.terrain.halfWidth[1]) +
       this.computeExtraHalfWidth(0);
+    const startHalfWidth = useLevelEntry
+      ? resolveLevelEntryHalfWidthM(this.campaignTree?.entryHalfWidthM, defaultStartHalfWidth)
+      : defaultStartHalfWidth;
     const pitchScale = this.campaignTree ? this.campaignTree.modifiers.pitchScale : 1.0;
     const basePitchDeg =
       0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1]) * pitchScale;
@@ -947,6 +951,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const toTreeConfig = (def: NonNullable<ReturnType<typeof getCampaignLevelDef>>): CampaignTreeConfig => ({
       levelNumber: def.levelNumber,
       treeDepth: def.treeDepth,
+      ...(def.entryHalfWidthM !== undefined ? { entryHalfWidthM: def.entryHalfWidthM } : {}),
       startStageId: def.startStageId,
       allowedStageIds: def.allowedStageIds,
       modifiers: def.modifiers,
@@ -2554,27 +2559,35 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       (allowLeft || allowRight) &&
       maxSpurEndS - 35 >= SIDE_SPUR_MIN_SPAN_M;
     let wSideSpur = sideSpurEligible ? sanitizeNonNegativeWeight(mw?.sideSpur) : 0;
+    const eligibleMacroCount =
+      (wNone > 0 ? 1 : 0) +
+      (wDivider > 0 ? 1 : 0) +
+      (wCrevasse > 0 ? 1 : 0) +
+      (wHalfpipe > 0 ? 1 : 0) +
+      (wSideSpur > 0 ? 1 : 0);
 
-    // B5 Chapter-Arc beat override (honoring geometric eligibility, B1 cooldown & sideSpur fallback)
+    // B5 Chapter-Arc beat override (honoring stage weights, geometric eligibility, B1 cooldown when
+    // > 1 feature is eligible, & sideSpur fallback)
     if (
       this.pacingFlags.chapterArc &&
       chapterBeat?.preferredMacroFeature !== undefined &&
       !(excludeSideSpur && chapterBeat.preferredMacroFeature === 'sideSpur') &&
       !(
         this.pacingFlags.bag2zone &&
+        eligibleMacroCount > 1 &&
         parentTier1History !== undefined &&
         parentTier1History.includes(chapterBeat.preferredMacroFeature)
       )
     ) {
       const pref = chapterBeat.preferredMacroFeature;
       const featureRng = new SeededRng(seed).fork('terrain_feature');
-      if (pref === 'none') {
+      if (pref === 'none' && wNone > 0) {
         return { macro: { kind: 'none' }, bankedBerm };
       }
-      if (pref === 'islandDivider' && allowIslandDivider && length >= 220) {
+      if (pref === 'islandDivider' && wDivider > 0) {
         return { macro: { kind: 'islandDivider' }, bankedBerm };
       }
-      if (pref === 'crevasse' && length >= 220) {
+      if (pref === 'crevasse' && wCrevasse > 0) {
         const minStart = isForkChild ? 116 : 96;
         const maxStart = Math.max(minStart, Math.min(165, length - 108));
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
@@ -2597,7 +2610,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           bankedBerm,
         };
       }
-      if (pref === 'sideSpur' && sideSpurEligible) {
+      if (pref === 'sideSpur' && wSideSpur > 0) {
         const spurTheme: SideSpurTheme =
           chapterBeat.preferredSpurTheme ??
           SIDE_SPUR_THEMES[featureRng.nextInt(0, SIDE_SPUR_THEMES.length)]!;

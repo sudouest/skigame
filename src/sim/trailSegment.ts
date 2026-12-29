@@ -74,6 +74,7 @@ import {
   type HalfpipeFramingOut,
   type HalfpipeWeavePathOut,
   type IslandDividerConfig,
+  type NarrowPinchSpan,
   type StageRolledTerrainFeature,
 } from './trailSpine';
 
@@ -515,6 +516,10 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           desiredX = lerp(desiredX, this.spine.featureOffsetX, centerEnv);
         }
 
+        if (hw < 8.0) {
+          desiredX *= smoothstep(4.5, 8.0, hw);
+        }
+
         desiredX = clamp(desiredX, -maxX, maxX);
         const accel = (desiredX - sx) * 0.045 - svx * 0.38;
         svx = clamp(svx + accel * this.safeStep, -0.32, 0.32);
@@ -698,6 +703,10 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     halfWidth: number;
   } {
     return this.spine.getEndPose();
+  }
+
+  get narrowPinches(): readonly NarrowPinchSpan[] {
+    return this.spine.narrowPinches;
   }
 
   addLandmarkRequirement(req: SegmentLandmarkRequirement): void {

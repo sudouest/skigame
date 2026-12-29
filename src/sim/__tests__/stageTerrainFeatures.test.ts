@@ -18,10 +18,14 @@ import {
   createMutablePlayerIntent,
   createSpineFrameOut,
   createSpineProjectionOut,
+  createTerrainGridSampleOut,
 } from '../contracts';
+import { EntityPools } from '../entityPools';
+import { LayoutEngine } from '../layoutEngine';
+import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
 import type { TrailSegment } from '../trailSegment';
-import { TrailWindow } from '../trailWindow';
+import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from '../trailWindow';
 
 const MAX_CURVATURE_RATIO = 0.395;
 const MAX_YAW_RAD = degToRad(60);
@@ -485,5 +489,316 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     // Both remaining Tier-1 features (islandDivider & crevasse) should be sampled fairly
     expect(seenFallbacks.has('islandDivider')).toBe(true);
     expect(seenFallbacks.has('crevasse')).toBe(true);
+  });
+
+  it('spawns zero crevasses on non-crevasse campaign stages (even on crevasse beats) and frequent crevasses on the 3 dedicated stages', () => {
+    // 1. Non-crevasse campaign stages produce 0 crevasses across fresh seeds
+    const nonCrevasseStageIds = [
+      'sunlit-cut',
+      'switchback-drop',
+      'glacier-chute',
+      'razorback-pass',
+      'gorge-runout',
+      'sunset-summit',
+    ];
+    for (const stageId of nonCrevasseStageIds) {
+      let crevasses = 0;
+      for (let seed = 100; seed < 125; seed++) {
+        const win = new TrailWindow(seed, stageId, undefined, undefined, false, undefined, 'lock', null, 'all');
+        if (win.curr.spine.pisteFeatureKind === 'crevasse') {
+          crevasses++;
+        }
+      }
+      expect(crevasses, `${stageId} must spawn zero crevasses`).toBe(0);
+    }
+
+    // 2. B5 crevasse beats must NOT leak crevasses onto non-crevasse sibling branches
+    const ch6 = getCampaignLevelDef(6)!;
+    const ch6Tree = {
+      levelNumber: ch6.levelNumber,
+      treeDepth: ch6.treeDepth,
+      startStageId: ch6.startStageId,
+      allowedStageIds: ch6.allowedStageIds,
+      isFinaleLevel: false,
+      modifiers: ch6.modifiers,
+      beats: ch6.beats,
+    };
+    const ch12 = getCampaignLevelDef(12)!;
+    const ch12Tree = {
+      levelNumber: ch12.levelNumber,
+      treeDepth: ch12.treeDepth,
+      startStageId: ch12.startStageId,
+      allowedStageIds: ch12.allowedStageIds,
+      isFinaleLevel: true,
+      modifiers: ch12.modifiers,
+      beats: ch12.beats,
+    };
+    for (let seed = 200; seed < 216; seed++) {
+      const w6 = new TrailWindow(seed, 'gorge-runout', undefined, undefined, false, undefined, 'lock', ch6Tree, 'all');
+      w6.reset(seed, 'gorge-runout', { startWithLevelEntry: false, forkMode: 'lock', campaignTree: ch6Tree, pacingMode: 'all' });
+      expect(w6.curr.spine.pisteFeatureKind).not.toBe('crevasse');
+      expect(w6.nextLeft?.spine.pisteFeatureKind).not.toBe('crevasse');
+
+      const w12 = new TrailWindow(seed, 'sunset-summit', undefined, undefined, false, undefined, 'lock', ch12Tree, 'all');
+      w12.reset(seed, 'sunset-summit', { startWithLevelEntry: false, forkMode: 'lock', campaignTree: ch12Tree, pacingMode: 'all' });
+      expect(w12.curr.spine.pisteFeatureKind).not.toBe('crevasse');
+      expect(w12.nextLeft?.spine.pisteFeatureKind).not.toBe('crevasse');
+    }
+
+    // 3. Dedicated crevasse stages ALWAYS spawn a crevasse (30/30 fresh seeds, consecutive locked
+    //    hops verifying B1 cooldown fallback, and across all Ch 6 / Ch 12 B5 beat depths)
+    const frame = createSpineFrameOut();
+    for (const stageId of ['gorge-crevasse', 'frostbite-crevasse', 'summit-crevasse']) {
+      let crevasses = 0;
+      for (let seed = 300; seed < 330; seed++) {
+        const win = new TrailWindow(seed, stageId, undefined, undefined, false, undefined, 'lock', null, 'all');
+        if (
+          win.curr.spine.pisteFeatureKind === 'crevasse' &&
+          win.curr.spine.crevasseCutout !== undefined
+        ) {
+          crevasses++;
+        }
+      }
+      expect(crevasses, `${stageId} must spawn a crevasse on every seed (got ${crevasses}/30)`).toBe(30);
+
+      // 4 consecutive locked hops: B1 Tier-1 cooldown must fall back to crevasse every time
+      const lockWin = new TrailWindow(
+        515,
+        stageId,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'lock',
+        null,
+        'all',
+      );
+      for (let hop = 0; hop < 4; hop++) {
+        expect(
+          lockWin.curr.spine.pisteFeatureKind,
+          `${stageId} locked hop ${hop}`,
+        ).toBe('crevasse');
+        expect(
+          lockWin.curr.spine.crevasseCutout,
+          `${stageId} locked hop ${hop} cutout`,
+        ).toBeDefined();
+        const next = lockWin.nextLeft ?? lockWin.nextRight;
+        expect(next).not.toBeNull();
+        const advanceS = Math.min(next!.length * 0.5, DEFAULT_FORK_PRUNE_DISTANCE_M + 5);
+        next!.sampleSpineFrame(advanceS, frame);
+        lockWin.updateProgression(
+          next!.id,
+          advanceS,
+          DEFAULT_FORK_PRUNE_DISTANCE_M,
+          frame.posX,
+          frame.posZ,
+        );
+      }
+    }
+
+    // B5 chapter-arc beats (Ki islandDivider, Shō sideSpur/none, Ten crevasse, Ketsu none) must
+    // never override a guaranteed-crevasse stage away from crevasse
+    for (const { stageId, tree, seed } of [
+      { stageId: 'gorge-crevasse', tree: ch6Tree, seed: 606 },
+      { stageId: 'summit-crevasse', tree: ch12Tree, seed: 1212 },
+    ]) {
+      const win = new TrailWindow(
+        seed,
+        stageId,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'lock',
+        tree,
+        'all',
+      );
+      win.reset(seed, stageId, {
+        startWithLevelEntry: false,
+        forkMode: 'lock',
+        campaignTree: tree,
+        pacingMode: 'all',
+      });
+      let playableCount = 0;
+      for (let hop = 0; hop < tree.treeDepth + 2 && !win.curr.isGoalStage; hop++) {
+        expect(
+          win.curr.spine.pisteFeatureKind,
+          `${stageId} B5 depth ${win.curr.treeDepth} (hop ${hop})`,
+        ).toBe('crevasse');
+        expect(
+          win.curr.spine.crevasseCutout,
+          `${stageId} B5 depth ${win.curr.treeDepth} (hop ${hop}) cutout`,
+        ).toBeDefined();
+        playableCount++;
+        const next = win.nextLeft ?? win.nextRight ?? win.nextCenter;
+        if (!next) break;
+        const advanceS = Math.min(next.length * 0.5, DEFAULT_FORK_PRUNE_DISTANCE_M + 5);
+        next.sampleSpineFrame(advanceS, frame);
+        win.updateProgression(
+          next.id,
+          advanceS,
+          DEFAULT_FORK_PRUNE_DISTANCE_M,
+          frame.posX,
+          frame.posZ,
+        );
+      }
+      expect(playableCount).toBe(tree.treeDepth);
+    }
+  });
+
+  it('shapes localized narrow pinches cleanly with layout clearances and 1D strip parity', () => {
+    const pinchedStageIds = [
+      'pinecrest-trail',
+      'sunlit-basin',
+      'sunlit-valley',
+      'cedar-gully',
+      'gorge-descent',
+    ];
+    const frame = createSpineFrameOut();
+    const proj = createSpineProjectionOut();
+    const stripCols = 65;
+    const stripStepM = 0.5;
+    const stripOut = createTerrainGridSampleOut(stripCols, 1);
+
+    let totalPinchesChecked = 0;
+    let totalSpurPinches = 0;
+    let totalDividerPinches = 0;
+
+    for (const stageId of pinchedStageIds) {
+      const stage = getStageDef(stageId)!;
+      const spec = stage.terrain.narrowPinch!;
+      expect(spec).toBeDefined();
+
+      for (let seedOffset = 0; seedOffset < 10; seedOffset++) {
+        const seed = 9100 + pinchedStageIds.indexOf(stageId) * 53 + seedOffset * 17;
+        const win = new TrailWindow(
+          seed,
+          stageId,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          'lock',
+          null,
+          'all',
+        );
+        const field = new MountainField(win);
+        const pools = new EntityPools();
+        const layout = new LayoutEngine(seed, undefined, undefined, undefined, undefined, 'all');
+        const seg = win.curr;
+        layout.bakeSegment(seg, pools, field);
+
+        const pinches = seg.narrowPinches;
+        expect(pinches.length, `${stageId} seed ${seed} pinch count`).toBeGreaterThanOrEqual(1);
+        expect(pinches.length, `${stageId} seed ${seed} pinch count`).toBeLessThanOrEqual(2);
+
+        // Seam half-widths untouched
+        seg.sampleSpineFrame(0, frame);
+        expect(frame.halfWidth, `${stageId} seam s=0`).toBeGreaterThanOrEqual(
+          stage.terrain.halfWidth[0] - 0.05,
+        );
+        seg.sampleSpineFrame(seg.length, frame);
+        expect(frame.halfWidth, `${stageId} seam s=length`).toBeGreaterThanOrEqual(
+          stage.terrain.halfWidth[0] - 0.05,
+        );
+
+        for (let pi = 0; pi < pinches.length; pi++) {
+          const p = pinches[pi]!;
+          totalPinchesChecked++;
+          expect(p.startS, `${stageId} startS`).toBeGreaterThanOrEqual(
+            seg.fork.isForkChild ? 85 : 70,
+          );
+          expect(p.endS, `${stageId} endS`).toBeLessThanOrEqual(
+            seg.fork.hasFork ? seg.length - 105 : seg.length - 75,
+          );
+          expect(p.targetHalfWidth).toBeGreaterThanOrEqual(spec.minHalfWidth[0] - 1e-4);
+          expect(p.targetHalfWidth).toBeLessThanOrEqual(spec.minHalfWidth[1] + 1e-4);
+          expect(p.targetHalfWidth).toBeGreaterThanOrEqual(3.0 - 1e-4);
+          expect(p.targetHalfWidth).toBeLessThanOrEqual(4.0 + 1e-4);
+
+          if (seg.divider !== null) {
+            totalDividerPinches++;
+            expect(p.startS, `${stageId} divider gap`).toBeGreaterThanOrEqual(
+              seg.divider.endS + 26 - 1e-4,
+            );
+          }
+          if (seg.sideSpurs.length > 0) {
+            totalSpurPinches++;
+            expect(pinches.length, `${stageId} sideSpur pinch count`).toBe(1);
+            expect(p.startS, `${stageId} sideSpur startS`).toBeGreaterThanOrEqual(165 - 1e-4);
+            expect(p.endS, `${stageId} sideSpur endS`).toBeLessThanOrEqual(295 + 1e-4);
+          }
+
+          let minSampledHw = Infinity;
+          for (let s = p.startS; s <= p.endS; s += 1) {
+            seg.sampleSpineFrame(s, frame);
+            if (frame.halfWidth < minSampledHw) minSampledHw = frame.halfWidth;
+            expect(
+              Math.abs(frame.curvature) * (frame.halfWidth + frame.skirtWidth),
+            ).toBeLessThanOrEqual(MAX_CURVATURE_RATIO + 1e-5);
+          }
+          expect(Math.abs(minSampledHw - p.targetHalfWidth)).toBeLessThanOrEqual(0.15);
+
+          // 1D strip fast-path parity at pinch midpoint
+          const midS = 0.5 * (p.startS + p.endS);
+          seg.sampleSpineFrame(midS, frame);
+          const originAbsX = Math.floor(frame.posX - 0.5 * (stripCols - 1) * stripStepM);
+          const originAbsZ = Math.floor(frame.posZ);
+          field.sampleColumnGrid(originAbsX, originAbsZ, stripCols, 1, stripStepM, 0, stripOut, true);
+          let maxParityErr = 0;
+          for (let c = 0; c < stripCols; c++) {
+            const wx = originAbsX + c * stripStepM;
+            const exactH = field.evaluateHeight(wx, originAbsZ);
+            const err = Math.abs(stripOut.heights[c]! - exactH);
+            if (err > maxParityErr) maxParityErr = err;
+          }
+          expect(maxParityErr, `${stageId} seed ${seed} strip parity`).toBeLessThan(0.05);
+        }
+
+        // Verify layout exclusions across deliveries, ramps, slalom gates, bears, and hazards
+        for (let i = 0; i < pools.deliveryZones.count; i++) {
+          if (pools.deliveryZones.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.deliveryZones.posX[i]!, pools.deliveryZones.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 6 || proj.s > p.endS + 6, `${stageId} delivery in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.ramps.count; i++) {
+          if (pools.ramps.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.ramps.posX[i]!, pools.ramps.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 6 || proj.s > p.endS + 6, `${stageId} ramp in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.slalomGates.count; i++) {
+          if (pools.slalomGates.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.slalomGates.posX[i]!, pools.slalomGates.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 4 || proj.s > p.endS + 4, `${stageId} slalom gate in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.creatures.count; i++) {
+          if (pools.creatures.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.creatures.posX[i]!, pools.creatures.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 10 || proj.s > p.endS + 10, `${stageId} bear in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.hazards.count; i++) {
+          if (pools.hazards.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.hazards.posX[i]!, pools.hazards.posZ[i]!, proj);
+          for (const p of pinches) {
+            const inset = p.rampM * 0.3;
+            expect(
+              proj.s < p.startS + inset || proj.s > p.endS - inset,
+              `${stageId} hazard ${pools.hazards.defIds[i]} in pinch core`,
+            ).toBe(true);
+          }
+        }
+      }
+    }
+
+    expect(totalPinchesChecked).toBeGreaterThanOrEqual(50);
+    expect(totalSpurPinches + totalDividerPinches).toBeGreaterThan(0);
   });
 });

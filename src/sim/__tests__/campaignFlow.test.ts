@@ -1924,36 +1924,53 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
   });
 
   it('replays the chapter with whiteout_angels on Campaign crevasse wipeout while keeping side-chasm airlift', () => {
-    // 1. Find a deterministic Campaign Level 8 seed whose first playable segment has a crevasse
+    // 1. Find a deterministic Level 9 frostbite-crevasse seed with a crevasse and Level 8 seed with side-chasm only
     let crevasseSeed = -1;
     let sideChasmSeed = -1;
     for (let seed = 1; seed <= 80 && (crevasseSeed < 0 || sideChasmSeed < 0); seed++) {
-      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
-      try {
-        const nextL = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
-        if (nextL) {
-          if (crevasseSeed < 0 && nextL.crevasseCutout !== undefined) {
+      if (crevasseSeed < 0) {
+        const crevProbe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 9 });
+        try {
+          crevProbe.startCampaignLevel(9, 'qa', undefined, {
+            startStageId: 'frostbite-crevasse',
+            startWithLevelEntry: false,
+          });
+          const curr = (crevProbe as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
+          if (curr.crevasseCutout !== undefined) {
             crevasseSeed = seed;
-          } else if (
-            sideChasmSeed < 0 &&
+          }
+        } finally {
+          crevProbe.dispose();
+        }
+      }
+      if (sideChasmSeed < 0) {
+        const sideProbe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
+        try {
+          const nextL = (sideProbe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
+          if (
+            nextL &&
             nextL.crevasseCutout === undefined &&
-            nextL.stageId === 'icy-black'
+            nextL.stage.landscape.right.archetype === 'chasm'
           ) {
             sideChasmSeed = seed;
           }
+        } finally {
+          sideProbe.dispose();
         }
-      } finally {
-        probe.dispose();
       }
     }
     expect(crevasseSeed).toBeGreaterThan(0);
     expect(sideChasmSeed).toBeGreaterThan(0);
 
     // 2. Crevasse wipeout in Campaign triggers whiteout_angels replay (zero helicopter airlift)
-    const sim = new SkiSimulation({ seed: crevasseSeed, gameMode: 'campaign', campaignLevel: 8 });
+    const sim = new SkiSimulation({ seed: crevasseSeed, gameMode: 'campaign', campaignLevel: 9 });
     try {
+      sim.startCampaignLevel(9, 'qa', undefined, {
+        startStageId: 'frostbite-crevasse',
+        startWithLevelEntry: false,
+      });
       const st = sim.getState();
-      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft!;
+      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
       const cc = crevSeg.crevasseCutout!;
       const wipeouts: string[] = [];
       const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
@@ -2118,16 +2135,19 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
   });
 
   it('never triggers false crevasse chapter replay for safeX wipeouts on bridge decks or shallow approach lips', () => {
-    // Find a Campaign Level 8 seed whose first playable segment has a crevasse bridge
+    // Find a Campaign Level 9 frostbite-crevasse seed with a crevasse bridge
     let bridgeSeed = -1;
     for (let seed = 1; seed <= 120 && bridgeSeed < 0; seed++) {
-      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
+      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 9 });
       try {
-        const nextL = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
+        probe.startCampaignLevel(9, 'qa', undefined, {
+          startStageId: 'frostbite-crevasse',
+          startWithLevelEntry: false,
+        });
+        const curr = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
         if (
-          nextL &&
-          nextL.crevasseCutout !== undefined &&
-          nextL.spine.featureCrevasseCrossing === 'bridge'
+          curr.crevasseCutout !== undefined &&
+          curr.spine.featureCrevasseCrossing === 'bridge'
         ) {
           bridgeSeed = seed;
         }
@@ -2137,10 +2157,14 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     }
     expect(bridgeSeed).toBeGreaterThan(0);
 
-    const sim = new SkiSimulation({ seed: bridgeSeed, gameMode: 'campaign', campaignLevel: 8 });
+    const sim = new SkiSimulation({ seed: bridgeSeed, gameMode: 'campaign', campaignLevel: 9 });
     try {
+      sim.startCampaignLevel(9, 'qa', undefined, {
+        startStageId: 'frostbite-crevasse',
+        startWithLevelEntry: false,
+      });
       const st = sim.getState();
-      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft!;
+      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
       const cc = crevSeg.crevasseCutout!;
       const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
       sim.eventBus.on('LEVEL_CREVASSE_FALL', (ev) => crevasseEvents.push(ev));
@@ -2202,5 +2226,91 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     } finally {
       sim.dispose();
     }
+  });
+
+  it('applies per-level entryHalfWidthM independently of Depth 1 stage width and propagates across Goal exits', () => {
+    const frame = createSpineFrameOut();
+    const expectedEntries: ReadonlyArray<readonly [levelNumber: number, widthM: number]> = [
+      [1, 21],
+      [2, 10],
+      [3, 10],
+      [4, 17],
+      [5, 13.5],
+      [11, 17],
+    ];
+
+    for (const [levelNumber, expectedWidth] of expectedEntries) {
+      const ctrl = new CampaignController();
+      const started = ctrl.startLevel(31415, levelNumber, 'start');
+      const win = new TrailWindow(
+        started.levelSeed,
+        started.levelDef.startStageId,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'normal',
+        ctrl.buildTreeConfig(),
+      );
+      expect(win.curr.isLevelEntry, `L${levelNumber} isLevelEntry`).toBe(true);
+      win.curr.sampleSpineFrame(0, frame);
+      expect(frame.halfWidth, `L${levelNumber} s=0`).toBeCloseTo(expectedWidth, 3);
+      win.curr.sampleSpineFrame(80, frame);
+      expect(frame.halfWidth, `L${levelNumber} s=80`).toBeCloseTo(expectedWidth, 3);
+
+      const endHw = win.curr.getEndPose().halfWidth;
+      expect(win.nextLeft).not.toBeNull();
+      win.nextLeft!.sampleSpineFrame(0, frame);
+      expect(Math.abs(endHw - frame.halfWidth), `L${levelNumber} seam match`).toBeLessThan(1e-4);
+    }
+
+    // Mismatched custom entryHalfWidthM (narrow 9.5m) into wide meadow-bowl ([19, 23] -> 21m)
+    const lv1 = getCampaignLevelDef(1)!;
+    const customTree = {
+      levelNumber: lv1.levelNumber,
+      treeDepth: lv1.treeDepth,
+      entryHalfWidthM: 9.5,
+      startStageId: 'meadow-bowl',
+      allowedStageIds: lv1.allowedStageIds,
+      modifiers: lv1.modifiers,
+      isFinaleLevel: false,
+    };
+    const mismatchWin = new TrailWindow(
+      27182,
+      'meadow-bowl',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'normal',
+      customTree,
+    );
+    expect(mismatchWin.curr.isLevelEntry).toBe(true);
+    for (const s of [0, 50, 100]) {
+      mismatchWin.curr.sampleSpineFrame(s, frame);
+      expect(frame.halfWidth, `mismatch s=${s}`).toBeCloseTo(9.5, 3);
+    }
+    const mismatchEndHw = mismatchWin.curr.getEndPose().halfWidth;
+    expect(mismatchEndHw).toBeCloseTo(21, 3);
+    mismatchWin.nextLeft!.sampleSpineFrame(0, frame);
+    expect(Math.abs(mismatchEndHw - frame.halfWidth)).toBeLessThan(1e-4);
+
+    // Goal Stage exit propagates destination level's entryHalfWidthM
+    const l1Ctrl = new CampaignController();
+    const l1Start = l1Ctrl.startLevel(4242, 1, 'start');
+    const goalWin = new TrailWindow(
+      l1Start.levelSeed,
+      l1Start.levelDef.startStageId,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'normal',
+      l1Ctrl.buildTreeConfig(),
+    );
+    advanceWindowToGoalStage(goalWin);
+    expect(goalWin.curr.isGoalStage).toBe(true);
+    expect(goalWin.nextCenter?.branchCampaignTree?.entryHalfWidthM).toBe(10);
+    expect(goalWin.nextLeft?.branchCampaignTree?.entryHalfWidthM).toBe(21);
   });
 });
