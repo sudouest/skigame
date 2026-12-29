@@ -235,15 +235,18 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         spec.forkMode ?? (gameMode !== 'campaign' && spec.startStageId ? 'lock' : 'normal');
       const hasPushOff = Boolean(spec.warmupSteps?.some((step) => step.pushOff));
 
+      const pacingMode = spec.pacingMode ?? 'baseline';
+
       if (gameMode === 'campaign') {
         const level = spec.campaignLevel ?? 1;
         deps.setSelectedChapter(level);
-        sim.reset(seed, skierId, { gameMode: 'campaign', campaignLevel: level, forkMode });
+        sim.reset(seed, skierId, { gameMode: 'campaign', campaignLevel: level, forkMode, pacingMode });
       } else {
         sim.reset(seed, skierId, {
           gameMode,
           startStageId,
           forkMode,
+          pacingMode,
           progressiveDifficulty: false,
           startStationary: true,
           terrainExperiment: spec.terrainExperiment ?? null,

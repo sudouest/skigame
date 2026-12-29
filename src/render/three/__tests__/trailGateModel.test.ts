@@ -46,8 +46,18 @@ import { createSmoothOutlineMaterial } from '../outlineShader';
 import { ThreeRenderer } from '../renderer';
 import { createSharedToonMaterials } from '../toonMaterials';
 
-function createRecordingCanvas2DContext(drawnTexts?: string[]): CanvasRenderingContext2D {
+interface RecordedCanvasOp {
+  readonly op: string;
+  readonly y: number | null;
+}
+
+function createRecordingCanvas2DContext(
+  drawnTexts?: string[],
+  recordedOps?: RecordedCanvasOp[],
+): CanvasRenderingContext2D {
   const noopGradient = { addColorStop: () => undefined };
+  let translateY = 0;
+  const savedTranslateY: number[] = [];
   const target: Record<string, unknown> = {
     fillStyle: '#000000',
     strokeStyle: '#000000',
@@ -61,12 +71,28 @@ function createRecordingCanvas2DContext(drawnTexts?: string[]): CanvasRenderingC
     shadowBlur: 0,
     shadowOffsetY: 0,
     globalAlpha: 1,
+    save: () => {
+      savedTranslateY.push(translateY);
+    },
+    restore: () => {
+      translateY = savedTranslateY.pop() ?? 0;
+    },
+    translate: (x: number, y: number) => {
+      expect(Number.isFinite(x)).toBe(true);
+      expect(Number.isFinite(y)).toBe(true);
+      translateY += y;
+    },
     measureText: (text: string) => {
       const match = /(\d+(?:\.\d+)?)px/.exec(String(target.font));
       const px = match ? Number(match[1]) : 48;
       return { width: text.length * px * 0.62 };
     },
     fillText: (text: string, x: number, y: number) => {
+      expect(Number.isFinite(x)).toBe(true);
+      expect(Number.isFinite(y)).toBe(true);
+      drawnTexts?.push(text);
+    },
+    strokeText: (text: string, x: number, y: number) => {
       expect(Number.isFinite(x)).toBe(true);
       expect(Number.isFinite(y)).toBe(true);
       drawnTexts?.push(text);
@@ -91,14 +117,28 @@ function createRecordingCanvas2DContext(drawnTexts?: string[]): CanvasRenderingC
       return noopGradient;
     },
   };
+  const yIndexByOp: Record<string, number> = {
+    moveTo: 1,
+    lineTo: 1,
+    arc: 1,
+    ellipse: 1,
+    quadraticCurveTo: 3,
+    bezierCurveTo: 5,
+  };
   return new Proxy(target, {
     get(obj, prop) {
       if (prop in obj) return obj[prop as string];
+      const opName = String(prop);
       return (...args: unknown[]) => {
         for (const arg of args) {
           if (typeof arg === 'number') {
             expect(Number.isFinite(arg)).toBe(true);
           }
+        }
+        if (recordedOps) {
+          const yIdx = yIndexByOp[opName];
+          const rawY = yIdx !== undefined && typeof args[yIdx] === 'number' ? (args[yIdx] as number) : null;
+          recordedOps.push({ op: opName, y: rawY !== null ? rawY + translateY : null });
         }
         return undefined;
       };
@@ -1092,15 +1132,34 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     }
   });
 
-  it('paints ForkContractInfo sub-badges ONLY when present, caches distinct materials, and keeps 0 GPU leaks', () => {
+  it('paints ForkContractInfo storybook iconography with zero detail/stat text, distinct materials, and 0 GPU leaks', () => {
+    const vectorPathOps = new Set(['moveTo', 'lineTo', 'arc', 'ellipse', 'quadraticCurveTo', 'bezierCurveTo']);
+    const countBandVectorOps = (ops: readonly RecordedCanvasOp[], yMin: number, yMax: number): number =>
+      ops.filter((entry) => vectorPathOps.has(entry.op) && entry.y !== null && entry.y >= yMin && entry.y <= yMax).length;
+
+    const mountedTile = TRAIL_GATE_SIGN_TILES.mountedFace;
+    const hangingTile = TRAIL_GATE_SIGN_TILES.hangingFace;
+    const forbiddenDetailTokens = ['BIG AIR', '2× GIFTS', 'BREATHER', 'EXPRESS', 'SPD', 'CRV', 'AIR'];
+
     const baselineTexts: string[] = [];
+    const baselineOps: RecordedCanvasOp[] = [];
     const baselineSpec = resolveTrailGateSignSpec('icy-black');
-    drawTrailGateSignSheet(createRecordingCanvas2DContext(baselineTexts), baselineSpec);
+    drawTrailGateSignSheet(createRecordingCanvas2DContext(baselineTexts, baselineOps), baselineSpec);
     const baselineJoined = baselineTexts.join(' ');
-    expect(baselineJoined).not.toContain('BIG AIR');
-    expect(baselineJoined).not.toContain('2× GIFTS');
-    expect(baselineJoined).not.toContain('BREATHER');
-    expect(baselineJoined).not.toContain('EXPRESS');
+    for (const token of forbiddenDetailTokens) {
+      expect(baselineJoined).not.toContain(token);
+    }
+    const baseBeginPathCount = baselineOps.filter((o) => o.op === 'beginPath').length;
+    const baseMountedVecOps = countBandVectorOps(
+      baselineOps,
+      mountedTile.py + mountedTile.ph * 0.62,
+      mountedTile.py + mountedTile.ph,
+    );
+    const baseHangingVecOps = countBandVectorOps(
+      baselineOps,
+      hangingTile.py + hangingTile.ph * 0.52,
+      hangingTile.py + hangingTile.ph,
+    );
 
     const contracts = [
       { kind: 'big_air' as const, label: 'BIG AIR', steepnessPip: 3 as const, curvesPip: 2 as const, stuntsPip: 3 as const },
@@ -1109,19 +1168,46 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       { kind: 'express_cut' as const, label: 'EXPRESS', steepnessPip: 3 as const, curvesPip: 1 as const, stuntsPip: 2 as const },
     ];
 
+    const opSignatures = new Set<string>();
     for (const contract of contracts) {
       const drawn: string[] = [];
+      const ops: RecordedCanvasOp[] = [];
       const spec = resolveTrailGateSignSpec('icy-black', contract);
       expect(spec.forkContract).toEqual(contract);
-      expect(() => drawTrailGateSignSheet(createRecordingCanvas2DContext(drawn), spec)).not.toThrow();
-      const joined = drawn.join(' ');
-      expect(joined).toContain(contract.label);
-      expect(joined).toContain('SPD');
-      expect(joined).toContain('CRV');
-      expect(joined).toContain('AIR');
-    }
+      expect(() =>
+        drawTrailGateSignSheet(createRecordingCanvas2DContext(drawn, ops), spec),
+      ).not.toThrow();
 
-    // Verify lazy cache keying + LandmarkStreamer reconciliation + 0 GPU leaks
+      // Zero detail/stat text painted: only trail title glyphs are rendered
+      expect(drawn).toEqual(baselineTexts);
+      const joined = drawn.join(' ');
+      for (const token of forbiddenDetailTokens) {
+        expect(joined).not.toContain(token);
+      }
+
+      // Rich vector iconography rendered on BOTH mounted and hanging faces
+      const beginPathCount = ops.filter((o) => o.op === 'beginPath').length;
+      expect(beginPathCount).toBeGreaterThan(baseBeginPathCount + 30);
+
+      const mountedSubVecOps = countBandVectorOps(
+        ops,
+        mountedTile.py + mountedTile.ph * 0.62,
+        mountedTile.py + mountedTile.ph,
+      );
+      const hangingSubVecOps = countBandVectorOps(
+        ops,
+        hangingTile.py + hangingTile.ph * 0.52,
+        hangingTile.py + hangingTile.ph,
+      );
+      expect(mountedSubVecOps).toBeGreaterThan(baseMountedVecOps + 40);
+      expect(hangingSubVecOps).toBeGreaterThan(baseHangingVecOps + 40);
+
+      opSignatures.add(`${beginPathCount}:${mountedSubVecOps}:${hangingSubVecOps}`);
+    }
+    // Each of the 4 contract kinds draws its own distinct icon silhouette
+    expect(opSignatures.size).toBe(4);
+
+    // Verify lazy cache keying across all 4 kinds + userData metadata + LandmarkStreamer reconciliation + 0 GPU leaks
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const mats = createSharedToonMaterials(gfx);
@@ -1134,17 +1220,23 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
 
     try {
       const matBase = gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black'));
-      const matBigAir = gateAssets.getOrCreateSignMaterial(
-        resolveTrailGateSignSpec('icy-black', contracts[0]),
+      const contractMats = contracts.map((c) =>
+        gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', c)),
       );
-      const matGiftRush = gateAssets.getOrCreateSignMaterial(
-        resolveTrailGateSignSpec('icy-black', contracts[1]),
-      );
-      expect(matBigAir).not.toBe(matBase);
-      expect(matGiftRush).not.toBe(matBigAir);
+      expect(new Set([matBase, ...contractMats]).size).toBe(5);
       expect(
         gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', contracts[0])),
-      ).toBe(matBigAir);
+      ).toBe(contractMats[0]);
+
+      // Verify group.userData preserves forkContractKind & forkContractLabel
+      const gateObj = createTrailGateObject(gfx, gateAssets, 'icy-black', 'mounted');
+      gateObj.setBadge('icy-black', 12, 'hanging', contracts[2]);
+      expect(gateObj.group.userData.forkContractKind).toBe('safe_breather');
+      expect(gateObj.group.userData.forkContractLabel).toBe('BREATHER');
+      gateObj.setBadge('icy-black', 12, 'mounted', null);
+      expect(gateObj.group.userData.forkContractKind).toBeNull();
+      expect(gateObj.group.userData.forkContractLabel).toBeNull();
+      gfx.disposeObject(gateObj.group);
 
       const segWithContract = createMockGateSegment(41, 101, [
         {
