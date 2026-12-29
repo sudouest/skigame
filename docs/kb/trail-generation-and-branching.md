@@ -75,6 +75,7 @@ Each `CampaignLevelDef` configures a `CampaignTreeConfig` passed into `TrailWind
 
 ## 6. Related Documentation
 
+- [piste-elements-and-parameters.md](./piste-elements-and-parameters.md) — Complete player-organized inventory of piste geometry, set-pieces, off-piste scenery, interactive elements, and parametric stage knobs
 - [terrain-and-worldgen.md](./terrain-and-worldgen.md) — Spine math, 5-module Model 3 `MountainField`, and `TrailLookaheadTree` details
 - [gameplay-content-and-ui.md](./gameplay-content-and-ui.md) — Content registries, controls, HUD, and `DevPanel`
 - [physics-and-simulation.md](./physics-and-simulation.md) — Simulation loop, collaborators, Jolt WASM solver, and `LayoutEngine`
