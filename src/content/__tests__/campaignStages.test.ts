@@ -54,7 +54,13 @@ describe('campaignStages & single-level deriveStage architecture', () => {
       expect(st.terrain).toBe(base.terrain);
       expect(st.weather).toBe(base.weather);
       expect(st.palette).toBe(base.palette);
-      expect(st.terrainFeatures).toBe(base.terrainFeatures);
+      expect(st.terrainFeatures?.sideSpurThemeWeights).toBe(
+        base.terrainFeatures?.sideSpurThemeWeights,
+      );
+      expect(st.terrainFeatures?.bankedBermChance).toBe(base.terrainFeatures?.bankedBermChance);
+      if (st.baseStageId === 'powder-bowl') {
+        expect(st.terrainFeatures).toBe(base.terrainFeatures);
+      }
       expect(st.layout.forkIntervalM).toBe(base.layout.forkIntervalM);
       expect(st.layout.deliveryCadenceM).toBe(base.layout.deliveryCadenceM);
       expect(st.layout.obstacles).toBe(base.layout.obstacles);
@@ -176,6 +182,42 @@ describe('campaignStages & single-level deriveStage architecture', () => {
     }
 
     expect(usedCampaignIds.size).toBe(CAMPAIGN_STAGES.length);
+  });
+
+  it('restricts campaign crevasses to 3 non-start named stages (Levels 6, 9, 12) while keeping Endless base stages unchanged', () => {
+    const expectedCrevasseStages = new Map<string, number>([
+      ['gorge-crevasse', 6],
+      ['frostbite-crevasse', 9],
+      ['summit-crevasse', 12],
+    ]);
+
+    const actualCrevasseIds: string[] = [];
+    for (const st of CAMPAIGN_STAGES) {
+      const wCrevasse = st.terrainFeatures?.macroFeatureWeights?.crevasse ?? 0;
+      if (expectedCrevasseStages.has(st.id)) {
+        actualCrevasseIds.push(st.id);
+        const levelNumber = expectedCrevasseStages.get(st.id)!;
+        const level = CAMPAIGN_LEVELS[levelNumber - 1]!;
+        expect(level.allowedStageIds, st.id).toContain(st.id);
+        expect(level.startStageId, st.id).not.toBe(st.id);
+        expect(st.name, st.id).toContain('Crevasse');
+        expect(st.shortName, st.id).toContain('Crevasse');
+        expect(st.shortName.length, st.id).toBeLessThanOrEqual(16);
+        const mw = st.terrainFeatures?.macroFeatureWeights;
+        expect(mw?.crevasse, st.id).toBe(1);
+        expect(mw?.none ?? 0, st.id).toBe(0);
+        expect(mw?.islandDivider ?? 0, st.id).toBe(0);
+        expect(mw?.halfpipe ?? 0, st.id).toBe(0);
+        expect(mw?.sideSpur ?? 0, st.id).toBe(0);
+      } else {
+        expect(wCrevasse, `${st.id} must have zero crevasse weight`).toBe(0);
+      }
+    }
+
+    expect(actualCrevasseIds.sort()).toEqual(Array.from(expectedCrevasseStages.keys()).sort());
+    expect(
+      BASE_STAGES.filter((s) => (s.terrainFeatures?.macroFeatureWeights?.crevasse ?? 0) > 0),
+    ).toHaveLength(4);
   });
 
   it('maintains strong adjacent chapter-to-chapter off-piste landscape and decoration variety', () => {

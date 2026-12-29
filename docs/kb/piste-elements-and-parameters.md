@@ -250,13 +250,15 @@ Configured by `weight`, `band`, `spacingM`, and `maxPerSegment` (and toggleable 
 | **3** | Sunlit Valley | `sunlit-basin` ← `powder-bowl`, `sunlit-valley` ← `sunny-blue`, `sunlit-cut` ← `granite-gorge` | `terracedCliffs (18, 24)` / `alpineBowl (22, 26)` | `0.28 / 0.24 / 0.46 / 78%` · `boulder` |
 | **4** | Cedar Ridge | `cedar-hollow` ← `powder-bowl`, `cedar-ridge` ← `sunny-blue`, `cedar-gully` ← `granite-gorge` | `canyonWalls (24, 20)` / `rollingHills (15, 26)` | `0.76 / 0.38 / 0.16 / 18%` · `boulder` |
 | **5** | Granite Switchback | `switchback-bench` ← `sunny-blue`, `granite-switchback` ← `granite-gorge`, `switchback-drop` ← `icy-black` | `terracedCliffs (28, 16)` / `terracedCliffs (26, 17)` | `0.26 / 0.72 / 0.06 / 72%` · `spiky` |
-| **6** | Gorge Descent | `gorge-runout` ← `sunny-blue`, `gorge-descent` ← `granite-gorge`, `gorge-chasm` ← `icy-black` | `canyonWalls (30, 15)` / `canyonWalls (32, 15)` | `0.40 / 0.76 / 0.10 / 42%` · `boulder` |
+| **6** | Gorge Descent | `gorge-runout` ← `sunny-blue`, `gorge-descent` ← `granite-gorge`, **`gorge-crevasse`** ← `icy-black` | `canyonWalls (30, 15)` / `canyonWalls (32, 15)` | `0.40 / 0.76 / 0.10 / 42%` · `boulder` |
 | **7** | Alpine Spire | `spire-traverse` ← `sunny-blue`, `alpine-spire` ← `granite-gorge`, `spire-plunge` ← `icy-black` | `terracedCliffs (35, 13)` / `alpineBowl (28, 20)` | `0.58 / 0.52 / 0.08 / 80%` · `spiky` |
 | **8** | Glacier Chute | `glacier-moraine` ← `granite-gorge`, `glacier-chute` ← `icy-black`, `glacier-squall` ← `blizzard-ridge` | `canyonWalls (30, 16)` / `chasm (36, 16, drop 22, rim 75)` | `0.14 / 0.82 / 0.00 / 95%` · `boulder` |
-| **9** | Frostbite Run | `frostbite-ledge` ← `granite-gorge`, `frostbite-run` ← `icy-black`, `frostbite-gale` ← `blizzard-ridge` | `chasm (36, 16, drop 22, rim 80)` / `terracedCliffs (34, 13)` | `0.44 / 0.58 / 0.04 / 92%` · `spiky` |
+| **9** | Frostbite Run | `frostbite-ledge` ← `granite-gorge`, `frostbite-run` ← `icy-black`, **`frostbite-crevasse`** ← `blizzard-ridge` | `chasm (36, 16, drop 22, rim 80)` / `terracedCliffs (34, 13)` | `0.44 / 0.58 / 0.04 / 92%` · `spiky` |
 | **10** | Razorback Pass | `razorback-shelf` ← `granite-gorge`, `razorback-pass` ← `icy-black`, `razorback-storm` ← `blizzard-ridge` | `terracedCliffs (38, 12)` / `chasm (40, 15, drop 22, rim 70)` | `0.10 / 0.90 / 0.00 / 98%` · `spiky` |
 | **11** | Whiteout Wall | `whiteout-ice` ← `icy-black`, `whiteout-wall` ← `blizzard-ridge` | `chasm (40, 15, drop 22, rim 85)` / `canyonWalls (38, 14)` | `0.34 / 0.56 / 0.00 / 100%` · `spiky` |
-| **12** | Sunset Summit | `summit-ice` ← `icy-black`, `sunset-summit` ← `blizzard-ridge` | `canyonWalls (40, 14)` / `chasm (42, 15, drop 22, rim 90)` | `0.08 / 0.92 / 0.00 / 100%` · `spiky` |
+| **12** | Sunset Summit | **`summit-crevasse`** ← `icy-black`, `sunset-summit` ← `blizzard-ridge` | `canyonWalls (40, 14)` / `chasm (42, 15, drop 22, rim 90)` | `0.08 / 0.92 / 0.00 / 100%` · `spiky` |
+
+- **Campaign crevasse restriction:** Glacial crevasses are restricted to the 3 bolded non-start fork-branch stages above (`gorge-crevasse` in Ch 6, `frostbite-crevasse` in Ch 9, and `summit-crevasse` in Ch 12), each guaranteeing a crevasse on every playable segment (`macroFeatureWeights: { crevasse: 1 }`). In `rollStageTerrainFeature()`, all `B5` chapter-arc beat overrides (`none`, `islandDivider`, `crevasse`, `sideSpur`) are guarded by positive stage weight and `B1` Tier-1 cooldown only suppresses a beat override when more than one macro feature is eligible (falling back to `crevasse` on consecutive crevasse-stage segments). All other 29 campaign stages set `crevasse: 0`, and Endless Slopes base stages remain unchanged.
 
 ---
 

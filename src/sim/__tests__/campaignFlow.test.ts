@@ -1924,36 +1924,53 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
   });
 
   it('replays the chapter with whiteout_angels on Campaign crevasse wipeout while keeping side-chasm airlift', () => {
-    // 1. Find a deterministic Campaign Level 8 seed whose first playable segment has a crevasse
+    // 1. Find a deterministic Level 9 frostbite-crevasse seed with a crevasse and Level 8 seed with side-chasm only
     let crevasseSeed = -1;
     let sideChasmSeed = -1;
     for (let seed = 1; seed <= 80 && (crevasseSeed < 0 || sideChasmSeed < 0); seed++) {
-      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
-      try {
-        const nextL = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
-        if (nextL) {
-          if (crevasseSeed < 0 && nextL.crevasseCutout !== undefined) {
+      if (crevasseSeed < 0) {
+        const crevProbe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 9 });
+        try {
+          crevProbe.startCampaignLevel(9, 'qa', undefined, {
+            startStageId: 'frostbite-crevasse',
+            startWithLevelEntry: false,
+          });
+          const curr = (crevProbe as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
+          if (curr.crevasseCutout !== undefined) {
             crevasseSeed = seed;
-          } else if (
-            sideChasmSeed < 0 &&
+          }
+        } finally {
+          crevProbe.dispose();
+        }
+      }
+      if (sideChasmSeed < 0) {
+        const sideProbe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
+        try {
+          const nextL = (sideProbe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
+          if (
+            nextL &&
             nextL.crevasseCutout === undefined &&
             nextL.stage.landscape.right.archetype === 'chasm'
           ) {
             sideChasmSeed = seed;
           }
+        } finally {
+          sideProbe.dispose();
         }
-      } finally {
-        probe.dispose();
       }
     }
     expect(crevasseSeed).toBeGreaterThan(0);
     expect(sideChasmSeed).toBeGreaterThan(0);
 
     // 2. Crevasse wipeout in Campaign triggers whiteout_angels replay (zero helicopter airlift)
-    const sim = new SkiSimulation({ seed: crevasseSeed, gameMode: 'campaign', campaignLevel: 8 });
+    const sim = new SkiSimulation({ seed: crevasseSeed, gameMode: 'campaign', campaignLevel: 9 });
     try {
+      sim.startCampaignLevel(9, 'qa', undefined, {
+        startStageId: 'frostbite-crevasse',
+        startWithLevelEntry: false,
+      });
       const st = sim.getState();
-      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft!;
+      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
       const cc = crevSeg.crevasseCutout!;
       const wipeouts: string[] = [];
       const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
@@ -2118,16 +2135,19 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
   });
 
   it('never triggers false crevasse chapter replay for safeX wipeouts on bridge decks or shallow approach lips', () => {
-    // Find a Campaign Level 8 seed whose first playable segment has a crevasse bridge
+    // Find a Campaign Level 9 frostbite-crevasse seed with a crevasse bridge
     let bridgeSeed = -1;
     for (let seed = 1; seed <= 120 && bridgeSeed < 0; seed++) {
-      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 8 });
+      const probe = new SkiSimulation({ seed, gameMode: 'campaign', campaignLevel: 9 });
       try {
-        const nextL = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft;
+        probe.startCampaignLevel(9, 'qa', undefined, {
+          startStageId: 'frostbite-crevasse',
+          startWithLevelEntry: false,
+        });
+        const curr = (probe as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
         if (
-          nextL &&
-          nextL.crevasseCutout !== undefined &&
-          nextL.spine.featureCrevasseCrossing === 'bridge'
+          curr.crevasseCutout !== undefined &&
+          curr.spine.featureCrevasseCrossing === 'bridge'
         ) {
           bridgeSeed = seed;
         }
@@ -2137,10 +2157,14 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     }
     expect(bridgeSeed).toBeGreaterThan(0);
 
-    const sim = new SkiSimulation({ seed: bridgeSeed, gameMode: 'campaign', campaignLevel: 8 });
+    const sim = new SkiSimulation({ seed: bridgeSeed, gameMode: 'campaign', campaignLevel: 9 });
     try {
+      sim.startCampaignLevel(9, 'qa', undefined, {
+        startStageId: 'frostbite-crevasse',
+        startWithLevelEntry: false,
+      });
       const st = sim.getState();
-      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.nextLeft!;
+      const crevSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
       const cc = crevSeg.crevasseCutout!;
       const crevasseEvents: Array<SimEventMap['LEVEL_CREVASSE_FALL']> = [];
       sim.eventBus.on('LEVEL_CREVASSE_FALL', (ev) => crevasseEvents.push(ev));

@@ -302,20 +302,21 @@ describe('QA walkthrough simulation controls', () => {
     });
 
     sim.startCampaignLevel(6, 'qa', undefined, {
-      startStageId: 'gorge-chasm',
+      startStageId: 'gorge-crevasse',
       startWithLevelEntry: false,
     });
     const st = sim.getState();
     expect(st.campaign.active).toBe(true);
     expect(st.campaign.levelNumber).toBe(6);
     expect(st.trailWindow.curr.isLevelEntry).toBe(false);
-    expect(st.trailWindow.curr.stageId).toBe('gorge-chasm');
-    expect(st.activeStageId).toBe('gorge-chasm');
+    expect(st.trailWindow.curr.stageId).toBe('gorge-crevasse');
+    expect(st.trailWindow.curr.crevasseCutout).toBeDefined();
+    expect(st.activeStageId).toBe('gorge-crevasse');
 
     sim.reset(2005, undefined, {
       gameMode: 'campaign',
       campaignLevel: 6,
-      startStageId: 'gorge-chasm',
+      startStageId: 'gorge-crevasse',
       startWithLevelEntry: false,
       forkMode: 'lock',
     });
@@ -323,9 +324,12 @@ describe('QA walkthrough simulation controls', () => {
     expect(locked.campaign.active).toBe(true);
     expect(locked.campaign.levelNumber).toBe(6);
     expect(locked.trailWindow.curr.isLevelEntry).toBe(false);
-    expect(locked.trailWindow.curr.stageId).toBe('gorge-chasm');
-    expect(locked.trailWindow.nextLeft?.stageId).toBe('gorge-chasm');
-    expect(locked.trailWindow.nextRight?.stageId).toBe('gorge-chasm');
+    expect(locked.trailWindow.curr.stageId).toBe('gorge-crevasse');
+    expect(locked.trailWindow.curr.crevasseCutout).toBeDefined();
+    expect(locked.trailWindow.nextLeft?.stageId).toBe('gorge-crevasse');
+    expect(locked.trailWindow.nextLeft?.crevasseCutout).toBeDefined();
+    expect(locked.trailWindow.nextRight?.stageId).toBe('gorge-crevasse');
+    expect(locked.trailWindow.nextRight?.crevasseCutout).toBeDefined();
 
     sim.dispose();
   });
