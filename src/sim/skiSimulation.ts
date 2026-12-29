@@ -22,11 +22,12 @@ import {
   DEFAULT_STAGE_ID,
   WEATHER_BLIZZARD,
 } from '../content/stages';
-import type {
-  PacingExperimentMode,
-  SkierDef,
-  TerrainExperimentSpec,
-  WeatherProfile,
+import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
+  type PacingExperimentMode,
+  type SkierDef,
+  type TerrainExperimentSpec,
+  type WeatherProfile,
 } from '../content/types';
 import type { CameraFramingTuning } from '../content/visibilityTuning';
 import { AirliftController, type MutableAirliftState } from './airliftController';
@@ -350,7 +351,7 @@ export class SkiSimulation {
     this.gameplayTuning = resolveGameplayTuning(options.gameplayTuning);
     this.progressiveDifficulty = options.progressiveDifficulty ?? (gameMode === 'sunset');
     this.forkMode = options.forkMode ?? 'normal';
-    this.pacingMode = options.pacingMode ?? 'baseline';
+    this.pacingMode = options.pacingMode ?? DEFAULT_PACING_EXPERIMENT_MODE;
     const maxClockSec = Math.max(20, options.maxClockSec ?? this.gameplayTuning.sunsetClock.maxClockSec);
     const initialClockSec = clamp(
       options.initialClockSec ?? this.gameplayTuning.sunsetClock.initialClockSec,

@@ -25,7 +25,12 @@ import {
   getStageDef,
   STAGE_ORDER,
 } from '../../src/content/stages';
-import type { PacingExperimentMode, SkierDef, StageDef } from '../../src/content/types';
+import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
+  type PacingExperimentMode,
+  type SkierDef,
+  type StageDef,
+} from '../../src/content/types';
 import { deriveCampaignLevelSeed } from '../../src/sim/campaignController';
 import {
   createDeckSurfaceOut,
@@ -1839,7 +1844,7 @@ interface HeadlessWorldHarness {
 function createHeadlessWorldHarness(
   initialStageId: string,
   stageResolver?: (id: string) => StageDef | undefined,
-  pacingMode: PacingExperimentMode = 'baseline',
+  pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
 ): HeadlessWorldHarness {
   const pools = new EntityPools();
   const layoutEngine = new LayoutEngine(1);
@@ -1997,7 +2002,7 @@ export function runStageEra(
   const seeds = Math.max(1, Math.trunc(options.seeds));
   const baseSeed = options.baseSeed ?? 2026;
   const skierDef = options.skierDef ?? getSkierDef(DEFAULT_SKIER_ID) ?? SKIER_FOX;
-  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
+  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
   const harness = createHeadlessWorldHarness(stageId, undefined, pacing);
   const seedRng = new SeededRng(baseSeed).fork(`era_stage_${stageId}`);
@@ -2289,7 +2294,7 @@ export function runCampaignLevelEra(
 ): CampaignLevelEraSummary {
   const seeds = Math.max(1, Math.trunc(options.seeds));
   const baseSeed = options.baseSeed ?? 2026;
-  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
+  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
   const skierDef = getSkierDef(levelDef.recommendedSkierId) ?? SKIER_FOX;
   const effectiveClockLimitSec = resolveCampaignClockLimitSec(levelDef, pacing);
   const treeCfg = toCampaignTreeConfig(levelDef);
@@ -2706,7 +2711,7 @@ export function runDaneshSmoothness(
   const baseSeed = options.baseSeed ?? 2026;
   const perturbFrac = clamp(options.perturbFrac ?? DANESH_DEFAULT_PERTURB_FRAC, 0.01, 0.5);
   const knobs = options.knobs ?? DANESH_KNOBS;
-  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
+  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
   const seedRng = new SeededRng(baseSeed).fork(`danesh_${stageId}`);
   const fixedSeeds: number[] = [];
@@ -2795,7 +2800,7 @@ export function runEraReport(options: EraReportOptions): EraReport {
   const stageIds = options.stages && options.stages.length > 0 ? options.stages : STAGE_ORDER;
   const includeCampaign = Boolean(options.includeCampaign);
   const includeSmoothness = Boolean(options.includeSmoothness);
-  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
+  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
   // Keep smoothness and campaign bounded smoothly when --seeds is very large unless overridden
   const smoothnessSeeds = Math.max(1, Math.trunc(options.smoothnessSeeds ?? Math.min(seeds, 20)));
   const campaignSeeds = Math.max(1, Math.trunc(options.campaignSeeds ?? Math.min(seeds, 20)));

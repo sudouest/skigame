@@ -643,6 +643,7 @@ describe('WS-3 Terrain, Spline, Layout & Rebase Regressions', () => {
         progressiveDifficulty: true,
         campaignTree: null,
         startWithLevelEntry: false,
+        pacingMode: 'baseline',
       });
       if (!win.curr.fork.hasFork && win.nextLeft) {
         checked++;

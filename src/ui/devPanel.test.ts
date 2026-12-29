@@ -1410,6 +1410,13 @@ describe('GameUI sunset timer scrubbing', () => {
       'chapter-arc',
       'all',
     ]);
+    expect(pacingSelect.children.find((o) => o.value === 'all')?.textContent).toBe(
+      'All Pacing (Default)',
+    );
+    expect(pacingSelect.children.find((o) => o.value === 'baseline')?.textContent).toBe(
+      'Baseline (Legacy)',
+    );
+    expect(makeMockSimState().pacingMode).toBe('all');
     expect(pacingSelect.listenerCount('change')).toBe(1);
 
     pacingSelect.value = 'forks';

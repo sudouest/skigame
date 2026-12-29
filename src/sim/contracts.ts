@@ -19,6 +19,7 @@ import type {
   SurfaceType,
 } from '../content/types';
 import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
   isPacingExperimentMode,
   PACING_EXPERIMENT_MODES,
   resolvePacingExperimentMode,
@@ -40,6 +41,7 @@ import type {
 
 export * from './terrainContracts';
 export {
+  DEFAULT_PACING_EXPERIMENT_MODE,
   isPacingExperimentMode,
   PACING_EXPERIMENT_MODES,
   resolvePacingExperimentMode,

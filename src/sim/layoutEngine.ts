@@ -35,6 +35,7 @@ import {
   resolveChildSlotSpreadMultiplier,
 } from '../content/visibilityTuning';
 import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
   resolveLandmarkWorldYaw,
   type DeliveryZoneDef,
   type HazardDef,
@@ -362,8 +363,8 @@ export class LayoutEngine {
   private readonly gravityMps2: number;
   private readonly goldenGlowPointMultiplier: number;
   private readonly speedPatchTuning: SpeedPatchTuning;
-  private pacingMode: PacingExperimentMode = 'baseline';
-  private pacingFlags: PacingExperimentFlags = resolvePacingFlags('baseline');
+  private pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE;
+  private pacingFlags: PacingExperimentFlags = resolvePacingFlags(DEFAULT_PACING_EXPERIMENT_MODE);
   private rng: SeededRng;
 
   private readonly segmentOccupationGrid = new SpatialGrid<number>(12);
@@ -446,7 +447,7 @@ export class LayoutEngine {
     difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
     gravityMps2 = SKI_FEEL_TUNING.gravityMps2,
     goldenGlowPointMultiplier = GOLDEN_GLOW_TUNING.pointMultiplier,
-    pacingMode: PacingExperimentMode = 'baseline',
+    pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
     speedPatchTuning: SpeedPatchTuning = SPEED_PATCH_TUNING,
   ) {
     this.rng = new SeededRng(seed);
@@ -3609,7 +3610,14 @@ export class LayoutEngine {
       const kickerS = setpiece.anchorS;
       tryAddGate(kickerS - 36, segment.sampleSafeX(kickerS - 36) - 0.6 * setpiece.directionSign, 0);
       const rampDef = getRampDef(setpiece.recommendedRampId) ?? getRampDef('ski_ramp_standard');
-      if (rampDef && !this.overlapsRampWindow(kickerS - 4, kickerS + setpiece.requiredLandingClearanceM)) {
+      const clearAfter = rampDef
+        ? Math.max(rampDef.landingClearanceM ?? 28, setpiece.requiredLandingClearanceM)
+        : setpiece.requiredLandingClearanceM;
+      if (
+        rampDef &&
+        !this.overlapsRampWindow(kickerS - 4, kickerS + clearAfter) &&
+        !this.overlapsDeliveryWindow(kickerS - 10, kickerS + clearAfter + 10)
+      ) {
         segment.sampleSpineFrame(kickerS, this.scratchFrame);
         const safeX = segment.sampleSafeX(kickerS);
         const hw = this.scratchFrame.halfWidth;
@@ -3618,7 +3626,9 @@ export class LayoutEngine {
           Math.abs(rx) >= this.scratchFrame.dividerHalfWidth + 2.5 &&
           !segment.spine.hasActiveBermAt(kickerS, rx, this.scratchFrame.curvature, hw) &&
           !this.isInsideSpurMouth(segment, kickerS, rx, hw) &&
-          !segment.isNearCrestPocket(kickerS)
+          !segment.isNearCrestPocket(kickerS) &&
+          !segment.isNearCrestPocket(kickerS - 1.5) &&
+          !segment.isNearCrestPocket(kickerS + 1.5)
         ) {
           this.samplePlacementSurface(segment, kickerS, rx, mountainField, false, candidateSpines);
           if (
@@ -3654,10 +3664,6 @@ export class LayoutEngine {
                 this.scratchPlacement.posX,
                 this.scratchPlacement.posZ,
                 8,
-              );
-              const clearAfter = Math.max(
-                rampDef.landingClearanceM ?? 28,
-                setpiece.requiredLandingClearanceM,
               );
               this.rampWindows.push({ startS: kickerS - 4, endS: kickerS + clearAfter });
               if (rampDef.id === 'ski_ramp_steep') {

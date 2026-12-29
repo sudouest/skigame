@@ -236,6 +236,7 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
       startStageId: 'powder-bowl',
       gameMode: 'sunset',
       progressiveDifficulty: true,
+      pacingMode: 'baseline',
       initialClockSec: 2500,
       maxClockSec: 2500,
     });

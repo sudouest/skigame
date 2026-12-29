@@ -12,13 +12,13 @@ export interface QaPacingOption {
 }
 
 export const QA_PACING_OPTIONS: readonly QaPacingOption[] = [
-  { mode: 'baseline', label: 'Baseline (Default)' },
+  { mode: 'baseline', label: 'Baseline (Legacy)' },
   { mode: 'bag2zone', label: 'B1: Bag + 2-Zone' },
   { mode: 'director', label: 'B2: 4-State Director' },
   { mode: 'forks', label: 'B3: Fork Contracts' },
   { mode: 'setpieces', label: 'B4: Micro-Setpieces' },
   { mode: 'chapter-arc', label: 'B5: Chapter Arcs' },
-  { mode: 'all', label: 'All Track B (B1–B5)' },
+  { mode: 'all', label: 'All Pacing (Default)' },
 ];
 
 export type QaFeaturePresetId =

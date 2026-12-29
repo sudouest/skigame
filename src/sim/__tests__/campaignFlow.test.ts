@@ -14,6 +14,7 @@ import {
   computeEndlessDayNightProgress,
   getCampaignLevelDef,
   getChapterSignId,
+  resolveCampaignClockLimitSec,
   resolveGoalChoiceSignId,
 } from '../../content/campaignLevels';
 import { GOLDEN_GLOW_TUNING } from '../../content/gameplayTuning';
@@ -325,7 +326,8 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.pushOff?.ready).toBe(true);
       expect(st.clockDrainRate).toBe(0);
       const level2Def = getCampaignLevelDef(2)!;
-      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      const level2ClockLimitSec = resolveCampaignClockLimitSec(level2Def, st.pacingMode);
+      expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
 
       // Push off explicitly before countdown runs
       sim.savePreviousPoses();
@@ -405,7 +407,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.campaign.attemptNumber).toBe(2);
       expect(st.score).toBe(300);
       expect(st.deliveredTotal).toBe(2);
-      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
       expect(st.sunsetProgress).toBe(0);
       expect(st.trailWindow.curr.seed).not.toBe(seedBeforeTimeout);
       const holdCamY = st.currCamera.posY;
@@ -413,20 +415,20 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       // Hold & full opening keep skier aloft -> lowered smoothly, pushOff hidden, and clock frozen
       for (let i = 0; i < 240 && st.campaign.transition.phase === 'hold'; i++) {
         expect(st.pushOff?.ready).toBe(false);
-        expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+        expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
         expect(st.clockDrainRate).toBe(0);
         expect(st.currSkier.posY).toBeGreaterThan(st.surfaceSample.groundY + 1);
         sim.savePreviousPoses();
         sim.step(FIXED_DT, { ...intent, pushOff: true });
       }
       expect(st.campaign.transition.phase).toBe('opening');
-      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
 
       let prevAltitude = st.currSkier.posY - st.surfaceSample.groundY;
       for (let i = 0; i < 240 && st.campaign.transition.phase === 'opening'; i++) {
         expect(st.pushOff?.ready).toBe(false);
         expect(st.currSkier.speed).toBe(0);
-        expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+        expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
         expect(st.clockDrainRate).toBe(0);
         sim.savePreviousPoses();
         sim.step(FIXED_DT, { ...intent, pushOff: true });
@@ -452,7 +454,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.pushOff?.ready).toBe(true);
       expect(st.pushOff?.context).toBe('start');
       expect(st.currSkier.speed).toBe(0);
-      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
       expect(st.clockDrainRate).toBe(0);
 
       // Carve and brake inputs while awaiting push-off do not launch the skier or start the clock
@@ -463,7 +465,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.campaign.transition.phase).toBe('awaiting_push_off');
       expect(st.pushOff?.ready).toBe(true);
       expect(st.currSkier.speed).toBe(0);
-      expect(st.timeRemainingSec).toBe(level2Def.clockLimitSec);
+      expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
       expect(st.clockDrainRate).toBe(0);
 
       // Explicit push-off launches the skier, starts the clock, and begins smooth card dismissal while angels depart
@@ -493,7 +495,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         sim.step(FIXED_DT, intent);
       }
       expect(st.campaign.transition.whiteoutIntensity).toBe(0);
-      expect(st.timeRemainingSec).toBeLessThan(level2Def.clockLimitSec);
+      expect(st.timeRemainingSec).toBeLessThan(level2ClockLimitSec);
       expect(st.clockDrainRate).toBeGreaterThan(0);
     } finally {
       sim.dispose();

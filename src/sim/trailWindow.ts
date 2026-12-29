@@ -26,16 +26,17 @@ import {
   sanitizeUnitProbability,
   STAGE_ORDER,
 } from '../content/stages';
-import type {
-  ChapterBeatSpec,
-  CrevasseBridgeStyle,
-  CrevasseCrossingKind,
-  ForkContractInfo,
-  MacroFeatureKind,
-  PacingExperimentMode,
-  SideSpurTheme,
-  StageDef,
-  TerrainExperimentSpec,
+import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
+  type ChapterBeatSpec,
+  type CrevasseBridgeStyle,
+  type CrevasseCrossingKind,
+  type ForkContractInfo,
+  type MacroFeatureKind,
+  type PacingExperimentMode,
+  type SideSpurTheme,
+  type StageDef,
+  type TerrainExperimentSpec,
 } from '../content/types';
 import {
   createPisteHeightOut,
@@ -200,8 +201,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   private progressiveDifficulty: boolean;
   private forkMode: TrailForkMode = 'normal';
   private campaignTree: CampaignTreeConfig | null = null;
-  private pacingMode: PacingExperimentMode = 'baseline';
-  private pacingFlags: PacingExperimentFlags = resolvePacingFlags('baseline');
+  private pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE;
+  private pacingFlags: PacingExperimentFlags = resolvePacingFlags(DEFAULT_PACING_EXPERIMENT_MODE);
   private _recentTier1: readonly MacroFeatureKind[] = [];
   private readonly difficultyTuning: ProgressiveDifficultyTuning;
 
@@ -252,7 +253,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
     forkMode: TrailForkMode = 'normal',
     campaignTree: CampaignTreeConfig | null = null,
-    pacingMode: PacingExperimentMode = 'baseline',
+    pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
   ) {
     this.rng = new SeededRng(seed);
     this.initialStageId = initialStageId;

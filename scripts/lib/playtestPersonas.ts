@@ -12,7 +12,10 @@ import {
   STAGE_ORDER,
   getStageDef,
 } from '../../src/content/stages';
-import type { PacingExperimentMode } from '../../src/content/types';
+import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
+  type PacingExperimentMode,
+} from '../../src/content/types';
 import { FIXED_DT } from '../../src/core/fixedLoop';
 import { angleDelta, clamp } from '../../src/core/math';
 import { SeededRng } from '../../src/core/rng';
@@ -2389,7 +2392,7 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
   const profile = getPersonaProfile(options.personaId);
   const mode = options.mode;
   const seed = Math.trunc(options.seed);
-  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
+  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
   const levelDef: CampaignLevelDef | undefined =
     mode === 'campaign' ? getCampaignLevelDef(options.levelNumber ?? 1) : undefined;
   if (mode === 'campaign' && !levelDef) {
@@ -2949,7 +2952,7 @@ export function runPlaytestSuite(options: PlaytestSuiteOptions): PlaytestSuiteRe
     derivePlaytestSeed(idx, baseSeed),
   );
   const endlessKm = Math.max(0.1, options.endlessKm ?? 3.0);
-  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
+  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
   const runtime = options.physicsRuntime ?? resolveDefaultPhysicsRuntime() ?? undefined;
   const freeBefore = runtime ? runtime.getFreeMemory() : null;

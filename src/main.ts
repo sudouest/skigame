@@ -32,6 +32,7 @@ import { QaInspectCamera } from './qaInspectCamera';
 import { ThreeRenderer } from './render/three';
 import {
   createMutablePlayerIntent,
+  DEFAULT_PACING_EXPERIMENT_MODE,
   type MutablePlayerIntent,
   type PacingExperimentMode,
   type SimEventMap,
@@ -119,7 +120,8 @@ export function mountSkiGame(
     document: typeof document !== 'undefined' ? document : null,
   });
   const initialQaBoot = parseQaBootParams(windowSearch);
-  const initialPacingMode: PacingExperimentMode = initialQaBoot.pacing ?? 'baseline';
+  const initialPacingMode: PacingExperimentMode =
+    initialQaBoot.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
   const sim = new SkiSimulation({
     seed: 1337,
@@ -649,7 +651,7 @@ export function mountSkiGame(
         gameMode: 'campaign',
         campaignLevel: 1,
         forkMode: 'normal',
-        pacingMode: 'baseline',
+        pacingMode: DEFAULT_PACING_EXPERIMENT_MODE,
       });
     }, 'cover');
     const nextDevMode = resolveDevModeEnabled(

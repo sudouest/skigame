@@ -549,9 +549,10 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
       allPersonas: true,
       personas: [...PERSONA_ORDER],
       endlessKm: 3,
-      pacing: 'baseline',
+      pacing: 'all',
       jsonPath: undefined,
     });
+    expect(parsePlaytestCliArgs(['--pacing', 'baseline']).pacing).toBe('baseline');
 
     const custom = parsePlaytestCliArgs([
       '--mode',

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_LEVELS } from '../src/content/campaignLevels';
 import { SKIER_FOX } from '../src/content/characters';
 import { STAGE_ORDER } from '../src/content/stages';
+import { DEFAULT_PACING_EXPERIMENT_MODE } from '../src/content/types';
 import { createSpineFrameOut } from '../src/sim/contracts';
 import { EntityPools } from '../src/sim/entityPools';
 import { LayoutEngine } from '../src/sim/layoutEngine';
@@ -502,7 +503,8 @@ describe('scripts/eraReport CLI parsing, formatting, JSON output, and strict gat
     expect(valid.jsonPath).toBe('.captures/era.json');
     expect(valid.strict).toBe(true);
 
-    expect(parseEraCliArgs([]).pacing).toBe('baseline');
+    expect(parseEraCliArgs([]).pacing).toBe(DEFAULT_PACING_EXPERIMENT_MODE);
+    expect(parseEraCliArgs(['--pacing', 'baseline']).pacing).toBe('baseline');
     expect(parseEraCliArgs(['--pacing', 'all']).pacing).toBe('all');
     expect(parseEraCliArgs(['--pacing=chapter-arc']).pacing).toBe('chapter-arc');
     expect(() => parseEraCliArgs(['--pacing', 'bogus'])).toThrow(/Invalid --pacing/);

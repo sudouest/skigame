@@ -22,6 +22,7 @@ import {
   getQaFeaturePreset,
   parseQaBootParams,
   QA_FEATURE_PRESETS,
+  QA_PACING_OPTIONS,
   resolveQaFeaturePreset,
 } from '../qaPresets';
 
@@ -183,8 +184,11 @@ describe('qaPresets & URL boot params', () => {
     expect(pacingOnly.pacing).toBe('chapter-arc');
     expect(pacingOnly.hasAny).toBe(true);
     expect(parseQaBootParams('?pacing=ALL').pacing).toBe('all');
+    expect(parseQaBootParams('?pacing=baseline').pacing).toBe('baseline');
     expect(parseQaBootParams('?pacing=invalid-mode').pacing).toBeNull();
     expect(parseQaBootParams('?pacing=invalid-mode').hasAny).toBe(false);
+    expect(QA_PACING_OPTIONS.find((o) => o.mode === 'all')?.label).toBe('All Pacing (Default)');
+    expect(QA_PACING_OPTIONS.find((o) => o.mode === 'baseline')?.label).toBe('Baseline (Legacy)');
 
     const clamped = parseQaBootParams('?tod=2.5&blizzard=0&debug=false&stage=goal-basin&seed=1.5');
     expect(clamped.tod).toBe(1);

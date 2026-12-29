@@ -525,6 +525,8 @@ export const PACING_EXPERIMENT_MODES: readonly PacingExperimentMode[] = [
   'all',
 ] as const;
 
+export const DEFAULT_PACING_EXPERIMENT_MODE: PacingExperimentMode = 'all';
+
 const PACING_EXPERIMENT_MODE_SET: ReadonlySet<string> = new Set(PACING_EXPERIMENT_MODES);
 
 export function isPacingExperimentMode(value: unknown): value is PacingExperimentMode {

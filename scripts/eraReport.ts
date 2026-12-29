@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
   PACING_EXPERIMENT_MODES,
   resolvePacingExperimentMode,
   type PacingExperimentMode,
@@ -109,7 +110,7 @@ Options:
   --stages <csv|all>     Comma-separated stage IDs or 'all' (default: all)
   --campaign             Include Alpine Journey campaign chapter progression analysis
   --smoothness           Include Danesh +/-10% parameter smoothness sensitivity analysis
-  --pacing <mode>        Pacing experiment mode: ${PACING_EXPERIMENT_MODES.join('|')} (default: baseline)
+  --pacing <mode>        Pacing experiment mode: ${PACING_EXPERIMENT_MODES.join('|')} (default: ${DEFAULT_PACING_EXPERIMENT_MODE})
   --json <path>          Write full machine-readable JSON report to <path>
   --strict               Exit non-zero if hard sightline, pinch-wall, or reachability violations occur
   -h, --help             Show this help message
@@ -171,7 +172,7 @@ export function parseEraCliArgs(
     validateStageIds(stages, validStageIds);
   }
 
-  let pacing: PacingExperimentMode = 'baseline';
+  let pacing: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE;
   if (values.pacing !== undefined) {
     const resolved = resolvePacingExperimentMode(values.pacing);
     if (resolved === null) {
@@ -574,7 +575,7 @@ export function formatEraReport(
   const sections: string[] = [];
 
   sections.push(
-    `=== SkiGame PCG ERA Report (seeds=${report.config.seeds}, stages=${report.stages.length}, pacing=${report.config.pacing ?? 'baseline'}, elapsed=${(report.elapsedMs / 1000).toFixed(2)}s) ===`,
+    `=== SkiGame PCG ERA Report (seeds=${report.config.seeds}, stages=${report.stages.length}, pacing=${report.config.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE}, elapsed=${(report.elapsedMs / 1000).toFixed(2)}s) ===`,
   );
 
   sections.push('\n[1] Expressive Range — Leniency & Linearity\n' + formatStageOverviewTable(report.stages));
@@ -802,7 +803,7 @@ async function runEraReportParallel(
     options.stages && options.stages.length > 0 ? options.stages : mod.getAvailableStageIds();
   const includeCampaign = Boolean(options.includeCampaign);
   const includeSmoothness = Boolean(options.includeSmoothness);
-  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
+  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
   const smoothnessSeeds = Math.max(1, Math.trunc(options.smoothnessSeeds ?? Math.min(seeds, 20)));
   const campaignSeeds = Math.max(1, Math.trunc(options.campaignSeeds ?? Math.min(seeds, 20)));
 

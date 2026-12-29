@@ -12,6 +12,7 @@ import {
 import { PROGRESSIVE_DIFFICULTY_TUNING } from '../../content/gameplayTuning';
 import { STAGE_ORDER, getStageDef } from '../../content/stages';
 import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
   PACING_EXPERIMENT_MODES,
   isPacingExperimentMode,
   resolvePacingExperimentMode,
@@ -134,6 +135,8 @@ describe('Track B Pacing Experiments — Mode Resolution & Baseline Bit-for-Bit 
       const flags = resolvePacingFlags(mode);
       expect(flags.mode).toBe(mode);
     }
+    expect(DEFAULT_PACING_EXPERIMENT_MODE).toBe('all');
+    expect(resolvePacingFlags()).toEqual(resolvePacingFlags('all'));
     expect(isPacingExperimentMode('splitShelf')).toBe(false);
     expect(resolvePacingExperimentMode('invalid')).toBeNull();
     expect(resolvePacingFlags('all')).toEqual({
@@ -146,7 +149,7 @@ describe('Track B Pacing Experiments — Mode Resolution & Baseline Bit-for-Bit 
     });
   });
 
-  it('keeps baseline mode 100% bit-for-bit identical to unset default across worldgen, landmarks, and 180 ticks of Jolt simulation', () => {
+  it('defaults unset pacingMode to all (bit-for-bit identical) while keeping explicit baseline opt-out intact across 180 ticks of Jolt simulation', () => {
     const runtime = resolveDefaultPhysicsRuntime();
     expect(runtime).not.toBeNull();
 
@@ -157,7 +160,23 @@ describe('Track B Pacing Experiments — Mode Resolution & Baseline Bit-for-Bit 
       campaignLevel: 6,
       physicsRuntime: runtime!,
     });
-    const simBaseline = new SkiSimulation({
+    const simExplicitAll = new SkiSimulation({
+      seed: 4242,
+      skierId: 'skier_fox',
+      gameMode: 'campaign',
+      campaignLevel: 6,
+      pacingMode: 'all',
+      physicsRuntime: runtime!,
+    });
+    const simBaselineA = new SkiSimulation({
+      seed: 4242,
+      skierId: 'skier_fox',
+      gameMode: 'campaign',
+      campaignLevel: 6,
+      pacingMode: 'baseline',
+      physicsRuntime: runtime!,
+    });
+    const simBaselineB = new SkiSimulation({
       seed: 4242,
       skierId: 'skier_fox',
       gameMode: 'campaign',
@@ -168,41 +187,51 @@ describe('Track B Pacing Experiments — Mode Resolution & Baseline Bit-for-Bit 
 
     try {
       const stA = simDefault.getState();
-      const stB = simBaseline.getState();
-      expect(stA.pacingMode).toBe('baseline');
-      expect(stB.pacingMode).toBe('baseline');
+      const stB = simExplicitAll.getState();
+      const stBaseA = simBaselineA.getState();
+      const stBaseB = simBaselineB.getState();
+      expect(stA.pacingMode).toBe(DEFAULT_PACING_EXPERIMENT_MODE);
+      expect(stB.pacingMode).toBe('all');
+      expect(stBaseA.pacingMode).toBe('baseline');
+      expect(stBaseB.pacingMode).toBe('baseline');
       expect(stA.maxTimeSec).toBe(stB.maxTimeSec);
       expect(stA.timeRemainingSec).toBe(stB.timeRemainingSec);
       expect(stA.trailWindow.curr.id).toBe(stB.trailWindow.curr.id);
       expect(stA.trailWindow.curr.length).toBe(stB.trailWindow.curr.length);
-      expect(stA.trailWindow.curr.forkContract).toBeNull();
-      expect(stB.trailWindow.curr.forkContract).toBeNull();
-      expect(stA.trailWindow.curr.landmarks.every((lm) => lm.forkContract === undefined)).toBe(true);
-      expect(stB.trailWindow.curr.landmarks.every((lm) => lm.forkContract === undefined)).toBe(true);
       expect(stA.entities.hazards.count).toBe(stB.entities.hazards.count);
       expect(stA.entities.presents.count).toBe(stB.entities.presents.count);
       expect(stA.entities.ramps.count).toBe(stB.entities.ramps.count);
       expect(stA.entities.slalomGates.count).toBe(stB.entities.slalomGates.count);
       expect(stA.entities.deliveryZones.count).toBe(stB.entities.deliveryZones.count);
 
-      // Step both 180 ticks with identical push-off + sinusoidal carve input
+      // Baseline opt-out preserves legacy clock limits and zero fork contracts
+      expect(stBaseA.maxTimeSec).toBe(stBaseB.maxTimeSec);
+      expect(stBaseA.trailWindow.curr.forkContract).toBeNull();
+      expect(stBaseB.trailWindow.curr.forkContract).toBeNull();
+      expect(stBaseA.trailWindow.curr.landmarks.every((lm) => lm.forkContract === undefined)).toBe(true);
+      expect(stBaseB.trailWindow.curr.landmarks.every((lm) => lm.forkContract === undefined)).toBe(true);
+
+      // Step default vs explicit 'all' AND baseline A vs baseline B for 180 ticks
       const intentA = createMutablePlayerIntent();
       const intentB = createMutablePlayerIntent();
+      const intentBaseA = createMutablePlayerIntent();
+      const intentBaseB = createMutablePlayerIntent();
       for (let t = 0; t < 180; t++) {
         const push = t === 0;
         const steer = Math.sin(t * 0.08) * 0.45;
-        intentA.pushOff = push;
-        intentA.pushOffPower = 0.85;
-        intentA.steer = steer;
-        intentB.pushOff = push;
-        intentB.pushOffPower = 0.85;
-        intentB.steer = steer;
+        for (const intent of [intentA, intentB, intentBaseA, intentBaseB]) {
+          intent.pushOff = push;
+          intent.pushOffPower = 0.85;
+          intent.steer = steer;
+        }
         simDefault.step(FIXED_DT, intentA);
-        simBaseline.step(FIXED_DT, intentB);
+        simExplicitAll.step(FIXED_DT, intentB);
+        simBaselineA.step(FIXED_DT, intentBaseA);
+        simBaselineB.step(FIXED_DT, intentBaseB);
       }
 
       const endA = simDefault.getState();
-      const endB = simBaseline.getState();
+      const endB = simExplicitAll.getState();
       expect(endA.currSkier.posX).toBe(endB.currSkier.posX);
       expect(endA.currSkier.posY).toBe(endB.currSkier.posY);
       expect(endA.currSkier.posZ).toBe(endB.currSkier.posZ);
@@ -210,9 +239,21 @@ describe('Track B Pacing Experiments — Mode Resolution & Baseline Bit-for-Bit 
       expect(endA.distanceM).toBe(endB.distanceM);
       expect(endA.score).toBe(endB.score);
       expect(endA.timeRemainingSec).toBe(endB.timeRemainingSec);
+
+      const endBaseA = simBaselineA.getState();
+      const endBaseB = simBaselineB.getState();
+      expect(endBaseA.currSkier.posX).toBe(endBaseB.currSkier.posX);
+      expect(endBaseA.currSkier.posY).toBe(endBaseB.currSkier.posY);
+      expect(endBaseA.currSkier.posZ).toBe(endBaseB.currSkier.posZ);
+      expect(endBaseA.currSkier.speed).toBe(endBaseB.currSkier.speed);
+      expect(endBaseA.distanceM).toBe(endBaseB.distanceM);
+      expect(endBaseA.score).toBe(endBaseB.score);
+      expect(endBaseA.timeRemainingSec).toBe(endBaseB.timeRemainingSec);
     } finally {
       simDefault.dispose();
-      simBaseline.dispose();
+      simExplicitAll.dispose();
+      simBaselineA.dispose();
+      simBaselineB.dispose();
     }
   });
 });

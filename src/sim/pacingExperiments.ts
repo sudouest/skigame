@@ -12,16 +12,17 @@ import { SKIER_BADGER, SKIER_JACKALOPE } from '../content/characters';
 import { SKI_FEEL_TUNING } from '../content/gameplayTuning';
 import { getRampDef } from '../content/hazards';
 import { getAllPresents } from '../content/presents';
-import type {
-  ChapterBeatSpec,
-  ForkContractInfo,
-  ForkContractKind,
-  MacroFeatureKind,
-  MicroSetpieceKind,
-  PacingExperimentMode,
-  RampDef,
-  SkierDef,
-  StageDef,
+import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
+  type ChapterBeatSpec,
+  type ForkContractInfo,
+  type ForkContractKind,
+  type MacroFeatureKind,
+  type MicroSetpieceKind,
+  type PacingExperimentMode,
+  type RampDef,
+  type SkierDef,
+  type StageDef,
 } from '../content/types';
 import { createSpineFrameOut, type SpineFrameOut } from './contracts';
 import {
@@ -103,9 +104,9 @@ const FLAGS_BY_MODE: Readonly<Record<PacingExperimentMode, PacingExperimentFlags
 };
 
 export function resolvePacingFlags(
-  mode: PacingExperimentMode = 'baseline',
+  mode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
 ): PacingExperimentFlags {
-  return FLAGS_BY_MODE[mode] ?? FLAGS_BY_MODE.baseline;
+  return FLAGS_BY_MODE[mode] ?? FLAGS_BY_MODE[DEFAULT_PACING_EXPERIMENT_MODE];
 }
 
 // ---------------------------------------------------------------------------

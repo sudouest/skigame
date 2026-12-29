@@ -1,5 +1,9 @@
 import { clamp, degToRad } from '../core/math';
-import type { ChapterBeatSpec, PacingExperimentMode } from './types';
+import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
+  type ChapterBeatSpec,
+  type PacingExperimentMode,
+} from './types';
 
 export type CampaignBand = 'badger' | 'gnome' | 'fox' | 'jackalope';
 export type GoalGateChoice = 'next' | 'replay' | 'restart';
@@ -53,7 +57,7 @@ export interface CampaignLevelDef {
 
 export function resolveCampaignClockLimitSec(
   levelDef: Pick<CampaignLevelDef, 'clockLimitSec' | 'chapterArcClockLimitSec'>,
-  pacingMode: PacingExperimentMode = 'baseline',
+  pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
 ): number {
   if (
     (pacingMode === 'chapter-arc' || pacingMode === 'all') &&

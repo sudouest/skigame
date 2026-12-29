@@ -70,6 +70,7 @@ describe('Tier 1 Renderer Memory Stability', () => {
         sim.reset(passSeed + i, skiers[i]!.id, {
           gameMode: 'endless',
           startStageId: 'sunny-blue',
+          progressiveDifficulty: false,
         });
         renderer.resetForNewRun(sim.getState());
         renderer.sync(sim.getState(), 1, FIXED_DT, 50, false);
@@ -78,6 +79,7 @@ describe('Tier 1 Renderer Memory Stability', () => {
         sim.reset(passSeed + 100 + i, 'skier_fox', {
           gameMode: 'endless',
           startStageId: stages[i]!.id,
+          progressiveDifficulty: false,
         });
         renderer.resetForNewRun(sim.getState());
         renderer.sync(sim.getState(), 1, FIXED_DT, 50, false);

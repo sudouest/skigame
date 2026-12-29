@@ -3,7 +3,11 @@ import { DEFAULT_ENTRY_STAGE_ID } from './content/stages';
 import { FIXED_DT, type FixedLoop } from './core/fixedLoop';
 import type { InputManager } from './core/input';
 import type { ThreeRenderer } from './render/three';
-import { createMutablePlayerIntent, type MutablePlayerIntent } from './sim/contracts';
+import {
+  createMutablePlayerIntent,
+  DEFAULT_PACING_EXPERIMENT_MODE,
+  type MutablePlayerIntent,
+} from './sim/contracts';
 import type { SkiSimulation, TrailForkMode } from './sim/skiSimulation';
 import type { GameUI, OverlayMode } from './ui';
 import type {
@@ -235,7 +239,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         spec.forkMode ?? (gameMode !== 'campaign' && spec.startStageId ? 'lock' : 'normal');
       const hasPushOff = Boolean(spec.warmupSteps?.some((step) => step.pushOff));
 
-      const pacingMode = spec.pacingMode ?? 'baseline';
+      const pacingMode = spec.pacingMode ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
       if (gameMode === 'campaign') {
         const level = spec.campaignLevel ?? 1;

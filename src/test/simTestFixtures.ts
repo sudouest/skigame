@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PACING_EXPERIMENT_MODE,
   SPEED_PATCH_SAMPLE_COUNT,
   TERRAIN_FLAG_ON_PISTE,
   SceneryCellStore,
@@ -640,7 +641,7 @@ export function createStubSimState(overrides?: StubSimStateOverrides): ReadonlyS
     distanceM: 0,
     paused: false,
     gameMode: 'endless',
-    pacingMode: 'baseline',
+    pacingMode: DEFAULT_PACING_EXPERIMENT_MODE,
     gameOver: false,
     clockEnabled: false,
     timeRemainingSec: 0,
