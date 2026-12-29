@@ -98,16 +98,28 @@ import {
 } from './skiPhysics';
 import type { TrailSegment } from './trailSegment';
 import {
-  computeHalfpipeCadence,
   computeHalfpipeFraming,
-  createHalfpipeCadenceOut,
+  computeHalfpipeWeavePath,
+  computeSideSpurWeavePath,
   createHalfpipeFramingOut,
+  createHalfpipeWeavePathOut,
+  createSideSpurWeavePathOut,
   createSpurPeelOffRangeOut,
+  createSpurSeparatedRangeOut,
+  evaluateHalfpipeWeaveX,
+  evaluateSideSpurWeaveX,
   findSpurPeelOffRange,
-  type HalfpipeCadenceOut,
+  findSpurSeparatedRange,
+  getHalfpipeWeaveStationLane,
+  getSideSpurWeaveStationLane,
   type HalfpipeFramingOut,
+  type HalfpipeWeavePathOut,
+  type SideSpurWeavePathOut,
   type SpurPeelOffRangeOut,
+  type SpurSeparatedRangeOut,
 } from './trailSpine';
+
+const STANDARD_SLALOM_GATE_HALF_WIDTH_M = 3.4;
 
 export interface LayoutBakeResult {
   readonly deliveryZoneCount: number;
@@ -339,13 +351,6 @@ const AERIAL_ARC_STEEP = [
   'gift_classic',
   'gift_uncommon',
 ] as const;
-const POWDER_GULLY_GIFT_ORDER = [
-  'gift_common',
-  'gift_uncommon',
-  'gift_classic',
-  'gift_uncommon',
-  'gift_common',
-] as const;
 
 /**
  * Multi-track declarative layout engine baking placements once via trackToWorld(s, x)
@@ -366,7 +371,7 @@ export class LayoutEngine {
   private readonly scratchMountain: MountainSampleOut = createMountainSampleOut();
   private readonly scratchPiste: PisteHeightOut = createPisteHeightOut();
   private readonly halfpipeFramingScratch: HalfpipeFramingOut = createHalfpipeFramingOut();
-  private readonly halfpipeCadenceScratch: HalfpipeCadenceOut = createHalfpipeCadenceOut();
+  private readonly halfpipeWeaveScratch: HalfpipeWeavePathOut = createHalfpipeWeavePathOut();
   private readonly halfpipeCountsScratch = {
     hazardCount: 0,
     presentCount: 0,
@@ -395,6 +400,8 @@ export class LayoutEngine {
     spurHw: 0,
   };
   private readonly spurPeelScratch: SpurPeelOffRangeOut = createSpurPeelOffRangeOut();
+  private readonly spurSepScratch: SpurSeparatedRangeOut = createSpurSeparatedRangeOut();
+  private readonly spurWeaveScratch: SideSpurWeavePathOut = createSideSpurWeavePathOut();
   private readonly arcProjScratch: SpineProjectionOut = createSpineProjectionOut();
   private readonly scratchPlacement = {
     posX: 0,
@@ -816,8 +823,8 @@ export class LayoutEngine {
       }
     }
 
-    // 0b. Superpipe active choreography: tilted wall gates on alternate arcs, sweeping 3-gift wall
-    // carve arcs, high-wall bonuses, and at most one minimal floor-clamped patrolling bear (or small boulder if creatures disabled).
+    // 0b. Superpipe active choreography: third-aligned 2x gates, full-bowl weaving presents,
+    // and at most one minimal floor-clamped patrolling bear (or small boulder if creatures disabled).
     if (segment.spine.pisteFeatureKind === 'halfpipe') {
       const counts = this.halfpipeCountsScratch;
       counts.hazardCount = 0;
@@ -1063,8 +1070,8 @@ export class LayoutEngine {
       const effectiveSlalomChance = composedBudget
         ? clamp(segment.stage.terrain.slalomGateChance * composedBudget.slalomGateChanceMult, 0, 0.95)
         : segment.stage.terrain.slalomGateChance;
-      const gateSlotSpan = 68;
-      const gateHalfWidth = 3.4;
+      const gateSlotSpan = 116;
+      const gateHalfWidth = STANDARD_SLALOM_GATE_HALF_WIDTH_M;
       for (let slotS = minContentS + 18; slotS < maxHazardS - 18; slotS += gateSlotSpan) {
         const forceOpening = segment.startDistanceM === 0 && slalomGateCount === 0 && slotS >= 36;
         if (!segRng.nextBool(effectiveSlalomChance) && !forceOpening) {
@@ -1563,76 +1570,7 @@ export class LayoutEngine {
     }
     const peel = findSpurPeelOffRange(spur.spine, this.spurPeelScratch);
 
-    // 1. Directional trailhead wooden arrow lantern post anchored to the real peel-off point
-    // (yawPolicy='none' with yawRad = frameYaw + sideSign * 0.45 aims the wooden arrow INTO the
-    // side spur while setSideFacing(lm.x) overhangs the warm hanging lantern inward over the main trail).
-    const lanternSpurS = Math.max(0, peel.entryPeelS - 8.0);
-    const lanternParentS = Math.max(spur.parentStartS, peel.entryPeelParentS - 8.0);
-    let lanternParentHw = peel.entryPeelParentHw;
-    if (parentSpine !== null) {
-      parentSpine.sampleSpineFrame(lanternParentS, this.scratchFrame);
-      lanternParentHw = this.scratchFrame.halfWidth;
-    } else {
-      spur.sampleSpineFrame(lanternSpurS, this.scratchFrame);
-      if (spur.spine.sampleOverlapInfo(lanternSpurS, this.overlapInfoScratch)) {
-        lanternParentHw = this.overlapInfoScratch.parentHw;
-      }
-    }
-    const frameYaw = this.scratchFrame.yawRad;
-    const frameRightX = Math.cos(frameYaw);
-    const frameRightZ = -Math.sin(frameYaw);
-    const lanternEdgeX = sideSign * (lanternParentHw + 0.9);
-    const lanternWx = this.scratchFrame.posX + lanternEdgeX * frameRightX;
-    const lanternWz = this.scratchFrame.posZ + lanternEdgeX * frameRightZ;
-    const lanternWy = mountainField
-      ? mountainField.evaluateHeight(lanternWx, lanternWz, segSpines)
-      : this.scratchFrame.posY;
-    spur.addLandmarkRequirement({
-      id: `spur_beacon_${spur.id}`,
-      kind: 'deliveryLandmark',
-      segmentId: spur.id,
-      s: lanternSpurS,
-      x: lanternEdgeX,
-      worldX: lanternWx,
-      worldY: lanternWy,
-      worldZ: lanternWz,
-      yawRad: frameYaw + sideSign * 0.45,
-      clearanceRadius: 3.4,
-      visual: {
-        kind: 'procedural',
-        preset: 'lantern',
-        variant: 'trailhead',
-        palette: ['#78350f', '#fbbf24', '#fef3c7'],
-        scale: 1.0,
-        outline: true,
-      },
-      yawPolicy: 'none',
-      segmentSeed: spur.seed,
-    });
-
-    // 3 curved entry breadcrumb gifts beckoning skiers from the peel-off mouth into the spur
-    const maxCrumbS = Math.max(4, spur.length - 24);
-    for (let i = 0; i < 3; i++) {
-      const offsetS = i === 0 ? -4 : i === 1 ? 5 : 14;
-      const cs = clamp(peel.entryPeelS + offsetS, 4, maxCrumbS);
-      if (cs >= spur.length - 20) break;
-      spur.sampleSpineFrame(cs, this.scratchFrame);
-      this.samplePlacementSurface(spur, cs, 0, mountainField, true, segSpines);
-      const pIdx = pools.presents.add(
-        i === 1 ? 'gift_classic' : 'gift_uncommon',
-        spur.id,
-        this.scratchPlacement.posX,
-        this.scratchPlacement.posY,
-        this.scratchPlacement.posZ,
-        spurRng.nextRange(0, Math.PI * 2),
-        this.scratchPlacement.normalX,
-        this.scratchPlacement.normalY,
-        this.scratchPlacement.normalZ,
-      );
-      if (pIdx >= 0) presentCount++;
-    }
-
-    // 2. Distinct pine-tree island separating main trail and spur where gap >= 4.5 m
+    // 1. Distinct pine-tree island separating main trail and spur where gap >= 4.2 m
     const pineDef = getHazardDef('pine_tree');
     if (pineDef) {
       const baseScale =
@@ -1730,84 +1668,143 @@ export class LayoutEngine {
       }
     }
 
-    // 3. Theme-specific choreography reusing Wave 2 helpers
+    // 2. Third-aligned 2x slalom gates along weave stations inside the main-trail-separated span
+    //    (parallel inward bank tilt on left/right thirds; standard flag width capped inside third).
     const theme = spur.spurTheme ?? 'powderGully';
-    if (theme === 'treeHalfpipe') {
-      const counts = this.halfpipeCountsScratch;
-      counts.hazardCount = 0;
-      counts.presentCount = 0;
-      counts.creatureCount = 0;
-      counts.slalomGateCount = 0;
-      counts.speedPatchCount = 0;
-      this.populateHalfpipeFeatures(
-        spur,
-        spurRng,
-        pools,
-        mountainField,
-        segSpines,
-        spur.spine.difficultyOverrides,
-        counts,
-      );
-      hazardCount += counts.hazardCount;
-      presentCount += counts.presentCount;
-      creatureCount += counts.creatureCount;
-      slalomGateCount += counts.slalomGateCount;
-      speedPatchCount += counts.speedPatchCount;
-    } else if (theme === 'powderGully') {
-      const gullyStart = spur.spine.spurReliefStartS;
-      const gullyEnd = spur.spine.spurReliefEndS;
-      const gullySpan = gullyEnd - gullyStart;
-      // 2-3 widely-spaced (>= 55 m) red scoring slalom gates weaving cleanly through the sunken powder bowl (zero boulders!)
-      const gateStart = Math.max(gullyStart + 26, peel.entryPeelS + 34);
-      const gateEnd = Math.max(gateStart + 20, gullyEnd - 24);
-      const gateSpan = gateEnd - gateStart;
-      const maxGatesBySpan = gateSpan >= 170 ? 3 : 2;
-      const gateCount = clamp(Math.round(gullySpan / 80), 2, maxGatesBySpan);
-      const gateHalfW = 3.2;
-      for (let g = 0; g < gateCount; g++) {
-        const u = gateCount <= 1 ? 0.5 : 0.12 + 0.76 * (g / (gateCount - 1));
-        const gs = clamp(gateStart + u * gateSpan, gateStart, gateEnd);
-        if (this.hasNearbySlalomGateS(gs)) continue;
-        spur.sampleSpineFrame(gs, this.scratchFrame);
-        const maxCx = Math.max(0.5, this.scratchFrame.halfWidth - gateHalfW - 1.2);
-        const weaveShift = ((g & 1) === 0 ? -1 : 1) * Math.min(1.6, maxCx * 0.45);
-        const gxLat = clamp(spur.sampleSafeX(gs) + weaveShift, -maxCx, maxCx);
-        this.samplePlacementSurface(spur, gs, gxLat, mountainField, false, segSpines);
-        const idx = this.addSlalomGateWithPoleHeights(
+    const isHalfpipe = theme === 'treeHalfpipe';
+    const weavePath = computeSideSpurWeavePath(spur.spine, this.spurWeaveScratch);
+    const sep = findSpurSeparatedRange(spur.spine, 1.5, this.spurSepScratch);
+    const gateMinS = sep.valid
+      ? Math.max(sep.startS, peel.entryPeelS + 16)
+      : Math.max(spur.spine.spurReliefStartS + 10, peel.entryPeelS + 16);
+    const gateMaxS = sep.valid
+      ? Math.min(sep.endS, peel.exitRejoinS - 12)
+      : Math.min(spur.spine.spurReliefEndS - 10, peel.exitRejoinS - 12);
+
+    const sampleSpurEffHalfW = (gs: number): number => {
+      spur.sampleSpineFrame(gs, this.scratchFrame);
+      return isHalfpipe
+        ? computeHalfpipeFraming(this.scratchFrame.halfWidth, this.halfpipeFramingScratch)
+            .pipeOuterX
+        : this.scratchFrame.halfWidth;
+    };
+
+    const quarterM = weavePath.halfPeriodM * 0.5;
+    if (gateMaxS > gateMinS + 2) {
+      const kMin = Math.ceil((gateMinS - weavePath.phaseOriginS) / quarterM);
+      const kMax = Math.floor((gateMaxS - weavePath.phaseOriginS) / quarterM);
+      let curK = kMin;
+      while (curK <= kMax && slalomGateCount < 2) {
+        const targetLane = (spurRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
+        let match0 = -1;
+        let match1 = -1;
+        const limitK = Math.min(kMax, curK + 3);
+        for (let k = curK; k <= limitK; k++) {
+          if (getSideSpurWeaveStationLane(weavePath, k) === targetLane) {
+            if (match0 < 0) match0 = k;
+            else if (match1 < 0) match1 = k;
+          }
+        }
+        const pickedK =
+          match1 >= 0 && spurRng.nextBool(0.5) ? match1 : match0 >= 0 ? match0 : curK;
+        const gs = weavePath.phaseOriginS + pickedK * quarterM;
+        const idx = this.placeThirdAlignedGate(
           spur,
           pools,
           gs,
-          gxLat,
-          this.scratchPlacement.posX,
-          this.scratchPlacement.posY,
-          this.scratchPlacement.posZ,
-          this.scratchFrame.yawRad,
-          gateHalfW,
-          g & 1,
-          0,
+          getSideSpurWeaveStationLane(weavePath, pickedK),
+          sampleSpurEffHalfW(gs),
+          slalomGateCount & 1,
           mountainField,
           segSpines,
+          parentSpine,
         );
         if (idx >= 0) {
-          const rx = this.scratchFrame.rightX;
-          const rz = this.scratchFrame.rightZ;
-          this.segmentOccupationGrid.insert(
-            idx,
-            this.scratchPlacement.posX - rx * gateHalfW,
-            this.scratchPlacement.posZ - rz * gateHalfW,
-            1.6,
-          );
-          this.segmentOccupationGrid.insert(
-            idx,
-            this.scratchPlacement.posX + rx * gateHalfW,
-            this.scratchPlacement.posZ + rz * gateHalfW,
-            1.6,
-          );
-          this.recordPlacedSlalomS(gs);
           slalomGateCount++;
+          curK = pickedK + 5;
+        } else {
+          curK = pickedK + 1;
         }
       }
+      if (slalomGateCount === 0) {
+        const lane = (spurRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
+        const baseS = 0.5 * (gateMinS + gateMaxS);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const offset = attempt === 0 ? 0 : attempt === 1 ? -14 : 14;
+          const gs = clamp(baseS + offset, gateMinS, gateMaxS);
+          const idx = this.placeThirdAlignedGate(
+            spur,
+            pools,
+            gs,
+            lane,
+            sampleSpurEffHalfW(gs),
+            slalomGateCount & 1,
+            mountainField,
+            segSpines,
+            parentSpine,
+          );
+          if (idx >= 0) {
+            slalomGateCount++;
+            break;
+          }
+        }
+      }
+    }
 
+    // 3. Theme-specific floor-clamped bear & tailwind speed patches (placed BEFORE presents)
+    if (isHalfpipe) {
+      const rampM = spur.spine.getHalfpipeEnvelopeRampM();
+      const fullStartS = spur.spine.featureStartS + rampM;
+      const fullEndS = spur.spine.featureEndS - rampM;
+      if (fullEndS > fullStartS + 12) {
+        const counts = this.halfpipeCountsScratch;
+        counts.hazardCount = 0;
+        counts.presentCount = 0;
+        counts.creatureCount = 0;
+        counts.slalomGateCount = 0;
+        counts.speedPatchCount = 0;
+        const kMid = Math.round((0.5 * (fullStartS + fullEndS) - weavePath.phaseOriginS) / quarterM);
+        const midCrestK = getSideSpurWeaveStationLane(weavePath, kMid) !== 0 ? kMid : kMid + 1;
+        const midCrestS = clamp(
+          weavePath.phaseOriginS + midCrestK * quarterM,
+          fullStartS + 4,
+          fullEndS - 4,
+        );
+        const midCrestWallSign: -1 | 1 =
+          getSideSpurWeaveStationLane(weavePath, midCrestK) < 0 ? -1 : 1;
+        this.placeHalfpipeFloorObstacle(
+          spur,
+          spurRng,
+          pools,
+          mountainField,
+          segSpines,
+          spur.spine.difficultyOverrides,
+          midCrestS,
+          midCrestWallSign,
+          -weavePath.halfPeriodM,
+          weavePath.halfPeriodM,
+          3,
+          fullStartS,
+          fullEndS,
+          counts,
+        );
+        creatureCount += counts.creatureCount;
+        speedPatchCount += this.placeHalfpipeFloorSpeedPatches(
+          spur,
+          spurRng,
+          pools,
+          mountainField,
+          segSpines,
+          spur.spine.featureStartS,
+          spur.spine.featureEndS,
+          fullStartS,
+          fullEndS,
+          weavePath.phaseOriginS,
+          weavePath.halfPeriodM,
+          weavePath.startSign,
+        );
+      }
+    } else {
       // Slope-biased tailwind speed patches along gentle powderGully floors
       speedPatchCount += this.placeOpenTrailSpeedPatches(
         spur,
@@ -1815,50 +1812,62 @@ export class LayoutEngine {
         pools,
         mountainField,
         segSpines,
-        Math.max(gullyStart + 14, peel.entryPeelS + 20),
-        Math.min(gullyEnd - 12, spur.length - 18),
+        Math.max(spur.spine.spurReliefStartS + 14, peel.entryPeelS + 20),
+        Math.min(spur.spine.spurReliefEndS - 12, spur.length - 18),
         true,
       );
+    }
 
-      // Un-crowded glowing present ribbon weaving through the undulating powder bowl
-      let ribbonIdx = 0;
-      let gullyHasDeluxe = false;
-      const ribbonStart = Math.max(gullyStart + 20, peel.entryPeelS + 26);
-      const ribbonEnd = gullyEnd - 16;
-      for (let gs = ribbonStart; gs <= ribbonEnd; gs += 19.0) {
-        spur.sampleSpineFrame(gs, this.scratchFrame);
-        const ribbonWeave = Math.sin((gs - gullyStart) * 0.055) * 1.85;
-        const xLat = clamp(
-          spur.sampleSafeX(gs) + ribbonWeave,
-          -(this.scratchFrame.halfWidth - 2.0),
-          this.scratchFrame.halfWidth - 2.0,
-        );
-        this.samplePlacementSurface(spur, gs, xLat, mountainField, true, segSpines);
-        const patternIdx = ribbonIdx % POWDER_GULLY_GIFT_ORDER.length;
-        let giftDefId: string = POWDER_GULLY_GIFT_ORDER[patternIdx]!;
-        if (patternIdx === 2) {
-          const highlightRoll = spurRng.next();
-          if (!gullyHasDeluxe && highlightRoll < 0.16) {
-            giftDefId = 'gift_deluxe';
-            gullyHasDeluxe = true;
-          } else if (highlightRoll < 0.46) {
-            giftDefId = 'gift_rare';
-          }
+    // 4. Continuous weaving presents across the full spur (thinned density & rare Royal Gift pyramid,
+    //    at most 1 gift_deluxe per spur, zero blanket spur tier promotion)
+    let spurHasDeluxe = false;
+    let cursorS = weavePath.startS + spurRng.nextRange(0, 3);
+    while (cursorS <= weavePath.endS) {
+      spur.sampleSpineFrame(cursorS, this.scratchFrame);
+      const hw = this.scratchFrame.halfWidth;
+      const effHalfW = isHalfpipe
+        ? computeHalfpipeFraming(hw, this.halfpipeFramingScratch).pipeOuterX
+        : hw;
+      const xLat = evaluateSideSpurWeaveX(weavePath, cursorS, hw, isHalfpipe);
+      this.samplePlacementSurface(spur, cursorS, xLat, mountainField, true, segSpines);
+      const wx = this.scratchPlacement.posX;
+      const wz = this.scratchPlacement.posZ;
+      if (parentSpine !== null) {
+        parentSpine.projectXZ(wx, wz, this.arcProjScratch);
+        if (Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + 1.2) {
+          cursorS += spurRng.nextRange(4, 7);
+          continue;
         }
+      } else if (spur.spine.sampleOverlapInfo(cursorS, this.overlapInfoScratch)) {
+        if (
+          Math.abs(this.overlapInfoScratch.parentD + xLat) <=
+          this.overlapInfoScratch.parentHw + 1.2
+        ) {
+          cursorS += spurRng.nextRange(4, 7);
+          continue;
+        }
+      }
+      if (!this.segmentOccupationGrid.hasOverlap(wx, wz, 0.45)) {
+        const giftDefId = this.pickWeavePresentId(
+          spurRng,
+          Math.abs(xLat) / Math.max(1, effHalfW),
+          !spurHasDeluxe,
+        );
+        if (giftDefId === 'gift_deluxe') spurHasDeluxe = true;
         const pIdx = pools.presents.add(
           giftDefId,
           spur.id,
-          this.scratchPlacement.posX,
+          wx,
           this.scratchPlacement.posY,
-          this.scratchPlacement.posZ,
+          wz,
           spurRng.nextRange(0, Math.PI * 2),
           this.scratchPlacement.normalX,
           this.scratchPlacement.normalY,
           this.scratchPlacement.normalZ,
         );
         if (pIdx >= 0) presentCount++;
-        ribbonIdx++;
       }
+      cursorS += spurRng.nextRange(13.0, 17.5);
     }
 
     const maxDoublePresentPoints = this.computeBakedDoublePresentPoints(pools, startPresentIdx);
@@ -1873,6 +1882,110 @@ export class LayoutEngine {
       slalomGateCount,
       speedPatchCount,
     };
+  }
+
+  private placeThirdAlignedGate(
+    segment: TrailSegment,
+    pools: EntityPools,
+    gateS: number,
+    lane: -1 | 0 | 1,
+    effectiveHalfW: number,
+    colorCode: number,
+    mountainField: MountainFieldView | undefined,
+    segSpines: readonly SpineView[] | undefined,
+    parentSpine: SpineView | null,
+  ): number {
+    if (this.hasNearbySlalomGateS(gateS)) return -1;
+    segment.sampleSpineFrame(gateS, this.scratchFrame);
+    const yawRad = this.scratchFrame.yawRad;
+    const poleRx = Math.cos(yawRad);
+    const poleRz = -Math.sin(yawRad);
+    const thirdBound = effectiveHalfW / 3;
+    const gateHalfW = Math.min(
+      STANDARD_SLALOM_GATE_HALF_WIDTH_M,
+      Math.max(1.8, thirdBound - 0.35),
+    );
+    const gateX = lane * 2 * thirdBound;
+    const gx = this.scratchFrame.posX + gateX * poleRx;
+    const gz = this.scratchFrame.posZ + gateX * poleRz;
+    const leftWx = gx - poleRx * gateHalfW;
+    const leftWz = gz - poleRz * gateHalfW;
+    const rightWx = gx + poleRx * gateHalfW;
+    const rightWz = gz + poleRz * gateHalfW;
+    if (
+      this.segmentOccupationGrid.hasOverlap(leftWx, leftWz, 1.6) ||
+      this.segmentOccupationGrid.hasOverlap(rightWx, rightWz, 1.6)
+    ) {
+      return -1;
+    }
+    if (parentSpine !== null) {
+      parentSpine.projectXZ(leftWx, leftWz, this.arcProjScratch);
+      if (Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + 0.8) {
+        return -1;
+      }
+      parentSpine.projectXZ(rightWx, rightWz, this.arcProjScratch);
+      if (Math.abs(this.arcProjScratch.signedX) <= this.arcProjScratch.halfWidth + 0.8) {
+        return -1;
+      }
+    }
+    const gy = this.sampleGroundHeightAtXZ(
+      segment,
+      gateS,
+      gateX,
+      gx,
+      gz,
+      mountainField,
+      segSpines,
+    );
+    const leftPosY = this.sampleGroundHeightAtXZ(
+      segment,
+      gateS,
+      gateX - gateHalfW,
+      leftWx,
+      leftWz,
+      mountainField,
+      segSpines,
+    );
+    const rightPosY = this.sampleGroundHeightAtXZ(
+      segment,
+      gateS,
+      gateX + gateHalfW,
+      rightWx,
+      rightWz,
+      mountainField,
+      segSpines,
+    );
+    let tiltRad = 0;
+    if (lane !== 0) {
+      const rawTilt = Math.atan2(rightPosY - leftPosY, 2 * gateHalfW);
+      const maxTilt = degToRad(48);
+      tiltRad = lane > 0 ? clamp(rawTilt, 0, maxTilt) : clamp(rawTilt, -maxTilt, 0);
+    }
+    const idx = pools.slalomGates.add(
+      segment.id,
+      gx,
+      gy,
+      gz,
+      yawRad,
+      gateHalfW,
+      colorCode,
+      leftPosY,
+      rightPosY,
+      0,
+      tiltRad,
+    );
+    if (idx >= 0) {
+      this.segmentOccupationGrid.insert(idx, leftWx, leftWz, 1.6);
+      this.segmentOccupationGrid.insert(idx, rightWx, rightWz, 1.6);
+      if (this.slalomClearanceCount < MAX_PLACED_SLALOM_PER_SEG) {
+        const c = this.slalomClearanceCount++;
+        this.slalomClearX[c] = gx;
+        this.slalomClearZ[c] = gz;
+        this.slalomClearR[c] = gateHalfW + 2.0;
+      }
+      this.recordPlacedSlalomS(gateS);
+    }
+    return idx;
   }
 
   private populateHalfpipeFeatures(
@@ -1899,130 +2012,107 @@ export class LayoutEngine {
     const fullEndS = sEnd - rampM;
     if (fullEndS <= fullStartS + 12) return;
 
-    // 1. Shared alternating wall-arc cadence (`~54-58 m` half-period, phase-locked to `safeX`)
-    const cadence = computeHalfpipeCadence(
-      sStart,
-      sEnd,
-      rampM,
-      segment.isSideSpur,
-      this.halfpipeCadenceScratch,
-    );
-    if (cadence.stationCount <= 0) return;
+    // 1. Deterministic weave path shared with `TrailSegment.safeX`
+    const weavePath = computeHalfpipeWeavePath(segment.spine, this.halfpipeWeaveScratch);
 
-    // 2. Phase-locked Tilted Mid-Wall Slalom Gates (markerStyle = 0, halfWidth = 2.8 m)
-    // Spawn on alternating walls (+1, -1, +1...) on matching-parity arc stations so every
-    // gate feeds directly into that station's safeX weave & sweeping wall-carve gift line.
-    const wallGateHalfW = 2.8;
-    const gateCount = Math.ceil(cadence.stationCount / 2);
-    for (let g = 0; g < gateCount; g++) {
-      const a =
-        (g & 1) === 0
-          ? g * 2
-          : g * 2 + 1 < cadence.stationCount
-            ? g * 2 + 1
-            : g * 2 - 1;
-      const arcCenterS = cadence.firstStationS + a * cadence.stationStepS;
-      const wallSign = (g & 1) === 0 ? 1 : -1;
-      const gateS = clamp(arcCenterS - 6, fullStartS, fullEndS);
-      segment.sampleSpineFrame(gateS, this.scratchFrame);
-      const framing = computeHalfpipeFraming(
-        this.scratchFrame.halfWidth,
-        this.halfpipeFramingScratch,
-      );
-      const maxGateOffset = Math.max(
-        framing.floorHalfW + 1.1,
-        framing.pipeOuterX - wallGateHalfW - 0.35,
-      );
-      const gateOffset = clamp(
-        framing.floorHalfW + framing.wallRun * 0.48,
-        framing.floorHalfW + 1.1,
-        maxGateOffset,
-      );
-      const gateX = wallSign * gateOffset;
-      this.samplePlacementSurface(segment, gateS, gateX, mountainField, false, segSpines);
-      const gx = this.scratchPlacement.posX;
-      const gy = this.scratchPlacement.posY;
-      const gz = this.scratchPlacement.posZ;
-      const idx = this.addSlalomGateWithPoleHeights(
-        segment,
-        pools,
-        gateS,
-        gateX,
-        gx,
-        gy,
-        gz,
-        this.scratchFrame.yawRad,
-        wallGateHalfW,
-        out.slalomGateCount & 1,
-        0,
-        mountainField,
-        segSpines,
-      );
-      if (idx >= 0) {
-        const poleRightX = Math.cos(this.scratchFrame.yawRad);
-        const poleRightZ = -Math.sin(this.scratchFrame.yawRad);
-        this.segmentOccupationGrid.insert(
-          idx,
-          gx - poleRightX * wallGateHalfW,
-          gz - poleRightZ * wallGateHalfW,
-          1.6,
-        );
-        this.segmentOccupationGrid.insert(
-          idx,
-          gx + poleRightX * wallGateHalfW,
-          gz + poleRightZ * wallGateHalfW,
-          1.6,
-        );
-        if (this.slalomClearanceCount < MAX_PLACED_SLALOM_PER_SEG) {
-          const c = this.slalomClearanceCount++;
-          this.slalomClearX[c] = gx;
-          this.slalomClearZ[c] = gz;
-          this.slalomClearR[c] = wallGateHalfW + 2.0;
+    // 2. Single 2x Slalom Gate placed strictly within the left, center, or right third of the bowl
+    //    (uniform 1/3 each across seeds)
+    const fullSpan = fullEndS - fullStartS;
+    const targetLane = (segRng.nextInt(0, 3) - 1) as -1 | 0 | 1;
+    let gateS: number;
+    if (fullSpan >= 60) {
+      let match0 = -1;
+      let match1 = -1;
+      for (let k = 0; k < 4; k++) {
+        if (getHalfpipeWeaveStationLane(weavePath, k) === targetLane) {
+          if (match0 < 0) match0 = k;
+          else match1 = k;
         }
-        this.recordPlacedSlalomS(gateS);
-        out.slalomGateCount++;
       }
+      const pickedStation =
+        match1 >= 0 && segRng.nextBool(0.5) ? match1 : match0 >= 0 ? match0 : 0;
+      gateS = weavePath.firstStationS + pickedStation * weavePath.quarterPeriodM;
+    } else {
+      gateS = 0.5 * (fullStartS + fullEndS);
+    }
+    gateS = clamp(gateS, fullStartS + 1, fullEndS - 1);
+    segment.sampleSpineFrame(gateS, this.scratchFrame);
+    const framing = computeHalfpipeFraming(
+      this.scratchFrame.halfWidth,
+      this.halfpipeFramingScratch,
+    );
+    const idx = this.placeThirdAlignedGate(
+      segment,
+      pools,
+      gateS,
+      targetLane,
+      framing.pipeOuterX,
+      out.slalomGateCount & 1,
+      mountainField,
+      segSpines,
+      null,
+    );
+    if (idx >= 0) {
+      out.slalomGateCount++;
     }
 
-    // 3. Sweeping 3-Gift Mid-Wall Carve Arcs (32 m chord on spurs, 28 m on standalone)
-    // + Smooth High-Wall Bonus Gifts on alternate arcs (`0.80 * wallRun`, `groundY + 0.18 m`)
-    const arcSpanS = segment.isSideSpur ? 32 : 28;
-    const allowCenterClassicUpgrade =
-      segment.isSideSpur ||
-      segment.stage.pacingRole === 'intense' ||
-      segment.stage.difficulty === 'black';
+    // 3. Floor-clamped patrolling bear (or fallback small boulder when creatures are disabled)
+    const midCrestIdx = weavePath.startsOnWall ? 2 : 1;
+    const otherCrestIdx = weavePath.startsOnWall ? 0 : 3;
+    const midCrestS = clamp(
+      weavePath.firstStationS + midCrestIdx * weavePath.quarterPeriodM,
+      fullStartS + 4,
+      fullEndS - 4,
+    );
+    const otherCrestS = clamp(
+      weavePath.firstStationS + otherCrestIdx * weavePath.quarterPeriodM,
+      fullStartS + 4,
+      fullEndS - 4,
+    );
+    const midCrestWallSign: -1 | 1 =
+      getHalfpipeWeaveStationLane(weavePath, midCrestIdx) < 0 ? -1 : 1;
+    this.placeHalfpipeFloorObstacle(
+      segment,
+      segRng,
+      pools,
+      mountainField,
+      segSpines,
+      overrides,
+      midCrestS,
+      midCrestWallSign,
+      otherCrestS - midCrestS,
+      0,
+      2,
+      fullStartS,
+      fullEndS,
+      out,
+    );
+
+    // 4. Presents placed along the continuous weaving path across the full halfpipe
+    //    (thinned density & rare Royal Gift pyramid, max 1 gift_deluxe per halfpipe)
     let halfpipeHasDeluxe = false;
-    for (let a = 0; a < cadence.stationCount; a++) {
-      const arcCenterS = cadence.firstStationS + a * cadence.stationStepS;
-      const wallSign = (a & 1) === 0 ? 1 : -1;
-      for (let k = 0; k < 3; k++) {
-        const u = k / 2;
-        const sGift = clamp(
-          arcCenterS + (u - 0.5) * arcSpanS,
-          sStart + 10,
-          sEnd - 10,
+    let cursorS = weavePath.startS + segRng.nextRange(0, 3);
+    while (cursorS <= weavePath.endS) {
+      segment.sampleSpineFrame(cursorS, this.scratchFrame);
+      const hw = this.scratchFrame.halfWidth;
+      const pipeFraming = computeHalfpipeFraming(hw, this.halfpipeFramingScratch);
+      const xGift = evaluateHalfpipeWeaveX(weavePath, cursorS, hw);
+      this.samplePlacementSurface(segment, cursorS, xGift, mountainField, true, segSpines);
+      const wx = this.scratchPlacement.posX;
+      const wz = this.scratchPlacement.posZ;
+      if (!this.segmentOccupationGrid.hasOverlap(wx, wz, 0.45)) {
+        const giftDefId = this.pickWeavePresentId(
+          segRng,
+          Math.abs(xGift) / Math.max(1, pipeFraming.pipeOuterX),
+          !halfpipeHasDeluxe,
         );
-        segment.sampleSpineFrame(sGift, this.scratchFrame);
-        const framing = computeHalfpipeFraming(
-          this.scratchFrame.halfWidth,
-          this.halfpipeFramingScratch,
-        );
-        const xGift =
-          wallSign *
-          (framing.floorHalfW + framing.wallRun * (0.22 + 0.48 * Math.sin(Math.PI * u)));
-        this.samplePlacementSurface(segment, sGift, xGift, mountainField, true, segSpines);
-        const presentId =
-          k === 1
-            ? allowCenterClassicUpgrade && segRng.nextBool(0.4)
-              ? 'gift_classic'
-              : 'gift_uncommon'
-            : 'gift_common';
+        if (giftDefId === 'gift_deluxe') halfpipeHasDeluxe = true;
         const pIdx = pools.presents.add(
-          presentId,
+          giftDefId,
           segment.id,
-          this.scratchPlacement.posX,
+          wx,
           this.scratchPlacement.posY,
-          this.scratchPlacement.posZ,
+          wz,
           segRng.nextRange(0, Math.PI * 2),
           this.scratchPlacement.normalX,
           this.scratchPlacement.normalY,
@@ -2030,96 +2120,127 @@ export class LayoutEngine {
         );
         if (pIdx >= 0) out.presentCount++;
       }
-
-      if ((a & 1) === 0) {
-        const sApex = clamp(arcCenterS, fullStartS, fullEndS);
-        segment.sampleSpineFrame(sApex, this.scratchFrame);
-        const framing = computeHalfpipeFraming(
-          this.scratchFrame.halfWidth,
-          this.halfpipeFramingScratch,
-        );
-        const xApex = wallSign * (framing.floorHalfW + framing.wallRun * 0.8);
-        this.samplePlacementSurface(segment, sApex, xApex, mountainField, true, segSpines);
-        const bonusRoll = segRng.next();
-        let bonusId: string = 'gift_classic';
-        if (!halfpipeHasDeluxe && bonusRoll < 0.15) {
-          bonusId = 'gift_deluxe';
-          halfpipeHasDeluxe = true;
-        } else if (bonusRoll < 0.5) {
-          bonusId = 'gift_rare';
-        }
-        const bIdx = pools.presents.add(
-          bonusId,
-          segment.id,
-          this.scratchPlacement.posX,
-          this.scratchPlacement.posY + 0.18,
-          this.scratchPlacement.posZ,
-          segRng.nextRange(0, Math.PI * 2),
-          this.scratchPlacement.normalX,
-          this.scratchPlacement.normalY,
-          this.scratchPlacement.normalZ,
-        );
-        if (bIdx >= 0) out.presentCount++;
-      }
+      cursorS += segRng.nextRange(13.0, 17.5);
     }
 
-    // 4. Minimal center obstacle at the middle station (pure carving flow):
+    // 5. Halfpipe Trough Floor Tailwind Ribbons (always placed 1-3 per pipe regardless of stage
+    // steepness so carving wall-to-wall across the flat trough floor never bleeds momentum).
+    out.speedPatchCount += this.placeHalfpipeFloorSpeedPatches(
+      segment,
+      segRng,
+      pools,
+      mountainField,
+      segSpines,
+      sStart,
+      sEnd,
+      fullStartS,
+      fullEndS,
+      weavePath.phaseOriginS,
+      weavePath.halfPeriodM,
+      weavePath.startSign,
+    );
+  }
+
+  private pickWeavePresentId(
+    rng: SeededRng,
+    absLatFrac: number,
+    allowDeluxe: boolean,
+  ): string {
+    const roll = rng.next();
+    if (absLatFrac >= 0.62) {
+      if (allowDeluxe && roll < 0.1) return 'gift_deluxe';
+      if (roll < 0.28) return 'gift_rare';
+      if (roll < 0.68) return 'gift_classic';
+      return 'gift_uncommon';
+    }
+    if (roll < 0.08) return 'gift_classic';
+    if (roll < 0.48) return 'gift_uncommon';
+    return 'gift_common';
+  }
+
+  private placeHalfpipeFloorObstacle(
+    segment: TrailSegment,
+    segRng: SeededRng,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+    segSpines: readonly SpineView[] | undefined,
+    overrides: LevelDifficultyModifiers | null,
+    primaryS: number,
+    primaryWallSign: -1 | 1,
+    fallbackOffset1: number,
+    fallbackOffset2: number,
+    fallbackCount: 1 | 2 | 3,
+    fullStartS: number,
+    fullEndS: number,
+    out: {
+      hazardCount: number;
+      presentCount: number;
+      creatureCount: number;
+      slalomGateCount: number;
+    },
+  ): void {
+    // 4. Minimal center obstacle at the chosen wall-crest station (pure carving flow):
     // Spawn at most 1 floor-clamped patrolling bear (`patrolHalfWidth = floorHalfW * 0.85`)
     // when creatures are allowed; zero boulders inside treeHalfpipe spurs (and at most 1 small
     // center boulder on standalone halfpipes ONLY when creatures are disabled).
     const bearDef = getCreatureDef('bear_patrol');
     const creaturesAllowed =
       (overrides === null || overrides.creaturesEnabled) && bearDef !== undefined;
-    const midStation = Math.floor(cadence.stationCount / 2);
-    const midArcS = cadence.firstStationS + midStation * cadence.stationStepS;
-    const midWallSign = (midStation & 1) === 0 ? 1 : -1;
-    segment.sampleSpineFrame(midArcS, this.scratchFrame);
-    const midFraming = computeHalfpipeFraming(
-      this.scratchFrame.halfWidth,
-      this.halfpipeFramingScratch,
-    );
 
     if (creaturesAllowed) {
-      const patrolHalfW = midFraming.floorHalfW * 0.85;
-      const startSide = -midWallSign;
-      const bearX = startSide * midFraming.floorHalfW * 0.5;
-      this.samplePlacementSurface(segment, midArcS, bearX, mountainField, true, segSpines);
-      const cx = this.scratchPlacement.posX;
-      const cz = this.scratchPlacement.posZ;
-      if (
-        !this.segmentOccupationGrid.hasOverlap(cx, cz, 4.5) &&
-        !this.isInsideSlalomClearance(cx, cz, 2.0)
-      ) {
-        const patrolDir: 1 | -1 = startSide > 0 ? -1 : 1;
-        const heading =
-          this.scratchFrame.yawRad + (startSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
-        const cIdx = pools.creatures.add(
-          bearDef.id,
-          segment.id,
-          cx,
-          this.scratchPlacement.posY,
-          cz,
-          this.scratchPlacement.normalX,
-          this.scratchPlacement.normalY,
-          this.scratchPlacement.normalZ,
-          heading,
-          bearDef.collider.radius,
-          bearDef.collider.height,
-          midArcS,
-          patrolDir,
-          patrolHalfW,
+      const minCandS = Math.min(primaryS, fullStartS + (segment.isSideSpur ? 10 : 16));
+      const maxCandS = Math.max(primaryS, fullEndS - 10);
+      for (let c = 0; c < fallbackCount; c++) {
+        const offsetS = c === 0 ? 0 : c === 1 ? fallbackOffset1 : fallbackOffset2;
+        const candS = clamp(primaryS + offsetS, minCandS, maxCandS);
+        segment.sampleSpineFrame(candS, this.scratchFrame);
+        const midFraming = computeHalfpipeFraming(
+          this.scratchFrame.halfWidth,
+          this.halfpipeFramingScratch,
         );
-        if (cIdx >= 0) {
-          this.segmentOccupationGrid.insert(cIdx, cx, cz, 4.0);
-          out.creatureCount++;
+        const patrolHalfW = midFraming.floorHalfW * 0.85;
+        const startSide = -primaryWallSign;
+        const bearX = startSide * midFraming.floorHalfW * 0.5;
+        this.samplePlacementSurface(segment, candS, bearX, mountainField, true, segSpines);
+        const cx = this.scratchPlacement.posX;
+        const cz = this.scratchPlacement.posZ;
+        if (
+          !this.segmentOccupationGrid.hasOverlap(cx, cz, 2.6) &&
+          !this.isInsideSlalomClearance(cx, cz, 2.0)
+        ) {
+          const patrolDir: 1 | -1 = startSide > 0 ? -1 : 1;
+          const heading =
+            this.scratchFrame.yawRad + (startSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+          const cIdx = pools.creatures.add(
+            bearDef.id,
+            segment.id,
+            cx,
+            this.scratchPlacement.posY,
+            cz,
+            this.scratchPlacement.normalX,
+            this.scratchPlacement.normalY,
+            this.scratchPlacement.normalZ,
+            heading,
+            bearDef.collider.radius,
+            bearDef.collider.height,
+            candS,
+            patrolDir,
+            patrolHalfW,
+          );
+          if (cIdx >= 0) {
+            this.segmentOccupationGrid.insert(cIdx, cx, cz, 4.0);
+            out.creatureCount++;
+            break;
+          }
         }
       }
     } else if (!segment.isSideSpur) {
+      segment.sampleSpineFrame(primaryS, this.scratchFrame);
       const smallBoulderDef = getHazardDef('boulder_small');
       if (smallBoulderDef) {
-        const absSafeX = Math.abs(segment.sampleSafeX(midArcS));
+        const absSafeX = Math.abs(segment.sampleSafeX(primaryS));
         if (absSafeX >= 2.5 + smallBoulderDef.collider.radius) {
-          this.samplePlacementSurface(segment, midArcS, 0, mountainField, true, segSpines);
+          this.samplePlacementSurface(segment, primaryS, 0, mountainField, true, segSpines);
           const bx = this.scratchPlacement.posX;
           const bz = this.scratchPlacement.posZ;
           if (
@@ -2159,21 +2280,6 @@ export class LayoutEngine {
         }
       }
     }
-
-    // 5. Halfpipe Trough Floor Tailwind Ribbons (always placed 1-3 per pipe regardless of stage
-    // steepness so carving wall-to-wall across the flat trough floor never bleeds momentum).
-    out.speedPatchCount += this.placeHalfpipeFloorSpeedPatches(
-      segment,
-      segRng,
-      pools,
-      mountainField,
-      segSpines,
-      sStart,
-      sEnd,
-      fullStartS,
-      fullEndS,
-      cadence,
-    );
   }
 
   private hasStaticObstacleOverlapOnSegment(
@@ -2351,7 +2457,9 @@ export class LayoutEngine {
     sEnd: number,
     fullStartS: number,
     fullEndS: number,
-    cadence: HalfpipeCadenceOut,
+    phaseOriginS: number,
+    halfPeriodM: number,
+    startSign: -1 | 1,
   ): number {
     const spRng = baseRng.fork('speed_patches');
     const S = SPEED_PATCH_SAMPLE_COUNT;
@@ -2406,26 +2514,32 @@ export class LayoutEngine {
       );
     };
 
-    if (cadence.stationCount >= 2) {
-      const crossCount = cadence.stationCount - 1;
+    const safeHalfPeriod = Math.max(16, halfPeriodM);
+    const mMin = Math.ceil((fullStartS - 6 - phaseOriginS) / safeHalfPeriod);
+    const mMax = Math.floor((fullEndS + 6 - phaseOriginS) / safeHalfPeriod);
+    const crossCount = mMax - mMin + 1;
+
+    if (crossCount >= 1) {
       const targetCount = Math.min(3, crossCount);
       for (let slot = 0; slot < targetCount; slot++) {
-        const a =
+        const m =
           targetCount === crossCount
-            ? slot
-            : Math.round((slot * (crossCount - 1)) / Math.max(1, targetCount - 1));
-        const wallFrom: 1 | -1 = (a & 1) === 0 ? 1 : -1;
-        const crossCenterS = cadence.firstStationS + (a + 0.5) * cadence.stationStepS;
+            ? mMin + slot
+            : mMin + Math.round((slot * (crossCount - 1)) / Math.max(1, targetCount - 1));
+        const wallFrom: 1 | -1 = (m & 1) === 0 ? (startSign === 1 ? -1 : 1) : startSign;
+        const crossCenterS = phaseOriginS + m * safeHalfPeriod;
         const patchLen = spRng.nextRange(20, 28);
         const halfWidth = spRng.nextRange(1.7, 1.9);
         if (tryBuildFloorPatch(crossCenterS, wallFrom, patchLen, halfWidth)) {
           placed++;
         }
       }
-    } else if (cadence.stationCount === 1) {
+    }
+
+    if (placed === 0) {
       const patchLen = clamp(spRng.nextRange(20, 28), 16, Math.max(16, fullEndS - fullStartS - 2));
       const halfWidth = spRng.nextRange(1.7, 1.9);
-      if (tryBuildFloorPatch(0.5 * (fullStartS + fullEndS), 1, patchLen, halfWidth)) {
+      if (tryBuildFloorPatch(0.5 * (fullStartS + fullEndS), startSign, patchLen, halfWidth)) {
         placed++;
       }
     }

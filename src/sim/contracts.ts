@@ -734,6 +734,8 @@ export interface SlalomGatePoolView {
   readonly rightPosY: ReadonlyNumericBuffer;
   readonly yawRad: ReadonlyNumericBuffer;
   readonly halfWidth: ReadonlyNumericBuffer;
+  /** Parallel inward roll tilt (rad) around gate back axis (+Z); >0 tilts both poles toward gate -X (right wall), <0 toward gate +X (left wall). */
+  readonly tiltRad: ReadonlyNumericBuffer;
   /** 0 = folk red, 1 = alpine blue. */
   readonly colorCode: ReadonlyNumericBuffer;
   /** 0 = scoring gate, 1 = decorative coping pennant pair. */

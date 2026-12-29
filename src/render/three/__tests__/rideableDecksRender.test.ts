@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
+  SNOW_BRIDGE_ARCH_CAMBER_M,
   SNOW_BRIDGE_ARCH_DEF_ID,
   SNOW_BRIDGE_ARCH_DROP_M,
   SNOW_BRIDGE_DEF_ID,
   SNOW_BRIDGE_LENGTH_M,
+  SNOW_BRIDGE_SUSPENSION_CAMBER_M,
   SNOW_BRIDGE_SUSPENSION_DEF_ID,
   SNOW_BRIDGE_WIDTH_M,
 } from '../../../content/hazards';
@@ -33,6 +35,8 @@ import { createProceduralMeshAssets } from '../meshFactory';
 import {
   buildSuspensionBridgeGeometry,
   buildTimberArchBridgeGeometry,
+  createSnowBridgeAssets,
+  SNOW_BRIDGE_ATLAS_TILES,
   SNOW_BRIDGE_BASE_DIMS,
 } from '../models/snowBridgeModel';
 import { createSmoothOutlineMaterial } from '../outlineShader';
@@ -282,5 +286,81 @@ describe('Render: RideableDeckPool, ContactShadows, SkierRagdoll & 0 GPU Leaks',
       gfx.disposeObject(instancePools.rootGroup);
       tracker.disposeAll();
     }
+  });
+
+  it('covers both bridge decks with a continuous snowDeck layer over timber structure and uses toon-snow-bridge-v1', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const materials = createSharedToonMaterials(gfx);
+    const assets = createSnowBridgeAssets(gfx, materials);
+
+    try {
+      expect(assets.toonMaterial.customProgramCacheKey()).toBe('toon-snow-bridge-v1');
+
+      const hl = SNOW_BRIDGE_LENGTH_M * 0.5;
+      const snowTile = SNOW_BRIDGE_ATLAS_TILES.snowDeck;
+      const eps = 1e-4;
+
+      for (const [label, geo, camberM] of [
+        ['suspension', buildSuspensionBridgeGeometry(), SNOW_BRIDGE_SUSPENSION_CAMBER_M],
+        ['arch', buildTimberArchBridgeGeometry(), SNOW_BRIDGE_ARCH_CAMBER_M],
+      ] as const) {
+        try {
+          const pos = geo.getAttribute('position')!;
+          const norm = geo.getAttribute('normal')!;
+          const uv = geo.getAttribute('uv')!;
+          const evalDeckY = (z: number): number => {
+            const u = Math.max(-1, Math.min(1, z / hl));
+            return camberM * (1 - u * u);
+          };
+
+          const coveredSlices = new Set<number>();
+          const woodSlices = new Set<number>();
+          const triCount = Math.floor(pos.count / 3);
+
+          for (let t = 0; t < triCount; t++) {
+            const i0 = t * 3;
+            const i1 = i0 + 1;
+            const i2 = i0 + 2;
+            const cx = (pos.getX(i0) + pos.getX(i1) + pos.getX(i2)) / 3;
+            const cy = (pos.getY(i0) + pos.getY(i1) + pos.getY(i2)) / 3;
+            const cz = (pos.getZ(i0) + pos.getZ(i1) + pos.getZ(i2)) / 3;
+            if (Math.abs(cx) > 2.0 || Math.abs(cz) > hl - 0.5) continue;
+
+            const ny = (norm.getY(i0) + norm.getY(i1) + norm.getY(i2)) / 3;
+            const deckY = evalDeckY(cz);
+            const sliceIdx = Math.floor((cz + hl) / 1.5);
+
+            if (ny > 0.7 && cy >= deckY - 0.05 && cy <= deckY + 0.25) {
+              expect(
+                Math.abs(cy - deckY),
+                `${label} top surface at z=${cz.toFixed(2)}`,
+              ).toBeLessThanOrEqual(0.02);
+              for (const vIdx of [i0, i1, i2]) {
+                const u = uv.getX(vIdx);
+                const v = uv.getY(vIdx);
+                expect(
+                  u >= snowTile.u0 - eps && u <= snowTile.u1 + eps &&
+                  v >= snowTile.v0 - eps && v <= snowTile.v1 + eps,
+                  `${label} top vertex UV (${u.toFixed(3)}, ${v.toFixed(3)}) must lie inside snowDeck tile`,
+                ).toBe(true);
+              }
+              coveredSlices.add(sliceIdx);
+            } else if (cy < deckY - 0.12 && cy > deckY - 1.2) {
+              woodSlices.add(sliceIdx);
+            }
+          }
+
+          expect(coveredSlices.size, `${label} snow coverage slices`).toBeGreaterThanOrEqual(20);
+          expect(woodSlices.size, `${label} under-deck wood slices`).toBeGreaterThanOrEqual(10);
+        } finally {
+          geo.dispose();
+        }
+      }
+    } finally {
+      tracker.disposeAll();
+    }
+
+    expect(tracker.checkLeaks(20, true).totalLeaks).toBe(0);
   });
 });

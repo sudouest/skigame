@@ -60,12 +60,19 @@ import {
   TrailSpine,
   computeHalfpipeCadence,
   computeHalfpipeFraming,
+  computeHalfpipeWeavePath,
+  computeSideSpurWeavePath,
   createHalfpipeCadenceOut,
   createHalfpipeFramingOut,
+  createHalfpipeWeavePathOut,
+  createSideSpurWeavePathOut,
+  evaluateHalfpipeWeaveX,
+  evaluateSideSpurWeaveX,
   mapRibbonUtoX,
   type CustomSpinePolyline,
   type HalfpipeCadenceOut,
   type HalfpipeFramingOut,
+  type HalfpipeWeavePathOut,
   type IslandDividerConfig,
   type StageRolledTerrainFeature,
 } from './trailSpine';
@@ -80,11 +87,18 @@ export {
   SPINE_LUT_STEP_M,
   computeHalfpipeCadence,
   computeHalfpipeFraming,
+  computeHalfpipeWeavePath,
+  computeSideSpurWeavePath,
   createHalfpipeCadenceOut,
   createHalfpipeFramingOut,
+  createHalfpipeWeavePathOut,
+  createSideSpurWeavePathOut,
+  evaluateHalfpipeWeaveX,
+  evaluateSideSpurWeaveX,
   mapRibbonUtoX,
   type HalfpipeCadenceOut,
   type HalfpipeFramingOut,
+  type HalfpipeWeavePathOut,
   type IslandDividerConfig,
 };
 
@@ -417,17 +431,13 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       let sx = config.initialSafeX ?? 0;
       let svx = 0;
       const laneSign = rng.nextBool(0.5) ? 1 : -1;
-      const halfpipeFraming = createHalfpipeFramingOut();
-      const halfpipeCadence = createHalfpipeCadenceOut();
-      if (this.spine.pisteFeatureKind === 'halfpipe') {
-        computeHalfpipeCadence(
-          this.spine.featureStartS,
-          this.spine.featureEndS,
-          this.spine.getHalfpipeEnvelopeRampM(),
-          this.isSideSpur,
-          halfpipeCadence,
-        );
-      }
+      const spurWeavePath = this.isSideSpur
+        ? computeSideSpurWeavePath(this.spine, createSideSpurWeavePathOut())
+        : null;
+      const halfpipeWeavePath =
+        !this.isSideSpur && this.spine.pisteFeatureKind === 'halfpipe'
+          ? computeHalfpipeWeavePath(this.spine, createHalfpipeWeavePathOut())
+          : null;
       const targetNodes = [
         rng.nextRange(-0.45, 0.45),
         rng.nextRange(-0.55, 0.55),
@@ -459,34 +469,19 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         }
 
         if (this.isSideSpur) {
-          if (this.spine.pisteFeatureKind === 'halfpipe') {
-            const pipeEnv = this.spine.sampleFeatureEnvelope(
-              s,
-              this.spine.getHalfpipeEnvelopeRampM(),
-            );
-            if (pipeEnv > 0.05) {
-              computeHalfpipeFraming(hw, halfpipeFraming);
-              const weaveAmp = Math.min(
-                maxX,
-                halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.48,
-              );
-              const stepS =
-                halfpipeCadence.stationCount > 0
-                  ? halfpipeCadence.stationStepS
-                  : HALFPIPE_WEAVE_HALF_PERIOD_M;
-              const phaseOriginS =
-                halfpipeCadence.stationCount > 0
-                  ? halfpipeCadence.firstStationS
-                  : this.spine.featureStartS + 16;
-              const weavePhase = ((s + 6 - phaseOriginS) / stepS) * Math.PI;
-              const shapedWave = clamp(Math.cos(weavePhase) * 1.35, -1, 1);
-              desiredX = shapedWave * weaveAmp * pipeEnv;
-            } else {
-              desiredX = 0;
-            }
-          } else if (this.spine.pisteFeatureKind === 'powderGully') {
-            const gullyEnv = this.spine.sampleSpurReliefRamp(s);
-            desiredX = Math.sin((s - this.spine.spurReliefStartS) * 0.085) * 2.0 * gullyEnv;
+          const isHalfpipeSpur = this.spine.pisteFeatureKind === 'halfpipe';
+          const weaveEnv = isHalfpipeSpur
+            ? this.spine.sampleFeatureEnvelope(s, this.spine.getHalfpipeEnvelopeRampM())
+            : this.spine.sampleSpurReliefRamp(s);
+          if (
+            spurWeavePath !== null &&
+            weaveEnv > 0.05 &&
+            s >= spurWeavePath.startS - 18 &&
+            s <= spurWeavePath.endS + 2
+          ) {
+            const rawWeaveX =
+              evaluateSideSpurWeaveX(spurWeavePath, s + 10, hw, isHalfpipeSpur) * 1.18;
+            desiredX = clamp(rawWeaveX, -maxX, maxX) * weaveEnv;
           } else {
             desiredX = 0;
           }
@@ -499,23 +494,14 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
             s,
             this.spine.getHalfpipeEnvelopeRampM(),
           );
-          if (pipeEnv > 0.05) {
-            computeHalfpipeFraming(hw, halfpipeFraming);
-            const weaveAmp = Math.min(
-              maxX,
-              halfpipeFraming.floorHalfW + halfpipeFraming.wallRun * 0.48,
-            );
-            const stepS =
-              halfpipeCadence.stationCount > 0
-                ? halfpipeCadence.stationStepS
-                : HALFPIPE_WEAVE_HALF_PERIOD_M;
-            const phaseOriginS =
-              halfpipeCadence.stationCount > 0
-                ? halfpipeCadence.firstStationS
-                : this.spine.featureStartS + 20;
-            const weavePhase = ((s + 6 - phaseOriginS) / stepS) * Math.PI;
-            const shapedWave = clamp(Math.cos(weavePhase) * 1.45, -1, 1);
-            desiredX = lerp(desiredX, shapedWave * weaveAmp, pipeEnv);
+          if (
+            halfpipeWeavePath !== null &&
+            pipeEnv > 0.05 &&
+            s >= halfpipeWeavePath.startS - 18 &&
+            s <= halfpipeWeavePath.endS + 2
+          ) {
+            const rawWeaveX = evaluateHalfpipeWeaveX(halfpipeWeavePath, s + 10, hw) * 1.18;
+            desiredX = lerp(desiredX, clamp(rawWeaveX, -maxX, maxX), pipeEnv);
           }
         } else if (
           this.spine.pisteFeatureKind === 'crevasse' &&

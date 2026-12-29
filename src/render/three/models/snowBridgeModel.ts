@@ -14,10 +14,14 @@ import {
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
 } from '../../../sim/contracts';
 import type { GraphicsUtils } from '../graphicsUtils';
-import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
+import {
+  createSnowBridgeToonMaterial,
+  type SharedToonMaterials,
+} from '../toonMaterials';
 import {
   type AtlasTileRect,
   buildMergedTexturedGeometry,
+  clamp01,
   createProceduralCanvasTexture,
   paintAtlasTile,
   pushOutwardQuadUv,
@@ -252,40 +256,69 @@ export function drawSnowBridgeAtlas(ctx: CanvasRenderingContext2D): void {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  // 1. snowDeck — 10 frosted longitudinal timber planks with zero horizontal cross-grid lines (Image 2)
+  // 1. snowDeck — bright, vertically-tileable packed alpine snow with soft bank shading & zero plank lines
   paintAtlasTile(ctx, SNOW_BRIDGE_ATLAS_TILES.snowDeck, (t) => {
     const grad = ctx.createLinearGradient(t.px, t.py, t.px + t.pw, t.py);
-    grad.addColorStop(0, '#c8ddef');
-    grad.addColorStop(0.12, '#e2ecf5');
-    grad.addColorStop(0.5, '#eef5fb');
-    grad.addColorStop(0.88, '#e2ecf5');
-    grad.addColorStop(1, '#c8ddef');
+    grad.addColorStop(0, '#d2e4f6');
+    grad.addColorStop(0.12, '#eef5fc');
+    grad.addColorStop(0.5, '#f5f9fe');
+    grad.addColorStop(0.88, '#eef5fc');
+    grad.addColorStop(1, '#d2e4f6');
     ctx.fillStyle = grad;
     ctx.fillRect(t.px, t.py, t.pw, t.ph);
 
-    const cols = 10;
-    const colW = t.pw / cols;
-    const frostTones = ['#e5eef6', '#dce7f1', '#edf4fa', '#d6e2ec'];
-    for (let c = 0; c < cols; c++) {
-      const lx = t.px + c * colW;
-      ctx.fillStyle = frostTones[c % frostTones.length]!;
-      ctx.globalAlpha = 0.55;
-      ctx.fillRect(lx, t.py, colW, t.ph);
-      ctx.globalAlpha = 1;
+    // Gentle vertical groomed-snow contour bands matching at y=0 and y=ph for seamless UV ping-pong
+    const bandPositions = [0.22, 0.36, 0.5, 0.64, 0.78];
+    for (let i = 0; i < bandPositions.length; i++) {
+      const bx = t.px + t.pw * bandPositions[i]!;
+      const bw = i === 2 ? 32 : 22;
+      const bandGrad = ctx.createLinearGradient(bx - bw, t.py, bx + bw, t.py);
+      bandGrad.addColorStop(0, 'rgba(202, 224, 246, 0)');
+      bandGrad.addColorStop(0.5, i % 2 === 0 ? 'rgba(255, 255, 255, 0.42)' : 'rgba(198, 220, 242, 0.22)');
+      bandGrad.addColorStop(1, 'rgba(202, 224, 246, 0)');
+      ctx.fillStyle = bandGrad;
+      ctx.fillRect(bx - bw, t.py, bw * 2, t.ph);
+    }
 
-      ctx.strokeStyle = 'rgba(130, 155, 178, 0.22)';
-      ctx.lineWidth = 1.5;
-      const gx = lx + colW * (0.34 + (c % 2) * 0.26);
+    // Soft feathered radial snow-drift sheen (zero hard ellipse edges, symmetric at top/bottom)
+    for (const [fx, fy, rx, ry, alpha] of [
+      [0.34, 0.28, 0.20, 0.28, 0.34],
+      [0.66, 0.72, 0.19, 0.27, 0.32],
+      [0.50, 0.0, 0.24, 0.22, 0.30],
+      [0.50, 1.0, 0.24, 0.22, 0.30],
+      [0.16, 0.55, 0.13, 0.28, 0.22],
+      [0.84, 0.45, 0.13, 0.28, 0.22],
+    ] as const) {
+      ctx.save();
+      ctx.translate(t.px + t.pw * fx, t.py + t.ph * fy);
+      ctx.scale(t.pw * rx, t.ph * ry);
+      const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      rg.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+      rg.addColorStop(0.55, `rgba(255, 255, 255, ${(alpha * 0.4).toFixed(3)})`);
+      rg.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = rg;
       ctx.beginPath();
-      ctx.moveTo(gx, t.py);
-      ctx.bezierCurveTo(gx + 2, t.py + t.ph * 0.35, gx - 2, t.py + t.ph * 0.68, gx, t.py + t.ph);
-      ctx.stroke();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
-      ctx.strokeStyle = 'rgba(110, 138, 166, 0.36)';
-      ctx.lineWidth = 2.0;
+    // Subtle cool drift creases near bank edges (matching top/bottom edges cleanly)
+    ctx.strokeStyle = 'rgba(182, 208, 236, 0.26)';
+    ctx.lineWidth = 3;
+    for (const side of [-1, 1] as const) {
+      const xBase = t.px + t.pw * (side < 0 ? 0.12 : 0.88);
+      const sway = side * 6;
       ctx.beginPath();
-      ctx.moveTo(lx, t.py);
-      ctx.lineTo(lx, t.py + t.ph);
+      ctx.moveTo(xBase, t.py);
+      ctx.bezierCurveTo(
+        xBase + sway,
+        t.py + t.ph * 0.33,
+        xBase - sway,
+        t.py + t.ph * 0.67,
+        xBase,
+        t.py + t.ph,
+      );
       ctx.stroke();
     }
   });
@@ -356,8 +389,8 @@ export function drawSnowBridgeAtlas(ctx: CanvasRenderingContext2D): void {
   paintAtlasTile(ctx, SNOW_BRIDGE_ATLAS_TILES.snowCap, (t) => {
     const grad = ctx.createLinearGradient(t.px, t.py, t.px, t.py + t.ph);
     grad.addColorStop(0, '#ffffff');
-    grad.addColorStop(0.68, '#f1f7fd');
-    grad.addColorStop(1, '#c8dff2');
+    grad.addColorStop(0.68, '#f4f9ff');
+    grad.addColorStop(1, '#cbe0f4');
     ctx.fillStyle = grad;
     ctx.fillRect(t.px, t.py, t.pw, t.ph);
 
@@ -464,128 +497,225 @@ export function drawSnowBridgeAtlas(ctx: CanvasRenderingContext2D): void {
   ctx.restore();
 }
 
-function buildApronWedgeGeometry(
-  width: number,
-  length: number,
-  endDropY: number,
-  dirZ: 1 | -1,
-): THREE.BufferGeometry {
-  const hw = width * 0.5;
-  const hwOuter = hw + SNOW_BRIDGE_APRON_FLARE_M;
-  const z0 = 0;
-  const z1 = dirZ * length;
-  const botY0 = -0.44;
-  const botY1 = endDropY - 0.24;
-
-  const centroid: Vec3Tuple = [0, 0.5 * (botY0 + endDropY) - 0.2, dirZ * length * 0.5];
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const l0t: Vec3Tuple = [-hw, 0, z0];
-  const r0t: Vec3Tuple = [hw, 0, z0];
-  const r1t: Vec3Tuple = [hwOuter, endDropY, z1];
-  const l1t: Vec3Tuple = [-hwOuter, endDropY, z1];
-  const l0b: Vec3Tuple = [-hw, botY0, z0];
-  const r0b: Vec3Tuple = [hw, botY0, z0];
-  const r1b: Vec3Tuple = [hwOuter, botY1, z1];
-  const l1b: Vec3Tuple = [-hwOuter, botY1, z1];
-
-  pushOutwardQuadUv(positions, uvs, l0t, [0, 0], l1t, [0, 1], r1t, [1, 1], r0t, [1, 0], centroid);
-  pushOutwardQuadUv(positions, uvs, l0b, [0, 0], r0b, [1, 0], r1b, [1, 1], l1b, [0, 1], centroid);
-  pushOutwardQuadUv(positions, uvs, r0t, [0, 0], r1t, [1, 0], r1b, [1, 1], r0b, [0, 1], centroid);
-  pushOutwardQuadUv(positions, uvs, l1t, [0, 0], l0t, [1, 0], l0b, [1, 1], l1b, [0, 1], centroid);
-  pushOutwardQuadUv(positions, uvs, l1t, [0, 0], l1b, [0, 1], r1b, [1, 1], r1t, [1, 0], centroid);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.computeVertexNormals();
-  return geo;
+interface BridgeSnowBlanketOptions {
+  readonly halfWidth: number;
+  readonly halfLength: number;
+  readonly apronLength: number;
+  readonly snowThick: number;
+  readonly outerOverhang: number;
+  readonly outerTopRise: number;
+  readonly peakInset: number;
+  readonly shoulderRise: number;
+  readonly flatInnerHalfW: number;
+  readonly evalDeckY: (z: number) => number;
 }
 
 /**
- * Builds a smooth 3D sculpted meandering snowdrift pillow strip running along
- * `side` (`-1` left, `+1` right) on top of a curved bridge deck.
+ * Builds one closed, watertight, non-indexed manifold snow blanket spanning continuously across
+ * the exit apron (`-Z`), curved main bridge span (`[-hl, +hl]`), and entry apron (`+Z`).
+ * Group `0` (`snowDeck`): top riding surface & pillowed shoulders; Group `1` (`snowCap`): side
+ * snow-lip walls, underside, and outer apron end caps.
  */
-function buildSnowDriftStripGeometry(
-  zStart: number,
-  zEnd: number,
-  segments: number,
-  side: -1 | 1,
-  evalDeckY: (z: number) => number,
-  outerX: number,
-  evalInnerX: (z: number) => number,
-  outerH: number,
-  innerH: number,
-  endTaperM = 0,
+function buildBridgeSnowBlanketGeometry(
+  opts: BridgeSnowBlanketOptions,
 ): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const dz = (zEnd - zStart) / segments;
-  const sinkY = -0.04;
-  const evalEndWeight = (z: number): number => {
-    if (endTaperM <= 1e-4) return 1;
-    const dEdge = Math.min(z - zStart, zEnd - z);
-    const t = Math.max(0, Math.min(1, dEdge / endTaperM));
-    return t * t * (3 - 2 * t);
+  const {
+    halfWidth: hw,
+    halfLength: hl,
+    apronLength: apronL,
+    snowThick,
+    outerOverhang,
+    outerTopRise,
+    peakInset,
+    shoulderRise,
+    flatInnerHalfW,
+    evalDeckY,
+  } = opts;
+
+  // 29 stations / 28 segments: 2 exit apron + 24 main span + 2 entry apron
+  const stations: number[] = [];
+  for (let i = 0; i < 2; i++) {
+    stations.push(-hl - apronL + (apronL * i) / 2);
+  }
+  const spanSegs = 24;
+  for (let i = 0; i <= spanSegs; i++) {
+    stations.push(-hl + (hl * 2 * i) / spanSegs);
+  }
+  for (let i = 1; i <= 2; i++) {
+    stations.push(hl + (apronL * i) / 2);
+  }
+
+  const rings: Vec3Tuple[][] = [];
+  const ringTopUs: number[][] = [];
+  const ringVs: number[] = [];
+
+  for (let s = 0; s < stations.length; s++) {
+    const z = stations[s]!;
+    const absZ = Math.abs(z);
+    const apronT = absZ > hl ? clamp01((absZ - hl) / apronL) : 0;
+    const oneMinusA = 1 - apronT;
+    const deckY = apronT > 0 ? -SNOW_BRIDGE_APRON_DROP_M * apronT : evalDeckY(z);
+    const halfSpanW = hw + SNOW_BRIDGE_APRON_FLARE_M * apronT;
+    const xOuter = halfSpanW + outerOverhang * oneMinusA;
+    const yOuterTop = deckY + outerTopRise * oneMinusA;
+    const yShoulder = deckY + shoulderRise * oneMinusA;
+    const xPeak = halfSpanW - peakInset;
+
+    const maxInnerX = Math.max(2.05, xPeak - 0.15);
+    const waveL = 0.14 * Math.sin(z * 0.36 + 1.1) + 0.06 * Math.cos(z * 0.78 - 0.5);
+    const waveR = 0.14 * Math.sin(z * 0.34 - 0.8) + 0.06 * Math.cos(z * 0.74 + 0.9);
+    const spanInnerL = Math.max(2.05, Math.min(maxInnerX, flatInnerHalfW + waveL));
+    const spanInnerR = Math.max(2.05, Math.min(maxInnerX, flatInnerHalfW + waveR));
+    const xInnerL = -(spanInnerL + (maxInnerX - spanInnerL) * apronT);
+    const xInnerR = spanInnerR + (maxInnerX - spanInnerR) * apronT;
+
+    const scallopL = (0.015 + 0.025 * (0.5 + 0.5 * Math.sin(z * 0.65 + 0.4))) * oneMinusA;
+    const scallopR = (0.015 + 0.025 * (0.5 + 0.5 * Math.sin(z * 0.65 + 1.3))) * oneMinusA;
+    const yBotBase = deckY - snowThick - 0.24 * apronT;
+
+    // Clockwise in XY viewed from +Z so quad (a0, b0, b1, a1) with z1 > z0 yields outward CCW normals
+    const ring: Vec3Tuple[] = [
+      [-xOuter, yOuterTop, z], // P0 top-left outer
+      [-xPeak, yShoulder, z], // P1 top-left shoulder
+      [xInnerL, deckY, z], // P2 left corridor edge
+      [0, deckY, z], // P3 centerline
+      [xInnerR, deckY, z], // P4 right corridor edge
+      [xPeak, yShoulder, z], // P5 top-right shoulder
+      [xOuter, yOuterTop, z], // P6 top-right outer
+      [xOuter, yBotBase - scallopR, z], // P7 bottom-right outer
+      [-xOuter, yBotBase - scallopL, z], // P8 bottom-left outer
+    ];
+    rings.push(ring);
+
+    const inv2Outer = 1 / Math.max(1e-4, 2 * xOuter);
+    const topUs: number[] = [];
+    for (let k = 0; k <= 6; k++) {
+      topUs.push(clamp01((ring[k]![0] + xOuter) * inv2Outer));
+    }
+    ringTopUs.push(topUs);
+
+    // Smoothly ping-ponging longitudinal v every 4 segments (period = 8)
+    const phase = s % 8;
+    ringVs.push(phase <= 4 ? phase / 4 : (8 - phase) / 4);
+  }
+
+  const topPositions: number[] = [];
+  const topUvs: number[] = [];
+  const sidePositions: number[] = [];
+  const sideUvs: number[] = [];
+
+  const pushTri = (
+    posArr: number[],
+    uvArr: number[],
+    a: Vec3Tuple,
+    ua: number,
+    va: number,
+    b: Vec3Tuple,
+    ub: number,
+    vb: number,
+    c: Vec3Tuple,
+    uc: number,
+    vc: number,
+  ): void => {
+    posArr.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    uvArr.push(ua, va, ub, vb, uc, vc);
   };
 
-  for (let i = 0; i < segments; i++) {
-    const z0 = zStart + i * dz;
-    const z1 = z0 + dz;
-    const zm = 0.5 * (z0 + z1);
-    const y0 = evalDeckY(z0);
-    const y1 = evalDeckY(z1);
-    const ew0 = evalEndWeight(z0);
-    const ew1 = evalEndWeight(z1);
-    const rawIx0 = evalInnerX(z0);
-    const rawIx1 = evalInnerX(z1);
-    const ix0 = outerX + (rawIx0 - outerX) * (0.18 + 0.82 * ew0);
-    const ix1 = outerX + (rawIx1 - outerX) * (0.18 + 0.82 * ew1);
-    const oh0 = outerH * (0.15 + 0.85 * ew0);
-    const oh1 = outerH * (0.15 + 0.85 * ew1);
-    const ih0 = innerH * ew0;
-    const ih1 = innerH * ew1;
-    const v0 = i / segments;
-    const v1 = (i + 1) / segments;
+  const pushStripQuad = (
+    posArr: number[],
+    uvArr: number[],
+    a0: Vec3Tuple,
+    uA0: number,
+    vA0: number,
+    a1: Vec3Tuple,
+    uA1: number,
+    vA1: number,
+    b1: Vec3Tuple,
+    uB1: number,
+    vB1: number,
+    b0: Vec3Tuple,
+    uB0: number,
+    vB0: number,
+  ): void => {
+    // (a0, b0, b1) + (a0, b1, a1) produces outward CCW winding when z_b > z_a
+    pushTri(posArr, uvArr, a0, uA0, vA0, b0, uB0, vB0, b1, uB1, vB1);
+    pushTri(posArr, uvArr, a0, uA0, vA0, b1, uB1, vB1, a1, uA1, vA1);
+  };
 
-    const o0t: Vec3Tuple = [outerX, y0 + oh0, z0];
-    const o1t: Vec3Tuple = [outerX, y1 + oh1, z1];
-    const i0t: Vec3Tuple = [ix0, y0 + ih0, z0];
-    const i1t: Vec3Tuple = [ix1, y1 + ih1, z1];
-    const o0b: Vec3Tuple = [outerX, y0 + sinkY, z0];
-    const o1b: Vec3Tuple = [outerX, y1 + sinkY, z1];
-    const i0b: Vec3Tuple = [ix0, y0 + sinkY, z0];
-    const i1b: Vec3Tuple = [ix1, y1 + sinkY, z1];
+  const segCount = rings.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const rA = rings[i]!;
+    const rB = rings[i + 1]!;
+    const usA = ringTopUs[i]!;
+    const usB = ringTopUs[i + 1]!;
+    const vA = ringVs[i]!;
+    const vB = ringVs[i + 1]!;
 
-    const midInnerX = 0.5 * (ix0 + ix1);
-    const centroid: Vec3Tuple = [
-      0.5 * (outerX + midInnerX),
-      0.5 * (y0 + y1) - 0.35,
-      zm,
-    ];
-
-    // Top pillow slope (outer crest -> feathered inner edge)
-    pushOutwardQuadUv(positions, uvs, o0t, [0, v0], o1t, [0, v1], i1t, [1, v1], i0t, [1, v0], centroid);
-    // Outer vertical rim tucked against guardrail / plank edge
-    pushOutwardQuadUv(positions, uvs, o0b, [0, v0], o1b, [0, v1], o1t, [1, v1], o0t, [1, v0], centroid);
-    // Inner feathered edge lip down to deck surface
-    pushOutwardQuadUv(positions, uvs, i0t, [0, v0], i1t, [0, v1], i1b, [1, v1], i0b, [1, v0], centroid);
-
-    if (i === 0) {
-      const capCentroid: Vec3Tuple = [0.5 * (outerX + ix0), y0 + 0.04, z0 + 0.35];
-      pushOutwardQuadUv(positions, uvs, o0b, [0, 0], o0t, [0, 1], i0t, [1, 1], i0b, [1, 0], capCentroid);
+    // Group 0: Top riding surface (P0->P1 .. P5->P6) mapped to snowDeck
+    for (let k = 0; k < 6; k++) {
+      pushStripQuad(
+        topPositions,
+        topUvs,
+        rA[k]!,
+        usA[k]!,
+        vA,
+        rA[k + 1]!,
+        usA[k + 1]!,
+        vA,
+        rB[k + 1]!,
+        usB[k + 1]!,
+        vB,
+        rB[k]!,
+        usB[k]!,
+        vB,
+      );
     }
-    if (i === segments - 1) {
-      const capCentroid: Vec3Tuple = [0.5 * (outerX + ix1), y1 + 0.04, z1 - 0.35];
-      pushOutwardQuadUv(positions, uvs, o1b, [0, 0], i1b, [1, 0], i1t, [1, 1], o1t, [0, 1], capCentroid);
-    }
+
+    // Group 1: Right snow lip wall (P6->P7), bottom (P7->P8), left snow lip wall (P8->P0) -> snowCap
+    pushStripQuad(sidePositions, sideUvs, rA[6]!, vA, 0.95, rA[7]!, vA, 0.08, rB[7]!, vB, 0.08, rB[6]!, vB, 0.95);
+    pushStripQuad(sidePositions, sideUvs, rA[7]!, 1, 0.05, rA[8]!, 0, 0.05, rB[8]!, 0, 0.05, rB[7]!, 1, 0.05);
+    pushStripQuad(sidePositions, sideUvs, rA[8]!, vA, 0.08, rA[0]!, vA, 0.95, rB[0]!, vB, 0.95, rB[8]!, vB, 0.08);
   }
-  void side;
+
+  // Watertight end caps at outer apron tips (-Z and +Z) mapped to snowCap
+  const ringCount = 9;
+  const firstRing = rings[0]!;
+  let minCy = 0;
+  for (let k = 0; k < ringCount; k++) minCy += firstRing[k]![1];
+  const minCenter: Vec3Tuple = [0, minCy / ringCount, firstRing[0]![2]];
+  for (let k = 0; k < ringCount; k++) {
+    const p0 = firstRing[k]!;
+    const p1 = firstRing[(k + 1) % ringCount]!;
+    // Outward normal -Z for clockwise-from-+Z ring
+    pushTri(sidePositions, sideUvs, minCenter, 0.5, 0.5, p0, 0.25, 0.5, p1, 0.75, 0.5);
+  }
+
+  const lastRing = rings[rings.length - 1]!;
+  let maxCy = 0;
+  for (let k = 0; k < ringCount; k++) maxCy += lastRing[k]![1];
+  const maxCenter: Vec3Tuple = [0, maxCy / ringCount, lastRing[0]![2]];
+  for (let k = 0; k < ringCount; k++) {
+    const p0 = lastRing[k]!;
+    const p1 = lastRing[(k + 1) % ringCount]!;
+    // Outward normal +Z for clockwise-from-+Z ring
+    pushTri(sidePositions, sideUvs, maxCenter, 0.5, 0.5, p1, 0.75, 0.5, p0, 0.25, 0.5);
+  }
+
+  const group0Verts = topPositions.length / 3;
+  const group1Verts = sidePositions.length / 3;
+  const positions = new Float32Array((group0Verts + group1Verts) * 3);
+  const uvs = new Float32Array((group0Verts + group1Verts) * 2);
+  positions.set(topPositions, 0);
+  positions.set(sidePositions, topPositions.length);
+  uvs.set(topUvs, 0);
+  uvs.set(sideUvs, topUvs.length);
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
+  geo.addGroup(0, group0Verts, 0);
+  geo.addGroup(group0Verts, group1Verts, 1);
   return geo;
 }
 
@@ -884,23 +1014,31 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
 
   const parts: TexturedGeometryPart<SnowBridgeTileName>[] = [];
 
-  // 1. Flush entry (+Z) and exit (-Z) snow aprons matching Jolt convex hull & evaluateDeckSurfaceAt
+  // 1. Continuous watertight 3D snow blanket across exit apron, main span, and entry apron
+  const snowThick = 0.15;
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, 1),
-    tz: hl,
-    tile: 'snowCap',
-  });
-  parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, -1),
-    tz: -hl,
-    tile: 'snowCap',
+    geometry: buildBridgeSnowBlanketGeometry({
+      halfWidth: hw,
+      halfLength: hl,
+      apronLength: SNOW_BRIDGE_APRON_LENGTH_M,
+      snowThick,
+      outerOverhang: 0.04,
+      outerTopRise: 0.05,
+      peakInset: 0.22,
+      shoulderRise: 0.11,
+      flatInnerHalfW: 2.22,
+      evalDeckY,
+    }),
+    tile: 'snowDeck',
+    groupTiles: { 0: 'snowDeck', 1: 'snowCap' },
   });
 
-  // 2. 28 individual transverse sagging wooden planks + twin dark-timber underside stringers
+  // 2. 28 individual transverse sagging wooden planks seated beneath the snow layer + dark stringers
   const plankCount = 28;
   const plankStep = l / plankCount;
   const plankThick = 0.28;
   const plankHalfThick = plankThick * 0.5;
+  const plankCenterDrop = snowThick + plankHalfThick;
   for (let i = 0; i < plankCount; i++) {
     const z0 = -hl + i * plankStep;
     const z1 = z0 + plankStep;
@@ -908,38 +1046,15 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
     const y0 = evalDeckY(z0);
     const y1 = evalDeckY(z1);
     const ym = 0.5 * (y0 + y1);
-    const segLen = Math.hypot(plankStep, y1 - y0) * 0.84;
+    const segLen = Math.hypot(plankStep, y1 - y0) * 0.86;
     const rx = Math.atan2(y0 - y1, plankStep);
     parts.push({
       geometry: new THREE.BoxGeometry(w, plankThick, segLen),
-      ty: ym - plankHalfThick * Math.cos(rx),
-      tz: zm - plankHalfThick * Math.sin(rx),
+      ty: ym - plankCenterDrop * Math.cos(rx),
+      tz: zm - plankCenterDrop * Math.sin(rx),
       rx,
       tile: 'timber',
       groupTiles: { 2: 'suspensionDeck', 3: 'darkTimber' },
-    });
-  }
-
-  // Subtle 3D sculpted snowdrift fillets tucked strictly along both outer rail edges
-  for (const side of [-1, 1] as const) {
-    parts.push({
-      geometry: buildSnowDriftStripGeometry(
-        -portalZ + 0.35,
-        portalZ - 0.35,
-        16,
-        side,
-        evalDeckY,
-        side * (hw - 0.04),
-        (z) => {
-          const driftW =
-            0.40 + 0.09 * Math.sin(z * 0.38 + side * 1.45) + 0.05 * Math.cos(z * 0.82 - side * 0.6);
-          return side * (hw - driftW);
-        },
-        0.085,
-        0.008,
-        1.6,
-      ),
-      tile: 'snowCap',
     });
   }
 
@@ -948,8 +1063,8 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
   for (let i = 0; i < stringerSegs; i++) {
     const z0 = -hl + i * strDz;
     const z1 = z0 + strDz;
-    const y0 = evalDeckY(z0) - 0.38;
-    const y1 = evalDeckY(z1) - 0.38;
+    const y0 = evalDeckY(z0) - 0.53;
+    const y1 = evalDeckY(z1) - 0.53;
     for (const side of [-1, 1] as const) {
       parts.push({
         geometry: buildBoxBetween(
@@ -968,20 +1083,20 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
     const pz = dir * portalZ;
     pushSnowGablePortalParts(parts, hw, pz, 'suspension', dir);
 
-    // Clean proud cedar threshold sill beam bridging portal line to snow apron (zero snow gap)
+    // Clean proud cedar threshold sill beam bridging portal line beneath continuous snow blanket (zero gap)
     parts.push({
       geometry: new THREE.BoxGeometry(w + 0.16, 0.24, 0.84),
-      ty: -0.075,
+      ty: -0.27,
       tz: dir * (hl - 0.46),
       tile: 'timber',
       groupTiles: { 2: 'timber', 3: 'darkTimber' },
     });
 
-    // Concealed stone footing ledge cleanly beneath planks & stringers so zero clipping through deck
+    // Concealed stone footing ledge under portal threshold buried beneath lowered planks & sill beam
     parts.push({
       geometry: new THREE.BoxGeometry(w + 1.2, 2.2, 1.9),
-      ty: -1.52,
-      tz: pz + dir * 0.45,
+      ty: -1.65,
+      tz: pz + dir * 0.55,
       tile: 'stone',
       groupTiles: { 2: 'snowCap' },
     });
@@ -1068,9 +1183,9 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
         geometry: buildCylindricalSegment([rx, dy0 + 1.08, z0], [rx, dy1 + 1.08, z1], 0.058, 6),
         tile: 'rope',
       });
-      // Deck-edge lower rope
+      // Deck-edge lower rope (clears the pillowed snowbank shoulder cleanly)
       parts.push({
-        geometry: buildCylindricalSegment([rx, dy0 + 0.14, z0], [rx, dy1 + 0.14, z1], 0.048, 5),
+        geometry: buildCylindricalSegment([rx, dy0 + 0.17, z0], [rx, dy1 + 0.17, z1], 0.048, 5),
         tile: 'rope',
       });
     }
@@ -1080,7 +1195,7 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
     for (let h = 1; h < hangerCount; h++) {
       const hz = -zSpanEnd + (zSpanEnd * 2 * h) / hangerCount;
       const topY = evalCableY(hz);
-      const botY = evalDeckY(hz) + 0.14;
+      const botY = evalDeckY(hz) + 0.17;
       if (topY > botY + 0.35) {
         parts.push({
           geometry: buildCylindricalSegment([rx, topY, hz], [rx, botY, hz], 0.042, 5),
@@ -1095,8 +1210,8 @@ export function buildSuspensionBridgeGeometry(): THREE.BufferGeometry {
     for (let b = 0; b < xBays; b++) {
       const z0 = -zSpanEnd + b * xDz;
       const z1 = z0 + xDz;
-      const y0Lo = evalDeckY(z0) + 0.14;
-      const y1Lo = evalDeckY(z1) + 0.14;
+      const y0Lo = evalDeckY(z0) + 0.17;
+      const y1Lo = evalDeckY(z1) + 0.17;
       const y0Hi = evalDeckY(z0) + 1.08;
       const y1Hi = evalDeckY(z1) + 1.08;
       parts.push({
@@ -1243,23 +1358,31 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
 
   const parts: TexturedGeometryPart<SnowBridgeTileName>[] = [];
 
-  // 1. Flush entry (+Z) and exit (-Z) snow aprons matching Jolt convex hull & evaluateDeckSurfaceAt
+  // 1. Continuous watertight 3D snow blanket across exit apron, main span, and entry apron
+  const snowThick = 0.14;
   parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, 1),
-    tz: hl,
-    tile: 'snowCap',
-  });
-  parts.push({
-    geometry: buildApronWedgeGeometry(w, SNOW_BRIDGE_APRON_LENGTH_M, -SNOW_BRIDGE_APRON_DROP_M, -1),
-    tz: -hl,
-    tile: 'snowCap',
+    geometry: buildBridgeSnowBlanketGeometry({
+      halfWidth: hw,
+      halfLength: hl,
+      apronLength: SNOW_BRIDGE_APRON_LENGTH_M,
+      snowThick,
+      outerOverhang: 0.03,
+      outerTopRise: 0.025,
+      peakInset: 0.26,
+      shoulderRise: 0.105,
+      flatInnerHalfW: 2.25,
+      evalDeckY,
+    }),
+    tile: 'snowDeck',
+    groupTiles: { 0: 'snowDeck', 1: 'snowCap' },
   });
 
-  // 2. Smooth 16-segment curved camelback deck slab + side stringers + cross-joists
+  // 2. Smooth 16-segment curved timber deck slab seated beneath snow layer + side stringers + cross-joists
   const deckSegs = 16;
   const dDz = l / deckSegs;
-  const deckThick = 0.44;
+  const deckThick = 0.34;
   const deckHalfT = deckThick * 0.5;
+  const deckCenterDrop = snowThick + deckHalfT;
   for (let i = 0; i < deckSegs; i++) {
     const z0 = -hl + i * dDz;
     const z1 = z0 + dDz;
@@ -1274,19 +1397,19 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
 
     parts.push({
       geometry: new THREE.BoxGeometry(w, deckThick, segLen),
-      ty: ym - deckHalfT * cosRx,
-      tz: zm - deckHalfT * sinRx,
+      ty: ym - deckCenterDrop * cosRx,
+      tz: zm - deckCenterDrop * sinRx,
       rx,
       tile: 'timber',
-      groupTiles: { 2: 'snowDeck', 3: 'darkTimber' },
+      groupTiles: { 2: 'timber', 3: 'darkTimber' },
     });
 
     for (const side of [-1, 1] as const) {
       parts.push({
-        geometry: new THREE.BoxGeometry(0.42, 0.52, segLen),
+        geometry: new THREE.BoxGeometry(0.42, 0.46, segLen),
         tx: side * (hw - 0.21),
-        ty: ym - 0.46 * cosRx,
-        tz: zm - 0.46 * sinRx,
+        ty: ym - 0.37 * cosRx,
+        tz: zm - 0.37 * sinRx,
         rx,
         tile: 'timber',
       });
@@ -1297,7 +1420,7 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
   for (let z = -hl + 2.0; z <= hl - 2.0; z += 4.0) {
     parts.push({
       geometry: new THREE.BoxGeometry(w + 0.65, 0.24, 0.26),
-      ty: evalDeckY(z) - 0.42,
+      ty: evalDeckY(z) - 0.46,
       tz: z,
       tile: 'darkTimber',
     });
@@ -1387,9 +1510,9 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
       const y0 = evalDeckY(z0);
       const y1 = evalDeckY(z1);
 
-      // Curb rail
+      // Curb rail (bottom at y0 + 0.04 clears outer snow blanket lip at y0 + 0.025)
       parts.push({
-        geometry: buildBoxBetween([rx, y0 + 0.12, z0], [rx, y1 + 0.12, z1], 0.24, 0.22),
+        geometry: buildBoxBetween([rx, y0 + 0.15, z0], [rx, y1 + 0.15, z1], 0.24, 0.22),
         tile: 'timber',
       });
       // Mid horizontal rail
@@ -1407,25 +1530,6 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
         tile: 'snowCap',
       });
     }
-
-    // Subtle 3D snowbank fillet tucked along the inside curb base of each guardrail
-    parts.push({
-      geometry: buildSnowDriftStripGeometry(
-        -railSpanHalf,
-        railSpanHalf,
-        16,
-        side,
-        evalDeckY,
-        side * (hw - 0.20),
-        (z) => {
-          const wFillet = 0.56 + 0.08 * Math.sin(z * 0.42 + side * 1.1);
-          return side * (hw - 0.20 - wFillet);
-        },
-        0.09,
-        0.015,
-      ),
-      tile: 'snowCap',
-    });
 
     // Sturdy balusters every ~2.25 m with white snow caps
     const postCount = 14;
@@ -1457,11 +1561,11 @@ export function buildTimberArchBridgeGeometry(): THREE.BufferGeometry {
     const pz = dir * portalZ;
     pushSnowGablePortalParts(parts, hw, pz, 'arch', dir);
 
-    // Upper abutment wall directly beneath deck & portal plinth (|z| in [13.9, 16.3], top flush under deck slab)
+    // Upper abutment wall directly beneath lowered timber deck & portal plinth (|z| in [13.9, 16.3], top flush at -0.48)
     parts.push({
       geometry: buildBatteredGranitePierGeometry(
         pierW,
-        -0.44,
+        -0.48,
         -2.25,
         dir * 13.9,
         dir * 13.9,
@@ -1534,7 +1638,7 @@ export function createSnowBridgeAssets(
     'SnowBridgeAtlasTex',
     [130, 140, 152, 255],
   );
-  const toonMaterial = createTexturedToonMaterial(
+  const toonMaterial = createSnowBridgeToonMaterial(
     gfx,
     atlasTexture,
     materials.gradientMap,

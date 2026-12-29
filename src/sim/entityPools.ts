@@ -1170,6 +1170,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
   readonly rightPosY: Float32Array;
   readonly yawRad: Float32Array;
   readonly halfWidth: Float32Array;
+  readonly tiltRad: Float32Array;
   readonly colorCode: Uint8Array;
   readonly markerStyle: Uint8Array;
   readonly passed: Uint8Array;
@@ -1201,6 +1202,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.rightPosY = new Float32Array(capacity);
     this.yawRad = new Float32Array(capacity);
     this.halfWidth = new Float32Array(capacity);
+    this.tiltRad = new Float32Array(capacity);
     this.colorCode = new Uint8Array(capacity);
     this.markerStyle = new Uint8Array(capacity);
     this.passed = new Uint8Array(capacity);
@@ -1222,7 +1224,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
       numeric: [
         this.segmentIds, this.posX, this.posY, this.posZ,
         this.leftPosY, this.rightPosY,
-        this.yawRad, this.halfWidth, this.colorCode, this.markerStyle, this.passed,
+        this.yawRad, this.halfWidth, this.tiltRad, this.colorCode, this.markerStyle, this.passed,
         this.prevLeftBendX, this.prevLeftBendZ, this.leftBendX, this.leftBendZ,
         this.prevRightBendX, this.prevRightBendZ, this.rightBendX, this.rightBendZ,
         this.leftBendVelX, this.leftBendVelZ, this.rightBendVelX, this.rightBendVelZ,
@@ -1242,6 +1244,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
     leftPosY = posY,
     rightPosY = posY,
     markerStyle = 0,
+    tiltRad = 0,
   ): number {
     if (this.count >= this.capacity) return -1;
     const i = this.count++;
@@ -1253,6 +1256,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.rightPosY[i] = rightPosY;
     this.yawRad[i] = yawRad;
     this.halfWidth[i] = halfWidth;
+    this.tiltRad[i] = tiltRad;
     this.colorCode[i] = colorCode;
     this.markerStyle[i] = markerStyle;
     this.passed[i] = 0;

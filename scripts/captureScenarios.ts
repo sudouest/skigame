@@ -1702,7 +1702,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     group: 'terrain',
     title: 'SideSpur Pocket Branch Entrance',
     description:
-      'Approach view to a convergent right-side pocket spur on Sunny Blue Run verifying the entrance beacon (wooden hanging lantern post + angled pennants + curved gift breadcrumbs), flush split blend with zero height crease, and pine-tree island ahead.',
+      'Approach view to a convergent right-side pocket spur on Sunny Blue Run verifying the flush split blend with zero height crease, third-aligned banked gates, weaving presents, and pine-tree island ahead.',
     seed: 1042,
     gameMode: 'endless',
     startStageId: 'sunny-blue',
@@ -1723,7 +1723,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     group: 'terrain',
     title: 'SideSpur Convergent Loop Overview',
     description:
-      'Elevated overview framing the main Sunny Blue run, distinct pine-tree island separating the main trail and convergent pocket spur, crisp entrance beacon/pennants, sunken powder gully slalom/gift ribbon, and flush split/rejoin blend.',
+      'Elevated overview framing the main Sunny Blue run, distinct pine-tree island separating the main trail and convergent pocket spur, sunken powder gully slalom/gift ribbon, and flush split/rejoin blend.',
     seed: 1042,
     gameMode: 'endless',
     startStageId: 'sunny-blue',

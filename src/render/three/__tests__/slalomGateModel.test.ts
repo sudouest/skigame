@@ -23,6 +23,7 @@ import {
   SLALOM_POLE_BASE_Y,
   SLALOM_POLE_HINGE_Y,
   SLALOM_POLE_MAX_BEND_RAD,
+  SLALOM_POLE_OUTWARD_LEAN_RAD,
   SLALOM_POLE_TOP_Y,
   type SlalomGateTileName,
 } from '../models/slalomGateModel';
@@ -688,5 +689,115 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
     expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
     expect(stats.activeTextures + stats.cachedTextures).toBe(0);
+  });
+
+  it('renders banked left/right-third gate poles strictly parallel and tilted inward across halfpipes and side spurs with matching outlines and 0 GPU leaks', () => {
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({
+      seed: 1042,
+      startStageId: 'sunny-blue',
+      gameMode: 'endless',
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+    const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });
+
+    const lean = SLALOM_POLE_OUTWARD_LEAN_RAD;
+    const localPoleAxis = new THREE.Vector3(-Math.sin(lean), Math.cos(lean), 0);
+    const matL = new THREE.Matrix4();
+    const matR = new THREE.Matrix4();
+    const outMatL = new THREE.Matrix4();
+    const outMatR = new THREE.Matrix4();
+    const rotMat = new THREE.Matrix4();
+    const axisL = new THREE.Vector3();
+    const axisR = new THREE.Vector3();
+    const expectedAxis = new THREE.Vector3();
+
+    const configs = [
+      { label: 'halfpipe', seed: 1042, terrainExperiment: { kind: 'halfpipe' as const } },
+      {
+        label: 'powderGully',
+        seed: 1042,
+        terrainExperiment: { kind: 'sideSpur' as const, spurTheme: 'powderGully' as const, sideSign: 1 as const },
+      },
+      {
+        label: 'treeHalfpipe',
+        seed: 3141,
+        terrainExperiment: { kind: 'sideSpur' as const, spurTheme: 'treeHalfpipe' as const, sideSign: 1 as const },
+      },
+    ];
+
+    let sawBankedGate = false;
+    let sawUprightGate = false;
+
+    for (const cfg of configs) {
+      sim.reset(cfg.seed, 'skier_fox', {
+        gameMode: 'endless',
+        startStageId: 'sunny-blue',
+        forkMode: 'lock',
+        progressiveDifficulty: false,
+        terrainExperiment: cfg.terrainExperiment,
+      });
+      renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+
+      const pool = renderer.scene.getObjectByName('SlalomPolePool') as THREE.InstancedMesh;
+      const outlinePool = renderer.scene.getObjectByName('SlalomPolePool_Outline') as THREE.InstancedMesh;
+      const gates = sim.getState().entities.slalomGates;
+      let dstPair = 0;
+
+      for (let i = 0; i < gates.count; i++) {
+        if (gates.markerStyle[i] === 1) continue;
+        const idxL = dstPair * 2;
+        const idxR = idxL + 1;
+        dstPair++;
+
+        pool.getMatrixAt(idxL, matL);
+        pool.getMatrixAt(idxR, matR);
+        outlinePool.getMatrixAt(idxL, outMatL);
+        outlinePool.getMatrixAt(idxR, outMatR);
+        expect(outMatL.elements).toEqual(matL.elements);
+        expect(outMatR.elements).toEqual(matR.elements);
+
+        rotMat.extractRotation(matL);
+        axisL.copy(localPoleAxis).applyMatrix4(rotMat).normalize();
+        rotMat.extractRotation(matR);
+        axisR.copy(localPoleAxis).applyMatrix4(rotMat).normalize();
+
+        const yaw = gates.yawRad[i]!;
+        const tiltRad = gates.tiltRad[i]!;
+        const rightX = Math.cos(yaw);
+        const rightZ = -Math.sin(yaw);
+
+        if (Math.abs(tiltRad) > 1e-4) {
+          sawBankedGate = true;
+          expect(axisL.dot(axisR), `${cfg.label} gate#${i} parallel`).toBeGreaterThan(0.9999);
+          expectedAxis
+            .set(-Math.sin(tiltRad) * rightX, Math.cos(tiltRad), -Math.sin(tiltRad) * rightZ)
+            .normalize();
+          expect(axisL.dot(expectedAxis), `${cfg.label} gate#${i} left axis`).toBeGreaterThan(0.9999);
+          expect(axisR.dot(expectedAxis), `${cfg.label} gate#${i} right axis`).toBeGreaterThan(0.9999);
+          // Positive tiltRad leans inward (-right) on right third; negative leans inward (+right) on left third
+          const inwardDot = axisL.x * rightX + axisL.z * rightZ;
+          expect(Math.sign(inwardDot), `${cfg.label} gate#${i} inward lean`).toBe(-Math.sign(tiltRad));
+        } else {
+          sawUprightGate = true;
+          expectedAxis
+            .set(-Math.sin(lean) * rightX, Math.cos(lean), -Math.sin(lean) * rightZ)
+            .normalize();
+          expect(axisL.dot(expectedAxis), `${cfg.label} gate#${i} default left splay`).toBeGreaterThan(0.9999);
+          expectedAxis
+            .set(Math.sin(lean) * rightX, Math.cos(lean), Math.sin(lean) * rightZ)
+            .normalize();
+          expect(axisR.dot(expectedAxis), `${cfg.label} gate#${i} default right splay`).toBeGreaterThan(0.9999);
+        }
+      }
+      expect(dstPair).toBeGreaterThan(0);
+    }
+
+    expect(sawBankedGate).toBe(true);
+    expect(sawUprightGate).toBe(true);
+    expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
+    renderer.dispose();
+    sim.dispose();
   });
 });

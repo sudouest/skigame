@@ -1871,6 +1871,7 @@ function computePersonaControl(
 
   // 2. Crevasse bridge deck & jump ramp alignment guard (active segment only so unpruned sibling forks cannot pull sideways)
   let crevasseLocked = false;
+  let isCrevasseJump = false;
   let approachingCrevasseJump = false;
   let approachingCrevasseBridge = false;
   const crev = activeSeg.crevasseCutout;
@@ -1883,14 +1884,20 @@ function computePersonaControl(
     const lockWindow = halfSpan + Math.max(36, obs.speed * 1.45);
     if (ahead >= -halfSpan - 6 && ahead <= leadWindow) {
       if (Number.isFinite(crev.jumpX)) {
-        // Never brake inside the final 48 m launch approach to a jump crevasse — keep full launch speed!
-        // Only trim blazing >36 m/s speed well upstream (>48 m) so Jackalope stays planted on snow to align.
-        approachingCrevasseJump = ahead <= halfSpan + 48;
+        isCrevasseJump = true;
+        // Never brake slow skiers on a crevasse jump approach — keep full launch speed!
+        // Trim blazing >36 m/s speed upstream (>48 m, or >28 m when off-axis >1.8 m) so Jackalope stays planted on snow to align.
+        const offAxisJump = Math.abs(obs.x - crev.jumpX) > 1.8;
+        approachingCrevasseJump =
+          ahead <= halfSpan + 48 && !(ahead > halfSpan + 28 && obs.speed > 36.0 && offAxisJump);
         if (profile.id !== 'novice') {
           targetX = crev.jumpX;
           suppressTacticalDetours = true;
           crevasseLocked = ahead <= lockWindow;
-          if (ahead > halfSpan + 48 && obs.speed > 36.0) {
+          if (
+            obs.speed > 36.0 &&
+            (ahead > halfSpan + 48 || (ahead > halfSpan + 28 && offAxisJump))
+          ) {
             approachingCrevasseBridge = true;
           }
         }
@@ -2307,14 +2314,22 @@ function computePersonaControl(
     steerNoise = scratch.noiseCurrent;
   }
 
-  // 7. PD heading control (matches soak50km.test.ts sign convention; caps extreme maxYaw at >34 m/s without starving lateral tracking on bridges/ramps)
+  // 7. PD heading control (matches soak50km.test.ts sign convention; caps extreme maxYaw at >34 m/s so fast skiers don't overshoot jump ramps without starving bridge recovery)
   const downhillYaw = Math.atan2(-fwdX, -fwdZ);
   const latErr = targetX - obs.x;
   const maxYaw =
-    profile.hazardAvoidanceStrength >= 0.8 && obs.speed > 34 && !crevasseLocked
-      ? Math.min(profile.maxYawOffsetRad, 0.44)
+    profile.hazardAvoidanceStrength >= 0.8 && obs.speed > 34
+      ? isCrevasseJump
+        ? Math.min(profile.maxYawOffsetRad, 0.34)
+        : !crevasseLocked
+          ? Math.min(profile.maxYawOffsetRad, 0.44)
+          : profile.maxYawOffsetRad
       : profile.maxYawOffsetRad;
-  const effectiveLatGain = crevasseLocked ? profile.latGain * 1.35 : profile.latGain;
+  const effectiveLatGain = crevasseLocked
+    ? isCrevasseJump && obs.speed > 34
+      ? profile.latGain
+      : profile.latGain * 1.35
+    : profile.latGain;
   // Right offset (+latErr) requires clockwise (-yaw) relative to downhillYaw
   const desiredYaw =
     !obs.grounded && profile.hazardAvoidanceStrength >= 0.8
@@ -2334,6 +2349,7 @@ function computePersonaControl(
     !approachingCrevasseJump &&
     profile.hazardAvoidanceStrength >= 0.8 &&
     ((lookHalfW < 11.8 && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
+      (approachingFork && obs.speed > profile.brakeSpeedThresholdMps && Math.abs(latErr) > 3.0) ||
       (obs.speed > profile.brakeSpeedThresholdMps &&
         (Math.abs(headingErr) > profile.brakeHeadingThresholdRad ||
           (lookHalfW < 11.5 && Math.abs(latErr) > 3.2) ||

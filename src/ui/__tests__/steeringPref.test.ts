@@ -256,7 +256,7 @@ function createMockGestureTarget() {
 }
 
 describe('AutoTiltController', () => {
-  it('retries on touchend when initial swipe pointerup loses user gesture without saving standard', async () => {
+  it('retries on touchend when initial open-book gesture loses user gesture without saving standard', async () => {
     const gestureTarget = createMockGestureTarget();
     let tiltEnabled = false;
     let tiltStatus: TiltControlStatus = 'inactive';

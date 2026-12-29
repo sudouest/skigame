@@ -2014,116 +2014,59 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(shadowNormIdx).toBeGreaterThan(defNormIdx);
     expect(shadowBiasUseIdx).toBeGreaterThan(shadowNormIdx);
 
-    // Fragment morph-band seam blending + high-craft storybook cel snow v15 shading + 4-tap PCF + 64x64 noise LUT + mediump FP16 math + piste-path pruning + triplanar cliffs + elevation-aware snow-collared rock-to-ice crevasse walls + zero legacy dFdx faceting
-    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v15');
+    // Fragment lean storybook cel snow v16 shading + 4-tap PCF + mipmapped 256x256 TerrainDetailTex256 + compact ToonMaterial + single-LOD clipmap sampling + biplanar cliffs/crevasse ice
+    expect(mats.terrainMaterial.customProgramCacheKey()).toBe('terrain-cdlod-snow-toon-v16');
     expect(expandedFrag).toContain('#define getShadow _threeGetShadow');
     expect(expandedFrag).toContain('#undef getShadow');
     expect(expandedFrag).toContain('vec2 texelPos = shadowCoord.xy * shadowMapSize - 0.5;');
     expect(expandedFrag).toContain('shadow = mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );');
-    expect(expandedFrag).toContain('uniform mediump sampler2D uNoiseLutTex;');
-    expect(expandedFrag).toContain('texelFetch(uNoiseLutTex, ivec2(i) & 63, 0)');
+    expect(expandedFrag).toContain('uniform mediump sampler2D uDetailTex;');
+    expect(expandedFrag).not.toContain('uNoiseLutTex');
     expect(expandedFrag).not.toContain('float terrainHash21(');
-    expect(expandedFrag).toContain('mediump float terrainNoiseVal(vec2 uv)');
-    expect(expandedFrag).toContain('mediump vec3 terrainNoiseGrad(vec2 uv)');
+    expect(expandedFrag).toContain('mediump vec4 matParams;');
+    expect(expandedFrag).toContain('mediump float sparkle;');
     expect(expandedFrag).toContain('mediump vec3 snowCol = albSample.rgb;');
     expect(expandedFrag).toContain('mediump vec3 lambertDiffuse = material.diffuseColor * RECIPROCAL_PI;');
-    expect(expandedFrag).toContain('highp float viewDist;');
-    expect(expandedFrag).toContain('highp vec2 pWorld;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uNormalMaskTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uAlbedoTex;');
     expect(expandedFrag).toContain('uniform highp sampler2DArray uFlowElevTex;');
-    expect(expandedFrag).toContain('if (detailActive && morphW > 0.02 && fragLod < 4)');
-    expect(expandedFrag).toContain('mediump float rockDetailVal = 0.5;');
-    expect(expandedFrag).toContain('mediump vec3 rockDetailNoise = terrainNoiseGrad(pWorld * 0.25);');
-    expect(expandedFrag).toContain('if (material.cliffRock > 0.01)');
-    expect(expandedFrag).toContain('mediump vec3 glintView = normalize(mix(halfVec, gView, 0.18));');
-    expect(expandedFrag).toContain('vec2 dPdx = dFdx(pWorld);');
-    expect(expandedFrag).toContain('vec2 dPdy = dFdy(pWorld);');
-    expect(expandedFrag).toContain('sqrt(max(dot(dPdx, dPdx), dot(dPdy, dPdy)))');
-    expect(expandedFrag).toContain('(1.0 - smoothstep(0.18, 0.78, pisteW))');
-    expect(expandedFrag).toContain('(1.0 - smoothstep(0.25, 0.85, pisteW))');
+    expect(expandedFrag).toContain('mediump vec4 nmSample = texture(uNormalMaskTex, vec3(uvL0, float(fragLod)));');
+    expect(expandedFrag).toContain('mediump vec4 albSample = texture(uAlbedoTex, vec3(uvL0, float(fragLod)));');
+    expect(expandedFrag).toContain('mediump vec4 feSample = texture(uFlowElevTex, vec3(uvL0, float(fragLod)));');
+    expect(expandedFrag).not.toContain('uvL1');
     expect(expandedFrag).toContain('uniform mediump vec3 uShadowSnowTint;');
     expect(expandedFrag).toContain('uniform mediump vec3 uSkyTopColor;');
     expect(expandedFrag).toContain('uniform mediump vec3 uCliffColor;');
     expect(expandedFrag).toContain('uniform mediump float uNightProgress;');
     expect(expandedFrag).toContain('uniform vec2 uNoiseOriginModXZ;');
     expect(expandedFrag).toContain('uniform float uNoiseOriginModY;');
-    expect(expandedFrag).toContain('vec3 terrainHash23Wide(vec2 cell)');
-    expect(expandedFrag).toContain('float snowSpec;');
-    expect(expandedFrag).toContain('float snowRoughness;');
-    expect(expandedFrag).toContain('float snowMidBand =');
-    expect(expandedFrag).toContain('float snowSunlit = 0.84 + 0.16 * saturate(ndl);');
-    expect(expandedFrag).toContain('float sssGlow =');
-    expect(expandedFrag).toContain('float dGgxSnow =');
-    expect(expandedFrag).toContain('float celSnowSpec =');
-    expect(expandedFrag).toContain('float skySpecFresnel =');
-    expect(expandedFrag).toContain('float bankCoolMix =');
-    expect(expandedFrag).toContain('float windGlaze =');
-    expect(expandedFrag).toContain('float snowSlopeFade = smoothstep(0.66, 0.82, terrainNy);');
     expect(expandedFrag).toContain('mediump float rockStartNy = 0.78;');
     expect(expandedFrag).toContain('mediump float rockFullNy = 0.70;');
     expect(expandedFrag).toContain('mediump float crevasseFlankCap =');
-    expect(expandedFrag).toContain('mediump float cordSlopeFade =');
-    expect(expandedFrag).toContain('vec3 triRockGrad = vec3(0.0);');
-    expect(expandedFrag).toContain('vec3 triMacroXY =');
-    expect(expandedFrag).toContain('vec3 triMacroYZ =');
-    expect(expandedFrag).toContain('vec3 granitePerturb = -triRockGrad;');
-    // Verify triplanar sampling is gated strictly inside if (fragCliffRock > 0.01) and frequencies divide NOISE_ORIGIN_MOD_PERIOD/64
-    const cliffGuardIdx = expandedFrag.indexOf('if (fragCliffRock > 0.01)');
-    const triXYIdx = expandedFrag.indexOf('vec3 triMacroXY =');
-    const triYZIdx = expandedFrag.indexOf('vec3 triMacroYZ =');
-    const snowMaskIdx = expandedFrag.indexOf('float snowMask = 1.0 - fragCliffRock;');
-    expect(cliffGuardIdx).toBeGreaterThan(0);
-    expect(triXYIdx).toBeGreaterThan(cliffGuardIdx);
-    expect(triYZIdx).toBeGreaterThan(cliffGuardIdx);
-    expect(snowMaskIdx).toBeGreaterThan(triYZIdx);
-    for (const freq of [0.0625, 0.125, 0.25, 0.375, 0.5, 0.75, 1.0]) {
-      expect((NOISE_ORIGIN_MOD_PERIOD * freq) % 64).toBe(0);
-    }
-    expect(expandedFrag).toContain('float fragCrevasseIce = 0.0;');
-    expect(expandedFrag).toContain('float crevasseDepth =');
-    expect(expandedFrag).toContain('float corniceUndercut =');
-    expect(expandedFrag).toContain('vec3 triIceGrad = vec3(0.0);');
-    expect(expandedFrag).toContain('float throatSunVis =');
-    expect(expandedFrag).toContain('float throatSkyVis =');
-    expect(expandedFrag).toContain('float rockToIceBlend =');
-    expect(expandedFrag).toContain('float rockInterfingerIce =');
-    expect(expandedFrag).toContain('float frostZone =');
-    expect(expandedFrag).toContain('float frostVeins =');
-    expect(expandedFrag).toContain('float rockIceOverlapShadow =');
-    expect(expandedFrag).toContain('float iceSeamLip =');
-    expect(expandedFrag).toContain('float highFlankFactor =');
-    expect(expandedFrag).toContain('float highWallFingerOpen =');
-    expect(expandedFrag).toContain('float cleftDepthShade =');
-    expect(expandedFrag).toContain('float highIceSnowCrust =');
-    expect(expandedFrag).toContain('float snowCollar =');
-    expect(expandedFrag).toContain('float collarUndercut =');
-    expect(expandedFrag).toContain('float collarSlope =');
-    expect(expandedFrag).toContain('float collarBreakup =');
-    expect(expandedFrag).toContain(
-      'float snowLipRockSuppress = 1.0 - smoothstep(0.02, 0.20, max(fragCrevasseIce, snowLipBase));',
-    );
-    expect(expandedFrag).toContain('float rockSeamKeep = 1.0 - fragCrevasseIce;');
-    expect(expandedFrag).toContain(
-      'float fragCliffRock = baseCliffRock * mix(snowLipRockSuppress, rockSeamKeep, rockToIceBlend);',
-    );
-    expect(expandedFrag).toContain('vec2 wpMacro =');
-    expect(expandedFrag).toContain('float bermBand =');
-    expect(expandedFrag).toContain('float cordK = 11.78097245;');
-    expect(expandedFrag).toContain('float sastrugiFade =');
-    expect(expandedFrag).toContain('float microFade =');
-    expect(expandedFrag).toContain('float windContourMask =');
-    expect(expandedFrag).toContain('vec2 iceParallaxXZ =');
-    expect(expandedFrag).toContain('float sparkleGate = smoothstep(0.10, 0.38, ndl)');
-    expect(expandedFrag).toContain('vec3 iceSpecColor =');
-    expect(expandedFrag).toContain('vec3 snowEx =');
-    expect(expandedFrag).toContain('float terrainNoiseVal(vec2 uv)');
     expect(expandedFrag).toContain('terrainFogVis');
-    expect(expandedFrag).toContain('if (fade1 > 0.005)');
     expect(expandedFrag).toContain('outgoingLight += reflectedLight.directSpecular;');
-    expect(expandedFrag).not.toContain('microGradXZ');
+    expect(expandedFrag).toContain('pWorld * 0.0625');
+    expect(expandedFrag).toContain('sunHalfW');
+    expect(expandedFrag).toContain('pWorld * 4.0');
+    expect(expandedFrag).toContain('pWorld * 2.0');
+    expect(expandedFrag).toContain('88.0');
+    expect(expandedFrag).toContain('if (crevasseRaw > 0.005)');
+    expect(expandedFrag).toContain('if (fragCliffRock > 0.01 && detailActive)');
+    const crevGuardIdx = expandedFrag.indexOf('if (crevasseRaw > 0.005)');
+    const iceXYIdx = expandedFrag.indexOf('mediump vec4 iceXY = texture(uDetailTex');
+    const cliffGuardIdx = expandedFrag.indexOf('if (fragCliffRock > 0.01 && detailActive)');
+    const rockXYIdx = expandedFrag.indexOf('mediump vec4 rockXY = texture(uDetailTex');
+    expect(crevGuardIdx).toBeGreaterThan(0);
+    expect(iceXYIdx).toBeGreaterThan(crevGuardIdx);
+    expect(cliffGuardIdx).toBeGreaterThan(iceXYIdx);
+    expect(rockXYIdx).toBeGreaterThan(cliffGuardIdx);
+    for (const freq of [0.015625, 0.03125, 0.046875, 0.0625, 0.09375]) {
+      expect((NOISE_ORIGIN_MOD_PERIOD * freq) % 1).toBe(0);
+    }
     const expandedFragNoComments = expandedFrag.replace(/\/\/[^\n]*/g, '');
-    expect(expandedFragNoComments).not.toContain('dFdx(vViewPosition)');
+    const customFragNoComments = mockShader.fragmentShader.replace(/\/\/[^\n]*/g, '');
+    expect(customFragNoComments).not.toContain('dFdx');
+    expect(customFragNoComments).not.toContain('dFdy');
     expect(expandedFragNoComments).not.toMatch(/\bpow\s*\(\s*0/);
 
     expect(mockShader.uniforms.uHeightTex).toBe(mats.clipmapUniforms.uHeightTex);
@@ -2135,41 +2078,32 @@ describe('CDLOD TerrainClipmap, ClipmapDataStore, SceneryCellStreamer, LandmarkS
     expect(mockShader.uniforms.uNightProgress).toBe(mats.sharedUniforms.uNightProgress);
     expect(mockShader.uniforms.uNoiseOriginModXZ).toBe(mats.sharedUniforms.uNoiseOriginModXZ);
     expect(mockShader.uniforms.uNoiseOriginModY).toBe(mats.sharedUniforms.uNoiseOriginModY);
-    expect(mockShader.uniforms.uNoiseLutTex?.value).toBe(mats.terrainNoiseLutTex);
+    expect(mockShader.uniforms.uDetailTex?.value).toBe(mats.terrainDetailTex);
 
-    // Verify 64x64 RGBA8 terrain noise LUT texture settings, distribution, and toroidal C^1 corner parity
-    const lut = mats.terrainNoiseLutTex;
-    expect(lut.image.width).toBe(64);
-    expect(lut.image.height).toBe(64);
-    expect(lut.minFilter).toBe(THREE.NearestFilter);
-    expect(lut.magFilter).toBe(THREE.NearestFilter);
-    expect(lut.wrapS).toBe(THREE.RepeatWrapping);
-    expect(lut.wrapT).toBe(THREE.RepeatWrapping);
-    expect(lut.colorSpace).toBe(THREE.NoColorSpace);
-    expect(lut.generateMipmaps).toBe(false);
-    expect(lut.flipY).toBe(false);
-    const lutData = lut.image.data as Uint8Array;
-    let lutMin = 255;
-    let lutMax = 0;
-    for (let y = 0; y < 64; y++) {
-      for (let x = 0; x < 64; x++) {
-        const i = (y * 64 + x) * 4;
-        const r = lutData[i]!;
-        const g = lutData[i + 1]!;
-        const b = lutData[i + 2]!;
-        const a = lutData[i + 3]!;
-        const rRight = lutData[(y * 64 + ((x + 1) & 63)) * 4]!;
-        const rUp = lutData[(((y + 1) & 63) * 64 + x) * 4]!;
-        const rDiag = lutData[(((y + 1) & 63) * 64 + ((x + 1) & 63)) * 4]!;
-        expect(g).toBe(rRight);
-        expect(b).toBe(rUp);
-        expect(a).toBe(rDiag);
-        if (r < lutMin) lutMin = r;
-        if (r > lutMax) lutMax = r;
+    // Verify 256x256 mipmapped RGBA8 TerrainDetailTex256 settings and dynamic range across R/G/B/A
+    const detailTex = mats.terrainDetailTex;
+    expect(detailTex.image.width).toBe(256);
+    expect(detailTex.image.height).toBe(256);
+    expect(detailTex.minFilter).toBe(THREE.LinearMipmapLinearFilter);
+    expect(detailTex.magFilter).toBe(THREE.LinearFilter);
+    expect(detailTex.wrapS).toBe(THREE.RepeatWrapping);
+    expect(detailTex.wrapT).toBe(THREE.RepeatWrapping);
+    expect(detailTex.colorSpace).toBe(THREE.NoColorSpace);
+    expect(detailTex.generateMipmaps).toBe(true);
+    expect(detailTex.flipY).toBe(false);
+    const detailData = detailTex.image.data as Uint8Array;
+    const chMin = [255, 255, 255, 255];
+    const chMax = [0, 0, 0, 0];
+    for (let i = 0; i < detailData.length; i += 4) {
+      for (let c = 0; c < 4; c++) {
+        const val = detailData[i + c]!;
+        if (val < chMin[c]!) chMin[c] = val;
+        if (val > chMax[c]!) chMax[c] = val;
       }
     }
-    expect(lutMin).toBeLessThan(16);
-    expect(lutMax).toBeGreaterThan(240);
+    for (let c = 0; c < 4; c++) {
+      expect(chMax[c]! - chMin[c]!).toBeGreaterThan(100);
+    }
 
     // Verify propToonMaterial & createTexturedToonMaterial also expand cleanly with 4-tap PCF override
     const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);

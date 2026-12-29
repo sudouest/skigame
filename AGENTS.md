@@ -23,6 +23,7 @@ Start with [docs/kb/INDEX.md](docs/kb/INDEX.md) for the full map, then jump dire
 | [docs/kb/physics-and-simulation.md](docs/kb/physics-and-simulation.md) | Tuning skiing/carving/jumps/ramps, Jolt contact solving, collisions, airlift, clock, camera, bears, or PCG layout |
 | [docs/kb/terrain-and-worldgen.md](docs/kb/terrain-and-worldgen.md) | Fixing cliffs/seams/discontinuities, modifying splines/forks/biomes/noise, or optimizing `MountainField` queries |
 | [docs/kb/trail-generation-and-branching.md](docs/kb/trail-generation-and-branching.md) | Working on stage definitions, campaign finite-depth trees, Goal Stage, fork selection, or sliding window lifecycle |
+| [docs/kb/piste-elements-and-parameters.md](docs/kb/piste-elements-and-parameters.md) | Designing/tuning a piste, auditing all elements/features/scenery that populate a run, or checking parametric stage knobs |
 | [docs/kb/rendering-and-graphics.md](docs/kb/rendering-and-graphics.md) | Tuning CDLOD clipmap/shaders, materials, procedural models, sprites, VFX, draw calls, or GPU leak tracking |
 | [docs/kb/gameplay-content-and-ui.md](docs/kb/gameplay-content-and-ui.md) | Editing stages, campaign levels, skiers, presents, hazards, controls/tilt/wake-lock, HUD overlays, or `DevPanel` |
 | [docs/kb/testing-and-invariants.md](docs/kb/testing-and-invariants.md) | Writing tests, diagnosing CI/soak failures, checking shared fixtures, or using `G` / `P` debug overlays |

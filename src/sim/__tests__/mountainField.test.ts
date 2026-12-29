@@ -1219,7 +1219,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const intent = createMutablePlayerIntent();
 
     // Advance close to first 128m rebase trigger
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 750; i++) {
       const st = sim.getState();
       if (
         Math.abs(st.currSkier.posX) >= 120 ||
@@ -1330,7 +1330,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     const baseRebaseCount = preState.rebase.rebaseCount;
     const preRev = mf.fieldRevision;
     let rebased = false;
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 200; i++) {
       const cur = sim.getState();
       const targetX = cur.trailWindow.curr.sampleSafeX(cur.surfaceSample.s + 10);
       intent.steer = clamp((targetX - cur.surfaceSample.x) * 0.14, -1, 1);
