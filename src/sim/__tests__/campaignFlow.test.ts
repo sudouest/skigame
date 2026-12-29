@@ -1937,7 +1937,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
           } else if (
             sideChasmSeed < 0 &&
             nextL.crevasseCutout === undefined &&
-            nextL.stageId === 'icy-black'
+            nextL.stage.landscape.right.archetype === 'chasm'
           ) {
             sideChasmSeed = seed;
           }

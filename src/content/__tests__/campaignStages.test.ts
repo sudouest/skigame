@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest';
+import { CAMPAIGN_LEVELS } from '../campaignLevels';
+import { OFF_PISTE_THEMES } from '../offPisteThemes';
+import {
+  BASE_STAGES,
+  CAMPAIGN_STAGES,
+  deriveStage,
+  getAllRegisteredStages,
+  getAllStages,
+  getStageDef,
+  GOAL_STAGE_ID,
+  STAGE_ORDER,
+  STAGE_POWDER_BOWL,
+  STAGES,
+} from '../stages';
+
+describe('campaignStages & single-level deriveStage architecture', () => {
+  it('keeps Endless Slopes on the 5 base stages while registering all 37 playable + goal stages', () => {
+    const endlessStages = getAllStages();
+    const registeredStages = getAllRegisteredStages();
+
+    expect(endlessStages).toHaveLength(5);
+    expect(endlessStages.map((s) => s.id)).toEqual(STAGE_ORDER);
+    expect(BASE_STAGES).toHaveLength(5);
+    expect(CAMPAIGN_STAGES).toHaveLength(32);
+    expect(registeredStages).toHaveLength(37);
+    expect(Object.keys(STAGES)).toHaveLength(37);
+
+    const seenIds = new Set<string>();
+    for (const st of registeredStages) {
+      expect(seenIds.has(st.id), `duplicate stage id '${st.id}'`).toBe(false);
+      seenIds.add(st.id);
+      expect(getStageDef(st.id)).toBe(st);
+    }
+
+    const goal = getStageDef(GOAL_STAGE_ID);
+    expect(goal).toBeDefined();
+    expect(seenIds.has(GOAL_STAGE_ID)).toBe(false);
+  });
+
+  it('enforces strict depth-1 derivation and leaves base stages untouched', () => {
+    const baseSnapshot = JSON.stringify(STAGE_POWDER_BOWL);
+
+    for (const st of CAMPAIGN_STAGES) {
+      expect(st.baseStageId, st.id).toBeDefined();
+      expect(STAGE_ORDER).toContain(st.baseStageId);
+      const base = getStageDef(st.baseStageId!)!;
+      expect(base.baseStageId).toBeUndefined();
+
+      // Base gameplay, weather, and palette references stay intact unless overridden
+      expect(st.difficulty).toBe(base.difficulty);
+      expect(st.pacingRole).toBe(base.pacingRole);
+      expect(st.badge).toBe(base.badge);
+      expect(st.terrain).toBe(base.terrain);
+      expect(st.weather).toBe(base.weather);
+      expect(st.palette).toBe(base.palette);
+      expect(st.terrainFeatures).toBe(base.terrainFeatures);
+      expect(st.layout.forkIntervalM).toBe(base.layout.forkIntervalM);
+      expect(st.layout.deliveryCadenceM).toBe(base.layout.deliveryCadenceM);
+      expect(st.layout.obstacles).toBe(base.layout.obstacles);
+      expect(st.layout.presents).toBe(base.layout.presents);
+      expect(st.layout.deliveryZones).toBe(base.layout.deliveryZones);
+      expect(st.layout.creatures).toBe(base.layout.creatures);
+      expect(st.layout.ramps).toBe(base.layout.ramps);
+    }
+
+    expect(() =>
+      deriveStage(CAMPAIGN_STAGES[0]!, {
+        id: 'illegal-grandchild',
+        name: 'Illegal',
+        shortName: 'Illegal',
+        forkTargets: ['powder-bowl', 'sunny-blue'],
+      }),
+    ).toThrow(/canonical base stage/);
+
+    const overridden = deriveStage(STAGE_POWDER_BOWL, {
+      id: 'override-test',
+      name: 'Override Test',
+      shortName: 'Override',
+      forkTargets: ['powder-bowl', 'sunny-blue'],
+      terrain: { mogulDensity: 0.85 },
+      landscape: {
+        right: { archetype: 'canyonWalls', reliefScale: 30, transitionWidth: 16, noiseFrequency: 0.02 },
+      },
+      weather: { windLateral: 9.0 },
+      palette: { cliffColor: '#112233' },
+      layout: { scenery: { rockDensity: 0.66 } },
+      terrainFeatures: null,
+    });
+    expect(overridden.baseStageId).toBe('powder-bowl');
+    expect(overridden.terrain.mogulDensity).toBe(0.85);
+    expect(overridden.landscape.left).toEqual(STAGE_POWDER_BOWL.landscape.left);
+    expect(overridden.landscape.right.archetype).toBe('canyonWalls');
+    expect(overridden.weather.windLateral).toBe(9.0);
+    expect(overridden.palette.cliffColor).toBe('#112233');
+    expect(overridden.layout.scenery.rockDensity).toBe(0.66);
+    expect(overridden.layout.scenery.offPisteTreeDensity).toBe(
+      STAGE_POWDER_BOWL.layout.scenery.offPisteTreeDensity,
+    );
+    expect(overridden.terrainFeatures).toBeUndefined();
+    expect('terrainFeatures' in overridden).toBe(false);
+    expect(JSON.stringify(STAGE_POWDER_BOWL)).toBe(baseSnapshot);
+  });
+
+  it('wires every campaign level to unique dedicated stages with consistent off-piste scenery and valid invariants', () => {
+    const validArchetypes = new Set([
+      'rollingHills',
+      'alpineBowl',
+      'canyonWalls',
+      'terracedCliffs',
+      'chasm',
+    ]);
+    const baseIdSet = new Set<string>(STAGE_ORDER);
+    const usedCampaignIds = new Set<string>();
+
+    expect(OFF_PISTE_THEMES).toHaveLength(12);
+
+    for (let i = 0; i < CAMPAIGN_LEVELS.length; i++) {
+      const level = CAMPAIGN_LEVELS[i]!;
+      const theme = OFF_PISTE_THEMES[i]!;
+      const allowedSet = new Set(level.allowedStageIds);
+
+      expect(allowedSet.has(level.startStageId), level.id).toBe(true);
+      for (const beat of level.beats ?? []) {
+        if (beat.preferredStageId) {
+          expect(allowedSet.has(beat.preferredStageId), `${level.id} beat ${beat.depth}`).toBe(true);
+        }
+      }
+
+      for (const sid of level.allowedStageIds) {
+        expect(baseIdSet.has(sid), `${level.id} must not use Endless base stage '${sid}'`).toBe(false);
+        expect(usedCampaignIds.has(sid), `stage '${sid}' reused across chapters`).toBe(false);
+        usedCampaignIds.add(sid);
+
+        const st = getStageDef(sid)!;
+        expect(st, sid).toBeDefined();
+        expect(st.shortName.length, `${sid} shortName '${st.shortName}'`).toBeLessThanOrEqual(16);
+        expect(st.landscape).toEqual(theme.landscape);
+        expect(st.layout.scenery).toEqual(theme.scenery);
+
+        expect(st.forkTargets.length, `${sid} forkTargets`).toBeGreaterThanOrEqual(2);
+        for (const ft of st.forkTargets) {
+          expect(allowedSet.has(ft), `${sid} fork target '${ft}' outside ${level.id}`).toBe(true);
+        }
+
+        const bothChasm =
+          st.landscape.left.archetype === 'chasm' && st.landscape.right.archetype === 'chasm';
+        expect(bothChasm, `${sid} must keep at least one non-chasm flank`).toBe(false);
+
+        for (const side of [st.landscape.left, st.landscape.right]) {
+          expect(validArchetypes.has(side.archetype), sid).toBe(true);
+          expect(side.reliefScale).toBeGreaterThan(0);
+          expect(side.transitionWidth).toBeGreaterThan(0);
+          expect(side.noiseFrequency).toBeGreaterThan(0);
+          if (side.archetype === 'chasm') {
+            expect(side.chasmWipeoutDepth, sid).toBeGreaterThan(0);
+            expect(side.chasmWipeoutDepth!, sid).toBeLessThan(side.reliefScale);
+            if (side.farWallOffsetM !== undefined) {
+              expect(side.farWallOffsetM, sid).toBeGreaterThan(side.transitionWidth);
+            }
+          }
+        }
+
+        const sc = st.layout.scenery;
+        expect(sc.offPisteTreeDensity).toBeGreaterThanOrEqual(0);
+        expect(sc.offPisteTreeDensity).toBeLessThanOrEqual(1);
+        expect(sc.rockDensity).toBeGreaterThanOrEqual(0);
+        expect(sc.rockDensity).toBeLessThanOrEqual(1);
+        expect(sc.shrubDensity).toBeGreaterThanOrEqual(0);
+        expect(sc.shrubDensity).toBeLessThanOrEqual(1);
+        expect(sc.frostedPineChance).toBeGreaterThanOrEqual(0);
+        expect(sc.frostedPineChance).toBeLessThanOrEqual(1);
+        expect(sc.groundMinRadius).toBeGreaterThan(0);
+        expect(sc.canopyMinRadius).toBeGreaterThanOrEqual(sc.groundMinRadius);
+      }
+    }
+
+    expect(usedCampaignIds.size).toBe(CAMPAIGN_STAGES.length);
+  });
+
+  it('maintains strong adjacent chapter-to-chapter off-piste landscape and decoration variety', () => {
+    for (let i = 0; i < OFF_PISTE_THEMES.length - 1; i++) {
+      const a = OFF_PISTE_THEMES[i]!;
+      const b = OFF_PISTE_THEMES[i + 1]!;
+
+      const flankA = `${a.landscape.left.archetype}|${a.landscape.right.archetype}`;
+      const flankB = `${b.landscape.left.archetype}|${b.landscape.right.archetype}`;
+      expect(flankA, `Ch ${i + 1} vs ${i + 2} landscape`).not.toBe(flankB);
+
+      const treeDiff = Math.abs(a.scenery.offPisteTreeDensity - b.scenery.offPisteTreeDensity);
+      const rockDiff = Math.abs(a.scenery.rockDensity - b.scenery.rockDensity);
+      const frostDiff = Math.abs(a.scenery.frostedPineChance - b.scenery.frostedPineChance);
+      const styleDiff = a.scenery.rockStyle !== b.scenery.rockStyle;
+      expect(
+        treeDiff >= 0.18 || rockDiff >= 0.18 || frostDiff >= 0.25 || styleDiff,
+        `Ch ${i + 1} vs ${i + 2} scenery separation`,
+      ).toBe(true);
+    }
+  });
+});

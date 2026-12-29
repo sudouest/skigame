@@ -106,6 +106,7 @@ export interface SkiSimulationResetOptions {
   readonly progressiveDifficulty?: boolean;
   readonly gameMode?: GameMode;
   readonly campaignLevel?: number;
+  readonly startWithLevelEntry?: boolean;
   readonly startStationary?: boolean;
   readonly terrainExperiment?: TerrainExperimentSpec | null;
   readonly pacingMode?: PacingExperimentMode;
@@ -821,6 +822,10 @@ export class SkiSimulation {
     levelNumber = 1,
     reason: LevelStartReason = 'start',
     carryTotals?: Readonly<LevelStartSnapshot>,
+    qaOverrides?: {
+      readonly startStageId?: string;
+      readonly startWithLevelEntry?: boolean;
+    },
   ): void {
     if (this.disposed) return;
     const targetLevel = clamp(Math.round(levelNumber), 1, CAMPAIGN_LEVEL_COUNT);
@@ -831,17 +836,19 @@ export class SkiSimulation {
       carryTotals,
       1,
     );
+    const resolvedStartStageId = qaOverrides?.startStageId ?? started.levelDef.startStageId;
+    const startWithLevelEntry = qaOverrides?.startWithLevelEntry ?? true;
     const clockSec = resolveCampaignClockLimitSec(started.levelDef, this.pacingMode);
     this.rebuildWorldInPlace({
       runSeed: started.levelSeed,
-      startStageId: started.levelDef.startStageId,
+      startStageId: resolvedStartStageId,
       gameMode: 'campaign',
       progressiveDifficulty: false,
       campaignTree: this.campaignController.buildTreeConfig(),
       carriedTotals: started.snapshot,
       maxTimeSec: clockSec,
       initialClockSec: clockSec,
-      startWithLevelEntry: true,
+      startWithLevelEntry,
       startBannerKind:
         reason === 'replay' ? 'replay' : reason === 'restart' ? 'restart' : 'next',
     });
@@ -931,7 +938,17 @@ export class SkiSimulation {
     const targetMode = options?.gameMode ?? this.state.gameMode;
 
     if (targetMode === 'campaign') {
-      this.startCampaignLevel(options?.campaignLevel ?? 1, 'start');
+      this.startCampaignLevel(
+        options?.campaignLevel ?? 1,
+        'start',
+        undefined,
+        options?.startStageId !== undefined || options?.startWithLevelEntry !== undefined
+          ? {
+              startStageId: options.startStageId,
+              startWithLevelEntry: options.startWithLevelEntry,
+            }
+          : undefined,
+      );
       return;
     }
 

@@ -1,5 +1,5 @@
 import { clamp, lerp, smootherstep, smoothstep } from '../core/math';
-import { DEFAULT_STAGE_ID, getAllStages, GOAL_STAGE_ID } from '../content/stages';
+import { DEFAULT_STAGE_ID, getAllRegisteredStages, GOAL_STAGE_ID } from '../content/stages';
 import type { LandscapeProfile, PisteSurfaceType } from '../content/types';
 import {
   createMountainColumnOut,
@@ -152,7 +152,7 @@ export class MountainField implements TerrainFieldView {
 
   constructor(spineSource: MountainSpineSource) {
     this.spineSource = spineSource;
-    const stages = getAllStages();
+    const stages = getAllRegisteredStages();
     for (let i = 0; i < stages.length; i++) {
       this.internStageId(stages[i]!.id);
     }

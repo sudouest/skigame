@@ -284,8 +284,53 @@ export interface StageLayoutConfig {
   readonly ramps?: readonly StageRampRule[];
 }
 
+export interface OffPisteThemeDef {
+  readonly id: string;
+  readonly landscape: LandscapeProfile;
+  readonly scenery: StageSceneryConfig;
+}
+
+export interface StageLandscapeOverride {
+  readonly left?: SideLandscapeSpec;
+  readonly right?: SideLandscapeSpec;
+}
+
+export interface StageLayoutOverride {
+  readonly forkIntervalM?: readonly [min: number, max: number];
+  readonly islandDividerChance?: number;
+  readonly deliveryCadenceM?: readonly [min: number, max: number];
+  readonly obstacles?: readonly StageSpawnRule[];
+  readonly presents?: readonly StageSpawnRule[];
+  readonly deliveryZones?: readonly StageDeliveryRule[];
+  readonly creatures?: readonly StageCreatureRule[];
+  readonly scenery?: Partial<StageSceneryConfig>;
+  readonly ramps?: readonly StageRampRule[];
+}
+
+export interface StageDerivationSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly shortName: string;
+  readonly subtitle?: string;
+  readonly difficulty?: StageDef['difficulty'];
+  readonly pacingRole?: StageDef['pacingRole'];
+  readonly badge?: StageBadge;
+  readonly forkTargets: readonly string[];
+  /** Optional reusable off-piste landscape + scenery preset applied before explicit overrides. */
+  readonly offPisteTheme?: OffPisteThemeDef;
+  readonly terrain?: Partial<StageTerrainProfile>;
+  readonly landscape?: StageLandscapeOverride;
+  readonly weather?: Partial<WeatherProfile>;
+  readonly palette?: Partial<StagePalette>;
+  readonly layout?: StageLayoutOverride;
+  /** Explicitly pass `null` to clear inherited `terrainFeatures`. */
+  readonly terrainFeatures?: StageTerrainFeaturesSpec | null;
+}
+
 export interface StageDef {
   readonly id: string;
+  /** Canonical base stage ID for single-level derived stages; omitted on base stages. */
+  readonly baseStageId?: string;
   readonly name: string;
   readonly shortName: string;
   readonly subtitle: string;

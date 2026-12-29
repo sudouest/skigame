@@ -293,4 +293,40 @@ describe('QA walkthrough simulation controls', () => {
 
     sim.dispose();
   });
+
+  it('supports starting a campaign level directly on a specific stage with or without the entry segment', () => {
+    const sim = new SkiSimulation({
+      seed: 1337,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+
+    sim.startCampaignLevel(6, 'qa', undefined, {
+      startStageId: 'gorge-chasm',
+      startWithLevelEntry: false,
+    });
+    const st = sim.getState();
+    expect(st.campaign.active).toBe(true);
+    expect(st.campaign.levelNumber).toBe(6);
+    expect(st.trailWindow.curr.isLevelEntry).toBe(false);
+    expect(st.trailWindow.curr.stageId).toBe('gorge-chasm');
+    expect(st.activeStageId).toBe('gorge-chasm');
+
+    sim.reset(2005, undefined, {
+      gameMode: 'campaign',
+      campaignLevel: 6,
+      startStageId: 'gorge-chasm',
+      startWithLevelEntry: false,
+      forkMode: 'lock',
+    });
+    const locked = sim.getState();
+    expect(locked.campaign.active).toBe(true);
+    expect(locked.campaign.levelNumber).toBe(6);
+    expect(locked.trailWindow.curr.isLevelEntry).toBe(false);
+    expect(locked.trailWindow.curr.stageId).toBe('gorge-chasm');
+    expect(locked.trailWindow.nextLeft?.stageId).toBe('gorge-chasm');
+    expect(locked.trailWindow.nextRight?.stageId).toBe('gorge-chasm');
+
+    sim.dispose();
+  });
 });

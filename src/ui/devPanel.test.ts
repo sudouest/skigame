@@ -17,11 +17,13 @@ import {
   DevPanel,
   DEV_MODE_STORAGE_KEY,
   DEV_TIME_SCALES,
+  QA_LEVEL_ENTRY_STAGE_VALUE,
   clearAllSavedState,
   readSavedDevModePref,
   resolveDevModeEnabled,
   writeSavedDevModePref,
 } from './devPanel';
+import { GOAL_STAGE_ID, STAGE_ORDER } from '../content/stages';
 import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import { GameUI } from './gameUi';
@@ -257,6 +259,7 @@ class MockKeyboardTarget implements InputEventTarget {
 
 function makeMockSimState(overrides?: {
   activeStageId?: string;
+  isLevelEntry?: boolean;
   hasFork?: boolean;
   leftStageId?: string | null;
   rightStageId?: string | null;
@@ -265,6 +268,7 @@ function makeMockSimState(overrides?: {
   maxTimeSec?: number;
 }): ReadonlySimState {
   const activeStageId = overrides?.activeStageId ?? 'powder-bowl';
+  const isLevelEntry = overrides?.isLevelEntry ?? false;
   const hasFork = overrides?.hasFork ?? true;
   const leftStageId = overrides?.leftStageId !== undefined ? overrides.leftStageId : 'sunny-blue';
   const rightStageId = overrides?.rightStageId !== undefined ? overrides.rightStageId : 'icy-black';
@@ -286,6 +290,7 @@ function makeMockSimState(overrides?: {
     trailWindow: createStubTrailWindow({
       curr: createStubSegmentView({
         stageId: activeStageId,
+        isLevelEntry,
         fork: {
           hasFork,
           leftStageId,
@@ -1065,70 +1070,154 @@ describe('GameUI sunset timer scrubbing', () => {
     input.detach();
   });
 
-  it('mounts optional Campaign level selector and Goal jump button cleanly when callbacks are provided', () => {
-    const doc = new MockDocument();
-    const mount = doc.createElement('div');
-    const keyboardTarget = new MockKeyboardTarget();
-    const onSelectCampaignLevel = vi.fn();
-    const onJumpToGoal = vi.fn();
+  it('scopes the Stage dropdown to the selected Campaign level (including Level Entry and Goal) and removes the standalone Goal button', () => {
+    let createdCount = 0;
+    const origCreate = MockDocument.prototype.createElement;
+    MockDocument.prototype.createElement = function (tag: string): MockElement {
+      createdCount++;
+      return origCreate.call(this, tag);
+    };
+    try {
+      const doc = new MockDocument();
+      const mount = doc.createElement('div');
+      const keyboardTarget = new MockKeyboardTarget();
+      const onSelectStage = vi.fn();
+      const onSelectCampaignLevel = vi.fn();
 
-    const panel = new DevPanel(
-      mount as unknown as HTMLElement,
-      {
-        onSelectStage: vi.fn(),
-        onSelectStageFlow: vi.fn(),
-        onSetAutoTimerEnabled: vi.fn(),
-        onSetTimeScale: vi.fn(),
-        onStepSingleTick: vi.fn(),
-        onSelectCampaignLevel,
-        onJumpToGoal,
-      },
-      keyboardTarget,
-    );
+      const panel = new DevPanel(
+        mount as unknown as HTMLElement,
+        {
+          onSelectStage,
+          onSelectStageFlow: vi.fn(),
+          onSetAutoTimerEnabled: vi.fn(),
+          onSetTimeScale: vi.fn(),
+          onStepSingleTick: vi.fn(),
+          onSelectCampaignLevel,
+        },
+        keyboardTarget,
+      );
 
-    const selects = mount.findAllByClass('sg-dev-select');
-    expect(selects).toHaveLength(2);
-    const campSelect = selects[0]!;
-    expect(campSelect.getAttribute('aria-label')).toBe('Campaign Level');
-    expect(campSelect.children).toHaveLength(12);
-    expect(campSelect.children[0]!.textContent).toContain('Morning Meadow');
-    expect(campSelect.children[11]!.textContent).toContain('Sunset Summit');
+      expect(mount.findByClass('sg-dev-campaign-row')).toBeNull();
+      expect(mount.findAllByClass('sg-dev-btn').find((el) => el.textContent === 'Goal')).toBeUndefined();
 
-    campSelect.value = '6';
-    campSelect.dispatch('change');
-    expect(onSelectCampaignLevel).toHaveBeenCalledWith(6);
+      const selects = mount.findAllByClass('sg-dev-select');
+      expect(selects).toHaveLength(2);
+      const campSelect = selects[0]!;
+      const stageSelect = selects[1]!;
+      const meta = mount.findByClass('sg-dev-meta')!;
+      expect(campSelect.getAttribute('aria-label')).toBe('Campaign Level');
+      expect(campSelect.children).toHaveLength(12);
+      expect(campSelect.children[0]!.textContent).toContain('Morning Meadow');
+      expect(campSelect.children[11]!.textContent).toContain('Sunset Summit');
 
-    const campRow = mount.findByClass('sg-dev-campaign-row')!;
-    const goalBtn = campRow.children.find((el) => el.textContent === 'Goal')!;
-    goalBtn.dispatch('click');
-    expect(onJumpToGoal).toHaveBeenCalledTimes(1);
+      // Initializes directly with Level 1 stages: Level Entry, allowed stages, Finish Basin (Goal)
+      expect(stageSelect.children.map((o) => o.value)).toEqual([
+        QA_LEVEL_ENTRY_STAGE_VALUE,
+        'meadow-bowl',
+        'meadow-cruiser',
+        GOAL_STAGE_ID,
+      ]);
+      expect(stageSelect.children.map((o) => o.textContent)).toEqual([
+        'Level Entry (Start)',
+        'Morning Meadow Bowl',
+        'Morning Meadow Run',
+        'Finish Basin (Goal)',
+      ]);
 
-    panel.update({
-      simState: makeMockSimState(),
-      overlayMode: 'playing',
-      selectedStageId: 'powder-bowl',
-      stageFlow: 'normal',
-      autoTimerEnabled: true,
-      timeScale: 1,
-      campaignLevel: 8,
-    });
-    expect(campSelect.value).toBe('8');
-    expect(goalBtn.disabled).toBe(false);
+      campSelect.value = '6';
+      campSelect.dispatch('change');
+      expect(onSelectCampaignLevel).toHaveBeenCalledWith(6);
 
-    panel.update({
-      simState: makeMockSimState(),
-      overlayMode: 'gameover',
-      selectedStageId: 'powder-bowl',
-      stageFlow: 'normal',
-      autoTimerEnabled: true,
-      timeScale: 1,
-      campaignLevel: 8,
-    });
-    expect(goalBtn.disabled).toBe(true);
+      // Switching to Level 8 dynamically updates Stage options and readout
+      panel.update({
+        simState: makeMockSimState({
+          activeStageId: 'glacier-chute',
+          isLevelEntry: true,
+          hasFork: false,
+          nextLeftStageId: 'glacier-chute',
+        }),
+        overlayMode: 'playing',
+        selectedStageId: QA_LEVEL_ENTRY_STAGE_VALUE,
+        stageFlow: 'normal',
+        autoTimerEnabled: true,
+        timeScale: 1,
+        campaignLevel: 8,
+      });
+      expect(campSelect.value).toBe('8');
+      expect(stageSelect.children.map((o) => o.value)).toEqual([
+        QA_LEVEL_ENTRY_STAGE_VALUE,
+        'glacier-moraine',
+        'glacier-chute',
+        'glacier-squall',
+        GOAL_STAGE_ID,
+      ]);
+      expect(stageSelect.value).toBe(QA_LEVEL_ENTRY_STAGE_VALUE);
+      expect(meta.textContent).toMatch(/^Level Entry · Next: /);
+      const goalOpt = stageSelect.children.find((o) => o.value === GOAL_STAGE_ID)!;
+      expect(goalOpt.disabled).toBe(false);
 
-    panel.dispose();
-    expect(keyboardTarget.listenerCount('keydown')).toBe(0);
-    expect(mount.children).toHaveLength(0);
+      // Zero DOM allocations on steady-state update when campaignLevel is unchanged
+      const countAfterLevel8 = createdCount;
+      panel.update({
+        simState: makeMockSimState({
+          activeStageId: 'glacier-chute',
+          isLevelEntry: false,
+          hasFork: false,
+          nextLeftStageId: 'glacier-moraine',
+        }),
+        overlayMode: 'playing',
+        selectedStageId: 'glacier-chute',
+        stageFlow: 'normal',
+        autoTimerEnabled: true,
+        timeScale: 1,
+        campaignLevel: 8,
+      });
+      expect(createdCount).toBe(countAfterLevel8);
+      expect(stageSelect.value).toBe('glacier-chute');
+
+      // Selecting Level Entry, regular stage, and Goal forwards exact values
+      stageSelect.value = QA_LEVEL_ENTRY_STAGE_VALUE;
+      stageSelect.dispatch('change');
+      expect(onSelectStage).toHaveBeenLastCalledWith(QA_LEVEL_ENTRY_STAGE_VALUE);
+      stageSelect.value = 'glacier-chute';
+      stageSelect.dispatch('change');
+      expect(onSelectStage).toHaveBeenLastCalledWith('glacier-chute');
+      stageSelect.value = GOAL_STAGE_ID;
+      stageSelect.dispatch('change');
+      expect(onSelectStage).toHaveBeenLastCalledWith(GOAL_STAGE_ID);
+
+      // Gameover disables the Goal option inside the Stage dropdown
+      panel.update({
+        simState: makeMockSimState({ activeStageId: 'glacier-chute' }),
+        overlayMode: 'gameover',
+        selectedStageId: 'glacier-chute',
+        stageFlow: 'normal',
+        autoTimerEnabled: true,
+        timeScale: 1,
+        campaignLevel: 8,
+      });
+      expect(goalOpt.disabled).toBe(true);
+
+      // Endless mode (campaignLevel: 0) switches back to the 5 Endless base stages
+      panel.update({
+        simState: makeMockSimState({ activeStageId: 'powder-bowl' }),
+        overlayMode: 'playing',
+        selectedStageId: 'powder-bowl',
+        stageFlow: 'normal',
+        autoTimerEnabled: true,
+        timeScale: 1,
+        campaignLevel: 0,
+      });
+      expect(stageSelect.children.map((o) => o.value)).toEqual([...STAGE_ORDER]);
+      expect(stageSelect.children.some((o) => o.value === GOAL_STAGE_ID)).toBe(false);
+      expect(stageSelect.children.some((o) => o.value === QA_LEVEL_ENTRY_STAGE_VALUE)).toBe(false);
+
+      panel.dispose();
+      expect(keyboardTarget.listenerCount('keydown')).toBe(0);
+      expect(mount.children).toHaveLength(0);
+    } finally {
+      MockDocument.prototype.createElement = origCreate;
+    }
   });
 
   it('clears all saved skigame:* state defensively without touching unrelated keys', () => {
