@@ -101,7 +101,6 @@ export interface GameUICallbacks {
   onStartEndless?(): void;
   onResume(): void;
   onRestart(): void;
-  onRetryLevel?(): void;
   onReturnToMenu?(): void;
   onSelectSkier(skierId: string): void;
   onTogglePause(): void;
@@ -142,7 +141,9 @@ export interface GameUIUpdateData {
   readonly tiltStatus: TiltControlStatus;
   readonly lastInputSource?: 'none' | 'keyboard' | 'touch';
   readonly overlayMode: OverlayMode;
+  readonly hasPausedRun?: boolean;
   readonly selectedChapter?: number;
+  readonly selectedSkierId?: string;
   readonly highestUnlockedChapter?: number;
   readonly allChaptersUnlocked?: boolean;
   readonly projectWorldToScreen?: WorldToScreenProjector;

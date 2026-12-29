@@ -511,6 +511,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(pauseBookmark.classList.contains('sg-hidden')).toBe(false);
     expect(pauseBookmark.findByClass('sg-bookmark-title')[0]!.textContent).toBe('Journey Paused');
     expect(pauseBookmark.findByClass('sg-bookmark-resume')[0]!.textContent).toBe('Resume Run');
+    expect(pauseBookmark.findByClass('sg-bookmark-menu')[0]!.children[1]!.textContent).toBe('Main Menu');
+    expect(pauseBookmark.findByClass('sg-bookmark-restart')).toHaveLength(0);
+    expect(pauseBookmark.findByClass('sg-bookmark-help')).toHaveLength(0);
     expect(mountEl.findByClass('sg-steer-segment')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(mountEl.findByClass('sg-btn-steer-tilt')[0]!.dataset.disabled).toBe('true');
 
@@ -1096,6 +1099,9 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     expect(mountEl.findByClass('sg-pause-bookmark-wrap')[0]!.classList.contains('sg-hidden')).toBe(false);
     expect(menuBtn.classList.contains('sg-hidden')).toBe(false);
+    expect(menuBtn.children[1]!.textContent).toBe('Main Menu');
+    expect(mountEl.findByClass('sg-pause-bookmark-wrap')[0]!.findByClass('sg-bookmark-restart')).toHaveLength(0);
+    expect(mountEl.findByClass('sg-pause-bookmark-wrap')[0]!.findByClass('sg-bookmark-help')).toHaveLength(0);
     menuBtn.click();
     expect(menuCalls).toBe(1);
 
@@ -1416,7 +1422,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     simHybrid.dispose();
   });
 
-  it('handles Alpine Journey / Endless Slopes menu buttons, Retry Level, compact Endless HUD, and Goal Stage landing card', () => {
+  it('handles Alpine Journey / Endless Slopes menu buttons, compact Endless HUD, and Goal Stage landing card', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);
     const eventBus = new EventBus<SimEventMap>();
@@ -1424,7 +1430,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     let startCount = 0;
     let endlessCount = 0;
-    let retryCount = 0;
     const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
       onStart: () => {
         startCount++;
@@ -1434,9 +1439,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       onResume: () => {},
       onRestart: () => {},
-      onRetryLevel: () => {
-        retryCount++;
-      },
       onSelectSkier: () => {},
       onTogglePause: () => {},
       onToggleBlizzard: () => {},
@@ -1489,7 +1491,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(startCount).toBe(1);
     expect(endlessCount).toBe(1);
 
-    // Pause bookmark during active campaign reveals Restart Chapter button
+    // Pause bookmark during active campaign only exposes Resume Run and Main Menu
     ui.update(
       {
         simState: sim.getState(),
@@ -1505,11 +1507,11 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0.016,
     );
-    const retryBtn = mountEl.findByClass('sg-bookmark-restart')[0]!;
-    expect(retryBtn.dataset.action).toBe('retry-level');
-    expect(retryBtn.classList.contains('sg-hidden')).toBe(false);
-    retryBtn.click();
-    expect(retryCount).toBe(1);
+    const pauseWrap = mountEl.findByClass('sg-pause-bookmark-wrap')[0]!;
+    expect(pauseWrap.findByClass('sg-bookmark-resume')).toHaveLength(1);
+    expect(pauseWrap.findByClass('sg-bookmark-menu')).toHaveLength(1);
+    expect(pauseWrap.findByClass('sg-bookmark-restart')).toHaveLength(0);
+    expect(pauseWrap.findByClass('sg-bookmark-help')).toHaveLength(0);
 
     // Goal Stage card renders stats cleanly & displays finale celebration on Level 12
     sim.startCampaignLevel(12, 'qa');
@@ -2226,7 +2228,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
         onStartEndless: () => {},
         onResume: () => {},
         onRestart: () => {},
-        onRetryLevel: () => {},
         onSelectSkier: () => {},
         onTogglePause: () => {},
         onToggleBlizzard: () => {},
@@ -2278,7 +2279,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     }
   });
 
-  it('drives full storybook navigation (cover -> menu -> chapter select -> help -> game -> pause bookmark -> help -> bookmark -> menu)', () => {
+  it('drives full storybook navigation (cover -> menu -> chapter select -> help -> game -> pause bookmark -> menu -> resume)', () => {
     vi.useFakeTimers();
     try {
       const doc = new MockDocument();
@@ -2292,7 +2293,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       const selectedChapters: number[] = [];
       const startedChapters: Array<number | undefined> = [];
       let resumeCalls = 0;
-      let retryCalls = 0;
       let menuCalls = 0;
 
       const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
@@ -2314,9 +2314,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
           resumeCalls++;
         },
         onRestart: () => {},
-        onRetryLevel: () => {
-          retryCalls++;
-        },
         onReturnToMenu: () => {
           menuCalls++;
         },
@@ -2553,28 +2550,12 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
       update('paused');
 
-      // 5. Open Help from Pause Bookmark -> closes back to Pause Bookmark (NOT straight into game!)
-      mountEl.findByClass('sg-bookmark-help')[0]!.click();
-      expect(overlayEl.dataset.mode).toBe('help');
-      expect(bookStage.classList.contains('sg-hidden')).toBe(false);
-      expect(bookmarkWrap.classList.contains('sg-hidden')).toBe(true);
-      expect(pauseScrim.classList.contains('sg-hidden')).toBe(true);
-      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
-      expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
-      expect(coverBackBtn.attributes['aria-label']).toBe('Back to Pause');
-      coverBackBtn.click();
-      expect(overlayEl.dataset.mode).toBe('paused');
-      expect(bookStage.classList.contains('sg-hidden')).toBe(true);
-      expect(coverBackBtn.classList.contains('sg-hidden')).toBe(true);
-      expect(bookmarkWrap.classList.contains('sg-hidden')).toBe(false);
-      expect(pauseScrim.classList.contains('sg-pause-scrim-visible')).toBe(true);
-
-      // 6. Pause bookmark actions
+      // 5. Pause bookmark only exposes Resume Run and Main Menu actions
+      expect(bookmarkWrap.findByClass('sg-bookmark-restart')).toHaveLength(0);
+      expect(bookmarkWrap.findByClass('sg-bookmark-help')).toHaveLength(0);
       bookmarkWrap.findByClass('sg-bookmark-resume')[0]!.click();
-      bookmarkWrap.findByClass('sg-bookmark-restart')[0]!.click();
       bookmarkWrap.findByClass('sg-bookmark-menu')[0]!.click();
       expect(resumeCalls).toBe(1);
-      expect(retryCalls).toBe(1);
       expect(menuCalls).toBe(1);
 
       // Cover tab stays hidden on GameOver too
@@ -2584,26 +2565,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
       // Zero per-frame DOM node allocations across full journey
       expect(doc.createdCount).toBe(createdAtInit);
-
-      // Verify Escape closes Help over Pause WITHOUT bubbling to window (no accidental unpause!)
-      mountEl.findByClass('sg-bookmark-help')[0]!.click();
-      expect(overlayEl.dataset.mode).toBe('help');
-      expect(mountEl.findByClass('sg-bookmark-help')[0]!.attributes['aria-expanded']).toBe('true');
-      let escStopped = false;
-      let escPrevented = false;
-      doc.dispatch('keydown', {
-        key: 'Escape',
-        stopPropagation: () => {
-          escStopped = true;
-        },
-        preventDefault: () => {
-          escPrevented = true;
-        },
-      });
-      expect(escStopped).toBe(true);
-      expect(escPrevented).toBe(true);
-      expect(overlayEl.dataset.mode).toBe('paused');
-      expect(mountEl.findByClass('sg-bookmark-help')[0]!.attributes['aria-expanded']).toBe('false');
 
       // Verify Enter/Space on Cover opens book cleanly, stops propagation, and ignores editable targets/modifiers
       update('cover', { selectedChapter: 1, highestUnlockedChapter: 2, allChaptersUnlocked: false });
@@ -2654,7 +2615,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       onStartEndless: () => {},
       onResume: () => {},
       onRestart: () => {},
-      onRetryLevel: () => {},
       onSelectSkier: () => {},
       onTogglePause: () => {},
       onToggleBlizzard: () => {},
@@ -2869,7 +2829,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
       const coverBookEl = mountEl.findByClass('sg-cover-book')[0]!;
       const helpBtn = mountEl.findByClass('sg-help-btn')[0]!;
-      const bookmarkHelpBtn = mountEl.findByClass('sg-bookmark-help')[0]!;
       const coverBackTabBtn = mountEl.findByClass('sg-cover-back-tab')[0]!;
 
       // No swipe listeners registered on overlayEl or window
@@ -2923,15 +2882,6 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
       coverBackTabBtn.click();
       expect(closeBookCalls).toBe(1);
-
-      // Help opened from Pause: swipe right does nothing; back arrow returns to Pause
-      updateMode('paused');
-      bookmarkHelpBtn.click();
-      expect(overlayEl.dataset.mode).toBe('help');
-      swipe(120, 200, 280, 200);
-      expect(overlayEl.dataset.mode).toBe('help');
-      coverBackTabBtn.click();
-      expect(overlayEl.dataset.mode).toBe('paused');
 
       const bookStageBlock = HUD_STYLES.match(/\.sg-book-stage\s*\{[^}]*\}/)?.[0] ?? '';
       expect(bookStageBlock).not.toContain('touch-action: pan-y;');
@@ -3485,5 +3435,171 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     } finally {
       (globalThis as { window?: unknown }).window = prevWin;
     }
+  });
+
+  it('shows Resume Run, Restart Journey, and Endless Slopes on the Main Menu while paused without mutating DOM or replaying Goal Panel', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 123, gameMode: 'campaign', campaignLevel: 2, eventBus });
+
+    const onResume = vi.fn();
+    const onStart = vi.fn();
+    const onStartEndless = vi.fn();
+    const onCloseBook = vi.fn();
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onStart,
+      onStartEndless,
+      onResume,
+      onRestart: vi.fn(),
+      onCloseBook,
+      onReturnToMenu: vi.fn(),
+      onSelectSkier: vi.fn(),
+      onTogglePause: vi.fn(),
+      onToggleBlizzard: vi.fn(),
+      onToggleDebugDraw: vi.fn(),
+      onToggleTelemetry: vi.fn(),
+      onSetTiltEnabled: vi.fn(),
+    });
+    const createdAtInit = doc.createdCount;
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const step = (
+      overlayMode: 'cover' | 'start' | 'playing' | 'paused' | 'gameover',
+      extras?: {
+        hasPausedRun?: boolean;
+        selectedChapter?: number;
+        selectedSkierId?: string;
+        highestUnlockedChapter?: number;
+      },
+      dt = 0.016,
+    ): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode,
+          ...extras,
+        },
+        dt,
+      );
+    };
+
+    const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
+    const actionsRow = mountEl.findByClass('sg-modal-actions')[0]!;
+    const resumeBtn = mountEl.findByClass('sg-cta-resume')[0]!;
+    const primaryBtn = mountEl.findByClass('sg-cta-primary')[0]!;
+    const primaryLabel = mountEl.findByClass('sg-cta-label')[0]!;
+    const endlessBtn = mountEl.findByClass('sg-cta-endless')[0]!;
+    const helpBtn = mountEl.findByClass('sg-btn-help')[0]!;
+    const settingsBtn = mountEl.findByClass('sg-btn-settings')[0]!;
+    const settingsBackdrop = mountEl.findByClass('sg-settings-backdrop')[0]!;
+    const skierCards = mountEl.findByClass('sg-skier-card');
+    const goalPanel = mountEl.findByClass('sg-goal-panel')[0]!;
+    const goalHeading = mountEl.findByClass('sg-goal-heading')[0]!;
+    const goalDetails = mountEl.findByClass('sg-goal-details')[0]!;
+
+    // 1. Default Main Menu (no paused run)
+    step('start', { hasPausedRun: false, selectedChapter: 2, highestUnlockedChapter: 2 });
+    expect(actionsRow.dataset.pausedRun).toBe('false');
+    expect(resumeBtn.classList.contains('sg-hidden')).toBe(true);
+    expect(primaryLabel.textContent).toBe('Start Journey');
+    expect(endlessBtn.classList.contains('sg-hidden')).toBe(false);
+
+    // 2. Paused Main Menu reveals Resume Run, renames Start Journey -> Restart Journey, keeps Endless Slopes
+    step('start', {
+      hasPausedRun: true,
+      selectedChapter: 2,
+      selectedSkierId: 'skier_badger',
+      highestUnlockedChapter: 2,
+    });
+    expect(actionsRow.dataset.pausedRun).toBe('true');
+    expect(resumeBtn.classList.contains('sg-hidden')).toBe(false);
+    expect(resumeBtn.textContent).toBe('Resume Run');
+    expect(primaryLabel.textContent).toBe('Restart Journey');
+    expect(endlessBtn.classList.contains('sg-hidden')).toBe(false);
+
+    // Highlighted skier reflects selectedSkierId decoupled from simState.skierId while paused
+    expect(skierCards.find((c) => c.dataset.skierId === 'skier_badger')?.dataset.selected).toBe('true');
+    expect(skierCards.find((c) => c.dataset.skierId === sim.getState().skierId)?.dataset.selected).toBe('false');
+
+    // Actions close open subpages and fire expected callbacks
+    settingsBtn.click();
+    expect(settingsBackdrop.classList.contains('sg-hidden')).toBe(false);
+    resumeBtn.click();
+    expect(settingsBackdrop.classList.contains('sg-hidden')).toBe(true);
+    expect(onResume).toHaveBeenCalledTimes(1);
+
+    primaryBtn.click();
+    expect(onStart).toHaveBeenCalledWith(2);
+
+    endlessBtn.click();
+    expect(onStartEndless).toHaveBeenCalledTimes(1);
+
+    // Escape on Help opened from paused Main Menu returns to Main Menu without closing book to Cover
+    helpBtn.click();
+    expect(overlayEl.dataset.mode).toBe('help');
+    doc.dispatch('keydown', { key: 'Escape' });
+    expect(overlayEl.dataset.mode).toBe('start');
+    expect(onCloseBook).not.toHaveBeenCalled();
+
+    // Toggling hasPausedRun back to false hides Resume Run and restores Start Journey
+    step('start', { hasPausedRun: false, selectedChapter: 2, highestUnlockedChapter: 2 });
+    expect(actionsRow.dataset.pausedRun).toBe('false');
+    expect(resumeBtn.classList.contains('sg-hidden')).toBe(true);
+    expect(primaryLabel.textContent).toBe('Start Journey');
+
+    // Goal Stage panel stays docked (does not replay entrance lift) across playing -> paused -> start (hasPausedRun) -> help -> start -> playing
+    sim.startCampaignLevel(2, 'qa');
+    expect(sim.jumpToGoalStageForQA()).toBe(true);
+    step('playing', { hasPausedRun: false }, 0.05);
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
+    expect(goalPanel.style.transform).toContain('translate3d(0, -');
+    step('playing', { hasPausedRun: false }, 2.0);
+    expect(goalPanel.style.transform).toBe('');
+    expect(goalHeading.style.transform).toBe('');
+    expect(goalDetails.style.maxHeight).toBe('');
+    expect(goalDetails.style.opacity).toBe('');
+
+    step('paused', { hasPausedRun: true }, 0.1);
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(true);
+    step('start', { hasPausedRun: true, selectedChapter: 2, highestUnlockedChapter: 2 }, 0.1);
+    helpBtn.click();
+    step('start', { hasPausedRun: true, selectedChapter: 2, highestUnlockedChapter: 2 }, 0.1);
+    doc.dispatch('keydown', { key: 'Escape' });
+    expect(overlayEl.dataset.mode).toBe('start');
+    step('playing', { hasPausedRun: false }, 0.016);
+    expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
+    expect(goalPanel.style.transform).toBe('');
+    expect(goalHeading.style.transform).toBe('');
+    expect(goalDetails.style.maxHeight).toBe('');
+    expect(goalDetails.style.opacity).toBe('');
+
+    expect(doc.createdCount).toBe(createdAtInit);
+    ui.dispose();
+    sim.dispose();
   });
 });

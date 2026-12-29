@@ -167,9 +167,7 @@ export class GameUI {
     this.bookmarkView = new BookmarkCardView(doc, prefersReducedMotion, {
       onResume: callbacks.onResume,
       onRestart: callbacks.onRestart,
-      onRetryLevel: callbacks.onRetryLevel,
       onReturnToMenu: callbacks.onReturnToMenu,
-      onOpenHelpFromPause: () => this.storybookView.setHelpOpen(true, 'paused'),
       onCloseSubpages: () => this.closeSubpages(),
     });
 
@@ -184,15 +182,13 @@ export class GameUI {
         onSelectChapter: callbacks.onSelectChapter,
         onStart: callbacks.onStart,
         onStartEndless: callbacks.onStartEndless,
+        onResume: callbacks.onResume,
         onSelectSkier: callbacks.onSelectSkier,
         onToggleDevMode: callbacks.onToggleDevMode,
         onToggleSettings: () => this.settingsView.setOpen(!this.settingsView.isOpen),
         onCloseSettings: () => this.settingsView.setOpen(false),
         onCloseSubpages: () => this.closeSubpages(),
-        onHidePauseBookmark: () => this.bookmarkView.hidePauseBookmarkImmediate(),
-        onShowPauseBookmark: () => this.bookmarkView.showPauseBookmark(),
         onHideGameover: () => this.bookmarkView.setGameoverVisible(false),
-        onSyncBookmarkHelpExpanded: (expanded) => this.bookmarkView.setHelpExpanded(expanded),
         onShowToast: (msg) => this.showToastWarning(msg),
         getOverlayMode: () => this.lastOverlayMode,
       },

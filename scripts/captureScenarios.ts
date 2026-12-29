@@ -1197,6 +1197,23 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     hideHud: false,
   },
   {
+    id: 'ui-menu-book-paused',
+    group: 'ui',
+    title: 'Open Book Menu (Paused Run)',
+    description:
+      'Open storybook menu spread with a paused run active (hasPausedRun true) showing Resume Run, Restart Journey, and Endless Slopes across desktop, portrait, compact-portrait, and short-landscape viewports.',
+    viewports: ['desktop', 'portrait', 'compact-portrait', 'short-landscape'],
+    seed: DEFAULT_SEED,
+    gameMode: 'campaign',
+    campaignLevel: 1,
+    startStageId: 'powder-bowl',
+    skierId: 'skier_badger',
+    overlayMode: 'start',
+    hasPausedRun: true,
+    subpage: 'none',
+    hideHud: false,
+  },
+  {
     id: 'ui-help-spread',
     group: 'ui',
     title: 'Controls & Help Book Spread',
@@ -1253,7 +1270,8 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     group: 'ui',
     title: 'Frosted Pause Bookmark',
     description:
-      'Paused state (overlayMode paused) displaying the translucent frosted scrim and hanging ribbon bookmark with chapter stamp, stats, and actions.',
+      'Paused state (overlayMode paused) displaying the translucent frosted scrim and hanging ribbon bookmark with chapter stamp, stats, Resume Run, and Main Menu.',
+    viewports: ['desktop', 'portrait'],
     seed: DEFAULT_SEED,
     gameMode: 'campaign',
     campaignLevel: 1,

@@ -32,6 +32,7 @@ export interface CaptureHarnessDeps {
   setSelectedChapter(level: number): void;
   getOverlayMode(): OverlayMode;
   setOverlayMode(mode: OverlayMode): void;
+  setHasPausedRun?(paused: boolean): void;
   setTelemetryVisible(visible: boolean): void;
   setFpsDisplayVisible?(visible: boolean): void;
   setDevPanelForCapture(open: boolean): void;
@@ -358,6 +359,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
 
       const targetOverlay: OverlayMode = spec.overlayMode ?? 'playing';
       deps.setOverlayMode(targetOverlay);
+      deps.setHasPausedRun?.(Boolean(spec.hasPausedRun));
       sim.setPaused(targetOverlay !== 'playing');
       while (ui.dismissSubpageIfOpen()) {
         // Dismiss any open Help / Settings modal from prior scenario
@@ -370,8 +372,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       deps.syncUiForCapture(uiAdvance);
 
       if (spec.subpage === 'help') {
-        const selector = targetOverlay === 'paused' ? '.sg-bookmark-help' : '.sg-help-btn';
-        const btn = hudRootEl.querySelector(selector) as HTMLButtonElement | null;
+        const btn = hudRootEl.querySelector('.sg-help-btn') as HTMLButtonElement | null;
         btn?.click();
         deps.syncUiForCapture(0);
       } else if (spec.subpage === 'settings') {

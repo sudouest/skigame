@@ -47,15 +47,13 @@ export interface StorybookOverlayCallbacks {
   readonly onSelectChapter?: (levelNumber: number) => void;
   readonly onStart: (chapterNumber?: number) => void;
   readonly onStartEndless?: () => void;
+  readonly onResume: () => void;
   readonly onSelectSkier: (skierId: string) => void;
   readonly onToggleDevMode?: () => void;
   readonly onToggleSettings: () => void;
   readonly onCloseSettings: () => void;
   readonly onCloseSubpages: () => void;
-  readonly onHidePauseBookmark: () => void;
-  readonly onShowPauseBookmark: () => void;
   readonly onHideGameover: () => void;
-  readonly onSyncBookmarkHelpExpanded: (expanded: boolean) => void;
   readonly onShowToast: (message: string) => void;
   readonly getOverlayMode: () => OverlayMode | '';
 }
@@ -78,7 +76,10 @@ export class StorybookOverlayView {
   private readonly menuPageEl: HTMLDivElement;
   private readonly modalBannerEl: HTMLDivElement;
   private readonly overlaySubEl: HTMLParagraphElement;
+  private readonly actionsRowEl: HTMLDivElement;
+  private readonly resumeActionBtn: HTMLButtonElement;
   private readonly primaryActionBtn: HTMLButtonElement;
+  private readonly primaryActionLabelEl: HTMLSpanElement;
   private readonly endlessStartBtn: HTMLButtonElement;
   private readonly helpBtn: HTMLButtonElement;
 
@@ -113,7 +114,6 @@ export class StorybookOverlayView {
   private bannerTouchStartY = 0;
   private suppressBannerClickUntilMs = 0;
   private helpOpen = false;
-  private helpOrigin: 'start' | 'paused' = 'start';
   private coverActivated = false;
   private closeBookActivated = false;
   private selectedChapter = 1;
@@ -124,6 +124,7 @@ export class StorybookOverlayView {
   private lastChaptersAll: boolean | null = null;
   private lastSelectedChapterCaption = '';
   private lastSelectedSkierId = '';
+  private lastPausedRun = false;
   private lastHelpKey = '';
 
   private disposed = false;
@@ -145,12 +146,18 @@ export class StorybookOverlayView {
 
   private readonly onHelpBtnClick = (): void => {
     this.helpBtn.blur?.();
-    this.setHelpOpen(true, 'start');
+    this.setHelpOpen(true);
   };
 
   private readonly onSettingsBtnClick = (): void => {
     this.settingsBtn.blur?.();
     this.callbacks.onToggleSettings();
+  };
+
+  private readonly onResumeActionClick = (): void => {
+    this.resumeActionBtn.blur?.();
+    this.callbacks.onCloseSubpages();
+    this.callbacks.onResume();
   };
 
   private readonly onPrimaryActionClick = (): void => {
@@ -394,11 +401,24 @@ export class StorybookOverlayView {
     this.overlaySubEl = createEl(doc, 'p', 'sg-modal-sub', 'Chapter 1 · Morning Meadow — Novice Trail');
 
     const actionsRow = createEl(doc, 'div', 'sg-modal-actions');
+    actionsRow.dataset.pausedRun = 'false';
+    this.actionsRowEl = actionsRow;
+
+    this.resumeActionBtn = createBtn(
+      doc,
+      'sg-cta-btn sg-cta-resume sg-hidden',
+      'Resume Run',
+      this.onResumeActionClick,
+    );
+    this.resumeActionBtn.dataset.action = 'resume';
+
+    const secondaryActionsRow = createEl(doc, 'div', 'sg-modal-secondary-actions');
     this.primaryActionBtn = createBtn(doc, 'sg-cta-btn sg-cta-primary', undefined, this.onPrimaryActionClick);
     const ctaFlourishSvg = svgUse('sg-sym-cta-flourish');
+    this.primaryActionLabelEl = createEl(doc, 'span', 'sg-cta-label', 'Start Journey');
     this.primaryActionBtn.append(
       createHtmlEl(doc, 'span', 'sg-cta-flourish sg-cta-flourish-left', ctaFlourishSvg, true),
-      createEl(doc, 'span', 'sg-cta-label', 'Start Journey'),
+      this.primaryActionLabelEl,
       createHtmlEl(doc, 'span', 'sg-cta-flourish sg-cta-flourish-right', ctaFlourishSvg, true),
     );
     this.primaryActionBtn.dataset.action = 'start';
@@ -411,7 +431,8 @@ export class StorybookOverlayView {
     );
     this.endlessStartBtn.dataset.action = 'start-endless';
     this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
-    actionsRow.append(this.primaryActionBtn, this.endlessStartBtn);
+    secondaryActionsRow.append(this.primaryActionBtn, this.endlessStartBtn);
+    actionsRow.append(this.resumeActionBtn, secondaryActionsRow);
 
     const utilityRow = createEl(doc, 'div', 'sg-menu-utilities');
     this.helpBtn = createBtn(doc, 'sg-utility-medallion sg-help-btn sg-btn-help', '?', this.onHelpBtnClick);
@@ -565,26 +586,23 @@ export class StorybookOverlayView {
     if (this.helpOpen) {
       this.helpOpen = false;
       setAttr(this.helpBtn, 'aria-expanded', 'false');
-      this.callbacks.onSyncBookmarkHelpExpanded(false);
     }
   }
 
-  setHelpOpen(open: boolean, origin?: 'start' | 'paused'): void {
+  setHelpOpen(open: boolean): void {
     const mode = this.callbacks.getOverlayMode();
     if (open) {
       this.callbacks.onCloseSettings();
       this.clearCoverOpenTimer();
       this.clearPageTurnTimer();
-      this.helpOrigin = origin ?? (mode === 'paused' ? 'paused' : 'start');
       this.helpOpen = true;
       this.overlayEl.dataset.mode = 'help';
       this.coverStageEl.classList.add('sg-hidden');
-      this.callbacks.onHidePauseBookmark();
       this.callbacks.onHideGameover();
       this.bookStageEl.classList.remove('sg-hidden');
       this.helpPageEl.classList.remove('sg-hidden');
 
-      if (this.helpOrigin === 'start' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
+      if (!this.prefersReducedMotion && typeof setTimeout === 'function') {
         this.menuPageEl.classList.remove('sg-hidden');
         this.menuPageEl.classList.add('sg-page-flip-fwd');
         this.pageTurnTimerId = setTimeout(() => {
@@ -596,18 +614,10 @@ export class StorybookOverlayView {
         }, PAGE_TURN_ANIM_MS);
       } else {
         this.menuPageEl.classList.add('sg-hidden');
-        if (this.helpOrigin === 'paused' && !this.prefersReducedMotion && typeof setTimeout === 'function') {
-          this.helpPageEl.classList.add('sg-page-flip-back');
-          this.pageTurnTimerId = setTimeout(() => {
-            this.pageTurnTimerId = null;
-            if (!this.disposed) this.helpPageEl.classList.remove('sg-page-flip-back');
-          }, PAGE_TURN_ANIM_MS);
-        }
       }
 
       this.syncCoverBackVisibility(true);
-      setAttr(this.helpBtn, 'aria-expanded', String(this.helpOrigin === 'start'));
-      this.callbacks.onSyncBookmarkHelpExpanded(this.helpOrigin === 'paused');
+      setAttr(this.helpBtn, 'aria-expanded', 'true');
       return;
     }
 
@@ -615,15 +625,8 @@ export class StorybookOverlayView {
     this.helpOpen = false;
     this.clearPageTurnTimer();
     setAttr(this.helpBtn, 'aria-expanded', 'false');
-    this.callbacks.onSyncBookmarkHelpExpanded(false);
 
-    if (this.helpOrigin === 'paused' && mode === 'paused') {
-      this.helpPageEl.classList.add('sg-hidden');
-      this.overlayEl.dataset.mode = 'paused';
-      this.bookStageEl.classList.add('sg-hidden');
-      this.syncCoverBackVisibility(false);
-      this.callbacks.onShowPauseBookmark();
-    } else if (mode === 'start' || mode === 'cover' || mode === '') {
+    if (mode === 'start' || mode === 'cover' || mode === '') {
       this.overlayEl.dataset.mode = 'start';
       this.bookStageEl.classList.remove('sg-hidden');
       this.menuPageEl.classList.remove('sg-hidden');
@@ -649,13 +652,22 @@ export class StorybookOverlayView {
 
   syncSelections(data: GameUIUpdateData): void {
     const { simState } = data;
-    if (simState.skierId !== this.lastSelectedSkierId) {
-      this.lastSelectedSkierId = simState.skierId;
+    const activeSkierId = data.selectedSkierId ?? simState.skierId;
+    if (activeSkierId !== this.lastSelectedSkierId) {
+      this.lastSelectedSkierId = activeSkierId;
       for (const [id, btn] of this.skierButtons) {
-        const selected = id === simState.skierId;
+        const selected = id === activeSkierId;
         btn.dataset.selected = String(selected);
         setAttr(btn, 'aria-pressed', String(selected));
       }
+    }
+
+    const hasPausedRun = Boolean(data.hasPausedRun);
+    if (hasPausedRun !== this.lastPausedRun) {
+      this.lastPausedRun = hasPausedRun;
+      this.actionsRowEl.dataset.pausedRun = String(hasPausedRun);
+      this.resumeActionBtn.classList.toggle('sg-hidden', !hasPausedRun);
+      this.primaryActionLabelEl.textContent = hasPausedRun ? 'Restart Journey' : 'Start Journey';
     }
 
     if (typeof data.highestUnlockedChapter === 'number') {
@@ -687,6 +699,7 @@ export class StorybookOverlayView {
 
     if (nextMode === 'playing') {
       this.resetBannerTaps();
+      this.clearPageTurnTimer();
       this.coverStageEl.classList.add('sg-hidden');
       this.bookStageEl.classList.add('sg-hidden');
       this.syncCoverBackVisibility(false);
@@ -844,6 +857,7 @@ export class StorybookOverlayView {
     this.coverBackTabBtn.removeEventListener('click', this.onCoverBackClick);
     this.helpBtn.removeEventListener('click', this.onHelpBtnClick);
     this.settingsBtn.removeEventListener('click', this.onSettingsBtnClick);
+    this.resumeActionBtn.removeEventListener('click', this.onResumeActionClick);
     this.primaryActionBtn.removeEventListener('click', this.onPrimaryActionClick);
     this.endlessStartBtn.removeEventListener('click', this.onEndlessStartClick);
     if (typeof this.callbacks.onToggleDevMode === 'function') {
@@ -958,11 +972,7 @@ export class StorybookOverlayView {
     this.coverBackTabBtn.classList.toggle('sg-hidden', !visible);
     this.bookBoughTlEl.classList.toggle('sg-hidden', visible);
     if (!visible) return;
-    const label = this.helpOpen
-      ? this.helpOrigin === 'paused'
-        ? 'Back to Pause'
-        : 'Back to Menu'
-      : 'Return to Cover';
+    const label = this.helpOpen ? 'Back to Menu' : 'Return to Cover';
     setAttr(this.coverBackTabBtn, 'aria-label', label);
     setAttr(this.coverBackTabBtn, 'title', `${label} [Esc]`);
   }

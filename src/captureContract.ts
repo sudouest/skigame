@@ -79,6 +79,7 @@ export interface CaptureScenarioInput {
   readonly pacingMode?: PacingExperimentMode;
   readonly skierId?: string;
   readonly overlayMode?: CaptureOverlayMode;
+  readonly hasPausedRun?: boolean;
   readonly subpage?: 'none' | 'help' | 'settings';
   readonly devPanelOpen?: boolean;
   readonly debugDraw?: boolean;

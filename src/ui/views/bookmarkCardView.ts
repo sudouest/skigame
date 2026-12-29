@@ -22,9 +22,7 @@ const PAUSE_EXIT_ANIM_MS = 240;
 export interface BookmarkCardCallbacks {
   readonly onResume: () => void;
   readonly onRestart: () => void;
-  readonly onRetryLevel?: () => void;
   readonly onReturnToMenu?: () => void;
-  readonly onOpenHelpFromPause: () => void;
   readonly onCloseSubpages: () => void;
 }
 
@@ -42,9 +40,6 @@ export class BookmarkCardView {
   private readonly bookmarkStat1El: HTMLDivElement;
   private readonly bookmarkStat2El: HTMLDivElement;
   private readonly bookmarkResumeBtn: HTMLButtonElement;
-  private readonly bookmarkRestartBtn: HTMLButtonElement;
-  private readonly bookmarkRestartLabelEl: HTMLSpanElement;
-  private readonly bookmarkHelpBtn: HTMLButtonElement;
   private readonly bookmarkMenuBtn: HTMLButtonElement;
   private readonly summaryScoreEl: HTMLDivElement;
   private readonly summaryDistEl: HTMLDivElement;
@@ -61,7 +56,6 @@ export class BookmarkCardView {
   private lastBmScore = -1;
   private lastBmDelivered = -1;
   private lastBmDistKey = -1;
-  private lastBookmarkCampaign: boolean | null = null;
   private lastSumScore = -1;
   private lastSumDistKey = -1;
   private lastSumDelivered = -1;
@@ -72,21 +66,6 @@ export class BookmarkCardView {
     this.bookmarkResumeBtn.blur?.();
     this.callbacks.onCloseSubpages();
     this.callbacks.onResume();
-  };
-
-  private readonly onBookmarkRestartClick = (): void => {
-    this.bookmarkRestartBtn.blur?.();
-    this.callbacks.onCloseSubpages();
-    if (this.lastBookmarkCampaign && typeof this.callbacks.onRetryLevel === 'function') {
-      this.callbacks.onRetryLevel();
-    } else {
-      this.callbacks.onRestart();
-    }
-  };
-
-  private readonly onBookmarkHelpClick = (): void => {
-    this.bookmarkHelpBtn.blur?.();
-    this.callbacks.onOpenHelpFromPause();
   };
 
   private readonly onGameoverRestartClick = (): void => {
@@ -132,7 +111,7 @@ export class BookmarkCardView {
       const btn = createBtn(doc, `sg-bookmark-btn ${cls}`, undefined, this.onMenuActionClick);
       btn.dataset.action = 'menu';
       const icon = createHtmlEl(doc, 'span', 'sg-bookmark-btn-icon', svgUse('sg-sym-open-book'), true);
-      btn.append(icon, createEl(doc, 'span', undefined, 'Return to Main Menu'));
+      btn.append(icon, createEl(doc, 'span', undefined, 'Main Menu'));
       btn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
       return btn;
     };
@@ -175,25 +154,8 @@ export class BookmarkCardView {
     this.bookmarkResumeBtn = createBtn(doc, 'sg-bookmark-resume', 'Resume Run', this.onBookmarkResumeClick);
     this.bookmarkResumeBtn.dataset.action = 'resume';
 
-    this.bookmarkRestartBtn = createBtn(
-      doc,
-      'sg-bookmark-btn sg-bookmark-btn-wood sg-bookmark-restart',
-      undefined,
-      this.onBookmarkRestartClick,
-    );
-    this.bookmarkRestartBtn.dataset.action = 'retry-level';
-    this.bookmarkRestartLabelEl = createEl(doc, 'span', undefined, 'Restart Chapter');
-    this.bookmarkRestartBtn.appendChild(this.bookmarkRestartLabelEl);
-
-    this.bookmarkHelpBtn = createBtn(doc, 'sg-bookmark-btn sg-bookmark-help', undefined, this.onBookmarkHelpClick);
-    this.bookmarkHelpBtn.dataset.action = 'help';
-    setAttr(this.bookmarkHelpBtn, 'aria-expanded', 'false');
-    const bmHelpQ = createEl(doc, 'span', 'sg-bookmark-q-badge', '?');
-    setAttr(bmHelpQ, 'aria-hidden', 'true');
-    this.bookmarkHelpBtn.append(createEl(doc, 'span', undefined, 'Controls & Help'), bmHelpQ);
-
     this.bookmarkMenuBtn = createMenuBtn('sg-bookmark-menu');
-    bmActions.append(this.bookmarkResumeBtn, this.bookmarkRestartBtn, this.bookmarkHelpBtn, this.bookmarkMenuBtn);
+    bmActions.append(this.bookmarkResumeBtn, this.bookmarkMenuBtn);
     pauseShell.body.append(bmHeader, pauseShell.ribbon, bmActions);
 
     // GameOver Bookmark
@@ -232,10 +194,6 @@ export class BookmarkCardView {
     this.gameoverMenuBtn = createMenuBtn('sg-gameover-menu');
     goActions.append(this.gameoverRestartBtn, this.gameoverMenuBtn);
     goShell.body.append(goShell.ribbon, goSub, summaryStripEl, goActions);
-  }
-
-  setHelpExpanded(expanded: boolean): void {
-    setAttr(this.bookmarkHelpBtn, 'aria-expanded', String(expanded));
   }
 
   setGameoverVisible(visible: boolean): void {
@@ -283,11 +241,7 @@ export class BookmarkCardView {
 
   updatePaused(simState: ReadonlySimState): void {
     const isCampaign = Boolean(simState.campaign.active);
-    if (isCampaign !== this.lastBookmarkCampaign) {
-      this.lastBookmarkCampaign = isCampaign;
-      const canRetry = isCampaign && typeof this.callbacks.onRetryLevel === 'function';
-      this.bookmarkRestartBtn.dataset.action = canRetry ? 'retry-level' : 'restart';
-      this.bookmarkRestartLabelEl.textContent = canRetry ? 'Restart Chapter' : 'Restart Run';
+    if (isCampaign !== this.lastBmCampaign) {
       this.bookmarkStampImgEl.classList.toggle('sg-hidden', !isCampaign);
       this.bookmarkStampEndlessEl.classList.toggle('sg-hidden', isCampaign);
     }
@@ -356,8 +310,6 @@ export class BookmarkCardView {
     this.disposed = true;
     this.pauseExitTimerId = clearTimer(this.pauseExitTimerId);
     this.bookmarkResumeBtn.removeEventListener('click', this.onBookmarkResumeClick);
-    this.bookmarkRestartBtn.removeEventListener('click', this.onBookmarkRestartClick);
-    this.bookmarkHelpBtn.removeEventListener('click', this.onBookmarkHelpClick);
     this.bookmarkMenuBtn.removeEventListener('click', this.onMenuActionClick);
     this.gameoverRestartBtn.removeEventListener('click', this.onGameoverRestartClick);
     this.gameoverMenuBtn.removeEventListener('click', this.onMenuActionClick);

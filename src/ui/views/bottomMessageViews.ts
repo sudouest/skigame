@@ -203,11 +203,12 @@ export class BottomMessageViews {
     const campaign = simState.campaign;
     const inGoalStage = Boolean(campaign.active && campaign.inGoalStage);
     const isActivelyPlaying = overlayMode === 'playing' && !simState.paused;
-    const isPlayingOrPaused = overlayMode === 'playing' || overlayMode === 'paused';
+    const isRunActiveOrSuspended =
+      overlayMode === 'playing' || overlayMode === 'paused' || Boolean(data.hasPausedRun);
 
     this.syncTransitionOverlay(campaign.transition, overlayMode, Boolean(simState.paused));
 
-    const goalLogicalActive = isPlayingOrPaused && inGoalStage && !simState.pushOff.goalPushedOff;
+    const goalLogicalActive = isRunActiveOrSuspended && inGoalStage && !simState.pushOff.goalPushedOff;
     const showGoalPanel = isActivelyPlaying && goalLogicalActive;
     const isFinale = campaign.levelNumber >= campaign.totalLevels;
     if (showGoalPanel) {
@@ -247,7 +248,7 @@ export class BottomMessageViews {
       tr.active &&
       tr.theme === 'whiteout_angels' &&
       (tr.phase === 'closing' || tr.phase === 'hold' || tr.phase === 'opening');
-    const pushOffLogicalActive = isPlayingOrPaused && simState.pushOff.ready && !transitionBlocksPushOff;
+    const pushOffLogicalActive = isRunActiveOrSuspended && simState.pushOff.ready && !transitionBlocksPushOff;
     const showPushOffPrompt = isActivelyPlaying && pushOffLogicalActive;
     if (showPushOffPrompt) {
       const promptText = formatPushOffPrompt(this.capabilities, tiltEnabled, data.lastInputSource);
@@ -263,10 +264,10 @@ export class BottomMessageViews {
     }
 
     const hintLogicalActive =
-      isPlayingOrPaused &&
+      isRunActiveOrSuspended &&
       !goalLogicalActive &&
       !pushOffLogicalActive &&
-      !(isPlayingOrPaused && tr.active) &&
+      !(isRunActiveOrSuspended && tr.active) &&
       !hasSteered &&
       this.activePlaySec >= LAZY_HINT_DELAY_SEC;
     const hintVisible = isActivelyPlaying && hintLogicalActive;
