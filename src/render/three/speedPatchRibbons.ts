@@ -24,6 +24,7 @@ const INDICES_PER_PATCH = INDICES_PER_LAYER * LAYERS_PER_PATCH;
 const GROUND_NORMAL_OFFSET_M = 0.045;
 const VEIL_NORMAL_OFFSET_M = 0.28;
 const TIME_WRAP_PERIOD_SEC = 1024;
+const SCROLL_PHASE_WRAP_TILES = 1024;
 
 function drawSparkleStar(
   ctx: CanvasRenderingContext2D,
@@ -205,16 +206,16 @@ export function drawTailwindRibbonTexture(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 1. Soft sunlit honey-amber brushed under-wash (completely transparent at outer margins)
+  // 1. Soft sunlit honey-amber brushed under-wash extending cleanly toward active lane edges
   const washGrad = ctx.createLinearGradient(0, 0, width, 0);
   washGrad.addColorStop(0.0, 'rgba(232, 163, 40, 0.0)');
-  washGrad.addColorStop(0.08, 'rgba(232, 163, 40, 0.0)');
-  washGrad.addColorStop(0.22, 'rgba(232, 163, 40, 0.14)');
-  washGrad.addColorStop(0.38, 'rgba(217, 119, 6, 0.24)');
-  washGrad.addColorStop(0.5, 'rgba(245, 194, 72, 0.34)');
-  washGrad.addColorStop(0.62, 'rgba(217, 119, 6, 0.24)');
-  washGrad.addColorStop(0.78, 'rgba(232, 163, 40, 0.14)');
-  washGrad.addColorStop(0.92, 'rgba(232, 163, 40, 0.0)');
+  washGrad.addColorStop(0.04, 'rgba(232, 163, 40, 0.13)');
+  washGrad.addColorStop(0.14, 'rgba(232, 163, 40, 0.22)');
+  washGrad.addColorStop(0.34, 'rgba(217, 119, 6, 0.28)');
+  washGrad.addColorStop(0.5, 'rgba(245, 194, 72, 0.36)');
+  washGrad.addColorStop(0.66, 'rgba(217, 119, 6, 0.28)');
+  washGrad.addColorStop(0.86, 'rgba(232, 163, 40, 0.22)');
+  washGrad.addColorStop(0.96, 'rgba(232, 163, 40, 0.13)');
   washGrad.addColorStop(1.0, 'rgba(232, 163, 40, 0.0)');
   ctx.fillStyle = washGrad;
   ctx.fillRect(0, 0, width, height);
@@ -258,6 +259,24 @@ export function drawTailwindRibbonTexture(
     (p) => centerXAtPhase(p) + width * (0.255 - 0.02 * Math.sin(p * 2)),
   );
 
+  // Subtle warm amber-gold woven outer edge threads framing the active lane boundaries (~0.08 / ~0.92)
+  const leftEdgeThread = buildPeriodicStream(
+    (p) => width * (0.08 + 0.012 * Math.sin(p * 2)),
+  );
+  const rightEdgeThread = buildPeriodicStream(
+    (p) => width * (0.92 - 0.012 * Math.sin(p * 2)),
+  );
+  const leftEdgeCounter = buildPeriodicStream(
+    (p) => width * (0.08 - 0.008 * Math.cos(p * 2)),
+  );
+  const rightEdgeCounter = buildPeriodicStream(
+    (p) => width * (0.92 + 0.008 * Math.cos(p * 2)),
+  );
+
+  strokeCalligraphicRibbon(ctx, leftEdgeCounter, width * 0.007, 0.52);
+  strokeCalligraphicRibbon(ctx, rightEdgeCounter, width * 0.007, 0.52);
+  strokeCalligraphicRibbon(ctx, leftEdgeThread, width * 0.012, 0.78);
+  strokeCalligraphicRibbon(ctx, rightEdgeThread, width * 0.012, 0.78);
   strokeCalligraphicRibbon(ctx, outerLeftWhisper, width * 0.011, 0.62);
   strokeCalligraphicRibbon(ctx, outerRightWhisper, width * 0.011, 0.62);
   strokeCalligraphicRibbon(ctx, leftGuidePts, width * 0.017, 0.86);
@@ -373,12 +392,14 @@ export class SpeedPatchRibbons {
   private readonly geometry: THREE.BufferGeometry;
 
   private readonly uTime = { value: 0 };
+  private readonly uScrollPhase = { value: 0 };
   private readonly uBoostIntensity = { value: 0 };
 
   private lastPatchVersion = -1;
   private lastRebaseCount = -1;
   private lastWorldGeneration = -1;
   private animTimeSec = 0;
+  private scrollPhase = 0;
 
   constructor(
     gfx: GraphicsUtils,
@@ -473,6 +494,7 @@ export class SpeedPatchRibbons {
 
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.uTime;
+      shader.uniforms.uScrollPhase = this.uScrollPhase;
       shader.uniforms.uBoostIntensity = this.uBoostIntensity;
       shader.uniforms.uNightProgress = uNightProgress;
       shader.uniforms.uBlizzardDim = uBlizzardDim;
@@ -501,6 +523,7 @@ vRibbonData = aRibbonData;`,
           '#include <common>',
           `#include <common>
 uniform float uTime;
+uniform float uScrollPhase;
 uniform float uBoostIntensity;
 uniform float uNightProgress;
 uniform float uBlizzardDim;
@@ -520,20 +543,19 @@ float rLayer = clamp(vRibbonData.y, 0.0, 1.0);
 float rPhase = vRibbonData.z;
 float rBoost = clamp(uBoostIntensity, 0.0, 1.0);
 
-float scrollSpeed = mix(0.36, 0.64, rBoost);
-float groundV = vRibbonUv.y - uTime * scrollSpeed + rPhase * 0.15915494;
+float groundV = vRibbonUv.y - uScrollPhase + rPhase * 0.15915494;
 vec4 sampledRibbon = texture2D(map, vec2(vRibbonUv.x, groundV));
 
-// Taper entry/exit tips and lateral edges smoothly into snow (zero hard box borders)
-float endFade = smoothstep(0.0, 0.14, rProg) * smoothstep(1.0, 0.84, rProg);
+// Crisp physical-boundary alignment with feathered outer edges & tips
+float endFade = smoothstep(0.0, 0.055, rProg) * smoothstep(1.0, 0.92, rProg);
 float across = vRibbonUv.x * 2.0 - 1.0;
 float absAcross = abs(across);
-float edgeFade = 1.0 - smoothstep(0.72, 1.0, absAcross);
+float edgeFade = 1.0 - smoothstep(0.88, 1.0, absAcross);
 float shapeMask = endFade * edgeFade;
 
-// Animated procedural 4-point wind sparkles drifting downhill
-float sparkV = vRibbonUv.y - uTime * scrollSpeed * mix(1.30, 1.65, rLayer);
-vec2 sparkGrid = vec2(vRibbonUv.x * 5.5, sparkV * 3.8 + rPhase);
+// Animated procedural 4-point wind sparkles drifting downhill (wrap-safe integer cell multipliers)
+float sparkV = vRibbonUv.y - uScrollPhase * mix(1.25, 1.5, rLayer);
+vec2 sparkGrid = vec2(vRibbonUv.x * 5.5, sparkV * 4.0 + rPhase);
 vec2 sparkCell = floor(sparkGrid);
 vec2 sparkLocal = fract(sparkGrid) - 0.5;
 float h = tailwindSparkleHash(sparkCell);
@@ -544,13 +566,21 @@ float starRay = exp(-abs(sp.y) * 9.0) * clamp(1.0 - abs(sp.x), 0.0, 1.0)
 float starCore = exp(-dot(sp, sp) * 13.0);
 float twinkle = 0.45 + 0.55 * sin(uTime * 5.4 + h * 42.0 + rPhase);
 float sparkMask = step(0.58, h) * twinkle * clamp(starCore + starRay * 0.78, 0.0, 1.0);
+float sparkBoost = sparkMask * (1.0 + 0.45 * rBoost);
 
 // Layer 1 (floating breeze veil): pure silky wind-sheen wisps + floating sparkles so Layer 0's
 // crisp Scandinavian filigree is never muddied by a double-printed copy!
-float veilFlow = vRibbonUv.y * 6.283185 - uTime * scrollSpeed * 8.6 + rPhase;
+float veilFlow = vRibbonUv.y * 6.2831853 - uScrollPhase * 6.2831853 + rPhase;
 float wisp1 = exp(-pow((across - 0.34 * sin(veilFlow * 0.5)) * 4.8, 2.0));
 float wisp2 = exp(-pow((across + 0.42 * cos(veilFlow * 0.5 + 1.1)) * 5.5, 2.0)) * 0.75;
 float veilSheen = clamp((0.26 * exp(-absAcross * absAcross * 3.2) + wisp1 * 0.44 + wisp2 * 0.32), 0.0, 0.72);
+
+// Storybook carved-gold entry threshold wind-chevron arc on Layer 0 near rProg in [0.02, 0.13]
+float entryCurve = 0.048 + 0.048 * (1.0 - absAcross * absAcross);
+float entryDelta = rProg - entryCurve;
+float entryWindow = (1.0 - rLayer) * smoothstep(0.015, 0.03, rProg) * (1.0 - smoothstep(0.12, 0.145, rProg));
+float entryCore = exp(-pow(entryDelta * 44.0, 2.0)) * entryWindow;
+float entryHalo = exp(-pow(entryDelta * 19.0, 2.0)) * entryWindow;
 
 // Daylight vs dusk/midnight palette adaptation (linear RGB; MeshBasicMaterial encodes to sRGB):
 // Warm sunlit honey-amber contour depth in bright daylight (uNightProgress == 0) for white-snow contrast;
@@ -570,30 +600,42 @@ vec3 duskCol = mix(duskWarmGold, duskSunGold, smoothstep(0.20, 0.58, lum));
 duskCol = mix(duskCol, duskCream, smoothstep(0.64, 0.93, lum));
 
 vec3 groundCol = mix(dayCol, duskCol, nightMix);
+vec3 entryHaloCol = mix(dayWarmAmber, duskWarmGold, nightMix);
+vec3 entryCoreCol = mix(dayCream, duskCream, nightMix);
+groundCol = mix(groundCol, entryHaloCol, clamp(entryHalo * 0.85, 0.0, 1.0));
+groundCol = mix(groundCol, entryCoreCol, clamp(entryCore * 0.96, 0.0, 1.0));
+
 vec3 veilCol = mix(mix(daySunGold, dayCream, 0.45 + 0.45 * wisp1), mix(duskSunGold, duskCream, 0.55 + 0.45 * wisp1), nightMix);
 
 vec3 ribbonCol = mix(groundCol, veilCol, rLayer);
-ribbonCol = mix(ribbonCol, duskCream, clamp(sparkMask * 0.92, 0.0, 1.0));
-ribbonCol *= (1.0 + 0.16 * rBoost) * (1.0 - uBlizzardDim * 0.15);
+ribbonCol = mix(ribbonCol, duskCream, clamp(sparkBoost * 0.92, 0.0, 1.0));
+ribbonCol *= (1.0 + 0.28 * rBoost) * (1.0 - uBlizzardDim * 0.15);
 
-float groundAlpha = sampledRibbon.a * mix(0.96, 0.92, nightMix) + sparkMask * 0.36;
-float veilAlpha = veilSheen * mix(0.42, 0.50, nightMix) + sparkMask * 0.76;
+float groundAlpha = max(
+  sampledRibbon.a * mix(0.96, 0.92, nightMix),
+  clamp(entryHalo * 0.78 + entryCore * 0.96, 0.0, 0.96)
+) + sparkBoost * 0.36;
+float veilAlpha = veilSheen * mix(0.42, 0.50, nightMix) + sparkBoost * 0.76;
 float finalAlpha = clamp(mix(groundAlpha, veilAlpha, rLayer) * shapeMask, 0.0, 0.96);
 
 diffuseColor.rgb = ribbonCol;
 diffuseColor.a = finalAlpha;`,
         );
     };
-    material.customProgramCacheKey = () => 'speed-patch-tailwind-ribbon-v2';
+    material.customProgramCacheKey = () => 'speed-patch-tailwind-ribbon-v3';
     gfx.markAsCache(material, 'SpeedPatchRibbonsMat');
 
     this.mesh = gfx.createMesh(this.geometry, material, 'SpeedPatchRibbonsMesh');
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = false;
     this.mesh.receiveShadow = false;
-    this.mesh.renderOrder = 2;
+    this.mesh.renderOrder = 1;
     this.mesh.visible = false;
     gfx.markAsCache(this.mesh, 'SpeedPatchRibbonsMesh');
+  }
+
+  get currentScrollPhase(): number {
+    return this.scrollPhase;
   }
 
   reset(): void {
@@ -601,19 +643,25 @@ diffuseColor.a = finalAlpha;`,
     this.lastRebaseCount = -1;
     this.lastWorldGeneration = -1;
     this.animTimeSec = 0;
+    this.scrollPhase = 0;
     this.uTime.value = 0;
+    this.uScrollPhase.value = 0;
     this.uBoostIntensity.value = 0;
     this.geometry.setDrawRange(0, 0);
     this.mesh.visible = false;
   }
 
   sync(simState: ReadonlySimState, dtSec: number): void {
+    const boost = clamp(finiteOr(simState.speedBoostIntensity, 0), 0, 1);
+    this.uBoostIntensity.value = boost;
     if (!simState.paused) {
       const dt = clampFinite(dtSec, 0, 0.25, 0);
       this.animTimeSec = (this.animTimeSec + dt) % TIME_WRAP_PERIOD_SEC;
       this.uTime.value = this.animTimeSec;
+      const scrollRate = 0.36 + (0.82 - 0.36) * boost;
+      this.scrollPhase = (this.scrollPhase + dt * scrollRate) % SCROLL_PHASE_WRAP_TILES;
+      this.uScrollPhase.value = this.scrollPhase;
     }
-    this.uBoostIntensity.value = clamp(finiteOr(simState.speedBoostIntensity, 0), 0, 1);
 
     const patches = simState.entities.speedPatches;
     const needsRebuild =
@@ -691,8 +739,8 @@ diffuseColor.a = finalAlpha;`,
 
           const u = r * invRows;
           const tipEnv = Math.sin(u * Math.PI);
-          const envPow = Math.pow(Math.max(0, tipEnv), 0.35);
-          const widthScale = layer === 0 ? 0.52 + 0.48 * envPow : 0.62 + 0.48 * envPow;
+          const envPow = Math.pow(Math.max(0, tipEnv), 0.22);
+          const widthScale = layer === 0 ? 0.82 + 0.18 * envPow : 0.86 + 0.14 * envPow;
 
           // Subtle organic tip pinch at both ends matching concept silhouette
           const tlx = cx + (lx - cx) * widthScale;

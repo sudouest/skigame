@@ -11,12 +11,16 @@ import {
   createSpeedPatchEvalOut,
   createSpineFrameOut,
   createSpineProjectionOut,
+  createSurfaceSample,
   evaluateSpeedPatchAt,
+  type SurfaceQueryView,
 } from '../contracts';
+import { CameraRig } from '../cameraRig';
 import { SpeedPatchPool, type PoolPruneKind } from '../entityPools';
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
 import { SkiSimulation } from '../skiSimulation';
 import type { TrailSegment } from '../trailSegment';
+import { createStubSkierPose } from '../../test/simTestFixtures';
 
 function makeStraightPatchArrays(
   startZ: number,
@@ -165,15 +169,15 @@ describe('Mountain Tailwind Ribbon speed patches', () => {
     expect(out.strength).toBeCloseTo(1.0, 5);
     expect(out.progress).toBeCloseTo(0.5, 2);
 
-    // Within halfWidth + 0.55 m lateral pad (2.0 + 0.55 = 2.55)
-    expect(evaluateSpeedPatchAt(2.45, -23, pool, out)).toBe(true);
+    // Within halfWidth + 0.20 m lateral pad (2.0 + 0.20 = 2.20)
+    expect(evaluateSpeedPatchAt(2.15, -23, pool, out)).toBe(true);
     // Outside lateral pad
-    expect(evaluateSpeedPatchAt(2.8, -23, pool, out)).toBe(false);
+    expect(evaluateSpeedPatchAt(2.35, -23, pool, out)).toBe(false);
     // Upstream well before start
     expect(evaluateSpeedPatchAt(0, -6, pool, out)).toBe(false);
 
-    // Regression: 24 m, halfWidth = 2.1 ribbon must reject 1.0 m upstream of start and
-    // 1.0 m downstream of exit (adjacent sub-segments r=1 / r=S-3 must not bypass end-cap cutoffs)
+    // Regression: 24 m, halfWidth = 2.1 ribbon must reject 0.35 m & 1.0 m upstream/downstream
+    // of entry/exit while accepting exact entry (-10) and exit (-34) boundaries
     const endCapPool = new SpeedPatchPool();
     const capArr = makeStraightPatchArrays(-10, 24, 2.1, 0, 0);
     endCapPool.add(
@@ -197,6 +201,8 @@ describe('Mountain Tailwind Ribbon speed patches', () => {
     );
     expect(evaluateSpeedPatchAt(0, -9.0, endCapPool, out)).toBe(false); // 1.0 m upstream of -10
     expect(evaluateSpeedPatchAt(0, -35.0, endCapPool, out)).toBe(false); // 1.0 m downstream of -34
+    expect(evaluateSpeedPatchAt(0, -9.65, endCapPool, out)).toBe(false); // 0.35 m upstream of -10
+    expect(evaluateSpeedPatchAt(0, -34.35, endCapPool, out)).toBe(false); // 0.35 m downstream of -34
     expect(evaluateSpeedPatchAt(0, -10.0, endCapPool, out)).toBe(true); // exactly at entry
     expect(evaluateSpeedPatchAt(0, -34.0, endCapPool, out)).toBe(true); // exactly at exit
 
@@ -706,5 +712,40 @@ describe('Mountain Tailwind Ribbon speed patches', () => {
       sim.dispose();
     }
     expect(runtime.getActiveWorldSlotCount()).toBe(0);
+  });
+
+  it('adds smooth CameraRig FOV boost proportional to speedBoostIntensity without perturbing baseline', () => {
+    const baseRig = new CameraRig();
+    const boostRig = new CameraRig();
+    const skier = createStubSkierPose({ speed: 18, grounded: true, posY: 0 });
+    const surface = createSurfaceSample();
+    surface.groundY = 0;
+    surface.normalY = 1;
+    surface.valid = true;
+    const query: SurfaceQueryView = {
+      evaluateHeight: () => 0,
+      sampleSurface: (_x, _z, _segId, _s, out) => {
+        out.groundY = 0;
+        out.normalX = 0;
+        out.normalY = 1;
+        out.normalZ = 0;
+        out.pisteWeight = 1;
+        out.valid = true;
+        return out;
+      },
+    };
+
+    baseRig.reset(skier, surface, query);
+    boostRig.reset(skier, surface, query);
+
+    for (let i = 0; i < 120; i++) {
+      baseRig.update(FIXED_DT, skier, surface, query, undefined, 0, undefined, undefined, undefined, 0, undefined, 0);
+      boostRig.update(FIXED_DT, skier, surface, query, undefined, 0, undefined, undefined, undefined, 0, undefined, 1);
+    }
+
+    expect(boostRig.currCamera.speedFovBoostDeg - baseRig.currCamera.speedFovBoostDeg).toBeCloseTo(
+      3.8,
+      1,
+    );
   });
 });

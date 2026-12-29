@@ -59,6 +59,7 @@ export class CarveSprayVfx {
   private readonly scaleTuning: CharacterScaleTuning;
 
   private emitAccum = 0;
+  private boostEmitAccum = 0;
   private wasGrounded = true;
   private hasPrevPose = false;
   private rngState = 0x9e3779b9;
@@ -230,6 +231,7 @@ export class CarveSprayVfx {
     blizzardDim = 0,
     camera?: THREE.Camera,
     skierVisualScale?: number,
+    speedBoostIntensity = 0,
   ): void {
     const safeDt = clampFinite(dt, 0, 0.1, 0);
     const dim = 1 - clampFinite(blizzardDim, 0, 1, 0) * 0.35;
@@ -344,6 +346,47 @@ export class CarveSprayVfx {
       this.emitAccum = 0;
     }
 
+    // 2b. Trailing warm sun-gold / frost-cream breeze wisps while riding a tailwind speed patch
+    const boost = clampFinite(speedBoostIntensity, 0, 1, 0);
+    if (boost > 0.25 && skierPose.grounded && !skierPose.walking && safeDt > 0) {
+      const wispDim = 1 - clampFinite(blizzardDim, 0, 1, 0) * 0.22;
+      this.boostEmitAccum += (10 + boost * 14) * safeDt;
+      const toSpawn = Math.min(6, Math.floor(this.boostEmitAccum));
+      this.boostEmitAccum -= toSpawn;
+
+      for (let i = 0; i < toSpawn; i++) {
+        const side = (i & 1) === 0 ? -1 : 1;
+        const skiOff = side * this.nextRange(0.18, 0.34) * scale;
+        const tailOff = this.nextRange(0.12, 0.48) * scale;
+        const isCream = this.nextRand01() > 0.62;
+        const shade = this.nextRange(0.92, 1.0) * wispDim;
+        const pr = 1.0 * shade;
+        const pg = (isCream ? 0.96 : 0.83) * shade;
+        const pb = (isCream ? 0.82 : 0.36) * shade;
+        const outVel = this.nextRange(0.6, 1.9);
+        const backVel = this.nextRange(1.2, 3.0);
+
+        this.spawnParticle(
+          skierPose.posX + rx * skiOff - fwdX * tailOff,
+          skierPose.posY + 0.14 + ry * skiOff + ny * this.nextRange(0.04, 0.22),
+          skierPose.posZ + rz * skiOff - fwdZ * tailOff,
+          skierPose.velX * 0.22 + rx * side * outVel - fwdX * backVel,
+          skierPose.velY * 0.12 + ry * side * outVel + ny * this.nextRange(0.6, 1.5),
+          skierPose.velZ * 0.22 + rz * side * outVel - fwdZ * backVel,
+          this.nextRange(0.28, 0.48),
+          this.nextRange(0.24, 0.44),
+          1.28,
+          2.6,
+          0.14,
+          pr,
+          pg,
+          pb,
+        );
+      }
+    } else {
+      this.boostEmitAccum = 0;
+    }
+
     // 3. Integrate active particles & pack [0, activeCount) contiguously
     if (this.pool.activeCount === 0) {
       this.instancedMesh.count = 0;
@@ -360,6 +403,54 @@ export class CarveSprayVfx {
     }
 
     this.pool.step(safeDt, _quat, 0, 14.0, carveSizeCurve, carveAlphaCurve);
+  }
+
+  /**
+   * Emits a warm sun-gold / frost-cream tailwind burst fanning backward & outward off both skis
+   * when entering a Mountain Tailwind speed patch. Zero allocations (reuses `this.pool`).
+   */
+  triggerTailwindBurst(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    headingRad: number,
+    blizzardDim = 0,
+  ): void {
+    const fwdX = -Math.sin(headingRad);
+    const fwdZ = -Math.cos(headingRad);
+    const rightX = Math.cos(headingRad);
+    const rightZ = -Math.sin(headingRad);
+    const dim = 1 - clampFinite(blizzardDim, 0, 1, 0) * 0.22;
+    const count = 14;
+    for (let i = 0; i < count; i++) {
+      const side = (i & 1) === 0 ? -1 : 1;
+      const latOff = side * this.nextRange(0.2, 0.44);
+      const backOff = this.nextRange(-0.08, 0.36);
+      const outSpeed = this.nextRange(1.8, 4.6);
+      const backSpeed = this.nextRange(1.6, 4.2);
+      const shade = this.nextRange(0.92, 1.0) * dim;
+      const isCream = i % 3 === 0;
+      const r = 1.0 * shade;
+      const g = (isCream ? 0.97 : 0.82) * shade;
+      const b = (isCream ? 0.84 : 0.34) * shade;
+
+      this.spawnParticle(
+        worldX + rightX * latOff - fwdX * backOff,
+        worldY + this.nextRange(0.14, 0.36),
+        worldZ + rightZ * latOff - fwdZ * backOff,
+        rightX * side * outSpeed - fwdX * backSpeed,
+        this.nextRange(1.1, 2.8),
+        rightZ * side * outSpeed - fwdZ * backSpeed,
+        this.nextRange(0.36, 0.62),
+        this.nextRange(0.34, 0.64),
+        1.25,
+        2.6,
+        0.18,
+        r,
+        g,
+        b,
+      );
+    }
   }
 
   /**
@@ -410,6 +501,7 @@ export class CarveSprayVfx {
   reset(): void {
     this.pool.reset();
     this.emitAccum = 0;
+    this.boostEmitAccum = 0;
     this.wasGrounded = true;
     this.hasPrevPose = false;
   }

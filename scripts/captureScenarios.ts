@@ -1846,6 +1846,30 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
       { ticks: 22, steer: 0 },
     ],
   },
+  {
+    id: 'terrain-speed-patch-boost-contact',
+    group: 'terrain',
+    title: 'Mountain Tailwind Ribbon: Boost Contact & Kick-In Strip',
+    description:
+      'Four-frame contact strip on Campaign Level 1 starting 8 m upstream of a Powder Bowl tailwind speed patch and skiing straight across the carved-gold entry chevron onto the woven lane boundaries, verifying active boost kick-in, tailwind entry burst puff, golden ski tracks above the ribbon, and smooth monotonic flow.',
+    viewports: ['desktop'],
+    seed: DEFAULT_SEED,
+    gameMode: 'campaign',
+    campaignLevel: 1,
+    startStageId: 'powder-bowl',
+    skierId: 'skier_badger',
+    overlayMode: 'playing',
+    clockElapsedRatio: 0.0,
+    blizzardEnabled: false,
+    hideHud: true,
+    seekFeature: 'speed-patch',
+    targetDistanceOffsetM: -8,
+    warmupSteps: [
+      { ticks: 1, pushOff: true },
+      { ticks: 15, steer: 0 },
+    ],
+    strip: { frames: 4, stepTicksBetweenFrames: 20, steer: 0 },
+  },
 ];
 
 export function filterCaptureScenarios(

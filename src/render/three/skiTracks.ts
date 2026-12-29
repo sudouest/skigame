@@ -17,6 +17,7 @@ const TRACK_NORMAL_OFFSET = 0.025;
 const MAX_SAMPLE_GAP_SQ = 36; // > 6m gap breaks track continuity (recovery/rebase safe)
 const TRACK_MAX_AGE_SEC = 4.5;
 const GOLD_TRACK_FADE_IN_SEC = 0.16;
+const BOOST_TRACK_FADE_IN_SEC = 0.08;
 const GOLD_TRACK_FADE_OUT_SEC = 1.25;
 const GOLD_TRACK_TRAIL_DECAY_PER_SEC = 0.42;
 
@@ -49,6 +50,7 @@ export class SkiTracks {
   private lastRebaseCount = -1;
   private lastSkierId = '';
   private lastLiveCarve = -1;
+  private lastSpeedBoost = -1;
   private hasSyncedGeometry = false;
   private trackTimeSec = 0;
 
@@ -221,6 +223,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = false;
     this.mesh.receiveShadow = false;
+    this.mesh.renderOrder = 2;
     gfx.markAsCache(this.mesh, 'SkiTracksMesh');
   }
 
@@ -240,6 +243,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     this.lastRebaseCount = -1;
     this.lastSkierId = '';
     this.lastLiveCarve = -1;
+    this.lastSpeedBoost = -1;
     this.hasSyncedGeometry = false;
     this.trackTimeSec = 0;
     this.uTrackTime.value = 0;
@@ -312,6 +316,9 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     const cap = tracks.capacity;
     const count = Math.min(tracks.count, this.maxSamples, cap);
     const isGlowActive = finiteOr(simState.goldenGlowRemainingSec, 0) > 0;
+    const speedBoost = clampFinite(simState.speedBoostIntensity, 0, 1, 0);
+    const targetGold = isGlowActive ? 1 : speedBoost * 0.85;
+    const isGoldActive = targetGold > 0;
 
     // PERF-ENT-07: Skip geometry rebuild & GPU upload completely (0 B) when paused/unchanged
     if (
@@ -325,7 +332,8 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
       tracks.count === this.lastCount &&
       cap === this.lastCapacity &&
       simState.skierId === this.lastSkierId &&
-      Math.abs(liveCarve - this.lastLiveCarve) < 1e-6
+      Math.abs(liveCarve - this.lastLiveCarve) < 1e-6 &&
+      Math.abs(speedBoost - this.lastSpeedBoost) < 1e-6
     ) {
       return;
     }
@@ -336,14 +344,17 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     }
 
     const prevLiveGold = this.liveGold;
-    if (isGlowActive) {
-      if (this.lastHead < 0) {
-        this.liveGold = 1;
-      } else if (dt > 0) {
-        this.liveGold = Math.min(1, this.liveGold + dt / GOLD_TRACK_FADE_IN_SEC);
-      }
+    if (this.lastHead < 0) {
+      this.liveGold = targetGold;
     } else if (dt > 0) {
-      this.liveGold = Math.max(0, this.liveGold - dt / GOLD_TRACK_FADE_OUT_SEC);
+      if (targetGold > this.liveGold) {
+        const fadeInSec = isGlowActive ? GOLD_TRACK_FADE_IN_SEC : BOOST_TRACK_FADE_IN_SEC;
+        this.liveGold = Math.min(targetGold, this.liveGold + dt / fadeInSec);
+      } else if (targetGold < this.liveGold) {
+        this.liveGold = Math.max(targetGold, this.liveGold - dt / GOLD_TRACK_FADE_OUT_SEC);
+      }
+    } else if (!isGlowActive && Math.abs(speedBoost - this.lastSpeedBoost) >= 1e-6) {
+      this.liveGold = targetGold;
     }
 
     // BUG-ENT-05: Grow slotGold to match pool capacity so high slots never lose gold metadata
@@ -361,7 +372,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
         const slot = (((tracks.head - 1) % cap) + cap) % cap;
         if (resetSingle || this.lastHead < 0 || tracks.head !== this.lastHead || tracks.count !== this.lastCount) {
           this.slotGold[slot] = this.liveGold;
-        } else if (!isGlowActive && dt > 0 && this.slotGold[slot]! > 0) {
+        } else if (!isGoldActive && dt > 0 && this.slotGold[slot]! > 0) {
           this.slotGold[slot] = Math.max(0, this.slotGold[slot]! - dt * GOLD_TRACK_TRAIL_DECAY_PER_SEC);
         }
       }
@@ -374,6 +385,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
       this.lastRebaseCount = simState.rebase.rebaseCount;
       this.lastSkierId = simState.skierId;
       this.lastLiveCarve = liveCarve;
+      this.lastSpeedBoost = speedBoost;
       this.hasSyncedGeometry = true;
       this.geometry.setDrawRange(0, 0);
       return;
@@ -402,7 +414,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
           this.slotGold[slot] = prevLiveGold + (this.liveGold - prevLiveGold) * frac;
         }
       }
-      if (!isGlowActive && dt > 0) {
+      if (!isGoldActive && dt > 0) {
         const trailDecay = dt * GOLD_TRACK_TRAIL_DECAY_PER_SEC;
         for (let k = 0; k < count; k++) {
           const idx = (oldest + k) % cap;
@@ -421,6 +433,7 @@ diffuseColor.a = mix(snowAlpha, goldAlpha, gold);`,
     this.lastRebaseCount = simState.rebase.rebaseCount;
     this.lastSkierId = simState.skierId;
     this.lastLiveCarve = liveCarve;
+    this.lastSpeedBoost = speedBoost;
 
     const skierScale = resolveSkierVisualScale(
       extractVisualScale(getSkierDef(simState.skierId)?.visual),

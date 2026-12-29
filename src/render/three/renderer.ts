@@ -498,6 +498,15 @@ export class ThreeRenderer {
       eventBus.on('GOLDEN_GLOW_ACTIVATED', () => {
         this.goldenGlowShockwaveVfx.trigger();
       }),
+      eventBus.on('SPEED_PATCH_ENTERED', (ev) => {
+        this.carveSprayVfx.triggerTailwindBurst(
+          ev.worldX,
+          ev.worldY,
+          ev.worldZ,
+          this.skierRig.rootGroup.rotation.y,
+          this.sharedMaterials.sharedUniforms.uBlizzardDim.value,
+        );
+      }),
     );
   }
 
@@ -918,6 +927,7 @@ export class ThreeRenderer {
       this.sharedMaterials.sharedUniforms.uBlizzardDim.value,
       this.camera,
       this.skierRig.visualScale,
+      simState.speedBoostIntensity,
     );
     this.stumbleBurstVfx.sync(
       interpSkierX,

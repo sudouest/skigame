@@ -1130,6 +1130,7 @@ export class SkiSimulation {
       this.trailWindow,
       goalVistaWeight,
       this.pools.decks,
+      this.state.speedBoostIntensity,
     );
 
     // 7. Translation-only 128m World Floating Origin Rebase

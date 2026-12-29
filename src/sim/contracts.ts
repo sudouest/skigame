@@ -759,7 +759,7 @@ export const MAX_SPEED_PATCHES = 48;
 export const SPEED_PATCH_SAMPLE_COUNT = 16;
 export const SPEED_PATCH_KIND_OPEN_TRAIL = 0;
 export const SPEED_PATCH_KIND_HALFPIPE_FLOOR = 1;
-export const SPEED_PATCH_LATERAL_PAD_M = 0.55;
+export const SPEED_PATCH_LATERAL_PAD_M = 0.20;
 
 export interface SpeedPatchPoolView {
   readonly count: number;
@@ -814,7 +814,7 @@ export function createSpeedPatchEvalOut(): SpeedPatchEvalOut {
 
 /**
  * Pure zero-alloc speed-patch query in XZ: coarse bounding-radius reject followed by
- * polyline projection against `centerX/Z` within `halfWidth + 0.55 m`.
+ * polyline projection against `centerX/Z` within `halfWidth + 0.20 m`.
  */
 export function evaluateSpeedPatchAt(
   wx: number,
@@ -886,8 +886,8 @@ export function evaluateSpeedPatchAt(
 
     const insideEndCaps =
       patchBestR >= 0 &&
-      !(patchBestR === 0 && patchBestTRaw < -0.25) &&
-      !(patchBestR === S - 2 && patchBestTRaw > 1.25);
+      !(patchBestR === 0 && patchBestTRaw < -0.06) &&
+      !(patchBestR === S - 2 && patchBestTRaw > 1.06);
 
     if (insideEndCaps && patchBestDistSq <= padHwSq && patchBestDistSq < bestGlobalDistSq) {
       bestGlobalDistSq = patchBestDistSq;

@@ -1011,6 +1011,7 @@ export class CameraRig {
     trailWindow?: TrailWindowView,
     goalVistaWeight = 0,
     decks?: RideableDeckPoolView,
+    speedBoostIntensity = 0,
   ): void {
     if (!this.initialized) {
       this.reset(
@@ -1349,8 +1350,9 @@ export class CameraRig {
     }
 
     this.currCamera.minHorizontalFovDeg = this.framing.minHorizontalFovDeg;
+    const boostFovDeg = clamp(speedBoostIntensity, 0, 1) * 3.8;
     const targetFovBoost = Math.max(
-      speedRatio * this.framing.maxSpeedFovBoostDeg,
+      speedRatio * this.framing.maxSpeedFovBoostDeg + boostFovDeg,
       this.goalVistaBlend * 7.5,
     );
     this.currCamera.speedFovBoostDeg = damp(
