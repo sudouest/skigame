@@ -14,6 +14,7 @@ import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,
   LEVEL_ENTRY_LENGTH_M,
+  resolveLevelEntryHalfWidthM,
   type GoalGateChoice,
 } from '../content/campaignLevels';
 import {
@@ -358,9 +359,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
     const stage = this.requireStage(startStageId);
     const useLevelEntry = options?.startWithLevelEntry ?? this.campaignTree !== null;
-    const startHalfWidth =
+    const defaultStartHalfWidth =
       0.5 * (stage.terrain.halfWidth[0] + stage.terrain.halfWidth[1]) +
       this.computeExtraHalfWidth(0);
+    const startHalfWidth = useLevelEntry
+      ? resolveLevelEntryHalfWidthM(this.campaignTree?.entryHalfWidthM, defaultStartHalfWidth)
+      : defaultStartHalfWidth;
     const pitchScale = this.campaignTree ? this.campaignTree.modifiers.pitchScale : 1.0;
     const basePitchDeg =
       0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1]) * pitchScale;
@@ -947,6 +951,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const toTreeConfig = (def: NonNullable<ReturnType<typeof getCampaignLevelDef>>): CampaignTreeConfig => ({
       levelNumber: def.levelNumber,
       treeDepth: def.treeDepth,
+      ...(def.entryHalfWidthM !== undefined ? { entryHalfWidthM: def.entryHalfWidthM } : {}),
       startStageId: def.startStageId,
       allowedStageIds: def.allowedStageIds,
       modifiers: def.modifiers,

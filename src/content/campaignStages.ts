@@ -26,6 +26,14 @@ import type {
   StageTerrainFeaturesSpec,
 } from './types';
 
+const WIDTH_EXTRA_WIDE: readonly [number, number] = [19, 23];
+const WIDTH_WIDE: readonly [number, number] = [15.5, 19.5];
+const WIDTH_MED_WIDE: readonly [number, number] = [13.5, 16.5];
+const WIDTH_MEDIUM: readonly [number, number] = [12, 14.5];
+const WIDTH_NARROW_GENTLE: readonly [number, number] = [9.5, 12];
+const WIDTH_NARROW: readonly [number, number] = [9, 11.5];
+const WIDTH_NARROW_TIGHT: readonly [number, number] = [8.5, 11];
+
 function scaleNonCrevasseWeights(
   mw: StageMacroFeatureWeights,
   targetSum: number,
@@ -74,6 +82,7 @@ const CH01_MEADOW_BOWL = deriveStage(STAGE_POWDER_BOWL, {
   shortName: 'Meadow Bowl',
   subtitle: 'Open green-pine meadow bowl with gentle rolling hills',
   offPisteTheme: OFF_PISTE_THEME_MORNING_MEADOW,
+  terrain: { halfWidth: WIDTH_EXTRA_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_POWDER_BOWL),
   forkTargets: ['meadow-cruiser', 'meadow-bowl'],
 });
@@ -84,6 +93,7 @@ const CH01_MEADOW_CRUISER = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Meadow Run',
   subtitle: 'Wide sunlit cruiser framed by rolling meadow hills',
   offPisteTheme: OFF_PISTE_THEME_MORNING_MEADOW,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['meadow-bowl', 'meadow-cruiser'],
 });
@@ -95,6 +105,7 @@ const CH02_PINECREST_GLADE = deriveStage(STAGE_POWDER_BOWL, {
   shortName: 'Pine Glade',
   subtitle: 'Dense mixed-pine powder glade tucked inside a timbered valley',
   offPisteTheme: OFF_PISTE_THEME_PINECREST_CATHEDRAL,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_POWDER_BOWL),
   forkTargets: ['pinecrest-trail', 'pinecrest-glade'],
 });
@@ -103,8 +114,9 @@ const CH02_PINECREST_TRAIL = deriveStage(STAGE_SUNNY_BLUE, {
   id: 'pinecrest-trail',
   name: 'Pinecrest Run',
   shortName: 'Pinecrest Run',
-  subtitle: 'Sweeping blue trail carved through a dense pine cathedral',
+  subtitle: 'Narrow blue trail carved through a dense pine cathedral',
   offPisteTheme: OFF_PISTE_THEME_PINECREST_CATHEDRAL,
+  terrain: { halfWidth: WIDTH_NARROW },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['pinecrest-glade', 'pinecrest-trail'],
 });
@@ -116,6 +128,7 @@ const CH03_SUNLIT_BASIN = deriveStage(STAGE_POWDER_BOWL, {
   shortName: 'Sunlit Basin',
   subtitle: 'Open frosted-pine basin below sunlit terraced cliffs',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
+  terrain: { halfWidth: WIDTH_NARROW_GENTLE },
   terrainFeatures: withoutCrevasses(STAGE_POWDER_BOWL),
   forkTargets: ['sunlit-valley', 'sunlit-cut'],
 });
@@ -124,8 +137,9 @@ const CH03_SUNLIT_VALLEY = deriveStage(STAGE_SUNNY_BLUE, {
   id: 'sunlit-valley',
   name: 'Sunlit Valley Run',
   shortName: 'Sunlit Run',
-  subtitle: 'Broad valley cruiser lined with snowy shrubs and terraces',
+  subtitle: 'Narrow sunlit cruiser lined with snowy shrubs and terraces',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
+  terrain: { halfWidth: WIDTH_NARROW },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['sunlit-basin', 'sunlit-cut'],
 });
@@ -136,6 +150,7 @@ const CH03_SUNLIT_CUT = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Terrace Cut',
   subtitle: 'Brisk stepped-cliff chute cutting across the open valley',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['sunlit-basin', 'sunlit-valley'],
 });
@@ -147,6 +162,7 @@ const CH04_CEDAR_HOLLOW = deriveStage(STAGE_POWDER_BOWL, {
   shortName: 'Cedar Hollow',
   subtitle: 'Soft powder pocket tucked beneath a timbered canyon wall',
   offPisteTheme: OFF_PISTE_THEME_CEDAR_RIDGE,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_POWDER_BOWL),
   forkTargets: ['cedar-ridge', 'cedar-gully'],
 });
@@ -157,6 +173,7 @@ const CH04_CEDAR_RIDGE = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Cedar Ridge',
   subtitle: 'Fast ridge cruiser flanked by dense green cedars and granite',
   offPisteTheme: OFF_PISTE_THEME_CEDAR_RIDGE,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['cedar-hollow', 'cedar-gully'],
 });
@@ -167,6 +184,7 @@ const CH04_CEDAR_GULLY = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Cedar Gully',
   subtitle: 'Tight boulder slalom beneath steep cedar-clad walls',
   offPisteTheme: OFF_PISTE_THEME_CEDAR_RIDGE,
+  terrain: { halfWidth: WIDTH_NARROW },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['cedar-hollow', 'cedar-ridge'],
 });
@@ -178,6 +196,7 @@ const CH05_SWITCHBACK_BENCH = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Granite Bench',
   subtitle: 'Wide granite bench between twin terraced crag walls',
   offPisteTheme: OFF_PISTE_THEME_GRANITE_SWITCHBACK,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['granite-switchback', 'switchback-drop'],
 });
@@ -188,6 +207,7 @@ const CH05_GRANITE_SWITCHBACK = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Switchback',
   subtitle: 'Stepped granite chute ringed by jagged frosted crags',
   offPisteTheme: OFF_PISTE_THEME_GRANITE_SWITCHBACK,
+  terrain: { halfWidth: WIDTH_MEDIUM },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['switchback-bench', 'switchback-drop'],
 });
@@ -198,6 +218,7 @@ const CH05_SWITCHBACK_DROP = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Crag Drop',
   subtitle: 'Steep icy drop plunging past tiered spiky granite ledges',
   offPisteTheme: OFF_PISTE_THEME_GRANITE_SWITCHBACK,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['switchback-bench', 'granite-switchback'],
 });
@@ -209,6 +230,7 @@ const CH06_GORGE_RUNOUT = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Gorge Runout',
   subtitle: 'Opening cruiser along the boulder-strewn gorge floor',
   offPisteTheme: OFF_PISTE_THEME_BOULDER_GORGE,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['gorge-descent', 'gorge-crevasse'],
 });
@@ -219,6 +241,7 @@ const CH06_GORGE_DESCENT = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Gorge Floor',
   subtitle: 'Deep canyon run enclosed by towering twin granite walls',
   offPisteTheme: OFF_PISTE_THEME_BOULDER_GORGE,
+  terrain: { halfWidth: WIDTH_NARROW_GENTLE },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['gorge-runout', 'gorge-crevasse'],
 });
@@ -229,6 +252,7 @@ const CH06_GORGE_CREVASSE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Gorge Crevasse',
   subtitle: 'Steep icy canyon slot riven by deep glacial crevasses',
   offPisteTheme: OFF_PISTE_THEME_BOULDER_GORGE,
+  terrain: { halfWidth: WIDTH_NARROW },
   terrainFeatures: withGuaranteedCrevasse(),
   forkTargets: ['gorge-runout', 'gorge-descent'],
 });
@@ -240,6 +264,7 @@ const CH07_SPIRE_TRAVERSE = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Spire Shelf',
   subtitle: 'High-altitude traverse past frosted pines and sheer terraces',
   offPisteTheme: OFF_PISTE_THEME_ALPINE_SPIRE,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['alpine-spire', 'spire-plunge'],
 });
@@ -250,6 +275,7 @@ const CH07_ALPINE_SPIRE = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Alpine Spire',
   subtitle: 'Brisk rocky chute flanked by spiky alpine spire ledges',
   offPisteTheme: OFF_PISTE_THEME_ALPINE_SPIRE,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['spire-traverse', 'spire-plunge'],
 });
@@ -260,6 +286,7 @@ const CH07_SPIRE_PLUNGE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Spire Plunge',
   subtitle: 'Icy black drop plunging beside towering frosted spire walls',
   offPisteTheme: OFF_PISTE_THEME_ALPINE_SPIRE,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['spire-traverse', 'alpine-spire'],
 });
@@ -271,6 +298,7 @@ const CH08_GLACIER_MORAINE = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Moraine Rim',
   subtitle: 'Boulder-choked moraine run poised above a sheer right abyss',
   offPisteTheme: OFF_PISTE_THEME_GLACIER_CHUTE,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['glacier-chute', 'glacier-squall'],
 });
@@ -281,6 +309,7 @@ const CH08_GLACIER_CHUTE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Glacier Chute',
   subtitle: 'Stark icy chute lined with glacial erratics and a right drop-off',
   offPisteTheme: OFF_PISTE_THEME_GLACIER_CHUTE,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['glacier-moraine', 'glacier-squall'],
 });
@@ -291,6 +320,7 @@ const CH08_GLACIER_SQUALL = deriveStage(STAGE_BLIZZARD_RIDGE, {
   shortName: 'Ice Squall',
   subtitle: 'Wind-whipped ridge run skirting stark boulders and the abyss',
   offPisteTheme: OFF_PISTE_THEME_GLACIER_CHUTE,
+  terrain: { halfWidth: WIDTH_MEDIUM },
   terrainFeatures: withoutCrevasses(STAGE_BLIZZARD_RIDGE),
   forkTargets: ['glacier-moraine', 'glacier-chute'],
 });
@@ -302,6 +332,7 @@ const CH09_FROSTBITE_LEDGE = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Frost Ledge',
   subtitle: 'Rocky ledge hugging a left abyss beside frosted cliff pines',
   offPisteTheme: OFF_PISTE_THEME_FROSTBITE_RIM,
+  terrain: { halfWidth: WIDTH_NARROW_GENTLE },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['frostbite-run', 'frostbite-crevasse'],
 });
@@ -312,6 +343,7 @@ const CH09_FROSTBITE_RUN = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Frostbite Run',
   subtitle: 'Fast icy run clinging between terraced frost pines and an abyss',
   offPisteTheme: OFF_PISTE_THEME_FROSTBITE_RIM,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['frostbite-ledge', 'frostbite-crevasse'],
 });
@@ -322,6 +354,7 @@ const CH09_FROSTBITE_CREVASSE = deriveStage(STAGE_BLIZZARD_RIDGE, {
   shortName: 'Frost Crevasse',
   subtitle: 'Storm-swept cliff rim fractured by deep glacial crevasses',
   offPisteTheme: OFF_PISTE_THEME_FROSTBITE_RIM,
+  terrain: { halfWidth: WIDTH_NARROW },
   terrainFeatures: withGuaranteedCrevasse(),
   forkTargets: ['frostbite-ledge', 'frostbite-run'],
 });
@@ -333,6 +366,7 @@ const CH10_RAZORBACK_SHELF = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Razor Shelf',
   subtitle: 'Exposed granite shelf fringed by jagged spikes and a right chasm',
   offPisteTheme: OFF_PISTE_THEME_RAZORBACK_PASS,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['razorback-pass', 'razorback-storm'],
 });
@@ -343,6 +377,7 @@ const CH10_RAZORBACK_PASS = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Razor Pass',
   subtitle: 'Barren knife-edge pass flanked by spiky cliffs and deep abyss',
   offPisteTheme: OFF_PISTE_THEME_RAZORBACK_PASS,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['razorback-shelf', 'razorback-storm'],
 });
@@ -353,6 +388,7 @@ const CH10_RAZORBACK_STORM = deriveStage(STAGE_BLIZZARD_RIDGE, {
   shortName: 'Razor Storm',
   subtitle: 'Howling ridge gauntlet across jagged treeless crags',
   offPisteTheme: OFF_PISTE_THEME_RAZORBACK_PASS,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_BLIZZARD_RIDGE),
   forkTargets: ['razorback-shelf', 'razorback-pass'],
 });
@@ -364,6 +400,7 @@ const CH11_WHITEOUT_ICE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Whiteout Ice',
   subtitle: 'Ghostly frosted timberline chute along a sheer left abyss',
   offPisteTheme: OFF_PISTE_THEME_WHITEOUT_WALL,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['whiteout-wall', 'whiteout-ice'],
 });
@@ -374,6 +411,7 @@ const CH11_WHITEOUT_WALL = deriveStage(STAGE_BLIZZARD_RIDGE, {
   shortName: 'Whiteout Wall',
   subtitle: 'Blizzard-lashed wall framed by pale frosted pines and canyon rock',
   offPisteTheme: OFF_PISTE_THEME_WHITEOUT_WALL,
+  terrain: { halfWidth: WIDTH_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_BLIZZARD_RIDGE),
   forkTargets: ['whiteout-ice', 'whiteout-wall'],
 });
@@ -385,6 +423,7 @@ const CH12_SUMMIT_CREVASSE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Summit Crevasse',
   subtitle: 'Barren summit ice chute split by sheer glacial crevasses',
   offPisteTheme: OFF_PISTE_THEME_SUNSET_SUMMIT,
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
   terrainFeatures: withGuaranteedCrevasse(),
   forkTargets: ['sunset-summit', 'summit-crevasse'],
 });
@@ -395,6 +434,7 @@ const CH12_SUNSET_SUMMIT = deriveStage(STAGE_BLIZZARD_RIDGE, {
   shortName: 'Sunset Summit',
   subtitle: 'Final jagged summit ridge towering above the deep canyon abyss',
   offPisteTheme: OFF_PISTE_THEME_SUNSET_SUMMIT,
+  terrain: { halfWidth: WIDTH_MED_WIDE },
   terrainFeatures: withoutCrevasses(STAGE_BLIZZARD_RIDGE),
   forkTargets: ['summit-crevasse', 'sunset-summit'],
 });

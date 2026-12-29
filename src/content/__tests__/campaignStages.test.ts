@@ -51,7 +51,10 @@ describe('campaignStages & single-level deriveStage architecture', () => {
       expect(st.difficulty).toBe(base.difficulty);
       expect(st.pacingRole).toBe(base.pacingRole);
       expect(st.badge).toBe(base.badge);
-      expect(st.terrain).toBe(base.terrain);
+      expect({ ...st.terrain, halfWidth: base.terrain.halfWidth }).toEqual(base.terrain);
+      expect(st.terrain.halfWidth[0], st.id).toBeGreaterThanOrEqual(8.5);
+      expect(st.terrain.halfWidth[1], st.id).toBeLessThanOrEqual(24);
+      expect(st.terrain.halfWidth[1], st.id).toBeGreaterThan(st.terrain.halfWidth[0]);
       expect(st.weather).toBe(base.weather);
       expect(st.palette).toBe(base.palette);
       expect(st.terrainFeatures?.sideSpurThemeWeights).toBe(
@@ -238,5 +241,48 @@ describe('campaignStages & single-level deriveStage architecture', () => {
         `Ch ${i + 1} vs ${i + 2} scenery separation`,
       ).toBe(true);
     }
+  });
+
+  it('varies entry and stage corridor widths across chapters without level-wide extraHalfWidthM inflation', () => {
+    for (const level of CAMPAIGN_LEVELS) {
+      expect(level.modifiers.extraHalfWidthM, level.id).toBe(0);
+      expect(level.entryHalfWidthM, `${level.id} entryHalfWidthM`).toBeDefined();
+      expect(Number.isFinite(level.entryHalfWidthM!), level.id).toBe(true);
+      expect(level.entryHalfWidthM!, level.id).toBeGreaterThanOrEqual(8.5);
+      expect(level.entryHalfWidthM!, level.id).toBeLessThanOrEqual(24);
+    }
+
+    // Level 1: all wide (entry + allowed stages)
+    const lv1 = CAMPAIGN_LEVELS[0]!;
+    expect(lv1.entryHalfWidthM!).toBeGreaterThanOrEqual(18);
+    for (const sid of lv1.allowedStageIds) {
+      expect(getStageDef(sid)!.terrain.halfWidth[0], sid).toBeGreaterThanOrEqual(15);
+    }
+
+    // Level 2: narrow entry, narrow startStageId, one wide stage and one narrow stage
+    const lv2 = CAMPAIGN_LEVELS[1]!;
+    expect(lv2.entryHalfWidthM!).toBeLessThanOrEqual(11);
+    expect(lv2.startStageId).toBe('pinecrest-trail');
+    const lv2Stages = lv2.allowedStageIds.map((sid) => getStageDef(sid)!);
+    expect(lv2Stages.filter((s) => s.terrain.halfWidth[0] >= 15)).toHaveLength(1);
+    expect(lv2Stages.filter((s) => s.terrain.halfWidth[1] <= 12)).toHaveLength(1);
+
+    // Levels 3 and 9: all narrow (entry + all allowed stages)
+    for (const lvNum of [3, 9]) {
+      const lv = CAMPAIGN_LEVELS[lvNum - 1]!;
+      expect(lv.entryHalfWidthM!, lv.id).toBeLessThanOrEqual(11);
+      for (const sid of lv.allowedStageIds) {
+        expect(getStageDef(sid)!.terrain.halfWidth[1], sid).toBeLessThanOrEqual(12);
+      }
+    }
+
+    // Chapters 7-12 include >= 6 wide stages and >= 2 wide black-difficulty stages
+    const lateStages = CAMPAIGN_LEVELS.slice(6).flatMap((lv) =>
+      lv.allowedStageIds.map((sid) => getStageDef(sid)!),
+    );
+    const lateWide = lateStages.filter((s) => s.terrain.halfWidth[0] >= 15);
+    const lateWideBlack = lateWide.filter((s) => s.difficulty === 'black');
+    expect(lateWide.length).toBeGreaterThanOrEqual(6);
+    expect(lateWideBlack.length).toBeGreaterThanOrEqual(2);
   });
 });

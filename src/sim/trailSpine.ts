@@ -3,6 +3,7 @@ import { SeededRng } from '../core/rng';
 import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_WIDEN_RAMP_M,
+  resolveLevelEntryHalfWidthM,
   type GoalGateChoice,
   type LevelDifficultyModifiers,
 } from '../content/campaignLevels';
@@ -2304,10 +2305,14 @@ export class TrailSpine implements SpineView {
         ? 0.2
         : clamp(config.stage.terrain.rollerAmplitude * 0.25, 0.35, 0.9);
 
+    const rolledHalfWidth =
+      rng.nextRange(config.stage.terrain.halfWidth[0], config.stage.terrain.halfWidth[1]) +
+      extraHalfWidthM;
     const baseHalfWidth = this.isGoalStage
       ? GOAL_STAGE_HALF_WIDTH_M
-      : rng.nextRange(config.stage.terrain.halfWidth[0], config.stage.terrain.halfWidth[1]) +
-        extraHalfWidthM;
+      : this.isLevelEntry
+        ? resolveLevelEntryHalfWidthM(config.branchCampaignTree?.entryHalfWidthM, rolledHalfWidth)
+        : rolledHalfWidth;
 
     // Optional Model B inline IslandDivider (placed safely away from start & fork runway)
     const sf = config.stageTerrainFeature ?? null;

@@ -1877,8 +1877,8 @@ function computePersonaControl(
 
   // 2. Crevasse bridge deck & jump ramp alignment guard (active segment only so unpruned sibling forks cannot pull sideways)
   let crevasseLocked = false;
-  let isCrevasseJump = false;
   let approachingCrevasseJump = false;
+  let approachingFastCrevasseJump = false;
   let approachingCrevasseBridge = false;
   const crev = activeSeg.crevasseCutout;
   if (!suppressTacticalDetours && crev !== undefined) {
@@ -1887,14 +1887,13 @@ function computePersonaControl(
     const ahead = dx * fwdX + dz * fwdZ;
     const halfSpan = crev.halfSpanS;
     const leadWindow = profile.hazardAvoidanceStrength >= 0.8 ? halfSpan + 115 : halfSpan + 65;
-    const lockWindow = halfSpan + Math.max(36, obs.speed * 1.45);
+    const lockWindow = halfSpan + Math.max(58, obs.speed * 2.0);
     if (ahead >= -halfSpan - 6 && ahead <= leadWindow) {
       // Do not cut hard across a sharp upstream fork-separation bend toward a crevasse
       // crossing >62 m away — baseSafeX already follows the curve onto the straightaway.
       const inUpstreamCurve =
         ahead > halfSpan + 62 && Math.abs(currCurvature) > 0.012;
       if (Number.isFinite(crev.jumpX)) {
-        isCrevasseJump = true;
         // Never brake slow skiers (Badger 25.5 / Gnome 30.5 m/s) on a crevasse jump approach.
         // Trim blazing >32.5 m/s speed upstream (>36 m, or >18 m when off-axis >1.8 m) so
         // Jackalope stays planted on snow across rollers and aligns cleanly with the ramp.
@@ -1911,7 +1910,7 @@ function computePersonaControl(
           suppressTacticalDetours = true;
           crevasseLocked = ahead <= lockWindow;
           if (trimJumpSpeed) {
-            approachingCrevasseBridge = true;
+            approachingFastCrevasseJump = true;
           }
         }
       } else if (Number.isFinite(crev.bridgeOffsetX) && profile.id !== 'novice') {
@@ -1931,7 +1930,7 @@ function computePersonaControl(
       const ahead = dx * fwdX + dz * fwdZ;
       const halfL = decks.length[i]! * 0.5;
       const leadWindow = profile.hazardAvoidanceStrength >= 0.8 ? halfL + 95 : halfL + 52;
-      const lockWindow = halfL + Math.max(36, obs.speed * 1.45);
+      const lockWindow = halfL + Math.max(58, obs.speed * 2.0);
       if (ahead >= -halfL - 4 && ahead <= leadWindow) {
         const deckLat = projectToSegmentLateralX(
           activeSeg,
@@ -2327,28 +2326,32 @@ function computePersonaControl(
     steerNoise = scratch.noiseCurrent;
   }
 
-  // 7. PD heading control (matches soak50km.test.ts sign convention; caps extreme maxYaw at >34 m/s so fast skiers don't overshoot jump ramps without starving bridge recovery)
+  // 7. PD heading control (matches soak50km.test.ts sign convention; critically damped lateral lead during crevasse alignment)
   const downhillYaw = Math.atan2(-fwdX, -fwdZ);
-  const latErr = targetX - obs.x;
-  const jumpAlignedYawCap = isCrevasseJump && Math.abs(latErr) <= 3.2;
-  const maxYaw =
-    profile.hazardAvoidanceStrength >= 0.8 && obs.speed > 34
-      ? jumpAlignedYawCap
-        ? Math.min(profile.maxYawOffsetRad, 0.34)
-        : !crevasseLocked
-          ? Math.min(profile.maxYawOffsetRad, 0.44)
-          : profile.maxYawOffsetRad
+  const rawLatErr = targetX - obs.x;
+  const headingRelDownhill = angleDelta(obs.headingRad, downhillYaw);
+  const latVelEst = -obs.speed * Math.sin(headingRelDownhill);
+  const effectiveX = crevasseLocked
+    ? obs.x + latVelEst * (profile.observationDelayMs * 0.001 + 0.24)
+    : obs.x;
+  const latErr = targetX - effectiveX;
+  const maxYaw = crevasseLocked
+    ? Math.min(
+        profile.maxYawOffsetRad,
+        Math.abs(rawLatErr) <= 3.5
+          ? 0.32
+          : Math.abs(rawLatErr) <= 8.0
+            ? 0.42
+            : profile.maxYawOffsetRad,
+      )
+    : profile.hazardAvoidanceStrength >= 0.8 && obs.speed > 34
+      ? Math.min(profile.maxYawOffsetRad, 0.44)
       : profile.maxYawOffsetRad;
-  const effectiveLatGain = crevasseLocked
-    ? jumpAlignedYawCap && obs.speed > 34
-      ? profile.latGain
-      : profile.latGain * 1.35
-    : profile.latGain;
   // Right offset (+latErr) requires clockwise (-yaw) relative to downhillYaw
   const desiredYaw =
     !obs.grounded && profile.hazardAvoidanceStrength >= 0.8
       ? downhillYaw
-      : downhillYaw - clamp(latErr * effectiveLatGain, -maxYaw, maxYaw);
+      : downhillYaw - clamp(latErr * profile.latGain, -maxYaw, maxYaw);
   const headingErr = angleDelta(obs.headingRad, desiredYaw);
   // Negative headingErr means we must turn right (+steer)
   const rawSteer = -headingErr * profile.steerGain + steerNoise;
@@ -2357,13 +2360,18 @@ function computePersonaControl(
   // 8. Persona braking heuristic (speed control / corner recovery on steep narrow chutes; never brake slow skiers into crevasse jump!)
   const bridgeAlignBrake =
     approachingCrevasseBridge &&
-    obs.speed > 26.0 &&
-    (Math.abs(latErr) > 1.8 || obs.speed > 30.5);
+    (obs.speed > 24.0 || (obs.speed > 19.5 && Math.abs(rawLatErr) > 1.5));
+  const jumpTrimBrake = approachingFastCrevasseJump && obs.speed > 31.5;
+  const preForkTrim =
+    activeSeg.id === state.trailWindow.curr.id &&
+    activeSeg.fork.hasFork &&
+    obs.s > activeSeg.length - 105;
+  const isSteepOrNarrow = lookHalfW < 11.8 || stageDef?.difficulty === 'black';
   const highSpeedNarrowTurn =
     !approachingCrevasseJump &&
     profile.hazardAvoidanceStrength >= 0.8 &&
-    ((lookHalfW < 11.8 && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
-      (approachingFork && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
+    ((isSteepOrNarrow && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
+      ((approachingFork || preForkTrim) && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
       (obs.speed > profile.brakeSpeedThresholdMps &&
         (Math.abs(headingErr) > profile.brakeHeadingThresholdRad ||
           (lookHalfW < 11.5 && Math.abs(latErr) > 3.2) ||
@@ -2373,12 +2381,21 @@ function computePersonaControl(
     profile.id === 'novice' &&
     obs.speed > profile.brakeSpeedThresholdMps &&
     Math.abs(headingErr) > profile.brakeHeadingThresholdRad;
-  if (bridgeAlignBrake || highSpeedNarrowTurn || noviceBrake) {
+  if (bridgeAlignBrake || jumpTrimBrake || highSpeedNarrowTurn || noviceBrake) {
     intent.brake = true;
-    const highSpdBrake = obs.speed > 35.0 ? Math.max(0.68, profile.brakeAmount) : profile.brakeAmount;
+    const highSpdBrake =
+      obs.speed > 35.0 ? Math.max(0.68, profile.brakeAmount) : profile.brakeAmount;
+    const bridgeBrake = bridgeAlignBrake
+      ? obs.speed > 27.0 || Math.abs(rawLatErr) > 2.0
+        ? 0.92
+        : 0.72
+      : 0;
+    const jumpBrake = jumpTrimBrake ? 0.75 : 0;
     intent.brakeAmount = Math.max(
       intent.brakeAmount ?? 0,
-      bridgeAlignBrake ? Math.max(0.6, highSpdBrake) : highSpdBrake,
+      highSpdBrake,
+      bridgeBrake,
+      jumpBrake,
     );
   }
 }

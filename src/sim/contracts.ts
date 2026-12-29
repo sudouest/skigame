@@ -1060,6 +1060,7 @@ export type LevelStartReason = 'start' | 'next' | 'replay' | 'restart' | 'timeou
 export interface CampaignTreeConfig {
   readonly levelNumber: number;
   readonly treeDepth: number;
+  readonly entryHalfWidthM?: number;
   readonly startStageId: string;
   readonly allowedStageIds: readonly string[];
   readonly modifiers: LevelDifficultyModifiers;

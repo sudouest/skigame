@@ -2227,4 +2227,90 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       sim.dispose();
     }
   });
+
+  it('applies per-level entryHalfWidthM independently of Depth 1 stage width and propagates across Goal exits', () => {
+    const frame = createSpineFrameOut();
+    const expectedEntries: ReadonlyArray<readonly [levelNumber: number, widthM: number]> = [
+      [1, 21],
+      [2, 10],
+      [3, 10],
+      [4, 17],
+      [5, 13.5],
+      [11, 17],
+    ];
+
+    for (const [levelNumber, expectedWidth] of expectedEntries) {
+      const ctrl = new CampaignController();
+      const started = ctrl.startLevel(31415, levelNumber, 'start');
+      const win = new TrailWindow(
+        started.levelSeed,
+        started.levelDef.startStageId,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'normal',
+        ctrl.buildTreeConfig(),
+      );
+      expect(win.curr.isLevelEntry, `L${levelNumber} isLevelEntry`).toBe(true);
+      win.curr.sampleSpineFrame(0, frame);
+      expect(frame.halfWidth, `L${levelNumber} s=0`).toBeCloseTo(expectedWidth, 3);
+      win.curr.sampleSpineFrame(80, frame);
+      expect(frame.halfWidth, `L${levelNumber} s=80`).toBeCloseTo(expectedWidth, 3);
+
+      const endHw = win.curr.getEndPose().halfWidth;
+      expect(win.nextLeft).not.toBeNull();
+      win.nextLeft!.sampleSpineFrame(0, frame);
+      expect(Math.abs(endHw - frame.halfWidth), `L${levelNumber} seam match`).toBeLessThan(1e-4);
+    }
+
+    // Mismatched custom entryHalfWidthM (narrow 9.5m) into wide meadow-bowl ([19, 23] -> 21m)
+    const lv1 = getCampaignLevelDef(1)!;
+    const customTree = {
+      levelNumber: lv1.levelNumber,
+      treeDepth: lv1.treeDepth,
+      entryHalfWidthM: 9.5,
+      startStageId: 'meadow-bowl',
+      allowedStageIds: lv1.allowedStageIds,
+      modifiers: lv1.modifiers,
+      isFinaleLevel: false,
+    };
+    const mismatchWin = new TrailWindow(
+      27182,
+      'meadow-bowl',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'normal',
+      customTree,
+    );
+    expect(mismatchWin.curr.isLevelEntry).toBe(true);
+    for (const s of [0, 50, 100]) {
+      mismatchWin.curr.sampleSpineFrame(s, frame);
+      expect(frame.halfWidth, `mismatch s=${s}`).toBeCloseTo(9.5, 3);
+    }
+    const mismatchEndHw = mismatchWin.curr.getEndPose().halfWidth;
+    expect(mismatchEndHw).toBeCloseTo(21, 3);
+    mismatchWin.nextLeft!.sampleSpineFrame(0, frame);
+    expect(Math.abs(mismatchEndHw - frame.halfWidth)).toBeLessThan(1e-4);
+
+    // Goal Stage exit propagates destination level's entryHalfWidthM
+    const l1Ctrl = new CampaignController();
+    const l1Start = l1Ctrl.startLevel(4242, 1, 'start');
+    const goalWin = new TrailWindow(
+      l1Start.levelSeed,
+      l1Start.levelDef.startStageId,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'normal',
+      l1Ctrl.buildTreeConfig(),
+    );
+    advanceWindowToGoalStage(goalWin);
+    expect(goalWin.curr.isGoalStage).toBe(true);
+    expect(goalWin.nextCenter?.branchCampaignTree?.entryHalfWidthM).toBe(10);
+    expect(goalWin.nextLeft?.branchCampaignTree?.entryHalfWidthM).toBe(21);
+  });
 });

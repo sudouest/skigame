@@ -43,6 +43,8 @@ export interface CampaignLevelDef {
   readonly recommendedSkierId: string;
   /** Number of playable trail segments traversed before reaching the Goal Stage. */
   readonly treeDepth: number;
+  /** Optional half-width (m) for the 175 m `isLevelEntry` opening runway; defaults to `startStageId`'s midpoint half-width. */
+  readonly entryHalfWidthM?: number;
   readonly startStageId: string;
   readonly allowedStageIds: readonly string[];
   /** Level-wide daylight countdown budget (seconds). */
@@ -53,6 +55,15 @@ export interface CampaignLevelDef {
   readonly beats?: readonly ChapterBeatSpec[];
   readonly segmentLengthRangeM?: readonly [min: number, max: number];
   readonly modifiers: LevelDifficultyModifiers;
+}
+
+export function resolveLevelEntryHalfWidthM(
+  entryHalfWidthM: number | undefined,
+  fallbackHalfWidthM: number,
+): number {
+  return entryHalfWidthM !== undefined && Number.isFinite(entryHalfWidthM) && entryHalfWidthM > 0
+    ? entryHalfWidthM
+    : fallbackHalfWidthM;
 }
 
 export function resolveCampaignClockLimitSec(
@@ -323,6 +334,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'badger',
     recommendedSkierId: 'skier_badger',
     treeDepth: 7,
+    entryHalfWidthM: 21,
     startStageId: 'meadow-bowl',
     allowedStageIds: ['meadow-bowl', 'meadow-cruiser'],
     clockLimitSec: 98,
@@ -380,7 +392,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
       },
     ],
     modifiers: {
-      extraHalfWidthM: 6.0,
+      extraHalfWidthM: 0.0,
       pitchScale: 0.78,
       obstacleSpacingScale: 1.75,
       creaturesEnabled: false,
@@ -393,12 +405,13 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'badger',
     recommendedSkierId: 'skier_badger',
     treeDepth: 8,
-    startStageId: 'pinecrest-glade',
+    entryHalfWidthM: 10,
+    startStageId: 'pinecrest-trail',
     allowedStageIds: ['pinecrest-glade', 'pinecrest-trail'],
     clockLimitSec: 102,
     chapterArcClockLimitSec: 106,
     modifiers: {
-      extraHalfWidthM: 4.8,
+      extraHalfWidthM: 0.0,
       pitchScale: 0.84,
       obstacleSpacingScale: 1.55,
       creaturesEnabled: false,
@@ -411,12 +424,13 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'badger',
     recommendedSkierId: 'skier_badger',
     treeDepth: 9,
+    entryHalfWidthM: 10,
     startStageId: 'sunlit-valley',
     allowedStageIds: ['sunlit-basin', 'sunlit-valley', 'sunlit-cut'],
     clockLimitSec: 104,
     chapterArcClockLimitSec: 108,
     modifiers: {
-      extraHalfWidthM: 3.8,
+      extraHalfWidthM: 0.0,
       pitchScale: 0.90,
       obstacleSpacingScale: 1.38,
       creaturesEnabled: true,
@@ -430,12 +444,13 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'gnome',
     recommendedSkierId: 'skier_gnome',
     treeDepth: 9,
+    entryHalfWidthM: 17,
     startStageId: 'cedar-ridge',
     allowedStageIds: ['cedar-hollow', 'cedar-ridge', 'cedar-gully'],
     clockLimitSec: 98,
     chapterArcClockLimitSec: 104,
     modifiers: {
-      extraHalfWidthM: 3.0,
+      extraHalfWidthM: 0.0,
       pitchScale: 0.95,
       obstacleSpacingScale: 1.24,
       creaturesEnabled: true,
@@ -448,12 +463,13 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'gnome',
     recommendedSkierId: 'skier_gnome',
     treeDepth: 10,
+    entryHalfWidthM: 13.5,
     startStageId: 'granite-switchback',
     allowedStageIds: ['switchback-bench', 'granite-switchback', 'switchback-drop'],
     clockLimitSec: 102,
     chapterArcClockLimitSec: 108,
     modifiers: {
-      extraHalfWidthM: 2.2,
+      extraHalfWidthM: 0.0,
       pitchScale: 0.98,
       obstacleSpacingScale: 1.12,
       creaturesEnabled: true,
@@ -466,6 +482,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'gnome',
     recommendedSkierId: 'skier_gnome',
     treeDepth: 11,
+    entryHalfWidthM: 10.5,
     startStageId: 'gorge-descent',
     allowedStageIds: ['gorge-runout', 'gorge-descent', 'gorge-crevasse'],
     clockLimitSec: 104,
@@ -523,7 +540,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
       },
     ],
     modifiers: {
-      extraHalfWidthM: 1.5,
+      extraHalfWidthM: 0.0,
       pitchScale: 1.00,
       obstacleSpacingScale: 1.04,
       creaturesEnabled: true,
@@ -537,12 +554,13 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'fox',
     recommendedSkierId: 'skier_fox',
     treeDepth: 11,
+    entryHalfWidthM: 16.5,
     startStageId: 'alpine-spire',
     allowedStageIds: ['spire-traverse', 'alpine-spire', 'spire-plunge'],
     clockLimitSec: 102,
     chapterArcClockLimitSec: 108,
     modifiers: {
-      extraHalfWidthM: 1.0,
+      extraHalfWidthM: 0.0,
       pitchScale: 1.02,
       obstacleSpacingScale: 0.96,
       creaturesEnabled: true,
@@ -555,12 +573,13 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'fox',
     recommendedSkierId: 'skier_fox',
     treeDepth: 12,
+    entryHalfWidthM: 10,
     startStageId: 'glacier-chute',
     allowedStageIds: ['glacier-moraine', 'glacier-chute', 'glacier-squall'],
     clockLimitSec: 108,
     chapterArcClockLimitSec: 114,
     modifiers: {
-      extraHalfWidthM: 0.6,
+      extraHalfWidthM: 0.0,
       pitchScale: 1.05,
       obstacleSpacingScale: 0.91,
       creaturesEnabled: true,
@@ -573,12 +592,13 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'fox',
     recommendedSkierId: 'skier_fox',
     treeDepth: 13,
+    entryHalfWidthM: 10,
     startStageId: 'frostbite-run',
     allowedStageIds: ['frostbite-ledge', 'frostbite-run', 'frostbite-crevasse'],
     clockLimitSec: 110,
     chapterArcClockLimitSec: 116,
     modifiers: {
-      extraHalfWidthM: 0.3,
+      extraHalfWidthM: 0.0,
       pitchScale: 1.08,
       obstacleSpacingScale: 0.86,
       creaturesEnabled: true,
@@ -592,6 +612,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'jackalope',
     recommendedSkierId: 'skier_jackalope',
     treeDepth: 13,
+    entryHalfWidthM: 10,
     startStageId: 'razorback-pass',
     allowedStageIds: ['razorback-shelf', 'razorback-pass', 'razorback-storm'],
     clockLimitSec: 115,
@@ -610,6 +631,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'jackalope',
     recommendedSkierId: 'skier_jackalope',
     treeDepth: 14,
+    entryHalfWidthM: 17,
     startStageId: 'whiteout-wall',
     allowedStageIds: ['whiteout-ice', 'whiteout-wall'],
     clockLimitSec: 120,
@@ -628,6 +650,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     band: 'jackalope',
     recommendedSkierId: 'skier_jackalope',
     treeDepth: 15,
+    entryHalfWidthM: 15,
     startStageId: 'sunset-summit',
     allowedStageIds: ['summit-crevasse', 'sunset-summit'],
     clockLimitSec: 135,

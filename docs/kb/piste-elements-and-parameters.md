@@ -243,20 +243,24 @@ Configured by `weight`, `band`, `spacingM`, and `maxPerSegment` (and toggleable 
 
 ### The 12 Chapters & 32 Dedicated Campaign Stages
 
-| Ch | Chapter | Dedicated Stages (`id` ← base) | Flanking Landscape (`Left / Right`) | Off-Piste Scenery (`Tree / Rock / Shrub / Frost · Style`) |
-| :-: | :--- | :--- | :--- | :--- |
-| **1** | Morning Meadow | `meadow-bowl` ← `powder-bowl`, `meadow-cruiser` ← `sunny-blue` | `rollingHills (10, 30)` / `rollingHills (12, 30)` | `0.42 / 0.08 / 0.40 / 0%` · `boulder` |
-| **2** | Pinecrest Trail | `pinecrest-glade` ← `powder-bowl`, `pinecrest-trail` ← `sunny-blue` | `alpineBowl (22, 24)` / `canyonWalls (19, 24)` | `0.92 / 0.16 / 0.22 / 35%` · `boulder` |
-| **3** | Sunlit Valley | `sunlit-basin` ← `powder-bowl`, `sunlit-valley` ← `sunny-blue`, `sunlit-cut` ← `granite-gorge` | `terracedCliffs (18, 24)` / `alpineBowl (22, 26)` | `0.28 / 0.24 / 0.46 / 78%` · `boulder` |
-| **4** | Cedar Ridge | `cedar-hollow` ← `powder-bowl`, `cedar-ridge` ← `sunny-blue`, `cedar-gully` ← `granite-gorge` | `canyonWalls (24, 20)` / `rollingHills (15, 26)` | `0.76 / 0.38 / 0.16 / 18%` · `boulder` |
-| **5** | Granite Switchback | `switchback-bench` ← `sunny-blue`, `granite-switchback` ← `granite-gorge`, `switchback-drop` ← `icy-black` | `terracedCliffs (28, 16)` / `terracedCliffs (26, 17)` | `0.26 / 0.72 / 0.06 / 72%` · `spiky` |
-| **6** | Gorge Descent | `gorge-runout` ← `sunny-blue`, `gorge-descent` ← `granite-gorge`, **`gorge-crevasse`** ← `icy-black` | `canyonWalls (30, 15)` / `canyonWalls (32, 15)` | `0.40 / 0.76 / 0.10 / 42%` · `boulder` |
-| **7** | Alpine Spire | `spire-traverse` ← `sunny-blue`, `alpine-spire` ← `granite-gorge`, `spire-plunge` ← `icy-black` | `terracedCliffs (35, 13)` / `alpineBowl (28, 20)` | `0.58 / 0.52 / 0.08 / 80%` · `spiky` |
-| **8** | Glacier Chute | `glacier-moraine` ← `granite-gorge`, `glacier-chute` ← `icy-black`, `glacier-squall` ← `blizzard-ridge` | `canyonWalls (30, 16)` / `chasm (36, 16, drop 22, rim 75)` | `0.14 / 0.82 / 0.00 / 95%` · `boulder` |
-| **9** | Frostbite Run | `frostbite-ledge` ← `granite-gorge`, `frostbite-run` ← `icy-black`, **`frostbite-crevasse`** ← `blizzard-ridge` | `chasm (36, 16, drop 22, rim 80)` / `terracedCliffs (34, 13)` | `0.44 / 0.58 / 0.04 / 92%` · `spiky` |
-| **10** | Razorback Pass | `razorback-shelf` ← `granite-gorge`, `razorback-pass` ← `icy-black`, `razorback-storm` ← `blizzard-ridge` | `terracedCliffs (38, 12)` / `chasm (40, 15, drop 22, rim 70)` | `0.10 / 0.90 / 0.00 / 98%` · `spiky` |
-| **11** | Whiteout Wall | `whiteout-ice` ← `icy-black`, `whiteout-wall` ← `blizzard-ridge` | `chasm (40, 15, drop 22, rim 85)` / `canyonWalls (38, 14)` | `0.34 / 0.56 / 0.00 / 100%` · `spiky` |
-| **12** | Sunset Summit | **`summit-crevasse`** ← `icy-black`, `sunset-summit` ← `blizzard-ridge` | `canyonWalls (40, 14)` / `chasm (42, 15, drop 22, rim 90)` | `0.08 / 0.92 / 0.00 / 100%` · `spiky` |
+All 12 campaign levels set `modifiers.extraHalfWidthM = 0` so `stage.terrain.halfWidth` is the single source of truth for corridor width, and author an explicit `entryHalfWidthM` for the 175 m `isLevelEntry` opening runway (smoothly tapering into Depth 1's stage width over its final ~48 m; Endless Slopes `progressiveDifficulty` stays untouched).
+
+| Ch | Chapter | Entry `hw` | Dedicated Stages (`id` ← base · half-width) | Flanking Landscape (`Left / Right`) | Off-Piste Scenery (`Tree / Rock / Shrub / Frost · Style`) |
+| :-: | :--- | :-: | :--- | :--- | :--- |
+| **1** | Morning Meadow | `21 m` | `meadow-bowl` ← `powder-bowl` (`19–23`), `meadow-cruiser` ← `sunny-blue` (`15.5–19.5`) | `rollingHills (10, 30)` / `rollingHills (12, 30)` | `0.42 / 0.08 / 0.40 / 0%` · `boulder` |
+| **2** | Pinecrest Trail | `10 m` | `pinecrest-glade` ← `powder-bowl` (`15.5–19.5`), `pinecrest-trail` ← `sunny-blue` (`9–11.5`, entry `startStageId`) | `alpineBowl (22, 24)` / `canyonWalls (19, 24)` | `0.92 / 0.16 / 0.22 / 35%` · `boulder` |
+| **3** | Sunlit Valley | `10 m` | `sunlit-basin` ← `powder-bowl` (`9.5–12`), `sunlit-valley` ← `sunny-blue` (`9–11.5`), `sunlit-cut` ← `granite-gorge` (`8.5–11`) | `terracedCliffs (18, 24)` / `alpineBowl (22, 26)` | `0.28 / 0.24 / 0.46 / 78%` · `boulder` |
+| **4** | Cedar Ridge | `17 m` | `cedar-hollow` ← `powder-bowl` (`15.5–19.5`), `cedar-ridge` ← `sunny-blue` (`15.5–19.5`), `cedar-gully` ← `granite-gorge` (`9–11.5`) | `canyonWalls (24, 20)` / `rollingHills (15, 26)` | `0.76 / 0.38 / 0.16 / 18%` · `boulder` |
+| **5** | Granite Switchback | `13.5 m` | `switchback-bench` ← `sunny-blue` (`15.5–19.5`), `granite-switchback` ← `granite-gorge` (`12–14.5`), `switchback-drop` ← `icy-black` (`8.5–11`) | `terracedCliffs (28, 16)` / `terracedCliffs (26, 17)` | `0.26 / 0.72 / 0.06 / 72%` · `spiky` |
+| **6** | Gorge Descent | `10.5 m` | `gorge-runout` ← `sunny-blue` (`15.5–19.5`), `gorge-descent` ← `granite-gorge` (`9.5–12`), **`gorge-crevasse`** ← `icy-black` (`9–11.5`) | `canyonWalls (30, 15)` / `canyonWalls (32, 15)` | `0.40 / 0.76 / 0.10 / 42%` · `boulder` |
+| **7** | Alpine Spire | `16.5 m` | `spire-traverse` ← `sunny-blue` (`15.5–19.5`), `alpine-spire` ← `granite-gorge` (`15.5–19.5`), `spire-plunge` ← `icy-black` (`8.5–11`) | `terracedCliffs (35, 13)` / `alpineBowl (28, 20)` | `0.58 / 0.52 / 0.08 / 80%` · `spiky` |
+| **8** | Glacier Chute | `10 m` | `glacier-moraine` ← `granite-gorge` (`15.5–19.5`), `glacier-chute` ← `icy-black` (`8.5–11`), `glacier-squall` ← `blizzard-ridge` (`12–14.5`) | `canyonWalls (30, 16)` / `chasm (36, 16, drop 22, rim 75)` | `0.14 / 0.82 / 0.00 / 95%` · `boulder` |
+| **9** | Frostbite Run | `10 m` | `frostbite-ledge` ← `granite-gorge` (`9.5–12`), `frostbite-run` ← `icy-black` (`8.5–11`), **`frostbite-crevasse`** ← `blizzard-ridge` (`9–11.5`) | `chasm (36, 16, drop 22, rim 80)` / `terracedCliffs (34, 13)` | `0.44 / 0.58 / 0.04 / 92%` · `spiky` |
+| **10** | Razorback Pass | `10 m` | `razorback-shelf` ← `granite-gorge` (`15.5–19.5`), `razorback-pass` ← `icy-black` (`8.5–11`), `razorback-storm` ← `blizzard-ridge` (`15.5–19.5`) | `terracedCliffs (38, 12)` / `chasm (40, 15, drop 22, rim 70)` | `0.10 / 0.90 / 0.00 / 98%` · `spiky` |
+| **11** | Whiteout Wall | `17 m` | `whiteout-ice` ← `icy-black` (`8.5–11`), `whiteout-wall` ← `blizzard-ridge` (`15.5–19.5`) | `chasm (40, 15, drop 22, rim 85)` / `canyonWalls (38, 14)` | `0.34 / 0.56 / 0.00 / 100%` · `spiky` |
+| **12** | Sunset Summit | `15 m` | **`summit-crevasse`** ← `icy-black` (`8.5–11`), `sunset-summit` ← `blizzard-ridge` (`13.5–16.5`) | `canyonWalls (40, 14)` / `chasm (42, 15, drop 22, rim 90)` | `0.08 / 0.92 / 0.00 / 100%` · `spiky` |
+
+- **Campaign width variation:** Width is decoupled from difficulty: Level 1 is all extra-wide/wide, Level 2 opens narrow (`entryHalfWidthM: 10`, `startStageId: 'pinecrest-trail'`) and forks between wide `pinecrest-glade` and narrow `pinecrest-trail`, Levels 3 and 9 are all-narrow gauntlets, and Chapters 7–12 include wide blue and wide black runs (`razorback-storm`, `whiteout-wall`) alongside narrow chutes.
 
 - **Campaign crevasse restriction:** Glacial crevasses are restricted to the 3 bolded non-start fork-branch stages above (`gorge-crevasse` in Ch 6, `frostbite-crevasse` in Ch 9, and `summit-crevasse` in Ch 12), each guaranteeing a crevasse on every playable segment (`macroFeatureWeights: { crevasse: 1 }`). In `rollStageTerrainFeature()`, all `B5` chapter-arc beat overrides (`none`, `islandDivider`, `crevasse`, `sideSpur`) are guarded by positive stage weight and `B1` Tier-1 cooldown only suppresses a beat override when more than one macro feature is eligible (falling back to `crevasse` on consecutive crevasse-stage segments). All other 29 campaign stages set `crevasse: 0`, and Endless Slopes base stages remain unchanged.
 
