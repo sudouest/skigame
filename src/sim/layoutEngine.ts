@@ -18,13 +18,17 @@ import {
   SNOW_BRIDGE_WIDTH_M,
 } from '../content/hazards';
 import {
+  computeOpenTrailSlopeWeight,
   computeProgressiveObstacleSpacingScale,
   GOLDEN_GLOW_TUNING,
   PROGRESSIVE_DIFFICULTY_TUNING,
   SKI_FEEL_TUNING,
+  SPEED_PATCH_TUNING,
   type ProgressiveDifficultyTuning,
+  type SpeedPatchTuning,
 } from '../content/gameplayTuning';
 import { getPresentDef } from '../content/presents';
+import { sanitizeUnitProbability } from '../content/stages';
 import {
   BASE_CHILD_SLOT_SPREAD_M,
   CHARACTER_SCALE_TUNING,
@@ -54,6 +58,9 @@ import {
   MACRO_SPINE_QUERY_PAD_M,
   SNOW_BRIDGE_APRON_LENGTH_M,
   SNOW_BRIDGE_GUARDRAIL_HEIGHT_M,
+  SPEED_PATCH_KIND_HALFPIPE_FLOOR,
+  SPEED_PATCH_KIND_OPEN_TRAIL,
+  SPEED_PATCH_SAMPLE_COUNT,
   STRUCTURE_DROPS_ALL,
   STRUCTURE_RECOVERY_AIRLIFT,
   STRUCTURE_RECOVERY_LOCAL,
@@ -110,6 +117,7 @@ export interface LayoutBakeResult {
   readonly creatureCount: number;
   readonly rampCount: number;
   readonly slalomGateCount: number;
+  readonly speedPatchCount?: number;
 }
 
 /**
@@ -348,6 +356,7 @@ export class LayoutEngine {
   private readonly difficultyTuning: ProgressiveDifficultyTuning;
   private readonly gravityMps2: number;
   private readonly goldenGlowPointMultiplier: number;
+  private readonly speedPatchTuning: SpeedPatchTuning;
   private pacingMode: PacingExperimentMode = 'baseline';
   private pacingFlags: PacingExperimentFlags = resolvePacingFlags('baseline');
   private rng: SeededRng;
@@ -363,7 +372,22 @@ export class LayoutEngine {
     presentCount: 0,
     creatureCount: 0,
     slalomGateCount: 0,
+    speedPatchCount: 0,
   };
+  private readonly spS = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spLat = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spCenterX = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spCenterY = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spCenterZ = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spLeftX = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spLeftY = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spLeftZ = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spRightX = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spRightY = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spRightZ = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spNormalX = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spNormalY = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
+  private readonly spNormalZ = new Float32Array(SPEED_PATCH_SAMPLE_COUNT);
   private readonly overlapInfoScratch = {
     parentS: 0,
     parentD: 0,
@@ -416,6 +440,7 @@ export class LayoutEngine {
     gravityMps2 = SKI_FEEL_TUNING.gravityMps2,
     goldenGlowPointMultiplier = GOLDEN_GLOW_TUNING.pointMultiplier,
     pacingMode: PacingExperimentMode = 'baseline',
+    speedPatchTuning: SpeedPatchTuning = SPEED_PATCH_TUNING,
   ) {
     this.rng = new SeededRng(seed);
     this.pacing = pacing ?? new PacingDirector(seed);
@@ -425,6 +450,7 @@ export class LayoutEngine {
       Number.isFinite(goldenGlowPointMultiplier) && goldenGlowPointMultiplier > 0
         ? goldenGlowPointMultiplier
         : GOLDEN_GLOW_TUNING.pointMultiplier;
+    this.speedPatchTuning = speedPatchTuning;
     this.pacingMode = pacingMode;
     this.pacingFlags = resolvePacingFlags(pacingMode);
   }
@@ -560,6 +586,7 @@ export class LayoutEngine {
         creatureCount: 0,
         rampCount: 0,
         slalomGateCount: 0,
+        speedPatchCount: 0,
       };
     }
 
@@ -588,6 +615,7 @@ export class LayoutEngine {
     let creatureCount = 0;
     let rampCount = 0;
     let slalomGateCount = 0;
+    let speedPatchCount = 0;
 
     if (segment.isLevelEntry) {
       const presentRules = segment.stage.layout.presents;
@@ -630,6 +658,7 @@ export class LayoutEngine {
         creatureCount,
         rampCount,
         slalomGateCount,
+        speedPatchCount: 0,
       };
     }
 
@@ -795,6 +824,7 @@ export class LayoutEngine {
       counts.presentCount = 0;
       counts.creatureCount = 0;
       counts.slalomGateCount = 0;
+      counts.speedPatchCount = 0;
       this.populateHalfpipeFeatures(
         segment,
         segRng,
@@ -808,6 +838,7 @@ export class LayoutEngine {
       presentCount += counts.presentCount;
       creatureCount += counts.creatureCount;
       slalomGateCount += counts.slalomGateCount;
+      speedPatchCount += counts.speedPatchCount;
     }
 
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
@@ -1173,6 +1204,20 @@ export class LayoutEngine {
       }
     }
 
+    // 3B. Slope-biased Open-Trail Tailwind Speed Patches (placed AFTER Pass 3 hazards using
+    // dedicated salted RNG `segRng.fork('speed_patches')` so existing RNG streams stay untouched,
+    // while checking `segmentOccupationGrid` along every row to guarantee zero obstacle overlap).
+    speedPatchCount += this.placeOpenTrailSpeedPatches(
+      segment,
+      segRng,
+      pools,
+      mountainField,
+      segSpines,
+      minContentS,
+      maxHazardS,
+      false,
+    );
+
     // 4. Presents Track (onPath / slalom sequences & golden lines)
     const presentRules = segment.stage.layout.presents;
     if (presentRules.length > 0) {
@@ -1339,6 +1384,7 @@ export class LayoutEngine {
       creatureCount,
       rampCount,
       slalomGateCount,
+      speedPatchCount,
     };
   }
 
@@ -1498,6 +1544,7 @@ export class LayoutEngine {
     let presentCount = 0;
     let creatureCount = 0;
     let slalomGateCount = 0;
+    let speedPatchCount = 0;
 
     const sideSign: -1 | 1 = spur.spine.sideSpurSideSign < 0 ? -1 : 1;
     let parentSpine: SpineView | null = null;
@@ -1686,6 +1733,7 @@ export class LayoutEngine {
       counts.presentCount = 0;
       counts.creatureCount = 0;
       counts.slalomGateCount = 0;
+      counts.speedPatchCount = 0;
       this.populateHalfpipeFeatures(
         spur,
         spurRng,
@@ -1699,6 +1747,7 @@ export class LayoutEngine {
       presentCount += counts.presentCount;
       creatureCount += counts.creatureCount;
       slalomGateCount += counts.slalomGateCount;
+      speedPatchCount += counts.speedPatchCount;
     } else if (theme === 'powderGully') {
       const gullyStart = spur.spine.spurReliefStartS;
       const gullyEnd = spur.spine.spurReliefEndS;
@@ -1735,10 +1784,36 @@ export class LayoutEngine {
           segSpines,
         );
         if (idx >= 0) {
+          const rx = this.scratchFrame.rightX;
+          const rz = this.scratchFrame.rightZ;
+          this.segmentOccupationGrid.insert(
+            idx,
+            this.scratchPlacement.posX - rx * gateHalfW,
+            this.scratchPlacement.posZ - rz * gateHalfW,
+            1.6,
+          );
+          this.segmentOccupationGrid.insert(
+            idx,
+            this.scratchPlacement.posX + rx * gateHalfW,
+            this.scratchPlacement.posZ + rz * gateHalfW,
+            1.6,
+          );
           this.recordPlacedSlalomS(gs);
           slalomGateCount++;
         }
       }
+
+      // Slope-biased tailwind speed patches along gentle powderGully floors
+      speedPatchCount += this.placeOpenTrailSpeedPatches(
+        spur,
+        spurRng,
+        pools,
+        mountainField,
+        segSpines,
+        Math.max(gullyStart + 14, peel.entryPeelS + 20),
+        Math.min(gullyEnd - 12, spur.length - 18),
+        true,
+      );
 
       // Un-crowded glowing present ribbon weaving through the undulating powder bowl
       let ribbonIdx = 0;
@@ -1784,6 +1859,7 @@ export class LayoutEngine {
       creatureCount,
       rampCount: 0,
       slalomGateCount,
+      speedPatchCount,
     };
   }
 
@@ -1799,6 +1875,7 @@ export class LayoutEngine {
       presentCount: number;
       creatureCount: number;
       slalomGateCount: number;
+      speedPatchCount: number;
     },
   ): void {
     const sStart = segment.spine.featureStartS;
@@ -2057,6 +2134,438 @@ export class LayoutEngine {
         }
       }
     }
+
+    // 5. Halfpipe Trough Floor Tailwind Ribbons (always placed 1-3 per pipe regardless of stage
+    // steepness so carving wall-to-wall across the flat trough floor never bleeds momentum).
+    out.speedPatchCount += this.placeHalfpipeFloorSpeedPatches(
+      segment,
+      segRng,
+      pools,
+      mountainField,
+      segSpines,
+      sStart,
+      sEnd,
+      fullStartS,
+      fullEndS,
+      cadence,
+    );
+  }
+
+  private hasStaticObstacleOverlapOnSegment(
+    segmentId: number,
+    wx: number,
+    wz: number,
+    clearanceM: number,
+    pools: EntityPools,
+  ): boolean {
+    const hazards = pools.hazards;
+    for (let i = 0; i < hazards.count; i++) {
+      if (hazards.segmentIds[i] !== segmentId) continue;
+      const dx = wx - hazards.posX[i]!;
+      const dz = wz - hazards.posZ[i]!;
+      const r = clearanceM + hazards.radius[i]!;
+      if (dx * dx + dz * dz <= r * r) return true;
+    }
+    const ramps = pools.ramps;
+    for (let i = 0; i < ramps.count; i++) {
+      if (ramps.segmentIds[i] !== segmentId) continue;
+      const dx = wx - ramps.posX[i]!;
+      const dz = wz - ramps.posZ[i]!;
+      const r = clearanceM + Math.max(ramps.width[i]!, ramps.length[i]!) * 0.5 + 1.0;
+      if (dx * dx + dz * dz <= r * r) return true;
+    }
+    const structures = pools.structures;
+    for (let i = 0; i < structures.count; i++) {
+      if (structures.segmentIds[i] !== segmentId) continue;
+      const dx = wx - structures.posX[i]!;
+      const dz = wz - structures.posZ[i]!;
+      const r = clearanceM + structures.boundingRadius[i]!;
+      if (dx * dx + dz * dz <= r * r) return true;
+    }
+    return false;
+  }
+
+  private bakeSpeedPatchRibbon(
+    segment: TrailSegment,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+    segSpines: readonly SpineView[] | undefined,
+    halfWidth: number,
+    strength: number,
+    kind: 0 | 1,
+  ): boolean {
+    const S = SPEED_PATCH_SAMPLE_COUNT;
+    const cutout = segment.crevasseCutout;
+
+    for (let r = 0; r < S; r++) {
+      const rPrev = r > 0 ? r - 1 : 0;
+      const rNext = r < S - 1 ? r + 1 : S - 1;
+      let tx = this.spCenterX[rNext]! - this.spCenterX[rPrev]!;
+      let tz = this.spCenterZ[rNext]! - this.spCenterZ[rPrev]!;
+      const tLen = Math.hypot(tx, tz);
+      if (tLen > 1e-5) {
+        tx /= tLen;
+        tz /= tLen;
+      } else {
+        segment.sampleSpineFrame(this.spS[r]!, this.scratchFrame);
+        const fLen = Math.hypot(this.scratchFrame.forwardX, this.scratchFrame.forwardZ) || 1;
+        tx = this.scratchFrame.forwardX / fLen;
+        tz = this.scratchFrame.forwardZ / fLen;
+      }
+
+      // Right-handed XZ perpendicular to downhill forward (forward x +Y = (-tz, 0, tx))
+      const rx = -tz;
+      const rz = tx;
+      const cx = this.spCenterX[r]!;
+      const cz = this.spCenterZ[r]!;
+      const lx = cx - rx * halfWidth;
+      const lz = cz - rz * halfWidth;
+      const rxp = cx + rx * halfWidth;
+      const rzp = cz + rz * halfWidth;
+
+      if (
+        cutout !== undefined &&
+        (isPointAtCrevasseCutout(cutout, cx, cz, 1.5) ||
+          isPointAtCrevasseCutout(cutout, lx, lz, 1.5) ||
+          isPointAtCrevasseCutout(cutout, rxp, rzp, 1.5))
+      ) {
+        return false;
+      }
+
+      this.spLeftX[r] = lx;
+      this.spLeftZ[r] = lz;
+      this.spRightX[r] = rxp;
+      this.spRightZ[r] = rzp;
+
+      if (mountainField !== undefined) {
+        const mc = mountainField.evaluate(cx, cz, this.scratchMountain, segSpines);
+        this.spCenterY[r] = mc.heightY;
+        const cNx = mc.normalX;
+        const cNy = mc.normalY;
+        const cNz = mc.normalZ;
+
+        const ml = mountainField.evaluate(lx, lz, this.scratchMountain, segSpines);
+        this.spLeftY[r] = ml.heightY;
+        const lNx = ml.normalX;
+        const lNy = ml.normalY;
+        const lNz = ml.normalZ;
+
+        const mr = mountainField.evaluate(rxp, rzp, this.scratchMountain, segSpines);
+        this.spRightY[r] = mr.heightY;
+        const rNx = mr.normalX;
+        const rNy = mr.normalY;
+        const rNz = mr.normalZ;
+
+        const avgNx = cNx * 0.5 + (lNx + rNx) * 0.25;
+        const avgNy = cNy * 0.5 + (lNy + rNy) * 0.25;
+        const avgNz = cNz * 0.5 + (lNz + rNz) * 0.25;
+        const nLen = Math.hypot(avgNx, avgNy, avgNz);
+        if (nLen > 1e-5) {
+          this.spNormalX[r] = avgNx / nLen;
+          this.spNormalY[r] = avgNy / nLen;
+          this.spNormalZ[r] = avgNz / nLen;
+        } else {
+          this.spNormalX[r] = 0;
+          this.spNormalY[r] = 1;
+          this.spNormalZ[r] = 0;
+        }
+      } else {
+        const rowS = this.spS[r]!;
+        const rowLat = this.spLat[r]!;
+        segment.sampleSpineFrame(rowS, this.scratchFrame);
+        this.samplePlacementSurface(segment, rowS, rowLat, undefined, true, segSpines);
+        this.spCenterY[r] = this.scratchPlacement.posY;
+        this.spNormalX[r] = this.scratchPlacement.normalX;
+        this.spNormalY[r] = this.scratchPlacement.normalY;
+        this.spNormalZ[r] = this.scratchPlacement.normalZ;
+
+        segment.evaluatePisteHeight(rowS, rowLat - halfWidth, this.scratchPiste);
+        this.spLeftY[r] = this.scratchPiste.heightY;
+        segment.evaluatePisteHeight(rowS, rowLat + halfWidth, this.scratchPiste);
+        this.spRightY[r] = this.scratchPiste.heightY;
+      }
+    }
+
+    let arcLength = 0;
+    for (let r = 0; r < S - 1; r++) {
+      arcLength += Math.hypot(
+        this.spCenterX[r + 1]! - this.spCenterX[r]!,
+        this.spCenterZ[r + 1]! - this.spCenterZ[r]!,
+      );
+    }
+
+    const idx = pools.speedPatches.add(
+      segment.id,
+      arcLength,
+      halfWidth,
+      strength,
+      kind,
+      this.spCenterX,
+      this.spCenterY,
+      this.spCenterZ,
+      this.spLeftX,
+      this.spLeftY,
+      this.spLeftZ,
+      this.spRightX,
+      this.spRightY,
+      this.spRightZ,
+      this.spNormalX,
+      this.spNormalY,
+      this.spNormalZ,
+    );
+    return idx >= 0;
+  }
+
+  private placeHalfpipeFloorSpeedPatches(
+    segment: TrailSegment,
+    baseRng: SeededRng,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+    segSpines: readonly SpineView[] | undefined,
+    sStart: number,
+    sEnd: number,
+    fullStartS: number,
+    fullEndS: number,
+    cadence: HalfpipeCadenceOut,
+  ): number {
+    const spRng = baseRng.fork('speed_patches');
+    const S = SPEED_PATCH_SAMPLE_COUNT;
+    let placed = 0;
+
+    const tryBuildFloorPatch = (
+      centerS: number,
+      wallFrom: 1 | -1,
+      patchLen: number,
+      halfWidth: number,
+    ): boolean => {
+      const minBoundS = sStart + 8;
+      const maxBoundS = sEnd - 8;
+      if (maxBoundS - minBoundS < 14) return false;
+      const clampedLen = Math.min(patchLen, maxBoundS - minBoundS);
+      const startS = clamp(centerS - clampedLen * 0.5, minBoundS, maxBoundS - clampedLen);
+
+      for (let r = 0; r < S; r++) {
+        const u = r / (S - 1);
+        const s = startS + u * clampedLen;
+        segment.sampleSpineFrame(s, this.scratchFrame);
+        const framing = computeHalfpipeFraming(
+          this.scratchFrame.halfWidth,
+          this.halfpipeFramingScratch,
+        );
+        const weaveAmp = Math.min(1.2, Math.max(0.55, framing.floorHalfW * 0.56));
+        const maxLat = Math.max(0.4, framing.floorHalfW + 0.45 - halfWidth * 0.35);
+        const latX = clamp(
+          wallFrom * weaveAmp * Math.cos(Math.PI * u) + 0.22 * Math.sin(Math.PI * 2 * u),
+          -maxLat,
+          maxLat,
+        );
+        const cx = this.scratchFrame.posX + latX * this.scratchFrame.rightX;
+        const cz = this.scratchFrame.posZ + latX * this.scratchFrame.rightZ;
+        if (this.hasStaticObstacleOverlapOnSegment(segment.id, cx, cz, halfWidth + 1.4, pools)) {
+          return false;
+        }
+        this.spS[r] = s;
+        this.spLat[r] = latX;
+        this.spCenterX[r] = cx;
+        this.spCenterZ[r] = cz;
+      }
+
+      return this.bakeSpeedPatchRibbon(
+        segment,
+        pools,
+        mountainField,
+        segSpines,
+        halfWidth,
+        1.0,
+        SPEED_PATCH_KIND_HALFPIPE_FLOOR,
+      );
+    };
+
+    if (cadence.stationCount >= 2) {
+      const crossCount = cadence.stationCount - 1;
+      const targetCount = Math.min(3, crossCount);
+      for (let slot = 0; slot < targetCount; slot++) {
+        const a =
+          targetCount === crossCount
+            ? slot
+            : Math.round((slot * (crossCount - 1)) / Math.max(1, targetCount - 1));
+        const wallFrom: 1 | -1 = (a & 1) === 0 ? 1 : -1;
+        const crossCenterS = cadence.firstStationS + (a + 0.5) * cadence.stationStepS;
+        const patchLen = spRng.nextRange(20, 28);
+        const halfWidth = spRng.nextRange(1.7, 1.9);
+        if (tryBuildFloorPatch(crossCenterS, wallFrom, patchLen, halfWidth)) {
+          placed++;
+        }
+      }
+    } else if (cadence.stationCount === 1) {
+      const patchLen = clamp(spRng.nextRange(20, 28), 16, Math.max(16, fullEndS - fullStartS - 2));
+      const halfWidth = spRng.nextRange(1.7, 1.9);
+      if (tryBuildFloorPatch(0.5 * (fullStartS + fullEndS), 1, patchLen, halfWidth)) {
+        placed++;
+      }
+    }
+
+    return placed;
+  }
+
+  private placeOpenTrailSpeedPatches(
+    segment: TrailSegment,
+    baseRng: SeededRng,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+    segSpines: readonly SpineView[] | undefined,
+    minStartS: number,
+    maxEndS: number,
+    isPowderGully: boolean,
+  ): number {
+    if (segment.isGoalStage || segment.isLevelEntry) return 0;
+    const stageChance = sanitizeUnitProbability(segment.stage.terrain.speedPatchChance);
+    if (stageChance <= 0) return 0;
+    if (maxEndS - minStartS < 26) return 0;
+
+    const spRng = baseRng.fork('speed_patches');
+    const S = SPEED_PATCH_SAMPLE_COUNT;
+    const maxPitchDegLimit = this.speedPatchTuning.openTrailMaxPitchDeg;
+    const slotStep = isPowderGully ? 52 : 56;
+    const cutout = segment.crevasseCutout;
+    let placed = 0;
+
+    for (let slotS = minStartS; slotS <= maxEndS - 24; slotS += slotStep) {
+      const patchLen = spRng.nextRange(24, 34);
+      const halfWidth = spRng.nextRange(1.8, 2.1);
+      const jitterS = spRng.nextRange(-4, 6);
+      const weaveAmp = spRng.nextRange(0.7, 1.35);
+      const weavePhase = spRng.nextRange(0, Math.PI * 2);
+      const weaveCycles = spRng.nextRange(0.65, 1.0);
+      const baseLatOffset = spRng.nextRange(-1.2, 1.2);
+      const roll = spRng.next();
+
+      const startS = clamp(slotS + jitterS, minStartS, maxEndS - patchLen);
+      const endS = startS + patchLen;
+      if (endS > maxEndS) continue;
+
+      if (
+        !isPowderGully &&
+        (this.overlapsRampWindow(startS - 6, endS + 6) ||
+          this.overlapsDeliveryWindow(startS - 12, endS + 12))
+      ) {
+        continue;
+      }
+
+      // Pass A: verify divider-free corridor and measure peak local downhill slope along the window
+      let maxPitchDeg = 0;
+      let windowValid = true;
+      for (let r = 0; r < S; r++) {
+        const u = r / (S - 1);
+        const s = startS + u * patchLen;
+        segment.sampleSpineFrame(s, this.scratchFrame);
+        if (this.scratchFrame.dividerHalfWidth > 0.1) {
+          windowValid = false;
+          break;
+        }
+        const pitchDeg = (-this.scratchFrame.pitchRad * 180) / Math.PI;
+        if (pitchDeg > maxPitchDeg) {
+          maxPitchDeg = pitchDeg;
+        }
+      }
+      if (!windowValid) continue;
+
+      const slopeWeight = computeOpenTrailSlopeWeight(maxPitchDeg, maxPitchDegLimit);
+      if (slopeWeight <= 0) continue;
+      if (roll >= stageChance * slopeWeight) continue;
+
+      // Pass B: attempt up to 3 lateral lane offsets around safeX(s) so a lone rock doesn't spoil a gentle meadow
+      const altOffset = baseLatOffset >= 0 ? -2.2 : 2.2;
+      let baked = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const candOffset = attempt === 0 ? baseLatOffset : attempt === 1 ? 0 : altOffset;
+        let laneClear = true;
+
+        for (let r = 0; r < S; r++) {
+          const u = r / (S - 1);
+          const s = startS + u * patchLen;
+          segment.sampleSpineFrame(s, this.scratchFrame);
+          const hw = this.scratchFrame.halfWidth;
+          const k = this.scratchFrame.curvature;
+          const maxLat = hw - halfWidth - 1.5;
+          if (maxLat < 0.5) {
+            laneClear = false;
+            break;
+          }
+
+          const safeX = segment.sampleSafeX(s);
+          const centerLat = clamp(
+            safeX + candOffset + Math.sin(u * Math.PI * 2 * weaveCycles + weavePhase) * weaveAmp,
+            -maxLat,
+            maxLat,
+          );
+          if (
+            segment.spine.hasActiveBermAt(s, centerLat, k, hw) ||
+            segment.spine.hasActiveBermAt(s, centerLat - halfWidth, k, hw) ||
+            segment.spine.hasActiveBermAt(s, centerLat + halfWidth, k, hw)
+          ) {
+            laneClear = false;
+            break;
+          }
+          if (!isPowderGully && this.isInsideSpurMouth(segment, s, centerLat, hw)) {
+            laneClear = false;
+            break;
+          }
+
+          const cx = this.scratchFrame.posX + centerLat * this.scratchFrame.rightX;
+          const cz = this.scratchFrame.posZ + centerLat * this.scratchFrame.rightZ;
+          if (cutout !== undefined && isPointAtCrevasseCutout(cutout, cx, cz, halfWidth + 1.5)) {
+            laneClear = false;
+            break;
+          }
+          if (
+            this.segmentOccupationGrid.hasOverlap(cx, cz, halfWidth + 1.4) ||
+            this.hasStaticObstacleOverlapOnSegment(segment.id, cx, cz, halfWidth + 1.4, pools) ||
+            (!isPowderGully &&
+              this.overlapsAttachedSideSpur(
+                segment,
+                cx,
+                cz,
+                centerLat * centerLat,
+                halfWidth + 1.5,
+              ))
+          ) {
+            laneClear = false;
+            break;
+          }
+
+          this.spS[r] = s;
+          this.spLat[r] = centerLat;
+          this.spCenterX[r] = cx;
+          this.spCenterZ[r] = cz;
+        }
+
+        if (!laneClear) continue;
+
+        const strength = clamp(0.85 + 0.15 * slopeWeight, 0.85, 1.0);
+        if (
+          this.bakeSpeedPatchRibbon(
+            segment,
+            pools,
+            mountainField,
+            segSpines,
+            halfWidth,
+            strength,
+            SPEED_PATCH_KIND_OPEN_TRAIL,
+          )
+        ) {
+          baked = true;
+          placed++;
+          break;
+        }
+      }
+
+      if (baked) {
+        slotS = Math.max(slotS, endS + 14 - slotStep);
+      }
+    }
+
+    return placed;
   }
 
   private slalomGateHitsBerm(

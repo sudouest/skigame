@@ -167,6 +167,8 @@ interface MutableSimState {
   score: number;
   goldenGlowRemainingSec: number;
   goldenGlowDurationSec: number;
+  speedBoostRemainingSec: number;
+  speedBoostIntensity: number;
   carriedCount: number;
   maxCarryCapacity: number;
   readonly carriedPresentDefIds: string[];
@@ -324,6 +326,21 @@ export class SkiSimulation {
     levelDelivered: 0,
     timeRemainingSec: 0,
   };
+  private readonly evSpeedPatchEntered: {
+    patchIndex: number;
+    kind: 0 | 1;
+    strength: number;
+    worldX: number;
+    worldY: number;
+    worldZ: number;
+  } = {
+    patchIndex: -1,
+    kind: 0,
+    strength: 0,
+    worldX: 0,
+    worldY: 0,
+    worldZ: 0,
+  };
 
   constructor(options: SkiSimulationOptions = {}) {
     this.seed = options.seed ?? 1337;
@@ -358,10 +375,14 @@ export class SkiSimulation {
       this.gameplayTuning.skiFeel.gravityMps2,
       this.gameplayTuning.goldenGlow.pointMultiplier,
       this.pacingMode,
+      this.gameplayTuning.speedPatch,
     );
     this.pools = new EntityPools();
     this.sceneryStore = new SceneryCellStore({ managedBySimulation: true });
-    this.physics = new SkiPhysics(this.gameplayTuning.skiFeel);
+    this.physics = new SkiPhysics(
+      this.gameplayTuning.skiFeel,
+      this.gameplayTuning.speedPatch,
+    );
     if (options.contactSolver) {
       this.contactSolver = options.contactSolver;
       this.ownsContactSolver = false;
@@ -455,6 +476,8 @@ export class SkiSimulation {
       score: 0,
       goldenGlowRemainingSec: 0,
       goldenGlowDurationSec: this.gameplayTuning.goldenGlow.durationSec,
+      speedBoostRemainingSec: 0,
+      speedBoostIntensity: 0,
       carriedCount: 0,
       maxCarryCapacity: Math.min(MAX_CARRY_CAPACITY, this.skierDef.stats.presentCapacity),
       carriedPresentDefIds: new Array<string>(MAX_CARRY_CAPACITY).fill(''),
@@ -514,6 +537,9 @@ export class SkiSimulation {
           clockBonusPerGift,
         ),
       onWipeoutStarted: (recoveryMode, tumbleDurationOverrideSec) => {
+        this.physics.resetSpeedBoost();
+        this.state.speedBoostRemainingSec = 0;
+        this.state.speedBoostIntensity = 0;
         this.airliftController.onWipeoutStarted(recoveryMode, tumbleDurationOverrideSec);
       },
     });
@@ -1250,6 +1276,15 @@ export class SkiSimulation {
         this.physicsStepCtx,
         this.stepOutcomeScratch,
       );
+      if (this.stepOutcomeScratch.enteredSpeedPatchIndex >= 0) {
+        this.evSpeedPatchEntered.patchIndex = this.stepOutcomeScratch.enteredSpeedPatchIndex;
+        this.evSpeedPatchEntered.kind = this.stepOutcomeScratch.enteredSpeedPatchKind;
+        this.evSpeedPatchEntered.strength = this.stepOutcomeScratch.enteredSpeedPatchStrength;
+        this.evSpeedPatchEntered.worldX = curr.posX;
+        this.evSpeedPatchEntered.worldY = curr.posY;
+        this.evSpeedPatchEntered.worldZ = curr.posZ;
+        this.eventBus.emit('SPEED_PATCH_ENTERED', this.evSpeedPatchEntered);
+      }
       if (this.state.skierState === 'recovering' && this.state.invulnerableTimerSec <= 1.2) {
         this.state.skierState = 'skiing';
       }
@@ -1259,6 +1294,9 @@ export class SkiSimulation {
           ? this.collisionSystem.handlePhysicsOutcomeImpacts(this.stepOutcomeScratch)
           : false;
       this.airliftController.checkChasmAndOffPisteRescue(dt, suppressHazards, triggeredWipeout);
+      if (this.state.skierState !== 'skiing' && this.state.skierState !== 'recovering') {
+        this.physics.resetSpeedBoost();
+      }
     } else if (this.state.skierState === 'wipeout') {
       // Solid 3D wipeout tumble through Jolt (3D tangential gravity + tumble friction + solid deflection)
       this.physics.stepWipeout(dt, curr, this.physicsStepCtx);
@@ -1266,9 +1304,12 @@ export class SkiSimulation {
         this.airliftController.stepWipeoutRecovery(dt);
       }
     } else if (this.state.skierState === 'airlift') {
+      this.physics.resetSpeedBoost();
       this.airliftController.stepAirliftCarry(dt);
     }
 
+    this.state.speedBoostRemainingSec = this.physics.getSpeedBoostRemainingSec();
+    this.state.speedBoostIntensity = this.physics.getSpeedBoostIntensity();
     this.airliftController.stepDepartIfActive(dt);
   }
 
@@ -1348,6 +1389,9 @@ export class SkiSimulation {
           }
           this.state.clockDrainRate = 0;
           this.physicsStepCtx.inGoalStage = true;
+          this.physics.resetSpeedBoost();
+          this.state.speedBoostRemainingSec = 0;
+          this.state.speedBoostIntensity = 0;
           this.goalPushedOff = false;
           this.emitGoalReached();
         }
@@ -1442,6 +1486,8 @@ export class SkiSimulation {
     this.state.score = params.carriedTotals ? params.carriedTotals.score : 0;
     this.state.goldenGlowRemainingSec = 0;
     this.state.goldenGlowDurationSec = this.gameplayTuning.goldenGlow.durationSec;
+    this.state.speedBoostRemainingSec = 0;
+    this.state.speedBoostIntensity = 0;
     this.state.carriedCount = 0;
     this.state.carriedPresentDefIds.fill('');
     this.state.carriedPresentPoints.fill(0);
@@ -1632,6 +1678,9 @@ export class SkiSimulation {
     this.state.pendingDeliveryPoints = 0;
     this.state.pendingDeliveryTimeSec = 0;
     this.state.goldenGlowRemainingSec = 0;
+    this.physics.resetSpeedBoost();
+    this.state.speedBoostRemainingSec = 0;
+    this.state.speedBoostIntensity = 0;
     this.state.score = transition.snapshot.score;
     this.state.deliveredTotal = transition.snapshot.deliveredTotal;
     this.state.goldenPickupsTotal = transition.snapshot.goldenPickupsTotal;
@@ -1773,11 +1822,15 @@ export class SkiSimulation {
     removedIdx: number,
     movedFromIdx: number,
   ): void => {
+    if (kind === 'speedPatch') {
+      this.physics.onSpeedPatchSlotRemoved(removedIdx, movedFromIdx);
+      return;
+    }
     this.contactSolver.onPoolSlotRemoved?.(kind, removedIdx, movedFromIdx);
   };
 
   private pruneAndSyncPools(prunedIds: readonly number[]): void {
-    const swapCb = this.contactSolver.onPoolSlotRemoved ? this.onPoolSlotRemoved : undefined;
+    const swapCb = this.onPoolSlotRemoved;
     for (let i = 0; i < prunedIds.length; i++) {
       const prunedId = prunedIds[i]!;
       this.pools.pruneBySegment(prunedId, swapCb);
@@ -1808,6 +1861,9 @@ export class SkiSimulation {
     this.stepOutcomeScratch.hitCreatureIndex = -1;
     this.stepOutcomeScratch.hitStructureIndex = -1;
     this.stepOutcomeScratch.rampLaunched = false;
+    this.stepOutcomeScratch.enteredSpeedPatchIndex = -1;
+    this.stepOutcomeScratch.enteredSpeedPatchKind = 0;
+    this.stepOutcomeScratch.enteredSpeedPatchStrength = 0;
   }
 
   private onSegmentCreated(segment: TrailSegment): void {

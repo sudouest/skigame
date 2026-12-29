@@ -3,6 +3,8 @@ import {
   MAX_DECKS,
   MAX_RAMPS,
   MAX_SLALOM_GATES,
+  MAX_SPEED_PATCHES,
+  SPEED_PATCH_SAMPLE_COUNT,
   STRUCTURE_RECOVERY_AIRLIFT,
   type CreaturePoolView,
   type DeliveryZonePoolView,
@@ -14,11 +16,19 @@ import {
   type RideableDeckPoolView,
   type SkiTrackPoolView,
   type SlalomGatePoolView,
+  type SpeedPatchPoolView,
   type StructurePoolView,
   type TossedPresentPoolView,
 } from './contracts';
 
-export { MAX_DECKS, MAX_RAMPS, MAX_SLALOM_GATES, type PoolPruneKind };
+export {
+  MAX_DECKS,
+  MAX_RAMPS,
+  MAX_SLALOM_GATES,
+  MAX_SPEED_PATCHES,
+  SPEED_PATCH_SAMPLE_COUNT,
+  type PoolPruneKind,
+};
 
 export const MAX_HAZARDS = 1024;
 export const MAX_PRESENTS = 1024;
@@ -1537,6 +1547,221 @@ export class RideableDeckPool implements RideableDeckPoolView {
   }
 }
 
+export class SpeedPatchPool implements SpeedPatchPoolView {
+  count = 0;
+  readonly capacity: number;
+  readonly sampleCount: number;
+  version = 0;
+  readonly segmentIds: Int32Array;
+  readonly posX: Float32Array;
+  readonly posY: Float32Array;
+  readonly posZ: Float32Array;
+  readonly boundingRadius: Float32Array;
+  readonly length: Float32Array;
+  readonly halfWidth: Float32Array;
+  readonly strength: Float32Array;
+  readonly kind: Uint8Array;
+  readonly centerX: Float32Array;
+  readonly centerY: Float32Array;
+  readonly centerZ: Float32Array;
+  readonly leftX: Float32Array;
+  readonly leftY: Float32Array;
+  readonly leftZ: Float32Array;
+  readonly rightX: Float32Array;
+  readonly rightY: Float32Array;
+  readonly rightZ: Float32Array;
+  readonly normalX: Float32Array;
+  readonly normalY: Float32Array;
+  readonly normalZ: Float32Array;
+
+  private readonly scalarSchema: PoolCopySchema;
+  private readonly sampleBuffers: readonly Float32Array[];
+
+  constructor(capacity = MAX_SPEED_PATCHES, sampleCount = SPEED_PATCH_SAMPLE_COUNT) {
+    this.capacity = capacity;
+    this.sampleCount = sampleCount;
+    this.segmentIds = new Int32Array(capacity);
+    this.posX = new Float32Array(capacity);
+    this.posY = new Float32Array(capacity);
+    this.posZ = new Float32Array(capacity);
+    this.boundingRadius = new Float32Array(capacity);
+    this.length = new Float32Array(capacity);
+    this.halfWidth = new Float32Array(capacity);
+    this.strength = new Float32Array(capacity);
+    this.kind = new Uint8Array(capacity);
+
+    const totalSamples = capacity * sampleCount;
+    this.centerX = new Float32Array(totalSamples);
+    this.centerY = new Float32Array(totalSamples);
+    this.centerZ = new Float32Array(totalSamples);
+    this.leftX = new Float32Array(totalSamples);
+    this.leftY = new Float32Array(totalSamples);
+    this.leftZ = new Float32Array(totalSamples);
+    this.rightX = new Float32Array(totalSamples);
+    this.rightY = new Float32Array(totalSamples);
+    this.rightZ = new Float32Array(totalSamples);
+    this.normalX = new Float32Array(totalSamples);
+    this.normalY = new Float32Array(totalSamples).fill(1);
+    this.normalZ = new Float32Array(totalSamples);
+
+    this.scalarSchema = {
+      numeric: [
+        this.segmentIds,
+        this.posX,
+        this.posY,
+        this.posZ,
+        this.boundingRadius,
+        this.length,
+        this.halfWidth,
+        this.strength,
+        this.kind,
+      ],
+    };
+    this.sampleBuffers = [
+      this.centerX,
+      this.centerY,
+      this.centerZ,
+      this.leftX,
+      this.leftY,
+      this.leftZ,
+      this.rightX,
+      this.rightY,
+      this.rightZ,
+      this.normalX,
+      this.normalY,
+      this.normalZ,
+    ];
+  }
+
+  add(
+    segmentId: number,
+    length: number,
+    halfWidth: number,
+    strength: number,
+    kind: 0 | 1,
+    centerX: ArrayLike<number>,
+    centerY: ArrayLike<number>,
+    centerZ: ArrayLike<number>,
+    leftX: ArrayLike<number>,
+    leftY: ArrayLike<number>,
+    leftZ: ArrayLike<number>,
+    rightX: ArrayLike<number>,
+    rightY: ArrayLike<number>,
+    rightZ: ArrayLike<number>,
+    normalX: ArrayLike<number>,
+    normalY: ArrayLike<number>,
+    normalZ: ArrayLike<number>,
+  ): number {
+    if (this.count >= this.capacity) return -1;
+    const i = this.count++;
+    const S = this.sampleCount;
+    const base = i * S;
+
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    for (let r = 0; r < S; r++) {
+      const dst = base + r;
+      const cx = centerX[r]!;
+      const cy = centerY[r]!;
+      const cz = centerZ[r]!;
+      this.centerX[dst] = cx;
+      this.centerY[dst] = cy;
+      this.centerZ[dst] = cz;
+      this.leftX[dst] = leftX[r]!;
+      this.leftY[dst] = leftY[r]!;
+      this.leftZ[dst] = leftZ[r]!;
+      this.rightX[dst] = rightX[r]!;
+      this.rightY[dst] = rightY[r]!;
+      this.rightZ[dst] = rightZ[r]!;
+      this.normalX[dst] = normalX[r]!;
+      this.normalY[dst] = normalY[r]!;
+      this.normalZ[dst] = normalZ[r]!;
+      sumX += cx;
+      sumY += cy;
+      sumZ += cz;
+    }
+
+    const invS = 1 / S;
+    const midX = sumX * invS;
+    const midY = sumY * invS;
+    const midZ = sumZ * invS;
+    let maxDistSq = 0;
+    for (let r = 0; r < S; r++) {
+      const dst = base + r;
+      const dcx = this.centerX[dst]! - midX;
+      const dcz = this.centerZ[dst]! - midZ;
+      const cSq = dcx * dcx + dcz * dcz;
+      if (cSq > maxDistSq) maxDistSq = cSq;
+
+      const dlx = this.leftX[dst]! - midX;
+      const dlz = this.leftZ[dst]! - midZ;
+      const lSq = dlx * dlx + dlz * dlz;
+      if (lSq > maxDistSq) maxDistSq = lSq;
+
+      const drx = this.rightX[dst]! - midX;
+      const drz = this.rightZ[dst]! - midZ;
+      const rSq = drx * drx + drz * drz;
+      if (rSq > maxDistSq) maxDistSq = rSq;
+    }
+
+    this.segmentIds[i] = segmentId;
+    this.posX[i] = midX;
+    this.posY[i] = midY;
+    this.posZ[i] = midZ;
+    this.boundingRadius[i] = Math.sqrt(maxDistSq) + 0.5;
+    this.length[i] = length;
+    this.halfWidth[i] = halfWidth;
+    this.strength[i] = strength;
+    this.kind[i] = kind;
+    this.version++;
+    return i;
+  }
+
+  pruneBySegment(segmentId: number, onSwapRemove?: PoolSwapRemoveCallback): void {
+    const S = this.sampleCount;
+    let prunedAny = false;
+    let i = 0;
+    while (i < this.count) {
+      if (this.segmentIds[i] === segmentId) {
+        const last = swapRemovePoolRow(this, this.scalarSchema, i);
+        if (i !== last) {
+          const dstBase = i * S;
+          const srcBase = last * S;
+          for (let b = 0; b < this.sampleBuffers.length; b++) {
+            const buf = this.sampleBuffers[b]!;
+            for (let r = 0; r < S; r++) {
+              buf[dstBase + r] = buf[srcBase + r]!;
+            }
+          }
+        }
+        onSwapRemove?.('speedPatch', i, last);
+        prunedAny = true;
+      } else {
+        i++;
+      }
+    }
+    if (prunedAny) {
+      this.version++;
+    }
+  }
+
+  shiftOrigin(dx: number, dy: number, dz: number): void {
+    if (this.count <= 0) return;
+    shiftPoolXYZ(this.count, this.posX, this.posY, this.posZ, dx, dy, dz);
+    const sampleCountTotal = this.count * this.sampleCount;
+    shiftPoolXYZ(sampleCountTotal, this.centerX, this.centerY, this.centerZ, dx, dy, dz);
+    shiftPoolXYZ(sampleCountTotal, this.leftX, this.leftY, this.leftZ, dx, dy, dz);
+    shiftPoolXYZ(sampleCountTotal, this.rightX, this.rightY, this.rightZ, dx, dy, dz);
+    this.version++;
+  }
+
+  clear(): void {
+    this.count = 0;
+    this.version++;
+  }
+}
+
 export class EntityPools implements EntityPoolViews {
   readonly hazards = new HazardPool();
   readonly presents = new PresentPool();
@@ -1548,6 +1773,7 @@ export class EntityPools implements EntityPoolViews {
   readonly structures = new StructurePool();
   readonly slalomGates = new SlalomGatePool();
   readonly decks = new RideableDeckPool();
+  readonly speedPatches = new SpeedPatchPool();
 
   capturePreviousPoses(): void {
     this.presents.capturePrevious();
@@ -1565,6 +1791,7 @@ export class EntityPools implements EntityPoolViews {
     this.structures.pruneBySegment(segmentId, onSwapRemove);
     this.slalomGates.pruneBySegment(segmentId);
     this.decks.pruneBySegment(segmentId, onSwapRemove);
+    this.speedPatches.pruneBySegment(segmentId, onSwapRemove);
   }
 
   shiftOrigin(dx: number, dy: number, dz: number): void {
@@ -1578,6 +1805,7 @@ export class EntityPools implements EntityPoolViews {
     this.structures.shiftOrigin(dx, dy, dz);
     this.slalomGates.shiftOrigin(dx, dy, dz);
     this.decks.shiftOrigin(dx, dy, dz);
+    this.speedPatches.shiftOrigin(dx, dy, dz);
   }
 
   clear(): void {
@@ -1591,5 +1819,6 @@ export class EntityPools implements EntityPoolViews {
     this.structures.clear();
     this.slalomGates.clear();
     this.decks.clear();
+    this.speedPatches.clear();
   }
 }

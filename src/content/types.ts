@@ -75,6 +75,8 @@ export interface StageTerrainProfile {
   readonly rampChance: number;
   /** Probability (0..1) of spawning mid-trail slalom flag gates per candidate slot. */
   readonly slalomGateChance: number;
+  /** Probability (0..1) of spawning gentle-slope tailwind speed-patch ribbons on open trails. */
+  readonly speedPatchChance?: number;
 }
 
 export type WeatherPrecipitationStyle = 'sunny' | 'crisp' | 'blizzard';

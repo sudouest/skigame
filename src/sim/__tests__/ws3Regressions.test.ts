@@ -21,7 +21,7 @@ import {
   type SpineView,
   type TerrainFieldView,
 } from '../contracts';
-import { EntityPools } from '../entityPools';
+import { EntityPools, type PoolPruneKind } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { MountainField } from '../mountainField';
 import {
@@ -537,7 +537,7 @@ describe('WS-3 Sim, Physics & Controller Regressions', () => {
     expect(internal.activeBubbleIndices.length).toBe(9);
 
     const swapCb = (
-      kind: 'hazard' | 'ramp' | 'creature' | 'structure' | 'deck',
+      kind: PoolPruneKind,
       removedIdx: number,
       movedFromIdx: number,
     ) => solver.onPoolSlotRemoved(kind, removedIdx, movedFromIdx);

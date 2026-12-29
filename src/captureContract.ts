@@ -37,6 +37,7 @@ export type CaptureSeekFeature =
   | 'powder'
   | 'chapter-gate'
   | 'terrain-feature'
+  | 'speed-patch'
   | 'present';
 
 export type CaptureWhiteoutPhase = 'closing' | 'hold' | 'opening-dawn' | 'opening-late';

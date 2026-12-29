@@ -86,6 +86,7 @@ export const STAGE_POWDER_BOWL: StageDef = {
     rollerAmplitude: 1.8,
     rampChance: 0.45,
     slalomGateChance: 0.45,
+    speedPatchChance: 0.85,
   },
   landscape: {
     left: {
@@ -264,6 +265,7 @@ export const STAGE_SUNNY_BLUE: StageDef = {
     rollerAmplitude: 2.3,
     rampChance: 0.5,
     slalomGateChance: 0.58,
+    speedPatchChance: 0.65,
   },
   landscape: {
     left: {
@@ -443,6 +445,7 @@ export const STAGE_GRANITE_GORGE: StageDef = {
     rollerAmplitude: 2.9,
     rampChance: 0.58,
     slalomGateChance: 0.68,
+    speedPatchChance: 0.35,
   },
   landscape: {
     left: {
@@ -622,6 +625,7 @@ export const STAGE_ICY_BLACK: StageDef = {
     rollerAmplitude: 3.6,
     rampChance: 0.68,
     slalomGateChance: 0.78,
+    speedPatchChance: 0.15,
   },
   landscape: {
     left: {
@@ -804,6 +808,7 @@ export const STAGE_BLIZZARD_RIDGE: StageDef = {
     rollerAmplitude: 3.3,
     rampChance: 0.62,
     slalomGateChance: 0.85,
+    speedPatchChance: 0.1,
   },
   landscape: {
     left: {
@@ -988,6 +993,7 @@ export const STAGE_GOAL_BASIN: StageDef = {
     rollerAmplitude: 0,
     rampChance: 0,
     slalomGateChance: 0,
+    speedPatchChance: 0,
   },
   landscape: {
     left: {

@@ -1,4 +1,5 @@
 import {
+  SPEED_PATCH_SAMPLE_COUNT,
   TERRAIN_FLAG_ON_PISTE,
   SceneryCellStore,
   createInactiveAirliftState,
@@ -31,6 +32,7 @@ import {
   type SkiTrackPoolView,
   type SkierPose,
   type SlalomGatePoolView,
+  type SpeedPatchPoolView,
   type SpineFrameOut,
   type SpineView,
   type StructurePoolView,
@@ -491,6 +493,36 @@ function createEmptyDecksPool(): RideableDeckPoolView {
   };
 }
 
+function createEmptySpeedPatchesPool(): SpeedPatchPoolView {
+  return {
+    count: 0,
+    capacity: 1,
+    sampleCount: SPEED_PATCH_SAMPLE_COUNT,
+    version: 0,
+    segmentIds: new Int32Array(0),
+    posX: new Float32Array(0),
+    posY: new Float32Array(0),
+    posZ: new Float32Array(0),
+    boundingRadius: new Float32Array(0),
+    length: new Float32Array(0),
+    halfWidth: new Float32Array(0),
+    strength: new Float32Array(0),
+    kind: new Uint8Array(0),
+    centerX: new Float32Array(0),
+    centerY: new Float32Array(0),
+    centerZ: new Float32Array(0),
+    leftX: new Float32Array(0),
+    leftY: new Float32Array(0),
+    leftZ: new Float32Array(0),
+    rightX: new Float32Array(0),
+    rightY: new Float32Array(0),
+    rightZ: new Float32Array(0),
+    normalX: new Float32Array(0),
+    normalY: new Float32Array(0),
+    normalZ: new Float32Array(0),
+  };
+}
+
 export function createStubEntityPools(overrides?: Partial<EntityPoolViews>): EntityPoolViews {
   return {
     hazards: overrides?.hazards ?? createEmptyHazardsPool(),
@@ -503,6 +535,7 @@ export function createStubEntityPools(overrides?: Partial<EntityPoolViews>): Ent
     structures: overrides?.structures ?? createEmptyStructuresPool(),
     slalomGates: overrides?.slalomGates ?? createEmptySlalomGatesPool(),
     decks: overrides?.decks ?? createEmptyDecksPool(),
+    speedPatches: overrides?.speedPatches ?? createEmptySpeedPatchesPool(),
   };
 }
 
@@ -622,6 +655,8 @@ export function createStubSimState(overrides?: StubSimStateOverrides): ReadonlyS
     score: 0,
     goldenGlowRemainingSec: 0,
     goldenGlowDurationSec: 6,
+    speedBoostRemainingSec: 0,
+    speedBoostIntensity: 0,
     carriedCount: 0,
     maxCarryCapacity: 12,
     carriedPresentDefIds: [],

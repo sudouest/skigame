@@ -411,7 +411,8 @@ export type PoolPruneKind =
   | 'ramp'
   | 'creature'
   | 'structure'
-  | 'deck';
+  | 'deck'
+  | 'speedPatch';
 
 export const DECK_SURFACE_PACKED = 0;
 export const DECK_SURFACE_POWDER = 1;
@@ -750,6 +751,156 @@ export interface SlalomGatePoolView {
   readonly rightBendZ: ReadonlyNumericBuffer;
 }
 
+export const MAX_SPEED_PATCHES = 48;
+export const SPEED_PATCH_SAMPLE_COUNT = 16;
+export const SPEED_PATCH_KIND_OPEN_TRAIL = 0;
+export const SPEED_PATCH_KIND_HALFPIPE_FLOOR = 1;
+export const SPEED_PATCH_LATERAL_PAD_M = 0.55;
+
+export interface SpeedPatchPoolView {
+  readonly count: number;
+  readonly capacity: number;
+  readonly sampleCount: number;
+  /** Monotonic mutation counter bumped on add, prune, clear, and shiftOrigin. */
+  readonly version: number;
+  readonly segmentIds: ReadonlyNumericBuffer;
+  readonly posX: ReadonlyNumericBuffer;
+  readonly posY: ReadonlyNumericBuffer;
+  readonly posZ: ReadonlyNumericBuffer;
+  readonly boundingRadius: ReadonlyNumericBuffer;
+  readonly length: ReadonlyNumericBuffer;
+  readonly halfWidth: ReadonlyNumericBuffer;
+  readonly strength: ReadonlyNumericBuffer;
+  /** 0 = openTrail, 1 = halfpipeFloor. */
+  readonly kind: ReadonlyNumericBuffer;
+  /** Flat row-major [patchIdx * sampleCount + rowIdx] ground-draped centerline & edges. */
+  readonly centerX: ReadonlyNumericBuffer;
+  readonly centerY: ReadonlyNumericBuffer;
+  readonly centerZ: ReadonlyNumericBuffer;
+  readonly leftX: ReadonlyNumericBuffer;
+  readonly leftY: ReadonlyNumericBuffer;
+  readonly leftZ: ReadonlyNumericBuffer;
+  readonly rightX: ReadonlyNumericBuffer;
+  readonly rightY: ReadonlyNumericBuffer;
+  readonly rightZ: ReadonlyNumericBuffer;
+  readonly normalX: ReadonlyNumericBuffer;
+  readonly normalY: ReadonlyNumericBuffer;
+  readonly normalZ: ReadonlyNumericBuffer;
+}
+
+export interface SpeedPatchEvalOut {
+  inside: boolean;
+  patchIndex: number;
+  dirX: number;
+  dirZ: number;
+  strength: number;
+  progress: number;
+}
+
+export function createSpeedPatchEvalOut(): SpeedPatchEvalOut {
+  return {
+    inside: false,
+    patchIndex: -1,
+    dirX: 0,
+    dirZ: -1,
+    strength: 0,
+    progress: 0,
+  };
+}
+
+/**
+ * Pure zero-alloc speed-patch query in XZ: coarse bounding-radius reject followed by
+ * polyline projection against `centerX/Z` within `halfWidth + 0.55 m`.
+ */
+export function evaluateSpeedPatchAt(
+  wx: number,
+  wz: number,
+  patches: SpeedPatchPoolView | undefined,
+  out: SpeedPatchEvalOut,
+): boolean {
+  out.inside = false;
+  out.patchIndex = -1;
+  out.dirX = 0;
+  out.dirZ = -1;
+  out.strength = 0;
+  out.progress = 0;
+
+  if (!patches || patches.count <= 0 || patches.sampleCount < 2) {
+    return false;
+  }
+
+  const S = patches.sampleCount;
+  const invSegSpan = 1 / (S - 1);
+  let bestPatchIdx = -1;
+  let bestGlobalDistSq = Number.POSITIVE_INFINITY;
+  let bestDirX = 0;
+  let bestDirZ = -1;
+  let bestStrength = 0;
+  let bestProgress = 0;
+
+  for (let i = 0; i < patches.count; i++) {
+    const padHw = patches.halfWidth[i]! + SPEED_PATCH_LATERAL_PAD_M;
+    const maxR = patches.boundingRadius[i]! + padHw;
+    const cdx = wx - patches.posX[i]!;
+    const cdz = wz - patches.posZ[i]!;
+    if (cdx * cdx + cdz * cdz > maxR * maxR) continue;
+
+    const base = i * S;
+    const padHwSq = padHw * padHw;
+    let patchBestDistSq = padHwSq;
+    let patchDirX = 0;
+    let patchDirZ = -1;
+    let patchProgress = 0;
+    let matched = false;
+
+    for (let r = 0; r < S - 1; r++) {
+      const idx0 = base + r;
+      const idx1 = idx0 + 1;
+      const ax = patches.centerX[idx0]!;
+      const az = patches.centerZ[idx0]!;
+      const sx = patches.centerX[idx1]! - ax;
+      const sz = patches.centerZ[idx1]! - az;
+      const segLenSq = sx * sx + sz * sz;
+      if (segLenSq < 1e-8) continue;
+
+      const tRaw = ((wx - ax) * sx + (wz - az) * sz) / segLenSq;
+      if ((r === 0 && tRaw < -0.25) || (r === S - 2 && tRaw > 1.25)) {
+        continue;
+      }
+      const t = clamp(tRaw, 0, 1);
+      const px = ax + sx * t;
+      const pz = az + sz * t;
+      const dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
+      if (dSq <= patchBestDistSq) {
+        patchBestDistSq = dSq;
+        const invLen = 1 / Math.sqrt(segLenSq);
+        patchDirX = sx * invLen;
+        patchDirZ = sz * invLen;
+        patchProgress = clamp((r + t) * invSegSpan, 0, 1);
+        matched = true;
+      }
+    }
+
+    if (matched && patchBestDistSq < bestGlobalDistSq) {
+      bestGlobalDistSq = patchBestDistSq;
+      bestPatchIdx = i;
+      bestDirX = patchDirX;
+      bestDirZ = patchDirZ;
+      bestStrength = patches.strength[i]!;
+      bestProgress = patchProgress;
+    }
+  }
+
+  if (bestPatchIdx < 0) return false;
+  out.inside = true;
+  out.patchIndex = bestPatchIdx;
+  out.dirX = bestDirX;
+  out.dirZ = bestDirZ;
+  out.strength = bestStrength;
+  out.progress = bestProgress;
+  return true;
+}
+
 export interface EntityPoolViews {
   readonly hazards: HazardPoolView;
   readonly presents: PresentPoolView;
@@ -761,6 +912,7 @@ export interface EntityPoolViews {
   readonly structures: StructurePoolView;
   readonly slalomGates: SlalomGatePoolView;
   readonly decks: RideableDeckPoolView;
+  readonly speedPatches: SpeedPatchPoolView;
 }
 
 export interface DebugDrawView {
@@ -1072,6 +1224,8 @@ export interface ReadonlySimState {
   readonly score: number;
   readonly goldenGlowRemainingSec: number;
   readonly goldenGlowDurationSec: number;
+  readonly speedBoostRemainingSec: number;
+  readonly speedBoostIntensity: number;
   readonly carriedCount: number;
   readonly maxCarryCapacity: number;
   /** Fixed-capacity array; valid entries occupy [0, carriedCount). */
@@ -1144,6 +1298,14 @@ export interface SimEventMap {
   GOLDEN_GLOW_ACTIVATED: {
     readonly source: 'slalom_gate';
     readonly durationSec: number;
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldZ: number;
+  };
+  SPEED_PATCH_ENTERED: {
+    readonly patchIndex: number;
+    readonly kind: 0 | 1;
+    readonly strength: number;
     readonly worldX: number;
     readonly worldY: number;
     readonly worldZ: number;

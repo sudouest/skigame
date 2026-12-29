@@ -11,6 +11,8 @@ import type { CollisionSystem } from './collisionSystem';
 import {
   createSpineFrameOut,
   createSpineProjectionOut,
+  SPEED_PATCH_KIND_HALFPIPE_FLOOR,
+  SPEED_PATCH_KIND_OPEN_TRAIL,
   type SimEventMap,
   type SpineFrameOut,
   type SpineProjectionOut,
@@ -46,6 +48,7 @@ export type QASeekFeature =
   | 'chapter-gate'
   | 'terrain-feature'
   | 'sideSpur'
+  | 'speed-patch'
   | 'present';
 
 export type QAWhiteoutPhase = 'closing' | 'hold' | 'opening-dawn' | 'opening-late';
@@ -59,6 +62,8 @@ export interface QASeekFeatureOptions {
 export interface SkiSimulationQaState extends DaylightClockState {
   maxCarryCapacity: number;
   goldenGlowRemainingSec: number;
+  speedBoostRemainingSec: number;
+  speedBoostIntensity: number;
   carriedCount: number;
   readonly carriedPresentDefIds: string[];
   readonly carriedPresentPoints: Int32Array;
@@ -376,6 +381,8 @@ function applySkierPlacementAndReset(
   state.skierState = 'skiing';
   state.wipeoutTimerSec = 0;
   state.invulnerableTimerSec = 0;
+  state.speedBoostRemainingSec = 0;
+  state.speedBoostIntensity = 0;
   host.airliftController.resetAll();
   host.physics.reset();
   host.contactSolver.syncWorld(
@@ -492,6 +499,7 @@ export function seekFeatureForQA(
     feature === 'chapter-gate' ||
     feature === 'terrain-feature' ||
     feature === 'sideSpur' ||
+    feature === 'speed-patch' ||
     feature === 'present';
 
   let lateralX = 0;
@@ -601,6 +609,7 @@ function getDefaultFeatureOffsetM(feature: QASeekFeature): number {
       return -32;
     case 'divider':
     case 'chapter-gate':
+    case 'speed-patch':
       return -16;
     case 'delivery':
       return -20;
@@ -779,6 +788,51 @@ function findFeatureInActiveWindow(
   }
   if (feature === 'bear') {
     return findFeatureInPool(segs, host.pools.creatures, host.projScratch);
+  }
+  if (feature === 'speed-patch') {
+    const patches = host.pools.speedPatches;
+    const S = patches.sampleCount;
+    if (patches.count > 0 && S >= 2) {
+      const findPatchStart = (
+        list: readonly TrailSegment[],
+        requiredKind: number | null,
+      ): { seg: TrailSegment; s: number; x: number } | null => {
+        for (let sIdx = 0; sIdx < list.length; sIdx++) {
+          const seg = list[sIdx]!;
+          for (let i = 0; i < patches.count; i++) {
+            if (patches.segmentIds[i] !== seg.id) continue;
+            if (requiredKind !== null && patches.kind[i] !== requiredKind) continue;
+            const base = i * S;
+            seg.projectXZ(patches.centerX[base]!, patches.centerZ[base]!, host.projScratch);
+            return { seg, s: host.projScratch.s, x: host.projScratch.signedX };
+          }
+        }
+        return null;
+      };
+
+      const curr = host.trailWindow.curr;
+      const currSpurs = curr.sideSpurs;
+      const currHasTreePipeSpur = currSpurs.some((sp) => sp.spurTheme === 'treeHalfpipe');
+      if (currHasTreePipeSpur) {
+        const spurPipeHit = findPatchStart(currSpurs, SPEED_PATCH_KIND_HALFPIPE_FLOOR);
+        if (spurPipeHit) return spurPipeHit;
+      }
+      if (curr.spine.pisteFeatureKind === 'halfpipe') {
+        const pipeHit = findPatchStart([curr], SPEED_PATCH_KIND_HALFPIPE_FLOOR);
+        if (pipeHit) return pipeHit;
+      }
+
+      const openHit = findPatchStart(segs, SPEED_PATCH_KIND_OPEN_TRAIL);
+      if (openHit) return openHit;
+      const anySegHit = findPatchStart(segs, null);
+      if (anySegHit) return anySegHit;
+
+      for (let i = 0; i < segs.length; i++) {
+        const spurHit = findPatchStart(segs[i]!.sideSpurs, null);
+        if (spurHit) return spurHit;
+      }
+    }
+    return null;
   }
   if (feature === 'present') {
     const presents = host.pools.presents;

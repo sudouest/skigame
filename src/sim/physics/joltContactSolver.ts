@@ -930,6 +930,8 @@ export class JoltContactSolver implements WorldContactSolver {
         map = this.deckSlotToBubble;
         if (this.lastDeckCount > 0) this.lastDeckCount--;
         break;
+      case 'speedPatch':
+        return;
     }
     const remSlot = map[removedIdx]!;
     if (remSlot >= 0) {

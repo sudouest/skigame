@@ -44,9 +44,11 @@ import {
   SKIER_ORDER,
   SKIERS,
   SKI_FEEL_TUNING,
+  SPEED_PATCH_TUNING,
   STAGES,
   SUNSET_CLOCK_TUNING,
   WEATHER_PROFILES,
+  computeOpenTrailSlopeWeight,
   computePortraitAspectFactor,
   computeProgressiveExtraHalfWidthM,
   computeProgressiveObstacleSpacingScale,
@@ -170,6 +172,15 @@ describe('content registries & invariants', () => {
     expect(icy!.terrain.icePatchChance).toBeGreaterThan(sunny!.terrain.icePatchChance);
     expect(icy!.terrain.rampChance).toBeGreaterThan(sunny!.terrain.rampChance);
     expect(icy!.terrain.slalomGateChance).toBeGreaterThan(sunny!.terrain.slalomGateChance);
+    expect(powder!.terrain.speedPatchChance).toBe(0.85);
+    expect(sunny!.terrain.speedPatchChance).toBe(0.65);
+    expect(gorge!.terrain.speedPatchChance).toBe(0.35);
+    expect(icy!.terrain.speedPatchChance).toBe(0.15);
+    expect(blizzard!.terrain.speedPatchChance).toBe(0.1);
+    expect(powder!.terrain.speedPatchChance!).toBeGreaterThan(sunny!.terrain.speedPatchChance!);
+    expect(sunny!.terrain.speedPatchChance!).toBeGreaterThan(gorge!.terrain.speedPatchChance!);
+    expect(gorge!.terrain.speedPatchChance!).toBeGreaterThan(icy!.terrain.speedPatchChance!);
+    expect(icy!.terrain.speedPatchChance!).toBeGreaterThan(blizzard!.terrain.speedPatchChance!);
     expect(powder!.landscape.left.archetype).toBe('alpineBowl');
     expect(powder!.landscape.right.archetype).toBe('alpineBowl');
     expect(gorge!.landscape.left.archetype).toBe('canyonWalls');
@@ -620,9 +631,18 @@ describe('content registries & invariants', () => {
   it('exposes documented gameplay tuning defaults, sunset clock acceleration, and sanitized partial overrides', () => {
     expect(DEFAULT_GAMEPLAY_TUNING.sunsetClock).toBe(SUNSET_CLOCK_TUNING);
     expect(DEFAULT_GAMEPLAY_TUNING.goldenGlow).toBe(GOLDEN_GLOW_TUNING);
+    expect(DEFAULT_GAMEPLAY_TUNING.speedPatch).toBe(SPEED_PATCH_TUNING);
     expect(DEFAULT_GAMEPLAY_TUNING.progressiveDifficulty).toBe(PROGRESSIVE_DIFFICULTY_TUNING);
     expect(DEFAULT_GAMEPLAY_TUNING.recoveryAndRescue).toBe(RECOVERY_AND_RESCUE_TUNING);
     expect(DEFAULT_GAMEPLAY_TUNING.skiFeel).toBe(SKI_FEEL_TUNING);
+
+    // Open-trail speed patch slope suitability curve: full <= 16.5 deg, linear fade to 0 at 21.5 deg
+    expect(computeOpenTrailSlopeWeight(10)).toBe(1);
+    expect(computeOpenTrailSlopeWeight(16.5)).toBe(1);
+    expect(computeOpenTrailSlopeWeight(19.0)).toBeCloseTo(0.5, 6);
+    expect(computeOpenTrailSlopeWeight(21.5)).toBe(0);
+    expect(computeOpenTrailSlopeWeight(28.0)).toBe(0);
+    expect(computeOpenTrailSlopeWeight(Number.NaN)).toBe(0);
 
     // Default Sunset clock hits 2.0x after 2 minutes (120s) and caps at 4.0x
     expect(computeSunsetClockDrainRate(0)).toBeCloseTo(1.0, 6);
@@ -702,7 +722,19 @@ describe('content registries & invariants', () => {
         landingHardStumbleMps: 20,
         landingHardWipeoutMps: 14,
       },
+      speedPatch: {
+        accelMps2: -5,
+        maxSpeedBonusMps: Number.NaN,
+        lingerDurationSec: 2.0,
+        dragScaleWhileBoosted: 0.02,
+        openTrailMaxPitchDeg: 60,
+      },
     });
+    expect(custom.speedPatch.accelMps2).toBe(SPEED_PATCH_TUNING.accelMps2);
+    expect(custom.speedPatch.maxSpeedBonusMps).toBe(SPEED_PATCH_TUNING.maxSpeedBonusMps);
+    expect(custom.speedPatch.lingerDurationSec).toBe(2.0);
+    expect(custom.speedPatch.dragScaleWhileBoosted).toBe(0.1);
+    expect(custom.speedPatch.openTrailMaxPitchDeg).toBe(45);
     expect(custom.sunsetClock.maxClockSec).toBe(60);
     expect(custom.sunsetClock.initialClockSec).toBe(60);
     expect(custom.sunsetClock.baseDrainRate).toBe(SUNSET_CLOCK_TUNING.baseDrainRate);

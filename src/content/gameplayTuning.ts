@@ -57,6 +57,49 @@ export const GOLDEN_GLOW_TUNING: GoldenGlowTuning = {
 };
 
 /**
+ * Tuning for Mountain Tailwind Ribbon speed patches (folk wind-swirl boost lanes).
+ */
+export interface SpeedPatchTuning {
+  /** Forward downhill acceleration (m/s^2) applied while aligned inside a tailwind ribbon. */
+  readonly accelMps2: number;
+  /** Additional top-speed ceiling (m/s) granted while boosted. */
+  readonly maxSpeedBonusMps: number;
+  /** Linger duration (seconds) after leaving a tailwind ribbon before boost fades out. */
+  readonly lingerDurationSec: number;
+  /** Drag multiplier while boosted (in [0.1, 1.0]; lower = smoother tailwind glide). */
+  readonly dragScaleWhileBoosted: number;
+  /** Steepest downhill pitch (deg) for open-trail ribbons (full weight <= max-5 deg, 0 above). */
+  readonly openTrailMaxPitchDeg: number;
+}
+
+export const SPEED_PATCH_TUNING: SpeedPatchTuning = {
+  accelMps2: 14.0,
+  maxSpeedBonusMps: 5.5,
+  lingerDurationSec: 1.25,
+  dragScaleWhileBoosted: 0.65,
+  openTrailMaxPitchDeg: 21.5,
+};
+
+const OPEN_TRAIL_SLOPE_FADE_SPAN_DEG = 5.0;
+
+/**
+ * Computes open-trail slope suitability weight in [0, 1]:
+ * full weight (`1.0`) at `pitchDeg <= maxPitchDeg - 5.0` (default `16.5 deg`),
+ * smooth linear fade across `(maxPitchDeg - 5.0)..maxPitchDeg`, and `0` above `maxPitchDeg`.
+ */
+export function computeOpenTrailSlopeWeight(
+  pitchDeg: number,
+  maxPitchDeg: number = SPEED_PATCH_TUNING.openTrailMaxPitchDeg,
+): number {
+  if (!Number.isFinite(pitchDeg)) return 0;
+  const safeMax = clampFinite(maxPitchDeg, 5.0, 45.0, SPEED_PATCH_TUNING.openTrailMaxPitchDeg);
+  const fullWeightPitch = safeMax - OPEN_TRAIL_SLOPE_FADE_SPAN_DEG;
+  if (pitchDeg <= fullWeightPitch) return 1;
+  if (pitchDeg >= safeMax) return 0;
+  return (safeMax - pitchDeg) / OPEN_TRAIL_SLOPE_FADE_SPAN_DEG;
+}
+
+/**
  * Distance-driven summit-to-valley progression curves used when `progressiveDifficulty` is enabled.
  */
 export interface ProgressiveDifficultyTuning {
@@ -229,6 +272,7 @@ export const SKI_FEEL_TUNING: SkiFeelTuning = {
 export interface GameplayTuning {
   readonly sunsetClock: SunsetClockTuning;
   readonly goldenGlow: GoldenGlowTuning;
+  readonly speedPatch: SpeedPatchTuning;
   readonly progressiveDifficulty: ProgressiveDifficultyTuning;
   readonly recoveryAndRescue: RecoveryAndRescueTuning;
   readonly skiFeel: SkiFeelTuning;
@@ -237,6 +281,7 @@ export interface GameplayTuning {
 export interface PartialGameplayTuning {
   readonly sunsetClock?: Partial<SunsetClockTuning>;
   readonly goldenGlow?: Partial<GoldenGlowTuning>;
+  readonly speedPatch?: Partial<SpeedPatchTuning>;
   readonly progressiveDifficulty?: Partial<ProgressiveDifficultyTuning>;
   readonly recoveryAndRescue?: Partial<RecoveryAndRescueTuning>;
   readonly skiFeel?: Partial<SkiFeelTuning>;
@@ -245,6 +290,7 @@ export interface PartialGameplayTuning {
 export const DEFAULT_GAMEPLAY_TUNING: GameplayTuning = {
   sunsetClock: SUNSET_CLOCK_TUNING,
   goldenGlow: GOLDEN_GLOW_TUNING,
+  speedPatch: SPEED_PATCH_TUNING,
   progressiveDifficulty: PROGRESSIVE_DIFFICULTY_TUNING,
   recoveryAndRescue: RECOVERY_AND_RESCUE_TUNING,
   skiFeel: SKI_FEEL_TUNING,
@@ -405,6 +451,31 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
   const goldenGlow: GoldenGlowTuning = {
     durationSec: positiveFiniteOr(gg?.durationSec, GOLDEN_GLOW_TUNING.durationSec),
     pointMultiplier: positiveFiniteOr(gg?.pointMultiplier, GOLDEN_GLOW_TUNING.pointMultiplier),
+  };
+
+  const sp = overrides.speedPatch;
+  const speedPatch: SpeedPatchTuning = {
+    accelMps2: nonNegativeFiniteOr(sp?.accelMps2, SPEED_PATCH_TUNING.accelMps2),
+    maxSpeedBonusMps: nonNegativeFiniteOr(
+      sp?.maxSpeedBonusMps,
+      SPEED_PATCH_TUNING.maxSpeedBonusMps,
+    ),
+    lingerDurationSec: nonNegativeFiniteOr(
+      sp?.lingerDurationSec,
+      SPEED_PATCH_TUNING.lingerDurationSec,
+    ),
+    dragScaleWhileBoosted: clampFinite(
+      sp?.dragScaleWhileBoosted,
+      0.1,
+      1.0,
+      SPEED_PATCH_TUNING.dragScaleWhileBoosted,
+    ),
+    openTrailMaxPitchDeg: clampFinite(
+      sp?.openTrailMaxPitchDeg,
+      5.0,
+      45.0,
+      SPEED_PATCH_TUNING.openTrailMaxPitchDeg,
+    ),
   };
 
   const pd = overrides.progressiveDifficulty;
@@ -640,6 +711,7 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
   return {
     sunsetClock,
     goldenGlow,
+    speedPatch,
     progressiveDifficulty,
     recoveryAndRescue,
     skiFeel,

@@ -42,6 +42,7 @@ import { SkierRig } from './skierRig';
 import { SkiTracks } from './skiTracks';
 import { SkyDome } from './skyDome';
 import { SnowVfx } from './snowVfx';
+import { SpeedPatchRibbons } from './speedPatchRibbons';
 import { StumbleBurstVfx } from './stumbleBurstVfx';
 import { TransitionAngels } from './transitionAngels';
 import { WhiteoutStormVfx } from './whiteoutStormVfx';
@@ -145,6 +146,7 @@ export class ThreeRenderer {
   readonly rescueHelicopter: RescueHelicopter;
   readonly transitionAngels: TransitionAngels;
   readonly whiteoutStormVfx: WhiteoutStormVfx;
+  readonly speedPatchRibbons: SpeedPatchRibbons;
   readonly dirLight: THREE.DirectionalLight;
 
   private readonly nowMs: () => number;
@@ -411,6 +413,12 @@ export class ThreeRenderer {
       this.sharedMaterials.sharedUniforms,
     );
     this.scene.add(this.skiTracks.mesh);
+
+    this.speedPatchRibbons = new SpeedPatchRibbons(
+      this.gfx,
+      this.sharedMaterials.sharedUniforms,
+    );
+    this.scene.add(this.speedPatchRibbons.mesh);
 
     this.snowVfx = new SnowVfx(
       this.gfx,
@@ -722,6 +730,7 @@ export class ThreeRenderer {
     this.stumbleBurstVfx.reset();
     this.goldenGlowShockwaveVfx.reset();
     this.skiTracks.reset();
+    this.speedPatchRibbons.reset();
     this.snowVfx.reset();
     this.skierRig.reset();
     this.backpackStack.reset();
@@ -874,6 +883,7 @@ export class ThreeRenderer {
       this.bagFullBlend,
     );
     this.skiTracks.sync(simState, simState.paused ? 0 : frameDtSec);
+    this.speedPatchRibbons.sync(simState, simState.paused ? 0 : frameDtSec);
     this.snowVfx.sync(
       simState,
       this.camera,

@@ -13,7 +13,12 @@ import {
   GOAL_STOP_TARGET_S,
   PUSH_OFF_TUNING,
 } from '../content/campaignLevels';
-import { SKI_FEEL_TUNING, type SkiFeelTuning } from '../content/gameplayTuning';
+import {
+  SKI_FEEL_TUNING,
+  SPEED_PATCH_TUNING,
+  type SkiFeelTuning,
+  type SpeedPatchTuning,
+} from '../content/gameplayTuning';
 import {
   createGoalVillageRailSampleOut,
   sampleGoalVillageRailSide,
@@ -24,13 +29,16 @@ import type { SkierDef, SurfaceType } from '../content/types';
 import {
   createDeckSurfaceOut,
   createMountainSampleOut,
+  createSpeedPatchEvalOut,
   decodeDeckSurfaceType,
   evaluateDeckSurfaceAt,
+  evaluateSpeedPatchAt,
   type DeckSurfaceOut,
   type MountainSampleOut,
   type PlayerIntent,
   type ReadonlySurfaceSample,
   type SkierPose,
+  type SpeedPatchEvalOut,
   type SurfaceQueryView,
   type SurfaceSample,
   type TerrainFieldView,
@@ -167,6 +175,9 @@ export interface PhysicsStepOutcome {
   hitCreatureIndex: number;
   hitStructureIndex: number;
   rampLaunched: boolean;
+  enteredSpeedPatchIndex: number;
+  enteredSpeedPatchKind: 0 | 1;
+  enteredSpeedPatchStrength: number;
 }
 
 export function createPhysicsStepOutcome(): PhysicsStepOutcome {
@@ -179,6 +190,9 @@ export function createPhysicsStepOutcome(): PhysicsStepOutcome {
     hitCreatureIndex: -1,
     hitStructureIndex: -1,
     rampLaunched: false,
+    enteredSpeedPatchIndex: -1,
+    enteredSpeedPatchKind: 0,
+    enteredSpeedPatchStrength: 0,
   };
 }
 
@@ -264,10 +278,14 @@ interface SurfaceDynamicsParams {
  */
 export class SkiPhysics {
   private readonly feelTuning: SkiFeelTuning;
+  private readonly speedPatchTuning: SpeedPatchTuning;
   private readonly cosRockMaxSlope: number;
   private readonly cosSnowWallMaxSlope: number;
   private activeRampIndex = -1;
   private activeDeckIndex = -1;
+  private speedBoostRemainingSec = 0;
+  private speedBoostIntensity = 0;
+  private lastSpeedPatchIdx = -1;
   private trackAccumDist = 0;
   private wasTrackGrounded = true;
   private physicallyGrounded = true;
@@ -302,6 +320,7 @@ export class SkiPhysics {
   private readonly cliffAheadScratch: HeightPatchNormalOut = createHeightPatchNormalOut();
   private readonly cliffAheadMountainScratch: MountainSampleOut = createMountainSampleOut();
   private readonly deckSurfaceScratch: DeckSurfaceOut = createDeckSurfaceOut();
+  private readonly speedPatchScratch: SpeedPatchEvalOut = createSpeedPatchEvalOut();
   private readonly surfaceParamsScratch: SurfaceDynamicsParams = {
     muK: 0.03,
     cAero: 0.0055,
@@ -310,8 +329,12 @@ export class SkiPhysics {
     surfaceTurnScale: 1.0,
   };
 
-  constructor(feelTuning: SkiFeelTuning = SKI_FEEL_TUNING) {
+  constructor(
+    feelTuning: SkiFeelTuning = SKI_FEEL_TUNING,
+    speedPatchTuning: SpeedPatchTuning = SPEED_PATCH_TUNING,
+  ) {
     this.feelTuning = feelTuning;
+    this.speedPatchTuning = speedPatchTuning;
     this.cosRockMaxSlope = Math.cos(degToRad(feelTuning.rockMaxSlopeDeg));
     this.cosSnowWallMaxSlope = Math.cos(degToRad(feelTuning.snowWallMaxSlopeDeg));
   }
@@ -319,6 +342,9 @@ export class SkiPhysics {
   reset(): void {
     this.activeRampIndex = -1;
     this.activeDeckIndex = -1;
+    this.speedBoostRemainingSec = 0;
+    this.speedBoostIntensity = 0;
+    this.lastSpeedPatchIdx = -1;
     this.trackAccumDist = 0;
     this.wasTrackGrounded = true;
     this.physicallyGrounded = true;
@@ -350,6 +376,29 @@ export class SkiPhysics {
 
   isGoalGliding(): boolean {
     return this.goalGliding;
+  }
+
+  getSpeedBoostRemainingSec(): number {
+    return this.speedBoostRemainingSec;
+  }
+
+  getSpeedBoostIntensity(): number {
+    return this.speedBoostIntensity;
+  }
+
+  resetSpeedBoost(): void {
+    this.speedBoostRemainingSec = 0;
+    this.speedBoostIntensity = 0;
+    this.lastSpeedPatchIdx = -1;
+  }
+
+  onSpeedPatchSlotRemoved(removedIdx: number, movedFromIdx: number): void {
+    if (this.lastSpeedPatchIdx < 0) return;
+    if (this.lastSpeedPatchIdx === removedIdx) {
+      this.lastSpeedPatchIdx = -1;
+    } else if (this.lastSpeedPatchIdx === movedFromIdx) {
+      this.lastSpeedPatchIdx = removedIdx;
+    }
   }
 
   triggerStartPushOff(
@@ -488,6 +537,7 @@ export class SkiPhysics {
     let syncPositionFirst = this.preparePhysicsStepPreamble(dt, skier, ctx, true, inGoalStage);
 
     if (inGoalStage && this.goalAtRest) {
+      this.resetSpeedBoost();
       skier.velX = 0;
       skier.velY = 0;
       skier.velZ = 0;
@@ -825,6 +875,7 @@ export class SkiPhysics {
       const rHatZ = fHatX * ny - fHatY * nx;
 
       if (inGoalStage) {
+        this.resetSpeedBoost();
         if (
           this.stepGoalStageMotion(
             dt,
@@ -992,14 +1043,70 @@ export class SkiPhysics {
           }
         }
 
+        // Mountain Tailwind Ribbon speed-patch boost & linger decay
+        const spTuning = this.speedPatchTuning;
+        const speedPatchEligible =
+          surfaceType !== 'rock' && brakeAmount <= 0.25 && !this.walkingActive && !inGoalStage;
+        if (!speedPatchEligible) {
+          this.resetSpeedBoost();
+        } else {
+          const patches = ctx.pools.speedPatches;
+          const insidePatch =
+            patches.count > 0 &&
+            evaluateSpeedPatchAt(skier.posX, skier.posZ, patches, this.speedPatchScratch);
+          if (insidePatch) {
+            const fwdDotDir =
+              fwdX * this.speedPatchScratch.dirX + fwdZ * this.speedPatchScratch.dirZ;
+            if (fwdDotDir > 0.2 && fHatY <= 0.12) {
+              this.speedBoostRemainingSec = spTuning.lingerDurationSec;
+              this.speedBoostIntensity = Math.min(1, this.speedBoostIntensity + dt / 0.14);
+              vFwd += spTuning.accelMps2 * this.speedPatchScratch.strength * dt;
+              const pIdx = this.speedPatchScratch.patchIndex;
+              if (pIdx !== this.lastSpeedPatchIdx) {
+                this.lastSpeedPatchIdx = pIdx;
+                outcome.enteredSpeedPatchIndex = pIdx;
+                outcome.enteredSpeedPatchKind = patches.kind[pIdx] === 1 ? 1 : 0;
+                outcome.enteredSpeedPatchStrength = this.speedPatchScratch.strength;
+              }
+            } else if (this.speedBoostRemainingSec > 0) {
+              this.speedBoostRemainingSec = Math.max(0, this.speedBoostRemainingSec - dt);
+              const lingerRatio =
+                spTuning.lingerDurationSec > 1e-4
+                  ? clamp(this.speedBoostRemainingSec / spTuning.lingerDurationSec, 0, 1)
+                  : 0;
+              this.speedBoostIntensity = Math.min(this.speedBoostIntensity, lingerRatio);
+            } else {
+              this.speedBoostIntensity = 0;
+            }
+          } else {
+            this.lastSpeedPatchIdx = -1;
+            if (this.speedBoostRemainingSec > 0) {
+              this.speedBoostRemainingSec = Math.max(0, this.speedBoostRemainingSec - dt);
+              const lingerRatio =
+                spTuning.lingerDurationSec > 1e-4
+                  ? clamp(this.speedBoostRemainingSec / spTuning.lingerDurationSec, 0, 1)
+                  : 0;
+              this.speedBoostIntensity = Math.min(this.speedBoostIntensity, lingerRatio);
+            } else {
+              this.speedBoostIntensity = 0;
+            }
+          }
+        }
+
         // Signed Coulomb + viscous plough + aerodynamic drag (strictly dissipative)
+        const boostDragScale =
+          surfaceType === 'rock' || this.speedBoostIntensity <= 0
+            ? 1.0
+            : lerp(1.0, spTuning.dragScaleWhileBoosted, this.speedBoostIntensity);
         const effCAero =
           surfaceType === 'rock'
             ? params.cAero
-            : params.cAero * lerp(1.0, tuckDragScale, this.tuckAmount);
+            : params.cAero * lerp(1.0, tuckDragScale, this.tuckAmount) * boostDragScale;
         const speedT = Math.hypot(vFwd, vLat);
         const fwdDragDecel =
-          (params.muK * normalLoad + params.cPlough * Math.abs(vFwd) + effCAero * speedT * Math.abs(vFwd)) *
+          (params.muK * normalLoad * boostDragScale +
+            params.cPlough * Math.abs(vFwd) * boostDragScale +
+            effCAero * speedT * Math.abs(vFwd)) *
           dt;
         if (vFwd > 0) {
           vFwd = Math.max(0, vFwd - fwdDragDecel);
@@ -1014,9 +1121,11 @@ export class SkiPhysics {
           vLat = Math.min(0, vLat + latDragDecel);
         }
 
-        // Soft aerodynamic top-speed governor around skierDef.stats.maxSpeed + tuck boost
+        // Soft aerodynamic top-speed governor around skierDef.stats.maxSpeed + tuck + tailwind boost
         const effectiveMaxSpeed =
-          skierDef.stats.maxSpeed + handling.tuckBoost * this.tuckAmount;
+          skierDef.stats.maxSpeed +
+          handling.tuckBoost * this.tuckAmount +
+          spTuning.maxSpeedBonusMps * this.speedBoostIntensity;
         if (vFwd > effectiveMaxSpeed) {
           const excess = vFwd - effectiveMaxSpeed;
           vFwd -= excess * (1 - Math.exp(-3.8 * dt));
@@ -1041,6 +1150,7 @@ export class SkiPhysics {
       }
 
       if (this.walkingActive) {
+        this.resetSpeedBoost();
         this.tuckDwellSec = 0;
         this.tuckAmount = 0;
         const uphillFactor = clamp(fHatY, 0, 0.78);
@@ -1117,6 +1227,19 @@ export class SkiPhysics {
       this.walkStallTimerSec = 0;
       this.tuckDwellSec = 0;
       this.tuckAmount = 0;
+      this.lastSpeedPatchIdx = -1;
+      if (inGoalStage) {
+        this.resetSpeedBoost();
+      } else if (this.speedBoostRemainingSec > 0) {
+        this.speedBoostRemainingSec = Math.max(0, this.speedBoostRemainingSec - dt);
+        const lingerRatio =
+          this.speedPatchTuning.lingerDurationSec > 1e-4
+            ? clamp(this.speedBoostRemainingSec / this.speedPatchTuning.lingerDurationSec, 0, 1)
+            : 0;
+        this.speedBoostIntensity = Math.min(this.speedBoostIntensity, lingerRatio);
+      } else {
+        this.speedBoostIntensity = 0;
+      }
       // True 3D ballistic airtime with physical quadratic aerodynamic drag (bounds deep chasm freefall!)
       skier.velY -= this.feelTuning.gravityMps2 * dt;
       const airSpd = Math.hypot(skier.velX, skier.velY, skier.velZ);
@@ -1465,6 +1588,7 @@ export class SkiPhysics {
     skier.normalY = onSurfaceOverride ? this.contactNormalY : surface.normalY;
     skier.normalZ = onSurfaceOverride ? this.contactNormalZ : surface.normalZ;
     if (inGoalStage && this.goalAtRest) {
+      this.resetSpeedBoost();
       skier.velX = 0;
       skier.velY = 0;
       skier.velZ = 0;
@@ -1613,6 +1737,7 @@ export class SkiPhysics {
     this.pushTurnActive = false;
     this.pushTurnTargetHeadingRad = 0;
     this.pushTurnElapsedSec = 0;
+    this.resetSpeedBoost();
 
     const syncPositionFirst = this.preparePhysicsStepPreamble(dt, skier, ctx, false, false);
 
@@ -2064,6 +2189,9 @@ export class SkiPhysics {
     out.hitCreatureIndex = -1;
     out.hitStructureIndex = -1;
     out.rampLaunched = false;
+    out.enteredSpeedPatchIndex = -1;
+    out.enteredSpeedPatchKind = 0;
+    out.enteredSpeedPatchStrength = 0;
   }
 
   private computeSurfaceDynamics(
