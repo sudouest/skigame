@@ -11,7 +11,7 @@ import type { SeededRng } from '../core/rng';
 import { SKIER_BADGER, SKIER_JACKALOPE } from '../content/characters';
 import { SKI_FEEL_TUNING } from '../content/gameplayTuning';
 import { getRampDef } from '../content/hazards';
-import { PRESENT_TIERS } from '../content/presents';
+import { getAllPresents } from '../content/presents';
 import type {
   ChapterBeatSpec,
   ForkContractInfo,
@@ -394,7 +394,7 @@ export function buildSegmentTensionEnvelope(
   }
   for (let i = 0; i < params.steepRampRanges.length; i++) {
     const r = params.steepRampRanges[i]!;
-    const startS = clamp(r.startS, 0, len);
+    const startS = clamp(r.endS, 0, len);
     const endS = clamp(startS + peakFadeLenM, startS, len);
     if (endS > startS) {
       peakFadeCushions.push({ startS, endS, source: 'steep_ramp' });
@@ -750,13 +750,9 @@ export function assignForkContracts(
   };
 }
 
-const PRESENT_IDS_BY_RANK: readonly string[] = [
-  'gift_common',
-  'gift_uncommon',
-  'gift_classic',
-  'gift_rare',
-  'gift_deluxe',
-];
+const PRESENT_IDS_BY_RANK: readonly string[] = [...getAllPresents()]
+  .sort((a, b) => a.tierRank - b.tierRank)
+  .map((p) => p.id);
 
 /**
  * Promotes a present ID upward by `tierShift` tiers (e.g., on `gift_rush` / `big_air` branches).
@@ -765,7 +761,7 @@ export function promotePresentDefId(defId: string, tierShift: number): string {
   if (tierShift <= 0) return defId;
   const idx = PRESENT_IDS_BY_RANK.indexOf(defId);
   if (idx < 0) return defId;
-  const nextIdx = Math.min(PRESENT_TIERS.length - 1, idx + Math.round(tierShift));
+  const nextIdx = Math.min(PRESENT_IDS_BY_RANK.length - 1, idx + Math.round(tierShift));
   return PRESENT_IDS_BY_RANK[nextIdx] ?? defId;
 }
 
@@ -1022,7 +1018,7 @@ export function planSegmentMicroSetpieces(
       if (segment.spine.pisteFeatureKind === 'crevasse') {
         const s0 = segment.spine.featureStartS;
         const s1 = segment.spine.featureEndS;
-        const startS = clamp(s0 - 54, minS, Math.max(minS, s0 - 20));
+        const startS = clamp(s0 - 54, minS, Math.max(minS, s0 - 26));
         const endS = clamp(s1 + 44, startS + 68, maxS);
         if (endS - startS < 60) return null;
         const gapSpanM = Math.max(12, s1 - s0 - 4);

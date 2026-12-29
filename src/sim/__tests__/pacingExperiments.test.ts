@@ -427,6 +427,16 @@ describe('B2 (`director`) — 4-State Tension-Release Envelope & Lethal-Free Pea
     expect(isLethalHazardForbiddenByDirector(env, 205)).toBe(true);
     expect(sampleDirectorStateAtS(env, 205)).toBe('PeakFade');
 
+    // Steep-ramp PeakFade cushion anchors at landing r.endS (255), NOT takeoff r.startS (210)
+    const steepCushion = env.peakFadeCushions[1]!;
+    expect(steepCushion.source).toBe('steep_ramp');
+    expect(steepCushion.startS).toBe(255);
+    const expectedPeakFadeLen = crevCushion.endS - crevCushion.startS;
+    expect(steepCushion.endS).toBe(Math.min(560, 255 + expectedPeakFadeLen));
+    expect(steepCushion.endS - steepCushion.startS).toBeGreaterThanOrEqual(100);
+    expect(steepCushion.endS - steepCushion.startS).toBeLessThanOrEqual(130);
+    expect(isLethalHazardForbiddenByDirector(env, 255 + expectedPeakFadeLen - 5)).toBe(true);
+
     const vista = env.relaxVistaWindows[0]!;
     expect(vista.endS - vista.startS).toBeGreaterThanOrEqual(180);
     expect(vista.endS - vista.startS).toBeLessThanOrEqual(220);
@@ -438,41 +448,49 @@ describe('B2 (`director`) — 4-State Tension-Release Envelope & Lethal-Free Pea
     const frame = createSpineFrameOut();
     const proj = createSpineProjectionOut();
 
-    for (let seed = 10; seed < 35; seed++) {
-      const world = createStandaloneWorld(seed, 'granite-gorge', 'director', {
-        forkMode: 'lock',
-      });
-      const segs = [world.trailWindow.curr, world.trailWindow.nextLeft, world.trailWindow.nextRight];
-      for (const seg of segs) {
-        if (!seg) continue;
-        const env = seg.tensionEnvelope;
-        expect(env).not.toBeNull();
-        expect(env!.enabled).toBe(true);
-        if (env!.peakFadeCushions.length === 0) continue;
+    for (const mode of ['director', 'all'] as const) {
+      for (let seed = 10; seed < 35; seed++) {
+        const world = createStandaloneWorld(seed, 'granite-gorge', mode, {
+          forkMode: 'lock',
+        });
+        const segs = [world.trailWindow.curr, world.trailWindow.nextLeft, world.trailWindow.nextRight];
+        for (const seg of segs) {
+          if (!seg) continue;
+          const env = seg.tensionEnvelope;
+          expect(env).not.toBeNull();
+          expect(env!.enabled).toBe(true);
+          if (env!.peakFadeCushions.length === 0) continue;
 
-        for (const cushion of env!.peakFadeCushions) {
-          checkedCushions++;
-          // Check every lethal hazard on this segment
-          const haz = world.pools.hazards;
-          for (let i = 0; i < haz.count; i++) {
-            if (haz.segmentIds[i] !== seg.id || !haz.lethalFlags[i]) continue;
-            seg.projectXZ(haz.posX[i]!, haz.posZ[i]!, proj);
-            const sApprox = proj.s;
-            const inCushion = sApprox >= cushion.startS + 1 && sApprox <= cushion.endS - 1;
-            expect(inCushion, `lethal hazard at s=${sApprox.toFixed(1)} inside PeakFade [${cushion.startS}, ${cushion.endS}]`).toBe(false);
+          for (const cushion of env!.peakFadeCushions) {
+            checkedCushions++;
+            // Check every lethal hazard on this segment
+            const haz = world.pools.hazards;
+            for (let i = 0; i < haz.count; i++) {
+              if (haz.segmentIds[i] !== seg.id || !haz.lethalFlags[i]) continue;
+              seg.projectXZ(haz.posX[i]!, haz.posZ[i]!, proj);
+              const sApprox = proj.s;
+              const inCushion = sApprox >= cushion.startS + 1 && sApprox <= cushion.endS - 1;
+              expect(
+                inCushion,
+                `[${mode}] lethal hazard at s=${sApprox.toFixed(1)} inside ${cushion.source} PeakFade [${cushion.startS}, ${cushion.endS}]`,
+              ).toBe(false);
+            }
+            // Check every patrolling bear/creature on this segment
+            const creatures = world.pools.creatures;
+            for (let i = 0; i < creatures.count; i++) {
+              if (creatures.segmentIds[i] !== seg.id) continue;
+              seg.projectXZ(creatures.posX[i]!, creatures.posZ[i]!, proj);
+              const sApprox = proj.s;
+              const inCushion = sApprox >= cushion.startS + 1 && sApprox <= cushion.endS - 1;
+              expect(
+                inCushion,
+                `[${mode}] creature at s=${sApprox.toFixed(1)} inside ${cushion.source} PeakFade [${cushion.startS}, ${cushion.endS}]`,
+              ).toBe(false);
+            }
           }
-          // Check every patrolling bear/creature on this segment
-          const creatures = world.pools.creatures;
-          for (let i = 0; i < creatures.count; i++) {
-            if (creatures.segmentIds[i] !== seg.id) continue;
-            seg.projectXZ(creatures.posX[i]!, creatures.posZ[i]!, proj);
-            const sApprox = proj.s;
-            const inCushion = sApprox >= cushion.startS + 1 && sApprox <= cushion.endS - 1;
-            expect(inCushion, `creature at s=${sApprox.toFixed(1)} inside PeakFade [${cushion.startS}, ${cushion.endS}]`).toBe(false);
-          }
+          // Keep `frame` exercised cleanly
+          seg.sampleSpineFrame(Math.min(seg.length * 0.5, 100), frame);
         }
-        // Keep `frame` exercised cleanly
-        seg.sampleSpineFrame(Math.min(seg.length * 0.5, 100), frame);
       }
     }
 
@@ -592,6 +610,60 @@ describe('B4 (`setpieces`) — 5 Terrain-Coupled Micro-Setpieces & Fake-Player S
       expect(observed.has(kind), `expected micro-setpiece '${kind}' to be reachable/plannable`).toBe(
         true,
       );
+    }
+  });
+
+  it('spawns all 3 crevasse_vista_sprint approach gifts cleanly upstream of the crevasse ramp window', () => {
+    const proj = createSpineProjectionOut();
+    let verifiedCrevasseSprints = 0;
+
+    for (let seed = 1; seed <= 40 && verifiedCrevasseSprints < 3; seed++) {
+      const world = createStandaloneWorld(seed * 19, 'icy-black', 'setpieces', {
+        forkMode: 'lock',
+      });
+      for (const seg of [world.trailWindow.curr, world.trailWindow.nextLeft, world.trailWindow.nextRight]) {
+        if (!seg || seg.spine.pisteFeatureKind !== 'crevasse') continue;
+        if (!seg.appliedSetpieces.some((sp) => sp.kind === 'crevasse_vista_sprint')) continue;
+
+        const s0 = seg.spine.featureStartS;
+        const presents = world.pools.presents;
+        const sprintGiftS: number[] = [];
+        for (let i = 0; i < presents.count; i++) {
+          if (presents.segmentIds[i] !== seg.id) continue;
+          seg.projectXZ(presents.posX[i]!, presents.posZ[i]!, proj);
+          if (proj.s >= s0 - 40 && proj.s <= s0 - 20) {
+            sprintGiftS.push(proj.s);
+          }
+        }
+        // All 3 sprint gifts (s0-38, s0-30, s0-22) must survive outside rampWindows & crevasse cutout
+        expect(sprintGiftS.length).toBeGreaterThanOrEqual(3);
+        verifiedCrevasseSprints++;
+      }
+    }
+
+    expect(verifiedCrevasseSprints).toBeGreaterThan(0);
+  });
+
+  it('keeps TrailWindow, LayoutEngine, and SimState synchronized when setPacingMode is called directly', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const sim = new SkiSimulation({
+      seed: 707,
+      gameMode: 'endless',
+      progressiveDifficulty: true,
+      pacingMode: 'baseline',
+      physicsRuntime: runtime,
+    });
+    try {
+      expect(sim.getPacingMode()).toBe('baseline');
+      expect(sim.getState().pacingMode).toBe('baseline');
+      sim.setPacingMode('forks');
+      expect(sim.getPacingMode()).toBe('forks');
+      expect(sim.getState().pacingMode).toBe('forks');
+      // After direct setPacingMode('forks'), resetting without explicit pacingMode retains 'forks'
+      sim.reset(707, 'skier_fox', { gameMode: 'endless', progressiveDifficulty: true });
+      expect(sim.getState().trailWindow.curr.fork.hasFork).toBe(true);
+    } finally {
+      sim.dispose();
     }
   });
 });

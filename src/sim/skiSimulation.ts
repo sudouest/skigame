@@ -649,6 +649,7 @@ export class SkiSimulation {
   setPacingMode(mode: PacingExperimentMode): void {
     this.pacingMode = mode;
     this.state.pacingMode = mode;
+    this.trailWindow.setPacingMode(mode);
     this.layoutEngine.setPacingMode(mode);
   }
 

@@ -298,6 +298,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     return this.pacingMode;
   }
 
+  setPacingMode(mode: PacingExperimentMode): void {
+    this.pacingMode = mode;
+    this.pacingFlags = resolvePacingFlags(mode);
+  }
+
   get recentTier1(): readonly MacroFeatureKind[] {
     return this._recentTier1;
   }

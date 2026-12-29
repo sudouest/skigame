@@ -152,8 +152,14 @@ export class PacingDirector {
         : 35;
 
     const [baseMin, baseMax] = segment.stage.layout.deliveryCadenceM;
-    const minCadence = Math.max(135, Math.round(Math.max(150, baseMin) * cadenceMult));
-    const maxCadence = Math.min(230, Math.max(minCadence + 15, Math.round(Math.min(220, baseMax) * cadenceMult)));
+    const rawMinCadence = Math.max(150, baseMin);
+    const rawMaxCadence = Math.min(220, baseMax);
+    const minCadence =
+      cadenceMult === 1.0 ? rawMinCadence : Math.max(135, Math.round(rawMinCadence * cadenceMult));
+    const maxCadence =
+      cadenceMult === 1.0
+        ? rawMaxCadence
+        : Math.min(230, Math.max(minCadence + 15, Math.round(rawMaxCadence * cadenceMult)));
 
     const segRng = this.rng.fork(`deliv_${segment.id}`);
     const minStartS = segment.fork.isForkChild ? 28 : 26;
@@ -845,6 +851,7 @@ export class LayoutEngine {
       const tierShift = composedBudget ? composedBudget.presentTierShift : 0;
       for (let i = 0; i < plannedSetpieces.length; i++) {
         const sp = plannedSetpieces[i]!;
+        const prevSteepCount = this.steepRampRanges.length;
         const spCounts = this.placeMicroSetpiece(
           segment,
           sp,
@@ -861,6 +868,20 @@ export class LayoutEngine {
         slalomGateCount += spCounts.slalomGateCount;
         if (sp.kind !== 'crevasse_vista_sprint') {
           this.setpieceWindows.push({ startS: sp.startS, endS: sp.endS });
+        }
+        // Refresh B2 Tension Envelope immediately if this setpiece placed a steep kicker so
+        // downstream setpieces on the same segment honor its post-landing PeakFade cushion.
+        if (pacing.director && this.steepRampRanges.length > prevSteepCount) {
+          tensionEnvelope = buildSegmentTensionEnvelope({
+            segmentId: segment.id,
+            lengthM: segment.length,
+            hasFork: segment.fork.hasFork,
+            approachSpeedMps: directorApproachSpeedMps,
+            crevasseRange,
+            steepRampRanges: this.steepRampRanges,
+            deliveryPositions: this.deliverySBuffer,
+          });
+          segment.tensionEnvelope = tensionEnvelope;
         }
       }
     }
@@ -2821,6 +2842,7 @@ export class LayoutEngine {
       if (
         segment.isNearCrestPocket(s) ||
         segment.isNearCrestPocket(Math.max(0, s - 14)) ||
+        this.overlapsRampWindow(s - 3, s + 3) ||
         isLethalHazardForbiddenByDirector(tensionEnvelope, s)
       ) {
         return false;
@@ -2960,10 +2982,12 @@ export class LayoutEngine {
       if (segment.spine.pisteFeatureKind === 'crevasse') {
         const s0 = segment.spine.featureStartS;
         const alignX = segment.spine.featureOffsetX;
-        tryAddGate(s0 - 40, alignX, 0);
-        tryAddGift(s0 - 30, alignX, 'gift_uncommon');
-        tryAddGift(s0 - 21, alignX, 'gift_classic');
-        tryAddGift(s0 - 12, alignX, 'gift_rare');
+        // Stay strictly upstream of the crevasse rampWindow (which starts at s0 - 18)
+        // so all 3 sprint approach gifts spawn cleanly outside rampWindows & cutout.
+        tryAddGate(s0 - 46, alignX, 0);
+        tryAddGift(s0 - 38, alignX, 'gift_uncommon');
+        tryAddGift(s0 - 30, alignX, 'gift_classic');
+        tryAddGift(s0 - 22, alignX, 'gift_rare');
       } else {
         const midS = setpiece.anchorS;
         tryAddGate(midS - 28, segment.sampleSafeX(midS - 28), 0);
