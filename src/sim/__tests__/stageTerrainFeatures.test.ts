@@ -18,7 +18,11 @@ import {
   createMutablePlayerIntent,
   createSpineFrameOut,
   createSpineProjectionOut,
+  createTerrainGridSampleOut,
 } from '../contracts';
+import { EntityPools } from '../entityPools';
+import { LayoutEngine } from '../layoutEngine';
+import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
 import type { TrailSegment } from '../trailSegment';
 import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from '../trailWindow';
@@ -640,5 +644,161 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
       }
       expect(playableCount).toBe(tree.treeDepth);
     }
+  });
+
+  it('shapes localized narrow pinches cleanly with layout clearances and 1D strip parity', () => {
+    const pinchedStageIds = [
+      'pinecrest-trail',
+      'sunlit-basin',
+      'sunlit-valley',
+      'cedar-gully',
+      'gorge-descent',
+    ];
+    const frame = createSpineFrameOut();
+    const proj = createSpineProjectionOut();
+    const stripCols = 65;
+    const stripStepM = 0.5;
+    const stripOut = createTerrainGridSampleOut(stripCols, 1);
+
+    let totalPinchesChecked = 0;
+    let totalSpurPinches = 0;
+    let totalDividerPinches = 0;
+
+    for (const stageId of pinchedStageIds) {
+      const stage = getStageDef(stageId)!;
+      const spec = stage.terrain.narrowPinch!;
+      expect(spec).toBeDefined();
+
+      for (let seedOffset = 0; seedOffset < 10; seedOffset++) {
+        const seed = 9100 + pinchedStageIds.indexOf(stageId) * 53 + seedOffset * 17;
+        const win = new TrailWindow(
+          seed,
+          stageId,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          'lock',
+          null,
+          'all',
+        );
+        const field = new MountainField(win);
+        const pools = new EntityPools();
+        const layout = new LayoutEngine(seed, undefined, undefined, undefined, undefined, 'all');
+        const seg = win.curr;
+        layout.bakeSegment(seg, pools, field);
+
+        const pinches = seg.narrowPinches;
+        expect(pinches.length, `${stageId} seed ${seed} pinch count`).toBeGreaterThanOrEqual(1);
+        expect(pinches.length, `${stageId} seed ${seed} pinch count`).toBeLessThanOrEqual(2);
+
+        // Seam half-widths untouched
+        seg.sampleSpineFrame(0, frame);
+        expect(frame.halfWidth, `${stageId} seam s=0`).toBeGreaterThanOrEqual(
+          stage.terrain.halfWidth[0] - 0.05,
+        );
+        seg.sampleSpineFrame(seg.length, frame);
+        expect(frame.halfWidth, `${stageId} seam s=length`).toBeGreaterThanOrEqual(
+          stage.terrain.halfWidth[0] - 0.05,
+        );
+
+        for (let pi = 0; pi < pinches.length; pi++) {
+          const p = pinches[pi]!;
+          totalPinchesChecked++;
+          expect(p.startS, `${stageId} startS`).toBeGreaterThanOrEqual(
+            seg.fork.isForkChild ? 85 : 70,
+          );
+          expect(p.endS, `${stageId} endS`).toBeLessThanOrEqual(
+            seg.fork.hasFork ? seg.length - 105 : seg.length - 75,
+          );
+          expect(p.targetHalfWidth).toBeGreaterThanOrEqual(spec.minHalfWidth[0] - 1e-4);
+          expect(p.targetHalfWidth).toBeLessThanOrEqual(spec.minHalfWidth[1] + 1e-4);
+          expect(p.targetHalfWidth).toBeGreaterThanOrEqual(3.0 - 1e-4);
+          expect(p.targetHalfWidth).toBeLessThanOrEqual(4.0 + 1e-4);
+
+          if (seg.divider !== null) {
+            totalDividerPinches++;
+            expect(p.startS, `${stageId} divider gap`).toBeGreaterThanOrEqual(
+              seg.divider.endS + 26 - 1e-4,
+            );
+          }
+          if (seg.sideSpurs.length > 0) {
+            totalSpurPinches++;
+            expect(pinches.length, `${stageId} sideSpur pinch count`).toBe(1);
+            expect(p.startS, `${stageId} sideSpur startS`).toBeGreaterThanOrEqual(165 - 1e-4);
+            expect(p.endS, `${stageId} sideSpur endS`).toBeLessThanOrEqual(295 + 1e-4);
+          }
+
+          let minSampledHw = Infinity;
+          for (let s = p.startS; s <= p.endS; s += 1) {
+            seg.sampleSpineFrame(s, frame);
+            if (frame.halfWidth < minSampledHw) minSampledHw = frame.halfWidth;
+            expect(
+              Math.abs(frame.curvature) * (frame.halfWidth + frame.skirtWidth),
+            ).toBeLessThanOrEqual(MAX_CURVATURE_RATIO + 1e-5);
+          }
+          expect(Math.abs(minSampledHw - p.targetHalfWidth)).toBeLessThanOrEqual(0.15);
+
+          // 1D strip fast-path parity at pinch midpoint
+          const midS = 0.5 * (p.startS + p.endS);
+          seg.sampleSpineFrame(midS, frame);
+          const originAbsX = Math.floor(frame.posX - 0.5 * (stripCols - 1) * stripStepM);
+          const originAbsZ = Math.floor(frame.posZ);
+          field.sampleColumnGrid(originAbsX, originAbsZ, stripCols, 1, stripStepM, 0, stripOut, true);
+          let maxParityErr = 0;
+          for (let c = 0; c < stripCols; c++) {
+            const wx = originAbsX + c * stripStepM;
+            const exactH = field.evaluateHeight(wx, originAbsZ);
+            const err = Math.abs(stripOut.heights[c]! - exactH);
+            if (err > maxParityErr) maxParityErr = err;
+          }
+          expect(maxParityErr, `${stageId} seed ${seed} strip parity`).toBeLessThan(0.05);
+        }
+
+        // Verify layout exclusions across deliveries, ramps, slalom gates, bears, and hazards
+        for (let i = 0; i < pools.deliveryZones.count; i++) {
+          if (pools.deliveryZones.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.deliveryZones.posX[i]!, pools.deliveryZones.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 6 || proj.s > p.endS + 6, `${stageId} delivery in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.ramps.count; i++) {
+          if (pools.ramps.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.ramps.posX[i]!, pools.ramps.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 6 || proj.s > p.endS + 6, `${stageId} ramp in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.slalomGates.count; i++) {
+          if (pools.slalomGates.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.slalomGates.posX[i]!, pools.slalomGates.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 4 || proj.s > p.endS + 4, `${stageId} slalom gate in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.creatures.count; i++) {
+          if (pools.creatures.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.creatures.posX[i]!, pools.creatures.posZ[i]!, proj);
+          for (const p of pinches) {
+            expect(proj.s < p.startS - 10 || proj.s > p.endS + 10, `${stageId} bear in pinch`).toBe(true);
+          }
+        }
+        for (let i = 0; i < pools.hazards.count; i++) {
+          if (pools.hazards.segmentIds[i] !== seg.id) continue;
+          seg.spine.projectXZ(pools.hazards.posX[i]!, pools.hazards.posZ[i]!, proj);
+          for (const p of pinches) {
+            const inset = p.rampM * 0.3;
+            expect(
+              proj.s < p.startS + inset || proj.s > p.endS - inset,
+              `${stageId} hazard ${pools.hazards.defIds[i]} in pinch core`,
+            ).toBe(true);
+          }
+        }
+      }
+    }
+
+    expect(totalPinchesChecked).toBeGreaterThanOrEqual(50);
+    expect(totalSpurPinches + totalDividerPinches).toBeGreaterThan(0);
   });
 });

@@ -23,6 +23,7 @@ import {
 import type {
   StageDef,
   StageMacroFeatureWeights,
+  StageNarrowPinchSpec,
   StageTerrainFeaturesSpec,
 } from './types';
 
@@ -33,6 +34,25 @@ const WIDTH_MEDIUM: readonly [number, number] = [12, 14.5];
 const WIDTH_NARROW_GENTLE: readonly [number, number] = [9.5, 12];
 const WIDTH_NARROW: readonly [number, number] = [9, 11.5];
 const WIDTH_NARROW_TIGHT: readonly [number, number] = [8.5, 11];
+
+const PINCH_TIGHT: StageNarrowPinchSpec = {
+  minHalfWidth: [3.0, 3.5],
+  spanM: [90, 130],
+  countRange: [1, 2],
+  rampM: 28,
+};
+const PINCH_MODERATE: StageNarrowPinchSpec = {
+  minHalfWidth: [3.2, 3.8],
+  spanM: [85, 125],
+  countRange: [1, 2],
+  rampM: 28,
+};
+const PINCH_CANYON: StageNarrowPinchSpec = {
+  minHalfWidth: [3.5, 4.0],
+  spanM: [80, 115],
+  countRange: [1, 2],
+  rampM: 28,
+};
 
 function scaleNonCrevasseWeights(
   mw: StageMacroFeatureWeights,
@@ -116,7 +136,7 @@ const CH02_PINECREST_TRAIL = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Pinecrest Run',
   subtitle: 'Narrow blue trail carved through a dense pine cathedral',
   offPisteTheme: OFF_PISTE_THEME_PINECREST_CATHEDRAL,
-  terrain: { halfWidth: WIDTH_NARROW },
+  terrain: { halfWidth: WIDTH_NARROW, narrowPinch: PINCH_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['pinecrest-glade', 'pinecrest-trail'],
 });
@@ -128,7 +148,7 @@ const CH03_SUNLIT_BASIN = deriveStage(STAGE_POWDER_BOWL, {
   shortName: 'Sunlit Basin',
   subtitle: 'Open frosted-pine basin below sunlit terraced cliffs',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
-  terrain: { halfWidth: WIDTH_NARROW_GENTLE },
+  terrain: { halfWidth: WIDTH_NARROW_GENTLE, narrowPinch: PINCH_TIGHT },
   terrainFeatures: withoutCrevasses(STAGE_POWDER_BOWL),
   forkTargets: ['sunlit-valley', 'sunlit-cut'],
 });
@@ -139,7 +159,7 @@ const CH03_SUNLIT_VALLEY = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Sunlit Run',
   subtitle: 'Narrow sunlit cruiser lined with snowy shrubs and terraces',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
-  terrain: { halfWidth: WIDTH_NARROW },
+  terrain: { halfWidth: WIDTH_NARROW, narrowPinch: PINCH_MODERATE },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['sunlit-basin', 'sunlit-cut'],
 });
@@ -184,7 +204,7 @@ const CH04_CEDAR_GULLY = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Cedar Gully',
   subtitle: 'Tight boulder slalom beneath steep cedar-clad walls',
   offPisteTheme: OFF_PISTE_THEME_CEDAR_RIDGE,
-  terrain: { halfWidth: WIDTH_NARROW },
+  terrain: { halfWidth: WIDTH_NARROW, narrowPinch: PINCH_MODERATE },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['cedar-hollow', 'cedar-ridge'],
 });
@@ -241,7 +261,7 @@ const CH06_GORGE_DESCENT = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Gorge Floor',
   subtitle: 'Deep canyon run enclosed by towering twin granite walls',
   offPisteTheme: OFF_PISTE_THEME_BOULDER_GORGE,
-  terrain: { halfWidth: WIDTH_NARROW_GENTLE },
+  terrain: { halfWidth: WIDTH_NARROW_GENTLE, narrowPinch: PINCH_CANYON },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['gorge-runout', 'gorge-crevasse'],
 });

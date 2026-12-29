@@ -47,6 +47,17 @@ export type VisualSpec =
       readonly outline?: boolean;
     };
 
+export interface StageNarrowPinchSpec {
+  /** Target playable corridor half-width inside the pinch core (m), e.g. [4.5, 5.5]. */
+  readonly minHalfWidth: readonly [min: number, max: number];
+  /** Total along-trail span including entry and exit taper ramps (m), e.g. [90, 130]. */
+  readonly spanM: readonly [min: number, max: number];
+  /** Number of pinch zones rolled per eligible segment (1..2). */
+  readonly countRange: readonly [min: number, max: number];
+  /** Smooth taper ramp length on each end of the pinch (m). */
+  readonly rampM: number;
+}
+
 export interface StageTerrainProfile {
   /** Downhill slope pitch range in degrees (positive magnitudes, e.g. [10, 15]). */
   readonly pitchDeg: readonly [min: number, max: number];
@@ -54,6 +65,8 @@ export interface StageTerrainProfile {
   readonly curveStrength: readonly [min: number, max: number];
   /** Playable corridor half-width range in meters. */
   readonly halfWidth: readonly [min: number, max: number];
+  /** Optional localized very-narrow trail pinches on eligible open stretches. */
+  readonly narrowPinch?: StageNarrowPinchSpec;
   /**
    * Outer flank envelope beyond halfWidth in meters, used by the spine curvature safety clamp
    * `|k| * (halfWidth + skirtWidth) <= 0.4` to guarantee smooth outer curves without foldover.

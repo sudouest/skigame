@@ -51,7 +51,11 @@ describe('campaignStages & single-level deriveStage architecture', () => {
       expect(st.difficulty).toBe(base.difficulty);
       expect(st.pacingRole).toBe(base.pacingRole);
       expect(st.badge).toBe(base.badge);
-      expect({ ...st.terrain, halfWidth: base.terrain.halfWidth }).toEqual(base.terrain);
+      expect({
+        ...st.terrain,
+        halfWidth: base.terrain.halfWidth,
+        narrowPinch: base.terrain.narrowPinch,
+      }).toEqual(base.terrain);
       expect(st.terrain.halfWidth[0], st.id).toBeGreaterThanOrEqual(8.5);
       expect(st.terrain.halfWidth[1], st.id).toBeLessThanOrEqual(24);
       expect(st.terrain.halfWidth[1], st.id).toBeGreaterThan(st.terrain.halfWidth[0]);
@@ -284,5 +288,41 @@ describe('campaignStages & single-level deriveStage architecture', () => {
     const lateWideBlack = lateWide.filter((s) => s.difficulty === 'black');
     expect(lateWide.length).toBeGreaterThanOrEqual(6);
     expect(lateWideBlack.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('restricts narrowPinch to the 5 approved green/blue non-chasm non-crevasse stages with valid bounds', () => {
+    const expectedPinchedIds = [
+      'cedar-gully',
+      'gorge-descent',
+      'pinecrest-trail',
+      'sunlit-basin',
+      'sunlit-valley',
+    ];
+    for (const base of BASE_STAGES) {
+      expect(base.terrain.narrowPinch, base.id).toBeUndefined();
+    }
+
+    const actualPinchedIds: string[] = [];
+    for (const st of CAMPAIGN_STAGES) {
+      const pinch = st.terrain.narrowPinch;
+      if (!pinch) continue;
+      actualPinchedIds.push(st.id);
+      expect(st.difficulty, st.id).not.toBe('black');
+      expect(st.landscape.left.archetype, st.id).not.toBe('chasm');
+      expect(st.landscape.right.archetype, st.id).not.toBe('chasm');
+      expect(st.terrainFeatures?.macroFeatureWeights?.crevasse ?? 0, st.id).toBe(0);
+      expect(pinch.minHalfWidth[0], st.id).toBeGreaterThanOrEqual(2.8);
+      expect(pinch.minHalfWidth[1], st.id).toBeLessThanOrEqual(4.0);
+      expect(pinch.minHalfWidth[1], st.id).toBeGreaterThanOrEqual(pinch.minHalfWidth[0]);
+      expect(pinch.minHalfWidth[1], st.id).toBeLessThan(st.terrain.halfWidth[0]);
+      expect(pinch.spanM[0], st.id).toBeGreaterThanOrEqual(65);
+      expect(pinch.spanM[1], st.id).toBeGreaterThanOrEqual(pinch.spanM[0]);
+      expect(pinch.countRange[0], st.id).toBeGreaterThanOrEqual(1);
+      expect(pinch.countRange[1], st.id).toBeLessThanOrEqual(2);
+      expect(pinch.countRange[1], st.id).toBeGreaterThanOrEqual(pinch.countRange[0]);
+      expect(pinch.rampM, st.id).toBeGreaterThan(0);
+    }
+
+    expect(actualPinchedIds.sort()).toEqual(expectedPinchedIds);
   });
 });
