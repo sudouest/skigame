@@ -392,6 +392,18 @@ export class SkiPhysics {
     this.lastSpeedPatchIdx = -1;
   }
 
+  private decaySpeedBoost(dt: number): void {
+    if (this.speedBoostRemainingSec > 0) {
+      this.speedBoostRemainingSec = Math.max(0, this.speedBoostRemainingSec - dt);
+      const lingerDur = this.speedPatchTuning.lingerDurationSec;
+      const lingerRatio =
+        lingerDur > 1e-4 ? clamp(this.speedBoostRemainingSec / lingerDur, 0, 1) : 0;
+      this.speedBoostIntensity = Math.min(this.speedBoostIntensity, lingerRatio);
+    } else {
+      this.speedBoostIntensity = 0;
+    }
+  }
+
   onSpeedPatchSlotRemoved(removedIdx: number, movedFromIdx: number): void {
     if (this.lastSpeedPatchIdx < 0) return;
     if (this.lastSpeedPatchIdx === removedIdx) {
@@ -1068,28 +1080,12 @@ export class SkiPhysics {
                 outcome.enteredSpeedPatchKind = patches.kind[pIdx] === 1 ? 1 : 0;
                 outcome.enteredSpeedPatchStrength = this.speedPatchScratch.strength;
               }
-            } else if (this.speedBoostRemainingSec > 0) {
-              this.speedBoostRemainingSec = Math.max(0, this.speedBoostRemainingSec - dt);
-              const lingerRatio =
-                spTuning.lingerDurationSec > 1e-4
-                  ? clamp(this.speedBoostRemainingSec / spTuning.lingerDurationSec, 0, 1)
-                  : 0;
-              this.speedBoostIntensity = Math.min(this.speedBoostIntensity, lingerRatio);
             } else {
-              this.speedBoostIntensity = 0;
+              this.decaySpeedBoost(dt);
             }
           } else {
             this.lastSpeedPatchIdx = -1;
-            if (this.speedBoostRemainingSec > 0) {
-              this.speedBoostRemainingSec = Math.max(0, this.speedBoostRemainingSec - dt);
-              const lingerRatio =
-                spTuning.lingerDurationSec > 1e-4
-                  ? clamp(this.speedBoostRemainingSec / spTuning.lingerDurationSec, 0, 1)
-                  : 0;
-              this.speedBoostIntensity = Math.min(this.speedBoostIntensity, lingerRatio);
-            } else {
-              this.speedBoostIntensity = 0;
-            }
+            this.decaySpeedBoost(dt);
           }
         }
 
@@ -1230,15 +1226,8 @@ export class SkiPhysics {
       this.lastSpeedPatchIdx = -1;
       if (inGoalStage) {
         this.resetSpeedBoost();
-      } else if (this.speedBoostRemainingSec > 0) {
-        this.speedBoostRemainingSec = Math.max(0, this.speedBoostRemainingSec - dt);
-        const lingerRatio =
-          this.speedPatchTuning.lingerDurationSec > 1e-4
-            ? clamp(this.speedBoostRemainingSec / this.speedPatchTuning.lingerDurationSec, 0, 1)
-            : 0;
-        this.speedBoostIntensity = Math.min(this.speedBoostIntensity, lingerRatio);
       } else {
-        this.speedBoostIntensity = 0;
+        this.decaySpeedBoost(dt);
       }
       // True 3D ballistic airtime with physical quadratic aerodynamic drag (bounds deep chasm freefall!)
       skier.velY -= this.feelTuning.gravityMps2 * dt;

@@ -847,11 +847,12 @@ export function evaluateSpeedPatchAt(
 
     const base = i * S;
     const padHwSq = padHw * padHw;
-    let patchBestDistSq = padHwSq;
+    let patchBestDistSq = Number.POSITIVE_INFINITY;
+    let patchBestR = -1;
+    let patchBestTRaw = 0;
     let patchDirX = 0;
     let patchDirZ = -1;
     let patchProgress = 0;
-    let matched = false;
 
     for (let r = 0; r < S - 1; r++) {
       const idx0 = base + r;
@@ -864,24 +865,27 @@ export function evaluateSpeedPatchAt(
       if (segLenSq < 1e-8) continue;
 
       const tRaw = ((wx - ax) * sx + (wz - az) * sz) / segLenSq;
-      if ((r === 0 && tRaw < -0.25) || (r === S - 2 && tRaw > 1.25)) {
-        continue;
-      }
       const t = clamp(tRaw, 0, 1);
       const px = ax + sx * t;
       const pz = az + sz * t;
       const dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
-      if (dSq <= patchBestDistSq) {
+      if (dSq < patchBestDistSq) {
         patchBestDistSq = dSq;
+        patchBestR = r;
+        patchBestTRaw = tRaw;
         const invLen = 1 / Math.sqrt(segLenSq);
         patchDirX = sx * invLen;
         patchDirZ = sz * invLen;
         patchProgress = clamp((r + t) * invSegSpan, 0, 1);
-        matched = true;
       }
     }
 
-    if (matched && patchBestDistSq < bestGlobalDistSq) {
+    const insideEndCaps =
+      patchBestR >= 0 &&
+      !(patchBestR === 0 && patchBestTRaw < -0.25) &&
+      !(patchBestR === S - 2 && patchBestTRaw > 1.25);
+
+    if (insideEndCaps && patchBestDistSq <= padHwSq && patchBestDistSq < bestGlobalDistSq) {
       bestGlobalDistSq = patchBestDistSq;
       bestPatchIdx = i;
       bestDirX = patchDirX;

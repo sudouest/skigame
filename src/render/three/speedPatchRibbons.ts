@@ -652,7 +652,13 @@ diffuseColor.a = finalAlpha;`,
       // foreshortening so Scandinavian curls & leaf flourishes stay open, bold, and legible.
       const invTileLen = 1 / Math.max(9.0, hw * 6.0);
       const segId = patches.segmentIds[p]!;
-      const phaseSeed = (((segId * 1.6180339 + p * 2.399963) % 6.2831853) + 6.2831853) % 6.2831853;
+      const lenHash = Math.round(patches.length[p]! * 100);
+      const hwHash = Math.round(hw * 100);
+      const kindHash = patches.kind[p]!;
+      const phaseSeed =
+        (((segId * 1.6180339 + lenHash * 0.0371 + hwHash * 0.1137 + kindHash * 1.91) % 6.2831853) +
+          6.2831853) %
+        6.2831853;
 
       for (let layer = 0; layer < LAYERS_PER_PATCH; layer++) {
         const layerVertBase = p * VERTS_PER_PATCH + layer * VERTS_PER_LAYER;

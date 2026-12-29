@@ -1206,7 +1206,8 @@ export class LayoutEngine {
 
     // 3B. Slope-biased Open-Trail Tailwind Speed Patches (placed AFTER Pass 3 hazards using
     // dedicated salted RNG `segRng.fork('speed_patches')` so existing RNG streams stay untouched,
-    // while checking `segmentOccupationGrid` along every row to guarantee zero obstacle overlap).
+    // while checking `segmentOccupationGrid` along every row to guarantee zero obstacle overlap
+    // and staying strictly clear of the fork runway `s > maxHazardS - 18`).
     speedPatchCount += this.placeOpenTrailSpeedPatches(
       segment,
       segRng,
@@ -1214,7 +1215,7 @@ export class LayoutEngine {
       mountainField,
       segSpines,
       minContentS,
-      maxHazardS,
+      maxHazardS - 18,
       false,
     );
 
@@ -2421,7 +2422,8 @@ export class LayoutEngine {
     if (segment.isGoalStage || segment.isLevelEntry) return 0;
     const stageChance = sanitizeUnitProbability(segment.stage.terrain.speedPatchChance);
     if (stageChance <= 0) return 0;
-    if (maxEndS - minStartS < 26) return 0;
+    const availSpanM = maxEndS - minStartS;
+    if (availSpanM < 24) return 0;
 
     const spRng = baseRng.fork('speed_patches');
     const S = SPEED_PATCH_SAMPLE_COUNT;
@@ -2431,7 +2433,7 @@ export class LayoutEngine {
     let placed = 0;
 
     for (let slotS = minStartS; slotS <= maxEndS - 24; slotS += slotStep) {
-      const patchLen = spRng.nextRange(24, 34);
+      const rawPatchLen = spRng.nextRange(24, 34);
       const halfWidth = spRng.nextRange(1.8, 2.1);
       const jitterS = spRng.nextRange(-4, 6);
       const weaveAmp = spRng.nextRange(0.7, 1.35);
@@ -2440,6 +2442,8 @@ export class LayoutEngine {
       const baseLatOffset = spRng.nextRange(-1.2, 1.2);
       const roll = spRng.next();
 
+      const patchLen = Math.min(rawPatchLen, availSpanM);
+      if (patchLen < 24 || maxEndS - patchLen < minStartS) continue;
       const startS = clamp(slotS + jitterS, minStartS, maxEndS - patchLen);
       const endS = startS + patchLen;
       if (endS > maxEndS) continue;

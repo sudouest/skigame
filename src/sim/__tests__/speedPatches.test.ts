@@ -172,6 +172,34 @@ describe('Mountain Tailwind Ribbon speed patches', () => {
     // Upstream well before start
     expect(evaluateSpeedPatchAt(0, -6, pool, out)).toBe(false);
 
+    // Regression: 24 m, halfWidth = 2.1 ribbon must reject 1.0 m upstream of start and
+    // 1.0 m downstream of exit (adjacent sub-segments r=1 / r=S-3 must not bypass end-cap cutoffs)
+    const endCapPool = new SpeedPatchPool();
+    const capArr = makeStraightPatchArrays(-10, 24, 2.1, 0, 0);
+    endCapPool.add(
+      1,
+      24,
+      2.1,
+      1.0,
+      SPEED_PATCH_KIND_OPEN_TRAIL,
+      capArr.centerX,
+      capArr.centerY,
+      capArr.centerZ,
+      capArr.leftX,
+      capArr.leftY,
+      capArr.leftZ,
+      capArr.rightX,
+      capArr.rightY,
+      capArr.rightZ,
+      capArr.normalX,
+      capArr.normalY,
+      capArr.normalZ,
+    );
+    expect(evaluateSpeedPatchAt(0, -9.0, endCapPool, out)).toBe(false); // 1.0 m upstream of -10
+    expect(evaluateSpeedPatchAt(0, -35.0, endCapPool, out)).toBe(false); // 1.0 m downstream of -34
+    expect(evaluateSpeedPatchAt(0, -10.0, endCapPool, out)).toBe(true); // exactly at entry
+    expect(evaluateSpeedPatchAt(0, -34.0, endCapPool, out)).toBe(true); // exactly at exit
+
     // 128 m floating-origin shift invariance
     const dx = 128;
     const dy = -42;
@@ -232,6 +260,13 @@ describe('Mountain Tailwind Ribbon speed patches', () => {
             seg!.sampleSpineFrame(projScratch.s, frameScratch);
             const pitchDeg = (-frameScratch.pitchRad * 180) / Math.PI;
             expect(pitchDeg).toBeLessThanOrEqual(SPEED_PATCH_TUNING.openTrailMaxPitchDeg + 0.05);
+            if (!seg!.isSideSpur) {
+              const minAllowedS = seg!.fork.isForkChild ? 20 : 22;
+              expect(projScratch.s).toBeGreaterThanOrEqual(minAllowedS - 0.5);
+              if (seg!.fork.hasFork) {
+                expect(projScratch.s).toBeLessThanOrEqual(seg!.fork.obstacleFreeStartS - 20 + 0.5);
+              }
+            }
           }
         }
 
