@@ -40,7 +40,7 @@ import { TrailWindow } from '../trailWindow';
 
 function advanceWindowToGoalStage(win: TrailWindow): void {
   const frame = createSpineFrameOut();
-  for (let hop = 0; hop < 12 && !win.curr.isGoalStage; hop++) {
+  for (let hop = 0; hop < 24 && !win.curr.isGoalStage; hop++) {
     const next = win.nextLeft;
     if (!next) break;
     const advS = Math.max(45, next.length * 0.45);
@@ -56,7 +56,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     expect(ctrl.state.active).toBe(true);
     expect(ctrl.state.levelNumber).toBe(1);
     expect(ctrl.state.band).toBe('badger');
-    expect(ctrl.state.treeDepth).toBe(2);
+    expect(ctrl.state.treeDepth).toBe(7);
     expect(l1.snapshot.score).toBe(0);
 
     ctrl.syncTotals(420, 3, 1);
@@ -1091,7 +1091,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       let goalStagesSeen = 0;
       let checkedParity = false;
 
-      for (let hop = 0; hop < 80 && goalStagesSeen < CAMPAIGN_LEVEL_COUNT; hop++) {
+      for (let hop = 0; hop < 220 && goalStagesSeen < CAMPAIGN_LEVEL_COUNT; hop++) {
         const curr = win.curr;
         // horizon2 must be populated on Hop G-1, Hop G, and normal segments
         expect(win.horizon2Spines.length).toBeGreaterThan(0);
@@ -1185,7 +1185,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       const mf = new MountainField(win);
       mf.setWorldSeed(started.levelSeed);
       let goals = 0;
-      for (let hop = 0; hop < 40; hop++) {
+      for (let hop = 0; hop < 80; hop++) {
         if (win.curr.isGoalStage) {
           goals++;
           const left = win.nextLeft!;
@@ -1581,7 +1581,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     }
   });
 
-  it('bakes scaling Alpine Village landmarks on all Ch 1-12 Goal Stages, enforces organic railing barriers with free snow roaming, and launches all 3 choice gates wipeout-free', () => {
+  it('bakes scaling Alpine Village landmarks on all Ch 1-12 Goal Stages and settles fast/off-center arrivals wipeout-free', () => {
     const sim = new SkiSimulation({
       seed: 1042,
       gameMode: 'campaign',
@@ -1688,6 +1688,20 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
         expect(st.surfaceSample.s).toBeGreaterThanOrEqual(64);
         expect(st.surfaceSample.s).toBeLessThanOrEqual(73);
       }
+    } finally {
+      sim.dispose();
+    }
+  });
+
+  it('enforces organic railing barriers with free snow roaming and launches all 3 choice gates wipeout-free', () => {
+    const sim = new SkiSimulation({
+      seed: 1042,
+      gameMode: 'campaign',
+      campaignLevel: 12,
+    });
+    try {
+      const neutral = createMutablePlayerIntent();
+      const st = sim.getState();
 
       // (d) Organic railing prevents skiing into Ch 12 left sleigh / right village even at hard steer
       sim.setSkier('skier_fox');

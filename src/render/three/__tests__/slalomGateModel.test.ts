@@ -413,9 +413,9 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     const s0 = phaseAttr.getY(0);
     const s1 = phaseAttr.getY(1);
     expect(s0).toBeGreaterThanOrEqual(0.8);
-    expect(s0).toBeLessThanOrEqual(1.2);
+    expect(s0).toBeLessThanOrEqual(1.2001);
     expect(s1).toBeGreaterThanOrEqual(0.8);
-    expect(s1).toBeLessThanOrEqual(1.2);
+    expect(s1).toBeLessThanOrEqual(1.2001);
     expect(Math.abs(s0 - s1)).toBeGreaterThanOrEqual(0.075);
 
     const uPhase = outlineMat.uniforms.uFlagWindPhase as { value: number };

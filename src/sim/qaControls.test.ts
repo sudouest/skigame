@@ -146,7 +146,7 @@ describe('QA walkthrough simulation controls', () => {
       skirtWidth: 12,
       dividerHalfWidth: 0,
     };
-    for (let tick = 0; tick < 1200 && sim.getState().deliveredTotal === 0; tick++) {
+    for (let tick = 0; tick < 2400 && sim.getState().deliveredTotal === 0; tick++) {
       const state = sim.getState();
       const skier = state.currSkier;
       const seg =

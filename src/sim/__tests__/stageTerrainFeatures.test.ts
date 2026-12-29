@@ -93,7 +93,7 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     expect(getStageDef(GOAL_STAGE_ID)?.terrainFeatures).toBeUndefined();
   });
 
-  it('spawns unified Tier-1 macro features cleanly with orthogonal bankedBerms across Endless & Campaign rollouts', () => {
+  it('spawns unified Tier-1 macro features cleanly with orthogonal bankedBerms across Endless rollouts', () => {
     const seenMacroFeatures = new Set<string>();
     let seenBankedBerm = false;
     const seenBermPairedWithMacro = new Set<string>();
@@ -101,8 +101,6 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     const seenDeckDefIds = new Set<string>();
     const seenSpurThemes = new Set<SideSpurTheme>();
     let checkedMainSegments = 0;
-    let checkedLevelEntries = 0;
-    let checkedGoalStages = 0;
 
     // 1. Seeded Endless rollout (NO terrainExperiment override!) across all stages via normal mode
     for (const startStageId of STAGE_ORDER) {
@@ -215,13 +213,36 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
       sim.dispose();
     }
 
-    // 2. Campaign rollout (Levels 1, 5, 8, 9, 10, 11, 12 across multiple seeds): verify isLevelEntry &
+    expect(checkedMainSegments).toBeGreaterThan(100);
+
+    // Main trails spawn unified Tier-1 features (NEVER main-trail halfpipe) and pair orthogonally with bankedBerms
+    expect(seenMacroFeatures.has('halfpipe')).toBe(false);
+    expect(seenMacroFeatures.has('none')).toBe(true);
+    expect(seenMacroFeatures.has('islandDivider')).toBe(true);
+    expect(seenMacroFeatures.has('crevasse')).toBe(true);
+    expect(seenMacroFeatures.has('sideSpur')).toBe(true);
+    expect(seenBankedBerm).toBe(true);
+    expect(seenBermPairedWithMacro.size).toBeGreaterThanOrEqual(2);
+    expect(seenCrevasseCrossings.has('bridge')).toBe(true);
+    expect(seenCrevasseCrossings.has('jump')).toBe(true);
+    expect(seenDeckDefIds.has(SNOW_BRIDGE_SUSPENSION_DEF_ID)).toBe(true);
+    expect(seenDeckDefIds.has(SNOW_BRIDGE_ARCH_DEF_ID)).toBe(true);
+    expect(seenSpurThemes.has('treeHalfpipe')).toBe(true);
+    expect(seenSpurThemes.has('powderGully')).toBe(true);
+  });
+
+  it('keeps Campaign isLevelEntry & isGoalStage feature-free while spawning playable late-level crevasses', () => {
+    // Campaign rollout (Levels 1, 5, 8, 9, 10, 11, 12 across multiple seeds): verify isLevelEntry &
     // isGoalStage NEVER get features/spurs, while playable late-level segments DO spawn crevasses cleanly!
+    let checkedLevelEntries = 0;
+    let checkedGoalStages = 0;
     let campaignPlayableFeatures = 0;
     let lateCampaignCrevasses = 0;
     for (const levelNumber of [1, 5, 8, 9, 10, 11, 12]) {
       const lvl = getCampaignLevelDef(levelNumber)!;
-      const seedCount = levelNumber >= 8 ? 3 : 1;
+      // With 3-4 min chapters (treeDepth 11-15 on L8-L12), 2 seeds per late level
+      // inspects 130+ segments (exceeding the prior 3-seed depth 4-6 coverage) well within 15s.
+      const seedCount = levelNumber >= 8 ? 2 : 1;
       for (let sIdx = 0; sIdx < seedCount; sIdx++) {
         const sim = new SkiSimulation({
           seed: 700 + levelNumber * 17 + sIdx * 97,
@@ -270,26 +291,10 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
       }
     }
 
-    expect(checkedMainSegments).toBeGreaterThan(100);
     expect(checkedLevelEntries).toBe(4);
     expect(checkedGoalStages).toBe(4);
     expect(campaignPlayableFeatures).toBeGreaterThan(0);
     expect(lateCampaignCrevasses).toBeGreaterThanOrEqual(4);
-
-    // Main trails spawn unified Tier-1 features (NEVER main-trail halfpipe) and pair orthogonally with bankedBerms
-    expect(seenMacroFeatures.has('halfpipe')).toBe(false);
-    expect(seenMacroFeatures.has('none')).toBe(true);
-    expect(seenMacroFeatures.has('islandDivider')).toBe(true);
-    expect(seenMacroFeatures.has('crevasse')).toBe(true);
-    expect(seenMacroFeatures.has('sideSpur')).toBe(true);
-    expect(seenBankedBerm).toBe(true);
-    expect(seenBermPairedWithMacro.size).toBeGreaterThanOrEqual(2);
-    expect(seenCrevasseCrossings.has('bridge')).toBe(true);
-    expect(seenCrevasseCrossings.has('jump')).toBe(true);
-    expect(seenDeckDefIds.has(SNOW_BRIDGE_SUSPENSION_DEF_ID)).toBe(true);
-    expect(seenDeckDefIds.has(SNOW_BRIDGE_ARCH_DEF_ID)).toBe(true);
-    expect(seenSpurThemes.has('treeHalfpipe')).toBe(true);
-    expect(seenSpurThemes.has('powderGully')).toBe(true);
   });
 
   it('traverses live-spawned terrain features cleanly along safeX with 0 feature/terrain wipeout traps', () => {

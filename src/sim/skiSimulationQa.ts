@@ -538,7 +538,7 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
     );
   }
 
-  for (let hop = 0; hop < 16 && !host.trailWindow.curr.isGoalStage; hop++) {
+  for (let hop = 0; hop < 32 && !host.trailWindow.curr.isGoalStage; hop++) {
     const target = host.trailWindow.nextCenter ?? host.trailWindow.nextLeft;
     if (!target) break;
     advanceTrailWindowToSegment(host, target, Math.max(45, target.length * 0.45));

@@ -1869,7 +1869,39 @@ function computePersonaControl(
     suppressTacticalDetours = true;
   }
 
-  // 2. Crevasse / rideable bridge deck alignment guard (active segment only so unpruned sibling forks cannot pull sideways)
+  // 2. Crevasse bridge deck & jump ramp alignment guard (active segment only so unpruned sibling forks cannot pull sideways)
+  let crevasseLocked = false;
+  let approachingCrevasseJump = false;
+  let approachingCrevasseBridge = false;
+  const crev = activeSeg.crevasseCutout;
+  if (!suppressTacticalDetours && crev !== undefined) {
+    const dx = crev.originX - obs.posX;
+    const dz = crev.originZ - obs.posZ;
+    const ahead = dx * fwdX + dz * fwdZ;
+    const halfSpan = crev.halfSpanS;
+    const leadWindow = profile.hazardAvoidanceStrength >= 0.8 ? halfSpan + 115 : halfSpan + 65;
+    const lockWindow = halfSpan + Math.max(36, obs.speed * 1.45);
+    if (ahead >= -halfSpan - 6 && ahead <= leadWindow) {
+      if (Number.isFinite(crev.jumpX)) {
+        // Never brake inside the final 48 m launch approach to a jump crevasse — keep full launch speed!
+        // Only trim blazing >36 m/s speed well upstream (>48 m) so Jackalope stays planted on snow to align.
+        approachingCrevasseJump = ahead <= halfSpan + 48;
+        if (profile.id !== 'novice') {
+          targetX = crev.jumpX;
+          suppressTacticalDetours = true;
+          crevasseLocked = ahead <= lockWindow;
+          if (ahead > halfSpan + 48 && obs.speed > 36.0) {
+            approachingCrevasseBridge = true;
+          }
+        }
+      } else if (Number.isFinite(crev.bridgeOffsetX) && profile.id !== 'novice') {
+        targetX = crev.bridgeOffsetX;
+        suppressTacticalDetours = true;
+        approachingCrevasseBridge = ahead > -halfSpan;
+        crevasseLocked = ahead <= lockWindow;
+      }
+    }
+  }
   const decks = state.entities.decks;
   if (!suppressTacticalDetours && decks.count > 0) {
     for (let i = 0; i < decks.count; i++) {
@@ -1878,16 +1910,20 @@ function computePersonaControl(
       const dz = decks.posZ[i]! - obs.posZ;
       const ahead = dx * fwdX + dz * fwdZ;
       const halfL = decks.length[i]! * 0.5;
-      if (ahead >= -halfL - 4 && ahead <= halfL + 42) {
+      const leadWindow = profile.hazardAvoidanceStrength >= 0.8 ? halfL + 95 : halfL + 52;
+      const lockWindow = halfL + Math.max(36, obs.speed * 1.45);
+      if (ahead >= -halfL - 4 && ahead <= leadWindow) {
         const deckLat = projectToSegmentLateralX(
           activeSeg,
-          obs.s + clamp(ahead, 0, 30),
+          obs.s + Math.max(0, ahead),
           decks.posX[i]!,
           decks.posZ[i]!,
           scratch.frameB,
         );
         targetX = profile.id === 'novice' ? baseSafeX : deckLat;
         suppressTacticalDetours = true;
+        approachingCrevasseBridge = profile.id !== 'novice' && ahead > -halfL;
+        crevasseLocked = profile.id !== 'novice' && ahead <= lockWindow;
         break;
       }
     }
@@ -1962,13 +1998,21 @@ function computePersonaControl(
     const minDetourX = Math.max(minAllowedX, baseSafeX - profile.maxDetourFromSafeXM);
     const maxDetourX = Math.min(maxAllowedX, baseSafeX + profile.maxDetourFromSafeXM);
 
+    // Daylight urgency boost when the sunset clock drops below 65%
+    const clockUrgency =
+      state.clockEnabled && state.maxTimeSec > 0 && state.timeRemainingSec < state.maxTimeSec * 0.65
+        ? 2.4
+        : 1.0;
+
     // 4a. Delivery zones when carrying presents
     if (profile.deliverySeekWeight > 0 && obs.carriedCount > 0) {
       const zones = state.entities.deliveryZones;
       const bagUrgency =
         obs.carriedCount >= Math.max(3, Math.floor(obs.maxCarryCapacity * 0.45))
           ? 2.2
-          : 1.0;
+          : clockUrgency > 1.0
+            ? 2.0
+            : 1.0;
       for (let i = 0; i < zones.count; i++) {
         if (zones.active[i] === 0) continue;
         if (!profile.spurSeek && isSideSpurSegmentId(state, zones.segmentIds[i]!)) continue;
@@ -2008,7 +2052,7 @@ function computePersonaControl(
           continue;
         }
         const distPenalty = 1 / (1 + ahead * 0.05 + Math.abs(clampedLat - obs.x) * 0.08);
-        const val = 280 * profile.deliverySeekWeight * bagUrgency * distPenalty;
+        const val = 280 * profile.deliverySeekWeight * bagUrgency * clockUrgency * distPenalty;
         if (val > bestScore) {
           bestScore = val;
           bestTargetX = clampedLat;
@@ -2060,8 +2104,8 @@ function computePersonaControl(
       }
     }
 
-    // 4c. Ski ramps (expert speed/airtime lines with landing-zone safety check)
-    if (profile.rampSeekWeight > 0) {
+    // 4c. Ski ramps (expert speed/airtime lines with landing-zone safety check; skip optional ramps under low-daylight bag urgency)
+    if (profile.rampSeekWeight > 0 && !(clockUrgency > 1.0 && obs.carriedCount >= 2)) {
       const ramps = state.entities.ramps;
       for (let i = 0; i < ramps.count; i++) {
         if (!profile.spurSeek && isSideSpurSegmentId(state, ramps.segmentIds[i]!)) continue;
@@ -2147,7 +2191,7 @@ function computePersonaControl(
         const tierMult = isHighTier ? profile.highTierGiftBoost : 1.0;
         const latCost = isHighTier && profile.id === 'greedy' ? 0.04 : 0.13;
         const distPenalty = 1 / (1 + ahead * 0.06 + Math.abs(lat - obs.x) * latCost);
-        const val = basePts * profile.giftSeekWeight * tierMult * glowMult * distPenalty;
+        const val = basePts * profile.giftSeekWeight * tierMult * glowMult * clockUrgency * distPenalty;
         if (val > bestScore) {
           bestScore = val;
           bestTargetX = lat;
@@ -2172,7 +2216,7 @@ function computePersonaControl(
   }
 
   // 5. Active hazard, creature, and solid structure avoidance
-  if (profile.hazardAvoidanceStrength > 0 && !chasingSpur) {
+  if (profile.hazardAvoidanceStrength > 0 && !chasingSpur && !crevasseLocked) {
     const avoidScanAhead = Math.max(
       profile.lookAheadM + 8,
       profile.hazardAvoidanceStrength >= 0.8 ? obs.speed * 1.05 : 0,
@@ -2263,34 +2307,49 @@ function computePersonaControl(
     steerNoise = scratch.noiseCurrent;
   }
 
-  // 7. PD heading control (matches soak50km.test.ts sign convention)
+  // 7. PD heading control (matches soak50km.test.ts sign convention; caps extreme maxYaw at >34 m/s without starving lateral tracking on bridges/ramps)
   const downhillYaw = Math.atan2(-fwdX, -fwdZ);
   const latErr = targetX - obs.x;
+  const maxYaw =
+    profile.hazardAvoidanceStrength >= 0.8 && obs.speed > 34 && !crevasseLocked
+      ? Math.min(profile.maxYawOffsetRad, 0.44)
+      : profile.maxYawOffsetRad;
+  const effectiveLatGain = crevasseLocked ? profile.latGain * 1.35 : profile.latGain;
   // Right offset (+latErr) requires clockwise (-yaw) relative to downhillYaw
   const desiredYaw =
     !obs.grounded && profile.hazardAvoidanceStrength >= 0.8
       ? downhillYaw
-      : downhillYaw -
-        clamp(latErr * profile.latGain, -profile.maxYawOffsetRad, profile.maxYawOffsetRad);
+      : downhillYaw - clamp(latErr * effectiveLatGain, -maxYaw, maxYaw);
   const headingErr = angleDelta(obs.headingRad, desiredYaw);
   // Negative headingErr means we must turn right (+steer)
   const rawSteer = -headingErr * profile.steerGain + steerNoise;
   intent.steer = clamp(rawSteer, -1, 1);
 
-  // 8. Persona braking heuristic (speed control / corner recovery on steep narrow chutes)
+  // 8. Persona braking heuristic (speed control / corner recovery on steep narrow chutes; never brake slow skiers into crevasse jump!)
+  const bridgeAlignBrake =
+    approachingCrevasseBridge &&
+    obs.speed > 26.0 &&
+    (Math.abs(latErr) > 1.8 || obs.speed > 30.5);
   const highSpeedNarrowTurn =
+    !approachingCrevasseJump &&
     profile.hazardAvoidanceStrength >= 0.8 &&
-    obs.speed > profile.brakeSpeedThresholdMps &&
-    (Math.abs(headingErr) > profile.brakeHeadingThresholdRad ||
-      (lookHalfW < 11.5 && Math.abs(latErr) > 3.2) ||
-      obs.speed > profile.brakeSpeedThresholdMps + 4.5);
+    ((lookHalfW < 11.8 && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
+      (obs.speed > profile.brakeSpeedThresholdMps &&
+        (Math.abs(headingErr) > profile.brakeHeadingThresholdRad ||
+          (lookHalfW < 11.5 && Math.abs(latErr) > 3.2) ||
+          obs.speed > profile.brakeSpeedThresholdMps + 4.5)));
   const noviceBrake =
+    !approachingCrevasseJump &&
     profile.id === 'novice' &&
     obs.speed > profile.brakeSpeedThresholdMps &&
     Math.abs(headingErr) > profile.brakeHeadingThresholdRad;
-  if (highSpeedNarrowTurn || noviceBrake) {
+  if (bridgeAlignBrake || highSpeedNarrowTurn || noviceBrake) {
     intent.brake = true;
-    intent.brakeAmount = Math.max(intent.brakeAmount ?? 0, profile.brakeAmount);
+    const highSpdBrake = obs.speed > 35.0 ? Math.max(0.68, profile.brakeAmount) : profile.brakeAmount;
+    intent.brakeAmount = Math.max(
+      intent.brakeAmount ?? 0,
+      bridgeAlignBrake ? Math.max(0.6, highSpdBrake) : highSpdBrake,
+    );
   }
 }
 
@@ -2327,12 +2386,13 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     options.skierId ??
     (mode === 'campaign' && levelDef ? levelDef.recommendedSkierId : DEFAULT_SKIER_ID);
 
-  // Guard rail against infinite loops on stall traps
+  // Guard rail against infinite loops on stall traps (>= 420 s for full 3-4 min chapters across all skiers)
   const effectiveClockSec =
     mode === 'campaign' && levelDef ? resolveCampaignClockLimitSec(levelDef, pacing) : 0;
+  const minCampaignMaxSec = Math.max(420, effectiveClockSec + 300);
   const defaultMaxTicks =
     mode === 'campaign' && levelDef
-      ? Math.max(9_000, Math.ceil((effectiveClockSec + 90) / FIXED_DT))
+      ? Math.ceil(minCampaignMaxSec / FIXED_DT)
       : Math.max(12_000, Math.ceil((endlessTargetM / 6.0) / FIXED_DT));
   const maxTicks = options.maxTicks ?? defaultMaxTicks;
 

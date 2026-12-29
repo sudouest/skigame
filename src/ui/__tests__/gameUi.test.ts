@@ -1873,7 +1873,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       pushOffPower: 0.5,
     });
     sim.setClockElapsedRatio(0.99);
-    for (let i = 0; i < 60 && !sim.getState().campaign.transition.active; i++) {
+    for (let i = 0; i < 120 && !sim.getState().campaign.transition.active; i++) {
       sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
     }
     expect(sim.getState().campaign.transition.phase).toBe('closing');
@@ -2162,7 +2162,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     sim.startCampaignLevel(2, 'replay');
     sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false, pushOff: true });
     sim.setClockElapsedRatio(0.99);
-    for (let i = 0; i < 60 && !sim.getState().campaign.transition.active; i++) {
+    for (let i = 0; i < 120 && !sim.getState().campaign.transition.active; i++) {
       sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
     }
     expect(sim.getState().campaign.transition.phase).toBe('closing');

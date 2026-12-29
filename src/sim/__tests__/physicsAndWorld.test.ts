@@ -2007,17 +2007,17 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       return bonus;
     };
 
-    // gift_common (1s) + gift_rare (4s) + gift_deluxe (5s) = 10s base; Clockwork adds +3s (3 gifts)
+    // gift_common (2s) + gift_rare (9s) + gift_deluxe (12s) = 23s base; Clockwork adds +3s (3 gifts)
     const foxNormalDelivery = runClockDelivery('skier_fox', ['gift_common', 'gift_rare', 'gift_deluxe']);
     const clockworkNormalDelivery = runClockDelivery('skier_clockwork', [
       'gift_common',
       'gift_rare',
       'gift_deluxe',
     ]);
-    expect(foxNormalDelivery).toBe(10);
-    expect(clockworkNormalDelivery).toBe(13);
+    expect(foxNormalDelivery).toBe(23);
+    expect(clockworkNormalDelivery).toBe(26);
 
-    // 4 x gift_deluxe = 20s base; Clockwork adds +4s = 24s (zero artificial 18s cap)
+    // 4 x gift_deluxe = 48s base; Clockwork adds +4s = 52s (zero artificial 18s cap)
     const foxLargeDelivery = runClockDelivery('skier_fox', [
       'gift_deluxe',
       'gift_deluxe',
@@ -2030,8 +2030,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       'gift_deluxe',
       'gift_deluxe',
     ]);
-    expect(foxLargeDelivery).toBe(20);
-    expect(clockworkLargeDelivery).toBe(24);
+    expect(foxLargeDelivery).toBe(48);
+    expect(clockworkLargeDelivery).toBe(52);
   });
 
   it('activates/refreshes 6s Golden Glow on slalom gates, ramps, and forks, locks 2x gift points, and respects full pack cap', () => {
@@ -2832,7 +2832,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       };
       const ids = ['gift_common', 'gift_uncommon', 'gift_classic', 'gift_rare', 'gift_deluxe'] as const;
       const pts = [50, 100, 200, 300, 500] as const;
-      const secs = [1, 2, 3, 4, 5] as const;
+      const secs = [2, 4, 6, 9, 12] as const;
       let totalPts = 0;
       let totalSecs = 0;
       internal.carriedCount = count;
@@ -2882,7 +2882,7 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       (bSt.entities.presents.collected as Uint8Array).fill(1);
       loadPackages(bearSim, 5);
       expect(bSt.pendingDeliveryPoints).toBe(1150);
-      expect(bSt.pendingDeliveryTimeSec).toBe(15);
+      expect(bSt.pendingDeliveryTimeSec).toBe(33);
 
       const bx = bSt.entities.creatures.posX[0]!;
       const by = bSt.entities.creatures.posY[0]!;

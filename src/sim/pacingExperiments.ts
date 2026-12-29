@@ -618,8 +618,8 @@ const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> =
     curveStrengthMult: 0.96,
     rampChanceMult: 1.9,
     preferSteepRamps: true,
-    slalomGateChanceMult: 1.35,
-    presentDensityMult: 1.45,
+    slalomGateChanceMult: 1.15,
+    presentDensityMult: 1.08,
     presentTierShift: 1,
     obstacleSpacingMult: 1.0,
     deliveryCadenceMult: 0.98,
@@ -629,9 +629,9 @@ const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> =
     curveStrengthMult: 1.05,
     rampChanceMult: 1.25,
     preferSteepRamps: false,
-    slalomGateChanceMult: 1.65,
-    presentDensityMult: 1.85,
-    presentTierShift: 1,
+    slalomGateChanceMult: 1.25,
+    presentDensityMult: 1.15,
+    presentTierShift: 2,
     obstacleSpacingMult: 0.94,
     deliveryCadenceMult: 0.9,
   },
@@ -641,7 +641,7 @@ const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> =
     rampChanceMult: 0.65,
     preferSteepRamps: false,
     slalomGateChanceMult: 0.8,
-    presentDensityMult: 0.72,
+    presentDensityMult: 0.82,
     presentTierShift: 0,
     obstacleSpacingMult: 1.32,
     deliveryCadenceMult: 0.88,
@@ -651,9 +651,9 @@ const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> =
     curveStrengthMult: 0.78,
     rampChanceMult: 1.25,
     preferSteepRamps: false,
-    slalomGateChanceMult: 1.2,
-    presentDensityMult: 1.25,
-    presentTierShift: 1,
+    slalomGateChanceMult: 1.15,
+    presentDensityMult: 1.05,
+    presentTierShift: 0,
     obstacleSpacingMult: 1.12,
     deliveryCadenceMult: 1.02,
   },
@@ -1240,16 +1240,43 @@ export function planSegmentMicroSetpieces(
 // B5: Kishōtenketsu Chapter-Arc Beat Resolution & Combined Layout Budget
 // ---------------------------------------------------------------------------
 
+/**
+ * Resolves the chapter beat for `depth` across a chapter's full `treeDepth` by normalized progress:
+ * - `depth === 1` -> opening `Ki` beat (`beats[0]`)
+ * - `depth === treeDepth` -> closing `Ketsu` beat (`beats[beats.length - 1]`)
+ * - intermediate depths `2..treeDepth-1` -> linearly mapped across interior `Shō`/`Ten` beats.
+ * When `treeDepth` is omitted, performs direct `b.depth === depth` lookup.
+ */
 export function resolveChapterBeatForDepth(
   beats: readonly ChapterBeatSpec[] | undefined,
   depth: number,
+  treeDepth?: number,
 ): ChapterBeatSpec | null {
   if (!beats || beats.length === 0 || depth <= 0) return null;
-  for (let i = 0; i < beats.length; i++) {
-    const b = beats[i]!;
-    if (b.depth === depth) return b;
+  if (treeDepth === undefined || !Number.isFinite(treeDepth) || treeDepth <= 0) {
+    for (let i = 0; i < beats.length; i++) {
+      const b = beats[i]!;
+      if (b.depth === depth) return b;
+    }
+    return null;
   }
-  return null;
+
+  const total = Math.max(1, Math.round(treeDepth));
+  if (depth > total) return null;
+  if (beats.length === 1) return beats[0]!;
+  if (depth === 1) return beats[0]!;
+  if (depth === total) return beats[beats.length - 1]!;
+
+  if (beats.length === 2) {
+    const u = (depth - 1) / Math.max(1, total - 1);
+    return u < 0.5 ? beats[0]! : beats[1]!;
+  }
+
+  const midCount = beats.length - 2;
+  const interiorSpan = Math.max(1, total - 2);
+  const t = (depth - 2) / interiorSpan;
+  const midIdx = clamp(Math.floor(t * midCount), 0, midCount - 1);
+  return beats[1 + midIdx]!;
 }
 
 export interface ComposedSegmentBudget {
@@ -1267,15 +1294,32 @@ export interface ComposedSegmentBudget {
 export function composeSegmentBudget(
   contract: ForkContractInfo | null | undefined,
   beat: ChapterBeatSpec | null | undefined,
+  stageBasePitchDeg?: number,
 ): ComposedSegmentBudget {
   const cb = getForkContractBudget(contract);
+  const isSteepStage =
+    stageBasePitchDeg !== undefined &&
+    Number.isFinite(stageBasePitchDeg) &&
+    stageBasePitchDeg >= 24;
+  // Cap pitch boosts on already-steep stages (>= 24 deg, e.g. icy-black / blizzard-ridge)
+  // so express_cut & chapter beats never pile onto steep chutes and cause blind-crest sightline drops.
+  const contractPitchMult =
+    isSteepStage && cb.pitchScaleMult > 1.0
+      ? contract?.kind === 'express_cut'
+        ? 0.98
+        : 1.0
+      : cb.pitchScaleMult;
+  const beatPitchMult =
+    isSteepStage && (beat?.pitchScaleMult ?? 1.0) > 1.0 ? 1.0 : (beat?.pitchScaleMult ?? 1.0);
+  const maxPitchMult = isSteepStage ? 1.0 : 1.05;
+
   return {
-    pitchScaleMult: clamp(cb.pitchScaleMult * (beat?.pitchScaleMult ?? 1.0), 0.82, 1.05),
+    pitchScaleMult: clamp(contractPitchMult * beatPitchMult, 0.82, maxPitchMult),
     curveStrengthMult: clamp(cb.curveStrengthMult, 0.7, 1.15),
     rampChanceMult: clamp(cb.rampChanceMult * (beat?.rampChanceMult ?? 1.0), 0.3, 2.5),
     preferSteepRamps: cb.preferSteepRamps,
-    slalomGateChanceMult: clamp(cb.slalomGateChanceMult, 0.5, 2.2),
-    presentDensityMult: clamp(cb.presentDensityMult * (beat?.presentDensityMult ?? 1.0), 0.5, 2.5),
+    slalomGateChanceMult: clamp(cb.slalomGateChanceMult, 0.5, 1.25),
+    presentDensityMult: clamp(cb.presentDensityMult * (beat?.presentDensityMult ?? 1.0), 0.5, 1.15),
     presentTierShift: cb.presentTierShift,
     obstacleSpacingMult: clamp(cb.obstacleSpacingMult * (beat?.obstacleSpacingMult ?? 1.0), 0.75, 2.2),
     deliveryCadenceMult: clamp(cb.deliveryCadenceMult * (beat?.deliveryCadenceMult ?? 1.0), 0.8, 1.2),

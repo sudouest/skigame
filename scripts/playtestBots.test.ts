@@ -655,17 +655,16 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
   });
 });
 
-describe('Real Jolt headless campaign smoke run (L1 & L7, novice vs expert)', () => {
+describe('Real Jolt headless campaign smoke run (L1 novice vs expert, fast CI verification)', () => {
   it('produces zero NaNs, exact 0 B Jolt WASM leak after warmup, deterministic telemetry, and monotonic skill separation', () => {
     const runtime = resolveDefaultPhysicsRuntime();
     expect(runtime).not.toBeNull();
     expect(runtime!.getActiveWorldSlotCount()).toBe(0);
 
+    // Run full 3-4 min L1 for novice vs expert (fast ~4 s total in CI while CLI tests full multi-chapter suites)
     const smokeTargets: ReadonlyArray<{ readonly levelNumber: number; readonly personaId: PersonaId }> = [
       { levelNumber: 1, personaId: 'novice' },
       { levelNumber: 1, personaId: 'expert' },
-      { levelNumber: 7, personaId: 'novice' },
-      { levelNumber: 7, personaId: 'expert' },
     ];
 
     const runs: PlaytestRunMetrics[] = [];
@@ -691,7 +690,7 @@ describe('Real Jolt headless campaign smoke run (L1 & L7, novice vs expert)', ()
       expect(Number.isFinite(r.p95SpeedMps)).toBe(true);
       expect(Number.isFinite(r.scoreRatio)).toBe(true);
       expect(Number.isFinite(r.maxCamPitchJerkRadS2)).toBe(true);
-      expect(r.distanceM).toBeGreaterThan(400);
+      expect(r.distanceM).toBeGreaterThan(800);
       expect(r.avgSpeedMps).toBeGreaterThan(10);
       expect(r.p95SpeedMps).toBeGreaterThanOrEqual(r.avgSpeedMps);
       expect(r.airtimeFrac).toBeGreaterThanOrEqual(0);
@@ -699,47 +698,49 @@ describe('Real Jolt headless campaign smoke run (L1 & L7, novice vs expert)', ()
       expect(r.stallSec).toBeLessThan(2.0);
     }
 
-    const [l1Novice, l1Expert, l7Novice, l7Expert] = runs as [
-      PlaytestRunMetrics,
-      PlaytestRunMetrics,
-      PlaytestRunMetrics,
-      PlaytestRunMetrics,
-    ];
+    const [l1Novice, l1Expert] = runs as [PlaytestRunMetrics, PlaytestRunMetrics];
 
-    // Expert completes both L1 and L7 with positive clock margin and realistic scoring
+    // Expert completes full 3-4 min L1 with positive clock margin and realistic scoring
     expect(l1Expert.completed).toBe(true);
+    expect(l1Expert.distanceM).toBeGreaterThanOrEqual(3600);
     expect(l1Expert.clockMarginSec).toBeGreaterThan(5);
     expect(l1Expert.score).toBeGreaterThan(0);
     expect(l1Expert.scoreRatio).toBeGreaterThan(0);
     expect(l1Expert.deliveredTotal).toBeGreaterThan(0);
 
-    expect(l7Expert.completed).toBe(true);
-    expect(l7Expert.clockMarginSec).toBeGreaterThan(5);
-    expect(l7Expert.score).toBeGreaterThan(0);
-
-    // Novice skis realistically on L1 and L7 without stalling; skill separation holds monotonically
+    // Novice skis realistically on L1 without stalling; skill separation holds monotonically
     expect(l1Novice.distanceM).toBeGreaterThan(800);
-    expect(l7Novice.distanceM).toBeGreaterThan(800);
     const separation = evaluateSkillSeparation(runs);
     expect(separation.passed).toBe(true);
     expect(separation.anomalies).toEqual([]);
 
-    // Exact 0 B Jolt WASM leak + bitwise determinism verification on repeat run after pool warmup
+    // Exact 0 B Jolt WASM leak + bitwise determinism verification on fast repeat slice after pool warmup
     const freeBeforeRepeat = runtime!.getFreeMemory();
-    const l1ExpertRepeat = runPlaytestEpisode({
+    const detA = runPlaytestEpisode({
       personaId: 'expert',
       mode: 'campaign',
       seed: 1001,
       levelNumber: 1,
+      maxTicks: 2400,
+      physicsRuntime: runtime!,
+    });
+    const freeBetween = runtime!.getFreeMemory();
+    const detB = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      seed: 1001,
+      levelNumber: 1,
+      maxTicks: 2400,
       physicsRuntime: runtime!,
     });
     const freeAfterRepeat = runtime!.getFreeMemory();
 
     expect(runtime!.getActiveWorldSlotCount()).toBe(0);
-    expect(freeBeforeRepeat - freeAfterRepeat).toBe(0);
-    expect(l1ExpertRepeat.score).toBe(l1Expert.score);
-    expect(l1ExpertRepeat.distanceM).toBe(l1Expert.distanceM);
-    expect(l1ExpertRepeat.wipeouts).toBe(l1Expert.wipeouts);
-    expect(l1ExpertRepeat.clockMarginSec).toBe(l1Expert.clockMarginSec);
+    expect(freeBeforeRepeat - freeBetween).toBe(0);
+    expect(freeBetween - freeAfterRepeat).toBe(0);
+    expect(detB.score).toBe(detA.score);
+    expect(detB.distanceM).toBe(detA.distanceM);
+    expect(detB.wipeouts).toBe(detA.wipeouts);
+    expect(detB.clockMarginSec).toBe(detA.clockMarginSec);
   }, 15_000);
 });

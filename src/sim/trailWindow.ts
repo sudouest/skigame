@@ -2,6 +2,7 @@ import { clamp, degToRad } from '../core/math';
 import { SeededRng } from '../core/rng';
 import {
   computeProgressiveExtraHalfWidthM,
+  computeProgressivePitchScale,
   getProgressiveStageUnlockDistanceM,
   PROGRESSIVE_DIFFICULTY_TUNING,
   type ProgressiveDifficultyTuning,
@@ -2268,7 +2269,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     tree: CampaignTreeConfig | null | undefined,
     depth: number,
   ): StageDef | undefined {
-    const beat = resolveChapterBeatForDepth(tree?.beats, depth);
+    const beat = resolveChapterBeatForDepth(tree?.beats, depth, tree?.treeDepth);
     if (!beat?.preferredStageId) return undefined;
     if (tree && !tree.allowedStageIds.includes(beat.preferredStageId)) return undefined;
     return this.lookupStage(beat.preferredStageId);
@@ -2365,7 +2366,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     let endHalfWidth: number;
     const chapterBeat =
       this.pacingFlags.chapterArc && !isGoalStage && !isLevelEntry && branchTree?.beats
-        ? resolveChapterBeatForDepth(branchTree.beats, treeDepth)
+        ? resolveChapterBeatForDepth(branchTree.beats, treeDepth, branchTree.treeDepth)
         : null;
 
     if (isGoalStage) {
@@ -2427,6 +2428,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const parentHistory = this.pacingFlags.bag2zone
       ? (params.parentTier1History ?? [])
       : undefined;
+    const effectivePitchScale =
+      !isGoalStage && branchTree
+        ? branchTree.modifiers.pitchScale
+        : computeProgressivePitchScale(startDistanceM, branchProg, this.difficultyTuning);
     const stageTerrainFeature = this.rollStageTerrainFeature(
       params.stage,
       segSeed,
@@ -2440,6 +2445,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       false,
       parentHistory,
       chapterBeat,
+      effectivePitchScale,
     );
 
     return {
@@ -2504,6 +2510,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     excludeSideSpur = false,
     parentTier1History?: readonly MacroFeatureKind[],
     chapterBeat?: ChapterBeatSpec | null,
+    effectivePitchScale = 1.0,
   ): StageRolledTerrainFeature | null {
     if (this.terrainExperiment !== null || isGoalStage || isLevelEntry) {
       return null;
@@ -2512,6 +2519,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     if (!spec) {
       return null;
     }
+    // Gentle slopes (< 19 deg effective avg pitch, e.g. L1-L4 sunny-blue) cannot give Badger
+    // enough approach speed to clear a 28 m jump fissure — always bridge crevasses there.
+    const effectiveAvgPitchDeg =
+      0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1]) * effectivePitchScale;
+    const allowCrevasseJump = effectiveAvgPitchDeg >= 19.0;
 
     // Tier 3 (additive, orthogonal): banked outer-edge curve berms on isolated sub-RNG
     const bermChance = sanitizeUnitProbability(spec.bankedBermChance);
@@ -2542,11 +2554,16 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       maxSpurEndS - 35 >= SIDE_SPUR_MIN_SPAN_M;
     let wSideSpur = sideSpurEligible ? sanitizeNonNegativeWeight(mw?.sideSpur) : 0;
 
-    // B5 Chapter-Arc beat override (honoring geometric eligibility & sideSpur fallback)
+    // B5 Chapter-Arc beat override (honoring geometric eligibility, B1 cooldown & sideSpur fallback)
     if (
       this.pacingFlags.chapterArc &&
       chapterBeat?.preferredMacroFeature !== undefined &&
-      !(excludeSideSpur && chapterBeat.preferredMacroFeature === 'sideSpur')
+      !(excludeSideSpur && chapterBeat.preferredMacroFeature === 'sideSpur') &&
+      !(
+        this.pacingFlags.bag2zone &&
+        parentTier1History !== undefined &&
+        parentTier1History.includes(chapterBeat.preferredMacroFeature)
+      )
     ) {
       const pref = chapterBeat.preferredMacroFeature;
       const featureRng = new SeededRng(seed).fork('terrain_feature');
@@ -2561,9 +2578,13 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         const maxStart = Math.max(minStart, Math.min(165, length - 108));
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
         const endS = startS + 28;
-        const crossing: CrevasseCrossingKind =
+        const rolledCrossing: CrevasseCrossingKind =
           chapterBeat.preferredCrevasseCrossing ?? (featureRng.nextBool(0.5) ? 'bridge' : 'jump');
-        const bridgeStyle: CrevasseBridgeStyle = featureRng.nextBool(0.5) ? 'suspension' : 'arch';
+        const crossing: CrevasseCrossingKind = allowCrevasseJump ? rolledCrossing : 'bridge';
+        const rolledBridgeStyle: CrevasseBridgeStyle = featureRng.nextBool(0.5)
+          ? 'suspension'
+          : 'arch';
+        const bridgeStyle: CrevasseBridgeStyle = allowCrevasseJump ? rolledBridgeStyle : 'arch';
         const offsetFrac =
           stage.landscape.left.archetype === 'chasm'
             ? featureRng.nextRange(0.15, 0.85)
@@ -2626,8 +2647,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
           : Math.max(minStart, Math.min(Math.round(length * 0.52), length - 108));
         const startS = Math.round(featureRng.nextRange(minStart, maxStart));
         const endS = startS + 28;
-        const crossing: CrevasseCrossingKind = featureRng.nextBool(0.5) ? 'bridge' : 'jump';
-        const bridgeStyle: CrevasseBridgeStyle = featureRng.nextBool(0.5) ? 'suspension' : 'arch';
+        const rolledCrossing: CrevasseCrossingKind = featureRng.nextBool(0.5) ? 'bridge' : 'jump';
+        const crossing: CrevasseCrossingKind = allowCrevasseJump ? rolledCrossing : 'bridge';
+        const rolledBridgeStyle: CrevasseBridgeStyle = featureRng.nextBool(0.5)
+          ? 'suspension'
+          : 'arch';
+        const bridgeStyle: CrevasseBridgeStyle = allowCrevasseJump ? rolledBridgeStyle : 'arch';
         const offsetFrac =
           stage.landscape.left.archetype === 'chasm'
             ? featureRng.nextRange(0.15, 0.95)
@@ -2982,7 +3007,11 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
 
     if (valid.length >= 2) {
       if (this.pacingFlags.chapterArc && activeTree?.beats) {
-        const nextBeat = resolveChapterBeatForDepth(activeTree.beats, parentTreeDepth + 1);
+        const nextBeat = resolveChapterBeatForDepth(
+          activeTree.beats,
+          parentTreeDepth + 1,
+          activeTree.treeDepth,
+        );
         const prefId = nextBeat?.preferredStageId;
         if (prefId && valid.includes(prefId)) {
           let altId = valid.find(

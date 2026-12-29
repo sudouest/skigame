@@ -2281,9 +2281,11 @@ export class TrailSpine implements SpineView {
           : Math.max(76, this.featureStartS - 20)
         : 0;
       ctx.straightSpanEndS = useLocalStraightNotch ? this.featureEndS : 0;
+      const stageBasePitchDeg =
+        0.5 * (config.stage.terrain.pitchDeg[0] + config.stage.terrain.pitchDeg[1]);
       const pacingBudget =
         this.forkContract !== null || this.chapterBeat !== null
-          ? composeSegmentBudget(this.forkContract, this.chapterBeat)
+          ? composeSegmentBudget(this.forkContract, this.chapterBeat, stageBasePitchDeg)
           : null;
       if (isStraightFeatureRoot) {
         ctx.lobeCount = 0;

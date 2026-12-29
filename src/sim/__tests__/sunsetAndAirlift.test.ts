@@ -120,7 +120,7 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     sim.savePreviousPoses();
     sim.step(FIXED_DT, intent);
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
-    expect(deliveries[0]!.timeBonusSec).toBe(10);
+    expect(deliveries[0]!.timeBonusSec).toBe(23);
     expect(st.timeRemainingSec).toBeGreaterThan(preDeliveryTime + 9.0);
     expect(st.timeRemainingSec).toBeLessThanOrEqual(45);
 

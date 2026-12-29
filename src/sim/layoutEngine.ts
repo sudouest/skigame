@@ -314,6 +314,7 @@ interface PlacedRampRecord {
 
 const MAX_PLACED_RAMPS_PER_SEG = 24;
 const MAX_PLACED_SLALOM_PER_SEG = 24;
+const MIN_SLALOM_GATE_GAP_M = 55.5;
 
 function computePitchedRampHalfLengthM(length: number, height: number, pitchRad: number): number {
   return length * 0.5 * Math.cos(pitchRad) - height * Math.sin(pitchRad);
@@ -399,6 +400,8 @@ export class LayoutEngine {
   private readonly slalomClearX = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
   private readonly slalomClearZ = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
   private readonly slalomClearR = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
+  private placedSlalomCount = 0;
+  private readonly placedSlalomS = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
   private readonly arcX = new Float64Array(MAX_ARC_STEPS);
   private readonly arcY = new Float64Array(MAX_ARC_STEPS);
   private readonly arcZ = new Float64Array(MAX_ARC_STEPS);
@@ -573,6 +576,7 @@ export class LayoutEngine {
     this.steepRampRanges.length = 0;
     this.placedRampCount = 0;
     this.slalomClearanceCount = 0;
+    this.placedSlalomCount = 0;
     this.registerGateUprightStructures(segment, pools, true);
     segment.zoneBlueprint = null;
     segment.tensionEnvelope = null;
@@ -638,10 +642,13 @@ export class LayoutEngine {
     const hasContractOrBeat =
       (pacing.forks && segment.forkContract !== null) ||
       (pacing.chapterArc && segment.chapterBeat !== null);
+    const stageBasePitchDeg =
+      0.5 * (segment.stage.terrain.pitchDeg[0] + segment.stage.terrain.pitchDeg[1]);
     const composedBudget = hasContractOrBeat
       ? composeSegmentBudget(
           pacing.forks ? segment.forkContract : null,
           pacing.chapterArc ? segment.chapterBeat : null,
+          stageBasePitchDeg,
         )
       : null;
     const zoneBlueprint = pacing.bag2zone ? computeSegmentZoneBlueprint(segment) : null;
@@ -699,7 +706,11 @@ export class LayoutEngine {
           DECK_SURFACE_PACKED,
         );
         if (bridgeIdx >= 0) {
-          this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18, deliveryPadM: 14 });
+          this.rampWindows.push({
+            startS: s0 - 18,
+            endS: s1 + 18,
+            deliveryPadM: pacing.setpieces ? 34 : 14,
+          });
         }
       } else {
         let jumpLandingEndS = s1 + 22;
@@ -712,7 +723,11 @@ export class LayoutEngine {
           );
           jumpLandingEndS = Math.max(jumpLandingEndS, s0 + reach.requiredClearanceM);
         }
-        this.rampWindows.push({ startS: s0 - 18, endS: jumpLandingEndS, deliveryPadM: 14 });
+        this.rampWindows.push({
+          startS: s0 - 18,
+          endS: jumpLandingEndS,
+          deliveryPadM: pacing.setpieces ? 34 : 14,
+        });
         const steepDef = getRampDef('ski_ramp_steep');
         if (steepDef) {
           const midS = 0.5 * (s0 + s1);
@@ -866,7 +881,10 @@ export class LayoutEngine {
         presentCount += spCounts.presentCount;
         rampCount += spCounts.rampCount;
         slalomGateCount += spCounts.slalomGateCount;
-        if (sp.kind !== 'crevasse_vista_sprint') {
+        if (
+          sp.kind !== 'crevasse_vista_sprint' ||
+          segment.spine.pisteFeatureKind !== 'crevasse'
+        ) {
           this.setpieceWindows.push({ startS: sp.startS, endS: sp.endS });
         }
         // Refresh B2 Tension Envelope immediately if this setpiece placed a steep kicker so
@@ -1014,14 +1032,15 @@ export class LayoutEngine {
       const effectiveSlalomChance = composedBudget
         ? clamp(segment.stage.terrain.slalomGateChance * composedBudget.slalomGateChanceMult, 0, 0.95)
         : segment.stage.terrain.slalomGateChance;
-      const gateSlotSpan = composedBudget && composedBudget.slalomGateChanceMult > 1.3 ? 46 : 58;
+      const gateSlotSpan = 68;
       const gateHalfWidth = 3.4;
       for (let slotS = minContentS + 18; slotS < maxHazardS - 18; slotS += gateSlotSpan) {
         const forceOpening = segment.startDistanceM === 0 && slalomGateCount === 0 && slotS >= 36;
         if (!segRng.nextBool(effectiveSlalomChance) && !forceOpening) {
           continue;
         }
-        const s = clamp(slotS + segRng.nextRange(-8, 8), minContentS + 8, maxHazardS - 14);
+        const s = clamp(slotS + segRng.nextRange(-6, 6), minContentS + 8, maxHazardS - 14);
+        if (this.hasNearbySlalomGateS(s)) continue;
         if (this.overlapsRampWindow(s - 6, s + 6)) continue;
         if (this.overlapsSetpieceWindow(s - 4, s + 4)) continue;
         if (this.isInSpurMouthSpan(segment, s)) continue;
@@ -1095,6 +1114,7 @@ export class LayoutEngine {
             this.slalomClearZ[c] = gz;
             this.slalomClearR[c] = gateHalfWidth + 2.5;
           }
+          this.recordPlacedSlalomS(s);
           slalomGateCount++;
         }
       }
@@ -1167,24 +1187,27 @@ export class LayoutEngine {
           tierShift > 0 ? promotePresentDefId(rule.targetId, tierShift) : rule.targetId;
         const presentDef = getPresentDef(resolvedPresentId);
         if (!presentDef) {
-          cursorS += 28;
+          cursorS += 48;
           continue;
         }
         const rawCount = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
+        const cappedCount = Math.min(rawCount, 3);
         const count =
           densityMult !== 1.0
-            ? clamp(Math.round(rawCount * Math.sqrt(densityMult)), 1, 9)
-            : rawCount;
+            ? clamp(Math.round(cappedCount * Math.sqrt(densityMult)), 1, 3)
+            : cappedCount;
+        const baseStepS = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * 1.25;
         const stepS =
           densityMult > 1.0
-            ? Math.max(6.5, segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) / Math.sqrt(densityMult))
-            : segRng.nextRange(rule.spacingM[0], rule.spacingM[1]);
+            ? Math.max(9.0, baseStepS / Math.sqrt(densityMult))
+            : baseStepS;
         const laneDir = segRng.nextBool(0.5) ? 1 : -1;
 
         for (let i = 0; i < count; i++) {
           const s = cursorS + i * stepS;
           if (s >= maxPresentS) break;
           if (this.isInsideRampWindow(s)) continue;
+          if (this.overlapsSetpieceWindow(s - 18, s + 18)) continue;
           segment.sampleSpineFrame(s, this.scratchFrame);
           const hw = this.scratchFrame.halfWidth;
           const x = this.sampleBandX(
@@ -1220,9 +1243,9 @@ export class LayoutEngine {
             presentCount++;
           }
         }
-        const rawGap = segRng.nextRange(28, 46);
+        const rawGap = segRng.nextRange(50, 76);
         cursorS +=
-          count * stepS + (densityMult !== 1.0 ? clamp(rawGap / densityMult, 12, 68) : rawGap);
+          count * stepS + (densityMult !== 1.0 ? clamp(rawGap / densityMult, 44, 96) : rawGap);
       }
     }
 
@@ -1469,6 +1492,7 @@ export class LayoutEngine {
     this.rampWindows.length = 0;
     this.placedRampCount = 0;
     this.slalomClearanceCount = 0;
+    this.placedSlalomCount = 0;
 
     let hazardCount = 0;
     let presentCount = 0;
@@ -1679,15 +1703,17 @@ export class LayoutEngine {
       const gullyStart = spur.spine.spurReliefStartS;
       const gullyEnd = spur.spine.spurReliefEndS;
       const gullySpan = gullyEnd - gullyStart;
-      // 2-3 widely-spaced red scoring slalom gates weaving cleanly through the sunken powder bowl (zero boulders!)
-      const gateCount = clamp(Math.round(gullySpan / 80), 2, 3);
+      // 2-3 widely-spaced (>= 55 m) red scoring slalom gates weaving cleanly through the sunken powder bowl (zero boulders!)
       const gateStart = Math.max(gullyStart + 26, peel.entryPeelS + 34);
       const gateEnd = Math.max(gateStart + 20, gullyEnd - 24);
       const gateSpan = gateEnd - gateStart;
+      const maxGatesBySpan = gateSpan >= 170 ? 3 : 2;
+      const gateCount = clamp(Math.round(gullySpan / 80), 2, maxGatesBySpan);
       const gateHalfW = 3.2;
       for (let g = 0; g < gateCount; g++) {
-        const u = (g + 0.5) / gateCount;
+        const u = gateCount <= 1 ? 0.5 : 0.12 + 0.76 * (g / (gateCount - 1));
         const gs = clamp(gateStart + u * gateSpan, gateStart, gateEnd);
+        if (this.hasNearbySlalomGateS(gs)) continue;
         spur.sampleSpineFrame(gs, this.scratchFrame);
         const maxCx = Math.max(0.5, this.scratchFrame.halfWidth - gateHalfW - 1.2);
         const weaveShift = ((g & 1) === 0 ? -1 : 1) * Math.min(1.6, maxCx * 0.45);
@@ -1708,7 +1734,10 @@ export class LayoutEngine {
           mountainField,
           segSpines,
         );
-        if (idx >= 0) slalomGateCount++;
+        if (idx >= 0) {
+          this.recordPlacedSlalomS(gs);
+          slalomGateCount++;
+        }
       }
 
       // Un-crowded glowing present ribbon weaving through the undulating powder bowl
@@ -1861,6 +1890,7 @@ export class LayoutEngine {
           this.slalomClearZ[c] = gz;
           this.slalomClearR[c] = wallGateHalfW + 2.0;
         }
+        this.recordPlacedSlalomS(gateS);
         out.slalomGateCount++;
       }
     }
@@ -2788,6 +2818,7 @@ export class LayoutEngine {
 
     const tryAddGate = (s: number, x: number, colorCode: number): boolean => {
       if (s <= 24 || s >= segment.length - 28) return false;
+      if (this.hasNearbySlalomGateS(s)) return false;
       if (this.isInSpurMouthSpan(segment, s)) return false;
       segment.sampleSpineFrame(s, this.scratchFrame);
       const hw = this.scratchFrame.halfWidth;
@@ -2830,6 +2861,7 @@ export class LayoutEngine {
           this.slalomClearZ[c] = gz;
           this.slalomClearR[c] = gateHalfWidth + 2.5;
         }
+        this.recordPlacedSlalomS(s);
         slalomGateCount++;
         return true;
       }
@@ -2897,9 +2929,9 @@ export class LayoutEngine {
     if (setpiece.kind === 'berm_apex_ribbon') {
       const apexS = setpiece.anchorS;
       tryAddGate(apexS - 26, segment.sampleSafeX(apexS - 26), 0);
-      const ribbonTiers = ['gift_uncommon', 'gift_classic', 'gift_rare', 'gift_classic', 'gift_uncommon'] as const;
+      const ribbonTiers = ['gift_uncommon', 'gift_rare', 'gift_classic'] as const;
       for (let i = 0; i < ribbonTiers.length; i++) {
-        const gs = apexS - 16 + i * 9;
+        const gs = apexS - 14 + i * 14;
         const arcPush = Math.sin((i / (ribbonTiers.length - 1)) * Math.PI) * 1.8 * setpiece.directionSign;
         tryAddGift(gs, segment.sampleSafeX(gs) + arcPush, ribbonTiers[i]!);
       }
@@ -2907,8 +2939,7 @@ export class LayoutEngine {
       tryAddFramingPine(apexS + 20, -setpiece.directionSign as 1 | -1);
     } else if (setpiece.kind === 'slalom_kicker_combo') {
       const kickerS = setpiece.anchorS;
-      tryAddGate(kickerS - 40, segment.sampleSafeX(kickerS - 40) - 0.8 * setpiece.directionSign, 0);
-      tryAddGate(kickerS - 18, segment.sampleSafeX(kickerS - 18), 1);
+      tryAddGate(kickerS - 36, segment.sampleSafeX(kickerS - 36) - 0.6 * setpiece.directionSign, 0);
       const rampDef = getRampDef(setpiece.recommendedRampId) ?? getRampDef('ski_ramp_standard');
       if (rampDef && !this.overlapsRampWindow(kickerS - 4, kickerS + setpiece.requiredLandingClearanceM)) {
         segment.sampleSpineFrame(kickerS, this.scratchFrame);
@@ -2985,39 +3016,45 @@ export class LayoutEngine {
         // Stay strictly upstream of the crevasse rampWindow (which starts at s0 - 18)
         // so all 3 sprint approach gifts spawn cleanly outside rampWindows & cutout.
         tryAddGate(s0 - 46, alignX, 0);
-        tryAddGift(s0 - 38, alignX, 'gift_uncommon');
-        tryAddGift(s0 - 30, alignX, 'gift_classic');
+        tryAddGift(s0 - 36, alignX, 'gift_uncommon');
+        tryAddGift(s0 - 29, alignX, 'gift_classic');
         tryAddGift(s0 - 22, alignX, 'gift_rare');
       } else {
         const midS = setpiece.anchorS;
-        tryAddGate(midS - 28, segment.sampleSafeX(midS - 28), 0);
-        tryAddGate(midS + 14, segment.sampleSafeX(midS + 14), 1);
-        for (let i = 0; i < 4; i++) {
-          const gs = midS - 18 + i * 11;
-          tryAddGift(gs, segment.sampleSafeX(gs), i === 2 ? 'gift_rare' : 'gift_classic');
+        tryAddGate(midS - 30, segment.sampleSafeX(midS - 30), 0);
+        for (let i = 0; i < 3; i++) {
+          const gs = midS - 14 + i * 14;
+          tryAddGift(gs, segment.sampleSafeX(gs), i === 1 ? 'gift_rare' : 'gift_classic');
         }
       }
     } else if (setpiece.kind === 'twin_lane_cabin') {
       const delivS = setpiece.anchorS;
       const bonusDir = setpiece.directionSign;
       tryAddGate(delivS - 46, segment.sampleSafeX(delivS - 46) + bonusDir * 2.4, 0);
-      for (let i = 0; i < 3; i++) {
-        const gs = delivS - 52 + i * 14;
+      for (let i = 0; i < 2; i++) {
+        const gs = delivS - 48 + i * 18;
         const safeX = segment.sampleSafeX(gs);
         tryAddGift(gs, safeX, i === 1 ? 'gift_uncommon' : 'gift_common');
         tryAddGift(gs, safeX + bonusDir * 3.8, i === 1 ? 'gift_rare' : 'gift_classic');
       }
     } else {
-      // 'forest_slalom_weave'
+      // 'forest_slalom_weave' — at most 2 crisp gates >= 60 m apart with weaving gifts & framing pines
       const baseS = setpiece.startS + 14;
-      for (let i = 0; i < 3; i++) {
-        const gs = baseS + i * 28;
-        const side: 1 | -1 = (i & 1) === 0 ? setpiece.directionSign : (-setpiece.directionSign as 1 | -1);
+      for (let i = 0; i < 2; i++) {
+        const gs = baseS + i * 62;
+        const side: 1 | -1 =
+          i === 0 ? setpiece.directionSign : (-setpiece.directionSign as 1 | -1);
         const safeX = segment.sampleSafeX(gs);
-        tryAddGate(gs, safeX + side * 1.1, i & 1);
-        tryAddGift(gs + 14, segment.sampleSafeX(gs + 14) - side * 1.2, i === 1 ? 'gift_rare' : 'gift_classic');
-        tryAddFramingPine(gs + 6, side);
-        tryAddFramingPine(gs + 6, -side as 1 | -1);
+        tryAddGate(gs, safeX + side * 1.1, i);
+        const giftS = baseS + 20 + i * 22;
+        tryAddGift(
+          giftS,
+          segment.sampleSafeX(giftS) - side * 1.2,
+          i === 1 ? 'gift_rare' : 'gift_classic',
+        );
+        const pineS = baseS + 10 + i * 36;
+        tryAddFramingPine(pineS, side);
+        tryAddFramingPine(pineS, -side as 1 | -1);
       }
     }
 
@@ -3072,6 +3109,19 @@ export class LayoutEngine {
       if (dx * dx + dz * dz <= r * r) return true;
     }
     return false;
+  }
+
+  private hasNearbySlalomGateS(s: number, minGapM = MIN_SLALOM_GATE_GAP_M): boolean {
+    for (let i = 0; i < this.placedSlalomCount; i++) {
+      if (Math.abs(s - this.placedSlalomS[i]!) < minGapM) return true;
+    }
+    return false;
+  }
+
+  private recordPlacedSlalomS(s: number): void {
+    if (this.placedSlalomCount < MAX_PLACED_SLALOM_PER_SEG) {
+      this.placedSlalomS[this.placedSlalomCount++] = s;
+    }
   }
 
   private pickWeightedSpawnRule(

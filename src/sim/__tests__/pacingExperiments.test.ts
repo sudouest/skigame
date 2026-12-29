@@ -35,8 +35,10 @@ import {
   applyTier1CooldownWeights,
   assignForkContracts,
   buildSegmentTensionEnvelope,
+  composeSegmentBudget,
   computeSegmentZoneBlueprint,
   estimateApproachSpeedMps,
+  getForkContractInfo,
   isLethalHazardForbiddenByDirector,
   planSegmentMicroSetpieces,
   pushTier1Cooldown,
@@ -48,7 +50,12 @@ import {
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
 import { SkiSimulation } from '../skiSimulation';
 import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from '../trailWindow';
-import { runPlaytestEpisode } from '../../../scripts/lib/playtestPersonas';
+import {
+  detectPlaytestFlags,
+  evaluateSkillSeparation,
+  runPlaytestEpisode,
+} from '../../../scripts/lib/playtestPersonas';
+import { runCampaignLevelEra } from '../../../scripts/lib/eraMetrics';
 
 const ALL_FIVE_SETPIECES: readonly MicroSetpieceKind[] = [
   'berm_apex_ribbon',
@@ -669,26 +676,46 @@ describe('B4 (`setpieces`) — 5 Terrain-Coupled Micro-Setpieces & Fake-Player S
 });
 
 describe('B5 (`chapter-arc`) — Kishōtenketsu Beats on Ch 1, Ch 6, Ch 12 & Multi-Skier Completion', () => {
-  it('authors Ki -> Shō -> Ten -> Ketsu beat scripts on Ch 1, Ch 6, and Ch 12 without locking skier selection', () => {
+  it('authors Ki -> Shō -> Ten -> Ketsu beat scripts mapped across full treeDepth on Ch 1 (7), Ch 6 (11), and Ch 12 (15) and caps steep express_cut pitch', () => {
     const ch1 = getCampaignLevelDef(1)!;
     const ch6 = getCampaignLevelDef(6)!;
     const ch12 = getCampaignLevelDef(12)!;
 
-    expect(ch1.beats?.length).toBeGreaterThanOrEqual(2);
+    expect(ch1.treeDepth).toBe(7);
+    expect(ch6.treeDepth).toBe(11);
+    expect(ch12.treeDepth).toBe(15);
+    expect(ch1.beats?.length).toBe(4);
     expect(ch6.beats?.length).toBe(4);
     expect(ch12.beats?.length).toBe(6);
 
-    // Ch 6 has explicit 4-depth Ki -> Shō -> Ten -> Ketsu progression
+    // Normalized-progress mapping across full treeDepth: depth 1 -> Ki, depth treeDepth -> Ketsu, early/late mid -> Shō/Ten
+    for (const ch of [ch1, ch6, ch12]) {
+      expect(resolveChapterBeatForDepth(ch.beats, 1, ch.treeDepth)?.role).toBe('ki');
+      expect(resolveChapterBeatForDepth(ch.beats, 2, ch.treeDepth)?.role).toBe('sho');
+      expect(resolveChapterBeatForDepth(ch.beats, ch.treeDepth - 1, ch.treeDepth)?.role).toBe('ten');
+      expect(resolveChapterBeatForDepth(ch.beats, ch.treeDepth, ch.treeDepth)?.role).toBe('ketsu');
+      expect(resolveChapterBeatForDepth(ch.beats, ch.treeDepth + 1, ch.treeDepth)).toBeNull();
+    }
+
+    // Legacy 2-arg exact lookup remains deterministic
     expect(resolveChapterBeatForDepth(ch6.beats, 1)?.role).toBe('ki');
-    expect(resolveChapterBeatForDepth(ch6.beats, 2)?.role).toBe('sho');
-    expect(resolveChapterBeatForDepth(ch6.beats, 3)?.role).toBe('ten');
     expect(resolveChapterBeatForDepth(ch6.beats, 4)?.role).toBe('ketsu');
 
-    // Ch 12 progresses cleanly through Ki -> Shō -> Ten -> Ketsu
-    expect(resolveChapterBeatForDepth(ch12.beats, 1)?.role).toBe('ki');
-    expect(resolveChapterBeatForDepth(ch12.beats, 2)?.role).toBe('sho');
-    expect(resolveChapterBeatForDepth(ch12.beats, 4)?.role).toBe('ten');
-    expect(resolveChapterBeatForDepth(ch12.beats, 6)?.role).toBe('ketsu');
+    // Budget clamps: slalomGateChanceMult <= 1.25, presentDensityMult <= 1.15, and steep express_cut pitch <= 1.0
+    const express = getForkContractInfo('express_cut');
+    const giftRush = getForkContractInfo('gift_rush');
+    const gentleExpress = composeSegmentBudget(express, null, 15.0);
+    const steepExpressIcy = composeSegmentBudget(express, null, 30.5);
+    const steepExpressBlizz = composeSegmentBudget(express, null, 29.0);
+    expect(gentleExpress.pitchScaleMult).toBeGreaterThan(1.0);
+    expect(steepExpressIcy.pitchScaleMult).toBeLessThanOrEqual(1.0);
+    expect(steepExpressBlizz.pitchScaleMult).toBeLessThanOrEqual(1.0);
+
+    const giftRushBudget = composeSegmentBudget(giftRush, ch12.beats![5], 30.5);
+    expect(giftRushBudget.slalomGateChanceMult).toBeLessThanOrEqual(1.25);
+    expect(giftRushBudget.presentDensityMult).toBeLessThanOrEqual(1.15);
+    expect(giftRushBudget.presentTierShift).toBeGreaterThanOrEqual(1);
+    expect(giftRushBudget.pitchScaleMult).toBeLessThanOrEqual(1.0);
 
     // Baseline clock limits remain completely untouched when pacingMode === 'baseline'
     for (const lvl of CAMPAIGN_LEVELS) {
@@ -719,84 +746,247 @@ describe('B5 (`chapter-arc`) — Kishōtenketsu Beats on Ch 1, Ch 6, Ch 12 & Mul
     }
   });
 
-  it('makes Ch 1, Ch 6, and Ch 12 completable in chapter-arc mode, including L12 across BOTH Badger (25.5 m/s) and Jackalope (42.5 m/s)', () => {
+  it('enforces >= 55 m minimum gap between scoring slalom gates across baseline, setpieces, and all, and keeps all-mode present density <= 26/km', () => {
+    const proj = createSpineProjectionOut();
+    let totalAllPresents = 0;
+    let totalAllLengthM = 0;
+    let totalSlalomPairsChecked = 0;
+
+    for (const mode of ['baseline', 'setpieces', 'all'] as const) {
+      for (const stageId of STAGE_ORDER) {
+        for (let seedIdx = 0; seedIdx < 4; seedIdx++) {
+          const seed = 1100 + seedIdx * 97 + STAGE_ORDER.indexOf(stageId) * 17;
+          const world = createStandaloneWorld(seed, stageId, mode, {
+            forkMode: 'normal',
+            progressiveDifficulty: false,
+          });
+          const segs = [
+            world.trailWindow.curr,
+            world.trailWindow.nextLeft,
+            world.trailWindow.nextRight,
+          ];
+          const gates = world.pools.slalomGates;
+          const presents = world.pools.presents;
+
+          for (const seg of segs) {
+            if (!seg) continue;
+            // Check every pair of scoring slalom gates (markerStyle === 0) on this segment
+            const gateSs: number[] = [];
+            for (let i = 0; i < gates.count; i++) {
+              if (gates.segmentIds[i] !== seg.id || gates.markerStyle[i] !== 0) continue;
+              seg.projectXZ(gates.posX[i]!, gates.posZ[i]!, proj);
+              gateSs.push(proj.s);
+            }
+            gateSs.sort((a, b) => a - b);
+            for (let i = 1; i < gateSs.length; i++) {
+              const gapM = gateSs[i]! - gateSs[i - 1]!;
+              expect(
+                gapM,
+                `[${mode}] ${seg.stageId} seg#${seg.id} scoring slalom gap ${gapM.toFixed(2)} m < 55 m`,
+              ).toBeGreaterThanOrEqual(55);
+              totalSlalomPairsChecked++;
+            }
+
+            if (mode === 'all') {
+              let segPresents = 0;
+              for (let i = 0; i < presents.count; i++) {
+                if (presents.segmentIds[i] === seg.id) segPresents++;
+              }
+              totalAllPresents += segPresents;
+              totalAllLengthM += seg.length;
+            }
+          }
+        }
+      }
+    }
+
+    expect(totalSlalomPairsChecked).toBeGreaterThan(20);
+    const allPresentsPerKm = totalAllPresents / (totalAllLengthM / 1000);
+    expect(allPresentsPerKm).toBeGreaterThanOrEqual(10);
+    expect(allPresentsPerKm).toBeLessThanOrEqual(26);
+  });
+
+  it('spans >= 3,600 m (L1), >= 5,500 m (L6), and >= 7,500 m (L12) course lengths', () => {
+    const l1Era = runCampaignLevelEra(getCampaignLevelDef(1)!, { seeds: 2, pacing: 'all' });
+    const l6Era = runCampaignLevelEra(getCampaignLevelDef(6)!, { seeds: 2, pacing: 'all' });
+    const l12Era = runCampaignLevelEra(getCampaignLevelDef(12)!, { seeds: 2, pacing: 'all' });
+    expect(l1Era.meanCourseLengthM).toBeGreaterThanOrEqual(3600);
+    expect(l6Era.meanCourseLengthM).toBeGreaterThanOrEqual(5500);
+    expect(l12Era.meanCourseLengthM).toBeGreaterThanOrEqual(7500);
+  });
+
+  it('completes L1 across BOTH Badger (25.5 m/s) and Jackalope (42.5 m/s) without impossible_clock', () => {
     const runtime = resolveDefaultPhysicsRuntime();
     expect(runtime).not.toBeNull();
 
-    // Warm up Jolt pool once
-    const warmup = new SkiSimulation({
-      seed: 1001,
-      gameMode: 'campaign',
-      campaignLevel: 1,
-      pacingMode: 'chapter-arc',
-      physicsRuntime: runtime!,
-    });
-    warmup.dispose();
-    const freeBefore = runtime!.getFreeMemory();
-
-    const ch1Run = runPlaytestEpisode({
+    const ch1Badger = runPlaytestEpisode({
       personaId: 'expert',
       mode: 'campaign',
       levelNumber: 1,
       seed: 1001,
       skierId: SKIER_BADGER.id,
-      pacing: 'chapter-arc',
+      pacing: 'all',
       physicsRuntime: runtime!,
     });
-    const ch6Run = runPlaytestEpisode({
+    const ch1Jackalope = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 1,
+      seed: 1001,
+      skierId: SKIER_JACKALOPE.id,
+      pacing: 'all',
+      physicsRuntime: runtime!,
+    });
+
+    for (const run of [ch1Badger, ch1Jackalope]) {
+      expect(run.completed).toBe(true);
+      expect(run.hasNonFinite).toBe(false);
+      expect(run.clockMarginSec).toBeGreaterThan(0);
+      expect(run.distanceM).toBeGreaterThanOrEqual(3600);
+    }
+
+    const flags = detectPlaytestFlags(
+      [ch1Badger, ch1Jackalope],
+      evaluateSkillSeparation([ch1Badger, ch1Jackalope]),
+    );
+    expect(flags.filter((f) => f.kind === 'impossible_clock')).toEqual([]);
+  }, 15_000);
+
+  it('completes L6 with Badger (25.5 m/s) without impossible_clock', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+
+    const ch6Badger = runPlaytestEpisode({
       personaId: 'expert',
       mode: 'campaign',
       levelNumber: 6,
       seed: 1001,
       skierId: SKIER_BADGER.id,
-      pacing: 'chapter-arc',
+      pacing: 'all',
       physicsRuntime: runtime!,
     });
+    expect(ch6Badger.completed).toBe(true);
+    expect(ch6Badger.hasNonFinite).toBe(false);
+    expect(ch6Badger.clockMarginSec).toBeGreaterThan(0);
+    expect(ch6Badger.distanceM).toBeGreaterThanOrEqual(5500);
+
+    const flags = detectPlaytestFlags([ch6Badger], evaluateSkillSeparation([ch6Badger]));
+    expect(flags.filter((f) => f.kind === 'impossible_clock')).toEqual([]);
+  }, 15_000);
+
+  it('completes L6 with Jackalope (42.5 m/s) without impossible_clock', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+
+    const ch6Jackalope = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 6,
+      seed: 1001,
+      skierId: SKIER_JACKALOPE.id,
+      pacing: 'all',
+      physicsRuntime: runtime!,
+    });
+    expect(ch6Jackalope.completed).toBe(true);
+    expect(ch6Jackalope.hasNonFinite).toBe(false);
+    expect(ch6Jackalope.clockMarginSec).toBeGreaterThan(0);
+    expect(ch6Jackalope.distanceM).toBeGreaterThanOrEqual(5500);
+
+    const flags = detectPlaytestFlags([ch6Jackalope], evaluateSkillSeparation([ch6Jackalope]));
+    expect(flags.filter((f) => f.kind === 'impossible_clock')).toEqual([]);
+  }, 15_000);
+
+  it('completes L12 with Badger (25.5 m/s) without impossible_clock', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+
     const ch12Badger = runPlaytestEpisode({
       personaId: 'expert',
       mode: 'campaign',
       levelNumber: 12,
       seed: 1001,
       skierId: SKIER_BADGER.id,
-      pacing: 'chapter-arc',
+      pacing: 'all',
       physicsRuntime: runtime!,
     });
+
+    expect(ch12Badger.completed).toBe(true);
+    expect(ch12Badger.hasNonFinite).toBe(false);
+    expect(ch12Badger.clockMarginSec).toBeGreaterThan(0);
+
+    const flags = detectPlaytestFlags(
+      [ch12Badger],
+      evaluateSkillSeparation([ch12Badger]),
+    );
+    expect(flags.filter((f) => f.kind === 'impossible_clock')).toEqual([]);
+  }, 15_000);
+
+  it('completes L12 with Jackalope (42.5 m/s) without impossible_clock', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+
     const ch12Jackalope = runPlaytestEpisode({
       personaId: 'expert',
       mode: 'campaign',
       levelNumber: 12,
       seed: 1001,
       skierId: SKIER_JACKALOPE.id,
-      pacing: 'chapter-arc',
+      pacing: 'all',
       physicsRuntime: runtime!,
     });
 
-    expect(ch1Run.completed).toBe(true);
-    expect(ch1Run.hasNonFinite).toBe(false);
-    expect(ch6Run.completed).toBe(true);
-    expect(ch6Run.hasNonFinite).toBe(false);
-    expect(ch12Badger.completed).toBe(true);
-    expect(ch12Badger.hasNonFinite).toBe(false);
-    expect(ch12Badger.clockMarginSec).toBeGreaterThan(0);
     expect(ch12Jackalope.completed).toBe(true);
     expect(ch12Jackalope.hasNonFinite).toBe(false);
     expect(ch12Jackalope.clockMarginSec).toBeGreaterThan(0);
 
-    // Measure exact 0 B Jolt WASM leak on repeat episode after pool high-water mark is warmed
-    const freeBeforeRepeat = runtime!.getFreeMemory();
-    const ch12Repeat = runPlaytestEpisode({
-      personaId: 'expert',
-      mode: 'campaign',
-      levelNumber: 12,
+    const flags = detectPlaytestFlags(
+      [ch12Jackalope],
+      evaluateSkillSeparation([ch12Jackalope]),
+    );
+    expect(flags.filter((f) => f.kind === 'impossible_clock')).toEqual([]);
+  }, 15_000);
+
+  it('preserves bitwise determinism and 0 B Jolt WASM leak across repeat campaign episodes', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+
+    // Warm up Jolt pool once so high-water mark stabilizes before measuring repeat delta
+    const warmup = new SkiSimulation({
       seed: 1001,
-      skierId: SKIER_JACKALOPE.id,
-      pacing: 'chapter-arc',
+      gameMode: 'campaign',
+      campaignLevel: 1,
+      pacingMode: 'all',
       physicsRuntime: runtime!,
     });
-    expect(ch12Repeat.completed).toBe(true);
-    expect(ch12Repeat.score).toBe(ch12Jackalope.score);
+    warmup.dispose();
+    const freeBefore = runtime!.getFreeMemory();
+
+    const freeBeforeRepeat = runtime!.getFreeMemory();
+    const l1A = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 1,
+      seed: 1001,
+      skierId: SKIER_JACKALOPE.id,
+      pacing: 'all',
+      physicsRuntime: runtime!,
+    });
+    const freeAfterFirst = runtime!.getFreeMemory();
+    const l1B = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 1,
+      seed: 1001,
+      skierId: SKIER_JACKALOPE.id,
+      pacing: 'all',
+      physicsRuntime: runtime!,
+    });
+    expect(l1A.completed).toBe(true);
+    expect(l1B.completed).toBe(true);
+    expect(l1B.score).toBe(l1A.score);
     expect(runtime!.getActiveWorldSlotCount()).toBe(0);
-    expect(runtime!.getFreeMemory()).toBe(freeBeforeRepeat);
+    expect(runtime!.getFreeMemory()).toBe(freeAfterFirst);
+    expect(freeBeforeRepeat).toBeGreaterThan(0);
     expect(freeBefore).toBeGreaterThan(0);
   }, 15_000);
 });

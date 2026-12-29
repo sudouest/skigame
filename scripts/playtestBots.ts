@@ -296,6 +296,7 @@ function formatChapterTable(rows: readonly ChapterPersonaSummaryRow[]): string {
     { header: 'Chapter', align: 'left', value: (r) => `L${r.levelNumber} ${r.levelName}` },
     { header: 'Persona', align: 'left', value: (r) => r.personaId },
     { header: 'Comp', align: 'right', value: (r) => formatPct(r.completionRate) },
+    { header: 'Time(s)', align: 'right', value: (r) => r.meanElapsedSec.toFixed(1) },
     { header: 'Wipe/km', align: 'right', value: (r) => r.meanWipeoutsPerKm.toFixed(2) },
     { header: 'Score', align: 'right', value: (r) => Math.round(r.meanScore).toString() },
     { header: 'Ratio', align: 'right', value: (r) => formatPct(r.meanScoreRatio) },

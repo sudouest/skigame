@@ -576,6 +576,7 @@ export interface TerrainSegmentView {
   readonly fork: SegmentForkMeta;
   /** Optional active fork contract assigned to this segment when entered via a contracted fork. */
   readonly forkContract?: ForkContractInfo | null;
+  readonly crevasseCutout?: SpineCrevasseCutoutView;
   readonly landmarks: readonly SegmentLandmarkRequirement[];
   readonly sideSpurs?: readonly TerrainSegmentView[];
   readonly isSideSpur?: boolean;

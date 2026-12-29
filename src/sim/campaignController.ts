@@ -327,7 +327,7 @@ export class CampaignController {
     this.state.levelDistanceM = 0;
     this.state.levelElapsedSec = 0;
     this.state.goalStageElapsedSec = 0;
-    this.state.goalStageSeed = levelSeed | 0;
+    this.state.goalStageSeed = levelSeed >>> 0;
     this.state.goalTimeRemainingSec = 0;
     this.countedMaxScoreSegmentIds.clear();
     this.lastCountedMaxScoreSegmentId = -1;
@@ -419,7 +419,7 @@ export class CampaignController {
     this.state.currentDepth = this.state.treeDepth + 1;
     this.state.goalStageElapsedSec = 0;
     if (goalSegmentSeed !== undefined && Number.isFinite(goalSegmentSeed)) {
-      this.state.goalStageSeed = goalSegmentSeed | 0;
+      this.state.goalStageSeed = goalSegmentSeed >>> 0;
     }
     this.state.goalTimeRemainingSec = Math.max(0, timeRemainingSec);
     this.state.campaignCompleted = this.state.levelNumber >= CAMPAIGN_LEVEL_COUNT;
