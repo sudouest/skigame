@@ -1,4 +1,5 @@
 import { clamp, degToRad } from '../core/math';
+import type { ChapterBeatSpec, PacingExperimentMode } from './types';
 
 export type CampaignBand = 'badger' | 'gnome' | 'fox' | 'jackalope';
 export type GoalGateChoice = 'next' | 'replay' | 'restart';
@@ -42,8 +43,27 @@ export interface CampaignLevelDef {
   readonly allowedStageIds: readonly string[];
   /** Level-wide daylight countdown budget (seconds). */
   readonly clockLimitSec: number;
+  /** Optional calibrated daylight budget used only when 'chapter-arc' or 'all' pacing mode is active. */
+  readonly chapterArcClockLimitSec?: number;
+  /** Optional Kishōtenketsu per-depth beat script applied when 'chapter-arc' or 'all' pacing mode is active. */
+  readonly beats?: readonly ChapterBeatSpec[];
   readonly segmentLengthRangeM?: readonly [min: number, max: number];
   readonly modifiers: LevelDifficultyModifiers;
+}
+
+export function resolveCampaignClockLimitSec(
+  levelDef: Pick<CampaignLevelDef, 'clockLimitSec' | 'chapterArcClockLimitSec'>,
+  pacingMode: PacingExperimentMode = 'baseline',
+): number {
+  if (
+    (pacingMode === 'chapter-arc' || pacingMode === 'all') &&
+    levelDef.chapterArcClockLimitSec !== undefined &&
+    Number.isFinite(levelDef.chapterArcClockLimitSec) &&
+    levelDef.chapterArcClockLimitSec > 0
+  ) {
+    return levelDef.chapterArcClockLimitSec;
+  }
+  return levelDef.clockLimitSec;
 }
 
 export type GoalSignBadgeShape = 'circle' | 'square' | 'diamond' | 'star';
@@ -302,6 +322,37 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'powder-bowl',
     allowedStageIds: ['powder-bowl', 'sunny-blue'],
     clockLimitSec: 58,
+    chapterArcClockLimitSec: 68,
+    beats: [
+      {
+        depth: 1,
+        role: 'ki',
+        secondaryRole: 'sho',
+        label: 'Ki/Shō: Sunlit Meadow & Cabin Welcome',
+        preferredStageId: 'powder-bowl',
+        preferredMacroFeature: 'none',
+        preferredSetpiece: 'twin_lane_cabin',
+        pitchScaleMult: 1.0,
+        obstacleSpacingMult: 1.12,
+        presentDensityMult: 1.15,
+        deliveryCadenceMult: 0.95,
+      },
+      {
+        depth: 2,
+        role: 'ten',
+        secondaryRole: 'ketsu',
+        label: 'Ten/Ketsu: Powder Gully Twist & Finish Sprint',
+        preferredStageId: 'sunny-blue',
+        preferredMacroFeature: 'sideSpur',
+        preferredSpurTheme: 'powderGully',
+        preferredSetpiece: 'slalom_kicker_combo',
+        forceBankedBerm: true,
+        pitchScaleMult: 1.04,
+        obstacleSpacingMult: 1.05,
+        rampChanceMult: 1.3,
+        presentDensityMult: 1.2,
+      },
+    ],
     modifiers: {
       extraHalfWidthM: 6.0,
       pitchScale: 0.78,
@@ -319,6 +370,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'powder-bowl',
     allowedStageIds: ['powder-bowl', 'sunny-blue'],
     clockLimitSec: 72,
+    chapterArcClockLimitSec: 84,
     modifiers: {
       extraHalfWidthM: 4.8,
       pitchScale: 0.84,
@@ -336,6 +388,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'sunny-blue',
     allowedStageIds: ['powder-bowl', 'sunny-blue', 'granite-gorge'],
     clockLimitSec: 64,
+    chapterArcClockLimitSec: 82,
     modifiers: {
       extraHalfWidthM: 3.8,
       pitchScale: 0.90,
@@ -354,6 +407,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'sunny-blue',
     allowedStageIds: ['powder-bowl', 'sunny-blue', 'granite-gorge'],
     clockLimitSec: 56,
+    chapterArcClockLimitSec: 80,
     modifiers: {
       extraHalfWidthM: 3.0,
       pitchScale: 0.95,
@@ -371,6 +425,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'granite-gorge',
     allowedStageIds: ['sunny-blue', 'granite-gorge', 'icy-black'],
     clockLimitSec: 68,
+    chapterArcClockLimitSec: 96,
     modifiers: {
       extraHalfWidthM: 2.2,
       pitchScale: 0.98,
@@ -388,6 +443,59 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'granite-gorge',
     allowedStageIds: ['sunny-blue', 'granite-gorge', 'icy-black'],
     clockLimitSec: 62,
+    chapterArcClockLimitSec: 96,
+    beats: [
+      {
+        depth: 1,
+        role: 'ki',
+        label: 'Ki: Canyon Entrance Slalom',
+        preferredStageId: 'granite-gorge',
+        preferredMacroFeature: 'islandDivider',
+        preferredSetpiece: 'forest_slalom_weave',
+        pitchScaleMult: 0.96,
+        obstacleSpacingMult: 1.12,
+        presentDensityMult: 1.1,
+      },
+      {
+        depth: 2,
+        role: 'sho',
+        label: 'Shō: Banked Berm & Tree Halfpipe',
+        preferredStageId: 'granite-gorge',
+        preferredMacroFeature: 'sideSpur',
+        preferredSpurTheme: 'treeHalfpipe',
+        preferredSetpiece: 'berm_apex_ribbon',
+        forceBankedBerm: true,
+        pitchScaleMult: 1.02,
+        obstacleSpacingMult: 1.02,
+        rampChanceMult: 1.2,
+        presentDensityMult: 1.2,
+      },
+      {
+        depth: 3,
+        role: 'ten',
+        label: 'Ten: Crevasse Gorge Crossing',
+        preferredStageId: 'icy-black',
+        preferredMacroFeature: 'crevasse',
+        preferredCrevasseCrossing: 'bridge',
+        preferredSetpiece: 'crevasse_vista_sprint',
+        pitchScaleMult: 1.04,
+        obstacleSpacingMult: 1.05,
+        presentDensityMult: 1.25,
+      },
+      {
+        depth: 4,
+        role: 'ketsu',
+        label: 'Ketsu: Sunlit Valley Resolution',
+        preferredStageId: 'sunny-blue',
+        preferredMacroFeature: 'none',
+        preferredSetpiece: 'slalom_kicker_combo',
+        pitchScaleMult: 0.98,
+        obstacleSpacingMult: 1.22,
+        rampChanceMult: 1.35,
+        presentDensityMult: 1.3,
+        deliveryCadenceMult: 0.9,
+      },
+    ],
     modifiers: {
       extraHalfWidthM: 1.5,
       pitchScale: 1.00,
@@ -406,6 +514,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'granite-gorge',
     allowedStageIds: ['sunny-blue', 'granite-gorge', 'icy-black'],
     clockLimitSec: 56,
+    chapterArcClockLimitSec: 94,
     modifiers: {
       extraHalfWidthM: 1.0,
       pitchScale: 1.02,
@@ -423,6 +532,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'icy-black',
     allowedStageIds: ['granite-gorge', 'icy-black', 'blizzard-ridge'],
     clockLimitSec: 66,
+    chapterArcClockLimitSec: 114,
     modifiers: {
       extraHalfWidthM: 0.6,
       pitchScale: 1.05,
@@ -440,6 +550,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'icy-black',
     allowedStageIds: ['granite-gorge', 'icy-black', 'blizzard-ridge'],
     clockLimitSec: 60,
+    chapterArcClockLimitSec: 114,
     modifiers: {
       extraHalfWidthM: 0.3,
       pitchScale: 1.08,
@@ -458,6 +569,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'icy-black',
     allowedStageIds: ['granite-gorge', 'icy-black', 'blizzard-ridge'],
     clockLimitSec: 56,
+    chapterArcClockLimitSec: 116,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.10,
@@ -475,6 +587,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'blizzard-ridge',
     allowedStageIds: ['icy-black', 'blizzard-ridge'],
     clockLimitSec: 66,
+    chapterArcClockLimitSec: 136,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.13,
@@ -492,6 +605,84 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'blizzard-ridge',
     allowedStageIds: ['icy-black', 'blizzard-ridge'],
     clockLimitSec: 60,
+    chapterArcClockLimitSec: 138,
+    beats: [
+      {
+        depth: 1,
+        role: 'ki',
+        label: 'Ki: Summit Ridge Launch',
+        preferredStageId: 'blizzard-ridge',
+        preferredMacroFeature: 'islandDivider',
+        preferredSetpiece: 'forest_slalom_weave',
+        pitchScaleMult: 0.95,
+        obstacleSpacingMult: 1.18,
+        presentDensityMult: 1.15,
+      },
+      {
+        depth: 2,
+        role: 'sho',
+        label: 'Shō: Glacial Banked S-Carve',
+        preferredStageId: 'icy-black',
+        preferredMacroFeature: 'sideSpur',
+        preferredSpurTheme: 'treeHalfpipe',
+        preferredSetpiece: 'berm_apex_ribbon',
+        forceBankedBerm: true,
+        pitchScaleMult: 1.0,
+        obstacleSpacingMult: 1.1,
+        presentDensityMult: 1.2,
+      },
+      {
+        depth: 3,
+        role: 'sho',
+        label: 'Shō: Ridge Kicker Escalation',
+        preferredStageId: 'blizzard-ridge',
+        preferredMacroFeature: 'none',
+        preferredSetpiece: 'slalom_kicker_combo',
+        forceBankedBerm: true,
+        pitchScaleMult: 1.02,
+        obstacleSpacingMult: 1.08,
+        rampChanceMult: 1.45,
+        presentDensityMult: 1.25,
+      },
+      {
+        depth: 4,
+        role: 'ten',
+        label: 'Ten: Abyss Bridge Confrontation',
+        preferredStageId: 'icy-black',
+        preferredMacroFeature: 'crevasse',
+        preferredCrevasseCrossing: 'bridge',
+        preferredSetpiece: 'crevasse_vista_sprint',
+        pitchScaleMult: 1.03,
+        obstacleSpacingMult: 1.12,
+        presentDensityMult: 1.3,
+      },
+      {
+        depth: 5,
+        role: 'ten',
+        label: 'Ten: Twin-Line Finale Gauntlet',
+        preferredStageId: 'blizzard-ridge',
+        preferredMacroFeature: 'sideSpur',
+        preferredSpurTheme: 'powderGully',
+        preferredSetpiece: 'twin_lane_cabin',
+        pitchScaleMult: 1.0,
+        obstacleSpacingMult: 1.1,
+        presentDensityMult: 1.35,
+        deliveryCadenceMult: 0.9,
+      },
+      {
+        depth: 6,
+        role: 'ketsu',
+        label: 'Ketsu: Golden Summit Finale Sprint',
+        preferredStageId: 'icy-black',
+        preferredMacroFeature: 'none',
+        preferredSetpiece: 'slalom_kicker_combo',
+        pitchScaleMult: 0.96,
+        obstacleSpacingMult: 1.28,
+        rampChanceMult: 1.4,
+        presentDensityMult: 1.4,
+        deliveryCadenceMult: 0.88,
+      },
+    ],
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.16,

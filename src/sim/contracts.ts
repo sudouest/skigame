@@ -9,7 +9,20 @@ import {
   SNOW_BRIDGE_SUSPENSION_CAMBER_M,
   SNOW_BRIDGE_SUSPENSION_DEF_ID,
 } from '../content/hazards';
-import type { PisteSurfaceType, SurfaceType } from '../content/types';
+import type {
+  ChapterBeatSpec,
+  ForkContractKind,
+  MacroFeatureKind,
+  MicroSetpieceKind,
+  PacingExperimentMode,
+  PisteSurfaceType,
+  SurfaceType,
+} from '../content/types';
+import {
+  isPacingExperimentMode,
+  PACING_EXPERIMENT_MODES,
+  resolvePacingExperimentMode,
+} from '../content/types';
 import { clamp } from '../core/math';
 import {
   DEFAULT_SCENERY_STREAM_BUDGET_MS,
@@ -26,6 +39,16 @@ import type {
 } from './terrainContracts';
 
 export * from './terrainContracts';
+export {
+  isPacingExperimentMode,
+  PACING_EXPERIMENT_MODES,
+  resolvePacingExperimentMode,
+  type ChapterBeatSpec,
+  type ForkContractKind,
+  type MacroFeatureKind,
+  type MicroSetpieceKind,
+  type PacingExperimentMode,
+};
 export {
   DEFAULT_SCENERY_STREAM_BUDGET_MS,
   packSceneryCellKey,
@@ -880,6 +903,7 @@ export interface CampaignTreeConfig {
   readonly startStageId: string;
   readonly allowedStageIds: readonly string[];
   readonly modifiers: LevelDifficultyModifiers;
+  readonly beats?: readonly ChapterBeatSpec[];
   readonly segmentLengthRangeM?: readonly [min: number, max: number];
   readonly isFinaleLevel: boolean;
 }
@@ -1020,6 +1044,7 @@ export interface ReadonlySimState {
   readonly distanceM: number;
   readonly paused: boolean;
   readonly gameMode: GameMode;
+  readonly pacingMode: PacingExperimentMode;
   readonly gameOver: boolean;
   readonly clockEnabled: boolean;
   readonly timeRemainingSec: number;

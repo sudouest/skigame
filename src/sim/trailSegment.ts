@@ -17,7 +17,10 @@ import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
 import type { GoalGateChoice, LevelDifficultyModifiers } from '../content/campaignLevels';
 import type {
+  ChapterBeatSpec,
+  ForkContractInfo,
   LandscapeProfile,
+  MacroFeatureKind,
   PisteSurfaceType,
   SideSpurTheme,
   StageDef,
@@ -41,6 +44,11 @@ import {
   type TerrainSegmentView,
   type TrailSlotRole,
 } from './contracts';
+import type {
+  PlannedMicroSetpiece,
+  SegmentTensionEnvelope,
+  SegmentZoneBlueprint,
+} from './pacingExperiments';
 import {
   HALFPIPE_ENVELOPE_RAMP_M,
   HALFPIPE_WEAVE_HALF_PERIOD_M,
@@ -179,6 +187,10 @@ export interface TrailSegmentConfig {
   readonly hasFork: boolean;
   readonly leftStageId: string | null;
   readonly rightStageId: string | null;
+  readonly leftContract?: ForkContractInfo | null;
+  readonly rightContract?: ForkContractInfo | null;
+  readonly forkContract?: ForkContractInfo | null;
+  readonly chapterBeat?: ChapterBeatSpec | null;
   readonly isForkChild: boolean;
   readonly forkSide: 'none' | 'left' | 'center' | 'right';
   readonly seamWorldX: number;
@@ -244,6 +256,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly goalBranchChoice: GoalGateChoice | null;
   readonly branchCampaignTree: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty: boolean;
+  readonly forkContract: ForkContractInfo | null;
+  readonly chapterBeat: ChapterBeatSpec | null;
+  readonly tier1CooldownHistory: readonly MacroFeatureKind[];
   readonly skirtWidth: number;
   readonly chunkLength = DEFAULT_CHUNK_LENGTH_M;
   readonly chunkCount: number;
@@ -257,6 +272,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     obstacleFreeStartS: number;
     leftStageId: string | null;
     rightStageId: string | null;
+    leftContract?: ForkContractInfo | null;
+    rightContract?: ForkContractInfo | null;
     isForkChild: boolean;
     forkSide: 'none' | 'left' | 'center' | 'right';
     innerWallRampLength: number;
@@ -271,6 +288,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly patches: readonly SurfacePatch[];
   readonly crestBrows: readonly number[];
   maxDoublePresentPoints = 0;
+  zoneBlueprint: SegmentZoneBlueprint | null = null;
+  tensionEnvelope: SegmentTensionEnvelope | null = null;
+  appliedSetpieces: readonly PlannedMicroSetpiece[] = [];
 
   // Safe path spline LUT
   private readonly safeStep = SAFE_PATH_STEP_M;
@@ -310,6 +330,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.spurTheme = this.spine.spurTheme;
     this.goalBranchChoice = this.spine.goalBranchChoice;
     this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
+    this.forkContract = this.spine.forkContract;
+    this.chapterBeat = this.spine.chapterBeat;
+    this.tier1CooldownHistory = this.spine.tier1CooldownHistory;
     this.skirtWidth = this.spine.skirtWidth;
     this.chunkCount = Math.ceil(this.length / this.chunkLength);
     this.prevSegmentId = config.prevSegmentId;
@@ -324,6 +347,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       obstacleFreeStartS,
       leftStageId: spineFork.leftStageId,
       rightStageId: spineFork.rightStageId,
+      ...(spineFork.leftContract ? { leftContract: spineFork.leftContract } : {}),
+      ...(spineFork.rightContract ? { rightContract: spineFork.rightContract } : {}),
       isForkChild: spineFork.isForkChild,
       forkSide: spineFork.forkSide,
       innerWallRampLength: spineFork.innerWallRampLength,
@@ -564,9 +589,24 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     } else if (spineFork.hasFork && spineFork.leftStageId && spineFork.rightStageId) {
       this.spine.sampleSpineFrame(this.length, this.scratchFrameA);
       const branchHalfWidth = 0.5 * this.spine.getEndPose().halfWidth;
-      const branchDefs: ReadonlyArray<{ side: 'left' | 'right'; sign: -1 | 1; stageId: string }> = [
-        { side: 'left', sign: -1, stageId: spineFork.leftStageId },
-        { side: 'right', sign: 1, stageId: spineFork.rightStageId },
+      const branchDefs: ReadonlyArray<{
+        side: 'left' | 'right';
+        sign: -1 | 1;
+        stageId: string;
+        contract?: ForkContractInfo;
+      }> = [
+        {
+          side: 'left',
+          sign: -1,
+          stageId: spineFork.leftStageId,
+          ...(spineFork.leftContract ? { contract: spineFork.leftContract } : {}),
+        },
+        {
+          side: 'right',
+          sign: 1,
+          stageId: spineFork.rightStageId,
+          ...(spineFork.rightContract ? { contract: spineFork.rightContract } : {}),
+        },
       ];
       for (let i = 0; i < branchDefs.length; i++) {
         const branch = branchDefs[i]!;
@@ -593,6 +633,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           badgeStageId: branch.stageId,
           forkSide: branch.side,
           gateHalfWidth: branchHalfWidth,
+          ...(branch.contract ? { forkContract: branch.contract } : {}),
         });
       }
     }

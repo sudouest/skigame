@@ -549,6 +549,7 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
       allPersonas: true,
       personas: [...PERSONA_ORDER],
       endlessKm: 3,
+      pacing: 'baseline',
       jsonPath: undefined,
     });
 
@@ -561,6 +562,8 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
       '--personas',
       PERSONA_ORDER.join(','),
       '--endless-km=2.5',
+      '--pacing',
+      'chapter-arc',
       '--json',
       '.captures/out.json',
     ]);
@@ -570,6 +573,7 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
     expect(custom.seeds).toBe(2);
     expect(custom.personas).toEqual([...PERSONA_ORDER]);
     expect(custom.endlessKm).toBe(2.5);
+    expect(custom.pacing).toBe('chapter-arc');
     expect(custom.jsonPath).toBe('.captures/out.json');
   });
 
@@ -577,6 +581,7 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
     expect(() => parsePlaytestCliArgs(['--unknown'])).toThrow(/Unknown CLI option/);
     expect(() => parsePlaytestCliArgs(['--'])).toThrow(/Unknown CLI option/);
     expect(() => parsePlaytestCliArgs(['--mode', 'arcade'])).toThrow(/Invalid --mode/);
+    expect(() => parsePlaytestCliArgs(['--pacing', 'invalid'])).toThrow(/Invalid --pacing/);
     expect(() => parsePlaytestCliArgs(['--personas', 'pro'])).toThrow(/Unknown persona/);
     expect(() => parsePlaytestCliArgs(['--seeds', '0'])).toThrow(/Invalid --seeds/);
     expect(() => parsePlaytestCliArgs(['--seeds', '-2'])).toThrow(/Invalid --seeds/);
@@ -607,6 +612,7 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
           seeds: [1001],
           personas: ['expert'],
           endlessKm: 3,
+          pacing: 'baseline',
           stageOrder: [...STAGE_ORDER],
         },
         runs: [mockRun],
@@ -635,6 +641,7 @@ describe('scripts/playtestBots CLI parsing and report formatting', () => {
       const rendered = formatPlaytestReport(mockReport);
       expect(logs.join('\n')).toBe(rendered);
       expect(rendered).toContain('Campaign Chapter x Persona');
+      expect(rendered).toContain('Pacing: baseline');
       expect(rendered).toContain('Risk-vs-Safe Fork & Spur EV');
       expect(rendered).toContain('Skill Separation: PASS');
       expect(rendered).toContain('0 B delta');

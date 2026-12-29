@@ -484,6 +484,8 @@ describe('scripts/eraReport CLI parsing, formatting, JSON output, and strict gat
         `${STAGE_ORDER[0]},${STAGE_ORDER[1]}`,
         '--campaign',
         '--smoothness',
+        '--pacing',
+        'bag2zone',
         '--json',
         '.captures/era.json',
         '--strict',
@@ -496,8 +498,14 @@ describe('scripts/eraReport CLI parsing, formatting, JSON output, and strict gat
     expect(valid.stages).toEqual([STAGE_ORDER[0], STAGE_ORDER[1]]);
     expect(valid.campaign).toBe(true);
     expect(valid.smoothness).toBe(true);
+    expect(valid.pacing).toBe('bag2zone');
     expect(valid.jsonPath).toBe('.captures/era.json');
     expect(valid.strict).toBe(true);
+
+    expect(parseEraCliArgs([]).pacing).toBe('baseline');
+    expect(parseEraCliArgs(['--pacing', 'all']).pacing).toBe('all');
+    expect(parseEraCliArgs(['--pacing=chapter-arc']).pacing).toBe('chapter-arc');
+    expect(() => parseEraCliArgs(['--pacing', 'bogus'])).toThrow(/Invalid --pacing/);
 
     expect(() => parseEraCliArgs(['--seeds', '0'])).toThrow(/positive integer/);
     expect(() => parseEraCliArgs(['--seeds', '-5'])).toThrow(/positive integer/);

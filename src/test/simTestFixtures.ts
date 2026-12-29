@@ -606,6 +606,7 @@ export function createStubSimState(overrides?: StubSimStateOverrides): ReadonlyS
     distanceM: 0,
     paused: false,
     gameMode: 'endless',
+    pacingMode: 'baseline',
     gameOver: false,
     clockEnabled: false,
     timeRemainingSec: 0,

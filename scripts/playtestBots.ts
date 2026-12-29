@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+import {
+  PACING_EXPERIMENT_MODES,
+  resolvePacingExperimentMode,
+  type PacingExperimentMode,
+} from '../src/content/types.ts';
 import { parseStrictCliArgs } from './importSpriteStrip.ts';
 import type {
   ChapterPersonaSummaryRow,
@@ -28,6 +33,7 @@ export interface PlaytestCliArgs {
   readonly allPersonas: boolean;
   readonly personas: readonly PersonaId[];
   readonly endlessKm: number;
+  readonly pacing: PacingExperimentMode;
   readonly jsonPath?: string;
 }
 
@@ -38,6 +44,7 @@ const PLAYTEST_CLI_OPTIONS = {
   seeds: { type: 'string' },
   personas: { type: 'string' },
   'endless-km': { type: 'string' },
+  pacing: { type: 'string' },
   json: { type: 'string' },
 } as const;
 
@@ -59,6 +66,7 @@ Options:
   --seeds <n>                      Deterministic seeds per (chapter, persona) (default: 3)
   --personas <csv|all>             Personas to run: novice,average,expert,greedy or all (default: all)
   --endless-km <n>                 Target distance in km for endless mode (default: 3)
+  --pacing <mode>                  Pacing experiment mode: ${PACING_EXPERIMENT_MODES.join('|')} (default: baseline)
   --json <path>                    Write full structured JSON report to <path>
   -h, --help                       Show this help message
 `;
@@ -195,6 +203,17 @@ export function parsePlaytestCliArgs(argv: readonly string[]): PlaytestCliArgs {
       ? parseStrictPositiveNumber(values['endless-km'], '--endless-km')
       : 3;
 
+  let pacing: PacingExperimentMode = 'baseline';
+  if (values.pacing !== undefined) {
+    const resolved = resolvePacingExperimentMode(values.pacing);
+    if (resolved === null) {
+      throw new Error(
+        `Invalid --pacing '${values.pacing}', expected ${PACING_EXPERIMENT_MODES.join('|')}`,
+      );
+    }
+    pacing = resolved;
+  }
+
   let jsonPath: string | undefined;
   if (values.json !== undefined) {
     const trimmed = values.json.trim();
@@ -213,6 +232,7 @@ export function parsePlaytestCliArgs(argv: readonly string[]): PlaytestCliArgs {
     allPersonas,
     personas,
     endlessKm,
+    pacing,
     jsonPath,
   };
 }
@@ -346,7 +366,7 @@ export function formatPlaytestReport(report: PlaytestSuiteReport): string {
 
   out.push('=== SkiGame Tier 2 Playtest Bots Report ===');
   out.push(
-    `Mode: ${cfg.mode} | Levels: ${levelsDesc} | Seeds: ${cfg.seeds.length} (${cfg.seeds.join(',')}) | Personas: ${cfg.personas.join(',')} | Endless: ${cfg.endlessKm} km`,
+    `Mode: ${cfg.mode} | Pacing: ${cfg.pacing ?? 'baseline'} | Levels: ${levelsDesc} | Seeds: ${cfg.seeds.length} (${cfg.seeds.join(',')}) | Personas: ${cfg.personas.join(',')} | Endless: ${cfg.endlessKm} km`,
   );
   out.push(
     `Runs: ${report.runs.length} | Wall: ${(report.wallTimeMs / 1000).toFixed(2)}s | Jolt WASM: ${joltMemStr}`,
@@ -515,6 +535,7 @@ export async function runPlaytestViaViteSsr(
       seeds: args.seeds,
       personas: args.personas,
       endlessKm: args.endlessKm,
+      pacing: args.pacing,
     });
   } finally {
     if (ownsRuntime && runtime) {

@@ -2,6 +2,7 @@ import type { GoalGateChoice } from '../content/campaignLevels';
 import type { GoalStageThemeId, GoalVillageLayout } from '../content/goalVillage';
 import { DEFAULT_STAGE_ID } from '../content/stages';
 import type {
+  ForkContractInfo,
   LandmarkYawPolicy,
   LandscapeProfile,
   PisteSurfaceType,
@@ -10,7 +11,7 @@ import type {
   VisualSpec,
 } from '../content/types';
 
-export type { PisteSurfaceType, SideSpurTheme, SurfaceType };
+export type { ForkContractInfo, PisteSurfaceType, SideSpurTheme, SurfaceType };
 
 /** Minimum XZ spine query pad (`>= MACRO_WIN_OUT_M + 10`) for exact `MountainField` evaluation parity. */
 export const MACRO_SPINE_QUERY_PAD_M = 410;
@@ -174,6 +175,9 @@ export interface SpineForkMeta {
   readonly hasFork: boolean;
   readonly leftStageId: string | null;
   readonly rightStageId: string | null;
+  /** Optional left/right ForkContractInfo attached when Track B 'forks' pacing is active. */
+  readonly leftContract?: ForkContractInfo | null;
+  readonly rightContract?: ForkContractInfo | null;
   /** True when this segment starts immediately downstream of a fork seam (s = 0). */
   readonly isForkChild: boolean;
   readonly forkSide: 'none' | 'left' | 'center' | 'right';
@@ -539,6 +543,8 @@ export interface SegmentLandmarkRequirement {
   readonly forkSide?: 'left' | 'center' | 'right';
   /** Half-width in meters of the branch opening framed by this gate. */
   readonly gateHalfWidth?: number;
+  /** Optional fork contract sub-badge rendered on fork arch signs when Track B 'forks' is active. */
+  readonly forkContract?: ForkContractInfo;
   /** Optional overhead underside clearance above worldY (m) so CameraRig ducks under non-gate arches/bridges. */
   readonly overheadClearanceY?: number;
 }
@@ -568,6 +574,8 @@ export interface TerrainSegmentView {
   readonly nextCenterId: number | null;
   readonly nextRightId: number | null;
   readonly fork: SegmentForkMeta;
+  /** Optional active fork contract assigned to this segment when entered via a contracted fork. */
+  readonly forkContract?: ForkContractInfo | null;
   readonly landmarks: readonly SegmentLandmarkRequirement[];
   readonly sideSpurs?: readonly TerrainSegmentView[];
   readonly isSideSpur?: boolean;

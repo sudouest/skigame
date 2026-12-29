@@ -6,6 +6,7 @@ import {
 } from '../../../content/cameraClearance';
 import { getGoalSignDef, isGoalSignId } from '../../../content/campaignLevels';
 import { getStageDef } from '../../../content/stages';
+import type { ForkContractInfo, ForkContractKind } from '../../../sim/contracts';
 import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
 import type { GraphicsUtils } from '../graphicsUtils';
@@ -90,9 +91,14 @@ export interface TrailGateSignSpec {
   readonly stageId: string;
   readonly trailName: string;
   readonly badgeShape: TrailGateBadgeShape;
+  readonly forkContract?: ForkContractInfo;
 }
 
-export function resolveTrailGateSignSpec(stageId?: string | null): TrailGateSignSpec {
+export function resolveTrailGateSignSpec(
+  stageId?: string | null,
+  forkContract?: ForkContractInfo | null,
+): TrailGateSignSpec {
+  const contractSuffix = forkContract ? { forkContract } : {};
   if (stageId) {
     const goalDef = getGoalSignDef(stageId);
     if (goalDef) {
@@ -108,6 +114,7 @@ export function resolveTrailGateSignSpec(stageId?: string | null): TrailGateSign
         stageId: def.id,
         trailName: def.shortName,
         badgeShape: def.badge.shape,
+        ...contractSuffix,
       };
     }
   }
@@ -115,6 +122,7 @@ export function resolveTrailGateSignSpec(stageId?: string | null): TrailGateSign
     stageId: 'default',
     trailName: 'Alpine Trail',
     badgeShape: 'square',
+    ...contractSuffix,
   };
 }
 
@@ -1323,6 +1331,100 @@ function drawBadgeAndTrailTitle(
   }
 }
 
+const CONTRACT_PILL_COLORS: Readonly<
+  Record<ForkContractKind, { readonly fillTop: string; readonly fillBot: string; readonly border: string }>
+> = {
+  big_air: { fillTop: '#f59e0b', fillBot: '#b45309', border: '#fef3c7' },
+  gift_rush: { fillTop: '#dc2626', fillBot: '#991b1b', border: '#fde68a' },
+  safe_breather: { fillTop: '#16a34a', fillBot: '#14532d', border: '#dcfce7' },
+  express_cut: { fillTop: '#0ea5e9', fillBot: '#0369a1', border: '#e0f2fe' },
+};
+
+function drawForkContractSubBadge(
+  ctx: CanvasRenderingContext2D,
+  contract: ForkContractInfo,
+  centerX: number,
+  centerY: number,
+  stripW: number,
+  stripH: number,
+): void {
+  const colors = CONTRACT_PILL_COLORS[contract.kind];
+  const left = centerX - stripW * 0.5;
+  const top = centerY - stripH * 0.5;
+  const rad = stripH * 0.44;
+
+  ctx.save();
+  // Dark recessed backing bar so the contract badge reads cleanly over walnut grain
+  ctx.fillStyle = 'rgba(20, 8, 2, 0.78)';
+  drawRoundedRectPath(ctx, left, top, stripW, stripH, rad);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(235, 202, 128, 0.72)';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  // Left color-coded headline pill ('BIG AIR' | '2× GIFTS' | 'BREATHER' | 'EXPRESS')
+  const pillPad = 5;
+  const pillW = Math.round(stripW * 0.36);
+  const pillH = stripH - pillPad * 2;
+  const pillX = left + pillPad;
+  const pillY = top + pillPad;
+  const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX, pillY + pillH);
+  pillGrad.addColorStop(0, colors.fillTop);
+  pillGrad.addColorStop(1, colors.fillBot);
+  ctx.fillStyle = pillGrad;
+  drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, pillH * 0.42);
+  ctx.fill();
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  const labelFontPx = Math.max(22, Math.round(pillH * 0.54));
+  ctx.font = `800 ${labelFontPx}px ${SIGN_FONT_FAMILY}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#1a0a02';
+  ctx.fillText(contract.label, pillX + pillW * 0.5, centerY + 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(contract.label, pillX + pillW * 0.5, centerY);
+
+  // Right side: 3 pip groups (SPD, CRV, AIR) — 3 pips each
+  const pipGroups: ReadonlyArray<{ readonly tag: string; readonly count: 1 | 2 | 3 }> = [
+    { tag: 'SPD', count: contract.steepnessPip },
+    { tag: 'CRV', count: contract.curvesPip },
+    { tag: 'AIR', count: contract.stuntsPip },
+  ];
+  const pipsAreaLeft = pillX + pillW + 18;
+  const pipsAreaW = left + stripW - pillPad - pipsAreaLeft;
+  const colW = pipsAreaW / pipGroups.length;
+  const tagFontPx = Math.max(18, Math.round(pillH * 0.38));
+  const pipR = Math.max(6.5, pillH * 0.145);
+
+  for (let g = 0; g < pipGroups.length; g++) {
+    const grp = pipGroups[g]!;
+    const colStart = pipsAreaLeft + g * colW;
+    ctx.font = `800 ${tagFontPx}px ${SIGN_FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f3d9a4';
+    ctx.fillText(grp.tag, colStart + 4, centerY);
+
+    const pipStartX = colStart + Math.round(colW * 0.44);
+    const pipStep = pipR * 2.55;
+    for (let p = 0; p < 3; p++) {
+      const px = pipStartX + p * pipStep;
+      const active = p < grp.count;
+      ctx.beginPath();
+      ctx.arc(px, centerY, pipR, 0, Math.PI * 2);
+      ctx.fillStyle = active ? '#fbbf24' : 'rgba(255, 255, 255, 0.2)';
+      ctx.fill();
+      ctx.strokeStyle = active ? '#fef3c7' : 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 /**
  * Paints both the mounted arched signboard face and the suspended scalloped hanging signboard
  * face (plus matching walnut back/edge texture) onto a shared 1024x1024 Canvas2D sheet for a trail.
@@ -1342,23 +1444,47 @@ export function drawTrailGateSignSheet(
   // 1. Back / side thickness wood grain band (y: 768..1024)
   drawWoodBackBand(ctx, TRAIL_GATE_SIGN_TILES.woodBack, 768, TRAIL_GATE_SIGN_TEX_SIZE, 256, 4, 6, '#240f04');
 
+  const contract = spec.forkContract;
+
   // 2. Mounted arched-crest signboard face
   {
     const t = TRAIL_GATE_SIGN_TILES.mountedFace;
     const outerPts = contourUVToPixels(MOUNTED_CONTOUR_UV, t);
     drawWoodPlaqueBackdrop(ctx, t, outerPts, 17);
     drawMountedArchScrollwork(ctx, t);
-    drawBadgeAndTrailTitle(
-      ctx,
-      spec,
-      t.px + t.pw * 0.5,
-      t.py + t.ph * 0.625,
-      890,
-      112,
-      44,
-      112,
-      true,
-    );
+    if (contract) {
+      drawBadgeAndTrailTitle(
+        ctx,
+        spec,
+        t.px + t.pw * 0.5,
+        t.py + t.ph * 0.49,
+        870,
+        90,
+        40,
+        90,
+        true,
+      );
+      drawForkContractSubBadge(
+        ctx,
+        contract,
+        t.px + t.pw * 0.5,
+        t.py + t.ph * 0.79,
+        820,
+        66,
+      );
+    } else {
+      drawBadgeAndTrailTitle(
+        ctx,
+        spec,
+        t.px + t.pw * 0.5,
+        t.py + t.ph * 0.625,
+        890,
+        112,
+        44,
+        112,
+        true,
+      );
+    }
   }
 
   // 3. Hanging scalloped signboard face
@@ -1367,17 +1493,39 @@ export function drawTrailGateSignSheet(
     const outerPts = contourUVToPixels(HANGING_CONTOUR_UV, t);
     drawWoodPlaqueBackdrop(ctx, t, outerPts, 15);
     drawHangingEarFlourishes(ctx, t);
-    drawBadgeAndTrailTitle(
-      ctx,
-      spec,
-      t.px + t.pw * 0.5,
-      t.py + t.ph * 0.51,
-      830,
-      104,
-      42,
-      104,
-      false,
-    );
+    if (contract) {
+      drawBadgeAndTrailTitle(
+        ctx,
+        spec,
+        t.px + t.pw * 0.5,
+        t.py + t.ph * 0.35,
+        810,
+        78,
+        36,
+        78,
+        false,
+      );
+      drawForkContractSubBadge(
+        ctx,
+        contract,
+        t.px + t.pw * 0.5,
+        t.py + t.ph * 0.74,
+        780,
+        62,
+      );
+    } else {
+      drawBadgeAndTrailTitle(
+        ctx,
+        spec,
+        t.px + t.pw * 0.5,
+        t.py + t.ph * 0.51,
+        830,
+        104,
+        42,
+        104,
+        false,
+      );
+    }
   }
 
   ctx.restore();
@@ -1526,34 +1674,35 @@ export function createTrailGateAssets(
 
   const signRepaintQueue = createWebFontSignRepaintQueue(atlasTexture);
 
-  const createSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
+  const createSignMaterial = (spec: TrailGateSignSpec, cacheKey: string): THREE.MeshBasicMaterial => {
     const tex = createGateSignTexture(
       gfx,
       TRAIL_GATE_SIGN_TEX_SIZE,
       TRAIL_GATE_SIGN_TEX_SIZE,
-      `TrailGateSignTex_${spec.stageId}`,
+      `TrailGateSignTex_${cacheKey}`,
       [148, 86, 36, 255],
       (ctx) => drawTrailGateSignSheet(ctx, spec),
       signRepaintQueue,
     );
-    return createGateSignMaterial(gfx, tex, `TrailGateSignMaterial_${spec.stageId}`);
+    return createGateSignMaterial(gfx, tex, `TrailGateSignMaterial_${cacheKey}`);
   };
 
   // Lazily bake stage & goal sign canvases on first demand instead of eagerly painting 6x 1024x1024 (24 MiB) at boot (PERF-ENT-06).
   const stageSignMaterials = new Map<string, THREE.MeshBasicMaterial>();
-  const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null));
+  const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null), 'default');
 
   const getOrCreateSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
-    const cached = stageSignMaterials.get(spec.stageId);
+    const cacheKey = spec.forkContract ? `${spec.stageId}::${spec.forkContract.kind}` : spec.stageId;
+    const cached = stageSignMaterials.get(cacheKey);
     if (cached) {
       return cached;
     }
-    if (spec.stageId === 'default') {
+    if (spec.stageId === 'default' && !spec.forkContract) {
       return defaultSignMaterial;
     }
-    if (getGoalSignDef(spec.stageId) || getStageDef(spec.stageId)) {
-      const mat = createSignMaterial(spec);
-      stageSignMaterials.set(spec.stageId, mat);
+    if (getGoalSignDef(spec.stageId) || getStageDef(spec.stageId) || spec.forkContract) {
+      const mat = createSignMaterial(spec, cacheKey);
+      stageSignMaterials.set(cacheKey, mat);
       return mat;
     }
     return defaultSignMaterial;
@@ -1586,6 +1735,7 @@ export function createTrailGateObject(
     stageId?: string | null,
     gateHalfWidth?: number,
     signStyle?: TrailGateSignStyle,
+    forkContract?: ForkContractInfo | null,
   ) => void;
 } {
   const group = new THREE.Group();
@@ -1681,8 +1831,9 @@ export function createTrailGateObject(
     nextStageId?: string | null,
     gateHalfWidth?: number,
     nextSignStyle?: TrailGateSignStyle,
+    forkContract?: ForkContractInfo | null,
   ): void => {
-    const spec = resolveTrailGateSignSpec(nextStageId);
+    const spec = resolveTrailGateSignSpec(nextStageId, forkContract);
     const signMat = assets.getOrCreateSignMaterial(spec);
     if (mountedPlaque.material !== signMat) {
       gfx.assignMaterial(mountedPlaque, signMat);
@@ -1701,6 +1852,8 @@ export function createTrailGateObject(
     group.userData.trailName = spec.trailName;
     group.userData.badgeShape = spec.badgeShape;
     group.userData.signStyle = currentStyle;
+    group.userData.forkContractKind = spec.forkContract?.kind ?? null;
+    group.userData.forkContractLabel = spec.forkContract?.label ?? null;
 
     const halfSpan = computeGateHalfSpanM(gateHalfWidth);
     beamHolder.scale.set(halfSpan / TRAIL_GATE_DEFAULT_HALF_SPAN, 1, 1);
@@ -1743,6 +1896,7 @@ export function createTrailGateLandmarkDef(
             isGoalSignId(lm.badgeStageId)
               ? 'mounted'
               : resolveForkGateSignStyle(lm.segmentId, segmentSeed, lm.forkSide),
+            lm.forkContract,
           ),
       };
     },

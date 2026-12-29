@@ -32,6 +32,7 @@ interface ActiveLandmarkRecord {
   badgeStageId: string | undefined;
   forkSide: 'left' | 'center' | 'right' | undefined;
   gateHalfWidth: number | undefined;
+  forkContractKind: string | undefined;
   worldX: number;
   worldY: number;
   worldZ: number;
@@ -149,6 +150,7 @@ export class LandmarkStreamer {
         badgeStageId: undefined,
         forkSide: undefined,
         gateHalfWidth: undefined,
+        forkContractKind: undefined,
         worldX: 0,
         worldY: 0,
         worldZ: 0,
@@ -400,6 +402,7 @@ export class LandmarkStreamer {
       rec.badgeStageId !== lm.badgeStageId ||
       rec.forkSide !== lm.forkSide ||
       rec.gateHalfWidth !== lm.gateHalfWidth ||
+      rec.forkContractKind !== lm.forkContract?.kind ||
       rec.x !== lm.x;
 
     if (badgeChanged && rec.handle?.configure) {
@@ -426,6 +429,7 @@ export class LandmarkStreamer {
     rec.badgeStageId = lm.badgeStageId;
     rec.forkSide = lm.forkSide;
     rec.gateHalfWidth = lm.gateHalfWidth;
+    rec.forkContractKind = lm.forkContract?.kind;
     rec.worldX = lm.worldX;
     rec.worldY = lm.worldY;
     rec.worldZ = lm.worldZ;
@@ -451,6 +455,7 @@ export class LandmarkStreamer {
       badgeStageId: undefined,
       forkSide: undefined,
       gateHalfWidth: undefined,
+      forkContractKind: undefined,
       worldX: 0,
       worldY: 0,
       worldZ: 0,
@@ -471,6 +476,7 @@ export class LandmarkStreamer {
     rec.badgeStageId = lm.badgeStageId;
     rec.forkSide = lm.forkSide;
     rec.gateHalfWidth = lm.gateHalfWidth;
+    rec.forkContractKind = lm.forkContract?.kind;
     rec.worldX = lm.worldX;
     rec.worldY = lm.worldY;
     rec.worldZ = lm.worldZ;
@@ -539,6 +545,7 @@ export class LandmarkStreamer {
     rec.badgeStageId = lm.badgeStageId;
     rec.forkSide = lm.forkSide;
     rec.gateHalfWidth = lm.gateHalfWidth;
+    rec.forkContractKind = lm.forkContract?.kind;
     rec.worldX = lm.worldX;
     rec.worldY = lm.worldY;
     rec.worldZ = lm.worldZ;
@@ -564,6 +571,7 @@ export class LandmarkStreamer {
     rec.badgeStageId = undefined;
     rec.forkSide = undefined;
     rec.gateHalfWidth = undefined;
+    rec.forkContractKind = undefined;
     rec.visualSignature = '';
     rec.assetState = 'ready';
     this.recordPool.push(rec);

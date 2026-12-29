@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_LEVEL_COUNT, getChapterSignId } from '../../../content/campaignLevels';
 import { getAllStages } from '../../../content/stages';
+import { PACING_EXPERIMENT_MODES } from '../../../content/types';
 import { EventBus } from '../../../core/eventBus';
 import type {
   SegmentLandmarkRequirement,
@@ -1087,6 +1088,146 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
         delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
       } else {
         (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
+      }
+    }
+  });
+
+  it('paints ForkContractInfo sub-badges ONLY when present, caches distinct materials, and keeps 0 GPU leaks', () => {
+    const baselineTexts: string[] = [];
+    const baselineSpec = resolveTrailGateSignSpec('icy-black');
+    drawTrailGateSignSheet(createRecordingCanvas2DContext(baselineTexts), baselineSpec);
+    const baselineJoined = baselineTexts.join(' ');
+    expect(baselineJoined).not.toContain('BIG AIR');
+    expect(baselineJoined).not.toContain('2× GIFTS');
+    expect(baselineJoined).not.toContain('BREATHER');
+    expect(baselineJoined).not.toContain('EXPRESS');
+
+    const contracts = [
+      { kind: 'big_air' as const, label: 'BIG AIR', steepnessPip: 3 as const, curvesPip: 2 as const, stuntsPip: 3 as const },
+      { kind: 'gift_rush' as const, label: '2× GIFTS', steepnessPip: 2 as const, curvesPip: 3 as const, stuntsPip: 2 as const },
+      { kind: 'safe_breather' as const, label: 'BREATHER', steepnessPip: 1 as const, curvesPip: 1 as const, stuntsPip: 1 as const },
+      { kind: 'express_cut' as const, label: 'EXPRESS', steepnessPip: 3 as const, curvesPip: 1 as const, stuntsPip: 2 as const },
+    ];
+
+    for (const contract of contracts) {
+      const drawn: string[] = [];
+      const spec = resolveTrailGateSignSpec('icy-black', contract);
+      expect(spec.forkContract).toEqual(contract);
+      expect(() => drawTrailGateSignSheet(createRecordingCanvas2DContext(drawn), spec)).not.toThrow();
+      const joined = drawn.join(' ');
+      expect(joined).toContain(contract.label);
+      expect(joined).toContain('SPD');
+      expect(joined).toContain('CRV');
+      expect(joined).toContain('AIR');
+    }
+
+    // Verify lazy cache keying + LandmarkStreamer reconciliation + 0 GPU leaks
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const mats = createSharedToonMaterials(gfx);
+    const outlineMat = createSmoothOutlineMaterial(gfx);
+    const assets = createProceduralMeshAssets(gfx);
+    const gateAssets = createTrailGateAssets(gfx, mats);
+    const scene = new THREE.Scene();
+    const streamer = new LandmarkStreamer(gfx, mats, assets, { outlineMaterial: outlineMat });
+    scene.add(streamer.rootGroup);
+
+    try {
+      const matBase = gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black'));
+      const matBigAir = gateAssets.getOrCreateSignMaterial(
+        resolveTrailGateSignSpec('icy-black', contracts[0]),
+      );
+      const matGiftRush = gateAssets.getOrCreateSignMaterial(
+        resolveTrailGateSignSpec('icy-black', contracts[1]),
+      );
+      expect(matBigAir).not.toBe(matBase);
+      expect(matGiftRush).not.toBe(matBigAir);
+      expect(
+        gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', contracts[0])),
+      ).toBe(matBigAir);
+
+      const segWithContract = createMockGateSegment(41, 101, [
+        {
+          id: 'fork_contract_gate_L',
+          kind: 'forkArch',
+          segmentId: 41,
+          s: 128,
+          x: -7,
+          worldX: -7,
+          worldY: -30,
+          worldZ: -128,
+          yawRad: 0,
+          clearanceRadius: 4.5,
+          visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+          badgeStageId: 'icy-black',
+          forkSide: 'left',
+          gateHalfWidth: 12,
+          forkContract: contracts[0],
+        },
+      ]);
+      const tw1: TrailWindowView = createStubTrailWindow({ curr: segWithContract });
+      streamer.sync(tw1);
+      expect(streamer.activeCount).toBe(1);
+
+      // Updating the same gate landmark to a different contract swaps its sign cleanly without leaks
+      const segUpdatedContract = createMockGateSegment(41, 101, [
+        {
+          id: 'fork_contract_gate_L',
+          kind: 'forkArch',
+          segmentId: 41,
+          s: 128,
+          x: -7,
+          worldX: -7,
+          worldY: -30,
+          worldZ: -128,
+          yawRad: 0,
+          clearanceRadius: 4.5,
+          visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+          badgeStageId: 'icy-black',
+          forkSide: 'left',
+          gateHalfWidth: 12,
+          forkContract: contracts[1],
+        },
+      ]);
+      streamer.sync(createStubTrailWindow({ curr: segUpdatedContract }));
+      expect(streamer.activeCount).toBe(1);
+
+      expect(tracker.checkLeaks(20, true, scene).totalLeaks).toBe(0);
+    } finally {
+      streamer.clearAll();
+      tracker.disposeAll();
+    }
+  });
+
+  it('syncs ThreeRenderer headlessly across all 7 Track B pacing modes with 0 GPU leaks', () => {
+    for (const mode of PACING_EXPERIMENT_MODES) {
+      const sim = new SkiSimulation({
+        seed: 2026,
+        skierId: 'skier_fox',
+        gameMode: mode === 'chapter-arc' ? 'campaign' : 'endless',
+        campaignLevel: mode === 'chapter-arc' ? 6 : undefined,
+        progressiveDifficulty: mode !== 'chapter-arc',
+        pacingMode: mode,
+      });
+      const eventBus = new EventBus<SimEvents>();
+      const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });
+      try {
+        const intent = createMutablePlayerIntent();
+        intent.pushOff = true;
+        intent.pushOffPower = 0.85;
+        sim.step(1 / 60, intent);
+        intent.pushOff = false;
+        for (let t = 0; t < 30; t++) {
+          sim.savePreviousPoses();
+          sim.step(1 / 60, intent);
+          if (t % 10 === 0) {
+            renderer.sync(sim.getState(), 1.0, 1 / 60);
+          }
+        }
+        expect(renderer.runLeakCheck(20, true).totalLeaks).toBe(0);
+      } finally {
+        renderer.dispose();
+        sim.dispose();
       }
     }
   });

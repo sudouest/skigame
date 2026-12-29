@@ -10,6 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import {
+  PACING_EXPERIMENT_MODES,
+  resolvePacingExperimentMode,
+  type PacingExperimentMode,
+} from '../src/content/types.ts';
 import { parseStrictCliArgs } from './importSpriteStrip.ts';
 import type {
   CampaignLevelEraSummary,
@@ -29,6 +34,7 @@ export interface EraCliArgs {
   readonly allStages: boolean;
   readonly campaign: boolean;
   readonly smoothness: boolean;
+  readonly pacing: PacingExperimentMode;
   readonly jsonPath?: string;
   readonly strict: boolean;
 }
@@ -39,15 +45,27 @@ export interface EraMetricsModule {
   readonly runEraReport: (options: EraReportOptions) => EraReport;
   readonly runStageEra?: (
     stageId: string,
-    options: { readonly seeds: number; readonly baseSeed?: number },
+    options: {
+      readonly seeds: number;
+      readonly baseSeed?: number;
+      readonly pacing?: PacingExperimentMode;
+    },
   ) => StageEraSummary;
   readonly runCampaignLevelEra?: (
     levelDef: { readonly levelNumber: number },
-    options: { readonly seeds: number; readonly baseSeed?: number },
+    options: {
+      readonly seeds: number;
+      readonly baseSeed?: number;
+      readonly pacing?: PacingExperimentMode;
+    },
   ) => CampaignLevelEraSummary;
   readonly runDaneshSmoothness?: (
     stageId: string,
-    options: { readonly seeds: number; readonly baseSeed?: number },
+    options: {
+      readonly seeds: number;
+      readonly baseSeed?: number;
+      readonly pacing?: PacingExperimentMode;
+    },
   ) => StageSmoothnessSummary;
 }
 
@@ -74,11 +92,12 @@ const ERA_CLI_OPTIONS = {
   stages: { type: 'string' },
   campaign: { type: 'boolean' },
   smoothness: { type: 'boolean' },
+  pacing: { type: 'string' },
   json: { type: 'string' },
   strict: { type: 'boolean' },
 } as const;
 
-const ERA_VALUE_FLAGS = new Set(['--seeds', '--stages', '--json']);
+const ERA_VALUE_FLAGS = new Set(['--seeds', '--stages', '--pacing', '--json']);
 
 const ERA_USAGE_TEXT = `Usage: node scripts/eraReport.ts [options]
 
@@ -90,6 +109,7 @@ Options:
   --stages <csv|all>     Comma-separated stage IDs or 'all' (default: all)
   --campaign             Include Alpine Journey campaign chapter progression analysis
   --smoothness           Include Danesh +/-10% parameter smoothness sensitivity analysis
+  --pacing <mode>        Pacing experiment mode: ${PACING_EXPERIMENT_MODES.join('|')} (default: baseline)
   --json <path>          Write full machine-readable JSON report to <path>
   --strict               Exit non-zero if hard sightline, pinch-wall, or reachability violations occur
   -h, --help             Show this help message
@@ -151,6 +171,17 @@ export function parseEraCliArgs(
     validateStageIds(stages, validStageIds);
   }
 
+  let pacing: PacingExperimentMode = 'baseline';
+  if (values.pacing !== undefined) {
+    const resolved = resolvePacingExperimentMode(values.pacing);
+    if (resolved === null) {
+      throw new Error(
+        `Invalid --pacing value '${values.pacing}': expected ${PACING_EXPERIMENT_MODES.join('|')}`,
+      );
+    }
+    pacing = resolved;
+  }
+
   let jsonPath: string | undefined;
   if (values.json !== undefined) {
     const trimmed = values.json.trim();
@@ -167,6 +198,7 @@ export function parseEraCliArgs(
     allStages,
     campaign: Boolean(values.campaign),
     smoothness: Boolean(values.smoothness),
+    pacing,
     jsonPath,
     strict: Boolean(values.strict),
   };
@@ -542,7 +574,7 @@ export function formatEraReport(
   const sections: string[] = [];
 
   sections.push(
-    `=== SkiGame PCG ERA Report (seeds=${report.config.seeds}, stages=${report.stages.length}, elapsed=${(report.elapsedMs / 1000).toFixed(2)}s) ===`,
+    `=== SkiGame PCG ERA Report (seeds=${report.config.seeds}, stages=${report.stages.length}, pacing=${report.config.pacing ?? 'baseline'}, elapsed=${(report.elapsedMs / 1000).toFixed(2)}s) ===`,
   );
 
   sections.push('\n[1] Expressive Range — Leniency & Linearity\n' + formatStageOverviewTable(report.stages));
@@ -592,6 +624,7 @@ interface ParallelTask {
   readonly levelNumber?: number;
   readonly seeds: number;
   readonly baseSeed: number;
+  readonly pacing: PacingExperimentMode;
 }
 
 interface WorkerResponse {
@@ -611,13 +644,13 @@ parentPort.on('message', (task) => {
   try {
     let result;
     if (task.kind === 'stage') {
-      result = mod.runStageEra(task.stageId, { seeds: task.seeds, baseSeed: task.baseSeed });
+      result = mod.runStageEra(task.stageId, { seeds: task.seeds, baseSeed: task.baseSeed, pacing: task.pacing });
     } else if (task.kind === 'campaign') {
       const levelDef = levelsByNum.get(task.levelNumber);
       if (!levelDef) throw new Error('Unknown campaign level ' + task.levelNumber);
-      result = mod.runCampaignLevelEra(levelDef, { seeds: task.seeds, baseSeed: task.baseSeed });
+      result = mod.runCampaignLevelEra(levelDef, { seeds: task.seeds, baseSeed: task.baseSeed, pacing: task.pacing });
     } else if (task.kind === 'smoothness') {
-      result = mod.runDaneshSmoothness(task.stageId, { seeds: task.seeds, baseSeed: task.baseSeed });
+      result = mod.runDaneshSmoothness(task.stageId, { seeds: task.seeds, baseSeed: task.baseSeed, pacing: task.pacing });
     } else {
       throw new Error('Unknown worker task kind: ' + task.kind);
     }
@@ -769,12 +802,13 @@ async function runEraReportParallel(
     options.stages && options.stages.length > 0 ? options.stages : mod.getAvailableStageIds();
   const includeCampaign = Boolean(options.includeCampaign);
   const includeSmoothness = Boolean(options.includeSmoothness);
+  const pacing: PacingExperimentMode = options.pacing ?? 'baseline';
   const smoothnessSeeds = Math.max(1, Math.trunc(options.smoothnessSeeds ?? Math.min(seeds, 20)));
   const campaignSeeds = Math.max(1, Math.trunc(options.campaignSeeds ?? Math.min(seeds, 20)));
 
   const tasks: ParallelTask[] = [];
   for (let i = 0; i < stageIds.length; i++) {
-    tasks.push({ kind: 'stage', index: i, stageId: stageIds[i]!, seeds, baseSeed });
+    tasks.push({ kind: 'stage', index: i, stageId: stageIds[i]!, seeds, baseSeed, pacing });
   }
   const campaignLevels = includeCampaign ? (mod.getAvailableCampaignLevels?.() ?? []) : [];
   for (let i = 0; i < campaignLevels.length; i++) {
@@ -784,6 +818,7 @@ async function runEraReportParallel(
       levelNumber: campaignLevels[i]!.levelNumber,
       seeds: campaignSeeds,
       baseSeed,
+      pacing,
     });
   }
   if (includeSmoothness) {
@@ -794,6 +829,7 @@ async function runEraReportParallel(
         stageId: stageIds[i]!,
         seeds: smoothnessSeeds,
         baseSeed,
+        pacing,
       });
     }
   }
@@ -830,6 +866,7 @@ async function runEraReportParallel(
       includeSmoothness,
       smoothnessSeeds,
       campaignSeeds,
+      pacing,
     },
     stages,
     campaign,
@@ -877,6 +914,7 @@ export async function runEraCli(
       stages: args.allStages ? validStageIds : args.stages,
       includeCampaign: args.campaign,
       includeSmoothness: args.smoothness,
+      pacing: args.pacing,
     };
 
     const report =

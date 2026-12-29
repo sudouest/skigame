@@ -33,6 +33,7 @@ import { ThreeRenderer } from './render/three';
 import {
   createMutablePlayerIntent,
   type MutablePlayerIntent,
+  type PacingExperimentMode,
   type SimEventMap,
 } from './sim/contracts';
 import { JoltRuntime, type JoltModule } from './sim/physics/joltRuntime';
@@ -117,6 +118,9 @@ export function mountSkiGame(
     navigator: typeof navigator !== 'undefined' ? navigator : null,
     document: typeof document !== 'undefined' ? document : null,
   });
+  const initialQaBoot = parseQaBootParams(windowSearch);
+  const initialPacingMode: PacingExperimentMode = initialQaBoot.pacing ?? 'baseline';
+
   const sim = new SkiSimulation({
     seed: 1337,
     skierId: DEFAULT_SKIER_ID,
@@ -124,6 +128,7 @@ export function mountSkiGame(
     gameMode: 'campaign',
     campaignLevel: 1,
     progressiveDifficulty: false,
+    pacingMode: initialPacingMode,
     eventBus,
     debugDrawEnabled: false,
     blizzardEnabled: false,
@@ -644,6 +649,7 @@ export function mountSkiGame(
         gameMode: 'campaign',
         campaignLevel: 1,
         forkMode: 'normal',
+        pacingMode: 'baseline',
       });
     }, 'cover');
     const nextDevMode = resolveDevModeEnabled(
@@ -701,6 +707,27 @@ export function mountSkiGame(
                 }
                 launchQaFeature(activeFeatureId, sim.getStartStageId());
               }
+            },
+            onSelectPacingMode: (mode: PacingExperimentMode) => {
+              clearQaInspect();
+              const st = sim.getState();
+              transitionRun(() => {
+                if (st.gameMode === 'campaign' && st.campaign.active) {
+                  sim.reset(currentSeed, st.skierId, {
+                    gameMode: 'campaign',
+                    campaignLevel: st.campaign.levelNumber,
+                    pacingMode: mode,
+                  });
+                } else {
+                  sim.reset(currentSeed, st.skierId, {
+                    gameMode: st.gameMode,
+                    startStageId: sim.getStartStageId(),
+                    forkMode: sim.getForkMode(),
+                    progressiveDifficulty: sim.getProgressiveDifficulty(),
+                    pacingMode: mode,
+                  });
+                }
+              }, 'preserveStartOrPlay');
             },
             onToggleInspectMode: () => {
               setInspectMode(!qaCamera.isActive);
@@ -816,6 +843,7 @@ export function mountSkiGame(
     timeScale: 1,
     campaignLevel: sim.getCurrentCampaignLevel(),
     selectedFeatureId: activeFeatureId as QaFeaturePresetId,
+    pacingMode: sim.getPacingMode(),
     inspectModeActive: qaCamera.isActive,
   };
 
@@ -850,6 +878,7 @@ export function mountSkiGame(
       devPanelUpdateData.timeScale = loop.timeScale;
       devPanelUpdateData.campaignLevel = sim.getCurrentCampaignLevel();
       devPanelUpdateData.selectedFeatureId = activeFeatureId;
+      devPanelUpdateData.pacingMode = sim.getPacingMode();
       devPanelUpdateData.inspectModeActive = qaCamera.isActive;
       devPanel.update(devPanelUpdateData);
     }

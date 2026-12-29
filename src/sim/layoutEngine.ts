@@ -6,6 +6,7 @@ import {
   GATE_UPRIGHT_COLLIDER_SPECS,
 } from '../content/cameraClearance';
 import { GOAL_FINISH_ARCH_S, type LevelDifficultyModifiers } from '../content/campaignLevels';
+import { SKIER_FOX } from '../content/characters';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import {
@@ -35,6 +36,7 @@ import {
   type HazardDef,
   type LandmarkColliderSpec,
   type LandmarkYawPolicy,
+  type PacingExperimentMode,
   type PlacementBand,
   type RampDef,
   type StageCreatureRule,
@@ -63,8 +65,25 @@ import {
   type SpineProjectionOut,
   type SpineView,
 } from './contracts';
-import { CREVASSE_JUMP_LEAD_INSET_M } from './crevasseFissure';
+import { CREVASSE_JUMP_LEAD_INSET_M, isPointAtCrevasseCutout } from './crevasseFissure';
 import type { EntityPools } from './entityPools';
+import {
+  buildSegmentTensionEnvelope,
+  composeSegmentBudget,
+  computeSegmentZoneBlueprint,
+  estimateApproachSpeedMps,
+  getDirectorObstacleSpacingMult,
+  getZoneBlueprintObstacleSpacingMult,
+  isLethalHazardForbiddenByDirector,
+  planSegmentMicroSetpieces,
+  promotePresentDefId,
+  resolvePacingFlags,
+  validateJumpReachability,
+  type PacingExperimentFlags,
+  type PlannedMicroSetpiece,
+  type SegmentTensionEnvelope,
+  type SegmentZoneBlueprint,
+} from './pacingExperiments';
 import {
   AIR_DRAG_LINEAR,
   AIR_DRAG_QUADRATIC,
@@ -122,6 +141,8 @@ export class PacingDirector {
     segment: TrailSegment,
     outPositions: number[],
     blockedWindows?: readonly RampWindow[],
+    zoneBlueprint?: SegmentZoneBlueprint | null,
+    cadenceMult = 1.0,
   ): void {
     outPositions.length = 0;
 
@@ -131,8 +152,8 @@ export class PacingDirector {
         : 35;
 
     const [baseMin, baseMax] = segment.stage.layout.deliveryCadenceM;
-    const minCadence = Math.max(150, baseMin);
-    const maxCadence = Math.min(220, baseMax);
+    const minCadence = Math.max(135, Math.round(Math.max(150, baseMin) * cadenceMult));
+    const maxCadence = Math.min(230, Math.max(minCadence + 15, Math.round(Math.min(220, baseMax) * cadenceMult)));
 
     const segRng = this.rng.fork(`deliv_${segment.id}`);
     const minStartS = segment.fork.isForkChild ? 28 : 26;
@@ -179,6 +200,35 @@ export class PacingDirector {
       if (afterOk) return afterS;
       return null;
     };
+
+    // B1 2-Zone Transition Delivery Anchoring: place primary delivery inside [240..310 m] Transition vista
+    if (zoneBlueprint?.enabled) {
+      let lastPlacedS = -prevGap;
+      const transS = clamp(zoneBlueprint.transitionDeliveryS, minStartS, maxEndS);
+      if (transS - lastPlacedS > 225) {
+        const earlyTarget = clamp(transS - 175, minStartS + 20, transS - 120);
+        const earlyResolved = hasBlocked ? resolveUnblockedS(earlyTarget, lastPlacedS) : earlyTarget;
+        if (earlyResolved !== null && earlyResolved < transS - 95) {
+          outPositions.push(earlyResolved);
+          lastPlacedS = earlyResolved;
+        }
+      }
+      const transResolved = hasBlocked ? resolveUnblockedS(transS, lastPlacedS) : transS;
+      if (transResolved !== null && transResolved - lastPlacedS >= 85) {
+        outPositions.push(transResolved);
+        lastPlacedS = transResolved;
+      }
+      if (zoneBlueprint.tailDeliveryS !== null) {
+        const tailTarget = clamp(zoneBlueprint.tailDeliveryS, lastPlacedS + 135, maxEndS);
+        const tailResolved = hasBlocked ? resolveUnblockedS(tailTarget, lastPlacedS) : tailTarget;
+        if (tailResolved !== null && tailResolved - lastPlacedS >= 120) {
+          outPositions.push(tailResolved);
+          lastPlacedS = tailResolved;
+        }
+      }
+      this.endDeliveryGapBySegment.set(segment.id, Math.max(0, segment.length - lastPlacedS));
+      return;
+    }
 
     let lastPlacedS = -prevGap;
     let targetGap = segRng.nextRange(minCadence, maxCadence);
@@ -291,6 +341,8 @@ export class LayoutEngine {
   private readonly difficultyTuning: ProgressiveDifficultyTuning;
   private readonly gravityMps2: number;
   private readonly goldenGlowPointMultiplier: number;
+  private pacingMode: PacingExperimentMode = 'baseline';
+  private pacingFlags: PacingExperimentFlags = resolvePacingFlags('baseline');
   private rng: SeededRng;
 
   private readonly segmentOccupationGrid = new SpatialGrid<number>(12);
@@ -323,6 +375,8 @@ export class LayoutEngine {
   };
   private readonly deliverySBuffer: number[] = [];
   private readonly rampWindows: RampWindow[] = [];
+  private readonly setpieceWindows: RampWindow[] = [];
+  private readonly steepRampRanges: RampWindow[] = [];
   private readonly placedRamps: PlacedRampRecord[] = Array.from(
     { length: MAX_PLACED_RAMPS_PER_SEG },
     () => ({
@@ -352,6 +406,7 @@ export class LayoutEngine {
     difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
     gravityMps2 = SKI_FEEL_TUNING.gravityMps2,
     goldenGlowPointMultiplier = GOLDEN_GLOW_TUNING.pointMultiplier,
+    pacingMode: PacingExperimentMode = 'baseline',
   ) {
     this.rng = new SeededRng(seed);
     this.pacing = pacing ?? new PacingDirector(seed);
@@ -361,9 +416,24 @@ export class LayoutEngine {
       Number.isFinite(goldenGlowPointMultiplier) && goldenGlowPointMultiplier > 0
         ? goldenGlowPointMultiplier
         : GOLDEN_GLOW_TUNING.pointMultiplier;
+    this.pacingMode = pacingMode;
+    this.pacingFlags = resolvePacingFlags(pacingMode);
   }
 
-  reset(seed: number | string): void {
+  getPacingMode(): PacingExperimentMode {
+    return this.pacingMode;
+  }
+
+  setPacingMode(mode: PacingExperimentMode): void {
+    this.pacingMode = mode;
+    this.pacingFlags = resolvePacingFlags(mode);
+  }
+
+  reset(seed: number | string, pacingMode?: PacingExperimentMode): void {
+    if (pacingMode !== undefined) {
+      this.pacingMode = pacingMode;
+      this.pacingFlags = resolvePacingFlags(pacingMode);
+    }
     this.rng = new SeededRng(seed);
     this.pacing.reset(seed);
     this.segmentOccupationGrid.clear();
@@ -493,9 +563,14 @@ export class LayoutEngine {
     const segRng = this.rng.fork(segment.id * 97 + 13);
     this.segmentOccupationGrid.clear();
     this.rampWindows.length = 0;
+    this.setpieceWindows.length = 0;
+    this.steepRampRanges.length = 0;
     this.placedRampCount = 0;
     this.slalomClearanceCount = 0;
     this.registerGateUprightStructures(segment, pools, true);
+    segment.zoneBlueprint = null;
+    segment.tensionEnvelope = null;
+    segment.appliedSetpieces = [];
 
     let deliveryZoneCount = 0;
     let hazardCount = 0;
@@ -553,10 +628,28 @@ export class LayoutEngine {
       ? segment.fork.obstacleFreeStartS - 2
       : segment.length - 12;
 
+    const pacing = this.pacingFlags;
+    const hasContractOrBeat =
+      (pacing.forks && segment.forkContract !== null) ||
+      (pacing.chapterArc && segment.chapterBeat !== null);
+    const composedBudget = hasContractOrBeat
+      ? composeSegmentBudget(
+          pacing.forks ? segment.forkContract : null,
+          pacing.chapterArc ? segment.chapterBeat : null,
+        )
+      : null;
+    const zoneBlueprint = pacing.bag2zone ? computeSegmentZoneBlueprint(segment) : null;
+    if (zoneBlueprint !== null) {
+      segment.zoneBlueprint = zoneBlueprint;
+    }
+
+    let crevasseRange: RampWindow | null = null;
+
     // 0. Crevasse crossing: strictly either a bridge deck OR a jump ramp (never both, zero presents)
     if (segment.spine.pisteFeatureKind === 'crevasse') {
       const s0 = segment.spine.featureStartS;
       const s1 = segment.spine.featureEndS;
+      crevasseRange = { startS: s0, endS: s1 };
       const offsetX = segment.spine.featureOffsetX;
       if (segment.spine.featureCrevasseCrossing === 'bridge') {
         segment.sampleSpineFrame(s0, this.scratchFrame);
@@ -603,7 +696,17 @@ export class LayoutEngine {
           this.rampWindows.push({ startS: s0 - 18, endS: s1 + 18, deliveryPadM: 14 });
         }
       } else {
-        this.rampWindows.push({ startS: s0 - 18, endS: s1 + 22, deliveryPadM: 14 });
+        let jumpLandingEndS = s1 + 22;
+        if (pacing.setpieces) {
+          const reach = validateJumpReachability(
+            segment,
+            Math.max(12, s0 - 6),
+            Math.max(12, s1 - s0 - 4),
+            'ski_ramp_steep',
+          );
+          jumpLandingEndS = Math.max(jumpLandingEndS, s0 + reach.requiredClearanceM);
+        }
+        this.rampWindows.push({ startS: s0 - 18, endS: jumpLandingEndS, deliveryPadM: 14 });
         const steepDef = getRampDef('ski_ramp_steep');
         if (steepDef) {
           const midS = 0.5 * (s0 + s1);
@@ -687,7 +790,13 @@ export class LayoutEngine {
     }
 
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
-    this.pacing.planDeliveryPositions(segment, this.deliverySBuffer, this.rampWindows);
+    this.pacing.planDeliveryPositions(
+      segment,
+      this.deliverySBuffer,
+      this.rampWindows,
+      zoneBlueprint,
+      composedBudget ? composedBudget.deliveryCadenceMult : 1.0,
+    );
     for (let i = 0; i < this.deliverySBuffer.length; i++) {
       const s = this.deliverySBuffer[i]!;
       if (this.isInsideRampWindow(s)) continue;
@@ -700,25 +809,94 @@ export class LayoutEngine {
       }
     }
 
+    // 1b. Precompute initial B2 4-State Tension Envelope before setpieces & hazards
+    let tensionEnvelope: SegmentTensionEnvelope | null = null;
+    const directorApproachSpeedMps = pacing.director
+      ? estimateApproachSpeedMps(segment, segment.length * 0.5, SKIER_FOX).speedMps
+      : 24.0;
+    if (pacing.director) {
+      tensionEnvelope = buildSegmentTensionEnvelope({
+        segmentId: segment.id,
+        lengthM: segment.length,
+        hasFork: segment.fork.hasFork,
+        approachSpeedMps: directorApproachSpeedMps,
+        crevasseRange,
+        steepRampRanges: this.steepRampRanges,
+        deliveryPositions: this.deliverySBuffer,
+      });
+      segment.tensionEnvelope = tensionEnvelope;
+    }
+
+    // 1c. B4 Terrain-Coupled 60-120 m Micro-Setpieces (also honors B5 chapter-arc preferredSetpiece)
+    const preferredSetpiece =
+      pacing.chapterArc && segment.chapterBeat?.preferredSetpiece
+        ? segment.chapterBeat.preferredSetpiece
+        : null;
+    if (pacing.setpieces || preferredSetpiece !== null) {
+      const setpieceRng = segRng.fork('micro_setpieces');
+      const plannedSetpieces = planSegmentMicroSetpieces(
+        segment,
+        this.deliverySBuffer,
+        this.rampWindows,
+        preferredSetpiece,
+        setpieceRng,
+      );
+      segment.appliedSetpieces = plannedSetpieces;
+      const tierShift = composedBudget ? composedBudget.presentTierShift : 0;
+      for (let i = 0; i < plannedSetpieces.length; i++) {
+        const sp = plannedSetpieces[i]!;
+        const spCounts = this.placeMicroSetpiece(
+          segment,
+          sp,
+          setpieceRng,
+          pools,
+          mountainField,
+          segSpines,
+          tensionEnvelope,
+          tierShift,
+        );
+        hazardCount += spCounts.hazardCount;
+        presentCount += spCounts.presentCount;
+        rampCount += spCounts.rampCount;
+        slalomGateCount += spCounts.slalomGateCount;
+        if (sp.kind !== 'crevasse_vista_sprint') {
+          this.setpieceWindows.push({ startS: sp.startS, endS: sp.endS });
+        }
+      }
+    }
+
     // 2. Explicit Playable Ski Ramps (weighted by stage difficulty)
     const rampRules = segment.stage.layout.ramps;
     const fallbackRampDef = getRampDef('ski_ramp_standard');
+    const effectiveRampChance = composedBudget
+      ? clamp(segment.stage.terrain.rampChance * composedBudget.rampChanceMult, 0, 0.95)
+      : segment.stage.terrain.rampChance;
     if (((rampRules && rampRules.length > 0) || fallbackRampDef) && maxHazardS > minContentS + 40) {
-      const rampSlotSpan = 75;
+      const rampSlotSpan = composedBudget && composedBudget.rampChanceMult > 1.3 ? 58 : 75;
       for (let slotS = minContentS + 24; slotS < maxHazardS - 32; slotS += rampSlotSpan) {
-        if (!segRng.nextBool(segment.stage.terrain.rampChance)) continue;
+        if (!segRng.nextBool(effectiveRampChance)) continue;
         const rampVariantRng = segRng.fork(`ramp_var_${segment.id}_${Math.round(slotS)}`);
         const rampRule =
           rampRules && rampRules.length > 0
             ? this.pickWeightedRampRule(rampRules, rampVariantRng)
             : undefined;
-        const rampDef =
+        let rampDef =
           (rampRule ? getRampDef(rampRule.rampId) : undefined) ?? fallbackRampDef;
+        if (composedBudget?.preferSteepRamps && rampVariantRng.nextBool(0.65)) {
+          rampDef = getRampDef('ski_ramp_steep') ?? rampDef;
+        }
         if (!rampDef) continue;
 
         const s = clamp(slotS + segRng.nextRange(-10, 10), minContentS + 10, maxHazardS - 30);
-        const clearAfterM = rampDef.landingClearanceM ?? 28;
+        let clearAfterM = rampDef.landingClearanceM ?? 28;
+        if (pacing.setpieces) {
+          const reach = validateJumpReachability(segment, s, 0, rampDef.id);
+          if (!reach.reachableForAllSkiers) continue;
+          rampDef = getRampDef(reach.recommendedRampId) ?? rampDef;
+          clearAfterM = Math.max(clearAfterM, reach.requiredClearanceM);
+        }
         if (this.overlapsRampWindow(s - 6, s + clearAfterM + 6)) continue;
+        if (this.overlapsSetpieceWindow(s - 6, s + clearAfterM + 6)) continue;
         segment.sampleSpineFrame(s, this.scratchFrame);
         const safeX = segment.sampleSafeX(s);
         const x = clamp(
@@ -779,6 +957,9 @@ export class LayoutEngine {
             8,
           );
           this.rampWindows.push({ startS: s - 4, endS: s + clearAfterM });
+          if (rampDef.id === 'ski_ramp_steep') {
+            this.steepRampRanges.push({ startS: s, endS: s + clearAfterM });
+          }
           if (this.placedRampCount < this.placedRamps.length) {
             const rec = this.placedRamps[this.placedRampCount++]!;
             rec.posX = this.scratchPlacement.posX;
@@ -793,17 +974,35 @@ export class LayoutEngine {
       }
     }
 
+    // Refresh B2 Tension Envelope once all steep jumps are known so every steep jump receives a PeakFade cushion
+    if (pacing.director && this.steepRampRanges.length > 0) {
+      tensionEnvelope = buildSegmentTensionEnvelope({
+        segmentId: segment.id,
+        lengthM: segment.length,
+        hasFork: segment.fork.hasFork,
+        approachSpeedMps: directorApproachSpeedMps,
+        crevasseRange,
+        steepRampRanges: this.steepRampRanges,
+        deliveryPositions: this.deliverySBuffer,
+      });
+      segment.tensionEnvelope = tensionEnvelope;
+    }
+
     // 2b. Mid-trail Slalom Flag Gates (trigger 6s Golden Glow on clean passage)
     if (maxHazardS > minContentS + 32) {
-      const gateSlotSpan = 58;
+      const effectiveSlalomChance = composedBudget
+        ? clamp(segment.stage.terrain.slalomGateChance * composedBudget.slalomGateChanceMult, 0, 0.95)
+        : segment.stage.terrain.slalomGateChance;
+      const gateSlotSpan = composedBudget && composedBudget.slalomGateChanceMult > 1.3 ? 46 : 58;
       const gateHalfWidth = 3.4;
       for (let slotS = minContentS + 18; slotS < maxHazardS - 18; slotS += gateSlotSpan) {
         const forceOpening = segment.startDistanceM === 0 && slalomGateCount === 0 && slotS >= 36;
-        if (!segRng.nextBool(segment.stage.terrain.slalomGateChance) && !forceOpening) {
+        if (!segRng.nextBool(effectiveSlalomChance) && !forceOpening) {
           continue;
         }
         const s = clamp(slotS + segRng.nextRange(-8, 8), minContentS + 8, maxHazardS - 14);
         if (this.overlapsRampWindow(s - 6, s + 6)) continue;
+        if (this.overlapsSetpieceWindow(s - 4, s + 4)) continue;
         if (this.isInSpurMouthSpan(segment, s)) continue;
         if (this.overlapsDeliveryWindow(s - 12, s + 12)) continue;
 
@@ -885,7 +1084,7 @@ export class LayoutEngine {
     const diffProg = isProg
       ? clamp(segment.startDistanceM / this.difficultyTuning.obstacleRampDistanceM, 0, 1)
       : 1.0;
-    const obstacleSpacingScale =
+    const baseObstacleSpacingScale =
       overrides !== null
         ? overrides.obstacleSpacingScale
         : computeProgressiveObstacleSpacingScale(
@@ -893,6 +1092,9 @@ export class LayoutEngine {
             isProg,
             this.difficultyTuning,
           );
+    const obstacleSpacingScale = composedBudget
+      ? baseObstacleSpacingScale * composedBudget.obstacleSpacingMult
+      : baseObstacleSpacingScale;
 
     const obstacleRules = segment.stage.layout.obstacles;
     if (obstacleRules.length > 0 && maxHazardS > minContentS + 20) {
@@ -906,7 +1108,11 @@ export class LayoutEngine {
           continue;
         }
         const count = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
-        const baseSpacing = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * obstacleSpacingScale;
+        const localMult =
+          getZoneBlueprintObstacleSpacingMult(zoneBlueprint, cursorS) *
+          getDirectorObstacleSpacingMult(tensionEnvelope, cursorS);
+        const baseSpacing =
+          segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * obstacleSpacingScale * localMult;
         const placed = this.placeHazardPattern(
           segment,
           rule,
@@ -919,6 +1125,7 @@ export class LayoutEngine {
           pools,
           mountainField,
           segSpines,
+          tensionEnvelope,
         );
         hazardCount += placed;
         cursorS += Math.max(24, baseSpacing * Math.max(1, count * 0.65));
@@ -930,16 +1137,27 @@ export class LayoutEngine {
     if (presentRules.length > 0) {
       let cursorS = 24;
       const maxPresentS = segment.length - 18;
+      const densityMult = composedBudget ? composedBudget.presentDensityMult : 1.0;
+      const tierShift = composedBudget ? composedBudget.presentTierShift : 0;
       while (cursorS < maxPresentS) {
         const rule = this.pickWeightedSpawnRule(presentRules, segRng);
         if (!rule) break;
-        const presentDef = getPresentDef(rule.targetId);
+        const resolvedPresentId =
+          tierShift > 0 ? promotePresentDefId(rule.targetId, tierShift) : rule.targetId;
+        const presentDef = getPresentDef(resolvedPresentId);
         if (!presentDef) {
           cursorS += 28;
           continue;
         }
-        const count = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
-        const stepS = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]);
+        const rawCount = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
+        const count =
+          densityMult !== 1.0
+            ? clamp(Math.round(rawCount * Math.sqrt(densityMult)), 1, 9)
+            : rawCount;
+        const stepS =
+          densityMult > 1.0
+            ? Math.max(6.5, segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) / Math.sqrt(densityMult))
+            : segRng.nextRange(rule.spacingM[0], rule.spacingM[1]);
         const laneDir = segRng.nextBool(0.5) ? 1 : -1;
 
         for (let i = 0; i < count; i++) {
@@ -981,11 +1199,14 @@ export class LayoutEngine {
             presentCount++;
           }
         }
-        cursorS += count * stepS + segRng.nextRange(28, 46);
+        const rawGap = segRng.nextRange(28, 46);
+        cursorS +=
+          count * stepS + (densityMult !== 1.0 ? clamp(rawGap / densityMult, 12, 68) : rawGap);
       }
     }
 
     // 4B. Floating Aerial Present Arcs along ballistic kicker trajectories
+    const aerialTierShift = composedBudget ? composedBudget.presentTierShift : 0;
     for (let i = 0; i < this.placedRampCount; i++) {
       presentCount += this.placeRampAerialPresents(
         segment,
@@ -993,6 +1214,7 @@ export class LayoutEngine {
         segRng,
         pools,
         mountainField,
+        aerialTierShift,
       );
     }
 
@@ -1015,7 +1237,12 @@ export class LayoutEngine {
         while (cursorS < maxHazardS - 18 && placedForSeg < maxSegCreatures) {
           const s = clamp(cursorS, minContentS + 30, maxHazardS - 14);
           const absDist = segment.startDistanceM + s;
-          if ((!isProg || overrides !== null || absDist >= 650) && !this.isInsideRampWindow(s)) {
+          if (
+            (!isProg || overrides !== null || absDist >= 650) &&
+            !this.isInsideRampWindow(s) &&
+            !this.isInsideSetpieceWindow(s) &&
+            !isLethalHazardForbiddenByDirector(tensionEnvelope, s)
+          ) {
             segment.sampleSpineFrame(s, this.scratchFrame);
             const hw = this.scratchFrame.halfWidth;
             const side = segRng.nextBool(0.5) ? 1 : -1;
@@ -1476,8 +1703,13 @@ export class LayoutEngine {
           this.scratchFrame.halfWidth - 2.0,
         );
         this.samplePlacementSurface(spur, gs, xLat, mountainField, true, segSpines);
+        const baseDefId = POWDER_GULLY_GIFT_ORDER[ribbonIdx % POWDER_GULLY_GIFT_ORDER.length]!;
+        const giftDefId =
+          this.pacingFlags.forks || this.pacingFlags.bag2zone
+            ? promotePresentDefId(baseDefId, 1)
+            : baseDefId;
         const pIdx = pools.presents.add(
-          POWDER_GULLY_GIFT_ORDER[ribbonIdx % POWDER_GULLY_GIFT_ORDER.length]!,
+          giftDefId,
           spur.id,
           this.scratchPlacement.posX,
           this.scratchPlacement.posY,
@@ -1634,7 +1866,11 @@ export class LayoutEngine {
           wallSign *
           (framing.floorHalfW + framing.wallRun * (0.22 + 0.48 * Math.sin(Math.PI * u)));
         this.samplePlacementSurface(segment, sGift, xGift, mountainField, true, segSpines);
-        const presentId = k === 1 ? 'gift_classic' : 'gift_uncommon';
+        const basePresentId = k === 1 ? 'gift_classic' : 'gift_uncommon';
+        const presentId =
+          segment.isSideSpur && (this.pacingFlags.forks || this.pacingFlags.bag2zone)
+            ? promotePresentDefId(basePresentId, 1)
+            : basePresentId;
         const pIdx = pools.presents.add(
           presentId,
           segment.id,
@@ -2062,6 +2298,7 @@ export class LayoutEngine {
     pools: EntityPools,
     mountainField: MountainFieldView | undefined,
     candidateSpines?: readonly SpineView[],
+    tensionEnvelope?: SegmentTensionEnvelope | null,
   ): number {
     let placed = 0;
     const baseSide = rng.nextBool(0.5) ? 1 : -1;
@@ -2069,7 +2306,12 @@ export class LayoutEngine {
     for (let i = 0; i < count; i++) {
       const s = startS + i * (rule.pattern === 'gate' ? spacing * 0.4 : spacing * 0.65);
       if (s >= maxS) break;
-      if (this.isInsideRampWindow(s) || (hazardDef.lethal && segment.isNearCrestPocket(s))) {
+      if (
+        this.isInsideRampWindow(s) ||
+        this.isInsideSetpieceWindow(s) ||
+        (hazardDef.lethal &&
+          (segment.isNearCrestPocket(s) || isLethalHazardForbiddenByDirector(tensionEnvelope, s)))
+      ) {
         continue;
       }
 
@@ -2205,9 +2447,10 @@ export class LayoutEngine {
     rng: SeededRng,
     pools: EntityPools,
     mountainField: MountainFieldView | undefined,
+    tierShift = 0,
   ): number {
     try {
-      return this.placeRampAerialPresentsInner(segment, ramp, rng, pools, mountainField);
+      return this.placeRampAerialPresentsInner(segment, ramp, rng, pools, mountainField, tierShift);
     } finally {
       this.rampSpinesScratch.length = 0;
     }
@@ -2219,6 +2462,7 @@ export class LayoutEngine {
     rng: SeededRng,
     pools: EntityPools,
     mountainField: MountainFieldView | undefined,
+    tierShift = 0,
   ): number {
     const rampDef = ramp.rampDef;
     if (!rampDef) return 0;
@@ -2364,8 +2608,9 @@ export class LayoutEngine {
         nz = m.normalZ;
       }
 
+      const aerialDefId = tierShift > 0 ? promotePresentDefId(tiers[i]!, tierShift) : tiers[i]!;
       const addedIdx = pools.presents.add(
-        tiers[i]!,
+        aerialDefId,
         segment.id,
         px,
         presentY,
@@ -2462,6 +2707,311 @@ export class LayoutEngine {
       ) {
         return true;
       }
+    }
+    return false;
+  }
+
+  private placeMicroSetpiece(
+    segment: TrailSegment,
+    setpiece: PlannedMicroSetpiece,
+    rng: SeededRng,
+    pools: EntityPools,
+    mountainField: MountainFieldView | undefined,
+    candidateSpines: readonly SpineView[] | undefined,
+    tensionEnvelope: SegmentTensionEnvelope | null,
+    tierShift: number,
+  ): { hazardCount: number; presentCount: number; rampCount: number; slalomGateCount: number } {
+    let hazardCount = 0;
+    let presentCount = 0;
+    let rampCount = 0;
+    let slalomGateCount = 0;
+    const gateHalfWidth = 3.4;
+
+    const tryAddGift = (s: number, x: number, baseId: string): boolean => {
+      if (s <= 18 || s >= segment.length - 16) return false;
+      if (this.overlapsRampWindow(s - 3, s + 3)) return false;
+      segment.sampleSpineFrame(s, this.scratchFrame);
+      const hw = this.scratchFrame.halfWidth;
+      const divHw = this.scratchFrame.dividerHalfWidth;
+      const clampedX = clamp(x, -(hw - 2.0), hw - 2.0);
+      if (divHw > 0.1 && Math.abs(clampedX) < divHw + 1.5) return false;
+      if (segment.spine.hasActiveBermAt(s, clampedX, this.scratchFrame.curvature, hw)) return false;
+      const wx = this.scratchFrame.posX + clampedX * this.scratchFrame.rightX;
+      const wz = this.scratchFrame.posZ + clampedX * this.scratchFrame.rightZ;
+      if (
+        segment.crevasseCutout !== undefined &&
+        isPointAtCrevasseCutout(segment.crevasseCutout, wx, wz)
+      ) {
+        return false;
+      }
+      if (this.segmentOccupationGrid.hasOverlap(wx, wz, 3.0)) return false;
+      this.samplePlacementSurface(segment, s, clampedX, mountainField, true, candidateSpines);
+      const defId = tierShift > 0 ? promotePresentDefId(baseId, tierShift) : baseId;
+      const idx = pools.presents.add(
+        defId,
+        segment.id,
+        this.scratchPlacement.posX,
+        this.scratchPlacement.posY,
+        this.scratchPlacement.posZ,
+        rng.nextRange(0, Math.PI * 2),
+        this.scratchPlacement.normalX,
+        this.scratchPlacement.normalY,
+        this.scratchPlacement.normalZ,
+      );
+      if (idx >= 0) {
+        presentCount++;
+        return true;
+      }
+      return false;
+    };
+
+    const tryAddGate = (s: number, x: number, colorCode: number): boolean => {
+      if (s <= 24 || s >= segment.length - 28) return false;
+      if (this.isInSpurMouthSpan(segment, s)) return false;
+      segment.sampleSpineFrame(s, this.scratchFrame);
+      const hw = this.scratchFrame.halfWidth;
+      const divHw = this.scratchFrame.dividerHalfWidth;
+      const maxCx = hw - gateHalfWidth - 1.5;
+      if (maxCx <= 0.5) return false;
+      const clampedX = clamp(x, -maxCx, maxCx);
+      if (divHw > 0.1 && Math.abs(clampedX) < divHw + gateHalfWidth + 1.0) return false;
+      if (this.slalomGateHitsBerm(segment, s, clampedX, gateHalfWidth, this.scratchFrame.curvature, hw)) {
+        return false;
+      }
+      this.samplePlacementSurface(segment, s, clampedX, mountainField, false, candidateSpines);
+      const gx = this.scratchPlacement.posX;
+      const gy = this.scratchPlacement.posY;
+      const gz = this.scratchPlacement.posZ;
+      if (this.segmentOccupationGrid.hasOverlap(gx, gz, gateHalfWidth + 1.4)) return false;
+      const idx = this.addSlalomGateWithPoleHeights(
+        segment,
+        pools,
+        s,
+        clampedX,
+        gx,
+        gy,
+        gz,
+        this.scratchFrame.yawRad,
+        gateHalfWidth,
+        colorCode,
+        0,
+        mountainField,
+        candidateSpines,
+      );
+      if (idx >= 0) {
+        const rx = this.scratchFrame.rightX;
+        const rz = this.scratchFrame.rightZ;
+        this.segmentOccupationGrid.insert(idx, gx - rx * gateHalfWidth, gz - rz * gateHalfWidth, 1.6);
+        this.segmentOccupationGrid.insert(idx, gx + rx * gateHalfWidth, gz + rz * gateHalfWidth, 1.6);
+        if (this.slalomClearanceCount < MAX_PLACED_SLALOM_PER_SEG) {
+          const c = this.slalomClearanceCount++;
+          this.slalomClearX[c] = gx;
+          this.slalomClearZ[c] = gz;
+          this.slalomClearR[c] = gateHalfWidth + 2.5;
+        }
+        slalomGateCount++;
+        return true;
+      }
+      return false;
+    };
+
+    const tryAddFramingPine = (s: number, sideSign: 1 | -1): boolean => {
+      const pineDef = getHazardDef('pine_tree');
+      if (!pineDef) return false;
+      if (
+        segment.isNearCrestPocket(s) ||
+        segment.isNearCrestPocket(Math.max(0, s - 14)) ||
+        isLethalHazardForbiddenByDirector(tensionEnvelope, s)
+      ) {
+        return false;
+      }
+      segment.sampleSpineFrame(s, this.scratchFrame);
+      const hw = this.scratchFrame.halfWidth;
+      const divHw = this.scratchFrame.dividerHalfWidth;
+      const safeX = segment.sampleSafeX(s);
+      const minClear = Math.max(4.4, 2.6 + pineDef.collider.radius + 1.1);
+      const x = safeX + sideSign * minClear;
+      if (Math.abs(x) > hw - 1.2) return false;
+      if (divHw > 0.1 && Math.abs(x) < divHw + 1.5) return false;
+      if (segment.spine.hasActiveBermAt(s, x, this.scratchFrame.curvature, hw)) return false;
+      if (this.isInsideSpurMouth(segment, s, x, hw)) return false;
+      const wx = this.scratchFrame.posX + x * this.scratchFrame.rightX;
+      const wz = this.scratchFrame.posZ + x * this.scratchFrame.rightZ;
+      if (
+        this.segmentOccupationGrid.hasOverlap(wx, wz, pineDef.collider.radius + 2.6) ||
+        this.isInsideSlalomClearance(wx, wz, pineDef.collider.radius + 1.8) ||
+        this.overlapsAttachedSideSpur(segment, wx, wz, x * x, pineDef.collider.radius + 2.4)
+      ) {
+        return false;
+      }
+      this.samplePlacementSurface(segment, s, x, mountainField, true, candidateSpines);
+      const scale =
+        pineDef.visual.kind === 'procedural' && pineDef.visual.scale !== undefined
+          ? pineDef.visual.scale
+          : 1.0;
+      const idx = pools.hazards.add(
+        pineDef.id,
+        segment.id,
+        this.scratchPlacement.posX,
+        this.scratchPlacement.posY,
+        this.scratchPlacement.posZ,
+        this.scratchPlacement.normalX,
+        this.scratchPlacement.normalY,
+        this.scratchPlacement.normalZ,
+        rng.nextRange(0, Math.PI * 2),
+        scale * rng.nextRange(0.94, 1.06),
+        pineDef.collider.radius,
+        pineDef.collider.height,
+        pineDef.lethal,
+      );
+      if (idx >= 0) {
+        this.segmentOccupationGrid.insert(idx, wx, wz, pineDef.collider.radius + 1.8);
+        hazardCount++;
+        return true;
+      }
+      return false;
+    };
+
+    if (setpiece.kind === 'berm_apex_ribbon') {
+      const apexS = setpiece.anchorS;
+      tryAddGate(apexS - 26, segment.sampleSafeX(apexS - 26), 0);
+      const ribbonTiers = ['gift_uncommon', 'gift_classic', 'gift_rare', 'gift_classic', 'gift_uncommon'] as const;
+      for (let i = 0; i < ribbonTiers.length; i++) {
+        const gs = apexS - 16 + i * 9;
+        const arcPush = Math.sin((i / (ribbonTiers.length - 1)) * Math.PI) * 1.8 * setpiece.directionSign;
+        tryAddGift(gs, segment.sampleSafeX(gs) + arcPush, ribbonTiers[i]!);
+      }
+      tryAddFramingPine(apexS - 8, -setpiece.directionSign as 1 | -1);
+      tryAddFramingPine(apexS + 20, -setpiece.directionSign as 1 | -1);
+    } else if (setpiece.kind === 'slalom_kicker_combo') {
+      const kickerS = setpiece.anchorS;
+      tryAddGate(kickerS - 40, segment.sampleSafeX(kickerS - 40) - 0.8 * setpiece.directionSign, 0);
+      tryAddGate(kickerS - 18, segment.sampleSafeX(kickerS - 18), 1);
+      const rampDef = getRampDef(setpiece.recommendedRampId) ?? getRampDef('ski_ramp_standard');
+      if (rampDef && !this.overlapsRampWindow(kickerS - 4, kickerS + setpiece.requiredLandingClearanceM)) {
+        segment.sampleSpineFrame(kickerS, this.scratchFrame);
+        const safeX = segment.sampleSafeX(kickerS);
+        const hw = this.scratchFrame.halfWidth;
+        const rx = clamp(safeX, -(hw - 3.5), hw - 3.5);
+        if (
+          Math.abs(rx) >= this.scratchFrame.dividerHalfWidth + 2.5 &&
+          !segment.spine.hasActiveBermAt(kickerS, rx, this.scratchFrame.curvature, hw) &&
+          !this.isInsideSpurMouth(segment, kickerS, rx, hw) &&
+          !segment.isNearCrestPocket(kickerS)
+        ) {
+          this.samplePlacementSurface(segment, kickerS, rx, mountainField, false, candidateSpines);
+          if (
+            !this.segmentOccupationGrid.hasOverlap(
+              this.scratchPlacement.posX,
+              this.scratchPlacement.posZ,
+              9,
+            ) &&
+            !this.overlapsAttachedSideSpur(
+              segment,
+              this.scratchPlacement.posX,
+              this.scratchPlacement.posZ,
+              rx * rx,
+              rampDef.width * 0.5 + 2.0,
+            )
+          ) {
+            const idx = pools.ramps.add(
+              rampDef.id,
+              segment.id,
+              this.scratchPlacement.posX,
+              this.scratchPlacement.posY,
+              this.scratchPlacement.posZ,
+              this.scratchFrame.yawRad,
+              this.scratchFrame.pitchRad,
+              rampDef.width,
+              rampDef.length,
+              rampDef.height,
+              rampDef.lipPitchBoostDeg,
+            );
+            if (idx >= 0) {
+              this.segmentOccupationGrid.insert(
+                idx,
+                this.scratchPlacement.posX,
+                this.scratchPlacement.posZ,
+                8,
+              );
+              const clearAfter = Math.max(
+                rampDef.landingClearanceM ?? 28,
+                setpiece.requiredLandingClearanceM,
+              );
+              this.rampWindows.push({ startS: kickerS - 4, endS: kickerS + clearAfter });
+              if (rampDef.id === 'ski_ramp_steep') {
+                this.steepRampRanges.push({ startS: kickerS, endS: kickerS + clearAfter });
+              }
+              if (this.placedRampCount < this.placedRamps.length) {
+                const rec = this.placedRamps[this.placedRampCount++]!;
+                rec.posX = this.scratchPlacement.posX;
+                rec.posY = this.scratchPlacement.posY;
+                rec.posZ = this.scratchPlacement.posZ;
+                rec.yawRad = this.scratchFrame.yawRad;
+                rec.pitchRad = this.scratchFrame.pitchRad;
+                rec.rampDef = rampDef;
+              }
+              rampCount++;
+            }
+          }
+        }
+      }
+    } else if (setpiece.kind === 'crevasse_vista_sprint') {
+      if (segment.spine.pisteFeatureKind === 'crevasse') {
+        const s0 = segment.spine.featureStartS;
+        const alignX = segment.spine.featureOffsetX;
+        tryAddGate(s0 - 40, alignX, 0);
+        tryAddGift(s0 - 30, alignX, 'gift_uncommon');
+        tryAddGift(s0 - 21, alignX, 'gift_classic');
+        tryAddGift(s0 - 12, alignX, 'gift_rare');
+      } else {
+        const midS = setpiece.anchorS;
+        tryAddGate(midS - 28, segment.sampleSafeX(midS - 28), 0);
+        tryAddGate(midS + 14, segment.sampleSafeX(midS + 14), 1);
+        for (let i = 0; i < 4; i++) {
+          const gs = midS - 18 + i * 11;
+          tryAddGift(gs, segment.sampleSafeX(gs), i === 2 ? 'gift_rare' : 'gift_classic');
+        }
+      }
+    } else if (setpiece.kind === 'twin_lane_cabin') {
+      const delivS = setpiece.anchorS;
+      const bonusDir = setpiece.directionSign;
+      tryAddGate(delivS - 46, segment.sampleSafeX(delivS - 46) + bonusDir * 2.4, 0);
+      for (let i = 0; i < 3; i++) {
+        const gs = delivS - 52 + i * 14;
+        const safeX = segment.sampleSafeX(gs);
+        tryAddGift(gs, safeX, i === 1 ? 'gift_uncommon' : 'gift_common');
+        tryAddGift(gs, safeX + bonusDir * 3.8, i === 1 ? 'gift_rare' : 'gift_classic');
+      }
+    } else {
+      // 'forest_slalom_weave'
+      const baseS = setpiece.startS + 14;
+      for (let i = 0; i < 3; i++) {
+        const gs = baseS + i * 28;
+        const side: 1 | -1 = (i & 1) === 0 ? setpiece.directionSign : (-setpiece.directionSign as 1 | -1);
+        const safeX = segment.sampleSafeX(gs);
+        tryAddGate(gs, safeX + side * 1.1, i & 1);
+        tryAddGift(gs + 14, segment.sampleSafeX(gs + 14) - side * 1.2, i === 1 ? 'gift_rare' : 'gift_classic');
+        tryAddFramingPine(gs + 6, side);
+        tryAddFramingPine(gs + 6, -side as 1 | -1);
+      }
+    }
+
+    return { hazardCount, presentCount, rampCount, slalomGateCount };
+  }
+
+  private overlapsSetpieceWindow(startS: number, endS: number): boolean {
+    for (let i = 0; i < this.setpieceWindows.length; i++) {
+      const sw = this.setpieceWindows[i]!;
+      if (sw.startS <= endS && sw.endS >= startS) return true;
+    }
+    return false;
+  }
+
+  private isInsideSetpieceWindow(s: number): boolean {
+    for (let i = 0; i < this.setpieceWindows.length; i++) {
+      const sw = this.setpieceWindows[i]!;
+      if (s >= sw.startS && s <= sw.endS) return true;
     }
     return false;
   }

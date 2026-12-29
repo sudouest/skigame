@@ -14,9 +14,12 @@ import {
 } from '../content/gameplayTuning';
 import { sanitizeUnitProbability } from '../content/stages';
 import type {
+  ChapterBeatSpec,
   CrevasseBridgeStyle,
   CrevasseCrossingKind,
+  ForkContractInfo,
   LandscapeProfile,
+  MacroFeatureKind,
   PisteSurfaceType,
   SideLandscapeSpec,
   SideSpurTheme,
@@ -42,6 +45,7 @@ import {
   rebaseCrevasseCutout,
   type MutableCrevasseCutout,
 } from './crevasseFissure';
+import { composeSegmentBudget, pushTier1Cooldown } from './pacingExperiments';
 
 export const POLYLINE_SPACING_M = 3.0;
 export const SPINE_LUT_STEP_M = 1.0;
@@ -1693,6 +1697,11 @@ export interface TrailSpineConfig {
   readonly hasFork: boolean;
   readonly leftStageId: string | null;
   readonly rightStageId: string | null;
+  readonly leftContract?: ForkContractInfo | null;
+  readonly rightContract?: ForkContractInfo | null;
+  readonly forkContract?: ForkContractInfo | null;
+  readonly chapterBeat?: ChapterBeatSpec | null;
+  readonly parentTier1History?: readonly MacroFeatureKind[];
   readonly isForkChild: boolean;
   readonly forkSide: 'none' | 'left' | 'center' | 'right';
   readonly seamWorldX: number;
@@ -1800,6 +1809,9 @@ export class TrailSpine implements SpineView {
   readonly branchCampaignTree: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty: boolean;
   readonly difficultyOverrides: LevelDifficultyModifiers | null;
+  readonly forkContract: ForkContractInfo | null;
+  readonly chapterBeat: ChapterBeatSpec | null;
+  readonly tier1CooldownHistory: readonly MacroFeatureKind[];
   readonly maxHalfWidth: number;
   readonly maxHalfWidthSlope: number;
   readonly skirtWidth: number;
@@ -1809,6 +1821,8 @@ export class TrailSpine implements SpineView {
     hasFork: boolean;
     leftStageId: string | null;
     rightStageId: string | null;
+    leftContract?: ForkContractInfo | null;
+    rightContract?: ForkContractInfo | null;
     isForkChild: boolean;
     forkSide: 'none' | 'left' | 'center' | 'right';
     innerWallRampLength: number;
@@ -1979,6 +1993,8 @@ export class TrailSpine implements SpineView {
     this.branchCampaignTree = config.branchCampaignTree ?? null;
     this.branchProgressiveDifficulty = Boolean(config.branchProgressiveDifficulty);
     this.difficultyOverrides = config.difficultyOverrides ?? null;
+    this.forkContract = config.forkContract ?? null;
+    this.chapterBeat = config.chapterBeat ?? null;
     const difficultyTuning = config.difficultyTuning ?? PROGRESSIVE_DIFFICULTY_TUNING;
     this.skirtWidth = customPoly ? customPoly.skirtWidth : config.stage.terrain.skirtWidth;
     const extraHalfWidthM = this.isGoalStage
@@ -2002,6 +2018,8 @@ export class TrailSpine implements SpineView {
       hasFork: config.hasFork,
       leftStageId: config.leftStageId,
       rightStageId: config.rightStageId,
+      ...(config.leftContract ? { leftContract: config.leftContract } : {}),
+      ...(config.rightContract ? { rightContract: config.rightContract } : {}),
       isForkChild: config.isForkChild,
       forkSide: config.forkSide,
       innerWallRampLength: config.isLevelEntry ? 30 : INNER_WALL_RAMP_LENGTH_M,
@@ -2192,6 +2210,20 @@ export class TrailSpine implements SpineView {
       this.featureBridgeStyle = 'arch';
     }
 
+    if (
+      config.parentTier1History !== undefined &&
+      !this.isGoalStage &&
+      !this.isLevelEntry &&
+      !this.isSideSpur
+    ) {
+      this.tier1CooldownHistory = pushTier1Cooldown(
+        config.parentTier1History,
+        this.getRealizedMacroFeatureKind(),
+      );
+    } else {
+      this.tier1CooldownHistory = [];
+    }
+
     let minX = config.startPosX;
     let maxX = config.startPosX;
     let minZ = config.startPosZ;
@@ -2249,6 +2281,10 @@ export class TrailSpine implements SpineView {
           : Math.max(76, this.featureStartS - 20)
         : 0;
       ctx.straightSpanEndS = useLocalStraightNotch ? this.featureEndS : 0;
+      const pacingBudget =
+        this.forkContract !== null || this.chapterBeat !== null
+          ? composeSegmentBudget(this.forkContract, this.chapterBeat)
+          : null;
       if (isStraightFeatureRoot) {
         ctx.lobeCount = 0;
       } else if (isForcedBermRoot && terrainExperiment.kind === 'bankedBerm') {
@@ -2259,8 +2295,15 @@ export class TrailSpine implements SpineView {
         ctx.lobeAmp[0] = clamp(terrainExperiment.forceCurveK!, -safeMaxK, safeMaxK);
       } else {
         const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
-        const minK = config.stage.terrain.curveStrength[0];
-        const maxK = config.stage.terrain.curveStrength[1];
+        const curveMult = pacingBudget !== null ? pacingBudget.curveStrengthMult : 1.0;
+        const minK =
+          curveMult !== 1.0
+            ? config.stage.terrain.curveStrength[0] * curveMult
+            : config.stage.terrain.curveStrength[0];
+        const maxK =
+          curveMult !== 1.0
+            ? config.stage.terrain.curveStrength[1] * curveMult
+            : config.stage.terrain.curveStrength[1];
         const startSign =
           config.forkSide === 'left' ? 1 : config.forkSide === 'right' ? -1 : rng.nextBool(0.5) ? 1 : -1;
         ctx.lobeCount = lobeCount;
@@ -2274,7 +2317,7 @@ export class TrailSpine implements SpineView {
       }
 
       // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
-      const pitchScale = this.isGoalStage
+      const basePitchScale = this.isGoalStage
         ? 1.0
         : this.difficultyOverrides !== null
           ? clamp(this.difficultyOverrides.pitchScale, 0.5, 1.35)
@@ -2283,6 +2326,10 @@ export class TrailSpine implements SpineView {
               this.progressiveDifficulty,
               difficultyTuning,
             );
+      const pitchScale =
+        !this.isGoalStage && pacingBudget !== null && pacingBudget.pitchScaleMult !== 1.0
+          ? clamp(basePitchScale * pacingBudget.pitchScaleMult, 0.5, 1.35)
+          : basePitchScale;
       const pitchMinDeg = config.stage.terrain.pitchDeg[0] * pitchScale;
       const pitchMaxDeg = config.stage.terrain.pitchDeg[1] * pitchScale;
       const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);
@@ -2642,6 +2689,14 @@ export class TrailSpine implements SpineView {
 
   get fork(): SpineForkMeta {
     return this._fork;
+  }
+
+  getRealizedMacroFeatureKind(): MacroFeatureKind {
+    if (this.divider !== null) return 'islandDivider';
+    if (this.rolledSideSpurTheme !== null) return 'sideSpur';
+    if (this.pisteFeatureKind === 'crevasse') return 'crevasse';
+    if (this.pisteFeatureKind === 'halfpipe') return 'halfpipe';
+    return 'none';
   }
 
   get macroNodes(): SpineMacroNodesView {

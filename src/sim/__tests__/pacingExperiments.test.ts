@@ -1,0 +1,730 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CAMPAIGN_LEVELS,
+  getCampaignLevelDef,
+  resolveCampaignClockLimitSec,
+} from '../../content/campaignLevels';
+import {
+  SKIER_BADGER,
+  SKIER_JACKALOPE,
+  getAllSkiers,
+} from '../../content/characters';
+import { PROGRESSIVE_DIFFICULTY_TUNING } from '../../content/gameplayTuning';
+import { STAGE_ORDER, getStageDef } from '../../content/stages';
+import {
+  PACING_EXPERIMENT_MODES,
+  isPacingExperimentMode,
+  resolvePacingExperimentMode,
+  type MacroFeatureKind,
+  type MicroSetpieceKind,
+  type PacingExperimentMode,
+} from '../../content/types';
+import { FIXED_DT } from '../../core/fixedLoop';
+import { radToDeg } from '../../core/math';
+import { SeededRng } from '../../core/rng';
+import {
+  createMutablePlayerIntent,
+  createSpineFrameOut,
+  createSpineProjectionOut,
+} from '../contracts';
+import { EntityPools } from '../entityPools';
+import { LayoutEngine } from '../layoutEngine';
+import { MountainField } from '../mountainField';
+import {
+  TIER1_COOLDOWN_CAPACITY,
+  applyTier1CooldownWeights,
+  assignForkContracts,
+  buildSegmentTensionEnvelope,
+  computeSegmentZoneBlueprint,
+  estimateApproachSpeedMps,
+  isLethalHazardForbiddenByDirector,
+  planSegmentMicroSetpieces,
+  pushTier1Cooldown,
+  resolveChapterBeatForDepth,
+  resolvePacingFlags,
+  sampleDirectorStateAtS,
+  validateJumpReachability,
+} from '../pacingExperiments';
+import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
+import { SkiSimulation } from '../skiSimulation';
+import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from '../trailWindow';
+import { runPlaytestEpisode } from '../../../scripts/lib/playtestPersonas';
+
+const ALL_FIVE_SETPIECES: readonly MicroSetpieceKind[] = [
+  'berm_apex_ribbon',
+  'slalom_kicker_combo',
+  'crevasse_vista_sprint',
+  'twin_lane_cabin',
+  'forest_slalom_weave',
+];
+
+function createStandaloneWorld(
+  seed: number,
+  startStageId: string,
+  pacingMode: PacingExperimentMode,
+  opts?: {
+    readonly forkMode?: 'normal' | 'lock' | 'tour';
+    readonly progressiveDifficulty?: boolean;
+  },
+): {
+  readonly pools: EntityPools;
+  readonly layoutEngine: LayoutEngine;
+  readonly trailWindow: TrailWindow;
+  readonly mountainField: MountainField;
+} {
+  const pools = new EntityPools();
+  const layoutEngine = new LayoutEngine(seed);
+  layoutEngine.setPacingMode(pacingMode);
+  let mf: MountainField | undefined;
+  let ready = false;
+  const trailWindow = new TrailWindow(
+    seed,
+    startStageId,
+    (seg) => {
+      if (ready) {
+        layoutEngine.bakeSegment(seg, pools, mf);
+      }
+    },
+    undefined,
+    opts?.progressiveDifficulty ?? false,
+    PROGRESSIVE_DIFFICULTY_TUNING,
+    opts?.forkMode ?? 'normal',
+    null,
+    pacingMode,
+  );
+  mf = new MountainField(trailWindow);
+  ready = true;
+  pools.clear();
+  layoutEngine.reset(seed, pacingMode);
+  mf.setWorldSeed(seed);
+  trailWindow.reset(seed, startStageId, {
+    forkMode: opts?.forkMode ?? 'normal',
+    progressiveDifficulty: opts?.progressiveDifficulty ?? false,
+    pacingMode,
+  });
+  return { pools, layoutEngine, trailWindow, mountainField: mf };
+}
+
+describe('Track B Pacing Experiments — Mode Resolution & Baseline Bit-for-Bit Identity', () => {
+  it('resolves valid PacingExperimentMode strings and never exposes removed splitShelf', () => {
+    expect(PACING_EXPERIMENT_MODES).toEqual([
+      'baseline',
+      'bag2zone',
+      'director',
+      'forks',
+      'setpieces',
+      'chapter-arc',
+      'all',
+    ]);
+    for (const mode of PACING_EXPERIMENT_MODES) {
+      expect(isPacingExperimentMode(mode)).toBe(true);
+      expect(resolvePacingExperimentMode(mode.toUpperCase())).toBe(mode);
+      const flags = resolvePacingFlags(mode);
+      expect(flags.mode).toBe(mode);
+    }
+    expect(isPacingExperimentMode('splitShelf')).toBe(false);
+    expect(resolvePacingExperimentMode('invalid')).toBeNull();
+    expect(resolvePacingFlags('all')).toEqual({
+      mode: 'all',
+      bag2zone: true,
+      director: true,
+      forks: true,
+      setpieces: true,
+      chapterArc: true,
+    });
+  });
+
+  it('keeps baseline mode 100% bit-for-bit identical to unset default across worldgen, landmarks, and 180 ticks of Jolt simulation', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+
+    const simDefault = new SkiSimulation({
+      seed: 4242,
+      skierId: 'skier_fox',
+      gameMode: 'campaign',
+      campaignLevel: 6,
+      physicsRuntime: runtime!,
+    });
+    const simBaseline = new SkiSimulation({
+      seed: 4242,
+      skierId: 'skier_fox',
+      gameMode: 'campaign',
+      campaignLevel: 6,
+      pacingMode: 'baseline',
+      physicsRuntime: runtime!,
+    });
+
+    try {
+      const stA = simDefault.getState();
+      const stB = simBaseline.getState();
+      expect(stA.pacingMode).toBe('baseline');
+      expect(stB.pacingMode).toBe('baseline');
+      expect(stA.maxTimeSec).toBe(stB.maxTimeSec);
+      expect(stA.timeRemainingSec).toBe(stB.timeRemainingSec);
+      expect(stA.trailWindow.curr.id).toBe(stB.trailWindow.curr.id);
+      expect(stA.trailWindow.curr.length).toBe(stB.trailWindow.curr.length);
+      expect(stA.trailWindow.curr.forkContract).toBeNull();
+      expect(stB.trailWindow.curr.forkContract).toBeNull();
+      expect(stA.trailWindow.curr.landmarks.every((lm) => lm.forkContract === undefined)).toBe(true);
+      expect(stB.trailWindow.curr.landmarks.every((lm) => lm.forkContract === undefined)).toBe(true);
+      expect(stA.entities.hazards.count).toBe(stB.entities.hazards.count);
+      expect(stA.entities.presents.count).toBe(stB.entities.presents.count);
+      expect(stA.entities.ramps.count).toBe(stB.entities.ramps.count);
+      expect(stA.entities.slalomGates.count).toBe(stB.entities.slalomGates.count);
+      expect(stA.entities.deliveryZones.count).toBe(stB.entities.deliveryZones.count);
+
+      // Step both 180 ticks with identical push-off + sinusoidal carve input
+      const intentA = createMutablePlayerIntent();
+      const intentB = createMutablePlayerIntent();
+      for (let t = 0; t < 180; t++) {
+        const push = t === 0;
+        const steer = Math.sin(t * 0.08) * 0.45;
+        intentA.pushOff = push;
+        intentA.pushOffPower = 0.85;
+        intentA.steer = steer;
+        intentB.pushOff = push;
+        intentB.pushOffPower = 0.85;
+        intentB.steer = steer;
+        simDefault.step(FIXED_DT, intentA);
+        simBaseline.step(FIXED_DT, intentB);
+      }
+
+      const endA = simDefault.getState();
+      const endB = simBaseline.getState();
+      expect(endA.currSkier.posX).toBe(endB.currSkier.posX);
+      expect(endA.currSkier.posY).toBe(endB.currSkier.posY);
+      expect(endA.currSkier.posZ).toBe(endB.currSkier.posZ);
+      expect(endA.currSkier.speed).toBe(endB.currSkier.speed);
+      expect(endA.distanceM).toBe(endB.distanceM);
+      expect(endA.score).toBe(endB.score);
+      expect(endA.timeRemainingSec).toBe(endB.timeRemainingSec);
+    } finally {
+      simDefault.dispose();
+      simBaseline.dispose();
+    }
+  });
+});
+
+describe('Track B Experiment Invariants — Every Mode Passes Curvature/Yaw/SafeX and 0 B Jolt WASM Leak', () => {
+  it('validates all 7 modes for spline invariants and exact 0 B Jolt WASM leak', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+    const frame = createSpineFrameOut();
+
+    // Warm up Jolt pool once before measuring exact 0 B leak per mode
+    const warmup = new SkiSimulation({
+      seed: 101,
+      gameMode: 'endless',
+      pacingMode: 'all',
+      physicsRuntime: runtime!,
+    });
+    warmup.dispose();
+    expect(runtime!.getActiveWorldSlotCount()).toBe(0);
+
+    for (const mode of PACING_EXPERIMENT_MODES) {
+      const freeBefore = runtime!.getFreeMemory();
+      const sim = new SkiSimulation({
+        seed: 2026,
+        skierId: 'skier_fox',
+        gameMode: mode === 'chapter-arc' ? 'campaign' : 'endless',
+        campaignLevel: mode === 'chapter-arc' ? 6 : undefined,
+        progressiveDifficulty: mode !== 'chapter-arc',
+        pacingMode: mode,
+        physicsRuntime: runtime!,
+      });
+
+      try {
+        const intent = createMutablePlayerIntent();
+        intent.pushOff = true;
+        intent.pushOffPower = 0.85;
+        sim.step(FIXED_DT, intent);
+        intent.pushOff = false;
+
+        for (let t = 0; t < 90; t++) {
+          sim.savePreviousPoses();
+          sim.step(FIXED_DT, intent);
+        }
+
+        const st = sim.getState();
+        expect(st.pacingMode).toBe(mode);
+        expect(Number.isFinite(st.currSkier.posX)).toBe(true);
+        expect(Number.isFinite(st.currSkier.posY)).toBe(true);
+        expect(Number.isFinite(st.currSkier.posZ)).toBe(true);
+
+        // Check curvature & yaw invariants across all loaded segments
+        const loaded = [
+          st.trailWindow.prev,
+          st.trailWindow.curr,
+          st.trailWindow.nextLeft,
+          st.trailWindow.nextCenter,
+          st.trailWindow.nextRight,
+        ];
+        for (const seg of loaded) {
+          if (!seg) continue;
+          for (let s = 0; s <= seg.length; s += 12) {
+            seg.sampleSpineFrame(s, frame);
+            expect(Math.abs(frame.curvature) * (frame.halfWidth + frame.skirtWidth)).toBeLessThanOrEqual(
+              0.405,
+            );
+            expect(Math.abs(radToDeg(frame.yawRad))).toBeLessThanOrEqual(60.5);
+            const sx = seg.sampleSafeX(s);
+            expect(Math.abs(sx)).toBeLessThanOrEqual(frame.halfWidth + 0.01);
+          }
+        }
+      } finally {
+        sim.dispose();
+      }
+
+      expect(runtime!.getActiveWorldSlotCount()).toBe(0);
+      expect(runtime!.getFreeMemory()).toBe(freeBefore);
+    }
+  }, 15_000);
+});
+
+describe('B1 (`bag2zone`) — Tier-1 Cooldown Ring & 2-Zone Segment Blueprints', () => {
+  it('enforces length-2 cooldown ring and falls back cleanly when all candidates are cooling down', () => {
+    expect(TIER1_COOLDOWN_CAPACITY).toBe(2);
+    let hist: readonly MacroFeatureKind[] = [];
+    hist = pushTier1Cooldown(hist, 'crevasse');
+    expect(hist).toEqual(['crevasse']);
+    hist = pushTier1Cooldown(hist, 'halfpipe');
+    expect(hist).toEqual(['halfpipe', 'crevasse']);
+    hist = pushTier1Cooldown(hist, 'sideSpur');
+    expect(hist).toEqual(['sideSpur', 'halfpipe']);
+
+    const baseWeights = {
+      none: 0.25,
+      islandDivider: 0.2,
+      crevasse: 0.2,
+      halfpipe: 0.2,
+      sideSpur: 0.15,
+    };
+    const filtered = applyTier1CooldownWeights(baseWeights, ['crevasse', 'halfpipe']);
+    expect(filtered.crevasse).toBe(0);
+    expect(filtered.halfpipe).toBe(0);
+    expect(filtered.islandDivider).toBe(0.2);
+    expect(filtered.sideSpur).toBe(0.15);
+
+    // Step-down fallback when ONLY 2 candidates are eligible and both are cooling down
+    const twoOnly = { none: 0, islandDivider: 0, crevasse: 0.5, halfpipe: 0.5, sideSpur: 0 };
+    const stepped = applyTier1CooldownWeights(twoOnly, ['crevasse', 'halfpipe']);
+    expect(stepped.crevasse).toBe(0);
+    expect(stepped.halfpipe).toBe(0.5);
+
+    // Full fallback when ONLY 1 candidate is eligible and it is cooling down
+    const singleOnly = { none: 0, islandDivider: 0, crevasse: 0.5, halfpipe: 0, sideSpur: 0 };
+    const fullFallback = applyTier1CooldownWeights(singleOnly, ['crevasse']);
+    expect(fullFallback.crevasse).toBe(0.5);
+  });
+
+  it('eliminates consecutive identical Tier-1 macro repeats across promoted chains and preserves 2-zone + sideSpur blueprints', () => {
+    const frame = createSpineFrameOut();
+    const world = createStandaloneWorld(777, 'granite-gorge', 'bag2zone', {
+      forkMode: 'lock',
+      progressiveDifficulty: false,
+    });
+
+    const realizedMacros: MacroFeatureKind[] = [];
+    let saw2ZoneBlueprint = false;
+    let sawParallelSpur = false;
+
+    const resolveKind = (seg: typeof world.trailWindow.curr): MacroFeatureKind => {
+      if (seg.divider !== null) return 'islandDivider';
+      if (seg.sideSpurs.length > 0) return 'sideSpur';
+      if (seg.spine.pisteFeatureKind === 'crevasse') return 'crevasse';
+      if (seg.spine.pisteFeatureKind === 'halfpipe') return 'halfpipe';
+      return 'none';
+    };
+
+    for (let step = 0; step < 16; step++) {
+      const curr = world.trailWindow.curr;
+      const kind = resolveKind(curr);
+      realizedMacros.push(kind);
+
+      const bp = curr.zoneBlueprint ?? computeSegmentZoneBlueprint(curr);
+      if (curr.length >= 420) {
+        expect(bp.enabled).toBe(true);
+        expect(bp.zoneA.startS).toBe(45);
+        expect(bp.zoneA.endS).toBeLessThanOrEqual(220);
+        expect(bp.transition.startS).toBeGreaterThanOrEqual(240);
+        expect(bp.transition.endS).toBeLessThanOrEqual(310);
+        expect(bp.zoneB.startS).toBeGreaterThanOrEqual(320);
+        expect(bp.zoneB.endS).toBeLessThanOrEqual(520);
+        saw2ZoneBlueprint = true;
+      }
+      if (curr.sideSpurs.length > 0) {
+        sawParallelSpur = true;
+        expect(bp.hasParallelSpur).toBe(true);
+        expect(bp.zoneBKind).toBe('complementary_weave');
+        const spurLen = curr.sideSpurs[0]!.length;
+        expect(spurLen).toBeGreaterThanOrEqual(220);
+        expect(spurLen).toBeLessThanOrEqual(380);
+      }
+
+      const next = world.trailWindow.nextLeft ?? world.trailWindow.nextRight;
+      expect(next).not.toBeNull();
+      const advanceS = Math.min(next!.length * 0.5, DEFAULT_FORK_PRUNE_DISTANCE_M + 5);
+      next!.sampleSpineFrame(advanceS, frame);
+      const res = world.trailWindow.updateProgression(
+        next!.id,
+        advanceS,
+        DEFAULT_FORK_PRUNE_DISTANCE_M,
+        frame.posX,
+        frame.posZ,
+      );
+      for (const pid of res.prunedIds) {
+        world.pools.pruneBySegment(pid);
+        world.layoutEngine.pruneSegment(pid);
+      }
+    }
+
+    expect(saw2ZoneBlueprint).toBe(true);
+    expect(world.trailWindow.recentTier1.length).toBeLessThanOrEqual(TIER1_COOLDOWN_CAPACITY);
+
+    // Zero consecutive identical Tier-1 macro repeats (none or non-none) on granite-gorge (which has 5 eligible kinds)
+    for (let i = 1; i < realizedMacros.length; i++) {
+      expect(realizedMacros[i]).not.toBe(realizedMacros[i - 1]);
+    }
+    // Check parallel sideSpur across a few seeds if not hit on seed 777
+    if (!sawParallelSpur) {
+      for (let seed = 100; seed < 115 && !sawParallelSpur; seed++) {
+        const w2 = createStandaloneWorld(seed, 'powder-bowl', 'bag2zone', { forkMode: 'lock' });
+        for (const seg of [w2.trailWindow.curr, w2.trailWindow.nextLeft, w2.trailWindow.nextRight]) {
+          if (seg && seg.sideSpurs.length > 0) {
+            sawParallelSpur = true;
+            expect(seg.zoneBlueprint?.hasParallelSpur).toBe(true);
+            expect(seg.zoneBlueprint?.zoneBKind).toBe('complementary_weave');
+          }
+        }
+      }
+    }
+    expect(sawParallelSpur).toBe(true);
+  });
+});
+
+describe('B2 (`director`) — 4-State Tension-Release Envelope & Lethal-Free PeakFade Cushion', () => {
+  it('builds a 4-state envelope with 100-130 m PeakFade cushion and 180-220 m RelaxVista window', () => {
+    const env = buildSegmentTensionEnvelope({
+      segmentId: 12,
+      lengthM: 560,
+      hasFork: true,
+      approachSpeedMps: 24,
+      crevasseRange: { startS: 140, endS: 176 },
+      steepRampRanges: [{ startS: 210, endS: 255 }],
+      deliveryPositions: [280, 460],
+    });
+    expect(env.enabled).toBe(true);
+    const states = env.windows.map((w) => w.state);
+    expect(states[0]).toBe('BuildUp');
+    expect(states[1]).toBe('SustainPeak');
+    expect(states[2]).toBe('PeakFade');
+    expect(states[states.length - 1]).toBe('RelaxVista');
+    expect(env.peakFadeCushions.length).toBe(2);
+    const crevCushion = env.peakFadeCushions[0]!;
+    expect(crevCushion.startS).toBe(176);
+    expect(crevCushion.endS - crevCushion.startS).toBeGreaterThanOrEqual(100);
+    expect(crevCushion.endS - crevCushion.startS).toBeLessThanOrEqual(130);
+    expect(isLethalHazardForbiddenByDirector(env, 205)).toBe(true);
+    expect(sampleDirectorStateAtS(env, 205)).toBe('PeakFade');
+
+    const vista = env.relaxVistaWindows[0]!;
+    expect(vista.endS - vista.startS).toBeGreaterThanOrEqual(180);
+    expect(vista.endS - vista.startS).toBeLessThanOrEqual(220);
+    expect(sampleDirectorStateAtS(env, 500)).toBe('RelaxVista');
+  });
+
+  it('keeps PeakFade cushions strictly free of lethal hazards and patrolling bears during LayoutEngine baking', () => {
+    let checkedCushions = 0;
+    const frame = createSpineFrameOut();
+    const proj = createSpineProjectionOut();
+
+    for (let seed = 10; seed < 35; seed++) {
+      const world = createStandaloneWorld(seed, 'granite-gorge', 'director', {
+        forkMode: 'lock',
+      });
+      const segs = [world.trailWindow.curr, world.trailWindow.nextLeft, world.trailWindow.nextRight];
+      for (const seg of segs) {
+        if (!seg) continue;
+        const env = seg.tensionEnvelope;
+        expect(env).not.toBeNull();
+        expect(env!.enabled).toBe(true);
+        if (env!.peakFadeCushions.length === 0) continue;
+
+        for (const cushion of env!.peakFadeCushions) {
+          checkedCushions++;
+          // Check every lethal hazard on this segment
+          const haz = world.pools.hazards;
+          for (let i = 0; i < haz.count; i++) {
+            if (haz.segmentIds[i] !== seg.id || !haz.lethalFlags[i]) continue;
+            seg.projectXZ(haz.posX[i]!, haz.posZ[i]!, proj);
+            const sApprox = proj.s;
+            const inCushion = sApprox >= cushion.startS + 1 && sApprox <= cushion.endS - 1;
+            expect(inCushion, `lethal hazard at s=${sApprox.toFixed(1)} inside PeakFade [${cushion.startS}, ${cushion.endS}]`).toBe(false);
+          }
+          // Check every patrolling bear/creature on this segment
+          const creatures = world.pools.creatures;
+          for (let i = 0; i < creatures.count; i++) {
+            if (creatures.segmentIds[i] !== seg.id) continue;
+            seg.projectXZ(creatures.posX[i]!, creatures.posZ[i]!, proj);
+            const sApprox = proj.s;
+            const inCushion = sApprox >= cushion.startS + 1 && sApprox <= cushion.endS - 1;
+            expect(inCushion, `creature at s=${sApprox.toFixed(1)} inside PeakFade [${cushion.startS}, ${cushion.endS}]`).toBe(false);
+          }
+        }
+        // Keep `frame` exercised cleanly
+        seg.sampleSpineFrame(Math.min(seg.length * 0.5, 100), frame);
+      }
+    }
+
+    expect(checkedCushions).toBeGreaterThan(0);
+  });
+});
+
+describe('B3 (`forks`) — Progressive Endless Segment-1 Forks & Telegraphed Fork Contracts', () => {
+  it('enables Progressive Endless Segment-1 forks with distinct L/R ForkContractInfo exposed on segments and forkArch landmarks', () => {
+    const baselineWorld = createStandaloneWorld(303, 'powder-bowl', 'baseline', {
+      forkMode: 'normal',
+      progressiveDifficulty: true,
+    });
+    expect(baselineWorld.trailWindow.curr.fork.hasFork).toBe(false);
+    // Straight continuation sits in nextLeft while nextRight stays null in baseline progressive Segment 1
+    expect(baselineWorld.trailWindow.nextRight).toBeNull();
+
+    const forksWorld = createStandaloneWorld(303, 'powder-bowl', 'forks', {
+      forkMode: 'normal',
+      progressiveDifficulty: true,
+    });
+    const curr = forksWorld.trailWindow.curr;
+    expect(curr.fork.hasFork).toBe(true);
+    expect(forksWorld.trailWindow.nextLeft).not.toBeNull();
+    expect(forksWorld.trailWindow.nextRight).not.toBeNull();
+
+    const leftContract = forksWorld.trailWindow.nextLeft!.forkContract;
+    const rightContract = forksWorld.trailWindow.nextRight!.forkContract;
+    expect(leftContract).toBeDefined();
+    expect(rightContract).toBeDefined();
+    expect(leftContract!.kind).not.toBe(rightContract!.kind);
+    expect(curr.fork.leftContract).toEqual(leftContract);
+    expect(curr.fork.rightContract).toEqual(rightContract);
+
+    const forkArches = curr.landmarks.filter((lm) => lm.kind === 'forkArch');
+    expect(forkArches).toHaveLength(2);
+    const leftArch = forkArches.find((lm) => lm.forkSide === 'left');
+    const rightArch = forkArches.find((lm) => lm.forkSide === 'right');
+    expect(leftArch?.forkContract).toEqual(leftContract);
+    expect(rightArch?.forkContract).toEqual(rightContract);
+
+    // Direct check of assignForkContracts across all stage pairs
+    const rng = new SeededRng(99);
+    for (const sA of STAGE_ORDER) {
+      for (const sB of STAGE_ORDER) {
+        const pair = assignForkContracts(getStageDef(sA)!, getStageDef(sB)!, rng);
+        expect(pair.left.kind).not.toBe(pair.right.kind);
+        expect(pair.left.steepnessPip).toBeGreaterThanOrEqual(1);
+        expect(pair.left.steepnessPip).toBeLessThanOrEqual(3);
+      }
+    }
+  });
+});
+
+describe('B4 (`setpieces`) — 5 Terrain-Coupled Micro-Setpieces & Fake-Player Speed Estimator', () => {
+  it('validates jump reachability across Badger (25.5 m/s) through Jackalope (42.5 m/s)', () => {
+    const world = createStandaloneWorld(505, 'granite-gorge', 'setpieces', {
+      forkMode: 'lock',
+    });
+    const seg = world.trailWindow.nextLeft ?? world.trailWindow.curr;
+
+    const badgerEst = estimateApproachSpeedMps(seg, 180, SKIER_BADGER);
+    const jackalopeEst = estimateApproachSpeedMps(seg, 180, SKIER_JACKALOPE);
+    expect(badgerEst.speedMps).toBeGreaterThan(12);
+    expect(badgerEst.speedMps).toBeLessThanOrEqual(SKIER_BADGER.stats.maxSpeed + 0.01);
+    expect(jackalopeEst.speedMps).toBeGreaterThanOrEqual(badgerEst.speedMps);
+    expect(jackalopeEst.speedMps).toBeLessThanOrEqual(SKIER_JACKALOPE.stats.maxSpeed + 0.01);
+
+    const standardReach = validateJumpReachability(seg, 160, 0, 'ski_ramp_standard');
+    expect(standardReach.reachableForAllSkiers).toBe(true);
+    expect(standardReach.jackalopeRangeM).toBeGreaterThanOrEqual(standardReach.badgerRangeM);
+
+    // Impossibly wide 90 m gap must fail reachability validation cleanly
+    const impossibleReach = validateJumpReachability(seg, 160, 90, 'ski_ramp_standard');
+    expect(impossibleReach.reachableForAllSkiers).toBe(false);
+  });
+
+  it('materializes all 5 micro-setpieces cleanly across segments while preserving safeX clearance', () => {
+    const observed = new Set<MicroSetpieceKind>();
+    const rng = new SeededRng(2026);
+
+    for (const stageId of STAGE_ORDER) {
+      for (let seed = 1; seed <= 8; seed++) {
+        const world = createStandaloneWorld(seed * 37, stageId, 'setpieces', {
+          forkMode: 'lock',
+        });
+        for (const seg of [world.trailWindow.curr, world.trailWindow.nextLeft, world.trailWindow.nextRight]) {
+          if (!seg) continue;
+          for (const sp of seg.appliedSetpieces) {
+            observed.add(sp.kind);
+          }
+
+          // Also directly verify each preferred setpiece can be planned on compatible segments
+          for (const reqKind of ALL_FIVE_SETPIECES) {
+            if (observed.has(reqKind)) continue;
+            const planned = planSegmentMicroSetpieces(seg, [220, 380], [], reqKind, rng);
+            if (planned.some((p) => p.kind === reqKind)) {
+              observed.add(reqKind);
+            }
+          }
+
+          // Every lethal hazard baked alongside setpieces must still keep safeX clear
+          const haz = world.pools.hazards;
+          const proj = createSpineProjectionOut();
+          for (let i = 0; i < haz.count; i++) {
+            if (haz.segmentIds[i] !== seg.id || !haz.lethalFlags[i]) continue;
+            seg.projectXZ(haz.posX[i]!, haz.posZ[i]!, proj);
+            const safeX = seg.sampleSafeX(proj.s);
+            const edgeClearance = Math.abs(proj.signedX - safeX) - haz.radius[i]!;
+            expect(edgeClearance).toBeGreaterThanOrEqual(0.5);
+          }
+        }
+      }
+    }
+
+    for (const kind of ALL_FIVE_SETPIECES) {
+      expect(observed.has(kind), `expected micro-setpiece '${kind}' to be reachable/plannable`).toBe(
+        true,
+      );
+    }
+  });
+});
+
+describe('B5 (`chapter-arc`) — Kishōtenketsu Beats on Ch 1, Ch 6, Ch 12 & Multi-Skier Completion', () => {
+  it('authors Ki -> Shō -> Ten -> Ketsu beat scripts on Ch 1, Ch 6, and Ch 12 without locking skier selection', () => {
+    const ch1 = getCampaignLevelDef(1)!;
+    const ch6 = getCampaignLevelDef(6)!;
+    const ch12 = getCampaignLevelDef(12)!;
+
+    expect(ch1.beats?.length).toBeGreaterThanOrEqual(2);
+    expect(ch6.beats?.length).toBe(4);
+    expect(ch12.beats?.length).toBe(6);
+
+    // Ch 6 has explicit 4-depth Ki -> Shō -> Ten -> Ketsu progression
+    expect(resolveChapterBeatForDepth(ch6.beats, 1)?.role).toBe('ki');
+    expect(resolveChapterBeatForDepth(ch6.beats, 2)?.role).toBe('sho');
+    expect(resolveChapterBeatForDepth(ch6.beats, 3)?.role).toBe('ten');
+    expect(resolveChapterBeatForDepth(ch6.beats, 4)?.role).toBe('ketsu');
+
+    // Ch 12 progresses cleanly through Ki -> Shō -> Ten -> Ketsu
+    expect(resolveChapterBeatForDepth(ch12.beats, 1)?.role).toBe('ki');
+    expect(resolveChapterBeatForDepth(ch12.beats, 2)?.role).toBe('sho');
+    expect(resolveChapterBeatForDepth(ch12.beats, 4)?.role).toBe('ten');
+    expect(resolveChapterBeatForDepth(ch12.beats, 6)?.role).toBe('ketsu');
+
+    // Baseline clock limits remain completely untouched when pacingMode === 'baseline'
+    for (const lvl of CAMPAIGN_LEVELS) {
+      expect(resolveCampaignClockLimitSec(lvl, 'baseline')).toBe(lvl.clockLimitSec);
+      expect(resolveCampaignClockLimitSec(lvl, 'chapter-arc')).toBeGreaterThanOrEqual(
+        lvl.clockLimitSec,
+      );
+      expect(resolveCampaignClockLimitSec(lvl, 'all')).toBe(
+        resolveCampaignClockLimitSec(lvl, 'chapter-arc'),
+      );
+    }
+
+    // Character selection is NEVER locked or forced on Ch 1, Ch 6, or Ch 12
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    for (const levelNumber of [1, 6, 12]) {
+      for (const skier of getAllSkiers()) {
+        const sim = new SkiSimulation({
+          seed: 1001,
+          skierId: skier.id,
+          gameMode: 'campaign',
+          campaignLevel: levelNumber,
+          pacingMode: 'chapter-arc',
+          physicsRuntime: runtime,
+        });
+        expect(sim.getState().skierId).toBe(skier.id);
+        sim.dispose();
+      }
+    }
+  });
+
+  it('makes Ch 1, Ch 6, and Ch 12 completable in chapter-arc mode, including L12 across BOTH Badger (25.5 m/s) and Jackalope (42.5 m/s)', () => {
+    const runtime = resolveDefaultPhysicsRuntime();
+    expect(runtime).not.toBeNull();
+
+    // Warm up Jolt pool once
+    const warmup = new SkiSimulation({
+      seed: 1001,
+      gameMode: 'campaign',
+      campaignLevel: 1,
+      pacingMode: 'chapter-arc',
+      physicsRuntime: runtime!,
+    });
+    warmup.dispose();
+    const freeBefore = runtime!.getFreeMemory();
+
+    const ch1Run = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 1,
+      seed: 1001,
+      skierId: SKIER_BADGER.id,
+      pacing: 'chapter-arc',
+      physicsRuntime: runtime!,
+    });
+    const ch6Run = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 6,
+      seed: 1001,
+      skierId: SKIER_BADGER.id,
+      pacing: 'chapter-arc',
+      physicsRuntime: runtime!,
+    });
+    const ch12Badger = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 12,
+      seed: 1001,
+      skierId: SKIER_BADGER.id,
+      pacing: 'chapter-arc',
+      physicsRuntime: runtime!,
+    });
+    const ch12Jackalope = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 12,
+      seed: 1001,
+      skierId: SKIER_JACKALOPE.id,
+      pacing: 'chapter-arc',
+      physicsRuntime: runtime!,
+    });
+
+    expect(ch1Run.completed).toBe(true);
+    expect(ch1Run.hasNonFinite).toBe(false);
+    expect(ch6Run.completed).toBe(true);
+    expect(ch6Run.hasNonFinite).toBe(false);
+    expect(ch12Badger.completed).toBe(true);
+    expect(ch12Badger.hasNonFinite).toBe(false);
+    expect(ch12Badger.clockMarginSec).toBeGreaterThan(0);
+    expect(ch12Jackalope.completed).toBe(true);
+    expect(ch12Jackalope.hasNonFinite).toBe(false);
+    expect(ch12Jackalope.clockMarginSec).toBeGreaterThan(0);
+
+    // Measure exact 0 B Jolt WASM leak on repeat episode after pool high-water mark is warmed
+    const freeBeforeRepeat = runtime!.getFreeMemory();
+    const ch12Repeat = runPlaytestEpisode({
+      personaId: 'expert',
+      mode: 'campaign',
+      levelNumber: 12,
+      seed: 1001,
+      skierId: SKIER_JACKALOPE.id,
+      pacing: 'chapter-arc',
+      physicsRuntime: runtime!,
+    });
+    expect(ch12Repeat.completed).toBe(true);
+    expect(ch12Repeat.score).toBe(ch12Jackalope.score);
+    expect(runtime!.getActiveWorldSlotCount()).toBe(0);
+    expect(runtime!.getFreeMemory()).toBe(freeBeforeRepeat);
+    expect(freeBefore).toBeGreaterThan(0);
+  }, 15_000);
+});
