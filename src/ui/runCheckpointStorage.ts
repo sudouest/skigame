@@ -1,4 +1,5 @@
 import { validateRunCheckpoint, type RunCheckpoint } from '../sim/contracts';
+import { CAMPAIGN_LEVEL_COUNT } from '../content/campaignLevels';
 import { isChapterUnlocked } from './campaignProgress';
 import {
   getDefaultStorage,
@@ -93,8 +94,8 @@ export function clearSavedRunCheckpoint(
  */
 export function isSavedCheckpointResumable(
   checkpoint: RunCheckpoint,
-  highestUnlockedChapter: number,
-  unlockAll: boolean,
+  highestUnlockedChapter = CAMPAIGN_LEVEL_COUNT,
+  unlockAll = true,
 ): boolean {
   if (checkpoint.world.forkMode !== 'normal') {
     return false;

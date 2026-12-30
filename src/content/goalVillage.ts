@@ -1,6 +1,9 @@
 import { clamp, lerp } from '../core/math';
 import { SeededRng } from '../core/rng';
-import { getCampaignLevelDef } from './campaignLevels';
+import {
+  getCampaignLevelDef,
+  resolveChapterEstimatedMaxAchievableRatio,
+} from './campaignLevels';
 import { FOLK_AFRAME_COLLIDER, FOLK_LOG_COLLIDER } from './deliveryZones';
 import type { LandmarkColliderSpec, LandmarkYawPolicy, VisualSpec } from './types';
 
@@ -39,9 +42,25 @@ export function resolveGoalVillageFullScore(levelNumber?: number | null): number
 }
 
 /**
- * Maps a chapter's actual score (`levelScore`) against its max possible double-value score
- * (`levelMaxScore`) using proportionality constant `k` (`GOAL_VILLAGE_CHEER_PROPORTIONALITY_K`):
- * `M / N = clamp(k * (levelScore / levelMaxScore), 0, 1)`.
+ * Resolves a chapter's estimated maximum actually achievable score from its theoretical
+ * double-value max (`levelMaxScore`) using the band/level achievable ratio.
+ * Falls back directly to `resolveGoalVillageFullScore` (unscaled) when `levelMaxScore <= 0`.
+ */
+export function resolveGoalVillageEstimatedMaxScore(
+  levelMaxScore: number,
+  levelNumber?: number | null,
+): number {
+  if (Number.isFinite(levelMaxScore) && levelMaxScore > 0) {
+    return levelMaxScore * resolveChapterEstimatedMaxAchievableRatio(levelNumber);
+  }
+  return resolveGoalVillageFullScore(levelNumber);
+}
+
+/**
+ * Maps a chapter's actual score (`levelScore`) against its estimated maximum achievable score
+ * (`estimatedMaxAchievableScore = levelMaxScore * bandAchievableRatio`) using proportionality
+ * constant `k` (`GOAL_VILLAGE_CHEER_PROPORTIONALITY_K`):
+ * `M / N = clamp(k * (levelScore / estimatedMaxAchievableScore), 0, 1)`.
  */
 export function computeGoalVillageCheerRatio(
   levelScore: number,
@@ -56,17 +75,16 @@ export function computeGoalVillageCheerRatio(
   if (safeK <= 0) {
     return 0;
   }
-  const sMax =
-    Number.isFinite(levelMaxScore) && levelMaxScore > 0
-      ? levelMaxScore
-      : resolveGoalVillageFullScore(levelNumber);
+  const sMax = resolveGoalVillageEstimatedMaxScore(levelMaxScore, levelNumber);
   return clamp((safeK * levelScore) / sMax, 0, 1);
 }
 
 /**
- * Maps chapter score (`levelScore`) against double-value max score (`levelMaxScore`) to the
- * per-side duty-cycle ratio `0.5 * (M / N) = clamp(0.5 * k * (levelScore / levelMaxScore), 0, 1)`.
- * Evaluating `0.5 * k` before clamping lets raising `k` above `1` scale per-side duty up to `1.0`.
+ * Maps chapter score (`levelScore`) against estimated maximum achievable score
+ * (`estimatedMaxAchievableScore = levelMaxScore * bandAchievableRatio`) to the per-side
+ * duty-cycle ratio `0.5 * (M / N) = clamp(0.5 * k * (levelScore / estimatedMaxAchievableScore), 0, 1)`.
+ * Evaluating `0.5 * k` before clamping lets raising `k` above `1` (or scoring above
+ * `estimatedMaxAchievableScore`) scale per-side duty up to `1.0`.
  */
 export function computeGoalVillageSideCheerRatio(
   levelScore: number,
@@ -81,10 +99,7 @@ export function computeGoalVillageSideCheerRatio(
   if (safeK <= 0) {
     return 0;
   }
-  const sMax =
-    Number.isFinite(levelMaxScore) && levelMaxScore > 0
-      ? levelMaxScore
-      : resolveGoalVillageFullScore(levelNumber);
+  const sMax = resolveGoalVillageEstimatedMaxScore(levelMaxScore, levelNumber);
   return clamp((0.5 * safeK * levelScore) / sMax, 0, 1);
 }
 

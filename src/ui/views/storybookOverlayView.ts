@@ -7,14 +7,20 @@ import {
 import { getSelectableSkiers } from '../../content/characters';
 import type { TiltControlStatus } from '../../core/input';
 import { clampFinite } from '../../core/math';
-import { isChapterUnlocked } from '../campaignProgress';
+import type { ChapterScoreRecords } from '../campaignProgress';
 import {
   buildControlsHelpModel,
   type DeviceInputCapabilities,
   type StorybookControlsCardInfo,
 } from '../controlsCopy';
 import { appendCorners, clearTimer, createBtn, createEl, createHtmlEl, nowMs, setAttr } from '../domUtils';
-import { formatChapterStampLabel, formatSkierCardInfo } from '../hudFormatting';
+import {
+  formatChapterBestScoreLabel,
+  formatChapterStampLabel,
+  formatChapterStarsAriaLabel,
+  formatPlayChapterLabel,
+  formatSkierCardInfo,
+} from '../hudFormatting';
 import {
   COVER_SCENE_URL,
   getChapterStampCropPosition,
@@ -36,14 +42,6 @@ const ACTION_SWAP_ANIM_OPTIONS: KeyframeAnimationOptions = {
   duration: 360,
   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
 };
-const STAMP_SHAKE_KEYFRAMES: Keyframe[] = [
-  { transform: 'translateX(0)' },
-  { transform: 'translateX(-3px)', offset: 0.25 },
-  { transform: 'translateX(3px)', offset: 0.55 },
-  { transform: 'translateX(-2px)', offset: 0.8 },
-  { transform: 'translateX(0)' },
-];
-const STAMP_SHAKE_OPTIONS: KeyframeAnimationOptions = { duration: 280, easing: 'ease' };
 
 export interface StorybookOverlayCallbacks {
   readonly onOpenBook?: (source?: BookOpenSource) => void;
@@ -81,6 +79,9 @@ export class StorybookOverlayView {
   private readonly menuPageEl: HTMLDivElement;
   private readonly modalBannerEl: HTMLDivElement;
   private readonly overlaySubEl: HTMLParagraphElement;
+  private readonly chapterBestRowEl: HTMLDivElement;
+  private readonly chapterBestStarEls: HTMLSpanElement[] = [];
+  private readonly chapterBestScoreEl: HTMLSpanElement;
   private readonly actionsRowEl: HTMLDivElement;
   private readonly resumeActionBtn: HTMLButtonElement;
   private readonly primaryActionBtn: HTMLButtonElement;
@@ -101,6 +102,8 @@ export class StorybookOverlayView {
 
   private readonly skierButtons = new Map<string, HTMLButtonElement>();
   private readonly chapterButtons = new Map<number, HTMLButtonElement>();
+  private readonly chapterStarRowEls = new Map<number, HTMLSpanElement>();
+  private readonly chapterStarEls = new Map<number, readonly HTMLSpanElement[]>();
   private readonly skierClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
   private readonly chapterClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
 
@@ -108,9 +111,6 @@ export class StorybookOverlayView {
   private coverCloseTimerId: ReturnType<typeof setTimeout> | null = null;
   private pageTurnTimerId: ReturnType<typeof setTimeout> | null = null;
   private bookExitTimerId: ReturnType<typeof setTimeout> | null = null;
-  private shakeTimerId: ReturnType<typeof setTimeout> | null = null;
-  private lastShakenChapterBtn: HTMLButtonElement | null = null;
-  private activeStampShakeAnim: Animation | null = null;
   private activeSwapAnims: Animation[] = [];
 
   private bannerTapCount = 0;
@@ -123,11 +123,12 @@ export class StorybookOverlayView {
   private coverActivated = false;
   private closeBookActivated = false;
   private selectedChapter = 1;
-  private highestUnlockedChapter = 1;
-  private allChaptersUnlocked = false;
+  private chapterRecords: ChapterScoreRecords | undefined = undefined;
+  private chapterRecordsVersion = 0;
   private lastChaptersSel = -1;
-  private lastChaptersMax = -1;
-  private lastChaptersAll: boolean | null = null;
+  private lastChaptersRecordsRef: ChapterScoreRecords | undefined = undefined;
+  private lastChaptersRecordsVer = -1;
+  private lastPrimaryActionLabel = '';
   private lastSelectedChapterCaption = '';
   private lastSelectedSkierId = '';
   private lastPausedRun = false;
@@ -349,7 +350,7 @@ export class StorybookOverlayView {
 
     const menuColLeft = createEl(doc, 'div', 'sg-menu-col-left');
     const chapterGrid = createEl(doc, 'div', 'sg-chapter-grid');
-    const lockSvg = svgUse('sg-sym-lock');
+    const starSvg = svgUse('sg-sym-star');
     for (const lvl of getAllCampaignLevels()) {
       const info = formatChapterStampLabel(lvl);
       const levelNumber = lvl.levelNumber;
@@ -359,10 +360,12 @@ export class StorybookOverlayView {
       };
       const btn = createBtn(doc, 'sg-chapter-stamp', undefined, handler);
       btn.dataset.levelNumber = String(levelNumber);
-      btn.dataset.locked = String(levelNumber > 1);
+      btn.dataset.locked = 'false';
       btn.dataset.selected = String(levelNumber === 1);
+      btn.dataset.stars = '0';
       setAttr(btn, 'aria-label', `Chapter ${info.numberText}: ${info.name}`);
       setAttr(btn, 'aria-pressed', String(levelNumber === 1));
+      setAttr(btn, 'aria-disabled', 'false');
 
       const thumb = createEl(doc, 'div', 'sg-chapter-thumb');
       const img = createEl(doc, 'img', 'sg-chapter-thumb-img');
@@ -371,11 +374,22 @@ export class StorybookOverlayView {
       img.style.objectPosition = getChapterStampCropPosition(levelNumber, lvl.band);
       setAttr(img, 'aria-hidden', 'true');
       setAttr(img, 'decoding', 'async');
+      const starsRow = createEl(doc, 'span', 'sg-chapter-stars sg-hidden');
+      setAttr(starsRow, 'aria-hidden', 'true');
+      const starEls: HTMLSpanElement[] = [];
+      for (let sIdx = 0; sIdx < 3; sIdx++) {
+        const starEl = createHtmlEl(doc, 'span', 'sg-chapter-star', starSvg, true);
+        starEl.dataset.filled = 'false';
+        starEls.push(starEl);
+        starsRow.appendChild(starEl);
+      }
       thumb.append(
         img,
-        createHtmlEl(doc, 'span', 'sg-chapter-lock', lockSvg, true),
         createEl(doc, 'span', 'sg-chapter-num', info.numberText),
+        starsRow,
       );
+      this.chapterStarRowEls.set(levelNumber, starsRow);
+      this.chapterStarEls.set(levelNumber, starEls);
       btn.append(thumb, createEl(doc, 'span', 'sg-chapter-name', info.name));
       this.chapterClickHandlers.push({ btn, handler });
       this.chapterButtons.set(levelNumber, btn);
@@ -417,7 +431,20 @@ export class StorybookOverlayView {
     setAttr(vistaImg, 'decoding', 'async');
     vistaWrap.appendChild(vistaImg);
 
+    const captionWrap = createEl(doc, 'div', 'sg-chapter-caption-wrap');
     this.overlaySubEl = createEl(doc, 'p', 'sg-modal-sub', 'Chapter 1 · Morning Meadow — Novice Trail');
+    this.chapterBestRowEl = createEl(doc, 'div', 'sg-chapter-best-row sg-hidden');
+    const bestStarsWrap = createEl(doc, 'span', 'sg-chapter-best-stars');
+    setAttr(bestStarsWrap, 'aria-hidden', 'true');
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const starEl = createHtmlEl(doc, 'span', 'sg-chapter-best-star', starSvg, true);
+      starEl.dataset.filled = 'false';
+      this.chapterBestStarEls.push(starEl);
+      bestStarsWrap.appendChild(starEl);
+    }
+    this.chapterBestScoreEl = createEl(doc, 'span', 'sg-chapter-best-score', 'Best 0');
+    this.chapterBestRowEl.append(bestStarsWrap, this.chapterBestScoreEl);
+    captionWrap.append(this.overlaySubEl, this.chapterBestRowEl);
 
     const actionsRow = createEl(doc, 'div', 'sg-modal-actions');
     actionsRow.dataset.pausedRun = 'false';
@@ -436,7 +463,9 @@ export class StorybookOverlayView {
 
     this.primaryActionBtn = createBtn(doc, 'sg-cta-btn sg-cta-primary', undefined, this.onPrimaryActionClick);
     const ctaFlourishSvg = svgUse('sg-sym-cta-flourish');
-    this.primaryActionLabelEl = createEl(doc, 'span', 'sg-cta-label', 'Start Journey');
+    const initialPrimaryLabel = formatPlayChapterLabel(this.selectedChapter, false);
+    this.primaryActionLabelEl = createEl(doc, 'span', 'sg-cta-label', initialPrimaryLabel);
+    this.lastPrimaryActionLabel = initialPrimaryLabel;
     this.primaryActionBtn.append(
       createHtmlEl(doc, 'span', 'sg-cta-flourish sg-cta-flourish-left', ctaFlourishSvg, true),
       this.primaryActionLabelEl,
@@ -468,7 +497,7 @@ export class StorybookOverlayView {
     setAttr(this.settingsBtn, 'aria-expanded', 'false');
     utilityRow.append(this.helpBtn, this.settingsBtn);
 
-    menuColRight.append(vistaWrap, this.overlaySubEl, actionsRow, utilityRow);
+    menuColRight.append(vistaWrap, captionWrap, actionsRow, utilityRow);
     menuColumns.append(menuColLeft, menuColRight);
     this.menuPageEl.append(this.modalBannerEl, menuColumns);
 
@@ -703,7 +732,6 @@ export class StorybookOverlayView {
         this.resumeActionBtn.textContent = 'Continue Run';
         this.resumeActionBtn.dataset.action = 'continue';
       }
-      this.primaryActionLabelEl.textContent = hasPausedRun ? 'Restart Journey' : 'Start Journey';
     }
     if (!hasResume) {
       this.setActionsSwapped(false, false);
@@ -711,24 +739,10 @@ export class StorybookOverlayView {
       this.setActionsSwapped(data.actionsSwapped, false);
     }
 
-    if (typeof data.highestUnlockedChapter === 'number') {
-      this.highestUnlockedChapter = clampFinite(
-        Math.floor(data.highestUnlockedChapter),
-        1,
-        CAMPAIGN_LEVEL_COUNT,
-        1,
-      );
-    }
-    if (typeof data.allChaptersUnlocked === 'boolean') {
-      this.allChaptersUnlocked = data.allChaptersUnlocked;
-    }
+    this.chapterRecords = data.chapterRecords;
+    this.chapterRecordsVersion = data.chapterRecordsVersion ?? 0;
     if (typeof data.selectedChapter === 'number') {
-      const clampedSel = clampFinite(Math.floor(data.selectedChapter), 1, CAMPAIGN_LEVEL_COUNT, 1);
-      this.selectedChapter = this.allChaptersUnlocked
-        ? clampedSel
-        : Math.min(clampedSel, this.highestUnlockedChapter);
-    } else if (!this.allChaptersUnlocked && this.selectedChapter > this.highestUnlockedChapter) {
-      this.selectedChapter = this.highestUnlockedChapter;
+      this.selectedChapter = clampFinite(Math.floor(data.selectedChapter), 1, CAMPAIGN_LEVEL_COUNT, 1);
     }
     this.syncChapterStamps();
   }
@@ -880,13 +894,7 @@ export class StorybookOverlayView {
     this.clearCoverCloseTimer();
     this.clearPageTurnTimer();
     this.clearBookExitVeil();
-    this.shakeTimerId = clearTimer(this.shakeTimerId);
-    if (this.activeStampShakeAnim) {
-      this.activeStampShakeAnim.cancel?.();
-      this.activeStampShakeAnim = null;
-    }
     this.cancelSwapAnimations();
-    this.lastShakenChapterBtn = null;
 
     for (const entry of this.skierClickHandlers) entry.btn.removeEventListener('click', entry.handler);
     this.skierClickHandlers.length = 0;
@@ -894,6 +902,8 @@ export class StorybookOverlayView {
     this.chapterClickHandlers.length = 0;
     this.skierButtons.clear();
     this.chapterButtons.clear();
+    this.chapterStarRowEls.clear();
+    this.chapterStarEls.clear();
 
     this.coverBookEl.removeEventListener('click', this.onCoverActivate);
     this.coverOpenBtn.removeEventListener('click', this.onCoverActivate);
@@ -944,36 +954,6 @@ export class StorybookOverlayView {
   }
 
   private onChapterStampClick(levelNumber: number): void {
-    if (!isChapterUnlocked(levelNumber, this.highestUnlockedChapter, this.allChaptersUnlocked)) {
-      const btn = this.chapterButtons.get(levelNumber);
-      if (btn && !this.prefersReducedMotion) {
-        const anim = (btn as HTMLElement & { animate?: Element['animate'] }).animate;
-        if (typeof anim === 'function') {
-          if (this.activeStampShakeAnim) {
-            this.activeStampShakeAnim.cancel?.();
-            this.activeStampShakeAnim = null;
-          }
-          const created = anim.call(btn, STAMP_SHAKE_KEYFRAMES, STAMP_SHAKE_OPTIONS);
-          this.activeStampShakeAnim = created ?? null;
-        } else {
-          if (this.lastShakenChapterBtn && this.lastShakenChapterBtn !== btn) {
-            this.lastShakenChapterBtn.classList.remove('sg-stamp-locked-shake');
-          }
-          btn.classList.add('sg-stamp-locked-shake');
-          this.lastShakenChapterBtn = btn;
-          this.shakeTimerId = clearTimer(this.shakeTimerId);
-          if (typeof setTimeout === 'function') {
-            this.shakeTimerId = setTimeout(() => {
-              this.shakeTimerId = null;
-              btn.classList.remove('sg-stamp-locked-shake');
-            }, 300);
-          }
-        }
-      }
-      this.callbacks.onShowToast(`Complete Chapter ${Math.max(1, levelNumber - 1)} to unlock`);
-      return;
-    }
-
     const chapterChanged = levelNumber !== this.selectedChapter;
     this.selectedChapter = levelNumber;
     this.syncChapterStamps();
@@ -1082,22 +1062,53 @@ export class StorybookOverlayView {
   private syncChapterStamps(): void {
     if (
       this.selectedChapter === this.lastChaptersSel &&
-      this.highestUnlockedChapter === this.lastChaptersMax &&
-      this.allChaptersUnlocked === this.lastChaptersAll
+      this.chapterRecords === this.lastChaptersRecordsRef &&
+      this.chapterRecordsVersion === this.lastChaptersRecordsVer
     ) {
       return;
     }
     this.lastChaptersSel = this.selectedChapter;
-    this.lastChaptersMax = this.highestUnlockedChapter;
-    this.lastChaptersAll = this.allChaptersUnlocked;
+    this.lastChaptersRecordsRef = this.chapterRecords;
+    this.lastChaptersRecordsVer = this.chapterRecordsVersion;
 
     for (const [levelNumber, btn] of this.chapterButtons) {
-      const unlocked = isChapterUnlocked(levelNumber, this.highestUnlockedChapter, this.allChaptersUnlocked);
       const selected = levelNumber === this.selectedChapter;
-      btn.dataset.locked = String(!unlocked);
+      const rec = this.chapterRecords?.[levelNumber];
+      const stars = rec ? rec.bestStars : 0;
+      btn.dataset.locked = 'false';
       btn.dataset.selected = String(selected);
+      btn.dataset.stars = String(stars);
       setAttr(btn, 'aria-pressed', String(selected));
-      setAttr(btn, 'aria-disabled', String(!unlocked));
+      setAttr(btn, 'aria-disabled', 'false');
+
+      const starRowEl = this.chapterStarRowEls.get(levelNumber);
+      if (starRowEl) {
+        starRowEl.classList.toggle('sg-hidden', stars === 0);
+      }
+      const starEls = this.chapterStarEls.get(levelNumber);
+      if (starEls) {
+        for (let sIdx = 0; sIdx < starEls.length; sIdx++) {
+          starEls[sIdx]!.dataset.filled = String(sIdx < stars);
+        }
+      }
+
+      const lvl = getCampaignLevelDef(levelNumber);
+      if (lvl) {
+        const info = formatChapterStampLabel(lvl);
+        const baseLabel = `Chapter ${info.numberText}: ${info.name}`;
+        setAttr(
+          btn,
+          'aria-label',
+          rec ? `${baseLabel}, ${formatChapterStarsAriaLabel(rec.bestStars, rec.bestScore)}` : baseLabel,
+        );
+      }
+    }
+
+    const selRec = this.chapterRecords?.[this.selectedChapter];
+    const primaryLabel = formatPlayChapterLabel(this.selectedChapter, Boolean(selRec));
+    if (primaryLabel !== this.lastPrimaryActionLabel) {
+      this.lastPrimaryActionLabel = primaryLabel;
+      this.primaryActionLabelEl.textContent = primaryLabel;
     }
 
     const lvlDef = getCampaignLevelDef(this.selectedChapter);
@@ -1108,6 +1119,22 @@ export class StorybookOverlayView {
         this.lastSelectedChapterCaption = caption;
         this.overlaySubEl.textContent = caption;
       }
+    }
+
+    if (selRec) {
+      this.chapterBestRowEl.classList.remove('sg-hidden');
+      for (let sIdx = 0; sIdx < this.chapterBestStarEls.length; sIdx++) {
+        this.chapterBestStarEls[sIdx]!.dataset.filled = String(sIdx < selRec.bestStars);
+      }
+      this.chapterBestScoreEl.textContent = formatChapterBestScoreLabel(selRec.bestScore);
+      setAttr(
+        this.chapterBestRowEl,
+        'aria-label',
+        formatChapterStarsAriaLabel(selRec.bestStars, selRec.bestScore),
+      );
+    } else {
+      this.chapterBestRowEl.classList.add('sg-hidden');
+      setAttr(this.chapterBestRowEl, 'aria-label', '');
     }
   }
 

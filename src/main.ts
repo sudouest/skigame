@@ -16,7 +16,12 @@ import {
   writeSavedAudioMutedPref,
 } from './audio';
 import { installCaptureHarness } from './captureHarness';
-import { CAMPAIGN_LEVEL_COUNT, getCampaignLevelDef, PUSH_OFF_TUNING } from './content/campaignLevels';
+import {
+  CAMPAIGN_LEVEL_COUNT,
+  evaluateChapterStars,
+  getCampaignLevelDef,
+  PUSH_OFF_TUNING,
+} from './content/campaignLevels';
 import { DEFAULT_SKIER_ID, getSkierDef } from './content/characters';
 import { DEFAULT_ENTRY_STAGE_ID, getStageDef, GOAL_STAGE_ID } from './content/stages';
 import { EventBus } from './core/eventBus';
@@ -54,18 +59,20 @@ import {
   getQaFeaturePreset,
   isChapterUnlocked,
   isSavedCheckpointResumable,
+  mergeChapterCompletionRecord,
   parseQaBootParams,
-  readHighestUnlockedChapter,
+  readCampaignProgress,
   readLastPlayedSkierId,
   readSavedDevModePref,
   readSavedRunCheckpoint,
   readSavedSteeringPref,
   resolveDevModeEnabled,
-  writeHighestUnlockedChapter,
+  writeCampaignProgress,
   writeLastPlayedSkierId,
   writeSavedDevModePref,
   writeSavedSteeringPref,
   type BookOpenSource,
+  type ChapterScoreRecords,
   type GameUICallbacks,
   type MutableLeakCheckStatus,
   type MutableRenderTelemetryStats,
@@ -130,7 +137,10 @@ export function mountSkiGame(
   const initialPacingMode: PacingExperimentMode =
     initialQaBoot.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
-  let highestUnlockedChapter = readHighestUnlockedChapter();
+  const initialCampaignProgress = readCampaignProgress();
+  let highestUnlockedChapter = initialCampaignProgress.highestUnlockedLevel;
+  let chapterRecords: ChapterScoreRecords = initialCampaignProgress.chapters;
+  let chapterRecordsVersion = 0;
   const initialRawSavedCheckpoint = readSavedRunCheckpoint();
   const resumableInitialCp =
     initialRawSavedCheckpoint &&
@@ -212,6 +222,11 @@ export function mountSkiGame(
   let hasPausedRun = false;
   let captureSavedRunOverride: boolean | null = null;
   let captureActionsSwappedOverride: boolean | undefined = undefined;
+  let captureHighestUnlockedOverride: number | null = null;
+  let captureChapterRecordsOverride: ChapterScoreRecords | null = null;
+  let qaGoalJumpUsed = false;
+  let priorBestScoreAtGoalArrival: number | null = null;
+  let currentGoalNewBest = false;
   let selectedChapter = initialSelectedChapter;
   let selectedSkierId = initialSelectedSkierId;
   const canPersistCurrentRun = (): boolean => {
@@ -501,9 +516,48 @@ export function mountSkiGame(
     checkpointPersistence.onNonNormalReset();
   };
 
+  const clearGoalOutcomeTracking = (): void => {
+    qaGoalJumpUsed = false;
+    priorBestScoreAtGoalArrival = null;
+    currentGoalNewBest = false;
+  };
+
+  const recordGoalChapterOutcome = (
+    levelNumber: number,
+    levelScore: number,
+    levelMaxScore: number,
+  ): void => {
+    if (
+      captureModeActive ||
+      qaGoalJumpUsed ||
+      activeFeatureId !== 'none' ||
+      sim.getForkMode() !== 'normal' ||
+      !sim.getAutoTimerEnabled()
+    ) {
+      return;
+    }
+    const stars = evaluateChapterStars(levelScore, levelMaxScore, levelNumber, true);
+    if (
+      priorBestScoreAtGoalArrival !== null &&
+      Math.round(levelScore) > priorBestScoreAtGoalArrival
+    ) {
+      currentGoalNewBest = true;
+    }
+    const merged = mergeChapterCompletionRecord(chapterRecords, levelNumber, levelScore, stars);
+    if (merged.changed) {
+      chapterRecords = merged.records;
+      chapterRecordsVersion += 1;
+      writeCampaignProgress({
+        highestUnlockedLevel: highestUnlockedChapter,
+        chapters: chapterRecords,
+      });
+    }
+  };
+
   const startRun = (chapterNumber?: number): void => {
     const wasPausedRun = hasPausedRun;
     clearQaInspect();
+    clearGoalOutcomeTracking();
     qaUseEndlessStages = false;
     const requested =
       typeof chapterNumber === 'number' && Number.isFinite(chapterNumber)
@@ -574,6 +628,7 @@ export function mountSkiGame(
     const saved = checkpointPersistence.getSavedCheckpoint();
     if (!saved) return;
     clearQaInspect();
+    clearGoalOutcomeTracking();
     const targetSkierDef = getSkierDef(selectedSkierId);
     const skierChanged = Boolean(
       targetSkierDef?.selectable && targetSkierDef.id !== saved.skierId,
@@ -617,6 +672,7 @@ export function mountSkiGame(
 
   const restartRun = (): void => {
     clearQaInspect();
+    clearGoalOutcomeTracking();
     transitionRun(() => {
       currentSeed += 1;
       if (sim.getState().gameMode === 'campaign') {
@@ -639,6 +695,7 @@ export function mountSkiGame(
 
   const resetToMenu = (targetOverlay: 'start' | 'cover' = 'start'): void => {
     clearQaInspect();
+    clearGoalOutcomeTracking();
     qaUseEndlessStages = false;
     const targetLevel = isChapterUnlocked(selectedChapter, highestUnlockedChapter, devModeEnabled)
       ? selectedChapter
@@ -768,15 +825,34 @@ export function mountSkiGame(
   let devPanel: DevPanel | null = null;
 
   const unsubGoalReached = eventBus.on('GOAL_REACHED', (ev) => {
+    priorBestScoreAtGoalArrival = chapterRecords[ev.levelNumber]?.bestScore ?? null;
+    currentGoalNewBest = false;
     if (!devModeEnabled) {
       const nextUnlocked = computeNextUnlockedChapter(highestUnlockedChapter, ev.levelNumber);
       if (nextUnlocked > highestUnlockedChapter) {
-        highestUnlockedChapter = writeHighestUnlockedChapter(nextUnlocked);
+        highestUnlockedChapter = writeCampaignProgress({
+          highestUnlockedLevel: nextUnlocked,
+          chapters: chapterRecords,
+        }).highestUnlockedLevel;
       }
     }
+    recordGoalChapterOutcome(ev.levelNumber, ev.levelScore, sim.getState().campaign.levelMaxScore);
     const nextLevel = Math.min(CAMPAIGN_LEVEL_COUNT, ev.levelNumber + 1);
     if (isChapterUnlocked(nextLevel, highestUnlockedChapter, devModeEnabled)) {
       selectedChapter = nextLevel;
+    }
+  });
+
+  const unsubPresentDelivered = eventBus.on('PRESENT_DELIVERED', (ev) => {
+    const c = sim.getState().campaign;
+    if (!c.active || !c.inGoalStage) return;
+    const updatedLevelScore = Math.max(c.levelScore, ev.totalScore - c.levelStartScore);
+    recordGoalChapterOutcome(c.levelNumber, updatedLevelScore, c.levelMaxScore);
+  });
+
+  const unsubLevelStarted = eventBus.on('LEVEL_STARTED', (ev) => {
+    if (ev.reason !== 'qa') {
+      clearGoalOutcomeTracking();
     }
   });
 
@@ -814,11 +890,14 @@ export function mountSkiGame(
 
   const resetAllSavedState = (): void => {
     clearQaInspect();
+    clearGoalOutcomeTracking();
     qaUseEndlessStages = false;
     clearAllSavedState();
     clearSavedAudioMutedPref();
     audio.setMuted(false);
     highestUnlockedChapter = 1;
+    chapterRecords = {};
+    chapterRecordsVersion += 1;
     selectedChapter = 1;
     selectedSkierId = DEFAULT_SKIER_ID;
     savedSteeringPref = 'auto';
@@ -880,6 +959,7 @@ export function mountSkiGame(
                   sim.startCampaignLevel(sim.getCurrentCampaignLevel(), 'qa');
                 }
                 if (sim.jumpToGoalStageForQA()) {
+                  qaGoalJumpUsed = true;
                   transitionRun(() => true, 'play', { resetSteerHint: false });
                   checkpointPersistence.onNonNormalReset();
                 } else if (switchedMode) {
@@ -996,24 +1076,17 @@ export function mountSkiGame(
     if (!sim.getAutoTimerEnabled()) {
       sim.setAutoTimerEnabled(true);
     }
-    if (!devModeEnabled && selectedChapter > highestUnlockedChapter) {
-      selectedChapter = highestUnlockedChapter;
-    }
     const curState = sim.getState();
-    const isLockedCampaignRun =
-      curState.campaign.active &&
-      !isChapterUnlocked(curState.campaign.levelNumber, highestUnlockedChapter, false);
     if (overlayMode === 'start' || overlayMode === 'cover') {
       if (
         sim.getForkMode() !== 'normal' ||
-        isLockedCampaignRun ||
         (!hasPausedRun && !curState.campaign.active)
       ) {
         resetToMenu(overlayMode);
       }
     } else if (
       (overlayMode === 'playing' || overlayMode === 'paused') &&
-      (isLockedCampaignRun || sim.getForkMode() !== 'normal')
+      sim.getForkMode() !== 'normal'
     ) {
       resetToMenu('start');
     }
@@ -1053,7 +1126,10 @@ export function mountSkiGame(
     selectedChapter: initialSelectedChapter,
     selectedSkierId: initialSelectedSkierId,
     highestUnlockedChapter: 1,
-    allChaptersUnlocked: false,
+    allChaptersUnlocked: true,
+    chapterRecords: chapterRecords as ChapterScoreRecords,
+    chapterRecordsVersion: 0,
+    goalNewBest: false,
     projectWorldToScreen: renderer.projectWorldToScreen,
   };
   const devPanelUpdateData = {
@@ -1094,8 +1170,11 @@ export function mountSkiGame(
     uiUpdateData.actionsSwapped = captureActionsSwappedOverride;
     uiUpdateData.selectedChapter = selectedChapter;
     uiUpdateData.selectedSkierId = selectedSkierId;
-    uiUpdateData.highestUnlockedChapter = highestUnlockedChapter;
-    uiUpdateData.allChaptersUnlocked = devModeEnabled;
+    uiUpdateData.highestUnlockedChapter = captureHighestUnlockedOverride ?? highestUnlockedChapter;
+    uiUpdateData.allChaptersUnlocked = true;
+    uiUpdateData.chapterRecords = captureChapterRecordsOverride ?? chapterRecords;
+    uiUpdateData.chapterRecordsVersion = chapterRecordsVersion;
+    uiUpdateData.goalNewBest = currentGoalNewBest;
     ui.update(uiUpdateData, frameDtSec);
     if (devPanel) {
       const currSeg = simState.trailWindow.curr;
@@ -1419,6 +1498,14 @@ export function mountSkiGame(
         setActionsSwapped: (swapped: boolean | undefined) => {
           captureActionsSwappedOverride = swapped;
         },
+        setCaptureChapterProgress: (
+          highestUnlocked: number | null,
+          records: ChapterScoreRecords | null,
+        ) => {
+          captureHighestUnlockedOverride = highestUnlocked;
+          captureChapterRecordsOverride = records;
+          chapterRecordsVersion += 1;
+        },
         setTelemetryVisible,
         setFpsDisplayVisible: (visible: boolean) => {
           fpsDisplayVisible = visible;
@@ -1436,6 +1523,9 @@ export function mountSkiGame(
           captureModeActive = true;
           captureSavedRunOverride = false;
           captureActionsSwappedOverride = undefined;
+          captureHighestUnlockedOverride = null;
+          captureChapterRecordsOverride = null;
+          chapterRecordsVersion += 1;
           checkpointPersistence.onNonNormalReset();
           clearQaInspect();
           removeGestureUnlockListeners();
@@ -1461,6 +1551,8 @@ export function mountSkiGame(
       devPanel?.dispose();
       devPanel = null;
       unsubGoalReached();
+      unsubPresentDelivered();
+      unsubLevelStarted();
       ui.dispose();
       audio.dispose();
       renderer.dispose();

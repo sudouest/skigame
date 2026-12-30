@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
+  computeGoalVillageSideCheerRatio,
   createGoalVillageCheerTimelineSample,
   generateGoalVillageLayout,
   GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC,
@@ -558,12 +559,14 @@ describe('Alpine Village Goal Stage procedural models, railings & spectators', (
 
     // Transitioning a side into cheering plants feet right where standing (0 teleport) & clears idle bob
     const timelineScratch = createGoalVillageCheerTimelineSample();
+    const expectedSideCheerRatio = computeGoalVillageSideCheerRatio(3200, 4000, 2);
+    expect(expectedSideCheerRatio).toBeCloseTo(0.5, 6);
     let cheerT = -1;
     let cheerSide: -1 | 1 = -1;
     for (let i = 0; i < 400 && cheerT < 0; i++) {
       const t = GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC + i * 0.05;
       for (const s of [-1, 1] as const) {
-        sampleGoalVillageCheerTimeline(t, 4242, 0.5, timelineScratch, s);
+        sampleGoalVillageCheerTimeline(t, 4242, expectedSideCheerRatio, timelineScratch, s);
         if (timelineScratch.active) {
           cheerT = t;
           cheerSide = s;
@@ -581,7 +584,7 @@ describe('Alpine Village Goal Stage procedural models, railings & spectators', (
         active: true,
         inGoalStage: true,
         levelNumber: 2,
-        levelScore: 4000,
+        levelScore: 3200,
         levelMaxScore: 4000,
         goalStageElapsedSec: cheerT,
         goalStageSeed: 4242,
@@ -606,7 +609,7 @@ describe('Alpine Village Goal Stage procedural models, railings & spectators', (
         active: true,
         inGoalStage: true,
         levelNumber: 2,
-        levelScore: 4000,
+        levelScore: 3200,
         levelMaxScore: 4000,
         goalStageElapsedSec: cheerT + 0.05,
         goalStageSeed: 4242,

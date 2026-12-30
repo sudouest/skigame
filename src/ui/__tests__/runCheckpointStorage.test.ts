@@ -121,9 +121,9 @@ describe('runCheckpointStorage', () => {
     expect(storage.getItem(RUN_CHECKPOINT_STORAGE_KEY)).toBeNull();
   });
 
-  it('enforces chapter unlock, endless mode, and normal forkMode eligibility', () => {
+  it('allows any valid campaign chapter and endless mode while rejecting non-normal forkMode and sunset mode', () => {
     const campaignCp = createSampleCheckpoint(); // level 2, forkMode normal
-    expect(isSavedCheckpointResumable(campaignCp, 1, false)).toBe(false);
+    expect(isSavedCheckpointResumable(campaignCp, 1, false)).toBe(true);
     expect(isSavedCheckpointResumable(campaignCp, 2, false)).toBe(true);
     expect(isSavedCheckpointResumable(campaignCp, 1, true)).toBe(true);
 

@@ -807,6 +807,52 @@
   will-change: opacity;
 }
 
+.sg-goal-rating {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 2px 0 6px;
+}
+
+.sg-goal-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sg-goal-star {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  color: #DFCDAE;
+  --sg-star-stroke: #8C6843;
+}
+
+.sg-goal-star[data-filled='true'] {
+  color: #F4BA34;
+  --sg-star-stroke: #4A2A10;
+  filter: drop-shadow(0 1px 1px rgba(74, 42, 16, 0.28));
+}
+
+.sg-goal-star svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sg-goal-new-best {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #C43E32;
+  color: #FFF8E6;
+  font-family: var(--sg-font-display);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
 .sg-goal-sub {
   font-size: 12px;
   font-weight: 600;
@@ -960,6 +1006,7 @@
   .sg-world-bagfull-badge { padding: 5px 11px 4px; border-radius: 11px; }
   .sg-world-bagfull-title { font-size: 16px; }
   .sg-world-bagfull-sub { font-size: 9px; }
+  .sg-goal-star { width: 17px; height: 17px; }
   .sg-transition-card { width: min(360px, 100%); padding: 11px 14px 10px; }
   .sg-transition-kicker { font-size: 10px; letter-spacing: 0.11em; }
   .sg-transition-title { font-size: 17px; }

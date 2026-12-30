@@ -35,6 +35,10 @@ export interface CaptureHarnessDeps {
   setHasPausedRun?(paused: boolean): void;
   setHasSavedRun?(saved: boolean): void;
   setActionsSwapped?(swapped: boolean | undefined): void;
+  setCaptureChapterProgress?(
+    highestUnlocked: number | null,
+    records: Readonly<Record<number, { readonly bestScore: number; readonly bestStars: 1 | 2 | 3 }>> | null,
+  ): void;
   setTelemetryVisible(visible: boolean): void;
   setFpsDisplayVisible?(visible: boolean): void;
   setDevPanelForCapture(open: boolean): void;
@@ -373,6 +377,10 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       deps.setHasPausedRun?.(Boolean(spec.hasPausedRun));
       deps.setHasSavedRun?.(Boolean(spec.hasSavedRun));
       deps.setActionsSwapped?.(spec.actionsSwapped);
+      deps.setCaptureChapterProgress?.(
+        spec.highestUnlockedChapter ?? null,
+        spec.chapterRecords ?? null,
+      );
       sim.setPaused(targetOverlay !== 'playing');
       while (ui.dismissSubpageIfOpen()) {
         // Dismiss any open Help / Settings modal from prior scenario

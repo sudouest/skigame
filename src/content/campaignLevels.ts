@@ -7,6 +7,39 @@ import {
 
 export type CampaignBand = 'badger' | 'gnome' | 'fox' | 'jackalope';
 export type GoalGateChoice = 'next' | 'replay' | 'restart';
+export type ChapterStarCount = 0 | 1 | 2 | 3;
+
+export interface ChapterStarRatioThresholds {
+  readonly twoStar: number;
+  readonly threeStar: number;
+}
+
+/**
+ * Empirically calibrated `levelScore / levelMaxScore` star thresholds per difficulty band
+ * (1★ = chapter completed; 2★/3★ scale down from Band 1 to Band 4 to reflect steeper pitch,
+ * tighter spacing, higher airtime, and smaller courier bags).
+ */
+export const CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND: Readonly<
+  Record<CampaignBand, ChapterStarRatioThresholds>
+> = {
+  badger: { twoStar: 0.45, threeStar: 0.65 },
+  gnome: { twoStar: 0.4, threeStar: 0.58 },
+  fox: { twoStar: 0.35, threeStar: 0.52 },
+  jackalope: { twoStar: 0.28, threeStar: 0.42 },
+};
+
+/**
+ * Empirically calibrated peak/p90 achievable `levelScore / levelMaxScore` fractions per
+ * difficulty band from headless 60 Hz playtests (3★ sits at ~80-81% of estimated achievable max).
+ */
+export const CHAPTER_ESTIMATED_MAX_ACHIEVABLE_RATIO_BY_BAND: Readonly<
+  Record<CampaignBand, number>
+> = {
+  badger: 0.8,
+  gnome: 0.72,
+  fox: 0.65,
+  jackalope: 0.52,
+};
 
 export const CAMPAIGN_MODE_NAME = 'Alpine Journey';
 export const ENDLESS_MODE_NAME = 'Endless Slopes';
@@ -54,6 +87,8 @@ export interface CampaignLevelDef {
   /** Optional Kishōtenketsu per-depth beat script applied when 'chapter-arc' or 'all' pacing mode is active. */
   readonly beats?: readonly ChapterBeatSpec[];
   readonly segmentLengthRangeM?: readonly [min: number, max: number];
+  readonly starRatioThresholds?: ChapterStarRatioThresholds;
+  readonly estimatedMaxAchievableRatio?: number;
   readonly modifiers: LevelDifficultyModifiers;
 }
 
@@ -752,6 +787,66 @@ export function getCampaignLevelDef(levelNumber: number): CampaignLevelDef | und
 
 export function getAllCampaignLevels(): readonly CampaignLevelDef[] {
   return CAMPAIGN_LEVELS;
+}
+
+export function resolveChapterStarThresholds(
+  levelNumber: number,
+): ChapterStarRatioThresholds {
+  const def = getCampaignLevelDef(Math.round(levelNumber));
+  return def?.starRatioThresholds ?? CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND[def?.band ?? 'badger'];
+}
+
+export function resolveChapterEstimatedMaxAchievableRatio(
+  levelNumber?: number | null,
+): number {
+  const def =
+    levelNumber !== null && levelNumber !== undefined && Number.isFinite(levelNumber)
+      ? getCampaignLevelDef(Math.round(levelNumber))
+      : undefined;
+  const override = def?.estimatedMaxAchievableRatio;
+  if (override !== undefined && Number.isFinite(override) && override > 0 && override <= 1) {
+    return override;
+  }
+  return CHAPTER_ESTIMATED_MAX_ACHIEVABLE_RATIO_BY_BAND[def?.band ?? 'badger'];
+}
+
+export function computeChapterScoreRatio(
+  levelScore: number,
+  levelMaxScore: number,
+  levelNumber?: number,
+): number {
+  if (!Number.isFinite(levelScore) || levelScore <= 0) {
+    return 0;
+  }
+  const treeDepth =
+    levelNumber !== undefined && Number.isFinite(levelNumber)
+      ? (getCampaignLevelDef(Math.round(levelNumber))?.treeDepth ?? 7)
+      : 7;
+  const denom =
+    Number.isFinite(levelMaxScore) && levelMaxScore > 0
+      ? levelMaxScore
+      : Math.max(2500, 1500 * treeDepth);
+  return clamp(levelScore / denom, 0, 1);
+}
+
+export function evaluateChapterStars(
+  levelScore: number,
+  levelMaxScore: number,
+  levelNumber: number,
+  completed = true,
+): ChapterStarCount {
+  if (!completed) {
+    return 0;
+  }
+  const ratio = computeChapterScoreRatio(levelScore, levelMaxScore, levelNumber);
+  const thresholds = resolveChapterStarThresholds(levelNumber);
+  if (ratio >= thresholds.threeStar) {
+    return 3;
+  }
+  if (ratio >= thresholds.twoStar) {
+    return 2;
+  }
+  return 1;
 }
 
 /**

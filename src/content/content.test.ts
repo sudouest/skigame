@@ -78,10 +78,14 @@ import {
   resolveStageRockStyle,
   CAMPAIGN_LEVEL_COUNT,
   CAMPAIGN_MODE_NAME,
+  CHAPTER_ESTIMATED_MAX_ACHIEVABLE_RATIO_BY_BAND,
+  CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND,
   CHAPTER_START_GATE_S,
+  computeChapterScoreRatio,
   DEFAULT_ENTRY_STAGE_ID,
   DEFAULT_STAGE_ID,
   ENDLESS_MODE_NAME,
+  evaluateChapterStars,
   getAllCampaignLevels,
   getCampaignLevelDef,
   getChapterSignId,
@@ -90,6 +94,8 @@ import {
   GOAL_SIGN_DEFS,
   GOAL_STAGE_ID,
   GOAL_STATIC_SIGN_DEFS,
+  resolveChapterEstimatedMaxAchievableRatio,
+  resolveChapterStarThresholds,
   computeGoalVillageCheerRatio,
   computeGoalVillageDutyWindow,
   computeGoalVillageFenceHalfWidth,
@@ -110,6 +116,7 @@ import {
   resolveGoalChoiceSignId,
   resolveGoalGateChoice,
   resolveGoalStageTheme,
+  resolveGoalVillageEstimatedMaxScore,
   sampleGoalVillageCheerTimeline,
   sampleGoalVillageRailSide,
   createGoalVillageRailSampleOut,
@@ -951,20 +958,23 @@ describe('content registries & invariants', () => {
       expect(resolveGoalStageTheme(ch)).toBe('none');
     }
 
-    // Proportionality constant k = 1.0 and exact Sact / Smax ratio scaling (overall + per-side 0.5*k)
+    // Proportionality constant k = 1.0 and exact Sact / estimatedMaxAchievable scaling (Ch 2 badger: 0.8 * 4000 = 3200)
     expect(GOAL_VILLAGE_CHEER_PROPORTIONALITY_K).toBe(1.0);
+    expect(resolveGoalVillageEstimatedMaxScore(4000, 2)).toBeCloseTo(3200, 6);
+    expect(resolveGoalVillageEstimatedMaxScore(0, 2)).toBe(4500);
     expect(computeGoalVillageCheerRatio(0, 4000, 2)).toBe(0);
     expect(computeGoalVillageCheerRatio(-100, 4000, 2)).toBe(0);
-    expect(computeGoalVillageCheerRatio(2000, 4000, 2)).toBeCloseTo(0.5, 6);
-    expect(computeGoalVillageCheerRatio(4000, 4000, 2)).toBeCloseTo(1.0, 6);
-    expect(computeGoalVillageCheerRatio(9000, 4000, 2)).toBe(1.0);
-    expect(computeGoalVillageCheerRatio(1000, 4000, 2, 2.0)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageCheerRatio(1600, 4000, 2)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageCheerRatio(3200, 4000, 2)).toBeCloseTo(1.0, 6);
+    expect(computeGoalVillageCheerRatio(4000, 4000, 2)).toBe(1.0);
+    expect(computeGoalVillageCheerRatio(800, 4000, 2, 2.0)).toBeCloseTo(0.5, 6);
     expect(computeGoalVillageCheerRatio(2250, 0, 2)).toBeCloseTo(0.5, 6);
 
     expect(computeGoalVillageSideCheerRatio(0, 4000, 2)).toBe(0);
-    expect(computeGoalVillageSideCheerRatio(2000, 4000, 2)).toBeCloseTo(0.25, 6);
-    expect(computeGoalVillageSideCheerRatio(4000, 4000, 2)).toBeCloseTo(0.5, 6);
-    expect(computeGoalVillageSideCheerRatio(4000, 4000, 2, 2.0)).toBeCloseTo(1.0, 6);
+    expect(computeGoalVillageSideCheerRatio(1600, 4000, 2)).toBeCloseTo(0.25, 6);
+    expect(computeGoalVillageSideCheerRatio(3200, 4000, 2)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageSideCheerRatio(4000, 4000, 2)).toBeCloseTo(0.625, 6);
+    expect(computeGoalVillageSideCheerRatio(3200, 4000, 2, 2.0)).toBeCloseTo(1.0, 6);
 
     // Shared M/N duty-cycle window helper preserves exact activeSec / windowSec === ratio
     const dutyOut = createGoalVillageDutyWindowOut();
@@ -1372,5 +1382,86 @@ describe('content registries & invariants', () => {
 
     applySceneryVariantProportions('alpine_rock', 0.4, 2.2, 1.5, dimOut);
     expect(dimOut).toEqual({ width: 2.2, height: 1.5 });
+  });
+
+  it('defines valid band-specific chapter star ratio thresholds and evaluates 0..3 stars cleanly', () => {
+    const bands = ['badger', 'gnome', 'fox', 'jackalope'] as const;
+    for (let i = 0; i < bands.length; i++) {
+      const t = CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND[bands[i]!];
+      expect(t.twoStar).toBeGreaterThan(0);
+      expect(t.threeStar).toBeGreaterThan(t.twoStar);
+      expect(t.threeStar).toBeLessThan(1);
+      if (i > 0) {
+        const prev = CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND[bands[i - 1]!];
+        expect(t.twoStar).toBeLessThan(prev.twoStar);
+        expect(t.threeStar).toBeLessThan(prev.threeStar);
+      }
+    }
+
+    expect(resolveChapterStarThresholds(1)).toEqual(CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND.badger);
+    expect(resolveChapterStarThresholds(5)).toEqual(CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND.gnome);
+    expect(resolveChapterStarThresholds(8)).toEqual(CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND.fox);
+    expect(resolveChapterStarThresholds(12)).toEqual(CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND.jackalope);
+
+    for (let i = 0; i < bands.length; i++) {
+      const band = bands[i]!;
+      const t = CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND[band];
+      const est = CHAPTER_ESTIMATED_MAX_ACHIEVABLE_RATIO_BY_BAND[band];
+      expect(est).toBeGreaterThan(t.threeStar);
+      expect(est).toBeLessThanOrEqual(1);
+      if (i > 0) {
+        expect(est).toBeLessThan(CHAPTER_ESTIMATED_MAX_ACHIEVABLE_RATIO_BY_BAND[bands[i - 1]!]);
+      }
+    }
+    expect(resolveChapterEstimatedMaxAchievableRatio(1)).toBe(0.8);
+    expect(resolveChapterEstimatedMaxAchievableRatio(5)).toBe(0.72);
+    expect(resolveChapterEstimatedMaxAchievableRatio(8)).toBe(0.65);
+    expect(resolveChapterEstimatedMaxAchievableRatio(12)).toBe(0.52);
+    expect(resolveChapterEstimatedMaxAchievableRatio(undefined)).toBe(0.8);
+    expect(resolveChapterEstimatedMaxAchievableRatio(null)).toBe(0.8);
+    expect(resolveChapterEstimatedMaxAchievableRatio(Number.NaN)).toBe(0.8);
+    expect(resolveChapterEstimatedMaxAchievableRatio(99)).toBe(0.8);
+
+    // Same (levelScore=5200, levelMaxScore=10000) yields strictly increasing cheer ratios across bands
+    const rCh1 = computeGoalVillageCheerRatio(5200, 10000, 1);
+    const rCh5 = computeGoalVillageCheerRatio(5200, 10000, 5);
+    const rCh8 = computeGoalVillageCheerRatio(5200, 10000, 8);
+    const rCh12 = computeGoalVillageCheerRatio(5200, 10000, 12);
+    expect(rCh1).toBeCloseTo(0.65, 6);
+    expect(rCh5).toBeCloseTo(5200 / 7200, 6);
+    expect(rCh8).toBeCloseTo(0.8, 6);
+    expect(rCh12).toBe(1.0);
+    expect(computeGoalVillageSideCheerRatio(5200, 10000, 12)).toBeCloseTo(0.5, 6);
+    expect(rCh1).toBeLessThan(rCh5);
+    expect(rCh5).toBeLessThan(rCh8);
+    expect(rCh8).toBeLessThan(rCh12);
+
+    expect(computeChapterScoreRatio(0, 10000, 1)).toBe(0);
+    expect(computeChapterScoreRatio(Number.NaN, 10000, 1)).toBe(0);
+    expect(computeChapterScoreRatio(15000, 10000, 1)).toBe(1);
+    // Fallback denominator when levelMaxScore <= 0 uses max(2500, 1500 * treeDepth)
+    const ch1 = getCampaignLevelDef(1)!;
+    expect(computeChapterScoreRatio(1500 * ch1.treeDepth * 0.5, 0, 1)).toBeCloseTo(0.5, 6);
+
+    // Uncompleted always yields 0 stars
+    expect(evaluateChapterStars(9999, 10000, 1, false)).toBe(0);
+    // Band 1 (badger: 0.45 / 0.65)
+    expect(evaluateChapterStars(0, 10000, 1, true)).toBe(1);
+    expect(evaluateChapterStars(4499, 10000, 1, true)).toBe(1);
+    expect(evaluateChapterStars(4500, 10000, 1, true)).toBe(2);
+    expect(evaluateChapterStars(6499, 10000, 1, true)).toBe(2);
+    expect(evaluateChapterStars(6500, 10000, 1, true)).toBe(3);
+    // Band 2 (gnome: 0.40 / 0.58)
+    expect(evaluateChapterStars(3999, 10000, 5, true)).toBe(1);
+    expect(evaluateChapterStars(4000, 10000, 5, true)).toBe(2);
+    expect(evaluateChapterStars(5800, 10000, 5, true)).toBe(3);
+    // Band 3 (fox: 0.35 / 0.52)
+    expect(evaluateChapterStars(3499, 10000, 8, true)).toBe(1);
+    expect(evaluateChapterStars(3500, 10000, 8, true)).toBe(2);
+    expect(evaluateChapterStars(5200, 10000, 8, true)).toBe(3);
+    // Band 4 (jackalope: 0.28 / 0.42)
+    expect(evaluateChapterStars(2799, 10000, 12, true)).toBe(1);
+    expect(evaluateChapterStars(2800, 10000, 12, true)).toBe(2);
+    expect(evaluateChapterStars(4200, 10000, 12, true)).toBe(3);
   });
 });

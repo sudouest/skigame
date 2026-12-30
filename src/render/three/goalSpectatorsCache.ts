@@ -256,6 +256,7 @@ export class GoalSpectatorPlacementCache {
   private lastMotionGoalElapsedSec = -1;
   private lastMotionLevelScore = -1;
   private lastMotionLevelMaxScore = -1;
+  private lastMotionLevelNumber = -1;
   private lastMotionInGoal = false;
   private lastMotionRebaseCount = -1;
 
@@ -273,6 +274,7 @@ export class GoalSpectatorPlacementCache {
     this.lastMotionGoalElapsedSec = -1;
     this.lastMotionLevelScore = -1;
     this.lastMotionLevelMaxScore = -1;
+    this.lastMotionLevelNumber = -1;
     this.lastMotionInGoal = false;
     this.lastMotionRebaseCount = -1;
   }
@@ -365,6 +367,7 @@ export class GoalSpectatorPlacementCache {
     const goalElapsedSec = simState.campaign.goalStageElapsedSec;
     const levelScore = simState.campaign.levelScore;
     const levelMaxScore = simState.campaign.levelMaxScore;
+    const levelNumber = simState.campaign.levelNumber;
     const elapsedSec = simState.elapsedSec;
     const rebaseCount = simState.rebase.rebaseCount;
 
@@ -374,6 +377,7 @@ export class GoalSpectatorPlacementCache {
       goalElapsedSec === this.lastMotionGoalElapsedSec &&
       levelScore === this.lastMotionLevelScore &&
       levelMaxScore === this.lastMotionLevelMaxScore &&
+      levelNumber === this.lastMotionLevelNumber &&
       inGoalStage === this.lastMotionInGoal &&
       rebaseCount === this.lastMotionRebaseCount
     ) {
@@ -387,6 +391,7 @@ export class GoalSpectatorPlacementCache {
     this.lastMotionGoalElapsedSec = goalElapsedSec;
     this.lastMotionLevelScore = levelScore;
     this.lastMotionLevelMaxScore = levelMaxScore;
+    this.lastMotionLevelNumber = levelNumber;
     this.lastMotionInGoal = inGoalStage;
     this.lastMotionRebaseCount = rebaseCount;
 
@@ -394,7 +399,7 @@ export class GoalSpectatorPlacementCache {
       const sideCheerRatio = computeGoalVillageSideCheerRatio(
         levelScore,
         levelMaxScore,
-        simState.campaign.levelNumber,
+        levelNumber,
       );
       sampleGoalVillageCheerTimeline(
         goalElapsedSec,

@@ -21,7 +21,10 @@ import {
   evaluateTransitionVisuals,
   formatCampaignBandLabel,
   formatCampaignGoalDisplay,
+  formatChapterBestScoreLabel,
   formatChapterStampLabel,
+  formatChapterStarsAriaLabel,
+  formatPlayChapterLabel,
   formatControlsHint,
   formatDeliveryScrollCallout,
   formatDistanceM,
@@ -42,6 +45,7 @@ import {
   COVER_CLASP_STRAP_SVG,
   getChapterStampCropPosition,
 } from '../storybookArt';
+import { SVG_SPRITE_SHEET_HTML } from '../svgSpriteSheet';
 import { HUD_STYLES } from './loadHudStyles';
 import { createLeakCheckStatus } from '../types';
 
@@ -1088,5 +1092,26 @@ describe('UI formatting & architectural isolation', () => {
     });
     expect(badSummary.secondaryStatValue).toBe('0');
     sim.dispose();
+  });
+
+  it('formats chapter best score, star aria labels, and Play/Replay Chapter labels, and ships a clean sg-sym-star sprite symbol', () => {
+    expect(formatChapterBestScoreLabel(9850)).toBe('Best 9,850');
+    expect(formatChapterBestScoreLabel(-5)).toBe('Best 0');
+    expect(formatChapterStarsAriaLabel(0)).toBe('');
+    expect(formatChapterStarsAriaLabel(2)).toBe('2 of 3 stars');
+    expect(formatChapterStarsAriaLabel(3, 11250)).toBe('3 of 3 stars, best score 11,250');
+
+    expect(formatPlayChapterLabel(1)).toBe('Play Chapter 1');
+    expect(formatPlayChapterLabel(12)).toBe('Play Chapter 12');
+    expect(formatPlayChapterLabel(0)).toBe('Play Chapter 1');
+    expect(formatPlayChapterLabel(99)).toBe('Play Chapter 12');
+    expect(formatPlayChapterLabel(Number.NaN)).toBe('Play Chapter 1');
+    expect(formatPlayChapterLabel(1, true)).toBe('Replay Chapter 1');
+    expect(formatPlayChapterLabel(12, true)).toBe('Replay Chapter 12');
+
+    const starSymMatch = SVG_SPRITE_SHEET_HTML.match(/<symbol id="sg-sym-star"[\s\S]*?<\/symbol>/);
+    expect(starSymMatch).not.toBeNull();
+    expect(starSymMatch![0]).toContain('viewBox="0 0 16 16"');
+    expect(starSymMatch![0].match(/\bid="/g)).toHaveLength(1);
   });
 });

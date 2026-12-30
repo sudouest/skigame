@@ -4,6 +4,7 @@ import {
   LEVEL_TRANSITION_TUNING,
   type CampaignBand,
   type CampaignLevelDef,
+  type ChapterStarCount,
 } from '../content/campaignLevels';
 import type { SkierDef, SkierSkillTier } from '../content/types';
 import {
@@ -347,6 +348,24 @@ export function formatChapterStampLabel(level: CampaignLevelDef): ChapterStampLa
     name: level.name,
     bandLabel: formatCampaignBandLabel(level.band),
   };
+}
+
+export function formatChapterBestScoreLabel(bestScore: number): string {
+  return `Best ${formatScore(bestScore)}`;
+}
+
+export function formatPlayChapterLabel(levelNumber: number, hasPlayed = false): string {
+  const clamped = clampFinite(Math.floor(levelNumber), 1, CAMPAIGN_LEVEL_COUNT, 1);
+  return `${hasPlayed ? 'Replay' : 'Play'} Chapter ${clamped}`;
+}
+
+export function formatChapterStarsAriaLabel(
+  stars: ChapterStarCount,
+  bestScore?: number,
+): string {
+  if (stars <= 0) return '';
+  const base = `${stars} of 3 stars`;
+  return bestScore !== undefined ? `${base}, best score ${formatScore(bestScore)}` : base;
 }
 
 export interface PauseBookmarkSummary {

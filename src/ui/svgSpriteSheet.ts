@@ -199,6 +199,11 @@ const SYMBOLS: ReadonlyArray<readonly [id: string, viewBox: string, body: string
       '<circle cx="14" cy="19.5" r="2.2" fill="#462C14"/><path d="M13 20.5L12.5 24.5H15.5L15 20.5Z" fill="#462C14"/>',
   ],
   [
+    'sg-sym-star',
+    '0 0 16 16',
+    '<path d="M8 1.2L10.1 5.45L14.8 6.13L11.4 9.45L12.2 14.12L8 11.92L3.8 14.12L4.6 9.45L1.2 6.13L5.9 5.45Z" fill="currentColor" stroke="var(--sg-star-stroke, #4A2A10)" stroke-width="1.45" stroke-linejoin="round"/>',
+  ],
+  [
     'sg-sym-endless-stamp',
     '0 0 64 48',
     '<rect x="0" y="0" width="64" height="48" fill="#89BEDF"/><circle cx="48" cy="12" r="7" fill="#FFE6A4" opacity="0.9"/>' +

@@ -1,6 +1,7 @@
 import type { TiltControlStatus } from '../core/input';
 import type { ProfilerSnapshot } from '../core/profiler';
 import type { ReadonlySimState } from '../sim/contracts';
+import type { ChapterScoreRecords } from './campaignProgress';
 
 export type OverlayMode = 'cover' | 'start' | 'playing' | 'paused' | 'gameover';
 export type BookOpenSource = 'pointer' | 'keyboard';
@@ -149,5 +150,8 @@ export interface GameUIUpdateData {
   readonly selectedSkierId?: string;
   readonly highestUnlockedChapter?: number;
   readonly allChaptersUnlocked?: boolean;
+  readonly chapterRecords?: ChapterScoreRecords;
+  readonly chapterRecordsVersion?: number;
+  readonly goalNewBest?: boolean;
   readonly projectWorldToScreen?: WorldToScreenProjector;
 }

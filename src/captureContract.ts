@@ -82,6 +82,10 @@ export interface CaptureScenarioInput {
   readonly hasPausedRun?: boolean;
   readonly hasSavedRun?: boolean;
   readonly actionsSwapped?: boolean;
+  readonly highestUnlockedChapter?: number;
+  readonly chapterRecords?: Readonly<
+    Record<number, { readonly bestScore: number; readonly bestStars: 1 | 2 | 3 }>
+  >;
   readonly showContinueBanner?: boolean;
   readonly subpage?: 'none' | 'help' | 'settings';
   readonly devPanelOpen?: boolean;

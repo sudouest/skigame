@@ -1,3 +1,4 @@
+import { evaluateChapterStars } from '../../content/campaignLevels';
 import { clampFinite, lerp } from '../../core/math';
 import type { LevelTransitionState } from '../../sim/contracts';
 import {
@@ -14,14 +15,16 @@ import {
   formatPushOffPrompt,
   type DeviceInputCapabilities,
 } from '../controlsCopy';
-import { addLabeledValue, createEl, setAttr } from '../domUtils';
+import { addLabeledValue, createEl, createHtmlEl, setAttr } from '../domUtils';
 import {
   createTransitionVisualsOut,
   evaluateTransitionVisuals,
   formatCampaignGoalDisplay,
+  formatChapterStarsAriaLabel,
   formatLevelTransitionCopy,
   formatScore,
 } from '../hudFormatting';
+import { svgUse } from '../svgSpriteSheet';
 import type { GameUIUpdateData, OverlayMode } from '../types';
 
 const LAZY_HINT_DELAY_SEC = 8.0;
@@ -71,6 +74,9 @@ export class BottomMessageViews {
   private readonly pushOffPromptEl: HTMLDivElement;
   private readonly goalPanelEl: HTMLDivElement;
   private readonly goalHeadingEl: HTMLDivElement;
+  private readonly goalStarsEl: HTMLSpanElement;
+  private readonly goalStarEls: HTMLSpanElement[] = [];
+  private readonly goalNewBestEl: HTMLSpanElement;
   private readonly goalSubEl: HTMLDivElement;
   private readonly goalLevelScoreEl: HTMLSpanElement;
   private readonly goalTotalScoreEl: HTMLSpanElement;
@@ -97,6 +103,8 @@ export class BottomMessageViews {
   private lastGoalTotalScore = -1;
   private lastGoalDelivered = -1;
   private lastGoalTimeTenths = -1;
+  private lastGoalStars = -1;
+  private lastGoalNewBest = false;
   private lastTransitionVeilVisible = false;
   private lastTransitionTheme = '';
   private lastTransitionStage = '';
@@ -135,13 +143,24 @@ export class BottomMessageViews {
 
     this.goalHeadingEl = createEl(doc, 'div', 'sg-goal-heading');
     const goalDetailsEl = createEl(doc, 'div', 'sg-goal-details');
+    const goalRatingEl = createEl(doc, 'div', 'sg-goal-rating');
+    this.goalStarsEl = createEl(doc, 'span', 'sg-goal-stars');
+    const starSvg = svgUse('sg-sym-star');
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const starEl = createHtmlEl(doc, 'span', 'sg-goal-star', starSvg, true);
+      starEl.dataset.filled = 'false';
+      this.goalStarEls.push(starEl);
+      this.goalStarsEl.appendChild(starEl);
+    }
+    this.goalNewBestEl = createEl(doc, 'span', 'sg-goal-new-best sg-hidden', 'New Best!');
+    goalRatingEl.append(this.goalStarsEl, this.goalNewBestEl);
     this.goalSubEl = createEl(doc, 'div', 'sg-goal-sub');
     const goalStatsRow = createEl(doc, 'div', 'sg-goal-stats');
     this.goalLevelScoreEl = addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Chapter Score', '0');
     this.goalTotalScoreEl = addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Total Score', '0');
     this.goalDeliveredEl = addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Delivered', '0');
     this.goalTimeLeftEl = addLabeledValue(doc, goalStatsRow, 'sg-goal-stat-box', 'span', 'sg-goal-stat-label', 'sg-goal-stat-val', 'Time Left', '0');
-    goalDetailsEl.append(this.goalSubEl, goalStatsRow);
+    goalDetailsEl.append(goalRatingEl, this.goalSubEl, goalStatsRow);
     this.goalPanelEl.append(this.goalHeadingEl, goalDetailsEl);
 
     this.transitionVeilEl = createEl(doc, 'div', 'sg-transition-veil sg-hidden');
@@ -193,8 +212,12 @@ export class BottomMessageViews {
     this.lastGoalTotalScore = -1;
     this.lastGoalDelivered = -1;
     this.lastGoalTimeTenths = -1;
+    this.lastGoalStars = -1;
+    this.lastGoalNewBest = false;
     this.resetSlot(this.goalSlot);
     this.goalPanelEl.dataset.finale = 'false';
+    this.goalPanelEl.dataset.stars = '0';
+    this.goalNewBestEl.classList.add('sg-hidden');
     this.resetSlot(this.hintSlot);
     if (!preserveTransition) {
       this.resetTransitionOverlay();
@@ -216,20 +239,37 @@ export class BottomMessageViews {
     const isFinale = campaign.levelNumber >= campaign.totalLevels;
     if (showGoalPanel) {
       const timeTenths = Math.max(0, Math.round(campaign.goalTimeRemainingSec * 10));
+      const stars = evaluateChapterStars(
+        campaign.levelScore,
+        campaign.levelMaxScore,
+        campaign.levelNumber,
+        true,
+      );
+      const isNewBest = Boolean(data.goalNewBest);
       if (
         campaign.levelNumber !== this.lastGoalLevel ||
         campaign.levelScore !== this.lastGoalScore ||
         simState.score !== this.lastGoalTotalScore ||
         campaign.levelDelivered !== this.lastGoalDelivered ||
-        timeTenths !== this.lastGoalTimeTenths
+        timeTenths !== this.lastGoalTimeTenths ||
+        stars !== this.lastGoalStars ||
+        isNewBest !== this.lastGoalNewBest
       ) {
         this.lastGoalLevel = campaign.levelNumber;
         this.lastGoalScore = campaign.levelScore;
         this.lastGoalTotalScore = simState.score;
         this.lastGoalDelivered = campaign.levelDelivered;
         this.lastGoalTimeTenths = timeTenths;
+        this.lastGoalStars = stars;
+        this.lastGoalNewBest = isNewBest;
         const info = formatCampaignGoalDisplay(campaign);
         this.goalPanelEl.dataset.finale = String(isFinale);
+        this.goalPanelEl.dataset.stars = String(stars);
+        for (let sIdx = 0; sIdx < this.goalStarEls.length; sIdx++) {
+          this.goalStarEls[sIdx]!.dataset.filled = String(sIdx < stars);
+        }
+        setAttr(this.goalStarsEl, 'aria-label', formatChapterStarsAriaLabel(stars));
+        this.goalNewBestEl.classList.toggle('sg-hidden', !isNewBest);
         this.goalHeadingEl.textContent = info.goalHeading;
         this.goalSubEl.textContent = info.goalSubtext;
         this.goalLevelScoreEl.textContent = formatScore(campaign.levelScore);

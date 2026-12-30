@@ -85,7 +85,7 @@ const GOAL_TWO_STAGE_CONFIG: BottomMessageMotionConfig = {
   detailsFadeSec: 0.28,
   heroScaleBoost: 0.14,
   restingHeroOpacity: 1,
-  detailsMaxHeightPx: 140,
+  detailsMaxHeightPx: 184,
 };
 
 /**

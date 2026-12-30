@@ -1470,7 +1470,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
 
     const startBtn = mountEl.findByClass('sg-cta-primary')[0]!;
     const endlessBtn = mountEl.findByClass('sg-cta-endless')[0]!;
-    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Start Journey');
+    expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Play Chapter 1');
     expect(endlessBtn.textContent).toContain('Endless Slopes');
 
     ui.update(
@@ -2397,7 +2397,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       expect(openBookCalls).toBe(1);
       expect(openBookSources).toEqual(['pointer']);
 
-      // 2. Main Menu spread (opaque, stationary underneath opening cover) with Chapter 1-2 unlocked, 3-12 locked
+      // 2. Main Menu spread (opaque, stationary underneath opening cover) with all 12 chapters unlocked
       update('start', { selectedChapter: 1, highestUnlockedChapter: 2, allChaptersUnlocked: false });
       expect(overlayEl.dataset.mode).toBe('start');
       expect(coverStage.classList.contains('sg-cover-opening')).toBe(true);
@@ -2411,27 +2411,30 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       expect(coverStage.classList.contains('sg-hidden')).toBe(true);
       expect(coverBackBtn.classList.contains('sg-hidden')).toBe(false);
       expect(topLeftBough.classList.contains('sg-hidden')).toBe(true);
-      expect(stamps[0]!.dataset.locked).toBe('false');
-      expect(stamps[1]!.dataset.locked).toBe('false');
-      expect(stamps[2]!.dataset.locked).toBe('true');
+      for (const stamp of stamps) {
+        expect(stamp.dataset.locked).toBe('false');
+      }
 
-      // Clicking locked stamp shows warning toast & does not select
-      stamps[2]!.click();
-      expect(selectedChapters).toEqual([]);
-      expect(toast.classList.contains('sg-hidden')).toBe(false);
-      expect(toast.textContent).toContain('Complete Chapter 2 to unlock');
+      // Clicking Chapter 12 directly selects it without any unlock toast & updates primary label
+      stamps[11]!.click();
+      expect(selectedChapters).toEqual([12]);
+      expect(toast.classList.contains('sg-hidden')).toBe(true);
+      expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Play Chapter 12');
 
-      // Clicking unlocked Chapter 2 selects it & passes chapter to onStart
+      // Clicking Chapter 2 selects it, updates label, & passes chapter to onStart
       stamps[1]!.click();
-      expect(selectedChapters).toEqual([2]);
+      expect(selectedChapters).toEqual([12, 2]);
+      expect(mountEl.findByClass('sg-cta-label')[0]!.textContent).toBe('Play Chapter 2');
       mountEl.findByClass('sg-cta-primary')[0]!.click();
       expect(startedChapters).toEqual([2]);
 
-      // QA unlockAll unlocks Chapter 12 stamp
+      // Clicking Chapter 12 again selects it and passes 12 to onStart
       update('start', { selectedChapter: 2, highestUnlockedChapter: 2, allChaptersUnlocked: true });
       expect(stamps[11]!.dataset.locked).toBe('false');
       stamps[11]!.click();
-      expect(selectedChapters).toEqual([2, 12]);
+      expect(selectedChapters).toEqual([12, 2, 12]);
+      mountEl.findByClass('sg-cta-primary')[0]!.click();
+      expect(startedChapters).toEqual([2, 12]);
 
       // 3. Open Help from Main Menu -> outgoing Menu turns away over stationary Help
       mountEl.findByClass('sg-btn-help')[0]!.click();
@@ -3441,7 +3444,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     }
   });
 
-  it('shows Resume Run, Restart Journey, and Endless Slopes on the Main Menu while paused without mutating DOM or replaying Goal Panel', () => {
+  it('shows Resume Run, Play/Replay Chapter N, and Endless Slopes on the Main Menu while paused without mutating DOM or replaying Goal Panel', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);
     const eventBus = new EventBus<SimEventMap>();
@@ -3530,10 +3533,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     step('start', { hasPausedRun: false, selectedChapter: 2, highestUnlockedChapter: 2 });
     expect(actionsRow.dataset.pausedRun).toBe('false');
     expect(resumeBtn.classList.contains('sg-hidden')).toBe(true);
-    expect(primaryLabel.textContent).toBe('Start Journey');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
     expect(endlessBtn.classList.contains('sg-hidden')).toBe(false);
 
-    // 2. Paused Main Menu reveals Resume Run, renames Start Journey -> Restart Journey, keeps Endless Slopes
+    // 2. Paused Main Menu reveals Resume Run, keeps Play Chapter 2, keeps Endless Slopes
     step('start', {
       hasPausedRun: true,
       selectedChapter: 2,
@@ -3543,7 +3546,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(actionsRow.dataset.pausedRun).toBe('true');
     expect(resumeBtn.classList.contains('sg-hidden')).toBe(false);
     expect(resumeBtn.textContent).toBe('Resume Run');
-    expect(primaryLabel.textContent).toBe('Restart Journey');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
     expect(endlessBtn.classList.contains('sg-hidden')).toBe(false);
 
     // Highlighted skier reflects selectedSkierId decoupled from simState.skierId while paused
@@ -3563,6 +3566,10 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     endlessBtn.click();
     expect(onStartEndless).toHaveBeenCalledTimes(1);
 
+    // Selecting Chapter 5 updates primary label live while paused
+    mountEl.findByClass('sg-chapter-stamp').find((b) => b.dataset.levelNumber === '5')!.click();
+    expect(primaryLabel.textContent).toBe('Play Chapter 5');
+
     // Escape on Help opened from paused Main Menu returns to Main Menu without closing book to Cover
     helpBtn.click();
     expect(overlayEl.dataset.mode).toBe('help');
@@ -3570,11 +3577,11 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(overlayEl.dataset.mode).toBe('start');
     expect(onCloseBook).not.toHaveBeenCalled();
 
-    // Toggling hasPausedRun back to false hides Resume Run and restores Start Journey
+    // Toggling hasPausedRun back to false hides Resume Run and keeps Play/Replay Chapter N
     step('start', { hasPausedRun: false, selectedChapter: 2, highestUnlockedChapter: 2 });
     expect(actionsRow.dataset.pausedRun).toBe('false');
     expect(resumeBtn.classList.contains('sg-hidden')).toBe(true);
-    expect(primaryLabel.textContent).toBe('Start Journey');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
 
     // Goal Stage panel stays docked (does not replay entrance lift) across playing -> paused -> start (hasPausedRun) -> help -> start -> playing
     sim.startCampaignLevel(2, 'qa');
@@ -3607,7 +3614,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     sim.dispose();
   });
 
-  it('shows Continue Run + Start Journey when a saved run is available, gives Resume Run precedence while paused, and seeds rebase offsets on resetRunState(simState)', () => {
+  it('shows Continue Run + Play/Replay Chapter N when a saved run is available, gives Resume Run precedence while paused, and seeds rebase offsets on resetRunState(simState)', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);
     const eventBus = new EventBus<SimEventMap>();
@@ -3673,7 +3680,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     const resumeBtn = mountEl.findByClass('sg-cta-resume')[0]!;
     const primaryLabel = mountEl.findByClass('sg-cta-label')[0]!;
 
-    // 1. Saved run available (no live pause): Continue Run + Start Journey
+    // 1. Saved run available (no live pause): Continue Run + Play Chapter 2
     step(false, true);
     expect(actionsRow.dataset.pausedRun).toBe('false');
     expect(actionsRow.dataset.savedRun).toBe('true');
@@ -3681,20 +3688,20 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(resumeBtn.classList.contains('sg-hidden')).toBe(false);
     expect(resumeBtn.textContent).toBe('Continue Run');
     expect(resumeBtn.dataset.action).toBe('continue');
-    expect(primaryLabel.textContent).toBe('Start Journey');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
 
     resumeBtn.click();
     expect(onContinueSavedRun).toHaveBeenCalledTimes(1);
     expect(onResume).not.toHaveBeenCalled();
 
-    // 2. Live pause takes precedence over saved run: Resume Run + Restart Journey
+    // 2. Live pause takes precedence over saved run: Resume Run + Play Chapter 2
     step(true, true);
     expect(actionsRow.dataset.pausedRun).toBe('true');
     expect(actionsRow.dataset.savedRun).toBe('false');
     expect(actionsRow.dataset.hasResume).toBe('true');
     expect(resumeBtn.textContent).toBe('Resume Run');
     expect(resumeBtn.dataset.action).toBe('resume');
-    expect(primaryLabel.textContent).toBe('Restart Journey');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
 
     resumeBtn.click();
     expect(onResume).toHaveBeenCalledTimes(1);
@@ -3706,7 +3713,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(actionsRow.dataset.savedRun).toBe('false');
     expect(actionsRow.dataset.hasResume).toBe('false');
     expect(resumeBtn.classList.contains('sg-hidden')).toBe(true);
-    expect(primaryLabel.textContent).toBe('Start Journey');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
 
     // 4. resetRunState(simState) seeds rebase offsets and score cleanly
     const fakeState = {
@@ -3865,7 +3872,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     sim.dispose();
   });
 
-  it('swaps Continue Run and Start Journey via FLIP animation on chapter change, stays swapped on re-select, and respects prefers-reduced-motion', () => {
+  it('swaps Continue Run and Play/Replay Chapter N via FLIP animation on chapter change, stays swapped on re-select, and respects prefers-reduced-motion', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);
     const eventBus = new EventBus<SimEventMap>();
@@ -3951,12 +3958,12 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       animate: primaryAnimSpy,
     });
 
+    const primaryLabel = mountEl.findByClass('sg-cta-label')[0]!;
     pushMenu('start', true, 2);
     expect(actionsRow.dataset.actionsSwapped).toBe('false');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
 
-    // Locked chapter (4), already-selected chapter (2), and skier change do not swap
-    chapterStamps.find((b) => b.dataset.levelNumber === '4')!.click();
-    expect(actionsRow.dataset.actionsSwapped).toBe('false');
+    // Already-selected chapter (2) and skier change do not swap
     chapterStamps.find((b) => b.dataset.levelNumber === '2')!.click();
     expect(actionsRow.dataset.actionsSwapped).toBe('false');
     skierCards.find((b) => b.dataset.skierId === 'skier_gnome')!.click();
@@ -3965,16 +3972,18 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(resumeAnimSpy).not.toHaveBeenCalled();
     expect(primaryAnimSpy).not.toHaveBeenCalled();
 
-    // Selecting unlocked Chapter 3 swaps with FLIP animations
+    // Selecting Chapter 3 swaps with FLIP animations and updates label
     chapterStamps.find((b) => b.dataset.levelNumber === '3')!.click();
     expect(onSelectChapter).toHaveBeenCalledWith(3);
     expect(actionsRow.dataset.actionsSwapped).toBe('true');
+    expect(primaryLabel.textContent).toBe('Play Chapter 3');
     expect(resumeAnimSpy).toHaveBeenCalledTimes(1);
     expect(primaryAnimSpy).toHaveBeenCalledTimes(1);
 
-    // Re-selecting resume chapter (2) keeps them swapped without re-animating
+    // Re-selecting resume chapter (2) keeps them swapped without re-animating and updates label back
     chapterStamps.find((b) => b.dataset.levelNumber === '2')!.click();
     expect(actionsRow.dataset.actionsSwapped).toBe('true');
+    expect(primaryLabel.textContent).toBe('Play Chapter 2');
     expect(resumeAnimSpy).toHaveBeenCalledTimes(1);
     expect(primaryAnimSpy).toHaveBeenCalledTimes(1);
 
@@ -4134,5 +4143,169 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     } finally {
       dispose();
     }
+  });
+
+  it('renders chapter stamp stars, selected best-score pill, and Goal Stage earned stars + New Best with zero DOM allocations', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const bus = new EventBus<SimEventMap>();
+    const ui = new GameUI(mountEl as unknown as HTMLElement, bus, {
+      onStart: vi.fn(),
+      onStartEndless: vi.fn(),
+      onResume: vi.fn(),
+      onRestart: vi.fn(),
+      onSelectSkier: vi.fn(),
+      onTogglePause: vi.fn(),
+      onToggleBlizzard: vi.fn(),
+      onToggleDebugDraw: vi.fn(),
+      onToggleTelemetry: vi.fn(),
+      onSetTiltEnabled: vi.fn(),
+    });
+    const createdAtInit = doc.createdCount;
+    const prof: ProfilerSnapshot = {
+      frameMs: 4, simMs: 1, renderMs: 2, streamMs: 0.2,
+      avgFrameMs: 16, avgSimMs: 1, avgRenderMs: 2, maxFrameMs: 6, maxSimMs: 2,
+      fps: 60, simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+    const records = {
+      1: { bestScore: 9850, bestStars: 3 as const },
+      2: { bestScore: 6420, bestStars: 2 as const },
+      4: { bestScore: 4100, bestStars: 1 as const },
+    };
+
+    const push = (
+      overlayMode: 'start' | 'playing',
+      simOverrides: Parameters<typeof createStubSimState>[0] = {},
+      dataOverrides: Partial<Parameters<GameUI['update']>[0]> = {},
+    ): void => {
+      ui.update(
+        {
+          simState: createStubSimState(simOverrides),
+          profiler: prof,
+          renderStats,
+          leakStatus,
+          hasSteered: true,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode,
+          ...dataOverrides,
+        },
+        0.016,
+      );
+    };
+
+    const stamps = mountEl.findByClass('sg-chapter-stamp');
+    const modalSub = mountEl.findByClass('sg-modal-sub')[0]!;
+    const primaryLabel = mountEl.findByClass('sg-cta-label')[0]!;
+    const bestRow = mountEl.findByClass('sg-chapter-best-row')[0]!;
+    const bestScoreEl = mountEl.findByClass('sg-chapter-best-score')[0]!;
+    const bestStars = mountEl.findByClass('sg-chapter-best-star');
+    const goalPanel = mountEl.findByClass('sg-goal-panel')[0]!;
+    const goalStars = mountEl.findByClass('sg-goal-star');
+    const goalNewBest = mountEl.findByClass('sg-goal-new-best')[0]!;
+
+    // Main menu with all chapters unlocked: Ch 1 (3★), Ch 2 (2★), Ch 3 unplayed (0★), Ch 4 (1★), Ch 5+ unlocked-unplayed (0★)
+    push(
+      'start',
+      {},
+      { selectedChapter: 1, highestUnlockedChapter: 4, chapterRecords: records, chapterRecordsVersion: 1 },
+    );
+    expect(modalSub.textContent).toBe('Chapter 1 · Morning Meadow — Novice Trail');
+    expect(primaryLabel.textContent).toBe('Replay Chapter 1');
+    expect(stamps[0]!.dataset.stars).toBe('3');
+    expect(stamps[0]!.findByClass('sg-chapter-stars')[0]!.classList.contains('sg-hidden')).toBe(false);
+    expect(stamps[0]!.findByClass('sg-chapter-star').map((el) => el.dataset.filled)).toEqual([
+      'true', 'true', 'true',
+    ]);
+    expect(stamps[0]!.attributes['aria-label']).toContain('3 of 3 stars');
+    expect(stamps[1]!.dataset.stars).toBe('2');
+    expect(stamps[1]!.findByClass('sg-chapter-star').map((el) => el.dataset.filled)).toEqual([
+      'true', 'true', 'false',
+    ]);
+    expect(stamps[2]!.dataset.stars).toBe('0');
+    expect(stamps[2]!.findByClass('sg-chapter-stars')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(stamps[3]!.dataset.stars).toBe('1');
+    expect(stamps[4]!.dataset.locked).toBe('false');
+    expect(stamps[4]!.dataset.stars).toBe('0');
+    expect(stamps[4]!.findByClass('sg-chapter-stars')[0]!.classList.contains('sg-hidden')).toBe(true);
+
+    expect(bestRow.classList.contains('sg-hidden')).toBe(false);
+    expect(bestScoreEl.textContent).toBe('Best 9,850');
+    expect(bestStars.map((el) => el.dataset.filled)).toEqual(['true', 'true', 'true']);
+
+    // Selecting unplayed unlocked Chapter 3 hides best-score pill while keeping caption text intact
+    push(
+      'start',
+      {},
+      { selectedChapter: 3, highestUnlockedChapter: 4, chapterRecords: records, chapterRecordsVersion: 1 },
+    );
+    expect(modalSub.textContent).toBe('Chapter 3 · Sunlit Valley — Novice Trail');
+    expect(primaryLabel.textContent).toBe('Play Chapter 3');
+    expect(bestRow.classList.contains('sg-hidden')).toBe(true);
+
+    // Selecting Chapter 2 shows 2★ + Best 6,420
+    push(
+      'start',
+      {},
+      { selectedChapter: 2, highestUnlockedChapter: 4, chapterRecords: records, chapterRecordsVersion: 1 },
+    );
+    expect(primaryLabel.textContent).toBe('Replay Chapter 2');
+    expect(bestRow.classList.contains('sg-hidden')).toBe(false);
+    expect(bestScoreEl.textContent).toBe('Best 6,420');
+    expect(bestStars.map((el) => el.dataset.filled)).toEqual(['true', 'true', 'false']);
+
+    // Goal Stage panel updates earned stars live when plaza delivery raises levelScore & toggles New Best!
+    const baseCamp = createStubSimState().campaign;
+    push(
+      'playing',
+      {
+        score: 4000,
+        campaign: {
+          ...baseCamp,
+          active: true,
+          inGoalStage: true,
+          levelNumber: 1,
+          levelName: 'Morning Meadow',
+          levelScore: 4000,
+          levelMaxScore: 10000,
+          levelDelivered: 20,
+          goalTimeRemainingSec: 12,
+        },
+      },
+      { goalNewBest: false },
+    );
+    expect(goalPanel.dataset.stars).toBe('1');
+    expect(goalStars.map((el) => el.dataset.filled)).toEqual(['true', 'false', 'false']);
+    expect(goalNewBest.classList.contains('sg-hidden')).toBe(true);
+
+    // Plaza delivery bumps levelScore from 4,000 (40%, 1★) -> 7,000 (70%, 3★) and flags New Best!
+    push(
+      'playing',
+      {
+        score: 7000,
+        campaign: {
+          ...baseCamp,
+          active: true,
+          inGoalStage: true,
+          levelNumber: 1,
+          levelName: 'Morning Meadow',
+          levelScore: 7000,
+          levelMaxScore: 10000,
+          levelDelivered: 30,
+          goalTimeRemainingSec: 12,
+        },
+      },
+      { goalNewBest: true },
+    );
+    expect(goalPanel.dataset.stars).toBe('3');
+    expect(goalStars.map((el) => el.dataset.filled)).toEqual(['true', 'true', 'true']);
+    expect(goalNewBest.classList.contains('sg-hidden')).toBe(false);
+
+    expect(doc.createdCount).toBe(createdAtInit);
+    ui.dispose();
   });
 });

@@ -3,6 +3,7 @@ import {
   computeGoalVillageSideCheerRatio,
   createGoalVillageCheerTimelineSample,
   GOAL_VILLAGE_CHEER_ENTRY_DELAY_SEC,
+  resolveGoalVillageEstimatedMaxScore,
   sampleGoalVillageCheerTimeline,
 } from '../../content/goalVillage';
 import { GOAL_VILLAGE_CHEER_STEREO_PAN } from '../sfxSynth';
@@ -2147,6 +2148,7 @@ describe('AudioEngine', () => {
       '/skigame/assets/children_cheer_3.mp3': 70303,
     };
     const S_MAX = 4500;
+    const S_ACHIEVABLE = resolveGoalVillageEstimatedMaxScore(S_MAX, 2);
     const GOAL_SEED = 1337;
     const makeRng = () => {
       let seed = 42;
@@ -2162,6 +2164,7 @@ describe('AudioEngine', () => {
       levelScore: number,
       durationSec: number,
       supportStereoPanner = true,
+      levelNumber = 2,
     ) => {
       const h = createHarness({
         ctxOptions: { supportStereoPanner },
@@ -2179,7 +2182,7 @@ describe('AudioEngine', () => {
       h.audio.unlock();
       await h.audio.whenSamplesReady();
 
-      const sideCheerRatio = computeGoalVillageSideCheerRatio(levelScore, S_MAX, 2);
+      const sideCheerRatio = computeGoalVillageSideCheerRatio(levelScore, S_MAX, levelNumber);
       let goalElapsedSec = 0;
       const dt = 0.05;
       const steps = Math.round(durationSec / dt);
@@ -2198,7 +2201,7 @@ describe('AudioEngine', () => {
         campaign: {
           active: true,
           inGoalStage: true,
-          levelNumber: 2,
+          levelNumber,
           levelScore,
           levelMaxScore: S_MAX,
           goalStageElapsedSec: 0,
@@ -2215,7 +2218,7 @@ describe('AudioEngine', () => {
           campaign: {
             active: true,
             inGoalStage: true,
-            levelNumber: 2,
+            levelNumber,
             levelScore,
             levelMaxScore: S_MAX,
             goalStageElapsedSec: goalElapsedSec,
@@ -2296,10 +2299,10 @@ describe('AudioEngine', () => {
     expect(zero.cheerSources).toHaveLength(0);
     zero.h.audio.dispose();
 
-    // r = 0.25, 0.5, 1.0 -> strictly increasing total cheering duration & distinct Left/Right pans
-    const low = await runGoalScenario(Math.round(0.25 * S_MAX), 30);
-    const mid = await runGoalScenario(Math.round(0.5 * S_MAX), 30);
-    const full = await runGoalScenario(S_MAX, 30);
+    // r = 0.25, 0.5, 1.0 of estimated max achievable -> strictly increasing total cheering duration & distinct Left/Right pans
+    const low = await runGoalScenario(Math.round(0.25 * S_ACHIEVABLE), 30);
+    const mid = await runGoalScenario(Math.round(0.5 * S_ACHIEVABLE), 30);
+    const full = await runGoalScenario(S_ACHIEVABLE, 30);
 
     // Prompt arrival welcome: first cheer begins quickly (<= 0.80 s)
     expect(full.cheerSources[0]!.startedAt ?? 0).toBeGreaterThanOrEqual(
@@ -2403,6 +2406,13 @@ describe('AudioEngine', () => {
     expect(noPan.cheerSources.length).toBeGreaterThanOrEqual(1);
     expect(noPan.h.ctx.panners).toHaveLength(0);
     noPan.h.audio.dispose();
+
+    // Band calibration: identical raw ratio (0.4 * S_MAX) cheers longer on Ch 12 (jackalope 0.52) than Ch 1 (badger 0.80)
+    const ch1SameScore = await runGoalScenario(Math.round(0.4 * S_MAX), 30, true, 1);
+    const ch12SameScore = await runGoalScenario(Math.round(0.4 * S_MAX), 30, true, 12);
+    expect(ch12SameScore.totalDurSec).toBeGreaterThan(ch1SameScore.totalDurSec);
+    ch1SameScore.h.audio.dispose();
+    ch12SameScore.h.audio.dispose();
   });
 
   it('tags fallback chapter fanfare so stopFanfareCues stops overlapping previews, and disconnects long cues on onended', async () => {
