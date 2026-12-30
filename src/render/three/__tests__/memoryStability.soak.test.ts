@@ -156,6 +156,32 @@ describe('Tier 2 Heap-Slope, WASM & GPU Memory Stability Soak', () => {
         renderer.sync(sim.getState(), 1, FIXED_DT, 50, false);
       };
 
+      const runMixedCycle = (cycle: number): void => {
+        const skier = skiers[cycle % skiers.length]!;
+        if (cycle % 2 === 0) {
+          const lvl = ((cycle / 2 - 1) % 12) + 1;
+          sim.setSkier(skier.id);
+          sim.startCampaignLevel(lvl, 'qa');
+          expect(sim.jumpToGoalStageForQA()).toBe(true);
+        } else {
+          const stage = stages[cycle % stages.length]!;
+          sim.reset(2000 + cycle, skier.id, {
+            gameMode: 'endless',
+            startStageId: stage.id,
+            terrainExperiment:
+              cycle % 4 === 1
+                ? {
+                    kind: 'crevasse',
+                    crossing: 'bridge',
+                    bridgeStyle: cycle % 8 === 1 ? 'suspension' : 'arch',
+                  }
+                : null,
+          });
+        }
+        renderer.resetForNewRun(sim.getState());
+        stepAndSync(20, 5);
+      };
+
       try {
         // Warm up every skier, stage, and Goal Village cache across all 12 chapter archetypes
         for (let i = 0; i < skiers.length; i++) {
@@ -180,6 +206,12 @@ describe('Tier 2 Heap-Slope, WASM & GPU Memory Stability Soak', () => {
           renderer.resetForNewRun(sim.getState());
           stepAndSync(10, 5);
         }
+        // Jolt's CharacterVirtual::mActiveContacts array grows monotonically to the peak
+        // simultaneous contact count (e.g., 16 contacts on lvl 6). Warm up one full mixed
+        // pass so allocator capacity reaches steady state before asserting exact 0 B delta.
+        for (let cycle = 1; cycle <= 20; cycle++) {
+          runMixedCycle(cycle);
+        }
 
         resetToBaseline();
         const heapWarmup = await sampleHeapUsedBytes();
@@ -187,34 +219,14 @@ describe('Tier 2 Heap-Slope, WASM & GPU Memory Stability Soak', () => {
         const gpuWarmup = renderer.getStats().graphics;
 
         let heapMid = 0;
+        let wasmMid = 0;
         for (let cycle = 1; cycle <= 20; cycle++) {
-          const skier = skiers[cycle % skiers.length]!;
-          if (cycle % 2 === 0) {
-            const lvl = ((cycle / 2 - 1) % 12) + 1;
-            sim.setSkier(skier.id);
-            sim.startCampaignLevel(lvl, 'qa');
-            expect(sim.jumpToGoalStageForQA()).toBe(true);
-          } else {
-            const stage = stages[cycle % stages.length]!;
-            sim.reset(2000 + cycle, skier.id, {
-              gameMode: 'endless',
-              startStageId: stage.id,
-              terrainExperiment:
-                cycle % 4 === 1
-                  ? {
-                      kind: 'crevasse',
-                      crossing: 'bridge',
-                      bridgeStyle: cycle % 8 === 1 ? 'suspension' : 'arch',
-                    }
-                  : null,
-            });
-          }
-          renderer.resetForNewRun(sim.getState());
-          stepAndSync(20, 5);
+          runMixedCycle(cycle);
 
           if (cycle === 10) {
             resetToBaseline();
             heapMid = await sampleHeapUsedBytes();
+            wasmMid = runtime.getFreeMemory();
           }
         }
 
@@ -226,6 +238,7 @@ describe('Tier 2 Heap-Slope, WASM & GPU Memory Stability Soak', () => {
         expect(heapEnd - heapWarmup).toBeLessThan(10 * MIB);
         expect(heapEnd - heapMid).toBeLessThan(6 * MIB);
         expect(wasmWarmup - wasmEnd).toBe(0);
+        expect(wasmMid - wasmEnd).toBe(0);
         expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
         expect(gpuEnd.cachedGeometries).toBeLessThanOrEqual(gpuWarmup.cachedGeometries + 24);
         expect(gpuEnd.cachedMaterials).toBeLessThanOrEqual(gpuWarmup.cachedMaterials + 24);
