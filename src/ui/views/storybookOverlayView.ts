@@ -23,7 +23,7 @@ import {
   MENU_VISTA_URL,
   STAMP_BAND_URLS,
 } from '../storybookArt';
-import { svgUse } from '../svgSpriteSheet';
+import { svgRibbonBanner, svgUse } from '../svgSpriteSheet';
 import type { BookOpenSource, GameUIUpdateData, OverlayMode } from '../types';
 
 const DEV_UNLOCK_TAP_COUNT = 5;
@@ -270,8 +270,14 @@ export class StorybookOverlayView {
     );
 
     const coverHeader = createEl(doc, 'div', 'sg-cover-header');
-    const coverRibbonWrap = createHtmlEl(doc, 'div', 'sg-cover-ribbon-wrap', svgUse('sg-sym-ribbon'));
-    coverRibbonWrap.appendChild(createEl(doc, 'span', 'sg-cover-subtitle', 'Tales of the Snowy Slopes'));
+    const coverSubtitle = 'Tales of the Snowy Slopes';
+    const coverRibbonWrap = createHtmlEl(
+      doc,
+      'div',
+      'sg-cover-ribbon-wrap',
+      svgRibbonBanner('cover', coverSubtitle, 'sg-ribbon-text-cover'),
+    );
+    coverRibbonWrap.appendChild(createEl(doc, 'span', 'sg-cover-subtitle', coverSubtitle));
     coverHeader.append(
       createEl(doc, 'div', 'sg-cover-eyebrow', 'An Alpine Storybook'),
       createEl(doc, 'h1', 'sg-cover-title', 'Before Sunset'),
@@ -322,10 +328,11 @@ export class StorybookOverlayView {
       this.modalBannerEl.addEventListener('pointerup', this.onBannerPointerUp as EventListener);
       this.modalBannerEl.addEventListener('pointercancel', this.onBannerPointerCancel as EventListener);
     }
+    const menuTitle = 'Before Sunset';
     const bannerArtWrap = createEl(doc, 'div', 'sg-banner-art-wrap');
     bannerArtWrap.append(
-      createHtmlEl(doc, 'div', 'sg-banner-backdrop', svgUse('sg-sym-ribbon')),
-      createEl(doc, 'h1', 'sg-modal-title', 'Before Sunset'),
+      createHtmlEl(doc, 'div', 'sg-banner-backdrop', svgRibbonBanner('menu', menuTitle, 'sg-ribbon-text-menu')),
+      createEl(doc, 'h1', 'sg-modal-title', menuTitle),
     );
     this.modalBannerEl.appendChild(bannerArtWrap);
 

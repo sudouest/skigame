@@ -14,7 +14,7 @@ import {
 } from '../domUtils';
 import { formatDistanceM, formatPauseBookmarkSummary, formatScore } from '../hudFormatting';
 import { getChapterStampCropPosition, STAMP_BAND_URLS } from '../storybookArt';
-import { svgUse } from '../svgSpriteSheet';
+import { svgRibbonBanner, svgUse } from '../svgSpriteSheet';
 import type { OverlayMode } from '../types';
 
 const PAUSE_EXIT_ANIM_MS = 240;
@@ -92,6 +92,7 @@ export class BookmarkCardView {
       wrapClass: string,
       bodyClass: string,
       ariaLabel: string,
+      ribbonSlotId: string,
       ribbonTitle: string,
     ) => {
       const wrap = createEl(doc, 'div', wrapClass);
@@ -100,7 +101,12 @@ export class BookmarkCardView {
       setAttr(body, 'role', 'dialog');
       setAttr(body, 'aria-label', ariaLabel);
       appendCorners(doc, body, 'sg-bookmark-corner', svgUse('sg-sym-bookmark-corner'));
-      const ribbon = createHtmlEl(doc, 'div', 'sg-bookmark-ribbon', svgUse('sg-sym-ribbon'));
+      const ribbon = createHtmlEl(
+        doc,
+        'div',
+        'sg-bookmark-ribbon',
+        svgRibbonBanner(ribbonSlotId, ribbonTitle, 'sg-ribbon-text-bookmark'),
+      );
       ribbon.appendChild(createEl(doc, 'h2', 'sg-bookmark-title', ribbonTitle));
       const tassel = createHtmlEl(doc, 'div', 'sg-bookmark-tassel', svgUse('sg-sym-bookmark-tassel'), true);
       wrap.append(cord, body, tassel);
@@ -121,6 +127,7 @@ export class BookmarkCardView {
       'sg-bookmark-wrap sg-pause-bookmark-wrap sg-hidden',
       'sg-bookmark',
       'Journey Paused',
+      'pause',
       'Journey Paused',
     );
     this.bookmarkWrapEl = pauseShell.wrap;
@@ -163,6 +170,7 @@ export class BookmarkCardView {
       'sg-bookmark-wrap sg-gameover-wrap sg-hidden',
       'sg-bookmark sg-gameover-bookmark',
       "Time's Up",
+      'gameover',
       "Time's Up!",
     );
     this.gameoverWrapEl = goShell.wrap;

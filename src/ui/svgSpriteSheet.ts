@@ -414,6 +414,24 @@ const VIEWBOX_BY_ID: Readonly<Record<string, string>> = Object.fromEntries(
   SYMBOLS.map(([id, vb]) => [id, vb]),
 );
 
+/**
+ * Exact mathematical centerline between `#sg-sym-ribbon`'s top inner trim
+ * (`M 48,21 C 118,10 262,10 332,21`) and bottom inner trim (`M 47,48 C 118,37 262,37 333,48`).
+ */
+export const RIBBON_TEXT_PATH_D = 'M 47.5 34.5 C 118 23.5 262 23.5 332.5 34.5';
+
+const SVG_TEXT_ESCAPE_MAP: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+function escapeSvgText(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => SVG_TEXT_ESCAPE_MAP[ch] ?? ch);
+}
+
 export const SVG_SPRITE_SHEET_HTML =
   '<svg class="sg-svg-sprite" width="0" height="0" aria-hidden="true"><defs>' +
   SYMBOLS.map(([id, vb, body]) => `<symbol id="${id}" viewBox="${vb}">${body}</symbol>`).join('') +
@@ -421,6 +439,18 @@ export const SVG_SPRITE_SHEET_HTML =
 
 export function svgUse(symbolId: string, viewBox = VIEWBOX_BY_ID[symbolId] ?? '0 0 24 24'): string {
   return `<svg viewBox="${viewBox}" aria-hidden="true"><use href="#${symbolId}"/></svg>`;
+}
+
+export function svgRibbonBanner(slotId: string, label: string, textClass: string): string {
+  const pathId = `sg-ribbon-arc-${escapeSvgText(slotId)}`;
+  return (
+    `<svg viewBox="${VIEWBOX_BY_ID['sg-sym-ribbon'] ?? '0 0 380 68'}" aria-hidden="true">` +
+    `<defs><path id="${pathId}" d="${RIBBON_TEXT_PATH_D}"/></defs>` +
+    '<use href="#sg-sym-ribbon"/>' +
+    `<text class="sg-ribbon-svg-text ${escapeSvgText(textClass)}" dy="0.35em">` +
+    `<textPath href="#${pathId}" startOffset="50%" text-anchor="middle">${escapeSvgText(label.toUpperCase())}</textPath>` +
+    '</text></svg>'
+  );
 }
 
 /**

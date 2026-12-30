@@ -6,7 +6,11 @@ import { SkiSimulation } from '../../sim/skiSimulation';
 import { createStubSimState } from '../../test/simTestFixtures';
 import { GameUI } from '../gameUi';
 import type { DeviceInputCapabilities } from '../hudFormatting';
-import { SVG_SPRITE_SHEET_HTML } from '../svgSpriteSheet';
+import {
+  RIBBON_TEXT_PATH_D,
+  SVG_SPRITE_SHEET_HTML,
+  svgRibbonBanner,
+} from '../svgSpriteSheet';
 import { HUD_STYLES } from './loadHudStyles';
 import {
   createLeakCheckStatus,
@@ -4042,6 +4046,93 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     } finally {
       (globalThis as { window?: unknown }).window = origWindow;
       sim.dispose();
+    }
+  });
+
+  it('builds curved SVG textPath ribbon banners along RIBBON_TEXT_PATH_D with safe XML escaping and uppercasing', () => {
+    const markup = svgRibbonBanner('gameover', "Time's Up!", 'sg-ribbon-text-bookmark');
+    expect(markup).toContain('<svg viewBox="0 0 380 68" aria-hidden="true">');
+    expect(markup).toContain(`<defs><path id="sg-ribbon-arc-gameover" d="${RIBBON_TEXT_PATH_D}"/></defs>`);
+    expect(markup).toContain('<use href="#sg-sym-ribbon"/>');
+    expect(markup).toContain('<text class="sg-ribbon-svg-text sg-ribbon-text-bookmark" dy="0.35em">');
+    expect(markup).toContain(
+      '<textPath href="#sg-ribbon-arc-gameover" startOffset="50%" text-anchor="middle">TIME&#39;S UP!</textPath>',
+    );
+
+    const escaped = svgRibbonBanner('test', `Sun & <Snow> "Ice" 'Peak'`, 'sg-ribbon-text-menu');
+    expect(escaped).toContain('SUN &amp; &lt;SNOW&gt; &quot;ICE&quot; &#39;PEAK&#39;');
+    expect(escaped).toContain('id="sg-ribbon-arc-test"');
+    expect(escaped).toContain('href="#sg-ribbon-arc-test"');
+  });
+
+  it('mounts curved SVG textPath titles with unique arc IDs across all 4 ribbons while keeping semantic heading text', () => {
+    const { mountEl, dispose } = createHarness();
+    try {
+      const coverWrap = mountEl.findByClass('sg-cover-ribbon-wrap')[0]!;
+      const menuBackdrop = mountEl.findByClass('sg-banner-backdrop')[0]!;
+      const pauseRibbon = mountEl.findByClass('sg-pause-bookmark-wrap')[0]!.findByClass('sg-bookmark-ribbon')[0]!;
+      const gameoverRibbon = mountEl.findByClass('sg-gameover-wrap')[0]!.findByClass('sg-bookmark-ribbon')[0]!;
+
+      const cases = [
+        {
+          slotId: 'cover',
+          el: coverWrap,
+          textClass: 'sg-ribbon-text-cover',
+          expectedSvgText: 'TALES OF THE SNOWY SLOPES',
+        },
+        {
+          slotId: 'menu',
+          el: menuBackdrop,
+          textClass: 'sg-ribbon-text-menu',
+          expectedSvgText: 'BEFORE SUNSET',
+        },
+        {
+          slotId: 'pause',
+          el: pauseRibbon,
+          textClass: 'sg-ribbon-text-bookmark',
+          expectedSvgText: 'JOURNEY PAUSED',
+        },
+        {
+          slotId: 'gameover',
+          el: gameoverRibbon,
+          textClass: 'sg-ribbon-text-bookmark',
+          expectedSvgText: 'TIME&#39;S UP!',
+        },
+      ] as const;
+
+      const seenArcIds = new Set<string>();
+      for (const item of cases) {
+        const expectedArcId = `sg-ribbon-arc-${item.slotId}`;
+        expect(item.el.innerHTML).toContain('<use href="#sg-sym-ribbon"/>');
+        expect(item.el.innerHTML).toContain(`<path id="${expectedArcId}" d="${RIBBON_TEXT_PATH_D}"/>`);
+        expect(item.el.innerHTML).toContain(`class="sg-ribbon-svg-text ${item.textClass}"`);
+        expect(item.el.innerHTML).toContain(
+          `<textPath href="#${expectedArcId}" startOffset="50%" text-anchor="middle">${item.expectedSvgText}</textPath>`,
+        );
+        const match = /<path id="([^"]+)"/.exec(item.el.innerHTML);
+        expect(match?.[1]).toBe(expectedArcId);
+        seenArcIds.add(match![1]!);
+      }
+      expect(seenArcIds.size).toBe(4);
+
+      // Semantic visually-hidden headings keep original casing for screen readers & DOM assertions
+      expect(mountEl.findByClass('sg-cover-subtitle')[0]!.textContent).toBe('Tales of the Snowy Slopes');
+      expect(mountEl.findByClass('sg-modal-title')[0]!.textContent).toBe('Before Sunset');
+      expect(
+        mountEl.findByClass('sg-pause-bookmark-wrap')[0]!.findByClass('sg-bookmark-title')[0]!.textContent,
+      ).toBe('Journey Paused');
+      expect(
+        mountEl.findByClass('sg-gameover-wrap')[0]!.findByClass('sg-bookmark-title')[0]!.textContent,
+      ).toBe("Time's Up!");
+
+      // Styles define curved SVG text rules and keep visually-hidden semantic titles non-interactive
+      expect(HUD_STYLES).toContain('.sg-ribbon-svg-text');
+      expect(HUD_STYLES).toContain('.sg-ribbon-text-cover');
+      expect(HUD_STYLES).toContain('.sg-ribbon-text-menu');
+      expect(HUD_STYLES).toContain('.sg-ribbon-text-bookmark');
+      expect(HUD_STYLES).toMatch(/\.sg-cover-subtitle[\s\S]*clip-path:\s*inset\(50%\)/);
+    } finally {
+      dispose();
     }
   });
 });
