@@ -1520,6 +1520,7 @@ export class SkiSimulation {
     const dropAlt = tr.angelPhase === 'descending' ? tr.dropAltitudeM : 0;
     curr.posY = this.state.surfaceSample.groundY + dropAlt;
     curr.grounded = dropAlt <= 0.01;
+    curr.contactWeight = curr.grounded ? 1 : 0;
     curr.velX = 0;
     curr.velY = 0;
     curr.velZ = 0;
@@ -1941,6 +1942,7 @@ export class SkiSimulation {
     curr.normalY = this.state.surfaceSample.normalY;
     curr.normalZ = this.state.surfaceSample.normalZ;
     curr.grounded = true;
+    curr.contactWeight = 1;
     curr.braking = false;
     curr.brakeAmount = 0;
     curr.tuckAmount = 0;
@@ -2266,6 +2268,7 @@ export class SkiSimulation {
     const curr = this.state.currSkier;
     curr.posY = this.state.surfaceSample.groundY + dropH;
     curr.grounded = false;
+    curr.contactWeight = 0;
     curr.speed = 0;
     curr.velX = 0;
     curr.velY = 0;

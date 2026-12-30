@@ -182,6 +182,18 @@ export interface WorldContactSolver {
    */
   samplePatchNormal(wx: number, wz: number, out: HeightPatchNormalOut): HeightPatchNormalOut;
 
+  /**
+   * Optional ray-clamped normal/height lookup clipped strictly inside the valid interior patch bounds
+   * along segment `(fromX, fromZ) -> (toX, toZ)` for high-speed OOB crest checks.
+   */
+  samplePatchNormalClamped?(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    out: HeightPatchNormalOut,
+  ): HeightPatchNormalOut;
+
   stepCharacter(req: WorldMoveRequest, out: WorldMoveResult): void;
 
   teleportCharacter(

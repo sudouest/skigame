@@ -47,6 +47,7 @@ import {
 
 export function createStubSkierPose(overrides?: Partial<SkierPose>): SkierPose {
   const braking = overrides?.braking ?? false;
+  const grounded = overrides?.grounded ?? true;
   return {
     posX: 0,
     posY: 0,
@@ -62,11 +63,12 @@ export function createStubSkierPose(overrides?: Partial<SkierPose>): SkierPose {
     normalX: 0,
     normalY: 1,
     normalZ: 0,
-    grounded: true,
+    grounded,
     tuckAmount: 0,
     walking: false,
     walkPhaseRad: 0,
     ...overrides,
+    contactWeight: overrides?.contactWeight ?? (grounded ? 1 : 0),
     braking,
     brakeAmount: overrides?.brakeAmount ?? (braking ? 1 : 0),
   };

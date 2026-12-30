@@ -670,6 +670,54 @@ export class JoltContactSolver implements WorldContactSolver {
       out.valid = false;
       return out;
     }
+    return this.evalPatchNormalAtFrac(fx, fz, out);
+  }
+
+  samplePatchNormalClamped(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    out: HeightPatchNormalOut,
+  ): HeightPatchNormalOut {
+    if (!this.patchInitialized) {
+      out.valid = false;
+      return out;
+    }
+    const fx0 = (fromX - this.patchCenterX + HF_HALF_SPAN_M) / HF_STEP_M;
+    const fz0 = (fromZ - this.patchCenterZ + HF_HALF_SPAN_M) / HF_STEP_M;
+    const minB = INNER_1M_MIN;
+    const maxB = INNER_1M_MAX - 1;
+    if (fx0 < minB || fx0 > maxB || fz0 < minB || fz0 > maxB) {
+      out.valid = false;
+      return out;
+    }
+    const fx1 = (toX - this.patchCenterX + HF_HALF_SPAN_M) / HF_STEP_M;
+    const fz1 = (toZ - this.patchCenterZ + HF_HALF_SPAN_M) / HF_STEP_M;
+    const dx = fx1 - fx0;
+    const dz = fz1 - fz0;
+    let tMax = 1.0;
+    if (dx > 1e-6) {
+      tMax = Math.min(tMax, (maxB - fx0) / dx);
+    } else if (dx < -1e-6) {
+      tMax = Math.min(tMax, (minB - fx0) / dx);
+    }
+    if (dz > 1e-6) {
+      tMax = Math.min(tMax, (maxB - fz0) / dz);
+    } else if (dz < -1e-6) {
+      tMax = Math.min(tMax, (minB - fz0) / dz);
+    }
+    tMax = clamp(tMax, 0, 1);
+    const fx = clamp(fx0 + dx * tMax, minB, maxB);
+    const fz = clamp(fz0 + dz * tMax, minB, maxB);
+    return this.evalPatchNormalAtFrac(fx, fz, out);
+  }
+
+  private evalPatchNormalAtFrac(
+    fx: number,
+    fz: number,
+    out: HeightPatchNormalOut,
+  ): HeightPatchNormalOut {
     const ix = Math.floor(fx);
     const iz = Math.floor(fz);
     const tx = fx - ix;
@@ -718,7 +766,9 @@ export class JoltContactSolver implements WorldContactSolver {
 
     // Apply tiny inward normal seating bias when adhering to gentle convex snow so Update()
     // contacts the floor on pass 1 without invoking expensive StickToFloor() sweeps (~1.1s faster on 50km!)
-    const useSeatBias = req.stickToFloorStepDownM > 0 && req.seatBiasMps > 0;
+    // Gate off whenever steep terrain is inside the patch to avoid biasing cliff/wall contacts.
+    const useSeatBias =
+      req.stickToFloorStepDownM > 0 && req.seatBiasMps > 0 && !this.patchHasSteepSlope;
     const seatVx = useSeatBias ? req.seatNormalX * req.seatBiasMps : 0;
     const seatVy = useSeatBias ? req.seatNormalY * req.seatBiasMps : 0;
     const seatVz = useSeatBias ? req.seatNormalZ * req.seatBiasMps : 0;
@@ -818,14 +868,6 @@ export class JoltContactSolver implements WorldContactSolver {
       }
     }
 
-    // Undo temporary floor-seating bias: CharacterVirtual::Update() keeps mLinearVelocity intact
-    // on normal floor/air steps, so restoring +seatV prevents leaking inward bias into skier velocity!
-    if (useSeatBias && !out.wallHit && !out.onSteepGround) {
-      out.velX += seatVx;
-      out.velY += seatVy;
-      out.velZ += seatVz;
-    }
-
     if (out.isSupported || out.onSteepGround) {
       const gn = this.character.GetGroundNormal();
       out.groundNormalX = gn.GetX();
@@ -852,6 +894,27 @@ export class JoltContactSolver implements WorldContactSolver {
       out.groundNormalZ = 0;
       out.groundKind = 'none';
       out.groundPoolIndex = -1;
+    }
+
+    // Undo temporary floor-seating bias AFTER groundNormal is populated:
+    // - Normal floor/air steps: restore full +seatV so zero bias leaks into skier velocity.
+    // - Rare unexpected wallHit / onSteepGround: undo only the tangential component relative to the
+    //   active contact normal so we never push back into walls or pop upward while avoiding permanent
+    //   tangential speed loss.
+    if (useSeatBias) {
+      if (!out.wallHit && !out.onSteepGround) {
+        out.velX += seatVx;
+        out.velY += seatVy;
+        out.velZ += seatVz;
+      } else {
+        const nx = out.wallHit ? out.wallNormalX : out.groundNormalX;
+        const ny = out.wallHit ? out.wallNormalY : out.groundNormalY;
+        const nz = out.wallHit ? out.wallNormalZ : out.groundNormalZ;
+        const seatDotN = seatVx * nx + seatVy * ny + seatVz * nz;
+        out.velX += seatVx - seatDotN * nx;
+        out.velY += seatVy - seatDotN * ny;
+        out.velZ += seatVz - seatDotN * nz;
+      }
     }
   }
 

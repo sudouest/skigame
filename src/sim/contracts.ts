@@ -998,6 +998,8 @@ export interface SkierPose {
   readonly normalY: number;
   readonly normalZ: number;
   readonly grounded: boolean;
+  /** Continuous snow-bite contact weight in [0, 1] (1 when physically grounded, 0 in true air/ramp launch/rock/chasm). */
+  readonly contactWeight: number;
   readonly braking: boolean;
   readonly brakeAmount: number;
   readonly tuckAmount: number;

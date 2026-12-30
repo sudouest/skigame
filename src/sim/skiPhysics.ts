@@ -69,10 +69,64 @@ const RESTORE_TORQUE_MAX_RAD_PER_SEC = 5.8;
 const AIRBORNE_HYSTERESIS_SEC = 0.07;
 const AIRBORNE_MICROHOP_CLEARANCE_M = 0.12;
 const CREST_LOOKAHEAD_SEC = 0.08;
-const CREST_DETACH_MIN_SPEED_MPS = 1.4;
 const STICK_TO_FLOOR_STEP_DOWN_M = 0.35;
 const FLOOR_SEAT_BIAS_MPS = 0.65;
 const FLOOR_SAFETY_PENETRATION_M = 0.60;
+
+// Leg-suspension crest detach budgets (m) at T = 0.08 s — strictly above the +0.165 m
+// single 4.00 deg adaptive heightfield facet noise floor at 42 m/s.
+const DETACH_SUSP_POWDER_M = 0.26;
+const DETACH_SUSP_PACKED_M = 0.22;
+const DETACH_SUSP_ICE_M = 0.18;
+const DETACH_SUSP_ROCK_M = 0.0;
+
+// Continuous snow-bite compliance envelopes (m) for contactWeight in [0, 1].
+const CONTACT_ENV_POWDER_M = 0.45;
+const CONTACT_ENV_PACKED_M = 0.30;
+const CONTACT_ENV_ICE_M = 0.14;
+const CONTACT_ENV_ROCK_M = 0.0;
+
+const V_SEP_FADE_START_MPS = 1.0;
+const V_SEP_FADE_END_MPS = 2.5;
+const CARVE_CATCHUP_DURATION_SEC = 0.22;
+const CATCHUP_MAX_RAD_PER_SEC = 2.4;
+const TUCK_PARTIAL_DECAY_SEC = 0.35;
+const TUCK_AIR_DECAY_SEC = 0.14;
+const TRACK_CONTACT_THRESHOLD = 0.30;
+
+function getDetachSuspensionM(surfaceType: SurfaceType): number {
+  switch (surfaceType) {
+    case 'powder':
+      return DETACH_SUSP_POWDER_M;
+    case 'packed':
+      return DETACH_SUSP_PACKED_M;
+    case 'ice':
+      return DETACH_SUSP_ICE_M;
+    case 'rock':
+      return DETACH_SUSP_ROCK_M;
+    default: {
+      const _exhaustive: never = surfaceType;
+      throw new Error(`Unhandled surface type: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+function getContactEnvelopeM(surfaceType: SurfaceType): number {
+  switch (surfaceType) {
+    case 'powder':
+      return CONTACT_ENV_POWDER_M;
+    case 'packed':
+      return CONTACT_ENV_PACKED_M;
+    case 'ice':
+      return CONTACT_ENV_ICE_M;
+    case 'rock':
+      return CONTACT_ENV_ROCK_M;
+    default: {
+      const _exhaustive: never = surfaceType;
+      throw new Error(`Unhandled surface type: ${String(_exhaustive)}`);
+    }
+  }
+}
 
 const WIPEOUT_TUMBLE_MU = 0.65;
 
@@ -111,6 +165,7 @@ export interface MutableSkierPose {
   normalY: number;
   normalZ: number;
   grounded: boolean;
+  contactWeight: number;
   braking: boolean;
   brakeAmount: number;
   tuckAmount: number;
@@ -135,6 +190,7 @@ export function createMutableSkierPose(): MutableSkierPose {
     normalY: 1,
     normalZ: 0,
     grounded: true,
+    contactWeight: 1,
     braking: false,
     brakeAmount: 0,
     tuckAmount: 0,
@@ -159,6 +215,7 @@ export function copySkierPose(src: SkierPose, dst: MutableSkierPose): void {
   dst.normalY = src.normalY;
   dst.normalZ = src.normalZ;
   dst.grounded = src.grounded;
+  dst.contactWeight = src.contactWeight;
   dst.braking = src.braking;
   dst.brakeAmount = src.brakeAmount;
   dst.tuckAmount = src.tuckAmount;
@@ -290,6 +347,9 @@ export class SkiPhysics {
   private wasTrackGrounded = true;
   private physicallyGrounded = true;
   private airborneTimeSec = 0;
+  private contactWeight = 1;
+  private rampLaunchActive = false;
+  private carveCatchupTimerSec = 0;
   private lastSampleX = NaN;
   private lastSampleZ = NaN;
   private lastSampleSegId = -1;
@@ -349,6 +409,9 @@ export class SkiPhysics {
     this.wasTrackGrounded = true;
     this.physicallyGrounded = true;
     this.airborneTimeSec = 0;
+    this.contactWeight = 1;
+    this.rampLaunchActive = false;
+    this.carveCatchupTimerSec = 0;
     this.contactNormalX = 0;
     this.contactNormalY = 1;
     this.contactNormalZ = 0;
@@ -560,6 +623,10 @@ export class SkiPhysics {
       skier.speed = 0;
       skier.braking = false;
       skier.brakeAmount = 0;
+      skier.contactWeight = 1;
+      this.contactWeight = 1;
+      this.rampLaunchActive = false;
+      this.carveCatchupTimerSec = 0;
       skier.carveAngleRad = 0;
       skier.walking = false;
       this.walkingActive = false;
@@ -670,8 +737,6 @@ export class SkiPhysics {
     );
     const brakeAmount = effectiveGrounded ? rawBrake : 0;
     const braking = brakeAmount > 0.08;
-    skier.braking = braking;
-    skier.brakeAmount = brakeAmount;
 
     const rockWalkable = surfaceType !== 'rock' || ny >= WALK_COS_MAX_ROCK_SLOPE;
     const inDeepChasm =
@@ -693,6 +758,16 @@ export class SkiPhysics {
     }
 
     // 2. Steering & continuous angular restoring torque (replaces hard +/-80 deg union-clamp snaps)
+    const steerContactWeight =
+      !this.rampLaunchActive &&
+      !this.walkingActive &&
+      !inGoalStage &&
+      climbableHere &&
+      surfaceType !== 'rock' &&
+      !inDeepChasm
+        ? this.contactWeight
+        : 0;
+    const steerGroundBlend = Math.max(effectiveGrounded ? 1 : 0, steerContactWeight);
     const isGroomedBank =
       effectiveGrounded &&
       !this.walkingActive &&
@@ -701,15 +776,14 @@ export class SkiPhysics {
       surfaceType !== 'rock';
     const bankWeight = isGroomedBank ? smoothstep(0.95, 0.72, ny) : 0;
     const bankTurnScale = 1 + this.feelTuning.bankTurnRateBoost * bankWeight;
-    const airTurnScale = effectiveGrounded
-      ? 1.0
-      : 0.58 * (skierDef.perk?.type === 'airBoost' ? 1.25 : 1.0);
-    const surfaceTurnScale = effectiveGrounded
-      ? this.walkingActive
-        ? Math.max(params.surfaceTurnScale, 0.85)
-        : params.surfaceTurnScale
-      : 1.0;
-    const responsiveness = effectiveGrounded && !this.walkingActive ? skierDef.handling.turnRate : 1.0;
+    const rawAirTurnScale = 0.58 * (skierDef.perk?.type === 'airBoost' ? 1.25 : 1.0);
+    const airTurnScale = lerp(rawAirTurnScale, 1.0, steerGroundBlend);
+    const groundedSurfaceTurn = this.walkingActive
+      ? Math.max(params.surfaceTurnScale, 0.85)
+      : params.surfaceTurnScale;
+    const surfaceTurnScale = lerp(1.0, groundedSurfaceTurn, steerGroundBlend);
+    const groundedResp = !this.walkingActive ? skierDef.handling.turnRate : 1.0;
+    const responsiveness = lerp(1.0, groundedResp, steerGroundBlend);
     const baseTurnRateRad =
       this.feelTuning.baseTurnRateRadPerSec *
       airTurnScale *
@@ -868,7 +942,28 @@ export class SkiPhysics {
       }
     }
 
-    // 3. Apply Layer A 3D forces (strictly in 3D tangent plane when grounded; ballistic in air)
+    // Compute partial-contact eligibility once cliffImmediatelyAhead is known, then update pose braking.
+    const partialEligible =
+      !this.rampLaunchActive &&
+      !this.walkingActive &&
+      !inGoalStage &&
+      !cliffImmediatelyAhead &&
+      climbableHere &&
+      surfaceType !== 'rock' &&
+      !inDeepChasm;
+    const effPrevW = partialEligible ? this.contactWeight : 0;
+    skier.brakeAmount = effectiveGrounded ? rawBrake : rawBrake * effPrevW;
+    skier.braking = skier.brakeAmount > 0.08;
+
+    if (this.carveCatchupTimerSec > 0) {
+      if (this.walkingActive || rawBrake >= 0.25 || surfaceType === 'rock' || inGoalStage) {
+        this.carveCatchupTimerSec = 0;
+      } else {
+        this.carveCatchupTimerSec = Math.max(0, this.carveCatchupTimerSec - dt);
+      }
+    }
+
+    // 3. Apply Layer A 3D forces (strictly in 3D tangent plane when grounded; ballistic + XZ snow bite in air)
     let appliedRampLaunch = false;
     const wasOnRampIndex = this.activeRampIndex;
     const wasPhysicallyGrounded = this.physicallyGrounded;
@@ -959,17 +1054,24 @@ export class SkiPhysics {
               prevFwdX * fHatX + prevFwdZ * fHatZ,
             );
             const desiredAlignRot = -Math.atan2(vLat, vFwd);
+            let rotMag = 0;
             if (desiredAlignRot * basisTurnRad > 0) {
-              const rotMag = Math.min(Math.abs(desiredAlignRot), Math.abs(basisTurnRad), maxCarveAngle);
-              if (rotMag > 1e-6) {
-                const carveRot = desiredAlignRot > 0 ? rotMag : -rotMag;
-                const cosR = Math.cos(carveRot);
-                const sinR = Math.sin(carveRot);
-                const nextFwd = vFwd * cosR - vLat * sinR;
-                const nextLat = vFwd * sinR + vLat * cosR;
-                vFwd = nextFwd;
-                vLat = nextLat;
-              }
+              rotMag = Math.min(Math.abs(desiredAlignRot), Math.abs(basisTurnRad), maxCarveAngle);
+            } else if (this.carveCatchupTimerSec > 0 && Math.abs(basisTurnRad) < 1e-4) {
+              rotMag = Math.min(
+                Math.abs(desiredAlignRot),
+                maxCarveAngle,
+                CATCHUP_MAX_RAD_PER_SEC * dt,
+              );
+            }
+            if (rotMag > 1e-6) {
+              const carveRot = desiredAlignRot > 0 ? rotMag : -rotMag;
+              const cosR = Math.cos(carveRot);
+              const sinR = Math.sin(carveRot);
+              const nextFwd = vFwd * cosR - vLat * sinR;
+              const nextLat = vFwd * sinR + vLat * cosR;
+              vFwd = nextFwd;
+              vLat = nextLat;
             }
           }
         }
@@ -1225,23 +1327,180 @@ export class SkiPhysics {
     } else {
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
-      this.tuckDwellSec = 0;
-      this.tuckAmount = 0;
       this.lastSpeedPatchIdx = -1;
       if (inGoalStage) {
         this.resetSpeedBoost();
       } else {
         this.decaySpeedBoost(dt);
       }
-      // True 3D ballistic airtime with physical quadratic aerodynamic drag (bounds deep chasm freefall!)
-      skier.velY -= this.feelTuning.gravityMps2 * dt;
+
+      // Smooth tuck decay across micro-hops / partial-contact dips (hard-zero on brake/rock/cliff/goal)
+      if (
+        this.walkingActive ||
+        rawBrake >= 0.05 ||
+        !climbableHere ||
+        surfaceType === 'rock' ||
+        inGoalStage
+      ) {
+        this.tuckDwellSec = 0;
+        this.tuckAmount = 0;
+      } else if ((effPrevW > 0 || effectiveGrounded) && !this.rampLaunchActive) {
+        this.tuckAmount = Math.max(0, this.tuckAmount - dt / TUCK_PARTIAL_DECAY_SEC);
+      } else {
+        this.tuckDwellSec = Math.max(0, this.tuckDwellSec - dt);
+        this.tuckAmount = Math.max(0, this.tuckAmount - dt / TUCK_AIR_DECAY_SEC);
+      }
+
+      // True 3D ballistic vertical motion with physical quadratic aerodynamic drag (zero velY fabrication)
+      const gravity = this.feelTuning.gravityMps2;
+      skier.velY -= gravity * dt;
       const airSpd = Math.hypot(skier.velX, skier.velY, skier.velZ);
       const airDragFactor = Math.exp(
         -(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * skierDef.handling.dragScale * dt,
       );
-      skier.velX *= airDragFactor;
       skier.velY *= airDragFactor;
-      skier.velZ *= airDragFactor;
+
+      if (effPrevW <= 0) {
+        skier.velX *= airDragFactor;
+        skier.velZ *= airDragFactor;
+      } else {
+        // Strictly horizontal XZ partial-contact snow bite (norm-preserving carve + dissipative skid/brake/drag)
+        const preH = Math.hypot(skier.velX, skier.velZ);
+        const xzAirFactor = lerp(airDragFactor, 1.0, effPrevW);
+        let vFwd = (skier.velX * fwdX + skier.velZ * fwdZ) * xzAirFactor;
+        let vLat = (skier.velX * rightX + skier.velZ * rightZ) * xzAirFactor;
+
+        const handling = skierDef.handling;
+        const deltaFall = angleDelta(fallLineYaw, skier.headingRad);
+        const nyFactor = 0.45 + 0.55 * ny;
+        const rawSlopeFHatY = -(fwdX * nx + fwdZ * nz) / Math.max(0.35, ny);
+        const approxFHatY = rawSlopeFHatY / Math.hypot(1, rawSlopeFHatY);
+
+        // 1. Norm-preserving XZ carve rotation (scaled by effPrevW, zero energy gain)
+        const vTan = Math.hypot(vFwd, vLat);
+        if (vFwd > 0.5 && vTan > 0.5) {
+          const baseUphillScale = 1 - smoothstep(0.0, 0.22, approxFHatY);
+          const wallCarveBlend = surface.onPiste
+            ? smoothstep(0.92, 0.72, ny) * smoothstep(8.0, 14.0, vTan)
+            : 0;
+          const wallUphillScale = lerp(
+            1.0,
+            this.feelTuning.snowWallCarveFloor,
+            smoothstep(0.0, 0.62, approxFHatY),
+          );
+          const uphillCarveScale = lerp(baseUphillScale, wallUphillScale, wallCarveBlend);
+          const aCarveMax =
+            this.feelTuning.carveGripAccelMps2 *
+            params.effectiveGrip *
+            nyFactor *
+            uphillCarveScale *
+            (1 - this.feelTuning.brakeDriftFactor * rawBrake) *
+            effPrevW;
+          const maxCarveAngle = (aCarveMax * dt) / Math.max(vTan, 1.0);
+          if (maxCarveAngle > 1e-6) {
+            const prevFwdX = -Math.sin(prevHeadingRad);
+            const prevFwdZ = -Math.cos(prevHeadingRad);
+            const basisTurnRad = Math.atan2(
+              -(prevFwdX * rightX + prevFwdZ * rightZ),
+              prevFwdX * fwdX + prevFwdZ * fwdZ,
+            );
+            const desiredAlignRot = -Math.atan2(vLat, vFwd);
+            let rotMag = 0;
+            if (desiredAlignRot * basisTurnRad > 0) {
+              rotMag = Math.min(Math.abs(desiredAlignRot), Math.abs(basisTurnRad), maxCarveAngle);
+            } else if (Math.abs(basisTurnRad) < 1e-4) {
+              rotMag = Math.min(
+                Math.abs(desiredAlignRot),
+                maxCarveAngle,
+                CATCHUP_MAX_RAD_PER_SEC * dt,
+              );
+            }
+            if (rotMag > 1e-6) {
+              const carveRot = desiredAlignRot > 0 ? rotMag : -rotMag;
+              const cosR = Math.cos(carveRot);
+              const sinR = Math.sin(carveRot);
+              const nextFwd = vFwd * cosR - vLat * sinR;
+              const nextLat = vFwd * sinR + vLat * cosR;
+              vFwd = nextFwd;
+              vLat = nextLat;
+            }
+          }
+        }
+
+        // 2. Dissipative XZ lateral skid damping
+        const brakeSkidBoost = 1 + 0.35 * rawBrake;
+        const skidLatDamp = clamp(9.0 * params.effectiveGrip, 1.8, 15.0) * brakeSkidBoost * effPrevW;
+        const maxSkidImpulse =
+          0.5 *
+          this.feelTuning.carveGripAccelMps2 *
+          params.effectiveGrip *
+          nyFactor *
+          brakeSkidBoost *
+          effPrevW *
+          dt;
+        const desiredLatDelta = vLat * (Math.exp(-skidLatDamp * dt) - 1);
+        vLat += clamp(desiredLatDelta, -maxSkidImpulse, maxSkidImpulse);
+
+        // 3. Dissipative XZ snowplow braking (uses rawBrake directly — never squares effPrevW!)
+        if (rawBrake > 0.01) {
+          const brakeDecel = this.feelTuning.brakeDecelMps2 * rawBrake * effPrevW * dt;
+          const brakeFloor = this.feelTuning.brakeFloorSpeedMps;
+          if (vFwd > brakeFloor && approxFHatY <= 0.05) {
+            vFwd = Math.max(brakeFloor, vFwd - brakeDecel);
+          } else if (vFwd > 0) {
+            vFwd = Math.max(0, vFwd - brakeDecel);
+          } else if (vFwd < 0) {
+            vFwd = Math.min(0, vFwd + brakeDecel);
+          }
+        }
+
+        // 4. Dissipative turn speed-scrubbing
+        if (vFwd > 0) {
+          const carveNorm = clamp(Math.abs(skier.carveAngleRad) / MAX_CARVE_ANGLE_RAD, 0, 1);
+          const crossFallSin = Math.abs(Math.sin(deltaFall));
+          const wideFactor = smoothstep(0.35, 0.95, crossFallSin);
+          const scrubFactor = 0.10 * carveNorm + 1.20 * wideFactor * Math.max(carveNorm, 0.75 * wideFactor);
+          const turnScrubAccel = handling.carveScrub * scrubFactor * ((vFwd * vFwd) / 25.0);
+          if (turnScrubAccel > 0) {
+            vFwd = Math.max(0, vFwd - turnScrubAccel * effPrevW * dt);
+          }
+        }
+
+        // 5. Combined ground Coulomb + plough + snow aero drag (C0 continuous, zero double-count)
+        const normalLoad = gravity * ny;
+        const speedT = Math.hypot(vFwd, vLat);
+        const fwdDragDecel =
+          effPrevW *
+          (params.muK * normalLoad +
+            params.cPlough * Math.abs(vFwd) +
+            params.cAero * speedT * Math.abs(vFwd)) *
+          dt;
+        if (vFwd > 0) {
+          vFwd = Math.max(0, vFwd - fwdDragDecel);
+        } else if (vFwd < 0) {
+          vFwd = Math.min(0, vFwd + fwdDragDecel);
+        }
+
+        const latDragDecel =
+          effPrevW * (params.muK * normalLoad * 0.65 + params.cPlough * 0.5 * Math.abs(vLat)) * dt;
+        if (vLat > 0) {
+          vLat = Math.max(0, vLat - latDragDecel);
+        } else if (vLat < 0) {
+          vLat = Math.min(0, vLat + latDragDecel);
+        }
+
+        // 6. Reconstruct XZ velocity with strict energy conservation (||v+|| <= ||v-||)
+        let nextVx = fwdX * vFwd + rightX * vLat;
+        let nextVz = fwdZ * vFwd + rightZ * vLat;
+        const nextH = Math.hypot(nextVx, nextVz);
+        if (nextH > preH && nextH > 1e-6) {
+          const s = preH / nextH;
+          nextVx *= s;
+          nextVz *= s;
+        }
+        skier.velX = nextVx;
+        skier.velZ = nextVz;
+      }
     }
 
     // Compute per-step dynamic slope ceiling for crest detachment and Jolt CharacterVirtual.
@@ -1291,22 +1550,44 @@ export class SkiPhysics {
         // Rideable deck carries its own solid slab & aprons; ignore underlying gorge heightfield normal
         stickStepDownM = STICK_TO_FLOOR_STEP_DOWN_M;
       } else {
-        // dt-invariant normal-away crest detachment using O(1) cached heightfield patch normal
-        const aheadX = skier.posX + skier.velX * CREST_LOOKAHEAD_SEC;
-        const aheadZ = skier.posZ + skier.velZ * CREST_LOOKAHEAD_SEC;
+        // Ballistic clearance vs. leg-suspension budget crest detachment (immune to <= 4 deg facet creases!)
+        const T = CREST_LOOKAHEAD_SEC;
+        const aheadX = skier.posX + skier.velX * T;
+        const aheadZ = skier.posZ + skier.velZ * T;
         const ahead = contactSolver.samplePatchNormal(aheadX, aheadZ, this.patchAheadScratch);
         let detaching = false;
+        let aheadHeightY = 0;
+        let hasAheadHeight = false;
+        let aheadNormalSteep = false;
 
         if (ahead.valid) {
-          const vDotNAhead =
-            skier.velX * ahead.normalX +
-            skier.velY * ahead.normalY +
-            skier.velZ * ahead.normalZ;
-          const detachThreshold = Math.max(
-            CREST_DETACH_MIN_SPEED_MPS,
-            this.feelTuning.gravityMps2 * Math.max(0.45, ahead.normalY) * CREST_LOOKAHEAD_SEC,
-          );
-          if (ahead.normalY < stepCosMaxSlope || vDotNAhead > detachThreshold) {
+          aheadHeightY = ahead.heightY;
+          hasAheadHeight = true;
+          aheadNormalSteep = ahead.normalY < stepCosMaxSlope;
+        } else {
+          // Lazy OOB fallback (fires only when v > 28.1 m/s near recenter boundary; lazyEvalCalls === 0 preserved!)
+          aheadHeightY = surfaceQuery.evaluateHeight(aheadX, aheadZ);
+          hasAheadHeight = Number.isFinite(aheadHeightY);
+          if (contactSolver.samplePatchNormalClamped) {
+            const clamped = contactSolver.samplePatchNormalClamped(
+              skier.posX,
+              skier.posZ,
+              aheadX,
+              aheadZ,
+              this.patchAheadScratch,
+            );
+            if (clamped.valid && clamped.normalY < stepCosMaxSlope) {
+              aheadNormalSteep = true;
+            }
+          }
+        }
+
+        if (aheadNormalSteep) {
+          detaching = true;
+        } else if (hasAheadHeight) {
+          const predY = skier.posY + skier.velY * T - 0.5 * this.feelTuning.gravityMps2 * T * T;
+          const dropM = predY - aheadHeightY;
+          if (dropM > getDetachSuspensionM(surfaceType)) {
             detaching = true;
           }
         }
@@ -1477,6 +1758,8 @@ export class SkiPhysics {
         nowSupported = false;
         this.activeRampIndex = -1;
         this.airborneTimeSec = AIRBORNE_HYSTERESIS_SEC;
+        this.rampLaunchActive = true;
+        this.carveCatchupTimerSec = 0;
         outcome.rampLaunched = true;
       }
     }
@@ -1513,6 +1796,10 @@ export class SkiPhysics {
         }
       }
 
+      if (!wasPhysicallyGrounded && postSurfaceType !== 'rock' && rawBrake < 0.25 && !inGoalStage) {
+        this.carveCatchupTimerSec = CARVE_CATCHUP_DURATION_SEC;
+      }
+      this.rampLaunchActive = false;
       this.physicallyGrounded = true;
       this.airborneTimeSec = 0;
       this.contactNormalX = res.groundNormalX;
@@ -1528,8 +1815,6 @@ export class SkiPhysics {
       this.activeDeckIndex = -1;
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
-      this.tuckDwellSec = 0;
-      this.tuckAmount = 0;
       if (!appliedRampLaunch) {
         this.airborneTimeSec += dt;
       }
@@ -1557,7 +1842,7 @@ export class SkiPhysics {
         (postOverDeck || surface.normalY >= postStepCosMaxSlope));
     skier.grounded = displayGrounded;
     skier.walking = this.walkingActive;
-    skier.tuckAmount = this.physicallyGrounded ? this.tuckAmount : 0;
+    skier.tuckAmount = this.walkingActive || inGoalStage ? 0 : this.tuckAmount;
 
     const stepDist3d = Math.hypot(
       skier.posX - prevPosX,
@@ -1568,18 +1853,68 @@ export class SkiPhysics {
       skier.walkPhaseRad += (stepDist3d / WALK_STRIDE_LENGTH_M) * Math.PI * 2;
     }
 
+    // Compute continuous post-step snow-bite contactWeight in [0, 1]
+    const onSurfaceOverride = this.activeRampIndex >= 0 || this.activeDeckIndex >= 0;
+    const postContactNx = onSurfaceOverride
+      ? this.contactNormalX
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalX
+        : surface.normalX;
+    const postContactNy = onSurfaceOverride
+      ? this.contactNormalY
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalY
+        : surface.normalY;
+    const postContactNz = onSurfaceOverride
+      ? this.contactNormalZ
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalZ
+        : surface.normalZ;
+    const postContactSurfaceType: SurfaceType = onSurfaceOverride
+      ? postSurfaceType
+      : postOverDeck
+        ? decodeDeckSurfaceType(decks.surfaceTypeCode[this.deckSurfaceScratch.deckIndex]!)
+        : surface.surfaceType;
+    const postClimbableHere =
+      postOverDeck || this.activeRampIndex >= 0 || surface.normalY >= postStepCosMaxSlope;
+    const postInDeepChasm =
+      !postOverDeck &&
+      surface.inChasmZone &&
+      surface.chasmWipeoutDepth > 0 &&
+      surface.macroY - skier.posY >= surface.chasmWipeoutDepth * CHASM_TRAP_DEPTH_FRACTION;
+    const vSep = skier.velX * postContactNx + skier.velY * postContactNy + skier.velZ * postContactNz;
+
+    if (this.physicallyGrounded && postClimbableHere && !this.rampLaunchActive) {
+      this.contactWeight = 1;
+    } else if (
+      this.rampLaunchActive ||
+      this.walkingActive ||
+      inGoalStage ||
+      cliffImmediatelyAhead ||
+      !postClimbableHere ||
+      postContactSurfaceType === 'rock' ||
+      postInDeepChasm
+    ) {
+      this.contactWeight = 0;
+    } else {
+      const hEnv = getContactEnvelopeM(postContactSurfaceType);
+      const baseW = hEnv > 0 ? 1 - smoothstep(0, hEnv, Math.max(0, postClearance)) : 0;
+      const sepFade = 1 - smoothstep(V_SEP_FADE_START_MPS, V_SEP_FADE_END_MPS, vSep);
+      this.contactWeight = baseW * sepFade;
+    }
+    skier.contactWeight = this.contactWeight;
+
     // Update cached sample & solver pose for teleport detection next tick
     this.lastSampleX = skier.posX;
     this.lastSampleZ = skier.posZ;
     this.lastSampleSegId = surface.segmentId;
     this.syncSolverPose(skier.posX, skier.posY, skier.posZ);
 
-    // 11. Populate pose metadata (deck & ramp surface normals override underlying terrain normal)
-    const onSurfaceOverride = this.activeRampIndex >= 0 || this.activeDeckIndex >= 0;
-    skier.groundY = onSurfaceOverride ? skier.posY : surface.groundY;
-    skier.normalX = onSurfaceOverride ? this.contactNormalX : surface.normalX;
-    skier.normalY = onSurfaceOverride ? this.contactNormalY : surface.normalY;
-    skier.normalZ = onSurfaceOverride ? this.contactNormalZ : surface.normalZ;
+    // 11. Populate pose metadata (deck & ramp surface heights/normals override underlying terrain)
+    skier.groundY = onSurfaceOverride ? skier.posY : postEffectiveGroundY;
+    skier.normalX = postContactNx;
+    skier.normalY = postContactNy;
+    skier.normalZ = postContactNz;
     if (inGoalStage && this.goalAtRest) {
       this.resetSpeedBoost();
       skier.velX = 0;
@@ -1603,10 +1938,21 @@ export class SkiPhysics {
 
     // 12. Update ski track ribbon ring buffer (PRESERVING M2 cross-slope rightY tangent projection!)
     const stepDist = Math.hypot(skier.posX - prevPosX, skier.posZ - prevPosZ);
-    const onDeck = this.activeDeckIndex >= 0;
-    const trackNx = onDeck ? this.contactNormalX : surface.normalX;
-    const trackNy = onDeck ? this.contactNormalY : surface.normalY;
-    const trackNz = onDeck ? this.contactNormalZ : surface.normalZ;
+    const trackNx = this.activeDeckIndex >= 0
+      ? this.contactNormalX
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalX
+        : surface.normalX;
+    const trackNy = this.activeDeckIndex >= 0
+      ? this.contactNormalY
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalY
+        : surface.normalY;
+    const trackNz = this.activeDeckIndex >= 0
+      ? this.contactNormalZ
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalZ
+        : surface.normalZ;
     const rawTrackRightY = -(rightX * trackNx + rightZ * trackNz) / Math.max(0.35, trackNy);
     const trackRightLen = Math.hypot(rightX, rawTrackRightY, rightZ) || 1;
     const trackRightX = rightX / trackRightLen;
@@ -1614,11 +1960,12 @@ export class SkiPhysics {
     const trackRightZ = rightZ / trackRightLen;
 
     const trackGroundedNow =
-      skier.grounded &&
+      (skier.grounded ||
+        (this.contactWeight >= TRACK_CONTACT_THRESHOLD && postContactSurfaceType !== 'rock')) &&
       !skier.walking &&
       this.activeRampIndex < 0 &&
       res.groundKind !== 'structure';
-    const trackBaseY = onDeck ? skier.posY : surface.groundY;
+    const trackBaseY = this.activeDeckIndex >= 0 ? skier.posY : postEffectiveGroundY;
     if (trackGroundedNow) {
       this.trackAccumDist += stepDist;
       if (!this.wasTrackGrounded || this.trackAccumDist >= SKI_TRACK_SAMPLE_DIST_M) {
@@ -1671,6 +2018,10 @@ export class SkiPhysics {
 
     if (teleported) {
       this.physicallyGrounded = skier.grounded;
+      this.contactWeight = skier.grounded ? 1 : 0;
+      skier.contactWeight = this.contactWeight;
+      this.rampLaunchActive = false;
+      this.carveCatchupTimerSec = 0;
       this.tuckDwellSec = 0;
       this.tuckAmount = 0;
       if (isSkiing) {
@@ -1730,6 +2081,8 @@ export class SkiPhysics {
     this.pushTurnActive = false;
     this.pushTurnTargetHeadingRad = 0;
     this.pushTurnElapsedSec = 0;
+    this.rampLaunchActive = false;
+    this.carveCatchupTimerSec = 0;
     this.resetSpeedBoost();
 
     const syncPositionFirst = this.preparePhysicsStepPreamble(dt, skier, ctx, false, false);
@@ -1881,6 +2234,8 @@ export class SkiPhysics {
         skier.grounded = true;
       }
     }
+    this.contactWeight = this.physicallyGrounded ? 1 : 0;
+    skier.contactWeight = this.contactWeight;
     const postDeckHit =
       decks.count > 0 &&
       evaluateDeckSurfaceAt(skier.posX, skier.posZ, skier.posY, decks, this.deckSurfaceScratch);

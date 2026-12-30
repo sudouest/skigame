@@ -121,6 +121,7 @@ function createMixerSimState(): {
   currSkier: {
     speed: number;
     grounded: boolean;
+    contactWeight: number;
     walking: boolean;
     carveAngleRad: number;
     brakeAmount: number;
@@ -150,6 +151,7 @@ function createMixerSimState(): {
     currSkier: {
       speed: 14,
       grounded: true,
+      contactWeight: 1,
       walking: false,
       carveAngleRad: 0,
       brakeAmount: 0,
@@ -1106,12 +1108,14 @@ function mountSoundMixer(rootEl: HTMLElement): void {
         simState.airlift.heliY = heliDistM;
         simState.currSkier.speed = 0;
         simState.currSkier.grounded = false;
+        simState.currSkier.contactWeight = 0;
       } else {
         simState.skierState = 'skiing';
         simState.airlift.active = false;
         simState.airlift.phase = 'none';
         simState.surfaceSample.surfaceType = skiSurface;
         simState.currSkier.grounded = true;
+        simState.currSkier.contactWeight = 1;
         simState.currSkier.walking = false;
         if (skiIntensity === 'cruise') {
           simState.currSkier.speed = 14;

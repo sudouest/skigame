@@ -507,6 +507,7 @@ export class AirliftController {
     curr.velZ = 0;
     curr.speed = 0;
     curr.grounded = false;
+    curr.contactWeight = 0;
     curr.walking = false;
     curr.braking = false;
     curr.brakeAmount = 0;
@@ -731,6 +732,7 @@ export class AirliftController {
     a.flareActive = true;
 
     curr.grounded = false;
+    curr.contactWeight = 0;
     curr.walking = false;
     curr.braking = false;
     curr.brakeAmount = 0;
@@ -780,6 +782,7 @@ export class AirliftController {
     curr.carveAngleRad = 0;
     curr.pitchRad = Math.asin(clamp(this.state.surfaceSample.tangentY, -0.9, 0.9));
     curr.grounded = true;
+    curr.contactWeight = 1;
     curr.braking = false;
     curr.brakeAmount = 0;
     curr.tuckAmount = 0;
@@ -1188,6 +1191,7 @@ export class AirliftController {
       ),
     );
     curr.grounded = true;
+    curr.contactWeight = 1;
     curr.braking = false;
     curr.brakeAmount = 0;
     curr.tuckAmount = 0;

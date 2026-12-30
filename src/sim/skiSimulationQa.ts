@@ -300,6 +300,7 @@ export function setWhiteoutPhaseForQA(host: SkiSimulationQaHost, phase: QAWhiteo
   const dropAlt = tr.angelPhase === 'descending' ? tr.dropAltitudeM : 0;
   curr.posY = state.surfaceSample.groundY + dropAlt;
   curr.grounded = dropAlt <= 0.01;
+  curr.contactWeight = curr.grounded ? 1 : 0;
   if (phase !== 'closing') {
     curr.velX = 0;
     curr.velY = 0;
@@ -372,6 +373,7 @@ function applySkierPlacementAndReset(
   curr.normalY = surf.normalY;
   curr.normalZ = surf.normalZ;
   curr.grounded = true;
+  curr.contactWeight = 1;
   curr.braking = false;
   curr.brakeAmount = 0;
   curr.tuckAmount = 0;
