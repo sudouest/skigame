@@ -34,6 +34,7 @@ export interface CaptureHarnessDeps {
   setOverlayMode(mode: OverlayMode): void;
   setHasPausedRun?(paused: boolean): void;
   setHasSavedRun?(saved: boolean): void;
+  setActionsSwapped?(swapped: boolean | undefined): void;
   setTelemetryVisible(visible: boolean): void;
   setFpsDisplayVisible?(visible: boolean): void;
   setDevPanelForCapture(open: boolean): void;
@@ -371,6 +372,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       deps.setOverlayMode(targetOverlay);
       deps.setHasPausedRun?.(Boolean(spec.hasPausedRun));
       deps.setHasSavedRun?.(Boolean(spec.hasSavedRun));
+      deps.setActionsSwapped?.(spec.actionsSwapped);
       sim.setPaused(targetOverlay !== 'playing');
       while (ui.dismissSubpageIfOpen()) {
         // Dismiss any open Help / Settings modal from prior scenario

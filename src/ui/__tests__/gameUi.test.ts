@@ -3860,4 +3860,188 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     ui.dispose();
     sim.dispose();
   });
+
+  it('swaps Continue Run and Start Journey via FLIP animation on chapter change, stays swapped on re-select, and respects prefers-reduced-motion', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 123, gameMode: 'campaign', campaignLevel: 2, eventBus });
+    const onSelectChapter = vi.fn();
+    const onSelectSkier = vi.fn();
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onStart: vi.fn(),
+      onStartEndless: vi.fn(),
+      onResume: vi.fn(),
+      onContinueSavedRun: vi.fn(),
+      onRestart: vi.fn(),
+      onReturnToMenu: vi.fn(),
+      onSelectChapter,
+      onSelectSkier,
+      onTogglePause: vi.fn(),
+      onToggleBlizzard: vi.fn(),
+      onToggleDebugDraw: vi.fn(),
+      onToggleTelemetry: vi.fn(),
+      onSetTiltEnabled: vi.fn(),
+    });
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const pushMenu = (overlayMode: 'start' | 'playing', hasSavedRun = true, selectedChapter = 2): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: false,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode,
+          hasPausedRun: false,
+          hasSavedRun,
+          selectedChapter,
+          highestUnlockedChapter: 3,
+        },
+        0.016,
+      );
+    };
+
+    const actionsRow = mountEl.findByClass('sg-modal-actions')[0]!;
+    const resumeBtn = mountEl.findByClass('sg-cta-resume')[0]!;
+    const primaryBtn = mountEl.findByClass('sg-cta-primary')[0]!;
+    const chapterStamps = mountEl.findByClass('sg-chapter-stamp');
+    const skierCards = mountEl.findByClass('sg-skier-card');
+
+    // Mock FLIP measurement & Web Animations API
+    const resumeAnimSpy = vi.fn(() => ({ cancel: vi.fn(), addEventListener: vi.fn() }));
+    const primaryAnimSpy = vi.fn(() => ({ cancel: vi.fn(), addEventListener: vi.fn() }));
+    Object.assign(resumeBtn, {
+      getBoundingClientRect: () =>
+        actionsRow.dataset.actionsSwapped === 'true'
+          ? { left: 40, top: 200, width: 190, height: 40 }
+          : { left: 100, top: 140, width: 268, height: 48 },
+      animate: resumeAnimSpy,
+    });
+    Object.assign(primaryBtn, {
+      getBoundingClientRect: () =>
+        actionsRow.dataset.actionsSwapped === 'true'
+          ? { left: 100, top: 140, width: 268, height: 48 }
+          : { left: 40, top: 200, width: 190, height: 40 },
+      animate: primaryAnimSpy,
+    });
+
+    pushMenu('start', true, 2);
+    expect(actionsRow.dataset.actionsSwapped).toBe('false');
+
+    // Locked chapter (4), already-selected chapter (2), and skier change do not swap
+    chapterStamps.find((b) => b.dataset.levelNumber === '4')!.click();
+    expect(actionsRow.dataset.actionsSwapped).toBe('false');
+    chapterStamps.find((b) => b.dataset.levelNumber === '2')!.click();
+    expect(actionsRow.dataset.actionsSwapped).toBe('false');
+    skierCards.find((b) => b.dataset.skierId === 'skier_gnome')!.click();
+    expect(onSelectSkier).toHaveBeenCalledWith('skier_gnome');
+    expect(actionsRow.dataset.actionsSwapped).toBe('false');
+    expect(resumeAnimSpy).not.toHaveBeenCalled();
+    expect(primaryAnimSpy).not.toHaveBeenCalled();
+
+    // Selecting unlocked Chapter 3 swaps with FLIP animations
+    chapterStamps.find((b) => b.dataset.levelNumber === '3')!.click();
+    expect(onSelectChapter).toHaveBeenCalledWith(3);
+    expect(actionsRow.dataset.actionsSwapped).toBe('true');
+    expect(resumeAnimSpy).toHaveBeenCalledTimes(1);
+    expect(primaryAnimSpy).toHaveBeenCalledTimes(1);
+
+    // Re-selecting resume chapter (2) keeps them swapped without re-animating
+    chapterStamps.find((b) => b.dataset.levelNumber === '2')!.click();
+    expect(actionsRow.dataset.actionsSwapped).toBe('true');
+    expect(resumeAnimSpy).toHaveBeenCalledTimes(1);
+    expect(primaryAnimSpy).toHaveBeenCalledTimes(1);
+
+    // Entering playing resets actionsSwapped back to false
+    pushMenu('playing', false, 2);
+    expect(actionsRow.dataset.actionsSwapped).toBe('false');
+
+    ui.dispose();
+
+    // Reduced-motion flips dataset immediately without invoking animate()
+    const origWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      matchMedia: (q: string) => ({ matches: q.includes('prefers-reduced-motion') }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    try {
+      const rmDoc = new MockDocument();
+      const rmMount = new MockElement('div', rmDoc);
+      const rmUi = new GameUI(rmMount as unknown as HTMLElement, eventBus, {
+        onStart: vi.fn(),
+        onStartEndless: vi.fn(),
+        onResume: vi.fn(),
+        onContinueSavedRun: vi.fn(),
+        onRestart: vi.fn(),
+        onReturnToMenu: vi.fn(),
+        onSelectSkier: vi.fn(),
+        onTogglePause: vi.fn(),
+        onToggleBlizzard: vi.fn(),
+        onToggleDebugDraw: vi.fn(),
+        onToggleTelemetry: vi.fn(),
+        onSetTiltEnabled: vi.fn(),
+      });
+      const rmActions = rmMount.findByClass('sg-modal-actions')[0]!;
+      const rmResume = rmMount.findByClass('sg-cta-resume')[0]!;
+      const rmPrimary = rmMount.findByClass('sg-cta-primary')[0]!;
+      const rmAnimSpy = vi.fn();
+      Object.assign(rmResume, {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 40 }),
+        animate: rmAnimSpy,
+      });
+      Object.assign(rmPrimary, {
+        getBoundingClientRect: () => ({ left: 0, top: 50, width: 200, height: 40 }),
+        animate: rmAnimSpy,
+      });
+      rmUi.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: false,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode: 'start',
+          hasPausedRun: false,
+          hasSavedRun: true,
+          selectedChapter: 2,
+          highestUnlockedChapter: 3,
+        },
+        0.016,
+      );
+      rmMount.findByClass('sg-chapter-stamp').find((b) => b.dataset.levelNumber === '3')!.click();
+      expect(rmActions.dataset.actionsSwapped).toBe('true');
+      expect(rmAnimSpy).not.toHaveBeenCalled();
+      rmUi.dispose();
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+      sim.dispose();
+    }
+  });
 });

@@ -81,6 +81,7 @@ export interface CaptureScenarioInput {
   readonly overlayMode?: CaptureOverlayMode;
   readonly hasPausedRun?: boolean;
   readonly hasSavedRun?: boolean;
+  readonly actionsSwapped?: boolean;
   readonly showContinueBanner?: boolean;
   readonly subpage?: 'none' | 'help' | 'settings';
   readonly devPanelOpen?: boolean;

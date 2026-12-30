@@ -309,6 +309,7 @@ export class GameUI {
 
   resetRunState(simState?: ReadonlySimState): void {
     this.storybookView.resetBannerTaps();
+    this.storybookView.resetActionSwap();
     this.resetTransientRunVisuals(
       simState ? simState.worldGeneration : -1,
       simState ? simState.score : 0,

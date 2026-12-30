@@ -1,6 +1,7 @@
 export * from './types';
 export * from './campaignProgress';
 export * from './runCheckpointStorage';
+export * from './skierPref';
 export * from './steeringPref';
 export * from './bottomMessageMotion';
 export * from './hudFormatting';

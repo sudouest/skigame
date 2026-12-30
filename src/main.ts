@@ -17,7 +17,7 @@ import {
 } from './audio';
 import { installCaptureHarness } from './captureHarness';
 import { CAMPAIGN_LEVEL_COUNT, getCampaignLevelDef, PUSH_OFF_TUNING } from './content/campaignLevels';
-import { DEFAULT_SKIER_ID } from './content/characters';
+import { DEFAULT_SKIER_ID, getSkierDef } from './content/characters';
 import { DEFAULT_ENTRY_STAGE_ID, getStageDef, GOAL_STAGE_ID } from './content/stages';
 import { EventBus } from './core/eventBus';
 import { FIXED_DT, FixedLoop } from './core/fixedLoop';
@@ -35,6 +35,7 @@ import {
   DEFAULT_PACING_EXPERIMENT_MODE,
   type MutablePlayerIntent,
   type PacingExperimentMode,
+  type RunCheckpoint,
   type SimEventMap,
 } from './sim/contracts';
 import { JoltRuntime, type JoltModule } from './sim/physics/joltRuntime';
@@ -55,10 +56,13 @@ import {
   isSavedCheckpointResumable,
   parseQaBootParams,
   readHighestUnlockedChapter,
+  readLastPlayedSkierId,
   readSavedDevModePref,
+  readSavedRunCheckpoint,
   readSavedSteeringPref,
   resolveDevModeEnabled,
   writeHighestUnlockedChapter,
+  writeLastPlayedSkierId,
   writeSavedDevModePref,
   writeSavedSteeringPref,
   type BookOpenSource,
@@ -126,12 +130,30 @@ export function mountSkiGame(
   const initialPacingMode: PacingExperimentMode =
     initialQaBoot.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
+  let highestUnlockedChapter = readHighestUnlockedChapter();
+  const initialRawSavedCheckpoint = readSavedRunCheckpoint();
+  const resumableInitialCp =
+    initialRawSavedCheckpoint &&
+    isSavedCheckpointResumable(initialRawSavedCheckpoint, highestUnlockedChapter, devModeEnabled)
+      ? initialRawSavedCheckpoint
+      : null;
+  const initialSelectedChapter =
+    resumableInitialCp && resumableInitialCp.campaign.active
+      ? resumableInitialCp.campaign.levelNumber
+      : highestUnlockedChapter;
+  const initialSelectedSkierId =
+    resumableInitialCp && getSkierDef(resumableInitialCp.skierId)?.selectable
+      ? resumableInitialCp.skierId
+      : readLastPlayedSkierId();
+  const initialStartStageId =
+    getCampaignLevelDef(initialSelectedChapter)?.startStageId ?? DEFAULT_ENTRY_STAGE_ID;
+
   const sim = new SkiSimulation({
     seed: 1337,
-    skierId: DEFAULT_SKIER_ID,
-    startStageId: DEFAULT_ENTRY_STAGE_ID,
+    skierId: initialSelectedSkierId,
+    startStageId: initialStartStageId,
     gameMode: 'campaign',
-    campaignLevel: 1,
+    campaignLevel: initialSelectedChapter,
     progressiveDifficulty: false,
     pacingMode: initialPacingMode,
     eventBus,
@@ -189,9 +211,9 @@ export function mountSkiGame(
   let overlayMode: OverlayMode = 'cover';
   let hasPausedRun = false;
   let captureSavedRunOverride: boolean | null = null;
-  let highestUnlockedChapter = readHighestUnlockedChapter();
-  let selectedChapter = 1;
-  let selectedSkierId = DEFAULT_SKIER_ID;
+  let captureActionsSwappedOverride: boolean | undefined = undefined;
+  let selectedChapter = initialSelectedChapter;
+  let selectedSkierId = initialSelectedSkierId;
   const canPersistCurrentRun = (): boolean => {
     if (
       captureModeActive ||
@@ -506,6 +528,9 @@ export function mountSkiGame(
       }
       return false;
     }, 'play');
+    if (!captureModeActive) {
+      writeLastPlayedSkierId(selectedSkierId);
+    }
     checkpointPersistence.onRunStarted();
   };
 
@@ -517,6 +542,9 @@ export function mountSkiGame(
       currentSeed += 1;
       sim.startEndlessMode(currentSeed);
     }, 'play');
+    if (!captureModeActive) {
+      writeLastPlayedSkierId(selectedSkierId);
+    }
     checkpointPersistence.onRunStarted();
   };
 
@@ -529,7 +557,14 @@ export function mountSkiGame(
 
   const resumeRun = (): void => {
     if (overlayMode !== 'paused' && !(overlayMode === 'start' && hasPausedRun)) return;
-    selectedSkierId = sim.getState().skierId;
+    if (overlayMode === 'start' && hasPausedRun && selectedSkierId !== sim.getState().skierId) {
+      sim.setSkier(selectedSkierId);
+      if (!captureModeActive) {
+        writeLastPlayedSkierId(selectedSkierId);
+      }
+    } else {
+      selectedSkierId = sim.getState().skierId;
+    }
     hasPausedRun = false;
     setPlaybackState('play', { fullInputReset: true });
   };
@@ -539,7 +574,19 @@ export function mountSkiGame(
     const saved = checkpointPersistence.getSavedCheckpoint();
     if (!saved) return;
     clearQaInspect();
-    if (!sim.restoreFromCheckpoint(saved, { showContinueBanner: true })) {
+    const targetSkierDef = getSkierDef(selectedSkierId);
+    const skierChanged = Boolean(
+      targetSkierDef?.selectable && targetSkierDef.id !== saved.skierId,
+    );
+    const checkpointToRestore: RunCheckpoint =
+      skierChanged && targetSkierDef
+        ? {
+            ...saved,
+            skierId: targetSkierDef.id,
+            carriedPresents: saved.carriedPresents.slice(0, targetSkierDef.stats.presentCapacity),
+          }
+        : saved;
+    if (!sim.restoreFromCheckpoint(checkpointToRestore, { showContinueBanner: true })) {
       checkpointPersistence.onRestoreFailed();
       ui.showToast('Saved run could not be resumed');
       return;
@@ -555,8 +602,14 @@ export function mountSkiGame(
     ) {
       selectedChapter = state.campaign.levelNumber;
     }
+    if (!captureModeActive) {
+      writeLastPlayedSkierId(state.skierId);
+    }
     hasPausedRun = false;
-    checkpointPersistence.onRestoredFromSavedRun(saved);
+    checkpointPersistence.onRestoredFromSavedRun(checkpointToRestore);
+    if (skierChanged) {
+      checkpointPersistence.onRunStarted();
+    }
     syncPostResetPresentation();
     renderer.snapAtmosphere();
     setPlaybackState('play', { fullInputReset: true, resetSteerHint: false });
@@ -578,6 +631,9 @@ export function mountSkiGame(
         sim.startEndlessMode(currentSeed);
       }
     }, 'play');
+    if (!captureModeActive) {
+      writeLastPlayedSkierId(sim.getState().skierId);
+    }
     checkpointPersistence.onRunStarted();
   };
 
@@ -608,6 +664,8 @@ export function mountSkiGame(
         isChapterUnlocked(st.campaign.levelNumber, highestUnlockedChapter, devModeEnabled)
       ) {
         selectedChapter = st.campaign.levelNumber;
+      } else if (!st.campaign.active) {
+        selectedChapter = highestUnlockedChapter;
       }
       hasPausedRun = true;
       setPlaybackState('start', { fullInputReset: true });
@@ -762,6 +820,7 @@ export function mountSkiGame(
     audio.setMuted(false);
     highestUnlockedChapter = 1;
     selectedChapter = 1;
+    selectedSkierId = DEFAULT_SKIER_ID;
     savedSteeringPref = 'auto';
     autoTilt.reset();
     fpsDisplayVisible = false;
@@ -990,8 +1049,9 @@ export function mountSkiGame(
     overlayMode: 'cover' as OverlayMode,
     hasPausedRun: false,
     hasSavedRun: false,
-    selectedChapter: 1,
-    selectedSkierId: DEFAULT_SKIER_ID,
+    actionsSwapped: undefined as boolean | undefined,
+    selectedChapter: initialSelectedChapter,
+    selectedSkierId: initialSelectedSkierId,
     highestUnlockedChapter: 1,
     allChaptersUnlocked: false,
     projectWorldToScreen: renderer.projectWorldToScreen,
@@ -1031,6 +1091,7 @@ export function mountSkiGame(
     uiUpdateData.hasSavedRun =
       captureSavedRunOverride ??
       (!hasPausedRun && checkpointPersistence.hasResumableSavedRun());
+    uiUpdateData.actionsSwapped = captureActionsSwappedOverride;
     uiUpdateData.selectedChapter = selectedChapter;
     uiUpdateData.selectedSkierId = selectedSkierId;
     uiUpdateData.highestUnlockedChapter = highestUnlockedChapter;
@@ -1355,6 +1416,9 @@ export function mountSkiGame(
         setHasSavedRun: (saved: boolean) => {
           captureSavedRunOverride = saved;
         },
+        setActionsSwapped: (swapped: boolean | undefined) => {
+          captureActionsSwappedOverride = swapped;
+        },
         setTelemetryVisible,
         setFpsDisplayVisible: (visible: boolean) => {
           fpsDisplayVisible = visible;
@@ -1371,6 +1435,7 @@ export function mountSkiGame(
         onEnterCaptureMode: () => {
           captureModeActive = true;
           captureSavedRunOverride = false;
+          captureActionsSwappedOverride = undefined;
           checkpointPersistence.onNonNormalReset();
           clearQaInspect();
           removeGestureUnlockListeners();

@@ -144,6 +144,7 @@ export interface GameUIUpdateData {
   readonly overlayMode: OverlayMode;
   readonly hasPausedRun?: boolean;
   readonly hasSavedRun?: boolean;
+  readonly actionsSwapped?: boolean;
   readonly selectedChapter?: number;
   readonly selectedSkierId?: string;
   readonly highestUnlockedChapter?: number;

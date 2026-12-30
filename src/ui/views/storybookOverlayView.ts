@@ -32,6 +32,10 @@ const COVER_OPEN_ANIM_MS = 460;
 const COVER_CLOSE_ANIM_MS = 460;
 const PAGE_TURN_ANIM_MS = 460;
 const BOOK_EXIT_ANIM_MS = 440;
+const ACTION_SWAP_ANIM_OPTIONS: KeyframeAnimationOptions = {
+  duration: 360,
+  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+};
 const STAMP_SHAKE_KEYFRAMES: Keyframe[] = [
   { transform: 'translateX(0)' },
   { transform: 'translateX(-3px)', offset: 0.25 },
@@ -107,6 +111,7 @@ export class StorybookOverlayView {
   private shakeTimerId: ReturnType<typeof setTimeout> | null = null;
   private lastShakenChapterBtn: HTMLButtonElement | null = null;
   private activeStampShakeAnim: Animation | null = null;
+  private activeSwapAnims: Animation[] = [];
 
   private bannerTapCount = 0;
   private lastBannerTapMs = 0;
@@ -127,6 +132,7 @@ export class StorybookOverlayView {
   private lastSelectedSkierId = '';
   private lastPausedRun = false;
   private lastSavedRun = false;
+  private actionsSwapped = false;
   private lastHelpKey = '';
 
   private disposed = false;
@@ -410,6 +416,7 @@ export class StorybookOverlayView {
     actionsRow.dataset.pausedRun = 'false';
     actionsRow.dataset.savedRun = 'false';
     actionsRow.dataset.hasResume = 'false';
+    actionsRow.dataset.actionsSwapped = 'false';
     this.actionsRowEl = actionsRow;
 
     this.resumeActionBtn = createBtn(
@@ -420,7 +427,6 @@ export class StorybookOverlayView {
     );
     this.resumeActionBtn.dataset.action = 'resume';
 
-    const secondaryActionsRow = createEl(doc, 'div', 'sg-modal-secondary-actions');
     this.primaryActionBtn = createBtn(doc, 'sg-cta-btn sg-cta-primary', undefined, this.onPrimaryActionClick);
     const ctaFlourishSvg = svgUse('sg-sym-cta-flourish');
     this.primaryActionLabelEl = createEl(doc, 'span', 'sg-cta-label', 'Start Journey');
@@ -439,8 +445,7 @@ export class StorybookOverlayView {
     );
     this.endlessStartBtn.dataset.action = 'start-endless';
     this.endlessStartBtn.classList.toggle('sg-hidden', !this.callbacks.onStartEndless);
-    secondaryActionsRow.append(this.primaryActionBtn, this.endlessStartBtn);
-    actionsRow.append(this.resumeActionBtn, secondaryActionsRow);
+    actionsRow.append(this.resumeActionBtn, this.primaryActionBtn, this.endlessStartBtn);
 
     const utilityRow = createEl(doc, 'div', 'sg-menu-utilities');
     this.helpBtn = createBtn(doc, 'sg-utility-medallion sg-help-btn sg-btn-help', '?', this.onHelpBtnClick);
@@ -571,6 +576,10 @@ export class StorybookOverlayView {
     this.suppressBannerClickUntilMs = 0;
   }
 
+  resetActionSwap(): void {
+    this.setActionsSwapped(false, false);
+  }
+
   triggerOpenBook(source: BookOpenSource = 'pointer'): void {
     if (this.callbacks.getOverlayMode() !== 'cover' || this.coverActivated) return;
     if (typeof this.callbacks.onOpenBook !== 'function') return;
@@ -672,10 +681,10 @@ export class StorybookOverlayView {
 
     const hasPausedRun = Boolean(data.hasPausedRun);
     const hasSavedRun = !hasPausedRun && Boolean(data.hasSavedRun);
+    const hasResume = hasPausedRun || hasSavedRun;
     if (hasPausedRun !== this.lastPausedRun || hasSavedRun !== this.lastSavedRun) {
       this.lastPausedRun = hasPausedRun;
       this.lastSavedRun = hasSavedRun;
-      const hasResume = hasPausedRun || hasSavedRun;
       this.actionsRowEl.dataset.pausedRun = String(hasPausedRun);
       this.actionsRowEl.dataset.savedRun = String(hasSavedRun);
       this.actionsRowEl.dataset.hasResume = String(hasResume);
@@ -688,6 +697,11 @@ export class StorybookOverlayView {
         this.resumeActionBtn.dataset.action = 'continue';
       }
       this.primaryActionLabelEl.textContent = hasPausedRun ? 'Restart Journey' : 'Start Journey';
+    }
+    if (!hasResume) {
+      this.setActionsSwapped(false, false);
+    } else if (typeof data.actionsSwapped === 'boolean') {
+      this.setActionsSwapped(data.actionsSwapped, false);
     }
 
     if (typeof data.highestUnlockedChapter === 'number') {
@@ -719,6 +733,7 @@ export class StorybookOverlayView {
 
     if (nextMode === 'playing') {
       this.resetBannerTaps();
+      this.setActionsSwapped(false, false);
       this.clearPageTurnTimer();
       this.coverStageEl.classList.add('sg-hidden');
       this.bookStageEl.classList.add('sg-hidden');
@@ -863,6 +878,7 @@ export class StorybookOverlayView {
       this.activeStampShakeAnim.cancel?.();
       this.activeStampShakeAnim = null;
     }
+    this.cancelSwapAnimations();
     this.lastShakenChapterBtn = null;
 
     for (const entry of this.skierClickHandlers) entry.btn.removeEventListener('click', entry.handler);
@@ -951,9 +967,109 @@ export class StorybookOverlayView {
       return;
     }
 
+    const chapterChanged = levelNumber !== this.selectedChapter;
     this.selectedChapter = levelNumber;
     this.syncChapterStamps();
+    if (chapterChanged && (this.lastPausedRun || this.lastSavedRun) && !this.actionsSwapped) {
+      this.setActionsSwapped(true, true);
+    }
     this.callbacks.onSelectChapter?.(levelNumber);
+  }
+
+  private cancelSwapAnimations(): void {
+    for (let i = 0; i < this.activeSwapAnims.length; i++) {
+      this.activeSwapAnims[i]!.cancel?.();
+    }
+    this.activeSwapAnims.length = 0;
+  }
+
+  private setActionsSwapped(swapped: boolean, animate: boolean): void {
+    if (swapped === this.actionsSwapped) return;
+    this.cancelSwapAnimations();
+
+    const resumeEl = this.resumeActionBtn as HTMLElement & {
+      animate?: Element['animate'];
+      getBoundingClientRect?: () => DOMRect;
+    };
+    const primaryEl = this.primaryActionBtn as HTMLElement & {
+      animate?: Element['animate'];
+      getBoundingClientRect?: () => DOMRect;
+    };
+    const canFlip =
+      animate &&
+      !this.prefersReducedMotion &&
+      typeof resumeEl.getBoundingClientRect === 'function' &&
+      typeof primaryEl.getBoundingClientRect === 'function' &&
+      typeof resumeEl.animate === 'function' &&
+      typeof primaryEl.animate === 'function';
+
+    if (!canFlip) {
+      this.actionsSwapped = swapped;
+      this.actionsRowEl.dataset.actionsSwapped = String(swapped);
+      return;
+    }
+
+    const resumeBefore = resumeEl.getBoundingClientRect();
+    const primaryBefore = primaryEl.getBoundingClientRect();
+    this.actionsSwapped = swapped;
+    this.actionsRowEl.dataset.actionsSwapped = String(swapped);
+    const resumeAfter = resumeEl.getBoundingClientRect();
+    const primaryAfter = primaryEl.getBoundingClientRect();
+
+    if (
+      resumeBefore.width <= 0 ||
+      resumeBefore.height <= 0 ||
+      resumeAfter.width <= 0 ||
+      resumeAfter.height <= 0 ||
+      primaryBefore.width <= 0 ||
+      primaryBefore.height <= 0 ||
+      primaryAfter.width <= 0 ||
+      primaryAfter.height <= 0
+    ) {
+      return;
+    }
+
+    const startFlip = (
+      el: HTMLElement & { animate: Element['animate'] },
+      before: DOMRect,
+      after: DOMRect,
+      arcX: number,
+      zIndex: string,
+    ): void => {
+      const dx = before.left + before.width * 0.5 - (after.left + after.width * 0.5);
+      const dy = before.top + before.height * 0.5 - (after.top + after.height * 0.5);
+      const sx = before.width / after.width;
+      const sy = before.height / after.height;
+      const anim = el.animate(
+        [
+          {
+            transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`,
+            zIndex,
+          },
+          {
+            transform: `translate3d(${(dx * 0.45 + arcX).toFixed(1)}px, ${(dy * 0.45).toFixed(1)}px, 0) scale(${((sx + 1) * 0.5).toFixed(3)}, ${((sy + 1) * 0.5).toFixed(3)})`,
+            zIndex,
+            offset: 0.48,
+          },
+          { transform: 'translate3d(0, 0, 0) scale(1, 1)', zIndex },
+        ],
+        ACTION_SWAP_ANIM_OPTIONS,
+      );
+      if (anim) {
+        this.activeSwapAnims.push(anim);
+        const removeAnim = (): void => {
+          const idx = this.activeSwapAnims.indexOf(anim);
+          if (idx >= 0) this.activeSwapAnims.splice(idx, 1);
+        };
+        anim.addEventListener?.('finish', removeAnim);
+        anim.addEventListener?.('cancel', removeAnim);
+      }
+    };
+
+    const risingArcX = swapped ? -12 : 12;
+    const fallingArcX = swapped ? 12 : -12;
+    startFlip(primaryEl, primaryBefore, primaryAfter, swapped ? risingArcX : fallingArcX, swapped ? '2' : '1');
+    startFlip(resumeEl, resumeBefore, resumeAfter, swapped ? fallingArcX : risingArcX, swapped ? '1' : '2');
   }
 
   private syncChapterStamps(): void {

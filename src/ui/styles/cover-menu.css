@@ -863,14 +863,6 @@
   flex-shrink: 0;
 }
 
-.sg-modal-secondary-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: clamp(4px, 0.9dvh, 7px);
-  width: 100%;
-}
-
 .sg-cta-btn {
   cursor: pointer;
   appearance: none;
@@ -975,16 +967,22 @@
   box-shadow: 0 2px 0 #5C350E, inset 0 0 0 2px rgba(255, 246, 206, 0.52);
 }
 
-.sg-modal-actions[data-has-resume='true'] .sg-modal-secondary-actions {
-  flex-direction: row;
+.sg-modal-actions[data-has-resume='true'] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    'top top'
+    'left right';
   align-items: stretch;
-  justify-content: center;
-  gap: 6px;
+  justify-items: stretch;
+  column-gap: 6px;
+  row-gap: clamp(5px, 1dvh, 8px);
   width: min(100%, 340px);
+  margin-inline: auto;
 }
 
-.sg-modal-actions[data-has-resume='true'] .sg-cta-primary,
 .sg-modal-actions[data-has-resume='true'] .sg-cta-endless {
+  grid-area: right;
   flex: 1 1 0;
   min-width: 0;
   min-height: clamp(34px, 5.2dvh, 40px);
@@ -997,16 +995,54 @@
   white-space: nowrap;
 }
 
-.sg-modal-actions[data-has-resume='true'] .sg-cta-primary {
+.sg-modal-actions[data-has-resume='true']:not([data-actions-swapped='true']) .sg-cta-resume {
+  grid-area: top;
+  justify-self: center;
+}
+
+.sg-modal-actions[data-has-resume='true']:not([data-actions-swapped='true']) .sg-cta-primary {
+  grid-area: left;
+  min-width: 0;
+  min-height: clamp(34px, 5.2dvh, 40px);
+  padding: clamp(5px, 0.9dvh, 8px) 10px;
+  border-radius: 9px;
+  border-width: 2px;
+  font-size: clamp(10.5px, 2.8vw, 12.5px);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
   box-shadow: 0 2.5px 0 #5E341F, inset 0 1px 0 rgba(255, 224, 186, 0.32);
 }
 
-.sg-modal-actions[data-has-resume='true'] .sg-cta-primary:active {
+.sg-modal-actions[data-has-resume='true']:not([data-actions-swapped='true']) .sg-cta-primary:active {
   box-shadow: 0 1px 0 #5E341F, inset 0 1px 0 rgba(255, 224, 186, 0.32);
 }
 
-.sg-modal-actions[data-has-resume='true'] .sg-cta-primary .sg-cta-flourish {
+.sg-modal-actions[data-has-resume='true']:not([data-actions-swapped='true']) .sg-cta-primary .sg-cta-flourish {
   display: none;
+}
+
+.sg-modal-actions[data-has-resume='true'][data-actions-swapped='true'] .sg-cta-primary {
+  grid-area: top;
+  justify-self: center;
+}
+
+.sg-modal-actions[data-has-resume='true'][data-actions-swapped='true'] .sg-cta-resume {
+  grid-area: left;
+  min-width: 0;
+  min-height: clamp(34px, 5.2dvh, 40px);
+  padding: clamp(5px, 0.9dvh, 8px) 10px;
+  border-radius: 9px;
+  border-width: 2px;
+  font-size: clamp(10.5px, 2.8vw, 12.5px);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  box-shadow: 0 2.5px 0 #5C350E, inset 0 1px 0 rgba(255, 246, 206, 0.42);
+}
+
+.sg-modal-actions[data-has-resume='true'][data-actions-swapped='true'] .sg-cta-resume:active {
+  box-shadow: 0 1px 0 #5C350E, inset 0 1px 0 rgba(255, 246, 206, 0.42);
 }
 
 /* Bottom Utility Medallions (? Wax Seal + Gear Settings) */

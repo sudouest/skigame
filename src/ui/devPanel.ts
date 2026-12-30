@@ -28,6 +28,7 @@ import {
   type QaFeaturePresetId,
 } from './qaPresets';
 import { RUN_CHECKPOINT_STORAGE_KEY } from './runCheckpointStorage';
+import { LAST_SKIER_STORAGE_KEY } from './skierPref';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import {
   getDefaultStorage,
@@ -45,6 +46,7 @@ export const QA_LEVEL_ENTRY_STAGE_VALUE = '__level_entry__';
 const SAVED_STATE_STORAGE_KEYS = [
   CAMPAIGN_PROGRESS_STORAGE_KEY,
   RUN_CHECKPOINT_STORAGE_KEY,
+  LAST_SKIER_STORAGE_KEY,
   TILT_PREF_STORAGE_KEY,
   DEV_MODE_STORAGE_KEY,
 ] as const;
