@@ -172,6 +172,7 @@ export class SkierRig {
   private carveLagVel = 0;
   private wasGrounded = true;
   private airTimeSec = 0;
+  private cushionTimeSec = 0;
   private peakAirDownSpeed = 0;
   private landingSquash = 0;
   private landingSquashVel = 0;
@@ -327,6 +328,7 @@ export class SkierRig {
     this.headingRate = 0;
     this.wasGrounded = true;
     this.airTimeSec = 0;
+    this.cushionTimeSec = 0;
     this.peakAirDownSpeed = 0;
     this.resetSecondarySprings();
   }
@@ -675,6 +677,7 @@ export class SkierRig {
       this.hasPrevHeading = false;
       this.headingRate = 0;
       this.airTimeSec = 0;
+      this.cushionTimeSec = 0;
       this.peakAirDownSpeed = 0;
       this.updateSecondaryAnimations(
         simState,
@@ -746,6 +749,7 @@ export class SkierRig {
       this.hasPrevHeading = false;
       this.headingRate = 0;
       this.airTimeSec = 0;
+      this.cushionTimeSec = 0;
       this.peakAirDownSpeed = 0;
       this.updateSecondaryAnimations(
         simState,
@@ -821,6 +825,7 @@ export class SkierRig {
       this.hasPrevHeading = false;
       this.headingRate = 0;
       this.airTimeSec = 0;
+      this.cushionTimeSec = 0;
       this.peakAirDownSpeed = 0;
       this.updateSecondaryAnimations(
         simState,
@@ -868,6 +873,7 @@ export class SkierRig {
       this.standUpTimerSec = standDur;
       this.wasGrounded = curr.grounded;
       this.airTimeSec = 0;
+      this.cushionTimeSec = 0;
       this.peakAirDownSpeed = 0;
       this.landingSquash = 0;
       this.landingSquashVel = 0;
@@ -892,18 +898,22 @@ export class SkierRig {
 
     const brakeAmount = clamp(lerp(prev.brakeAmount, curr.brakeAmount, t), 0, 1);
     const tuckAmount = clamp(lerp(prev.tuckAmount, curr.tuckAmount, t), 0, 1);
+    const prevCw = clampFinite(prev.contactWeight, 0, 1, prev.grounded ? 1 : 0);
+    const currCw = clampFinite(curr.contactWeight, 0, 1, curr.grounded ? 1 : 0);
+    const contactWeight = lerp(prevCw, currCw, t);
     const grounded = curr.grounded;
+    const conformTarget = Math.max(grounded ? 1 : 0, contactWeight);
     const speedNorm = clamp(speed / 35, 0, 1);
     const targetWalk = curr.walking && grounded ? 1 : 0;
     if (simState.tickCount === 0) {
       this.walkBlend = targetWalk;
-      this.groundConformBlend = grounded ? 1 : 0;
+      this.groundConformBlend = conformTarget;
     } else if (safeDt > 0) {
       this.walkBlend = lerp(this.walkBlend, targetWalk, 1 - Math.exp(-12 * safeDt));
-      const conformRate = grounded ? 28 : 10;
+      const conformRate = conformTarget >= this.groundConformBlend ? 28 : 10;
       this.groundConformBlend = lerp(
         this.groundConformBlend,
-        grounded ? 1 : 0,
+        conformTarget,
         1 - Math.exp(-conformRate * safeDt),
       );
     }
@@ -1035,21 +1045,32 @@ export class SkierRig {
     this.prevHeadingRad = headingRad;
     this.hasPrevHeading = true;
 
+    const safeAnimDt = Number.isFinite(animDt) && animDt > 0 ? animDt : 0;
     if (simState.tickCount === 0) {
       this.wasGrounded = grounded;
       this.airTimeSec = 0;
+      this.cushionTimeSec = 0;
       this.peakAirDownSpeed = 0;
     } else if (!grounded) {
       if (this.wasGrounded) {
         this.airTimeSec = 0;
+        this.cushionTimeSec = 0;
         this.peakAirDownSpeed = 0;
-        if (this.standUpTimerSec <= 0) {
+        if (this.standUpTimerSec <= 0 && currCw < 0.5) {
           // Tail dips lower on lift-off (+rx lowers +Z tail); hat lags slightly back
           this.tailPitchVel += 6.2;
           this.hatMidPitchVel += 3.5;
         }
       }
-      this.airTimeSec += animDt;
+      if (currCw < 0.15) {
+        this.airTimeSec += safeAnimDt;
+        this.cushionTimeSec = 0;
+      } else {
+        this.cushionTimeSec += safeAnimDt;
+        if (this.cushionTimeSec >= 0.25) {
+          this.airTimeSec = 0;
+        }
+      }
       if (-curr.velY > this.peakAirDownSpeed) {
         this.peakAirDownSpeed = -curr.velY;
       }
@@ -1066,9 +1087,11 @@ export class SkierRig {
       // Tail raises slightly on landing (-rx raises +Z tail)
       this.tailPitchVel -= impact * 10.5;
       this.airTimeSec = 0;
+      this.cushionTimeSec = 0;
       this.peakAirDownSpeed = 0;
     } else {
       this.airTimeSec = 0;
+      this.cushionTimeSec = 0;
       this.peakAirDownSpeed = 0;
     }
     this.wasGrounded = grounded;
@@ -1139,7 +1162,7 @@ export class SkierRig {
     const carveNorm = clamp(carveAngleRad / 0.45, -1, 1);
     const carveAbs = Math.abs(carveNorm);
     const landingFlare = Math.max(0, squashActive) * 0.28;
-    const tuckArmBlend = grounded ? tuckAmount : 0;
+    const tuckArmBlend = tuckAmount;
 
     let leftSkiArmX: number;
     let rightSkiArmX: number;

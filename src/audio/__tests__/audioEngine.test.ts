@@ -2451,4 +2451,107 @@ describe('AudioEngine', () => {
 
     audio.dispose();
   });
+
+  it('scales skiSurfaceSynth continuously by contactWeight and applies bounded hold-through-cushion to ski_land', () => {
+    const { audio, ctx, advanceMs } = createHarness();
+    audio.unlock();
+    const { skiGlideGain, skiCarveGain } = getBusNodes(ctx);
+
+    // Full contact baseline
+    audio.sync(
+      createStubSimState({
+        worldGeneration: 1,
+        currSkier: { speed: 20, grounded: true, contactWeight: 1, carveAngleRad: 0.4 },
+      }),
+      'playing',
+      1 / 60,
+    );
+    const fullGlide = skiGlideGain.gain.value;
+    const fullCarve = skiCarveGain.gain.value;
+    expect(fullGlide).toBeGreaterThan(0);
+    expect(fullCarve).toBeGreaterThan(0);
+
+    // Partial contact (grounded: false, contactWeight: 0.6) stays attenuated-active
+    audio.sync(
+      createStubSimState({
+        worldGeneration: 1,
+        currSkier: { speed: 20, grounded: false, contactWeight: 0.6, carveAngleRad: 0.4 },
+      }),
+      'playing',
+      1 / 60,
+    );
+    expect(skiGlideGain.gain.value).toBeCloseTo(fullGlide * 0.6, 5);
+    expect(skiCarveGain.gain.value).toBeCloseTo(fullCarve * 0.6, 5);
+
+    // Full airtime (contactWeight: 0) silences both layers
+    audio.sync(
+      createStubSimState({
+        worldGeneration: 1,
+        currSkier: { speed: 20, grounded: false, contactWeight: 0, carveAngleRad: 0.4 },
+      }),
+      'playing',
+      1 / 60,
+    );
+    expect(skiGlideGain.gain.value).toBe(0);
+    expect(skiCarveGain.gain.value).toBe(0);
+
+    // Bounded hold-through-cushion: real powder landing (0.16s true air + 0.08s cw=0.5) STILL fires ski_land
+    advanceMs(300);
+    audio.sync(
+      createStubSimState({ worldGeneration: 1, currSkier: { grounded: true, contactWeight: 1, speed: 16 } }),
+      'playing',
+      1 / 60,
+    );
+    const oscBeforePowderLand = ctx.oscillators.length;
+    audio.sync(
+      createStubSimState({ worldGeneration: 1, currSkier: { grounded: false, contactWeight: 0, speed: 16 } }),
+      'playing',
+      0.16,
+    );
+    audio.sync(
+      createStubSimState({ worldGeneration: 1, currSkier: { grounded: false, contactWeight: 0.5, speed: 16 } }),
+      'playing',
+      0.08,
+    );
+    audio.sync(
+      createStubSimState({ worldGeneration: 1, currSkier: { grounded: true, contactWeight: 1, speed: 16 } }),
+      'playing',
+      1 / 60,
+    );
+    expect(ctx.oscillators.length).toBeGreaterThan(oscBeforePowderLand);
+
+    // Sustained partial-contact skim (0.16s true air + 0.30s cw=0.6 >= 0.25s) clears stale air time and suppresses ski_land
+    advanceMs(300);
+    const oscBeforeSkimLand = ctx.oscillators.length;
+    audio.sync(
+      createStubSimState({ worldGeneration: 1, currSkier: { grounded: false, contactWeight: 0, speed: 16 } }),
+      'playing',
+      0.16,
+    );
+    audio.sync(
+      createStubSimState({ worldGeneration: 1, currSkier: { grounded: false, contactWeight: 0.6, speed: 16 } }),
+      'playing',
+      0.30,
+    );
+    audio.sync(
+      createStubSimState({ worldGeneration: 1, currSkier: { grounded: true, contactWeight: 1, speed: 16 } }),
+      'playing',
+      1 / 60,
+    );
+    expect(ctx.oscillators.length).toBe(oscBeforeSkimLand);
+
+    // NaN contactWeight / NaN dt never corrupts audio timers or gains
+    audio.sync(
+      createStubSimState({
+        worldGeneration: 1,
+        currSkier: { grounded: false, contactWeight: Number.NaN, speed: 16 },
+      }),
+      'playing',
+      Number.NaN,
+    );
+    expect(Number.isFinite((audio as unknown as { airborneSec: number }).airborneSec)).toBe(true);
+    expect(Number.isFinite((audio as unknown as { cushionTimeSec: number }).cushionTimeSec)).toBe(true);
+
+    audio.dispose();
+  });
 });

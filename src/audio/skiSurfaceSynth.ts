@@ -1,4 +1,4 @@
-import { clamp } from '../core/math';
+import { clamp, clampFinite } from '../core/math';
 import type { ReadonlySimState, SurfaceType } from '../sim/contracts';
 import {
   createLoopingNoiseBuffer,
@@ -20,6 +20,7 @@ import type {
 const GAIN_EPS = 0.002;
 const FREQ_EPS = 5.0;
 const Q_EPS = 0.02;
+const AUDIO_ACTIVE_CONTACT_THRESH = 0.05;
 
 /**
  * Dual-layer continuous ski surface synthesizer (`ski_glide` + `ski_carve`).
@@ -104,13 +105,14 @@ export class SkiSurfaceSynth {
 
     const curr = simState.currSkier;
     const speed = Number.isFinite(curr.speed) ? curr.speed : 0;
+    const cw = clampFinite(curr.contactWeight, 0, 1, curr.grounded ? 1 : 0);
     const skierEligible =
       simState.skierState === 'skiing' || simState.skierState === 'recovering';
     const active =
       overlayMode === 'playing' &&
       !simState.paused &&
       skierEligible &&
-      curr.grounded &&
+      cw > AUDIO_ACTIVE_CONTACT_THRESH &&
       !curr.walking &&
       speed > 1.0;
 
@@ -151,6 +153,7 @@ export class SkiSurfaceSynth {
     const targetGlideGain = safeGain(
       (0.00525 + 0.02975 * Math.pow(speedNorm, 0.82)) *
         glideSurfaceScale *
+        cw *
         Math.max(0, glideVolumeMul),
     );
     const targetGlideFreq = safeFreq(glideFreq, 7000);
@@ -196,6 +199,7 @@ export class SkiSurfaceSynth {
       const targetCarveGain = safeGain(
         (0.0105 + 0.1085 * Math.pow(carveNorm, 0.82)) *
           carveSurfaceScale *
+          cw *
           Math.max(0, carveVolumeMul),
       );
       const targetCarveFreq = safeFreq(carveFreq, 7000);

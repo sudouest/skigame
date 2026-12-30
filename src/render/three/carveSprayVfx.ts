@@ -60,6 +60,8 @@ export class CarveSprayVfx {
 
   private emitAccum = 0;
   private boostEmitAccum = 0;
+  private trueAirSec = 0;
+  private cushionTimeSec = 0;
   private wasGrounded = true;
   private hasPrevPose = false;
   private rngState = 0x9e3779b9;
@@ -256,9 +258,24 @@ export class CarveSprayVfx {
     const rz = rawRz / rLen;
 
     const style = _surfaceStyle;
+    const cw = clampFinite(skierPose.contactWeight, 0, 1, skierPose.grounded ? 1 : 0);
 
-    // 1. Touchdown burst when transitioning airborne -> grounded
-    if (this.hasPrevPose && !this.wasGrounded && skierPose.grounded) {
+    // Bounded hold-through-cushion true-air tracker (suppresses <0.12 s micro-hop touchdown bursts
+    // while keeping genuine powder/ramp landing bursts intact and expiring >=0.25 s skims).
+    if (!skierPose.grounded) {
+      if (cw < 0.15) {
+        this.trueAirSec += safeDt;
+        this.cushionTimeSec = 0;
+      } else {
+        this.cushionTimeSec += safeDt;
+        if (this.cushionTimeSec >= 0.25) {
+          this.trueAirSec = 0;
+        }
+      }
+    }
+
+    // 1. Touchdown burst when transitioning true airborne -> grounded
+    if (this.hasPrevPose && !this.wasGrounded && skierPose.grounded && this.trueAirSec >= 0.12) {
       const impactBoost = clamp(skierPose.speed / 18, 0.55, 1.45);
       const burstCount = Math.round(14 * impactBoost);
       for (let i = 0; i < burstCount; i++) {
@@ -288,11 +305,15 @@ export class CarveSprayVfx {
         );
       }
     }
+    if (skierPose.grounded) {
+      this.trueAirSec = 0;
+      this.cushionTimeSec = 0;
+    }
     this.wasGrounded = skierPose.grounded;
     this.hasPrevPose = true;
 
-    // 2. Continuous outside-ski carve & snowplow spray while grounded (suppressed while walking)
-    if (skierPose.grounded && !skierPose.walking && skierPose.speed > 2.2 && safeDt > 0) {
+    // 2. Continuous outside-ski carve & snowplow spray scaled by snow-bite contactWeight
+    if (cw > 0.05 && !skierPose.walking && skierPose.speed > 2.2 && safeDt > 0) {
       const absCarve = Math.abs(skierPose.carveAngleRad);
       const brakeAmt = skierPose.brakeAmount;
       const brakeTerm = brakeAmt * 0.8;
@@ -300,7 +321,7 @@ export class CarveSprayVfx {
 
       if (intensity > 0.6) {
         this.fillSurfaceStyle(surfaceType, dim);
-        this.emitAccum += intensity * 8.5 * style.rateMult * safeDt;
+        this.emitAccum += intensity * 8.5 * style.rateMult * cw * safeDt;
         const toSpawn = Math.min(24, Math.floor(this.emitAccum));
         this.emitAccum -= toSpawn;
 
@@ -348,9 +369,9 @@ export class CarveSprayVfx {
 
     // 2b. Trailing warm sun-gold / frost-cream breeze wisps while riding a tailwind speed patch
     const boost = clampFinite(speedBoostIntensity, 0, 1, 0);
-    if (boost > 0.25 && skierPose.grounded && !skierPose.walking && safeDt > 0) {
+    if (boost > 0.25 && cw > 0.05 && !skierPose.walking && safeDt > 0) {
       const wispDim = 1 - clampFinite(blizzardDim, 0, 1, 0) * 0.22;
-      this.boostEmitAccum += (10 + boost * 14) * safeDt;
+      this.boostEmitAccum += (10 + boost * 14) * cw * safeDt;
       const toSpawn = Math.min(6, Math.floor(this.boostEmitAccum));
       this.boostEmitAccum -= toSpawn;
 
@@ -502,6 +523,8 @@ export class CarveSprayVfx {
     this.pool.reset();
     this.emitAccum = 0;
     this.boostEmitAccum = 0;
+    this.trueAirSec = 0;
+    this.cushionTimeSec = 0;
     this.wasGrounded = true;
     this.hasPrevPose = false;
   }

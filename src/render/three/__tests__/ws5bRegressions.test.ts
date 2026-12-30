@@ -320,6 +320,15 @@ describe('WS-5B Entity & VFX Regressions (BUG-ENT-01..08, 11 & PERF-ENT-03, 07)'
       spray.update(1 / 60, carvingPose, 'powder', 0, cam, 1);
       expect(spray.instancedMesh.count).toBeGreaterThan(0);
       spray.update(Number.NaN, carvingPose, 'powder', Number.NaN, cam, 1);
+      const nanCwPose = createStubSkierPose({
+        speed: 18,
+        carveAngleRad: 0.45,
+        grounded: false,
+        contactWeight: Number.NaN,
+      });
+      spray.update(Number.NaN, nanCwPose, 'powder', 0, cam, 1);
+      expect(Number.isFinite((spray as unknown as { trueAirSec: number }).trueAirSec)).toBe(true);
+      expect(Number.isFinite((spray as unknown as { cushionTimeSec: number }).cushionTimeSec)).toBe(true);
       const idlePose = createStubSkierPose({ speed: 0, carveAngleRad: 0, grounded: false });
       for (let i = 0; i < 120; i++) {
         spray.update(1 / 60, idlePose, 'powder', 0, cam, 1);
@@ -334,12 +343,20 @@ describe('WS-5B Entity & VFX Regressions (BUG-ENT-01..08, 11 & PERF-ENT-03, 07)'
       expect(Number.isFinite((bp as unknown as { popTimers: Float32Array }).popTimers[0]!)).toBe(true);
       tossed.sync(bpState, Number.NaN);
 
-      // 4. SkierRig timers
+      // 4. SkierRig timers (including contactWeight: NaN & dt: NaN guards)
       rig.triggerStumble();
       rig.triggerDeliveryCheer();
-      rig.sync(simState, Number.NaN, Number.NaN);
+      const nanCwState = createStubSimState({
+        tickCount: 5,
+        currSkier: createStubSkierPose({ grounded: false, contactWeight: Number.NaN }),
+        prevSkier: createStubSkierPose({ grounded: true, contactWeight: Number.NaN }),
+      });
+      rig.sync(nanCwState, Number.NaN, Number.NaN);
       expect(Number.isFinite((rig as unknown as { stumbleTimerSec: number }).stumbleTimerSec)).toBe(true);
       expect(Number.isFinite((rig as unknown as { cheerTimerSec: number }).cheerTimerSec)).toBe(true);
+      expect(Number.isFinite((rig as unknown as { airTimeSec: number }).airTimeSec)).toBe(true);
+      expect(Number.isFinite((rig as unknown as { cushionTimeSec: number }).cushionTimeSec)).toBe(true);
+      expect(Number.isFinite((rig as unknown as { groundConformBlend: number }).groundConformBlend)).toBe(true);
 
       // 5. TransitionAngels, RescueHelicopter & WhiteoutStormVfx
       angels.sync(simState, Number.NaN, Number.NaN, cam, Number.NaN);
@@ -747,6 +764,60 @@ describe('WS-5B Entity & VFX Regressions (BUG-ENT-01..08, 11 & PERF-ENT-03, 07)'
       expect(heightCalls).toBeLessThan(90);
     } finally {
       rig.dispose();
+      tracker.disposeAll();
+    }
+  });
+
+  it('CarveSprayVfx suppresses micro-hop bursts (<0.12s), fires on >=0.12s jumps, and scales spray by contactWeight', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 500);
+    const spray = new CarveSprayVfx(gfx, scene);
+    try {
+      const groundedIdle = createStubSkierPose({ speed: 18, carveAngleRad: 0, grounded: true, contactWeight: 1 });
+      const trueAir = createStubSkierPose({ speed: 18, carveAngleRad: 0, grounded: false, contactWeight: 0 });
+      const cushion = createStubSkierPose({ speed: 18, carveAngleRad: 0, grounded: false, contactWeight: 0.5 });
+
+      // 1. Short micro-hop (0.08 s < 0.12 s) suppresses touchdown burst
+      spray.update(1 / 60, groundedIdle, 'packed', 0, cam, 1);
+      spray.update(0.08, trueAir, 'packed', 0, cam, 1);
+      spray.update(1 / 60, groundedIdle, 'packed', 0, cam, 1);
+      expect(spray.instancedMesh.count).toBe(0);
+
+      // 2. Real jump (0.16 s >= 0.12 s) + soft powder cushion pass-through (0.10 s) still fires burst on touchdown
+      spray.reset();
+      spray.update(1 / 60, groundedIdle, 'powder', 0, cam, 1);
+      spray.update(0.10, trueAir, 'powder', 0, cam, 1);
+      spray.update(0.06, trueAir, 'powder', 0, cam, 1);
+      spray.update(0.10, cushion, 'powder', 0, cam, 1);
+      spray.update(1 / 60, groundedIdle, 'powder', 0, cam, 1);
+      expect(spray.instancedMesh.count).toBeGreaterThan(0);
+
+      // 3. Sustained partial-contact skim (>= 0.25 s at cw=0.5) clears stale air time and suppresses burst
+      spray.reset();
+      spray.update(1 / 60, groundedIdle, 'powder', 0, cam, 1);
+      spray.update(0.10, trueAir, 'powder', 0, cam, 1);
+      spray.update(0.06, trueAir, 'powder', 0, cam, 1);
+      spray.update(0.10, cushion, 'powder', 0, cam, 1);
+      spray.update(0.10, cushion, 'powder', 0, cam, 1);
+      spray.update(0.10, cushion, 'powder', 0, cam, 1);
+      spray.update(1 / 60, groundedIdle, 'powder', 0, cam, 1);
+      expect(spray.instancedMesh.count).toBe(0);
+
+      // 4. Continuous spray remains active at grounded=false, cw=0.6 and scales below cw=1.0
+      spray.reset();
+      const fullCarve = createStubSkierPose({ speed: 24, carveAngleRad: 0.45, grounded: true, contactWeight: 1 });
+      const partialCarve = createStubSkierPose({ speed: 24, carveAngleRad: 0.45, grounded: false, contactWeight: 0.6 });
+      spray.update(1 / 60, fullCarve, 'powder', 0, cam, 1);
+      const fullCount = spray.instancedMesh.count;
+      spray.reset();
+      spray.update(1 / 60, partialCarve, 'powder', 0, cam, 1);
+      const partialCount = spray.instancedMesh.count;
+      expect(partialCount).toBeGreaterThan(0);
+      expect(partialCount).toBeLessThan(fullCount);
+    } finally {
+      spray.dispose();
       tracker.disposeAll();
     }
   });

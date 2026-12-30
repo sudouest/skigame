@@ -10,7 +10,7 @@ import {
 } from '../content/goalVillage';
 import { getPresentDef } from '../content/presents';
 import type { EventBus, Unsubscribe } from '../core/eventBus';
-import { clamp, lerp } from '../core/math';
+import { clamp, clampFinite, lerp } from '../core/math';
 import type { ReadonlySimState, SimEventMap, SurfaceType } from '../sim/contracts';
 import { safeDisconnect, safeGain, safeTime, setTargetSafe } from './audioMath';
 import { HeliRotorSynth } from './heliRotorSynth';
@@ -158,6 +158,7 @@ export class AudioEngine {
   private wasPushOffReady = false;
   private wasGrounded = true;
   private airborneSec = 0;
+  private cushionTimeSec = 0;
   private prevSkierState: ReadonlySimState['skierState'] = 'skiing';
   private lastWipeoutOrRecoverMs = -Infinity;
   private lastElapsedSec = -1;
@@ -815,6 +816,7 @@ export class AudioEngine {
     this.wasPushOffReady = false;
     this.wasGrounded = true;
     this.airborneSec = 0;
+    this.cushionTimeSec = 0;
     this.prevSkierState = 'skiing';
     this.lastWipeoutOrRecoverMs = -Infinity;
     this.lastElapsedSec = -1;
@@ -852,6 +854,7 @@ export class AudioEngine {
     this.wasPushOffReady = simState.pushOff.ready;
     this.wasGrounded = simState.currSkier.grounded;
     this.airborneSec = 0;
+    this.cushionTimeSec = 0;
     this.prevSkierState = simState.skierState;
     this.lastElapsedSec = simState.elapsedSec;
     this.clockTickAccumSec = 0;
@@ -936,6 +939,7 @@ export class AudioEngine {
       this.wasPushOffReady = simState.pushOff.ready;
       this.wasGrounded = simState.currSkier.grounded;
       this.airborneSec = 0;
+      this.cushionTimeSec = 0;
       this.prevSkierState = simState.skierState;
       this.lastElapsedSec = simState.elapsedSec;
       this.clockTickAccumSec = 0;
@@ -978,16 +982,28 @@ export class AudioEngine {
       this.sfxSynth.playPushOff(this.currentTimeSec(), this.soundVolumes.push_off);
     }
 
-    // 2. ski_land edge detector (with transition, state, and wipeout/recovery suppression)
+    // 2. ski_land edge detector with bounded hold-through-cushion (preserves soft powder landings
+    //    while expiring prolonged partial-contact skims >= 0.25 s and guarding NaN/negative dt).
     const inWhiteoutAngels =
       simState.campaign.transition.active &&
       simState.campaign.transition.theme === 'whiteout_angels';
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const cw = clampFinite(curr.contactWeight, 0, 1, curr.grounded ? 1 : 0);
 
     if (!curr.grounded) {
       if (simState.skierState === 'skiing' && !inWhiteoutAngels) {
-        this.airborneSec += dt;
+        if (cw < 0.15) {
+          this.airborneSec += safeDt;
+          this.cushionTimeSec = 0;
+        } else {
+          this.cushionTimeSec += safeDt;
+          if (this.cushionTimeSec >= 0.25) {
+            this.airborneSec = 0;
+          }
+        }
       } else {
         this.airborneSec = 0;
+        this.cushionTimeSec = 0;
       }
     } else {
       if (
@@ -1008,6 +1024,7 @@ export class AudioEngine {
         );
       }
       this.airborneSec = 0;
+      this.cushionTimeSec = 0;
     }
 
     // 3. Escalating clock_tick accumulator driven by clamped sim-time delta
