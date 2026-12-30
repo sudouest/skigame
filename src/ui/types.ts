@@ -100,6 +100,7 @@ export interface GameUICallbacks {
   onStart(chapterNumber?: number): void;
   onStartEndless?(): void;
   onResume(): void;
+  onContinueSavedRun?(): void;
   onRestart(): void;
   onReturnToMenu?(): void;
   onSelectSkier(skierId: string): void;
@@ -142,6 +143,7 @@ export interface GameUIUpdateData {
   readonly lastInputSource?: 'none' | 'keyboard' | 'touch';
   readonly overlayMode: OverlayMode;
   readonly hasPausedRun?: boolean;
+  readonly hasSavedRun?: boolean;
   readonly selectedChapter?: number;
   readonly selectedSkierId?: string;
   readonly highestUnlockedChapter?: number;

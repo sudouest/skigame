@@ -42,6 +42,7 @@ export class LevelTransitionController {
   private whiteoutTailActive = false;
   private whiteoutTailElapsedSec = 0;
   private whiteoutTailSec = 0;
+  private continueDismissAfterOpening = false;
   private lastCommittedGoalSegmentId = -1;
   private readonly intentScratch = createMutablePlayerIntent();
   private readonly openingSampleScratch: WhiteoutOpeningSample = {
@@ -125,6 +126,7 @@ export class LevelTransitionController {
     this.whiteoutTailActive = false;
     this.whiteoutTailElapsedSec = 0;
     this.whiteoutTailSec = 0;
+    this.continueDismissAfterOpening = false;
     campaignController.clearTransition();
   }
 
@@ -250,6 +252,7 @@ export class LevelTransitionController {
     this.whiteoutTailActive = false;
     this.whiteoutTailElapsedSec = 0;
     this.whiteoutTailSec = 0;
+    this.continueDismissAfterOpening = false;
     campaignController.setTransitionWhiteout(0);
     campaignController.setTransitionWhiteoutDaylight(0);
     campaignController.setTransitionAngelState('none', 0, 0);
@@ -271,6 +274,42 @@ export class LevelTransitionController {
       c.attemptNumber,
       campaignController.getSnapshot().score,
     );
+    campaignController.setTransitionFrame('opening', 'banner', 0);
+  }
+
+  beginContinueBanner(
+    campaignController: CampaignController,
+    stageName: string,
+    score: number,
+  ): void {
+    const c = campaignController.state;
+    this.resetBannerState('continue', campaignController);
+    this.openingSec = LEVEL_TRANSITION_TUNING.continueBannerEnterSec;
+    if (c.active) {
+      campaignController.setTransitionContext(
+        'continue',
+        'dawn_banner',
+        'banner',
+        c.levelNumber,
+        c.levelName,
+        c.band,
+        c.attemptNumber,
+        score,
+        stageName,
+      );
+    } else {
+      campaignController.setTransitionContext(
+        'continue',
+        'dawn_banner',
+        'banner',
+        0,
+        '',
+        'jackalope',
+        1,
+        score,
+        stageName,
+      );
+    }
     campaignController.setTransitionFrame('opening', 'banner', 0);
   }
 
@@ -355,6 +394,20 @@ export class LevelTransitionController {
     const openP = clamp(this.elapsedSec / Math.max(1e-4, this.openingSec), 0, 1);
     if (this.theme === 'dawn_banner') {
       if (this.elapsedSec >= this.openingSec) {
+        if (this.kind === 'continue') {
+          if (this.continueDismissAfterOpening) {
+            this.phase = 'dismissing';
+            this.elapsedSec = 0;
+            this.dismissSec = LEVEL_TRANSITION_TUNING.timeoutDismissSec;
+            this.continueDismissAfterOpening = false;
+            campaignController.setTransitionFrame('dismissing', 'banner', 0);
+          } else {
+            this.phase = 'awaiting_push_off';
+            this.elapsedSec = 0;
+            campaignController.setTransitionFrame('awaiting_push_off', 'banner', 0);
+          }
+          return false;
+        }
         this.cancel(campaignController);
         return false;
       }
@@ -387,11 +440,16 @@ export class LevelTransitionController {
   }
 
   beginDismissIfAwaiting(campaignController: CampaignController): boolean {
+    if (this.phase === 'opening' && this.theme === 'dawn_banner' && this.kind === 'continue') {
+      this.continueDismissAfterOpening = true;
+      return true;
+    }
     if (this.phase !== 'awaiting_push_off') return false;
     this.phase = 'dismissing';
     this.elapsedSec = 0;
     this.dismissSec = LEVEL_TRANSITION_TUNING.timeoutDismissSec;
-    campaignController.setTransitionFrame('dismissing', 'angels', 0);
+    const stage = this.theme === 'dawn_banner' ? 'banner' : 'angels';
+    campaignController.setTransitionFrame('dismissing', stage, 0);
     return true;
   }
 
@@ -410,7 +468,8 @@ export class LevelTransitionController {
       return;
     }
     const dismissP = clamp(this.elapsedSec / Math.max(1e-4, this.dismissSec), 0, 1);
-    campaignController.setTransitionFrame('dismissing', 'angels', dismissP);
+    const stage = this.theme === 'dawn_banner' ? 'banner' : 'angels';
+    campaignController.setTransitionFrame('dismissing', stage, dismissP);
   }
 
   stepAngelDepart(dt: number, campaignController: CampaignController): void {

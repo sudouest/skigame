@@ -309,6 +309,7 @@ export interface LevelTransitionTuning {
   readonly dawnSweepDurationSec: number;
   readonly dawnSweepClockGraceSec: number;
   readonly arrivalBannerDurationSec: number;
+  readonly continueBannerEnterSec: number;
 }
 
 export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
@@ -323,6 +324,7 @@ export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
   dawnSweepDurationSec: 2.6,
   dawnSweepClockGraceSec: 1.4,
   arrivalBannerDurationSec: 3.1,
+  continueBannerEnterSec: 1.35,
 };
 
 export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [

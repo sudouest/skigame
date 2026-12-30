@@ -48,6 +48,7 @@ export interface StorybookOverlayCallbacks {
   readonly onStart: (chapterNumber?: number) => void;
   readonly onStartEndless?: () => void;
   readonly onResume: () => void;
+  readonly onContinueSavedRun?: () => void;
   readonly onSelectSkier: (skierId: string) => void;
   readonly onToggleDevMode?: () => void;
   readonly onToggleSettings: () => void;
@@ -125,6 +126,7 @@ export class StorybookOverlayView {
   private lastSelectedChapterCaption = '';
   private lastSelectedSkierId = '';
   private lastPausedRun = false;
+  private lastSavedRun = false;
   private lastHelpKey = '';
 
   private disposed = false;
@@ -157,6 +159,10 @@ export class StorybookOverlayView {
   private readonly onResumeActionClick = (): void => {
     this.resumeActionBtn.blur?.();
     this.callbacks.onCloseSubpages();
+    if (!this.lastPausedRun && this.lastSavedRun && this.callbacks.onContinueSavedRun) {
+      this.callbacks.onContinueSavedRun();
+      return;
+    }
     this.callbacks.onResume();
   };
 
@@ -402,6 +408,8 @@ export class StorybookOverlayView {
 
     const actionsRow = createEl(doc, 'div', 'sg-modal-actions');
     actionsRow.dataset.pausedRun = 'false';
+    actionsRow.dataset.savedRun = 'false';
+    actionsRow.dataset.hasResume = 'false';
     this.actionsRowEl = actionsRow;
 
     this.resumeActionBtn = createBtn(
@@ -663,10 +671,22 @@ export class StorybookOverlayView {
     }
 
     const hasPausedRun = Boolean(data.hasPausedRun);
-    if (hasPausedRun !== this.lastPausedRun) {
+    const hasSavedRun = !hasPausedRun && Boolean(data.hasSavedRun);
+    if (hasPausedRun !== this.lastPausedRun || hasSavedRun !== this.lastSavedRun) {
       this.lastPausedRun = hasPausedRun;
+      this.lastSavedRun = hasSavedRun;
+      const hasResume = hasPausedRun || hasSavedRun;
       this.actionsRowEl.dataset.pausedRun = String(hasPausedRun);
-      this.resumeActionBtn.classList.toggle('sg-hidden', !hasPausedRun);
+      this.actionsRowEl.dataset.savedRun = String(hasSavedRun);
+      this.actionsRowEl.dataset.hasResume = String(hasResume);
+      this.resumeActionBtn.classList.toggle('sg-hidden', !hasResume);
+      if (hasPausedRun) {
+        this.resumeActionBtn.textContent = 'Resume Run';
+        this.resumeActionBtn.dataset.action = 'resume';
+      } else if (hasSavedRun) {
+        this.resumeActionBtn.textContent = 'Continue Run';
+        this.resumeActionBtn.dataset.action = 'continue';
+      }
       this.primaryActionLabelEl.textContent = hasPausedRun ? 'Restart Journey' : 'Start Journey';
     }
 

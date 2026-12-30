@@ -847,9 +847,9 @@
   .sg-cta-resume,
   .sg-cta-primary { min-width: 268px; min-height: 48px; padding: 12px 26px; font-size: 19px; }
   .sg-cta-secondary { min-height: 40px; padding: 8px 18px; font-size: 13px; }
-  .sg-modal-actions[data-paused-run='true'] .sg-modal-secondary-actions { width: min(100%, 400px); gap: 10px; }
-  .sg-modal-actions[data-paused-run='true'] .sg-cta-primary,
-  .sg-modal-actions[data-paused-run='true'] .sg-cta-endless { min-height: 40px; padding: 8px 14px; font-size: 13px; letter-spacing: 0.04em; }
+  .sg-modal-actions[data-has-resume='true'] .sg-modal-secondary-actions { width: min(100%, 400px); gap: 10px; }
+  .sg-modal-actions[data-has-resume='true'] .sg-cta-primary,
+  .sg-modal-actions[data-has-resume='true'] .sg-cta-endless { min-height: 40px; padding: 8px 14px; font-size: 13px; letter-spacing: 0.04em; }
   .sg-utility-medallion { width: 42px; height: 42px; }
 
   .sg-help-page { padding: 16px 28px 18px; scroll-padding-top: 62px; overflow-y: auto; overflow-x: hidden; }
@@ -930,9 +930,9 @@
   .sg-skier-tagline { display: none; }
   .sg-cta-resume { min-width: 204px; min-height: 38px; padding: 8px 18px; font-size: 15px; }
   .sg-cta-primary { min-width: 204px; padding: 8px 18px; font-size: 15px; }
-  .sg-modal-actions[data-paused-run='true'] .sg-modal-secondary-actions { width: min(100%, 340px); gap: 8px; }
-  .sg-modal-actions[data-paused-run='true'] .sg-cta-primary,
-  .sg-modal-actions[data-paused-run='true'] .sg-cta-endless { min-height: 34px; padding: 6px 10px; font-size: 11.5px; }
+  .sg-modal-actions[data-has-resume='true'] .sg-modal-secondary-actions { width: min(100%, 340px); gap: 8px; }
+  .sg-modal-actions[data-has-resume='true'] .sg-cta-primary,
+  .sg-modal-actions[data-has-resume='true'] .sg-cta-endless { min-height: 34px; padding: 6px 10px; font-size: 11.5px; }
   .sg-bookmark-wrap { justify-content: flex-start; }
   .sg-bookmark-cord { height: 32px; width: 34px; margin-bottom: -10px; }
   .sg-bookmark { padding: 20px 16px 14px; gap: 7px; }
@@ -942,7 +942,7 @@
 /* Ultra-narrow portrait phones (< 350px) */
 @media (max-width: 350px) {
   .sg-skier-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sg-modal-actions[data-paused-run='true'] .sg-modal-secondary-actions {
+  .sg-modal-actions[data-has-resume='true'] .sg-modal-secondary-actions {
     flex-direction: column;
     width: min(100%, 244px);
   }

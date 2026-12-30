@@ -772,6 +772,49 @@ describe('UI formatting & architectural isolation', () => {
     expect(out.veilOpacity).toBe(0);
     expect(out.cardOpacity).toBe(0);
 
+    // continue dawn_banner lifecycle: opening (center -> bottom) -> awaiting_push_off (held opaque) -> dismissing (fade out)
+    evaluateTransitionVisuals(
+      { ...base, active: true, kind: 'continue', theme: 'dawn_banner', stage: 'banner', phase: 'opening', phaseProgress: 0.2 },
+      out,
+    );
+    expect(out.veilOpacity).toBe(0);
+    expect(out.cardOpacity).toBeCloseTo(1, 3);
+    expect(out.cardLift).toBeCloseTo(1, 3);
+    expect(out.detailsOpacity).toBe(0);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, kind: 'continue', theme: 'dawn_banner', stage: 'banner', phase: 'opening', phaseProgress: 1.0 },
+      out,
+    );
+    expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, kind: 'continue', theme: 'dawn_banner', stage: 'banner', phase: 'awaiting_push_off', phaseProgress: 0 },
+      out,
+    );
+    expect(out.cardOpacity).toBe(1);
+    expect(out.cardLift).toBe(0);
+    expect(out.kickerHero).toBe(0);
+    expect(out.detailsExpand).toBe(1);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, kind: 'continue', theme: 'dawn_banner', stage: 'banner', phase: 'dismissing', phaseProgress: 0.5 },
+      out,
+    );
+    expect(out.cardOpacity).toBeCloseTo(0.5, 5);
+    expect(out.cardLift).toBe(0);
+    expect(out.detailsOpacity).toBe(1);
+
+    evaluateTransitionVisuals(
+      { ...base, active: true, kind: 'continue', theme: 'dawn_banner', stage: 'banner', phase: 'dismissing', phaseProgress: 1.0 },
+      out,
+    );
+    expect(out.cardOpacity).toBe(0);
+
     expect(formatCampaignBandLabel('badger')).toBe('Novice Trail');
     expect(formatCampaignBandLabel('gnome')).toBe('Intermediate Trail');
     expect(formatCampaignBandLabel('fox')).toBe('Expert Trail');
@@ -875,6 +918,66 @@ describe('UI formatting & architectural isolation', () => {
       kicker: 'A FRESH START · CHAPTER 1',
       title: 'Morning Meadow',
       subtitle: 'Starting from Chapter 1',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'continue',
+        stage: 'banner',
+        levelNumber: 4,
+        levelName: 'Cedar Ridge',
+        stageName: 'Cedar Hollow',
+        band: 'gnome',
+      }),
+    ).toEqual({
+      kicker: 'CONTINUING CHAPTER 4',
+      title: 'Cedar Ridge',
+      subtitle: 'Cedar Hollow · Intermediate Trail',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'continue',
+        stage: 'banner',
+        levelNumber: 4,
+        levelName: 'Cedar Ridge',
+        stageName: '',
+        band: 'gnome',
+      }),
+    ).toEqual({
+      kicker: 'CONTINUING CHAPTER 4',
+      title: 'Cedar Ridge',
+      subtitle: 'Intermediate Trail',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'continue',
+        stage: 'banner',
+        levelNumber: 0,
+        stageName: 'Powder Bowl Meadow',
+      }),
+    ).toEqual({
+      kicker: 'CONTINUING ENDLESS',
+      title: 'Endless Slopes',
+      subtitle: 'Powder Bowl Meadow · Free Ski',
+    });
+
+    expect(
+      formatLevelTransitionCopy({
+        ...base,
+        kind: 'continue',
+        stage: 'banner',
+        levelNumber: 0,
+        stageName: '',
+      }),
+    ).toEqual({
+      kicker: 'CONTINUING ENDLESS',
+      title: 'Endless Slopes',
+      subtitle: 'Free Ski · No Timer',
     });
 
     expect(formatLevelTransitionCopy(base)).toEqual({

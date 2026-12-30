@@ -885,7 +885,8 @@
   will-change: opacity, transform;
 }
 
-.sg-transition-card[data-kind='endless'] {
+.sg-transition-card[data-kind='endless'],
+.sg-transition-card[data-endless='true'] {
   border-color: #2f5b78;
   background: linear-gradient(180deg, rgba(239, 248, 255, 0.98), rgba(215, 234, 248, 0.98));
   color: #163248;
@@ -901,7 +902,8 @@
   color: #3b2010;
 }
 
-.sg-transition-card[data-stage='banner'][data-kind='endless'] {
+.sg-transition-card[data-stage='banner'][data-kind='endless'],
+.sg-transition-card[data-stage='banner'][data-endless='true'] {
   border-color: rgba(47, 91, 120, 0.6);
   background: linear-gradient(180deg, rgba(239, 248, 255, 0.9), rgba(215, 234, 248, 0.86));
   color: #163248;

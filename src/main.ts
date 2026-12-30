@@ -44,6 +44,7 @@ import {
   DevPanel,
   GameUI,
   QA_LEVEL_ENTRY_STAGE_VALUE,
+  RunCheckpointPersistenceController,
   clearAllSavedState,
   computeNextUnlockedChapter,
   createLeakCheckStatus,
@@ -51,6 +52,7 @@ import {
   detectDeviceInputCapabilities,
   getQaFeaturePreset,
   isChapterUnlocked,
+  isSavedCheckpointResumable,
   parseQaBootParams,
   readHighestUnlockedChapter,
   readSavedDevModePref,
@@ -186,9 +188,38 @@ export function mountSkiGame(
   let currentSeed = 1337;
   let overlayMode: OverlayMode = 'cover';
   let hasPausedRun = false;
+  let captureSavedRunOverride: boolean | null = null;
   let highestUnlockedChapter = readHighestUnlockedChapter();
   let selectedChapter = 1;
   let selectedSkierId = DEFAULT_SKIER_ID;
+  const canPersistCurrentRun = (): boolean => {
+    if (
+      captureModeActive ||
+      activeFeatureId !== 'none' ||
+      sim.getForkMode() !== 'normal' ||
+      !sim.getAutoTimerEnabled()
+    ) {
+      return false;
+    }
+    const st = sim.getState();
+    if (st.gameOver || st.gameMode === 'sunset') {
+      return false;
+    }
+    if (
+      st.campaign.active &&
+      !isChapterUnlocked(st.campaign.levelNumber, highestUnlockedChapter, devModeEnabled)
+    ) {
+      return false;
+    }
+    return true;
+  };
+  const checkpointPersistence = new RunCheckpointPersistenceController({
+    getCheckpointSequence: () => sim.getCheckpointSequence(),
+    getLatestCheckpoint: () => sim.getLatestCheckpoint(),
+    canPersistCurrentRun,
+    isResumable: (cp) =>
+      isSavedCheckpointResumable(cp, highestUnlockedChapter, devModeEnabled),
+  });
   let savedSteeringPref: SavedSteeringPref = readSavedSteeringPref();
   const autoTilt = new AutoTiltController({
     capabilities,
@@ -287,7 +318,7 @@ export function mountSkiGame(
     selectedSkierId = state.skierId;
     lastObservedWorldGeneration = state.worldGeneration;
     renderer.resetForNewRun(state);
-    ui.resetRunState();
+    ui.resetRunState(state);
     if (!captureModeActive) {
       audio.resetRunState(state.worldGeneration);
     }
@@ -318,6 +349,7 @@ export function mountSkiGame(
     } else {
       if (target === 'gameover') {
         hasPausedRun = false;
+        checkpointPersistence.onRunEndedOrCleared();
       }
       overlayMode = target;
       sim.setPaused(true);
@@ -444,6 +476,7 @@ export function mountSkiGame(
       'play',
       { resetSteerHint: false },
     );
+    checkpointPersistence.onNonNormalReset();
   };
 
   const startRun = (chapterNumber?: number): void => {
@@ -473,6 +506,7 @@ export function mountSkiGame(
       }
       return false;
     }, 'play');
+    checkpointPersistence.onRunStarted();
   };
 
   const startEndlessRun = (): void => {
@@ -483,11 +517,13 @@ export function mountSkiGame(
       currentSeed += 1;
       sim.startEndlessMode(currentSeed);
     }, 'play');
+    checkpointPersistence.onRunStarted();
   };
 
   const pauseRun = (): void => {
     if (overlayMode !== 'playing') return;
     hasPausedRun = true;
+    checkpointPersistence.flushNow();
     setPlaybackState('paused');
   };
 
@@ -496,6 +532,34 @@ export function mountSkiGame(
     selectedSkierId = sim.getState().skierId;
     hasPausedRun = false;
     setPlaybackState('play', { fullInputReset: true });
+  };
+
+  const continueSavedRun = (): void => {
+    if (overlayMode !== 'start' || hasPausedRun) return;
+    const saved = checkpointPersistence.getSavedCheckpoint();
+    if (!saved) return;
+    clearQaInspect();
+    if (!sim.restoreFromCheckpoint(saved, { showContinueBanner: true })) {
+      checkpointPersistence.onRestoreFailed();
+      ui.showToast('Saved run could not be resumed');
+      return;
+    }
+    const state = sim.getState();
+    qaUseEndlessStages = state.gameMode === 'endless' && !state.campaign.active;
+    if (typeof saved.world.baseSeed === 'number' && Number.isFinite(saved.world.baseSeed)) {
+      currentSeed = saved.world.baseSeed;
+    }
+    if (
+      state.campaign.active &&
+      isChapterUnlocked(state.campaign.levelNumber, highestUnlockedChapter, devModeEnabled)
+    ) {
+      selectedChapter = state.campaign.levelNumber;
+    }
+    hasPausedRun = false;
+    checkpointPersistence.onRestoredFromSavedRun(saved);
+    syncPostResetPresentation();
+    renderer.snapAtmosphere();
+    setPlaybackState('play', { fullInputReset: true, resetSteerHint: false });
   };
 
   const restartRun = (): void => {
@@ -514,6 +578,7 @@ export function mountSkiGame(
         sim.startEndlessMode(currentSeed);
       }
     }, 'play');
+    checkpointPersistence.onRunStarted();
   };
 
   const resetToMenu = (targetOverlay: 'start' | 'cover' = 'start'): void => {
@@ -529,11 +594,13 @@ export function mountSkiGame(
         forkMode: devModeEnabled ? sim.getForkMode() : 'normal',
       });
     }, targetOverlay);
+    checkpointPersistence.onNonNormalReset();
   };
 
   const returnToMenu = (): void => {
     if (overlayMode === 'paused') {
       setInspectMode(false);
+      checkpointPersistence.flushNow();
       const st = sim.getState();
       selectedSkierId = st.skierId;
       if (
@@ -567,6 +634,7 @@ export function mountSkiGame(
           forkMode,
         });
       }, 'preserveStartOrPlay');
+      checkpointPersistence.onNonNormalReset();
       return;
     }
     transitionRun(() => {
@@ -577,6 +645,7 @@ export function mountSkiGame(
         progressiveDifficulty: forkMode === 'normal',
       });
     }, 'preserveStartOrPlay');
+    checkpointPersistence.onNonNormalReset();
   };
 
   const togglePause = (): void => {
@@ -660,6 +729,7 @@ export function mountSkiGame(
     onStart: startRun,
     onStartEndless: startEndlessRun,
     onResume: resumeRun,
+    onContinueSavedRun: continueSavedRun,
     onRestart: restartRun,
     onReturnToMenu: returnToMenu,
     onSelectSkier: (skierId: string) => {
@@ -713,6 +783,7 @@ export function mountSkiGame(
         pacingMode: DEFAULT_PACING_EXPERIMENT_MODE,
       });
     }, 'cover');
+    checkpointPersistence.onRunEndedOrCleared();
     const nextDevMode = resolveDevModeEnabled(
       isDevBuild,
       typeof window !== 'undefined' ? window.location.search : '',
@@ -739,6 +810,7 @@ export function mountSkiGame(
               transitionRun(() => {
                 sim.startCampaignLevel(levelNumber, 'qa');
               }, 'preserveStartOrPlay');
+              checkpointPersistence.onNonNormalReset();
             },
             onSelectStage: (stageId: string) => {
               if (stageId === GOAL_STAGE_ID) {
@@ -750,8 +822,10 @@ export function mountSkiGame(
                 }
                 if (sim.jumpToGoalStageForQA()) {
                   transitionRun(() => true, 'play', { resetSteerHint: false });
+                  checkpointPersistence.onNonNormalReset();
                 } else if (switchedMode) {
                   syncPostResetPresentation();
+                  checkpointPersistence.onNonNormalReset();
                 }
                 return;
               }
@@ -763,6 +837,7 @@ export function mountSkiGame(
                 transitionRun(() => {
                   sim.startCampaignLevel(targetLevel, 'qa');
                 }, 'preserveStartOrPlay');
+                checkpointPersistence.onNonNormalReset();
                 return;
               }
               if (activeFeatureId !== 'none') {
@@ -802,6 +877,7 @@ export function mountSkiGame(
                   });
                 }
               }, 'preserveStartOrPlay');
+              checkpointPersistence.onNonNormalReset();
             },
             onToggleInspectMode: () => {
               setInspectMode(!qaCamera.isActive);
@@ -913,6 +989,7 @@ export function mountSkiGame(
     lastInputSource: 'none' as 'none' | 'keyboard' | 'touch',
     overlayMode: 'cover' as OverlayMode,
     hasPausedRun: false,
+    hasSavedRun: false,
     selectedChapter: 1,
     selectedSkierId: DEFAULT_SKIER_ID,
     highestUnlockedChapter: 1,
@@ -951,6 +1028,9 @@ export function mountSkiGame(
     uiUpdateData.lastInputSource = lastInputSource;
     uiUpdateData.overlayMode = overlayMode;
     uiUpdateData.hasPausedRun = hasPausedRun;
+    uiUpdateData.hasSavedRun =
+      captureSavedRunOverride ??
+      (!hasPausedRun && checkpointPersistence.hasResumableSavedRun());
     uiUpdateData.selectedChapter = selectedChapter;
     uiUpdateData.selectedSkierId = selectedSkierId;
     uiUpdateData.highestUnlockedChapter = highestUnlockedChapter;
@@ -1114,6 +1194,7 @@ export function mountSkiGame(
       }
 
       syncHudAndDevPanel(simState, frameDtSec);
+      checkpointPersistence.poll();
     },
   });
 
@@ -1157,6 +1238,7 @@ export function mountSkiGame(
       input.resetHeldInputs();
       clearIntent();
       wakeLock.release();
+      checkpointPersistence.flushNow();
       if (overlayMode === 'playing' && !qaCamera.isActive) {
         pauseRun();
       }
@@ -1232,6 +1314,7 @@ export function mountSkiGame(
       if (qaBoot.qaOpen) {
         (devPanel as DevPanel | null)?.setOpen(true);
       }
+      checkpointPersistence.onNonNormalReset();
       renderer.snapAtmosphere();
     }
   }
@@ -1269,6 +1352,9 @@ export function mountSkiGame(
         setHasPausedRun: (paused: boolean) => {
           hasPausedRun = paused;
         },
+        setHasSavedRun: (saved: boolean) => {
+          captureSavedRunOverride = saved;
+        },
         setTelemetryVisible,
         setFpsDisplayVisible: (visible: boolean) => {
           fpsDisplayVisible = visible;
@@ -1284,6 +1370,8 @@ export function mountSkiGame(
         },
         onEnterCaptureMode: () => {
           captureModeActive = true;
+          captureSavedRunOverride = false;
+          checkpointPersistence.onNonNormalReset();
           clearQaInspect();
           removeGestureUnlockListeners();
         },
@@ -1311,6 +1399,7 @@ export function mountSkiGame(
       ui.dispose();
       audio.dispose();
       renderer.dispose();
+      checkpointPersistence.dispose();
       sim.dispose();
       eventBus.clear();
     },

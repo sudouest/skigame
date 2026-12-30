@@ -867,4 +867,138 @@ describe('RunCheckpoint architecture & deterministic replay', () => {
     refSim.dispose();
     sim.dispose();
   });
+
+  it('updates the initial tick-0 checkpoint skierId when setSkier() is called before launch, without mutating later checkpoints', () => {
+    const sim = new SkiSimulation({
+      seed: 1337,
+      skierId: 'skier_fox',
+      gameMode: 'campaign',
+      campaignLevel: 1,
+    });
+    expect(sim.getState().tickCount).toBe(0);
+    expect(sim.getLatestCheckpoint()!.skierId).toBe('skier_fox');
+
+    sim.setSkier('skier_gnome');
+    expect(sim.getLatestCheckpoint()!.skierId).toBe('skier_gnome');
+
+    pushOffSkier(sim, 0, 0.7);
+    expect(sim.getState().tickCount).toBeGreaterThan(0);
+    sim.setSkier('skier_badger');
+    expect(sim.getLatestCheckpoint()!.skierId).toBe('skier_gnome');
+
+    sim.dispose();
+  });
+
+  it('triggers a continue dawn_banner with chapter and stage name only when showContinueBanner is set and not in Goal Stage', () => {
+    const campSim = new SkiSimulation({
+      seed: 1337,
+      skierId: 'skier_gnome',
+      gameMode: 'campaign',
+      campaignLevel: 4,
+    });
+    const campCp = campSim.getLatestCheckpoint()!;
+
+    // Default restore does not trigger a continue banner
+    const defaultRest = new SkiSimulation({ seed: 1, gameMode: 'endless' });
+    expect(defaultRest.restoreFromCheckpoint(campCp)).toBe(true);
+    expect(defaultRest.getState().campaign.transition.active).toBe(false);
+    defaultRest.dispose();
+
+    // Continue banner activates for campaign chapter_start and advances while awaiting push-off
+    const campRest = new SkiSimulation({ seed: 1, gameMode: 'endless' });
+    expect(campRest.restoreFromCheckpoint(campCp, { showContinueBanner: true })).toBe(true);
+    const startTr = campRest.getState().campaign.transition;
+    expect(startTr.active).toBe(true);
+    expect(startTr.kind).toBe('continue');
+    expect(startTr.theme).toBe('dawn_banner');
+    expect(startTr.stage).toBe('banner');
+    expect(startTr.levelNumber).toBe(4);
+    expect(startTr.levelName).toBe('Cedar Ridge');
+    expect(startTr.stageName.length).toBeGreaterThan(0);
+
+    const intent = createMutablePlayerIntent();
+    // Stepping well past continueBannerEnterSec while stationary holds the banner in awaiting_push_off
+    for (let t = 0; t < 300; t++) {
+      campRest.savePreviousPoses();
+      campRest.step(FIXED_DT, intent);
+    }
+    expect(campRest.getState().campaign.transition.active).toBe(true);
+    expect(campRest.getState().campaign.transition.phase).toBe('awaiting_push_off');
+    expect(campRest.getState().campaign.transition.stage).toBe('banner');
+
+    // Pushing off transitions banner to dismissing -> cleared cleanly, with no second chapter banner
+    pushOffSkier(campRest, 0, 0.85);
+    expect(campRest.getState().campaign.transition.phase).toBe('dismissing');
+    expect(campRest.getState().campaign.transition.stage).toBe('banner');
+    let sawInactive = false;
+    let sawSecondBanner = false;
+    for (let t = 0; t < 400; t++) {
+      campRest.savePreviousPoses();
+      campRest.step(FIXED_DT, intent);
+      const tr = campRest.getState().campaign.transition;
+      if (!tr.active) {
+        sawInactive = true;
+      } else if (sawInactive && tr.theme === 'dawn_banner') {
+        sawSecondBanner = true;
+        break;
+      }
+    }
+    expect(sawInactive).toBe(true);
+    expect(sawSecondBanner).toBe(false);
+    campRest.dispose();
+
+    // Early push-off during opening still finishes entrance, dismisses, and clears cleanly
+    const earlyRest = new SkiSimulation({ seed: 1, gameMode: 'endless' });
+    expect(earlyRest.restoreFromCheckpoint(campCp, { showContinueBanner: true })).toBe(true);
+    for (let t = 0; t < 15; t++) {
+      earlyRest.savePreviousPoses();
+      earlyRest.step(FIXED_DT, intent);
+    }
+    expect(earlyRest.getState().campaign.transition.phase).toBe('opening');
+    pushOffSkier(earlyRest, 0, 0.85);
+    let earlyCleared = false;
+    let earlySawDismissing = false;
+    for (let t = 0; t < 200; t++) {
+      earlyRest.savePreviousPoses();
+      earlyRest.step(FIXED_DT, intent);
+      const tr = earlyRest.getState().campaign.transition;
+      if (tr.phase === 'dismissing') earlySawDismissing = true;
+      if (!tr.active && tr.phase === 'none') {
+        earlyCleared = true;
+        break;
+      }
+    }
+    expect(earlySawDismissing).toBe(true);
+    expect(earlyCleared).toBe(true);
+    earlyRest.dispose();
+
+    // Endless restore activates continue banner with levelNumber 0 and stageName populated
+    const endlessSim = new SkiSimulation({ seed: 777, gameMode: 'endless' });
+    const endlessCp = endlessSim.getLatestCheckpoint()!;
+    const endlessRest = new SkiSimulation({ seed: 1, gameMode: 'campaign', campaignLevel: 1 });
+    expect(endlessRest.restoreFromCheckpoint(endlessCp, { showContinueBanner: true })).toBe(true);
+    const endTr = endlessRest.getState().campaign.transition;
+    expect(endTr.active).toBe(true);
+    expect(endTr.kind).toBe('continue');
+    expect(endTr.levelNumber).toBe(0);
+    expect(endTr.stageName.length).toBeGreaterThan(0);
+    endlessRest.dispose();
+    endlessSim.dispose();
+
+    // Goal stage restore does not trigger a competing dawn_banner
+    campSim.startCampaignLevel(4, 'qa');
+    expect(campSim.jumpToGoalStageForQA()).toBe(true);
+    for (let t = 0; t < 300; t++) {
+      campSim.savePreviousPoses();
+      campSim.step(FIXED_DT, intent);
+      if (campSim.getLatestCheckpoint()?.kind === 'goal_stage') break;
+    }
+    const goalCp = campSim.getLatestCheckpoint()!;
+    expect(goalCp.kind).toBe('goal_stage');
+    const goalRest = new SkiSimulation({ seed: 1, gameMode: 'endless' });
+    expect(goalRest.restoreFromCheckpoint(goalCp, { showContinueBanner: true })).toBe(true);
+    expect(goalRest.getState().campaign.transition.active).toBe(false);
+    goalRest.dispose();
+    campSim.dispose();
+  });
 });

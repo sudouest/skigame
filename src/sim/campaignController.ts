@@ -58,6 +58,7 @@ export interface MutableLevelTransitionState {
   angelAnchorZ: number;
   levelNumber: number;
   levelName: string;
+  stageName: string;
   band: CampaignBand;
   attemptNumber: number;
   snapshotScore: number;
@@ -246,6 +247,7 @@ export class CampaignController {
     t.angelAnchorZ = 0;
     t.levelNumber = 0;
     t.levelName = '';
+    t.stageName = '';
     t.band = 'badger';
     t.attemptNumber = 0;
     t.snapshotScore = 0;
@@ -302,6 +304,7 @@ export class CampaignController {
     band: CampaignBand,
     attemptNumber: number,
     snapshotScore: number,
+    stageName = '',
   ): void {
     const t = this.state.transition;
     t.kind = kind;
@@ -309,6 +312,7 @@ export class CampaignController {
     t.stage = stage;
     t.levelNumber = levelNumber;
     t.levelName = levelName;
+    t.stageName = stageName;
     t.band = band;
     t.attemptNumber = attemptNumber;
     t.snapshotScore = snapshotScore;

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../core/eventBus';
 import type { ProfilerSnapshot } from '../../core/profiler';
-import type { SimEventMap } from '../../sim/contracts';
+import { createMutablePlayerIntent, type SimEventMap } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
 import { createStubSimState } from '../../test/simTestFixtures';
 import { GameUI } from '../gameUi';
@@ -3599,6 +3599,264 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(goalDetails.style.opacity).toBe('');
 
     expect(doc.createdCount).toBe(createdAtInit);
+    ui.dispose();
+    sim.dispose();
+  });
+
+  it('shows Continue Run + Start Journey when a saved run is available, gives Resume Run precedence while paused, and seeds rebase offsets on resetRunState(simState)', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 123, gameMode: 'campaign', campaignLevel: 2, eventBus });
+
+    const onResume = vi.fn();
+    const onContinueSavedRun = vi.fn();
+    const onStart = vi.fn();
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onStart,
+      onStartEndless: vi.fn(),
+      onResume,
+      onContinueSavedRun,
+      onRestart: vi.fn(),
+      onReturnToMenu: vi.fn(),
+      onSelectSkier: vi.fn(),
+      onTogglePause: vi.fn(),
+      onToggleBlizzard: vi.fn(),
+      onToggleDebugDraw: vi.fn(),
+      onToggleTelemetry: vi.fn(),
+      onSetTiltEnabled: vi.fn(),
+    });
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+
+    const step = (hasPausedRun: boolean, hasSavedRun: boolean): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: false,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode: 'start',
+          hasPausedRun,
+          hasSavedRun,
+          selectedChapter: 2,
+          highestUnlockedChapter: 2,
+        },
+        0.016,
+      );
+    };
+
+    const actionsRow = mountEl.findByClass('sg-modal-actions')[0]!;
+    const resumeBtn = mountEl.findByClass('sg-cta-resume')[0]!;
+    const primaryLabel = mountEl.findByClass('sg-cta-label')[0]!;
+
+    // 1. Saved run available (no live pause): Continue Run + Start Journey
+    step(false, true);
+    expect(actionsRow.dataset.pausedRun).toBe('false');
+    expect(actionsRow.dataset.savedRun).toBe('true');
+    expect(actionsRow.dataset.hasResume).toBe('true');
+    expect(resumeBtn.classList.contains('sg-hidden')).toBe(false);
+    expect(resumeBtn.textContent).toBe('Continue Run');
+    expect(resumeBtn.dataset.action).toBe('continue');
+    expect(primaryLabel.textContent).toBe('Start Journey');
+
+    resumeBtn.click();
+    expect(onContinueSavedRun).toHaveBeenCalledTimes(1);
+    expect(onResume).not.toHaveBeenCalled();
+
+    // 2. Live pause takes precedence over saved run: Resume Run + Restart Journey
+    step(true, true);
+    expect(actionsRow.dataset.pausedRun).toBe('true');
+    expect(actionsRow.dataset.savedRun).toBe('false');
+    expect(actionsRow.dataset.hasResume).toBe('true');
+    expect(resumeBtn.textContent).toBe('Resume Run');
+    expect(resumeBtn.dataset.action).toBe('resume');
+    expect(primaryLabel.textContent).toBe('Restart Journey');
+
+    resumeBtn.click();
+    expect(onResume).toHaveBeenCalledTimes(1);
+    expect(onContinueSavedRun).toHaveBeenCalledTimes(1);
+
+    // 3. No paused or saved run hides button and resets dataset flags
+    step(false, false);
+    expect(actionsRow.dataset.pausedRun).toBe('false');
+    expect(actionsRow.dataset.savedRun).toBe('false');
+    expect(actionsRow.dataset.hasResume).toBe('false');
+    expect(resumeBtn.classList.contains('sg-hidden')).toBe(true);
+    expect(primaryLabel.textContent).toBe('Start Journey');
+
+    // 4. resetRunState(simState) seeds rebase offsets and score cleanly
+    const fakeState = {
+      ...sim.getState(),
+      worldGeneration: 7,
+      score: 420,
+      rebase: {
+        rebaseCount: 0,
+        offsetX: 120,
+        offsetY: -30,
+        offsetZ: 240,
+        lastDeltaX: 0,
+        lastDeltaY: 0,
+        lastDeltaZ: 0,
+      },
+    };
+    ui.resetRunState(fakeState);
+    const popupInternals = (
+      ui as unknown as {
+        lastRebaseCount: number;
+        lastOriginOffsetX: number;
+        lastOriginOffsetY: number;
+        lastOriginOffsetZ: number;
+      }
+    );
+    expect(popupInternals.lastRebaseCount).toBe(0);
+    expect(popupInternals.lastOriginOffsetX).toBe(120);
+    expect(popupInternals.lastOriginOffsetY).toBe(-30);
+    expect(popupInternals.lastOriginOffsetZ).toBe(240);
+
+    ui.dispose();
+    sim.dispose();
+  });
+
+  it('animates the Continue Run chapter/stage banner from center screen to bottom with zero per-frame DOM mutations', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const sim = new SkiSimulation({ seed: 123, gameMode: 'campaign', campaignLevel: 4, eventBus });
+    const cp = sim.getLatestCheckpoint()!;
+    expect(sim.restoreFromCheckpoint(cp, { showContinueBanner: true })).toBe(true);
+
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onStart: vi.fn(),
+      onStartEndless: vi.fn(),
+      onResume: vi.fn(),
+      onRestart: vi.fn(),
+      onReturnToMenu: vi.fn(),
+      onSelectSkier: vi.fn(),
+      onTogglePause: vi.fn(),
+      onToggleBlizzard: vi.fn(),
+      onToggleDebugDraw: vi.fn(),
+      onToggleTelemetry: vi.fn(),
+      onSetTiltEnabled: vi.fn(),
+    });
+    const createdAtInit = doc.createdCount;
+
+    const profiler: ProfilerSnapshot = {
+      frameMs: 4,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0.2,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 6,
+      maxSimMs: 2,
+      fps: 60,
+      simSteps: 1,
+    };
+    const renderStats = createRenderTelemetryStats();
+    const leakStatus = createLeakCheckStatus();
+    const intent = createMutablePlayerIntent();
+
+    const pushFrame = (): void => {
+      ui.update(
+        {
+          simState: sim.getState(),
+          profiler,
+          renderStats,
+          leakStatus,
+          hasSteered: false,
+          debugDrawEnabled: false,
+          telemetryVisible: false,
+          tiltEnabled: false,
+          tiltStatus: 'unsupported',
+          overlayMode: 'playing',
+        },
+        1 / 60,
+      );
+    };
+
+    const cardEl = mountEl.findByClass('sg-transition-card')[0]!;
+    const kickerEl = mountEl.findByClass('sg-transition-kicker')[0]!;
+    const titleEl = mountEl.findByClass('sg-transition-title')[0]!;
+    const subEl = mountEl.findByClass('sg-transition-sub')[0]!;
+
+    // Center hold (~0.27s): hero kicker centered and lifted, details collapsed
+    for (let t = 0; t < 16; t++) {
+      sim.savePreviousPoses();
+      sim.step(1 / 60, intent);
+    }
+    pushFrame();
+    expect(cardEl.classList.contains('sg-hidden')).toBe(false);
+    expect(cardEl.dataset.kind).toBe('continue');
+    expect(cardEl.dataset.stage).toBe('banner');
+    expect(cardEl.dataset.endless).toBe('false');
+    expect(kickerEl.textContent).toBe('CONTINUING CHAPTER 4');
+    expect(titleEl.textContent).toBe('Cedar Ridge');
+    expect(subEl.textContent).toContain('Intermediate Trail');
+    expect(cardEl.style.transform).toContain('translate3d(0, -40.00dvh, 0)');
+
+    // Settled at bottom and remains visible at full opacity after 4+ seconds without push-off
+    for (let t = 0; t < 240; t++) {
+      sim.savePreviousPoses();
+      sim.step(1 / 60, intent);
+      pushFrame();
+    }
+    expect(sim.getState().campaign.transition.phase).toBe('awaiting_push_off');
+    expect(cardEl.classList.contains('sg-hidden')).toBe(false);
+    expect(cardEl.style.opacity).toBe('1');
+    expect(cardEl.style.transform).toBe('');
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    // Pushing off fades out and hides the continue banner cleanly
+    intent.pushOff = true;
+    intent.pushOffPower = 0.75;
+    sim.savePreviousPoses();
+    sim.step(1 / 60, intent);
+    intent.pushOff = false;
+    pushFrame();
+    for (let t = 0; t < 40; t++) {
+      sim.savePreviousPoses();
+      sim.step(1 / 60, intent);
+      pushFrame();
+    }
+    expect(sim.getState().campaign.transition.active).toBe(false);
+    expect(cardEl.classList.contains('sg-hidden')).toBe(true);
+    expect(doc.createdCount).toBe(createdAtInit);
+
+    // Endless continue switches dataset.endless to true
+    const endSim = new SkiSimulation({ seed: 55, gameMode: 'endless' });
+    const endCp = endSim.getLatestCheckpoint()!;
+    expect(sim.restoreFromCheckpoint(endCp, { showContinueBanner: true })).toBe(true);
+    for (let t = 0; t < 16; t++) {
+      sim.savePreviousPoses();
+      sim.step(1 / 60, intent);
+    }
+    pushFrame();
+    expect(cardEl.dataset.endless).toBe('true');
+    expect(kickerEl.textContent).toBe('CONTINUING ENDLESS');
+    expect(titleEl.textContent).toBe('Endless Slopes');
+
+    endSim.dispose();
     ui.dispose();
     sim.dispose();
   });

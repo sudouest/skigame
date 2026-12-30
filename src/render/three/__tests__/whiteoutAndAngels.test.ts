@@ -98,6 +98,7 @@ function makeTransitionSimState(overrides: {
         angelAnchorZ: overrides.anchorZ ?? -20,
         levelNumber: 2,
         levelName: 'Pine Run',
+        stageName: '',
         band: 'badger',
         attemptNumber: 2,
         snapshotScore: 100,

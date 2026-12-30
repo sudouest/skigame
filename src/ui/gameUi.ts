@@ -183,6 +183,7 @@ export class GameUI {
         onStart: callbacks.onStart,
         onStartEndless: callbacks.onStartEndless,
         onResume: callbacks.onResume,
+        onContinueSavedRun: callbacks.onContinueSavedRun,
         onSelectSkier: callbacks.onSelectSkier,
         onToggleDevMode: callbacks.onToggleDevMode,
         onToggleSettings: () => this.settingsView.setOpen(!this.settingsView.isOpen),
@@ -306,9 +307,13 @@ export class GameUI {
     return false;
   }
 
-  resetRunState(): void {
+  resetRunState(simState?: ReadonlySimState): void {
     this.storybookView.resetBannerTaps();
-    this.resetTransientRunVisuals(-1, 0);
+    this.resetTransientRunVisuals(
+      simState ? simState.worldGeneration : -1,
+      simState ? simState.score : 0,
+      simState?.rebase,
+    );
     this.hideToast();
     this.settingsView.resetTransient();
   }

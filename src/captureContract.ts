@@ -80,6 +80,8 @@ export interface CaptureScenarioInput {
   readonly skierId?: string;
   readonly overlayMode?: CaptureOverlayMode;
   readonly hasPausedRun?: boolean;
+  readonly hasSavedRun?: boolean;
+  readonly showContinueBanner?: boolean;
   readonly subpage?: 'none' | 'help' | 'settings';
   readonly devPanelOpen?: boolean;
   readonly debugDraw?: boolean;

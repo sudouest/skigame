@@ -33,6 +33,7 @@ export interface CaptureHarnessDeps {
   getOverlayMode(): OverlayMode;
   setOverlayMode(mode: OverlayMode): void;
   setHasPausedRun?(paused: boolean): void;
+  setHasSavedRun?(saved: boolean): void;
   setTelemetryVisible(visible: boolean): void;
   setFpsDisplayVisible?(visible: boolean): void;
   setDevPanelForCapture(open: boolean): void;
@@ -272,6 +273,15 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       };
       applyAtmosphereAndFlags();
 
+      if (spec.showContinueBanner) {
+        const cp = sim.getLatestCheckpoint();
+        if (cp) {
+          sim.restoreFromCheckpoint(cp, { showContinueBanner: true });
+          deps.syncPostResetPresentation();
+          applyAtmosphereAndFlags();
+        }
+      }
+
       let seekFound: boolean | null = null;
       if (spec.jumpToGoalStage) {
         if (!sim.getState().campaign.active) {
@@ -360,6 +370,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       const targetOverlay: OverlayMode = spec.overlayMode ?? 'playing';
       deps.setOverlayMode(targetOverlay);
       deps.setHasPausedRun?.(Boolean(spec.hasPausedRun));
+      deps.setHasSavedRun?.(Boolean(spec.hasSavedRun));
       sim.setPaused(targetOverlay !== 'playing');
       while (ui.dismissSubpageIfOpen()) {
         // Dismiss any open Help / Settings modal from prior scenario

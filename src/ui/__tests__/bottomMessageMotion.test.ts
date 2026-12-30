@@ -14,6 +14,7 @@ describe('bottomMessageMotion', () => {
   it('defines declarative presentation configs for every bottom-anchored message', () => {
     const expectedStyles: Record<BottomMessageId, BottomMessageMotionConfig['style']> = {
       timeout: 'two_stage',
+      banner_continue: 'two_stage',
       banner_next: 'two_stage',
       banner_replay: 'two_stage',
       banner_restart: 'two_stage',
@@ -37,6 +38,7 @@ describe('bottomMessageMotion', () => {
   it('maps transition kinds to message ids and applies per-message overrides', () => {
     const base = createInactiveLevelTransitionState();
     expect(getTransitionMessageId({ ...base, kind: 'timeout' })).toBe('timeout');
+    expect(getTransitionMessageId({ ...base, kind: 'continue' })).toBe('banner_continue');
     expect(getTransitionMessageId({ ...base, kind: 'next' })).toBe('banner_next');
     expect(getTransitionMessageId({ ...base, kind: 'replay' })).toBe('banner_replay');
     expect(getTransitionMessageId({ ...base, kind: 'restart' })).toBe('banner_restart');

@@ -178,7 +178,7 @@ export function evaluateTransitionVisuals(
 
   if (tr.theme === 'dawn_banner') {
     out.veilOpacity = 0;
-    if (!tr.active || tr.phase !== 'opening') {
+    if (!tr.active) {
       out.cardOpacity = 0;
       out.cardLift = 0;
       out.kickerHero = 0;
@@ -186,14 +186,56 @@ export function evaluateTransitionVisuals(
       out.detailsOpacity = 1;
       return out;
     }
-    const elapsedSec = p * LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
-    evaluateBottomMessageMotion(
-      elapsedSec,
-      config,
-      transitionMotionScratch,
-      prefersReducedMotion,
-      1 - smootherstep(0.8, 1.0, p),
-    );
+    if (tr.kind === 'continue') {
+      if (tr.phase === 'opening') {
+        const elapsedSec = p * LEVEL_TRANSITION_TUNING.continueBannerEnterSec;
+        evaluateBottomMessageMotion(
+          elapsedSec,
+          config,
+          transitionMotionScratch,
+          prefersReducedMotion,
+          1,
+        );
+      } else if (tr.phase === 'awaiting_push_off') {
+        out.cardOpacity = 1;
+        out.cardLift = 0;
+        out.kickerHero = 0;
+        out.detailsExpand = 1;
+        out.detailsOpacity = 1;
+        return out;
+      } else if (tr.phase === 'dismissing') {
+        out.cardOpacity = 1 - smootherstep(0, 1, p);
+        out.cardLift = 0;
+        out.kickerHero = 0;
+        out.detailsExpand = 1;
+        out.detailsOpacity = 1;
+        return out;
+      } else {
+        out.cardOpacity = 0;
+        out.cardLift = 0;
+        out.kickerHero = 0;
+        out.detailsExpand = 1;
+        out.detailsOpacity = 1;
+        return out;
+      }
+    } else {
+      if (tr.phase !== 'opening') {
+        out.cardOpacity = 0;
+        out.cardLift = 0;
+        out.kickerHero = 0;
+        out.detailsExpand = 1;
+        out.detailsOpacity = 1;
+        return out;
+      }
+      const elapsedSec = p * LEVEL_TRANSITION_TUNING.arrivalBannerDurationSec;
+      evaluateBottomMessageMotion(
+        elapsedSec,
+        config,
+        transitionMotionScratch,
+        prefersReducedMotion,
+        1 - smootherstep(0.8, 1.0, p),
+      );
+    }
   } else {
     out.veilOpacity = clampFinite(tr.whiteoutIntensity, 0, 1);
     evaluatePhasedTransitionMotion(
@@ -247,6 +289,21 @@ export function formatLevelTransitionCopy(tr: LevelTransitionState): TransitionC
         kicker: 'INTO THE CREVASSE',
         title: tr.levelName ? `Chapter ${levelNum} · ${tr.levelName}` : `Chapter ${levelNum}`,
         subtitle: `Replaying chapter · Try ${attempt} · Score ${formatScore(tr.snapshotScore)}`,
+      };
+    case 'continue':
+      if (tr.levelNumber > 0) {
+        return {
+          kicker: `CONTINUING CHAPTER ${levelNum}`,
+          title: tr.levelName || `Chapter ${levelNum}`,
+          subtitle: tr.stageName
+            ? `${tr.stageName} · ${formatCampaignBandLabel(tr.band)}`
+            : formatCampaignBandLabel(tr.band),
+        };
+      }
+      return {
+        kicker: 'CONTINUING ENDLESS',
+        title: ENDLESS_MODE_NAME,
+        subtitle: tr.stageName ? `${tr.stageName} · Free Ski` : 'Free Ski · No Timer',
       };
     case 'endless':
       return {

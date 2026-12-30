@@ -105,6 +105,8 @@ export class BottomMessageViews {
   private lastTransitionKind = '';
   private lastTransitionLevel = -1;
   private lastTransitionLevelName = '';
+  private lastTransitionStageName = '';
+  private lastTransitionEndless = false;
   private lastTransitionBand = '';
   private lastTransitionAttempt = -1;
   private lastTransitionScore = -1;
@@ -153,6 +155,7 @@ export class BottomMessageViews {
     this.transitionCardEl.dataset.theme = 'whiteout_angels';
     this.transitionCardEl.dataset.stage = 'whiteout';
     this.transitionCardEl.dataset.kind = 'none';
+    this.transitionCardEl.dataset.endless = 'false';
     this.transitionCardEl.style.opacity = '0';
     setAttr(this.transitionCardEl, 'role', 'status');
     setAttr(this.transitionCardEl, 'aria-live', 'polite');
@@ -412,6 +415,8 @@ export class BottomMessageViews {
     this.lastTransitionKind = '';
     this.lastTransitionLevel = -1;
     this.lastTransitionLevelName = '';
+    this.lastTransitionStageName = '';
+    this.lastTransitionEndless = false;
     this.lastTransitionBand = '';
     this.lastTransitionAttempt = -1;
     this.lastTransitionScore = -1;
@@ -484,17 +489,25 @@ export class BottomMessageViews {
           this.lastTransitionKind = tr.kind;
           this.transitionCardEl.dataset.kind = tr.kind;
         }
+        const isEndlessBanner =
+          tr.kind === 'endless' || (tr.kind === 'continue' && tr.levelNumber <= 0);
+        if (isEndlessBanner !== this.lastTransitionEndless) {
+          this.lastTransitionEndless = isEndlessBanner;
+          this.transitionCardEl.dataset.endless = String(isEndlessBanner);
+        }
         if (
           kindChanged ||
           stageChanged ||
           tr.levelNumber !== this.lastTransitionLevel ||
           tr.levelName !== this.lastTransitionLevelName ||
+          tr.stageName !== this.lastTransitionStageName ||
           tr.band !== this.lastTransitionBand ||
           tr.attemptNumber !== this.lastTransitionAttempt ||
           tr.snapshotScore !== this.lastTransitionScore
         ) {
           this.lastTransitionLevel = tr.levelNumber;
           this.lastTransitionLevelName = tr.levelName;
+          this.lastTransitionStageName = tr.stageName;
           this.lastTransitionBand = tr.band;
           this.lastTransitionAttempt = tr.attemptNumber;
           this.lastTransitionScore = tr.snapshotScore;

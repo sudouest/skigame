@@ -1088,6 +1088,7 @@ export type LevelTransitionStage = 'banner' | 'whiteout' | 'angels';
 export type AngelTransitionPhase = 'none' | 'descending' | 'departing';
 export type LevelTransitionKind =
   | 'none'
+  | 'continue'
   | 'next'
   | 'replay'
   | 'restart'
@@ -1112,6 +1113,7 @@ export interface LevelTransitionState {
   readonly angelAnchorZ: number;
   readonly levelNumber: number;
   readonly levelName: string;
+  readonly stageName: string;
   readonly band: CampaignBand;
   readonly attemptNumber: number;
   readonly snapshotScore: number;
@@ -1135,6 +1137,7 @@ export function createInactiveLevelTransitionState(): LevelTransitionState {
     angelAnchorZ: 0,
     levelNumber: 0,
     levelName: '',
+    stageName: '',
     band: 'badger',
     attemptNumber: 0,
     snapshotScore: 0,

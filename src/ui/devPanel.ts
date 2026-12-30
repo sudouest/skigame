@@ -27,6 +27,7 @@ import {
   QA_PACING_OPTIONS,
   type QaFeaturePresetId,
 } from './qaPresets';
+import { RUN_CHECKPOINT_STORAGE_KEY } from './runCheckpointStorage';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
 import {
   getDefaultStorage,
@@ -43,6 +44,7 @@ export const DEV_MODE_STORAGE_KEY = 'skigame:devMode';
 export const QA_LEVEL_ENTRY_STAGE_VALUE = '__level_entry__';
 const SAVED_STATE_STORAGE_KEYS = [
   CAMPAIGN_PROGRESS_STORAGE_KEY,
+  RUN_CHECKPOINT_STORAGE_KEY,
   TILT_PREF_STORAGE_KEY,
   DEV_MODE_STORAGE_KEY,
 ] as const;

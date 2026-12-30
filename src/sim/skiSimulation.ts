@@ -22,6 +22,7 @@ import type { GoalStageThemeId, GoalVillageLayout } from '../content/goalVillage
 import {
   DEFAULT_ENTRY_STAGE_ID,
   DEFAULT_STAGE_ID,
+  getStageDef,
   WEATHER_BLIZZARD,
 } from '../content/stages';
 import {
@@ -747,7 +748,10 @@ export class SkiSimulation {
    * or Goal Stage checkpoint. Validates schema and dry-runs branch replay atomically before
    * mutating live state, leaving the skier stationary awaiting push-off.
    */
-  restoreFromCheckpoint(input: RunCheckpoint): boolean {
+  restoreFromCheckpoint(
+    input: RunCheckpoint,
+    options?: { readonly showContinueBanner?: boolean },
+  ): boolean {
     if (this.disposed) return false;
     const cp = validateRunCheckpoint(input);
     if (!cp) return false;
@@ -972,6 +976,17 @@ export class SkiSimulation {
 
     this.placeSkierAtLocalOrigin(true, spawnS);
 
+    if (options?.showContinueBanner && !isGoalStage) {
+      this.chapterStartGatePending = false;
+      this.chapterStartGateSegId = -1;
+      const stageName = getStageDef(this.state.activeStageId)?.name ?? '';
+      this.levelTransition.beginContinueBanner(
+        this.campaignController,
+        stageName,
+        this.state.score,
+      );
+    }
+
     this.rootWorldRecipe.runSeed = cp.world.runSeed;
     this.rootWorldRecipe.rootStartStageId = cp.world.rootStartStageId;
     this.rootWorldRecipe.rootGameMode = cp.world.rootGameMode;
@@ -1066,6 +1081,9 @@ export class SkiSimulation {
     this.collisionSystem.setSkierDef(def);
     this.airliftController.setSkierDef(def);
     this.state.skierId = def.id;
+    if (this.hasCheckpoint && this.state.tickCount === 0) {
+      this.latestCheckpoint.skierId = def.id;
+    }
     this.state.maxCarryCapacity = Math.min(MAX_CARRY_CAPACITY, def.stats.presentCapacity);
     const rr = this.gameplayTuning.recoveryAndRescue;
     const isAirliftWipeout =

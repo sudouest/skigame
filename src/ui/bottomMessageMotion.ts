@@ -3,6 +3,7 @@ import type { LevelTransitionState } from '../sim/contracts';
 
 export type BottomMessageId =
   | 'timeout'
+  | 'banner_continue'
   | 'banner_next'
   | 'banner_replay'
   | 'banner_restart'
@@ -110,6 +111,7 @@ export const BOTTOM_MESSAGE_PRESENTATIONS: Readonly<
     restingHeroOpacity: 0.78,
     detailsMaxHeightPx: 64,
   },
+  banner_continue: { ...BANNER_TWO_STAGE_CONFIG, detailsMaxHeightPx: 76 },
   banner_next: { ...BANNER_TWO_STAGE_CONFIG },
   banner_replay: { ...BANNER_TWO_STAGE_CONFIG },
   banner_restart: { ...BANNER_TWO_STAGE_CONFIG },
@@ -153,6 +155,8 @@ export function getTransitionMessageId(tr: LevelTransitionState): BottomMessageI
     case 'timeout':
     case 'crevasse':
       return 'timeout';
+    case 'continue':
+      return 'banner_continue';
     case 'replay':
       return 'banner_replay';
     case 'restart':
