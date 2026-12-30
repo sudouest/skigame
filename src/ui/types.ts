@@ -5,6 +5,22 @@ import type { ChapterScoreRecords } from './campaignProgress';
 
 export type OverlayMode = 'cover' | 'start' | 'playing' | 'paused' | 'gameover';
 export type BookOpenSource = 'pointer' | 'keyboard';
+export type MenuLoadingAction = 'start' | 'endless' | 'continue' | null;
+
+export interface GameUIMenuShellData {
+  readonly overlayMode: 'cover' | 'start';
+  readonly muted: boolean;
+  readonly tiltEnabled: boolean;
+  readonly tiltStatus: TiltControlStatus;
+  readonly hasSavedRun: boolean;
+  readonly selectedChapter: number;
+  readonly selectedSkierId: string;
+  readonly highestUnlockedChapter: number;
+  readonly allChaptersUnlocked: boolean;
+  readonly chapterRecords: ChapterScoreRecords;
+  readonly chapterRecordsVersion: number;
+  readonly loadingAction: MenuLoadingAction;
+}
 
 export interface RenderTelemetryStats {
   readonly drawCalls: number;
@@ -153,5 +169,6 @@ export interface GameUIUpdateData {
   readonly chapterRecords?: ChapterScoreRecords;
   readonly chapterRecordsVersion?: number;
   readonly goalNewBest?: boolean;
+  readonly loadingAction?: MenuLoadingAction;
   readonly projectWorldToScreen?: WorldToScreenProjector;
 }

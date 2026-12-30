@@ -973,6 +973,28 @@
 .sg-cta-btn:hover { filter: brightness(1.04); }
 .sg-cta-btn:active { transform: translateY(2px); }
 
+@keyframes sg-cta-loading-pulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.09); }
+}
+
+.sg-modal-actions[data-loading-action] .sg-cta-btn:disabled {
+  pointer-events: none;
+  opacity: 0.68;
+}
+
+.sg-modal-actions[data-loading-action] .sg-cta-btn[aria-busy='true'] {
+  opacity: 1;
+  cursor: progress;
+  animation: sg-cta-loading-pulse 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sg-modal-actions[data-loading-action] .sg-cta-btn[aria-busy='true'] {
+    animation: none;
+  }
+}
+
 .sg-cta-primary {
   position: relative;
   display: inline-flex;

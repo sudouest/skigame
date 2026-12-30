@@ -9,6 +9,7 @@ import {
   createEl,
   createHtmlEl,
   quantizeDistanceKey,
+  removeAttr,
   setAttr,
   setInputIgnore,
 } from '../domUtils';
@@ -60,6 +61,7 @@ export class BookmarkCardView {
   private lastSumDistKey = -1;
   private lastSumDelivered = -1;
   private lastSumGolden = -1;
+  private stampImageActivated = false;
   private disposed = false;
 
   private readonly onBookmarkResumeClick = (): void => {
@@ -140,6 +142,8 @@ export class BookmarkCardView {
     this.bookmarkStampImgEl.alt = '';
     setAttr(this.bookmarkStampImgEl, 'aria-hidden', 'true');
     setAttr(this.bookmarkStampImgEl, 'decoding', 'async');
+    setAttr(this.bookmarkStampImgEl, 'loading', 'lazy');
+    setAttr(this.bookmarkStampImgEl, 'fetchpriority', 'low');
     this.bookmarkStampEndlessEl = createHtmlEl(
       doc,
       'div',
@@ -212,6 +216,12 @@ export class BookmarkCardView {
   }
 
   showPauseBookmark(): void {
+    if (!this.stampImageActivated) {
+      this.stampImageActivated = true;
+      this.bookmarkStampImgEl.loading = 'eager';
+      removeAttr(this.bookmarkStampImgEl, 'loading');
+      removeAttr(this.bookmarkStampImgEl, 'fetchpriority');
+    }
     this.pauseExitTimerId = clearTimer(this.pauseExitTimerId);
     this.bookmarkMenuBtn.classList.toggle('sg-hidden', !this.callbacks.onReturnToMenu);
     this.pauseScrimEl.classList.remove('sg-hidden');

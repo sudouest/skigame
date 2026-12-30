@@ -41,7 +41,7 @@ export interface CaptureHarnessDeps {
   ): void;
   setTelemetryVisible(visible: boolean): void;
   setFpsDisplayVisible?(visible: boolean): void;
-  setDevPanelForCapture(open: boolean): void;
+  setDevPanelForCapture(open: boolean): void | Promise<void>;
   onEnterCaptureMode?(): void;
 }
 
@@ -67,7 +67,18 @@ async function waitForFontsAndImages(timeoutMs = 2500): Promise<void> {
   for (let i = 0; i < imgs.length; i++) {
     const img = imgs[i]!;
     if (!img.getAttribute('src')) continue;
-    if (!img.complete) {
+    if (
+      img.loading === 'lazy' &&
+      typeof img.getClientRects === 'function' &&
+      img.getClientRects().length === 0
+    ) {
+      continue;
+    }
+    if (img.loading === 'lazy') {
+      img.loading = 'eager';
+      img.removeAttribute('loading');
+    }
+    if (!img.complete || img.naturalWidth === 0) {
       tasks.push(
         new Promise<void>((resolve) => {
           const cleanup = (): void => {
@@ -76,7 +87,11 @@ async function waitForFontsAndImages(timeoutMs = 2500): Promise<void> {
           };
           const done = (): void => {
             cleanup();
-            resolve();
+            if (typeof img.decode === 'function') {
+              void img.decode().catch(() => undefined).finally(resolve);
+            } else {
+              resolve();
+            }
           };
           cleanups.push(cleanup);
           img.addEventListener('load', done);
@@ -234,7 +249,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       renderer.clearCameraOverride();
 
       const wantDevPanel = Boolean(spec.devPanelOpen);
-      deps.setDevPanelForCapture(wantDevPanel);
+      await deps.setDevPanelForCapture(wantDevPanel);
       hudRootEl.style.display = spec.hideHud && !wantDevPanel ? 'none' : '';
 
       const seed = spec.seed ?? 1337;

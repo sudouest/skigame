@@ -4308,4 +4308,169 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(doc.createdCount).toBe(createdAtInit);
     ui.dispose();
   });
+
+  it('sets high fetchpriority on cover hero art, lazy/low priority on hidden art, and supports seamless updateMenuShell handoff', () => {
+    const doc = new MockDocument();
+    const mountEl = new MockElement('div', doc);
+    const eventBus = new EventBus<SimEventMap>();
+    const onStart = vi.fn();
+    const onStartEndless = vi.fn();
+    const onContinueSavedRun = vi.fn();
+    const ui = new GameUI(mountEl as unknown as HTMLElement, eventBus, {
+      onOpenBook: () => {},
+      onCloseBook: () => {},
+      onStart,
+      onStartEndless,
+      onResume: () => {},
+      onContinueSavedRun,
+      onRestart: () => {},
+      onSelectSkier: () => {},
+      onTogglePause: () => {},
+      onToggleBlizzard: () => {},
+      onToggleDebugDraw: () => {},
+      onToggleTelemetry: () => {},
+      onSetTiltEnabled: () => {},
+    });
+
+    const coverImg = mountEl.findByClass('sg-cover-art-img')[0]!;
+    expect(coverImg.attributes['fetchpriority']).toBe('high');
+    expect(coverImg.attributes['loading']).toBeUndefined();
+
+    const lazyImgs = [
+      ...mountEl.findByClass('sg-chapter-thumb-img'),
+      ...mountEl.findByClass('sg-menu-vista-img'),
+      ...mountEl.findByClass('sg-help-art-img'),
+      ...mountEl.findByClass('sg-bookmark-stamp-img'),
+    ];
+    expect(lazyImgs.length).toBe(16);
+    for (const img of lazyImgs) {
+      expect(img.attributes['loading']).toBe('lazy');
+      expect(img.attributes['fetchpriority']).toBe('low');
+    }
+
+    // Drive Cover -> Book -> loadingAction='start' via updateMenuShell
+    const shellBase = {
+      muted: false,
+      tiltEnabled: false,
+      tiltStatus: 'unsupported' as const,
+      hasSavedRun: true,
+      selectedChapter: 3,
+      selectedSkierId: 'skier_badger',
+      highestUnlockedChapter: 3,
+      allChaptersUnlocked: true,
+      chapterRecords: {},
+      chapterRecordsVersion: 0,
+    };
+    ui.updateMenuShell({ ...shellBase, overlayMode: 'cover', loadingAction: null });
+    const overlayEl = mountEl.findByClass('sg-overlay')[0]!;
+    expect(overlayEl.dataset.mode).toBe('cover');
+
+    ui.updateMenuShell({ ...shellBase, overlayMode: 'start', loadingAction: null });
+    expect(overlayEl.dataset.mode).toBe('start');
+
+    const menuImgs = [
+      ...mountEl.findByClass('sg-chapter-thumb-img'),
+      ...mountEl.findByClass('sg-menu-vista-img'),
+    ];
+    expect(menuImgs.length).toBe(13);
+    for (const img of menuImgs) {
+      expect(img.attributes['loading']).toBeUndefined();
+      expect(img.attributes['fetchpriority']).toBeUndefined();
+    }
+    const helpImgs = mountEl.findByClass('sg-help-art-img');
+    expect(helpImgs.length).toBe(2);
+    for (const img of helpImgs) {
+      expect(img.attributes['loading']).toBe('lazy');
+      expect(img.attributes['fetchpriority']).toBe('low');
+    }
+
+    // Open Help subpage so we can verify handoff preserves it when overlayMode stays 'start'
+    const helpBtn = mountEl.findByClass('sg-help-btn')[0]!;
+    helpBtn.click();
+    for (const img of helpImgs) {
+      expect(img.attributes['loading']).toBeUndefined();
+      expect(img.attributes['fetchpriority']).toBeUndefined();
+    }
+    const helpPage = mountEl.findByClass('sg-help-page')[0]!;
+    expect(helpPage.classList.contains('sg-hidden')).toBe(false);
+
+    const actionsRow = mountEl.findByClass('sg-modal-actions')[0]!;
+    const primaryBtn = mountEl.findByClass('sg-cta-primary')[0] as unknown as MockElement & {
+      disabled?: boolean;
+    };
+    const primaryLabel = mountEl.findByClass('sg-cta-label')[0]!;
+    const resumeBtn = mountEl.findByClass('sg-cta-resume')[0] as unknown as MockElement & {
+      disabled?: boolean;
+    };
+    const endlessBtn = mountEl.findByClass('sg-cta-endless')[0] as unknown as MockElement & {
+      disabled?: boolean;
+    };
+
+    ui.updateMenuShell({ ...shellBase, overlayMode: 'start', loadingAction: 'start' });
+    expect(actionsRow.dataset.loadingAction).toBe('start');
+    expect(primaryLabel.textContent).toBe('Preparing slopes…');
+    expect(primaryBtn.disabled).toBe(true);
+    expect(resumeBtn.disabled).toBe(true);
+    expect(endlessBtn.disabled).toBe(true);
+    expect(primaryBtn.attributes['aria-busy']).toBe('true');
+    expect(resumeBtn.attributes['aria-busy']).toBe('false');
+    expect(endlessBtn.attributes['aria-busy']).toBe('false');
+
+    // Clicking CTAs while loading is ignored
+    primaryBtn.click();
+    resumeBtn.click();
+    endlessBtn.click();
+    expect(onStart).not.toHaveBeenCalled();
+    expect(onContinueSavedRun).not.toHaveBeenCalled();
+    expect(onStartEndless).not.toHaveBeenCalled();
+
+    // Seamless handoff to GameUI.update() keeps Help open and restores CTA labels/enabled state
+    const stubSim = createStubSimState({ skierId: 'skier_badger' });
+    const profiler: ProfilerSnapshot = {
+      frameMs: 16,
+      simMs: 1,
+      renderMs: 2,
+      streamMs: 0,
+      avgFrameMs: 16,
+      avgSimMs: 1,
+      avgRenderMs: 2,
+      maxFrameMs: 16,
+      maxSimMs: 1,
+      fps: 60,
+      simSteps: 0,
+    };
+    ui.update(
+      {
+        simState: stubSim,
+        profiler,
+        renderStats: createRenderTelemetryStats(),
+        leakStatus: createLeakCheckStatus(),
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        muted: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        overlayMode: 'start',
+        hasSavedRun: true,
+        selectedChapter: 3,
+        selectedSkierId: 'skier_badger',
+        highestUnlockedChapter: 3,
+        allChaptersUnlocked: true,
+        chapterRecords: {},
+        chapterRecordsVersion: 0,
+        loadingAction: null,
+      },
+      0.016,
+    );
+    expect(helpPage.classList.contains('sg-hidden')).toBe(false);
+    expect(actionsRow.dataset.loadingAction).toBeUndefined();
+    expect(primaryLabel.textContent).toBe('Play Chapter 3');
+    expect(primaryBtn.disabled).toBe(false);
+    expect(resumeBtn.disabled).toBe(false);
+    expect(endlessBtn.disabled).toBe(false);
+    expect(primaryBtn.attributes['aria-busy']).toBe('false');
+
+    ui.dispose();
+  });
 });

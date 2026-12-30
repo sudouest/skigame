@@ -475,3 +475,44 @@ export function assetDownsamplePlugin(options: AssetDownsamplePluginOptions = {}
     },
   };
 }
+
+/**
+ * Injects a high-priority `<link rel="preload" as="image" type="image/webp" fetchpriority="high">`
+ * tag for the emitted `coverScene-*.webp` hero artwork so it downloads in parallel with the shell JS.
+ */
+export function coverImagePreloadPlugin(): Plugin {
+  let normalizedBase = '/';
+
+  return {
+    name: 'skigame-cover-image-preload',
+
+    configResolved(config: ResolvedConfig): void {
+      normalizedBase = normalizeBasePath(config.base);
+    },
+
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, ctx) {
+        if (!ctx.bundle) return [];
+        for (const item of Object.values(ctx.bundle)) {
+          if (item.type === 'asset' && /^assets\/coverScene-.*\.webp$/i.test(item.fileName)) {
+            return [
+              {
+                tag: 'link',
+                attrs: {
+                  rel: 'preload',
+                  as: 'image',
+                  type: 'image/webp',
+                  fetchpriority: 'high',
+                  href: `${normalizedBase}${item.fileName}`,
+                },
+                injectTo: 'head',
+              },
+            ];
+          }
+        }
+        return [];
+      },
+    },
+  };
+}

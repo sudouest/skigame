@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#387de0" />
+    <meta name="theme-color" content="#3b281b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -45,8 +45,16 @@
         height: 100%;
         height: 100dvh;
         overflow: hidden;
-        background: linear-gradient(180deg, #387de0 0%, #cbe8ff 100%);
-        background-color: #82bff0;
+        background-color: #3b281b;
+        background-image:
+          repeating-linear-gradient(
+            90deg,
+            rgba(255, 224, 184, 0.025) 0px,
+            rgba(255, 224, 184, 0.025) 2px,
+            rgba(16, 8, 4, 0.05) 2px,
+            rgba(16, 8, 4, 0.05) 11px
+          ),
+          radial-gradient(circle at 50% 45%, #563b28 0%, #3a2517 65%, #23160d 100%);
         user-select: none;
         -webkit-user-select: none;
         -webkit-touch-callout: none;

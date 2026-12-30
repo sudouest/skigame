@@ -1,6 +1,7 @@
 import { validateRunCheckpoint, type RunCheckpoint } from '../sim/contracts';
 import { CAMPAIGN_LEVEL_COUNT } from '../content/campaignLevels';
 import { isChapterUnlocked } from './campaignProgress';
+import { RUN_CHECKPOINT_STORAGE_KEY } from './runCheckpointPeek';
 import {
   getDefaultStorage,
   safeGetStorageItem,
@@ -11,7 +12,7 @@ import {
   type StorageWriter,
 } from './storageUtils';
 
-export const RUN_CHECKPOINT_STORAGE_KEY = 'skigame:runCheckpoint';
+export { RUN_CHECKPOINT_STORAGE_KEY };
 const MAX_STORED_CHECKPOINT_CHARS = 64 * 1024;
 const IDLE_FLUSH_TIMEOUT_MS = 1500;
 

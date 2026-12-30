@@ -11,9 +11,14 @@ import {
   detectDeviceInputCapabilities,
   type DeviceInputCapabilities,
 } from './controlsCopy';
-import { isFullscreenSupported, nowMs, setAttr, setInputIgnore } from './domUtils';
+import { clearTimer, isFullscreenSupported, nowMs, setAttr, setInputIgnore } from './domUtils';
 import { SVG_SPRITE_SHEET_HTML } from './svgSpriteSheet';
-import type { GameUICallbacks, GameUIUpdateData, OverlayMode } from './types';
+import type {
+  GameUICallbacks,
+  GameUIMenuShellData,
+  GameUIUpdateData,
+  OverlayMode,
+} from './types';
 import { BagFullCalloutView } from './views/bagFullCalloutView';
 import { BookmarkCardView } from './views/bookmarkCardView';
 import { BottomMessageViews } from './views/bottomMessageViews';
@@ -54,6 +59,7 @@ export class GameUI {
 
   private resizeObserver: ResizeObserver | null = null;
   private toastTimerSec = 0;
+  private toastAutoHideTimerId: ReturnType<typeof setTimeout> | null = null;
   private toastShownAtMs = 0;
   private lastWorldGeneration = -1;
   private lastOverlayMode: OverlayMode | '' = '';
@@ -319,8 +325,54 @@ export class GameUI {
     this.settingsView.resetTransient();
   }
 
+  updateMenuShell(data: GameUIMenuShellData): void {
+    if (this.disposed) return;
+
+    const muted = Boolean(data.muted);
+    if (muted !== this.lastMuted) {
+      this.lastMuted = muted;
+      this.topBarView.setMuted(muted);
+      this.settingsView.setMuted(muted);
+    }
+
+    const prevMode = this.lastOverlayMode;
+    const overlayChanged = data.overlayMode !== prevMode;
+    const nextTiltSelected = this.settingsView.syncSteering(
+      data.tiltEnabled,
+      data.tiltStatus,
+      overlayChanged,
+    );
+    if (nextTiltSelected !== null) {
+      const helpSync = this.storybookView.syncControlsHelp(
+        nextTiltSelected,
+        data.tiltEnabled,
+        data.tiltStatus,
+        this.settingsView.isSteerToggleHidden,
+      );
+      if (helpSync) this.settingsView.setStatus(helpSync.statusText, helpSync.statusTone);
+    }
+
+    this.storybookView.syncSelections(data);
+    this.storybookView.setLoadingAction(data.loadingAction);
+
+    if (overlayChanged) {
+      this.lastOverlayMode = data.overlayMode;
+      this.overlayEl.classList.remove('sg-hidden');
+      this.topBarView.setOverlayState(true, false);
+      this.toastEl.dataset.overlay = 'true';
+      this.closeSubpages();
+      this.bookmarkView.setGameoverVisible(false);
+      this.bookmarkView.hidePauseBookmarkImmediate();
+      this.overlayEl.dataset.mode = data.overlayMode;
+      this.storybookView.syncOverlayTransition(prevMode, data.overlayMode);
+    }
+  }
+
   update(data: GameUIUpdateData, frameDtSec: number): void {
     if (this.disposed) return;
+
+    // Once the FixedLoop drives update(), let frameDtSec own toast dismissal deterministically.
+    this.toastAutoHideTimerId = clearTimer(this.toastAutoHideTimerId);
 
     const { simState, overlayMode, tiltEnabled, tiltStatus, projectWorldToScreen } = data;
     const dt = nonNegativeFiniteOr(frameDtSec, 0);
@@ -389,6 +441,7 @@ export class GameUI {
       }
     }
 
+    this.storybookView.setLoadingAction(data.loadingAction ?? null);
     this.fpsBadge.update(Boolean(data.fpsDisplayVisible), data.displayFps ?? data.profiler.fps);
     this.telemetryPanel.update(data);
     this.updateOverlay(data);
@@ -413,6 +466,7 @@ export class GameUI {
     if (this.disposed) return;
     this.settingsView.dispose();
     this.disposed = true;
+    this.toastAutoHideTimerId = clearTimer(this.toastAutoHideTimerId);
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -519,9 +573,19 @@ export class GameUI {
     this.toastShownAtMs = nowMs();
     this.toastEl.textContent = message;
     this.toastEl.classList.remove('sg-hidden');
+    this.toastAutoHideTimerId = clearTimer(this.toastAutoHideTimerId);
+    if (typeof setTimeout === 'function') {
+      this.toastAutoHideTimerId = setTimeout(() => {
+        this.toastAutoHideTimerId = null;
+        if (!this.disposed && this.toastTimerSec > 0) {
+          this.hideToast();
+        }
+      }, 2800);
+    }
   }
 
   private hideToast(): void {
+    this.toastAutoHideTimerId = clearTimer(this.toastAutoHideTimerId);
     this.toastTimerSec = 0;
     this.toastEl.classList.add('sg-hidden');
   }

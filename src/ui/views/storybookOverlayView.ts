@@ -13,7 +13,16 @@ import {
   type DeviceInputCapabilities,
   type StorybookControlsCardInfo,
 } from '../controlsCopy';
-import { appendCorners, clearTimer, createBtn, createEl, createHtmlEl, nowMs, setAttr } from '../domUtils';
+import {
+  appendCorners,
+  clearTimer,
+  createBtn,
+  createEl,
+  createHtmlEl,
+  nowMs,
+  removeAttr,
+  setAttr,
+} from '../domUtils';
 import {
   formatChapterBestScoreLabel,
   formatChapterStampLabel,
@@ -30,7 +39,7 @@ import {
   STAMP_BAND_URLS,
 } from '../storybookArt';
 import { svgRibbonBanner, svgUse } from '../svgSpriteSheet';
-import type { BookOpenSource, GameUIUpdateData, OverlayMode } from '../types';
+import type { BookOpenSource, MenuLoadingAction, OverlayMode } from '../types';
 
 const DEV_UNLOCK_TAP_COUNT = 5;
 const DEV_UNLOCK_TAP_MAX_GAP_MS = 800;
@@ -42,6 +51,19 @@ const ACTION_SWAP_ANIM_OPTIONS: KeyframeAnimationOptions = {
   duration: 360,
   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
 };
+
+export interface StorybookSelectionData {
+  readonly simState?: { readonly skierId: string };
+  readonly selectedSkierId?: string;
+  readonly hasPausedRun?: boolean;
+  readonly hasSavedRun?: boolean;
+  readonly actionsSwapped?: boolean;
+  readonly selectedChapter?: number;
+  readonly chapterRecords?: ChapterScoreRecords;
+  readonly chapterRecordsVersion?: number;
+}
+
+const LOADING_CTA_LABEL = 'Preparing slopes…';
 
 export interface StorybookOverlayCallbacks {
   readonly onOpenBook?: (source?: BookOpenSource) => void;
@@ -106,6 +128,10 @@ export class StorybookOverlayView {
   private readonly chapterStarEls = new Map<number, readonly HTMLSpanElement[]>();
   private readonly skierClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
   private readonly chapterClickHandlers: Array<{ btn: HTMLButtonElement; handler: () => void }> = [];
+  private readonly menuLazyImgs: HTMLImageElement[] = [];
+  private readonly helpLazyImgs: HTMLImageElement[] = [];
+  private menuImagesActivated = false;
+  private helpImagesActivated = false;
 
   private coverOpenTimerId: ReturnType<typeof setTimeout> | null = null;
   private coverCloseTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -129,6 +155,8 @@ export class StorybookOverlayView {
   private lastChaptersRecordsRef: ChapterScoreRecords | undefined = undefined;
   private lastChaptersRecordsVer = -1;
   private lastPrimaryActionLabel = '';
+  private lastResumeLabel = 'Resume Run';
+  private loadingAction: MenuLoadingAction = null;
   private lastSelectedChapterCaption = '';
   private lastSelectedSkierId = '';
   private lastPausedRun = false;
@@ -165,6 +193,7 @@ export class StorybookOverlayView {
 
   private readonly onResumeActionClick = (): void => {
     this.resumeActionBtn.blur?.();
+    if (this.loadingAction !== null) return;
     this.callbacks.onCloseSubpages();
     if (!this.lastPausedRun && this.lastSavedRun && this.callbacks.onContinueSavedRun) {
       this.callbacks.onContinueSavedRun();
@@ -175,12 +204,14 @@ export class StorybookOverlayView {
 
   private readonly onPrimaryActionClick = (): void => {
     this.primaryActionBtn.blur?.();
+    if (this.loadingAction !== null) return;
     this.callbacks.onCloseSubpages();
     this.callbacks.onStart(this.selectedChapter);
   };
 
   private readonly onEndlessStartClick = (): void => {
     this.endlessStartBtn.blur?.();
+    if (this.loadingAction !== null) return;
     this.callbacks.onCloseSubpages();
     this.callbacks.onStartEndless?.();
   };
@@ -290,6 +321,7 @@ export class StorybookOverlayView {
     coverArtImg.src = COVER_SCENE_URL;
     coverArtImg.alt = 'Before Sunset couriers skiing above a snowy alpine village';
     setAttr(coverArtImg, 'decoding', 'async');
+    setAttr(coverArtImg, 'fetchpriority', 'high');
     coverArtFrame.appendChild(coverArtImg);
 
     const coverStrapSeam = createEl(doc, 'div', 'sg-cover-strap-seam');
@@ -374,6 +406,9 @@ export class StorybookOverlayView {
       img.style.objectPosition = getChapterStampCropPosition(levelNumber, lvl.band);
       setAttr(img, 'aria-hidden', 'true');
       setAttr(img, 'decoding', 'async');
+      setAttr(img, 'loading', 'lazy');
+      setAttr(img, 'fetchpriority', 'low');
+      this.menuLazyImgs.push(img);
       const starsRow = createEl(doc, 'span', 'sg-chapter-stars sg-hidden');
       setAttr(starsRow, 'aria-hidden', 'true');
       const starEls: HTMLSpanElement[] = [];
@@ -429,6 +464,9 @@ export class StorybookOverlayView {
     vistaImg.src = MENU_VISTA_URL;
     vistaImg.alt = 'Snowy alpine ski valley with chalet cabin and mountain peaks';
     setAttr(vistaImg, 'decoding', 'async');
+    setAttr(vistaImg, 'loading', 'lazy');
+    setAttr(vistaImg, 'fetchpriority', 'low');
+    this.menuLazyImgs.push(vistaImg);
     vistaWrap.appendChild(vistaImg);
 
     const captionWrap = createEl(doc, 'div', 'sg-chapter-caption-wrap');
@@ -552,6 +590,9 @@ export class StorybookOverlayView {
       img.src = imgUrl;
       img.alt = alt;
       setAttr(img, 'decoding', 'async');
+      setAttr(img, 'loading', 'lazy');
+      setAttr(img, 'fetchpriority', 'low');
+      this.helpLazyImgs.push(img);
       artWrap.appendChild(img);
       content.append(artWrap, createHtmlEl(doc, 'div', 'sg-help-panel-copy', copyHtml));
       panel.append(createEl(doc, 'div', 'sg-help-panel-ribbon', ribbonText), content);
@@ -645,6 +686,10 @@ export class StorybookOverlayView {
   setHelpOpen(open: boolean): void {
     const mode = this.callbacks.getOverlayMode();
     if (open) {
+      if (!this.helpImagesActivated) {
+        this.helpImagesActivated = true;
+        this.activateLazyImages(this.helpLazyImgs);
+      }
       this.callbacks.onCloseSettings();
       this.clearCoverOpenTimer();
       this.clearPageTurnTimer();
@@ -703,10 +748,9 @@ export class StorybookOverlayView {
     }
   }
 
-  syncSelections(data: GameUIUpdateData): void {
-    const { simState } = data;
-    const activeSkierId = data.selectedSkierId ?? simState.skierId;
-    if (activeSkierId !== this.lastSelectedSkierId) {
+  syncSelections(data: StorybookSelectionData): void {
+    const activeSkierId = data.selectedSkierId ?? data.simState?.skierId ?? '';
+    if (activeSkierId && activeSkierId !== this.lastSelectedSkierId) {
       this.lastSelectedSkierId = activeSkierId;
       for (const [id, btn] of this.skierButtons) {
         const selected = id === activeSkierId;
@@ -726,11 +770,17 @@ export class StorybookOverlayView {
       this.actionsRowEl.dataset.hasResume = String(hasResume);
       this.resumeActionBtn.classList.toggle('sg-hidden', !hasResume);
       if (hasPausedRun) {
-        this.resumeActionBtn.textContent = 'Resume Run';
+        this.lastResumeLabel = 'Resume Run';
         this.resumeActionBtn.dataset.action = 'resume';
+        if (this.loadingAction !== 'continue') {
+          this.resumeActionBtn.textContent = this.lastResumeLabel;
+        }
       } else if (hasSavedRun) {
-        this.resumeActionBtn.textContent = 'Continue Run';
+        this.lastResumeLabel = 'Continue Run';
         this.resumeActionBtn.dataset.action = 'continue';
+        if (this.loadingAction !== 'continue') {
+          this.resumeActionBtn.textContent = this.lastResumeLabel;
+        }
       }
     }
     if (!hasResume) {
@@ -745,6 +795,33 @@ export class StorybookOverlayView {
       this.selectedChapter = clampFinite(Math.floor(data.selectedChapter), 1, CAMPAIGN_LEVEL_COUNT, 1);
     }
     this.syncChapterStamps();
+  }
+
+  setLoadingAction(action: MenuLoadingAction): void {
+    if (action === this.loadingAction) return;
+    this.loadingAction = action;
+    const isLoading = action !== null;
+
+    if (isLoading) {
+      this.actionsRowEl.dataset.loadingAction = action;
+    } else {
+      delete this.actionsRowEl.dataset.loadingAction;
+    }
+
+    this.primaryActionBtn.disabled = isLoading;
+    this.resumeActionBtn.disabled = isLoading;
+    this.endlessStartBtn.disabled = isLoading;
+
+    setAttr(this.primaryActionBtn, 'aria-busy', String(action === 'start'));
+    setAttr(this.resumeActionBtn, 'aria-busy', String(action === 'continue'));
+    setAttr(this.endlessStartBtn, 'aria-busy', String(action === 'endless'));
+
+    this.primaryActionLabelEl.textContent =
+      action === 'start' ? LOADING_CTA_LABEL : this.lastPrimaryActionLabel;
+    this.resumeActionBtn.textContent =
+      action === 'continue' ? LOADING_CTA_LABEL : this.lastResumeLabel;
+    this.endlessStartBtn.textContent =
+      action === 'endless' ? LOADING_CTA_LABEL : ENDLESS_MODE_NAME;
   }
 
   syncOverlayTransition(prevMode: OverlayMode | '', nextMode: OverlayMode): void {
@@ -788,6 +865,10 @@ export class StorybookOverlayView {
         this.bookStageEl.classList.add('sg-hidden');
       }
     } else if (nextMode === 'start') {
+      if (!this.menuImagesActivated) {
+        this.menuImagesActivated = true;
+        this.activateLazyImages(this.menuLazyImgs);
+      }
       this.bookStageEl.classList.remove('sg-hidden');
       this.clearPageTurnTimer();
       this.menuPageEl.classList.remove('sg-hidden');
@@ -1108,7 +1189,9 @@ export class StorybookOverlayView {
     const primaryLabel = formatPlayChapterLabel(this.selectedChapter, Boolean(selRec));
     if (primaryLabel !== this.lastPrimaryActionLabel) {
       this.lastPrimaryActionLabel = primaryLabel;
-      this.primaryActionLabelEl.textContent = primaryLabel;
+      if (this.loadingAction !== 'start') {
+        this.primaryActionLabelEl.textContent = primaryLabel;
+      }
     }
 
     const lvlDef = getCampaignLevelDef(this.selectedChapter);
@@ -1135,6 +1218,15 @@ export class StorybookOverlayView {
     } else {
       this.chapterBestRowEl.classList.add('sg-hidden');
       setAttr(this.chapterBestRowEl, 'aria-label', '');
+    }
+  }
+
+  private activateLazyImages(imgs: readonly HTMLImageElement[]): void {
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i]!;
+      img.loading = 'eager';
+      removeAttr(img, 'loading');
+      removeAttr(img, 'fetchpriority');
     }
   }
 

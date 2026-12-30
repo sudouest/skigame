@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assetDownsamplePlugin,
   computeAssetCacheHash,
+  coverImagePreloadPlugin,
   DEV_ASSET_ROUTE_SEGMENT,
   getOrBuildCachedImageAsset,
   parseAssetDownsampleQuery,
@@ -425,5 +426,53 @@ describe('scripts/assetDownsamplePlugin sharp-powered downsampling, WebP/PNG tra
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('coverImagePreloadPlugin', () => {
+  it('injects a high-priority WebP preload link when coverScene-*.webp is in the bundle and returns [] otherwise', () => {
+    const plugin = coverImagePreloadPlugin();
+    (plugin.configResolved as (cfg: ResolvedConfig) => void)({
+      base: '/skigame/',
+    } as ResolvedConfig);
+
+    const hook = plugin.transformIndexHtml as {
+      order: string;
+      handler: (html: string, ctx: { bundle?: Record<string, { type: string; fileName: string }> }) => unknown[];
+    };
+    expect(hook.order).toBe('post');
+
+    expect(hook.handler('<html></html>', {})).toEqual([]);
+    expect(
+      hook.handler('<html></html>', {
+        bundle: {
+          'assets/menuVista-abc.webp': { type: 'asset', fileName: 'assets/menuVista-abc.webp' },
+        },
+      }),
+    ).toEqual([]);
+
+    expect(
+      hook.handler('<html></html>', {
+        bundle: {
+          'assets/coverScene-1152x864-B9woPLUE.webp': {
+            type: 'asset',
+            fileName: 'assets/coverScene-1152x864-B9woPLUE.webp',
+          },
+          'assets/menuVista-abc.webp': { type: 'asset', fileName: 'assets/menuVista-abc.webp' },
+        },
+      }),
+    ).toEqual([
+      {
+        tag: 'link',
+        attrs: {
+          rel: 'preload',
+          as: 'image',
+          type: 'image/webp',
+          fetchpriority: 'high',
+          href: '/skigame/assets/coverScene-1152x864-B9woPLUE.webp',
+        },
+        injectTo: 'head',
+      },
+    ]);
   });
 });

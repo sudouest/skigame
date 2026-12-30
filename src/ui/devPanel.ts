@@ -12,7 +12,13 @@ import type {
   ReadonlySimState,
   TrailForkMode,
 } from '../sim/contracts';
-import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
+import {
+  DEV_MODE_STORAGE_KEY,
+  clearAllSavedState,
+  readSavedDevModePref,
+  resolveDevModeEnabled,
+  writeSavedDevModePref,
+} from './devModePref';
 import {
   createBtn,
   createEl,
@@ -27,91 +33,24 @@ import {
   QA_PACING_OPTIONS,
   type QaFeaturePresetId,
 } from './qaPresets';
-import { RUN_CHECKPOINT_STORAGE_KEY } from './runCheckpointStorage';
-import { LAST_SKIER_STORAGE_KEY } from './skierPref';
-import { TILT_PREF_STORAGE_KEY } from './steeringPref';
-import {
-  getDefaultStorage,
-  safeGetStorageItem,
-  safeSetStorageItem,
-  type StorageReader,
-  type StorageRemover,
-  type StorageWriter,
-} from './storageUtils';
 import type { OverlayMode } from './types';
 
-export const DEV_TIME_SCALES = [0, 0.25, 0.5, 1] as const;
-export const DEV_MODE_STORAGE_KEY = 'skigame:devMode';
-export const QA_LEVEL_ENTRY_STAGE_VALUE = '__level_entry__';
-const SAVED_STATE_STORAGE_KEYS = [
-  CAMPAIGN_PROGRESS_STORAGE_KEY,
-  RUN_CHECKPOINT_STORAGE_KEY,
-  LAST_SKIER_STORAGE_KEY,
-  TILT_PREF_STORAGE_KEY,
+export {
   DEV_MODE_STORAGE_KEY,
-] as const;
+  clearAllSavedState,
+  readSavedDevModePref,
+  resolveDevModeEnabled,
+  writeSavedDevModePref,
+};
 
-/**
- * Removes all persisted `skigame:*` keys from storage (ignoring restricted-storage exceptions).
- */
-export function clearAllSavedState(
-  storage: (StorageRemover & Partial<Pick<Storage, 'length' | 'key'>>) | null = getDefaultStorage(),
-): void {
-  try {
-    if (!storage) return;
-    for (let i = 0; i < SAVED_STATE_STORAGE_KEYS.length; i++) {
-      storage.removeItem(SAVED_STATE_STORAGE_KEYS[i]!);
-    }
-    if (typeof storage.length === 'number' && typeof storage.key === 'function') {
-      const extraKeys: string[] = [];
-      for (let i = 0; i < storage.length; i++) {
-        const k = storage.key(i);
-        if (k && k.startsWith('skigame:')) extraKeys.push(k);
-      }
-      for (let i = 0; i < extraKeys.length; i++) {
-        storage.removeItem(extraKeys[i]!);
-      }
-    }
-  } catch {
-    // Ignore storage failures in private browsing / restricted WebViews
-  }
-}
+export const DEV_TIME_SCALES = [0, 0.25, 0.5, 1] as const;
+export const QA_LEVEL_ENTRY_STAGE_VALUE = '__level_entry__';
 
 const STAGE_FLOW_OPTIONS: ReadonlyArray<{ readonly flow: TrailForkMode; readonly label: string }> = [
   { flow: 'normal', label: 'Normal' },
   { flow: 'lock', label: 'Lock' },
   { flow: 'tour', label: 'Tour' },
 ];
-
-export function readSavedDevModePref(
-  storage: StorageReader | null = getDefaultStorage(),
-): boolean | null {
-  const raw = safeGetStorageItem(DEV_MODE_STORAGE_KEY, storage)?.trim().toLowerCase();
-  if (raw === 'true' || raw === '1') return true;
-  if (raw === 'false' || raw === '0') return false;
-  return null;
-}
-
-export function writeSavedDevModePref(
-  enabled: boolean,
-  storage: StorageWriter | null = getDefaultStorage(),
-): void {
-  safeSetStorageItem(DEV_MODE_STORAGE_KEY, enabled ? 'true' : 'false', storage);
-}
-
-export function resolveDevModeEnabled(
-  isDevBuild: boolean,
-  search?: string,
-  savedPref?: boolean | null,
-): boolean {
-  if (search) {
-    const query = search.startsWith('?') ? search.slice(1) : search;
-    const raw = new URLSearchParams(query).get('dev')?.trim().toLowerCase();
-    if (raw === '0' || raw === 'false') return false;
-    if (raw === '1' || raw === 'true') return true;
-  }
-  return typeof savedPref === 'boolean' ? savedPref : isDevBuild;
-}
 
 export interface DevPanelCallbacks {
   onSelectStage(stageId: string): void;
