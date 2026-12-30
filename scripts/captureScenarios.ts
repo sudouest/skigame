@@ -1225,7 +1225,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     group: 'ui',
     title: 'Open Book Menu (Paused Run)',
     description:
-      'Open storybook menu spread with a paused run active (hasPausedRun true) showing Resume Run, Play Chapter N / Replay Chapter N, and Endless Slopes across desktop, portrait, compact-portrait, and short-landscape viewports.',
+      'Open storybook menu spread with a paused run active (hasPausedRun true) showing Resume Run, Replay Chapter 1, and Endless Slopes across desktop, portrait, compact-portrait, and short-landscape viewports.',
     viewports: ['desktop', 'portrait', 'compact-portrait', 'short-landscape'],
     seed: DEFAULT_SEED,
     gameMode: 'campaign',
@@ -1234,6 +1234,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     skierId: 'skier_badger',
     overlayMode: 'start',
     hasPausedRun: true,
+    playedChapters: [1],
     subpage: 'none',
     hideHud: false,
   },

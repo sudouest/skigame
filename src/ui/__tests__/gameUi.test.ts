@@ -4,6 +4,7 @@ import type { ProfilerSnapshot } from '../../core/profiler';
 import { createMutablePlayerIntent, type SimEventMap } from '../../sim/contracts';
 import { SkiSimulation } from '../../sim/skiSimulation';
 import { createStubSimState } from '../../test/simTestFixtures';
+import { playedChaptersToMask } from '../campaignProgress';
 import { GameUI } from '../gameUi';
 import type { DeviceInputCapabilities } from '../hudFormatting';
 import {
@@ -4246,6 +4247,38 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(modalSub.textContent).toBe('Chapter 3 · Sunlit Valley — Novice Trail');
     expect(primaryLabel.textContent).toBe('Play Chapter 3');
     expect(bestRow.classList.contains('sg-hidden')).toBe(true);
+
+    // Starting Chapter 3 (without completing it) switches button to Replay Chapter 3 while hiding stars & Best pill
+    const startedMask = playedChaptersToMask([3]);
+    push(
+      'start',
+      {},
+      {
+        selectedChapter: 3,
+        highestUnlockedChapter: 4,
+        chapterRecords: records,
+        chapterRecordsVersion: 1,
+        playedChaptersMask: startedMask,
+      },
+    );
+    expect(primaryLabel.textContent).toBe('Replay Chapter 3');
+    expect(stamps[2]!.dataset.stars).toBe('0');
+    expect(stamps[2]!.findByClass('sg-chapter-stars')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(bestRow.classList.contains('sg-hidden')).toBe(true);
+
+    // Never-started Chapter 5 still reads Play Chapter 5
+    push(
+      'start',
+      {},
+      {
+        selectedChapter: 5,
+        highestUnlockedChapter: 4,
+        chapterRecords: records,
+        chapterRecordsVersion: 1,
+        playedChaptersMask: startedMask,
+      },
+    );
+    expect(primaryLabel.textContent).toBe('Play Chapter 5');
 
     // Selecting Chapter 2 shows 2★ + Best 6,420
     push(

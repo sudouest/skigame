@@ -38,6 +38,7 @@ export interface CaptureHarnessDeps {
   setCaptureChapterProgress?(
     highestUnlocked: number | null,
     records: Readonly<Record<number, { readonly bestScore: number; readonly bestStars: 1 | 2 | 3 }>> | null,
+    playedChapters?: readonly number[] | null,
   ): void;
   setTelemetryVisible(visible: boolean): void;
   setFpsDisplayVisible?(visible: boolean): void;
@@ -395,6 +396,7 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
       deps.setCaptureChapterProgress?.(
         spec.highestUnlockedChapter ?? null,
         spec.chapterRecords ?? null,
+        spec.playedChapters ?? null,
       );
       sim.setPaused(targetOverlay !== 'playing');
       while (ui.dismissSubpageIfOpen()) {

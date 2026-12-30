@@ -7,7 +7,7 @@ import {
 import { getSelectableSkiers } from '../../content/characters';
 import type { TiltControlStatus } from '../../core/input';
 import { clampFinite } from '../../core/math';
-import type { ChapterScoreRecords } from '../campaignProgress';
+import { hasPlayedChapterInMask, type ChapterScoreRecords } from '../campaignProgress';
 import {
   buildControlsHelpModel,
   type DeviceInputCapabilities,
@@ -61,6 +61,7 @@ export interface StorybookSelectionData {
   readonly selectedChapter?: number;
   readonly chapterRecords?: ChapterScoreRecords;
   readonly chapterRecordsVersion?: number;
+  readonly playedChaptersMask?: number;
 }
 
 const LOADING_CTA_LABEL = 'Preparing slopes…';
@@ -151,9 +152,11 @@ export class StorybookOverlayView {
   private selectedChapter = 1;
   private chapterRecords: ChapterScoreRecords | undefined = undefined;
   private chapterRecordsVersion = 0;
+  private playedChaptersMask = 0;
   private lastChaptersSel = -1;
   private lastChaptersRecordsRef: ChapterScoreRecords | undefined = undefined;
   private lastChaptersRecordsVer = -1;
+  private lastPlayedChaptersMask = -1;
   private lastPrimaryActionLabel = '';
   private lastResumeLabel = 'Resume Run';
   private loadingAction: MenuLoadingAction = null;
@@ -791,6 +794,10 @@ export class StorybookOverlayView {
 
     this.chapterRecords = data.chapterRecords;
     this.chapterRecordsVersion = data.chapterRecordsVersion ?? 0;
+    this.playedChaptersMask =
+      typeof data.playedChaptersMask === 'number' && Number.isFinite(data.playedChaptersMask)
+        ? data.playedChaptersMask | 0
+        : 0;
     if (typeof data.selectedChapter === 'number') {
       this.selectedChapter = clampFinite(Math.floor(data.selectedChapter), 1, CAMPAIGN_LEVEL_COUNT, 1);
     }
@@ -1144,13 +1151,15 @@ export class StorybookOverlayView {
     if (
       this.selectedChapter === this.lastChaptersSel &&
       this.chapterRecords === this.lastChaptersRecordsRef &&
-      this.chapterRecordsVersion === this.lastChaptersRecordsVer
+      this.chapterRecordsVersion === this.lastChaptersRecordsVer &&
+      this.playedChaptersMask === this.lastPlayedChaptersMask
     ) {
       return;
     }
     this.lastChaptersSel = this.selectedChapter;
     this.lastChaptersRecordsRef = this.chapterRecords;
     this.lastChaptersRecordsVer = this.chapterRecordsVersion;
+    this.lastPlayedChaptersMask = this.playedChaptersMask;
 
     for (const [levelNumber, btn] of this.chapterButtons) {
       const selected = levelNumber === this.selectedChapter;
@@ -1186,7 +1195,9 @@ export class StorybookOverlayView {
     }
 
     const selRec = this.chapterRecords?.[this.selectedChapter];
-    const primaryLabel = formatPlayChapterLabel(this.selectedChapter, Boolean(selRec));
+    const hasPlayedSelected =
+      Boolean(selRec) || hasPlayedChapterInMask(this.playedChaptersMask, this.selectedChapter);
+    const primaryLabel = formatPlayChapterLabel(this.selectedChapter, hasPlayedSelected);
     if (primaryLabel !== this.lastPrimaryActionLabel) {
       this.lastPrimaryActionLabel = primaryLabel;
       if (this.loadingAction !== 'start') {

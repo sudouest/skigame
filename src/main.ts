@@ -20,7 +20,9 @@ import {
   detectDeviceInputCapabilities,
   hasAnyQaBootQueryParam,
   isChapterUnlocked,
+  markChapterPlayed,
   peekSavedRunSummary,
+  playedChaptersToMask,
   readCampaignProgress,
   readLastPlayedSkierId,
   readSavedDevModePref,
@@ -202,6 +204,14 @@ export function bootSkiGameShell(
     highestUnlockedChapter,
     devModeEnabled,
   );
+  let playedChapters: readonly number[] = initialCampaignProgress.playedChapters;
+  if (initialSavedRunSummary && initialSavedRunSummary.campaignActive) {
+    playedChapters = markChapterPlayed(
+      playedChapters,
+      initialSavedRunSummary.levelNumber,
+    ).playedChapters;
+  }
+  const playedChaptersMask = playedChaptersToMask(playedChapters, chapterRecords);
   const hasResumableSavedRun = initialSavedRunSummary !== null;
   let selectedChapter =
     initialSavedRunSummary && initialSavedRunSummary.campaignActive
@@ -262,6 +272,7 @@ export function bootSkiGameShell(
     allChaptersUnlocked: true,
     chapterRecords,
     chapterRecordsVersion,
+    playedChaptersMask,
     loadingAction: null as MenuLoadingAction,
   };
 
@@ -517,6 +528,7 @@ export function bootSkiGameShell(
             highestUnlockedChapter,
             chapterRecords,
             chapterRecordsVersion,
+            playedChapters,
             audioMuted,
             devModeEnabled,
             pendingAction,

@@ -86,6 +86,7 @@ export interface CaptureScenarioInput {
   readonly chapterRecords?: Readonly<
     Record<number, { readonly bestScore: number; readonly bestStars: 1 | 2 | 3 }>
   >;
+  readonly playedChapters?: readonly number[];
   readonly showContinueBanner?: boolean;
   readonly subpage?: 'none' | 'help' | 'settings';
   readonly devPanelOpen?: boolean;

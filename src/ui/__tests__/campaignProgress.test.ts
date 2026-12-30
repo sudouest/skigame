@@ -3,8 +3,11 @@ import { CAMPAIGN_LEVEL_COUNT } from '../../content/campaignLevels';
 import {
   CAMPAIGN_PROGRESS_STORAGE_KEY,
   computeNextUnlockedChapter,
+  hasPlayedChapterInMask,
   isChapterUnlocked,
+  markChapterPlayed,
   mergeChapterCompletionRecord,
+  playedChaptersToMask,
   readCampaignProgress,
   readHighestUnlockedChapter,
   writeCampaignProgress,
@@ -87,11 +90,11 @@ describe('campaignProgress persistence helpers', () => {
       },
     };
 
-    // Writing empty chapters omits `chapters` for byte-compatibility with legacy format
+    // Writing empty chapters/playedChapters omits both keys for byte-compatibility with legacy format
     writeCampaignProgress({ highestUnlockedLevel: 3, chapters: {} }, storage);
     expect(map.get(CAMPAIGN_PROGRESS_STORAGE_KEY)).toBe('{"highestUnlockedLevel":3}');
 
-    // Round-trip populated records
+    // Round-trip populated records + started chapters (auto-including completed chapters, sorted & deduped)
     const saved = writeCampaignProgress(
       {
         highestUnlockedLevel: 4,
@@ -99,6 +102,7 @@ describe('campaignProgress persistence helpers', () => {
           1: { bestScore: 9850.4, bestStars: 3 },
           2: { bestScore: 5100, bestStars: 2 },
         },
+        playedChapters: [5, 2, 5, 0, 13, 3.5 as unknown as number],
       },
       storage,
     );
@@ -108,10 +112,11 @@ describe('campaignProgress persistence helpers', () => {
         1: { bestScore: 9850, bestStars: 3 },
         2: { bestScore: 5100, bestStars: 2 },
       },
+      playedChapters: [1, 2, 5],
     });
     expect(readCampaignProgress(storage)).toEqual(saved);
 
-    // writeHighestUnlockedChapter preserves existing chapter score/star records
+    // writeHighestUnlockedChapter preserves existing chapter score/star records and playedChapters
     expect(writeHighestUnlockedChapter(5, storage)).toBe(5);
     expect(readCampaignProgress(storage)).toEqual({
       highestUnlockedLevel: 5,
@@ -119,9 +124,10 @@ describe('campaignProgress persistence helpers', () => {
         1: { bestScore: 9850, bestStars: 3 },
         2: { bestScore: 5100, bestStars: 2 },
       },
+      playedChapters: [1, 2, 5],
     });
 
-    // Malformed entries and out-of-range chapter keys are dropped cleanly
+    // Legacy JSON with `chapters` only auto-populates `playedChapters`
     map.set(
       CAMPAIGN_PROGRESS_STORAGE_KEY,
       JSON.stringify({
@@ -143,7 +149,30 @@ describe('campaignProgress persistence helpers', () => {
         3: { bestScore: 4200, bestStars: 3 },
         4: { bestScore: 1800, bestStars: 1 },
       },
+      playedChapters: [3, 4],
     });
+
+    // markChapterPlayed + bitmask helpers
+    const p0 = markChapterPlayed([], 3);
+    expect(p0.changed).toBe(true);
+    expect(p0.playedChapters).toEqual([3]);
+    const pDup = markChapterPlayed(p0.playedChapters, 3);
+    expect(pDup.changed).toBe(false);
+    expect(pDup.playedChapters).toBe(p0.playedChapters);
+    const p1 = markChapterPlayed(p0.playedChapters, 1);
+    expect(p1.changed).toBe(true);
+    expect(p1.playedChapters).toEqual([1, 3]);
+    expect(markChapterPlayed(p1.playedChapters, 0).changed).toBe(false);
+    expect(markChapterPlayed(p1.playedChapters, 13).changed).toBe(false);
+    expect(markChapterPlayed(p1.playedChapters, 2.5).changed).toBe(false);
+
+    const mask = playedChaptersToMask([1, 12], { 4: { bestScore: 1000, bestStars: 1 } });
+    expect(hasPlayedChapterInMask(mask, 1)).toBe(true);
+    expect(hasPlayedChapterInMask(mask, 4)).toBe(true);
+    expect(hasPlayedChapterInMask(mask, 12)).toBe(true);
+    expect(hasPlayedChapterInMask(mask, 2)).toBe(false);
+    expect(hasPlayedChapterInMask(mask, 0)).toBe(false);
+    expect(hasPlayedChapterInMask(mask, 13)).toBe(false);
 
     // Monotonic merge rules
     const m0 = mergeChapterCompletionRecord({}, 1, 5000, 2);

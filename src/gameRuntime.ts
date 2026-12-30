@@ -54,7 +54,9 @@ import {
   createRenderTelemetryStats,
   detectDeviceInputCapabilities,
   isChapterUnlocked,
+  markChapterPlayed,
   mergeChapterCompletionRecord,
+  playedChaptersToMask,
   readCampaignProgress,
   readLastPlayedSkierId,
   readSavedDevModePref,
@@ -121,6 +123,7 @@ export interface GameRuntimeShellHandoff {
   readonly highestUnlockedChapter: number;
   readonly chapterRecords: ChapterScoreRecords;
   readonly chapterRecordsVersion: number;
+  readonly playedChapters?: readonly number[];
   readonly audioMuted: boolean;
   readonly devModeEnabled: boolean;
   readonly pendingAction: PendingStartAction;
@@ -226,17 +229,29 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     initialQaBoot.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
   const initialCampaignProgress = shell
-    ? { highestUnlockedLevel: shell.highestUnlockedChapter, chapters: shell.chapterRecords }
+    ? {
+        highestUnlockedLevel: shell.highestUnlockedChapter,
+        chapters: shell.chapterRecords,
+        playedChapters: shell.playedChapters ?? [],
+      }
     : readCampaignProgress();
   let highestUnlockedChapter = initialCampaignProgress.highestUnlockedLevel;
   let chapterRecords: ChapterScoreRecords = initialCampaignProgress.chapters;
   let chapterRecordsVersion = shell?.chapterRecordsVersion ?? 0;
+  let playedChapters: readonly number[] = initialCampaignProgress.playedChapters;
   const initialRawSavedCheckpoint = readSavedRunCheckpoint();
   const resumableInitialCp =
     initialRawSavedCheckpoint &&
     isSavedCheckpointResumable(initialRawSavedCheckpoint, highestUnlockedChapter, devModeEnabled)
       ? initialRawSavedCheckpoint
       : null;
+  if (resumableInitialCp && resumableInitialCp.campaign.active) {
+    playedChapters = markChapterPlayed(
+      playedChapters,
+      resumableInitialCp.campaign.levelNumber,
+    ).playedChapters;
+  }
+  let playedChaptersMask = playedChaptersToMask(playedChapters, chapterRecords);
   const initialSelectedChapter = shell
     ? shell.selectedChapter
     : resumableInitialCp && resumableInitialCp.campaign.active
@@ -334,6 +349,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
   let captureActionsSwappedOverride: boolean | undefined = undefined;
   let captureHighestUnlockedOverride: number | null = null;
   let captureChapterRecordsOverride: ChapterScoreRecords | null = null;
+  let capturePlayedChaptersMaskOverride: number | null = null;
   let qaGoalJumpUsed = false;
   let priorBestScoreAtGoalArrival: number | null = null;
   let currentGoalNewBest = false;
@@ -666,6 +682,27 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     currentGoalNewBest = false;
   };
 
+  const recordChapterStarted = (levelNumber: number): void => {
+    if (
+      captureModeActive ||
+      activeFeatureId !== 'none' ||
+      sim.getForkMode() !== 'normal' ||
+      !sim.getAutoTimerEnabled()
+    ) {
+      return;
+    }
+    const merged = markChapterPlayed(playedChapters, levelNumber);
+    if (merged.changed) {
+      playedChapters = merged.playedChapters;
+      playedChaptersMask = playedChaptersToMask(playedChapters, chapterRecords);
+      writeCampaignProgress({
+        highestUnlockedLevel: highestUnlockedChapter,
+        chapters: chapterRecords,
+        playedChapters,
+      });
+    }
+  };
+
   const recordGoalChapterOutcome = (
     levelNumber: number,
     levelScore: number,
@@ -687,13 +724,22 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     ) {
       currentGoalNewBest = true;
     }
+    const mergedPlayed = markChapterPlayed(playedChapters, levelNumber);
+    if (mergedPlayed.changed) {
+      playedChapters = mergedPlayed.playedChapters;
+      playedChaptersMask = playedChaptersToMask(playedChapters, chapterRecords);
+    }
     const merged = mergeChapterCompletionRecord(chapterRecords, levelNumber, levelScore, stars);
-    if (merged.changed) {
-      chapterRecords = merged.records;
-      chapterRecordsVersion += 1;
+    if (merged.changed || mergedPlayed.changed) {
+      if (merged.changed) {
+        chapterRecords = merged.records;
+        chapterRecordsVersion += 1;
+        playedChaptersMask = playedChaptersToMask(playedChapters, chapterRecords);
+      }
       writeCampaignProgress({
         highestUnlockedLevel: highestUnlockedChapter,
         chapters: chapterRecords,
+        playedChapters,
       });
     }
   };
@@ -729,6 +775,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     if (!captureModeActive) {
       writeLastPlayedSkierId(selectedSkierId);
     }
+    recordChapterStarted(targetLevel);
     checkpointPersistence.onRunStarted();
   };
 
@@ -801,6 +848,9 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     ) {
       selectedChapter = state.campaign.levelNumber;
     }
+    if (state.campaign.active) {
+      recordChapterStarted(state.campaign.levelNumber);
+    }
     if (!captureModeActive) {
       writeLastPlayedSkierId(state.skierId);
     }
@@ -833,6 +883,9 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     }, 'play');
     if (!captureModeActive) {
       writeLastPlayedSkierId(sim.getState().skierId);
+    }
+    if (sim.getState().campaign.active) {
+      recordChapterStarted(1);
     }
     checkpointPersistence.onRunStarted();
   };
@@ -980,6 +1033,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
         highestUnlockedChapter = writeCampaignProgress({
           highestUnlockedLevel: nextUnlocked,
           chapters: chapterRecords,
+          playedChapters,
         }).highestUnlockedLevel;
       }
     }
@@ -1000,6 +1054,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
   const unsubLevelStarted = eventBus.on('LEVEL_STARTED', (ev) => {
     if (ev.reason !== 'qa') {
       clearGoalOutcomeTracking();
+      recordChapterStarted(ev.levelNumber);
     }
   });
 
@@ -1048,6 +1103,8 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     highestUnlockedChapter = 1;
     chapterRecords = {};
     chapterRecordsVersion += 1;
+    playedChapters = [];
+    playedChaptersMask = 0;
     selectedChapter = 1;
     selectedSkierId = DEFAULT_SKIER_ID;
     steeringPrefRef.value = 'auto';
@@ -1305,6 +1362,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     allChaptersUnlocked: true,
     chapterRecords: chapterRecords as ChapterScoreRecords,
     chapterRecordsVersion: 0,
+    playedChaptersMask,
     goalNewBest: false,
     loadingAction: null as null,
     projectWorldToScreen: renderer.projectWorldToScreen,
@@ -1351,6 +1409,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     uiUpdateData.allChaptersUnlocked = true;
     uiUpdateData.chapterRecords = captureChapterRecordsOverride ?? chapterRecords;
     uiUpdateData.chapterRecordsVersion = chapterRecordsVersion;
+    uiUpdateData.playedChaptersMask = capturePlayedChaptersMaskOverride ?? playedChaptersMask;
     uiUpdateData.goalNewBest = currentGoalNewBest;
     ui.update(uiUpdateData, frameDtSec);
     if (devPanel && devPanelModule) {
@@ -1719,9 +1778,14 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
           setCaptureChapterProgress: (
             highestUnlocked: number | null,
             records: ChapterScoreRecords | null,
+            played?: readonly number[] | null,
           ) => {
             captureHighestUnlockedOverride = highestUnlocked;
             captureChapterRecordsOverride = records;
+            capturePlayedChaptersMaskOverride = playedChaptersToMask(
+              played ?? undefined,
+              records ?? undefined,
+            );
             chapterRecordsVersion += 1;
           },
           setTelemetryVisible,
@@ -1744,6 +1808,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
             captureActionsSwappedOverride = undefined;
             captureHighestUnlockedOverride = null;
             captureChapterRecordsOverride = null;
+            capturePlayedChaptersMaskOverride = 0;
             chapterRecordsVersion += 1;
             checkpointPersistence.onNonNormalReset();
             clearQaInspect();

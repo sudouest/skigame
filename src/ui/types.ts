@@ -19,6 +19,7 @@ export interface GameUIMenuShellData {
   readonly allChaptersUnlocked: boolean;
   readonly chapterRecords: ChapterScoreRecords;
   readonly chapterRecordsVersion: number;
+  readonly playedChaptersMask?: number;
   readonly loadingAction: MenuLoadingAction;
 }
 
@@ -168,6 +169,7 @@ export interface GameUIUpdateData {
   readonly allChaptersUnlocked?: boolean;
   readonly chapterRecords?: ChapterScoreRecords;
   readonly chapterRecordsVersion?: number;
+  readonly playedChaptersMask?: number;
   readonly goalNewBest?: boolean;
   readonly loadingAction?: MenuLoadingAction;
   readonly projectWorldToScreen?: WorldToScreenProjector;
