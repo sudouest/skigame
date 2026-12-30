@@ -54,11 +54,13 @@ import {
   type SpineProjectionOut,
   type SpineView,
   type TopologyChangeListener,
+  type TrailBranchSlot,
   type TrailForkMode,
   type TrailSlotRole,
   type TrailWindowView,
   type WorldDirtyRect,
 } from './contracts';
+import { buildCampaignTreeConfig } from './campaignController';
 import {
   createEmptyBranchSlots,
   TrailLookaheadTree,
@@ -115,6 +117,7 @@ export interface TrailWindowResetOptions {
   readonly startWithLevelEntry?: boolean;
   readonly terrainExperiment?: TerrainExperimentSpec | null;
   readonly pacingMode?: PacingExperimentMode;
+  readonly deferSegmentCreation?: boolean;
 }
 
 export interface SegmentInitData {
@@ -242,6 +245,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
   };
 
   private forkAnnouncedOnCurr = false;
+  private readonly committedBranchSteps: TrailBranchSlot[] = [];
   private terrainExperiment: TerrainExperimentSpec | null = null;
   private readonly prebuiltSideSpurs = new Map<number, TrailSpine>();
 
@@ -255,6 +259,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     forkMode: TrailForkMode = 'normal',
     campaignTree: CampaignTreeConfig | null = null,
     pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
+    skipInitialReset = false,
   ) {
     this.rng = new SeededRng(seed);
     this.initialStageId = initialStageId;
@@ -266,7 +271,9 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.campaignTree = campaignTree;
     this.pacingMode = pacingMode;
     this.pacingFlags = resolvePacingFlags(pacingMode);
-    this.reset(seed, initialStageId);
+    if (!skipInitialReset) {
+      this.reset(seed, initialStageId);
+    }
   }
 
   get elevationSpines(): readonly SpineView[] {
@@ -353,6 +360,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.goalExitGhostIds.clear();
     this.prebuiltSideSpurs.clear();
     this.forkAnnouncedOnCurr = false;
+    this.committedBranchSteps.length = 0;
     this.clearTransientScratches();
     this.spawnedSegScratch.length = 0;
     this.advanceResultScratch.forkEntered = null;
@@ -418,10 +426,63 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.promotedSpursScratch.center = null;
     this.promotedSpursScratch.right = null;
     this.ensureLookaheadBranches(this.promotedScratch, this.promotedSpursScratch);
+    if (options?.deferSegmentCreation) {
+      return;
+    }
     this.rebuildElevationSpines();
     this.notifyTopologyChanged(true);
 
     this.notifySegmentAndSpursCreated(curr);
+    if (this.nextLeft) this.notifySegmentAndSpursCreated(this.nextLeft);
+    if (this.nextCenter) this.notifySegmentAndSpursCreated(this.nextCenter);
+    if (this.nextRight) this.notifySegmentAndSpursCreated(this.nextRight);
+  }
+
+  getCommittedBranchSteps(): readonly TrailBranchSlot[] {
+    return this.committedBranchSteps;
+  }
+
+  /**
+   * Advances spine topology along a recorded branch sequence without invoking `onSegmentCreated`
+   * or notifying `MountainField`. Pair with `reset(..., { deferSegmentCreation: true })` and
+   * `finalizeDeferredReset()` for fast deterministic replay.
+   */
+  replayBranchSteps(
+    steps: readonly TrailBranchSlot[],
+    pruneDistanceM = DEFAULT_FORK_PRUNE_DISTANCE_M,
+  ): boolean {
+    let ok = true;
+    for (let i = 0; i < steps.length; i++) {
+      const slot = steps[i]!;
+      const chosen =
+        slot === 'left'
+          ? this.nextLeft
+          : slot === 'center'
+            ? this.nextCenter
+            : this.nextRight;
+      if (chosen === null) {
+        ok = false;
+        break;
+      }
+      const pruneThreshold = Math.min(pruneDistanceM, chosen.length * 0.35);
+      this.promoteBranch(chosen, slot, pruneThreshold, false, false);
+    }
+    this.prunedIdScratch.length = 0;
+    this.spawnedSegScratch.length = 0;
+    this.dirtyRectScratch.length = 0;
+    return ok;
+  }
+
+  /**
+   * Completes a deferred reset/replay by rebuilding `elevationSpines`, notifying `MountainField`
+   * once at the final coordinates, and firing `onSegmentCreated` for the active window.
+   */
+  finalizeDeferredReset(): void {
+    this.dirtyRectScratch.length = 0;
+    this.rebuildElevationSpines();
+    this.notifyTopologyChanged(true);
+    if (this.prev) this.notifySegmentAndSpursCreated(this.prev);
+    this.notifySegmentAndSpursCreated(this.curr);
     if (this.nextLeft) this.notifySegmentAndSpursCreated(this.nextLeft);
     if (this.nextCenter) this.notifySegmentAndSpursCreated(this.nextCenter);
     if (this.nextRight) this.notifySegmentAndSpursCreated(this.nextRight);
@@ -774,6 +835,19 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       return this.advanceResultScratch;
     }
 
+    this.promoteBranch(chosen, chosenSide, pruneThreshold, true, true);
+    return this.advanceResultScratch;
+  }
+
+  private promoteBranch(
+    chosen: TrailSegment,
+    chosenSide: TrailBranchSlot,
+    pruneThreshold: number,
+    emitCreated: boolean,
+    notifyTopology: boolean,
+  ): void {
+    this.committedBranchSteps.push(chosenSide);
+
     if (chosen.goalBranchChoice !== null) {
       // Seamless Goal Stage exit branch -> switch active campaign/endless mode
       this.campaignTree = chosen.branchCampaignTree;
@@ -898,28 +972,29 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.forkAnnouncedOnCurr = false;
 
     this.ensureLookaheadBranches(promoted, this.promotedSpursScratch);
-    if (this.nextLeft) this.spawnedSegScratch.push(this.nextLeft);
-    if (this.nextCenter) this.spawnedSegScratch.push(this.nextCenter);
-    if (this.nextRight) this.spawnedSegScratch.push(this.nextRight);
-
-    let refX = skierPosX;
-    let refZ = skierPosZ;
-    if (refX === undefined || refZ === undefined) {
-      chosen.sampleSpineFrame(activeS, this.frameScratch);
-      refX = this.frameScratch.posX;
-      refZ = this.frameScratch.posZ;
+    if (emitCreated) {
+      if (this.nextLeft) this.spawnedSegScratch.push(this.nextLeft);
+      if (this.nextCenter) this.spawnedSegScratch.push(this.nextCenter);
+      if (this.nextRight) this.spawnedSegScratch.push(this.nextRight);
     }
-    this.pruneGhostSpines(refX, refZ);
-    // S6 ordering fix: rebuild elevationSpines & notify MountainField BEFORE firing onSegmentCreated
-    this.rebuildElevationSpines();
-    this.notifyTopologyChanged(false);
 
-    for (let i = 0; i < this.spawnedSegScratch.length; i++) {
-      this.notifySegmentAndSpursCreated(this.spawnedSegScratch[i]!);
+    // Prune deterministically from the spine at `pruneThreshold` so ghostSpines and downstream
+    // `avoidSpines` repulsion are pure functions of (root recipe, branchChoices[]).
+    chosen.sampleSpineFrame(pruneThreshold, this.frameScratch);
+    this.pruneGhostSpines(this.frameScratch.posX, this.frameScratch.posZ);
+    if (notifyTopology) {
+      // S6 ordering fix: rebuild elevationSpines & notify MountainField BEFORE firing onSegmentCreated
+      this.rebuildElevationSpines();
+      this.notifyTopologyChanged(false);
+    }
+
+    if (emitCreated) {
+      for (let i = 0; i < this.spawnedSegScratch.length; i++) {
+        this.notifySegmentAndSpursCreated(this.spawnedSegScratch[i]!);
+      }
     }
 
     this.clearTransientScratches();
-    return this.advanceResultScratch;
   }
 
   private clearTransientScratches(): void {
@@ -948,22 +1023,10 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     const isFinale = curDef.levelNumber >= CAMPAIGN_LEVEL_COUNT;
     const nextDef = isFinale ? null : getCampaignLevelDef(curDef.levelNumber + 1)!;
 
-    const toTreeConfig = (def: NonNullable<ReturnType<typeof getCampaignLevelDef>>): CampaignTreeConfig => ({
-      levelNumber: def.levelNumber,
-      treeDepth: def.treeDepth,
-      ...(def.entryHalfWidthM !== undefined ? { entryHalfWidthM: def.entryHalfWidthM } : {}),
-      startStageId: def.startStageId,
-      allowedStageIds: def.allowedStageIds,
-      modifiers: def.modifiers,
-      beats: def.beats,
-      segmentLengthRangeM: def.segmentLengthRangeM,
-      isFinaleLevel: def.levelNumber === CAMPAIGN_LEVEL_COUNT,
-    });
-
     return {
       replay: {
         choice: 'replay',
-        campaignTree: toTreeConfig(curDef),
+        campaignTree: buildCampaignTreeConfig(curDef),
         startStageId: curDef.startStageId,
         progressiveDifficulty: false,
       },
@@ -971,7 +1034,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
         nextDef !== null
           ? {
               choice: 'next',
-              campaignTree: toTreeConfig(nextDef),
+              campaignTree: buildCampaignTreeConfig(nextDef),
               startStageId: nextDef.startStageId,
               progressiveDifficulty: false,
             }
@@ -983,7 +1046,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
             },
       restart: {
         choice: 'restart',
-        campaignTree: toTreeConfig(lv1Def),
+        campaignTree: buildCampaignTreeConfig(lv1Def),
         startStageId: lv1Def.startStageId,
         progressiveDifficulty: false,
       },

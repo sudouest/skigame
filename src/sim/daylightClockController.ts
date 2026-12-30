@@ -144,6 +144,41 @@ export class DaylightClockController {
     this.endlessDayCycleSec = 0;
   }
 
+  getEndlessDayCycleSec(): number {
+    return this.endlessDayCycleSec;
+  }
+
+  restoreFromCheckpoint(
+    state: DaylightClockState,
+    cp: {
+      readonly clockEnabled: boolean;
+      readonly timeRemainingSec: number;
+      readonly maxTimeSec: number;
+      readonly sunsetProgress: number;
+      readonly endlessDayCycleSec: number;
+    },
+    startStationary: boolean,
+    inGoalStage: boolean,
+  ): void {
+    state.clockEnabled = cp.clockEnabled;
+    state.maxTimeSec = cp.maxTimeSec;
+    state.timeRemainingSec = cp.clockEnabled
+      ? clamp(cp.timeRemainingSec, 0, Math.max(0, cp.maxTimeSec))
+      : 0;
+    state.sunsetProgress = clamp(cp.sunsetProgress, 0, 1);
+    this.endlessDayCycleSec = Math.max(0, cp.endlessDayCycleSec);
+    this.dawnSweepActive = false;
+    state.clockDrainRate = !cp.clockEnabled
+      ? 1
+      : !this.autoTimerEnabled ||
+          startStationary ||
+          (state.gameMode === 'campaign' && inGoalStage)
+        ? 0
+        : state.gameMode === 'campaign'
+          ? 1.0
+          : computeSunsetClockDrainRate(state.elapsedSec, this.sunsetClockTuning);
+  }
+
   beginDawnSweep(currentSunsetProgress: number): void {
     this.dawnSweepStartSunset = currentSunsetProgress;
     this.dawnSweepElapsedSec = 0;

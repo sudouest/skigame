@@ -18,7 +18,22 @@ import {
   type LevelTransitionPhase,
   type LevelTransitionStage,
   type LevelTransitionTheme,
+  type RunCheckpointCampaignState,
 } from './contracts';
+
+export function buildCampaignTreeConfig(def: CampaignLevelDef): CampaignTreeConfig {
+  return {
+    levelNumber: def.levelNumber,
+    treeDepth: def.treeDepth,
+    ...(def.entryHalfWidthM !== undefined ? { entryHalfWidthM: def.entryHalfWidthM } : {}),
+    startStageId: def.startStageId,
+    allowedStageIds: def.allowedStageIds,
+    modifiers: def.modifiers,
+    beats: def.beats,
+    segmentLengthRangeM: def.segmentLengthRangeM,
+    isFinaleLevel: def.levelNumber === CAMPAIGN_LEVEL_COUNT,
+  };
+}
 
 export interface LevelStartSnapshot {
   score: number;
@@ -159,6 +174,60 @@ export class CampaignController {
     return this.snapshot;
   }
 
+  copyCountedMaxScoreSegmentIdsTo(out: number[]): void {
+    out.length = 0;
+    for (const id of this.countedMaxScoreSegmentIds) {
+      out.push(id);
+    }
+  }
+
+  restoreFromCheckpoint(
+    baseSeed: number | string,
+    cp: RunCheckpointCampaignState,
+  ): void {
+    this.baseSeed = baseSeed;
+    if (!cp.active) {
+      this.configureInactive(cp.endlessUnlockedFromFinale, false);
+      this.state.campaignCompleted = cp.campaignCompleted;
+      return;
+    }
+    const def = getCampaignLevelDef(cp.levelNumber) ?? getCampaignLevelDef(1)!;
+    this.activeLevelDef = def;
+    this.treeConfigCache = buildCampaignTreeConfig(def);
+    this.snapshot.score = cp.snapshotScore;
+    this.snapshot.deliveredTotal = cp.snapshotDeliveredTotal;
+    this.snapshot.goldenPickupsTotal = cp.snapshotGoldenPickupsTotal;
+
+    this.state.active = true;
+    this.state.levelNumber = def.levelNumber;
+    this.state.totalLevels = CAMPAIGN_LEVEL_COUNT;
+    this.state.levelName = def.name;
+    this.state.band = def.band;
+    this.state.treeDepth = def.treeDepth;
+    this.state.currentDepth = cp.inGoalStage ? def.treeDepth + 1 : 1;
+    this.state.attemptNumber = Math.max(1, cp.attemptNumber);
+    this.state.inGoalStage = cp.inGoalStage;
+    this.state.campaignCompleted = cp.campaignCompleted;
+    this.state.endlessUnlockedFromFinale = cp.endlessUnlockedFromFinale;
+    this.state.levelStartScore = this.snapshot.score;
+    this.state.levelScore = 0;
+    this.state.levelMaxScore = cp.levelMaxScore;
+    this.state.levelDelivered = 0;
+    this.state.levelGoldenPickups = 0;
+    this.state.levelDistanceM = cp.levelDistanceM;
+    this.state.levelElapsedSec = cp.levelElapsedSec;
+    this.state.goalStageElapsedSec = cp.goalStageElapsedSec;
+    this.state.goalStageSeed = cp.goalStageSeed >>> 0;
+    this.state.goalTimeRemainingSec = cp.goalTimeRemainingSec;
+
+    this.countedMaxScoreSegmentIds.clear();
+    for (let i = 0; i < cp.countedMaxScoreSegmentIds.length; i++) {
+      this.countedMaxScoreSegmentIds.add(cp.countedMaxScoreSegmentIds[i]!);
+    }
+    this.lastCountedMaxScoreSegmentId = -1;
+    this.clearTransition();
+  }
+
   clearTransition(): void {
     const t = this.state.transition;
     t.active = false;
@@ -258,6 +327,9 @@ export class CampaignController {
   }
 
   configureInactive(endlessUnlockedFromFinale = false, preserveTransition = false): void {
+    this.snapshot.score = 0;
+    this.snapshot.deliveredTotal = 0;
+    this.snapshot.goldenPickupsTotal = 0;
     this.state.active = false;
     this.state.levelNumber = 0;
     this.state.totalLevels = CAMPAIGN_LEVEL_COUNT;
@@ -335,17 +407,7 @@ export class CampaignController {
       this.clearTransition();
     }
 
-    this.treeConfigCache = {
-      levelNumber: def.levelNumber,
-      treeDepth: def.treeDepth,
-      ...(def.entryHalfWidthM !== undefined ? { entryHalfWidthM: def.entryHalfWidthM } : {}),
-      startStageId: def.startStageId,
-      allowedStageIds: def.allowedStageIds,
-      modifiers: def.modifiers,
-      beats: def.beats,
-      segmentLengthRangeM: def.segmentLengthRangeM,
-      isFinaleLevel: def.levelNumber === CAMPAIGN_LEVEL_COUNT,
-    };
+    this.treeConfigCache = buildCampaignTreeConfig(def);
 
     return {
       levelDef: def,

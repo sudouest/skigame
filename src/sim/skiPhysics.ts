@@ -374,6 +374,10 @@ export class SkiPhysics {
     return this.goalAtRest;
   }
 
+  setGoalAtRest(atRest: boolean): void {
+    this.goalAtRest = atRest;
+  }
+
   isGoalGliding(): boolean {
     return this.goalGliding;
   }

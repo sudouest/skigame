@@ -35,11 +35,21 @@ import {
   type SceneryFieldView,
 } from './sceneryCellStore';
 import type {
+  GameMode,
   TerrainFieldView,
   TrailWindowView,
 } from './terrainContracts';
 
 export * from './terrainContracts';
+export {
+  RUN_CHECKPOINT_SCHEMA_VERSION,
+  validateRunCheckpoint,
+  type RunCheckpoint,
+  type RunCheckpointCampaignState,
+  type RunCheckpointCarriedPresent,
+  type RunCheckpointKind,
+  type RunCheckpointWorldRecipe,
+} from './runCheckpoint';
 export {
   DEFAULT_PACING_EXPERIMENT_MODE,
   isPacingExperimentMode,
@@ -250,8 +260,6 @@ export interface RebaseInfo {
   readonly lastDeltaY: number;
   readonly lastDeltaZ: number;
 }
-
-export type TrailForkMode = 'normal' | 'lock' | 'tour';
 
 export interface HazardPoolView {
   readonly count: number;
@@ -1054,7 +1062,6 @@ export function createInactiveAirliftState(): AirliftState {
   };
 }
 
-export type GameMode = 'campaign' | 'endless' | 'sunset';
 export type LevelStartReason = 'start' | 'next' | 'replay' | 'restart' | 'timeout' | 'crevasse' | 'qa';
 
 export interface CampaignTreeConfig {

@@ -150,6 +150,11 @@ export class PacingDirector {
     this.endDeliveryGapBySegment.clear();
   }
 
+  seedSegmentEndDeliveryGap(segmentId: number, gapM: number): void {
+    if (!Number.isFinite(gapM) || gapM < 0) return;
+    this.endDeliveryGapBySegment.set(segmentId, gapM);
+  }
+
   pruneSegment(segmentId: number): void {
     this.endDeliveryGapBySegment.delete(segmentId);
   }
@@ -171,6 +176,7 @@ export class PacingDirector {
       segment.prevSegmentId !== null
         ? (this.endDeliveryGapBySegment.get(segment.prevSegmentId) ?? 35)
         : 35;
+    segment.prevEndDeliveryGapM = prevGap;
 
     const [baseMin, baseMax] = segment.stage.layout.deliveryCadenceM;
     const rawMinCadence = Math.max(150, baseMin);
@@ -253,7 +259,9 @@ export class PacingDirector {
           lastPlacedS = tailResolved;
         }
       }
-      this.endDeliveryGapBySegment.set(segment.id, Math.max(0, segment.length - lastPlacedS));
+      const endGap = Math.max(0, segment.length - lastPlacedS);
+      this.endDeliveryGapBySegment.set(segment.id, endGap);
+      segment.endDeliveryGapM = endGap;
       return;
     }
 
@@ -314,7 +322,9 @@ export class PacingDirector {
       }
     }
 
-    this.endDeliveryGapBySegment.set(segment.id, Math.max(0, segment.length - lastPlacedS));
+    const endGap = Math.max(0, segment.length - lastPlacedS);
+    this.endDeliveryGapBySegment.set(segment.id, endGap);
+    segment.endDeliveryGapM = endGap;
   }
 }
 
@@ -483,6 +493,10 @@ export class LayoutEngine {
     this.segmentOccupationGrid.clear();
     this.bakeSpinesScratch.length = 0;
     this.rampSpinesScratch.length = 0;
+  }
+
+  seedSegmentEndDeliveryGap(segmentId: number, gapM: number): void {
+    this.pacing.seedSegmentEndDeliveryGap(segmentId, gapM);
   }
 
   pruneSegment(segmentId: number): void {

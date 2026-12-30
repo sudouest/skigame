@@ -303,6 +303,10 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly patches: readonly SurfacePatch[];
   readonly crestBrows: readonly number[];
   maxDoublePresentPoints = 0;
+  /** Delivery gap inherited from `prevSegmentId` when `LayoutEngine` planned delivery zones. */
+  prevEndDeliveryGapM = 35;
+  /** Trailing delivery gap from the last placed Delivery Zone to `this.length`, or `null` if unplanned. */
+  endDeliveryGapM: number | null = null;
   zoneBlueprint: SegmentZoneBlueprint | null = null;
   tensionEnvelope: SegmentTensionEnvelope | null = null;
   appliedSetpieces: readonly PlannedMicroSetpiece[] = [];

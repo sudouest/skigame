@@ -18,6 +18,10 @@ export const MACRO_SPINE_QUERY_PAD_M = 410;
 
 export type TrailSlotRole = 'prev' | 'curr' | 'nextLeft' | 'nextCenter' | 'nextRight';
 
+export type GameMode = 'campaign' | 'endless' | 'sunset';
+export type TrailForkMode = 'normal' | 'lock' | 'tour';
+export type TrailBranchSlot = 'left' | 'center' | 'right';
+
 export interface ChunkRangeOut {
   startS: number;
   endS: number;

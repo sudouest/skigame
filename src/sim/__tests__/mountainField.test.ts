@@ -397,7 +397,7 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     expect(boundedSpines.length).toBeGreaterThan(0);
     expect(boundedSpines.length).toBeLessThan(trailWin.elevationSpines.length);
 
-    // Advance many segments and verify ghostSpines stays strictly bounded <= 28 and old ghosts prune > 600m
+    // Advance many segments and verify ghostSpines stays strictly bounded <= 44 and old ghosts prune > 960m
     for (let step = 0; step < 35; step++) {
       const next = step % 2 === 0 ? trailWin.nextLeft! : (trailWin.nextRight ?? trailWin.nextLeft!);
       next.sampleSpineFrame(45, frame);
@@ -408,6 +408,8 @@ describe('TrailSpine, Horizon/Ghost Buffers, and MountainField', () => {
     expect(trailWin.ghostSpines.length).toBeLessThanOrEqual(MAX_GHOST_SPINES);
 
     // Every remaining ghost spine must be within GHOST_SPINE_PRUNE_DISTANCE_M (960m) AABB distance
+    // relative to the deterministic prune anchor on `curr`
+    trailWin.curr.sampleSpineFrame(Math.min(40, trailWin.curr.length * 0.35), frame);
     expect(GHOST_SPINE_PRUNE_DISTANCE_M).toBe(960);
     expect(MAX_GHOST_SPINES).toBe(44);
     expect(trailWin.horizon2Spines).toHaveLength(8);

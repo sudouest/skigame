@@ -71,6 +71,15 @@ Each `CampaignLevelDef` configures a `CampaignTreeConfig` passed into `TrailWind
 
 `TrailWindow` keeps active gameplay bounded (`prev`, `curr`, and outgoing branches) while delegating Tier-1, Tier-2, and Goal-Stage 3-way geometry lookahead to `TrailLookaheadTree` (an N-ary tree with pooled `LookaheadBranchSlots`). Once the skier crosses ~40 m (`DEFAULT_FORK_PRUNE_DISTANCE_M`, capped at 35% of branch length) into a chosen branch, pruned segments and unchosen Tier-1 lookahead spines retire into `ghostSpines` (up to `44` retained within `960 m`) so distant terrain never pops.
 
+### Deterministic Replay & `RunCheckpoint` Foundation (`src/sim/runCheckpoint.ts`)
+
+To support compact cross-quit checkpoints at **Chapter Start, Endless Start, Forks, and Goal Stage** (stationary push-off on resume, zero entity/bear/physics delta serialization):
+
+- **Pure branch-driven topology:** `TrailWindow.promoteBranch()` always prunes `ghostSpines` from `chosen.sampleSpineFrame(pruneThreshold)` rather than live `(skierPosX, skierPosZ)`, so downstream `avoidSpines` repulsion and `nextSegmentId` allocation depend strictly on `(rootRecipe, branchSteps[])`.
+- **Geometry-only replay:** `TrailWindow.reset(..., { deferSegmentCreation: true })` + `replayBranchSteps(steps)` advances spine topology without firing `onSegmentCreated` or `MountainField` rebuilds; `finalizeDeferredReset()` then rebuilds `elevationSpines` once at the final origin-rebased coordinates and bakes `[prev, curr, next*]`.
+- **Delivery-gap continuity:** `TrailSegment` records `prevEndDeliveryGapM` / `endDeliveryGapM` and `LayoutEngine.seedSegmentEndDeliveryGap()` / `PacingDirector.seedSegmentEndDeliveryGap()` seeds `prev.prevSegmentId` before deferred baking so delivery cadence stays bit-identical while keeping `PacingDirector` / `LayoutEngine`'s existing `this.rng.fork(...)` layout streams untouched.
+- **Zero-alloc latching & atomic restore:** `SkiSimulation` latches durable state into a pre-allocated `MutableRunCheckpoint` buffer on milestone events (`chapter_start`, `endless_start`, `fork`, `goal_stage` at rest) and exposes `getCheckpointSequence()`, `getLatestCheckpoint()`, and `restoreFromCheckpoint(cp)` (strict `validateRunCheckpoint()` + dry-run replay check via `skipInitialReset` before mutating live state). `src/sim/terrainContracts.ts` owns shared `GameMode`, `TrailForkMode`, and `TrailBranchSlot` types to keep imports acyclic, and `src/sim/contracts.ts` re-exports the public checkpoint API.
+
 ---
 
 ## 6. Related Documentation

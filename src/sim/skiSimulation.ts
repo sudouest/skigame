@@ -4,6 +4,8 @@ import { normalizeSeedUint } from '../core/rng';
 import {
   CAMPAIGN_LEVEL_COUNT,
   CHAPTER_START_GATE_S,
+  getCampaignLevelDef,
+  GOAL_STOP_TARGET_S,
   LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
   resolveCampaignClockLimitSec,
@@ -32,13 +34,20 @@ import {
 import type { CameraFramingTuning } from '../content/visibilityTuning';
 import { AirliftController, type MutableAirliftState } from './airliftController';
 import { CameraRig } from './cameraRig';
-import { CampaignController, type LevelStartSnapshot } from './campaignController';
+import {
+  buildCampaignTreeConfig,
+  CampaignController,
+  deriveCampaignLevelSeed,
+  type LevelStartSnapshot,
+} from './campaignController';
 import { CollisionSystem, resolveWipeoutDurationSec } from './collisionSystem';
 import {
   createInactiveAirliftState,
   createMutablePlayerIntent,
+  createSpineFrameOut,
   createSurfaceSample,
   SceneryCellStore,
+  validateRunCheckpoint,
   type CampaignTreeConfig,
   type CameraPose,
   type DebugDrawView,
@@ -49,12 +58,20 @@ import {
   type PushOffContext,
   type PushOffState,
   type ReadonlySimState,
+  type RunCheckpoint,
+  type RunCheckpointKind,
   type SceneryFieldView,
   type SimEventMap,
   type SurfaceSample,
   type TerrainFieldView,
+  type TrailBranchSlot,
   type TrailWindowView,
 } from './contracts';
+import {
+  cloneRunCheckpoint,
+  copyRunCheckpointToMutable,
+  createMutableRunCheckpoint,
+} from './runCheckpoint';
 import { CreatureSystem } from './creatureSystem';
 import { isPointAtCrevasseCutout } from './crevasseFissure';
 import { DaylightClockController } from './daylightClockController';
@@ -271,6 +288,28 @@ export class SkiSimulation {
   private chapterStartGateSegId = -1;
   private chapterStartGateBannerKind: 'next' | 'replay' | 'restart' = 'next';
   private goalPushedOff = false;
+  private readonly rootWorldRecipe: {
+    runSeed: number | string;
+    rootStartStageId: string;
+    rootGameMode: GameMode;
+    rootCampaignLevel: number;
+    rootAttemptNumber: number;
+    rootStartWithLevelEntry: boolean;
+    rootProgressiveDifficulty: boolean;
+  } = {
+    runSeed: 1337,
+    rootStartStageId: DEFAULT_STAGE_ID,
+    rootGameMode: 'endless',
+    rootCampaignLevel: 0,
+    rootAttemptNumber: 0,
+    rootStartWithLevelEntry: false,
+    rootProgressiveDifficulty: false,
+  };
+  private readonly latestCheckpoint = createMutableRunCheckpoint(MAX_CARRY_CAPACITY);
+  private hasCheckpoint = false;
+  private checkpointSequence = 0;
+  private goalStageCheckpointLatched = false;
+  private readonly checkpointFrameScratch = createSpineFrameOut();
   private readonly mutablePushOffState: {
     ready: boolean;
     context: PushOffContext;
@@ -693,6 +732,267 @@ export class SkiSimulation {
 
   getProgressiveDifficulty(): boolean {
     return this.progressiveDifficulty;
+  }
+
+  getCheckpointSequence(): number {
+    return this.checkpointSequence;
+  }
+
+  getLatestCheckpoint(): RunCheckpoint | null {
+    return this.hasCheckpoint ? cloneRunCheckpoint(this.latestCheckpoint) : null;
+  }
+
+  /**
+   * Restores the simulation to a previously latched Chapter Start, Endless Start, Fork,
+   * or Goal Stage checkpoint. Validates schema and dry-runs branch replay atomically before
+   * mutating live state, leaving the skier stationary awaiting push-off.
+   */
+  restoreFromCheckpoint(input: RunCheckpoint): boolean {
+    if (this.disposed) return false;
+    const cp = validateRunCheckpoint(input);
+    if (!cp) return false;
+
+    const rootLevelDef =
+      cp.world.rootGameMode === 'campaign'
+        ? getCampaignLevelDef(cp.world.rootCampaignLevel)
+        : undefined;
+    if (cp.world.rootGameMode === 'campaign' && !rootLevelDef) {
+      return false;
+    }
+    const rootCampaignTree = rootLevelDef ? buildCampaignTreeConfig(rootLevelDef) : null;
+
+    // Atomic dry-run replay check before mutating live simulation state
+    const probeWin = new TrailWindow(
+      cp.world.runSeed,
+      cp.world.rootStartStageId,
+      undefined,
+      undefined,
+      cp.world.rootProgressiveDifficulty,
+      this.gameplayTuning.progressiveDifficulty,
+      cp.world.forkMode,
+      rootCampaignTree,
+      cp.world.pacingMode,
+      true,
+    );
+    probeWin.reset(cp.world.runSeed, cp.world.rootStartStageId, {
+      forkMode: cp.world.forkMode,
+      progressiveDifficulty: cp.world.rootProgressiveDifficulty,
+      campaignTree: rootCampaignTree,
+      startWithLevelEntry: cp.world.rootStartWithLevelEntry,
+      terrainExperiment: null,
+      pacingMode: cp.world.pacingMode,
+      deferSegmentCreation: true,
+    });
+    if (!probeWin.replayBranchSteps(cp.world.branchSteps)) {
+      return false;
+    }
+    if (cp.kind === 'goal_stage' && !probeWin.curr.isGoalStage) {
+      return false;
+    }
+    if (cp.kind !== 'goal_stage' && probeWin.curr.isGoalStage) {
+      return false;
+    }
+    if (cp.campaign.active !== (probeWin.curr.branchCampaignTree !== null)) {
+      return false;
+    }
+    if (
+      cp.campaign.active &&
+      probeWin.curr.branchCampaignTree !== null &&
+      probeWin.curr.branchCampaignTree.levelNumber !== cp.campaign.levelNumber
+    ) {
+      return false;
+    }
+    if (
+      cp.kind === 'chapter_start' &&
+      cp.world.branchSteps.length > 0 &&
+      (!probeWin.curr.isLevelEntry || probeWin.curr.goalBranchChoice === null)
+    ) {
+      return false;
+    }
+    if (
+      cp.kind === 'endless_start' &&
+      probeWin.curr.branchCampaignTree !== null
+    ) {
+      return false;
+    }
+
+    this.levelTransition.cancel(this.campaignController);
+    this.qaLockedSunsetProgress = null;
+    this.baseSeed = cp.world.baseSeed;
+    this.seed = cp.campaign.active
+      ? deriveCampaignLevelSeed(cp.world.baseSeed, cp.campaign.levelNumber, cp.campaign.attemptNumber)
+      : cp.campaign.endlessUnlockedFromFinale
+        ? deriveCampaignLevelSeed(cp.world.baseSeed, CAMPAIGN_LEVEL_COUNT + 1, 1)
+        : cp.world.runSeed;
+    this.startStageId = cp.world.rootStartStageId;
+    this.forkMode = cp.world.forkMode;
+    this.setPacingMode(cp.world.pacingMode);
+    this.progressiveDifficulty =
+      cp.gameMode === 'campaign' ? false : probeWin.isProgressiveDifficulty;
+    this.state.gameMode = cp.gameMode;
+    this.state.activeWeather.blizzardEnabled = cp.blizzardEnabled;
+
+    this.pools.clear();
+    this.sceneryStore.clearAll();
+    this.collisionSystem.resetForWorld(this.seed);
+    this.physics.reset();
+    this.contactSolver.reset();
+    this.layoutEngine.reset(cp.world.runSeed, cp.world.pacingMode);
+    this.airliftController.resetAll();
+
+    this.state.worldGeneration += 1;
+    this.state.tickCount = cp.tickCount;
+    this.state.elapsedSec = cp.elapsedSec;
+    this.state.distanceM = cp.distanceM;
+    this.state.paused = false;
+    this.state.gameOver = false;
+    this.state.skierState = 'skiing';
+    this.state.wipeoutTimerSec = 0;
+    this.state.invulnerableTimerSec = 0;
+    this.setSkier(cp.skierId);
+    this.state.score = cp.score;
+    this.state.deliveredTotal = cp.deliveredTotal;
+    this.state.goldenPickupsTotal = cp.goldenPickupsTotal;
+    this.state.goldenGlowRemainingSec = cp.goldenGlowRemainingSec;
+    this.state.goldenGlowDurationSec = this.gameplayTuning.goldenGlow.durationSec;
+    this.state.speedBoostRemainingSec = 0;
+    this.state.speedBoostIntensity = 0;
+
+    this.state.rebase.rebaseCount = 0;
+    this.state.rebase.offsetX = 0;
+    this.state.rebase.offsetY = 0;
+    this.state.rebase.offsetZ = 0;
+    this.state.rebase.lastDeltaX = 0;
+    this.state.rebase.lastDeltaY = 0;
+    this.state.rebase.lastDeltaZ = 0;
+    this.mountainField.setWorldSeed(normalizeSeedUint(cp.world.runSeed));
+    this.mountainField.setOriginOffset(0, 0, 0);
+
+    this.trailWindow.reset(cp.world.runSeed, cp.world.rootStartStageId, {
+      forkMode: cp.world.forkMode,
+      progressiveDifficulty: cp.world.rootProgressiveDifficulty,
+      campaignTree: rootCampaignTree,
+      startWithLevelEntry: cp.world.rootStartWithLevelEntry,
+      terrainExperiment: null,
+      pacingMode: cp.world.pacingMode,
+      deferSegmentCreation: true,
+    });
+    this.trailWindow.replayBranchSteps(cp.world.branchSteps);
+
+    const curr = this.trailWindow.curr;
+    const isGoalStage = cp.kind === 'goal_stage' && curr.isGoalStage;
+    const spawnS = isGoalStage
+      ? Math.min(GOAL_STOP_TARGET_S, curr.length - 10)
+      : cp.world.branchSteps.length > 0
+        ? 6
+        : 0;
+    const spawnX = isGoalStage ? 0 : spawnS > 0 ? curr.sampleSafeX(spawnS) : 0;
+
+    const f = this.checkpointFrameScratch;
+    curr.sampleSpineFrame(spawnS, f);
+    const absX = f.posX + spawnX * f.rightX;
+    const absY = f.posY + spawnX * f.rightY;
+    const absZ = f.posZ + spawnX * f.rightZ;
+    if (absX !== 0 || absY !== 0 || absZ !== 0) {
+      this.trailWindow.rebaseOrigin(absX, absY, absZ);
+      this.state.rebase.offsetX = absX;
+      this.state.rebase.offsetY = absY;
+      this.state.rebase.offsetZ = absZ;
+      // Parameter order on MountainField.setOriginOffset is (ox, oz, oy)
+      this.mountainField.setOriginOffset(absX, absZ, absY);
+    }
+
+    if (
+      this.trailWindow.prev &&
+      this.trailWindow.prev.prevSegmentId !== null &&
+      cp.world.prevParentEndDeliveryGapM !== null
+    ) {
+      this.layoutEngine.seedSegmentEndDeliveryGap(
+        this.trailWindow.prev.prevSegmentId,
+        cp.world.prevParentEndDeliveryGapM,
+      );
+    }
+
+    this.trailWindow.finalizeDeferredReset();
+    this.rebuildSpatialGrids();
+
+    this.campaignController.restoreFromCheckpoint(cp.world.baseSeed, cp.campaign);
+    this.campaignController.syncTotals(cp.score, cp.deliveredTotal, cp.goldenPickupsTotal);
+    if (
+      cp.gameMode === 'campaign' &&
+      cp.campaign.active &&
+      !isGoalStage &&
+      !curr.isGoalStage
+    ) {
+      this.campaignController.recordTraversedSegmentMaxScore(
+        curr.id,
+        curr.maxDoublePresentPoints,
+      );
+    }
+    if (this.campaignController.state.active) {
+      this.campaignController.state.currentDepth = isGoalStage
+        ? this.campaignController.state.treeDepth + 1
+        : Math.max(1, curr.treeDepth);
+    }
+
+    const carriedLen = Math.min(cp.carriedPresents.length, this.state.maxCarryCapacity);
+    this.state.carriedCount = carriedLen;
+    for (let i = 0; i < MAX_CARRY_CAPACITY; i++) {
+      if (i < carriedLen) {
+        const p = cp.carriedPresents[i]!;
+        this.state.carriedPresentDefIds[i] = p.defId;
+        this.state.carriedPresentPoints[i] = p.points;
+        this.state.carriedPresentTimeSec[i] = p.timeSec;
+        this.state.carriedPresentGlowing[i] = p.glowing ? 1 : 0;
+      } else {
+        this.state.carriedPresentDefIds[i] = '';
+        this.state.carriedPresentPoints[i] = 0;
+        this.state.carriedPresentTimeSec[i] = 0;
+        this.state.carriedPresentGlowing[i] = 0;
+      }
+    }
+    this.collisionSystem.recomputePendingTotals();
+
+    this.daylightClock.restoreFromCheckpoint(this.state, cp, !isGoalStage, isGoalStage);
+
+    this.awaitingStartPushOff = !isGoalStage;
+    this.physicsStepCtx.inGoalStage = isGoalStage;
+    this.physics.setGoalAtRest(isGoalStage);
+    this.goalPushedOff = false;
+    this.goalStageCheckpointLatched = isGoalStage;
+    this.levelTransition.resetGoalSegmentLatch();
+
+    this.chapterStartGatePending =
+      cp.kind === 'chapter_start' &&
+      curr.isLevelEntry &&
+      curr.goalBranchChoice === null &&
+      curr.branchCampaignTree !== null;
+    this.chapterStartGateSegId = this.chapterStartGatePending ? curr.id : -1;
+    this.chapterStartGateBannerKind = 'next';
+
+    this.placeSkierAtLocalOrigin(true, spawnS);
+
+    this.rootWorldRecipe.runSeed = cp.world.runSeed;
+    this.rootWorldRecipe.rootStartStageId = cp.world.rootStartStageId;
+    this.rootWorldRecipe.rootGameMode = cp.world.rootGameMode;
+    this.rootWorldRecipe.rootCampaignLevel = cp.world.rootCampaignLevel;
+    this.rootWorldRecipe.rootAttemptNumber = cp.world.rootAttemptNumber;
+    this.rootWorldRecipe.rootStartWithLevelEntry = cp.world.rootStartWithLevelEntry;
+    this.rootWorldRecipe.rootProgressiveDifficulty = cp.world.rootProgressiveDifficulty;
+
+    copyRunCheckpointToMutable(cp, this.latestCheckpoint);
+    this.latestCheckpoint.carriedCount = carriedLen;
+    for (let i = carriedLen; i < this.latestCheckpoint.carriedPresents.length; i++) {
+      const slot = this.latestCheckpoint.carriedPresents[i]!;
+      slot.defId = '';
+      slot.points = 0;
+      slot.timeSec = 0;
+      slot.glowing = false;
+    }
+    this.hasCheckpoint = true;
+    this.checkpointSequence = Math.max(this.checkpointSequence + 1, cp.sequence);
+    this.latestCheckpoint.sequence = this.checkpointSequence;
+    return true;
   }
 
   /**
@@ -1347,6 +1647,7 @@ export class SkiSimulation {
       this.evForkEntered.newSegmentId = windowResult.forkEntered.newSegment.id;
       this.evForkEntered.newStageId = windowResult.forkEntered.newSegment.stageId;
       this.evForkEntered.previousStageId = windowResult.forkEntered.previousStageId;
+      this.latchCheckpoint('fork', windowResult.forkEntered.newSegment);
       this.eventBus.emit('FORK_ENTERED', this.evForkEntered);
     }
     if (windowResult.prunedIds.length > 0) {
@@ -1440,6 +1741,17 @@ export class SkiSimulation {
         this.state.deliveredTotal,
         this.state.goldenPickupsTotal,
       );
+      if (
+        this.state.gameMode === 'campaign' &&
+        this.campaignController.state.active &&
+        this.campaignController.state.inGoalStage &&
+        !this.goalStageCheckpointLatched &&
+        activeSeg?.isGoalStage &&
+        this.physics.isGoalAtRest()
+      ) {
+        this.goalStageCheckpointLatched = true;
+        this.latchCheckpoint('goal_stage', activeSeg);
+      }
     }
 
     return activeSeg;
@@ -1557,8 +1869,40 @@ export class SkiSimulation {
     }
     this.rebuildSpatialGrids();
 
+    this.rootWorldRecipe.runSeed = params.runSeed;
+    this.rootWorldRecipe.rootStartStageId = params.startStageId;
+    this.rootWorldRecipe.rootGameMode = params.gameMode;
+    this.rootWorldRecipe.rootCampaignLevel = params.campaignTree?.levelNumber ?? 0;
+    this.rootWorldRecipe.rootAttemptNumber = params.campaignTree
+      ? this.campaignController.state.attemptNumber
+      : 0;
+    this.rootWorldRecipe.rootStartWithLevelEntry = Boolean(
+      params.startWithLevelEntry ?? params.campaignTree !== null,
+    );
+    this.rootWorldRecipe.rootProgressiveDifficulty = params.progressiveDifficulty;
+    this.goalStageCheckpointLatched = false;
+
+    this.placeSkierAtLocalOrigin(startStationary, 0);
+
+    if (params.terrainExperiment == null) {
+      this.latchCheckpoint(
+        params.gameMode === 'campaign' ? 'chapter_start' : 'endless_start',
+        this.trailWindow.curr,
+      );
+    } else {
+      this.hasCheckpoint = false;
+    }
+  }
+
+  private placeSkierAtLocalOrigin(startStationary: boolean, hintS = 0): void {
     // Place skier cleanly on start of segment 1
-    this.surfaceSampler.sampleSurface(0, 0, this.trailWindow.curr.id, 0, this.state.surfaceSample);
+    this.surfaceSampler.sampleSurface(
+      0,
+      0,
+      this.trailWindow.curr.id,
+      hintS,
+      this.state.surfaceSample,
+    );
     const curr = this.state.currSkier;
     curr.posX = 0;
     curr.posY = this.state.surfaceSample.groundY;
@@ -1619,6 +1963,112 @@ export class SkiSimulation {
     );
     this.debugDrawBuffer.update(this.trailWindow, this.pools, curr, this.state.surfaceSample);
     this.syncPushOffState();
+  }
+
+  /**
+   * Captures durable checkpoint state into the pre-allocated `latestCheckpoint` latch buffer
+   * with zero heap allocations so `step()` stays allocation-free.
+   */
+  private latchCheckpoint(kind: RunCheckpointKind, anchorSeg: TrailSegment): void {
+    const tw = this.trailWindow;
+    let pendingStep: TrailBranchSlot | null = null;
+    if (anchorSeg.id === tw.curr.id) {
+      pendingStep = null;
+    } else if (tw.nextLeft !== null && anchorSeg.id === tw.nextLeft.id) {
+      pendingStep = 'left';
+    } else if (tw.nextCenter !== null && anchorSeg.id === tw.nextCenter.id) {
+      pendingStep = 'center';
+    } else if (tw.nextRight !== null && anchorSeg.id === tw.nextRight.id) {
+      pendingStep = 'right';
+    } else {
+      return;
+    }
+
+    const cp = this.latestCheckpoint;
+    cp.kind = kind;
+    this.checkpointSequence += 1;
+    cp.sequence = this.checkpointSequence;
+
+    cp.world.baseSeed = this.baseSeed;
+    cp.world.runSeed = this.rootWorldRecipe.runSeed;
+    cp.world.rootStartStageId = this.rootWorldRecipe.rootStartStageId;
+    cp.world.rootGameMode = this.rootWorldRecipe.rootGameMode;
+    cp.world.rootCampaignLevel = this.rootWorldRecipe.rootCampaignLevel;
+    cp.world.rootAttemptNumber = this.rootWorldRecipe.rootAttemptNumber;
+    cp.world.rootStartWithLevelEntry = this.rootWorldRecipe.rootStartWithLevelEntry;
+    cp.world.rootProgressiveDifficulty = this.rootWorldRecipe.rootProgressiveDifficulty;
+    cp.world.forkMode = this.forkMode;
+    cp.world.pacingMode = this.pacingMode;
+
+    const committed = tw.getCommittedBranchSteps();
+    cp.world.branchSteps.length = 0;
+    for (let i = 0; i < committed.length; i++) {
+      cp.world.branchSteps.push(committed[i]!);
+    }
+    if (pendingStep !== null) {
+      cp.world.branchSteps.push(pendingStep);
+    }
+
+    const futurePrev = pendingStep === null ? tw.prev : tw.curr;
+    cp.world.prevParentEndDeliveryGapM =
+      futurePrev !== null && futurePrev.endDeliveryGapM !== null
+        ? futurePrev.prevEndDeliveryGapM
+        : null;
+
+    cp.gameMode = this.state.gameMode;
+    cp.skierId = this.state.skierId;
+    cp.blizzardEnabled = this.state.activeWeather.blizzardEnabled;
+    cp.tickCount = this.state.tickCount;
+    cp.elapsedSec = this.state.elapsedSec;
+    cp.distanceM = this.state.distanceM;
+    cp.score = this.state.score;
+    cp.deliveredTotal = this.state.deliveredTotal;
+    cp.goldenPickupsTotal = this.state.goldenPickupsTotal;
+    cp.goldenGlowRemainingSec = this.state.goldenGlowRemainingSec;
+
+    const carriedLen = Math.min(this.state.carriedCount, cp.carriedPresents.length);
+    cp.carriedCount = carriedLen;
+    for (let i = 0; i < cp.carriedPresents.length; i++) {
+      const slot = cp.carriedPresents[i]!;
+      if (i < carriedLen) {
+        slot.defId = this.state.carriedPresentDefIds[i]!;
+        slot.points = this.state.carriedPresentPoints[i]!;
+        slot.timeSec = this.state.carriedPresentTimeSec[i]!;
+        slot.glowing = this.state.carriedPresentGlowing[i] !== 0;
+      } else {
+        slot.defId = '';
+        slot.points = 0;
+        slot.timeSec = 0;
+        slot.glowing = false;
+      }
+    }
+
+    cp.clockEnabled = this.state.clockEnabled;
+    cp.timeRemainingSec = this.state.timeRemainingSec;
+    cp.maxTimeSec = this.state.maxTimeSec;
+    cp.sunsetProgress = this.state.sunsetProgress;
+    cp.endlessDayCycleSec = this.daylightClock.getEndlessDayCycleSec();
+
+    const cState = this.campaignController.state;
+    const cSnap = this.campaignController.getSnapshot();
+    cp.campaign.active = cState.active;
+    cp.campaign.levelNumber = cState.levelNumber;
+    cp.campaign.attemptNumber = cState.attemptNumber;
+    cp.campaign.inGoalStage = cState.inGoalStage;
+    cp.campaign.campaignCompleted = cState.campaignCompleted;
+    cp.campaign.endlessUnlockedFromFinale = cState.endlessUnlockedFromFinale;
+    cp.campaign.snapshotScore = cSnap.score;
+    cp.campaign.snapshotDeliveredTotal = cSnap.deliveredTotal;
+    cp.campaign.snapshotGoldenPickupsTotal = cSnap.goldenPickupsTotal;
+    cp.campaign.levelMaxScore = cState.levelMaxScore;
+    this.campaignController.copyCountedMaxScoreSegmentIdsTo(cp.campaign.countedMaxScoreSegmentIds);
+    cp.campaign.levelDistanceM = cState.levelDistanceM;
+    cp.campaign.levelElapsedSec = cState.levelElapsedSec;
+    cp.campaign.goalStageElapsedSec = cState.goalStageElapsedSec;
+    cp.campaign.goalStageSeed = cState.goalStageSeed;
+    cp.campaign.goalTimeRemainingSec = cState.goalTimeRemainingSec;
+
+    this.hasCheckpoint = true;
   }
 
   private syncPushOffState(): void {
@@ -1736,6 +2186,13 @@ export class SkiSimulation {
 
     this.daylightClock.beginDawnSweep(this.state.sunsetProgress);
     this.levelTransition.beginArrivalBanner(choice, transition, this.campaignController);
+    this.goalStageCheckpointLatched = false;
+    this.latchCheckpoint(
+      transition.kind === 'enter_endless' ? 'endless_start' : 'chapter_start',
+      entrySeg ?? this.trailWindow.curr,
+    );
+    // Seamless Goal Stage exits begin a fresh dawn sweep; restore directly into morning daylight.
+    this.latestCheckpoint.sunsetProgress = 0;
   }
 
   private isCrevasseChapterReplayEligible(wx: number, wz: number): boolean {
