@@ -609,7 +609,7 @@ export class StorybookOverlayView {
         HELP_MISSION_URL,
         'Courier delivering gifts past a slalom gate to village children',
         '<p><strong>Deliver Gifts:</strong> Carve through glowing delivery zones to toss parcels to waiting children and restore daylight.</p>' +
-          '<p><strong>Slalom Gates:</strong> Ski through gates for a 6s Golden Glow (2× points)!</p>',
+          '<p><strong>Slalom Gates:</strong> Ski through blue gates for 2× Golden Glow, or crimson gates on harder trails for 3×! Passing a gate replaces your active boost.</p>',
       ),
       makeArtPanel(
         'Beware the Slopes!',

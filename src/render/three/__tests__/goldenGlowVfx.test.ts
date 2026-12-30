@@ -10,6 +10,7 @@ import { SkiTrackPool } from '../../../sim/entityPools';
 import { SkiSimulation } from '../../../sim/skiSimulation';
 import {
   drawGoldenGlow2xBadge,
+  drawGoldenGlow3xBadge,
   GOLDEN_GLOW_SHOCKWAVE_DURATION_SEC,
   GoldenGlowShockwaveVfx,
 } from '../goldenGlowShockwaveVfx';
@@ -232,6 +233,48 @@ describe('GoldenGlowShockwaveVfx & Golden SkiTracks VFX', () => {
     expect(fillCalls).toHaveLength(1);
     expect(strokeCalls.every((c) => c[0] === '2x')).toBe(true);
     expect(fillCalls[0]?.[0]).toBe('2x');
+
+    strokeCalls.length = 0;
+    fillCalls.length = 0;
+    drawGoldenGlow3xBadge(ctx);
+    expect(saveDepth).toBe(0);
+    expect(strokeCalls).toHaveLength(2);
+    expect(fillCalls).toHaveLength(1);
+    expect(strokeCalls.every((c) => c[0] === '3x')).toBe(true);
+    expect(fillCalls[0]?.[0]).toBe('3x');
+  });
+
+  it('switches shockwave label cleanly between 2x and 3x callouts with zero GPU leaks', () => {
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, 1.5, 0.25, 500);
+    const vfx = new GoldenGlowShockwaveVfx(gfx);
+    scene.add(vfx.rootGroup);
+
+    vfx.trigger(3);
+    expect(vfx.label3xMesh.visible).toBe(true);
+    expect(vfx.labelMesh.visible).toBe(false);
+    vfx.sync(0, 0, -20, 1.0, camera, 0.08);
+    expect(vfx.label3xMesh.visible).toBe(true);
+    expect(vfx.labelMesh.visible).toBe(false);
+
+    // Immediate downgrade from 3x -> 2x switches callout on screen right away
+    vfx.trigger(2);
+    expect(vfx.labelMesh.visible).toBe(true);
+    expect(vfx.label3xMesh.visible).toBe(false);
+    vfx.sync(0, 0, -20, 1.0, camera, 0.08);
+    expect(vfx.labelMesh.visible).toBe(true);
+    expect(vfx.label3xMesh.visible).toBe(false);
+
+    scene.remove(vfx.rootGroup);
+    vfx.dispose();
+    tracker.disposeAll();
+    expect(tracker.checkLeaks(0, true, scene).totalLeaks).toBe(0);
+    const stats = tracker.getStats();
+    expect(stats.activeTextures + stats.cachedTextures).toBe(0);
+    expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
+    expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
   });
 
   it('activates shockwave on GOLDEN_GLOW_ACTIVATED inside ThreeRenderer, resets cleanly, and leaks 0 GPU resources', () => {

@@ -78,6 +78,7 @@ import {
   computeSlalomWindStrength,
   createCopingMarkerModelAsset,
   createSlalomGateAssets,
+  createTripleSlalomGateAssets,
   SLALOM_POLE_OUTWARD_LEAN_RAD,
   type CopingMarkerModelAsset,
   type SlalomGateAssets,
@@ -430,6 +431,8 @@ export class InstancePools {
   };
   private readonly slalomAssets: SlalomGateAssets;
   private readonly slalomPole: SlalomPolePoolPair;
+  private readonly slalomAssets3x: SlalomGateAssets;
+  private readonly slalomPole3x: SlalomPolePoolPair;
   private readonly copingMarkerAssets: CopingMarkerModelAsset;
   private readonly copingMarkerPole: SlalomPolePoolPair;
 
@@ -470,6 +473,7 @@ export class InstancePools {
   private lastSlalomCount = -1;
   private lastSlalomChecksum = NaN;
   private slalomBendDirty = false;
+  private slalom3xBendDirty = false;
 
   private readonly packStaticSceneryVisitor = (
     ox: number,
@@ -737,6 +741,35 @@ export class InstancePools {
       phaseAttr,
       bendArray,
       bendAttr,
+      capacity: maxSlalomPoles,
+      count: 0,
+    };
+
+    this.slalomAssets3x = createTripleSlalomGateAssets(gfx, materials, outlineMat);
+    const phase3xArray = new Float32Array(maxSlalomPoles * 2);
+    const phase3xAttr = new THREE.InstancedBufferAttribute(phase3xArray, 2);
+    const bend3xArray = new Float32Array(maxSlalomPoles * 2);
+    const bend3xAttr = new THREE.InstancedBufferAttribute(bend3xArray, 2);
+    bend3xAttr.setUsage(THREE.DynamicDrawUsage);
+    const slalom3xInstGeo = createInstancedGeometryWithAttrs(
+      gfx, this.slalomAssets3x.poleGeo, 'SlalomPole3xPool_InstGeo',
+      [['aFlagPhase', phase3xAttr], ['aPoleBend', bend3xAttr]],
+      ['position', 'normal', 'uv', 'aSmoothNormal', 'aFlagWave', 'aPoleFlex'],
+    );
+    const [slalom3xBody, slalom3xOutline] = makeOutlinedPair(
+      slalom3xInstGeo, maxSlalomPoles, 'SlalomPole3xPool', this.slalomAssets3x.toonMaterial,
+      slalom3xInstGeo, this.slalomAssets3x.outlineMaterial,
+    );
+    slalom3xBody.customDepthMaterial = this.slalomAssets3x.depthMaterial;
+    gfx.syncCustomMaterials(slalom3xBody);
+
+    this.slalomPole3x = {
+      body: slalom3xBody,
+      outline: slalom3xOutline,
+      phaseArray: phase3xArray,
+      phaseAttr: phase3xAttr,
+      bendArray: bend3xArray,
+      bendAttr: bend3xAttr,
       capacity: maxSlalomPoles,
       count: 0,
     };
@@ -1101,6 +1134,8 @@ export class InstancePools {
     }
     this.slalomAssets.uFlagWindPhase.value = this.slalomWindPhaseRad;
     this.slalomAssets.uFlagWindStrength.value = this.slalomWindStrength;
+    this.slalomAssets3x.uFlagWindPhase.value = this.slalomWindPhaseRad;
+    this.slalomAssets3x.uFlagWindStrength.value = this.slalomWindStrength;
     this.copingMarkerAssets.uFlagWindPhase.value = this.slalomWindPhaseRad;
     this.copingMarkerAssets.uFlagWindStrength.value = this.slalomWindStrength;
 
@@ -1527,6 +1562,7 @@ export class InstancePools {
         slalomGates.halfWidth[i]! * (1.91 * k) +
         (slalomGates.tiltRad[i] ?? 0) * (3.17 * k) +
         slalomGates.markerStyle[i]! * (11.3 * k) +
+        (slalomGates.pointMultiplier[i] ?? 2) * (13.7 * k) +
         slalomGates.passed[i]! * (17.3 * k) +
         (slalomGates.segmentIds[i] ?? 0) * (2.51 * k);
     }
@@ -1542,8 +1578,10 @@ export class InstancePools {
       this.lastSlalomChecksum = slalomChecksum;
 
       const slalomPool = this.slalomPole;
+      const slalomPool3x = this.slalomPole3x;
       const copingPool = this.copingMarkerPole;
       slalomPool.count = 0;
+      slalomPool3x.count = 0;
       copingPool.count = 0;
       for (let i = 0; i < gateLimit; i++) {
         const gx = slalomGates.posX[i]!;
@@ -1557,7 +1595,8 @@ export class InstancePools {
         const leftRoll = hasTilt ? tiltRad - SLALOM_POLE_OUTWARD_LEAN_RAD : 0;
         const rightRoll = hasTilt ? -tiltRad - SLALOM_POLE_OUTWARD_LEAN_RAD : 0;
         const isCopingMarker = slalomGates.markerStyle[i] === 1;
-        const pool = isCopingMarker ? copingPool : slalomPool;
+        const isTripleGate = !isCopingMarker && (slalomGates.pointMultiplier[i] ?? 2) >= 2.5;
+        const pool = isCopingMarker ? copingPool : isTripleGate ? slalomPool3x : slalomPool;
         const rightX = Math.cos(yaw);
         const rightZ = -Math.sin(yaw);
 
@@ -1605,40 +1644,63 @@ export class InstancePools {
         }
       }
       commitBannerPolePool(slalomPool);
+      commitBannerPolePool(slalomPool3x);
       commitBannerPolePool(copingPool);
     }
 
-    // Update per-instance slalom pole spring-back bend attribute (left: +b, right: -b due to PI yaw)
+    // Update per-instance slalom pole spring-back bend attribute for 2x and 3x pools (left: +b, right: -b due to PI yaw)
     {
-      const pool = this.slalomPole;
-      const bends = pool.bendArray;
-      let anyBending = false;
-      let slalomDst = 0;
+      const pool2x = this.slalomPole;
+      const pool3x = this.slalomPole3x;
+      const bends2x = pool2x.bendArray;
+      const bends3x = pool3x.bendArray;
+      let anyBending2x = false;
+      let anyBending3x = false;
+      let dst2x = 0;
+      let dst3x = 0;
       for (let i = 0; i < gateLimit; i++) {
         if (slalomGates.markerStyle[i] === 1) continue;
+        const isTriple = (slalomGates.pointMultiplier[i] ?? 2) >= 2.5;
         const lbx = lerp(slalomGates.prevLeftBendX[i]!, slalomGates.leftBendX[i]!, t);
         const lbz = lerp(slalomGates.prevLeftBendZ[i]!, slalomGates.leftBendZ[i]!, t);
         const rbx = lerp(slalomGates.prevRightBendX[i]!, slalomGates.rightBendX[i]!, t);
         const rbz = lerp(slalomGates.prevRightBendZ[i]!, slalomGates.rightBendZ[i]!, t);
-        const dstL = slalomDst;
-        if (dstL < pool.capacity) {
-          bends[dstL * 2] = lbx;
-          bends[dstL * 2 + 1] = lbz;
-        }
-        const dstR = slalomDst + 1;
-        if (dstR < pool.capacity) {
-          bends[dstR * 2] = -rbx;
-          bends[dstR * 2 + 1] = -rbz;
-        }
-        slalomDst += 2;
-        if (lbx !== 0 || lbz !== 0 || rbx !== 0 || rbz !== 0) {
-          anyBending = true;
+        if (isTriple) {
+          if (dst3x < pool3x.capacity) {
+            bends3x[dst3x * 2] = lbx;
+            bends3x[dst3x * 2 + 1] = lbz;
+          }
+          if (dst3x + 1 < pool3x.capacity) {
+            bends3x[(dst3x + 1) * 2] = -rbx;
+            bends3x[(dst3x + 1) * 2 + 1] = -rbz;
+          }
+          dst3x += 2;
+          if (lbx !== 0 || lbz !== 0 || rbx !== 0 || rbz !== 0) {
+            anyBending3x = true;
+          }
+        } else {
+          if (dst2x < pool2x.capacity) {
+            bends2x[dst2x * 2] = lbx;
+            bends2x[dst2x * 2 + 1] = lbz;
+          }
+          if (dst2x + 1 < pool2x.capacity) {
+            bends2x[(dst2x + 1) * 2] = -rbx;
+            bends2x[(dst2x + 1) * 2 + 1] = -rbz;
+          }
+          dst2x += 2;
+          if (lbx !== 0 || lbz !== 0 || rbx !== 0 || rbz !== 0) {
+            anyBending2x = true;
+          }
         }
       }
-      if ((anyBending || this.slalomBendDirty || slalomRepacked) && pool.count > 0) {
-        markAttributeUploadRange(pool.bendAttr, 0, pool.count * 2);
+      if ((anyBending2x || this.slalomBendDirty || slalomRepacked) && pool2x.count > 0) {
+        markAttributeUploadRange(pool2x.bendAttr, 0, pool2x.count * 2);
       }
-      this.slalomBendDirty = anyBending;
+      if ((anyBending3x || this.slalom3xBendDirty || slalomRepacked) && pool3x.count > 0) {
+        markAttributeUploadRange(pool3x.bendAttr, 0, pool3x.count * 2);
+      }
+      this.slalomBendDirty = anyBending2x;
+      this.slalom3xBendDirty = anyBending3x;
     }
 
     // 4. Waiting / Cheering Children at DeliveryZones (shared DeliveryChildPlacementCache)

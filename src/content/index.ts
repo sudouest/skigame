@@ -11,3 +11,4 @@ export * from './visibilityTuning';
 export * from './gameplayTuning';
 export * from './cameraClearance';
 export * from './goalVillage';
+export * from './stageDifficulty';

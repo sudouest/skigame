@@ -13,8 +13,10 @@ import {
   createCopingMarkerModelAsset,
   createCopingMarkerObject,
   createSlalomGateAssets,
+  createTripleSlalomGateAssets,
   drawCopingMarkerAtlas,
   drawSlalomGateAtlas,
+  drawTripleSlalomGateAtlas,
   evalSlalomPennantBounds,
   evaluateSlalomFlagOffset,
   evaluateSlalomPoleBend,
@@ -352,13 +354,15 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
 
     const gates0 = sim.getState().entities.slalomGates;
     expect(gates0.count).toBeGreaterThan(0);
-    let scoringGateCount = 0;
+    let scoring2xCount = 0;
+    let scoring3xCount = 0;
     let copingMarkerGateCount = 0;
     for (let i = 0; i < gates0.count; i++) {
       if (gates0.markerStyle[i] === 1) copingMarkerGateCount++;
-      else scoringGateCount++;
+      else if ((gates0.pointMultiplier[i] ?? 2) >= 2.5) scoring3xCount++;
+      else scoring2xCount++;
     }
-    expect(scoringGateCount).toBeGreaterThan(0);
+    expect(scoring2xCount + scoring3xCount).toBeGreaterThan(0);
     expect(copingMarkerGateCount).toBe(0);
 
     // Start screen (paused === true, tickCount === 0): flags still flutter gently
@@ -366,10 +370,14 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
 
     const pool = renderer.scene.getObjectByName('SlalomPolePool') as THREE.InstancedMesh;
     const outlinePool = renderer.scene.getObjectByName('SlalomPolePool_Outline') as THREE.InstancedMesh;
+    const pool3x = renderer.scene.getObjectByName('SlalomPole3xPool') as THREE.InstancedMesh;
+    const outlinePool3x = renderer.scene.getObjectByName('SlalomPole3xPool_Outline') as THREE.InstancedMesh;
     const copingPool = renderer.scene.getObjectByName('CopingMarkerPool') as THREE.InstancedMesh;
     const copingOutlinePool = renderer.scene.getObjectByName('CopingMarkerPool_Outline') as THREE.InstancedMesh;
     expect(pool).toBeDefined();
     expect(outlinePool).toBeDefined();
+    expect(pool3x).toBeDefined();
+    expect(outlinePool3x).toBeDefined();
     expect(copingPool).toBeDefined();
     expect(copingOutlinePool).toBeDefined();
     expect(pool.frustumCulled).toBe(false);
@@ -380,8 +388,10 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(outlinePool.castShadow).toBe(false);
     expect(copingPool.castShadow).toBe(true);
     expect(copingOutlinePool.castShadow).toBe(false);
-    expect(pool.count).toBe(scoringGateCount * 2);
+    expect(pool.count).toBe(scoring2xCount * 2);
     expect(outlinePool.count).toBe(pool.count);
+    expect(pool3x.count).toBe(scoring3xCount * 2);
+    expect(outlinePool3x.count).toBe(pool3x.count);
     expect(copingPool.count).toBe(0);
     expect(copingOutlinePool.count).toBe(0);
 
@@ -604,12 +614,12 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     }) as unknown as CanvasRenderingContext2D;
 
     expect(() => drawCopingMarkerAtlas(recCtx)).not.toThrow();
-    expect(recordedColors).toContain('#226ad1');
-    expect(recordedColors).toContain('#174da8');
+    expect(recordedColors).toContain('#5b7396');
+    expect(recordedColors).toContain('#43597a');
     expect(recordedColors).toContain('#f8ca4d');
-    expect(recordedColors).not.toContain('#da3329');
-    expect(recordedColors).not.toContain('#c4231d');
-    expect(recordedColors).not.toContain('#9e1714');
+    expect(recordedColors).not.toContain('#ef4438');
+    expect(recordedColors).not.toContain('#d92d24');
+    expect(recordedColors).not.toContain('#b51c17');
 
     // 2. Verify sleek geometry bounds (~1.65–1.85 m tall), finite attributes, and pinned aFlagWave
     const copingGeo = buildCopingMarkerPoleGeometry('TestCopingMarkerPole');
@@ -689,6 +699,181 @@ describe('Storybook Slalom Gate Poles & Instanced Pool Rendering', () => {
     expect(stats.activeGeometries + stats.cachedGeometries).toBe(0);
     expect(stats.activeMaterials + stats.cachedMaterials).toBe(0);
     expect(stats.activeTextures + stats.cachedTextures).toBe(0);
+  });
+
+  it('paints blue compass-star 2x gates and crimson smiling-sun 3x gates with zero numerals and distinct pools', () => {
+    const captureAtlasColors = (drawFn: (ctx: CanvasRenderingContext2D) => void): string[] => {
+      const colors: string[] = [];
+      let textCalls = 0;
+      const grad = {
+        addColorStop: (_offset: number, color: string) => {
+          colors.push(color);
+        },
+      };
+      const target: Record<string, unknown> = {
+        fillStyle: '#000000',
+        strokeStyle: '#000000',
+        lineWidth: 1,
+        lineJoin: 'round',
+        lineCap: 'round',
+        createLinearGradient: () => grad,
+        createRadialGradient: () => grad,
+        fillText: () => {
+          textCalls++;
+        },
+        strokeText: () => {
+          textCalls++;
+        },
+      };
+      const ctx = new Proxy(target, {
+        set(obj, prop, value) {
+          if ((prop === 'fillStyle' || prop === 'strokeStyle') && typeof value === 'string') {
+            colors.push(value);
+          }
+          obj[prop as string] = value;
+          return true;
+        },
+        get(obj, prop) {
+          if (prop in obj) return obj[prop as string];
+          return () => undefined;
+        },
+      }) as unknown as CanvasRenderingContext2D;
+      drawFn(ctx);
+      expect(textCalls).toBe(0);
+      return colors;
+    };
+
+    const blue2xColors = captureAtlasColors(drawSlalomGateAtlas);
+    expect(blue2xColors).toContain('#38a6ff');
+    expect(blue2xColors).toContain('#2284f0');
+    expect(blue2xColors).not.toContain('#ef4438');
+    expect(blue2xColors).not.toContain('#d92d24');
+
+    const crimson3xColors = captureAtlasColors(drawTripleSlalomGateAtlas);
+    expect(crimson3xColors).toContain('#ef4438');
+    expect(crimson3xColors).toContain('#d92d24');
+    expect(crimson3xColors).not.toContain('#38a6ff');
+    expect(crimson3xColors).not.toContain('#2284f0');
+
+    const sim = new SkiSimulation({ seed: 101, startStageId: 'sunny-blue' });
+    const eventBus = new EventBus<SimEventMap>();
+    const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });
+
+    const gates = sim.getState().entities.slalomGates;
+    let base2xCount = 0;
+    let base3xCount = 0;
+    for (let i = 0; i < gates.count; i++) {
+      if (gates.markerStyle[i] === 1) continue;
+      if ((gates.pointMultiplier[i] ?? 2) >= 2.5) base3xCount++;
+      else base2xCount++;
+    }
+    const slalomPool = (
+      sim as unknown as {
+        pools: {
+          slalomGates: {
+            add: (
+              segmentId: number,
+              posX: number,
+              posY: number,
+              posZ: number,
+              yawRad: number,
+              halfWidth: number,
+              colorCode: number,
+              leftPosY?: number,
+              rightPosY?: number,
+              markerStyle?: number,
+              tiltRad?: number,
+              pointMultiplier?: number,
+            ) => number;
+          };
+        };
+      }
+    ).pools.slalomGates;
+    const segId = gates.segmentIds[0] ?? 1;
+    slalomPool.add(segId, 0, 0, -40, 0, 3.5, 0, 0, 0, 0, 0, 3);
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+
+    const pool2x = renderer.scene.getObjectByName('SlalomPolePool') as THREE.InstancedMesh;
+    const pool3x = renderer.scene.getObjectByName('SlalomPole3xPool') as THREE.InstancedMesh;
+    const out3x = renderer.scene.getObjectByName('SlalomPole3xPool_Outline') as THREE.InstancedMesh;
+    expect(pool2x.count).toBe(base2xCount * 2);
+    expect(pool3x.count).toBe((base3xCount + 1) * 2);
+    expect(out3x.count).toBe((base3xCount + 1) * 2);
+    expect(pool3x.castShadow).toBe(true);
+    expect(out3x.castShadow).toBe(false);
+    expect(pool3x.frustumCulled).toBe(false);
+    expect(out3x.frustumCulled).toBe(false);
+    expect(pool3x.customDepthMaterial!.name).toBe('SlalomGate3xDepthMaterial');
+    expect((pool3x.material as THREE.Material).name).toBe('SlalomGate3xToonMaterial');
+    expect((out3x.material as THREE.Material).name).toBe('SlalomGate3xOutlineMaterial');
+
+    // Verify synchronized wind phase between 2x and 3x pools
+    const out2xMat = (renderer.scene.getObjectByName('SlalomPolePool_Outline') as THREE.InstancedMesh)
+      .material as THREE.ShaderMaterial;
+    const out3xMat = out3x.material as THREE.ShaderMaterial;
+    expect((out3xMat.uniforms.uFlagWindPhase as { value: number }).value).toBe(
+      (out2xMat.uniforms.uFlagWindPhase as { value: number }).value,
+    );
+
+    // Clip the injected 3x gate's left pole (last instance pair) and confirm bend updates only its poles
+    const bend3x = pool3x.geometry.getAttribute('aPoleBend') as THREE.InstancedBufferAttribute;
+    const injectedL = base3xCount * 2;
+    const injectedR = injectedL + 1;
+    const stMut = sim.getState() as unknown as {
+      currSkier: { posX: number; posY: number; posZ: number; velX: number; velY: number; velZ: number; speed: number };
+      surfaceSample: { segmentId: number; s: number };
+    };
+    const px = -3.5;
+    const pz = -40;
+    const sClip = sim.sampleSurface(px, pz);
+    stMut.currSkier.posX = px;
+    stMut.currSkier.posY = 0;
+    stMut.currSkier.posZ = pz + 0.5;
+    stMut.currSkier.velX = 0;
+    stMut.currSkier.velY = 0;
+    stMut.currSkier.velZ = -22;
+    stMut.currSkier.speed = 22;
+    stMut.surfaceSample.segmentId = sClip.segmentId;
+    stMut.surfaceSample.s = sClip.s;
+    sim.setPaused(false);
+    sim.savePreviousPoses();
+    sim.step(1 / 60, createMutablePlayerIntent());
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    expect(Math.hypot(bend3x.getX(injectedL), bend3x.getY(injectedL))).toBeGreaterThan(0.15);
+    expect(Math.hypot(bend3x.getX(injectedR), bend3x.getY(injectedR))).toBe(0);
+
+    // Advance well past spring-back decay (zeta*omega = 1.22/s => ~4.3s) and verify slalom3xBendDirty flushes back to 0
+    for (let k = 0; k < 260; k++) {
+      sim.savePreviousPoses();
+      sim.step(1 / 60, createMutablePlayerIntent());
+      renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    }
+    expect(Math.hypot(bend3x.getX(injectedL), bend3x.getY(injectedL))).toBeLessThan(0.02);
+
+    // Mutate only pointMultiplier in place on the injected gate and confirm checksum re-routes 3x -> 2x
+    const slalomPoolMult = (
+      sim as unknown as {
+        pools: { slalomGates: { count: number; pointMultiplier: Float32Array } };
+      }
+    ).pools.slalomGates;
+    slalomPoolMult.pointMultiplier[slalomPoolMult.count - 1] = 2;
+    renderer.sync(sim.getState(), 1.0, 1 / 60, 50);
+    expect(pool2x.count).toBe((base2xCount + 1) * 2);
+    expect(pool3x.count).toBe(base3xCount * 2);
+
+    // Also verify createTripleSlalomGateAssets disposes cleanly with 0 leaks
+    const tracker = new GraphicsTracker();
+    const gfx = new GraphicsUtils(tracker);
+    const shared = createSharedToonMaterials(gfx);
+    const baseOutline = createSmoothOutlineMaterial(gfx);
+    const assets3x = createTripleSlalomGateAssets(gfx, shared, baseOutline);
+    expect(assets3x.atlasTexture.name).toContain('SlalomGate3xAtlasTex');
+    tracker.markAllForContextRestore();
+    tracker.disposeAll();
+
+    expect(renderer.runLeakCheck(0, true).totalLeaks).toBe(0);
+    renderer.dispose();
+    sim.dispose();
   });
 
   it('renders banked left/right-third gate poles strictly parallel and tilted inward across halfpipes and side spurs with matching outlines and 0 GPU leaks', () => {

@@ -62,6 +62,7 @@ export interface QASeekFeatureOptions {
 export interface SkiSimulationQaState extends DaylightClockState {
   maxCarryCapacity: number;
   goldenGlowRemainingSec: number;
+  activeGoldenGlowMultiplier: number;
   speedBoostRemainingSec: number;
   speedBoostIntensity: number;
   carriedCount: number;
@@ -106,6 +107,7 @@ export interface SkiSimulationQaHost {
   readonly evGoldenGlow: {
     source: 'slalom_gate';
     durationSec: number;
+    pointMultiplier: number;
     worldX: number;
     worldY: number;
     worldZ: number;
@@ -132,7 +134,14 @@ export function createQaScratches(): Pick<
     frameScratch: createSpineFrameOut(),
     projScratch: createSpineProjectionOut(),
     openingScratch: { whiteout: 0, daylight: 0, dropAltitudeM: 0 },
-    evGoldenGlow: { source: 'slalom_gate', durationSec: 0, worldX: 0, worldY: 0, worldZ: 0 },
+    evGoldenGlow: {
+      source: 'slalom_gate',
+      durationSec: 0,
+      pointMultiplier: 2,
+      worldX: 0,
+      worldY: 0,
+      worldZ: 0,
+    },
   };
 }
 
@@ -152,7 +161,7 @@ export function setCarriedPresentsCountForQA(host: SkiSimulationQaHost, count: n
   const target = clamp(Math.floor(Number.isFinite(count) ? count : 0), 0, s.maxCarryCapacity);
   const catalog = getAllPresents();
   const isGlowing = s.goldenGlowRemainingSec > 0;
-  const mult = isGlowing ? host.gameplayTuning.goldenGlow.pointMultiplier : 1;
+  const mult = isGlowing ? s.activeGoldenGlowMultiplier : 1;
 
   for (let i = 0; i < target; i++) {
     const def = catalog[i % catalog.length] ?? PRESENT_COMMON;
@@ -189,15 +198,25 @@ export function setLevelScoreForQA(
   host.campaignController.syncTotals(s.score, s.deliveredTotal, s.goldenPickupsTotal);
 }
 
-export function setGoldenGlowForQA(host: SkiSimulationQaHost, durationSec: number): void {
+export function setGoldenGlowForQA(
+  host: SkiSimulationQaHost,
+  durationSec: number,
+  pointMultiplier?: number,
+): void {
   if (host.isDisposed()) return;
   const sec = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
+  const resolvedMult =
+    pointMultiplier !== undefined && Number.isFinite(pointMultiplier) && pointMultiplier >= 1
+      ? pointMultiplier
+      : host.gameplayTuning.goldenGlow.pointMultiplier;
   host.state.goldenGlowRemainingSec = sec;
+  host.state.activeGoldenGlowMultiplier = sec > 0 ? resolvedMult : 1;
   if (sec > 0) {
     const curr = host.state.currSkier;
     const ev = host.evGoldenGlow;
     ev.source = 'slalom_gate';
     ev.durationSec = sec;
+    ev.pointMultiplier = host.state.activeGoldenGlowMultiplier;
     ev.worldX = curr.posX;
     ev.worldY = curr.posY;
     ev.worldZ = curr.posZ;
@@ -345,7 +364,7 @@ function advanceTrailWindowToSegment(host: SkiSimulationQaHost, seg: TrailSegmen
   ) {
     host.campaignController.recordTraversedSegmentMaxScore(
       host.trailWindow.curr.id,
-      host.trailWindow.curr.maxDoublePresentPoints,
+      host.trailWindow.curr.forkBenchmarkMaxPoints,
     );
   }
 }
@@ -544,7 +563,7 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
   if (!host.trailWindow.curr.isGoalStage) {
     host.campaignController.recordTraversedSegmentMaxScore(
       host.trailWindow.curr.id,
-      host.trailWindow.curr.maxDoublePresentPoints,
+      host.trailWindow.curr.forkBenchmarkMaxPoints,
     );
   }
 
@@ -562,7 +581,7 @@ export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
     if (prevOfGoal && !prevOfGoal.isGoalStage) {
       host.campaignController.recordTraversedSegmentMaxScore(
         prevOfGoal.id,
-        prevOfGoal.maxDoublePresentPoints,
+        prevOfGoal.forkBenchmarkMaxPoints,
       );
     }
   }

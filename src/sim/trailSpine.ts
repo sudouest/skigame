@@ -13,6 +13,7 @@ import {
   PROGRESSIVE_DIFFICULTY_TUNING,
   type ProgressiveDifficultyTuning,
 } from '../content/gameplayTuning';
+import type { ForkDifficultyRole } from '../content/stageDifficulty';
 import { sanitizeUnitProbability } from '../content/stages';
 import type {
   ChapterBeatSpec,
@@ -2011,7 +2012,10 @@ export interface TrailSpineConfig {
   readonly rightStageId: string | null;
   readonly leftContract?: ForkContractInfo | null;
   readonly rightContract?: ForkContractInfo | null;
+  readonly leftDifficultyRole?: ForkDifficultyRole;
+  readonly rightDifficultyRole?: ForkDifficultyRole;
   readonly forkContract?: ForkContractInfo | null;
+  readonly forkDifficultyRole?: ForkDifficultyRole;
   readonly chapterBeat?: ChapterBeatSpec | null;
   readonly parentTier1History?: readonly MacroFeatureKind[];
   readonly isForkChild: boolean;
@@ -2122,6 +2126,7 @@ export class TrailSpine implements SpineView {
   readonly branchProgressiveDifficulty: boolean;
   readonly difficultyOverrides: LevelDifficultyModifiers | null;
   readonly forkContract: ForkContractInfo | null;
+  readonly forkDifficultyRole: ForkDifficultyRole;
   readonly chapterBeat: ChapterBeatSpec | null;
   readonly tier1CooldownHistory: readonly MacroFeatureKind[];
   readonly maxHalfWidth: number;
@@ -2136,6 +2141,8 @@ export class TrailSpine implements SpineView {
     rightStageId: string | null;
     leftContract?: ForkContractInfo | null;
     rightContract?: ForkContractInfo | null;
+    leftDifficultyRole?: ForkDifficultyRole;
+    rightDifficultyRole?: ForkDifficultyRole;
     isForkChild: boolean;
     forkSide: 'none' | 'left' | 'center' | 'right';
     innerWallRampLength: number;
@@ -2307,6 +2314,7 @@ export class TrailSpine implements SpineView {
     this.branchProgressiveDifficulty = Boolean(config.branchProgressiveDifficulty);
     this.difficultyOverrides = config.difficultyOverrides ?? null;
     this.forkContract = config.forkContract ?? null;
+    this.forkDifficultyRole = config.forkDifficultyRole ?? 'neutral';
     this.chapterBeat = config.chapterBeat ?? null;
     const difficultyTuning = config.difficultyTuning ?? PROGRESSIVE_DIFFICULTY_TUNING;
     this.skirtWidth = customPoly ? customPoly.skirtWidth : config.stage.terrain.skirtWidth;
@@ -2333,6 +2341,12 @@ export class TrailSpine implements SpineView {
       rightStageId: config.rightStageId,
       ...(config.leftContract ? { leftContract: config.leftContract } : {}),
       ...(config.rightContract ? { rightContract: config.rightContract } : {}),
+      ...(config.leftDifficultyRole !== undefined
+        ? { leftDifficultyRole: config.leftDifficultyRole }
+        : {}),
+      ...(config.rightDifficultyRole !== undefined
+        ? { rightDifficultyRole: config.rightDifficultyRole }
+        : {}),
       isForkChild: config.isForkChild,
       forkSide: config.forkSide,
       innerWallRampLength: config.isLevelEntry ? 30 : INNER_WALL_RAMP_LENGTH_M,

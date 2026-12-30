@@ -1846,13 +1846,23 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
     const field = new MountainField(win);
     const engine = new LayoutEngine(4242);
     const pools = new EntityPools();
-    const expectedDoublePts = (segId: number): number => {
+    const expectedDoublePts = (seg: { readonly id: number }): number => {
+      let mult = GOLDEN_GLOW_TUNING.pointMultiplier;
+      for (let i = 0; i < pools.slalomGates.count; i++) {
+        if (
+          pools.slalomGates.segmentIds[i] === seg.id &&
+          pools.slalomGates.markerStyle[i] === 0
+        ) {
+          const gm = pools.slalomGates.pointMultiplier[i]!;
+          if (gm > mult) mult = gm;
+        }
+      }
       let sum = 0;
       for (let i = 0; i < pools.presents.count; i++) {
-        if (pools.presents.segmentIds[i] === segId) {
+        if (pools.presents.segmentIds[i] === seg.id) {
           const def = getPresentDef(pools.presents.defIds[i]!);
           if (def) {
-            sum += Math.round(def.basePoints * GOLDEN_GLOW_TUNING.pointMultiplier);
+            sum += Math.round(def.basePoints * mult);
           }
         }
       }
@@ -1861,16 +1871,18 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
 
     const entryBake = engine.bakeSegment(win.curr, pools, field);
     expect(entryBake.presentCount).toBeGreaterThan(0);
-    expect(entryBake.maxDoublePresentPoints).toBe(expectedDoublePts(win.curr.id));
+    expect(entryBake.maxDoublePresentPoints).toBe(expectedDoublePts(win.curr));
     expect(win.curr.maxDoublePresentPoints).toBe(entryBake.maxDoublePresentPoints);
+    expect(win.curr.forkBenchmarkMaxPoints).toBeGreaterThanOrEqual(win.curr.maxDoublePresentPoints);
 
     const frame = createSpineFrameOut();
     for (let hop = 0; hop < 6 && !win.curr.isGoalStage; hop++) {
       const next = win.nextLeft ?? win.nextCenter;
       if (!next) break;
       const bake = engine.bakeSegment(next, pools, field);
-      expect(bake.maxDoublePresentPoints).toBe(expectedDoublePts(next.id));
+      expect(bake.maxDoublePresentPoints).toBe(expectedDoublePts(next));
       expect(next.maxDoublePresentPoints).toBe(bake.maxDoublePresentPoints);
+      expect(next.forkBenchmarkMaxPoints).toBeGreaterThanOrEqual(next.maxDoublePresentPoints);
       if (next.isGoalStage) {
         expect(bake.presentCount).toBe(0);
         expect(bake.maxDoublePresentPoints).toBe(0);

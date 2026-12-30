@@ -792,7 +792,159 @@ function paintClothFoldRibbons(
   }
 }
 
-function paintSunBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+function drawAlpineStarEmblem(
+  ctx: CanvasRenderingContext2D,
+  starCx: number,
+  starCy: number,
+): void {
+  const ink = '#143d75';
+  const outerR = 128;
+  const diagR = 90;
+  const innerR = 38;
+
+  // Soft radiant halo behind the alpine compass-star
+  const haloGrad = ctx.createRadialGradient(starCx, starCy, 24, starCx, starCy, 148);
+  haloGrad.addColorStop(0, 'rgba(255, 248, 196, 0.72)');
+  haloGrad.addColorStop(0.58, 'rgba(156, 218, 255, 0.34)');
+  haloGrad.addColorStop(1, 'rgba(156, 218, 255, 0)');
+  ctx.fillStyle = haloGrad;
+  ctx.beginPath();
+  ctx.arc(starCx, starCy, 148, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 8-point compass star polygon (clean high-contrast silhouette at gameplay distance)
+  const buildStarPath = (scale: number): void => {
+    ctx.beginPath();
+    for (let i = 0; i < 16; i++) {
+      const angle = (i / 16) * Math.PI * 2 - Math.PI * 0.5;
+      const r =
+        i % 2 === 1
+          ? innerR * scale
+          : (i % 4 === 0 ? outerR : diagR) * scale;
+      const px = starCx + Math.cos(angle) * r;
+      const py = starCy + Math.sin(angle) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+
+  const starGrad = ctx.createRadialGradient(
+    starCx,
+    starCy - 14,
+    10,
+    starCx,
+    starCy,
+    outerR,
+  );
+  starGrad.addColorStop(0, '#fffde4');
+  starGrad.addColorStop(0.52, '#ffe156');
+  starGrad.addColorStop(1, '#f0ae28');
+
+  buildStarPath(1.0);
+  ctx.fillStyle = starGrad;
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 3.0;
+  ctx.stroke();
+
+  // Wide bright cream-gold core (no dark inner facet stroke to prevent mip muddling)
+  buildStarPath(0.64);
+  ctx.fillStyle = '#fffbe0';
+  ctx.fill();
+
+  // Clean sky-ice & cream center medallion
+  ctx.beginPath();
+  ctx.arc(starCx, starCy, 24, 0, Math.PI * 2);
+  const jewelGrad = ctx.createRadialGradient(
+    starCx - 6,
+    starCy - 6,
+    3,
+    starCx,
+    starCy,
+    24,
+  );
+  jewelGrad.addColorStop(0, '#ffffff');
+  jewelGrad.addColorStop(0.55, '#a8deff');
+  jewelGrad.addColorStop(1, '#2678e8');
+  ctx.fillStyle = jewelGrad;
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 3.0;
+  ctx.stroke();
+}
+
+function drawFourPointSparkleGlyph(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  arm: number,
+  fill: string,
+  ink: string,
+): void {
+  const inner = arm * 0.28;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - arm);
+  ctx.lineTo(cx + inner, cy - inner);
+  ctx.lineTo(cx + arm, cy);
+  ctx.lineTo(cx + inner, cy + inner);
+  ctx.lineTo(cx, cy + arm);
+  ctx.lineTo(cx - inner, cy + inner);
+  ctx.lineTo(cx - arm, cy);
+  ctx.lineTo(cx - inner, cy - inner);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+}
+
+function paintBlueStarBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
+  paintTile(ctx, t, (tile) => {
+    paintGoldBannerBase(ctx, tile);
+    const frame = buildPennantTileFrame(tile, 23);
+    const { toX, toY } = frame;
+
+    // Clip to inner vivid alpine sky-azure cloth (brighter & distinct from slate-indigo coping markers)
+    ctx.save();
+    frame.traceInnerPath(ctx);
+    ctx.clip();
+
+    const blueGrad = ctx.createLinearGradient(toX(0), toY(0.95), toX(0.92), toY(0.1));
+    blueGrad.addColorStop(0, '#38a6ff');
+    blueGrad.addColorStop(0.55, '#2284f0');
+    blueGrad.addColorStop(1, '#1866c9');
+    ctx.fillStyle = blueGrad;
+    ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
+
+    paintClothFoldRibbons(
+      ctx,
+      toX,
+      toY,
+      'rgba(14, 52, 118, 0.24)',
+      'rgba(176, 228, 255, 0.32)',
+    );
+
+    // Pole-edge contact shadow (u in [0, 0.08])
+    const poleAo = ctx.createLinearGradient(toX(0), 0, toX(0.09), 0);
+    poleAo.addColorStop(0, 'rgba(12, 42, 98, 0.38)');
+    poleAo.addColorStop(1, 'rgba(12, 42, 98, 0)');
+    ctx.fillStyle = poleAo;
+    ctx.fillRect(tile.px, tile.py, toX(0.1) - tile.px, tile.ph);
+
+    // Radiant 8-point golden alpine compass-star emblem (zero numerals)
+    const starTx = 0.33;
+    const starBounds = evalSlalomPennantBounds(starTx);
+    const starTy = (starBounds.topTy + starBounds.botTy) * 0.5;
+    drawAlpineStarEmblem(ctx, toX(starTx), toY(starTy));
+    ctx.restore();
+
+    frame.strokeBorders(ctx, '#1b4b8a', '#143a70');
+  });
+}
+
+function paintCrimsonSunBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): void {
   paintTile(ctx, t, (tile) => {
     paintGoldBannerBase(ctx, tile);
     const frame = buildPennantTileFrame(tile, 23);
@@ -804,9 +956,9 @@ function paintSunBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): vo
     ctx.clip();
 
     const redGrad = ctx.createLinearGradient(toX(0), toY(0.95), toX(0.92), toY(0.1));
-    redGrad.addColorStop(0, '#da3329');
-    redGrad.addColorStop(0.55, '#c4231d');
-    redGrad.addColorStop(1, '#9e1714');
+    redGrad.addColorStop(0, '#ef4438');
+    redGrad.addColorStop(0.55, '#d92d24');
+    redGrad.addColorStop(1, '#b51c17');
     ctx.fillStyle = redGrad;
     ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
 
@@ -814,22 +966,36 @@ function paintSunBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect): vo
       ctx,
       toX,
       toY,
-      'rgba(115, 16, 14, 0.34)',
-      'rgba(242, 82, 58, 0.24)',
+      'rgba(125, 18, 16, 0.26)',
+      'rgba(255, 108, 78, 0.28)',
     );
 
     // Pole-edge contact shadow (u in [0, 0.08])
     const poleAo = ctx.createLinearGradient(toX(0), 0, toX(0.09), 0);
-    poleAo.addColorStop(0, 'rgba(84, 14, 10, 0.55)');
-    poleAo.addColorStop(1, 'rgba(84, 14, 10, 0)');
+    poleAo.addColorStop(0, 'rgba(94, 16, 12, 0.42)');
+    poleAo.addColorStop(1, 'rgba(94, 16, 12, 0)');
     ctx.fillStyle = poleAo;
     ctx.fillRect(tile.px, tile.py, toX(0.1) - tile.px, tile.ph);
 
-    // Smiling 16-ray golden sun emblem centered in left-mid field
+    // Warm golden glow halo + smiling 16-ray sun emblem centered in left-mid field
     const sunTx = 0.33;
     const sunBounds = evalSlalomPennantBounds(sunTx);
     const sunTy = (sunBounds.topTy + sunBounds.botTy) * 0.5;
-    drawSmilingSunEmblem(ctx, toX(sunTx), toY(sunTy));
+    const sunCx = toX(sunTx);
+    const sunCy = toY(sunTy);
+    const sunHalo = ctx.createRadialGradient(sunCx, sunCy, 36, sunCx, sunCy, 148);
+    sunHalo.addColorStop(0, 'rgba(255, 232, 128, 0.58)');
+    sunHalo.addColorStop(0.6, 'rgba(255, 184, 56, 0.22)');
+    sunHalo.addColorStop(1, 'rgba(255, 184, 56, 0)');
+    ctx.fillStyle = sunHalo;
+    ctx.beginPath();
+    ctx.arc(sunCx, sunCy, 148, 0, Math.PI * 2);
+    ctx.fill();
+    drawSmilingSunEmblem(ctx, sunCx, sunCy);
+
+    // Grand tail sparkles signaling higher-tier crimson 3x bonus gate (zero numerals)
+    drawFourPointSparkleGlyph(ctx, toX(0.64), toY(0.56), 28, '#fff6c2', '#4d1c0c');
+    drawFourPointSparkleGlyph(ctx, toX(0.75), toY(0.45), 18, '#ffe066', '#4d1c0c');
     ctx.restore();
 
     frame.strokeBorders(ctx, '#591910', '#4d1c0c');
@@ -850,11 +1016,11 @@ function paintCopingBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect):
     frame.traceInnerPath(ctx);
     ctx.clip();
 
-    // Rich alpine cobalt-blue cloth gradient
+    // Muted cool slate-indigo cloth gradient so saturated sky-azure belongs uniquely to 2x scoring gates
     const blueGrad = ctx.createLinearGradient(toX(0), toY(0.95), toX(0.92), toY(0.1));
-    blueGrad.addColorStop(0, '#226ad1');
-    blueGrad.addColorStop(0.55, '#174da8');
-    blueGrad.addColorStop(1, '#0f367d');
+    blueGrad.addColorStop(0, '#5b7396');
+    blueGrad.addColorStop(0.55, '#43597a');
+    blueGrad.addColorStop(1, '#30425d');
     ctx.fillStyle = blueGrad;
     ctx.fillRect(tile.px, tile.py, tile.pw, tile.ph);
 
@@ -920,7 +1086,7 @@ function paintCopingBannerTile(ctx: CanvasRenderingContext2D, t: AtlasTileRect):
     ctx.fillRect(tile.px, tile.py, toX(0.1) - tile.px, tile.ph);
     ctx.restore();
 
-    frame.strokeBorders(ctx, '#142a52', '#122446');
+    frame.strokeBorders(ctx, '#223147', '#1b2738');
   });
 }
 
@@ -963,11 +1129,19 @@ function drawPoleAtlasWithBanner(
 }
 
 /**
- * Paints the shared 1024x1024 procedural storybook slalom gate atlas (carved wood shaft,
- * double gold trim bands, wood finial, snow cap/drift, and crimson-and-gold smiling sun pennant).
+ * Paints the shared 1024x1024 procedural storybook 2x slalom gate atlas (carved wood shaft,
+ * double gold trim bands, wood finial, snow cap/drift, and sapphire-blue & gold compass-star pennant).
  */
 export function drawSlalomGateAtlas(ctx: CanvasRenderingContext2D): void {
-  drawPoleAtlasWithBanner(ctx, paintSunBannerTile);
+  drawPoleAtlasWithBanner(ctx, paintBlueStarBannerTile);
+}
+
+/**
+ * Paints the shared 1024x1024 procedural storybook 3x slalom gate atlas (carved wood shaft,
+ * double gold trim bands, wood finial, snow cap/drift, and scarlet-crimson smiling-sun pennant).
+ */
+export function drawTripleSlalomGateAtlas(ctx: CanvasRenderingContext2D): void {
+  drawPoleAtlasWithBanner(ctx, paintCrimsonSunBannerTile);
 }
 
 /**
@@ -1373,7 +1547,7 @@ export function buildSlalomPoleGeometry(label = 'SlalomPole_Geo'): THREE.BufferG
       sy: 0.72,
       sz: 0.96,
     },
-    // 9. Wavy triangular crimson-and-gold smiling-sun pennant LAST so its vertices occupy the exact tail for aFlagWave
+    // 9. Wavy triangular scoring pennant LAST so its vertices occupy the exact tail for aFlagWave
     {
       geometry: pennantGeo,
       tile: 'sunBanner',
@@ -1604,11 +1778,11 @@ varying float vFlagFoldShade;`,
       )
       .replace(
         '#include <opaque_fragment>',
-        `outgoingLight *= (1.0 + vFlagFoldShade) * mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.35);
+        `outgoingLight *= (1.0 + vFlagFoldShade) * mix(vec3(1.0), uBiomeTint, 0.25) * (1.0 - uBlizzardDim * 0.15);
 #include <opaque_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => 'slalom-gate-toon-flutter-v5';
+  mat.customProgramCacheKey = () => 'slalom-gate-toon-flutter-v6';
   gfx.markAsCache(mat, mat.name);
   return mat;
 }
@@ -1770,7 +1944,7 @@ function createBannerPoleAssets(
 }
 
 /**
- * Builds and caches shared storybook slalom gate pole geometry, canvas atlas,
+ * Builds and caches shared storybook 2x slalom gate pole geometry, blue compass-star atlas,
  * and synchronized wind-fluttering toon, outline, and shadow-depth materials.
  */
 export function createSlalomGateAssets(
@@ -1784,7 +1958,7 @@ export function createSlalomGateAssets(
     {
       atlasLabel: 'SlalomGateAtlasTex',
       drawAtlas: drawSlalomGateAtlas,
-      fallbackRgba: [164, 101, 48, 255],
+      fallbackRgba: [22, 89, 184, 255],
       toonMatName: 'SlalomGateToonMaterial',
       outlineMatName: 'SlalomGateOutlineMaterial',
       depthMatName: 'SlalomGateDepthMaterial',
@@ -1795,9 +1969,34 @@ export function createSlalomGateAssets(
 }
 
 /**
+ * Builds and caches shared storybook 3x slalom gate pole geometry, crimson smiling-sun atlas,
+ * and synchronized wind-fluttering toon, outline, and shadow-depth materials.
+ */
+export function createTripleSlalomGateAssets(
+  gfx: GraphicsUtils,
+  materials: SharedToonMaterials,
+  baseOutlineMaterial?: THREE.Material,
+): SlalomGateAssets {
+  return createBannerPoleAssets(
+    gfx,
+    materials,
+    {
+      atlasLabel: 'SlalomGate3xAtlasTex',
+      drawAtlas: drawTripleSlalomGateAtlas,
+      fallbackRgba: [196, 35, 29, 255],
+      toonMatName: 'SlalomGate3xToonMaterial',
+      outlineMatName: 'SlalomGate3xOutlineMaterial',
+      depthMatName: 'SlalomGate3xDepthMaterial',
+      poleGeo: buildSlalomPoleGeometry('SlalomPole3x_Geo'),
+    },
+    baseOutlineMaterial,
+  );
+}
+
+/**
  * Builds and caches the sleek snow-park coping boundary marker pole asset (`~1.79 m` tall,
- * cobalt-blue & warm-gold alpine boundary pennant with synchronized wind-fluttering toon,
- * outline, and shadow-depth materials) visually distinct from red scoring slalom gates.
+ * slate-indigo & warm-gold alpine boundary pennant with synchronized wind-fluttering toon,
+ * outline, and shadow-depth materials) visually distinct from blue 2x and crimson 3x scoring gates.
  */
 export function createCopingMarkerModelAsset(
   gfx: GraphicsUtils,

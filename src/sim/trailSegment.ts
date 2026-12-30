@@ -15,6 +15,7 @@ import {
 import { clamp, lerp, smootherstep, smoothstep } from '../core/math';
 import { SeededRng } from '../core/rng';
 import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
+import type { ForkDifficultyRole } from '../content/stageDifficulty';
 import type { GoalGateChoice, LevelDifficultyModifiers } from '../content/campaignLevels';
 import type {
   ChapterBeatSpec,
@@ -204,7 +205,10 @@ export interface TrailSegmentConfig {
   readonly rightStageId: string | null;
   readonly leftContract?: ForkContractInfo | null;
   readonly rightContract?: ForkContractInfo | null;
+  readonly leftDifficultyRole?: ForkDifficultyRole;
+  readonly rightDifficultyRole?: ForkDifficultyRole;
   readonly forkContract?: ForkContractInfo | null;
+  readonly forkDifficultyRole?: ForkDifficultyRole;
   readonly chapterBeat?: ChapterBeatSpec | null;
   readonly isForkChild: boolean;
   readonly forkSide: 'none' | 'left' | 'center' | 'right';
@@ -272,6 +276,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly branchCampaignTree: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty: boolean;
   readonly forkContract: ForkContractInfo | null;
+  readonly forkDifficultyRole: ForkDifficultyRole;
   readonly chapterBeat: ChapterBeatSpec | null;
   readonly tier1CooldownHistory: readonly MacroFeatureKind[];
   readonly skirtWidth: number;
@@ -289,6 +294,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     rightStageId: string | null;
     leftContract?: ForkContractInfo | null;
     rightContract?: ForkContractInfo | null;
+    leftDifficultyRole?: ForkDifficultyRole;
+    rightDifficultyRole?: ForkDifficultyRole;
     isForkChild: boolean;
     forkSide: 'none' | 'left' | 'center' | 'right';
     innerWallRampLength: number;
@@ -303,6 +310,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly patches: readonly SurfacePatch[];
   readonly crestBrows: readonly number[];
   maxDoublePresentPoints = 0;
+  /** Route-independent max score benchmark (max of fork siblings when this segment is a fork child). */
+  forkBenchmarkMaxPoints = 0;
   /** Delivery gap inherited from `prevSegmentId` when `LayoutEngine` planned delivery zones. */
   prevEndDeliveryGapM = 35;
   /** Trailing delivery gap from the last placed Delivery Zone to `this.length`, or `null` if unplanned. */
@@ -350,6 +359,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.goalBranchChoice = this.spine.goalBranchChoice;
     this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
     this.forkContract = this.spine.forkContract;
+    this.forkDifficultyRole = this.spine.forkDifficultyRole;
     this.chapterBeat = this.spine.chapterBeat;
     this.tier1CooldownHistory = this.spine.tier1CooldownHistory;
     this.skirtWidth = this.spine.skirtWidth;
@@ -368,6 +378,12 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
       rightStageId: spineFork.rightStageId,
       ...(spineFork.leftContract ? { leftContract: spineFork.leftContract } : {}),
       ...(spineFork.rightContract ? { rightContract: spineFork.rightContract } : {}),
+      ...(spineFork.leftDifficultyRole !== undefined
+        ? { leftDifficultyRole: spineFork.leftDifficultyRole }
+        : {}),
+      ...(spineFork.rightDifficultyRole !== undefined
+        ? { rightDifficultyRole: spineFork.rightDifficultyRole }
+        : {}),
       isForkChild: spineFork.isForkChild,
       forkSide: spineFork.forkSide,
       innerWallRampLength: spineFork.innerWallRampLength,
@@ -589,18 +605,25 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
         sign: -1 | 1;
         stageId: string;
         contract?: ForkContractInfo;
+        difficultyRole?: ForkDifficultyRole;
       }> = [
         {
           side: 'left',
           sign: -1,
           stageId: spineFork.leftStageId,
           ...(spineFork.leftContract ? { contract: spineFork.leftContract } : {}),
+          ...(spineFork.leftDifficultyRole !== undefined
+            ? { difficultyRole: spineFork.leftDifficultyRole }
+            : {}),
         },
         {
           side: 'right',
           sign: 1,
           stageId: spineFork.rightStageId,
           ...(spineFork.rightContract ? { contract: spineFork.rightContract } : {}),
+          ...(spineFork.rightDifficultyRole !== undefined
+            ? { difficultyRole: spineFork.rightDifficultyRole }
+            : {}),
         },
       ];
       for (let i = 0; i < branchDefs.length; i++) {
@@ -629,6 +652,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
           forkSide: branch.side,
           gateHalfWidth: branchHalfWidth,
           ...(branch.contract ? { forkContract: branch.contract } : {}),
+          ...(branch.difficultyRole !== undefined
+            ? { forkDifficultyRole: branch.difficultyRole }
+            : {}),
         });
       }
     }

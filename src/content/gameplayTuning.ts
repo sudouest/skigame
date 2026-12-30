@@ -57,6 +57,69 @@ export const GOLDEN_GLOW_TUNING: GoldenGlowTuning = {
 };
 
 /**
+ * Weight scale multipliers indexed by present tier order:
+ * `[gift_common, gift_uncommon, gift_classic, gift_rare, gift_deluxe]`.
+ */
+export type PresentTierWeightScale = readonly [
+  common: number,
+  uncommon: number,
+  classic: number,
+  rare: number,
+  deluxe: number,
+];
+
+/**
+ * Declarative opportunity-based reward tuning for harder vs. easier fork branches.
+ * Controls blue 2x slalom gate frequency, micro-setpiece gate frequency, crimson 3x
+ * gates exclusive to harder branches, per-tier present weight shifts, selective
+ * centerpiece promotions, crevasse treasure, and side-spur loot scaling.
+ */
+export interface ForkRewardTuning {
+  /** Mid-trail slalom gate chance multiplier on easier fork branches. */
+  readonly easyBranchSlalomGateChanceMult: number;
+  /** Mid-trail slalom gate chance multiplier on neutral/entry segments. */
+  readonly neutralBranchSlalomGateChanceMult: number;
+  /** Mid-trail slalom gate chance multiplier on harder fork branches. */
+  readonly hardBranchSlalomGateChanceMult: number;
+  /** Probability [0, 1] that a micro-setpiece gate spawns on easier fork branches. */
+  readonly easyBranchSetpieceGateChance: number;
+  /** Probability [0, 1] that a micro-setpiece gate spawns on neutral/entry segments. */
+  readonly neutralBranchSetpieceGateChance: number;
+  /** Probability [0, 1] that a micro-setpiece gate spawns on harder fork branches. */
+  readonly hardBranchSetpieceGateChance: number;
+  /** Probability [0, 1] that a scoring gate on a harder branch upgrades to a crimson 3x gate. */
+  readonly hardBranchTripleGateChance: number;
+  /** Golden Glow point multiplier granted by crimson harder-branch gates (default 3). */
+  readonly hardBranchTripleGateMultiplier: number;
+  /** Present tier weight multipliers applied on easier fork branches. */
+  readonly easyBranchPresentWeightScale: PresentTierWeightScale;
+  /** Present tier weight multipliers applied on harder fork branches. */
+  readonly hardBranchPresentWeightScale: PresentTierWeightScale;
+  /** Selective tier shift (+0..+2) for risky/edge/setpiece/aerial/crevasse presents on harder branches. */
+  readonly hardBranchSelectiveTierShift: number;
+  /** Spawn a centerpiece rare/royal treasure gift on harder-branch crevasse crossings. */
+  readonly crevasseTreasureEnabled: boolean;
+  /** Boost side-spur weave gift quality on harder branches vs. easier branches. */
+  readonly hardBranchSideSpurBoost: boolean;
+}
+
+export const FORK_REWARD_TUNING: ForkRewardTuning = {
+  easyBranchSlalomGateChanceMult: 0.45,
+  neutralBranchSlalomGateChanceMult: 0.75,
+  hardBranchSlalomGateChanceMult: 1.25,
+  easyBranchSetpieceGateChance: 0.25,
+  neutralBranchSetpieceGateChance: 0.55,
+  hardBranchSetpieceGateChance: 0.90,
+  hardBranchTripleGateChance: 0.60,
+  hardBranchTripleGateMultiplier: 3,
+  easyBranchPresentWeightScale: [1.85, 1.05, 0.36, 0.18, 0.08],
+  hardBranchPresentWeightScale: [0.42, 0.88, 1.90, 1.55, 1.25],
+  hardBranchSelectiveTierShift: 0,
+  crevasseTreasureEnabled: false,
+  hardBranchSideSpurBoost: true,
+};
+
+/**
  * Tuning for Mountain Tailwind Ribbon speed patches (folk wind-swirl boost lanes).
  */
 export interface SpeedPatchTuning {
@@ -272,6 +335,7 @@ export const SKI_FEEL_TUNING: SkiFeelTuning = {
 export interface GameplayTuning {
   readonly sunsetClock: SunsetClockTuning;
   readonly goldenGlow: GoldenGlowTuning;
+  readonly forkReward: ForkRewardTuning;
   readonly speedPatch: SpeedPatchTuning;
   readonly progressiveDifficulty: ProgressiveDifficultyTuning;
   readonly recoveryAndRescue: RecoveryAndRescueTuning;
@@ -281,6 +345,7 @@ export interface GameplayTuning {
 export interface PartialGameplayTuning {
   readonly sunsetClock?: Partial<SunsetClockTuning>;
   readonly goldenGlow?: Partial<GoldenGlowTuning>;
+  readonly forkReward?: Partial<ForkRewardTuning>;
   readonly speedPatch?: Partial<SpeedPatchTuning>;
   readonly progressiveDifficulty?: Partial<ProgressiveDifficultyTuning>;
   readonly recoveryAndRescue?: Partial<RecoveryAndRescueTuning>;
@@ -290,6 +355,7 @@ export interface PartialGameplayTuning {
 export const DEFAULT_GAMEPLAY_TUNING: GameplayTuning = {
   sunsetClock: SUNSET_CLOCK_TUNING,
   goldenGlow: GOLDEN_GLOW_TUNING,
+  forkReward: FORK_REWARD_TUNING,
   speedPatch: SPEED_PATCH_TUNING,
   progressiveDifficulty: PROGRESSIVE_DIFFICULTY_TUNING,
   recoveryAndRescue: RECOVERY_AND_RESCUE_TUNING,
@@ -451,6 +517,91 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
   const goldenGlow: GoldenGlowTuning = {
     durationSec: positiveFiniteOr(gg?.durationSec, GOLDEN_GLOW_TUNING.durationSec),
     pointMultiplier: positiveFiniteOr(gg?.pointMultiplier, GOLDEN_GLOW_TUNING.pointMultiplier),
+  };
+
+  const fr = overrides.forkReward;
+  const sanitizeTierScale = (
+    input: PresentTierWeightScale | undefined,
+    fallback: PresentTierWeightScale,
+  ): PresentTierWeightScale =>
+    input
+      ? [
+          clampFinite(input[0], 0, 5, fallback[0]),
+          clampFinite(input[1], 0, 5, fallback[1]),
+          clampFinite(input[2], 0, 5, fallback[2]),
+          clampFinite(input[3], 0, 5, fallback[3]),
+          clampFinite(input[4], 0, 5, fallback[4]),
+        ]
+      : fallback;
+  const forkReward: ForkRewardTuning = {
+    easyBranchSlalomGateChanceMult: clampFinite(
+      fr?.easyBranchSlalomGateChanceMult,
+      0,
+      2.5,
+      FORK_REWARD_TUNING.easyBranchSlalomGateChanceMult,
+    ),
+    neutralBranchSlalomGateChanceMult: clampFinite(
+      fr?.neutralBranchSlalomGateChanceMult,
+      0,
+      2.5,
+      FORK_REWARD_TUNING.neutralBranchSlalomGateChanceMult,
+    ),
+    hardBranchSlalomGateChanceMult: clampFinite(
+      fr?.hardBranchSlalomGateChanceMult,
+      0,
+      3.0,
+      FORK_REWARD_TUNING.hardBranchSlalomGateChanceMult,
+    ),
+    easyBranchSetpieceGateChance: clampFinite(
+      fr?.easyBranchSetpieceGateChance,
+      0,
+      1,
+      FORK_REWARD_TUNING.easyBranchSetpieceGateChance,
+    ),
+    neutralBranchSetpieceGateChance: clampFinite(
+      fr?.neutralBranchSetpieceGateChance,
+      0,
+      1,
+      FORK_REWARD_TUNING.neutralBranchSetpieceGateChance,
+    ),
+    hardBranchSetpieceGateChance: clampFinite(
+      fr?.hardBranchSetpieceGateChance,
+      0,
+      1,
+      FORK_REWARD_TUNING.hardBranchSetpieceGateChance,
+    ),
+    hardBranchTripleGateChance: clampFinite(
+      fr?.hardBranchTripleGateChance,
+      0,
+      1,
+      FORK_REWARD_TUNING.hardBranchTripleGateChance,
+    ),
+    hardBranchTripleGateMultiplier: clampFinite(
+      fr?.hardBranchTripleGateMultiplier,
+      1,
+      5,
+      FORK_REWARD_TUNING.hardBranchTripleGateMultiplier,
+    ),
+    easyBranchPresentWeightScale: sanitizeTierScale(
+      fr?.easyBranchPresentWeightScale,
+      FORK_REWARD_TUNING.easyBranchPresentWeightScale,
+    ),
+    hardBranchPresentWeightScale: sanitizeTierScale(
+      fr?.hardBranchPresentWeightScale,
+      FORK_REWARD_TUNING.hardBranchPresentWeightScale,
+    ),
+    hardBranchSelectiveTierShift: Math.round(
+      clampFinite(
+        fr?.hardBranchSelectiveTierShift,
+        0,
+        2,
+        FORK_REWARD_TUNING.hardBranchSelectiveTierShift,
+      ),
+    ),
+    crevasseTreasureEnabled:
+      fr?.crevasseTreasureEnabled ?? FORK_REWARD_TUNING.crevasseTreasureEnabled,
+    hardBranchSideSpurBoost:
+      fr?.hardBranchSideSpurBoost ?? FORK_REWARD_TUNING.hardBranchSideSpurBoost,
   };
 
   const sp = overrides.speedPatch;
@@ -711,6 +862,7 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
   return {
     sunsetClock,
     goldenGlow,
+    forkReward,
     speedPatch,
     progressiveDifficulty,
     recoveryAndRescue,

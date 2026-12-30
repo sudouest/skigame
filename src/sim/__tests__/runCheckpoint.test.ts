@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../../core/fixedLoop';
 import { clamp } from '../../core/math';
 import {
+  computeEndlessDayNightProgress,
   GOAL_STOP_TARGET_S,
   PUSH_OFF_TUNING,
 } from '../../content/campaignLevels';
@@ -854,14 +855,17 @@ describe('RunCheckpoint architecture & deterministic replay', () => {
     expect(rsCreatureDefs).toEqual(refCreatureDefs);
 
     // Verify Endless day-night cycle continues smoothly after push-off instead of snapping to 0
-    const prePushSunset = rs.sunsetProgress;
     pushOffSkier(rest, 0, 0.7);
     for (let t = 0; t < 120; t++) {
       steerTowardSafeLine(rest, intent);
       rest.savePreviousPoses();
       rest.step(FIXED_DT, intent);
     }
-    expect(rest.getState().sunsetProgress).toBeGreaterThanOrEqual(prePushSunset);
+    const expectedPostSunset = computeEndlessDayNightProgress(
+      lastForkCp!.endlessDayCycleSec + 120 * FIXED_DT,
+    );
+    expect(rest.getState().sunsetProgress).toBeGreaterThan(0.05);
+    expect(rest.getState().sunsetProgress).toBeCloseTo(expectedPostSunset, 1);
 
     rest.dispose();
     refSim.dispose();

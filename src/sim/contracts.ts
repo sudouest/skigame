@@ -750,6 +750,8 @@ export interface SlalomGatePoolView {
   readonly colorCode: ReadonlyNumericBuffer;
   /** 0 = scoring gate, 1 = decorative coping pennant pair. */
   readonly markerStyle: ReadonlyNumericBuffer;
+  /** Golden Glow point multiplier granted when skiing through this scoring gate (e.g. 2 or 3). */
+  readonly pointMultiplier: ReadonlyNumericBuffer;
   /** 0 = unpassed, 1 = passed. */
   readonly passed: ReadonlyNumericBuffer;
   /** Gate-local horizontal pole bend radians (+X = gate right, +Z = gate back / -fwd). */
@@ -1245,13 +1247,15 @@ export interface ReadonlySimState {
   readonly score: number;
   readonly goldenGlowRemainingSec: number;
   readonly goldenGlowDurationSec: number;
+  /** Point multiplier locked from the most recent active Golden Glow slalom gate (1 when inactive). */
+  readonly activeGoldenGlowMultiplier: number;
   readonly speedBoostRemainingSec: number;
   readonly speedBoostIntensity: number;
   readonly carriedCount: number;
   readonly maxCarryCapacity: number;
   /** Fixed-capacity array; valid entries occupy [0, carriedCount). */
   readonly carriedPresentDefIds: readonly string[];
-  /** Locked point value per carried slot ([0, carriedCount)); 2x when glowing on pickup. */
+  /** Locked point value per carried slot ([0, carriedCount)); multiplied by active gate bonus (2x/3x) on pickup. */
   readonly carriedPresentPoints: ReadonlyNumericBuffer;
   /** Locked base whole-second daylight bonus per carried slot ([0, carriedCount)). */
   readonly carriedPresentTimeSec: ReadonlyNumericBuffer;
@@ -1319,6 +1323,7 @@ export interface SimEventMap {
   GOLDEN_GLOW_ACTIVATED: {
     readonly source: 'slalom_gate';
     readonly durationSec: number;
+    readonly pointMultiplier?: number;
     readonly worldX: number;
     readonly worldY: number;
     readonly worldZ: number;

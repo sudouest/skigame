@@ -184,6 +184,13 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
                   proj.s <= seg.spine.featureEndS + 22
                 ) {
                   crevassePresents++;
+                  if (seg.forkDifficultyRole === 'harder') {
+                    const groundY = st.mountainField.evaluateHeight(
+                      presents.posX[i]!,
+                      presents.posZ[i]!,
+                    );
+                    expect(presents.posY[i]!).toBeGreaterThan(groundY + 1.5);
+                  }
                 }
               }
               expect(crevassePresents).toBe(0);

@@ -22,23 +22,24 @@ export interface ChapterStarRatioThresholds {
 export const CHAPTER_STAR_RATIO_THRESHOLDS_BY_BAND: Readonly<
   Record<CampaignBand, ChapterStarRatioThresholds>
 > = {
-  badger: { twoStar: 0.45, threeStar: 0.65 },
-  gnome: { twoStar: 0.4, threeStar: 0.58 },
-  fox: { twoStar: 0.35, threeStar: 0.52 },
-  jackalope: { twoStar: 0.28, threeStar: 0.42 },
+  badger: { twoStar: 0.28, threeStar: 0.42 },
+  gnome: { twoStar: 0.25, threeStar: 0.39 },
+  fox: { twoStar: 0.22, threeStar: 0.33 },
+  jackalope: { twoStar: 0.19, threeStar: 0.29 },
 };
 
 /**
  * Empirically calibrated peak/p90 achievable `levelScore / levelMaxScore` fractions per
- * difficulty band from headless 60 Hz playtests (3★ sits at ~80-81% of estimated achievable max).
+ * difficulty band from headless 60 Hz playtests (3★ sits around majority-hard p50 and
+ * ~69-78% of estimated achievable max under opportunity-based fork rewards).
  */
 export const CHAPTER_ESTIMATED_MAX_ACHIEVABLE_RATIO_BY_BAND: Readonly<
   Record<CampaignBand, number>
 > = {
-  badger: 0.8,
-  gnome: 0.72,
-  fox: 0.65,
-  jackalope: 0.52,
+  badger: 0.55,
+  gnome: 0.52,
+  fox: 0.5,
+  jackalope: 0.37,
 };
 
 export const CAMPAIGN_MODE_NAME = 'Alpine Journey';

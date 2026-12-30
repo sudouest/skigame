@@ -68,6 +68,7 @@ export interface CollisionSimState {
   invulnerableTimerSec: number;
   score: number;
   goldenGlowRemainingSec: number;
+  activeGoldenGlowMultiplier: number;
   carriedCount: number;
   maxCarryCapacity: number;
   readonly carriedPresentDefIds: string[];
@@ -167,6 +168,7 @@ export class CollisionSystem {
   private readonly evGoldenGlow: {
     source: 'slalom_gate';
     durationSec: number;
+    pointMultiplier: number;
     worldX: number;
     worldY: number;
     worldZ: number;
@@ -276,9 +278,8 @@ export class CollisionSystem {
 
       this.pools.presents.collected[idx] = 1;
       const isGlowing = this.state.goldenGlowRemainingSec > 0;
-      const lockedPoints = isGlowing
-        ? Math.round(def.basePoints * this.gameplayTuning.goldenGlow.pointMultiplier)
-        : def.basePoints;
+      const glowMult = isGlowing ? Math.max(1, this.state.activeGoldenGlowMultiplier) : 1;
+      const lockedPoints = Math.round(def.basePoints * glowMult);
       const timeBonusSec = def.timeBonusSec;
       const slot = this.state.carriedCount++;
       this.state.carriedPresentDefIds[slot] = def.id;
@@ -401,6 +402,7 @@ export class CollisionSystem {
     this.evGoldenGlow = {
       source: 'slalom_gate',
       durationSec: deps.gameplayTuning.goldenGlow.durationSec,
+      pointMultiplier: deps.gameplayTuning.goldenGlow.pointMultiplier,
       worldX: 0,
       worldY: 0,
       worldZ: 0,
@@ -1101,11 +1103,18 @@ export class CollisionSystem {
     worldX: number,
     worldY: number,
     worldZ: number,
+    gatePointMultiplier: number,
   ): void {
     const durationSec = this.gameplayTuning.goldenGlow.durationSec;
+    const nextMult =
+      Number.isFinite(gatePointMultiplier) && gatePointMultiplier >= 1
+        ? gatePointMultiplier
+        : this.gameplayTuning.goldenGlow.pointMultiplier;
+    this.state.activeGoldenGlowMultiplier = nextMult;
     this.state.goldenGlowRemainingSec = durationSec;
     this.evGoldenGlow.source = source;
     this.evGoldenGlow.durationSec = durationSec;
+    this.evGoldenGlow.pointMultiplier = nextMult;
     this.evGoldenGlow.worldX = worldX;
     this.evGoldenGlow.worldY = worldY;
     this.evGoldenGlow.worldZ = worldZ;
@@ -1158,7 +1167,13 @@ export class CollisionSystem {
           const crossLat = lerp(prevLat, currLat, t);
           if (Math.abs(crossLat) <= halfW + 0.55) {
             gates.passed[i] = 1;
-            this.activateGoldenGlow('slalom_gate', gx, gy, gz);
+            this.activateGoldenGlow(
+              'slalom_gate',
+              gx,
+              gy,
+              gz,
+              gates.pointMultiplier[i]!,
+            );
           }
         }
       }

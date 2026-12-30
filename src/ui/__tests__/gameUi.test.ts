@@ -4296,14 +4296,14 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     push(
       'playing',
       {
-        score: 4000,
+        score: 2000,
         campaign: {
           ...baseCamp,
           active: true,
           inGoalStage: true,
           levelNumber: 1,
           levelName: 'Morning Meadow',
-          levelScore: 4000,
+          levelScore: 2000,
           levelMaxScore: 10000,
           levelDelivered: 20,
           goalTimeRemainingSec: 12,
@@ -4315,7 +4315,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(goalStars.map((el) => el.dataset.filled)).toEqual(['true', 'false', 'false']);
     expect(goalNewBest.classList.contains('sg-hidden')).toBe(true);
 
-    // Plaza delivery bumps levelScore from 4,000 (40%, 1★) -> 7,000 (70%, 3★) and flags New Best!
+    // Plaza delivery bumps levelScore from 2,000 (20%, 1★) -> 7,000 (70%, 3★) and flags New Best!
     push(
       'playing',
       {

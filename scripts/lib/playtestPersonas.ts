@@ -12,6 +12,7 @@ import {
   STAGE_ORDER,
   getStageDef,
 } from '../../src/content/stages';
+import { evaluateStageDifficultyScore } from '../../src/content/stageDifficulty';
 import {
   DEFAULT_PACING_EXPERIMENT_MODE,
   type PacingExperimentMode,
@@ -35,7 +36,7 @@ import { SkiSimulation } from '../../src/sim/skiSimulation';
 
 export type PersonaId = 'novice' | 'average' | 'expert' | 'greedy';
 export type PlaytestMode = 'campaign' | 'endless';
-export type ForkPolicy = 'safe' | 'alternate' | 'intense';
+export type ForkPolicy = 'safe' | 'alternate' | 'intense' | 'majority-hard';
 export type RunFailureReason = 'none' | 'timeout' | 'crevasse' | 'max_ticks';
 
 export const PERSONA_ORDER: readonly PersonaId[] = [
@@ -751,14 +752,8 @@ export function checkCameraLineOfSightOccluded(
 export function computeStageIntensityRank(stageId: string | null | undefined): number {
   if (!stageId) return 0;
   const stage = getStageDef(stageId);
-  const rankKey = stage?.baseStageId ?? stageId;
-  const orderIdx = STAGE_ORDER.indexOf(rankKey as (typeof STAGE_ORDER)[number]);
-  const baseRank = orderIdx >= 0 ? orderIdx : 0;
-  if (!stage) return baseRank;
-  const roleBonus = stage.pacingRole === 'intense' ? 10 : 0;
-  const diffBonus =
-    stage.difficulty === 'black' ? 6 : stage.difficulty === 'blue' ? 3 : 0;
-  return roleBonus + diffBonus + baseRank;
+  if (!stage) return 0;
+  return evaluateStageDifficultyScore(stage);
 }
 
 export function isRiskyStageId(stageId: string | null | undefined): boolean {
@@ -783,8 +778,16 @@ export function chooseForkSideForPolicy(
   }
   const leftRank = computeStageIntensityRank(leftStageId);
   const rightRank = computeStageIntensityRank(rightStageId);
-  if (leftRank === rightRank) {
+  if (Math.abs(leftRank - rightRank) <= 1e-6) {
     return rng.nextBool(0.5) ? 'right' : 'left';
+  }
+  if (policy === 'majority-hard') {
+    // Take 1 easy branch every 4th fork starting at the 2nd fork (index 1, 5, 9, ...).
+    const takeEasy = forkIndex % 4 === 1;
+    if (takeEasy) {
+      return rightRank < leftRank ? 'right' : 'left';
+    }
+    return rightRank > leftRank ? 'right' : 'left';
   }
   if (policy === 'intense') {
     return rightRank > leftRank ? 'right' : 'left';
@@ -1877,6 +1880,8 @@ function computePersonaControl(
 
   // 2. Crevasse bridge deck & jump ramp alignment guard (active segment only so unpruned sibling forks cannot pull sideways)
   let crevasseLocked = false;
+  let crevasseAhead = -Infinity;
+  let crevasseHalfSpan = 0;
   let approachingCrevasseJump = false;
   let approachingFastCrevasseJump = false;
   let approachingCrevasseBridge = false;
@@ -1886,6 +1891,8 @@ function computePersonaControl(
     const dz = crev.originZ - obs.posZ;
     const ahead = dx * fwdX + dz * fwdZ;
     const halfSpan = crev.halfSpanS;
+    crevasseAhead = ahead;
+    crevasseHalfSpan = halfSpan;
     const leadWindow = profile.hazardAvoidanceStrength >= 0.8 ? halfSpan + 115 : halfSpan + 65;
     const lockWindow = halfSpan + Math.max(58, obs.speed * 2.0);
     if (ahead >= -halfSpan - 6 && ahead <= leadWindow) {
@@ -1894,15 +1901,15 @@ function computePersonaControl(
       const inUpstreamCurve =
         ahead > halfSpan + 62 && Math.abs(currCurvature) > 0.012;
       if (Number.isFinite(crev.jumpX)) {
-        // Never brake slow skiers (Badger 25.5 / Gnome 30.5 m/s) on a crevasse jump approach.
-        // Trim blazing >32.5 m/s speed upstream (>36 m, or >18 m when off-axis >1.8 m) so
-        // Jackalope stays planted on snow across rollers and aligns cleanly with the ramp.
-        const offAxisJump = Math.abs(obs.x - crev.jumpX) > 1.8;
-        const farOffAxisJump = Math.abs(obs.x - crev.jumpX) > 3.2;
+        // Trim fast skiers (>30.0 m/s) upstream or when off-axis so they stay planted on snow
+        // across rollers and align cleanly with the ramp (Badger at 25.5 m/s is unaffected).
+        const offAxisJump = Math.abs(obs.x - crev.jumpX) > 1.5;
+        const farOffAxisJump = Math.abs(obs.x - crev.jumpX) > 3.0;
         const trimJumpSpeed =
-          obs.speed > 32.5 &&
-          (ahead > halfSpan + 36 ||
-            (ahead > halfSpan + 18 && offAxisJump) ||
+          profile.id !== 'novice' &&
+          obs.speed > 30.0 &&
+          (ahead > halfSpan + 28 ||
+            (ahead > halfSpan + 14 && offAxisJump) ||
             (ahead > halfSpan + 4 && farOffAxisJump));
         approachingCrevasseJump = ahead <= halfSpan + 48 && !trimJumpSpeed;
         if (profile.id !== 'novice') {
@@ -2330,18 +2337,23 @@ function computePersonaControl(
   const downhillYaw = Math.atan2(-fwdX, -fwdZ);
   const rawLatErr = targetX - obs.x;
   const headingRelDownhill = angleDelta(obs.headingRad, downhillYaw);
-  const latVelEst = -obs.speed * Math.sin(headingRelDownhill);
+  // Turning right decreases headingRad relative to downhillYaw, so headingRelDownhill > 0 means +X drift
+  const latVelEst = obs.speed * Math.sin(headingRelDownhill);
+  const crevasseLeadSec =
+    profile.observationDelayMs * 0.001 +
+    0.24 +
+    Math.max(0, obs.speed - 22) * 0.016;
   const effectiveX = crevasseLocked
-    ? obs.x + latVelEst * (profile.observationDelayMs * 0.001 + 0.24)
+    ? obs.x + latVelEst * crevasseLeadSec
     : obs.x;
   const latErr = targetX - effectiveX;
   const maxYaw = crevasseLocked
     ? Math.min(
         profile.maxYawOffsetRad,
-        Math.abs(rawLatErr) <= 3.5
+        Math.abs(rawLatErr) <= 2.5
           ? 0.32
-          : Math.abs(rawLatErr) <= 8.0
-            ? 0.42
+          : Math.abs(rawLatErr) <= 5.0
+            ? 0.45
             : profile.maxYawOffsetRad,
       )
     : profile.hazardAvoidanceStrength >= 0.8 && obs.speed > 34
@@ -2360,8 +2372,16 @@ function computePersonaControl(
   // 8. Persona braking heuristic (speed control / corner recovery on steep narrow chutes; never brake slow skiers into crevasse jump!)
   const bridgeAlignBrake =
     approachingCrevasseBridge &&
-    (obs.speed > 24.0 || (obs.speed > 19.5 && Math.abs(rawLatErr) > 1.5));
-  const jumpTrimBrake = approachingFastCrevasseJump && obs.speed > 31.5;
+    (obs.speed > 24.0 ||
+      (obs.speed > 19.5 && Math.abs(rawLatErr) > 1.5) ||
+      (obs.speed > 16.0 && Math.abs(rawLatErr) > 4.0));
+  const jumpTrimBrake = approachingFastCrevasseJump;
+  const crevasseSegmentEntryBrake =
+    activeSeg.crevasseCutout !== undefined &&
+    crevasseAhead > -crevasseHalfSpan &&
+    !approachingCrevasseJump &&
+    profile.hazardAvoidanceStrength >= 0.8 &&
+    obs.speed > 29.5;
   const preForkTrim =
     activeSeg.id === state.trailWindow.curr.id &&
     activeSeg.fork.hasFork &&
@@ -2381,7 +2401,13 @@ function computePersonaControl(
     profile.id === 'novice' &&
     obs.speed > profile.brakeSpeedThresholdMps &&
     Math.abs(headingErr) > profile.brakeHeadingThresholdRad;
-  if (bridgeAlignBrake || jumpTrimBrake || highSpeedNarrowTurn || noviceBrake) {
+  if (
+    bridgeAlignBrake ||
+    jumpTrimBrake ||
+    crevasseSegmentEntryBrake ||
+    highSpeedNarrowTurn ||
+    noviceBrake
+  ) {
     intent.brake = true;
     const highSpdBrake =
       obs.speed > 35.0 ? Math.max(0.68, profile.brakeAmount) : profile.brakeAmount;
@@ -2391,11 +2417,13 @@ function computePersonaControl(
         : 0.72
       : 0;
     const jumpBrake = jumpTrimBrake ? 0.75 : 0;
+    const entryBrake = crevasseSegmentEntryBrake ? 0.72 : 0;
     intent.brakeAmount = Math.max(
       intent.brakeAmount ?? 0,
       highSpdBrake,
       bridgeBrake,
       jumpBrake,
+      entryBrake,
     );
   }
 }
@@ -2414,10 +2442,14 @@ export interface PlaytestRunOptions {
   readonly physicsRuntime?: JoltRuntime;
   readonly maxTicks?: number;
   readonly pacing?: PacingExperimentMode;
+  readonly forkPolicy?: ForkPolicy;
 }
 
 export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetrics {
-  const profile = getPersonaProfile(options.personaId);
+  const baseProfile = getPersonaProfile(options.personaId);
+  const profile: PersonaProfile = options.forkPolicy
+    ? { ...baseProfile, forkPolicy: options.forkPolicy }
+    : baseProfile;
   const mode = options.mode;
   const seed = Math.trunc(options.seed);
   const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;

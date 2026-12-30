@@ -12,6 +12,7 @@ import { SKIER_BADGER, SKIER_JACKALOPE } from '../content/characters';
 import { SKI_FEEL_TUNING } from '../content/gameplayTuning';
 import { getRampDef } from '../content/hazards';
 import { getAllPresents } from '../content/presents';
+import { evaluateStageDifficultyScore } from '../content/stageDifficulty';
 import {
   DEFAULT_PACING_EXPERIMENT_MODE,
   type ChapterBeatSpec,
@@ -665,11 +666,7 @@ export function getForkContractBudget(
 }
 
 function stageRiskScore(stage: StageDef): number {
-  const roleScore = stage.pacingRole === 'intense' ? 10 : 0;
-  const diffScore =
-    stage.difficulty === 'black' ? 4 : stage.difficulty === 'blue' ? 2 : 0;
-  const avgPitch = 0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1]);
-  return roleScore + diffScore + avgPitch * 0.05;
+  return evaluateStageDifficultyScore(stage);
 }
 
 /**

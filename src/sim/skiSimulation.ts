@@ -187,6 +187,7 @@ interface MutableSimState {
   score: number;
   goldenGlowRemainingSec: number;
   goldenGlowDurationSec: number;
+  activeGoldenGlowMultiplier: number;
   speedBoostRemainingSec: number;
   speedBoostIntensity: number;
   carriedCount: number;
@@ -418,6 +419,7 @@ export class SkiSimulation {
       this.gameplayTuning.goldenGlow.pointMultiplier,
       this.pacingMode,
       this.gameplayTuning.speedPatch,
+      this.gameplayTuning.forkReward,
     );
     this.pools = new EntityPools();
     this.sceneryStore = new SceneryCellStore({ managedBySimulation: true });
@@ -462,6 +464,7 @@ export class SkiSimulation {
       this.forkMode,
       null,
       this.pacingMode,
+      false,
     );
     this.mountainField = new MountainField(this.trailWindow);
     this.surfaceSampler = new MountainSurfaceSampler(this.trailWindow, this.mountainField);
@@ -518,6 +521,7 @@ export class SkiSimulation {
       score: 0,
       goldenGlowRemainingSec: 0,
       goldenGlowDurationSec: this.gameplayTuning.goldenGlow.durationSec,
+      activeGoldenGlowMultiplier: 1,
       speedBoostRemainingSec: 0,
       speedBoostIntensity: 0,
       carriedCount: 0,
@@ -859,6 +863,7 @@ export class SkiSimulation {
     this.state.goldenPickupsTotal = cp.goldenPickupsTotal;
     this.state.goldenGlowRemainingSec = cp.goldenGlowRemainingSec;
     this.state.goldenGlowDurationSec = this.gameplayTuning.goldenGlow.durationSec;
+    this.state.activeGoldenGlowMultiplier = 1;
     this.state.speedBoostRemainingSec = 0;
     this.state.speedBoostIntensity = 0;
 
@@ -930,9 +935,13 @@ export class SkiSimulation {
     ) {
       this.campaignController.recordTraversedSegmentMaxScore(
         curr.id,
-        curr.maxDoublePresentPoints,
+        curr.forkBenchmarkMaxPoints,
       );
     }
+    this.state.activeGoldenGlowMultiplier =
+      cp.goldenGlowRemainingSec > 0
+        ? Math.max(1, cp.activeGoldenGlowMultiplier ?? this.gameplayTuning.goldenGlow.pointMultiplier)
+        : 1;
     if (this.campaignController.state.active) {
       this.campaignController.state.currentDepth = isGoalStage
         ? this.campaignController.state.treeDepth + 1
@@ -1032,8 +1041,8 @@ export class SkiSimulation {
     runSetCarriedPresentsCountForQA(this.qaHost, count);
   }
 
-  setGoldenGlowForQA(durationSec: number): void {
-    runSetGoldenGlowForQA(this.qaHost, durationSec);
+  setGoldenGlowForQA(durationSec: number, pointMultiplier?: number): void {
+    runSetGoldenGlowForQA(this.qaHost, durationSec, pointMultiplier);
   }
 
   triggerStumbleForQA(): void {
@@ -1353,6 +1362,9 @@ export class SkiSimulation {
     }
     if (this.state.goldenGlowRemainingSec > 0) {
       this.state.goldenGlowRemainingSec = Math.max(0, this.state.goldenGlowRemainingSec - dt);
+      if (this.state.goldenGlowRemainingSec <= 0) {
+        this.state.activeGoldenGlowMultiplier = 1;
+      }
     }
 
     const prevX = curr.posX;
@@ -1661,12 +1673,24 @@ export class SkiSimulation {
       curr.posZ,
     );
     if (windowResult.forkEntered) {
-      this.state.activeStageId = windowResult.forkEntered.newSegment.stageId;
+      const enteredSeg = windowResult.forkEntered.newSegment;
+      if (
+        this.state.gameMode === 'campaign' &&
+        this.campaignController.state.active &&
+        !this.campaignController.state.inGoalStage &&
+        !enteredSeg.isGoalStage
+      ) {
+        this.campaignController.recordTraversedSegmentMaxScore(
+          enteredSeg.id,
+          enteredSeg.forkBenchmarkMaxPoints,
+        );
+      }
+      this.state.activeStageId = enteredSeg.stageId;
       this.evForkEntered.chosenSide = windowResult.forkEntered.chosenSide;
-      this.evForkEntered.newSegmentId = windowResult.forkEntered.newSegment.id;
-      this.evForkEntered.newStageId = windowResult.forkEntered.newSegment.stageId;
+      this.evForkEntered.newSegmentId = enteredSeg.id;
+      this.evForkEntered.newStageId = enteredSeg.stageId;
       this.evForkEntered.previousStageId = windowResult.forkEntered.previousStageId;
-      this.latchCheckpoint('fork', windowResult.forkEntered.newSegment);
+      this.latchCheckpoint('fork', enteredSeg);
       this.eventBus.emit('FORK_ENTERED', this.evForkEntered);
     }
     if (windowResult.prunedIds.length > 0) {
@@ -1680,7 +1704,7 @@ export class SkiSimulation {
     ) {
       this.campaignController.recordTraversedSegmentMaxScore(
         this.trailWindow.curr.id,
-        this.trailWindow.curr.maxDoublePresentPoints,
+        this.trailWindow.curr.forkBenchmarkMaxPoints,
       );
     }
 
@@ -1706,7 +1730,7 @@ export class SkiSimulation {
           if (prevOfGoal && !prevOfGoal.isGoalStage) {
             this.campaignController.recordTraversedSegmentMaxScore(
               prevOfGoal.id,
-              prevOfGoal.maxDoublePresentPoints,
+              prevOfGoal.forkBenchmarkMaxPoints,
             );
           }
         }
@@ -1836,6 +1860,7 @@ export class SkiSimulation {
     this.state.score = params.carriedTotals ? params.carriedTotals.score : 0;
     this.state.goldenGlowRemainingSec = 0;
     this.state.goldenGlowDurationSec = this.gameplayTuning.goldenGlow.durationSec;
+    this.state.activeGoldenGlowMultiplier = 1;
     this.state.speedBoostRemainingSec = 0;
     this.state.speedBoostIntensity = 0;
     this.state.carriedCount = 0;
@@ -1872,7 +1897,7 @@ export class SkiSimulation {
     if (params.gameMode === 'campaign' && !this.trailWindow.curr.isGoalStage) {
       this.campaignController.recordTraversedSegmentMaxScore(
         this.trailWindow.curr.id,
-        this.trailWindow.curr.maxDoublePresentPoints,
+        this.trailWindow.curr.forkBenchmarkMaxPoints,
       );
     }
     if (
@@ -2045,6 +2070,10 @@ export class SkiSimulation {
     cp.deliveredTotal = this.state.deliveredTotal;
     cp.goldenPickupsTotal = this.state.goldenPickupsTotal;
     cp.goldenGlowRemainingSec = this.state.goldenGlowRemainingSec;
+    cp.activeGoldenGlowMultiplier =
+      this.state.goldenGlowRemainingSec > 0
+        ? Math.max(1, this.state.activeGoldenGlowMultiplier)
+        : 1;
 
     const carriedLen = Math.min(this.state.carriedCount, cp.carriedPresents.length);
     cp.carriedCount = carriedLen;
@@ -2155,7 +2184,7 @@ export class SkiSimulation {
     if (transition.kind !== 'enter_endless' && entrySeg && !entrySeg.isGoalStage) {
       this.campaignController.recordTraversedSegmentMaxScore(
         entrySeg.id,
-        entrySeg.maxDoublePresentPoints,
+        entrySeg.forkBenchmarkMaxPoints,
       );
     }
 
@@ -2167,6 +2196,7 @@ export class SkiSimulation {
     this.state.pendingDeliveryPoints = 0;
     this.state.pendingDeliveryTimeSec = 0;
     this.state.goldenGlowRemainingSec = 0;
+    this.state.activeGoldenGlowMultiplier = 1;
     this.physics.resetSpeedBoost();
     this.state.speedBoostRemainingSec = 0;
     this.state.speedBoostIntensity = 0;

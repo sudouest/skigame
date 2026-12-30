@@ -8,13 +8,16 @@ import {
   computeGateHalfSpanM,
   computeOffPisteRockRenderedHeight,
   CREATURES,
+  classifyForkPair,
   DEFAULT_GAMEPLAY_TUNING,
   DEFAULT_SCENERY_TIER_RULES,
   DEFAULT_SKIER_ID,
   DEFAULT_VISIBILITY_TUNING,
   DELIVERY_ZONES,
+  evaluateStageDifficultyScore,
   FOLK_AFRAME_COLLIDER,
   FOLK_LOG_COLLIDER,
+  FORK_REWARD_TUNING,
   FROSTED_TREE_VARIANT_PROPORTIONS,
   GATE_CLEARANCE_SPECS,
   GATE_UPRIGHT_COLLIDER_SPECS,
@@ -958,23 +961,23 @@ describe('content registries & invariants', () => {
       expect(resolveGoalStageTheme(ch)).toBe('none');
     }
 
-    // Proportionality constant k = 1.0 and exact Sact / estimatedMaxAchievable scaling (Ch 2 badger: 0.8 * 4000 = 3200)
+    // Proportionality constant k = 1.0 and exact Sact / estimatedMaxAchievable scaling (Ch 2 badger: 0.55 * 4000 = 2200)
     expect(GOAL_VILLAGE_CHEER_PROPORTIONALITY_K).toBe(1.0);
-    expect(resolveGoalVillageEstimatedMaxScore(4000, 2)).toBeCloseTo(3200, 6);
+    expect(resolveGoalVillageEstimatedMaxScore(4000, 2)).toBeCloseTo(2200, 6);
     expect(resolveGoalVillageEstimatedMaxScore(0, 2)).toBe(4500);
     expect(computeGoalVillageCheerRatio(0, 4000, 2)).toBe(0);
     expect(computeGoalVillageCheerRatio(-100, 4000, 2)).toBe(0);
-    expect(computeGoalVillageCheerRatio(1600, 4000, 2)).toBeCloseTo(0.5, 6);
-    expect(computeGoalVillageCheerRatio(3200, 4000, 2)).toBeCloseTo(1.0, 6);
+    expect(computeGoalVillageCheerRatio(1100, 4000, 2)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageCheerRatio(2200, 4000, 2)).toBeCloseTo(1.0, 6);
     expect(computeGoalVillageCheerRatio(4000, 4000, 2)).toBe(1.0);
-    expect(computeGoalVillageCheerRatio(800, 4000, 2, 2.0)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageCheerRatio(550, 4000, 2, 2.0)).toBeCloseTo(0.5, 6);
     expect(computeGoalVillageCheerRatio(2250, 0, 2)).toBeCloseTo(0.5, 6);
 
     expect(computeGoalVillageSideCheerRatio(0, 4000, 2)).toBe(0);
-    expect(computeGoalVillageSideCheerRatio(1600, 4000, 2)).toBeCloseTo(0.25, 6);
-    expect(computeGoalVillageSideCheerRatio(3200, 4000, 2)).toBeCloseTo(0.5, 6);
-    expect(computeGoalVillageSideCheerRatio(4000, 4000, 2)).toBeCloseTo(0.625, 6);
-    expect(computeGoalVillageSideCheerRatio(3200, 4000, 2, 2.0)).toBeCloseTo(1.0, 6);
+    expect(computeGoalVillageSideCheerRatio(1100, 4000, 2)).toBeCloseTo(0.25, 6);
+    expect(computeGoalVillageSideCheerRatio(2200, 4000, 2)).toBeCloseTo(0.5, 6);
+    expect(computeGoalVillageSideCheerRatio(4000, 4000, 2)).toBeCloseTo(10 / 11, 6);
+    expect(computeGoalVillageSideCheerRatio(2200, 4000, 2, 2.0)).toBeCloseTo(1.0, 6);
 
     // Shared M/N duty-cycle window helper preserves exact activeSec / windowSec === ratio
     const dutyOut = createGoalVillageDutyWindowOut();
@@ -1413,25 +1416,25 @@ describe('content registries & invariants', () => {
         expect(est).toBeLessThan(CHAPTER_ESTIMATED_MAX_ACHIEVABLE_RATIO_BY_BAND[bands[i - 1]!]);
       }
     }
-    expect(resolveChapterEstimatedMaxAchievableRatio(1)).toBe(0.8);
-    expect(resolveChapterEstimatedMaxAchievableRatio(5)).toBe(0.72);
-    expect(resolveChapterEstimatedMaxAchievableRatio(8)).toBe(0.65);
-    expect(resolveChapterEstimatedMaxAchievableRatio(12)).toBe(0.52);
-    expect(resolveChapterEstimatedMaxAchievableRatio(undefined)).toBe(0.8);
-    expect(resolveChapterEstimatedMaxAchievableRatio(null)).toBe(0.8);
-    expect(resolveChapterEstimatedMaxAchievableRatio(Number.NaN)).toBe(0.8);
-    expect(resolveChapterEstimatedMaxAchievableRatio(99)).toBe(0.8);
+    expect(resolveChapterEstimatedMaxAchievableRatio(1)).toBe(0.55);
+    expect(resolveChapterEstimatedMaxAchievableRatio(5)).toBe(0.52);
+    expect(resolveChapterEstimatedMaxAchievableRatio(8)).toBe(0.5);
+    expect(resolveChapterEstimatedMaxAchievableRatio(12)).toBe(0.37);
+    expect(resolveChapterEstimatedMaxAchievableRatio(undefined)).toBe(0.55);
+    expect(resolveChapterEstimatedMaxAchievableRatio(null)).toBe(0.55);
+    expect(resolveChapterEstimatedMaxAchievableRatio(Number.NaN)).toBe(0.55);
+    expect(resolveChapterEstimatedMaxAchievableRatio(99)).toBe(0.55);
 
-    // Same (levelScore=5200, levelMaxScore=10000) yields strictly increasing cheer ratios across bands
-    const rCh1 = computeGoalVillageCheerRatio(5200, 10000, 1);
-    const rCh5 = computeGoalVillageCheerRatio(5200, 10000, 5);
-    const rCh8 = computeGoalVillageCheerRatio(5200, 10000, 8);
-    const rCh12 = computeGoalVillageCheerRatio(5200, 10000, 12);
-    expect(rCh1).toBeCloseTo(0.65, 6);
-    expect(rCh5).toBeCloseTo(5200 / 7200, 6);
-    expect(rCh8).toBeCloseTo(0.8, 6);
-    expect(rCh12).toBe(1.0);
-    expect(computeGoalVillageSideCheerRatio(5200, 10000, 12)).toBeCloseTo(0.5, 6);
+    // Same (levelScore=3600, levelMaxScore=10000) yields strictly increasing cheer ratios across bands
+    const rCh1 = computeGoalVillageCheerRatio(3600, 10000, 1);
+    const rCh5 = computeGoalVillageCheerRatio(3600, 10000, 5);
+    const rCh8 = computeGoalVillageCheerRatio(3600, 10000, 8);
+    const rCh12 = computeGoalVillageCheerRatio(3600, 10000, 12);
+    expect(rCh1).toBeCloseTo(3600 / 5500, 6);
+    expect(rCh5).toBeCloseTo(3600 / 5200, 6);
+    expect(rCh8).toBeCloseTo(0.72, 6);
+    expect(rCh12).toBeCloseTo(3600 / 3700, 6);
+    expect(computeGoalVillageSideCheerRatio(3700, 10000, 12)).toBeCloseTo(0.5, 6);
     expect(rCh1).toBeLessThan(rCh5);
     expect(rCh5).toBeLessThan(rCh8);
     expect(rCh8).toBeLessThan(rCh12);
@@ -1445,23 +1448,112 @@ describe('content registries & invariants', () => {
 
     // Uncompleted always yields 0 stars
     expect(evaluateChapterStars(9999, 10000, 1, false)).toBe(0);
-    // Band 1 (badger: 0.45 / 0.65)
+    // Band 1 (badger: 0.28 / 0.42)
     expect(evaluateChapterStars(0, 10000, 1, true)).toBe(1);
-    expect(evaluateChapterStars(4499, 10000, 1, true)).toBe(1);
-    expect(evaluateChapterStars(4500, 10000, 1, true)).toBe(2);
-    expect(evaluateChapterStars(6499, 10000, 1, true)).toBe(2);
-    expect(evaluateChapterStars(6500, 10000, 1, true)).toBe(3);
-    // Band 2 (gnome: 0.40 / 0.58)
-    expect(evaluateChapterStars(3999, 10000, 5, true)).toBe(1);
-    expect(evaluateChapterStars(4000, 10000, 5, true)).toBe(2);
-    expect(evaluateChapterStars(5800, 10000, 5, true)).toBe(3);
-    // Band 3 (fox: 0.35 / 0.52)
-    expect(evaluateChapterStars(3499, 10000, 8, true)).toBe(1);
-    expect(evaluateChapterStars(3500, 10000, 8, true)).toBe(2);
-    expect(evaluateChapterStars(5200, 10000, 8, true)).toBe(3);
-    // Band 4 (jackalope: 0.28 / 0.42)
-    expect(evaluateChapterStars(2799, 10000, 12, true)).toBe(1);
-    expect(evaluateChapterStars(2800, 10000, 12, true)).toBe(2);
-    expect(evaluateChapterStars(4200, 10000, 12, true)).toBe(3);
+    expect(evaluateChapterStars(2799, 10000, 1, true)).toBe(1);
+    expect(evaluateChapterStars(2800, 10000, 1, true)).toBe(2);
+    expect(evaluateChapterStars(4199, 10000, 1, true)).toBe(2);
+    expect(evaluateChapterStars(4200, 10000, 1, true)).toBe(3);
+    // Band 2 (gnome: 0.25 / 0.39)
+    expect(evaluateChapterStars(2499, 10000, 5, true)).toBe(1);
+    expect(evaluateChapterStars(2500, 10000, 5, true)).toBe(2);
+    expect(evaluateChapterStars(3900, 10000, 5, true)).toBe(3);
+    // Band 3 (fox: 0.22 / 0.33)
+    expect(evaluateChapterStars(2199, 10000, 8, true)).toBe(1);
+    expect(evaluateChapterStars(2200, 10000, 8, true)).toBe(2);
+    expect(evaluateChapterStars(3299, 10000, 8, true)).toBe(2);
+    expect(evaluateChapterStars(3300, 10000, 8, true)).toBe(3);
+    // Band 4 (jackalope: 0.19 / 0.29)
+    expect(evaluateChapterStars(1899, 10000, 12, true)).toBe(1);
+    expect(evaluateChapterStars(1900, 10000, 12, true)).toBe(2);
+    expect(evaluateChapterStars(2900, 10000, 12, true)).toBe(3);
+  });
+
+  it('strictly ranks every legal fork pair across all 12 campaign chapters and Endless stages with opportunity-based tuning', () => {
+    const powder = getStageDef('powder-bowl')!;
+    const sunny = getStageDef('sunny-blue')!;
+    const gorge = getStageDef('granite-gorge')!;
+    const icy = getStageDef('icy-black')!;
+    const blizzard = getStageDef('blizzard-ridge')!;
+    expect(powder.terrain.slalomGateChance).toBeLessThan(sunny.terrain.slalomGateChance);
+    expect(sunny.terrain.slalomGateChance).toBeLessThan(gorge.terrain.slalomGateChance);
+    expect(gorge.terrain.slalomGateChance).toBeLessThan(icy.terrain.slalomGateChance);
+    expect(icy.terrain.slalomGateChance).toBeLessThan(blizzard.terrain.slalomGateChance);
+    expect(blizzard.terrain.slalomGateChance).toBeLessThan(0.6);
+
+    expect(FORK_REWARD_TUNING.easyBranchSlalomGateChanceMult).toBeLessThan(
+      FORK_REWARD_TUNING.neutralBranchSlalomGateChanceMult,
+    );
+    expect(FORK_REWARD_TUNING.neutralBranchSlalomGateChanceMult).toBeLessThan(
+      FORK_REWARD_TUNING.hardBranchSlalomGateChanceMult,
+    );
+    expect(FORK_REWARD_TUNING.easyBranchSetpieceGateChance).toBeLessThan(
+      FORK_REWARD_TUNING.hardBranchSetpieceGateChance,
+    );
+    expect(FORK_REWARD_TUNING.hardBranchTripleGateMultiplier).toBe(3);
+    expect(FORK_REWARD_TUNING.hardBranchTripleGateChance).toBeGreaterThan(0);
+    expect(FORK_REWARD_TUNING.easyBranchPresentWeightScale[0]).toBeGreaterThan(
+      FORK_REWARD_TUNING.hardBranchPresentWeightScale[0],
+    );
+    expect(FORK_REWARD_TUNING.hardBranchPresentWeightScale[3]).toBeGreaterThan(
+      FORK_REWARD_TUNING.easyBranchPresentWeightScale[3],
+    );
+    expect(FORK_REWARD_TUNING.hardBranchPresentWeightScale[4]).toBeGreaterThan(
+      FORK_REWARD_TUNING.easyBranchPresentWeightScale[4],
+    );
+
+    const sanitized = resolveGameplayTuning({
+      forkReward: {
+        hardBranchTripleGateChance: 99,
+        easyBranchPresentWeightScale: [-1, Number.NaN, 2, 1, 99],
+      },
+    });
+    expect(sanitized.forkReward.hardBranchTripleGateChance).toBe(1);
+    expect(sanitized.forkReward.easyBranchPresentWeightScale[0]).toBe(0);
+    expect(sanitized.forkReward.easyBranchPresentWeightScale[1]).toBe(
+      FORK_REWARD_TUNING.easyBranchPresentWeightScale[1],
+    );
+    expect(sanitized.forkReward.easyBranchPresentWeightScale[4]).toBe(5);
+
+    // Every legal 2-stage pair inside each campaign chapter strictly separates easier < harder
+    for (const lvl of getAllCampaignLevels()) {
+      for (const aId of lvl.allowedStageIds) {
+        const a = getStageDef(aId)!;
+        for (const bId of lvl.allowedStageIds) {
+          if (aId === bId) continue;
+          const b = getStageDef(bId)!;
+          const pair = classifyForkPair(a, b);
+          expect(
+            [pair.left, pair.right].sort(),
+            `L${lvl.levelNumber} ${aId} (${pair.leftScore}) vs ${bId} (${pair.rightScore})`,
+          ).toEqual(['easier', 'harder']);
+        }
+      }
+    }
+
+    // Guaranteed crevasse stages outrank non-crevasse siblings
+    for (const [easyId, hardId] of [
+      ['gorge-descent', 'gorge-crevasse'],
+      ['frostbite-run', 'frostbite-crevasse'],
+      ['sunset-summit', 'summit-crevasse'],
+      ['glacier-chute', 'glacier-squall'],
+      ['razorback-pass', 'razorback-storm'],
+      ['whiteout-ice', 'whiteout-wall'],
+    ] as const) {
+      const easy = getStageDef(easyId)!;
+      const hard = getStageDef(hardId)!;
+      expect(
+        evaluateStageDifficultyScore(hard),
+        `${hardId} must outrank ${easyId}`,
+      ).toBeGreaterThan(evaluateStageDifficultyScore(easy));
+    }
+
+    // Base Endless order is strictly monotonic
+    const baseOrder = ['powder-bowl', 'sunny-blue', 'granite-gorge', 'icy-black', 'blizzard-ridge'];
+    for (let i = 1; i < baseOrder.length; i++) {
+      const prev = getStageDef(baseOrder[i - 1]!)!;
+      const cur = getStageDef(baseOrder[i]!)!;
+      expect(evaluateStageDifficultyScore(cur)).toBeGreaterThan(evaluateStageDifficultyScore(prev));
+    }
   });
 });

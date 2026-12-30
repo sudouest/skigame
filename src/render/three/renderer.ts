@@ -495,8 +495,8 @@ export class ThreeRenderer {
           this.skierRig.triggerStumble();
         }
       }),
-      eventBus.on('GOLDEN_GLOW_ACTIVATED', () => {
-        this.goldenGlowShockwaveVfx.trigger();
+      eventBus.on('GOLDEN_GLOW_ACTIVATED', (ev) => {
+        this.goldenGlowShockwaveVfx.trigger(ev.pointMultiplier);
       }),
       eventBus.on('SPEED_PATCH_ENTERED', (ev) => {
         this.carveSprayVfx.triggerTailwindBurst(

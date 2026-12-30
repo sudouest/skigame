@@ -1,5 +1,6 @@
 import { CAMPAIGN_LEVEL_COUNT } from '../content/campaignLevels';
 import { getSkierDef } from '../content/characters';
+import { GOLDEN_GLOW_TUNING } from '../content/gameplayTuning';
 import { getPresentDef } from '../content/presents';
 import { getStageDef } from '../content/stages';
 import { isPacingExperimentMode, type PacingExperimentMode } from '../content/types';
@@ -68,6 +69,7 @@ export interface RunCheckpoint {
   readonly deliveredTotal: number;
   readonly goldenPickupsTotal: number;
   readonly goldenGlowRemainingSec: number;
+  readonly activeGoldenGlowMultiplier?: number;
   readonly carriedPresents: readonly RunCheckpointCarriedPresent[];
   readonly clockEnabled: boolean;
   readonly timeRemainingSec: number;
@@ -137,6 +139,7 @@ export interface MutableRunCheckpoint {
   deliveredTotal: number;
   goldenPickupsTotal: number;
   goldenGlowRemainingSec: number;
+  activeGoldenGlowMultiplier: number;
   carriedCount: number;
   readonly carriedPresents: MutableRunCheckpointCarriedPresent[];
   clockEnabled: boolean;
@@ -183,6 +186,7 @@ export function createMutableRunCheckpoint(
     deliveredTotal: 0,
     goldenPickupsTotal: 0,
     goldenGlowRemainingSec: 0,
+    activeGoldenGlowMultiplier: 1,
     carriedCount: 0,
     carriedPresents,
     clockEnabled: true,
@@ -251,6 +255,7 @@ export function cloneRunCheckpoint(src: Readonly<MutableRunCheckpoint>): RunChec
     deliveredTotal: src.deliveredTotal,
     goldenPickupsTotal: src.goldenPickupsTotal,
     goldenGlowRemainingSec: src.goldenGlowRemainingSec,
+    activeGoldenGlowMultiplier: src.activeGoldenGlowMultiplier,
     carriedPresents: carried,
     clockEnabled: src.clockEnabled,
     timeRemainingSec: src.timeRemainingSec,
@@ -312,6 +317,12 @@ export function copyRunCheckpointToMutable(
   dst.deliveredTotal = src.deliveredTotal;
   dst.goldenPickupsTotal = src.goldenPickupsTotal;
   dst.goldenGlowRemainingSec = src.goldenGlowRemainingSec;
+  dst.activeGoldenGlowMultiplier =
+    src.goldenGlowRemainingSec <= 0
+      ? 1
+      : src.activeGoldenGlowMultiplier !== undefined
+        ? src.activeGoldenGlowMultiplier
+        : GOLDEN_GLOW_TUNING.pointMultiplier;
 
   const carriedLen = Math.min(src.carriedPresents.length, dst.carriedPresents.length);
   dst.carriedCount = carriedLen;
@@ -427,6 +438,11 @@ export function validateRunCheckpoint(raw: unknown): RunCheckpoint | null {
       !isNonNegativeInteger(raw.deliveredTotal) ||
       !isNonNegativeInteger(raw.goldenPickupsTotal) ||
       !isNonNegativeFinite(raw.goldenGlowRemainingSec) ||
+      (raw.activeGoldenGlowMultiplier !== undefined &&
+        (typeof raw.activeGoldenGlowMultiplier !== 'number' ||
+          !Number.isFinite(raw.activeGoldenGlowMultiplier) ||
+          raw.activeGoldenGlowMultiplier < 1 ||
+          raw.activeGoldenGlowMultiplier > 5)) ||
       typeof raw.clockEnabled !== 'boolean' ||
       !isNonNegativeFinite(raw.timeRemainingSec) ||
       !isNonNegativeFinite(raw.maxTimeSec) ||
@@ -610,6 +626,12 @@ export function validateRunCheckpoint(raw: unknown): RunCheckpoint | null {
       deliveredTotal: raw.deliveredTotal,
       goldenPickupsTotal: raw.goldenPickupsTotal,
       goldenGlowRemainingSec: raw.goldenGlowRemainingSec,
+      activeGoldenGlowMultiplier:
+        raw.goldenGlowRemainingSec <= 0
+          ? 1
+          : raw.activeGoldenGlowMultiplier !== undefined
+            ? raw.activeGoldenGlowMultiplier
+            : GOLDEN_GLOW_TUNING.pointMultiplier,
       carriedPresents,
       clockEnabled: raw.clockEnabled,
       timeRemainingSec: raw.timeRemainingSec,

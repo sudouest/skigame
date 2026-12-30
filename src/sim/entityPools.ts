@@ -1,4 +1,5 @@
 import { clamp, lerp } from '../core/math';
+import { GOLDEN_GLOW_TUNING } from '../content/gameplayTuning';
 import {
   MAX_DECKS,
   MAX_RAMPS,
@@ -1173,6 +1174,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
   readonly tiltRad: Float32Array;
   readonly colorCode: Uint8Array;
   readonly markerStyle: Uint8Array;
+  readonly pointMultiplier: Float32Array;
   readonly passed: Uint8Array;
   readonly prevLeftBendX: Float32Array;
   readonly prevLeftBendZ: Float32Array;
@@ -1205,6 +1207,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.tiltRad = new Float32Array(capacity);
     this.colorCode = new Uint8Array(capacity);
     this.markerStyle = new Uint8Array(capacity);
+    this.pointMultiplier = new Float32Array(capacity);
     this.passed = new Uint8Array(capacity);
     this.prevLeftBendX = new Float32Array(capacity);
     this.prevLeftBendZ = new Float32Array(capacity);
@@ -1224,7 +1227,8 @@ export class SlalomGatePool implements SlalomGatePoolView {
       numeric: [
         this.segmentIds, this.posX, this.posY, this.posZ,
         this.leftPosY, this.rightPosY,
-        this.yawRad, this.halfWidth, this.tiltRad, this.colorCode, this.markerStyle, this.passed,
+        this.yawRad, this.halfWidth, this.tiltRad, this.colorCode, this.markerStyle,
+        this.pointMultiplier, this.passed,
         this.prevLeftBendX, this.prevLeftBendZ, this.leftBendX, this.leftBendZ,
         this.prevRightBendX, this.prevRightBendZ, this.rightBendX, this.rightBendZ,
         this.leftBendVelX, this.leftBendVelZ, this.rightBendVelX, this.rightBendVelZ,
@@ -1245,6 +1249,7 @@ export class SlalomGatePool implements SlalomGatePoolView {
     rightPosY = posY,
     markerStyle = 0,
     tiltRad = 0,
+    pointMultiplier = GOLDEN_GLOW_TUNING.pointMultiplier,
   ): number {
     if (this.count >= this.capacity) return -1;
     const i = this.count++;
@@ -1259,6 +1264,10 @@ export class SlalomGatePool implements SlalomGatePoolView {
     this.tiltRad[i] = tiltRad;
     this.colorCode[i] = colorCode;
     this.markerStyle[i] = markerStyle;
+    this.pointMultiplier[i] =
+      Number.isFinite(pointMultiplier) && pointMultiplier >= 1
+        ? pointMultiplier
+        : GOLDEN_GLOW_TUNING.pointMultiplier;
     this.passed[i] = 0;
     this.prevLeftBendX[i] = 0;
     this.prevLeftBendZ[i] = 0;

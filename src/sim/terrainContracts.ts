@@ -1,5 +1,6 @@
 import type { GoalGateChoice } from '../content/campaignLevels';
 import type { GoalStageThemeId, GoalVillageLayout } from '../content/goalVillage';
+import type { ForkDifficultyRole } from '../content/stageDifficulty';
 import { DEFAULT_STAGE_ID } from '../content/stages';
 import type {
   ForkContractInfo,
@@ -11,7 +12,7 @@ import type {
   VisualSpec,
 } from '../content/types';
 
-export type { ForkContractInfo, PisteSurfaceType, SideSpurTheme, SurfaceType };
+export type { ForkContractInfo, ForkDifficultyRole, PisteSurfaceType, SideSpurTheme, SurfaceType };
 
 /** Minimum XZ spine query pad (`>= MACRO_WIN_OUT_M + 10`) for exact `MountainField` evaluation parity. */
 export const MACRO_SPINE_QUERY_PAD_M = 410;
@@ -182,6 +183,9 @@ export interface SpineForkMeta {
   /** Optional left/right ForkContractInfo attached when Track B 'forks' pacing is active. */
   readonly leftContract?: ForkContractInfo | null;
   readonly rightContract?: ForkContractInfo | null;
+  /** Canonical fork difficulty classification for left/right branches. */
+  readonly leftDifficultyRole?: ForkDifficultyRole;
+  readonly rightDifficultyRole?: ForkDifficultyRole;
   /** True when this segment starts immediately downstream of a fork seam (s = 0). */
   readonly isForkChild: boolean;
   readonly forkSide: 'none' | 'left' | 'center' | 'right';
@@ -549,6 +553,8 @@ export interface SegmentLandmarkRequirement {
   readonly gateHalfWidth?: number;
   /** Optional fork contract sub-badge rendered on fork arch signs when Track B 'forks' is active. */
   readonly forkContract?: ForkContractInfo;
+  /** Canonical fork difficulty classification for this gate's branch. */
+  readonly forkDifficultyRole?: ForkDifficultyRole;
   /** Optional overhead underside clearance above worldY (m) so CameraRig ducks under non-gate arches/bridges. */
   readonly overheadClearanceY?: number;
 }
