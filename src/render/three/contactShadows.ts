@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { getSkierDef } from '../../content/characters';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
-import { getHazardDef } from '../../content/hazards';
+import { getHazardDef, resolveHazardShadowRadiusMult } from '../../content/hazards';
 import {
   getPresentDef,
   PRESENT_COMMON,
@@ -359,7 +359,7 @@ diffuseColor.a *= vShadowAlpha;`,
       if (this.activeCount >= MAX_SHADOWS) break;
       const def = getHazardDef(hazards.defIds[i]!);
       const r = hazards.radius[i]! > 0 ? hazards.radius[i]! : (def?.collider.radius ?? 1);
-      const mult = hazards.defIds[i] === 'pine_tree' ? 2.1 : 1.15;
+      const mult = resolveHazardShadowRadiusMult(def);
       this.pushShadow(
         hazards.posX[i]!,
         hazards.posY[i]!,

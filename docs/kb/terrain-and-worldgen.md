@@ -5,9 +5,14 @@ tags: [terrain, worldgen, splines, trail-window, lookahead, forks, mountain-fiel
 source_files:
   - src/core/noise.ts
   - src/sim/trailSpine.ts
+  - src/sim/spine/
   - src/sim/trailSegment.ts
   - src/sim/trailWindow.ts
+  - src/sim/runModePolicy.ts
+  - src/sim/trailSegmentPlanner.ts
+  - src/sim/trailLookaheadBuilder.ts
   - src/sim/lookaheadTree.ts
+  - src/sim/segmentPacing.ts
   - src/sim/mountainField.ts
   - src/sim/terrainFieldMath.ts
   - src/sim/terrainClearanceCache.ts
@@ -15,8 +20,9 @@ source_files:
   - src/sim/terrainStripEvaluator.ts
   - src/sim/surfaceSampler.ts
   - src/sim/layoutEngine.ts
+  - src/sim/layout/
   - src/sim/contracts.ts
-last_verified: 2026-12-24
+last_verified: 2026-12-31
 ---
 
 # Terrain Generation, Trail Topology & `MountainField` (Model 3)
@@ -24,7 +30,8 @@ last_verified: 2026-12-24
 ## 1. End-to-End Terrain Architecture
 
 ```text
-TrailWindow (src/sim/trailWindow.ts) + TrailLookaheadTree (src/sim/lookaheadTree.ts)
+TrailWindow (src/sim/trailWindow.ts)
+ ├── Policy & Planning:       RunModePolicy (runModePolicy.ts) + trailSegmentPlanner.ts + trailLookaheadBuilder.ts
  ├── Active Gameplay Slots:   [prev] ─► [curr] ─┬─► [nextLeft]   (and nextRight, or 3-way Goal choice gates)
  │                                              └─► [nextRight]  (TrailSegment = TrailSpine + safeX + patches + landmarks)
  ├── Tier-1 & Tier-2 Lookahead (TrailLookaheadTree: pooled N-ary branch slots indexed by parent ID)
@@ -45,9 +52,9 @@ MountainField (src/sim/mountainField.ts — facade over 4 focused terrain module
 
 ---
 
-## 2. `TrailSpine` (`src/sim/trailSpine.ts`)
+## 2. `TrailSpine` (`src/sim/trailSpine.ts` + `src/sim/spine/`)
 
-Pure geometry and piste evaluator (zero gameplay entities), shared by active `TrailSegment`s, `TrailLookaheadTree` Tier-1/Tier-2 spines, and `ghostSpines`.
+Pure geometry and piste evaluator (zero gameplay entities), shared by active `TrailSegment`s, `TrailLookaheadTree` Tier-1/Tier-2 spines, and `ghostSpines`. Decomposed into a thin facade (`trailSpine.ts`) over 7 acyclic modules under `src/sim/spine/`: `spineConstants.ts`, `halfpipeGeometry.ts`, `sideSpurGeometry.ts`, `tightTurns.ts`, `spineIntegrator.ts`, `corridorAndMacroBuilder.ts`, and `pisteSurfaceEvaluator.ts`.
 
 ### Precomputed Tables (`Float64Array` positions for 50 km rebase precision)
 - **Spine LUT (`SPINE_LUT_STEP_M = 1.0`):** Midpoint-integrated `(posX, posY, posZ, yawRad, pitchRad, bankRad, curvature, halfWidth, dividerHalfWidth)` every `1 m`.
@@ -76,7 +83,13 @@ Composes a `TrailSpine` (adopting an existing lookahead spine with **0-delta geo
 
 ---
 
-## 4. `TrailWindow` (`src/sim/trailWindow.ts`) & `TrailLookaheadTree` (`src/sim/lookaheadTree.ts`)
+## 4. `TrailWindow` (`src/sim/trailWindow.ts`), `RunModePolicy` & `TrailLookaheadTree`
+
+Decomposed cleanly into:
+- **`runModePolicy.ts`:** Strategy interface (`RunModePolicy`) isolating `CampaignRunModePolicy` (finite-depth trees, Goal Stage, `ChapterPhase` arc, `CourierReachabilityEnvelope`) vs. `EndlessRunModePolicy` (progressive ramp, 240 s day–night cycle, full `Badger..Jackalope` envelope).
+- **`trailSegmentPlanner.ts`:** Pure deterministic segment-creation helpers (fork-target selection, `SegmentPacingPlan` construction, feature rolls via the length-2 Tier-1 cooldown ring).
+- **`trailLookaheadBuilder.ts`:** Builds Tier-1/Tier-2/Goal-Stage 3-way lookahead spines and side spurs cleanly outside `TrailWindow`'s active-slot state machine.
+- **`lookaheadTree.ts`:** Pooled N-ary tree indexing `LookaheadBranchSlots` (`left`, `center`, `right`) by parent ID.
 
 - **Active Window & Modes:** Manages `prev`, `curr`, and outgoing branch slots (`nextLeft`, `nextRight`, or straight-through `nextLeft` in progressive 2-segment runs and level entry segments). Supports:
   - **Campaign finite-depth trees (`CampaignTreeConfig`):** Opens on a `175 m` entry segment (`LEVEL_ENTRY_LENGTH_M`), branches up to `treeDepth`, converges smoothly onto the `125 m` **Goal Stage**, and projects seamless 3-way continuation trees (`replay`, `next`, `restart`) beyond the choice gates.

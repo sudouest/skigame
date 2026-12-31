@@ -1,8 +1,9 @@
-import type { CreatureDef } from './types';
+import type { CreatureDef, CreatureRole } from './types';
 
 export const CREATURE_BEAR_PATROL: CreatureDef = {
   id: 'bear_patrol',
   name: 'Mountain Bear',
+  role: 'patrol',
   visual: {
     kind: 'procedural',
     preset: 'bear',
@@ -40,6 +41,14 @@ export const CREATURES: Readonly<Record<string, CreatureDef>> = {
   [CREATURE_BEAR_PATROL.id]: CREATURE_BEAR_PATROL,
 };
 
+const CREATURE_BY_ROLE: Readonly<Record<CreatureRole, CreatureDef>> = {
+  patrol: CREATURE_BEAR_PATROL,
+};
+
 export function getCreatureDef(id: string): CreatureDef | undefined {
   return CREATURES[id];
+}
+
+export function getCreatureDefByRole(role: CreatureRole): CreatureDef {
+  return CREATURE_BY_ROLE[role];
 }

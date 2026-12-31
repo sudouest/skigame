@@ -394,6 +394,20 @@ describe('Procedural Ski Ramp 3D Model', () => {
     expect(resolveSkiRampVariant(DEFAULT_RAMP.id)).toBe('standard');
     expect(resolveSkiRampVariant(RAMP_STEEP.id)).toBe('steep');
     expect(resolveSkiRampVariant('unknown_id')).toBe('standard');
+    expect(
+      resolveSkiRampVariant({
+        ...RAMP_STEEP,
+        id: 'mega_kicker',
+        tier: 'steep',
+      }),
+    ).toBe('steep');
+    expect(
+      resolveSkiRampVariant({
+        ...RAMP_GENTLE,
+        id: 'bunny_bump',
+        tier: 'gentle',
+      }),
+    ).toBe('gentle');
 
     const variantOrder: readonly SkiRampVariant[] = ['gentle', 'standard', 'steep'];
     let prevDeckSlope = 0;

@@ -8,12 +8,18 @@ source_files:
   - src/content/campaignLevels.ts
   - src/content/gameplayTuning.ts
   - src/sim/trailSpine.ts
+  - src/sim/spine/
   - src/sim/trailSegment.ts
+  - src/sim/segmentPacing.ts
   - src/sim/layoutEngine.ts
+  - src/sim/layout/
   - src/sim/trailWindow.ts
+  - src/sim/runModePolicy.ts
+  - src/sim/trailSegmentPlanner.ts
+  - src/sim/trailLookaheadBuilder.ts
   - src/sim/lookaheadTree.ts
   - src/main.ts
-last_verified: 2026-12-24
+last_verified: 2026-12-31
 ---
 
 # Trail Types, Procedural Generation & Branching Overview
@@ -60,16 +66,16 @@ Each `CampaignLevelDef` configures a `CampaignTreeConfig` passed into `TrailWind
 
 ## 4. Generating a Trail Instance & Branching Rules
 
-- **Shape & Geometry (`TrailSpine`, `src/sim/trailSpine.ts`):** Deterministic `new SeededRng(seed).fork('spine')` integrates segment length (`250–320 m`), 3 Gaussian S-curve lobes, pitch rollers, moguls, optional flattened `IslandDivider` (`1.35 m` high, `3.0–3.8 m` half-width), curvature clamp (`|k| * (hw + skirt) <= 0.395`), downhill cone (`|yaw| <= 60°`, seams `<= 48°`), and `avoidSpines` lateral repulsion.
-- **Gameplay & Layout (`TrailSegment`, `LayoutEngine`):** Independent `.fork('gameplay')` RNG builds `safeX`, `crestBrows`, ice/powder patches, `50 m` obstacle-free fork runways, `PacingDirector` delivery zones (`150–220 m`), weighted ramps (`ski_ramp_gentle`/`standard`/`steep`) with parabolic aerial gift arcs, Golden Glow slalom gates, 5 tiers of presents, obstacles, and bears.
+- **Shape & Geometry (`TrailSpine`, `src/sim/trailSpine.ts` + `src/sim/spine/`):** Deterministic `new SeededRng(seed).fork('spine')` integrates segment length (`250–320 m`), 3 Gaussian S-curve lobes, pitch rollers, moguls, optional flattened `IslandDivider` (`1.35 m` high, `3.0–3.8 m` half-width), curvature clamp (`|k| * (hw + skirt) <= 0.395`), downhill cone (`|yaw| <= 60°`, seams `<= 48°`), and `avoidSpines` lateral repulsion.
+- **Pacing & Layout (`SegmentPacingPlan`, `TrailSegment`, `LayoutEngine` + `src/sim/layout/`):** Single-owner immutable `SegmentPacingPlan` carries `forkContract`, `forkDifficultyRole`, `chapterPhase`, `courierEnvelope`, and length-2 `tier1CooldownHistory` from `TrailWindow` into `TrailSpine`, `TrailSegment`, and `LayoutEngine`. Independent salted per-track sub-RNGs populate `safeX`, `crestBrows`, ice/powder patches, `50 m` obstacle-free fork runways, `PacingDirector` delivery zones (`150–220 m`), weighted ramps (`gentle`/`standard`/`steep` traits) with parabolic aerial gift arcs, Golden Glow slalom gates, 5 tiers of presents, hazards, and bears.
 - **Progressive Ramp (Endless Mode, `src/content/gameplayTuning.ts`):** `+7.5 m` opening extra half-width (over `12.5 km`), `0.78×` opening pitch (over `10 km`), `1.65×` opening obstacle spacing (over `13 km`), and distance-gated stage unlocks (`powder-bowl`/`sunny-blue` `0 m`, `granite-gorge` `2.5 km`, `icy-black` `6.5 km`, `blizzard-ridge` `10.5 km`).
-- **QA Fork Modes (`TrailWindow`):** `DevPanel` switches `forkMode` between `'normal'`, `'lock'` (repeats selected stage), and `'tour'` (cycles through all 5 stages).
+- **QA Fork Modes (`TrailWindow`):** `DevPanel` switches `forkMode` between `'normal'` (standard selection), `'lock'` (repeats selected stage), and `'tour'` (cycles through all 5 stages).
 
 ---
 
-## 5. Sliding Window & `TrailLookaheadTree` (`src/sim/trailWindow.ts`, `src/sim/lookaheadTree.ts`)
+## 5. Sliding Window, `RunModePolicy` & `TrailLookaheadTree` (`src/sim/trailWindow.ts`, `runModePolicy.ts`, `trailSegmentPlanner.ts`, `trailLookaheadBuilder.ts`, `lookaheadTree.ts`)
 
-`TrailWindow` keeps active gameplay bounded (`prev`, `curr`, and outgoing branches) while delegating Tier-1, Tier-2, and Goal-Stage 3-way geometry lookahead to `TrailLookaheadTree` (an N-ary tree with pooled `LookaheadBranchSlots`). Once the skier crosses ~40 m (`DEFAULT_FORK_PRUNE_DISTANCE_M`, capped at 35% of branch length) into a chosen branch, pruned segments and unchosen Tier-1 lookahead spines retire into `ghostSpines` (up to `44` retained within `960 m`) so distant terrain never pops.
+`TrailWindow` delegates mode-specific branching/depth/reachability rules to `RunModePolicy` (`CampaignRunModePolicy` vs. `EndlessRunModePolicy`), segment-planning/feature-rolling to `trailSegmentPlanner.ts`, and lookahead spine construction to `trailLookaheadBuilder.ts` + `TrailLookaheadTree` (an N-ary tree with pooled `LookaheadBranchSlots`). Once the skier crosses ~40 m (`DEFAULT_FORK_PRUNE_DISTANCE_M`, capped at 35% of branch length) into a chosen branch, pruned segments and unchosen Tier-1 lookahead spines retire into `ghostSpines` (up to `44` retained within `960 m`) so distant terrain never pops.
 
 ### Deterministic Replay & `RunCheckpoint` Foundation (`src/sim/runCheckpoint.ts`)
 

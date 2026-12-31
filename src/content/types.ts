@@ -390,6 +390,11 @@ export interface StageDef {
 
 export type HazardImpactEffect = 'wipeout' | 'stumble' | 'slow' | 'launch';
 
+export type HazardPlacementRole = 'framing_tree' | 'low_stumble' | 'large_blocker';
+export type HazardRenderPool = 'tree_billboard' | 'rock_mesh';
+export type HazardRockSize = 'small' | 'large';
+export type HazardYawMode = 'free' | 'trail_aligned';
+
 export interface HazardCameraBounds {
   readonly radius: number;
   readonly height: number;
@@ -416,11 +421,24 @@ export interface HazardDef {
   };
   /** True for static wipeout hazards that must respect safeX +/- 2.5m and post-brow clearance. */
   readonly lethal: boolean;
+  /** Optional declarative placement role for layout queries (e.g. framing pines, halfpipe fallback boulders). */
+  readonly placementRole?: HazardPlacementRole;
+  /** Optional render pool routing trait ('tree_billboard' vs. 'rock_mesh'). */
+  readonly renderPool?: HazardRenderPool;
+  /** Optional rock archetype sizing trait for 'rock_mesh' hazards. */
+  readonly rockSize?: HazardRockSize;
+  /** Optional placement yaw policy ('free' random spin vs. 'trail_aligned'). */
+  readonly yawMode?: HazardYawMode;
+  /** Optional contact shadow radius multiplier relative to collider radius. */
+  readonly shadowRadiusMult?: number;
 }
+
+export type RampTier = 'gentle' | 'standard' | 'steep';
 
 export interface RampDef {
   readonly id: string;
   readonly name: string;
+  readonly tier: RampTier;
   readonly visual: VisualSpec;
   readonly width: number;
   readonly length: number;
@@ -428,7 +446,15 @@ export interface RampDef {
   readonly lipPitchBoostDeg: number;
   /** Downstream safe clearance window (m) kept free of lethal hazards beyond ramp s. */
   readonly landingClearanceM?: number;
+  /** Optional aerial arc cruise-speed multiplier for placing floating gift arcs. */
+  readonly aerialSpeedMult?: number;
+  /** Optional probability of upgrading the apex gift in a default aerial arc to deluxe tier. */
+  readonly aerialDeluxeApexChance?: number;
+  /** Whether landing from this ramp triggers a lethal-free PeakFade cushion. */
+  readonly triggersPeakFadeCushion?: boolean;
 }
+
+export type CreatureRole = 'patrol';
 
 export type CreatureBehaviorConfig = {
   readonly type: 'bearPatrol';
@@ -438,6 +464,7 @@ export type CreatureBehaviorConfig = {
 };
 
 export interface CreatureDef extends HazardDef {
+  readonly role?: CreatureRole;
   readonly behavior: CreatureBehaviorConfig;
   readonly telegraph: {
     readonly soundId: string;
@@ -548,9 +575,12 @@ export interface LandmarkVisualOption {
   readonly collider?: LandmarkColliderSpec;
 }
 
+export type DeliveryZoneRole = 'trailside' | 'goal_plaza';
+
 export interface DeliveryZoneDef {
   readonly id: string;
   readonly name: string;
+  readonly role?: DeliveryZoneRole;
   readonly maxAcceptCount: number | 'all';
   /** Generous auto-toss trigger radius in meters (~7m). */
   readonly deliveryRadius: number;

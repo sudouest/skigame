@@ -188,12 +188,77 @@ const ALL_PRESENTS: readonly PresentDef[] = [
   PRESENT_DELUXE,
 ];
 
+export const PRESENT_DEFS_BY_TIER: Readonly<Record<PresentTier, PresentDef>> = {
+  common: PRESENT_COMMON,
+  uncommon: PRESENT_UNCOMMON,
+  classic: PRESENT_CLASSIC,
+  rare: PRESENT_RARE,
+  deluxe: PRESENT_DELUXE,
+};
+
+export const PRESENT_IDS_BY_TIER_INDEX: readonly string[] = [
+  PRESENT_COMMON.id,
+  PRESENT_UNCOMMON.id,
+  PRESENT_CLASSIC.id,
+  PRESENT_RARE.id,
+  PRESENT_DELUXE.id,
+];
+
 export function getAllPresents(): readonly PresentDef[] {
   return ALL_PRESENTS;
 }
 
 export function getPresentDef(id: string): PresentDef | undefined {
   return PRESENTS[id];
+}
+
+export function getPresentDefByTier(tier: PresentTier): PresentDef {
+  return PRESENT_DEFS_BY_TIER[tier];
+}
+
+export function getPresentIdByTier(tier: PresentTier): string {
+  return PRESENT_DEFS_BY_TIER[tier].id;
+}
+
+export function getPresentTierIndex(defId: string): number {
+  const rank = PRESENTS[defId]?.tierRank;
+  return rank === undefined ? -1 : rank - 1;
+}
+
+export function isPresentTier(defId: string | undefined, tier: PresentTier): boolean {
+  return defId !== undefined && PRESENTS[defId]?.tier === tier;
+}
+
+export function isHoveringPresentDef(defId: string | undefined): boolean {
+  return defId !== undefined && (PRESENTS[defId]?.motion.hoverHeightM ?? 0) > 0;
+}
+
+export function demotePresentDefIdOneTier(defId: string): string {
+  const idx = getPresentTierIndex(defId);
+  if (idx <= 0) return defId;
+  return PRESENT_IDS_BY_TIER_INDEX[idx - 1] ?? defId;
+}
+
+/**
+ * Promotes a present ID upward by `tierShift` tiers when positive.
+ * When `maxTier` is specified, items already at or above `maxTier` are left unchanged (never demoted).
+ */
+export function promotePresentDefId(
+  defId: string,
+  tierShift: number,
+  maxTier?: PresentTier,
+): string {
+  if (tierShift <= 0) return defId;
+  const curIdx = getPresentTierIndex(defId);
+  if (curIdx < 0) return defId;
+  if (maxTier !== undefined) {
+    const maxIdx = PRESENT_DEFS_BY_TIER[maxTier].tierRank - 1;
+    if (curIdx >= maxIdx) return defId;
+    const nextIdx = Math.min(maxIdx, curIdx + Math.round(tierShift));
+    return PRESENT_IDS_BY_TIER_INDEX[nextIdx] ?? defId;
+  }
+  const nextIdx = Math.min(PRESENT_IDS_BY_TIER_INDEX.length - 1, curIdx + Math.round(tierShift));
+  return PRESENT_IDS_BY_TIER_INDEX[nextIdx] ?? defId;
 }
 
 export function resolvePresentTier(id: string | undefined): PresentTier {

@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { SCENERY_SPAWN_SPECS } from '../../content/cameraClearance';
 import { getCreatureDef } from '../../content/creatures';
 import { getDeliveryZoneDef } from '../../content/deliveryZones';
-import { getHazardDef, getRampDef } from '../../content/hazards';
+import {
+  getHazardDef,
+  getRampDef,
+  resolveHazardRenderPool,
+} from '../../content/hazards';
 import { getPresentDef, PRESENT_COMMON, PRESENT_TIERS } from '../../content/presents';
 import { getStageDef, resolveStageRockStyle } from '../../content/stages';
 import type { PresentTier } from '../../content/types';
@@ -980,7 +984,7 @@ export class InstancePools {
         const hazardFrostedChance =
           hazardStage?.layout.scenery.frostedPineChance ?? activeFrostedChance;
 
-        if (defId === 'pine_tree' || def?.visual.kind === 'billboard') {
+        if (resolveHazardRenderPool(def) === 'tree_billboard') {
           if (dynBbCount >= this.dynamicBillboards.capacity) continue;
           const hScale = hazards.scale[i] || 1;
           const absQx = Math.round((px + simState.rebase.offsetX) * 4);
@@ -1021,7 +1025,7 @@ export class InstancePools {
         const absQz = Math.round((pz + simState.rebase.offsetZ) * 4);
         const hHash = hashCoords2DU32(absQx, absQz, (segId ^ 0x5f3759df) >>> 0);
         const rockStyle = resolveStageRockStyle(hazardStage);
-        const archetype = pickHazardRockArchetype(defId, hHash, rockStyle);
+        const archetype = pickHazardRockArchetype(def ?? defId, hHash, rockStyle);
         const snowy =
           ((hHash >>> 16) & 0xffff) / 65536 < computeOnPisteRockSnowChance(hazardFrostedChance);
         const variants = this.rockPools[archetype];

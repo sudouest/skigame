@@ -21,7 +21,7 @@ source_files:
   - src/captureHarness.ts
   - scripts/captureFrames.ts
   - scripts/captureScenarios.ts
-last_verified: 2026-12-24
+last_verified: 2026-12-31
 ---
 
 # Testing Strategy, Invariants, Shared Fixtures & Debug Tooling
@@ -32,9 +32,9 @@ Vitest runs headlessly in Node (`vite.config.ts`: `environment: 'node'`, `includ
 
 ```bash
 npm run typecheck   # Strict tsc on src/ AND scripts/*.ts (0 errors; enforces noUnusedLocals/noUnusedParameters)
-npm run test:fast   # 61/61 test files, 429/429 tests (excludes soak suites, 15 s timeout)
-npm run test:soak   # 2/2 test files, 3/3 tests (--no-file-parallelism: soak50km.test.ts + clipmapStreaming.soak.test.ts)
-npm run test:run    # Full suite (63 test files, 432 tests)
+npm run test:fast   # 94/94 test files, 751/751 tests (excludes soak suites, 15 s timeout)
+npm run test:soak   # 3/3 test files, 5/5 tests (--no-file-parallelism: memoryStability.soak + clipmapStreaming.soak + soak50km)
+npm run test:run    # Full suite (97 test files, 756 tests)
 npm run build       # Production Vite bundle -> dist/
 npm run capture     # Headless Chromium WebGL2 screenshot CLI using playwright-core (scripts/captureFrames.ts)
 ```
@@ -53,11 +53,12 @@ npm run capture     # Headless Chromium WebGL2 screenshot CLI using playwright-c
 ## 2. Full Test Suite Map (63 Files: 61 Fast + 2 Soak)
 
 ### Core & Architectural Contracts (11 files)
-- `src/core/architecture.test.ts` (9 `it(...)` tests: 8 AST/graph checks covering layer isolation, DOM headlessness, zero `getInstance()`, zero `sg-*` in `core/`, `render/` & `ui/` restricted to `sim/contracts.ts`, zero circular imports across prod `src/`, plus 1 indirect DOM-access self-test)
+- `src/core/architecture.test.ts` (11 `it(...)` tests: 10 AST/graph checks covering layer isolation, DOM headlessness, zero `getInstance()`, zero `sg-*` in `core/`, `render/` & `ui/` & `audio/` restricted to `sim/contracts.ts`, zero circular imports across prod `src/`, zero hardcoded canonical content IDs in layout/pacing/QA/render dispatch modules, plus 1 indirect DOM-access self-test)
 - `src/core/eventBus.test.ts`, `fixedLoop.test.ts`, `input.test.ts`, `math.test.ts`, `noise.test.ts`, `profiler.test.ts`, `rng.test.ts`, `screenWakeLock.test.ts`, `spatialGrid.test.ts`, `tiltInput.test.ts`
 
-### Content Validation (1 file)
+### Content Validation (2 files)
 - `src/content/content.test.ts` (stages, campaign levels, skiers, 5 present tiers, hazards, ramps, creatures, delivery zones, scenery rules, `SUNSET_CLOCK_TUNING`, `computeSunsetClockDrainRate`, gameplay tuning overrides)
+- `src/content/__tests__/contentTraits.test.ts` (declarative trait coverage across hazards/ramps/creatures/delivery zones/presents, capped present promotion/demotion parity, and custom novel-ID trait dispatch)
 
 ### Headless Simulation (13 files: 12 fast + 1 soak)
 - `src/sim/qaControls.test.ts` (`forkMode`, `reset()`, auto-timer freeze, clock scrubbing)
@@ -72,6 +73,9 @@ npm run capture     # Headless Chromium WebGL2 screenshot CLI using playwright-c
 - `src/sim/__tests__/sunsetAndAirlift.test.ts` (accelerating sunset clock, delivery bonuses, Helicopter Airlift phases, progressive 0–14 km ramp)
 - `src/sim/__tests__/creatureSystem.test.ts` (85 m sleep gate, telegraph/attack/recover cycle, `<= 1` `sampleSurface`/tick reuse)
 - `src/sim/__tests__/ws3Regressions.test.ts` (WS-3 sim/physics/terrain regression gates, `TerrainMacroCache.shiftOrigin`, and `JoltContactSolver` bubble slot pruning)
+- `src/sim/__tests__/layoutClearanceAndRng.test.ts` (Phase 3 `SegmentClearanceLedger` window isolation & per-track salted RNG independence)
+- `src/sim/__tests__/trailSpineParity.test.ts` (Phase 4 bit-exact IEEE-754 64-bit FNV-1a parity digests across all 7 `src/sim/spine/` modules)
+- `src/sim/__tests__/runModePolicyAndWindowParity.test.ts` (Phase 5 `RunModePolicy` unit tests & bit-exact `TrailWindow` / `trailSegmentPlanner` / `trailLookaheadBuilder` parity digests)
 - **`src/sim/__tests__/soak50km.test.ts` *(soak, `< 20 s` timeout)*** — 50+ km run across 100+ forks, 200+ rebases, all 5 stages, O(1) pool bounds, physics sanity guards, and `sim.dispose()`.
 
 ### Rendering & Graphics (27 files: 26 fast + 1 soak)
@@ -101,3 +105,6 @@ npm run capture     # Headless Chromium WebGL2 screenshot CLI using playwright-c
 - **3D Debug Draw (`G` key):** Enables `DebugDrawBuffer` (`src/sim/debugDrawBuffer.ts`) rendered by `DebugOverlay3D` (`src/render/three/debugOverlay.ts`): `safeX` green line, collider wireframes (amber stumble, red lethal, magenta creature), yellow delivery rings, orange fork V-wedges, cyan chunk lines, skier normal/downhill/velocity vectors.
 - **Telemetry & Leak HUD (`P` key):** Displays `Profiler` timings (`frameMs`, `simMs`, `renderMs`, `streamMs`, `fps`), `ThreeRenderer.getStats()` (`drawCalls`, `triangles`, `activeChunks`/`queuedChunks`, `geometries`, `textures`, tracked objects/resources), `rebaseCount`, and `GraphicsTracker.checkLeaks(20, true, scene)` (runs every `20 s` in dev builds or while telemetry is visible).
 - **Deterministic Visual Capture (`npm run capture`):** `scripts/captureFrames.ts` drives headless Chromium via `playwright-core` (replacing the earlier hand-rolled CDP client) against the `?capture=1` harness (`src/captureHarness.ts`, typed by `src/captureContract.ts`) and declarative scenario catalog (`scripts/captureScenarios.ts`) to produce PNG frames and contact sheets under `.captures/`.
+- **Era & Bot Evaluation Reports:**
+  - `npm run era:report -- --campaign --seeds 20` — statistical terrain/pacing/reachability report across Endless base stages and campaign levels (pinch widths, wall angles, Tier-1 repeat rates, `SafeEnv`, `UnreachP`, blind-crest timings).
+  - `npm run playtest:bots -- --mode campaign --levels 1,3,4,6,7,9,10,12 --seeds 2` — headless Jolt-backed bot playtest checking skill separation (`novice`/`average`/`expert`/`greedy`), risk-safe score delta, camera warnings, and Jolt WASM memory delta.

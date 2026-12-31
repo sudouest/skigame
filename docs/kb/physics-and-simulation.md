@@ -112,13 +112,17 @@ Implements `bearPatrol` (`bear_patrol`) behind an **85 m sleep gate** (`CREATURE
 
 ---
 
-## 6. `LayoutEngine` & `PacingDirector` (`src/sim/layoutEngine.ts`)
+## 6. `SegmentPacingPlan`, `LayoutEngine` & `PacingDirector` (`src/sim/segmentPacing.ts`, `src/sim/layoutEngine.ts`, `src/sim/layout/*`)
+
+Single-owner immutable `SegmentPacingPlan` flows from `TrailWindow` → `TrailSpine` → `TrailSegment` → `LayoutEngine` (legacy `PacingExperimentMode` is retired):
+- **`segmentPacing.ts`:** Owns the length-2 Tier-1 shuffle-bag cooldown ring (`applyTier1CooldownWeights`), uniform `ChapterPhase` arc (`opening -> escalation -> climax -> finale`), unified `SegmentRhythmPlan` (2-zone blueprint, sunlit `RelaxVista`, and O(1) `PeakFade` cushions for crevasse/steep-ramp landings), non-contradictory fork contracts (`big_air`, `safe_breather`, `express_cut`), band-calibrated analytical jump reachability (`CourierReachabilityEnvelope`), and 5 terrain-coupled micro-setpieces.
+- **`layoutEngine.ts` + 10 acyclic modules under `src/sim/layout/`:** Thin facade orchestrating `LayoutBakeContext`, unified `SegmentClearanceLedger` (occupation grid, ramp/delivery/setpiece/pinch/spur/PeakFade exclusion windows), `PacingDirector`, and salted per-track sub-RNGs (`deliveryAndGoalTrack.ts`, `sideSpurTrack.ts`, `crevasseAndHalfpipeTrack.ts`, `microSetpieceTrack.ts`, `rampAndAerialTrack.ts`, `hazardPresentCreatureTrack.ts`, `speedPatchTrack.ts`). All content lookups dispatch through declarative `src/content/` traits (`placementRole`, `tier`, `yawMode`, `role`, `PresentTier`) rather than hardcoded entity IDs.
 
 Called via `TrailWindow`'s `onSegmentCreated` hook after `rebuildElevationSpines()` so placements sample the final `MountainField.evaluate(wx, wz)`:
-1. **Delivery Zones (`PacingDirector`):** Guarantees `150–220 m` spacing across segment/fork seams (accelerating when bag fill `>= 75%`), attaching cabin/lantern `SegmentLandmarkRequirement`s and cabin `LandmarkColliderSpec` box colliders (`structures` pool).
-2. **Ski Ramps & Aerial Gift Arcs:** Weighted selection across `ski_ramp_gentle`, `ski_ramp_standard`, `ski_ramp_steep` with matching parabolic floating gift arcs and downstream landing clearance windows.
-3. **Slalom Flag Gates:** Evaluates `58 m` slots against `slalomGateChance` for Golden Glow gates.
-4. **Hazards, Presents & Bears:** Weighted spawning respecting `safeX` clearance (`>= 2.5 m + radius`), post-brow blind pockets (`[brow, brow + 26]`), ramp landing zones, and the `50 m` pre-fork runway.
+1. **Delivery Zones (`deliveryAndGoalTrack.ts`, `pacingDirector.ts`):** Guarantees `150–220 m` spacing across segment/fork seams (accelerating when bag fill `>= 75%`), attaching cabin/lantern `SegmentLandmarkRequirement`s and cabin `LandmarkColliderSpec` box colliders (`structures` pool).
+2. **Ski Ramps & Aerial Gift Arcs (`rampAndAerialTrack.ts`):** Weighted selection across ramp tiers (`gentle`, `standard`, `steep`) with matching parabolic floating gift arcs, `triggersPeakFadeCushion` buffers, and band-calibrated landing clearance windows.
+3. **Slalom Flag Gates (`hazardPresentCreatureTrack.ts`):** Evaluates slots against `slalomGateChance` for Golden Glow gates.
+4. **Hazards, Presents & Bears (`hazardPresentCreatureTrack.ts`, `crevasseAndHalfpipeTrack.ts`, `sideSpurTrack.ts`, `microSetpieceTrack.ts`):** Weighted trait-driven spawning respecting `safeX` clearance (`>= 2.5 m + radius`), post-brow blind pockets (`[brow, brow + 26]`), ramp landing zones, and the `50 m` pre-fork runway.
 
 ---
 

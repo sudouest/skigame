@@ -1,6 +1,7 @@
 import { clamp } from '../../core/math';
 import { SeededRng } from '../../core/rng';
-import { getHazardDef } from '../../content/hazards';
+import { getHazardDefByRole } from '../../content/hazards';
+import { isPresentTier } from '../../content/presents';
 import type { SpineView } from '../contracts';
 import {
   computeHalfpipeFraming,
@@ -49,7 +50,7 @@ export function bakeSideSpur(ctx: LayoutBakeContext, startPresentIdx: number): L
   const peel = findSpurPeelOffRange(spur.spine, ctx.spurPeelScratch);
 
   // 1. Distinct pine-tree island separating main trail and spur where gap >= 4.2 m
-  const pineDef = getHazardDef('pine_tree');
+  const pineDef = getHazardDefByRole('framing_tree');
   if (pineDef) {
     const baseScale =
       pineDef.visual.kind === 'procedural' && pineDef.visual.scale !== undefined
@@ -316,7 +317,7 @@ export function bakeSideSpur(ctx: LayoutBakeContext, startPresentIdx: number): L
         !spurHasDeluxe,
         spur.forkDifficultyRole,
       );
-      if (giftDefId === 'gift_deluxe') spurHasDeluxe = true;
+      if (isPresentTier(giftDefId, 'deluxe')) spurHasDeluxe = true;
       const pIdx = ctx.pools.presents.add(
         giftDefId,
         spur.id,

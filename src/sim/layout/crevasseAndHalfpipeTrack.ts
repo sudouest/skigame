@@ -1,15 +1,20 @@
 import { clamp } from '../../core/math';
 import type { SeededRng } from '../../core/rng';
 import type { LevelDifficultyModifiers } from '../../content/campaignLevels';
-import { getCreatureDef } from '../../content/creatures';
+import { getCreatureDefByRole } from '../../content/creatures';
 import {
-  getHazardDef,
-  getRampDef,
+  getHazardDefByRole,
+  getRampDefByTier,
   SNOW_BRIDGE_ARCH_DEF_ID,
   SNOW_BRIDGE_ARCH_DROP_M,
   SNOW_BRIDGE_SUSPENSION_DEF_ID,
   SNOW_BRIDGE_WIDTH_M,
 } from '../../content/hazards';
+import {
+  getPresentIdByTier,
+  isPresentTier,
+  promotePresentDefId,
+} from '../../content/presents';
 import {
   DECK_SURFACE_PACKED,
   evaluateDeckSurfaceAt,
@@ -28,9 +33,8 @@ import {
 import type { BlockedWindow } from './clearanceLedger';
 import {
   computePitchedRampHalfLengthM,
-  CREVASSE_BRIDGE_GIFTS,
-  CREVASSE_JUMP_GIFTS,
-  promotePresentWithCap,
+  CREVASSE_BRIDGE_GIFT_TIERS,
+  CREVASSE_JUMP_GIFT_TIERS,
   type LayoutBakeContext,
 } from './layoutContext';
 import { placeRampAerialPresents } from './rampAndAerialTrack';
@@ -105,8 +109,8 @@ export function bakeCrevasseCrossing(
       if (ctx.isHarderBranch && fr.crevasseTreasureEnabled) {
         const crevGiftRng = crevasseRng.fork('crevasse_treasure');
         const camberM = getDeckCamberM(deckDefId);
-        for (let g = 0; g < CREVASSE_BRIDGE_GIFTS.length; g++) {
-          const u = CREVASSE_BRIDGE_GIFTS.length === 1 ? 0.5 : 0.35 + g * 0.3;
+        for (let g = 0; g < CREVASSE_BRIDGE_GIFT_TIERS.length; g++) {
+          const u = CREVASSE_BRIDGE_GIFT_TIERS.length === 1 ? 0.5 : 0.35 + g * 0.3;
           const gx = p0x + dx * u;
           const chordY = p0y + dy * u;
           const gz = p0z + dz * u;
@@ -126,12 +130,12 @@ export function bakeCrevasseCrossing(
           const nx = deckHit ? ctx.crevasseDeckScratch.normalX : 0;
           const ny = deckHit ? ctx.crevasseDeckScratch.normalY : 1;
           const nz = deckHit ? ctx.crevasseDeckScratch.normalZ : 0;
-          let giftId: string = CREVASSE_BRIDGE_GIFTS[g]!;
+          let giftId: string = getPresentIdByTier(CREVASSE_BRIDGE_GIFT_TIERS[g]!);
           if (fr.hardBranchSelectiveTierShift > 0) {
             giftId =
               g === 0 && crevGiftRng.nextBool(0.2)
-                ? 'gift_deluxe'
-                : promotePresentWithCap(giftId, fr.hardBranchSelectiveTierShift, 'gift_rare');
+                ? getPresentIdByTier('deluxe')
+                : promotePresentDefId(giftId, fr.hardBranchSelectiveTierShift, 'rare');
           }
           const addedIdx = ctx.pools.presents.add(
             giftId,
@@ -153,16 +157,16 @@ export function bakeCrevasseCrossing(
     return { crevasseRange, rampCount, presentCount };
   }
 
+  const steepDef = getRampDefByTier('steep');
   const reach = validateJumpReachability(
     segment,
     Math.max(12, s0 - 6),
     Math.max(12, s1 - s0 - 4),
-    'ski_ramp_steep',
+    steepDef.id,
     ctx.courierEnvelope,
   );
   const jumpLandingEndS = Math.max(s1 + 22, s0 + reach.requiredClearanceM);
   ctx.ledger.addRampWindow(s0 - 18, jumpLandingEndS, 34);
-  const steepDef = getRampDef('ski_ramp_steep');
   if (steepDef) {
     const midS = 0.5 * (s0 + s1);
     const halfSpanS = 0.5 * (s1 - s0);
@@ -230,7 +234,7 @@ export function bakeCrevasseCrossing(
           rampRec,
           crevGiftRng,
           0,
-          CREVASSE_JUMP_GIFTS,
+          CREVASSE_JUMP_GIFT_TIERS,
           true,
           fr.hardBranchSelectiveTierShift,
         );
@@ -261,9 +265,8 @@ export function placeHalfpipeFloorObstacle(
 ): void {
   const segment = ctx.segment;
   const ledger = ctx.ledger;
-  const bearDef = getCreatureDef('bear_patrol');
-  const creaturesAllowed =
-    (overrides === null || overrides.creaturesEnabled) && bearDef !== undefined;
+  const bearDef = getCreatureDefByRole('patrol');
+  const creaturesAllowed = overrides === null || overrides.creaturesEnabled;
 
   if (creaturesAllowed) {
     const minCandS = Math.min(primaryS, fullStartS + (segment.isSideSpur ? 10 : 16));
@@ -311,7 +314,7 @@ export function placeHalfpipeFloorObstacle(
     }
   } else if (!segment.isSideSpur) {
     segment.sampleSpineFrame(primaryS, ctx.scratchFrame);
-    const smallBoulderDef = getHazardDef('boulder_small');
+    const smallBoulderDef = getHazardDefByRole('low_stumble');
     if (smallBoulderDef) {
       const absSafeX = Math.abs(segment.sampleSafeX(primaryS));
       if (absSafeX >= 2.5 + smallBoulderDef.collider.radius) {
@@ -460,7 +463,7 @@ export function populateHalfpipeFeatures(
         !halfpipeHasDeluxe,
         segment.forkDifficultyRole,
       );
-      if (giftDefId === 'gift_deluxe') halfpipeHasDeluxe = true;
+      if (isPresentTier(giftDefId, 'deluxe')) halfpipeHasDeluxe = true;
       const pIdx = ctx.pools.presents.add(
         giftDefId,
         segment.id,

@@ -1,8 +1,13 @@
 import type { EventBus } from '../core/eventBus';
 import { clamp } from '../core/math';
 import { LEVEL_TRANSITION_TUNING } from '../content/campaignLevels';
+import { isGoalPlazaDeliveryZone } from '../content/deliveryZones';
 import type { GameplayTuning } from '../content/gameplayTuning';
-import { getAllPresents, PRESENT_COMMON } from '../content/presents';
+import {
+  getAllPresents,
+  isHoveringPresentDef,
+  PRESENT_COMMON,
+} from '../content/presents';
 import type { SkierDef, WeatherProfile } from '../content/types';
 import type { AirliftController } from './airliftController';
 import type { CameraRig } from './cameraRig';
@@ -805,7 +810,7 @@ function findFeatureInActiveWindow(
         segs,
         zones,
         host.projScratch,
-        (i) => zones.active[i] !== 0 && (!requireVillage || zones.defIds[i] === 'village_plaza'),
+        (i) => zones.active[i] !== 0 && (!requireVillage || isGoalPlazaDeliveryZone(zones.defIds[i])),
       );
       if (found) return found;
     }
@@ -861,18 +866,13 @@ function findFeatureInActiveWindow(
   }
   if (feature === 'present') {
     const presents = host.pools.presents;
-    const isHoveringTier = (defId: string): boolean =>
-      defId === 'gift_deluxe' ||
-      defId === 'gift_rare' ||
-      defId === 'gift_classic' ||
-      defId === 'gift_uncommon';
     for (let pass = 0; pass < 3; pass++) {
       for (let sIdx = 0; sIdx < segs.length; sIdx++) {
         const seg = segs[sIdx]!;
         for (let i = 0; i < presents.count; i++) {
           if (presents.segmentIds[i] !== seg.id || presents.collected[i] !== 0) continue;
           const defId = presents.defIds[i] ?? '';
-          if (pass === 0 && !isHoveringTier(defId)) continue;
+          if (pass === 0 && !isHoveringPresentDef(defId)) continue;
           seg.projectXZ(presents.posX[i]!, presents.posZ[i]!, host.projScratch);
           if (pass < 2 && host.projScratch.s < 18) continue;
           return { seg, s: host.projScratch.s, x: host.projScratch.signedX };

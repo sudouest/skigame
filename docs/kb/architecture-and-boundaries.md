@@ -28,7 +28,7 @@ source_files:
   - tsconfig.json
   - package.json
   - .github/workflows/deploy.yml
-last_verified: 2026-12-24
+last_verified: 2026-12-31
 ---
 
 # Architecture, Layer Boundaries & Core Plumbing
@@ -61,7 +61,7 @@ The repository (142 production files: 81,178 TS LOC + 3,312 CSS LOC, plus 41,840
 
 ### Automated Boundary Enforcement
 
-Three test suites parse TypeScript AST / module graphs to guarantee boundaries never erode (`src/core/architecture.test.ts` contains 9 `it(...)` tests: 8 AST/graph checks + 1 indirect DOM-access matcher self-test):
+Three test suites parse TypeScript AST / module graphs to guarantee boundaries never erode (`src/core/architecture.test.ts` contains 11 `it(...)` tests: 10 AST/graph checks + 1 indirect DOM-access matcher self-test):
 
 | Test Gate | File | Rule Enforced |
 | :--- | :--- | :--- |
@@ -70,13 +70,15 @@ Three test suites parse TypeScript AST / module graphs to guarantee boundaries n
 | Sim headlessness | `src/core/architecture.test.ts` | `src/sim/` cannot import `three`, `render`, `ui`, `tools`, or reference DOM globals (`window`, `document`, `HTMLElement`, `requestAnimationFrame`, `cancelAnimationFrame` — including via `globalThis`/`self`). |
 | Zero singletons | `src/core/architecture.test.ts` | No file anywhere in `src/` may declare a `getInstance` method/function/property/variable. |
 | Core CSS isolation | `src/core/architecture.test.ts` | `src/core/` production files cannot hardcode `sg-*` UI CSS classes (UI opt-out uses `INPUT_IGNORE_ATTR = 'data-input-ignore'`). |
-| Render isolation | `src/core/architecture.test.ts` | `src/render/` production files may import only `src/sim/contracts.ts` from `sim/` and cannot import `ui` or `tools`. |
-| UI isolation | `src/core/architecture.test.ts` & `src/ui/__tests__/uiFormatting.test.ts` | `src/ui/` production files cannot import `three`, `render/`, `tools/`, or any `sim/` file other than `src/sim/contracts.ts`. |
+| Render isolation | `src/core/architecture.test.ts` | `src/render/` production files may import only `src/sim/contracts.ts` from `sim/` and cannot import `ui`, `audio`, or `tools`. |
+| UI isolation | `src/core/architecture.test.ts` & `src/ui/__tests__/uiFormatting.test.ts` | `src/ui/` production files cannot import `three`, `render/`, `audio/`, `tools/`, or any `sim/` file other than `src/sim/contracts.ts`. |
+| Audio isolation | `src/core/architecture.test.ts` | `src/audio/` production files may import only `src/sim/contracts.ts` from `sim/` and cannot import `three`, `render/`, `ui/`, or `tools/`. |
 | Zero import cycles | `src/core/architecture.test.ts` | No circular imports across production files in `src/`. |
+| Trait-driven dispatch guard | `src/core/architecture.test.ts` | Forbids hardcoded canonical content ID literals (`pine_tree`, `boulder_*`, `ski_ramp_*`, `gift_*`, `village_plaza`, `child_solo`, `sled_duo`, `bear_patrol`) inside `src/sim/layout/*.ts`, `segmentPacing.ts`, `skiSimulationQa.ts`, `instancePools.ts`, `contactShadows.ts`, `rockModels.ts`, and `skiRampModel.ts`. |
 | DOM-access matcher guard | `src/core/architecture.test.ts` | Self-test confirming `globalThis.window`, `self.document`, and bracket access are caught while safe property names pass. |
 | GPU factory mandate | `src/render/three/__tests__/graphicsTracker.test.ts` | No production file in `src/render/three/` (except `graphicsUtils.ts`) may call `new THREE.Mesh/InstancedMesh/Line/LineSegments/LineLoop/Points(...)`. |
 
-> **Important:** `src/sim/contracts.ts` is the sole interface seam shared across `sim`, `render/three`, and `ui`. It exports read-only views (`ReadonlySimState`, `ReadonlyNumericBuffer`, `TerrainFieldView`, `TrailWindowView`, `EntityPoolViews`, `DebugDrawView`) and `SimEventMap` so consumers read pooled typed arrays directly without per-frame DTO copying.
+> **Important:** `src/sim/contracts.ts` is the sole interface seam shared across `sim`, `render/three`, `ui`, and `audio`. Internally, `src/sim/` keeps large subsystems strictly acyclic via `src/sim/layout/` (10 track modules + `SegmentClearanceLedger`), `src/sim/spine/` (7 geometry modules), and `RunModePolicy` (`runModePolicy.ts`) + `trailSegmentPlanner.ts` + `trailLookaheadBuilder.ts`.
 
 ---
 

@@ -11,13 +11,18 @@ import type {
   ProgressiveDifficultyTuning,
   SpeedPatchTuning,
 } from '../../content/gameplayTuning';
-import { getPresentDef } from '../../content/presents';
+import {
+  getPresentDef,
+  getPresentIdByTier,
+  getPresentTierIndex,
+} from '../../content/presents';
 import type { ForkDifficultyRole } from '../../content/stageDifficulty';
 import {
   resolveLandmarkWorldYaw,
   type LandmarkColliderSpec,
   type LandmarkYawPolicy,
   type PlacementBand,
+  type PresentTier,
   type StageCreatureRule,
   type StageDeliveryRule,
   type StageRampRule,
@@ -43,10 +48,9 @@ import {
   type SpineView,
 } from '../contracts';
 import type { EntityPools } from '../entityPools';
-import {
-  promotePresentDefId,
-  type ComposedSegmentBudget,
-  type SegmentRhythmPlan,
+import type {
+  ComposedSegmentBudget,
+  SegmentRhythmPlan,
 } from '../segmentPacing';
 import type { TrailSegment } from '../trailSegment';
 import {
@@ -66,30 +70,23 @@ import type { PlacedRampRecord, SegmentClearanceLedger } from './clearanceLedger
 export const STANDARD_SLALOM_GATE_HALF_WIDTH_M = 3.4;
 export const MAX_ARC_STEPS = 160;
 export const AERIAL_PRESENT_MIN_CLEARANCE_M = 2.25;
-export const AERIAL_ARC_GENTLE = ['gift_common', 'gift_uncommon', 'gift_common'] as const;
-export const AERIAL_ARC_GENTLE_HIGH = ['gift_common', 'gift_classic', 'gift_common'] as const;
-export const AERIAL_ARC_STANDARD = [
-  'gift_common',
-  'gift_uncommon',
-  'gift_classic',
-  'gift_uncommon',
-] as const;
-export const AERIAL_ARC_STEEP = [
-  'gift_uncommon',
-  'gift_classic',
-  'gift_rare',
-  'gift_classic',
-  'gift_uncommon',
-] as const;
-export const CREVASSE_BRIDGE_GIFTS = ['gift_rare'] as const;
-export const CREVASSE_JUMP_GIFTS = ['gift_rare'] as const;
-export const PRESENT_TIER_ORDER = [
-  'gift_common',
-  'gift_uncommon',
-  'gift_classic',
-  'gift_rare',
-  'gift_deluxe',
-] as const;
+export const AERIAL_ARC_GENTLE: readonly PresentTier[] = ['common', 'uncommon', 'common'];
+export const AERIAL_ARC_GENTLE_HIGH: readonly PresentTier[] = ['common', 'classic', 'common'];
+export const AERIAL_ARC_STANDARD: readonly PresentTier[] = [
+  'common',
+  'uncommon',
+  'classic',
+  'uncommon',
+];
+export const AERIAL_ARC_STEEP: readonly PresentTier[] = [
+  'uncommon',
+  'classic',
+  'rare',
+  'classic',
+  'uncommon',
+];
+export const CREVASSE_BRIDGE_GIFT_TIERS: readonly PresentTier[] = ['rare'];
+export const CREVASSE_JUMP_GIFT_TIERS: readonly PresentTier[] = ['rare'];
 
 export interface LayoutBakeResult {
   readonly deliveryZoneCount: number;
@@ -116,40 +113,6 @@ export function computePitchedRampHalfLengthM(
   pitchRad: number,
 ): number {
   return length * 0.5 * Math.cos(pitchRad) - height * Math.sin(pitchRad);
-}
-
-export function getPresentTierIndex(defId: string): number {
-  if (defId === 'gift_common') return 0;
-  if (defId === 'gift_uncommon') return 1;
-  if (defId === 'gift_classic') return 2;
-  if (defId === 'gift_rare') return 3;
-  if (defId === 'gift_deluxe') return 4;
-  return -1;
-}
-
-export function demotePresentOneTier(defId: string): string {
-  const idx = getPresentTierIndex(defId);
-  if (idx <= 0) return defId;
-  return PRESENT_TIER_ORDER[idx - 1]!;
-}
-
-export function promotePresentWithCap(
-  defId: string,
-  shift: number,
-  maxTierId: (typeof PRESENT_TIER_ORDER)[number],
-): string {
-  if (shift <= 0) return defId;
-  const curIdx = getPresentTierIndex(defId);
-  const maxIdx = getPresentTierIndex(maxTierId);
-  if (curIdx < 0 || maxIdx < 0 || curIdx >= maxIdx) {
-    return defId;
-  }
-  const promoted = promotePresentDefId(defId, shift);
-  const promotedIdx = getPresentTierIndex(promoted);
-  if (promotedIdx > maxIdx) {
-    return maxTierId;
-  }
-  return promoted;
 }
 
 const NEUTRAL_BUDGET: ComposedSegmentBudget = {
@@ -304,35 +267,35 @@ export class LayoutBakeContext {
     const boost = this.config.forkRewardTuning.hardBranchSideSpurBoost;
     if (absLatFrac >= 0.62) {
       if (boost && role === 'harder') {
-        if (allowDeluxe && roll < 0.12) return 'gift_deluxe';
-        if (roll < 0.42) return 'gift_rare';
-        if (roll < 0.84) return 'gift_classic';
-        return 'gift_uncommon';
+        if (allowDeluxe && roll < 0.12) return getPresentIdByTier('deluxe');
+        if (roll < 0.42) return getPresentIdByTier('rare');
+        if (roll < 0.84) return getPresentIdByTier('classic');
+        return getPresentIdByTier('uncommon');
       }
       if (boost && role === 'easier') {
-        if (allowDeluxe && roll < 0.04) return 'gift_deluxe';
-        if (roll < 0.14) return 'gift_rare';
-        if (roll < 0.48) return 'gift_classic';
-        return 'gift_uncommon';
+        if (allowDeluxe && roll < 0.04) return getPresentIdByTier('deluxe');
+        if (roll < 0.14) return getPresentIdByTier('rare');
+        if (roll < 0.48) return getPresentIdByTier('classic');
+        return getPresentIdByTier('uncommon');
       }
-      if (allowDeluxe && roll < 0.1) return 'gift_deluxe';
-      if (roll < 0.28) return 'gift_rare';
-      if (roll < 0.68) return 'gift_classic';
-      return 'gift_uncommon';
+      if (allowDeluxe && roll < 0.1) return getPresentIdByTier('deluxe');
+      if (roll < 0.28) return getPresentIdByTier('rare');
+      if (roll < 0.68) return getPresentIdByTier('classic');
+      return getPresentIdByTier('uncommon');
     }
     if (boost && role === 'harder') {
-      if (roll < 0.16) return 'gift_classic';
-      if (roll < 0.62) return 'gift_uncommon';
-      return 'gift_common';
+      if (roll < 0.16) return getPresentIdByTier('classic');
+      if (roll < 0.62) return getPresentIdByTier('uncommon');
+      return getPresentIdByTier('common');
     }
     if (boost && role === 'easier') {
-      if (roll < 0.03) return 'gift_classic';
-      if (roll < 0.28) return 'gift_uncommon';
-      return 'gift_common';
+      if (roll < 0.03) return getPresentIdByTier('classic');
+      if (roll < 0.28) return getPresentIdByTier('uncommon');
+      return getPresentIdByTier('common');
     }
-    if (roll < 0.08) return 'gift_classic';
-    if (roll < 0.48) return 'gift_uncommon';
-    return 'gift_common';
+    if (roll < 0.08) return getPresentIdByTier('classic');
+    if (roll < 0.48) return getPresentIdByTier('uncommon');
+    return getPresentIdByTier('common');
   }
 
   pickRoleWeightedPresentRule(

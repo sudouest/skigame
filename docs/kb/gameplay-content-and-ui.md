@@ -41,7 +41,7 @@ source_files:
   - src/ui/styles/overlays.css
   - src/ui/styles/dev-panel.css
   - index.html
-last_verified: 2026-12-29
+last_verified: 2026-12-31
 ---
 
 # Gameplay Loop, Content Registries, Input & HUD/UI
@@ -67,7 +67,7 @@ Pure data modules with zero `three`, DOM, or `sim` dependencies (`src/content/co
 Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `DEFAULT_STAGE_ID` (`'sunny-blue'`), `STAGE_ORDER`, and `GOAL_STAGE_ID`.
 
 - **Registry split:** `getAllStages()` returns the 5 canonical **Endless Slopes** base stages (`STAGE_ORDER`); `getAllRegisteredStages()` returns all 37 playable stages (5 base + 32 dedicated campaign stages); `getStageDef(id)` resolves all 38 (including `goal-basin`).
-- **Single-level derivation (`deriveStage()`):** Acyclic DAG `types.ts` → `baseStages.ts` & `offPisteThemes.ts` → `campaignStages.ts` → `stages.ts` → `campaignLevels.ts`. Each campaign stage derives 1 hop from a base archetype (`baseStageId` guard prevents multi-level chains), applies its chapter's `OffPisteThemeDef` (`landscape` + `scenery`), keeps its base stage's gameplay/weather/palette references, and sets unique `id`, `shortName` (fork signs), and chapter-scoped `forkTargets`.
+- **Single-level derivation (`deriveStage()`):** Acyclic DAG `types.ts` → `baseStages.ts` & `offPisteThemes.ts` → `campaignStages.ts` → `stages.ts` → `campaignLevels.ts`. Each campaign stage derives 1 hop from a base archetype (`baseStageId` guard prevents multi-level chains), applies its chapter's open-dial `ChapterThemeDef` (`landscape`, `scenery`, plus optional `palette?` / `weather?`; `OffPisteThemeDef` retained as an alias), keeps unoverridden base stage gameplay/weather/palette references, and sets unique `id`, `shortName` (fork signs), and chapter-scoped `forkTargets`.
 
 | Weather Profile | Snow Particles | Wind Lateral | Fog Min / Max (m) | `blizzardDim` |
 | :--- | :---: | :---: | :---: | :---: |
@@ -101,11 +101,13 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
 | `gift_rare` | `rare` (4) | Frost Gift | `300` | `+4 s` | `2.5 m` | Hover `0.36 m`, bob + spin + icy rim glow |
 | `gift_deluxe` | `deluxe` (5) | Royal Gift | `500` | `+5 s` | `2.7 m` | Hover `0.42 m`, bob + spin + gold rim/halo/sparkles |
 
-### Hazards, Ramps, Creatures & Delivery Zones
-- **Hazards (`hazards.ts`):** `boulder_small` (`stumble`, drops `1`, `0.58` retention, non-lethal), `boulder_large` (`wipeout`, drops `'all'`, lethal), `pine_tree` (`wipeout`, drops `'all'`, lethal).
-- **Ramps (`hazards.ts`):** `ski_ramp_gentle` (`16°` boost, `28 m` landing clearance), `ski_ramp_standard` (`22°`, `38 m`), `ski_ramp_steep` (`30°`, `58 m`).
-- **Creatures (`creatures.ts`):** `bear_patrol` (`bearPatrol`, `wipeout`, drops `'all'`).
-- **Delivery Zones (`deliveryZones.ts`):** `child_solo` (`r = 7.5 m`, single lantern), `sled_duo` (`r = 8.0 m`, double lantern), `village_plaza` (`r = 9.0 m`, weighted `folk_log` / `folk_aframe` cabin with `LandmarkColliderSpec` box colliders).
+### Hazards, Ramps, Creatures, Presents & Delivery Zones (Declarative Traits)
+- **Hazards (`hazards.ts`):** `boulder_small` (`stumble`, drops `1`, `0.58` retention, non-lethal; `placementRole: 'low_stumble'`, `renderPool: 'rock_mesh'`, `rockSize: 'small'`), `boulder_large` (`wipeout`, drops `'all'`, lethal; `placementRole: 'large_blocker'`, `renderPool: 'rock_mesh'`, `rockSize: 'large'`), `pine_tree` (`wipeout`, drops `'all'`, lethal; `placementRole: 'framing_tree'`, `renderPool: 'tree_billboard'`, `yawMode: 'free'`, `shadowRadiusMult: 2.1`). Resolved via O(1) helpers (`getHazardDefByRole`, `resolveHazardRenderPool`, `resolveHazardRockSize`, `resolveHazardYawMode`, `resolveHazardShadowRadiusMult`).
+- **Ramps (`hazards.ts`):** `ski_ramp_gentle` (`tier: 'gentle'`, `16°` boost, `28 m` clearance), `ski_ramp_standard` (`tier: 'standard'`, `22°`, `38 m`), `ski_ramp_steep` (`tier: 'steep'`, `30°`, `58 m`, `triggersPeakFadeCushion: true`). Resolved via `getRampDefByTier`, `resolveRampTier`, `resolveRampAerialSpeedMult`, `resolveRampAerialDeluxeApexChance`, and `rampTriggersPeakFadeCushion`.
+- **Presents (`presents.ts`):** Tier-ordered O(1) helpers (`getPresentDefByTier`, `getPresentIdByTier`, `getPresentTierIndex`, `isPresentTier`, `isHoveringPresentDef`, `demotePresentDefIdOneTier`, `promotePresentDefId`).
+- **Creatures (`creatures.ts`):** `bear_patrol` (`role: 'patrol'`, `bearPatrol`, `wipeout`, drops `'all'`), resolved via `getCreatureDefByRole`.
+- **Delivery Zones (`deliveryZones.ts`):** `child_solo` (`role: 'trailside'`, `r = 7.5 m`, single lantern), `sled_duo` (`role: 'trailside'`, `r = 8.0 m`, double lantern), `village_plaza` (`role: 'goal_plaza'`, `r = 9.0 m`, weighted `folk_log` / `folk_aframe` cabin with `LandmarkColliderSpec` box colliders), resolved via `getDeliveryZoneDefByRole` and `isGoalPlazaDeliveryZone`.
+- **Reachability (`campaignLevels.ts`):** Each chapter carries a band-calibrated `CourierReachabilityEnvelope` (`minSkier`/`maxSkier`), while Endless Slopes uses the full `Badger..Jackalope` envelope.
 - **Tuning Modules:** `gameplayTuning.ts` (`SUNSET_CLOCK_TUNING`, `GOLDEN_GLOW_TUNING`, `PROGRESSIVE_DIFFICULTY_TUNING`, `RECOVERY_AND_RESCUE_TUNING`, `SKI_FEEL_TUNING`) and `visibilityTuning.ts` (camera framing, fog, LOD visibility).
 
 ---
@@ -145,3 +147,22 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
 - Keep `src/ui/` production imports limited to `../sim/contracts`, `../content/*`, and `../core/*` (`architecture.test.ts` + `uiFormatting.test.ts`).
 - Keep `INPUT_IGNORE_ATTR = 'data-input-ignore'` on interactive HUD/modal containers so pointer/key events never bleed into steering or push-off.
 - Keep `SKIER_NUTCRACKER` and `SKIER_CLOCKWORK` intact (`selectable: false`) — their portraits and perks (`iceGrip`, `daylightClock`) are tested and preserved intentionally.
+
+---
+
+## 6. "How to Extend" Checklists
+
+1. **New Chapter Theme / Lighting / Weather (`src/content/`):**
+   - Define or update a `ChapterThemeDef` preset in `src/content/offPisteThemes.ts` with `landscape`, `scenery`, and optional open-dial `palette?` / `weather?` overrides.
+   - Attach it via `chapterTheme` in `src/content/campaignStages.ts` (`deriveStage()` applies theme defaults before explicit per-stage overrides).
+   - Run `npm run typecheck && npx vitest run src/content/content.test.ts` and capture affected visual scenarios via `npm run capture`.
+2. **New Hazard, Ramp, Creature, Present, or Delivery Zone (`src/content/`):**
+   - Add the typed def with explicit declarative traits (`placementRole`, `renderPool`, `rockSize`, `yawMode`, `shadowRadiusMult`, `cameraBounds` for hazards; `tier`, `aerialSpeedMult`, `aerialDeluxeApexChance`, `triggersPeakFadeCushion` for ramps; `role` for creatures/delivery zones; `tier` + `tierRank` for presents).
+   - Register it in `HAZARDS` / `RAMPS` / `CREATURES` / `PRESENTS` / `DELIVERY_ZONES` and reference its ID only from stage spawn rules (`baseStages.ts` / `campaignStages.ts`) — never from `src/sim/layout/` or `src/render/three/` dispatch switches (guarded by `architecture.test.ts`).
+   - Add tests in `src/content/__tests__/contentTraits.test.ts` (and `rockModels.test.ts` / `skiRampModel.test.ts` if introducing a new visual preset).
+3. **New Terrain Macro Feature or Micro-Setpiece (`src/sim/`):**
+   - **Macro feature:** Add the weight/kind to `StageTerrainFeaturesSpec` / `MacroFeatureKind`, implement pure geometry under `src/sim/spine/`, wire cooldown rolling in `src/sim/trailSegmentPlanner.ts` + `src/sim/segmentPacing.ts`, and populate entities in a dedicated `src/sim/layout/` track with its own salted sub-RNG and `SegmentClearanceLedger` window.
+   - **Micro-setpiece:** Add the kind to `MicroSetpieceKind`, implement anchor selection + reachability checks in `planSegmentMicroSetpieces()` (`src/sim/segmentPacing.ts`), and add its placement branch in `src/sim/layout/microSetpieceTrack.ts` using trait helpers.
+4. **New `RunModePolicy` (`src/sim/runModePolicy.ts`):**
+   - Implement the `RunModePolicy` interface (`resolveEntryHalfWidthM`, `resolveCourierEnvelope`, `resolveChapterPhase`, `shouldUnlockStage`, etc.) without mutating `TrailWindow`'s active-slot machinery.
+   - Wire mode selection in `resolveRunModePolicy()` and add unit coverage in `src/sim/__tests__/runModePolicyAndWindowParity.test.ts`.

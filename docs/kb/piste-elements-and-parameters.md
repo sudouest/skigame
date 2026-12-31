@@ -17,9 +17,12 @@ source_files:
   - src/content/goalVillage.ts
   - src/content/gameplayTuning.ts
   - src/sim/trailSpine.ts
+  - src/sim/spine/
   - src/sim/crevasseFissure.ts
   - src/sim/trailWindow.ts
+  - src/sim/segmentPacing.ts
   - src/sim/layoutEngine.ts
+  - src/sim/layout/
   - src/sim/terrainFieldMath.ts
   - src/sim/sceneryCellStore.ts
   - src/render/three/spriteAtlas.ts
@@ -27,7 +30,7 @@ source_files:
   - src/render/three/models/chapterGateModel.ts
   - src/render/three/models/snowBridgeModel.ts
   - src/render/three/models/rockModels.ts
-last_verified: 2026-12-29
+last_verified: 2026-12-31
 ---
 
 # Piste Elements, Features & Parametric Reference
@@ -79,7 +82,7 @@ Where an item has a parametric knob in the stage/content definitions, the corres
 
 ## 3. Signature Piste Features (Terrain Set-Pieces)
 
-*Big sculpted geography carved directly into a piste (`StageDef.terrainFeatures`, built in `src/sim/trailSpine.ts`, `src/sim/crevasseFissure.ts`, and `src/sim/trailWindow.ts`).*
+*Big sculpted geography carved directly into a piste (`StageDef.terrainFeatures`, built in `src/sim/trailSpine.ts`, `src/sim/spine/`, `src/sim/crevasseFissure.ts`, and `src/sim/trailWindow.ts`).*
 
 ### A. Headline Set-Pieces *(at most one rolled per segment via `macroFeatureWeights`, alongside `none` for a clean open run)*
 
@@ -239,8 +242,8 @@ Configured by `weight`, `band`, `spacingM`, and `maxPerSegment` (and toggleable 
 `types.ts` → `baseStages.ts` & `offPisteThemes.ts` → `campaignStages.ts` → `stages.ts` → `campaignLevels.ts`
 
 - **`baseStages.ts`:** 5 canonical Endless archetypes (`BASE_STAGES`), weather profiles, `goal-basin`, and pure depth-1 `deriveStage(baseStage, spec)` (throws if given an already-derived stage).
-- **`offPisteThemes.ts`:** 12 reusable `{ landscape, scenery }` off-piste theme presets.
-- **`campaignStages.ts`:** 32 derived campaign stages (`CAMPAIGN_STAGES`), each with `baseStageId`, distinct `shortName` for fork signs, chapter-scoped `forkTargets`, and its chapter's `offPisteTheme`.
+- **`offPisteThemes.ts`:** 12 reusable open-dial `ChapterThemeDef` presets (`{ landscape, scenery, palette?, weather? }`; `OffPisteThemeDef` retained as an alias).
+- **`campaignStages.ts`:** 32 derived campaign stages (`CAMPAIGN_STAGES`), each with `baseStageId`, distinct `shortName` for fork signs, chapter-scoped `forkTargets`, and its chapter's `chapterTheme`.
 - **`stages.ts`:** Re-exports base stages and registers all 37 playable stages in `STAGES` (`getStageDef(id)` resolves all 38 including `goal-basin`). `getAllStages()` stays on the 5 Endless base stages; `getAllRegisteredStages()` returns all 37 playable stages (used by `MountainField` pre-interning and `cameraClearanceParity.test.ts`).
 
 ### The 12 Chapters & 32 Dedicated Campaign Stages
@@ -266,7 +269,7 @@ All 12 campaign levels set `modifiers.extraHalfWidthM = 0` so `stage.terrain.hal
 - **Localized narrow pinches:** Five green/blue non-chasm, non-crevasse campaign stages add `terrain.narrowPinch` (`1–2` pinches per eligible segment, `28 m` taper ramps): `pinecrest-trail` (`3.0–3.5 m` hw, `90–130 m`), `sunlit-basin` (`3.0–3.5 m` hw, `90–130 m`), `sunlit-valley` (`3.2–3.8 m` hw, `85–125 m`), `cedar-gully` (`3.2–3.8 m` hw, `85–125 m`), and `gorge-descent` (`3.5–4.0 m` hw, `80–115 m`). All other 27 campaign stages and all 5 Endless base stages omit `narrowPinch`.
 - **Progressive tight turns (`terrain.tightTurns`):** Twelve narrow campaign stages introduce escalating tight-turn presets (preserving base-stage `bankedBermChance`): Band 1 climax Ch 3 (`sunlit-basin` playful, `sunlit-valley` & `sunlit-cut` crisp), Band 2 Ch 5 accent (`switchback-drop` crisp) & Ch 6 climax (`gorge-descent` & `gorge-crevasse` canyon), Band 3 Ch 8 accent (`glacier-chute` canyon) & Ch 9 climax (`frostbite-ledge` canyon, `frostbite-run` & `frostbite-crevasse` alpine), and Band 4 Ch 11 accent (`whiteout-ice` alpine) & Ch 12 finale (`summit-crevasse` summit). Band openers (Ch 1, 2, 4, 7, 10), wide breathers (`gorge-runout`, `sunset-summit`), and all 5 Endless base stages omit `tightTurns`.
 
-- **Campaign crevasse restriction:** Glacial crevasses are restricted to the 3 bolded non-start fork-branch stages above (`gorge-crevasse` in Ch 6, `frostbite-crevasse` in Ch 9, and `summit-crevasse` in Ch 12), each guaranteeing a crevasse on every playable segment (`macroFeatureWeights: { crevasse: 1 }`). In `rollStageTerrainFeature()`, all `B5` chapter-arc beat overrides (`none`, `islandDivider`, `crevasse`, `sideSpur`) are guarded by positive stage weight and `B1` Tier-1 cooldown only suppresses a beat override when more than one macro feature is eligible (falling back to `crevasse` on consecutive crevasse-stage segments). All other 29 campaign stages set `crevasse: 0`, and Endless Slopes base stages remain unchanged.
+- **Campaign crevasse restriction:** Glacial crevasses are restricted to the 3 bolded non-start fork-branch stages above (`gorge-crevasse` in Ch 6, `frostbite-crevasse` in Ch 9, and `summit-crevasse` in Ch 12), each guaranteeing a crevasse on every playable segment (`macroFeatureWeights: { crevasse: 1 }`). In `trailSegmentPlanner.ts` (`rollStageTerrainFeature()`), all feature rolls are guarded by positive stage weight and the length-2 Tier-1 cooldown ring (`applyTier1CooldownWeights` in `src/sim/segmentPacing.ts`) only suppresses candidates when more than one macro feature is eligible (falling back to `crevasse` on consecutive crevasse-stage segments). The `climax` `ChapterPhase` highlights crevasse branches without overriding stage weights. All other 29 campaign stages set `crevasse: 0`, and Endless Slopes base stages remain unchanged.
 
 ---
 

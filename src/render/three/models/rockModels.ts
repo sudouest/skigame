@@ -11,7 +11,8 @@ import {
   type RockArchetype,
   type RockArchetypeMetrics,
 } from '../../../content/sceneryRules';
-import type { StageRockStyle } from '../../../content/types';
+import { resolveHazardRockSize } from '../../../content/hazards';
+import type { HazardDef, StageRockStyle } from '../../../content/types';
 import { clamp } from '../../../core/math';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { computeSmoothNormals } from '../smoothNormals';
@@ -69,15 +70,16 @@ export const LARGE_SPIKY_ARCHETYPES: readonly RockArchetype[] = [
 ];
 
 /**
- * Selects a rock archetype deterministically for on-piste hazard defs (`boulder_small`, `boulder_large`),
- * kept strictly separated between boulder pistes (green/blue) and spiky pistes (black diamond).
+ * Selects a rock archetype deterministically for on-piste hazard defs using declarative
+ * `rockSize` / `placementRole` traits, kept strictly separated between boulder pistes
+ * (green/blue) and spiky pistes (black diamond).
  */
 export function pickHazardRockArchetype(
-  defId: string,
+  defOrId: HazardDef | string | undefined,
   hashU32: number,
   rockStyle: StageRockStyle = 'boulder',
 ): RockArchetype {
-  const isSmall = defId === 'boulder_small';
+  const isSmall = resolveHazardRockSize(defOrId) === 'small';
   const pool =
     rockStyle === 'spiky'
       ? isSmall

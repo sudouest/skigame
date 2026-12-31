@@ -1,7 +1,7 @@
 import { clamp } from '../../core/math';
 import type { SeededRng } from '../../core/rng';
 import { GOAL_FINISH_ARCH_S } from '../../content/campaignLevels';
-import { getDeliveryZoneDef } from '../../content/deliveryZones';
+import { getDeliveryZoneDef, getDeliveryZoneDefByRole } from '../../content/deliveryZones';
 import { getPresentDef } from '../../content/presents';
 import type {
   DeliveryZoneDef,
@@ -21,7 +21,7 @@ export function bakeGoalStage(ctx: LayoutBakeContext): LayoutBakeResult {
   const segment = ctx.segment;
   ctx.registerGateUprightStructures(false);
   let deliveryZoneCount = 0;
-  const plazaDef = getDeliveryZoneDef('village_plaza');
+  const plazaDef = getDeliveryZoneDefByRole('goal_plaza');
   if (plazaDef) {
     const s = Math.min(segment.length - 12, GOAL_FINISH_ARCH_S + 8);
     segment.sampleSpineFrame(s, ctx.scratchFrame);
@@ -167,7 +167,7 @@ export function bakeDeliveryZones(
     const s = ledger.deliveryPositions[i]!;
     if (ledger.isInsideRampWindow(s) || ledger.isInsideNarrowPinch(s, 6)) continue;
     const rule = ctx.pickWeightedDeliveryRule(segment.stage.layout.deliveryZones, deliveryRng);
-    const def = rule ? getDeliveryZoneDef(rule.deliveryZoneId) : getDeliveryZoneDef('child_solo');
+    const def = rule ? getDeliveryZoneDef(rule.deliveryZoneId) : getDeliveryZoneDefByRole('trailside');
     if (!def) continue;
 
     if (placeDeliveryZone(ctx, def, s, deliveryRng)) {

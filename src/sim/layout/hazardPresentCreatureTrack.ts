@@ -2,12 +2,11 @@ import { clamp } from '../../core/math';
 import type { SeededRng } from '../../core/rng';
 import { getCreatureDef } from '../../content/creatures';
 import { computeProgressiveObstacleSpacingScale } from '../../content/gameplayTuning';
-import { getHazardDef } from '../../content/hazards';
-import { getPresentDef } from '../../content/presents';
+import { getHazardDef, resolveHazardYawMode } from '../../content/hazards';
+import { getPresentDef, promotePresentDefId } from '../../content/presents';
 import type { HazardDef, StageSpawnRule } from '../../content/types';
 import { getRhythmObstacleSpacingMult } from '../segmentPacing';
 import {
-  promotePresentWithCap,
   STANDARD_SLALOM_GATE_HALF_WIDTH_M,
   type LayoutBakeContext,
 } from './layoutContext';
@@ -293,7 +292,7 @@ function placeHazardPattern(
         ? hazardDef.visual.scale
         : 1.0;
     const yaw =
-      hazardDef.id === 'pine_tree'
+      resolveHazardYawMode(hazardDef) === 'free'
         ? rng.nextRange(0, Math.PI * 2)
         : ctx.scratchFrame.yawRad + rng.nextRange(-0.8, 0.8);
 
@@ -415,7 +414,7 @@ export function bakeGroundPresents(ctx: LayoutBakeContext, presentRng: SeededRng
         (rule.band === 'slalom' || rule.band === 'nearEdge' || rule.band === 'offPiste') &&
         i === count - 1
       ) {
-        slotPresentId = promotePresentWithCap(slotPresentId, selectiveTierShift, 'gift_rare');
+        slotPresentId = promotePresentDefId(slotPresentId, selectiveTierShift, 'rare');
       }
       const idx = ctx.pools.presents.add(
         slotPresentId,

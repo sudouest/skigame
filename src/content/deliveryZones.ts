@@ -1,4 +1,4 @@
-import type { DeliveryZoneDef, LandmarkColliderSpec } from './types';
+import type { DeliveryZoneDef, DeliveryZoneRole, LandmarkColliderSpec } from './types';
 
 export const FOLK_LOG_COLLIDER: LandmarkColliderSpec = {
   id: 'building_folk_log',
@@ -57,6 +57,7 @@ export const LANTERN_POST_COLLIDER: LandmarkColliderSpec = {
 export const DELIVERY_CHILD_SOLO: DeliveryZoneDef = {
   id: 'child_solo',
   name: 'Trailside Camper',
+  role: 'trailside',
   maxAcceptCount: 'all',
   deliveryRadius: 7.5,
   deliveryLength: 16,
@@ -85,6 +86,7 @@ export const DELIVERY_CHILD_SOLO: DeliveryZoneDef = {
 export const DELIVERY_SLED_DUO: DeliveryZoneDef = {
   id: 'sled_duo',
   name: 'Sledding Siblings',
+  role: 'trailside',
   maxAcceptCount: 'all',
   deliveryRadius: 8.0,
   deliveryLength: 18,
@@ -121,6 +123,7 @@ export const DELIVERY_SLED_DUO: DeliveryZoneDef = {
 export const DELIVERY_VILLAGE_PLAZA: DeliveryZoneDef = {
   id: 'village_plaza',
   name: 'Alpine Cabin Plaza',
+  role: 'goal_plaza',
   maxAcceptCount: 'all',
   deliveryRadius: 9.0,
   deliveryLength: 20,
@@ -201,6 +204,20 @@ export const DELIVERY_ZONES: Readonly<Record<string, DeliveryZoneDef>> = {
   [DELIVERY_VILLAGE_PLAZA.id]: DELIVERY_VILLAGE_PLAZA,
 };
 
+const DELIVERY_ZONE_BY_ROLE: Readonly<Record<DeliveryZoneRole, DeliveryZoneDef>> = {
+  trailside: DELIVERY_CHILD_SOLO,
+  goal_plaza: DELIVERY_VILLAGE_PLAZA,
+};
+
 export function getDeliveryZoneDef(id: string): DeliveryZoneDef | undefined {
   return DELIVERY_ZONES[id];
+}
+
+export function getDeliveryZoneDefByRole(role: DeliveryZoneRole): DeliveryZoneDef {
+  return DELIVERY_ZONE_BY_ROLE[role];
+}
+
+export function isGoalPlazaDeliveryZone(defOrId: DeliveryZoneDef | string | undefined): boolean {
+  const def = typeof defOrId === 'string' ? DELIVERY_ZONES[defOrId] : defOrId;
+  return def?.role === 'goal_plaza';
 }

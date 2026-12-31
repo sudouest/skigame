@@ -444,6 +444,50 @@ describe('Stylized Snow-Field Rock Models (7 Archetypes x Bare/Snowy)', () => {
       pickHazardRockArchetype('boulder_small', Number.NaN),
     );
     expect(LARGE_SPIKY_ARCHETYPES).toContain(pickHazardRockArchetype('unknown_def', 3, 'spiky'));
+    expect(SMALL_BOULDER_ARCHETYPES).toContain(
+      pickHazardRockArchetype(
+        {
+          id: 'ice_stump',
+          name: 'Ice Stump',
+          visual: {
+            kind: 'procedural',
+            preset: 'boulder',
+            palette: ['#88aacc'],
+            scale: 0.8,
+            variant: 'custom',
+            outline: true,
+          },
+          collider: { shape: 'cylinder', radius: 0.8, height: 0.6 },
+          impact: { effect: 'stumble', presentsDropped: 1, speedRetention: 0.6 },
+          lethal: false,
+          rockSize: 'small',
+        },
+        3,
+        'boulder',
+      ),
+    );
+    expect(SMALL_SPIKY_ARCHETYPES).toContain(
+      pickHazardRockArchetype(
+        {
+          id: 'slate_fin',
+          name: 'Slate Fin',
+          visual: {
+            kind: 'procedural',
+            preset: 'boulder',
+            palette: ['#445566'],
+            scale: 0.8,
+            variant: 'custom',
+            outline: true,
+          },
+          collider: { shape: 'cylinder', radius: 0.8, height: 0.6 },
+          impact: { effect: 'stumble', presentsDropped: 1, speedRetention: 0.6 },
+          lethal: false,
+          placementRole: 'low_stumble',
+        },
+        5,
+        'spiky',
+      ),
+    );
     expect(ALPINE_BOULDER_ARCHETYPES).toContain(pickOffPisteRockArchetype('alpine_rock', 0.25));
     expect(ALPINE_BOULDER_ARCHETYPES).toContain(
       pickOffPisteRockArchetype('alpine_rock', Number.NaN, 'boulder'),

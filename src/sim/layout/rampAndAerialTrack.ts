@@ -1,11 +1,17 @@
 import { clamp } from '../../core/math';
 import type { SeededRng } from '../../core/rng';
-import { getRampDef } from '../../content/hazards';
-import { MACRO_SPINE_QUERY_PAD_M, type SpineView } from '../contracts';
 import {
-  promotePresentDefId,
-  validateJumpReachability,
-} from '../segmentPacing';
+  getRampDef,
+  getRampDefByTier,
+  rampTriggersPeakFadeCushion,
+  resolveRampAerialDeluxeApexChance,
+  resolveRampAerialSpeedMult,
+  resolveRampTier,
+} from '../../content/hazards';
+import { getPresentIdByTier, promotePresentDefId } from '../../content/presents';
+import type { PresentTier } from '../../content/types';
+import { MACRO_SPINE_QUERY_PAD_M, type SpineView } from '../contracts';
+import { validateJumpReachability } from '../segmentPacing';
 import {
   AIR_DRAG_LINEAR,
   AIR_DRAG_QUADRATIC,
@@ -20,7 +26,6 @@ import {
   AERIAL_PRESENT_MIN_CLEARANCE_M,
   computePitchedRampHalfLengthM,
   MAX_ARC_STEPS,
-  promotePresentWithCap,
   type LayoutBakeContext,
 } from './layoutContext';
 
@@ -28,7 +33,7 @@ export function bakeOpenTrailRamps(ctx: LayoutBakeContext, rampRng: SeededRng): 
   const segment = ctx.segment;
   const ledger = ctx.ledger;
   const rampRules = segment.stage.layout.ramps;
-  const fallbackRampDef = getRampDef('ski_ramp_standard');
+  const fallbackRampDef = getRampDefByTier('standard');
   const effectiveRampChance = clamp(
     segment.stage.terrain.rampChance * ctx.composedBudget.rampChanceMult,
     0,
@@ -53,7 +58,7 @@ export function bakeOpenTrailRamps(ctx: LayoutBakeContext, rampRng: SeededRng): 
         : undefined;
     let rampDef = (rampRule ? getRampDef(rampRule.rampId) : undefined) ?? fallbackRampDef;
     if (ctx.composedBudget.preferSteepRamps && rampVariantRng.nextBool(0.65)) {
-      rampDef = getRampDef('ski_ramp_steep') ?? rampDef;
+      rampDef = getRampDefByTier('steep');
     }
     if (!rampDef) continue;
 
@@ -122,7 +127,7 @@ export function bakeOpenTrailRamps(ctx: LayoutBakeContext, rampRng: SeededRng): 
     if (idx >= 0) {
       ledger.addOccupation(idx, ctx.scratchPlacement.posX, ctx.scratchPlacement.posZ, 8);
       ledger.addRampWindow(s - 4, s + clearAfterM);
-      if (rampDef.id === 'ski_ramp_steep') {
+      if (rampTriggersPeakFadeCushion(rampDef)) {
         ledger.addSteepRampPeakFadeCushion(s + clearAfterM);
       }
       ledger.recordPlacedRamp(
@@ -168,7 +173,7 @@ export function placeRampAerialPresents(
   ramp: PlacedRampRecord,
   rng: SeededRng,
   tierShift = 0,
-  customTiers?: readonly string[],
+  customTiers?: readonly PresentTier[],
   capPromotionAtRare = false,
   selectiveApexShift = 0,
   isEasierBranch = false,
@@ -194,7 +199,7 @@ function placeRampAerialPresentsInner(
   ramp: PlacedRampRecord,
   rng: SeededRng,
   tierShift = 0,
-  customTiers?: readonly string[],
+  customTiers?: readonly PresentTier[],
   capPromotionAtRare = false,
   selectiveApexShift = 0,
   isEasierBranch = false,
@@ -223,12 +228,8 @@ function placeRampAerialPresentsInner(
   const avgPitchDeg =
     0.5 * (segment.stage.terrain.pitchDeg[0] + segment.stage.terrain.pitchDeg[1]);
   const stageCruise = clamp(15.5 + avgPitchDeg * 0.65, 20, 35);
-  const speedMult =
-    rampDef.id === 'ski_ramp_steep'
-      ? 1.04
-      : rampDef.id === 'ski_ramp_gentle'
-        ? 0.9
-        : 0.97;
+  const rampTier = resolveRampTier(rampDef);
+  const speedMult = resolveRampAerialSpeedMult(rampDef);
   const vTarget = stageCruise * speedMult;
   const launchPitch = computeRampLaunchPitchRad(
     vTarget,
@@ -313,12 +314,12 @@ function placeRampAerialPresentsInner(
   const tiers =
     customTiers ??
     (isEasierBranch
-      ? rampDef.id === 'ski_ramp_steep'
+      ? rampTier === 'steep'
         ? AERIAL_ARC_STANDARD
         : AERIAL_ARC_GENTLE
-      : rampDef.id === 'ski_ramp_steep'
+      : rampTier === 'steep'
         ? AERIAL_ARC_STEEP
-        : rampDef.id === 'ski_ramp_gentle'
+        : rampTier === 'gentle'
           ? avgPitchDeg >= 22
             ? AERIAL_ARC_GENTLE_HIGH
             : AERIAL_ARC_GENTLE
@@ -349,30 +350,24 @@ function placeRampAerialPresentsInner(
       nz = m.normalZ;
     }
 
-    let baseDefId: string = tiers[i]!;
+    let baseDefId: string = getPresentIdByTier(tiers[i]!);
     const isApex = i === Math.floor(n * 0.5);
     if (customTiers) {
       if (isApex && (tierShift > 0 || selectiveApexShift > 0) && rng.nextBool(0.2)) {
-        baseDefId = 'gift_deluxe';
+        baseDefId = getPresentIdByTier('deluxe');
       }
-    } else if (!isEasierBranch && rampDef.id === 'ski_ramp_steep' && i === 2 && rng.nextBool(0.28)) {
-      baseDefId = 'gift_deluxe';
-    } else if (
-      !isEasierBranch &&
-      rampDef.id === 'ski_ramp_standard' &&
-      i === 2 &&
-      rng.nextBool(0.12)
-    ) {
-      baseDefId = 'gift_deluxe';
+    } else if (!isEasierBranch && i === 2) {
+      const deluxeChance = resolveRampAerialDeluxeApexChance(rampDef);
+      if (deluxeChance > 0 && rng.nextBool(deluxeChance)) {
+        baseDefId = getPresentIdByTier('deluxe');
+      }
     }
     let aerialDefId =
       tierShift > 0
-        ? capPromotionAtRare
-          ? promotePresentWithCap(baseDefId, tierShift, 'gift_rare')
-          : promotePresentDefId(baseDefId, tierShift)
+        ? promotePresentDefId(baseDefId, tierShift, capPromotionAtRare ? 'rare' : undefined)
         : baseDefId;
     if (selectiveApexShift > 0 && isApex) {
-      aerialDefId = promotePresentWithCap(aerialDefId, selectiveApexShift, 'gift_rare');
+      aerialDefId = promotePresentDefId(aerialDefId, selectiveApexShift, 'rare');
     }
     const addedIdx = ctx.pools.presents.add(
       aerialDefId,

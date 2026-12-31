@@ -424,4 +424,55 @@ describe('architectural boundaries', () => {
       'window.webkitAudioContext',
     ]);
   });
+
+  it('forbids hardcoded canonical content ID literals in layout, pacing, QA, and render dispatch modules', () => {
+    const forbiddenIds = new Set([
+      'pine_tree',
+      'boulder_small',
+      'boulder_large',
+      'ski_ramp_gentle',
+      'ski_ramp_standard',
+      'ski_ramp_steep',
+      'gift_common',
+      'gift_uncommon',
+      'gift_classic',
+      'gift_rare',
+      'gift_deluxe',
+      'village_plaza',
+      'child_solo',
+      'sled_duo',
+      'bear_patrol',
+    ]);
+    const guardedExactPaths = new Set([
+      path.join('sim', 'segmentPacing.ts'),
+      path.join('sim', 'skiSimulationQa.ts'),
+      path.join('render', 'three', 'instancePools.ts'),
+      path.join('render', 'three', 'contactShadows.ts'),
+      path.join('render', 'three', 'models', 'rockModels.ts'),
+      path.join('render', 'three', 'models', 'skiRampModel.ts'),
+    ]);
+    const layoutDirPrefix = path.join('sim', 'layout') + path.sep;
+    const violations: string[] = [];
+
+    for (const file of parsedFiles) {
+      if (isTestFile(file.relPath)) continue;
+      if (!file.relPath.startsWith(layoutDirPrefix) && !guardedExactPaths.has(file.relPath)) {
+        continue;
+      }
+      const visit = (node: ts.Node): void => {
+        if (
+          (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+          forbiddenIds.has(node.text)
+        ) {
+          const line =
+            file.sourceFile.getLineAndCharacterOfPosition(node.getStart(file.sourceFile)).line + 1;
+          violations.push(`${file.relPath}:${line} contains hardcoded content ID '${node.text}'`);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(file.sourceFile);
+    }
+
+    expect(violations).toEqual([]);
+  });
 });

@@ -1,14 +1,23 @@
 import { clamp } from '../../core/math';
 import type { SeededRng } from '../../core/rng';
-import { getHazardDef, getRampDef } from '../../content/hazards';
+import {
+  getHazardDefByRole,
+  getRampDef,
+  getRampDefByTier,
+  rampTriggersPeakFadeCushion,
+} from '../../content/hazards';
+import {
+  demotePresentDefIdOneTier,
+  getPresentIdByTier,
+  promotePresentDefId,
+} from '../../content/presents';
+import type { PresentTier } from '../../content/types';
 import { isPointAtCrevasseCutout } from '../crevasseFissure';
 import {
   planSegmentMicroSetpieces,
   type PlannedMicroSetpiece,
 } from '../segmentPacing';
 import {
-  demotePresentOneTier,
-  promotePresentWithCap,
   STANDARD_SLALOM_GATE_HALF_WIDTH_M,
   type LayoutBakeContext,
 } from './layoutContext';
@@ -91,7 +100,7 @@ function placeMicroSetpiece(
   let slalomGateCount = 0;
   const gateHalfWidth = STANDARD_SLALOM_GATE_HALF_WIDTH_M;
 
-  const tryAddGift = (s: number, x: number, baseId: string): boolean => {
+  const tryAddGift = (s: number, x: number, baseTier: PresentTier): boolean => {
     if (s <= 18 || s >= segment.length - 16) return false;
     if (ledger.overlapsRampWindow(s - 3, s + 3)) return false;
     segment.sampleSpineFrame(s, ctx.scratchFrame);
@@ -110,11 +119,11 @@ function placeMicroSetpiece(
     }
     if (ledger.hasOccupationOverlap(wx, wz, 3.0)) return false;
     ctx.samplePlacementSurface(s, clampedX, true);
-    let defId = baseId;
-    if (ctx.isEasierBranch && defId !== 'gift_common') {
-      defId = demotePresentOneTier(defId);
-    } else if (selectiveTierShift > 0 && defId !== 'gift_common') {
-      defId = promotePresentWithCap(defId, selectiveTierShift, 'gift_rare');
+    let defId = getPresentIdByTier(baseTier);
+    if (ctx.isEasierBranch && baseTier !== 'common') {
+      defId = demotePresentDefIdOneTier(defId);
+    } else if (selectiveTierShift > 0 && baseTier !== 'common') {
+      defId = promotePresentDefId(defId, selectiveTierShift, 'rare');
     }
     const idx = ctx.pools.presents.add(
       defId,
@@ -182,8 +191,7 @@ function placeMicroSetpiece(
   };
 
   const tryAddFramingPine = (s: number, sideSign: 1 | -1): boolean => {
-    const pineDef = getHazardDef('pine_tree');
-    if (!pineDef) return false;
+    const pineDef = getHazardDefByRole('framing_tree');
     if (
       segment.isNearCrestPocket(s) ||
       segment.isNearCrestPocket(Math.max(0, s - 14)) ||
@@ -247,26 +255,26 @@ function placeMicroSetpiece(
     for (let i = 0; i < 3; i++) {
       const gs = apexS - 14 + i * 14;
       const arcPush = Math.sin((i / 2) * Math.PI) * 1.8 * setpiece.directionSign;
-      let giftId: string = 'gift_common';
+      let giftTier: PresentTier = 'common';
       if (i === 1) {
         const centerRoll = rng.next();
-        giftId =
+        giftTier =
           centerRoll < 0.05
-            ? 'gift_deluxe'
+            ? 'deluxe'
             : centerRoll < 0.2
-              ? 'gift_rare'
+              ? 'rare'
               : centerRoll < 0.68
-                ? 'gift_classic'
-                : 'gift_uncommon';
+                ? 'classic'
+                : 'uncommon';
       }
-      tryAddGift(gs, segment.sampleSafeX(gs) + arcPush, giftId);
+      tryAddGift(gs, segment.sampleSafeX(gs) + arcPush, giftTier);
     }
     tryAddFramingPine(apexS - 8, -setpiece.directionSign as 1 | -1);
     tryAddFramingPine(apexS + 20, -setpiece.directionSign as 1 | -1);
   } else if (setpiece.kind === 'slalom_kicker_combo') {
     const kickerS = setpiece.anchorS;
     tryAddGate(kickerS - 36, segment.sampleSafeX(kickerS - 36) - 0.6 * setpiece.directionSign, 0);
-    const rampDef = getRampDef(setpiece.recommendedRampId) ?? getRampDef('ski_ramp_standard');
+    const rampDef = getRampDef(setpiece.recommendedRampId) ?? getRampDefByTier('standard');
     const clearAfter = rampDef
       ? Math.max(rampDef.landingClearanceM ?? 28, setpiece.requiredLandingClearanceM)
       : setpiece.requiredLandingClearanceM;
@@ -314,7 +322,7 @@ function placeMicroSetpiece(
           if (idx >= 0) {
             ledger.addOccupation(idx, ctx.scratchPlacement.posX, ctx.scratchPlacement.posZ, 8);
             ledger.addRampWindow(kickerS - 4, kickerS + clearAfter);
-            if (rampDef.id === 'ski_ramp_steep') {
+            if (rampTriggersPeakFadeCushion(rampDef)) {
               ledger.addSteepRampPeakFadeCushion(kickerS + clearAfter);
             }
             ledger.recordPlacedRamp(
@@ -331,21 +339,21 @@ function placeMicroSetpiece(
       }
     }
   } else if (setpiece.kind === 'crevasse_vista_sprint') {
-    const finalSprintGift = rng.nextBool(0.25) ? 'gift_rare' : 'gift_classic';
+    const finalSprintGift: PresentTier = rng.nextBool(0.25) ? 'rare' : 'classic';
     if (segment.spine.pisteFeatureKind === 'crevasse') {
       const s0 = segment.spine.featureStartS;
       const alignX = segment.spine.featureOffsetX;
       tryAddGate(s0 - 46, alignX, 0);
-      tryAddGift(s0 - 36, alignX, 'gift_common');
-      tryAddGift(s0 - 29, alignX, 'gift_uncommon');
+      tryAddGift(s0 - 36, alignX, 'common');
+      tryAddGift(s0 - 29, alignX, 'uncommon');
       tryAddGift(s0 - 22, alignX, finalSprintGift);
     } else {
       const midS = setpiece.anchorS;
       tryAddGate(midS - 30, segment.sampleSafeX(midS - 30), 0);
       for (let i = 0; i < 3; i++) {
         const gs = midS - 14 + i * 14;
-        const sprintGift =
-          i === 0 ? 'gift_common' : i === 1 ? 'gift_uncommon' : finalSprintGift;
+        const sprintGift: PresentTier =
+          i === 0 ? 'common' : i === 1 ? 'uncommon' : finalSprintGift;
         tryAddGift(gs, segment.sampleSafeX(gs), sprintGift);
       }
     }
@@ -356,16 +364,16 @@ function placeMicroSetpiece(
     for (let i = 0; i < 2; i++) {
       const gs = delivS - 48 + i * 18;
       const safeX = segment.sampleSafeX(gs);
-      tryAddGift(gs, safeX, 'gift_common');
-      let bonusGift: string = 'gift_uncommon';
+      tryAddGift(gs, safeX, 'common');
+      let bonusGift: PresentTier = 'uncommon';
       if (i === 1) {
         const bonusRoll = rng.next();
         bonusGift =
           bonusRoll < 0.05
-            ? 'gift_deluxe'
+            ? 'deluxe'
             : bonusRoll < 0.25
-              ? 'gift_rare'
-              : 'gift_classic';
+              ? 'rare'
+              : 'classic';
       }
       tryAddGift(gs, safeX + bonusDir * 3.8, bonusGift);
     }
@@ -378,8 +386,8 @@ function placeMicroSetpiece(
       const safeX = segment.sampleSafeX(gs);
       tryAddGate(gs, safeX + side * 1.1, i);
       const giftS = baseS + 20 + i * 22;
-      const weaveGift =
-        i === 0 ? 'gift_common' : rng.nextBool(0.45) ? 'gift_classic' : 'gift_uncommon';
+      const weaveGift: PresentTier =
+        i === 0 ? 'common' : rng.nextBool(0.45) ? 'classic' : 'uncommon';
       tryAddGift(giftS, segment.sampleSafeX(giftS) - side * 1.2, weaveGift);
       const pineS = baseS + 10 + i * 36;
       tryAddFramingPine(pineS, side);

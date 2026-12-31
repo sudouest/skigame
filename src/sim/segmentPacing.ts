@@ -14,8 +14,9 @@ import {
   type CourierReachabilityEnvelope,
 } from '../content/campaignLevels';
 import { SKI_FEEL_TUNING } from '../content/gameplayTuning';
-import { getRampDef } from '../content/hazards';
-import { getAllPresents } from '../content/presents';
+import { getRampDef, getRampDefByTier } from '../content/hazards';
+import { promotePresentDefId } from '../content/presents';
+export { promotePresentDefId };
 import {
   classifyForkPair,
   evaluateStageDifficultyScore,
@@ -29,6 +30,7 @@ import type {
   MacroFeatureKind,
   MicroSetpieceKind,
   RampDef,
+  RampTier,
   SkierDef,
   StageDef,
 } from '../content/types';
@@ -741,21 +743,6 @@ export function assignForkContracts(
   };
 }
 
-const PRESENT_IDS_BY_RANK: readonly string[] = [...getAllPresents()]
-  .sort((a, b) => a.tierRank - b.tierRank)
-  .map((p) => p.id);
-
-/**
- * Promotes a present ID upward by `tierShift` tiers when a positive shift is configured.
- */
-export function promotePresentDefId(defId: string, tierShift: number): string {
-  if (tierShift <= 0) return defId;
-  const idx = PRESENT_IDS_BY_RANK.indexOf(defId);
-  if (idx < 0) return defId;
-  const nextIdx = Math.min(PRESENT_IDS_BY_RANK.length - 1, idx + Math.round(tierShift));
-  return PRESENT_IDS_BY_RANK[nextIdx] ?? defId;
-}
-
 // ---------------------------------------------------------------------------
 // Composed Segment Pacing Budget (no slope-pitch or present-economy overrides)
 // ---------------------------------------------------------------------------
@@ -940,7 +927,7 @@ export function canSkierClearCrevassePitch(
   skierDef: SkierDef,
   gapSpanM = 28,
 ): boolean {
-  const steepDef = getRampDef('ski_ramp_steep');
+  const steepDef = getRampDefByTier('steep');
   if (!steepDef) return false;
   const approachSpeedMps = estimateEquilibriumSpeedMps(avgPitchDeg, skierDef) * 0.92;
   const slopePitchRad = -degToRad(clamp(avgPitchDeg, 1, 45));
@@ -990,6 +977,8 @@ export interface JumpReachabilityResult {
   readonly recommendedRampId: string;
 }
 
+const FALLBACK_RAMP_TIERS: readonly RampTier[] = ['standard', 'gentle', 'steep'];
+
 /**
  * Validates kicker & crevasse jump reachability across the target courier envelope
  * (`envelope.minSkier` clears the gap; `envelope.maxSkier` sets landing runout clearance).
@@ -999,7 +988,7 @@ export function validateJumpReachability(
   segment: Pick<PacingSegmentLike, 'length' | 'sampleSpineFrame'>,
   takeoffS: number,
   gapSpanM: number,
-  rampId = 'ski_ramp_standard',
+  rampId = getRampDefByTier('standard').id,
   envelope: CourierReachabilityEnvelope = DEFAULT_COURIER_REACHABILITY_ENVELOPE,
 ): JumpReachabilityResult {
   const minSkier = envelope.minSkier;
@@ -1008,7 +997,6 @@ export function validateJumpReachability(
   const minEst = estimateApproachSpeedMps(segment, takeoffS, minSkier);
   const maxEst = sameSkier ? minEst : estimateApproachSpeedMps(segment, takeoffS, maxSkier);
 
-  const candidates = [rampId, 'ski_ramp_standard', 'ski_ramp_gentle', 'ski_ramp_steep'];
   let bestRampId = rampId;
   let bestMinRange = 0;
   let bestMaxRange = 0;
@@ -1017,10 +1005,10 @@ export function validateJumpReachability(
 
   const maxLandingEndS = segment.length - 22;
 
-  for (let i = 0; i < candidates.length; i++) {
-    const cid = candidates[i]!;
-    const def = getRampDef(cid);
+  for (let i = 0; i <= FALLBACK_RAMP_TIERS.length; i++) {
+    const def = i === 0 ? getRampDef(rampId) : getRampDefByTier(FALLBACK_RAMP_TIERS[i - 1]!);
     if (!def) continue;
+    const cid = def.id;
 
     const minRange = simulateBallisticJumpRangeM(segment, takeoffS, minEst.speedMps, minSkier, def);
     const maxRange = sameSkier
@@ -1120,7 +1108,7 @@ export function planSegmentMicroSetpieces(
           segment,
           Math.max(minS, s0 - 6),
           gapSpanM,
-          'ski_ramp_steep',
+          getRampDefByTier('steep').id,
           envelope,
         );
         return {
@@ -1158,7 +1146,7 @@ export function planSegmentMicroSetpieces(
         endS: bestS + 52,
         anchorS: bestS,
         directionSign: rng.nextBool(0.5) ? 1 : -1,
-        recommendedRampId: 'ski_ramp_standard',
+        recommendedRampId: getRampDefByTier('standard').id,
         requiredLandingClearanceM: 32,
         minSkierSpeedMps: minEst.speedMps,
         maxSkierSpeedMps: maxEst.speedMps,
@@ -1194,7 +1182,7 @@ export function planSegmentMicroSetpieces(
         endS: bestApexS + 42,
         anchorS: bestApexS,
         directionSign: bestSign,
-        recommendedRampId: 'ski_ramp_standard',
+        recommendedRampId: getRampDefByTier('standard').id,
         requiredLandingClearanceM: 28,
         minSkierSpeedMps: minEst.speedMps,
         maxSkierSpeedMps: maxEst.speedMps,
@@ -1218,7 +1206,13 @@ export function planSegmentMicroSetpieces(
         if (Math.abs(frame.curvature) > 0.0115) continue;
         segment.sampleSpineFrame(Math.min(maxS, s + 28), frame);
         if (Math.abs(frame.curvature) > 0.0115) continue;
-        const reach = validateJumpReachability(segment, s, 0, 'ski_ramp_standard', envelope);
+        const reach = validateJumpReachability(
+          segment,
+          s,
+          0,
+          getRampDefByTier('standard').id,
+          envelope,
+        );
         if (!reach.reachableForTargetBand) continue;
         if (s + reach.requiredClearanceM > maxS) continue;
         const score = reach.minSkierRangeM - takeoffAbsK * 400;
@@ -1259,7 +1253,7 @@ export function planSegmentMicroSetpieces(
           endS,
           anchorS: delivS,
           directionSign: segment.sampleSafeX(delivS) >= 0 ? -1 : 1,
-          recommendedRampId: 'ski_ramp_gentle',
+          recommendedRampId: getRampDefByTier('gentle').id,
           requiredLandingClearanceM: 26,
           minSkierSpeedMps: minEst.speedMps,
           maxSkierSpeedMps: maxEst.speedMps,
@@ -1291,7 +1285,7 @@ export function planSegmentMicroSetpieces(
       endS: bestStart + 92,
       anchorS,
       directionSign: rng.nextBool(0.5) ? 1 : -1,
-      recommendedRampId: 'ski_ramp_standard',
+      recommendedRampId: getRampDefByTier('standard').id,
       requiredLandingClearanceM: 28,
       minSkierSpeedMps: minEst.speedMps,
       maxSkierSpeedMps: maxEst.speedMps,

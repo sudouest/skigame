@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { DEFAULT_RAMP, RAMP_GENTLE, RAMP_STEEP } from '../../../content/hazards';
+import { getRampDefByTier, resolveRampTier } from '../../../content/hazards';
+import type { RampDef, RampTier } from '../../../content/types';
 import type { GraphicsUtils } from '../graphicsUtils';
 import { createTexturedToonMaterial, type SharedToonMaterials } from '../toonMaterials';
 import {
@@ -12,14 +13,18 @@ import {
   type TileMappingSpec,
 } from './proceduralModelUtils';
 
+const _GENTLE_RAMP = getRampDefByTier('gentle');
+const _STANDARD_RAMP = getRampDefByTier('standard');
+const _STEEP_RAMP = getRampDefByTier('steep');
+
 export const SKI_RAMP_ATLAS_SIZE = 1024;
-export const SKI_RAMP_DEFAULT_WIDTH = DEFAULT_RAMP.width;
-export const SKI_RAMP_DEFAULT_HEIGHT = DEFAULT_RAMP.height;
-export const SKI_RAMP_DEFAULT_LENGTH = DEFAULT_RAMP.length;
+export const SKI_RAMP_DEFAULT_WIDTH = _STANDARD_RAMP.width;
+export const SKI_RAMP_DEFAULT_HEIGHT = _STANDARD_RAMP.height;
+export const SKI_RAMP_DEFAULT_LENGTH = _STANDARD_RAMP.length;
 export const SKI_RAMP_POST_BASE_Y = -0.55;
 export const SKI_RAMP_LIP_LENGTH_M = 0.97;
 
-export type SkiRampVariant = 'gentle' | 'standard' | 'steep';
+export type SkiRampVariant = RampTier;
 
 export interface SkiRampDimensions {
   readonly width: number;
@@ -28,19 +33,17 @@ export interface SkiRampDimensions {
 }
 
 export const SKI_RAMP_VARIANT_DIMS: Readonly<Record<SkiRampVariant, SkiRampDimensions>> = {
-  gentle: { width: RAMP_GENTLE.width, height: RAMP_GENTLE.height, length: RAMP_GENTLE.length },
-  standard: { width: DEFAULT_RAMP.width, height: DEFAULT_RAMP.height, length: DEFAULT_RAMP.length },
-  steep: { width: RAMP_STEEP.width, height: RAMP_STEEP.height, length: RAMP_STEEP.length },
+  gentle: { width: _GENTLE_RAMP.width, height: _GENTLE_RAMP.height, length: _GENTLE_RAMP.length },
+  standard: { width: _STANDARD_RAMP.width, height: _STANDARD_RAMP.height, length: _STANDARD_RAMP.length },
+  steep: { width: _STEEP_RAMP.width, height: _STEEP_RAMP.height, length: _STEEP_RAMP.length },
 };
 
 /**
- * Resolves a ramp definition ID (`ski_ramp_gentle`, `ski_ramp_standard`, `ski_ramp_steep`)
- * to its canonical 3D mesh variant (`'standard'` fallback for custom/unknown IDs).
+ * Resolves a ramp definition or ID to its canonical 3D mesh variant via its declarative
+ * `tier` trait (`'standard'` fallback for custom/unknown IDs).
  */
-export function resolveSkiRampVariant(defId: string): SkiRampVariant {
-  if (defId === RAMP_GENTLE.id) return 'gentle';
-  if (defId === RAMP_STEEP.id) return 'steep';
-  return 'standard';
+export function resolveSkiRampVariant(defOrId: RampDef | string | undefined): SkiRampVariant {
+  return resolveRampTier(defOrId);
 }
 
 /**
