@@ -70,6 +70,7 @@ import {
   copyRunCheckpointToMutable,
   createMutableRunCheckpoint,
 } from './runCheckpoint';
+import { resolveRunModePolicy, type RunModePolicy } from './runModePolicy';
 import { CreatureSystem } from './creatureSystem';
 import { isPointAtCrevasseCutout } from './crevasseFissure';
 import { DaylightClockController } from './daylightClockController';
@@ -272,6 +273,7 @@ export class SkiSimulation {
   };
 
   private readonly state: MutableSimState;
+  private modePolicy: RunModePolicy;
   private skierDef: SkierDef;
   private baseSeed: number | string;
   private seed: number | string;
@@ -384,8 +386,10 @@ export class SkiSimulation {
     this.baseSeed = this.seed;
     this.startStageId = options.startStageId ?? DEFAULT_STAGE_ID;
     const gameMode: GameMode = options.gameMode ?? 'endless';
+    this.modePolicy = resolveRunModePolicy(gameMode);
     this.gameplayTuning = resolveGameplayTuning(options.gameplayTuning);
-    this.progressiveDifficulty = options.progressiveDifficulty ?? (gameMode === 'sunset');
+    this.progressiveDifficulty =
+      options.progressiveDifficulty ?? this.modePolicy.defaultProgressiveDifficulty;
     this.forkMode = options.forkMode ?? 'normal';
     const maxClockSec = Math.max(20, options.maxClockSec ?? this.gameplayTuning.sunsetClock.maxClockSec);
     const initialClockSec = clamp(
@@ -474,7 +478,7 @@ export class SkiSimulation {
       goalVillageLayout: null,
     };
 
-    const clockEnabled = gameMode === 'campaign' || gameMode === 'sunset';
+    const clockEnabled = this.modePolicy.clockEnabled;
     this.state = {
       tickCount: 0,
       worldGeneration: 0,
@@ -486,12 +490,11 @@ export class SkiSimulation {
       clockEnabled,
       timeRemainingSec: clockEnabled ? initialClockSec : 0,
       maxTimeSec: maxClockSec,
-      clockDrainRate:
-        clockEnabled && autoTimerEnabled
-          ? this.gameplayTuning.sunsetClock.baseDrainRate
-          : clockEnabled
-            ? 0
-            : 1,
+      clockDrainRate: this.modePolicy.resolveInitialClockDrainRate(
+        autoTimerEnabled,
+        false,
+        this.gameplayTuning.sunsetClock,
+      ),
       sunsetProgress: 0,
 
       skierId: this.skierDef.id,
@@ -812,8 +815,10 @@ export class SkiSimulation {
         : cp.world.runSeed;
     this.startStageId = cp.world.rootStartStageId;
     this.forkMode = cp.world.forkMode;
-    this.progressiveDifficulty =
-      cp.gameMode === 'campaign' ? false : probeWin.isProgressiveDifficulty;
+    this.modePolicy = resolveRunModePolicy(cp.gameMode);
+    this.progressiveDifficulty = this.modePolicy.hasFiniteChapters
+      ? false
+      : probeWin.isProgressiveDifficulty;
     this.state.gameMode = cp.gameMode;
     this.state.activeWeather.blizzardEnabled = cp.blizzardEnabled;
 
@@ -905,7 +910,7 @@ export class SkiSimulation {
     this.campaignController.restoreFromCheckpoint(cp.world.baseSeed, cp.campaign);
     this.campaignController.syncTotals(cp.score, cp.deliveredTotal, cp.goldenPickupsTotal);
     if (
-      cp.gameMode === 'campaign' &&
+      this.modePolicy.tracksCampaignProgress &&
       cp.campaign.active &&
       !isGoalStage &&
       !curr.isGoalStage
@@ -1167,7 +1172,7 @@ export class SkiSimulation {
   retryCurrentLevel(): void {
     if (
       this.disposed ||
-      this.state.gameMode !== 'campaign' ||
+      !this.modePolicy.tracksCampaignProgress ||
       !this.campaignController.state.active
     ) {
       return;
@@ -1228,7 +1233,7 @@ export class SkiSimulation {
     skierId?: string,
     options?: SkiSimulationResetOptions,
   ): void {
-    const prevMode = this.state.gameMode;
+    const prevPolicy = this.modePolicy;
     this.baseSeed = seed;
     if (options?.forkMode) {
       this.forkMode = options.forkMode;
@@ -1237,8 +1242,9 @@ export class SkiSimulation {
       this.setSkier(skierId);
     }
     const targetMode = options?.gameMode ?? this.state.gameMode;
+    const targetPolicy = resolveRunModePolicy(targetMode);
 
-    if (targetMode === 'campaign') {
+    if (targetPolicy.hasFiniteChapters) {
       this.startCampaignLevel(
         options?.campaignLevel ?? 1,
         'start',
@@ -1255,10 +1261,10 @@ export class SkiSimulation {
 
     const startStageId =
       options?.startStageId ??
-      (prevMode === 'campaign' ? DEFAULT_ENTRY_STAGE_ID : this.startStageId);
+      (prevPolicy.hasFiniteChapters ? DEFAULT_ENTRY_STAGE_ID : this.startStageId);
     const progressiveDifficulty =
       options?.progressiveDifficulty ??
-      (prevMode === 'campaign' ? true : this.progressiveDifficulty);
+      (prevPolicy.hasFiniteChapters ? true : this.progressiveDifficulty);
     this.campaignController.configureInactive(false);
     this.rebuildWorldInPlace({
       runSeed: seed,
@@ -1267,7 +1273,10 @@ export class SkiSimulation {
       progressiveDifficulty,
       campaignTree: null,
       maxTimeSec: this.daylightClock.getMaxClockSec(),
-      initialClockSec: targetMode === 'sunset' ? this.daylightClock.getInitialClockSec() : 0,
+      initialClockSec:
+        targetPolicy.clockDrainBehavior === 'accelerating_sunset'
+          ? this.daylightClock.getInitialClockSec()
+          : 0,
       startStationary: options?.startStationary,
       terrainExperiment: options?.terrainExperiment ?? null,
     });
@@ -1300,7 +1309,7 @@ export class SkiSimulation {
     this.levelTransition.stepDismissing(dt, this.campaignController);
     const dawnClockGrace = this.daylightClock.advanceDawnSweepTimer(dt);
     const inGoalAtStart =
-      this.state.gameMode === 'campaign' && this.campaignController.state.inGoalStage;
+      this.modePolicy.supportsGoalStage && this.campaignController.state.inGoalStage;
     const curr = this.state.currSkier;
     let launchedThisStep = false;
 
@@ -1436,7 +1445,7 @@ export class SkiSimulation {
 
     // 6. Chase camera with 25m/45m crest elevation look-ahead + helicopter airlift / angel / Goal vista framing
     const goalVistaWeight =
-      this.state.gameMode === 'campaign' &&
+      this.modePolicy.supportsGoalStage &&
       this.campaignController.state.inGoalStage &&
       !this.goalPushedOff &&
       (activeSeg?.goalThemeId ?? this.trailWindow.curr.goalThemeId) === 'alpine_village'
@@ -1652,7 +1661,7 @@ export class SkiSimulation {
     if (windowResult.forkEntered) {
       const enteredSeg = windowResult.forkEntered.newSegment;
       if (
-        this.state.gameMode === 'campaign' &&
+        this.modePolicy.tracksCampaignProgress &&
         this.campaignController.state.active &&
         !this.campaignController.state.inGoalStage &&
         !enteredSeg.isGoalStage
@@ -1674,7 +1683,7 @@ export class SkiSimulation {
       this.pruneAndSyncPools(windowResult.prunedIds);
     }
     if (
-      this.state.gameMode === 'campaign' &&
+      this.modePolicy.tracksCampaignProgress &&
       this.campaignController.state.active &&
       !this.campaignController.state.inGoalStage &&
       !this.trailWindow.curr.isGoalStage
@@ -1693,7 +1702,7 @@ export class SkiSimulation {
 
     if (!this.levelTransition.isClosing()) {
       if (
-        this.state.gameMode === 'campaign' &&
+        this.modePolicy.supportsGoalStage &&
         activeSeg?.isGoalStage &&
         this.state.skierState !== 'airlift' &&
         !(
@@ -1738,7 +1747,7 @@ export class SkiSimulation {
       }
 
       if (
-        this.state.gameMode === 'campaign' &&
+        this.modePolicy.supportsGoalStage &&
         this.campaignController.state.inGoalStage &&
         this.state.skierState !== 'wipeout' &&
         this.state.skierState !== 'airlift' &&
@@ -1762,7 +1771,7 @@ export class SkiSimulation {
         this.state.goldenPickupsTotal,
       );
       if (
-        this.state.gameMode === 'campaign' &&
+        this.modePolicy.supportsGoalStage &&
         this.campaignController.state.active &&
         this.campaignController.state.inGoalStage &&
         !this.goalStageCheckpointLatched &&
@@ -1799,6 +1808,7 @@ export class SkiSimulation {
     this.seed = params.runSeed;
     this.startStageId = params.startStageId;
     this.state.gameMode = params.gameMode;
+    this.modePolicy = resolveRunModePolicy(params.gameMode);
     this.progressiveDifficulty = params.progressiveDifficulty;
 
     this.pools.clear();
@@ -1870,7 +1880,7 @@ export class SkiSimulation {
       startWithLevelEntry: params.startWithLevelEntry,
       terrainExperiment: params.terrainExperiment ?? null,
     });
-    if (params.gameMode === 'campaign' && !this.trailWindow.curr.isGoalStage) {
+    if (this.modePolicy.tracksCampaignProgress && !this.trailWindow.curr.isGoalStage) {
       this.campaignController.recordTraversedSegmentMaxScore(
         this.trailWindow.curr.id,
         this.trailWindow.curr.forkBenchmarkMaxPoints,
@@ -1878,7 +1888,7 @@ export class SkiSimulation {
     }
     if (
       !params.preserveTransition &&
-      params.gameMode === 'campaign' &&
+      this.modePolicy.supportsLevelEntry &&
       this.trailWindow.curr.isLevelEntry &&
       this.trailWindow.curr.goalBranchChoice === null &&
       this.trailWindow.curr.branchCampaignTree !== null
@@ -1906,7 +1916,7 @@ export class SkiSimulation {
 
     if (params.terrainExperiment == null) {
       this.latchCheckpoint(
-        params.gameMode === 'campaign' ? 'chapter_start' : 'endless_start',
+        this.modePolicy.initialCheckpointKind,
         this.trailWindow.curr,
       );
     } else {
@@ -2101,7 +2111,7 @@ export class SkiSimulation {
       this.mutablePushOffState.context = 'start';
       this.mutablePushOffState.goalPushedOff = false;
     } else if (
-      this.state.gameMode === 'campaign' &&
+      this.modePolicy.supportsGoalStage &&
       this.campaignController.state.inGoalStage &&
       this.physics.isGoalAtRest()
     ) {
@@ -2186,17 +2196,19 @@ export class SkiSimulation {
     this.seed = transition.levelSeed;
 
     if (transition.kind === 'enter_endless') {
-      this.state.gameMode = 'endless';
+      this.modePolicy = resolveRunModePolicy('endless');
+      this.state.gameMode = this.modePolicy.mode;
       this.progressiveDifficulty = true;
-      this.state.clockEnabled = false;
+      this.state.clockEnabled = this.modePolicy.clockEnabled;
       this.state.maxTimeSec = this.daylightClock.getMaxClockSec();
       this.state.timeRemainingSec = 0;
       this.state.clockDrainRate = 1;
       this.daylightClock.resetEndlessDayCycle();
     } else {
-      this.state.gameMode = 'campaign';
+      this.modePolicy = resolveRunModePolicy('campaign');
+      this.state.gameMode = this.modePolicy.mode;
       this.progressiveDifficulty = false;
-      this.state.clockEnabled = true;
+      this.state.clockEnabled = this.modePolicy.clockEnabled;
       const nextClockSec = transition.levelDef.clockLimitSec;
       this.state.maxTimeSec = nextClockSec;
       this.state.timeRemainingSec = nextClockSec;
@@ -2213,7 +2225,7 @@ export class SkiSimulation {
     this.levelTransition.beginArrivalBanner(choice, transition, this.campaignController);
     this.goalStageCheckpointLatched = false;
     this.latchCheckpoint(
-      transition.kind === 'enter_endless' ? 'endless_start' : 'chapter_start',
+      this.modePolicy.initialCheckpointKind,
       entrySeg ?? this.trailWindow.curr,
     );
     // Seamless Goal Stage exits begin a fresh dawn sweep; restore directly into morning daylight.
@@ -2222,7 +2234,7 @@ export class SkiSimulation {
 
   private isCrevasseChapterReplayEligible(wx: number, wz: number): boolean {
     if (
-      this.state.gameMode !== 'campaign' ||
+      this.modePolicy.crevasseWipeoutConsequence !== 'chapter_replay' ||
       !this.campaignController.state.active ||
       this.campaignController.state.inGoalStage
     ) {

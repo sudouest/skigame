@@ -25,6 +25,7 @@ import type { LevelTransitionController } from './levelTransitionController';
 import type { MountainField } from './mountainField';
 import type { WorldContactSolver } from './physics/worldContactSolver';
 import { copySkierPose, type MutableSkierPose, type SkiPhysics } from './skiPhysics';
+import { resolveRunModePolicy } from './runModePolicy';
 import type { MountainSurfaceSampler } from './surfaceSampler';
 import type { TrailSegment } from './trailSegment';
 import { createSpurPeelOffRangeOut, findSpurPeelOffRange } from './trailSpine';
@@ -247,7 +248,7 @@ export function setWhiteoutPhaseForQA(host: SkiSimulationQaHost, phase: QAWhiteo
 
   const tuning = LEVEL_TRANSITION_TUNING;
   const dt = 1 / 60;
-  if (state.gameMode === 'campaign' && campaignController.state.active) {
+  if (resolveRunModePolicy(state.gameMode).tracksCampaignProgress && campaignController.state.active) {
     levelTransition.beginTimeout(campaignController, host.eventBus);
     if (phase === 'closing') {
       const targetSec = tuning.timeoutClosingSec * 0.55;
@@ -359,7 +360,7 @@ function advanceTrailWindowToSegment(host: SkiSimulationQaHost, seg: TrailSegmen
     host.pruneAndSyncPools(res.prunedIds);
   }
   if (
-    host.state.gameMode === 'campaign' &&
+    resolveRunModePolicy(host.state.gameMode).tracksCampaignProgress &&
     host.campaignController.state.active &&
     !host.campaignController.state.inGoalStage &&
     !host.trailWindow.curr.isGoalStage
@@ -546,7 +547,7 @@ export function seekFeatureForQA(
 export function jumpToGoalStageForQA(host: SkiSimulationQaHost): boolean {
   if (
     host.isDisposed() ||
-    host.state.gameMode !== 'campaign' ||
+    !resolveRunModePolicy(host.state.gameMode).supportsGoalStage ||
     !host.campaignController.state.active
   ) {
     return false;

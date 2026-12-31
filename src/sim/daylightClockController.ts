@@ -4,12 +4,12 @@ import {
   computeEndlessDayNightProgress,
 } from '../content/campaignLevels';
 import {
-  computeSunsetClockDrainRate,
   type SunsetClockTuning,
 } from '../content/gameplayTuning';
 import { clamp, damp, lerp, smootherstep } from '../core/math';
 import type { CampaignController } from './campaignController';
 import type { GameMode, LevelTransitionPhase } from './contracts';
+import { resolveRunModePolicy } from './runModePolicy';
 
 export interface DaylightClockState {
   gameMode: GameMode;
@@ -79,12 +79,11 @@ export class DaylightClockController {
   ): void {
     this.autoTimerEnabled = enabled;
     if (!state.clockEnabled) return;
-    if (!enabled || (state.gameMode === 'campaign' && inGoalStage)) {
+    const policy = resolveRunModePolicy(state.gameMode);
+    if (!enabled || (policy.supportsGoalStage && inGoalStage)) {
       state.clockDrainRate = 0;
-    } else if (state.gameMode === 'campaign') {
-      state.clockDrainRate = 1.0;
     } else {
-      state.clockDrainRate = computeSunsetClockDrainRate(
+      state.clockDrainRate = policy.resolveClockDrainRate(
         state.elapsedSec,
         this.sunsetClockTuning,
       );
@@ -104,13 +103,13 @@ export class DaylightClockController {
     this.dawnSweepActive = false;
     const ratio = clamp(Number.isFinite(elapsedRatio01) ? elapsedRatio01 : 0, 0, 1);
     state.timeRemainingSec = (1 - ratio) * state.maxTimeSec;
-    state.sunsetProgress =
-      state.gameMode === 'campaign'
-        ? campaignController.computeCampaignSunsetProgress(
-            state.timeRemainingSec,
-            state.maxTimeSec,
-          )
-        : computeClockUrgencySunsetProgress(state.timeRemainingSec);
+    const policy = resolveRunModePolicy(state.gameMode);
+    state.sunsetProgress = policy.tracksCampaignProgress
+      ? campaignController.computeCampaignSunsetProgress(
+          state.timeRemainingSec,
+          state.maxTimeSec,
+        )
+      : computeClockUrgencySunsetProgress(state.timeRemainingSec);
   }
 
   resetForWorld(
@@ -120,17 +119,16 @@ export class DaylightClockController {
     initialClockSec: number,
     startStationary: boolean,
   ): void {
-    const clockEnabled = gameMode === 'campaign' || gameMode === 'sunset';
+    const policy = resolveRunModePolicy(gameMode);
+    const clockEnabled = policy.clockEnabled;
     state.clockEnabled = clockEnabled;
     state.maxTimeSec = maxTimeSec;
     state.timeRemainingSec = clockEnabled ? initialClockSec : 0;
-    state.clockDrainRate = !clockEnabled
-      ? 1
-      : !this.autoTimerEnabled || startStationary
-        ? 0
-        : gameMode === 'campaign'
-          ? 1.0
-          : this.sunsetClockTuning.baseDrainRate;
+    state.clockDrainRate = policy.resolveInitialClockDrainRate(
+      this.autoTimerEnabled,
+      startStationary,
+      this.sunsetClockTuning,
+    );
     state.sunsetProgress = 0;
     this.endlessDayCycleSec = 0;
     this.dawnSweepActive = false;
@@ -168,15 +166,14 @@ export class DaylightClockController {
     state.sunsetProgress = clamp(cp.sunsetProgress, 0, 1);
     this.endlessDayCycleSec = Math.max(0, cp.endlessDayCycleSec);
     this.dawnSweepActive = false;
+    const policy = resolveRunModePolicy(state.gameMode);
     state.clockDrainRate = !cp.clockEnabled
       ? 1
       : !this.autoTimerEnabled ||
           startStationary ||
-          (state.gameMode === 'campaign' && inGoalStage)
+          (policy.supportsGoalStage && inGoalStage)
         ? 0
-        : state.gameMode === 'campaign'
-          ? 1.0
-          : computeSunsetClockDrainRate(state.elapsedSec, this.sunsetClockTuning);
+        : policy.resolveClockDrainRate(state.elapsedSec, this.sunsetClockTuning);
   }
 
   beginDawnSweep(currentSunsetProgress: number): void {
@@ -202,9 +199,10 @@ export class DaylightClockController {
     openingClockFrozen: boolean,
     dawnClockGrace: boolean,
   ): ClockStepResult {
+    const policy = resolveRunModePolicy(state.gameMode);
     if (state.clockEnabled) {
       if (
-        (state.gameMode === 'campaign' &&
+        (policy.clockDrainBehavior === 'constant_campaign' &&
           (inGoalAtStart ||
             transitionPhase === 'closing' ||
             transitionPhase === 'hold' ||
@@ -214,7 +212,7 @@ export class DaylightClockController {
         !this.autoTimerEnabled
       ) {
         state.clockDrainRate = 0;
-        if (state.gameMode === 'campaign' && this.dawnSweepActive) {
+        if (policy.tracksCampaignProgress && this.dawnSweepActive) {
           const dawnP = clamp(
             this.dawnSweepElapsedSec / Math.max(1e-4, this.dawnSweepDurationSec),
             0,
@@ -236,8 +234,11 @@ export class DaylightClockController {
         return 'ok';
       }
 
-      if (state.gameMode === 'campaign') {
-        state.clockDrainRate = 1.0;
+      if (policy.clockDrainBehavior === 'constant_campaign') {
+        state.clockDrainRate = policy.resolveClockDrainRate(
+          state.elapsedSec,
+          this.sunsetClockTuning,
+        );
         state.timeRemainingSec = Math.max(0, state.timeRemainingSec - dt);
         const targetSunset = campaignController.computeCampaignSunsetProgress(
           state.timeRemainingSec,
@@ -271,7 +272,7 @@ export class DaylightClockController {
         return 'ok';
       }
 
-      const clockDrainRate = computeSunsetClockDrainRate(
+      const clockDrainRate = policy.resolveClockDrainRate(
         state.elapsedSec,
         this.sunsetClockTuning,
       );
@@ -300,7 +301,7 @@ export class DaylightClockController {
         this.dawnSweepActive = false;
         this.endlessDayCycleSec = 0;
       }
-    } else if (state.gameMode === 'endless') {
+    } else if (policy.usesEndlessDayNightCycle) {
       if (this.autoTimerEnabled) {
         this.endlessDayCycleSec = (this.endlessDayCycleSec + dt) % ENDLESS_DAY_NIGHT_CYCLE_SEC;
       }
