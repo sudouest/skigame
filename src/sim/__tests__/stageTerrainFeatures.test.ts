@@ -668,6 +668,7 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
       'sunlit-valley',
       'cedar-gully',
       'gorge-descent',
+      'alpine-spire',
     ];
     const frame = createSpineFrameOut();
     const proj = createSpineProjectionOut();

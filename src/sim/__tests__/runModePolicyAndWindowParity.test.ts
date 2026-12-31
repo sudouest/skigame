@@ -383,7 +383,7 @@ const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
   campaign_l1_after_left: 'ba6b7ff73c44cde2',
   campaign_l1_after_right: '93dcb915f32735b5',
   campaign_l1_goal_stage: '9eedd70d4b0ebe7c',
-  campaign_l6_goal_stage: '67ee2864aa5aacf3',
+  campaign_l6_goal_stage: 'e4b2e5511a3966ac',
   endless_10_forks: 'c2becc2abcab0e34',
   fork_mode_lock: 'a551031e3e798323',
   fork_mode_tour: '0999d169b7308b49',

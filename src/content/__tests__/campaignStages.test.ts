@@ -80,14 +80,14 @@ describe('campaignStages & single-level deriveStage architecture', () => {
       expect(st.terrain.halfWidth[1], st.id).toBeGreaterThan(st.terrain.halfWidth[0]);
       expect(st.weather).toBe(base.weather);
       expect(st.palette).toBe(base.palette);
-      expect(st.terrainFeatures?.bankedBermChance).toBe(base.terrainFeatures?.bankedBermChance);
-      if (!ch1To3Ids.has(st.id)) {
-        expect(st.terrainFeatures?.sideSpurThemeWeights).toBe(
-          base.terrainFeatures?.sideSpurThemeWeights,
+      expect(isValidStageTerrainFeaturesSpec(st.terrainFeatures), st.id).toBe(true);
+      if (ch1To3Ids.has(st.id)) {
+        expect(st.terrainFeatures?.bankedBermChance, st.id).toBe(
+          base.terrainFeatures?.bankedBermChance,
         );
-        if (st.baseStageId === 'powder-bowl') {
-          expect(st.terrainFeatures).toBe(base.terrainFeatures);
-        }
+      } else {
+        expect(st.terrainFeatures?.bankedBermChance ?? 0, st.id).toBeGreaterThanOrEqual(0.2);
+        expect(st.terrainFeatures?.bankedBermChance ?? 0, st.id).toBeLessThanOrEqual(0.7);
         expect(st.layout.obstacles).toBe(base.layout.obstacles);
         expect(st.layout.ramps).toBe(base.layout.ramps);
       }
@@ -308,8 +308,9 @@ describe('campaignStages & single-level deriveStage architecture', () => {
     expect(lateWideBlack.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('restricts narrowPinch to the 5 approved green/blue non-chasm non-crevasse stages with valid bounds', () => {
+  it('restricts narrowPinch to the 6 approved green/blue non-chasm non-crevasse stages with valid bounds', () => {
     const expectedPinchedIds = [
+      'alpine-spire',
       'cedar-gully',
       'gorge-descent',
       'pinecrest-trail',
@@ -528,5 +529,45 @@ describe('campaignStages & single-level deriveStage architecture', () => {
         crevasseCrossing: 'jumpOnly' as unknown as 'any',
       }),
     ).toBe(false);
+  });
+
+  it('maintains distinct back-half structural feature contrast across adjacent Chapters 4-12', () => {
+    for (let idx = 3; idx < CAMPAIGN_LEVELS.length - 1; idx++) {
+      const aLv = CAMPAIGN_LEVELS[idx]!;
+      const bLv = CAMPAIGN_LEVELS[idx + 1]!;
+      const aTf = getStageDef(aLv.startStageId)!.terrainFeatures!;
+      const bTf = getStageDef(bLv.startStageId)!.terrainFeatures!;
+
+      const divDiff = Math.abs(
+        (aTf.macroFeatureWeights?.islandDivider ?? 0) -
+          (bTf.macroFeatureWeights?.islandDivider ?? 0),
+      );
+      const spurDiff = Math.abs(
+        (aTf.macroFeatureWeights?.sideSpur ?? 0) - (bTf.macroFeatureWeights?.sideSpur ?? 0),
+      );
+      const bermDiff = Math.abs((aTf.bankedBermChance ?? 0) - (bTf.bankedBermChance ?? 0));
+      const pipeDiff = Math.abs(
+        (aTf.sideSpurThemeWeights?.treeHalfpipe ?? 0) -
+          (bTf.sideSpurThemeWeights?.treeHalfpipe ?? 0),
+      );
+      expect(
+        divDiff >= 0.15 || spurDiff >= 0.15 || bermDiff >= 0.2 || pipeDiff >= 0.2,
+        `Ch ${aLv.levelNumber} vs ${bLv.levelNumber} structural contrast`,
+      ).toBe(true);
+    }
+
+    // Choice B1: alpine-spire (Ch 7) is pinched; all Ch 8-12 chasm chapters remain pinch-free
+    expect(getStageDef('alpine-spire')!.terrain.narrowPinch).toBeDefined();
+    for (const lv of CAMPAIGN_LEVELS.slice(7)) {
+      for (const sid of lv.allowedStageIds) {
+        expect(getStageDef(sid)!.terrain.narrowPinch, sid).toBeUndefined();
+      }
+    }
+
+    // Endless Slopes base stages stay untouched
+    for (const base of BASE_STAGES) {
+      expect(base.terrain.narrowPinch, base.id).toBeUndefined();
+      expect(base.terrainFeatures?.bankedBermChance ?? 0, base.id).toBeLessThanOrEqual(0.4);
+    }
   });
 });

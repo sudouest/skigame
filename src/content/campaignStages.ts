@@ -200,16 +200,25 @@ interface ChapterStageEntry {
 function defineChapterStages(
   theme: ChapterThemeDef,
   entries: readonly ChapterStageEntry[],
+  defaultTerrainFeatures?: Partial<StageTerrainFeaturesSpec>,
 ): readonly StageDef[] {
   return entries.map((entry) => {
     const crevasseOverride =
       entry.crevassePolicy === 'guaranteed'
         ? withGuaranteedCrevasse()
         : withoutCrevasses(entry.baseStage);
+    const mergedNonCrevasse =
+      defaultTerrainFeatures && entry.terrainFeatures
+        ? { ...defaultTerrainFeatures, ...entry.terrainFeatures }
+        : (entry.terrainFeatures ?? defaultTerrainFeatures);
     const terrainFeatures =
-      crevasseOverride && entry.terrainFeatures
-        ? { ...crevasseOverride, ...entry.terrainFeatures }
-        : (entry.terrainFeatures ?? crevasseOverride);
+      entry.crevassePolicy === 'guaranteed'
+        ? entry.terrainFeatures
+          ? { ...entry.terrainFeatures, ...crevasseOverride }
+          : crevasseOverride
+        : crevasseOverride && mergedNonCrevasse
+          ? { ...crevasseOverride, ...mergedNonCrevasse }
+          : (mergedNonCrevasse ?? crevasseOverride);
     return deriveStage(entry.baseStage, {
       id: entry.id,
       name: entry.name,
@@ -223,6 +232,52 @@ function defineChapterStages(
     });
   });
 }
+
+const FEATURES_CH04_CEDAR_RIDGE: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.12, sideSpur: 0.58, none: 0.3 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.8, powderGully: 0.2 },
+  bankedBermChance: 0.55,
+};
+const FEATURES_CH05_GRANITE_SWITCHBACK: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.5, sideSpur: 0.25, none: 0.25 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.65, powderGully: 0.35 },
+  bankedBermChance: 0.6,
+};
+const FEATURES_CH06_GORGE_DESCENT: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.35, sideSpur: 0.35, none: 0.3 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.55, powderGully: 0.45 },
+  bankedBermChance: 0.38,
+};
+const FEATURES_CH07_ALPINE_SPIRE: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.13, sideSpur: 0.45, none: 0.42 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.35, powderGully: 0.65 },
+  bankedBermChance: 0.62,
+};
+const FEATURES_CH08_GLACIER_CHUTE: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.52, sideSpur: 0.24, none: 0.24 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.75, powderGully: 0.25 },
+  bankedBermChance: 0.22,
+};
+const FEATURES_CH09_FROSTBITE_RUN: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.18, sideSpur: 0.45, none: 0.37 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.75, powderGully: 0.25 },
+  bankedBermChance: 0.65,
+};
+const FEATURES_CH10_RAZORBACK_PASS: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.44, sideSpur: 0.18, none: 0.38 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.3, powderGully: 0.7 },
+  bankedBermChance: 0.35,
+};
+const FEATURES_CH11_WHITEOUT_WALL: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.16, sideSpur: 0.54, none: 0.3 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.35, powderGully: 0.65 },
+  bankedBermChance: 0.6,
+};
+const FEATURES_CH12_SUNSET_SUMMIT: Partial<StageTerrainFeaturesSpec> = {
+  macroFeatureWeights: { islandDivider: 0.35, sideSpur: 0.45, none: 0.2 },
+  sideSpurThemeWeights: { treeHalfpipe: 0.55, powderGully: 0.45 },
+  bankedBermChance: 0.55,
+};
 
 // Chapter 1: Morning Meadow (open green-pine & shrub rolling hills)
 const CH01_STAGES = defineChapterStages(OFF_PISTE_THEME_MORNING_MEADOW, [
@@ -357,7 +412,7 @@ const CH04_STAGES = defineChapterStages(OFF_PISTE_THEME_CEDAR_RIDGE, [
     terrain: { halfWidth: WIDTH_NARROW, narrowPinch: PINCH_MODERATE },
     forkTargets: ['cedar-hollow', 'cedar-ridge'],
   },
-]);
+], FEATURES_CH04_CEDAR_RIDGE);
 
 // Chapter 5: Granite Switchback (twin terraced cliffs with spiky crags)
 const CH05_STAGES = defineChapterStages(OFF_PISTE_THEME_GRANITE_SWITCHBACK, [
@@ -388,7 +443,7 @@ const CH05_STAGES = defineChapterStages(OFF_PISTE_THEME_GRANITE_SWITCHBACK, [
     terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_CRISP },
     forkTargets: ['switchback-bench', 'granite-switchback'],
   },
-]);
+], FEATURES_CH05_GRANITE_SWITCHBACK);
 
 // Chapter 6: Gorge Descent (enclosed twin-wall boulder gorge; dedicated crevasse branch)
 const CH06_STAGES = defineChapterStages(OFF_PISTE_THEME_BOULDER_GORGE, [
@@ -425,7 +480,7 @@ const CH06_STAGES = defineChapterStages(OFF_PISTE_THEME_BOULDER_GORGE, [
     crevassePolicy: 'guaranteed',
     forkTargets: ['gorge-runout', 'gorge-descent'],
   },
-]);
+], FEATURES_CH06_GORGE_DESCENT);
 
 // Chapter 7: Alpine Spire (high frosted timberline against sheer terraces)
 const CH07_STAGES = defineChapterStages(OFF_PISTE_THEME_ALPINE_SPIRE, [
@@ -444,7 +499,7 @@ const CH07_STAGES = defineChapterStages(OFF_PISTE_THEME_ALPINE_SPIRE, [
     name: 'Alpine Spire',
     shortName: 'Alpine Spire',
     subtitle: 'Brisk rocky chute flanked by spiky alpine spire ledges',
-    terrain: { halfWidth: WIDTH_WIDE },
+    terrain: { halfWidth: WIDTH_WIDE, narrowPinch: PINCH_CANYON },
     forkTargets: ['spire-traverse', 'spire-plunge'],
   },
   {
@@ -456,7 +511,7 @@ const CH07_STAGES = defineChapterStages(OFF_PISTE_THEME_ALPINE_SPIRE, [
     terrain: { halfWidth: WIDTH_NARROW_TIGHT },
     forkTargets: ['spire-traverse', 'alpine-spire'],
   },
-]);
+], FEATURES_CH07_ALPINE_SPIRE);
 
 // Chapter 8: Glacier Chute (stark glacial erratic boulders + right abyss)
 const CH08_STAGES = defineChapterStages(OFF_PISTE_THEME_GLACIER_CHUTE, [
@@ -487,7 +542,7 @@ const CH08_STAGES = defineChapterStages(OFF_PISTE_THEME_GLACIER_CHUTE, [
     terrain: { halfWidth: WIDTH_MEDIUM },
     forkTargets: ['glacier-moraine', 'glacier-chute'],
   },
-]);
+], FEATURES_CH08_GLACIER_CHUTE);
 
 // Chapter 9: Frostbite Run (frosted pines on terraced cliff + left abyss; dedicated crevasse branch)
 const CH09_STAGES = defineChapterStages(OFF_PISTE_THEME_FROSTBITE_RIM, [
@@ -519,7 +574,7 @@ const CH09_STAGES = defineChapterStages(OFF_PISTE_THEME_FROSTBITE_RIM, [
     crevassePolicy: 'guaranteed',
     forkTargets: ['frostbite-ledge', 'frostbite-run'],
   },
-]);
+], FEATURES_CH09_FROSTBITE_RUN);
 
 // Chapter 10: Razorback Pass (nearly treeless jagged crags + right abyss)
 const CH10_STAGES = defineChapterStages(OFF_PISTE_THEME_RAZORBACK_PASS, [
@@ -550,7 +605,7 @@ const CH10_STAGES = defineChapterStages(OFF_PISTE_THEME_RAZORBACK_PASS, [
     terrain: { halfWidth: WIDTH_WIDE },
     forkTargets: ['razorback-shelf', 'razorback-pass'],
   },
-]);
+], FEATURES_CH10_RAZORBACK_PASS);
 
 // Chapter 11: Whiteout Wall (ghostly frosted timberline + left abyss)
 const CH11_STAGES = defineChapterStages(OFF_PISTE_THEME_WHITEOUT_WALL, [
@@ -572,7 +627,7 @@ const CH11_STAGES = defineChapterStages(OFF_PISTE_THEME_WHITEOUT_WALL, [
     terrain: { halfWidth: WIDTH_WIDE },
     forkTargets: ['whiteout-ice', 'whiteout-wall'],
   },
-]);
+], FEATURES_CH11_WHITEOUT_WALL);
 
 // Chapter 12: Sunset Summit (barren summit crags + towering canyon & deep abyss; dedicated crevasse branch)
 const CH12_STAGES = defineChapterStages(OFF_PISTE_THEME_SUNSET_SUMMIT, [
@@ -595,7 +650,7 @@ const CH12_STAGES = defineChapterStages(OFF_PISTE_THEME_SUNSET_SUMMIT, [
     terrain: { halfWidth: WIDTH_MED_WIDE },
     forkTargets: ['summit-crevasse', 'sunset-summit'],
   },
-]);
+], FEATURES_CH12_SUNSET_SUMMIT);
 
 export const CAMPAIGN_STAGES: readonly StageDef[] = [
   ...CH01_STAGES,
