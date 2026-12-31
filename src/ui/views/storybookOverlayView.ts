@@ -1164,6 +1164,8 @@ export class StorybookOverlayView {
     for (const [levelNumber, btn] of this.chapterButtons) {
       const selected = levelNumber === this.selectedChapter;
       const rec = this.chapterRecords?.[levelNumber];
+      const hasPlayed =
+        Boolean(rec) || hasPlayedChapterInMask(this.playedChaptersMask, levelNumber);
       const stars = rec ? rec.bestStars : 0;
       btn.dataset.locked = 'false';
       btn.dataset.selected = String(selected);
@@ -1173,7 +1175,7 @@ export class StorybookOverlayView {
 
       const starRowEl = this.chapterStarRowEls.get(levelNumber);
       if (starRowEl) {
-        starRowEl.classList.toggle('sg-hidden', stars === 0);
+        starRowEl.classList.toggle('sg-hidden', !hasPlayed);
       }
       const starEls = this.chapterStarEls.get(levelNumber);
       if (starEls) {
@@ -1189,7 +1191,11 @@ export class StorybookOverlayView {
         setAttr(
           btn,
           'aria-label',
-          rec ? `${baseLabel}, ${formatChapterStarsAriaLabel(rec.bestStars, rec.bestScore)}` : baseLabel,
+          rec
+            ? `${baseLabel}, ${formatChapterStarsAriaLabel(rec.bestStars, rec.bestScore)}`
+            : hasPlayed
+              ? `${baseLabel}, 0 of 3 stars`
+              : baseLabel,
         );
       }
     }

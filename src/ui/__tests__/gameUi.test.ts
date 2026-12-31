@@ -4248,7 +4248,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     expect(primaryLabel.textContent).toBe('Play Chapter 3');
     expect(bestRow.classList.contains('sg-hidden')).toBe(true);
 
-    // Starting Chapter 3 (without completing it) switches button to Replay Chapter 3 while hiding stars & Best pill
+    // Starting Chapter 3 (without completing it) switches button to Replay Chapter 3 and shows 3 empty stars while keeping Best pill hidden
     const startedMask = playedChaptersToMask([3]);
     push(
       'start',
@@ -4263,10 +4263,14 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     expect(primaryLabel.textContent).toBe('Replay Chapter 3');
     expect(stamps[2]!.dataset.stars).toBe('0');
-    expect(stamps[2]!.findByClass('sg-chapter-stars')[0]!.classList.contains('sg-hidden')).toBe(true);
+    expect(stamps[2]!.findByClass('sg-chapter-stars')[0]!.classList.contains('sg-hidden')).toBe(false);
+    expect(stamps[2]!.findByClass('sg-chapter-star').map((el) => el.dataset.filled)).toEqual([
+      'false', 'false', 'false',
+    ]);
+    expect(stamps[2]!.attributes['aria-label']).toContain('0 of 3 stars');
     expect(bestRow.classList.contains('sg-hidden')).toBe(true);
 
-    // Never-started Chapter 5 still reads Play Chapter 5
+    // Never-started Chapter 5 still reads Play Chapter 5 and keeps stars hidden
     push(
       'start',
       {},
@@ -4279,6 +4283,7 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
     );
     expect(primaryLabel.textContent).toBe('Play Chapter 5');
+    expect(stamps[4]!.findByClass('sg-chapter-stars')[0]!.classList.contains('sg-hidden')).toBe(true);
 
     // Selecting Chapter 2 shows 2★ + Best 6,420
     push(
