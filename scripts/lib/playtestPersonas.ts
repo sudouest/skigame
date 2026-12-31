@@ -1824,6 +1824,8 @@ function computePersonaControl(
   const baseSafeX = activeSeg.sampleSafeX(lookAheadS);
   activeSeg.sampleSpineFrame(lookAheadS, scratch.frameA);
   const lookHalfW = Math.max(4.0, scratch.frameA.halfWidth);
+  const lookAheadYaw = scratch.frameA.yawRad;
+  const lookAheadCurvature = scratch.frameA.curvature;
   activeSeg.sampleSpineFrame(clamp(obs.s, 0, activeSeg.length), scratch.frameB);
   const currCurvature = scratch.frameB.curvature;
   const stageDef = getStageDef(activeSeg.stageId);
@@ -2360,10 +2362,21 @@ function computePersonaControl(
       ? Math.min(profile.maxYawOffsetRad, 0.44)
       : profile.maxYawOffsetRad;
   // Right offset (+latErr) requires clockwise (-yaw) relative to downhillYaw
+  const cornerLookaheadWeight =
+    profile.hazardAvoidanceStrength >= 0.45 &&
+    !crevasseLocked &&
+    !approachingFork &&
+    (Math.abs(lookAheadCurvature) > 0.009 || Math.abs(currCurvature) > 0.009)
+      ? 0.42
+      : 0;
+  const cornerTargetYaw =
+    cornerLookaheadWeight > 0
+      ? downhillYaw + angleDelta(downhillYaw, lookAheadYaw) * cornerLookaheadWeight
+      : downhillYaw;
   const desiredYaw =
     !obs.grounded && profile.hazardAvoidanceStrength >= 0.8
       ? downhillYaw
-      : downhillYaw - clamp(latErr * profile.latGain, -maxYaw, maxYaw);
+      : cornerTargetYaw - clamp(latErr * profile.latGain, -maxYaw, maxYaw);
   const headingErr = angleDelta(obs.headingRad, desiredYaw);
   // Negative headingErr means we must turn right (+steer)
   const rawSteer = -headingErr * profile.steerGain + steerNoise;

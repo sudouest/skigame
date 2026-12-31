@@ -1134,11 +1134,17 @@ export function planSegmentMicroSetpieces(
         if (segment.isNearCrestPocket(s)) continue;
         segment.sampleSpineFrame(s, frame);
         if (frame.dividerHalfWidth > 0.1 || frame.halfWidth < 9.5) continue;
+        const takeoffAbsK = Math.abs(frame.curvature);
+        if (takeoffAbsK > 0.0115) continue;
+        segment.sampleSpineFrame(Math.min(maxS, s + 15), frame);
+        if (Math.abs(frame.curvature) > 0.0115) continue;
+        segment.sampleSpineFrame(Math.min(maxS, s + 28), frame);
+        if (Math.abs(frame.curvature) > 0.0115) continue;
         const reach = validateJumpReachability(segment, s, 0, 'ski_ramp_standard');
         if (!reach.reachableForAllSkiers) continue;
         if (s + reach.requiredClearanceM > maxS) continue;
         // Prefer smooth downhill straightaways / mild rolls where both Badger & Jackalope get crisp air
-        const score = reach.badgerRangeM - Math.abs(frame.curvature) * 400;
+        const score = reach.badgerRangeM - takeoffAbsK * 400;
         if (score > bestScore) {
           bestScore = score;
           bestS = s;

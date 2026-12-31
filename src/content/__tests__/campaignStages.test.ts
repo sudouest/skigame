@@ -55,6 +55,7 @@ describe('campaignStages & single-level deriveStage architecture', () => {
         ...st.terrain,
         halfWidth: base.terrain.halfWidth,
         narrowPinch: base.terrain.narrowPinch,
+        tightTurns: base.terrain.tightTurns,
       }).toEqual(base.terrain);
       expect(st.terrain.halfWidth[0], st.id).toBeGreaterThanOrEqual(8.5);
       expect(st.terrain.halfWidth[1], st.id).toBeLessThanOrEqual(24);

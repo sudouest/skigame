@@ -25,6 +25,7 @@ import type {
   StageMacroFeatureWeights,
   StageNarrowPinchSpec,
   StageTerrainFeaturesSpec,
+  StageTightTurnsSpec,
 } from './types';
 
 const WIDTH_EXTRA_WIDE: readonly [number, number] = [19, 23];
@@ -52,6 +53,51 @@ const PINCH_CANYON: StageNarrowPinchSpec = {
   spanM: [80, 115],
   countRange: [1, 2],
   rampM: 28,
+};
+
+const TIGHT_TURNS_PLAYFUL: StageTightTurnsSpec = {
+  motifWeights: { sCurveChain: 0.44, sharpCorner: 0.24, compoundSwitchback: 0.14, sweeping: 0.18 },
+  peakClampFrac: [0.55, 0.68],
+  sCurveSwingDeg: [24, 31],
+  sCurveCountRange: [3, 4],
+  sharpTurnDeg: [56, 68],
+  pinchCurvatureRetention: 0.62,
+};
+
+const TIGHT_TURNS_CRISP: StageTightTurnsSpec = {
+  motifWeights: { sCurveChain: 0.38, sharpCorner: 0.28, compoundSwitchback: 0.20, sweeping: 0.14 },
+  peakClampFrac: [0.62, 0.74],
+  sCurveSwingDeg: [27, 35],
+  sCurveCountRange: [3, 5],
+  sharpTurnDeg: [64, 76],
+  pinchCurvatureRetention: 0.68,
+};
+
+const TIGHT_TURNS_CANYON: StageTightTurnsSpec = {
+  motifWeights: { sCurveChain: 0.34, sharpCorner: 0.32, compoundSwitchback: 0.24, sweeping: 0.10 },
+  peakClampFrac: [0.68, 0.80],
+  sCurveSwingDeg: [28, 37],
+  sCurveCountRange: [3, 5],
+  sharpTurnDeg: [70, 84],
+  pinchCurvatureRetention: 0.72,
+};
+
+const TIGHT_TURNS_ALPINE: StageTightTurnsSpec = {
+  motifWeights: { sCurveChain: 0.30, sharpCorner: 0.34, compoundSwitchback: 0.28, sweeping: 0.08 },
+  peakClampFrac: [0.72, 0.83],
+  sCurveSwingDeg: [30, 40],
+  sCurveCountRange: [3, 5],
+  sharpTurnDeg: [72, 84],
+  pinchCurvatureRetention: 0.76,
+};
+
+const TIGHT_TURNS_SUMMIT: StageTightTurnsSpec = {
+  motifWeights: { sCurveChain: 0.28, sharpCorner: 0.38, compoundSwitchback: 0.28, sweeping: 0.06 },
+  peakClampFrac: [0.76, 0.86],
+  sCurveSwingDeg: [32, 42],
+  sCurveCountRange: [3, 5],
+  sharpTurnDeg: [76, 88],
+  pinchCurvatureRetention: 0.80,
 };
 
 function scaleNonCrevasseWeights(
@@ -148,7 +194,11 @@ const CH03_SUNLIT_BASIN = deriveStage(STAGE_POWDER_BOWL, {
   shortName: 'Sunlit Basin',
   subtitle: 'Open frosted-pine basin below sunlit terraced cliffs',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
-  terrain: { halfWidth: WIDTH_NARROW_GENTLE, narrowPinch: PINCH_TIGHT },
+  terrain: {
+    halfWidth: WIDTH_NARROW_GENTLE,
+    narrowPinch: PINCH_TIGHT,
+    tightTurns: TIGHT_TURNS_PLAYFUL,
+  },
   terrainFeatures: withoutCrevasses(STAGE_POWDER_BOWL),
   forkTargets: ['sunlit-valley', 'sunlit-cut'],
 });
@@ -159,7 +209,11 @@ const CH03_SUNLIT_VALLEY = deriveStage(STAGE_SUNNY_BLUE, {
   shortName: 'Sunlit Run',
   subtitle: 'Narrow sunlit cruiser lined with snowy shrubs and terraces',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
-  terrain: { halfWidth: WIDTH_NARROW, narrowPinch: PINCH_MODERATE },
+  terrain: {
+    halfWidth: WIDTH_NARROW,
+    narrowPinch: PINCH_MODERATE,
+    tightTurns: TIGHT_TURNS_CRISP,
+  },
   terrainFeatures: withoutCrevasses(STAGE_SUNNY_BLUE),
   forkTargets: ['sunlit-basin', 'sunlit-cut'],
 });
@@ -170,7 +224,7 @@ const CH03_SUNLIT_CUT = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Terrace Cut',
   subtitle: 'Brisk stepped-cliff chute cutting across the open valley',
   offPisteTheme: OFF_PISTE_THEME_SUNLIT_TERRACES,
-  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_CRISP },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['sunlit-basin', 'sunlit-valley'],
 });
@@ -238,7 +292,7 @@ const CH05_SWITCHBACK_DROP = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Crag Drop',
   subtitle: 'Steep icy drop plunging past tiered spiky granite ledges',
   offPisteTheme: OFF_PISTE_THEME_GRANITE_SWITCHBACK,
-  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_CRISP },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['switchback-bench', 'granite-switchback'],
 });
@@ -261,7 +315,11 @@ const CH06_GORGE_DESCENT = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Gorge Floor',
   subtitle: 'Deep canyon run enclosed by towering twin granite walls',
   offPisteTheme: OFF_PISTE_THEME_BOULDER_GORGE,
-  terrain: { halfWidth: WIDTH_NARROW_GENTLE, narrowPinch: PINCH_CANYON },
+  terrain: {
+    halfWidth: WIDTH_NARROW_GENTLE,
+    narrowPinch: PINCH_CANYON,
+    tightTurns: TIGHT_TURNS_CANYON,
+  },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['gorge-runout', 'gorge-crevasse'],
 });
@@ -272,7 +330,7 @@ const CH06_GORGE_CREVASSE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Gorge Crevasse',
   subtitle: 'Steep icy canyon slot riven by deep glacial crevasses',
   offPisteTheme: OFF_PISTE_THEME_BOULDER_GORGE,
-  terrain: { halfWidth: WIDTH_NARROW },
+  terrain: { halfWidth: WIDTH_NARROW, tightTurns: TIGHT_TURNS_CANYON },
   terrainFeatures: withGuaranteedCrevasse(),
   forkTargets: ['gorge-runout', 'gorge-descent'],
 });
@@ -329,7 +387,7 @@ const CH08_GLACIER_CHUTE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Glacier Chute',
   subtitle: 'Stark icy chute lined with glacial erratics and a right drop-off',
   offPisteTheme: OFF_PISTE_THEME_GLACIER_CHUTE,
-  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_CANYON },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['glacier-moraine', 'glacier-squall'],
 });
@@ -352,7 +410,7 @@ const CH09_FROSTBITE_LEDGE = deriveStage(STAGE_GRANITE_GORGE, {
   shortName: 'Frost Ledge',
   subtitle: 'Rocky ledge hugging a left abyss beside frosted cliff pines',
   offPisteTheme: OFF_PISTE_THEME_FROSTBITE_RIM,
-  terrain: { halfWidth: WIDTH_NARROW_GENTLE },
+  terrain: { halfWidth: WIDTH_NARROW_GENTLE, tightTurns: TIGHT_TURNS_CANYON },
   terrainFeatures: withoutCrevasses(STAGE_GRANITE_GORGE),
   forkTargets: ['frostbite-run', 'frostbite-crevasse'],
 });
@@ -363,7 +421,7 @@ const CH09_FROSTBITE_RUN = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Frostbite Run',
   subtitle: 'Fast icy run clinging between terraced frost pines and an abyss',
   offPisteTheme: OFF_PISTE_THEME_FROSTBITE_RIM,
-  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_ALPINE },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['frostbite-ledge', 'frostbite-crevasse'],
 });
@@ -374,7 +432,7 @@ const CH09_FROSTBITE_CREVASSE = deriveStage(STAGE_BLIZZARD_RIDGE, {
   shortName: 'Frost Crevasse',
   subtitle: 'Storm-swept cliff rim fractured by deep glacial crevasses',
   offPisteTheme: OFF_PISTE_THEME_FROSTBITE_RIM,
-  terrain: { halfWidth: WIDTH_NARROW },
+  terrain: { halfWidth: WIDTH_NARROW, tightTurns: TIGHT_TURNS_ALPINE },
   terrainFeatures: withGuaranteedCrevasse(),
   forkTargets: ['frostbite-ledge', 'frostbite-run'],
 });
@@ -420,7 +478,7 @@ const CH11_WHITEOUT_ICE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Whiteout Ice',
   subtitle: 'Ghostly frosted timberline chute along a sheer left abyss',
   offPisteTheme: OFF_PISTE_THEME_WHITEOUT_WALL,
-  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_ALPINE },
   terrainFeatures: withoutCrevasses(STAGE_ICY_BLACK),
   forkTargets: ['whiteout-wall', 'whiteout-ice'],
 });
@@ -443,7 +501,7 @@ const CH12_SUMMIT_CREVASSE = deriveStage(STAGE_ICY_BLACK, {
   shortName: 'Summit Crevasse',
   subtitle: 'Barren summit ice chute split by sheer glacial crevasses',
   offPisteTheme: OFF_PISTE_THEME_SUNSET_SUMMIT,
-  terrain: { halfWidth: WIDTH_NARROW_TIGHT },
+  terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_SUMMIT },
   terrainFeatures: withGuaranteedCrevasse(),
   forkTargets: ['sunset-summit', 'summit-crevasse'],
 });

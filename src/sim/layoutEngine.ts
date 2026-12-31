@@ -1173,6 +1173,13 @@ export class LayoutEngine {
         }
         if (this.isInsideSpurMouth(segment, s, x, this.scratchFrame.halfWidth)) continue;
         if (segment.isNearCrestPocket(s)) continue;
+        if (
+          segment.stage.terrain.tightTurns !== undefined &&
+          this.maxAbsCurvatureInSpan(segment, s, s + Math.min(clearAfterM, 34)) > 0.0115
+        ) {
+          continue;
+        }
+        segment.sampleSpineFrame(s, this.scratchFrame);
         if (this.overlapsDeliveryWindow(s - 10, s + clearAfterM + 10)) continue;
 
         this.samplePlacementSurface(segment, s, x, mountainField, false, segSpines);
@@ -1475,7 +1482,29 @@ export class LayoutEngine {
             x = clamp(x, -pinchMaxX, pinchMaxX);
           }
           if (segment.spine.hasActiveBermAt(s, x, this.scratchFrame.curvature, hw)) {
-            continue;
+            if (segment.stage.terrain.tightTurns === undefined) {
+              continue;
+            }
+            const flippedX = -x;
+            const flippedIsChasm =
+              (flippedX < 0 && segment.stage.landscape.left.archetype === 'chasm') ||
+              (flippedX > 0 && segment.stage.landscape.right.archetype === 'chasm');
+            const safeInboardMag = Math.max(this.scratchFrame.dividerHalfWidth + 1.8, hw * 0.42);
+            const inboardX = (x >= 0 ? 1 : -1) * safeInboardMag;
+            if (
+              !flippedIsChasm &&
+              Math.abs(flippedX) > this.scratchFrame.dividerHalfWidth + 1.4 &&
+              !segment.spine.hasActiveBermAt(s, flippedX, this.scratchFrame.curvature, hw)
+            ) {
+              x = flippedX;
+            } else if (
+              safeInboardMag < hw - 1.5 &&
+              !segment.spine.hasActiveBermAt(s, inboardX, this.scratchFrame.curvature, hw)
+            ) {
+              x = inboardX;
+            } else {
+              continue;
+            }
           }
           const candX = this.scratchFrame.posX + x * this.scratchFrame.rightX;
           const candZ = this.scratchFrame.posZ + x * this.scratchFrame.rightZ;
@@ -4165,6 +4194,20 @@ export class LayoutEngine {
       if (ds >= startS && ds <= endS) return true;
     }
     return false;
+  }
+
+  private maxAbsCurvatureInSpan(segment: TrailSegment, startS: number, endS: number): number {
+    const s0 = clamp(startS, 0, segment.length);
+    const s2 = clamp(endS, s0, Math.max(s0, segment.length - 4));
+    const s1 = 0.5 * (s0 + s2);
+    segment.sampleSpineFrame(s0, this.scratchFrame);
+    let maxK = Math.abs(this.scratchFrame.curvature);
+    segment.sampleSpineFrame(s1, this.scratchFrame);
+    const k1 = Math.abs(this.scratchFrame.curvature);
+    if (k1 > maxK) maxK = k1;
+    segment.sampleSpineFrame(s2, this.scratchFrame);
+    const k2 = Math.abs(this.scratchFrame.curvature);
+    return k2 > maxK ? k2 : maxK;
   }
 
   private overlapsRampWindow(startS: number, endS: number): boolean {

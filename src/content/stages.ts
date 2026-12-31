@@ -19,7 +19,12 @@ import {
   type PlayableStageId,
 } from './baseStages';
 import { CAMPAIGN_STAGES, CAMPAIGN_STAGES_BY_ID } from './campaignStages';
-import type { StageDef, StageRockStyle, StageTerrainFeaturesSpec } from './types';
+import type {
+  StageDef,
+  StageRockStyle,
+  StageTerrainFeaturesSpec,
+  StageTightTurnsSpec,
+} from './types';
 
 export {
   BASE_STAGES,
@@ -105,6 +110,53 @@ export function isValidStageTerrainFeaturesSpec(
   }
 
   return true;
+}
+
+export function isValidStageTightTurnsSpec(spec: StageTightTurnsSpec | undefined): boolean {
+  if (spec === undefined) return true;
+  const checkRange = (
+    pair: readonly [number, number],
+    lo: number,
+    hi: number,
+    strictLo = false,
+  ): boolean => {
+    const [min, max] = pair;
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return false;
+    if (strictLo ? min <= lo : min < lo) return false;
+    return min <= max && max <= hi;
+  };
+
+  if (!checkRange(spec.peakClampFrac, 0, 0.98, true)) return false;
+  if (!checkRange(spec.sCurveSwingDeg, 10, 46)) return false;
+  if (
+    !checkRange(spec.sCurveCountRange, 2, 6) ||
+    !Number.isInteger(spec.sCurveCountRange[0]) ||
+    !Number.isInteger(spec.sCurveCountRange[1])
+  ) {
+    return false;
+  }
+  if (!checkRange(spec.sharpTurnDeg, 30, 100)) return false;
+
+  if (
+    spec.pinchCurvatureRetention !== undefined &&
+    (!Number.isFinite(spec.pinchCurvatureRetention) ||
+      spec.pinchCurvatureRetention < 0 ||
+      spec.pinchCurvatureRetention > 1)
+  ) {
+    return false;
+  }
+
+  const mw = spec.motifWeights;
+  const keys = ['sCurveChain', 'sharpCorner', 'compoundSwitchback', 'sweeping'] as const;
+  let weightSum = 0;
+  for (const key of keys) {
+    const w = mw[key];
+    if (w !== undefined) {
+      if (!Number.isFinite(w) || w < 0) return false;
+      weightSum += w;
+    }
+  }
+  return weightSum > 0;
 }
 
 /** Returns the 5 canonical Endless Slopes base stages (matching `STAGE_ORDER`). */

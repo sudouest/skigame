@@ -41,6 +41,7 @@ export function evaluateStageDifficultyScore(stage: StageDef): number {
   const avgHalfWidth = 0.5 * (stage.terrain.halfWidth[0] + stage.terrain.halfWidth[1]);
   const narrownessBonus = Math.max(0, 22 - avgHalfWidth) * 1.2;
   const pinchBonus = stage.terrain.narrowPinch ? 6 : 0;
+  const tightTurnsBonus = stage.terrain.tightTurns ? 4 : 0;
   const iceBonus = Math.max(0, stage.terrain.icePatchChance) * 10;
   const chasmBonus =
     (stage.landscape.left.archetype === 'chasm' ? 4 : 0) +
@@ -53,6 +54,7 @@ export function evaluateStageDifficultyScore(stage: StageDef): number {
     weatherScore +
     narrownessBonus +
     pinchBonus +
+    tightTurnsBonus +
     iceBonus +
     chasmBonus +
     avgPitchDeg * 0.5

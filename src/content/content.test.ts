@@ -60,6 +60,7 @@ import {
   evaluatePresentBobY,
   extractVisualScale,
   getAllPresents,
+  getAllRegisteredStages,
   getAllSkiers,
   getAllStages,
   getCreatureDef,
@@ -116,6 +117,7 @@ import {
   GOAL_VILLAGE_CHEER_WINDOW_MIN_SEC,
   isGoalSignId,
   isValidStageTerrainFeaturesSpec,
+  isValidStageTightTurnsSpec,
   resolveGoalChoiceSignId,
   resolveGoalGateChoice,
   resolveGoalStageTheme,
@@ -1554,6 +1556,95 @@ describe('content registries & invariants', () => {
       const prev = getStageDef(baseOrder[i - 1]!)!;
       const cur = getStageDef(baseOrder[i]!)!;
       expect(evaluateStageDifficultyScore(cur)).toBeGreaterThan(evaluateStageDifficultyScore(prev));
+    }
+  });
+
+  it('validates StageTightTurnsSpec and progressive chapter-band narrow-stage assignments', () => {
+    for (const stage of getAllRegisteredStages()) {
+      expect(
+        isValidStageTightTurnsSpec(stage.terrain.tightTurns),
+        `stage ${stage.id} has invalid tightTurns spec`,
+      ).toBe(true);
+    }
+
+    // All 5 Endless Slopes base stages stay untouched
+    for (const base of getAllStages()) {
+      expect(base.terrain.tightTurns, `${base.id} should not enable tightTurns`).toBeUndefined();
+    }
+
+    // Negative validator checks
+    const valid = getStageDef('sunlit-valley')!.terrain.tightTurns!;
+    expect(isValidStageTightTurnsSpec(undefined)).toBe(true);
+    expect(isValidStageTightTurnsSpec(valid)).toBe(true);
+    expect(isValidStageTightTurnsSpec({ ...valid, peakClampFrac: [0, 0.7] })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, peakClampFrac: [0.5, 0.99] })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, peakClampFrac: [0.8, 0.6] })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, sCurveSwingDeg: [30, 20] })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, sCurveCountRange: [2.5, 4] })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, sharpTurnDeg: [20, 70] })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, sharpTurnDeg: [60, 110] })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, pinchCurvatureRetention: -0.1 })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, pinchCurvatureRetention: 1.1 })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, motifWeights: { sCurveChain: 0, sharpCorner: 0 } })).toBe(false);
+    expect(isValidStageTightTurnsSpec({ ...valid, motifWeights: { sweeping: Number.NaN } })).toBe(false);
+
+    // Chapter breathers & non-tight stages stay untouched
+    for (const nonTightId of [
+      'meadow-bowl',
+      'meadow-cruiser',
+      'pinecrest-glade',
+      'pinecrest-trail',
+      'cedar-hollow',
+      'cedar-ridge',
+      'cedar-gully',
+      'switchback-bench',
+      'granite-switchback',
+      'gorge-runout',
+      'spire-traverse',
+      'alpine-spire',
+      'spire-plunge',
+      'glacier-moraine',
+      'glacier-squall',
+      'razorback-shelf',
+      'razorback-pass',
+      'razorback-storm',
+      'whiteout-wall',
+      'sunset-summit',
+    ]) {
+      expect(getStageDef(nonTightId)!.terrain.tightTurns, nonTightId).toBeUndefined();
+    }
+
+    // Chapter climaxes & narrow accents enable tightTurns
+    for (const tightId of [
+      'sunlit-basin',
+      'sunlit-valley',
+      'sunlit-cut',
+      'switchback-drop',
+      'gorge-descent',
+      'gorge-crevasse',
+      'glacier-chute',
+      'frostbite-ledge',
+      'frostbite-run',
+      'frostbite-crevasse',
+      'whiteout-ice',
+      'summit-crevasse',
+    ]) {
+      expect(getStageDef(tightId)!.terrain.tightTurns, tightId).toBeDefined();
+    }
+
+    // Peak curvature clamp fraction escalates monotonically across chapter band climaxes
+    const climaxIds = [
+      'sunlit-basin',
+      'sunlit-valley',
+      'gorge-descent',
+      'frostbite-run',
+      'summit-crevasse',
+    ];
+    for (let i = 1; i < climaxIds.length; i++) {
+      const prev = getStageDef(climaxIds[i - 1]!)!.terrain.tightTurns!;
+      const cur = getStageDef(climaxIds[i]!)!.terrain.tightTurns!;
+      expect(cur.peakClampFrac[0]).toBeGreaterThan(prev.peakClampFrac[0]);
+      expect(cur.peakClampFrac[1]).toBeGreaterThan(prev.peakClampFrac[1]);
     }
   });
 });

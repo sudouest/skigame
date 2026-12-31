@@ -58,6 +58,27 @@ export interface StageNarrowPinchSpec {
   readonly rampM: number;
 }
 
+export type TightTurnMotifKind =
+  | 'sCurveChain'
+  | 'sharpCorner'
+  | 'compoundSwitchback'
+  | 'sweeping';
+
+export interface StageTightTurnsSpec {
+  /** Relative motif selection weights (at least one weight must be > 0). */
+  readonly motifWeights: Readonly<Partial<Record<TightTurnMotifKind, number>>>;
+  /** Fraction of the geometric curvature ceiling SAFE_CURVATURE_RATIO / (hw + skirtWidth), in (0, 0.98]. */
+  readonly peakClampFrac: readonly [min: number, max: number];
+  /** Target single-side yaw swing (degrees) for alternating S-curve chains (peak-to-peak reversal is ~2x). */
+  readonly sCurveSwingDeg: readonly [min: number, max: number];
+  /** Number of alternating yaw peaks in an S-curve chain (e.g. [3, 5]). */
+  readonly sCurveCountRange: readonly [min: number, max: number];
+  /** Target continuous sweep angle (degrees) for a signature sharp corner (e.g. [60, 92]). */
+  readonly sharpTurnDeg: readonly [min: number, max: number];
+  /** Fraction of curvature retained inside narrowPinch spans (0..1; defaults to 0.72; non-tight stages retain 0.35). */
+  readonly pinchCurvatureRetention?: number;
+}
+
 export interface StageTerrainProfile {
   /** Downhill slope pitch range in degrees (positive magnitudes, e.g. [10, 15]). */
   readonly pitchDeg: readonly [min: number, max: number];
@@ -67,6 +88,8 @@ export interface StageTerrainProfile {
   readonly halfWidth: readonly [min: number, max: number];
   /** Optional localized very-narrow trail pinches on eligible open stretches. */
   readonly narrowPinch?: StageNarrowPinchSpec;
+  /** Optional progressive tight-turn waveform configuration for narrow campaign stages. */
+  readonly tightTurns?: StageTightTurnsSpec;
   /**
    * Outer flank envelope beyond halfWidth in meters, used by the spine curvature safety clamp
    * `|k| * (halfWidth + skirtWidth) <= 0.4` to guarantee smooth outer curves without foldover.
