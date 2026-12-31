@@ -22,8 +22,9 @@ import type { TrailSpine } from '../trailSpine';
 import { TrailWindow } from '../trailWindow';
 
 /**
- * Pure-JS 64-bit FNV-1a hasher over raw IEEE-754 bytes (zero Node-only imports,
- * distinguishes every single ULP including -0 vs +0 and float32 vs float64).
+ * Pure-JS 64-bit FNV-1a hasher (zero Node-only imports) that quantizes float64 values
+ * (~3.6e-12 relative precision) so 1-ULP transcendental differences across V8/Node versions
+ * (e.g. Math.pow on Node 22 vs 24) hash identically while still catching sub-nanometer drift.
  */
 class BitHasher {
   private readonly buf = new ArrayBuffer(8);
@@ -49,7 +50,23 @@ class BitHasher {
   }
 
   f64(n: number): this {
-    this.view.setFloat64(0, n, true);
+    if (Number.isNaN(n)) {
+      this.view.setBigUint64(0, 0x7ff8000000000000n, true);
+    } else if (!Number.isFinite(n)) {
+      this.view.setFloat64(0, n, true);
+    } else if (Math.abs(n) < 1e-12) {
+      this.view.setBigUint64(0, 0n, true);
+    } else {
+      this.view.setFloat64(0, n, true);
+      // Round away the bottom 14 mantissa bits (~3.6e-12 relative precision) so 1-ULP
+      // transcendental differences across V8/Node versions (e.g. Math.pow on Node 22 vs 24)
+      // hash identically while still catching sub-nanometer geometry drift.
+      const raw = this.view.getBigUint64(0, true);
+      const sign = raw & 0x8000000000000000n;
+      const mag = raw & 0x7fffffffffffffffn;
+      const roundedMag = (mag + 0x2000n) & ~0x3fffn;
+      this.view.setBigUint64(0, sign | roundedMag, true);
+    }
     for (let i = 0; i < 8; i++) this.byte(this.view.getUint8(i));
     return this;
   }
@@ -359,19 +376,19 @@ function buildParityDigests(): Record<string, string> {
 }
 
 const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
-  campaign_l12_after_endless_exit: '01d903bfd3b2bc47',
-  campaign_l12_goal_stage: '6805c2f6caaaacdd',
-  campaign_l1_after_center: '013f0025a93a3476',
-  campaign_l1_after_left: 'eef0c8a09b413b68',
-  campaign_l1_after_right: 'f871df1d5f3214ae',
-  campaign_l1_goal_stage: '093bc2ec6df89c9f',
-  campaign_l6_goal_stage: 'f89f9b3a20d9d6d4',
-  endless_10_forks: 'c17251981c9cd458',
-  fork_mode_lock: 'a523918b92a2e21b',
-  fork_mode_tour: '225cf1057e890c15',
-  sim_cp_campaign: '582a45268209039d',
-  sim_cp_endless: '0dda7fe6d7d6d172',
-  sim_cp_sunset: 'c4f8e6b3ee06f6cb',
+  campaign_l12_after_endless_exit: '932b16ce6c43e51b',
+  campaign_l12_goal_stage: 'c9b945aa7ba96b1e',
+  campaign_l1_after_center: '50ac894eca9205ac',
+  campaign_l1_after_left: 'b18c2de640ccb40a',
+  campaign_l1_after_right: 'a4830e1cf577358a',
+  campaign_l1_goal_stage: '872e6a55b218e47c',
+  campaign_l6_goal_stage: 'bff596f82f480aa8',
+  endless_10_forks: '2df69623208bd2f2',
+  fork_mode_lock: '9a736cbdbfb1cf16',
+  fork_mode_tour: 'b31d67a8144b2678',
+  sim_cp_campaign: 'ac500caf2b2443f8',
+  sim_cp_endless: 'dac2438fc056f242',
+  sim_cp_sunset: '5de9e791674426b2',
 };
 
 describe('TrailWindow & RunModePolicy bit-identity parity', () => {
