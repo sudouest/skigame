@@ -54,12 +54,26 @@ describe('Opportunity-Based Harder-Fork Rewards & Blue 2x / Crimson 3x Gates', (
 
       expect([left.forkDifficultyRole, right.forkDifficultyRole].sort()).toEqual(['easier', 'harder']);
 
-      // Fork-arch landmarks carry no multiplier badge
+      // Fork-arch landmarks carry no multiplier badge, and match sibling difficulty roles
       const arches = tw.curr.landmarks.filter((lm) => lm.kind === 'forkArch');
       expect(arches).toHaveLength(2);
       for (const arch of arches) {
         expect('forkRewardMultiplier' in arch).toBe(false);
       }
+      const leftArch = arches.find((lm) => lm.forkSide === 'left');
+      const rightArch = arches.find((lm) => lm.forkSide === 'right');
+      expect(leftArch?.forkDifficultyRole).toBe(left.forkDifficultyRole);
+      expect(rightArch?.forkDifficultyRole).toBe(right.forkDifficultyRole);
+      expect(
+        [leftArch?.forkDifficultyRole, rightArch?.forkDifficultyRole].sort(),
+      ).toEqual(['easier', 'harder']);
+      const harderArch = leftArch?.forkDifficultyRole === 'harder' ? leftArch : rightArch;
+      const harderSibling = left.forkDifficultyRole === 'harder' ? left : right;
+      const easierSibling = left.forkDifficultyRole === 'harder' ? right : left;
+      expect(harderArch?.badgeStageId).toBe(harderSibling.stageId);
+      expect(harderSibling.maxDoublePresentPoints).toBeGreaterThan(
+        easierSibling.maxDoublePresentPoints,
+      );
 
       // Route-independent forkBenchmarkMaxPoints equals max(left, right) on BOTH siblings
       const expectedPairMax = Math.max(left.maxDoublePresentPoints, right.maxDoublePresentPoints);

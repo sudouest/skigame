@@ -6,7 +6,6 @@ import {
 } from '../../../content/cameraClearance';
 import { getGoalSignDef, isGoalSignId } from '../../../content/campaignLevels';
 import { getStageDef } from '../../../content/stages';
-import type { ForkContractInfo, ForkContractKind } from '../../../sim/contracts';
 import { clamp } from '../../../core/math';
 import { hashCoords2DU32 } from '../../../core/rng';
 import type { GraphicsUtils } from '../graphicsUtils';
@@ -91,14 +90,14 @@ export interface TrailGateSignSpec {
   readonly stageId: string;
   readonly trailName: string;
   readonly badgeShape: TrailGateBadgeShape;
-  readonly forkContract?: ForkContractInfo;
+  readonly showPresentRewardBadge?: boolean;
 }
 
 export function resolveTrailGateSignSpec(
   stageId?: string | null,
-  forkContract?: ForkContractInfo | null,
+  showPresentRewardBadge = false,
 ): TrailGateSignSpec {
-  const contractSuffix = forkContract ? { forkContract } : {};
+  const rewardSuffix = showPresentRewardBadge ? { showPresentRewardBadge: true as const } : {};
   if (stageId) {
     const goalDef = getGoalSignDef(stageId);
     if (goalDef) {
@@ -114,7 +113,7 @@ export function resolveTrailGateSignSpec(
         stageId: def.id,
         trailName: def.shortName,
         badgeShape: def.badge.shape,
-        ...contractSuffix,
+        ...rewardSuffix,
       };
     }
   }
@@ -122,7 +121,7 @@ export function resolveTrailGateSignSpec(
     stageId: 'default',
     trailName: 'Alpine Trail',
     badgeShape: 'square',
-    ...contractSuffix,
+    ...rewardSuffix,
   };
 }
 
@@ -1331,32 +1330,10 @@ function drawBadgeAndTrailTitle(
   }
 }
 
-interface ContractCrestPalette {
-  readonly fillTop: string;
-  readonly fillBot: string;
-  readonly innerGlow: string;
-}
-
-interface CrestInnerRect {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-  readonly r: number;
-}
-
-const CONTRACT_CREST_PALETTES: Readonly<Record<ForkContractKind, ContractCrestPalette>> = {
-  big_air: { fillTop: '#f59e0b', fillBot: '#b45309', innerGlow: 'rgba(254, 240, 138, 0.34)' },
-  safe_breather: { fillTop: '#16a34a', fillBot: '#14532d', innerGlow: 'rgba(187, 247, 208, 0.26)' },
-  express_cut: { fillTop: '#0ea5e9', fillBot: '#0369a1', innerGlow: 'rgba(224, 242, 254, 0.30)' },
-};
-
-const CONTRACT_INK = '#1a0a03';
-const CONTRACT_CREAM = '#fffbeb';
-const CONTRACT_WARM_CREAM = '#fef3c7';
-const CONTRACT_GOLD_BRIGHT = '#fde68a';
-const CONTRACT_GOLD = '#ebca80';
-const CONTRACT_GOLD_DEEP = '#c78c32';
+const REWARD_INK = '#1a0a03';
+const REWARD_CREAM = '#fffbeb';
+const REWARD_GOLD = '#ebca80';
+const REWARD_GOLD_DEEP = '#c78c32';
 
 function strokeInkedPath(
   ctx: CanvasRenderingContext2D,
@@ -1364,9 +1341,8 @@ function strokeInkedPath(
   inkWidth: number,
   coreWidth: number,
   coreStyle: string | CanvasGradient,
-  highlightWidth = 0,
 ): void {
-  ctx.strokeStyle = CONTRACT_INK;
+  ctx.strokeStyle = REWARD_INK;
   ctx.lineWidth = inkWidth;
   trace();
   ctx.stroke();
@@ -1374,27 +1350,6 @@ function strokeInkedPath(
   ctx.lineWidth = coreWidth;
   trace();
   ctx.stroke();
-  if (highlightWidth > 0) {
-    ctx.strokeStyle = CONTRACT_CREAM;
-    ctx.lineWidth = highlightWidth;
-    trace();
-    ctx.stroke();
-  }
-}
-
-function fillInkedPath(
-  ctx: CanvasRenderingContext2D,
-  trace: () => void,
-  fillStyle: string | CanvasGradient,
-  inkWidth: number,
-): void {
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = inkWidth;
-  trace();
-  ctx.stroke();
-  ctx.fillStyle = fillStyle;
-  trace();
-  ctx.fill();
 }
 
 function drawInkedSparkle(
@@ -1405,79 +1360,101 @@ function drawInkedSparkle(
   color: string,
   inkExpand: number,
 ): void {
-  drawFourPointSparkle(ctx, cx, cy, radius + inkExpand, CONTRACT_INK);
+  drawFourPointSparkle(ctx, cx, cy, radius + inkExpand, REWARD_INK);
   drawFourPointSparkle(ctx, cx, cy, radius, color);
 }
 
-function traceFivePointStarPath(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  outerR: number,
-  innerR: number,
-  rotRad: number,
-): void {
-  ctx.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const angle = -Math.PI * 0.5 + rotRad + (i * Math.PI) / 5;
-    const r = i % 2 === 0 ? outerR : innerR;
-    const sx = cx + Math.cos(angle) * r;
-    const sy = cy + Math.sin(angle) * r;
-    if (i === 0) ctx.moveTo(sx, sy);
-    else ctx.lineTo(sx, sy);
-  }
-  ctx.closePath();
-}
-
 /**
- * Draws the shared carved-gold beveled enamel cartouche medallion for a fork contract crest.
- * Returns the inner enamel cavity rectangle so per-kind artwork can clip cleanly inside it.
+ * Paints the high-value present reward medallion for higher-scoring fork branches
+ * (zero text, high-contrast crimson & gold gift on warm ivory enamel framed in
+ * burnished gold, sized to stay unmistakable at 4:1 portrait mobile downscale).
  */
-function drawContractCrestFrame(
+function drawPresentRewardSubBadge(
   ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  crestW: number,
+  centerX: number,
+  centerY: number,
+  stripW: number,
   emblemH: number,
-  palette: ContractCrestPalette,
-  s: number,
-): CrestInnerRect {
+): void {
+  const s = emblemH / 112;
+  const crestW = Math.round(emblemH * 1.46);
+  const flankInnerX = crestW * 0.5 + 8 * s;
+  const flankOuterX = stripW * 0.5;
+  const span = flankOuterX - flankInnerX;
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // 1. Symmetrical curved gold scroll/vine flank brackets tipped with inked sparkles
+  for (const dir of [-1, 1] as const) {
+    const x0 = centerX + dir * flankInnerX;
+    const xTip = centerX + dir * flankOuterX;
+    strokeInkedPath(
+      ctx,
+      () => {
+        ctx.beginPath();
+        ctx.moveTo(x0, centerY + 4 * s);
+        ctx.bezierCurveTo(
+          x0 + dir * span * 0.36,
+          centerY + 18 * s,
+          x0 + dir * span * 0.68,
+          centerY - 22 * s,
+          xTip - dir * 18 * s,
+          centerY - 4 * s,
+        );
+      },
+      11 * s,
+      5 * s,
+      REWARD_GOLD,
+    );
+    drawInkedSparkle(ctx, xTip - dir * 12 * s, centerY - 6 * s, 12 * s, REWARD_CREAM, 3.8 * s);
+  }
+
+  // 2. Burnished gold-rimmed warm-ivory enamel medallion frame
   const outerPad = 5.5 * s;
   const frameW = crestW - outerPad * 2;
   const frameH = emblemH - outerPad * 2;
-  const frameX = cx - frameW * 0.5;
-  const frameY = cy - frameH * 0.5;
-  const frameR = frameH * 0.34;
+  const frameX = centerX - frameW * 0.5;
+  const frameY = centerY - frameH * 0.5;
+  const frameR = frameH * 0.36;
 
-  // Recessed walnut shadow + dark-walnut ink outline
+  // Drop shadow + dark walnut outer ink border
   ctx.fillStyle = 'rgba(14, 5, 1, 0.72)';
-  drawRoundedRectPath(ctx, frameX - outerPad, frameY - outerPad + 3.5 * s, crestW, emblemH, frameR + outerPad);
+  drawRoundedRectPath(
+    ctx,
+    frameX - outerPad,
+    frameY - outerPad + 3.5 * s,
+    crestW,
+    emblemH,
+    frameR + outerPad,
+  );
   ctx.fill();
 
-  ctx.fillStyle = CONTRACT_INK;
+  ctx.fillStyle = REWARD_INK;
   drawRoundedRectPath(ctx, frameX - outerPad, frameY - outerPad, crestW, emblemH, frameR + outerPad);
   ctx.fill();
 
   // Burnished gold beveled outer rim
-  const bezelGrad = ctx.createLinearGradient(cx, frameY, cx, frameY + frameH);
-  bezelGrad.addColorStop(0, CONTRACT_CREAM);
-  bezelGrad.addColorStop(0.28, CONTRACT_GOLD);
-  bezelGrad.addColorStop(0.75, CONTRACT_GOLD_DEEP);
+  const bezelGrad = ctx.createLinearGradient(centerX, frameY, centerX, frameY + frameH);
+  bezelGrad.addColorStop(0, REWARD_CREAM);
+  bezelGrad.addColorStop(0.28, REWARD_GOLD);
+  bezelGrad.addColorStop(0.75, REWARD_GOLD_DEEP);
   bezelGrad.addColorStop(1, '#8c5514');
   ctx.fillStyle = bezelGrad;
   drawRoundedRectPath(ctx, frameX, frameY, frameW, frameH, frameR);
   ctx.fill();
 
-  // Inner enamel cavity framed by crisp dark seam
-  const bezelT = 6.5 * s;
+  // Inner warm sunlit parchment-ivory enamel cavity
+  const bezelT = 6.2 * s;
   const innerX = frameX + bezelT;
   const innerY = frameY + bezelT;
   const innerW = frameW - bezelT * 2;
   const innerH = frameH - bezelT * 2;
   const innerR = Math.max(8 * s, frameR - bezelT);
 
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = 3.5 * s;
+  ctx.strokeStyle = REWARD_INK;
+  ctx.lineWidth = 3.2 * s;
   drawRoundedRectPath(ctx, innerX, innerY, innerW, innerH, innerR);
   ctx.stroke();
 
@@ -1485,29 +1462,28 @@ function drawContractCrestFrame(
   drawRoundedRectPath(ctx, innerX, innerY, innerW, innerH, innerR);
   ctx.clip();
 
-  const enamelGrad = ctx.createLinearGradient(cx, innerY, cx, innerY + innerH);
-  enamelGrad.addColorStop(0, palette.fillTop);
-  enamelGrad.addColorStop(1, palette.fillBot);
+  const enamelGrad = ctx.createLinearGradient(centerX, innerY, centerX, innerY + innerH);
+  enamelGrad.addColorStop(0, '#fffdf6');
+  enamelGrad.addColorStop(1, '#f6e7c4');
   ctx.fillStyle = enamelGrad;
   ctx.fillRect(innerX, innerY, innerW, innerH);
 
-  const glow = ctx.createRadialGradient(cx, cy - 4 * s, 8 * s, cx, cy, innerW * 0.56);
-  glow.addColorStop(0, palette.innerGlow);
+  const glow = ctx.createRadialGradient(
+    centerX,
+    centerY - 4 * s,
+    6 * s,
+    centerX,
+    centerY,
+    innerW * 0.58,
+  );
+  glow.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
   glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = glow;
   ctx.fillRect(innerX, innerY, innerW, innerH);
-
-  // Subtle curved upper gloss highlight & lower depth shade
-  ctx.fillStyle = 'rgba(255, 251, 235, 0.18)';
-  ctx.beginPath();
-  ctx.ellipse(cx, innerY + innerH * 0.1, innerW * 0.54, innerH * 0.34, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(18, 6, 2, 0.22)';
-  ctx.fillRect(innerX, innerY + innerH * 0.8, innerW, innerH * 0.22);
   ctx.restore();
 
-  // Luminous inner highlight hairline
-  ctx.strokeStyle = 'rgba(255, 251, 235, 0.72)';
+  // Crisp inner cream highlight hairline
+  ctx.strokeStyle = 'rgba(255, 253, 246, 0.85)';
   ctx.lineWidth = 2.2 * s;
   drawRoundedRectPath(
     ctx,
@@ -1519,542 +1495,192 @@ function drawContractCrestFrame(
   );
   ctx.stroke();
 
-  // Carved brass bezel rivets bridging into left/right scrollwork
+  // Left/right brass rivets bridging into the flank scroll brackets
   for (const dir of [-1, 1] as const) {
-    const rx = cx + dir * (frameW * 0.5 + 1 * s);
-    ctx.fillStyle = CONTRACT_INK;
+    const rx = centerX + dir * (frameW * 0.5 + 1 * s);
+    ctx.fillStyle = REWARD_INK;
     ctx.beginPath();
-    ctx.arc(rx, cy, 9.5 * s, 0, Math.PI * 2);
+    ctx.arc(rx, centerY, 8.8 * s, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = CONTRACT_GOLD;
+    ctx.fillStyle = REWARD_GOLD;
     ctx.beginPath();
-    ctx.arc(rx, cy, 5.5 * s, 0, Math.PI * 2);
+    ctx.arc(rx, centerY, 5.1 * s, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = CONTRACT_CREAM;
+    ctx.fillStyle = REWARD_CREAM;
     ctx.beginPath();
-    ctx.arc(rx - 1.4 * s, cy - 1.4 * s, 2.1 * s, 0, Math.PI * 2);
+    ctx.arc(rx - 1.3 * s, centerY - 1.3 * s, 1.9 * s, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  return { x: innerX, y: innerY, w: innerW, h: innerH, r: innerR };
-}
-
-/**
- * Draws the `big_air` storybook crest: curved snow-jump kicker wedge sweeping up-right +
- * soaring bright cream/gold 5-point folk starburst & curved jump arc leaping off the lip,
- * flanked by symmetrical carved gold wing-scrolls tipped with four-point sparkles.
- */
-function drawBigAirCrest(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  flankInnerX: number,
-  flankOuterX: number,
-  s: number,
-): void {
-  const span = flankOuterX - flankInnerX;
-
-  // 1. Symmetrical carved gold wing-scroll flanks
+  // 3. Subtle sparkle accents inside the enamel cavity flanking the gift
   for (const dir of [-1, 1] as const) {
-    const x0 = cx + dir * flankInnerX;
-    const xTip = cx + dir * flankOuterX;
-
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(x0, cy - 6 * s);
-        ctx.bezierCurveTo(x0 + dir * span * 0.34, cy - 40 * s, x0 + dir * span * 0.72, cy - 38 * s, xTip - dir * 18 * s, cy - 15 * s);
-        ctx.quadraticCurveTo(xTip - dir * 32 * s, cy - 2 * s, xTip - dir * 48 * s, cy - 10 * s);
-      },
-      14.5 * s,
-      7.2 * s,
-      CONTRACT_GOLD,
-      2.4 * s,
-    );
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(x0 + dir * 4 * s, cy + 8 * s);
-        ctx.bezierCurveTo(x0 + dir * span * 0.36, cy + 2 * s, x0 + dir * span * 0.66, cy + 16 * s, xTip - dir * 36 * s, cy + 9 * s);
-      },
-      12.5 * s,
-      5.8 * s,
-      CONTRACT_GOLD_BRIGHT,
-    );
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(x0 + dir * 2 * s, cy + 22 * s);
-        ctx.quadraticCurveTo(x0 + dir * span * 0.28, cy + 38 * s, x0 + dir * span * 0.52, cy + 25 * s);
-      },
-      10.5 * s,
-      4.8 * s,
-      CONTRACT_GOLD,
-    );
-
-    drawInkedSparkle(ctx, xTip - dir * 8 * s, cy - 22 * s, 16.5 * s, CONTRACT_CREAM, 5 * s);
-    drawInkedSparkle(ctx, x0 + dir * span * 0.52, cy - 32 * s, 10.5 * s, CONTRACT_GOLD_BRIGHT, 3.8 * s);
-  }
-
-  // 2. Curved snow-jump kicker wedge sweeping up-right (high-contrast crisp alpine snow)
-  const traceRamp = (): void => {
+    drawFourPointSparkle(ctx, centerX + dir * 52 * s, centerY - 10 * s, 8.5 * s, '#d9982c');
+    ctx.fillStyle = '#d9982c';
     ctx.beginPath();
-    ctx.moveTo(cx - 104 * s, cy + 36 * s);
-    ctx.lineTo(cx - 104 * s, cy + 25 * s);
-    ctx.bezierCurveTo(cx - 54 * s, cy + 24 * s, cx - 16 * s, cy + 6 * s, cx + 16 * s, cy - 22 * s);
-    ctx.lineTo(cx + 18 * s, cy + 36 * s);
-    ctx.closePath();
-  };
-
-  const rampGrad = ctx.createLinearGradient(cx - 40 * s, cy - 22 * s, cx - 20 * s, cy + 36 * s);
-  rampGrad.addColorStop(0, '#ffffff');
-  rampGrad.addColorStop(0.6, '#f8fafc');
-  rampGrad.addColorStop(1, '#cbd5e1');
-  traceRamp();
-  ctx.fillStyle = rampGrad;
-  ctx.fill();
-
-  // Crisp alpine-slate kicker underside shadow for strong silhouette pop over amber enamel
-  ctx.fillStyle = 'rgba(71, 85, 105, 0.36)';
-  ctx.beginPath();
-  ctx.moveTo(cx - 32 * s, cy + 35 * s);
-  ctx.quadraticCurveTo(cx - 6 * s, cy + 16 * s, cx + 16 * s, cy - 8 * s);
-  ctx.lineTo(cx + 17 * s, cy + 35 * s);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 4.8 * s;
-  ctx.beginPath();
-  ctx.moveTo(cx - 98 * s, cy + 24 * s);
-  ctx.bezierCurveTo(cx - 52 * s, cy + 23 * s, cx - 15 * s, cy + 5 * s, cx + 14 * s, cy - 19 * s);
-  ctx.stroke();
-
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = 6 * s;
-  traceRamp();
-  ctx.stroke();
-
-  // 3. Curved jump arcs leaping off the ramp lip
-  strokeInkedPath(
-    ctx,
-    () => {
-      ctx.beginPath();
-      ctx.moveTo(cx + 16 * s, cy - 21 * s);
-      ctx.quadraticCurveTo(cx + 46 * s, cy - 45 * s, cx + 70 * s, cy - 16 * s);
-    },
-    13 * s,
-    6.5 * s,
-    '#ffffff',
-  );
-  strokeInkedPath(
-    ctx,
-    () => {
-      ctx.beginPath();
-      ctx.moveTo(cx + 26 * s, cy + 8 * s);
-      ctx.quadraticCurveTo(cx + 52 * s, cy - 10 * s, cx + 80 * s, cy + 12 * s);
-    },
-    10.5 * s,
-    4.8 * s,
-    CONTRACT_WARM_CREAM,
-  );
-
-  // 4. Soaring bright cream/gold 5-point folk starburst leaping off the lip
-  const starX = cx + 68 * s;
-  const starY = cy - 9 * s;
-  const starGrad = ctx.createRadialGradient(starX - 4 * s, starY - 5 * s, 3 * s, starX, starY, 38 * s);
-  starGrad.addColorStop(0, '#ffffff');
-  starGrad.addColorStop(0.55, CONTRACT_CREAM);
-  starGrad.addColorStop(1, '#fef08a');
-  fillInkedPath(ctx, () => traceFivePointStarPath(ctx, starX, starY, 38 * s, 16.5 * s, -0.2), starGrad, 11.5 * s);
-
-  drawFolkStar(ctx, starX, starY, 13 * s, 7.2 * s, '#b45309');
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(starX, starY, 4.4 * s, 0, Math.PI * 2);
-  ctx.fill();
-
-  drawInkedSparkle(ctx, cx - 58 * s, cy - 16 * s, 14 * s, '#ffffff', 4.5 * s);
-}
-
-/**
- * Draws the `safe_breather` storybook crest: layered snow-capped pine tree beside a warm
- * glowing golden alpine lantern-cottage on a gentle cream snow hill, flanked by curved gold
- * pine-bough / laurel flourishes.
- */
-function drawSafeBreatherCrest(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  innerRect: CrestInnerRect,
-  flankInnerX: number,
-  flankOuterX: number,
-  s: number,
-): void {
-  const span = flankOuterX - flankInnerX;
-
-  // 1. Symmetrical curved gold pine-bough / laurel flourishes
-  for (const dir of [-1, 1] as const) {
-    const x0 = cx + dir * flankInnerX;
-    const xTip = cx + dir * flankOuterX;
-
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(x0, cy + 8 * s);
-        ctx.bezierCurveTo(x0 + dir * span * 0.34, cy + 20 * s, x0 + dir * span * 0.68, cy - 18 * s, xTip - dir * 14 * s, cy - 14 * s);
-      },
-      12 * s,
-      5.2 * s,
-      CONTRACT_GOLD,
-    );
-
-    const leafNodes: ReadonlyArray<readonly [number, number, number]> = [
-      [0.24, 11 * s, -0.42],
-      [0.48, 4 * s, -0.52],
-      [0.72, -8 * s, -0.58],
-    ];
-    for (const [frac, yOff, tilt] of leafNodes) {
-      const lx = x0 + dir * span * frac;
-      const ly = cy + yOff;
-      for (const sideY of [-1, 1] as const) {
-        ctx.save();
-        ctx.translate(lx + dir * 10 * s, ly + sideY * 14 * s);
-        ctx.rotate(dir * (tilt + sideY * 0.58));
-        fillInkedPath(
-          ctx,
-          () => {
-            ctx.beginPath();
-            ctx.ellipse(0, 0, 17.5 * s, 7.8 * s, 0, 0, Math.PI * 2);
-          },
-          sideY < 0 ? CONTRACT_GOLD_BRIGHT : CONTRACT_GOLD,
-          8.5 * s,
-        );
-        ctx.restore();
-      }
-    }
-
-    for (const [bx, by, br] of [
-      [xTip - dir * 10 * s, cy - 16 * s, 7.2 * s],
-      [xTip - dir * 22 * s, cy - 24 * s, 5.2 * s],
-      [xTip - dir * 18 * s, cy - 4 * s, 5.2 * s],
-    ] as const) {
-      ctx.fillStyle = CONTRACT_INK;
-      ctx.beginPath();
-      ctx.arc(bx, by, br + 3.4 * s, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = CONTRACT_WARM_CREAM;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.arc(centerX + dir * 50 * s, centerY + 16 * s, 3.2 * s, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  // 2. Gentle cream snow hill & warm cottage lantern halo clipped inside enamel cavity
-  const houseX = cx + 46 * s;
+  // 4. Chunky festive crimson-and-gold present box icon (matching sg-sym-gift)
+  // Soft warm shadow oval beneath the box
+  ctx.fillStyle = 'rgba(92, 46, 14, 0.22)';
+  ctx.beginPath();
+  ctx.ellipse(centerX, centerY + 35 * s, 36 * s, 5.5 * s, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Box body (64w x 40h, y = cy - 5 .. cy + 35)
+  const bodyW = 64 * s;
+  const bodyH = 40 * s;
+  const bodyX = centerX - bodyW * 0.5;
+  const bodyY = centerY - 5 * s;
+  const bodyGrad = ctx.createLinearGradient(centerX, bodyY, centerX, bodyY + bodyH);
+  bodyGrad.addColorStop(0, '#e53935');
+  bodyGrad.addColorStop(1, '#a61b1b');
+
+  ctx.fillStyle = bodyGrad;
+  drawRoundedRectPath(ctx, bodyX, bodyY, bodyW, bodyH, 5 * s);
+  ctx.fill();
+
+  // Clipped inner details: left vertical highlight + under-lid shadow band
   ctx.save();
-  drawRoundedRectPath(ctx, innerRect.x, innerRect.y, innerRect.w, innerRect.h, innerRect.r);
+  drawRoundedRectPath(ctx, bodyX, bodyY, bodyW, bodyH, 5 * s);
   ctx.clip();
-
-  const hillGrad = ctx.createLinearGradient(cx, cy + 12 * s, cx, cy + 48 * s);
-  hillGrad.addColorStop(0, CONTRACT_CREAM);
-  hillGrad.addColorStop(0.65, '#f1f5f9');
-  hillGrad.addColorStop(1, '#cbd5e1');
-  ctx.fillStyle = hillGrad;
-  ctx.beginPath();
-  ctx.moveTo(innerRect.x - 6 * s, innerRect.y + innerRect.h + 4 * s);
-  ctx.lineTo(innerRect.x - 6 * s, cy + 28 * s);
-  ctx.bezierCurveTo(cx - 56 * s, cy + 14 * s, cx + 42 * s, cy + 14 * s, innerRect.x + innerRect.w + 6 * s, cy + 26 * s);
-  ctx.lineTo(innerRect.x + innerRect.w + 6 * s, innerRect.y + innerRect.h + 4 * s);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = 4.5 * s;
-  ctx.beginPath();
-  ctx.moveTo(innerRect.x - 4 * s, cy + 28 * s);
-  ctx.bezierCurveTo(cx - 56 * s, cy + 14 * s, cx + 42 * s, cy + 14 * s, innerRect.x + innerRect.w + 4 * s, cy + 26 * s);
-  ctx.stroke();
-
-  const lanternGlow = ctx.createRadialGradient(houseX, cy + 2 * s, 4 * s, houseX, cy + 2 * s, 58 * s);
-  lanternGlow.addColorStop(0, 'rgba(254, 240, 138, 0.72)');
-  lanternGlow.addColorStop(0.6, 'rgba(251, 191, 36, 0.24)');
-  lanternGlow.addColorStop(1, 'rgba(251, 191, 36, 0)');
-  ctx.fillStyle = lanternGlow;
-  ctx.fillRect(innerRect.x, innerRect.y, innerRect.w, innerRect.h);
+  ctx.fillStyle = 'rgba(255, 224, 214, 0.26)';
+  ctx.fillRect(bodyX + 4 * s, bodyY, 8 * s, bodyH);
+  ctx.fillStyle = 'rgba(60, 8, 8, 0.34)';
+  ctx.fillRect(bodyX, bodyY, bodyW, 5.5 * s);
   ctx.restore();
 
-  // 3. Layered snow-capped pine tree (deep dark spruce for crisp separation over green enamel)
-  const treeX = cx - 46 * s;
-  ctx.fillStyle = '#78350f';
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = 4.5 * s;
-  ctx.fillRect(treeX - 8 * s, cy + 12 * s, 16 * s, 16 * s);
-  ctx.strokeRect(treeX - 8 * s, cy + 12 * s, 16 * s, 16 * s);
-
-  const tiers: ReadonlyArray<{ readonly topY: number; readonly botY: number; readonly halfW: number }> = [
-    { topY: cy - 8 * s, botY: cy + 18 * s, halfW: 38 * s },
-    { topY: cy - 23 * s, botY: cy + 2 * s, halfW: 31 * s },
-    { topY: cy - 38 * s, botY: cy - 13 * s, halfW: 22 * s },
-  ];
-  for (const tier of tiers) {
-    fillInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(treeX, tier.topY);
-        ctx.lineTo(treeX + tier.halfW, tier.botY);
-        ctx.lineTo(treeX - tier.halfW, tier.botY);
-        ctx.closePath();
-      },
-      '#064e3b',
-      9.5 * s,
-    );
-
-    const snowY = tier.topY + (tier.botY - tier.topY) * 0.56;
-    const snowHW = tier.halfW * 0.6;
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.moveTo(treeX, tier.topY + 1 * s);
-    ctx.lineTo(treeX + snowHW, snowY);
-    ctx.quadraticCurveTo(treeX + snowHW * 0.35, snowY + 5 * s, treeX, snowY - 1 * s);
-    ctx.quadraticCurveTo(treeX - snowHW * 0.35, snowY + 5 * s, treeX - snowHW, snowY);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // 4. Warm glowing golden alpine lantern-cottage (right of center)
-  const wallW = 56 * s;
-  const wallH = 34 * s;
-  const wallX = houseX - wallW * 0.5;
-  const wallY = cy - 8 * s;
-
-  const wallGrad = ctx.createLinearGradient(houseX, wallY, houseX, wallY + wallH);
-  wallGrad.addColorStop(0, '#c27128');
-  wallGrad.addColorStop(1, '#78350f');
-  drawRoundedRectPath(ctx, wallX, wallY, wallW, wallH, 4 * s);
-  ctx.fillStyle = wallGrad;
-  ctx.fill();
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = 5 * s;
+  // Box body outline
+  ctx.strokeStyle = REWARD_INK;
+  ctx.lineWidth = 5.5 * s;
+  drawRoundedRectPath(ctx, bodyX, bodyY, bodyW, bodyH, 5 * s);
   ctx.stroke();
 
-  fillInkedPath(
-    ctx,
-    () => {
-      ctx.beginPath();
-      ctx.moveTo(houseX, cy - 37 * s);
-      ctx.lineTo(houseX + 37 * s, cy - 6 * s);
-      ctx.lineTo(houseX + 29 * s, cy - 1 * s);
-      ctx.lineTo(houseX, cy - 23 * s);
-      ctx.lineTo(houseX - 29 * s, cy - 1 * s);
-      ctx.lineTo(houseX - 37 * s, cy - 6 * s);
-      ctx.closePath();
-    },
-    '#ffffff',
-    9.5 * s,
-  );
-
-  // Warm glowing golden lantern hearth window
-  const winW = 26 * s;
-  const winH = 23 * s;
-  const winX = houseX - winW * 0.5;
-  const winY = wallY + 5.5 * s;
-  const winGrad = ctx.createRadialGradient(houseX, winY + winH * 0.5, 2 * s, houseX, winY + winH * 0.5, 19 * s);
-  winGrad.addColorStop(0, '#ffffff');
-  winGrad.addColorStop(0.55, '#fef08a');
-  winGrad.addColorStop(1, '#f59e0b');
-  drawRoundedRectPath(ctx, winX, winY, winW, winH, 5 * s);
-  ctx.fillStyle = winGrad;
-  ctx.fill();
-  ctx.strokeStyle = CONTRACT_INK;
-  ctx.lineWidth = 4 * s;
-  ctx.stroke();
-
+  // Vertical gold ribbon on body (15w)
+  const bodyRibW = 15 * s;
+  const bodyRibX = centerX - bodyRibW * 0.5;
+  const ribGrad = ctx.createLinearGradient(bodyRibX, bodyY, bodyRibX + bodyRibW, bodyY);
+  ribGrad.addColorStop(0, '#fef08a');
+  ribGrad.addColorStop(0.5, '#f59e0b');
+  ribGrad.addColorStop(1, '#d97706');
+  ctx.fillStyle = ribGrad;
+  ctx.fillRect(bodyRibX, bodyY + 1 * s, bodyRibW, bodyH - 2 * s);
+  ctx.strokeStyle = REWARD_INK;
+  ctx.lineWidth = 4.2 * s;
   ctx.beginPath();
-  ctx.moveTo(houseX, winY);
-  ctx.lineTo(houseX, winY + winH);
-  ctx.moveTo(winX, winY + winH * 0.5);
-  ctx.lineTo(winX + winW, winY + winH * 0.5);
+  ctx.moveTo(bodyRibX, bodyY);
+  ctx.lineTo(bodyRibX, bodyY + bodyH);
+  ctx.moveTo(bodyRibX + bodyRibW, bodyY);
+  ctx.lineTo(bodyRibX + bodyRibW, bodyY + bodyH);
   ctx.stroke();
-}
 
-/**
- * Draws the `express_cut` storybook crest: bold double downhill-swept alpine wind-chevrons /
- * lightning swoosh in cream & gold with a curved wind tail, flanked by sleek gold speed-swept
- * chevrons.
- */
-function drawExpressCutCrest(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  flankInnerX: number,
-  flankOuterX: number,
-  s: number,
-): void {
-  const span = flankOuterX - flankInnerX;
+  // Overhanging lid (74w x 17h, y = cy - 21 .. cy - 4)
+  const lidW = 74 * s;
+  const lidH = 17 * s;
+  const lidX = centerX - lidW * 0.5;
+  const lidY = centerY - 21 * s;
+  const lidGrad = ctx.createLinearGradient(centerX, lidY, centerX, lidY + lidH);
+  lidGrad.addColorStop(0, '#f2554c');
+  lidGrad.addColorStop(1, '#c62828');
 
-  // 1. Symmetrical sleek gold speed-swept chevrons & wind-streak bars on flanks
+  ctx.fillStyle = lidGrad;
+  drawRoundedRectPath(ctx, lidX, lidY, lidW, lidH, 4.5 * s);
+  ctx.fill();
+
+  // Subtle top specular line across lid
+  ctx.strokeStyle = 'rgba(255, 240, 234, 0.55)';
+  ctx.lineWidth = 2.4 * s;
+  ctx.beginPath();
+  ctx.moveTo(lidX + 6 * s, lidY + 3.2 * s);
+  ctx.lineTo(lidX + lidW - 6 * s, lidY + 3.2 * s);
+  ctx.stroke();
+
+  ctx.strokeStyle = REWARD_INK;
+  ctx.lineWidth = 5.5 * s;
+  drawRoundedRectPath(ctx, lidX, lidY, lidW, lidH, 4.5 * s);
+  ctx.stroke();
+
+  // Matching centered gold ribbon band on lid (16w)
+  const lidRibW = 16 * s;
+  const lidRibX = centerX - lidRibW * 0.5;
+  const lidRibGrad = ctx.createLinearGradient(lidRibX, lidY, lidRibX + lidRibW, lidY);
+  lidRibGrad.addColorStop(0, '#fef08a');
+  lidRibGrad.addColorStop(0.5, '#f59e0b');
+  lidRibGrad.addColorStop(1, '#d97706');
+  ctx.fillStyle = lidRibGrad;
+  ctx.fillRect(lidRibX, lidY + 1.5 * s, lidRibW, lidH - 3 * s);
+  ctx.strokeStyle = REWARD_INK;
+  ctx.lineWidth = 4.2 * s;
+  ctx.beginPath();
+  ctx.moveTo(lidRibX, lidY);
+  ctx.lineTo(lidRibX, lidY + lidH);
+  ctx.moveTo(lidRibX + lidRibW, lidY);
+  ctx.lineTo(lidRibX + lidRibW, lidY + lidH);
+  ctx.stroke();
+
+  // Prominent double-loop gold bow crowning the lid
+  const bowGrad = ctx.createLinearGradient(centerX, centerY - 39 * s, centerX, centerY - 19 * s);
+  bowGrad.addColorStop(0, '#fef08a');
+  bowGrad.addColorStop(1, '#f59e0b');
+
   for (const dir of [-1, 1] as const) {
-    const x0 = cx + dir * flankInnerX;
-    const xTip = cx + dir * flankOuterX;
-
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(x0, cy - 17 * s);
-        ctx.lineTo(xTip - dir * 56 * s, cy - 17 * s);
-        ctx.moveTo(x0, cy + 17 * s);
-        ctx.lineTo(xTip - dir * 74 * s, cy + 17 * s);
-      },
-      10 * s,
-      4.4 * s,
-      CONTRACT_GOLD,
-    );
-
-    for (const [frac, halfH, thick, fill] of [
-      [0.44, 28 * s, 16 * s, CONTRACT_GOLD_BRIGHT],
-      [0.78, 22 * s, 13 * s, CONTRACT_GOLD],
-    ] as const) {
-      const tipX = x0 + dir * span * frac;
-      const tailX = tipX - dir * 32 * s;
-      fillInkedPath(
-        ctx,
-        () => {
-          ctx.beginPath();
-          ctx.moveTo(tailX, cy - halfH);
-          ctx.lineTo(tailX + dir * thick, cy - halfH);
-          ctx.lineTo(tipX, cy);
-          ctx.lineTo(tailX + dir * thick, cy + halfH);
-          ctx.lineTo(tailX, cy + halfH);
-          ctx.lineTo(tipX - dir * thick, cy);
-          ctx.closePath();
-        },
-        fill,
-        9 * s,
+    const traceLoop = (): void => {
+      ctx.beginPath();
+      ctx.moveTo(centerX, centerY - 21 * s);
+      ctx.bezierCurveTo(
+        centerX + dir * 10 * s,
+        centerY - 39 * s,
+        centerX + dir * 29 * s,
+        centerY - 39 * s,
+        centerX + dir * 29 * s,
+        centerY - 27 * s,
       );
-    }
+      ctx.bezierCurveTo(
+        centerX + dir * 29 * s,
+        centerY - 19 * s,
+        centerX + dir * 12 * s,
+        centerY - 19 * s,
+        centerX,
+        centerY - 21 * s,
+      );
+      ctx.closePath();
+    };
+    ctx.strokeStyle = REWARD_INK;
+    ctx.lineWidth = 10 * s;
+    traceLoop();
+    ctx.stroke();
+    ctx.fillStyle = bowGrad;
+    traceLoop();
+    ctx.fill();
 
-    strokeInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(xTip - dir * 34 * s, cy);
-        ctx.lineTo(xTip - dir * 6 * s, cy);
-      },
-      10 * s,
-      4.5 * s,
-      CONTRACT_CREAM,
-    );
-  }
-
-  // 2. Curved alpine wind tail sweeping into the chevrons from the left
-  strokeInkedPath(
-    ctx,
-    () => {
-      ctx.beginPath();
-      ctx.moveTo(cx - 92 * s, cy - 26 * s);
-      ctx.bezierCurveTo(cx - 108 * s, cy - 12 * s, cx - 88 * s, cy - 4 * s, cx - 28 * s, cy - 10 * s);
-    },
-    11 * s,
-    5 * s,
-    CONTRACT_CREAM,
-  );
-  strokeInkedPath(
-    ctx,
-    () => {
-      ctx.beginPath();
-      ctx.moveTo(cx - 80 * s, cy + 26 * s);
-      ctx.bezierCurveTo(cx - 98 * s, cy + 14 * s, cx - 78 * s, cy + 8 * s, cx - 34 * s, cy + 12 * s);
-    },
-    10 * s,
-    4.5 * s,
-    '#bae6fd',
-  );
-
-  // 3. Bold double downhill-swept alpine wind-chevrons / lightning swoosh
-  const chevrons: ReadonlyArray<{
-    readonly leadX: number;
-    readonly backX: number;
-    readonly thick: number;
-    readonly halfH: number;
-    readonly topColor: string;
-    readonly botColor: string;
-  }> = [
-    { leadX: cx + 28 * s, backX: cx - 34 * s, thick: 28 * s, halfH: 34 * s, topColor: '#ffffff', botColor: '#bae6fd' },
-    { leadX: cx + 96 * s, backX: cx + 26 * s, thick: 31 * s, halfH: 36 * s, topColor: CONTRACT_CREAM, botColor: '#fbbf24' },
-  ];
-
-  for (const ch of chevrons) {
-    const grad = ctx.createLinearGradient(ch.backX, cy - ch.halfH, ch.leadX, cy + ch.halfH);
-    grad.addColorStop(0, ch.topColor);
-    grad.addColorStop(0.58, CONTRACT_WARM_CREAM);
-    grad.addColorStop(1, ch.botColor);
-    fillInkedPath(
-      ctx,
-      () => {
-        ctx.beginPath();
-        ctx.moveTo(ch.backX + 4 * s, cy - ch.halfH);
-        ctx.lineTo(ch.backX + ch.thick + 4 * s, cy - ch.halfH);
-        ctx.lineTo(ch.leadX, cy - 2 * s);
-        ctx.lineTo(ch.backX + ch.thick - 6 * s, cy + ch.halfH);
-        ctx.lineTo(ch.backX - 6 * s, cy + ch.halfH);
-        ctx.lineTo(ch.leadX - ch.thick, cy - 2 * s);
-        ctx.closePath();
-      },
-      grad,
-      11 * s,
-    );
-
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 3 * s;
+    // Small inner loop fold accent
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 2.6 * s;
     ctx.beginPath();
-    ctx.moveTo(ch.backX + ch.thick, cy - ch.halfH + 4 * s);
-    ctx.lineTo(ch.leadX - 6 * s, cy - 2 * s);
+    ctx.moveTo(centerX + dir * 9 * s, centerY - 24 * s);
+    ctx.quadraticCurveTo(
+      centerX + dir * 18 * s,
+      centerY - 29 * s,
+      centerX + dir * 21 * s,
+      centerY - 26 * s,
+    );
     ctx.stroke();
   }
-}
 
-/**
- * Paints pure hand-illustrated storybook iconography for a fork contract (zero text)
- * sized to stay unmistakably legible at 4:1 downscale on mobile portrait viewports.
- */
-function drawForkContractSubBadge(
-  ctx: CanvasRenderingContext2D,
-  contract: ForkContractInfo,
-  centerX: number,
-  centerY: number,
-  stripW: number,
-  emblemH: number,
-): void {
-  const s = emblemH / 112;
-  const crestW = Math.round(emblemH * 2.48);
-  const flankInnerX = crestW * 0.5 + 8 * s;
-  const flankOuterX = stripW * 0.49;
-  const palette = CONTRACT_CREST_PALETTES[contract.kind];
-
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-
-  const innerRect = drawContractCrestFrame(ctx, centerX, centerY, crestW, emblemH, palette, s);
-
-  switch (contract.kind) {
-    case 'big_air':
-      drawBigAirCrest(ctx, centerX, centerY, flankInnerX, flankOuterX, s);
-      break;
-    case 'safe_breather':
-      drawSafeBreatherCrest(ctx, centerX, centerY, innerRect, flankInnerX, flankOuterX, s);
-      break;
-    case 'express_cut':
-      drawExpressCutCrest(ctx, centerX, centerY, flankInnerX, flankOuterX, s);
-      break;
-  }
+  // Central bow knot circle
+  ctx.fillStyle = REWARD_INK;
+  ctx.beginPath();
+  ctx.arc(centerX, centerY - 22 * s, 9.5 * s, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f59e0b';
+  ctx.beginPath();
+  ctx.arc(centerX, centerY - 22 * s, 6.5 * s, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = REWARD_CREAM;
+  ctx.beginPath();
+  ctx.arc(centerX - 1.9 * s, centerY - 23.9 * s, 2.2 * s, 0, Math.PI * 2);
+  ctx.fill();
 
   ctx.restore();
 }
@@ -2078,7 +1704,7 @@ export function drawTrailGateSignSheet(
   // 1. Back / side thickness wood grain band (y: 768..1024)
   drawWoodBackBand(ctx, TRAIL_GATE_SIGN_TILES.woodBack, 768, TRAIL_GATE_SIGN_TEX_SIZE, 256, 4, 6, '#240f04');
 
-  const contract = spec.forkContract;
+  const hasRewardBadge = Boolean(spec.showPresentRewardBadge);
 
   // 2. Mounted arched-crest signboard face
   {
@@ -2086,7 +1712,7 @@ export function drawTrailGateSignSheet(
     const outerPts = contourUVToPixels(MOUNTED_CONTOUR_UV, t);
     drawWoodPlaqueBackdrop(ctx, t, outerPts, 17);
     drawMountedArchScrollwork(ctx, t);
-    if (contract) {
+    if (hasRewardBadge) {
       drawBadgeAndTrailTitle(
         ctx,
         spec,
@@ -2098,13 +1724,12 @@ export function drawTrailGateSignSheet(
         88,
         true,
       );
-      drawForkContractSubBadge(
+      drawPresentRewardSubBadge(
         ctx,
-        contract,
         t.px + t.pw * 0.5,
-        t.py + t.ph * 0.78,
-        760,
-        112,
+        t.py + t.ph * 0.775,
+        480,
+        114,
       );
     } else {
       drawBadgeAndTrailTitle(
@@ -2127,7 +1752,7 @@ export function drawTrailGateSignSheet(
     const outerPts = contourUVToPixels(HANGING_CONTOUR_UV, t);
     drawWoodPlaqueBackdrop(ctx, t, outerPts, 15);
     drawHangingEarFlourishes(ctx, t);
-    if (contract) {
+    if (hasRewardBadge) {
       drawBadgeAndTrailTitle(
         ctx,
         spec,
@@ -2139,13 +1764,12 @@ export function drawTrailGateSignSheet(
         78,
         false,
       );
-      drawForkContractSubBadge(
+      drawPresentRewardSubBadge(
         ctx,
-        contract,
         t.px + t.pw * 0.5,
-        t.py + t.ph * 0.71,
-        720,
-        104,
+        t.py + t.ph * 0.705,
+        440,
+        106,
       );
     } else {
       drawBadgeAndTrailTitle(
@@ -2326,15 +1950,15 @@ export function createTrailGateAssets(
   const defaultSignMaterial = createSignMaterial(resolveTrailGateSignSpec(null), 'default');
 
   const getOrCreateSignMaterial = (spec: TrailGateSignSpec): THREE.MeshBasicMaterial => {
-    const cacheKey = spec.forkContract ? `${spec.stageId}::${spec.forkContract.kind}` : spec.stageId;
+    const cacheKey = spec.showPresentRewardBadge ? `${spec.stageId}::present_reward` : spec.stageId;
     const cached = stageSignMaterials.get(cacheKey);
     if (cached) {
       return cached;
     }
-    if (spec.stageId === 'default' && !spec.forkContract) {
+    if (spec.stageId === 'default' && !spec.showPresentRewardBadge) {
       return defaultSignMaterial;
     }
-    if (getGoalSignDef(spec.stageId) || getStageDef(spec.stageId) || spec.forkContract) {
+    if (getGoalSignDef(spec.stageId) || getStageDef(spec.stageId) || spec.showPresentRewardBadge) {
       const mat = createSignMaterial(spec, cacheKey);
       stageSignMaterials.set(cacheKey, mat);
       return mat;
@@ -2369,7 +1993,7 @@ export function createTrailGateObject(
     stageId?: string | null,
     gateHalfWidth?: number,
     signStyle?: TrailGateSignStyle,
-    forkContract?: ForkContractInfo | null,
+    showPresentRewardBadge?: boolean,
   ) => void;
 } {
   const group = new THREE.Group();
@@ -2465,9 +2089,9 @@ export function createTrailGateObject(
     nextStageId?: string | null,
     gateHalfWidth?: number,
     nextSignStyle?: TrailGateSignStyle,
-    forkContract?: ForkContractInfo | null,
+    showPresentRewardBadge = false,
   ): void => {
-    const spec = resolveTrailGateSignSpec(nextStageId, forkContract);
+    const spec = resolveTrailGateSignSpec(nextStageId, showPresentRewardBadge);
     const signMat = assets.getOrCreateSignMaterial(spec);
     if (mountedPlaque.material !== signMat) {
       gfx.assignMaterial(mountedPlaque, signMat);
@@ -2486,8 +2110,7 @@ export function createTrailGateObject(
     group.userData.trailName = spec.trailName;
     group.userData.badgeShape = spec.badgeShape;
     group.userData.signStyle = currentStyle;
-    group.userData.forkContractKind = spec.forkContract?.kind ?? null;
-    group.userData.forkContractLabel = spec.forkContract?.label ?? null;
+    group.userData.showPresentRewardBadge = Boolean(spec.showPresentRewardBadge);
 
     const halfSpan = computeGateHalfSpanM(gateHalfWidth);
     beamHolder.scale.set(halfSpan / TRAIL_GATE_DEFAULT_HALF_SPAN, 1, 1);
@@ -2530,7 +2153,7 @@ export function createTrailGateLandmarkDef(
             isGoalSignId(lm.badgeStageId)
               ? 'mounted'
               : resolveForkGateSignStyle(lm.segmentId, segmentSeed, lm.forkSide),
-            lm.forkContract,
+            !isGoalSignId(lm.badgeStageId) && lm.forkDifficultyRole === 'harder',
           ),
       };
     },

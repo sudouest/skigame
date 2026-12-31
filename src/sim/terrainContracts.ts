@@ -552,9 +552,9 @@ export interface SegmentLandmarkRequirement {
   readonly forkSide?: 'left' | 'center' | 'right';
   /** Half-width in meters of the branch opening framed by this gate. */
   readonly gateHalfWidth?: number;
-  /** Optional fork contract sub-badge rendered on fork arch signs when Track B 'forks' is active. */
+  /** Propagated fork contract pacing metadata (no longer rendered as a gate sub-badge). */
   readonly forkContract?: ForkContractInfo;
-  /** Canonical fork difficulty classification for this gate's branch. */
+  /** Canonical fork difficulty classification; `'harder'` renders the high-value present badge on fork gates. */
   readonly forkDifficultyRole?: ForkDifficultyRole;
   /** Optional overhead underside clearance above worldY (m) so CameraRig ducks under non-gate arches/bridges. */
   readonly overheadClearanceY?: number;

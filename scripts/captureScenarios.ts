@@ -661,9 +661,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'gate-fork-contracts',
     group: 'gates',
-    title: 'Fork Contract Icons (Unflavored Clean Gate & Safe Breather)',
+    title: 'Fork Present Reward Badge (Endless: Mounted vs. Hanging)',
     description:
-      'Paired fork trail gates (seed 1876) verifying a clean unflavored mounted gate alongside a hanging storybook contract emblem with zero detail text across desktop and portrait mobile viewports.',
+      'Paired fork trail gates (seed 1876) verifying the high-value present reward medallion appears exclusively on the harder higher-scoring branch while the easier branch stays clean across desktop and portrait mobile viewports.',
     viewports: ['desktop', 'portrait'],
     seed: 1876,
     gameMode: 'endless',
@@ -681,9 +681,9 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
   {
     id: 'gate-fork-contracts-alt',
     group: 'gates',
-    title: 'Fork Contract Icons Alt (Express Cut & Big Air)',
+    title: 'Fork Present Reward Badge Alt (Campaign Level 8)',
     description:
-      'Paired intense fork trail gates (Campaign Level 8, seed 1003) verifying chunky storybook iconography on mounted and hanging faces across desktop and portrait mobile viewports.',
+      'Paired intense fork trail gates (Campaign Level 8, seed 1003) verifying the high-value present reward medallion renders cleanly on the higher-scoring branch with zero extra text across desktop and portrait mobile viewports.',
     viewports: ['desktop', 'portrait'],
     seed: 1003,
     gameMode: 'campaign',

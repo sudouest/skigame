@@ -1131,7 +1131,7 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     }
   });
 
-  it('paints ForkContractInfo storybook iconography with zero detail/stat text, distinct materials, and 0 GPU leaks', () => {
+  it('paints the high-value present reward badge exclusively on harder fork gates with zero extra text and 0 GPU leaks', () => {
     const vectorPathOps = new Set(['moveTo', 'lineTo', 'arc', 'ellipse', 'quadraticCurveTo', 'bezierCurveTo']);
     const countBandVectorOps = (ops: readonly RecordedCanvasOp[], yMin: number, yMax: number): number =>
       ops.filter((entry) => vectorPathOps.has(entry.op) && entry.y !== null && entry.y >= yMin && entry.y <= yMax).length;
@@ -1143,6 +1143,7 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     const baselineTexts: string[] = [];
     const baselineOps: RecordedCanvasOp[] = [];
     const baselineSpec = resolveTrailGateSignSpec('icy-black');
+    expect(baselineSpec.showPresentRewardBadge).toBeUndefined();
     drawTrailGateSignSheet(createRecordingCanvas2DContext(baselineTexts, baselineOps), baselineSpec);
     const baselineJoined = baselineTexts.join(' ');
     for (const token of forbiddenDetailTokens) {
@@ -1160,52 +1161,45 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
       hangingTile.py + hangingTile.ph,
     );
 
-    const contracts = [
-      { kind: 'big_air' as const, label: 'BIG AIR', steepnessPip: 3 as const, curvesPip: 2 as const, stuntsPip: 3 as const },
-      { kind: 'safe_breather' as const, label: 'BREATHER', steepnessPip: 1 as const, curvesPip: 1 as const, stuntsPip: 1 as const },
-      { kind: 'express_cut' as const, label: 'EXPRESS', steepnessPip: 3 as const, curvesPip: 1 as const, stuntsPip: 2 as const },
-    ];
+    // Normal stages accept showPresentRewardBadge; Goal and Chapter signs always suppress it
+    expect(resolveTrailGateSignSpec('powder-bowl', true).showPresentRewardBadge).toBe(true);
+    expect(resolveTrailGateSignSpec('icy-black', true).showPresentRewardBadge).toBe(true);
+    expect(resolveTrailGateSignSpec('goal:finish', true).showPresentRewardBadge).toBeFalsy();
+    expect(resolveTrailGateSignSpec('goal:next', true).showPresentRewardBadge).toBeFalsy();
+    expect(resolveTrailGateSignSpec(getChapterSignId(1), true).showPresentRewardBadge).toBeFalsy();
 
-    const opSignatures = new Set<string>();
-    for (const contract of contracts) {
-      const drawn: string[] = [];
-      const ops: RecordedCanvasOp[] = [];
-      const spec = resolveTrailGateSignSpec('icy-black', contract);
-      expect(spec.forkContract).toEqual(contract);
-      expect(() =>
-        drawTrailGateSignSheet(createRecordingCanvas2DContext(drawn, ops), spec),
-      ).not.toThrow();
+    // Reward sheet paints zero extra text and rich present iconography on BOTH mounted and hanging faces
+    const rewardTexts: string[] = [];
+    const rewardOps: RecordedCanvasOp[] = [];
+    const rewardSpec = resolveTrailGateSignSpec('icy-black', true);
+    expect(rewardSpec.showPresentRewardBadge).toBe(true);
+    expect(() =>
+      drawTrailGateSignSheet(createRecordingCanvas2DContext(rewardTexts, rewardOps), rewardSpec),
+    ).not.toThrow();
 
-      // Zero detail/stat text painted: only trail title glyphs are rendered
-      expect(drawn).toEqual(baselineTexts);
-      const joined = drawn.join(' ');
-      for (const token of forbiddenDetailTokens) {
-        expect(joined).not.toContain(token);
-      }
-
-      // Rich vector iconography rendered on BOTH mounted and hanging faces
-      const beginPathCount = ops.filter((o) => o.op === 'beginPath').length;
-      expect(beginPathCount).toBeGreaterThan(baseBeginPathCount + 30);
-
-      const mountedSubVecOps = countBandVectorOps(
-        ops,
-        mountedTile.py + mountedTile.ph * 0.62,
-        mountedTile.py + mountedTile.ph,
-      );
-      const hangingSubVecOps = countBandVectorOps(
-        ops,
-        hangingTile.py + hangingTile.ph * 0.52,
-        hangingTile.py + hangingTile.ph,
-      );
-      expect(mountedSubVecOps).toBeGreaterThan(baseMountedVecOps + 40);
-      expect(hangingSubVecOps).toBeGreaterThan(baseHangingVecOps + 40);
-
-      opSignatures.add(`${beginPathCount}:${mountedSubVecOps}:${hangingSubVecOps}`);
+    expect(rewardTexts).toEqual(baselineTexts);
+    const rewardJoined = rewardTexts.join(' ');
+    for (const token of forbiddenDetailTokens) {
+      expect(rewardJoined).not.toContain(token);
     }
-    // Each of the 3 contract kinds draws its own distinct icon silhouette
-    expect(opSignatures.size).toBe(3);
 
-    // Verify lazy cache keying across all 3 kinds + unflavored baseline + userData metadata + LandmarkStreamer reconciliation + 0 GPU leaks
+    const rewardBeginPathCount = rewardOps.filter((o) => o.op === 'beginPath').length;
+    expect(rewardBeginPathCount).toBeGreaterThan(baseBeginPathCount + 20);
+
+    const mountedSubVecOps = countBandVectorOps(
+      rewardOps,
+      mountedTile.py + mountedTile.ph * 0.62,
+      mountedTile.py + mountedTile.ph,
+    );
+    const hangingSubVecOps = countBandVectorOps(
+      rewardOps,
+      hangingTile.py + hangingTile.ph * 0.52,
+      hangingTile.py + hangingTile.ph,
+    );
+    expect(mountedSubVecOps).toBeGreaterThan(baseMountedVecOps + 30);
+    expect(hangingSubVecOps).toBeGreaterThan(baseHangingVecOps + 30);
+
+    // Verify lazy cache keying, userData flag, LandmarkStreamer gating/reconciliation, and 0 GPU leaks
     const tracker = new GraphicsTracker();
     const gfx = new GraphicsUtils(tracker);
     const mats = createSharedToonMaterials(gfx);
@@ -1218,27 +1212,25 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
 
     try {
       const matBase = gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black'));
-      const contractMats = contracts.map((c) =>
-        gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', c)),
+      const matReward = gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', true));
+      expect(matReward).not.toBe(matBase);
+      expect(gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', true))).toBe(
+        matReward,
       );
-      expect(new Set([matBase, ...contractMats]).size).toBe(4);
-      expect(
-        gateAssets.getOrCreateSignMaterial(resolveTrailGateSignSpec('icy-black', contracts[0])),
-      ).toBe(contractMats[0]);
+      expect(gateAssets.stageSignMaterials.has('icy-black::present_reward')).toBe(true);
 
-      // Verify group.userData preserves forkContractKind & forkContractLabel
       const gateObj = createTrailGateObject(gfx, gateAssets, 'icy-black', 'mounted');
-      gateObj.setBadge('icy-black', 12, 'hanging', contracts[1]);
-      expect(gateObj.group.userData.forkContractKind).toBe('safe_breather');
-      expect(gateObj.group.userData.forkContractLabel).toBe('BREATHER');
-      gateObj.setBadge('icy-black', 12, 'mounted', null);
-      expect(gateObj.group.userData.forkContractKind).toBeNull();
-      expect(gateObj.group.userData.forkContractLabel).toBeNull();
+      gateObj.setBadge('icy-black', 12, 'hanging', true);
+      expect(gateObj.group.userData.showPresentRewardBadge).toBe(true);
+      expect('forkContractKind' in gateObj.group.userData).toBe(false);
+      expect('forkContractLabel' in gateObj.group.userData).toBe(false);
+      gateObj.setBadge('icy-black', 12, 'mounted', false);
+      expect(gateObj.group.userData.showPresentRewardBadge).toBe(false);
       gfx.disposeObject(gateObj.group);
 
-      const segWithContract = createMockGateSegment(41, 101, [
+      const pairedForkSeg = createMockGateSegment(41, 101, [
         {
-          id: 'fork_contract_gate_L',
+          id: 'fork_reward_gate_L',
           kind: 'forkArch',
           segmentId: 41,
           s: 128,
@@ -1249,20 +1241,83 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
           yawRad: 0,
           clearanceRadius: 4.5,
           visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
-          badgeStageId: 'icy-black',
+          badgeStageId: 'powder-bowl',
           forkSide: 'left',
           gateHalfWidth: 12,
-          forkContract: contracts[0],
+          forkDifficultyRole: 'easier',
+        },
+        {
+          id: 'fork_reward_gate_R',
+          kind: 'forkArch',
+          segmentId: 41,
+          s: 128,
+          x: 7,
+          worldX: 7,
+          worldY: -30,
+          worldZ: -128,
+          yawRad: 0,
+          clearanceRadius: 4.5,
+          visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+          badgeStageId: 'icy-black',
+          forkSide: 'right',
+          gateHalfWidth: 12,
+          forkDifficultyRole: 'harder',
+        },
+        {
+          id: 'fork_reward_gate_neutral',
+          kind: 'forkArch',
+          segmentId: 41,
+          s: 128,
+          x: 20,
+          worldX: 20,
+          worldY: -30,
+          worldZ: -128,
+          yawRad: 0,
+          clearanceRadius: 4.5,
+          visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+          badgeStageId: 'sunny-blue',
+          forkSide: 'center',
+          gateHalfWidth: 12,
+          forkDifficultyRole: 'neutral',
+        },
+        {
+          id: 'fork_reward_gate_goal',
+          kind: 'forkArch',
+          segmentId: 41,
+          s: 128,
+          x: 34,
+          worldX: 34,
+          worldY: -30,
+          worldZ: -128,
+          yawRad: 0,
+          clearanceRadius: 4.5,
+          visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+          badgeStageId: 'goal:finish',
+          gateHalfWidth: 14,
+          forkDifficultyRole: 'harder',
         },
       ]);
-      const tw1: TrailWindowView = createStubTrailWindow({ curr: segWithContract });
-      streamer.sync(tw1);
-      expect(streamer.activeCount).toBe(1);
+      streamer.sync(createStubTrailWindow({ curr: pairedForkSeg }));
+      expect(streamer.activeCount).toBe(4);
 
-      // Updating the same gate landmark to a different contract swaps its sign cleanly without leaks
-      const segUpdatedContract = createMockGateSegment(41, 101, [
+      const getGateFlags = (): Map<string, boolean> => {
+        const flags = new Map<string, boolean>();
+        streamer.rootGroup.traverse((n) => {
+          if (n.name === 'ForkArchLandmark') {
+            flags.set(String(n.userData.stageId), Boolean(n.userData.showPresentRewardBadge));
+          }
+        });
+        return flags;
+      };
+      expect(getGateFlags().get('powder-bowl')).toBe(false);
+      expect(getGateFlags().get('icy-black')).toBe(true);
+      expect(getGateFlags().get('sunny-blue')).toBe(false);
+      expect(getGateFlags().get('goal:finish')).toBe(false);
+
+      // Flipping the same landmark IDs between easier <-> harder updates badges cleanly
+      const flippedSeg = createMockGateSegment(41, 101, [
         {
-          id: 'fork_contract_gate_L',
+          id: 'fork_reward_gate_L',
           kind: 'forkArch',
           segmentId: 41,
           s: 128,
@@ -1273,14 +1328,38 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
           yawRad: 0,
           clearanceRadius: 4.5,
           visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
-          badgeStageId: 'icy-black',
+          badgeStageId: 'powder-bowl',
           forkSide: 'left',
           gateHalfWidth: 12,
-          forkContract: contracts[1],
+          forkDifficultyRole: 'harder',
+        },
+        {
+          id: 'fork_reward_gate_R',
+          kind: 'forkArch',
+          segmentId: 41,
+          s: 128,
+          x: 7,
+          worldX: 7,
+          worldY: -30,
+          worldZ: -128,
+          yawRad: 0,
+          clearanceRadius: 4.5,
+          visual: { kind: 'procedural', preset: 'arch', palette: ['#78350f'] },
+          badgeStageId: 'icy-black',
+          forkSide: 'right',
+          gateHalfWidth: 12,
+          forkDifficultyRole: 'easier',
         },
       ]);
-      streamer.sync(createStubTrailWindow({ curr: segUpdatedContract }));
-      expect(streamer.activeCount).toBe(1);
+      streamer.sync(createStubTrailWindow({ curr: flippedSeg }));
+      expect(streamer.activeCount).toBe(2);
+      expect(getGateFlags().get('powder-bowl')).toBe(true);
+      expect(getGateFlags().get('icy-black')).toBe(false);
+
+      // Flip back to easier/harder again
+      streamer.sync(createStubTrailWindow({ curr: pairedForkSeg }));
+      expect(getGateFlags().get('powder-bowl')).toBe(false);
+      expect(getGateFlags().get('icy-black')).toBe(true);
 
       expect(tracker.checkLeaks(20, true, scene).totalLeaks).toBe(0);
     } finally {
