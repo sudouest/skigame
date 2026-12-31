@@ -1072,6 +1072,7 @@ export interface CampaignTreeConfig {
   readonly levelNumber: number;
   readonly treeDepth: number;
   readonly entryHalfWidthM?: number;
+  readonly recommendedSkierId?: string;
   readonly startStageId: string;
   readonly allowedStageIds: readonly string[];
   readonly modifiers: LevelDifficultyModifiers;

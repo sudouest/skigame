@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   CAMPAIGN_LEVELS,
   getCampaignLevelDef,
+  resolveBandCourierEnvelope,
   resolveCampaignClockLimitSec,
 } from '../../content/campaignLevels';
 import {
   SKIER_BADGER,
+  SKIER_FOX,
+  SKIER_GNOME,
   SKIER_JACKALOPE,
   getAllSkiers,
 } from '../../content/characters';
@@ -29,6 +32,7 @@ import {
   createSpineProjectionOut,
   type CampaignTreeConfig,
 } from '../contracts';
+import { buildCampaignTreeConfig } from '../campaignController';
 import { EntityPools } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { MountainField } from '../mountainField';
@@ -37,6 +41,7 @@ import {
   applyTier1CooldownWeights,
   assignForkContracts,
   buildSegmentTensionEnvelope,
+  canSkierClearCrevassePitch,
   composeSegmentBudget,
   computeSegmentZoneBlueprint,
   estimateApproachSpeedMps,
@@ -659,6 +664,109 @@ describe('B4 (`setpieces`) — 5 Terrain-Coupled Micro-Setpieces & Fake-Player S
     // Impossibly wide 90 m gap must fail reachability validation cleanly
     const impossibleReach = validateJumpReachability(seg, 160, 90, 'ski_ramp_standard');
     expect(impossibleReach.reachableForAllSkiers).toBe(false);
+    expect(impossibleReach.reachableForTargetBand).toBe(false);
+  });
+
+  it('calibrates jump reachability and crevasse pitch gates to the chapter target courier band', () => {
+    const steepWorld = createStandaloneWorld(707, 'icy-black', 'setpieces', {
+      forkMode: 'lock',
+    });
+    const steepSeg = steepWorld.trailWindow.nextLeft ?? steepWorld.trailWindow.curr;
+
+    // Wide 34 m gap on a steep black run: Badger falls short, Fox/Jackalope clear cleanly,
+    // and landing clearance remains protected for Jackalope across all envelopes.
+    const badgerReach = validateJumpReachability(
+      steepSeg,
+      180,
+      34,
+      'ski_ramp_steep',
+      resolveBandCourierEnvelope(SKIER_BADGER.id),
+    );
+    const foxReach = validateJumpReachability(
+      steepSeg,
+      180,
+      34,
+      'ski_ramp_steep',
+      resolveBandCourierEnvelope(SKIER_FOX.id),
+    );
+    const jackReach = validateJumpReachability(
+      steepSeg,
+      180,
+      34,
+      'ski_ramp_steep',
+      resolveBandCourierEnvelope(SKIER_JACKALOPE.id),
+    );
+
+    expect(badgerReach.minSkierId).toBe(SKIER_BADGER.id);
+    expect(badgerReach.maxSkierId).toBe(SKIER_JACKALOPE.id);
+    expect(badgerReach.reachableForTargetBand).toBe(false);
+    expect(foxReach.minSkierId).toBe(SKIER_FOX.id);
+    expect(foxReach.maxSkierId).toBe(SKIER_JACKALOPE.id);
+    expect(foxReach.reachableForTargetBand).toBe(true);
+    expect(jackReach.minSkierId).toBe(SKIER_JACKALOPE.id);
+    expect(jackReach.maxSkierId).toBe(SKIER_JACKALOPE.id);
+    expect(jackReach.reachableForTargetBand).toBe(true);
+
+    // Crevasse pitch clearance matches Badger's gentle-slope floor while scaling for faster bands
+    expect(canSkierClearCrevassePitch(17.5, SKIER_BADGER)).toBe(false);
+    expect(canSkierClearCrevassePitch(24.0, SKIER_BADGER)).toBe(true);
+    expect(canSkierClearCrevassePitch(16.0, SKIER_GNOME)).toBe(true);
+    expect(canSkierClearCrevassePitch(16.0, SKIER_FOX)).toBe(true);
+    expect(canSkierClearCrevassePitch(16.0, SKIER_JACKALOPE)).toBe(true);
+    expect(canSkierClearCrevassePitch(30.5, SKIER_BADGER, 36)).toBe(false);
+    expect(canSkierClearCrevassePitch(30.5, SKIER_FOX, 36)).toBe(true);
+    expect(canSkierClearCrevassePitch(30.5, SKIER_JACKALOPE, 36)).toBe(true);
+  });
+
+  it('sizes Band 4 tension-envelope cushions larger than Band 1 using the band minSkier speed', () => {
+    const lv1 = getCampaignLevelDef(1)!;
+    const lv12 = getCampaignLevelDef(12)!;
+    const w1 = createStandaloneWorld(42, lv1.startStageId, 'all', {
+      forkMode: 'normal',
+      progressiveDifficulty: false,
+      campaignTree: buildCampaignTreeConfig(lv1),
+    });
+    const w12 = createStandaloneWorld(42, lv12.startStageId, 'all', {
+      forkMode: 'normal',
+      progressiveDifficulty: false,
+      campaignTree: buildCampaignTreeConfig(lv12),
+    });
+
+    const env1 = (w1.trailWindow.nextLeft ?? w1.trailWindow.curr).tensionEnvelope;
+    const env12 = (w12.trailWindow.nextLeft ?? w12.trailWindow.curr).tensionEnvelope;
+    expect(env1).not.toBeNull();
+    expect(env12).not.toBeNull();
+
+    const relax1 = env1!.relaxVistaWindows[0]!;
+    const relax12 = env12!.relaxVistaWindows[0]!;
+    expect(relax12.endS - relax12.startS).toBeGreaterThan(relax1.endS - relax1.startS);
+
+    // Compare PeakFade cushion length directly without 500-600 m RelaxVista partition clamping
+    const seg1 = w1.trailWindow.nextLeft ?? w1.trailWindow.curr;
+    const seg12 = w12.trailWindow.nextLeft ?? w12.trailWindow.curr;
+    const badgerSpeed = estimateApproachSpeedMps(seg1, seg1.length * 0.5, SKIER_BADGER).speedMps;
+    const jackSpeed = estimateApproachSpeedMps(seg12, seg12.length * 0.5, SKIER_JACKALOPE).speedMps;
+    const cushionEnv1 = buildSegmentTensionEnvelope({
+      segmentId: 1,
+      lengthM: 600,
+      hasFork: true,
+      approachSpeedMps: badgerSpeed,
+      crevasseRange: null,
+      steepRampRanges: [{ startS: 120, endS: 160 }],
+      deliveryPositions: [],
+    });
+    const cushionEnv12 = buildSegmentTensionEnvelope({
+      segmentId: 2,
+      lengthM: 600,
+      hasFork: true,
+      approachSpeedMps: jackSpeed,
+      crevasseRange: null,
+      steepRampRanges: [{ startS: 120, endS: 160 }],
+      deliveryPositions: [],
+    });
+    const c1 = cushionEnv1.peakFadeCushions[0]!;
+    const c12 = cushionEnv12.peakFadeCushions[0]!;
+    expect(c12.endS - c12.startS).toBeGreaterThan(c1.endS - c1.startS);
   });
 
   it('materializes all 5 micro-setpieces cleanly across segments while preserving safeX clearance', () => {

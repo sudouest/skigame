@@ -1071,7 +1071,8 @@ export function deriveStage(baseStage: StageDef, spec: StageDerivationSpec): Sta
     );
   }
 
-  const baseLandscape = spec.offPisteTheme ? spec.offPisteTheme.landscape : baseStage.landscape;
+  const theme = spec.chapterTheme ?? spec.offPisteTheme;
+  const baseLandscape = theme ? theme.landscape : baseStage.landscape;
   const landscape = spec.landscape
     ? {
         left: spec.landscape.left ?? baseLandscape.left,
@@ -1079,7 +1080,7 @@ export function deriveStage(baseStage: StageDef, spec: StageDerivationSpec): Sta
       }
     : baseLandscape;
 
-  const baseScenery = spec.offPisteTheme ? spec.offPisteTheme.scenery : baseStage.layout.scenery;
+  const baseScenery = theme ? theme.scenery : baseStage.layout.scenery;
   const scenery = spec.layout?.scenery
     ? { ...baseScenery, ...spec.layout.scenery }
     : baseScenery;
@@ -1098,8 +1099,14 @@ export function deriveStage(baseStage: StageDef, spec: StageDerivationSpec): Sta
         };
 
   const terrain = spec.terrain ? { ...baseStage.terrain, ...spec.terrain } : baseStage.terrain;
-  const weather = spec.weather ? { ...baseStage.weather, ...spec.weather } : baseStage.weather;
-  const palette = spec.palette ? { ...baseStage.palette, ...spec.palette } : baseStage.palette;
+  const weather =
+    theme?.weather || spec.weather
+      ? { ...baseStage.weather, ...theme?.weather, ...spec.weather }
+      : baseStage.weather;
+  const palette =
+    theme?.palette || spec.palette
+      ? { ...baseStage.palette, ...theme?.palette, ...spec.palette }
+      : baseStage.palette;
 
   const derived: Omit<StageDef, 'terrainFeatures'> & {
     terrainFeatures?: StageDef['terrainFeatures'];

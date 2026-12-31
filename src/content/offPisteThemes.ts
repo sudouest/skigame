@@ -1,6 +1,6 @@
-import type { OffPisteThemeDef } from './types';
+import type { ChapterThemeDef } from './types';
 
-export const OFF_PISTE_THEME_MORNING_MEADOW: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_MORNING_MEADOW: ChapterThemeDef = {
   id: 'morning_meadow',
   landscape: {
     left: { archetype: 'rollingHills', reliefScale: 10, transitionWidth: 30, noiseFrequency: 0.012 },
@@ -17,7 +17,7 @@ export const OFF_PISTE_THEME_MORNING_MEADOW: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_PINECREST_CATHEDRAL: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_PINECREST_CATHEDRAL: ChapterThemeDef = {
   id: 'pinecrest_cathedral',
   landscape: {
     left: { archetype: 'alpineBowl', reliefScale: 22, transitionWidth: 24, noiseFrequency: 0.014 },
@@ -34,7 +34,7 @@ export const OFF_PISTE_THEME_PINECREST_CATHEDRAL: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_SUNLIT_TERRACES: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_SUNLIT_TERRACES: ChapterThemeDef = {
   id: 'sunlit_terraces',
   landscape: {
     left: { archetype: 'terracedCliffs', reliefScale: 18, transitionWidth: 24, noiseFrequency: 0.013 },
@@ -51,7 +51,7 @@ export const OFF_PISTE_THEME_SUNLIT_TERRACES: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_CEDAR_RIDGE: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_CEDAR_RIDGE: ChapterThemeDef = {
   id: 'cedar_ridge',
   landscape: {
     left: { archetype: 'canyonWalls', reliefScale: 24, transitionWidth: 20, noiseFrequency: 0.019 },
@@ -68,7 +68,7 @@ export const OFF_PISTE_THEME_CEDAR_RIDGE: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_GRANITE_SWITCHBACK: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_GRANITE_SWITCHBACK: ChapterThemeDef = {
   id: 'granite_switchback',
   landscape: {
     left: { archetype: 'terracedCliffs', reliefScale: 28, transitionWidth: 16, noiseFrequency: 0.016 },
@@ -85,7 +85,7 @@ export const OFF_PISTE_THEME_GRANITE_SWITCHBACK: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_BOULDER_GORGE: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_BOULDER_GORGE: ChapterThemeDef = {
   id: 'boulder_gorge',
   landscape: {
     left: { archetype: 'canyonWalls', reliefScale: 30, transitionWidth: 15, noiseFrequency: 0.021 },
@@ -102,7 +102,7 @@ export const OFF_PISTE_THEME_BOULDER_GORGE: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_ALPINE_SPIRE: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_ALPINE_SPIRE: ChapterThemeDef = {
   id: 'alpine_spire',
   landscape: {
     left: { archetype: 'terracedCliffs', reliefScale: 35, transitionWidth: 13, noiseFrequency: 0.015 },
@@ -119,7 +119,7 @@ export const OFF_PISTE_THEME_ALPINE_SPIRE: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_GLACIER_CHUTE: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_GLACIER_CHUTE: ChapterThemeDef = {
   id: 'glacier_chute',
   landscape: {
     left: { archetype: 'canyonWalls', reliefScale: 30, transitionWidth: 16, noiseFrequency: 0.022 },
@@ -143,7 +143,7 @@ export const OFF_PISTE_THEME_GLACIER_CHUTE: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_FROSTBITE_RIM: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_FROSTBITE_RIM: ChapterThemeDef = {
   id: 'frostbite_rim',
   landscape: {
     left: {
@@ -167,7 +167,7 @@ export const OFF_PISTE_THEME_FROSTBITE_RIM: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_RAZORBACK_PASS: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_RAZORBACK_PASS: ChapterThemeDef = {
   id: 'razorback_pass',
   landscape: {
     left: { archetype: 'terracedCliffs', reliefScale: 38, transitionWidth: 12, noiseFrequency: 0.016 },
@@ -191,7 +191,7 @@ export const OFF_PISTE_THEME_RAZORBACK_PASS: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_WHITEOUT_WALL: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_WHITEOUT_WALL: ChapterThemeDef = {
   id: 'whiteout_wall',
   landscape: {
     left: {
@@ -215,7 +215,7 @@ export const OFF_PISTE_THEME_WHITEOUT_WALL: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEME_SUNSET_SUMMIT: OffPisteThemeDef = {
+export const OFF_PISTE_THEME_SUNSET_SUMMIT: ChapterThemeDef = {
   id: 'sunset_summit',
   landscape: {
     left: { archetype: 'canyonWalls', reliefScale: 40, transitionWidth: 14, noiseFrequency: 0.024 },
@@ -239,7 +239,7 @@ export const OFF_PISTE_THEME_SUNSET_SUMMIT: OffPisteThemeDef = {
   },
 };
 
-export const OFF_PISTE_THEMES: readonly OffPisteThemeDef[] = [
+export const OFF_PISTE_THEMES: readonly ChapterThemeDef[] = [
   OFF_PISTE_THEME_MORNING_MEADOW,
   OFF_PISTE_THEME_PINECREST_CATHEDRAL,
   OFF_PISTE_THEME_SUNLIT_TERRACES,
@@ -253,3 +253,5 @@ export const OFF_PISTE_THEMES: readonly OffPisteThemeDef[] = [
   OFF_PISTE_THEME_WHITEOUT_WALL,
   OFF_PISTE_THEME_SUNSET_SUMMIT,
 ];
+
+export const CHAPTER_THEMES: readonly ChapterThemeDef[] = OFF_PISTE_THEMES;

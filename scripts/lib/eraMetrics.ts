@@ -2275,6 +2275,8 @@ function toCampaignTreeConfig(def: CampaignLevelDef): CampaignTreeConfig {
   return {
     levelNumber: def.levelNumber,
     treeDepth: def.treeDepth,
+    ...(def.entryHalfWidthM !== undefined ? { entryHalfWidthM: def.entryHalfWidthM } : {}),
+    recommendedSkierId: def.recommendedSkierId,
     startStageId: def.startStageId,
     allowedStageIds: def.allowedStageIds,
     modifiers: def.modifiers,

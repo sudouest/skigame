@@ -320,11 +320,15 @@ export interface StageLayoutConfig {
   readonly ramps?: readonly StageRampRule[];
 }
 
-export interface OffPisteThemeDef {
+export interface ChapterThemeDef {
   readonly id: string;
   readonly landscape: LandscapeProfile;
   readonly scenery: StageSceneryConfig;
+  readonly palette?: Partial<StagePalette>;
+  readonly weather?: Partial<WeatherProfile>;
 }
+
+export type OffPisteThemeDef = ChapterThemeDef;
 
 export interface StageLandscapeOverride {
   readonly left?: SideLandscapeSpec;
@@ -352,7 +356,9 @@ export interface StageDerivationSpec {
   readonly pacingRole?: StageDef['pacingRole'];
   readonly badge?: StageBadge;
   readonly forkTargets: readonly string[];
-  /** Optional reusable off-piste landscape + scenery preset applied before explicit overrides. */
+  /** Optional reusable chapter theme preset (landscape, scenery, and optional palette/weather) applied before explicit overrides. */
+  readonly chapterTheme?: ChapterThemeDef;
+  /** Optional legacy alias for `chapterTheme`. */
   readonly offPisteTheme?: OffPisteThemeDef;
   readonly terrain?: Partial<StageTerrainProfile>;
   readonly landscape?: StageLandscapeOverride;

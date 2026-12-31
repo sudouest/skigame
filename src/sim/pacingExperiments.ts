@@ -8,7 +8,10 @@
  */
 import { clamp, degToRad, radToDeg } from '../core/math';
 import type { SeededRng } from '../core/rng';
-import { SKIER_BADGER, SKIER_JACKALOPE } from '../content/characters';
+import {
+  DEFAULT_COURIER_REACHABILITY_ENVELOPE,
+  type CourierReachabilityEnvelope,
+} from '../content/campaignLevels';
 import { SKI_FEEL_TUNING } from '../content/gameplayTuning';
 import { getRampDef } from '../content/hazards';
 import { getAllPresents } from '../content/presents';
@@ -801,6 +804,24 @@ export interface ApproachSpeedEstimate {
 }
 
 /**
+ * Solves steady-state equilibrium downhill speed (m/s) on a constant slope for `skierDef`.
+ */
+export function estimateEquilibriumSpeedMps(pitchDeg: number, skierDef: SkierDef): number {
+  const g = SKI_FEEL_TUNING.gravityMps2;
+  const dragScale = skierDef.handling.dragScale;
+  const muK = 0.024 * dragScale;
+  const cPlough = 0.014 * dragScale;
+  const cAero = 0.0044 * dragScale;
+  const maxSpeed = skierDef.stats.maxSpeed;
+  const minSpeed = 10.0;
+  const theta = clamp(degToRad(pitchDeg), degToRad(1), degToRad(45));
+  const drive = g * Math.sin(theta) - muK * g * Math.cos(theta);
+  if (drive <= 0) return minSpeed;
+  const disc = cPlough * cPlough + 4 * cAero * drive;
+  return clamp((-cPlough + Math.sqrt(Math.max(0, disc))) / (2 * cAero), minSpeed, maxSpeed);
+}
+
+/**
  * Analytical "fake player" upstream speed estimator integrating slope gravity, packed-snow
  * friction/drag, aerodynamic drag, and curvature carve scrub over the `upstreamWindowM`
  * leading into `targetS` for any `SkierDef` (Badger 25.5 m/s through Jackalope 42.5 m/s).
@@ -822,17 +843,9 @@ export function estimateApproachSpeedMps(
   const maxSpeed = skierDef.stats.maxSpeed;
   const minSpeed = 10.0;
 
-  const solveEq = (downhillRad: number): number => {
-    const theta = clamp(downhillRad, degToRad(1), degToRad(45));
-    const drive = g * Math.sin(theta) - muK * g * Math.cos(theta);
-    if (drive <= 0) return minSpeed;
-    const disc = cPlough * cPlough + 4 * cAero * drive;
-    return clamp((-cPlough + Math.sqrt(Math.max(0, disc))) / (2 * cAero), minSpeed, maxSpeed);
-  };
-
   segment.sampleSpineFrame(startS, _approachFrameScratch);
   const initDownhill = Math.max(degToRad(1), -_approachFrameScratch.pitchRad);
-  const initEq = solveEq(initDownhill);
+  const initEq = estimateEquilibriumSpeedMps(radToDeg(initDownhill), skierDef);
   let v = clamp(0.65 * initEq + 0.35 * Math.min(maxSpeed, 14.0 + radToDeg(initDownhill) * 0.55), minSpeed, maxSpeed);
 
   const stepM = 2.0;
@@ -881,6 +894,7 @@ function simulateBallisticJumpRangeM(
     rampDef.lipPitchBoostDeg,
   );
   const airBoost = skierDef.perk?.type === 'airBoost' ? skierDef.perk.value : 1.0;
+  const dragScale = skierDef.handling.dragScale;
   const g = SKI_FEEL_TUNING.gravityMps2;
   const dt = 1 / 60;
 
@@ -892,7 +906,7 @@ function simulateBallisticJumpRangeM(
   for (let step = 0; step < 240; step++) {
     vy -= g * dt;
     const spd = Math.hypot(vHoriz, vy);
-    const drag = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * spd) * dt);
+    const drag = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * spd) * dragScale * dt);
     vHoriz *= drag;
     vy *= drag;
     distS += vHoriz * dt;
@@ -912,7 +926,61 @@ function simulateBallisticJumpRangeM(
   return distS;
 }
 
+/**
+ * Checks whether `skierDef` clears a crevasse fissure of width `gapSpanM` off `ski_ramp_steep`
+ * at 92% equilibrium speed on a constant slope of `avgPitchDeg`.
+ */
+export function canSkierClearCrevassePitch(
+  avgPitchDeg: number,
+  skierDef: SkierDef,
+  gapSpanM = 28,
+): boolean {
+  const steepDef = getRampDef('ski_ramp_steep');
+  if (!steepDef) return false;
+  const approachSpeedMps = estimateEquilibriumSpeedMps(avgPitchDeg, skierDef) * 0.92;
+  const slopePitchRad = -degToRad(clamp(avgPitchDeg, 1, 45));
+  const launchPitch = computeRampLaunchPitchRad(
+    approachSpeedMps,
+    slopePitchRad,
+    steepDef.height,
+    steepDef.length,
+    steepDef.lipPitchBoostDeg,
+  );
+  const airBoost = skierDef.perk?.type === 'airBoost' ? skierDef.perk.value : 1.0;
+  const dragScale = skierDef.handling.dragScale;
+  const g = SKI_FEEL_TUNING.gravityMps2;
+  const dt = 1 / 60;
+  const tanSlope = Math.tan(slopePitchRad);
+
+  let vHoriz = approachSpeedMps * Math.cos(launchPitch);
+  let vy = approachSpeedMps * Math.sin(launchPitch) * airBoost;
+  let distS = 0;
+  let y = steepDef.height * Math.cos(slopePitchRad);
+
+  for (let step = 0; step < 300; step++) {
+    vy -= g * dt;
+    const spd = Math.hypot(vHoriz, vy);
+    const drag = Math.exp(-(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * spd) * dragScale * dt);
+    vHoriz *= drag;
+    vy *= drag;
+    distS += vHoriz * dt;
+    y += vy * dt;
+
+    if (step > 6 && y <= distS * tanSlope + 0.15) {
+      return distS >= gapSpanM;
+    }
+  }
+  return distS >= gapSpanM;
+}
+
 export interface JumpReachabilityResult {
+  readonly reachableForTargetBand: boolean;
+  readonly minSkierId: string;
+  readonly maxSkierId: string;
+  readonly minSkierSpeedMps: number;
+  readonly maxSkierSpeedMps: number;
+  readonly minSkierRangeM: number;
+  readonly maxSkierRangeM: number;
   readonly reachableForAllSkiers: boolean;
   readonly badgerSpeedMps: number;
   readonly jackalopeSpeedMps: number;
@@ -923,22 +991,27 @@ export interface JumpReachabilityResult {
 }
 
 /**
- * Validates kicker & crevasse jump reachability across the full selectable skier speed spectrum
- * (`Badger` 25.5 m/s through `Jackalope` 42.5 m/s) without ever locking skier selection.
+ * Validates kicker & crevasse jump reachability across the target courier envelope
+ * (`envelope.minSkier` clears the gap; `envelope.maxSkier` sets landing runout clearance).
+ * Defaults to `Badger..Jackalope` for Endless Slopes and backward compatibility.
  */
 export function validateJumpReachability(
   segment: Pick<PacingSegmentLike, 'length' | 'sampleSpineFrame'>,
   takeoffS: number,
   gapSpanM: number,
   rampId = 'ski_ramp_standard',
+  envelope: CourierReachabilityEnvelope = DEFAULT_COURIER_REACHABILITY_ENVELOPE,
 ): JumpReachabilityResult {
-  const badgerEst = estimateApproachSpeedMps(segment, takeoffS, SKIER_BADGER);
-  const jackalopeEst = estimateApproachSpeedMps(segment, takeoffS, SKIER_JACKALOPE);
+  const minSkier = envelope.minSkier;
+  const maxSkier = envelope.maxSkier;
+  const sameSkier = minSkier.id === maxSkier.id;
+  const minEst = estimateApproachSpeedMps(segment, takeoffS, minSkier);
+  const maxEst = sameSkier ? minEst : estimateApproachSpeedMps(segment, takeoffS, maxSkier);
 
   const candidates = [rampId, 'ski_ramp_standard', 'ski_ramp_gentle', 'ski_ramp_steep'];
   let bestRampId = rampId;
-  let bestBadgerRange = 0;
-  let bestJackalopeRange = 0;
+  let bestMinRange = 0;
+  let bestMaxRange = 0;
   let bestClearance = 30;
   let bestReachable = false;
 
@@ -949,23 +1022,19 @@ export function validateJumpReachability(
     const def = getRampDef(cid);
     if (!def) continue;
 
-    const bRange = simulateBallisticJumpRangeM(segment, takeoffS, badgerEst.speedMps, SKIER_BADGER, def);
-    const jRange = simulateBallisticJumpRangeM(
-      segment,
-      takeoffS,
-      jackalopeEst.speedMps,
-      SKIER_JACKALOPE,
-      def,
-    );
-    const reqClear = Math.max(def.landingClearanceM ?? 28, Math.ceil(Math.min(jRange + 6, 48)));
-    const clearsGap = gapSpanM <= 0 ? bRange >= 8.0 : bRange >= gapSpanM + 1.5;
+    const minRange = simulateBallisticJumpRangeM(segment, takeoffS, minEst.speedMps, minSkier, def);
+    const maxRange = sameSkier
+      ? minRange
+      : simulateBallisticJumpRangeM(segment, takeoffS, maxEst.speedMps, maxSkier, def);
+    const reqClear = Math.max(def.landingClearanceM ?? 28, Math.ceil(Math.min(maxRange + 6, 48)));
+    const clearsGap = gapSpanM <= 0 ? minRange >= 8.0 : minRange >= gapSpanM + 1.5;
     const fitsRunout = takeoffS + reqClear <= maxLandingEndS;
     const ok = clearsGap && fitsRunout;
 
     if (i === 0 || (ok && !bestReachable)) {
       bestRampId = cid;
-      bestBadgerRange = bRange;
-      bestJackalopeRange = jRange;
+      bestMinRange = minRange;
+      bestMaxRange = maxRange;
       bestClearance = reqClear;
       bestReachable = ok;
       if (ok) break;
@@ -973,11 +1042,18 @@ export function validateJumpReachability(
   }
 
   return {
+    reachableForTargetBand: bestReachable,
+    minSkierId: minSkier.id,
+    maxSkierId: maxSkier.id,
+    minSkierSpeedMps: minEst.speedMps,
+    maxSkierSpeedMps: maxEst.speedMps,
+    minSkierRangeM: bestMinRange,
+    maxSkierRangeM: bestMaxRange,
     reachableForAllSkiers: bestReachable,
-    badgerSpeedMps: badgerEst.speedMps,
-    jackalopeSpeedMps: jackalopeEst.speedMps,
-    badgerRangeM: bestBadgerRange,
-    jackalopeRangeM: bestJackalopeRange,
+    badgerSpeedMps: minEst.speedMps,
+    jackalopeSpeedMps: maxEst.speedMps,
+    badgerRangeM: bestMinRange,
+    jackalopeRangeM: bestMaxRange,
     requiredClearanceM: bestClearance,
     recommendedRampId: bestRampId,
   };
@@ -1021,6 +1097,7 @@ export function planSegmentMicroSetpieces(
   blockedWindows: readonly BlockedSpanLike[],
   preferredKind: MicroSetpieceKind | null,
   rng: SeededRng,
+  envelope: CourierReachabilityEnvelope = DEFAULT_COURIER_REACHABILITY_ENVELOPE,
 ): PlannedMicroSetpiece[] {
   const minS = segment.fork.isForkChild ? 44 : 42;
   const maxS = segment.fork.hasFork
@@ -1029,6 +1106,9 @@ export function planSegmentMicroSetpieces(
 
   if (maxS - minS < 75) return [];
 
+  const minSkier = envelope.minSkier;
+  const maxSkier = envelope.maxSkier;
+  const sameSkier = minSkier.id === maxSkier.id;
   const planned: PlannedMicroSetpiece[] = [];
   const usedSpans: BlockedSpanLike[] = [...blockedWindows];
   const frame = _approachFrameScratch;
@@ -1043,7 +1123,13 @@ export function planSegmentMicroSetpieces(
         const endS = clamp(s1 + 44, startS + 68, maxS);
         if (endS - startS < 60) return null;
         const gapSpanM = Math.max(12, s1 - s0 - 4);
-        const reach = validateJumpReachability(segment, Math.max(minS, s0 - 6), gapSpanM, 'ski_ramp_steep');
+        const reach = validateJumpReachability(
+          segment,
+          Math.max(minS, s0 - 6),
+          gapSpanM,
+          'ski_ramp_steep',
+          envelope,
+        );
         return {
           kind,
           startS,
@@ -1052,8 +1138,8 @@ export function planSegmentMicroSetpieces(
           directionSign: segment.spine.featureOffsetX >= 0 ? 1 : -1,
           recommendedRampId: reach.recommendedRampId,
           requiredLandingClearanceM: reach.requiredClearanceM,
-          badgerSpeedMps: reach.badgerSpeedMps,
-          jackalopeSpeedMps: reach.jackalopeSpeedMps,
+          badgerSpeedMps: reach.minSkierSpeedMps,
+          jackalopeSpeedMps: reach.maxSkierSpeedMps,
         };
       }
       // Fallback when explicitly requested on non-crevasse beat: anchor on steepest straightaway sprint
@@ -1072,8 +1158,8 @@ export function planSegmentMicroSetpieces(
         }
       }
       if (bestS < 0) return null;
-      const bEst = estimateApproachSpeedMps(segment, bestS, SKIER_BADGER);
-      const jEst = estimateApproachSpeedMps(segment, bestS, SKIER_JACKALOPE);
+      const bEst = estimateApproachSpeedMps(segment, bestS, minSkier);
+      const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, bestS, maxSkier);
       return {
         kind,
         startS: bestS - 38,
@@ -1108,8 +1194,8 @@ export function planSegmentMicroSetpieces(
         }
       }
       if (bestApexS < 0) return null;
-      const bEst = estimateApproachSpeedMps(segment, bestApexS, SKIER_BADGER);
-      const jEst = estimateApproachSpeedMps(segment, bestApexS, SKIER_JACKALOPE);
+      const bEst = estimateApproachSpeedMps(segment, bestApexS, minSkier);
+      const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, bestApexS, maxSkier);
       return {
         kind,
         startS: bestApexS - 38,
@@ -1140,11 +1226,11 @@ export function planSegmentMicroSetpieces(
         if (Math.abs(frame.curvature) > 0.0115) continue;
         segment.sampleSpineFrame(Math.min(maxS, s + 28), frame);
         if (Math.abs(frame.curvature) > 0.0115) continue;
-        const reach = validateJumpReachability(segment, s, 0, 'ski_ramp_standard');
-        if (!reach.reachableForAllSkiers) continue;
+        const reach = validateJumpReachability(segment, s, 0, 'ski_ramp_standard', envelope);
+        if (!reach.reachableForTargetBand) continue;
         if (s + reach.requiredClearanceM > maxS) continue;
-        // Prefer smooth downhill straightaways / mild rolls where both Badger & Jackalope get crisp air
-        const score = reach.badgerRangeM - takeoffAbsK * 400;
+        // Prefer smooth downhill straightaways / mild rolls where target band couriers get crisp air
+        const score = reach.minSkierRangeM - takeoffAbsK * 400;
         if (score > bestScore) {
           bestScore = score;
           bestS = s;
@@ -1160,8 +1246,8 @@ export function planSegmentMicroSetpieces(
         directionSign: segment.sampleSafeX(bestS) >= 0 ? 1 : -1,
         recommendedRampId: bestReach.recommendedRampId,
         requiredLandingClearanceM: bestReach.requiredClearanceM,
-        badgerSpeedMps: bestReach.badgerSpeedMps,
-        jackalopeSpeedMps: bestReach.jackalopeSpeedMps,
+        badgerSpeedMps: bestReach.minSkierSpeedMps,
+        jackalopeSpeedMps: bestReach.maxSkierSpeedMps,
       };
     }
 
@@ -1174,8 +1260,8 @@ export function planSegmentMicroSetpieces(
         if (overlapsAnySpan(startS, delivS - 12, usedSpans, 4)) continue;
         segment.sampleSpineFrame(delivS - 28, frame);
         if (frame.halfWidth < 10.0) continue;
-        const bEst = estimateApproachSpeedMps(segment, delivS - 28, SKIER_BADGER);
-        const jEst = estimateApproachSpeedMps(segment, delivS - 28, SKIER_JACKALOPE);
+        const bEst = estimateApproachSpeedMps(segment, delivS - 28, minSkier);
+        const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, delivS - 28, maxSkier);
         return {
           kind,
           startS,
@@ -1207,8 +1293,8 @@ export function planSegmentMicroSetpieces(
     }
     if (bestStart < 0) return null;
     const anchorS = bestStart + 46;
-    const bEst = estimateApproachSpeedMps(segment, anchorS, SKIER_BADGER);
-    const jEst = estimateApproachSpeedMps(segment, anchorS, SKIER_JACKALOPE);
+    const bEst = estimateApproachSpeedMps(segment, anchorS, minSkier);
+    const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, anchorS, maxSkier);
     return {
       kind,
       startS: bestStart,

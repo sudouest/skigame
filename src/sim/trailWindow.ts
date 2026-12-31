@@ -18,6 +18,7 @@ import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_STAGE_LENGTH_M,
   LEVEL_ENTRY_LENGTH_M,
+  resolveBandCourierEnvelope,
   resolveLevelEntryHalfWidthM,
   type GoalGateChoice,
 } from '../content/campaignLevels';
@@ -74,6 +75,7 @@ import {
 import {
   applyTier1CooldownWeights,
   assignForkContracts,
+  canSkierClearCrevassePitch,
   resolveChapterBeatForDepth,
   resolvePacingFlags,
   type PacingExperimentFlags,
@@ -2562,6 +2564,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       parentHistory,
       chapterBeat,
       effectivePitchScale,
+      branchTree?.recommendedSkierId,
     );
 
     return {
@@ -2632,6 +2635,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     parentTier1History?: readonly MacroFeatureKind[],
     chapterBeat?: ChapterBeatSpec | null,
     effectivePitchScale = 1.0,
+    recommendedSkierId?: string | null,
   ): StageRolledTerrainFeature | null {
     if (this.terrainExperiment !== null || isGoalStage || isLevelEntry) {
       return null;
@@ -2640,11 +2644,12 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     if (!spec) {
       return null;
     }
-    // Gentle slopes (< 19 deg effective avg pitch, e.g. L1-L4 sunny-blue) cannot give Badger
-    // enough approach speed to clear a 28 m jump fissure — always bridge crevasses there.
+    // Bridge crevasses whenever the chapter band's minimum courier (or Badger in Endless)
+    // cannot clear a 28 m fissure at the segment's effective average slope pitch.
     const effectiveAvgPitchDeg =
       0.5 * (stage.terrain.pitchDeg[0] + stage.terrain.pitchDeg[1]) * effectivePitchScale;
-    const allowCrevasseJump = effectiveAvgPitchDeg >= 19.0;
+    const targetMinSkier = resolveBandCourierEnvelope(recommendedSkierId).minSkier;
+    const allowCrevasseJump = canSkierClearCrevassePitch(effectiveAvgPitchDeg, targetMinSkier);
 
     // Tier 3 (additive, orthogonal): banked outer-edge curve berms on isolated sub-RNG
     const bermChance = sanitizeUnitProbability(spec.bankedBermChance);
@@ -2829,6 +2834,14 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       return spine;
     }
 
+    const fallbackPitchScale =
+      !(cfg.isGoalStage ?? false) && cfg.branchCampaignTree
+        ? cfg.branchCampaignTree.modifiers.pitchScale
+        : computeProgressivePitchScale(
+            cfg.startDistanceM ?? 0,
+            cfg.branchProgressiveDifficulty ?? cfg.progressiveDifficulty ?? false,
+            this.difficultyTuning,
+          );
     const fallbackFeature = this.rollStageTerrainFeature(
       cfg.stage,
       cfg.seed,
@@ -2842,6 +2855,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
       true,
       cfg.parentTier1History,
       cfg.chapterBeat,
+      fallbackPitchScale,
+      cfg.branchCampaignTree?.recommendedSkierId,
     );
     return new TrailSpine({
       ...cfg,

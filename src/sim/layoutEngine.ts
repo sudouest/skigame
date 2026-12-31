@@ -5,8 +5,11 @@ import {
   computeGateHalfSpanM,
   GATE_UPRIGHT_COLLIDER_SPECS,
 } from '../content/cameraClearance';
-import { GOAL_FINISH_ARCH_S, type LevelDifficultyModifiers } from '../content/campaignLevels';
-import { SKIER_FOX } from '../content/characters';
+import {
+  GOAL_FINISH_ARCH_S,
+  resolveBandCourierEnvelope,
+  type LevelDifficultyModifiers,
+} from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
 import { getDeliveryZoneDef } from '../content/deliveryZones';
 import {
@@ -746,6 +749,9 @@ export class LayoutEngine {
       };
     }
 
+    const courierEnvelope = resolveBandCourierEnvelope(
+      segment.branchCampaignTree?.recommendedSkierId,
+    );
     const minContentS = segment.fork.isForkChild ? 20 : 22;
     const maxHazardS = segment.fork.hasFork
       ? segment.fork.obstacleFreeStartS - 2
@@ -889,6 +895,7 @@ export class LayoutEngine {
             Math.max(12, s0 - 6),
             Math.max(12, s1 - s0 - 4),
             'ski_ramp_steep',
+            courierEnvelope,
           );
           jumpLandingEndS = Math.max(jumpLandingEndS, s0 + reach.requiredClearanceM);
         }
@@ -1038,7 +1045,7 @@ export class LayoutEngine {
     // 1b. Precompute initial B2 4-State Tension Envelope before setpieces & hazards
     let tensionEnvelope: SegmentTensionEnvelope | null = null;
     const directorApproachSpeedMps = pacing.director
-      ? estimateApproachSpeedMps(segment, segment.length * 0.5, SKIER_FOX).speedMps
+      ? estimateApproachSpeedMps(segment, segment.length * 0.5, courierEnvelope.minSkier).speedMps
       : 24.0;
     if (pacing.director) {
       tensionEnvelope = buildSegmentTensionEnvelope({
@@ -1066,6 +1073,7 @@ export class LayoutEngine {
         this.deliveryBlockedWindows,
         preferredSetpiece,
         setpieceRng,
+        courierEnvelope,
       );
       segment.appliedSetpieces = plannedSetpieces;
       const baseTierShift = composedBudget ? composedBudget.presentTierShift : 0;
@@ -1145,8 +1153,8 @@ export class LayoutEngine {
         const s = clamp(slotS + segRng.nextRange(-10, 10), minContentS + 10, maxHazardS - 30);
         let clearAfterM = rampDef.landingClearanceM ?? 28;
         if (pacing.setpieces) {
-          const reach = validateJumpReachability(segment, s, 0, rampDef.id);
-          if (!reach.reachableForAllSkiers) continue;
+          const reach = validateJumpReachability(segment, s, 0, rampDef.id, courierEnvelope);
+          if (!reach.reachableForTargetBand) continue;
           rampDef = getRampDef(reach.recommendedRampId) ?? rampDef;
           clearAfterM = Math.max(clearAfterM, reach.requiredClearanceM);
         }

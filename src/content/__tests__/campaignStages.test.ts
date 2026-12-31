@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { CAMPAIGN_LEVELS } from '../campaignLevels';
-import { OFF_PISTE_THEMES } from '../offPisteThemes';
+import {
+  CAMPAIGN_LEVELS,
+  DEFAULT_COURIER_REACHABILITY_ENVELOPE,
+  resolveBandCourierEnvelope,
+} from '../campaignLevels';
+import {
+  SKIER_BADGER,
+  SKIER_FOX,
+  SKIER_GNOME,
+  SKIER_JACKALOPE,
+} from '../characters';
+import { CHAPTER_THEMES, OFF_PISTE_THEMES } from '../offPisteThemes';
 import {
   BASE_STAGES,
   CAMPAIGN_STAGES,
@@ -325,5 +335,91 @@ describe('campaignStages & single-level deriveStage architecture', () => {
     }
 
     expect(actualPinchedIds.sort()).toEqual(expectedPinchedIds);
+  });
+
+  it('binds CampaignLevelDef.theme, layers open palette/weather dials, and preserves ref identity when omitted', () => {
+    expect(CHAPTER_THEMES).toBe(OFF_PISTE_THEMES);
+    expect(CHAPTER_THEMES).toHaveLength(12);
+
+    for (let i = 0; i < CAMPAIGN_LEVELS.length; i++) {
+      const level = CAMPAIGN_LEVELS[i]!;
+      expect(level.theme, level.id).toBe(OFF_PISTE_THEMES[i]!);
+      for (const sid of level.allowedStageIds) {
+        const st = getStageDef(sid)!;
+        expect(st.landscape, sid).toEqual(level.theme.landscape);
+        expect(st.layout.scenery, sid).toEqual(level.theme.scenery);
+      }
+    }
+
+    const base = STAGE_POWDER_BOWL;
+    const themeWithDials = {
+      ...OFF_PISTE_THEMES[0]!,
+      palette: { cliffColor: '#111111', skyTop: '#223344' },
+      weather: { windLateral: 6.5, fogMinDist: 150 },
+    };
+
+    const themed = deriveStage(base, {
+      id: 'themed-dials-test',
+      name: 'Themed Dials',
+      shortName: 'Themed',
+      chapterTheme: themeWithDials,
+      forkTargets: ['powder-bowl', 'sunny-blue'],
+    });
+    expect(themed.palette.cliffColor).toBe('#111111');
+    expect(themed.palette.skyTop).toBe('#223344');
+    expect(themed.palette.snowColor).toBe(base.palette.snowColor);
+    expect(themed.weather.windLateral).toBe(6.5);
+    expect(themed.weather.fogMinDist).toBe(150);
+    expect(themed.weather.snowParticleCount).toBe(base.weather.snowParticleCount);
+
+    const specOverridesTheme = deriveStage(base, {
+      id: 'themed-override-test',
+      name: 'Themed Override',
+      shortName: 'Override',
+      chapterTheme: themeWithDials,
+      palette: { skyTop: '#abcdef' },
+      weather: { windLateral: 9.0 },
+      forkTargets: ['powder-bowl', 'sunny-blue'],
+    });
+    expect(specOverridesTheme.palette.cliffColor).toBe('#111111');
+    expect(specOverridesTheme.palette.skyTop).toBe('#abcdef');
+    expect(specOverridesTheme.weather.windLateral).toBe(9.0);
+    expect(specOverridesTheme.weather.fogMinDist).toBe(150);
+
+    const untouched = deriveStage(base, {
+      id: 'untouched-dials-test',
+      name: 'Untouched Dials',
+      shortName: 'Untouched',
+      chapterTheme: OFF_PISTE_THEMES[0]!,
+      forkTargets: ['powder-bowl', 'sunny-blue'],
+    });
+    expect(untouched.palette).toBe(base.palette);
+    expect(untouched.weather).toBe(base.weather);
+  });
+
+  it('caches band-calibrated courier reachability envelopes with Jackalope runout ceiling', () => {
+    const endlessEnv = resolveBandCourierEnvelope(undefined);
+    expect(endlessEnv).toBe(DEFAULT_COURIER_REACHABILITY_ENVELOPE);
+    expect(endlessEnv.minSkier).toBe(SKIER_BADGER);
+    expect(endlessEnv.maxSkier).toBe(SKIER_JACKALOPE);
+
+    const badgerEnv = resolveBandCourierEnvelope('skier_badger');
+    const gnomeEnv = resolveBandCourierEnvelope('skier_gnome');
+    const foxEnv = resolveBandCourierEnvelope('skier_fox');
+    const jackEnv = resolveBandCourierEnvelope('skier_jackalope');
+
+    expect(badgerEnv).toBe(DEFAULT_COURIER_REACHABILITY_ENVELOPE);
+    expect(gnomeEnv.minSkier).toBe(SKIER_GNOME);
+    expect(gnomeEnv.maxSkier).toBe(SKIER_JACKALOPE);
+    expect(foxEnv.minSkier).toBe(SKIER_FOX);
+    expect(foxEnv.maxSkier).toBe(SKIER_JACKALOPE);
+    expect(jackEnv.minSkier).toBe(SKIER_JACKALOPE);
+    expect(jackEnv.maxSkier).toBe(SKIER_JACKALOPE);
+
+    // Cached reference stability (zero per-call allocations)
+    expect(resolveBandCourierEnvelope('skier_gnome')).toBe(gnomeEnv);
+    expect(resolveBandCourierEnvelope('skier_fox')).toBe(foxEnv);
+    expect(resolveBandCourierEnvelope('skier_jackalope')).toBe(jackEnv);
+    expect(resolveBandCourierEnvelope('unknown_skier')).toBe(DEFAULT_COURIER_REACHABILITY_ENVELOPE);
   });
 });

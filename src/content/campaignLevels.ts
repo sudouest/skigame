@@ -1,8 +1,25 @@
 import { clamp, degToRad } from '../core/math';
+import { getSkierDef, SKIER_BADGER, SKIER_JACKALOPE } from './characters';
+import {
+  OFF_PISTE_THEME_ALPINE_SPIRE,
+  OFF_PISTE_THEME_BOULDER_GORGE,
+  OFF_PISTE_THEME_CEDAR_RIDGE,
+  OFF_PISTE_THEME_FROSTBITE_RIM,
+  OFF_PISTE_THEME_GLACIER_CHUTE,
+  OFF_PISTE_THEME_GRANITE_SWITCHBACK,
+  OFF_PISTE_THEME_MORNING_MEADOW,
+  OFF_PISTE_THEME_PINECREST_CATHEDRAL,
+  OFF_PISTE_THEME_RAZORBACK_PASS,
+  OFF_PISTE_THEME_SUNLIT_TERRACES,
+  OFF_PISTE_THEME_SUNSET_SUMMIT,
+  OFF_PISTE_THEME_WHITEOUT_WALL,
+} from './offPisteThemes';
 import {
   DEFAULT_PACING_EXPERIMENT_MODE,
   type ChapterBeatSpec,
+  type ChapterThemeDef,
   type PacingExperimentMode,
+  type SkierDef,
 } from './types';
 
 export type CampaignBand = 'badger' | 'gnome' | 'fox' | 'jackalope';
@@ -69,11 +86,54 @@ export interface LevelDifficultyModifiers {
   readonly creaturesEnabled: boolean;
 }
 
+export interface CourierReachabilityEnvelope {
+  readonly minSkier: SkierDef;
+  readonly maxSkier: SkierDef;
+}
+
+export const DEFAULT_COURIER_REACHABILITY_ENVELOPE: CourierReachabilityEnvelope = {
+  minSkier: SKIER_BADGER,
+  maxSkier: SKIER_JACKALOPE,
+};
+
+const COURIER_ENVELOPE_CACHE = new Map<string, CourierReachabilityEnvelope>([
+  [SKIER_BADGER.id, DEFAULT_COURIER_REACHABILITY_ENVELOPE],
+]);
+
+/**
+ * Resolves the cached reachability courier envelope for a campaign band (or Endless default).
+ * `minSkier` matches the chapter's recommended courier (floor for jump/crevasse eligibility),
+ * while `maxSkier` stays anchored at least as fast as Jackalope for landing runout clearance.
+ */
+export function resolveBandCourierEnvelope(
+  recommendedSkierId?: string | null,
+): CourierReachabilityEnvelope {
+  if (!recommendedSkierId) {
+    return DEFAULT_COURIER_REACHABILITY_ENVELOPE;
+  }
+  const cached = COURIER_ENVELOPE_CACHE.get(recommendedSkierId);
+  if (cached) {
+    return cached;
+  }
+  const minSkier = getSkierDef(recommendedSkierId) ?? SKIER_BADGER;
+  const existing = COURIER_ENVELOPE_CACHE.get(minSkier.id);
+  if (existing) {
+    COURIER_ENVELOPE_CACHE.set(recommendedSkierId, existing);
+    return existing;
+  }
+  const maxSkier =
+    minSkier.stats.maxSpeed > SKIER_JACKALOPE.stats.maxSpeed ? minSkier : SKIER_JACKALOPE;
+  const envelope: CourierReachabilityEnvelope = { minSkier, maxSkier };
+  COURIER_ENVELOPE_CACHE.set(minSkier.id, envelope);
+  return envelope;
+}
+
 export interface CampaignLevelDef {
   readonly levelNumber: number;
   readonly id: string;
   readonly name: string;
   readonly band: CampaignBand;
+  readonly theme: ChapterThemeDef;
   readonly recommendedSkierId: string;
   /** Number of playable trail segments traversed before reaching the Goal Stage. */
   readonly treeDepth: number;
@@ -370,6 +430,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-1',
     name: 'Morning Meadow',
     band: 'badger',
+    theme: OFF_PISTE_THEME_MORNING_MEADOW,
     recommendedSkierId: 'skier_badger',
     treeDepth: 7,
     entryHalfWidthM: 21,
@@ -441,6 +502,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-2',
     name: 'Pinecrest Trail',
     band: 'badger',
+    theme: OFF_PISTE_THEME_PINECREST_CATHEDRAL,
     recommendedSkierId: 'skier_badger',
     treeDepth: 8,
     entryHalfWidthM: 10,
@@ -460,6 +522,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-3',
     name: 'Sunlit Valley',
     band: 'badger',
+    theme: OFF_PISTE_THEME_SUNLIT_TERRACES,
     recommendedSkierId: 'skier_badger',
     treeDepth: 9,
     entryHalfWidthM: 10,
@@ -480,6 +543,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-4',
     name: 'Cedar Ridge',
     band: 'gnome',
+    theme: OFF_PISTE_THEME_CEDAR_RIDGE,
     recommendedSkierId: 'skier_gnome',
     treeDepth: 9,
     entryHalfWidthM: 17,
@@ -499,6 +563,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-5',
     name: 'Granite Switchback',
     band: 'gnome',
+    theme: OFF_PISTE_THEME_GRANITE_SWITCHBACK,
     recommendedSkierId: 'skier_gnome',
     treeDepth: 10,
     entryHalfWidthM: 13.5,
@@ -518,6 +583,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-6',
     name: 'Gorge Descent',
     band: 'gnome',
+    theme: OFF_PISTE_THEME_BOULDER_GORGE,
     recommendedSkierId: 'skier_gnome',
     treeDepth: 11,
     entryHalfWidthM: 10.5,
@@ -590,6 +656,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-7',
     name: 'Alpine Spire',
     band: 'fox',
+    theme: OFF_PISTE_THEME_ALPINE_SPIRE,
     recommendedSkierId: 'skier_fox',
     treeDepth: 11,
     entryHalfWidthM: 16.5,
@@ -609,6 +676,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-8',
     name: 'Glacier Chute',
     band: 'fox',
+    theme: OFF_PISTE_THEME_GLACIER_CHUTE,
     recommendedSkierId: 'skier_fox',
     treeDepth: 12,
     entryHalfWidthM: 10,
@@ -628,6 +696,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-9',
     name: 'Frostbite Run',
     band: 'fox',
+    theme: OFF_PISTE_THEME_FROSTBITE_RIM,
     recommendedSkierId: 'skier_fox',
     treeDepth: 13,
     entryHalfWidthM: 10,
@@ -648,6 +717,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-10',
     name: 'Razorback Pass',
     band: 'jackalope',
+    theme: OFF_PISTE_THEME_RAZORBACK_PASS,
     recommendedSkierId: 'skier_jackalope',
     treeDepth: 13,
     entryHalfWidthM: 10,
@@ -667,6 +737,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-11',
     name: 'Whiteout Wall',
     band: 'jackalope',
+    theme: OFF_PISTE_THEME_WHITEOUT_WALL,
     recommendedSkierId: 'skier_jackalope',
     treeDepth: 14,
     entryHalfWidthM: 17,
@@ -686,6 +757,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     id: 'level-12',
     name: 'Sunset Summit',
     band: 'jackalope',
+    theme: OFF_PISTE_THEME_SUNSET_SUMMIT,
     recommendedSkierId: 'skier_jackalope',
     treeDepth: 15,
     entryHalfWidthM: 15,
