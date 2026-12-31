@@ -863,32 +863,38 @@ export class CameraRig {
       decks,
     );
     this.gateDuckM = initGateDuck;
-    targetPosY = applyHardGateCeiling(
+    const activeInitGateClearY = applyHardGateCeiling(
       targetPosX,
-      targetPosY - initGateDuck,
+      Number.POSITIVE_INFINITY,
       targetPosZ,
       trailWindow,
       decks,
     );
+    targetPosY = Math.min(targetPosY - initGateDuck, activeInitGateClearY);
 
-    if (surfaceQuery) {
-      targetPosY = Math.max(targetPosY, targetGroundY + 2.6);
+    const minInitCamY = surfaceQuery ? targetGroundY + 2.6 : Number.NEGATIVE_INFINITY;
+    if (targetPosY < minInitCamY) {
+      targetPosY = minInitCamY;
     }
-    targetPosY = Math.max(
-      targetPosY,
-      computeEffectiveMinFrontFaceY(
-        anchorSkierY,
-        baseGroundY,
-        targetPosX - skier.posX,
-        targetPosZ - skier.posZ,
-        skier,
-        surface,
-        skierOnDeck,
-        baseNx,
-        baseNy,
-        baseNz,
-      ),
+    const initMinFrontFaceY = computeEffectiveMinFrontFaceY(
+      anchorSkierY,
+      baseGroundY,
+      targetPosX - skier.posX,
+      targetPosZ - skier.posZ,
+      skier,
+      surface,
+      skierOnDeck,
+      baseNx,
+      baseNy,
+      baseNz,
     );
+    let effInitMinFrontFaceY = initMinFrontFaceY;
+    if (Number.isFinite(activeInitGateClearY)) {
+      const signGuardY =
+        activeInitGateClearY + Math.max(0, GATE_CLEARANCE_SPECS.cameraClearanceMarginM - 0.15);
+      effInitMinFrontFaceY = Math.max(minInitCamY, Math.min(initMinFrontFaceY, signGuardY));
+    }
+    targetPosY = Math.max(targetPosY, effInitMinFrontFaceY);
 
     if (structures && structures.count > 0) {
       _camPushScratch.x = targetPosX;
@@ -1272,15 +1278,18 @@ export class CameraRig {
     this.currCamera.posZ = damp(this.currCamera.posZ, desiredPosZ, posLambda, dt);
 
     const gateCeilingWeight = 1 - smoothstep(0.0, 0.35, this.airliftCamBlend);
-    if (gateCeilingWeight > 1e-3) {
-      const hardGateY = applyHardGateCeiling(
-        this.currCamera.posX,
-        this.currCamera.posY,
-        this.currCamera.posZ,
-        trailWindow,
-        decks,
-      );
-      this.currCamera.posY = lerp(this.currCamera.posY, hardGateY, gateCeilingWeight);
+    const activeGateClearY =
+      gateCeilingWeight > 1e-3
+        ? applyHardGateCeiling(
+            this.currCamera.posX,
+            Number.POSITIVE_INFINITY,
+            this.currCamera.posZ,
+            trailWindow,
+            decks,
+          )
+        : Number.POSITIVE_INFINITY;
+    if (gateCeilingWeight > 1e-3 && activeGateClearY < this.currCamera.posY) {
+      this.currCamera.posY = lerp(this.currCamera.posY, activeGateClearY, gateCeilingWeight);
     }
 
     const actualCamGroundY = this.evaluateEffectiveGroundY(
@@ -1307,8 +1316,15 @@ export class CameraRig {
       baseNy,
       baseNz,
     );
-    if (this.currCamera.posY < minFrontFaceY) {
-      this.currCamera.posY = minFrontFaceY;
+    let effMinFrontFaceY = minFrontFaceY;
+    if (gateCeilingWeight > 1e-3 && Number.isFinite(activeGateClearY)) {
+      const signGuardY =
+        activeGateClearY + Math.max(0, GATE_CLEARANCE_SPECS.cameraClearanceMarginM - 0.15);
+      const cappedFrontFaceY = Math.max(minCamY, Math.min(minFrontFaceY, signGuardY));
+      effMinFrontFaceY = lerp(minFrontFaceY, cappedFrontFaceY, gateCeilingWeight);
+    }
+    if (this.currCamera.posY < effMinFrontFaceY) {
+      this.currCamera.posY = effMinFrontFaceY;
     }
 
     if (structures && structures.count > 0) {

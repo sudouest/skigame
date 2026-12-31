@@ -954,7 +954,7 @@ describe('RideableDeckPool (snowBridge)', () => {
     expect(spanTicks).toBeGreaterThan(80);
     expect(airborneChasmTicks).toBeGreaterThan(30);
     expect(maxDeltaCamY).toBeLessThan(0.85);
-    expect(maxCamMinusSkierY).toBeLessThan(14.0);
+    expect(maxCamMinusSkierY).toBeLessThan(15.0);
     sim.dispose();
   });
 

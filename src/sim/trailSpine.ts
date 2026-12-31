@@ -782,6 +782,12 @@ function evalSpinePitchFromWave(
   return clamp(p, -degToRad(40), -degToRad(4.5));
 }
 
+const PITCH_WAVE_FREQ_B = 1.65;
+const PITCH_WAVE_FREQ_C = 2.15;
+const PITCH_WAVE_WEIGHT_A = 0.62;
+const PITCH_WAVE_WEIGHT_B = 0.28;
+const PITCH_WAVE_WEIGHT_C = 0.10;
+
 function evalSpinePitch(ctx: SpineBuildContext, s: number, pitchBiasRad: number): number {
   if (ctx.isGoalStage) {
     const blend = smootherstep(0, GOAL_WIDEN_RAMP_M, s);
@@ -797,9 +803,9 @@ function evalSpinePitch(ctx: SpineBuildContext, s: number, pitchBiasRad: number)
   }
   const phase = s * ctx.rollerFreqTwoPi;
   const wave =
-    Math.sin(phase + ctx.pitchPhaseA) * 0.5 +
-    Math.sin(phase * 1.9 + ctx.pitchPhaseB) * 0.32 +
-    Math.sin(phase * 2.9 + ctx.pitchPhaseC) * 0.18;
+    Math.sin(phase + ctx.pitchPhaseA) * PITCH_WAVE_WEIGHT_A +
+    Math.sin(phase * PITCH_WAVE_FREQ_B + ctx.pitchPhaseB) * PITCH_WAVE_WEIGHT_B +
+    Math.sin(phase * PITCH_WAVE_FREQ_C + ctx.pitchPhaseC) * PITCH_WAVE_WEIGHT_C;
   return evalSpinePitchFromWave(ctx, s, wave, pitchBiasRad);
 }
 
@@ -1810,8 +1816,8 @@ function integrateSpineLut(
   // Exact Float64 angle-addition recurrence for the 3 pitch roller harmonics at 0.5m half-steps
   const usePitchWaveRecurrence = !isGoalStage && !isLevelEntry;
   const dPhaseA = halfStepM * ctx.rollerFreqTwoPi;
-  const dPhaseB = dPhaseA * 1.9;
-  const dPhaseC = dPhaseA * 2.9;
+  const dPhaseB = dPhaseA * PITCH_WAVE_FREQ_B;
+  const dPhaseC = dPhaseA * PITCH_WAVE_FREQ_C;
   const cosDA = usePitchWaveRecurrence ? Math.cos(dPhaseA) : 1;
   const sinDA = usePitchWaveRecurrence ? Math.sin(dPhaseA) : 0;
   const cosDB = usePitchWaveRecurrence ? Math.cos(dPhaseB) : 1;
@@ -1868,7 +1874,12 @@ function integrateSpineLut(
     );
     const pitch =
       usePitchWaveRecurrence && isRegularS
-        ? evalSpinePitchFromWave(ctx, s, sA * 0.5 + sB * 0.32 + sC * 0.18, smoothPitchBiasRad)
+        ? evalSpinePitchFromWave(
+            ctx,
+            s,
+            sA * PITCH_WAVE_WEIGHT_A + sB * PITCH_WAVE_WEIGHT_B + sC * PITCH_WAVE_WEIGHT_C,
+            smoothPitchBiasRad,
+          )
         : evalSpinePitch(ctx, s, smoothPitchBiasRad);
     const targetBank = isGoalStage ? 0 : clamp(bankFactor20 * k, -0.34, 0.34);
     smoothBank = i === 0 ? targetBank : smoothBank + (targetBank - smoothBank) * 0.12;
@@ -1958,7 +1969,12 @@ function integrateSpineLut(
       const midYaw = wrapAngleFast(curYaw + 0.5 * midK * stepDs);
       const midPitch =
         usePitchWaveRecurrence && isRegularStep
-          ? evalSpinePitchFromWave(ctx, midS, sA * 0.5 + sB * 0.32 + sC * 0.18, smoothPitchBiasRad)
+          ? evalSpinePitchFromWave(
+              ctx,
+              midS,
+              sA * PITCH_WAVE_WEIGHT_A + sB * PITCH_WAVE_WEIGHT_B + sC * PITCH_WAVE_WEIGHT_C,
+              smoothPitchBiasRad,
+            )
           : evalSpinePitch(ctx, midS, smoothPitchBiasRad);
 
       if (usePitchWaveRecurrence) {

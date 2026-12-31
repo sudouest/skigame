@@ -20,8 +20,11 @@ import { JoltContactSolver } from '../physics/joltContactSolver';
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
 import { createWorldMoveRequest, createWorldMoveResult } from '../physics/worldContactSolver';
 import {
+  AIR_DRAG_LINEAR,
+  AIR_DRAG_QUADRATIC,
   createMutableSkierPose,
   createPhysicsStepOutcome,
+  SKI_GRAVITY,
   SkiPhysics,
   type PhysicsStepContext,
 } from '../skiPhysics';
@@ -391,9 +394,9 @@ describe('Leg Suspension & Snow-Bite Contact Spectrum (Stage A)', () => {
     expect(cwIce10).toBeGreaterThan(0);
     expect(cwRoc10).toBe(0);
 
-    const cwPow20 = sampleWeightAt('powder', 0.22);
-    const cwPac20 = sampleWeightAt('packed', 0.22);
-    const cwIce20 = sampleWeightAt('ice', 0.22);
+    const cwPow20 = sampleWeightAt('powder', 0.38);
+    const cwPac20 = sampleWeightAt('packed', 0.38);
+    const cwIce20 = sampleWeightAt('ice', 0.38);
     expect(cwPow20).toBeGreaterThan(cwPac20);
     expect(cwPac20).toBeGreaterThan(0);
     expect(cwIce20).toBe(0);
@@ -756,6 +759,264 @@ describe('Leg Suspension & Snow-Bite Contact Spectrum (Stage A)', () => {
         }
       }
       expect(sawHardLanding).toBe(true);
+    } finally {
+      solver.dispose();
+    }
+  });
+
+  it('absorbs black-diamond moguls at 38 m/s on packed/ice and rewards active edge-set over borderline crests', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const baseTan = Math.tan(degToRad(32));
+    for (const surfaceType of ['packed', 'ice'] as const) {
+      const mogulHarness = createHarness({
+        heightAt: (_x, z) => z * baseTan + 0.24 * Math.sin(-z * 0.31),
+        surfaceTypeAt: () => surfaceType,
+      });
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime);
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const outcome = createPhysicsStepOutcome();
+      const intent = createMutablePlayerIntent();
+      const ctx = makeCtx(mogulHarness, pools, solver, 'skier_jackalope');
+      try {
+        pose.posX = 0;
+        pose.posZ = 0;
+        pose.posY = mogulHarness.terrain.evaluateHeight(0, 0);
+        pose.velX = 0;
+        pose.velY = -38 * Math.sin(degToRad(32));
+        pose.velZ = -38 * Math.cos(degToRad(32));
+        pose.headingRad = 0;
+        pose.grounded = true;
+        pose.contactWeight = 1;
+
+        for (let i = 0; i < 45; i++) {
+          physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+          expect(pose.grounded).toBe(true);
+          expect(pose.contactWeight).toBe(1);
+        }
+      } finally {
+        solver.dispose();
+      }
+    }
+
+    // Borderline convex lip at 38 m/s: detaches with neutral glide, holds when actively carving/braking.
+    const leadTan = Math.tan(degToRad(14));
+    const dropTan = Math.tan(degToRad(26));
+    const lipHarness = createHarness({
+      heightAt: (_x, z) =>
+        z >= -6 ? z * leadTan : -6 * leadTan + (z + 6) * dropTan,
+      surfaceTypeAt: () => 'packed',
+    });
+    const runLip = (steer: number, brake: number) => {
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime);
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const outcome = createPhysicsStepOutcome();
+      const intent = createMutablePlayerIntent();
+      intent.steer = steer;
+      intent.brake = brake > 0.5;
+      intent.brakeAmount = brake;
+      const ctx = makeCtx(lipHarness, pools, solver, 'skier_jackalope');
+      try {
+        pose.posX = 0;
+        pose.posZ = -3.0;
+        pose.posY = lipHarness.terrain.evaluateHeight(0, -3.0);
+        pose.velX = 0;
+        pose.velY = -38 * Math.sin(degToRad(14));
+        pose.velZ = -38 * Math.cos(degToRad(14));
+        pose.headingRad = 0;
+        pose.grounded = true;
+        pose.contactWeight = 1;
+        let detached = false;
+        for (let i = 0; i < 12; i++) {
+          physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+          if (!pose.grounded) detached = true;
+        }
+        return detached;
+      } finally {
+        solver.dispose();
+      }
+    };
+
+    expect(runLip(0, 0)).toBe(true);
+    expect(runLip(0.85, 0.9)).toBe(false);
+  });
+
+  it('applies non-ramp airborne downforce above 21 m/s on snow while leaving ramp launches, rock, and 20 m/s ballistic', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const measureAirAccel = (
+      surfaceType: 'packed' | 'rock',
+      speedMps: number,
+      steer = 0,
+      brake = 0,
+    ) => {
+      const slopeTan = Math.tan(degToRad(12));
+      const harness = createHarness({
+        heightAt: (_x, z) => z * slopeTan,
+        surfaceTypeAt: () => surfaceType,
+      });
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime);
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const outcome = createPhysicsStepOutcome();
+      const intent = createMutablePlayerIntent();
+      intent.steer = steer;
+      intent.brake = brake > 0.5;
+      intent.brakeAmount = brake;
+      const ctx = makeCtx(harness, pools, solver, 'skier_jackalope');
+      try {
+        pose.posX = 0;
+        pose.posZ = 0;
+        pose.posY = 0.5;
+        pose.velX = 0;
+        pose.velY = 0;
+        pose.velZ = -speedMps;
+        pose.headingRad = 0;
+        pose.grounded = false;
+        pose.contactWeight = 0;
+        physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+        return -pose.velY / FIXED_DT;
+      } finally {
+        solver.dispose();
+      }
+    };
+
+    const snow38Neutral = measureAirAccel('packed', 38, 0, 0);
+    const snow38Edge = measureAirAccel('packed', 38, 0.9, 1);
+    const rock38 = measureAirAccel('rock', 38, 0, 0);
+    const snow20 = measureAirAccel('packed', 20, 0, 0);
+    const rock20 = measureAirAccel('rock', 20, 0, 0);
+
+    const rockDrag = Math.exp(
+      -(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * Math.hypot(38, SKI_GRAVITY * FIXED_DT)) *
+        getSkierDef('skier_jackalope')!.handling.dragScale *
+        FIXED_DT,
+    );
+    expect(snow38Neutral).toBeGreaterThan(rock38 * 1.5);
+    expect(snow38Edge).toBeGreaterThan(snow38Neutral + 3.0);
+    expect(snow20).toBeCloseTo(rock20, 5);
+    expect(rock38).toBeCloseTo(SKI_GRAVITY * rockDrag, 2);
+
+    // Ramp launch at 38 m/s stays strictly at base SKI_GRAVITY with contactWeight === 0.
+    const slopeTan = Math.tan(degToRad(14));
+    const rampHarness = createHarness({
+      heightAt: (_x, z) => z * slopeTan,
+      surfaceTypeAt: () => 'packed',
+    });
+    const rampPools = new EntityPools();
+    rampPools.ramps.add(
+      'ski_ramp_standard',
+      1,
+      0,
+      -8 * slopeTan,
+      -8,
+      0,
+      -degToRad(14),
+      4.5,
+      6.5,
+      1.35,
+      16,
+    );
+    const rampSolver = new JoltContactSolver(runtime);
+    const rampPhysics = new SkiPhysics();
+    const rampPose = createMutableSkierPose();
+    const rampOutcome = createPhysicsStepOutcome();
+    const rampIntent = createMutablePlayerIntent();
+    const rampCtx = makeCtx(rampHarness, rampPools, rampSolver, 'skier_jackalope');
+    try {
+      rampPose.posX = 0;
+      rampPose.posZ = 0;
+      rampPose.posY = 0;
+      rampPose.velX = 0;
+      rampPose.velY = -38 * Math.sin(degToRad(14));
+      rampPose.velZ = -38 * Math.cos(degToRad(14));
+      rampPose.grounded = true;
+      rampPose.contactWeight = 1;
+
+      let launched = false;
+      let checkedTicks = 0;
+      let prevVelY = 0;
+      const dragScale = rampCtx.skierDef.handling.dragScale;
+      for (let i = 0; i < 60; i++) {
+        const preVx = rampPose.velX;
+        const preVy = rampPose.velY;
+        const preVz = rampPose.velZ;
+        rampPhysics.stepSkiing(FIXED_DT, rampIntent, rampPose, rampCtx, rampOutcome);
+        if (rampOutcome.rampLaunched) {
+          launched = true;
+          prevVelY = rampPose.velY;
+          expect(rampPose.contactWeight).toBe(0);
+          continue;
+        }
+        if (launched) {
+          if (rampPose.grounded) break;
+          const postVyNoDrag = preVy - SKI_GRAVITY * FIXED_DT;
+          const airSpd = Math.hypot(preVx, postVyNoDrag, preVz);
+          const dragFactor = Math.exp(
+            -(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * dragScale * FIXED_DT,
+          );
+          const expectedVy = postVyNoDrag * dragFactor;
+          expect(rampPose.velY).toBeCloseTo(expectedVy, 2);
+          expect(rampPose.contactWeight).toBe(0);
+          prevVelY = rampPose.velY;
+          checkedTicks++;
+          if (checkedTicks >= 8) break;
+        }
+      }
+      expect(launched).toBe(true);
+      expect(checkedTicks).toBeGreaterThanOrEqual(5);
+      expect(Number.isFinite(prevVelY)).toBe(true);
+    } finally {
+      rampSolver.dispose();
+    }
+  });
+
+  it('breaks ski tracks above TRACK_MAX_CLEARANCE_M (0.22 m) even while widened contactWeight stays active', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const slopeTan = Math.tan(degToRad(12));
+    const harness = createHarness({
+      heightAt: (_x, z) => z * slopeTan,
+      surfaceTypeAt: () => 'packed',
+    });
+    const pools = new EntityPools();
+    const solver = new JoltContactSolver(runtime);
+    const physics = new SkiPhysics();
+    const pose = createMutableSkierPose();
+    const outcome = createPhysicsStepOutcome();
+    const intent = createMutablePlayerIntent();
+    intent.brake = true;
+    intent.brakeAmount = 1;
+    const ctx = makeCtx(harness, pools, solver);
+    try {
+      pose.posX = 0;
+      pose.posZ = 0;
+      pose.posY = 0.30;
+      pose.velX = 0;
+      pose.velY = -20 * Math.sin(degToRad(12));
+      pose.velZ = -20 * Math.cos(degToRad(12));
+      pose.headingRad = 0;
+      pose.grounded = false;
+      pose.contactWeight = 0.5;
+      // Tick 1 establishes live contactWeight after teleport reset; tick 2 applies partial-contact braking.
+      physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+      physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+
+      expect(pose.grounded).toBe(false);
+      expect(pose.contactWeight).toBeGreaterThanOrEqual(0.30);
+      expect(pose.posY - pose.groundY).toBeGreaterThan(0.22);
+      expect(pose.brakeAmount).toBeGreaterThan(0);
+      // Fresh SkiPhysics starts with wasTrackGrounded = true, so tick 1 may emit a single break sentinel (grounded === 0).
+      let groundedSamples = 0;
+      for (let i = 0; i < pools.skiTracks.count; i++) {
+        const slot =
+          (pools.skiTracks.head - pools.skiTracks.count + i + pools.skiTracks.capacity) %
+          pools.skiTracks.capacity;
+        if (pools.skiTracks.grounded[slot] === 1) groundedSamples++;
+      }
+      expect(groundedSamples).toBe(0);
     } finally {
       solver.dispose();
     }

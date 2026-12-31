@@ -69,30 +69,47 @@ const RESTORE_TORQUE_MAX_RAD_PER_SEC = 5.8;
 const AIRBORNE_HYSTERESIS_SEC = 0.07;
 const AIRBORNE_MICROHOP_CLEARANCE_M = 0.12;
 const CREST_LOOKAHEAD_SEC = 0.08;
-const STICK_TO_FLOOR_STEP_DOWN_M = 0.35;
+const STICK_TO_FLOOR_STEP_DOWN_M = 0.65;
 const FLOOR_SEAT_BIAS_MPS = 0.65;
 const FLOOR_SAFETY_PENETRATION_M = 0.60;
 
 // Leg-suspension crest detach budgets (m) at T = 0.08 s — strictly above the +0.165 m
 // single 4.00 deg adaptive heightfield facet noise floor at 42 m/s.
-const DETACH_SUSP_POWDER_M = 0.26;
-const DETACH_SUSP_PACKED_M = 0.22;
-const DETACH_SUSP_ICE_M = 0.18;
+const DETACH_SUSP_POWDER_M = 0.28;
+const DETACH_SUSP_PACKED_M = 0.24;
+const DETACH_SUSP_ICE_M = 0.22;
 const DETACH_SUSP_ROCK_M = 0.0;
 
+// Speed- and edge-set leg-suspension scaling on groomed snow.
+const DETACH_SPEED_START_MPS = 22.0;
+const DETACH_SPEED_FULL_MPS = 38.0;
+const DETACH_SPEED_BONUS_M = 0.24;
+const DETACH_EDGE_BONUS_M = 0.14;
+const DETACH_OFF_PISTE_BONUS_SCALE = 0.35;
+
+// Non-ramp airborne downforce pulls involuntary high-speed terrain pops back onto snow
+// without affecting intentional ramp launches, rock drops, or chasm jumps.
+const AIR_DOWNFORCE_SPEED_START_MPS = 21.0;
+const AIR_DOWNFORCE_SPEED_FULL_MPS = 36.0;
+const AIR_DOWNFORCE_MAX_EXTRA_GRAV_MULT = 0.85;
+const AIR_DOWNFORCE_EDGE_EXTRA_MULT = 0.35;
+const AIR_DOWNFORCE_CLEARANCE_FADE_START_M = 2.5;
+const AIR_DOWNFORCE_MAX_CLEARANCE_M = 4.5;
+
 // Continuous snow-bite compliance envelopes (m) for contactWeight in [0, 1].
-const CONTACT_ENV_POWDER_M = 0.45;
-const CONTACT_ENV_PACKED_M = 0.30;
-const CONTACT_ENV_ICE_M = 0.14;
+const CONTACT_ENV_POWDER_M = 0.75;
+const CONTACT_ENV_PACKED_M = 0.55;
+const CONTACT_ENV_ICE_M = 0.32;
 const CONTACT_ENV_ROCK_M = 0.0;
 
-const V_SEP_FADE_START_MPS = 1.0;
-const V_SEP_FADE_END_MPS = 2.5;
+const V_SEP_FADE_START_MPS = 1.2;
+const V_SEP_FADE_END_MPS = 3.5;
 const CARVE_CATCHUP_DURATION_SEC = 0.22;
 const CATCHUP_MAX_RAD_PER_SEC = 2.4;
 const TUCK_PARTIAL_DECAY_SEC = 0.35;
 const TUCK_AIR_DECAY_SEC = 0.14;
 const TRACK_CONTACT_THRESHOLD = 0.30;
+const TRACK_MAX_CLEARANCE_M = 0.22;
 
 function getDetachSuspensionM(surfaceType: SurfaceType): number {
   switch (surfaceType) {
@@ -109,6 +126,24 @@ function getDetachSuspensionM(surfaceType: SurfaceType): number {
       throw new Error(`Unhandled surface type: ${String(_exhaustive)}`);
     }
   }
+}
+
+function computeDetachSuspensionM(
+  surfaceType: SurfaceType,
+  onPiste: boolean,
+  inDeepChasm: boolean,
+  speed: number,
+  steerAbs: number,
+  rawBrake: number,
+): number {
+  const base = getDetachSuspensionM(surfaceType);
+  if (base <= 0 || inDeepChasm) return 0;
+  const speedBonus =
+    DETACH_SPEED_BONUS_M * smoothstep(DETACH_SPEED_START_MPS, DETACH_SPEED_FULL_MPS, speed);
+  const edgeEngage = clamp(Math.max(rawBrake, smoothstep(0.15, 0.75, steerAbs)), 0, 1);
+  const edgeBonus = DETACH_EDGE_BONUS_M * edgeEngage;
+  const pisteScale = onPiste ? 1.0 : DETACH_OFF_PISTE_BONUS_SCALE;
+  return base + (speedBonus + edgeBonus) * pisteScale;
 }
 
 function getContactEnvelopeM(surfaceType: SurfaceType): number {
@@ -1353,7 +1388,47 @@ export class SkiPhysics {
 
       // True 3D ballistic vertical motion with physical quadratic aerodynamic drag (zero velY fabrication)
       const gravity = this.feelTuning.gravityMps2;
-      skier.velY -= gravity * dt;
+      let effectiveGravity = gravity;
+      const nonRampDownforceEligible =
+        !this.rampLaunchActive &&
+        !this.walkingActive &&
+        !inGoalStage &&
+        !cliffImmediatelyAhead &&
+        climbableHere &&
+        surfaceType !== 'rock' &&
+        !surface.inChasmZone &&
+        preClearance >= 0 &&
+        preClearance < AIR_DOWNFORCE_MAX_CLEARANCE_M;
+      if (nonRampDownforceEligible) {
+        const downforceSpeedScale = smoothstep(
+          AIR_DOWNFORCE_SPEED_START_MPS,
+          AIR_DOWNFORCE_SPEED_FULL_MPS,
+          preForceSpeed,
+        );
+        if (downforceSpeedScale > 0) {
+          const edgeEngage = clamp(
+            Math.max(rawBrake, smoothstep(0.15, 0.75, Math.abs(steerInput))),
+            0,
+            1,
+          );
+          const clearanceFade =
+            1 -
+            smoothstep(
+              AIR_DOWNFORCE_CLEARANCE_FADE_START_M,
+              AIR_DOWNFORCE_MAX_CLEARANCE_M,
+              preClearance,
+            );
+          const pisteScale = effectiveOnPiste ? 1.0 : 0.5;
+          effectiveGravity =
+            gravity *
+            (1 +
+              (AIR_DOWNFORCE_MAX_EXTRA_GRAV_MULT + AIR_DOWNFORCE_EDGE_EXTRA_MULT * edgeEngage) *
+                downforceSpeedScale *
+                clearanceFade *
+                pisteScale);
+        }
+      }
+      skier.velY -= effectiveGravity * dt;
       const airSpd = Math.hypot(skier.velX, skier.velY, skier.velZ);
       const airDragFactor = Math.exp(
         -(AIR_DRAG_LINEAR + AIR_DRAG_QUADRATIC * airSpd) * skierDef.handling.dragScale * dt,
@@ -1587,7 +1662,17 @@ export class SkiPhysics {
         } else if (hasAheadHeight) {
           const predY = skier.posY + skier.velY * T - 0.5 * this.feelTuning.gravityMps2 * T * T;
           const dropM = predY - aheadHeightY;
-          if (dropM > getDetachSuspensionM(surfaceType)) {
+          if (
+            dropM >
+            computeDetachSuspensionM(
+              surfaceType,
+              effectiveOnPiste,
+              inDeepChasm,
+              preStepSpeed,
+              Math.abs(steerInput),
+              rawBrake,
+            )
+          ) {
             detaching = true;
           }
         }
@@ -1961,7 +2046,9 @@ export class SkiPhysics {
 
     const trackGroundedNow =
       (skier.grounded ||
-        (this.contactWeight >= TRACK_CONTACT_THRESHOLD && postContactSurfaceType !== 'rock')) &&
+        (this.contactWeight >= TRACK_CONTACT_THRESHOLD &&
+          postClearance <= TRACK_MAX_CLEARANCE_M &&
+          postContactSurfaceType !== 'rock')) &&
       !skier.walking &&
       this.activeRampIndex < 0 &&
       res.groundKind !== 'structure';
