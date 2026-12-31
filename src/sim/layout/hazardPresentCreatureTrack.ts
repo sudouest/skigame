@@ -190,7 +190,7 @@ function placeHazardPattern(
       ledger.isInsideRampWindow(s) ||
       ledger.isInsideNarrowPinchCore(s) ||
       ledger.isInsideSetpieceWindow(s) ||
-      (hazardDef.lethal && (segment.isNearCrestPocket(s) || ledger.isLethalHazardForbidden(s)))
+      (hazardDef.lethal && (segment.isNearLethalCrestPocket(s) || ledger.isLethalHazardForbidden(s)))
     ) {
       continue;
     }

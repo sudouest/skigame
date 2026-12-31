@@ -114,6 +114,10 @@ export const SPINE_BUILD_CTX = {
   hasStraightFeatureSpan: false,
   straightSpanStartS: 0.5,
   straightSpanEndS: 0.5,
+  pitchFlatRampStartS: 0.5,
+  pitchFlatFullS: 0.5,
+  pitchFlatEndS: 0.5,
+  pitchFlatRampOutEndS: 0.5,
 };
 export type SpineBuildContext = typeof SPINE_BUILD_CTX;
 
@@ -210,8 +214,8 @@ function evalSpinePitchFromWave(
   let effectivePitchBias = pitchBiasRad;
   if (ctx.hasStraightFeatureSpan) {
     const flatNotch =
-      smootherstep(ctx.straightSpanStartS - 16, ctx.straightSpanStartS - 4, s) *
-      (1 - smootherstep(ctx.straightSpanEndS + 4, ctx.straightSpanEndS + 16, s));
+      smootherstep(ctx.pitchFlatRampStartS, ctx.pitchFlatFullS, s) *
+      (1 - smootherstep(ctx.pitchFlatEndS, ctx.pitchFlatRampOutEndS, s));
     effectiveWave *= 1 - flatNotch;
     effectivePitchBias *= 1 - flatNotch;
   }

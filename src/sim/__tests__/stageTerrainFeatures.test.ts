@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { getCampaignLevelDef } from '../../content/campaignLevels';
 import {
+  SKIER_BADGER,
+  SKIER_FOX,
+  SKIER_GNOME,
+  SKIER_JACKALOPE,
+} from '../../content/characters';
+import {
   SNOW_BRIDGE_ARCH_DEF_ID,
   SNOW_BRIDGE_SUSPENSION_DEF_ID,
 } from '../../content/hazards';
@@ -24,7 +30,12 @@ import { EntityPools } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { MountainField } from '../mountainField';
 import { SkiSimulation } from '../skiSimulation';
-import type { TrailSegment } from '../trailSegment';
+import {
+  BASE_CREST_POCKET_LENGTH_M,
+  computeBrowPocketLengthM,
+  computeCrestPocketLengthM,
+  type TrailSegment,
+} from '../trailSegment';
 import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from '../trailWindow';
 
 const MAX_CURVATURE_RATIO = 0.395;
@@ -802,5 +813,122 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
 
     expect(totalPinchesChecked).toBeGreaterThanOrEqual(50);
     expect(totalSpurPinches + totalDividerPinches).toBeGreaterThan(0);
+  });
+
+  it('scales post-brow blind-pocket clearance with courier envelope speed and brow severity, keeping bridge crevasse run-ins brow-free', () => {
+    expect(computeCrestPocketLengthM(SKIER_BADGER.stats.maxSpeed)).toBe(26);
+    expect(computeCrestPocketLengthM(SKIER_GNOME.stats.maxSpeed)).toBe(28);
+    expect(computeCrestPocketLengthM(SKIER_FOX.stats.maxSpeed)).toBe(32);
+    expect(computeCrestPocketLengthM(SKIER_JACKALOPE.stats.maxSpeed)).toBe(39);
+    expect(computeCrestPocketLengthM(0)).toBe(26);
+    expect(computeCrestPocketLengthM(Number.NaN)).toBe(26);
+    expect(computeBrowPocketLengthM(-0.011, 39)).toBe(26);
+    expect(computeBrowPocketLengthM(-0.017, 39)).toBe(39);
+    expect(computeBrowPocketLengthM(-0.01425, 39)).toBeCloseTo(32.5, 4);
+
+    const l1 = getCampaignLevelDef(1)!;
+    const l12 = getCampaignLevelDef(12)!;
+    const frame = createSpineFrameOut();
+
+    const poolsBadger = new EntityPools();
+    const layoutBadger = new LayoutEngine(101);
+    let mfBadger: MountainField | undefined;
+    const twBadger = new TrailWindow(
+      101,
+      l1.startStageId,
+      (seg) => {
+        layoutBadger.bakeSegment(seg, poolsBadger, mfBadger);
+      },
+      undefined,
+      false,
+    );
+    mfBadger = new MountainField(twBadger);
+    twBadger.reset(101, l1.startStageId, {
+      forkMode: 'normal',
+      progressiveDifficulty: false,
+      campaignTree: {
+        levelNumber: l1.levelNumber,
+        treeDepth: l1.treeDepth,
+        recommendedSkierId: l1.recommendedSkierId,
+        startStageId: l1.startStageId,
+        allowedStageIds: l1.allowedStageIds,
+        modifiers: l1.modifiers,
+        entryHalfWidthM: l1.entryHalfWidthM,
+        isFinaleLevel: false,
+      },
+      startWithLevelEntry: false,
+    });
+    const badgerSeg = twBadger.curr;
+    expect(badgerSeg.crestPocketLengthM).toBe(26);
+    const badgerBrow = badgerSeg.crestBrows[0];
+    if (badgerBrow !== undefined) {
+      expect(badgerSeg.isNearLethalCrestPocket(badgerBrow + 20)).toBe(true);
+      expect(badgerSeg.isNearLethalCrestPocket(badgerBrow + 34)).toBe(false);
+    }
+
+    // Steep L12 summit-crevasse: verify Jackalope crest pocket (39 m) and smooth run-in [s0 - 46, s0]
+    let checkedCrevasses = 0;
+    let checkedSharpBrow = 0;
+    for (let seed = 4100; seed < 4120; seed++) {
+      const pools = new EntityPools();
+      const layout = new LayoutEngine(seed);
+      let mf: MountainField | undefined;
+      const tw = new TrailWindow(
+        seed,
+        'summit-crevasse',
+        (seg) => {
+          layout.bakeSegment(seg, pools, mf);
+        },
+        undefined,
+        false,
+      );
+      mf = new MountainField(tw);
+      tw.reset(seed, 'summit-crevasse', {
+        forkMode: 'normal',
+        progressiveDifficulty: false,
+        campaignTree: {
+          levelNumber: l12.levelNumber,
+          treeDepth: l12.treeDepth,
+          recommendedSkierId: l12.recommendedSkierId,
+          startStageId: 'summit-crevasse',
+          allowedStageIds: l12.allowedStageIds,
+          modifiers: l12.modifiers,
+          entryHalfWidthM: l12.entryHalfWidthM,
+          isFinaleLevel: true,
+        },
+        startWithLevelEntry: false,
+      });
+      const seg = tw.curr;
+      expect(seg.crestPocketLengthM).toBe(39);
+      const lastBrowIdx = seg.crestBrows.length - 1;
+      if (lastBrowIdx >= 0) {
+        const lastBrow = seg.crestBrows[lastBrowIdx]!;
+        const pocketLen = seg.crestPocketLengths[lastBrowIdx]!;
+        expect(seg.isNearLethalCrestPocket(lastBrow + pocketLen - 0.5)).toBe(true);
+        expect(seg.isNearLethalCrestPocket(lastBrow + pocketLen + 1.5)).toBe(false);
+        if (pocketLen > BASE_CREST_POCKET_LENGTH_M + 2) {
+          checkedSharpBrow++;
+          expect(seg.isNearCrestPocket(lastBrow + pocketLen - 0.5)).toBe(false);
+        }
+      }
+      if (
+        seg.spine.pisteFeatureKind === 'crevasse' &&
+        seg.spine.featureCrevasseCrossing === 'bridge'
+      ) {
+        checkedCrevasses++;
+        const s0 = seg.spine.featureStartS;
+        const runInStart = Math.max(6, Math.round(s0 - 46));
+        for (let s = runInStart; s <= Math.round(s0) - 6; s += 2) {
+          seg.sampleSpineFrame(s - 6, frame);
+          const p0 = frame.pitchRad;
+          seg.sampleSpineFrame(s + 6, frame);
+          const p1 = frame.pitchRad;
+          const dropSlope = (p1 - p0) / 12;
+          expect(dropSlope).toBeGreaterThanOrEqual(-0.0075);
+        }
+      }
+    }
+    expect(checkedCrevasses).toBeGreaterThanOrEqual(3);
+    expect(checkedSharpBrow).toBeGreaterThanOrEqual(1);
   });
 });

@@ -185,6 +185,44 @@ export function createLevelEntryChapterGateLandmark(
   return null;
 }
 
+export const BASE_CREST_POCKET_LENGTH_M = 26;
+export const CREST_POCKET_LEAD_SEC = 0.90;
+export const SHARP_CREST_BROW_START_RAD_PER_M = 0.012;
+export const SHARP_CREST_BROW_FULL_RAD_PER_M = 0.0165;
+
+/**
+ * Scales the post-brow blind-pocket lethal-hazard exclusion window for the target band courier
+ * speed (26 m on Badger / Endless, 28 m Gnome, 32 m Fox, 39 m Jackalope).
+ */
+export function computeCrestPocketLengthM(maxSkierSpeedMps: number): number {
+  if (!Number.isFinite(maxSkierSpeedMps) || maxSkierSpeedMps <= 0) {
+    return BASE_CREST_POCKET_LENGTH_M;
+  }
+  return Math.max(
+    BASE_CREST_POCKET_LENGTH_M,
+    Math.ceil(maxSkierSpeedMps * CREST_POCKET_LEAD_SEC),
+  );
+}
+
+/**
+ * Grades a single crest brow's blind-pocket clearance smoothly from `BASE_CREST_POCKET_LENGTH_M`
+ * on mild rollers (`|dropSlope| <= 0.012`) up to `maxPocketLengthM` on sharp brows (`>= 0.0165`).
+ */
+export function computeBrowPocketLengthM(
+  dropSlopeRadPerM: number,
+  maxPocketLengthM: number,
+): number {
+  const base = BASE_CREST_POCKET_LENGTH_M;
+  const maxLen = Number.isFinite(maxPocketLengthM) ? Math.max(base, maxPocketLengthM) : base;
+  if (maxLen <= base || !Number.isFinite(dropSlopeRadPerM)) return base;
+  const severity = smoothstep(
+    SHARP_CREST_BROW_START_RAD_PER_M,
+    SHARP_CREST_BROW_FULL_RAD_PER_M,
+    -dropSlopeRadPerM,
+  );
+  return lerp(base, maxLen, severity);
+}
+
 export interface TrailSegmentConfig {
   readonly id: number;
   readonly slot: TrailSlotRole;
@@ -306,6 +344,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly landmarks: SegmentLandmarkRequirement[] = [];
   readonly patches: readonly SurfacePatch[];
   readonly crestBrows: readonly number[];
+  readonly crestPocketLengthM: number;
+  readonly crestPocketLengths: readonly number[];
   maxDoublePresentPoints = 0;
   /** Route-independent max score benchmark (max of fork siblings when this segment is a fork child). */
   forkBenchmarkMaxPoints = 0;
@@ -355,6 +395,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.goalBranchChoice = this.spine.goalBranchChoice;
     this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
     this.pacingPlan = this.spine.pacingPlan;
+    this.crestPocketLengthM = computeCrestPocketLengthM(
+      this.pacingPlan.courierEnvelope.minSkier.stats.maxSpeed,
+    );
     this.forkContract = this.spine.forkContract;
     this.forkDifficultyRole = this.spine.forkDifficultyRole;
     this.tier1CooldownHistory = this.spine.tier1CooldownHistory;
@@ -395,8 +438,12 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
 
     // Detect convex crest brow drop-offs for post-brow sightline protection
     const brows: number[] = [];
-    this.spine.collectCrestBrows(brows);
+    const browDrops: number[] = [];
+    this.spine.collectCrestBrows(brows, browDrops);
     this.crestBrows = brows;
+    this.crestPocketLengths = browDrops.map((d) =>
+      computeBrowPocketLengthM(d, this.crestPocketLengthM),
+    );
 
     // Generate elliptical surface patches (ice / powder) avoiding immediate seam edges
     const patches: SurfacePatch[] = [];
@@ -742,7 +789,21 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   isNearCrestPocket(s: number): boolean {
     for (let i = 0; i < this.crestBrows.length; i++) {
       const brow = this.crestBrows[i]!;
-      if (s >= brow && s <= brow + 26) {
+      if (s >= brow && s <= brow + BASE_CREST_POCKET_LENGTH_M) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Checks the speed- and brow-severity-graded blind-pocket window reserved for lethal hazards.
+   */
+  isNearLethalCrestPocket(s: number): boolean {
+    for (let i = 0; i < this.crestBrows.length; i++) {
+      const brow = this.crestBrows[i]!;
+      const pocketLen = this.crestPocketLengths[i] ?? this.crestPocketLengthM;
+      if (s >= brow && s <= brow + pocketLen) {
         return true;
       }
     }

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_LEVELS } from '../src/content/campaignLevels';
-import { SKIER_FOX } from '../src/content/characters';
+import { SKIER_FOX, SKIER_JACKALOPE } from '../src/content/characters';
 import { STAGE_ORDER } from '../src/content/stages';
 import { createSpineFrameOut } from '../src/sim/contracts';
 import { EntityPools } from '../src/sim/entityPools';
@@ -222,6 +222,55 @@ describe('AASHTO Blind-Crest Sightline Validator (synthetic crest vs clear slope
     expect(earlySeamViolations.length).toBe(0);
     expect(sight.targetCount).toBeGreaterThan(0);
     expect(sight.minVisibleLeadSec!).toBeGreaterThanOrEqual(AASHTO_MIN_VISIBLE_LEAD_SEC);
+  });
+
+  it('samples steep L12 summit-crevasse leading rims on solid snow upstream of the chasm bevel', () => {
+    const l12 = CAMPAIGN_LEVELS[11]!;
+    let checked = 0;
+    let rimViolations = 0;
+    for (let seed = 4200; seed < 4210; seed++) {
+      const pools = new EntityPools();
+      const layoutEngine = new LayoutEngine(seed);
+      let mf: MountainField | undefined;
+      let ready = false;
+      const tw = new TrailWindow(
+        seed,
+        'summit-crevasse',
+        (seg) => {
+          if (ready) layoutEngine.bakeSegment(seg, pools, mf);
+        },
+        undefined,
+        false,
+      );
+      mf = new MountainField(tw);
+      ready = true;
+      pools.clear();
+      layoutEngine.reset(seed);
+      tw.reset(seed, 'summit-crevasse', {
+        forkMode: 'normal',
+        progressiveDifficulty: false,
+        campaignTree: {
+          levelNumber: l12.levelNumber,
+          treeDepth: l12.treeDepth,
+          recommendedSkierId: l12.recommendedSkierId,
+          startStageId: 'summit-crevasse',
+          allowedStageIds: l12.allowedStageIds,
+          modifiers: l12.modifiers,
+          entryHalfWidthM: l12.entryHalfWidthM,
+          isFinaleLevel: true,
+        },
+        startWithLevelEntry: false,
+      });
+      const seg = tw.curr;
+      if (seg.spine.pisteFeatureKind !== 'crevasse') continue;
+      checked++;
+      const sight = validateSegmentSightlines(seg, pools, mf, {
+        skierDef: SKIER_JACKALOPE,
+      });
+      rimViolations += sight.violationsByKind.crevasse_rim;
+    }
+    expect(checked).toBeGreaterThanOrEqual(5);
+    expect(rimViolations).toBe(0);
   });
 });
 

@@ -748,7 +748,7 @@ function buildParityDigests(): {
 }
 
 const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
-  crevasse_bridge: 'c468746503bea08c',
+  crevasse_bridge: 'b5bd0812e1e12e9b',
   crevasse_jump: '3ed11419b80b422b',
   exp_banked_berm: 'e3b21ff74300d4b5',
   exp_root_crevasse: 'e58ac2ef7891fc1f',

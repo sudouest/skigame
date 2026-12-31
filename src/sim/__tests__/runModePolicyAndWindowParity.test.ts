@@ -359,16 +359,16 @@ function buildParityDigests(): Record<string, string> {
 }
 
 const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
-  campaign_l12_after_endless_exit: '03d0a8a75d5eb0b1',
-  campaign_l12_goal_stage: '0dc46ceb736e971f',
+  campaign_l12_after_endless_exit: '01d903bfd3b2bc47',
+  campaign_l12_goal_stage: '6805c2f6caaaacdd',
   campaign_l1_after_center: '013f0025a93a3476',
   campaign_l1_after_left: 'eef0c8a09b413b68',
   campaign_l1_after_right: 'f871df1d5f3214ae',
   campaign_l1_goal_stage: '093bc2ec6df89c9f',
-  campaign_l6_goal_stage: '946d79526f613e27',
-  endless_10_forks: 'cfddb14918c4de7a',
+  campaign_l6_goal_stage: 'f89f9b3a20d9d6d4',
+  endless_10_forks: 'c17251981c9cd458',
   fork_mode_lock: 'a523918b92a2e21b',
-  fork_mode_tour: 'e4925845322b2d8b',
+  fork_mode_tour: '225cf1057e890c15',
   sim_cp_campaign: '582a45268209039d',
   sim_cp_endless: '0dda7fe6d7d6d172',
   sim_cp_sunset: 'c4f8e6b3ee06f6cb',

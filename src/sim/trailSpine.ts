@@ -826,6 +826,26 @@ export class TrailSpine implements SpineView {
           : Math.max(76, this.featureStartS - 20)
         : 0;
       ctx.straightSpanEndS = useLocalStraightNotch ? this.featureEndS : 0;
+      if (useLocalStraightNotch && this.featureCrevasseCrossing === 'bridge') {
+        // Reach full pitch flattening ~52 m upstream of bridge crevasse lips via a smooth ~36 m
+        // quintic ramp clamped after s = 18 m so the G1 fork-seam lock stays undisturbed.
+        const pitchFlatFullS = Math.max(24, this.featureStartS - 52);
+        ctx.pitchFlatFullS = pitchFlatFullS;
+        ctx.pitchFlatRampStartS = Math.min(pitchFlatFullS - 6, Math.max(18, pitchFlatFullS - 36));
+        ctx.pitchFlatEndS = this.featureEndS + 4;
+        ctx.pitchFlatRampOutEndS = this.featureEndS + 28;
+      } else if (useLocalStraightNotch) {
+        // Preserve exact prior pitch notch on jump crevasses (already starts at featureStartS - 38).
+        ctx.pitchFlatRampStartS = ctx.straightSpanStartS - 16;
+        ctx.pitchFlatFullS = ctx.straightSpanStartS - 4;
+        ctx.pitchFlatEndS = ctx.straightSpanEndS + 4;
+        ctx.pitchFlatRampOutEndS = ctx.straightSpanEndS + 16;
+      } else {
+        ctx.pitchFlatRampStartS = 0;
+        ctx.pitchFlatFullS = 0;
+        ctx.pitchFlatEndS = 0;
+        ctx.pitchFlatRampOutEndS = 0;
+      }
       const pacingBudget =
         this.pacingPlan.forkContract !== null || this.pacingPlan.chapterPhase !== null
           ? composeSegmentBudget(this.pacingPlan.forkContract, this.pacingPlan.chapterPhase)
@@ -1490,8 +1510,9 @@ export class TrailSpine implements SpineView {
   /**
    * Detects convex crest brow drop-offs along the pre-integrated LUT for post-brow obstacle clearance.
    */
-  collectCrestBrows(outBrows: number[]): void {
+  collectCrestBrows(outBrows: number[], outDropSlopes?: number[]): void {
     outBrows.length = 0;
+    if (outDropSlopes) outDropSlopes.length = 0;
     for (let i = 10; i < this.lutCount - 14; i += 4) {
       const pBefore = this.lutPitch[i - 6]!;
       const pAfter = this.lutPitch[i + 6]!;
@@ -1500,6 +1521,12 @@ export class TrailSpine implements SpineView {
         const browS = i * this.lutStep;
         if (outBrows.length === 0 || browS - outBrows[outBrows.length - 1]! > 22) {
           outBrows.push(browS);
+          if (outDropSlopes) outDropSlopes.push(dropSlope);
+        } else if (outDropSlopes) {
+          const lastIdx = outDropSlopes.length - 1;
+          if (dropSlope < outDropSlopes[lastIdx]!) {
+            outDropSlopes[lastIdx] = dropSlope;
+          }
         }
       }
     }

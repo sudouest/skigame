@@ -38,7 +38,11 @@ import {
   type SpineProjectionOut,
   type SpineView,
 } from '../../src/sim/contracts';
-import { isPointAtCrevasseCutout } from '../../src/sim/crevasseFissure';
+import {
+  createCrevasseLipsOut,
+  evaluateCrevasseLipsAtX,
+  isPointAtCrevasseCutout,
+} from '../../src/sim/crevasseFissure';
 import { EntityPools } from '../../src/sim/entityPools';
 import { LayoutEngine, type LayoutBakeResult } from '../../src/sim/layoutEngine';
 import { MountainField } from '../../src/sim/mountainField';
@@ -734,6 +738,7 @@ export function evaluateSightlinesFromProfile(
 const _frameScratch: SpineFrameOut = createSpineFrameOut();
 const _projScratch: SpineProjectionOut = createSpineProjectionOut();
 const _deckScratch: DeckSurfaceOut = createDeckSurfaceOut();
+const _crevasseLipsScratch = createCrevasseLipsOut();
 const _segSpinesScratch: SpineView[] = [];
 const _trackWorldScratch = { x: 0, z: 0 };
 
@@ -965,8 +970,20 @@ export function validateSegmentSightlines(
   if (segment.spine.pisteFeatureKind === 'crevasse' || segment.crevasseCutout !== undefined) {
     const sRim = clamp(segment.spine.featureStartS, 2, segment.length - 2);
     const xRim = segment.sampleSafeX(sRim);
-    // Sample solid snow lip elevation 1.5 m upstream of fracture edge so we don't drop into abyss
-    const lipSampleS = Math.max(0, sRim - 1.5);
+    // Sample solid snow lip elevation 1.5 m upstream of the actual fracture edge
+    // (accounting for cos(pitch) shortening between spine arc-length and horizontal dsLead).
+    let lipSampleS = Math.max(0, sRim - 1.5);
+    if (segment.crevasseCutout !== undefined) {
+      evaluateCrevasseLipsAtX(segment.crevasseCutout, xRim, _crevasseLipsScratch);
+      const midS = 0.5 * (segment.spine.featureStartS + segment.spine.featureEndS);
+      segment.sampleSpineFrame(midS, _frameScratch);
+      const cosP = Math.max(0.5, Math.cos(_frameScratch.pitchRad));
+      lipSampleS = clamp(
+        Math.min(lipSampleS, midS + (_crevasseLipsScratch.dsLead - 1.5) / cosP),
+        0,
+        segment.length - 2,
+      );
+    }
     segment.sampleSpineFrame(lipSampleS, _frameScratch);
     const rimWx = _frameScratch.posX + xRim * _frameScratch.rightX;
     const rimWz = _frameScratch.posZ + xRim * _frameScratch.rightZ;
@@ -974,7 +991,7 @@ export function validateSegmentSightlines(
     targets.push({
       id: `crevasse_rim_${segment.id}`,
       kind: 'crevasse_rim',
-      s: sRim,
+      s: clamp(lipSampleS + 1.5, 2, segment.length - 2),
       x: xRim,
       worldX: rimWx,
       worldY: rimGroundY + 0.35,

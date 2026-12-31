@@ -193,7 +193,7 @@ function placeMicroSetpiece(
   const tryAddFramingPine = (s: number, sideSign: 1 | -1): boolean => {
     const pineDef = getHazardDefByRole('framing_tree');
     if (
-      segment.isNearCrestPocket(s) ||
+      segment.isNearLethalCrestPocket(s) ||
       segment.isNearCrestPocket(Math.max(0, s - 14)) ||
       ledger.overlapsRampWindow(s - 3, s + 3) ||
       ledger.isInsideNarrowPinchCore(s) ||
