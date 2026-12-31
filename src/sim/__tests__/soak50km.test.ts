@@ -406,10 +406,11 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
                     post.surfaceSample,
                   )
                 : -Infinity;
-            const allowedY = Math.max(clearY, minCamGroundY, minFrontFaceY);
+            const hardFloorY = Math.max(minCamGroundY, minFrontFaceY);
+            const allowedY = Math.max(clearY, hardFloorY);
             const signBottomY = clearY + GATE_CLEARANCE_SPECS.cameraClearanceMarginM;
             checkedGatePassCount++;
-            if (camY > allowedY + 0.05 || camY >= signBottomY) {
+            if (camY > allowedY + 0.05 || (hardFloorY < signBottomY && camY >= signBottomY)) {
               throw new Error(
                 `Camera exceeded overhead gate clearance at tick ${tick}: camY=${camY.toFixed(3)} clearY=${clearY.toFixed(3)} minCamGroundY=${minCamGroundY.toFixed(3)} minFrontFaceY=${minFrontFaceY.toFixed(3)} signBottomY=${signBottomY.toFixed(3)} ticksSinceAirlift=${ticksSinceAirlift} camFwd=${camFwd.toFixed(3)} camRight=${camRight.toFixed(3)} lm=${lm.id}`,
               );

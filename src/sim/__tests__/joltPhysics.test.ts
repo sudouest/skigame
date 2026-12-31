@@ -27,6 +27,7 @@ import {
   JoltContactSolver,
 } from '../physics/joltContactSolver';
 import { resolveDefaultPhysicsRuntime } from '../physics/joltRuntime';
+import { createHeightPatchNormalOut } from '../physics/worldContactSolver';
 import {
   computeDynamicMaxSlopeRad,
   createMutableSkierPose,
@@ -2229,5 +2230,124 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       solver.dispose();
     }
     expect(runtime.getActiveWorldSlotCount()).toBe(0);
+  });
+
+  it('produces C0-continuous smooth normals across curved ridges and bails out near steep cliff creases', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const pools = new EntityPools();
+    const outSmooth = createHeightPatchNormalOut();
+    const outRaw = createHeightPatchNormalOut();
+    const normalAngleDeg = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number,
+    ): number =>
+      (Math.acos(Math.min(1, Math.max(-1, ax * bx + ay * by + az * bz))) * 180) / Math.PI;
+
+    // 1. Curved ridge mimicking an IslandDivider crest (1.25 m high, ~3.0 m half-width)
+    const ridgeHarness = createAnalyticHarness({
+      heightAt: (x, z) => {
+        const u = Math.min(1, Math.abs(x) / 3.0);
+        const hDiv = 1.25 * (1 - u) * (1 - u) * (1 + 2 * u);
+        return hDiv + z * Math.tan(degToRad(12));
+      },
+      surfaceTypeAt: () => 'packed',
+    });
+    const solverRidge = new JoltContactSolver(runtime, { skierRadius: 0.55, skierHeight: 1.7 });
+    try {
+      solverRidge.syncWorld(0, 0, -4, FIXED_DT, ridgeHarness.terrain, pools, true);
+      let prevNx = 0;
+      let prevNy = 1;
+      let prevNz = 0;
+      let hasPrev = false;
+      let maxSmoothJumpDeg = 0;
+      let maxRawJumpDeg = 0;
+      let prevRawNx = 0;
+      let prevRawNy = 1;
+      let prevRawNz = 0;
+      const cos52 = Math.cos(degToRad(52));
+
+      for (let x = -2.5; x <= 2.5; x += 0.05) {
+        solverRidge.samplePatchSmoothNormal(x, -4, cos52, outSmooth);
+        solverRidge.samplePatchNormal(x, -4, outRaw);
+        expect(outSmooth.valid).toBe(true);
+        expect(outSmooth.nearSteepCrease).toBe(false);
+        if (hasPrev) {
+          const dSmooth = normalAngleDeg(
+            outSmooth.normalX,
+            outSmooth.normalY,
+            outSmooth.normalZ,
+            prevNx,
+            prevNy,
+            prevNz,
+          );
+          const dRaw = normalAngleDeg(
+            outRaw.normalX,
+            outRaw.normalY,
+            outRaw.normalZ,
+            prevRawNx,
+            prevRawNy,
+            prevRawNz,
+          );
+          if (dSmooth > maxSmoothJumpDeg) maxSmoothJumpDeg = dSmooth;
+          if (dRaw > maxRawJumpDeg) maxRawJumpDeg = dRaw;
+        }
+        prevNx = outSmooth.normalX;
+        prevNy = outSmooth.normalY;
+        prevNz = outSmooth.normalZ;
+        prevRawNx = outRaw.normalX;
+        prevRawNy = outRaw.normalY;
+        prevRawNz = outRaw.normalZ;
+        hasPrev = true;
+      }
+      // Smooth bilinear vertex normal avoids the sharp 0.5m facet snap across the ridge crest!
+      expect(maxSmoothJumpDeg).toBeLessThan(2.5);
+      expect(maxSmoothJumpDeg).toBeLessThan(maxRawJumpDeg);
+    } finally {
+      solverRidge.dispose();
+    }
+
+    // 2. Flat snow leading into a 65 deg cliff: bails out with nearSteepCrease === true near base
+    const wallSlope = Math.tan(degToRad(65));
+    const cliffHarness = createAnalyticHarness({
+      heightAt: (_x, z) => (z < -6 ? (-6 - z) * wallSlope : 0),
+      surfaceTypeAt: (_x, _z, ny) => (ny < 0.72 ? 'rock' : 'packed'),
+    });
+    const solverCliff = new JoltContactSolver(runtime, { skierRadius: 0.55, skierHeight: 1.7 });
+    try {
+      solverCliff.syncWorld(0, 0, -4, FIXED_DT, cliffHarness.terrain, pools, true);
+      const cos52 = Math.cos(degToRad(52));
+      solverCliff.samplePatchSmoothNormal(0, -5.6, cos52, outSmooth);
+      expect(outSmooth.valid).toBe(false);
+      expect(outSmooth.nearSteepCrease).toBe(true);
+
+      // Well away from the cliff crease, smooth normal remains valid
+      solverCliff.samplePatchSmoothNormal(0, -2.0, cos52, outSmooth);
+      expect(outSmooth.valid).toBe(true);
+      expect(outSmooth.nearSteepCrease).toBe(false);
+      expect(outSmooth.normalY).toBeCloseTo(1, 5);
+    } finally {
+      solverCliff.dispose();
+    }
+
+    // 3. Single raised corner v01 creates a 54.7 deg Jolt v00->v11 diagonal triangle (0.50 > 0.4096)
+    //    that the wrong v10->v01 diagonal pairing (0.25, 0.25) would miss.
+    const diagSpikeHarness = createAnalyticHarness({
+      heightAt: (x, z) => (Math.abs(x - 0.25) < 0.05 && Math.abs(z - 0.75) < 0.05 ? 0.5 : 0),
+      surfaceTypeAt: () => 'packed',
+    });
+    const solverDiag = new JoltContactSolver(runtime, { skierRadius: 0.55, skierHeight: 1.7 });
+    try {
+      solverDiag.syncWorld(0, 0, 0, FIXED_DT, diagSpikeHarness.terrain, pools, true);
+      const cos52 = Math.cos(degToRad(52));
+      solverDiag.samplePatchSmoothNormal(0.5, 0.5, cos52, outSmooth);
+      expect(outSmooth.valid).toBe(false);
+      expect(outSmooth.nearSteepCrease).toBe(true);
+    } finally {
+      solverDiag.dispose();
+    }
   });
 });

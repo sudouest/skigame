@@ -86,6 +86,7 @@ export interface HeightPatchNormalOut {
   normalY: number;
   normalZ: number;
   heightY: number;
+  nearSteepCrease?: boolean;
 }
 
 export function createWorldMoveRequest(): WorldMoveRequest {
@@ -157,6 +158,7 @@ export function createHeightPatchNormalOut(): HeightPatchNormalOut {
     normalY: 1,
     normalZ: 0,
     heightY: 0,
+    nearSteepCrease: false,
   };
 }
 
@@ -166,6 +168,9 @@ export function createHeightPatchNormalOut(): HeightPatchNormalOut {
  * Strictly headless, zero Three.js/DOM, zero hot-loop heap allocations.
  */
 export interface WorldContactSolver {
+  readonly capsuleRadius: number;
+  readonly capsulePadding: number;
+
   syncWorld(
     skierX: number,
     skierY: number,
@@ -191,6 +196,18 @@ export interface WorldContactSolver {
     fromZ: number,
     toX: number,
     toZ: number,
+    out: HeightPatchNormalOut,
+  ): HeightPatchNormalOut;
+
+  /**
+   * Optional C0-continuous bilinear vertex-normal lookup over the rolling height patch.
+   * Sets `out.nearSteepCrease = true` (and `out.valid = false`) whenever any cell in the
+   * surrounding 3x3 neighborhood contains a triangle steeper than `minClimbableNormalY`.
+   */
+  samplePatchSmoothNormal?(
+    wx: number,
+    wz: number,
+    minClimbableNormalY: number,
     out: HeightPatchNormalOut,
   ): HeightPatchNormalOut;
 

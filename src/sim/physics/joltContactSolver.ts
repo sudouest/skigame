@@ -2,7 +2,6 @@ import type JoltNS from 'jolt-physics/wasm';
 import { getHazardDef } from '../../content/hazards';
 import { clamp, degToRad } from '../../core/math';
 import {
-  createTerrainGridSampleOut,
   DECK_MIN_GUARDRAIL_HEIGHT_M,
   DECK_MIN_SLAB_THICKNESS_M,
   getDeckCamberM,
@@ -11,7 +10,6 @@ import {
   SNOW_BRIDGE_APRON_FLARE_M,
   type SpineView,
   type TerrainFieldView,
-  type TerrainGridSampleOut,
 } from '../contracts';
 import {
   MAX_CREATURES,
@@ -47,34 +45,17 @@ const HF_FORWARD_LEAD_M = 2.0;
 const HF_MIN_HEIGHT = -128;
 const HF_MAX_HEIGHT = 128;
 
-// Lattice alignment step (2.0m = 4 fine cells) so 0.5m, 1.0m, and 2.0m sub-grids stay bit-aligned across shifts
+// Lattice alignment step (2.0m = 4 fine cells) so Jolt's mBlockSize = 2 blocks stay bit-aligned across shifts
 const PATCH_SNAP_M = 2.0;
-const INNER_1M_MIN = 16; // -7.75m (multiple of 4 & mBlockSize=2 so sub-rect SetHeights aligns cleanly!)
-const INNER_1M_MAX = 48; // +8.25m (9x9 = 81 stride-4 nodes; 100% evaluated, stays predominantly on-piste!)
-const SUBRECT_START = INNER_1M_MIN - 2; // 14 (even -> matches mBlockSize = 2; includes clamped inner apron [14,15])
-const SUBRECT_COUNT = INNER_1M_MAX - INNER_1M_MIN + 4; // 36 (covers [14..49], even, 1296 floats vs 4096 = 3.16x faster!)
-// Fine adaptive 2m -> 1m -> 0.5m corridor (covers full +/-5m box at any heading + forward travel path!)
-const CORRIDOR_HALF_WIDTH_M = 5.5;
-const CORRIDOR_BACK_M = 5.5;
-const CORRIDOR_AHEAD_M = 10.0;
-const CORRIDOR_ISO_RADIUS_SQ_M = 7.3 * 7.3;
-const CORE_1M_RADIUS_SQ_M = 3.1 * 3.1;
-const CORE_CURV_RADIUS_SQ_M = 5.5 * 5.5;
-const FOOT_EXACT_RADIUS_CELLS = 1; // +/-0.5m exact 0.5m under feet; <=3.1m always <=1.0m & <=5.5m tight 0.06m curv
-// Pure curvature-driven 2-level adaptive quadtree thresholds (4-edge symmetric curvature + saddle twist):
-// - [16..48]: full 2.0m lattice (81 nodes); <=3.1m core is always <=1.0m (0.5m if >0.06m curv),
-//   <=5.5m ring uses tight 0.08m/0.06m curvature, outer corridor uses 0.09m/0.07m so 50km soak stays fast.
-const ADAPTIVE_CURV_2M_CORE_M = 0.08;
-const ADAPTIVE_CURV_1M_CORE_M = 0.06;
-const ADAPTIVE_CURV_2M_IN_M = 0.09;
-const ADAPTIVE_CURV_1M_IN_M = 0.07;
+const INNER_PATCH_MIN = 16; // -7.75m (multiple of 4 & mBlockSize=2 so sub-rect SetHeights aligns cleanly!)
+const INNER_PATCH_MAX = 48; // +8.25m (33x33 uniform exact 0.5m active interior, stays predominantly on-piste!)
+const SUBRECT_START = INNER_PATCH_MIN - 2; // 14 (even -> matches mBlockSize = 2; includes clamped inner apron [14,15])
+const SUBRECT_COUNT = INNER_PATCH_MAX - INNER_PATCH_MIN + 4; // 36 (covers [14..49], even, 1296 floats vs 4096 = 3.16x faster!)
 // 2D gradient magnitude threshold on fine 0.5m grid for steep-slope listener activation (> 40 deg at ANY angle)
 const STEEP_GRAD_SQ_05M = 0.176; // (0.5 * tan(40 deg))^2
 const MIN_WALL_IMPACT_SPEED_MPS = 0.25;
 const MIN_DYNAMIC_SLOPE_RAD = degToRad(30);
 const MAX_DYNAMIC_SLOPE_RAD = degToRad(74);
-
-const INIT_COARSE_N = 17;
 
 const BUBBLE_ENTER_RADIUS_M = 50.0;
 const BUBBLE_ENTER_RADIUS_SQ = BUBBLE_ENTER_RADIUS_M * BUBBLE_ENTER_RADIUS_M;
@@ -131,6 +112,9 @@ export interface JoltContactSolverOptions {
  * traps live strictly inside `src/sim/physics/`.
  */
 export class JoltContactSolver implements WorldContactSolver {
+  readonly capsuleRadius: number;
+  readonly capsulePadding: number;
+
   private readonly runtime: JoltRuntime;
   private readonly jolt: JoltModule;
   private readonly bi: JoltNS.BodyInterface;
@@ -142,14 +126,8 @@ export class JoltContactSolver implements WorldContactSolver {
   private readonly hfBodyId: JoltNS.BodyID;
   private readonly heightsPtr: number;
   private readonly heightsMemRef: JoltNS.FloatMemRef;
-  private readonly initGridScratch: TerrainGridSampleOut = createTerrainGridSampleOut(
-    INIT_COARSE_N,
-    INIT_COARSE_N,
-  );
   private patchHeights = new Float32Array(HF_SAMPLES * HF_SAMPLES);
   private patchHeightsScratch = new Float32Array(HF_SAMPLES * HF_SAMPLES);
-  private patchExactMask = new Uint8Array(HF_SAMPLES * HF_SAMPLES);
-  private patchExactScratch = new Uint8Array(HF_SAMPLES * HF_SAMPLES);
   private readonly spinesScratch: SpineView[] = [];
   private patchInitialized = false;
   private patchCenterAbsX = 0;
@@ -316,6 +294,9 @@ export class JoltContactSolver implements WorldContactSolver {
 
     // 2. Build CharacterVirtual (capsule foot-anchored at character.GetPosition())
     const capRadius = clamp(options.skierRadius ?? 0.45, 0.3, 0.55);
+    const capPadding = 0.02;
+    this.capsuleRadius = capRadius;
+    this.capsulePadding = capPadding;
     const skierHeight = Math.max(capRadius * 2 + 0.1, options.skierHeight ?? 1.7);
     const capHalfHeight = Math.max(0.05, skierHeight * 0.5 - capRadius);
     const capShape = new J.CapsuleShape(capHalfHeight, capRadius);
@@ -326,7 +307,7 @@ export class JoltContactSolver implements WorldContactSolver {
     cvSettings.mShape = capShape;
     cvSettings.mMaxSlopeAngle = MAX_CLIMBABLE_SLOPE_RAD;
     cvSettings.mShapeOffset.Set(0, capHalfHeight + capRadius, 0);
-    cvSettings.mCharacterPadding = 0.02;
+    cvSettings.mCharacterPadding = capPadding;
     cvSettings.mCollisionTolerance = 0.005;
     cvSettings.mPredictiveContactDistance = 0.1;
     cvSettings.mMaxCollisionIterations = 3;
@@ -662,10 +643,10 @@ export class JoltContactSolver implements WorldContactSolver {
     const fx = (wx - this.patchCenterX + HF_HALF_SPAN_M) / HF_STEP_M;
     const fz = (wz - this.patchCenterZ + HF_HALF_SPAN_M) / HF_STEP_M;
     if (
-      fx < INNER_1M_MIN ||
-      fx > INNER_1M_MAX - 1 ||
-      fz < INNER_1M_MIN ||
-      fz > INNER_1M_MAX - 1
+      fx < INNER_PATCH_MIN ||
+      fx > INNER_PATCH_MAX - 1 ||
+      fz < INNER_PATCH_MIN ||
+      fz > INNER_PATCH_MAX - 1
     ) {
       out.valid = false;
       return out;
@@ -686,8 +667,8 @@ export class JoltContactSolver implements WorldContactSolver {
     }
     const fx0 = (fromX - this.patchCenterX + HF_HALF_SPAN_M) / HF_STEP_M;
     const fz0 = (fromZ - this.patchCenterZ + HF_HALF_SPAN_M) / HF_STEP_M;
-    const minB = INNER_1M_MIN;
-    const maxB = INNER_1M_MAX - 1;
+    const minB = INNER_PATCH_MIN;
+    const maxB = INNER_PATCH_MAX - 1;
     if (fx0 < minB || fx0 > maxB || fz0 < minB || fz0 > maxB) {
       out.valid = false;
       return out;
@@ -738,6 +719,117 @@ export class JoltContactSolver implements WorldContactSolver {
     const dhdz = ((h01 - h00) * (1 - tx) + (h11 - h10) * tx) / HF_STEP_M;
     const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
 
+    out.valid = true;
+    out.heightY = this.patchCenterY + relY;
+    out.normalX = -dhdx * invLen;
+    out.normalY = invLen;
+    out.normalZ = -dhdz * invLen;
+    return out;
+  }
+
+  samplePatchSmoothNormal(
+    wx: number,
+    wz: number,
+    minClimbableNormalY: number,
+    out: HeightPatchNormalOut,
+  ): HeightPatchNormalOut {
+    out.nearSteepCrease = false;
+    if (!this.patchInitialized) {
+      out.valid = false;
+      return out;
+    }
+    const fx = (wx - this.patchCenterX + HF_HALF_SPAN_M) / HF_STEP_M;
+    const fz = (wz - this.patchCenterZ + HF_HALF_SPAN_M) / HF_STEP_M;
+    if (
+      fx < INNER_PATCH_MIN ||
+      fx > INNER_PATCH_MAX - 1 ||
+      fz < INNER_PATCH_MIN ||
+      fz > INNER_PATCH_MAX - 1
+    ) {
+      out.valid = false;
+      return out;
+    }
+
+    const ix = Math.floor(fx);
+    const iz = Math.floor(fz);
+    const tx = fx - ix;
+    const tz = fz - iz;
+    const h = this.patchHeights;
+
+    const safeMinNy = clamp(minClimbableNormalY, 0.1, 0.9999);
+    const maxGradSq =
+      HF_STEP_M * HF_STEP_M * ((1 - safeMinNy * safeMinNy) / (safeMinNy * safeMinNy));
+
+    // Bail out across the +/-2 cell gradient stencil footprint near steep creases
+    // (checking both Jolt v00 -> v11 triangles per cell so half-cell cliffs never smear).
+    const rScan0 = Math.max(INNER_PATCH_MIN, iz - 2);
+    const rScan1 = Math.min(INNER_PATCH_MAX - 1, iz + 2);
+    const cScan0 = Math.max(INNER_PATCH_MIN, ix - 2);
+    const cScan1 = Math.min(INNER_PATCH_MAX - 1, ix + 2);
+    for (let r = rScan0; r <= rScan1; r++) {
+      const row0 = r * HF_SAMPLES;
+      const row1 = row0 + HF_SAMPLES;
+      for (let c = cScan0; c <= cScan1; c++) {
+        const h00 = h[row0 + c]!;
+        const h10 = h[row0 + c + 1]!;
+        const h01 = h[row1 + c]!;
+        const h11 = h[row1 + c + 1]!;
+        const dhx0 = h10 - h00;
+        const dhz0 = h01 - h00;
+        const dhx1 = h11 - h01;
+        const dhz1 = h11 - h10;
+        if (dhx1 * dhx1 + dhz0 * dhz0 > maxGradSq || dhx0 * dhx0 + dhz1 * dhz1 > maxGradSq) {
+          out.valid = false;
+          out.nearSteepCrease = true;
+          return out;
+        }
+      }
+    }
+
+    // Clamp neighbor indices to [INNER_PATCH_MIN, INNER_PATCH_MAX] so flat-clamped aprons never bias gradients.
+    const invStep = 1 / HF_STEP_M;
+    const c0L = ix > INNER_PATCH_MIN ? ix - 1 : INNER_PATCH_MIN;
+    const c0R = ix + 1;
+    const invX0 = invStep / (c0R - c0L);
+    const c1L = ix;
+    const c1R = ix + 1 < INNER_PATCH_MAX ? ix + 2 : INNER_PATCH_MAX;
+    const invX1 = invStep / (c1R - c1L);
+
+    const r0D = iz > INNER_PATCH_MIN ? iz - 1 : INNER_PATCH_MIN;
+    const r0U = iz + 1;
+    const invZ0 = invStep / (r0U - r0D);
+    const r1D = iz;
+    const r1U = iz + 1 < INNER_PATCH_MAX ? iz + 2 : INNER_PATCH_MAX;
+    const invZ1 = invStep / (r1U - r1D);
+
+    const row0 = iz * HF_SAMPLES;
+    const row1 = row0 + HF_SAMPLES;
+    const row0D = r0D * HF_SAMPLES;
+    const row0U = r0U * HF_SAMPLES;
+    const row1D = r1D * HF_SAMPLES;
+    const row1U = r1U * HF_SAMPLES;
+
+    const gx00 = (h[row0 + c0R]! - h[row0 + c0L]!) * invX0;
+    const gz00 = (h[row0U + ix]! - h[row0D + ix]!) * invZ0;
+    const gx10 = (h[row0 + c1R]! - h[row0 + c1L]!) * invX1;
+    const gz10 = (h[row0U + ix + 1]! - h[row0D + ix + 1]!) * invZ0;
+    const gx01 = (h[row1 + c0R]! - h[row1 + c0L]!) * invX0;
+    const gz01 = (h[row1U + ix]! - h[row1D + ix]!) * invZ1;
+    const gx11 = (h[row1 + c1R]! - h[row1 + c1L]!) * invX1;
+    const gz11 = (h[row1U + ix + 1]! - h[row1D + ix + 1]!) * invZ1;
+
+    const omtx = 1 - tx;
+    const omtz = 1 - tz;
+    const dhdx = (gx00 * omtx + gx10 * tx) * omtz + (gx01 * omtx + gx11 * tx) * tz;
+    const dhdz = (gz00 * omtx + gz10 * tx) * omtz + (gz01 * omtx + gz11 * tx) * tz;
+
+    const h00 = h[row0 + ix]!;
+    const h10 = h[row0 + ix + 1]!;
+    const h01 = h[row1 + ix]!;
+    const h11 = h[row1 + ix + 1]!;
+    const relY = (h00 * omtx + h10 * tx) * omtz + (h01 * omtx + h11 * tx) * tz;
+
+    const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
     out.valid = true;
     out.heightY = this.patchCenterY + relY;
     out.normalX = -dhdx * invLen;
@@ -841,7 +933,7 @@ export class JoltContactSolver implements WorldContactSolver {
     out.isSupported = gState === this.jolt.EGroundState_OnGround;
     out.onSteepGround = gState === this.jolt.EGroundState_OnSteepGround;
 
-    // Fallback check when listener was detached (patchHasSteepSlope === false across [-11.75,+12.25]m):
+    // Fallback check when listener was detached (patchHasSteepSlope === false across [-7.75,+8.25]m):
     // only inspect active contacts if unsupported or on steep ground (avoids ~3M redundant WASM calls on gentle snow!)
     if (!this.listenerAttached && (!out.isSupported || out.onSteepGround)) {
       const activeContacts = this.character.GetActiveContacts();
@@ -1048,7 +1140,6 @@ export class JoltContactSolver implements WorldContactSolver {
     this.releaseShapeCache();
     this.spinesScratch.length = 0;
     this.patchInitialized = false;
-    this.patchExactMask.fill(0);
     this.lastFieldRevision = -1;
     this.prevSyncSkierX = NaN;
     this.prevSyncSkierZ = NaN;
@@ -1081,13 +1172,12 @@ export class JoltContactSolver implements WorldContactSolver {
   }
 
   /**
-   * Adaptive multi-band rolling 64x64 @ 0.5m heightfield update:
-   * - Exact 0.5m around skier feet (+/-3.0m) AND adaptively subdivided to 0.5m wherever
-   *   curvature > 3cm or slope > 45 deg inside the [-11.75m, +12.25m] inner band (catches
-   *   IslandDivider, moguls, off-grid 65 deg cliffs, and 55 deg diagonal cliffs to <= 3.5cm!).
-   * - Exact 1.0m across the full [-11.75m, +12.25m] inner band.
-   * - Exact 2.0m across the outer 12..15.75m skirt (no 4m skirt!).
-   * - Preserves all exact samples across overlapping shifts for fast 50km soak performance.
+   * Uniform exact 0.5m rolling 64x64 heightfield update:
+   * - Evaluates every cell inside the active [16..48] (33x33, [-7.75m, +8.25m]) interior
+   *   at exact 0.5m resolution (1:1 parity with L0 CDLOD visual clipmap, zero 2m/1m faceting
+   *   or shared-edge sawtooth interpolation kinks).
+   * - Reuses overlapping exact samples across shifts so only newly exposed strips re-evaluate.
+   * - C0-clamps unreachable outer borders/aprons and uploads via full or 36x36 sub-rect SetHeights.
    */
   private updateHeightFieldPatch(
     skierX: number,
@@ -1123,54 +1213,26 @@ export class JoltContactSolver implements WorldContactSolver {
       Math.abs(dzFine) < HF_SAMPLES;
 
     const dst = this.patchHeightsScratch;
-    const dstMask = this.patchExactScratch;
-    dstMask.fill(0);
 
-    // 1. Reuse overlapping exact samples strictly inside [INNER_1M_MIN..INNER_1M_MAX]
-    //    (clamped outer border cells never have mask === 1 so they can never pollute live interior samples!)
+    // 1. Reuse overlapping exact samples strictly inside [INNER_PATCH_MIN..INNER_PATCH_MAX]
+    //    (every interior cell is unconditionally exact when patchInitialized === true).
+    let reuseRStart = 0;
+    let reuseREnd = 0;
+    let reuseCStart = 0;
+    let reuseCEnd = 0;
     if (canReuseOverlap) {
       const deltaY = this.patchCenterAbsY - newCenterAbsY;
       const src = this.patchHeights;
-      const srcMask = this.patchExactMask;
-      const cStart = Math.max(INNER_1M_MIN, INNER_1M_MIN - dxFine);
-      const cEnd = Math.min(INNER_1M_MAX + 1, INNER_1M_MAX + 1 - dxFine);
-      const rStart = Math.max(INNER_1M_MIN, INNER_1M_MIN - dzFine);
-      const rEnd = Math.min(INNER_1M_MAX + 1, INNER_1M_MAX + 1 - dzFine);
+      reuseCStart = Math.max(INNER_PATCH_MIN, INNER_PATCH_MIN - dxFine);
+      reuseCEnd = Math.min(INNER_PATCH_MAX + 1, INNER_PATCH_MAX + 1 - dxFine);
+      reuseRStart = Math.max(INNER_PATCH_MIN, INNER_PATCH_MIN - dzFine);
+      reuseREnd = Math.min(INNER_PATCH_MAX + 1, INNER_PATCH_MAX + 1 - dzFine);
 
-      for (let r = rStart; r < rEnd; r++) {
+      for (let r = reuseRStart; r < reuseREnd; r++) {
         const srcRow = (r + dzFine) * HF_SAMPLES;
         const dstRow = r * HF_SAMPLES;
-        for (let c = cStart; c < cEnd; c++) {
-          const sIdx = srcRow + c + dxFine;
-          if (srcMask[sIdx] !== 0) {
-            dst[dstRow + c] = src[sIdx]! + deltaY;
-            dstMask[dstRow + c] = 1;
-          }
-        }
-      }
-    } else if (!this.patchInitialized) {
-      // Seed initial 2.0m stride-4 interior [INNER_1M_MIN..INNER_1M_MAX] via TerrainFieldView.sampleColumnGrid
-      terrain.sampleColumnGrid(
-        newOriginAbsX,
-        newOriginAbsZ,
-        INIT_COARSE_N,
-        INIT_COARSE_N,
-        2.0,
-        newCenterAbsY,
-        this.initGridScratch,
-        true,
-      );
-      const gH = this.initGridScratch.heights;
-      const gMin = INNER_1M_MIN >> 2;
-      const gMax = INNER_1M_MAX >> 2;
-      for (let gr = gMin; gr <= gMax; gr++) {
-        const fr = gr << 2;
-        const fRow = fr * HF_SAMPLES;
-        const gRow = gr * INIT_COARSE_N;
-        for (let gc = gMin; gc <= gMax; gc++) {
-          const fc = gc << 2;
-          dst[fRow + fc] = gH[gRow + gc]!;
-          dstMask[fRow + fc] = 1;
+        for (let c = reuseCStart; c < reuseCEnd; c++) {
+          dst[dstRow + c] = src[srcRow + c + dxFine]! + deltaY;
         }
       }
     }
@@ -1190,252 +1252,15 @@ export class JoltContactSolver implements WorldContactSolver {
     );
     const spines = this.spinesScratch.length > 0 ? this.spinesScratch : undefined;
 
-    // 2. Full 2.0m lattice across [16..48] ([-7.75m, +8.25m], 9x9 = 81 nodes);
-    //    unreachable outer border is C0-clamped in step 6 (zero wasted off-piste border evals!)
-    for (let r = INNER_1M_MIN; r <= INNER_1M_MAX; r += 4) {
-      for (let c = INNER_1M_MIN; c <= INNER_1M_MAX; c += 4) {
-        this.evalExactPatchCell(r, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-      }
-    }
-
-    const newCenterX = newCenterAbsX - ox;
-    const newCenterZ = newCenterAbsZ - oz;
-    const reachableHalfSpan = HF_RECENTER_DIST_M + 1.0;
-
-    // 3. Corridor-only curvature-driven 2.0m -> 1.0m subdivision inside [16..48] (4-edge symmetric curvature + twist):
-    for (let r = INNER_1M_MIN; r <= INNER_1M_MAX - 4; r += 4) {
-      const row0 = r * HF_SAMPLES;
-      const row4 = (r + 4) * HF_SAMPLES;
-      const rowPrev = (r - 4) * HF_SAMPLES;
-      const rowNext = (r + 8) * HF_SAMPLES;
-      const hasPrevR = r >= INNER_1M_MIN + 4;
-      const hasNextR = r + 8 <= INNER_1M_MAX;
-      for (let c = INNER_1M_MIN; c <= INNER_1M_MAX - 4; c += 4) {
-        const tier = this.classifyPatchCell(
-          r + 2,
-          c + 2,
-          baseWx,
-          baseWz,
-          skierX,
-          skierZ,
-          newCenterX,
-          newCenterZ,
-          reachableHalfSpan,
-        );
-        if (tier === 0) continue;
-        if (tier === 3) {
-          this.evalExactPatchCell(r, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 2, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 2, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 2, c + 4, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 4, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          continue;
-        }
-        const ct2 = tier === 2 ? ADAPTIVE_CURV_2M_CORE_M : ADAPTIVE_CURV_2M_IN_M;
-        const tt2 = ct2 * 0.5;
-        const h00 = dst[row0 + c]!;
-        const h40 = dst[row0 + c + 4]!;
-        const h04 = dst[row4 + c]!;
-        const h44 = dst[row4 + c + 4]!;
-
-        let need1m = Math.abs(h00 + h44 - h40 - h04) > tt2;
-        if (!need1m && c >= INNER_1M_MIN + 4) {
-          if (
-            Math.abs(dst[row0 + c - 4]! - 2 * h00 + h40) > ct2 ||
-            Math.abs(dst[row4 + c - 4]! - 2 * h04 + h44) > ct2
-          ) {
-            need1m = true;
-          }
-        }
-        if (!need1m && c + 8 <= INNER_1M_MAX) {
-          if (
-            Math.abs(h00 - 2 * h40 + dst[row0 + c + 8]!) > ct2 ||
-            Math.abs(h04 - 2 * h44 + dst[row4 + c + 8]!) > ct2
-          ) {
-            need1m = true;
-          }
-        }
-        if (!need1m && hasPrevR) {
-          if (
-            Math.abs(dst[rowPrev + c]! - 2 * h00 + h04) > ct2 ||
-            Math.abs(dst[rowPrev + c + 4]! - 2 * h40 + h44) > ct2
-          ) {
-            need1m = true;
-          }
-        }
-        if (!need1m && hasNextR) {
-          if (
-            Math.abs(h00 - 2 * h04 + dst[rowNext + c]!) > ct2 ||
-            Math.abs(h40 - 2 * h44 + dst[rowNext + c + 4]!) > ct2
-          ) {
-            need1m = true;
-          }
-        }
-        if (need1m) {
-          this.evalExactPatchCell(r, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 2, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 2, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 2, c + 4, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 4, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-        }
-      }
-    }
-
-    // 4. Exact 0.5m isotropic core (+/-3.0m) around skier feet regardless of moveDir
-    const sc = clamp(Math.round((skierX - baseWx) / HF_STEP_M), INNER_1M_MIN, INNER_1M_MAX);
-    const sr = clamp(Math.round((skierZ - baseWz) / HF_STEP_M), INNER_1M_MIN, INNER_1M_MAX);
-    const footR0 = Math.max(INNER_1M_MIN, sr - FOOT_EXACT_RADIUS_CELLS);
-    const footR1 = Math.min(INNER_1M_MAX, sr + FOOT_EXACT_RADIUS_CELLS);
-    const footC0 = Math.max(INNER_1M_MIN, sc - FOOT_EXACT_RADIUS_CELLS);
-    const footC1 = Math.min(INNER_1M_MAX, sc + FOOT_EXACT_RADIUS_CELLS);
-    for (let r = footR0; r <= footR1; r++) {
-      for (let c = footC0; c <= footC1; c++) {
-        this.evalExactPatchCell(r, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-      }
-    }
-
-    // 5. Corridor-only adaptive 1.0m -> 0.5m subdivision (4-edge symmetric curvature + saddle twist)
-    for (let r = INNER_1M_MIN; r <= INNER_1M_MAX - 2; r += 2) {
-      const row0 = r * HF_SAMPLES;
-      const row1 = (r + 1) * HF_SAMPLES;
-      const row2 = (r + 2) * HF_SAMPLES;
-      const rowPrev = (r - 2) * HF_SAMPLES;
-      const rowNext = (r + 4) * HF_SAMPLES;
-      const hasPrevR = r >= INNER_1M_MIN + 2;
-      const hasNextR = r + 4 <= INNER_1M_MAX;
-      for (let c = INNER_1M_MIN; c <= INNER_1M_MAX - 2; c += 2) {
-        const tier = this.classifyPatchCell(
-          r + 1,
-          c + 1,
-          baseWx,
-          baseWz,
-          skierX,
-          skierZ,
-          newCenterX,
-          newCenterZ,
-          reachableHalfSpan,
-        );
-        if (tier === 0) continue;
-        const ct1 = tier >= 2 ? ADAPTIVE_CURV_1M_CORE_M : ADAPTIVE_CURV_1M_IN_M;
-        const tt1 = ct1 * 0.5;
-        if (
-          dstMask[row0 + c] === 0 ||
-          dstMask[row0 + c + 2] === 0 ||
-          dstMask[row2 + c] === 0 ||
-          dstMask[row2 + c + 2] === 0
-        ) {
-          continue;
-        }
-        if (
-          dstMask[row0 + c + 1] !== 0 &&
-          dstMask[row1 + c] !== 0 &&
-          dstMask[row1 + c + 1] !== 0 &&
-          dstMask[row1 + c + 2] !== 0 &&
-          dstMask[row2 + c + 1] !== 0
-        ) {
-          continue;
-        }
-
-        const h00 = dst[row0 + c]!;
-        const h20 = dst[row0 + c + 2]!;
-        const h02 = dst[row2 + c]!;
-        const h22 = dst[row2 + c + 2]!;
-
-        let needSub = Math.abs(h00 + h22 - h20 - h02) > tt1;
-
-        if (!needSub && c >= INNER_1M_MIN + 2) {
-          if (
-            (dstMask[row0 + c - 2] !== 0 && Math.abs(dst[row0 + c - 2]! - 2 * h00 + h20) > ct1) ||
-            (dstMask[row2 + c - 2] !== 0 && Math.abs(dst[row2 + c - 2]! - 2 * h02 + h22) > ct1)
-          ) {
-            needSub = true;
-          }
-        }
-        if (!needSub && c + 4 <= INNER_1M_MAX) {
-          if (
-            (dstMask[row0 + c + 4] !== 0 && Math.abs(h00 - 2 * h20 + dst[row0 + c + 4]!) > ct1) ||
-            (dstMask[row2 + c + 4] !== 0 && Math.abs(h02 - 2 * h22 + dst[row2 + c + 4]!) > ct1)
-          ) {
-            needSub = true;
-          }
-        }
-        if (!needSub && hasPrevR) {
-          if (
-            (dstMask[rowPrev + c] !== 0 && Math.abs(dst[rowPrev + c]! - 2 * h00 + h02) > ct1) ||
-            (dstMask[rowPrev + c + 2] !== 0 && Math.abs(dst[rowPrev + c + 2]! - 2 * h20 + h22) > ct1)
-          ) {
-            needSub = true;
-          }
-        }
-        if (!needSub && hasNextR) {
-          if (
-            (dstMask[rowNext + c] !== 0 && Math.abs(h00 - 2 * h02 + dst[rowNext + c]!) > ct1) ||
-            (dstMask[rowNext + c + 2] !== 0 && Math.abs(h20 - 2 * h22 + dst[rowNext + c + 2]!) > ct1)
-          ) {
-            needSub = true;
-          }
-        }
-        if (needSub) {
-          this.evalExactPatchCell(r, c + 1, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 1, c, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 1, c + 1, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 1, c + 2, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-          this.evalExactPatchCell(r + 2, c + 1, baseWx, baseWz, oy, newCenterAbsY, terrain, spines);
-        }
-      }
-    }
-
-    // 6. Bilinearly fill remaining flat unpopulated cells inside [8..56] (1.0m where subdivided, else 2.0m)
-    for (let r = INNER_1M_MIN; r < INNER_1M_MAX; r += 4) {
-      const rowA = r * HF_SAMPLES;
-      const rowMid = (r + 2) * HF_SAMPLES;
-      const rowB = (r + 4) * HF_SAMPLES;
-      for (let c = INNER_1M_MIN; c < INNER_1M_MAX; c += 4) {
-        const has1mCell =
-          dstMask[rowA + c + 2] !== 0 &&
-          dstMask[rowMid + c] !== 0 &&
-          dstMask[rowMid + c + 2] !== 0 &&
-          dstMask[rowMid + c + 4] !== 0 &&
-          dstMask[rowB + c + 2] !== 0;
-
-        if (has1mCell) {
-          for (let rr = r; rr <= r + 4; rr++) {
-            const fRow = rr * HF_SAMPLES;
-            const r0 = rr & ~1;
-            const r1 = r0 === r + 4 ? r0 : r0 + 2;
-            const fz = r1 > r0 ? (rr - r0) * 0.5 : 0;
-            const r0Off = r0 * HF_SAMPLES;
-            const r1Off = r1 * HF_SAMPLES;
-            for (let cc = c; cc <= c + 4; cc++) {
-              const idx = fRow + cc;
-              if (dstMask[idx] !== 0) continue;
-              const c0 = cc & ~1;
-              const c1 = c0 === c + 4 ? c0 : c0 + 2;
-              const fx = c1 > c0 ? (cc - c0) * 0.5 : 0;
-              const top = dst[r0Off + c0]! * (1 - fx) + dst[r0Off + c1]! * fx;
-              const bot = dst[r1Off + c0]! * (1 - fx) + dst[r1Off + c1]! * fx;
-              dst[idx] = top * (1 - fz) + bot * fz;
-            }
-          }
-        } else {
-          const hAA = dst[rowA + c]!;
-          const hBA = dst[rowA + c + 4]!;
-          const hAB = dst[rowB + c]!;
-          const hBB = dst[rowB + c + 4]!;
-          for (let rr = r; rr <= r + 4; rr++) {
-            const tz = (rr - r) * 0.25;
-            const omtz = 1 - tz;
-            const fRow = rr * HF_SAMPLES;
-            for (let cc = c; cc <= c + 4; cc++) {
-              const idx = fRow + cc;
-              if (dstMask[idx] !== 0) continue;
-              const tx = (cc - c) * 0.25;
-              const top = hAA * (1 - tx) + hBA * tx;
-              const bot = hAB * (1 - tx) + hBB * tx;
-              dst[idx] = top * omtz + bot * tz;
-            }
-          }
-        }
+    // 2. Populate every uncached cell inside [16..48] ([-7.75m, +8.25m]) at uniform exact 0.5m
+    for (let r = INNER_PATCH_MIN; r <= INNER_PATCH_MAX; r++) {
+      const dstRow = r * HF_SAMPLES;
+      const wz = baseWz + r * HF_STEP_M;
+      const inReuseRow = r >= reuseRStart && r < reuseREnd;
+      for (let c = INNER_PATCH_MIN; c <= INNER_PATCH_MAX; c++) {
+        if (inReuseRow && c >= reuseCStart && c < reuseCEnd) continue;
+        dst[dstRow + c] =
+          terrain.evaluateHeight(baseWx + c * HF_STEP_M, wz, spines) + oy - newCenterAbsY;
       }
     }
 
@@ -1444,37 +1269,37 @@ export class JoltContactSolver implements WorldContactSolver {
 
     if (uploadFullPatch) {
       // Clamp full unreachable outer border C0-continuously on init/forceFull (0 evalH!)
-      for (let r = INNER_1M_MIN; r <= INNER_1M_MAX; r++) {
+      for (let r = INNER_PATCH_MIN; r <= INNER_PATCH_MAX; r++) {
         const fRow = r * HF_SAMPLES;
-        const leftH = dst[fRow + INNER_1M_MIN]!;
-        const rightH = dst[fRow + INNER_1M_MAX]!;
-        for (let c = 0; c < INNER_1M_MIN; c++) dst[fRow + c] = leftH;
-        for (let c = INNER_1M_MAX + 1; c < HF_SAMPLES; c++) dst[fRow + c] = rightH;
+        const leftH = dst[fRow + INNER_PATCH_MIN]!;
+        const rightH = dst[fRow + INNER_PATCH_MAX]!;
+        for (let c = 0; c < INNER_PATCH_MIN; c++) dst[fRow + c] = leftH;
+        for (let c = INNER_PATCH_MAX + 1; c < HF_SAMPLES; c++) dst[fRow + c] = rightH;
       }
-      const topSrcRow = INNER_1M_MIN * HF_SAMPLES;
-      const botSrcRow = INNER_1M_MAX * HF_SAMPLES;
-      for (let r = 0; r < INNER_1M_MIN; r++) {
+      const topSrcRow = INNER_PATCH_MIN * HF_SAMPLES;
+      const botSrcRow = INNER_PATCH_MAX * HF_SAMPLES;
+      for (let r = 0; r < INNER_PATCH_MIN; r++) {
         const dstRow = r * HF_SAMPLES;
         for (let c = 0; c < HF_SAMPLES; c++) dst[dstRow + c] = dst[topSrcRow + c]!;
       }
-      for (let r = INNER_1M_MAX + 1; r < HF_SAMPLES; r++) {
+      for (let r = INNER_PATCH_MAX + 1; r < HF_SAMPLES; r++) {
         const dstRow = r * HF_SAMPLES;
         for (let c = 0; c < HF_SAMPLES; c++) dst[dstRow + c] = dst[botSrcRow + c]!;
       }
     } else {
       // Rolling sub-rect [14..49]: clamp inner apron (rows/cols 14,15 from 16) AND outer pad (49 from 48)
-      const padHi = INNER_1M_MAX + 1;
-      for (let r = INNER_1M_MIN; r <= INNER_1M_MAX; r++) {
+      const padHi = INNER_PATCH_MAX + 1;
+      for (let r = INNER_PATCH_MIN; r <= INNER_PATCH_MAX; r++) {
         const fRow = r * HF_SAMPLES;
-        const leftH = dst[fRow + INNER_1M_MIN]!;
-        dst[fRow + INNER_1M_MIN - 2] = leftH;
-        dst[fRow + INNER_1M_MIN - 1] = leftH;
-        dst[fRow + padHi] = dst[fRow + INNER_1M_MAX]!;
+        const leftH = dst[fRow + INNER_PATCH_MIN]!;
+        dst[fRow + INNER_PATCH_MIN - 2] = leftH;
+        dst[fRow + INNER_PATCH_MIN - 1] = leftH;
+        dst[fRow + padHi] = dst[fRow + INNER_PATCH_MAX]!;
       }
-      const srcTopRow = INNER_1M_MIN * HF_SAMPLES;
-      const srcBotRow = INNER_1M_MAX * HF_SAMPLES;
-      const padTopRow1 = (INNER_1M_MIN - 1) * HF_SAMPLES;
-      const padTopRow2 = (INNER_1M_MIN - 2) * HF_SAMPLES;
+      const srcTopRow = INNER_PATCH_MIN * HF_SAMPLES;
+      const srcBotRow = INNER_PATCH_MAX * HF_SAMPLES;
+      const padTopRow1 = (INNER_PATCH_MIN - 1) * HF_SAMPLES;
+      const padTopRow2 = (INNER_PATCH_MIN - 2) * HF_SAMPLES;
       const padBotRow = padHi * HF_SAMPLES;
       for (let c = SUBRECT_START; c <= padHi; c++) {
         const topH = dst[srcTopRow + c]!;
@@ -1487,19 +1312,25 @@ export class JoltContactSolver implements WorldContactSolver {
     // Swap patch buffers
     this.patchHeightsScratch = this.patchHeights;
     this.patchHeights = dst;
-    this.patchExactScratch = this.patchExactMask;
-    this.patchExactMask = dstMask;
 
-    // 7. True 2D gradient magnitude steep-slope scan across fine 0.5m inner patch (catches diagonal cliffs!)
+    // 3. True 2D gradient magnitude steep-slope scan across both Jolt v00 -> v11 triangles per cell
     let steep = false;
-    for (let r = INNER_1M_MIN; r < INNER_1M_MAX && !steep; r++) {
+    for (let r = INNER_PATCH_MIN; r < INNER_PATCH_MAX && !steep; r++) {
       const row = r * HF_SAMPLES;
       const nextRow = row + HF_SAMPLES;
-      for (let c = INNER_1M_MIN; c < INNER_1M_MAX; c++) {
-        const h0 = dst[row + c]!;
-        const dhx = dst[row + c + 1]! - h0;
-        const dhz = dst[nextRow + c]! - h0;
-        if (dhx * dhx + dhz * dhz > STEEP_GRAD_SQ_05M) {
+      for (let c = INNER_PATCH_MIN; c < INNER_PATCH_MAX; c++) {
+        const h00 = dst[row + c]!;
+        const h10 = dst[row + c + 1]!;
+        const h01 = dst[nextRow + c]!;
+        const h11 = dst[nextRow + c + 1]!;
+        const dhx0 = h10 - h00;
+        const dhz0 = h01 - h00;
+        const dhx1 = h11 - h01;
+        const dhz1 = h11 - h10;
+        if (
+          dhx1 * dhx1 + dhz0 * dhz0 > STEEP_GRAD_SQ_05M ||
+          dhx0 * dhx0 + dhz1 * dhz1 > STEEP_GRAD_SQ_05M
+        ) {
           steep = true;
           break;
         }
@@ -1567,62 +1398,6 @@ export class JoltContactSolver implements WorldContactSolver {
     if ((++this.hfRefreshCount & 63) === 0) {
       this.runtime.physicsSystem.OptimizeBroadPhase();
     }
-  }
-
-  private evalExactPatchCell(
-    r: number,
-    c: number,
-    baseWx: number,
-    baseWz: number,
-    oy: number,
-    newCenterAbsY: number,
-    terrain: TerrainFieldView,
-    spines: readonly SpineView[] | undefined,
-  ): number {
-    const idx = r * HF_SAMPLES + c;
-    const dstMask = this.patchExactScratch;
-    const dst = this.patchHeightsScratch;
-    if (dstMask[idx] !== 0) return dst[idx]!;
-    const h =
-      terrain.evaluateHeight(baseWx + c * HF_STEP_M, baseWz + r * HF_STEP_M, spines) +
-      oy -
-      newCenterAbsY;
-    dst[idx] = h;
-    dstMask[idx] = 1;
-    return h;
-  }
-
-  // 0: outside, 1: outer corridor / reachable recenter box, 2: <=5.5m tight curvature core, 3: <=3.1m always <=1.0m core
-  private classifyPatchCell(
-    r: number,
-    c: number,
-    baseWx: number,
-    baseWz: number,
-    skierX: number,
-    skierZ: number,
-    newCenterX: number,
-    newCenterZ: number,
-    reachableHalfSpan: number,
-  ): 0 | 1 | 2 | 3 {
-    const wx = baseWx + c * HF_STEP_M;
-    const wz = baseWz + r * HF_STEP_M;
-    const rx = wx - skierX;
-    const rz = wz - skierZ;
-    const rSq = rx * rx + rz * rz;
-    if (rSq <= CORE_1M_RADIUS_SQ_M) return 3;
-    if (rSq <= CORE_CURV_RADIUS_SQ_M) return 2;
-    if (
-      rSq <= CORRIDOR_ISO_RADIUS_SQ_M ||
-      (Math.abs(wx - newCenterX) <= reachableHalfSpan &&
-        Math.abs(wz - newCenterZ) <= reachableHalfSpan)
-    ) {
-      return 1;
-    }
-    const mdx = this.moveDirX;
-    const mdz = this.moveDirZ;
-    const along = rx * mdx + rz * mdz;
-    if (along < -CORRIDOR_BACK_M || along > CORRIDOR_AHEAD_M) return 0;
-    return Math.abs(-rx * mdz + rz * mdx) <= CORRIDOR_HALF_WIDTH_M ? 1 : 0;
   }
 
   private shouldSpawnBubbleSlot(

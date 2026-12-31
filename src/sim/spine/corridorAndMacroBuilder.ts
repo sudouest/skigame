@@ -3,6 +3,7 @@ import type { SideLandscapeSpec } from '../../content/types';
 import {
   CORRIDOR_MAX_AMP_TO_RADIUS,
   CORRIDOR_NODE_STEP_M,
+  evalHermitePosY,
   MACRO_LEAF_EXTENSION_M,
   MACRO_NODE_STEP_M,
   RIEMANN_KERNEL_NORM,
@@ -76,6 +77,7 @@ export function buildMacroNodes(
   lutPosZ: Float64Array,
   lutYaw: Float32Array,
   lutPitch: Float32Array,
+  lutSinPitch: Float32Array,
   lutHalfWidth: Float32Array,
   useUpstreamExt: boolean,
 ): MutableMacroNodes {
@@ -98,7 +100,8 @@ export function buildMacroNodes(
     const i1 = i0 + 1;
     const s0 = i0 * lutStep;
     const s1 = i1 === lastIdx ? length : i1 * lutStep;
-    const t = clamp((s - s0) / Math.max(1e-6, s1 - s0), 0, 1);
+    const span = s1 - s0;
+    const t = clamp((s - s0) / Math.max(1e-6, span), 0, 1);
 
     const yaw0 = lutYaw[i0]!;
     const yawRad = wrapAngleFast(yaw0 + wrapAngleFast(lutYaw[i1]! - yaw0) * t);
@@ -106,7 +109,7 @@ export function buildMacroNodes(
     const cosP = Math.cos(pitchRad);
 
     posX[i] = lerp(lutPosX[i0]!, lutPosX[i1]!, t);
-    posY[i] = lerp(lutPosY[i0]!, lutPosY[i1]!, t);
+    posY[i] = evalHermitePosY(lutPosY, lutSinPitch, i0, i1, span, t);
     posZ[i] = lerp(lutPosZ[i0]!, lutPosZ[i1]!, t);
     fwdX[i] = -cosP * Math.sin(yawRad);
     fwdY[i] = Math.sin(pitchRad);

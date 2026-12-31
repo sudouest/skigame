@@ -74,6 +74,7 @@ import {
   type PisteSurfaceEvalState,
 } from './spine/pisteSurfaceEvaluator';
 import {
+  evalHermitePosY,
   INNER_WALL_RAMP_LENGTH_M,
   POLYLINE_SPACING_M,
   SAFE_CURVATURE_RATIO,
@@ -310,6 +311,7 @@ export class TrailSpine implements SpineView {
   private readonly lutPosZ: Float64Array;
   private readonly lutYaw: Float32Array;
   private readonly lutPitch: Float32Array;
+  private readonly lutSinPitch: Float32Array;
   private readonly lutBank: Float32Array;
   private readonly lutCurvature: Float32Array;
   private readonly lutHalfWidth: Float32Array;
@@ -1167,6 +1169,11 @@ export class TrailSpine implements SpineView {
       }
     }
 
+    this.lutSinPitch = new Float32Array(this.lutCount);
+    for (let i = 0; i < this.lutCount; i++) {
+      this.lutSinPitch[i] = Math.sin(this.lutPitch[i]!);
+    }
+
     this.surfaceState = {
       length: this.length,
       skirtWidth: this.skirtWidth,
@@ -1276,6 +1283,7 @@ export class TrailSpine implements SpineView {
           this.lutPosZ,
           this.lutYaw,
           this.lutPitch,
+          this.lutSinPitch,
           this.lutHalfWidth,
           useUpstreamExt,
         );
@@ -1599,7 +1607,7 @@ export class TrailSpine implements SpineView {
     const t = clamp((clampedS - s0) / span, 0, 1);
 
     const posX = lerp(this.lutPosX[i0]!, this.lutPosX[i1]!, t);
-    const posY = lerp(this.lutPosY[i0]!, this.lutPosY[i1]!, t);
+    const posY = evalHermitePosY(this.lutPosY, this.lutSinPitch, i0, i1, span, t);
     const posZ = lerp(this.lutPosZ[i0]!, this.lutPosZ[i1]!, t);
 
     const yaw0 = this.lutYaw[i0]!;
@@ -1812,6 +1820,7 @@ export class TrailSpine implements SpineView {
         finalS = candS;
         i0 = ci0;
         i1 = ci1;
+        span = cSpan;
         t = ct;
         accPosX = cPosX;
         accPosZ = cPosZ;
@@ -1855,7 +1864,7 @@ export class TrailSpine implements SpineView {
     out.longExt = longExt;
     out.distSq = curDistSq;
     out.spineX = accPosX;
-    out.spineY = this.lutPosY[i0]! + (this.lutPosY[i1]! - this.lutPosY[i0]!) * t;
+    out.spineY = evalHermitePosY(this.lutPosY, this.lutSinPitch, i0, i1, span, t);
     out.spineZ = accPosZ;
     out.forwardX = -cosP * sinY;
     out.forwardY = sinP;
@@ -1886,7 +1895,7 @@ export class TrailSpine implements SpineView {
     const span = s1 - s0;
     const t = span > 1e-6 ? clamp((clampedS - s0) / span, 0, 1) : 0;
 
-    const posY = this.lutPosY[i0]! + (this.lutPosY[i1]! - this.lutPosY[i0]!) * t;
+    const posY = evalHermitePosY(this.lutPosY, this.lutSinPitch, i0, i1, span, t);
     const pitchRad = this.lutPitch[i0]! + (this.lutPitch[i1]! - this.lutPitch[i0]!) * t;
     const bankRad = this.lutBank[i0]! + (this.lutBank[i1]! - this.lutBank[i0]!) * t;
     const k = this.lutCurvature[i0]! + (this.lutCurvature[i1]! - this.lutCurvature[i0]!) * t;

@@ -375,20 +375,21 @@ function buildParityDigests(): Record<string, string> {
   return digests;
 }
 
+// Baseline reflects cubic Hermite C1 lutPosY and uniform 0.5m snow physics.
 const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
-  campaign_l12_after_endless_exit: '932b16ce6c43e51b',
-  campaign_l12_goal_stage: 'c9b945aa7ba96b1e',
-  campaign_l1_after_center: '50ac894eca9205ac',
-  campaign_l1_after_left: 'b18c2de640ccb40a',
-  campaign_l1_after_right: 'a4830e1cf577358a',
-  campaign_l1_goal_stage: '872e6a55b218e47c',
-  campaign_l6_goal_stage: 'bff596f82f480aa8',
-  endless_10_forks: '2df69623208bd2f2',
-  fork_mode_lock: '9a736cbdbfb1cf16',
-  fork_mode_tour: 'b31d67a8144b2678',
-  sim_cp_campaign: 'ac500caf2b2443f8',
-  sim_cp_endless: 'dac2438fc056f242',
-  sim_cp_sunset: '5de9e791674426b2',
+  campaign_l12_after_endless_exit: 'cdb76f54938fa062',
+  campaign_l12_goal_stage: '125744da0940a9d3',
+  campaign_l1_after_center: 'f207a854e4abfb75',
+  campaign_l1_after_left: 'db3c17a34076f8f2',
+  campaign_l1_after_right: 'd0371ca0b175a7f9',
+  campaign_l1_goal_stage: '7e530114b06e2705',
+  campaign_l6_goal_stage: '67167752ca6403f1',
+  endless_10_forks: 'c2becc2abcab0e34',
+  fork_mode_lock: 'a551031e3e798323',
+  fork_mode_tour: '0999d169b7308b49',
+  sim_cp_campaign: '82f015e627c34f2a',
+  sim_cp_endless: '3c228345e225006c',
+  sim_cp_sunset: 'cabd950942d8bf6a',
 };
 
 describe('TrailWindow & RunModePolicy bit-identity parity', () => {

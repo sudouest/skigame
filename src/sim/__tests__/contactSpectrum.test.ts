@@ -1021,4 +1021,69 @@ describe('Leg Suspension & Snow-Bite Contact Spectrum (Stage A)', () => {
       solver.dispose();
     }
   });
+
+  it('compensates R = 0.55 m capsule slope hover so flat 45 deg ice and 60 deg groomed snow walls keep StickToFloor active and grounded', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const checkFlatSteepSlope = (
+      slopeDeg: number,
+      surfaceType: 'ice' | 'packed',
+      speedMps: number,
+    ) => {
+      const slopeTan = Math.tan(degToRad(slopeDeg));
+      const harness = createHarness({
+        heightAt: (_x, z) => z * slopeTan,
+        surfaceTypeAt: () => surfaceType,
+        onPisteAt: () => true,
+      });
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime, {
+        skierRadius: 0.55,
+        skierHeight: 1.7,
+      });
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const outcome = createPhysicsStepOutcome();
+      const intent = createMutablePlayerIntent();
+      const ctx = makeCtx(harness, pools, solver, 'skier_fox');
+
+      const seenStickSteps: number[] = [];
+      const origStep = solver.stepCharacter.bind(solver);
+      solver.stepCharacter = (req, out) => {
+        seenStickSteps.push(req.stickToFloorStepDownM);
+        origStep(req, out);
+      };
+
+      const sinS = Math.sin(degToRad(slopeDeg));
+      const cosS = Math.cos(degToRad(slopeDeg));
+      const hoverM =
+        solver.capsuleRadius * (1 / cosS - 1) + solver.capsulePadding / cosS;
+      try {
+        pose.posX = 0;
+        pose.posZ = 0;
+        pose.posY = hoverM;
+        pose.velX = 0;
+        pose.velY = -speedMps * sinS;
+        pose.velZ = -speedMps * cosS;
+        pose.headingRad = 0;
+        pose.grounded = true;
+        pose.contactWeight = 1;
+
+        for (let i = 0; i < 12; i++) {
+          physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+          expect(pose.grounded).toBe(true);
+          expect(pose.contactWeight).toBe(1);
+        }
+        // StickToFloor must remain enabled across every tick (never falsely shut off by hover!)
+        expect(seenStickSteps.length).toBe(12);
+        for (const s of seenStickSteps) {
+          expect(s).toBeGreaterThan(0);
+        }
+      } finally {
+        solver.dispose();
+      }
+    };
+
+    checkFlatSteepSlope(45, 'ice', 20);
+    checkFlatSteepSlope(60, 'packed', 20);
+  });
 });

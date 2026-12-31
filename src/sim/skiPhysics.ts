@@ -73,8 +73,13 @@ const STICK_TO_FLOOR_STEP_DOWN_M = 0.65;
 const FLOOR_SEAT_BIAS_MPS = 0.65;
 const FLOOR_SAFETY_PENETRATION_M = 0.60;
 
+function computeCapsuleSlopeHoverM(radius: number, padding: number, normalY: number): number {
+  const safeNy = Math.max(0.35, normalY);
+  return radius * (1 / safeNy - 1) + padding / safeNy;
+}
+
 // Leg-suspension crest detach budgets (m) at T = 0.08 s — strictly above the +0.165 m
-// single 4.00 deg adaptive heightfield facet noise floor at 42 m/s.
+// single 4.00 deg 0.5 m heightfield facet noise floor at 42 m/s.
 const DETACH_SUSP_POWDER_M = 0.28;
 const DETACH_SUSP_PACKED_M = 0.24;
 const DETACH_SUSP_ICE_M = 0.22;
@@ -412,6 +417,7 @@ export class SkiPhysics {
   private readonly moveReq: WorldMoveRequest = createWorldMoveRequest();
   private readonly moveRes: WorldMoveResult = createWorldMoveResult();
   private readonly patchAheadScratch: HeightPatchNormalOut = createHeightPatchNormalOut();
+  private readonly smoothNormalScratch: HeightPatchNormalOut = createHeightPatchNormalOut();
   private readonly cliffAheadScratch: HeightPatchNormalOut = createHeightPatchNormalOut();
   private readonly cliffAheadMountainScratch: MountainSampleOut = createMountainSampleOut();
   private readonly deckSurfaceScratch: DeckSurfaceOut = createDeckSurfaceOut();
@@ -698,30 +704,30 @@ export class SkiPhysics {
     const useJoltNormal =
       this.hasJoltContactNormal &&
       (this.physicallyGrounded || this.activeRampIndex >= 0 || onActiveDeck);
-    let nx = useJoltNormal
+    let joltNx = useJoltNormal
       ? this.contactNormalX
       : onDeckAtPose
         ? this.deckSurfaceScratch.normalX
         : surface.normalX;
-    let ny = useJoltNormal
+    let joltNy = useJoltNormal
       ? this.contactNormalY
       : onDeckAtPose
         ? this.deckSurfaceScratch.normalY
         : surface.normalY;
-    let nz = useJoltNormal
+    let joltNz = useJoltNormal
       ? this.contactNormalZ
       : onDeckAtPose
         ? this.deckSurfaceScratch.normalZ
         : surface.normalZ;
-    const nLen = Math.hypot(nx, ny, nz);
+    const nLen = Math.hypot(joltNx, joltNy, joltNz);
     if (nLen > 1e-5) {
-      nx /= nLen;
-      ny /= nLen;
-      nz /= nLen;
+      joltNx /= nLen;
+      joltNy /= nLen;
+      joltNz /= nLen;
     } else {
-      nx = 0;
-      ny = 1;
-      nz = 0;
+      joltNx = 0;
+      joltNy = 1;
+      joltNz = 0;
     }
 
     // Material-first dynamic slope ceiling: rock <= 42 deg, slow/off-piste/walk <= 52 deg,
@@ -742,7 +748,7 @@ export class SkiPhysics {
     );
     const activeCosMaxSlope = Math.cos(activeMaxSlopeRad);
 
-    const climbableHere = ny >= activeCosMaxSlope || this.activeRampIndex >= 0 || onActiveDeck;
+    const climbableHere = joltNy >= activeCosMaxSlope || this.activeRampIndex >= 0 || onActiveDeck;
     if (!climbableHere) {
       this.physicallyGrounded = false;
       skier.grounded = false;
@@ -750,8 +756,65 @@ export class SkiPhysics {
       this.walkStallTimerSec = 0;
     }
 
+    // Smooth C0-continuous bilinear vertex normal for Layer A climbable snow dynamics;
+    // keeps Jolt's raw triangle normal for seating, ramps, decks, rock, and steep cliff creases.
+    let nx = joltNx;
+    let ny = joltNy;
+    let nz = joltNz;
+    if (
+      useJoltNormal &&
+      climbableHere &&
+      this.activeRampIndex < 0 &&
+      !onActiveDeck &&
+      surfaceType !== 'rock' &&
+      contactSolver.samplePatchSmoothNormal
+    ) {
+      const smooth = contactSolver.samplePatchSmoothNormal(
+        skier.posX,
+        skier.posZ,
+        activeCosMaxSlope,
+        this.smoothNormalScratch,
+      );
+      if (smooth.valid && smooth.normalY >= activeCosMaxSlope) {
+        let allowSmooth = true;
+        const dotJolt =
+          smooth.normalX * joltNx + smooth.normalY * joltNy + smooth.normalZ * joltNz;
+        if (dotJolt < 0.990) {
+          allowSmooth = false;
+        } else {
+          const hSpdPre = Math.hypot(skier.velX, skier.velZ);
+          if (hSpdPre > 0.5) {
+            const cellN = contactSolver.samplePatchNormal(
+              skier.posX,
+              skier.posZ,
+              this.patchAheadScratch,
+            );
+            if (cellN.valid && cellN.normalY > 0.2) {
+              const invH = 1 / hSpdPre;
+              const dirX = skier.velX * invH;
+              const dirZ = skier.velZ * invH;
+              const smoothTan = -(dirX * smooth.normalX + dirZ * smooth.normalZ) / smooth.normalY;
+              const cellTan = -(dirX * cellN.normalX + dirZ * cellN.normalZ) / cellN.normalY;
+              if (smoothTan < cellTan - 0.025 || smoothTan > cellTan + 0.04) {
+                allowSmooth = false;
+              }
+            }
+          }
+        }
+        if (allowSmooth) {
+          nx = smooth.normalX;
+          ny = smooth.normalY;
+          nz = smooth.normalZ;
+        }
+      }
+    }
+
+    const capRadius = contactSolver.capsuleRadius;
+    const capPadding = contactSolver.capsulePadding;
+    const terrainHoverM = computeCapsuleSlopeHoverM(capRadius, capPadding, joltNy);
     const preEffectiveGroundY = deckAtPose ? this.deckSurfaceScratch.heightY : surface.groundY;
-    const preClearance = skier.posY - preEffectiveGroundY;
+    const preHoverM = !deckAtPose && !onActiveDeck && this.activeRampIndex < 0 ? terrainHoverM : 0;
+    const preClearance = Math.max(0, skier.posY - preEffectiveGroundY - preHoverM);
     const effectiveGrounded =
       this.physicallyGrounded ||
       (this.airborneTimeSec < AIRBORNE_HYSTERESIS_SEC &&
@@ -975,6 +1038,12 @@ export class SkiPhysics {
           }
         }
       }
+    }
+
+    if (cliffImmediatelyAhead) {
+      nx = joltNx;
+      ny = joltNy;
+      nz = joltNz;
     }
 
     // Compute partial-contact eligibility once cliffImmediatelyAhead is known, then update pose braking.
@@ -1600,7 +1669,7 @@ export class SkiPhysics {
           : Math.max(aheadMaxSlopeRad, MAX_CLIMBABLE_SLOPE_RAD);
       if (
         aheadCap < stepMaxSlopeRad &&
-        (!this.physicallyGrounded || ny >= Math.cos(aheadCap) || cliffImmediatelyAhead)
+        (!this.physicallyGrounded || joltNy >= Math.cos(aheadCap) || cliffImmediatelyAhead)
       ) {
         stepMaxSlopeRad = aheadCap;
       }
@@ -1660,7 +1729,8 @@ export class SkiPhysics {
         if (aheadNormalSteep) {
           detaching = true;
         } else if (hasAheadHeight) {
-          const predY = skier.posY + skier.velY * T - 0.5 * this.feelTuning.gravityMps2 * T * T;
+          const predY =
+            skier.posY - terrainHoverM + skier.velY * T - 0.5 * this.feelTuning.gravityMps2 * T * T;
           const dropM = predY - aheadHeightY;
           if (
             dropM >
@@ -1692,9 +1762,9 @@ export class SkiPhysics {
     req.gravityY = -this.feelTuning.gravityMps2;
     req.stickToFloorStepDownM = stickStepDownM;
     req.seatBiasMps = stickStepDownM > 0 && this.activeRampIndex < 0 ? FLOOR_SEAT_BIAS_MPS : 0;
-    req.seatNormalX = nx;
-    req.seatNormalY = ny;
-    req.seatNormalZ = nz;
+    req.seatNormalX = joltNx;
+    req.seatNormalY = joltNy;
+    req.seatNormalZ = joltNz;
     req.collideHazards = !inGoalStage;
     req.collideCreatures = !inGoalStage;
     req.isWipeoutTumble = false;
@@ -1918,7 +1988,27 @@ export class SkiPhysics {
       postEffectiveGroundY = this.deckSurfaceScratch.heightY;
       postOverDeck = true;
     }
-    const postClearance = skier.posY - postEffectiveGroundY;
+    const onSurfaceOverride = this.activeRampIndex >= 0 || this.activeDeckIndex >= 0;
+    const postContactNx = onSurfaceOverride
+      ? this.contactNormalX
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalX
+        : surface.normalX;
+    const postContactNy = onSurfaceOverride
+      ? this.contactNormalY
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalY
+        : surface.normalY;
+    const postContactNz = onSurfaceOverride
+      ? this.contactNormalZ
+      : postOverDeck
+        ? this.deckSurfaceScratch.normalZ
+        : surface.normalZ;
+    const postHoverM =
+      !postOverDeck && this.activeRampIndex < 0
+        ? computeCapsuleSlopeHoverM(capRadius, capPadding, postContactNy)
+        : 0;
+    const postClearance = Math.max(0, skier.posY - postEffectiveGroundY - postHoverM);
     const displayGrounded =
       this.physicallyGrounded ||
       (!appliedRampLaunch &&
@@ -1939,22 +2029,6 @@ export class SkiPhysics {
     }
 
     // Compute continuous post-step snow-bite contactWeight in [0, 1]
-    const onSurfaceOverride = this.activeRampIndex >= 0 || this.activeDeckIndex >= 0;
-    const postContactNx = onSurfaceOverride
-      ? this.contactNormalX
-      : postOverDeck
-        ? this.deckSurfaceScratch.normalX
-        : surface.normalX;
-    const postContactNy = onSurfaceOverride
-      ? this.contactNormalY
-      : postOverDeck
-        ? this.deckSurfaceScratch.normalY
-        : surface.normalY;
-    const postContactNz = onSurfaceOverride
-      ? this.contactNormalZ
-      : postOverDeck
-        ? this.deckSurfaceScratch.normalZ
-        : surface.normalZ;
     const postContactSurfaceType: SurfaceType = onSurfaceOverride
       ? postSurfaceType
       : postOverDeck
@@ -1983,7 +2057,7 @@ export class SkiPhysics {
       this.contactWeight = 0;
     } else {
       const hEnv = getContactEnvelopeM(postContactSurfaceType);
-      const baseW = hEnv > 0 ? 1 - smoothstep(0, hEnv, Math.max(0, postClearance)) : 0;
+      const baseW = hEnv > 0 ? 1 - smoothstep(0, hEnv, postClearance) : 0;
       const sepFade = 1 - smoothstep(V_SEP_FADE_START_MPS, V_SEP_FADE_END_MPS, vSep);
       this.contactWeight = baseW * sepFade;
     }

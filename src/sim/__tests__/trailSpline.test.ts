@@ -3,6 +3,7 @@ import { getStageDef } from '../../content/stages';
 import {
   createChunkRangeOut,
   createMutablePlayerIntent,
+  createPisteHeightOut,
   createRibbonPointOut,
   createSpineFrameOut,
   createSurfaceSample,
@@ -324,5 +325,47 @@ describe('TrailSegment & TrailWindow invariants', () => {
     sim.step(1 / 60, intent);
     expect(sim.getState().tickCount).toBe(1);
     sim.dispose();
+  });
+
+  it('keeps TrailSpine Hermite lutPosY C1-continuous across 1m LUT knots including non-integer tail spans', () => {
+    const seg = new TrailSegment({
+      id: 108,
+      slot: 'curr',
+      stage: getStageDef('icy-black')!,
+      seed: 404,
+      length: 120.4,
+      startPosX: 0,
+      startPosY: 0,
+      startPosZ: 0,
+      startYawRad: 0,
+      startPitchRad: -0.2,
+      startHalfWidth: 14,
+      endHalfWidth: 14,
+      prevSegmentId: null,
+      hasFork: false,
+      leftStageId: 'icy-black',
+      rightStageId: 'icy-black',
+      isForkChild: false,
+      forkSide: 'none',
+      seamWorldX: 0,
+      seamWorldY: 0,
+      seamWorldZ: 0,
+      seamYawRad: 0,
+    });
+    const pOut = createPisteHeightOut();
+    const eps = 0.005;
+    let maxKnotKinkDeg = 0;
+    for (let s = 1; s <= 120; s++) {
+      seg.evaluatePisteHeight(s - eps, 0, pOut);
+      const hM = pOut.heightY;
+      seg.evaluatePisteHeight(s, 0, pOut);
+      const h0 = pOut.heightY;
+      seg.evaluatePisteHeight(s + eps, 0, pOut);
+      const hP = pOut.heightY;
+      const kinkDeg =
+        (Math.abs(Math.atan((hP - h0) / eps) - Math.atan((h0 - hM) / eps)) * 180) / Math.PI;
+      if (kinkDeg > maxKnotKinkDeg) maxKnotKinkDeg = kinkDeg;
+    }
+    expect(maxKnotKinkDeg).toBeLessThan(0.02);
   });
 });

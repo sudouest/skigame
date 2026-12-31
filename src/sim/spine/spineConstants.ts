@@ -64,6 +64,29 @@ export function wrapAngleFast(rad: number): number {
   return wrapAngle(rad);
 }
 
+export function evalHermitePosY(
+  lutPosY: Float64Array,
+  lutSinPitch: Float32Array,
+  i0: number,
+  i1: number,
+  span: number,
+  t: number,
+): number {
+  const y0 = lutPosY[i0]!;
+  const y1 = lutPosY[i1]!;
+  if (span <= 1e-6) return y0;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const m0 = lutSinPitch[i0]! * span;
+  const m1 = lutSinPitch[i1]! * span;
+  return (
+    (2 * t3 - 3 * t2 + 1) * y0 +
+    (t3 - 2 * t2 + t) * m0 +
+    (-2 * t3 + 3 * t2) * y1 +
+    (t3 - t2) * m1
+  );
+}
+
 export interface IslandDividerConfig {
   readonly startS: number;
   readonly endS: number;
