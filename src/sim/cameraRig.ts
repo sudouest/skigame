@@ -66,6 +66,11 @@ const _camPushScratch = { x: 0, y: 0, z: 0 };
 const _camSurfScratch = createSurfaceSample();
 const _hazardEnvScratch = { radius: 0, height: 0, topMarginM: 0 };
 const _portalProjScratch = createYawPitchLocalOut();
+const _gateCeilingScratch = {
+  clampedY: 0,
+  clearY: Number.POSITIVE_INFINITY,
+  weight: 0,
+};
 
 function isOverheadClearanceLandmark(lm: SegmentLandmarkRequirement): boolean {
   return (
@@ -302,14 +307,14 @@ function computeTargetGateDuckM(
         const sinY = Math.sin(lm.yawRad);
         const camRight = dx * cosY - dz * sinY;
         const camFwd = -dx * sinY - dz * cosY;
-        if (camFwd <= -18.0 || camFwd >= 5.5) continue;
+        if (camFwd <= -28.0 || camFwd >= 8.0) continue;
 
         const halfSpan = computeGateHalfSpan(lm);
         if (Math.abs(camRight) >= halfSpan + 2.5) continue;
 
         const latW = 1 - smoothstep(halfSpan + 0.5, halfSpan + 2.5, Math.abs(camRight));
         const bodyW =
-          smoothstep(-18.0, -5.5, camFwd) * (1 - smoothstep(1.5, 5.5, camFwd));
+          smoothstep(-28.0, -6.5, camFwd) * (1 - smoothstep(2.2, 8.0, camFwd));
         const gateClearY = computeGateClearY(lm, halfSpan);
         const duck = Math.max(0, camY - gateClearY) * latW * bodyW;
         if (duck > maxDuck) maxDuck = duck;
@@ -354,12 +359,12 @@ function computeTargetGateDuckM(
         const lintelZHoriz =
           pz * _portalProjScratch.cosP + lintelYLocal * _portalProjScratch.sinP;
         const camFwd = lintelZHoriz - _portalProjScratch.zHoriz;
-        if (camFwd <= -16.0 || camFwd >= 4.5) continue;
+        if (camFwd <= -24.0 || camFwd >= 8.0) continue;
         const lintelWorldY =
           oy + lintelYLocal * _portalProjScratch.cosP - pz * _portalProjScratch.sinP;
         const portalClearY = lintelWorldY - headroomM;
         const bodyW =
-          smoothstep(-16.0, -3.5, camFwd) * (1 - smoothstep(1.8, 4.5, camFwd));
+          smoothstep(-24.0, -5.0, camFwd) * (1 - smoothstep(2.8, 8.0, camFwd));
         const duck = Math.max(0, camY - portalClearY) * latW * bodyW;
         if (duck > maxDuck) maxDuck = duck;
       }
@@ -369,14 +374,17 @@ function computeTargetGateDuckM(
   return maxDuck;
 }
 
-function applyHardGateCeiling(
+function evaluateSmoothGateCeiling(
   camX: number,
   camY: number,
   camZ: number,
   trailWindow: TrailWindowView | undefined,
-  decks?: RideableDeckPoolView,
-): number {
-  let outY = camY;
+  decks: RideableDeckPoolView | undefined,
+  out: { clampedY: number; clearY: number; weight: number },
+): void {
+  out.clampedY = camY;
+  out.clearY = Number.POSITIVE_INFINITY;
+  out.weight = 0;
 
   if (trailWindow) {
     for (let slotIdx = 0; slotIdx < 5; slotIdx++) {
@@ -393,15 +401,24 @@ function applyHardGateCeiling(
         const sinY = Math.sin(lm.yawRad);
         const camRight = dx * cosY - dz * sinY;
         const camFwd = -dx * sinY - dz * cosY;
-        if (Math.abs(camFwd) >= 2.2) continue;
+        if (camFwd <= -15.0 || camFwd >= 7.5) continue;
 
         const halfSpan = computeGateHalfSpan(lm);
-        if (Math.abs(camRight) >= halfSpan + 0.4) continue;
+        if (Math.abs(camRight) >= halfSpan + 2.4) continue;
+
+        const fwdW =
+          smoothstep(-15.0, -2.2, camFwd) * (1 - smoothstep(2.2, 7.5, camFwd));
+        const latW = 1 - smoothstep(halfSpan + 0.4, halfSpan + 2.4, Math.abs(camRight));
+        const w = fwdW * latW;
+        if (w <= 1e-4) continue;
 
         const gateClearY = computeGateClearY(lm, halfSpan);
-        if (outY > gateClearY) {
-          outY = gateClearY;
+        const candClampedY = camY > gateClearY ? lerp(camY, gateClearY, w) : camY;
+        if (candClampedY < out.clampedY) {
+          out.clampedY = candClampedY;
         }
+        if (w > out.weight) out.weight = w;
+        if (gateClearY < out.clearY) out.clearY = gateClearY;
       }
     }
   }
@@ -435,24 +452,69 @@ function applyHardGateCeiling(
       }
       const portalZ = Math.max(0, hl - BRIDGE_PORTAL_CLEARANCE_SPECS.portalZOffsetFromEndM);
       const halfSpan = decks.width[i]! * 0.5 + 1.25;
-      if (Math.abs(_portalProjScratch.localX) >= halfSpan + 0.5) continue;
+      const absRight = Math.abs(_portalProjScratch.localX);
+      if (absRight >= halfSpan + 2.3) continue;
+      const latW = 1 - smoothstep(halfSpan + 0.5, halfSpan + 2.3, absRight);
       for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
         const pz = sideIdx === 0 ? portalZ : -portalZ;
         const lintelZHoriz =
           pz * _portalProjScratch.cosP + lintelYLocal * _portalProjScratch.sinP;
         const camFwd = lintelZHoriz - _portalProjScratch.zHoriz;
-        if (Math.abs(camFwd) >= 2.8) continue;
+        if (camFwd <= -15.0 || camFwd >= 7.5) continue;
+        const fwdW =
+          smoothstep(-15.0, -2.8, camFwd) * (1 - smoothstep(2.8, 7.5, camFwd));
+        const w = fwdW * latW;
+        if (w <= 1e-4) continue;
+
         const lintelWorldY =
           oy + lintelYLocal * _portalProjScratch.cosP - pz * _portalProjScratch.sinP;
         const portalClearY = lintelWorldY - headroomM;
-        if (outY > portalClearY) {
-          outY = portalClearY;
+        const candClampedY = camY > portalClearY ? lerp(camY, portalClearY, w) : camY;
+        if (candClampedY < out.clampedY) {
+          out.clampedY = candClampedY;
         }
+        if (w > out.weight) out.weight = w;
+        if (portalClearY < out.clearY) out.clearY = portalClearY;
       }
     }
   }
+}
 
-  return outY;
+function computeTargetFrontFaceBlend(
+  skierOnDeck: boolean,
+  surfaceValid: boolean,
+  inChasmZone: boolean,
+  baseNy: number,
+  airClearance: number,
+): number {
+  if (skierOnDeck) return 1;
+  if (!surfaceValid || inChasmZone || baseNy < 0.20) return 0;
+  const nyW = smoothstep(0.58, 0.74, baseNy);
+  const airW = 1 - smoothstep(0.25, 1.10, airClearance);
+  return nyW * airW;
+}
+
+function computeBlendedMinFrontFaceY(
+  ffAnchorY: number,
+  minGroundY: number,
+  camDx: number,
+  camDz: number,
+  surface: SurfaceSample,
+  ffNx: number,
+  ffNy: number,
+  ffNz: number,
+  ffBlend: number,
+  skierOnDeck: boolean,
+): number {
+  if (ffBlend <= 1e-4 || ffNy < 0.20) {
+    return Number.NEGATIVE_INFINITY;
+  }
+  const rawY = computeMinFrontFaceY(ffAnchorY, camDx, camDz, surface, ffNx, ffNy, ffNz);
+  const cappedRawY =
+    !skierOnDeck && Number.isFinite(minGroundY) ? Math.min(rawY, minGroundY + 7.5) : rawY;
+  return Number.isFinite(minGroundY)
+    ? lerp(minGroundY, Math.max(minGroundY, cappedRawY), ffBlend)
+    : rawY;
 }
 
 function computeEffectiveMinFrontFaceY(
@@ -706,6 +768,10 @@ export class CameraRig {
   private airliftCamBlend = 0;
   private angelDescentCamBlend = 0;
   private goalVistaBlend = 0;
+  private frontFaceNx = 0;
+  private frontFaceNy = 1;
+  private frontFaceNz = 0;
+  private frontFaceBlend = 1;
   private readonly hardPushHysteresis: CameraPushHysteresis = {
     face: -1,
     structX: 0,
@@ -783,6 +849,30 @@ export class CameraRig {
     const baseNy = skierOnDeck ? Math.cos(deckPitch) : surface.normalY;
     const baseNz = skierOnDeck ? Math.cos(deckYaw) * sinDeckP : surface.normalZ;
     const initAirClearance = Math.max(0, skier.posY - baseGroundY);
+    if ((surface.valid || skierOnDeck) && baseNy >= 0.20) {
+      const nLen = Math.hypot(baseNx, baseNy, baseNz);
+      if (nLen > 1e-4) {
+        const invLen = 1 / nLen;
+        this.frontFaceNx = baseNx * invLen;
+        this.frontFaceNy = baseNy * invLen;
+        this.frontFaceNz = baseNz * invLen;
+      } else {
+        this.frontFaceNx = 0;
+        this.frontFaceNy = 1;
+        this.frontFaceNz = 0;
+      }
+    } else {
+      this.frontFaceNx = 0;
+      this.frontFaceNy = 1;
+      this.frontFaceNz = 0;
+    }
+    this.frontFaceBlend = computeTargetFrontFaceBlend(
+      skierOnDeck,
+      surface.valid,
+      surface.inChasmZone,
+      baseNy,
+      initAirClearance,
+    );
     const elevatedOverChasm =
       !skierOnDeck && surface.inChasmZone && (!skier.grounded || initAirClearance > 0.5);
     const slopeRiseFallbackRatio = skierOnDeck
@@ -863,14 +953,15 @@ export class CameraRig {
       decks,
     );
     this.gateDuckM = initGateDuck;
-    const activeInitGateClearY = applyHardGateCeiling(
+    evaluateSmoothGateCeiling(
       targetPosX,
-      Number.POSITIVE_INFINITY,
+      targetPosY - initGateDuck,
       targetPosZ,
       trailWindow,
       decks,
+      _gateCeilingScratch,
     );
-    targetPosY = Math.min(targetPosY - initGateDuck, activeInitGateClearY);
+    targetPosY = _gateCeilingScratch.clampedY;
 
     const minInitCamY = surfaceQuery ? targetGroundY + 2.6 : Number.NEGATIVE_INFINITY;
     if (targetPosY < minInitCamY) {
@@ -889,10 +980,16 @@ export class CameraRig {
       baseNz,
     );
     let effInitMinFrontFaceY = initMinFrontFaceY;
-    if (Number.isFinite(activeInitGateClearY)) {
+    if (_gateCeilingScratch.weight > 1e-3 && Number.isFinite(_gateCeilingScratch.clearY)) {
       const signGuardY =
-        activeInitGateClearY + Math.max(0, GATE_CLEARANCE_SPECS.cameraClearanceMarginM - 0.15);
-      effInitMinFrontFaceY = Math.max(minInitCamY, Math.min(initMinFrontFaceY, signGuardY));
+        _gateCeilingScratch.clearY +
+        Math.max(0, GATE_CLEARANCE_SPECS.cameraClearanceMarginM - 0.15);
+      const cappedFrontFaceY = Math.max(minInitCamY, Math.min(initMinFrontFaceY, signGuardY));
+      effInitMinFrontFaceY = lerp(
+        initMinFrontFaceY,
+        cappedFrontFaceY,
+        _gateCeilingScratch.weight,
+      );
     }
     targetPosY = Math.max(targetPosY, effInitMinFrontFaceY);
 
@@ -1189,6 +1286,48 @@ export class CameraRig {
       slopeRiseFallbackRatio,
     );
 
+    let targetFfNx = 0;
+    let targetFfNy = 1;
+    let targetFfNz = 0;
+    let ffNormLambda = 1.5;
+    if (skierOnDeck) {
+      targetFfNx = baseNx;
+      targetFfNy = baseNy;
+      targetFfNz = baseNz;
+      ffNormLambda = 12.0;
+    } else if (surface.valid && !surface.inChasmZone && baseNy >= 0.58) {
+      targetFfNx = baseNx;
+      targetFfNy = baseNy;
+      targetFfNz = baseNz;
+      ffNormLambda = skier.grounded && airClearance < 0.25 ? 7.5 : 2.5;
+    }
+    const nextFfNx = damp(this.frontFaceNx, targetFfNx, ffNormLambda, dt);
+    const nextFfNy = damp(this.frontFaceNy, targetFfNy, ffNormLambda, dt);
+    const nextFfNz = damp(this.frontFaceNz, targetFfNz, ffNormLambda, dt);
+    const ffLen = Math.hypot(nextFfNx, nextFfNy, nextFfNz);
+    if (ffLen > 1e-4) {
+      const invFfLen = 1 / ffLen;
+      this.frontFaceNx = nextFfNx * invFfLen;
+      this.frontFaceNy = nextFfNy * invFfLen;
+      this.frontFaceNz = nextFfNz * invFfLen;
+    } else {
+      this.frontFaceNx = 0;
+      this.frontFaceNy = 1;
+      this.frontFaceNz = 0;
+    }
+    const targetFfBlend = computeTargetFrontFaceBlend(
+      skierOnDeck,
+      surface.valid,
+      surface.inChasmZone,
+      baseNy,
+      airClearance,
+    );
+    const ffBlendLambda = targetFfBlend < this.frontFaceBlend ? 10.0 : 5.0;
+    this.frontFaceBlend = damp(this.frontFaceBlend, targetFfBlend, ffBlendLambda, dt);
+    const ffAnchorY = skierOnDeck
+      ? anchorSkierY
+      : lerp(anchorSkierY, baseGroundY, smoothstep(0.05, 0.45, airClearance));
+
     let desiredPosX = skier.posX - fwdX * trailDist;
     let desiredPosZ = skier.posZ - fwdZ * trailDist;
     const desiredCamGroundY = this.evaluateEffectiveGroundY(
@@ -1200,7 +1339,19 @@ export class CameraRig {
     );
     const slopeAnchorY = Math.max(anchorSkierY, baseGroundY) + slopeRise + baseHeight;
     const terrainClearanceY = desiredCamGroundY + Math.max(2.6, baseHeight * 0.72);
-    const baseDesiredPosY = Math.max(slopeAnchorY, terrainClearanceY);
+    const desiredMinFrontFaceY = computeBlendedMinFrontFaceY(
+      ffAnchorY,
+      terrainClearanceY,
+      desiredPosX - skier.posX,
+      desiredPosZ - skier.posZ,
+      surface,
+      this.frontFaceNx,
+      this.frontFaceNy,
+      this.frontFaceNz,
+      this.frontFaceBlend,
+      skierOnDeck,
+    );
+    const baseDesiredPosY = Math.max(slopeAnchorY, terrainClearanceY, desiredMinFrontFaceY);
 
     const obstacleBlend = (1 - this.airliftCamBlend) * (1 - this.angelDescentCamBlend);
     const targetObstacleLift =
@@ -1233,7 +1384,7 @@ export class CameraRig {
         ? computeTargetGateDuckM(desiredPosX, desiredPosY, desiredPosZ, trailWindow, decks) *
           airliftGateFactor
         : 0;
-    const duckLambda = targetGateDuck > this.gateDuckM ? 9.0 : 3.5;
+    const duckLambda = targetGateDuck > this.gateDuckM ? 15.0 : 3.5;
     this.gateDuckM = damp(this.gateDuckM, targetGateDuck, duckLambda, dt);
     desiredPosY -= this.gateDuckM;
 
@@ -1278,18 +1429,26 @@ export class CameraRig {
     this.currCamera.posZ = damp(this.currCamera.posZ, desiredPosZ, posLambda, dt);
 
     const gateCeilingWeight = 1 - smoothstep(0.0, 0.35, this.airliftCamBlend);
-    const activeGateClearY =
-      gateCeilingWeight > 1e-3
-        ? applyHardGateCeiling(
-            this.currCamera.posX,
-            Number.POSITIVE_INFINITY,
-            this.currCamera.posZ,
-            trailWindow,
-            decks,
-          )
-        : Number.POSITIVE_INFINITY;
-    if (gateCeilingWeight > 1e-3 && activeGateClearY < this.currCamera.posY) {
-      this.currCamera.posY = lerp(this.currCamera.posY, activeGateClearY, gateCeilingWeight);
+    let effGateW = 0;
+    let activeGateClearY = Number.POSITIVE_INFINITY;
+    if (gateCeilingWeight > 1e-3) {
+      evaluateSmoothGateCeiling(
+        this.currCamera.posX,
+        this.currCamera.posY,
+        this.currCamera.posZ,
+        trailWindow,
+        decks,
+        _gateCeilingScratch,
+      );
+      if (_gateCeilingScratch.clampedY < this.currCamera.posY) {
+        this.currCamera.posY = lerp(
+          this.currCamera.posY,
+          _gateCeilingScratch.clampedY,
+          gateCeilingWeight,
+        );
+      }
+      effGateW = _gateCeilingScratch.weight * gateCeilingWeight;
+      activeGateClearY = _gateCeilingScratch.clearY;
     }
 
     const actualCamGroundY = this.evaluateEffectiveGroundY(
@@ -1304,24 +1463,24 @@ export class CameraRig {
       this.currCamera.posY = minCamY;
     }
 
-    const minFrontFaceY = computeEffectiveMinFrontFaceY(
-      anchorSkierY,
-      baseGroundY,
+    const minFrontFaceY = computeBlendedMinFrontFaceY(
+      ffAnchorY,
+      minCamY,
       this.currCamera.posX - skier.posX,
       this.currCamera.posZ - skier.posZ,
-      skier,
       surface,
+      this.frontFaceNx,
+      this.frontFaceNy,
+      this.frontFaceNz,
+      this.frontFaceBlend,
       skierOnDeck,
-      baseNx,
-      baseNy,
-      baseNz,
     );
     let effMinFrontFaceY = minFrontFaceY;
-    if (gateCeilingWeight > 1e-3 && Number.isFinite(activeGateClearY)) {
+    if (effGateW > 1e-3 && Number.isFinite(activeGateClearY) && Number.isFinite(minFrontFaceY)) {
       const signGuardY =
         activeGateClearY + Math.max(0, GATE_CLEARANCE_SPECS.cameraClearanceMarginM - 0.15);
       const cappedFrontFaceY = Math.max(minCamY, Math.min(minFrontFaceY, signGuardY));
-      effMinFrontFaceY = lerp(minFrontFaceY, cappedFrontFaceY, gateCeilingWeight);
+      effMinFrontFaceY = lerp(minFrontFaceY, cappedFrontFaceY, effGateW);
     }
     if (this.currCamera.posY < effMinFrontFaceY) {
       this.currCamera.posY = effMinFrontFaceY;

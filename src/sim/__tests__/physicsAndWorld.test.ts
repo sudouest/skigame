@@ -3928,6 +3928,185 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
     expect(spireRig.currCamera.posY).toBeGreaterThanOrEqual(6.5);
   });
 
+  it('smooths CameraRig across steep lateral bevel spikes and high-speed forkArch pass-unders without single-tick vertical snaps', () => {
+    const slopeRad = degToRad(18);
+    const slopeTan = Math.tan(slopeRad);
+    const slopeNy = Math.cos(slopeRad);
+    const slopeNz = Math.sin(slopeRad);
+    const evalSlopeY = (z: number) => z * slopeTan;
+
+    const slopeQuery: SurfaceQueryView = {
+      evaluateHeight: (_x, z) => evalSlopeY(z),
+      sampleSurface: (_x, z, _segId, _s, out) => {
+        out.groundY = evalSlopeY(z);
+        out.normalX = 0;
+        out.normalY = slopeNy;
+        out.normalZ = slopeNz;
+        out.tangentX = 0;
+        out.tangentY = -slopeNz;
+        out.tangentZ = -slopeNy;
+        out.pisteWeight = 1;
+        out.valid = true;
+        return out;
+      },
+    };
+
+    const skier = createMutableSkierPose();
+    skier.posX = 0;
+    skier.posY = 0;
+    skier.posZ = 0;
+    skier.headingRad = 0;
+    skier.speed = 24;
+    skier.velZ = -24;
+    skier.grounded = true;
+
+    const surf = createSurfaceSample();
+    surf.valid = true;
+    surf.pisteWeight = 1;
+    surf.groundY = 0;
+    surf.normalX = 0;
+    surf.normalY = slopeNy;
+    surf.normalZ = slopeNz;
+    surf.tangentX = 0;
+    surf.tangentY = -slopeNz;
+    surf.tangentZ = -slopeNy;
+
+    // 1. Inject a 3-tick 53° lateral bevel normal while slightly airborne; zero single-tick vertical snap
+    const bevelRig = new CameraRig();
+    bevelRig.reset(skier, surf, slopeQuery);
+    for (let i = 0; i < 60; i++) {
+      skier.posZ -= skier.speed * FIXED_DT;
+      surf.groundY = evalSlopeY(skier.posZ);
+      skier.posY = surf.groundY;
+      bevelRig.capturePrevious();
+      bevelRig.update(FIXED_DT, skier, surf, slopeQuery);
+    }
+    for (let i = 0; i < 12; i++) {
+      skier.posZ -= skier.speed * FIXED_DT;
+      surf.groundY = evalSlopeY(skier.posZ);
+      const inBevel = i >= 2 && i <= 4;
+      skier.grounded = !inBevel;
+      skier.posY = surf.groundY + (inBevel ? 0.55 : 0);
+      surf.normalX = inBevel ? 0.76 : 0;
+      surf.normalY = inBevel ? 0.59 : slopeNy;
+      surf.normalZ = inBevel ? -0.25 : slopeNz;
+      const prevY = bevelRig.currCamera.posY;
+      bevelRig.capturePrevious();
+      bevelRig.update(FIXED_DT, skier, surf, slopeQuery);
+      const dy = bevelRig.currCamera.posY - prevY;
+      expect(Math.abs(dy)).toBeLessThan(0.8);
+      expect(bevelRig.currCamera.posY).toBeGreaterThanOrEqual(
+        evalSlopeY(bevelRig.currCamera.posZ) + 2.0,
+      );
+    }
+
+    // 2. High-speed forkArch pass-under (36 m/s) while initially lifted stays <= clearY inside |camFwd| <= 2.2 m
+    // with no single-tick vertical ceiling snap
+    const flatQuery: SurfaceQueryView = {
+      evaluateHeight: () => 0,
+      sampleSurface: (_x, _z, _segId, _s, out) => {
+        out.groundY = 0;
+        out.normalX = 0;
+        out.normalY = 1;
+        out.normalZ = 0;
+        out.tangentX = 0;
+        out.tangentY = -0.2;
+        out.tangentZ = -0.98;
+        out.pisteWeight = 1;
+        out.valid = true;
+        return out;
+      },
+    };
+    const flatSurf = createSurfaceSample();
+    flatSurf.valid = true;
+    flatSurf.pisteWeight = 1;
+    flatSurf.groundY = 0;
+    flatSurf.normalX = 0;
+    flatSurf.normalY = 1;
+    flatSurf.normalZ = 0;
+    flatSurf.tangentX = 0;
+    flatSurf.tangentY = -0.2;
+    flatSurf.tangentZ = -0.98;
+
+    const gateHalfWidth = 10;
+    const halfSpan = Math.min(13.2, Math.max(6.2, gateHalfWidth - 2.8));
+    const signScale = Math.min(1.35, Math.max(1.0, halfSpan / 7.5));
+    const expectedClearY = Math.max(3.6, 9.84 - 3.46 * signScale - 0.95);
+    const gateZ = -36;
+    const gateLm: SegmentLandmarkRequirement = {
+      id: 'gate_smooth_10',
+      kind: 'forkArch',
+      segmentId: 1,
+      s: 80,
+      x: 0,
+      worldX: 0,
+      worldY: 0,
+      worldZ: gateZ,
+      yawRad: 0,
+      clearanceRadius: 4.5,
+      visual: {
+        kind: 'procedural',
+        preset: 'arch',
+        palette: ['#78350f', '#fbbf24', '#fef3c7'],
+        scale: 1.0,
+        variant: 'fork_arch',
+        outline: true,
+      },
+      gateHalfWidth,
+    };
+    const gateWindow = createStubTrailWindow({
+      curr: createStubSegmentView({ landmarks: [gateLm] }),
+    });
+    const gatePools = new EntityPools();
+    gatePools.hazards.add('pine_tree', 1, 0, 0, 4.5, 0, 1, 0, 0, 1.0, 0.8, 6.5, true);
+
+    const fastSkier = createMutableSkierPose();
+    fastSkier.posX = 0;
+    fastSkier.posY = 0;
+    fastSkier.posZ = 0;
+    fastSkier.headingRad = 0;
+    fastSkier.speed = 36;
+    fastSkier.velZ = -36;
+    fastSkier.grounded = true;
+
+    const gateRig = new CameraRig();
+    gateRig.reset(
+      fastSkier,
+      flatSurf,
+      flatQuery,
+      0,
+      gatePools.structures,
+      gatePools.hazards,
+      gateWindow,
+    );
+    expect(gateRig.currCamera.posY).toBeGreaterThan(expectedClearY + 1.5);
+    let sawUnderGate = false;
+    for (let i = 0; i < 140; i++) {
+      fastSkier.posZ -= fastSkier.speed * FIXED_DT;
+      const prevY = gateRig.currCamera.posY;
+      gateRig.capturePrevious();
+      gateRig.update(
+        FIXED_DT,
+        fastSkier,
+        flatSurf,
+        flatQuery,
+        undefined,
+        0,
+        gatePools.structures,
+        gatePools.hazards,
+        gateWindow,
+      );
+      const dy = gateRig.currCamera.posY - prevY;
+      expect(Math.abs(dy)).toBeLessThan(0.65);
+      if (Math.abs(gateRig.currCamera.posZ - gateZ) <= 2.2) {
+        sawUnderGate = true;
+        expect(gateRig.currCamera.posY).toBeLessThanOrEqual(expectedClearY + 1e-3);
+      }
+      expect(gateRig.currCamera.posY).toBeGreaterThanOrEqual(2.0);
+    }
+    expect(sawUnderGate).toBe(true);
+  });
+
   it('makes lantern posts and all gate uprights wipeout with local recovery (no airlift) and no vertical camera surge', () => {
     // 1. Lantern post collider (cameraLiftFlags === 0) causes NO vertical lift on CameraRig
     const flatQuery: SurfaceQueryView = {
