@@ -8,6 +8,7 @@ import type { CourierReachabilityEnvelope } from '../../content/campaignLevels';
 import { DEFAULT_COURIER_REACHABILITY_ENVELOPE } from '../../content/campaignLevels';
 import type {
   ForkRewardTuning,
+  PresentIntervalBudgetTuning,
   ProgressiveDifficultyTuning,
   SpeedPatchTuning,
 } from '../../content/gameplayTuning';
@@ -105,6 +106,7 @@ export interface LayoutEngineConfig {
   readonly goldenGlowPointMultiplier: number;
   readonly speedPatchTuning: SpeedPatchTuning;
   readonly forkRewardTuning: ForkRewardTuning;
+  readonly presentBudgetTuning: PresentIntervalBudgetTuning;
 }
 
 export function computePitchedRampHalfLengthM(
@@ -154,6 +156,7 @@ export class LayoutBakeContext {
   readonly scratchPiste: PisteHeightOut = createPisteHeightOut();
   readonly crevasseDeckScratch = createDeckSurfaceOut();
   readonly crevasseRampScratch: PlacedRampRecord = {
+    s: 0,
     posX: 0,
     posY: 0,
     posZ: 0,

@@ -83,17 +83,18 @@ export class PacingDirector {
       const afterS = bw.endS + pad;
       const beforeGap = beforeS - lastS;
       const afterGap = afterS - lastS;
+      const maxAllowedGap = Math.max(240, (s - lastS) + 35);
       const beforeOk =
         beforeS >= minStartS &&
         beforeS <= maxEndS &&
         beforeGap >= 85 &&
-        beforeGap <= 240 &&
+        beforeGap <= maxAllowedGap &&
         findBlockingWindow(beforeS) === null;
       const afterOk =
         afterS >= minStartS &&
         afterS <= maxEndS &&
         afterGap >= 85 &&
-        afterGap <= 240 &&
+        afterGap <= maxAllowedGap &&
         findBlockingWindow(afterS) === null;
       if (beforeOk && afterOk) {
         if (afterGap > 235) return beforeS;

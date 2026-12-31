@@ -166,6 +166,7 @@ export function bakeOpenTrailRamps(ctx: LayoutBakeContext, rampRng: SeededRng): 
         ctx.scratchFrame.yawRad,
         ctx.scratchFrame.pitchRad,
         rampDef,
+        s,
       );
       rampCount++;
     }
@@ -183,15 +184,19 @@ export function bakeRampAerialPresentsTrack(
   const capAerialDeluxe = ctx.isHarderBranch;
   let presentCount = 0;
   for (let i = 0; i < ctx.ledger.placedRampCount; i++) {
+    const ramp = ctx.ledger.placedRamps[i]!;
+    const room = ctx.ledger.remainingPresentRoomAtS(ramp.s + 16);
+    if (room <= 0) continue;
     presentCount += placeRampAerialPresents(
       ctx,
-      ctx.ledger.placedRamps[i]!,
+      ramp,
       aerialRng,
       0,
       undefined,
       capAerialDeluxe,
       selectiveApexShift,
       ctx.isEasierBranch,
+      room,
     );
   }
   return presentCount;
@@ -206,6 +211,7 @@ export function placeRampAerialPresents(
   capPromotionAtRare = false,
   selectiveApexShift = 0,
   isEasierBranch = false,
+  maxPresents?: number,
 ): number {
   try {
     return placeRampAerialPresentsInner(
@@ -217,6 +223,7 @@ export function placeRampAerialPresents(
       capPromotionAtRare,
       selectiveApexShift,
       isEasierBranch,
+      maxPresents,
     );
   } finally {
     ctx.rampSpinesScratch.length = 0;
@@ -232,6 +239,7 @@ function placeRampAerialPresentsInner(
   capPromotionAtRare = false,
   selectiveApexShift = 0,
   isEasierBranch = false,
+  maxPresents?: number,
 ): number {
   const rampDef = ramp.rampDef;
   if (!rampDef) return 0;
@@ -360,8 +368,21 @@ function placeRampAerialPresentsInner(
 
   let placed = 0;
   const n = tiers.length;
-  for (let i = 0; i < n; i++) {
-    const t = n > 1 ? i / (n - 1) : 0.5;
+  const count =
+    maxPresents !== undefined ? Math.min(n, Math.max(0, maxPresents)) : n;
+  if (count <= 0) return 0;
+  const apexOrigIdx = Math.floor(n * 0.5);
+  const midOutIdx = Math.floor(count * 0.5);
+  for (let i = 0; i < count; i++) {
+    const origIdx =
+      count === n
+        ? i
+        : count === 1
+          ? apexOrigIdx
+          : (count & 1) === 1 && i === midOutIdx
+            ? apexOrigIdx
+            : Math.round((i * (n - 1)) / (count - 1));
+    const t = n > 1 ? origIdx / (n - 1) : 0.5;
     const stepIdx = Math.round(startIdx + (endIdx - startIdx) * t);
     const presentY = ctx.arcY[stepIdx]! + 0.5;
     const groundY = ctx.arcGroundY[stepIdx]!;
@@ -379,13 +400,13 @@ function placeRampAerialPresentsInner(
       nz = m.normalZ;
     }
 
-    let baseDefId: string = getPresentIdByTier(tiers[i]!);
-    const isApex = i === Math.floor(n * 0.5);
+    let baseDefId: string = getPresentIdByTier(tiers[origIdx]!);
+    const isApex = origIdx === apexOrigIdx;
     if (customTiers) {
       if (isApex && (tierShift > 0 || selectiveApexShift > 0) && rng.nextBool(0.2)) {
         baseDefId = getPresentIdByTier('deluxe');
       }
-    } else if (!isEasierBranch && i === 2) {
+    } else if (!isEasierBranch && origIdx === 2) {
       const deluxeChance = resolveRampAerialDeluxeApexChance(rampDef);
       if (deluxeChance > 0 && rng.nextBool(deluxeChance)) {
         baseDefId = getPresentIdByTier('deluxe');
@@ -410,6 +431,7 @@ function placeRampAerialPresentsInner(
       nz,
     );
     if (addedIdx >= 0) {
+      ctx.ledger.recordPlacedPresentAtS(ramp.s + 16);
       placed++;
     }
   }

@@ -2,10 +2,12 @@ import { SeededRng } from '../core/rng';
 import {
   FORK_REWARD_TUNING,
   GOLDEN_GLOW_TUNING,
+  PRESENT_INTERVAL_BUDGET_TUNING,
   PROGRESSIVE_DIFFICULTY_TUNING,
   SKI_FEEL_TUNING,
   SPEED_PATCH_TUNING,
   type ForkRewardTuning,
+  type PresentIntervalBudgetTuning,
   type ProgressiveDifficultyTuning,
   type SpeedPatchTuning,
 } from '../content/gameplayTuning';
@@ -71,6 +73,7 @@ export class LayoutEngine {
     goldenGlowPointMultiplier = GOLDEN_GLOW_TUNING.pointMultiplier,
     speedPatchTuning: SpeedPatchTuning = SPEED_PATCH_TUNING,
     forkRewardTuning: ForkRewardTuning = FORK_REWARD_TUNING,
+    presentBudgetTuning: PresentIntervalBudgetTuning = PRESENT_INTERVAL_BUDGET_TUNING,
   ) {
     this.rng = new SeededRng(seed);
     this.pacing = pacing ?? new PacingDirector(seed);
@@ -84,6 +87,7 @@ export class LayoutEngine {
             : GOLDEN_GLOW_TUNING.pointMultiplier,
         speedPatchTuning,
         forkRewardTuning,
+        presentBudgetTuning,
       },
       this.ledger,
     );
@@ -217,6 +221,17 @@ export class LayoutEngine {
 
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
     deliveryZoneCount += bakeDeliveryZones(this.ctx, this.pacing, segRng.fork('delivery_zones'));
+    this.ledger.buildPresentIntervals(
+      this.ctx.config.presentBudgetTuning,
+      this.ctx.minContentS,
+      segment.length - 18,
+    );
+    if (crevRes.presentCount > 0 && crevRes.crevasseRange !== null) {
+      const crevMidS = 0.5 * (crevRes.crevasseRange.startS + crevRes.crevasseRange.endS);
+      for (let g = 0; g < crevRes.presentCount; g++) {
+        this.ledger.recordPlacedPresentAtS(crevMidS);
+      }
+    }
 
     // 1c. Terrain-Coupled 60-120 m Micro-Setpieces
     const spCounts = bakeMicroSetpieces(
@@ -252,11 +267,11 @@ export class LayoutEngine {
       composedBudget.speedPatchChanceMult,
     );
 
-    // 4. Presents Track
-    presentCount += bakeGroundPresents(this.ctx, segRng.fork('presents'));
-
-    // 4B. Floating Aerial Present Arcs
+    // 4. Floating Aerial Present Arcs (budgeted before ground fill so arcs never overflow intervals)
     presentCount += bakeRampAerialPresentsTrack(this.ctx, segRng.fork('aerial_presents'));
+
+    // 4B. Ground Presents Track (fills remaining [min, max] per delivery interval)
+    presentCount += bakeGroundPresents(this.ctx, segRng.fork('presents'));
 
     // 5. World-Space Creature Spawns
     creatureCount += bakeCreatures(this.ctx, segRng.fork('creatures'));

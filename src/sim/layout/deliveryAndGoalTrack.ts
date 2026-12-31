@@ -147,6 +147,9 @@ export function bakeLevelEntry(
   };
 }
 
+const DELIVERY_FALLBACK_OFFSETS_M = [0, 12, -12, 24, -24, 36, -36] as const;
+const plannedPositionsScratch: number[] = [];
+
 export function bakeDeliveryZones(
   ctx: LayoutBakeContext,
   pacing: PacingDirector,
@@ -162,18 +165,63 @@ export function bakeDeliveryZones(
     ctx.rhythmPlan,
     ctx.composedBudget.deliveryCadenceMult,
   );
-  let deliveryZoneCount = 0;
+  plannedPositionsScratch.length = 0;
   for (let i = 0; i < ledger.deliveryPositions.length; i++) {
-    const s = ledger.deliveryPositions[i]!;
-    if (ledger.isInsideRampWindow(s) || ledger.isInsideNarrowPinch(s, 6)) continue;
+    plannedPositionsScratch.push(ledger.deliveryPositions[i]!);
+  }
+  ledger.deliveryPositions.length = 0;
+
+  const minStartS = segment.fork.isForkChild ? 28 : 26;
+  const maxEndS = segment.fork.hasFork
+    ? Math.max(minStartS + 10, segment.fork.obstacleFreeStartS - 5)
+    : segment.length - 20;
+
+  let deliveryZoneCount = 0;
+  for (let i = 0; i < plannedPositionsScratch.length; i++) {
+    const baseS = plannedPositionsScratch[i]!;
     const rule = ctx.pickWeightedDeliveryRule(segment.stage.layout.deliveryZones, deliveryRng);
     const def = rule ? getDeliveryZoneDef(rule.deliveryZoneId) : getDeliveryZoneDefByRole('trailside');
     if (!def) continue;
 
-    if (placeDeliveryZone(ctx, def, s, deliveryRng)) {
-      deliveryZoneCount++;
+    for (let o = 0; o < DELIVERY_FALLBACK_OFFSETS_M.length; o++) {
+      const candS = baseS + DELIVERY_FALLBACK_OFFSETS_M[o]!;
+      if (candS < minStartS || candS > maxEndS) continue;
+      if (ledger.isInsideRampWindow(candS) || ledger.isInsideNarrowPinch(candS, 6)) continue;
+      let inBlockedWindow = false;
+      for (let b = 0; b < blocked.length; b++) {
+        const bw = blocked[b]!;
+        const pad = bw.deliveryPadM ?? 2;
+        if (candS > bw.startS - pad && candS < bw.endS + pad) {
+          inBlockedWindow = true;
+          break;
+        }
+      }
+      if (inBlockedWindow) continue;
+
+      let tooClose = false;
+      for (let p = 0; p < ledger.deliveryPositions.length; p++) {
+        if (Math.abs(candS - ledger.deliveryPositions[p]!) < 80) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      if (placeDeliveryZone(ctx, def, candS, deliveryRng)) {
+        ledger.deliveryPositions.push(candS);
+        deliveryZoneCount++;
+        break;
+      }
     }
   }
+
+  ledger.deliveryPositions.sort((a, b) => a - b);
+  const endGap =
+    deliveryZoneCount > 0
+      ? Math.max(0, segment.length - ledger.deliveryPositions[deliveryZoneCount - 1]!)
+      : segment.prevEndDeliveryGapM + segment.length;
+  pacing.seedSegmentEndDeliveryGap(segment.id, endGap);
+  segment.endDeliveryGapM = endGap;
   return deliveryZoneCount;
 }
 
@@ -189,24 +237,12 @@ function placeDeliveryZone(
   const hw = ctx.scratchFrame.halfWidth;
   const k = ctx.scratchFrame.curvature;
   const safeX = segment.sampleSafeX(s);
-  let side: 1 | -1 = safeX >= 0 ? -1 : 1;
-  if (ledger.isSideBlockedBySpur(s, side)) {
-    side = side === 1 ? -1 : 1;
-  }
-  if (segment.spine.hasActiveBermAt(s, side * (hw * 0.85), k, hw)) {
-    const innerSide: 1 | -1 = side === 1 ? -1 : 1;
-    if (!ledger.isSideBlockedBySpur(s, innerSide)) {
-      side = innerSide;
-    } else {
-      return false;
-    }
-  }
-  const zoneYaw = ctx.scratchFrame.yawRad + side * 0.45;
+  const primarySide: 1 | -1 = safeX >= 0 ? -1 : 1;
 
   let chosenVisual = def.landmarkVisual;
   let chosenYawPolicy: LandmarkYawPolicy = def.landmarkYawPolicy ?? 'none';
   let chosenCollider: LandmarkColliderSpec | undefined = def.landmarkCollider;
-  let clearanceRadius = 4.5;
+  let baseClearanceRadius = 4.5;
   let lateralOffsetM = 3.0;
   if (def.landmarkVisualPool && def.landmarkVisualPool.length > 0) {
     const variantRng = rng.fork(`deliv_var_${segment.id}_${Math.round(s)}`);
@@ -215,7 +251,7 @@ function placeDeliveryZone(
       chosenVisual = picked.visual;
       chosenYawPolicy = picked.yawPolicy ?? chosenYawPolicy;
       chosenCollider = picked.collider ?? chosenCollider;
-      clearanceRadius = picked.clearanceRadius ?? clearanceRadius;
+      baseClearanceRadius = picked.clearanceRadius ?? baseClearanceRadius;
       lateralOffsetM = picked.lateralOffsetM ?? lateralOffsetM;
     }
   }
@@ -241,78 +277,88 @@ function placeDeliveryZone(
     requiredZoneClearance = Math.max(lateralOffsetM, structExtentR + outerChildHalfSpanM + 0.65);
   }
 
-  let zoneX = clamp(safeX + side * 4.2, -(hw - 2.4), hw - 2.4);
-  let landmarkX = clamp(zoneX + side * requiredZoneClearance, -(hw + 2.0), hw + 2.0);
-  if (chosenCollider) {
-    if (Math.abs(landmarkX - safeX) < structExtentR + 2.5) {
-      landmarkX = clamp(safeX + side * (structExtentR + 2.6), -(hw + 2.0), hw + 2.0);
+  const trySide = (side: 1 | -1): boolean => {
+    if (ledger.isSideBlockedBySpur(s, side)) return false;
+    if (segment.spine.hasActiveBermAt(s, side * (hw * 0.85), k, hw)) return false;
+
+    let zoneX = clamp(safeX + side * 4.2, -(hw - 2.4), hw - 2.4);
+    let landmarkX = clamp(zoneX + side * requiredZoneClearance, -(hw + 2.0), hw + 2.0);
+    let clearanceRadius = baseClearanceRadius;
+    if (chosenCollider) {
+      if (Math.abs(landmarkX - safeX) < structExtentR + 2.5) {
+        landmarkX = clamp(safeX + side * (structExtentR + 2.6), -(hw + 2.0), hw + 2.0);
+      }
+      if ((landmarkX - zoneX) * side < requiredZoneClearance) {
+        zoneX = clamp(landmarkX - side * requiredZoneClearance, -(hw - 2.4), hw - 2.4);
+      }
+      clearanceRadius = Math.max(clearanceRadius, structExtentR + 0.5);
     }
-    if ((landmarkX - zoneX) * side < requiredZoneClearance) {
-      zoneX = clamp(landmarkX - side * requiredZoneClearance, -(hw - 2.4), hw - 2.4);
+
+    if (
+      segment.spine.hasActiveBermAt(s, zoneX, k, hw) ||
+      segment.spine.hasActiveBermAt(s, landmarkX, k, hw)
+    ) {
+      return false;
     }
-    clearanceRadius = Math.max(clearanceRadius, structExtentR + 0.5);
-  }
 
-  if (
-    segment.spine.hasActiveBermAt(s, zoneX, k, hw) ||
-    segment.spine.hasActiveBermAt(s, landmarkX, k, hw)
-  ) {
-    return false;
-  }
+    const zoneYaw = ctx.scratchFrame.yawRad + side * 0.45;
+    ctx.samplePlacementSurface(s, zoneX, false);
 
-  ctx.samplePlacementSurface(s, zoneX, false);
-
-  const idx = ctx.pools.deliveryZones.add(
-    def.id,
-    segment.id,
-    ctx.scratchPlacement.posX,
-    ctx.scratchPlacement.posY,
-    ctx.scratchPlacement.posZ,
-    zoneYaw,
-    def.deliveryRadius,
-    def.deliveryLength,
-  );
-  if (idx < 0) return false;
-
-  ledger.addOccupation(
-    idx,
-    ctx.scratchPlacement.posX,
-    ctx.scratchPlacement.posZ,
-    def.deliveryRadius + 2.5,
-  );
-
-  ctx.samplePlacementSurface(s, landmarkX, false);
-  const landmarkReq: SegmentLandmarkRequirement = {
-    id: `deliv_lm_${segment.id}_${Math.round(s)}_${rng.nextInt(100, 999)}`,
-    kind: 'deliveryLandmark',
-    segmentId: segment.id,
-    s,
-    x: landmarkX,
-    worldX: ctx.scratchPlacement.posX,
-    worldY: ctx.scratchPlacement.posY,
-    worldZ: ctx.scratchPlacement.posZ,
-    yawRad: ctx.scratchFrame.yawRad + side * 0.35,
-    clearanceRadius,
-    visual: chosenVisual,
-    ...(chosenYawPolicy !== 'none' ? { yawPolicy: chosenYawPolicy } : {}),
-  };
-  segment.addLandmarkRequirement(landmarkReq);
-  ledger.addOccupation(
-    idx,
-    ctx.scratchPlacement.posX,
-    ctx.scratchPlacement.posZ,
-    clearanceRadius,
-  );
-
-  if (chosenCollider) {
-    ctx.registerLandmarkCollider(
-      landmarkReq,
-      chosenVisual,
-      chosenYawPolicy,
-      chosenCollider,
-      scale,
+    const idx = ctx.pools.deliveryZones.add(
+      def.id,
+      segment.id,
+      ctx.scratchPlacement.posX,
+      ctx.scratchPlacement.posY,
+      ctx.scratchPlacement.posZ,
+      zoneYaw,
+      def.deliveryRadius,
+      def.deliveryLength,
     );
-  }
+    if (idx < 0) return false;
 
-  return true;
+    ledger.addOccupation(
+      idx,
+      ctx.scratchPlacement.posX,
+      ctx.scratchPlacement.posZ,
+      def.deliveryRadius + 2.5,
+    );
+
+    ctx.samplePlacementSurface(s, landmarkX, false);
+    const landmarkReq: SegmentLandmarkRequirement = {
+      id: `deliv_lm_${segment.id}_${Math.round(s)}_${rng.nextInt(100, 999)}`,
+      kind: 'deliveryLandmark',
+      segmentId: segment.id,
+      s,
+      x: landmarkX,
+      worldX: ctx.scratchPlacement.posX,
+      worldY: ctx.scratchPlacement.posY,
+      worldZ: ctx.scratchPlacement.posZ,
+      yawRad: ctx.scratchFrame.yawRad + side * 0.35,
+      clearanceRadius,
+      visual: chosenVisual,
+      ...(chosenYawPolicy !== 'none' ? { yawPolicy: chosenYawPolicy } : {}),
+    };
+    segment.addLandmarkRequirement(landmarkReq);
+    ledger.addOccupation(
+      idx,
+      ctx.scratchPlacement.posX,
+      ctx.scratchPlacement.posZ,
+      clearanceRadius,
+    );
+
+    if (chosenCollider) {
+      ctx.registerLandmarkCollider(
+        landmarkReq,
+        chosenVisual,
+        chosenYawPolicy,
+        chosenCollider,
+        scale,
+      );
+    }
+
+    return true;
+  };
+
+  if (trySide(primarySide)) return true;
+  return trySide((primarySide === 1 ? -1 : 1) as 1 | -1);
 }

@@ -112,11 +112,39 @@ export const FORK_REWARD_TUNING: ForkRewardTuning = {
   hardBranchSetpieceGateChance: 0.90,
   hardBranchTripleGateChance: 0.60,
   hardBranchTripleGateMultiplier: 3,
-  easyBranchPresentWeightScale: [1.85, 1.05, 0.36, 0.18, 0.08],
-  hardBranchPresentWeightScale: [0.42, 0.88, 1.90, 1.55, 1.25],
+  easyBranchPresentWeightScale: [1.40, 1.15, 0.68, 0.42, 0.25],
+  hardBranchPresentWeightScale: [0.58, 0.98, 1.50, 1.32, 1.12],
   hardBranchSelectiveTierShift: 0,
   crevasseTreasureEnabled: false,
   hardBranchSideSpurBoost: true,
+};
+
+/**
+ * Per-delivery-interval and per-side-spur present count bounds preventing
+ * barren 0-gift runs and mid-interval / mid-spur bag overflows.
+ */
+export interface PresentIntervalBudgetTuning {
+  /** Minimum presents targeted per full drop-off interval (~185 m). */
+  readonly minPerDeliveryInterval: number;
+  /** Maximum presents allowed per full drop-off interval (~185 m). */
+  readonly maxPerDeliveryInterval: number;
+  /** Reference arc-length of one full drop-off interval (m) used to scale partial head/tail spans. */
+  readonly referenceIntervalM: number;
+  /** Minimum usable span length (m) required before enforcing >= 1 present on a partial head/tail span. */
+  readonly minPartialSpanM: number;
+  /** Minimum presents targeted across a side spur (zero drop-offs inside). */
+  readonly minPerSideSpur: number;
+  /** Maximum presents allowed across a side spur (zero drop-offs inside). */
+  readonly maxPerSideSpur: number;
+}
+
+export const PRESENT_INTERVAL_BUDGET_TUNING: PresentIntervalBudgetTuning = {
+  minPerDeliveryInterval: 2,
+  maxPerDeliveryInterval: 5,
+  referenceIntervalM: 185,
+  minPartialSpanM: 26,
+  minPerSideSpur: 5,
+  maxPerSideSpur: 9,
 };
 
 /**

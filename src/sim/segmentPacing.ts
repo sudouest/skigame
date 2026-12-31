@@ -1094,6 +1094,13 @@ export function planSegmentMicroSetpieces(
   const planned: PlannedMicroSetpiece[] = [];
   const usedSpans: BlockedSpanLike[] = [...blockedWindows];
   const frame = _approachFrameScratch;
+  const overlapsDeliveryZone = (startS: number, endS: number, padM = 14): boolean => {
+    for (let i = 0; i < deliveryPositions.length; i++) {
+      const ds = deliveryPositions[i]!;
+      if (ds >= startS - padM && ds <= endS + padM) return true;
+    }
+    return false;
+  };
 
   const tryBuild = (kind: MicroSetpieceKind): PlannedMicroSetpiece | null => {
     if (kind === 'crevasse_vista_sprint') {
@@ -1129,6 +1136,7 @@ export function planSegmentMicroSetpieces(
         const spanStart = s - 38;
         const spanEnd = s + 52;
         if (overlapsAnySpan(spanStart, spanEnd, usedSpans, 6)) continue;
+        if (overlapsDeliveryZone(s - 16, s + 16, 14)) continue;
         segment.sampleSpineFrame(s, frame);
         if (frame.dividerHalfWidth > 0.1 || Math.abs(frame.curvature) > 0.008) continue;
         const score = -frame.pitchRad - Math.abs(frame.curvature) * 18;
@@ -1161,6 +1169,7 @@ export function planSegmentMicroSetpieces(
         const startS = s - 38;
         const endS = s + 42;
         if (overlapsAnySpan(startS, endS, usedSpans, 6)) continue;
+        if (overlapsDeliveryZone(s - 16, s + 16, 14)) continue;
         segment.sampleSpineFrame(s, frame);
         if (frame.dividerHalfWidth > 0.1) continue;
         const absK = Math.abs(frame.curvature);
@@ -1197,10 +1206,13 @@ export function planSegmentMicroSetpieces(
         const startS = s - 50;
         const endS = s + 52;
         if (overlapsAnySpan(startS, endS, usedSpans, 8)) continue;
+        if (overlapsDeliveryZone(s - 10, s + 38, 0)) continue;
         if (segment.isNearCrestPocket(s)) continue;
         segment.sampleSpineFrame(s, frame);
         if (frame.dividerHalfWidth > 0.1 || frame.halfWidth < 9.5) continue;
-        const takeoffAbsK = Math.abs(frame.curvature);
+        const takeoffHw = frame.halfWidth;
+        const takeoffK = frame.curvature;
+        const takeoffAbsK = Math.abs(takeoffK);
         if (takeoffAbsK > 0.0115) continue;
         segment.sampleSpineFrame(Math.min(maxS, s + 15), frame);
         if (Math.abs(frame.curvature) > 0.0115) continue;
@@ -1215,6 +1227,23 @@ export function planSegmentMicroSetpieces(
         );
         if (!reach.reachableForTargetBand) continue;
         if (s + reach.requiredClearanceM > maxS) continue;
+        const flightL = Math.min(48, Math.max(24, reach.requiredClearanceM));
+        let maxAbsK = takeoffAbsK;
+        let peakK = takeoffK;
+        for (let ds = 8; ds <= flightL; ds += 8) {
+          segment.sampleSpineFrame(Math.min(maxS, s + ds), frame);
+          if (Math.abs(frame.curvature) > maxAbsK) {
+            maxAbsK = Math.abs(frame.curvature);
+            peakK = frame.curvature;
+          }
+        }
+        const ballisticDriftM = 0.5 * maxAbsK * flightL * flightL;
+        const outerArch =
+          peakK < 0
+            ? segment.stage.landscape.left.archetype
+            : segment.stage.landscape.right.archetype;
+        const maxSafeDriftM = outerArch === 'chasm' ? takeoffHw - 5.5 : takeoffHw - 4.0;
+        if (ballisticDriftM > maxSafeDriftM) continue;
         const score = reach.minSkierRangeM - takeoffAbsK * 400;
         if (score > bestScore) {
           bestScore = score;
@@ -1268,6 +1297,7 @@ export function planSegmentMicroSetpieces(
       const startS = s;
       const endS = s + 92;
       if (overlapsAnySpan(startS, endS, usedSpans, 8)) continue;
+      if (overlapsDeliveryZone(s + 26, s + 64, 14)) continue;
       segment.sampleSpineFrame(s + 46, frame);
       if (frame.dividerHalfWidth > 0.1 || frame.halfWidth < 10.2) continue;
       if (frame.halfWidth > bestWidth) {

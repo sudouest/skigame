@@ -1,5 +1,6 @@
 import { clamp } from '../../core/math';
 import { SpatialGrid } from '../../core/spatialGrid';
+import type { PresentIntervalBudgetTuning } from '../../content/gameplayTuning';
 import type { RampDef } from '../../content/types';
 import {
   createSpineFrameOut,
@@ -26,6 +27,7 @@ export interface BlockedWindow {
 }
 
 export interface PlacedRampRecord {
+  s: number;
   posX: number;
   posY: number;
   posZ: number;
@@ -36,6 +38,7 @@ export interface PlacedRampRecord {
 
 export const MAX_PLACED_RAMPS_PER_SEG = 24;
 export const MAX_PLACED_SLALOM_PER_SEG = 24;
+export const MAX_DELIVERY_INTERVALS = 8;
 export const MIN_SLALOM_GATE_GAP_M = 55.5;
 export const CREVASSE_RUN_IN_LEAD_M = 44;
 export const CREVASSE_RUN_IN_LATERAL_PAD_M = 3.2;
@@ -54,6 +57,7 @@ export class SegmentClearanceLedger {
   readonly placedRamps: PlacedRampRecord[] = Array.from(
     { length: MAX_PLACED_RAMPS_PER_SEG },
     () => ({
+      s: 0,
       posX: 0,
       posY: 0,
       posZ: 0,
@@ -63,6 +67,15 @@ export class SegmentClearanceLedger {
     }),
   );
   placedRampCount = 0;
+
+  presentIntervalCount = 0;
+  readonly presentIntervalStartS = new Float32Array(MAX_DELIVERY_INTERVALS);
+  readonly presentIntervalEndS = new Float32Array(MAX_DELIVERY_INTERVALS);
+  readonly presentIntervalUsableStartS = new Float32Array(MAX_DELIVERY_INTERVALS);
+  readonly presentIntervalUsableEndS = new Float32Array(MAX_DELIVERY_INTERVALS);
+  readonly presentIntervalMin = new Uint8Array(MAX_DELIVERY_INTERVALS);
+  readonly presentIntervalMax = new Uint8Array(MAX_DELIVERY_INTERVALS);
+  readonly presentIntervalPlaced = new Uint8Array(MAX_DELIVERY_INTERVALS);
 
   slalomClearanceCount = 0;
   private readonly slalomClearX = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
@@ -96,6 +109,7 @@ export class SegmentClearanceLedger {
     this.setpieceWindows.length = 0;
     this.deliveryPositions.length = 0;
     this.placedRampCount = 0;
+    this.presentIntervalCount = 0;
     this.slalomClearanceCount = 0;
     this.placedSlalomCount = 0;
     this.segment = null;
@@ -127,15 +141,101 @@ export class SegmentClearanceLedger {
     yawRad: number,
     pitchRad: number,
     rampDef: RampDef,
+    s = 0,
   ): void {
     if (this.placedRampCount >= this.placedRamps.length) return;
     const rec = this.placedRamps[this.placedRampCount++]!;
+    rec.s = s;
     rec.posX = posX;
     rec.posY = posY;
     rec.posZ = posZ;
     rec.yawRad = yawRad;
     rec.pitchRad = pitchRad;
     rec.rampDef = rampDef;
+  }
+
+  buildPresentIntervals(
+    tuning: PresentIntervalBudgetTuning,
+    minPresentS: number,
+    maxPresentS: number,
+  ): void {
+    this.presentIntervalCount = 0;
+    const seg = this.segment;
+    if (seg === null) return;
+
+    const cutCount = Math.min(this.deliveryPositions.length, MAX_DELIVERY_INTERVALS - 1);
+    const intervalCount = cutCount + 1;
+    const ref = Math.max(100, tuning.referenceIntervalM);
+
+    for (let j = 0; j < intervalCount; j++) {
+      const startS = j === 0 ? 0 : this.deliveryPositions[j - 1]!;
+      const endS = j === cutCount ? seg.length : this.deliveryPositions[j]!;
+      const usableStartS = Math.max(minPresentS, j === 0 ? minPresentS : startS + 14);
+      const usableEndS = Math.min(maxPresentS, j === cutCount ? maxPresentS : endS - 14);
+      const usableLen = Math.max(0, usableEndS - usableStartS);
+      const spanLen = Math.max(0, endS - startS);
+      const isInternal = j > 0 && j < cutCount;
+
+      let minP = 0;
+      let maxP = 0;
+      if (usableLen >= 16) {
+        if (isInternal) {
+          minP = tuning.minPerDeliveryInterval;
+          maxP = tuning.maxPerDeliveryInterval;
+        } else {
+          const frac = clamp(spanLen / ref, 0, 1);
+          minP =
+            usableLen < tuning.minPartialSpanM
+              ? 0
+              : spanLen >= ref * 0.72
+                ? tuning.minPerDeliveryInterval
+                : Math.min(tuning.minPerDeliveryInterval, 1);
+          maxP =
+            usableLen < tuning.minPartialSpanM
+              ? 1
+              : clamp(
+                  Math.floor(tuning.maxPerDeliveryInterval * frac),
+                  Math.max(minP, 1),
+                  tuning.maxPerDeliveryInterval,
+                );
+        }
+      }
+
+      this.presentIntervalStartS[j] = startS;
+      this.presentIntervalEndS[j] = endS;
+      this.presentIntervalUsableStartS[j] = usableStartS;
+      this.presentIntervalUsableEndS[j] = usableEndS;
+      this.presentIntervalMin[j] = minP;
+      this.presentIntervalMax[j] = maxP;
+      this.presentIntervalPlaced[j] = 0;
+    }
+    this.presentIntervalCount = intervalCount;
+  }
+
+  findPresentIntervalIndex(s: number): number {
+    const n = this.presentIntervalCount;
+    if (n <= 0) return -1;
+    for (let j = 0; j < n; j++) {
+      if (s <= this.presentIntervalEndS[j]! || j === n - 1) {
+        return j;
+      }
+    }
+    return n - 1;
+  }
+
+  remainingPresentRoomAtS(s: number): number {
+    if (this.presentIntervalCount <= 0) return 99;
+    const j = this.findPresentIntervalIndex(s);
+    if (j < 0) return 99;
+    return Math.max(0, this.presentIntervalMax[j]! - this.presentIntervalPlaced[j]!);
+  }
+
+  recordPlacedPresentAtS(s: number): void {
+    if (this.presentIntervalCount <= 0) return;
+    const j = this.findPresentIntervalIndex(s);
+    if (j >= 0 && this.presentIntervalPlaced[j]! < 255) {
+      this.presentIntervalPlaced[j] = this.presentIntervalPlaced[j]! + 1;
+    }
   }
 
   recordSlalomGate(s: number, gx: number, gz: number, clearanceR: number): void {

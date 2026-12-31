@@ -5,6 +5,7 @@ import { computeProgressiveObstacleSpacingScale } from '../../content/gameplayTu
 import { getHazardDef, resolveHazardYawMode } from '../../content/hazards';
 import { getPresentDef, promotePresentDefId } from '../../content/presents';
 import type { HazardDef, StageSpawnRule } from '../../content/types';
+import { isPointAtCrevasseCutout } from '../crevasseFissure';
 import { getRhythmObstacleSpacingMult } from '../segmentPacing';
 import {
   STANDARD_SLALOM_GATE_HALF_WIDTH_M,
@@ -325,6 +326,8 @@ function placeHazardPattern(
   return placed;
 }
 
+const GROUND_PRESENT_OFFSETS_M = [0, 10, -10, 20, -20] as const;
+
 export function bakeGroundPresents(ctx: LayoutBakeContext, presentRng: SeededRng): number {
   const segment = ctx.segment;
   const ledger = ctx.ledger;
@@ -332,110 +335,160 @@ export function bakeGroundPresents(ctx: LayoutBakeContext, presentRng: SeededRng
   if (presentRules.length === 0) return 0;
 
   let presentCount = 0;
-  let cursorS = 24;
-  const maxPresentS = segment.length - 18;
   const selectiveTierShift = ctx.isHarderBranch
     ? ctx.config.forkRewardTuning.hardBranchSelectiveTierShift
     : 0;
+  const resolveValidLateralX = (
+    s: number,
+    desiredX: number,
+    hw: number,
+    inPinch: boolean,
+  ): number | null => {
+    let x = desiredX;
+    if (inPinch) {
+      const pinchMaxX = Math.max(0.4, hw - 1.6);
+      x = clamp(x, -pinchMaxX, pinchMaxX);
+    }
+    if (!segment.spine.hasActiveBermAt(s, x, ctx.scratchFrame.curvature, hw)) {
+      return x;
+    }
+    const flippedX = -x;
+    const flippedIsChasm =
+      (flippedX < 0 && segment.stage.landscape.left.archetype === 'chasm') ||
+      (flippedX > 0 && segment.stage.landscape.right.archetype === 'chasm');
+    const safeInboardMag = Math.max(ctx.scratchFrame.dividerHalfWidth + 1.8, hw * 0.42);
+    const inboardX = (x >= 0 ? 1 : -1) * safeInboardMag;
+    if (
+      !flippedIsChasm &&
+      Math.abs(flippedX) > ctx.scratchFrame.dividerHalfWidth + 1.4 &&
+      !segment.spine.hasActiveBermAt(s, flippedX, ctx.scratchFrame.curvature, hw)
+    ) {
+      return flippedX;
+    }
+    if (
+      safeInboardMag < hw - 1.5 &&
+      !segment.spine.hasActiveBermAt(s, inboardX, ctx.scratchFrame.curvature, hw)
+    ) {
+      return inboardX;
+    }
+    return null;
+  };
 
-  while (cursorS < maxPresentS) {
-    const rule = ctx.pickRoleWeightedPresentRule(
-      presentRules,
-      segment.forkDifficultyRole,
-      presentRng,
+  const tryPlaceGroundPresent = (
+    s: number,
+    rule: StageSpawnRule,
+    useSafeXFallback: boolean,
+    laneDir: 1 | -1,
+    occRadius: number,
+    relaxSetpieceHalo: boolean,
+  ): boolean => {
+    if (ledger.isInsideRampWindow(s)) return false;
+    if (!relaxSetpieceHalo && ledger.overlapsSetpieceWindow(s - 12, s + 12)) return false;
+    const inPinch = ledger.isInsideNarrowPinch(s, 0);
+    segment.sampleSpineFrame(s, ctx.scratchFrame);
+    const hw = ctx.scratchFrame.halfWidth;
+    const desiredX = useSafeXFallback
+      ? segment.sampleSafeX(s)
+      : ctx.sampleBandX(
+          s,
+          hw,
+          ctx.scratchFrame.dividerHalfWidth,
+          rule.band,
+          laneDir,
+          presentRng,
+        );
+    const x = resolveValidLateralX(s, desiredX, hw, inPinch);
+    if (x === null) return false;
+    const candX = ctx.scratchFrame.posX + x * ctx.scratchFrame.rightX;
+    const candZ = ctx.scratchFrame.posZ + x * ctx.scratchFrame.rightZ;
+    if (
+      segment.crevasseCutout !== undefined &&
+      isPointAtCrevasseCutout(segment.crevasseCutout, candX, candZ)
+    ) {
+      return false;
+    }
+    if (ledger.hasOccupationOverlap(candX, candZ, occRadius)) {
+      return false;
+    }
+    ctx.samplePlacementSurface(s, x, true);
+    let slotPresentId = rule.targetId;
+    if (
+      selectiveTierShift > 0 &&
+      (rule.band === 'slalom' || rule.band === 'nearEdge' || rule.band === 'offPiste')
+    ) {
+      slotPresentId = promotePresentDefId(slotPresentId, selectiveTierShift, 'rare');
+    }
+    const idx = ctx.pools.presents.add(
+      slotPresentId,
+      segment.id,
+      ctx.scratchPlacement.posX,
+      ctx.scratchPlacement.posY,
+      ctx.scratchPlacement.posZ,
+      presentRng.nextRange(0, Math.PI * 2),
+      ctx.scratchPlacement.normalX,
+      ctx.scratchPlacement.normalY,
+      ctx.scratchPlacement.normalZ,
     );
-    if (!rule) break;
-    const resolvedPresentId = rule.targetId;
-    const presentDef = getPresentDef(resolvedPresentId);
-    if (!presentDef) {
-      cursorS += 48;
-      continue;
-    }
-    const rawCount = presentRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
-    const count = Math.min(rawCount, 2);
-    const stepS = presentRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * 1.25;
-    const laneDir = presentRng.nextBool(0.5) ? 1 : -1;
+    if (idx < 0) return false;
+    ledger.recordPlacedPresentAtS(s);
+    presentCount++;
+    return true;
+  };
 
-    for (let i = 0; i < count; i++) {
-      const s = cursorS + i * stepS;
-      if (s >= maxPresentS) break;
-      if (ledger.isInsideRampWindow(s)) continue;
-      if (ledger.overlapsSetpieceWindow(s - 34, s + 34)) continue;
-      const inPinch = ledger.isInsideNarrowPinch(s, 0);
-      if (i > 0 && inPinch) continue;
-      segment.sampleSpineFrame(s, ctx.scratchFrame);
-      const hw = ctx.scratchFrame.halfWidth;
-      let x = ctx.sampleBandX(
-        s,
-        hw,
-        ctx.scratchFrame.dividerHalfWidth,
-        rule.band,
-        laneDir,
-        presentRng,
-      );
-      if (inPinch) {
-        const pinchMaxX = Math.max(0.4, hw - 1.6);
-        x = clamp(x, -pinchMaxX, pinchMaxX);
-      }
-      if (segment.spine.hasActiveBermAt(s, x, ctx.scratchFrame.curvature, hw)) {
-        if (segment.stage.terrain.tightTurns === undefined) {
-          continue;
+  for (let j = 0; j < ledger.presentIntervalCount; j++) {
+    const existing = ledger.presentIntervalPlaced[j]!;
+    const minP = ledger.presentIntervalMin[j]!;
+    const maxP = ledger.presentIntervalMax[j]!;
+    const uStart = ledger.presentIntervalUsableStartS[j]!;
+    const uEnd = ledger.presentIntervalUsableEndS[j]!;
+    if (maxP <= existing || uEnd <= uStart) continue;
+
+    const desired =
+      minP >= 2
+        ? presentRng.nextBool(0.20)
+          ? Math.min(maxP, minP + 1)
+          : minP
+        : maxP >= 2 && presentRng.nextBool(0.10)
+          ? 2
+          : minP;
+    const targetCount = Math.max(existing, Math.min(maxP, desired));
+
+    // Pass 1: organic band-varied slots inside [uStart, uEnd]
+    const needed = targetCount - existing;
+    if (needed > 0) {
+      const slotSpan = (uEnd - uStart) / needed;
+      for (let k = 0; k < needed; k++) {
+        if (ledger.presentIntervalPlaced[j]! >= maxP) break;
+        const rule = ctx.pickRoleWeightedPresentRule(
+          presentRules,
+          segment.forkDifficultyRole,
+          presentRng,
+        );
+        if (!rule || !getPresentDef(rule.targetId)) continue;
+        const laneDir: 1 | -1 = presentRng.nextBool(0.5) ? 1 : -1;
+        const baseS =
+          uStart + (k + 0.5) * slotSpan + presentRng.nextRange(-slotSpan * 0.22, slotSpan * 0.22);
+        for (let o = 0; o < GROUND_PRESENT_OFFSETS_M.length; o++) {
+          const s = clamp(baseS + GROUND_PRESENT_OFFSETS_M[o]!, uStart, uEnd);
+          if (tryPlaceGroundPresent(s, rule, false, laneDir, 2.6, false)) {
+            break;
+          }
         }
-        const flippedX = -x;
-        const flippedIsChasm =
-          (flippedX < 0 && segment.stage.landscape.left.archetype === 'chasm') ||
-          (flippedX > 0 && segment.stage.landscape.right.archetype === 'chasm');
-        const safeInboardMag = Math.max(ctx.scratchFrame.dividerHalfWidth + 1.8, hw * 0.42);
-        const inboardX = (x >= 0 ? 1 : -1) * safeInboardMag;
-        if (
-          !flippedIsChasm &&
-          Math.abs(flippedX) > ctx.scratchFrame.dividerHalfWidth + 1.4 &&
-          !segment.spine.hasActiveBermAt(s, flippedX, ctx.scratchFrame.curvature, hw)
-        ) {
-          x = flippedX;
-        } else if (
-          safeInboardMag < hw - 1.5 &&
-          !segment.spine.hasActiveBermAt(s, inboardX, ctx.scratchFrame.curvature, hw)
-        ) {
-          x = inboardX;
-        } else {
-          continue;
-        }
-      }
-      const candX = ctx.scratchFrame.posX + x * ctx.scratchFrame.rightX;
-      const candZ = ctx.scratchFrame.posZ + x * ctx.scratchFrame.rightZ;
-      if (ledger.hasOccupationOverlap(candX, candZ, 2.6)) {
-        continue;
-      }
-      ctx.samplePlacementSurface(s, x, true);
-      let slotPresentId = resolvedPresentId;
-      if (
-        selectiveTierShift > 0 &&
-        (rule.band === 'slalom' || rule.band === 'nearEdge' || rule.band === 'offPiste') &&
-        i === count - 1
-      ) {
-        slotPresentId = promotePresentDefId(slotPresentId, selectiveTierShift, 'rare');
-      }
-      const idx = ctx.pools.presents.add(
-        slotPresentId,
-        segment.id,
-        ctx.scratchPlacement.posX,
-        ctx.scratchPlacement.posY,
-        ctx.scratchPlacement.posZ,
-        presentRng.nextRange(0, Math.PI * 2),
-        ctx.scratchPlacement.normalX,
-        ctx.scratchPlacement.normalY,
-        ctx.scratchPlacement.normalZ,
-      );
-      if (idx >= 0) {
-        presentCount++;
       }
     }
-    const rawGap =
-      segment.stage.pacingRole === 'breather'
-        ? presentRng.nextRange(98, 144)
-        : presentRng.nextRange(68, 102);
-    cursorS += count * stepS + rawGap;
+
+    // Pass 2: guaranteed safeX floor fill if interval is still below minP
+    if (ledger.presentIntervalPlaced[j]! < minP) {
+      for (let s = uStart + 6; s <= uEnd && ledger.presentIntervalPlaced[j]! < minP; s += 12) {
+        const rule = ctx.pickRoleWeightedPresentRule(
+          presentRules,
+          segment.forkDifficultyRole,
+          presentRng,
+        );
+        if (!rule || !getPresentDef(rule.targetId)) continue;
+        tryPlaceGroundPresent(s, rule, true, 1, 2.0, true);
+      }
+    }
   }
 
   return presentCount;

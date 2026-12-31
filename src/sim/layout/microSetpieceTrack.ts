@@ -102,6 +102,7 @@ function placeMicroSetpiece(
 
   const tryAddGift = (s: number, x: number, baseTier: PresentTier): boolean => {
     if (s <= 18 || s >= segment.length - 16) return false;
+    if (ledger.remainingPresentRoomAtS(s) <= 0) return false;
     if (ledger.overlapsRampWindow(s - 3, s + 3)) return false;
     segment.sampleSpineFrame(s, ctx.scratchFrame);
     const hw = ctx.scratchFrame.halfWidth;
@@ -137,6 +138,7 @@ function placeMicroSetpiece(
       ctx.scratchPlacement.normalZ,
     );
     if (idx >= 0) {
+      ledger.recordPlacedPresentAtS(s);
       presentCount++;
       return true;
     }
@@ -332,6 +334,7 @@ function placeMicroSetpiece(
               ctx.scratchFrame.yawRad,
               ctx.scratchFrame.pitchRad,
               rampDef,
+              kickerS,
             );
             rampCount++;
           }

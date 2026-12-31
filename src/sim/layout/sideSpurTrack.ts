@@ -18,6 +18,8 @@ import {
   placeOpenTrailSpeedPatches,
 } from './speedPatchTrack';
 
+const spurPlacedGiftSScratch = new Float32Array(16);
+
 export function bakeSideSpur(ctx: LayoutBakeContext, startPresentIdx: number): LayoutBakeResult {
   const spur = ctx.segment;
   const ledger = ctx.ledger;
@@ -282,35 +284,67 @@ export function bakeSideSpur(ctx: LayoutBakeContext, startPresentIdx: number): L
     );
   }
 
-  // 4. Continuous weaving presents across the full spur (max 1 gift_deluxe)
+  // 4. Dynamically paced weaving presents bounded to [minPerSideSpur, maxPerSideSpur] (max 1 deluxe)
+  const minSpur = ctx.config.presentBudgetTuning.minPerSideSpur;
+  const maxSpur = ctx.config.presentBudgetTuning.maxPerSideSpur;
+  const weaveSpan = Math.max(0, weavePath.endS - weavePath.startS);
   let spurHasDeluxe = false;
-  let cursorS = weavePath.startS + weavePresentRng.nextRange(0, 3);
-  while (cursorS <= weavePath.endS) {
-    spur.sampleSpineFrame(cursorS, ctx.scratchFrame);
-    const hw = ctx.scratchFrame.halfWidth;
-    const effHalfW = isHalfpipe
-      ? computeHalfpipeFraming(hw, ctx.halfpipeFramingScratch).pipeOuterX
-      : hw;
-    const xLat = evaluateSideSpurWeaveX(weavePath, cursorS, hw, isHalfpipe);
-    ctx.samplePlacementSurface(cursorS, xLat, true);
-    const wx = ctx.scratchPlacement.posX;
-    const wz = ctx.scratchPlacement.posZ;
-    if (parentSpine !== null) {
-      parentSpine.projectXZ(wx, wz, ctx.arcProjScratch);
-      if (Math.abs(ctx.arcProjScratch.signedX) <= ctx.arcProjScratch.halfWidth + 1.2) {
-        cursorS += weavePresentRng.nextRange(4, 7);
-        continue;
+  if (weaveSpan > 0 && maxSpur > 0) {
+    const baseTarget = Math.round(
+      clamp(minSpur + ((weaveSpan - 140) / 170) * (maxSpur - minSpur), minSpur, maxSpur),
+    );
+    const targetCount = clamp(baseTarget + weavePresentRng.nextInt(-1, 2), minSpur, maxSpur);
+    const slotSpan = weaveSpan / targetCount;
+    const offsets = [0, 5, -5, 10, -10] as const;
+    let coveredThirds = 0;
+    let placedSCount = 0;
+
+    const classifyStrictThirdBit = (s: number): number => {
+      spur.sampleSpineFrame(s, ctx.scratchFrame);
+      const hw = ctx.scratchFrame.halfWidth;
+      const effHalfW = isHalfpipe
+        ? computeHalfpipeFraming(hw, ctx.halfpipeFramingScratch).pipeOuterX
+        : hw;
+      const midThird = effHalfW / 3;
+      const projectedSignedX =
+        evaluateSideSpurWeaveX(weavePath, s, hw, isHalfpipe) * Math.cos(ctx.scratchFrame.bankRad);
+      if (projectedSignedX < -midThird * 1.08) return 1;
+      if (Math.abs(projectedSignedX) < midThird * 0.85) return 2;
+      if (projectedSignedX > midThird * 1.08) return 4;
+      return 0;
+    };
+
+    const isFarFromPlacedSpurGifts = (s: number, minSepM: number): boolean => {
+      for (let p = 0; p < placedSCount; p++) {
+        if (Math.abs(s - spurPlacedGiftSScratch[p]!) < minSepM) return false;
       }
-    } else if (spur.spine.sampleOverlapInfo(cursorS, ctx.overlapInfoScratch)) {
-      if (
-        Math.abs(ctx.overlapInfoScratch.parentD + xLat) <=
-        ctx.overlapInfoScratch.parentHw + 1.2
-      ) {
-        cursorS += weavePresentRng.nextRange(4, 7);
-        continue;
+      return true;
+    };
+
+    const tryPlaceSpurGift = (s: number): boolean => {
+      spur.sampleSpineFrame(s, ctx.scratchFrame);
+      const hw = ctx.scratchFrame.halfWidth;
+      const effHalfW = isHalfpipe
+        ? computeHalfpipeFraming(hw, ctx.halfpipeFramingScratch).pipeOuterX
+        : hw;
+      const xLat = evaluateSideSpurWeaveX(weavePath, s, hw, isHalfpipe);
+      ctx.samplePlacementSurface(s, xLat, true);
+      const wx = ctx.scratchPlacement.posX;
+      const wz = ctx.scratchPlacement.posZ;
+      if (parentSpine !== null) {
+        parentSpine.projectXZ(wx, wz, ctx.arcProjScratch);
+        if (Math.abs(ctx.arcProjScratch.signedX) <= ctx.arcProjScratch.halfWidth + 1.2) {
+          return false;
+        }
+      } else if (spur.spine.sampleOverlapInfo(s, ctx.overlapInfoScratch)) {
+        if (
+          Math.abs(ctx.overlapInfoScratch.parentD + xLat) <=
+          ctx.overlapInfoScratch.parentHw + 1.2
+        ) {
+          return false;
+        }
       }
-    }
-    if (!ledger.hasOccupationOverlap(wx, wz, 0.45)) {
+      if (ledger.hasOccupationOverlap(wx, wz, 0.45)) return false;
       const giftDefId = ctx.pickWeavePresentId(
         weavePresentRng,
         Math.abs(xLat) / Math.max(1, effHalfW),
@@ -329,9 +363,100 @@ export function bakeSideSpur(ctx: LayoutBakeContext, startPresentIdx: number): L
         ctx.scratchPlacement.normalY,
         ctx.scratchPlacement.normalZ,
       );
-      if (pIdx >= 0) presentCount++;
+      if (pIdx < 0) return false;
+      if (placedSCount < spurPlacedGiftSScratch.length) {
+        spurPlacedGiftSScratch[placedSCount++] = s;
+      }
+      const projectedSignedX = xLat * Math.cos(ctx.scratchFrame.bankRad);
+      const midThird = effHalfW / 3;
+      if (projectedSignedX < -midThird * 1.08) coveredThirds |= 1;
+      else if (Math.abs(projectedSignedX) < midThird * 0.85) coveredThirds |= 2;
+      else if (projectedSignedX > midThird * 1.08) coveredThirds |= 4;
+      presentCount++;
+      return true;
+    };
+
+    for (let k = 0; k < targetCount && presentCount < maxSpur; k++) {
+      const baseS =
+        weavePath.startS +
+        (k + 0.5) * slotSpan +
+        weavePresentRng.nextRange(-slotSpan * 0.22, slotSpan * 0.22);
+      const missingCount =
+        ((coveredThirds & 1) === 0 ? 1 : 0) +
+        ((coveredThirds & 2) === 0 ? 1 : 0) +
+        ((coveredThirds & 4) === 0 ? 1 : 0);
+      const remainingSlots = targetCount - k;
+      let placed = false;
+
+      if (remainingSlots <= missingCount) {
+        const reqBit = (coveredThirds & 1) === 0 ? 1 : (coveredThirds & 2) === 0 ? 2 : 4;
+        for (let sepPass = 0; sepPass < 2 && !placed; sepPass++) {
+          const minSep = sepPass === 0 ? 7.5 : 4.0;
+          for (let dist = 0; dist <= weaveSpan; dist += 2) {
+            const s0 = clamp(baseS + dist, weavePath.startS, weavePath.endS);
+            if (
+              classifyStrictThirdBit(s0) === reqBit &&
+              isFarFromPlacedSpurGifts(s0, minSep) &&
+              tryPlaceSpurGift(s0)
+            ) {
+              placed = true;
+              break;
+            }
+            if (dist > 0) {
+              const s1 = clamp(baseS - dist, weavePath.startS, weavePath.endS);
+              if (
+                s1 !== s0 &&
+                classifyStrictThirdBit(s1) === reqBit &&
+                isFarFromPlacedSpurGifts(s1, minSep) &&
+                tryPlaceSpurGift(s1)
+              ) {
+                placed = true;
+                break;
+              }
+            }
+            if (baseS + dist >= weavePath.endS && baseS - dist <= weavePath.startS) break;
+          }
+        }
+      }
+
+      if (!placed) {
+        for (let o = 0; o < offsets.length; o++) {
+          const s = clamp(baseS + offsets[o]!, weavePath.startS, weavePath.endS);
+          if (isFarFromPlacedSpurGifts(s, 5.0) && tryPlaceSpurGift(s)) {
+            placed = true;
+            break;
+          }
+        }
+      }
     }
-    cursorS += weavePresentRng.nextRange(13.0, 17.5);
+
+    if (coveredThirds !== 7 && presentCount < maxSpur) {
+      for (let bitIdx = 0; bitIdx < 3 && presentCount < maxSpur; bitIdx++) {
+        const reqBit = 1 << bitIdx;
+        if ((coveredThirds & reqBit) !== 0) continue;
+        for (let s = weavePath.startS; s <= weavePath.endS; s += 3) {
+          if (
+            classifyStrictThirdBit(s) === reqBit &&
+            isFarFromPlacedSpurGifts(s, 6.0) &&
+            tryPlaceSpurGift(s)
+          ) {
+            break;
+          }
+        }
+      }
+    }
+
+    if (presentCount < minSpur) {
+      for (
+        let s = weavePath.startS;
+        s <= weavePath.endS && presentCount < minSpur;
+        s += 10
+      ) {
+        if (isFarFromPlacedSpurGifts(s, 6.0)) {
+          tryPlaceSpurGift(s);
+        }
+      }
+    }
   }
 
   const maxDoublePresentPoints = ctx.computeBakedDoublePresentPoints(startPresentIdx);

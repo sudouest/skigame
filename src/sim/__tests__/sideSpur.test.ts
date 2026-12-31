@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PRESENT_INTERVAL_BUDGET_TUNING } from '../../content/gameplayTuning';
 import { getStageDef, STAGE_ORDER } from '../../content/stages';
 import type { SideSpurTheme } from '../../content/types';
 import { clamp, degToRad, wrapAngle } from '../../core/math';
@@ -1361,7 +1362,12 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
         spurGifts.push({ s: spurProj.s, signedX: spurProj.signedX, hw: spurProj.halfWidth });
       }
       spurGifts.sort((a, b) => a.s - b.s);
-      expect(spurGifts.length, `${label} spur gifts`).toBeGreaterThanOrEqual(6);
+      expect(spurGifts.length, `${label} spur gifts`).toBeGreaterThanOrEqual(
+        PRESENT_INTERVAL_BUDGET_TUNING.minPerSideSpur,
+      );
+      expect(spurGifts.length, `${label} spur gifts`).toBeLessThanOrEqual(
+        PRESENT_INTERVAL_BUDGET_TUNING.maxPerSideSpur,
+      );
       expect(leftGifts, `${label} left gifts`).toBeGreaterThanOrEqual(1);
       expect(centerGifts, `${label} center gifts`).toBeGreaterThanOrEqual(1);
       expect(rightGifts, `${label} right gifts`).toBeGreaterThanOrEqual(1);

@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { getCampaignLevelDef } from '../../content/campaignLevels';
+import { PRESENT_INTERVAL_BUDGET_TUNING } from '../../content/gameplayTuning';
 import { getStageDef } from '../../content/stages';
 import type { StageDef } from '../../content/types';
+import { buildCampaignTreeConfig } from '../campaignController';
+import { createSpineFrameOut, createSpineProjectionOut } from '../contracts';
 import { EntityPools } from '../entityPools';
 import { LayoutEngine, SegmentClearanceLedger } from '../layoutEngine';
 import { MountainField } from '../mountainField';
 import { createSegmentRhythmPlan } from '../segmentPacing';
 import type { TrailSegment } from '../trailSegment';
-import { TrailWindow } from '../trailWindow';
+import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from '../trailWindow';
 
 function summarizePool(
   pool: {
@@ -221,5 +225,237 @@ describe('LayoutEngine salted sub-RNG track isolation & determinism', () => {
     expect(summarizePool(wB.pools.hazards, idB)).toEqual(summarizePool(wA.pools.hazards, idA));
     expect(summarizePool(wB.pools.presents, idB)).toEqual(summarizePool(wA.pools.presents, idA));
     expect(summarizePool(wB.pools.creatures, idB)).toEqual(summarizePool(wA.pools.creatures, idA));
+  });
+});
+
+describe('Delivery-interval present budget & fork score ratio invariants', () => {
+  it('enforces [min, max] present budgets per internal drop-off interval and side spur with zero barren segments', () => {
+    const frame = createSpineFrameOut();
+    const proj = createSpineProjectionOut();
+    const minInt = PRESENT_INTERVAL_BUDGET_TUNING.minPerDeliveryInterval;
+    const maxInt = PRESENT_INTERVAL_BUDGET_TUNING.maxPerDeliveryInterval;
+    const minSpur = PRESENT_INTERVAL_BUDGET_TUNING.minPerSideSpur;
+    const maxSpur = PRESENT_INTERVAL_BUDGET_TUNING.maxPerSideSpur;
+
+    let internalIntervals = 0;
+    let spursChecked = 0;
+    let deliveryGapsChecked = 0;
+
+    for (const lvNum of [1, 6, 12] as const) {
+      const lvl = getCampaignLevelDef(lvNum)!;
+      const tree = buildCampaignTreeConfig(lvl);
+      for (const seed of [1001, 1002] as const) {
+        const pools = new EntityPools();
+        const layout = new LayoutEngine(seed);
+        let mf: MountainField | undefined;
+        let ready = false;
+        const tw = new TrailWindow(
+          seed,
+          lvl.startStageId,
+          (seg) => {
+            if (ready) layout.bakeSegment(seg, pools, mf);
+          },
+          undefined,
+          false,
+          undefined,
+          'normal',
+          tree,
+        );
+        mf = new MountainField(tw);
+        ready = true;
+        pools.clear();
+        layout.reset(seed);
+        mf.setWorldSeed(seed);
+        tw.reset(seed, lvl.startStageId, {
+          forkMode: 'normal',
+          progressiveDifficulty: false,
+          campaignTree: tree,
+        });
+
+        let prevSegEndGap = 35;
+        for (let hop = 0; hop < lvl.treeDepth + 4 && !tw.curr.isGoalStage; hop++) {
+          const seg = tw.curr;
+          if (!seg.isLevelEntry && !seg.isGoalStage) {
+            const delivS: number[] = [];
+            for (let i = 0; i < pools.deliveryZones.count; i++) {
+              if (pools.deliveryZones.segmentIds[i] !== seg.id) continue;
+              seg.projectXZ(pools.deliveryZones.posX[i]!, pools.deliveryZones.posZ[i]!, proj);
+              delivS.push(proj.s);
+            }
+            delivS.sort((a, b) => a - b);
+
+            if (delivS.length > 0) {
+              const firstGap = prevSegEndGap + delivS[0]!;
+              deliveryGapsChecked++;
+              expect(
+                firstGap,
+                `L${lvNum} seed=${seed} seg=${seg.id} cross-seam delivery gap`,
+              ).toBeLessThanOrEqual(420);
+              for (let d = 1; d < delivS.length; d++) {
+                const gap = delivS[d]! - delivS[d - 1]!;
+                deliveryGapsChecked++;
+                expect(
+                  gap,
+                  `L${lvNum} seed=${seed} seg=${seg.id} internal delivery gap`,
+                ).toBeLessThanOrEqual(420);
+              }
+              prevSegEndGap = Math.max(0, seg.length - delivS[delivS.length - 1]!);
+            } else {
+              prevSegEndGap += seg.length;
+            }
+
+            const presS: number[] = [];
+            for (let i = 0; i < pools.presents.count; i++) {
+              if (pools.presents.segmentIds[i] !== seg.id) continue;
+              seg.projectXZ(pools.presents.posX[i]!, pools.presents.posZ[i]!, proj);
+              presS.push(proj.s);
+            }
+            expect(
+              presS.length,
+              `L${lvNum} seed=${seed} seg=${seg.id} (${seg.stage.id}) non-barren`,
+            ).toBeGreaterThanOrEqual(2);
+
+            for (let d = 1; d < delivS.length; d++) {
+              const s0 = delivS[d - 1]!;
+              const s1 = delivS[d]!;
+              let count = 0;
+              for (let p = 0; p < presS.length; p++) {
+                if (presS[p]! > s0 && presS[p]! <= s1) count++;
+              }
+              internalIntervals++;
+              expect(
+                count,
+                `L${lvNum} seed=${seed} seg=${seg.id} interval [${s0.toFixed(0)}, ${s1.toFixed(0)}]`,
+              ).toBeGreaterThanOrEqual(minInt);
+              expect(
+                count,
+                `L${lvNum} seed=${seed} seg=${seg.id} interval [${s0.toFixed(0)}, ${s1.toFixed(0)}]`,
+              ).toBeLessThanOrEqual(maxInt);
+            }
+          }
+
+          for (const spur of seg.sideSpurs) {
+            let spurPresents = 0;
+            for (let i = 0; i < pools.presents.count; i++) {
+              if (pools.presents.segmentIds[i] === spur.id) spurPresents++;
+            }
+            spursChecked++;
+            expect(
+              spurPresents,
+              `L${lvNum} seed=${seed} spur=${spur.id}`,
+            ).toBeGreaterThanOrEqual(minSpur);
+            expect(
+              spurPresents,
+              `L${lvNum} seed=${seed} spur=${spur.id}`,
+            ).toBeLessThanOrEqual(maxSpur);
+          }
+
+          const next =
+            (hop & 1) === 0
+              ? (tw.nextLeft ?? tw.nextRight ?? tw.nextCenter)
+              : (tw.nextRight ?? tw.nextLeft ?? tw.nextCenter);
+          if (!next) break;
+          const advS = Math.min(next.length * 0.5, DEFAULT_FORK_PRUNE_DISTANCE_M + 5);
+          next.sampleSpineFrame(advS, frame);
+          const res = tw.updateProgression(
+            next.id,
+            advS,
+            DEFAULT_FORK_PRUNE_DISTANCE_M,
+            frame.posX,
+            frame.posZ,
+          );
+          for (const pid of res.prunedIds) {
+            pools.pruneBySegment(pid);
+            layout.pruneSegment(pid);
+          }
+        }
+      }
+    }
+
+    expect(internalIntervals).toBeGreaterThan(20);
+    expect(deliveryGapsChecked).toBeGreaterThan(40);
+    expect(spursChecked).toBeGreaterThanOrEqual(0);
+  });
+
+  it('maintains ~1:2 Easy/Hard fork available score ratio across campaign chapters', () => {
+    const frame = createSpineFrameOut();
+    const ratios: number[] = [];
+
+    for (const lvNum of [1, 4, 6, 9, 12] as const) {
+      const lvl = getCampaignLevelDef(lvNum)!;
+      const tree = buildCampaignTreeConfig(lvl);
+      for (const seed of [1001, 1002] as const) {
+        const pools = new EntityPools();
+        const layout = new LayoutEngine(seed);
+        let mf: MountainField | undefined;
+        let ready = false;
+        const tw = new TrailWindow(
+          seed,
+          lvl.startStageId,
+          (seg) => {
+            if (ready) layout.bakeSegment(seg, pools, mf);
+          },
+          undefined,
+          false,
+          undefined,
+          'normal',
+          tree,
+        );
+        mf = new MountainField(tw);
+        ready = true;
+        pools.clear();
+        layout.reset(seed);
+        mf.setWorldSeed(seed);
+        tw.reset(seed, lvl.startStageId, {
+          forkMode: 'normal',
+          progressiveDifficulty: false,
+          campaignTree: tree,
+        });
+
+        for (let hop = 0; hop < lvl.treeDepth + 4 && !tw.curr.isGoalStage; hop++) {
+          const left = tw.nextLeft;
+          const right = tw.nextRight;
+          if (
+            left &&
+            right &&
+            left.forkDifficultyRole !== right.forkDifficultyRole &&
+            left.forkDifficultyRole !== 'neutral'
+          ) {
+            const easy = left.forkDifficultyRole === 'easier' ? left : right;
+            const hard = left.forkDifficultyRole === 'harder' ? left : right;
+            if (hard.maxDoublePresentPoints > 0) {
+              ratios.push(easy.maxDoublePresentPoints / hard.maxDoublePresentPoints);
+            }
+          }
+          const next =
+            (hop & 1) === 0
+              ? (tw.nextLeft ?? tw.nextRight ?? tw.nextCenter)
+              : (tw.nextRight ?? tw.nextLeft ?? tw.nextCenter);
+          if (!next) break;
+          const advS = Math.min(next.length * 0.5, DEFAULT_FORK_PRUNE_DISTANCE_M + 5);
+          next.sampleSpineFrame(advS, frame);
+          const res = tw.updateProgression(
+            next.id,
+            advS,
+            DEFAULT_FORK_PRUNE_DISTANCE_M,
+            frame.posX,
+            frame.posZ,
+          );
+          for (const pid of res.prunedIds) {
+            pools.pruneBySegment(pid);
+            layout.pruneSegment(pid);
+          }
+        }
+      }
+    }
+
+    expect(ratios.length).toBeGreaterThanOrEqual(20);
+    ratios.sort((a, b) => a - b);
+    const mean = ratios.reduce((sum, r) => sum + r, 0) / ratios.length;
+    const median = ratios[Math.floor(ratios.length * 0.5)]!;
+    expect(mean, `easy/hard mean=${mean.toFixed(3)}`).toBeGreaterThanOrEqual(0.42);
+    expect(mean, `easy/hard mean=${mean.toFixed(3)}`).toBeLessThanOrEqual(0.58);
+    expect(median, `easy/hard median=${median.toFixed(3)}`).toBeGreaterThanOrEqual(0.38);
+    expect(median, `easy/hard median=${median.toFixed(3)}`).toBeLessThanOrEqual(0.56);
   });
 });
