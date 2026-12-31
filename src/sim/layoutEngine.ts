@@ -12,6 +12,11 @@ import {
   type SpeedPatchTuning,
 } from '../content/gameplayTuning';
 import {
+  getPresentDef,
+  getPresentTierIndex,
+  PRESENT_IDS_BY_TIER_INDEX,
+} from '../content/presents';
+import {
   MACRO_SPINE_QUERY_PAD_M,
   type MountainFieldView,
   type SpineView,
@@ -232,6 +237,11 @@ export class LayoutEngine {
         this.ledger.recordPlacedPresentAtS(crevMidS);
       }
     }
+    for (let i = startPresentIdx; i < this.ctx.pools.presents.count; i++) {
+      if (this.ctx.pools.presents.segmentIds[i] !== segment.id) continue;
+      this.ledger.placedBasePoints +=
+        getPresentDef(this.ctx.pools.presents.defIds[i]!)?.basePoints ?? 50;
+    }
 
     // 1c. Terrain-Coupled 60-120 m Micro-Setpieces
     const spCounts = bakeMicroSetpieces(
@@ -267,11 +277,25 @@ export class LayoutEngine {
       composedBudget.speedPatchChanceMult,
     );
 
+    // Compute target raw base points once all slalom gates (Tracks 1c & 2b) are placed
+    if (segment.targetMaxPresentPoints > 0) {
+      const segMaxMult = this.ctx.computeSegmentMaxSlalomMult();
+      this.ctx.targetBasePoints = Math.max(
+        100,
+        Math.round(segment.targetMaxPresentPoints / segMaxMult / 50) * 50,
+      );
+    } else {
+      this.ctx.targetBasePoints = 0;
+    }
+
     // 4. Floating Aerial Present Arcs (budgeted before ground fill so arcs never overflow intervals)
     presentCount += bakeRampAerialPresentsTrack(this.ctx, segRng.fork('aerial_presents'));
 
-    // 4B. Ground Presents Track (fills remaining [min, max] per delivery interval)
+    // 4B. Ground Presents Track (fills remaining role-scaled [min, max] per delivery interval)
     presentCount += bakeGroundPresents(this.ctx, segRng.fork('presents'));
+
+    // 4C. Stage B end-of-segment tier reconciliation toward upfront point budget
+    reconcileSegmentPresentBudget(this.ctx, startPresentIdx);
 
     // 5. World-Space Creature Spawns
     creatureCount += bakeCreatures(this.ctx, segRng.fork('creatures'));
@@ -291,5 +315,113 @@ export class LayoutEngine {
       slalomGateCount,
       speedPatchCount,
     };
+  }
+}
+
+const reconcileTierCountsScratch = new Int32Array(5);
+
+function reconcileSegmentPresentBudget(ctx: LayoutBakeContext, startPresentIdx: number): void {
+  const targetBasePoints = ctx.targetBasePoints;
+  const segment = ctx.segment;
+  const presents = ctx.pools.presents;
+  if (
+    targetBasePoints <= 0 ||
+    segment.stage.layout.presents.length === 0 ||
+    presents.count <= startPresentIdx
+  ) {
+    return;
+  }
+
+  reconcileTierCountsScratch.fill(0);
+  const endIdx = presents.count;
+  let curSum = 0;
+  for (let i = startPresentIdx; i < endIdx; i++) {
+    if (presents.segmentIds[i] !== segment.id) continue;
+    const defId = presents.defIds[i]!;
+    const t = getPresentTierIndex(defId);
+    if (t >= 0 && t < 5) {
+      reconcileTierCountsScratch[t] = reconcileTierCountsScratch[t]! + 1;
+    }
+    curSum += getPresentDef(defId)?.basePoints ?? 50;
+  }
+
+  for (let iter = 0; iter < 20 && Math.abs(curSum - targetBasePoints) >= 50; iter++) {
+    if (curSum < targetBasePoints) {
+      const gap = targetBasePoints - curSum;
+      let bestIdx = -1;
+      let bestTier = -1;
+      let bestDelta = 0;
+      let bestScore = Infinity;
+
+      for (let i = startPresentIdx; i < endIdx; i++) {
+        if (presents.segmentIds[i] !== segment.id) continue;
+        const defId = presents.defIds[i]!;
+        const t = getPresentTierIndex(defId);
+        // Never promote to deluxe (tier 4) during reconciliation to preserve Royal Gift rarity
+        if (t < 0 || t >= 3) continue;
+        const curPts = getPresentDef(defId)?.basePoints ?? 50;
+        const nextId = PRESENT_IDS_BY_TIER_INDEX[t + 1]!;
+        const nextPts = getPresentDef(nextId)?.basePoints ?? curPts;
+        const delta = nextPts - curPts;
+        if (delta <= 0) continue;
+        const nextErr = Math.abs(gap - delta);
+        if (nextErr >= gap) continue;
+        const pyramidPenalty =
+          t === 0 && reconcileTierCountsScratch[0]! - 1 <= reconcileTierCountsScratch[1]! + 1
+            ? 25
+            : 0;
+        const score = nextErr + pyramidPenalty;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
+          bestTier = t;
+          bestDelta = delta;
+        }
+      }
+
+      if (bestIdx < 0) break;
+      presents.defIds[bestIdx] = PRESENT_IDS_BY_TIER_INDEX[bestTier + 1]!;
+      reconcileTierCountsScratch[bestTier] = reconcileTierCountsScratch[bestTier]! - 1;
+      reconcileTierCountsScratch[bestTier + 1] = reconcileTierCountsScratch[bestTier + 1]! + 1;
+      curSum += bestDelta;
+    } else {
+      const excess = curSum - targetBasePoints;
+      let bestIdx = -1;
+      let bestTier = -1;
+      let bestDelta = 0;
+      let bestErr = excess;
+
+      const maxProtectedDeluxe = ctx.isEasierBranch ? 0 : 1;
+      for (let pass = 0; pass < 2 && bestIdx < 0; pass++) {
+        for (let i = startPresentIdx; i < endIdx; i++) {
+          if (presents.segmentIds[i] !== segment.id) continue;
+          const defId = presents.defIds[i]!;
+          const t = getPresentTierIndex(defId);
+          if (t <= 0 || t >= 5) continue;
+          if (pass === 0 && (t === 3 || t === 4)) continue;
+          if (pass === 1 && t === 4 && reconcileTierCountsScratch[4]! <= maxProtectedDeluxe) {
+            continue;
+          }
+          const curPts = getPresentDef(defId)?.basePoints ?? 50;
+          const prevId = PRESENT_IDS_BY_TIER_INDEX[t - 1]!;
+          const prevPts = getPresentDef(prevId)?.basePoints ?? curPts;
+          const delta = curPts - prevPts;
+          if (delta <= 0) continue;
+          const nextErr = Math.abs(excess - delta);
+          if (nextErr < bestErr) {
+            bestErr = nextErr;
+            bestIdx = i;
+            bestTier = t;
+            bestDelta = delta;
+          }
+        }
+      }
+
+      if (bestIdx < 0) break;
+      presents.defIds[bestIdx] = PRESENT_IDS_BY_TIER_INDEX[bestTier - 1]!;
+      reconcileTierCountsScratch[bestTier] = reconcileTierCountsScratch[bestTier]! - 1;
+      reconcileTierCountsScratch[bestTier - 1] = reconcileTierCountsScratch[bestTier - 1]! + 1;
+      curSum -= bestDelta;
+    }
   }
 }

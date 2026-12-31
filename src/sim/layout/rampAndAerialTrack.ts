@@ -8,7 +8,7 @@ import {
   resolveRampAerialSpeedMult,
   resolveRampTier,
 } from '../../content/hazards';
-import { getPresentIdByTier, promotePresentDefId } from '../../content/presents';
+import { getPresentDef, getPresentIdByTier, promotePresentDefId } from '../../content/presents';
 import type { PresentTier, RampDef } from '../../content/types';
 import { MACRO_SPINE_QUERY_PAD_M, type SpineView } from '../contracts';
 import { validateJumpReachability } from '../segmentPacing';
@@ -431,7 +431,10 @@ function placeRampAerialPresentsInner(
       nz,
     );
     if (addedIdx >= 0) {
-      ctx.ledger.recordPlacedPresentAtS(ramp.s + 16);
+      ctx.ledger.recordPlacedPresentAtS(
+        ramp.s + 16,
+        getPresentDef(aerialDefId)?.basePoints ?? 50,
+      );
       placed++;
     }
   }

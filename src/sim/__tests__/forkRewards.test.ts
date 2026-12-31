@@ -89,6 +89,9 @@ describe('Opportunity-Based Harder-Fork Rewards & Blue 2x / Crimson 3x Gates', (
     let hardGates = 0;
     let easyTripleGates = 0;
     let hardTripleGates = 0;
+    let hardSegments = 0;
+    let hardSegmentsWithTriple = 0;
+    const forkRatios: number[] = [];
 
     for (let seed = 1001; seed <= 1018; seed++) {
       const sim = new SkiSimulation({
@@ -110,6 +113,10 @@ describe('Opportunity-Based Harder-Fork Rewards & Blue 2x / Crimson 3x Gates', (
         if (left.forkDifficultyRole === right.forkDifficultyRole) continue;
         const hard = left.forkDifficultyRole === 'harder' ? left : right;
         const easy = left.forkDifficultyRole === 'harder' ? right : left;
+        hardSegments++;
+        if (easy.maxDoublePresentPoints > 0) {
+          forkRatios.push(hard.maxDoublePresentPoints / easy.maxDoublePresentPoints);
+        }
 
         const st = sim.getState();
         const presents = st.entities.presents;
@@ -126,6 +133,7 @@ describe('Opportunity-Based Harder-Fork Rewards & Blue 2x / Crimson 3x Gates', (
           }
         }
 
+        let thisHardHasTriple = false;
         const gates = st.entities.slalomGates;
         for (let i = 0; i < gates.count; i++) {
           if (gates.markerStyle[i] !== 0) continue;
@@ -133,7 +141,10 @@ describe('Opportunity-Based Harder-Fork Rewards & Blue 2x / Crimson 3x Gates', (
           const mult = gates.pointMultiplier[i]!;
           if (segId === hard.id) {
             hardGates++;
-            if (mult >= 2.5) hardTripleGates++;
+            if (mult >= 2.5) {
+              hardTripleGates++;
+              thisHardHasTriple = true;
+            }
             expect(mult === 2 || mult === 3).toBe(true);
           } else if (segId === easy.id) {
             easyGates++;
@@ -141,17 +152,23 @@ describe('Opportunity-Based Harder-Fork Rewards & Blue 2x / Crimson 3x Gates', (
             if (mult >= 2.5) easyTripleGates++;
           }
         }
+        if (thisHardHasTriple) hardSegmentsWithTriple++;
       } finally {
         sim.dispose();
       }
     }
 
     expect(easyPresCount).toBeGreaterThan(20);
-    expect(hardPresCount).toBeGreaterThan(20);
-    expect(hardBasePts / hardPresCount).toBeGreaterThan((easyBasePts / easyPresCount) * 1.35);
+    expect(hardPresCount).toBeGreaterThan(easyPresCount);
+    expect(hardBasePts / hardPresCount).toBeGreaterThan((easyBasePts / easyPresCount) * 1.02);
     expect(hardGates).toBeGreaterThan(easyGates);
     expect(hardTripleGates).toBeGreaterThan(0);
     expect(easyTripleGates).toBe(0);
+    expect(hardSegmentsWithTriple / Math.max(1, hardSegments)).toBeGreaterThanOrEqual(0.85);
+    expect(Math.min(...forkRatios)).toBeGreaterThan(1.0);
+    const meanRatio = forkRatios.reduce((a, b) => a + b, 0) / forkRatios.length;
+    expect(meanRatio).toBeGreaterThanOrEqual(2.05);
+    expect(meanRatio).toBeLessThanOrEqual(2.55);
   });
 
   it('immediately switches activeGoldenGlowMultiplier to each crossed gate (3x -> 2x drop included) while keeping timeBonusSec at 1x', () => {

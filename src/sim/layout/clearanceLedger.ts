@@ -85,6 +85,9 @@ export class SegmentClearanceLedger {
   placedSlalomCount = 0;
   private readonly placedSlalomS = new Float32Array(MAX_PLACED_SLALOM_PER_SEG);
 
+  hasPlacedTripleGate = false;
+  placedBasePoints = 0;
+
   private readonly spurPeelScratch: SpurPeelOffRangeOut = createSpurPeelOffRangeOut();
   private readonly projScratch: SpineProjectionOut = createSpineProjectionOut();
   private readonly frameScratch: SpineFrameOut = createSpineFrameOut();
@@ -112,6 +115,8 @@ export class SegmentClearanceLedger {
     this.presentIntervalCount = 0;
     this.slalomClearanceCount = 0;
     this.placedSlalomCount = 0;
+    this.hasPlacedTripleGate = false;
+    this.placedBasePoints = 0;
     this.segment = null;
     this.rhythmPlan = null;
   }
@@ -166,6 +171,9 @@ export class SegmentClearanceLedger {
     const cutCount = Math.min(this.deliveryPositions.length, MAX_DELIVERY_INTERVALS - 1);
     const intervalCount = cutCount + 1;
     const ref = Math.max(100, tuning.referenceIntervalM);
+    const roleRange = tuning.mainByRole[seg.forkDifficultyRole];
+    const minFull = roleRange.min;
+    const maxFull = roleRange.max;
 
     for (let j = 0; j < intervalCount; j++) {
       const startS = j === 0 ? 0 : this.deliveryPositions[j - 1]!;
@@ -180,24 +188,20 @@ export class SegmentClearanceLedger {
       let maxP = 0;
       if (usableLen >= 16) {
         if (isInternal) {
-          minP = tuning.minPerDeliveryInterval;
-          maxP = tuning.maxPerDeliveryInterval;
+          minP = minFull;
+          maxP = maxFull;
         } else {
           const frac = clamp(spanLen / ref, 0, 1);
           minP =
             usableLen < tuning.minPartialSpanM
               ? 0
               : spanLen >= ref * 0.72
-                ? tuning.minPerDeliveryInterval
-                : Math.min(tuning.minPerDeliveryInterval, 1);
+                ? minFull
+                : Math.min(minFull, 1);
           maxP =
             usableLen < tuning.minPartialSpanM
               ? 1
-              : clamp(
-                  Math.floor(tuning.maxPerDeliveryInterval * frac),
-                  Math.max(minP, 1),
-                  tuning.maxPerDeliveryInterval,
-                );
+              : clamp(Math.floor(maxFull * frac), Math.max(minP, 1), maxFull);
         }
       }
 
@@ -230,7 +234,17 @@ export class SegmentClearanceLedger {
     return Math.max(0, this.presentIntervalMax[j]! - this.presentIntervalPlaced[j]!);
   }
 
-  recordPlacedPresentAtS(s: number): void {
+  estimateRemainingPresentSlots(): number {
+    let total = 0;
+    for (let j = 0; j < this.presentIntervalCount; j++) {
+      const rem = this.presentIntervalMin[j]! - this.presentIntervalPlaced[j]!;
+      if (rem > 0) total += rem;
+    }
+    return total;
+  }
+
+  recordPlacedPresentAtS(s: number, basePoints = 0): void {
+    this.placedBasePoints += basePoints;
     if (this.presentIntervalCount <= 0) return;
     const j = this.findPresentIntervalIndex(s);
     if (j >= 0 && this.presentIntervalPlaced[j]! < 255) {

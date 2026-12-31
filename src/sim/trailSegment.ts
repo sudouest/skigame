@@ -347,6 +347,8 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly crestPocketLengthM: number;
   readonly crestPocketLengths: readonly number[];
   maxDoublePresentPoints = 0;
+  /** Upfront target available score (`maxDoublePresentPoints`) computed at fork/segment creation, or `0` if unset. */
+  targetMaxPresentPoints = 0;
   /** Route-independent max score benchmark (max of fork siblings when this segment is a fork child). */
   forkBenchmarkMaxPoints = 0;
   /** Delivery gap inherited from `prevSegmentId` when `LayoutEngine` planned delivery zones. */

@@ -1362,12 +1362,9 @@ describe('SideSpur convergent pocket branching (Phase E / WS4)', () => {
         spurGifts.push({ s: spurProj.s, signedX: spurProj.signedX, hw: spurProj.halfWidth });
       }
       spurGifts.sort((a, b) => a.s - b.s);
-      expect(spurGifts.length, `${label} spur gifts`).toBeGreaterThanOrEqual(
-        PRESENT_INTERVAL_BUDGET_TUNING.minPerSideSpur,
-      );
-      expect(spurGifts.length, `${label} spur gifts`).toBeLessThanOrEqual(
-        PRESENT_INTERVAL_BUDGET_TUNING.maxPerSideSpur,
-      );
+      const spurRange = PRESENT_INTERVAL_BUDGET_TUNING.sideSpurByRole[spur.forkDifficultyRole];
+      expect(spurGifts.length, `${label} spur gifts`).toBeGreaterThanOrEqual(spurRange.min);
+      expect(spurGifts.length, `${label} spur gifts`).toBeLessThanOrEqual(spurRange.max);
       expect(leftGifts, `${label} left gifts`).toBeGreaterThanOrEqual(1);
       expect(centerGifts, `${label} center gifts`).toBeGreaterThanOrEqual(1);
       expect(rightGifts, `${label} right gifts`).toBeGreaterThanOrEqual(1);

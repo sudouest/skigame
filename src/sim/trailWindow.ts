@@ -1,6 +1,7 @@
 import { clamp, degToRad } from '../core/math';
 import { SeededRng } from '../core/rng';
 import {
+  PRESENT_INTERVAL_BUDGET_TUNING,
   PROGRESSIVE_DIFFICULTY_TUNING,
   type ProgressiveDifficultyTuning,
 } from '../content/gameplayTuning';
@@ -410,6 +411,8 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.promotedSpursScratch.center = null;
     this.promotedSpursScratch.right = null;
     ensureLookaheadBranches(this.lookaheadCtx, this.promotedScratch, this.promotedSpursScratch);
+    this.assignUpfrontPointBudgets(null, null, curr, null);
+    this.assignUpfrontPointBudgets(curr, this.nextLeft, this.nextCenter, this.nextRight);
     if (options?.deferSegmentCreation) {
       return;
     }
@@ -489,6 +492,64 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.notifyTopologyChanged(false);
     this.onSegmentCreated?.(spur);
     return spur;
+  }
+
+  private assignUpfrontPointBudgets(
+    parent: TrailSegment | null,
+    left: TrailSegment | null,
+    center: TrailSegment | null,
+    right: TrailSegment | null,
+  ): void {
+    const budget = PRESENT_INTERVAL_BUDGET_TUNING;
+    const round50 = (v: number): number => Math.max(200, Math.round(v / 50) * 50);
+    const [rMin, rMax] = budget.hardOverEasyRatioRange;
+
+    if (
+      left !== null &&
+      right !== null &&
+      !left.isGoalStage &&
+      !right.isGoalStage &&
+      !left.isLevelEntry &&
+      !right.isLevelEntry &&
+      left.forkDifficultyRole !== right.forkDifficultyRole &&
+      left.forkDifficultyRole !== 'neutral' &&
+      right.forkDifficultyRole !== 'neutral'
+    ) {
+      const easy = left.forkDifficultyRole === 'easier' ? left : right;
+      const hard = left.forkDifficultyRole === 'harder' ? left : right;
+      if (easy.targetMaxPresentPoints <= 0 || hard.targetMaxPresentPoints <= 0) {
+        const avgLenKm = (0.5 * (easy.length + hard.length)) / 1000;
+        const easyTarget = round50(avgLenKm * budget.easyBaselineMaxPtsPerKm);
+        const budgetRng = new SeededRng(parent ? parent.seed : easy.seed).fork('fork_pts_budget');
+        const ratio = budgetRng.nextRange(rMin, rMax);
+        easy.targetMaxPresentPoints = easyTarget;
+        hard.targetMaxPresentPoints = round50(easyTarget * ratio);
+      }
+    }
+
+    const assignSingle = (seg: TrailSegment | null): void => {
+      if (
+        !seg ||
+        seg.isGoalStage ||
+        seg.isLevelEntry ||
+        seg.isSideSpur ||
+        seg.targetMaxPresentPoints > 0
+      ) {
+        return;
+      }
+      const baseEasy = (seg.length / 1000) * budget.easyBaselineMaxPtsPerKm;
+      if (seg.forkDifficultyRole === 'easier') {
+        seg.targetMaxPresentPoints = round50(baseEasy);
+      } else if (seg.forkDifficultyRole === 'harder') {
+        seg.targetMaxPresentPoints = round50(baseEasy * 0.5 * (rMin + rMax));
+      } else {
+        seg.targetMaxPresentPoints = round50(baseEasy * budget.neutralBudgetMultiplier);
+      }
+    };
+
+    assignSingle(left);
+    assignSingle(center);
+    assignSingle(right);
   }
 
   private syncForkBenchmarkMaxPoints(): void {
@@ -980,6 +1041,7 @@ export class TrailWindow implements TrailWindowView, MountainSpineSource, Active
     this.forkAnnouncedOnCurr = false;
 
     ensureLookaheadBranches(this.lookaheadCtx, promoted, this.promotedSpursScratch);
+    this.assignUpfrontPointBudgets(this.curr, this.nextLeft, this.nextCenter, this.nextRight);
     if (emitCreated) {
       if (this.nextLeft) this.spawnedSegScratch.push(this.nextLeft);
       if (this.nextCenter) this.spawnedSegScratch.push(this.nextCenter);

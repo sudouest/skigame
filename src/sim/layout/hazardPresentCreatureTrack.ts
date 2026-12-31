@@ -37,37 +37,28 @@ export function bakeSlalomGates(
   const gateHalfWidth = STANDARD_SLALOM_GATE_HALF_WIDTH_M;
   let slalomGateCount = 0;
 
-  for (let slotS = ctx.minContentS + 18; slotS < ctx.maxHazardS - 18; slotS += gateSlotSpan) {
-    const forceOpening = segment.startDistanceM === 0 && slalomGateCount === 0 && slotS >= 36;
-    if (!slalomRng.nextBool(effectiveSlalomChance) && !forceOpening) {
-      continue;
-    }
-    const s = clamp(
-      slotS + slalomRng.nextRange(-6, 6),
-      ctx.minContentS + 8,
-      ctx.maxHazardS - 14,
-    );
-    if (ledger.hasNearbySlalomGateS(s)) continue;
-    if (ledger.overlapsRampWindow(s - 6, s + 6)) continue;
-    if (ledger.isInsideNarrowPinch(s, 4)) continue;
-    if (ledger.overlapsSetpieceWindow(s - 4, s + 4)) continue;
-    if (ledger.isInSpurMouthSpan(s)) continue;
-    if (ledger.overlapsDeliveryWindow(s - 12, s + 12)) continue;
+  const tryPlaceSlalomAtS = (s: number): boolean => {
+    if (ledger.hasNearbySlalomGateS(s)) return false;
+    if (ledger.overlapsRampWindow(s - 6, s + 6)) return false;
+    if (ledger.isInsideNarrowPinch(s, 4)) return false;
+    if (ledger.overlapsSetpieceWindow(s - 4, s + 4)) return false;
+    if (ledger.isInSpurMouthSpan(s)) return false;
+    if (ledger.overlapsDeliveryWindow(s - 12, s + 12)) return false;
 
     segment.sampleSpineFrame(s, ctx.scratchFrame);
     const hw = ctx.scratchFrame.halfWidth;
     const divHw = ctx.scratchFrame.dividerHalfWidth;
-    if (divHw > 0.1 && hw - divHw < gateHalfWidth * 2 + 2.5) continue;
+    if (divHw > 0.1 && hw - divHw < gateHalfWidth * 2 + 2.5) return false;
 
     const maxCenterX = hw - gateHalfWidth - 1.5;
-    if (maxCenterX <= 0.5) continue;
+    if (maxCenterX <= 0.5) return false;
 
     const safeX = segment.sampleSafeX(s);
     const sideSign = (slalomGateCount & 1) === 0 ? -1 : 1;
     let x = clamp(safeX + sideSign * slalomRng.nextRange(0.4, 2.2), -maxCenterX, maxCenterX);
     if (divHw > 0.1 && Math.abs(x) < divHw + gateHalfWidth + 1.0) {
       x = clamp(sideSign * (divHw + gateHalfWidth + 1.2), -maxCenterX, maxCenterX);
-      if (Math.abs(x) < divHw + gateHalfWidth + 0.8) continue;
+      if (Math.abs(x) < divHw + gateHalfWidth + 0.8) return false;
     }
     const gateK = ctx.scratchFrame.curvature;
     if (ledger.slalomGateHitsBerm(s, x, gateHalfWidth, gateK, hw)) {
@@ -82,7 +73,7 @@ export function bakeSlalomGates(
         ledger.slalomGateHitsBerm(s, nudgedX, gateHalfWidth, gateK, hw) ||
         (divHw > 0.1 && Math.abs(nudgedX) < divHw + gateHalfWidth + 0.8)
       ) {
-        continue;
+        return false;
       }
       x = nudgedX;
     }
@@ -92,7 +83,7 @@ export function bakeSlalomGates(
     const gy = ctx.scratchPlacement.posY;
     const gz = ctx.scratchPlacement.posZ;
     if (ledger.hasOccupationOverlap(gx, gz, gateHalfWidth + 1.5)) {
-      continue;
+      return false;
     }
 
     const colorCode = slalomGateCount & 1;
@@ -116,6 +107,43 @@ export function bakeSlalomGates(
       ledger.addOccupation(idx, gx + rx * gateHalfWidth, gz + rz * gateHalfWidth, 1.6);
       ledger.recordSlalomGate(s, gx, gz, gateHalfWidth + 2.5);
       slalomGateCount++;
+      return true;
+    }
+    return false;
+  };
+
+  for (let slotS = ctx.minContentS + 18; slotS < ctx.maxHazardS - 18; slotS += gateSlotSpan) {
+    const forceOpening = segment.startDistanceM === 0 && slalomGateCount === 0 && slotS >= 36;
+    if (!slalomRng.nextBool(effectiveSlalomChance) && !forceOpening) {
+      continue;
+    }
+    const s = clamp(
+      slotS + slalomRng.nextRange(-6, 6),
+      ctx.minContentS + 8,
+      ctx.maxHazardS - 14,
+    );
+    tryPlaceSlalomAtS(s);
+  }
+
+  // Guarantee at least one visible gate opportunity (crimson 3x when enabled) on harder branches
+  if (ctx.isHarderBranch && ledger.placedSlalomCount === 0 && effectiveSlalomChance > 0) {
+    const fallbackStartS = Math.max(
+      ctx.minContentS + 55,
+      segment.spine.pisteFeatureKind === 'crevasse'
+        ? segment.spine.featureEndS + 35
+        : ctx.minContentS + 55,
+    );
+    let placedFallback = false;
+    for (let s = fallbackStartS; s <= ctx.maxHazardS - 20; s += 20) {
+      if (tryPlaceSlalomAtS(s)) {
+        placedFallback = true;
+        break;
+      }
+    }
+    if (!placedFallback) {
+      for (let s = ctx.minContentS + 24; s < fallbackStartS; s += 20) {
+        if (tryPlaceSlalomAtS(s)) break;
+      }
     }
   }
 
@@ -430,10 +458,13 @@ export function bakeGroundPresents(ctx: LayoutBakeContext, presentRng: SeededRng
       ctx.scratchPlacement.normalZ,
     );
     if (idx < 0) return false;
-    ledger.recordPlacedPresentAtS(s);
+    ledger.recordPlacedPresentAtS(s, getPresentDef(slotPresentId)?.basePoints ?? 50);
     presentCount++;
     return true;
   };
+
+  const extraChance = ctx.isHarderBranch ? 0.32 : ctx.isEasierBranch ? 0.14 : 0.25;
+  const partialExtraChance = ctx.isHarderBranch ? 0.22 : ctx.isEasierBranch ? 0.08 : 0.14;
 
   for (let j = 0; j < ledger.presentIntervalCount; j++) {
     const existing = ledger.presentIntervalPlaced[j]!;
@@ -445,10 +476,10 @@ export function bakeGroundPresents(ctx: LayoutBakeContext, presentRng: SeededRng
 
     const desired =
       minP >= 2
-        ? presentRng.nextBool(0.20)
+        ? presentRng.nextBool(extraChance)
           ? Math.min(maxP, minP + 1)
           : minP
-        : maxP >= 2 && presentRng.nextBool(0.10)
+        : maxP >= 2 && presentRng.nextBool(partialExtraChance)
           ? 2
           : minP;
     const targetCount = Math.max(existing, Math.min(maxP, desired));
@@ -459,10 +490,15 @@ export function bakeGroundPresents(ctx: LayoutBakeContext, presentRng: SeededRng
       const slotSpan = (uEnd - uStart) / needed;
       for (let k = 0; k < needed; k++) {
         if (ledger.presentIntervalPlaced[j]! >= maxP) break;
-        const rule = ctx.pickRoleWeightedPresentRule(
+        const remainingSlots = Math.max(
+          needed - k,
+          ledger.estimateRemainingPresentSlots(),
+        );
+        const rule = ctx.pickBudgetGuidedPresentRule(
           presentRules,
           segment.forkDifficultyRole,
           presentRng,
+          remainingSlots,
         );
         if (!rule || !getPresentDef(rule.targetId)) continue;
         const laneDir: 1 | -1 = presentRng.nextBool(0.5) ? 1 : -1;
@@ -480,10 +516,12 @@ export function bakeGroundPresents(ctx: LayoutBakeContext, presentRng: SeededRng
     // Pass 2: guaranteed safeX floor fill if interval is still below minP
     if (ledger.presentIntervalPlaced[j]! < minP) {
       for (let s = uStart + 6; s <= uEnd && ledger.presentIntervalPlaced[j]! < minP; s += 12) {
-        const rule = ctx.pickRoleWeightedPresentRule(
+        const remainingSlots = Math.max(1, ledger.estimateRemainingPresentSlots());
+        const rule = ctx.pickBudgetGuidedPresentRule(
           presentRules,
           segment.forkDifficultyRole,
           presentRng,
+          remainingSlots,
         );
         if (!rule || !getPresentDef(rule.targetId)) continue;
         tryPlaceGroundPresent(s, rule, true, 1, 2.0, true);

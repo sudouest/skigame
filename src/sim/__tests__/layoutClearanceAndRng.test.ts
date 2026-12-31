@@ -229,13 +229,9 @@ describe('LayoutEngine salted sub-RNG track isolation & determinism', () => {
 });
 
 describe('Delivery-interval present budget & fork score ratio invariants', () => {
-  it('enforces [min, max] present budgets per internal drop-off interval and side spur with zero barren segments', () => {
+  it('enforces role-scaled [min, max] present budgets per internal drop-off interval and side spur with zero barren segments', () => {
     const frame = createSpineFrameOut();
     const proj = createSpineProjectionOut();
-    const minInt = PRESENT_INTERVAL_BUDGET_TUNING.minPerDeliveryInterval;
-    const maxInt = PRESENT_INTERVAL_BUDGET_TUNING.maxPerDeliveryInterval;
-    const minSpur = PRESENT_INTERVAL_BUDGET_TUNING.minPerSideSpur;
-    const maxSpur = PRESENT_INTERVAL_BUDGET_TUNING.maxPerSideSpur;
 
     let internalIntervals = 0;
     let spursChecked = 0;
@@ -276,6 +272,7 @@ describe('Delivery-interval present budget & fork score ratio invariants', () =>
         for (let hop = 0; hop < lvl.treeDepth + 4 && !tw.curr.isGoalStage; hop++) {
           const seg = tw.curr;
           if (!seg.isLevelEntry && !seg.isGoalStage) {
+            const roleRange = PRESENT_INTERVAL_BUDGET_TUNING.mainByRole[seg.forkDifficultyRole];
             const delivS: number[] = [];
             for (let i = 0; i < pools.deliveryZones.count; i++) {
               if (pools.deliveryZones.segmentIds[i] !== seg.id) continue;
@@ -325,16 +322,18 @@ describe('Delivery-interval present budget & fork score ratio invariants', () =>
               internalIntervals++;
               expect(
                 count,
-                `L${lvNum} seed=${seed} seg=${seg.id} interval [${s0.toFixed(0)}, ${s1.toFixed(0)}]`,
-              ).toBeGreaterThanOrEqual(minInt);
+                `L${lvNum} seed=${seed} seg=${seg.id} (${seg.forkDifficultyRole}) interval [${s0.toFixed(0)}, ${s1.toFixed(0)}]`,
+              ).toBeGreaterThanOrEqual(roleRange.min);
               expect(
                 count,
-                `L${lvNum} seed=${seed} seg=${seg.id} interval [${s0.toFixed(0)}, ${s1.toFixed(0)}]`,
-              ).toBeLessThanOrEqual(maxInt);
+                `L${lvNum} seed=${seed} seg=${seg.id} (${seg.forkDifficultyRole}) interval [${s0.toFixed(0)}, ${s1.toFixed(0)}]`,
+              ).toBeLessThanOrEqual(roleRange.max);
             }
           }
 
           for (const spur of seg.sideSpurs) {
+            const spurRange =
+              PRESENT_INTERVAL_BUDGET_TUNING.sideSpurByRole[spur.forkDifficultyRole];
             let spurPresents = 0;
             for (let i = 0; i < pools.presents.count; i++) {
               if (pools.presents.segmentIds[i] === spur.id) spurPresents++;
@@ -342,12 +341,12 @@ describe('Delivery-interval present budget & fork score ratio invariants', () =>
             spursChecked++;
             expect(
               spurPresents,
-              `L${lvNum} seed=${seed} spur=${spur.id}`,
-            ).toBeGreaterThanOrEqual(minSpur);
+              `L${lvNum} seed=${seed} spur=${spur.id} (${spur.forkDifficultyRole})`,
+            ).toBeGreaterThanOrEqual(spurRange.min);
             expect(
               spurPresents,
-              `L${lvNum} seed=${seed} spur=${spur.id}`,
-            ).toBeLessThanOrEqual(maxSpur);
+              `L${lvNum} seed=${seed} spur=${spur.id} (${spur.forkDifficultyRole})`,
+            ).toBeLessThanOrEqual(spurRange.max);
           }
 
           const next =
@@ -377,7 +376,7 @@ describe('Delivery-interval present budget & fork score ratio invariants', () =>
     expect(spursChecked).toBeGreaterThanOrEqual(0);
   });
 
-  it('maintains ~1:2 Easy/Hard fork available score ratio across campaign chapters', () => {
+  it('keeps individual Hard/Easy fork available score ratios inside ~1:2.0..1:2.6 with zero inversions', () => {
     const frame = createSpineFrameOut();
     const ratios: number[] = [];
 
@@ -423,8 +422,8 @@ describe('Delivery-interval present budget & fork score ratio invariants', () =>
           ) {
             const easy = left.forkDifficultyRole === 'easier' ? left : right;
             const hard = left.forkDifficultyRole === 'harder' ? left : right;
-            if (hard.maxDoublePresentPoints > 0) {
-              ratios.push(easy.maxDoublePresentPoints / hard.maxDoublePresentPoints);
+            if (easy.maxDoublePresentPoints > 0) {
+              ratios.push(hard.maxDoublePresentPoints / easy.maxDoublePresentPoints);
             }
           }
           const next =
@@ -453,9 +452,12 @@ describe('Delivery-interval present budget & fork score ratio invariants', () =>
     ratios.sort((a, b) => a - b);
     const mean = ratios.reduce((sum, r) => sum + r, 0) / ratios.length;
     const median = ratios[Math.floor(ratios.length * 0.5)]!;
-    expect(mean, `easy/hard mean=${mean.toFixed(3)}`).toBeGreaterThanOrEqual(0.42);
-    expect(mean, `easy/hard mean=${mean.toFixed(3)}`).toBeLessThanOrEqual(0.58);
-    expect(median, `easy/hard median=${median.toFixed(3)}`).toBeGreaterThanOrEqual(0.38);
-    expect(median, `easy/hard median=${median.toFixed(3)}`).toBeLessThanOrEqual(0.56);
+    const inBand = ratios.filter((r) => r >= 1.95 && r <= 2.65).length;
+    expect(ratios[0]!, `min hard/easy=${ratios[0]!.toFixed(3)}`).toBeGreaterThanOrEqual(1.7);
+    expect(inBand / ratios.length, `inBand=${inBand}/${ratios.length}`).toBeGreaterThanOrEqual(0.9);
+    expect(mean, `hard/easy mean=${mean.toFixed(3)}`).toBeGreaterThanOrEqual(2.1);
+    expect(mean, `hard/easy mean=${mean.toFixed(3)}`).toBeLessThanOrEqual(2.5);
+    expect(median, `hard/easy median=${median.toFixed(3)}`).toBeGreaterThanOrEqual(2.1);
+    expect(median, `hard/easy median=${median.toFixed(3)}`).toBeLessThanOrEqual(2.5);
   });
 });

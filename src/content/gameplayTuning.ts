@@ -110,41 +110,60 @@ export const FORK_REWARD_TUNING: ForkRewardTuning = {
   easyBranchSetpieceGateChance: 0.25,
   neutralBranchSetpieceGateChance: 0.55,
   hardBranchSetpieceGateChance: 0.90,
-  hardBranchTripleGateChance: 0.60,
+  hardBranchTripleGateChance: 0.75,
   hardBranchTripleGateMultiplier: 3,
-  easyBranchPresentWeightScale: [1.40, 1.15, 0.68, 0.42, 0.25],
-  hardBranchPresentWeightScale: [0.58, 0.98, 1.50, 1.32, 1.12],
+  easyBranchPresentWeightScale: [1.45, 1.12, 0.62, 0.35, 0.20],
+  hardBranchPresentWeightScale: [0.82, 1.04, 1.30, 1.18, 1.05],
   hardBranchSelectiveTierShift: 0,
   crevasseTreasureEnabled: false,
   hardBranchSideSpurBoost: true,
 };
 
 /**
- * Per-delivery-interval and per-side-spur present count bounds preventing
- * barren 0-gift runs and mid-interval / mid-spur bag overflows.
+ * Inclusive `[min, max]` present count bounds for a single fork role.
+ */
+export interface RolePresentRange {
+  readonly min: number;
+  readonly max: number;
+}
+
+/**
+ * Per-delivery-interval, per-side-spur, and upfront fork point budget tuning
+ * preventing barren 0-gift runs, bag overflows, and wide per-fork value swings.
  */
 export interface PresentIntervalBudgetTuning {
-  /** Minimum presents targeted per full drop-off interval (~185 m). */
-  readonly minPerDeliveryInterval: number;
-  /** Maximum presents allowed per full drop-off interval (~185 m). */
-  readonly maxPerDeliveryInterval: number;
+  /** Main-trail present count bounds per full drop-off interval (~185 m), keyed by fork role. */
+  readonly mainByRole: Readonly<Record<'easier' | 'neutral' | 'harder', RolePresentRange>>;
+  /** Side-spur total present count bounds (zero drop-offs inside), keyed by fork role. */
+  readonly sideSpurByRole: Readonly<Record<'easier' | 'neutral' | 'harder', RolePresentRange>>;
   /** Reference arc-length of one full drop-off interval (m) used to scale partial head/tail spans. */
   readonly referenceIntervalM: number;
   /** Minimum usable span length (m) required before enforcing >= 1 present on a partial head/tail span. */
   readonly minPartialSpanM: number;
-  /** Minimum presents targeted across a side spur (zero drop-offs inside). */
-  readonly minPerSideSpur: number;
-  /** Maximum presents allowed across a side spur (zero drop-offs inside). */
-  readonly maxPerSideSpur: number;
+  /** Baseline maxDoublePresentPoints density (pts/km) for an easier fork branch (~1,050 pts / 550 m). */
+  readonly easyBaselineMaxPtsPerKm: number;
+  /** Upfront neutral-segment multiplier relative to easyBaselineMaxPtsPerKm (~1,525 pts / 550 m). */
+  readonly neutralBudgetMultiplier: number;
+  /** Inset upfront hard/easy target ratio range [min, max] keeping realized ratio in ~[2.0, 2.6]. */
+  readonly hardOverEasyRatioRange: readonly [number, number];
 }
 
 export const PRESENT_INTERVAL_BUDGET_TUNING: PresentIntervalBudgetTuning = {
-  minPerDeliveryInterval: 2,
-  maxPerDeliveryInterval: 5,
+  mainByRole: {
+    easier: { min: 2, max: 3 },
+    neutral: { min: 2, max: 4 },
+    harder: { min: 3, max: 5 },
+  },
+  sideSpurByRole: {
+    easier: { min: 5, max: 6 },
+    neutral: { min: 6, max: 8 },
+    harder: { min: 7, max: 9 },
+  },
   referenceIntervalM: 185,
   minPartialSpanM: 26,
-  minPerSideSpur: 5,
-  maxPerSideSpur: 9,
+  easyBaselineMaxPtsPerKm: 2200,
+  neutralBudgetMultiplier: 1.35,
+  hardOverEasyRatioRange: [2.15, 2.48],
 };
 
 /**

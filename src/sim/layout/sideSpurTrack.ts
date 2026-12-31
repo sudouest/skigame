@@ -284,9 +284,10 @@ export function bakeSideSpur(ctx: LayoutBakeContext, startPresentIdx: number): L
     );
   }
 
-  // 4. Dynamically paced weaving presents bounded to [minPerSideSpur, maxPerSideSpur] (max 1 deluxe)
-  const minSpur = ctx.config.presentBudgetTuning.minPerSideSpur;
-  const maxSpur = ctx.config.presentBudgetTuning.maxPerSideSpur;
+  // 4. Dynamically paced weaving presents bounded by role-scaled [min, max] (max 1 deluxe)
+  const spurRange = ctx.config.presentBudgetTuning.sideSpurByRole[spur.forkDifficultyRole];
+  const minSpur = spurRange.min;
+  const maxSpur = spurRange.max;
   const weaveSpan = Math.max(0, weavePath.endS - weavePath.startS);
   let spurHasDeluxe = false;
   if (weaveSpan > 0 && maxSpur > 0) {

@@ -8,6 +8,7 @@ import {
 } from '../../content/hazards';
 import {
   demotePresentDefIdOneTier,
+  getPresentDef,
   getPresentIdByTier,
   promotePresentDefId,
 } from '../../content/presents';
@@ -138,7 +139,7 @@ function placeMicroSetpiece(
       ctx.scratchPlacement.normalZ,
     );
     if (idx >= 0) {
-      ledger.recordPlacedPresentAtS(s);
+      ledger.recordPlacedPresentAtS(s, getPresentDef(defId)?.basePoints ?? 50);
       presentCount++;
       return true;
     }

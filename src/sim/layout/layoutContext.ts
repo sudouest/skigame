@@ -147,6 +147,7 @@ export class LayoutBakeContext {
   courierEnvelope: CourierReachabilityEnvelope = DEFAULT_COURIER_REACHABILITY_ENVELOPE;
   isHarderBranch = false;
   isEasierBranch = false;
+  targetBasePoints = 0;
   minContentS = 22;
   maxHazardS = 0;
 
@@ -233,6 +234,7 @@ export class LayoutBakeContext {
     this.courierEnvelope = segment.pacingPlan.courierEnvelope;
     this.isHarderBranch = segment.pacingPlan.forkDifficultyRole === 'harder';
     this.isEasierBranch = segment.pacingPlan.forkDifficultyRole === 'easier';
+    this.targetBasePoints = 0;
     this.minContentS = segment.fork.isForkChild ? 20 : 22;
     this.maxHazardS = segment.fork.hasFork
       ? segment.fork.obstacleFreeStartS - 2
@@ -250,11 +252,11 @@ export class LayoutBakeContext {
     const baseMult = this.config.goldenGlowPointMultiplier;
     if (!isHarderBranch) return baseMult;
     const fr = this.config.forkRewardTuning;
-    if (
-      fr.hardBranchTripleGateChance > 0 &&
-      fr.hardBranchTripleGateMultiplier > baseMult &&
-      rng.nextBool(fr.hardBranchTripleGateChance)
-    ) {
+    if (fr.hardBranchTripleGateChance <= 0 || fr.hardBranchTripleGateMultiplier <= baseMult) {
+      return baseMult;
+    }
+    const rolled = rng.nextBool(fr.hardBranchTripleGateChance);
+    if (!this.ledger.hasPlacedTripleGate || rolled) {
       return fr.hardBranchTripleGateMultiplier;
     }
     return baseMult;
@@ -339,7 +341,66 @@ export class LayoutBakeContext {
     return lastPositiveRule ?? rules[rules.length - 1];
   }
 
-  computeBakedDoublePresentPoints(startPresentIdx: number): number {
+  pickBudgetGuidedPresentRule(
+    rules: readonly StageSpawnRule[],
+    role: ForkDifficultyRole,
+    rng: SeededRng,
+    remainingSlots: number,
+  ): StageSpawnRule | undefined {
+    if (this.targetBasePoints <= 0) {
+      return this.pickRoleWeightedPresentRule(rules, role, rng);
+    }
+    const scales =
+      role === 'harder'
+        ? this.config.forkRewardTuning.hardBranchPresentWeightScale
+        : role === 'easier'
+          ? this.config.forkRewardTuning.easyBranchPresentWeightScale
+          : null;
+    const remainingPts = Math.max(50, this.targetBasePoints - this.ledger.placedBasePoints);
+    const neededAvg = remainingPts / Math.max(1, remainingSlots);
+    let total = 0;
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i]!;
+      const tierIdx = getPresentTierIndex(r.targetId);
+      const roleScale = scales && tierIdx >= 0 ? (scales[tierIdx] ?? 1) : 1;
+      const basePts = getPresentDef(r.targetId)?.basePoints ?? 50;
+      const rawGuide = clamp(1.65 / (1 + Math.abs(basePts - neededAvg) / 110), 0.3, 1.65);
+      const guideFactor =
+        tierIdx === 4
+          ? Math.max(0.85, Math.min(1.0, rawGuide))
+          : tierIdx === 3
+            ? Math.max(0.65, rawGuide)
+            : rawGuide;
+      const w = r.weight * roleScale * guideFactor;
+      if (w > 0) total += w;
+    }
+    if (total <= 0) {
+      return this.pickRoleWeightedPresentRule(rules, role, rng);
+    }
+    let roll = rng.next() * total;
+    let lastPositiveRule: StageSpawnRule | undefined;
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i]!;
+      const tierIdx = getPresentTierIndex(r.targetId);
+      const roleScale = scales && tierIdx >= 0 ? (scales[tierIdx] ?? 1) : 1;
+      const basePts = getPresentDef(r.targetId)?.basePoints ?? 50;
+      const rawGuide = clamp(1.65 / (1 + Math.abs(basePts - neededAvg) / 110), 0.3, 1.65);
+      const guideFactor =
+        tierIdx === 4
+          ? Math.max(0.85, Math.min(1.0, rawGuide))
+          : tierIdx === 3
+            ? Math.max(0.65, rawGuide)
+            : rawGuide;
+      const w = r.weight * roleScale * guideFactor;
+      if (w <= 0) continue;
+      lastPositiveRule = r;
+      roll -= w;
+      if (roll <= 0) return r;
+    }
+    return lastPositiveRule ?? rules[rules.length - 1];
+  }
+
+  computeSegmentMaxSlalomMult(): number {
     let segMaxSlalomMult = this.config.goldenGlowPointMultiplier;
     const gates = this.pools.slalomGates;
     for (let i = 0; i < gates.count; i++) {
@@ -349,6 +410,11 @@ export class LayoutBakeContext {
         segMaxSlalomMult = gMult;
       }
     }
+    return segMaxSlalomMult;
+  }
+
+  computeBakedDoublePresentPoints(startPresentIdx: number): number {
+    const segMaxSlalomMult = this.computeSegmentMaxSlalomMult();
     let sum = 0;
     const endIdx = this.pools.presents.count;
     for (let i = startPresentIdx; i < endIdx; i++) {
@@ -455,7 +521,7 @@ export class LayoutBakeContext {
       rightWx,
       rightWz,
     );
-    return this.pools.slalomGates.add(
+    const idx = this.pools.slalomGates.add(
       this.segment.id,
       gx,
       gy,
@@ -469,6 +535,14 @@ export class LayoutBakeContext {
       0,
       pointMultiplier,
     );
+    if (
+      idx >= 0 &&
+      markerStyle === 0 &&
+      pointMultiplier > this.config.goldenGlowPointMultiplier
+    ) {
+      this.ledger.hasPlacedTripleGate = true;
+    }
+    return idx;
   }
 
   placeThirdAlignedGate(
@@ -536,6 +610,9 @@ export class LayoutBakeContext {
       gatePointMult,
     );
     if (idx >= 0) {
+      if (gatePointMult > this.config.goldenGlowPointMultiplier) {
+        this.ledger.hasPlacedTripleGate = true;
+      }
       this.ledger.addOccupation(idx, leftWx, leftWz, 1.6);
       this.ledger.addOccupation(idx, rightWx, rightWz, 1.6);
       this.ledger.recordSlalomGate(gateS, gx, gz, gateHalfW + 2.0);
