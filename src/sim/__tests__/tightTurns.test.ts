@@ -21,7 +21,6 @@ import { createConvergentSideSpurPolyline, TrailSpine } from '../trailSpine';
 import { TrailWindow } from '../trailWindow';
 
 const TIGHT_TURN_STAGE_IDS = [
-  'sunlit-basin',
   'sunlit-valley',
   'sunlit-cut',
   'switchback-drop',
@@ -207,7 +206,7 @@ function getJoltRuntime() {
 }
 
 describe('Progressive tight turns on narrow campaign stages', () => {
-  it('enforces curvature/yaw/seam/RK2 parity invariants across all 12 tight-turn stages and both fork sides', () => {
+  it('enforces curvature/yaw/seam/RK2 parity invariants across all 11 tight-turn stages and both fork sides', () => {
     for (const id of TIGHT_TURN_STAGE_IDS) {
       const stage = getStageDef(id)!;
       for (let seed = 100; seed < 120; seed++) {
@@ -410,7 +409,14 @@ describe('Progressive tight turns on narrow campaign stages', () => {
   });
 
   it('leaves non-tight-turn stages untouched (tightTurnMotif === "none")', () => {
-    for (const id of ['sunny-blue', 'icy-black', 'pinecrest-trail', 'razorback-pass', 'sunset-summit'] as const) {
+    for (const id of [
+      'sunny-blue',
+      'icy-black',
+      'pinecrest-trail',
+      'sunlit-basin',
+      'razorback-pass',
+      'sunset-summit',
+    ] as const) {
       const stage = getStageDef(id)!;
       const spine = makeSpine(stage, 77);
       expect(spine.tightTurnMotif, id).toBe('none');

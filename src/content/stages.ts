@@ -92,6 +92,14 @@ export function isValidStageTerrainFeaturesSpec(
     return false;
   }
 
+  if (
+    spec.crevasseCrossing !== undefined &&
+    spec.crevasseCrossing !== 'any' &&
+    spec.crevasseCrossing !== 'bridgeOnly'
+  ) {
+    return false;
+  }
+
   const mw = spec.macroFeatureWeights;
   if (
     mw !== undefined &&

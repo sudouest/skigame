@@ -235,6 +235,7 @@ export type NonChasmLandscapeArchetype =
 export type SideSpurTheme = 'treeHalfpipe' | 'powderGully';
 
 export type CrevasseCrossingKind = 'bridge' | 'jump';
+export type StageCrevasseCrossingPolicy = 'any' | 'bridgeOnly';
 export type CrevasseBridgeStyle = 'suspension' | 'arch';
 
 /**
@@ -262,6 +263,8 @@ export interface StageTerrainFeaturesSpec {
   readonly sideSpurThemeWeights?: StageSideSpurThemeWeights;
   /** Tier 3 (additive, orthogonal): independent probability (0..1) of enabling banked outer-edge curve berms. */
   readonly bankedBermChance?: number;
+  /** Optional crossing policy when crevasse wins Tier 1 ('any' allows bridge/jump per courier envelope; 'bridgeOnly' forces bridges). */
+  readonly crevasseCrossing?: StageCrevasseCrossingPolicy;
 }
 
 export type TerrainExperimentSpec =

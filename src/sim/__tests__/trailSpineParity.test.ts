@@ -783,14 +783,14 @@ const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
   spur_parent_damped: '9a64c31bcd5fbd92',
   spur_spine_powderGully: '373513aedbd6f58d',
   spur_spine_treeHalfpipe: 'aac311709d6e847e',
-  tight_1001: '32c5150be2220deb',
-  tight_1002: '926fdf849157c21b',
-  tight_1003: 'b6d06a1e8c5585ce',
-  tight_1004: '63d5b44786676bbb',
-  tight_1007: '0fe028420394e79d',
-  tight_1011: '8c8061f04ae02e0c',
-  tight_1015: '07652d0af7920a7b',
-  tight_1019: '6fa187a12420fe50',
+  tight_1001: '45388fa310c1ea66',
+  tight_1002: 'a29e823f5b2126d7',
+  tight_1003: 'ed809d6d23120ba7',
+  tight_1004: '76427a58fb357770',
+  tight_1007: '1c9fc2baba17e194',
+  tight_1011: '48bda4ce2de719c6',
+  tight_1015: '2eddaf74269e445c',
+  tight_1019: '16f32e5bbcbaabc9',
 };
 
 describe('TrailSpine IEEE-754 bit-identity parity', () => {

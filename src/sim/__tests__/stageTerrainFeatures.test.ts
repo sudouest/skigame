@@ -26,6 +26,7 @@ import {
   createSpineProjectionOut,
   createTerrainGridSampleOut,
 } from '../contracts';
+import { buildCampaignTreeConfig } from '../campaignController';
 import { EntityPools } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { MountainField } from '../mountainField';
@@ -930,5 +931,134 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     }
     expect(checkedCrevasses).toBeGreaterThanOrEqual(3);
     expect(checkedSharpBrow).toBeGreaterThanOrEqual(1);
+  });
+
+  it('enforces Proposal A staged onboarding at runtime across Ch 1-3 and Ch 6/9/12 crevasse policies', () => {
+    // 1. Ch 6 (gorge-crevasse): 100% bridge crossings across 30 seeds under Ch 6 Gnome envelope, both suspension & arch seen
+    const ch6Tree = buildCampaignTreeConfig(getCampaignLevelDef(6)!);
+    const ch6BridgeStyles = new Set<string>();
+    for (let seed = 600; seed < 630; seed++) {
+      const win = new TrailWindow(
+        seed,
+        'gorge-crevasse',
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'lock',
+        ch6Tree,
+      );
+      win.reset(seed, 'gorge-crevasse', {
+        startWithLevelEntry: false,
+        forkMode: 'lock',
+        campaignTree: ch6Tree,
+      });
+      expect(win.curr.spine.pisteFeatureKind).toBe('crevasse');
+      expect(win.curr.spine.featureCrevasseCrossing, `seed=${seed}`).toBe('bridge');
+      ch6BridgeStyles.add(win.curr.spine.featureBridgeStyle);
+    }
+    expect(ch6BridgeStyles.has('suspension')).toBe(true);
+    expect(ch6BridgeStyles.has('arch')).toBe(true);
+
+    // Ch 9 & Ch 12: both bridge and jump crevasse crossings appear under their chapter band envelopes
+    for (const [levelNumber, stageId] of [
+      [9, 'frostbite-crevasse'],
+      [12, 'summit-crevasse'],
+    ] as const) {
+      const tree = buildCampaignTreeConfig(getCampaignLevelDef(levelNumber)!);
+      const crossings = new Set<string>();
+      for (let seed = 900; seed < 930; seed++) {
+        const win = new TrailWindow(
+          seed,
+          stageId,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          'lock',
+          tree,
+        );
+        win.reset(seed, stageId, {
+          startWithLevelEntry: false,
+          forkMode: 'lock',
+          campaignTree: tree,
+        });
+        expect(win.curr.spine.pisteFeatureKind).toBe('crevasse');
+        crossings.add(win.curr.spine.featureCrevasseCrossing);
+      }
+      expect(crossings.has('bridge'), stageId).toBe(true);
+      expect(crossings.has('jump'), stageId).toBe(true);
+    }
+
+    // 2. Ch 1 (meadow-bowl, meadow-cruiser): 0 boulder_large, 0 ski_ramp_steep (even under BIG AIR), 0 islandDivider, 0 sideSpur
+    for (const stageId of ['meadow-bowl', 'meadow-cruiser'] as const) {
+      let checkedRamps = 0;
+      for (let seed = 100; seed < 120; seed++) {
+        const pools = new EntityPools();
+        const layout = new LayoutEngine(seed);
+        let mf: MountainField | undefined;
+        const win = new TrailWindow(
+          seed,
+          stageId,
+          (seg) => {
+            layout.bakeSegment(seg, pools, mf);
+          },
+          undefined,
+          false,
+          undefined,
+          'lock',
+          null,
+        );
+        mf = new MountainField(win);
+        win.reset(seed, stageId, { forkMode: 'lock' });
+        const seg = win.curr;
+        expect(seg.divider, `${stageId} seed=${seed} divider`).toBeNull();
+        expect(seg.sideSpurs.length, `${stageId} seed=${seed} sideSpurs`).toBe(0);
+        for (let i = 0; i < pools.hazards.count; i++) {
+          if (pools.hazards.segmentIds[i] !== seg.id) continue;
+          expect(pools.hazards.defIds[i], `${stageId} seed=${seed}`).not.toBe('boulder_large');
+        }
+        for (let i = 0; i < pools.ramps.count; i++) {
+          if (pools.ramps.segmentIds[i] !== seg.id) continue;
+          checkedRamps++;
+          expect(pools.ramps.defIds[i], `${stageId} seed=${seed}`).not.toBe('ski_ramp_steep');
+        }
+      }
+      expect(checkedRamps, `${stageId} checked ramps`).toBeGreaterThan(0);
+    }
+
+    // 3. Ch 2-3 (pinecrest-glade, sunlit-valley): 0 ski_ramp_steep, 0 treeHalfpipe spurs, >=1 powderGully seen
+    for (const stageId of ['pinecrest-glade', 'sunlit-valley'] as const) {
+      let sawPowderGully = false;
+      for (let seed = 200; seed < 235; seed++) {
+        const pools = new EntityPools();
+        const layout = new LayoutEngine(seed);
+        let mf: MountainField | undefined;
+        const win = new TrailWindow(
+          seed,
+          stageId,
+          (seg) => {
+            layout.bakeSegment(seg, pools, mf);
+          },
+          undefined,
+          false,
+          undefined,
+          'lock',
+          null,
+        );
+        mf = new MountainField(win);
+        win.reset(seed, stageId, { forkMode: 'lock' });
+        const seg = win.curr;
+        for (const spur of seg.sideSpurs) {
+          expect(spur.spurTheme, `${stageId} seed=${seed}`).toBe('powderGully');
+          sawPowderGully = true;
+        }
+        for (let i = 0; i < pools.ramps.count; i++) {
+          if (pools.ramps.segmentIds[i] !== seg.id) continue;
+          expect(pools.ramps.defIds[i], `${stageId} seed=${seed}`).not.toBe('ski_ramp_steep');
+        }
+      }
+      expect(sawPowderGully, `${stageId} should spawn powderGully spurs`).toBe(true);
+    }
   });
 });

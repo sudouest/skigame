@@ -377,17 +377,17 @@ function buildParityDigests(): Record<string, string> {
 
 // Baseline reflects cubic Hermite C1 lutPosY, uniform 0.5m snow physics, and Float64 toroidal height cache.
 const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
-  campaign_l12_after_endless_exit: 'cdb76f54938fa062',
-  campaign_l12_goal_stage: '125744da0940a9d3',
-  campaign_l1_after_center: 'f207a854e4abfb75',
-  campaign_l1_after_left: 'db3c17a34076f8f2',
-  campaign_l1_after_right: 'd0371ca0b175a7f9',
-  campaign_l1_goal_stage: '7e530114b06e2705',
-  campaign_l6_goal_stage: '67167752ca6403f1',
+  campaign_l12_after_endless_exit: '6b9a7609ac35b7c9',
+  campaign_l12_goal_stage: '7080d3f439befef6',
+  campaign_l1_after_center: '21dd80e7e2c5cce1',
+  campaign_l1_after_left: 'ba6b7ff73c44cde2',
+  campaign_l1_after_right: '93dcb915f32735b5',
+  campaign_l1_goal_stage: '9eedd70d4b0ebe7c',
+  campaign_l6_goal_stage: '67ee2864aa5aacf3',
   endless_10_forks: 'c2becc2abcab0e34',
   fork_mode_lock: 'a551031e3e798323',
   fork_mode_tour: '0999d169b7308b49',
-  sim_cp_campaign: '82f015e627c34f2a',
+  sim_cp_campaign: '4ea31be6ef93e56a',
   sim_cp_endless: '5aeb12f493eb5d33',
   sim_cp_sunset: '54123f1768511c02',
 };

@@ -374,7 +374,9 @@ export function rollStageTerrainFeature(
       const startS = Math.round(featureRng.nextRange(minStart, maxStart));
       const endS = startS + 28;
       const rolledCrossing: CrevasseCrossingKind = featureRng.nextBool(0.5) ? 'bridge' : 'jump';
-      const crossing: CrevasseCrossingKind = allowCrevasseJump ? rolledCrossing : 'bridge';
+      const allowStageJump = spec.crevasseCrossing !== 'bridgeOnly';
+      const crossing: CrevasseCrossingKind =
+        allowCrevasseJump && allowStageJump ? rolledCrossing : 'bridge';
       const rolledBridgeStyle: CrevasseBridgeStyle = featureRng.nextBool(0.5)
         ? 'suspension'
         : 'arch';

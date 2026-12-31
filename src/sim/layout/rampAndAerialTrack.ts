@@ -9,7 +9,7 @@ import {
   resolveRampTier,
 } from '../../content/hazards';
 import { getPresentIdByTier, promotePresentDefId } from '../../content/presents';
-import type { PresentTier } from '../../content/types';
+import type { PresentTier, RampDef } from '../../content/types';
 import { MACRO_SPINE_QUERY_PAD_M, type SpineView } from '../contracts';
 import { validateJumpReachability } from '../segmentPacing';
 import {
@@ -47,6 +47,31 @@ export function bakeOpenTrailRamps(ctx: LayoutBakeContext, rampRng: SeededRng): 
   }
   if (ctx.maxHazardS <= ctx.minContentS + 40) return 0;
 
+  let preferredBigAirRampDef: RampDef | undefined =
+    !rampRules || rampRules.length === 0 ? getRampDefByTier('steep') : undefined;
+  if (rampRules && rampRules.length > 0) {
+    let hasSteep = false;
+    let hasStandard = false;
+    for (let i = 0; i < rampRules.length; i++) {
+      const rule = rampRules[i]!;
+      if (!(rule.weight > 0)) continue;
+      const def = getRampDef(rule.rampId);
+      if (!def) continue;
+      if (def.tier === 'steep') {
+        hasSteep = true;
+        break;
+      }
+      if (def.tier === 'standard') {
+        hasStandard = true;
+      }
+    }
+    if (hasSteep) {
+      preferredBigAirRampDef = getRampDefByTier('steep');
+    } else if (hasStandard) {
+      preferredBigAirRampDef = getRampDefByTier('standard');
+    }
+  }
+
   let rampCount = 0;
   const rampSlotSpan = ctx.composedBudget.rampChanceMult > 1.3 ? 58 : 75;
   for (let slotS = ctx.minContentS + 24; slotS < ctx.maxHazardS - 32; slotS += rampSlotSpan) {
@@ -57,8 +82,12 @@ export function bakeOpenTrailRamps(ctx: LayoutBakeContext, rampRng: SeededRng): 
         ? ctx.pickWeightedRampRule(rampRules, rampVariantRng)
         : undefined;
     let rampDef = (rampRule ? getRampDef(rampRule.rampId) : undefined) ?? fallbackRampDef;
-    if (ctx.composedBudget.preferSteepRamps && rampVariantRng.nextBool(0.65)) {
-      rampDef = getRampDefByTier('steep');
+    if (
+      ctx.composedBudget.preferSteepRamps &&
+      rampVariantRng.nextBool(0.65) &&
+      preferredBigAirRampDef
+    ) {
+      rampDef = preferredBigAirRampDef;
     }
     if (!rampDef) continue;
 

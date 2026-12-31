@@ -1594,6 +1594,7 @@ describe('content registries & invariants', () => {
       'meadow-cruiser',
       'pinecrest-glade',
       'pinecrest-trail',
+      'sunlit-basin',
       'cedar-hollow',
       'cedar-ridge',
       'cedar-gully',
@@ -1616,7 +1617,6 @@ describe('content registries & invariants', () => {
 
     // Chapter climaxes & narrow accents enable tightTurns
     for (const tightId of [
-      'sunlit-basin',
       'sunlit-valley',
       'sunlit-cut',
       'switchback-drop',
@@ -1634,7 +1634,6 @@ describe('content registries & invariants', () => {
 
     // Peak curvature clamp fraction escalates monotonically across chapter band climaxes
     const climaxIds = [
-      'sunlit-basin',
       'sunlit-valley',
       'gorge-descent',
       'frostbite-run',

@@ -10,6 +10,7 @@ import {
   SKIER_GNOME,
   SKIER_JACKALOPE,
 } from '../characters';
+import { getRampDef } from '../hazards';
 import { CHAPTER_THEMES, OFF_PISTE_THEMES } from '../offPisteThemes';
 import {
   BASE_STAGES,
@@ -19,6 +20,7 @@ import {
   getAllStages,
   getStageDef,
   GOAL_STAGE_ID,
+  isValidStageTerrainFeaturesSpec,
   STAGE_ORDER,
   STAGE_POWDER_BOWL,
   STAGES,
@@ -51,6 +53,9 @@ describe('campaignStages & single-level deriveStage architecture', () => {
   it('enforces strict depth-1 derivation and leaves base stages untouched', () => {
     const baseSnapshot = JSON.stringify(STAGE_POWDER_BOWL);
 
+    const ch1Ids = new Set(CAMPAIGN_LEVELS[0]!.allowedStageIds);
+    const ch1To3Ids = new Set(CAMPAIGN_LEVELS.slice(0, 3).flatMap((lv) => lv.allowedStageIds));
+
     for (const st of CAMPAIGN_STAGES) {
       expect(st.baseStageId, st.id).toBeDefined();
       expect(STAGE_ORDER).toContain(st.baseStageId);
@@ -66,26 +71,33 @@ describe('campaignStages & single-level deriveStage architecture', () => {
         halfWidth: base.terrain.halfWidth,
         narrowPinch: base.terrain.narrowPinch,
         tightTurns: base.terrain.tightTurns,
+        icePatchChance: base.terrain.icePatchChance,
       }).toEqual(base.terrain);
+      expect(st.terrain.icePatchChance, st.id).toBeGreaterThanOrEqual(0);
+      expect(st.terrain.icePatchChance, st.id).toBeLessThanOrEqual(base.terrain.icePatchChance);
       expect(st.terrain.halfWidth[0], st.id).toBeGreaterThanOrEqual(8.5);
       expect(st.terrain.halfWidth[1], st.id).toBeLessThanOrEqual(24);
       expect(st.terrain.halfWidth[1], st.id).toBeGreaterThan(st.terrain.halfWidth[0]);
       expect(st.weather).toBe(base.weather);
       expect(st.palette).toBe(base.palette);
-      expect(st.terrainFeatures?.sideSpurThemeWeights).toBe(
-        base.terrainFeatures?.sideSpurThemeWeights,
-      );
       expect(st.terrainFeatures?.bankedBermChance).toBe(base.terrainFeatures?.bankedBermChance);
-      if (st.baseStageId === 'powder-bowl') {
-        expect(st.terrainFeatures).toBe(base.terrainFeatures);
+      if (!ch1To3Ids.has(st.id)) {
+        expect(st.terrainFeatures?.sideSpurThemeWeights).toBe(
+          base.terrainFeatures?.sideSpurThemeWeights,
+        );
+        if (st.baseStageId === 'powder-bowl') {
+          expect(st.terrainFeatures).toBe(base.terrainFeatures);
+        }
+        expect(st.layout.obstacles).toBe(base.layout.obstacles);
+        expect(st.layout.ramps).toBe(base.layout.ramps);
       }
       expect(st.layout.forkIntervalM).toBe(base.layout.forkIntervalM);
       expect(st.layout.deliveryCadenceM).toBe(base.layout.deliveryCadenceM);
-      expect(st.layout.obstacles).toBe(base.layout.obstacles);
-      expect(st.layout.presents).toBe(base.layout.presents);
+      if (!ch1Ids.has(st.id)) {
+        expect(st.layout.presents).toBe(base.layout.presents);
+      }
       expect(st.layout.deliveryZones).toBe(base.layout.deliveryZones);
       expect(st.layout.creatures).toBe(base.layout.creatures);
-      expect(st.layout.ramps).toBe(base.layout.ramps);
     }
 
     expect(() =>
@@ -416,5 +428,105 @@ describe('campaignStages & single-level deriveStage architecture', () => {
     expect(resolveBandCourierEnvelope('skier_fox')).toBe(foxEnv);
     expect(resolveBandCourierEnvelope('skier_jackalope')).toBe(jackEnv);
     expect(resolveBandCourierEnvelope('unknown_skier')).toBe(DEFAULT_COURIER_REACHABILITY_ENVELOPE);
+  });
+
+  it('enforces staged Campaign hazard and feature onboarding across Chapters 1-9', () => {
+    const hasSteepRamp = (stageId: string): boolean =>
+      (getStageDef(stageId)!.layout.ramps ?? []).some(
+        (rule) => rule.weight > 0 && getRampDef(rule.rampId)?.tier === 'steep',
+      );
+    const hasObstacle = (stageId: string, targetId: string): boolean =>
+      getStageDef(stageId)!.layout.obstacles.some(
+        (rule) => rule.weight > 0 && rule.targetId === targetId,
+      );
+    const sumWeights = (weights: readonly { readonly weight: number }[] | undefined): number =>
+      (weights ?? []).reduce((acc, item) => acc + item.weight, 0);
+
+    // Ch 1: snow-only, no boulder_large, no steep ramps, no islandDivider/sideSpur, berms stay active
+    for (const sid of CAMPAIGN_LEVELS[0]!.allowedStageIds) {
+      const st = getStageDef(sid)!;
+      expect(hasObstacle(sid, 'boulder_large'), sid).toBe(false);
+      expect(sumWeights(st.layout.obstacles), sid).toBeCloseTo(1, 6);
+      expect(st.terrain.icePatchChance, sid).toBe(0);
+      expect(hasSteepRamp(sid), sid).toBe(false);
+      expect(sumWeights(st.layout.ramps), sid).toBeCloseTo(1, 6);
+      expect(st.terrainFeatures?.macroFeatureWeights?.islandDivider ?? 0, sid).toBe(0);
+      expect(st.terrainFeatures?.macroFeatureWeights?.sideSpur ?? 0, sid).toBe(0);
+      expect(st.terrainFeatures?.bankedBermChance ?? 0, sid).toBeGreaterThan(0);
+      expect(sumWeights(st.layout.presents), sid).toBeCloseTo(1, 6);
+      const rareW = st.layout.presents.find((r) => r.targetId === 'gift_rare')?.weight ?? 0;
+      const deluxeW = st.layout.presents.find((r) => r.targetId === 'gift_deluxe')?.weight ?? 0;
+      expect(deluxeW, sid).toBeLessThan(rareW);
+    }
+
+    // Ch 2: boulder_large, islandDivider, and powderGully sideSpurs debut; still no ice, bears, steep ramps, or treeHalfpipe
+    expect(CAMPAIGN_LEVELS[1]!.modifiers.creaturesEnabled).toBe(false);
+    for (const sid of CAMPAIGN_LEVELS[1]!.allowedStageIds) {
+      const st = getStageDef(sid)!;
+      expect(hasObstacle(sid, 'boulder_large'), sid).toBe(true);
+      expect(st.terrainFeatures?.macroFeatureWeights?.islandDivider ?? 0, sid).toBeGreaterThan(0);
+      expect(st.terrainFeatures?.macroFeatureWeights?.sideSpur ?? 0, sid).toBeGreaterThan(0);
+      expect(st.terrainFeatures?.sideSpurThemeWeights?.powderGully ?? 0, sid).toBeGreaterThan(0);
+      expect(st.terrainFeatures?.sideSpurThemeWeights?.treeHalfpipe ?? 0, sid).toBe(0);
+      expect(st.terrain.icePatchChance, sid).toBe(0);
+      expect(hasSteepRamp(sid), sid).toBe(false);
+      expect(sumWeights(st.layout.ramps), sid).toBeCloseTo(1, 6);
+    }
+
+    // Ch 3: bears + ice + tight turns on valley/cut (basin breather stays non-tight); no steep ramps or treeHalfpipe yet
+    expect(CAMPAIGN_LEVELS[2]!.modifiers.creaturesEnabled).toBe(true);
+    for (const sid of CAMPAIGN_LEVELS[2]!.allowedStageIds) {
+      const st = getStageDef(sid)!;
+      expect(st.terrain.icePatchChance, sid).toBeGreaterThan(0);
+      expect(st.terrainFeatures?.sideSpurThemeWeights?.treeHalfpipe ?? 0, sid).toBe(0);
+      expect(hasSteepRamp(sid), sid).toBe(false);
+      expect(sumWeights(st.layout.ramps), sid).toBeCloseTo(1, 6);
+    }
+    expect(getStageDef('sunlit-basin')!.terrain.tightTurns).toBeUndefined();
+    expect(getStageDef('sunlit-valley')!.terrain.tightTurns).toBeDefined();
+    expect(getStageDef('sunlit-cut')!.terrain.tightTurns).toBeDefined();
+
+    // Ch 4-12: steep ramps active everywhere; treeHalfpipe active on all non-crevasse stages
+    for (const level of CAMPAIGN_LEVELS.slice(3)) {
+      for (const sid of level.allowedStageIds) {
+        const st = getStageDef(sid)!;
+        expect(hasSteepRamp(sid), sid).toBe(true);
+        const isGuaranteedCrevasse =
+          (st.terrainFeatures?.macroFeatureWeights?.crevasse ?? 0) >= 0.99;
+        if (!isGuaranteedCrevasse) {
+          expect(st.terrainFeatures?.sideSpurThemeWeights?.treeHalfpipe ?? 0, sid).toBeGreaterThan(
+            0,
+          );
+        }
+      }
+    }
+
+    // Crevasse crossing policy: Ch 6 bridge-only; Ch 9 & Ch 12 allow bridges + jumps
+    expect(getStageDef('gorge-crevasse')!.terrainFeatures?.crevasseCrossing).toBe('bridgeOnly');
+    expect(getStageDef('frostbite-crevasse')!.terrainFeatures?.crevasseCrossing).not.toBe(
+      'bridgeOnly',
+    );
+    expect(getStageDef('summit-crevasse')!.terrainFeatures?.crevasseCrossing).not.toBe(
+      'bridgeOnly',
+    );
+
+    // Endless base stages stay completely untouched
+    for (const base of BASE_STAGES) {
+      expect(hasObstacle(base.id, 'boulder_large'), base.id).toBe(true);
+      expect(hasSteepRamp(base.id), base.id).toBe(true);
+      expect(base.terrainFeatures?.sideSpurThemeWeights?.treeHalfpipe ?? 0, base.id).toBeGreaterThan(
+        0,
+      );
+      expect(base.terrainFeatures?.crevasseCrossing, base.id).toBeUndefined();
+    }
+
+    // Validator checks for crevasseCrossing
+    expect(isValidStageTerrainFeaturesSpec({ crevasseCrossing: 'any' })).toBe(true);
+    expect(isValidStageTerrainFeaturesSpec({ crevasseCrossing: 'bridgeOnly' })).toBe(true);
+    expect(
+      isValidStageTerrainFeaturesSpec({
+        crevasseCrossing: 'jumpOnly' as unknown as 'any',
+      }),
+    ).toBe(false);
   });
 });

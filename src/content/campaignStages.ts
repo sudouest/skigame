@@ -6,6 +6,7 @@ import {
   STAGE_POWDER_BOWL,
   STAGE_SUNNY_BLUE,
 } from './baseStages';
+import { getRampDef } from './hazards';
 import {
   OFF_PISTE_THEME_ALPINE_SPIRE,
   OFF_PISTE_THEME_BOULDER_GORGE,
@@ -22,9 +23,14 @@ import {
 } from './offPisteThemes';
 import type {
   ChapterThemeDef,
+  RampTier,
   StageDef,
+  StageLayoutConfig,
   StageMacroFeatureWeights,
   StageNarrowPinchSpec,
+  StageRampRule,
+  StageSideSpurThemeWeights,
+  StageSpawnRule,
   StageTerrainFeaturesSpec,
   StageTerrainProfile,
   StageTightTurnsSpec,
@@ -55,15 +61,6 @@ const PINCH_CANYON: StageNarrowPinchSpec = {
   spanM: [80, 115],
   countRange: [1, 2],
   rampM: 28,
-};
-
-const TIGHT_TURNS_PLAYFUL: StageTightTurnsSpec = {
-  motifWeights: { sCurveChain: 0.44, sharpCorner: 0.24, compoundSwitchback: 0.14, sweeping: 0.18 },
-  peakClampFrac: [0.55, 0.68],
-  sCurveSwingDeg: [24, 31],
-  sCurveCountRange: [3, 4],
-  sharpTurnDeg: [56, 68],
-  pinchCurvatureRetention: 0.62,
 };
 
 const TIGHT_TURNS_CRISP: StageTightTurnsSpec = {
@@ -101,6 +98,50 @@ const TIGHT_TURNS_SUMMIT: StageTightTurnsSpec = {
   sharpTurnDeg: [76, 88],
   pinchCurvatureRetention: 0.80,
 };
+
+const MACRO_NONE_ONLY: StageMacroFeatureWeights = { none: 1 };
+const SPUR_POWDER_GULLY_ONLY: StageSideSpurThemeWeights = { powderGully: 1, treeHalfpipe: 0 };
+
+function withoutObstacle(
+  baseStage: StageDef,
+  excludedTargetId: string,
+): readonly StageSpawnRule[] {
+  const kept = baseStage.layout.obstacles.filter(
+    (rule) => rule.targetId !== excludedTargetId && rule.weight > 0,
+  );
+  const sum = kept.reduce((acc, rule) => acc + rule.weight, 0);
+  if (sum <= 0) return [];
+  return kept.map((rule) => ({ ...rule, weight: rule.weight / sum }));
+}
+
+function withoutRampTier(
+  baseStage: StageDef,
+  excludedTier: RampTier,
+): readonly StageRampRule[] {
+  const kept = (baseStage.layout.ramps ?? []).filter(
+    (rule) => rule.weight > 0 && getRampDef(rule.rampId)?.tier !== excludedTier,
+  );
+  const sum = kept.reduce((acc, rule) => acc + rule.weight, 0);
+  if (sum <= 0) return [];
+  return kept.map((rule) => ({ ...rule, weight: rule.weight / sum }));
+}
+
+function withPresentWeightShift(
+  baseStage: StageDef,
+  fromTargetId: string,
+  toTargetId: string,
+  delta: number,
+): readonly StageSpawnRule[] {
+  return baseStage.layout.presents.map((rule) => {
+    if (rule.targetId === fromTargetId) {
+      return { ...rule, weight: rule.weight - delta };
+    }
+    if (rule.targetId === toTargetId) {
+      return { ...rule, weight: rule.weight + delta };
+    }
+    return rule;
+  });
+}
 
 function scaleNonCrevasseWeights(
   mw: StageMacroFeatureWeights,
@@ -150,6 +191,8 @@ interface ChapterStageEntry {
   readonly shortName: string;
   readonly subtitle: string;
   readonly terrain: Partial<StageTerrainProfile>;
+  readonly layout?: Partial<StageLayoutConfig>;
+  readonly terrainFeatures?: Partial<StageTerrainFeaturesSpec>;
   readonly forkTargets: readonly string[];
   readonly crevassePolicy?: 'none' | 'guaranteed';
 }
@@ -158,21 +201,27 @@ function defineChapterStages(
   theme: ChapterThemeDef,
   entries: readonly ChapterStageEntry[],
 ): readonly StageDef[] {
-  return entries.map((entry) =>
-    deriveStage(entry.baseStage, {
+  return entries.map((entry) => {
+    const crevasseOverride =
+      entry.crevassePolicy === 'guaranteed'
+        ? withGuaranteedCrevasse()
+        : withoutCrevasses(entry.baseStage);
+    const terrainFeatures =
+      crevasseOverride && entry.terrainFeatures
+        ? { ...crevasseOverride, ...entry.terrainFeatures }
+        : (entry.terrainFeatures ?? crevasseOverride);
+    return deriveStage(entry.baseStage, {
       id: entry.id,
       name: entry.name,
       shortName: entry.shortName,
       subtitle: entry.subtitle,
       chapterTheme: theme,
       terrain: entry.terrain,
-      terrainFeatures:
-        entry.crevassePolicy === 'guaranteed'
-          ? withGuaranteedCrevasse()
-          : withoutCrevasses(entry.baseStage),
+      ...(entry.layout ? { layout: entry.layout } : {}),
+      terrainFeatures,
       forkTargets: entry.forkTargets,
-    }),
-  );
+    });
+  });
 }
 
 // Chapter 1: Morning Meadow (open green-pine & shrub rolling hills)
@@ -183,7 +232,13 @@ const CH01_STAGES = defineChapterStages(OFF_PISTE_THEME_MORNING_MEADOW, [
     name: 'Morning Meadow Bowl',
     shortName: 'Meadow Bowl',
     subtitle: 'Open green-pine meadow bowl with gentle rolling hills',
-    terrain: { halfWidth: WIDTH_EXTRA_WIDE },
+    terrain: { halfWidth: WIDTH_EXTRA_WIDE, icePatchChance: 0 },
+    layout: {
+      obstacles: withoutObstacle(STAGE_POWDER_BOWL, 'boulder_large'),
+      presents: withPresentWeightShift(STAGE_POWDER_BOWL, 'gift_common', 'gift_deluxe', 0.012),
+      ramps: withoutRampTier(STAGE_POWDER_BOWL, 'steep'),
+    },
+    terrainFeatures: { macroFeatureWeights: MACRO_NONE_ONLY },
     forkTargets: ['meadow-cruiser', 'meadow-bowl'],
   },
   {
@@ -192,7 +247,13 @@ const CH01_STAGES = defineChapterStages(OFF_PISTE_THEME_MORNING_MEADOW, [
     name: 'Morning Meadow Run',
     shortName: 'Meadow Run',
     subtitle: 'Wide sunlit cruiser framed by rolling meadow hills',
-    terrain: { halfWidth: WIDTH_WIDE },
+    terrain: { halfWidth: WIDTH_WIDE, icePatchChance: 0 },
+    layout: {
+      obstacles: withoutObstacle(STAGE_SUNNY_BLUE, 'boulder_large'),
+      presents: withPresentWeightShift(STAGE_SUNNY_BLUE, 'gift_common', 'gift_deluxe', 0.012),
+      ramps: withoutRampTier(STAGE_SUNNY_BLUE, 'steep'),
+    },
+    terrainFeatures: { macroFeatureWeights: MACRO_NONE_ONLY },
     forkTargets: ['meadow-bowl', 'meadow-cruiser'],
   },
 ]);
@@ -205,7 +266,9 @@ const CH02_STAGES = defineChapterStages(OFF_PISTE_THEME_PINECREST_CATHEDRAL, [
     name: 'Pinecrest Glade',
     shortName: 'Pine Glade',
     subtitle: 'Dense mixed-pine powder glade tucked inside a timbered valley',
-    terrain: { halfWidth: WIDTH_WIDE },
+    terrain: { halfWidth: WIDTH_WIDE, icePatchChance: 0 },
+    layout: { ramps: withoutRampTier(STAGE_POWDER_BOWL, 'steep') },
+    terrainFeatures: { sideSpurThemeWeights: SPUR_POWDER_GULLY_ONLY },
     forkTargets: ['pinecrest-trail', 'pinecrest-glade'],
   },
   {
@@ -214,7 +277,9 @@ const CH02_STAGES = defineChapterStages(OFF_PISTE_THEME_PINECREST_CATHEDRAL, [
     name: 'Pinecrest Run',
     shortName: 'Pinecrest Run',
     subtitle: 'Narrow blue trail carved through a dense pine cathedral',
-    terrain: { halfWidth: WIDTH_NARROW, narrowPinch: PINCH_TIGHT },
+    terrain: { halfWidth: WIDTH_NARROW, narrowPinch: PINCH_TIGHT, icePatchChance: 0 },
+    layout: { ramps: withoutRampTier(STAGE_SUNNY_BLUE, 'steep') },
+    terrainFeatures: { sideSpurThemeWeights: SPUR_POWDER_GULLY_ONLY },
     forkTargets: ['pinecrest-glade', 'pinecrest-trail'],
   },
 ]);
@@ -230,8 +295,9 @@ const CH03_STAGES = defineChapterStages(OFF_PISTE_THEME_SUNLIT_TERRACES, [
     terrain: {
       halfWidth: WIDTH_NARROW_GENTLE,
       narrowPinch: PINCH_TIGHT,
-      tightTurns: TIGHT_TURNS_PLAYFUL,
     },
+    layout: { ramps: withoutRampTier(STAGE_POWDER_BOWL, 'steep') },
+    terrainFeatures: { sideSpurThemeWeights: SPUR_POWDER_GULLY_ONLY },
     forkTargets: ['sunlit-valley', 'sunlit-cut'],
   },
   {
@@ -245,6 +311,8 @@ const CH03_STAGES = defineChapterStages(OFF_PISTE_THEME_SUNLIT_TERRACES, [
       narrowPinch: PINCH_MODERATE,
       tightTurns: TIGHT_TURNS_CRISP,
     },
+    layout: { ramps: withoutRampTier(STAGE_SUNNY_BLUE, 'steep') },
+    terrainFeatures: { sideSpurThemeWeights: SPUR_POWDER_GULLY_ONLY },
     forkTargets: ['sunlit-basin', 'sunlit-cut'],
   },
   {
@@ -254,6 +322,8 @@ const CH03_STAGES = defineChapterStages(OFF_PISTE_THEME_SUNLIT_TERRACES, [
     shortName: 'Terrace Cut',
     subtitle: 'Brisk stepped-cliff chute cutting across the open valley',
     terrain: { halfWidth: WIDTH_NARROW_TIGHT, tightTurns: TIGHT_TURNS_CRISP },
+    layout: { ramps: withoutRampTier(STAGE_GRANITE_GORGE, 'steep') },
+    terrainFeatures: { sideSpurThemeWeights: SPUR_POWDER_GULLY_ONLY },
     forkTargets: ['sunlit-basin', 'sunlit-valley'],
   },
 ]);
@@ -351,6 +421,7 @@ const CH06_STAGES = defineChapterStages(OFF_PISTE_THEME_BOULDER_GORGE, [
     shortName: 'Gorge Crevasse',
     subtitle: 'Steep icy canyon slot riven by deep glacial crevasses',
     terrain: { halfWidth: WIDTH_NARROW, tightTurns: TIGHT_TURNS_CANYON },
+    terrainFeatures: { crevasseCrossing: 'bridgeOnly' },
     crevassePolicy: 'guaranteed',
     forkTargets: ['gorge-runout', 'gorge-descent'],
   },
