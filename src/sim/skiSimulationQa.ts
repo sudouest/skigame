@@ -76,6 +76,7 @@ export interface SkiSimulationQaState extends DaylightClockState {
   skierState: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
   wipeoutTimerSec: number;
   invulnerableTimerSec: number;
+  wipeoutInvulnerable: boolean;
   score: number;
   activeStageId: string;
   deliveredTotal: number;
@@ -229,6 +230,7 @@ export function triggerImpactForQA(host: SkiSimulationQaHost, kind: 'stumble' | 
   host.setAwaitingStartPushOff(false);
   host.state.skierState = 'skiing';
   host.state.invulnerableTimerSec = 0;
+  host.state.wipeoutInvulnerable = false;
   if (kind === 'stumble') {
     host.collisionSystem.triggerImpact('qa_stumble', 'stumble', 1, 0.72, 'local');
   } else {
@@ -402,6 +404,7 @@ function applySkierPlacementAndReset(
   state.skierState = 'skiing';
   state.wipeoutTimerSec = 0;
   state.invulnerableTimerSec = 0;
+  state.wipeoutInvulnerable = false;
   state.speedBoostRemainingSec = 0;
   state.speedBoostIntensity = 0;
   host.airliftController.resetAll();

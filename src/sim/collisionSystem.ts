@@ -66,6 +66,7 @@ export interface CollisionSimState {
   wipeoutTimerSec: number;
   wipeoutDurationSec: number;
   invulnerableTimerSec: number;
+  wipeoutInvulnerable: boolean;
   score: number;
   goldenGlowRemainingSec: number;
   activeGoldenGlowMultiplier: number;
@@ -650,6 +651,7 @@ export class CollisionSystem {
 
     if (effect === 'stumble') {
       this.state.invulnerableTimerSec = this.gameplayTuning.recoveryAndRescue.stumbleInvulnerableSec;
+      this.state.wipeoutInvulnerable = false;
       this.evWipeout.hazardId = hazardId;
       this.evWipeout.effect = 'stumble';
       this.evWipeout.presentsDropped = dropCount;
@@ -844,15 +846,17 @@ export class CollisionSystem {
       );
     }
     if (hitStructIdx >= 0) {
-      const defId = structures.defIds[hitStructIdx] || 'building';
-      const effect = structures.lethalFlags[hitStructIdx] !== 0 ? 'wipeout' : 'stumble';
-      const rawDropped = structures.presentsDropped[hitStructIdx];
-      const dropped: number | 'all' =
-        rawDropped === undefined || rawDropped === STRUCTURE_DROPS_ALL ? 'all' : rawDropped;
-      const retain = structures.speedRetention[hitStructIdx] ?? 0;
-      const recoveryMode: WipeoutRecoveryMode =
-        structures.recoveryModes[hitStructIdx] === STRUCTURE_RECOVERY_LOCAL ? 'local' : 'safeX';
-      this.triggerImpact(defId, effect, dropped, retain, recoveryMode);
+      if (!(this.state.wipeoutInvulnerable && this.state.invulnerableTimerSec > 0)) {
+        const defId = structures.defIds[hitStructIdx] || 'building';
+        const effect = structures.lethalFlags[hitStructIdx] !== 0 ? 'wipeout' : 'stumble';
+        const rawDropped = structures.presentsDropped[hitStructIdx];
+        const dropped: number | 'all' =
+          rawDropped === undefined || rawDropped === STRUCTURE_DROPS_ALL ? 'all' : rawDropped;
+        const retain = structures.speedRetention[hitStructIdx] ?? 0;
+        const recoveryMode: WipeoutRecoveryMode =
+          structures.recoveryModes[hitStructIdx] === STRUCTURE_RECOVERY_LOCAL ? 'local' : 'safeX';
+        this.triggerImpact(defId, effect, dropped, retain, recoveryMode);
+      }
       return true;
     }
     return false;

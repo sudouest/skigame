@@ -294,6 +294,7 @@ describe('Clipmap Streaming Soak Tests', () => {
         let frames = 0;
         let missingFrames = 0;
         let l0ActiveFrames = 0;
+        let groundedFrames = 0;
         let maxSkierErrM = 0;
         let maxPresentErrM = 0;
         let maxLandmarkErrM = 0;
@@ -350,9 +351,12 @@ describe('Clipmap Streaming Soak Tests', () => {
             missingFrames++;
           } else {
             if (skierSample.lod === 0) l0ActiveFrames++;
-            const trueY = st.mountainField.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
-            const err = Math.abs(skierSample.y - trueY);
-            if (err > maxSkierErrM) maxSkierErrM = err;
+            if (st.currSkier.grounded) {
+              groundedFrames++;
+              const trueY = st.mountainField.evaluateHeight(st.currSkier.posX, st.currSkier.posZ);
+              const err = Math.abs(skierSample.y - trueY);
+              if (err > maxSkierErrM) maxSkierErrM = err;
+            }
           }
 
           // Spot-check nearby presents and landmarks within 45 m (L0/L1 playable corridor)
@@ -401,6 +405,7 @@ describe('Clipmap Streaming Soak Tests', () => {
           l0ActiveFrames / Math.max(1, frames),
           `${sc.label}: >= ${Math.round(minL0Coverage * 100)}% L0 coverage`,
         ).toBeGreaterThanOrEqual(minL0Coverage);
+        expect(groundedFrames, `${sc.label}: checked grounded frames`).toBeGreaterThan(100);
         expect(maxSkierErrM, `${sc.label}: skier parity <= 0.15m`).toBeLessThanOrEqual(0.15);
         const maxPresentErrAllowed = sc.simStepsPerFrame > 1 ? 0.45 : 0.25;
         expect(

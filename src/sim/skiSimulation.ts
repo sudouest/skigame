@@ -173,6 +173,7 @@ interface MutableSimState {
   wipeoutDurationSec: number;
   invulnerableTimerSec: number;
   invulnerableDurationSec: number;
+  wipeoutInvulnerable: boolean;
   readonly airlift: MutableAirliftState;
 
   readonly prevCamera: CameraPose;
@@ -502,6 +503,7 @@ export class SkiSimulation {
       wipeoutDurationSec: this.skierDef.stats.wipeoutRecoverySec,
       invulnerableTimerSec: 0,
       invulnerableDurationSec: this.skierDef.stats.invulnerableSec,
+      wipeoutInvulnerable: false,
       airlift: { ...createInactiveAirliftState() },
 
       prevCamera: this.cameraRig.getReadonlyPrev(),
@@ -832,6 +834,7 @@ export class SkiSimulation {
     this.state.skierState = 'skiing';
     this.state.wipeoutTimerSec = 0;
     this.state.invulnerableTimerSec = 0;
+    this.state.wipeoutInvulnerable = false;
     this.setSkier(cp.skierId);
     this.state.score = cp.score;
     this.state.deliveredTotal = cp.deliveredTotal;
@@ -1330,6 +1333,9 @@ export class SkiSimulation {
 
     if (this.state.invulnerableTimerSec > 0) {
       this.state.invulnerableTimerSec = Math.max(0, this.state.invulnerableTimerSec - dt);
+      if (this.state.invulnerableTimerSec <= 0) {
+        this.state.wipeoutInvulnerable = false;
+      }
     }
     if (this.state.goldenGlowRemainingSec > 0) {
       this.state.goldenGlowRemainingSec = Math.max(0, this.state.goldenGlowRemainingSec - dt);
@@ -1827,6 +1833,7 @@ export class SkiSimulation {
     this.levelTransition.resetGoalSegmentLatch();
     this.state.wipeoutTimerSec = 0;
     this.state.invulnerableTimerSec = 0;
+    this.state.wipeoutInvulnerable = false;
     this.state.score = params.carriedTotals ? params.carriedTotals.score : 0;
     this.state.goldenGlowRemainingSec = 0;
     this.state.goldenGlowDurationSec = this.gameplayTuning.goldenGlow.durationSec;

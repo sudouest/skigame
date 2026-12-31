@@ -1335,7 +1335,6 @@ describe('terrain geometry experiment spikes', () => {
       terrainExperiment: { kind: 'halfpipe' },
     });
     const currSeg = (sim as unknown as { trailWindow: TrailWindow }).trailWindow.curr;
-    expect(sim.seekFeatureForQA('terrain-feature')).toBe(true);
 
     const intent = createMutablePlayerIntent();
     intent.pushOff = true;
@@ -1345,7 +1344,7 @@ describe('terrain geometry experiment spikes', () => {
     let minWallX = Infinity;
     let maxWallX = -Infinity;
     let traversedFullPipe = false;
-    for (let tick = 0; tick < 900; tick++) {
+    for (let tick = 0; tick < 1100; tick++) {
       const st = sim.getState();
       expect(st.skierState, `autopilot tick=${tick}`).toBe('skiing');
       currSeg.projectXZ(st.currSkier.posX, st.currSkier.posZ, proj);

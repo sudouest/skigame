@@ -65,6 +65,7 @@ export interface AirliftSimState {
   wipeoutDurationSec: number;
   invulnerableTimerSec: number;
   invulnerableDurationSec: number;
+  wipeoutInvulnerable: boolean;
   readonly airlift: MutableAirliftState;
 }
 
@@ -815,6 +816,7 @@ export class AirliftController {
     this.state.wipeoutTimerSec = 0;
     this.state.invulnerableDurationSec = this.skierDef.stats.invulnerableSec;
     this.state.invulnerableTimerSec = this.state.invulnerableDurationSec;
+    this.state.wipeoutInvulnerable = true;
 
     // Transition helicopter into graceful banked climb-out while player is free to ski
     this.phaseTimerSec = 0;
@@ -1222,6 +1224,7 @@ export class AirliftController {
     this.state.wipeoutTimerSec = 0;
     this.state.invulnerableDurationSec = this.skierDef.stats.invulnerableSec;
     this.state.invulnerableTimerSec = this.state.invulnerableDurationSec;
+    this.state.wipeoutInvulnerable = true;
 
     const jumpDist = Math.hypot(curr.posX - oldX, curr.posY - oldY, curr.posZ - oldZ);
     if (jumpDist > 18) {
