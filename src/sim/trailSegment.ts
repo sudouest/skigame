@@ -850,6 +850,10 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.spine.projectXZ(wx, wz, out);
   }
 
+  projectXZHinted(wx: number, wz: number, hintS: number, out: SpineProjectionOut): void {
+    this.spine.projectXZHinted(wx, wz, hintS, out);
+  }
+
   projectEdgeRangeXZ(
     wx: number,
     wz: number,

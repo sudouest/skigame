@@ -271,23 +271,36 @@ export class TerrainStripEvaluator {
       );
       const sphereSkipSq = sphereSkipM * sphereSkipM;
       const latSlopeFactor = Math.max(1.18, 1.03 + (sp.maxHalfWidthSlope ?? 0.15));
+      const useHint = stepM <= 2.0 && sp.projectXZHinted !== undefined;
+      let prevHintS = NaN;
 
       for (let t = t0; t <= t1; t++) {
         const wx = isRow ? baseWx + t * stepM : baseWx;
         const wz = isRow ? baseWz : baseWz + t * stepM;
-        sp.projectXZ(wx, wz, proj);
+        if (useHint && Number.isFinite(prevHintS)) {
+          sp.projectXZHinted!(wx, wz, prevHintS, proj);
+        } else {
+          sp.projectXZ(wx, wz, proj);
+        }
+        prevHintS = proj.s;
 
         const dSq = proj.distSq;
         if (dSq > sphereSkipSq) {
           const skipSteps = Math.floor((Math.sqrt(dSq) - sphereSkipM) * invStep);
-          if (skipSteps > 0) t += skipSteps;
+          if (skipSteps > 0) {
+            t += skipSteps;
+            prevHintS = NaN;
+          }
           continue;
         }
 
         const absLongExt = Math.abs(proj.longExt);
         if (absLongExt >= _PISTE_LONG_HANDOFF_M + 1.0) {
           const skipLong = Math.floor((absLongExt - (_PISTE_LONG_HANDOFF_M + 1.5)) * invStep);
-          if (skipLong > 0) t += skipLong;
+          if (skipLong > 0) {
+            t += skipLong;
+            prevHintS = NaN;
+          }
           continue;
         }
 
@@ -295,7 +308,10 @@ export class TerrainStripEvaluator {
         const maxSupportX = proj.halfWidth + blendW + 1.0;
         if (absSignedX >= maxSupportX) {
           const skipLat = Math.floor((absSignedX - maxSupportX - 1.0) / (latSlopeFactor * stepM));
-          if (skipLat > 0) t += skipLat;
+          if (skipLat > 0) {
+            t += skipLat;
+            prevHintS = NaN;
+          }
           continue;
         }
 

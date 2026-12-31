@@ -306,6 +306,7 @@ export interface SpineView {
 
   sampleSpineFrame(s: number, out: SpineFrameOut): void;
   projectXZ(wx: number, wz: number, out: SpineProjectionOut): void;
+  projectXZHinted?(wx: number, wz: number, hintS: number, out: SpineProjectionOut): void;
   evaluatePisteHeight(s: number, x: number, out: PisteHeightOut): void;
   evaluatePisteSurface(s: number, x: number): PisteSurfaceType;
   evaluatePisteSurfaceWithWidths?(

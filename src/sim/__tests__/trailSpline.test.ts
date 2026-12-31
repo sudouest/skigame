@@ -6,6 +6,7 @@ import {
   createPisteHeightOut,
   createRibbonPointOut,
   createSpineFrameOut,
+  createSpineProjectionOut,
   createSurfaceSample,
 } from '../contracts';
 import { PacingDirector } from '../layoutEngine';
@@ -367,5 +368,72 @@ describe('TrailSegment & TrailWindow invariants', () => {
       if (kinkDeg > maxKnotKinkDeg) maxKnotKinkDeg = kinkDeg;
     }
     expect(maxKnotKinkDeg).toBeLessThan(0.02);
+  });
+
+  it('matches cold projectXZ across 0.5m coherent rows, seam extensions, and invalid/stale hints', () => {
+    const seg = new TrailSegment({
+      id: 109,
+      slot: 'curr',
+      stage: getStageDef('icy-black')!,
+      seed: 909,
+      length: 140,
+      startPosX: 0,
+      startPosY: 0,
+      startPosZ: 0,
+      startYawRad: 0.15,
+      startPitchRad: -0.22,
+      startHalfWidth: 14,
+      endHalfWidth: 14,
+      prevSegmentId: null,
+      hasFork: false,
+      leftStageId: 'icy-black',
+      rightStageId: 'icy-black',
+      isForkChild: false,
+      forkSide: 'none',
+      seamWorldX: 0,
+      seamWorldY: 0,
+      seamWorldZ: 0,
+      seamYawRad: 0.15,
+    });
+
+    const frame = createSpineFrameOut();
+    const ref = createSpineProjectionOut();
+    const hinted = createSpineProjectionOut();
+
+    // Sample interior, shoulders, and clamped seam extensions (longExt < 0 at s=0, > 0 at s=length)
+    for (const baseS of [-3, 0, 22, 68, 118, 140, 143]) {
+      const clampedS = Math.max(0, Math.min(seg.length, baseS));
+      seg.sampleSpineFrame(clampedS, frame);
+      const extShift = baseS - clampedS;
+      const anchorX = frame.posX + frame.forwardX * extShift;
+      const anchorZ = frame.posZ + frame.forwardZ * extShift;
+      let prevS = NaN;
+      for (let lat = -18; lat <= 18; lat += 0.5) {
+        const wx = anchorX + frame.rightX * lat;
+        const wz = anchorZ + frame.rightZ * lat;
+        seg.projectXZ(wx, wz, ref);
+        if (Number.isFinite(prevS)) {
+          seg.projectXZHinted(wx, wz, prevS, hinted);
+          expect(Math.abs(hinted.s - ref.s)).toBeLessThan(1e-9);
+          expect(Math.abs(hinted.signedX - ref.signedX)).toBeLessThan(1e-9);
+          expect(Math.abs(hinted.longExt - ref.longExt)).toBeLessThan(1e-9);
+          expect(Math.abs(hinted.spineY - ref.spineY)).toBeLessThan(1e-9);
+        }
+        prevS = ref.s;
+      }
+    }
+
+    // Verify stale, far, NaN, and out-of-range hints fall back cleanly to cold projectXZ
+    seg.sampleSpineFrame(65, frame);
+    const tx = frame.posX + frame.rightX * 4.5;
+    const tz = frame.posZ + frame.rightZ * 4.5;
+    seg.projectXZ(tx, tz, ref);
+    for (const badHint of [seg.length, 0, Number.NaN, -5, seg.length + 5]) {
+      seg.projectXZHinted(tx, tz, badHint, hinted);
+      expect(Math.abs(hinted.s - ref.s)).toBeLessThan(1e-5);
+      expect(Math.abs(hinted.signedX - ref.signedX)).toBeLessThan(1e-5);
+      expect(Math.abs(hinted.longExt - ref.longExt)).toBeLessThan(1e-5);
+      expect(Math.abs(hinted.spineY - ref.spineY)).toBeLessThan(1e-5);
+    }
   });
 });

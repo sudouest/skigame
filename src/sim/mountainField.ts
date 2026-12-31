@@ -129,6 +129,15 @@ export class MountainField implements TerrainFieldView {
   private lastGridCrevasseIceWeight = 0;
   private readonly boundsScratch = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
   private interiorSinglePisteSpine: SpineView | null = null;
+  private static readonly PISTE_HINT_CAP = 16;
+  private lastPisteHintWx = NaN;
+  private lastPisteHintWz = NaN;
+  private lastPisteHintOx = NaN;
+  private lastPisteHintOz = NaN;
+  private lastPisteHintRev = -1;
+  private pisteHintCount = 0;
+  private readonly pisteHintSpineIds = new Int32Array(MountainField.PISTE_HINT_CAP);
+  private readonly pisteHintS = new Float64Array(MountainField.PISTE_HINT_CAP);
 
   private readonly pistePassOut = {
     isFullPiste: false,
@@ -502,6 +511,20 @@ export class MountainField implements TerrainFieldView {
 
     const proj = this.projScratch;
     const blendW = 14.5;
+    const rev = this._fieldRevision;
+    const ox = this.originOffsetX;
+    const oz = this.originOffsetZ;
+    const hdx = wx - this.lastPisteHintWx;
+    const hdz = wz - this.lastPisteHintWz;
+    const canUseHints =
+      rev === this.lastPisteHintRev &&
+      ox === this.lastPisteHintOx &&
+      oz === this.lastPisteHintOz &&
+      this.pisteHintCount > 0 &&
+      hdx * hdx + hdz * hdz <= 4.0;
+    if (!canUseHints) {
+      this.pisteHintCount = 0;
+    }
 
     for (let i = 0; i < spines.length; i++) {
       const sp = spines[i]!;
@@ -514,7 +537,25 @@ export class MountainField implements TerrainFieldView {
         continue;
       }
 
-      sp.projectXZ(wx, wz, proj);
+      let hitIdx = -1;
+      for (let h = 0; h < this.pisteHintCount; h++) {
+        if (this.pisteHintSpineIds[h] === sp.id) {
+          hitIdx = h;
+          break;
+        }
+      }
+      if (hitIdx >= 0 && sp.projectXZHinted) {
+        sp.projectXZHinted(wx, wz, this.pisteHintS[hitIdx]!, proj);
+      } else {
+        sp.projectXZ(wx, wz, proj);
+      }
+      if (hitIdx >= 0) {
+        this.pisteHintS[hitIdx] = proj.s;
+      } else if (this.pisteHintCount < MountainField.PISTE_HINT_CAP) {
+        this.pisteHintSpineIds[this.pisteHintCount] = sp.id;
+        this.pisteHintS[this.pisteHintCount] = proj.s;
+        this.pisteHintCount++;
+      }
       if (trackBestProj && proj.distSq < bestProjDistSq) {
         bestProjDistSq = proj.distSq;
         bestProjSpine = sp;
@@ -632,6 +673,11 @@ export class MountainField implements TerrainFieldView {
     p1.pisteNearCount = pisteNearCount;
     p1.bestProjSpine = bestProjSpine;
     p1.bestProjDistSq = bestProjDistSq;
+    this.lastPisteHintWx = wx;
+    this.lastPisteHintWz = wz;
+    this.lastPisteHintOx = ox;
+    this.lastPisteHintOz = oz;
+    this.lastPisteHintRev = rev;
   }
 
   private applyCrevassePass(

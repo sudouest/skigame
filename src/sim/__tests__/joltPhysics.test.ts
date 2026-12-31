@@ -2350,4 +2350,187 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       solverDiag.dispose();
     }
   });
+
+  it('prefetches into a rebase-invariant toroidal height cache and respects dirtyRects invalidation', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const pools = new EntityPools();
+    let evalCount = 0;
+    let elevationBias = 0;
+    let fieldRevision = 1;
+    let originOffsetX = 0;
+    let originOffsetY = 0;
+    let originOffsetZ = 0;
+    const dirtyRects: TerrainDirtyRect[] = [];
+
+    const heightFn = (wx: number, wz: number) => {
+      const absX = wx + originOffsetX;
+      const absZ = wz + originOffsetZ;
+      return (
+        elevationBias +
+        0.15 * absZ +
+        0.4 * Math.sin(absX * 0.25) * Math.cos(absZ * 0.2) -
+        originOffsetY
+      );
+    };
+
+    const terrain: TerrainFieldView = {
+      worldSeed: 7,
+      get originOffsetX() { return originOffsetX; },
+      get originOffsetY() { return originOffsetY; },
+      get originOffsetZ() { return originOffsetZ; },
+      get fieldRevision() { return fieldRevision; },
+      get dirtyRects() { return dirtyRects; },
+      stageIdTable: ['sunny-blue'],
+      collectSpinesInBounds() {},
+      evaluateHeight(wx, wz) {
+        evalCount++;
+        return heightFn(wx, wz);
+      },
+      evaluateColumn(_wx, _wz, out) { return out; },
+      evaluate(_wx, _wz, out) { return out; },
+      evaluateSample(_wx, _wz, out) { return out; },
+      sampleColumnGrid() {},
+      ackDirtyRects() { dirtyRects.length = 0; },
+    };
+
+    const solver = new JoltContactSolver(runtime, { skierRadius: 0.55, skierHeight: 1.7 });
+    const patchOut = createHeightPatchNormalOut();
+
+    try {
+      // Initial sync populates [16..48] (33x33 = 1089 cells)
+      solver.syncWorld(0, heightFn(0, 0), 0, FIXED_DT, terrain, pools, true);
+      expect(evalCount).toBe(1089);
+
+      // Advance smoothly in 0.5m steps from z=0 through recenter (>5.5m)
+      let recenterTickEvals = -1;
+      for (let step = 1; step <= 14; step++) {
+        const z = -step * 0.5;
+        const y = heightFn(0, z);
+        const before = evalCount;
+        solver.syncWorld(0, y, z, FIXED_DT, terrain, pools);
+        const delta = evalCount - before;
+        // On the recenter tick (step 12, z=-6.0), prefetch already cached the next strip
+        if (step === 12) recenterTickEvals = delta;
+      }
+      expect(recenterTickEvals).toBeGreaterThanOrEqual(0);
+      expect(recenterTickEvals).toBeLessThan(120);
+
+      // Verify exact height parity on exact 0.5m lattice vertices (.25/.75) inside the recentered patch
+      for (const x of [-3.75, -1.75, 0.25, 2.25]) {
+        for (const z of [-9.75, -7.75, -5.75, -3.75]) {
+          solver.samplePatchNormal(x, z, patchOut);
+          expect(patchOut.valid).toBe(true);
+          expect(Math.abs(patchOut.heightY - heightFn(x, z))).toBeLessThan(1e-5);
+        }
+      }
+
+      // Apply 128m floating-origin rebase: cache stays valid with zero drift
+      const dx = 128;
+      const dy = -40;
+      const dz = -128;
+      originOffsetX += dx;
+      originOffsetY += dy;
+      originOffsetZ += dz;
+      solver.shiftOrigin(dx, dy, dz);
+      for (let step = 15; step <= 26; step++) {
+        const x = -dx;
+        const z = -step * 0.5 - dz;
+        solver.syncWorld(x, heightFn(x, z), z, FIXED_DT, terrain, pools);
+      }
+      const checkX = -dx + 0.25;
+      const checkZ = -11.75 - dz;
+      solver.samplePatchNormal(checkX, checkZ, patchOut);
+      expect(patchOut.valid).toBe(true);
+      expect(Math.abs(patchOut.heightY - heightFn(checkX, checkZ))).toBeLessThan(1e-5);
+
+      // Distant dirtyRect (250..280m away from patch center in abs coords) preserves prefetched heights
+      const patchAbsZ = -12;
+      elevationBias = 5.0;
+      dirtyRects.push({ minAbsX: 250, maxAbsX: 280, minAbsZ: 250, maxAbsZ: 280 });
+      fieldRevision = 2;
+      solver.syncWorld(-dx, heightFn(-dx, -12 - dz), -12 - dz, FIXED_DT, terrain, pools);
+      solver.samplePatchNormal(checkX, checkZ, patchOut);
+      // Old cached/active elevation (~height without +5 bias) must still be served
+      expect(patchOut.heightY).toBeLessThan(heightFn(checkX, checkZ) - 4.0);
+      terrain.ackDirtyRects();
+
+      // Overlapping dirtyRect around predicted next patch (±20m) invalidates prefetched cache
+      dirtyRects.push({
+        minAbsX: -20,
+        maxAbsX: 20,
+        minAbsZ: patchAbsZ - 20,
+        maxAbsZ: patchAbsZ + 20,
+      });
+      fieldRevision = 3;
+      const beforeOverlap = evalCount;
+      solver.syncWorld(-dx, heightFn(-dx, -12 - dz), -12 - dz, FIXED_DT, terrain, pools);
+      // Overlapping invalidation forces full re-evaluation of the active patch
+      expect(evalCount - beforeOverlap).toBe(1089);
+      solver.samplePatchNormal(checkX, checkZ, patchOut);
+      expect(Math.abs(patchOut.heightY - heightFn(checkX, checkZ))).toBeLessThan(1e-5);
+    } finally {
+      solver.dispose();
+    }
+  });
+
+  it('rejects uphill normal smearing across a steep 55 deg concave wall meeting a gentle 14 deg rim', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const skierDef = getSkierDef('skier_fox')!;
+    const rimSlope = Math.tan(degToRad(14));
+    const wallSlope = Math.tan(degToRad(55));
+    // For z > -6: steep 55 deg downhill ramp dropping into z = -6; for z <= -6: gentle 14 deg exit rim
+    const harness = createAnalyticHarness({
+      heightAt: (_x, z) => (z > -6 ? (z + 6) * wallSlope : (z + 6) * rimSlope),
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    const pools = new EntityPools();
+    const solver = new JoltContactSolver(runtime, { skierRadius: 0.55, skierHeight: 1.7 });
+    const physics = new SkiPhysics();
+    const pose = createMutableSkierPose();
+    const surface = createSurfaceSample();
+    const intent = createMutablePlayerIntent();
+    const outcome = createPhysicsStepOutcome();
+    const ctx: PhysicsStepContext = {
+      skierDef,
+      surfaceQuery: harness.surfaceQuery,
+      terrain: harness.terrain,
+      pools,
+      contactSolver: solver,
+      surface,
+      ramps: pools.ramps,
+      skiTracks: pools.skiTracks,
+      invulnerable: false,
+    };
+
+    try {
+      // Seed contact on the gentle 14 deg rim right past the 55 deg concave crease
+      const startZ = -6.3;
+      const startY = harness.terrain.evaluateHeight(0, startZ);
+      pose.posX = 0;
+      pose.posZ = startZ;
+      pose.posY = startY + 0.06;
+      pose.velX = 0;
+      pose.velY = -20 * Math.sin(degToRad(14));
+      pose.velZ = -20 * Math.cos(degToRad(14));
+      pose.headingRad = 0;
+      pose.grounded = true;
+      pose.contactWeight = 1;
+
+      const smoothCheck = createHeightPatchNormalOut();
+      solver.syncWorld(0, startY, startZ, FIXED_DT, harness.terrain, pools, true);
+      solver.samplePatchSmoothNormal(0, startZ, Math.cos(degToRad(70)), smoothCheck);
+
+      // Even if samplePatchSmoothNormal returns a steep smeared normal under high snowWallMaxSlopeDeg,
+      // SkiPhysics must reject it and never launch upward off the gentle 14 deg exit rim.
+      let maxVelY = -Infinity;
+      for (let t = 0; t < 6; t++) {
+        physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+        if (pose.velY > maxVelY) maxVelY = pose.velY;
+      }
+      expect(maxVelY).toBeLessThan(0.5);
+    } finally {
+      solver.dispose();
+    }
+  });
 });

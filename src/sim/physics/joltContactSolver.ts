@@ -53,6 +53,11 @@ const SUBRECT_START = INNER_PATCH_MIN - 2; // 14 (even -> matches mBlockSize = 2
 const SUBRECT_COUNT = INNER_PATCH_MAX - INNER_PATCH_MIN + 4; // 36 (covers [14..49], even, 1296 floats vs 4096 = 3.16x faster!)
 // 2D gradient magnitude threshold on fine 0.5m grid for steep-slope listener activation (> 40 deg at ANY angle)
 const STEEP_GRAD_SQ_05M = 0.176; // (0.5 * tan(40 deg))^2
+const HEIGHT_CACHE_DIM = 64;
+const HEIGHT_CACHE_MASK = HEIGHT_CACHE_DIM - 1;
+const HEIGHT_CACHE_SIZE = HEIGHT_CACHE_DIM * HEIGHT_CACHE_DIM;
+const PREFETCH_START_DIST_M = 2.0;
+const PREFETCH_BUDGET_CELLS = 96;
 const MIN_WALL_IMPACT_SPEED_MPS = 0.25;
 const MIN_DYNAMIC_SLOPE_RAD = degToRad(30);
 const MAX_DYNAMIC_SLOPE_RAD = degToRad(74);
@@ -128,13 +133,15 @@ export class JoltContactSolver implements WorldContactSolver {
   private readonly heightsMemRef: JoltNS.FloatMemRef;
   private patchHeights = new Float32Array(HF_SAMPLES * HF_SAMPLES);
   private patchHeightsScratch = new Float32Array(HF_SAMPLES * HF_SAMPLES);
+  private readonly heightCacheAbsY = new Float64Array(HEIGHT_CACHE_SIZE);
+  private readonly heightCacheKeyX = new Int32Array(HEIGHT_CACHE_SIZE).fill(0x7fffffff);
+  private readonly heightCacheKeyZ = new Int32Array(HEIGHT_CACHE_SIZE).fill(0x7fffffff);
+  private readonly heightCacheRev = new Int32Array(HEIGHT_CACHE_SIZE).fill(-1);
+  private heightCacheEpoch = 1;
   private readonly spinesScratch: SpineView[] = [];
   private patchInitialized = false;
   private patchCenterAbsX = 0;
-  private patchCenterAbsY = 0;
   private patchCenterAbsZ = 0;
-  private patchOriginAbsX = 0;
-  private patchOriginAbsZ = 0;
   private patchCenterX = 0;
   private patchCenterY = 0;
   private patchCenterZ = 0;
@@ -545,22 +552,35 @@ export class JoltContactSolver implements WorldContactSolver {
 
     // Scan all dirtyRects from 0 whenever fieldRevision changes (rects is small & ackDirtyRects() clears it)
     let dirtyOverlapsPatch = false;
+    let dirtyOverlapsCache = false;
     if (this.patchInitialized && terrain.fieldRevision !== this.lastFieldRevision) {
       const rects = terrain.dirtyRects;
       if (rects.length === 0) {
         dirtyOverlapsPatch = true;
+        dirtyOverlapsCache = true;
       } else {
         const minX = this.patchCenterAbsX - HF_HALF_SPAN_M - PATCH_SNAP_M;
         const maxX = this.patchCenterAbsX + HF_HALF_SPAN_M + PATCH_SNAP_M;
         const minZ = this.patchCenterAbsZ - HF_HALF_SPAN_M - PATCH_SNAP_M;
         const maxZ = this.patchCenterAbsZ + HF_HALF_SPAN_M + PATCH_SNAP_M;
+        const cachePad = HF_HALF_SPAN_M + PATCH_SNAP_M + 16;
+        const cMinX = this.patchCenterAbsX - cachePad;
+        const cMaxX = this.patchCenterAbsX + cachePad;
+        const cMinZ = this.patchCenterAbsZ - cachePad;
+        const cMaxZ = this.patchCenterAbsZ + cachePad;
         for (let i = 0; i < rects.length; i++) {
           const r = rects[i]!;
-          if (r.maxAbsX >= minX && r.minAbsX <= maxX && r.maxAbsZ >= minZ && r.minAbsZ <= maxZ) {
-            dirtyOverlapsPatch = true;
-            break;
+          if (r.maxAbsX >= cMinX && r.minAbsX <= cMaxX && r.maxAbsZ >= cMinZ && r.minAbsZ <= cMaxZ) {
+            dirtyOverlapsCache = true;
+            if (r.maxAbsX >= minX && r.minAbsX <= maxX && r.maxAbsZ >= minZ && r.minAbsZ <= maxZ) {
+              dirtyOverlapsPatch = true;
+              break;
+            }
           }
         }
+      }
+      if (dirtyOverlapsCache) {
+        this.invalidateHeightCache();
       }
       if (!dirtyOverlapsPatch) {
         this.lastFieldRevision = terrain.fieldRevision;
@@ -585,6 +605,16 @@ export class JoltContactSolver implements WorldContactSolver {
           terrain,
           forceTerrainRefresh || dirtyOverlapsPatch,
         );
+      } finally {
+        this.spinesScratch.length = 0;
+      }
+    } else if (
+      this.patchInitialized &&
+      (Math.abs(skierX - this.patchCenterX) > PREFETCH_START_DIST_M ||
+        Math.abs(skierZ - this.patchCenterZ) > PREFETCH_START_DIST_M)
+    ) {
+      try {
+        this.prefetchHeightCache(skierX, skierZ, terrain);
       } finally {
         this.spinesScratch.length = 0;
       }
@@ -1139,6 +1169,7 @@ export class JoltContactSolver implements WorldContactSolver {
     this.clearBubbleBodies();
     this.releaseShapeCache();
     this.spinesScratch.length = 0;
+    this.invalidateHeightCache();
     this.patchInitialized = false;
     this.lastFieldRevision = -1;
     this.prevSyncSkierX = NaN;
@@ -1171,12 +1202,99 @@ export class JoltContactSolver implements WorldContactSolver {
     this.scope.dispose();
   }
 
+  private invalidateHeightCache(): void {
+    if (this.heightCacheEpoch >= 0x7fffffff) {
+      this.heightCacheRev.fill(-1);
+      this.heightCacheEpoch = 1;
+    } else {
+      this.heightCacheEpoch++;
+    }
+  }
+
+  private prefetchHeightCache(
+    skierX: number,
+    skierZ: number,
+    terrain: TerrainFieldView,
+  ): void {
+    const ox = terrain.originOffsetX;
+    const oy = terrain.originOffsetY;
+    const oz = terrain.originOffsetZ;
+    const maxAxisDist = Math.max(
+      Math.abs(skierX - this.patchCenterX),
+      Math.abs(skierZ - this.patchCenterZ),
+    );
+    const remDist = Math.max(0, HF_RECENTER_DIST_M - maxAxisDist);
+    const predLead = remDist + HF_FORWARD_LEAD_M;
+    const predCenterAbsX =
+      Math.round((skierX + this.moveDirX * predLead + ox) / PATCH_SNAP_M) * PATCH_SNAP_M;
+    const predCenterAbsZ =
+      Math.round((skierZ + this.moveDirZ * predLead + oz) / PATCH_SNAP_M) * PATCH_SNAP_M;
+    if (predCenterAbsX === this.patchCenterAbsX && predCenterAbsZ === this.patchCenterAbsZ) {
+      return;
+    }
+
+    const predOriginAbsX = predCenterAbsX - HF_HALF_SPAN_M;
+    const predOriginAbsZ = predCenterAbsZ - HF_HALF_SPAN_M;
+    const originGx = Math.round((predOriginAbsX - 0.25) * 2);
+    const originGz = Math.round((predOriginAbsZ - 0.25) * 2);
+    const baseWx = predOriginAbsX - ox;
+    const baseWz = predOriginAbsZ - oz;
+
+    const cacheAbsY = this.heightCacheAbsY;
+    const cacheKeyX = this.heightCacheKeyX;
+    const cacheKeyZ = this.heightCacheKeyZ;
+    const cacheRev = this.heightCacheRev;
+    const epoch = this.heightCacheEpoch;
+
+    let spines: SpineView[] | undefined;
+    let spinesReady = false;
+    let evaluated = 0;
+
+    for (let r = INNER_PATCH_MIN; r <= INNER_PATCH_MAX; r++) {
+      const gz = originGz + r;
+      const zBits = (gz & HEIGHT_CACHE_MASK) << 6;
+      const wz = baseWz + r * HF_STEP_M;
+      for (let c = INNER_PATCH_MIN; c <= INNER_PATCH_MAX; c++) {
+        const gx = originGx + c;
+        const slot = zBits | (gx & HEIGHT_CACHE_MASK);
+        if (cacheRev[slot] === epoch && cacheKeyX[slot] === gx && cacheKeyZ[slot] === gz) {
+          continue;
+        }
+        if (!spinesReady) {
+          const innerMinWx = baseWx + INNER_PATCH_MIN * HF_STEP_M;
+          const innerMaxWx = baseWx + INNER_PATCH_MAX * HF_STEP_M;
+          const innerMinWz = baseWz + INNER_PATCH_MIN * HF_STEP_M;
+          const innerMaxWz = baseWz + INNER_PATCH_MAX * HF_STEP_M;
+          this.spinesScratch.length = 0;
+          terrain.collectSpinesInBounds(
+            innerMinWx - 1,
+            innerMaxWx + 1,
+            innerMinWz - 1,
+            innerMaxWz + 1,
+            MACRO_SPINE_QUERY_PAD_M + 30,
+            this.spinesScratch,
+          );
+          spines = this.spinesScratch.length > 0 ? this.spinesScratch : undefined;
+          spinesReady = true;
+        }
+        cacheAbsY[slot] = terrain.evaluateHeight(baseWx + c * HF_STEP_M, wz, spines) + oy;
+        cacheKeyX[slot] = gx;
+        cacheKeyZ[slot] = gz;
+        cacheRev[slot] = epoch;
+        if (++evaluated >= PREFETCH_BUDGET_CELLS) {
+          return;
+        }
+      }
+    }
+  }
+
   /**
    * Uniform exact 0.5m rolling 64x64 heightfield update:
    * - Evaluates every cell inside the active [16..48] (33x33, [-7.75m, +8.25m]) interior
    *   at exact 0.5m resolution (1:1 parity with L0 CDLOD visual clipmap, zero 2m/1m faceting
    *   or shared-edge sawtooth interpolation kinks).
-   * - Reuses overlapping exact samples across shifts so only newly exposed strips re-evaluate.
+   * - Uses a rebase-invariant 64x64 toroidal absolute-lattice height cache populated by
+   *   trickle prefetching so recenter ticks only evaluate unexpected straggler cells.
    * - C0-clamps unreachable outer borders/aprons and uploads via full or 36x36 sub-rect SetHeights.
    */
   private updateHeightFieldPatch(
@@ -1190,6 +1308,10 @@ export class JoltContactSolver implements WorldContactSolver {
     const oy = terrain.originOffsetY;
     const oz = terrain.originOffsetZ;
 
+    if (forceFull) {
+      this.invalidateHeightCache();
+    }
+
     const useLead = this.patchInitialized && !forceFull;
     const leadX = useLead ? this.moveDirX * HF_FORWARD_LEAD_M : 0;
     const leadZ = useLead ? this.moveDirZ * HF_FORWARD_LEAD_M : 0;
@@ -1199,68 +1321,63 @@ export class JoltContactSolver implements WorldContactSolver {
     const newOriginAbsX = newCenterAbsX - HF_HALF_SPAN_M;
     const newOriginAbsZ = newCenterAbsZ - HF_HALF_SPAN_M;
 
-    const dxFine = this.patchInitialized
-      ? Math.round((newOriginAbsX - this.patchOriginAbsX) / HF_STEP_M)
-      : HF_SAMPLES;
-    const dzFine = this.patchInitialized
-      ? Math.round((newOriginAbsZ - this.patchOriginAbsZ) / HF_STEP_M)
-      : HF_SAMPLES;
-
-    const canReuseOverlap =
-      !forceFull &&
-      this.patchInitialized &&
-      Math.abs(dxFine) < HF_SAMPLES &&
-      Math.abs(dzFine) < HF_SAMPLES;
-
-    const dst = this.patchHeightsScratch;
-
-    // 1. Reuse overlapping exact samples strictly inside [INNER_PATCH_MIN..INNER_PATCH_MAX]
-    //    (every interior cell is unconditionally exact when patchInitialized === true).
-    let reuseRStart = 0;
-    let reuseREnd = 0;
-    let reuseCStart = 0;
-    let reuseCEnd = 0;
-    if (canReuseOverlap) {
-      const deltaY = this.patchCenterAbsY - newCenterAbsY;
-      const src = this.patchHeights;
-      reuseCStart = Math.max(INNER_PATCH_MIN, INNER_PATCH_MIN - dxFine);
-      reuseCEnd = Math.min(INNER_PATCH_MAX + 1, INNER_PATCH_MAX + 1 - dxFine);
-      reuseRStart = Math.max(INNER_PATCH_MIN, INNER_PATCH_MIN - dzFine);
-      reuseREnd = Math.min(INNER_PATCH_MAX + 1, INNER_PATCH_MAX + 1 - dzFine);
-
-      for (let r = reuseRStart; r < reuseREnd; r++) {
-        const srcRow = (r + dzFine) * HF_SAMPLES;
-        const dstRow = r * HF_SAMPLES;
-        for (let c = reuseCStart; c < reuseCEnd; c++) {
-          dst[dstRow + c] = src[srcRow + c + dxFine]! + deltaY;
-        }
-      }
-    }
-
+    // Origin ends in .25 (center is a multiple of 2.0, HF_HALF_SPAN_M = 15.75),
+    // so subtract 0.25 before multiplying by 2 to avoid .5 rounding boundaries.
+    const originGx = Math.round((newOriginAbsX - 0.25) * 2);
+    const originGz = Math.round((newOriginAbsZ - 0.25) * 2);
     const baseWx = newOriginAbsX - ox;
     const baseWz = newOriginAbsZ - oz;
-    const maxWx = baseWx + (HF_SAMPLES - 1) * HF_STEP_M;
-    const maxWz = baseWz + (HF_SAMPLES - 1) * HF_STEP_M;
-    this.spinesScratch.length = 0;
-    terrain.collectSpinesInBounds(
-      baseWx - 1,
-      maxWx + 1,
-      baseWz - 1,
-      maxWz + 1,
-      MACRO_SPINE_QUERY_PAD_M + 30,
-      this.spinesScratch,
-    );
-    const spines = this.spinesScratch.length > 0 ? this.spinesScratch : undefined;
 
-    // 2. Populate every uncached cell inside [16..48] ([-7.75m, +8.25m]) at uniform exact 0.5m
+    const dst = this.patchHeightsScratch;
+    const cacheAbsY = this.heightCacheAbsY;
+    const cacheKeyX = this.heightCacheKeyX;
+    const cacheKeyZ = this.heightCacheKeyZ;
+    const cacheRev = this.heightCacheRev;
+    const epoch = this.heightCacheEpoch;
+
+    let spines: SpineView[] | undefined;
+    let spinesReady = false;
+
     for (let r = INNER_PATCH_MIN; r <= INNER_PATCH_MAX; r++) {
       const dstRow = r * HF_SAMPLES;
+      const gz = originGz + r;
+      const zBits = (gz & HEIGHT_CACHE_MASK) << 6;
       const wz = baseWz + r * HF_STEP_M;
-      const inReuseRow = r >= reuseRStart && r < reuseREnd;
       for (let c = INNER_PATCH_MIN; c <= INNER_PATCH_MAX; c++) {
-        if (inReuseRow && c >= reuseCStart && c < reuseCEnd) continue;
-        dst[dstRow + c] =
-          terrain.evaluateHeight(baseWx + c * HF_STEP_M, wz, spines) + oy - newCenterAbsY;
+        const gx = originGx + c;
+        const slot = zBits | (gx & HEIGHT_CACHE_MASK);
+        if (
+          !forceFull &&
+          cacheRev[slot] === epoch &&
+          cacheKeyX[slot] === gx &&
+          cacheKeyZ[slot] === gz
+        ) {
+          dst[dstRow + c] = cacheAbsY[slot]! - newCenterAbsY;
+          continue;
+        }
+        if (!spinesReady) {
+          const innerMinWx = baseWx + INNER_PATCH_MIN * HF_STEP_M;
+          const innerMaxWx = baseWx + INNER_PATCH_MAX * HF_STEP_M;
+          const innerMinWz = baseWz + INNER_PATCH_MIN * HF_STEP_M;
+          const innerMaxWz = baseWz + INNER_PATCH_MAX * HF_STEP_M;
+          this.spinesScratch.length = 0;
+          terrain.collectSpinesInBounds(
+            innerMinWx - 1,
+            innerMaxWx + 1,
+            innerMinWz - 1,
+            innerMaxWz + 1,
+            MACRO_SPINE_QUERY_PAD_M + 30,
+            this.spinesScratch,
+          );
+          spines = this.spinesScratch.length > 0 ? this.spinesScratch : undefined;
+          spinesReady = true;
+        }
+        const absH = terrain.evaluateHeight(baseWx + c * HF_STEP_M, wz, spines) + oy;
+        cacheAbsY[slot] = absH;
+        cacheKeyX[slot] = gx;
+        cacheKeyZ[slot] = gz;
+        cacheRev[slot] = epoch;
+        dst[dstRow + c] = absH - newCenterAbsY;
       }
     }
 
@@ -1340,10 +1457,7 @@ export class JoltContactSolver implements WorldContactSolver {
 
     this.patchInitialized = true;
     this.patchCenterAbsX = newCenterAbsX;
-    this.patchCenterAbsY = newCenterAbsY;
     this.patchCenterAbsZ = newCenterAbsZ;
-    this.patchOriginAbsX = newOriginAbsX;
-    this.patchOriginAbsZ = newOriginAbsZ;
     this.patchCenterX = newCenterAbsX - ox;
     this.patchCenterY = newCenterAbsY - oy;
     this.patchCenterZ = newCenterAbsZ - oz;

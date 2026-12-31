@@ -1709,6 +1709,73 @@ export class TrailSpine implements SpineView {
   }
 
   /**
+   * Coherent hinted XZ projection scanning only the local 3-edge polyline window
+   * `[hintEdge - 1 .. hintEdge + 1]` and feeding the exact same `refineProjectedS`
+   * for bit-for-bit parity with cold `projectXZ()`. Falls back to full scan whenever
+   * the best point hits an interior window boundary or fails the injectivity guard.
+   */
+  projectXZHinted(wx: number, wz: number, hintS: number, out: SpineProjectionOut): void {
+    const lastEdge = this.polyCount - 1;
+    if (!Number.isFinite(hintS) || hintS < 0 || hintS > this.length || lastEdge <= 3) {
+      this.projectXZ(wx, wz, out);
+      return;
+    }
+
+    let hintEdge = Math.floor(hintS / this.polyStep);
+    if (hintEdge >= lastEdge) hintEdge = lastEdge - 1;
+    else if (hintEdge < 0) hintEdge = 0;
+
+    const fineStart = hintEdge > 0 ? hintEdge - 1 : 0;
+    const fineEnd = hintEdge + 2 < lastEdge ? hintEdge + 2 : lastEdge;
+
+    const polyX = this.polyX;
+    const polyZ = this.polyZ;
+    const polyS = this.polyS;
+    let bestPolyDistSq = Infinity;
+    let bestS = polyS[fineStart]!;
+
+    for (let i = fineStart; i < fineEnd; i++) {
+      const ax = polyX[i]!;
+      const az = polyZ[i]!;
+      const dx = polyX[i + 1]! - ax;
+      const dz = polyZ[i + 1]! - az;
+      const lenSq = dx * dx + dz * dz;
+      let t = lenSq > 1e-8 ? ((wx - ax) * dx + (wz - az) * dz) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const ex = wx - (ax + t * dx);
+      const ez = wz - (az + t * dz);
+      const dSq = ex * ex + ez * ez;
+      if (dSq < bestPolyDistSq) {
+        bestPolyDistSq = dSq;
+        const sA = polyS[i]!;
+        bestS = sA + t * (polyS[i + 1]! - sA);
+      }
+    }
+
+    if (
+      (fineStart > 0 && bestS <= polyS[fineStart]! + 1e-6) ||
+      (fineEnd < lastEdge && bestS >= polyS[fineEnd]! - 1e-6)
+    ) {
+      this.projectXZ(wx, wz, out);
+      return;
+    }
+
+    let lutIdx = Math.round(bestS / this.lutStep);
+    if (lutIdx >= this.lutCount) lutIdx = this.lutCount - 1;
+    else if (lutIdx < 0) lutIdx = 0;
+    const hw = this.lutHalfWidth[lutIdx]!;
+    const k = this.lutCurvature[lutIdx]!;
+    const maxR = (hw > 14 ? hw : 14) + 18;
+    if (bestPolyDistSq > maxR * maxR || k * k * bestPolyDistSq > 0.20) {
+      this.projectXZ(wx, wz, out);
+      return;
+    }
+
+    this.refineProjectedS(wx, wz, bestS, out, false);
+  }
+
+  /**
    * Projects world XZ coordinates onto an inclusive polyline edge window `[startEdge, endEdge]`,
    * applying the same single-trig LUT tangent refinement as `projectXZ` and dividing lateral `x`
    * by `max(0.5, cos(bankRad))` to match ribbon surface coordinates.

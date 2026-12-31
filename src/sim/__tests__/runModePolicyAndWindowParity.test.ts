@@ -375,7 +375,7 @@ function buildParityDigests(): Record<string, string> {
   return digests;
 }
 
-// Baseline reflects cubic Hermite C1 lutPosY and uniform 0.5m snow physics.
+// Baseline reflects cubic Hermite C1 lutPosY, uniform 0.5m snow physics, and Float64 toroidal height cache.
 const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
   campaign_l12_after_endless_exit: 'cdb76f54938fa062',
   campaign_l12_goal_stage: '125744da0940a9d3',
@@ -388,8 +388,8 @@ const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
   fork_mode_lock: 'a551031e3e798323',
   fork_mode_tour: '0999d169b7308b49',
   sim_cp_campaign: '82f015e627c34f2a',
-  sim_cp_endless: '3c228345e225006c',
-  sim_cp_sunset: 'cabd950942d8bf6a',
+  sim_cp_endless: '5aeb12f493eb5d33',
+  sim_cp_sunset: '54123f1768511c02',
 };
 
 describe('TrailWindow & RunModePolicy bit-identity parity', () => {
