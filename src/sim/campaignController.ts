@@ -30,7 +30,6 @@ export function buildCampaignTreeConfig(def: CampaignLevelDef): CampaignTreeConf
     startStageId: def.startStageId,
     allowedStageIds: def.allowedStageIds,
     modifiers: def.modifiers,
-    beats: def.beats,
     segmentLengthRangeM: def.segmentLengthRangeM,
     isFinaleLevel: def.levelNumber === CAMPAIGN_LEVEL_COUNT,
   };

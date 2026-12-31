@@ -1,25 +1,6 @@
 import { getStageDef, GOAL_STAGE_ID } from '../content/stages';
-import {
-  resolvePacingExperimentMode,
-  type PacingExperimentMode,
-  type TerrainExperimentSpec,
-} from '../content/types';
+import type { TerrainExperimentSpec } from '../content/types';
 import { clamp } from '../core/math';
-
-export interface QaPacingOption {
-  readonly mode: PacingExperimentMode;
-  readonly label: string;
-}
-
-export const QA_PACING_OPTIONS: readonly QaPacingOption[] = [
-  { mode: 'baseline', label: 'Baseline (Legacy)' },
-  { mode: 'bag2zone', label: 'B1: Bag + 2-Zone' },
-  { mode: 'director', label: 'B2: 4-State Director' },
-  { mode: 'forks', label: 'B3: Fork Contracts' },
-  { mode: 'setpieces', label: 'B4: Micro-Setpieces' },
-  { mode: 'chapter-arc', label: 'B5: Chapter Arcs' },
-  { mode: 'all', label: 'All Pacing (Default)' },
-];
 
 export type QaFeaturePresetId =
   | 'none'
@@ -154,7 +135,6 @@ export function resolveQaFeaturePreset(
 export interface QaBootParams {
   readonly feature: QaFeaturePresetId | null;
   readonly stage: string | null;
-  readonly pacing: PacingExperimentMode | null;
   readonly inspect: boolean;
   readonly tod: number | null;
   readonly blizzard: boolean | null;
@@ -181,7 +161,6 @@ export function parseQaBootParams(search: string): QaBootParams {
     return {
       feature: null,
       stage: null,
-      pacing: null,
       inspect: false,
       tod: null,
       blizzard: null,
@@ -195,7 +174,6 @@ export function parseQaBootParams(search: string): QaBootParams {
   const params = new URLSearchParams(query);
 
   const feature = resolveQaFeaturePreset(params.get('feature'));
-  const pacing = resolvePacingExperimentMode(params.get('pacing'));
 
   const rawStage = params.get('stage')?.trim();
   const stage =
@@ -236,7 +214,6 @@ export function parseQaBootParams(search: string): QaBootParams {
   const hasAny =
     feature !== null ||
     stage !== null ||
-    pacing !== null ||
     inspect ||
     tod !== null ||
     blizzard !== null ||
@@ -247,7 +224,6 @@ export function parseQaBootParams(search: string): QaBootParams {
   return {
     feature,
     stage,
-    pacing,
     inspect,
     tod,
     blizzard,

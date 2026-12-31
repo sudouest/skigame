@@ -1,5 +1,5 @@
 export * from './contracts';
-export * from './pacingExperiments';
+export * from './segmentPacing';
 export * from './trailSpine';
 export * from './trailSegment';
 export * from './trailWindow';

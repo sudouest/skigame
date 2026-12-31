@@ -3,6 +3,7 @@ import { SeededRng } from '../core/rng';
 import {
   GOAL_STAGE_HALF_WIDTH_M,
   GOAL_WIDEN_RAMP_M,
+  resolveBandCourierEnvelope,
   resolveLevelEntryHalfWidthM,
   type GoalGateChoice,
   type LevelDifficultyModifiers,
@@ -16,7 +17,6 @@ import {
 import type { ForkDifficultyRole } from '../content/stageDifficulty';
 import { sanitizeNonNegativeWeight, sanitizeUnitProbability } from '../content/stages';
 import type {
-  ChapterBeatSpec,
   CrevasseBridgeStyle,
   CrevasseCrossingKind,
   ForkContractInfo,
@@ -49,7 +49,12 @@ import {
   rebaseCrevasseCutout,
   type MutableCrevasseCutout,
 } from './crevasseFissure';
-import { composeSegmentBudget, pushTier1Cooldown } from './pacingExperiments';
+import {
+  composeSegmentBudget,
+  NEUTRAL_SEGMENT_PACING_PLAN,
+  pushTier1Cooldown,
+  type SegmentPacingPlan,
+} from './segmentPacing';
 
 export const POLYLINE_SPACING_M = 3.0;
 export const SPINE_LUT_STEP_M = 1.0;
@@ -2566,10 +2571,7 @@ export interface TrailSpineConfig {
   readonly rightContract?: ForkContractInfo | null;
   readonly leftDifficultyRole?: ForkDifficultyRole;
   readonly rightDifficultyRole?: ForkDifficultyRole;
-  readonly forkContract?: ForkContractInfo | null;
-  readonly forkDifficultyRole?: ForkDifficultyRole;
-  readonly chapterBeat?: ChapterBeatSpec | null;
-  readonly parentTier1History?: readonly MacroFeatureKind[];
+  readonly pacingPlan?: SegmentPacingPlan;
   readonly isForkChild: boolean;
   readonly forkSide: 'none' | 'left' | 'center' | 'right';
   readonly seamWorldX: number;
@@ -2677,9 +2679,9 @@ export class TrailSpine implements SpineView {
   readonly branchCampaignTree: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty: boolean;
   readonly difficultyOverrides: LevelDifficultyModifiers | null;
+  readonly pacingPlan: SegmentPacingPlan;
   readonly forkContract: ForkContractInfo | null;
   readonly forkDifficultyRole: ForkDifficultyRole;
-  readonly chapterBeat: ChapterBeatSpec | null;
   readonly tier1CooldownHistory: readonly MacroFeatureKind[];
   readonly maxHalfWidth: number;
   readonly maxHalfWidthSlope: number;
@@ -2866,9 +2868,9 @@ export class TrailSpine implements SpineView {
     this.branchCampaignTree = config.branchCampaignTree ?? null;
     this.branchProgressiveDifficulty = Boolean(config.branchProgressiveDifficulty);
     this.difficultyOverrides = config.difficultyOverrides ?? null;
-    this.forkContract = config.forkContract ?? null;
-    this.forkDifficultyRole = config.forkDifficultyRole ?? 'neutral';
-    this.chapterBeat = config.chapterBeat ?? null;
+    const inputPlan = config.pacingPlan ?? NEUTRAL_SEGMENT_PACING_PLAN;
+    this.forkContract = inputPlan.forkContract;
+    this.forkDifficultyRole = inputPlan.forkDifficultyRole;
     const difficultyTuning = config.difficultyTuning ?? PROGRESSIVE_DIFFICULTY_TUNING;
     this.skirtWidth = customPoly ? customPoly.skirtWidth : config.stage.terrain.skirtWidth;
     const extraHalfWidthM = this.isGoalStage
@@ -3094,19 +3096,23 @@ export class TrailSpine implements SpineView {
       this.featureBridgeStyle = 'arch';
     }
 
-    if (
-      config.parentTier1History !== undefined &&
-      !this.isGoalStage &&
-      !this.isLevelEntry &&
-      !this.isSideSpur
-    ) {
+    if (!this.isGoalStage && !this.isLevelEntry && !this.isSideSpur) {
       this.tier1CooldownHistory = pushTier1Cooldown(
-        config.parentTier1History,
+        inputPlan.tier1CooldownHistory,
         this.getRealizedMacroFeatureKind(),
       );
     } else {
       this.tier1CooldownHistory = [];
     }
+    this.pacingPlan = {
+      forkContract: inputPlan.forkContract,
+      forkDifficultyRole: inputPlan.forkDifficultyRole,
+      chapterPhase: inputPlan.chapterPhase,
+      courierEnvelope:
+        inputPlan.courierEnvelope ??
+        resolveBandCourierEnvelope(this.branchCampaignTree?.recommendedSkierId),
+      tier1CooldownHistory: this.tier1CooldownHistory,
+    };
 
     const pinchSpec = config.stage.terrain.narrowPinch;
     const narrowPinches: NarrowPinchSpan[] = [];
@@ -3244,11 +3250,9 @@ export class TrailSpine implements SpineView {
           : Math.max(76, this.featureStartS - 20)
         : 0;
       ctx.straightSpanEndS = useLocalStraightNotch ? this.featureEndS : 0;
-      const stageBasePitchDeg =
-        0.5 * (config.stage.terrain.pitchDeg[0] + config.stage.terrain.pitchDeg[1]);
       const pacingBudget =
-        this.forkContract !== null || this.chapterBeat !== null
-          ? composeSegmentBudget(this.forkContract, this.chapterBeat, stageBasePitchDeg)
+        this.pacingPlan.forkContract !== null || this.pacingPlan.chapterPhase !== null
+          ? composeSegmentBudget(this.pacingPlan.forkContract, this.pacingPlan.chapterPhase)
           : null;
       if (isStraightFeatureRoot) {
         ctx.lobeCount = 0;
@@ -3260,7 +3264,10 @@ export class TrailSpine implements SpineView {
         ctx.lobeAmp[0] = clamp(terrainExperiment.forceCurveK!, -safeMaxK, safeMaxK);
       } else {
         const lobeCount = this.isGoalStage || this.isLevelEntry ? 0 : 3;
-        const curveMult = pacingBudget !== null ? pacingBudget.curveStrengthMult : 1.0;
+        const curveMult =
+          pacingBudget !== null && config.stage.terrain.tightTurns === undefined
+            ? pacingBudget.curveStrengthMult
+            : 1.0;
         const minK =
           curveMult !== 1.0
             ? config.stage.terrain.curveStrength[0] * curveMult
@@ -3281,8 +3288,8 @@ export class TrailSpine implements SpineView {
         }
       }
 
-      // Generate pitch roller/crest harmonics (wiring stage rollerAmplitude + gentle summit ramp)
-      const basePitchScale = this.isGoalStage
+      // Generate pitch roller/crest harmonics (owned strictly by StageDef + chapter/progressive scale)
+      const pitchScale = this.isGoalStage
         ? 1.0
         : this.difficultyOverrides !== null
           ? clamp(this.difficultyOverrides.pitchScale, 0.5, 1.35)
@@ -3291,10 +3298,6 @@ export class TrailSpine implements SpineView {
               this.progressiveDifficulty,
               difficultyTuning,
             );
-      const pitchScale =
-        !this.isGoalStage && pacingBudget !== null && pacingBudget.pitchScaleMult !== 1.0
-          ? clamp(basePitchScale * pacingBudget.pitchScaleMult, 0.5, 1.35)
-          : basePitchScale;
       const pitchMinDeg = config.stage.terrain.pitchDeg[0] * pitchScale;
       const pitchMaxDeg = config.stage.terrain.pitchDeg[1] * pitchScale;
       const basePitchDeg = lerp(pitchMinDeg, pitchMaxDeg, 0.5);

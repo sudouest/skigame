@@ -2,7 +2,6 @@ import {
   CAMPAIGN_LEVELS,
   GOAL_FINISH_ARCH_S,
   getCampaignLevelDef,
-  resolveCampaignClockLimitSec,
   type CampaignLevelDef,
 } from '../../src/content/campaignLevels';
 import { DEFAULT_SKIER_ID } from '../../src/content/characters';
@@ -13,10 +12,6 @@ import {
   getStageDef,
 } from '../../src/content/stages';
 import { evaluateStageDifficultyScore } from '../../src/content/stageDifficulty';
-import {
-  DEFAULT_PACING_EXPERIMENT_MODE,
-  type PacingExperimentMode,
-} from '../../src/content/types';
 import { FIXED_DT } from '../../src/core/fixedLoop';
 import { angleDelta, clamp } from '../../src/core/math';
 import { SeededRng } from '../../src/core/rng';
@@ -2454,7 +2449,6 @@ export interface PlaytestRunOptions {
   readonly skierId?: string;
   readonly physicsRuntime?: JoltRuntime;
   readonly maxTicks?: number;
-  readonly pacing?: PacingExperimentMode;
   readonly forkPolicy?: ForkPolicy;
 }
 
@@ -2465,7 +2459,6 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     : baseProfile;
   const mode = options.mode;
   const seed = Math.trunc(options.seed);
-  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
   const levelDef: CampaignLevelDef | undefined =
     mode === 'campaign' ? getCampaignLevelDef(options.levelNumber ?? 1) : undefined;
   if (mode === 'campaign' && !levelDef) {
@@ -2479,8 +2472,7 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     (mode === 'campaign' && levelDef ? levelDef.recommendedSkierId : DEFAULT_SKIER_ID);
 
   // Guard rail against infinite loops on stall traps (>= 420 s for full 3-4 min chapters across all skiers)
-  const effectiveClockSec =
-    mode === 'campaign' && levelDef ? resolveCampaignClockLimitSec(levelDef, pacing) : 0;
+  const effectiveClockSec = mode === 'campaign' && levelDef ? levelDef.clockLimitSec : 0;
   const minCampaignMaxSec = Math.max(420, effectiveClockSec + 300);
   const defaultMaxTicks =
     mode === 'campaign' && levelDef
@@ -2505,7 +2497,6 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     campaignLevel: levelDef?.levelNumber,
     startStageId: mode === 'campaign' ? levelDef!.startStageId : DEFAULT_ENTRY_STAGE_ID,
     progressiveDifficulty: mode === 'endless',
-    pacingMode: pacing,
     physicsRuntime: options.physicsRuntime,
   });
 
@@ -2970,7 +2961,6 @@ export interface PlaytestSuiteOptions {
   readonly personas?: readonly PersonaId[];
   readonly endlessKm?: number;
   readonly skierId?: string;
-  readonly pacing?: PacingExperimentMode;
   readonly physicsRuntime?: JoltRuntime;
   readonly flagThresholds?: PlaytestFlagThresholds;
 }
@@ -2982,7 +2972,6 @@ export interface PlaytestSuiteReport {
     readonly seeds: readonly number[];
     readonly personas: readonly PersonaId[];
     readonly endlessKm: number;
-    readonly pacing: PacingExperimentMode;
     readonly stageOrder: readonly string[];
   };
   readonly runs: readonly PlaytestRunMetrics[];
@@ -3025,7 +3014,6 @@ export function runPlaytestSuite(options: PlaytestSuiteOptions): PlaytestSuiteRe
     derivePlaytestSeed(idx, baseSeed),
   );
   const endlessKm = Math.max(0.1, options.endlessKm ?? 3.0);
-  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
   const runtime = options.physicsRuntime ?? resolveDefaultPhysicsRuntime() ?? undefined;
   const freeBefore = runtime ? runtime.getFreeMemory() : null;
@@ -3043,7 +3031,6 @@ export function runPlaytestSuite(options: PlaytestSuiteOptions): PlaytestSuiteRe
               seed,
               levelNumber,
               skierId: options.skierId,
-              pacing,
               physicsRuntime: runtime,
             }),
           );
@@ -3062,7 +3049,6 @@ export function runPlaytestSuite(options: PlaytestSuiteOptions): PlaytestSuiteRe
             seed,
             endlessKm,
             skierId: options.skierId,
-            pacing,
             physicsRuntime: runtime,
           }),
         );
@@ -3122,7 +3108,6 @@ export function runPlaytestSuite(options: PlaytestSuiteOptions): PlaytestSuiteRe
       seeds,
       personas,
       endlessKm,
-      pacing,
       stageOrder: [...STAGE_ORDER],
     },
     runs,

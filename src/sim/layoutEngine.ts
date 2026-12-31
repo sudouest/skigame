@@ -7,7 +7,6 @@ import {
 } from '../content/cameraClearance';
 import {
   GOAL_FINISH_ARCH_S,
-  resolveBandCourierEnvelope,
   type LevelDifficultyModifiers,
 } from '../content/campaignLevels';
 import { getCreatureDef } from '../content/creatures';
@@ -41,13 +40,11 @@ import {
   resolveChildSlotSpreadMultiplier,
 } from '../content/visibilityTuning';
 import {
-  DEFAULT_PACING_EXPERIMENT_MODE,
   resolveLandmarkWorldYaw,
   type DeliveryZoneDef,
   type HazardDef,
   type LandmarkColliderSpec,
   type LandmarkYawPolicy,
-  type PacingExperimentMode,
   type PlacementBand,
   type RampDef,
   type StageCreatureRule,
@@ -85,22 +82,18 @@ import {
 import { CREVASSE_JUMP_LEAD_INSET_M, isPointAtCrevasseCutout } from './crevasseFissure';
 import type { EntityPools } from './entityPools';
 import {
-  buildSegmentTensionEnvelope,
+  addPeakFadeCushion,
   composeSegmentBudget,
-  computeSegmentZoneBlueprint,
+  createSegmentRhythmPlan,
   estimateApproachSpeedMps,
-  getDirectorObstacleSpacingMult,
-  getZoneBlueprintObstacleSpacingMult,
-  isLethalHazardForbiddenByDirector,
+  getRhythmObstacleSpacingMult,
+  isLethalHazardForbiddenByRhythm,
   planSegmentMicroSetpieces,
   promotePresentDefId,
-  resolvePacingFlags,
   validateJumpReachability,
-  type PacingExperimentFlags,
   type PlannedMicroSetpiece,
-  type SegmentTensionEnvelope,
-  type SegmentZoneBlueprint,
-} from './pacingExperiments';
+  type SegmentRhythmPlan,
+} from './segmentPacing';
 import {
   AIR_DRAG_LINEAR,
   AIR_DRAG_QUADRATIC,
@@ -176,7 +169,7 @@ export class PacingDirector {
     segment: TrailSegment,
     outPositions: number[],
     blockedWindows?: readonly RampWindow[],
-    zoneBlueprint?: SegmentZoneBlueprint | null,
+    rhythmPlan?: SegmentRhythmPlan | null,
     cadenceMult = 1.0,
   ): void {
     outPositions.length = 0;
@@ -243,10 +236,10 @@ export class PacingDirector {
       return null;
     };
 
-    // B1 2-Zone Transition Delivery Anchoring: place primary delivery inside [240..310 m] Transition vista
-    if (zoneBlueprint?.enabled) {
+    // 2-Zone Transition Delivery Anchoring: place primary delivery inside [240..310 m] Transition vista
+    if (rhythmPlan?.twoZoneEnabled) {
       let lastPlacedS = -prevGap;
-      const transS = clamp(zoneBlueprint.transitionDeliveryS, minStartS, maxEndS);
+      const transS = clamp(rhythmPlan.transitionDeliveryS, minStartS, maxEndS);
       if (transS - lastPlacedS > 225) {
         const earlyTarget = clamp(transS - 175, minStartS + 20, transS - 120);
         const earlyResolved = hasBlocked ? resolveUnblockedS(earlyTarget, lastPlacedS) : earlyTarget;
@@ -260,8 +253,8 @@ export class PacingDirector {
         outPositions.push(transResolved);
         lastPlacedS = transResolved;
       }
-      if (zoneBlueprint.tailDeliveryS !== null) {
-        const tailTarget = clamp(zoneBlueprint.tailDeliveryS, lastPlacedS + 135, maxEndS);
+      if (rhythmPlan.tailDeliveryS !== null) {
+        const tailTarget = clamp(rhythmPlan.tailDeliveryS, lastPlacedS + 135, maxEndS);
         const tailResolved = hasBlocked ? resolveUnblockedS(tailTarget, lastPlacedS) : tailTarget;
         if (tailResolved !== null && tailResolved - lastPlacedS >= 120) {
           outPositions.push(tailResolved);
@@ -426,8 +419,6 @@ export class LayoutEngine {
   private readonly goldenGlowPointMultiplier: number;
   private readonly speedPatchTuning: SpeedPatchTuning;
   private readonly forkRewardTuning: ForkRewardTuning;
-  private pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE;
-  private pacingFlags: PacingExperimentFlags = resolvePacingFlags(DEFAULT_PACING_EXPERIMENT_MODE);
   private rng: SeededRng;
 
   private readonly segmentOccupationGrid = new SpatialGrid<number>(12);
@@ -480,7 +471,6 @@ export class LayoutEngine {
   private readonly rampWindows: RampWindow[] = [];
   private readonly deliveryBlockedWindows: RampWindow[] = [];
   private readonly setpieceWindows: RampWindow[] = [];
-  private readonly steepRampRanges: RampWindow[] = [];
   private readonly placedRamps: PlacedRampRecord[] = Array.from(
     { length: MAX_PLACED_RAMPS_PER_SEG },
     () => ({
@@ -512,7 +502,6 @@ export class LayoutEngine {
     difficultyTuning: ProgressiveDifficultyTuning = PROGRESSIVE_DIFFICULTY_TUNING,
     gravityMps2 = SKI_FEEL_TUNING.gravityMps2,
     goldenGlowPointMultiplier = GOLDEN_GLOW_TUNING.pointMultiplier,
-    pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
     speedPatchTuning: SpeedPatchTuning = SPEED_PATCH_TUNING,
     forkRewardTuning: ForkRewardTuning = FORK_REWARD_TUNING,
   ) {
@@ -526,24 +515,9 @@ export class LayoutEngine {
         : GOLDEN_GLOW_TUNING.pointMultiplier;
     this.speedPatchTuning = speedPatchTuning;
     this.forkRewardTuning = forkRewardTuning;
-    this.pacingMode = pacingMode;
-    this.pacingFlags = resolvePacingFlags(pacingMode);
   }
 
-  getPacingMode(): PacingExperimentMode {
-    return this.pacingMode;
-  }
-
-  setPacingMode(mode: PacingExperimentMode): void {
-    this.pacingMode = mode;
-    this.pacingFlags = resolvePacingFlags(mode);
-  }
-
-  reset(seed: number | string, pacingMode?: PacingExperimentMode): void {
-    if (pacingMode !== undefined) {
-      this.pacingMode = pacingMode;
-      this.pacingFlags = resolvePacingFlags(pacingMode);
-    }
+  reset(seed: number | string): void {
     this.rng = new SeededRng(seed);
     this.pacing.reset(seed);
     this.segmentOccupationGrid.clear();
@@ -680,13 +654,11 @@ export class LayoutEngine {
     this.rampWindows.length = 0;
     this.deliveryBlockedWindows.length = 0;
     this.setpieceWindows.length = 0;
-    this.steepRampRanges.length = 0;
     this.placedRampCount = 0;
     this.slalomClearanceCount = 0;
     this.placedSlalomCount = 0;
     this.registerGateUprightStructures(segment, pools, true);
-    segment.zoneBlueprint = null;
-    segment.tensionEnvelope = null;
+    segment.rhythmPlan = null;
     segment.appliedSetpieces = [];
 
     let deliveryZoneCount = 0;
@@ -749,35 +721,21 @@ export class LayoutEngine {
       };
     }
 
-    const courierEnvelope = resolveBandCourierEnvelope(
-      segment.branchCampaignTree?.recommendedSkierId,
-    );
+    const pacingPlan = segment.pacingPlan;
+    const courierEnvelope = pacingPlan.courierEnvelope;
     const minContentS = segment.fork.isForkChild ? 20 : 22;
     const maxHazardS = segment.fork.hasFork
       ? segment.fork.obstacleFreeStartS - 2
       : segment.length - 12;
 
-    const pacing = this.pacingFlags;
-    const hasContractOrBeat =
-      (pacing.forks && segment.forkContract !== null) ||
-      (pacing.chapterArc && segment.chapterBeat !== null);
-    const stageBasePitchDeg =
-      0.5 * (segment.stage.terrain.pitchDeg[0] + segment.stage.terrain.pitchDeg[1]);
-    const composedBudget = hasContractOrBeat
-      ? composeSegmentBudget(
-          pacing.forks ? segment.forkContract : null,
-          pacing.chapterArc ? segment.chapterBeat : null,
-          stageBasePitchDeg,
-        )
-      : null;
-    const zoneBlueprint = pacing.bag2zone ? computeSegmentZoneBlueprint(segment) : null;
-    if (zoneBlueprint !== null) {
-      segment.zoneBlueprint = zoneBlueprint;
-    }
+    const composedBudget = composeSegmentBudget(
+      pacingPlan.forkContract,
+      pacingPlan.chapterPhase,
+    );
 
     let crevasseRange: RampWindow | null = null;
-    const isHarderBranch = segment.forkDifficultyRole === 'harder';
-    const isEasierBranch = segment.forkDifficultyRole === 'easier';
+    const isHarderBranch = pacingPlan.forkDifficultyRole === 'harder';
+    const isEasierBranch = pacingPlan.forkDifficultyRole === 'easier';
     const fr = this.forkRewardTuning;
     const gateTierRng = segRng.fork('slalom_tier');
 
@@ -833,7 +791,7 @@ export class LayoutEngine {
           this.rampWindows.push({
             startS: s0 - 18,
             endS: s1 + 18,
-            deliveryPadM: pacing.setpieces ? 34 : 14,
+            deliveryPadM: 34,
           });
           if (isHarderBranch && fr.crevasseTreasureEnabled) {
             const crevGiftRng = segRng.fork('crevasse_treasure');
@@ -888,21 +846,18 @@ export class LayoutEngine {
           }
         }
       } else {
-        let jumpLandingEndS = s1 + 22;
-        if (pacing.setpieces) {
-          const reach = validateJumpReachability(
-            segment,
-            Math.max(12, s0 - 6),
-            Math.max(12, s1 - s0 - 4),
-            'ski_ramp_steep',
-            courierEnvelope,
-          );
-          jumpLandingEndS = Math.max(jumpLandingEndS, s0 + reach.requiredClearanceM);
-        }
+        const reach = validateJumpReachability(
+          segment,
+          Math.max(12, s0 - 6),
+          Math.max(12, s1 - s0 - 4),
+          'ski_ramp_steep',
+          courierEnvelope,
+        );
+        const jumpLandingEndS = Math.max(s1 + 22, s0 + reach.requiredClearanceM);
         this.rampWindows.push({
           startS: s0 - 18,
           endS: jumpLandingEndS,
-          deliveryPadM: pacing.setpieces ? 34 : 14,
+          deliveryPadM: 34,
         });
         const steepDef = getRampDef('ski_ramp_steep');
         if (steepDef) {
@@ -1009,6 +964,19 @@ export class LayoutEngine {
       speedPatchCount += counts.speedPatchCount;
     }
 
+    // 0c. Build unified SegmentRhythmPlan once crevasse geometry is known (no mid-bake rebuilds)
+    const directorApproachSpeedMps = estimateApproachSpeedMps(
+      segment,
+      segment.length * 0.5,
+      courierEnvelope.minSkier,
+    ).speedMps;
+    const rhythmPlan = createSegmentRhythmPlan(
+      segment,
+      directorApproachSpeedMps,
+      crevasseRange,
+    );
+    segment.rhythmPlan = rhythmPlan;
+
     // 1. Guaranteed Delivery Zones (+ SegmentLandmarkRequirement)
     this.deliveryBlockedWindows.length = 0;
     for (let i = 0; i < this.rampWindows.length; i++) {
@@ -1027,8 +995,8 @@ export class LayoutEngine {
       segment,
       this.deliverySBuffer,
       this.deliveryBlockedWindows,
-      zoneBlueprint,
-      composedBudget ? composedBudget.deliveryCadenceMult : 1.0,
+      rhythmPlan,
+      composedBudget.deliveryCadenceMult,
     );
     for (let i = 0; i < this.deliverySBuffer.length; i++) {
       const s = this.deliverySBuffer[i]!;
@@ -1042,100 +1010,61 @@ export class LayoutEngine {
       }
     }
 
-    // 1b. Precompute initial B2 4-State Tension Envelope before setpieces & hazards
-    let tensionEnvelope: SegmentTensionEnvelope | null = null;
-    const directorApproachSpeedMps = pacing.director
-      ? estimateApproachSpeedMps(segment, segment.length * 0.5, courierEnvelope.minSkier).speedMps
-      : 24.0;
-    if (pacing.director) {
-      tensionEnvelope = buildSegmentTensionEnvelope({
-        segmentId: segment.id,
-        lengthM: segment.length,
-        hasFork: segment.fork.hasFork,
-        approachSpeedMps: directorApproachSpeedMps,
-        crevasseRange,
-        steepRampRanges: this.steepRampRanges,
-        deliveryPositions: this.deliverySBuffer,
-      });
-      segment.tensionEnvelope = tensionEnvelope;
-    }
-
-    // 1c. B4 Terrain-Coupled 60-120 m Micro-Setpieces (also honors B5 chapter-arc preferredSetpiece)
-    const preferredSetpiece =
-      pacing.chapterArc && segment.chapterBeat?.preferredSetpiece
-        ? segment.chapterBeat.preferredSetpiece
-        : null;
-    if (pacing.setpieces || preferredSetpiece !== null) {
-      const setpieceRng = segRng.fork('micro_setpieces');
-      const plannedSetpieces = planSegmentMicroSetpieces(
+    // 1c. Terrain-Coupled 60-120 m Micro-Setpieces
+    const setpieceRng = segRng.fork('micro_setpieces');
+    const plannedSetpieces = planSegmentMicroSetpieces(
+      segment,
+      this.deliverySBuffer,
+      this.deliveryBlockedWindows,
+      composedBudget.preferredSetpiece,
+      setpieceRng,
+      courierEnvelope,
+    );
+    segment.appliedSetpieces = plannedSetpieces;
+    const selectiveTierShift = isHarderBranch ? fr.hardBranchSelectiveTierShift : 0;
+    const setpieceGateChance = isHarderBranch
+      ? fr.hardBranchSetpieceGateChance
+      : isEasierBranch
+        ? fr.easyBranchSetpieceGateChance
+        : fr.neutralBranchSetpieceGateChance;
+    for (let i = 0; i < plannedSetpieces.length; i++) {
+      const sp = plannedSetpieces[i]!;
+      const spCounts = this.placeMicroSetpiece(
         segment,
-        this.deliverySBuffer,
-        this.deliveryBlockedWindows,
-        preferredSetpiece,
+        sp,
         setpieceRng,
-        courierEnvelope,
+        pools,
+        mountainField,
+        segSpines,
+        rhythmPlan,
+        selectiveTierShift,
+        setpieceGateChance,
+        isHarderBranch,
+        isEasierBranch,
+        gateTierRng,
       );
-      segment.appliedSetpieces = plannedSetpieces;
-      const baseTierShift = composedBudget ? composedBudget.presentTierShift : 0;
-      const selectiveTierShift = isHarderBranch ? fr.hardBranchSelectiveTierShift : 0;
-      const setpieceGateChance = isHarderBranch
-        ? fr.hardBranchSetpieceGateChance
-        : isEasierBranch
-          ? fr.easyBranchSetpieceGateChance
-          : fr.neutralBranchSetpieceGateChance;
-      for (let i = 0; i < plannedSetpieces.length; i++) {
-        const sp = plannedSetpieces[i]!;
-        const prevSteepCount = this.steepRampRanges.length;
-        const spCounts = this.placeMicroSetpiece(
-          segment,
-          sp,
-          setpieceRng,
-          pools,
-          mountainField,
-          segSpines,
-          tensionEnvelope,
-          baseTierShift,
-          selectiveTierShift,
-          setpieceGateChance,
-          isHarderBranch,
-          isEasierBranch,
-          gateTierRng,
-        );
-        hazardCount += spCounts.hazardCount;
-        presentCount += spCounts.presentCount;
-        rampCount += spCounts.rampCount;
-        slalomGateCount += spCounts.slalomGateCount;
-        if (
-          sp.kind !== 'crevasse_vista_sprint' ||
-          segment.spine.pisteFeatureKind !== 'crevasse'
-        ) {
-          this.setpieceWindows.push({ startS: sp.startS, endS: sp.endS });
-        }
-        // Refresh B2 Tension Envelope immediately if this setpiece placed a steep kicker so
-        // downstream setpieces on the same segment honor its post-landing PeakFade cushion.
-        if (pacing.director && this.steepRampRanges.length > prevSteepCount) {
-          tensionEnvelope = buildSegmentTensionEnvelope({
-            segmentId: segment.id,
-            lengthM: segment.length,
-            hasFork: segment.fork.hasFork,
-            approachSpeedMps: directorApproachSpeedMps,
-            crevasseRange,
-            steepRampRanges: this.steepRampRanges,
-            deliveryPositions: this.deliverySBuffer,
-          });
-          segment.tensionEnvelope = tensionEnvelope;
-        }
+      hazardCount += spCounts.hazardCount;
+      presentCount += spCounts.presentCount;
+      rampCount += spCounts.rampCount;
+      slalomGateCount += spCounts.slalomGateCount;
+      if (
+        sp.kind !== 'crevasse_vista_sprint' ||
+        segment.spine.pisteFeatureKind !== 'crevasse'
+      ) {
+        this.setpieceWindows.push({ startS: sp.startS, endS: sp.endS });
       }
     }
 
-    // 2. Explicit Playable Ski Ramps (weighted by stage difficulty)
+    // 2. Explicit Playable Ski Ramps (weighted by stage difficulty & pacing budget)
     const rampRules = segment.stage.layout.ramps;
     const fallbackRampDef = getRampDef('ski_ramp_standard');
-    const effectiveRampChance = composedBudget
-      ? clamp(segment.stage.terrain.rampChance * composedBudget.rampChanceMult, 0, 0.95)
-      : segment.stage.terrain.rampChance;
+    const effectiveRampChance = clamp(
+      segment.stage.terrain.rampChance * composedBudget.rampChanceMult,
+      0,
+      0.95,
+    );
     if (((rampRules && rampRules.length > 0) || fallbackRampDef) && maxHazardS > minContentS + 40) {
-      const rampSlotSpan = composedBudget && composedBudget.rampChanceMult > 1.3 ? 58 : 75;
+      const rampSlotSpan = composedBudget.rampChanceMult > 1.3 ? 58 : 75;
       for (let slotS = minContentS + 24; slotS < maxHazardS - 32; slotS += rampSlotSpan) {
         if (!segRng.nextBool(effectiveRampChance)) continue;
         const rampVariantRng = segRng.fork(`ramp_var_${segment.id}_${Math.round(slotS)}`);
@@ -1145,19 +1074,16 @@ export class LayoutEngine {
             : undefined;
         let rampDef =
           (rampRule ? getRampDef(rampRule.rampId) : undefined) ?? fallbackRampDef;
-        if (composedBudget?.preferSteepRamps && rampVariantRng.nextBool(0.65)) {
+        if (composedBudget.preferSteepRamps && rampVariantRng.nextBool(0.65)) {
           rampDef = getRampDef('ski_ramp_steep') ?? rampDef;
         }
         if (!rampDef) continue;
 
         const s = clamp(slotS + segRng.nextRange(-10, 10), minContentS + 10, maxHazardS - 30);
-        let clearAfterM = rampDef.landingClearanceM ?? 28;
-        if (pacing.setpieces) {
-          const reach = validateJumpReachability(segment, s, 0, rampDef.id, courierEnvelope);
-          if (!reach.reachableForTargetBand) continue;
-          rampDef = getRampDef(reach.recommendedRampId) ?? rampDef;
-          clearAfterM = Math.max(clearAfterM, reach.requiredClearanceM);
-        }
+        const reach = validateJumpReachability(segment, s, 0, rampDef.id, courierEnvelope);
+        if (!reach.reachableForTargetBand) continue;
+        rampDef = getRampDef(reach.recommendedRampId) ?? rampDef;
+        const clearAfterM = Math.max(rampDef.landingClearanceM ?? 28, reach.requiredClearanceM);
         if (this.overlapsRampWindow(s - 6, s + clearAfterM + 6)) continue;
         if (this.overlapsNarrowPinch(segment, s - 6, s + clearAfterM + 6, 6)) continue;
         if (this.overlapsSetpieceWindow(s - 6, s + clearAfterM + 6)) continue;
@@ -1229,7 +1155,7 @@ export class LayoutEngine {
           );
           this.rampWindows.push({ startS: s - 4, endS: s + clearAfterM });
           if (rampDef.id === 'ski_ramp_steep') {
-            this.steepRampRanges.push({ startS: s, endS: s + clearAfterM });
+            addPeakFadeCushion(rhythmPlan, s + clearAfterM, 'steep_ramp');
           }
           if (this.placedRampCount < this.placedRamps.length) {
             const rec = this.placedRamps[this.placedRampCount++]!;
@@ -1245,23 +1171,9 @@ export class LayoutEngine {
       }
     }
 
-    // Refresh B2 Tension Envelope once all steep jumps are known so every steep jump receives a PeakFade cushion
-    if (pacing.director && this.steepRampRanges.length > 0) {
-      tensionEnvelope = buildSegmentTensionEnvelope({
-        segmentId: segment.id,
-        lengthM: segment.length,
-        hasFork: segment.fork.hasFork,
-        approachSpeedMps: directorApproachSpeedMps,
-        crevasseRange,
-        steepRampRanges: this.steepRampRanges,
-        deliveryPositions: this.deliverySBuffer,
-      });
-      segment.tensionEnvelope = tensionEnvelope;
-    }
-
     // 2b. Mid-trail Slalom Flag Gates (blue 2x, plus crimson 3x exclusive to harder forks)
     if (maxHazardS > minContentS + 32) {
-      const baseSlalomMult = composedBudget ? composedBudget.slalomGateChanceMult : 1.0;
+      const baseSlalomMult = composedBudget.slalomGateChanceMult;
       const roleSlalomMult = isHarderBranch
         ? fr.hardBranchSlalomGateChanceMult
         : isEasierBranch
@@ -1377,9 +1289,7 @@ export class LayoutEngine {
             isProg,
             this.difficultyTuning,
           );
-    const obstacleSpacingScale = composedBudget
-      ? baseObstacleSpacingScale * composedBudget.obstacleSpacingMult
-      : baseObstacleSpacingScale;
+    const obstacleSpacingScale = baseObstacleSpacingScale * composedBudget.obstacleSpacingMult;
 
     const obstacleRules = segment.stage.layout.obstacles;
     if (obstacleRules.length > 0 && maxHazardS > minContentS + 20) {
@@ -1393,9 +1303,7 @@ export class LayoutEngine {
           continue;
         }
         const count = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
-        const localMult =
-          getZoneBlueprintObstacleSpacingMult(zoneBlueprint, cursorS) *
-          getDirectorObstacleSpacingMult(tensionEnvelope, cursorS);
+        const localMult = getRhythmObstacleSpacingMult(rhythmPlan, cursorS);
         const baseSpacing =
           segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * obstacleSpacingScale * localMult;
         const placed = this.placeHazardPattern(
@@ -1410,7 +1318,7 @@ export class LayoutEngine {
           pools,
           mountainField,
           segSpines,
-          tensionEnvelope,
+          rhythmPlan,
         );
         hazardCount += placed;
         cursorS += Math.max(24, baseSpacing * Math.max(1, count * 0.65));
@@ -1430,15 +1338,14 @@ export class LayoutEngine {
       minContentS,
       maxHazardS - 18,
       false,
+      composedBudget.speedPatchChanceMult,
     );
 
-    // 4. Presents Track (onPath / slalom sequences & golden lines)
+    // 4. Presents Track (owned strictly by StageDef + forkDifficultyRole + FORK_REWARD_TUNING)
     const presentRules = segment.stage.layout.presents;
     if (presentRules.length > 0) {
       let cursorS = 24;
       const maxPresentS = segment.length - 18;
-      const densityMult = composedBudget ? composedBudget.presentDensityMult : 1.0;
-      const tierShift = composedBudget ? composedBudget.presentTierShift : 0;
       const selectiveTierShift = isHarderBranch ? fr.hardBranchSelectiveTierShift : 0;
       while (cursorS < maxPresentS) {
         const rule = this.pickRoleWeightedPresentRule(
@@ -1447,24 +1354,15 @@ export class LayoutEngine {
           segRng,
         );
         if (!rule) break;
-        const resolvedPresentId =
-          tierShift > 0 ? promotePresentDefId(rule.targetId, tierShift) : rule.targetId;
+        const resolvedPresentId = rule.targetId;
         const presentDef = getPresentDef(resolvedPresentId);
         if (!presentDef) {
           cursorS += 48;
           continue;
         }
         const rawCount = segRng.nextInt(rule.countRange[0], rule.countRange[1] + 1);
-        const cappedCount = Math.min(rawCount, 2);
-        const count =
-          densityMult !== 1.0
-            ? clamp(Math.round(cappedCount * Math.sqrt(densityMult)), 1, 2)
-            : cappedCount;
-        const baseStepS = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * 1.25;
-        const stepS =
-          densityMult > 1.0
-            ? Math.max(9.0, baseStepS / Math.sqrt(densityMult))
-            : baseStepS;
+        const count = Math.min(rawCount, 2);
+        const stepS = segRng.nextRange(rule.spacingM[0], rule.spacingM[1]) * 1.25;
         const laneDir = segRng.nextBool(0.5) ? 1 : -1;
 
         for (let i = 0; i < count; i++) {
@@ -1553,15 +1451,13 @@ export class LayoutEngine {
           segment.stage.pacingRole === 'breather'
             ? segRng.nextRange(98, 144)
             : segRng.nextRange(68, 102);
-        cursorS +=
-          count * stepS + (densityMult !== 1.0 ? clamp(rawGap / densityMult, 60, 165) : rawGap);
+        cursorS += count * stepS + rawGap;
       }
     }
 
     // 4B. Floating Aerial Present Arcs along ballistic kicker trajectories
-    const aerialTierShift = composedBudget ? composedBudget.presentTierShift : 0;
     const selectiveApexShift = isHarderBranch ? fr.hardBranchSelectiveTierShift : 0;
-    const capAerialDeluxe = isHarderBranch && (composedBudget?.presentTierShift ?? 0) === 0;
+    const capAerialDeluxe = isHarderBranch;
     const aerialRng = segRng.fork('aerial_presents');
     for (let i = 0; i < this.placedRampCount; i++) {
       presentCount += this.placeRampAerialPresents(
@@ -1570,7 +1466,7 @@ export class LayoutEngine {
         aerialRng,
         pools,
         mountainField,
-        aerialTierShift,
+        0,
         undefined,
         capAerialDeluxe,
         selectiveApexShift,
@@ -1600,9 +1496,14 @@ export class LayoutEngine {
           if (
             (!isProg || overrides !== null || absDist >= 650) &&
             !this.isInsideRampWindow(s) &&
+            !(
+              segment.spine.pisteFeatureKind === 'crevasse' &&
+              s >= segment.spine.featureStartS - 44 &&
+              s <= segment.spine.featureStartS
+            ) &&
             !this.isInsideNarrowPinch(segment, s, 10) &&
             !this.isInsideSetpieceWindow(s) &&
-            !isLethalHazardForbiddenByDirector(tensionEnvelope, s)
+            !isLethalHazardForbiddenByRhythm(rhythmPlan, s)
           ) {
             segment.sampleSpineFrame(s, this.scratchFrame);
             const hw = this.scratchFrame.halfWidth;
@@ -2929,9 +2830,11 @@ export class LayoutEngine {
     minStartS: number,
     maxEndS: number,
     isPowderGully: boolean,
+    chanceMult = 1.0,
   ): number {
     if (segment.isGoalStage || segment.isLevelEntry) return 0;
-    const stageChance = sanitizeUnitProbability(segment.stage.terrain.speedPatchChance);
+    const baseStageChance = sanitizeUnitProbability(segment.stage.terrain.speedPatchChance);
+    const stageChance = baseStageChance > 0 ? clamp(baseStageChance * chanceMult, 0, 0.95) : 0;
     if (stageChance <= 0) return 0;
     const availSpanM = maxEndS - minStartS;
     if (availSpanM < 24) return 0;
@@ -3373,7 +3276,7 @@ export class LayoutEngine {
     pools: EntityPools,
     mountainField: MountainFieldView | undefined,
     candidateSpines?: readonly SpineView[],
-    tensionEnvelope?: SegmentTensionEnvelope | null,
+    rhythmPlan?: SegmentRhythmPlan | null,
   ): number {
     let placed = 0;
     const baseSide = rng.nextBool(0.5) ? 1 : -1;
@@ -3386,7 +3289,7 @@ export class LayoutEngine {
         this.isInsideNarrowPinchCore(segment, s) ||
         this.isInsideSetpieceWindow(s) ||
         (hazardDef.lethal &&
-          (segment.isNearCrestPocket(s) || isLethalHazardForbiddenByDirector(tensionEnvelope, s)))
+          (segment.isNearCrestPocket(s) || isLethalHazardForbiddenByRhythm(rhythmPlan, s)))
       ) {
         continue;
       }
@@ -3432,6 +3335,14 @@ export class LayoutEngine {
         continue;
       }
       if (this.isInsideSpurMouth(segment, s, x, hw)) {
+        continue;
+      }
+      if (
+        segment.spine.pisteFeatureKind === 'crevasse' &&
+        s >= segment.spine.featureStartS - 44 &&
+        s < segment.spine.featureStartS &&
+        Math.abs(x - segment.spine.featureOffsetX) < hazardDef.collider.radius + 3.2
+      ) {
         continue;
       }
 
@@ -3837,8 +3748,7 @@ export class LayoutEngine {
     pools: EntityPools,
     mountainField: MountainFieldView | undefined,
     candidateSpines: readonly SpineView[] | undefined,
-    tensionEnvelope: SegmentTensionEnvelope | null,
-    tierShift: number,
+    rhythmPlan: SegmentRhythmPlan | null,
     selectiveTierShift = 0,
     setpieceGateChance = 1.0,
     isHarderBranch = false,
@@ -3870,7 +3780,7 @@ export class LayoutEngine {
       }
       if (this.segmentOccupationGrid.hasOverlap(wx, wz, 3.0)) return false;
       this.samplePlacementSurface(segment, s, clampedX, mountainField, true, candidateSpines);
-      let defId = tierShift > 0 ? promotePresentDefId(baseId, tierShift) : baseId;
+      let defId = baseId;
       if (isEasierBranch && defId !== 'gift_common') {
         defId = demotePresentOneTier(defId);
       } else if (selectiveTierShift > 0 && defId !== 'gift_common') {
@@ -3962,7 +3872,7 @@ export class LayoutEngine {
         segment.isNearCrestPocket(Math.max(0, s - 14)) ||
         this.overlapsRampWindow(s - 3, s + 3) ||
         this.isInsideNarrowPinchCore(segment, s) ||
-        isLethalHazardForbiddenByDirector(tensionEnvelope, s)
+        isLethalHazardForbiddenByRhythm(rhythmPlan, s)
       ) {
         return false;
       }
@@ -4096,8 +4006,8 @@ export class LayoutEngine {
                 8,
               );
               this.rampWindows.push({ startS: kickerS - 4, endS: kickerS + clearAfter });
-              if (rampDef.id === 'ski_ramp_steep') {
-                this.steepRampRanges.push({ startS: kickerS, endS: kickerS + clearAfter });
+              if (rampDef.id === 'ski_ramp_steep' && rhythmPlan !== null) {
+                addPeakFadeCushion(rhythmPlan, kickerS + clearAfter, 'steep_ramp');
               }
               if (this.placedRampCount < this.placedRamps.length) {
                 const rec = this.placedRamps[this.placedRampCount++]!;

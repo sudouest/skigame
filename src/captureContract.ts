@@ -1,4 +1,4 @@
-import type { PacingExperimentMode, TerrainExperimentSpec } from './content/types';
+import type { TerrainExperimentSpec } from './content/types';
 
 export type CaptureGroup =
   | 'weather'
@@ -76,7 +76,6 @@ export interface CaptureScenarioInput {
   readonly campaignLevel?: number;
   readonly startStageId?: string;
   readonly forkMode?: CaptureForkMode;
-  readonly pacingMode?: PacingExperimentMode;
   readonly skierId?: string;
   readonly overlayMode?: CaptureOverlayMode;
   readonly hasPausedRun?: boolean;

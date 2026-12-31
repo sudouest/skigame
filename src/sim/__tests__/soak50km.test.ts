@@ -476,7 +476,7 @@ describe('50 km Headless PCG & Simulation Soak Test', () => {
       expect(wasmAfterWarmup - runtime.getFreeMemory()).toBeLessThanOrEqual(64 * 1024);
     }
 
-    // Verify Delivery Zone cadence across 50 km stays bounded under B1 bag2zone (pacingMode: 'all').
+    // Verify Delivery Zone cadence across 50 km stays bounded under unified SegmentPacingPlan / Tier-1 cooldown ring.
     // Intra-segment spacing stays tightly bounded (<= 250 m). Cross-segment seams can exceed 250 m
     // when a short forking segment omits tailDeliveryS (leaving ~228-237 m) or when a crevasse
     // blocks the early delivery zone on the child segment (pushing first delivery to ~275 m).

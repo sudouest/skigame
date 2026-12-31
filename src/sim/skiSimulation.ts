@@ -8,7 +8,6 @@ import {
   GOAL_STOP_TARGET_S,
   LEVEL_TRANSITION_TUNING,
   PUSH_OFF_TUNING,
-  resolveCampaignClockLimitSec,
   type GoalGateChoice,
 } from '../content/campaignLevels';
 import { DEFAULT_SKIER_ID, getSkierDef } from '../content/characters';
@@ -25,12 +24,10 @@ import {
   getStageDef,
   WEATHER_BLIZZARD,
 } from '../content/stages';
-import {
-  DEFAULT_PACING_EXPERIMENT_MODE,
-  type PacingExperimentMode,
-  type SkierDef,
-  type TerrainExperimentSpec,
-  type WeatherProfile,
+import type {
+  SkierDef,
+  TerrainExperimentSpec,
+  WeatherProfile,
 } from '../content/types';
 import type { CameraFramingTuning } from '../content/visibilityTuning';
 import { AirliftController, type MutableAirliftState } from './airliftController';
@@ -127,7 +124,6 @@ export interface SkiSimulationResetOptions {
   readonly startWithLevelEntry?: boolean;
   readonly startStationary?: boolean;
   readonly terrainExperiment?: TerrainExperimentSpec | null;
-  readonly pacingMode?: PacingExperimentMode;
 }
 
 export interface SkiSimulationOptions {
@@ -138,7 +134,6 @@ export interface SkiSimulationOptions {
   readonly campaignLevel?: number;
   readonly progressiveDifficulty?: boolean;
   readonly forkMode?: TrailForkMode;
-  readonly pacingMode?: PacingExperimentMode;
   readonly autoTimerEnabled?: boolean;
   readonly initialClockSec?: number;
   readonly maxClockSec?: number;
@@ -162,7 +157,6 @@ interface MutableSimState {
   distanceM: number;
   paused: boolean;
   gameMode: GameMode;
-  pacingMode: PacingExperimentMode;
   gameOver: boolean;
   clockEnabled: boolean;
   timeRemainingSec: number;
@@ -284,7 +278,6 @@ export class SkiSimulation {
   private readonly gameplayTuning: GameplayTuning;
   private progressiveDifficulty: boolean;
   private forkMode: TrailForkMode;
-  private pacingMode: PacingExperimentMode;
   private awaitingStartPushOff = false;
   private chapterStartGatePending = false;
   private chapterStartGateSegId = -1;
@@ -393,7 +386,6 @@ export class SkiSimulation {
     this.gameplayTuning = resolveGameplayTuning(options.gameplayTuning);
     this.progressiveDifficulty = options.progressiveDifficulty ?? (gameMode === 'sunset');
     this.forkMode = options.forkMode ?? 'normal';
-    this.pacingMode = options.pacingMode ?? DEFAULT_PACING_EXPERIMENT_MODE;
     const maxClockSec = Math.max(20, options.maxClockSec ?? this.gameplayTuning.sunsetClock.maxClockSec);
     const initialClockSec = clamp(
       options.initialClockSec ?? this.gameplayTuning.sunsetClock.initialClockSec,
@@ -417,7 +409,6 @@ export class SkiSimulation {
       this.gameplayTuning.progressiveDifficulty,
       this.gameplayTuning.skiFeel.gravityMps2,
       this.gameplayTuning.goldenGlow.pointMultiplier,
-      this.pacingMode,
       this.gameplayTuning.speedPatch,
       this.gameplayTuning.forkReward,
     );
@@ -463,7 +454,6 @@ export class SkiSimulation {
       this.gameplayTuning.progressiveDifficulty,
       this.forkMode,
       null,
-      this.pacingMode,
       false,
     );
     this.mountainField = new MountainField(this.trailWindow);
@@ -491,7 +481,6 @@ export class SkiSimulation {
       distanceM: 0,
       paused: false,
       gameMode,
-      pacingMode: this.pacingMode,
       gameOver: false,
       clockEnabled,
       timeRemainingSec: clockEnabled ? initialClockSec : 0,
@@ -714,17 +703,6 @@ export class SkiSimulation {
     return this.forkMode;
   }
 
-  getPacingMode(): PacingExperimentMode {
-    return this.pacingMode;
-  }
-
-  setPacingMode(mode: PacingExperimentMode): void {
-    this.pacingMode = mode;
-    this.state.pacingMode = mode;
-    this.trailWindow.setPacingMode(mode);
-    this.layoutEngine.setPacingMode(mode);
-  }
-
   getStartStageId(): string {
     return this.startStageId;
   }
@@ -779,7 +757,6 @@ export class SkiSimulation {
       this.gameplayTuning.progressiveDifficulty,
       cp.world.forkMode,
       rootCampaignTree,
-      cp.world.pacingMode,
       true,
     );
     probeWin.reset(cp.world.runSeed, cp.world.rootStartStageId, {
@@ -788,7 +765,6 @@ export class SkiSimulation {
       campaignTree: rootCampaignTree,
       startWithLevelEntry: cp.world.rootStartWithLevelEntry,
       terrainExperiment: null,
-      pacingMode: cp.world.pacingMode,
       deferSegmentCreation: true,
     });
     if (!probeWin.replayBranchSteps(cp.world.branchSteps)) {
@@ -834,7 +810,6 @@ export class SkiSimulation {
         : cp.world.runSeed;
     this.startStageId = cp.world.rootStartStageId;
     this.forkMode = cp.world.forkMode;
-    this.setPacingMode(cp.world.pacingMode);
     this.progressiveDifficulty =
       cp.gameMode === 'campaign' ? false : probeWin.isProgressiveDifficulty;
     this.state.gameMode = cp.gameMode;
@@ -845,7 +820,7 @@ export class SkiSimulation {
     this.collisionSystem.resetForWorld(this.seed);
     this.physics.reset();
     this.contactSolver.reset();
-    this.layoutEngine.reset(cp.world.runSeed, cp.world.pacingMode);
+    this.layoutEngine.reset(cp.world.runSeed);
     this.airliftController.resetAll();
 
     this.state.worldGeneration += 1;
@@ -883,7 +858,6 @@ export class SkiSimulation {
       campaignTree: rootCampaignTree,
       startWithLevelEntry: cp.world.rootStartWithLevelEntry,
       terrainExperiment: null,
-      pacingMode: cp.world.pacingMode,
       deferSegmentCreation: true,
     });
     this.trailWindow.replayBranchSteps(cp.world.branchSteps);
@@ -1165,7 +1139,7 @@ export class SkiSimulation {
     );
     const resolvedStartStageId = qaOverrides?.startStageId ?? started.levelDef.startStageId;
     const startWithLevelEntry = qaOverrides?.startWithLevelEntry ?? true;
-    const clockSec = resolveCampaignClockLimitSec(started.levelDef, this.pacingMode);
+    const clockSec = started.levelDef.clockLimitSec;
     this.rebuildWorldInPlace({
       runSeed: started.levelSeed,
       startStageId: resolvedStartStageId,
@@ -1196,7 +1170,7 @@ export class SkiSimulation {
       return;
     }
     const retry = this.campaignController.prepareReplay();
-    const clockSec = resolveCampaignClockLimitSec(retry.levelDef, this.pacingMode);
+    const clockSec = retry.levelDef.clockLimitSec;
     this.rebuildWorldInPlace({
       runSeed: retry.levelSeed,
       startStageId: retry.levelDef.startStageId,
@@ -1255,9 +1229,6 @@ export class SkiSimulation {
     this.baseSeed = seed;
     if (options?.forkMode) {
       this.forkMode = options.forkMode;
-    }
-    if (options?.pacingMode !== undefined) {
-      this.setPacingMode(options.pacingMode);
     }
     if (skierId) {
       this.setSkier(skierId);
@@ -1829,8 +1800,7 @@ export class SkiSimulation {
     this.collisionSystem.resetForWorld(params.runSeed);
     this.physics.reset();
     this.contactSolver.reset();
-    this.layoutEngine.reset(params.runSeed, this.pacingMode);
-    this.state.pacingMode = this.pacingMode;
+    this.layoutEngine.reset(params.runSeed);
 
     this.state.worldGeneration += 1;
     this.state.tickCount = 0;
@@ -1892,7 +1862,6 @@ export class SkiSimulation {
       campaignTree: params.campaignTree,
       startWithLevelEntry: params.startWithLevelEntry,
       terrainExperiment: params.terrainExperiment ?? null,
-      pacingMode: this.pacingMode,
     });
     if (params.gameMode === 'campaign' && !this.trailWindow.curr.isGoalStage) {
       this.campaignController.recordTraversedSegmentMaxScore(
@@ -2043,7 +2012,6 @@ export class SkiSimulation {
     cp.world.rootStartWithLevelEntry = this.rootWorldRecipe.rootStartWithLevelEntry;
     cp.world.rootProgressiveDifficulty = this.rootWorldRecipe.rootProgressiveDifficulty;
     cp.world.forkMode = this.forkMode;
-    cp.world.pacingMode = this.pacingMode;
 
     const committed = tw.getCommittedBranchSteps();
     cp.world.branchSteps.length = 0;
@@ -2222,7 +2190,7 @@ export class SkiSimulation {
       this.state.gameMode = 'campaign';
       this.progressiveDifficulty = false;
       this.state.clockEnabled = true;
-      const nextClockSec = resolveCampaignClockLimitSec(transition.levelDef, this.pacingMode);
+      const nextClockSec = transition.levelDef.clockLimitSec;
       this.state.maxTimeSec = nextClockSec;
       this.state.timeRemainingSec = nextClockSec;
       this.state.clockDrainRate = 0;
@@ -2281,7 +2249,7 @@ export class SkiSimulation {
     const replayKind: 'timeout' | 'crevasse' =
       this.levelTransition.getKind() === 'crevasse' ? 'crevasse' : 'timeout';
     const retry = this.campaignController.prepareRestart(replayKind, true);
-    const retryClockSec = resolveCampaignClockLimitSec(retry.levelDef, this.pacingMode);
+    const retryClockSec = retry.levelDef.clockLimitSec;
     this.rebuildWorldInPlace({
       runSeed: retry.levelSeed,
       startStageId: retry.levelDef.startStageId,

@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_LEVEL_COUNT, getChapterSignId } from '../../../content/campaignLevels';
 import { getAllStages } from '../../../content/stages';
-import { PACING_EXPERIMENT_MODES } from '../../../content/types';
 import { EventBus } from '../../../core/eventBus';
 import type {
   SegmentLandmarkRequirement,
@@ -1290,15 +1289,22 @@ describe('Simplified Folk Trail Gate Model & Modular Asset Pipeline', () => {
     }
   });
 
-  it('syncs ThreeRenderer headlessly across all 7 Track B pacing modes with 0 GPU leaks', () => {
-    for (const mode of PACING_EXPERIMENT_MODES) {
+  it('syncs ThreeRenderer headlessly across campaign and endless modes with 0 GPU leaks', () => {
+    const cases: ReadonlyArray<{
+      readonly gameMode: 'campaign' | 'endless';
+      readonly campaignLevel?: number;
+      readonly progressiveDifficulty: boolean;
+    }> = [
+      { gameMode: 'campaign', campaignLevel: 6, progressiveDifficulty: false },
+      { gameMode: 'endless', progressiveDifficulty: true },
+    ];
+    for (const cfg of cases) {
       const sim = new SkiSimulation({
         seed: 2026,
         skierId: 'skier_fox',
-        gameMode: mode === 'chapter-arc' ? 'campaign' : 'endless',
-        campaignLevel: mode === 'chapter-arc' ? 6 : undefined,
-        progressiveDifficulty: mode !== 'chapter-arc',
-        pacingMode: mode,
+        gameMode: cfg.gameMode,
+        campaignLevel: cfg.campaignLevel,
+        progressiveDifficulty: cfg.progressiveDifficulty,
       });
       const eventBus = new EventBus<SimEvents>();
       const renderer = new ThreeRenderer(null, eventBus, undefined, { headless: true });

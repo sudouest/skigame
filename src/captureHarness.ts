@@ -5,7 +5,6 @@ import type { InputManager } from './core/input';
 import type { ThreeRenderer } from './render/three';
 import {
   createMutablePlayerIntent,
-  DEFAULT_PACING_EXPERIMENT_MODE,
   type MutablePlayerIntent,
 } from './sim/contracts';
 import type { SkiSimulation, TrailForkMode } from './sim/skiSimulation';
@@ -262,18 +261,15 @@ export function installCaptureHarness(deps: CaptureHarnessDeps): () => void {
         spec.forkMode ?? (gameMode !== 'campaign' && spec.startStageId ? 'lock' : 'normal');
       const hasPushOff = Boolean(spec.warmupSteps?.some((step) => step.pushOff));
 
-      const pacingMode = spec.pacingMode ?? DEFAULT_PACING_EXPERIMENT_MODE;
-
       if (gameMode === 'campaign') {
         const level = spec.campaignLevel ?? 1;
         deps.setSelectedChapter(level);
-        sim.reset(seed, skierId, { gameMode: 'campaign', campaignLevel: level, forkMode, pacingMode });
+        sim.reset(seed, skierId, { gameMode: 'campaign', campaignLevel: level, forkMode });
       } else {
         sim.reset(seed, skierId, {
           gameMode,
           startStageId,
           forkMode,
-          pacingMode,
           progressiveDifficulty: false,
           startStationary: true,
           terrainExperiment: spec.terrainExperiment ?? null,

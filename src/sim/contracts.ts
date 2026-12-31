@@ -10,19 +10,12 @@ import {
   SNOW_BRIDGE_SUSPENSION_DEF_ID,
 } from '../content/hazards';
 import type {
-  ChapterBeatSpec,
+  ChapterPhase,
   ForkContractKind,
   MacroFeatureKind,
   MicroSetpieceKind,
-  PacingExperimentMode,
   PisteSurfaceType,
   SurfaceType,
-} from '../content/types';
-import {
-  DEFAULT_PACING_EXPERIMENT_MODE,
-  isPacingExperimentMode,
-  PACING_EXPERIMENT_MODES,
-  resolvePacingExperimentMode,
 } from '../content/types';
 import { clamp } from '../core/math';
 import {
@@ -51,15 +44,10 @@ export {
   type RunCheckpointWorldRecipe,
 } from './runCheckpoint';
 export {
-  DEFAULT_PACING_EXPERIMENT_MODE,
-  isPacingExperimentMode,
-  PACING_EXPERIMENT_MODES,
-  resolvePacingExperimentMode,
-  type ChapterBeatSpec,
+  type ChapterPhase,
   type ForkContractKind,
   type MacroFeatureKind,
   type MicroSetpieceKind,
-  type PacingExperimentMode,
 };
 export {
   DEFAULT_SCENERY_STREAM_BUDGET_MS,
@@ -1076,7 +1064,6 @@ export interface CampaignTreeConfig {
   readonly startStageId: string;
   readonly allowedStageIds: readonly string[];
   readonly modifiers: LevelDifficultyModifiers;
-  readonly beats?: readonly ChapterBeatSpec[];
   readonly segmentLengthRangeM?: readonly [min: number, max: number];
   readonly isFinaleLevel: boolean;
 }
@@ -1220,7 +1207,6 @@ export interface ReadonlySimState {
   readonly distanceM: number;
   readonly paused: boolean;
   readonly gameMode: GameMode;
-  readonly pacingMode: PacingExperimentMode;
   readonly gameOver: boolean;
   readonly clockEnabled: boolean;
   readonly timeRemainingSec: number;

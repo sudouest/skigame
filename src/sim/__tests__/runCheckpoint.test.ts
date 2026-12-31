@@ -416,6 +416,28 @@ describe('RunCheckpoint architecture & deterministic replay', () => {
     sim.dispose();
   });
 
+  it('silently accepts legacy saved checkpoints containing world.pacingMode and restores cleanly', () => {
+    const sim = new SkiSimulation({ seed: 1337, gameMode: 'campaign', campaignLevel: 1 });
+    const base = JSON.parse(JSON.stringify(sim.getLatestCheckpoint())) as Record<string, unknown>;
+    sim.dispose();
+
+    for (const legacyMode of ['all', 'baseline']) {
+      const legacyJson = {
+        ...base,
+        world: { ...(base.world as Record<string, unknown>), pacingMode: legacyMode },
+      };
+      const validated = validateRunCheckpoint(legacyJson);
+      expect(validated).not.toBeNull();
+      expect('pacingMode' in validated!.world).toBe(false);
+
+      const rest = new SkiSimulation({ seed: 99, gameMode: 'endless' });
+      expect(rest.restoreFromCheckpoint(validated!)).toBe(true);
+      expect(rest.getState().campaign.levelNumber).toBe(1);
+      expect(rest.getState().trailWindow.curr.isLevelEntry).toBe(true);
+      rest.dispose();
+    }
+  });
+
   it('round-trips Campaign checkpoints across Chapter Start, Forks, Goal Stage, and seamless Chapter 2 exit', () => {
     const sim = new SkiSimulation({
       seed: 2026,

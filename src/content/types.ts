@@ -593,43 +593,6 @@ export interface SkierHandlingProfile {
   readonly highSpeedRadiusFullMps?: number;
 }
 
-export type PacingExperimentMode =
-  | 'baseline'
-  | 'bag2zone'
-  | 'director'
-  | 'forks'
-  | 'setpieces'
-  | 'chapter-arc'
-  | 'all';
-
-export const PACING_EXPERIMENT_MODES: readonly PacingExperimentMode[] = [
-  'baseline',
-  'bag2zone',
-  'director',
-  'forks',
-  'setpieces',
-  'chapter-arc',
-  'all',
-] as const;
-
-export const DEFAULT_PACING_EXPERIMENT_MODE: PacingExperimentMode = 'all';
-
-const PACING_EXPERIMENT_MODE_SET: ReadonlySet<string> = new Set(PACING_EXPERIMENT_MODES);
-
-export function isPacingExperimentMode(value: unknown): value is PacingExperimentMode {
-  return typeof value === 'string' && PACING_EXPERIMENT_MODE_SET.has(value);
-}
-
-export function resolvePacingExperimentMode(
-  raw: string | null | undefined,
-): PacingExperimentMode | null {
-  if (!raw) return null;
-  const normalized = raw.trim().toLowerCase();
-  return PACING_EXPERIMENT_MODE_SET.has(normalized)
-    ? (normalized as PacingExperimentMode)
-    : null;
-}
-
 export type ForkContractKind =
   | 'big_air'
   | 'safe_breather'
@@ -643,7 +606,7 @@ export interface ForkContractInfo {
   readonly stuntsPip: 1 | 2 | 3;
 }
 
-export type ChapterBeatRole = 'ki' | 'sho' | 'ten' | 'ketsu';
+export type ChapterPhase = 'opening' | 'escalation' | 'climax' | 'finale';
 
 export type MacroFeatureKind =
   | 'none'
@@ -658,26 +621,6 @@ export type MicroSetpieceKind =
   | 'crevasse_vista_sprint'
   | 'twin_lane_cabin'
   | 'forest_slalom_weave';
-
-export interface ChapterBeatSpec {
-  /** 1-indexed playable segment depth within the chapter (1..treeDepth). */
-  readonly depth: number;
-  readonly role: ChapterBeatRole;
-  /** Optional secondary Kishōtenketsu role realized in Zone B on shorter 2-depth chapters. */
-  readonly secondaryRole?: ChapterBeatRole;
-  readonly label: string;
-  readonly preferredStageId?: string;
-  readonly preferredMacroFeature?: MacroFeatureKind;
-  readonly preferredCrevasseCrossing?: CrevasseCrossingKind;
-  readonly preferredSpurTheme?: SideSpurTheme;
-  readonly preferredSetpiece?: MicroSetpieceKind;
-  readonly forceBankedBerm?: boolean;
-  readonly pitchScaleMult?: number;
-  readonly obstacleSpacingMult?: number;
-  readonly rampChanceMult?: number;
-  readonly presentDensityMult?: number;
-  readonly deliveryCadenceMult?: number;
-}
 
 export interface SkierDef {
   readonly id: string;

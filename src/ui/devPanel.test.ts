@@ -1470,61 +1470,6 @@ describe('GameUI sunset timer scrubbing', () => {
         null,
     ).toBeNull();
     panelWithout.dispose();
-
-    const mountWith = doc.createElement('div');
-    const onSelectPacingMode = vi.fn();
-    const panelWith = new DevPanel(
-      mountWith as unknown as HTMLElement,
-      {
-        onSelectStage: vi.fn(),
-        onSelectStageFlow: vi.fn(),
-        onSetAutoTimerEnabled: vi.fn(),
-        onSelectPacingMode,
-        onSetTimeScale: vi.fn(),
-        onStepSingleTick: vi.fn(),
-      },
-      null,
-    );
-    const pacingSelect = mountWith
-      .findAllByClass('sg-dev-select')
-      .find((el) => el.id === 'sg-dev-pacing-select')!;
-    expect(pacingSelect).toBeDefined();
-    expect(pacingSelect.id).toBe('sg-dev-pacing-select');
-    expect(pacingSelect.children.map((o) => o.value)).toEqual([
-      'baseline',
-      'bag2zone',
-      'director',
-      'forks',
-      'setpieces',
-      'chapter-arc',
-      'all',
-    ]);
-    expect(pacingSelect.children.find((o) => o.value === 'all')?.textContent).toBe(
-      'All Pacing (Default)',
-    );
-    expect(pacingSelect.children.find((o) => o.value === 'baseline')?.textContent).toBe(
-      'Baseline (Legacy)',
-    );
-    expect(makeMockSimState().pacingMode).toBe('all');
-    expect(pacingSelect.listenerCount('change')).toBe(1);
-
-    pacingSelect.value = 'forks';
-    pacingSelect.dispatch('change');
-    expect(onSelectPacingMode).toHaveBeenLastCalledWith('forks');
-
-    panelWith.update({
-      simState: makeMockSimState(),
-      overlayMode: 'playing',
-      selectedStageId: 'powder-bowl',
-      stageFlow: 'normal',
-      autoTimerEnabled: true,
-      pacingMode: 'chapter-arc',
-      timeScale: 1,
-    });
-    expect(pacingSelect.value).toBe('chapter-arc');
-
-    panelWith.dispose();
-    expect(pacingSelect.listenerCount('change')).toBe(0);
   });
 
   it('renders TelemetryPanelView with displayFps, CPU timings, simSteps, canvas metrics, and zero DOM allocs', () => {

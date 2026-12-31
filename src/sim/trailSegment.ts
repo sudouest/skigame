@@ -18,7 +18,6 @@ import type { ProgressiveDifficultyTuning } from '../content/gameplayTuning';
 import type { ForkDifficultyRole } from '../content/stageDifficulty';
 import type { GoalGateChoice, LevelDifficultyModifiers } from '../content/campaignLevels';
 import type {
-  ChapterBeatSpec,
   ForkContractInfo,
   LandscapeProfile,
   MacroFeatureKind,
@@ -47,9 +46,9 @@ import {
 } from './contracts';
 import type {
   PlannedMicroSetpiece,
-  SegmentTensionEnvelope,
-  SegmentZoneBlueprint,
-} from './pacingExperiments';
+  SegmentPacingPlan,
+  SegmentRhythmPlan,
+} from './segmentPacing';
 import {
   HALFPIPE_ENVELOPE_RAMP_M,
   HALFPIPE_WEAVE_HALF_PERIOD_M,
@@ -207,9 +206,7 @@ export interface TrailSegmentConfig {
   readonly rightContract?: ForkContractInfo | null;
   readonly leftDifficultyRole?: ForkDifficultyRole;
   readonly rightDifficultyRole?: ForkDifficultyRole;
-  readonly forkContract?: ForkContractInfo | null;
-  readonly forkDifficultyRole?: ForkDifficultyRole;
-  readonly chapterBeat?: ChapterBeatSpec | null;
+  readonly pacingPlan?: SegmentPacingPlan;
   readonly isForkChild: boolean;
   readonly forkSide: 'none' | 'left' | 'center' | 'right';
   readonly seamWorldX: number;
@@ -275,9 +272,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   readonly goalBranchChoice: GoalGateChoice | null;
   readonly branchCampaignTree: CampaignTreeConfig | null;
   readonly branchProgressiveDifficulty: boolean;
+  readonly pacingPlan: SegmentPacingPlan;
   readonly forkContract: ForkContractInfo | null;
   readonly forkDifficultyRole: ForkDifficultyRole;
-  readonly chapterBeat: ChapterBeatSpec | null;
   readonly tier1CooldownHistory: readonly MacroFeatureKind[];
   readonly skirtWidth: number;
   readonly chunkLength = DEFAULT_CHUNK_LENGTH_M;
@@ -316,8 +313,7 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
   prevEndDeliveryGapM = 35;
   /** Trailing delivery gap from the last placed Delivery Zone to `this.length`, or `null` if unplanned. */
   endDeliveryGapM: number | null = null;
-  zoneBlueprint: SegmentZoneBlueprint | null = null;
-  tensionEnvelope: SegmentTensionEnvelope | null = null;
+  rhythmPlan: SegmentRhythmPlan | null = null;
   appliedSetpieces: readonly PlannedMicroSetpiece[] = [];
 
   // Safe path spline LUT
@@ -358,9 +354,9 @@ export class TrailSegment implements TerrainSegmentView, SpineView {
     this.spurTheme = this.spine.spurTheme;
     this.goalBranchChoice = this.spine.goalBranchChoice;
     this.branchProgressiveDifficulty = this.spine.branchProgressiveDifficulty;
+    this.pacingPlan = this.spine.pacingPlan;
     this.forkContract = this.spine.forkContract;
     this.forkDifficultyRole = this.spine.forkDifficultyRole;
-    this.chapterBeat = this.spine.chapterBeat;
     this.tier1CooldownHistory = this.spine.tier1CooldownHistory;
     this.skirtWidth = this.spine.skirtWidth;
     this.chunkCount = Math.ceil(this.length / this.chunkLength);

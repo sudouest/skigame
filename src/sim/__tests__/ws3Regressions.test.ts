@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getCampaignLevelDef } from '../../content/campaignLevels';
 import {
-  DEFAULT_ENTRY_STAGE_ID,
   STAGE_BLIZZARD_RIDGE,
   STAGE_GRANITE_GORGE,
   STAGE_ICY_BLACK,
@@ -21,6 +21,7 @@ import {
   type SpineView,
   type TerrainFieldView,
 } from '../contracts';
+import { buildCampaignTreeConfig } from '../campaignController';
 import { EntityPools, type PoolPruneKind } from '../entityPools';
 import { LayoutEngine } from '../layoutEngine';
 import { MountainField } from '../mountainField';
@@ -637,13 +638,13 @@ describe('WS-3 Terrain, Spline, Layout & Rebase Regressions', () => {
     let checked = 0;
     let maxStep = 0;
     let maxCurvProd = 0;
-    for (let seed = 1; seed <= 25; seed++) {
-      win.reset(seed, DEFAULT_ENTRY_STAGE_ID, {
+    for (let levelNumber = 1; levelNumber <= 12; levelNumber++) {
+      const level = getCampaignLevelDef(levelNumber)!;
+      win.reset(levelNumber * 17, level.startStageId, {
         forkMode: 'normal',
-        progressiveDifficulty: true,
-        campaignTree: null,
-        startWithLevelEntry: false,
-        pacingMode: 'baseline',
+        progressiveDifficulty: false,
+        campaignTree: buildCampaignTreeConfig(level),
+        startWithLevelEntry: true,
       });
       if (!win.curr.fork.hasFork && win.nextLeft) {
         checked++;

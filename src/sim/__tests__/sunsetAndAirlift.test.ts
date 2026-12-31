@@ -230,33 +230,25 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     sim.dispose();
   });
 
-  it('stretches trail runs (~2x via 2-segment straight-through chaining) and ramps trail width, pitch, and unlocked fork stages gradually over 0 -> 14 km', () => {
+  it('forks every segment in Endless Slopes while ramping trail width, pitch, and unlocked fork stages gradually over 0 -> 14 km', () => {
     const sim = new SkiSimulation({
       seed: 4242,
       startStageId: 'powder-bowl',
       gameMode: 'sunset',
       progressiveDifficulty: true,
-      pacingMode: 'baseline',
       initialClockSec: 2500,
       maxClockSec: 2500,
     });
     const st = sim.getState();
     const intent = createMutablePlayerIntent();
 
-    // Each underlying spine spans 500-620m, while progressiveDifficulty chains
-    // two same-stage segments straight through (hasFork: false -> hasFork: true)
+    // Every underlying spine spans 500-620 m and forks cleanly in unified Endless mode
     const startSeg = st.trailWindow.curr;
-    const secondHalf = st.trailWindow.nextLeft;
     expect(startSeg.length).toBeGreaterThanOrEqual(500);
     expect(startSeg.length).toBeLessThanOrEqual(620);
-    expect(startSeg.fork.hasFork).toBe(false);
-    expect(secondHalf).not.toBeNull();
-    expect(st.trailWindow.nextRight).toBeNull();
-    expect(secondHalf!.stageId).toBe('powder-bowl');
-    expect(secondHalf!.fork.hasFork).toBe(true);
-    const chainedRunLen = startSeg.length + secondHalf!.length;
-    expect(chainedRunLen).toBeGreaterThanOrEqual(1000);
-    expect(chainedRunLen).toBeLessThanOrEqual(1240);
+    expect(startSeg.fork.hasFork).toBe(true);
+    expect(st.trailWindow.nextLeft).not.toBeNull();
+    expect(st.trailWindow.nextRight).not.toBeNull();
 
     const frame = createSpineFrameOut();
     startSeg.sampleSpineFrame(60, frame);
@@ -310,9 +302,9 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     }
 
     expect(st.distanceM).toBeGreaterThanOrEqual(14000);
-    // ~1050-1200m between chained forks across 14 km (~11-14 forks) and zero velocity spikes across seams
-    expect(forkCount).toBeGreaterThanOrEqual(10);
-    expect(forkCount).toBeLessThanOrEqual(18);
+    // ~500-620m between Segment-1 Endless forks across 14 km (~21-29 forks) and zero velocity spikes across seams
+    expect(forkCount).toBeGreaterThanOrEqual(20);
+    expect(forkCount).toBeLessThanOrEqual(30);
     expect(maxAbsVelY).toBeLessThan(48);
     // Early < 2.4km trails never jump straight into icy-black or blizzard-ridge
     expect(earlyForkStages.has('icy-black')).toBe(false);

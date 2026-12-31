@@ -511,7 +511,7 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
     for (const stageId of nonCrevasseStageIds) {
       let crevasses = 0;
       for (let seed = 100; seed < 125; seed++) {
-        const win = new TrailWindow(seed, stageId, undefined, undefined, false, undefined, 'lock', null, 'all');
+        const win = new TrailWindow(seed, stageId, undefined, undefined, false, undefined, 'lock', null);
         if (win.curr.spine.pisteFeatureKind === 'crevasse') {
           crevasses++;
         }
@@ -519,46 +519,46 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
       expect(crevasses, `${stageId} must spawn zero crevasses`).toBe(0);
     }
 
-    // 2. B5 crevasse beats must NOT leak crevasses onto non-crevasse sibling branches
+    // 2. Climax/ChapterPhase progression must NOT leak crevasses onto non-crevasse sibling branches
     const ch6 = getCampaignLevelDef(6)!;
     const ch6Tree = {
       levelNumber: ch6.levelNumber,
       treeDepth: ch6.treeDepth,
+      recommendedSkierId: ch6.recommendedSkierId,
       startStageId: ch6.startStageId,
       allowedStageIds: ch6.allowedStageIds,
       isFinaleLevel: false,
       modifiers: ch6.modifiers,
-      beats: ch6.beats,
     };
     const ch12 = getCampaignLevelDef(12)!;
     const ch12Tree = {
       levelNumber: ch12.levelNumber,
       treeDepth: ch12.treeDepth,
+      recommendedSkierId: ch12.recommendedSkierId,
       startStageId: ch12.startStageId,
       allowedStageIds: ch12.allowedStageIds,
       isFinaleLevel: true,
       modifiers: ch12.modifiers,
-      beats: ch12.beats,
     };
     for (let seed = 200; seed < 216; seed++) {
-      const w6 = new TrailWindow(seed, 'gorge-runout', undefined, undefined, false, undefined, 'lock', ch6Tree, 'all');
-      w6.reset(seed, 'gorge-runout', { startWithLevelEntry: false, forkMode: 'lock', campaignTree: ch6Tree, pacingMode: 'all' });
+      const w6 = new TrailWindow(seed, 'gorge-runout', undefined, undefined, false, undefined, 'lock', ch6Tree);
+      w6.reset(seed, 'gorge-runout', { startWithLevelEntry: false, forkMode: 'lock', campaignTree: ch6Tree });
       expect(w6.curr.spine.pisteFeatureKind).not.toBe('crevasse');
       expect(w6.nextLeft?.spine.pisteFeatureKind).not.toBe('crevasse');
 
-      const w12 = new TrailWindow(seed, 'sunset-summit', undefined, undefined, false, undefined, 'lock', ch12Tree, 'all');
-      w12.reset(seed, 'sunset-summit', { startWithLevelEntry: false, forkMode: 'lock', campaignTree: ch12Tree, pacingMode: 'all' });
+      const w12 = new TrailWindow(seed, 'sunset-summit', undefined, undefined, false, undefined, 'lock', ch12Tree);
+      w12.reset(seed, 'sunset-summit', { startWithLevelEntry: false, forkMode: 'lock', campaignTree: ch12Tree });
       expect(w12.curr.spine.pisteFeatureKind).not.toBe('crevasse');
       expect(w12.nextLeft?.spine.pisteFeatureKind).not.toBe('crevasse');
     }
 
     // 3. Dedicated crevasse stages ALWAYS spawn a crevasse (30/30 fresh seeds, consecutive locked
-    //    hops verifying B1 cooldown fallback, and across all Ch 6 / Ch 12 B5 beat depths)
+    //    hops verifying Tier-1 cooldown fallback, and across all Ch 6 / Ch 12 ChapterPhase depths)
     const frame = createSpineFrameOut();
     for (const stageId of ['gorge-crevasse', 'frostbite-crevasse', 'summit-crevasse']) {
       let crevasses = 0;
       for (let seed = 300; seed < 330; seed++) {
-        const win = new TrailWindow(seed, stageId, undefined, undefined, false, undefined, 'lock', null, 'all');
+        const win = new TrailWindow(seed, stageId, undefined, undefined, false, undefined, 'lock', null);
         if (
           win.curr.spine.pisteFeatureKind === 'crevasse' &&
           win.curr.spine.crevasseCutout !== undefined
@@ -568,7 +568,7 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
       }
       expect(crevasses, `${stageId} must spawn a crevasse on every seed (got ${crevasses}/30)`).toBe(30);
 
-      // 4 consecutive locked hops: B1 Tier-1 cooldown must fall back to crevasse every time
+      // 4 consecutive locked hops: Tier-1 cooldown must fall back to crevasse every time
       const lockWin = new TrailWindow(
         515,
         stageId,
@@ -578,7 +578,6 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
         undefined,
         'lock',
         null,
-        'all',
       );
       for (let hop = 0; hop < 4; hop++) {
         expect(
@@ -603,8 +602,7 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
       }
     }
 
-    // B5 chapter-arc beats (Ki islandDivider, Shō sideSpur/none, Ten crevasse, Ketsu none) must
-    // never override a guaranteed-crevasse stage away from crevasse
+    // ChapterPhase progression must never override a guaranteed-crevasse stage away from crevasse
     for (const { stageId, tree, seed } of [
       { stageId: 'gorge-crevasse', tree: ch6Tree, seed: 606 },
       { stageId: 'summit-crevasse', tree: ch12Tree, seed: 1212 },
@@ -618,13 +616,11 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
         undefined,
         'lock',
         tree,
-        'all',
       );
       win.reset(seed, stageId, {
         startWithLevelEntry: false,
         forkMode: 'lock',
         campaignTree: tree,
-        pacingMode: 'all',
       });
       let playableCount = 0;
       for (let hop = 0; hop < tree.treeDepth + 2 && !win.curr.isGoalStage; hop++) {
@@ -687,11 +683,10 @@ describe('3-tier segment composition: unified Tier 1 macro features + additive b
           undefined,
           'lock',
           null,
-          'all',
         );
         const field = new MountainField(win);
         const pools = new EntityPools();
-        const layout = new LayoutEngine(seed, undefined, undefined, undefined, undefined, 'all');
+        const layout = new LayoutEngine(seed);
         const seg = win.curr;
         layout.bakeSegment(seg, pools, field);
 

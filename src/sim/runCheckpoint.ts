@@ -3,7 +3,6 @@ import { getSkierDef } from '../content/characters';
 import { GOLDEN_GLOW_TUNING } from '../content/gameplayTuning';
 import { getPresentDef } from '../content/presents';
 import { getStageDef } from '../content/stages';
-import { isPacingExperimentMode, type PacingExperimentMode } from '../content/types';
 import type { GameMode, TrailBranchSlot, TrailForkMode } from './terrainContracts';
 
 export const RUN_CHECKPOINT_SCHEMA_VERSION = 1;
@@ -30,7 +29,6 @@ export interface RunCheckpointWorldRecipe {
   readonly rootStartWithLevelEntry: boolean;
   readonly rootProgressiveDifficulty: boolean;
   readonly forkMode: TrailForkMode;
-  readonly pacingMode: PacingExperimentMode;
   readonly branchSteps: readonly TrailBranchSlot[];
   readonly prevParentEndDeliveryGapM: number | null;
 }
@@ -96,7 +94,6 @@ export interface MutableRunCheckpointWorldRecipe {
   rootStartWithLevelEntry: boolean;
   rootProgressiveDifficulty: boolean;
   forkMode: TrailForkMode;
-  pacingMode: PacingExperimentMode;
   readonly branchSteps: TrailBranchSlot[];
   prevParentEndDeliveryGapM: number | null;
 }
@@ -172,7 +169,6 @@ export function createMutableRunCheckpoint(
       rootStartWithLevelEntry: true,
       rootProgressiveDifficulty: false,
       forkMode: 'normal',
-      pacingMode: 'all',
       branchSteps: [],
       prevParentEndDeliveryGapM: null,
     },
@@ -241,7 +237,6 @@ export function cloneRunCheckpoint(src: Readonly<MutableRunCheckpoint>): RunChec
       rootStartWithLevelEntry: src.world.rootStartWithLevelEntry,
       rootProgressiveDifficulty: src.world.rootProgressiveDifficulty,
       forkMode: src.world.forkMode,
-      pacingMode: src.world.pacingMode,
       branchSteps: src.world.branchSteps.slice(),
       prevParentEndDeliveryGapM: src.world.prevParentEndDeliveryGapM,
     },
@@ -300,7 +295,6 @@ export function copyRunCheckpointToMutable(
   dst.world.rootStartWithLevelEntry = src.world.rootStartWithLevelEntry;
   dst.world.rootProgressiveDifficulty = src.world.rootProgressiveDifficulty;
   dst.world.forkMode = src.world.forkMode;
-  dst.world.pacingMode = src.world.pacingMode;
   dst.world.branchSteps.length = 0;
   for (let i = 0; i < src.world.branchSteps.length; i++) {
     dst.world.branchSteps.push(src.world.branchSteps[i]!);
@@ -465,8 +459,7 @@ export function validateRunCheckpoint(raw: unknown): RunCheckpoint | null {
       !isNonNegativeInteger(worldRaw.rootAttemptNumber) ||
       typeof worldRaw.rootStartWithLevelEntry !== 'boolean' ||
       typeof worldRaw.rootProgressiveDifficulty !== 'boolean' ||
-      !isTrailForkMode(worldRaw.forkMode) ||
-      !isPacingExperimentMode(worldRaw.pacingMode)
+      !isTrailForkMode(worldRaw.forkMode)
     ) {
       return null;
     }
@@ -612,7 +605,6 @@ export function validateRunCheckpoint(raw: unknown): RunCheckpoint | null {
         rootStartWithLevelEntry: worldRaw.rootStartWithLevelEntry,
         rootProgressiveDifficulty: worldRaw.rootProgressiveDifficulty,
         forkMode: worldRaw.forkMode,
-        pacingMode: worldRaw.pacingMode,
         branchSteps,
         prevParentEndDeliveryGapM: worldRaw.prevParentEndDeliveryGapM,
       },

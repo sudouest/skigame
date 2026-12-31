@@ -8,7 +8,6 @@ import { clamp, degToRad, lerp, radToDeg, smoothstep } from '../../src/core/math
 import { SeededRng } from '../../src/core/rng';
 import {
   CAMPAIGN_LEVELS,
-  resolveCampaignClockLimitSec,
   type CampaignLevelDef,
 } from '../../src/content/campaignLevels';
 import {
@@ -25,12 +24,7 @@ import {
   getStageDef,
   STAGE_ORDER,
 } from '../../src/content/stages';
-import {
-  DEFAULT_PACING_EXPERIMENT_MODE,
-  type PacingExperimentMode,
-  type SkierDef,
-  type StageDef,
-} from '../../src/content/types';
+import type { SkierDef, StageDef } from '../../src/content/types';
 import { deriveCampaignLevelSeed } from '../../src/sim/campaignController';
 import {
   createDeckSurfaceOut,
@@ -383,7 +377,6 @@ export interface EraReportOptions {
   readonly smoothnessSeeds?: number;
   readonly campaignSeeds?: number;
   readonly smoothnessPerturbFrac?: number;
-  readonly pacing?: PacingExperimentMode;
 }
 
 export interface EraReport {
@@ -397,7 +390,6 @@ export interface EraReport {
     readonly includeSmoothness: boolean;
     readonly smoothnessSeeds: number;
     readonly campaignSeeds: number;
-    readonly pacing: PacingExperimentMode;
   };
   readonly stages: readonly StageEraSummary[];
   readonly campaign: readonly CampaignLevelEraSummary[];
@@ -1835,7 +1827,6 @@ interface HeadlessWorldHarness {
       readonly progressiveDifficulty?: boolean;
       readonly campaignTree?: CampaignTreeConfig | null;
       readonly startWithLevelEntry?: boolean;
-      readonly pacingMode?: PacingExperimentMode;
     },
   ): void;
   advanceToChild(child: TrailSegment): void;
@@ -1844,11 +1835,9 @@ interface HeadlessWorldHarness {
 function createHeadlessWorldHarness(
   initialStageId: string,
   stageResolver?: (id: string) => StageDef | undefined,
-  pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
 ): HeadlessWorldHarness {
   const pools = new EntityPools();
   const layoutEngine = new LayoutEngine(1);
-  layoutEngine.setPacingMode(pacingMode);
   const bakeResults = new Map<number, LayoutBakeResult>();
   let mountainField: MountainField | undefined;
   let ready = false;
@@ -1868,7 +1857,6 @@ function createHeadlessWorldHarness(
     PROGRESSIVE_DIFFICULTY_TUNING,
     'normal',
     null,
-    pacingMode,
   );
   mountainField = new MountainField(trailWindow);
   ready = true;
@@ -1880,17 +1868,15 @@ function createHeadlessWorldHarness(
     pools,
     bakeResults,
     resetWorld(seed, startStageId, opts) {
-      const nextPacing = opts?.pacingMode ?? pacingMode;
       pools.clear();
       bakeResults.clear();
-      layoutEngine.reset(seed, nextPacing);
+      layoutEngine.reset(seed);
       mountainField!.setWorldSeed(seed);
       trailWindow.reset(seed, startStageId, {
         forkMode: opts?.forkMode ?? 'normal',
         progressiveDifficulty: opts?.progressiveDifficulty ?? false,
         campaignTree: opts?.campaignTree ?? null,
         startWithLevelEntry: opts?.startWithLevelEntry ?? false,
-        pacingMode: nextPacing,
       });
     },
     advanceToChild(child) {
@@ -1992,7 +1978,6 @@ export function runStageEra(
     readonly seeds: number;
     readonly baseSeed?: number;
     readonly skierDef?: SkierDef;
-    readonly pacing?: PacingExperimentMode;
   },
 ): StageEraSummary {
   const stage = getStageDef(stageId);
@@ -2002,9 +1987,8 @@ export function runStageEra(
   const seeds = Math.max(1, Math.trunc(options.seeds));
   const baseSeed = options.baseSeed ?? 2026;
   const skierDef = options.skierDef ?? getSkierDef(DEFAULT_SKIER_ID) ?? SKIER_FOX;
-  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
-  const harness = createHeadlessWorldHarness(stageId, undefined, pacing);
+  const harness = createHeadlessWorldHarness(stageId);
   const seedRng = new SeededRng(baseSeed).fork(`era_stage_${stageId}`);
 
   let segmentsEvaluated = 0;
@@ -2282,7 +2266,6 @@ function toCampaignTreeConfig(def: CampaignLevelDef): CampaignTreeConfig {
     modifiers: def.modifiers,
     segmentLengthRangeM: def.segmentLengthRangeM,
     isFinaleLevel: def.levelNumber === CAMPAIGN_LEVELS.length,
-    beats: def.beats,
   };
 }
 
@@ -2291,16 +2274,14 @@ export function runCampaignLevelEra(
   options: {
     readonly seeds: number;
     readonly baseSeed?: number;
-    readonly pacing?: PacingExperimentMode;
   },
 ): CampaignLevelEraSummary {
   const seeds = Math.max(1, Math.trunc(options.seeds));
   const baseSeed = options.baseSeed ?? 2026;
-  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
   const skierDef = getSkierDef(levelDef.recommendedSkierId) ?? SKIER_FOX;
-  const effectiveClockLimitSec = resolveCampaignClockLimitSec(levelDef, pacing);
+  const effectiveClockLimitSec = levelDef.clockLimitSec;
   const treeCfg = toCampaignTreeConfig(levelDef);
-  const harness = createHeadlessWorldHarness(levelDef.startStageId, undefined, pacing);
+  const harness = createHeadlessWorldHarness(levelDef.startStageId);
   const choiceRng = new SeededRng(baseSeed).fork(`campaign_choice_l${levelDef.levelNumber}`);
 
   let playableSegCount = 0;
@@ -2485,7 +2466,6 @@ export function runCampaignEra(options: {
   readonly seeds: number;
   readonly baseSeed?: number;
   readonly levels?: readonly CampaignLevelDef[];
-  readonly pacing?: PacingExperimentMode;
 }): CampaignLevelEraSummary[] {
   const levels = options.levels ?? CAMPAIGN_LEVELS;
   return levels.map((levelDef) => runCampaignLevelEra(levelDef, options));
@@ -2702,7 +2682,6 @@ export function runDaneshSmoothness(
     readonly baseSeed?: number;
     readonly perturbFrac?: number;
     readonly knobs?: readonly DaneshKnob[];
-    readonly pacing?: PacingExperimentMode;
   },
 ): StageSmoothnessSummary {
   const baseStage = getStageDef(stageId);
@@ -2713,7 +2692,6 @@ export function runDaneshSmoothness(
   const baseSeed = options.baseSeed ?? 2026;
   const perturbFrac = clamp(options.perturbFrac ?? DANESH_DEFAULT_PERTURB_FRAC, 0.01, 0.5);
   const knobs = options.knobs ?? DANESH_KNOBS;
-  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
 
   const seedRng = new SeededRng(baseSeed).fork(`danesh_${stageId}`);
   const fixedSeeds: number[] = [];
@@ -2725,7 +2703,6 @@ export function runDaneshSmoothness(
   const harness = createHeadlessWorldHarness(
     stageId,
     (id) => (id === stageId && activeStageOverride !== null ? activeStageOverride : getStageDef(id)),
-    pacing,
   );
 
   const baseline = evaluateSmoothnessSample(harness, stageId, fixedSeeds);
@@ -2802,18 +2779,17 @@ export function runEraReport(options: EraReportOptions): EraReport {
   const stageIds = options.stages && options.stages.length > 0 ? options.stages : STAGE_ORDER;
   const includeCampaign = Boolean(options.includeCampaign);
   const includeSmoothness = Boolean(options.includeSmoothness);
-  const pacing: PacingExperimentMode = options.pacing ?? DEFAULT_PACING_EXPERIMENT_MODE;
   // Keep smoothness and campaign bounded smoothly when --seeds is very large unless overridden
   const smoothnessSeeds = Math.max(1, Math.trunc(options.smoothnessSeeds ?? Math.min(seeds, 20)));
   const campaignSeeds = Math.max(1, Math.trunc(options.campaignSeeds ?? Math.min(seeds, 20)));
 
   const stageSummaries: StageEraSummary[] = [];
   for (let i = 0; i < stageIds.length; i++) {
-    stageSummaries.push(runStageEra(stageIds[i]!, { seeds, baseSeed, pacing }));
+    stageSummaries.push(runStageEra(stageIds[i]!, { seeds, baseSeed }));
   }
 
   const campaignSummaries = includeCampaign
-    ? runCampaignEra({ seeds: campaignSeeds, baseSeed, pacing })
+    ? runCampaignEra({ seeds: campaignSeeds, baseSeed })
     : [];
 
   const smoothnessSummaries: StageSmoothnessSummary[] = [];
@@ -2824,7 +2800,6 @@ export function runEraReport(options: EraReportOptions): EraReport {
           seeds: smoothnessSeeds,
           baseSeed,
           perturbFrac: options.smoothnessPerturbFrac,
-          pacing,
         }),
       );
     }
@@ -2841,7 +2816,6 @@ export function runEraReport(options: EraReportOptions): EraReport {
       includeSmoothness,
       smoothnessSeeds,
       campaignSeeds,
-      pacing,
     },
     stages: stageSummaries,
     campaign: campaignSummaries,

@@ -145,11 +145,6 @@ describe('campaignStages & single-level deriveStage architecture', () => {
       const allowedSet = new Set(level.allowedStageIds);
 
       expect(allowedSet.has(level.startStageId), level.id).toBe(true);
-      for (const beat of level.beats ?? []) {
-        if (beat.preferredStageId) {
-          expect(allowedSet.has(beat.preferredStageId), `${level.id} beat ${beat.depth}`).toBe(true);
-        }
-      }
 
       for (const sid of level.allowedStageIds) {
         expect(baseIdSet.has(sid), `${level.id} must not use Endless base stage '${sid}'`).toBe(false);

@@ -14,13 +14,7 @@ import {
   OFF_PISTE_THEME_SUNSET_SUMMIT,
   OFF_PISTE_THEME_WHITEOUT_WALL,
 } from './offPisteThemes';
-import {
-  DEFAULT_PACING_EXPERIMENT_MODE,
-  type ChapterBeatSpec,
-  type ChapterThemeDef,
-  type PacingExperimentMode,
-  type SkierDef,
-} from './types';
+import type { ChapterThemeDef, SkierDef } from './types';
 
 export type CampaignBand = 'badger' | 'gnome' | 'fox' | 'jackalope';
 export type GoalGateChoice = 'next' | 'replay' | 'restart';
@@ -143,10 +137,6 @@ export interface CampaignLevelDef {
   readonly allowedStageIds: readonly string[];
   /** Level-wide daylight countdown budget (seconds). */
   readonly clockLimitSec: number;
-  /** Optional calibrated daylight budget used only when 'chapter-arc' or 'all' pacing mode is active. */
-  readonly chapterArcClockLimitSec?: number;
-  /** Optional Kishōtenketsu per-depth beat script applied when 'chapter-arc' or 'all' pacing mode is active. */
-  readonly beats?: readonly ChapterBeatSpec[];
   readonly segmentLengthRangeM?: readonly [min: number, max: number];
   readonly starRatioThresholds?: ChapterStarRatioThresholds;
   readonly estimatedMaxAchievableRatio?: number;
@@ -160,21 +150,6 @@ export function resolveLevelEntryHalfWidthM(
   return entryHalfWidthM !== undefined && Number.isFinite(entryHalfWidthM) && entryHalfWidthM > 0
     ? entryHalfWidthM
     : fallbackHalfWidthM;
-}
-
-export function resolveCampaignClockLimitSec(
-  levelDef: Pick<CampaignLevelDef, 'clockLimitSec' | 'chapterArcClockLimitSec'>,
-  pacingMode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
-): number {
-  if (
-    (pacingMode === 'chapter-arc' || pacingMode === 'all') &&
-    levelDef.chapterArcClockLimitSec !== undefined &&
-    Number.isFinite(levelDef.chapterArcClockLimitSec) &&
-    levelDef.chapterArcClockLimitSec > 0
-  ) {
-    return levelDef.chapterArcClockLimitSec;
-  }
-  return levelDef.clockLimitSec;
 }
 
 export type GoalSignBadgeShape = 'circle' | 'square' | 'diamond' | 'star';
@@ -436,60 +411,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 21,
     startStageId: 'meadow-bowl',
     allowedStageIds: ['meadow-bowl', 'meadow-cruiser'],
-    clockLimitSec: 98,
-    chapterArcClockLimitSec: 102,
-    beats: [
-      {
-        depth: 1,
-        role: 'ki',
-        label: 'Ki: Sunlit Meadow & Cabin Welcome',
-        preferredStageId: 'meadow-bowl',
-        preferredMacroFeature: 'none',
-        preferredSetpiece: 'twin_lane_cabin',
-        pitchScaleMult: 1.0,
-        obstacleSpacingMult: 1.12,
-        presentDensityMult: 1.08,
-        deliveryCadenceMult: 0.95,
-      },
-      {
-        depth: 2,
-        role: 'sho',
-        label: 'Shō: Meadow Carve & Berm Flow',
-        preferredStageId: 'meadow-bowl',
-        preferredMacroFeature: 'sideSpur',
-        preferredSpurTheme: 'powderGully',
-        preferredSetpiece: 'berm_apex_ribbon',
-        forceBankedBerm: true,
-        pitchScaleMult: 1.02,
-        obstacleSpacingMult: 1.08,
-        presentDensityMult: 1.1,
-      },
-      {
-        depth: 3,
-        role: 'ten',
-        label: 'Ten: Twin-Lane Valley Challenge',
-        preferredStageId: 'meadow-cruiser',
-        preferredMacroFeature: 'islandDivider',
-        preferredSetpiece: 'forest_slalom_weave',
-        pitchScaleMult: 1.04,
-        obstacleSpacingMult: 1.05,
-        presentDensityMult: 1.12,
-      },
-      {
-        depth: 4,
-        role: 'ketsu',
-        label: 'Ketsu: Powder Gully Twist & Finish Sprint',
-        preferredStageId: 'meadow-cruiser',
-        preferredMacroFeature: 'sideSpur',
-        preferredSpurTheme: 'powderGully',
-        preferredSetpiece: 'slalom_kicker_combo',
-        forceBankedBerm: true,
-        pitchScaleMult: 1.02,
-        obstacleSpacingMult: 1.08,
-        rampChanceMult: 1.3,
-        presentDensityMult: 1.12,
-      },
-    ],
+    clockLimitSec: 102,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.78,
@@ -508,8 +430,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'pinecrest-trail',
     allowedStageIds: ['pinecrest-glade', 'pinecrest-trail'],
-    clockLimitSec: 102,
-    chapterArcClockLimitSec: 106,
+    clockLimitSec: 106,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.84,
@@ -528,8 +449,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'sunlit-valley',
     allowedStageIds: ['sunlit-basin', 'sunlit-valley', 'sunlit-cut'],
-    clockLimitSec: 104,
-    chapterArcClockLimitSec: 108,
+    clockLimitSec: 108,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.90,
@@ -549,8 +469,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 17,
     startStageId: 'cedar-ridge',
     allowedStageIds: ['cedar-hollow', 'cedar-ridge', 'cedar-gully'],
-    clockLimitSec: 98,
-    chapterArcClockLimitSec: 104,
+    clockLimitSec: 104,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.95,
@@ -569,8 +488,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 13.5,
     startStageId: 'granite-switchback',
     allowedStageIds: ['switchback-bench', 'granite-switchback', 'switchback-drop'],
-    clockLimitSec: 102,
-    chapterArcClockLimitSec: 108,
+    clockLimitSec: 108,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.98,
@@ -589,60 +507,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10.5,
     startStageId: 'gorge-descent',
     allowedStageIds: ['gorge-runout', 'gorge-descent', 'gorge-crevasse'],
-    clockLimitSec: 104,
-    chapterArcClockLimitSec: 110,
-    beats: [
-      {
-        depth: 1,
-        role: 'ki',
-        label: 'Ki: Canyon Entrance Slalom',
-        preferredStageId: 'gorge-descent',
-        preferredMacroFeature: 'islandDivider',
-        preferredSetpiece: 'forest_slalom_weave',
-        pitchScaleMult: 0.96,
-        obstacleSpacingMult: 1.12,
-        presentDensityMult: 1.06,
-      },
-      {
-        depth: 2,
-        role: 'sho',
-        label: 'Shō: Banked Berm & Tree Halfpipe',
-        preferredStageId: 'gorge-descent',
-        preferredMacroFeature: 'sideSpur',
-        preferredSpurTheme: 'treeHalfpipe',
-        preferredSetpiece: 'berm_apex_ribbon',
-        forceBankedBerm: true,
-        pitchScaleMult: 1.0,
-        obstacleSpacingMult: 1.02,
-        rampChanceMult: 1.2,
-        presentDensityMult: 1.1,
-      },
-      {
-        depth: 3,
-        role: 'ten',
-        label: 'Ten: Crevasse Gorge Crossing',
-        preferredStageId: 'gorge-crevasse',
-        preferredMacroFeature: 'crevasse',
-        preferredCrevasseCrossing: 'bridge',
-        preferredSetpiece: 'crevasse_vista_sprint',
-        pitchScaleMult: 1.0,
-        obstacleSpacingMult: 1.05,
-        presentDensityMult: 1.12,
-      },
-      {
-        depth: 4,
-        role: 'ketsu',
-        label: 'Ketsu: Sunlit Valley Resolution',
-        preferredStageId: 'gorge-runout',
-        preferredMacroFeature: 'none',
-        preferredSetpiece: 'slalom_kicker_combo',
-        pitchScaleMult: 0.98,
-        obstacleSpacingMult: 1.22,
-        rampChanceMult: 1.35,
-        presentDensityMult: 1.15,
-        deliveryCadenceMult: 0.9,
-      },
-    ],
+    clockLimitSec: 110,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.00,
@@ -662,8 +527,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 16.5,
     startStageId: 'alpine-spire',
     allowedStageIds: ['spire-traverse', 'alpine-spire', 'spire-plunge'],
-    clockLimitSec: 102,
-    chapterArcClockLimitSec: 108,
+    clockLimitSec: 108,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.02,
@@ -682,8 +546,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'glacier-chute',
     allowedStageIds: ['glacier-moraine', 'glacier-chute', 'glacier-squall'],
-    clockLimitSec: 108,
-    chapterArcClockLimitSec: 114,
+    clockLimitSec: 114,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.05,
@@ -702,8 +565,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'frostbite-run',
     allowedStageIds: ['frostbite-ledge', 'frostbite-run', 'frostbite-crevasse'],
-    clockLimitSec: 110,
-    chapterArcClockLimitSec: 116,
+    clockLimitSec: 116,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.08,
@@ -723,8 +585,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'razorback-pass',
     allowedStageIds: ['razorback-shelf', 'razorback-pass', 'razorback-storm'],
-    clockLimitSec: 115,
-    chapterArcClockLimitSec: 118,
+    clockLimitSec: 118,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.10,
@@ -743,8 +604,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 17,
     startStageId: 'whiteout-wall',
     allowedStageIds: ['whiteout-ice', 'whiteout-wall'],
-    clockLimitSec: 120,
-    chapterArcClockLimitSec: 122,
+    clockLimitSec: 122,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.13,
@@ -764,84 +624,6 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     startStageId: 'sunset-summit',
     allowedStageIds: ['summit-crevasse', 'sunset-summit'],
     clockLimitSec: 135,
-    chapterArcClockLimitSec: 135,
-    beats: [
-      {
-        depth: 1,
-        role: 'ki',
-        label: 'Ki: Summit Ridge Launch',
-        preferredStageId: 'sunset-summit',
-        preferredMacroFeature: 'islandDivider',
-        preferredSetpiece: 'forest_slalom_weave',
-        pitchScaleMult: 0.94,
-        obstacleSpacingMult: 1.18,
-        presentDensityMult: 1.06,
-      },
-      {
-        depth: 2,
-        role: 'sho',
-        label: 'Shō: Glacial Banked S-Carve',
-        preferredStageId: 'sunset-summit',
-        preferredMacroFeature: 'sideSpur',
-        preferredSpurTheme: 'treeHalfpipe',
-        preferredSetpiece: 'berm_apex_ribbon',
-        forceBankedBerm: true,
-        pitchScaleMult: 0.97,
-        obstacleSpacingMult: 1.1,
-        presentDensityMult: 1.08,
-      },
-      {
-        depth: 3,
-        role: 'sho',
-        label: 'Shō: Ridge Kicker Escalation',
-        preferredStageId: 'sunset-summit',
-        preferredMacroFeature: 'none',
-        preferredSetpiece: 'slalom_kicker_combo',
-        forceBankedBerm: true,
-        pitchScaleMult: 0.98,
-        obstacleSpacingMult: 1.08,
-        rampChanceMult: 1.45,
-        presentDensityMult: 1.1,
-      },
-      {
-        depth: 4,
-        role: 'ten',
-        label: 'Ten: Abyss Bridge Confrontation',
-        preferredStageId: 'summit-crevasse',
-        preferredMacroFeature: 'crevasse',
-        preferredCrevasseCrossing: 'bridge',
-        preferredSetpiece: 'crevasse_vista_sprint',
-        pitchScaleMult: 0.98,
-        obstacleSpacingMult: 1.12,
-        presentDensityMult: 1.12,
-      },
-      {
-        depth: 5,
-        role: 'ten',
-        label: 'Ten: Twin-Line Finale Gauntlet',
-        preferredStageId: 'sunset-summit',
-        preferredMacroFeature: 'sideSpur',
-        preferredSpurTheme: 'powderGully',
-        preferredSetpiece: 'twin_lane_cabin',
-        pitchScaleMult: 0.96,
-        obstacleSpacingMult: 1.1,
-        presentDensityMult: 1.14,
-        deliveryCadenceMult: 0.9,
-      },
-      {
-        depth: 6,
-        role: 'ketsu',
-        label: 'Ketsu: Golden Summit Finale Sprint',
-        preferredStageId: 'sunset-summit',
-        preferredMacroFeature: 'none',
-        preferredSetpiece: 'slalom_kicker_combo',
-        pitchScaleMult: 0.94,
-        obstacleSpacingMult: 1.28,
-        rampChanceMult: 1.4,
-        presentDensityMult: 1.15,
-        deliveryCadenceMult: 0.88,
-      },
-    ],
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.16,

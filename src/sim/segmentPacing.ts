@@ -1,10 +1,11 @@
 /**
- * Toggleable Track B Pacing Experiments (pure headless, zero DOM / zero Three.js):
- * - B1 (`bag2zone`): Deterministic Tier-1 shuffle-bag cooldown ring (length 2) + 2-zone 500-620 m blueprints.
- * - B2 (`director`): Precomputed 4-state Tension-Release Director (`BuildUp -> SustainPeak -> PeakFade -> RelaxVista`).
- * - B3 (`forks`): Telegraphed L/R Fork Contracts (`big_air`, `safe_breather`, `express_cut`, or unflavored `null`) + Progressive Endless Segment-1 forks.
- * - B4 (`setpieces`): 5 terrain-coupled 60-120 m micro-setpieces + analytical "fake player" speed & jump reachability estimator.
- * - B5 (`chapter-arc`): Kishōtenketsu (`Ki -> Shō -> Ten -> Ketsu`) beat resolution and budget composition.
+ * Unified Segment Pacing & Reachability (pure headless, zero DOM / zero Three.js):
+ * - Immutable `SegmentPacingPlan` context carrier threaded from TrailWindow -> TrailSpine -> TrailSegment -> LayoutEngine.
+ * - Deterministic Tier-1 shuffle-bag cooldown ring (length 2).
+ * - Uniform lightweight `ChapterPhase` arc (`opening -> escalation -> climax -> finale`) across all 12 chapters.
+ * - Unified `SegmentRhythmPlan` merging 2-zone blueprints, delivery vista anchoring, RelaxVista, and O(1) PeakFade cushions.
+ * - Non-contradictory Fork Contracts (`big_air`, `safe_breather`, `express_cut`).
+ * - Analytical "fake player" speed/ballistic reachability estimator & 5 terrain-coupled micro-setpieces.
  */
 import { clamp, degToRad, radToDeg } from '../core/math';
 import type { SeededRng } from '../core/rng';
@@ -15,18 +16,21 @@ import {
 import { SKI_FEEL_TUNING } from '../content/gameplayTuning';
 import { getRampDef } from '../content/hazards';
 import { getAllPresents } from '../content/presents';
-import { evaluateStageDifficultyScore } from '../content/stageDifficulty';
 import {
-  DEFAULT_PACING_EXPERIMENT_MODE,
-  type ChapterBeatSpec,
-  type ForkContractInfo,
-  type ForkContractKind,
-  type MacroFeatureKind,
-  type MicroSetpieceKind,
-  type PacingExperimentMode,
-  type RampDef,
-  type SkierDef,
-  type StageDef,
+  classifyForkPair,
+  evaluateStageDifficultyScore,
+  type ForkDifficultyRole,
+  type ForkPairDifficulty,
+} from '../content/stageDifficulty';
+import type {
+  ChapterPhase,
+  ForkContractInfo,
+  ForkContractKind,
+  MacroFeatureKind,
+  MicroSetpieceKind,
+  RampDef,
+  SkierDef,
+  StageDef,
 } from '../content/types';
 import { createSpineFrameOut, type SpineFrameOut } from './contracts';
 import {
@@ -36,82 +40,24 @@ import {
 } from './skiPhysics';
 
 // ---------------------------------------------------------------------------
-// Mode Feature Flags (pre-allocated singletons for zero allocation)
+// Immutable Segment Pacing Context Carrier
 // ---------------------------------------------------------------------------
 
-export interface PacingExperimentFlags {
-  readonly mode: PacingExperimentMode;
-  readonly bag2zone: boolean;
-  readonly director: boolean;
-  readonly forks: boolean;
-  readonly setpieces: boolean;
-  readonly chapterArc: boolean;
+export interface SegmentPacingPlan {
+  readonly forkContract: ForkContractInfo | null;
+  readonly forkDifficultyRole: ForkDifficultyRole;
+  readonly chapterPhase: ChapterPhase | null;
+  readonly courierEnvelope: CourierReachabilityEnvelope;
+  readonly tier1CooldownHistory: readonly MacroFeatureKind[];
 }
 
-const FLAGS_BY_MODE: Readonly<Record<PacingExperimentMode, PacingExperimentFlags>> = {
-  baseline: {
-    mode: 'baseline',
-    bag2zone: false,
-    director: false,
-    forks: false,
-    setpieces: false,
-    chapterArc: false,
-  },
-  bag2zone: {
-    mode: 'bag2zone',
-    bag2zone: true,
-    director: false,
-    forks: false,
-    setpieces: false,
-    chapterArc: false,
-  },
-  director: {
-    mode: 'director',
-    bag2zone: false,
-    director: true,
-    forks: false,
-    setpieces: false,
-    chapterArc: false,
-  },
-  forks: {
-    mode: 'forks',
-    bag2zone: false,
-    director: false,
-    forks: true,
-    setpieces: false,
-    chapterArc: false,
-  },
-  setpieces: {
-    mode: 'setpieces',
-    bag2zone: false,
-    director: false,
-    forks: false,
-    setpieces: true,
-    chapterArc: false,
-  },
-  'chapter-arc': {
-    mode: 'chapter-arc',
-    bag2zone: false,
-    director: false,
-    forks: false,
-    setpieces: false,
-    chapterArc: true,
-  },
-  all: {
-    mode: 'all',
-    bag2zone: true,
-    director: true,
-    forks: true,
-    setpieces: true,
-    chapterArc: true,
-  },
+export const NEUTRAL_SEGMENT_PACING_PLAN: SegmentPacingPlan = {
+  forkContract: null,
+  forkDifficultyRole: 'neutral',
+  chapterPhase: null,
+  courierEnvelope: DEFAULT_COURIER_REACHABILITY_ENVELOPE,
+  tier1CooldownHistory: [],
 };
-
-export function resolvePacingFlags(
-  mode: PacingExperimentMode = DEFAULT_PACING_EXPERIMENT_MODE,
-): PacingExperimentFlags {
-  return FLAGS_BY_MODE[mode] ?? FLAGS_BY_MODE[DEFAULT_PACING_EXPERIMENT_MODE];
-}
 
 // ---------------------------------------------------------------------------
 // Structural Read-Only Segment Interface (avoids circular imports)
@@ -152,7 +98,7 @@ export interface BlockedSpanLike {
 }
 
 // ---------------------------------------------------------------------------
-// B1: Shuffle-Bag Tier-1 Cooldown Ring (Length 2) + 2-Zone Blueprints
+// Tier-1 Shuffle-Bag Cooldown Ring (Length 2)
 // ---------------------------------------------------------------------------
 
 export const TIER1_COOLDOWN_CAPACITY = 2;
@@ -192,7 +138,10 @@ export function applyTier1CooldownWeights(
     return weights;
   }
 
-  const filterWith = (blockedA: MacroFeatureKind | null, blockedB: MacroFeatureKind | null): MacroFeatureWeightSet => ({
+  const filterWith = (
+    blockedA: MacroFeatureKind | null,
+    blockedB: MacroFeatureKind | null,
+  ): MacroFeatureWeightSet => ({
     none: blockedA === 'none' || blockedB === 'none' ? 0 : weights.none,
     islandDivider:
       blockedA === 'islandDivider' || blockedB === 'islandDivider' ? 0 : weights.islandDivider,
@@ -209,7 +158,6 @@ export function applyTier1CooldownWeights(
     return fullFiltered;
   }
 
-  // Step-down fallback: avoid immediate back-to-back repeat when <= 2 eligible candidates exist
   if (recentTier1.length >= 2) {
     const immediateFiltered = filterWith(recentTier1[0] ?? null, null);
     if (sumOf(immediateFiltered) > 0) {
@@ -220,10 +168,87 @@ export function applyTier1CooldownWeights(
   return weights;
 }
 
-export interface SegmentZoneSpan {
-  readonly startS: number;
-  readonly endS: number;
+// ---------------------------------------------------------------------------
+// Uniform Lightweight ChapterPhase Arc (all 12 campaign chapters)
+// ---------------------------------------------------------------------------
+
+export interface ChapterPhaseProfile {
+  readonly obstacleSpacingMult: number;
+  readonly rampChanceMult: number;
+  readonly deliveryCadenceMult: number;
+  readonly preferredSetpiece: MicroSetpieceKind | null;
+  readonly highlightCrevasseBranch: boolean;
 }
+
+const PHASE_PROFILES: Readonly<Record<ChapterPhase, ChapterPhaseProfile>> = {
+  opening: {
+    obstacleSpacingMult: 1.1,
+    rampChanceMult: 1.0,
+    deliveryCadenceMult: 0.95,
+    preferredSetpiece: null,
+    highlightCrevasseBranch: false,
+  },
+  escalation: {
+    obstacleSpacingMult: 1.0,
+    rampChanceMult: 1.0,
+    deliveryCadenceMult: 1.0,
+    preferredSetpiece: null,
+    highlightCrevasseBranch: false,
+  },
+  climax: {
+    obstacleSpacingMult: 1.0,
+    rampChanceMult: 1.08,
+    deliveryCadenceMult: 1.0,
+    preferredSetpiece: null,
+    highlightCrevasseBranch: true,
+  },
+  finale: {
+    obstacleSpacingMult: 1.15,
+    rampChanceMult: 1.3,
+    deliveryCadenceMult: 0.9,
+    preferredSetpiece: 'slalom_kicker_combo',
+    highlightCrevasseBranch: false,
+  },
+};
+
+const NEUTRAL_PHASE_PROFILE: ChapterPhaseProfile = {
+  obstacleSpacingMult: 1.0,
+  rampChanceMult: 1.0,
+  deliveryCadenceMult: 1.0,
+  preferredSetpiece: null,
+  highlightCrevasseBranch: false,
+};
+
+/**
+ * Resolves the uniform `ChapterPhase` for playable depth `depth` in a campaign tree of `treeDepth`.
+ * Returns `null` in Endless mode or outside `[1..treeDepth]`.
+ */
+export function resolveChapterPhase(
+  depth: number,
+  treeDepth: number | undefined,
+): ChapterPhase | null {
+  if (treeDepth === undefined || !Number.isFinite(treeDepth) || treeDepth <= 0 || depth <= 0) {
+    return null;
+  }
+  const total = Math.max(1, Math.round(treeDepth));
+  if (depth > total) return null;
+  if (depth === 1) return 'opening';
+  if (depth === total) return 'finale';
+  if (total >= 4 && depth === total - 1) return 'climax';
+  return 'escalation';
+}
+
+export function getChapterPhaseProfile(
+  phase: ChapterPhase | null | undefined,
+): ChapterPhaseProfile {
+  return phase ? PHASE_PROFILES[phase] : NEUTRAL_PHASE_PROFILE;
+}
+
+// ---------------------------------------------------------------------------
+// Unified SegmentRhythmPlan (2-Zone Blueprint + RelaxVista + O(1) PeakFade Cushions)
+// ---------------------------------------------------------------------------
+
+export type RhythmPhaseState = 'BuildUp' | 'SustainPeak' | 'PeakFade' | 'RelaxVista';
 
 export type ZoneBeatKind =
   | 'macro_feature'
@@ -232,345 +257,241 @@ export type ZoneBeatKind =
   | 'vista_breather'
   | 'complementary_weave';
 
-export interface SegmentZoneBlueprint {
-  readonly enabled: boolean;
-  readonly zoneA: SegmentZoneSpan;
-  readonly transition: SegmentZoneSpan;
-  readonly zoneB: SegmentZoneSpan;
-  readonly hasParallelSpur: boolean;
-  readonly zoneAKind: ZoneBeatKind;
-  readonly zoneBKind: ZoneBeatKind;
-  readonly transitionDeliveryS: number;
-  readonly tailDeliveryS: number | null;
-}
-
-/**
- * Computes the deterministic 2-zone pacing blueprint on 500-620 m segments:
- * `Zone A [45..220 m] -> Delivery/Vista Transition [240..310 m] -> Zone B [320..520 m]`.
- * Keeps 240-360 m `sideSpur` loops intact and gives the parallel main trail a lighter
- * complementary Zone B weave beat.
- */
-export function computeSegmentZoneBlueprint(
-  segment: Pick<PacingSegmentLike, 'length' | 'spine' | 'fork' | 'sideSpurs'>,
-): SegmentZoneBlueprint {
-  const len = segment.length;
-  const maxContentS = segment.fork.hasFork
-    ? Math.max(120, segment.fork.obstacleFreeStartS - 5)
-    : Math.max(120, len - 20);
-
-  if (len < 420) {
-    return {
-      enabled: false,
-      zoneA: { startS: 30, endS: Math.min(len * 0.5, maxContentS) },
-      transition: { startS: len * 0.5, endS: Math.min(len * 0.65, maxContentS) },
-      zoneB: { startS: len * 0.65, endS: maxContentS },
-      hasParallelSpur: segment.sideSpurs.length > 0,
-      zoneAKind: 'slalom_flow',
-      zoneBKind: 'vista_breather',
-      transitionDeliveryS: clamp(len * 0.52, 40, maxContentS),
-      tailDeliveryS: null,
-    };
-  }
-
-  const zoneAStart = 45;
-  const zoneAEnd = Math.min(220, Math.round(len * 0.4));
-  const transStart = Math.max(zoneAEnd + 16, 240);
-  const transEnd = Math.min(310, Math.max(transStart + 45, maxContentS - 95));
-  const zoneBStart = Math.max(transEnd + 10, 320);
-  const zoneBEnd = Math.min(520, maxContentS);
-  const hasParallelSpur = segment.sideSpurs.length > 0;
-
-  const hasZoneAMacro =
-    segment.spine.pisteFeatureKind === 'crevasse' ||
-    segment.spine.pisteFeatureKind === 'halfpipe' ||
-    segment.spine.divider !== null;
-
-  const zoneAKind: ZoneBeatKind = hasZoneAMacro ? 'macro_feature' : 'slalom_flow';
-  const zoneBKind: ZoneBeatKind = hasParallelSpur
-    ? 'complementary_weave'
-    : zoneAKind === 'macro_feature'
-      ? 'slalom_flow'
-      : 'kicker_run';
-
-  const transitionDeliveryS = clamp(0.5 * (transStart + transEnd), 245, Math.min(305, maxContentS));
-  const tailCandidateS = transitionDeliveryS + 185;
-  const tailDeliveryS =
-    len - transitionDeliveryS > 195 && tailCandidateS <= maxContentS
-      ? clamp(tailCandidateS, zoneBStart + 60, maxContentS)
-      : null;
-
-  return {
-    enabled: true,
-    zoneA: { startS: zoneAStart, endS: zoneAEnd },
-    transition: { startS: transStart, endS: transEnd },
-    zoneB: { startS: zoneBStart, endS: zoneBEnd },
-    hasParallelSpur,
-    zoneAKind,
-    zoneBKind,
-    transitionDeliveryS,
-    tailDeliveryS,
-  };
-}
-
-/**
- * Returns the obstacle spacing multiplier contributed by the 2-zone blueprint at arc-length `s`.
- */
-export function getZoneBlueprintObstacleSpacingMult(
-  blueprint: SegmentZoneBlueprint | null | undefined,
-  s: number,
-): number {
-  if (!blueprint || !blueprint.enabled) return 1.0;
-  if (s >= blueprint.transition.startS && s <= blueprint.transition.endS) {
-    return 1.2;
-  }
-  if (blueprint.hasParallelSpur && s >= blueprint.zoneB.startS && s <= blueprint.zoneB.endS) {
-    return 1.15;
-  }
-  return 1.0;
-}
-
-// ---------------------------------------------------------------------------
-// B2: 4-State Tension-Release Director
-// ---------------------------------------------------------------------------
-
-export type DirectorTensionState = 'BuildUp' | 'SustainPeak' | 'PeakFade' | 'RelaxVista';
-
-export interface DirectorEnvelopeWindow {
-  readonly state: DirectorTensionState;
+export interface RhythmSpan {
   readonly startS: number;
   readonly endS: number;
-  readonly forbidLethalHazards: boolean;
-  readonly obstacleSpacingMult: number;
-  readonly presentDensityMult: number;
 }
 
-export interface DirectorPeakFadeCushion {
+export interface RhythmPeakFadeCushion {
   readonly startS: number;
   readonly endS: number;
   readonly source: 'crevasse' | 'steep_ramp';
 }
 
-export interface DirectorRelaxVistaWindow {
-  readonly startS: number;
-  readonly endS: number;
-  readonly source: 'delivery' | 'fork';
-}
-
-export interface SegmentTensionEnvelope {
-  readonly enabled: boolean;
+export interface SegmentRhythmPlan {
   readonly segmentId: number;
   readonly lengthM: number;
-  readonly windows: readonly DirectorEnvelopeWindow[];
-  readonly peakFadeCushions: readonly DirectorPeakFadeCushion[];
-  readonly relaxVistaWindows: readonly DirectorRelaxVistaWindow[];
-}
-
-export interface BuildTensionEnvelopeParams {
-  readonly segmentId: number;
-  readonly lengthM: number;
-  readonly hasFork: boolean;
-  readonly approachSpeedMps: number;
-  readonly crevasseRange: BlockedSpanLike | null;
-  readonly steepRampRanges: readonly BlockedSpanLike[];
-  readonly deliveryPositions: readonly number[];
+  readonly twoZoneEnabled: boolean;
+  readonly hasParallelSpur: boolean;
+  readonly zoneA: RhythmSpan;
+  readonly deliveryTransition: RhythmSpan;
+  readonly zoneB: RhythmSpan;
+  readonly zoneAKind: ZoneBeatKind;
+  readonly zoneBKind: ZoneBeatKind;
+  readonly transitionDeliveryS: number;
+  readonly tailDeliveryS: number | null;
+  readonly peakFadeLenM: number;
+  readonly relaxVistaLenM: number;
+  readonly sustainPeakSpan: RhythmSpan;
+  readonly relaxVista: RhythmSpan;
+  readonly relaxVistaSource: 'delivery' | 'fork';
+  readonly peakFadeCushions: RhythmPeakFadeCushion[];
 }
 
 /**
- * Precomputes the per-segment 4-state tension envelope (`BuildUp -> SustainPeak -> PeakFade -> RelaxVista`).
- * Enforces:
- * - A 4-6 s (~100-130 m) strictly lethal-hazard-free `PeakFade` cushion after crevasse landings & steep jump sets.
- * - An 8-12 s (~180-220 m) sunlit `RelaxVista` breather window ahead of delivery cabins / forks.
+ * Builds the single unified rhythm timeline for a segment:
+ * - 2-zone structure (`Zone A [45..220 m] -> Delivery/Vista Transition [240..310 m] -> Zone B [320..520 m]`)
+ * - Pre-fork / pre-delivery sunlit `RelaxVista` breather (`180-220 m` scaled by band approach speed)
+ * - Overlay `peakFadeCushions` (`100-130 m` strictly lethal-free landing buffers, appended in O(1) via `addPeakFadeCushion`)
  */
-export function buildSegmentTensionEnvelope(
-  params: BuildTensionEnvelopeParams,
-): SegmentTensionEnvelope {
-  const len = Math.max(60, params.lengthM);
-  const speed = clamp(params.approachSpeedMps, 16, 38);
+export function createSegmentRhythmPlan(
+  segment: Pick<PacingSegmentLike, 'id' | 'length' | 'spine' | 'fork' | 'sideSpurs'>,
+  approachSpeedMps: number,
+  crevasseRange: BlockedSpanLike | null,
+  deliveryAnchorS?: number | null,
+): SegmentRhythmPlan {
+  const len = Math.max(60, segment.length);
+  const speed = clamp(approachSpeedMps, 16, 42.5);
   const peakFadeLenM = clamp(Math.round(speed * 4.8), 100, 130);
   const relaxVistaLenM = clamp(Math.round(speed * 8.2), 180, 220);
+  const maxContentS = segment.fork.hasFork
+    ? Math.max(120, segment.fork.obstacleFreeStartS - 5)
+    : Math.max(120, len - 20);
+  const hasParallelSpur = segment.sideSpurs.length > 0;
 
-  const peakFadeCushions: DirectorPeakFadeCushion[] = [];
-  if (params.crevasseRange !== null) {
-    const startS = clamp(params.crevasseRange.endS, 0, len);
-    const endS = clamp(startS + peakFadeLenM, startS, len);
-    if (endS > startS) {
-      peakFadeCushions.push({ startS, endS, source: 'crevasse' });
-    }
-  }
-  for (let i = 0; i < params.steepRampRanges.length; i++) {
-    const r = params.steepRampRanges[i]!;
-    const startS = clamp(r.endS, 0, len);
-    const endS = clamp(startS + peakFadeLenM, startS, len);
-    if (endS > startS) {
-      peakFadeCushions.push({ startS, endS, source: 'steep_ramp' });
-    }
+  let twoZoneEnabled = false;
+  let zoneA: RhythmSpan;
+  let deliveryTransition: RhythmSpan;
+  let zoneB: RhythmSpan;
+  let zoneAKind: ZoneBeatKind;
+  let zoneBKind: ZoneBeatKind;
+  let transitionDeliveryS: number;
+  let tailDeliveryS: number | null;
+
+  if (len < 420) {
+    zoneA = { startS: 30, endS: Math.min(len * 0.5, maxContentS) };
+    deliveryTransition = { startS: len * 0.5, endS: Math.min(len * 0.65, maxContentS) };
+    zoneB = { startS: len * 0.65, endS: maxContentS };
+    zoneAKind = 'slalom_flow';
+    zoneBKind = 'vista_breather';
+    transitionDeliveryS = clamp(len * 0.52, 40, maxContentS);
+    tailDeliveryS = null;
+  } else {
+    twoZoneEnabled = true;
+    const zoneAStart = 45;
+    const zoneAEnd = Math.min(220, Math.round(len * 0.4));
+    const transStart = Math.max(zoneAEnd + 16, 240);
+    const transEnd = Math.min(310, Math.max(transStart + 45, maxContentS - 95));
+    const zoneBStart = Math.max(transEnd + 10, 320);
+    const zoneBEnd = Math.min(520, maxContentS);
+
+    const hasZoneAMacro =
+      segment.spine.pisteFeatureKind === 'crevasse' ||
+      segment.spine.pisteFeatureKind === 'halfpipe' ||
+      segment.spine.divider !== null;
+
+    zoneAKind = hasZoneAMacro ? 'macro_feature' : 'slalom_flow';
+    zoneBKind = hasParallelSpur
+      ? 'complementary_weave'
+      : zoneAKind === 'macro_feature'
+        ? 'slalom_flow'
+        : 'kicker_run';
+    transitionDeliveryS = clamp(0.5 * (transStart + transEnd), 245, Math.min(305, maxContentS));
+    const tailCandidateS = transitionDeliveryS + 185;
+    tailDeliveryS =
+      len - transitionDeliveryS > 195 && tailCandidateS <= maxContentS
+        ? clamp(tailCandidateS, zoneBStart + 60, maxContentS)
+        : null;
+    zoneA = { startS: zoneAStart, endS: zoneAEnd };
+    deliveryTransition = { startS: transStart, endS: transEnd };
+    zoneB = { startS: zoneBStart, endS: zoneBEnd };
   }
 
-  // Anchor the sunlit 180-220 m RelaxVista window ahead of the downstream fork or final delivery cabin
-  const lastDeliveryS =
-    params.deliveryPositions.length > 0
-      ? params.deliveryPositions[params.deliveryPositions.length - 1]!
-      : null;
-  const vistaAnchorS = params.hasFork
+  const vistaAnchorS = segment.fork.hasFork
     ? len
-    : lastDeliveryS !== null && lastDeliveryS >= 220
-      ? lastDeliveryS
+    : deliveryAnchorS !== undefined && deliveryAnchorS !== null && deliveryAnchorS >= 220
+      ? deliveryAnchorS
       : len;
   const relaxStartS = clamp(vistaAnchorS - relaxVistaLenM, Math.round(len * 0.45), len);
-  const relaxEndS = clamp(vistaAnchorS, relaxStartS, len);
+  const relaxVista: RhythmSpan = { startS: relaxStartS, endS: vistaAnchorS };
+  const relaxVistaSource: 'delivery' | 'fork' = segment.fork.hasFork ? 'fork' : 'delivery';
 
-  const relaxVistaWindows: DirectorRelaxVistaWindow[] = [];
-  if (relaxEndS > relaxStartS) {
-    relaxVistaWindows.push({
-      startS: relaxStartS,
-      endS: relaxEndS,
-      source: params.hasFork ? 'fork' : 'delivery',
-    });
-  }
-
-  // Partition [0..len] into canonical 4-state progression: BuildUp -> SustainPeak -> PeakFade -> RelaxVista
-  const windows: DirectorEnvelopeWindow[] = [];
-  const primaryCrevasse = params.crevasseRange;
-
-  let buildUpEndS: number;
+  let sustainStartS: number;
   let sustainEndS: number;
-  let peakFadeEndS: number;
-
-  if (primaryCrevasse !== null) {
-    buildUpEndS = clamp(primaryCrevasse.startS - 18, 45, len * 0.35);
-    sustainEndS = clamp(primaryCrevasse.endS, buildUpEndS + 20, len * 0.55);
-    peakFadeEndS = clamp(sustainEndS + peakFadeLenM, sustainEndS + 60, relaxStartS);
+  if (crevasseRange !== null) {
+    sustainStartS = clamp(crevasseRange.startS - 18, 45, len * 0.35);
+    sustainEndS = clamp(crevasseRange.endS, sustainStartS + 20, Math.max(sustainStartS + 20, len * 0.55));
   } else {
-    buildUpEndS = clamp(Math.round(len * 0.22), 45, 140);
-    sustainEndS = clamp(Math.round(len * 0.46), buildUpEndS + 60, relaxStartS - 80);
-    peakFadeEndS = clamp(
-      Math.min(relaxStartS, sustainEndS + peakFadeLenM),
-      sustainEndS + 40,
-      relaxStartS,
+    sustainStartS = clamp(Math.round(len * 0.22), 45, 140);
+    sustainEndS = clamp(
+      Math.round(len * 0.46),
+      sustainStartS + 40,
+      Math.max(sustainStartS + 40, relaxStartS),
     );
   }
+  const sustainPeakSpan: RhythmSpan = { startS: sustainStartS, endS: sustainEndS };
 
-  if (buildUpEndS > 0) {
-    windows.push({
-      state: 'BuildUp',
-      startS: 0,
-      endS: buildUpEndS,
-      forbidLethalHazards: false,
-      obstacleSpacingMult: 1.0,
-      presentDensityMult: 1.0,
-    });
-  }
-  if (sustainEndS > buildUpEndS) {
-    windows.push({
-      state: 'SustainPeak',
-      startS: buildUpEndS,
-      endS: sustainEndS,
-      forbidLethalHazards: false,
-      obstacleSpacingMult: 0.78,
-      presentDensityMult: 1.15,
-    });
-  }
-  if (peakFadeEndS > sustainEndS) {
-    windows.push({
-      state: 'PeakFade',
-      startS: sustainEndS,
-      endS: peakFadeEndS,
-      forbidLethalHazards: true,
-      obstacleSpacingMult: 1.28,
-      presentDensityMult: 1.22,
-    });
-  }
-  if (relaxStartS > peakFadeEndS) {
-    windows.push({
-      state: 'BuildUp',
-      startS: peakFadeEndS,
-      endS: relaxStartS,
-      forbidLethalHazards: false,
-      obstacleSpacingMult: 0.96,
-      presentDensityMult: 1.05,
-    });
-  }
-  if (relaxEndS > relaxStartS) {
-    windows.push({
-      state: 'RelaxVista',
-      startS: relaxStartS,
-      endS: relaxEndS,
-      forbidLethalHazards: false,
-      obstacleSpacingMult: 1.26,
-      presentDensityMult: 1.1,
-    });
-  }
-  if (len > relaxEndS) {
-    windows.push({
-      state: 'RelaxVista',
-      startS: relaxEndS,
-      endS: len,
-      forbidLethalHazards: false,
-      obstacleSpacingMult: 1.24,
-      presentDensityMult: 1.05,
-    });
-  }
-
-  return {
-    enabled: true,
-    segmentId: params.segmentId,
+  const peakFadeCushions: RhythmPeakFadeCushion[] = [];
+  const plan: SegmentRhythmPlan = {
+    segmentId: segment.id,
     lengthM: len,
-    windows,
+    twoZoneEnabled,
+    hasParallelSpur,
+    zoneA,
+    deliveryTransition,
+    zoneB,
+    zoneAKind,
+    zoneBKind,
+    transitionDeliveryS,
+    tailDeliveryS,
+    peakFadeLenM,
+    relaxVistaLenM,
+    sustainPeakSpan,
+    relaxVista,
+    relaxVistaSource,
     peakFadeCushions,
-    relaxVistaWindows,
   };
+
+  if (crevasseRange !== null) {
+    addPeakFadeCushion(plan, crevasseRange.endS, 'crevasse');
+  }
+
+  return plan;
 }
 
-export function sampleDirectorStateAtS(
-  envelope: SegmentTensionEnvelope | null | undefined,
+/**
+ * O(1) appends a full speed-scaled `PeakFade` lethal-hazard-free cushion anchored at a
+ * crevasse or steep-ramp landing without rebuilding the segment rhythm plan or clamping
+ * against `relaxVista`.
+ */
+export function addPeakFadeCushion(
+  plan: SegmentRhythmPlan,
+  landingStartS: number,
+  source: 'crevasse' | 'steep_ramp',
+): void {
+  const startS = clamp(landingStartS, 0, plan.lengthM);
+  const endS = clamp(startS + plan.peakFadeLenM, startS, plan.lengthM);
+  if (endS > startS) {
+    plan.peakFadeCushions.push({ startS, endS, source });
+  }
+}
+
+export function sampleRhythmStateAtS(
+  plan: SegmentRhythmPlan | null | undefined,
   s: number,
-): DirectorTensionState {
-  if (!envelope || !envelope.enabled) return 'BuildUp';
-  for (let i = 0; i < envelope.peakFadeCushions.length; i++) {
-    const c = envelope.peakFadeCushions[i]!;
+): RhythmPhaseState {
+  if (!plan) return 'BuildUp';
+  for (let i = 0; i < plan.peakFadeCushions.length; i++) {
+    const c = plan.peakFadeCushions[i]!;
     if (s >= c.startS && s <= c.endS) return 'PeakFade';
   }
-  for (let i = 0; i < envelope.windows.length; i++) {
-    const w = envelope.windows[i]!;
-    if (s >= w.startS && s <= w.endS) return w.state;
+  if (s >= plan.relaxVista.startS && s <= plan.relaxVista.endS) {
+    return 'RelaxVista';
   }
-  return 'RelaxVista';
+  if (s >= plan.sustainPeakSpan.startS && s <= plan.sustainPeakSpan.endS) {
+    return 'SustainPeak';
+  }
+  return 'BuildUp';
 }
 
-export function isLethalHazardForbiddenByDirector(
-  envelope: SegmentTensionEnvelope | null | undefined,
+export function isLethalHazardForbiddenByRhythm(
+  plan: SegmentRhythmPlan | null | undefined,
   s: number,
 ): boolean {
-  if (!envelope || !envelope.enabled) return false;
-  for (let i = 0; i < envelope.peakFadeCushions.length; i++) {
-    const c = envelope.peakFadeCushions[i]!;
+  if (!plan) return false;
+  for (let i = 0; i < plan.peakFadeCushions.length; i++) {
+    const c = plan.peakFadeCushions[i]!;
     if (s >= c.startS && s <= c.endS) return true;
-  }
-  for (let i = 0; i < envelope.windows.length; i++) {
-    const w = envelope.windows[i]!;
-    if (w.forbidLethalHazards && s >= w.startS && s <= w.endS) return true;
   }
   return false;
 }
 
-export function getDirectorObstacleSpacingMult(
-  envelope: SegmentTensionEnvelope | null | undefined,
+/**
+ * Returns the single non-stacked obstacle spacing multiplier from the unified rhythm plan.
+ */
+export function getRhythmObstacleSpacingMult(
+  plan: SegmentRhythmPlan | null | undefined,
   s: number,
 ): number {
-  if (!envelope || !envelope.enabled) return 1.0;
-  for (let i = 0; i < envelope.peakFadeCushions.length; i++) {
-    const c = envelope.peakFadeCushions[i]!;
+  if (!plan) return 1.0;
+  for (let i = 0; i < plan.peakFadeCushions.length; i++) {
+    const c = plan.peakFadeCushions[i]!;
     if (s >= c.startS && s <= c.endS) return 1.55;
   }
-  for (let i = 0; i < envelope.windows.length; i++) {
-    const w = envelope.windows[i]!;
-    if (s >= w.startS && s <= w.endS) return w.obstacleSpacingMult;
+  if (
+    (plan.twoZoneEnabled &&
+      s >= plan.deliveryTransition.startS &&
+      s <= plan.deliveryTransition.endS) ||
+    (s >= plan.relaxVista.startS && s <= plan.relaxVista.endS)
+  ) {
+    return 1.25;
+  }
+  if (
+    plan.twoZoneEnabled &&
+    plan.hasParallelSpur &&
+    s >= plan.zoneB.startS &&
+    s <= plan.zoneB.endS
+  ) {
+    return 1.15;
+  }
+  if (s >= plan.sustainPeakSpan.startS && s <= plan.sustainPeakSpan.endS) {
+    return 0.82;
   }
   return 1.0;
 }
 
 // ---------------------------------------------------------------------------
-// B3: Telegraphed Fork Contracts
+// Non-Contradictory Telegraphed Fork Contracts
 // ---------------------------------------------------------------------------
 
 export const FORK_CONTRACT_CATALOG: Readonly<Record<ForkContractKind, ForkContractInfo>> = {
@@ -598,64 +519,58 @@ export const FORK_CONTRACT_CATALOG: Readonly<Record<ForkContractKind, ForkContra
 };
 
 export interface ForkContractBudget {
-  readonly pitchScaleMult: number;
   readonly curveStrengthMult: number;
   readonly rampChanceMult: number;
   readonly preferSteepRamps: boolean;
   readonly slalomGateChanceMult: number;
-  readonly presentDensityMult: number;
-  /** Whole-tier promotion shift applied to selected presents when non-zero. */
-  readonly presentTierShift: number;
+  readonly speedPatchChanceMult: number;
   readonly obstacleSpacingMult: number;
   readonly deliveryCadenceMult: number;
+  readonly preferredSetpiece: MicroSetpieceKind | null;
 }
 
 const CONTRACT_BUDGETS: Readonly<Record<ForkContractKind, ForkContractBudget>> = {
   big_air: {
-    pitchScaleMult: 1.03,
     curveStrengthMult: 0.96,
-    rampChanceMult: 1.85,
+    rampChanceMult: 1.75,
     preferSteepRamps: true,
-    slalomGateChanceMult: 1.15,
-    presentDensityMult: 1.0,
-    presentTierShift: 0,
+    slalomGateChanceMult: 1.1,
+    speedPatchChanceMult: 1.0,
     obstacleSpacingMult: 1.0,
     deliveryCadenceMult: 0.98,
+    preferredSetpiece: 'slalom_kicker_combo',
   },
   safe_breather: {
-    pitchScaleMult: 0.9,
-    curveStrengthMult: 0.88,
+    curveStrengthMult: 0.92,
     rampChanceMult: 0.65,
     preferSteepRamps: false,
-    slalomGateChanceMult: 0.8,
-    presentDensityMult: 0.85,
-    presentTierShift: 0,
-    obstacleSpacingMult: 1.32,
+    slalomGateChanceMult: 0.85,
+    speedPatchChanceMult: 1.0,
+    obstacleSpacingMult: 1.3,
     deliveryCadenceMult: 0.88,
+    preferredSetpiece: null,
   },
   express_cut: {
-    pitchScaleMult: 1.04,
-    curveStrengthMult: 0.78,
-    rampChanceMult: 1.25,
+    curveStrengthMult: 0.82,
+    rampChanceMult: 1.15,
     preferSteepRamps: false,
-    slalomGateChanceMult: 1.15,
-    presentDensityMult: 0.95,
-    presentTierShift: 0,
+    slalomGateChanceMult: 1.1,
+    speedPatchChanceMult: 1.5,
     obstacleSpacingMult: 1.12,
-    deliveryCadenceMult: 1.02,
+    deliveryCadenceMult: 1.0,
+    preferredSetpiece: null,
   },
 };
 
 const NEUTRAL_CONTRACT_BUDGET: ForkContractBudget = {
-  pitchScaleMult: 1.0,
   curveStrengthMult: 1.0,
   rampChanceMult: 1.0,
   preferSteepRamps: false,
   slalomGateChanceMult: 1.0,
-  presentDensityMult: 1.0,
-  presentTierShift: 0,
+  speedPatchChanceMult: 1.0,
   obstacleSpacingMult: 1.0,
   deliveryCadenceMult: 1.0,
+  preferredSetpiece: null,
 };
 
 export function getForkContractInfo(kind: ForkContractKind): ForkContractInfo {
@@ -668,20 +583,72 @@ export function getForkContractBudget(
   return contract ? CONTRACT_BUDGETS[contract.kind] : NEUTRAL_CONTRACT_BUDGET;
 }
 
+/**
+ * Enforces non-contradictory fork-contract eligibility:
+ * - `safe_breather` is forbidden on `'harder'` and guaranteed-crevasse branches.
+ * - `express_cut` is forbidden on `tightTurns` and guaranteed-crevasse stages.
+ * - `big_air` is always eligible.
+ */
+export function isForkContractAllowedForBranch(
+  kind: ForkContractKind,
+  stage: StageDef,
+  role: ForkDifficultyRole,
+): boolean {
+  const isGuaranteedCrevasse = (stage.terrainFeatures?.macroFeatureWeights?.crevasse ?? 0) >= 0.99;
+  if (kind === 'safe_breather') {
+    return role !== 'harder' && !isGuaranteedCrevasse;
+  }
+  if (kind === 'express_cut') {
+    return stage.terrain.tightTurns === undefined && !isGuaranteedCrevasse;
+  }
+  return true;
+}
+
 function stageRiskScore(stage: StageDef): number {
   return evaluateStageDifficultyScore(stage);
 }
 
+function resolveAllowedKind(
+  candidate: ForkContractKind | null,
+  stage: StageDef,
+  role: ForkDifficultyRole,
+  otherKind: ForkContractKind | null,
+  rng: SeededRng,
+): ForkContractKind | null {
+  if (candidate === null) return null;
+  if (candidate !== otherKind && isForkContractAllowedForBranch(candidate, stage, role)) {
+    return candidate;
+  }
+  const alternates: ForkContractKind[] = [];
+  if (candidate === 'express_cut') {
+    alternates.push('big_air');
+  } else if (candidate === 'safe_breather') {
+    return null;
+  }
+  for (let i = 0; i < alternates.length; i++) {
+    const alt = alternates[i]!;
+    if (alt !== otherKind && isForkContractAllowedForBranch(alt, stage, role)) {
+      return alt;
+    }
+  }
+  if (candidate !== otherKind && !isForkContractAllowedForBranch(candidate, stage, role)) {
+    return rng.nextBool(0.5) && 'big_air' !== otherKind ? 'big_air' : null;
+  }
+  return null;
+}
+
 /**
  * Assigns optional Left vs. Right `ForkContractInfo` contracts for a 2-way fork so unflavored
- * (`null`) branches stay common (~50–60% of branches) and flavored emblems feel special.
- * Whenever both sides are non-null, `left.kind !== right.kind` strictly holds.
+ * (`null`) branches stay common (~45–60% of branches), flavored emblems never contradict stage
+ * identity or difficulty role, and whenever both sides are non-null `left.kind !== right.kind`.
  */
 export function assignForkContracts(
   leftStage: StageDef,
   rightStage: StageDef,
   rng: SeededRng,
+  pairDifficulty?: ForkPairDifficulty,
 ): { readonly left: ForkContractInfo | null; readonly right: ForkContractInfo | null } {
+  const pair = pairDifficulty ?? classifyForkPair(leftStage, rightStage);
   const leftRisk = stageRiskScore(leftStage);
   const rightRisk = stageRiskScore(rightStage);
   const leftIntense = leftStage.pacingRole === 'intense' || leftStage.difficulty === 'black';
@@ -692,9 +659,6 @@ export function assignForkContracts(
   const roll = rng.next();
 
   if (leftIntense !== rightIntense) {
-    // 45% intense gets big_air/express_cut & breather is null;
-    // 35% breather gets safe_breather & intense is null;
-    // 20% contrasted (big_air/express_cut vs safe_breather).
     if (roll < 0.45) {
       const riskKind: ForkContractKind = rng.nextBool(0.55) ? 'big_air' : 'express_cut';
       if (leftIntense) {
@@ -719,11 +683,9 @@ export function assignForkContracts(
       }
     }
   } else if (roll < 0.35) {
-    // 35% both null (classic clean stage choice)
     leftKind = null;
     rightKind = null;
   } else if (roll < 0.85) {
-    // 50% one branch gets stage-matching flavor & other is null
     if (leftIntense) {
       const flavor: ForkContractKind = rng.nextBool(0.55) ? 'big_air' : 'express_cut';
       if (rng.nextBool(0.5)) {
@@ -748,12 +710,10 @@ export function assignForkContracts(
       }
     }
   } else if (leftIntense) {
-    // 15% two distinct intense flavors
     const swap = rng.nextBool(0.5);
     leftKind = swap ? 'express_cut' : 'big_air';
     rightKind = swap ? 'big_air' : 'express_cut';
   } else {
-    // 15% two distinct breather flavors
     const activeKind: ForkContractKind = rng.nextBool(0.7) ? 'big_air' : 'express_cut';
     if (leftRisk > rightRisk + 1e-3) {
       leftKind = activeKind;
@@ -766,6 +726,13 @@ export function assignForkContracts(
       leftKind = swap ? activeKind : 'safe_breather';
       rightKind = swap ? 'safe_breather' : activeKind;
     }
+  }
+
+  leftKind = resolveAllowedKind(leftKind, leftStage, pair.left, null, rng);
+  rightKind = resolveAllowedKind(rightKind, rightStage, pair.right, leftKind, rng);
+
+  if (leftKind !== null && rightKind !== null && leftKind === rightKind) {
+    rightKind = null;
   }
 
   return {
@@ -790,7 +757,41 @@ export function promotePresentDefId(defId: string, tierShift: number): string {
 }
 
 // ---------------------------------------------------------------------------
-// B4: Analytical "Fake Player" Speed Estimator & 5 Terrain-Coupled Micro-Setpieces
+// Composed Segment Pacing Budget (no slope-pitch or present-economy overrides)
+// ---------------------------------------------------------------------------
+
+export interface ComposedSegmentBudget {
+  readonly curveStrengthMult: number;
+  readonly rampChanceMult: number;
+  readonly preferSteepRamps: boolean;
+  readonly slalomGateChanceMult: number;
+  readonly speedPatchChanceMult: number;
+  readonly obstacleSpacingMult: number;
+  readonly deliveryCadenceMult: number;
+  readonly preferredSetpiece: MicroSetpieceKind | null;
+}
+
+export function composeSegmentBudget(
+  contract: ForkContractInfo | null | undefined,
+  chapterPhase: ChapterPhase | null | undefined,
+): ComposedSegmentBudget {
+  const cb = getForkContractBudget(contract);
+  const pp = getChapterPhaseProfile(chapterPhase);
+
+  return {
+    curveStrengthMult: clamp(cb.curveStrengthMult, 0.7, 1.15),
+    rampChanceMult: clamp(cb.rampChanceMult * pp.rampChanceMult, 0.3, 2.5),
+    preferSteepRamps: cb.preferSteepRamps,
+    slalomGateChanceMult: clamp(cb.slalomGateChanceMult, 0.5, 1.25),
+    speedPatchChanceMult: clamp(cb.speedPatchChanceMult, 0.5, 2.0),
+    obstacleSpacingMult: clamp(cb.obstacleSpacingMult * pp.obstacleSpacingMult, 0.75, 2.0),
+    deliveryCadenceMult: clamp(cb.deliveryCadenceMult * pp.deliveryCadenceMult, 0.8, 1.2),
+    preferredSetpiece: cb.preferredSetpiece ?? pp.preferredSetpiece,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Analytical "Fake Player" Speed Estimator & 5 Terrain-Coupled Micro-Setpieces
 // ---------------------------------------------------------------------------
 
 const _approachFrameScratch: SpineFrameOut = createSpineFrameOut();
@@ -846,7 +847,11 @@ export function estimateApproachSpeedMps(
   segment.sampleSpineFrame(startS, _approachFrameScratch);
   const initDownhill = Math.max(degToRad(1), -_approachFrameScratch.pitchRad);
   const initEq = estimateEquilibriumSpeedMps(radToDeg(initDownhill), skierDef);
-  let v = clamp(0.65 * initEq + 0.35 * Math.min(maxSpeed, 14.0 + radToDeg(initDownhill) * 0.55), minSpeed, maxSpeed);
+  let v = clamp(
+    0.65 * initEq + 0.35 * Math.min(maxSpeed, 14.0 + radToDeg(initDownhill) * 0.55),
+    minSpeed,
+    maxSpeed,
+  );
 
   const stepM = 2.0;
   let pitchDegSum = radToDeg(initDownhill);
@@ -981,11 +986,6 @@ export interface JumpReachabilityResult {
   readonly maxSkierSpeedMps: number;
   readonly minSkierRangeM: number;
   readonly maxSkierRangeM: number;
-  readonly reachableForAllSkiers: boolean;
-  readonly badgerSpeedMps: number;
-  readonly jackalopeSpeedMps: number;
-  readonly badgerRangeM: number;
-  readonly jackalopeRangeM: number;
   readonly requiredClearanceM: number;
   readonly recommendedRampId: string;
 }
@@ -993,7 +993,7 @@ export interface JumpReachabilityResult {
 /**
  * Validates kicker & crevasse jump reachability across the target courier envelope
  * (`envelope.minSkier` clears the gap; `envelope.maxSkier` sets landing runout clearance).
- * Defaults to `Badger..Jackalope` for Endless Slopes and backward compatibility.
+ * Defaults to `Badger..Jackalope` for Endless Slopes.
  */
 export function validateJumpReachability(
   segment: Pick<PacingSegmentLike, 'length' | 'sampleSpineFrame'>,
@@ -1049,11 +1049,6 @@ export function validateJumpReachability(
     maxSkierSpeedMps: maxEst.speedMps,
     minSkierRangeM: bestMinRange,
     maxSkierRangeM: bestMaxRange,
-    reachableForAllSkiers: bestReachable,
-    badgerSpeedMps: minEst.speedMps,
-    jackalopeSpeedMps: maxEst.speedMps,
-    badgerRangeM: bestMinRange,
-    jackalopeRangeM: bestMaxRange,
     requiredClearanceM: bestClearance,
     recommendedRampId: bestRampId,
   };
@@ -1064,12 +1059,11 @@ export interface PlannedMicroSetpiece {
   readonly startS: number;
   readonly endS: number;
   readonly anchorS: number;
-  /** Signed curvature / weave direction (+1 or -1) anchored to local terrain geometry. */
   readonly directionSign: 1 | -1;
   readonly recommendedRampId: string;
   readonly requiredLandingClearanceM: number;
-  readonly badgerSpeedMps: number;
-  readonly jackalopeSpeedMps: number;
+  readonly minSkierSpeedMps: number;
+  readonly maxSkierSpeedMps: number;
 }
 
 function overlapsAnySpan(
@@ -1113,7 +1107,6 @@ export function planSegmentMicroSetpieces(
   const usedSpans: BlockedSpanLike[] = [...blockedWindows];
   const frame = _approachFrameScratch;
 
-  // Helper to build each of the 5 named terrain-coupled setpiece candidates
   const tryBuild = (kind: MicroSetpieceKind): PlannedMicroSetpiece | null => {
     if (kind === 'crevasse_vista_sprint') {
       if (segment.spine.pisteFeatureKind === 'crevasse') {
@@ -1138,11 +1131,10 @@ export function planSegmentMicroSetpieces(
           directionSign: segment.spine.featureOffsetX >= 0 ? 1 : -1,
           recommendedRampId: reach.recommendedRampId,
           requiredLandingClearanceM: reach.requiredClearanceM,
-          badgerSpeedMps: reach.minSkierSpeedMps,
-          jackalopeSpeedMps: reach.maxSkierSpeedMps,
+          minSkierSpeedMps: reach.minSkierSpeedMps,
+          maxSkierSpeedMps: reach.maxSkierSpeedMps,
         };
       }
-      // Fallback when explicitly requested on non-crevasse beat: anchor on steepest straightaway sprint
       let bestS = -1;
       let bestScore = -Infinity;
       for (let s = minS + 40; s <= maxS - 50; s += 8) {
@@ -1158,8 +1150,8 @@ export function planSegmentMicroSetpieces(
         }
       }
       if (bestS < 0) return null;
-      const bEst = estimateApproachSpeedMps(segment, bestS, minSkier);
-      const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, bestS, maxSkier);
+      const minEst = estimateApproachSpeedMps(segment, bestS, minSkier);
+      const maxEst = sameSkier ? minEst : estimateApproachSpeedMps(segment, bestS, maxSkier);
       return {
         kind,
         startS: bestS - 38,
@@ -1168,8 +1160,8 @@ export function planSegmentMicroSetpieces(
         directionSign: rng.nextBool(0.5) ? 1 : -1,
         recommendedRampId: 'ski_ramp_standard',
         requiredLandingClearanceM: 32,
-        badgerSpeedMps: bEst.speedMps,
-        jackalopeSpeedMps: jEst.speedMps,
+        minSkierSpeedMps: minEst.speedMps,
+        maxSkierSpeedMps: maxEst.speedMps,
       };
     }
 
@@ -1194,8 +1186,8 @@ export function planSegmentMicroSetpieces(
         }
       }
       if (bestApexS < 0) return null;
-      const bEst = estimateApproachSpeedMps(segment, bestApexS, minSkier);
-      const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, bestApexS, maxSkier);
+      const minEst = estimateApproachSpeedMps(segment, bestApexS, minSkier);
+      const maxEst = sameSkier ? minEst : estimateApproachSpeedMps(segment, bestApexS, maxSkier);
       return {
         kind,
         startS: bestApexS - 38,
@@ -1204,8 +1196,8 @@ export function planSegmentMicroSetpieces(
         directionSign: bestSign,
         recommendedRampId: 'ski_ramp_standard',
         requiredLandingClearanceM: 28,
-        badgerSpeedMps: bEst.speedMps,
-        jackalopeSpeedMps: jEst.speedMps,
+        minSkierSpeedMps: minEst.speedMps,
+        maxSkierSpeedMps: maxEst.speedMps,
       };
     }
 
@@ -1229,7 +1221,6 @@ export function planSegmentMicroSetpieces(
         const reach = validateJumpReachability(segment, s, 0, 'ski_ramp_standard', envelope);
         if (!reach.reachableForTargetBand) continue;
         if (s + reach.requiredClearanceM > maxS) continue;
-        // Prefer smooth downhill straightaways / mild rolls where target band couriers get crisp air
         const score = reach.minSkierRangeM - takeoffAbsK * 400;
         if (score > bestScore) {
           bestScore = score;
@@ -1246,8 +1237,8 @@ export function planSegmentMicroSetpieces(
         directionSign: segment.sampleSafeX(bestS) >= 0 ? 1 : -1,
         recommendedRampId: bestReach.recommendedRampId,
         requiredLandingClearanceM: bestReach.requiredClearanceM,
-        badgerSpeedMps: bestReach.minSkierSpeedMps,
-        jackalopeSpeedMps: bestReach.maxSkierSpeedMps,
+        minSkierSpeedMps: bestReach.minSkierSpeedMps,
+        maxSkierSpeedMps: bestReach.maxSkierSpeedMps,
       };
     }
 
@@ -1260,8 +1251,8 @@ export function planSegmentMicroSetpieces(
         if (overlapsAnySpan(startS, delivS - 12, usedSpans, 4)) continue;
         segment.sampleSpineFrame(delivS - 28, frame);
         if (frame.halfWidth < 10.0) continue;
-        const bEst = estimateApproachSpeedMps(segment, delivS - 28, minSkier);
-        const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, delivS - 28, maxSkier);
+        const minEst = estimateApproachSpeedMps(segment, delivS - 28, minSkier);
+        const maxEst = sameSkier ? minEst : estimateApproachSpeedMps(segment, delivS - 28, maxSkier);
         return {
           kind,
           startS,
@@ -1270,14 +1261,13 @@ export function planSegmentMicroSetpieces(
           directionSign: segment.sampleSafeX(delivS) >= 0 ? -1 : 1,
           recommendedRampId: 'ski_ramp_gentle',
           requiredLandingClearanceM: 26,
-          badgerSpeedMps: bEst.speedMps,
-          jackalopeSpeedMps: jEst.speedMps,
+          minSkierSpeedMps: minEst.speedMps,
+          maxSkierSpeedMps: maxEst.speedMps,
         };
       }
       return null;
     }
 
-    // 'forest_slalom_weave'
     let bestStart = -1;
     let bestWidth = -Infinity;
     for (let s = minS + 10; s <= maxS - 94; s += 10) {
@@ -1293,8 +1283,8 @@ export function planSegmentMicroSetpieces(
     }
     if (bestStart < 0) return null;
     const anchorS = bestStart + 46;
-    const bEst = estimateApproachSpeedMps(segment, anchorS, minSkier);
-    const jEst = sameSkier ? bEst : estimateApproachSpeedMps(segment, anchorS, maxSkier);
+    const minEst = estimateApproachSpeedMps(segment, anchorS, minSkier);
+    const maxEst = sameSkier ? minEst : estimateApproachSpeedMps(segment, anchorS, maxSkier);
     return {
       kind,
       startS: bestStart,
@@ -1303,13 +1293,11 @@ export function planSegmentMicroSetpieces(
       directionSign: rng.nextBool(0.5) ? 1 : -1,
       recommendedRampId: 'ski_ramp_standard',
       requiredLandingClearanceM: 28,
-      badgerSpeedMps: bEst.speedMps,
-      jackalopeSpeedMps: jEst.speedMps,
+      minSkierSpeedMps: minEst.speedMps,
+      maxSkierSpeedMps: maxEst.speedMps,
     };
   };
 
-  // Priority order: explicit chapter-arc preference first, crevasse vista on crevasse segments,
-  // then rotated setpiece pool so all 5 micro-setpieces appear organically across a run.
   const allKinds: readonly MicroSetpieceKind[] = [
     'berm_apex_ribbon',
     'slalom_kicker_combo',
@@ -1347,94 +1335,4 @@ export function planSegmentMicroSetpieces(
   }
 
   return planned;
-}
-
-// ---------------------------------------------------------------------------
-// B5: Kishōtenketsu Chapter-Arc Beat Resolution & Combined Layout Budget
-// ---------------------------------------------------------------------------
-
-/**
- * Resolves the chapter beat for `depth` across a chapter's full `treeDepth` by normalized progress:
- * - `depth === 1` -> opening `Ki` beat (`beats[0]`)
- * - `depth === treeDepth` -> closing `Ketsu` beat (`beats[beats.length - 1]`)
- * - intermediate depths `2..treeDepth-1` -> linearly mapped across interior `Shō`/`Ten` beats.
- * When `treeDepth` is omitted, performs direct `b.depth === depth` lookup.
- */
-export function resolveChapterBeatForDepth(
-  beats: readonly ChapterBeatSpec[] | undefined,
-  depth: number,
-  treeDepth?: number,
-): ChapterBeatSpec | null {
-  if (!beats || beats.length === 0 || depth <= 0) return null;
-  if (treeDepth === undefined || !Number.isFinite(treeDepth) || treeDepth <= 0) {
-    for (let i = 0; i < beats.length; i++) {
-      const b = beats[i]!;
-      if (b.depth === depth) return b;
-    }
-    return null;
-  }
-
-  const total = Math.max(1, Math.round(treeDepth));
-  if (depth > total) return null;
-  if (beats.length === 1) return beats[0]!;
-  if (depth === 1) return beats[0]!;
-  if (depth === total) return beats[beats.length - 1]!;
-
-  if (beats.length === 2) {
-    const u = (depth - 1) / Math.max(1, total - 1);
-    return u < 0.5 ? beats[0]! : beats[1]!;
-  }
-
-  const midCount = beats.length - 2;
-  const interiorSpan = Math.max(1, total - 2);
-  const t = (depth - 2) / interiorSpan;
-  const midIdx = clamp(Math.floor(t * midCount), 0, midCount - 1);
-  return beats[1 + midIdx]!;
-}
-
-export interface ComposedSegmentBudget {
-  readonly pitchScaleMult: number;
-  readonly curveStrengthMult: number;
-  readonly rampChanceMult: number;
-  readonly preferSteepRamps: boolean;
-  readonly slalomGateChanceMult: number;
-  readonly presentDensityMult: number;
-  readonly presentTierShift: number;
-  readonly obstacleSpacingMult: number;
-  readonly deliveryCadenceMult: number;
-}
-
-export function composeSegmentBudget(
-  contract: ForkContractInfo | null | undefined,
-  beat: ChapterBeatSpec | null | undefined,
-  stageBasePitchDeg?: number,
-): ComposedSegmentBudget {
-  const cb = getForkContractBudget(contract);
-  const isSteepStage =
-    stageBasePitchDeg !== undefined &&
-    Number.isFinite(stageBasePitchDeg) &&
-    stageBasePitchDeg >= 24;
-  // Cap pitch boosts on already-steep stages (>= 24 deg, e.g. icy-black / blizzard-ridge)
-  // so express_cut & chapter beats never pile onto steep chutes and cause blind-crest sightline drops.
-  const contractPitchMult =
-    isSteepStage && cb.pitchScaleMult > 1.0
-      ? contract?.kind === 'express_cut'
-        ? 0.98
-        : 1.0
-      : cb.pitchScaleMult;
-  const beatPitchMult =
-    isSteepStage && (beat?.pitchScaleMult ?? 1.0) > 1.0 ? 1.0 : (beat?.pitchScaleMult ?? 1.0);
-  const maxPitchMult = isSteepStage ? 1.0 : 1.05;
-
-  return {
-    pitchScaleMult: clamp(contractPitchMult * beatPitchMult, 0.82, maxPitchMult),
-    curveStrengthMult: clamp(cb.curveStrengthMult, 0.7, 1.15),
-    rampChanceMult: clamp(cb.rampChanceMult * (beat?.rampChanceMult ?? 1.0), 0.3, 2.5),
-    preferSteepRamps: cb.preferSteepRamps,
-    slalomGateChanceMult: clamp(cb.slalomGateChanceMult, 0.5, 1.25),
-    presentDensityMult: clamp(cb.presentDensityMult * (beat?.presentDensityMult ?? 1.0), 0.5, 1.15),
-    presentTierShift: cb.presentTierShift,
-    obstacleSpacingMult: clamp(cb.obstacleSpacingMult * (beat?.obstacleSpacingMult ?? 1.0), 0.75, 2.2),
-    deliveryCadenceMult: clamp(cb.deliveryCadenceMult * (beat?.deliveryCadenceMult ?? 1.0), 0.8, 1.2),
-  };
 }

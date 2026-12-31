@@ -7,11 +7,7 @@ import {
   type InputEventTarget,
   type KeyboardInputEvent,
 } from '../core/input';
-import type {
-  PacingExperimentMode,
-  ReadonlySimState,
-  TrailForkMode,
-} from '../sim/contracts';
+import type { ReadonlySimState, TrailForkMode } from '../sim/contracts';
 import {
   DEV_MODE_STORAGE_KEY,
   clearAllSavedState,
@@ -30,7 +26,6 @@ import {
 } from './domUtils';
 import {
   QA_FEATURE_PRESETS,
-  QA_PACING_OPTIONS,
   type QaFeaturePresetId,
 } from './qaPresets';
 import type { OverlayMode } from './types';
@@ -62,7 +57,6 @@ export interface DevPanelCallbacks {
   onStepSingleTick(): void;
   onSelectFeature?(featureId: QaFeaturePresetId): void;
   onResetFeature?(): void;
-  onSelectPacingMode?(mode: PacingExperimentMode): void;
   onToggleInspectMode?(): void;
   onResetInspectCamera?(): void;
   onDisableDevMode?(): void;
@@ -81,7 +75,6 @@ export interface DevPanelUpdateData {
   readonly timeScale: number;
   readonly campaignLevel?: number;
   readonly selectedFeatureId?: QaFeaturePresetId;
-  readonly pacingMode?: PacingExperimentMode;
   readonly inspectModeActive?: boolean;
 }
 
@@ -111,7 +104,6 @@ export class DevPanel {
   private readonly campaignSelect: HTMLSelectElement | null = null;
   private readonly featureSelect: HTMLSelectElement | null = null;
   private readonly resetFeatureBtn: HTMLButtonElement | null = null;
-  private readonly pacingSelect: HTMLSelectElement | null = null;
   private readonly inspectToggleBtn: HTMLButtonElement | null = null;
   private readonly inspectResetBtn: HTMLButtonElement | null = null;
 
@@ -125,7 +117,6 @@ export class DevPanel {
   private lastFeatureId: QaFeaturePresetId = 'none';
   private lastAppliedFeatureId: QaFeaturePresetId | '' = '';
   private lastResetFeatureDisabled: boolean | null = null;
-  private lastPacingMode: PacingExperimentMode | '' = '';
   private lastInspectActive: boolean | null = null;
   private lastStageFlow: TrailForkMode | '' = '';
   private autoTimerChecked = true;
@@ -181,13 +172,6 @@ export class DevPanel {
   private readonly onResetFeatureClick = (): void => {
     this.resetFeatureBtn?.blur?.();
     this.callbacks.onResetFeature?.();
-  };
-
-  private readonly onPacingChange = (): void => {
-    if (!this.pacingSelect) return;
-    const nextMode = this.pacingSelect.value as PacingExperimentMode;
-    this.pacingSelect.blur?.();
-    this.callbacks.onSelectPacingMode?.(nextMode);
   };
 
   private readonly onInspectToggleClick = (): void => {
@@ -379,24 +363,6 @@ export class DevPanel {
       featureRow.append(featLabel, featControls);
     }
 
-    let pacingRow: HTMLDivElement | null = null;
-    if (typeof callbacks.onSelectPacingMode === 'function') {
-      pacingRow = createEl(doc, 'div', 'sg-dev-row');
-      const pacingLabel = createEl(doc, 'label', 'sg-dev-label', 'Pacing Experiment');
-      const selectEl = createEl(doc, 'select', 'sg-dev-select');
-      selectEl.id = 'sg-dev-pacing-select';
-      setAttr(pacingLabel, 'for', selectEl.id);
-      setAttr(selectEl, 'aria-label', 'Pacing Experiment');
-      for (const optDef of QA_PACING_OPTIONS) {
-        const opt = createEl(doc, 'option', undefined, optDef.label);
-        opt.value = optDef.mode;
-        selectEl.appendChild(opt);
-      }
-      selectEl.addEventListener('change', this.onPacingChange);
-      pacingRow.append(pacingLabel, selectEl);
-      this.pacingSelect = selectEl;
-    }
-
     let camRow: HTMLDivElement | null = null;
     if (typeof callbacks.onToggleInspectMode === 'function') {
       camRow = createEl(doc, 'div', 'sg-dev-row');
@@ -536,7 +502,6 @@ export class DevPanel {
     if (campaignRow) this.cardEl.appendChild(campaignRow);
     this.cardEl.appendChild(stageRow);
     if (featureRow) this.cardEl.appendChild(featureRow);
-    if (pacingRow) this.cardEl.appendChild(pacingRow);
     if (camRow) this.cardEl.appendChild(camRow);
     this.cardEl.append(flowRow, timerRow);
     if (fpsRow) this.cardEl.appendChild(fpsRow);
@@ -621,12 +586,6 @@ export class DevPanel {
         this.lastResetFeatureDisabled = resetDisabled;
         this.resetFeatureBtn.disabled = resetDisabled;
       }
-    }
-
-    const pacingMode = data.pacingMode ?? simState.pacingMode;
-    if (this.pacingSelect && pacingMode !== this.lastPacingMode) {
-      this.lastPacingMode = pacingMode;
-      this.pacingSelect.value = pacingMode;
     }
 
     const inspectActive = Boolean(data.inspectModeActive);
@@ -752,7 +711,6 @@ export class DevPanel {
     this.stageSelect.removeEventListener('change', this.onStageChange);
     this.featureSelect?.removeEventListener('change', this.onFeatureChange);
     this.resetFeatureBtn?.removeEventListener('click', this.onResetFeatureClick);
-    this.pacingSelect?.removeEventListener('change', this.onPacingChange);
     this.inspectToggleBtn?.removeEventListener('click', this.onInspectToggleClick);
     this.inspectResetBtn?.removeEventListener('click', this.onInspectResetClick);
     this.campaignSelect?.removeEventListener('change', this.onCampaignChange);

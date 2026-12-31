@@ -514,7 +514,6 @@ describe('Progressive tight turns on narrow campaign stages', () => {
       levelNumber: 3,
       seed: 3103,
       skierId: SKIER_BADGER.id,
-      pacing: 'all',
       physicsRuntime: getJoltRuntime(),
     });
     expect(run.completed).toBe(true);
@@ -530,7 +529,6 @@ describe('Progressive tight turns on narrow campaign stages', () => {
       levelNumber: 6,
       seed: 3106,
       skierId: SKIER_GNOME.id,
-      pacing: 'all',
       physicsRuntime: getJoltRuntime(),
     });
     expect(run.completed).toBe(true);
@@ -546,7 +544,6 @@ describe('Progressive tight turns on narrow campaign stages', () => {
       levelNumber: 9,
       seed: 3109,
       skierId: SKIER_FOX.id,
-      pacing: 'all',
       physicsRuntime: getJoltRuntime(),
     });
     expect(run.completed).toBe(true);

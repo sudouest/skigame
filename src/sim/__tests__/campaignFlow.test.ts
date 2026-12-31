@@ -14,7 +14,6 @@ import {
   computeEndlessDayNightProgress,
   getCampaignLevelDef,
   getChapterSignId,
-  resolveCampaignClockLimitSec,
   resolveGoalChoiceSignId,
 } from '../../content/campaignLevels';
 import { GOLDEN_GLOW_TUNING } from '../../content/gameplayTuning';
@@ -326,7 +325,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       expect(st.pushOff?.ready).toBe(true);
       expect(st.clockDrainRate).toBe(0);
       const level2Def = getCampaignLevelDef(2)!;
-      const level2ClockLimitSec = resolveCampaignClockLimitSec(level2Def, st.pacingMode);
+      const level2ClockLimitSec = level2Def.clockLimitSec;
       expect(st.timeRemainingSec).toBe(level2ClockLimitSec);
 
       // Push off explicitly before countdown runs
