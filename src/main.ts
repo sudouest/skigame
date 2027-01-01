@@ -205,7 +205,11 @@ export function bootSkiGameShell(
     devModeEnabled,
   );
   let playedChapters: readonly number[] = initialCampaignProgress.playedChapters;
-  if (initialSavedRunSummary && initialSavedRunSummary.campaignActive) {
+  if (
+    initialSavedRunSummary &&
+    initialSavedRunSummary.campaignActive &&
+    initialSavedRunSummary.hasProgressed
+  ) {
     playedChapters = markChapterPlayed(
       playedChapters,
       initialSavedRunSummary.levelNumber,

@@ -225,7 +225,78 @@ describe('peekSavedRunSummary', () => {
         5,
         true,
       ),
-    ).toEqual({ campaignActive: true, levelNumber: 5, skierId: 'skier_fox' });
+    ).toEqual({
+      campaignActive: true,
+      levelNumber: 5,
+      skierId: 'skier_fox',
+      hasProgressed: false,
+    });
+
+    expect(
+      peekSavedRunSummary(
+        makeStorage(
+          JSON.stringify({
+            schemaVersion: 1,
+            kind: 'chapter_start',
+            gameMode: 'campaign',
+            skierId: 'skier_fox',
+            world: { forkMode: 'normal' },
+            campaign: { active: true, levelNumber: 1, levelElapsedSec: 0 },
+          }),
+        ),
+        1,
+        true,
+      ),
+    ).toEqual({
+      campaignActive: true,
+      levelNumber: 1,
+      skierId: 'skier_fox',
+      hasProgressed: false,
+    });
+
+    expect(
+      peekSavedRunSummary(
+        makeStorage(
+          JSON.stringify({
+            schemaVersion: 1,
+            kind: 'fork',
+            gameMode: 'campaign',
+            skierId: 'skier_fox',
+            world: { forkMode: 'normal' },
+            campaign: { active: true, levelNumber: 5, levelElapsedSec: 0 },
+          }),
+        ),
+        5,
+        true,
+      ),
+    ).toEqual({
+      campaignActive: true,
+      levelNumber: 5,
+      skierId: 'skier_fox',
+      hasProgressed: true,
+    });
+
+    expect(
+      peekSavedRunSummary(
+        makeStorage(
+          JSON.stringify({
+            schemaVersion: 1,
+            kind: 'chapter_start',
+            gameMode: 'campaign',
+            skierId: 'skier_fox',
+            world: { forkMode: 'normal' },
+            campaign: { active: true, levelNumber: 2, levelElapsedSec: 12 },
+          }),
+        ),
+        2,
+        true,
+      ),
+    ).toEqual({
+      campaignActive: true,
+      levelNumber: 2,
+      skierId: 'skier_fox',
+      hasProgressed: true,
+    });
 
     expect(
       peekSavedRunSummary(
@@ -239,7 +310,12 @@ describe('peekSavedRunSummary', () => {
           }),
         ),
       ),
-    ).toEqual({ campaignActive: false, levelNumber: 1, skierId: 'skier_badger' });
+    ).toEqual({
+      campaignActive: false,
+      levelNumber: 1,
+      skierId: 'skier_badger',
+      hasProgressed: false,
+    });
 
     // Wrong schemaVersion
     expect(
@@ -468,5 +544,92 @@ describe('bootSkiGameShell', () => {
 
     errorSpy.mockRestore();
     handle.dispose();
+  });
+
+  it('does not backfill playedChaptersMask from un-pushed-off chapter_start checkpoints, and backfills progressed ones', async () => {
+    const origStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, val: string) => {
+        store.set(key, val);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    };
+    (globalThis as { localStorage?: unknown }).localStorage = mockStorage;
+
+    try {
+      // 1. Un-pushed-off chapter_start checkpoint (levelElapsedSec === 0)
+      store.set(
+        RUN_CHECKPOINT_STORAGE_KEY,
+        JSON.stringify({
+          schemaVersion: 1,
+          kind: 'chapter_start',
+          gameMode: 'campaign',
+          skierId: 'skier_fox',
+          world: { forkMode: 'normal' },
+          campaign: { active: true, levelNumber: 1, levelElapsedSec: 0 },
+        }),
+      );
+      const doc1 = new MockDocument();
+      (globalThis as { document?: unknown }).document = doc1;
+      const hud1 = new MockElement('div', doc1);
+      const h1 = bootSkiGameShell(
+        new MockElement('div', doc1) as unknown as HTMLElement,
+        hud1 as unknown as HTMLElement,
+        {
+          search: '',
+          isDevBuild: false,
+          coverWaitTimeoutMs: 5000,
+          loadRuntimeModule: () => createDeferred<GameRuntimeModuleLike>().promise,
+          prefetchWasm: () => new Promise<WebAssembly.Module>(() => {}),
+        },
+      );
+      hud1.findByClass('sg-cover-open-btn')[0]!.click();
+      expect(hud1.findByClass('sg-cta-label')[0]!.textContent).toBe('Play Chapter 1');
+      const ch1Stars1 = hud1.findByClass('sg-chapter-stamp')[0]!.findByClass('sg-chapter-stars')[0]!;
+      expect(ch1Stars1.classList.contains('sg-hidden')).toBe(true);
+      h1.dispose();
+
+      // 2. Progressed checkpoint (kind: 'fork' / levelElapsedSec > 0) backfills Chapter 2
+      store.set(
+        RUN_CHECKPOINT_STORAGE_KEY,
+        JSON.stringify({
+          schemaVersion: 1,
+          kind: 'fork',
+          gameMode: 'campaign',
+          skierId: 'skier_fox',
+          world: { forkMode: 'normal' },
+          campaign: { active: true, levelNumber: 2, levelElapsedSec: 12 },
+        }),
+      );
+      const doc2 = new MockDocument();
+      (globalThis as { document?: unknown }).document = doc2;
+      const hud2 = new MockElement('div', doc2);
+      const h2 = bootSkiGameShell(
+        new MockElement('div', doc2) as unknown as HTMLElement,
+        hud2 as unknown as HTMLElement,
+        {
+          search: '',
+          isDevBuild: false,
+          coverWaitTimeoutMs: 5000,
+          loadRuntimeModule: () => createDeferred<GameRuntimeModuleLike>().promise,
+          prefetchWasm: () => new Promise<WebAssembly.Module>(() => {}),
+        },
+      );
+      hud2.findByClass('sg-cover-open-btn')[0]!.click();
+      expect(hud2.findByClass('sg-cta-label')[0]!.textContent).toBe('Replay Chapter 2');
+      const ch2Stars2 = hud2.findByClass('sg-chapter-stamp')[1]!.findByClass('sg-chapter-stars')[0]!;
+      expect(ch2Stars2.classList.contains('sg-hidden')).toBe(false);
+      h2.dispose();
+    } finally {
+      if (origStorage === undefined) {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      } else {
+        (globalThis as { localStorage?: unknown }).localStorage = origStorage;
+      }
+    }
   });
 });

@@ -9,6 +9,7 @@ export interface SavedRunCheckpointSummary {
   readonly campaignActive: boolean;
   readonly levelNumber: number;
   readonly skierId: string;
+  readonly hasProgressed: boolean;
 }
 
 /**
@@ -31,10 +32,11 @@ export function peekSavedRunSummary(
     }
     const obj = parsed as {
       schemaVersion?: unknown;
+      kind?: unknown;
       world?: { forkMode?: unknown } | null;
       skierId?: unknown;
       gameMode?: unknown;
-      campaign?: { active?: unknown; levelNumber?: unknown } | null;
+      campaign?: { active?: unknown; levelNumber?: unknown; levelElapsedSec?: unknown } | null;
     };
     if (obj.schemaVersion !== EXPECTED_CHECKPOINT_SCHEMA_VERSION) {
       return null;
@@ -57,10 +59,16 @@ export function peekSavedRunSummary(
       ) {
         return null;
       }
+      const hasProgressed =
+        (typeof obj.kind === 'string' && obj.kind !== 'chapter_start') ||
+        (typeof campaign.levelElapsedSec === 'number' &&
+          Number.isFinite(campaign.levelElapsedSec) &&
+          campaign.levelElapsedSec > 0);
       return {
         campaignActive: true,
         levelNumber: campaign.levelNumber,
         skierId: obj.skierId,
+        hasProgressed,
       };
     }
     if (campaign.active === false && obj.gameMode === 'endless') {
@@ -68,6 +76,7 @@ export function peekSavedRunSummary(
         campaignActive: false,
         levelNumber: 1,
         skierId: obj.skierId,
+        hasProgressed: typeof obj.kind === 'string' && obj.kind !== 'endless_start',
       };
     }
     return null;

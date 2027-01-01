@@ -51,6 +51,7 @@ import {
   createLeakCheckStatus,
   createRenderTelemetryStats,
   detectDeviceInputCapabilities,
+  hasPlayedChapterInMask,
   isChapterUnlocked,
   markChapterPlayed,
   mergeChapterCompletionRecord,
@@ -240,7 +241,12 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     isSavedCheckpointResumable(initialRawSavedCheckpoint, highestUnlockedChapter, devModeEnabled)
       ? initialRawSavedCheckpoint
       : null;
-  if (resumableInitialCp && resumableInitialCp.campaign.active) {
+  if (
+    resumableInitialCp &&
+    resumableInitialCp.campaign.active &&
+    (resumableInitialCp.kind !== 'chapter_start' ||
+      resumableInitialCp.campaign.levelElapsedSec > 0)
+  ) {
     playedChapters = markChapterPlayed(
       playedChapters,
       resumableInitialCp.campaign.levelNumber,
@@ -769,7 +775,6 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     if (!captureModeActive) {
       writeLastPlayedSkierId(selectedSkierId);
     }
-    recordChapterStarted(targetLevel);
     checkpointPersistence.onRunStarted();
   };
 
@@ -842,7 +847,11 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     ) {
       selectedChapter = state.campaign.levelNumber;
     }
-    if (state.campaign.active) {
+    if (
+      state.campaign.active &&
+      (checkpointToRestore.kind !== 'chapter_start' ||
+        checkpointToRestore.campaign.levelElapsedSec > 0)
+    ) {
       recordChapterStarted(state.campaign.levelNumber);
     }
     if (!captureModeActive) {
@@ -877,9 +886,6 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     }, 'play');
     if (!captureModeActive) {
       writeLastPlayedSkierId(sim.getState().skierId);
-    }
-    if (sim.getState().campaign.active) {
-      recordChapterStarted(1);
     }
     checkpointPersistence.onRunStarted();
   };
@@ -1048,7 +1054,6 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
   const unsubLevelStarted = eventBus.on('LEVEL_STARTED', (ev) => {
     if (ev.reason !== 'qa') {
       clearGoalOutcomeTracking();
-      recordChapterStarted(ev.levelNumber);
     }
   });
 
@@ -1501,6 +1506,14 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
       const prevGen = sim.getState().worldGeneration;
       sim.step(dt, intent);
       const nextState = sim.getState();
+      if (
+        overlayMode === 'playing' &&
+        nextState.campaign.active &&
+        nextState.campaign.levelElapsedSec > 0 &&
+        !hasPlayedChapterInMask(playedChaptersMask, nextState.campaign.levelNumber)
+      ) {
+        recordChapterStarted(nextState.campaign.levelNumber);
+      }
       const nextGen = nextState.worldGeneration;
       if (nextGen !== prevGen || nextGen !== lastObservedWorldGeneration) {
         lastObservedWorldGeneration = nextGen;
