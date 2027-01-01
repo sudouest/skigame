@@ -66,6 +66,8 @@ export function createStubSkierPose(overrides?: Partial<SkierPose>): SkierPose {
     tuckAmount: 0,
     walking: false,
     walkPhaseRad: 0,
+    poling: false,
+    polingPhaseRad: 0,
     ...overrides,
     contactWeight: overrides?.contactWeight ?? (grounded ? 1 : 0),
     braking,

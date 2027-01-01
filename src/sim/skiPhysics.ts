@@ -181,6 +181,14 @@ const WALK_MIN_UPHILL_SPEED_MPS = 1.2;
 const WALK_ACCEL_MPS2 = 12.0;
 const WALK_COS_MAX_ROCK_SLOPE = Math.cos(degToRad(35));
 const WALK_STRIDE_LENGTH_M = 1.45;
+const POLE_ACCEL_GAIN = 16.0;
+const POLE_MAX_BRAKE_AMOUNT = 0.2;
+const POLE_WALL_NY_ZERO = 0.65; // ~49.5 deg steep wall
+const POLE_WALL_NY_FULL = 0.82; // ~35 deg normal slope ceiling
+const POLE_VISUAL_ENTER_ACCEL_MPS2 = 0.45;
+const POLE_VISUAL_EXIT_ACCEL_MPS2 = 0.15;
+const POLE_CADENCE_MIN_RAD_PER_SEC = 7.0;
+const POLE_CADENCE_MAX_RAD_PER_SEC = 10.5;
 const TUCK_DWELL_SEC = 0.55;
 const TUCK_MIN_SPEED_MPS = 10.0;
 const TUCK_MAX_STEER_INPUT = 0.015;
@@ -211,6 +219,8 @@ export interface MutableSkierPose {
   tuckAmount: number;
   walking: boolean;
   walkPhaseRad: number;
+  poling: boolean;
+  polingPhaseRad: number;
 }
 
 export function createMutableSkierPose(): MutableSkierPose {
@@ -236,6 +246,8 @@ export function createMutableSkierPose(): MutableSkierPose {
     tuckAmount: 0,
     walking: false,
     walkPhaseRad: 0,
+    poling: false,
+    polingPhaseRad: 0,
   };
 }
 
@@ -261,6 +273,8 @@ export function copySkierPose(src: SkierPose, dst: MutableSkierPose): void {
   dst.tuckAmount = src.tuckAmount;
   dst.walking = src.walking;
   dst.walkPhaseRad = src.walkPhaseRad;
+  dst.poling = src.poling;
+  dst.polingPhaseRad = src.polingPhaseRad;
 }
 
 export interface PhysicsStepOutcome {
@@ -402,6 +416,7 @@ export class SkiPhysics {
   private hasJoltContactNormal = false;
   private walkingActive = false;
   private walkStallTimerSec = 0;
+  private polingActive = false;
   private tuckDwellSec = 0;
   private tuckAmount = 0;
   private goalAtRest = false;
@@ -459,6 +474,7 @@ export class SkiPhysics {
     this.hasJoltContactNormal = false;
     this.walkingActive = false;
     this.walkStallTimerSec = 0;
+    this.polingActive = false;
     this.tuckDwellSec = 0;
     this.tuckAmount = 0;
     this.goalAtRest = false;
@@ -672,6 +688,8 @@ export class SkiPhysics {
       skier.walking = false;
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
+      this.polingActive = false;
+      skier.poling = false;
       this.tuckDwellSec = 0;
       this.tuckAmount = 0;
       this.pushTurnActive = false;
@@ -754,6 +772,7 @@ export class SkiPhysics {
       skier.grounded = false;
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
+      this.polingActive = false;
     }
 
     // Smooth C0-continuous bilinear vertex normal for Layer A climbable snow dynamics;
@@ -1069,6 +1088,7 @@ export class SkiPhysics {
 
     // 3. Apply Layer A 3D forces (strictly in 3D tangent plane when grounded; ballistic + XZ snow bite in air)
     let appliedRampLaunch = false;
+    let appliedPoleAccel = 0;
     const wasOnRampIndex = this.activeRampIndex;
     const wasPhysicallyGrounded = this.physicallyGrounded;
     const preForceVelY = skier.velY;
@@ -1120,7 +1140,19 @@ export class SkiPhysics {
       const gravity = this.feelTuning.gravityMps2;
       const normalLoad = gravity * ny;
       const netGravFwdAccel = -gravity * fHatY - params.muK * normalLoad;
-      if (this.walkingActive && netGravFwdAccel > WALK_EXIT_GRAV_ACCEL_MPS2) {
+      const minSpeed = clamp(skierDef.stats.minSpeed, 0, skierDef.stats.maxSpeed);
+      const wallPoleScale = smoothstep(POLE_WALL_NY_ZERO, POLE_WALL_NY_FULL, ny);
+      const canPoleHere =
+        surfaceType !== 'rock' &&
+        brakeAmount < POLE_MAX_BRAKE_AMOUNT &&
+        !inDeepChasm &&
+        this.feelTuning.poleMaxAccelMps2 > 0 &&
+        wallPoleScale > 0;
+      const effectivePoleMaxAccel = canPoleHere
+        ? this.feelTuning.poleMaxAccelMps2 * wallPoleScale
+        : 0;
+      const netPoleFwdAccel = netGravFwdAccel + effectivePoleMaxAccel;
+      if (this.walkingActive && netPoleFwdAccel > WALK_EXIT_GRAV_ACCEL_MPS2) {
         this.walkingActive = false;
         this.walkStallTimerSec = 0;
       }
@@ -1186,7 +1218,7 @@ export class SkiPhysics {
           Math.abs(skier.carveAngleRad) <= TUCK_MAX_CARVE_RAD &&
           Math.abs(deltaFall) <= TUCK_MAX_FALL_ANGLE_RAD &&
           -fHatY >= TUCK_MIN_DOWNHILL_SIN &&
-          vFwd >= TUCK_MIN_SPEED_MPS &&
+          vFwd >= Math.max(TUCK_MIN_SPEED_MPS, minSpeed) &&
           surfaceType !== 'rock';
 
         if (canTuckNow) {
@@ -1219,17 +1251,16 @@ export class SkiPhysics {
         vFwd += -gravity * fHatY * gravFwdScale * dt;
         vLat += -gravity * rHatY * dt;
 
-        // Zero-uphill poling start assist (yields when flat/uphill gravity cannot overcome friction)
+        // Force-limited pole propulsion below character minSpeed (yields to steep uphills)
         if (
-          vFwd < 6.0 &&
-          vFwd >= -0.5 &&
-          brakeAmount < 0.2 &&
-          surfaceType !== 'rock' &&
-          fHatY < 0.02 &&
-          netGravFwdAccel > WALK_ENTER_GRAV_MARGIN_MPS2
+          effectivePoleMaxAccel > 0 &&
+          this.pushBoostTimerSec <= 0 &&
+          vFwd < minSpeed &&
+          vFwd >= -WALK_ENTER_MAX_BACK_SPEED_MPS
         ) {
-          const assistScale = 1 - smoothstep(-0.08, 0.02, fHatY);
-          vFwd = Math.min(6.0, vFwd + 6.5 * assistScale * dt);
+          const deficit = minSpeed - vFwd;
+          appliedPoleAccel = clamp(deficit * POLE_ACCEL_GAIN, 0, effectivePoleMaxAccel);
+          vFwd += appliedPoleAccel * dt;
         }
 
         // Dissipative breakaway skid damping (handles edge-limit overflow, ice drift, and hockey-stop braking)
@@ -1337,13 +1368,13 @@ export class SkiPhysics {
           vFwd -= excess * (1 - Math.exp(-3.8 * dt));
         }
 
-        // Enter walking fallback once momentum & gravity cannot sustain forward skiing
+        // Enter walking fallback once momentum, gravity, and poles cannot sustain forward skiing
         const stalledWithoutGravity =
           canWalkHere &&
           vFwd <= WALK_ENTER_FWD_SPEED_MPS &&
           vFwd >= -WALK_ENTER_MAX_BACK_SPEED_MPS &&
           Math.abs(vLat) <= WALK_ENTER_MAX_LAT_SPEED_MPS &&
-          netGravFwdAccel <= WALK_ENTER_GRAV_MARGIN_MPS2;
+          netPoleFwdAccel <= WALK_ENTER_GRAV_MARGIN_MPS2;
         if (stalledWithoutGravity) {
           this.walkStallTimerSec += dt;
           if (this.walkStallTimerSec >= WALK_STALL_DWELL_SEC) {
@@ -1352,6 +1383,16 @@ export class SkiPhysics {
           }
         } else {
           this.walkStallTimerSec = 0;
+        }
+
+        if (this.walkingActive) {
+          this.polingActive = false;
+          appliedPoleAccel = 0;
+        } else {
+          const poleEnter =
+            appliedPoleAccel >= POLE_VISUAL_ENTER_ACCEL_MPS2 && minSpeed - vFwd >= 0.15;
+          const poleKeep = appliedPoleAccel >= POLE_VISUAL_EXIT_ACCEL_MPS2;
+          this.polingActive = this.polingActive ? poleKeep : poleEnter;
         }
       }
 
@@ -1416,9 +1457,11 @@ export class SkiPhysics {
           }
         }
 
-        // Safe local fall-line stall pivot when stalling nose-up (disabled while walking or about to walk, in chasms, or steering)
+        // Safe local fall-line stall pivot when stalling nose-up (disabled while walking, poling uphill, braking, or about to walk, in chasms, or steering)
         if (
           !this.walkingActive &&
+          !this.polingActive &&
+          brakeAmount < 0.25 &&
           this.walkStallTimerSec <= 0 &&
           vFwd < 1.5 &&
           fHatY > 0.05 &&
@@ -1431,6 +1474,7 @@ export class SkiPhysics {
     } else {
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
+      this.polingActive = false;
       this.lastSpeedPatchIdx = -1;
       if (inGoalStage) {
         this.resetSpeedBoost();
@@ -1970,6 +2014,7 @@ export class SkiPhysics {
       this.activeDeckIndex = -1;
       this.walkingActive = false;
       this.walkStallTimerSec = 0;
+      this.polingActive = false;
       if (!appliedRampLaunch) {
         this.airborneTimeSec += dt;
       }
@@ -2018,6 +2063,16 @@ export class SkiPhysics {
     skier.grounded = displayGrounded;
     skier.walking = this.walkingActive;
     skier.tuckAmount = this.walkingActive || inGoalStage ? 0 : this.tuckAmount;
+    skier.poling = this.polingActive && !skier.walking && !inGoalStage;
+    if (skier.poling) {
+      const effort01 = clamp(
+        appliedPoleAccel / Math.max(0.5, this.feelTuning.poleMaxAccelMps2),
+        0.25,
+        1.0,
+      );
+      skier.polingPhaseRad +=
+        dt * lerp(POLE_CADENCE_MIN_RAD_PER_SEC, POLE_CADENCE_MAX_RAD_PER_SEC, effort01);
+    }
 
     const stepDist3d = Math.hypot(
       skier.posX - prevPosX,
@@ -2192,6 +2247,7 @@ export class SkiPhysics {
         this.hasJoltContactNormal = false;
         this.walkingActive = inGoalStage ? false : skier.walking;
         this.walkStallTimerSec = 0;
+        this.polingActive = inGoalStage ? false : skier.poling;
         this.goalAtRest = false;
         this.goalGliding = false;
         this.goalBrakeBlend = 0;
@@ -2350,7 +2406,9 @@ export class SkiPhysics {
     skier.tuckAmount = 0;
     this.walkingActive = false;
     this.walkStallTimerSec = 0;
+    this.polingActive = false;
     skier.walking = false;
+    skier.poling = false;
 
     // Damp bounce on obstacle or sharp wall deflections, while preserving downhill momentum
     // when continuously sliding/tumbling down steep rock faces or rideable decks.
@@ -2463,6 +2521,7 @@ export class SkiPhysics {
     this.tuckAmount = 0;
     this.walkingActive = false;
     this.walkStallTimerSec = 0;
+    this.polingActive = false;
 
     let vFwd = skier.velX * fHatX + skier.velY * fHatY + skier.velZ * fHatZ;
     let vLat = skier.velX * rHatX + skier.velY * rHatY + skier.velZ * rHatZ;

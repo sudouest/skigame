@@ -175,6 +175,8 @@ function createSimStateForRig(
     brakeAmount?: number;
     walking?: boolean;
     walkPhaseRad?: number;
+    poling?: boolean;
+    polingPhaseRad?: number;
     rampCount?: number;
   } = {},
 ): ReadonlySimState {
@@ -209,6 +211,8 @@ function createSimStateForRig(
     brakeAmount: overrides.brakeAmount,
     walking: overrides.walking ?? false,
     walkPhaseRad: overrides.walkPhaseRad ?? 0,
+    poling: overrides.poling ?? false,
+    polingPhaseRad: overrides.polingPhaseRad ?? 0,
   });
 
   const rampCount = overrides.rampCount ?? 0;

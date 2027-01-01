@@ -665,6 +665,7 @@ export class CollisionSystem {
 
     // Full cartoon wipeout (local tumble or off-trail helicopter rescue tumble)
     curr.tuckAmount = 0;
+    curr.poling = false;
     this.state.skierState = 'wipeout';
     const rr = this.gameplayTuning.recoveryAndRescue;
     const isAirliftRescue = recoveryMode === 'safeX';

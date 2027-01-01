@@ -995,6 +995,10 @@ export interface SkierPose {
   readonly tuckAmount: number;
   readonly walking: boolean;
   readonly walkPhaseRad: number;
+  /** True when the skier is actively pushing with poles below `skierDef.stats.minSpeed`. */
+  readonly poling: boolean;
+  /** Continuous poling stroke cycle phase (radians, monotonically advancing while poling). */
+  readonly polingPhaseRad: number;
 }
 
 export interface ActiveWeatherState {

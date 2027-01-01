@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { EventBus } from '../../../core/eventBus';
 import type { ReadonlySimState, SimEvents } from '../../../sim/contracts';
 import { createStubSimState, createStubSkierPose } from '../../../test/simTestFixtures';
+import { CarveSprayVfx } from '../carveSprayVfx';
 import { GraphicsTracker } from '../graphicsTracker';
 import { GraphicsUtils } from '../graphicsUtils';
 import { createSmoothOutlineMaterial } from '../outlineShader';
@@ -26,6 +27,8 @@ function makeState(
     grounded?: boolean;
     walking?: boolean;
     walkPhaseRad?: number;
+    poling?: boolean;
+    polingPhaseRad?: number;
     carriedCount?: number;
     skierState?: 'skiing' | 'wipeout' | 'recovering' | 'airlift';
     angelPhase?: 'none' | 'descending' | 'departing';
@@ -48,6 +51,8 @@ function makeState(
     grounded: overrides.grounded ?? true,
     walking: overrides.walking ?? false,
     walkPhaseRad: overrides.walkPhaseRad ?? 0,
+    poling: overrides.poling ?? false,
+    polingPhaseRad: overrides.polingPhaseRad ?? 0,
   });
 
   const base = createStubSimState({
@@ -513,6 +518,184 @@ describe('Playable skier procedural animations', () => {
       expect(peakCheerArmX).toBeGreaterThan(1.8);
     } finally {
       renderer.dispose();
+    }
+  });
+
+  it('animates poling across Fox/Gnome (double-pole), Badger (staff + upright lantern), and Jackalope (alternating pump) with CarveSprayVfx puffs and 0 GPU leaks', () => {
+    // 1. Fox double-poling: synchronized arms forward at pi/2, backward at 3*pi/2, torso crunch, clean blend-back
+    const fox = createRigFixture('skier_fox');
+    try {
+      const upper = fox.rig.rootGroup.getObjectByName('SkierUpperBodyGroup') as THREE.Group;
+      const leftArm = fox.rig.rootGroup.getObjectByName('SkierLeftArmGroup') as THREE.Group;
+      const rightArm = fox.rig.rootGroup.getObjectByName('SkierRightArmGroup') as THREE.Group;
+
+      for (let i = 0; i < 30; i++) {
+        fox.rig.sync(
+          makeState('skier_fox', {
+            tickCount: i + 1,
+            speed: 8,
+            poling: true,
+            polingPhaseRad: Math.PI * 0.5,
+          }),
+          1,
+          1 / 60,
+        );
+      }
+      const reachLeftX = leftArm.rotation.x;
+      const reachRightX = rightArm.rotation.x;
+      const reachTorsoX = upper.rotation.x;
+      expect(reachLeftX).toBeCloseTo(reachRightX, 4);
+      expect(reachLeftX).toBeGreaterThan(0.45);
+
+      for (let i = 0; i < 30; i++) {
+        fox.rig.sync(
+          makeState('skier_fox', {
+            tickCount: 40 + i,
+            speed: 8,
+            poling: true,
+            polingPhaseRad: Math.PI * 1.5,
+          }),
+          1,
+          1 / 60,
+        );
+      }
+      const pushLeftX = leftArm.rotation.x;
+      const pushRightX = rightArm.rotation.x;
+      const pushTorsoX = upper.rotation.x;
+      expect(pushLeftX).toBeCloseTo(pushRightX, 4);
+      expect(pushLeftX).toBeLessThan(-0.35);
+      expect(pushTorsoX).toBeLessThan(reachTorsoX - 0.15);
+
+      // Blend cleanly back to normal stance when poling ends
+      for (let i = 0; i < 45; i++) {
+        fox.rig.sync(makeState('skier_fox', { tickCount: 80 + i, speed: 15, poling: false }), 1, 1 / 60);
+      }
+      expect(Math.abs(leftArm.rotation.x)).toBeLessThan(0.25);
+      expect(fox.tracker.checkLeaks(20, true, fox.scene).totalLeaks).toBe(0);
+    } finally {
+      fox.cleanup();
+    }
+
+    // 2. Gnome shares synchronized double-poling motion
+    const gnome = createRigFixture('skier_gnome');
+    try {
+      const leftArm = gnome.rig.rootGroup.getObjectByName('SkierLeftArmGroup') as THREE.Group;
+      const rightArm = gnome.rig.rootGroup.getObjectByName('SkierRightArmGroup') as THREE.Group;
+      for (let i = 0; i < 35; i++) {
+        gnome.rig.sync(
+          makeState('skier_gnome', {
+            tickCount: i + 1,
+            speed: 7,
+            poling: true,
+            polingPhaseRad: Math.PI * 0.5,
+          }),
+          1,
+          1 / 60,
+        );
+      }
+      expect(leftArm.rotation.x).toBeCloseTo(rightArm.rotation.x, 4);
+      expect(leftArm.rotation.x).toBeGreaterThan(0.4);
+      assertAllTransformsFinite(gnome.rig.rootGroup);
+    } finally {
+      gnome.cleanup();
+    }
+
+    // 3. Badger: right-hand staff push + alternating left arm + finite upright lantern
+    const badger = createRigFixture('skier_badger');
+    try {
+      const leftArm = badger.rig.rootGroup.getObjectByName('SkierLeftArmGroup') as THREE.Group;
+      const rightArm = badger.rig.rootGroup.getObjectByName('SkierRightArmGroup') as THREE.Group;
+      const lantern = badger.rig.rootGroup.getObjectByName('SkierBadgerLanternGroup') as THREE.Group;
+      const upVec = new THREE.Vector3();
+      for (let i = 0; i < 30; i++) {
+        badger.rig.sync(
+          makeState('skier_badger', {
+            tickCount: i + 1,
+            speed: 7,
+            poling: true,
+            polingPhaseRad: Math.PI * 0.5,
+          }),
+          1,
+          1 / 60,
+        );
+      }
+      expect(rightArm.rotation.x).toBeGreaterThan(0.3);
+      expect(leftArm.rotation.x).toBeLessThan(-0.2);
+      badger.rig.rootGroup.updateMatrixWorld(true);
+      upVec.set(0, 1, 0).transformDirection(lantern.matrixWorld);
+      expect(upVec.y).toBeGreaterThan(0.35);
+      assertAllTransformsFinite(badger.rig.rootGroup);
+    } finally {
+      badger.cleanup();
+    }
+
+    // 4. Jackalope: alternating speed-skater arm pump
+    const jack = createRigFixture('skier_jackalope');
+    try {
+      const leftArm = jack.rig.rootGroup.getObjectByName('SkierLeftArmGroup') as THREE.Group;
+      const rightArm = jack.rig.rootGroup.getObjectByName('SkierRightArmGroup') as THREE.Group;
+      for (let i = 0; i < 30; i++) {
+        jack.rig.sync(
+          makeState('skier_jackalope', {
+            tickCount: i + 1,
+            speed: 10,
+            poling: true,
+            polingPhaseRad: Math.PI * 0.5,
+          }),
+          1,
+          1 / 60,
+        );
+      }
+      expect(leftArm.rotation.x).toBeGreaterThan(0.2);
+      expect(rightArm.rotation.x).toBeLessThan(-0.3);
+      assertAllTransformsFinite(jack.rig.rootGroup);
+    } finally {
+      jack.cleanup();
+    }
+
+    // 5. CarveSprayVfx emits pole-plant snow puffs on stroke boundary and zero when not poling
+    const vfxTracker = new GraphicsTracker();
+    const vfxGfx = new GraphicsUtils(vfxTracker);
+    const vfxScene = new THREE.Scene();
+    const spray = new CarveSprayVfx(vfxGfx, vfxScene);
+    try {
+      spray.update(
+        1 / 60,
+        createStubSkierPose({ speed: 8, grounded: true, poling: false, polingPhaseRad: 0 }),
+        'packed',
+        0,
+      );
+      spray.update(
+        1 / 60,
+        createStubSkierPose({ speed: 8, grounded: true, poling: false, polingPhaseRad: Math.PI * 2.5 }),
+        'packed',
+        0,
+      );
+      expect(spray.instancedMesh.count).toBe(0);
+
+      spray.update(
+        1 / 60,
+        createStubSkierPose({ speed: 8, grounded: true, poling: true, polingPhaseRad: 0.2 }),
+        'packed',
+        0,
+      );
+      expect(spray.instancedMesh.count).toBe(0);
+
+      spray.update(
+        1 / 60,
+        createStubSkierPose({
+          speed: 8,
+          grounded: true,
+          poling: true,
+          polingPhaseRad: Math.PI * 2.1,
+        }),
+        'packed',
+        0,
+      );
+      expect(spray.instancedMesh.count).toBeGreaterThanOrEqual(4);
+    } finally {
+      spray.dispose();
+      vfxTracker.disposeAll();
     }
   });
 });

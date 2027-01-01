@@ -64,6 +64,7 @@ export class CarveSprayVfx {
   private cushionTimeSec = 0;
   private wasGrounded = true;
   private hasPrevPose = false;
+  private prevPoleCycle = -1;
   private rngState = 0x9e3779b9;
 
   constructor(
@@ -408,6 +409,42 @@ export class CarveSprayVfx {
       this.boostEmitAccum = 0;
     }
 
+    // 2c. Pole-plant snow puffs on each poling stroke boundary
+    if (skierPose.poling && cw > 0.2 && !skierPose.walking && surfaceType !== 'rock' && safeDt > 0) {
+      const cycle = Math.floor((skierPose.polingPhaseRad + Math.PI * 0.25) / (Math.PI * 2));
+      if (this.prevPoleCycle >= 0 && cycle > this.prevPoleCycle) {
+        this.fillSurfaceStyle(surfaceType, dim);
+        const latOff = 0.42 * scale;
+        const backOff = 0.12 * scale;
+        for (let i = 0; i < 4; i++) {
+          const side = (i & 1) === 0 ? -1 : 1;
+          const jitterLat = this.nextRange(-0.08, 0.08) * scale;
+          const jitterBack = this.nextRange(-0.08, 0.12) * scale;
+          const outSpeed = this.nextRange(0.45, 1.15);
+          const loftSpeed = this.nextRange(0.5, 1.3);
+          this.spawnParticle(
+            skierPose.posX + rx * (side * latOff + jitterLat) - fwdX * (backOff + jitterBack),
+            skierPose.posY + 0.06 + ry * side * latOff + ny * 0.04,
+            skierPose.posZ + rz * (side * latOff + jitterLat) - fwdZ * (backOff + jitterBack),
+            skierPose.velX * 0.2 + rx * side * outSpeed - fwdX * this.nextRange(0.4, 1.0),
+            skierPose.velY * 0.1 + ry * side * outSpeed + ny * loftSpeed,
+            skierPose.velZ * 0.2 + rz * side * outSpeed - fwdZ * this.nextRange(0.4, 1.0),
+            this.nextRange(0.2, 0.32),
+            this.nextRange(0.14, 0.24),
+            1.0,
+            3.6,
+            0.55,
+            style.r,
+            style.g,
+            style.b,
+          );
+        }
+      }
+      this.prevPoleCycle = cycle;
+    } else if (!skierPose.poling || skierPose.walking) {
+      this.prevPoleCycle = -1;
+    }
+
     // 3. Integrate active particles & pack [0, activeCount) contiguously
     if (this.pool.activeCount === 0) {
       this.instancedMesh.count = 0;
@@ -527,6 +564,7 @@ export class CarveSprayVfx {
     this.cushionTimeSec = 0;
     this.wasGrounded = true;
     this.hasPrevPose = false;
+    this.prevPoleCycle = -1;
   }
 
   dispose(): void {

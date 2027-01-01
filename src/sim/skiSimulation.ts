@@ -1527,6 +1527,7 @@ export class SkiSimulation {
     curr.braking = false;
     curr.brakeAmount = 0;
     curr.walking = false;
+    curr.poling = false;
     this.contactSolver.syncWorld(
       curr.posX,
       curr.posY,
@@ -1959,6 +1960,8 @@ export class SkiSimulation {
     curr.tuckAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
+    curr.poling = false;
+    curr.polingPhaseRad = 0;
     copySkierPose(curr, this.state.prevSkier);
 
     this.contactSolver.syncWorld(

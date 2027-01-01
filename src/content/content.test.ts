@@ -482,6 +482,14 @@ describe('content registries & invariants', () => {
     expect(gnome.stats.maxSpeed).toBeLessThan(fox.stats.maxSpeed);
     expect(fox.stats.maxSpeed).toBeLessThan(jackalope.stats.maxSpeed);
 
+    for (const skier of allSkiers) {
+      expect(skier.stats.minSpeed).toBeGreaterThan(0);
+      expect(skier.stats.minSpeed).toBeLessThan(skier.stats.maxSpeed);
+    }
+    expect(badger.stats.minSpeed).toBeLessThan(gnome.stats.minSpeed);
+    expect(gnome.stats.minSpeed).toBeLessThan(fox.stats.minSpeed);
+    expect(fox.stats.minSpeed).toBeLessThan(jackalope.stats.minSpeed);
+
     expect(badger.handling.turnRate).toBeGreaterThan(gnome.handling.turnRate);
     expect(gnome.handling.turnRate).toBeGreaterThan(fox.handling.turnRate);
     expect(fox.handling.turnRate).toBeGreaterThan(jackalope.handling.turnRate);
@@ -764,6 +772,15 @@ describe('content registries & invariants', () => {
     expect(custom.skiFeel.landingPisteWipeoutMps).toBe(30);
     expect(custom.skiFeel.landingHardWipeoutMps).toBe(20);
     expect(resolveGameplayTuning({ skiFeel: { brakeDriftFactor: -0.4 } }).skiFeel.brakeDriftFactor).toBe(0);
+    expect(resolveGameplayTuning({ skiFeel: { poleMaxAccelMps2: -2 } }).skiFeel.poleMaxAccelMps2).toBe(
+      SKI_FEEL_TUNING.poleMaxAccelMps2,
+    );
+    expect(
+      resolveGameplayTuning({ skiFeel: { poleMaxAccelMps2: Number.NaN } }).skiFeel.poleMaxAccelMps2,
+    ).toBe(SKI_FEEL_TUNING.poleMaxAccelMps2);
+    expect(resolveGameplayTuning({ skiFeel: { poleMaxAccelMps2: 0 } }).skiFeel.poleMaxAccelMps2).toBe(
+      0,
+    );
   });
 
   it('defines 12 progressive campaign levels across 4 character bands and keeps Goal Stage separate from forkable stages', () => {

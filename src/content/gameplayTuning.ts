@@ -351,6 +351,8 @@ export interface SkiFeelTuning {
   readonly bankFlowAlignRatePerSec: number;
   /** Fractional yaw turn-rate bonus applied on banked groomed snow walls (`0` on flat snow). */
   readonly bankTurnRateBoost: number;
+  /** Maximum forward acceleration (m/s^2) a skier can apply with their poles when below minSpeed. */
+  readonly poleMaxAccelMps2: number;
 }
 
 export const SKI_FEEL_TUNING: SkiFeelTuning = {
@@ -373,6 +375,7 @@ export const SKI_FEEL_TUNING: SkiFeelTuning = {
   snowWallCarveFloor: 0.65,
   bankFlowAlignRatePerSec: 1.8,
   bankTurnRateBoost: 0.22,
+  poleMaxAccelMps2: 4.5,
 };
 
 /**
@@ -875,6 +878,10 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     1.0,
     SKI_FEEL_TUNING.bankTurnRateBoost,
   );
+  const poleMaxAccelMps2 = nonNegativeFiniteOr(
+    sf?.poleMaxAccelMps2,
+    SKI_FEEL_TUNING.poleMaxAccelMps2,
+  );
   const skiFeel: SkiFeelTuning = {
     gravityMps2: positiveFiniteOr(sf?.gravityMps2, SKI_FEEL_TUNING.gravityMps2),
     baseTurnRateRadPerSec: positiveFiniteOr(
@@ -904,6 +911,7 @@ export function resolveGameplayTuning(overrides?: PartialGameplayTuning): Gamepl
     snowWallCarveFloor,
     bankFlowAlignRatePerSec,
     bankTurnRateBoost,
+    poleMaxAccelMps2,
   };
 
   return {

@@ -501,7 +501,8 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     const runtime = resolveDefaultPhysicsRuntime()!;
     const skierDef = getSkierDef('skier_fox')!;
 
-    // 1. 20 deg uphill snow slope (rising along -Z): carving uphill & poling NEVER gain speed
+    // 1. 20 deg uphill snow slope (rising along -Z):
+    //    (a) With poleMaxAccelMps2 = 0, carving uphill strictly dissipates energy (zero uphill carve pumping)
     const upSlope = Math.tan(degToRad(20));
     const uphillHarness = createAnalyticHarness({
       heightAt: (_x, z) => -z * upSlope,
@@ -509,7 +510,7 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     });
     const pools = new EntityPools();
     const solverUp = new JoltContactSolver(runtime);
-    const physicsUp = new SkiPhysics();
+    const physicsUpNoPole = new SkiPhysics({ ...SKI_FEEL_TUNING, poleMaxAccelMps2: 0 });
     const poseUp = createMutableSkierPose();
     const surfUp = createSurfaceSample();
     const outcome = createPhysicsStepOutcome();
@@ -526,7 +527,6 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     };
 
     try {
-      // Point uphill with slow speed (where old poling assist pushed uphill!) + hard carve steer
       poseUp.posX = 0;
       poseUp.posY = 0;
       poseUp.posZ = 0;
@@ -541,15 +541,52 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       const startSpeed = Math.hypot(poseUp.velX, poseUp.velY, poseUp.velZ);
       let prevForwardSpeed = 4.0;
       for (let t = 0; t < 35; t++) {
-        physicsUp.stepSkiing(FIXED_DT, carveIntent, poseUp, ctxUp, outcome);
+        physicsUpNoPole.stepSkiing(FIXED_DT, carveIntent, poseUp, ctxUp, outcome);
         const speedNow = Math.hypot(poseUp.velX, poseUp.velY, poseUp.velZ);
         expect(speedNow).toBeLessThanOrEqual(startSpeed + 0.05);
-        // Velocity along uphill -Z strictly decreases under gravity + drag (zero uphill poling)
+        // Velocity along uphill -Z strictly decreases under gravity + drag (zero uphill carve pumping)
         const upComponent = -poseUp.velZ;
         expect(upComponent).toBeLessThanOrEqual(prevForwardSpeed + 0.05);
         prevForwardSpeed = upComponent;
       }
       expect(-poseUp.velZ).toBeLessThan(1.0);
+
+      // (b) With default poleMaxAccelMps2, straight uphill on 20 deg activates poling,
+      //     yet still slows monotonically to a stop and transitions into walking
+      const physicsUp = new SkiPhysics();
+      poseUp.posX = 0;
+      poseUp.posY = 0;
+      poseUp.posZ = 0;
+      poseUp.headingRad = 0;
+      poseUp.velX = 0;
+      poseUp.velY = 4.0 * Math.sin(degToRad(20));
+      poseUp.velZ = -4.0 * Math.cos(degToRad(20));
+      poseUp.grounded = true;
+      poseUp.walking = false;
+      poseUp.walkPhaseRad = 0;
+      poseUp.poling = false;
+      poseUp.polingPhaseRad = 0;
+      solverUp.reset();
+
+      const neutralIntent = createMutablePlayerIntent();
+      let sawPoling = false;
+      let enteredWalk = false;
+      let prevUpSpeed = 4.0;
+      for (let t = 0; t < 180; t++) {
+        physicsUp.stepSkiing(FIXED_DT, neutralIntent, poseUp, ctxUp, outcome);
+        if (poseUp.poling) sawPoling = true;
+        if (!poseUp.walking) {
+          const upComponent = -poseUp.velZ;
+          expect(upComponent).toBeLessThanOrEqual(prevUpSpeed + 0.05);
+          prevUpSpeed = upComponent;
+        } else {
+          enteredWalk = true;
+          expect(poseUp.poling).toBe(false);
+          break;
+        }
+      }
+      expect(sawPoling).toBe(true);
+      expect(enteredWalk).toBe(true);
     } finally {
       solverUp.dispose();
     }
@@ -1340,7 +1377,8 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       // Only at most the clean track-break sample pushed when walk starts
       expect(trackCountDuringWalkEnd - trackCountDuringWalkStart).toBeLessThanOrEqual(1);
 
-      // 2. Trigger anywhere: flat on-piste stall enters walking, and brake cancels walking
+      // 2. On 0 deg flat snow, a stopped skier poles toward minSpeed without entering walking;
+      //    on a steep 14 deg on-piste uphill, poling yields to gravity -> enters walking, and brake cancels walking
       onPisteMode = true;
       const flatHarness = createAnalyticHarness({
         heightAt: () => 0,
@@ -1362,26 +1400,65 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
       pose.grounded = true;
       pose.walking = false;
       pose.walkPhaseRad = 0;
+      pose.poling = false;
+      pose.polingPhaseRad = 0;
+      physics.reset();
+      solver.reset();
+
+      let sawFlatPoling = false;
+      for (let t = 0; t < 300; t++) {
+        physics.stepSkiing(FIXED_DT, intent, pose, flatCtx, outcome);
+        if (pose.poling) sawFlatPoling = true;
+        expect(pose.walking).toBe(false);
+      }
+      expect(sawFlatPoling).toBe(true);
+      expect(pose.speed).toBeGreaterThan(skierDef.stats.minSpeed - 1.5);
+
+      const steepUpTan = Math.tan(degToRad(14));
+      const steepUpHarness = createAnalyticHarness({
+        heightAt: (_x, z) => -z * steepUpTan,
+        surfaceTypeAt: () => 'packed',
+        onPisteAt: () => true,
+      });
+      const steepUpCtx: PhysicsStepContext = {
+        ...ctx,
+        surfaceQuery: steepUpHarness.surfaceQuery,
+        terrain: steepUpHarness.terrain,
+      };
+      pose.posX = 0;
+      pose.posY = 0;
+      pose.posZ = 0;
+      pose.velX = 0;
+      pose.velY = 0;
+      pose.velZ = 0;
+      pose.headingRad = 0;
+      pose.grounded = true;
+      pose.walking = false;
+      pose.walkPhaseRad = 0;
+      pose.poling = false;
+      pose.polingPhaseRad = 0;
       physics.reset();
       solver.reset();
 
       for (let t = 0; t < 30; t++) {
-        physics.stepSkiing(FIXED_DT, intent, pose, flatCtx, outcome);
+        physics.stepSkiing(FIXED_DT, intent, pose, steepUpCtx, outcome);
       }
       expect(pose.walking).toBe(true);
-      expect(pose.speed).toBeGreaterThan(2.5);
+      expect(pose.poling).toBe(false);
+      expect(pose.speed).toBeGreaterThan(1.8);
 
       // Brake stops walking and brings skier to a halt -> releasing brake re-enters walking
       const brakeIntent = createMutablePlayerIntent();
       brakeIntent.brake = true;
       for (let t = 0; t < 15; t++) {
-        physics.stepSkiing(FIXED_DT, brakeIntent, pose, flatCtx, outcome);
+        physics.stepSkiing(FIXED_DT, brakeIntent, pose, steepUpCtx, outcome);
       }
       expect(pose.walking).toBe(false);
+      expect(pose.poling).toBe(false);
       expect(pose.speed).toBeLessThan(0.5);
 
       for (let t = 0; t < 30; t++) {
-        physics.stepSkiing(FIXED_DT, intent, pose, flatCtx, outcome);
+        physics.stepSkiing(FIXED_DT, intent, pose, steepUpCtx, outcome);
       }
       expect(pose.walking).toBe(true);
     } finally {
@@ -1441,7 +1518,8 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     const steepRock = testRockSlope(45);
     expect(steepRock.walking).toBe(false);
 
-    // 4. Gliding onto flat on-piste snow ('packed' and 'ice') from positive speed decelerates cleanly into walk
+    // 4. Flat on-piste snow ('packed' and 'ice') poles up toward minSpeed instead of walking;
+    //    steep 14 deg uphill on 'packed' and 'ice' slows down despite poling and enters walking
     for (const flatSurface of ['packed', 'ice'] as const) {
       const flatIceHarness = createAnalyticHarness({
         heightAt: () => 0,
@@ -1476,12 +1554,70 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
         fPose.grounded = true;
         fPose.walking = false;
         fPose.walkPhaseRad = 0;
-        for (let t = 0; t < 300 && !fPose.walking; t++) {
+        fPose.poling = false;
+        fPose.polingPhaseRad = 0;
+        let sawPoling = false;
+        for (let t = 0; t < 300; t++) {
           fPhysics.stepSkiing(FIXED_DT, intent, fPose, fCtx, fOut);
+          if (fPose.poling) sawPoling = true;
+          expect(fPose.walking, `flat ${flatSurface} poles instead of walking`).toBe(false);
         }
-        expect(fPose.walking, `flat ${flatSurface} transitions from glide into walking`).toBe(true);
+        expect(sawPoling, `flat ${flatSurface} activates poling`).toBe(true);
+        expect(fPose.speed, `flat ${flatSurface} accelerates with poles`).toBeGreaterThan(
+          skierDef.stats.minSpeed - 1.5,
+        );
       } finally {
         fSolver.dispose();
+      }
+
+      const upTan14 = Math.tan(degToRad(14));
+      const upHarness14 = createAnalyticHarness({
+        heightAt: (_x, z) => -z * upTan14,
+        surfaceTypeAt: () => flatSurface,
+        onPisteAt: () => true,
+      });
+      const uSolver = new JoltContactSolver(runtime);
+      const uPhysics = new SkiPhysics();
+      const uPose = createMutableSkierPose();
+      const uSurf = createSurfaceSample();
+      const uOut = createPhysicsStepOutcome();
+      const uPools = new EntityPools();
+      const uCtx: PhysicsStepContext = {
+        skierDef,
+        surfaceQuery: upHarness14.surfaceQuery,
+        terrain: upHarness14.terrain,
+        pools: uPools,
+        contactSolver: uSolver,
+        surface: uSurf,
+        ramps: uPools.ramps,
+        skiTracks: uPools.skiTracks,
+        invulnerable: false,
+      };
+      try {
+        uPose.posX = 0;
+        uPose.posY = 0;
+        uPose.posZ = 0;
+        uPose.velX = 0;
+        uPose.velY = 3.0 * Math.sin(degToRad(14));
+        uPose.velZ = -3.0 * Math.cos(degToRad(14));
+        uPose.headingRad = 0;
+        uPose.grounded = true;
+        uPose.walking = false;
+        uPose.walkPhaseRad = 0;
+        uPose.poling = false;
+        uPose.polingPhaseRad = 0;
+        let sawUphillPoling = false;
+        for (let t = 0; t < 240 && !uPose.walking; t++) {
+          uPhysics.stepSkiing(FIXED_DT, intent, uPose, uCtx, uOut);
+          if (uPose.poling) sawUphillPoling = true;
+        }
+        expect(sawUphillPoling, `14 deg uphill ${flatSurface} attempts poling`).toBe(true);
+        expect(uPose.walking, `14 deg uphill ${flatSurface} transitions from glide into walking`).toBe(
+          true,
+        );
+        expect(uPose.poling, `14 deg uphill ${flatSurface} stops poling once walking`).toBe(false);
+      } finally {
+        uSolver.dispose();
       }
     }
   });
@@ -2532,5 +2668,308 @@ describe('Jolt Physics WASM (M3) — Zero-Leak, 3D Dynamics, Ramps, Crests & Sol
     } finally {
       solver.dispose();
     }
+  });
+
+  it('enforces per-character minSpeed with force-limited poling, halfpipe-turnout momentum, uphill stall-to-walk, and safety guards', () => {
+    const runtime = resolveDefaultPhysicsRuntime()!;
+    const intent = createMutablePlayerIntent();
+
+    // 1. Flat packed snow equilibrium across all 4 selectable characters (Badger < Gnome < Fox < Jackalope)
+    const flatPacked = createAnalyticHarness({
+      heightAt: () => 0,
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    const endSpeeds: number[] = [];
+    for (const skierId of ['skier_badger', 'skier_gnome', 'skier_fox', 'skier_jackalope'] as const) {
+      const def = getSkierDef(skierId)!;
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime, {
+        skierRadius: def.stats.collisionRadius,
+        skierHeight: def.stats.skierHeight,
+      });
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const surf = createSurfaceSample();
+      const outcome = createPhysicsStepOutcome();
+      const ctx: PhysicsStepContext = {
+        skierDef: def,
+        surfaceQuery: flatPacked.surfaceQuery,
+        terrain: flatPacked.terrain,
+        pools,
+        contactSolver: solver,
+        surface: surf,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+      try {
+        pose.posX = 0;
+        pose.posY = 0;
+        pose.posZ = 0;
+        pose.velX = 0;
+        pose.velY = 0;
+        pose.velZ = -4.0;
+        pose.headingRad = 0;
+        pose.grounded = true;
+        let sawPoling = false;
+        let maxPhase = 0;
+        for (let t = 0; t < 420; t++) {
+          physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+          if (pose.poling) sawPoling = true;
+          if (pose.polingPhaseRad > maxPhase) maxPhase = pose.polingPhaseRad;
+          expect(pose.walking).toBe(false);
+          expect(pose.speed).toBeLessThanOrEqual(def.stats.minSpeed + 0.05);
+        }
+        expect(sawPoling, `${skierId} activates poling below minSpeed`).toBe(true);
+        expect(maxPhase, `${skierId} advances polingPhaseRad`).toBeGreaterThan(Math.PI * 2);
+        expect(pose.speed, `${skierId} reaches near minSpeed on flat packed snow`).toBeGreaterThan(
+          def.stats.minSpeed - 1.5,
+        );
+        endSpeeds.push(pose.speed);
+      } finally {
+        solver.dispose();
+      }
+    }
+    expect(endSpeeds[0]!).toBeLessThan(endSpeeds[1]!);
+    expect(endSpeeds[1]!).toBeLessThan(endSpeeds[2]!);
+    expect(endSpeeds[2]!).toBeLessThan(endSpeeds[3]!);
+
+    // 2. Badger on a gentle 2 deg downhill powder turnout with moderate carving stays >= 9.5 m/s
+    const badgerDef = getSkierDef('skier_badger')!;
+    const downTan2 = Math.tan(degToRad(2));
+    const powderTurnout = createAnalyticHarness({
+      heightAt: (_x, z) => z * downTan2,
+      surfaceTypeAt: () => 'powder',
+      onPisteAt: () => true,
+    });
+    {
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime, {
+        skierRadius: badgerDef.stats.collisionRadius,
+        skierHeight: badgerDef.stats.skierHeight,
+      });
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const surf = createSurfaceSample();
+      const outcome = createPhysicsStepOutcome();
+      const ctx: PhysicsStepContext = {
+        skierDef: badgerDef,
+        surfaceQuery: powderTurnout.surfaceQuery,
+        terrain: powderTurnout.terrain,
+        pools,
+        contactSolver: solver,
+        surface: surf,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+      try {
+        pose.posX = 0;
+        pose.posY = 0;
+        pose.posZ = 0;
+        pose.velX = 0;
+        pose.velY = -7.0 * Math.sin(degToRad(2));
+        pose.velZ = -7.0 * Math.cos(degToRad(2));
+        pose.headingRad = 0;
+        pose.grounded = true;
+        const carveIntent = createMutablePlayerIntent();
+        let sawPoling = false;
+        let minPostWarmupSpeed = Infinity;
+        for (let t = 0; t < 240; t++) {
+          carveIntent.steer = Math.sin(t * 0.08) * 0.35;
+          physics.stepSkiing(FIXED_DT, carveIntent, pose, ctx, outcome);
+          if (pose.poling) sawPoling = true;
+          expect(pose.walking).toBe(false);
+          if (t >= 120 && pose.speed < minPostWarmupSpeed) {
+            minPostWarmupSpeed = pose.speed;
+          }
+        }
+        expect(sawPoling).toBe(true);
+        expect(minPostWarmupSpeed).toBeGreaterThanOrEqual(9.5);
+      } finally {
+        solver.dispose();
+      }
+    }
+
+    // 3. Pole force cap: gentle 2 deg uphill sustains forward poling;
+    //    steep 14 deg uphill stalls into walking, then exits walking onto a flat/downhill crest
+    const upTan2 = Math.tan(degToRad(2));
+    const gentleUp = createAnalyticHarness({
+      heightAt: (_x, z) => -z * upTan2,
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    {
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime);
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const surf = createSurfaceSample();
+      const outcome = createPhysicsStepOutcome();
+      const ctx: PhysicsStepContext = {
+        skierDef: badgerDef,
+        surfaceQuery: gentleUp.surfaceQuery,
+        terrain: gentleUp.terrain,
+        pools,
+        contactSolver: solver,
+        surface: surf,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+      try {
+        pose.posX = 0;
+        pose.posY = 0;
+        pose.posZ = 0;
+        pose.velX = 0;
+        pose.velY = 3.0 * Math.sin(degToRad(2));
+        pose.velZ = -3.0 * Math.cos(degToRad(2));
+        pose.headingRad = 0;
+        pose.grounded = true;
+        for (let t = 0; t < 180; t++) {
+          physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+          expect(pose.walking).toBe(false);
+        }
+        expect(pose.poling).toBe(true);
+        expect(pose.speed).toBeGreaterThan(7.5);
+      } finally {
+        solver.dispose();
+      }
+    }
+
+    const upTan14 = Math.tan(degToRad(14));
+    const downTan10 = Math.tan(degToRad(10));
+    const ridge14 = createAnalyticHarness({
+      heightAt: (_x, z) => (z >= -8 ? -z * upTan14 : 8 * upTan14 + (z + 8) * downTan10),
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    {
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime);
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const surf = createSurfaceSample();
+      const outcome = createPhysicsStepOutcome();
+      const ctx: PhysicsStepContext = {
+        skierDef: badgerDef,
+        surfaceQuery: ridge14.surfaceQuery,
+        terrain: ridge14.terrain,
+        pools,
+        contactSolver: solver,
+        surface: surf,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+      };
+      try {
+        pose.posX = 0;
+        pose.posY = 0;
+        pose.posZ = 0;
+        pose.velX = 0;
+        pose.velY = 3.5 * Math.sin(degToRad(14));
+        pose.velZ = -3.5 * Math.cos(degToRad(14));
+        pose.headingRad = 0;
+        pose.grounded = true;
+        let sawPoling = false;
+        let enteredWalk = false;
+        let exitedWalkAfterCrest = false;
+        for (let t = 0; t < 480; t++) {
+          physics.stepSkiing(FIXED_DT, intent, pose, ctx, outcome);
+          if (pose.poling) sawPoling = true;
+          if (pose.walking && !enteredWalk) enteredWalk = true;
+          if (enteredWalk && !pose.walking && pose.posZ < -8.0) {
+            exitedWalkAfterCrest = true;
+            break;
+          }
+        }
+        expect(sawPoling).toBe(true);
+        expect(enteredWalk).toBe(true);
+        expect(exitedWalkAfterCrest).toBe(true);
+      } finally {
+        solver.dispose();
+      }
+    }
+
+    // 4. Safety guards: braking, rock, steep 60 deg snow wall, and Goal Stage suppress poling
+    const wallSlope60 = Math.tan(degToRad(60));
+    const wall60Harness = createAnalyticHarness({
+      heightAt: (x, _z) => (x <= 0 ? 0 : x * wallSlope60),
+      surfaceTypeAt: () => 'packed',
+      onPisteAt: () => true,
+    });
+    const rockFlatHarness = createAnalyticHarness({
+      heightAt: () => 0,
+      surfaceTypeAt: () => 'rock',
+      onPisteAt: () => false,
+    });
+    const checkGuard = (
+      harness: ReturnType<typeof createAnalyticHarness>,
+      setup: (pose: ReturnType<typeof createMutableSkierPose>, guardIntent: ReturnType<typeof createMutablePlayerIntent>) => void,
+      inGoalStage = false,
+    ): boolean => {
+      const pools = new EntityPools();
+      const solver = new JoltContactSolver(runtime);
+      const physics = new SkiPhysics();
+      const pose = createMutableSkierPose();
+      const surf = createSurfaceSample();
+      const outcome = createPhysicsStepOutcome();
+      const guardIntent = createMutablePlayerIntent();
+      setup(pose, guardIntent);
+      const ctx: PhysicsStepContext = {
+        skierDef: badgerDef,
+        surfaceQuery: harness.surfaceQuery,
+        terrain: harness.terrain,
+        pools,
+        contactSolver: solver,
+        surface: surf,
+        ramps: pools.ramps,
+        skiTracks: pools.skiTracks,
+        invulnerable: false,
+        inGoalStage,
+      };
+      try {
+        let everPoled = false;
+        for (let t = 0; t < 20; t++) {
+          physics.stepSkiing(FIXED_DT, guardIntent, pose, ctx, outcome);
+          if (pose.poling) everPoled = true;
+        }
+        return everPoled;
+      } finally {
+        solver.dispose();
+      }
+    };
+
+    expect(
+      checkGuard(flatPacked, (p, gi) => {
+        p.velZ = -4.0;
+        gi.brake = true;
+        gi.brakeAmount = 1.0;
+      }),
+    ).toBe(false);
+    expect(
+      checkGuard(rockFlatHarness, (p) => {
+        p.velZ = -4.0;
+      }),
+    ).toBe(false);
+    expect(
+      checkGuard(wall60Harness, (p) => {
+        p.posX = 3.0;
+        p.posY = 3.0 * wallSlope60;
+        p.velX = 0;
+        p.velY = 0;
+        p.velZ = -12.0;
+      }),
+    ).toBe(false);
+    expect(
+      checkGuard(
+        flatPacked,
+        (p) => {
+          p.velZ = -4.0;
+        },
+        true,
+      ),
+    ).toBe(false);
   });
 });

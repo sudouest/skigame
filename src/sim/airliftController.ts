@@ -510,6 +510,7 @@ export class AirliftController {
     curr.grounded = false;
     curr.contactWeight = 0;
     curr.walking = false;
+    curr.poling = false;
     curr.braking = false;
     curr.brakeAmount = 0;
     curr.tuckAmount = 0;
@@ -735,6 +736,7 @@ export class AirliftController {
     curr.grounded = false;
     curr.contactWeight = 0;
     curr.walking = false;
+    curr.poling = false;
     curr.braking = false;
     curr.brakeAmount = 0;
     curr.tuckAmount = 0;
@@ -789,6 +791,8 @@ export class AirliftController {
     curr.tuckAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
+    curr.poling = false;
+    curr.polingPhaseRad = 0;
 
     this.physics.reset();
     this.contactSolver.syncWorld(
@@ -1199,6 +1203,8 @@ export class AirliftController {
     curr.tuckAmount = 0;
     curr.walking = false;
     curr.walkPhaseRad = 0;
+    curr.poling = false;
+    curr.polingPhaseRad = 0;
     this.physics.reset();
     this.contactSolver.syncWorld(
       curr.posX,

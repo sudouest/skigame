@@ -375,7 +375,7 @@ function buildParityDigests(): Record<string, string> {
   return digests;
 }
 
-// Baseline reflects cubic Hermite C1 lutPosY, uniform 0.5m snow physics, and Float64 toroidal height cache.
+// Baseline reflects cubic Hermite C1 lutPosY, uniform 0.5m snow physics, Float64 toroidal height cache, and per-character minSpeed pole propulsion.
 const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
   campaign_l12_after_endless_exit: '6b9a7609ac35b7c9',
   campaign_l12_goal_stage: '7080d3f439befef6',
@@ -387,9 +387,9 @@ const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
   endless_10_forks: 'c2becc2abcab0e34',
   fork_mode_lock: 'a551031e3e798323',
   fork_mode_tour: '0999d169b7308b49',
-  sim_cp_campaign: '2274a71399f12c09',
-  sim_cp_endless: '5aeb12f493eb5d33',
-  sim_cp_sunset: '54123f1768511c02',
+  sim_cp_campaign: '1d74642295b16464',
+  sim_cp_endless: '66a1574a075008d7',
+  sim_cp_sunset: 'b92f998d8dac1f71',
 };
 
 describe('TrailWindow & RunModePolicy bit-identity parity', () => {

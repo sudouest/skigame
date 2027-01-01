@@ -145,6 +145,7 @@ export class SkierRig {
   private currentVisualScale = 1.0;
   private skiBankRad = 0;
   private walkBlend = 0;
+  private poleBlend = 0;
   private groundConformBlend = 1;
   private wasWipeout = false;
   private wasAirlift = false;
@@ -320,6 +321,7 @@ export class SkierRig {
     this.lastTickCount = -1;
     this.skiBankRad = 0;
     this.walkBlend = 0;
+    this.poleBlend = 0;
     this.groundConformBlend = 1;
     this.lastPreCrashVel.set(0, 0, -10);
     this.windPhaseRad = 0;
@@ -644,6 +646,7 @@ export class SkierRig {
       const progress = clamp(1 - simState.wipeoutTimerSec / duration, 0, 1);
       this.skiBankRad = 0;
       this.walkBlend = 0;
+      this.poleBlend = 0;
       this.groundConformBlend = 1;
 
       const out = this.ragdoll.step(safeDt, simState, s, posX, posY, posZ, headingRad, progress);
@@ -694,6 +697,8 @@ export class SkierRig {
         0,
         0,
         0,
+        0,
+        0,
         t,
       );
       this.decayTransientTimers(safeDt);
@@ -714,6 +719,7 @@ export class SkierRig {
       this.standUpDurationSec = STAND_UP_DURATION_SEC;
       this.skiBankRad = 0;
       this.walkBlend = 0;
+      this.poleBlend = 0;
       this.groundConformBlend = 0;
 
       const sway = Math.sin(simState.elapsedSec * 4.5) * 0.12;
@@ -766,6 +772,8 @@ export class SkierRig {
         0,
         0,
         0,
+        0,
+        0,
         t,
       );
       this.decayTransientTimers(safeDt);
@@ -787,6 +795,7 @@ export class SkierRig {
       this.standUpDurationSec = STAND_UP_DURATION_SEC;
       this.skiBankRad = 0;
       this.walkBlend = 0;
+      this.poleBlend = 0;
       this.groundConformBlend = 0;
 
       const angelP = clamp(simState.campaign.transition.angelProgress, 0, 1);
@@ -839,6 +848,8 @@ export class SkierRig {
         0,
         0,
         false,
+        0,
+        0,
         0,
         0,
         0,
@@ -905,11 +916,15 @@ export class SkierRig {
     const conformTarget = Math.max(grounded ? 1 : 0, contactWeight);
     const speedNorm = clamp(speed / 35, 0, 1);
     const targetWalk = curr.walking && grounded ? 1 : 0;
+    const targetPole = curr.poling && !curr.walking && grounded ? 1 : 0;
     if (simState.tickCount === 0) {
       this.walkBlend = targetWalk;
+      this.poleBlend = targetPole;
       this.groundConformBlend = conformTarget;
     } else if (safeDt > 0) {
       this.walkBlend = lerp(this.walkBlend, targetWalk, 1 - Math.exp(-12 * safeDt));
+      const poleRate = targetPole > this.poleBlend ? 14 : 9;
+      this.poleBlend = lerp(this.poleBlend, targetPole, 1 - Math.exp(-poleRate * safeDt));
       const conformRate = conformTarget >= this.groundConformBlend ? 28 : 10;
       this.groundConformBlend = lerp(
         this.groundConformBlend,
@@ -924,6 +939,11 @@ export class SkierRig {
     const leftLift = Math.max(0, legCos);
     const rightLift = Math.max(0, -legCos);
     const wb = this.walkBlend;
+    const pb = this.poleBlend * (1 - wb) * (1 - clamp(brakeAmount * 2, 0, 1));
+    const polePhase = lerp(prev.polingPhaseRad, curr.polingPhaseRad, t);
+    const poleSin = Math.sin(polePhase);
+    const poleStroke = poleSin + 0.18 * Math.sin(2 * polePhase);
+    const polePush01 = clamp(0.5 - 0.5 * poleSin, 0, 1);
 
     // Align fallback cross-slope terrain bank
     let targetBankRad = 0;
@@ -1133,11 +1153,16 @@ export class SkierRig {
     const walkTorsoY = 0.44 + Math.abs(legSin) * 0.045;
     const walkLeanX = -0.06 - uphillRatio * 0.16;
     const upperY =
-      lerp(skiCrouchY, walkTorsoY, wb) - squashActive * 0.22 * (1 - wb) + 0.05 * cheerEnv;
+      lerp(skiCrouchY, walkTorsoY, wb) -
+      squashActive * 0.22 * (1 - wb) +
+      pb * lerp(0.02, -0.055, polePush01) +
+      0.05 * cheerEnv;
 
     this.upperBodyGroup.position.set(0, upperY, 0);
     this.upperBodyGroup.rotation.set(
-      lerp(skiLeanX, walkLeanX, wb) - squashActive * 0.2 * (1 - wb),
+      lerp(skiLeanX, walkLeanX, wb) -
+        squashActive * 0.2 * (1 - wb) +
+        pb * lerp(0.06, -0.24, polePush01),
       carveAngleRad * 0.24 * (1 - wb),
       wb * legSin * 0.065 + this.stumbleSide * 0.16 * stumbleEnv,
       'YXZ',
@@ -1145,7 +1170,11 @@ export class SkierRig {
 
     this.headGroup.position.set(0, 0.72, 0);
     this.headGroup.rotation.set(
-      clamp(-pitchRad * 0.3 + tuckAmount * 0.24, -0.25, 0.35),
+      clamp(
+        -pitchRad * 0.3 + tuckAmount * 0.24 + pb * lerp(-0.04, 0.14, polePush01),
+        -0.25,
+        0.35,
+      ),
       -carveAngleRad * 0.35,
       carveAngleRad * 0.15,
       'YXZ',
@@ -1219,6 +1248,29 @@ export class SkierRig {
       }
     }
 
+    if (pb > 1e-4) {
+      const poleOutZ = lerp(0.24, 0.14, polePush01);
+      const zBlend = pb * 0.65;
+      if (this.activeVariant === 'badger' || this.activeVariant === 'clockwork') {
+        const rightStaffX = lerp(-0.48, 0.56, clamp(0.5 + 0.45 * poleStroke, 0, 1));
+        const leftPumpX = lerp(-0.42, 0.48, clamp(0.5 - 0.45 * poleStroke, 0, 1));
+        leftSkiArmX = lerp(leftSkiArmX, leftPumpX, pb);
+        rightSkiArmX = lerp(rightSkiArmX, rightStaffX, pb);
+      } else if (this.activeVariant === 'jackalope') {
+        const leftPumpX = lerp(-0.62, 0.46, clamp(0.5 + 0.45 * poleStroke, 0, 1));
+        const rightPumpX = lerp(-0.62, 0.46, clamp(0.5 - 0.45 * poleStroke, 0, 1));
+        leftSkiArmX = lerp(leftSkiArmX, leftPumpX, pb);
+        rightSkiArmX = lerp(rightSkiArmX, rightPumpX, pb);
+      } else {
+        // Fox, Gnome, Nutcracker: synchronized double-poling
+        const poleArmX = lerp(-0.58, 0.72, clamp(0.5 + 0.45 * poleStroke, 0, 1));
+        leftSkiArmX = lerp(leftSkiArmX, poleArmX, pb);
+        rightSkiArmX = lerp(rightSkiArmX, poleArmX, pb);
+      }
+      leftSkiArmZ = lerp(leftSkiArmZ, -poleOutZ, zBlend);
+      rightSkiArmZ = lerp(rightSkiArmZ, poleOutZ, zBlend);
+    }
+
     let leftArmX = lerp(leftSkiArmX, -legSin * 0.45 + 0.15, wb);
     let rightArmX = lerp(rightSkiArmX, legSin * 0.45 + 0.15, wb);
     let leftArmZ = lerp(leftSkiArmZ, -0.18, wb) - 0.45 * stumbleEnv;
@@ -1290,6 +1342,8 @@ export class SkierRig {
       grounded,
       wb,
       legSin,
+      pb,
+      poleSin,
       stumbleEnv,
       t,
     );
@@ -1371,6 +1425,8 @@ export class SkierRig {
     grounded: boolean,
     wb: number,
     legSin: number,
+    pb: number,
+    poleSin: number,
     stumbleEnv: number,
     alpha: number,
   ): void {
@@ -1462,14 +1518,17 @@ export class SkierRig {
     const tailPitchTarget = isSkiing
       ? !grounded
         ? clamp(0.42 + simState.currSkier.velY * 0.045, 0.08, 0.68)
-        : torsoCompRx - clamp(this.landingSquash, 0, 1) * 0.65 + stumbleEnv * 0.38
+        : torsoCompRx -
+          clamp(this.landingSquash, 0, 1) * 0.65 -
+          poleSin * 0.10 * pb +
+          stumbleEnv * 0.38
       : isWipeout
         ? 0.2 * Math.sin(this.windPhaseRad * 1.1)
         : 0.14;
     const earFoldTarget = isSkiing
       ? !grounded
         ? -0.34
-        : lerp(-0.24, 0.56, clamp(speedNorm * 0.9 + tuckAmount * 0.45, 0, 1))
+        : lerp(-0.24, 0.56, clamp(speedNorm * 0.9 + tuckAmount * 0.45, 0, 1)) - 0.08 * pb
       : isAirlift
         ? -0.22
         : isWipeout
@@ -1479,6 +1538,7 @@ export class SkierRig {
       ? -(speedNorm * 0.58 + blizzard * 0.22) +
         brakeAmount * 0.62 +
         legSin * 0.25 * wb +
+        poleSin * 0.24 * pb +
         (!grounded ? -0.22 : 0)
       : isAirlift
         ? -0.18 + Math.sin(elapsed * 4.5) * 0.16
@@ -1493,7 +1553,12 @@ export class SkierRig {
           ? Math.cos(this.windPhaseRad * 2.2) * 0.55
           : Math.sin(elapsed * 2.8) * 0.09;
     const hatMidPitchTarget = isSkiing
-      ? 0.24 + speedNorm * 0.68 + blizzard * 0.28 - brakeAmount * 0.95 + (!grounded ? 0.22 : 0)
+      ? 0.24 +
+        speedNorm * 0.68 +
+        blizzard * 0.28 -
+        brakeAmount * 0.95 +
+        poleSin * 0.22 * pb +
+        (!grounded ? 0.22 : 0)
       : isAirlift
         ? -0.28
         : isWipeout
@@ -1660,10 +1725,13 @@ export class SkierRig {
       let armCompBlend = 0;
       if (isAirlift) {
         armCompBlend = 1;
-      } else if (isSkiing && this.cheerTimerSec > 0) {
-        const cheerU = clamp(1 - this.cheerTimerSec / DELIVERY_CHEER_DURATION_SEC, 0, 1);
-        const cheerEnv = Math.sin(cheerU * Math.PI);
-        armCompBlend = smoothstep(0, 0.25, cheerEnv);
+      } else if (isSkiing) {
+        if (this.cheerTimerSec > 0) {
+          const cheerU = clamp(1 - this.cheerTimerSec / DELIVERY_CHEER_DURATION_SEC, 0, 1);
+          const cheerEnv = Math.sin(cheerU * Math.PI);
+          armCompBlend = smoothstep(0, 0.25, cheerEnv);
+        }
+        armCompBlend = Math.max(armCompBlend, pb * 0.55);
       }
       if (armCompBlend > 1e-4) {
         _targetEuler.set(this.lanternPitch, 0, this.lanternRoll, 'YXZ');

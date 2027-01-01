@@ -663,6 +663,7 @@ export interface SkierDef {
   readonly tagline: string;
   readonly visual: VisualSpec;
   readonly stats: {
+    readonly minSpeed: number;
     readonly maxSpeed: number;
     readonly presentCapacity: number;
     readonly wipeoutRecoverySec: number;

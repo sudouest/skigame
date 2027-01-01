@@ -406,6 +406,8 @@ function applySkierPlacementAndReset(
   curr.tuckAmount = 0;
   curr.walking = false;
   curr.walkPhaseRad = 0;
+  curr.poling = false;
+  curr.polingPhaseRad = 0;
 
   state.skierState = 'skiing';
   state.wipeoutTimerSec = 0;

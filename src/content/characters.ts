@@ -17,6 +17,7 @@ export const SKIER_FOX: SkierDef = {
     outline: true,
   },
   stats: {
+    minSpeed: 14.5,
     maxSpeed: 34.5,
     presentCapacity: 12,
     wipeoutRecoverySec: 1.15,
@@ -50,6 +51,7 @@ export const SKIER_BADGER: SkierDef = {
     outline: true,
   },
   stats: {
+    minSpeed: 11.0,
     maxSpeed: 25.5,
     presentCapacity: 16,
     wipeoutRecoverySec: 0.85,
@@ -87,6 +89,7 @@ export const SKIER_JACKALOPE: SkierDef = {
     outline: true,
   },
   stats: {
+    minSpeed: 17.0,
     maxSpeed: 42.5,
     presentCapacity: 10,
     wipeoutRecoverySec: 1.25,
@@ -127,6 +130,7 @@ export const SKIER_GNOME: SkierDef = {
     outline: true,
   },
   stats: {
+    minSpeed: 13.0,
     maxSpeed: 30.5,
     presentCapacity: 14,
     wipeoutRecoverySec: 1.10,
@@ -164,6 +168,7 @@ export const SKIER_NUTCRACKER: SkierDef = {
     outline: true,
   },
   stats: {
+    minSpeed: 16.5,
     maxSpeed: 41.5,
     presentCapacity: 11,
     wipeoutRecoverySec: 1.1,
@@ -201,6 +206,7 @@ export const SKIER_CLOCKWORK: SkierDef = {
     outline: true,
   },
   stats: {
+    minSpeed: 16.0,
     maxSpeed: 40,
     presentCapacity: 13,
     wipeoutRecoverySec: 1.05,
