@@ -1492,6 +1492,22 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     ],
   },
   {
+    id: 'ui-pushoff-campaign-start',
+    group: 'ui',
+    title: 'Campaign Start Push-Off Prompt',
+    description:
+      'Stationary Chapter 1 launch screen showing the two-line push-off card ("Reach the village before night falls" with sun emblem + "Space to push off") across desktop, portrait, and compact-portrait viewports.',
+    viewports: ['desktop', 'portrait', 'compact-portrait'],
+    seed: 1337,
+    gameMode: 'campaign',
+    campaignLevel: 1,
+    skierId: 'skier_badger',
+    overlayMode: 'playing',
+    clockElapsedRatio: 0.0,
+    hideHud: false,
+    uiAdvanceSec: 0.35,
+  },
+  {
     id: 'ui-pause-bookmark',
     group: 'ui',
     title: 'Frosted Pause Bookmark',

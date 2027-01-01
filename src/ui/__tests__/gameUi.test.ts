@@ -1588,8 +1588,14 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       0.016,
     );
     const pushPrompt = mountEl.findByClass('sg-pushoff-prompt')[0]!;
+    const pushGoal = pushPrompt.findByClass('sg-pushoff-goal')[0]!;
+    const pushGoalText = pushPrompt.findByClass('sg-pushoff-goal-text')[0]!;
+    const pushAction = pushPrompt.findByClass('sg-pushoff-action')[0]!;
     expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
-    expect(pushPrompt.textContent).toBe('Space to push off');
+    expect(pushPrompt.dataset.hasGoal).toBe('true');
+    expect(pushGoal.classList.contains('sg-hidden')).toBe(false);
+    expect(pushGoalText.textContent).toBe('Reach the village before night falls');
+    expect(pushAction.textContent).toBe('Space to push off');
     expect(mountEl.findByClass('sg-hint-pill')[0]!.classList.contains('sg-hidden')).toBe(true);
     ui.update(
       {
@@ -1607,7 +1613,67 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
       },
       0.016,
     );
-    expect(pushPrompt.textContent).toBe('Swipe forward to push off');
+    expect(pushAction.textContent).toBe('Swipe forward to push off');
+    expect(pushPrompt.dataset.hasGoal).toBe('true');
+
+    // Active transition card suppresses goal line so it never crowds the transition card
+    const campaignStartState = sim.getState();
+    ui.update(
+      {
+        simState: {
+          ...campaignStartState,
+          campaign: {
+            ...campaignStartState.campaign,
+            transition: {
+              ...campaignStartState.campaign.transition,
+              active: true,
+              phase: 'awaiting_push_off',
+              kind: 'continue',
+              theme: 'dawn_banner',
+              stage: 'banner',
+            },
+          },
+        },
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        lastInputSource: 'keyboard',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
+    expect(pushPrompt.dataset.hasGoal).toBe('false');
+    expect(pushGoal.classList.contains('sg-hidden')).toBe(true);
+    expect(pushAction.textContent).toBe('Space to push off');
+
+    // Endless Slopes launch omits goal line (no village finish or sunset timer)
+    sim.startEndlessMode(42);
+    ui.update(
+      {
+        simState: sim.getState(),
+        profiler,
+        renderStats,
+        leakStatus,
+        hasSteered: false,
+        debugDrawEnabled: false,
+        telemetryVisible: false,
+        tiltEnabled: false,
+        tiltStatus: 'unsupported',
+        lastInputSource: 'keyboard',
+        overlayMode: 'playing',
+      },
+      0.016,
+    );
+    expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
+    expect(pushPrompt.dataset.hasGoal).toBe('false');
+    expect(pushGoal.classList.contains('sg-hidden')).toBe(true);
+    expect(pushAction.textContent).toBe('Space to push off');
 
     // Seamless L12 Center Goal Gate commits Endless Slopes immediately, hides Goal Stage panel & shows dawn_banner ribbon
     sim.startCampaignLevel(12, 'qa');
@@ -1634,6 +1700,8 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     );
     expect(goalPanel.classList.contains('sg-hidden')).toBe(false);
     expect(pushPrompt.classList.contains('sg-hidden')).toBe(false);
+    expect(pushPrompt.dataset.hasGoal).toBe('false');
+    expect(pushGoal.classList.contains('sg-hidden')).toBe(true);
 
     // Explicit push-off immediately dismisses both the Goal Stage stats panel and the push-off prompt
     sim.step(1 / 60, {

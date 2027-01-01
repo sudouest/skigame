@@ -72,6 +72,8 @@ export class BottomMessageViews {
   private readonly capabilities: DeviceInputCapabilities;
   private readonly prefersReducedMotion: boolean;
   private readonly pushOffPromptEl: HTMLDivElement;
+  private readonly pushOffGoalEl: HTMLDivElement;
+  private readonly pushOffActionEl: HTMLDivElement;
   private readonly goalPanelEl: HTMLDivElement;
   private readonly goalHeadingEl: HTMLDivElement;
   private readonly goalStarsEl: HTMLSpanElement;
@@ -97,6 +99,7 @@ export class BottomMessageViews {
 
   private activePlaySec = 0;
   private lastPushOffText = '';
+  private lastPushOffHasGoal = false;
   private lastHintText = '';
   private lastGoalLevel = -1;
   private lastGoalScore = -1;
@@ -133,8 +136,17 @@ export class BottomMessageViews {
 
     this.bottomStackEl = createEl(doc, 'div', 'sg-bottom-stack');
     this.pushOffPromptEl = createEl(doc, 'div', 'sg-pushoff-prompt sg-hidden');
+    this.pushOffPromptEl.dataset.hasGoal = 'false';
     setAttr(this.pushOffPromptEl, 'role', 'status');
     setAttr(this.pushOffPromptEl, 'aria-live', 'polite');
+
+    this.pushOffGoalEl = createEl(doc, 'div', 'sg-pushoff-goal sg-hidden');
+    this.pushOffGoalEl.append(
+      createHtmlEl(doc, 'span', 'sg-pushoff-goal-sun', svgUse('sg-sym-delivery-sun')),
+      createEl(doc, 'span', 'sg-pushoff-goal-text', 'Reach the village before night falls'),
+    );
+    this.pushOffActionEl = createEl(doc, 'div', 'sg-pushoff-action');
+    this.pushOffPromptEl.append(this.pushOffGoalEl, this.pushOffActionEl);
 
     this.goalPanelEl = createEl(doc, 'div', 'sg-goal-panel sg-hidden');
     this.goalPanelEl.dataset.finale = 'false';
@@ -206,6 +218,9 @@ export class BottomMessageViews {
   reset(preserveTransition: boolean): void {
     this.activePlaySec = 0;
     this.lastPushOffText = '';
+    this.lastPushOffHasGoal = false;
+    this.pushOffPromptEl.dataset.hasGoal = 'false';
+    this.pushOffGoalEl.classList.add('sg-hidden');
     this.resetSlot(this.pushOffSlot);
     this.lastGoalLevel = -1;
     this.lastGoalScore = -1;
@@ -294,10 +309,18 @@ export class BottomMessageViews {
     const pushOffLogicalActive = isRunActiveOrSuspended && simState.pushOff.ready && !transitionBlocksPushOff;
     const showPushOffPrompt = isActivelyPlaying && pushOffLogicalActive;
     if (showPushOffPrompt) {
+      const showPushOffGoal = Boolean(
+        campaign.active && !inGoalStage && simState.clockEnabled && !tr.active,
+      );
+      if (showPushOffGoal !== this.lastPushOffHasGoal) {
+        this.lastPushOffHasGoal = showPushOffGoal;
+        this.pushOffPromptEl.dataset.hasGoal = String(showPushOffGoal);
+        this.pushOffGoalEl.classList.toggle('sg-hidden', !showPushOffGoal);
+      }
       const promptText = formatPushOffPrompt(this.capabilities, tiltEnabled, data.lastInputSource);
       if (promptText !== this.lastPushOffText) {
         this.lastPushOffText = promptText;
-        this.pushOffPromptEl.textContent = promptText;
+        this.pushOffActionEl.textContent = promptText;
       }
     }
     this.stepTimedSlot(this.pushOffSlot, 'push_off', pushOffLogicalActive, showPushOffPrompt, dt);
