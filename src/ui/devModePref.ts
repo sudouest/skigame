@@ -1,4 +1,5 @@
 import { CAMPAIGN_PROGRESS_STORAGE_KEY } from './campaignProgress';
+import { DELIVERED_GIFT_STORAGE_KEY } from './deliveryHintPref';
 import { RUN_CHECKPOINT_STORAGE_KEY } from './runCheckpointPeek';
 import { LAST_SKIER_STORAGE_KEY } from './skierPref';
 import { TILT_PREF_STORAGE_KEY } from './steeringPref';
@@ -15,6 +16,7 @@ export const DEV_MODE_STORAGE_KEY = 'skigame:devMode';
 
 const SAVED_STATE_STORAGE_KEYS = [
   CAMPAIGN_PROGRESS_STORAGE_KEY,
+  DELIVERED_GIFT_STORAGE_KEY,
   RUN_CHECKPOINT_STORAGE_KEY,
   LAST_SKIER_STORAGE_KEY,
   TILT_PREF_STORAGE_KEY,

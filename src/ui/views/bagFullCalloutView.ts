@@ -5,8 +5,10 @@ import { createEl, setAttr } from '../domUtils';
 import type { ProjectedScreenPoint, WorldToScreenProjector } from '../types';
 
 export const BAG_FULL_COOLDOWN_SEC = 1.6;
+export const DELIVERY_HINT_COOLDOWN_SEC = 4.5;
 const FILLED_DURATION_SEC = 1.45;
 const BLOCKED_DURATION_SEC = 1.05;
+const DELIVERY_HINT_DURATION_SEC = 1.9;
 const SKIER_CALLOUT_MIN_OFFSET_M = 2.55;
 const BACKPACK_BASE_Y_LOCAL = 0.98;
 const BACKPACK_ROW_STEP_LOCAL = 0.36;
@@ -21,10 +23,10 @@ function computeCalloutAnchorOffsetM(carriedCount: number): number {
   return Math.max(SKIER_CALLOUT_MIN_OFFSET_M, stackTopM);
 }
 
-type BagFullMode = 'filled' | 'blocked';
+type BagFullMode = 'filled' | 'blocked' | 'delivery-hint';
 
 /**
- * Pooled world-space storybook "Bag Full!" callout badge anchored dynamically above the skier.
+ * Pooled world-space storybook "Bag Full!" / first-delivery hint badge anchored dynamically above the skier.
  * Zero per-frame DOM allocations; clears immediately on delivery or when capacity opens up.
  */
 export class BagFullCalloutView {
@@ -44,6 +46,7 @@ export class BagFullCalloutView {
   private elapsedSec = 0;
   private durationSec = BLOCKED_DURATION_SEC;
   private cooldownRemainingSec = 0;
+  private deliveryHintCooldownSec = 0;
   private lastLayerVisible = false;
   private lastOpacityQ = -1;
   private lastTransform = '';
@@ -100,14 +103,41 @@ export class BagFullCalloutView {
     this.calloutEl.classList.remove('sg-hidden');
   }
 
+  triggerDeliveryHint(): void {
+    if (this.active && (this.mode === 'filled' || this.mode === 'blocked')) return;
+    if (this.deliveryHintCooldownSec > 0) return;
+    this.mode = 'delivery-hint';
+    this.durationSec = DELIVERY_HINT_DURATION_SEC;
+    this.elapsedSec = 0;
+    this.active = true;
+    this.deliveryHintCooldownSec = DELIVERY_HINT_COOLDOWN_SEC;
+    this.calloutEl.dataset.kind = 'delivery-hint';
+    this.titleEl.textContent = 'Deliver gifts for points';
+    this.subEl.textContent = 'Ski near kids to deliver';
+    this.subEl.classList.remove('sg-hidden');
+    this.calloutEl.style.opacity = '0';
+    this.lastOpacityQ = 0;
+    this.lastTransform = '';
+    this.calloutEl.classList.remove('sg-hidden');
+  }
+
+  clearDeliveryHint(): void {
+    if (this.active && this.mode === 'delivery-hint') {
+      this.hideImmediate();
+    }
+    this.deliveryHintCooldownSec = 0;
+  }
+
   clearOnDelivery(): void {
     this.hideImmediate();
     this.cooldownRemainingSec = 0;
+    this.deliveryHintCooldownSec = 0;
   }
 
   reset(): void {
     this.hideImmediate();
     this.cooldownRemainingSec = 0;
+    this.deliveryHintCooldownSec = 0;
   }
 
   update(
@@ -116,15 +146,25 @@ export class BagFullCalloutView {
     dt: number,
     projectWorldToScreen: WorldToScreenProjector | undefined,
   ): void {
-    if (dt > 0 && this.cooldownRemainingSec > 0) {
-      this.cooldownRemainingSec = Math.max(0, this.cooldownRemainingSec - dt);
+    if (dt > 0) {
+      if (this.cooldownRemainingSec > 0) {
+        this.cooldownRemainingSec = Math.max(0, this.cooldownRemainingSec - dt);
+      }
+      if (this.deliveryHintCooldownSec > 0) {
+        this.deliveryHintCooldownSec = Math.max(0, this.deliveryHintCooldownSec - dt);
+      }
     }
 
     if (simState.maxCarryCapacity > 0 && simState.carriedCount < simState.maxCarryCapacity) {
-      if (this.active || this.cooldownRemainingSec > 0) {
-        this.hideImmediate();
+      if (this.cooldownRemainingSec > 0) {
         this.cooldownRemainingSec = 0;
       }
+      if (this.active && this.mode !== 'delivery-hint') {
+        this.hideImmediate();
+      }
+    }
+    if (this.active && this.mode === 'delivery-hint' && simState.carriedCount <= 0) {
+      this.hideImmediate();
     }
 
     const showLayer = visible && this.active;
@@ -165,14 +205,15 @@ export class BagFullCalloutView {
       screenY = this.projScratch.y;
     }
 
-    const minX = 76;
-    const maxX = Math.max(minX, this.viewportW - 76);
+    const minX = this.mode === 'delivery-hint' ? 116 : 76;
+    const maxX = Math.max(minX, this.viewportW - minX);
     const minY = 132;
     const maxY = Math.max(minY, this.viewportH - 120);
     const clampedX = clamp(screenX, minX, maxX);
 
     const u = clamp(this.elapsedSec / this.durationSec, 0, 1);
-    const alpha = clamp(smoothstep(0, 0.1, u) * (1 - smoothstep(0.66, 1.0, u)), 0, 1);
+    const fadeOutStart = this.mode === 'delivery-hint' ? 0.74 : 0.66;
+    const alpha = clamp(smoothstep(0, 0.1, u) * (1 - smoothstep(fadeOutStart, 1.0, u)), 0, 1);
     const opacityQ = Math.round(alpha * 1000);
     if (opacityQ !== this.lastOpacityQ) {
       this.lastOpacityQ = opacityQ;

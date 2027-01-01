@@ -165,7 +165,7 @@ export class LayoutEngine {
     segment.appliedSetpieces = [];
 
     if (segment.isLevelEntry) {
-      return bakeLevelEntry(this.ctx, segRng.fork('level_entry'), startPresentIdx);
+      return bakeLevelEntry(this.ctx, this.pacing, segRng.fork('level_entry'), startPresentIdx);
     }
 
     const pacingPlan = segment.pacingPlan;

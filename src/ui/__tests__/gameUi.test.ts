@@ -3445,6 +3445,172 @@ describe('Storybook GameUI lifecycle, two-pill HUD, pooled world-space popups, a
     }
   });
 
+  it('shows self-retiring first-delivery hint bubble on pickup with cooldown, priority over Bag Full!, and reduced motion', () => {
+    const { ui, doc, mountEl, eventBus, sim, createdAtInit, stepUi, dispose } = createHarness();
+    const layer = mountEl.findByClass('sg-bagfull-layer')[0]!;
+    const callout = mountEl.findByClass('sg-world-bagfull')[0]!;
+    const title = mountEl.findByClass('sg-world-bagfull-title')[0]!;
+    const sub = mountEl.findByClass('sg-world-bagfull-sub')[0]!;
+    const proj: WorldToScreenProjector = (_wx, _wy, _wz, out) => {
+      out.x = 500;
+      out.y = 320;
+      out.visible = true;
+      return true;
+    };
+
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+    sim.setCarriedPresentsCountForQA(1);
+
+    // 1. First pickup (< maxCapacity) with 0 delivered -> warm spruce/parchment delivery hint, zero shake/rotate
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -5,
+      lockedPoints: 50,
+      timeBonusSec: 1,
+      isGlowing: false,
+      carriedCount: 1,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0.25, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(false);
+    expect(callout.dataset.kind).toBe('delivery-hint');
+    expect(title.textContent).toBe('Deliver gifts for points');
+    expect(sub.classList.contains('sg-hidden')).toBe(false);
+    expect(sub.textContent).toBe('Ski near kids to deliver');
+    expect(callout.style.transform).toContain('scale(');
+    expect(callout.style.transform).toContain('rotate(0.00deg)');
+
+    // 2. Second pickup inside 4.5s cooldown does NOT restart/strobe the active hint
+    const midTransform = callout.style.transform;
+    const midOpacity = callout.style.opacity;
+    sim.setCarriedPresentsCountForQA(2);
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -8,
+      lockedPoints: 50,
+      timeBonusSec: 1,
+      isGlowing: false,
+      carriedCount: 2,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0, proj);
+    expect(callout.dataset.kind).toBe('delivery-hint');
+    expect(callout.style.opacity).toBe(midOpacity);
+    expect(callout.style.transform).toBe(midTransform);
+
+    // 3. After 1.9s duration expires, bubble hides; pickup still inside 4.5s cooldown stays hidden
+    stepUi(1.7, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+    sim.setCarriedPresentsCountForQA(3);
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -12,
+      lockedPoints: 50,
+      timeBonusSec: 1,
+      isGlowing: false,
+      carriedCount: 3,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0.1, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+
+    // 4. After 4.5s cooldown expires (still 0 delivered), next pickup shows hint again
+    stepUi(3.0, proj);
+    sim.setCarriedPresentsCountForQA(4);
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -16,
+      lockedPoints: 50,
+      timeBonusSec: 1,
+      isGlowing: false,
+      carriedCount: 4,
+      maxCapacity: sim.getState().maxCarryCapacity,
+    });
+    stepUi(0.15, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(false);
+    expect(callout.dataset.kind).toBe('delivery-hint');
+
+    // 5. Bag Full! overrides an active delivery-hint
+    const maxCap = sim.getState().maxCarryCapacity;
+    sim.setCarriedPresentsCountForQA(maxCap);
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_classic',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -20,
+      lockedPoints: 200,
+      timeBonusSec: 4,
+      isGlowing: false,
+      carriedCount: maxCap,
+      maxCapacity: maxCap,
+    });
+    stepUi(0.15, proj);
+    expect(callout.dataset.kind).toBe('filled');
+    expect(title.textContent).toBe('Bag Full!');
+
+    // 6. Delivery immediately clears bubble AND permanently retires hint across resetRunState()
+    eventBus.emit('PRESENT_DELIVERED', {
+      deliveryZoneId: 'child_solo',
+      countDelivered: maxCap,
+      pointsAwarded: 1200,
+      totalScore: 1200,
+      timeBonusSec: 12,
+      worldX: 0,
+      worldY: 0,
+      worldZ: -28,
+    });
+    stepUi(0.05, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+
+    ui.resetRunState(sim.getState());
+    sim.setCarriedPresentsCountForQA(1);
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -5,
+      lockedPoints: 50,
+      timeBonusSec: 1,
+      isGlowing: false,
+      carriedCount: 1,
+      maxCapacity: maxCap,
+    });
+    stepUi(0.15, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+
+    // 7. Re-enabling via setHasDeliveredGift(false) restores hint, and dropping carriedCount to 0 hides it
+    ui.setHasDeliveredGift(false);
+    eventBus.emit('PRESENT_PICKED_UP', {
+      presentDefId: 'gift_common',
+      worldX: 0,
+      worldY: 0,
+      worldZ: -8,
+      lockedPoints: 50,
+      timeBonusSec: 1,
+      isGlowing: false,
+      carriedCount: 1,
+      maxCapacity: maxCap,
+    });
+    stepUi(0.15, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(false);
+    expect(callout.dataset.kind).toBe('delivery-hint');
+    sim.setCarriedPresentsCountForQA(0);
+    stepUi(0.016, proj);
+    expect(layer.classList.contains('sg-hidden')).toBe(true);
+
+    // 8. Zero DOM allocations across entire lifecycle
+    expect(doc.createdCount).toBe(createdAtInit);
+    dispose();
+  });
+
   it('shows Resume Run, Play/Replay Chapter N, and Endless Slopes on the Main Menu while paused without mutating DOM or replaying Goal Panel', () => {
     const doc = new MockDocument();
     const mountEl = new MockElement('div', doc);

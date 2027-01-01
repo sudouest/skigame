@@ -57,11 +57,13 @@ import {
   mergeChapterCompletionRecord,
   playedChaptersToMask,
   readCampaignProgress,
+  readHasDeliveredGift,
   readLastPlayedSkierId,
   readSavedDevModePref,
   readSavedSteeringPref,
   resolveDevModeEnabled,
   writeCampaignProgress,
+  writeHasDeliveredGift,
   writeLastPlayedSkierId,
   writeSavedDevModePref,
   writeSavedSteeringPref,
@@ -123,6 +125,7 @@ export interface GameRuntimeShellHandoff {
   readonly chapterRecords: ChapterScoreRecords;
   readonly chapterRecordsVersion: number;
   readonly playedChapters?: readonly number[];
+  readonly hasDeliveredGift?: boolean;
   readonly audioMuted: boolean;
   readonly devModeEnabled: boolean;
   readonly pendingAction: PendingStartAction;
@@ -253,6 +256,19 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     ).playedChapters;
   }
   let playedChaptersMask = playedChaptersToMask(playedChapters, chapterRecords);
+  let hasDeliveredGift =
+    shell?.hasDeliveredGift ??
+    (readHasDeliveredGift() ||
+      Object.keys(chapterRecords).length > 0 ||
+      Boolean(resumableInitialCp && resumableInitialCp.deliveredTotal > 0));
+  if (
+    !hasDeliveredGift &&
+    resumableInitialCp &&
+    resumableInitialCp.deliveredTotal > 0
+  ) {
+    hasDeliveredGift = true;
+    writeHasDeliveredGift(true);
+  }
   const initialSelectedChapter = shell
     ? shell.selectedChapter
     : resumableInitialCp && resumableInitialCp.campaign.active
@@ -1045,6 +1061,10 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
   });
 
   const unsubPresentDelivered = eventBus.on('PRESENT_DELIVERED', (ev) => {
+    if (!hasDeliveredGift) {
+      hasDeliveredGift = true;
+      writeHasDeliveredGift(true);
+    }
     const c = sim.getState().campaign;
     if (!c.active || !c.inGoalStage) return;
     const updatedLevelScore = Math.max(c.levelScore, ev.totalScore - c.levelStartScore);
@@ -1091,6 +1111,7 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     shell.callbackBridge.setTarget(runtimeUiCallbacks);
   }
   const ui = shell?.ui ?? new GameUI(hudRootEl, eventBus, runtimeUiCallbacks, capabilities);
+  ui.setHasDeliveredGift(hasDeliveredGift);
 
   const resetAllSavedState = (): void => {
     clearQaInspect();
@@ -1104,6 +1125,8 @@ export function mountGameRuntime(options: GameRuntimeMountOptions): SkiGameAppHa
     chapterRecordsVersion += 1;
     playedChapters = [];
     playedChaptersMask = 0;
+    hasDeliveredGift = false;
+    ui.setHasDeliveredGift(false);
     selectedChapter = 1;
     selectedSkierId = DEFAULT_SKIER_ID;
     steeringPrefRef.value = 'auto';

@@ -19,6 +19,7 @@ import {
 } from './clipmapDataStore';
 import { ContactShadows, DeliveryChildPlacementCache } from './contactShadows';
 import { DebugOverlay3D } from './debugOverlay';
+import { DeliveryZoneGlows } from './deliveryZoneGlows';
 import { GoalSpectatorPlacementCache } from './goalSpectatorsCache';
 import { GoalVillageRailings } from './goalVillageRailings';
 import { GoldenGlowShockwaveVfx } from './goldenGlowShockwaveVfx';
@@ -147,6 +148,7 @@ export class ThreeRenderer {
   readonly transitionAngels: TransitionAngels;
   readonly whiteoutStormVfx: WhiteoutStormVfx;
   readonly speedPatchRibbons: SpeedPatchRibbons;
+  readonly deliveryZoneGlows: DeliveryZoneGlows;
   readonly dirLight: THREE.DirectionalLight;
 
   private readonly nowMs: () => number;
@@ -419,6 +421,12 @@ export class ThreeRenderer {
       this.sharedMaterials.sharedUniforms,
     );
     this.scene.add(this.speedPatchRibbons.mesh);
+
+    this.deliveryZoneGlows = new DeliveryZoneGlows(
+      this.gfx,
+      this.sharedMaterials.sharedUniforms,
+    );
+    this.scene.add(this.deliveryZoneGlows.mesh);
 
     this.snowVfx = new SnowVfx(
       this.gfx,
@@ -740,6 +748,7 @@ export class ThreeRenderer {
     this.goldenGlowShockwaveVfx.reset();
     this.skiTracks.reset();
     this.speedPatchRibbons.reset();
+    this.deliveryZoneGlows.reset();
     this.snowVfx.reset();
     this.skierRig.reset();
     this.backpackStack.reset();
@@ -893,6 +902,7 @@ export class ThreeRenderer {
     );
     this.skiTracks.sync(simState, simState.paused ? 0 : frameDtSec);
     this.speedPatchRibbons.sync(simState, simState.paused ? 0 : frameDtSec);
+    this.deliveryZoneGlows.sync(simState, simState.paused ? 0 : frameDtSec);
     this.snowVfx.sync(
       simState,
       this.camera,

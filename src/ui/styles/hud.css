@@ -518,6 +518,25 @@
   color: #6B3819;
 }
 
+.sg-world-bagfull[data-kind='delivery-hint'] .sg-world-bagfull-badge {
+  background: linear-gradient(180deg, #FFF9EC 0%, #FBF0D6 62%, #F3E0B8 100%);
+  box-shadow:
+    0 3px 0 rgba(84, 54, 32, 0.86),
+    0 7px 14px rgba(59, 35, 19, 0.22),
+    0 0 14px rgba(242, 173, 38, 0.34),
+    inset 0 0 0 1.5px #D8A95A,
+    inset 0 1px 0 rgba(255, 253, 245, 0.92);
+}
+
+.sg-world-bagfull[data-kind='delivery-hint'] .sg-world-bagfull-title {
+  color: #2C624A;
+  text-shadow: 0 1px 0 rgba(255, 253, 245, 0.94);
+}
+
+.sg-world-bagfull[data-kind='delivery-hint'] .sg-world-bagfull-sub {
+  color: #8B4F1A;
+}
+
 /* Minimal Rare Toast Pill */
 .sg-toast-pill {
   position: absolute;

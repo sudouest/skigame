@@ -1,5 +1,6 @@
 export * from './types';
 export * from './campaignProgress';
+export * from './deliveryHintPref';
 export * from './runCheckpointPeek';
 export * from './skierPref';
 export * from './steeringPref';

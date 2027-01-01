@@ -360,6 +360,7 @@ function createEmptyDeliveryZonesPool(): DeliveryZonePoolView {
     posZ: new Float32Array(0),
     yawRad: new Float32Array(0),
     radius: new Float32Array(0),
+    lengthM: new Float32Array(0),
     deliveredCount: new Uint8Array(0),
     active: new Uint8Array(0),
     celebratingTimer: new Float32Array(0),

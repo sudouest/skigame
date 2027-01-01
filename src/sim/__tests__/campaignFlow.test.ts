@@ -957,7 +957,7 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
       campaignLevel: 1,
     });
     try {
-      const checkQuietEntry = (label: string): void => {
+      const checkQuietEntry = (label: string, expectedZones: number): void => {
         const st = sim.getState();
         const curr = st.trailWindow.curr;
         expect(curr.isLevelEntry, `${label}: isLevelEntry`).toBe(true);
@@ -980,13 +980,13 @@ describe('Campaign Progression, Lazy Trees, Timer Rollback, Goal Stage & Endless
           if (st.entities.presents.segmentIds[i] === curr.id) presentsOnEntry++;
         }
         expect(hazardsOnEntry, `${label}: 0 hazards`).toBe(0);
-        expect(zonesOnEntry, `${label}: 0 delivery zones`).toBe(0);
+        expect(zonesOnEntry, `${label}: delivery zones`).toBe(expectedZones);
         expect(presentsOnEntry, `${label}: welcoming presents`).toBeGreaterThan(0);
       };
 
-      checkQuietEntry('campaign Lv1');
+      checkQuietEntry('campaign Lv1', 1);
       sim.startEndlessMode(88);
-      checkQuietEntry('endless start');
+      checkQuietEntry('endless start', 0);
     } finally {
       sim.dispose();
     }

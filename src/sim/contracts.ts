@@ -325,6 +325,7 @@ export interface DeliveryZonePoolView {
   readonly posZ: ReadonlyNumericBuffer;
   readonly yawRad: ReadonlyNumericBuffer;
   readonly radius: ReadonlyNumericBuffer;
+  readonly lengthM?: ReadonlyNumericBuffer;
   readonly deliveredCount: ReadonlyNumericBuffer;
   /** 1 = active awaiting delivery, 0 = completed/inactive. */
   readonly active: ReadonlyNumericBuffer;

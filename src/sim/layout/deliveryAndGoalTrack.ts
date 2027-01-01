@@ -95,18 +95,23 @@ export function bakeGoalStage(ctx: LayoutBakeContext): LayoutBakeResult {
 
 export function bakeLevelEntry(
   ctx: LayoutBakeContext,
+  pacing: PacingDirector,
   entryRng: SeededRng,
   startPresentIdx: number,
 ): LayoutBakeResult {
   const segment = ctx.segment;
+  const isChapterOneEntry = segment.branchCampaignTree?.levelNumber === 1;
   let presentCount = 0;
+  let deliveryZoneCount = 0;
   const presentRules = segment.stage.layout.presents;
   if (presentRules.length > 0) {
     const entryRule = ctx.pickWeightedSpawnRule(presentRules, entryRng);
     const presentDef = entryRule ? getPresentDef(entryRule.targetId) : undefined;
     if (presentDef) {
+      const startS = isChapterOneEntry ? 56 : 68;
+      const stepS = isChapterOneEntry ? 28 : 34;
       for (let i = 0; i < 3; i++) {
-        const s = 68 + i * 34;
+        const s = startS + i * stepS;
         if (s >= segment.length - 18) break;
         segment.sampleSpineFrame(s, ctx.scratchFrame);
         const hw = ctx.scratchFrame.halfWidth;
@@ -130,13 +135,107 @@ export function bakeLevelEntry(
       }
     }
   }
+
+  const trailsideDef = getDeliveryZoneDefByRole('trailside');
+  if (isChapterOneEntry && trailsideDef && segment.length >= 165) {
+    const deliveryS = Math.min(segment.length - 22, 148);
+    segment.sampleSpineFrame(deliveryS, ctx.scratchFrame);
+    const hw = ctx.scratchFrame.halfWidth;
+    const safeX = segment.sampleSafeX(deliveryS);
+    const side: 1 | -1 = safeX >= 0 ? -1 : 1;
+
+    const chosenVisual = trailsideDef.landmarkVisual;
+    const chosenYawPolicy: LandmarkYawPolicy = trailsideDef.landmarkYawPolicy ?? 'none';
+    const chosenCollider: LandmarkColliderSpec | undefined = trailsideDef.landmarkCollider;
+    const scale =
+      chosenVisual.kind === 'procedural' || chosenVisual.kind === 'mesh'
+        ? clamp(chosenVisual.scale ?? 1, 0.5, 2)
+        : 1;
+
+    const childCount = Math.max(1, trailsideDef.childVisuals.length);
+    const effectiveChildSpreadM =
+      BASE_CHILD_SLOT_SPREAD_M * resolveChildSlotSpreadMultiplier(CHARACTER_SCALE_TUNING);
+    const outerChildHalfSpanM = (childCount - 1) * 0.5 * effectiveChildSpreadM * Math.cos(0.45);
+
+    let structExtentR = 0;
+    let requiredZoneClearance = 3.0;
+    if (chosenCollider) {
+      const offX = chosenCollider.offsetX ?? 0;
+      const offZ = chosenCollider.offsetZ ?? 0;
+      structExtentR =
+        (Math.hypot(chosenCollider.halfWidth, chosenCollider.halfDepth) + Math.hypot(offX, offZ)) *
+        scale;
+      requiredZoneClearance = Math.max(3.0, structExtentR + outerChildHalfSpanM + 0.65);
+    }
+
+    let zoneX = clamp(safeX + side * 4.5, -(hw - 3.5), hw - 3.5);
+    let landmarkX = clamp(zoneX + side * requiredZoneClearance, -(hw + 2.0), hw + 2.0);
+    let clearanceRadius = 4.5;
+    if (chosenCollider) {
+      if (Math.abs(landmarkX - safeX) < structExtentR + 2.6) {
+        landmarkX = clamp(safeX + side * (structExtentR + 2.6), -(hw + 2.0), hw + 2.0);
+      }
+      if ((landmarkX - zoneX) * side < requiredZoneClearance) {
+        zoneX = clamp(landmarkX - side * requiredZoneClearance, -(hw - 3.5), hw - 3.5);
+      }
+      clearanceRadius = Math.max(clearanceRadius, structExtentR + 0.5);
+    }
+
+    const entryRadius = Math.max(trailsideDef.deliveryRadius, 9.5);
+    const entryLength = Math.max(trailsideDef.deliveryLength, 20);
+    const zoneYaw = ctx.scratchFrame.yawRad;
+
+    ctx.samplePlacementSurface(deliveryS, zoneX, false);
+    const idx = ctx.pools.deliveryZones.add(
+      trailsideDef.id,
+      segment.id,
+      ctx.scratchPlacement.posX,
+      ctx.scratchPlacement.posY,
+      ctx.scratchPlacement.posZ,
+      zoneYaw,
+      entryRadius,
+      entryLength,
+    );
+    if (idx >= 0) {
+      deliveryZoneCount = 1;
+      ctx.samplePlacementSurface(deliveryS, landmarkX, false);
+      const landmarkReq: SegmentLandmarkRequirement = {
+        id: `deliv_lm_entry_${segment.id}_${Math.round(deliveryS)}`,
+        kind: 'deliveryLandmark',
+        segmentId: segment.id,
+        s: deliveryS,
+        x: landmarkX,
+        worldX: ctx.scratchPlacement.posX,
+        worldY: ctx.scratchPlacement.posY,
+        worldZ: ctx.scratchPlacement.posZ,
+        yawRad: ctx.scratchFrame.yawRad + side * 0.35,
+        clearanceRadius,
+        visual: chosenVisual,
+        ...(chosenYawPolicy !== 'none' ? { yawPolicy: chosenYawPolicy } : {}),
+      };
+      segment.addLandmarkRequirement(landmarkReq);
+      if (chosenCollider) {
+        ctx.registerLandmarkCollider(
+          landmarkReq,
+          chosenVisual,
+          chosenYawPolicy,
+          chosenCollider,
+          scale,
+        );
+      }
+      const endGap = Math.max(0, segment.length - deliveryS);
+      pacing.seedSegmentEndDeliveryGap(segment.id, endGap);
+      segment.endDeliveryGapM = endGap;
+    }
+  }
+
   const maxDoublePresentPoints = ctx.computeBakedDoublePresentPoints(startPresentIdx);
   segment.maxDoublePresentPoints = maxDoublePresentPoints;
   if (segment.forkBenchmarkMaxPoints <= 0) {
     segment.forkBenchmarkMaxPoints = maxDoublePresentPoints;
   }
   return {
-    deliveryZoneCount: 0,
+    deliveryZoneCount,
     hazardCount: 0,
     presentCount,
     maxDoublePresentPoints,

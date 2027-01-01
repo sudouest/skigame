@@ -68,6 +68,8 @@ export class GameUI {
   private lastOriginOffsetY = 0;
   private lastOriginOffsetZ = 0;
   private lastMuted: boolean | null = null;
+  private hasDeliveredGift = false;
+  private lastDeliveredTotal = 0;
   private disposed = false;
 
   private readonly onWindowResize = (): void => {
@@ -273,12 +275,15 @@ export class GameUI {
 
     this.unsubscribers.push(
       eventBus.on('PRESENT_DELIVERED', (ev) => {
+        this.hasDeliveredGift = true;
         this.deliveryPopups.spawn(ev);
         this.bagFullCallout.clearOnDelivery();
       }),
       eventBus.on('PRESENT_PICKED_UP', (ev) => {
         if (ev.maxCapacity > 0 && ev.carriedCount >= ev.maxCapacity) {
           this.bagFullCallout.triggerFilled();
+        } else if (!this.hasDeliveredGift && this.lastDeliveredTotal <= 0) {
+          this.bagFullCallout.triggerDeliveryHint();
         }
       }),
       eventBus.on('PRESENT_PICKUP_BLOCKED', (ev) => {
@@ -423,6 +428,10 @@ export class GameUI {
     const isActivelyPlaying = overlayMode === 'playing' && !simState.paused;
     const isPlayingOrPaused = overlayMode === 'playing' || overlayMode === 'paused';
     this.deliveryPopups.update(isPlayingOrPaused, isActivelyPlaying ? dt : 0, projectWorldToScreen);
+    this.lastDeliveredTotal = simState.deliveredTotal;
+    if (simState.deliveredTotal > 0) {
+      this.bagFullCallout.clearDeliveryHint();
+    }
     this.bagFullCallout.update(
       simState,
       isPlayingOrPaused,
@@ -450,6 +459,14 @@ export class GameUI {
   setClockScrubEnabled(enabled: boolean): void {
     if (this.disposed) return;
     this.topBarView.setClockScrubEnabled(enabled);
+  }
+
+  setHasDeliveredGift(delivered: boolean): void {
+    if (this.disposed) return;
+    this.hasDeliveredGift = Boolean(delivered);
+    if (this.hasDeliveredGift) {
+      this.bagFullCallout.clearDeliveryHint();
+    }
   }
 
   showToast(message: string): void {
@@ -503,6 +520,7 @@ export class GameUI {
     this.bottomMessages.reset(preserveTransition);
     this.deliveryPopups.reset();
     this.bagFullCallout.reset();
+    this.lastDeliveredTotal = 0;
     this.lastRebaseCount = rebase ? rebase.rebaseCount : 0;
     this.lastOriginOffsetX = rebase ? rebase.offsetX : 0;
     this.lastOriginOffsetY = rebase ? rebase.offsetY : 0;

@@ -24,6 +24,7 @@ import {
   peekSavedRunSummary,
   playedChaptersToMask,
   readCampaignProgress,
+  readHasDeliveredGift,
   readLastPlayedSkierId,
   readSavedDevModePref,
   readSavedSteeringPref,
@@ -198,6 +199,8 @@ export function bootSkiGameShell(
   const highestUnlockedChapter = initialCampaignProgress.highestUnlockedLevel;
   const chapterRecords = initialCampaignProgress.chapters;
   const chapterRecordsVersion = 0;
+  const initialHasDeliveredGift =
+    readHasDeliveredGift() || Object.keys(chapterRecords).length > 0;
 
   const initialSavedRunSummary = peekSavedRunSummary(
     undefined,
@@ -462,6 +465,7 @@ export function bootSkiGameShell(
 
   const callbackBridge = createCallbackBridge(shellCallbacks);
   ui = new GameUI(hudRootEl, eventBus, callbackBridge.callbacks, capabilities);
+  ui.setHasDeliveredGift(initialHasDeliveredGift);
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('resize', handleShellResize);
@@ -533,6 +537,7 @@ export function bootSkiGameShell(
             chapterRecords,
             chapterRecordsVersion,
             playedChapters,
+            hasDeliveredGift: initialHasDeliveredGift,
             audioMuted,
             devModeEnabled,
             pendingAction,

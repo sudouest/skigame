@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
+import { EventBus } from '../../core/eventBus';
 import { getCampaignLevelDef } from '../../content/campaignLevels';
 import { PRESENT_INTERVAL_BUDGET_TUNING } from '../../content/gameplayTuning';
 import { getStageDef } from '../../content/stages';
 import type { StageDef } from '../../content/types';
 import { buildCampaignTreeConfig } from '../campaignController';
-import { createSpineFrameOut, createSpineProjectionOut } from '../contracts';
+import {
+  createSpineFrameOut,
+  createSpineProjectionOut,
+  type SimEventMap,
+} from '../contracts';
 import { EntityPools } from '../entityPools';
 import { LayoutEngine, SegmentClearanceLedger } from '../layoutEngine';
 import { MountainField } from '../mountainField';
 import { createSegmentRhythmPlan } from '../segmentPacing';
+import { SkiSimulation } from '../skiSimulation';
 import type { TrailSegment } from '../trailSegment';
 import { DEFAULT_FORK_PRUNE_DISTANCE_M, TrailWindow } from '../trailWindow';
 
@@ -459,5 +465,86 @@ describe('Delivery-interval present budget & fork score ratio invariants', () =>
     expect(mean, `hard/easy mean=${mean.toFixed(3)}`).toBeLessThanOrEqual(2.5);
     expect(median, `hard/easy median=${median.toFixed(3)}`).toBeGreaterThanOrEqual(2.1);
     expect(median, `hard/easy median=${median.toFixed(3)}`).toBeLessThanOrEqual(2.5);
+  });
+
+  it('places a guaranteed forgiving first delivery zone only on Chapter 1 entry and auto-delivers on straight launch', () => {
+    const ch1Def = getCampaignLevelDef(1)!;
+    const ch1Pools = new EntityPools();
+    const ch1Layout = new LayoutEngine(1337);
+    const ch1Win = new TrailWindow(
+      1337,
+      ch1Def.startStageId,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'normal',
+      buildCampaignTreeConfig(ch1Def),
+    );
+    const ch1Mf = new MountainField(ch1Win);
+    const ch1Res = ch1Layout.bakeSegment(ch1Win.curr, ch1Pools, ch1Mf);
+    expect(ch1Win.curr.isLevelEntry).toBe(true);
+    expect(ch1Res.presentCount).toBe(3);
+    expect(ch1Res.deliveryZoneCount).toBe(1);
+    expect(ch1Pools.deliveryZones.count).toBe(1);
+    expect(ch1Pools.deliveryZones.radius[0]).toBeGreaterThanOrEqual(9.5);
+    expect(ch1Pools.deliveryZones.lengthM[0]).toBeGreaterThanOrEqual(20);
+    expect(ch1Win.curr.endDeliveryGapM).not.toBeNull();
+    expect(ch1Win.curr.endDeliveryGapM!).toBeCloseTo(ch1Win.curr.length - 148, 0);
+    expect(
+      ch1Win.curr.landmarks.some((lm) => lm.kind === 'deliveryLandmark' && Math.abs(lm.s - 148) < 1),
+    ).toBe(true);
+
+    // Chapters 2..12 entry runways keep 0 delivery zones
+    for (let lvl = 2; lvl <= 12; lvl++) {
+      const def = getCampaignLevelDef(lvl)!;
+      const pools = new EntityPools();
+      const layout = new LayoutEngine(1337);
+      const win = new TrailWindow(
+        1337,
+        def.startStageId,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        'normal',
+        buildCampaignTreeConfig(def),
+      );
+      const mf = new MountainField(win);
+      const res = layout.bakeSegment(win.curr, pools, mf);
+      expect(win.curr.isLevelEntry, `Ch${lvl} isLevelEntry`).toBe(true);
+      expect(res.deliveryZoneCount, `Ch${lvl} entry deliveryZoneCount`).toBe(0);
+    }
+
+    // Straight-downhill launch on Chapter 1 scoops starter gifts and auto-delivers without wiping out
+    const bus = new EventBus<SimEventMap>();
+    let pickedUp = 0;
+    let delivered = 0;
+    let wipeouts = 0;
+    bus.on('PRESENT_PICKED_UP', () => {
+      pickedUp++;
+    });
+    bus.on('PRESENT_DELIVERED', (ev) => {
+      delivered += ev.countDelivered;
+    });
+    bus.on('PLAYER_WIPEOUT', () => {
+      wipeouts++;
+    });
+    const sim = new SkiSimulation({
+      seed: 1337,
+      skierId: 'skier_badger',
+      gameMode: 'campaign',
+      campaignLevel: 1,
+      eventBus: bus,
+    });
+    sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false, pushOff: true });
+    for (let tick = 0; tick < 60 * 14 && delivered === 0; tick++) {
+      sim.step(1 / 60, { steer: 0, pointerSteerDelta: 0, brake: false });
+    }
+    expect(pickedUp).toBeGreaterThanOrEqual(1);
+    expect(delivered).toBeGreaterThanOrEqual(1);
+    expect(wipeouts).toBe(0);
+    expect(sim.getState().score).toBeGreaterThan(0);
+    sim.dispose();
   });
 });
