@@ -1,10 +1,12 @@
 import {
   CAMPAIGN_LEVELS,
   GOAL_FINISH_ARCH_S,
+  evaluateChapterStars,
   getCampaignLevelDef,
   type CampaignLevelDef,
+  type ChapterStarCount,
 } from '../../src/content/campaignLevels';
-import { DEFAULT_SKIER_ID } from '../../src/content/characters';
+import { DEFAULT_SKIER_ID, getSkierDef } from '../../src/content/characters';
 import { getPresentDef, resolvePresentTier } from '../../src/content/presents';
 import {
   DEFAULT_ENTRY_STAGE_ID,
@@ -87,10 +89,16 @@ export interface PersonaProfile {
   readonly hazardSafetyMarginM: number;
   /** Blend strength [0, 1] of active obstacle-avoidance lateral push. */
   readonly hazardAvoidanceStrength: number;
+  /** Optional blend strength [0, 1] to steer laterally around uncollected presents (for low-delivery counterfactuals). */
+  readonly presentAvoidanceStrength?: number;
   /** Minimum margin (m) kept inside +/- halfWidth edges. */
   readonly edgeMarginM: number;
   /** Speed (m/s) above which cautious braking engages on turns. */
   readonly brakeSpeedThresholdMps: number;
+  /** Optional fraction of the active skier's maxSpeed overriding `brakeSpeedThresholdMps`. */
+  readonly brakeSpeedFracOfMax?: number;
+  /** When true, actively brake whenever speed exceeds the effective cruise cap (outside jumps). */
+  readonly enforceCruiseCap?: boolean;
   /** Heading error (rad) above which cautious braking engages. */
   readonly brakeHeadingThresholdRad: number;
   /** Proportional snowplow brake intensity in [0, 1]. */
@@ -819,6 +827,10 @@ export interface PlaytestRunMetrics {
   readonly distanceM: number;
   readonly elapsedSec: number;
   readonly clockMarginSec: number;
+  readonly clockRemainingFrac: number;
+  readonly minTimeRemainingSec: number;
+  readonly peakSunsetProgress: number;
+  readonly starsEarned: ChapterStarCount;
   readonly score: number;
   readonly maxScore: number;
   readonly scoreRatio: number;
@@ -835,6 +847,7 @@ export interface PlaytestRunMetrics {
   readonly forksTotal: number;
   readonly forksSafe: number;
   readonly forksIntense: number;
+  readonly forksRelativeHard: number;
   readonly spursAvailable: number;
   readonly spursEntered: number;
   readonly highTierGiftsCollected: number;
@@ -849,12 +862,16 @@ export interface PersonaAggregateStats {
   readonly personaId: PersonaId;
   readonly runCount: number;
   readonly completedCount: number;
+  readonly timeoutCount: number;
+  readonly crevasseFailCount: number;
   readonly completionRate: number;
   readonly meanWipeoutsPerKm: number;
   readonly meanDistanceM: number;
   readonly meanElapsedSec: number;
   readonly meanClockMarginSec: number;
   readonly minClockMarginSec: number;
+  readonly meanClockRemainingFrac: number;
+  readonly meanStarsEarned: number;
   readonly meanScore: number;
   readonly meanScoreRatio: number;
   readonly meanDeliveredTotal: number;
@@ -930,6 +947,7 @@ export type PlaytestFlagSeverity = 'warn' | 'error';
 export type PlaytestFlagKind =
   | 'impossible_clock'
   | 'tight_clock'
+  | 'loose_clock'
   | 'stall_trap'
   | 'camera_jerk'
   | 'camera_occlusion'
@@ -947,6 +965,7 @@ export interface PlaytestDiagnosticFlag {
 export interface PlaytestFlagThresholds {
   readonly expertTightClockMarginSec: number;
   readonly averageTightClockMarginSec: number;
+  readonly looseClockRemainingFrac: number;
   readonly stallSecWarn: number;
   readonly consecutiveStallSecError: number;
   readonly maxCamPitchJerkRadS2: number;
@@ -956,6 +975,7 @@ export interface PlaytestFlagThresholds {
 export const DEFAULT_PLAYTEST_FLAG_THRESHOLDS: PlaytestFlagThresholds = {
   expertTightClockMarginSec: 5.0,
   averageTightClockMarginSec: 3.0,
+  looseClockRemainingFrac: 0.78,
   stallSecWarn: 3.0,
   consecutiveStallSecError: 2.0,
   maxCamPitchJerkRadS2: 120.0,
@@ -983,12 +1003,16 @@ export function aggregatePersonaRuns(
       personaId,
       runCount: 0,
       completedCount: 0,
+      timeoutCount: 0,
+      crevasseFailCount: 0,
       completionRate: 0,
       meanWipeoutsPerKm: 0,
       meanDistanceM: 0,
       meanElapsedSec: 0,
       meanClockMarginSec: 0,
       minClockMarginSec: 0,
+      meanClockRemainingFrac: 0,
+      meanStarsEarned: 0,
       meanScore: 0,
       meanScoreRatio: 0,
       meanDeliveredTotal: 0,
@@ -1011,11 +1035,15 @@ export function aggregatePersonaRuns(
   }
 
   let completedCount = 0;
+  let timeoutCount = 0;
+  let crevasseFailCount = 0;
   let sumWipePerKm = 0;
   let sumDist = 0;
   let sumElapsed = 0;
   let sumClock = 0;
   let minClock = Infinity;
+  let sumClockRemainingFrac = 0;
+  let sumStars = 0;
   let sumScore = 0;
   let sumRatio = 0;
   let sumDelivered = 0;
@@ -1041,8 +1069,14 @@ export function aggregatePersonaRuns(
     if (r.completed) {
       completedCount++;
       sumClock += r.clockMarginSec;
+      sumClockRemainingFrac += r.clockRemainingFrac;
       if (r.clockMarginSec < minClock) minClock = r.clockMarginSec;
+    } else if (r.failureReason === 'timeout') {
+      timeoutCount++;
+    } else if (r.failureReason === 'crevasse') {
+      crevasseFailCount++;
     }
+    sumStars += r.starsEarned;
     sumWipePerKm += r.wipeoutsPerKm;
     sumDist += r.distanceM;
     sumElapsed += r.elapsedSec;
@@ -1073,12 +1107,16 @@ export function aggregatePersonaRuns(
     personaId,
     runCount: n,
     completedCount,
+    timeoutCount,
+    crevasseFailCount,
     completionRate: completedCount / n,
     meanWipeoutsPerKm: sumWipePerKm / n,
     meanDistanceM: sumDist / n,
     meanElapsedSec: sumElapsed / n,
     meanClockMarginSec: completedCount > 0 ? sumClock / completedCount : 0,
     minClockMarginSec: completedCount > 0 && Number.isFinite(minClock) ? minClock : 0,
+    meanClockRemainingFrac: completedCount > 0 ? sumClockRemainingFrac / completedCount : 0,
+    meanStarsEarned: sumStars / n,
     meanScore: sumScore / n,
     meanScoreRatio: sumRatio / n,
     meanDeliveredTotal: sumDelivered / n,
@@ -1417,6 +1455,9 @@ export function detectPlaytestFlags(
     const allTimedOut =
       lvlRuns.length > 0 && lvlRuns.every((r) => !r.completed && r.failureReason === 'timeout');
 
+    const isOpener = lvl % 3 === 1;
+    const isCapstone = lvl % 3 === 0;
+
     if (expertRuns.length > 0) {
       const expAgg = aggregatePersonaRuns('expert', expertRuns);
       const expTimeouts = expertRuns.filter((r) => r.failureReason === 'timeout').length;
@@ -1447,6 +1488,18 @@ export function detectPlaytestFlags(
           personaId: 'expert',
           message: `L${lvl}: tight clock margin for expert (mean=${expAgg.meanClockMarginSec.toFixed(1)}s, min=${expAgg.minClockMarginSec.toFixed(1)}s)`,
         });
+      } else if (
+        !isOpener &&
+        expAgg.completedCount > 0 &&
+        expAgg.meanClockRemainingFrac >= thresholds.looseClockRemainingFrac
+      ) {
+        flags.push({
+          severity: 'warn',
+          kind: 'loose_clock',
+          levelNumber: lvl,
+          personaId: 'expert',
+          message: `L${lvl}: loose clock margin for expert (${(expAgg.meanClockRemainingFrac * 100).toFixed(0)}% remaining >= ${(thresholds.looseClockRemainingFrac * 100).toFixed(0)}%)`,
+        });
       }
     } else if (allTimedOut) {
       flags.push({
@@ -1461,7 +1514,7 @@ export function detectPlaytestFlags(
     if (avgRuns.length > 0) {
       const avgAgg = aggregatePersonaRuns('average', avgRuns);
       const avgTimeouts = avgRuns.filter((r) => r.failureReason === 'timeout').length;
-      if (avgTimeouts > 0) {
+      if (!isCapstone && avgTimeouts > 0) {
         const compDetail =
           avgAgg.completedCount > 0
             ? `, completed mean=${avgAgg.meanClockMarginSec.toFixed(1)}s, min=${avgAgg.minClockMarginSec.toFixed(1)}s`
@@ -1474,6 +1527,7 @@ export function detectPlaytestFlags(
           message: `L${lvl}: tight clock margin for average (${avgTimeouts}/${avgRuns.length} timeouts${compDetail})`,
         });
       } else if (
+        !isCapstone &&
         avgAgg.completedCount > 0 &&
         avgAgg.meanClockMarginSec < thresholds.averageTightClockMarginSec
       ) {
@@ -1483,6 +1537,18 @@ export function detectPlaytestFlags(
           levelNumber: lvl,
           personaId: 'average',
           message: `L${lvl}: tight clock margin for average (mean=${avgAgg.meanClockMarginSec.toFixed(1)}s, min=${avgAgg.minClockMarginSec.toFixed(1)}s)`,
+        });
+      } else if (
+        !isOpener &&
+        avgAgg.completedCount > 0 &&
+        avgAgg.meanClockRemainingFrac >= thresholds.looseClockRemainingFrac
+      ) {
+        flags.push({
+          severity: 'warn',
+          kind: 'loose_clock',
+          levelNumber: lvl,
+          personaId: 'average',
+          message: `L${lvl}: loose clock margin for average (${(avgAgg.meanClockRemainingFrac * 100).toFixed(0)}% remaining >= ${(thresholds.looseClockRemainingFrac * 100).toFixed(0)}%)`,
         });
       }
     }
@@ -1779,7 +1845,12 @@ function computePersonaControl(
     pushOffDir?: number;
     pushOffPower?: number;
   },
+  skierMaxSpeed: number,
 ): void {
+  const effBrakeThreshold =
+    profile.brakeSpeedFracOfMax !== undefined
+      ? clamp(skierMaxSpeed * profile.brakeSpeedFracOfMax, 16, 46)
+      : profile.brakeSpeedThresholdMps;
   intent.pointerSteerDelta = 0;
   intent.pushOff = false;
   intent.pushOffDir = 0;
@@ -1904,8 +1975,8 @@ function computePersonaControl(
         const farOffAxisJump = Math.abs(obs.x - crev.jumpX) > 3.0;
         const trimJumpSpeed =
           profile.id !== 'novice' &&
-          obs.speed > 30.0 &&
-          (ahead > halfSpan + 28 ||
+          obs.speed > (skierMaxSpeed > 36 ? 25.5 : 30.0) &&
+          (ahead > halfSpan + 26 ||
             (ahead > halfSpan + 14 && offAxisJump) ||
             (ahead > halfSpan + 4 && farOffAxisJump));
         approachingCrevasseJump = ahead <= halfSpan + 48 && !trimJumpSpeed;
@@ -1947,6 +2018,10 @@ function computePersonaControl(
         suppressTacticalDetours = true;
         approachingCrevasseBridge = profile.id !== 'novice' && ahead > -halfL;
         crevasseLocked = profile.id !== 'novice' && ahead <= lockWindow;
+        if (crevasseAhead === -Infinity) {
+          crevasseAhead = ahead;
+          crevasseHalfSpan = halfL;
+        }
         break;
       }
     }
@@ -2231,10 +2306,47 @@ function computePersonaControl(
     if (
       profile.id === 'greedy' &&
       chasingHighValueDetour &&
-      obs.speed > profile.brakeSpeedThresholdMps * 0.85
+      obs.speed > effBrakeThreshold * 0.85
     ) {
       intent.brake = true;
       intent.brakeAmount = profile.brakeAmount * 0.75;
+    }
+  }
+
+  // 4e. Optional active present avoidance (runs before hazard avoidance so hazards take top priority)
+  const presentAvoidStrength = profile.presentAvoidanceStrength ?? 0;
+  if (
+    presentAvoidStrength > 0 &&
+    !chasingSpur &&
+    !crevasseLocked &&
+    !approachingFork
+  ) {
+    const presents = state.entities.presents;
+    const scanAhead = profile.lookAheadM + 6;
+    const denom = Math.max(6, profile.lookAheadM);
+    const clearR = 4.8;
+    for (let i = 0; i < presents.count; i++) {
+      if (presents.collected[i] !== 0) continue;
+      const dx = presents.posX[i]! - obs.posX;
+      const dz = presents.posZ[i]! - obs.posZ;
+      const ahead = dx * fwdX + dz * fwdZ;
+      if (ahead < 1.5 || ahead > scanAhead) continue;
+      const pLat = projectToSegmentLateralX(
+        activeSeg,
+        obs.s + ahead,
+        presents.posX[i]!,
+        presents.posZ[i]!,
+        scratch.frameB,
+      );
+      const frac = clamp(ahead / denom, 0, 1);
+      const lineX = obs.x + (targetX - obs.x) * frac;
+      const sep = lineX - pLat;
+      if (Math.abs(sep) < clearR) {
+        const pushDir =
+          Math.abs(sep) > 0.25 ? (sep >= 0 ? 1 : -1) : pLat >= 0 ? -1 : 1;
+        const safeCand = clamp(pLat + pushDir * (clearR + 1.0), minAllowedX, maxAllowedX);
+        targetX = targetX + (safeCand - targetX) * presentAvoidStrength;
+      }
     }
   }
 
@@ -2318,9 +2430,9 @@ function computePersonaControl(
     targetX = clamp(targetX, minAllowedX, maxAllowedX);
   }
 
-  // 6. Smooth correlated deterministic steer noise (zero Math.random())
+  // 6. Smooth correlated deterministic steer noise (zero Math.random(); disabled on crevasse lock)
   let steerNoise = 0;
-  if (profile.steerNoiseAmp > 0 && profile.steerNoiseRateHz > 0) {
+  if (profile.steerNoiseAmp > 0 && profile.steerNoiseRateHz > 0 && !crevasseLocked) {
     scratch.noiseTimerSec -= FIXED_DT;
     if (scratch.noiseTimerSec <= 0) {
       scratch.noiseTimerSec = 1 / profile.steerNoiseRateHz;
@@ -2336,10 +2448,16 @@ function computePersonaControl(
   const headingRelDownhill = angleDelta(obs.headingRad, downhillYaw);
   // Turning right decreases headingRad relative to downhillYaw, so headingRelDownhill > 0 means +X drift
   const latVelEst = obs.speed * Math.sin(headingRelDownhill);
-  const crevasseLeadSec =
+  const rawCrevasseLeadSec =
     profile.observationDelayMs * 0.001 +
     0.24 +
     Math.max(0, obs.speed - 22) * 0.016;
+  const distToCrevasseLip = Math.max(0, crevasseAhead - crevasseHalfSpan - 4);
+  const timeToCrevasseLipSec = distToCrevasseLip / Math.max(12, obs.speed);
+  const crevasseLeadSec =
+    crevasseAhead > -Infinity
+      ? Math.min(rawCrevasseLeadSec, Math.max(0.08, timeToCrevasseLipSec * 0.75))
+      : rawCrevasseLeadSec;
   const effectiveX = crevasseLocked
     ? obs.x + latVelEst * crevasseLeadSec
     : obs.x;
@@ -2384,41 +2502,62 @@ function computePersonaControl(
       (obs.speed > 19.5 && Math.abs(rawLatErr) > 1.5) ||
       (obs.speed > 16.0 && Math.abs(rawLatErr) > 4.0));
   const jumpTrimBrake = approachingFastCrevasseJump;
+  const crevasseEntrySpeedMps = skierMaxSpeed > 36 ? 25.5 : 29.5;
   const crevasseSegmentEntryBrake =
     activeSeg.crevasseCutout !== undefined &&
     crevasseAhead > -crevasseHalfSpan &&
     !approachingCrevasseJump &&
     profile.hazardAvoidanceStrength >= 0.8 &&
-    obs.speed > 29.5;
+    obs.speed > crevasseEntrySpeedMps;
   const preForkTrim =
     activeSeg.id === state.trailWindow.curr.id &&
     activeSeg.fork.hasFork &&
     obs.s > activeSeg.length - 105;
   const isSteepOrNarrow = lookHalfW < 11.8 || stageDef?.difficulty === 'black';
+  const inTightOrNarrow =
+    lookHalfW < 11.8 ||
+    Math.abs(lookAheadCurvature) > 0.011 ||
+    Math.abs(currCurvature) > 0.011;
+  const blackStageCap = Math.min(effBrakeThreshold, 32.5);
+  const cornerCap = Math.min(effBrakeThreshold, 32.0);
   const highSpeedNarrowTurn =
     !approachingCrevasseJump &&
     profile.hazardAvoidanceStrength >= 0.8 &&
-    ((isSteepOrNarrow && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
-      ((approachingFork || preForkTrim) && obs.speed > profile.brakeSpeedThresholdMps - 1.5) ||
-      (obs.speed > profile.brakeSpeedThresholdMps &&
-        (Math.abs(headingErr) > profile.brakeHeadingThresholdRad ||
-          (lookHalfW < 11.5 && Math.abs(latErr) > 3.2) ||
-          obs.speed > profile.brakeSpeedThresholdMps + 4.5)));
+    (profile.brakeSpeedFracOfMax !== undefined
+      ? (inTightOrNarrow && obs.speed > cornerCap - 1.5) ||
+        (stageDef?.difficulty === 'black' && obs.speed > blackStageCap) ||
+        ((approachingFork || preForkTrim) && obs.speed > cornerCap - 1.5) ||
+        (obs.speed > effBrakeThreshold &&
+          (Math.abs(headingErr) > profile.brakeHeadingThresholdRad ||
+            obs.speed > effBrakeThreshold + 4.5))
+      : (isSteepOrNarrow && obs.speed > effBrakeThreshold - 1.5) ||
+        ((approachingFork || preForkTrim) && obs.speed > effBrakeThreshold - 1.5) ||
+        (obs.speed > effBrakeThreshold &&
+          (Math.abs(headingErr) > profile.brakeHeadingThresholdRad ||
+            (lookHalfW < 11.5 && Math.abs(latErr) > 3.2) ||
+            obs.speed > effBrakeThreshold + 4.5)));
+  const cruiseCapBrake =
+    Boolean(profile.enforceCruiseCap) &&
+    !approachingCrevasseJump &&
+    obs.speed > effBrakeThreshold;
   const noviceBrake =
     !approachingCrevasseJump &&
     profile.id === 'novice' &&
-    obs.speed > profile.brakeSpeedThresholdMps &&
+    obs.speed > effBrakeThreshold &&
     Math.abs(headingErr) > profile.brakeHeadingThresholdRad;
   if (
     bridgeAlignBrake ||
     jumpTrimBrake ||
     crevasseSegmentEntryBrake ||
     highSpeedNarrowTurn ||
+    cruiseCapBrake ||
     noviceBrake
   ) {
     intent.brake = true;
     const highSpdBrake =
-      obs.speed > 35.0 ? Math.max(0.68, profile.brakeAmount) : profile.brakeAmount;
+      obs.speed > Math.min(effBrakeThreshold, 34.0) + 1.0
+        ? Math.max(0.68, profile.brakeAmount)
+        : profile.brakeAmount;
     const bridgeBrake = bridgeAlignBrake
       ? obs.speed > 27.0 || Math.abs(rawLatErr) > 2.0
         ? 0.92
@@ -2440,6 +2579,11 @@ function computePersonaControl(
 // Real Headless 60 Hz Jolt Playtest Episode & Suite Runners
 // ---------------------------------------------------------------------------
 
+export interface DeliveryTimelineCallbackEvent {
+  readonly elapsedSec: number;
+  readonly presentDefIds: readonly string[];
+}
+
 export interface PlaytestRunOptions {
   readonly personaId: PersonaId;
   readonly mode: PlaytestMode;
@@ -2450,13 +2594,18 @@ export interface PlaytestRunOptions {
   readonly physicsRuntime?: JoltRuntime;
   readonly maxTicks?: number;
   readonly forkPolicy?: ForkPolicy;
+  readonly profileOverride?: Partial<PersonaProfile>;
+  readonly unconstrainedClock?: boolean;
+  readonly onDelivery?: (event: DeliveryTimelineCallbackEvent) => void;
 }
 
 export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetrics {
   const baseProfile = getPersonaProfile(options.personaId);
-  const profile: PersonaProfile = options.forkPolicy
-    ? { ...baseProfile, forkPolicy: options.forkPolicy }
-    : baseProfile;
+  const profile: PersonaProfile = {
+    ...baseProfile,
+    ...(options.profileOverride ?? {}),
+    ...(options.forkPolicy !== undefined ? { forkPolicy: options.forkPolicy } : {}),
+  };
   const mode = options.mode;
   const seed = Math.trunc(options.seed);
   const levelDef: CampaignLevelDef | undefined =
@@ -2470,6 +2619,7 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
   const skierId =
     options.skierId ??
     (mode === 'campaign' && levelDef ? levelDef.recommendedSkierId : DEFAULT_SKIER_ID);
+  const skierMaxSpeed = getSkierDef(skierId)?.stats.maxSpeed ?? 34.5;
 
   // Guard rail against infinite loops on stall traps (>= 420 s for full 3-4 min chapters across all skiers)
   const effectiveClockSec = mode === 'campaign' && levelDef ? levelDef.clockLimitSec : 0;
@@ -2499,6 +2649,9 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     progressiveDifficulty: mode === 'endless',
     physicsRuntime: options.physicsRuntime,
   });
+  if (options.unconstrainedClock) {
+    sim.setAutoTimerEnabled(false);
+  }
 
   try {
     const runStatus: {
@@ -2516,6 +2669,8 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     let forksTotal = 0;
     let forksSafe = 0;
     let forksIntense = 0;
+    let forksRelativeHard = 0;
+    const forkSiblingStageBySegId = new Map<number, string>();
     let highTierGiftsCollected = 0;
     let slalomGatesPassed = 0;
     let rampsHit = 0;
@@ -2546,6 +2701,11 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
 
     let prevGrounded = true;
     let rampCooldownTicks = 0;
+    let minTimeRemainingSec = mode === 'campaign' && levelDef ? levelDef.clockLimitSec : 0;
+    let peakSunsetProgress = 0;
+    const shadowCarriedDefIds: string[] = [];
+    let shadowCarriedLen = 0;
+    const onDelivery = options.onDelivery;
 
     const isInsideSpurBelly = (seg: TerrainSegmentView, s: number): boolean => {
       if (!seg.isSideSpur) return false;
@@ -2575,6 +2735,9 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
       } else {
         stumbles++;
       }
+      if (ev.presentsDropped > 0) {
+        shadowCarriedLen = Math.max(0, shadowCarriedLen - ev.presentsDropped);
+      }
       presentsDroppedFromWipeouts += ev.presentsDropped;
       if (isRisky) riskyDrops += ev.presentsDropped;
       else safeDrops += ev.presentsDropped;
@@ -2586,9 +2749,34 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
       if (tier === 'rare' || tier === 'deluxe') {
         highTierGiftsCollected++;
       }
+      if (ev.carriedCount > 0) {
+        const slot = ev.carriedCount - 1;
+        shadowCarriedDefIds[slot] = ev.presentDefId;
+        shadowCarriedLen = ev.carriedCount;
+      }
       if (isRisky) riskyPickupPts += ev.lockedPoints;
       else safePickupPts += ev.lockedPoints;
     });
+
+    if (onDelivery) {
+      sim.eventBus.on('PRESENT_DELIVERED', (ev) => {
+        const take = Math.min(shadowCarriedLen, ev.countDelivered);
+        const deliveredIds: string[] = [];
+        for (let k = 0; k < take; k++) {
+          const idx = shadowCarriedLen - 1 - k;
+          const defId = shadowCarriedDefIds[idx];
+          if (defId) deliveredIds.push(defId);
+        }
+        shadowCarriedLen -= take;
+        const stNow = sim.getState();
+        if (!runStatus.completed && !stNow.campaign.inGoalStage && deliveredIds.length > 0) {
+          onDelivery({
+            elapsedSec: stNow.elapsedSec,
+            presentDefIds: deliveredIds,
+          });
+        }
+      });
+    }
 
     sim.eventBus.on('GOLDEN_GLOW_ACTIVATED', () => {
       slalomGatesPassed++;
@@ -2600,6 +2788,13 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
         forksIntense++;
       } else {
         forksSafe++;
+      }
+      const siblingStageId = forkSiblingStageBySegId.get(ev.newSegmentId);
+      if (
+        siblingStageId !== undefined &&
+        computeStageIntensityRank(ev.newStageId) > computeStageIntensityRank(siblingStageId)
+      ) {
+        forksRelativeHard++;
       }
     });
 
@@ -2670,7 +2865,15 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
     for (let tick = 0; tick < maxTicks; tick++) {
       const pre = sim.getState();
 
-      // Track available side spurs on curr segment
+      // Track available side spurs and outgoing fork sibling stage ranks
+      if (
+        pre.trailWindow.curr.fork.hasFork &&
+        pre.trailWindow.nextLeft &&
+        pre.trailWindow.nextRight
+      ) {
+        forkSiblingStageBySegId.set(pre.trailWindow.nextLeft.id, pre.trailWindow.nextRight.stageId);
+        forkSiblingStageBySegId.set(pre.trailWindow.nextRight.id, pre.trailWindow.nextLeft.stageId);
+      }
       if (!seenMainSegIds.has(pre.trailWindow.curr.id)) {
         seenMainSegIds.add(pre.trailWindow.curr.id);
         const spurs = pre.trailWindow.curr.sideSpurs;
@@ -2710,6 +2913,7 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
         botRng,
         steerScratch,
         intent,
+        skierMaxSpeed,
       );
 
       const awaitingPushOff = pre.pushOff.ready && pre.pushOff.context === 'start';
@@ -2781,6 +2985,14 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
         speedSamples.push(post.currSkier.speed);
         if (!post.currSkier.grounded) {
           airborneTickCount++;
+        }
+        if (mode === 'campaign') {
+          if (post.timeRemainingSec < minTimeRemainingSec) {
+            minTimeRemainingSec = post.timeRemainingSec;
+          }
+          if (post.sunsetProgress > peakSunsetProgress) {
+            peakSunsetProgress = post.sunsetProgress;
+          }
         }
       }
 
@@ -2892,6 +3104,18 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
             ? 0
             : finalState.timeRemainingSec
         : 0;
+    const clockRemainingFrac =
+      mode === 'campaign' && levelDef && levelDef.clockLimitSec > 0
+        ? clamp(clockMarginSec / levelDef.clockLimitSec, 0, 1)
+        : 0;
+    if (mode === 'campaign' && runStatus.failureReason === 'timeout') {
+      minTimeRemainingSec = 0;
+      peakSunsetProgress = 1;
+    }
+    const starsEarned: ChapterStarCount =
+      mode === 'campaign' && levelDef
+        ? evaluateChapterStars(score, maxScore, levelDef.levelNumber, runStatus.completed)
+        : 0;
     const stallSummary = stallDetector.getSummary();
     const camSummary = camMotion.getSnapshot();
 
@@ -2911,6 +3135,10 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
       distanceM,
       elapsedSec,
       clockMarginSec,
+      clockRemainingFrac,
+      minTimeRemainingSec,
+      peakSunsetProgress,
+      starsEarned,
       score,
       maxScore,
       scoreRatio,
@@ -2927,6 +3155,7 @@ export function runPlaytestEpisode(options: PlaytestRunOptions): PlaytestRunMetr
       forksTotal,
       forksSafe,
       forksIntense,
+      forksRelativeHard,
       spursAvailable: seenAvailableSpurIds.size,
       spursEntered: seenEnteredSpurIds.size,
       highTierGiftsCollected,

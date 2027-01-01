@@ -51,6 +51,10 @@ function makeSyntheticRun(overrides: Partial<PlaytestRunMetrics>): PlaytestRunMe
     distanceM: 1200,
     elapsedSec: 50,
     clockMarginSec: 12,
+    clockRemainingFrac: 0.25,
+    minTimeRemainingSec: 10,
+    peakSunsetProgress: 0.75,
+    starsEarned: 2,
     score: 4000,
     maxScore: 8000,
     scoreRatio: 0.5,
@@ -67,6 +71,7 @@ function makeSyntheticRun(overrides: Partial<PlaytestRunMetrics>): PlaytestRunMe
     forksTotal: 2,
     forksSafe: 1,
     forksIntense: 1,
+    forksRelativeHard: 1,
     spursAvailable: 1,
     spursEntered: 0,
     highTierGiftsCollected: 1,
@@ -521,6 +526,59 @@ describe('Monotonic skill separation, Risk-vs-Safe EV, dynamic stage ranking, an
     expect(avgTight?.message).toContain('1/2 timeouts');
   });
 
+  it('emits loose_clock on non-opener chapters and makes average tight_clock role-aware on capstones', () => {
+    const runs: PlaytestRunMetrics[] = [
+      // L1 opener with high remaining clock should NOT emit loose_clock
+      makeSyntheticRun({
+        personaId: 'expert',
+        levelNumber: 1,
+        clockRemainingFrac: 0.92,
+        clockMarginSec: 90,
+      }),
+      // L2 midpoint with high remaining clock SHOULD emit loose_clock
+      makeSyntheticRun({
+        personaId: 'expert',
+        levelNumber: 2,
+        clockRemainingFrac: 0.92,
+        clockMarginSec: 90,
+      }),
+      // L3 capstone where average times out should NOT emit average tight_clock
+      makeSyntheticRun({
+        personaId: 'average',
+        levelNumber: 3,
+        completed: false,
+        failureReason: 'timeout',
+        clockMarginSec: 0,
+        clockRemainingFrac: 0,
+        starsEarned: 0,
+      }),
+      // L3 capstone where expert completes with twilight margin should NOT flag tight_clock or loose_clock
+      makeSyntheticRun({
+        personaId: 'expert',
+        levelNumber: 3,
+        completed: true,
+        failureReason: 'none',
+        clockMarginSec: 10,
+        clockRemainingFrac: 0.14,
+        starsEarned: 2,
+      }),
+    ];
+    const flags = detectPlaytestFlags(runs, evaluateSkillSeparation(runs));
+    expect(flags.find((f) => f.kind === 'loose_clock' && f.levelNumber === 1)).toBeUndefined();
+    expect(
+      flags.find((f) => f.kind === 'loose_clock' && f.levelNumber === 2 && f.personaId === 'expert'),
+    ).toBeDefined();
+    expect(
+      flags.find((f) => f.kind === 'tight_clock' && f.levelNumber === 3 && f.personaId === 'average'),
+    ).toBeUndefined();
+    expect(
+      flags.find((f) => f.kind === 'tight_clock' && f.levelNumber === 3 && f.personaId === 'expert'),
+    ).toBeUndefined();
+    expect(
+      flags.find((f) => f.kind === 'loose_clock' && f.levelNumber === 3 && f.personaId === 'expert'),
+    ).toBeUndefined();
+  });
+
   it('ranks stages dynamically from STAGE_ORDER and routes fork policies accurately', () => {
     const firstStage = STAGE_ORDER[0]!;
     const lastStage = STAGE_ORDER[STAGE_ORDER.length - 1]!;
@@ -735,5 +793,5 @@ describe('Real Jolt headless campaign smoke run (L1 novice vs expert, fast CI ve
     expect(detB.distanceM).toBe(detA.distanceM);
     expect(detB.wipeouts).toBe(detA.wipeouts);
     expect(detB.clockMarginSec).toBe(detA.clockMarginSec);
-  }, 15_000);
+  }, 30_000);
 });

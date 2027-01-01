@@ -387,7 +387,7 @@ const EXPECTED_DIGESTS: Readonly<Record<string, string>> = {
   endless_10_forks: 'c2becc2abcab0e34',
   fork_mode_lock: 'a551031e3e798323',
   fork_mode_tour: '0999d169b7308b49',
-  sim_cp_campaign: '4ea31be6ef93e56a',
+  sim_cp_campaign: '2274a71399f12c09',
   sim_cp_endless: '5aeb12f493eb5d33',
   sim_cp_sunset: '54123f1768511c02',
 };

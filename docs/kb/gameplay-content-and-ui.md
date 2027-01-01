@@ -77,6 +77,7 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
 
 ### Campaign Levels (`src/content/campaignLevels.ts`)
 12 levels (`CAMPAIGN_LEVEL_COUNT = 12`) across 4 bands (`badger`, `gnome`, `fox`, `jackalope`), each wired to its own dedicated campaign stage IDs (no Endless base IDs or cross-chapter stage sharing). See [piste-elements-and-parameters.md](./piste-elements-and-parameters.md) §7 for the full 32-stage table. Also defines canonical `GOAL_FINISH_SIGN_DEF`, `GOAL_CHOICE_GATE_SPECS`, `GOAL_STAGE_LENGTH_M = 125`, `LEVEL_ENTRY_LENGTH_M = 175`, `GOAL_STAGE_MOTION_TUNING`, `PUSH_OFF_TUNING`, `LEVEL_TRANSITION_TUNING`, and `ENDLESS_DAY_NIGHT_CYCLE_SEC = 240`.
+- **Daylight budget curve:** Within each 3-chapter band, `clockLimitSec` steps down **Opener → Mid → Capstone** using transparent `1.0×` real-time campaign clock drain paired with `PresentDef.timeBonusSec`, calibrated and audited via `npm run calibrate:clocks` so openers welcome casual runs while capstones demand fast, clean, mostly high-scoring-fork runs with ≥ 2★ deliveries.
 
 ### Skier Characters (`src/content/characters.ts`)
 
@@ -97,9 +98,9 @@ Canonical constants: `STAGE_IDS`, `DEFAULT_ENTRY_STAGE_ID` (`'powder-bowl'`), `D
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | `gift_common` | `common` (1) | Parcel | `50` | `+1 s` | `2.2 m` | Grounded, slope-aligned |
 | `gift_uncommon` | `uncommon` (2) | Ribbon Gift | `100` | `+2 s` | `2.3 m` | Hover `0.24 m`, bob |
-| `gift_classic` | `classic` (3) | Golden Gift | `200` | `+3 s` | `2.4 m` | Hover `0.30 m`, bob + spin |
-| `gift_rare` | `rare` (4) | Frost Gift | `300` | `+4 s` | `2.5 m` | Hover `0.36 m`, bob + spin + icy rim glow |
-| `gift_deluxe` | `deluxe` (5) | Royal Gift | `500` | `+5 s` | `2.7 m` | Hover `0.42 m`, bob + spin + gold rim/halo/sparkles |
+| `gift_classic` | `classic` (3) | Golden Gift | `200` | `+4 s` | `2.4 m` | Hover `0.30 m`, bob + spin |
+| `gift_rare` | `rare` (4) | Frost Gift | `350` | `+6 s` | `2.5 m` | Hover `0.36 m`, bob + spin + icy rim glow |
+| `gift_deluxe` | `deluxe` (5) | Royal Gift | `600` | `+9 s` | `2.7 m` | Hover `0.42 m`, bob + spin + gold rim/halo/sparkles |
 
 ### Hazards, Ramps, Creatures, Presents & Delivery Zones (Declarative Traits)
 - **Hazards (`hazards.ts`):** `boulder_small` (`stumble`, drops `1`, `0.58` retention, non-lethal; `placementRole: 'low_stumble'`, `renderPool: 'rock_mesh'`, `rockSize: 'small'`), `boulder_large` (`wipeout`, drops `'all'`, lethal; `placementRole: 'large_blocker'`, `renderPool: 'rock_mesh'`, `rockSize: 'large'`), `pine_tree` (`wipeout`, drops `'all'`, lethal; `placementRole: 'framing_tree'`, `renderPool: 'tree_billboard'`, `yawMode: 'free'`, `shadowRadiusMult: 2.1`). Resolved via O(1) helpers (`getHazardDefByRole`, `resolveHazardRenderPool`, `resolveHazardRockSize`, `resolveHazardYawMode`, `resolveHazardShadowRadiusMult`).

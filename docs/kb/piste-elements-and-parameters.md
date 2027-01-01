@@ -153,9 +153,9 @@ Five escalating tiers (doubled to `2×` points if collected during Golden Glow; 
 
 1. **Parcel (`gift_common`, Tier 1):** `50 pts`, `+1 s` — rests flat on the snow.
 2. **Ribbon Gift (`gift_uncommon`, Tier 2):** `100 pts`, `+2 s` — hovers and gently bobs.
-3. **Golden Gift (`gift_classic`, Tier 3):** `200 pts`, `+3 s` — hovers, bobs, and spins.
-4. **Frost Gift (`gift_rare`, Tier 4):** `300 pts`, `+4 s` — hovers, spins, icy-blue rim glow.
-5. **Royal Gift (`gift_deluxe`, Tier 5):** `500 pts`, `+5 s` — hovers, spins, golden rim glow, halo, and rising sparkles.
+3. **Golden Gift (`gift_classic`, Tier 3):** `200 pts`, `+4 s` — hovers, bobs, and spins.
+4. **Frost Gift (`gift_rare`, Tier 4):** `350 pts`, `+6 s` — hovers, spins, icy-blue rim glow.
+5. **Royal Gift (`gift_deluxe`, Tier 5):** `600 pts`, `+9 s` — hovers, spins, golden rim glow, halo, and rising sparkles.
 
 *(Besides ground sequences, presents also spawn in floating parabolic arcs over ski ramps and along high-value weaving lines through halfpipes and side spurs.)*
 

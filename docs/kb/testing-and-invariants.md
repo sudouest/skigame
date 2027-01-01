@@ -21,6 +21,8 @@ source_files:
   - src/captureHarness.ts
   - scripts/captureFrames.ts
   - scripts/captureScenarios.ts
+  - scripts/calibrateClocks.ts
+  - scripts/calibrateClocks.test.ts
 last_verified: 2026-12-31
 ---
 
@@ -91,8 +93,9 @@ npm run capture     # Headless Chromium WebGL2 screenshot CLI using playwright-c
 - `src/ui/__tests__/steeringPref.test.ts` (standard vs. tilt steering preference persistence & resolution)
 - `src/ui/devPanel.test.ts` (`DevPanel` QA drawer, `?dev=` / storage persistence, level/stage/goal controls, auto-timer & time scale)
 
-### Build & Asset Scripts (5 files)
+### Build & Asset Scripts (6 files)
 - `scripts/assetDownsamplePlugin.test.ts` (Vite `sharp` WebP/PNG downsample & disk-cache plugin)
+- `scripts/calibrateClocks.test.ts` (campaign daylight clock trajectory/solver/audit unit tests + fast real-Jolt L1/L3 smoke gate)
 - `scripts/captureFrames.test.ts` (`playwright-core` visual capture CLI & argument parsing)
 - `scripts/captureScenarios.test.ts` (declarative visual capture scenario catalog)
 - `scripts/httpsCert.test.ts` (dev/preview HTTPS certificate helper)
@@ -108,3 +111,4 @@ npm run capture     # Headless Chromium WebGL2 screenshot CLI using playwright-c
 - **Era & Bot Evaluation Reports:**
   - `npm run era:report -- --campaign --seeds 20` — statistical terrain/pacing/reachability report across Endless base stages and campaign levels (pinch widths, wall angles, Tier-1 repeat rates, `SafeEnv`, `UnreachP`, blind-crest timings).
   - `npm run playtest:bots -- --mode campaign --levels 1,3,4,6,7,9,10,12 --seeds 2` — headless Jolt-backed bot playtest checking skill separation (`novice`/`average`/`expert`/`greedy`), risk-safe score delta, camera warnings, and Jolt WASM memory delta.
+  - `npm run calibrate:clocks -- --mode audit --levels all --seeds 8 --strict` — campaign daylight budget auditor and solver (`--mode suggest` compares candidate `PresentDef.timeBonusSec` tuples; `--mode audit` gates Opener → Mid → Capstone envelopes and counterfactual separation using headless Jolt episodes).

@@ -2007,17 +2007,17 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       return bonus;
     };
 
-    // gift_common (3s) + gift_rare (10s) + gift_deluxe (15s) = 28s base; Clockwork adds +3s (3 gifts)
+    // gift_common (1s) + gift_rare (6s) + gift_deluxe (9s) = 16s base; Clockwork adds +3s (3 gifts)
     const foxNormalDelivery = runClockDelivery('skier_fox', ['gift_common', 'gift_rare', 'gift_deluxe']);
     const clockworkNormalDelivery = runClockDelivery('skier_clockwork', [
       'gift_common',
       'gift_rare',
       'gift_deluxe',
     ]);
-    expect(foxNormalDelivery).toBe(28);
-    expect(clockworkNormalDelivery).toBe(31);
+    expect(foxNormalDelivery).toBe(16);
+    expect(clockworkNormalDelivery).toBe(19);
 
-    // 4 x gift_deluxe = 60s base; Clockwork adds +4s = 64s (zero artificial 18s cap)
+    // 4 x gift_deluxe = 36s base; Clockwork adds +4s = 40s (zero artificial 18s cap)
     const foxLargeDelivery = runClockDelivery('skier_fox', [
       'gift_deluxe',
       'gift_deluxe',
@@ -2030,8 +2030,8 @@ describe('SkiPhysics, Entities, Bear, Rebase & CameraRig', () => {
       'gift_deluxe',
       'gift_deluxe',
     ]);
-    expect(foxLargeDelivery).toBe(60);
-    expect(clockworkLargeDelivery).toBe(64);
+    expect(foxLargeDelivery).toBe(36);
+    expect(clockworkLargeDelivery).toBe(40);
   });
 
   it('activates/refreshes 6s Golden Glow on slalom gates, ramps, and forks, locks 2x gift points, and respects full pack cap', () => {

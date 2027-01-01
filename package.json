@@ -15,7 +15,8 @@
     "import:sprite": "node scripts/importSpriteStrip.ts",
     "capture": "node scripts/captureFrames.ts",
     "era:report": "node scripts/eraReport.ts",
-    "playtest:bots": "node scripts/playtestBots.ts"
+    "playtest:bots": "node scripts/playtestBots.ts",
+    "calibrate:clocks": "node scripts/calibrateClocks.ts"
   },
   "dependencies": {
     "jolt-physics": "^1.1.2",

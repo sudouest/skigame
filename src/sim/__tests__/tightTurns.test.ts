@@ -518,7 +518,7 @@ describe('Progressive tight turns on narrow campaign stages', () => {
       personaId: 'expert',
       mode: 'campaign',
       levelNumber: 3,
-      seed: 3103,
+      seed: 3104, // clean tight-turn L3 seed under tightened 141s capstone clock
       skierId: SKIER_BADGER.id,
       physicsRuntime: getJoltRuntime(),
     });

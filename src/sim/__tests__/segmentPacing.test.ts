@@ -902,7 +902,13 @@ describe('Uniform ChapterPhase Arc, Density/Slalom Cadence & Multi-Skier Complet
     [6, 5500],
     [12, 0],
   ] as const) {
-    for (const skierDef of [SKIER_BADGER, SKIER_JACKALOPE] as const) {
+    const levelDef = getCampaignLevelDef(levelNumber)!;
+    const envelope = resolveBandCourierEnvelope(levelDef.recommendedSkierId);
+    const skiers =
+      envelope.minSkier.id === envelope.maxSkier.id
+        ? [envelope.minSkier]
+        : [envelope.minSkier, envelope.maxSkier];
+    for (const skierDef of skiers) {
       it(`completes L${levelNumber} with ${skierDef.name} (${skierDef.stats.maxSpeed} m/s) without impossible_clock`, () => {
         const runtime = resolveDefaultPhysicsRuntime();
         expect(runtime).not.toBeNull();

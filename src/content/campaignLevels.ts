@@ -398,6 +398,12 @@ export const LEVEL_TRANSITION_TUNING: LevelTransitionTuning = {
   continueBannerEnterSec: 1.35,
 };
 
+/**
+ * Campaign chapter definitions across 4 bands (Badger, Gnome, Fox, Jackalope).
+ * Per-chapter `clockLimitSec` values follow an Opener -> Mid -> Capstone daylight
+ * curve (1.0x real-time drain paired with `PresentDef.timeBonusSec`), calibrated
+ * and audited via `npm run calibrate:clocks`.
+ */
 export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
   // Band 1: Badger (Levels 1-3)
   {
@@ -411,7 +417,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 21,
     startStageId: 'meadow-bowl',
     allowedStageIds: ['meadow-bowl', 'meadow-cruiser'],
-    clockLimitSec: 102,
+    clockLimitSec: 172,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.78,
@@ -430,7 +436,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'pinecrest-trail',
     allowedStageIds: ['pinecrest-glade', 'pinecrest-trail'],
-    clockLimitSec: 106,
+    clockLimitSec: 162,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.84,
@@ -449,7 +455,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'sunlit-valley',
     allowedStageIds: ['sunlit-basin', 'sunlit-valley', 'sunlit-cut'],
-    clockLimitSec: 108,
+    clockLimitSec: 141,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.90,
@@ -469,7 +475,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 17,
     startStageId: 'cedar-ridge',
     allowedStageIds: ['cedar-hollow', 'cedar-ridge', 'cedar-gully'],
-    clockLimitSec: 104,
+    clockLimitSec: 170,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.95,
@@ -488,7 +494,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 13.5,
     startStageId: 'granite-switchback',
     allowedStageIds: ['switchback-bench', 'granite-switchback', 'switchback-drop'],
-    clockLimitSec: 108,
+    clockLimitSec: 152,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 0.98,
@@ -507,7 +513,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10.5,
     startStageId: 'gorge-descent',
     allowedStageIds: ['gorge-runout', 'gorge-descent', 'gorge-crevasse'],
-    clockLimitSec: 110,
+    clockLimitSec: 118,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.00,
@@ -527,7 +533,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 16.5,
     startStageId: 'alpine-spire',
     allowedStageIds: ['spire-traverse', 'alpine-spire', 'spire-plunge'],
-    clockLimitSec: 108,
+    clockLimitSec: 158,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.02,
@@ -546,7 +552,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'glacier-chute',
     allowedStageIds: ['glacier-moraine', 'glacier-chute', 'glacier-squall'],
-    clockLimitSec: 114,
+    clockLimitSec: 148,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.05,
@@ -565,7 +571,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'frostbite-run',
     allowedStageIds: ['frostbite-ledge', 'frostbite-run', 'frostbite-crevasse'],
-    clockLimitSec: 116,
+    clockLimitSec: 124,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.08,
@@ -585,7 +591,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 10,
     startStageId: 'razorback-pass',
     allowedStageIds: ['razorback-shelf', 'razorback-pass', 'razorback-storm'],
-    clockLimitSec: 118,
+    clockLimitSec: 166,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.10,
@@ -604,7 +610,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 17,
     startStageId: 'whiteout-wall',
     allowedStageIds: ['whiteout-ice', 'whiteout-wall'],
-    clockLimitSec: 122,
+    clockLimitSec: 160,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.13,
@@ -623,7 +629,7 @@ export const CAMPAIGN_LEVELS: readonly CampaignLevelDef[] = [
     entryHalfWidthM: 15,
     startStageId: 'sunset-summit',
     allowedStageIds: ['summit-crevasse', 'sunset-summit'],
-    clockLimitSec: 135,
+    clockLimitSec: 148,
     modifiers: {
       extraHalfWidthM: 0.0,
       pitchScale: 1.16,

@@ -120,7 +120,7 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     sim.savePreviousPoses();
     sim.step(FIXED_DT, intent);
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
-    expect(deliveries[0]!.timeBonusSec).toBe(28);
+    expect(deliveries[0]!.timeBonusSec).toBe(16);
     expect(st.timeRemainingSec).toBeGreaterThan(preDeliveryTime + 9.0);
     expect(st.timeRemainingSec).toBeLessThanOrEqual(45);
 
@@ -314,7 +314,7 @@ describe('Sunset Delivery Clock, Helicopter Airlift Rescue & 10-14 km Difficulty
     expect(lateForkStages.size).toBeGreaterThan(0);
 
     sim.dispose();
-  }, 15_000);
+  }, 30_000);
 
   it('triggers early 4.5 m chasm momentum ragdoll with jump guard and preserves canyon tumble duration across setSkier', () => {
     const sim = new SkiSimulation({

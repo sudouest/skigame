@@ -329,17 +329,20 @@ describe('content registries & invariants', () => {
     ]);
     expect(allPresents.map((p) => p.tier)).toEqual(PRESENT_TIERS);
     expect(allPresents.map((p) => p.basePoints)).toEqual([50, 100, 200, 350, 600]);
-    expect(allPresents.map((p) => p.timeBonusSec)).toEqual([3, 5, 7, 10, 15]);
+    expect(allPresents.map((p) => p.timeBonusSec)).toEqual([1, 2, 4, 6, 9]);
 
     for (let i = 0; i < allPresents.length; i++) {
       const p = allPresents[i]!;
       expect(p.tierRank).toBe(i + 1);
+      expect(Number.isInteger(p.timeBonusSec)).toBe(true);
+      expect(p.timeBonusSec).toBeGreaterThan(0);
       expect(extractVisualScale(p.visual)).toBe(1.0);
       if (i > 0) {
         expect(p.basePoints).toBeGreaterThan(allPresents[i - 1]!.basePoints);
         expect(p.timeBonusSec).toBeGreaterThan(allPresents[i - 1]!.timeBonusSec);
       }
     }
+    expect(allPresents[allPresents.length - 1]!.timeBonusSec).toBeLessThanOrEqual(10);
 
     expect(smallBoulder!.impact.presentsDropped).toBe(1);
     expect(largeBoulder!.impact.presentsDropped).toBe('all');
@@ -841,6 +844,8 @@ describe('content registries & invariants', () => {
       expect(lvl.band).toBe(expectedBands[i]);
       expect(lvl.recommendedSkierId).toBe(expectedSkiers[lvl.band]);
       expect(getStageDef(lvl.startStageId)).toBeDefined();
+      expect(Number.isFinite(lvl.clockLimitSec)).toBe(true);
+      expect(lvl.clockLimitSec).toBeGreaterThan(0);
       expect(lvl.allowedStageIds.length).toBeGreaterThanOrEqual(2);
       for (const sid of lvl.allowedStageIds) {
         expect(getStageDef(sid)).toBeDefined();
@@ -854,6 +859,14 @@ describe('content registries & invariants', () => {
           prev.modifiers.obstacleSpacingScale,
         );
       }
+    }
+
+    for (let bandStart = 0; bandStart < levels.length; bandStart += 3) {
+      const opener = levels[bandStart]!;
+      const mid = levels[bandStart + 1]!;
+      const capstone = levels[bandStart + 2]!;
+      expect(opener.clockLimitSec).toBeGreaterThan(mid.clockLimitSec);
+      expect(mid.clockLimitSec).toBeGreaterThan(capstone.clockLimitSec);
     }
 
     expect(getCampaignLevelDef(0)).toBeUndefined();
