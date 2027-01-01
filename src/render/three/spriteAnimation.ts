@@ -1,6 +1,6 @@
 import type { DeliveryZoneDef, VisualSpec } from '../../content/types';
 import { BASE_CHILD_SLOT_SPREAD_M } from '../../content/visibilityTuning';
-import { clamp, lerp } from '../../core/math';
+import { clamp, lerp, smoothstep } from '../../core/math';
 import { hashCoords2DU32 } from '../../core/rng';
 import {
   CREATURE_PHASE_ATTACK,
@@ -19,6 +19,33 @@ export const CHILD_SLOT_SPREAD_M = BASE_CHILD_SLOT_SPREAD_M;
 export const CHILD_CELEBRATION_DURATION_SEC = 2.5;
 export const CHILD_CELEBRATION_HOP_COUNT = 3;
 export const CHILD_CELEBRATION_STAGGER_SEC = 0.13;
+export const CHILD_BECKON_FAR_M = 68;
+export const CHILD_BECKON_NEAR_M = 34;
+
+/**
+ * Computes normalized `[0, 1]` eager-beckoning intensity as a gift-carrying skier
+ * approaches an active DeliveryZone (`0` when empty-handed, inactive, or `>= 68 m`).
+ */
+export function computeChildBeckonWeight(
+  carriedCount: number,
+  zoneActive: boolean,
+  skierX: number,
+  skierZ: number,
+  zoneX: number,
+  zoneZ: number,
+): number {
+  if (!zoneActive || !(carriedCount > 0)) return 0;
+  if (
+    !Number.isFinite(skierX) ||
+    !Number.isFinite(skierZ) ||
+    !Number.isFinite(zoneX) ||
+    !Number.isFinite(zoneZ)
+  ) {
+    return 0;
+  }
+  const dist = Math.hypot(skierX - zoneX, skierZ - zoneZ);
+  return 1 - smoothstep(CHILD_BECKON_NEAR_M, CHILD_BECKON_FAR_M, dist);
+}
 
 export type SpriteAnimLoopMode = 'loop' | 'once' | 'pingpong';
 
@@ -444,7 +471,8 @@ export function evaluateBallisticHopPose<TFrame extends string>(
 }
 
 /**
- * Evaluates the standing/fluttering idle or staggered 3-hop celebration pose for a child in a DeliveryZone,
+ * Evaluates the standing/fluttering idle, gift-beckoning anticipation hops/waves,
+ * or staggered 3-hop celebration pose for a child in a DeliveryZone,
  * returning screen-space CCW `tiltRad` (compensated for horizontal mirroring `flipX`).
  */
 export function evaluateChildAnimPose(
@@ -454,6 +482,7 @@ export function evaluateChildAnimPose(
   out: BillboardAnimPose<CharacterFrameName>,
   flipX = false,
   variant: ChildVariantId = 'red',
+  beckonWeight = 0,
 ): BillboardAnimPose<CharacterFrameName> {
   const safeElapsed = finiteOr(elapsedSec, 0);
   const safeTimer = finiteOr(celebratingTimerSec, 0);
@@ -481,6 +510,47 @@ export function evaluateChildAnimPose(
       }
       return out;
     }
+  }
+
+  const beckon = clampFinite(beckonWeight, 0, 1, 0);
+  if (beckon > 0.01) {
+    const cycleDur = 1.15;
+    const cyclePos = (safeElapsed + idx * 0.37) / cycleDur;
+    const cycleIdx = Math.floor(cyclePos);
+    const u = cyclePos - cycleIdx;
+
+    let sy = 1;
+    let rawTilt = 0;
+    if (u < 0.42) {
+      const airT = u / 0.42;
+      out.offsetY = 0.3 * beckon * 4 * airT * (1 - airT);
+      out.frame =
+        beckon >= 0.45 && airT >= 0.16 && airT <= 0.84
+          ? animSet.hopConfig.airUpFrame
+          : sampleSpriteAnimFrame(animSet.idleClip, safeElapsed * 2.4 + idx * 0.43);
+      sy =
+        1 +
+        (0.08 * Math.sin(airT * Math.PI) - 0.06 * Math.sin(airT * Math.PI * 2)) * beckon;
+      const tiltSign = (cycleIdx & 1) === 0 ? 1 : -1;
+      rawTilt = tiltSign * lerp(0.025, 0.095, beckon) * Math.sin(airT * Math.PI);
+    } else {
+      out.offsetY = 0;
+      out.frame = sampleSpriteAnimFrame(
+        animSet.idleClip,
+        safeElapsed * lerp(1.0, 2.4, beckon) + idx * 0.43,
+      );
+      sy =
+        1 +
+        Math.sin(safeElapsed * lerp(2.8, 6.4, beckon) + idx * 1.9) *
+          lerp(0.022, 0.055, beckon);
+      rawTilt =
+        Math.sin(safeElapsed * lerp(1.9, 6.8, beckon) + idx * 2.1) *
+        lerp(0.025, 0.085, beckon);
+    }
+
+    applyVolumePreservingSquash(sy, out);
+    out.tiltRad = flipX ? -rawTilt : rawTilt;
+    return out;
   }
 
   out.frame = sampleSpriteAnimFrame(animSet.idleClip, safeElapsed + idx * 0.43);

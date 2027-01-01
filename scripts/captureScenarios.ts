@@ -827,7 +827,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     group: 'landmarks',
     title: 'Delivery Village Plaza (Carrying Gifts)',
     description:
-      'Daylight approach to a delivery landmark while carrying 4 gifts verifying the vivid warm golden snow-glow pool, orbiting dashed ring, and ripple readability on bright snow.',
+      'Daylight approach to a delivery landmark while carrying 4 gifts verifying clean daylight snow (no ground ring) and eager beckoning/hopping children.',
     viewports: ['desktop', 'portrait'],
     seed: DEFAULT_SEED,
     gameMode: 'endless',
@@ -846,7 +846,7 @@ export const CAPTURE_SCENARIOS: readonly CaptureScenarioSpec[] = [
     group: 'landmarks',
     title: 'Chapter 1 Entry First Delivery',
     description:
-      'Chapter 1 opening runway after pushing off straight downhill: shows starter gifts, first-delivery hint bubble ("Deliver gifts for points / Ski near kids to deliver"), and the glowing solo-child delivery zone ahead.',
+      'Chapter 1 opening runway after pushing off straight downhill: shows starter gifts, clean daylight snow, first-delivery hint bubble ("Deliver gifts for points / Ski near kids to deliver"), and the waiting solo child ahead.',
     viewports: ['desktop', 'portrait'],
     seed: 1337,
     gameMode: 'campaign',

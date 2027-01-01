@@ -51,6 +51,8 @@ import { createSmoothOutlineMaterial } from '../outlineShader';
 import type { SceneryProvider } from '../sceneryCellStreamer';
 import {
   applyVolumePreservingSquash,
+  CHILD_BECKON_FAR_M,
+  CHILD_BECKON_NEAR_M,
   CHILD_CELEBRATION_DURATION_SEC,
   CHILD_CELEBRATION_HOP_COUNT,
   CHILD_CELEBRATION_STAGGER_SEC,
@@ -58,6 +60,7 @@ import {
   CHILD_SLOT_SPREAD_M,
   CHILD_VARIANT_ANIM_SETS,
   computeCameraRelativeFlipX,
+  computeChildBeckonWeight,
   computeDeliveryChildPosition,
   computeDeliveryZoneHash,
   createBillboardAnimPose,
@@ -716,6 +719,28 @@ describe('2.5D Character Sprite Atlas, Procedural Animation & Contact Shadows', 
     expect(Number.isFinite(pose.scaleX)).toBe(true);
     expect(Number.isFinite(pose.scaleY)).toBe(true);
     expect(Number.isFinite(pose.tiltRad)).toBe(true);
+
+    // Eager beckoning weight ramps smoothly in [34..68 m] only when active & carrying gifts
+    expect(CHILD_BECKON_NEAR_M).toBe(34);
+    expect(CHILD_BECKON_FAR_M).toBe(68);
+    expect(computeChildBeckonWeight(0, true, 0, -20, 0, -20)).toBe(0);
+    expect(computeChildBeckonWeight(3, false, 0, -20, 0, -20)).toBe(0);
+    expect(computeChildBeckonWeight(3, true, 0, 0, 0, -70)).toBe(0);
+    expect(computeChildBeckonWeight(3, true, 0, 0, 0, -30)).toBe(1);
+    const midBeckon = computeChildBeckonWeight(3, true, 0, 0, 0, -51);
+    expect(midBeckon).toBeGreaterThan(0.3);
+    expect(midBeckon).toBeLessThan(0.7);
+    expect(computeChildBeckonWeight(3, true, Number.NaN, 0, 0, -20)).toBe(0);
+
+    // Beckoning mini-hop stays lively (<= 0.31 m) and uses jump frame near apex, while celebration overrides
+    evaluateChildAnimPose(0.24, 0, 0, pose, false, 'red', 1.0);
+    expect(pose.offsetY).toBeGreaterThan(0.2);
+    expect(pose.offsetY).toBeLessThanOrEqual(0.31);
+    expect(pose.frame).toBe(CHILD_VARIANT_ANIM_SETS.red.hopConfig.airUpFrame);
+    evaluateChildAnimPose(0.24, 0, 0, pose, false, 'red', 0.0);
+    expect(pose.offsetY).toBe(0);
+    evaluateChildAnimPose(2.0, CHILD_CELEBRATION_DURATION_SEC - apexElapsed, 0, pose, false, 'red', 1.0);
+    expect(pose.offsetY).toBeGreaterThan(0.55);
 
     // resolveChildVariant guarantees distinct siblings for c=0..3 across arbitrary hashes and honors explicit pins
     const observedSolo = new Set<ChildVariantId>();

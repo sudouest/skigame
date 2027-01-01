@@ -90,6 +90,7 @@ import {
 import {
   applyVolumePreservingSquash,
   CHILD_SLOT_SPREAD_M,
+  computeChildBeckonWeight,
   createBillboardAnimPose,
   evaluateChildAnimPose,
   evaluateCreatureAnimEntry,
@@ -1722,10 +1723,26 @@ export class InstancePools {
       const c = childCache.childIndex[k]!;
       const zoneDef = getDeliveryZoneDef(zones.defIds[zIdx]!);
       const celebTimer = zones.celebratingTimer[zIdx]!;
+      const beckonWeight = computeChildBeckonWeight(
+        simState.carriedCount,
+        zones.active[zIdx]! !== 0,
+        simState.currSkier.posX,
+        simState.currSkier.posZ,
+        zones.posX[zIdx]!,
+        zones.posZ[zIdx]!,
+      );
       const childScale = resolveChildVisualScale(zoneDef, c);
       const variant = resolveChildVariant(zoneDef, c, childCache.zoneHash[k]!);
       const flipX = c % 2 === 1;
-      evaluateChildAnimPose(elapsed, celebTimer, c, _childPoseScratch, flipX, variant);
+      evaluateChildAnimPose(
+        elapsed,
+        celebTimer,
+        c,
+        _childPoseScratch,
+        flipX,
+        variant,
+        beckonWeight,
+      );
 
       const finalChildScale = childScale * childScaleMult;
 

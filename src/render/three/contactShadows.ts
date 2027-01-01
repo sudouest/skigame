@@ -34,6 +34,7 @@ import {
 } from './models/presentModels';
 import {
   CHILD_SLOT_SPREAD_M,
+  computeChildBeckonWeight,
   computeDeliveryZoneHash,
   createBillboardAnimPose,
   evaluateChildAnimPose,
@@ -410,8 +411,24 @@ diffuseColor.a *= vShadowAlpha;`,
       const c = childCache.childIndex[k]!;
       const zoneDef = getDeliveryZoneDef(zones.defIds[zIdx]!);
       const celebTimer = zones.celebratingTimer[zIdx]!;
+      const beckonWeight = computeChildBeckonWeight(
+        simState.carriedCount,
+        zones.active[zIdx]! !== 0,
+        simState.currSkier.posX,
+        simState.currSkier.posZ,
+        zones.posX[zIdx]!,
+        zones.posZ[zIdx]!,
+      );
       const variant = resolveChildVariant(zoneDef, c, childCache.zoneHash[k]!);
-      evaluateChildAnimPose(simState.elapsedSec, celebTimer, c, _childPoseScratch, false, variant);
+      evaluateChildAnimPose(
+        simState.elapsedSec,
+        celebTimer,
+        c,
+        _childPoseScratch,
+        false,
+        variant,
+        beckonWeight,
+      );
       const childScale = resolveChildVisualScale(zoneDef, c);
 
       this.pushShadow(
